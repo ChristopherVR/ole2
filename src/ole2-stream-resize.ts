@@ -1,5 +1,6 @@
 /** Preservation-safe resizing of regular streams in v3 MS-CFB containers. */
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
+import { resizeCompoundFileStreamV4 } from './ole2-stream-resize-v4.js';
 
 const END = 0xfffffffe, FREE = 0xffffffff, FAT = 0xfffffffd;
 const SECTOR = 512, FAT_ENTRIES = SECTOR / 4;
@@ -98,6 +99,8 @@ export function resizeCompoundFileStream(
 	path: readonly string[],
 	replacement: Uint8Array,
 ): CompoundFileStreamResizeResult {
+	if (input.length >= 512 && new DataView(input.buffer, input.byteOffset, input.byteLength).getUint16(0x1a, true) === 4)
+		return resizeCompoundFileStreamV4(input, path, replacement);
 	const fail = (reason: CompoundFileStreamResizeFailure): CompoundFileStreamResizeResult => ({ ok: false, bytes: input, reason });
 	try {
 		if (input.length < SECTOR || !path.length || path.some((part) => !part)) return fail('invalid-or-missing-stream');
