@@ -18,6 +18,11 @@ import { RT } from './record-types.js';
 export interface PersistDirectoryLimits {
 	maxEdits?: number;
 	maxEntries?: number;
+	/**
+	 * Work shared by several walks over one stream (a scan that tries many chains): each edit and
+	 * each persist directory word read is charged, and the walk throws once it is spent.
+	 */
+	work?: { remaining: number };
 }
 
 const DEFAULT_MAX_EDITS = 10000;
@@ -132,6 +137,12 @@ export function parsePersistDirectoryAtom(view: DataView, offset: number, maxEnt
 export function buildPersistDirectory(view: DataView, offsetToCurrentEdit: number, limits: PersistDirectoryLimits = {}): UserEditChain {
 	const maxEdits = checkedLimit(limits.maxEdits ?? DEFAULT_MAX_EDITS);
 	const maxEntries = checkedLimit(limits.maxEntries ?? DEFAULT_MAX_ENTRIES);
+	const work = limits.work;
+	const charge = (units: number) => {
+		if (!work) return;
+		work.remaining -= units;
+		if (work.remaining < 0) throw new PptParseError('Persist directory work limit exceeded');
+	};
 	const edits: UserEditAtom[] = [];
 	const editOffsets: number[] = [];
 	const seen = new Set<number>();
@@ -143,6 +154,7 @@ export function buildPersistDirectory(view: DataView, offsetToCurrentEdit: numbe
 			throw new PptParseError(`Circular UserEditAtom chain at offset ${offset}`);
 		}
 		seen.add(offset);
+		charge(16);
 		const edit = parseUserEditAtom(view, offset);
 		edits.push(edit);
 		editOffsets.push(offset);
@@ -162,6 +174,7 @@ export function buildPersistDirectory(view: DataView, offsetToCurrentEdit: numbe
 		// A directory cannot consume bytes from the UserEditAtom that follows it.
 		const editOffset = editOffsets[i];
 		if (dirAtom.dataOffset + dirAtom.recLen > editOffset) throw new PptParseError('Persist directory overlaps user edit');
+		charge(dirAtom.recLen / 4 + 1);
 		const entries = parsePersistDirectoryAtom(view, edit.offsetPersistDirectory, maxEntries);
 		entryCount += entries.length;
 		if (entryCount > maxEntries) throw new PptParseError('Save history persist entry limit exceeded');
