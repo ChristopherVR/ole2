@@ -9,6 +9,7 @@ import {
 import { readXlsRecords, SegmentReader } from '../src/legacy-excel-workbook-records.js';
 import { parseSharedStrings } from '../src/legacy-excel-workbook-sst.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
+import { parseHyperlink } from '../src/legacy-excel-workbook-sheet-extras.js';
 
 const u16 = (value: number): number[] => [value & 0xff, (value >> 8) & 0xff];
 const u32 = (value: number): number[] => [...u16(value & 0xffff), ...u16(value >>> 16)];
@@ -297,5 +298,30 @@ describe('readXlsWorkbook errors', () => {
 	it('accepts a compound file wrapping a minimal stream', () => {
 		const cfb = buildOle2(new Map([['Workbook', workbookStream([])]]));
 		expect(readXlsWorkbook(new Uint8Array(cfb)).sheets.map((sheet) => sheet.name)).toEqual(['S1']);
+	});
+});
+
+describe('BIFF8 amplification bombs', () => {
+	const noContext: PtgContext = { sheetPrefix: () => undefined, name: () => undefined, externName: () => undefined };
+
+	it('refuses a PtgArray that declares a 256x65536 grid in three bytes', () => {
+		const tokens = new Uint8Array([0x20, 0, 0, 0, 0, 0, 0, 0]);
+		expect(decodeFormula(tokens, new Uint8Array([255, 0xff, 0xff]), noContext, { row: 0, col: 0 })).toBeUndefined();
+	});
+
+	it('still decodes a PtgArray whose data is present', () => {
+		const extra = [1, 0, 0, 0x01, ...f64(1), 0x01, ...f64(2)];
+		expect(decodeFormula(new Uint8Array([0x20, 0, 0, 0, 0, 0, 0, 0]), new Uint8Array(extra), noContext, { row: 0, col: 0 })).toBe('{1,2}');
+	});
+
+	it('caps the parent-folder steps of a file hyperlink', () => {
+		const h = new Uint8Array(94);
+		const view = new DataView(h.buffer);
+		view.setUint32(28, 0x01, true);
+		const guid = '0303000000000000c000000000000046';
+		for (let i = 0; i < 16; i++) h[32 + i] = Number.parseInt(guid.slice(i * 2, i * 2 + 2), 16);
+		view.setUint16(48, 0xffff, true);
+		const link = parseHyperlink(h);
+		expect(link?.target?.length).toBeLessThanOrEqual(768);
 	});
 });

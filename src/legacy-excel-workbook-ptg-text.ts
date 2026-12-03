@@ -116,6 +116,9 @@ export function readLoc(row: number, colField: number, relative: boolean, base: 
 export function readArrayConstant(extra: ByteReader): string {
 	const cols = extra.u8() + 1;
 	const rows = extra.u16() + 1;
+	// Every element needs at least one byte; reads past the end yield zeros, so a
+	// declared 256x65536 grid in a few bytes must not be expanded.
+	if (rows * cols > extra.remaining) throw new Error('PtgArray larger than its data');
 	const lines: string[] = [];
 	for (let r = 0; r < rows; r++) {
 		const values: string[] = [];

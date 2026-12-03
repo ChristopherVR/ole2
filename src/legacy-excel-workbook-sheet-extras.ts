@@ -144,6 +144,7 @@ export function parseSelection(data: Uint8Array): {
 }
 
 const URL_MONIKER = 'e0c9ea79f9bace118c8200aa004ba90b';
+const MAX_PARENT_STEPS = 256;
 const FILE_MONIKER = '0303000000000000c000000000000046';
 
 function guid(r: ByteReader): string {
@@ -185,7 +186,8 @@ export function parseHyperlink(data: Uint8Array): XlsHyperlink | undefined {
 					r.skip(2);
 					path = r.chars(bytes / 2, true);
 				}
-				link.target = '../'.repeat(up) + path;
+				// `up` is a 16-bit count; real links climb a handful of folders.
+				link.target = '../'.repeat(Math.min(up, MAX_PARENT_STEPS)) + path;
 			} else return undefined;
 		}
 	}
