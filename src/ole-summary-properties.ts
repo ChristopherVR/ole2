@@ -91,9 +91,12 @@ function layout(bytes: Uint8Array): Layout | undefined {
 		seen.add(relative);
 	}
 	const ordered = [...offsets.values()].sort((a, b) => a - b);
+	// Offsets are unique, so a map from offset to successor avoids an O(n) indexOf per property.
+	const next = new Map<number, number>();
+	ordered.forEach((value, index) => next.set(value, ordered[index + 1] ?? start + size));
 	const slots = new Map<number, Slot>();
 	for (const [id, offset] of offsets) {
-		const end = ordered[ordered.indexOf(offset) + 1] ?? start + size;
+		const end = next.get(offset)!;
 		slots.set(id, { offset, end, type: view.getUint32(offset, true) });
 	}
 	const cp = slots.get(1);
