@@ -7,7 +7,7 @@
  * @module legacy-excel-workbook-formulas
  */
 import type { XlsGlobals } from './legacy-excel-workbook-globals.js';
-import { BIFF_ERRORS, decodeFormula } from './legacy-excel-workbook-ptg.js';
+import { BIFF_ERRORS, decodeFormulaBounded } from './legacy-excel-workbook-ptg.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import type { XlsCell, XlsRange } from './legacy-excel-workbook-types.js';
 
@@ -54,12 +54,22 @@ export function formulaValue(data: Uint8Array): XlsCell['value'] | 'string' {
 export const MAX_FORMULA_CHARS = 8192;
 
 /**
- * Work one workbook may spend decoding formulas: token bytes read plus characters produced, for
- * every attempt whether or not it succeeds. Generous for real files, linear in the stream, and
- * capped because decoded strings are retained (as ropes, tens of bytes per character).
+ * What one workbook may spend decoding formulas. `remaining` is work: token bytes read plus
+ * characters produced, for every attempt whether it succeeds, fails or is refused (a refused decode
+ * stops once it passes `MAX_FORMULA_CHARS`, so it costs about that). `retained` is the characters of
+ * accepted formulas, which stay in memory as ropes, tens of bytes per character. Both are generous
+ * for real files (a shared formula over half a million cells decodes in full) and linear in the stream.
  */
-export function formulaBudgetFor(streamLength: number): { remaining: number } {
-	return { remaining: Math.min(32_000_000, Math.max(4_000_000, streamLength * 8)) };
+export interface FormulaBudget {
+	remaining: number;
+	retained?: number;
+}
+
+export function formulaBudgetFor(streamLength: number): { remaining: number; retained: number } {
+	return {
+		remaining: Math.min(160_000_000, Math.max(8_000_000, streamLength * 16)),
+		retained: Math.min(64_000_000, Math.max(4_000_000, streamLength * 8)),
+	};
 }
 
 function inRange(range: XlsRange, cell: XlsCell): boolean {
@@ -78,12 +88,15 @@ export function resolveFormulas(
 	globals: XlsGlobals,
 ): void {
 	const budget = (globals.formulaBudget ??= formulaBudgetFor(0));
+	budget.retained ??= formulaBudgetFor(0).retained;
 	for (const { cell, rgce, extra } of formulas) {
-		let text: string | undefined;
-		if (budget.remaining <= 0) {
+		if (budget.remaining <= 0 || budget.retained <= 0) {
 			cell.formulaUndecoded = true;
 			continue;
 		}
+		let tokens: Uint8Array = rgce;
+		let trailing: Uint8Array = extra;
+		let options: XlsCell | { row: number; col: number; shared: true } = cell;
 		if (rgce.length === 5 && rgce[0] === 0x01) {
 			const anchor = new ByteReader(rgce, 1);
 			const key = `${anchor.u16()},${anchor.u16()}`;
@@ -92,25 +105,26 @@ export function resolveFormulas(
 			if (array) {
 				if (array.range.firstRow !== cell.row || array.range.firstCol !== cell.col) continue;
 				cell.arrayRange = array.range;
-				budget.remaining -= array.rgce.length + array.extra.length + 1;
-				text = decodeFormula(array.rgce, array.extra, globals.context, cell);
+				({ rgce: tokens, extra: trailing } = array);
 			} else if (definition && inRange(definition.range, cell)) {
 				cell.sharedFormula = true;
-				budget.remaining -= definition.rgce.length + definition.extra.length + 1;
-				text = decodeFormula(definition.rgce, definition.extra, globals.context, {
-					row: cell.row,
-					col: cell.col,
-					shared: true,
-				});
+				({ rgce: tokens, extra: trailing } = definition);
+				options = { row: cell.row, col: cell.col, shared: true };
+			} else {
+				cell.formulaUndecoded = true;
+				continue;
 			}
-		} else {
-			budget.remaining -= rgce.length + extra.length + 1;
-			text = decodeFormula(rgce, extra, globals.context, cell);
 		}
-		if (text === undefined || text.length > MAX_FORMULA_CHARS) cell.formulaUndecoded = true;
+		const result = decodeFormulaBounded(tokens, trailing, globals.context, options, {
+			maxChars: MAX_FORMULA_CHARS,
+			work: budget.remaining,
+		});
+		budget.remaining -= result.work + 1;
+		if (result.text === undefined || result.text.length > MAX_FORMULA_CHARS)
+			cell.formulaUndecoded = true;
 		else {
-			budget.remaining -= text.length + 1;
-			cell.formula = text;
+			budget.retained -= result.text.length + 1;
+			cell.formula = result.text;
 		}
 	}
 }

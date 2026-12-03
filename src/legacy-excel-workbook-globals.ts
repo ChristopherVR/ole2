@@ -81,7 +81,7 @@ export interface XlsGlobals {
 	unsupported: string[];
 	context: PtgContext;
 	/** Decoded-formula characters left for the whole workbook (shared-formula fan-out guard). */
-	formulaBudget?: { remaining: number };
+	formulaBudget?: { remaining: number; retained?: number };
 }
 
 const STATES: readonly XlsSheetState[] = ['visible', 'hidden', 'veryHidden'];
@@ -267,23 +267,14 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 	}
 
 	const sheetNames = out.sheets.map((sheet) => sheet.name);
+	// Prefixes are pure in the index, and an external sheet name can be tens of thousands of characters.
+	const prefixes = new Map<number, string | undefined>();
 	out.context = {
 		sheetPrefix(ixti) {
-			const xti = xtis[ixti];
-			const book = xti ? supbooks[xti.book] : undefined;
-			if (!xti || !book) return undefined;
-			if (xti.first === -1) return '#REF';
-			if (xti.first < 0) return undefined;
-			if (book.kind === 'self') {
-				const a = sheetNames[xti.first];
-				const b = sheetNames[xti.last] ?? a;
-				return a === undefined || b === undefined ? undefined : sheetRange(a, b);
-			}
-			if (book.kind === 'external') {
-				const sheet = book.sheets[xti.first] ?? '';
-				return `'[${book.path}]${sheet.replace(/'/g, "''")}'`;
-			}
-			return undefined;
+			if (prefixes.has(ixti)) return prefixes.get(ixti);
+			const prefix = sheetPrefixOf(ixti);
+			prefixes.set(ixti, prefix);
+			return prefix;
 		},
 		name(index) {
 			const raw = rawNames[index - 1];
@@ -297,6 +288,23 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 			return book.externNames[index - 1];
 		},
 	};
+	function sheetPrefixOf(ixti: number): string | undefined {
+		const xti = xtis[ixti];
+		const book = xti ? supbooks[xti.book] : undefined;
+		if (!xti || !book) return undefined;
+		if (xti.first === -1) return '#REF';
+		if (xti.first < 0) return undefined;
+		if (book.kind === 'self') {
+			const a = sheetNames[xti.first];
+			const b = sheetNames[xti.last] ?? a;
+			return a === undefined || b === undefined ? undefined : sheetRange(a, b);
+		}
+		if (book.kind === 'external') {
+			const sheet = book.sheets[xti.first] ?? '';
+			return `'[${book.path}]${sheet.replace(/'/g, "''")}'`;
+		}
+		return undefined;
+	}
 	for (const raw of rawNames) {
 		const formula = decodeFormula(raw.rgce, raw.extra, out.context, { row: 0, col: 0 });
 		if (formula !== undefined) raw.name.formula = formula;

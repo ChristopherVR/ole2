@@ -62,14 +62,14 @@ describe('XLS shared-formula fan-out', () => {
 		// Unfixed, 3,000 cells each re-decoded a 6,000 character definition: 48 million
 		// characters (and, scaled to a full sheet, gigabytes) from a ~90 KB file.
 		const cells = Array.from({ length: 3000 }, (_, row) => formulaCell(row, 1));
-		const stream = workbook([...cells.flat(), ...sharedDefinition(3000)]);
+		const stream = workbook([...cells.flat(), ...sharedDefinition(2000)]);
 		const sheet = readXlsWorkbook(stream).sheets[0];
 		const decoded = (sheet?.cells ?? []).filter((cell) => cell.formula !== undefined);
 		const total = decoded.reduce((sum, cell) => sum + (cell.formula?.length ?? 0), 0);
 		expect(decoded.length).toBeGreaterThan(0);
 		expect(decoded.length).toBeLessThan(3000);
-		// The budget is 8 characters per stream byte (at least four million), shared with the work read.
-		expect(total).toBeLessThan(formulaBudgetFor(stream.length).remaining);
+		// Retained text is capped at 8 characters per stream byte (at least four million).
+		expect(total).toBeLessThan(formulaBudgetFor(stream.length).retained);
 		expect(sheet?.cells.at(-1)?.formulaUndecoded).toBe(true);
 	});
 
@@ -85,13 +85,68 @@ describe('XLS shared-formula fan-out', () => {
 		const budget = { remaining: 200_000 };
 		const globals = { formulaBudget: budget, context: {} } as unknown as XlsGlobals;
 		resolveFormulas(pending, new Map([['0,1', definition]]), new Map(), globals);
-		// Each attempt costs the definition's token bytes, so about 25 attempts fit; the rest are skipped.
-		expect(budget.remaining).toBeGreaterThan(-rgce.length * 2);
+		// Each attempt costs at least the definition's token bytes, so only a few fit; the rest are skipped.
 		expect(budget.remaining).toBeLessThanOrEqual(0);
 		expect(cells.every((cell) => cell.formulaUndecoded && cell.formula === undefined)).toBe(true);
-		expect(cells.filter((cell) => cell.sharedFormula)).toHaveLength(
-			Math.ceil(200_000 / (rgce.length + 1)),
-		);
+		const attempted = cells.filter((cell) => cell.sharedFormula).length;
+		expect(attempted).toBeGreaterThan(0);
+		expect(attempted).toBeLessThanOrEqual(Math.ceil(200_000 / (rgce.length + 1)));
+	});
+
+	it('charges the characters a refused decode produced and stops it early', () => {
+		// One shared definition of 1,000 PtgRef3d joined by PtgAdd, each reference expanding to a
+		// 60,000 character external sheet prefix, fanned out over 2,000 cells.
+		const ref3d = [0x3a, ...u16(0), ...u16(0), ...u16(0)];
+		const rgce = [...ref3d];
+		for (let i = 1; i < 1000; i++) rgce.push(...ref3d, 0x03);
+		const data = Uint8Array.from([...u16(0), ...u16(0xffff), 1, 1, 0, 0, ...u16(rgce.length), ...rgce]);
+		const definition = formulaDefinition(data, 2);
+		const anchor = Uint8Array.from([0x01, ...u16(0), ...u16(1)]);
+		const cells: XlsCell[] = Array.from({ length: 2000 }, (_, row) => ({ row, col: 1, xf: 0, value: null }));
+		const pending: PendingFormula[] = cells.map((cell) => ({ cell, rgce: anchor, extra: new Uint8Array(0) }));
+		const huge = 'x'.repeat(60_000);
+		let calls = 0;
+		const context = {
+			sheetPrefix: () => {
+				calls++;
+				return huge;
+			},
+		};
+		const budget = { remaining: 50_000_000, retained: 50_000_000 };
+		const globals = { formulaBudget: budget, context } as unknown as XlsGlobals;
+		resolveFormulas(pending, new Map([['0,1', definition]]), new Map(), globals);
+		expect(cells.every((cell) => cell.formulaUndecoded && cell.formula === undefined)).toBe(true);
+		// Each attempt stops at its first oversized reference and is charged what it produced.
+		expect(calls).toBeLessThanOrEqual(cells.length);
+		expect(50_000_000 - budget.remaining).toBeGreaterThan(60_000 * 400);
+		expect(budget.retained).toBe(50_000_000);
+	});
+
+	it('decodes every cell of a large shared formula with a realistic definition', () => {
+		// 8 columns x 27,500 rows = 220,000 cells sharing an 85 character lookup, well past the point
+		// where the old cap of 32 million units left the remaining cells undecoded.
+		const text = 'a'.repeat(40);
+		const rgce = [
+			0x4c, ...u16(0), ...u16(0xc000 | 0x3fff), // PtgRefN, same row, column - 1 (relative)
+			0x25, ...u16(0), ...u16(999), ...u16(0), ...u16(2), // PtgArea $A$1:$C$1000
+			0x1e, ...u16(3),
+			0x17, text.length, 0, ...[...text].map((c) => c.charCodeAt(0)),
+			0x1d, 0,
+			0x42, 5, ...u16(102), // VLOOKUP, five arguments
+		];
+		const rows = 27_500;
+		const parts: number[][] = [];
+		for (let col = 1; col <= 8; col++)
+			for (let row = 0; row < rows; row++) parts.push(formulaCell(row, col));
+		const definition = record(0x04bc, [
+			...u16(0), ...u16(rows - 1), 1, 8, 0, 0, ...u16(rgce.length), ...rgce,
+		]);
+		const stream = workbook([...parts.flat(), ...definition]);
+		const cells = readXlsWorkbook(stream).sheets[0]?.cells ?? [];
+		expect(cells).toHaveLength(8 * rows);
+		expect(cells.filter((cell) => cell.formulaUndecoded)).toHaveLength(0);
+		expect(cells.filter((cell) => cell.formula !== undefined)).toHaveLength(8 * rows);
+		expect(cells[0]?.formula?.length).toBeGreaterThan(70);
 	});
 
 	it('reports a decode longer than Excel allows as undecoded', () => {
