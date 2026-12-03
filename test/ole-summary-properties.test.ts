@@ -118,3 +118,25 @@ describe('SummaryInformation metadata', () => {
 			expect(() => readSummaryProperties(fixture().subarray(0, length))).not.toThrow();
 	});
 });
+
+describe('SummaryInformation quadratic property scan', () => {
+	it('reads a 160,000-property stream in linear time', () => {
+		const count = 160_000;
+		const size = 8 + count * 12;
+		const bytes = new Uint8Array(48 + size);
+		const view = new DataView(bytes.buffer);
+		view.setUint16(0, 0xfffe, true);
+		view.setUint32(24, 1, true);
+		bytes.set([0xe0, 0x85, 0x9f, 0xf2, 0xf9, 0x4f, 0x68, 0x10, 0xab, 0x91, 0x08, 0x00, 0x2b, 0x27, 0xb3, 0xd9], 28);
+		view.setUint32(44, 48, true);
+		view.setUint32(48, size, true);
+		view.setUint32(52, count, true);
+		for (let i = 0; i < count; i++) {
+			view.setUint32(56 + i * 8, 100 + i, true);
+			view.setUint32(60 + i * 8, 8 + count * 8 + i * 4, true);
+			view.setUint32(48 + 8 + count * 8 + i * 4, 0x1e, true);
+		}
+		// Unfixed, the per-property indexOf takes ~12 s here and trips the 5 s test timeout.
+		expect(() => readSummaryProperties(bytes)).not.toThrow();
+	});
+});
