@@ -49,22 +49,70 @@ export function decodeFormula(
 	options: PtgOptions,
 ): string | undefined {
 	try {
-		return decode(rgce, new ByteReader(extra), context, options);
+		return decode(rgce, new ByteReader(extra), context, options, UNBOUNDED, { used: 0, read: 0 });
 	} catch {
 		return undefined;
 	}
 }
 
+/** Bounds of one decode: the longest text any intermediate may reach, and the work it may spend. */
+export interface DecodeLimit {
+	maxChars: number;
+	work: number;
+}
+
+export interface BoundedDecode {
+	text: string | undefined;
+	/** Token bytes read plus characters produced, charged even when the decode failed or was refused. */
+	work: number;
+	/** True when a limit stopped the decode before it finished. */
+	refused: boolean;
+}
+
+const UNBOUNDED: DecodeLimit = { maxChars: Infinity, work: Infinity };
+
+/**
+ * `decodeFormula` that stops as soon as an intermediate text passes `limit.maxChars` or the work
+ * spent passes `limit.work`, so a refused decode costs about the limit rather than its full expansion.
+ */
+export function decodeFormulaBounded(
+	rgce: Uint8Array,
+	extra: Uint8Array,
+	context: PtgContext,
+	options: PtgOptions,
+	limit: DecodeLimit,
+): BoundedDecode {
+	const meter = { used: 0, read: 0 };
+	try {
+		const text = decode(rgce, new ByteReader(extra), context, options, limit, meter);
+		return { text, work: meter.used + meter.read, refused: false };
+	} catch (error) {
+		return { text: undefined, work: meter.used + meter.read, refused: error instanceof Refused };
+	}
+}
+
 class Unsupported extends Error {}
+class Refused extends Error {}
 
 function decode(
 	rgce: Uint8Array,
 	extra: ByteReader,
 	context: PtgContext,
 	options: PtgOptions,
+	limit: DecodeLimit,
+	meter: { used: number; read: number },
 ): string | undefined {
 	const reader = new ByteReader(rgce);
 	const stack: string[] = [];
+	// Characters produced so far plus token bytes read; checked at every token and every result.
+	const note = (text: string): string => {
+		meter.used += text.length + 1;
+		if (text.length > limit.maxChars || meter.used + reader.pos > limit.work) {
+			meter.read = reader.pos;
+			throw new Refused();
+		}
+		return text;
+	};
 	let space = '';
 	let closeSpace = '';
 	const pop = (): string => {
@@ -73,7 +121,7 @@ function decode(
 		return value;
 	};
 	const push = (text: string): void => {
-		stack.push(space + text);
+		stack.push(note(space + text));
 		space = '';
 	};
 	const call = (name: string, argc: number): void => {
@@ -94,12 +142,14 @@ function decode(
 		return `${sheet}!`;
 	};
 	while (reader.remaining > 0) {
+		meter.read = reader.pos;
+		if (meter.used + reader.pos > limit.work) throw new Refused();
 		const ptg = reader.u8();
 		if (ptg >= 0x03 && ptg <= 0x11) {
 			const right = pop();
 			const left = pop();
 			const symbol = BINARY[ptg] ?? '';
-			stack.push(`${left}${space}${symbol}${right}`);
+			stack.push(note(`${left}${space}${symbol}${right}`));
 			space = '';
 			continue;
 		}
@@ -111,7 +161,7 @@ function decode(
 				push(`-${pop()}`);
 				continue;
 			case 0x14:
-				stack.push(`${pop()}${space}%`);
+				stack.push(note(`${pop()}${space}%`));
 				space = '';
 				continue;
 			case 0x15:
@@ -253,6 +303,7 @@ function decode(
 				return undefined;
 		}
 	}
+	meter.read = reader.pos;
 	return stack.length === 1 ? stack[0] : undefined;
 }
 
