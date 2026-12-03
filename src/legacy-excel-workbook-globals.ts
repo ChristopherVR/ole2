@@ -80,6 +80,8 @@ export interface XlsGlobals {
 	structureLocked: boolean;
 	unsupported: string[];
 	context: PtgContext;
+	/** Decoded-formula characters left for the whole workbook (shared-formula fan-out guard). */
+	formulaBudget?: { remaining: number };
 }
 
 const STATES: readonly XlsSheetState[] = ['visible', 'hidden', 'veryHidden'];

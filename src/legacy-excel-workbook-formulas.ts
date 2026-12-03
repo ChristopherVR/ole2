@@ -50,14 +50,33 @@ export function formulaValue(data: Uint8Array): XlsCell['value'] | 'string' {
 	return new ByteReader(data, 6).f64();
 }
 
+/** Decoded formula characters one workbook may produce: generous for real files, linear in the stream. */
+export function formulaBudgetFor(streamLength: number): { remaining: number } {
+	return { remaining: Math.max(4_000_000, streamLength * 64) };
+}
+
+function inRange(range: XlsRange, cell: XlsCell): boolean {
+	return (
+		cell.row >= range.firstRow &&
+		cell.row <= range.lastRow &&
+		cell.col >= range.firstCol &&
+		cell.col <= range.lastCol
+	);
+}
+
 export function resolveFormulas(
 	formulas: PendingFormula[],
 	shared: Map<string, FormulaDefinition>,
 	arrays: Map<string, FormulaDefinition>,
 	globals: XlsGlobals,
 ): void {
+	const budget = (globals.formulaBudget ??= formulaBudgetFor(0));
 	for (const { cell, rgce, extra } of formulas) {
 		let text: string | undefined;
+		if (budget.remaining <= 0) {
+			cell.formulaUndecoded = true;
+			continue;
+		}
 		if (rgce.length === 5 && rgce[0] === 0x01) {
 			const anchor = new ByteReader(rgce, 1);
 			const key = `${anchor.u16()},${anchor.u16()}`;
@@ -67,7 +86,7 @@ export function resolveFormulas(
 				if (array.range.firstRow !== cell.row || array.range.firstCol !== cell.col) continue;
 				cell.arrayRange = array.range;
 				text = decodeFormula(array.rgce, array.extra, globals.context, cell);
-			} else if (definition) {
+			} else if (definition && inRange(definition.range, cell)) {
 				cell.sharedFormula = true;
 				text = decodeFormula(definition.rgce, definition.extra, globals.context, {
 					row: cell.row,
@@ -77,6 +96,9 @@ export function resolveFormulas(
 			}
 		} else text = decodeFormula(rgce, extra, globals.context, cell);
 		if (text === undefined) cell.formulaUndecoded = true;
-		else cell.formula = text;
+		else {
+			budget.remaining -= text.length + 1;
+			cell.formula = text;
+		}
 	}
 }
