@@ -17,15 +17,23 @@ const rec = (ver: number, type: number, body: Uint8Array) => {
 	return out;
 };
 
-/** A deck with no Current User stream whose SlideListWithText names one slide `atoms` times. */
-function aliasedSlides(atoms: number, slideBody: Uint8Array): Uint8Array {
+/**
+ * A deck with no Current User stream whose SlideListWithText names one slide `atoms` times.
+ * With `distinctIds` every atom names a different persist id, all mapped to the one slide offset.
+ */
+function aliasedSlides(atoms: number, slideBody: Uint8Array, distinctIds = false): Uint8Array {
 	const slide = rec(0xf, 0x3ee, slideBody);
-	const persist = new Uint8Array(20);
-	new DataView(persist.buffer).setUint32(0, 2, true);
-	const doc = rec(0xf, 0x3e8, rec(0xf, 0x0ff0, cat(Array.from({ length: atoms }, () => rec(0, 0x3f3, persist)))));
-	const directory = new Uint8Array(12);
+	const persistAtom = (id: number) => {
+		const persist = new Uint8Array(20);
+		new DataView(persist.buffer).setUint32(0, id, true);
+		return rec(0, 0x3f3, persist);
+	};
+	const doc = rec(0xf, 0x3e8, rec(0xf, 0x0ff0, cat(Array.from({ length: atoms }, (_, i) => persistAtom(distinctIds ? 2 + i : 2)))));
+	const ids = distinctIds ? atoms : 1;
+	const directory = new Uint8Array(4 + 4 * (ids + 1));
 	const dv = new DataView(directory.buffer);
-	dv.setUint32(0, 1 | (2 << 20), true); dv.setUint32(4, slide.length, true); dv.setUint32(8, 0, true);
+	dv.setUint32(0, 1 | ((ids + 1) << 20), true); dv.setUint32(4, slide.length, true);
+	// Persist ids 2.. all resolve to the slide at offset 0 (the rest of the directory is zeroed).
 	const dirAtom = rec(0, 0x1772, directory);
 	const edit = new Uint8Array(0x1c);
 	const ev = new DataView(edit.buffer);
@@ -43,9 +51,45 @@ describe('PPT text salvage amplification', () => {
 		expect(result.slides[3999]?.[0]).toHaveLength(100_000);
 	});
 
+	it('extracts one slide once when distinct persist ids alias its offset', () => {
+		// Unfixed, 2,000 ids x one 100,000-character slide took ~5 s: the cache was keyed by id.
+		const result = salvagePptText(aliasedSlides(2000, rec(0, 0x0fa0, new Uint8Array(200_000).fill(0x41)), true));
+		expect(result.mode).toBe('persist-scan');
+		expect(result.slides).toHaveLength(2000);
+		expect(result.slides[1999]?.[0]).toBe(result.slides[0]?.[0]);
+	});
+
 	it('refuses output beyond the salvage budget', () => {
 		// 1,100 atoms x 1,000 text blocks is 1.1 million blocks from a ~120 KB file.
 		const body = cat(Array.from({ length: 1000 }, () => rec(0, 0x0fa0, new Uint8Array(2).fill(0x41))));
 		expect(() => salvagePptText(aliasedSlides(1100, body))).toThrow(PptTextError);
+	});
+});
+
+/** `edits` chained UserEditAtoms, each with an empty PersistDirectoryAtom and no document persist id. */
+function editChain(edits: number): Uint8Array {
+	const parts: Uint8Array[] = [];
+	let at = 0;
+	let previous = 0;
+	for (let i = 0; i < edits; i++) {
+		const dirAtom = rec(0, 0x1772, new Uint8Array(0));
+		const edit = new Uint8Array(0x1c);
+		const ev = new DataView(edit.buffer);
+		ev.setUint8(7, 3); ev.setUint32(8, previous, true); ev.setUint32(12, at, true); ev.setUint32(16, 1, true);
+		previous = at + dirAtom.length;
+		parts.push(dirAtom, rec(0, 0xff5, edit));
+		at += dirAtom.length + 8 + edit.length;
+	}
+	return new Uint8Array(buildOle2(new Map([['PowerPoint Document', cat(parts)]])));
+}
+
+describe('PPT text salvage persist scan', () => {
+	it('tries only the newest UserEditAtom candidates of a long chain', () => {
+		// Unfixed, every candidate re-walked its whole chain: 20,000 edits (888 KB) took ~7 s.
+		const result = salvagePptText(editChain(2000));
+		expect(result.mode).toBe('record-scan');
+		const tried = result.diagnostics.filter((line) => line.startsWith('UserEditAtom at '));
+		expect(tried.length).toBeLessThanOrEqual(64);
+		expect(result.diagnostics.some((line) => line.includes('newest 64 of 2000'))).toBe(true);
 	});
 });
