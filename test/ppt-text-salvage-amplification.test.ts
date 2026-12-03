@@ -92,4 +92,38 @@ describe('PPT text salvage persist scan', () => {
 		expect(tried.length).toBeLessThanOrEqual(64);
 		expect(result.diagnostics.some((line) => line.includes('newest 64 of 2000'))).toBe(true);
 	});
+
+	it('shares one work allowance across candidates that re-walk a large shared suffix', () => {
+		// One base edit whose directory holds 300,000 entries (1.2 MB), then 64 more edits. Every
+		// candidate re-walks the base, so unfixed that is 64 full parses (scaled to 1M entries, 12-29 s).
+		const pad = rec(0, 0x1000, new Uint8Array(0));
+		const runs = Array.from({ length: 74 }, (_, run) => {
+			const part = new Uint8Array(4 + 4 * 4000);
+			new DataView(part.buffer).setUint32(0, (run * 4000 + 1) | (4000 << 20), true);
+			return part;
+		});
+		const baseDir = rec(0, 0x1772, cat(runs));
+		const edits: Uint8Array[] = [pad, baseDir];
+		const userEdit = (previous: number, directory: number) => {
+			const edit = new Uint8Array(0x1c);
+			const ev = new DataView(edit.buffer);
+			ev.setUint8(7, 3); ev.setUint32(8, previous, true); ev.setUint32(12, directory, true); ev.setUint32(16, 1, true);
+			return rec(0, 0xff5, edit);
+		};
+		let offset = pad.length + baseDir.length;
+		edits.push(userEdit(0, pad.length));
+		let last = offset;
+		offset += 8 + 0x1c;
+		for (let i = 0; i < 64; i++) {
+			const dir = rec(0, 0x1772, new Uint8Array(0));
+			edits.push(dir, userEdit(last, offset));
+			last = offset + dir.length;
+			offset = last + 8 + 0x1c;
+		}
+		const stream = new Uint8Array(buildOle2(new Map([['PowerPoint Document', cat(edits)]])));
+		const result = salvagePptText(stream);
+		expect(result.mode).toBe('record-scan');
+		expect(result.diagnostics.some((line) => line.includes('Persist scan stopped'))).toBe(true);
+		expect(result.diagnostics.filter((line) => line.startsWith('UserEditAtom at ')).length).toBeLessThan(16);
+	});
 });

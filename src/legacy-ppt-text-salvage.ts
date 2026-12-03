@@ -87,14 +87,20 @@ function persistScan(view: DataView, currentUserOffset: number | undefined, diag
 	if (currentUserOffset !== undefined && !candidates.includes(currentUserOffset)) candidates.push(currentUserOffset);
 	candidates.sort((a, b) => a - b);
 	const budget = scanBudget(view.byteLength);
+	// Every candidate re-walks its chain suffix, so the walks share one work allowance.
+	const work = { remaining: Math.max(2_000_000, view.byteLength) };
 	const oldest = Math.max(0, candidates.length - MAX_CANDIDATES);
 	if (oldest > 0) diagnostics.push(`Only the newest ${MAX_CANDIDATES} of ${candidates.length} UserEditAtoms were tried`);
 	for (let i = candidates.length - 1; i >= oldest; i--) {
 		let chain;
 		try {
-			chain = buildPersistDirectory(view, candidates[i]!);
+			chain = buildPersistDirectory(view, candidates[i]!, { work });
 		} catch (error) {
 			diagnostics.push(`UserEditAtom at ${candidates[i]}: ${(error as Error).message}`);
+			if (work.remaining < 0) {
+				diagnostics.push('Persist scan stopped: save history exceeds the processing limit');
+				break;
+			}
 			continue;
 		}
 		if (chain.currentEdit.encryptSessionPersistIdRef !== undefined) throw new PptTextError('encrypted', 'Encrypted PPT text is unsupported');
