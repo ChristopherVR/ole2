@@ -50,9 +50,16 @@ export function formulaValue(data: Uint8Array): XlsCell['value'] | 'string' {
 	return new ByteReader(data, 6).f64();
 }
 
-/** Decoded formula characters one workbook may produce: generous for real files, linear in the stream. */
+/** Longest formula Excel itself accepts (characters); a longer decode is reported undecoded. */
+export const MAX_FORMULA_CHARS = 8192;
+
+/**
+ * Work one workbook may spend decoding formulas: token bytes read plus characters produced, for
+ * every attempt whether or not it succeeds. Generous for real files, linear in the stream, and
+ * capped because decoded strings are retained (as ropes, tens of bytes per character).
+ */
 export function formulaBudgetFor(streamLength: number): { remaining: number } {
-	return { remaining: Math.max(4_000_000, streamLength * 64) };
+	return { remaining: Math.min(32_000_000, Math.max(4_000_000, streamLength * 8)) };
 }
 
 function inRange(range: XlsRange, cell: XlsCell): boolean {
@@ -85,17 +92,22 @@ export function resolveFormulas(
 			if (array) {
 				if (array.range.firstRow !== cell.row || array.range.firstCol !== cell.col) continue;
 				cell.arrayRange = array.range;
+				budget.remaining -= array.rgce.length + array.extra.length + 1;
 				text = decodeFormula(array.rgce, array.extra, globals.context, cell);
 			} else if (definition && inRange(definition.range, cell)) {
 				cell.sharedFormula = true;
+				budget.remaining -= definition.rgce.length + definition.extra.length + 1;
 				text = decodeFormula(definition.rgce, definition.extra, globals.context, {
 					row: cell.row,
 					col: cell.col,
 					shared: true,
 				});
 			}
-		} else text = decodeFormula(rgce, extra, globals.context, cell);
-		if (text === undefined) cell.formulaUndecoded = true;
+		} else {
+			budget.remaining -= rgce.length + extra.length + 1;
+			text = decodeFormula(rgce, extra, globals.context, cell);
+		}
+		if (text === undefined || text.length > MAX_FORMULA_CHARS) cell.formulaUndecoded = true;
 		else {
 			budget.remaining -= text.length + 1;
 			cell.formula = text;
