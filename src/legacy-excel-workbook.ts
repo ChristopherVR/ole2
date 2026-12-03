@@ -18,6 +18,7 @@
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
 import { readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
+import { formulaBudgetFor } from './legacy-excel-workbook-formulas.js';
 import { parseSheet } from './legacy-excel-workbook-sheet.js';
 import { parseOle2 } from './ole2-parser-read.js';
 import { OLE_MAGIC } from './ole2-parser-types.js';
@@ -74,6 +75,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 	const records = readXlsRecords(stream);
 	if (records.length === 0) throw new XlsReadError('corrupt', 'The workbook stream is empty.');
 	const globals = parseGlobals(records);
+	globals.formulaBudget = formulaBudgetFor(stream.length);
 
 	const unsupported = [...globals.unsupported];
 	if (
