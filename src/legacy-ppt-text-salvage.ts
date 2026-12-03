@@ -36,6 +36,11 @@ interface Rec { type: number; ver: number; data: number; end: number }
 const MAX_DEPTH = 64;
 /** Text blocks one salvage may return across all slides (real decks hold thousands). */
 const MAX_SALVAGED_TEXTS = 1_048_576;
+/** Newest UserEditAtom candidates one scan walks; each walk follows a chain of up to 10,000 edits. */
+const MAX_CANDIDATES = 64;
+/** Bytes of records one salvage may visit: a few passes over the stream plus slack for tiny files. */
+const scanBudget = (streamLength: number) => ({ remaining: streamLength * 4 + 1_048_576 });
+interface ScanBudget { remaining: number }
 
 function recordAt(view: DataView, at: number, end: number): Rec | undefined {
 	if (end - at < 8) return undefined;
@@ -64,13 +69,15 @@ function atomText(view: DataView, rec: Rec): string | undefined {
 	else return undefined;
 	return tidy(text);
 }
-function containerText(view: DataView, container: Rec, depth = 0): string[] {
+function containerText(view: DataView, container: Rec, budget: ScanBudget, depth = 0): string[] {
 	if (depth > MAX_DEPTH) return [];
 	const out: string[] = [];
 	for (const rec of records(view, container.data, container.end)) {
+		budget.remaining -= rec.ver === 0xf ? 8 : rec.end - rec.data + 8;
+		if (budget.remaining < 0) throw new PptTextError('corrupt', 'Salvaged text exceeds the processing limit');
 		const text = atomText(view, rec);
 		if (text !== undefined) out.push(text);
-		else if (rec.ver === 0xf || rec.type === OA.ClientTextbox) for (const text of containerText(view, rec, depth + 1)) out.push(text);
+		else if (rec.ver === 0xf || rec.type === OA.ClientTextbox) for (const text of containerText(view, rec, budget, depth + 1)) out.push(text);
 	}
 	return out;
 }
@@ -79,7 +86,10 @@ function persistScan(view: DataView, currentUserOffset: number | undefined, diag
 	const candidates = records(view, 0, view.byteLength).filter((rec) => rec.type === RT.UserEditAtom).map((rec) => rec.data - 8);
 	if (currentUserOffset !== undefined && !candidates.includes(currentUserOffset)) candidates.push(currentUserOffset);
 	candidates.sort((a, b) => a - b);
-	for (let i = candidates.length - 1; i >= 0; i--) {
+	const budget = scanBudget(view.byteLength);
+	const oldest = Math.max(0, candidates.length - MAX_CANDIDATES);
+	if (oldest > 0) diagnostics.push(`Only the newest ${MAX_CANDIDATES} of ${candidates.length} UserEditAtoms were tried`);
+	for (let i = candidates.length - 1; i >= oldest; i--) {
 		let chain;
 		try {
 			chain = buildPersistDirectory(view, candidates[i]!);
@@ -105,9 +115,9 @@ function persistScan(view: DataView, currentUserOffset: number | undefined, diag
 				const offset = chain.directory.get(current.persistId);
 				const slide = offset === undefined ? undefined : recordAt(view, offset, view.byteLength);
 				if (slide?.type === RT.Slide) {
-					// Many persist atoms may name one slide; extract its text once and share the strings.
-					let texts = slideTexts.get(current.persistId);
-					if (!texts) slideTexts.set(current.persistId, (texts = containerText(view, slide)));
+					// Many persist ids may name one slide record; extract its text once and share the strings.
+					let texts = slideTexts.get(offset!);
+					if (!texts) slideTexts.set(offset!, (texts = containerText(view, slide, budget)));
 					emitted += texts.length;
 					if (emitted > MAX_SALVAGED_TEXTS) throw new PptTextError('corrupt', 'Salvaged text exceeds the processing limit');
 					for (const text of texts) current.texts.push(text);
@@ -163,9 +173,10 @@ export function salvagePptText(input: Uint8Array): PptSalvagedText {
 	const scanned = persistScan(view, currentUserOffset, diagnostics);
 	if (scanned?.length) return { mode: 'persist-scan', slides: scanned, diagnostics };
 
+	const budget = scanBudget(view.byteLength);
 	const slides = records(view, 0, view.byteLength)
 		.filter((rec) => rec.type === RT.Slide)
-		.map((rec) => containerText(view, rec));
+		.map((rec) => containerText(view, rec, budget));
 	diagnostics.push('record-scan: slides are in stream order and may include superseded saves');
 	return { mode: 'record-scan', slides, diagnostics };
 }
