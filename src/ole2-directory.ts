@@ -69,6 +69,9 @@ function decodeSlot(dir: Uint8Array, id: number, majorVersion: number, warnings:
 	};
 }
 
+/** Real files nest storages a handful of levels; deeper trees are hostile. */
+export const MAX_DIRECTORY_DEPTH = 128;
+
 /**
  * Decode every directory slot and resolve storage paths. Stale slots that no
  * storage reaches are kept (lenient) or rejected (strict); a reachable slot
@@ -114,6 +117,8 @@ export function readDirectory(
 		const { id, parent } = pending.pop()!;
 		const slot = slots[id]!;
 		if (!slot.nameValid) throw new Ole2ParseError('Invalid directory entry name');
+		// Each entry stores its full path, so a deep chain costs O(depth^2) memory.
+		if (parent.entry.path!.length >= MAX_DIRECTORY_DEPTH) throw new Ole2ParseError('Directory tree is nested too deeply');
 		slot.entry.parentId = parent.id;
 		slot.entry.path = [...parent.entry.path!, slot.entry.name];
 		push(slot.entry.leftSiblingId, parent, id);
