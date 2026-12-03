@@ -122,6 +122,9 @@ function scanStory(
 		if (++counters.paragraphs > ctx.limits.maxParagraphs) throw new DocResourceLimitError('DOC paragraph count exceeds the processing limit');
 		const mark = classify(ch, paragraphInfoAt(ctx, cp));
 		const pEnd = cp + 1;
+		// sprmPItap is a 32-bit operand: without this bound one paragraph could
+		// push millions of builders (resource exhaustion from a small file).
+		if (mark.level > ctx.limits.maxNesting + 1) throw new DocResourceLimitError('DOC table nesting exceeds the processing limit');
 		if (mark.level === 0) {
 			closeTo(0);
 		} else {

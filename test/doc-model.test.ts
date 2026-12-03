@@ -310,3 +310,19 @@ describe('readDocModel: limits and hostile input', () => {
 		expect(defined).toBeGreaterThan(0);
 	});
 });
+
+describe('DOC table nesting bomb (untrusted sprmPItap)', () => {
+	it('rejects a paragraph that declares millions of nested table levels', () => {
+		const input = new Uint8Array(readFileSync(new URL('./fixtures/doc/structure-table-simple.doc', import.meta.url)));
+		let patched = 0;
+		for (let i = 0; i + 6 <= input.length && patched < 4; i++) {
+			// sprmPItap (0x6649) with operand 1, as stored in the PAPX grpprls.
+			if (input[i] === 0x49 && input[i + 1] === 0x66 && input[i + 2] === 1 && input[i + 3] === 0 && input[i + 4] === 0 && input[i + 5] === 0) {
+				input[i + 2] = 0xff; input[i + 3] = 0xff; input[i + 4] = 0xff; input[i + 5] = 0x7f;
+				patched++;
+			}
+		}
+		expect(patched).toBeGreaterThan(0);
+		expect(() => readDocModel(input)).toThrow(DocResourceLimitError);
+	});
+});
