@@ -34,6 +34,8 @@ export interface PptSalvagedText {
 
 interface Rec { type: number; ver: number; data: number; end: number }
 const MAX_DEPTH = 64;
+/** Text blocks one salvage may return across all slides (real decks hold thousands). */
+const MAX_SALVAGED_TEXTS = 1_048_576;
 
 function recordAt(view: DataView, at: number, end: number): Rec | undefined {
 	if (end - at < 8) return undefined;
@@ -68,7 +70,7 @@ function containerText(view: DataView, container: Rec, depth = 0): string[] {
 	for (const rec of records(view, container.data, container.end)) {
 		const text = atomText(view, rec);
 		if (text !== undefined) out.push(text);
-		else if (rec.ver === 0xf || rec.type === OA.ClientTextbox) out.push(...containerText(view, rec, depth + 1));
+		else if (rec.ver === 0xf || rec.type === OA.ClientTextbox) for (const text of containerText(view, rec, depth + 1)) out.push(text);
 	}
 	return out;
 }
@@ -93,6 +95,8 @@ function persistScan(view: DataView, currentUserOffset: number | undefined, diag
 			continue;
 		}
 		const slides: string[][] = [];
+		const slideTexts = new Map<number, string[]>();
+		let emitted = 0;
 		for (const list of records(view, doc.data, doc.end)) {
 			if (list.type !== RT.SlideListWithText || (view.getUint16(list.data - 8, true) >> 4) !== 0) continue;
 			let current: { persistId: number; texts: string[] } | undefined;
@@ -100,7 +104,14 @@ function persistScan(view: DataView, currentUserOffset: number | undefined, diag
 				if (!current) return;
 				const offset = chain.directory.get(current.persistId);
 				const slide = offset === undefined ? undefined : recordAt(view, offset, view.byteLength);
-				if (slide?.type === RT.Slide) current.texts.push(...containerText(view, slide));
+				if (slide?.type === RT.Slide) {
+					// Many persist atoms may name one slide; extract its text once and share the strings.
+					let texts = slideTexts.get(current.persistId);
+					if (!texts) slideTexts.set(current.persistId, (texts = containerText(view, slide)));
+					emitted += texts.length;
+					if (emitted > MAX_SALVAGED_TEXTS) throw new PptTextError('corrupt', 'Salvaged text exceeds the processing limit');
+					for (const text of texts) current.texts.push(text);
+				}
 				else diagnostics.push(`Slide persist ${current.persistId}: missing slide container; outline text only`);
 				slides.push(current.texts);
 			};
