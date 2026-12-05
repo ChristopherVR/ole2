@@ -61,6 +61,7 @@ await writeFile(join(directory, 'fixture.vsd'), await readFile(new URL('../test/
 await writeFile(join(directory, 'fixture-native.vsd'), await readFile(new URL('../test/fixtures/vsd/native-visio16-v11.vsd', import.meta.url)));
 await writeFile(join(directory, 'fixture-literal.vsd'), await readFile(new URL('../test/fixtures/vsd/native-literal-transform.vsd', import.meta.url)));
 await writeFile(join(directory, 'fixture-hierarchy.vsd'), await readFile(new URL('../test/fixtures/vsd/native-hierarchy.vsd', import.meta.url)));
+await writeFile(join(directory, 'fixture-vbaProject.bin'), await readFile(new URL('../test/fixtures/vba/excel-vbaProject.bin', import.meta.url)));
 await writeFile(
 	join(directory, 'verify.mjs'),
 	`
@@ -74,6 +75,15 @@ const timed = buildCompoundFile([{path: ['Timed'], data: new Uint8Array([7]), cr
 const listed = listCompoundFile(timed);
 assert.equal(parseCompoundFile(buildCompoundFile(listed.nodes, listed.options)).findEntry('Timed').createdFileTime, ticks);
 assert.equal(parseCompoundFile(repairCompoundFile(timed).bytes).findEntry([]).modifiedFileTime, ticks);
+import { readVbaProject, writeVbaProject } from '@christophervr/ole2';
+import { createVbaProject, createVbaModule, VbaError } from '@christophervr/ole2/vba';
+const vbaBytes = new Uint8Array(readFileSync(new URL('./fixture-vbaProject.bin', import.meta.url)));
+const vba = readVbaProject(vbaBytes);
+assert.deepEqual(writeVbaProject(vba), vbaBytes);
+vba.modules.push(createVbaModule('procedural', 'Smoke', 'Sub Smoke(): End Sub'));
+assert(readVbaProject(writeVbaProject(vba)).modules.some(module => module.name === 'Smoke'));
+assert.equal(readVbaProject(writeVbaProject(createVbaProject({ host: 'excel' }))).modules.length, 2);
+assert.throws(() => readVbaProject(new Uint8Array(600)), VbaError);
 const sizedDoc = parseDoc(readFileSync(new URL('./fixture-size.doc', import.meta.url)));
 const sizedRun = sizedDoc.paragraphs.flatMap(p => p.runs ?? []).find(r => r.directFontSizePoints === 18);
 assert(sizedRun);

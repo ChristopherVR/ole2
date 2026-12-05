@@ -92,3 +92,20 @@ const result = resizeCompoundFileStream(bytes, ['ObjectPool', 'Workbook'], repla
 ```
 
 Success returns `{ ok: true, bytes }`; refusal returns `{ ok: false, bytes: originalInput, reason }`. Mini streams may grow, shrink, become empty or move to and from regular allocations, and existing mini IDs, root bytes and directory metadata survive root growth. Allocations are appended, so a smaller payload does not compact the physical file. Format-specific callers must update internal Office record offsets and lengths themselves. See [Limitations](./limitations.md#cfb-containers) for the supported layouts.
+
+## VBA projects
+
+The [MS-OVBA] codec is exported from the root and from the `@christophervr/ole2/vba` subpath.
+
+```ts
+const project = readVbaProject(vbaProjectBin); // or readVbaProject(xlsBytes, { storagePath: ['_VBA_PROJECT_CUR'] })
+project.modules.find(module => module.name === 'Module1')!.source += 'Sub Added()\r\nEnd Sub\r\n';
+const bytes = writeVbaProject(project);
+```
+
+- `readVbaProject(bytes | CfbStorage, { limits?, storagePath? })` reads a project root storage: `vbaProject.bin`, a `.doc` `Macros` storage, an `.xls` `_VBA_PROJECT_CUR` storage, or a `CfbStorage` handle (for example the storage inside a `.ppt` VBA atom once decompressed). It returns the dir stream information, every reference kind, the modules (kind, stream name, flags and source decoded with the project code page), the PROJECT stream properties, the protection summary and the entries it does not regenerate (designer storages, `PROJECTlk`, unknown streams), which are preserved as opaque bytes.
+- `writeVbaProject(project, { reuseOriginal?, majorVersion? })` returns the original bytes when the project is unchanged, and otherwise regenerates the dir stream, the PROJECT and PROJECTwm streams and every module stream (no performance cache, MODULEOFFSET 0), writes a version-independent `_VBA_PROJECT` stream so the host recompiles from source, drops the `__SRP_*` caches and copies preserved entries. `writeVbaProjectNodes(project)` returns the same entries as paths relative to the project storage, for splicing into a `.doc` or `.xls` container.
+- `createVbaProject({ host, name?, documentModules?, ... })` and `createVbaModule(kind, name, code)` create a minimal project and new modules with the headers the VBA editor writes.
+- `compressVbaContainer` and `decompressVbaContainer` implement [MS-OVBA] 2.4.1 exactly; the compressor reproduces the specification's examples byte for byte.
+- Reading is bounded by `VbaLimits` (`maxStreamBytes`, `maxTotalBytes`, `maxModules`, `maxReferences`, `maxRecordBytes`, `maxEntries`, `maxDepth`); malformed input, exceeded limits and invalid models throw `VbaError` with a `code`.
+- `project.protection` reports whether the project has a password, is locked for viewing or has protection bits set, from the documented CMG, DPB and GC encoding. The password hash is kept opaque; nothing attempts to recover it.

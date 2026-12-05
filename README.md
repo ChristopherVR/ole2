@@ -60,6 +60,7 @@ console.log(parseOle2(bytes, { expect: 'cfb' }).getStream('Example'));
 - **PowerPoint**: active slides, text, shapes and notes, bounded text and geometry edits, and a binary `.ppt` writer (`buildPptFile`).
 - **Visio**: version 11 pages, shapes, drawing order, transforms, text and geometry, with preserving text and transform edits.
 - **Publisher**: container inspection.
+- **VBA projects**: [MS-OVBA] compression, reading, writing and creating `vbaProject.bin` and the legacy `Macros` / `_VBA_PROJECT_CUR` storages, with module source, references and preserved designer storages (`@christophervr/ole2/vba`).
 
 Each format has a supported subset, which is documented on the site rather than here: see the [format guides](https://christophervr.github.io/ole2/formats/models) and the [limitations page](https://christophervr.github.io/ole2/limitations).
 

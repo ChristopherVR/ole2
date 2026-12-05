@@ -34,3 +34,14 @@ describe('@office-viewers/ole2 public barrel', () => {
 		expect(() => parseOle2(new Uint8Array([1, 2, 3]).buffer)).toThrow(Ole2ParseError);
 	});
 });
+
+describe('VBA codec exports', () => {
+	it('exports the VBA project API from the root barrel', async () => {
+		const root = await import('../src/index.js');
+		const subpath = await import('../src/vba.js');
+		for (const name of ['readVbaProject', 'writeVbaProject', 'writeVbaProjectNodes', 'createVbaProject', 'createVbaModule', 'compressVbaContainer', 'decompressVbaContainer', 'VbaError', 'isVbaProjectUnchanged']) {
+			expect(typeof (root as Record<string, unknown>)[name]).toBe('function');
+			expect((subpath as Record<string, unknown>)[name]).toBe((root as Record<string, unknown>)[name]);
+		}
+	});
+});
