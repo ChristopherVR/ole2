@@ -41,7 +41,8 @@ const LABELS: Readonly<Record<number, string>> = {
 	54936: 'gb18030',
 	65001: 'utf-8',
 };
-const DOUBLE_BYTE = new Set([932, 936, 949, 950]);
+const DOUBLE_BYTE = new Set([932, 936, 949, 950, 54936]);
+const GB18030 = 54936;
 
 const decoders = new Map<number, TextDecoder | null>();
 function decoderFor(codePage: number): TextDecoder | null {
@@ -50,7 +51,8 @@ function decoderFor(codePage: number): TextDecoder | null {
 	const label = LABELS[codePage];
 	if (label) {
 		try {
-			decoder = new TextDecoder(label);
+			// ignoreBOM keeps a leading U+FEFF as text, so it is written back.
+			decoder = new TextDecoder(label, { ignoreBOM: true });
 		} catch {
 			decoder = null;
 		}
@@ -71,6 +73,18 @@ export function decodeVbaText(bytes: Uint8Array, codePage: number): string {
 	return decoder ? decoder.decode(bytes) : decodeCp1252(bytes);
 }
 
+/** GB18030 maps U+10000-U+10FFFF linearly onto four-byte sequences from 0x90308130. */
+function gb18030Supplementary(char: string): number[] | undefined {
+	const codePoint = char.codePointAt(0)!;
+	if (codePoint < 0x10000) return undefined;
+	let linear = codePoint - 0x10000 + 189000;
+	const b4 = (linear % 10) + 0x30;
+	linear = Math.floor(linear / 10);
+	const b3 = (linear % 126) + 0x81;
+	linear = Math.floor(linear / 126);
+	return [Math.floor(linear / 10) + 0x81, (linear % 10) + 0x30, b3, b4];
+}
+
 const encoders = new Map<number, Map<string, number[]>>();
 /** Character -> bytes for a code page, built by inverting its decoder. */
 function encoderTable(codePage: number, decoder: TextDecoder): Map<string, number[]> {
@@ -78,13 +92,20 @@ function encoderTable(codePage: number, decoder: TextDecoder): Map<string, numbe
 	if (cached) return cached;
 	const table = new Map<string, number[]>();
 	const add = (text: string, bytes: number[]) => {
-		if (text.length && !text.includes('�') && [...text].length === 1 && !table.has(text)) table.set(text, bytes);
+		if (text.length && !text.includes('\ufffd') && [...text].length === 1 && !table.has(text)) table.set(text, bytes);
 	};
 	for (let byte = 0; byte < 0x100; byte++) add(decoder.decode(Uint8Array.of(byte)), [byte]);
 	if (DOUBLE_BYTE.has(codePage)) {
 		for (let lead = 0x81; lead < 0xff; lead++) {
 			for (let trail = 0x40; trail < 0xff; trail++) add(decoder.decode(Uint8Array.of(lead, trail)), [lead, trail]);
 		}
+	}
+	if (codePage === GB18030) {
+		// Four-byte sequences 0x81308130-0x8439FE39 cover the rest of the BMP.
+		for (let b1 = 0x81; b1 <= 0x84; b1++)
+			for (let b2 = 0x30; b2 <= 0x39; b2++)
+				for (let b3 = 0x81; b3 <= 0xfe; b3++)
+					for (let b4 = 0x30; b4 <= 0x39; b4++) add(decoder.decode(Uint8Array.of(b1, b2, b3, b4)), [b1, b2, b3, b4]);
 	}
 	encoders.set(codePage, table);
 	return table;
@@ -108,7 +129,7 @@ export function encodeVbaText(text: string, codePage: number, lossy = false): Ui
 	const table = encoderTable(codePage, decoder);
 	const out: number[] = [];
 	for (const char of text) {
-		const bytes = table.get(char);
+		const bytes = table.get(char) ?? (codePage === GB18030 ? gb18030Supplementary(char) : undefined);
 		if (bytes) out.push(...bytes);
 		else if (lossy) out.push(0x3f);
 		else throw new VbaError('unencodable-text', `Character U+${char.codePointAt(0)!.toString(16).toUpperCase()} cannot be encoded in code page ${codePage}`);

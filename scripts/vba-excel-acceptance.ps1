@@ -32,7 +32,7 @@ function New-Workbook([string]$name, [string]$bin) {
     return $target
 }
 $cases = @(
-    @{ name = 'edited'; expectCheck = "caf$([char]0xE9) 105"; expectAdd = 105; modules = @('ThisWorkbook', 'Sheet1', 'Module1', 'Counter', 'UserForm1', 'Accept') },
+    @{ name = 'edited'; expectCheck = "caf$([char]0xE9) 105"; expectAdd = 105; modules = @('ThisWorkbook', 'Sheet1', 'Module1', 'Counter', 'MainForm', 'Accept') },
     @{ name = 'fresh'; expectCheck = "caf$([char]0xE9) 6"; expectAdd = 6; modules = @('ThisWorkbook', 'Sheet1', 'Module1', 'Accept', 'Counter') }
 )
 $before = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | ForEach-Object Id)
@@ -60,7 +60,8 @@ try {
             $answer = [System.__ComObject].InvokeMember('DocumentAnswer', [Reflection.BindingFlags]::InvokeMethod, $null, $book, $null)
             $ok = ($check -eq $case.expectCheck) -and ($add -eq $case.expectAdd) -and ($answer -eq 42) -and
                 (@(Compare-Object ($case.modules | Sort-Object) ($components | Sort-Object)).Count -eq 0) -and
-                ($lines['Accept'] -like '*Public Function Check() As String*')
+                ($lines['Accept'] -like '*Public Function Check() As String*') -and
+                ($case.name -ne 'edited' -or $book.VBProject.VBComponents.Item('MainForm').Type -eq 3) # vbext_ct_MSForm
             $results += [ordered]@{ case = $case.name; ok = $ok; components = $components; check = $check; add = $add; documentAnswer = $answer; acceptLines = $lines['Accept'] }
         } finally { $book.Close($false); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($book) }
     }

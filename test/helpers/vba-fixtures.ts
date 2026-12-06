@@ -5,6 +5,10 @@ export const vbaFixture = (name: string) => new Uint8Array(readFileSync(new URL(
 
 /** Model fields that survive a write and re-read unchanged. */
 export function comparable(project: import('../../src/vba-model.js').VbaProject) {
-	const { diagnostics: _diagnostics, hasVbaProjectStream: _has, vbaProjectVersion: _version, protection, ...rest } = project;
-	return { ...rest, protection: { cmg: protection.cmg, dpb: protection.dpb, gc: protection.gc } };
+	const { report: _report, protection, modules, ...rest } = project;
+	return {
+		...rest,
+		modules: modules.map(({ originalSource: _original, ...module }) => module),
+		protection: { cmg: protection.cmg, dpb: protection.dpb, gc: protection.gc },
+	};
 }

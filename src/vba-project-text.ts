@@ -31,26 +31,28 @@ export interface VbaProjectText {
 	cmg?: string;
 	dpb?: string;
 	gc?: string;
-	extraProperties: [string, string][];
+	extraProperties: string[];
 	hostExtenders: string[];
 	workspace: string[];
 	extraSections: string[];
 }
 
 const unquote = (value: string) => (value.length >= 2 && value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value);
-const ITEM_KINDS: Readonly<Record<string, VbaModuleKind>> = { document: 'document', module: 'procedural', class: 'class', baseclass: 'designer' };
-const QUOTED: Readonly<Record<string, keyof VbaProjectText>> = {
-	id: 'id', helpfile: 'helpFile', exename32: 'exeName32', name: 'name', helpcontextid: 'helpContextId',
-	description: 'description', versioncompatible32: 'versionCompatible32', cmg: 'cmg', dpb: 'dpb', gc: 'gc',
-};
+// Maps, not object literals: a key such as `constructor` or `__proto__` must not hit the prototype.
+const ITEM_KINDS: ReadonlyMap<string, VbaModuleKind> = new Map([['document', 'document'], ['module', 'procedural'], ['class', 'class'], ['baseclass', 'designer']]);
+type QuotedField = 'id' | 'helpFile' | 'exeName32' | 'name' | 'helpContextId' | 'description' | 'versionCompatible32' | 'cmg' | 'dpb' | 'gc';
+const QUOTED: ReadonlyMap<string, QuotedField> = new Map([
+	['id', 'id'], ['helpfile', 'helpFile'], ['exename32', 'exeName32'], ['name', 'name'], ['helpcontextid', 'helpContextId'],
+	['description', 'description'], ['versioncompatible32', 'versionCompatible32'], ['cmg', 'cmg'], ['dpb', 'dpb'], ['gc', 'gc'],
+]);
 
-/** Parse PROJECT stream bytes in the project code page. */
+/** Parse PROJECT stream bytes in the project code page. `maxRecordBytes` bounds each line in characters. */
 export function readVbaProjectText(bytes: Uint8Array, codePage: number, limits: VbaLimits): VbaProjectText {
 	const text = decodeVbaText(bytes, codePage);
 	const out: VbaProjectText = { id: '', items: [], packages: [], extraProperties: [], hostExtenders: [], workspace: [], extraSections: [] };
 	let section: 'properties' | 'host' | 'workspace' | 'other' = 'properties';
 	for (const line of text.split(/\r\n|\r|\n/)) {
-		if (line.length > limits.maxRecordBytes) throw new VbaError('limit-exceeded', 'PROJECT line exceeds maxRecordBytes');
+		if (line.length > limits.maxRecordBytes) throw new VbaError('limit-exceeded', 'PROJECT line exceeds maxRecordBytes characters');
 		const header = /^\s*\[(.*)\]\s*$/.exec(line);
 		if (header) {
 			const name = header[1]!.trim().toLowerCase();
@@ -63,23 +65,26 @@ export function readVbaProjectText(bytes: Uint8Array, codePage: number, limits: 
 		if (section === 'host') { out.hostExtenders.push(line); continue; }
 		if (section === 'workspace') { out.workspace.push(line); continue; }
 		const equals = line.indexOf('=');
-		if (equals <= 0) { out.extraProperties.push([line, '']); continue; }
+		if (equals <= 0) { out.extraProperties.push(line); continue; }
 		const key = line.slice(0, equals);
 		const value = line.slice(equals + 1);
 		const lower = key.trim().toLowerCase();
-		const kind = ITEM_KINDS[lower];
+		const kind = ITEM_KINDS.get(lower);
+		const field = QUOTED.get(lower);
 		if (kind === 'document') {
 			const slash = value.lastIndexOf('/');
 			out.items.push(slash < 0 ? { kind, name: value } : { kind, name: value.slice(0, slash), documentTypeLibVersion: value.slice(slash + 1) });
 		} else if (kind) out.items.push({ kind, name: value });
 		else if (lower === 'package') out.packages.push(value);
-		else if (QUOTED[lower]) (out as unknown as Record<string, string>)[QUOTED[lower]!] = unquote(value);
-		else out.extraProperties.push([key, value]);
+		else if (field) out[field] = unquote(value);
+		else out.extraProperties.push(line);
 	}
 	if (!out.id) throw new VbaError('malformed-project', 'PROJECT stream has no ID property');
 	return out;
 }
 
+const GUID = /^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$/;
+const quotable = (value: string) => !/["\r\n]/.test(value);
 const single = (value: string, what: string, quoted: boolean) => {
 	if (/[\r\n]/.test(value) || (quoted && value.includes('"'))) {
 		throw new VbaError('invalid-model', `${what} cannot contain line breaks${quoted ? ' or double quotes' : ''}`);
@@ -89,7 +94,8 @@ const single = (value: string, what: string, quoted: boolean) => {
 
 /** Serialise the PROJECT stream for a project (modules decide the item lines). */
 export function writeVbaProjectText(project: VbaProject): Uint8Array {
-	const lines: string[] = [`ID="${single(project.projectId, 'Project ID', true)}"`];
+	if (!GUID.test(project.projectId)) throw new VbaError('invalid-model', `Project ID ${JSON.stringify(project.projectId)} must be a braced GUID`);
+	const lines: string[] = [`ID="${project.projectId}"`];
 	const named = (kind: VbaModuleKind) => project.modules.filter(module => module.kind === kind);
 	for (const module of named('document')) lines.push(`Document=${module.name}/${single(module.documentTypeLibVersion ?? '&H00000000', 'DocTlibVer', false)}`);
 	for (const module of named('procedural')) lines.push(`Module=${module.name}`);
@@ -97,13 +103,14 @@ export function writeVbaProjectText(project: VbaProject): Uint8Array {
 	for (const item of project.packages) lines.push(`Package=${single(item, 'Package', false)}`);
 	for (const module of named('designer')) lines.push(`BaseClass=${module.name}`);
 	const { info } = project;
-	if (info.helpFile) lines.push(`HelpFile="${single(info.helpFile, 'Help file', true)}"`);
+	// HelpFile and Description are optional copies of dir values; text the quoted form cannot hold is left to the dir stream.
+	if (info.helpFile && quotable(info.helpFile)) lines.push(`HelpFile="${info.helpFile}"`);
 	if (project.exeName32 !== undefined) lines.push(`ExeName32="${single(project.exeName32, 'ExeName32', true)}"`);
 	lines.push(`Name="${single(info.name, 'Project name', true)}"`);
 	lines.push(`HelpContextID="${info.helpContext}"`);
-	if (info.docString) lines.push(`Description="${single(info.docString, 'Description', true)}"`);
+	if (info.docString && quotable(info.docString)) lines.push(`Description="${info.docString}"`);
 	if (project.versionCompatible32 !== undefined) lines.push(`VersionCompatible32="${single(project.versionCompatible32, 'VersionCompatible32', true)}"`);
-	for (const [key, value] of project.extraProperties) lines.push(single(value ? `${key}=${value}` : key, 'PROJECT property', false));
+	for (const line of project.extraProperties) lines.push(single(line, 'PROJECT property', false));
 	const { cmg, dpb, gc } = project.protection;
 	lines.push(`CMG="${single(cmg, 'CMG', true)}"`, `DPB="${single(dpb, 'DPB', true)}"`, `GC="${single(gc, 'GC', true)}"`);
 	lines.push('', '[Host Extender Info]', ...project.hostExtenders.map(line => single(line, 'Host extender', false)));
@@ -126,7 +133,7 @@ export function readVbaProjectWm(bytes: Uint8Array, codePage: number, limits: Vb
 		let wide = end + 1;
 		while (wide + 1 < bytes.length && !(bytes[wide] === 0 && bytes[wide + 1] === 0)) wide += 2;
 		if (wide + 1 >= bytes.length) throw new VbaError('malformed-project', 'Unterminated PROJECTwm Unicode name');
-		names.set(mbcs, new TextDecoder('utf-16le').decode(bytes.subarray(end + 1, wide)));
+		names.set(mbcs, new TextDecoder('utf-16le', { ignoreBOM: true }).decode(bytes.subarray(end + 1, wide)));
 		at = wide + 2;
 	}
 	return names;

@@ -2,14 +2,16 @@
  * Flattens a VBA project root storage, given as compound-file bytes (with an
  * optional storage path such as `['Macros']` or `['_VBA_PROJECT_CUR']`) or
  * as a live `CfbStorage`, into entries relative to that storage. Uses the
- * package's CFB reader; the walk is bounded by entry count, depth and bytes.
+ * package's CFB reader and reads only the streams below the project
+ * storage; the walk is bounded by entry count, depth and bytes, and any
+ * container failure surfaces as `VbaError('malformed-storage')`.
  *
  * @module vba-storage
  */
 
 import type { CfbStorage } from './cfb-storage.js';
-import { listCompoundFile } from './ole2-tree-write.js';
-import { ENTRY_TYPE_STORAGE, ENTRY_TYPE_STREAM } from './ole2-parser-types.js';
+import { parseOle2 } from './ole2-parser-read.js';
+import { ENTRY_TYPE_ROOT, ENTRY_TYPE_STORAGE, ENTRY_TYPE_STREAM, type Ole2DirectoryEntry } from './ole2-parser-types.js';
 import { VbaError, type VbaBudget } from './vba-limits.js';
 import type { VbaPreservedEntry } from './vba-model.js';
 
@@ -20,7 +22,7 @@ export interface VbaStorageTree {
 	original?: Uint8Array;
 }
 
-const upper = (path: readonly string[]) => path.map(name => name.toUpperCase());
+const upper = (path: readonly string[]) => path.map(name => name.toUpperCase()).join('/');
 const nonZero = (clsid: Uint8Array | undefined) => (clsid && clsid.some(byte => byte !== 0) ? new Uint8Array(clsid) : undefined);
 
 function entry(path: string[], data: Uint8Array | undefined, clsid: Uint8Array | undefined, stateBits: number | undefined): VbaPreservedEntry {
@@ -32,60 +34,78 @@ function entry(path: string[], data: Uint8Array | undefined, clsid: Uint8Array |
 	return out;
 }
 
-/** Read the project storage from compound-file bytes. */
-export function vbaTreeFromBytes(input: Uint8Array | ArrayBuffer, storagePath: readonly string[], budget: VbaBudget): VbaStorageTree {
-	const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-	let listed: ReturnType<typeof listCompoundFile>;
+/** Run a container operation, reporting any non-VBA failure as a malformed storage. */
+export function containerCall<T>(what: string, operation: () => T): T {
 	try {
-		listed = listCompoundFile(bytes);
+		return operation();
 	} catch (error) {
-		throw new VbaError('malformed-storage', `Not a readable compound file: ${error instanceof Error ? error.message : String(error)}`);
+		if (error instanceof VbaError) throw error;
+		throw new VbaError('malformed-storage', `${what}: ${error instanceof Error ? error.message : String(error)}`);
 	}
-	const prefix = upper(storagePath);
-	const inside = listed.nodes.filter(node => node.path.length > prefix.length && prefix.every((name, index) => node.path[index]!.toUpperCase() === name));
-	if (prefix.length && !listed.nodes.some(node => node.path.length === prefix.length && upper(node.path).join('/') === prefix.join('/') && !node.data)) {
-		throw new VbaError('missing-stream', `No storage ${storagePath.join('/')} in the compound file`);
-	}
-	const { limits } = budget;
-	if (inside.length > limits.maxEntries) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxEntries');
-	const entries: VbaPreservedEntry[] = [];
-	for (const node of inside) {
-		const path = node.path.slice(prefix.length);
-		if (path.length > limits.maxDepth) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxDepth');
-		if (node.data) budget.charge(node.data.length, path.join('/'));
-		entries.push(entry(path, node.data, node.clsid, node.stateBits));
-	}
-	const container = prefix.length ? listed.nodes.find(node => upper(node.path).join('/') === prefix.join('/')) : undefined;
-	const rootClsid = nonZero(prefix.length ? container?.clsid : listed.options.rootClsid);
-	return { entries, ...(rootClsid ? { rootClsid } : {}), ...(prefix.length ? {} : { original: new Uint8Array(bytes) }) };
+}
+
+/** Read the project storage from compound-file bytes, reading only the streams below it. */
+export function vbaTreeFromBytes(bytes: Uint8Array, storagePath: readonly string[], budget: VbaBudget): VbaStorageTree {
+	return containerCall('Not a readable compound file', () => {
+		const file = parseOle2(bytes);
+		const container = file.findEntry(storagePath);
+		if (!container || (container.type !== ENTRY_TYPE_STORAGE && container.type !== ENTRY_TYPE_ROOT)) {
+			throw new VbaError('missing-stream', `No storage ${storagePath.join('/') || '(root)'} in the compound file`);
+		}
+		const prefix = container.path ?? [];
+		const prefixKey = upper(prefix);
+		const { limits } = budget;
+		const inside: Ole2DirectoryEntry[] = [];
+		for (const item of file.entries) {
+			if (!item.path || item.path.length <= prefix.length || upper(item.path.slice(0, prefix.length)) !== prefixKey) continue;
+			if (item.type !== ENTRY_TYPE_STORAGE && item.type !== ENTRY_TYPE_STREAM) continue;
+			if (inside.length >= limits.maxEntries) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxEntries');
+			if (item.path.length - prefix.length > limits.maxDepth) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxDepth');
+			inside.push(item);
+		}
+		const entries = inside.map(item => {
+			const path = item.path!.slice(prefix.length);
+			if (item.type !== ENTRY_TYPE_STREAM) return entry(path, undefined, item.clsid, item.stateBits);
+			// Charge the declared size before reading the stream.
+			budget.charge(item.size, path.join('/'));
+			const data = file.getStreamById(item.id);
+			if (!data) throw new VbaError('malformed-storage', `Stream ${path.join('/')} cannot be read`);
+			return entry(path, data, item.clsid, item.stateBits);
+		});
+		const rootClsid = nonZero(container.clsid);
+		return { entries, ...(rootClsid ? { rootClsid } : {}), ...(prefix.length ? {} : { original: new Uint8Array(bytes) }) };
+	});
 }
 
 /** Read the project storage from a live `CfbStorage` handle. */
 export function vbaTreeFromStorage(storage: CfbStorage, budget: VbaBudget): VbaStorageTree {
-	const { limits } = budget;
-	const entries: VbaPreservedEntry[] = [];
-	const walk = (current: CfbStorage, path: string[]) => {
-		if (path.length >= limits.maxDepth) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxDepth');
-		for (const child of current.children) {
-			if (entries.length >= limits.maxEntries) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxEntries');
-			const childPath = [...path, child.name];
-			const meta = child.entry;
-			if (child.kind === 'storage' && meta.type === ENTRY_TYPE_STORAGE) {
-				entries.push(entry(childPath, undefined, meta.clsid, meta.stateBits));
-				walk(child, childPath);
-			} else if (child.kind === 'stream' && meta.type === ENTRY_TYPE_STREAM) {
-				budget.charge(meta.size, childPath.join('/'));
-				entries.push(entry(childPath, child.bytes, meta.clsid, meta.stateBits));
+	return containerCall('Unreadable project storage', () => {
+		const { limits } = budget;
+		const entries: VbaPreservedEntry[] = [];
+		const walk = (current: CfbStorage, path: string[]) => {
+			if (path.length >= limits.maxDepth) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxDepth');
+			for (const child of current.children) {
+				if (entries.length >= limits.maxEntries) throw new VbaError('limit-exceeded', 'VBA storage exceeds maxEntries');
+				const childPath = [...path, child.name];
+				const meta = child.entry;
+				if (child.kind === 'storage' && meta.type === ENTRY_TYPE_STORAGE) {
+					entries.push(entry(childPath, undefined, meta.clsid, meta.stateBits));
+					walk(child, childPath);
+				} else if (child.kind === 'stream' && meta.type === ENTRY_TYPE_STREAM) {
+					budget.charge(meta.size, childPath.join('/'));
+					entries.push(entry(childPath, child.bytes, meta.clsid, meta.stateBits));
+				}
 			}
-		}
-	};
-	walk(storage, []);
-	const rootClsid = nonZero(storage.entry.clsid);
-	return { entries, ...(rootClsid ? { rootClsid } : {}) };
+		};
+		walk(storage, []);
+		const rootClsid = nonZero(storage.entry.clsid);
+		return { entries, ...(rootClsid ? { rootClsid } : {}) };
+	});
 }
 
-/** Case-insensitive stream lookup in a flattened tree. */
-export function findVbaStream(entries: readonly VbaPreservedEntry[], path: readonly string[]): VbaPreservedEntry | undefined {
-	const key = upper(path).join('/');
-	return entries.find(item => item.data && upper(item.path).join('/') === key);
+/** Case-insensitive stream lookup over a flattened tree, indexed once. */
+export function vbaStreamIndex(entries: readonly VbaPreservedEntry[]): (path: readonly string[]) => Uint8Array | undefined {
+	const index = new Map<string, Uint8Array>();
+	for (const item of entries) if (item.data && !index.has(upper(item.path))) index.set(upper(item.path), item.data);
+	return path => index.get(upper(path));
 }

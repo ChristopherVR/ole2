@@ -1,23 +1,26 @@
 /**
  * Remembers what `readVbaProject` saw, so the writer can return the
- * original bytes for an unedited project and reuse a module's exact source
- * bytes while its text is unchanged.
+ * original bytes and entries for an unedited project. Keyed by object
+ * identity: a cloned project is written by regenerating (module source
+ * bytes travel on the model itself, see `VbaModule.originalSource`).
  *
  * @module vba-project-state
  */
 
-import type { VbaModule, VbaProject } from './vba-model.js';
+import { asVbaBytes } from './vba-limits.js';
+import type { VbaModule, VbaPreservedEntry, VbaProject } from './vba-model.js';
 
 interface ReadState {
 	snapshot: unknown;
+	entries: readonly VbaPreservedEntry[];
 	original?: Uint8Array;
 }
 
 const projects = new WeakMap<VbaProject, ReadState>();
-const sources = new WeakMap<VbaModule, { text: string; bytes: Uint8Array }>();
 
 function clone(value: unknown): unknown {
-	if (value instanceof Uint8Array) return new Uint8Array(value);
+	const bytes = ArrayBuffer.isView(value) ? asVbaBytes(value) : undefined;
+	if (bytes) return new Uint8Array(bytes);
 	if (Array.isArray(value)) return value.map(clone);
 	if (value && typeof value === 'object') {
 		const out: Record<string, unknown> = {};
@@ -29,8 +32,10 @@ function clone(value: unknown): unknown {
 
 function equal(a: unknown, b: unknown): boolean {
 	if (a === b) return true;
-	if (a instanceof Uint8Array || b instanceof Uint8Array) {
-		return a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, index) => byte === b[index]);
+	if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+		const x = asVbaBytes(a);
+		const y = asVbaBytes(b);
+		return x !== undefined && y !== undefined && x.length === y.length && x.every((byte, index) => byte === y[index]);
 	}
 	if (Array.isArray(a) || Array.isArray(b)) {
 		return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => equal(item, b[index]));
@@ -41,10 +46,9 @@ function equal(a: unknown, b: unknown): boolean {
 	return keysA.length === keysB.length && keysA.every(key => equal((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
 
-/** Record a freshly read project. */
-export function rememberVbaProject(project: VbaProject, sourceBytes: ReadonlyMap<VbaModule, Uint8Array>, original?: Uint8Array): void {
-	for (const [module, bytes] of sourceBytes) sources.set(module, { text: module.source, bytes });
-	projects.set(project, { snapshot: clone(project), ...(original ? { original } : {}) });
+/** Record a freshly read project with every entry of its storage. */
+export function rememberVbaProject(project: VbaProject, entries: readonly VbaPreservedEntry[], original?: Uint8Array): void {
+	projects.set(project, { snapshot: clone(project), entries: clone(entries) as VbaPreservedEntry[], ...(original ? { original } : {}) });
 }
 
 /** True when `project` was read by `readVbaProject` and has not been changed since. */
@@ -59,8 +63,16 @@ export function originalVbaProjectBytes(project: VbaProject): Uint8Array | undef
 	return state?.original && isVbaProjectUnchanged(project) ? new Uint8Array(state.original) : undefined;
 }
 
-/** The exact source bytes read for a module whose text is unchanged. */
-export function originalVbaSourceBytes(module: VbaModule): Uint8Array | undefined {
-	const state = sources.get(module);
-	return state && state.text === module.source ? state.bytes : undefined;
+/** Every storage and stream of an unchanged project as read (copies). */
+export function originalVbaProjectEntries(project: VbaProject): VbaPreservedEntry[] | undefined {
+	const state = projects.get(project);
+	return state && isVbaProjectUnchanged(project) ? (clone(state.entries) as VbaPreservedEntry[]) : undefined;
+}
+
+/** The exact source bytes read for a module whose text and code page are unchanged. */
+export function originalVbaSourceBytes(module: VbaModule, codePage: number): Uint8Array | undefined {
+	const original = module.originalSource;
+	return original && original.codePage === codePage && original.text === module.source
+		? asVbaBytes(original.bytes)
+		: undefined;
 }

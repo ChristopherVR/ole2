@@ -1,21 +1,27 @@
 /**
  * [MS-OVBA] 2.4.1 compression and decompression of a CompressedContainer.
  *
- * The compressor follows the specification's pseudocode exactly (chunking,
- * token sequences, the greedy nearest-longest match, the copy-token bit
- * count and the raw-chunk fallback), so its output matches the examples of
- * [MS-OVBA] 3.2 byte for byte. Matching uses a three-byte hash chain that
- * visits exactly the candidates the specification's backward scan could
- * accept (a match needs at least three equal bytes), nearest first, so the
- * selected copy token is unchanged.
+ * The compressor follows the specification's pseudocode (chunking, token
+ * sequences, the greedy nearest-longest match, the copy-token bit count and
+ * the raw-chunk fallback), and its output matches the examples of
+ * [MS-OVBA] 3.2 byte for byte. Matching walks a three-byte hash chain, which
+ * holds exactly the candidates the specification's backward scan could
+ * accept (a match needs three equal bytes), nearest first. To bound the
+ * work on hostile input the walk stops at the first candidate that reaches
+ * the longest length a copy token can encode, and after 256 candidates.
+ * Either bound can pick a different (still valid) copy token than the
+ * unbounded scan, only for long or highly repetitive input; any conforming
+ * decompressor reads the result.
  *
  * @module vba-compression
  */
 
-import { DEFAULT_VBA_LIMITS, VbaError } from './vba-limits.js';
+import { DEFAULT_VBA_LIMITS, VbaError, asVbaBytes } from './vba-limits.js';
 
 const CHUNK = 4096;
 const MAX_COMPRESSED_CHUNK = 4098;
+/** Hash-chain candidates examined per position. */
+const MAX_CHAIN = 256;
 
 /** Options for `decompressVbaContainer`. */
 export interface VbaDecompressOptions {
@@ -39,11 +45,11 @@ function bitCount(difference: number): number {
  * and output beyond `maxBytes` throw `VbaError`.
  */
 export function decompressVbaContainer(
-	bytes: Uint8Array,
+	input: Uint8Array,
 	options: VbaDecompressOptions = {},
 ): Uint8Array {
 	const maxBytes = options.maxBytes ?? DEFAULT_VBA_LIMITS.maxStreamBytes;
-	if (!(bytes instanceof Uint8Array)) throw new VbaError('invalid-model', 'Compressed container must be a Uint8Array');
+	const bytes = asVbaBytes(input) ?? fail('Compressed container must be a Uint8Array');
 	if (bytes.length < 1 || bytes[0] !== 0x01) fail('Compressed container signature byte must be 0x01');
 	// Output grows in chunks; a chunk never decompresses to more than 4096 bytes.
 	let out = new Uint8Array(Math.min(maxBytes, Math.max(CHUNK, bytes.length * 2)));
@@ -144,10 +150,13 @@ function compressChunk(data: Uint8Array, start: number, output: Output, chunkSta
 	const match = (): { offset: number; length: number } => {
 		indexUpTo(current);
 		if (current + 3 > decompressedEnd) return { offset: 0, length: 0 };
-		const most = decompressedEnd - current;
+		const maximumLength = (0xffff >> bitCount(current - start)) + 3;
+		// Nothing longer than the token can encode is useful, so compare only that far.
+		const most = Math.min(decompressedEnd - current, maximumLength);
 		let bestLength = 0;
 		let bestCandidate = -1;
-		for (let candidate = head.get(hash3(data, current)) ?? -1; candidate >= start; candidate = previous[candidate - start]!) {
+		let visited = 0;
+		for (let candidate = head.get(hash3(data, current)) ?? -1; candidate >= start && visited < MAX_CHAIN; candidate = previous[candidate - start]!, visited++) {
 			let length = 0;
 			while (length < most && data[current + length] === data[candidate + length]) length++;
 			if (length > bestLength) {
@@ -157,8 +166,7 @@ function compressChunk(data: Uint8Array, start: number, output: Output, chunkSta
 			}
 		}
 		if (bestLength < 3) return { offset: 0, length: 0 };
-		const maximumLength = (0xffff >> bitCount(current - start)) + 3;
-		return { offset: current - bestCandidate, length: Math.min(bestLength, maximumLength) };
+		return { offset: current - bestCandidate, length: bestLength };
 	};
 	// [MS-OVBA] 2.4.1.3.8 Compressing a TokenSequence.
 	while (current < decompressedEnd && compressedCurrent < compressedEnd) {
@@ -203,8 +211,9 @@ function compressChunk(data: Uint8Array, start: number, output: Output, chunkSta
  * Compress bytes into an [MS-OVBA] CompressedContainer (2.4.1.3.6). Empty
  * input yields the bare signature byte.
  */
-export function compressVbaContainer(bytes: Uint8Array): Uint8Array {
-	if (!(bytes instanceof Uint8Array)) throw new VbaError('invalid-model', 'Input must be a Uint8Array');
+export function compressVbaContainer(input: Uint8Array): Uint8Array {
+	const bytes = asVbaBytes(input);
+	if (!bytes) throw new VbaError('invalid-model', 'Input must be a Uint8Array');
 	const output = new Output(Math.max(16, Math.ceil(bytes.length * 1.15) + 8));
 	output.bytes[0] = 0x01;
 	let compressedCurrent = 1;

@@ -75,8 +75,19 @@ export function vbaModuleHeader(kind: VbaModuleKind, name: string, base?: string
 	return header;
 }
 
+/** Options for `createVbaModule`. */
+export interface VbaModuleSpec {
+	kind: Exclude<VbaModuleKind, 'designer'>;
+	name: string;
+	/** Code after the attribute header; line ends become CRLF. */
+	code?: string;
+	/** `Attribute VB_Base` for document and class modules. */
+	base?: string;
+}
+
 /** A new module whose source is the standard header followed by `code`. */
-export function createVbaModule(kind: Exclude<VbaModuleKind, 'designer'>, name: string, code = '', base?: string): VbaModule {
+export function createVbaModule({ kind, name, code = '', base }: VbaModuleSpec): VbaModule {
+	if (!['procedural', 'document', 'class'].includes(kind)) throw new VbaError('invalid-model', `Cannot create a ${String(kind)} module`);
 	if (!/^[\p{L}][\p{L}\p{N}_]*$/u.test(name) || name.length > 31) throw new VbaError('invalid-model', `Invalid module name ${JSON.stringify(name)}`);
 	const body = code.replace(/\r\n|\r|\n/g, '\r\n');
 	return {
@@ -107,6 +118,7 @@ export function createVbaProject(options: VbaCreateOptions): VbaProject {
 	const { host } = options;
 	if (!['excel', 'word', 'powerpoint', 'visio'].includes(host)) throw new VbaError('invalid-model', `Unknown VBA host ${String(host)}`);
 	const projectId = options.projectId ?? '{00000000-0000-0000-0000-000000000000}';
+	if (!/^\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$/.test(projectId)) throw new VbaError('invalid-model', 'projectId must be a braced GUID');
 	const lcid = options.lcid ?? 0x409;
 	const references = options.references ?? (host === 'word' ? [STDOLE, NORMAL, OFFICE] : [STDOLE, OFFICE]);
 	return {
@@ -118,7 +130,7 @@ export function createVbaProject(options: VbaCreateOptions): VbaProject {
 			docString: '', helpFile: '', helpContext: 0, libFlags: 0, versionMajor: 1, versionMinor: 0, constants: '',
 		},
 		references: references.map(reference => ({ ...reference })),
-		modules: documentSpecs(options).map(spec => createVbaModule('document', spec.name, '', spec.base)),
+		modules: documentSpecs(options).map(spec => createVbaModule({ kind: 'document', name: spec.name, base: spec.base })),
 		projectId,
 		packages: [],
 		versionCompatible32: '393222000',
@@ -128,7 +140,5 @@ export function createVbaProject(options: VbaCreateOptions): VbaProject {
 		workspace: [],
 		extraSections: [],
 		preserved: [],
-		hasVbaProjectStream: false,
-		diagnostics: [],
 	};
 }

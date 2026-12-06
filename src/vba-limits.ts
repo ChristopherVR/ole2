@@ -91,3 +91,18 @@ export class VbaBudget {
 		return Math.max(0, this.limits.maxTotalBytes - this.#used);
 	}
 }
+
+/**
+ * Byte input as a same-realm `Uint8Array`, or undefined. Accepts any
+ * `Uint8Array` or `ArrayBuffer`, including ones from another realm (a vm
+ * context or jsdom window) that fail `instanceof`.
+ */
+export function asVbaBytes(value: unknown): Uint8Array | undefined {
+	const tag = Object.prototype.toString.call(value);
+	if (ArrayBuffer.isView(value)) {
+		if (tag !== '[object Uint8Array]') return undefined;
+		return value instanceof Uint8Array ? value : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+	}
+	if (tag === '[object ArrayBuffer]') return new Uint8Array(value as ArrayBuffer);
+	return undefined;
+}

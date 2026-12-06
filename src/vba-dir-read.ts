@@ -28,7 +28,7 @@ export interface VbaDirResult {
 
 /** Records whose second field is a reserved u32 rather than a size. */
 const RESERVED_ONLY = new Set([0x0010, 0x0021, 0x0022, 0x0025, 0x0028, 0x002b]);
-const utf16 = new TextDecoder('utf-16le');
+const utf16 = new TextDecoder('utf-16le', { ignoreBOM: true });
 const fail = (message: string): never => {
 	throw new VbaError('malformed-dir', message);
 };

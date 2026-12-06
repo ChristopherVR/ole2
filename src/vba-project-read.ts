@@ -14,11 +14,11 @@ import type { CfbStorage } from './cfb-storage.js';
 import { decodeVbaText, isVbaCodePageSupported } from './vba-codepage.js';
 import { decompressVbaContainer } from './vba-compression.js';
 import { readVbaDir } from './vba-dir-read.js';
-import { VbaBudget, VbaError, resolveVbaLimits, type VbaLimits } from './vba-limits.js';
+import { VbaBudget, VbaError, asVbaBytes, resolveVbaLimits, type VbaLimits } from './vba-limits.js';
 import type { VbaModule, VbaModuleKind, VbaPreservedEntry, VbaProject } from './vba-model.js';
 import { readVbaProjectText, readVbaProjectWm } from './vba-project-text.js';
 import { readVbaProtection } from './vba-protection.js';
-import { findVbaStream, vbaTreeFromBytes, vbaTreeFromStorage, type VbaStorageTree } from './vba-storage.js';
+import { containerCall, vbaStreamIndex, vbaTreeFromBytes, vbaTreeFromStorage, type VbaStorageTree } from './vba-storage.js';
 import { rememberVbaProject } from './vba-project-state.js';
 
 /** Options for `readVbaProject`. */
@@ -34,45 +34,58 @@ const SRP = /^__SRP_\d+$/i;
 /** Read a VBA project from compound-file bytes or a `CfbStorage`. Malformed input throws `VbaError`. */
 export function readVbaProject(input: Uint8Array | ArrayBuffer | CfbStorage, options: VbaReadOptions = {}): VbaProject {
 	const budget = new VbaBudget(resolveVbaLimits(options.limits));
-	const tree: VbaStorageTree =
-		input instanceof Uint8Array || input instanceof ArrayBuffer
-			? vbaTreeFromBytes(input, options.storagePath ?? [], budget)
-			: vbaTreeFromStorage(input, budget);
+	const bytes = asVbaBytes(input);
+	let tree: VbaStorageTree;
+	if (bytes) tree = vbaTreeFromBytes(bytes, options.storagePath ?? [], budget);
+	else if (input && typeof input === 'object' && 'children' in input && 'entry' in input) tree = vbaTreeFromStorage(input, budget);
+	else throw new VbaError('invalid-model', 'readVbaProject expects a Uint8Array, an ArrayBuffer or a CfbStorage');
+	return containerCall('Unreadable VBA project', () => readTree(tree, budget));
+}
+
+function readTree(tree: VbaStorageTree, budget: VbaBudget): VbaProject {
 	const { limits } = budget;
 	const diagnostics: string[] = [];
-	const stream = (path: string[]) => findVbaStream(tree.entries, path)?.data;
-	const inflate = (bytes: Uint8Array, what: string) => {
-		const out = decompressVbaContainer(bytes, { maxBytes: Math.min(limits.maxStreamBytes, budget.remaining) });
+	const stream = vbaStreamIndex(tree.entries);
+	const inflate = (data: Uint8Array, what: string) => {
+		const out = decompressVbaContainer(data, { maxBytes: Math.min(limits.maxStreamBytes, budget.remaining) });
 		budget.charge(out.length, what);
 		return out;
 	};
-	const dirBytes = stream(['VBA', 'dir']) ?? missing('VBA/dir');
-	const dir = readVbaDir(inflate(dirBytes, 'VBA/dir'), limits);
+	const dir = readVbaDir(inflate(stream(['VBA', 'dir']) ?? missing('VBA/dir'), 'VBA/dir'), limits);
 	diagnostics.push(...dir.diagnostics);
 	const { codePage } = dir.info;
 	if (!isVbaCodePageSupported(codePage)) diagnostics.push(`Code page ${codePage} is not available; text decoded as Windows-1252`);
 	const projectText = readVbaProjectText(stream(['PROJECT']) ?? missing('PROJECT'), codePage, limits);
 	const wm = stream(['PROJECTwm']);
-	if (wm) readVbaProjectWm(wm, codePage, limits);
+	if (wm) {
+		try {
+			readVbaProjectWm(wm, codePage, limits);
+		} catch (error) {
+			if (!(error instanceof VbaError)) throw error;
+			diagnostics.push(`PROJECTwm ignored: ${error.message}`);
+		}
+	}
 	const itemKinds = new Map(projectText.items.map(item => [item.name.toLowerCase(), item]));
-	const sourceBytes = new Map<VbaModule, Uint8Array>();
 	const modules: VbaModule[] = dir.modules.map(record => {
 		const data = stream(['VBA', record.streamName]) ?? missing(`VBA/${record.streamName}`);
 		if (record.textOffset > data.length) throw new VbaError('malformed-dir', `MODULEOFFSET of ${record.name} is past the end of its stream`);
-		const raw = inflate(data.subarray(record.textOffset), `VBA/${record.streamName}`);
+		let raw = inflate(data.subarray(record.textOffset), `VBA/${record.streamName}`);
+		// A raw final chunk is zero padded to 4096 bytes ([MS-OVBA] 2.4.1.3.10); the padding is not source.
+		let end = raw.length;
+		while (end > 0 && raw[end - 1] === 0) end--;
+		if (end < raw.length) raw = raw.slice(0, end);
 		const item = itemKinds.get(record.name.toLowerCase());
 		let kind: VbaModuleKind = record.typeId === 0x0021 ? 'procedural' : item?.kind ?? 'class';
 		if (record.typeId === 0x0021 && item && item.kind !== 'procedural') diagnostics.push(`Module ${record.name} is procedural in dir but ${item.kind} in PROJECT`);
 		if (record.typeId === 0x0022 && item?.kind === 'procedural') { diagnostics.push(`Module ${record.name} is not procedural in dir but Module= in PROJECT`); kind = 'class'; }
 		if (!item) diagnostics.push(`Module ${record.name} is not listed in PROJECT`);
-		const module: VbaModule = {
+		const source = decodeVbaText(raw, codePage);
+		return {
 			name: record.name, streamName: record.streamName, kind, docString: record.docString,
-			helpContext: record.helpContext, readOnly: record.readOnly, private: record.private,
-			source: decodeVbaText(raw, codePage),
+			helpContext: record.helpContext, readOnly: record.readOnly, private: record.private, source,
 			...(kind === 'document' && item?.documentTypeLibVersion !== undefined ? { documentTypeLibVersion: item.documentTypeLibVersion } : {}),
+			originalSource: { codePage, text: source, bytes: raw },
 		};
-		sourceBytes.set(module, raw);
-		return module;
 	});
 	const moduleStreams = new Set(dir.modules.map(record => `VBA/${record.streamName}`.toUpperCase()));
 	const regenerated = (path: string[]) => {
@@ -85,6 +98,7 @@ export function readVbaProject(input: Uint8Array | ArrayBuffer | CfbStorage, opt
 		diagnostics.push('_VBA_PROJECT does not start with the 0x61CC signature');
 	}
 	if (projectText.name !== undefined && projectText.name !== dir.info.name) diagnostics.push('PROJECT Name differs from the dir PROJECTNAME; dir wins');
+	if (!projectText.cmg || !projectText.dpb || !projectText.gc) diagnostics.push('PROJECT stream lacks CMG, DPB or GC');
 	const project: VbaProject = {
 		info: dir.info,
 		references: dir.references,
@@ -100,12 +114,13 @@ export function readVbaProject(input: Uint8Array | ArrayBuffer | CfbStorage, opt
 		extraSections: projectText.extraSections,
 		...(tree.rootClsid ? { rootClsid: tree.rootClsid } : {}),
 		preserved: preservedEntries(tree, regenerated),
-		hasVbaProjectStream: vbaProjectStream !== undefined,
-		...(vbaProjectStream && vbaProjectStream.length >= 4 ? { vbaProjectVersion: vbaProjectStream[2]! | (vbaProjectStream[3]! << 8) } : {}),
-		diagnostics,
+		report: {
+			hasVbaProjectStream: vbaProjectStream !== undefined,
+			...(vbaProjectStream && vbaProjectStream.length >= 4 ? { vbaProjectVersion: vbaProjectStream[2]! | (vbaProjectStream[3]! << 8) } : {}),
+			diagnostics,
+		},
 	};
-	if (!projectText.cmg || !projectText.dpb || !projectText.gc) diagnostics.push('PROJECT stream lacks CMG, DPB or GC');
-	rememberVbaProject(project, sourceBytes, tree.original);
+	rememberVbaProject(project, tree.entries, tree.original);
 	return project;
 }
 

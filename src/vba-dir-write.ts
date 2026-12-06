@@ -72,7 +72,8 @@ export function writeVbaDir(info: VbaProjectInfo, references: readonly VbaRefere
 	w.u16(0x0013).u32(2).u16(0xffff);
 	for (const module of modules) {
 		w.record(0x0019, twin(module.name)).record(0x0047, utf16(module.name));
-		w.record(0x001a, twin(module.streamName)).record(0x0032, utf16(module.streamName));
+		// The stream name must be exact in both forms: it names the module stream.
+		w.record(0x001a, mbcs(module.streamName)).record(0x0032, utf16(module.streamName));
 		w.record(0x001c, twin(module.docString)).record(0x0048, utf16(module.docString));
 		w.u32Record(0x0031, 0);
 		w.u32Record(0x001e, uint(module.helpContext, 0xffffffff, 'module helpContext'));

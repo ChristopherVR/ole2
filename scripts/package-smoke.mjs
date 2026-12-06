@@ -80,7 +80,7 @@ import { createVbaProject, createVbaModule, VbaError } from '@christophervr/ole2
 const vbaBytes = new Uint8Array(readFileSync(new URL('./fixture-vbaProject.bin', import.meta.url)));
 const vba = readVbaProject(vbaBytes);
 assert.deepEqual(writeVbaProject(vba), vbaBytes);
-vba.modules.push(createVbaModule('procedural', 'Smoke', 'Sub Smoke(): End Sub'));
+vba.modules.push(createVbaModule({ kind: 'procedural', name: 'Smoke', code: 'Sub Smoke(): End Sub' }));
 assert(readVbaProject(writeVbaProject(vba)).modules.some(module => module.name === 'Smoke'));
 assert.equal(readVbaProject(writeVbaProject(createVbaProject({ host: 'excel' }))).modules.length, 2);
 assert.throws(() => readVbaProject(new Uint8Array(600)), VbaError);

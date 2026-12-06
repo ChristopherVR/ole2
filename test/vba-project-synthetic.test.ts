@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readVbaProject, writeVbaProject, VbaError, createVbaProject, createVbaModule } from '../src/index.js';
 import { buildCompoundFile } from '../src/ole2-tree-write.js';
 import { comparable, vbaFixture } from './helpers/vba-fixtures.js';
-import { SJIS_TEXT, syntheticDir, syntheticProject } from './helpers/vba-synthetic.js';
+import { SJIS_SOURCE, SJIS_TEXT, syntheticDir, syntheticProject } from './helpers/vba-synthetic.js';
 
 const expectVbaError = (run: () => unknown, code: string) => {
 	try {
@@ -24,12 +24,13 @@ describe('hand-assembled project', () => {
 		expect(project.references).toEqual([
 			{ kind: 'registered', name: 'stdole', libid: '*\\G{00020430-0000-0000-C000-000000000046}#2.0#0#C:\\Windows\\System32\\stdole2.tlb#OLE Automation' },
 		]);
-		expect(project.modules).toEqual([
+		expect(comparable(project).modules).toEqual([
 			{ name: 'Mod0', streamName: 'Mod0', kind: 'procedural', docString: '', helpContext: 0, readOnly: false, private: false, source: SJIS_TEXT },
 		]);
-		expect(project.vbaProjectVersion).toBe(0xb5);
+		expect(project.modules[0]!.originalSource).toEqual({ codePage: 932, text: SJIS_TEXT, bytes: Uint8Array.from(SJIS_SOURCE) });
+		expect(project.report?.vbaProjectVersion).toBe(0xb5);
 		expect(project.preserved.map(entry => entry.path.join('/'))).toEqual(['VBA/Extra']);
-		expect(project.diagnostics).toEqual([]);
+		expect(project.report?.diagnostics).toEqual([]);
 	});
 
 	it('round-trips through the writer, re-encoding edited Shift_JIS source', () => {
@@ -44,9 +45,9 @@ describe('hand-assembled project', () => {
 describe('new projects', () => {
 	it.each(['excel', 'word', 'powerpoint', 'visio'] as const)('creates, writes and reads back a %s project', host => {
 		const project = createVbaProject({ host });
-		project.modules.push(createVbaModule('procedural', 'Module1', 'Public Function Two() As Long\r\n    Two = 2\r\nEnd Function'));
+		project.modules.push(createVbaModule({ kind: 'procedural', name: 'Module1', code: 'Public Function Two() As Long\r\n    Two = 2\r\nEnd Function' }));
 		const reread = readVbaProject(writeVbaProject(project));
-		expect(reread.diagnostics).toEqual([]);
+		expect(reread.report?.diagnostics).toEqual([]);
 		expect(comparable(reread)).toEqual(comparable(project));
 		expect(reread.protection).toMatchObject({ locked: false, passwordProtected: false, visible: true });
 	});

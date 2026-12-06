@@ -76,7 +76,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 ## VBA projects
 
 - Only module source is read and written. The performance cache before MODULEOFFSET and the `__SRP_*` streams are never decoded; a regenerated project uses a version-independent `_VBA_PROJECT` stream, so the host recompiles from source on open.
-- Designer storages (UserForms) and other unknown streams are preserved byte for byte, not modeled. Removing a designer module does not remove its storage; remove the matching `preserved` entries as well.
+- Designer storages (UserForms) and other unknown streams are preserved byte for byte, not modeled. Use `renameVbaModule` and `removeVbaModule` to rename or drop a designer together with its storage; editing `name` alone is refused on write.
 - Password-protected or locked projects are reported, not unlocked; their CMG, DPB and GC values are written back unchanged.
-- Text in code pages the runtime's `TextDecoder` lacks is decoded as Windows-1252 with a diagnostic. Source that the project code page cannot represent is refused when writing.
-- `createVbaProject` defaults mirror projects saved by Excel, Word and PowerPoint 16; the Visio defaults are unconfirmed against Visio.
+- Text in code pages the runtime's `TextDecoder` lacks is decoded as Windows-1252 with a diagnostic. Source that the project code page cannot represent is refused when writing. GB18030 (54936) is written with its four-byte sequences, supplementary characters included.
+- A Description or HelpFile containing a double quote or line break cannot be written to the PROJECT stream; it is kept in the dir stream and left out of PROJECT.
+- `createVbaProject` defaults mirror projects saved by Excel, Word and PowerPoint 16; the Visio defaults are unconfirmed against Visio, because VBA project access is not trusted for Visio on the test machine.

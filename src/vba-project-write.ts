@@ -11,12 +11,12 @@
  */
 
 import { compressVbaContainer } from './vba-compression.js';
-import { encodeVbaText } from './vba-codepage.js';
+import { decodeVbaText, encodeVbaText } from './vba-codepage.js';
 import { writeVbaDir } from './vba-dir-write.js';
 import { VbaError } from './vba-limits.js';
-import type { VbaModule, VbaProject } from './vba-model.js';
+import type { VbaModule, VbaPreservedEntry, VbaProject } from './vba-model.js';
 import { writeVbaProjectText, writeVbaProjectWm } from './vba-project-text.js';
-import { originalVbaProjectBytes, originalVbaSourceBytes } from './vba-project-state.js';
+import { originalVbaProjectBytes, originalVbaProjectEntries, originalVbaSourceBytes } from './vba-project-state.js';
 import { buildCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 
 /** Options for `writeVbaProject`. */
@@ -49,22 +49,46 @@ function validate(project: VbaProject): void {
 		streams.add(stream);
 		if (!['procedural', 'document', 'class', 'designer'].includes(module.kind)) throw new VbaError('invalid-model', `Invalid module kind for ${module.name}`);
 		if (typeof module.source !== 'string') throw new VbaError('invalid-model', `Module ${module.name} source must be a string`);
+		const vbName = VB_NAME.exec(module.source);
+		if (!vbName || vbName[1] !== module.name) {
+			throw new VbaError('invalid-model', `Module ${module.name} source must start its attributes with Attribute VB_Name = "${module.name}" (use renameVbaModule)`);
+		}
+		// [MS-OVBA] 2.2.10: a designer's storage is the root storage named by its MODULESTREAMNAME.
+		if (module.kind === 'designer' && !project.preserved.some(item => item.path[0]!.toUpperCase() === stream)) {
+			throw new VbaError('invalid-model', `Designer module ${module.name} has no ${module.streamName} storage in preserved`);
+		}
+		// [MS-OVBA] 2.3.5: the VBFrame stream names the designer; Excel cannot load a mismatch.
+		const frame = module.kind === 'designer'
+			? project.preserved.find(item => item.data && item.path.length === 2 && item.path[0]!.toUpperCase() === stream && item.path[1] === '\u0003VBFrame')
+			: undefined;
+		const begin = frame?.data ? FRAME_BEGIN.exec(decodeVbaText(frame.data, project.info.codePage)) : null;
+		if (begin && begin[1]!.toUpperCase() !== name) {
+			throw new VbaError('invalid-model', `Designer ${module.name} has a VBFrame for ${begin[1]} (use renameVbaModule)`);
+		}
 	}
 }
+
+const VB_NAME = /^\ufeff?Attribute VB_Name = "([^"]*)"/m;
+const FRAME_BEGIN = /^Begin \{[^}]*\}[ \t]+([^\s]+)/m;
 
 /** VBA source uses CRLF line ends; lone CR or LF are normalised. */
 const crlf = (source: string) => source.replace(/\r\n|\r|\n/g, '\r\n');
 
 function moduleBytes(module: VbaModule, codePage: number): Uint8Array {
-	return originalVbaSourceBytes(module) ?? encodeVbaText(crlf(module.source), codePage);
+	return originalVbaSourceBytes(module, codePage) ?? encodeVbaText(crlf(module.source), codePage);
 }
 
 /**
  * The storages and streams of the project root storage, with paths relative
  * to it. Legacy callers place them under `Macros` (.doc) or
- * `_VBA_PROJECT_CUR` (.xls) by prefixing each path.
+ * `_VBA_PROJECT_CUR` (.xls) by prefixing each path. An unchanged project
+ * returns the entries as read unless `reuseOriginal` is false.
  */
-export function writeVbaProjectNodes(project: VbaProject): CompoundFileNode[] {
+export function writeVbaProjectNodes(project: VbaProject, options: Pick<VbaWriteOptions, 'reuseOriginal'> = {}): CompoundFileNode[] {
+	if (options.reuseOriginal !== false) {
+		const original = originalVbaProjectEntries(project);
+		if (original) return original.map(toNode);
+	}
 	validate(project);
 	const codePage = project.info.codePage;
 	const generated: CompoundFileNode[] = [
@@ -81,13 +105,17 @@ export function writeVbaProjectNodes(project: VbaProject): CompoundFileNode[] {
 		if (taken.has(key)) continue;
 		if (item.data && item.path.length === 2 && item.path[0]!.toUpperCase() === 'VBA' && RESERVED_STREAMS.test(item.path[1]!)) continue;
 		taken.add(key);
-		const node: CompoundFileNode = { path: [...item.path] };
-		if (item.data) node.data = item.data;
-		if (item.clsid) node.clsid = item.clsid;
-		if (item.stateBits !== undefined) node.stateBits = item.stateBits;
-		nodes.push(node);
+		nodes.push(toNode(item));
 	}
 	return [...nodes, ...generated];
+}
+
+function toNode(item: VbaPreservedEntry): CompoundFileNode {
+	const node: CompoundFileNode = { path: [...item.path] };
+	if (item.data) node.data = item.data;
+	if (item.clsid) node.clsid = item.clsid;
+	if (item.stateBits !== undefined) node.stateBits = item.stateBits;
+	return node;
 }
 
 /**
@@ -100,7 +128,7 @@ export function writeVbaProject(project: VbaProject, options: VbaWriteOptions = 
 		const original = originalVbaProjectBytes(project);
 		if (original) return original;
 	}
-	const nodes = writeVbaProjectNodes(project);
+	const nodes = writeVbaProjectNodes(project, { reuseOriginal: false });
 	try {
 		return buildCompoundFile(nodes, {
 			...(project.rootClsid ? { rootClsid: project.rootClsid } : {}),

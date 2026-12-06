@@ -11,7 +11,7 @@ const FIXTURES = ['excel-vbaProject.bin', 'word-vbaProject.bin', 'powerpoint-vba
 describe('reading projects saved by Office', () => {
 	it('reads the Excel project: documents, standard, class and designer modules', () => {
 		const project = readVbaProject(vbaFixture('excel-vbaProject.bin'));
-		expect(project.diagnostics).toEqual([]);
+		expect(project.report?.diagnostics).toEqual([]);
 		expect(project.info).toMatchObject({ name: 'VBAProject', codePage: 1252, lcid: 0x409, sysKind: 3, compatVersion: 6 });
 		expect(project.modules.map(module => [module.name, module.kind, module.private])).toEqual([
 			['ThisWorkbook', 'document', false], ['Sheet1', 'document', false], ['Module1', 'procedural', false],
@@ -22,8 +22,8 @@ describe('reading projects saved by Office', () => {
 		expect(project.references.map(reference => [reference.kind, reference.name])).toEqual([['registered', 'stdole'], ['registered', 'Office'], ['control', 'MSForms']]);
 		expect(project.packages).toEqual(['{AC9F2F90-E877-11CE-9F68-00AA00574A4F}']);
 		expect(project.protection).toMatchObject({ locked: false, passwordProtected: false, visible: true });
-		expect(project.hasVbaProjectStream).toBe(true);
-		expect(project.preserved.map(entry => entry.path.join('/'))).toEqual(['UserForm1/f', 'UserForm1/o', 'UserForm1/CompObj', 'UserForm1/VBFrame']);
+		expect(project.report?.hasVbaProjectStream).toBe(true);
+		expect(project.preserved.map(entry => entry.path.join('/'))).toEqual(['UserForm1/f', 'UserForm1/o', 'UserForm1/\u0001CompObj', 'UserForm1/\u0003VBFrame']);
 		expect(project.preserved.some(entry => /__SRP_/.test(entry.path.join('/')))).toBe(false);
 	});
 
@@ -71,9 +71,9 @@ describe('writing projects', () => {
 		const project = readVbaProject(vbaFixture(name));
 		const written = writeVbaProject(project, { reuseOriginal: false });
 		const reread = readVbaProject(written);
-		expect(reread.diagnostics).toEqual([]);
+		expect(reread.report?.diagnostics).toEqual([]);
 		expect(comparable(reread)).toEqual(comparable(project));
-		expect(reread.vbaProjectVersion).toBe(0xffff);
+		expect(reread.report?.vbaProjectVersion).toBe(0xffff);
 		const file = parseCompoundFile(written);
 		expect([...file.getStreamByPath(['VBA', '_VBA_PROJECT'])!]).toEqual([...VERSION_INDEPENDENT_VBA_PROJECT]);
 		expect(file.entries.some(entry => /__SRP_/i.test(entry.name))).toBe(false);
@@ -87,7 +87,7 @@ describe('writing projects', () => {
 		const project = readVbaProject(vbaFixture('excel-vbaProject.bin'));
 		project.modules[2]!.source = project.modules[2]!.source.replace('a + b', 'a + b + 1');
 		project.modules.splice(3, 1);
-		project.modules.push(createVbaModule('procedural', 'Extra', 'Sub Hello()\nEnd Sub'));
+		project.modules.push(createVbaModule({ kind: 'procedural', name: 'Extra', code: 'Sub Hello()\nEnd Sub' }));
 		const reread = readVbaProject(writeVbaProject(project));
 		expect(reread.modules.map(module => module.name)).toEqual(['ThisWorkbook', 'Sheet1', 'Module1', 'UserForm1', 'Extra']);
 		expect(reread.modules[2]!.source).toContain('a + b + 1');
@@ -117,10 +117,15 @@ describe('writing projects', () => {
 		project.modules[0]!.name = 'Bad Name';
 		expect(() => writeVbaProject(project)).toThrow(/Invalid module name/);
 		project.modules[0]!.name = 'Module1';
-		project.modules[0]!.source = '\u3042';
+		project.modules[0]!.source = 'Attribute VB_Name = "Module1"\r\n\u3042';
 		expect(() => writeVbaProject(project)).toThrow(/cannot be encoded/);
-		project.modules[0]!.source = '';
-		project.info.docString = 'say "hi"';
+		project.modules[0]!.source = 'Attribute VB_Name = "Other"\r\n';
+		expect(() => writeVbaProject(project)).toThrow(/VB_Name/);
+		project.modules[0]!.source = 'Attribute VB_Name = "Module1"\r\n';
+		project.info.name = 'say "hi"';
 		expect(() => writeVbaProject(project)).toThrow(/double quotes/);
+		project.info.name = 'VBAProject';
+		project.projectId = 'not-a-guid';
+		expect(() => writeVbaProject(project)).toThrow(/braced GUID/);
 	});
 });

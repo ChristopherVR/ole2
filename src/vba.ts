@@ -7,7 +7,7 @@
  * @module vba
  */
 
-export { VbaError, DEFAULT_VBA_LIMITS, resolveVbaLimits, type VbaErrorCode, type VbaLimits } from './vba-limits.js';
+export { VbaError, DEFAULT_VBA_LIMITS, resolveVbaLimits, asVbaBytes, type VbaErrorCode, type VbaLimits } from './vba-limits.js';
 export { compressVbaContainer, decompressVbaContainer, type VbaDecompressOptions } from './vba-compression.js';
 export { decodeVbaText, encodeVbaText, isVbaCodePageSupported } from './vba-codepage.js';
 export {
@@ -15,13 +15,14 @@ export {
 	type VbaEncryptedData, type VbaProtection,
 } from './vba-protection.js';
 export type {
-	VbaControlReference, VbaModule, VbaModuleKind, VbaOriginalReference, VbaPreservedEntry, VbaProject, VbaProjectInfo,
-	VbaProjectReference, VbaReference, VbaRegisteredReference,
+	VbaControlReference, VbaModule, VbaModuleKind, VbaOriginalReference, VbaOriginalSource, VbaPreservedEntry, VbaProject, VbaProjectInfo,
+	VbaProjectReference, VbaReadReport, VbaReference, VbaRegisteredReference,
 } from './vba-model.js';
 export { readVbaProject, type VbaReadOptions } from './vba-project-read.js';
 export { writeVbaProject, writeVbaProjectNodes, VERSION_INDEPENDENT_VBA_PROJECT, type VbaWriteOptions } from './vba-project-write.js';
 export { isVbaProjectUnchanged } from './vba-project-state.js';
 export {
 	createVbaModule, createVbaProject, vbaModuleHeader, VBA_DOCUMENT_BASES,
-	type VbaCreateOptions, type VbaDocumentModuleSpec, type VbaHost,
+	type VbaCreateOptions, type VbaDocumentModuleSpec, type VbaHost, type VbaModuleSpec,
 } from './vba-project-create.js';
+export { removeVbaModule, renameVbaModule } from './vba-project-edit.js';

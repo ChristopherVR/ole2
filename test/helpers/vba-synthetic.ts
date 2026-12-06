@@ -20,6 +20,11 @@ export interface SyntheticOptions {
 	/** Replace the PROJECTMODULES count. */
 	declaredModules?: number;
 	textOffset?: number;
+	codePage?: number;
+	/** Module source bytes (default SJIS_SOURCE). */
+	source?: number[];
+	/** Replace the PROJECTwm stream. */
+	projectWm?: number[];
 	dirOverride?: number[];
 	projectText?: string;
 }
@@ -45,7 +50,7 @@ export function syntheticDir(options: SyntheticOptions = {}): number[] {
 		modules.push(...rec(0x001e, u32(0)), ...rec(0x002c, u16(0xffff)), ...u16(0x0021), ...u32(0), ...u16(0x002b), ...u32(0));
 	}
 	return [
-		...rec(0x0001, u32(1)), ...rec(0x0002, u32(0x411)), ...rec(0x0014, u32(0x409)), ...rec(0x0003, u16(932)),
+		...rec(0x0001, u32(1)), ...rec(0x0002, u32(0x411)), ...rec(0x0014, u32(0x409)), ...rec(0x0003, u16(options.codePage ?? 932)),
 		...rec(0x0004, ascii('Synth')), ...rec(0x0005, ascii('Doc')), ...rec(0x0040, wide('Doc')),
 		...rec(0x0006, []), ...rec(0x003d, []), ...rec(0x0007, u32(5)), ...rec(0x0008, u32(0)),
 		...u16(0x0009), ...u32(4), ...u32(0x1234), ...u16(7),
@@ -71,9 +76,10 @@ export function syntheticProject(options: SyntheticOptions = {}): Uint8Array {
 		{ path: ['VBA', '_VBA_PROJECT'], data: Uint8Array.of(0xcc, 0x61, 0xb5, 0x00, 0x00, 0x03, 0x00) },
 		{ path: ['VBA', '__SRP_0'], data: Uint8Array.of(1, 2, 3) },
 		{ path: ['VBA', 'Extra'], data: Uint8Array.of(9, 9) },
+		...(options.projectWm ? [{ path: ['PROJECTwm'], data: Uint8Array.from(options.projectWm) }] : []),
 	];
 	for (let index = 0; index < moduleCount; index++) {
-		nodes.push({ path: ['VBA', `Mod${index}`], data: Uint8Array.from([...CACHE, ...compressVbaContainer(Uint8Array.from(SJIS_SOURCE))]) });
+		nodes.push({ path: ['VBA', `Mod${index}`], data: Uint8Array.from([...CACHE, ...compressVbaContainer(Uint8Array.from(options.source ?? SJIS_SOURCE))]) });
 	}
 	return buildCompoundFile(nodes);
 }

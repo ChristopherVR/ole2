@@ -83,6 +83,20 @@ export interface VbaModule {
 	source: string;
 	/** The `&H` DocTlibVer of a `Document=` line ([MS-OVBA] 2.3.1.4); defaults to `&H00000000`. */
 	documentTypeLibVersion?: string;
+	/**
+	 * The source bytes as read. While `source` and the project code page still
+	 * equal `text` and `codePage`, the writer stores `bytes` unchanged, so text
+	 * that does not survive decoding (for example U+FFFD) is not re-encoded.
+	 * Plain data: survives `structuredClone` and spreads.
+	 */
+	originalSource?: VbaOriginalSource;
+}
+
+/** Module source bytes kept from reading. */
+export interface VbaOriginalSource {
+	codePage: number;
+	text: string;
+	bytes: Uint8Array;
 }
 
 /** A storage or stream kept verbatim (designer storages such as `UserForm1`, `PROJECTlk`, extra streams). */
@@ -108,8 +122,8 @@ export interface VbaProject {
 	exeName32?: string;
 	/** PROJECT `VersionCompatible32=` value, when present. */
 	versionCompatible32?: string;
-	/** PROJECT properties this codec does not model, as `[key, value]` in order. */
-	extraProperties: [string, string][];
+	/** PROJECT property lines this codec does not model, verbatim and in order. */
+	extraProperties: string[];
 	protection: VbaProtection;
 	/** `[Host Extender Info]` lines (HostExtenderRef), verbatim. */
 	hostExtenders: string[];
@@ -119,8 +133,17 @@ export interface VbaProject {
 	extraSections: string[];
 	/** Root storage CLSID, when set. */
 	rootClsid?: Uint8Array;
-	/** Entries outside the regenerated set, copied on write. */
+	/**
+	 * Entries outside the regenerated set, copied on write. A designer module's
+	 * storage is the root storage named by its `streamName` ([MS-OVBA] 2.2.10).
+	 */
 	preserved: VbaPreservedEntry[];
+	/** What `readVbaProject` found; informational, never written. Absent on created projects. */
+	report?: VbaReadReport;
+}
+
+/** Read-only facts about a project as read. */
+export interface VbaReadReport {
 	/** True when the storage contained `VBA/_VBA_PROJECT`. */
 	hasVbaProjectStream: boolean;
 	/** `_VBA_PROJECT` Version field (0xFFFF means version independent). */
