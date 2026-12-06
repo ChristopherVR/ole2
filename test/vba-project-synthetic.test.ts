@@ -56,12 +56,27 @@ describe('new projects', () => {
 		expect(createVbaProject({ host: 'excel' }).modules.map(module => module.name)).toEqual(['ThisWorkbook', 'Sheet1']);
 		expect(createVbaProject({ host: 'word' }).modules.map(module => module.name)).toEqual(['ThisDocument']);
 		expect(createVbaProject({ host: 'powerpoint' }).modules).toEqual([]);
+		expect(createVbaProject({ host: 'visio' }).modules.map(module => module.name)).toEqual(['ThisDocument']);
 		expect(createVbaProject({ host: 'word' }).references.map(reference => reference.name)).toEqual(['stdole', 'Normal', 'Office']);
 		expect(createVbaProject({ host: 'excel', documentModules: ['ThisWorkbook', 'Sheet1', 'Sheet2'] }).modules[2]!.source)
 			.toContain('Attribute VB_Base = "0{00020820-0000-0000-C000-000000000046}"');
 		// The document header matches what Excel saved for the same module.
 		const saved = readVbaProject(vbaFixture('excel-vbaProject.bin')).modules[1]!.source;
 		expect(createVbaProject({ host: 'excel' }).modules[1]!.source).toBe(saved);
+	});
+
+	it('matches the project Visio saves for a new drawing', () => {
+		const saved = readVbaProject(vbaFixture('visio-vbaProject.bin'));
+		const created = createVbaProject({ host: 'visio' });
+		const thisDocument = saved.modules[0]!.source;
+		expect(created.modules[0]!.source).toBe(thisDocument.slice(0, thisDocument.indexOf('Option Explicit')));
+		expect(created.modules[0]!.documentTypeLibVersion).toBe(saved.modules[0]!.documentTypeLibVersion);
+		expect(created.references).toEqual(saved.references);
+		expect(created.info.compatVersion).toBe(saved.info.compatVersion);
+		expect(created.info).toMatchObject({ sysKind: saved.info.sysKind, lcid: saved.info.lcid, codePage: saved.info.codePage });
+		expect(created.hostExtenders).toEqual(saved.hostExtenders);
+		expect(created.versionCompatible32).toBe(saved.versionCompatible32);
+		expect(createVbaProject({ host: 'visio', documentModules: ['ThisDocument'] }).modules[0]!.source).toBe(created.modules[0]!.source);
 	});
 });
 

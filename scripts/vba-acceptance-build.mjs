@@ -27,10 +27,11 @@ fresh.modules[0].source += 'Public Function DocumentAnswer() As Long\r\n    Docu
 writeFileSync(join(out, 'fresh-vbaProject.bin'), writeVbaProject(fresh));
 console.log(JSON.stringify({ edited: 'edited-vbaProject.bin', fresh: 'fresh-vbaProject.bin' }));
 
-// 3. New Word and PowerPoint projects (document module only for Word).
-for (const host of ['word', 'powerpoint']) {
+// 3. New Word, PowerPoint and Visio projects (ThisDocument for Word and Visio).
+for (const host of ['word', 'powerpoint', 'visio']) {
 	const project = createVbaProject({ host });
 	project.modules.push(createVbaModule({ kind: 'procedural', name: 'Module1', code: 'Public Function AddNumbers(ByVal a As Long, ByVal b As Long) As Long\r\n    AddNumbers = a + b + 1\r\nEnd Function' }));
 	project.modules.push(createVbaModule({ kind: 'procedural', name: 'Accept', code: check }));
+	if (host === 'visio') project.modules[0].source += 'Public Function DocumentAnswer() As Long\r\n    DocumentAnswer = 42\r\nEnd Function\r\n';
 	writeFileSync(join(out, `${host}-fresh-vbaProject.bin`), writeVbaProject(project));
 }

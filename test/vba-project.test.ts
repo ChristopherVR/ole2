@@ -6,7 +6,7 @@ import { decompressVbaContainer } from '../src/vba-compression.js';
 import { buildCompoundFile, listCompoundFile } from '../src/ole2-tree-write.js';
 import { comparable, vbaFixture } from './helpers/vba-fixtures.js';
 
-const FIXTURES = ['excel-vbaProject.bin', 'word-vbaProject.bin', 'powerpoint-vbaProject.bin'];
+const FIXTURES = ['excel-vbaProject.bin', 'word-vbaProject.bin', 'powerpoint-vbaProject.bin', 'visio-vbaProject.bin'];
 
 describe('reading projects saved by Office', () => {
 	it('reads the Excel project: documents, standard, class and designer modules', () => {
@@ -38,6 +38,16 @@ describe('reading projects saved by Office', () => {
 	it('reads the PowerPoint project, which has no document modules', () => {
 		const project = readVbaProject(vbaFixture('powerpoint-vbaProject.bin'));
 		expect(project.modules.map(module => module.name)).toEqual(['Module1', 'Counter']);
+	});
+
+	it('reads the Visio project: ThisDocument on the Visio document base, no PROJECTCOMPATVERSION', () => {
+		const project = readVbaProject(vbaFixture('visio-vbaProject.bin'));
+		expect(project.info).toMatchObject({ sysKind: 3, lcid: 0x409, codePage: 1252 });
+		expect(project.info.compatVersion).toBeUndefined();
+		expect(project.references.map(reference => reference.name)).toEqual(['stdole', 'Office']);
+		expect(project.modules.map(module => [module.name, module.kind])).toEqual([['ThisDocument', 'document'], ['Module1', 'procedural'], ['Counter', 'class']]);
+		expect(project.modules[0]!.source).toContain('Attribute VB_Base = "0{00021A21-0000-0000-C000-000000000046}"');
+		expect(project.report?.diagnostics).toEqual([]);
 	});
 
 	it('reads legacy storages by path: .xls _VBA_PROJECT_CUR and .doc Macros', () => {

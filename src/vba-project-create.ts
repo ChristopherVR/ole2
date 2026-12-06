@@ -2,8 +2,8 @@
  * `createVbaProject`: a minimal new project for a host, with the document
  * modules and references that host gives a new project, and module source
  * headers ([MS-OVBA] 3.1.3) for new modules. Values mirror projects Excel,
- * Word and PowerPoint 16 save through their documented COM object model
- * (see `test/fixtures/vba`); Visio defaults are unconfirmed.
+ * Word, PowerPoint and Visio 16 save through their documented COM object
+ * model (see `test/fixtures/vba`).
  *
  * @module vba-project-create
  */
@@ -20,6 +20,7 @@ export const VBA_DOCUMENT_BASES = Object.freeze({
 	excelWorksheet: '0{00020820-0000-0000-C000-000000000046}',
 	excelChart: '0{00020821-0000-0000-C000-000000000046}',
 	wordDocument: '1Normal.ThisDocument',
+	visioDocument: '0{00021A21-0000-0000-C000-000000000046}',
 	classModule: '0{FCFB3D2A-A0FA-1068-A738-08002B3371B5}',
 });
 
@@ -34,8 +35,9 @@ export interface VbaCreateOptions {
 	/** Project name; defaults to `VBAProject` (`Project` for Word). */
 	name?: string;
 	/**
-	 * Document modules; defaults to ThisWorkbook and Sheet1 (Excel), ThisDocument (Word), none
-	 * otherwise. A string for Excel is the workbook module first, worksheets after; for Word, the document.
+	 * Document modules; defaults to ThisWorkbook and Sheet1 (Excel), ThisDocument (Word and Visio),
+	 * none for PowerPoint. A string for Excel is the workbook module first, worksheets after; for Word
+	 * and Visio, the document.
 	 */
 	documentModules?: readonly (string | VbaDocumentModuleSpec)[];
 	/** Project CLSID with braces; defaults to the nil GUID. */
@@ -103,12 +105,14 @@ function documentSpecs(options: VbaCreateOptions): VbaDocumentModuleSpec[] {
 	if (!given) {
 		if (host === 'excel') return [{ name: 'ThisWorkbook', base: VBA_DOCUMENT_BASES.excelWorkbook }, { name: 'Sheet1', base: VBA_DOCUMENT_BASES.excelWorksheet }];
 		if (host === 'word') return [{ name: 'ThisDocument', base: VBA_DOCUMENT_BASES.wordDocument }];
+		if (host === 'visio') return [{ name: 'ThisDocument', base: VBA_DOCUMENT_BASES.visioDocument }];
 		return [];
 	}
 	return given.map((item, index) => {
 		if (typeof item !== 'string') return item;
 		if (host === 'excel') return { name: item, base: index === 0 ? VBA_DOCUMENT_BASES.excelWorkbook : VBA_DOCUMENT_BASES.excelWorksheet };
 		if (host === 'word') return { name: item, base: VBA_DOCUMENT_BASES.wordDocument };
+		if (host === 'visio') return { name: item, base: VBA_DOCUMENT_BASES.visioDocument };
 		throw new VbaError('invalid-model', `Document module ${item} needs an explicit base for ${host}`);
 	});
 }

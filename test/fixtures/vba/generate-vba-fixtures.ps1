@@ -1,6 +1,6 @@
 param(
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\test\fixtures\vba'),
-    [ValidateSet('excel', 'word', 'powerpoint')][string[]]$Hosts = @('excel', 'word', 'powerpoint')
+    [string]$OutputDirectory = $PSScriptRoot,
+    [ValidateSet('excel', 'word', 'powerpoint', 'visio')][string[]]$Hosts = @('excel', 'word', 'powerpoint', 'visio')
 )
 # Generates small macro-enabled Office files through the documented COM object
 # model (VBProject.VBComponents) and extracts their vbaProject.bin. It never
@@ -8,8 +8,8 @@ param(
 # project object model" is off it stops with a message. Macros are never run.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$names = @{ excel = 'Excel'; word = 'Word'; powerpoint = 'PowerPoint' }
-$processes = @{ excel = 'EXCEL'; word = 'WINWORD'; powerpoint = 'POWERPNT' }
+$names = @{ excel = 'Excel'; word = 'Word'; powerpoint = 'PowerPoint'; visio = 'Visio' }
+$processes = @{ excel = 'EXCEL'; word = 'WINWORD'; powerpoint = 'POWERPNT'; visio = 'VISIO' }
 
 function Test-VbaTrust([string]$app) {
     foreach ($root in 'HKCU:\Software\Policies\Microsoft\Office\16.0', 'HKCU:\Software\Microsoft\Office\16.0') {
@@ -83,7 +83,9 @@ function Save-VbaProjectBin([string]$package, [string]$folder, [string]$target) 
 
 function Invoke-Office([string]$hostName, [scriptblock]$work) {
     $before = @(Get-Process -Name $processes[$hostName] -ErrorAction SilentlyContinue | ForEach-Object Id)
-    $app = New-Object -ComObject "$($names[$hostName]).Application"
+    # Visio.InvisibleApp is Visio's windowless automation server.
+    $progId = if ($hostName -eq 'visio') { 'Visio.InvisibleApp' } else { "$($names[$hostName]).Application" }
+    $app = New-Object -ComObject $progId
     $owned = @(Get-Process -Name $processes[$hostName] -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id }).Count -eq 1
     try { & $work $app }
     finally {
@@ -140,6 +142,21 @@ if ($Hosts -contains 'powerpoint') {
             $deck.SaveAs($pptm, 25) # ppSaveAsOpenXMLPresentationMacroEnabled
         } finally { $deck.Close(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($deck) }
         Save-VbaProjectBin $pptm 'ppt' (Join-Path $OutputDirectory 'powerpoint-vbaProject.bin')
+    }
+}
+if ($Hosts -contains 'visio') {
+    Invoke-Office 'visio' {
+        param($app)
+        # Visio has no AutomationSecurity; nothing here runs a macro, and a new
+        # drawing has no code until Add-Modules gives it some.
+        $app.AlertResponse = 7 # IDNO to any alert: never block on a dialog
+        $doc = $app.Documents.Add('')
+        $vsdm = Join-Path $OutputDirectory 'visio-modules.vsdm'
+        try {
+            Add-Modules $doc.VBProject 'ThisDocument'
+            $doc.SaveAs($vsdm)
+        } finally { $doc.Saved = $true; $doc.Close(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($doc) }
+        Save-VbaProjectBin $vsdm 'visio' (Join-Path $OutputDirectory 'visio-vbaProject.bin')
     }
 }
 Get-ChildItem -LiteralPath $OutputDirectory | Select-Object Name, Length | Format-Table -AutoSize
