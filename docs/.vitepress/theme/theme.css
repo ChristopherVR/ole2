@@ -1,0 +1,87 @@
+:root {
+	--vp-c-brand-1: #1556d4;
+	--vp-c-brand-2: #1249ba;
+	--vp-c-brand-3: #145be9;
+	--vp-c-brand-soft: #2368fa12;
+	--vp-c-text-1: #101e39;
+	--vp-c-text-2: #465973;
+	--vp-c-bg-alt: #f6f8fc;
+	--vp-c-bg-soft: #f5f8fc;
+	--vp-c-divider: #e0e6ef;
+	--vp-code-lang-color: var(--vp-c-text-2);
+	--vp-nav-height: 72px;
+	--vp-nav-logo-height: 36px;
+	--page-width: 1184px;
+}
+
+.dark {
+	--vp-c-brand-1: #91c1ff;
+	--vp-c-brand-2: #b7d7ff;
+	--vp-c-brand-3: #205ad9;
+	--vp-c-brand-soft: #4888ff26;
+	--vp-c-bg: #0c1424;
+	--vp-c-bg-alt: #101b30;
+	--vp-c-bg-soft: #14213a;
+	--vp-c-bg-elv: #15213a;
+	--vp-c-text-1: #f3f7ff;
+	--vp-c-text-2: #bbcae2;
+	--vp-c-divider: #283956;
+	--vp-c-gutter: #23304a;
+}
+
+.VPNav .VPNavBarTitle .title {
+	font-size: 27px;
+	font-weight: 730;
+	letter-spacing: -.05em;
+}
+
+.landing .VPNavBar .container {
+	max-width: var(--page-width);
+}
+
+.VPNavBar .VPNavBarMenuLink {
+	font-weight: 520;
+}
+
+@media (min-width: 960px) {
+	.landing .VPNavBar .wrapper {
+		padding-inline: 6%;
+	}
+	.landing .VPNavBarMenu {
+		order: -1;
+		margin-left: 3vw;
+	}
+	.landing .VPNavBarSearch {
+		justify-content: flex-end;
+		padding-inline: 12px;
+	}
+	.VPNavBar .DocSearch-Button::after {
+		content: '/';
+		margin-left: auto;
+		color: var(--vp-c-text-2);
+		font-size: 13px;
+		line-height: 20px;
+		text-align: center;
+		width: 22px;
+		border: 1px solid var(--vp-c-divider);
+		border-radius: 4px;
+		background: var(--vp-c-bg);
+	}
+	.landing .VPNavBarSearch .DocSearch-Button {
+		width: min(17vw, 220px);
+		border-color: var(--vp-c-divider);
+	}
+}
+@media (min-width: 768px) and (max-width: 1100px) {
+	.VPNavBar .VPNavBarMenuLink { padding-inline: 8px; font-size: 13px; }
+	.VPNavBar .VPNavBarSearch { padding-left: 10px; }
+}
+.VPNavBar .DocSearch-Button-Keys { display: none; }
+@media (max-width: 767px) {
+	:root { --vp-nav-height: 60px; --vp-nav-logo-height: 30px; }
+	.VPNav .VPNavBarTitle .title { font-size: 24px; }
+}
+:focus-visible {
+	outline: 3px solid var(--vp-c-brand-1);
+	outline-offset: 4px;
+}

@@ -5,11 +5,13 @@ export default defineConfig({
 	description: 'Parse, edit and serialize legacy Office binary files (DOC, XLS, PPT, VSD) and OLE2 compound files in TypeScript.',
 	base: '/ole2/',
 	cleanUrls: true,
+	head: [['link', { rel: 'icon', href: '/ole2/ole2.svg' }]],
 	themeConfig: {
+		logo: { src: '/ole2.svg', alt: '' },
 		nav: [
 			{ text: 'Guide', link: '/getting-started' },
 			{ text: 'Formats', link: '/formats/models' },
-			{ text: 'API', link: '/api' },
+			{ text: 'API reference', link: '/api' },
 			{ text: 'Limitations', link: '/limitations' },
 			{ text: 'Releases', link: '/releases/0.15.0' },
 		],
@@ -72,7 +74,12 @@ export default defineConfig({
 			{ icon: 'github', link: 'https://github.com/ChristopherVR/ole2' },
 			{ icon: 'npm', link: 'https://www.npmjs.com/package/@christophervr/ole2' },
 		],
-		search: { provider: 'local' },
+		search: {
+			provider: 'local',
+			options: {
+				translations: { button: { buttonText: 'Search docs', buttonAriaLabel: 'Search docs (press slash)' } },
+			},
+		},
 		editLink: {
 			pattern: 'https://github.com/ChristopherVR/ole2/edit/main/docs/:path',
 		},

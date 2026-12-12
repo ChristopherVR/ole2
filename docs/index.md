@@ -1,58 +1,73 @@
 ---
-layout: home
-
-hero:
-  name: ole2
-  text: Legacy Office files, as typed documents
-  tagline: Parse DOC, XLS, PPT and VSD files into editable TypeScript models and serialize them without losing the bytes you did not touch. No framework or runtime dependencies.
-  actions:
-    - theme: brand
-      text: Get started
-      link: /getting-started
-    - theme: alt
-      text: API reference
-      link: /api
-    - theme: alt
-      text: GitHub
-      link: https://github.com/ChristopherVR/ole2
-
-features:
-  - title: Checked, typed parsing
-    details: parseOle2 returns a discriminated union of CFB, DOC, XLS, PPT and VSD documents. Ask for a specific format with expect and wrong files throw instead of being guessed.
-    link: /formats/models
-    linkText: Document models
-  - title: Edits that preserve the rest
-    details: Supported setters validate the edit, change only the targeted bytes and keep unknown records and streams. Unsupported edits throw before anything changes.
-    link: /document-model
-    linkText: Serialization contract
-  - title: Word, Excel, PowerPoint and Visio
-    details: Paragraphs and runs, sheets and cells, slides and shapes, Visio pages and shapes. Publisher files can be inspected.
-    link: /formats/word
-    linkText: Format guides
-  - title: MS-CFB containers
-    details: Read and build compound files, resize nested streams in place and read or update SummaryInformation metadata.
-    link: /formats/containers
-    linkText: Containers
-  - title: PPT export
-    details: Build a binary .ppt from a framework-neutral deck model, including pictures, notes, embedded objects and optional RC4 encryption.
-    link: /ppt-export
-    linkText: PPT export
-  - title: Clear support boundaries
-    details: Every format has a documented supported subset. The limitations page is the single place that lists what is not covered.
-    link: /limitations
-    linkText: Limitations
+layout: page
+sidebar: false
+outline: false
+pageClass: landing
+title: Legacy Office files in TypeScript
 ---
 
-## Example
+<script setup>
+import Home from './.vitepress/theme/Home.vue'
+</script>
 
-```ts
+<Home>
+
+::: code-group
+
+```ts [Excel]
 import { parseOle2 } from '@christophervr/ole2';
 
-const document = parseOle2(bytes); // CFB | DOC | XLS | PPT | VSD
-if (document.kind === 'xls') {
-	document.sheets[0]!.cell(1, 0).value = 'Updated';
-}
-const saved = document.serialize();
+const book = parseOle2(bytes, { expect: 'xls' });
+const sheet = book.sheets[0];
+if (sheet) sheet.cell(1, 0).value = 'Updated';
+const saved = book.serialize();
 ```
 
-See [Getting started](./getting-started.md) for installation and the [format guides](./formats/models.md) for what each format supports.
+```ts [Word]
+import { parseDoc } from '@christophervr/ole2';
+
+const doc = parseDoc(bytes);
+for (const paragraph of doc.paragraphs) {
+  console.log(paragraph.text);
+}
+```
+
+```ts [PowerPoint]
+import { parsePpt } from '@christophervr/ole2';
+
+const deck = parsePpt(bytes);
+for (const slide of deck.slides) {
+  console.log(slide.texts.map(run => run.text));
+}
+```
+
+```ts [Visio]
+import { parseVsd } from '@christophervr/ole2';
+
+const drawing = parseVsd(bytes);
+for (const page of drawing.pages) {
+  console.log(page.shapes.map(shape => shape.id));
+}
+```
+
+```ts [Publisher]
+import { inspectLegacyPublisher } from '@christophervr/ole2';
+
+const info = inspectLegacyPublisher(bytes);
+if (info) {
+  console.log(info.version, info.validatedStreams);
+}
+```
+
+```ts [CFB]
+import { parseOle2 } from '@christophervr/ole2';
+
+const file = parseOle2(bytes, { expect: 'cfb' });
+for (const child of file.root.children) {
+  console.log(child.kind, child.path);
+}
+```
+
+:::
+
+</Home>
