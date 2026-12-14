@@ -110,3 +110,16 @@ const bytes = writeVbaProject(project);
 - `compressVbaContainer` and `decompressVbaContainer` implement [MS-OVBA] 2.4.1; the compressor reproduces the specification's examples byte for byte. Its match search stops at the longest possible match and after 256 candidates per position, so hostile input cannot make it quadratic; on rare inputs it can pick a shorter match than an unbounded search, which only changes the size of valid output.
 - Reading is bounded by `VbaLimits` (`maxStreamBytes`, `maxTotalBytes`, `maxModules`, `maxReferences`, `maxRecordBytes`, `maxEntries`, `maxDepth`; for PROJECT stream lines `maxRecordBytes` counts decoded characters); malformed input, exceeded limits and invalid models throw `VbaError` with a `code`.
 - `project.protection` reports whether the project has a password, is locked for viewing or has protection bits set, from the documented CMG, DPB and GC encoding. The password hash is kept opaque; nothing attempts to recover it.
+
+### Inspecting a UserForm
+
+`readVbaUserForm(project, name)` reads the original [MS-OFORMS control data](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/9c79701a-8c3e-4429-a139-b60ac3a1d50a)
+and [MS-OVBA frame](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/76ecef26-5e1c-4729-8074-c76584e25b6b).
+The name is case-insensitive. The result is a detached snapshot of the caption, modal setting,
+client size and controls, with coordinates in points. It never instantiates controls or executes code.
+The original streams stay intact when the project is written.
+
+The reader supports top-level labels, text boxes, check boxes and command buttons.
+It returns `undefined` for locked projects, missing forms, malformed data or unsupported designs,
+including nested or custom controls. It accepts at most 128 controls, a 64 KiB frame
+and 1 MiB of site and object data per form. Fonts and visual styling are not reproduced.
