@@ -1,0 +1,229 @@
+import { expect, it } from 'vitest';
+import {
+	readVbaProject,
+	readVbaUserForm,
+	writeVbaProject,
+	isVbaProjectUnchanged,
+} from '../src/vba.js';
+import { fixture, frame, streams, u32 } from './helpers/vba-designer.js';
+
+// f and o from five new, code-free forms saved by Excel 16.0.20625 on Windows.
+// Only the original site and control records are embedded. The test helper supplies
+// a synthetic outer project and the frame, so this check has no Office dependency.
+const hex = (value: string) => Uint8Array.from(value.match(/../g)!, (b) => Number.parseInt(b, 16));
+const choices = {
+	frame,
+	f: hex(
+		'00042000080c000c0600000006000000007d00008f1f0000f21400000000000000000000000006000000f00000000086' +
+			'010000002400e501000006000080010000005800000000001b005069636b75700000610100006101000000002000e501' +
+			'000004000080020000005400000001001b0053686970670c00006101000000002400e501000007000080030000004c00' +
+			'000002001c00457870726573730061010000f604000000002400e5010000060000800400000030000000030018004369' +
+			'74696573000061010000d208000000002400e501000007000080050000004400000004001900436f756e74727900290f' +
+			'0000d208000000002400e5010000080000800600000030000000050019004361727269657273290f0000ae0c0000',
+	),
+	o: hex(
+		'00023c004601c080010000000f0000801200008005000000010000800700008008000080a50900007b02000031000000' +
+			'5069636b2075700044656c6976657279000214003100000006000080000200005461686f6d610000000238004601c080' +
+			'010000000f0000801200008005000000010000800400008008000080a50900007b020000300000005368697044656c69' +
+			'76657279000214003100000006000080000200005461686f6d610000000230004601c080000000000f00008012000080' +
+			'060000000100008007000080670c00008305000031000000457870726573730000021400710000000600008000020300' +
+			'5461686f6d61000000021400600101800000000003020000670c00004508000000021400310000000600008000020000' +
+			'5461686f6d6100000002280041014580000000001b48802c0301020009000080670c00007b0200004175737472616c69' +
+			'61000000000214003100000006000080000200005461686f6d61000000021400400105800000000007010200670c0000' +
+			'7b020000000214003100000006000080000200005461686f6d610000',
+	),
+};
+const quantities = {
+	frame,
+	f: hex(
+		'00042000080c000c0400000004000000007d00008f1f0000f21400000000000000000000000004000000a80000000084' +
+			'010000002800e501000009000080010000002400000000001000486569676874426f7813a160a70100001a0100000000' +
+			'2400e501000008000080020000002800000001002f005175616e74697479e4060000a701000000002400e50100000600' +
+			'0080030000001400000002001000416d6f756e740005c2020000fe07000000002400e501000008000080040000001400' +
+			'000003002f0050726f67726573734508000045080000',
+	),
+	o: hex(
+		'00022000e80c0000fcffffff2c0000000900000002000000000000007b020000f604000000022400e8380000c8000000' +
+			'3200000090000000030000001500000001000000891000007b0200000002100008080000ffffffffcb01000096030000' +
+			'0002100008200000ffffffffcb010000f7080000',
+	),
+};
+const more = {
+	frame,
+	f: hex(
+		'00042000080c000c0600000006000000007d00008f1f0000f21400000000000000000000000006000000040100000086' +
+			'016500002800f501000005000080010000003700000034000000000011004170706c7900000000000000610100000000' +
+			'2800f501000007000080020000003b00000034000000010011004469736d69737300170d00006101000000002800e501' +
+			'00000a00008003000000340000000200180043617465676f72696573f4ce000000003406000000002400e50100000700' +
+			'0080040000004800000003001700436f6d6d656e7400170d00003406000000002400e501000005000080050000003c00' +
+			'0000040019005374617465000000170d0000290f000000002800f5010000080000800600000032000000240000000500' +
+			'10005175616e7469747900000000290f0000',
+	),
+	o: hex(
+		'0002180028000000050000804170706c79000000ec0900004f030000000214007100000006000080000203005461686f' +
+			'6d61000000021800280000000600008043616e63656c0000ec0900004f03000000021400710000000600008000020300' +
+			'5461686f6d6100000002180060012380000000000302000101000000560a00000f0a0000000214003100000006000080' +
+			'000200005461686f6d61000000022c0009014080000000001b4880ac400000000e000080b70b00009407000050617274' +
+			'20310d0a5061727420320300000214003100000006000080000200005461686f6d610000000220004941058000000000' +
+			'1b58802c0c00000003000c0001020000ec0900007b020000000214003100000006000080000200005461686f6d610000' +
+			'000220000c1b0000190000000000000000000000ffffffff7b000000cb01000096030000',
+	),
+};
+
+const flags = {
+	frame,
+	f: hex(
+		'00042000080c000c0300000003000000007d00008f1f0000f214000000000000000000000000030000009c0000000083' +
+			'010000004400e70900000500008009000080010000003c000000000017000a0000804e6f746573000000696e766f6963' +
+			'652d31b90b2161010000610100004164642061206e6f74650b2100002400e50100000700008002000000540000000100' +
+			'1b00456e676c6973680061010000f508000000002400e501000005000080030000004c00000002001a00436865636b00' +
+			'000061010000170d0000',
+	),
+	o: hex(
+		'0002200001014080000000001b4850ac06000080c80d0000e406000073616d706c650000000214003100000006000080' +
+			'000200005461686f6d610000000238004601c080010000000f0000801200008005000000010000800700008004000000' +
+			'e20e00007b02000031060000456e676c69736800008a9e8a000214003100000006000080000200005461686f6d610000' +
+			'000230004601e080000000000f00008012000080040100000100008005000080e20e00007b020000300600004d697865' +
+			'64000000000214003100000006000080000200005461686f6d610000',
+	),
+};
+const states = {
+	frame,
+	f: hex(
+		'00042000080c000c0300000003000000007d00008f1f0000f214000000000000000000000000030000009c0000000083' +
+			'010000002c00e50100000d000080010000004c00000000001a004d69786564436865636b426f78000000c20200006101' +
+			'000000003000e501000011000080020000005000000001001c004d69786564546f67676c65427574746f6ed17178c202' +
+			'00001006000000003000e501000011000080030000005000000002001b004d697865644f7074696f6e427574746f6e35' +
+			'7478c2020000c00a0000',
+	),
+	o: hex(
+		'000230004601e080000000000f00008012000080040100000100008008000080e20e00007b0200003200000043686563' +
+			'6b426f78000214003100000006000080000200005461686f6d610000000234004601e080000000000f00008012000080' +
+			'06010000010000800c000080f60400008305000032000000546f67676c65427574746f6e000214007100000006000080' +
+			'000203005461686f6d610000000234004601e080000000000f0000801200008005010000010000800c000080e20e0000' +
+			'7b020000320000004f7074696f6e427574746f6e000214003100000006000080000200005461686f6d610000',
+	),
+};
+
+function inspect(data: typeof choices) {
+	const bytes = fixture(data);
+	const p = readVbaProject(bytes);
+	const controls = readVbaUserForm(p, 'Welcome')?.controls;
+	expect(isVbaProjectUnchanged(p)).toBe(true);
+	expect(writeVbaProject(p)).toEqual(bytes);
+	return controls;
+}
+
+it('reads the Excel option group and the two combo modes', () => {
+	expect(inspect(choices)).toMatchObject([
+		{
+			name: 'Pickup',
+			kind: 'OptionButton',
+			groupName: 'Delivery',
+			caption: 'Pick up',
+			value: true,
+		},
+		{ name: 'Ship', kind: 'OptionButton', groupName: 'Delivery', caption: 'Ship', value: false },
+		{ name: 'Express', kind: 'ToggleButton', value: true, caption: 'Express' },
+		{ name: 'Cities', kind: 'ListBox', multiSelect: 0, listStyle: 0, matchEntry: 0 },
+		{ name: 'Country', kind: 'ComboBox', value: 'Australia', style: 0, matchEntry: 1, listRows: 8 },
+		{ name: 'Carriers', kind: 'ComboBox', value: '', style: 2 },
+	]);
+});
+
+it('uses signed ranges, reversed limits and per-class defaults without a font record', () => {
+	expect(inspect(quantities)).toMatchObject([
+		{
+			name: 'HeightBox',
+			kind: 'SpinButton',
+			min: -4,
+			max: 44,
+			value: 9,
+			orientation: 0,
+			smallChange: 2,
+		},
+		{
+			name: 'Quantity',
+			kind: 'ScrollBar',
+			min: 200,
+			max: 50,
+			value: 144,
+			orientation: 1,
+			smallChange: 3,
+			largeChange: 21,
+		},
+		{ name: 'Amount', kind: 'SpinButton', min: 0, max: 100, value: 0, orientation: -1, delay: 50 },
+		{ name: 'Progress', kind: 'ScrollBar', min: 0, max: 32767, orientation: -1, largeChange: 1 },
+	]);
+});
+
+it('retains command keys, multiline text, option lists and controls outside the tab order', () => {
+	expect(inspect(more)).toMatchObject([
+		{ name: 'Apply', kind: 'CommandButton', default: true },
+		{ name: 'Dismiss', kind: 'CommandButton', cancel: true },
+		{ name: 'Categories', kind: 'ListBox', listStyle: 1, multiSelect: 1 },
+		{ name: 'Comment', kind: 'TextBox', multiLine: true, maxLength: 64, value: 'Part 1\r\nPart 2' },
+		{ name: 'State', kind: 'ComboBox', maxLength: 12, matchRequired: true, listRows: 12 },
+		{ name: 'Quantity', kind: 'SpinButton', enabled: false, tabStop: false, delay: 123 },
+	]);
+});
+
+it('reads control metadata and Unicode group names without assuming the project code page', () => {
+	expect(inspect(flags)).toMatchObject([
+		{
+			name: 'Notes',
+			tag: 'invoice-1',
+			controlTipText: 'Add a note',
+			multiLine: true,
+			wordWrap: false,
+			enterKeyBehavior: true,
+			tabKeyBehavior: true,
+		},
+		{ name: 'English', groupName: '言語', value: true },
+		{ name: 'Check', tripleState: true, value: false },
+	]);
+});
+
+it('keeps a mixed three-state value distinct from an unchecked value', () => {
+	expect(inspect(states)).toMatchObject(
+		['CheckBox', 'ToggleButton', 'OptionButton'].map((kind) => ({
+			kind,
+			tripleState: true,
+			value: null,
+		})),
+	);
+});
+
+it('accepts MorphData with a known style and checks each type-specific class', () => {
+	const first = Array.from(choices.o.slice(0, 88));
+	const control = (cls: number) => ({ name: 'Pickup', cls, data: first });
+	expect(inspect(streams([control(15)]))?.[0]).toMatchObject({
+		kind: 'OptionButton',
+		groupName: 'Delivery',
+	});
+	for (const cls of [23, 24, 25, 26, 28, 0x800f])
+		expect(inspect(streams([control(cls)]))).toBeUndefined();
+});
+
+it.each([
+	['unknown high bit', choices, 8, 2],
+	['unbounded group length', choices, 32, 0xffffffff],
+	['no valid display style', choices, 20, 8],
+	['unsupported group on a checkbox', choices, 20, 4],
+	['unknown spin bit', quantities, 4, 0x2008],
+	['position beyond the limits', quantities, 16, 101],
+	['unknown orientation', quantities, 24, 2],
+	['out of range list selection', more, 104 + 16, 3],
+] as const)('rejects the whole design for %s', (_, source, offset, bad) => {
+	const o = source.o.slice();
+	o.set(u32(bad), offset);
+	expect(inspect({ ...source, o })).toBeUndefined();
+});
+
+it.each([choices, quantities, more, flags, states])(
+	'requires all property streams to end on site boundaries (%#)',
+	(source) => {
+		expect(inspect({ ...source, o: source.o.slice(0, -1) })).toBeUndefined();
+		expect(inspect({ ...source, o: Uint8Array.from([...source.o, 0]) })).toBeUndefined();
+	},
+);

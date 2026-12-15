@@ -119,7 +119,16 @@ The name is case-insensitive. The result is a detached snapshot of the caption, 
 client size and controls, with coordinates in points. It never instantiates controls or executes code.
 The original streams stay intact when the project is written.
 
-The reader supports top-level labels, text boxes, check boxes and command buttons.
+The reader supports top-level labels, command buttons, text boxes, check boxes,
+option buttons, toggle buttons, list boxes, combo boxes, spin buttons and scroll bars.
+For [choice controls](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/ab2e4c6e-32b7-4c6a-bc5c-bd5be9d92e81),
+inspect the saved group name, selection mode and drop-down style. A three-state
+button can have a `null` value. List and combo boxes must use a single unbound
+column. Lists populated at run time are outside the saved design. Numeric controls
+retain their signed endpoints, even when the minimum exceeds the maximum.
+The reader also reports nonempty tags and tips, command defaults, tab stops
+and special multiline input settings.
+
 It returns `undefined` for locked projects, missing forms, malformed data or unsupported designs,
 including nested or custom controls. It accepts at most 128 controls, a 64 KiB frame
 and 1 MiB of site and object data per form. Fonts and visual styling are not reproduced.
