@@ -23,7 +23,7 @@ const TABID = 0x013d;
 const SUPBOOK = 0x01ae;
 const NAME = 0x0018;
 const OBPROJ = 0x00d3;
-const MAX_SHEETS = 4000;
+export const MAX_SHEETS = 4000;
 const DELETED = 0xffff;
 const DCONREF = 0x0051;
 const WINDOW1 = 0x003d;
@@ -44,7 +44,7 @@ export function checkSheetName(name: string, others: readonly string[]): void {
 		refuse('duplicate-sheet-name');
 }
 
-function sheetNameBytes(name: string): Uint8Array {
+export function sheetNameBytes(name: string): Uint8Array {
 	const wide = needsWide(name);
 	return new ByteWriter()
 		.u8(name.length)
@@ -151,7 +151,7 @@ export function activateVisible(editor: XlsWorkbookEditor): void {
  * Renumber every stored tab position. `next` gives the new position of an old
  * one, or undefined for a removed sheet.
  */
-function renumberTabs(
+export function renumberTabs(
 	editor: XlsWorkbookEditor,
 	order: readonly XlsRec[],
 	next: (tab: number) => number | undefined,

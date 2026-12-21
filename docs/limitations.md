@@ -45,7 +45,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - Row heights are not fitted to new content. Sheet protection is not enforced.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
-- Sheets of a workbook with a VBA project cannot be removed. Added sheets are empty; there is no sheet copy.
+- Sheets of a workbook with a VBA project cannot be removed. They cannot be copied either. Copying also refuses sheets with a query table, a list or form controls linked to cells, and does not copy custom views.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
 - Comments can be added, changed and removed, but the size, position and text formatting of their boxes cannot be set.

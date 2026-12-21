@@ -162,12 +162,16 @@ document.sheets[2].state = 'hidden'; // 'visible', 'hidden' or 'veryHidden'
 const added = document.addSheet('Notes', 0); // position is optional
 added.move(2);
 added.remove();
+const copy = document.sheets[0].copy(); // `Budget 2025 (2)`, next to the original
+document.sheets[0].copy('Archive', 0); // name and position are optional
 document.defineName('Rate', "'Budget 2025'!$B$2");
 document.defineName('Local', '1+1', { sheet: 1 });
 document.removeName('Rate');
 ```
 
 Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arguments and the location of internal hyperlinks keep the old name, as in Excel. A name that a formula uses cannot be removed.
+
+A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. A reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range; Excel writes `#REF!` there. Pivot tables of the copy use the same source data. Chart sheets can be copied too. Refused are sheets with a query table or a list (`sheet-has-query-table`, `sheet-has-list`), with form controls linked to cells (`object-formulas-not-supported`), and sheets of a VBA project.
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
 

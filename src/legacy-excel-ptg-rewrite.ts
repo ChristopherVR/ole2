@@ -188,8 +188,10 @@ function hasOpaqueFormula(record: XlsRec): boolean {
 		const type = view.getUint16(at, true);
 		const size = view.getUint16(at + 2, true);
 		if (type === 0) return false;
-		// FtCmo, FtGmo, FtCf, FtPioGrbit, FtNts carry no formula.
-		if (![0x15, 0x06, 0x07, 0x08, 0x0d].includes(type)) return true;
+		// A drop-down list ends the record; the filter arrows of Excel name no range.
+		if (type === 0x13) return at + 6 > data.length || view.getUint16(at + 4, true) !== 0;
+		// FtCmo, FtGmo, FtCf, FtPioGrbit, FtSbs, FtNts carry no formula.
+		if (![0x15, 0x06, 0x07, 0x08, 0x0c, 0x0d].includes(type)) return true;
 		at += 4 + size;
 	}
 	return false;

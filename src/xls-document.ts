@@ -17,7 +17,8 @@ import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type
 import { addConditionalFormat, addDataValidation, removeConditionalFormat, removeDataValidation, removeHyperlink, setHyperlink, type XlsConditionalRuleInput, type XlsDataValidationInput, type XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
-import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
+import { copyName, copySheet } from './legacy-excel-sheet-copy.js';
+import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
@@ -127,6 +128,8 @@ export class XlsSheetNode {
  set state(state: XlsSheetState) { this.document.setSheetState(this.index, state); }
  /** Moves the tab to another position. */
  move(index: number): void { this.document.moveSheet(this.index, index); }
+ /** Copies the sheet, by default next to this one as `Name (2)`. See `XlsDocument.copySheet`. */
+ copy(name?: string, index?: number): XlsSheetNode { return this.document.copySheet(this.index, name, index); }
  /** Deletes the sheet. References to it become `#REF!`. This handle keeps index -1 afterwards. */
  remove(): void { this.document.removeSheet(this.index); }
  get merges() { return this.snapshot.merges; }
@@ -196,7 +199,7 @@ export class XlsSheetNode {
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, moving, resizing and removing pictures', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, moving, resizing and removing pictures', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
   limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only', 'Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, shapes other than pictures and pivot tables are preserved but not editable']),
  });
 /** Excel document. BIFF8 files are editable, Excel 5.0/95 files read-only. Every edit is verified before it is committed; formulas are not evaluated. */
@@ -448,6 +451,25 @@ export class XlsDocument extends Ole2DocumentBase {
    const order = this.#model.sheets.map((_, i) => i >= at ? i + 1 : i);
    this.#edit({ order, activeSheet: true, views: true }, false, editor => addSheet(editor, name, at),
     next => next.sheets.length === count + 1 && next.sheets[at]!.name === name && next.sheets[at]!.cells.length === 0);
+   const nodes = [...this.#sheetNodes];
+   nodes.splice(at, 0, node = new XlsSheetNode(this, at));
+   this.#sheetNodes = Object.freeze(nodes);
+  });
+  return node!;
+ }
+ /**
+  * Copies a sheet inside the workbook, by default next to the original as `Name (2)`. References of the
+  * copy to its own sheet, and the names that lead there, point at the copy.
+  */
+ copySheet(index: number, name?: string, at: number = index + 1): XlsSheetNode {
+  const count = this.#model.sheets.length, source = this.#model.sheets[index];
+  if (!source) throw new UnsupportedOle2EditError('sheet-not-found');
+  const label = name ?? copyName(source.name, this.#model.sheets.map(sheet => sheet.name));
+  let node: XlsSheetNode | undefined;
+  this.#exclusive(() => {
+   const order = this.#model.sheets.map((_, i) => i >= at ? i + 1 : i);
+   this.#edit({ order, names: 'added', activeSheet: true, views: true }, true, editor => copySheet(editor, index, label, at),
+    next => next.sheets.length === count + 1 && next.sheets[at]!.name === label && sameSheet(source, next.sheets[at]!));
    const nodes = [...this.#sheetNodes];
    nodes.splice(at, 0, node = new XlsSheetNode(this, at));
    this.#sheetNodes = Object.freeze(nodes);
