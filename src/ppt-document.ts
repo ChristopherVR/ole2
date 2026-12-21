@@ -1,171 +1,420 @@
-/** Active binary PPT text and shape models backed by preserving stream edits. */
+/** Active binary PPT text, shape, slide, notes, master and picture models backed
+ * by preserving stream edits. An edit that fits an existing fixed slot patches
+ * those bytes; every other edit writes the changed persist objects as the
+ * format's own incremental save. */
 import { Ole2DocumentBase, UnsupportedOle2EditError } from './ole2-document-base.js';
-import { editPptSlideText, readPptSlideTexts, type PptTextAtom } from './legacy-ppt-text.js';
-import { readPptSlideShapes, type PptShapeRecord, type PptShapeBounds } from './legacy-ppt-shape-reader.js';
+import { editPptSlideText, type PptTextAtom } from './legacy-ppt-text.js';
+import type { PptShapeRecord, PptShapeBounds } from './legacy-ppt-shape-reader.js';
 import { editPptShapeBounds } from './legacy-ppt-shape-edit.js';
-import { readPptSlideNotes, editPptNotesText, type PptSlideNotes, type PptNoteTextAtom } from './legacy-ppt-notes.js';
-import { readPptCharacterRuns, editPptCharacterFontSize, type PptTextRunRecord, type PptCharacterRunRecord } from './legacy-ppt-text-style.js';
+import { editPptNotesText, type PptSlideNotes, type PptNoteTextAtom } from './legacy-ppt-notes.js';
+import { readPptCharacterRuns, readPptStyleRuns, editPptCharacterFontSize, type PptTextRunRecord, type PptCharacterRunRecord } from './legacy-ppt-text-style.js';
+import { PptParseError } from './legacy-ppt-record-stream.js';
+import { readFonts } from './ppt/edit/fonts.js';
+import { readTextStyle, writeTextStyle, type PptMasterLevelStyle, type PptMasterTextKind } from './ppt/edit/master-styles.js';
+import { listMasters, readModel, readSheet, type PptMasterKind, type PptModel, type SheetRecord, type TextRecord } from './ppt/edit/model.js';
+import { LIST_MASTERS, listEntries } from './ppt/edit/outline.js';
+import { PptPackage, type PptBaseline } from './ppt/edit/persist-package.js';
+import { addStoredPicture, packPictures, pictureEntries, pictureReferences, readPicture, replaceStoredPicture, type PptPictureFormat } from './ppt/edit/pictures.js';
+import { encodeNode } from './ppt/edit/record-node.js';
+import { EditSession } from './ppt/edit/session.js';
+import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
+import { getProp, hasMirror, PROP, removeMirror, setProps } from './ppt/edit/shape-props.js';
+import { addTextBox, deleteShape } from './ppt/edit/shape-structure.js';
+import { anchorForFrame, findShape, FSP, placementOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
+import { addSlide, createNotes, deleteSlide, duplicateSlide, masterIdOf, moveSlide } from './ppt/edit/slide-structure.js';
+import { addTextBody, formatCharacters, formatParagraphs, locateText, shapeTextRef, sheetScheme, TEXT_MIRROR, TextFormats, type CharacterFormats, type ParagraphRecord, type TextRef, type TextTarget } from './ppt/edit/text-access.js';
+import { PptEditRefusal, checkText, refuse, type TextReplaceOptions } from './ppt/edit/text-body.js';
+import type { PptCharacterChange, PptCharacterFormat, PptParagraphChange, PptParagraphFormat } from './ppt/edit/text-format.js';
+
+export type { PptAlignment, PptBulletChange, PptBulletFormat, PptCharacterChange, PptCharacterFormat, PptColor, PptParagraphChange, PptParagraphFormat, PptSpacing } from './ppt/edit/text-format.js';
+export type { PptFillChange, PptFillFormat, PptFillType, PptLineChange, PptLineDash, PptLineFormat } from './ppt/edit/shape-format.js';
+export type { PptMasterKind } from './ppt/edit/model.js';
+export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
+export type { PptPictureFormat } from './ppt/edit/pictures.js';
+export type { PptShapeBounds } from './legacy-ppt-shape-reader.js';
+
+/** What to do when an edited shape also has an OOXML copy (metroBlob) that newer
+ * PowerPoint versions prefer: refuse the edit, or drop that copy of the shape. */
+export type PptOoxmlMirrorPolicy = 'refuse' | 'discard';
+export interface PptDocumentOptions { readonly ooxmlMirror?: PptOoxmlMirrorPolicy }
+export interface PptReplaceTextOptions {
+	/** Allow removing fields, hyperlinks and bookmarks inside the replaced range. */
+	readonly removeAnchors?: boolean;
+}
 
 const PPT_CAPABILITIES = Object.freeze({
-	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'validated-inline-shape-text', 'active-notes-identities-and-inline-text', 'opaque-streams']),
-	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length']),
-	limitations: Object.freeze(['unresolved-outline-shape-text', 'inherited-character-formatting', 'run-splitting-and-style-insertion', 'character-properties-except-existing-font-size', 'outline-and-unsupported-shape-font-size-edits', 'notes-creation-and-inherited-fields', 'variable-length-text', 'OOXML-mirrored-text-and-shapes', 'group-transforms-and-geometry', 'large-anchor-writes', 'inherited-rotated-or-flipped-geometry', 'animations', 'masters', 'embedded-objects']),
+	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
+	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
+	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'absolute-geometry-writes-inside-rotated-or-flipped-groups', 'gradient-and-pattern-fill-writes', 'animations', 'embedded-objects', 'tables-and-charts']),
 });
 
-const RUN_LOOKUPS = new WeakMap<PptTextRunRecord, Map<number, PptCharacterRunRecord[]>>();
-function resolveCharacterRun(record: PptTextRunRecord, original: PptCharacterRunRecord): PptCharacterRunRecord {
-	let lookup = RUN_LOOKUPS.get(record);
-	if (!lookup) {
-		lookup = new Map();
-		for (const run of record.runs) { const bucket = lookup.get(run.runOffset); if (bucket) bucket.push(run); else lookup.set(run.runOffset, [run]); }
-		RUN_LOOKUPS.set(record, lookup);
-	}
-	const matches = record.status === 'decoded' ? lookup.get(original.runOffset) : undefined, run = matches?.[0];
-	if (matches?.length !== 1 || !run || run.styleHeaderOffset !== original.styleHeaderOffset || run.start !== original.start || run.end !== original.end || run.rawCount !== original.rawCount || run.mask !== original.mask || run.fontSizeOffset !== original.fontSizeOffset)
-		throw new UnsupportedOle2EditError('PPT character run identity no longer matches or is ambiguous');
-	return run;
-}
-const textRunKey = (node: { slideId: number; persistId: number; headerOffset: number }) => `${node.slideId}:${node.persistId}:${node.headerOffset}`;
+const message = (error: unknown): string => error instanceof Error ? error.message : 'Malformed PPT';
 
-/** An active text atom, not a shape or a fully decoded rich-text paragraph. */
+/** Live access to one text of a document. Every call resolves the text again. */
+interface TextHost {
+	atom: () => PptTextAtom & { index: number };
+	runs: () => PptTextRunRecord;
+	setText: (value: string) => void;
+	replace: (start: number, end: number, text: string, options: TextReplaceOptions) => void;
+	writeRun: (index: number, run: PptCharacterRunRecord, value: number | undefined) => void;
+	formats: () => TextFormats;
+	formatCharacters: (start: number, end: number, change: PptCharacterChange, keepRuns: boolean) => void;
+	formatParagraphs: (start: number, end: number, change: PptParagraphChange) => void;
+}
+const unowned = (): never => { throw new UnsupportedOle2EditError('Text has no document formatting owner'); };
+const runSignature = (record: PptTextRunRecord): string => record.runs.map(run => `${run.start}-${run.end}-${run.rawCount}`).join();
+interface RunCache { signature: string; runs: readonly PptCharacterRun[] }
+
+function runHandles(host: TextHost, cache: RunCache | undefined): RunCache {
+	const record = host.runs(), signature = runSignature(record);
+	if (cache?.signature === signature) return cache;
+	return { signature, runs: Object.freeze(record.runs.map((run, index) => {
+		const current = () => {
+			const model = host.runs(), found = model.status === 'decoded' ? model.runs[index] : undefined;
+			if (!found || found.start !== run.start || found.end !== run.end || found.rawCount !== run.rawCount)
+				throw new UnsupportedOle2EditError('PPT character run identity no longer matches or is ambiguous');
+			return { text: model.text, run: found };
+		};
+		return new PptCharacterRun(run, current, value => host.writeRun(index, current().run, value), {
+			formats: () => { current(); return host.formats().characters(run.start); },
+			// Keep the run table as it is so that sibling handles stay valid.
+			format: change => { current(); host.formatCharacters(run.start, run.start + run.rawCount, change, true); },
+		});
+	})) };
+}
+function paragraphHandles(host: TextHost): readonly PptParagraph[] {
+	return Object.freeze(host.formats().paragraphs().map((record, index) => new PptParagraph(record, () => {
+		const found = host.formats().paragraphs()[index];
+		if (!found || found.start !== record.start || found.end !== record.end) throw new UnsupportedOle2EditError('PPT paragraph no longer matches the text');
+		return { text: host.atom().text, record: found };
+	}, change => host.formatParagraphs(record.start, record.end, change))));
+}
+
+/** An active text atom. Its shape, when it has one, lists it under `texts`. */
 export class PptText {
 	readonly slideId: number;
 	readonly persistId: number;
-	readonly textIndex: number;
-	readonly encoding: PptTextAtom['encoding'];
-	/** Diagnostic stream offset; callers must not use it as an edit identity. */
-	readonly headerOffset: number;
+	readonly #index: number;
+	readonly #atom: PptTextAtom;
 	#text: string;
 	#write: (node: PptText, value: string) => void;
-	#readRuns: (node: PptText) => PptTextRunRecord;
-	#writeRun: (node: PptText, run: PptCharacterRunRecord, value: number | undefined) => void;
-	#runs: readonly PptCharacterRun[] | undefined;
+	#readRuns: ((node: PptText) => PptTextRunRecord) | undefined;
+	#writeRun: ((node: PptText, run: PptCharacterRunRecord, value: number | undefined) => void) | undefined;
+	#host: TextHost | undefined;
+	#runs: RunCache | undefined;
 
 	constructor(identity: { slideId: number; persistId: number; textIndex: number }, atom: PptTextAtom, write: (node: PptText, value: string) => void,
-		readRuns?: (node: PptText) => PptTextRunRecord, writeRun?: (node: PptText, run: PptCharacterRunRecord, value: number | undefined) => void) {
-		this.slideId = identity.slideId; this.persistId = identity.persistId; this.textIndex = identity.textIndex;
-		this.encoding = atom.encoding; this.headerOffset = atom.headerOffset;
-		this.#text = atom.text; this.#write = write;
-		this.#readRuns = readRuns ?? (() => ({ ...identity, headerOffset: atom.headerOffset, text: this.#text, status: 'unsupported', diagnostic: 'Text has no document formatting owner', runs: [] }));
-		this.#writeRun = writeRun ?? (() => { throw new UnsupportedOle2EditError('Text has no document formatting owner'); });
+		readRuns?: (node: PptText) => PptTextRunRecord, writeRun?: (node: PptText, run: PptCharacterRunRecord, value: number | undefined) => void, host?: unknown) {
+		this.slideId = identity.slideId; this.persistId = identity.persistId; this.#index = identity.textIndex;
+		this.#atom = { text: atom.text, headerOffset: atom.headerOffset, encoding: atom.encoding };
+		this.#text = atom.text; this.#write = write; this.#readRuns = readRuns; this.#writeRun = writeRun;
+		this.#host = host as TextHost | undefined;
 		Object.freeze(this);
 	}
-	get text(): string { return this.#text; }
+	/** Position in the slide's `texts`. */
+	get textIndex(): number { return this.#host ? this.#host.atom().index : this.#index; }
+	get encoding(): PptTextAtom['encoding'] { return (this.#host?.atom() ?? this.#atom).encoding; }
+	/** Diagnostic stream offset; callers must not use it as an edit identity. */
+	get headerOffset(): number { return (this.#host?.atom() ?? this.#atom).headerOffset; }
+	get text(): string { return this.#host ? this.#host.atom().text : this.#text; }
 	set text(value: string) {
 		if (typeof value !== 'string') throw new UnsupportedOle2EditError('PPT text replacement must be a string');
 		this.#write(this, value);
 		// Commit the model value only after the document transaction succeeds.
 		this.#text = value;
 	}
-	get runsStatus(): PptTextRunRecord['status'] { return this.#readRuns(this).status; }
-	get runsDiagnostic(): string | undefined { return this.#readRuns(this).diagnostic; }
-	/** Direct character exceptions only; inherited/effective formatting is unresolved. */
-	get runs(): readonly PptCharacterRun[] {
-		if (!this.#runs) {
-			const model = this.#readRuns(this);
-			this.#runs = Object.freeze(model.runs.map(run => new PptCharacterRun(run, () => {
-				const current = this.#readRuns(this);
-				return { text: current.text, run: resolveCharacterRun(current, run) };
-			}, value => this.#writeRun(this, run, value))));
-		}
-		return this.#runs;
+	/** Replace UTF-16 positions [start, end). Inserted text takes the formatting
+	 * it replaces, or that of the character before it. */
+	replaceText(start: number, end: number, text: string, options: PptReplaceTextOptions = {}): void {
+		if (typeof text !== 'string') throw new UnsupportedOle2EditError('PPT text replacement must be a string');
+		(this.#host ?? unowned()).replace(start, end, text, { removeAnchors: options.removeAnchors === true });
 	}
+	#legacyHost(): TextHost {
+		const runs = () => this.#readRuns?.(this) ?? { slideId: this.slideId, persistId: this.persistId, headerOffset: this.headerOffset, text: this.#text, status: 'unsupported' as const, diagnostic: 'Text has no document formatting owner', runs: [] };
+		return { atom: () => ({ ...this.#atom, text: this.#text, index: this.#index }), runs, setText: unowned, replace: unowned,
+			writeRun: (_index, run, value) => (this.#writeRun ?? unowned)(this, run, value), formats: unowned, formatCharacters: unowned, formatParagraphs: unowned };
+	}
+	get runsStatus(): PptTextRunRecord['status'] { return (this.#host ?? this.#legacyHost()).runs().status; }
+	get runsDiagnostic(): string | undefined { return (this.#host ?? this.#legacyHost()).runs().diagnostic; }
+	/** Stored character runs. Empty when the text has no style record; use
+	 * `characterFormatAt` for the formatting it then inherits. */
+	get runs(): readonly PptCharacterRun[] { return (this.#runs = runHandles(this.#host ?? this.#legacyHost(), this.#runs)).runs; }
+	get paragraphs(): readonly PptParagraph[] { return paragraphHandles(this.#host ?? unowned()); }
+	characterFormatAt(position: number): PptResolvedCharacterFormat { return formatAt(this.#host ?? unowned(), position); }
+	/** Format UTF-16 positions [start, end), splitting runs and creating the style
+	 * record as needed. `null` removes a direct value. */
+	formatCharacters(start: number, end: number, change: PptCharacterChange): void { (this.#host ?? unowned()).formatCharacters(start, end, change, false); }
+	/** Format every paragraph that [start, end) touches. */
+	formatParagraphs(start: number, end: number, change: PptParagraphChange): void { (this.#host ?? unowned()).formatParagraphs(start, end, change); }
+}
+export interface PptResolvedCharacterFormat {
+	/** Stored on the characters themselves. */
+	readonly direct: PptCharacterFormat;
+	/** After master text styles and document defaults. */
+	readonly effective: PptCharacterFormat;
+}
+function formatAt(host: TextHost, position: number): PptResolvedCharacterFormat {
+	if (!Number.isSafeInteger(position) || position < 0 || position > host.atom().text.length) throw new UnsupportedOle2EditError('Text position is outside the text');
+	return Object.freeze(host.formats().characters(position));
 }
 
 /** Stable UTF-16 span of an existing direct character-format run. The native
  * implicit paragraph mark is preserved; it is excluded from start/end/text. */
 export class PptCharacterRun {
 	readonly start: number; readonly end: number;
-	readonly styleHeaderOffset: number; readonly runOffset: number;
+	readonly #record: PptCharacterRunRecord;
 	#read: () => { text: string; run: PptCharacterRunRecord };
 	#write: (value: number | undefined) => void;
-	constructor(record: PptCharacterRunRecord, read: () => { text: string; run: PptCharacterRunRecord }, write: (value: number | undefined) => void) {
-		this.start = record.start; this.end = record.end; this.styleHeaderOffset = record.styleHeaderOffset; this.runOffset = record.runOffset;
-		this.#read = read; this.#write = write; Object.freeze(this);
+	#host: { formats: () => CharacterFormats; format: (change: PptCharacterChange) => void } | undefined;
+	constructor(record: PptCharacterRunRecord, read: () => { text: string; run: PptCharacterRunRecord }, write: (value: number | undefined) => void,
+		host?: { formats: () => CharacterFormats; format: (change: PptCharacterChange) => void }) {
+		this.start = record.start; this.end = record.end; this.#record = record;
+		this.#read = read; this.#write = write; this.#host = host; Object.freeze(this);
 	}
+	/** Diagnostic stream offsets of the style record and of this run in it. */
+	get styleHeaderOffset(): number { return this.#host ? this.#read().run.styleHeaderOffset : this.#record.styleHeaderOffset; }
+	get runOffset(): number { return this.#host ? this.#read().run.runOffset : this.#record.runOffset; }
 	get text(): string { return this.#read().text.slice(this.start, this.end); }
 	get directFontSizePoints(): number | undefined { return this.#read().run.directFontSizePoints; }
 	set directFontSizePoints(value: number | undefined) {
 		if (value !== undefined && typeof value !== 'number') throw new UnsupportedOle2EditError('PPT direct font size must be numeric');
 		this.#write(value);
 	}
+	get direct(): PptCharacterFormat { return (this.#host ?? unowned()).formats().direct; }
+	get effective(): PptCharacterFormat { return (this.#host ?? unowned()).formats().effective; }
+	/** Format the whole run, including the paragraph mark when the run holds it. */
+	format(change: PptCharacterChange): void { (this.#host ?? unowned()).format(change); }
 }
 
+/** One paragraph, identified by its position; it expires when that changes. */
+export class PptParagraph {
+	readonly start: number;
+	/** Exclusive end, without the paragraph mark. */
+	readonly end: number;
+	#read: () => { text: string; record: ParagraphRecord };
+	#format: (change: PptParagraphChange) => void;
+	constructor(record: ParagraphRecord, read: () => { text: string; record: ParagraphRecord }, format: (change: PptParagraphChange) => void) {
+		this.start = record.start; this.end = record.end; this.#read = read; this.#format = format; Object.freeze(this);
+	}
+	get text(): string { return this.#read().text.slice(this.start, this.end); }
+	get level(): number { return this.#read().record.direct.level ?? 0; }
+	/** Stored on the paragraph, or in the ruler of its text. */
+	get direct(): PptParagraphFormat { return this.#read().record.direct; }
+	/** After master text styles and document defaults. */
+	get effective(): PptParagraphFormat { return this.#read().record.effective; }
+	format(change: PptParagraphChange): void { this.#read(); this.#format(change); }
+}
+
+interface SlideHost {
+	texts: () => readonly PptText[];
+	shapes: () => readonly PptShape[];
+	notes: () => { notes?: PptNotes; diagnostic?: string };
+	masterId: () => number;
+	index: () => number;
+	move: (index: number) => void;
+	remove: () => void;
+	duplicate: (index?: number) => PptSlide;
+	addTextBox: (options: PptTextBoxOptions) => PptShape;
+	createNotes: (text: string) => PptNotes;
+}
+export interface PptTextBoxOptions {
+	/** Slide position in master units (1/8 point). */
+	readonly bounds: PptShapeBounds;
+	readonly text?: string;
+	readonly name?: string;
+}
 export class PptSlide {
 	readonly slideId: number;
 	readonly persistId: number;
-	/** Active outline atoms followed by inline atoms; outline shape refs remain unresolved. */
-	readonly texts: readonly PptText[];
+	readonly #fixed: { texts: readonly PptText[]; shapes: readonly PptShape[]; notes?: PptNotes; diagnostic?: string };
+	readonly #host: SlideHost | undefined;
+	constructor(slideId: number, persistId: number, texts: readonly PptText[], shapes: readonly PptShape[] = [], notes?: PptNotes, notesDiagnostic?: string, host?: unknown) {
+		this.slideId = slideId; this.persistId = persistId; this.#host = host as SlideHost | undefined;
+		this.#fixed = { texts: Object.freeze([...texts]), shapes: Object.freeze([...shapes]), notes, diagnostic: notesDiagnostic };
+		Object.freeze(this);
+	}
+	#live(): SlideHost { if (!this.#host) throw new UnsupportedOle2EditError('Slide has no owning document'); return this.#host; }
+	/** Active outline atoms followed by inline atoms. */
+	get texts(): readonly PptText[] { return this.#host ? this.#host.texts() : this.#fixed.texts; }
 	/** Flat OfficeArt preorder, including group descendants with parentGroupId.
 	 * Canvas patriarchs/background structures remain preserved outside this list. */
-	readonly shapes: readonly PptShape[];
+	get shapes(): readonly PptShape[] { return this.#host ? this.#host.shapes() : this.#fixed.shapes; }
 	/** Existing active notes; undefined when the slide has a null notes reference. */
-	readonly notes: PptNotes | undefined;
-	readonly notesStatus: 'present' | 'absent' | 'unsupported';
+	get notes(): PptNotes | undefined { return this.#host ? this.#host.notes().notes : this.#fixed.notes; }
+	get notesStatus(): 'present' | 'absent' | 'unsupported' { return this.notesDiagnostic ? 'unsupported' : this.notes ? 'present' : 'absent'; }
 	/** A decode refusal is distinct from a null notes reference. Bytes remain opaque. */
-	readonly notesDiagnostic: string | undefined;
-	constructor(slideId: number, persistId: number, texts: readonly PptText[], shapes: readonly PptShape[] = [], notes?: PptNotes, notesDiagnostic?: string) {
-		this.slideId = slideId; this.persistId = persistId;
-		this.texts = Object.freeze([...texts]); this.shapes = Object.freeze([...shapes]); this.notes = notes;
-		this.notesDiagnostic = notesDiagnostic; this.notesStatus = notesDiagnostic ? 'unsupported' : notes ? 'present' : 'absent'; Object.freeze(this);
-	}
+	get notesDiagnostic(): string | undefined { return this.#host ? this.#host.notes().diagnostic : this.#fixed.diagnostic; }
+	/** Identifier of the master in `document.masters` that this slide follows. */
+	get masterId(): number { return this.#live().masterId(); }
+	get index(): number { return this.#live().index(); }
+	moveTo(index: number): void { this.#live().move(index); }
+	/** Remove the slide and its notes. Earlier saves in the file still hold it;
+	 * use `document.compact()` to drop them. */
+	delete(): void { this.#live().remove(); }
+	/** Copy the slide and its notes, directly after this one unless `index` is given. */
+	duplicate(index?: number): PptSlide { return this.#live().duplicate(index); }
+	addTextBox(options: PptTextBoxOptions): PptShape { return this.#live().addTextBox(options); }
+	createNotes(text = ''): PptNotes { return this.#live().createNotes(text); }
 }
 
-/** One existing inline notes text slot; body is a validated PT_NotesBody, not a
- * guessed shape index. Other placeholders/fields are readable but not writable. */
+/** One existing inline notes text; body is a validated PT_NotesBody, not a
+ * guessed shape index. */
 export class PptNoteText {
-	readonly shapeId: number; readonly headerOffset: number;
+	readonly shapeId: number;
 	#read: () => PptNoteTextAtom; #write: (text: string) => void;
-	constructor(atom: PptNoteTextAtom, read: () => PptNoteTextAtom, write: (text: string) => void) {
-		this.shapeId = atom.shapeId; this.headerOffset = atom.headerOffset;
-		this.#read = read; this.#write = write; Object.freeze(this);
+	#host: TextHost | undefined; #runs: RunCache | undefined;
+	readonly #headerOffset: number;
+	constructor(atom: PptNoteTextAtom, read: () => PptNoteTextAtom, write: (text: string) => void, host?: unknown) {
+		this.shapeId = atom.shapeId; this.#headerOffset = atom.headerOffset;
+		this.#read = read; this.#write = write; this.#host = host as TextHost | undefined; Object.freeze(this);
 	}
+	/** Diagnostic stream offset, not an edit identity. */
+	get headerOffset(): number { return this.#host ? this.#read().headerOffset : this.#headerOffset; }
 	get text(): string { return this.#read().text; }
 	set text(value: string) { if (typeof value !== 'string') throw new UnsupportedOle2EditError('Notes replacement must be a string'); this.#write(value); }
 	get role(): PptNoteTextAtom['role'] { return this.#read().role; }
 	get placeholderId(): number | undefined { return this.#read().placeholderId; }
 	get encoding(): PptNoteTextAtom['encoding'] { return this.#read().encoding; }
 	get editRefusal(): string | undefined { return this.#read().editRefusal; }
-	get runs(): never { throw new UnsupportedOle2EditError('PPT notes rich-text runs are preserved but not decoded'); }
+	#live(): TextHost { if (!this.#host) throw new UnsupportedOle2EditError('Notes text has no owning document'); return this.#host; }
+	replaceText(start: number, end: number, text: string, options: PptReplaceTextOptions = {}): void {
+		if (typeof text !== 'string') throw new UnsupportedOle2EditError('Notes replacement must be a string');
+		this.#live().replace(start, end, text, { removeAnchors: options.removeAnchors === true });
+	}
+	get runsStatus(): PptTextRunRecord['status'] { return this.#live().runs().status; }
+	get runsDiagnostic(): string | undefined { return this.#live().runs().diagnostic; }
+	get runs(): readonly PptCharacterRun[] { return (this.#runs = runHandles(this.#live(), this.#runs)).runs; }
+	get paragraphs(): readonly PptParagraph[] { return paragraphHandles(this.#live()); }
+	characterFormatAt(position: number): PptResolvedCharacterFormat { return formatAt(this.#live(), position); }
+	formatCharacters(start: number, end: number, change: PptCharacterChange): void { this.#live().formatCharacters(start, end, change, false); }
+	formatParagraphs(start: number, end: number, change: PptParagraphChange): void { this.#live().formatParagraphs(start, end, change); }
 }
 export class PptNotes {
 	readonly slideId: number; readonly slidePersistId: number;
 	readonly notesId: number; readonly persistId: number;
 	readonly texts: readonly PptNoteText[];
-	constructor(record: PptSlideNotes, texts: readonly PptNoteText[]) {
+	readonly #shapes: () => readonly PptShape[];
+	constructor(record: PptSlideNotes, texts: readonly PptNoteText[], shapes: () => readonly PptShape[] = () => Object.freeze([])) {
 		this.slideId = record.slideId; this.slidePersistId = record.slidePersistId;
 		this.notesId = record.notesId; this.persistId = record.persistId;
-		this.texts = Object.freeze([...texts]); Object.freeze(this);
+		this.texts = Object.freeze([...texts]); this.#shapes = shapes; Object.freeze(this);
+	}
+	/** Shapes of the notes page, including the slide image placeholder. */
+	get shapes(): readonly PptShape[] { return this.#shapes(); }
+}
+
+interface MasterSheet { texts: readonly PptText[]; shapes: readonly PptShape[]; scheme?: readonly string[] }
+interface MasterStyles {
+	read: (kind: PptMasterTextKind) => readonly PptMasterLevelStyle[];
+	write: (kind: PptMasterTextKind, level: number, change: PptMasterStyleChange) => void;
+}
+export interface PptMasterStyleChange { readonly character?: PptCharacterChange; readonly paragraph?: PptParagraphChange }
+/** A main, title, notes or handout master. */
+export class PptMaster {
+	/** Value of `slide.masterId`; 0 for notes and handout masters. */
+	readonly masterId: number; readonly persistId: number; readonly kind: PptMasterKind;
+	readonly #sheet: () => MasterSheet;
+	readonly #styles: MasterStyles | undefined;
+	constructor(record: { id: number; persistId: number; kind: PptMasterKind }, sheet: () => MasterSheet, styles?: MasterStyles) {
+		this.masterId = record.id; this.persistId = record.persistId; this.kind = record.kind; this.#sheet = sheet; this.#styles = styles; Object.freeze(this);
+	}
+	get texts(): readonly PptText[] { return this.#sheet().texts; }
+	get shapes(): readonly PptShape[] { return this.#sheet().shapes; }
+	/** Eight RRGGBB scheme colours, in the order of `PptColor.scheme`. */
+	get colorScheme(): readonly string[] | undefined { return this.#sheet().scheme; }
+	/** Style of each level as stated by a main master; a level adds to the one above it. */
+	textStyle(kind: PptMasterTextKind): readonly PptMasterLevelStyle[] { return this.#styles?.read(kind) ?? Object.freeze([]); }
+	/** Change one level (0 to 4) of a text style for every slide that follows this master. */
+	formatTextStyle(kind: PptMasterTextKind, level: number, change: PptMasterStyleChange): void {
+		if (!this.#styles) throw new UnsupportedOle2EditError('Only main masters hold text styles');
+		this.#styles.write(kind, level, change);
 	}
 }
 
+/** One entry of the picture store. */
+export class PptPicture {
+	/** One-based store position, the value of `shape.pictureIndex`. */
+	readonly index: number;
+	readonly #read: () => { format: PptPictureFormat; mime: string; data: Uint8Array; widthPx?: number; heightPx?: number } | undefined;
+	readonly #references: () => number; readonly #replace: (data: Uint8Array) => void;
+	constructor(index: number, read: PptPicture['image'] extends infer T ? () => T : never, references: () => number, replace: (data: Uint8Array) => void) {
+		this.index = index; this.#read = read; this.#references = references; this.#replace = replace; Object.freeze(this);
+	}
+	/** Decoded image file; undefined for empty, damaged or unknown entries. */
+	get image(): { format: PptPictureFormat; mime: string; data: Uint8Array; widthPx?: number; heightPx?: number } | undefined { return this.#read(); }
+	/** Reference count stored in the file. */
+	get references(): number { return this.#references(); }
+	/** Replace the image for every shape that shows it (PNG, JPEG, BMP, EMF or placeable WMF). */
+	replace(data: Uint8Array): void { this.#replace(data); }
+}
+
+interface ShapeHost {
+	texts: () => readonly PptText[];
+	view: <T>(read: (found: FoundShape, session: EditSession) => T) => T;
+	edit: (what: string, change: (found: FoundShape, session: EditSession) => void) => void;
+	text: () => string | undefined;
+	setText: (value: string) => void;
+	remove: () => void;
+	editable: () => boolean;
+	chain: (found: FoundShape, session: EditSession) => { chain: ReturnType<typeof propertyChain>; scheme?: readonly string[] };
+	discardMirror: () => void;
+}
 /** A preserved OfficeArt shape. Bounds are exact master units (1/8 point),
- * local to coordinateSpace. Group children are not flattened into slide space. */
+ * local to coordinateSpace; absoluteBounds are always in slide space. */
 export class PptShape {
 	readonly slideId: number; readonly persistId: number; readonly shapeId: number;
-	readonly headerOffset: number; readonly flags: number; readonly shapeType: number;
-	readonly texts: readonly PptText[];
+	readonly #texts: readonly PptText[];
+	readonly #host: ShapeHost | undefined;
 	#read: () => PptShapeRecord;
 	#write: (bounds: PptShapeBounds) => void;
-	constructor(identity: { slideId: number; persistId: number }, record: PptShapeRecord, texts: readonly PptText[], read: () => PptShapeRecord, write: (bounds: PptShapeBounds) => void) {
+	constructor(identity: { slideId: number; persistId: number }, record: PptShapeRecord, texts: readonly PptText[], read: () => PptShapeRecord, write: (bounds: PptShapeBounds) => void, host?: unknown) {
 		this.slideId = identity.slideId; this.persistId = identity.persistId; this.shapeId = record.shapeId;
-		this.headerOffset = record.headerOffset; this.flags = record.flags; this.shapeType = record.shapeType;
-		this.texts = Object.freeze([...texts]); this.#read = read; this.#write = write; Object.freeze(this);
+		this.#texts = Object.freeze([...texts]); this.#read = read; this.#write = write; this.#host = host as ShapeHost | undefined; Object.freeze(this);
 	}
+	#live(): ShapeHost { if (!this.#host) throw new UnsupportedOle2EditError('Shape has no owning document'); return this.#host; }
+	/** Diagnostic stream offset, not an edit identity. */
+	get headerOffset(): number { return this.#read().headerOffset; }
+	get flags(): number { return this.#read().flags; }
+	get shapeType(): number { return this.#read().shapeType; }
+	/** Text atoms this shape shows, inline or from the outline. */
+	get texts(): readonly PptText[] { return this.#host ? this.#host.texts() : this.#texts; }
+	/** Text of the shape: '' for an empty text box, undefined for a shape without one.
+	 * Setting it creates the text box when needed. */
+	get text(): string | undefined { return this.#live().text(); }
+	set text(value: string | undefined) { if (typeof value !== 'string') throw new UnsupportedOle2EditError('PPT text replacement must be a string'); this.#live().setText(value); }
 	get kind(): PptShapeRecord['kind'] { return this.#read().kind; }
 	get name(): string | undefined { return this.#read().name; }
 	get coordinateSpace(): PptShapeRecord['coordinateSpace'] { return this.#read().coordinateSpace; }
 	get parentGroupId(): number | undefined { return this.#read().parentGroupId; }
 	get anchorKind(): NonNullable<PptShapeRecord['anchor']>['kind'] | undefined { return this.#read().anchor?.kind; }
+	/** Whether the shape has an OOXML copy that newer PowerPoint versions prefer. */
 	get mirrored(): boolean { return this.#read().mirrored; }
-	get rotation(): number { return this.#read().rotation; }
+	/** Drop the OOXML copy of this shape, so that the binary records apply. Effects
+	 * that only the copy can express are lost. */
+	discardOoxmlMirror(): void { this.#live().discardMirror(); }
 	get textReference(): PptShapeRecord['textReference'] { return this.#read().textReference; }
-	get geometryRefusal(): string | undefined { return this.#read().geometryRefusal; }
-	/** Field-order-preserving values for undecoded large client anchors. */
+	/** Why geometry edits are refused; undefined when they are supported. */
+	get geometryRefusal(): string | undefined {
+		const record = this.#read();
+		return record.structureRefusal ?? (record.mirrored && !this.#host?.editable() ? 'Shape has an OOXML metroBlob mirror' : undefined) ?? (record.anchor ? undefined : 'Shape has no decoded explicit anchor');
+	}
+	/** Stored field order of a large client anchor. */
 	get rawAnchorValues(): readonly number[] | undefined { const values = this.#read().anchor?.rawValues; return values && Object.freeze([...values]); }
+	/** Coordinate space of a group's children. */
 	get groupBounds(): Readonly<PptShapeBounds> | undefined { const bounds = this.#read().groupBounds; return bounds && Object.freeze({ ...bounds }); }
+	/** The stored anchor. A shape turned by about 90 or 270 degrees is stored with
+	 * width and height exchanged; `absoluteBounds` undoes that. */
 	get bounds(): Readonly<PptShapeBounds> | undefined { const bounds = this.#read().anchor?.bounds; return bounds && Object.freeze({ ...bounds }); }
 	set bounds(value: PptShapeBounds) { this.#write(value); }
+	/** Unrotated frame on the slide in master units, resolved through all groups. */
+	get absoluteBounds(): Readonly<PptShapeBounds> | undefined { return this.#live().view(found => { const placement = placementOf(found); return placement && Object.freeze(placement.frame); }); }
+	set absoluteBounds(value: PptShapeBounds | undefined) {
+		if (!value) throw new UnsupportedOle2EditError('Missing replacement geometry');
+		const frame = { x: value.x, y: value.y, width: value.width, height: value.height };
+		this.#write(this.#live().view(found => anchorForFrame(found, frame)));
+	}
+	/** Clockwise angle on the slide, including the rotation of enclosing groups. */
+	get absoluteRotation(): number | undefined { return this.#live().view(found => placementOf(found)?.rotation); }
 	#requiredBounds(): PptShapeBounds { const bounds = this.bounds; if (!bounds) throw new UnsupportedOle2EditError('Shape has no decoded explicit anchor'); return bounds; }
 	get x(): number { return this.#requiredBounds().x; }
 	set x(value: number) { this.bounds = { ...this.#requiredBounds(), x: value }; }
@@ -175,124 +424,464 @@ export class PptShape {
 	set width(value: number) { this.bounds = { ...this.#requiredBounds(), width: value }; }
 	get height(): number { return this.#requiredBounds().height; }
 	set height(value: number) { this.bounds = { ...this.#requiredBounds(), height: value }; }
+	/** Clockwise degrees of the shape itself. */
+	get rotation(): number { return this.#read().rotation; }
+	set rotation(value: number) { if (value !== this.rotation) this.#live().edit('Shape', found => setRotation(found.shape, value, found.groups.length > 0)); }
+	#flip(bit: number, value: boolean): void {
+		if (typeof value !== 'boolean') throw new UnsupportedOle2EditError('Flip must be true or false');
+		this.#live().edit('Shape', found => setShapeFlags(found.shape, value ? shapeFlags(found.shape) | bit : shapeFlags(found.shape) & ~bit));
+	}
+	get flipHorizontal(): boolean { return (this.flags & FSP.flipH) !== 0; }
+	set flipHorizontal(value: boolean) { this.#flip(FSP.flipH, value); }
+	get flipVertical(): boolean { return (this.flags & FSP.flipV) !== 0; }
+	set flipVertical(value: boolean) { this.#flip(FSP.flipV, value); }
+	/** Fill after master and presentation defaults. */
+	get fill(): PptFillFormat { return this.#live().view((found, session) => { const { chain, scheme } = this.#live().chain(found, session); return readFill(chain, scheme); }); }
+	setFill(change: PptFillChange): void { this.#live().edit('Shape', found => { if (shapeFlags(found.shape) & FSP.group) refuse('A group has no fill of its own'); writeFill(found.shape, change); }); }
+	/** Outline after master and presentation defaults. */
+	get line(): PptLineFormat { return this.#live().view((found, session) => { const { chain, scheme } = this.#live().chain(found, session); return readLine(chain, scheme); }); }
+	setLine(change: PptLineChange): void { this.#live().edit('Shape', found => { if (shapeFlags(found.shape) & FSP.group) refuse('A group has no line of its own'); writeLine(found.shape, change); }); }
+	/** Store position of the picture shown by this shape; see `document.pictures`. */
+	get pictureIndex(): number | undefined { return this.#live().view(found => getProp(found.shape, PROP.pictureIndex) || undefined); }
+	/** Show another image in this picture shape only. Crop and size are kept. */
+	replacePicture(data: Uint8Array): void {
+		this.#live().edit('Shape', (found, session) => {
+			const index = getProp(found.shape, PROP.pictureIndex);
+			if (!index) refuse('Shape is not a picture');
+			if (pictureReferences(session.document, index) <= 1) { replaceStoredPicture(session, index, data); return; }
+			setProps(found.shape, new Map([[PROP.pictureIndex, addStoredPicture(session, data)]]));
+			const entry = pictureEntries(session.editDocument())[index - 1]!, next = new Uint8Array(entry.data!);
+			const view = new DataView(next.buffer); view.setUint32(24, view.getUint32(24, true) - 1, true); entry.data = next;
+		});
+	}
+	/** Remove the shape, or a whole group, together with its text and connections. */
+	delete(): void { this.#live().remove(); }
 }
 
-/** Indexed active slides with transactional fixed-length text and guarded small
- * anchor edits. Opaque properties, formatting, notes and unknown records stay
- * in the CFB. Shape text links are exposed only for validated inline atoms;
- * unresolved outline references are not inferred from positional indexes. */
+/** Indexed active slides with transactional edits. Opaque properties and unknown
+ * records stay in the CFB. Handles identify their owner, not a stream offset,
+ * and stay valid until that owner is removed. */
 export class PptDocument extends Ole2DocumentBase {
 	get kind(): 'ppt' { return 'ppt'; }
 	get capabilities(): typeof PPT_CAPABILITIES { return PPT_CAPABILITIES; }
-	readonly #slides: readonly PptSlide[];
-	readonly #unsupported: readonly string[];
-	#shapeCache: { revision: number; slides: ReturnType<typeof readPptSlideShapes> };
-	#notesCache: { revision: number; notes: PptSlideNotes[] };
-	#runsCache: { revision: number; byIdentity: Map<string, PptTextRunRecord[]> } | undefined;
-	#validatedTextRuns = new WeakMap<PptText, PptTextRunRecord>();
-	get slides(): readonly PptSlide[] { return this.#slides; }
-	get unsupported(): readonly string[] { return this.#unsupported; }
+	#model: { revision: number; value: PptModel };
+	#runsCache: { revision: number; byOffset: Map<string, PptTextRunRecord> } | undefined;
+	#reader: { revision: number; session: EditSession } | undefined;
+	#sheets: { revision: number; byId: Map<number, SheetRecord> } | undefined;
+	#lists: { revision: number; values: Map<string, readonly unknown[]> } | undefined;
+	/** The save this session started from; own later edits are folded into one. */
+	#baseline: { revision: number; value: PptBaseline } | undefined;
+	#mirrorPolicy: PptOoxmlMirrorPolicy = 'refuse';
+	readonly #handles = new Map<string, unknown>();
 
-	constructor(input: Uint8Array) {
+	constructor(input: Uint8Array, options: PptDocumentOptions = {}) {
 		super(input);
-		const shapeModel = readPptSlideShapes(this.getBytes());
-		const model = readPptSlideTexts(this.getBytes());
-		let notesModel: PptSlideNotes[] = [], notesDiagnostic: string | undefined;
-		try { notesModel = readPptSlideNotes(this.getBytes()); }
-		catch (error) { notesDiagnostic = error instanceof Error ? error.message : 'Notes decoding unsupported'; }
-		this.#shapeCache = { revision: this.revision, slides: shapeModel };
-		this.#notesCache = { revision: this.revision, notes: notesModel };
-		this.#unsupported = Object.freeze(['formatting', 'group-transforms', 'pictures-content', 'masters', 'notes-creation-and-inherited-fields', 'animations', 'embedded-objects', 'unresolved-outline-shape-text', 'variable-length-text', ...(notesDiagnostic ? ['notes-decoding'] : [])]);
-		this.#slides = Object.freeze(model.slides.map((slide, index) => {
-			const texts = slide.texts.map((atom, textIndex) => new PptText({ slideId: slide.slideId, persistId: slide.persistId, textIndex }, atom,
-				(node, value) => this.#edit(node, value), node => this.#readTextRuns(node), (node, run, value) => this.#editRun(node, run, value)));
-			const shapes = shapeModel[index]!.shapes.map(record => new PptShape(slide, record, record.textIndexes.map(textIndex => texts[textIndex]!),
-				() => this.#readShape(slide.slideId, slide.persistId, record), value => this.#editShape(slide.slideId, slide.persistId, record, value)));
-			const record = notesModel.find(note => note.slideId === slide.slideId && note.slidePersistId === slide.persistId);
-			const notes = record && new PptNotes(record, record.texts.map(atom => new PptNoteText(atom,
-				() => this.#readNote(record, atom), value => this.#editNote(record, atom, value))));
-			return new PptSlide(slide.slideId, slide.persistId, texts, shapes, notes, notesDiagnostic);
-		}));
+		this.#model = { revision: this.revision, value: readModel(this.getBytes()) };
+		if (options.ooxmlMirror !== undefined) this.ooxmlMirror = options.ooxmlMirror;
+	}
+	/** Policy for edits of shapes that have an OOXML copy; 'refuse' by default. */
+	get ooxmlMirror(): PptOoxmlMirrorPolicy { return this.#mirrorPolicy; }
+	set ooxmlMirror(value: PptOoxmlMirrorPolicy) {
+		if (value !== 'refuse' && value !== 'discard') throw new UnsupportedOle2EditError('OOXML mirror policy must be refuse or discard');
+		this.#mirrorPolicy = value;
+	}
+	get unsupported(): readonly string[] {
+		return Object.freeze(['animations', 'embedded-objects', 'tables-and-charts', ...(this.#current().notesDiagnostic ? ['notes-decoding'] : []),
+			...(this.#current().slides.some(slide => slide.shapes.some(shape => shape.textReference === 'unresolved' && shape.outlineIndex === undefined)) ? ['unresolved-outline-shape-text'] : [])]);
+	}
+	get slides(): readonly PptSlide[] { return this.#list('slides', () => this.#current().slides.map(sheet => this.#slide(sheet))); }
+	/** Main and title masters, then the notes and handout masters. */
+	get masters(): readonly PptMaster[] {
+		return this.#list('masters', () => listMasters(this.#readSession().pkg).map(record => this.#handle(`master:${record.persistId}`, () => new PptMaster(record, () => {
+			const sheet = this.#sheet(record.id, record.persistId), scheme = sheetScheme(this.#readSession(), record.persistId);
+			return { texts: this.#texts(sheet), shapes: this.#shapes(sheet), ...(scheme ? { scheme: Object.freeze(scheme) } : {}) };
+		}, record.kind !== 'main' ? undefined : {
+			read: kind => this.#view(session => Object.freeze(readTextStyle(session, record.persistId, kind))),
+			write: (kind, level, change) => this.#apply('master edit', session => writeTextStyle(session, record.persistId, kind, level, { ...change })),
+		}))));
+	}
+	/** Every entry of the picture store. */
+	get pictures(): readonly PptPicture[] {
+		return this.#list('pictures', () => pictureEntries(this.#readSession().document).map((_entry, i) => this.#handle(`picture:${i + 1}`, () => new PptPicture(i + 1,
+			() => {
+				const { pkg } = this.#readSession(), image = readPicture(pkg.document, pkg.pictures, i + 1);
+				return image && { format: image.format, mime: image.mime, data: image.data, ...(image.widthPx === undefined ? {} : { widthPx: image.widthPx, heightPx: image.heightPx }) };
+			},
+			() => pictureReferences(this.#readSession().document, i + 1),
+			data => this.#apply('picture edit', session => { this.#releasePictureMirrors(session, i + 1); replaceStoredPicture(session, i + 1, data); })))));
+	}
+	/** Names in the font collection. Formatting with another name adds it. */
+	get fonts(): readonly string[] { return this.#list('fonts', () => [...readFonts(this.#readSession().document).values()]); }
+
+	/** Add an empty slide, at the end unless `index` is given. It follows the master
+	 * of the last slide unless `masterId` is given. */
+	addSlide(options: { readonly index?: number; readonly masterId?: number } = {}): PptSlide {
+		const persistId = this.#apply('slide edit', session => {
+			const last = this.#current().slides.at(-1), masters = listEntries(session.document, LIST_MASTERS);
+			const master = options.masterId ?? (last ? masterIdOf(session.read(last.persistId)) : masters[0]?.id);
+			return addSlide(session, master ?? refuse('Presentation has no master'), options.index);
+		});
+		return this.#slideAt(persistId);
+	}
+	/** Rewrite the file with only its live objects and pictures. This drops the save
+	 * history, including text and slides that were replaced or deleted. */
+	compact(): void {
+		const revision = this.revision;
+		let bytes: Uint8Array;
+		try {
+			const session = this.#newSession(); packPictures(session);
+			const pictures = session.pictures;
+			bytes = new PptPackage(session.commit(session.pkg.baseline)).compact(this.#unreachable(session), pictures.length ? pictures : undefined);
+			readModel(bytes);
+		} catch (error) { throw new UnsupportedOle2EditError(message(error)); }
+		if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during compaction');
+		this.commitBytes(bytes); this.#baseline = undefined;
 	}
 
-	#readTextRuns(node: PptText): PptTextRunRecord {
-		if (!this.#runsCache || this.#runsCache.revision !== this.revision) {
-			const revision = this.revision;
-			const byIdentity = new Map<string, PptTextRunRecord[]>();
-			for (const record of readPptCharacterRuns(this.getBytes())) { const key = textRunKey(record), bucket = byIdentity.get(key); if (bucket) bucket.push(record); else byIdentity.set(key, [record]); }
-			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during character formatting read');
-			this.#runsCache = { revision, byIdentity };
+	#unreachable(session: EditSession): Set<number> {
+		// Deleted slides keep their entry in the persist directory of earlier saves.
+		const live = new Set<number>([...this.#current().slides.map(slide => slide.persistId), ...[0, 1, 2].flatMap(kind => listEntries(session.document, kind).map(entry => entry.persistId))]);
+		const removed = new Set<number>();
+		for (const id of session.pkg.directory.keys()) {
+			const type = session.pkg.object(id).type;
+			if ((type === 0x03ee || (type === 0x03f0 && !listMasters(session.pkg).some(master => master.persistId === id))) && !live.has(id)) removed.add(id);
 		}
-		const matches = this.#runsCache.byIdentity.get(textRunKey(node)), record = matches?.[0];
-		if (matches?.length !== 1 || !record) throw new UnsupportedOle2EditError('PPT text formatting identity no longer matches or is ambiguous');
-		if (this.#validatedTextRuns.get(node) !== record) {
-			if (record.text !== node.text) throw new UnsupportedOle2EditError('PPT text formatting identity no longer matches or is ambiguous');
-			this.#validatedTextRuns.set(node, record);
+		return removed;
+	}
+
+	#handle<T>(key: string, create: () => T): T {
+		let handle = this.#handles.get(key) as T | undefined;
+		if (!handle) { handle = create(); this.#handles.set(key, handle); }
+		return handle;
+	}
+	#list<T>(key: string, build: () => T[]): readonly T[] {
+		if (this.#lists?.revision !== this.revision) this.#lists = { revision: this.revision, values: new Map() };
+		let list = this.#lists.values.get(key) as readonly T[] | undefined;
+		if (!list) { list = Object.freeze(build()); this.#lists.values.set(key, list); }
+		return list;
+	}
+	#current(): PptModel {
+		if (this.#model.revision !== this.revision) {
+			const revision = this.revision, bytes = this.getBytes();
+			let value: PptModel;
+			try { value = readModel(bytes); } catch (error) { throw new UnsupportedOle2EditError(message(error)); }
+			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during model read');
+			this.#model = { revision, value };
+		}
+		return this.#model.value;
+	}
+	/** Shared read-only view of the current records. */
+	#readSession(): EditSession {
+		if (this.#reader?.revision !== this.revision) {
+			const revision = this.revision, session = this.#newSession();
+			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during model read');
+			this.#reader = { revision, session };
+		}
+		return this.#reader.session;
+	}
+	#newSession(): EditSession { return new EditSession(new PptPackage(this.getBytes()), this.#mirrorPolicy === 'discard'); }
+	#view<T>(read: (session: EditSession) => T): T {
+		try { return read(this.#readSession()); }
+		catch (error) { throw error instanceof PptEditRefusal || error instanceof PptParseError ? new UnsupportedOle2EditError(error.message) : error; }
+	}
+	/** Run one edit on a private copy, check the result, and only then adopt it. */
+	#apply<T>(what: string, change: (session: EditSession) => T): T {
+		const revision = this.revision;
+		let result: T, bytes: Uint8Array, model: PptModel;
+		const baseline = this.#baseline?.revision === revision ? this.#baseline.value : undefined;
+		let start: PptBaseline;
+		try {
+			const session = this.#newSession();
+			start = baseline ?? session.pkg.baseline;
+			result = change(session);
+			bytes = session.commit(start);
+			model = readModel(bytes);
+			const check = new PptPackage(bytes);
+			for (const [id, node] of session.changes) {
+				const expected = encodeNode(node), actual = encodeNode(check.object(id));
+				if (expected.length !== actual.length || expected.some((value, i) => value !== actual[i])) throw new PptParseError('Edited record failed candidate validation');
+			}
+		} catch (error) {
+			if (this.revision !== revision) throw new UnsupportedOle2EditError(`Document changed during ${what}`);
+			if (error instanceof PptEditRefusal || error instanceof PptParseError) throw new UnsupportedOle2EditError(error.message);
+			throw error;
+		}
+		if (this.revision !== revision) throw new UnsupportedOle2EditError(`Document changed during ${what}`);
+		this.commitBytes(bytes);
+		if (this.revision !== revision) {
+			this.#model = { revision: this.revision, value: model };
+			this.#baseline = { revision: this.revision, value: start };
+		}
+		return result;
+	}
+	/** Adopt a fixed-slot patch, which does not move anything. */
+	#adopt(bytes: Uint8Array): void {
+		const revision = this.revision, baseline = this.#baseline, value = readModel(bytes);
+		this.commitBytes(bytes);
+		this.#model = { revision: this.revision, value };
+		if (baseline?.revision === revision) this.#baseline = { revision: this.revision, value: baseline.value };
+	}
+
+	#slideAt(persistId: number): PptSlide {
+		const slide = this.slides.find(item => item.persistId === persistId);
+		if (!slide) throw new UnsupportedOle2EditError('PPT slide identity no longer matches');
+		return slide;
+	}
+	#slide(sheet: SheetRecord): PptSlide {
+		const { id, persistId } = sheet;
+		return this.#handle(`slide:${persistId}:${id}`, () => {
+			const current = () => {
+				const found = this.#current().slides.filter(slide => slide.persistId === persistId && slide.id === id);
+				if (found.length !== 1) throw new UnsupportedOle2EditError('PPT slide identity no longer matches');
+				return found[0]!;
+			};
+			const host: SlideHost = {
+				texts: () => this.#texts(current()), shapes: () => this.#shapes(current()),
+				notes: () => { current(); return this.#notes(id, persistId); },
+				masterId: () => { current(); return this.#view(session => masterIdOf(session.read(persistId))); },
+				index: () => this.#current().slides.indexOf(current()),
+				move: index => { current(); this.#apply('slide edit', session => moveSlide(session, persistId, index)); },
+				remove: () => { current(); this.#apply('slide edit', session => deleteSlide(session, persistId)); },
+				duplicate: index => { current(); return this.#slideAt(this.#apply('slide edit', session => duplicateSlide(session, persistId, index))); },
+				addTextBox: options => {
+					current();
+					const { x, y, width, height } = options.bounds, text = options.text ?? '', name = options.name;
+					const shapeId = this.#apply('shape edit', session => {
+						if (typeof text !== 'string' || (name !== undefined && (typeof name !== 'string' || name.includes('\0')))) refuse('Text box text and name must be strings');
+						checkText(text);
+						if (!(width > 0 && height > 0)) refuse('Geometry must use integer master units and positive extents');
+						return addTextBox(session, persistId, { x, y, width, height }, text, name);
+					});
+					return this.#shapes(current()).find(shape => shape.shapeId === shapeId)!;
+				},
+				createNotes: text => {
+					current();
+					this.#apply('notes edit', session => { if (typeof text !== 'string') refuse('Notes text must be a string'); checkText(text); createNotes(session, persistId, text); });
+					const { notes, diagnostic } = this.#notes(id, persistId);
+					if (!notes) throw new UnsupportedOle2EditError(diagnostic ?? 'Notes were not created');
+					return notes;
+				},
+			};
+			return new PptSlide(id, persistId, [], [], undefined, undefined, host);
+		});
+	}
+	/** Notes pages and masters are read on demand. */
+	#sheet(id: number, persistId: number): SheetRecord {
+		if (this.#sheets?.revision !== this.revision) this.#sheets = { revision: this.revision, byId: new Map() };
+		let sheet = this.#sheets.byId.get(persistId);
+		if (!sheet) { sheet = this.#view(session => readSheet(session.pkg, id, persistId)); this.#sheets.byId.set(persistId, sheet); }
+		return sheet;
+	}
+	#findSheet(id: number, persistId: number): SheetRecord {
+		return this.#current().slides.find(slide => slide.persistId === persistId) ?? this.#sheet(id, persistId);
+	}
+	#record(id: number, persistId: number, key: string): TextRecord {
+		const record = this.#findSheet(id, persistId).byKey.get(key);
+		if (!record) throw new UnsupportedOle2EditError('PPT text identity no longer matches or is ambiguous');
+		return record;
+	}
+
+	#texts(sheet: SheetRecord): readonly PptText[] {
+		return this.#list(`texts:${sheet.persistId}`, () => sheet.texts.map(record => this.#handle(`text:${sheet.id}:${record.key}`, () => {
+			const { id, persistId } = sheet, find = () => this.#record(id, persistId, record.key);
+			const host = this.#textHost(record.ref, () => { const now = find(); return { ...now.atom, index: now.index }; }, value => this.#editText(find(), value));
+			return new PptText({ slideId: id, persistId, textIndex: record.index }, record.atom, (_node, value) => host.setText(value), undefined, undefined, host);
+		})));
+	}
+	#textHost(ref: TextRef, atom: TextHost['atom'], setText: (value: string) => void): TextHost {
+		const edit = (what: string, change: (session: EditSession, target: TextTarget) => void) => { atom(); this.#apply(what, session => {
+			const target = locateText(session, ref, true);
+			change(session, target); target.body.commit();
+			if (target.found && session.dirty) session.releaseMirrors(target.found, TEXT_MIRROR);
+		}); };
+		let formats: { revision: number; value: TextFormats } | undefined;
+		return {
+			atom, setText,
+			replace: (start, end, text, options) => edit('text edit', (_session, target) => target.body.replace(start, end, text, options)),
+			runs: () => this.#readRuns(ref, atom()),
+			writeRun: (index, run, value) => this.#editRun(ref, atom(), index, run, value, change => edit('character formatting edit', (session, target) => formatCharacters(session, target, run.start, run.start + run.rawCount, change, true))),
+			formats: () => {
+				if (formats?.revision !== this.revision) { atom(); formats = { revision: this.revision, value: this.#view(session => new TextFormats(session, locateText(session, ref, false))) }; }
+				return formats.value;
+			},
+			formatCharacters: (start, end, change, keepRuns) => edit('character formatting edit', (session, target) => formatCharacters(session, target, start, end, change, keepRuns)),
+			formatParagraphs: (start, end, change) => edit('paragraph formatting edit', (session, target) => formatParagraphs(session, target, start, end, change)),
+		};
+	}
+	#readRuns(ref: TextRef, atom: PptTextAtom): PptTextRunRecord {
+		if (this.#runsCache?.revision !== this.revision) {
+			const revision = this.revision, byOffset = new Map<string, PptTextRunRecord>();
+			for (const record of readPptCharacterRuns(this.getBytes())) byOffset.set(`${record.persistId}:${record.headerOffset}`, record);
+			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during character formatting read');
+			this.#runsCache = { revision, byOffset };
+		}
+		const key = `${ref.persistId}:${atom.headerOffset}`;
+		let record = this.#runsCache.byOffset.get(key);
+		if (!record) {
+			// Masters and notes pages are outside the slide run reader.
+			const base = { slideId: ref.slideId, persistId: ref.persistId, headerOffset: atom.headerOffset, text: atom.text };
+			try {
+				const session = this.#readSession(), { styleOffset } = locateText(session, ref, false).body;
+				record = styleOffset === undefined ? { ...base, status: 'absent', runs: [] } : { ...base, status: 'decoded', runs: readPptStyleRuns(session.pkg.stream, styleOffset, atom.text.length) };
+			} catch (error) { record = { ...base, status: 'unsupported', diagnostic: message(error), runs: [] }; }
+			this.#runsCache.byOffset.set(key, record);
 		}
 		return record;
 	}
-	#editRun(node: PptText, original: PptCharacterRunRecord, fontSizePoints: number | undefined): void {
-		const revision = this.revision, current = this.#readTextRuns(node);
-		const run = resolveCharacterRun(current, original);
-		const result = editPptCharacterFontSize(this.getBytes(), { slideId: node.slideId, persistId: node.persistId, headerOffset: node.headerOffset,
+	#editRun(ref: TextRef, atom: PptTextAtom, index: number, run: PptCharacterRunRecord, fontSizePoints: number | undefined, general: (change: PptCharacterChange) => void): void {
+		if (fontSizePoints === run.directFontSizePoints) return;
+		const revision = this.revision;
+		// An existing literal size keeps every other byte of the file.
+		const result = editPptCharacterFontSize(this.getBytes(), { slideId: ref.slideId, persistId: ref.persistId, headerOffset: atom.headerOffset,
 			runOffset: run.runOffset, styleHeaderOffset: run.styleHeaderOffset, start: run.start, end: run.end,
 			expectedFontSizePoints: run.directFontSizePoints, fontSizePoints });
 		if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during character formatting edit');
-		if (result.status === 'unsupported') throw new UnsupportedOle2EditError(result.reason);
-		if (result.status === 'edited') this.commitBytes(result.bytes);
+		if (result.status === 'edited') this.#adopt(result.bytes);
+		else if (result.status === 'unsupported') general({ fontSizePoints: fontSizePoints ?? null });
+	}
+	#editText(record: TextRecord, value: string): void {
+		const { atom, ref, index } = record;
+		if (value === atom.text) return;
+		const slides = this.#current().slides, slideIndex = slides.findIndex(slide => slide.persistId === ref.persistId);
+		const shared = slides.reduce((count, slide) => count + slide.texts.filter(text => text.atom.headerOffset === atom.headerOffset).length, 0) !== 1;
+		if (slideIndex >= 0 && !shared && value.length === atom.text.length) {
+			const revision = this.revision, result = editPptSlideText(this.getBytes(), { slideIndex, textIndex: index, expectedText: atom.text, text: value });
+			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during text edit');
+			if (result.status === 'edited') { this.#adopt(result.bytes); return; }
+		}
+		this.#setText(ref, value);
+	}
+	#setText(ref: TextRef, value: string): void {
+		this.#apply('text edit', session => {
+			const target = locateText(session, ref, true);
+			if (target.found) session.releaseMirrors(target.found, TEXT_MIRROR);
+			target.body.setText(value); target.body.commit();
+		});
 	}
 
-	#readNote(original: PptSlideNotes, atom: PptNoteTextAtom): PptNoteTextAtom {
-		if (this.#notesCache.revision !== this.revision) {
-			try { this.#notesCache = { revision: this.revision, notes: readPptSlideNotes(this.getBytes()) }; }
-			catch (error) { throw new UnsupportedOle2EditError(error instanceof Error ? error.message : 'Notes decoding unsupported'); }
-		}
-		const notes = this.#notesCache.notes.filter(note => note.slideId === original.slideId && note.slidePersistId === original.slidePersistId && note.notesId === original.notesId && note.persistId === original.persistId && note.headerOffset === original.headerOffset);
-		const matches = notes.length === 1 ? notes[0]!.texts.filter(text => text.shapeId === atom.shapeId && text.headerOffset === atom.headerOffset && text.shapeHeaderOffset === atom.shapeHeaderOffset && text.encoding === atom.encoding && text.placeholderId === atom.placeholderId) : [];
-		if (matches.length !== 1) throw new UnsupportedOle2EditError('PPT notes identity no longer matches or is ambiguous');
-		return matches[0]!;
+	#notes(slideId: number, slidePersistId: number): { notes?: PptNotes; diagnostic?: string } {
+		const { notes, notesDiagnostic } = this.#current();
+		if (notesDiagnostic) return { diagnostic: notesDiagnostic };
+		const record = notes.find(note => note.slideId === slideId && note.slidePersistId === slidePersistId);
+		if (!record) return {};
+		// Texts are fixed per handle, so a page with other texts gets a new one.
+		const shape = record.texts.map(text => text.shapeId).join();
+		return { notes: this.#handle(`notes:${record.persistId}:${record.notesId}:${shape}`, () => new PptNotes(record, record.texts.map((atom, index) => {
+			const read = () => this.#readNote(record, atom, index);
+			const setText = (value: string) => this.#editNote(record, read(), value);
+			return new PptNoteText(atom, read, setText, this.#textHost({ slideId: record.notesId, persistId: record.persistId, shapeId: atom.shapeId }, () => ({ ...read(), index }), setText));
+		}), () => this.#shapes(this.#sheet(record.notesId, record.persistId)))) };
+	}
+	#readNote(original: PptSlideNotes, atom: PptNoteTextAtom, index: number): PptNoteTextAtom {
+		const { notes, notesDiagnostic } = this.#current();
+		if (notesDiagnostic) throw new UnsupportedOle2EditError(notesDiagnostic);
+		const page = notes.filter(note => note.slideId === original.slideId && note.slidePersistId === original.slidePersistId && note.notesId === original.notesId && note.persistId === original.persistId);
+		const text = page.length === 1 ? page[0]!.texts[index] : undefined;
+		if (!text || text.shapeId !== atom.shapeId || text.placeholderId !== atom.placeholderId) throw new UnsupportedOle2EditError('PPT notes identity no longer matches or is ambiguous');
+		const shape = this.#sheet(original.notesId, original.persistId).shapes.find(item => item.shapeId === text.shapeId);
+		return { ...text, editRefusal: page[0]!.texts.filter(item => item.shapeId === text.shapeId).length > 1 ? 'Ambiguous notes text slot'
+			: shape?.mirrored && this.#mirrorPolicy !== 'discard' ? 'Notes have an OOXML mirror' : undefined };
 	}
 	#editNote(note: PptSlideNotes, atom: PptNoteTextAtom, text: string): void {
-		const revision = this.revision, current = this.#readNote(note, atom);
-		const result = editPptNotesText(this.getBytes(), { slideId: note.slideId, slidePersistId: note.slidePersistId, notesId: note.notesId, persistId: note.persistId,
-			shapeId: atom.shapeId, expectedHeaderOffset: atom.headerOffset, expectedText: current.text, text });
-		if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during notes edit');
-		if (result.status === 'unsupported') throw new UnsupportedOle2EditError(result.reason);
-		if (result.status === 'edited') this.commitBytes(result.bytes);
+		if (text === atom.text) return;
+		if (atom.editRefusal) throw new UnsupportedOle2EditError(atom.editRefusal);
+		if (text.length === atom.text.length) {
+			const revision = this.revision, result = editPptNotesText(this.getBytes(), { slideId: note.slideId, slidePersistId: note.slidePersistId, notesId: note.notesId, persistId: note.persistId,
+				shapeId: atom.shapeId, expectedHeaderOffset: atom.headerOffset, expectedText: atom.text, text });
+			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during notes edit');
+			if (result.status === 'edited') { this.#adopt(result.bytes); return; }
+		}
+		this.#setText({ slideId: note.notesId, persistId: note.persistId, shapeId: atom.shapeId }, text);
 	}
 
-	#readShape(slideId: number, persistId: number, original: PptShapeRecord): PptShapeRecord {
-		if (this.#shapeCache.revision !== this.revision) this.#shapeCache = { revision: this.revision, slides: readPptSlideShapes(this.getBytes()) };
-		const slides = this.#shapeCache.slides.filter(slide => slide.slideId === slideId && slide.persistId === persistId);
-		const matches = slides.length === 1 ? slides[0]!.shapes.filter(shape => shape.shapeId === original.shapeId) : [];
-		const current = matches[0];
-		if (matches.length !== 1 || !current || current.headerOffset !== original.headerOffset || current.flags !== original.flags || current.shapeType !== original.shapeType)
-			throw new UnsupportedOle2EditError('PPT shape identity no longer matches or is ambiguous');
-		return current;
+	#shapes(sheet: SheetRecord): readonly PptShape[] {
+		return this.#list(`shapes:${sheet.persistId}`, () => {
+			const seen = new Map<number, number>();
+			return sheet.shapes.map(record => {
+				const copy = seen.get(record.shapeId) ?? 0; seen.set(record.shapeId, copy + 1);
+				return this.#handle(`shape:${sheet.id}:${sheet.persistId}:${record.shapeId}:${copy}`, () => this.#shape(sheet.id, sheet.persistId, record));
+			});
+		});
 	}
-
-	#editShape(slideId: number, persistId: number, original: PptShapeRecord, value: PptShapeBounds): void {
+	#shape(id: number, persistId: number, original: PptShapeRecord): PptShape {
+		const { shapeId } = original;
+		const read = () => this.#readShape(id, persistId, shapeId);
+		const edit: ShapeHost['edit'] = (what, change) => {
+			const record = read();
+			if (record.structureRefusal) throw new UnsupportedOle2EditError(record.structureRefusal);
+			this.#apply(`${what.toLowerCase()} edit`, session => {
+				const found = findShape(session.edit(persistId, 'Slide'), shapeId);
+				change(found, session);
+				if (session.dirty) session.releaseMirrors(found, 'Shape has an OOXML metroBlob mirror');
+			});
+		};
+		const textRef = () => this.#view(session => shapeTextRef(session, id, persistId, shapeId));
+		const host: ShapeHost = {
+			texts: () => { const record = read(), texts = this.#texts(this.#findSheet(id, persistId)); return this.#list(`shapetexts:${persistId}:${shapeId}`, () => record.textIndexes.map(index => texts[index]!)); },
+			view: readFound => { read(); return this.#view(session => readFound(findShape(session.read(persistId), shapeId), session)); },
+			edit,
+			editable: () => this.#mirrorPolicy === 'discard',
+			text: () => { read(); const ref = textRef(); return ref && this.#view(session => locateText(session, ref, false).body.text); },
+			setText: value => {
+				const texts = host.texts();
+				if (texts.length === 1) { texts[0]!.text = value; return; }
+				const ref = textRef();
+				if (ref) { if (host.text() !== value) this.#setText(ref, value); return; }
+				this.#apply('text edit', session => {
+					session.releaseMirrors(findShape(session.edit(persistId, 'Text owning'), shapeId), TEXT_MIRROR);
+					addTextBody(session, persistId, shapeId);
+					const target = locateText(session, { slideId: id, persistId, shapeId }, true);
+					target.body.setText(value); target.body.commit();
+				});
+			},
+			remove: () => { read(); this.#apply('shape edit', session => deleteShape(session, persistId, shapeId)); },
+			chain: (found, session) => {
+				const masterId = shapeFlags(found.shape) & FSP.hasMaster ? getProp(found.shape, PROP.masterShape) : undefined;
+				const scheme = sheetScheme(session, persistId);
+				let master: FoundShape['shape'] | undefined;
+				if (masterId) for (const sheet of listMasters(session.pkg)) {
+					try { master = findShape(session.read(sheet.persistId), masterId).shape; break; } catch { /* another master owns the shape */ }
+				}
+				return { chain: propertyChain(found.shape, session.document, master), ...(scheme ? { scheme } : {}) };
+			},
+			discardMirror: () => { read(); this.#apply('shape edit', session => { const { shape } = findShape(session.edit(persistId, 'Slide'), shapeId); if (hasMirror(shape)) removeMirror(shape); }); },
+		};
+		return new PptShape({ slideId: id, persistId }, original, [], read, value => this.#editShape(id, persistId, read(), value, edit), host);
+	}
+	#readShape(id: number, persistId: number, shapeId: number): PptShapeRecord {
+		const sheet = this.#findSheet(id, persistId), matches = sheet.id === id ? sheet.shapes.filter(shape => shape.shapeId === shapeId) : [];
+		if (matches.length !== 1) throw new UnsupportedOle2EditError('PPT shape identity no longer matches or is ambiguous');
+		return matches[0]!;
+	}
+	#editShape(slideId: number, persistId: number, current: PptShapeRecord, value: PptShapeBounds, edit: ShapeHost['edit']): void {
 		const revision = this.revision;
-		const current = this.#readShape(slideId, persistId, original);
 		if (!current.anchor?.bounds) throw new UnsupportedOle2EditError('PPT shape has no decoded anchor');
-		const result = editPptShapeBounds(this.getBytes(), { slideId, persistId, shapeId: current.shapeId, expectedHeaderOffset: current.headerOffset, expectedBounds: current.anchor.bounds, bounds: value });
+		if (!value) throw new UnsupportedOle2EditError('Missing replacement or expected geometry');
+		// Caller objects can contain accessors; every check must see one value.
+		const bounds = { x: value.x, y: value.y, width: value.width, height: value.height };
 		if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during the geometry edit');
-		if (result.status === 'unsupported') throw new UnsupportedOle2EditError(result.reason);
-		if (result.status === 'edited') this.commitBytes(result.bytes);
+		const old = current.anchor.bounds;
+		if (bounds.x === old.x && bounds.y === old.y && bounds.width === old.width && bounds.height === old.height) return;
+		if (!current.geometryRefusal) {
+			const result = editPptShapeBounds(this.getBytes(), { slideId, persistId, shapeId: current.shapeId, expectedHeaderOffset: current.headerOffset, expectedBounds: old, bounds });
+			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during the geometry edit');
+			if (result.status === 'edited') { this.#adopt(result.bytes); return; }
+		}
+		edit('Geometry', found => {
+			// Only a line can be flat.
+			const flat = (shapeFlags(found.shape) & FSP.connector) !== 0 || current.shapeType === 20;
+			if (!(flat ? bounds.width >= 0 && bounds.height >= 0 : bounds.width > 0 && bounds.height > 0)) refuse('Geometry must use integer master units and positive extents');
+			writeAnchor(found.shape, bounds, found.groups.length > 0);
+		});
 	}
-
-	#edit(node: PptText, value: string): void {
-		const bytes = this.getBytes(), current = readPptSlideTexts(bytes);
-		const slideIndex = current.slides.findIndex(slide => slide.slideId === node.slideId && slide.persistId === node.persistId);
-		const atom = current.slides[slideIndex]?.texts[node.textIndex];
-		if (!atom || atom.headerOffset !== node.headerOffset || atom.encoding !== node.encoding || atom.text !== node.text)
-			throw new UnsupportedOle2EditError('PPT text identity or expected text no longer matches');
-		if (value !== atom.text && current.slides.reduce((count, slide) => count + slide.texts.filter(text => text.headerOffset === atom.headerOffset).length, 0) !== 1)
-			throw new UnsupportedOle2EditError('PPT text atom is shared by multiple active locations');
-		const result = editPptSlideText(bytes, { slideIndex, textIndex: node.textIndex, expectedText: node.text, text: value });
-		if (result.status === 'unsupported') throw new UnsupportedOle2EditError(result.reason);
-		if (result.status === 'edited') this.commitBytes(result.bytes);
+	/** Shapes that show a stored picture and carry an OOXML copy with the old image. */
+	#releasePictureMirrors(session: EditSession, index: number): void {
+		const sheets = [...this.#current().slides.map(slide => ({ id: slide.id, persistId: slide.persistId })), ...listMasters(session.pkg)];
+		for (const { id, persistId } of sheets) for (const shape of this.#findSheet(id, persistId).shapes) {
+			if (!shape.mirrored || !shape.propertyIds.includes(PROP.pictureIndex)) continue;
+			const found = findShape(session.read(persistId), shape.shapeId);
+			if (getProp(found.shape, PROP.pictureIndex) !== index) continue;
+			session.releaseMirrors(findShape(session.edit(persistId, 'Slide'), shape.shapeId), 'Shape has an OOXML metroBlob mirror');
+		}
 	}
 }
-
-

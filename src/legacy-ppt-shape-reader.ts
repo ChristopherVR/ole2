@@ -1,6 +1,6 @@
 /** Bounded active OfficeArt shape inspection. Opaque records stay in source bytes. */
 import { readCompoundFileStream } from './ole2-stream-edit.js';
-import { readPptSlideTexts, PptTextError } from './legacy-ppt-text.js';
+import { readPptIndexedTexts, PptTextError, type PptTextAtom } from './legacy-ppt-text.js';
 import { readRecordOrThrow, type PptRecord } from './legacy-ppt-record-stream.js';
 import { buildPersistDirectory } from './ppt/persist-directory.js';
 import { OA, RT, HEADER_TOKEN_ENCRYPTED } from './legacy-ppt-record-types.js';
@@ -20,8 +20,13 @@ export interface PptShapeRecord {
 	anchor?: { kind: 'client-small' | 'client-large' | 'child'; headerOffset: number; bounds?: PptShapeBounds; rawValues?: number[] };
 	coordinateSpace: 'slide-master-units' | 'group-child-master-units' | 'unknown';
 	groupBounds?: PptShapeBounds; name?: string; rotation: number; mirrored: boolean;
+	/** Zero-based index of the outline text this shape displays, when it has one. */
+	outlineIndex?: number;
 	textIndexes: number[]; textReference: 'inline' | 'outline' | 'none' | 'unresolved';
+	/** Why the anchor cannot be patched in its existing fixed slot. */
 	propertyIds: number[]; geometryRefusal?: string;
+	/** Why the anchor cannot be edited at all, apart from an OOXML mirror. */
+	structureRefusal?: string;
 }
 export interface PptSlideShapes { slideId: number; persistId: number; shapes: PptShapeRecord[] }
 
@@ -40,8 +45,8 @@ export function pptShapeChildren(view: DataView, parent: PptRecord): PptRecord[]
 
 function bounds(view: DataView, rec: PptRecord): PptShapeBounds {
 	const d = rec.dataOffset;
-	// Only small ClientAnchor and OfficeArt child/group RECT layouts call this.
-	// Large ClientAnchor axis order is kept undecoded pending retained evidence.
+	// A large ClientAnchor uses the field order of child and group rectangles
+	// (measured by ppt/writer/anchor-writer.ts); the small form starts with top.
 	const [x, y, right, bottom] = rec.recLen === 8
 		? [view.getInt16(d + 2, true), view.getInt16(d, true), view.getInt16(d + 4, true), view.getInt16(d + 6, true)]
 		: [view.getInt32(d, true), view.getInt32(d + 4, true), view.getInt32(d + 8, true), view.getInt32(d + 12, true)];
@@ -93,9 +98,13 @@ export function readPptSlideShapes(input: Uint8Array, limits: PptShapeReadLimits
 		}
 		if (rec.recVer === 15 || rec.recType === OA.ClientTextbox) for (const child of pptShapeChildren(view, rec)) preflight.push({ rec: child, depth: depth + 1 });
 	}
-	const textModel = readPptSlideTexts(input);
-	return textModel.slides.map(slide => {
-		const slideRecord = readRecordOrThrow(view, chain.directory.get(slide.persistId)!);
+	const textModel = readPptIndexedTexts(input);
+	return textModel.slides.map((slide, index) => ({ slideId: slide.slideId, persistId: slide.persistId,
+		shapes: readPptSheetShapes(view, readRecordOrThrow(view, chain.directory.get(slide.persistId)!), slide.texts, textModel.outlineIndexes[index]) }));
+}
+
+/** Shapes of one slide, master or notes container. */
+export function readPptSheetShapes(view: DataView, slideRecord: PptRecord, texts: readonly PptTextAtom[], outline?: ReadonlyMap<number, number>): PptShapeRecord[] {
 		const shapes: PptShapeRecord[] = [], stack: Array<{ rec: PptRecord; depth: number; group?: number }> = [{ rec: slideRecord, depth: 0 }];
 		while (stack.length) {
 			const item = stack.pop()!;
@@ -113,7 +122,7 @@ export function readPptSlideShapes(input: Uint8Array, limits: PptShapeReadLimits
 					kind: flags & 1 ? 'group' : flags & 0x800 ? ({ 1: 'rectangle', 3: 'ellipse', 20: 'line', 75: 'picture', 202: 'text-box' } as const)[fsp.recInstance as 1] ?? 'unknown' : 'unknown',
 					parentGroupId: item.group, coordinateSpace: 'unknown', rotation: 0, mirrored: false, propertyIds: [], textIndexes: [], textReference: 'none',
 				};
-				let propertyAmbiguity = false, unknownProperties = false, protectedGeometry = false, unknownTextFit = false;
+				let propertyAmbiguity = false, tableAmbiguity = false, unknownProperties = false, protectedGeometry = false, unknownTextFit = false;
 				const seenProperties = new Set<number>();
 				const anchors = children.filter(rec => rec.recType === OA.ClientAnchor || rec.recType === OA.ChildAnchor);
 				if (anchors.length === 1) {
@@ -122,8 +131,8 @@ export function readPptSlideShapes(input: Uint8Array, limits: PptShapeReadLimits
 						throw new PptTextError('corrupt', 'Invalid OfficeArt anchor');
 					const largeClient = rec.recType === OA.ClientAnchor && rec.recLen === 16;
 					shape.anchor = { kind: rec.recType === OA.ChildAnchor ? 'child' : rec.recLen === 8 ? 'client-small' : 'client-large', headerOffset: rec.headerOffset,
-						bounds: largeClient ? undefined : bounds(view, rec), rawValues: largeClient ? Array.from({ length: 4 }, (_, i) => view.getInt32(rec.dataOffset + i * 4, true)) : undefined };
-					shape.coordinateSpace = largeClient ? 'unknown' : rec.recType === OA.ChildAnchor ? 'group-child-master-units' : item.group !== undefined || flags & 2 ? 'unknown' : 'slide-master-units';
+						bounds: bounds(view, rec), rawValues: largeClient ? Array.from({ length: 4 }, (_, i) => view.getInt32(rec.dataOffset + i * 4, true)) : undefined };
+					shape.coordinateSpace = rec.recType === OA.ChildAnchor ? 'group-child-master-units' : item.group !== undefined || flags & 2 ? 'unknown' : 'slide-master-units';
 				}
 				const group = children.find(rec => rec.recType === OA.FSPGR);
 				if (group) {
@@ -133,11 +142,14 @@ export function readPptSlideShapes(input: Uint8Array, limits: PptShapeReadLimits
 				for (const rec of children.filter(rec => rec.recType === OA.FOPT || rec.recType === OA.TertiaryFOPT || rec.recType === 0xf121)) {
 					if (rec.recVer !== 3 || rec.recInstance * 6 > rec.recLen) throw new PptTextError('corrupt', 'Invalid shape property table');
 					let complexOffset = rec.dataOffset + rec.recInstance * 6;
+					const tableProperties = new Set<number>();
 					for (let i = 0; i < rec.recInstance; i++) {
 						const at = rec.dataOffset + i * 6, packed = view.getUint16(at, true), id = packed & 0x3fff, value = view.getUint32(at + 2, true);
 						shape.propertyIds.push(id);
 						if (seenProperties.has(id)) propertyAmbiguity = true;
-						seenProperties.add(id);
+						// Boolean groups may legitimately continue in another table.
+						if (tableProperties.has(id)) tableAmbiguity = true;
+						seenProperties.add(id); tableProperties.add(id);
 						if (!GEOMETRY_PROPERTY_IDS.has(id) || ((packed & 0x4000) && !(id === 896 && (packed & 0x8000))) || ((packed & 0x8000) && id !== 896)) unknownProperties = true;
 						if (id === 127 && (value & 0xffff)) protectedGeometry = true;
 						if (id === 191 && value !== 0x60002) unknownTextFit = true;
@@ -151,13 +163,23 @@ export function readPptSlideShapes(input: Uint8Array, limits: PptShapeReadLimits
 							complexOffset += value;
 						}
 					}
-					if (complexOffset !== rec.dataOffset + rec.recLen) propertyAmbiguity = true;
+					if (complexOffset !== rec.dataOffset + rec.recLen) propertyAmbiguity = tableAmbiguity = true;
 				}
-				shape.textIndexes = slide.texts.flatMap((atom, index) => atom.headerOffset >= item.rec.dataOffset && atom.headerOffset < shape.recordEnd ? [index] : []);
+				shape.textIndexes = texts.flatMap((atom, index) => atom.headerOffset >= item.rec.dataOffset && atom.headerOffset < shape.recordEnd ? [index] : []);
 				if (shape.textIndexes.length) shape.textReference = 'inline';
-				// Outline references are retained, but not guessed from atom index.
+				// An outline reference counts TextHeaderAtoms after the slide's own
+				// SlidePersistAtom. A header without a text atom is an empty text.
 				for (const textbox of children.filter(rec => rec.recType === OA.ClientTextbox))
-					if (pptShapeChildren(view, textbox).some(rec => rec.recType === RT.OutlineTextRefAtom)) shape.textReference = 'unresolved';
+					for (const reference of pptShapeChildren(view, textbox).filter(rec => rec.recType === RT.OutlineTextRefAtom)) {
+						shape.textReference = 'unresolved';
+						if (!outline || reference.recLen !== 4 || shape.outlineIndex !== undefined || shape.textIndexes.length) continue;
+						shape.outlineIndex = view.getUint32(reference.dataOffset, true);
+						const matches = texts.flatMap((atom, index) => outline.get(atom.headerOffset) === shape.outlineIndex ? [index] : []);
+						if (matches.length === 1) { shape.textIndexes = matches; shape.textReference = 'outline'; }
+					}
+				if (tableAmbiguity) shape.structureRefusal = 'Shape property duplicates or unparsed payload are ambiguous';
+				else if (anchors.length > 1) shape.structureRefusal = 'Shape has more than one anchor';
+				else if (flags & (0x8 | ~0xfff) || (flags & 2 && item.group === undefined)) shape.structureRefusal = 'Shape flags are unknown or do not match its group';
 				if (shape.mirrored) shape.geometryRefusal = 'Shape has an OOXML metroBlob mirror';
 				else if (propertyAmbiguity) shape.geometryRefusal = 'Shape property duplicates or unparsed payload are ambiguous';
 				else if (unknownProperties || protectedGeometry || unknownTextFit) shape.geometryRefusal = 'Shape has unvalidated or protected geometry-related properties';
@@ -181,6 +203,5 @@ export function readPptSlideShapes(input: Uint8Array, limits: PptShapeReadLimits
 				if (rec.recVer === 15 || rec.recType === OA.ClientTextbox) stack.push({ rec, depth: item.depth + 1, group: item.rec.recType === OA.SpgrContainer && i === 0 ? item.group : parentGroup });
 			}
 		}
-		return { slideId: slide.slideId, persistId: slide.persistId, shapes };
-	});
+		return shapes;
 }

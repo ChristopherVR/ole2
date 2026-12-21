@@ -28,8 +28,23 @@ when available. Explicit fixture inputs only; the helper disables macros and ope
 documents read-only. The generation manifest deliberately does not report a new
 native check as having run.
 
-All successful cases use 8-byte small client anchors. Runtime bounds are exact
-master units, eight per point. Large client anchors retain raw values with
-undecoded geometry. Grouped, inherited, rotated/flipped, mirrored and ambiguous
-geometry remains preserved and refused for editing. The mirrored rectangle in
-the native fixture is explicitly refused; it is not the classic writable case.
+These cases use 8-byte small client anchors and are patched in place. Bounds are
+master units, eight per point.
+
+## General geometry
+
+Other geometry edits rewrite the slide object. They were checked with PowerPoint
+16 on copies of `test/fixtures/ppt/editing.ppt`, comparing left, top, width,
+height, rotation and flips of every shape with the document model, before and
+after a save and reopen by PowerPoint:
+
+- moving a group, and moving and resizing one shape inside a group;
+- resizing a shape rotated by 90 degrees and rotating one from 30 to 120 degrees
+  (the file stores such frames with width and height exchanged);
+- exchanging a horizontal for a vertical flip;
+- positions outside the range of a small anchor, stored as a large anchor in the
+  order left, top, right, bottom.
+
+Shapes with an OOXML mirror are refused by default. With the mirror kept or
+removed, PowerPoint 16 showed the edited binary values; the discard option
+removes it because other readers may prefer the copy.

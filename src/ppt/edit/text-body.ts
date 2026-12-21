@@ -1,0 +1,416 @@
+/**
+ * One text body: a TextHeaderAtom and the records that describe its text, in
+ * a client text box or in the outline ([MS-PPT] 2.9.76, 2.4.14.3).
+ *
+ * The body is decoded once, edited in character positions, and written back
+ * with every dependent count and range moved: paragraph, character, language
+ * and master-level runs, field markers, bookmarks and hyperlink ranges.
+ *
+ * @module ppt/edit/text-body
+ */
+
+import { PptParseError } from '../record-stream.js';
+import { RT } from '../record-types.js';
+import { ByteWriter } from '../writer/byte-writer.js';
+import { atom, viewOf, type PptNode } from './record-node.js';
+import {
+	attachProp9,
+	cfKey,
+	detachProp9,
+	levelKey,
+	mergeRuns,
+	pfKey,
+	readLevelRuns,
+	readSiRuns,
+	readStyleRuns,
+	runAt,
+	siKey,
+	spliceRuns,
+	splitRuns,
+	writeLevelRuns,
+	writeSiRuns,
+	writeStyleRuns,
+	type CfProps,
+	type CfRun,
+	type LevelRun,
+	type PfRun,
+	type SiRun,
+} from './text-props.js';
+
+export const RT_TEXT_RULER = 0x0fa6;
+const RT_TEXT_BOOKMARK = 0x0fa7;
+/** Slide number, date, header, footer and RTF date markers all start with a position. */
+const FIELD_ATOMS = new Set([0x0fd8, 0x0ff7, 0x0ff8, 0x0ff9, 0x0ffa, 0x1015]);
+const MAX_TEXT = 8 * 1024 * 1024;
+
+export class PptEditRefusal extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'PptEditRefusal';
+	}
+}
+export function refuse(reason: string): never {
+	throw new PptEditRefusal(reason);
+}
+
+/** Where the StyleTextProp9Atom of a text lives: its shape or the document. */
+export interface Prop9Store {
+	read(): Uint8Array | undefined;
+	write(data: Uint8Array): void;
+}
+
+export interface TextReplaceOptions {
+	/** Allow the edit to remove fields, hyperlinks or bookmarks inside the replaced range. */
+	removeAnchors?: boolean;
+}
+
+/** Refuse text the binary format or a paragraph model cannot represent. */
+export function checkText(text: string): void {
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		if (code < 32 && code !== 13 && code !== 11 && code !== 9)
+			refuse('Text may contain only tab, vertical tab (line break) and carriage return controls');
+		if (code >= 0xd800 && code <= 0xdbff) {
+			const next = text.charCodeAt(++i);
+			if (!(next >= 0xdc00 && next <= 0xdfff)) refuse('Unpaired UTF-16 surrogate');
+		} else if (code >= 0xdc00 && code <= 0xdfff) refuse('Unpaired UTF-16 surrogate');
+	}
+}
+
+interface Range {
+	begin: number;
+	end: number;
+}
+/** Position of an anchor after [start, end) became `inserted` characters. */
+function mapRange(range: Range, start: number, end: number, inserted: number): Range {
+	const delta = inserted - (end - start);
+	if (range.begin === start && range.end === end && end > start)
+		return { begin: start, end: start + inserted };
+	const begin =
+		range.begin < start || (range.begin === start && end > start && range.end > end)
+			? range.begin
+			: range.begin >= end
+				? range.begin + delta
+				: start + inserted;
+	const last = range.end <= start ? range.end : range.end >= end ? range.end + delta : start;
+	return { begin, end: Math.max(begin, last) };
+}
+
+/** Index one past the last record of the text body that starts at `header`. */
+export function textGroupEnd(records: readonly PptNode[], header: number): number {
+	let end = header + 1;
+	while (
+		end < records.length &&
+		records[end]!.type !== RT.TextHeaderAtom &&
+		records[end]!.type !== RT.SlidePersistAtom
+	)
+		end++;
+	return end;
+}
+
+export class TextBody {
+	readonly textType: number;
+	text = '';
+	pf: PfRun[];
+	cf: CfRun[];
+	/** False while the file has no StyleTextPropAtom and nothing was set. */
+	styled: boolean;
+	si: SiRun[] | undefined;
+	levels: LevelRun[] | undefined;
+	readonly #owner: PptNode;
+	readonly #header: PptNode;
+	readonly #prop9: Prop9Store | undefined;
+	/** True once run groups are decoded and have to be numbered on commit. */
+	#extended = false;
+
+	constructor(owner: PptNode, header: PptNode, prop9?: Prop9Store) {
+		this.#owner = owner;
+		this.#header = header;
+		this.#prop9 = prop9;
+		if (!header.data || header.data.length !== 4 || header.version !== 0)
+			throw new PptParseError('Invalid TextHeaderAtom');
+		this.textType = viewOf(header.data).getUint32(0, true);
+		const group = this.#group();
+		const single = (type: number): PptNode | undefined => {
+			const found = group.filter((node) => node.type === type);
+			if (found.length > 1) refuse('Text body has duplicate records');
+			return found[0];
+		};
+		const chars = group.filter(
+			(node) => node.type === RT.TextCharsAtom || node.type === RT.TextBytesAtom,
+		);
+		if (chars.length > 1) refuse('Text atom has no unique valid TextHeader owner');
+		if (chars[0]) this.text = decodeText(chars[0]);
+		const total = this.text.length + 1;
+		const style = single(RT.StyleTextPropAtom);
+		this.styled = style !== undefined;
+		const runs = style && readStyleRuns(style.data!, total);
+		this.pf = runs?.pf ?? [{ count: total, level: 0, pf: { mask: 0 } }];
+		this.cf = runs?.cf ?? [{ count: total, cf: { mask: 0 } }];
+		const extra = prop9?.read();
+		if (extra) this.#extended = attachProp9(extra, this.cf);
+		const si = single(RT.TextSpecInfoAtom);
+		if (si) this.si = readSiRuns(si.data!, total);
+		const levels = single(RT.MasterTextPropAtom);
+		if (levels) this.levels = readLevelRuns(levels.data!, total);
+	}
+
+	#group(): PptNode[] {
+		const records = this.#owner.children!;
+		const at = records.indexOf(this.#header);
+		if (at < 0) throw new PptParseError('Text header left its owner');
+		return records.slice(at, textGroupEnd(records, at));
+	}
+	/** Whether `node` is the header this body was opened with. */
+	owns(node: PptNode): boolean {
+		return node === this.#header;
+	}
+	get ruler(): PptNode | undefined {
+		return this.#group().find((node) => node.type === RT_TEXT_RULER);
+	}
+
+	/** Stream offset of the style atom as read; undefined without one. */
+	get styleOffset(): number | undefined {
+		return this.#group().find((node) => node.type === RT.StyleTextPropAtom)?.offset;
+	}
+
+	/** Start of every paragraph, followed by the text length plus one. */
+	paragraphStarts(): number[] {
+		const starts = [0];
+		for (let i = this.text.indexOf('\r'); i >= 0; i = this.text.indexOf('\r', i + 1))
+			starts.push(i + 1);
+		starts.push(this.text.length + 1);
+		return starts;
+	}
+	levelAt(position: number): number {
+		return this.styled || !this.levels
+			? runAt(this.pf, position).level
+			: runAt(this.levels, position).level;
+	}
+
+	/** Give every paragraph the properties of its first character. */
+	#alignParagraphs(): void {
+		const starts = this.paragraphStarts();
+		const runs: PfRun[] = [];
+		let index = 0;
+		let runEnd = this.pf[0]!.count;
+		for (let i = 0; i + 1 < starts.length; i++) {
+			while (starts[i]! >= runEnd) runEnd += this.pf[++index]!.count;
+			runs.push({ ...this.pf[index]!, count: starts[i + 1]! - starts[i]! });
+		}
+		this.pf = mergeRuns(runs, pfKey);
+	}
+
+	/** Replace the whole text, touching only the part that differs. */
+	setText(text: string, options: TextReplaceOptions = {}): void {
+		const old = this.text;
+		const limit = Math.min(old.length, text.length);
+		let head = 0;
+		while (head < limit && old[head] === text[head]) head++;
+		let tail = 0;
+		while (tail < limit - head && old[old.length - 1 - tail] === text[text.length - 1 - tail]) tail++;
+		const isLow = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
+		if (head && (isLow(old.charCodeAt(head)) || isLow(text.charCodeAt(head)))) head--;
+		if (tail && isLow(old.charCodeAt(old.length - tail))) tail--;
+		this.replace(head, old.length - tail, text.slice(head, text.length - tail), options);
+	}
+
+	/** Replace [start, end). Inserted text takes the formatting it replaces. */
+	replace(start: number, end: number, inserted: string, options: TextReplaceOptions = {}): void {
+		if (
+			!Number.isSafeInteger(start) ||
+			!Number.isSafeInteger(end) ||
+			start < 0 ||
+			end < start ||
+			end > this.text.length
+		)
+			refuse('Text range is outside the text');
+		const next = this.text.slice(0, start) + inserted + this.text.slice(end);
+		checkText(next);
+		if (next.length > MAX_TEXT) refuse('Text exceeds the supported length');
+		this.#moveAnchors(start, end, inserted.length, options.removeAnchors === true);
+		const removed = end - start;
+		const charSource =
+			!removed && start > 0 && this.text[start - 1] !== '\r' ? start - 1 : start;
+		spliceRuns(this.cf, start, removed, inserted.length, runAt(this.cf, charSource));
+		spliceRuns(this.pf, start, removed, inserted.length, runAt(this.pf, start));
+		if (this.si) {
+			spliceRuns(this.si, start, removed, inserted.length, runAt(this.si, charSource));
+			this.si = mergeRuns(this.si, siKey);
+		}
+		if (this.levels) {
+			spliceRuns(this.levels, start, removed, inserted.length, runAt(this.levels, start));
+			this.levels = mergeRuns(this.levels, levelKey);
+		}
+		const paragraphsChanged = inserted.includes('\r') || this.text.slice(start, end).includes('\r');
+		this.text = next;
+		this.cf = mergeRuns(this.cf, cfKey);
+		if (paragraphsChanged) this.#alignParagraphs();
+		else this.pf = mergeRuns(this.pf, pfKey);
+		const records = this.#owner.children!;
+		const existing = this.#group().find(
+			(node) => node.type === RT.TextCharsAtom || node.type === RT.TextBytesAtom,
+		);
+		const wide = existing?.type === RT.TextCharsAtom || /[^\u0000-\u00ff]/u.test(next);
+		const encoded = atom(wide ? RT.TextCharsAtom : RT.TextBytesAtom, encodeText(next, wide));
+		if (existing) records[records.indexOf(existing)] = encoded;
+		else records.splice(records.indexOf(this.#header) + 1, 0, encoded);
+	}
+
+	#moveAnchors(start: number, end: number, inserted: number, remove: boolean): void {
+		const group = this.#group();
+		const dropped = new Set<PptNode>();
+		const lost = (what: string): void => {
+			if (!remove)
+				refuse(
+					`Replacement would remove a ${what}; pass removeAnchors to replaceText to allow that`,
+				);
+		};
+		const moved: Array<[PptNode, Uint8Array]> = [];
+		group.forEach((node, index) => {
+			if (FIELD_ATOMS.has(node.type)) {
+				if ((node.data?.length ?? 0) < 4) refuse('Text has an invalid field marker');
+				const position = viewOf(node.data!).getInt32(0, true);
+				if (position < 0 || position >= this.text.length) refuse('Text has an invalid field position');
+				if (position >= start && position < end) {
+					lost('field');
+					dropped.add(node);
+				} else if (position >= end) {
+					const data = new Uint8Array(node.data!);
+					viewOf(data).setInt32(0, position + inserted - (end - start), true);
+					moved.push([node, data]);
+				}
+			} else if (node.type === RT.TextInteractiveInfoAtom || node.type === RT_TEXT_BOOKMARK) {
+				if ((node.data?.length ?? 0) < 8) refuse('Text has an invalid anchor range');
+				const view = viewOf(node.data!);
+				const range = { begin: view.getInt32(0, true), end: view.getInt32(4, true) };
+				if (range.begin < 0 || range.end < range.begin || range.end > this.text.length + 1)
+					refuse('Text has an invalid anchor range');
+				const next = mapRange(range, start, end, inserted);
+				if (next.end <= next.begin && range.end > range.begin) {
+					lost(node.type === RT_TEXT_BOOKMARK ? 'bookmark' : 'hyperlink');
+					dropped.add(node);
+					const before = group[index - 1];
+					if (node.type !== RT_TEXT_BOOKMARK && before?.type === RT.InteractiveInfo)
+						dropped.add(before);
+				} else {
+					const data = new Uint8Array(node.data!);
+					viewOf(data).setInt32(0, next.begin, true);
+					viewOf(data).setInt32(4, next.end, true);
+					moved.push([node, data]);
+				}
+			}
+		});
+		for (const [node, data] of moved) node.data = data;
+		if (dropped.size)
+			this.#owner.children = this.#owner.children!.filter((node) => !dropped.has(node));
+	}
+
+	/** Extended properties at a character position, when the text has any. */
+	extAt(position: number): Uint8Array | undefined {
+		return runAt(this.cf, position).ext;
+	}
+
+	/** Change the character properties of [start, end). */
+	formatCharacters(
+		start: number,
+		end: number,
+		change: (cf: CfProps) => CfProps,
+		keepRuns = false,
+	): void {
+		if (start < 0 || end > this.text.length + 1 || end < start) refuse('Text range is outside the text');
+		if (start === end) return;
+		const from = splitRuns(this.cf, start);
+		const to = splitRuns(this.cf, end);
+		for (let i = from; i < to; i++) this.cf[i] = { ...this.cf[i]!, cf: change({ ...this.cf[i]!.cf }) };
+		if (!keepRuns) this.cf = mergeRuns(this.cf, cfKey);
+		this.styled = true;
+	}
+	/** Change every paragraph that intersects [start, end]. */
+	formatParagraphs(
+		start: number,
+		end: number,
+		change: (run: PfRun, paragraph: number) => Omit<PfRun, 'count'>,
+	): void {
+		if (start < 0 || end > this.text.length + 1 || end < start) refuse('Text range is outside the text');
+		if (!this.styled && this.levels)
+			this.pf = this.levels.map((run) => ({ count: run.count, level: run.level, pf: { mask: 0 } }));
+		this.#alignParagraphs();
+		const starts = this.paragraphStarts();
+		const runs: PfRun[] = [];
+		for (let i = 0; i + 1 < starts.length; i++) {
+			const count = starts[i + 1]! - starts[i]!;
+			const run = runAt(this.pf, starts[i]!);
+			const hit = starts[i]! <= end && starts[i + 1]! > start && (starts[i]! < end || start === end);
+			runs.push({ ...(hit ? change({ ...run, pf: { ...run.pf } }, i) : run), count });
+		}
+		this.pf = mergeRuns(runs, pfKey);
+		this.styled = true;
+	}
+
+	/** Change the extended properties of the runs that cover [start, end). */
+	extendCharacters(start: number, end: number, change: (ext: Uint8Array | undefined) => Uint8Array): void {
+		if (!this.#prop9) refuse('This text cannot carry extended paragraph properties');
+		if (this.#prop9.read() && !this.#extended) refuse('Extended text properties cannot be decoded');
+		const from = splitRuns(this.cf, start);
+		const to = splitRuns(this.cf, end);
+		for (let i = from; i < to; i++) this.cf[i] = { ...this.cf[i]!, ext: change(this.cf[i]!.ext) };
+		this.cf = mergeRuns(this.cf, cfKey);
+		this.#extended = true;
+		this.styled = true;
+	}
+
+	/** Write runs back into the owning container. */
+	commit(): void {
+		if (this.#extended) {
+			this.#prop9!.write(detachProp9(this.cf));
+			this.styled = true;
+		}
+		const records = this.#owner.children!;
+		const put = (type: number, data: Uint8Array, after: readonly number[]): void => {
+			const group = this.#group();
+			const existing = group.find((node) => node.type === type);
+			if (existing) {
+				existing.data = data;
+				return;
+			}
+			const anchor = [...group].reverse().find((node) => after.includes(node.type)) ?? this.#header;
+			records.splice(records.indexOf(anchor) + 1, 0, atom(type, data));
+		};
+		if (this.styled) {
+			// A style atom replaces the master level atom, which only holds levels.
+			const levels = this.#group().find((node) => node.type === RT.MasterTextPropAtom);
+			if (!levels || this.pf.some((r) => r.pf.mask) || this.cf.some((r) => r.cf.mask)) {
+				if (levels) records.splice(records.indexOf(levels), 1);
+				put(RT.StyleTextPropAtom, writeStyleRuns(this.pf, this.cf), [
+					RT.TextCharsAtom,
+					RT.TextBytesAtom,
+				]);
+			} else {
+				this.levels = this.pf.map((run) => ({ count: run.count, level: run.level }));
+				levels.data = writeLevelRuns(this.levels);
+			}
+		} else if (this.levels) {
+			const levels = this.#group().find((node) => node.type === RT.MasterTextPropAtom);
+			if (levels) levels.data = writeLevelRuns(this.levels);
+		}
+		if (this.si) put(RT.TextSpecInfoAtom, writeSiRuns(this.si), []);
+	}
+}
+
+export function decodeText(node: PptNode): string {
+	const data = node.data!;
+	const wide = node.type === RT.TextCharsAtom;
+	if (wide && data.length % 2) throw new PptParseError('Invalid text atom');
+	const parts: string[] = [];
+	const codes = wide
+		? Array.from({ length: data.length / 2 }, (_, i) => data[i * 2]! | (data[i * 2 + 1]! << 8))
+		: data;
+	for (let i = 0; i < codes.length; i += 4096)
+		parts.push(String.fromCharCode(...codes.slice(i, i + 4096)));
+	return parts.join('');
+}
+export function encodeText(text: string, wide: boolean): Uint8Array {
+	const w = new ByteWriter();
+	return (wide ? w.utf16(text) : w.ansi(text)).toBytes();
+}

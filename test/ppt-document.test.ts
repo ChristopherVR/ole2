@@ -47,7 +47,7 @@ describe('PptDocument active text model', () => {
 		const out = doc.serialize(); out.fill(0); expect(doc.serialize()).toEqual(original);
 		expect(doc.dirty).toBe(false);
 	});
-	it.each(['Longer replacement title', 'Native\u0000title fixture'])('refuses %s transactionally before changing dirty or model state', value => {
+	it.each(['Native\ntitle fixture', 'Native\u0000title fixture'])('refuses %s transactionally before changing dirty or model state', value => {
 		const doc = new PptDocument(load()), before = doc.serialize(), node = doc.slides[0]!.texts[0]!, text = node.text;
 		expect(() => { node.text = value; }).toThrow(UnsupportedOle2EditError);
 		expect(doc.dirty).toBe(false); expect(node.text).toBe(text); expect(doc.serialize()).toEqual(before);
@@ -55,7 +55,7 @@ describe('PptDocument active text model', () => {
 	it('retains a previously successful edit when a subsequent edit fails', () => {
 		const doc = new PptDocument(load()), node = doc.slides[0]!.texts[0]!;
 		node.text = 'Native title updated'; const before = doc.serialize();
-		expect(() => { node.text = 'Too long for the fixed text slot'; }).toThrow(UnsupportedOle2EditError);
+		expect(() => { node.text = 'Unpaired \ud800 surrogate'; }).toThrow(UnsupportedOle2EditError);
 		expect(doc.dirty).toBe(true); expect(node.text).toBe('Native title updated'); expect(doc.serialize()).toEqual(before);
 	});
 	it('exposes readonly identity/arrays and explicit unsupported shapes, runs and notes', () => {
@@ -66,9 +66,9 @@ describe('PptDocument active text model', () => {
 		expect(slide.shapes.map(shape => shape.shapeId)).toEqual([14338, 14339, 14340]);
 		expect(slide.notes?.texts.some(text => text.role === 'body')).toBe(true);
 		expect(node.runsStatus).toBe('decoded'); expect(node.runs[0]!.directFontSizePoints).toBe(28);
-		expect(doc.unsupported).toContain('unresolved-outline-shape-text');
+		expect(doc.unsupported).not.toContain('unresolved-outline-shape-text');
 		expect(doc.capabilities.write).toContain('existing-text-fixed-utf16-length');
-		expect(doc.capabilities.limitations).toContain('notes-creation-and-inherited-fields');
+		expect(doc.capabilities.write).toContain('variable-length-text');
 		expect(Reflect.set(doc, 'kind', 'xls')).toBe(false);
 		expect(Reflect.set(doc, 'capabilities', {})).toBe(false);
 		expect(Reflect.set(doc, 'slides', [])).toBe(false);
@@ -84,7 +84,7 @@ describe('PptDocument active text model', () => {
 		expect(() => { node.text = 'Project\rOrion'; }).toThrow(/OOXML mirror/);
 		expect(doc.dirty).toBe(false); expect(doc.serialize()).toEqual(input);
 	});
-	it('refuses shared physical text atoms reached through distinct active persist IDs', () => {
+	it('edits only the selected owner of a text atom shared by two persist IDs', () => {
 		const input = load(), stream = readCompoundFileStream(input, ['PowerPoint Document'])!, current = readCompoundFileStream(input, ['Current User'])!;
 		const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength), currentView = new DataView(current.buffer, current.byteOffset, current.byteLength);
 		const model = readPptSlideTexts(input), first = model.slides[0]!, second = model.slides[1]!;
@@ -108,10 +108,10 @@ describe('PptDocument active text model', () => {
 		const compatibility = editPptSlideText(shared, { slideIndex: 0, textIndex: 0, expectedText: a.text, text: 'Native title updated' });
 		expect(compatibility.status).toBe('unsupported'); expect(compatibility.bytes).toBe(shared);
 		a.text = a.text; expect(doc.dirty).toBe(false);
-		expect(() => { a.text = 'Native title updated'; }).toThrow(/shared by multiple active/);
-		expect(() => { b.text = 'Native title updated'; }).toThrow(/shared by multiple active/);
-		expect(doc.dirty).toBe(false); expect(doc.revision).toBe(0); expect(a.text).toBe('Native title fixture');
-		expect(b.text).toBe(a.text); expect(doc.serialize()).toEqual(shared);
+		a.text = 'Native title updated';
+		expect(a.text).toBe('Native title updated'); expect(b.text).toBe('Native title fixture');
+		expect(a.headerOffset).not.toBe(b.headerOffset); expect(doc.revision).toBe(1);
+		expect(new PptDocument(doc.serialize()).slides.map(slide => slide.texts[0]!.text)).toEqual(['Native title updated', 'Native title fixture']);
 	});
 	it('rejects malformed and encrypted sources during construction', () => {
 		expect(() => new PptDocument(new Uint8Array(512))).toThrow();
@@ -120,13 +120,15 @@ describe('PptDocument active text model', () => {
 		const encrypted = replaceCompoundFileStream(input, ['Current User'], current);
 		expect(() => new PptDocument(encrypted)).toThrow(/Encrypted/);
 	});
-	it('rejects changed control slots, unpaired surrogates and unencodable narrow text', async () => {
+	it('joins paragraphs, widens narrow text and rejects unpaired surrogates', async () => {
 		const doc = new PptDocument(await simpleDeck('Hello\rworld')), node = doc.slides[0]!.texts[0]!, before = doc.serialize();
-		expect(() => { node.text = 'Hello world'; }).toThrow(/Control/);
 		expect(() => { node.text = 'Hello\r\ud800orld'; }).toThrow(/surrogate/);
 		expect(doc.serialize()).toEqual(before); expect(doc.dirty).toBe(false);
+		node.text = 'Hello world'; expect(node.paragraphs.map(paragraph => paragraph.text)).toEqual(['Hello world']);
 		const narrow = new PptDocument(load());
-		expect(() => { narrow.slides[0]!.texts[0]!.text = '\u03b2ative title fixture'; }).toThrow(/encoding/);
+		const title = narrow.slides[0]!.texts[0]!;
+		expect(title.encoding).toBe('compressed-unicode');
+		title.text = '\u03b2ative title fixture'; expect(title.text).toBe('\u03b2ative title fixture'); expect(title.encoding).toBe('utf16');
 	});
 });
 

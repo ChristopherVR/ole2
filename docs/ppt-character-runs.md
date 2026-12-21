@@ -1,38 +1,47 @@
-# Existing direct PPT character runs
-
-`parsePpt(bytes).slides[index].texts[index].runs` returns immutable
-`PptCharacterRun` handles with UTF-16 `start`, `end`, `text` and optional
-`directFontSizePoints`. The implicit terminating paragraph mark is excluded from
-the exposed span and preserved in the underlying style record. A missing size
-means unresolved inheritance, not a default appearance.
+# PPT character and paragraph formatting
 
 ```ts
 const document = parsePpt(bytes);
-const text = document.slides[0].shapes.find(shape => shape.name === 'FixtureTitle')!.texts[0];
-if (text.runsStatus === 'decoded') text.runs[0].directFontSizePoints = 32;
-const saved = document.serialize();
+const text = document.slides[0]!.texts[0]!;
+
+for (const run of text.runs) console.log(run.text, run.direct, run.effective);
+
+text.formatCharacters(0, 5, { bold: true, fontSizePoints: 32, color: { scheme: 5 } });
+text.formatParagraphs(0, text.text.length, {
+	alignment: 'center',
+	bullet: { character: '–', color: { rgb: '00B050' } },
+});
+text.runs[0]!.format({ bold: null }); // inherit again
 ```
 
-`runsStatus` is `decoded`, `absent` or `unsupported`; `runsDiagnostic` explains
-unsupported formatting while valid slide text remains readable. Earlier versions
-threw on `PptText.runs`. Consumers can now inspect these statuses and use the
-readonly run list. The original three-argument `PptText` constructor remains
-compatible, but a caller-created text atom has no document formatting owner.
-Notes rich runs remain undecoded.
+## Reading
 
-The setter changes only an existing two-byte font-size operand in an eligible
-known inline text box. Values must be primitive integers from 1 to 4000 points.
-Unknown styles, missing slots, terminal-mark-only runs, shared persist ownership,
-save-history aliases, OOXML mirrors and unsupported shape contexts refuse
-atomically. Outline text may have readable direct runs but remains unwritable.
-No style record is inserted, split or cleared; effective inherited styling,
-masters and other character properties are unresolved. Handles validate their
-physical run identity and refresh through supported text/font changes.
+`text.runs` returns `PptCharacterRun` handles with UTF-16 `start`, `end`, `text`, `direct` and `effective`. `text.paragraphs` does the same for paragraphs. `direct` holds only what the text states itself. `effective` adds, in order, the main master's style for the kind of text and level, and the document defaults. Colours keep their scheme index next to the resolved `rgb`.
 
-The tracked `prepare-native-ppt-font-runs.mjs` driver reproduces the owned native
-title and Unicode-title edits. Generation alone does not execute PowerPoint.
-Native PowerPoint 16 comparisons cover all selected character sizes, other
-captured fonts/styles/text, slide geometry, notes and counts. Save/reopen is
-compared against an unchanged native-save control because both regenerate the
-same six notes-shape IDs. These checks do not establish rendering or complete
-rich-text fidelity.
+`runsStatus` is `decoded`, `absent` (no style record, so everything is inherited) or `unsupported` with a `runsDiagnostic`. `characterFormatAt(position)` works for text without a style record as well.
+
+## Writing
+
+| Character | Values |
+| --- | --- |
+| `fontSizePoints` | integer 1 to 4000 |
+| `bold`, `italic`, `underline`, `shadow`, `emboss` | boolean |
+| `color` | `{ rgb: 'RRGGBB' }` or `{ scheme: 0..7 }` |
+| `fontName` | added to the font collection when new |
+| `baselinePercent` | integer -100 to 100 |
+
+| Paragraph | Values |
+| --- | --- |
+| `alignment` | `left`, `center`, `right`, `justify`, `distributed` |
+| `level` | 0 to 4 |
+| `lineSpacing`, `spaceBefore`, `spaceAfter` | `{ percent }` or `{ points }` |
+| `leftMarginPoints`, `firstLinePoints` | 0 to 500, stored per level in the text's ruler |
+| `bullet` | `visible`, `character`, `fontName`, `color`, `size`, `numbering: { scheme, startAt }` |
+
+Runs are split at the edges of the range and merged again when equal. A missing style record is created. `null` removes a direct value. Margins apply to every paragraph of the same level in that text, because the format stores them per level. Handles stay valid across edits unless the run or paragraph they describe no longer exists.
+
+`run.directFontSizePoints` remains available; it now also accepts a size where none was stored, and `undefined` to clear it.
+
+## Checked against PowerPoint
+
+PowerPoint 16 opened, saved and reopened decks with each kind of edit above, in slide, outline and notes text. The fonts, sizes, colours, alignment, levels, spacing and bullets it reported equalled the model's `effective` values before and after its own save. Rendering is not covered by these checks.

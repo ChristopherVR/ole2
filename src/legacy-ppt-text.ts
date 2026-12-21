@@ -108,7 +108,7 @@ function markAmbiguousTextGroups(records: PptRecord[], parent: PptRecord, ambigu
 	}
 	finish();
 }
-function inspect(input: Uint8Array, limits: PptTextReadLimits = {}): { model: PptTextDocument; stream: Uint8Array; mirroredAtoms: Set<number>; ambiguousAtoms: Set<number> } {
+function inspect(input: Uint8Array, limits: PptTextReadLimits = {}): { model: PptTextDocument; stream: Uint8Array; mirroredAtoms: Set<number>; ambiguousAtoms: Set<number>; outlineIndexes: Map<number, number>[] } {
 	const checkedLimits = { ...DEFAULT_LIMITS, ...limits };
 	if (!Object.values(checkedLimits).every(value => Number.isSafeInteger(value) && value > 0)) throw new PptTextError('corrupt', 'Invalid text resource limit');
 	const budget: TextBudget = { records: 0, textBytes: 0, limits: checkedLimits };
@@ -136,11 +136,13 @@ function inspect(input: Uint8Array, limits: PptTextReadLimits = {}): { model: Pp
 	const doc = recordAt(dv, docOffset, RT.Document);
 	if (doc.recVer !== 15) throw new PptTextError('corrupt', 'Invalid document container');
 	const slides: PptSlideText[] = [];
+	// Per slide: outline text atom offset -> zero-based TextHeaderAtom index.
+	const outlineIndexes: Map<number, number>[] = [];
 	const slideIds = new Set<number>(), persistIds = new Set<number>();
 	for (const list of children(dv, doc, budget)) {
 		if (list.recType !== RT.SlideListWithText || list.recInstance !== 0) continue;
 		if (list.recVer !== 15) throw new PptTextError('corrupt', 'Invalid slide list');
-		let slide: PptSlideText | undefined;
+		let slide: PptSlideText | undefined, headerIndex = -1;
 		const records = children(dv, list, budget);
 		markAmbiguousTextGroups(records, list, ambiguousAtoms);
 		for (const rec of records) {
@@ -153,10 +155,11 @@ function inspect(input: Uint8Array, limits: PptTextReadLimits = {}): { model: Pp
 					throw new PptTextError('corrupt', 'Duplicate slide identity');
 				slideIds.add(slide.slideId); persistIds.add(persistId);
 				if (slides.length >= checkedLimits.maxSlides) throw new PptTextError('corrupt', 'PPT text resource limit exceeded: slides');
-				slides.push(slide);
+				slides.push(slide); outlineIndexes.push(new Map()); headerIndex = -1;
 			} else {
+				if (rec.recType === RT.TextHeaderAtom) headerIndex++;
 				const atom = textAtom(dv, rec, budget);
-				if (atom) { if (!slide) throw new PptTextError('corrupt', 'Unowned outline text'); slide.texts.push(atom); }
+				if (atom) { if (!slide) throw new PptTextError('corrupt', 'Unowned outline text'); slide.texts.push(atom); outlineIndexes[outlineIndexes.length - 1]!.set(atom.headerOffset, headerIndex); }
 			}
 		}
 	}
@@ -173,7 +176,20 @@ function inspect(input: Uint8Array, limits: PptTextReadLimits = {}): { model: Pp
 		for (const atom of inline.texts) if (inline.mirrors.some(m => atom.headerOffset >= m.dataOffset && atom.headerOffset < m.dataOffset + m.recLen))
 			mirroredAtoms.add(atom.headerOffset);
 	}
-	return { stream, mirroredAtoms, ambiguousAtoms, model: { slides, unsupported: ['formatting', 'geometry', 'pictures', 'masters', 'notes', 'animations', 'embedded-objects'] } };
+	return { stream, mirroredAtoms, ambiguousAtoms, outlineIndexes, model: { slides, unsupported: ['formatting', 'geometry', 'pictures', 'masters', 'notes', 'animations', 'embedded-objects'] } };
+}
+/** Slide texts with the outline header index each outline atom belongs to. */
+export function readPptIndexedTexts(input: Uint8Array): { slides: PptSlideText[]; outlineIndexes: Map<number, number>[] } {
+	try { const { model, outlineIndexes } = inspect(input); return { slides: model.slides, outlineIndexes }; }
+	catch (error) {
+		if (error instanceof PptTextError) throw error;
+		throw new PptTextError('corrupt', error instanceof Error ? error.message : 'Malformed PPT');
+	}
+}
+/** Text atoms of a master or notes sheet, which have no outline entries. */
+export function readPptSheetTexts(view: DataView, sheet: PptRecord): PptTextAtom[] {
+	const budget: TextBudget = { records: 0, textBytes: 0, limits: { ...DEFAULT_LIMITS } };
+	return inlineText(view, sheet, budget, new Set()).texts;
 }
 /** Inspect active slide text without evaluating links, macros or embedded objects. */
 export function readPptSlideTexts(input: Uint8Array, limits: PptTextReadLimits = {}): PptTextDocument {
