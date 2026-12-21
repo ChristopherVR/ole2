@@ -30,7 +30,7 @@ export function resizeMiniCompoundStream(
 	if (!replacement.length) {
 		// Deletion needs only metadata updates, so it also works when the file
 		// has no remaining capacity for appended root allocations.
-		const bytes = input.slice(), view = new DataView(bytes.buffer);
+		const bytes = new Uint8Array(input), view = new DataView(bytes.buffer);
 		for (const id of oldChain) {
 			const sectors = wasMini ? miniFatSectors : fatIds;
 			view.setUint32((sectors[Math.floor(id / ENTRIES)]! + 1) * SECTOR + (id % ENTRIES) * 4, FREE, true);

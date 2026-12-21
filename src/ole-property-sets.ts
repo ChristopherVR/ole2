@@ -206,7 +206,7 @@ function convertToUtf8(section: Section): void {
 	}
 	for (const [entry, raw] of converted) replace(section, entry, raw);
 	if (find(section, DICTIONARY)) store(section, DICTIONARY, encodeDictionary(names, UTF8));
-	const page = find(section, CODE_PAGE)!.raw.slice();
+	const page = new Uint8Array(find(section, CODE_PAGE)!.raw);
 	new DataView(page.buffer).setUint16(4, UTF8, true);
 	store(section, CODE_PAGE, page);
 }
@@ -286,7 +286,7 @@ function applyEdit(section: Section, edit: OlePropertyEdit, version: (value: Ole
 function sectionBytes(source: Uint8Array, section: Section): Uint8Array {
 	if (!section.layout) return source.subarray(section.start, section.end);
 	if (section.layout === 'patched') {
-		const bytes = source.slice(section.start, section.end);
+		const bytes = new Uint8Array(source.subarray(section.start, section.end));
 		for (const entry of section.entries) bytes.set(entry.raw, entry.offset);
 		return bytes;
 	}

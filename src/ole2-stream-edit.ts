@@ -330,8 +330,9 @@ function processCompoundFileStream(
 			return result.slice(0, target.size);
 		}
 		// A validated empty stream has no payload allocation to overwrite.
-		if (replacement.length === 0) return input.slice();
-		const output = input.slice();
+		if (replacement.length === 0) return new Uint8Array(input);
+		// Not `slice`: on a Node Buffer it would share memory with the caller.
+		const output = new Uint8Array(input);
 		if (target.size >= miniCutoff) {
 			const sectors = exactChain(fat, target.start, target.size, sectorSize);
 			sectors.forEach((id) => sector(id));

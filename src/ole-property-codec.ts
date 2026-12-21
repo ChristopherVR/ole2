@@ -103,14 +103,14 @@ function readScalar(reader: Reader, type: OlePropertyTypeName, codePage: number 
 			return { type, value: text };
 		}
 		case 'blob': case 'blob-object': {
-			const size = reader.u32(), value = reader.take(size).slice();
+			const size = reader.u32(), value = new Uint8Array(reader.take(size));
 			reader.pad(size);
 			return { type, value };
 		}
 		case 'clipboard': {
 			const size = reader.u32();
 			if (size < 4) throw new Malformed();
-			const format = reader.u32(), value = reader.take(size - 4).slice();
+			const format = reader.u32(), value = new Uint8Array(reader.take(size - 4));
 			reader.pad(size);
 			return { type, format, value };
 		}
@@ -158,7 +158,7 @@ export function decodePropertySlot(raw: Uint8Array, codePage: number | undefined
 		for (const packed of [true, false])
 			decoded ??= attempt(() => ({ value: readVector(raw, typeCode - VECTOR, codePage, packed, budget), packed }));
 	}
-	return decoded ?? { value: { type: 'unknown', typeCode, data: raw.slice(4) } };
+	return decoded ?? { value: { type: 'unknown', typeCode, data: new Uint8Array(raw.subarray(4)) } };
 }
 
 const invalid = (): never => { throw new OlePropertyError('invalid-property-value'); };

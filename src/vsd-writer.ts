@@ -30,7 +30,7 @@ export function replaceVsdShapeText(input: Uint8Array, pageId: number, shapeId: 
  if (typeof text !== 'string') throw new TypeError('VSD text must be a string');
  const drawing = readVsdDrawing(input), shape = drawing.pages.find(p => p.id === pageId)?.shapes.find(s => s.id === shapeId);
  if (!shape?.textRecord || shape.text === undefined) throw new VsdError('missing-explicit-shape-text');
- if (text === shape.text) return input.slice();
+ if (text === shape.text) return new Uint8Array(input);
  const candidate = replaceTextInPlace(input, drawing, shape, text) ?? rewriteVsdBlocks(input, drawing, new Map([[shape.textRecord.block, editVsdText(shape, text)]]));
  if(readVsdDrawing(candidate).pages.find(p=>p.id===pageId)?.shapes.find(s=>s.id===shapeId)?.text!==text) throw new VsdError('text-edit-verification');
  return candidate;
@@ -73,7 +73,7 @@ function replaceTransformInPlace(input: Uint8Array, drawing: VsdDrawingData, sha
  const replacement = record.block.bytes.slice(record.offset, record.offset + 65), view = new DataView(replacement.buffer);
  [transform.pinX,transform.pinY,transform.width,transform.height,transform.localPinX,transform.localPinY,transform.angle].forEach((value,i)=>view.setFloat64(1+i*9, value, true));
  replacement[63] = +transform.flipX; replacement[64] = +transform.flipY;
- if (replacement.every((value,i)=>value===record.block.bytes[record.offset+i])) return input.slice();
+ if (replacement.every((value,i)=>value===record.block.bytes[record.offset+i])) return new Uint8Array(input);
  try { return replaceRecord(input, drawing, record, replacement); }
  catch (error) { if (error instanceof VsdError && ['unsafe-block-relocation','compression-work-limit'].includes(error.reason)) return undefined; throw error; }
 }

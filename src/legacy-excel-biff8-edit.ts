@@ -153,7 +153,7 @@ export function editXlsNumericCell(
 			const resized = resizeCompoundFileStream(input, [names[0]!], promoted);
 			return resized.ok ? { status: 'edited', bytes: resized.bytes, recalculationRequired: true } : unchanged('container-not-writable');
 		}
-		const out = bytes.slice();
+		const out = new Uint8Array(bytes);
 		const outView = new DataView(out.buffer, out.byteOffset, out.byteLength);
 		if (packed) outView.setUint32(payload, rk!, true);
 		else outView.setFloat64(payload, edit.value, true);
