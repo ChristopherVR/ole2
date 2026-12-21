@@ -10,7 +10,7 @@ import type { TableUpdates } from './doc-edit-cp.js';
 import { refuse } from './doc-edit-error.js';
 import { editableText, moveOf, replaceText, storyAt } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
-import { concatBytes, prl, prl16 } from './doc-edit-prl.js';
+import { concatBytes, filterPrls, prl, prl16 } from './doc-edit-prl.js';
 import { readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
@@ -88,18 +88,19 @@ export function closingParagraph(src: EditSource): EditBlock {
 }
 
 /** Put a new note's paragraphs at item `index` of its story, creating the story when it is empty. */
-function insertStoryText(src: EditSource, kind: NoteKind, index: number, value: string): EditOutcome {
+function insertStoryText(src: EditSource, kind: NoteKind, index: number, value: string, mark?: string): EditOutcome {
 	const { ctx } = src;
 	const layout = LAYOUT[kind];
 	const extent = ctx.extents[kind];
 	const first = extent.length === 0;
-	const lead = kind === 'comments' ? layout.mark : `${layout.mark} `;
+	const lead = kind === 'comments' ? layout.mark : `${mark ?? layout.mark} `;
+	const size = (mark ?? layout.mark).length;
 	const note = `${lead}${value}\r`;
 	const istd = styleOf(src, layout.textSti, 'paragraph') ?? 0;
 	const plain = new Uint8Array(0);
 	const block: EditBlock = {
 		text: note,
-		runs: [{ length: 1, grpprl: markFormatting(src, kind) }, { length: note.length - 1, grpprl: plain }],
+		runs: [{ length: size, grpprl: mark === undefined ? markFormatting(src, kind) : typedMarkFormatting(src, kind) }, { length: note.length - size, grpprl: plain }],
 		paragraphs: note.split('\r').slice(0, -1).map((line) => ({ length: line.length + 1, istd, grpprl: plain })),
 	};
 	const add = (text: string, from?: EditBlock) => {
@@ -131,17 +132,51 @@ function insertStoryText(src: EditSource, kind: NoteKind, index: number, value: 
 	};
 }
 
-/** Add the reference mark at main-story CP `at` with its table entry. */
-function insertReference(src: EditSource, kind: NoteKind, index: number, at: number, data: Uint8Array): EditOutcome {
+/** Characters of a mark the author typed: what the note text repeats at its start. */
+export function customMark(src: EditSource, kind: 'footnotes' | 'endnotes', index: number): string | undefined {
+	const note = src.structure[kind][index];
+	if (!note || note.autoNumbered) return undefined;
+	const lead = /^[^\s\u0000-\u001f]*/u.exec(note.range.text)![0];
+	return lead && src.ctx.text.startsWith(lead, note.refCp) ? lead : src.ctx.text[note.refCp];
+}
+
+const checkedMark = (mark: unknown): string =>
+	typeof mark === 'string' && /^[^\s\u0000-\u001f]{1,10}$/u.test(mark) ? mark : refuse('invalid-note-mark');
+
+/** Change a typed mark in the text and in the note. */
+export function setCustomMark(src: EditSource, kind: 'footnotes' | 'endnotes', index: number, value: unknown): EditOutcome {
+	const next = checkedMark(value);
+	const old = customMark(src, kind, index) ?? refuse('automatic-note-mark');
+	const { refCp, range } = src.structure[kind][index]!;
 	const layout = LAYOUT[kind];
+	const refs = readPlc(src, layout.refs, layout.size);
+	const by = next.length - old.length;
+	const tables: TableUpdates = new Map([[layout.refs, writePlc({ ...refs, cps: refs.cps.map((cp, i) => (i > index ? cp + by : cp)) })]]);
+	return chain(src, [
+		...(src.ctx.text.startsWith(old, range.cpStart) ? [(s: EditSource) => replaceText(s, range.cpStart, range.cpStart + old.length, next)] : []),
+		(s) => {
+			const outcome = replaceText(s, refCp, refCp + old.length, next, { reference: typedMarkFormatting(s, kind), dropReferences: true, tables });
+			// Handles find the note by the first character of its mark, which stays.
+			return { ...outcome, moves: outcome.moves.map((m) => ({ ...m, at: m.at + 1, removed: m.removed - 1, inserted: m.inserted - 1 })) };
+		},
+	]);
+}
+
+/** Typed marks look like automatic ones but are ordinary characters. */
+const typedMarkFormatting = (src: EditSource, kind: NoteKind): Uint8Array => filterPrls(markFormatting(src, kind), (op) => op !== 0x0855);
+
+/** Add the reference mark at main-story CP `at` with its table entry. */
+function insertReference(src: EditSource, kind: NoteKind, index: number, at: number, data: Uint8Array, mark?: string): EditOutcome {
+	const layout = LAYOUT[kind];
+	const text = mark ?? layout.mark;
 	const refs = readPlc(src, layout.refs, layout.size);
 	const end = refs.cps.at(-1) ?? documentLength(src) + 1;
 	const starts = refs.cps.slice(0, -1);
 	const plc: Plc = {
-		cps: [...starts.slice(0, index), at, ...starts.slice(index).map((cp) => cp + 1), end + 1],
+		cps: [...starts.slice(0, index), at, ...starts.slice(index).map((cp) => cp + text.length), end + text.length],
 		data: [...refs.data.slice(0, index), data, ...refs.data.slice(index)],
 	};
-	return replaceText(src, at, at, layout.mark, { reference: markFormatting(src, kind), tables: new Map([[layout.refs, writePlc(plc)]]) });
+	return replaceText(src, at, at, text, { reference: mark === undefined ? markFormatting(src, kind) : typedMarkFormatting(src, kind), tables: new Map([[layout.refs, writePlc(plc)]]) });
 }
 
 /** Where a new reference at `at` belongs among the existing ones. */
@@ -152,12 +187,13 @@ function referenceIndex(src: EditSource, kind: NoteKind, at: number): number {
 	return refs.cps.slice(0, -1).filter((cp) => cp < at).length;
 }
 
-export function addNote(src: EditSource, kind: 'footnotes' | 'endnotes', at: number, value: unknown): { index: number; outcome: EditOutcome } {
+export function addNote(src: EditSource, kind: 'footnotes' | 'endnotes', at: number, value: unknown, mark?: string): { index: number; outcome: EditOutcome } {
 	const text = editableText(value);
+	if (mark !== undefined) checkedMark(mark);
 	const index = referenceIndex(src, kind, at);
 	return {
 		index,
-		outcome: chain(src, [(s) => insertStoryText(s, kind, index, text), (s) => insertReference(s, kind, index, at, u16(1))]),
+		outcome: chain(src, [(s) => insertStoryText(s, kind, index, text, mark), (s) => insertReference(s, kind, index, at, u16(mark === undefined ? 1 : 0), mark)]),
 	};
 }
 
@@ -238,7 +274,34 @@ function relinkParents(extra: readonly Uint8Array[], index: number, by: 1 | -1):
 	});
 }
 
-export function addComment(src: EditSource, start: number, end: number, value: unknown, options: NewCommentOptions = {}): { index: number; outcome: EditOutcome } {
+/** First comment of the thread `index` belongs to; replies follow it directly. */
+function threadRoot(src: EditSource, index: number): number {
+	let at = index;
+	for (let parent = src.structure.comments[at]?.parent; parent !== undefined && parent < at; parent = src.structure.comments[at]?.parent) at = parent;
+	return at;
+}
+
+/** Comments that answer `index`, directly or not, last first. */
+function repliesTo(src: EditSource, index: number): number[] {
+	const inside = new Set([index]);
+	src.structure.comments.forEach((c, i) => { if (c.parent !== undefined && inside.has(c.parent)) inside.add(i); });
+	inside.delete(index);
+	return [...inside].sort((a, b) => b - a);
+}
+
+/** Answer a comment. Like Word, a reply to a reply joins the thread of the first comment. */
+export function addReply(src: EditSource, to: number, value: unknown, options: NewCommentOptions = {}): { index: number; outcome: EditOutcome } {
+	const root = threadRoot(src, to);
+	const { comments } = src.structure;
+	const parent = comments[root] ?? refuse('stale-note');
+	const last = comments[repliesTo(src, root)[0] ?? root]!;
+	const at = last.refCp + 1;
+	return addComment(src, parent.scope?.cpStart ?? at, at, value, options, { root, limit: parent.scope?.cpEnd ?? at });
+}
+
+export function addComment(
+	src: EditSource, start: number, end: number, value: unknown, options: NewCommentOptions = {}, reply?: { root: number; limit: number },
+): { index: number; outcome: EditOutcome } {
 	const text = editableText(value);
 	const author = shortText(options.author ?? '', 255);
 	const initials = shortText(options.initials ?? author.split(/\s+/u).map((w) => w.slice(0, 1)).join('').slice(0, 9), 9);
@@ -246,7 +309,8 @@ export function addComment(src: EditSource, start: number, end: number, value: u
 	if (storyAt(src, start, end) !== 'main') refuse('note-outside-main-text');
 	const index = referenceIndex(src, 'comments', end);
 	const count = src.structure.comments.length;
-	const extra = readExtra(src, count);
+	// Files from before Word 2002 have no dates; replies need the table that holds them.
+	const extra = readExtra(src, count) ?? (reply ? Array.from({ length: count }, () => new Uint8Array(EXTRA_SIZE)) : undefined);
 	const ownersAt = src.ctx.pair(OWNERS);
 	const owners = src.ctx.table.slice(ownersAt.fc, ownersAt.fc + ownersAt.lcb);
 	const names: string[] = [];
@@ -269,6 +333,10 @@ export function addComment(src: EditSource, start: number, end: number, value: u
 	if (extra) {
 		const entry = new Uint8Array(EXTRA_SIZE);
 		entry.set(u32(stamp));
+		if (reply) {
+			entry.set(u32(1), 6);
+			entry.set(u32(reply.root - index), 10);
+		}
 		const linked = relinkParents(extra, index, 1);
 		tables.set(EXTRA, concatBytes([...linked.slice(0, index), entry, ...linked.slice(index)]));
 	}
@@ -278,7 +346,7 @@ export function addComment(src: EditSource, start: number, end: number, value: u
 			(s) => insertStoryText(s, 'comments', index, text),
 			(s) => insertReference(s, 'comments', index, end, data),
 			(s) => {
-				for (const [k, v] of start === end ? [] : writeTags([...readTags(s).items, { start, limit: end, tag }], items.length ? sentinel + 1 : s.ctx.extents.main.length + 2)) tables.set(k, v);
+				for (const [k, v] of start === end ? [] : writeTags([...readTags(s).items, { start, limit: reply?.limit ?? end, tag }], items.length ? sentinel + 1 : s.ctx.extents.main.length + 2)) tables.set(k, v);
 				return tables.size ? { bytes: writeEdit(s, { tables }), text: s.ctx.text, moves: [] } : { bytes: s.bytes, text: s.ctx.text, moves: [] };
 			},
 		]),
@@ -316,13 +384,18 @@ function removeStoryText(src: EditSource, kind: NoteKind, index: number): EditOu
 
 /** Delete a footnote, endnote or comment with its reference mark. */
 export function removeNote(src: EditSource, kind: NoteKind, index: number): EditOutcome {
+	const replies = kind === 'comments' ? repliesTo(src, index) : [];
+	if (replies.length) return chain(src, [...replies, index].map((i) => (s) => removeOne(s, kind, i)));
+	return removeOne(src, kind, index);
+}
+
+function removeOne(src: EditSource, kind: NoteKind, index: number): EditOutcome {
 	const note = src.structure[kind][index] ?? refuse('stale-note');
 	const steps: Array<(s: EditSource) => EditOutcome> = [];
 	if (kind === 'comments') {
 		const tables: TableUpdates = new Map();
 		const count = src.structure.comments.length;
 		const extra = readExtra(src, count);
-		if (extra?.some((e, i) => i !== index && i + view(e).getInt32(10, true) === index)) refuse('comment-replies');
 		if (count === 1) for (const table of [EXTRA, OWNERS]) tables.set(table, null);
 		else if (extra) tables.set(EXTRA, concatBytes(relinkParents(extra, index, -1).filter((_, i) => i !== index)));
 		const tag = view(readPlc(src, LAYOUT.comments.refs, LAYOUT.comments.size).data[index]!).getInt32(26, true);
@@ -330,6 +403,7 @@ export function removeNote(src: EditSource, kind: NoteKind, index: number): Edit
 		if (tag !== -1 && items.some((x) => x.tag === tag)) for (const [k, v] of writeTags(items.filter((x) => x.tag !== tag), end)) tables.set(k, v);
 		if (tables.size) steps.push((s) => ({ bytes: writeEdit(s, { tables }), text: s.ctx.text, moves: [] }));
 	}
-	steps.push((s) => replaceText(s, note.refCp, note.refCp + 1, '', { dropReferences: true }), (s) => removeStoryText(s, kind, index));
-	return chain(src, steps);
+	const size = kind === 'comments' ? 1 : customMark(src, kind, index)?.length ?? 1;
+	steps.push((s) => replaceText(s, note.refCp, note.refCp + size, '', { dropReferences: true }), (s) => removeStoryText(s, kind, index));
+	return { ...chain(src, steps), items: { [kind]: -1 } };
 }

@@ -229,6 +229,7 @@ export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?:
 		view.setInt32(field, view.getInt32(field, true) + change.inserted - change.removed, true);
 	}
 	const table = writeTables(ctx, updates, view, edit.trailing);
+	shareWithGlossary(ctx, view);
 	const container = unwrapDocBytes(src.base) ?? refuse('invalid-document');
 	const bytes = container.rewrap(word, table);
 	// The container is the original one, so data from earlier edits has to be stored again too.
@@ -409,6 +410,15 @@ function appendContent(src: EditSource, content: BlockEdit, updates: TableUpdate
 	view.setUint32(ctx.fib.cbMacOffset, word.length, true);
 	view.setUint16(ctx.fib.flags1Offset, ctx.fib.flags1 | 4, true);
 	return word;
+}
+
+/** The FIB of the AutoText entries of a template must name the same formatting page tables and text end ([MS-DOC] 2.5.2 pnNext). */
+function shareWithGlossary(ctx: StoryContext, word: DataView): void {
+	const at = word.getUint16(8, true) * 512;
+	if (at === 0) return;
+	const { fibRgFcLcbOffset, cbMacOffset } = ctx.fib;
+	if (at + fibRgFcLcbOffset + 14 * 8 > word.byteLength || word.getUint16(at, true) !== 0xa5ec) refuse('invalid-document');
+	for (const offset of [cbMacOffset, ...[12, 12.5, 13, 13.5].map((i) => fibRgFcLcbOffset + i * 8)]) word.setUint32(at + offset, word.getUint32(offset, true), true);
 }
 
 /** Store rewritten tables: in place when the size is unchanged and nothing else points there, else at the end. */

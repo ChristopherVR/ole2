@@ -4,9 +4,11 @@ import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-documen
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
 import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
+import type { DocNewListOptions } from './doc-edit-lists.js';
+import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture, DocEditableShape,
+	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
@@ -296,6 +298,14 @@ export class DocDocument extends Ole2DocumentBase {
 	}
 	/** List definitions with their nine levels. */
 	get lists(): readonly DocEditableList[] { return docHandles.lists(this.#editor); }
+	/** The instances of the lists that paragraphs select by `ilfo`. */
+	get listInstances(): readonly DocEditableListInstance[] { return docHandles.listInstances(this.#editor); }
+	/** Add a numbered or bulleted list. Put paragraphs in it with `setFormat({ ilfo: list.ilfo, ilvl: 0 })`. */
+	addList(options?: DocNewListOptions): DocEditableListInstance { return docHandles.addList(this.#editor, options); }
+	/** Another instance of a list, to number or format some of its paragraphs differently. */
+	addListInstance(list: number): DocEditableListInstance { return docHandles.addListInstance(this.#editor, list); }
+	/** Add a paragraph or character style; its `istd` is the `styleId` that text uses. */
+	addStyle(options: DocNewStyleOptions): DocEditableStyle { return docHandles.addStyle(this.#editor, options); }
 	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
 	/** End a section at a main-story CP and return the section after it, which keeps the page setup unless changed. */
 	addSectionBreak(cp: number, change: DocSectionFormatChange = {}): DocEditableSection { return docHandles.addSectionBreak(this.#editor, cp, change); }
@@ -303,9 +313,9 @@ export class DocDocument extends Ole2DocumentBase {
 	get facingPages(): boolean { return docHandles.facingPages(this.#editor); }
 	set facingPages(value: boolean) { docHandles.setFacingPages(this.#editor, value); }
 
-	/** Add an automatically numbered footnote whose mark goes before the main-story character at `cp`. */
-	addFootnote(cp: number, text: string): DocEditableNote { return docHandles.addNote(this.#editor, 'footnotes', cp, text); }
-	addEndnote(cp: number, text: string): DocEditableNote { return docHandles.addNote(this.#editor, 'endnotes', cp, text); }
+	/** Add a footnote whose mark goes before the main-story character at `cp`: an automatic number, or `mark`. */
+	addFootnote(cp: number, text: string, mark?: string): DocEditableNote { return docHandles.addNote(this.#editor, 'footnotes', cp, text, mark); }
+	addEndnote(cp: number, text: string, mark?: string): DocEditableNote { return docHandles.addNote(this.#editor, 'endnotes', cp, text, mark); }
 	/** Comment on the main-story characters `[cpStart, cpEnd)`; equal positions comment on a point. */
 	addComment(cpStart: number, cpEnd: number, text: string, options: DocNewCommentOptions = {}): DocEditableComment {
 		return docHandles.addComment(this.#editor, cpStart, cpEnd, text, options);

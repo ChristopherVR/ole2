@@ -22,12 +22,56 @@ export interface StyleChange {
 	paragraph?: Omit<DocParagraphFormatChange, 'styleId'> | undefined;
 }
 
-/** Set or remove properties of one paragraph or character style. */
+export interface DocNewStyleOptions extends StyleChange {
+	name: string;
+	/** Default `paragraph`. */
+	type?: 'paragraph' | 'character';
+	/** istd of a style of the same type. Default Normal, or Default Paragraph Font for a character style. */
+	basedOn?: number;
+	/** istd of the style for the paragraph typed after this one. Default the new style. */
+	next?: number;
+}
+
+/** Append an empty style to the stylesheet. */
+export function addStyle(src: EditSource, options: DocNewStyleOptions): EditOutcome {
+	const { ctx } = src;
+	const { styles } = src.formatting;
+	const { name, type = 'paragraph' } = options;
+	if (typeof name !== 'string' || !/^[^\u0000-\u001f,;\\]{1,253}$/u.test(name) || (type !== 'paragraph' && type !== 'character')) return refuse('invalid-style');
+	if (styles.some((s) => s?.name.toLowerCase() === name.toLowerCase())) refuse('style-exists');
+	const at = ctx.pair(STSH);
+	const sheet = ctx.table.slice(at.fc, at.fc + at.lcb);
+	if (sheet.length < 20) refuse('invalid-style');
+	const v = new DataView(sheet.buffer);
+	const istd = v.getUint16(2, true);
+	const cbBase = v.getUint16(4, true);
+	if (istd !== styles.length || cbBase < 10) refuse('invalid-style');
+	if (istd >= 0xffd) refuse('resource-limit');
+	const sti = type === 'paragraph' ? 0 : 65;
+	const base = options.basedOn ?? styles.find((s) => s?.sti === sti && s.type === type)?.istd;
+	if (base !== undefined && styles[base]?.type !== type) refuse('unknown-style');
+	const next = options.next ?? istd;
+	if (next !== istd && styles[next]?.type !== 'paragraph') refuse('unknown-style');
+	const head = new Uint8Array(cbBase);
+	head.set(u16(0xffe));
+	head.set(u16((type === 'paragraph' ? 1 : 2) | ((base ?? 0xfff) << 4)), 2);
+	head.set(u16((type === 'paragraph' ? 2 : 1) | (next << 4)), 4);
+	head.set(u16(0x1000), 8); // fQFormat: shown in the style gallery
+	const text = new Uint8Array(4 + name.length * 2 + (cbBase & 1));
+	text.set(u16(name.length));
+	for (let i = 0; i < name.length; i++) text.set(u16(name.charCodeAt(i)), 2 + i * 2);
+	const std = concatBytes([head, text, ...(type === 'paragraph' ? [u16(2), u16(istd), u16(0)] : [u16(0)])]);
+	std.set(u16(std.length), 6);
+	v.setUint16(2, istd + 1, true);
+	return { bytes: writeEdit(src, { tables: new Map([[STSH, concatBytes([sheet, u16(std.length), std])]]) }), text: ctx.text, moves: [] };
+}
+
+/** Set or remove properties of one paragraph, character or table style. */
 export function formatStyle(src: EditSource, istd: number, change: StyleChange): EditOutcome {
 	const { ctx } = src;
 	const style = src.formatting.styles[istd] ?? refuse('unknown-style');
-	if (style.type !== 'paragraph' && style.type !== 'character') refuse('unsupported-style-type');
-	if (change.paragraph && style.type !== 'paragraph') refuse('unsupported-style-type');
+	const { type } = style;
+	if (type === 'list' || (change.paragraph && type === 'character')) return refuse('unsupported-style-type');
 	if ((change.paragraph as DocParagraphFormatChange | undefined)?.styleId !== undefined || change.character?.styleId !== undefined) refuse('invalid-formatting');
 	const at = ctx.pair(STSH);
 	const sheet = ctx.table.slice(at.fc, at.fc + at.lcb);
@@ -39,7 +83,7 @@ export function formatStyle(src: EditSource, istd: number, change: StyleChange):
 	const cb = v.getUint16(pos, true);
 	const std = sheet.slice(pos + 2, pos + 2 + cb);
 	const fonts = new FontEditor(ctx);
-	const next = rebuild(std, cbBase, istd, style.type, (kind, grpprl) => {
+	const next = rebuild(std, cbBase, istd, type, (kind, grpprl) => {
 		if (kind === 'character') {
 			return change.character ? editGrpprl(grpprl, characterEdits(change.character, { fontIndex: (n) => fonts.index(n), isCharacterStyle: () => false })) : grpprl;
 		}
@@ -57,8 +101,11 @@ export function formatStyle(src: EditSource, istd: number, change: StyleChange):
 	return { bytes: writeEdit(src, { tables }), text: ctx.text, moves: [] };
 }
 
+/** Order of the property lists of each type of style. A table style starts with its table properties. */
+const KINDS = { paragraph: ['paragraph', 'character'], character: ['character'], table: ['table', 'paragraph', 'character'] } as const;
+
 function rebuild(
-	std: Uint8Array, cbBase: number, istd: number, type: 'paragraph' | 'character',
+	std: Uint8Array, cbBase: number, istd: number, type: keyof typeof KINDS,
 	edit: (kind: 'paragraph' | 'character', grpprl: Uint8Array) => Uint8Array,
 ): Uint8Array {
 	const v = new DataView(std.buffer, std.byteOffset, std.byteLength);
@@ -66,7 +113,7 @@ function rebuild(
 	if (at & 1) at++;
 	const parts: Uint8Array[] = [std.slice(0, at)];
 	const count = v.getUint16(4, true) & 0xf;
-	const kinds = type === 'paragraph' ? ['paragraph', 'character'] as const : ['character'] as const;
+	const kinds: readonly string[] = KINDS[type];
 	for (let i = 0; i < count; i++) {
 		if (at + 2 > std.length) return refuse('invalid-style');
 		const cb = v.getUint16(at, true);

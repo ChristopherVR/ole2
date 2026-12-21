@@ -18,14 +18,14 @@ import {
 import type { CharacterMove, EditOutcome, ItemCounts, NewParagraphOptions } from './doc-edit-ops.js';
 import { openEditSource, paragraphIndexAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
-import { formatStyle } from './doc-edit-styles.js';
-import type { StyleChange } from './doc-edit-styles.js';
+import { addStyle, formatStyle } from './doc-edit-styles.js';
+import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
-import { formatListLevel } from './doc-edit-lists.js';
-import type { DocListLevelFormatChange } from './doc-edit-lists.js';
-import type { DocListLevel } from './doc-lists.js';
-import { addComment, addNote, removeNote } from './doc-edit-notes.js';
+import { addList, addListInstance, formatListLevel, overrideListLevel } from './doc-edit-lists.js';
+import type { DocListLevelFormatChange, DocNewListOptions } from './doc-edit-lists.js';
+import type { DocListLevel, DocListLevelOverride } from './doc-lists.js';
+import { addComment, addNote, addReply, customMark, removeNote, setCustomMark } from './doc-edit-notes.js';
 import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
 import type { DocSection } from './doc-sections.js';
 import { removeField, unlinkField } from './doc-edit-fields.js';
@@ -167,6 +167,8 @@ export interface DocEditableNote extends DocEditableContainer {
 	/** Main-story CP of the reference mark. */
 	readonly refCp: number;
 	readonly autoNumbered: boolean;
+	/** The mark the author typed; undefined for an automatic number, which cannot be set. */
+	mark: string | undefined;
 	/** Delete the note and its reference mark. */
 	remove(): void;
 }
@@ -178,7 +180,11 @@ export interface DocEditableComment extends DocEditableContainer {
 	/** Main-story CPs of the commented text; absent for a comment on a point. */
 	readonly scope: { readonly cpStart: number; readonly cpEnd: number } | undefined;
 	readonly date: string | undefined;
-	/** Delete the comment, its reference mark and its range. */
+	/** Comments that answer this one. */
+	readonly replies: readonly DocEditableComment[];
+	/** Answer this comment; the answer goes to the end of its thread. */
+	reply(text: string, options?: NewCommentOptions): DocEditableComment;
+	/** Delete the comment with its replies, reference mark and range. */
 	remove(): void;
 }
 
@@ -187,6 +193,19 @@ export interface DocEditableListLevel {
 	readonly properties: DocListLevel;
 	/** Changes every paragraph that uses this level of the list. */
 	setFormat(change: DocListLevelFormatChange): void;
+}
+
+/** What paragraphs select with `setFormat({ ilfo, ilvl })`: a list, with differences per level. */
+export interface DocEditableListInstance {
+	readonly ilfo: number;
+	/** Index in `doc.lists`; undefined when the file does not hold the list. */
+	readonly list: number | undefined;
+	readonly overrides: readonly DocListLevelOverride[];
+	/**
+	 * Change a level for this instance only. A `startAt` makes the numbers start
+	 * again there; `null` removes the differences of the level.
+	 */
+	overrideLevel(level: number, change: DocListLevelFormatChange | null): void;
 }
 
 /** A list definition; `paragraph.format.numbering` leads to it through `readDocModel(...).lists.overrides`. */
@@ -762,8 +781,10 @@ class NoteHandle extends ContainerHandle implements DocEditableNote {
 	}
 	get refCp() { return this.editor.read((src) => this.#find(src).refCp); }
 	get autoNumbered() { return this.editor.read((src) => this.#find(src).autoNumbered); }
+	get mark() { return this.editor.read((src) => customMark(src, this.#key, this.#find(src).index)); }
+	set mark(value: string | undefined) { this.editor.apply((src) => setCustomMark(src, this.#key, this.#find(src).index, value)); }
 	remove(): void {
-		this.editor.apply((src) => removeNote(src, this.#key, this.#find(src).index), { [this.#key]: -1 });
+		this.editor.apply((src) => removeNote(src, this.#key, this.#find(src).index));
 	}
 }
 
@@ -781,7 +802,22 @@ class CommentHandle extends ContainerHandle implements DocEditableComment {
 	get scope() { return this.#comment().scope; }
 	get date() { return this.#comment().date; }
 	remove(): void {
-		this.editor.apply((src) => removeNote(src, 'comments', this.#find(src).index), { comments: -1 });
+		this.editor.apply((src) => removeNote(src, 'comments', this.#find(src).index));
+	}
+	get replies(): readonly DocEditableComment[] {
+		return this.editor.read((src) => {
+			const { index } = this.#find(src);
+			return Object.freeze(src.structure.comments.filter((c) => c.parent === index).map((c) => new CommentHandle(this.editor, c.refCp)));
+		});
+	}
+	reply(text: string, options: NewCommentOptions = {}): DocEditableComment {
+		let index = 0;
+		this.editor.apply((src) => {
+			const added = addReply(src, this.#find(src).index, text, options);
+			({ index } = added);
+			return added.outcome;
+		}, { comments: 1 });
+		return docHandles.comments(this.editor)[index]!;
 	}
 }
 
@@ -940,6 +976,14 @@ export const docHandles = {
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
+	addStyle(e: DocEditor, options: DocNewStyleOptions): DocEditableStyle {
+		let istd = 0;
+		e.apply((src) => {
+			istd = src.formatting.styles.length;
+			return chain(src, [(s) => addStyle(s, options), (s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph })]);
+		});
+		return styleHandle(e, istd);
+	},
 	sections: (e: DocEditor): readonly DocEditableSection[] => e.read((src) => Object.freeze(src.structure.sections.map((s) => sectionHandle(e, s)))),
 	/** End the section around `at` there; returns the section after the break. */
 	addSectionBreak(e: DocEditor, at: number, change: DocSectionFormatChange): DocEditableSection {
@@ -949,6 +993,20 @@ export const docHandles = {
 			return chain(src, [(s) => insertSectionBreak(s, at), ...(Object.keys(change).length ? [(s: EditSource) => formatSection(s, index, change)] : [])]);
 		});
 		return docHandles.sections(e)[index]!;
+	},
+	listInstances: (e: DocEditor): readonly DocEditableListInstance[] => e.read((src) => Object.freeze(src.formatting.lists.overrides.map(({ ilfo }) => Object.freeze({
+		ilfo,
+		get list() { return e.read((s) => s.formatting.lists.overrides[ilfo - 1]!.definitionIndex); },
+		get overrides() { return e.read((s) => s.formatting.lists.overrides[ilfo - 1]!.levels); },
+		overrideLevel(level: number, change: DocListLevelFormatChange | null) { e.apply((s) => overrideListLevel(s, ilfo, level, change)); },
+	})))),
+	addList(e: DocEditor, options?: DocNewListOptions): DocEditableListInstance {
+		e.apply((src) => addList(src, options));
+		return docHandles.listInstances(e).at(-1)!;
+	},
+	addListInstance(e: DocEditor, list: number): DocEditableListInstance {
+		e.apply((src) => addListInstance(src, list));
+		return docHandles.listInstances(e).at(-1)!;
 	},
 	lists: (e: DocEditor): readonly DocEditableList[] => e.read((src) => Object.freeze(src.formatting.lists.definitions.map((list, index) => Object.freeze({
 		index,
@@ -990,10 +1048,10 @@ export const docHandles = {
 		e.apply(edit);
 		return e.read((src) => fieldHandle(e, src.fields.find((f) => f.cpBegin === at) ?? refuse('stale-field')));
 	},
-	addNote(e: DocEditor, kind: 'footnotes' | 'endnotes', at: number, text: string): DocEditableNote {
+	addNote(e: DocEditor, kind: 'footnotes' | 'endnotes', at: number, text: string, mark?: string): DocEditableNote {
 		let index = 0;
 		e.apply((src) => {
-			const added = addNote(src, kind, at, text);
+			const added = addNote(src, kind, at, text, mark);
 			index = added.index;
 			return added.outcome;
 		}, { [kind]: 1 });
