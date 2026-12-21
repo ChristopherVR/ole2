@@ -212,6 +212,8 @@ export function buildCompoundFile(nodes: readonly CompoundFileNode[], options: C
 	for (let i = 0; i < numFATSectors; i++) fat[firstFat + i] = FATSECT;
 	for (let i = 0; i < numDIFATSectors; i++) fat[firstDifat + i] = DIFSECT;
 
+	// [MS-CFB] 2.2 caps v3 files here, and v4 files past it need a range lock sector.
+	if ((next + 1) * sectorSize > 0x7fffff00) throw new Error('CFB output above 2 GiB is unsupported');
 	const out = new Uint8Array((next + 1) * sectorSize);
 	const view = new DataView(out.buffer);
 	writeHeader(view, out, {

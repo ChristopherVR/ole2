@@ -42,7 +42,7 @@ describe('compound stream preservation boundaries', () => {
 		view.setUint32(directory + 120, 5000, true);
 		expect(replaceCompoundFileStream(source, ['Large'], new Uint8Array(5000).fill(1))).toBe(source);
 	});
-	it('refuses bad magic, 64-bit sizes and allocation metadata overlapping the stream', () => {
+	it('refuses bad magic, oversized streams and allocation metadata overlapping the stream', () => {
 		const good = new Uint8Array(buildOle2(new Map([['Large', new Uint8Array(5000)]])));
 		const directory = (new DataView(good.buffer).getUint32(0x30, true) + 1) * 512;
 		for (const mutate of [
@@ -50,7 +50,7 @@ describe('compound stream preservation boundaries', () => {
 				bytes[7] = 0;
 			},
 			(bytes: Uint8Array) => {
-				new DataView(bytes.buffer).setUint32(directory + 128 + 124, 1, true);
+				new DataView(bytes.buffer).setUint32(directory + 128 + 120, 0x7fffffff, true);
 			},
 			(bytes: Uint8Array) => {
 				const view = new DataView(bytes.buffer);

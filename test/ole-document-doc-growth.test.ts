@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { tryWriteOleDocParagraphEdit, readOleDocParagraphs } from '../src/ole-document-doc-editor.js';
-import { DocCfbRewriteError, unwrapDocBytes } from '../src/ole-document-doc-cfb.js';
+import { unwrapDocBytes } from '../src/ole-document-doc-cfb.js';
 import { parseOle2 } from '../src/ole2-parser-read.js';
 import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
@@ -73,7 +73,7 @@ describe('preserving DOC compound stream growth', () => {
 		}
 	});
 
-	it('refuses unsupported DIFAT container growth without flattening the original container', () => {
+	it('grows DOC streams inside a container that uses external DIFAT sectors', () => {
 		const doc = unwrapDocBytes(load())!;
 		const difatTable = new Uint8Array(8 * 1024 * 1024);
 		difatTable.set(doc.tableBytes);
@@ -81,8 +81,10 @@ describe('preserving DOC compound stream growth', () => {
 			['WordDocument', doc.wordDocBytes], [doc.tableStreamName, difatTable],
 		])));
 		const parsed = unwrapDocBytes(input)!;
-		expect(parsed.canRewrite).toBe(false);
-		expect(() => parsed.rewrap(doc.wordDocBytes, new Uint8Array(5000))).toThrow(DocCfbRewriteError);
+		expect(parsed.canRewrite).toBe(true);
+		const grown = new Uint8Array(difatTable.length + 5000).fill(7), output = unwrapDocBytes(parsed.rewrap(doc.wordDocBytes, grown))!;
+		expect(Buffer.from(output.tableBytes).equals(Buffer.from(grown))).toBe(true);
+		expect(Buffer.from(output.wordDocBytes).equals(Buffer.from(doc.wordDocBytes))).toBe(true);
 		expect(Buffer.from(readCompoundFileStream(input, [doc.tableStreamName])!).equals(Buffer.from(difatTable))).toBe(true);
 	});
 });

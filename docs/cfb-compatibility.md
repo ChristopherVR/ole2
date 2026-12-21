@@ -16,7 +16,7 @@ The container reader accepts the irregularities that real writers produce, as lo
 
 Reachable entries with undecodable names, cyclic FAT chains, DIFAT damage and out-of-bounds sectors are always rejected.
 
-Edits stay strict. `replaceCompoundFileStream` and `resizeCompoundFileStream` refuse every irregular container. To edit one, rebuild it first with `repairCompoundFile`.
+Edits stay strict. `replaceCompoundFileStream` and `resizeCompoundFileStream` refuse every irregular container, except that uninitialized v3 stream-size high bits do not block an edit. To edit one, rebuild it first with `repairCompoundFile`.
 
 ## Lookup
 

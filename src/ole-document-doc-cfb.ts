@@ -30,7 +30,7 @@ export interface DocCfbUnwrap {
 	/** The `0Table`/`1Table` stream `readDocFib` selected. */
 	tableStreamName: '0Table' | '1Table';
 	tableBytes: Uint8Array;
-	/** Both DOC streams can grow through the preserving regular-v3 stream resizer. */
+	/** Both DOC streams can grow through the preserving v3/v4 stream resizer. */
 	canRewrite?: boolean;
 	/** Patch or resize the DOC streams while retaining the original hierarchy, metadata and other streams. Throws if preservation is unsupported. */
 	rewrap: (editedWordDocBytes: Uint8Array, editedTableBytes: Uint8Array) => Uint8Array;
@@ -69,9 +69,7 @@ export function unwrapDocBytes(bytes: Uint8Array): ParsedDocCfbUnwrap | undefine
 		}
 		const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		const cutoff = header.getUint32(0x38, true);
-		const canRewrite = header.getUint16(0x1a, true) === 3 && header.getUint32(0x48, true) === 0 &&
-			header.getUint32(0x2c, true) <= 109 && (cutoff === 0 || cutoff === 4096) &&
-			wordDocBytes.length >= cutoff && tableBytes.length >= cutoff;
+		const canRewrite = [3, 4].includes(header.getUint16(0x1a, true)) && (cutoff === 0 || cutoff === 4096);
 		return {
 			wordDocBytes,
 			tableStreamName: fib.tableStreamName,

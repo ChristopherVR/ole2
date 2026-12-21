@@ -72,7 +72,7 @@ describe('preserving v4 regular stream resize', () => {
 		const edited = required(output, ['Tiny'], payload(63, 55));
 		expect(readCompoundFileStream(edited, ['Tiny'])).toEqual(payload(63, 55));
 		expect(readCompoundFileStream(edited, ['Target'])).toEqual(payload(12000, 11));
-		expect(resizeCompoundFileStream(output, ['Tiny'], payload(64))).toEqual({ ok: false, bytes: output, reason: 'unsupported-mini-stream' });
+		expect(readCompoundFileStream(required(output, ['Tiny'], payload(64)), ['Tiny'])).toEqual(payload(64));
 	});
 });
 
@@ -90,9 +90,11 @@ describe('v4 malformed and unsupported inputs fail without mutation', () => {
 		const result = resizeCompoundFileStream(input, ['ObjectPool', 'Target'], payload(9000));
 		expect(result.ok).toBe(false); expect(result.bytes).toBe(input); expect(input).toEqual(old);
 	});
-	it('explicitly refuses transitions into mini-stream allocation', () => {
+	it('moves a shrunk regular stream into mini-stream allocation', () => {
 		const input = fixture();
-		expect(resizeCompoundFileStream(input, ['ObjectPool', 'Target'], payload(4095))).toEqual({ ok: false, bytes: input, reason: 'unsupported-mini-transition' });
+		const output = required(input, ['ObjectPool', 'Target'], payload(4095));
+		expect(readCompoundFileStream(output, ['ObjectPool', 'Target'])).toEqual(payload(4095));
+		expect(readCompoundFileStream(output, ['Target'])).toEqual(payload(6000, 7));
 	});
 	it('rejects truncated physical sectors', () => {
 		const input = fixture().slice(0, -1), result = resizeCompoundFileStream(input, ['Target'], payload(9000));

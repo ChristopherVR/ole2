@@ -208,9 +208,10 @@ function processCompoundFileStream(
 				name += String.fromCharCode(dvDir.getUint16(p + i, true));
 			const sizeLow = dvDir.getUint32(p + 120, true),
 				sizeHigh = dvDir.getUint32(p + 124, true);
-			// 64-bit stream sizes are unsupported. v3 readers ignore the high
-			// bits, which old writers left uninitialized ([MS-CFB] 2.6.3).
-			if (sizeHigh !== 0 && (replacement || major === 4)) return reject();
+			// v3 readers ignore the high bits, which old writers left
+			// uninitialized ([MS-CFB] 2.6.3). A v4 size past the physical file
+			// fails the allocation checks below; it is never truncated.
+			const size = major === 4 ? sizeLow + sizeHigh * 0x100000000 : sizeLow;
 			entries.push({
 				id,
 				name,
@@ -219,7 +220,7 @@ function processCompoundFileStream(
 				right: dvDir.getUint32(p + 72, true),
 				child: dvDir.getUint32(p + 76, true),
 				start: dvDir.getUint32(p + 116, true),
-				size: sizeLow,
+				size,
 			});
 		}
 		const byId = new Map(entries.map((e) => [e.id, e]));
@@ -284,6 +285,7 @@ function processCompoundFileStream(
 				dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 			for (let j = 0; j < sectorSize / 4 && miniFat.length < miniCapacity; j++) miniFat.push(dv.getUint32(j * 4, true));
 		}
+		if (entries.some((e) => (e.type === 2 || e.type === 5) && e.size > sectorCount * sectorSize)) return reject();
 		const reserved = new Set<number>([...fatIds, ...difatIds, ...dirSectors, ...miniFatSectors]);
 		const regularUsed = new Set<number>(reserved);
 		const rootMini = entries.find((e) => e.type === 5)!;

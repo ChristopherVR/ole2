@@ -1,11 +1,9 @@
-/** Preservation-safe resizing of streams in v3 MS-CFB containers. */
+/** Preservation-safe resizing of streams in v3 and v4 MS-CFB containers. */
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
-import { resizeCompoundFileStreamV4 } from './ole2-stream-resize-v4.js';
-import { appendCompoundAllocations } from './ole2-stream-resize-allocation.js';
+import { appendCompoundAllocations, followCompoundAllocation as follow, writeCompoundStreamSize } from './ole2-stream-resize-allocation.js';
 import { resizeMiniCompoundStream } from './ole2-stream-resize-mini.js';
 
-const END = 0xfffffffe, FREE = 0xffffffff, FAT = 0xfffffffd;
-const SECTOR = 512, FAT_ENTRIES = SECTOR / 4;
+const END = 0xfffffffe, FREE = 0xffffffff, FAT = 0xfffffffd, DIFAT = 0xfffffffc;
 
 export type CompoundFileStreamResizeFailure =
 	| 'invalid-or-missing-stream'
@@ -22,16 +20,6 @@ export type CompoundFileStreamResizeResult =
 	| { ok: false; bytes: Uint8Array; reason: CompoundFileStreamResizeFailure };
 
 type Slot = { id: number; name: string; type: number; left: number; right: number; child: number; start: number; size: number; offset: number };
-
-function follow(table: readonly number[], start: number): number[] {
-	const ids: number[] = [], seen = new Set<number>();
-	for (let id = start; id !== END; id = table[id]!) {
-		if (id >= table.length || seen.has(id)) throw new Error('Invalid allocation chain');
-		seen.add(id);
-		ids.push(id);
-	}
-	return ids;
-}
 
 function findSlot(slots: Map<number, Slot>, path: readonly string[]): Slot {
 	let parent = slots.get(0);
@@ -86,10 +74,13 @@ function validateHierarchy(slots: Map<number, Slot>): void {
  * New payload or mini-container sectors are appended; released sectors become
  * free without erasing their bytes. Emptying a stream needs no new allocation.
  *
- * Initial scope: v3, 512-byte sectors, header-only DIFAT (at most 109 FAT
- * sectors), cutoff 4096 or the existing cutoff-0 compatibility layout.
+ * Scope: canonical v3 (512-byte sectors) and v4 (4096-byte sectors) files,
+ * cutoff 4096 or the existing cutoff-0 compatibility layout. When the FAT
+ * outgrows its listed sectors, new FAT sectors are appended and listed in the
+ * header, then in existing or newly appended DIFAT sectors ([MS-CFB] 2.5).
  * Mini streams may resize or move to/from regular allocations. Existing mini
  * IDs and root bytes are retained when the root mini stream is extended.
+ * Output past the version's file-size limit is refused as `allocation-limit`.
  * Same-length edits still use the existing validator.
  * Encrypted or overlapping allocations fail safely. Failure returns the exact
  * original input reference and a reason. No input buffer is mutated.
@@ -103,15 +94,14 @@ export function resizeCompoundFileStream(
 	path: readonly string[],
 	replacement: Uint8Array,
 ): CompoundFileStreamResizeResult {
-	if (input.length >= 512 && new DataView(input.buffer, input.byteOffset, input.byteLength).getUint16(0x1a, true) === 4)
-		return resizeCompoundFileStreamV4(input, path, replacement);
 	const fail = (reason: CompoundFileStreamResizeFailure): CompoundFileStreamResizeResult => ({ ok: false, bytes: input, reason });
 	try {
-		if (input.length < SECTOR || !path.length || path.some((part) => !part)) return fail('invalid-or-missing-stream');
+		if (input.length < 512 || !path.length || path.some((part) => !part)) return fail('invalid-or-missing-stream');
 		const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
 		const read = (offset: number) => view.getUint32(offset, true);
-		if (view.getUint16(0x1a, true) !== 3) return fail('unsupported-version');
-		if (read(0x48) !== 0 || read(0x2c) > 109) return fail('unsupported-difat');
+		const version = view.getUint16(0x1a, true);
+		if (version !== 3 && version !== 4) return fail('unsupported-version');
+		const SECTOR = version === 4 ? 4096 : 512, FAT_ENTRIES = SECTOR / 4, DIRECTORY_ENTRIES = SECTOR / 128;
 		const cutoff = read(0x38);
 		if (cutoff !== 0 && cutoff !== 4096) return fail('unsupported-layout');
 		const original = readCompoundFileStream(input, path);
@@ -134,23 +124,36 @@ export function resizeCompoundFileStream(
 
 		const sectorCount = input.length / SECTOR - 1, fatCount = read(0x2c);
 		if (sectorCount > fatCount * FAT_ENTRIES) return fail('unsafe-edit');
-		const fatIds = Array.from({ length: fatCount }, (_, i) => read(0x4c + 4 * i));
+		// The validated reader above bounds and de-duplicates the DIFAT chain.
+		const difatIds: number[] = [];
+		for (let i = 0, id = read(0x44); i < read(0x48); i++) {
+			difatIds.push(id);
+			id = read((id + 2) * SECTOR - 4);
+		}
+		const perDifat = FAT_ENTRIES - 1;
+		if (fatCount > 109 + difatIds.length * perDifat) return fail('unsafe-edit');
+		const fatIds = Array.from({ length: fatCount }, (_, i) => i < 109 ? read(0x4c + 4 * i)
+			: read((difatIds[Math.floor((i - 109) / perDifat)]! + 1) * SECTOR + ((i - 109) % perDifat) * 4));
 		const fat: number[] = [];
 		for (const id of fatIds) {
 			for (let i = 0; i < FAT_ENTRIES && fat.length < sectorCount; i++) fat.push(read((id + 1) * SECTOR + i * 4));
 		}
-		if (fatIds.some((id) => fat[id] !== FAT)) return fail('unsafe-edit');
+		if (fatIds.some((id) => fat[id] !== FAT) || difatIds.some((id) => fat[id] !== DIFAT)) return fail('unsafe-edit');
 		const slots = new Map<number, Slot>();
-		for (const [block, sector] of follow(fat, read(0x30)).entries()) {
-			for (let entry = 0; entry < 4; entry++) {
+		const directoryChain = follow(fat, read(0x30));
+		if (version === 4 && read(0x28) !== directoryChain.length) return fail('unsafe-edit');
+		for (const [block, sector] of directoryChain.entries()) {
+			for (let entry = 0; entry < DIRECTORY_ENTRIES; entry++) {
 				const offset = (sector + 1) * SECTOR + entry * 128, type = view.getUint8(offset + 66);
 				if (!type) continue;
 				const nameLength = view.getUint16(offset + 64, true);
 				if (![1, 2, 5].includes(type) || nameLength < 2 || nameLength > 64 || nameLength % 2 || view.getUint16(offset + nameLength - 2, true)) return fail('unsafe-edit');
 				let name = '';
 				for (let i = 0; i < nameLength - 2; i += 2) name += String.fromCharCode(view.getUint16(offset + i, true));
-				const id = block * 4 + entry;
-				slots.set(id, { id, name, type, left: read(offset + 68), right: read(offset + 72), child: read(offset + 76), start: read(offset + 116), size: read(offset + 120), offset });
+				const id = block * DIRECTORY_ENTRIES + entry;
+				// [MS-CFB] 2.6.3: v3 readers ignore the high DWORD; v4 sizes are 64-bit.
+				const size = read(offset + 120) + (version === 4 ? read(offset + 124) * 0x100000000 : 0);
+				slots.set(id, { id, name, type, left: read(offset + 68), right: read(offset + 72), child: read(offset + 76), start: read(offset + 116), size, offset });
 			}
 		}
 		if ([...slots.values()].filter((slot) => slot.type === 5).length !== 1) return fail('unsafe-edit');
@@ -161,16 +164,16 @@ export function resizeCompoundFileStream(
 			return bytes === input ? fail('unsafe-edit') : { ok: true, bytes };
 		}
 		if (original.length < cutoff || replacement.length < cutoff) {
-			const bytes = resizeMiniCompoundStream(input, fat, fatIds, slots.get(0)!, target, replacement, cutoff);
+			const bytes = resizeMiniCompoundStream(input, fat, { fatIds, difatIds, sectorSize: SECTOR }, slots.get(0)!, target, replacement, cutoff);
 			return bytes ? { ok: true, bytes } : fail('allocation-limit');
 		}
-		const oldChain = follow(fat, target.start);
+		const oldChain = target.size ? follow(fat, target.start) : [];
 		if (target.size !== original.length || oldChain.length !== Math.ceil(target.size / SECTOR)) return fail('unsafe-edit');
-		const output = appendCompoundAllocations(input, fatIds, [replacement]);
+		const output = appendCompoundAllocations(input, { fatIds, difatIds, sectorSize: SECTOR }, [replacement]);
 		if (!output) return fail('allocation-limit');
 		for (const id of oldChain) output.writeFat(id, FREE);
 		output.view.setUint32(target.offset + 116, output.chains[0]![0] ?? END, true);
-		output.view.setUint32(target.offset + 120, replacement.length, true);
+		writeCompoundStreamSize(output.view, target.offset, replacement.length);
 		return { ok: true, bytes: output.bytes };
 	} catch {
 		return fail('unsafe-edit');

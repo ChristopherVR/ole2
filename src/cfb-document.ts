@@ -176,7 +176,8 @@ export class CfbDocument extends Ole2DocumentBase {
 		const bytes = this.getBytes();
 		// Refuse repair implicitly: unreachable entries/padding cannot be retained
 		// by this writer, and every reachable stream must be readable.
-		if (this.warnings.length) fail('structural-irregular-container');
+		// Uninitialized v3 size bits are the exception: readers ignore them.
+		if (this.warnings.some(warning => warning.code !== 'size-high-bits')) fail('structural-irregular-container');
 		try {
 			const { nodes, options } = listCompoundFile(bytes, { strict: true });
 			const candidate = buildCompoundFile(edit(nodes), options);
@@ -201,6 +202,6 @@ const CFB_CAPABILITIES = Object.freeze({
 		'Container editing does not update Office format records.',
 		'Structural edits rebuild allocation using the original v3/v4 version; physical layout and padding are not preserved.',
 		'Irregular containers are refused for structural edits.',
-		'Preserving resize cannot expand external DIFAT or resize v4 mini streams.',
+		'Preserving resize appends allocations; shrinking a stream does not compact the file.',
 	]),
 });

@@ -8,10 +8,9 @@
 
 Use stream(path).bytes to inspect or replace an existing stream by full storage path, then serialize().
 
-- V3 regular/mini growth, shrink, emptying and transitions preserve hierarchy, unknown streams and directory metadata.
-- V4 regular-stream resizing validates 4096-byte sectors and directory counts.
+- V3 and v4 regular/mini growth, shrink, emptying and transitions happen in place and preserve hierarchy, unknown streams and directory metadata. The FAT can grow into external DIFAT sectors.
 - Structural creation, deletion, renaming and movement are available for canonical v3 and v4 containers through storage and stream classes. These operations retain the original version and rebuild allocation; they preserve reachable stream contents and directory metadata, but not physical sectors, padding or slack bytes.
-- Irregular containers are refused for structural edits. Preserving stream resizing still refuses external DIFAT expansion and variable-length v4 mini edits.
+- Irregular containers are refused for structural edits.
 
 ### Storage hierarchy and structural edits
 

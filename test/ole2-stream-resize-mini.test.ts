@@ -159,10 +159,11 @@ describe('mini resize malformed/capacity guards', () => {
 		expect(result.bytes).toBe(input);
 	});
 
-	it('refuses growth past header FAT capacity from a mini allocation', () => {
-		const input = fixture(64), result = resizeCompoundFileStream(input, ['Pool', 'Target'], data(8 * 1024 * 1024));
-		expect(result).toEqual({ ok: false, bytes: input, reason: 'allocation-limit' });
-		expect(result.bytes).toBe(input);
+	it('grows past header FAT capacity from a mini allocation', () => {
+		const input = fixture(64), large = data(8 * 1024 * 1024), result = resizeCompoundFileStream(input, ['Pool', 'Target'], large);
+		expect(result.ok).toBe(true);
+		expect(Buffer.from(readCompoundFileStream(result.bytes, ['Pool', 'Target'])!).equals(large)).toBe(true);
+		expect(new DataView(result.bytes.buffer).getUint32(0x48, true)).toBe(1);
 	});
 
 	it('does not bypass encryption/alias guards for empty payload replacement', () => {
