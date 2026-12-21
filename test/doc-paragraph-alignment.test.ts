@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { expectRefused, expectWritten } from './doc-edit-assert.js';
 import { parseDoc } from '../src/index.js';
-import type { DocParagraph } from '../src/doc-document.js';
+import type { DocDocument, DocParagraph } from '../src/doc-document.js';
 import { UnsupportedOle2EditError } from '../src/ole2-document-base.js';
 import { unwrapDocBytes } from '../src/ole-document-doc-cfb.js';
 import { readDocFib } from '../src/ole-document-doc-fib.js';
@@ -77,28 +78,31 @@ describe('direct logical PAPX paragraph alignment', () => {
 		expect(doc.serialize()).toStrictEqual(input);
 	});
 
-	it('refuses direction-dependent mirrored writes and invalid or coercible values without mutation', () => {
+	it('replaces direction-dependent mirrored operands and refuses invalid or coercible values without mutation', () => {
 		const input = fixture(), doc = parseDoc(input), paragraph = doc.paragraphs[1]!;
 		let coercions = 0;
 		const coercible = { toString() { coercions++; paragraph.text = 'Not committed'; return 'justify'; } };
-		for (const value of ['start', 'end', 'left', 'right', '', undefined, null, 3, coercible]) {
+		for (const value of ['left', 'right', '', undefined, null, 3, coercible]) {
 			expect(() => { paragraph.directAlignment = value as 'center'; }).toThrow(UnsupportedOle2EditError);
 			expect(doc.serialize()).toStrictEqual(input);
 			expect(doc.dirty).toBe(false);
 		}
 		expect(coercions).toBe(0);
-		expect(() => { paragraph.directAlignment = 'end'; }).toThrow('direction-dependent-alignment');
+		expect(() => writeDocParagraphAlignment(input, 1, 'end')).toThrow('direction-dependent-alignment');
+		for (const value of ['start', 'end'] as const) expectWritten(input, 1, (d) => { d.paragraphs[1]!.directAlignment = value; }, (d) => d.paragraphs[1]!.directAlignment, value);
 	});
 
-	it('refuses missing, duplicate, legacy-only, mismatched, reversed, invalid, opaque and shared formatting', () => {
+	it('writes a new exception for missing, duplicate, legacy-only, mismatched, reversed, invalid, opaque and shared formatting', () => {
 		for (const variant of ['duplicate', 'legacy-only', 'mismatch', 'reverse', 'invalid-old', 'opaque', 'shared', 'chpx-alias']) {
-			const input = altered(variant), doc = parseDoc(input);
-			expect(() => { doc.paragraphs[1]!.directAlignment = 'justify'; }).toThrow(UnsupportedOle2EditError);
-			expect(doc.serialize()).toStrictEqual(input);
-			expect(doc.dirty).toBe(false);
+			const input = altered(variant);
+			expect(() => writeDocParagraphAlignment(input, 1, 'justify'), variant).toThrow();
+			if (variant === 'opaque' || variant === 'chpx-alias') {
+				expectRefused(input, (d) => { d.paragraphs[1]!.directAlignment = 'justify'; });
+				continue;
+			}
+			expectWritten(input, 1, (d) => { d.paragraphs[1]!.directAlignment = 'justify'; }, (d) => d.paragraphs[1]!.directAlignment, 'justify');
 		}
-		const doc = parseDoc(fixture());
-		expect(() => { doc.paragraphs[0]!.directAlignment = 'center'; }).toThrow('inherited-formatting');
+		expectWritten(fixture(), 0, (d) => { d.paragraphs[0]!.directAlignment = 'center'; }, (d) => d.paragraphs[0]!.directAlignment, 'center');
 	});
 
 	it('retains current paragraph ownership after a text or reentrant RHS edit and invalidates run snapshots', () => {
@@ -112,7 +116,7 @@ describe('direct logical PAPX paragraph alignment', () => {
 		expect(paragraph.directAlignment).toBe('center');
 	});
 
-	it('rejects alias pieces in another story, PRM overlays and oversized formatting tables', () => {
+	it('separates alias pieces in another story and PRM overlays, and rejects oversized formatting tables', () => {
 		for (const variant of ['alias', 'prm', 'budget']) {
 			const { cfb, word, fib } = layout(), clx = parseDocClx(cfb.tableBytes, fib.clx), pieces = clx.pieces;
 			if (variant === 'prm') pieces[0]!.prm = 2; // Valid Prm0 overlay, not a missing Prc reference.
@@ -127,16 +131,17 @@ describe('direct logical PAPX paragraph alignment', () => {
 			view.setUint32(fib.fibRgFcLcbOffset + 33 * 8, cfb.tableBytes.length, true);
 			view.setUint32(fib.fibRgFcLcbOffset + 33 * 8 + 4, append.length, true);
 			if (variant === 'budget') view.setUint32(fib.fibRgFcLcbOffset + 13 * 8 + 4, 65_537 * 8 + 4, true);
-			const input = cfb.rewrap(word, table), doc = parseDoc(input);
-			expect(() => { doc.paragraphs[1]!.directAlignment = 'justify'; }).toThrow(UnsupportedOle2EditError);
-			expect(doc.serialize()).toStrictEqual(input);
-			expect(doc.dirty).toBe(false);
+			const input = cfb.rewrap(word, table);
+			const edit = (d: DocDocument) => { d.paragraphs[1]!.directAlignment = 'justify'; };
+			expect(() => writeDocParagraphAlignment(input, 1, 'justify'), variant).toThrow();
+			if (variant === 'budget') expectRefused(input, edit);
+			else expectWritten(input, 1, edit, (d) => d.paragraphs[1]!.directAlignment, 'justify');
 		}
 		expect(() => writeDocParagraphAlignment(new Uint8Array(), -1, 'center')).toThrow('invalid-formatting');
 		expect(() => readDocParagraphAlignments(new Uint8Array())).toThrow();
 	});
 
-	it('refuses section-exception aliases and malformed PAPX blobs before changing bytes', () => {
+	it('writes beside a section-exception alias and refuses malformed PAPX blobs before changing bytes', () => {
 		for (const variant of ['section-alias', 'zero-size', 'header-offset', 'inverted-range']) {
 			const { cfb, word, fib, page, slot, blob } = layout(), table = cfb.tableBytes.slice();
 			if (variant === 'section-alias') {
@@ -146,10 +151,10 @@ describe('direct logical PAPX paragraph alignment', () => {
 			if (variant === 'zero-size') { word[blob] = 0; word[blob + 1] = 0; }
 			if (variant === 'header-offset') word[slot] = 1;
 			if (variant === 'inverted-range') new DataView(word.buffer).setInt32(page + 4, 0, true);
-			const input = cfb.rewrap(word, table), doc = parseDoc(input);
-			expect(() => { doc.paragraphs[1]!.directAlignment = 'justify'; }).toThrow(UnsupportedOle2EditError);
-			expect(doc.serialize()).toStrictEqual(input);
-			expect(doc.dirty).toBe(false);
+			const input = cfb.rewrap(word, table);
+			const edit = (d: DocDocument) => { d.paragraphs[1]!.directAlignment = 'justify'; };
+			if (variant === 'section-alias') expectWritten(input, 1, edit, (d) => d.paragraphs[1]!.directAlignment, 'justify');
+			else expectRefused(input, edit);
 		}
 	});
 
@@ -195,9 +200,8 @@ describe('direct logical PAPX paragraph alignment', () => {
 		expect(unwrapDocBytes(doc.serialize())!.tableBytes).toStrictEqual(table);
 		const chpx = parseBteTable(table, fib.plcfbteChpx);
 		view.setUint32(fib.plcfbteChpx.fc + (chpx.pns.length + 1) * 4, page / 512 + 0xffc00000, true);
-		const alias = cfb.rewrap(word, table), refused = parseDoc(alias);
-		expect(() => { refused.paragraphs[1]!.directAlignment = 'justify'; }).toThrow('aliased-formatting');
-		expect(refused.serialize()).toStrictEqual(alias);
-		expect(refused.dirty).toBe(false);
+		const alias = cfb.rewrap(word, table);
+		expect(() => writeDocParagraphAlignment(alias, 1, 'justify')).toThrow('aliased-formatting');
+		expectRefused(alias, (d) => { d.paragraphs[1]!.directAlignment = 'justify'; });
 	});
 });

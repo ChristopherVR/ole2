@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { expectRefused, expectWritten } from './doc-edit-assert.js';
 import { DocDocument } from '../src/doc-document.js';
 import type { DocParagraph } from '../src/doc-document.js';
 import { UnsupportedOle2EditError } from '../src/ole2-document-base.js';
@@ -62,7 +63,7 @@ describe('DOC native character runs and exclusive formatting edits', () => {
 		expect(paragraph.runs[0]!.directBold).toBe(true);
 	});
 
-	it('refuses missing slots, shared blobs, opaque semantics and duplicate operands transactionally', () => {
+	it('writes a new exception for missing slots, shared blobs, opaque semantics and duplicate operands', () => {
 		const cases: Uint8Array[] = [];
 		for (const variant of ['opaque', 'duplicate', 'shared', 'invalid-toggle']) {
 			const { cfb, word, target, offsets } = layout();
@@ -75,15 +76,12 @@ describe('DOC native character runs and exclusive formatting edits', () => {
 			}
 			cases.push(cfb.rewrap(word, cfb.tableBytes));
 		}
+		expectRefused(cases.shift()!, (doc) => { doc.paragraphs[1]!.runs.find((r) => r.text === 'Bold text')!.directBold = false; }, 'opaque-formatting');
 		for (const input of cases) {
-			const doc = new DocDocument(input);
-			expect(() => { doc.paragraphs[1]!.runs.find((r) => r.text === 'Bold text')!.directBold = false; }).toThrow(UnsupportedOle2EditError);
-			expect(doc.serialize()).toStrictEqual(input);
-			expect(doc.dirty).toBe(false);
+			expectWritten(input, 1, (doc) => { doc.paragraphs[1]!.runs.find((r) => r.text === 'Bold text')!.directBold = false; },
+				(doc) => doc.paragraphs[1]!.runs.find((r) => r.text.startsWith('Bold text'))!.directBold, false);
 		}
-		const doc = new DocDocument(fixture()), plain = doc.paragraphs[1]!.runs[1]!;
-		expect(() => { plain.directBold = true; }).toThrow(UnsupportedOle2EditError);
-		expect(doc.dirty).toBe(false);
+		expectWritten(fixture(), 1, (doc) => { doc.paragraphs[1]!.runs[1]!.directBold = true; }, (doc) => doc.paragraphs[1]!.runs[1]!.directBold, true);
 	});
 
 	it('refuses alias pieces in a non-main story and malformed FKP ranges', () => {

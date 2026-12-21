@@ -10,7 +10,7 @@
  *
  * @module doc-story
  */
-import { firstRunEndingAfter, readFkpRuns } from './doc-fkp-runs.js';
+import { expandHugePapx, firstRunEndingAfter, readFkpRuns } from './doc-fkp-runs.js';
 import type { DocFkpRun } from './doc-fkp-runs.js';
 import { resolveDocLimits } from './doc-limits.js';
 import type { DocModelLimits, ResolvedDocLimits } from './doc-limits.js';
@@ -86,7 +86,7 @@ export interface StoryContext {
 	runAt(kind: 'chpx' | 'papx', fc: number): DocFkpRun | undefined;
 	/** The piece covering absolute CP `cp`. */
 	pieceAt(cp: number): DocPiece | undefined;
-	/** The grpprl of the piece's Prm1 exception, parsed once. */
+	/** The sprms of the piece's Prm0 or Prm1 exception, parsed once. */
 	pieceSprms(piece: DocPiece): readonly DocRawSprm[];
 	/** Direct character sprms at a CP: CHPX exceptions followed by piece PRM exceptions. */
 	sprmsAt(cp: number): readonly DocRawSprm[];
@@ -107,6 +107,25 @@ function prcGrpprls(prcBytes: Uint8Array): Uint8Array[] {
 		at += 3 + cb;
 	}
 	return out;
+}
+
+/** [MS-DOC] 2.9.215 Prm0: the sprms a piece can carry without a Prc record, by isprm. */
+const PRM0_SPRMS: Readonly<Record<number, number>> = {
+	0x00: 0x2879, 0x04: 0x2602, 0x05: 0x2461, 0x07: 0x2405, 0x08: 0x2406, 0x09: 0x2407, 0x0c: 0x260a, 0x0d: 0x2470,
+	0x0e: 0x240c, 0x0f: 0x2471, 0x18: 0x2416, 0x19: 0x2417, 0x1d: 0x261b, 0x25: 0x2423, 0x2c: 0x242a, 0x32: 0x2430,
+	0x33: 0x2431, 0x35: 0x2433, 0x36: 0x2434, 0x37: 0x2435, 0x38: 0x2436, 0x39: 0x2437, 0x3a: 0x2438, 0x41: 0x0800,
+	0x42: 0x0801, 0x43: 0x0802, 0x47: 0x0806, 0x4b: 0x080a, 0x4d: 0x2a0c, 0x4e: 0x0858, 0x4f: 0x2859, 0x50: 0x0811,
+	0x51: 0x0818, 0x53: 0x2a33, 0x55: 0x0835, 0x56: 0x0836, 0x57: 0x0837, 0x58: 0x0838, 0x59: 0x0839, 0x5a: 0x083a,
+	0x5b: 0x083b, 0x5c: 0x083c, 0x5e: 0x2a3e, 0x62: 0x2a42, 0x68: 0x2a48, 0x73: 0x2a53, 0x74: 0x0854, 0x75: 0x0855,
+	0x76: 0x0856, 0x78: 0x2640, 0x7b: 0x2a90, 0x7c: 0x2a86, 0x7e: 0x2443,
+};
+
+/** The grpprl a piece's Prm applies: one sprm for Prm0, a Prc's bytes for Prm1, empty for none. */
+export function pieceGrpprl(prcBytes: Uint8Array, prm: number): Uint8Array {
+	if (prm === 0) return new Uint8Array(0);
+	if (prm & 1) return prcGrpprls(prcBytes)[prm >>> 1] ?? new Uint8Array(0);
+	const opcode = PRM0_SPRMS[(prm >>> 1) & 0x7f];
+	return opcode === undefined ? new Uint8Array(0) : Uint8Array.of(opcode & 255, opcode >>> 8, prm >>> 8);
 }
 
 /** Open the document, decode text, and lay out the stories. Throws on encrypted, unsupported or over-budget input. */
@@ -223,6 +242,7 @@ export function openStoryContext(input: Uint8Array, limitsIn?: DocModelLimits): 
 				try {
 					const at = kind === 'chpx' ? fib.plcfbteChpx : fib.plcfbtePapx;
 					runs = readFkpRuns(word, table, at, kind, { maxPages: limits.maxFormattingPages, maxRuns: limits.maxRuns });
+					if (kind === 'papx') runs = runs.map((r) => expandHugePapx(r, ctx.data));
 				} catch (e) {
 					if (e instanceof DocResourceLimitError) throw e;
 					warnings.push(`${kind === 'chpx' ? 'Character' : 'Paragraph'} formatting table unreadable: ${(e as Error).message}`);
@@ -238,10 +258,12 @@ export function openStoryContext(input: Uint8Array, limitsIn?: DocModelLimits): 
 			return r && r.fcStart <= fc ? r : undefined;
 		},
 		pieceSprms(piece) {
-			if ((piece.prm & 1) !== 1) return [];
-			const index = piece.prm >>> 1;
-			let hit = prcCache.get(index);
-			if (!hit) prcCache.set(index, (hit = prcs[index] ? parseGrpprl(prcs[index]!, budget) : []));
+			if (piece.prm === 0) return [];
+			let hit = prcCache.get(piece.prm);
+			if (!hit) {
+				const grpprl = piece.prm & 1 ? prcs[piece.prm >>> 1] : pieceGrpprl(clx.prcBytes, piece.prm);
+				prcCache.set(piece.prm, (hit = grpprl ? parseGrpprl(grpprl, budget) : []));
+			}
 			return hit;
 		},
 		sprmsAt(cp) {

@@ -2,6 +2,16 @@ export { parseOle2 as parseCompoundFile } from './ole2-parser-read.js';
 export * from './ole2-document.js';
 export * from './ole2-document-base.js';
 export * from './doc-document.js';
+export type * from './doc-edit-format-types.js';
+export type {
+	DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter,
+	DocEditableNote, DocEditableParagraph, DocEditableList, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
+	DocNewParagraphOptions,
+} from './doc-edit-handles.js';
+export type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
+export type { DocListLevelFormatChange } from './doc-edit-lists.js';
+export type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
+export type { StyleChange as DocStyleFormatChange } from './doc-edit-styles.js';
 export * from './xls-document.js';
 export * from './ppt-document.js';
 export * from './vsd-document.js';

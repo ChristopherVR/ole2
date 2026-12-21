@@ -1,0 +1,762 @@
+/**
+ * Live handles of the editable DOC model: stories, paragraphs, runs, tables,
+ * headers and footers, notes, comments, text boxes, fields, bookmarks and
+ * styles. A handle keeps naming the same item while other parts of the
+ * document change; when its item is gone, using it throws `stale-…`.
+ *
+ * @module doc-edit-handles
+ */
+import type { DocCharProps } from './doc-char-props.js';
+import { addBookmark, bookmarkIndex, removeBookmark, renameBookmark } from './doc-edit-bookmarks.js';
+import { DocEditRefusal, refuse } from './doc-edit-error.js';
+import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
+import {
+	createHeader, deleteParagraph, deleteRow, directCharacterProps, directParagraphProps, formatCharacters, formatParagraphs,
+	insertParagraphAfter, insertParagraphBefore, insertRow, replaceText, tableRole,
+} from './doc-edit-ops.js';
+import type { CharacterMove, EditOutcome, NewParagraphOptions } from './doc-edit-ops.js';
+import { openEditSource, paragraphIndexAt } from './doc-edit-source.js';
+import type { EditSource } from './doc-edit-source.js';
+import { formatStyle } from './doc-edit-styles.js';
+import type { StyleChange } from './doc-edit-styles.js';
+import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
+import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
+import { formatListLevel } from './doc-edit-lists.js';
+import type { DocListLevelFormatChange } from './doc-edit-lists.js';
+import type { DocListLevel } from './doc-lists.js';
+import { addComment, addNote, removeNote } from './doc-edit-notes.js';
+import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
+import type { DocSection } from './doc-sections.js';
+import { setContainerText, setText } from './doc-edit-text.js';
+import type { DocFormatParagraph } from './doc-formatting.js';
+import type { DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
+import type { DocField, DocFieldKind } from './doc-objects-types.js';
+import type { DocParaProps } from './doc-para-props.js';
+import { STORY_ORDER } from './doc-story.js';
+import type { DocStoryId, DocStoryRange } from './doc-story.js';
+import type { DocStyle, DocStyleType } from './doc-styles.js';
+import type { DocCellProps, DocRowProps } from './doc-table-props.js';
+import type { DocTable, DocTableCell, DocTableRow } from './doc-tables.js';
+import { UnsupportedOle2EditError } from './ole2-document-base.js';
+
+/** Characters with the same formatting. A run is a snapshot: after any edit it throws `stale-run`. */
+export interface DocEditableRun {
+	readonly cpStart: number;
+	readonly cpEnd: number;
+	text: string;
+	/** Formatting after defaults, styles and direct exceptions. */
+	readonly format: Readonly<DocCharProps>;
+	/** Only what is set on the characters themselves. */
+	readonly directFormat: Readonly<DocCharProps>;
+	setFormat(change: DocCharacterFormatChange): void;
+}
+
+/** Text and formatting of an inserted paragraph. */
+export interface DocNewParagraphOptions {
+	readonly characterFormat?: DocCharacterFormatChange;
+	readonly paragraphFormat?: DocParagraphFormatChange;
+}
+
+export interface DocEditableParagraph {
+	/** Absolute CP of the first character. */
+	readonly cpStart: number;
+	/** Absolute CP just past the paragraph mark. */
+	readonly cpEnd: number;
+	/** Text without the mark. A line break (`\r` or `\n`) in a new value starts another paragraph. */
+	text: string;
+	/** Paragraph style (istd). */
+	readonly styleIndex: number;
+	readonly format: Readonly<DocParaProps>;
+	readonly directFormat: Readonly<DocParaProps>;
+	/** Resolved character formatting of the paragraph mark. */
+	readonly markFormat: Readonly<DocCharProps>;
+	/** The paragraph ends a table cell. */
+	readonly endsCell: boolean;
+	readonly runs: readonly DocEditableRun[];
+	setFormat(change: DocParagraphFormatChange): void;
+	/** Format all characters of the paragraph, its mark included. */
+	setCharacterFormat(change: DocCharacterFormatChange): void;
+	insertBefore(text: string, options?: DocNewParagraphOptions): void;
+	insertAfter(text: string, options?: DocNewParagraphOptions): void;
+	remove(): void;
+}
+
+/** A piece of the document with its own paragraphs: a story, cell, header, note, comment or text box. */
+export interface DocEditableContainer {
+	readonly story: DocStoryId;
+	readonly cpStart: number;
+	/** Absolute CP just past the container's last mark. */
+	readonly cpEnd: number;
+	/** Text without the last mark; paragraphs are separated by `\r`. Setting it keeps each paragraph's formatting. */
+	text: string;
+	/** Paragraphs in order, those in table cells included; row ends are left out. */
+	readonly paragraphs: readonly DocEditableParagraph[];
+}
+
+export interface DocEditableCell extends DocEditableContainer {
+	readonly gridColumn: number;
+	readonly columnSpan: number;
+	readonly rowSpan: number;
+	readonly props: DocCellProps | undefined;
+	readonly tables: readonly DocEditableTable[];
+	setFormat(change: DocCellFormatChange): void;
+}
+
+export interface DocEditableRow {
+	readonly cells: readonly DocEditableCell[];
+	readonly props: DocRowProps | undefined;
+	/** Add a row with this row's layout and formatting; `texts` fills its cells from the left. */
+	insertBefore(texts?: readonly string[]): void;
+	insertAfter(texts?: readonly string[]): void;
+	remove(): void;
+	setFormat(change: DocRowFormatChange): void;
+}
+
+export interface DocEditableTable {
+	readonly story: DocStoryId;
+	/** 1 for an outermost table. */
+	readonly level: number;
+	readonly rows: readonly DocEditableRow[];
+}
+
+export interface DocEditableHeaderFooter extends DocEditableContainer {
+	readonly section: number;
+	readonly kind: DocHeaderFooterKind;
+	readonly variant: DocHeaderFooterVariant;
+	/** The section has no story of its own here; setting `text` creates one. */
+	readonly inherited: boolean;
+	readonly empty: boolean;
+}
+
+export interface DocEditableNote extends DocEditableContainer {
+	/** Main-story CP of the reference mark. */
+	readonly refCp: number;
+	readonly autoNumbered: boolean;
+	/** Delete the note and its reference mark. */
+	remove(): void;
+}
+
+export interface DocEditableComment extends DocEditableContainer {
+	readonly refCp: number;
+	readonly author: string | undefined;
+	readonly initials: string | undefined;
+	/** Main-story CPs of the commented text; absent for a comment on a point. */
+	readonly scope: { readonly cpStart: number; readonly cpEnd: number } | undefined;
+	readonly date: string | undefined;
+	/** Delete the comment, its reference mark and its range. */
+	remove(): void;
+}
+
+export interface DocEditableListLevel {
+	readonly level: number;
+	readonly properties: DocListLevel;
+	/** Changes every paragraph that uses this level of the list. */
+	setFormat(change: DocListLevelFormatChange): void;
+}
+
+/** A list definition; `paragraph.format.numbering` leads to it through `readDocModel(...).lists.overrides`. */
+export interface DocEditableList {
+	readonly index: number;
+	readonly lsid: number;
+	readonly levels: readonly DocEditableListLevel[];
+}
+
+export interface DocEditableSection {
+	readonly index: number;
+	/** Page setup with defaults filled in, and the section's position. */
+	readonly properties: DocSection;
+	setFormat(change: DocSectionFormatChange): void;
+}
+
+export interface DocEditableTextBox extends DocEditableContainer {
+	readonly shapeId: number | undefined;
+}
+
+export interface DocEditableField {
+	readonly story: DocStoryId;
+	readonly kind: DocFieldKind;
+	/** Parsed field at the time of reading. */
+	readonly details: DocField;
+	/** Field code. The field type (its first word) cannot change. */
+	instruction: string;
+	/** Stored result text; fields are never calculated. */
+	result: string;
+}
+
+export interface DocEditableBookmark {
+	name: string;
+	readonly story: DocStoryId;
+	readonly cpStart: number;
+	readonly cpEnd: number;
+	/** Bookmarked text; the bookmark covers the new text after setting it. */
+	text: string;
+	/** Delete the bookmark and keep its text. */
+	remove(): void;
+}
+
+export interface DocEditableStyle {
+	/** Index used by `styleIndex` and `styleId`. */
+	readonly istd: number;
+	readonly name: string;
+	readonly type: DocStyleType;
+	readonly basedOn: number | undefined;
+	/** The style's own formatting, without the styles it is based on. */
+	readonly paragraph: Readonly<DocParaProps>;
+	readonly character: Readonly<DocCharProps>;
+	/** Change the style's own formatting; every use of the style follows. */
+	setFormat(change: StyleChange): void;
+}
+
+export interface DocEditHost {
+	readonly revision: number;
+	getBytes(): Uint8Array;
+	commit(bytes: Uint8Array): void;
+}
+
+const count = (text: string, ch: string) => text.split(ch).length - 1;
+
+/** Translate engine refusals and unreadable input to the public error. */
+function guarded<T>(run: () => T): T {
+	try {
+		return run();
+	} catch (error) {
+		if (error instanceof UnsupportedOle2EditError) throw error;
+		if (error instanceof DocEditRefusal) throw new UnsupportedOle2EditError(error.reason);
+		throw new UnsupportedOle2EditError(error instanceof Error ? error.message : 'invalid-document');
+	}
+}
+
+interface TrackedMove extends CharacterMove {
+	readonly revision: number;
+}
+
+/** Owns the parsed state of the current revision, applies edits and keeps handles current. */
+export class DocEditor {
+	readonly #host: DocEditHost;
+	/** Only the document and table streams ever change, so every revision can be built from the first one. */
+	readonly #base: Uint8Array;
+	#source: { revision: number; source: EditSource } | undefined;
+	readonly #log: TrackedMove[] = [];
+
+	constructor(host: DocEditHost) {
+		this.#host = host;
+		this.#base = host.getBytes();
+	}
+
+	get revision(): number {
+		return this.#host.revision;
+	}
+
+	source(): EditSource {
+		if (this.#source?.revision !== this.revision) this.#source = { revision: this.revision, source: guarded(() => openEditSource(this.#host.getBytes(), this.#base)) };
+		return this.#source.source;
+	}
+
+	read<T>(run: (src: EditSource) => T): T {
+		return guarded(() => run(this.source()));
+	}
+
+	/** Build, re-read and check a candidate, then commit it. On any problem the document is unchanged. */
+	apply(operation: (src: EditSource) => EditOutcome, expected: ItemCounts = {}): void {
+		guarded(() => {
+			const src = this.source();
+			const outcome = operation(src);
+			if (outcome.bytes === src.bytes) return;
+			const next = openEditSource(outcome.bytes, src.base);
+			verify(src, next, outcome, expected);
+			const before = this.revision;
+			this.#host.commit(outcome.bytes);
+			if (this.revision === before) return;
+			this.#source = { revision: this.revision, source: next };
+			for (const move of outcome.moves) this.#log.push({ ...move, revision: this.revision });
+		});
+	}
+
+	/** Note a text change another writer committed. */
+	record(at: number, removed: number, inserted: number): void {
+		this.#log.push({ at, removed, inserted, gone: new Set(), revision: this.revision });
+	}
+
+	/** Moves made after `revision`, oldest first. */
+	#since(revision: number): readonly TrackedMove[] {
+		let from = this.#log.length;
+		while (from > 0 && this.#log[from - 1]!.revision > revision) from--;
+		return this.#log.slice(from);
+	}
+
+	/** Follow a character; undefined when it was deleted. */
+	followCharacter(cp: number, revision: number): number | undefined {
+		let at = cp;
+		for (const m of this.#since(revision)) {
+			if (at < m.at) continue;
+			if (at < m.at + m.removed) return undefined;
+			at += m.inserted - m.removed;
+		}
+		return at;
+	}
+
+	/** Follow the start of a paragraph; undefined when the paragraph was deleted. */
+	followStart(cp: number, revision: number): number | undefined {
+		let at = cp;
+		for (const m of this.#since(revision)) {
+			if (m.gone.has(at)) return undefined;
+			if (at < m.at || (at === m.at && !(m.before && m.removed === 0))) continue;
+			if (at > m.at && at < m.at + m.removed) return undefined;
+			at += at === m.at ? m.inserted : m.inserted - m.removed;
+		}
+		return at;
+	}
+}
+
+/** Items an edit is meant to add (or remove, when negative). */
+type ItemCounts = Partial<Record<NoteKind | 'bookmarks', number>>;
+
+function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expected: ItemCounts): void {
+	const ends = (s: string) => count(s, '\u0015');
+	const known = new Set(src.warnings);
+	if (next.ctx.text !== outcome.text) refuse('verification-text');
+	if (next.warnings.some((w) => !known.has(w))) refuse('verification-structure');
+	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
+	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
+	for (const key of ['sections', 'footnotes', 'endnotes', 'comments', 'textboxes', 'headersFooters'] as const) {
+		if (next.structure[key].length - src.structure[key].length !== ((expected as Record<string, number>)[key] ?? 0)) refuse(`verification-${key}`);
+	}
+}
+
+const isText = (p: DocFormatParagraph) => tableRole(p) !== 'row';
+
+/** Handle on the paragraph starting at `cp`. */
+export class ParagraphHandle implements DocEditableParagraph {
+	readonly #editor: DocEditor;
+	#start: number;
+	#revision: number;
+
+	constructor(editor: DocEditor, start: number) {
+		this.#editor = editor;
+		this.#start = start;
+		this.#revision = editor.revision;
+	}
+
+	#at(src: EditSource): DocFormatParagraph {
+		const start = this.#editor.followStart(this.#start, this.#revision);
+		const p = start === undefined ? undefined : src.paragraphs[paragraphIndexAt(src, start)];
+		if (!p || p.cpStart !== start) return refuse('stale-paragraph');
+		this.#start = start;
+		this.#revision = this.#editor.revision;
+		return p;
+	}
+
+	#get<T>(read: (p: DocFormatParagraph, src: EditSource) => T): T {
+		return this.#editor.read((src) => read(this.#at(src), src));
+	}
+
+	get cpStart() { return this.#get((p) => p.cpStart); }
+	get cpEnd() { return this.#get((p) => p.cpEnd); }
+	get text() { return this.#get((p, src) => src.ctx.text.slice(p.cpStart, p.cpEnd - 1)); }
+	set text(value: string) {
+		this.#editor.apply((src) => {
+			const p = this.#at(src);
+			return setText(src, p.cpStart, p.cpEnd - 1, value);
+		});
+	}
+	get styleIndex() { return this.#get((p) => p.style); }
+	get format() { return this.#get((p) => Object.freeze({ ...p.props })); }
+	get directFormat() { return this.#get((p, src) => Object.freeze(directParagraphProps(src, p))); }
+	get markFormat() { return this.#get((p) => p.markProps); }
+	get endsCell() { return this.#get((p) => tableRole(p) === 'cell'); }
+	get runs(): readonly DocEditableRun[] {
+		return this.#get((p, src) => Object.freeze(p.runs.filter((r) => r.cpStart < p.cpEnd - 1).map((r) => runHandle(this.#editor, src, r.cpStart, Math.min(r.cpEnd, p.cpEnd - 1), r.props))));
+	}
+	setFormat(change: DocParagraphFormatChange): void {
+		this.#editor.apply((src) => {
+			const p = this.#at(src);
+			return formatParagraphs(src, p.cpStart, p.cpEnd, change);
+		});
+	}
+	setCharacterFormat(change: DocCharacterFormatChange): void {
+		this.#editor.apply((src) => {
+			const p = this.#at(src);
+			return formatCharacters(src, p.cpStart, p.cpEnd, change);
+		});
+	}
+	insertBefore(text: string, options: DocNewParagraphOptions = {}): void {
+		this.#editor.apply((src) => insertParagraphBefore(src, this.#at(src), text, options as NewParagraphOptions));
+	}
+	insertAfter(text: string, options: DocNewParagraphOptions = {}): void {
+		this.#editor.apply((src) => insertParagraphAfter(src, this.#at(src), text, options as NewParagraphOptions));
+	}
+	remove(): void {
+		this.#editor.apply((src) => deleteParagraph(src, this.#at(src)));
+	}
+}
+
+function runHandle(editor: DocEditor, src: EditSource, cpStart: number, cpEnd: number, format: Readonly<DocCharProps>): DocEditableRun {
+	const { revision } = editor;
+	const text = src.ctx.text.slice(cpStart, cpEnd);
+	const current = () => { if (editor.revision !== revision) throw new UnsupportedOle2EditError('stale-run'); };
+	return Object.freeze({
+		cpStart, cpEnd, format,
+		get text() { return text; },
+		set text(value: string) {
+			current();
+			editor.apply((s) => setText(s, cpStart, cpEnd, value));
+		},
+		get directFormat() {
+			current();
+			return editor.read((s) => Object.freeze(directCharacterProps(s, cpStart)));
+		},
+		setFormat(change: DocCharacterFormatChange) {
+			current();
+			editor.apply((s) => formatCharacters(s, cpStart, cpEnd, change));
+		},
+	});
+}
+
+/** Container whose extent is looked up again for every use. */
+class ContainerHandle implements DocEditableContainer {
+	protected readonly editor: DocEditor;
+	/** Absolute first CP and last mark. */
+	readonly #extent: (src: EditSource) => readonly [number, number];
+
+	constructor(editor: DocEditor, extent: (src: EditSource) => readonly [number, number]) {
+		this.editor = editor;
+		this.#extent = extent;
+	}
+
+	get story() { return this.editor.read((src) => src.ctx.storyOf(this.#extent(src)[0])); }
+	get cpStart() { return this.editor.read((src) => this.#extent(src)[0]); }
+	get cpEnd() { return this.editor.read((src) => this.#extent(src)[1] + 1); }
+	get text() { return this.editor.read((src) => src.ctx.text.slice(...this.#extent(src))); }
+	set text(value: string) {
+		this.editor.apply((src) => setContainerText(src, ...this.#extent(src), value));
+	}
+	get paragraphs(): readonly DocEditableParagraph[] {
+		return this.editor.read((src) => {
+			const [start, mark] = this.#extent(src);
+			const out: DocEditableParagraph[] = [];
+			for (let i = Math.max(0, paragraphIndexAt(src, start)); i < src.paragraphs.length && src.paragraphs[i]!.cpStart <= mark; i++) {
+				if (isText(src.paragraphs[i]!)) out.push(new ParagraphHandle(this.editor, src.paragraphs[i]!.cpStart));
+			}
+			return Object.freeze(out);
+		});
+	}
+}
+
+/** The content of a story, note, header or text box range without the extra paragraph some of them end with. */
+function rangeExtent(range: DocStoryRange, guarded: boolean): readonly [number, number] {
+	const guard = guarded && range.cpEnd - range.cpStart > 1 ? 2 : 1;
+	return [range.cpStart, Math.max(range.cpStart, range.cpEnd - guard)];
+}
+
+/** Outermost and nested tables, depth first. */
+function allTables(tables: readonly DocTable[]): DocTable[] {
+	const out: DocTable[] = [];
+	const stack = [...tables].reverse();
+	for (let t = stack.pop(); t; t = stack.pop()) {
+		out.push(t);
+		for (const row of [...t.rows].reverse()) for (const cell of [...row.cells].reverse()) stack.push(...[...cell.nestedTables].reverse());
+	}
+	return out;
+}
+
+interface CellPlace { readonly cell: DocTableCell; readonly row: DocTableRow; readonly base: number }
+interface RowPlace { readonly row: DocTableRow; readonly table: DocTable; readonly base: number }
+
+class CellHandle extends ContainerHandle implements DocEditableCell {
+	readonly #find: (src: EditSource) => CellPlace;
+	constructor(editor: DocEditor, mark: number) {
+		const { revision } = editor;
+		const find = (src: EditSource): CellPlace => {
+			const at = editor.followCharacter(mark, revision);
+			for (const table of allTables(src.structure.tables)) {
+				const base = src.ctx.extents[table.story].start;
+				for (const row of table.rows) for (const cell of row.cells) if (base + cell.markCp === at) return { cell, row, base };
+			}
+			return refuse('stale-cell');
+		};
+		super(editor, (src) => {
+			const { cell, base } = find(src);
+			return [base + cell.start, base + cell.markCp];
+		});
+		this.#find = find;
+	}
+	get gridColumn() { return this.editor.read((src) => this.#find(src).cell.gridColumn); }
+	get columnSpan() { return this.editor.read((src) => this.#find(src).cell.columnSpan); }
+	get rowSpan() { return this.editor.read((src) => this.#find(src).cell.rowSpan); }
+	get props() { return this.editor.read((src) => this.#find(src).cell.props); }
+	get tables() { return this.editor.read((src) => Object.freeze(this.#find(src).cell.nestedTables.map((t) => tableHandle(this.editor, src, t)))); }
+	setFormat(change: DocCellFormatChange): void {
+		this.editor.apply((src) => {
+			const { cell, row, base } = this.#find(src);
+			// Cells merged into their left neighbour have a definition but no mark.
+			const defs = (row.props ?? refuse('unreadable-row')).cells.flatMap((c, i) => (c.horzMerge === 'continue' ? [] : [i]));
+			if (defs.length !== row.cells.length) refuse('unreadable-row');
+			const at = row.cells.indexOf(cell);
+			return formatCell(src, base + row.markCp, defs[at]!, defs[at + 1] ?? row.props!.cells.length, change);
+		});
+	}
+}
+
+function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
+	const { revision } = editor;
+	const find = (src: EditSource): RowPlace => {
+		const at = editor.followCharacter(mark, revision);
+		for (const table of allTables(src.structure.tables)) {
+			const base = src.ctx.extents[table.story].start;
+			for (const row of table.rows) if (base + row.markCp === at) return { row, table, base };
+		}
+		return refuse('stale-row');
+	};
+	const range = ({ row, base }: RowPlace) => {
+		if (!row.props) refuse('unreadable-row');
+		return {
+			cpStart: base + row.start, cpEnd: base + row.end,
+			cells: row.cells.map((c) => ({ cpStart: base + c.start, markCp: base + c.markCp })),
+		};
+	};
+	const insert = (after: boolean, texts: readonly string[]) => editor.apply((src) => {
+		const place = find(src);
+		// A copy of a cell that starts a vertical merge would start a second one inside it.
+		if (place.row.cells.some((c) => c.props?.vertMerge === 'restart' && (after ? c.rowSpan > 1 : true))) refuse('merged-cells');
+		return insertRow(src, range(place), after, texts);
+	});
+	return Object.freeze({
+		get cells() { return editor.read((src) => { const { row, base } = find(src); return Object.freeze(row.cells.map((c) => new CellHandle(editor, base + c.markCp))); }); },
+		get props() { return editor.read((src) => find(src).row.props); },
+		insertBefore(texts: readonly string[] = []) { insert(false, texts); },
+		insertAfter(texts: readonly string[] = []) { insert(true, texts); },
+		remove() {
+			editor.apply((src) => {
+				const place = find(src);
+				if (place.row.cells.some((c) => c.rowSpan > 1)) refuse('merged-cells');
+				if (place.table.level > 1 && place.table.rows.length === 1) refuse('only-row');
+				return deleteRow(src, range(place));
+			});
+		},
+		setFormat(change: DocRowFormatChange) {
+			editor.apply((src) => {
+				const place = find(src);
+				if (!place.row.props) refuse('unreadable-row');
+				return formatRow(src, place.base + place.row.markCp, change);
+			});
+		},
+	});
+}
+
+function tableHandle(editor: DocEditor, src: EditSource, table: DocTable): DocEditableTable {
+	const { revision } = editor;
+	const start = src.ctx.extents[table.story].start;
+	const marks = table.rows.map((r) => start + r.markCp);
+	const find = (s: EditSource): DocTable => {
+		const live = new Set(marks.map((m) => editor.followCharacter(m, revision)));
+		const base = s.ctx.extents[table.story].start;
+		return allTables(s.structure.tables).find((t) => t.story === table.story && t.rows.some((r) => live.has(base + r.markCp))) ?? refuse('stale-table');
+	};
+	return Object.freeze({
+		story: table.story,
+		level: table.level,
+		get rows() {
+			return editor.read((s) => Object.freeze(find(s).rows.filter((r) => r.props).map((r) => rowHandle(editor, s.ctx.extents[table.story].start + r.markCp))));
+		},
+	});
+}
+
+const HEADER_STI = 31;
+const FOOTER_STI = 32;
+
+class HeaderFooterHandle extends ContainerHandle implements DocEditableHeaderFooter {
+	constructor(editor: DocEditor, readonly index: number, readonly section: number, readonly kind: DocHeaderFooterKind, readonly variant: DocHeaderFooterVariant) {
+		super(editor, (src) => rangeExtent(src.structure.headersFooters[index]!.range, true));
+	}
+	get inherited() { return this.editor.read((src) => src.structure.headersFooters[this.index]!.inherited); }
+	get empty() { return this.editor.read((src) => src.structure.headersFooters[this.index]!.range.text === ''); }
+	override get cpEnd() { return this.empty ? this.cpStart : super.cpEnd; }
+	override get text() { return super.text; }
+	override set text(value: string) {
+		if (!this.empty) super.text = value;
+		else if (value !== '') this.editor.apply((src) => createHeader(src, 6 + this.index, this.kind === 'header' ? HEADER_STI : FOOTER_STI, value));
+	}
+	override get paragraphs() { return this.empty ? Object.freeze([]) : super.paragraphs; }
+}
+
+/** Follows a note or comment by its reference mark. */
+function noteFinder<K extends NoteKind>(editor: DocEditor, key: K, refCp: number) {
+	const { revision } = editor;
+	return (src: EditSource): EditSource['structure'][K][number] => {
+		const at = editor.followCharacter(refCp, revision);
+		return (src.structure[key] as readonly EditSource['structure'][K][number][]).find((n) => n.refCp === at) ?? refuse('stale-note');
+	};
+}
+
+class NoteHandle extends ContainerHandle implements DocEditableNote {
+	readonly #key: 'footnotes' | 'endnotes';
+	readonly #find: (src: EditSource) => EditSource['structure']['footnotes'][number];
+	constructor(editor: DocEditor, key: 'footnotes' | 'endnotes', refCp: number) {
+		const find = noteFinder(editor, key, refCp);
+		super(editor, (src) => rangeExtent(find(src).range, false));
+		this.#key = key;
+		this.#find = find;
+	}
+	get refCp() { return this.editor.read((src) => this.#find(src).refCp); }
+	get autoNumbered() { return this.editor.read((src) => this.#find(src).autoNumbered); }
+	remove(): void {
+		this.editor.apply((src) => removeNote(src, this.#key, this.#find(src).index), { [this.#key]: -1 });
+	}
+}
+
+class CommentHandle extends ContainerHandle implements DocEditableComment {
+	readonly #find: (src: EditSource) => EditSource['structure']['comments'][number];
+	constructor(editor: DocEditor, refCp: number) {
+		const find = noteFinder(editor, 'comments', refCp);
+		super(editor, (src) => rangeExtent(find(src).range, false));
+		this.#find = find;
+	}
+	#comment() { return this.editor.read(this.#find); }
+	get refCp() { return this.#comment().refCp; }
+	get author() { return this.#comment().author; }
+	get initials() { return this.#comment().initials; }
+	get scope() { return this.#comment().scope; }
+	get date() { return this.#comment().date; }
+	remove(): void {
+		this.editor.apply((src) => removeNote(src, 'comments', this.#find(src).index), { comments: -1 });
+	}
+}
+
+class TextBoxHandle extends ContainerHandle implements DocEditableTextBox {
+	readonly #index: number;
+	constructor(editor: DocEditor, index: number) {
+		super(editor, (src) => rangeExtent(src.structure.textboxes[index]!.range, true));
+		this.#index = index;
+	}
+	get shapeId() { return this.editor.read((src) => src.structure.textboxes[this.#index]!.shapeId); }
+}
+
+const fieldType = (instruction: string) => instruction.trim().split(/\s/u)[0]!.toUpperCase();
+
+function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
+	const { revision } = editor;
+	const find = (src: EditSource): DocField => {
+		const end = editor.followCharacter(field.cpEnd, revision);
+		return src.fields.find((f) => f.cpEnd === end) ?? refuse('stale-field');
+	};
+	return Object.freeze({
+		get story() { return editor.read((src) => find(src).story); },
+		get kind() { return editor.read((src) => find(src).kind); },
+		get details() { return editor.read(find); },
+		get instruction() { return editor.read((src) => find(src).instruction); },
+		set instruction(value: string) {
+			editor.apply((src) => {
+				const f = find(src);
+				if (typeof value !== 'string' || /[\r\n]/u.test(value)) refuse('invalid-text');
+				if (fieldType(value) !== fieldType(f.instruction)) refuse('field-type');
+				if (value === f.instruction) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+				return replaceText(src, f.cpBegin + 1, f.cpSeparator ?? f.cpEnd, value);
+			});
+		},
+		get result() { return editor.read((src) => find(src).result); },
+		set result(value: string) {
+			editor.apply((src) => {
+				const f = find(src);
+				if (f.cpSeparator === undefined) return refuse('field-without-result');
+				if (value === f.result) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+				return replaceText(src, f.cpSeparator + 1, f.cpEnd, value);
+			});
+		},
+	});
+}
+
+function bookmarkHandle(editor: DocEditor, initial: string): DocEditableBookmark {
+	let name = initial;
+	const find = (src: EditSource) => src.bookmarks.find((b) => b.name === name) ?? refuse('stale-bookmark');
+	return Object.freeze({
+		get name() { return editor.read((src) => find(src).name); },
+		set name(value: string) {
+			editor.apply((src) => (find(src).name === value ? { bytes: src.bytes, text: src.ctx.text, moves: [] } : renameBookmark(src, name, value)));
+			name = value;
+		},
+		get story() { return editor.read((src) => find(src).story); },
+		get cpStart() { return editor.read((src) => find(src).cpStart); },
+		get cpEnd() { return editor.read((src) => find(src).cpEnd); },
+		get text() { return editor.read((src) => src.ctx.text.slice(find(src).cpStart, find(src).cpEnd)); },
+		set text(value: string) {
+			editor.apply((src) => {
+				const b = find(src);
+				if (src.ctx.text.slice(b.cpStart, b.cpEnd) === value) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+				// The whole text is replaced, never a common part, so the bookmark ends after the new text.
+				return replaceText(src, b.cpStart, b.cpEnd, value, b.cpStart === b.cpEnd ? { growBookmark: bookmarkIndex(src, name) } : {});
+			});
+		},
+		remove() { editor.apply((src) => removeBookmark(src, find(src).name), { bookmarks: -1 }); },
+	});
+}
+
+function styleHandle(editor: DocEditor, istd: number): DocEditableStyle {
+	const style = (): DocStyle => editor.read((src) => src.formatting.styles[istd] ?? refuse('unknown-style'));
+	return Object.freeze({
+		istd,
+		get name() { return style().name; },
+		get type() { return style().type; },
+		get basedOn() { return style().basedOn; },
+		get paragraph() { return Object.freeze({ ...style().paragraph }); },
+		get character() { return Object.freeze({ ...style().character }); },
+		setFormat(change: StyleChange) { editor.apply((src) => formatStyle(src, istd, change)); },
+	});
+}
+
+/** Collections of handles for `DocDocument`. */
+export const docHandles = {
+	stories: (e: DocEditor): readonly DocEditableContainer[] => e.read((src) => Object.freeze(
+		STORY_ORDER.filter((id) => src.ctx.extents[id].length > 0).map((id) => new ContainerHandle(e, (s) => {
+			const x = s.ctx.extents[id];
+			// Only the main story has no extra paragraph after its content.
+			return [x.start, x.start + x.length - (id === 'main' || x.length < 2 ? 1 : 2)];
+		})))),
+	tables: (e: DocEditor): readonly DocEditableTable[] => e.read((src) => Object.freeze(src.structure.tables.map((t) => tableHandle(e, src, t)))),
+	headersFooters: (e: DocEditor): readonly DocEditableHeaderFooter[] => e.read((src) => Object.freeze(
+		src.structure.headersFooters.map((h, i) => new HeaderFooterHandle(e, i, h.section, h.kind, h.variant)))),
+	notes: (e: DocEditor, key: 'footnotes' | 'endnotes'): readonly DocEditableNote[] => e.read((src) => Object.freeze(
+		src.structure[key].map((n) => new NoteHandle(e, key, n.refCp)))),
+	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
+	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((_, i) => new TextBoxHandle(e, i)))),
+	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
+	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
+	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
+	sections: (e: DocEditor): readonly DocEditableSection[] => e.read((src) => Object.freeze(src.structure.sections.map(({ index }) => Object.freeze({
+		index,
+		get properties() { return e.read((s) => s.structure.sections[index]!); },
+		setFormat(change: DocSectionFormatChange) { e.apply((s) => formatSection(s, index, change)); },
+	})))),
+	lists: (e: DocEditor): readonly DocEditableList[] => e.read((src) => Object.freeze(src.formatting.lists.definitions.map((list, index) => Object.freeze({
+		index,
+		lsid: list.lsid,
+		levels: Object.freeze(list.levels.map(({ level }) => Object.freeze({
+			level,
+			get properties() { return e.read((s) => s.formatting.lists.definitions[index]!.levels[level]!); },
+			setFormat(change: DocListLevelFormatChange) { e.apply((s) => formatListLevel(s, index, level, change)); },
+		}))),
+	})))),
+	facingPages: (e: DocEditor): boolean => e.read((src) => src.structure.facingPages),
+	setFacingPages(e: DocEditor, value: boolean): void { e.apply((src) => setFacingPages(src, value)); },
+	addNote(e: DocEditor, kind: 'footnotes' | 'endnotes', at: number, text: string): DocEditableNote {
+		let index = 0;
+		e.apply((src) => {
+			const added = addNote(src, kind, at, text);
+			index = added.index;
+			return added.outcome;
+		}, { [kind]: 1 });
+		return docHandles.notes(e, kind)[index]!;
+	},
+	addComment(e: DocEditor, start: number, end: number, text: string, options: NewCommentOptions): DocEditableComment {
+		let index = 0;
+		e.apply((src) => {
+			const added = addComment(src, start, end, text, options);
+			index = added.index;
+			return added.outcome;
+		}, { comments: 1 });
+		return docHandles.comments(e)[index]!;
+	},
+	addBookmark(e: DocEditor, name: string, start: number, end: number): DocEditableBookmark {
+		e.apply((src) => addBookmark(src, name, start, end), { bookmarks: 1 });
+		return bookmarkHandle(e, name);
+	},
+};

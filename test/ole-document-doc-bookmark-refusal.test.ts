@@ -49,13 +49,13 @@ describe('standard DOC bookmark write boundary', () => {
 		}
 	});
 
-	it('preserves model bytes, revision and paragraph handles on clean and dirty refusals', () => {
+	it('moves the bookmark with growth before it, and preserves bytes, revision and handles on refusals', () => {
 		const source = withBookmark(), model = new DocDocument(source);
 		const first = model.paragraphs[0]!, bookmarked = model.paragraphs[1]!;
 		const original = first.text, bookmarkText = bookmarked.text;
 		const refuse = () => {
 			const bytes = model.serialize(), revision = model.revision, dirty = model.dirty, text = first.text;
-			expect(() => { first.text = `${text} plus growth`; }).toThrow(UnsupportedOle2EditError);
+			expect(() => { first.text = `${text} plus \u0007 growth`; }).toThrow(UnsupportedOle2EditError);
 			expect(model.serialize()).toStrictEqual(bytes);
 			expect(model.revision).toBe(revision); expect(model.dirty).toBe(dirty);
 			expect(model.paragraphs[0]).toBe(first); expect(model.paragraphs[1]).toBe(bookmarked);
@@ -66,5 +66,10 @@ describe('standard DOC bookmark write boundary', () => {
 		expect(model.dirty).toBe(true); expect(model.revision).toBe(1);
 		expect(unwrapDocBytes(model.serialize())!.tableBytes).toStrictEqual(unwrapDocBytes(source)!.tableBytes);
 		refuse();
+		const [bookmark] = model.bookmarks, covered = bookmark!.text, start = bookmark!.cpStart;
+		first.text = `${first.text} plus growth`;
+		expect(bookmark!.cpStart).toBe(start + 12);
+		expect(new DocDocument(model.serialize()).bookmarks.map((b) => [b.name, b.text])).toStrictEqual([[bookmark!.name, covered]]);
+		expect(model.paragraphs[0]).toBe(first); expect(model.paragraphs[1]).toBe(bookmarked);
 	});
 });

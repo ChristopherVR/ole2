@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { expectRefused, expectWritten } from './doc-edit-assert.js';
 import { DocDocument } from '../src/doc-document.js';
 import { unwrapDocBytes } from '../src/ole-document-doc-cfb.js';
 import { readDocFib, patchDocFib } from '../src/ole-document-doc-fib.js';
@@ -49,19 +50,20 @@ describe('existing exclusive DOC underline',()=>{
    expect(()=>{run.directUnderline=value as never;}).toThrow('invalid-formatting');expect(doc.serialize()).toEqual(input);expect(doc.dirty).toBe(false);
   }
  });
- it('refuses opaque, shared and unsupported existing operands',()=>{
-  for(const variant of ['invalid','opaque','shared','duplicate']){const input=prepared(variant),doc=new DocDocument(input);expect(()=>{doc.paragraphs[1]!.runs[0]!.directUnderline='double';}).toThrow();expect(doc.serialize()).toEqual(input);}
+ it('writes a new exception for shared and invalid operands and refuses opaque or broken ones',()=>{
+  for(const variant of ['opaque','duplicate'])expectRefused(prepared(variant),doc=>{doc.paragraphs[1]!.runs[0]!.directUnderline='double';});
+  for(const variant of ['invalid','shared']){expectWritten(prepared(variant),1,doc=>{doc.paragraphs[1]!.runs[0]!.directUnderline='double';},doc=>doc.paragraphs[1]!.runs[0]!.directUnderline,'double');}
  });
  it('ignores reserved CHPX PN bits without rewriting them and detects reserved-bit PAPX alias',()=>{
   const input=prepared('reserved'),doc=new DocDocument(input);expect(doc.paragraphs[1]!.runs[0]!.directUnderline).toBe('single');doc.paragraphs[1]!.runs[0]!.directUnderline='double';expect(doc.serialize().filter((v,i)=>v!==input[i]).length).toBe(1);
-  const alias=prepared('alias'),bad=new DocDocument(alias);expect(()=>{bad.paragraphs[1]!.runs[0]!.directUnderline='double';}).toThrow('aliased-formatting');expect(bad.serialize()).toEqual(alias);
+  const alias=prepared('alias'),target=new DocDocument(alias).paragraphs[1]!.runs[0]!;expect(()=>writeDocCharacterRunUnderline(alias,target.cpStart,target.cpEnd,'double')).toThrow('aliased-formatting');
  });
- it('refuses missing operands and partial physical run views',()=>{
+ it('writes missing operands and refuses partial physical run views in place',()=>{
   const original=new Uint8Array(readFileSync(new URL('./fixtures/doc/rich-runs.doc',import.meta.url))); const doc=new DocDocument(original);
-  expect(doc.paragraphs[1]!.runs[0]!.directUnderline).toBeUndefined();expect(()=>{doc.paragraphs[1]!.runs[0]!.directUnderline='single';}).toThrow('inherited-formatting');expect(doc.dirty).toBe(false);
+  expect(doc.paragraphs[1]!.runs[0]!.directUnderline).toBeUndefined();expectWritten(original,1,d=>{d.paragraphs[1]!.runs[0]!.directUnderline='single';},d=>d.paragraphs[1]!.runs[0]!.directUnderline,'single');
   const input=prepared(),run=new DocDocument(input).paragraphs[1]!.runs[0]!;expect(()=>writeDocCharacterRunUnderline(input,run.cpStart+1,run.cpEnd,'double')).toThrow('unsupported-formatting');
  });
- it('refuses a valid section-exception pointer alias without changing any bytes',()=>{const input=prepared('section-alias'),doc=new DocDocument(input);expect(()=>{doc.paragraphs[1]!.runs[0]!.directUnderline='double';}).toThrow('aliased-formatting');expect(doc.serialize()).toEqual(input);expect(doc.dirty).toBe(false);});
+ it('leaves a run that a section exception shares untouched and writes a new one',()=>{const input=prepared('section-alias'),old=unwrapDocBytes(input)!.wordDocBytes;expectWritten(input,1,doc=>{doc.paragraphs[1]!.runs[0]!.directUnderline='double';expect(Buffer.compare(unwrapDocBytes(doc.serialize())!.wordDocBytes.subarray(1024,old.length),old.subarray(1024))).toBe(0);},doc=>doc.paragraphs[1]!.runs[0]!.directUnderline,'double');});
  it('bounds aggregate CHPX operands before allocating unbounded stale rows',()=>{
   const cfb=unwrapDocBytes(prepared())!, fib=readDocFib(cfb.wordDocBytes), pages=3200, base=Math.ceil(cfb.wordDocBytes.length/512)*512;
   const word=new Uint8Array(base+pages*512);word.set(cfb.wordDocBytes);const table=new Uint8Array(cfb.tableBytes.length+pages*8+4);table.set(cfb.tableBytes);

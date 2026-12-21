@@ -1,6 +1,8 @@
 # DOC bookmark growth prerequisites
 
-The current writer continues to refuse paragraph growth/shrink when standard bookmark tables are populated. No bookmark write support was added. This audit covers FIB pairs 21 (`SttbfBkmk`), 22 (`PlcfBkf`) and 23 (`PlcfBkl`).
+> Historical audit. `DocDocument` now moves, creates, renames and deletes bookmarks; see [Word](./formats/word.md). The refusal described here still applies to `tryWriteOleDocParagraphEdit`.
+
+This audit covers FIB pairs 21 (`SttbfBkmk`), 22 (`PlcfBkf`) and 23 (`PlcfBkl`).
 
 ## Primary layout facts
 

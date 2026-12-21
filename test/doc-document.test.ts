@@ -30,10 +30,10 @@ describe('DocDocument paragraph model', () => {
 		expect(input).toStrictEqual(load());
 	});
 
-	it('refuses unsafe fields and paragraph structure without committing or marking dirty', () => {
+	it('replaces a field paragraph, splits on line breaks and refuses half a field without committing', () => {
 		const doc = new DocDocument(load('doc/main-field.doc'));
 		const original = doc.serialize(), text = doc.paragraphs[1]!.text;
-		for (const value of ['Replacement field', 'New\rparagraph', 'New\nparagraph']) {
+		for (const value of ['Replacement \u0013 field', 'New \u0007 cell', 'New \u0001 object']) {
 			expect(() => { doc.paragraphs[1]!.text = value; }).toThrow(UnsupportedOle2EditError);
 			expect(doc.serialize()).toStrictEqual(original);
 			expect(doc.paragraphs[1]!.text).toBe(text);
@@ -43,10 +43,18 @@ describe('DocDocument paragraph model', () => {
 		expect(doc.paragraphs[1]!.text).toBe(text);
 		expect(new DocDocument(doc.serialize()).paragraphs[1]!.text).toBe(text);
 		const revision = doc.revision, edited = doc.serialize();
-		expect(() => { doc.paragraphs[1]!.text = 'Rejected'; }).toThrow(UnsupportedOle2EditError);
+		expect(() => { doc.paragraphs[1]!.text = 'Rejected\u0015'; }).toThrow(UnsupportedOle2EditError);
 		expect(doc.revision).toBe(revision);
 		expect(doc.dirty).toBe(true);
 		expect(doc.serialize()).toStrictEqual(edited);
+		for (const [value, texts] of [['Replacement field', ['Replacement field']], ['New\rparagraph', ['New', 'paragraph']], ['New\nparagraph', ['New', 'paragraph']]] as const) {
+			const other = new DocDocument(load('doc/main-field.doc')), last = other.paragraphs[2]!, lastText = last.text;
+			other.paragraphs[1]!.text = value;
+			expect(other.fields).toHaveLength(0);
+			expect(new DocDocument(other.serialize()).paragraphs.slice(1).map((p) => p.text)).toStrictEqual([...texts, lastText]);
+			expect(other.paragraphs.at(-1)).toBe(last);
+			expect(last.index).toBe(texts.length + 1);
+		}
 	});
 
 	it('freezes paragraph structure and preserves unknown nested streams through serialization', () => {
