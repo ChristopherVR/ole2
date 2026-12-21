@@ -168,15 +168,15 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 	const first = records[0];
 	if (!first || first.opcode !== RT.BOF) throw new XlsReadError('corrupt', 'Missing BOF record.');
 	const version = first.data[0]! | (first.data[1]! << 8);
+	const end = records.findIndex((record) => record.opcode === RT.EOF);
+	const globals = end >= 0 ? records.slice(0, end) : records;
+	if ([0x0500, 0x0600].includes(version) && globals.some((record) => record.opcode === RT.FILEPASS))
+		throw new XlsReadError('encrypted', 'The workbook is password protected (encrypted).');
 	if (version !== 0x0600)
 		throw new XlsReadError(
 			'unsupported-version',
-			'Only Excel 97-2003 (BIFF8) workbooks are supported; this file uses an older Excel format.',
+			'Only workbooks of Excel 5.0 and later are supported; this file uses an older Excel format.',
 		);
-	const end = records.findIndex((record) => record.opcode === RT.EOF);
-	const globals = end >= 0 ? records.slice(0, end) : records;
-	if (globals.some((record) => record.opcode === RT.FILEPASS))
-		throw new XlsReadError('encrypted', 'The workbook is password protected (encrypted).');
 
 	const paletteRecord = globals.find((record) => record.opcode === RT.PALETTE);
 	const palette = paletteRecord ? parsePalette(paletteRecord.data) : [...DEFAULT_XLS_PALETTE];

@@ -33,7 +33,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Excel (XLS)
 
-- BIFF8 only; BIFF5 and earlier throw `unsupported-version`.
+- Excel 5.0/95 (BIFF5/7) workbooks can be read but not edited: edits throw `biff5-read-only`. Excel 4 and earlier files throw `unsupported-version`.
 - Formulas are written but never evaluated. A new formula stores the caller's cached value or 0, and `recalculationRequired` signals stale results. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
 - Formula text cannot refer to other workbooks, use R1C1 or structured references, or go beyond 65,536 rows and 256 columns.
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.

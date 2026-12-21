@@ -1,6 +1,6 @@
 # Legacy Excel
 
-*XLS · BIFF8*
+*XLS · BIFF8, reading BIFF5/7*
 
 `parseXls` returns an `XlsDocument` with tab-order sheets and stable cell handles. Read-only snapshots come from `document.workbook`; every edit goes through the document, its sheets or its cells, and commits one revision.
 
@@ -128,7 +128,7 @@ Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has
 
 ## Limits
 
-- BIFF8 only. BIFF5 and earlier, and encrypted files, are not read.
+- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5, but not edited: edits throw `biff5-read-only`. Text is decoded with the workbook's code page. Files of Excel 4 and earlier, and encrypted files, are not read.
 - Formulas are not evaluated, and row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.

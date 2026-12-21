@@ -23,9 +23,9 @@ Unsupported edits return the exact input byte array; check that result before re
 
 ## Excel
 
-`readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (BIFF5 and earlier) or `'corrupt'`.
+`readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks, data validation, conditional formats and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (Excel 4 and earlier) or `'corrupt'`.
 
-It never evaluates formulas: cells carry the cached result Excel saved, and the formula text when every token is understood. Charts, pictures, shapes, conditional formatting, data validation, pivot tables and VBA are listed in `unsupported` rather than decoded.
+It never evaluates formulas: cells carry the cached result Excel saved, and the formula text when every token is understood. Charts, pictures, shapes, pivot tables and VBA are listed in `unsupported` rather than decoded.
 
 ### Numeric edits
 

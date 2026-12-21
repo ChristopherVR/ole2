@@ -192,9 +192,9 @@ export class XlsSheetNode {
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
   write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only', 'Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
  });
-/** BIFF8 Excel document. Every edit is verified before it is committed; formulas are not evaluated. */
+/** Excel document. BIFF8 files are editable, Excel 5.0/95 files read-only. Every edit is verified before it is committed; formulas are not evaluated. */
 export class XlsDocument extends Ole2DocumentBase {
  get kind(): 'xls' { return 'xls'; }
  get capabilities() { return XLS_CAPABILITIES; }
@@ -226,7 +226,7 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** @internal All changes are validated and parsed before committing bytes. */
  setCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
-  if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
+  this.#checkWritable();
   this.#settingCellValue = true;
   try { this.#applyCellValue(sheetIndex, row, col, value); }
   finally { this.#settingCellValue = false; }
@@ -238,7 +238,7 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** Explicit scalar creation is staged and committed as one document revision. */
  createCell(sheetIndex: number, row: number, col: number, value: XlsCreatableCellValue, xf: number): XlsCellNode {
-  if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
+  this.#checkWritable();
   this.#settingCellValue = true;
   try {
    if (typeof value === 'object') {
@@ -322,9 +322,13 @@ export class XlsDocument extends Ole2DocumentBase {
    throw error;
   }
  }
+ #checkWritable(): void {
+  if (this.#model.biffVersion !== 8) throw new UnsupportedOle2EditError('biff5-read-only');
+  if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
+ }
  /** Callers' objects can run code while they are read; keep those reads out of a running edit. */
  #exclusive(run: () => void): void {
-  if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
+  this.#checkWritable();
   this.#settingCellValue = true;
   try { run(); } finally { this.#settingCellValue = false; }
  }

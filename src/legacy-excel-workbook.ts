@@ -1,5 +1,6 @@
 /**
- * Full read-only BIFF8 workbook reader for Excel 97-2003 `.xls` files.
+ * Full read-only workbook reader for Excel 97-2003 (BIFF8) and Excel 5.0/95
+ * (BIFF5/7) `.xls` files.
  *
  * `readXlsWorkbook` unwraps the compound file's `Workbook` stream, parses the
  * globals substream (sheets, shared strings, fonts, formats, XFs, palette,
@@ -9,17 +10,19 @@
  * sheets are listed with their kind but no cells. Content the reader does not
  * model is reported in `unsupported` lists rather than silently dropped.
  *
- * Encrypted workbooks (`FILEPASS`), pre-BIFF8 files and unreadable input throw
+ * Encrypted workbooks (`FILEPASS`), files of Excel 4 and earlier and unreadable input throw
  * {@link XlsReadError} with a `code`.
  *
  * Reference: [MS-XLS] Excel Binary File Format.
  * @module legacy-excel-workbook
  */
+import { isBiff5, upgradeBiff5Records } from './legacy-excel-biff5-records.js';
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
 import { readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { formulaBudgetFor } from './legacy-excel-workbook-formulas.js';
 import { parseSheet } from './legacy-excel-workbook-sheet.js';
+import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { parseOle2 } from './ole2-parser-read.js';
 import { OLE_MAGIC } from './ole2-parser-types.js';
 import { XlsReadError, type XlsSheet, type XlsWorkbook } from './legacy-excel-workbook-types.js';
@@ -54,25 +57,25 @@ function topLevelSubstreams(records: XlsRecord[]): number[] {
 }
 
 /**
- * Read a BIFF8 `.xls` workbook. Accepts the whole compound file or a bare
+ * Read a BIFF8 or BIFF5/7 `.xls` workbook. Accepts the whole compound file or a bare
  * `Workbook` stream.
  */
 export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 	const streams = compoundStreamNames(bytes);
-	if (
-		streams.some((name) => name.toLowerCase() === 'book') &&
-		!streams.some((name) => name.toLowerCase() === 'workbook')
-	)
-		throw new XlsReadError(
-			'unsupported-version',
-			'This is an Excel 5.0/95 (BIFF5) workbook; only Excel 97-2003 (BIFF8) files are supported.',
-		);
 	if (streams.some((name) => name === 'EncryptedPackage'))
 		throw new XlsReadError('encrypted', 'The workbook is password protected (encrypted).');
-	const stream = unwrapXlsBytes(bytes).workbookBytes;
+	// Excel can save one file for both versions, with a `Book` and a `Workbook` stream.
+	const both = ['Book', 'Workbook'].every((name) => streams.includes(name));
+	const stream =
+		(both ? readCompoundFileStream(bytes, ['Workbook']) : undefined) ??
+		unwrapXlsBytes(bytes).workbookBytes;
 	if (streams.length > 0 && stream === bytes)
 		throw new XlsReadError('corrupt', 'The compound file has no Workbook stream.');
-	const records = readXlsRecords(stream);
+	let records = readXlsRecords(stream);
+	const biff5 = isBiff5(records);
+	// An encrypted stream keeps its record headers; the globals parser reports it.
+	if (biff5 && !records.some((record) => record.opcode === 0x002f))
+		records = upgradeBiff5Records(records);
 	if (records.length === 0) throw new XlsReadError('corrupt', 'The workbook stream is empty.');
 	const globals = parseGlobals(records);
 	globals.formulaBudget = formulaBudgetFor(stream.length);
@@ -101,7 +104,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 	});
 
 	return {
-		biffVersion: 8,
+		biffVersion: biff5 ? 5 : 8,
 		date1904: globals.date1904,
 		sheets,
 		fonts: globals.fonts,

@@ -374,7 +374,8 @@ export interface XlsSheet {
 }
 
 export interface XlsWorkbook {
-	biffVersion: 8;
+	/** 8 for Excel 97-2003, 5 for Excel 5.0/95. */
+	biffVersion: 8 | 5;
 	/** Dates count from 1904-01-01 (`DATEMODE`). */
 	date1904: boolean;
 	sheets: XlsSheet[];
