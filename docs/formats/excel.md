@@ -4,6 +4,19 @@
 
 `parseXls` returns an `XlsDocument` with tab-order sheets and stable cell handles. Read-only snapshots come from `document.workbook`; every edit goes through the document, its sheets or its cells, and commits one revision.
 
+## Creating
+
+```ts
+import { createXls } from '@christophervr/ole2';
+
+const workbook = createXls(); // one empty sheet, `Sheet1`
+const book = createXls({ sheets: ['Orders', 'Settings'], date1904: false });
+book.sheets[0].setCell(0, 0, 'Item');
+const bytes = book.serialize();
+```
+
+`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font and the standard palette. Everything below works on it as on an opened file.
+
 ## Reading
 
 `document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks, data validation, conditional formats and defined names. `cell.richText` splits a string at its formatting runs.
@@ -133,7 +146,6 @@ Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
 - Charts, drawings, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
-- There is no fresh-workbook writer.
 
 ## Compatibility APIs
 

@@ -1,0 +1,164 @@
+/**
+ * Creates an empty BIFF8 workbook: the globals substream Excel needs (default
+ * font, the built-in cell styles, one window) and one empty worksheet. Every
+ * further change goes through `XlsDocument`.
+ *
+ * @module xls-create
+ */
+import { checkSheetName, emptyWorksheet } from './legacy-excel-sheet-edit.js';
+import {
+	ByteWriter,
+	needsWide,
+	rec,
+	serializeXlsStream,
+	viewOf,
+	XlsRefusal,
+	type XlsRec,
+} from './legacy-excel-stream-model.js';
+import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
+import { UnsupportedOle2EditError } from './ole2-document-base.js';
+import { buildCompoundFile } from './ole2-tree-write.js';
+import { XlsDocument } from './xls-document.js';
+
+export interface XlsCreateOptions {
+	/** Names of the worksheets, in tab order. Default: one sheet named `Sheet1`. */
+	sheets?: readonly string[];
+	/** Count dates from 1904-01-01, as old Excel for Mac did. Default: false (1900). */
+	date1904?: boolean;
+}
+
+/** `CLSID_ExcelWorkbook8`, {00020820-0000-0000-C000-000000000046}. */
+const EXCEL_CLSID = [0x20, 0x08, 0x02, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+const NORMAL_FONTS = 4;
+const STYLE_XFS = 15;
+/** Style formats after the default cell format: font, number format, built-in style id. */
+const NUMBER_STYLES: readonly [font: number, format: number, style: number][] = [
+	[1, 43, 3],
+	[1, 41, 6],
+	[1, 44, 4],
+	[1, 42, 7],
+	[1, 9, 5],
+];
+
+const words = (...values: number[]): Uint8Array => {
+	const out = new ByteWriter();
+	for (const value of values) out.u16(value);
+	return out.done();
+};
+
+/** `XF` without borders or fill. `parent` 0xfff marks a style format; `used` its valid parts. */
+function xf(font: number, format: number, parent: number, used: number): XlsRec {
+	const style = parent === 0xfff;
+	return rec(
+		0x00e0,
+		new ByteWriter()
+			.u16(font)
+			.u16(format)
+			.u16((parent << 4) | (style ? 0x05 : 0x01))
+			.u8(0x20)
+			.u8(0)
+			.u8(0)
+			.u8(used)
+			.u32(0)
+			.u32(0)
+			.u16(0x20c0)
+			.done(),
+	);
+}
+
+function globalRecords(name: string, date1904: boolean): { records: XlsRec[]; bound: XlsRec } {
+	const font = new ByteWriter().u16(200).u16(0).u16(0x7fff).u16(400).u16(0).u8(0).u8(2).u8(0).u8(0);
+	const arial = font.u8(5).u8(0).chars('Arial', false).done();
+	const wide = needsWide(name);
+	const bound = rec(
+		0x0085,
+		new ByteWriter().u32(0).u16(0).u8(name.length).u8(wide ? 1 : 0).chars(name, wide).done(),
+	);
+	const records = [
+		// Workbook globals, written by a build that supports every BIFF8 record.
+		rec(0x0809, words(0x0600, 0x0005, 0x4f5a, 0x07cd, 0x00c1, 0x0002, 0x0806, 0)),
+		rec(0x00e1, words(1200)),
+		rec(0x00c1, words(0)),
+		rec(0x00e2, []),
+		// The user name field has a fixed size and is padded with spaces.
+		rec(0x005c, new ByteWriter().u16(1).u8(0).bytes(new Uint8Array(109).fill(0x20)).done()),
+		rec(0x0042, words(1200)),
+		rec(0x0161, words(0)),
+		rec(0x013d, words(1)),
+		rec(0x009c, words(17)),
+		rec(0x0019, words(0)),
+		rec(0x0012, words(0)),
+		rec(0x0013, words(0)),
+		rec(0x01af, words(0)),
+		rec(0x01bc, words(0)),
+		rec(0x003d, words(0, 0, 0x4000, 0x2000, 0x0038, 0, 0, 1, 600)),
+		rec(0x0040, words(0)),
+		rec(0x008d, words(0)),
+		rec(0x0022, words(date1904 ? 1 : 0)),
+		rec(0x000e, words(1)),
+		rec(0x01b7, words(0)),
+		rec(0x00da, words(0)),
+		...Array.from({ length: NORMAL_FONTS }, () => rec(0x0031, arial.slice())),
+	];
+	for (const id of [5, 6, 7, 8, 42, 41, 44, 43]) {
+		const code = XLS_BUILTIN_FORMATS[id]!;
+		records.push(
+			rec(0x041e, new ByteWriter().u16(id).u16(code.length).u8(0).chars(code, false).done()),
+		);
+	}
+	records.push(xf(0, 0, 0xfff, 0));
+	// Two outline styles for each of the first fonts, then unused style formats.
+	for (let i = 1; i < STYLE_XFS; i++) records.push(xf(i < 3 ? 1 : i < 5 ? 2 : 0, 0, 0xfff, 0xf4));
+	records.push(xf(0, 0, 0, 0));
+	for (const [index, format] of NUMBER_STYLES) records.push(xf(index, format, 0xfff, 0xf8));
+	NUMBER_STYLES.forEach(([, , style], i) => {
+		records.push(rec(0x0293, new ByteWriter().u16(0x8000 | (STYLE_XFS + 1 + i)).u8(style).u8(0xff).done()));
+	});
+	records.push(
+		rec(0x0293, [0x00, 0x80, 0x00, 0xff]),
+		rec(0x0160, words(0)),
+		bound,
+		rec(0x008c, words(1, 1)),
+		// No calculation engine has seen the file, so Excel calculates it when it opens.
+		rec(0x01c1, words(0x01c1, 0, 0, 0)),
+		rec(0x00fc, new Uint8Array(8)),
+		rec(0x00ff, words(8)),
+		rec(0x000a, []),
+	);
+	return { records, bound };
+}
+
+/**
+ * A new workbook with empty worksheets, Arial 10 as its default font and the
+ * standard palette. Refuses names Excel does not accept.
+ */
+export function createXls(options: XlsCreateOptions = {}): XlsDocument {
+	const names = options.sheets === undefined ? ['Sheet1'] : [...options.sheets];
+	const [first, ...rest] = names;
+	if (first === undefined) throw new UnsupportedOle2EditError('sheet-required');
+	try {
+		checkSheetName(first, []);
+	} catch (error) {
+		if (error instanceof XlsRefusal) throw new UnsupportedOle2EditError(error.reason);
+		throw error;
+	}
+	const { records, bound } = globalRecords(first, options.date1904 === true);
+	const sheet = emptyWorksheet(records[0]!, undefined);
+	const window = sheet.records.find((record) => record.op === 0x023e)!;
+	// The first tab is selected and active.
+	viewOf(window.data).setUint16(0, 0x06b6, true);
+	const stream = serializeXlsStream({
+		globals: records,
+		substreams: [sheet],
+		bounds: new Map([[bound, sheet]]),
+		padding: 0,
+	});
+	const bytes = buildCompoundFile([{ path: ['Workbook'], data: stream }], {
+		rootClsid: Uint8Array.from(EXCEL_CLSID),
+	});
+	const document = new XlsDocument(bytes);
+	if (!rest.length) return document;
+	for (const name of rest) document.addSheet(name);
+	// A new document starts unchanged, however many sheets it has.
+	return new XlsDocument(document.serialize());
+}
