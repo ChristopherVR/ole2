@@ -1,10 +1,35 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseVsd, parseXls } from '../src/ole2-document.js';
+import { parseDoc, parseVsd, parseXls } from '../src/ole2-document.js';
 
 const load = (path: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${path}`, import.meta.url)));
 
 describe('content and property edits on one document', () => {
+	it('keeps both in a Word document, whatever their order', () => {
+		const doc = parseDoc(load('doc/rich-runs.doc')), [first, second] = doc.paragraphs;
+		first!.text = 'A first paragraph longer than before';
+		doc.documentProperties.setBuiltIn('title', 'Changed title');
+		doc.documentProperties.setCustom('Reviewed', true);
+		second!.insertAfter('Inserted after the property edit');
+		doc.documentProperties.setCustom('Reviewed', undefined);
+		doc.documentProperties.setCustom('Stage', 'final');
+		first!.setCharacterFormat({ sizePt: 33 });
+		const reopened = parseDoc(doc.serialize());
+		expect(reopened.paragraphs.slice(0, 3).map((p) => p.text)).toEqual([first!.text, second!.text, 'Inserted after the property edit']);
+		expect(reopened.paragraphs[0]!.runs[0]!.directFontSizePoints).toBe(33);
+		expect(reopened.documentProperties.builtIn.title).toBe('Changed title');
+		expect(reopened.documentProperties.custom.map((item) => [item.name, item.value])).toEqual([['Stage', 'final']]);
+	});
+	it('does not let alternating edits of a Word document pile up released streams', () => {
+		const doc = parseDoc(load('doc/rich-runs.doc')), sizes: number[] = [];
+		for (let i = 0; i < 12; i++) {
+			doc.paragraphs[0]!.text = i % 2 ? 'Short text' : 'A somewhat longer first paragraph';
+			doc.documentProperties.setBuiltIn('title', `Title ${i % 2}`);
+			sizes.push(doc.serialize().length);
+		}
+		const streams = [...doc.entries].reduce((sum, entry) => sum + (entry.name === 'WordDocument' ? entry.size : 0), 0);
+		expect(sizes.at(-1)! - sizes[1]!).toBeLessThan(streams);
+	});
 	it('keeps both in a workbook', () => {
 		const doc = parseXls(load('xls/workbook-features.xls')), sheet = doc.sheets[0]!;
 		sheet.setCell(40, 3, 'Before');

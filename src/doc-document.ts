@@ -1,3 +1,4 @@
+import type { OleDocumentPropertyEdit } from './ole-document-properties.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-document-doc-editor.js';
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
@@ -61,7 +62,13 @@ export interface ParsedDocParagraph extends DocParagraph {
 	/** Formatting after defaults, style and direct exceptions. */
 	readonly format: Readonly<DocParaProps>;
 	readonly directFormat: Readonly<DocParaProps>;
+	/** Absolute CP of the first character. */
+	readonly cpStart: number;
+	/** Absolute CP just past the paragraph mark. */
+	readonly cpEnd: number;
 	setFormat(change: DocParagraphFormatChange): void;
+	/** Format all characters of the paragraph, its mark included. */
+	setCharacterFormat(change: DocCharacterFormatChange): void;
 	/** Insert a paragraph with this paragraph's formatting; line breaks in `text` add more. */
 	insertBefore(text: string, options?: DocNewParagraphOptions): void;
 	insertAfter(text: string, options?: DocNewParagraphOptions): void;
@@ -133,6 +140,10 @@ export class DocDocument extends Ole2DocumentBase {
 			commit: (bytes) => owner.#commit(bytes),
 		});
 		this.#index(text, () => undefined);
+	}
+
+	protected override propertiesCommitted(edits: readonly OleDocumentPropertyEdit[]): void {
+		this.#editor.propertiesCommitted(edits);
 	}
 
 	/** Commit engine output. The handles are matched afterwards, once the editor knows how text moved. */
@@ -207,8 +218,13 @@ export class DocDocument extends Ole2DocumentBase {
 			},
 			get format() { return owner.#editor.read((src) => Object.freeze({ ...range(src)[0].props })); },
 			get directFormat() { return owner.#editor.read((src) => Object.freeze(directParagraphProps(src, range(src)[0]))); },
+			get cpStart() { return owner.#editor.read((src) => range(src)[0].cpStart); },
+			get cpEnd() { return owner.#editor.read((src) => range(src)[1].cpEnd); },
 			setFormat(change: DocParagraphFormatChange) {
 				owner.#edit((src) => formatParagraphs(src, range(src)[0].cpStart, range(src)[1].cpEnd, change));
+			},
+			setCharacterFormat(change: DocCharacterFormatChange) {
+				owner.#edit((src) => formatCharacters(src, range(src)[0].cpStart, range(src)[1].cpEnd, change));
 			},
 			insertBefore(text: string, options: DocNewParagraphOptions = {}) { owner.#edit((src) => insertParagraphBefore(src, range(src)[0], text, options)); },
 			insertAfter(text: string, options: DocNewParagraphOptions = {}) { owner.#edit((src) => insertParagraphAfter(src, range(src)[1], text, options)); },

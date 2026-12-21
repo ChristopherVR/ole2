@@ -1,6 +1,6 @@
 /** Shared ownership and transactional serialization for editable legacy models. */
 import { parseOle2 as parseContainer } from './ole2-parser-read.js';
-import { editOleDocumentProperties, OleDocumentProperties } from './ole-document-properties.js';
+import { editOleDocumentProperties, OleDocumentProperties, type OleDocumentPropertyEdit } from './ole-document-properties.js';
 import type { Ole2DirectoryEntry, Ole2File, Ole2ParseWarning } from './ole2-parser-types.js';
 
 const copyOf = (bytes: Uint8Array | undefined) => bytes === undefined ? undefined : new Uint8Array(bytes);
@@ -64,9 +64,14 @@ export abstract class Ole2DocumentBase implements Ole2File {
   return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, edits => {
    const result = editOleDocumentProperties(this.#bytes, edits);
    if(!result.ok) throw new UnsupportedOle2EditError(result.reason);
-   if(result.bytes !== this.#bytes) this.commitBytes(result.bytes);
+   if(result.bytes === this.#bytes) return;
+   this.commitBytes(result.bytes);
+   this.propertiesCommitted(edits);
   });
  }
+ /** Called after a property edit is committed. A model that builds later edits from
+  * an earlier copy of the file must carry the change over to that copy. */
+ protected propertiesCommitted(_edits: readonly OleDocumentPropertyEdit[]): void {}
  /** Isolated working input: codecs cannot accidentally mutate current state. */
  protected getBytes(): Uint8Array { return new Uint8Array(this.#bytes); }
  /** Validate a candidate before changing any owned state. No-op stays clean. */

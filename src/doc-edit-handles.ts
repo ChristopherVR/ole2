@@ -6,6 +6,7 @@
  *
  * @module doc-edit-handles
  */
+import { editOleDocumentProperties, type OleDocumentPropertyEdit } from './ole-document-properties.js';
 import type { DocCharProps } from './doc-char-props.js';
 import { addBookmark, bookmarkIndex, removeBookmark, renameBookmark } from './doc-edit-bookmarks.js';
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
@@ -233,8 +234,9 @@ interface TrackedMove extends CharacterMove {
 /** Owns the parsed state of the current revision, applies edits and keeps handles current. */
 export class DocEditor {
 	readonly #host: DocEditHost;
-	/** Only the document and table streams ever change, so every revision can be built from the first one. */
-	readonly #base: Uint8Array;
+	/** Text and formatting only change the document and table streams, so every revision is built
+	 * from the first one and released sectors do not pile up. Property edits are applied to it as well. */
+	#base: Uint8Array;
 	#source: { revision: number; source: EditSource } | undefined;
 	readonly #log: TrackedMove[] = [];
 
@@ -245,6 +247,13 @@ export class DocEditor {
 
 	get revision(): number {
 		return this.#host.revision;
+	}
+
+	/** Carry a committed property edit over to the bytes later edits are built from. */
+	propertiesCommitted(edits: readonly OleDocumentPropertyEdit[]): void {
+		const result = editOleDocumentProperties(this.#base, edits);
+		this.#base = result.ok ? result.bytes : this.#host.getBytes();
+		this.#source = undefined;
 	}
 
 	source(): EditSource {
