@@ -7,8 +7,17 @@
  * An uncompressed pointer table occupies four more bytes than its pointer records: the stored
  * length leaves out the size slot that a compressed table keeps as its decoded prefix. Visio
  * rejects a drawing whose table lost those bytes, so they always travel with the table. */
+import { resizeCompoundFileStream } from './ole2-stream-resize.js';
+import { spliceVsdBytes, type VsdSplice } from './vsd-chunks.js';
+import { VSD_COMPRESSION_FIT_MAX_BYTES } from './vsd-compression-fit.js';
 import { compressVsdBlock } from './vsd-compression.js';
-import { VsdError, VSD_MAX_BYTES, type VsdBlock, type VsdDrawingData } from './vsd-reader.js';
+import {
+	readVsdDrawing,
+	VsdError,
+	VSD_MAX_BYTES,
+	type VsdBlock,
+	type VsdDrawingData,
+} from './vsd-reader.js';
 
 /** Trailer pointer in the stream header: type, unused, offset, length, format. */
 const TRAILER_POINTER = 36;
@@ -51,6 +60,31 @@ function readEmptyPointers(drawing: VsdDrawingData): Map<VsdBlock, EmptyPointer[
 		if (empty.length) result.set(block, empty);
 	}
 	return result;
+}
+
+/** Splice decoded blocks, move everything behind them and return the re-read document bytes. */
+export function rewriteVsdBlocks(
+	input: Uint8Array,
+	drawing: VsdDrawingData,
+	edits: ReadonlyMap<VsdBlock, readonly VsdSplice[]>,
+): Uint8Array {
+	const replacements = new Map<VsdBlock, Uint8Array>();
+	for (const [block, splices] of edits) {
+		if (Math.max(block.bytes.length, block.length) > VSD_COMPRESSION_FIT_MAX_BYTES) {
+			throw new VsdError('compression-input-budget');
+		}
+		replacements.set(block, spliceVsdBytes(block.bytes, splices));
+	}
+	const stream = rebuildVsdStream(drawing, replacements);
+	const result = resizeCompoundFileStream(input, drawing.streamPath, stream);
+	if (!result.ok) throw new VsdError(`compound-resize-${result.reason}`);
+	const next = readVsdDrawing(result.bytes);
+	const same = (block: VsdBlock, index: number): boolean =>
+		block.type === drawing.blocks[index]!.type && block.format === drawing.blocks[index]!.format;
+	if (next.blocks.length !== drawing.blocks.length || !next.blocks.every(same)) {
+		throw new VsdError('rebuild-verification');
+	}
+	return result.bytes;
 }
 
 interface Placement {

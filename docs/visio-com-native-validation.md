@@ -30,6 +30,28 @@ A list chunk with a wrong child count was rejected as corrupt, so that count is 
 
 Reproduce with `scripts/native-visio-batch.ps1 -Dir <folder of edited files> -Reopen`.
 
+## Transform, geometry and format edits, 2026-12-22
+
+Each edit was made twice on the same drawing: by this package, and by Visio 16 through COM. The
+ShapeSheet of every shape on the page (formulas and results, geometry rows, character and paragraph
+rows, run boundaries) was then compared between the two.
+
+- **24 transform, endpoint and geometry edits** on `native-rich`, `native-hierarchy` and
+  `native-formulas`: resized and moved boxes, a spline, polyline, Bezier, ellipse, picture, field
+  text, group, group member and master instance, line ends, and geometry points. All were identical
+  within 1e-9.
+- **13 line, fill, text block, character and paragraph edits**, on shapes with their own records,
+  with styles and with a master. Values and run boundaries were identical. In two of them the text
+  runs after the first store constants where Visio stores `THEMEVAL()` with the same result.
+- **Layer switches** and all edits above also opened, saved and reopened without a change.
+
+Two rules came out of rejected or wrong candidates: a compressed colour table carries its decoded
+size in its first four bytes, and a run count of zero means "the rest of the text" only in a list
+with one run.
+
+The format reader was compared with the ShapeSheet of every shape and master in the three fixtures:
+4,196 values, no difference.
+
 # Earlier gate, 2026-10-03
 
 ## Exact decoded-length text safety in 0.10.1

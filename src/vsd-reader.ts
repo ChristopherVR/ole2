@@ -5,25 +5,36 @@
  * This reader exposes explicit stored values, without master/style evaluation. */
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { decodeVsdBlock } from './vsd-compression.js';
+import { readVsdCurveRow, VSD_CURVE_ROWS, type VsdCurvePoint, type VsdNurbsPoint } from './vsd-geometry.js';
 
 export class VsdError extends Error {
  constructor(readonly reason: string) { super(`Unsupported or invalid VSD: ${reason}`); this.name = 'VsdError'; }
 }
 export interface VsdTransform { pinX: number; pinY: number; width: number; height: number; localPinX: number; localPinY: number; angle: number; flipX: boolean; flipY: boolean }
+/** Ends of a one-dimensional shape such as a line or connector, in parent coordinates. */
+export interface VsdEndpoints { beginX: number; beginY: number; endX: number; endY: number }
 export interface VsdGeometry { readonly kind: 'moveTo' | 'lineTo'; readonly id: number; readonly x: number; readonly y: number }
 export interface VsdEllipseGeometry { readonly kind: 'ellipse'; readonly id: number; readonly centerX: number; readonly centerY: number; readonly leftX: number; readonly leftY: number; readonly topX: number; readonly topY: number }
-export type VsdGeometryRow = VsdGeometry | VsdEllipseGeometry | { readonly kind: 'arcTo'; readonly id: number; readonly x: number; readonly y: number; readonly bow: number };
+/** Curve rows keep their ShapeSheet operands; nothing is flattened. */
+export type VsdCurveGeometry =
+ | { readonly kind: 'infiniteLine'; readonly id: number; readonly x: number; readonly y: number; readonly secondX: number; readonly secondY: number }
+ | { readonly kind: 'ellipticalArcTo'; readonly id: number; readonly x: number; readonly y: number; readonly controlX: number; readonly controlY: number; readonly axisAngle: number; readonly axisRatio: number }
+ | { readonly kind: 'splineStart'; readonly id: number; readonly x: number; readonly y: number; readonly secondKnot: number; readonly firstKnot: number; readonly lastKnot: number; readonly degree: number }
+ | { readonly kind: 'splineKnot'; readonly id: number; readonly x: number; readonly y: number; readonly knot: number }
+ | { readonly kind: 'polylineTo'; readonly id: number; readonly x: number; readonly y: number; readonly relativeX: boolean; readonly relativeY: boolean; readonly points: readonly VsdCurvePoint[] }
+ | { readonly kind: 'nurbsTo'; readonly id: number; readonly x: number; readonly y: number; readonly knot: number; readonly weight: number; readonly firstKnot: number; readonly firstWeight: number; readonly lastKnot: number; readonly degree: number; readonly relativeX: boolean; readonly relativeY: boolean; readonly points: readonly VsdNurbsPoint[] };
+export type VsdGeometryRow = VsdGeometry | VsdEllipseGeometry | VsdCurveGeometry | { readonly kind: 'arcTo'; readonly id: number; readonly x: number; readonly y: number; readonly bow: number };
 /** Geometry-header record IDs and rows in physical order; no list-order, master, formula or path evaluation. */
 export interface VsdGeometrySection { readonly id: number; readonly noFill: boolean; readonly noLine: boolean; readonly noShow: boolean; readonly unsupported: boolean; readonly rows: readonly VsdGeometryRow[] }
 interface GeometrySectionData { id: number; noFill: boolean; noLine: boolean; noShow: boolean; unsupported: boolean; rows: VsdGeometryRow[] }
 export interface VsdRecordLocation { block: VsdBlock; offset: number; length: number }
 export type VsdShapeKind = 'shape' | 'group' | 'foreign' | 'guide';
 const SHAPE_KINDS: Readonly<Record<number, VsdShapeKind>> = { 0x47: 'group', 0x48: 'shape', 0x4d: 'guide', 0x4e: 'foreign' };
-export interface VsdShapeData { childShapeIds?: readonly number[]; shapeOrderIssue?: string; id: number; kind: VsdShapeKind; headerRecord?: VsdRecordLocation; coordinateSpace: 'shape-local'; parentId?: number; masterPageId?: number; masterShapeId?: number; unsupportedGeometry: boolean; unsafeTransform: boolean; text?: string; transform?: VsdTransform; geometry: VsdGeometry[]; geometrySections: VsdGeometrySection[]; textRecord?: VsdRecordLocation; transformRecord?: VsdRecordLocation; unsafeText: boolean }
+export interface VsdShapeData { childShapeIds?: readonly number[]; shapeOrderIssue?: string; id: number; kind: VsdShapeKind; headerRecord?: VsdRecordLocation; coordinateSpace: 'shape-local'; parentId?: number; masterPageId?: number; masterShapeId?: number; unsupportedGeometry: boolean; unsafeTransform: boolean; text?: string; transform?: VsdTransform; endpoints?: VsdEndpoints; geometry: VsdGeometry[]; geometrySections: VsdGeometrySection[]; textRecord?: VsdRecordLocation; transformRecord?: VsdRecordLocation; unsafeText: boolean }
 export interface VsdPageData { topLevelShapeIds?: readonly number[]; shapeOrderIssue?: string; id: number; background: boolean; width?: number; height?: number; scale?: number; shapes: VsdShapeData[]; sheetRecord?: VsdRecordLocation }
 /** A master drawing; `issue` reports content that could not be decoded. */
 export interface VsdMasterData extends VsdPageData { issue?: string }
-export interface VsdBlock { offset: number; length: number; format: number; type: number; bytes: Uint8Array; parent?: VsdBlock; pointerOffset: number }
+export interface VsdBlock { offset: number; length: number; format: number; type: number; bytes: Uint8Array; parent?: VsdBlock; pointerOffset: number; /** Position in the pointer table that names this block. */ index: number }
 export interface VsdDrawingData { stream: Uint8Array; streamPath: string[]; version: 11; pages: VsdPageData[]; masters: VsdMasterData[]; blocks: VsdBlock[]; writable: boolean }
 export const VSD_MAX_BYTES = 64 * 1024 * 1024;
 const MAX_BYTES = VSD_MAX_BYTES;
@@ -70,7 +81,7 @@ export function readVsdDrawing(input: Uint8Array): VsdDrawingData {
   const compressed = (format & 2) !== 0, shift = compressed ? 4 : 0;
   const bytes = compressed ? decodeVsdBlock(stream.subarray(offset, offset + length), decodedBudget) : stream.slice(offset, offset + length);
   decodedBudget -= bytes.length; if (decodedBudget < 0) throw new VsdError('decoded-budget');
-  const block: VsdBlock = { offset, length, format, type, bytes, parent, pointerOffset }; data.blocks.push(block);
+  const block: VsdBlock = { offset, length, format, type, bytes, parent, pointerOffset, index: id }; data.blocks.push(block);
   if (type === 0x15) { page = { id, background: !(format & 1), shapes: [] }; data.pages.push(page); shape = undefined; }
   if (type === 0x1e) { page = { id, background: false, shapes: [] }; data.masters.push(page); shape = undefined; }
   // A chunk stream carries its own shape headers; only other layouts name the shape here.
@@ -107,6 +118,8 @@ export function readVsdDrawing(input: Uint8Array): VsdDrawingData {
    // Compressed chunk streams begin directly with their first chunk header;
    // only compressed blob/pointer-table streams have the four-byte prefix.
    let cursor = 0;
+   // Point lists follow the rows that use them, so curve rows are completed at the end.
+   const curves: { owner: VsdShapeData; section: GeometrySectionData; at: number; type: number; id: number; data: Uint8Array }[] = [], curveData = new Map<VsdShapeData, Map<number, Uint8Array>>();
    let section: { owner: VsdShapeData; level: number; data: GeometrySectionData } | undefined;
    while (cursor < bytes.length) {
     while (cursor < bytes.length && bytes[cursor] === 0) cursor++;
@@ -157,7 +170,8 @@ export function readVsdDrawing(input: Uint8Array): VsdDrawingData {
      current.parentId=cv.getUint32(start+10,true);current.masterPageId=cv.getUint32(start+18,true);current.masterShapeId=cv.getUint32(start+26,true);
      page.shapes.push(current); stack.push({ level, shape: current });
     }
-    if (chunk === 0x92 && page) {
+    // A shape's own 0x92 record holds its shadow cells, not the page size.
+    if (chunk === 0x92 && page && !current) {
      if(length<54) throw new VsdError('page-properties');
      page.width=numeric(bytes,start+1);page.height=numeric(bytes,start+10);
      const pageScale=numeric(bytes,start+37),drawingScale=numeric(bytes,start+46);
@@ -198,10 +212,20 @@ export function readVsdDrawing(input: Uint8Array): VsdDrawingData {
     if (current && [0xa1,0x6f].includes(chunk)) current.unsafeText = true;
     if (current && [0x8c,0x8d,0x8f,0x90,0xa5,0xa6,0xc1,0xc3].includes(chunk)) {
      current.unsupportedGeometry=true;
-     if(section && chunk!==0x8c && chunk!==0x8f)section.data.unsupported=true;
+     if (section && VSD_CURVE_ROWS.has(chunk)) curves.push({ owner: current, section: section.data, at: section.data.rows.length + curves.filter(c => c.section === section!.data).length, type: chunk, id: chunkId, data: bytes.subarray(start, start + length) });
+     else if(section && chunk!==0x8c && chunk!==0x8f)section.data.unsupported=true;
     }
+    if (current && chunk===0x9d) {
+     if (length < 36) throw new VsdError('endpoint-record');
+     current.endpoints={beginX:numeric(bytes,start+1),beginY:numeric(bytes,start+10),endX:numeric(bytes,start+19),endY:numeric(bytes,start+28)};
+    }
+    if (current && chunk === 0xd1) { const lists = curveData.get(current) ?? new Map<number, Uint8Array>(); curveData.set(current, lists); lists.set(chunkId, bytes.subarray(start, start + length)); }
     if (current && (chunk===0x9d || chunk===0xa4)) current.unsafeTransform=true;
     cursor = start + length + trailer;
+   }
+   for (const curve of curves) {
+    const row = readVsdCurveRow(curve.type, curve.id, curve.data, curveData.get(curve.owner) ?? new Map());
+    if (row) curve.section.rows.splice(curve.at, 0, row); else curve.section.unsupported = true;
    }
   }
  }
