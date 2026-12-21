@@ -12,6 +12,9 @@ export interface VsdCellAddress {
 	readonly sheet?: number;
 }
 
+/** A whole-shape cell that has no known row still names its sheet. */
+export type VsdFormulaToken = Token & { /** Offset of a sheet id inside the formula. */ readonly sheetAt?: number };
+
 type Token =
 	| { readonly kind: 'number'; readonly value: number }
 	| { readonly kind: 'reference'; readonly address: VsdCellAddress }
@@ -21,6 +24,9 @@ type Token =
 	| { readonly kind: 'opaque' };
 
 const END = 0xfe;
+const NEGATE = 0x13;
+/** Token code of a negation; function numbers are never negative. */
+const NEGATION = -1;
 const FUNCTION_SQRT = 0x11;
 const FUNCTION_ATAN2 = 0x12;
 const FUNCTION_GUARD = 0x41;
@@ -45,9 +51,9 @@ function localAddress(cell: number): VsdCellAddress | undefined {
 }
 
 /** Decode a formula; undefined when it holds a token this library cannot walk past. */
-export function readVsdFormula(formula: Uint8Array): Token[] | undefined {
+export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefined {
 	const view = dataView(formula);
-	const tokens: Token[] = [];
+	const tokens: VsdFormulaToken[] = [];
 	let cursor = 0;
 	const need = (length: number): boolean => formula.length - cursor >= length;
 	while (cursor < formula.length) {
@@ -68,6 +74,27 @@ export function readVsdFormula(formula: Uint8Array): Token[] | undefined {
 			cursor += 3 + formula[cursor]! * 2;
 		} else if (code >= 0x03 && code <= 0x07) {
 			tokens.push({ kind: 'operator', code });
+		} else if (code === NEGATE) {
+			tokens.push({ kind: 'function', code: NEGATION });
+		} else if (code < 0x20 || code === 0x90 || code === 0x93) {
+			// Comparisons, and the ends of IF and MAX-like calls.
+			tokens.push({ kind: 'opaque' });
+		} else if (code === 0x61) {
+			if (!need(1)) return undefined;
+			tokens.push({ kind: 'number', value: formula[cursor++]! });
+		} else if ((code >= 0xa0 && code <= 0xa3) || code === 0x92) {
+			// Jumps inside a conditional formula.
+			if (!need(4)) return undefined;
+			tokens.push({ kind: 'opaque' });
+			cursor += 4;
+		} else if (code === 0x8a || code === 0x8b) {
+			// Point lists of NURBS (32-byte points) and POLYLINE (16-byte points).
+			const head = code === 0x8a ? 12 : 2;
+			if (!need(head + 4)) return undefined;
+			const size = head + 4 + view.getUint32(cursor + head, true) * (code === 0x8a ? 32 : 16);
+			if (!need(size)) return undefined;
+			tokens.push({ kind: 'opaque' });
+			cursor += size;
 		} else if (code === 0xe4) {
 			tokens.push({ kind: 'group' });
 		} else if (code === 0x75) {
@@ -85,10 +112,21 @@ export function readVsdFormula(formula: Uint8Array): Token[] | undefined {
 			if (!need(8) || formula[cursor + 1] || formula[cursor + 2]) return undefined;
 			const address = localAddress(formula[cursor]!);
 			const sheet = view.getUint32(cursor + 4, true);
+			const sheetAt = cursor + 4;
 			tokens.push(
-				address ? { kind: 'reference', address: { ...address, sheet } } : { kind: 'opaque' },
+				address
+					? { kind: 'reference', address: { ...address, sheet }, sheetAt }
+					: { kind: 'opaque', sheetAt },
 			);
 			cursor += 8;
+		} else if (code === 0x70) {
+			// A row's cell on another sheet.
+			if (!need(11)) return undefined;
+			const row = view.getUint32(cursor + 4, true);
+			const section = formula[cursor + 8]!;
+			const address = { section, row, cell: formula[cursor + 9]!, sheet: view.getUint32(cursor, true) };
+			tokens.push({ kind: 'reference', address, sheetAt: cursor });
+			cursor += 11;
 		} else if (code === 0x80 || code === 0x7a || code === 0x7b || code === 0x81) {
 			// 0x7b and 0x81 carry an argument count before the function number.
 			const at = cursor + (code === 0x7b || code === 0x81 ? 4 : 0);
@@ -113,7 +151,7 @@ export function sameVsdAddress(a: VsdCellAddress, b: VsdCellAddress): boolean {
 
 /** Evaluate plain arithmetic, square root, arc tangent and GUARD over double values. */
 export function evaluateVsdFormula(
-	tokens: readonly Token[],
+	tokens: readonly VsdFormulaToken[],
 	read: (address: VsdCellAddress) => number,
 ): number {
 	const stack: number[] = [];
@@ -134,6 +172,8 @@ export function evaluateVsdFormula(
 			else if (token.code === 5) stack.push(left * right);
 			else if (token.code === 6) stack.push(left / right);
 			else stack.push(left ** right);
+		} else if (token.kind === 'function' && token.code === NEGATION) {
+			stack.push(-pop());
 		} else if (token.kind === 'function' && token.code === FUNCTION_GUARD) {
 			stack.push(pop());
 		} else if (token.kind === 'function' && token.code === FUNCTION_SQRT) {

@@ -16,6 +16,8 @@ export * from './xls-document.js';
 export * from './ppt-document.js';
 export * from './vsd-document.js';
 export { VsdError, type VsdTransform, type VsdEndpoints, type VsdGeometry, type VsdGeometryRow, type VsdEllipseGeometry, type VsdCurveGeometry, type VsdGeometrySection } from './vsd-reader.js';
+export type { VsdNewShape, VsdPoint } from './vsd-structure.js';
+export type { VsdNewPage } from './vsd-pages.js';
 export type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';
 export type { VsdCharacterFormat, VsdColor, VsdFillFormat, VsdLayer, VsdLineFormat, VsdParagraphFormat, VsdPicture, VsdTextBlockFormat, VsdTextRun } from './vsd-format.js';
 export type { VsdCharacterChanges, VsdFillChanges, VsdLayerChanges, VsdLineChanges, VsdParagraphChanges, VsdRgb, VsdTextBlockChanges, VsdTextRange } from './vsd-format-edit.js';

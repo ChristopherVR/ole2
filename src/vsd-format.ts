@@ -211,6 +211,7 @@ export class VsdFormats {
 	#styles?: Map<number, { readonly header: VsdChunk; readonly chunks: readonly VsdChunk[] }>;
 	#styleBlock?: VsdBlock;
 	#fonts?: Map<number, string>;
+	#strings?: Map<number, string>;
 	#pageNames?: Map<number, string>;
 	readonly #sheets = new WeakMap<VsdShapeData, VsdSheet>();
 
@@ -228,6 +229,12 @@ export class VsdFormats {
 	pageName(id: number): string | undefined {
 		this.#pageNames ??= readVsdNames(this.drawing, 0x27);
 		return this.#pageNames.get(id);
+	}
+
+	/** A string of the drawing's string table. */
+	string(index: number): string | undefined {
+		this.#strings ??= readVsdStrings(this.drawing);
+		return this.#strings.get(index);
 	}
 
 	fontName(id: number): string | undefined {
@@ -470,14 +477,20 @@ function firstString(data: Uint8Array, block: number): string | undefined {
 	return new TextDecoder('utf-16le').decode(data.subarray(start, end));
 }
 
-/** Names of pages, masters and styles, by the id their name index refers to. */
-export function readVsdNames(drawing: VsdDrawingData, ownerType: number): Map<number, string> {
-	const result = new Map<number, string>();
+function readVsdStrings(drawing: VsdDrawingData): Map<number, string> {
 	const strings = new Map<number, string>();
 	for (const block of drawing.blocks) {
 		if (block.type !== 0x33 || block.parent?.type !== 0x32) continue;
-		strings.set(block.index, readZeroTerminated(block.bytes, block.format & 2 ? 8 : 4, 0x7fff));
+		const text = readZeroTerminated(block.bytes, block.format & 2 ? 8 : 4, 0x7fff);
+		if (text) strings.set(block.index, text);
 	}
+	return strings;
+}
+
+/** Names of pages, masters and styles, by the id their name index refers to. */
+export function readVsdNames(drawing: VsdDrawingData, ownerType: number): Map<number, string> {
+	const result = new Map<number, string>();
+	const strings = readVsdStrings(drawing);
 	const index = drawing.blocks.find(
 		(block) => block.type === 0xc9 && block.parent?.type === ownerType,
 	);

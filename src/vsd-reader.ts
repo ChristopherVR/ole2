@@ -244,6 +244,8 @@ export function readVsdDrawing(input: Uint8Array): VsdDrawingData {
   for(const shape of page.shapes){if(rootParent(shape))rootIds.add(shape.id);if(shape.parentId!==undefined){const children=childrenByParent.get(shape.parentId)??new Set<number>();children.add(shape.id);childrenByParent.set(shape.parentId,children);}}
   const resolve=(owner:VsdShapeData|undefined):number[]|undefined=>{
    const order=orders?.get(owner);let issue=order?.issue;
+   // Visio stores no shape list on a page without shapes.
+   if(!order&&!owner&&!page.shapes.length)return [];
    if(!order)issue='missing-shape-order';
    if(owner&&owner.kind!=='group'&&order?.elements.length)issue='unsupported-child-owner';
    const result:number[]=[],seen=new Set<number>();

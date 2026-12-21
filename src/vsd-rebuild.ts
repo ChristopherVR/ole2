@@ -62,26 +62,67 @@ function readEmptyPointers(drawing: VsdDrawingData): Map<VsdBlock, EmptyPointer[
 	return result;
 }
 
+/** Blocks to add or remove. An added block has a parent (a stored or another added block) and the
+ * position of its pointer in the parent's new bytes; its offset is set by the layout. The parent
+ * table's new bytes must already hold the pointer, or lack a removed one. */
+export interface VsdStructureChange {
+	readonly add: readonly VsdBlock[];
+	readonly remove: ReadonlySet<VsdBlock>;
+}
+
+/** A decoded block that is not stored yet. */
+export function newVsdBlock(
+	parent: VsdBlock,
+	index: number,
+	pointerOffset: number,
+	type: number,
+	format: number,
+	bytes: Uint8Array,
+): VsdBlock {
+	return { parent, index, pointerOffset, type, format, bytes, offset: -1, length: 0 };
+}
+
+/** A block together with every block that is reached through it. */
+export function vsdBlockTree(drawing: VsdDrawingData, root: VsdBlock): Set<VsdBlock> {
+	const found = new Set([root]);
+	// A block always follows its parent in reading order.
+	for (const block of drawing.blocks) if (block.parent && found.has(block.parent)) found.add(block);
+	return found;
+}
+
 /** Splice decoded blocks, move everything behind them and return the re-read document bytes. */
 export function rewriteVsdBlocks(
 	input: Uint8Array,
 	drawing: VsdDrawingData,
 	edits: ReadonlyMap<VsdBlock, readonly VsdSplice[]>,
+	replaced: ReadonlyMap<VsdBlock, Uint8Array> = new Map(),
+	structure?: VsdStructureChange,
 ): Uint8Array {
 	const replacements = new Map<VsdBlock, Uint8Array>();
 	for (const [block, splices] of edits) {
 		if (Math.max(block.bytes.length, block.length) > VSD_COMPRESSION_FIT_MAX_BYTES) {
 			throw new VsdError('compression-input-budget');
 		}
-		replacements.set(block, spliceVsdBytes(block.bytes, splices));
+		if (splices.length) replacements.set(block, spliceVsdBytes(block.bytes, splices));
 	}
-	const stream = rebuildVsdStream(drawing, replacements);
+	for (const [block, bytes] of replaced) {
+		if (replacements.has(block)) throw new VsdError('conflicting-block-edits');
+		if (Math.max(bytes.length, block.length) > VSD_COMPRESSION_FIT_MAX_BYTES) {
+			throw new VsdError('compression-input-budget');
+		}
+		replacements.set(block, bytes);
+	}
+	const stream = rebuildVsdStream(drawing, replacements, structure);
 	const result = resizeCompoundFileStream(input, drawing.streamPath, stream);
 	if (!result.ok) throw new VsdError(`compound-resize-${result.reason}`);
 	const next = readVsdDrawing(result.bytes);
-	const same = (block: VsdBlock, index: number): boolean =>
-		block.type === drawing.blocks[index]!.type && block.format === drawing.blocks[index]!.format;
-	if (next.blocks.length !== drawing.blocks.length || !next.blocks.every(same)) {
+	const kinds = (blocks: readonly VsdBlock[]): string =>
+		blocks
+			.map(({ type, format }) => type * 0x10000 + format)
+			.sort((a, b) => a - b)
+			.join();
+	const kept = drawing.blocks.filter((block) => !structure?.remove.has(block));
+	if (kinds(next.blocks) !== kinds([...kept, ...(structure?.add ?? [])])) {
 		throw new VsdError('rebuild-verification');
 	}
 	return result.bytes;
@@ -96,22 +137,26 @@ interface Placement {
 export function rebuildVsdStream(
 	drawing: VsdDrawingData,
 	replacements: ReadonlyMap<VsdBlock, Uint8Array>,
+	structure: VsdStructureChange = { add: [], remove: new Set() },
 ): Uint8Array {
 	if (!drawing.writable) throw new VsdError('shared-or-overlapping-allocation');
 	const emptyPointers = readEmptyPointers(drawing);
 	const stream = drawing.stream;
 	const size = viewOf(stream).getUint32(28, true);
-	const blocks = [...drawing.blocks].sort((a, b) => a.offset - b.offset);
+	const stored = [...drawing.blocks].sort((a, b) => a.offset - b.offset);
+	const anchors = placeNewBlocks(stored, structure.add);
+	const blocks = [...anchors.keys()];
+	const { remove } = structure;
 	const children = new Map<VsdBlock, VsdBlock[]>();
 	for (const block of blocks) {
-		if (block.parent) children.set(block.parent, [...(children.get(block.parent) ?? []), block]);
+		if (block.parent && !remove.has(block)) children.set(block.parent, [...(children.get(block.parent) ?? []), block]);
 	}
-	for (let i = 0; i < blocks.length; i++) {
-		const block = blocks[i]!;
+	for (let i = 0; i < stored.length; i++) {
+		const block = stored[i]!;
 		if (!isVsdPointerTable(block) || block.format & 2) continue;
 		const end = block.offset + block.length;
 		// The trailer may be the last block; elsewhere the slot must lie before the next block.
-		if ((blocks[i + 1]?.offset ?? stream.length) < end + TABLE_SIZE_SLOT) {
+		if ((stored[i + 1]?.offset ?? stream.length) < end + TABLE_SIZE_SLOT) {
 			throw new VsdError('pointer-table-size-slot');
 		}
 	}
@@ -119,24 +164,27 @@ export function rebuildVsdStream(
 	const placed = new Map<VsdBlock, Placement>();
 	for (const block of blocks) {
 		const next = replacements.get(block);
-		const stored = next
-			? block.format & 2
-				? compressVsdBlock(next)
-				: next
-			: stream.subarray(block.offset, block.offset + block.length);
-		placed.set(block, { offset: block.offset, stored });
+		const bytes = next ?? (block.offset < 0 ? block.bytes : undefined);
+		const encoded = remove.has(block)
+			? new Uint8Array(0)
+			: bytes
+				? block.format & 2
+					? compressVsdBlock(bytes)
+					: bytes
+				: stream.subarray(block.offset, block.offset + block.length);
+		placed.set(block, { offset: block.offset, stored: encoded });
 	}
 
 	/** New position of an original stream position that lies outside every block's interior. */
 	const locate = (position: number): number => {
 		let low = 0;
-		let high = blocks.length;
+		let high = stored.length;
 		while (low < high) {
 			const middle = (low + high) >>> 1;
-			if (blocks[middle]!.offset < position) low = middle + 1;
+			if (stored[middle]!.offset < position) low = middle + 1;
 			else high = middle;
 		}
-		const previous = blocks[low - 1];
+		const previous = stored[low - 1];
 		if (!previous) return position;
 		const distance = position - previous.offset - previous.length;
 		if (distance < 0) throw new VsdError('pointer-into-block');
@@ -153,15 +201,16 @@ export function rebuildVsdStream(
 		let cursor = 0;
 		let source = 0;
 		for (const block of blocks) {
-			cursor += block.offset - source;
-			source = block.offset + block.length;
+			const anchor = anchors.get(block)!;
+			cursor += anchor - source;
+			source = anchor + block.length;
 			const place = placed.get(block)!;
 			if (place.offset !== cursor) {
 				place.offset = cursor;
 				stable = false;
 			}
-			if (isVsdPointerTable(block)) {
-				const stored = encodeTable(
+			if (isVsdPointerTable(block) && !remove.has(block)) {
+				const next = encodeTable(
 					block,
 					replacements.get(block),
 					children.get(block),
@@ -172,12 +221,12 @@ export function rebuildVsdStream(
 						moved: locate(empty.target) !== empty.target,
 					})),
 				);
-				if (stored && !sameBytes(stored, place.stored)) {
-					place.stored = stored;
+				if (next && !sameBytes(next, place.stored)) {
+					place.stored = next;
 					stable = false;
 				}
 			}
-			cursor += place.stored.length;
+			cursor += place.stored.length + newTableSlot(block);
 		}
 		total = cursor + stream.length - source;
 		if (total > VSD_MAX_BYTES) throw new VsdError('output-budget');
@@ -188,12 +237,13 @@ export function rebuildVsdStream(
 	let cursor = 0;
 	let source = 0;
 	for (const block of blocks) {
-		output.set(stream.subarray(source, block.offset), cursor);
-		cursor += block.offset - source;
-		const { stored } = placed.get(block)!;
-		output.set(stored, cursor);
-		cursor += stored.length;
-		source = block.offset + block.length;
+		const anchor = anchors.get(block)!;
+		output.set(stream.subarray(source, anchor), cursor);
+		cursor += anchor - source;
+		source = anchor + block.length;
+		const place = placed.get(block)!;
+		output.set(place.stored, cursor);
+		cursor += place.stored.length + newTableSlot(block);
 	}
 	output.set(stream.subarray(source), cursor);
 
@@ -203,6 +253,29 @@ export function rebuildVsdStream(
 	header.setUint32(TRAILER_POINTER + 8, trailer.offset, true);
 	header.setUint32(TRAILER_POINTER + 12, trailer.stored.length, true);
 	return output;
+}
+
+/** Every block in its new order with the stored position it takes. New blocks have no length and
+ * go directly in front of their parent, which is where Visio writes them. */
+function placeNewBlocks(
+	stored: readonly VsdBlock[],
+	add: readonly VsdBlock[],
+): Map<VsdBlock, number> {
+	const fresh = new Map<VsdBlock, VsdBlock[]>();
+	for (const block of add) fresh.set(block.parent!, [...(fresh.get(block.parent!) ?? []), block]);
+	const anchors = new Map<VsdBlock, number>();
+	const place = (block: VsdBlock, anchor: number): void => {
+		for (const child of fresh.get(block) ?? []) place(child, anchor);
+		anchors.set(block, anchor);
+	};
+	for (const block of stored) place(block, block.offset);
+	if (anchors.size !== stored.length + add.length) throw new VsdError('unresolved-new-block');
+	return anchors;
+}
+
+/** Bytes behind a new uncompressed table; a stored one brings its own along. */
+function newTableSlot(block: VsdBlock): number {
+	return block.offset < 0 && isVsdPointerTable(block) && !(block.format & 2) ? TABLE_SIZE_SLOT : 0;
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -223,7 +296,7 @@ function encodeTable(
 			const place = placed.get(child)!;
 			return place.offset !== child.offset || place.stored.length !== child.length;
 		});
-	if (!moved) return undefined;
+	if (!moved && !replacement && block.offset >= 0) return undefined;
 	const bytes = (replacement ?? block.bytes).slice();
 	const view = viewOf(bytes);
 	for (const child of children ?? []) {
