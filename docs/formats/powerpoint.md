@@ -120,13 +120,32 @@ PowerPoint 2007 and later can store an OOXML copy next to a shape's binary recor
 - `document.masters` lists main, title, notes and handout masters with their texts, shapes and colour scheme.
 - `document.pictures` lists stored pictures with their format, bytes and number of uses. `picture.replace(bytes)` changes every use; `shape.replacePicture(bytes)` changes one. PNG, JPEG, BMP, EMF and placeable WMF are accepted.
 
+## Transitions and animations
+
+```ts
+const slide = document.addSlide();
+const box = slide.addTextBox({ bounds: { x: 320, y: 480, width: 3200, height: 960 }, text: 'First\rSecond' });
+const star = slide.addShape({ type: 'star5', bounds: { x: 3800, y: 480, width: 960, height: 960 } });
+slide.setTransition({ effect: 'push', direction: 'down', speed: 'fast', advanceAfterMs: 5000 });
+slide.addAnimation(box, { effect: 'wipe', direction: 'left', byParagraph: true });
+slide.addAnimation(star, { effect: 'spin', amount: 180, trigger: 'afterPrevious', delayMs: 250 });
+slide.addAnimation(star, { effect: 'fade', effectClass: 'exit' });
+slide.setAnimationTiming(3, { durationMs: 1200 });
+slide.moveAnimation(3, 2);
+```
+
+- `slide.transition` and `slide.setTransition(change)` cover the 97-2003 transition effects with direction, speed and automatic advance; `slide.hidden` skips the slide in a show. Newer effects are stored by PowerPoint as their nearest old one.
+- `slide.animations` lists effects in playing order. Entrances and exits: `appear`, `fly`, `blinds`, `dissolve`, `fade`, `split`, `wipe`, `zoom`. Emphasis: `growShrink`, `spin`, `transparency`, `fillColor`, `boldFlash`, `teeter`. Other effects are listed by number; they can be moved, retimed and removed.
+- `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
+
 ## Limits
 
 - Charts cannot be inserted.
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
-- Animated shapes cannot be deleted, and slides with embedded, linked or media objects cannot be duplicated.
+- Shapes inside a group cannot be animated, and motion paths cannot be added. Transition sounds are kept but not changed.
+- Slides with embedded, linked or media objects cannot be duplicated.
 - `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.
-- Charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
+- Charts, embedded objects and VBA are preserved but not modelled.
 - Encrypted PPT cannot produce a model.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 

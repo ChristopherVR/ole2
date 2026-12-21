@@ -169,6 +169,13 @@ export function textGroupEnd(records: readonly PptNode[], header: number): numbe
 	return end;
 }
 
+/** A replaced range, for records elsewhere that point into the text. */
+export interface TextMove {
+	start: number;
+	end: number;
+	length: number;
+}
+
 export class TextBody {
 	readonly textType: number;
 	text = '';
@@ -290,6 +297,7 @@ export class TextBody {
 		checkText(next);
 		if (next.length > MAX_TEXT) refuse('Text exceeds the supported length');
 		this.#moveAnchors(start, end, inserted.length, options.removeAnchors === true);
+		if (end > start || inserted) this.moves.push({ start, end, length: inserted.length });
 		const removed = end - start;
 		const charSource =
 			!removed && start > 0 && this.text[start - 1] !== '\r' ? start - 1 : start;
@@ -380,6 +388,8 @@ export class TextBody {
 	}
 	/** Action records that an edit removed from the text. */
 	readonly dropped: PptNode[] = [];
+	/** Replacements made so far, in order. */
+	readonly moves: TextMove[] = [];
 
 	#moveAnchors(start: number, end: number, inserted: number, remove: boolean): void {
 		const group = this.#group();

@@ -6,6 +6,7 @@
 
 import { OA } from '../record-types.js';
 import { allShapes, forgetShapes } from './drawing-ids.js';
+import { releaseAnimations } from './animations.js';
 import { releaseLinks } from './links.js';
 import { entryOf, LIST_SLIDES, outlineReference, removeOutlineText } from './outline.js';
 import { releasePictures } from './pictures.js';
@@ -65,12 +66,9 @@ export function deleteShape(session: EditSession, sheetId: number, shapeId: numb
 	}
 	const shapes = [...allShapes(found.unit)];
 	const removed = new Set(shapes.map(shapeIdOf));
-	for (const shape of shapes) {
-		const client = childOf(shape, OA.ClientData);
-		if (client && childOf(client, RT_ANIMATION_INFO)) refuse('Shape is animated');
-	}
+	releaseAnimations(session, sheetId, removed);
 	for (const { node, at } of shapeReferences(readTag(sheet, PPT10) ?? []))
-		if (removed.has(viewOf(node.data!).getUint32(at, true))) refuse('Shape is used by an animation or a review');
+		if (removed.has(viewOf(node.data!).getUint32(at, true))) refuse('Shape is used by a review');
 	const outline = shapes.flatMap((shape) => {
 		const reference = outlineReference(shape);
 		return reference ? [viewOf(reference.data!).getUint32(0, true)] : [];

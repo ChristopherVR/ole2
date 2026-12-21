@@ -22,13 +22,15 @@ import { readShapeLink, readTextLinks, releaseLinks, writeShapeLink, writeTextLi
 import { readHeaderFooter, writeHeaderFooter, type PptHeaderFooter, type PptHeaderFooterChange } from './ppt/edit/header-footer.js';
 import { addTable, borderOf, cellShapeId, editTable, isTable, keepTable, readTable } from './ppt/edit/tables.js';
 import { PptTable } from './ppt/table-model.js';
+import { clearAnimations, editAnimations, moveTextTargets, readAnimations, removeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
+import { isHidden, readTransition, setHidden, writeTransition, type PptTransition, type PptTransitionChange } from './ppt/edit/transitions.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
 import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
 import { groupShapes, restack, stackIndex, ungroupShape } from './ppt/edit/shape-arrange.js';
 import { addConnector, addPicture, addPreset, addTextBox, adjustmentProps, readAdjustments, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
 import { presetName } from './ppt/edit/shape-presets.js';
-import { anchorForFrame, findShape, FSP, placementOf, rotationOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
+import { anchorForFrame, findShape, shapeIdOf, FSP, placementOf, rotationOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
 import { addSlide, createNotes, deleteSlide, duplicateSlide, masterIdOf, moveSlide } from './ppt/edit/slide-structure.js';
 import { addTextBody, formatCharacters, formatParagraphs, locateText, shapeTextRef, sheetScheme, TEXT_MIRROR, TextFormats, type CharacterFormats, type ParagraphRecord, type TextRef, type TextTarget } from './ppt/edit/text-access.js';
 import { PptEditRefusal, checkText, refuse, type PptField, type PptTextField, type TextBody, type TextReplaceOptions } from './ppt/edit/text-body.js';
@@ -44,6 +46,8 @@ export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowActi
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
 export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-footer.js';
 export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
+export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect } from './ppt/edit/animations.js';
+export type { PptTransition, PptTransitionChange, PptTransitionDirection, PptTransitionEffect } from './ppt/edit/transitions.js';
 export type { PptMasterKind } from './ppt/edit/model.js';
 export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
 export type { PptPictureFormat } from './ppt/edit/pictures.js';
@@ -59,11 +63,17 @@ export interface PptReplaceTextOptions {
 }
 
 const PPT_CAPABILITIES = Object.freeze({
-	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
-	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
-	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'animations', 'embedded-objects', 'charts']),
+	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
+	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
+	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'embedded-objects', 'charts']),
 });
 
+/** Store a changed text and bring everything that points into it along. */
+function commitText(session: EditSession, { body, found, ref }: TextTarget): void {
+	body.commit();
+	releaseLinks(session, body.dropped);
+	if (found) moveTextTargets(session, ref.persistId, shapeIdOf(found.shape), body.moves, body.paragraphStarts());
+}
 const checkName = (value: string): string => {
 	if (typeof value !== 'string' || value.includes('\0')) refuse('Shape names and descriptions must be strings without null characters');
 	return value;
@@ -377,6 +387,24 @@ export class PptSlide {
 	get headerFooter(): PptHeaderFooter { return this.#live().view(session => readHeaderFooter(session, this.persistId)); }
 	/** Items that are left out stay as they are; `null` or `false` turns one off. */
 	setHeaderFooter(change: PptHeaderFooterChange): void { this.#live().edit('header and footer edit', session => writeHeaderFooter(session, this.persistId, change)); }
+	/** How the show moves to this slide, and when it moves on. */
+	get transition(): PptTransition { return this.#live().view(session => readTransition(session.read(this.persistId))); }
+	/** Values that are left out stay as they are; `{ effect: 'none' }` removes the effect. */
+	setTransition(change: PptTransitionChange): void { this.#live().edit('transition edit', session => writeTransition(session.edit(this.persistId, 'Slide'), { ...change })); }
+	/** Whether the slide show skips this slide. */
+	get hidden(): boolean { return this.#live().view(session => isHidden(session.read(this.persistId))); }
+	set hidden(value: boolean) { if (value !== this.hidden) this.#live().edit('transition edit', session => setHidden(session.edit(this.persistId, 'Slide'), value)); }
+	/** Animation effects in playing order; effects started by clicking a shape come last. */
+	get animations(): readonly PptAnimation[] { return this.#live().view(session => Object.freeze(readAnimations(session.read(this.persistId)))); }
+	addAnimation(shape: PptShape, options: PptAnimationOptions): void {
+		if (shape.persistId !== this.persistId) throw new UnsupportedOle2EditError('Animated shape is not on this slide');
+		this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.add(shape.shapeId, { ...options })));
+	}
+	/** Change when an effect starts and how long it takes. `index` is its position in `animations`. */
+	setAnimationTiming(index: number, change: PptAnimationTiming): void { this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.retime(index, { ...change }))); }
+	moveAnimation(from: number, to: number): void { this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.move(from, to))); }
+	removeAnimation(index: number): void { this.#live().edit('animation edit', session => removeAnimation(session, this.persistId, index)); }
+	clearAnimations(): void { this.#live().edit('animation edit', session => clearAnimations(session, this.persistId)); }
 	createNotes(text = ''): PptNotes { return this.#live().createNotes(text); }
 }
 
@@ -658,7 +686,7 @@ export class PptDocument extends Ole2DocumentBase {
 		this.#mirrorPolicy = value;
 	}
 	get unsupported(): readonly string[] {
-		return Object.freeze(['animations', 'embedded-objects', 'charts', ...(this.#current().notesDiagnostic ? ['notes-decoding'] : []),
+		return Object.freeze(['embedded-objects', 'charts', ...(this.#current().notesDiagnostic ? ['notes-decoding'] : []),
 			...(this.#current().slides.some(slide => slide.shapes.some(shape => shape.textReference === 'unresolved' && shape.outlineIndex === undefined)) ? ['unresolved-outline-shape-text'] : [])]);
 	}
 	get slides(): readonly PptSlide[] { return this.#list('slides', () => this.#current().slides.map(sheet => this.#slide(sheet))); }
@@ -871,7 +899,7 @@ export class PptDocument extends Ole2DocumentBase {
 	#textHost(ref: TextRef, atom: TextHost['atom'], setText: (value: string) => void): TextHost {
 		const edit = (what: string, change: (session: EditSession, target: TextTarget) => void) => { atom(); this.#apply(what, session => {
 			const target = locateText(session, ref, true);
-			change(session, target); target.body.commit(); releaseLinks(session, target.body.dropped);
+			change(session, target); commitText(session, target);
 			if (target.found && session.dirty) session.releaseMirrors(target.found, TEXT_MIRROR);
 		}); };
 		let formats: { revision: number; value: TextFormats } | undefined;
@@ -938,7 +966,7 @@ export class PptDocument extends Ole2DocumentBase {
 		this.#apply('text edit', session => {
 			const target = locateText(session, ref, true);
 			if (target.found) session.releaseMirrors(target.found, TEXT_MIRROR);
-			target.body.setText(value); target.body.commit();
+			target.body.setText(value); commitText(session, target);
 		});
 	}
 
@@ -1014,7 +1042,7 @@ export class PptDocument extends Ole2DocumentBase {
 					session.releaseMirrors(findShape(session.edit(persistId, 'Text owning'), shapeId), TEXT_MIRROR);
 					addTextBody(session, persistId, shapeId);
 					const target = locateText(session, { slideId: id, persistId, shapeId }, true);
-					target.body.setText(value); target.body.commit();
+					target.body.setText(value); commitText(session, target);
 				});
 			},
 			remove: () => { read(); this.#apply('shape edit', session => deleteShape(session, persistId, shapeId)); },
