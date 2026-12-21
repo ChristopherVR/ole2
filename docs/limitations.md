@@ -61,7 +61,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Visio (VSD)
 
-- Binary version 11 only. Earlier versions are not decoded.
+- Binary version 11 only. Earlier versions are not decoded: Visio 16 cannot save them, so there is nothing to verify a reader against.
 - Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles. User, property, action and connection-point rows are kept but not exposed.
 - Shapes, pages, geometry rows, styles, fonts and pictures can be neither added nor removed. Polyline and NURBS point lists are read-only.
 - Text can change to any length, but only where a shape stores its own text; text fields can be neither added nor removed. Edited blocks are limited to 8 MiB.

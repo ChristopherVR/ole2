@@ -69,6 +69,14 @@ const SECTION_RECORDS = new Map([
 	[0xf3, { list: 0x6d, record: 0xb6, named: true }],
 ]);
 
+/** Shapes of a page share one block, which is never changed after it is decoded. */
+const blockChunks = new WeakMap<VsdBlock, readonly VsdChunk[]>();
+function chunksOf(block: VsdBlock): readonly VsdChunk[] {
+	let chunks = blockChunks.get(block);
+	if (!chunks) blockChunks.set(block, (chunks = readVsdChunks(block.bytes)));
+	return chunks;
+}
+
 interface CellRecord {
 	readonly chunk: VsdChunk;
 	readonly data: Uint8Array;
@@ -112,7 +120,7 @@ export class VsdSheet {
 		const location = shape.headerRecord;
 		if (!location) throw new VsdError('unsupported-shape-record');
 		this.block = location.block;
-		const all = readVsdChunks(this.block.bytes);
+		const all = chunksOf(this.block);
 		const index = all.findIndex((chunk) => chunk.start === location.offset);
 		if (index < 0) throw new VsdError('unsupported-shape-record');
 		this.header = all[index]!;

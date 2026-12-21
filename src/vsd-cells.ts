@@ -204,7 +204,7 @@ export function changeVsdCells(
 			added.push(block);
 		} else output[mask]! |= 1 << (cell & 7);
 	}
-	const kept = [output.subarray(0, first)];
+	const kept: Uint8Array[] = [output.subarray(0, first)];
 	for (const block of blocks) {
 		if (block.kind === 2 && dropped.has(block.cell)) continue;
 		kept.push(output.subarray(block.offset, block.offset + block.length));
