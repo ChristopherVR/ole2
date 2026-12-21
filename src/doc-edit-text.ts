@@ -64,7 +64,7 @@ function segments(old: string, base: number, text: string): Segment[] {
 }
 
 /** Combine edits that each work on the result of the one before. */
-function chain(src: EditSource, steps: ReadonlyArray<(s: EditSource) => EditOutcome>): EditOutcome {
+export function chain(src: EditSource, steps: ReadonlyArray<(s: EditSource) => EditOutcome>): EditOutcome {
 	let current = src;
 	let result: EditOutcome = { bytes: src.bytes, text: src.ctx.text, moves: [] };
 	steps.forEach((step, i) => {

@@ -190,6 +190,13 @@ describe('DOC text edits in every story', () => {
 		expect(again(doc).paragraphs.map((p) => p.runs.every((r) => r.format!.italic === true))).toStrictEqual([true, true, true]);
 	});
 
+	it('refuses text in the empty paragraph that closes a text box, which Word would not show', () => {
+		const bytes = load('structure-textbox'), { extents, text } = openStoryContext(bytes);
+		const end = extents.textboxes.start + extents.textboxes.length;
+		expect(text[end - 1]).toBe('\r');
+		expectRefused(bytes, (d) => d.replaceRange(end - 1, end - 1, 'lost'), 'closing-paragraph');
+	});
+
 	it('stays consistent over a long series of mixed edits in every fixture story', () => {
 		for (const name of ['structure-notes', 'structure-headers', 'structure-table-nested', 'objects']) {
 			const doc = open(name);
@@ -204,7 +211,7 @@ describe('DOC text edits in every story', () => {
 					doc.replaceRange(at, end, value);
 					expect(openStoryContext(doc.serialize()).text).toBe(text.slice(0, at) + value + text.slice(end));
 				} catch (error) {
-					expect((error as { reason: string }).reason).toMatch(/^(container-mark|table-|field-structure|note-|comment-|drawing-)/u);
+					expect((error as { reason: string }).reason).toMatch(/^(container-mark|closing-paragraph|table-|field-structure|note-|comment-|drawing-)/u);
 					expect(Buffer.compare(doc.serialize(), bytes)).toBe(0);
 				}
 			}

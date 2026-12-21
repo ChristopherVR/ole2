@@ -7,7 +7,7 @@
  */
 import { applyCharSprm } from './doc-char-props.js';
 import type { DocCharProps, DocFontNames } from './doc-char-props.js';
-import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
+import type { DocBorderInput, DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
 import { refuse } from './doc-edit-error.js';
 import { prl, prl16 } from './doc-edit-prl.js';
 import type { PrlEdit } from './doc-edit-prl.js';
@@ -15,18 +15,18 @@ import type { DocParaProps, DocTabStop } from './doc-para-props.js';
 
 const invalid = (): never => refuse('invalid-formatting');
 
-function integer(value: unknown, min: number, max: number): number {
+export function integer(value: unknown, min: number, max: number): number {
 	if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) return invalid();
 	return value;
 }
 
-function flag(value: unknown): number {
+export function flag(value: unknown): number {
 	if (typeof value !== 'boolean') return invalid();
 	return value ? 1 : 0;
 }
 
 /** COLORREF bytes for `RRGGBB` or `auto`. */
-function color(value: unknown): number[] {
+export function colorRef(value: unknown): number[] {
 	if (value === undefined || value === 'auto') return [0, 0, 0, 0xff];
 	if (typeof value !== 'string' || !/^[0-9a-f]{6}$/iu.test(value)) return invalid();
 	return [0, 2, 4].map((at) => parseInt(value.slice(at, at + 2), 16)).concat(0);
@@ -73,13 +73,13 @@ export function characterEdits(change: DocCharacterFormatChange, ctx: CharacterF
 	for (const [key, opcode] of Object.entries(TOGGLES) as [keyof typeof TOGGLES, number][])
 		set([opcode], change[key], () => prl(opcode, flag(change[key])));
 	set([0x2a3e], change.underline, () => prl(0x2a3e, codeOf(0x2a3e, 'underline', change.underline, 0x2b)));
-	set([0x6877], change.underlineColor, () => prl(0x6877, ...color(change.underlineColor)));
+	set([0x6877], change.underlineColor, () => prl(0x6877, ...colorRef(change.underlineColor)));
 	set([0x2a48], change.verticalAlign, () => prl(0x2a48, change.verticalAlign === 'baseline' ? 0 : codeOf(0x2a48, 'verticalAlign', change.verticalAlign, 2)));
 	set([0x4a43], change.sizePt, () => {
 		if (typeof change.sizePt !== 'number') return invalid();
 		return prl16(0x4a43, integer(change.sizePt * 2, 2, 3276));
 	});
-	set([0x6870, 0x2a42], change.color, () => prl(0x6870, ...color(change.color)));
+	set([0x6870, 0x2a42], change.color, () => prl(0x6870, ...colorRef(change.color)));
 	set([0x2a0c], change.highlight, () => prl(0x2a0c, change.highlight === 'none' ? 0 : codeOf(0x2a0c, 'highlight', change.highlight, 16)));
 	set([0x8840], change.spacingTwips, () => prl16(0x8840, integer(change.spacingTwips, -31680, 31680)));
 	set([0x4845], change.positionPt, () => {
@@ -107,6 +107,14 @@ const OTHER_CHARACTER_KEYS = new Set([
 	'styleId', 'underline', 'underlineColor', 'verticalAlign', 'sizePt', 'color', 'highlight', 'spacingTwips', 'positionPt',
 	'scalePercent', 'kerningPt', 'font',
 ]);
+
+/** Brc: colour, width in eighths of a point, line type, distance from text and effects. */
+export function borderOperand(b: DocBorderInput): number[] {
+	return [
+		...colorRef(b.color), integer(Math.round(b.widthPt * 8), 0, 255), integer(b.type, 0, 0xe3),
+		integer(b.spacePt ?? 0, 0, 31) | (b.shadow ? 0x20 : 0) | (b.frame ? 0x40 : 0), 0,
+	];
+}
 
 const PARAGRAPH_FLAGS = {
 	keepTogether: 0x2405, keepWithNext: 0x2406, pageBreakBefore: 0x2407, noLineNumbers: 0x240c, noAutoHyphen: 0x242a,
@@ -195,15 +203,14 @@ export function paragraphEdits(change: DocParagraphFormatChange, ctx: ParagraphF
 	set([0xc60d, 0xc615], change.tabs, () => tabEdit(change.tabs!, ctx.style.tabs ?? []));
 	set([0xc64d, 0x442d], change.shading, () => {
 		const s = change.shading!;
-		return prl(0xc64d, 10, ...color(s.foreground), ...color(s.background), ...word(integer(s.pattern, 0, 62)));
+		return prl(0xc64d, 10, ...colorRef(s.foreground), ...colorRef(s.background), ...word(integer(s.pattern, 0, 62)));
 	});
 	if (change.borders === null) out.push({ remove: Object.values(EDGES).flat() });
 	else if (change.borders !== undefined) {
 		if (typeof change.borders !== 'object' || Object.keys(change.borders).some((k) => !(k in EDGES))) invalid();
 		for (const [edge, opcodes] of Object.entries(EDGES) as [keyof typeof EDGES, readonly [number, number]][]) {
 			const b = change.borders[edge];
-			set([...opcodes], b, () => prl(opcodes[0], 8, ...color(b!.color), integer(Math.round(b!.widthPt * 8), 0, 255),
-				integer(b!.type, 0, 0xe3), (integer(b!.spacePt ?? 0, 0, 31)) | (b!.shadow ? 0x20 : 0) | (b!.frame ? 0x40 : 0), 0));
+			set([...opcodes], b, () => prl(opcodes[0], 8, ...borderOperand(b!)));
 		}
 	}
 	return out;

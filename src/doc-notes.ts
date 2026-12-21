@@ -25,6 +25,8 @@ export interface DocComment {
 	readonly initials: string | undefined;
 	/** `YYYY-MM-DDTHH:MM:00` local time when the file records a date. */
 	readonly date: string | undefined;
+	/** Main-story CPs of the commented text; absent for a comment on a point. */
+	readonly scope?: { readonly cpStart: number; readonly cpEnd: number };
 	readonly range: DocStoryRange;
 }
 
@@ -94,6 +96,22 @@ export function decodeDttm(v: number): string | undefined {
 	return `${p(1900 + yr, 4)}-${p(mon)}-${p(dom)}T${p(hr)}:${p(mint)}:00`;
 }
 
+/** Commented ranges by comment tag: annotation bookmarks whose names are tags (SttbfAtnBkmk, 2.9.277). */
+function readCommentScopes(ctx: StoryContext): ReadonlyMap<number, { cpStart: number; cpEnd: number }> {
+	const out = new Map<number, { cpStart: number; cpEnd: number }>();
+	const starts = ctx.plc(42, 4);
+	const limits = ctx.plc(43, 0);
+	const tags = ctx.pair(37);
+	if (!starts || !limits || tags.lcb !== 6 + starts.count * 12 || tags.fc > ctx.table.length - tags.lcb) return out;
+	const tv = new DataView(ctx.table.buffer, ctx.table.byteOffset, ctx.table.byteLength);
+	for (let i = 0; i < starts.count; i++) {
+		const cpStart = starts.cps[i]!;
+		const cpEnd = limits.cps[tv.getUint16(starts.dataAt(i), true)];
+		if (cpEnd !== undefined && cpEnd >= cpStart && cpEnd <= ctx.extents.main.length) out.set(tv.getInt32(tags.fc + 6 + i * 12 + 4, true), { cpStart, cpEnd });
+	}
+	return out;
+}
+
 export function readComments(ctx: StoryContext): DocComment[] {
 	const refs = ctx.plc(4, 30);
 	const txt = ctx.plc(5, 0);
@@ -103,6 +121,7 @@ export function readComments(ctx: StoryContext): DocComment[] {
 	const extra = ctx.pair(112);
 	const stride = refs.count > 0 ? extra.lcb / refs.count : 0;
 	const extraOk = Number.isInteger(stride) && stride >= 4 && extra.fc <= ctx.table.length - extra.lcb;
+	const scopes = readCommentScopes(ctx);
 	const out: DocComment[] = [];
 	for (let i = 0; i < refs.count; i++) {
 		if (i + 1 >= txt.cps.length) {
@@ -114,12 +133,14 @@ export function readComments(ctx: StoryContext): DocComment[] {
 		let initials = '';
 		for (let c = 0; c < cch; c++) initials += String.fromCharCode(tv.getUint16(at + 2 + c * 2, true));
 		const ibst = tv.getUint16(at + 20, true);
+		const scope = scopes.get(tv.getInt32(at + 26, true));
 		out.push({
 			index: i,
 			refCp: refs.cps[i]!,
 			author: owners[ibst],
 			initials: initials || undefined,
 			date: extraOk ? decodeDttm(tv.getUint32(extra.fc + i * stride, true)) : undefined,
+			...(scope ? { scope } : {}),
 			range: ctx.range('comments', txt.cps[i]!, txt.cps[i + 1]!),
 		});
 	}

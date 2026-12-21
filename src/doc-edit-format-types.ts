@@ -9,6 +9,16 @@ import type { DocBorder } from './doc-brc.js';
 import type { DocFontNames, DocUnderlineKind } from './doc-char-props.js';
 import type { DocAlignment, DocBorders, DocLineSpacing, DocTabStop } from './doc-para-props.js';
 
+/** A border line: `type` is a BrcType such as 1 (single) or 3 (double). */
+export type DocBorderInput = Pick<DocBorder, 'type' | 'widthPt'> & Partial<DocBorder>;
+
+/** `pattern` 0 with a `background` is a plain fill. Colours are `RRGGBB` or `auto`. */
+export interface DocShadingInput {
+	pattern: number;
+	foreground?: string | undefined;
+	background?: string | undefined;
+}
+
 /** Direct character formatting to set. */
 export interface DocCharacterFormatChange {
 	bold?: boolean | null;
@@ -69,9 +79,8 @@ export interface DocParagraphFormatChange {
 	/** List level 0 to 8. */
 	ilvl?: number | null;
 	/** Edges to set; an edge set to `null` loses its direct border. */
-	borders?: { [K in keyof DocBorders]?: Pick<DocBorder, 'type' | 'widthPt'> & Partial<DocBorder> | null } | null;
-	/** `pattern` 0 with a `background` is a plain fill. */
-	shading?: { pattern: number; foreground?: string | undefined; background?: string | undefined } | null;
+	borders?: { [K in keyof DocBorders]?: DocBorderInput | null } | null;
+	shading?: DocShadingInput | null;
 	/** The complete list of tab stops the paragraph should have. */
 	tabs?: readonly DocTabStop[] | null;
 }

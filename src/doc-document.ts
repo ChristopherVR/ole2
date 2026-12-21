@@ -5,9 +5,10 @@ import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditableNote,
-	DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
+	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableHeaderFooter, DocEditableNote,
+	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
+import type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
 import { deleteParagraph, directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
 import { paragraphAt } from './doc-edit-source.js';
@@ -76,10 +77,11 @@ const DOC_CAPABILITIES = Object.freeze({
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
 		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
+		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting',
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Notes, comments, text boxes, sections, tables and columns cannot be created or deleted; table rows can.',
+		'Text boxes, drawings, pictures, sections, fields, tables and columns cannot be created or deleted.',
 		'Fields are never calculated. Setting a field result stores the text; Word replaces it when it updates the field.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
 		'A populated position table that MS-DOC reserves, or a glossary document, refuses text changes.',
@@ -260,6 +262,21 @@ export class DocDocument extends Ole2DocumentBase {
 	formatParagraphs(cpStart: number, cpEnd: number, change: DocParagraphFormatChange): void {
 		this.#edit((src) => formatParagraphs(src, cpStart, cpEnd, change));
 	}
+	/** List definitions with their nine levels. */
+	get lists(): readonly DocEditableList[] { return docHandles.lists(this.#editor); }
+	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
+	/** Odd and even pages have separate headers and footers. */
+	get facingPages(): boolean { return docHandles.facingPages(this.#editor); }
+	set facingPages(value: boolean) { docHandles.setFacingPages(this.#editor, value); }
+
+	/** Add an automatically numbered footnote whose mark goes before the main-story character at `cp`. */
+	addFootnote(cp: number, text: string): DocEditableNote { return docHandles.addNote(this.#editor, 'footnotes', cp, text); }
+	addEndnote(cp: number, text: string): DocEditableNote { return docHandles.addNote(this.#editor, 'endnotes', cp, text); }
+	/** Comment on the main-story characters `[cpStart, cpEnd)`; equal positions comment on a point. */
+	addComment(cpStart: number, cpEnd: number, text: string, options: DocNewCommentOptions = {}): DocEditableComment {
+		return docHandles.addComment(this.#editor, cpStart, cpEnd, text, options);
+	}
+
 	/** Add a bookmark over absolute CPs `[cpStart, cpEnd)` of one story. */
 	addBookmark(name: string, cpStart: number, cpEnd: number = cpStart): DocEditableBookmark {
 		return docHandles.addBookmark(this.#editor, name, cpStart, cpEnd);

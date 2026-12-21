@@ -28,6 +28,8 @@ import type { DocStoryId, StoryContext } from './doc-story.js';
 import { structureFromContext } from './doc-structure.js';
 import type { DocStructure } from './doc-structure.js';
 import { unwrapDocBytes } from './ole-document-doc-cfb.js';
+import { readCompoundFileStream } from './ole2-stream-edit.js';
+import { resizeCompoundFileStream } from './ole2-stream-resize.js';
 import { buildBteTableBytes, parseBteTable } from './ole-document-doc-fkp.js';
 import { buildClxBytes, encodePieceText } from './ole-document-doc-pieces.js';
 import type { DocPiece } from './ole-document-doc-pieces.js';
@@ -68,6 +70,8 @@ export interface EditSource {
 	readonly paragraphs: readonly DocFormatParagraph[];
 	/** CPs of marks that end a section, note, header, comment, text box or story. */
 	readonly marks: ReadonlySet<number>;
+	/** CPs of the empty paragraphs that follow the content of stories, headers and text boxes. */
+	readonly guards: ReadonlySet<number>;
 	readonly warnings: readonly string[];
 }
 
@@ -80,7 +84,7 @@ export function openEditSource(bytes: Uint8Array, base: Uint8Array = bytes): Edi
 	const bookmarks = readDocBookmarks(ctx);
 	const paragraphs = STORY_ORDER.flatMap((s) => formatting.stories[s] ?? []);
 	return {
-		bytes, base, ctx, formatting, structure, fields, bookmarks, paragraphs, marks: containerMarks(ctx),
+		bytes, base, ctx, formatting, structure, fields, bookmarks, paragraphs, ...containerMarks(ctx),
 		warnings: [...new Set([...ctx.warnings, ...formatting.warnings, ...structure.warnings])],
 	};
 }
@@ -187,22 +191,35 @@ const STORY_LENGTH_FIELD: Readonly<Record<DocStoryId, number>> = {
 /**
  * Write one edit: `content` replaces whole paragraphs, `change` says which
  * characters that moves (absent for formatting only), `tables` replaces or
- * unlinks further tables. Returns a new file; the source is untouched.
+ * unlinks further tables, `tail` is stored at {@link tailOffset} of the document
+ * stream (only without `content`), `data` replaces the `Data` stream, and
+ * `trailing` is stored right after a table without counting in its size.
+ * Returns a new file; the source is untouched.
  */
-export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?: CpEdit; tables?: TableUpdates }): Uint8Array {
+export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?: CpEdit; tables?: TableUpdates; tail?: Uint8Array; data?: Uint8Array; trailing?: ReadonlyMap<number, Uint8Array> }): Uint8Array {
 	const { ctx } = src;
 	const updates: TableUpdates = edit.change ? shiftCpTables(ctx, edit.change) : new Map();
 	for (const [index, bytes] of edit.tables ?? []) updates.set(index, bytes);
 	let word = ctx.word.slice();
 	if (edit.content) word = appendContent(src, edit.content, updates);
+	if (edit.tail) {
+		word = concatBytes([ctx.word, new Uint8Array(tailOffset(ctx) - ctx.word.length), edit.tail]);
+		new DataView(word.buffer).setUint32(ctx.fib.cbMacOffset, word.length, true);
+	}
 	const view = new DataView(word.buffer, word.byteOffset, word.byteLength);
 	if (edit.change) {
 		const field = ctx.fib.fibRgFcLcbOffset - 2 - 22 * 4 + STORY_LENGTH_FIELD[edit.change.story] * 4;
 		view.setInt32(field, view.getInt32(field, true) + edit.change.inserted - edit.change.removed, true);
 	}
-	const table = writeTables(ctx, updates, view);
+	const table = writeTables(ctx, updates, view, edit.trailing);
 	const container = unwrapDocBytes(src.base) ?? refuse('invalid-document');
-	return container.rewrap(word, table);
+	const bytes = container.rewrap(word, table);
+	// The container is the original one, so data from earlier edits has to be stored again too.
+	const data = edit.data ?? ctx.data;
+	const stored = readCompoundFileStream(src.base, ['Data']);
+	if (!data || !stored || (data.length === stored.length && data.every((v, i) => v === stored[i]))) return bytes;
+	const resized = resizeCompoundFileStream(bytes, ['Data'], data);
+	return resized.ok ? resized.bytes : refuse(`container-${resized.reason}`);
 }
 
 /**
@@ -216,9 +233,12 @@ function closingMark(src: EditSource, content: BlockEdit): EditBlock | undefined
 	const main = ctx.extents.main.length;
 	const paragraph = content.block.paragraphs.at(-1);
 	const run = content.block.runs.at(-1);
-	if (content.end !== main || !paragraph || !run || stories === main || ctx.text.length !== stories + 1 || !ctx.text.endsWith('\r')) return undefined;
+	if (content.start >= main || content.end !== main || !paragraph || !run || stories === main || ctx.text.length !== stories + 1 || !ctx.text.endsWith('\r')) return undefined;
 	return { text: '\r', runs: [{ length: 1, grpprl: run.grpprl }], paragraphs: [{ ...paragraph, length: 1 }] };
 }
+
+/** Where data appended to the document stream starts. */
+export const tailOffset = (ctx: StoryContext): number => ctx.word.length + (ctx.word.length & 1);
 
 /** Append text and formatting pages, and queue the new piece and page tables. */
 function appendContent(src: EditSource, content: BlockEdit, updates: TableUpdates): Uint8Array {
@@ -233,7 +253,7 @@ function appendContent(src: EditSource, content: BlockEdit, updates: TableUpdate
 	} : content.block;
 	const { bytes, compressed } = encodePieceText(block.text);
 	const unit = compressed ? 1 : 2;
-	const fc = ctx.word.length + (ctx.word.length & 1);
+	const fc = tailOffset(ctx);
 	const fcEnd = fc + bytes.length;
 	const rows = (items: ReadonlyArray<{ length: number; blob: Uint8Array }>): FkpRow[] => {
 		let at = fc;
@@ -282,7 +302,7 @@ function appendContent(src: EditSource, content: BlockEdit, updates: TableUpdate
 }
 
 /** Store rewritten tables: in place when the size is unchanged and nothing else points there, else at the end. */
-function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView): Uint8Array {
+function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView, trailing: ReadonlyMap<number, Uint8Array> = new Map()): Uint8Array {
 	const pairs = Array.from({ length: ctx.fib.fibRgFcLcbCount }, (_, i) => ctx.pair(i));
 	const glossary = word.getUint16(8, true) !== 0; // pnNext: a second FIB shares the table stream
 	const shared = (index: number) => glossary || pairs.some((p, i) => i !== index && !NOT_A_TABLE.has(i) && p.lcb > 0 &&
@@ -297,7 +317,8 @@ function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView): 
 			word.setUint32(slot + 4, 0, true);
 			continue;
 		}
-		if (bytes.length === at.lcb && !shared(index)) {
+		const extra = trailing.get(index);
+		if (!extra && bytes.length === at.lcb && !shared(index)) {
 			table.set(bytes, at.fc);
 			continue;
 		}
@@ -309,6 +330,10 @@ function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView): 
 		word.setUint32(slot + 4, bytes.length, true);
 		parts.push(bytes);
 		end += bytes.length;
+		if (extra) {
+			parts.push(extra);
+			end += extra.length;
+		}
 	}
 	return parts.length ? concatBytes([table, ...parts]) : table;
 }

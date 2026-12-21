@@ -161,6 +161,14 @@ function applyCellSprms(sprms: readonly DocRawSprm[], cells: MutableCell[]): voi
 					});
 				}
 				break;
+			case 0xd62f: // sprmTSetBrc: itcFirst, itcLim, edges, Brc
+				for (const c of range(o[0]!, o[1]!)) {
+					const b = readBrc(o, 3);
+					SIDES.forEach((side, k) => {
+						if (o[2]! & (1 << k)) setBorder(c, side, b);
+					});
+				}
+				break;
 			case 0xd62b: // sprmTVertMerge: itc, flags
 				if (cells[o[0]!]) cells[o[0]!]!.vertMerge = o[1] === 1 ? 'continue' : o[1] === 3 ? 'restart' : undefined;
 				break;
@@ -180,6 +188,9 @@ function applyCellSprms(sprms: readonly DocRawSprm[], cells: MutableCell[]): voi
 				const shd = readShd(s.operand, i * 10);
 				if (shd) cells[i]!.shading = shd;
 			}
+		} else if (s.opcode === 0xd62d) {
+			// sprmTSetShd: itcFirst, itcLim, Shd
+			for (const c of range(s.operand[0]!, s.operand[1]!)) c.shading = readShd(s.operand, 2);
 		}
 	}
 }

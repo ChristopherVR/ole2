@@ -19,6 +19,14 @@ import { openEditSource, paragraphIndexAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { formatStyle } from './doc-edit-styles.js';
 import type { StyleChange } from './doc-edit-styles.js';
+import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
+import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
+import { formatListLevel } from './doc-edit-lists.js';
+import type { DocListLevelFormatChange } from './doc-edit-lists.js';
+import type { DocListLevel } from './doc-lists.js';
+import { addComment, addNote, removeNote } from './doc-edit-notes.js';
+import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
+import type { DocSection } from './doc-sections.js';
 import { setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
@@ -91,6 +99,7 @@ export interface DocEditableCell extends DocEditableContainer {
 	readonly rowSpan: number;
 	readonly props: DocCellProps | undefined;
 	readonly tables: readonly DocEditableTable[];
+	setFormat(change: DocCellFormatChange): void;
 }
 
 export interface DocEditableRow {
@@ -100,6 +109,7 @@ export interface DocEditableRow {
 	insertBefore(texts?: readonly string[]): void;
 	insertAfter(texts?: readonly string[]): void;
 	remove(): void;
+	setFormat(change: DocRowFormatChange): void;
 }
 
 export interface DocEditableTable {
@@ -122,13 +132,40 @@ export interface DocEditableNote extends DocEditableContainer {
 	/** Main-story CP of the reference mark. */
 	readonly refCp: number;
 	readonly autoNumbered: boolean;
+	/** Delete the note and its reference mark. */
+	remove(): void;
 }
 
 export interface DocEditableComment extends DocEditableContainer {
 	readonly refCp: number;
 	readonly author: string | undefined;
 	readonly initials: string | undefined;
+	/** Main-story CPs of the commented text; absent for a comment on a point. */
+	readonly scope: { readonly cpStart: number; readonly cpEnd: number } | undefined;
 	readonly date: string | undefined;
+	/** Delete the comment, its reference mark and its range. */
+	remove(): void;
+}
+
+export interface DocEditableListLevel {
+	readonly level: number;
+	readonly properties: DocListLevel;
+	/** Changes every paragraph that uses this level of the list. */
+	setFormat(change: DocListLevelFormatChange): void;
+}
+
+/** A list definition; `paragraph.format.numbering` leads to it through `readDocModel(...).lists.overrides`. */
+export interface DocEditableList {
+	readonly index: number;
+	readonly lsid: number;
+	readonly levels: readonly DocEditableListLevel[];
+}
+
+export interface DocEditableSection {
+	readonly index: number;
+	/** Page setup with defaults filled in, and the section's position. */
+	readonly properties: DocSection;
+	setFormat(change: DocSectionFormatChange): void;
 }
 
 export interface DocEditableTextBox extends DocEditableContainer {
@@ -220,13 +257,13 @@ export class DocEditor {
 	}
 
 	/** Build, re-read and check a candidate, then commit it. On any problem the document is unchanged. */
-	apply(operation: (src: EditSource) => EditOutcome, bookmarkDelta = 0): void {
+	apply(operation: (src: EditSource) => EditOutcome, expected: ItemCounts = {}): void {
 		guarded(() => {
 			const src = this.source();
 			const outcome = operation(src);
 			if (outcome.bytes === src.bytes) return;
 			const next = openEditSource(outcome.bytes, src.base);
-			verify(src, next, outcome, bookmarkDelta);
+			verify(src, next, outcome, expected);
 			const before = this.revision;
 			this.#host.commit(outcome.bytes);
 			if (this.revision === before) return;
@@ -271,15 +308,18 @@ export class DocEditor {
 	}
 }
 
-function verify(src: EditSource, next: EditSource, outcome: EditOutcome, bookmarkDelta: number): void {
+/** Items an edit is meant to add (or remove, when negative). */
+type ItemCounts = Partial<Record<NoteKind | 'bookmarks', number>>;
+
+function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expected: ItemCounts): void {
 	const ends = (s: string) => count(s, '\u0015');
 	const known = new Set(src.warnings);
 	if (next.ctx.text !== outcome.text) refuse('verification-text');
 	if (next.warnings.some((w) => !known.has(w))) refuse('verification-structure');
 	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
-	if (next.bookmarks.length - src.bookmarks.length !== bookmarkDelta) refuse('verification-bookmarks');
+	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
 	for (const key of ['sections', 'footnotes', 'endnotes', 'comments', 'textboxes', 'headersFooters'] as const) {
-		if (next.structure[key].length !== src.structure[key].length) refuse(`verification-${key}`);
+		if (next.structure[key].length - src.structure[key].length !== ((expected as Record<string, number>)[key] ?? 0)) refuse(`verification-${key}`);
 	}
 }
 
@@ -419,7 +459,7 @@ function allTables(tables: readonly DocTable[]): DocTable[] {
 	return out;
 }
 
-interface CellPlace { readonly cell: DocTableCell; readonly base: number }
+interface CellPlace { readonly cell: DocTableCell; readonly row: DocTableRow; readonly base: number }
 interface RowPlace { readonly row: DocTableRow; readonly table: DocTable; readonly base: number }
 
 class CellHandle extends ContainerHandle implements DocEditableCell {
@@ -430,7 +470,7 @@ class CellHandle extends ContainerHandle implements DocEditableCell {
 			const at = editor.followCharacter(mark, revision);
 			for (const table of allTables(src.structure.tables)) {
 				const base = src.ctx.extents[table.story].start;
-				for (const row of table.rows) for (const cell of row.cells) if (base + cell.markCp === at) return { cell, base };
+				for (const row of table.rows) for (const cell of row.cells) if (base + cell.markCp === at) return { cell, row, base };
 			}
 			return refuse('stale-cell');
 		};
@@ -445,6 +485,16 @@ class CellHandle extends ContainerHandle implements DocEditableCell {
 	get rowSpan() { return this.editor.read((src) => this.#find(src).cell.rowSpan); }
 	get props() { return this.editor.read((src) => this.#find(src).cell.props); }
 	get tables() { return this.editor.read((src) => Object.freeze(this.#find(src).cell.nestedTables.map((t) => tableHandle(this.editor, src, t)))); }
+	setFormat(change: DocCellFormatChange): void {
+		this.editor.apply((src) => {
+			const { cell, row, base } = this.#find(src);
+			// Cells merged into their left neighbour have a definition but no mark.
+			const defs = (row.props ?? refuse('unreadable-row')).cells.flatMap((c, i) => (c.horzMerge === 'continue' ? [] : [i]));
+			if (defs.length !== row.cells.length) refuse('unreadable-row');
+			const at = row.cells.indexOf(cell);
+			return formatCell(src, base + row.markCp, defs[at]!, defs[at + 1] ?? row.props!.cells.length, change);
+		});
+	}
 }
 
 function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
@@ -481,6 +531,13 @@ function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
 				if (place.row.cells.some((c) => c.rowSpan > 1)) refuse('merged-cells');
 				if (place.table.level > 1 && place.table.rows.length === 1) refuse('only-row');
 				return deleteRow(src, range(place));
+			});
+		},
+		setFormat(change: DocRowFormatChange) {
+			editor.apply((src) => {
+				const place = find(src);
+				if (!place.row.props) refuse('unreadable-row');
+				return formatRow(src, place.base + place.row.markCp, change);
 			});
 		},
 	});
@@ -522,29 +579,47 @@ class HeaderFooterHandle extends ContainerHandle implements DocEditableHeaderFoo
 	override get paragraphs() { return this.empty ? Object.freeze([]) : super.paragraphs; }
 }
 
+/** Follows a note or comment by its reference mark. */
+function noteFinder<K extends NoteKind>(editor: DocEditor, key: K, refCp: number) {
+	const { revision } = editor;
+	return (src: EditSource): EditSource['structure'][K][number] => {
+		const at = editor.followCharacter(refCp, revision);
+		return (src.structure[key] as readonly EditSource['structure'][K][number][]).find((n) => n.refCp === at) ?? refuse('stale-note');
+	};
+}
+
 class NoteHandle extends ContainerHandle implements DocEditableNote {
 	readonly #key: 'footnotes' | 'endnotes';
-	readonly #index: number;
-	constructor(editor: DocEditor, key: 'footnotes' | 'endnotes', index: number) {
-		super(editor, (src) => rangeExtent(src.structure[key][index]!.range, false));
+	readonly #find: (src: EditSource) => EditSource['structure']['footnotes'][number];
+	constructor(editor: DocEditor, key: 'footnotes' | 'endnotes', refCp: number) {
+		const find = noteFinder(editor, key, refCp);
+		super(editor, (src) => rangeExtent(find(src).range, false));
 		this.#key = key;
-		this.#index = index;
+		this.#find = find;
 	}
-	get refCp() { return this.editor.read((src) => src.structure[this.#key][this.#index]!.refCp); }
-	get autoNumbered() { return this.editor.read((src) => src.structure[this.#key][this.#index]!.autoNumbered); }
+	get refCp() { return this.editor.read((src) => this.#find(src).refCp); }
+	get autoNumbered() { return this.editor.read((src) => this.#find(src).autoNumbered); }
+	remove(): void {
+		this.editor.apply((src) => removeNote(src, this.#key, this.#find(src).index), { [this.#key]: -1 });
+	}
 }
 
 class CommentHandle extends ContainerHandle implements DocEditableComment {
-	readonly #index: number;
-	constructor(editor: DocEditor, index: number) {
-		super(editor, (src) => rangeExtent(src.structure.comments[index]!.range, false));
-		this.#index = index;
+	readonly #find: (src: EditSource) => EditSource['structure']['comments'][number];
+	constructor(editor: DocEditor, refCp: number) {
+		const find = noteFinder(editor, 'comments', refCp);
+		super(editor, (src) => rangeExtent(find(src).range, false));
+		this.#find = find;
 	}
-	#comment() { return this.editor.read((src) => src.structure.comments[this.#index]!); }
+	#comment() { return this.editor.read(this.#find); }
 	get refCp() { return this.#comment().refCp; }
 	get author() { return this.#comment().author; }
 	get initials() { return this.#comment().initials; }
+	get scope() { return this.#comment().scope; }
 	get date() { return this.#comment().date; }
+	remove(): void {
+		this.editor.apply((src) => removeNote(src, 'comments', this.#find(src).index), { comments: -1 });
+	}
 }
 
 class TextBoxHandle extends ContainerHandle implements DocEditableTextBox {
@@ -611,7 +686,7 @@ function bookmarkHandle(editor: DocEditor, initial: string): DocEditableBookmark
 				return replaceText(src, b.cpStart, b.cpEnd, value, b.cpStart === b.cpEnd ? { growBookmark: bookmarkIndex(src, name) } : {});
 			});
 		},
-		remove() { editor.apply((src) => removeBookmark(src, find(src).name), -1); },
+		remove() { editor.apply((src) => removeBookmark(src, find(src).name), { bookmarks: -1 }); },
 	});
 }
 
@@ -640,14 +715,48 @@ export const docHandles = {
 	headersFooters: (e: DocEditor): readonly DocEditableHeaderFooter[] => e.read((src) => Object.freeze(
 		src.structure.headersFooters.map((h, i) => new HeaderFooterHandle(e, i, h.section, h.kind, h.variant)))),
 	notes: (e: DocEditor, key: 'footnotes' | 'endnotes'): readonly DocEditableNote[] => e.read((src) => Object.freeze(
-		src.structure[key].map((_, i) => new NoteHandle(e, key, i)))),
-	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((_, i) => new CommentHandle(e, i)))),
+		src.structure[key].map((n) => new NoteHandle(e, key, n.refCp)))),
+	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
 	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((_, i) => new TextBoxHandle(e, i)))),
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
+	sections: (e: DocEditor): readonly DocEditableSection[] => e.read((src) => Object.freeze(src.structure.sections.map(({ index }) => Object.freeze({
+		index,
+		get properties() { return e.read((s) => s.structure.sections[index]!); },
+		setFormat(change: DocSectionFormatChange) { e.apply((s) => formatSection(s, index, change)); },
+	})))),
+	lists: (e: DocEditor): readonly DocEditableList[] => e.read((src) => Object.freeze(src.formatting.lists.definitions.map((list, index) => Object.freeze({
+		index,
+		lsid: list.lsid,
+		levels: Object.freeze(list.levels.map(({ level }) => Object.freeze({
+			level,
+			get properties() { return e.read((s) => s.formatting.lists.definitions[index]!.levels[level]!); },
+			setFormat(change: DocListLevelFormatChange) { e.apply((s) => formatListLevel(s, index, level, change)); },
+		}))),
+	})))),
+	facingPages: (e: DocEditor): boolean => e.read((src) => src.structure.facingPages),
+	setFacingPages(e: DocEditor, value: boolean): void { e.apply((src) => setFacingPages(src, value)); },
+	addNote(e: DocEditor, kind: 'footnotes' | 'endnotes', at: number, text: string): DocEditableNote {
+		let index = 0;
+		e.apply((src) => {
+			const added = addNote(src, kind, at, text);
+			index = added.index;
+			return added.outcome;
+		}, { [kind]: 1 });
+		return docHandles.notes(e, kind)[index]!;
+	},
+	addComment(e: DocEditor, start: number, end: number, text: string, options: NewCommentOptions): DocEditableComment {
+		let index = 0;
+		e.apply((src) => {
+			const added = addComment(src, start, end, text, options);
+			index = added.index;
+			return added.outcome;
+		}, { comments: 1 });
+		return docHandles.comments(e)[index]!;
+	},
 	addBookmark(e: DocEditor, name: string, start: number, end: number): DocEditableBookmark {
-		e.apply((src) => addBookmark(src, name, start, end), 1);
+		e.apply((src) => addBookmark(src, name, start, end), { bookmarks: 1 });
 		return bookmarkHandle(e, name);
 	},
 };

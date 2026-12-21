@@ -40,7 +40,7 @@ export interface EditOutcome {
 }
 
 /** The move for a change, with the paragraphs whose start and mark it removed. */
-function moveOf(src: EditSource, at: number, removed: number, inserted: number, before?: boolean): CharacterMove {
+export function moveOf(src: EditSource, at: number, removed: number, inserted: number, before?: boolean): CharacterMove {
 	const gone = new Set<number>();
 	const from = removed ? paragraphIndexAt(src, at) : -1;
 	// When text or a mark remains after the removal, it now belongs to the paragraph at `at`.
@@ -143,7 +143,7 @@ function neighbourFormatting(block: EditBlock, from: number, to: number): Uint8A
 	return new Uint8Array(0);
 }
 
-function sliceRuns(runs: readonly EditRun[], from: number, to: number): EditRun[] {
+export function sliceRuns(runs: readonly EditRun[], from: number, to: number): EditRun[] {
 	const out: EditRun[] = [];
 	let at = 0;
 	for (const r of runs) {
@@ -166,29 +166,37 @@ export interface SpliceOptions {
 	 * the paragraph format applies to the text after it. */
 	tail?: boolean;
 	growBookmark?: number | undefined;
+	/** Insert a reference mark with exactly this formatting instead of text. */
+	reference?: Uint8Array;
+	/** Tables the caller rewrites for this change. */
+	tables?: TableUpdates;
+	/** The removed text is one reference mark whose note or comment is being deleted. */
+	dropReferences?: boolean;
 }
 
 /** Replace `[start, end)` with text of any length; `\r` starts a new paragraph formatted like the edited one. */
 export function replaceText(src: EditSource, start: number, end: number, value: unknown, options: SpliceOptions = {}): EditOutcome {
-	const text = editableText(value);
+	const text = options.reference ? String(value) : editableText(value);
 	const story = storyAt(src, start, end);
 	if (src.ctx.text.length + text.length > src.ctx.limits.maxCharacters) refuse('resource-limit');
-	checkRemoval(src, start, end, false);
+	if (!options.dropReferences) checkRemoval(src, start, end, false);
 	const first = paragraphAt(src, start);
 	const last = paragraphAt(src, end < src.ctx.extents[story].start + src.ctx.extents[story].length ? end : end - 1);
+	if (src.guards.has(start)) refuse('closing-paragraph');
 	const crosses = first !== last;
 	const headKept = start > first.cpStart;
 	const joins = !(text.endsWith('\r') || (text === '' && !headKept));
 	if (tableRole(last) === 'row' && joins) refuse('table-row-mark');
 	if (crosses && depth(first) !== depth(last) && joins) refuse('table-boundary');
 	if (src.ctx.text[start] === '\u0005' && story === 'comments' && text !== '') refuse('comment-reference');
-	if (text.includes('\r') && insideInstruction(src, start)) refuse('field-structure');
+	if ((text.includes('\r') || options.reference) && insideInstruction(src, start)) refuse('field-structure');
 
 	const block = readBlock(src, first.cpStart, last.cpEnd);
 	const from = start - first.cpStart;
 	const to = end - first.cpStart;
 	const modelBlock = options.model && readBlock(src, options.model.cpStart, options.model.cpEnd);
 	let grpprl = modelBlock ? neighbourFormatting(modelBlock, 0, modelBlock.text.length - 1) : neighbourFormatting(block, from, to);
+	if (options.reference) grpprl = options.reference;
 	const fonts = new FontEditor(src.ctx);
 	if (options.characterFormat) grpprl = editGrpprl(grpprl, characterEdits(options.characterFormat, characterContext(src, fonts)));
 	const own = modelBlock ? modelBlock.paragraphs[0]! : block.paragraphs[0]!;
@@ -226,8 +234,10 @@ export function replaceText(src: EditSource, start: number, end: number, value: 
 		at: start, removed: end - start, inserted: text.length, story, dirtyStart: first.cpStart, dirtyEnd: last.cpEnd,
 		...(options.before ? { before: true } : {}),
 		...(options.growBookmark === undefined ? {} : { growBookmark: options.growBookmark }),
+		...(options.dropReferences ? { dropReferences: true } : {}),
+		...(options.tables ? { skip: new Set(options.tables.keys()) } : {}),
 	};
-	const tables: TableUpdates = new Map(fonts.table() ? [fonts.table()!] : []);
+	const tables: TableUpdates = new Map([...(options.tables ?? []), ...(fonts.table() ? [fonts.table()!] : [])]);
 	const bytes = writeEdit(src, { content: { start: first.cpStart, end: last.cpEnd, block: next }, change, tables });
 	return {
 		bytes,

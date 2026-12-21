@@ -2,7 +2,7 @@
 
 *DOC · WORD 97–2003*
 
-`parseDoc` returns a `DocDocument`. Everything `readDocModel` reports as text or as character and paragraph formatting can be edited through it: the main text, table cells, headers and footers, footnotes, endnotes, comments, text boxes, field codes and results, bookmarks and styles. Parts of the file the edit does not concern are kept byte for byte.
+`parseDoc` returns a `DocDocument`. Everything `readDocModel` reports as text or as character and paragraph formatting can be edited through it: the main text, table cells, headers and footers, footnotes, endnotes, comments, text boxes, field codes and results, bookmarks and styles, as well as section page setup, list levels and table row and cell properties. Parts of the file the edit does not concern are kept byte for byte.
 
 ## Text
 
@@ -13,7 +13,9 @@
 | `stories` | Whole stories: main text, footnotes, headers, comments, endnotes, text boxes |
 | `tables` | `rows`, their `cells`, and `tables` nested in a cell |
 | `headersFooters` | Six slots per section with `section`, `kind`, `variant`, `inherited` |
-| `footnotes`, `endnotes`, `comments`, `textBoxes` | One container each, with reference position, author or shape id |
+| `footnotes`, `endnotes`, `comments`, `textBoxes` | One container each, with reference position, author or shape id. Notes and comments have `remove()`; comments have the commented `scope` |
+| `lists` | List definitions; `levels[n].setFormat(change)` sets start, number format, text, alignment, indents and number formatting |
+| `sections`, `facingPages` | Page setup per section with `properties` and `setFormat(change)`; separate odd and even headers |
 | `fields` | `instruction` and `result` |
 | `bookmarks` | `name`, `text`, `remove()` |
 
@@ -51,6 +53,12 @@ Edits are transactional: a candidate file is built, read again and compared with
 - Handles stay valid while their item exists. After an item is deleted its handle throws `stale-…`. Run handles expire after every edit.
 
 See [Limitations](../limitations.md#word-doc) for what is refused.
+
+## Notes, comments, sections and table properties
+
+- `document.addFootnote(cp, text)`, `addEndnote(cp, text)` and `addComment(cpStart, cpEnd, text, { author, initials, date })` add an item at main-text character positions and return its handle. `remove()` on a note or comment deletes its mark, its text and, for a comment, its range.
+- `document.sections[0].setFormat({ pageWidthTwips, orientation, columnCount, titlePage, pageNumberStart })` changes page setup. Turning a page does not swap its width and height; set both.
+- `row.setFormat({ isHeader, cantSplit, heightTwips, heightRule, alignment })` and `cell.setFormat({ verticalAlign, shading, borders })` update both row records Word keeps: the one for Word 2002 and later, and the one for older versions.
 
 ## Compatibility APIs
 

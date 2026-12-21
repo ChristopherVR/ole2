@@ -25,6 +25,10 @@ export interface CpEdit {
 	readonly dirtyEnd: number;
 	/** The one story the change lies in. */
 	readonly story: DocStoryId;
+	/** Reference marks in the removed text go together with their table entries (note and comment removal). */
+	readonly dropReferences?: boolean;
+	/** Tables the caller rewrites itself. */
+	readonly skip?: ReadonlySet<number>;
 }
 
 type Frame = DocStoryId | 'document';
@@ -50,6 +54,9 @@ const PARTITION_PLCS: ReadonlyMap<number, readonly [Frame, number, boolean]> = n
 const BOOKMARK_PLCS: ReadonlyArray<readonly [number, number, number, number]> = [
 	[22, 23, 4, 0], [42, 43, 4, 0], [115, 117, 6, 4], [121, 122, 6, 4], [124, 125, 4, 0], [138, 139, 10, 8], [142, 143, 6, 0],
 ];
+
+/** Comment ranges lie in the main story, and so does the end of their tables. */
+const COMMENT_RANGES = 42;
 
 /** Proofing state per text range (spelling, grammar, language detection, smart tags): SPLS values. */
 const PROOFING_PLCS = [55, 90, 98, 132] as const;
@@ -122,7 +129,7 @@ function mapCharacters(plc: RawPlc, e: CpEdit, kind: 'field' | 'anchor'): RawPlc
 	for (let i = 0; i < plc.data.length; i++) {
 		const cp = plc.cps[i]!;
 		if (cp >= e.at && cp < e.at + e.removed) {
-			if (kind === 'anchor') refuse('reference-mark');
+			if (kind === 'anchor' && !e.dropReferences) refuse('reference-mark');
 			continue;
 		}
 		out.cps.push(cp < e.at ? cp : cp + delta);
@@ -187,9 +194,9 @@ function mapBookmarks(starts: RawPlc, limits: RawPlc, e: CpEdit, index: number, 
 	const sorted = items.map((item, i) => ({ item, i })).sort((a, b) => a.item.limit - b.item.limit || a.item.order - b.item.order);
 	const place = new Map(sorted.map(({ i }, k) => [i, k]));
 	return [
-		{ cps: [...items.map((x) => x.start), starts.cps.at(-1)! + delta], data: items.map((x, i) => put(x.startData, place.get(i)!)) },
+		{ cps: [...items.map((x) => x.start), Math.max(starts.cps.at(-1)! + delta, items.at(-1)?.start ?? 0)], data: items.map((x, i) => put(x.startData, place.get(i)!)) },
 		{
-			cps: [...sorted.map((x) => x.item.limit), limits.cps.at(-1)! + delta],
+			cps: [...sorted.map((x) => x.item.limit), Math.max(limits.cps.at(-1)! + delta, sorted.at(-1)?.item.limit ?? 0)],
 			data: limitSize ? sorted.map((x) => put(x.item.limitData!, x.i)) : [],
 		},
 	];
@@ -291,16 +298,19 @@ export function shiftCpTables(ctx: StoryContext, edit: CpEdit): TableUpdates {
 	assertKnownTables(ctx);
 	const out: TableUpdates = new Map();
 	for (const [index, [frame, size, kind]] of CHARACTER_PLCS) {
+		if (edit.skip?.has(index)) continue;
 		const e = relative(ctx, frame, edit);
 		const plc = e && readPlc(ctx, index, size);
 		if (plc) out.set(index, writePlc(mapCharacters(plc, e!, kind), size));
 	}
 	for (const [index, [frame, size, allowEmpty]] of PARTITION_PLCS) {
+		if (edit.skip?.has(index)) continue;
 		const e = relative(ctx, frame, edit);
 		const plc = e && readPlc(ctx, index, size);
 		if (plc) out.set(index, writePlc(mapPartition(plc, e!, allowEmpty, index === 11 ? e!.growHeader : undefined), size));
 	}
 	for (const [startIndex, limitIndex, startSize, limitSize] of BOOKMARK_PLCS) {
+		if (startIndex === COMMENT_RANGES && edit.story !== 'main') continue;
 		const starts = readPlc(ctx, startIndex, startSize);
 		const limits = readPlc(ctx, limitIndex, limitSize);
 		if (!starts && !limits) continue;
@@ -330,10 +340,18 @@ export function shiftCpTables(ctx: StoryContext, edit: CpEdit): TableUpdates {
 	return out;
 }
 
-/** Absolute CPs of characters that terminate a section, note, header story, comment or text box and must survive. */
-export function containerMarks(ctx: StoryContext): ReadonlySet<number> {
+/**
+ * Absolute CPs of characters that terminate a section, note, header story,
+ * comment or text box and must survive (`marks`), and those among them that
+ * form an extra empty paragraph after the content (`guards`).
+ */
+export function containerMarks(ctx: StoryContext): { marks: ReadonlySet<number>; guards: ReadonlySet<number> } {
 	const out = new Set<number>();
-	for (const story of ctx.stories) out.add(story.cpEnd - 1);
+	const guards = new Set<number>();
+	for (const story of ctx.stories) {
+		out.add(story.cpEnd - 1);
+		if (story.story !== 'main') guards.add(story.cpEnd - 1);
+	}
 	for (const [index, [frame, size]] of PARTITION_PLCS) {
 		if (frame === 'document') continue;
 		const extent = ctx.extents[frame];
@@ -342,8 +360,11 @@ export function containerMarks(ctx: StoryContext): ReadonlySet<number> {
 			if (cp <= 0 || cp > extent.length) continue;
 			out.add(extent.start + cp - 1);
 			// Header stories and text boxes end with an extra empty paragraph, so the mark before it stays too.
-			if (cp > 1 && (index === 11 || index === 56 || index === 58)) out.add(extent.start + cp - 2);
+			if (cp > 1 && (index === 11 || index === 56 || index === 58)) {
+				out.add(extent.start + cp - 2);
+				guards.add(extent.start + cp - 1);
+			}
 		}
 	}
-	return out;
+	return { marks: out, guards };
 }
