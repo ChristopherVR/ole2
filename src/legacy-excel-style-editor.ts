@@ -104,7 +104,7 @@ export function xfChecksum(records: readonly XlsRec[]): number {
 	return crc;
 }
 
-interface EncodedColor {
+export interface EncodedColor {
 	index: number;
 	/** `FullColorExt` payload when the palette cannot hold the colour. */
 	full?: Uint8Array;
@@ -160,7 +160,8 @@ export class XlsStyleEditor {
 		return at < 0 ? refuse('cell-format-not-found') : at;
 	}
 
-	#color(input: XlsColorInput, automatic: number): EncodedColor {
+	/** A colour as palette index, plus the exact value when the palette lacks it. */
+	color(input: XlsColorInput, automatic: number): EncodedColor {
 		if (input.theme !== undefined) {
 			check(Number.isInteger(input.theme) && input.theme >= 0 && input.theme <= 11);
 			const index = input.rgb ? this.#nearest(input.rgb) : automatic;
@@ -239,7 +240,7 @@ export class XlsStyleEditor {
 		}
 		let color: EncodedColor | undefined;
 		if (patch.color) {
-			color = this.#color(patch.color, 0x7fff);
+			color = this.color(patch.color, 0x7fff);
 			view.setUint16(4, color.index, true);
 		}
 		if (patch.weight !== undefined) {
@@ -371,8 +372,8 @@ export class XlsStyleEditor {
 		if (patch.fill !== undefined) {
 			ext.delete(EXT.gradient);
 			const { pattern, fg, bg } = patch.fill ?? { pattern: 'none' as const };
-			const front = fg && pattern !== 'none' ? this.#color(fg, 64) : { index: 64 };
-			const back = bg && pattern !== 'none' ? this.#color(bg, 65) : { index: 65 };
+			const front = fg && pattern !== 'none' ? this.color(fg, 64) : { index: 64 };
+			const back = bg && pattern !== 'none' ? this.color(bg, 65) : { index: 65 };
 			setColor(EXT.fg, front);
 			setColor(EXT.bg, back);
 			const border = view.getUint32(14, true) & 0x03ffffff;
@@ -428,7 +429,7 @@ export class XlsStyleEditor {
 			if (edge === undefined) continue;
 			const [styleWord, styleShift, colorWord, colorShift] = layout[key];
 			const style = edge ? indexOf(XLS_BORDER_STYLES, edge.style) : 0;
-			const color = edge ? this.#color(edge.color ?? { auto: true }, 64) : { index: 0 };
+			const color = edge ? this.color(edge.color ?? { auto: true }, 64) : { index: 0 };
 			if (styleWord === 0) first = put(first, styleShift, 0x0f, style);
 			else second = put(second, styleShift, 0x0f, style);
 			if (colorWord === 0) first = put(first, colorShift, 0x7f, color.index);

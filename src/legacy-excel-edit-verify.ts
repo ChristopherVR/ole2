@@ -35,6 +35,8 @@ const PARTS: readonly SheetPart[] = [
 	'view',
 	'hyperlinks',
 	'comments',
+	'dataValidations',
+	'conditionalFormats',
 	'tabColor',
 	'protection',
 	'unsupported',

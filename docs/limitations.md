@@ -41,7 +41,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
-- Charts, pictures, drawings, conditional formatting, data validation, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved. There is no fresh-workbook writer.
+- Data validation and conditional format formulas cannot refer to other sheets. Colour scales, data bars, icon sets and top-10 rules are identified and removable, but not decoded or written. Conditional formats cannot set a number format.
+- Charts, pictures, drawings, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved. There is no fresh-workbook writer.
 
 ## PowerPoint (PPT)
 

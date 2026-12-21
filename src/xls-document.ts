@@ -14,6 +14,7 @@ import { XlsRefusal } from './legacy-excel-stream-model.js';
 import { XlsFormulaError } from './legacy-excel-formula-parse.js';
 import { XlsWorkbookEditor, type XlsCellContent, type XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type XlsRowPatch } from './legacy-excel-layout-edit.js';
+import { addConditionalFormat, addDataValidation, removeConditionalFormat, removeDataValidation, removeHyperlink, setHyperlink, type XlsConditionalRuleInput, type XlsDataValidationInput, type XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 import { renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
@@ -21,6 +22,7 @@ import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
 
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
+export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
 
@@ -120,6 +122,10 @@ export class XlsSheetNode {
  get state(): XlsSheetState { return this.snapshot.state; }
  set state(state: XlsSheetState) { this.document.setSheetState(this.index, state); }
  get merges() { return this.snapshot.merges; }
+ get hyperlinks() { return this.snapshot.hyperlinks; }
+ get comments() { return this.snapshot.comments; }
+ get dataValidations() { return this.snapshot.dataValidations; }
+ get conditionalFormats() { return this.snapshot.conditionalFormats; }
  get cells(): readonly XlsCellNode[] { const index = this.index; return Object.freeze(this.snapshot.cells.map(c => new XlsCellNode(this.document, index, c.row, c.col))); }
  cell(row: number, col: number): XlsCellNode {
   this.document.cellModel(this.index, row, col);
@@ -159,11 +165,24 @@ export class XlsSheetNode {
  setRow(row: number, patch: XlsRowPatch): void { this.document.setRow(this.index, row, patch); }
  /** Changes the width, visibility, outline level or default format of a span of columns. */
  setColumns(firstCol: number, lastCol: number, patch: XlsColumnPatch): void { this.document.setColumns(this.index, firstCol, lastCol, patch); }
+ /** Links a range to a URL, file or workbook location, replacing a link on exactly this range. Cell text and style stay as they are. */
+ setHyperlink(range: XlsRange, link: XlsHyperlinkInput): void { this.document.editRules(this.index, 'hyperlinks', editor => setHyperlink(editor, this.index, range, link)); }
+ /** Removes every link that covers a cell. */
+ removeHyperlink(row: number, col: number): void { this.document.editRules(this.index, 'hyperlinks', editor => removeHyperlink(editor, this.index, row, col)); }
+ /** Adds a validation rule. Relative references in its formulas read from the first cell of the first range. */
+ addDataValidation(ranges: readonly XlsRange[], rule: XlsDataValidationInput): void { this.document.editRules(this.index, 'dataValidations', editor => addDataValidation(editor, this.index, ranges, rule)); }
+ /** Replaces the rule at a position of `dataValidations`. */
+ replaceDataValidation(index: number, ranges: readonly XlsRange[], rule: XlsDataValidationInput): void { this.document.editRules(this.index, 'dataValidations', editor => addDataValidation(editor, this.index, ranges, rule, index)); }
+ removeDataValidation(index: number): void { this.document.editRules(this.index, 'dataValidations', editor => removeDataValidation(editor, this.index, index)); }
+ /** Adds up to three rules on ranges. Relative references read from the first cell of the first range. */
+ addConditionalFormat(ranges: readonly XlsRange[], rules: readonly XlsConditionalRuleInput[]): void { this.document.editRules(this.index, 'conditionalFormats', editor => addConditionalFormat(editor, this.index, ranges, rules)); }
+ /** Removes the group at a position of `conditionalFormats`. */
+ removeConditionalFormat(index: number): void { this.document.editRules(this.index, 'conditionalFormats', editor => removeConditionalFormat(editor, this.index, index)); }
 }
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'sheet names and visibility, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'hyperlinks, data validation and conditional formats', 'sheet names and visibility, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
   limitations: Object.freeze(['Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
  });
 /** BIFF8 Excel document. Every edit is verified before it is committed; formulas are not evaluated. */
@@ -383,6 +402,10 @@ export class XlsDocument extends Ole2DocumentBase {
  /** @internal */
  setColumns(sheetIndex: number, firstCol: number, lastCol: number, patch: XlsColumnPatch): void {
   this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['columns'] } }, false, editor => setColumns(editor, sheetIndex, firstCol, lastCol, copy)); });
+ }
+ /** @internal */
+ editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats', apply: (editor: XlsWorkbookEditor) => void): void {
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: [part, 'unsupported'] } }, false, apply));
  }
  /** @internal */
  renameSheet(sheetIndex: number, name: string): void {

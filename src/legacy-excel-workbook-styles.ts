@@ -241,7 +241,7 @@ export function parseXf(
 }
 
 /** `FullColorExt` / `XFExtGradient`-free colour of an `XFEXT` property, or undefined when automatic. */
-function fullColor(r: ByteReader, palette: readonly string[]): XlsColor | undefined {
+export function fullColor(r: ByteReader, palette: readonly string[]): XlsColor | undefined {
 	const type = r.u16();
 	const tint = r.i16() / 32767;
 	const value = r.u32();

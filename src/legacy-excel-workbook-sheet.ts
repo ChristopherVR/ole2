@@ -34,14 +34,12 @@ import {
 	parseSelection,
 	parseTxoText,
 } from './legacy-excel-workbook-sheet-extras.js';
+import { SheetRules } from './legacy-excel-workbook-rules.js';
 import { readTextRuns } from './legacy-excel-workbook-sst.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
 import type { XlsCell, XlsSheet } from './legacy-excel-workbook-types.js';
 
 const UNSUPPORTED: Readonly<Record<number, string>> = {
-	0x01b0: 'conditional formatting',
-	0x0879: 'conditional formatting',
-	0x01b2: 'data validation',
 	0x009d: 'autofilter',
 	0x00b0: 'pivot tables',
 	0x0236: 'data tables',
@@ -75,8 +73,11 @@ export function parseSheet(
 		view: defaultSheetView(),
 		hyperlinks: [],
 		comments: [],
+		dataValidations: [],
+		conditionalFormats: [],
 		unsupported: [],
 	};
+	const rules = new SheetRules(globals.context, globals.palette);
 	const formulas: PendingFormula[] = [];
 	const shared = new Map<string, FormulaDefinition>();
 	const arrays = new Map<string, FormulaDefinition>();
@@ -282,6 +283,7 @@ export function parseSheet(
 				break;
 			}
 			default: {
+				if (rules.add(record)) break;
 				if (opcode === 0x009d) hasAutoFilter = true;
 				const label = UNSUPPORTED[opcode];
 				if (label) addUnique(sheet.unsupported, label);
@@ -290,6 +292,12 @@ export function parseSheet(
 	}
 
 	resolveFormulas(formulas, shared, arrays, globals);
+	const { validations, formats } = rules.finish();
+	sheet.dataValidations = validations;
+	sheet.conditionalFormats = formats;
+	const partial = ['colorScale', 'dataBar', 'iconSet'];
+	if (formats.some((format) => format.rules.some((rule) => partial.includes(rule.type))))
+		addUnique(sheet.unsupported, 'conditional formatting');
 	for (const note of notes) {
 		sheet.comments.push({
 			row: note.row,

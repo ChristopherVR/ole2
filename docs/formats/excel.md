@@ -6,7 +6,7 @@
 
 ## Reading
 
-`document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks and defined names. `cell.richText` splits a string at its formatting runs.
+`document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks, data validation, conditional formats and defined names. `cell.richText` splits a string at its formatting runs.
 
 ## Editing cells
 
@@ -71,6 +71,40 @@ sheet.setColumns(1, 3, { width: 18, hidden: false }); // characters
 - Assigning a string removes rich text runs from that cell. Other cells that share the string keep theirs.
 - `mergeCells` refuses to hide values unless `discardValues` is set.
 
+## Links, validation and conditional formats
+
+```ts
+const b2 = { firstRow: 1, lastRow: 1, firstCol: 1, lastCol: 1 };
+sheet.setHyperlink(b2, { target: 'https://example.com/', tooltip: 'Open' });
+sheet.setHyperlink(b2, { location: "'My sheet'!A1" }); // replaces the first link
+sheet.removeHyperlink(1, 1);
+
+sheet.addDataValidation([b2], { type: 'list', formula1: '"yes,no"', error: 'Pick one' });
+sheet.replaceDataValidation(0, [b2], {
+  type: 'whole',
+  operator: 'between',
+  formula1: '1',
+  formula2: '$A$1',
+});
+sheet.removeDataValidation(0); // position in sheet.dataValidations
+
+sheet.addConditionalFormat([b2], [
+  {
+    type: 'cellIs',
+    operator: 'greaterThan',
+    formula1: '100',
+    style: { font: { bold: true }, fill: { pattern: 'solid', fg: { rgb: 'FFC7CE' } } },
+  },
+]);
+sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
+```
+
+- Relative references in rule formulas read from the first cell of the first range. BIFF8 does not allow references to other sheets here; use a defined name.
+- A cell has at most one validation rule. Overlapping rules are refused.
+- A conditional format group holds up to three `cellIs` or `expression` rules. Their styles can set font style and colour, borders and fill.
+- Colour scales, data bars, icon sets and top-10 rules are identified in `rule.type` and can be removed, but their settings are neither decoded nor written.
+- A hyperlink does not change the text or style of its cell.
+
 ## Sheets and names
 
 ```ts
@@ -98,4 +132,4 @@ Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arg
 
 ## Validation
 
-The edits above are covered by Excel-generated fixtures. Edited copies of every fixture were opened in Excel 16 through COM and compared cell by cell with the originals: values, formula text, recalculated results, formats, rich text, merges, row and column sizes, names, comments, hyperlinks and conditional format ranges, with charts and pivot tables counted. They were then saved and reopened with the same result.
+The edits above are covered by Excel-generated fixtures. Edited copies of every fixture were opened in Excel 16 through COM and compared cell by cell with the originals: values, formula text, recalculated results, formats, rich text, merges, row and column sizes, names, comments, hyperlinks, validation rules, conditional formats and their displayed result, with charts and pivot tables counted. They were then saved and reopened with the same result.
