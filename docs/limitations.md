@@ -34,11 +34,14 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 ## Excel (XLS)
 
 - BIFF8 only; BIFF5 and earlier throw `unsupported-version`.
-- Formulas are never evaluated or written. Cached results are retained and `recalculationRequired` signals that the consuming application must recalculate.
-- Missing scalar cells can be explicitly created only after a numeric predecessor in a verified existing ROW/DBCELL block, within saved DIMENSIONS and with an existing cell XF. No implicit creation, new rows, blank/formula creation or edits to merged followers. Existing LABELSST strings can become finite numbers, booleans or defined Excel errors; legacy LABEL records and formula string results refuse.
-- Records and layouts with unsafe pointer relocation are refused atomically.
-- A selected rich string becomes plain text while other shared aliases keep their formatting.
-- Charts, pictures, drawings, conditional formatting, data validation, pivot tables and VBA are listed as unsupported rather than decoded. There is no fresh-workbook writer.
+- Formulas are written but never evaluated. A new formula stores the caller's cached value or 0, and `recalculationRequired` signals stale results. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
+- Formula text cannot refer to other workbooks, use R1C1 or structured references, or go beyond 65,536 rows and 256 columns.
+- Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
+- Row heights are not fitted to new content. Sheet protection is not enforced.
+- Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
+- Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
+- Workbooks with record types outside MS-XLS refuse edits that move records.
+- Charts, pictures, drawings, conditional formatting, data validation, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved. There is no fresh-workbook writer.
 
 ## PowerPoint (PPT)
 

@@ -1,5 +1,7 @@
 # XLS string scalar conversions
 
+> This page describes the byte-minimal low-level functions and their own refusals. `XlsDocument` falls back to a general editor where they refuse; see [Legacy Excel](./formats/excel.md).
+
 Existing BIFF8 `LABELSST` cells can become finite numbers, booleans or defined
 Excel errors through the existing `XlsCellNode.value` setter:
 
