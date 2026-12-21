@@ -112,6 +112,8 @@ describe('DOC templates with AutoText', () => {
 		const doc = open('autotext.dot');
 		doc.paragraphs[0]!.text = 'Changed body\nSecond';
 		doc.paragraphs[0]!.setCharacterFormat({ bold: true });
+		// Its stylesheet ends with empty entries.
+		expect(doc.addStyle({ name: 'Added' }).istd).toBe(15);
 		const after = reopen(doc);
 		expect(after.paragraphs.map((p) => p.text)).toStrictEqual(['Changed body', 'Second']);
 		const pairs = (bytes: Uint8Array) => {

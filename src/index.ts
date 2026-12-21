@@ -13,6 +13,8 @@ export type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fiel
 export type { DocNewPictureOptions } from './doc-edit-pictures.js';
 export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange } from './doc-edit-shapes.js';
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
+export { createDoc } from './doc-create.js';
+export type { DocCreateOptions } from './doc-create.js';
 export type { DocNewStyleOptions } from './doc-edit-styles.js';
 export type { DocListLevelFormatChange, DocNewListOptions } from './doc-edit-lists.js';
 export type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';

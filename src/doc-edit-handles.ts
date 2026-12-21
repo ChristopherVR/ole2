@@ -979,8 +979,9 @@ export const docHandles = {
 	addStyle(e: DocEditor, options: DocNewStyleOptions): DocEditableStyle {
 		let istd = 0;
 		e.apply((src) => {
-			istd = src.formatting.styles.length;
-			return chain(src, [(s) => addStyle(s, options), (s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph })]);
+			const added = addStyle(src, options);
+			({ istd } = added);
+			return chain(src, [() => added.outcome, (s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph })]);
 		});
 		return styleHandle(e, istd);
 	},

@@ -15,8 +15,22 @@ const FONT_TABLE = 15;
 const KNOWN_FFID: Readonly<Record<string, number>> = {
 	arial: 0x26, calibri: 0x26, verdana: 0x26, tahoma: 0x26, 'segoe ui': 0x26, helvetica: 0x26, aptos: 0x26,
 	'times new roman': 0x16, cambria: 0x16, georgia: 0x16, garamond: 0x16,
-	'courier new': 0x35, consolas: 0x35,
+	symbol: 0x16, 'courier new': 0x35, consolas: 0x35,
 };
+
+/** An FFN for a TrueType font of normal weight. */
+export function fontEntry(name: string, charset = 0): Uint8Array {
+	const entry = new Uint8Array(1 + 39 + (name.length + 1) * 2);
+	const view = new DataView(entry.buffer);
+	entry[0] = entry.length - 1;
+	entry[1] = KNOWN_FFID[name.toLowerCase()] ?? 0x06;
+	view.setUint16(2, 400, true);
+	entry[4] = charset;
+	for (let i = 0; i < name.length; i++) view.setUint16(40 + i * 2, name.charCodeAt(i), true);
+	return entry;
+}
+
+export const isFontName = (name: unknown): name is string => typeof name === 'string' && /^[^\u0000-\u001f]{1,31}$/u.test(name);
 
 /** Font lookup for one edit; new fonts are collected and written with {@link FontEditor.table}. */
 export class FontEditor {
@@ -31,19 +45,15 @@ export class FontEditor {
 
 	/** Index of `name`, compared without case; appends a font when the table has none. */
 	index(name: unknown): number {
-		if (typeof name !== 'string' || !/^[^\u0000-\u001f]{1,31}$/u.test(name)) return refuse('invalid-formatting');
+		if (!isFontName(name)) return refuse('invalid-formatting');
 		const hit = this.#fonts.find((f) => f.name.toLowerCase() === name.toLowerCase());
 		if (hit) return hit.index;
 		const at = this.#ctx.pair(FONT_TABLE);
 		const declared = at.lcb >= 4 && at.fc <= this.#ctx.table.length - 4 ? this.#ctx.table[at.fc]! | (this.#ctx.table[at.fc + 1]! << 8) : -1;
 		// Appending is only right when every existing entry was understood.
 		if (declared !== this.#fonts.length - this.#added.length) return refuse('unreadable-font-table');
-		const ffid = KNOWN_FFID[name.toLowerCase()] ?? 0x06;
-		const entry = new Uint8Array(1 + 39 + (name.length + 1) * 2);
-		entry[0] = entry.length - 1;
-		entry[1] = ffid;
-		new DataView(entry.buffer).setUint16(2, 400, true);
-		for (let i = 0; i < name.length; i++) new DataView(entry.buffer).setUint16(40 + i * 2, name.charCodeAt(i), true);
+		const entry = fontEntry(name);
+		const ffid = entry[1]!;
 		const index = this.#fonts.length;
 		if (index >= 0x7ff0) return refuse('resource-limit');
 		this.#fonts.push({ index, name, family: ffid >> 4, pitch: ffid & 3, trueType: true, weight: 400, charset: 0 });

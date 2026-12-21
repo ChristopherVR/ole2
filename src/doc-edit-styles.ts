@@ -22,6 +22,41 @@ export interface StyleChange {
 	paragraph?: Omit<DocParagraphFormatChange, 'styleId'> | undefined;
 }
 
+const EMPTY = new Uint8Array(0);
+const STK = { paragraph: 1, character: 2, table: 3, list: 4 } as const;
+
+export interface StdParts {
+	/** Size of the fixed part: 10, or 18 with the fields of Word 2000. */
+	cbBase: number;
+	sti: number;
+	type: keyof typeof STK;
+	name: string;
+	/** 0xfff for none. */
+	base: number;
+	next: number;
+	/** GRFSTD: 0x1000 shows the style in the gallery, 0x900 hides it until it is used. */
+	flags: number;
+	priority?: number;
+	/** Property lists; a paragraph list starts with the istd. */
+	sets: readonly Uint8Array[];
+}
+
+/** One style record. */
+export function buildStd({ cbBase, sti, type, name, base, next, flags, priority = 0, sets }: StdParts): Uint8Array {
+	const head = new Uint8Array(cbBase);
+	head.set(u16(sti));
+	head.set(u16(STK[type] | (base << 4)), 2);
+	head.set(u16(sets.length | (next << 4)), 4);
+	head.set(u16(flags), 8);
+	if (priority && cbBase >= 18) head.set(u16(priority << 4), 16);
+	const text = new Uint8Array(4 + name.length * 2 + (cbBase & 1));
+	text.set(u16(name.length));
+	for (let i = 0; i < name.length; i++) text.set(u16(name.charCodeAt(i)), 2 + i * 2);
+	const std = concatBytes([head, text, ...sets.flatMap((s) => [u16(s.length), s, new Uint8Array(s.length & 1)])]);
+	std.set(u16(std.length), 6);
+	return std;
+}
+
 export interface DocNewStyleOptions extends StyleChange {
 	name: string;
 	/** Default `paragraph`. */
@@ -33,7 +68,7 @@ export interface DocNewStyleOptions extends StyleChange {
 }
 
 /** Append an empty style to the stylesheet. */
-export function addStyle(src: EditSource, options: DocNewStyleOptions): EditOutcome {
+export function addStyle(src: EditSource, options: DocNewStyleOptions): { istd: number; outcome: EditOutcome } {
 	const { ctx } = src;
 	const { styles } = src.formatting;
 	const { name, type = 'paragraph' } = options;
@@ -45,25 +80,16 @@ export function addStyle(src: EditSource, options: DocNewStyleOptions): EditOutc
 	const v = new DataView(sheet.buffer);
 	const istd = v.getUint16(2, true);
 	const cbBase = v.getUint16(4, true);
-	if (istd !== styles.length || cbBase < 10) refuse('invalid-style');
+	if (istd < styles.length || cbBase < 10) refuse('invalid-style');
 	if (istd >= 0xffd) refuse('resource-limit');
 	const sti = type === 'paragraph' ? 0 : 65;
 	const base = options.basedOn ?? styles.find((s) => s?.sti === sti && s.type === type)?.istd;
 	if (base !== undefined && styles[base]?.type !== type) refuse('unknown-style');
 	const next = options.next ?? istd;
 	if (next !== istd && styles[next]?.type !== 'paragraph') refuse('unknown-style');
-	const head = new Uint8Array(cbBase);
-	head.set(u16(0xffe));
-	head.set(u16((type === 'paragraph' ? 1 : 2) | ((base ?? 0xfff) << 4)), 2);
-	head.set(u16((type === 'paragraph' ? 2 : 1) | (next << 4)), 4);
-	head.set(u16(0x1000), 8); // fQFormat: shown in the style gallery
-	const text = new Uint8Array(4 + name.length * 2 + (cbBase & 1));
-	text.set(u16(name.length));
-	for (let i = 0; i < name.length; i++) text.set(u16(name.charCodeAt(i)), 2 + i * 2);
-	const std = concatBytes([head, text, ...(type === 'paragraph' ? [u16(2), u16(istd), u16(0)] : [u16(0)])]);
-	std.set(u16(std.length), 6);
+	const std = buildStd({ cbBase, sti: 0xffe, type, name, base: base ?? 0xfff, next, flags: 0x1000, sets: type === 'paragraph' ? [u16(istd), EMPTY] : [EMPTY] });
 	v.setUint16(2, istd + 1, true);
-	return { bytes: writeEdit(src, { tables: new Map([[STSH, concatBytes([sheet, u16(std.length), std])]]) }), text: ctx.text, moves: [] };
+	return { istd, outcome: { bytes: writeEdit(src, { tables: new Map([[STSH, concatBytes([sheet, u16(std.length), std])]]) }), text: ctx.text, moves: [] } };
 }
 
 /** Set or remove properties of one paragraph, character or table style. */
