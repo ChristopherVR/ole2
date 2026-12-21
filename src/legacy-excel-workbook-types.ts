@@ -53,6 +53,15 @@ export interface XlsCell {
 	arrayRange?: XlsRange;
 	/** True when the formula came from a shared-formula (`SHRFMLA`) definition. */
 	sharedFormula?: boolean;
+	/** Formatting runs of a rich string: `font` applies from character `start` on. */
+	richText?: XlsTextRun[];
+}
+
+/** A formatting run; characters before the first run use the cell's font. */
+export interface XlsTextRun {
+	start: number;
+	/** Index into {@link XlsWorkbook.fonts}. */
+	font: number;
 }
 
 /**

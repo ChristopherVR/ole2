@@ -34,6 +34,7 @@ import {
 	parseSelection,
 	parseTxoText,
 } from './legacy-excel-workbook-sheet-extras.js';
+import { readTextRuns } from './legacy-excel-workbook-sst.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
 import type { XlsCell, XlsSheet } from './legacy-excel-workbook-types.js';
 
@@ -139,7 +140,10 @@ export function parseSheet(
 			}
 			case 0x00fd: {
 				const target = cell(r, '');
-				target.value = globals.sst[r.u32()] ?? '';
+				const index = r.u32();
+				target.value = globals.sst[index] ?? '';
+				const runs = globals.sstRuns.get(index);
+				if (runs) target.richText = runs;
 				break;
 			}
 			case 0x0204:
@@ -147,6 +151,8 @@ export function parseSheet(
 				const target = cell(r, '');
 				const reader = SegmentReader.of({ ...record, data: data.subarray(6) });
 				target.value = reader.xlString();
+				if (opcode === 0x00d6 && !reader.done)
+					target.richText = readTextRuns(reader, reader.u16());
 				break;
 			}
 			case 0x0205: {
@@ -173,7 +179,12 @@ export function parseSheet(
 				break;
 			case 0x04bc: {
 				const definition = formulaDefinition(data, 2);
-				shared.set(`${definition.range.firstRow},${definition.range.firstCol}`, definition);
+				// PtgExp names the cell this record follows. After that range's first cell was
+				// overwritten, Excel keeps the old range, so the two can differ.
+				const owner = formulas.at(-1)?.cell;
+				if (owner) shared.set(`${owner.row},${owner.col}`, definition);
+				const corner = `${definition.range.firstRow},${definition.range.firstCol}`;
+				if (!shared.has(corner)) shared.set(corner, definition);
 				break;
 			}
 			case 0x0221: {

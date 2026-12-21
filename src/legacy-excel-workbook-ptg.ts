@@ -175,10 +175,14 @@ function decode(
 				push(stringLiteral(reader.shortXlString()));
 				continue;
 			case 0x19:
-				readAttr(reader, stack, (kind, text) => {
-					if (kind === 'open') space += text;
-					else if (kind === 'close') closeSpace += text;
-				});
+				readAttr(
+					reader,
+					() => call('SUM', 1),
+					(kind, text) => {
+						if (kind === 'open') space += text;
+						else if (kind === 'close') closeSpace += text;
+					},
+				);
 				continue;
 			case 0x1c:
 				push(BIFF_ERRORS[reader.u8()] ?? '#N/A');
@@ -310,7 +314,7 @@ function decode(
 /** `PtgAttr`: control tokens that do not change the formula text, `SUM` shortcut, whitespace. */
 function readAttr(
 	reader: ByteReader,
-	stack: string[],
+	sum: () => void,
 	whitespace: (kind: 'open' | 'close', text: string) => void,
 ): void {
 	const flags = reader.u8();
@@ -329,9 +333,5 @@ function readAttr(
 		return;
 	}
 	reader.skip(2);
-	if (flags & 0x10) {
-		const value = stack.pop();
-		if (value === undefined) throw new Unsupported();
-		stack.push(`SUM(${value})`);
-	}
+	if (flags & 0x10) sum();
 }

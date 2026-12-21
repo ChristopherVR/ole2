@@ -130,7 +130,7 @@ export function parsePalette(data: Uint8Array): string[] {
 	return palette;
 }
 
-const H_ALIGN: readonly XlsHorizontalAlign[] = [
+export const XLS_HORIZONTAL_ALIGNMENTS: readonly XlsHorizontalAlign[] = [
 	'general',
 	'left',
 	'center',
@@ -140,8 +140,8 @@ const H_ALIGN: readonly XlsHorizontalAlign[] = [
 	'centerContinuous',
 	'distributed',
 ];
-const V_ALIGN: readonly XlsVerticalAlign[] = ['top', 'center', 'bottom', 'justify', 'distributed'];
-const BORDER: readonly (XlsBorderStyle | undefined)[] = [
+export const XLS_VERTICAL_ALIGNMENTS: readonly XlsVerticalAlign[] = ['top', 'center', 'bottom', 'justify', 'distributed'];
+export const XLS_BORDER_STYLES: readonly (XlsBorderStyle | undefined)[] = [
 	undefined,
 	'thin',
 	'medium',
@@ -157,7 +157,7 @@ const BORDER: readonly (XlsBorderStyle | undefined)[] = [
 	'mediumDashDotDot',
 	'slantDashDot',
 ];
-const PATTERN: readonly XlsFillPattern[] = [
+export const XLS_FILL_PATTERNS: readonly XlsFillPattern[] = [
 	'none',
 	'solid',
 	'mediumGray',
@@ -180,7 +180,7 @@ const PATTERN: readonly XlsFillPattern[] = [
 ];
 
 function edge(style: number, color: number, palette: readonly string[]): XlsBorderEdge | undefined {
-	const name = BORDER[style];
+	const name = XLS_BORDER_STYLES[style];
 	return name ? { style: name, color: paletteColor(color, palette) } : undefined;
 }
 
@@ -211,8 +211,8 @@ export function parseXf(
 		locked: (type & 0x01) !== 0,
 		hidden: (type & 0x02) !== 0,
 		alignment: {
-			horizontal: H_ALIGN[align & 0x07] ?? 'general',
-			vertical: V_ALIGN[(align >> 4) & 0x07] ?? 'bottom',
+			horizontal: XLS_HORIZONTAL_ALIGNMENTS[align & 0x07] ?? 'general',
+			vertical: XLS_VERTICAL_ALIGNMENTS[(align >> 4) & 0x07] ?? 'bottom',
 			wrap: (align & 0x08) !== 0,
 			shrinkToFit: (indentFlags & 0x10) !== 0,
 			indent: indentFlags & 0x0f,
@@ -221,7 +221,7 @@ export function parseXf(
 		},
 		border: { diagonalDown: (diag & 1) !== 0, diagonalUp: (diag & 2) !== 0 },
 		fill: {
-			pattern: PATTERN[(border2 >>> 26) & 0x3f] ?? 'none',
+			pattern: XLS_FILL_PATTERNS[(border2 >>> 26) & 0x3f] ?? 'none',
 			fg: paletteColor(fill & 0x7f, palette),
 			bg: paletteColor((fill >> 7) & 0x7f, palette),
 		},

@@ -24,6 +24,7 @@ import {
 	type XlsName,
 	type XlsSheetKind,
 	type XlsSheetState,
+	type XlsTextRun,
 	type XlsXf,
 } from './legacy-excel-workbook-types.js';
 
@@ -69,6 +70,8 @@ interface SupBook {
 export interface XlsGlobals {
 	sheets: XlsBoundSheet[];
 	sst: string[];
+	/** Formatting runs of rich shared strings, by string index. */
+	sstRuns: Map<number, XlsTextRun[]>;
 	fonts: XlsFont[];
 	xfs: XlsXf[];
 	numberFormats: Map<number, string>;
@@ -92,7 +95,7 @@ const KINDS: Readonly<Record<number, XlsSheetKind>> = {
 	6: 'vba',
 };
 
-const BUILTIN_NAMES = [
+export const XLS_BUILTIN_NAMES: readonly string[] = [
 	'Consolidate_Area',
 	'Auto_Open',
 	'Auto_Close',
@@ -127,7 +130,7 @@ function parseName(data: Uint8Array): RawName {
 	const wide = (r.u8() & 1) !== 0;
 	const builtin = (flags & 0x20) !== 0;
 	let text = r.chars(length, wide);
-	if (builtin && text.length === 1) text = BUILTIN_NAMES[text.charCodeAt(0)] ?? text;
+	if (builtin && text.length === 1) text = XLS_BUILTIN_NAMES[text.charCodeAt(0)] ?? text;
 	const rgce = data.subarray(r.pos, r.pos + cce);
 	const name: XlsName = {
 		name: text,
@@ -189,6 +192,7 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 	const out: XlsGlobals = {
 		sheets: [],
 		sst: [],
+		sstRuns: new Map(),
 		fonts: [],
 		xfs: [],
 		numberFormats,
@@ -236,7 +240,7 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 				break;
 			}
 			case RT.SST:
-				out.sst = parseSharedStrings(record);
+				out.sst = parseSharedStrings(record, out.sstRuns);
 				break;
 			case RT.SUPBOOK:
 				supbooks.push(parseSupBook(joinedData(record)));
@@ -277,14 +281,18 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 			return prefix;
 		},
 		name(index) {
-			const raw = rawNames[index - 1];
-			return raw?.name.name;
+			return rawNames[index - 1]?.name.name;
 		},
 		externName(ixti, index) {
 			const xti = xtis[ixti];
 			const book = xti ? supbooks[xti.book] : undefined;
 			if (!book) return undefined;
-			if (book.kind === 'self') return this.name(index);
+			if (book.kind === 'self') {
+				// A name that belongs to another sheet is written with that sheet.
+				const name = rawNames[index - 1]?.name;
+				const owner = name?.localSheet === undefined ? undefined : sheetNames[name.localSheet];
+				return owner === undefined ? name?.name : `${quoteSheetName(owner)}!${name!.name}`;
+			}
 			return book.externNames[index - 1];
 		},
 	};
