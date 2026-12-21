@@ -21,6 +21,7 @@ import {
 	Matrix,
 	MAX_ELEMENTS,
 	Reference,
+	round15,
 	snapAdd,
 	toBoolean,
 	toNumber,
@@ -112,11 +113,12 @@ export interface CalcFunction {
 	max: number;
 	/**
 	 * One letter per parameter, the last repeating:
-	 * `n` number, `t` text, `b` logical, `x` any single value (these spread over arrays),
+	 * `n` number, `a` number but no logical value, `t` text, `b` logical, `x` any single value (these spread over arrays),
 	 * `r` operand as it is, `m` matrix, `R` reference only, `l` unevaluated.
 	 */
 	types: string;
-	run: (context: CalcContext, args: readonly never[]) => Operand;
+	// biome-ignore lint/suspicious/noExplicitAny: argument types follow `types`.
+	run: (context: CalcContext, ...args: any[]) => Operand;
 }
 
 /** Cell visits and array elements one calculation may spend. */
@@ -302,7 +304,8 @@ export class XlsCalculator {
 	}
 
 	#area(node: CalcNode & { type: 'ref' }, place: CalcPlace): Area | undefined {
-		let span = { first: place.tab, last: place.tab };
+		const tab = node.tab ?? place.tab;
+		let span = { first: tab, last: tab };
 		if (node.ixti !== undefined) {
 			const target = this.workbook.xti(node.ixti);
 			if (target === 'deleted') throw E.REF;
@@ -353,6 +356,11 @@ export class XlsCalculator {
 		});
 	}
 
+	/** Stored cells of an area with their position. */
+	visitAll(area: Area, visit: (value: Scalar, row: number, col: number) => void): void {
+		this.visit(area, (value, entry, row) => visit(value, row!, entry!.col));
+	}
+
 	entry(tab: number, row: number, col: number): CalcEntry | undefined {
 		const list = this.workbook.sheets[tab]?.rows.get(row);
 		if (!list) return undefined;
@@ -394,7 +402,7 @@ export class XlsCalculator {
 
 	#classed(operand: Operand, cls: 'R' | 'V' | 'A', place: CalcPlace): Operand {
 		if (!(operand instanceof Reference) || cls === 'R') return operand;
-		return cls === 'A' ? this.read(operand) : this.intersect(operand, place);
+		return cls === 'A' || place.array ? this.read(operand) : this.intersect(operand, place);
 	}
 
 	/** Value of an expression. `top` marks the outermost operator of a formula. */
@@ -553,7 +561,7 @@ export class XlsCalculator {
 		const context = new CalcContext(this, place);
 		const values: unknown[] = [];
 		let spread = false;
-		const single = (type: string): boolean => type === 'n' || type === 't' || type === 'b' || type === 'x';
+		const single = (type: string): boolean => type === 'n' || type === 'a' || type === 't' || type === 'b' || type === 'x';
 		const typeAt = (i: number): string => types[Math.min(i, types.length - 1)] ?? 'x';
 		args.forEach((arg, i) => {
 			const type = typeAt(i);
@@ -576,18 +584,22 @@ export class XlsCalculator {
 			list.map((value, i) => {
 				const type = typeAt(i);
 				if (type === 'n') return toNumber(value as Scalar, rules);
+				if (type === 'a') {
+					if (typeof value === 'boolean') throw E.VALUE;
+					return toNumber(value as Scalar, rules);
+				}
 				if (type === 't') return toText(value as Scalar);
 				if (type === 'b') return toBoolean(value as Scalar, rules);
 				return value;
 			});
-		if (!spread) return definition.run(context, convert(values) as never[]);
+		if (!spread) return definition.run(context, ...convert(values));
 		const spreading = values.flatMap((value, i) => (single(typeAt(i)) ? [i] : []));
 		return this.#map(
 			spreading.map((i) => values[i] as Scalar | Matrix),
 			(items) => {
 				const list = [...values];
 				spreading.forEach((i, at) => (list[i] = items[at]));
-				return context.scalar(definition.run(context, convert(list) as never[]));
+				return context.scalar(definition.run(context, ...convert(list)));
 			},
 		);
 	}
@@ -622,6 +634,8 @@ function search(length: number, keyAt: (index: number) => number, key: number): 
 export function power(x: number, y: number): number {
 	if (x === 0 && y === 0) throw E.NUM;
 	if (x === 0 && y < 0) throw E.DIV;
+	// Odd roots of negative numbers.
+	if (x < 0 && !Number.isInteger(y) && Math.abs(round15(1 / y)) % 2 === 1) return -finite((-x) ** y);
 	return finite(x ** y);
 }
 

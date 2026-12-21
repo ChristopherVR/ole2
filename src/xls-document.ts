@@ -17,11 +17,13 @@ import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type
 import { addConditionalFormat, addDataValidation, removeConditionalFormat, removeDataValidation, removeHyperlink, setHyperlink, type XlsConditionalRuleInput, type XlsDataValidationInput, type XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
+import { calculateWorkbook, type XlsCalculationOptions, type XlsCalculationResult } from './legacy-excel-calculate.js';
 import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
 
+export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentInput } from './legacy-excel-comment-edit.js';
@@ -472,6 +474,24 @@ export class XlsDocument extends Ole2DocumentBase {
  /** Removes a defined name that no formula uses. */
  removeName(name: string, options: { sheet?: number } = {}): void {
   this.#exclusive(() => { const { sheet } = options; this.#edit({ names: true }, false, editor => editor.references.remove(name, sheet)); });
+ }
+ /**
+  * Calculates every formula and stores the results. Formulas it cannot calculate, and those that
+  * depend on them, keep their stored result and are listed; `recalculationRequired` then stays true.
+  */
+ recalculate(options: XlsCalculationOptions = {}): XlsCalculationResult {
+  let result: XlsCalculationResult | undefined;
+  this.#exclusive(() => {
+   const touched = this.#model.sheets.map(() => new Set<number>()), before = this.#model;
+   this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c) }, true,
+    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }); },
+    next => next.sheets.every((sheet, i) => {
+     const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));
+     return sheet.cells.every(c => { const o = old.get(c.row * 256 + c.col); return o !== undefined && o.xf === c.xf && o.formula === c.formula && o.formulaUndecoded === c.formulaUndecoded; });
+    }));
+   this.#needsRecalculation = result!.uncalculated.length > 0;
+  });
+  return result!;
  }
  /** Marks the saved file so that Excel recalculates every formula when it opens it. */
  requestRecalculation(): void {

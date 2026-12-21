@@ -26,7 +26,7 @@ export type CalcNode =
 	| { type: 'value'; value: Scalar }
 	| { type: 'missing' }
 	| { type: 'array'; value: Matrix; cls: TokenClass }
-	| { type: 'ref'; first: Corner; last: Corner; ixti?: number; cls: TokenClass }
+	| { type: 'ref'; first: Corner; last: Corner; ixti?: number; tab?: number; cls: TokenClass }
 	| { type: 'refError' }
 	| { type: 'name'; index: number; ixti?: number; cls: TokenClass }
 	| { type: 'call'; name: string; args: CalcNode[]; cls: TokenClass }
