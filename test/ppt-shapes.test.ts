@@ -56,7 +56,7 @@ describe('active preserved OfficeArt shape model', () => {
 		expect(() => { shape.x += 8; }).toThrow(/metroBlob mirror/);
 		expect(doc.dirty).toBe(false); expect(doc.revision).toBe(0); expect(doc.serialize()).toEqual(input);
 	});
-	it.each([NaN, Infinity, 1.5, 50000])('refuses noninteger/out-of-encoding position %s without partial mutation', x => {
+	it.each([NaN, Infinity, 1.5, 2 ** 31])('refuses noninteger/out-of-encoding position %s without partial mutation', x => {
 		const input = load(), doc = new PptDocument(input), shape = doc.slides[0]!.shapes[0]!, before = shape.bounds;
 		expect(() => { shape.x = x; }).toThrow(UnsupportedOle2EditError);
 		expect(shape.bounds).toEqual(before); expect(doc.serialize()).toEqual(input); expect(doc.dirty).toBe(false);
@@ -77,7 +77,7 @@ describe('active preserved OfficeArt shape model', () => {
 		expect(shape.bounds).toEqual(before); expect(doc.slides[0]!.texts[0]!.text).toBe('Native title updated'); expect(doc.revision).toBe(1);
 		expect(new PptDocument(doc.serialize()).slides[0]!.texts[0]!.text).toBe('Native title updated');
 	});
-	it.each([0xa40, 0xa80, 0xa20, 0xa10, 0xa02, 0x2a00, 0x200, 0x800])('refuses unsupported/inconsistent flags %i', flags => {
+	it.each([0xa02, 0xa08, 0x2a00])('refuses unsupported/inconsistent flags %i', flags => {
 		const input = modified((view, shape) => view.setUint32(shape.headerOffset + 20, flags, true)), doc = new PptDocument(input);
 		expect(() => { doc.slides[0]!.shapes[0]!.x += 8; }).toThrow(UnsupportedOle2EditError); expect(doc.serialize()).toEqual(input); expect(doc.dirty).toBe(false);
 	});
@@ -87,7 +87,7 @@ describe('active preserved OfficeArt shape model', () => {
 		const duplicate = modified((view, target) => view.setUint32(model[0]!.shapes[1]!.headerOffset + 16, target.shapeId, true)), doc = new PptDocument(duplicate);
 		expect(() => { doc.slides[0]!.shapes[0]!.x += 8; }).toThrow(/ambiguous/); expect(doc.serialize()).toEqual(duplicate);
 	});
-	it('refuses anchor records shared through two active slide persist IDs', () => {
+	it('moves only the selected owner of an anchor shared by two slide persist IDs', () => {
 		const input = load(), stream = readCompoundFileStream(input, ['PowerPoint Document'])!, current = readCompoundFileStream(input, ['Current User'])!, view = viewOf(stream);
 		const slides = readPptSlideTexts(input).slides, chain = buildPersistDirectory(view, viewOf(current).getUint32(16, true)), dir = readRecordOrThrow(view, chain.currentEdit.offsetPersistDirectory);
 		for (let pos = dir.dataOffset; pos < dir.dataOffset + dir.recLen;) {
@@ -100,7 +100,8 @@ describe('active preserved OfficeArt shape model', () => {
 		const atom = pptShapeChildren(view, slide).find(record => record.recType === 0x03ef)!;
 		view.setUint32(atom.dataOffset + 16, 0, true);
 		const shared = replaceCompoundFileStream(input, ['PowerPoint Document'], stream), doc = new PptDocument(shared), shape = doc.slides[0]!.shapes[0]!;
-		expect(() => { shape.x += 8; }).toThrow(/shared/); expect(doc.serialize()).toEqual(shared); expect(doc.revision).toBe(0);
+		const other = doc.slides[1]!.shapes[0]!, x = shape.x;
+		shape.x += 8; expect(shape.x).toBe(x + 8); expect(other.x).toBe(x); expect(doc.revision).toBe(1);
 	});
 	it('detects malformed FSP, anchor framing and complex property bounds', () => {
 		for (const input of [
@@ -117,15 +118,24 @@ describe('active preserved OfficeArt shape model', () => {
 		expect(() => old.bounds).toThrow(/identity/); expect(() => { old.x = 100; }).toThrow(/identity/);
 		expect(doc.serialize()).toEqual(before); expect(doc.revision).toBe(revision);
 	});
-	it('inspects a large anchor without treating it as writable or guessing a missing shape-type flag', async () => {
+	it('reads and writes a large anchor without guessing a missing shape-type flag', async () => {
 		const input = await buildPptFile({ widthEmu: 9144000, heightEmu: 5143500, pictures: [], slides: [{ shapes: [{ kind: 'shape', spt: 1, isConnector: false, anchor: { x: 79375000, y: 1587500, w: 1270000, h: 635000 } }] }] });
 		const doc = new PptDocument(input), shape = doc.slides[0]!.shapes[0]!;
-		expect(shape.anchorKind).toBe('client-large'); expect(shape.bounds).toBeUndefined(); expect(shape.coordinateSpace).toBe('unknown');
+		expect(shape.anchorKind).toBe('client-large'); expect(shape.bounds).toEqual({ x: 50000, y: 1000, width: 800, height: 400 }); expect(shape.coordinateSpace).toBe('slide-master-units');
 		expect(shape.rawAnchorValues).toEqual([50000, 1000, 50800, 1400]);
 		expect(shape.kind).toBe('unknown'); expect(shape.shapeType).toBe(1);
-		expect(() => { shape.x += 8; }).toThrow(UnsupportedOle2EditError); expect(doc.serialize()).toEqual(input);
+		shape.x += 8; expect(shape.rawAnchorValues).toEqual([50008, 1000, 50808, 1400]);
+		expect(new PptDocument(doc.serialize()).slides[0]!.shapes[0]!.bounds).toEqual({ x: 50008, y: 1000, width: 800, height: 400 });
 	});
-	it.each(['unknown', 'duplicate', 'text-fit', 'protected'])('retains %s properties for inspection but refuses ambiguous geometry edits', variant => {
+	it.each([0xa40, 0xa80, 0xa20, 0xa10, 0x200, 0x800])('moves an anchor under flags %i and keeps them', flags => {
+		const doc = new PptDocument(modified((view, shape) => view.setUint32(shape.headerOffset + 20, flags, true))), shape = doc.slides[0]!.shapes[0]!, x = shape.x;
+		shape.x += 8; expect(shape.x).toBe(x + 8); expect(shape.flags).toBe(flags | 0x200);
+	});
+	it('widens a small anchor for a position outside its range', () => {
+		const doc = new PptDocument(load()), shape = doc.slides[0]!.shapes[0]!, before = shape.bounds!; shape.x = 50000;
+		expect(shape.anchorKind).toBe('client-large'); expect(shape.bounds).toEqual({ ...before, x: 50000 });
+	});
+	it.each(['unknown', 'duplicate', 'text-fit', 'protected'])('retains %s properties and refuses only ambiguous geometry edits', variant => {
 		const input = modified((view, shape) => {
 			const fopt = pptShapeChildren(view, readRecordOrThrow(view, shape.headerOffset)).find(rec => rec.recType === OA.FOPT)!;
 			if (variant === 'unknown') view.setUint16(fopt.dataOffset + 3 * 6, 0x147, true);
@@ -133,20 +143,25 @@ describe('active preserved OfficeArt shape model', () => {
 			if (variant === 'text-fit') view.setUint32(fopt.dataOffset + 2 * 6 + 2, 0x60001, true);
 			if (variant === 'protected') view.setUint32(fopt.dataOffset + 2, 0x40001, true);
 		}), doc = new PptDocument(input);
-		expect(doc.slides[0]!.shapes[0]!.geometryRefusal).toBeDefined();
-		expect(() => { doc.slides[0]!.shapes[0]!.x += 8; }).toThrow(UnsupportedOle2EditError);
+		const shape = doc.slides[0]!.shapes[0]!, x = shape.x;
+		if (variant !== 'duplicate') { shape.x += 8; expect(shape.x).toBe(x + 8); return; }
+		expect(shape.geometryRefusal).toBeDefined();
+		expect(() => { shape.x += 8; }).toThrow(UnsupportedOle2EditError);
 		expect(doc.dirty).toBe(false); expect(doc.serialize()).toEqual(input);
 	});
 	it.each(['maxRecords', 'maxShapes', 'maxProperties', 'maxNameChars', 'maxTextBytes'] as const)('bounds aggregate %s before materializing the model', limit => {
 		expect(() => readPptSlideShapes(load(), { [limit]: 1 })).toThrow(/limit/);
 		expect(() => readPptSlideShapes(load(), { [limit]: NaN })).toThrow(/Invalid shape resource limit/);
 	});
-	it('keeps group children in local space with real group identities and refuses geometry reconstruction', async () => {
+	it('keeps group children in local space with real group identities and resolves slide geometry', async () => {
 		const input = await buildPptFile({ widthEmu: 9144000, heightEmu: 5143500, pictures: [], slides: [{ shapes: [{ kind: 'group', anchor: { x: 127000, y: 254000, w: 1270000, h: 1270000 }, childRect: { x: 0, y: 0, w: 2540000, h: 2540000 }, children: [{ kind: 'shape', spt: 1, isConnector: false, anchor: { x: 127000, y: 127000, w: 254000, h: 254000 } }] }] }] });
 		const doc = new PptDocument(input), [group, child] = doc.slides[0]!.shapes;
 		expect(group!.kind).toBe('group'); expect(child!.parentGroupId).toBe(group!.shapeId);
 		expect(group!.parentGroupId).toBeUndefined(); expect(child!.coordinateSpace).toBe('group-child-master-units');
 		expect(group!.groupBounds).toEqual({ x: 0, y: 0, width: 1600, height: 1600 });
-		expect(() => { child!.x += 8; }).toThrow(/Group and child/); expect(doc.serialize()).toEqual(input);
+		// A 1600 unit child space is shown in an 800 unit group at (80, 160).
+		expect(child!.bounds).toEqual({ x: 80, y: 80, width: 160, height: 160 }); expect(child!.absoluteBounds).toEqual({ x: 120, y: 200, width: 80, height: 80 });
+		child!.absoluteBounds = { x: 180, y: 260, width: 100, height: 50 };
+		expect(child!.bounds).toEqual({ x: 200, y: 200, width: 200, height: 100 }); expect(group!.bounds).toEqual({ x: 80, y: 160, width: 800, height: 800 });
 	});
 });

@@ -47,7 +47,7 @@ describe('PPT character-format bounds and ambiguity', () => {
 		expect(title.text).toBe('Native title fixture'); expect(title.runsStatus).toBe('unsupported'); expect(title.runsDiagnostic).toMatch(diagnostic);
 		expect(title.runs).toEqual([]); expect(document.serialize()).toEqual(input); expect(document.dirty).toBe(false);
 	});
-	it('reads an implicit-only terminal run but refuses to edit it', () => {
+	it('reads and edits an implicit-only terminal run', () => {
 		const input = replaceTitleStyle(payload => {
 			const next = new Uint8Array(payload.length + 10); next.set(payload); viewOf(next).setUint32(10, 20, true);
 			viewOf(next).setUint32(payload.length, 1, true); viewOf(next).setUint32(payload.length + 4, 0x20000, true); viewOf(next).setInt16(payload.length + 8, 24, true);
@@ -56,8 +56,8 @@ describe('PPT character-format bounds and ambiguity', () => {
 		const document = new PptDocument(input), title = document.slides[0]!.texts[0]!, terminal = title.runs[1]!;
 		expect(title.runsStatus).toBe('decoded'); expect([terminal.start, terminal.end, terminal.text]).toEqual([20, 20, '']);
 		terminal.directFontSizePoints = 24; expect(document.dirty).toBe(false);
-		expect(() => { terminal.directFontSizePoints = 30; }).toThrow(/implicit paragraph mark/);
-		expect(document.serialize()).toEqual(input); expect(document.revision).toBe(0);
+		terminal.directFontSizePoints = 30; expect(terminal.directFontSizePoints).toBe(30);
+		expect(title.runs[0]!.directFontSizePoints).toBe(28); expect(title.text).toBe('Native title fixture');
 	});
 	it('patches an existing literal multi-run slot while preserving its neighbor and unknown bytes', () => {
 		const input = replaceTitleStyle(payload => {

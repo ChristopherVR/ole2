@@ -38,17 +38,18 @@ describe('PPT direct character-format runs', () => {
 		title.text = 'Native title updated'; expect(run.text).toBe(title.text); expect(run.directFontSizePoints).toBe(32);
 		run.directFontSizePoints = 28; title.text = 'Native title fixture'; expect(document.serialize()).toEqual(input);
 	});
-	it.each([undefined, 0, -1, 4001, 1.5, NaN, Infinity])('refuses invalid/removal size %s without changing a previous successful edit', value => {
+	it.each([0, -1, 4001, 1.5, NaN, Infinity])('refuses invalid size %s without changing a previous successful edit', value => {
 		const document = new PptDocument(load()), run = document.slides[0]!.texts[0]!.runs[0]!;
 		run.directFontSizePoints = 32; const before = document.serialize(), revision = document.revision;
 		expect(() => { run.directFontSizePoints = value; }).toThrow(/integer from 1 to 4000/);
 		expect(run.directFontSizePoints).toBe(32); expect(document.revision).toBe(revision); expect(document.serialize()).toEqual(before);
 	});
-	it('refuses inserting inherited font sizes, allowing exact inherited no-ops', () => {
+	it('inserts and removes a literal size on an inherited run', () => {
 		const document = new PptDocument(load()), run = document.slides[0]!.texts[1]!.runs[0]!;
 		run.directFontSizePoints = undefined; expect(document.dirty).toBe(false);
-		expect(() => { run.directFontSizePoints = 24; }).toThrow(/inherited/);
-		expect(document.serialize()).toEqual(load()); expect(document.revision).toBe(0);
+		run.directFontSizePoints = 24; expect(run.directFontSizePoints).toBe(24); expect(document.revision).toBe(1);
+		expect(new PptDocument(document.serialize()).slides[0]!.texts[1]!.runs[0]!.directFontSizePoints).toBe(24);
+		run.directFontSizePoints = undefined; expect(run.directFontSizePoints).toBeUndefined(); expect(run.effective.fontSizePoints).toBe(18);
 	});
 	it.each([
 		['zero paragraph count', (v: DataView, r: { styleHeaderOffset: number }) => v.setUint32(r.styleHeaderOffset + 8, 0, true)],
@@ -70,7 +71,7 @@ describe('PPT direct character-format runs', () => {
 		const edited = editPptCharacterFontSize(input, { ...identity, get fontSizePoints() { return reads++ === 0 ? 32 : -1; } });
 		expect(reads).toBe(1); expect(edited.status).toBe('edited'); expect(readPptCharacterRuns(edited.bytes)[0]!.runs[0]!.directFontSizePoints).toBe(32);
 	});
-	it('reads first-party multi-run literal slots but refuses an undecoded large-anchor context', async () => {
+	it('reads and edits first-party multi-run literal slots', async () => {
 		const generated = await buildPptFile({ widthEmu: 9144000, heightEmu: 5143500, pictures: [], slides: [{ shapes: [{
 			kind: 'shape', spt: 202, isConnector: false, anchor: { x: 0, y: 0, w: 3000000, h: 1000000 },
 			text: { textType: 4, paragraphs: [{ indentLevel: 0, runs: [{ text: 'A😀', sizePt: 20, bold: true }, { text: 'βZ', sizePt: 24, italic: true }] }] },
@@ -84,8 +85,8 @@ describe('PPT direct character-format runs', () => {
 		const input = replaceCompoundFileStream(generated, ['PowerPoint Document'], stream);
 		const document = new PptDocument(input), runs = document.slides[0]!.texts[0]!.runs;
 		expect(runs.map(run => [run.start, run.end, run.text, run.directFontSizePoints])).toEqual([[0, 3, 'A😀', 20], [3, 5, 'βZ', 24]]);
-		expect(() => { runs[1]!.directFontSizePoints = 30; }).toThrow(/small client anchor/);
-		expect(runs[0]!.directFontSizePoints).toBe(20); expect(document.serialize()).toEqual(input);
+		runs[1]!.directFontSizePoints = 30;
+		expect(runs.map(run => run.directFontSizePoints)).toEqual([20, 30]);
 	});
 	it('preserves the previous three-argument standalone PptText constructor', () => {
 		const text = new PptText({ slideId: 1, persistId: 2, textIndex: 0 }, { text: 'A', headerOffset: 8, encoding: 'utf16' }, () => {});

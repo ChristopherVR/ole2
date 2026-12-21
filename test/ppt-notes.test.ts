@@ -49,13 +49,18 @@ describe('active binary PPT notes model', () => {
     const d = new PptDocument(load()), field = d.slides[0]!.notes!.texts.find(t => t.role === 'other')!;
     body(d).text = body(d).text; field.text = field.text;
     expect(d.dirty).toBe(false); expect(d.revision).toBe(0);
-    expect(() => { field.text = '+'; }).toThrow(/validated notes body/); expect(d.dirty).toBe(false);
-    expect(() => body(d).runs).toThrow(UnsupportedOle2EditError);
+    expect(() => { field.text = '+'; }).toThrow(/would remove a field/); expect(d.dirty).toBe(false);
+    expect(body(d).runsStatus).not.toBe('unsupported');
   });
-  it.each(['This replacement grows notes.', 'Synthetic\nnotes retained.', 'Synthetic notes retaine\0.', 'Synthetic notes retaineΩ.', '*ynthetic notes retained.'])('refuses unsafe replacement %j atomically', text => {
+  it.each(['Synthetic\nnotes retained.', 'Synthetic notes retaine\0.', 'Synthetic notes \udc00 retained.'])('refuses unsafe replacement %j atomically', text => {
     const input = load(), d = new PptDocument(input), t = body(d), original = t.text;
     expect(() => { t.text = text; }).toThrow(UnsupportedOle2EditError);
     expect(t.text).toBe(original); expect(d.serialize()).toEqual(input); expect(d.revision).toBe(0);
+  });
+  it.each(['This replacement grows notes.', 'Synthetic notes retaine\u03a9.', '*ynthetic notes retained.', ''])('writes notes replacement %j of any length or encoding', text => {
+    const d = new PptDocument(load()), t = body(d); t.text = text;
+    expect(t.text).toBe(text); expect(d.revision).toBe(1);
+    const reopened = new PptDocument(d.serialize()); expect(body(reopened).text).toBe(text); expect(body(reopened, 1).text).toBe('Unicode notes retained.');
   });
   it.each(['notesId', 'persistId', 'slideId', 'slidePersistId', 'shapeId', 'expectedHeaderOffset'] as const)('refuses stale %s low-level identity', key => {
     const input = load(), e = editFor(input); e[key] += 1;

@@ -4,7 +4,7 @@ import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { CfbDocument } from './cfb-document.js';
 import { DocDocument } from './doc-document.js';
 import { XlsDocument } from './xls-document.js';
-import { PptDocument } from './ppt-document.js';
+import { PptDocument, type PptDocumentOptions } from './ppt-document.js';
 import { VsdDocument } from './vsd-document.js';
 
 export type Ole2Input = Uint8Array | ArrayBuffer;
@@ -63,5 +63,9 @@ export function parseOle2(input:Ole2Input,options?:Ole2ParseOptions<Ole2Format>)
 }
 export function parseDoc(input:Ole2Input):DocDocument {return parseOle2(input,{expect:'doc'});}
 export function parseXls(input:Ole2Input):XlsDocument {return parseOle2(input,{expect:'xls'});}
-export function parsePpt(input:Ole2Input):PptDocument {return parseOle2(input,{expect:'ppt'});}
+export function parsePpt(input:Ole2Input,options:PptDocumentOptions={}):PptDocument {
+ const document=parseOle2(input,{expect:'ppt'});
+ if(options.ooxmlMirror!==undefined)document.ooxmlMirror=options.ooxmlMirror;
+ return document;
+}
 export function parseVsd(input:Ole2Input):VsdDocument {return parseOle2(input,{expect:'vsd'});}

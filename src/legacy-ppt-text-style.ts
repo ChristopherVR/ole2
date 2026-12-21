@@ -45,12 +45,15 @@ function decodeStyle(view: DataView, style: PptRecord, textLength: number, budge
 	for (let sum = 0; sum < total;) {
 		sum += count(sum); if (u16() > 4) throw new Error('Invalid paragraph indentation');
 		const mask = u32();
-		// StyleTextPropAtom forbids ruler fields and v9 extension fields.
-		if (mask & ~0x002f7aff) throw new Error('Unsupported paragraph formatting mask');
+		// StyleTextPropAtom should not carry ruler fields, but some writers store
+		// them; v9 extension fields have no defined layout here.
+		if (mask & ~0x003fffff) throw new Error('Unsupported paragraph formatting mask');
 		if (mask & 0xf) take(2);
 		for (const bit of [0x80, 0x10, 0x40]) if (mask & bit) take(2);
 		if (mask & 0x20) take(4);
-		for (const bit of [0x800, 0x1000, 0x2000, 0x4000, 0x10000]) if (mask & bit) take(2);
+		for (const bit of [0x800, 0x1000, 0x2000, 0x4000, 0x100, 0x400, 0x8000]) if (mask & bit) take(2);
+		if (mask & 0x100000) take(view.getUint16(take(2), true) * 4);
+		if (mask & 0x10000) take(2);
 		if (mask & 0xe0000) take(2);
 		if (mask & 0x200000) take(2);
 	}
@@ -73,6 +76,11 @@ function decodeStyle(view: DataView, style: PptRecord, textLength: number, budge
 	}
 	if (pos !== end) throw new Error('Unconsumed StyleTextPropAtom bytes');
 	return result;
+}
+/** Character runs of one StyleTextPropAtom outside the slide text model. */
+export function readPptStyleRuns(stream: Uint8Array, styleHeaderOffset: number, textLength: number): PptCharacterRunRecord[] {
+	const view = viewOf(stream);
+	return decodeStyle(view, readRecordOrThrow(view, styleHeaderOffset), textLength, { runs: 0, maxRuns: MAX_RUNS });
 }
 /** Guard complete owning containers, including opaque bytes not exposed as text. */
 function textOwnershipRefusal(input: Uint8Array, stream: Uint8Array, persistId: number, atom: PptTextAtom): string | undefined {
