@@ -45,6 +45,7 @@ export default defineConfig({
 					{ text: 'CFB compatibility', link: '/cfb-compatibility' },
 					{ text: 'CFB preservation', link: '/cfb-v4-preservation' },
 					{ text: 'Document properties', link: '/document-properties' },
+					{ text: 'Password-protected files', link: '/password-protection' },
 				],
 			},
 			{

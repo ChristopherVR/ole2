@@ -23,7 +23,7 @@ Unsupported edits return the exact input byte array; check that result before re
 
 ## Excel
 
-`readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks, data validation, conditional formats and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (Excel 4 and earlier) or `'corrupt'`.
+`readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks, data validation, conditional formats and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (Excel 4 and earlier) or `'corrupt'`. For a protected file, pass the result of `decryptOfficeDocument(bytes, password)`; see [Password-protected files](./password-protection.md).
 
 It never evaluates formulas: cells carry the cached result Excel saved, and the formula text when every token is understood. Charts, pictures, shapes, pivot tables and VBA are listed in `unsupported` rather than decoded.
 
@@ -61,7 +61,7 @@ DOC readers and editors accept optional `OleDocProcessingLimits`. Defaults bound
 
 ## PowerPoint
 
-`readPptSlideTexts(bytes)` follows the active user-edit/persist directory rather than scanning stale saves. It returns slide ids and outline/inline text atoms. Encrypted input is rejected with `PptTextError.code === 'encrypted'`.
+`readPptSlideTexts(bytes)` follows the active user-edit/persist directory rather than scanning stale saves. It returns slide ids and outline/inline text atoms. Encrypted input is rejected with `PptTextError.code === 'encrypted'`; decrypt it first with `decryptOfficeDocument`.
 
 ```js
 import { readPptSlideTexts, editPptSlideText } from '@christophervr/ole2';
