@@ -14,8 +14,10 @@ export interface DeclaredChange {
 	cells?: (sheet: number, row: number, col: number) => boolean;
 	/** Sheet properties that may differ on one sheet. */
 	parts?: { sheet: number; keys: readonly SheetPart[] };
-	/** Formula texts may differ everywhere (renamed sheets). */
-	formulas?: boolean;
+	/** Formula texts may differ everywhere (renamed sheets), or only where they refer to a sheet. */
+	formulas?: boolean | 'references';
+	/** New position of each earlier sheet, undefined for a removed one. */
+	order?: readonly (number | undefined)[];
 	names?: boolean;
 	activeSheet?: boolean;
 	/** Tab selection may differ on every sheet. */
@@ -42,7 +44,7 @@ const PARTS: readonly SheetPart[] = [
 	'unsupported',
 ];
 
-function sameCell(a: XlsCell, b: XlsCell, formulas: boolean): boolean {
+function sameCell(a: XlsCell, b: XlsCell, formulas: boolean | 'references'): boolean {
 	const value =
 		Object.is(a.value, b.value) ||
 		(typeof a.value === 'object' &&
@@ -53,7 +55,9 @@ function sameCell(a: XlsCell, b: XlsCell, formulas: boolean): boolean {
 		a.row === b.row &&
 		a.col === b.col &&
 		a.xf === b.xf &&
-		(formulas || a.formula === b.formula) &&
+		(formulas === true ||
+			a.formula === b.formula ||
+			(formulas === 'references' && a.formula?.includes('!') === true)) &&
 		a.formulaUndecoded === b.formulaUndecoded &&
 		(a.arrayRange === b.arrayRange ||
 			JSON.stringify(a.arrayRange) === JSON.stringify(b.arrayRange)) &&
@@ -75,7 +79,10 @@ export function unrelatedChange(
 	after: XlsWorkbook,
 	change: DeclaredChange,
 ): string | undefined {
-	if (before.sheets.length !== after.sheets.length) return 'sheets';
+	const order = change.order ?? before.sheets.map((_, index) => index);
+	const kept = new Set(order.filter((index) => index !== undefined));
+	if (!change.order && before.sheets.length !== after.sheets.length) return 'sheets';
+	if ([...kept].some((index) => !after.sheets[index])) return 'sheets';
 	for (const key of ['fonts', 'xfs'] as const) {
 		if (after[key].length < before[key].length) return key;
 		if (JSON.stringify(after[key].slice(0, before[key].length)) !== JSON.stringify(before[key]))
@@ -84,18 +91,27 @@ export function unrelatedChange(
 	for (const [id, code] of before.numberFormats)
 		if (after.numberFormats.get(id) !== code) return 'numberFormats';
 	if (before.date1904 !== after.date1904) return 'date1904';
-	if (!change.activeSheet && before.activeSheet !== after.activeSheet) return 'activeSheet';
+	if (!change.activeSheet && order[before.activeSheet] !== after.activeSheet) return 'activeSheet';
 	if (!change.names) {
 		// Hidden `_xlfn.` names are added when a formula uses a newer function.
-		const visible = (book: XlsWorkbook) =>
-			book.names
-				.filter((name) => !name.name.startsWith('_xlfn.'))
-				.map((name) => (change.formulas ? { ...name, formula: undefined } : name));
-		if (JSON.stringify(visible(before)) !== JSON.stringify(visible(after))) return 'names';
+		const visible = (book: XlsWorkbook, moved: boolean) =>
+			book.names.flatMap((name) => {
+				if (name.name.startsWith('_xlfn.')) return [];
+				const { localSheet } = name;
+				const sheet = localSheet === undefined || !moved ? localSheet : order[localSheet];
+				if (localSheet !== undefined && sheet === undefined) return [];
+				return [
+					{ ...name, localSheet: sheet, formula: change.formulas ? undefined : name.formula },
+				];
+			});
+		if (JSON.stringify(visible(before, true)) !== JSON.stringify(visible(after, false)))
+			return 'names';
 	}
 	for (let index = 0; index < before.sheets.length; index++) {
 		const a = before.sheets[index]!;
-		const b = after.sheets[index]!;
+		const target = order[index];
+		if (target === undefined) continue;
+		const b = after.sheets[target]!;
 		const allowed = change.parts?.sheet === index ? change.parts.keys : [];
 		for (const key of PARTS) {
 			if (allowed.includes(key) || (key === 'view' && change.views)) continue;
@@ -113,7 +129,7 @@ export function unrelatedChange(
 		const right = untouched(b, index, change);
 		if (left.length !== right.length) return `cells of sheet ${index}`;
 		for (let i = 0; i < left.length; i++)
-			if (!sameCell(left[i]!, right[i]!, change.formulas === true))
+			if (!sameCell(left[i]!, right[i]!, change.formulas ?? false))
 				return `cell ${left[i]!.row},${left[i]!.col} of sheet ${index}`;
 	}
 	return undefined;

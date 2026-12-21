@@ -110,12 +110,17 @@ sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 ```ts
 document.sheets[0].name = 'Budget 2025';
 document.sheets[2].state = 'hidden'; // 'visible', 'hidden' or 'veryHidden'
+const added = document.addSheet('Notes', 0); // position is optional
+added.move(2);
+added.remove();
 document.defineName('Rate', "'Budget 2025'!$B$2");
 document.defineName('Local', '1+1', { sheet: 1 });
 document.removeName('Rate');
 ```
 
 Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arguments and the location of internal hyperlinks keep the old name, as in Excel. A name that a formula uses cannot be removed.
+
+Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
 
 ## Limits
 
@@ -132,4 +137,4 @@ Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arg
 
 ## Validation
 
-The edits above are covered by Excel-generated fixtures. Edited copies of every fixture were opened in Excel 16 through COM and compared cell by cell with the originals: values, formula text, recalculated results, formats, rich text, merges, row and column sizes, names, comments, hyperlinks, validation rules, conditional formats and their displayed result, with charts and pivot tables counted. They were then saved and reopened with the same result.
+The edits above are covered by Excel-generated fixtures. Edited copies of every fixture were opened in Excel 16 through COM and compared cell by cell with the originals: values, formula text, recalculated results, formats, rich text, merges, row and column sizes, names, comments, hyperlinks, validation rules, conditional formats and their displayed result, with charts and pivot tables counted. Workbooks with added, moved and removed sheets were checked the same way. They were then saved and reopened with the same result.

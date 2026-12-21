@@ -15,7 +15,7 @@ import { XlsFormulaError } from './legacy-excel-formula-parse.js';
 import { XlsWorkbookEditor, type XlsCellContent, type XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type XlsRowPatch } from './legacy-excel-layout-edit.js';
 import { addConditionalFormat, addDataValidation, removeConditionalFormat, removeDataValidation, removeHyperlink, setHyperlink, type XlsConditionalRuleInput, type XlsDataValidationInput, type XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
-import { renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
+import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
@@ -121,6 +121,10 @@ export class XlsSheetNode {
  get kind() { return this.snapshot.kind; }
  get state(): XlsSheetState { return this.snapshot.state; }
  set state(state: XlsSheetState) { this.document.setSheetState(this.index, state); }
+ /** Moves the tab to another position. */
+ move(index: number): void { this.document.moveSheet(this.index, index); }
+ /** Deletes the sheet. References to it become `#REF!`. This handle keeps index -1 afterwards. */
+ remove(): void { this.document.removeSheet(this.index); }
  get merges() { return this.snapshot.merges; }
  get hyperlinks() { return this.snapshot.hyperlinks; }
  get comments() { return this.snapshot.comments; }
@@ -182,14 +186,14 @@ export class XlsSheetNode {
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'hyperlinks, data validation and conditional formats', 'sheet names and visibility, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'hyperlinks, data validation and conditional formats', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
   limitations: Object.freeze(['Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
  });
 /** BIFF8 Excel document. Every edit is verified before it is committed; formulas are not evaluated. */
 export class XlsDocument extends Ole2DocumentBase {
  get kind(): 'xls' { return 'xls'; }
  get capabilities() { return XLS_CAPABILITIES; }
- readonly #sheetNodes: readonly XlsSheetNode[];
+ #sheetNodes: readonly XlsSheetNode[];
  get sheets(): readonly XlsSheetNode[] { return this.#sheetNodes; }
  #model: XlsWorkbook;
  #needsRecalculation = false;
@@ -207,6 +211,7 @@ export class XlsDocument extends Ole2DocumentBase {
  get recalculationRequired(): boolean { return this.#needsRecalculation; }
  /** @internal Used by stable cell handles; returns an isolated read snapshot. */
  cellModel(sheetIndex: number, row: number, col: number): XlsCell {
+  if (!this.#model.sheets[sheetIndex]) throw new UnsupportedOle2EditError('sheet-not-found');
   if (!Number.isInteger(row) || row < 0 || row > 65535 || !Number.isInteger(col) || col < 0 || col > 255)
    throw new UnsupportedOle2EditError('invalid-cell-coordinate');
   const cells = this.#model.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
@@ -414,6 +419,38 @@ export class XlsDocument extends Ole2DocumentBase {
  /** @internal */
  setSheetState(sheetIndex: number, state: XlsSheetState): void {
   this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: ['state'] }, activeSheet: true, views: true }, false, editor => setSheetState(editor, sheetIndex, state), next => next.sheets[sheetIndex]!.state === state));
+ }
+ /** Adds an empty worksheet, at the end unless `index` is given. */
+ addSheet(name: string, index?: number): XlsSheetNode {
+  const count = this.#model.sheets.length, at = index ?? count;
+  let node: XlsSheetNode | undefined;
+  this.#exclusive(() => {
+   const order = this.#model.sheets.map((_, i) => i >= at ? i + 1 : i);
+   this.#edit({ order, activeSheet: true, views: true }, false, editor => addSheet(editor, name, at),
+    next => next.sheets.length === count + 1 && next.sheets[at]!.name === name && next.sheets[at]!.cells.length === 0);
+   const nodes = [...this.#sheetNodes];
+   nodes.splice(at, 0, node = new XlsSheetNode(this, at));
+   this.#sheetNodes = Object.freeze(nodes);
+  });
+  return node!;
+ }
+ /** Moves a tab. Formulas and names keep referring to the same sheets. */
+ moveSheet(from: number, to: number): void {
+  this.#exclusive(() => {
+   const tabs = this.#model.sheets.map((_, i) => i);
+   tabs.splice(to, 0, ...tabs.splice(from, 1));
+   this.#edit({ order: this.#model.sheets.map((_, i) => tabs.indexOf(i)), activeSheet: true, views: true }, false, editor => moveSheet(editor, from, to));
+   this.#sheetNodes = Object.freeze(tabs.map(i => this.#sheetNodes[i]!));
+  });
+ }
+ /** Deletes a tab. At least one visible sheet must remain. */
+ removeSheet(index: number): void {
+  this.#exclusive(() => {
+   const order = this.#model.sheets.map((_, i) => i === index ? undefined : i > index ? i - 1 : i);
+   this.#edit({ order, formulas: 'references', activeSheet: true, views: true }, true, editor => removeSheet(editor, index),
+    next => next.sheets.length === order.length - 1);
+   this.#sheetNodes = Object.freeze(this.#sheetNodes.filter((_, i) => i !== index));
+  });
  }
  /** Creates or redefines a defined name. `sheet` (tab index) makes it local to one sheet. */
  defineName(name: string, formula: string, options: { sheet?: number; hidden?: boolean } = {}): void {
