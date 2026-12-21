@@ -37,6 +37,10 @@ const BITMAP_TAG_SIZE = 1;
 const METAFILE_BLIPS = new Set([0xf01a, 0xf01b, 0xf01c]);
 /** OfficeArtBlipJPEG / PNG / DIB / TIFF / JPEG (CMYK) record types (bitmap blips). */
 const BITMAP_BLIPS = new Set([0xf01d, 0xf01e, 0xf01f, 0xf029, 0xf02a]);
+/** OfficeArtFBSE ([MS-ODRAW] 2.2.32) and the sizes of its fixed fields; `cbName` is the ninth. */
+const FBSE = 0xf007;
+const FBSE_FIELDS = [1, 1, UID_SIZE, 2, 4, 4, 4, 1, 1, 1, 1];
+const FBSE_NAME_LENGTH = 33;
 
 function readHeader(bytes: Uint8Array): { recInstance: number; recType: number; recLen: number } {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, RECORD_HEADER_SIZE);
@@ -118,7 +122,20 @@ export async function cipherPicturesStream(
 	keyFor: Rc4KeyForBlock,
 	mode: Rc4Mode,
 ): Promise<Uint8Array> {
-	const key = await keyFor(0);
+	return cipherPictures(stream, await keyFor(0), mode).bytes;
+}
+
+/**
+ * Synchronous form of {@link cipherPicturesStream} for a resolved block-0 key.
+ *
+ * @returns The new buffer, and `end`: where the record walk stopped. Bytes from
+ *   there on were copied through unchanged.
+ */
+export function cipherPictures(
+	stream: Uint8Array,
+	key: Uint8Array,
+	mode: Rc4Mode,
+): { bytes: Uint8Array; end: number } {
 	const out = new Uint8Array(stream);
 	let pos = 0;
 	while (pos + RECORD_HEADER_SIZE <= stream.length) {
@@ -131,11 +148,18 @@ export async function cipherPicturesStream(
 		const header = plainHeader(rawHeader, key, mode);
 		out.set(rc4Cipher(key, rawHeader), pos);
 		pos += RECORD_HEADER_SIZE;
-		for (const size of bodyFieldSizes(header.recType, header.recInstance, header.recLen)) {
+		let fields = bodyFieldSizes(header.recType, header.recInstance, header.recLen);
+		if (header.recType === FBSE && header.recLen > FBSE_NAME_LENGTH) {
+			const raw = stream.subarray(pos + FBSE_NAME_LENGTH, pos + FBSE_NAME_LENGTH + 1);
+			const nameLength = (mode === 'decrypt' ? rc4Cipher(key, raw) : raw)[0] ?? 0;
+			// The embedded blip that follows is a record of its own.
+			fields = nameLength ? [...FBSE_FIELDS, nameLength] : FBSE_FIELDS;
+		}
+		for (const size of fields) {
 			const end = Math.min(stream.length, pos + size);
 			out.set(rc4Cipher(key, stream.subarray(pos, end)), pos);
 			pos = end;
 		}
 	}
-	return out;
+	return { bytes: out, end: pos };
 }

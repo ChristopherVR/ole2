@@ -24,9 +24,9 @@
 import {
 	concatArrays,
 	encodePasswordUtf16LE,
-	hash,
 	uint32LE,
 } from '../utils/ooxml-crypto-primitives.js';
+import { sha1 } from '../utils/digests/sha1.js';
 import { rc4Cipher } from '../utils/rc4-cipher.js';
 
 interface StandardEncryptionInfo {
@@ -48,7 +48,12 @@ const PADDED_40_BIT_KEY_BYTES = 16;
  * @param salt - The verifier salt from the CryptSession10Container.
  */
 export async function rc4CryptoApiKeyBase(password: string, salt: Uint8Array): Promise<Uint8Array> {
-	return hash('SHA-1', concatArrays(salt, encodePasswordUtf16LE(password)));
+	return rc4CryptoApiKeyBaseSync(password, salt);
+}
+
+/** Synchronous form of {@link rc4CryptoApiKeyBase}. */
+export function rc4CryptoApiKeyBaseSync(password: string, salt: Uint8Array): Uint8Array {
+	return sha1(concatArrays(salt, encodePasswordUtf16LE(password)));
 }
 
 /**
@@ -65,7 +70,16 @@ export async function rc4CryptoApiBlockKey(
 	keySize: number,
 	blockNumber: number,
 ): Promise<Uint8Array> {
-	const h = await hash('SHA-1', concatArrays(base, uint32LE(blockNumber)));
+	return rc4CryptoApiBlockKeySync(base, keySize, blockNumber);
+}
+
+/** Synchronous form of {@link rc4CryptoApiBlockKey}. */
+export function rc4CryptoApiBlockKeySync(
+	base: Uint8Array,
+	keySize: number,
+	blockNumber: number,
+): Uint8Array {
+	const h = sha1(concatArrays(base, uint32LE(blockNumber)));
 	const keyBytes = Math.max(5, Math.min(h.length, keySize / 8));
 	if (keyBytes === 5) {
 		const padded = new Uint8Array(PADDED_40_BIT_KEY_BYTES);
@@ -87,7 +101,7 @@ export async function rc4CryptoApiVerifierMatches(
 	const plain = rc4Cipher(key0, concatArrays(encryptedVerifier, encryptedVerifierHash));
 	const verifier = plain.subarray(0, encryptedVerifier.length);
 	const verifierHash = plain.subarray(encryptedVerifier.length);
-	const computed = await hash('SHA-1', verifier);
+	const computed = sha1(verifier);
 	const size = Math.min(verifierHashSize, computed.length, verifierHash.length);
 	if (size === 0) {
 		return false;
@@ -110,7 +124,7 @@ export async function rc4CryptoApiEncryptVerifier(
 	key0: Uint8Array,
 	verifier: Uint8Array,
 ): Promise<{ encryptedVerifier: Uint8Array; encryptedVerifierHash: Uint8Array }> {
-	const verifierHash = await hash('SHA-1', verifier);
+	const verifierHash = sha1(verifier);
 	const cipher = rc4Cipher(key0, concatArrays(verifier, verifierHash));
 	return {
 		encryptedVerifier: cipher.slice(0, verifier.length),
