@@ -1,4 +1,5 @@
 /** Transform, endpoint and geometry edits that keep dependent formulas consistent. */
+import { evaluateGluePoint, followVsdGlue, gluePoint } from './vsd-connections.js';
 import { inheritedVsdRecord, vsdCellLayout, vsdChunkData } from './vsd-cells.js';
 import {
 	dataView,
@@ -86,6 +87,21 @@ export function applyVsdCellEdits(sheets: VsdPageSheets, shapeId: number, edits:
 		sheet.set(address, value, 'local');
 		work.push({ sheet, address });
 	}
+	settle(sheets, work);
+}
+
+interface VsdSheetCell {
+	readonly sheet: VsdSheet;
+	readonly address: VsdCellAddress;
+}
+
+/** Evaluate cells again, and then the cells that read them. */
+export function refreshVsdCells(sheets: VsdPageSheets, cells: readonly VsdSheetCell[]): void {
+	settle(sheets, cells.filter(({ sheet, address }) => refresh(sheets, sheet, address)));
+}
+
+function settle(sheets: VsdPageSheets, changed: readonly VsdSheetCell[]): void {
+	const work = [...changed];
 	let evaluations = 0;
 	for (let next = work.shift(); next; next = work.shift()) {
 		const { sheet: source, address } = next;
@@ -98,24 +114,36 @@ export function applyVsdCellEdits(sheets: VsdPageSheets, shapeId: number, edits:
 		for (const dependent of dependents) {
 			if (++evaluations > MAX_EVALUATIONS) throw new VsdError('dependent-formula-budget');
 			const target = dependent.sheet === undefined ? source : sheets.get(dependent.sheet);
-			const formula = target.formula(dependent);
-			if (!formula) {
-				// The list can outlive a formula that was replaced by a constant.
-				if (target.own(dependent)) continue;
-				throw new VsdError('missing-dependent-cell');
-			}
-			const tokens = readVsdFormula(formula.bytes);
-			if (!tokens) throw new VsdError('unsupported-dependent-formula');
-			const value = evaluateVsdFormula(tokens, (reference) => {
-				if (reference.sheet === undefined) return target.read(reference);
-				if (formula.inherited) throw new VsdError('unsupported-dependent-formula');
-				return sheets.get(reference.sheet).read(reference);
-			});
-			if (value === target.read(dependent)) continue;
-			target.set(dependent, value, 'cached');
-			work.push({ sheet: target, address: { ...dependent, sheet: undefined } });
+			const cell = { sheet: target, address: { ...dependent, sheet: undefined } };
+			if (refresh(sheets, target, cell.address)) work.push(cell);
 		}
 	}
+}
+
+/** Store the current result of a cell's formula; false when that changes nothing. */
+function refresh(sheets: VsdPageSheets, target: VsdSheet, address: VsdCellAddress): boolean {
+	const formula = target.formula(address);
+	if (!formula) {
+		// The list can outlive a formula that was replaced by a constant.
+		if (target.own(address)) return false;
+		throw new VsdError('missing-dependent-cell');
+	}
+	const point = formula.inherited ? undefined : gluePoint(formula.bytes);
+	let value: number;
+	if (point && address.row === VSD_ROW_ENDPOINTS && address.section === VSD_OBJECT_SECTION) {
+		value = evaluateGluePoint(sheets, target, point)[address.cell % 2]!;
+	} else {
+		const tokens = readVsdFormula(formula.bytes);
+		if (!tokens) throw new VsdError('unsupported-dependent-formula');
+		value = evaluateVsdFormula(tokens, (reference) => {
+			if (reference.sheet === undefined) return target.read(reference);
+			if (formula.inherited) throw new VsdError('unsupported-dependent-formula');
+			return sheets.get(reference.sheet).read(reference);
+		});
+	}
+	if (value === target.read(address)) return false;
+	target.set(address, value, 'cached');
+	return true;
 }
 
 /** Bytes of a new record below a list. */
@@ -136,8 +164,15 @@ export function newVsdRecord(
 	return bytes;
 }
 
-/** Add a record to a shape's property list. */
+/** Add records to a shape's property list. */
 export function insertVsdProperty(sheet: VsdSheet, type: number, data: Uint8Array): VsdSplice[] {
+	return insertVsdProperties(sheet, [[type, data]]);
+}
+
+export function insertVsdProperties(
+	sheet: VsdSheet,
+	records: readonly (readonly [type: number, data: Uint8Array])[],
+): VsdSplice[] {
 	const list = sheet.first(PROPERTY_LIST);
 	if (!list) throw new VsdError('missing-property-list');
 	const bytes = sheet.block.bytes;
@@ -145,8 +180,12 @@ export function insertVsdProperty(sheet: VsdSheet, type: number, data: Uint8Arra
 	const id = list.list;
 	const end = sheet.children(list).at(-1)?.end ?? list.end;
 	return [
-		replaceVsdListIds(bytes, list, [...ids, id], id + 1),
-		{ offset: end, remove: 0, insert: newVsdRecord(type, id, data, list.level + 1) },
+		replaceVsdListIds(bytes, list, [...ids, ...records.map((_, i) => id + i)], id + records.length),
+		...records.map(([type, data], i) => ({
+			offset: end,
+			remove: 0,
+			insert: newVsdRecord(type, id + i, data, list.level + 1),
+		})),
 	];
 }
 
@@ -252,13 +291,13 @@ export function editVsdTransform(
 		const stored = sheet.shape.transform;
 		if (!stored) throw new VsdError('missing-explicit-transform');
 		if (sheet.isOneDimensional()) throw new VsdError('one-dimensional-transform');
-		if (sheet.hasGluedConnector()) throw new VsdError('glued-connector');
 		const edits = TRANSFORM_CELLS.flatMap((name, cell) => {
 			if (stored[name] === transform[name]) return [];
 			const address = { section: VSD_OBJECT_SECTION, row: VSD_ROW_TRANSFORM, cell };
 			return [{ address, value: Number(transform[name]) }];
 		});
 		applyVsdCellEdits(sheets, shapeId, edits);
+		if (edits.length) followVsdGlue(sheets, shapeId);
 	});
 }
 

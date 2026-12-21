@@ -62,6 +62,8 @@ const SHAPE = 0x48;
 const GROUP = 0x47;
 const FOREIGN = 0x4e;
 const PICTURE = 0x0c;
+const GUIDE = 0x4d;
+const SHEETS = new Set([GROUP, SHAPE, GUIDE, FOREIGN]);
 const SHAPE_LIST = 0x65;
 const SHAPE_ID = 0x83;
 const NAMES = 0xc9;
@@ -128,6 +130,13 @@ export class VsdPageChunks {
 
 	below(chunk: VsdChunk): VsdChunk[] {
 		return vsdDescendants(this.chunks, this.chunks.indexOf(chunk));
+	}
+
+	/** Content of a shape itself, without the shapes inside it. */
+	own(header: VsdChunk): VsdChunk[] {
+		const below = this.below(header);
+		const end = below.findIndex((chunk) => SHEETS.has(chunk.type));
+		return end < 0 ? below : below.slice(0, end);
 	}
 
 	/** The ordered list of an owner's shapes. */
@@ -346,7 +355,7 @@ export function linkedVsdRecords(chunks: VsdPageChunks): VsdSheetLinks[] {
 	return result;
 }
 
-interface ReleasedEnds {
+export interface ReleasedEnds {
 	begin: boolean;
 	end: boolean;
 }
@@ -411,6 +420,35 @@ function isReleasedEnd(
 }
 
 /** Delete a shape and everything in it. Connectors glued to it stay where they are. */
+/** Take the glue off ends of a connector. Its triggers stay, as they do in Visio. */
+export function releaseVsdGlue(
+	chunks: VsdPageChunks,
+	records: readonly VsdSheetLinks[],
+	connectorId: number,
+	ends: ReleasedEnds,
+): VsdSplice[] {
+	return records.flatMap(({ chunk, data, owner }) => {
+		const own = owner.id === connectorId;
+		const coded = own ? glueCode(chunk, data, ends) : undefined;
+		let changed = !!coded;
+		const next = changeVsdRecordLinks(chunk.type, coded ?? data, {
+			formula: ({ cell, bytes }) => {
+				const drop = own && chunk.type === ENDPOINTS && (cell < 2 ? ends.begin : ends.end);
+				changed ||= drop;
+				return drop ? undefined : bytes;
+			},
+			dependents: (_, entries) => {
+				// Other cells of the connector, such as its width, go on reading the ends.
+				if (own && chunk.type === ENDPOINTS) return entries;
+				const kept = entries.filter((entry) => !isReleasedEnd(entry, connectorId, ends));
+				changed ||= kept.length !== entries.length;
+				return kept;
+			},
+		});
+		return changed ? [replaceVsdChunkData(chunks.bytes, chunk, next)] : [];
+	});
+}
+
 export function deleteVsdShape(input: Uint8Array, pageId: number, shapeId: number): Uint8Array {
 	const edit = new VsdEdit(input);
 	const page = edit.page(pageId);
@@ -634,6 +672,8 @@ interface NewShape {
 	readonly next: number;
 	readonly master?: { readonly root: number; readonly page: number; readonly shape: number };
 	readonly parent?: number;
+	/** Set for a routed connector. */
+	readonly connector?: boolean;
 	/** Fill, line and text style, where they are not the drawing's defaults. */
 	readonly styles?: readonly number[];
 }
@@ -646,7 +686,7 @@ function shapeHeader(id: number, shape: NewShape, styles: readonly number[], she
 	view.setUint16(0, 2, true);
 	at(10, shape.parent ?? sheet);
 	for (let offset = 14; offset <= 54; offset += 4) at(offset, NONE);
-	at(54, 0);
+	at(54, shape.connector ? 0x10 : 0);
 	const inherited = shape.master;
 	if (inherited) {
 		at(14, inherited.root);
@@ -1056,6 +1096,22 @@ function nameInstance(edit: VsdEdit, chunks: VsdPageChunks, masterId: number): v
 	entries.push({ ...master, owner: chunks.nextShapeId, flag: AUTOMATIC_NAME });
 	edit.markUsed(chunks.page.id, 0, master.name);
 	edit.splice(chunks.block, ...setShapeNames(chunks, chunks.sheet, entries));
+}
+
+/** Add a routed connector whose parts are already built. */
+export function insertVsdConnector(
+	edit: VsdEdit,
+	chunks: VsdPageChunks,
+	parts: readonly Uint8Array[],
+	geometry: readonly number[],
+	next: number,
+	master: { readonly page: number; readonly shape: number },
+): { bytes: Uint8Array; id: number } {
+	const root = chunks.nextShapeId;
+	nameInstance(edit, chunks, master.page);
+	return insertShapes(edit, chunks, [
+		{ type: SHAPE, parts, geometry, next, master: { root, ...master }, connector: true },
+	]);
 }
 
 /** Place an instance of a master that the drawing already holds. */

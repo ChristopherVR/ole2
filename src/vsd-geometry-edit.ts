@@ -178,10 +178,14 @@ function rowData(
 type MoveRow = (section: number, row: number) => { section: number; row: number } | undefined;
 
 /** Point every reference to a shape's geometry rows at their new places. */
-function moveReferences(chunks: VsdPageChunks, shapeId: number, move: MoveRow, gone: ReadonlySet<VsdChunk>): VsdSplice[] {
+export function moveVsdReferences(
+	chunks: VsdPageChunks,
+	shapeId: number,
+	{ covers, reason }: { covers: (section: number) => boolean; reason: string },
+	move: MoveRow,
+	gone: ReadonlySet<VsdChunk>,
+): VsdSplice[] {
 	const splices: VsdSplice[] = [];
-	const inGeometry = ({ section }: VsdCellAddress): boolean =>
-		section >= VSD_FIRST_GEOMETRY_SECTION && section <= VSD_LAST_GEOMETRY_SECTION;
 	for (const { chunk, data, owner } of linkedVsdRecords(chunks)) {
 		if (gone.has(chunk)) continue;
 		let changed = false;
@@ -190,11 +194,11 @@ function moveReferences(chunks: VsdPageChunks, shapeId: number, move: MoveRow, g
 				const copy = new Uint8Array(bytes);
 				for (const token of readVsdFormula(bytes)!) {
 					if (token.kind !== 'reference' || token.rowAt === undefined) continue;
-					if ((token.address.sheet ?? owner.id) !== shapeId || !inGeometry(token.address)) continue;
+					if ((token.address.sheet ?? owner.id) !== shapeId || !covers(token.address.section)) continue;
 					const { section, row } = token.address;
 					const target = move(section, row);
 					// Visio would leave a reference error behind.
-					if (!target) throw new VsdError('referenced-geometry-row');
+					if (!target) throw new VsdError(reason);
 					if (target.section === section && target.row === row) continue;
 					dataView(copy).setUint32(token.rowAt, target.row, true);
 					copy[token.rowAt + 4] = target.section;
@@ -204,7 +208,7 @@ function moveReferences(chunks: VsdPageChunks, shapeId: number, move: MoveRow, g
 			},
 			dependents: (_, entries) =>
 				entries.flatMap((entry) => {
-					if (entry.sheet !== shapeId || !inGeometry(entry)) return [entry];
+					if (entry.sheet !== shapeId || !covers(entry.section)) return [entry];
 					const target = move(entry.section, entry.row);
 					if (target?.section !== entry.section || target.row !== entry.row) changed = true;
 					return target ? [{ ...entry, ...target }] : [];
@@ -214,6 +218,12 @@ function moveReferences(chunks: VsdPageChunks, shapeId: number, move: MoveRow, g
 	}
 	return splices;
 }
+
+const GEOMETRY_ROWS = {
+	covers: (section: number): boolean =>
+		section >= VSD_FIRST_GEOMETRY_SECTION && section <= VSD_LAST_GEOMETRY_SECTION,
+	reason: 'referenced-geometry-row',
+};
 
 interface Target {
 	readonly edit: VsdEdit;
@@ -315,7 +325,7 @@ function openShape(input: Uint8Array, pageId: number, shapeId: number): Target {
 	const chunks = new VsdPageChunks(page);
 	const shape = page.shapes.find(({ id }) => id === shapeId)!;
 	const header = chunks.header(shape);
-	const own = chunks.below(header);
+	const own = chunks.own(header);
 	const byId = new Map(own.filter(({ type }) => type === GEOMETRY).map((list) => [list.id, list]));
 	const lists = readVsdListIds(chunks.bytes, header).ids.map((id) => byId.get(id));
 	if (lists.length !== byId.size || lists.some((list) => !list)) {
@@ -428,9 +438,10 @@ export function addVsdGeometryRow(
 	const chunk = newRow(row, id, list.level + 1, target.size, store);
 	const following = rows.find((item) => item.id === ids[position]);
 	const offset = following?.offset ?? rows.at(-1)?.end ?? list.end;
-	const splices = moveReferences(
+	const splices = moveVsdReferences(
 		chunks,
 		shapeId,
+		GEOMETRY_ROWS,
 		(s, r) => ({ section: s, row: s === section && r >= position ? r + 1 : r }),
 		new Set(),
 	);
@@ -480,9 +491,10 @@ export function deleteVsdGeometryRow(
 	const removed = [row, ...pointChunks(target, [row])];
 	edit.splice(
 		chunks.block,
-		...moveReferences(
+		...moveVsdReferences(
 			chunks,
 			shapeId,
+			GEOMETRY_ROWS,
 			(s, r) => {
 				if (s === section && r === position) return undefined;
 				return { section: s, row: s === section && r > position ? r - 1 : r };
@@ -501,8 +513,21 @@ function flagsData({ noFill, noLine, noShow }: VsdGeometryFlags): Uint8Array {
 }
 
 /** The header of a shape with other geometry lists; it also counts all of its lists. */
+/** Put a new list of rows, whose id is the header's next one, behind a shape's other content. */
+export function addVsdShapeList(
+	chunks: VsdPageChunks,
+	header: VsdChunk,
+	insert: Uint8Array,
+): VsdSplice[] {
+	const { ids } = readVsdListIds(chunks.bytes, header);
+	return [
+		shapeHeader({ chunks, header }, ids, header.list + 1, 1),
+		{ offset: chunks.own(header).at(-1)?.end ?? header.end, remove: 0, insert },
+	];
+}
+
 function shapeHeader(
-	{ chunks, header }: Target,
+	{ chunks, header }: Pick<Target, 'chunks' | 'header'>,
 	ids: readonly number[],
 	next: number,
 	added: number,
@@ -563,9 +588,10 @@ export function deleteVsdGeometrySection(
 	const { ids } = readVsdListIds(chunks.bytes, header);
 	edit.splice(
 		chunks.block,
-		...moveReferences(
+		...moveVsdReferences(
 			chunks,
 			shapeId,
+			GEOMETRY_ROWS,
 			(s, row) => (s === section ? undefined : { section: s > section ? s - 1 : s, row }),
 			new Set(removed),
 		),

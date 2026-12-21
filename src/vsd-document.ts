@@ -7,6 +7,9 @@ import { readVsdNames, VsdFormats, type VsdCharacterFormat, type VsdFillFormat, 
 import { editVsdCharacters, editVsdFill, editVsdLayer, editVsdLine, editVsdParagraphs, editVsdTextBlock, type VsdCharacterChanges, type VsdFillChanges, type VsdLayerChanges, type VsdLineChanges, type VsdParagraphChanges, type VsdTextBlockChanges, type VsdTextRange } from './vsd-format-edit.js';
 import type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';
 import { addVsdGeometryRow, addVsdGeometrySection, deleteVsdGeometryRow, deleteVsdGeometrySection, editVsdGeometryFlags, editVsdGeometryPoints, type VsdGeometryFlags, type VsdNewGeometryRow } from './vsd-geometry-edit.js';
+import { addVsdConnector, connectVsdPoint, disconnectVsdShape } from './vsd-connect.js';
+import { readVsdGlue, type VsdConnection } from './vsd-connections.js';
+import { addVsdConnectionPoint, deleteVsdAction, deleteVsdConnectionPoint, deleteVsdProperty, deleteVsdUserRow, editVsdConnectionPoint, readVsdActions, readVsdConnectionPoints, readVsdProperties, readVsdUserRows, setVsdAction, setVsdProperty, setVsdUserRow, type VsdActionChanges, type VsdActionRow, type VsdConnectionPoint, type VsdPropertyChanges, type VsdPropertyRow, type VsdUserChanges, type VsdUserRow } from './vsd-rows.js';
 import { addVsdLayer, deleteVsdLayer, renameVsdLayer, setVsdShapeLayers } from './vsd-layers.js';
 import { replaceVsdPicture } from './vsd-pictures.js';
 import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
@@ -122,6 +125,34 @@ export class VsdShape {
  /** Replace the `points` of a polyline or NURBS row, in the units in which they are read. */
  setGeometryPoints(sectionIndex: number, rowId: number, points: readonly (VsdCurvePoint | VsdNurbsPoint)[]): void { this.#edit(bytes => editVsdGeometryPoints(bytes, this.#pageId, this.id, sectionIndex, rowId, points), 'invalid-geometry'); }
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number { let id = -1; this.#edit(bytes => { const result = prepare(bytes); id = result.id; return result.bytes; }, reason); return id; }
+ /** User-defined cells, including those of the master. */
+ get userRows(): readonly VsdUserRow[] { const {formats,sheet}=this.#source(); return readVsdUserRows(sheet, formats); }
+ /** Change a user-defined cell, or add it. Numbers are stored in the unit that the cell has. */
+ setUserRow(name: string, changes: VsdUserChanges): void { this.#edit(bytes => setVsdUserRow(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
+ deleteUserRow(name: string): void { this.#edit(bytes => deleteVsdUserRow(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
+ /** Shape data, which older versions call custom properties. */
+ get properties(): readonly VsdPropertyRow[] { const {formats,sheet}=this.#source(); return readVsdProperties(sheet, formats); }
+ /** Change a field of shape data, or add it. */
+ setProperty(name: string, changes: VsdPropertyChanges): void { this.#edit(bytes => setVsdProperty(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
+ deleteProperty(name: string): void { this.#edit(bytes => deleteVsdProperty(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
+ /** Entries of the shape's shortcut menu. */
+ get actions(): readonly VsdActionRow[] { const {formats,sheet}=this.#source(); return readVsdActions(sheet, formats); }
+ /** Change the texts of an action. What it does stays, and new actions cannot be added. */
+ setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
+ deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
+ get connectionPoints(): readonly VsdConnectionPoint[] { return readVsdConnectionPoints(this.#source().sheet); }
+ /** Add a connection point that follows the size of the shape; returns its index. */
+ addConnectionPoint(point: VsdPoint): number { return this.#create(bytes => addVsdConnectionPoint(bytes, this.#pageId, this.id, point), 'invalid-connection-point'); }
+ /** Move a connection point to a fixed place, along with the ends that are glued to it. */
+ setConnectionPoint(index: number, point: Partial<VsdPoint>): void { this.#edit(bytes => editVsdConnectionPoint(bytes, this.#pageId, this.id, index, point), 'invalid-connection-point'); }
+ deleteConnectionPoint(index: number): void { this.#edit(bytes => deleteVsdConnectionPoint(bytes, this.#pageId, this.id, index), 'invalid-connection-point'); }
+ /** Shapes that this connector is glued to. */
+ get connections(): readonly VsdConnection[] { return Object.freeze(readVsdGlue(this.#source().sheet).map(item => Object.freeze(item))); }
+ /** Glue an end of this line to a connection point of another shape. The end moves there now, and with
+  * the shape later on. */
+ connect(end: VsdConnection['end'], shapeId: number, pointIndex: number): void { this.#edit(bytes => connectVsdPoint(bytes, this.#pageId, this.id, end, shapeId, pointIndex), 'invalid-connection'); }
+ /** Take the glue off one end or both. They stay where they are. */
+ disconnect(end?: VsdConnection['end']): void { this.#edit(bytes => disconnectVsdShape(bytes, this.#pageId, this.id, end), 'invalid-connection'); }
  /** Validated drawing order of this owner's explicit children; undefined when unresolved. */
  get childShapeIds():readonly number[]|undefined {const ids=this.#read().childShapeIds;return ids&&Object.freeze([...ids]);}
  get shapeOrderIssue():string|undefined{return this.#read().shapeOrderIssue;}
@@ -141,6 +172,11 @@ export class VsdPage {
  addShape(shape: VsdNewShape): VsdShape { return this.shape(this.#create(bytes=>addVsdShape(bytes,this.id,shape),'invalid-shape')); }
  /** Place an instance of one of the document's `masters` with its pin at a point. */
  addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>addVsdMasterInstance(bytes,this.id,masterId,pin),'invalid-shape')); }
+ /** Connections of all connectors on this page. */
+ get connections(): readonly VsdConnection[] { return Object.freeze(this.shapes.flatMap(shape=>shape.connections)); }
+ /** Draw a connector between two upright rectangles, which must be far enough apart for a straight
+  * line or a single bend. The drawing needs Visio's `Dynamic connector` master. */
+ addConnector(from: number, to: number): VsdShape { return this.shape(this.#create(bytes=>addVsdConnector(bytes,this.id,from,to),'invalid-connection')); }
  /** Validated top-level drawing order. The existing shapes array remains flat. */
  get topLevelShapeIds():readonly number[]|undefined {const ids=this.#read().topLevelShapeIds;return ids&&Object.freeze([...ids]);}
  get shapeOrderIssue():string|undefined{return this.#read().shapeOrderIssue;}

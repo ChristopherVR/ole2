@@ -167,6 +167,17 @@ export class VsdEdit {
 	}
 
 	/** Add a string to the drawing's string table and return its index. */
+	/** Index of a stored text. */
+	findString(text: string): number | undefined {
+		const wanted = `${text}\0`;
+		return this.drawing.blocks.find(
+			(item) =>
+				item.type === STRING &&
+				item.parent?.type === STRING_TABLE &&
+				new TextDecoder('utf-16le').decode(vsdBlockData(item).subarray(4)).startsWith(wanted),
+		)?.index;
+	}
+
 	addString(text: string): number {
 		validateVsdName(text);
 		const strings = this.find(STRING_TABLE, 0x14);
