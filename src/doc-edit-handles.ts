@@ -28,6 +28,7 @@ import type { DocListLevel } from './doc-lists.js';
 import { addComment, addNote, removeNote } from './doc-edit-notes.js';
 import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
 import type { DocSection } from './doc-sections.js';
+import { removeField, unlinkField } from './doc-edit-fields.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
@@ -209,6 +210,10 @@ export interface DocEditableField {
 	instruction: string;
 	/** Stored result text; fields are never calculated. */
 	result: string;
+	/** Replace the field by its result. */
+	unlink(): void;
+	/** Delete the field with its result. */
+	remove(): void;
 }
 
 export interface DocEditableBookmark {
@@ -736,6 +741,8 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 				return replaceText(src, f.cpSeparator + 1, f.cpEnd, value);
 			});
 		},
+		unlink() { editor.apply((src) => unlinkField(src, find(src))); },
+		remove() { editor.apply((src) => removeField(src, find(src))); },
 	});
 }
 
@@ -824,6 +831,11 @@ export const docHandles = {
 			const nested = allTables(src.structure.tables).filter(level);
 			return tableHandle(e, src, nested.at(-1) ?? refuse('stale-table'));
 		});
+	},
+	/** Add a field and return its handle; `edit` puts its begin mark at `at`. */
+	addField(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableField {
+		e.apply(edit);
+		return e.read((src) => fieldHandle(e, src.fields.find((f) => f.cpBegin === at) ?? refuse('stale-field')));
 	},
 	addNote(e: DocEditor, kind: 'footnotes' | 'endnotes', at: number, text: string): DocEditableNote {
 		let index = 0;

@@ -13,7 +13,7 @@ import type { DocBorderInput, DocCharacterFormatChange, DocParagraphFormatChange
 import {
 	characterContext, checkRemoval, depth, editableText, insertParagraphAfter, moveOf, neighbourFormatting, storyAt, styleParagraphProps, tableRole,
 } from './doc-edit-ops.js';
-import type { CharacterMove, EditOutcome } from './doc-edit-ops.js';
+import type { EditOutcome } from './doc-edit-ops.js';
 import { concatBytes, editGrpprl, filterPrls, inheritableChpx, inheritablePapx, prl, prl16 } from './doc-edit-prl.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
@@ -22,6 +22,8 @@ import {
 } from './doc-edit-tap.js';
 import type { Tap, TapCell, VerticalMerge } from './doc-edit-tap.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
+import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
+import type { Part } from './doc-edit-parts.js';
 import { chain } from './doc-edit-text.js';
 import { gridBoundaries } from './doc-tables.js';
 import type { DocTable, DocTableCell, DocTableRow } from './doc-tables.js';
@@ -51,55 +53,8 @@ export interface DocNewColumnOptions {
 	texts?: readonly string[] | undefined;
 }
 
-/** Part of the table that is rewritten: `[from, to)` becomes `block`. */
-interface Part {
-	readonly from: number;
-	readonly to: number;
-	readonly block: EditBlock;
-	/** What changes in the text, when anything does. */
-	readonly change?: { readonly at: number; readonly removed: number; readonly inserted: number };
-}
-
 const NO_BYTES = new Uint8Array(0);
 const GAP = 108;
-const EMPTY: EditBlock = { text: '', runs: [], paragraphs: [] };
-
-function joinBlocks(blocks: readonly EditBlock[]): EditBlock {
-	return {
-		text: blocks.map((b) => b.text).join(''),
-		runs: blocks.flatMap((b) => b.runs),
-		paragraphs: blocks.flatMap((b) => b.paragraphs),
-	};
-}
-
-/** Write consecutive parts; positions between them must be covered too, so gaps are read back unchanged. */
-function writeParts(src: EditSource, parts: readonly Part[]): EditOutcome {
-	const [first] = parts;
-	if (!first) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
-	const story = storyAt(src, first.from, first.from);
-	const blocks: EditBlock[] = [];
-	const changes: CpEdit[] = [];
-	const moves: CharacterMove[] = [];
-	let text = src.ctx.text;
-	let at = first.from;
-	for (const p of parts) {
-		if (p.from > at) blocks.push(readBlock(src, at, p.from));
-		blocks.push(p.block);
-		at = p.to;
-	}
-	// From the end to the start, so every change uses positions of the unchanged document.
-	for (const p of [...parts].reverse()) {
-		if (!p.change) continue;
-		const { change } = p;
-		const local = change.at - p.from;
-		text = text.slice(0, change.at) + p.block.text.slice(local, local + change.inserted) + text.slice(change.at + change.removed);
-		changes.push({ ...change, story, before: true, dirtyStart: p.from, dirtyEnd: p.to });
-		moves.push(moveOf(src, change.at, change.removed, change.inserted, true));
-	}
-	const block = joinBlocks(blocks);
-	if (src.ctx.text.length + block.text.length > src.ctx.limits.maxCharacters) refuse('resource-limit');
-	return { bytes: writeEdit(src, { content: { start: first.from, end: at, block }, change: changes }), text, moves };
-}
 
 interface OpenRow {
 	readonly row: DocTableRow;

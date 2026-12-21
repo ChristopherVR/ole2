@@ -9,6 +9,9 @@ import type {
 	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableHeaderFooter, DocEditableNote,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
+import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
+import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
+import { chain } from './doc-edit-text.js';
 import type { DocNewTableOptions } from './doc-edit-tables.js';
 import type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
@@ -88,11 +91,11 @@ const DOC_CAPABILITIES = Object.freeze({
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
 		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
-		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'cell-merge-split',
+		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'cell-merge-split',
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Text boxes, drawings, pictures, sections and fields cannot be created or deleted.',
+		'Text boxes, drawings, pictures and sections cannot be created or deleted.',
 		'Fields are never calculated. Setting a field result stores the text; Word replaces it when it updates the field.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
 		'A populated position table that MS-DOC reserves, or a glossary document, refuses text changes.',
@@ -297,6 +300,18 @@ export class DocDocument extends Ole2DocumentBase {
 	/** Comment on the main-story characters `[cpStart, cpEnd)`; equal positions comment on a point. */
 	addComment(cpStart: number, cpEnd: number, text: string, options: DocNewCommentOptions = {}): DocEditableComment {
 		return docHandles.addComment(this.#editor, cpStart, cpEnd, text, options);
+	}
+
+	/** Add a field at an absolute CP of any story. `result` is stored as it is; fields are never calculated. */
+	addField(cp: number, instruction: string, result = '', options: DocNewFieldOptions = {}): DocEditableField {
+		return docHandles.addField(this.#editor, cp, (src) => insertField(src, cp, instruction, result, options));
+	}
+	/** Make `[cpStart, cpEnd)` of one paragraph a link; equal positions add a link with `options.text`. */
+	addHyperlink(cpStart: number, cpEnd: number, options: DocNewHyperlinkOptions): DocEditableField {
+		return docHandles.addField(this.#editor, cpStart, (src) => (cpStart === cpEnd ? insertHyperlink(src, cpStart, cpEnd, options) : chain(src, [
+			(s) => formatCharacters(s, cpStart, cpEnd, linkFormat(options)),
+			(s) => insertHyperlink(s, cpStart, cpEnd, options),
+		])));
 	}
 
 	/** Add a bookmark over absolute CPs `[cpStart, cpEnd)` of one story. */
