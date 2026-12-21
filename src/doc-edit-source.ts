@@ -21,7 +21,8 @@ import { readDocFields } from './doc-fields.js';
 import { firstRunEndingAfter } from './doc-fkp-runs.js';
 import { formatFromContext } from './doc-formatting.js';
 import type { DocFormatParagraph, DocFormatting } from './doc-formatting.js';
-import type { DocBookmark, DocField } from './doc-objects-types.js';
+import { objectsFromContext } from './doc-objects.js';
+import type { DocBookmark, DocField, DocObjects } from './doc-objects-types.js';
 import { sprmGroup } from './doc-sprm.js';
 import { openStoryContext, pieceGrpprl, STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, StoryContext } from './doc-story.js';
@@ -74,6 +75,8 @@ export interface EditSource {
 	/** CPs of the empty paragraphs that follow the content of stories, headers and text boxes. */
 	readonly guards: ReadonlySet<number>;
 	readonly warnings: readonly string[];
+	/** Pictures and shapes; read when first asked for. */
+	readonly objects: DocObjects;
 }
 
 export function openEditSource(bytes: Uint8Array, base: Uint8Array = bytes): EditSource {
@@ -83,10 +86,12 @@ export function openEditSource(bytes: Uint8Array, base: Uint8Array = bytes): Edi
 	const formatting = formatFromContext(ctx, new Set(structure.sections.map((s) => s.end)));
 	const fields = readDocFields(ctx);
 	const bookmarks = readDocBookmarks(ctx);
+	let objects: DocObjects | undefined;
 	const paragraphs = STORY_ORDER.flatMap((s) => formatting.stories[s] ?? []);
 	return {
 		bytes, base, ctx, formatting, structure, fields, bookmarks, paragraphs, ...containerMarks(ctx),
 		warnings: [...new Set([...ctx.warnings, ...formatting.warnings, ...structure.warnings])],
+		get objects() { return (objects ??= objectsFromContext(ctx)); },
 	};
 }
 
@@ -205,7 +210,7 @@ const STORY_LENGTH_FIELD: Readonly<Record<DocStoryId, number>> = {
  * `trailing` is stored right after a table without counting in its size.
  * Returns a new file; the source is untouched.
  */
-export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?: CpEdit | readonly CpEdit[]; tables?: TableUpdates; tail?: Uint8Array; data?: Uint8Array; trailing?: ReadonlyMap<number, Uint8Array> }): Uint8Array {
+export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?: CpEdit | readonly CpEdit[]; tables?: TableUpdates; tail?: Uint8Array; data?: Uint8Array; hasPictures?: boolean; trailing?: ReadonlyMap<number, Uint8Array> }): Uint8Array {
 	const { ctx } = src;
 	const changes: readonly CpEdit[] = edit.change === undefined ? [] : 'story' in edit.change ? [edit.change] : edit.change;
 	const updates: TableUpdates = shiftCpTables(ctx, changes);
@@ -218,6 +223,7 @@ export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?:
 		new DataView(word.buffer).setUint32(ctx.fib.cbMacOffset, word.length, true);
 	}
 	const view = new DataView(word.buffer, word.byteOffset, word.byteLength);
+	if (edit.hasPictures) word[ctx.fib.flags1Offset]! |= 8; // fHasPic
 	for (const change of changes) {
 		const field = ctx.fib.fibRgFcLcbOffset - 2 - 22 * 4 + STORY_LENGTH_FIELD[change.story] * 4;
 		view.setInt32(field, view.getInt32(field, true) + change.inserted - change.removed, true);

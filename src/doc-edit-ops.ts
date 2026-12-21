@@ -41,7 +41,7 @@ export interface EditOutcome {
 	readonly items?: ItemCounts;
 }
 
-export type ItemCounts = Partial<Record<'sections' | 'footnotes' | 'endnotes' | 'comments' | 'textboxes' | 'headersFooters' | 'bookmarks', number>>;
+export type ItemCounts = Partial<Record<'sections' | 'footnotes' | 'endnotes' | 'comments' | 'textboxes' | 'headersFooters' | 'bookmarks' | 'pictures' | 'shapes', number>>;
 
 /** The move for a change, with the paragraphs whose start and mark it removed. */
 export function moveOf(src: EditSource, at: number, removed: number, inserted: number, before?: boolean): CharacterMove {

@@ -32,8 +32,15 @@ export function joinBlocks(blocks: readonly EditBlock[]): EditBlock {
 	};
 }
 
+/** What an edit changes besides text and tables. */
+export interface StreamChanges {
+	/** The complete new `Data` stream. */
+	readonly data?: Uint8Array;
+	readonly hasPictures?: boolean;
+}
+
 /** Write consecutive parts; positions between them must be covered too, so gaps are read back unchanged. */
-export function writeParts(src: EditSource, parts: readonly Part[], tables: TableUpdates = new Map()): EditOutcome {
+export function writeParts(src: EditSource, parts: readonly Part[], tables: TableUpdates = new Map(), extra: StreamChanges = {}): EditOutcome {
 	const [first] = parts;
 	if (!first) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
 	const story = storyAt(src, first.from, first.from);
@@ -58,7 +65,7 @@ export function writeParts(src: EditSource, parts: readonly Part[], tables: Tabl
 	}
 	const block = joinBlocks(blocks);
 	if (src.ctx.text.length + block.text.length > src.ctx.limits.maxCharacters) refuse('resource-limit');
-	return { bytes: writeEdit(src, { content: { start: first.from, end: at, block }, change: changes, tables }), text, moves };
+	return { bytes: writeEdit(src, { content: { start: first.from, end: at, block }, change: changes, tables, ...extra }), text, moves };
 }
 
 /** Text without paragraph marks that replaces `[start, end)`. */
@@ -74,7 +81,7 @@ export interface Splice {
 }
 
 /** Replace text inside paragraphs; `splices` are in order and do not overlap. */
-export function writeSplices(src: EditSource, splices: readonly Splice[], tables?: TableUpdates): EditOutcome {
+export function writeSplices(src: EditSource, splices: readonly Splice[], tables?: TableUpdates, extra?: StreamChanges): EditOutcome {
 	const parts = splices.map((s): Part => {
 		const first = paragraphAt(src, s.start);
 		if (s.end > first.cpEnd || (s.end === first.cpEnd && s.end > s.start)) refuse('spans-paragraphs');
@@ -90,7 +97,7 @@ export function writeSplices(src: EditSource, splices: readonly Splice[], tables
 			},
 		};
 	});
-	return writeParts(src, joinParts(src, parts, splices), tables);
+	return writeParts(src, joinParts(src, parts, splices), tables, extra);
 }
 
 /** Changes in the same paragraph become one rewritten paragraph with several changes. */

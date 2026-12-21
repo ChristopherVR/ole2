@@ -29,6 +29,8 @@ import { addComment, addNote, removeNote } from './doc-edit-notes.js';
 import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
 import type { DocSection } from './doc-sections.js';
 import { removeField, unlinkField } from './doc-edit-fields.js';
+import { insertPicture, replacePicture, resizePicture, setPictureAlt } from './doc-edit-pictures.js';
+import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
@@ -36,7 +38,7 @@ import { createHeaderStory, deleteSectionBreak, insertSectionBreak } from './doc
 import { chain, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
-import type { DocField, DocFieldKind } from './doc-objects-types.js';
+import type { DocField, DocFieldKind, DocInlinePicture } from './doc-objects-types.js';
 import type { DocParaProps } from './doc-para-props.js';
 import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
@@ -245,6 +247,21 @@ export interface DocEditableStyle {
 	setFormat(change: StyleChange): void;
 }
 
+/** An inline picture. */
+export interface DocEditablePicture {
+	/** The stored picture with its image bytes. */
+	readonly details: DocInlinePicture;
+	readonly widthTwips: number;
+	readonly heightTwips: number;
+	/** Alternative text; empty when there is none. */
+	alt: string;
+	/** With one side given the other keeps the proportions. */
+	resize(size: { widthTwips?: number; heightTwips?: number }): void;
+	/** Show another PNG, JPEG, BMP, EMF or placeable WMF file. Size, crop and description stay unless given. */
+	replace(bytes: Uint8Array, options?: DocNewPictureOptions): void;
+	remove(): void;
+}
+
 export interface DocEditHost {
 	readonly revision: number;
 	getBytes(): Uint8Array;
@@ -361,6 +378,8 @@ function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expecte
 	if (next.warnings.some((w) => !known.has(w))) refuse('verification-structure');
 	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
 	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
+	if (expected.pictures && next.objects.inlinePictures.length - src.objects.inlinePictures.length !== expected.pictures) refuse('verification-pictures');
+	if (expected.shapes && next.objects.floatingShapes.length - src.objects.floatingShapes.length !== expected.shapes) refuse('verification-shapes');
 	for (const key of ['sections', 'footnotes', 'endnotes', 'comments', 'textboxes', 'headersFooters'] as const) {
 		if (next.structure[key].length - src.structure[key].length !== (expected[key] ?? 0)) refuse(`verification-${key}`);
 	}
@@ -833,6 +852,29 @@ function styleHandle(editor: DocEditor, istd: number): DocEditableStyle {
 	});
 }
 
+function pictureHandle(editor: DocEditor, picture: DocInlinePicture): DocEditablePicture {
+	const { revision } = editor;
+	const find = (src: EditSource): DocInlinePicture => {
+		const cp = editor.followCharacter(picture.cp, revision);
+		return src.objects.inlinePictures.find((p) => p.cp === cp) ?? refuse('stale-picture');
+	};
+	return Object.freeze({
+		get details() { return editor.read(find); },
+		get widthTwips() { return editor.read((s) => find(s).widthTwips); },
+		get heightTwips() { return editor.read((s) => find(s).heightTwips); },
+		get alt() { return editor.read((s) => find(s).alt ?? ''); },
+		set alt(value: string) { editor.apply((s) => setPictureAlt(s, find(s), value)); },
+		resize(size: { widthTwips?: number; heightTwips?: number }) { editor.apply((s) => resizePicture(s, find(s), size)); },
+		replace(bytes: Uint8Array, options: DocNewPictureOptions = {}) { editor.apply((s) => replacePicture(s, find(s), bytes, options)); },
+		remove() {
+			editor.apply((s) => {
+				const { cp } = find(s);
+				return { ...replaceText(s, cp, cp + 1, ''), items: { pictures: -1 } };
+			});
+		},
+	});
+}
+
 /** Collections of handles for `DocDocument`. */
 export const docHandles = {
 	stories: (e: DocEditor): readonly DocEditableContainer[] => e.read((src) => Object.freeze(
@@ -885,6 +927,11 @@ export const docHandles = {
 			const nested = allTables(src.structure.tables).filter(level);
 			return tableHandle(e, src, nested.at(-1) ?? refuse('stale-table'));
 		});
+	},
+	pictures: (e: DocEditor): readonly DocEditablePicture[] => e.read((src) => Object.freeze(src.objects.inlinePictures.map((p) => pictureHandle(e, p)))),
+	addPicture(e: DocEditor, at: number, bytes: Uint8Array, options: DocNewPictureOptions): DocEditablePicture {
+		e.apply((src) => insertPicture(src, at, bytes, options));
+		return e.read((src) => pictureHandle(e, src.objects.inlinePictures.find((p) => p.cp === at) ?? refuse('stale-picture')));
 	},
 	/** Add a field and return its handle; `edit` puts its begin mark at `at`. */
 	addField(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableField {

@@ -4,12 +4,13 @@ export * from './ole2-document-base.js';
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
-	DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter,
+	DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture,
 	DocEditableNote, DocEditableParagraph, DocEditableList, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
 	DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 export type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
 export type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
+export type { DocNewPictureOptions } from './doc-edit-pictures.js';
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 export type { DocListLevelFormatChange } from './doc-edit-lists.js';
 export type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
