@@ -7,6 +7,7 @@
 import { decodeBlip, imagePixelSize, isBlipRecord } from './doc-blip.js';
 import { readArtRecord, type ArtRecord } from './doc-officeart.js';
 import { readAnchor, type XlsAnchor } from './legacy-excel-anchor.js';
+import { readChart, type ChartContext, type XlsChart } from './legacy-excel-chart-read.js';
 import {
 	objectId,
 	objectType,
@@ -49,6 +50,7 @@ export interface XlsPicture {
 }
 
 export const PICTURE_OBJECT = 0x08;
+export const CHART_OBJECT = 0x05;
 const PICTURE_INDEX = 260;
 const PICTURE_LINK = 261;
 const CROP = { top: 256, bottom: 257, left: 258, right: 259 } as const;
@@ -187,8 +189,46 @@ export function describePicture(shape: DrawingShape, group: XlsDrawingGroup): Xl
 	return picture;
 }
 
+/** Whether an object is a chart with its records. */
+export const isChart = ({ obj, host }: DrawingShape): boolean =>
+	objectType(obj) === CHART_OBJECT && host.some((record) => record.op === 0x0809);
+
+/** The chart substream among the records of a drawing object. */
+export function chartSubstream(host: readonly XlsRec[]): XlsRec[] {
+	const start = host.findIndex((record) => record.op === 0x0809);
+	const end = host.map((record) => record.op).lastIndexOf(0x000a);
+	return start < 0 || end < start ? [] : host.slice(start, end + 1);
+}
+
+function describeChart(shape: DrawingShape, context: ChartContext): XlsChart | undefined {
+	const { node, obj, grouped, host } = shape;
+	let chart: ReturnType<typeof readChart>;
+	try {
+		chart = readChart(chartSubstream(host), context);
+	} catch {
+		return undefined;
+	}
+	const name = shapeName(node);
+	const description = shapeDescription(node);
+	const anchor = grouped ? undefined : readAnchor(childOf(node, OA.ClientAnchor)?.data);
+	return (
+		chart && {
+			id: objectId(obj!),
+			...(name ? { name } : {}),
+			...(description ? { description } : {}),
+			...(anchor ? { anchor } : {}),
+			hidden: isShapeHidden(node),
+			grouped,
+			...chart,
+		}
+	);
+}
+
 export interface SheetObjects {
 	pictures: XlsPicture[];
+	charts: XlsChart[];
+	/** False when a chart holds something its model does not describe. */
+	chartsComplete: boolean;
 	/** False when a picture object could not be read as one. */
 	complete: boolean;
 }
@@ -197,13 +237,21 @@ export interface SheetObjects {
 export function readSheetObjects(
 	records: XlsRec[],
 	group: XlsDrawingGroup,
+	context: ChartContext,
 ): SheetObjects | undefined {
 	try {
 		const shapes = new XlsDrawing(records).shapes();
 		const pictures = shapes.filter(isPicture).map((shape) => describePicture(shape, group));
 		const objects = shapes.filter((shape) => objectType(shape.obj) === PICTURE_OBJECT);
+		const chartShapes = shapes.filter(isChart);
+		const charts = chartShapes.flatMap((shape) => describeChart(shape, context) ?? []);
 		return {
 			pictures,
+			charts,
+			chartsComplete:
+				charts.length > 0 &&
+				charts.length === chartShapes.length &&
+				charts.every((chart) => !chart.unsupported.length),
 			complete:
 				objects.length === pictures.length &&
 				pictures.every((picture) => picture.format || picture.link),
@@ -214,14 +262,33 @@ export function readSheetObjects(
 	}
 }
 
+function readChartSheet(sheet: XlsSheet, records: XlsRec[], context: ChartContext): void {
+	try {
+		const chart = readChart(records, context);
+		if (chart) sheet.charts = [{ id: 0, hidden: false, grouped: false, ...chart }];
+	} catch {
+		// The sheet stays listed without its chart.
+	}
+	if (!sheet.charts[0] || sheet.charts[0].unsupported.length) sheet.unsupported.push('charts');
+}
+
 /** Add the drawing objects to sheets already read. `starts` are the positions of their `BOF`. */
 export function readDrawings(
 	records: readonly XlsRecord[],
 	starts: readonly (number | undefined)[],
 	sheets: readonly XlsSheet[],
+	workbook: Omit<ChartContext, 'budget'>,
 ): void {
-	const drawn = sheets.map(({ unsupported }) => unsupported.includes('pictures'));
+	const drawn = sheets.map(
+		({ unsupported, kind }) =>
+			kind === 'chart' || unsupported.includes('pictures') || unsupported.includes('charts'),
+	);
 	if (!drawn.includes(true)) return;
+	// Points a file really stores need a record each; the rest is room for sparse series.
+	const context: ChartContext = {
+		...workbook,
+		budget: { points: 262144 + records.length * 4, work: 262144 + records.length * 64 },
+	};
 	let group: XlsDrawingGroup;
 	try {
 		const end = records.findIndex((record) => record.opcode === 0x000a);
@@ -238,9 +305,17 @@ export function readDrawings(
 			if (records[end]!.opcode === 0x0809) depth++;
 			if (records[end]!.opcode === 0x000a && --depth === 0) break;
 		}
-		const objects = readSheetObjects(physicalRecords(records.slice(start, end + 1)), group);
+		const own = physicalRecords(records.slice(start, end + 1));
+		if (sheet.kind === 'chart') {
+			readChartSheet(sheet, own, context);
+			return;
+		}
+		const objects = readSheetObjects(own, group, context);
 		if (!objects) return;
 		sheet.pictures = objects.pictures;
+		sheet.charts = objects.charts;
+		if (objects.chartsComplete)
+			sheet.unsupported = sheet.unsupported.filter((item) => item !== 'charts');
 		if (objects.complete)
 			sheet.unsupported = sheet.unsupported.filter((item) => item !== 'pictures');
 	});

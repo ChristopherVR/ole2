@@ -154,6 +154,57 @@ logo.remove();
 - A picture inside a group can be read and replaced, but not moved or removed on its own.
 - Pictures belonging to embedded objects and controls are not listed.
 
+## Charts
+
+```ts
+const chart = sheet.insertChart(
+  {
+    type: 'column', // or 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter'
+    grouping: 'stacked', // or 'standard' (default), 'percent'
+    title: 'Sales by month', // or { formula: 'Data!$A$1' }
+    legend: 'bottom', // 'right' by default, null for none
+    series: [
+      { name: { formula: 'Data!$B$1' }, values: 'Data!$B$2:$B$5', categories: 'Data!$A$2:$A$5' },
+      { name: 'Target', values: 'Data!$C$2:$C$5', categories: 'Data!$A$2:$A$5', fill: { rgb: 'FF9900' } },
+    ],
+    axes: { value: { title: 'Pieces', min: 0, numFmt: '0' } },
+  },
+  { row: 6, col: 0, width: 360, height: 216 },
+);
+
+chart.setTitle('Sales');
+chart.setLegend('right');
+chart.setAxis('value', { max: 50, majorUnit: 10, minorGridlines: true }); // null means automatic
+chart.setSeries(0, { values: 'Data!$B$2:$B$4', line: { rgb: '333333', weight: 'medium' } });
+chart.setGroup(0, { type: 'line', grouping: 'standard' });
+chart.setSeries(0, { marker: { type: 'circle', size: 7, rgb: '336699' }, smooth: true });
+chart.addSeries({ name: 'Third', values: 'Data!$C$2:$C$5' });
+chart.removeSeries(2);
+chart.setArea('plot', { fill: { type: 'none' } });
+chart.place({ row: 8 });
+
+for (const item of sheet.charts) {
+  item.type;
+  item.title?.text;
+  item.series.map((series) => series.values.formula);
+  item.axes.value?.max; // undefined when automatic
+}
+
+const pie = document.addChartSheet('Share', {
+  type: 'pie',
+  series: [{ values: 'Data!$B$2:$B$5', categories: 'Data!$A$2:$A$5' }],
+});
+pie.charts[0].setPoint(0, 1, { fill: { rgb: 'CC0000' }, explosion: 15 }); // one slice
+chart.remove();
+```
+
+- References name their sheet and are stored as absolute. A defined name or a union such as `(Data!$B$2:$B$3,Data!$B$7)` works too. In a scatter chart `categories` are the horizontal values.
+- `series[].values.cache` holds the values stored with the chart. They are written when a series is set and do not follow later cell edits; Excel updates them when it opens the file.
+- Charts made of several groups, with or without secondary axes, can be read and edited (`groups`, `secondaryValue`). New charts have one group.
+- Column, bar, line and area can be turned into each other, and so can pie and doughnut. Bubble, radar, surface and pie-of-pie charts can be read, and their titles, series, axes and formatting changed, but not created. A bubble chart cannot get more series, since bubble sizes are read-only.
+- Trend lines, error bars, data labels, data tables, drop lines, up and down bars, 3-D settings and shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them.
+- Fills, marker interiors and the lines of line and scatter charts keep any colour. Marker borders, and borders around a filled area, get the nearest palette colour. Formatting that only Excel 2007 and later know, such as a gradient or shadow, is replaced by the plain formatting of an element once that element is formatted here.
+
 ## Sheets and names
 
 ```ts
@@ -181,7 +232,7 @@ Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has
 - Formulas are not evaluated, and row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Charts, shapes other than pictures, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
+- Shapes other than pictures and charts, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
 
 ## Compatibility APIs
 

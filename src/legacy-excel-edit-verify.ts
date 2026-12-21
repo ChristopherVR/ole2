@@ -41,10 +41,15 @@ const PARTS: readonly SheetPart[] = [
 	'dataValidations',
 	'conditionalFormats',
 	'pictures',
+	'charts',
 	'tabColor',
 	'protection',
 	'unsupported',
 ];
+
+/** `JSON.stringify` filter for charts, whose references may name another sheet after an edit. */
+const withoutFormulas = (key: string, value: unknown): unknown =>
+	key === 'formula' ? undefined : value;
 
 function sameCell(a: XlsCell, b: XlsCell, formulas: boolean | 'references'): boolean {
 	const value =
@@ -128,7 +133,8 @@ export function unrelatedChange(
 				key === 'rows'
 					? rows(b.rows).filter((row) => !change.cells || known.has(row.row))
 					: b[key];
-			if (JSON.stringify(left) !== JSON.stringify(right)) return `${key} of sheet ${index}`;
+			const text = key === 'charts' && change.formulas ? withoutFormulas : undefined;
+			if (JSON.stringify(left, text) !== JSON.stringify(right, text)) return `${key} of sheet ${index}`;
 		}
 		const left = untouched(a, index, change);
 		const right = untouched(b, index, change);
@@ -149,7 +155,9 @@ export function sameSheet(source: XlsSheet, copy: XlsSheet): boolean {
 		source.dataValidations.length === copy.dataValidations.length &&
 		source.conditionalFormats.length === copy.conditionalFormats.length &&
 		PARTS.every(
-			(key) => own.includes(key) || JSON.stringify(source[key]) === JSON.stringify(copy[key]),
+			(key) =>
+				own.includes(key) ||
+				JSON.stringify(source[key], withoutFormulas) === JSON.stringify(copy[key], withoutFormulas),
 		)
 	);
 }

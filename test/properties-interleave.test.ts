@@ -39,6 +39,17 @@ describe('content and property edits on one document', () => {
 		expect([40, 41].map((row) => reopened.sheets[0]!.cell(row, 3).value)).toEqual(['Before', 'After']);
 		expect(reopened.documentProperties.builtIn.title).toBe('Changed title');
 	});
+	it('keeps both when a chart and a sheet are added to a workbook', () => {
+		const doc = parseXls(load('xls/workbook-features.xls')), sheet = doc.sheets[0]!;
+		const values = `'${sheet.name}'!$A$1:$A$3`;
+		const chart = sheet.insertChart({ type: 'line', series: [{ values }] }, { row: 40, col: 0 });
+		doc.documentProperties.setBuiltIn('title', 'Changed title');
+		chart.setTitle('After');
+		sheet.copy('Copy');
+		const reopened = parseXls(doc.serialize());
+		expect([0, 1].map((index) => reopened.sheets[index]!.charts.at(-1)!.title?.text)).toEqual(['After', 'After']);
+		expect(reopened.documentProperties.builtIn.title).toBe('Changed title');
+	});
 	it('keeps both in a drawing', () => {
 		const doc = parseVsd(load('vsd/native-visio16-v11.vsd')), shape = doc.pages[0]!.shapes.find((item) => item.text)!;
 		shape.text = 'Before the property edit\n\n';

@@ -30,6 +30,27 @@ import { XlsReadError, type XlsSheet, type XlsWorkbook } from './legacy-excel-wo
 
 export * from './legacy-excel-workbook-types.js';
 export type { XlsPicture, XlsPictureFormat } from './legacy-excel-object-read.js';
+export type {
+	XlsAxisLabels,
+	XlsAxisTicks,
+	XlsChart,
+	XlsChartAreaFormat,
+	XlsChartAxis,
+	XlsChartAxisName,
+	XlsChartData,
+	XlsChartFill,
+	XlsChartGroup,
+	XlsChartGrouping,
+	XlsChartLine,
+	XlsChartLineStyle,
+	XlsChartLineWeight,
+	XlsChartMarker,
+	XlsChartMarkerType,
+	XlsChartSeries,
+	XlsChartText,
+	XlsChartType,
+	XlsLegendPosition,
+} from './legacy-excel-chart-read.js';
 export type { XlsAnchor, XlsBounds, XlsCellPoint, XlsObjectPlacement, XlsPlacementInput } from './legacy-excel-anchor.js';
 export { XLS_BUILTIN_FORMATS, DEFAULT_XLS_PALETTE } from './legacy-excel-workbook-styles.js';
 
@@ -106,7 +127,11 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 		return parseSheet(bound, records, start, globals);
 	});
 	if (!biff5)
-		readDrawings(records, globals.sheets.map((bound) => byOffset.get(bound.offset)), sheets);
+		readDrawings(records, globals.sheets.map((bound) => byOffset.get(bound.offset)), sheets, {
+			formulas: globals.context,
+			numberFormats: globals.numberFormats,
+			palette: globals.palette,
+		});
 
 	return {
 		biffVersion: biff5 ? 5 : 8,

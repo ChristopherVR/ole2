@@ -22,16 +22,16 @@ const MIME: Readonly<Record<XlsPictureFormat, string>> = {
 	tiff: 'image/tiff',
 };
 
-function streamOf(document: XlsDocument): XlsStreamModel {
+export function streamOf(document: XlsDocument): XlsStreamModel {
 	return parseXlsStream(document.getStream('Workbook') ?? new Uint8Array());
 }
-function recordsOf(stream: XlsStreamModel, tab: number) {
+export function recordsOf(stream: XlsStreamModel, tab: number) {
 	const bound = stream.globals.filter((record) => record.op === 0x0085)[tab];
 	return stream.bounds.get(bound!)!.records;
 }
 
 /** Detach a caller's input: it could change or run code while an edit is applied. */
-const detach = <T extends XlsPlacementInput>(input: T): T => ({
+export const detach = <T extends XlsPlacementInput>(input: T): T => ({
 	...input,
 	...(input.to ? { to: { ...input.to } } : {}),
 });

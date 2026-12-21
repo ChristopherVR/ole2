@@ -22,6 +22,7 @@ import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
+import { addChartNode, chartSheetWriter, XlsChartNode, type XlsChartInput } from './xls-charts.js';
 import { addPictureNode, XlsPictureNode, type XlsNewObjectInput } from './xls-objects.js';
 
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
@@ -29,6 +30,10 @@ export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput
 export type { XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
+export {
+ XlsChartNode, type XlsChartAxisPatch, type XlsChartFillInput, type XlsChartGroupPatch, type XlsChartInput, type XlsChartLineInput, type XlsChartMarkerInput,
+ type XlsChartOptions, type XlsChartPointPatch, type XlsChartSeriesInput, type XlsChartSeriesPatch, type XlsChartTextInput, type XlsNewChartType,
+} from './xls-charts.js';
 export { XlsPictureNode, type XlsNewObjectInput, type XlsObjectInput } from './xls-objects.js';
 
 /** One cell of a `setCells` batch. `xf` defaults to the current or inherited format. */
@@ -195,12 +200,16 @@ export class XlsSheetNode {
  get pictures(): readonly XlsPictureNode[] { return Object.freeze(this.document.sheetObjects(this.index).pictures.map(item => new XlsPictureNode(this.document, this, item.id))); }
  /** Adds a PNG, JPEG, BMP, EMF or placeable WMF image. Without a size it gets the image's own. */
  insertPicture(data: Uint8Array, position: XlsNewObjectInput): XlsPictureNode { return addPictureNode(this.document, this, data, position); }
+ /** Charts on this worksheet, or the one chart of a chart sheet. */
+ get charts(): readonly XlsChartNode[] { return Object.freeze(this.document.sheetObjects(this.index).charts.map(item => new XlsChartNode(this.document, this, item.id))); }
+ /** Adds a chart. Its references name their sheet, as in `Data!$B$2:$B$9`. */
+ insertChart(chart: XlsChartInput, position: XlsNewObjectInput): XlsChartNode { return addChartNode(this.document, this, chart, position); }
 }
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, moving, resizing and removing pictures', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only', 'Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, shapes other than pictures and pivot tables are preserved but not editable']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, moving, resizing and removing pictures', 'creating, changing, moving and removing charts', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only', 'Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Shapes other than pictures and charts, and pivot tables, are preserved but not editable']),
  });
 /** Excel document. BIFF8 files are editable, Excel 5.0/95 files read-only. Every edit is verified before it is committed; formulas are not evaluated. */
 export class XlsDocument extends Ole2DocumentBase {
@@ -233,10 +242,17 @@ export class XlsDocument extends Ole2DocumentBase {
   return structuredClone(cells[0]!);
  }
  /** @internal Drawing objects of a sheet, without copying its cells. */
- sheetObjects(sheetIndex: number): XlsReadonly<Pick<XlsSheet, 'pictures'>> {
+ sheetObjects(sheetIndex: number): XlsReadonly<Pick<XlsSheet, 'pictures' | 'charts'>> {
   const sheet = this.#model.sheets[sheetIndex];
   if (!sheet) throw new UnsupportedOle2EditError('sheet-not-found');
-  return snapshot({ pictures: sheet.pictures });
+  return snapshot({ pictures: sheet.pictures, charts: sheet.charts });
+ }
+ /** @internal Values of a range by row, null where there is no cell. */
+ rangeValues(sheetIndex: number, { firstRow, lastRow, firstCol, lastCol }: XlsRange): XlsCellValue[] {
+  const width = lastCol - firstCol + 1, values = new Array<XlsCellValue>((lastRow - firstRow + 1) * width).fill(null);
+  for (const { row, col, value } of this.#model.sheets[sheetIndex]?.cells ?? [])
+   if (row >= firstRow && row <= lastRow && col >= firstCol && col <= lastCol) values[(row - firstRow) * width + col - firstCol] = structuredClone(value);
+  return values;
  }
  /** @internal All changes are validated and parsed before committing bytes. */
  setCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
@@ -432,8 +448,8 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['columns'] } }, false, editor => setColumns(editor, sheetIndex, firstCol, lastCol, copy)); });
  }
  /** @internal */
- editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats' | 'pictures', apply: (editor: XlsWorkbookEditor) => void): void {
-  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: [part, 'unsupported'] } }, false, apply));
+ editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats' | 'pictures' | 'charts', apply: (editor: XlsWorkbookEditor) => void, check: (sheet: XlsSheet) => boolean = () => true): void {
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: [part, 'unsupported'] } }, false, apply, next => check(next.sheets[sheetIndex]!)));
  }
  /** @internal */
  renameSheet(sheetIndex: number, name: string): void {
@@ -445,12 +461,21 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** Adds an empty worksheet, at the end unless `index` is given. */
  addSheet(name: string, index?: number): XlsSheetNode {
-  const count = this.#model.sheets.length, at = index ?? count;
+  const at = index ?? this.#model.sheets.length;
+  return this.#insertSheet(name, at, editor => addSheet(editor, name, at), sheet => sheet.cells.length === 0);
+ }
+ /** Adds a sheet that is a chart, at the end unless `index` is given. */
+ addChartSheet(name: string, chart: XlsChartInput, index?: number): XlsSheetNode {
+  const at = index ?? this.#model.sheets.length;
+  return this.#insertSheet(name, at, chartSheetWriter(this, name, at, chart), sheet => sheet.charts[0]?.series.length === chart.series.length);
+ }
+ #insertSheet(name: string, at: number, apply: (editor: XlsWorkbookEditor) => void, check: (sheet: XlsSheet) => boolean): XlsSheetNode {
+  const count = this.#model.sheets.length;
   let node: XlsSheetNode | undefined;
   this.#exclusive(() => {
    const order = this.#model.sheets.map((_, i) => i >= at ? i + 1 : i);
-   this.#edit({ order, activeSheet: true, views: true }, false, editor => addSheet(editor, name, at),
-    next => next.sheets.length === count + 1 && next.sheets[at]!.name === name && next.sheets[at]!.cells.length === 0);
+   this.#edit({ order, activeSheet: true, views: true }, false, apply,
+    next => next.sheets.length === count + 1 && next.sheets[at]!.name === name && check(next.sheets[at]!));
    const nodes = [...this.#sheetNodes];
    nodes.splice(at, 0, node = new XlsSheetNode(this, at));
    this.#sheetNodes = Object.freeze(nodes);
