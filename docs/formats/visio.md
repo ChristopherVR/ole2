@@ -9,7 +9,9 @@
 pages and shapes expose real IDs, stored page dimensions/scale, explicit transforms, UTF-16 text and `MoveTo`/`LineTo` geometry.
 
 - Version 11 only; unsupported versions fail checked parsing or remain diagnostic CFB inspection in automatic parsing.
-- Group/parent/master identities and unsupported geometry remain explicit; styles, masters and formulas are not evaluated.
+- `transform`, `endpoints` and geometry are stored values: Visio keeps the last result of every formula, and the reader reports that result.
+- `line`, `fill`, `textBlock`, `characterRuns` and `paragraphRuns` are the values in effect: the shape's own, its master shape's, or the first in its chain of line, fill or text styles. Lengths and font sizes are inches.
+- `effectiveText` is the shape's text or its master's. `picture` returns embedded bytes. `page.name`, `page.layers`, `shape.layerIndexes` and `doc.masters` are also read.
 - Compressed pointer/record traversal has input, decoded-byte, depth and record budgets.
 
 ## Validated drawing order
@@ -17,25 +19,36 @@ pages and shapes expose real IDs, stored page dimensions/scale, explicit transfo
 `page.topLevelShapeIds` and `shape.childShapeIds` resolve owner-scoped `ShapeList` mappings, with `shapeOrderIssue` when order is unresolved.
 
 - Existing shapes arrays remain flat and in physical record order for lookup compatibility; use the new IDs for drawing order and retain group context.
-- Copied frozen metadata matches a native two-page group/master/style/layer fixture. Parent and local-coordinate reads are verified; inherited rendering is unresolved.
-- Malformed mappings, owners and ranges remain explicit. Aggregate order elements are bounded to 100,000; this adds no native transform writer admission.
+- Copied frozen metadata matches a native two-page group/master/style/layer fixture. Parent and local-coordinate reads are verified.
+- Malformed mappings, owners and ranges remain explicit. Aggregate order elements are bounded to 100,000.
 
 ## Preserving edits
 
-Supported setters replace edited leaves at their original offsets and stored allocation sizes, retaining pointer ancestors, unknown records and other CFB streams.
+Edits keep unknown records, block order and other CFB streams.
 
-- Text retains UTF-16 length and control positions; fields, shared or overlapping allocations refuse.
-- Bounded compression preserves exact decoded length with no added bytes, at most 8 MiB decoded leaf/allocation and bounded token-fit search; insufficient capacity or budgets refuse atomically.
-- Transform writes require an exclusive top-level literal transform with understood unit tags and no parent/master dependency.
-- Literal path points are not automatically scaled or recalculated when transform dimensions change.
+- `shape.text` accepts text of any length. It must end with a line feed, as stored text does, and may not contain control characters other than tab and line feed.
+- Character, paragraph and tab runs follow the edit: inserted text joins the run it touches, and a run that loses all its text is removed.
+- Fields appear as U+FFFC. Text around them can change; their number cannot.
+- A same-length edit that fits is stored in place, byte for byte as before. Anything else moves the blocks behind it and rewrites every pointer to them.
+- Blocks are limited to 8 MiB. Shared or overlapping blocks and unresolved pointers refuse without changing the document.
+- `shape.transform = {...}` works for top-level shapes, group members, groups and master instances. A changed value becomes a constant, and every formula that reads it, on the page or in a master, is evaluated and its stored result updated. Visio does not do this when it opens a file.
+- An instance that no longer matches its master's size gets its own geometry, with the formulas still inherited. Resizing a group does not resize its members, unless their cells refer to the group.
+- `shape.endpoints = {...}` moves the ends of a line; its pin, size and angle follow.
+- `shape.setGeometryRow(section, rowId, {x, y, ...})` changes coordinates of any row that is read. Polyline and NURBS point lists are read-only.
+- `setLine`, `setFill` and `setTextBlock` change the named values. Colours are RGB; a new colour is added to the drawing's colour table.
+- `setCharacterFormat(changes, {start, end})` and `setParagraphFormat` split runs at the ends of the range. A paragraph range grows to whole paragraphs. Only fonts the drawing already lists can be used.
+- `page.setLayer(index, {visible, printable, locked})` changes layer switches.
+
+The edit refuses, without changing the document, when a dependent formula uses a function other than arithmetic, `SQRT`, `ATAN2` or `GUARD`, when a connector is glued to the shape or the line, or when the master cannot be resolved.
 
 ## Evidence and limitations
 
-Native Visio 16 accepts five production exact-length text cases and native save/reopen with only captured target text changed. A newly rejected 0.10 Jello edit exposed unsafe decoded padding; the older handcrafted fixture is also rejected despite libvisio acceptance.
+Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and format edits listed in the [native gate](../visio-com-native-validation.md), and reports the same cells as when Visio makes the edit itself. The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
-- Earlier binary versions, general `ShapeSheet` evaluation, styles, rich text, embedded content and general drawing reconstruction remain unsupported.
+- Versions 1 to 10, adding or deleting shapes, pages, rows, styles or fonts, and changing picture data are not supported.
+- User, property, action and connection-point rows are kept and updated as dependents, but not exposed.
+- A text run that gets its own row stores the values it had, so a cell that followed the Visio 2013 theme no longer does.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.
-- Native transform, rendering and complete roundtrip parity remain unverified; formula-bearing transforms refuse.
 
 ## Example
 
@@ -45,19 +58,19 @@ import { parseVsd } from '@christophervr/ole2';
 const drawing = parseVsd(vsdBytes);
 const shape = drawing.pages[0].shapes.find(shape => shape.id === 1);
 shape.text = 'World\n\n'; // Native fixture stores Hello plus two LF characters.
+shape.transform = { ...shape.transform!, width: 3 };
+shape.setLine({ weight: 2 / 72, color: { red: 200, green: 0, blue: 0 } });
+shape.setCharacterFormat({ bold: true }, { start: 0, end: 5 });
 const saved = drawing.serialize();
 ```
 
 `shape.geometrySections` exposes Geometry-header record IDs, `noFill`, `noLine`,
-`noShow` flags and explicit MoveTo/LineTo/ArcTo/Ellipse rows. ArcTo includes its stored
-`bow` operand. Ellipse retains center, left and top coordinate pairs rather than
-computing radii or rendering a path. Section and row snapshots are detached and frozen. The existing
-flat `shape.geometry` array keeps its MoveTo/LineTo compatibility behavior.
-Unknown section flags and undecoded complex rows set the section's
-`unsupported` flag. Rows retain physical record order; Geometry-list order,
-master/style inheritance and formulas are not evaluated.
-These reads use [libvisio's binary VSD parser](https://github.com/LibreOffice/libvisio/blob/master/src/lib/VSDParser.cpp)
-as a layout reference. The owned native hierarchy fixture verifies stored row values
-and a hidden-section flag; generated ArcTo and Ellipse cases verify stored
-operands only. This adds no geometry writes or new native save/reopen evidence.
-Guide ownership continues to refuse rather than misattribute guide records.
+`noShow` flags and explicit rows: `moveTo`, `lineTo`, `arcTo`, `ellipse`, `infiniteLine`,
+`ellipticalArcTo`, `splineStart`, `splineKnot`, `polylineTo` and `nurbsTo`. Rows keep their
+ShapeSheet operands; no path is flattened. Polyline and NURBS points marked relative are fractions
+of the shape's size. Section and row snapshots are detached and frozen. The flat `shape.geometry`
+array keeps its MoveTo/LineTo compatibility behavior. Unknown section flags and undecoded rows set
+the section's `unsupported` flag. Rows retain physical record order.
+[libvisio's binary VSD parser](https://github.com/LibreOffice/libvisio/blob/master/src/lib/VSDParser.cpp)
+served as a layout reference, and the row values were checked against the ShapeSheet in Visio 16.
+Guides are read as shapes of kind `guide`.

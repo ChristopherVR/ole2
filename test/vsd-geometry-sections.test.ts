@@ -73,7 +73,7 @@ describe('stored VSD geometry sections',()=>{
   expect(doc.serialize()).toEqual(input);
  });
  it('marks unknown section flags and undecoded rows without inventing geometry',()=>{
-  const shape=readVsdDrawing(fixture(false,[chunk(0x89,0,Uint8Array.of(8)),chunk(0x8d,1,coordinates([1,2,3,4,5,6]))])).pages[0]!.shapes[0]!;
+  const shape=readVsdDrawing(fixture(false,[chunk(0x89,0,Uint8Array.of(8)),chunk(0xc1,1,coordinates([1,2,3,4,5,6]))])).pages[0]!.shapes[0]!;
   expect(shape.geometrySections[0]).toMatchObject({unsupported:true,rows:[]});expect(shape.unsupportedGeometry).toBe(true);
  });
  it.each([false,true])('rejects truncated section/arc and nonfinite operands compressed=%s',compressed=>{

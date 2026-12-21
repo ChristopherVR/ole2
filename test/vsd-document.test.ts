@@ -35,7 +35,7 @@ describe('binary VSD version 11 stored drawing model',()=>{
  it('no-op stays clean; rejected edits leave bytes/model/revision unchanged',()=>{
   const doc=parseVsd(fixture()),shape=doc.pages[0]!.shapes[0]!,before=doc.serialize();shape.text='Hello\n';shape.transform={...shape.transform!};
   expect(doc.revision).toBe(0);expect(doc.dirty).toBe(false);
-  expect(()=>{shape.text='Too long\n';}).toThrow('text-length-change');expect(()=>{shape.text='\ud800ello\n';}).toThrow();
+  expect(()=>{shape.text='No terminator';}).toThrow('missing-text-terminator');expect(()=>{shape.text='\ud800ello\n';}).toThrow();
   expect(()=>{shape.transform={...shape.transform!,width:NaN};}).toThrow('invalid-transform');expect(doc.serialize()).toEqual(before);expect(shape.text).toBe('Hello\n');
  });
  it.each([5,6,0,12])('refuses unsupported binary version %s',version=>expect(()=>parseVsd(fixture(false,s=>new DataView(s.buffer).setUint16(26,version,true)))).toThrow(`version-${version}`));
@@ -51,7 +51,7 @@ describe('binary VSD version 11 stored drawing model',()=>{
  it('exposes bounded graph details independently of typed handles',()=>{const d=readVsdDrawing(fixture());expect(d.blocks).toHaveLength(3);expect(d.writable).toBe(true);});
  it('retains a reproducible wholly authored fixture',()=>expect(new Uint8Array(readFileSync(new URL('./fixtures/vsd/owned-v11.vsd',import.meta.url)))).toEqual(fixture()));
  it('rejects moved structural text controls and ignores no writable runtime model identity',()=>{
-  const doc=parseVsd(fixture());expect(()=>{doc.pages[0]!.shapes[0]!.text='Hell\no';}).toThrow('text-structure-change');
+  const doc=parseVsd(fixture());expect(()=>{doc.pages[0]!.shapes[0]!.text='Hell\no';}).toThrow('missing-text-terminator');
   expect(()=>{Object.assign(doc,{kind:'cfb'});}).toThrow();expect(()=>{Object.assign(doc,{pages:[]});}).toThrow();expect(doc.pages).toHaveLength(1);
  });
  it('retains a leading UTF16 BOM as a stored code unit and verifies exact text edits',()=>{
@@ -75,9 +75,9 @@ describe('binary VSD version 11 stored drawing model',()=>{
   const input=new Uint8Array(buildOle2(new Map([['VisioDocument',revised]]))),before=input.slice();
   expect(readVsdDrawing(input).writable).toBe(false);expect(()=>replaceVsdShapeText(input,0,7,'World\n')).toThrow('shared-or-overlapping-allocation');expect(input).toEqual(before);
  });
- it('refuses unsupported guide ownership instead of attributing guide text to a parent',()=>{
+ it('reads a guide as its own shape instead of attributing its text to a parent',()=>{
   const input=fixture(false,s=>{for(let cursor=54;cursor<s.length-19;cursor++){const v=new DataView(s.buffer);if(v.getUint32(cursor,true)===0x48 && v.getUint32(cursor+12,true)===54){v.setUint32(cursor,0x4d,true);break;}}});
-  expect(()=>readVsdDrawing(input)).toThrow('unsupported-guide');
+  expect(readVsdDrawing(input).pages[0]!.shapes.map(s=>[s.id,s.kind,s.text])).toEqual([[7,'guide','Hello\n']]);
  });
  it('refuses guide-dependent transform contexts and unknown unit tags',()=>{
   const input=fixture(false,s=>{for(let cursor=54;cursor<s.length-19;cursor++){const v=new DataView(s.buffer);if(v.getUint32(cursor,true)===0x9b && v.getUint32(cursor+12,true)===65){s[cursor+19]=0xff;break;}}});

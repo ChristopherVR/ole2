@@ -1,4 +1,58 @@
-# Native Visio COM gate, 2026-10-03
+# Native Visio COM gate
+
+## Variable-size blocks, 2026-12-22
+
+Earlier versions refused to move a page block because Visio rejected the result as corrupt. The
+cause is now known. An **uncompressed pointer table** (format `0x50`) occupies four bytes more than
+the length in its pointer; the four zero bytes behind it are the size slot that a compressed table
+keeps as a decoded prefix. The rejected candidates had moved the page table without that slot.
+Four controls that changed only block positions isolate it (`native-literal-transform.vsd`, Visio 16):
+
+| Candidate | Visio |
+| --- | --- |
+| Page block appended, page table appended without the four bytes | rejected, `-2032466840` |
+| Page block appended, page table appended with the four bytes | accepted |
+| Page block recompressed to another length, table with the four bytes | accepted |
+| Page table alone appended with the four bytes | accepted |
+
+No checksum or other relocation metadata is involved. The writer keeps the physical block order,
+moves everything behind a changed block, and rewrites each pointer, the trailer pointer and the
+document size. It refuses a stream where a table has no slot or a pointer cannot be resolved.
+
+Text edits were then checked on `native-rich.vsd` (character, paragraph and tab runs, a field, a
+group, a master instance) and the three older native fixtures: 19 edited files, each opened, saved
+as a Visio 2003-2010 drawing and reopened. Shorter, longer, emptied, multi-paragraph and Unicode
+texts all opened and were unchanged by the save and reopen. For the ten rich-drawing edits the
+snapshots were also compared with the unedited drawing: the text read back exactly, the formatting
+row of every character matched the stored runs, the field kept its value, and the captured cells of
+all other shapes, masters and styles were unchanged.
+A list chunk with a wrong child count was rejected as corrupt, so that count is not optional.
+
+Reproduce with `scripts/native-visio-batch.ps1 -Dir <folder of edited files> -Reopen`.
+
+## Transform, geometry and format edits, 2026-12-22
+
+Each edit was made twice on the same drawing: by this package, and by Visio 16 through COM. The
+ShapeSheet of every shape on the page (formulas and results, geometry rows, character and paragraph
+rows, run boundaries) was then compared between the two.
+
+- **24 transform, endpoint and geometry edits** on `native-rich`, `native-hierarchy` and
+  `native-formulas`: resized and moved boxes, a spline, polyline, Bezier, ellipse, picture, field
+  text, group, group member and master instance, line ends, and geometry points. All were identical
+  within 1e-9.
+- **13 line, fill, text block, character and paragraph edits**, on shapes with their own records,
+  with styles and with a master. Values and run boundaries were identical. In two of them the text
+  runs after the first store constants where Visio stores `THEMEVAL()` with the same result.
+- **Layer switches** and all edits above also opened, saved and reopened without a change.
+
+Two rules came out of rejected or wrong candidates: a compressed colour table carries its decoded
+size in its first four bytes, and a run count of zero means "the rest of the text" only in a list
+with one run.
+
+The format reader was compared with the ShapeSheet of every shape and master in the three fixtures:
+4,196 values, no difference.
+
+# Earlier gate, 2026-10-03
 
 ## Exact decoded-length text safety in 0.10.1
 
