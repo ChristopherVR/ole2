@@ -61,7 +61,8 @@ export function tableRole(p: DocFormatParagraph): ParagraphTable {
 	return 'none';
 }
 
-const depth = (p: DocFormatParagraph) => (p.props.inTable ? Math.max(1, p.props.itap ?? 1) : 0);
+/** Table nesting level of a paragraph, 0 outside tables. */
+export const depth = (p: DocFormatParagraph) => (p.props.inTable ? Math.max(1, p.props.itap ?? 1) : 0);
 
 /** The one story `[start, end)` lies in. */
 export function storyAt(src: EditSource, start: number, end: number): DocStoryId {
@@ -83,7 +84,7 @@ export function editableText(text: unknown): string {
 }
 
 /** Refuse a removal that would leave a field, table, note, comment, drawing or section half present. */
-function checkRemoval(src: EditSource, start: number, end: number, wholeRows: boolean): void {
+export function checkRemoval(src: EditSource, start: number, end: number, wholeRows: boolean): void {
 	const { ctx, structure } = src;
 	const text = ctx.text;
 	const notes = new Set([...structure.footnotes, ...structure.endnotes].map((n) => n.refCp));
@@ -128,7 +129,7 @@ function grpprlAt(block: EditBlock, offset: number): Uint8Array {
 }
 
 /** Formatting for text put at `[from, to)` of a block: the replaced text, else the character before, else the one after. */
-function neighbourFormatting(block: EditBlock, from: number, to: number): Uint8Array {
+export function neighbourFormatting(block: EditBlock, from: number, to: number): Uint8Array {
 	const special = (i: number) => isSpecial(block.text.charCodeAt(i));
 	for (let i = from; i < to; i++) if (!special(i)) return inheritableChpx(grpprlAt(block, i));
 	let mark = 0;
@@ -251,7 +252,7 @@ function insideInstruction(src: EditSource, cp: number): boolean {
 	return src.fields.some((f) => cp > f.cpBegin && cp <= (f.cpSeparator ?? f.cpEnd));
 }
 
-function characterContext(src: EditSource, fonts: FontEditor) {
+export function characterContext(src: EditSource, fonts: FontEditor) {
 	return {
 		fontIndex: (name: string) => fonts.index(name),
 		isCharacterStyle: (istd: number) => src.formatting.styles[istd]?.type === 'character',

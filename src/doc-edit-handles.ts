@@ -28,6 +28,9 @@ import type { DocListLevel } from './doc-lists.js';
 import { addComment, addNote, removeNote } from './doc-edit-notes.js';
 import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
 import type { DocSection } from './doc-sections.js';
+import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
+import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
+import { gridBoundaries } from './doc-tables.js';
 import { setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
@@ -79,6 +82,9 @@ export interface DocEditableParagraph {
 	setCharacterFormat(change: DocCharacterFormatChange): void;
 	insertBefore(text: string, options?: DocNewParagraphOptions): void;
 	insertAfter(text: string, options?: DocNewParagraphOptions): void;
+	/** Insert a table before or after this paragraph; in a cell it becomes a nested table. */
+	insertTableBefore(options: DocNewTableOptions): DocEditableTable;
+	insertTableAfter(options: DocNewTableOptions): DocEditableTable;
 	remove(): void;
 }
 
@@ -101,6 +107,16 @@ export interface DocEditableCell extends DocEditableContainer {
 	readonly props: DocCellProps | undefined;
 	readonly tables: readonly DocEditableTable[];
 	setFormat(change: DocCellFormatChange): void;
+	/** Resize this cell only; the cells right of it move. */
+	setWidth(widthTwips: number): void;
+	/** Join this cell with the next `count` cells of its row (1 when left out) and return the joined cell. */
+	mergeRight(count?: number): DocEditableCell;
+	/** Merge this cell with the cells of the next `count` rows (1 when left out); their text moves here. */
+	mergeDown(count?: number): void;
+	/** Undo a vertical merge. */
+	unmerge(): void;
+	/** Divide the cell. Its text stays in the first part. */
+	split(parts: { columns?: number; rows?: number }): void;
 }
 
 export interface DocEditableRow {
@@ -118,6 +134,17 @@ export interface DocEditableTable {
 	/** 1 for an outermost table. */
 	readonly level: number;
 	readonly rows: readonly DocEditableRow[];
+	/** Widths of the grid columns in twips. */
+	readonly columnWidths: readonly number[];
+	/** Set the width of every grid column. */
+	setColumnWidths(widthsTwips: readonly number[]): void;
+	/** Add a column before grid column `index`; the column count adds it at the end. */
+	insertColumn(index: number, options?: DocNewColumnOptions): void;
+	deleteColumn(index: number): void;
+	/** Use a table style (istd). */
+	setStyle(styleId: number): void;
+	/** Delete the table with its content. */
+	remove(): void;
 }
 
 export interface DocEditableHeaderFooter extends DocEditableContainer {
@@ -394,6 +421,12 @@ export class ParagraphHandle implements DocEditableParagraph {
 	insertAfter(text: string, options: DocNewParagraphOptions = {}): void {
 		this.#editor.apply((src) => insertParagraphAfter(src, this.#at(src), text, options as NewParagraphOptions));
 	}
+	insertTableBefore(options: DocNewTableOptions): DocEditableTable {
+		return docHandles.insertTable(this.#editor, (src) => this.#at(src), options, false);
+	}
+	insertTableAfter(options: DocNewTableOptions): DocEditableTable {
+		return docHandles.insertTable(this.#editor, (src) => this.#at(src), options, true);
+	}
 	remove(): void {
 		this.#editor.apply((src) => deleteParagraph(src, this.#at(src)));
 	}
@@ -468,7 +501,7 @@ function allTables(tables: readonly DocTable[]): DocTable[] {
 	return out;
 }
 
-interface CellPlace { readonly cell: DocTableCell; readonly row: DocTableRow; readonly base: number }
+interface CellPlace { readonly cell: DocTableCell; readonly row: DocTableRow; readonly table: DocTable; readonly base: number }
 interface RowPlace { readonly row: DocTableRow; readonly table: DocTable; readonly base: number }
 
 class CellHandle extends ContainerHandle implements DocEditableCell {
@@ -479,7 +512,7 @@ class CellHandle extends ContainerHandle implements DocEditableCell {
 			const at = editor.followCharacter(mark, revision);
 			for (const table of allTables(src.structure.tables)) {
 				const base = src.ctx.extents[table.story].start;
-				for (const row of table.rows) for (const cell of row.cells) if (base + cell.markCp === at) return { cell, row, base };
+				for (const row of table.rows) for (const cell of row.cells) if (base + cell.markCp === at) return { cell, row, table, base };
 			}
 			return refuse('stale-cell');
 		};
@@ -504,6 +537,28 @@ class CellHandle extends ContainerHandle implements DocEditableCell {
 			return formatCell(src, base + row.markCp, defs[at]!, defs[at + 1] ?? row.props!.cells.length, change);
 		});
 	}
+	#change(run: (table: TableEditor, place: CellPlace) => EditOutcome): void {
+		this.editor.apply((src) => {
+			const place = this.#find(src);
+			return run(new TableEditor(src, place.table), place);
+		});
+	}
+	setWidth(widthTwips: number): void { this.#change((t, { row, cell }) => t.setCellWidth(row, cell, widthTwips)); }
+	mergeRight(count = 1): DocEditableCell {
+		const { at, row } = this.editor.read((src) => {
+			const place = this.#find(src);
+			return { at: place.row.cells.indexOf(place.cell), row: rowHandle(this.editor, place.base + place.row.markCp) };
+		});
+		this.#change((t, place) => t.mergeRight(place.row, place.cell, count));
+		return row.cells[at]!;
+	}
+	mergeDown(count = 1): void { this.#change((t, { row, cell }) => t.mergeDown(row, cell, count)); }
+	unmerge(): void { this.#change((t, { row, cell }) => t.unmerge(row, cell)); }
+	split({ columns = 1, rows = 1 }: { columns?: number; rows?: number }): void {
+		if (columns === 1 && rows === 1) return;
+		this.#change((t, { row, cell }) => (columns !== 1 && rows !== 1 ? refuse('invalid-split')
+			: columns !== 1 ? t.splitColumns(row, cell, columns) : t.splitRows(row, cell, rows)));
+	}
 }
 
 function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
@@ -525,8 +580,7 @@ function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
 	};
 	const insert = (after: boolean, texts: readonly string[]) => editor.apply((src) => {
 		const place = find(src);
-		// A copy of a cell that starts a vertical merge would start a second one inside it.
-		if (place.row.cells.some((c) => c.props?.vertMerge === 'restart' && (after ? c.rowSpan > 1 : true))) refuse('merged-cells');
+		if (place.row.cells.some((c) => c.props?.vertMerge)) return new TableEditor(src, place.table).insertRow(place.row, after, texts);
 		return insertRow(src, range(place), after, texts);
 	});
 	return Object.freeze({
@@ -537,8 +591,7 @@ function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
 		remove() {
 			editor.apply((src) => {
 				const place = find(src);
-				if (place.row.cells.some((c) => c.rowSpan > 1)) refuse('merged-cells');
-				if (place.table.level > 1 && place.table.rows.length === 1) refuse('only-row');
+				if (place.row.cells.some((c) => c.rowSpan > 1)) return new TableEditor(src, place.table).deleteRow(place.row);
 				return deleteRow(src, range(place));
 			});
 		},
@@ -561,12 +614,24 @@ function tableHandle(editor: DocEditor, src: EditSource, table: DocTable): DocEd
 		const base = s.ctx.extents[table.story].start;
 		return allTables(s.structure.tables).find((t) => t.story === table.story && t.rows.some((r) => live.has(base + r.markCp))) ?? refuse('stale-table');
 	};
+	const change = (run: (t: TableEditor) => EditOutcome) => editor.apply((s) => run(new TableEditor(s, find(s))));
 	return Object.freeze({
 		story: table.story,
 		level: table.level,
 		get rows() {
 			return editor.read((s) => Object.freeze(find(s).rows.filter((r) => r.props).map((r) => rowHandle(editor, s.ctx.extents[table.story].start + r.markCp))));
 		},
+		get columnWidths() {
+			return editor.read((s) => {
+				const grid = gridBoundaries(find(s).rows);
+				return Object.freeze(grid.slice(1).map((edge, i) => edge - grid[i]!));
+			});
+		},
+		setColumnWidths(widths: readonly number[]) { change((t) => t.setColumnWidths(widths)); },
+		insertColumn(index: number, options: DocNewColumnOptions = {}) { change((t) => t.insertColumn(index, options)); },
+		deleteColumn(index: number) { change((t) => t.deleteColumn(index)); },
+		setStyle(styleId: number) { change((t) => t.setStyle(styleId)); },
+		remove() { change((t) => t.remove()); },
 	});
 }
 
@@ -746,6 +811,20 @@ export const docHandles = {
 	})))),
 	facingPages: (e: DocEditor): boolean => e.read((src) => src.structure.facingPages),
 	setFacingPages(e: DocEditor, value: boolean): void { e.apply((src) => setFacingPages(src, value)); },
+	insertTable(e: DocEditor, find: (src: EditSource) => DocFormatParagraph, options: DocNewTableOptions, after: boolean): DocEditableTable {
+		let at = 0;
+		e.apply((src) => {
+			const p = find(src);
+			const placed = after ? insertTableAfter(src, p, options) : { at: p.cpStart, outcome: insertTable(src, p, options) };
+			({ at } = placed);
+			return placed.outcome;
+		});
+		return e.read((src) => {
+			const level = (t: DocTable) => src.ctx.extents[t.story].start + t.start === at;
+			const nested = allTables(src.structure.tables).filter(level);
+			return tableHandle(e, src, nested.at(-1) ?? refuse('stale-table'));
+		});
+	},
 	addNote(e: DocEditor, kind: 'footnotes' | 'endnotes', at: number, text: string): DocEditableNote {
 		let index = 0;
 		e.apply((src) => {

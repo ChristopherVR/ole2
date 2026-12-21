@@ -9,6 +9,7 @@ import type {
 	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableHeaderFooter, DocEditableNote,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
+import type { DocNewTableOptions } from './doc-edit-tables.js';
 import type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
 import { deleteParagraph, directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
@@ -72,6 +73,9 @@ export interface ParsedDocParagraph extends DocParagraph {
 	/** Insert a paragraph with this paragraph's formatting; line breaks in `text` add more. */
 	insertBefore(text: string, options?: DocNewParagraphOptions): void;
 	insertAfter(text: string, options?: DocNewParagraphOptions): void;
+	/** Insert a table before or after this paragraph. */
+	insertTableBefore(options: DocNewTableOptions): DocEditableTable;
+	insertTableAfter(options: DocNewTableOptions): DocEditableTable;
 	remove(): void;
 }
 
@@ -84,11 +88,11 @@ const DOC_CAPABILITIES = Object.freeze({
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
 		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
-		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting',
+		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'cell-merge-split',
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Text boxes, drawings, pictures, sections, fields, tables and columns cannot be created or deleted.',
+		'Text boxes, drawings, pictures, sections and fields cannot be created or deleted.',
 		'Fields are never calculated. Setting a field result stores the text; Word replaces it when it updates the field.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
 		'A populated position table that MS-DOC reserves, or a glossary document, refuses text changes.',
@@ -228,6 +232,8 @@ export class DocDocument extends Ole2DocumentBase {
 			},
 			insertBefore(text: string, options: DocNewParagraphOptions = {}) { owner.#edit((src) => insertParagraphBefore(src, range(src)[0], text, options)); },
 			insertAfter(text: string, options: DocNewParagraphOptions = {}) { owner.#edit((src) => insertParagraphAfter(src, range(src)[1], text, options)); },
+			insertTableBefore(options: DocNewTableOptions) { owner.#sync(); return docHandles.insertTable(owner.#editor, (src) => range(src)[0], options, false); },
+			insertTableAfter(options: DocNewTableOptions) { owner.#sync(); return docHandles.insertTable(owner.#editor, (src) => range(src)[1], options, true); },
 			remove() {
 				owner.#edit((src) => {
 					const [first, last] = range(src);

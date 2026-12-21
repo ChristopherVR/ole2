@@ -163,7 +163,7 @@ describe('DOC text edits in every story', () => {
 	it('shifts proofing, bookmark-like and cookie tables, and refuses populated reserved tables', () => {
 		const edit = { at: 5, removed: 2, inserted: 6, story: 'main', dirtyStart: 0, dirtyEnd: 26 } as const;
 		const shifted = (index: number, bytes: Uint8Array) => {
-			const out = shiftCpTables(openStoryContext(withTable('rich-runs', index, bytes)), edit).get(index);
+			const out = shiftCpTables(openStoryContext(withTable('rich-runs', index, bytes)), [edit]).get(index);
 			return out && [...new Int32Array(out.slice(0, Math.floor(out.length / 4) * 4).buffer)];
 		};
 		// Spelling states: the edited paragraph becomes one dirty range, later states move by four.
@@ -171,7 +171,7 @@ describe('DOC text edits in every story', () => {
 		expect(shifted(89, plc([0, 6, 40], [1, 0, 0, 0, 2, 0, 0, 0]))!.slice(0, 3)).toStrictEqual([0, 11, 44]);
 		expect(shifted(116, plc([30, 60], Array<number>(10).fill(1)))!.slice(0, 2)).toStrictEqual([34, 64]);
 		// Obsolete caches are dropped, not left pointing at old positions.
-		expect(shiftCpTables(openStoryContext(withTable('rich-runs', 64, new Uint8Array(8))), edit).get(64)).toBeNull();
+		expect(shiftCpTables(openStoryContext(withTable('rich-runs', 64, new Uint8Array(8))), [edit]).get(64)).toBeNull();
 		for (const index of [7, 10, 14, 164]) expectRefused(withTable('rich-runs', index, new Uint8Array(8)), (d) => { d.paragraphs[0]!.text = 'Growing text that needs new positions'; }, `unknown-table-${index}`);
 	});
 

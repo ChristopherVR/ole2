@@ -9,8 +9,8 @@ import { borderOperand, colorRef, flag, integer } from './doc-edit-format.js';
 import type { DocBorderInput, DocShadingInput } from './doc-edit-format-types.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { concatBytes, editGrpprl, joinPrls, prl, prl16, splitPrls } from './doc-edit-prl.js';
-import type { PrlEdit } from './doc-edit-prl.js';
-import { paragraphAt, readBlock, tailOffset, writeEdit } from './doc-edit-source.js';
+import type { PrlEdit, RawPrl } from './doc-edit-prl.js';
+import { DataStore, MAX_PRC, paragraphAt, readBlock, tailOffset, writeEdit } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import type { DocPageNumberFormat, DocSectionBreak } from './doc-sections.js';
 import type { DocCellVerticalAlign, DocRowProps } from './doc-table-props.js';
@@ -140,10 +140,19 @@ export interface DocCellFormatChange {
 	borders?: { [K in keyof DocRowProps['cells'][number]['borders']]?: DocBorderInput | null };
 }
 
-const TABLE_PROPS = 0x646b;
-const MAX_PRC = 0x3fa2;
-/** Longest paragraph formatting kept in the formatting page itself. */
-const MAX_INLINE = 440;
+export const TABLE_PROPS = 0x646b;
+
+/** The row properties a sprmPTableProps record points to. */
+export function newerRowProps(src: EditSource, pointer: RawPrl): Uint8Array {
+	const { data } = src.ctx;
+	const at = new DataView(pointer.bytes.buffer, pointer.bytes.byteOffset).getUint32(2, true);
+	if (!data || at + 2 > data.length) return refuse('unreadable-row');
+	const cb = data[at]! | (data[at + 1]! << 8);
+	if (cb < 10 || cb > MAX_PRC || at + 2 + cb > data.length) return refuse('unreadable-row');
+	const grpprl = data.subarray(at + 2, at + 2 + cb);
+	// A chain to further PrcData is allowed but not written by Word.
+	return splitPrls(grpprl).some((x) => x.opcode === TABLE_PROPS || x.opcode === 0x6646) ? refuse('unreadable-row') : grpprl;
+}
 
 /**
  * Apply `edit` to the TAP grpprl on a row-end mark. Since Word 2002 that mark
@@ -157,36 +166,16 @@ function editRowMark(src: EditSource, markCp: number, edit: (grpprl: Uint8Array)
 	const block = readBlock(src, p.cpStart, p.cpEnd);
 	const stored = block.paragraphs[0]!;
 	const full = stored.expanded ?? stored;
-	let { data } = src.ctx;
-	/** Append a PrcData and return its offset. */
-	const store = (grpprl: Uint8Array): number[] => {
-		if (!data) return refuse('formatting-too-large');
-		if (grpprl.length > MAX_PRC) refuse('formatting-too-large');
-		const at = data.length;
-		data = concatBytes([data, Uint8Array.of(...word(grpprl.length)), grpprl]);
-		return [at & 255, (at >>> 8) & 255, (at >>> 16) & 255, at >>> 24];
-	};
+	const store = new DataStore(src.ctx.data);
 	const prls = splitPrls(full.grpprl);
 	const pointer = prls.find((x) => x.opcode === TABLE_PROPS);
-	let { istd } = full;
 	let grpprl = edit(joinPrls(prls.filter((x) => x !== pointer)));
 	if (pointer) {
-		const at = new DataView(pointer.bytes.buffer, pointer.bytes.byteOffset).getUint32(2, true);
-		if (!data || at + 2 > data.length) return refuse('unreadable-row');
-		const cb = data[at]! | (data[at + 1]! << 8);
-		if (cb < 10 || cb > MAX_PRC || at + 2 + cb > data.length) return refuse('unreadable-row');
-		const current = data.subarray(at + 2, at + 2 + cb);
-		// A chain to further PrcData is allowed but not written by Word.
-		if (splitPrls(current).some((x) => x.opcode === TABLE_PROPS || x.opcode === 0x6646)) return refuse('unreadable-row');
-		grpprl = concatBytes([prl(TABLE_PROPS, ...store(edit(current))), grpprl]);
+		grpprl = concatBytes([prl(TABLE_PROPS, ...store.addPrc(edit(newerRowProps(src, pointer)))), grpprl]);
 	}
-	if (grpprl.length > MAX_INLINE && data) {
-		grpprl = prl(0x6646, ...store(concatBytes([prl16(0x4600, istd), grpprl])));
-		istd = 0;
-	}
-	block.paragraphs = [{ length: stored.length, istd, grpprl }];
+	block.paragraphs = [{ length: stored.length, istd: full.istd, grpprl }];
 	return {
-		bytes: writeEdit(src, { content: { start: p.cpStart, end: p.cpEnd, block }, ...(data ? { data } : {}) }),
+		bytes: writeEdit(src, { content: { start: p.cpStart, end: p.cpEnd, block }, ...(store.data ? { data: store.data } : {}) }),
 		text: src.ctx.text, moves: [],
 	};
 }

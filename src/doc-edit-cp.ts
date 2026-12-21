@@ -7,6 +7,7 @@
  * @module doc-edit-cp
  */
 import { refuse } from './doc-edit-error.js';
+import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, StoryContext } from './doc-story.js';
 
 /** One text change in absolute document CPs: `removed` characters at `at` become `inserted` characters. */
@@ -293,9 +294,41 @@ export function assertKnownTables(ctx: StoryContext): void {
 	}
 }
 
-/** Rewrite every position table for one text change. */
-export function shiftCpTables(ctx: StoryContext, edit: CpEdit): TableUpdates {
-	assertKnownTables(ctx);
+/** Rewrite every position table for text changes that apply one after the other. */
+export function shiftCpTables(ctx: StoryContext, edits: readonly CpEdit[]): TableUpdates {
+	if (edits.length) assertKnownTables(ctx);
+	const all: TableUpdates = new Map();
+	let current = ctx;
+	edits.forEach((edit, i) => {
+		for (const [index, bytes] of shiftOnce(current, edit)) all.set(index, bytes);
+		if (i + 1 < edits.length) current = withTables(ctx, all, edits.slice(0, i + 1));
+	});
+	return all;
+}
+
+/** `ctx` as it is after the first changes: rewritten tables and story lengths. */
+function withTables(ctx: StoryContext, updates: TableUpdates, done: readonly CpEdit[]): StoryContext {
+	const places = new Map<number, { fc: number; lcb: number }>();
+	let end = ctx.table.length;
+	for (const [index, bytes] of updates) {
+		places.set(index, { fc: end, lcb: bytes?.length ?? 0 });
+		end += bytes?.length ?? 0;
+	}
+	const table = new Uint8Array(end);
+	table.set(ctx.table);
+	for (const [index, bytes] of updates) if (bytes) table.set(bytes, places.get(index)!.fc);
+	const lengths = new Map<DocStoryId, number>();
+	for (const e of done) lengths.set(e.story, (lengths.get(e.story) ?? 0) + e.inserted - e.removed);
+	const extents = { ...ctx.extents };
+	let start = 0;
+	for (const id of STORY_ORDER) {
+		extents[id] = { start, length: ctx.extents[id].length + (lengths.get(id) ?? 0) };
+		start += extents[id].length;
+	}
+	return { ...ctx, table, extents, pair: (index) => places.get(index) ?? ctx.pair(index) };
+}
+
+function shiftOnce(ctx: StoryContext, edit: CpEdit): TableUpdates {
 	const out: TableUpdates = new Map();
 	for (const [index, [frame, size, kind]] of CHARACTER_PLCS) {
 		if (edit.skip?.has(index)) continue;
