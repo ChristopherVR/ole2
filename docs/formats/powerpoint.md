@@ -66,7 +66,7 @@ PowerPoint 2007 and later can store an OOXML copy next to a shape's binary recor
 - Animated shapes cannot be deleted, and slides with embedded, linked or media objects cannot be duplicated.
 - `absoluteBounds` cannot be set inside a rotated or flipped group.
 - Charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
-- Encrypted PPT cannot produce a model.
+- Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 
 ## Lower-level functions

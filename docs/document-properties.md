@@ -59,8 +59,10 @@ a canonical container rebuild, which drops sector padding and slack; see
 
 ## Limits
 
-- Encrypted documents and irregular containers are refused, and so are malformed
-  property streams and streams above 2 MiB.
+- Irregular containers are refused, and so are malformed property streams and
+  streams above 2 MiB. Protected files need their
+  [password](./password-protection.md); the byte functions take the output of
+  `decryptOfficeDocument`.
 - Hosts keep some values elsewhere. Word takes the creation date from the
   document body, so changing `created` in a DOC does not change what Word shows.
   Office also recalculates counts, `application`, `lastSaved` and similar values

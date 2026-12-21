@@ -18,7 +18,8 @@ For the per-format coverage table and the validation behind it, see [Format cove
 - `CfbStorage` and `CfbDocument` structural operations create, recursively delete, rename and move entries by rebuilding canonical allocation using the original v3/v4 version. They retain reachable stream contents and supported metadata, not physical layout, padding or slack. Irregular containers and incorrect v4 directory-sector counts are refused.
 - Creating new storage entries is not done in place; it uses the structural rebuild above. A single stream must fit in one `Uint8Array`, and `buildCompoundFile` refuses output above 2 GiB.
 - Allocations are appended, so shrinking a stream does not compact the file.
-- Document properties: built-in and custom properties can be read, created, changed and deleted. Arrays and other undecoded types are kept as raw bytes. Encrypted files, irregular containers and malformed property streams are refused. Hosts may show some values from elsewhere: Word takes the creation date from the document body. See [Document properties](./document-properties.md).
+- Document properties: built-in and custom properties can be read, created, changed and deleted. Arrays and other undecoded types are kept as raw bytes. Irregular containers and malformed property streams are refused. Hosts may show some values from elsewhere: Word takes the creation date from the document body. See [Document properties](./document-properties.md).
+- Password-protected DOC, XLS and PPT files open, edit and save with the password you supply. Encrypted OOXML packages are not opened, embedded objects of an encrypted DOC are preserved but not listed, and an XLS with drawings cannot be saved with XOR obfuscation. Byte-level functions need `decryptOfficeDocument` first. See [Password-protected files](./password-protection.md).
 
 See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused scenarios.
 
@@ -63,7 +64,6 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - New slides are blank and new shapes are text boxes. Pictures can be replaced but not inserted.
 - Tables are groups of shapes; charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
-- Encrypted files cannot produce a model.
 - `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
 
 ### PPT export
@@ -71,7 +71,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - **Several slide masters** are written following `[MS-PPT]` but the consecutive ids for masters after the first have not been verified by reopening in PowerPoint. The first id is verified for single-master decks.
 - **Picture formats** are `png`, `jpg`, `emf`, `wmf` and `dib`. GIF, TIFF and SVG sources must be converted by the caller first.
 - **Media**: embedded sound is written as a playable WAV. The model has no video record, so video and non-WAV audio should be passed as their poster picture.
-- **Encryption** uses RC4 CryptoAPI only; the pre-CryptoAPI Office 95 scheme is not written.
+- **Encryption** uses RC4 CryptoAPI, the only scheme the PPT format has.
 - **Modern-only content**: charts, SmartArt, ink and 3D models have no binary record of their own. Callers write a preview picture and can attach the element's OOXML as a `metroBlob` so PowerPoint 2007+ reopens it as the native object.
 
 ## Visio (VSD)
