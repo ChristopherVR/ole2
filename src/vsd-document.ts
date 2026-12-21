@@ -7,6 +7,9 @@ import { readVsdNames, VsdFormats, type VsdCharacterFormat, type VsdFillFormat, 
 import { editVsdCharacters, editVsdFill, editVsdLayer, editVsdLine, editVsdParagraphs, editVsdTextBlock, type VsdCharacterChanges, type VsdFillChanges, type VsdLayerChanges, type VsdLineChanges, type VsdParagraphChanges, type VsdTextBlockChanges, type VsdTextRange } from './vsd-format-edit.js';
 import type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';
 import { addVsdGeometryRow, addVsdGeometrySection, deleteVsdGeometryRow, deleteVsdGeometrySection, editVsdGeometryFlags, editVsdGeometryPoints, type VsdGeometryFlags, type VsdNewGeometryRow } from './vsd-geometry-edit.js';
+import { addVsdLayer, deleteVsdLayer, renameVsdLayer, setVsdShapeLayers } from './vsd-layers.js';
+import { replaceVsdPicture } from './vsd-pictures.js';
+import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
 import { addVsdMasterInstance, addVsdShape, copyVsdShape, deleteVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
 import type { VsdSheet } from './vsd-sheet.js';
@@ -63,13 +66,24 @@ export class VsdShape {
  get paragraphRuns(): readonly VsdTextRun<VsdParagraphFormat>[] { const {formats,sheet}=this.#source(); return formats.paragraphs(sheet, this.effectiveText?.length ?? 0); }
  /** Indexes into the page's `layers`. */
  get layerIndexes(): readonly number[] { const {formats,sheet}=this.#source(); return formats.layerIndexes(sheet); }
+ /** Put the shape on exactly these layers of the page. */
+ setLayerIndexes(indexes: readonly number[]): void { this.#edit(bytes => setVsdShapeLayers(bytes, this.#pageId, this.id, indexes), 'invalid-layer'); }
+ /** Styles of this shape's own line, fill and text; a master instance without them has its master's. */
+ get styleIds(): VsdStyleIds { const {sheet}=this.#source(); return readVsdStyleIds(sheet.block.bytes, sheet.header); }
+ /** Give the shape other styles. Values that it sets itself stay. */
+ setStyles(ids: VsdStyleIds): void { this.#edit(bytes => setVsdShapeStyles(bytes, this.#pageId, this.id, ids), 'invalid-style'); }
  get picture(): VsdPicture | undefined { const {formats,sheet}=this.#source(); return formats.picture(sheet); }
+ /** Put another PNG, JPEG, GIF or TIFF file in this picture, which keeps its size and cropping. */
+ setPicture(data: Uint8Array): void { this.#edit(bytes => replaceVsdPicture(bytes, this.#pageId, this.id, data), 'invalid-picture'); }
  /** Give the shape its own values; those left out stay as they are. */
  setLine(changes: VsdLineChanges): void { this.#edit(bytes => editVsdLine(bytes, this.#pageId, this.id, changes), 'invalid-format-value'); }
  setFill(changes: VsdFillChanges): void { this.#edit(bytes => editVsdFill(bytes, this.#pageId, this.id, changes), 'invalid-format-value'); }
  setTextBlock(changes: VsdTextBlockChanges): void { this.#edit(bytes => editVsdTextBlock(bytes, this.#pageId, this.id, changes), 'invalid-format-value'); }
  /** Format the characters of a range of `effectiveText`, or all of them. */
- setCharacterFormat(changes: VsdCharacterChanges, range?: VsdTextRange): void { this.#edit(bytes => editVsdCharacters(bytes, this.#pageId, this.id, changes, range), 'invalid-format-value'); }
+ setCharacterFormat(changes: VsdCharacterChanges, range?: VsdTextRange): void { this.#edit(bytes => {
+  const next = editVsdCharacters(bytes, this.#pageId, this.id, changes, range), {fontId} = changes;
+  return fontId === undefined ? next : markVsdFont(next, this.#pageId, fontId);
+ }, 'invalid-format-value'); }
  /** Format every paragraph that a range touches, or all of them. */
  setParagraphFormat(changes: VsdParagraphChanges, range?: VsdTextRange): void { this.#edit(bytes => editVsdParagraphs(bytes, this.#pageId, this.id, changes, range), 'invalid-format-value'); }
  /** Change coordinates of one row of `geometrySections[sectionIndex]`, found by its row id. */
@@ -121,7 +135,8 @@ export class VsdPage {
  /** Every shape of the page, group members included. A handle stays valid until its shape is deleted. */
  get shapes(): readonly VsdShape[] { return this.#shapes(); }
  shape(id: number): VsdShape { const shape=this.shapes.find(item=>item.id===id); if(!shape)throw new VsdError('missing-shape'); return shape; }
- /** Add a rectangle, ellipse, line, polyline or text on top of the other shapes. Lengths are inches
+ /** Add a rectangle, ellipse, line, polyline, text or picture on top of the other shapes. A picture is a PNG,
+  * JPEG, GIF or TIFF file. Lengths are inches
   * from the lower left corner of the page, and the new shape has the drawing's default styles. */
  addShape(shape: VsdNewShape): VsdShape { return this.shape(this.#create(bytes=>addVsdShape(bytes,this.id,shape),'invalid-shape')); }
  /** Place an instance of one of the document's `masters` with its pin at a point. */
@@ -146,6 +161,11 @@ export class VsdPage {
  move(index: number): void { this.#edit(bytes=>moveVsdPage(bytes,this.id,index),'invalid-page-index'); }
  get layers(): readonly VsdLayer[] { return this.#formats().layers(this.#read().sheetRecord); }
  setLayer(index: number, changes: VsdLayerChanges): void { this.#edit(bytes => editVsdLayer(bytes, this.id, index, changes), 'invalid-format-value'); }
+ /** Add a visible, printable layer; returns its index. */
+ addLayer(name: string): number { return this.#create(bytes => addVsdLayer(bytes, this.id, name), 'invalid-name'); }
+ renameLayer(index: number, name: string): void { this.#edit(bytes => renameVsdLayer(bytes, this.id, index, name), 'invalid-name'); }
+ /** Delete a layer. Its shapes stay, and the other layers keep their indexes. */
+ deleteLayer(index: number): void { this.#edit(bytes => deleteVsdLayer(bytes, this.id, index), 'edit-failed'); }
  get background(): boolean { return this.#read().background; }
  get width(): number | undefined { return this.#read().width; }
  get height(): number | undefined { return this.#read().height; }
@@ -162,9 +182,22 @@ export class VsdDocument extends Ole2DocumentBase {
  /** Ids of the foreground pages in the order in which Visio shows them; `pages` is in stored order. */
  get pageOrder(): readonly number[] {return Object.freeze([...readVsdPageOrder(this.#drawing)]);}
  /** Add an empty page behind the others, or a background page. */
- addPage(page: VsdNewPage): VsdPage {let id=-1;this.#run(bytes=>{const result=addVsdPage(bytes,page);id=result.id;return result.bytes;},'invalid-page');return this.page(id);}
+ addPage(page: VsdNewPage): VsdPage {return this.page(this.#create(bytes=>addVsdPage(bytes,page),'invalid-page'));}
  /** Masters by id, which is what `shape.masterPageId` refers to. */
  get masters(): readonly {readonly id:number;readonly name:string|undefined}[] {const names=readVsdNames(this.#drawing,0x1d);return Object.freeze(this.#drawing.masters.map(({id})=>Object.freeze({id,name:names.get(id)})));}
+ /** Styles by id, which is what `shape.styleIds` refers to. */
+ get styles(): readonly VsdStyle[] {return readVsdStyles(this.#drawing,this.#formats);}
+ /** Add a style that takes its values from other styles, by default from `No Style`; returns its id. */
+ addStyle(name: string, basedOn: VsdStyleIds = {}): number {return this.#create(bytes=>addVsdStyle(bytes,name,basedOn),'invalid-style');}
+ /** Delete a style that no shape and no other style uses. */
+ deleteStyle(id: number): void {this.#run(bytes=>deleteVsdStyle(bytes,id),'edit-failed');}
+ /** Fonts by id, which is what `fontId` of a character format refers to. */
+ get fonts(): readonly VsdFont[] {return readVsdFonts(this.#drawing,this.#formats);}
+ /** Add a font by name; returns its id, or the id of the font with that name. */
+ addFont(name: string): number {return this.#create(bytes=>addVsdFont(bytes,name),'invalid-name');}
+ /** Delete a font that no text and no style uses. */
+ deleteFont(id: number): void {this.#run(bytes=>deleteVsdFont(bytes,id),'edit-failed');}
+ #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
   super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes());this.#formats=new VsdFormats(this.#drawing);

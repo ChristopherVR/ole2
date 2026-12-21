@@ -18,7 +18,8 @@ const NAME_INDEX = 0xc9;
 const NAME_ENTRY = 13;
 const USED_TABLES = 0x3f;
 const USED_TABLE = 0x40;
-const USED_LIST = 0x0b;
+const FONT = 0xd7;
+export const USED_LIST = 0x0b;
 const PAGES = 0x27;
 const MAX_NAME = 255;
 
@@ -68,7 +69,9 @@ export function vsdBlockData(block: VsdBlock): Uint8Array {
 function withSize(block: VsdBlock, data: Uint8Array): Uint8Array {
 	if (!(block.format & 2)) return data;
 	const bytes = new Uint8Array(data.length + 4);
-	dataView(bytes).setUint32(0, data.length, true);
+	// The size of a font leaves out its last word.
+	const size = data.length - (block.type === FONT ? 4 : 0);
+	dataView(bytes).setUint32(0, size, true);
 	bytes.set(data, 4);
 	return bytes;
 }
@@ -185,8 +188,8 @@ export class VsdEdit {
 		return text.split('\0', 1)[0];
 	}
 
-	/** The lists of strings (0) and fonts (1) that a page uses. */
-	usedList(pageId: number, kind: 0 | 1): VsdBlock | undefined {
+	/** The lists of strings (0) and fonts (1) that a page, or another part of the drawing, uses. */
+	usedList(pageId: number, kind: 0 | 1, tableOwner = PAGES): VsdBlock | undefined {
 		return this.drawing.blocks.find(
 			(item) =>
 				item.type === USED_LIST &&
@@ -194,13 +197,13 @@ export class VsdEdit {
 				item.parent?.type === USED_TABLE &&
 				item.parent.index === pageId &&
 				item.parent.parent?.type === USED_TABLES &&
-				item.parent.parent.parent?.type === PAGES,
+				item.parent.parent.parent?.type === tableOwner,
 		);
 	}
 
 	/** Record that a page uses a string or font. */
-	markUsed(pageId: number, kind: 0 | 1, index: number): void {
-		const block = this.usedList(pageId, kind);
+	markUsed(pageId: number, kind: 0 | 1, index: number, tableOwner = PAGES): void {
+		const block = this.usedList(pageId, kind, tableOwner);
 		if (!block) return;
 		const values = readVsdUsedList(this.data(block));
 		if (values.includes(index)) return;

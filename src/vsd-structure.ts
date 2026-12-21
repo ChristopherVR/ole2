@@ -4,6 +4,7 @@
  * page or a group) names it in an ordered list. Other shapes refer to it from formulas, and the
  * cells they read list them as dependents, so all three places change together. The layouts of
  * new shapes were taken from drawings that Visio 16 saved before and after the same action. */
+import { VSD_IMAGE_ROW, vsdImageRecord, vsdPictureFormat } from './vsd-pictures.js';
 import { vsdCellLayout, vsdChunkData } from './vsd-cells.js';
 import {
 	dataView,
@@ -60,6 +61,7 @@ const PAGE_SHEET = 0x46;
 const SHAPE = 0x48;
 const GROUP = 0x47;
 const FOREIGN = 0x4e;
+const PICTURE = 0x0c;
 const SHAPE_LIST = 0x65;
 const SHAPE_ID = 0x83;
 const NAMES = 0xc9;
@@ -68,6 +70,8 @@ const AUTOMATIC_NAME = 0x11;
 const MASTERS = 0x1d;
 const STYLES = 0x1a;
 const STYLE = 0x4a;
+/** Id of the built-in style `None`. */
+const PLAIN_STYLE = 2;
 const PROPERTIES = 0x68;
 const GEOMETRY = 0x6c;
 const TRANSFORM = 0x9b;
@@ -85,6 +89,8 @@ const GLUED_BEGIN = 4;
 const INSTANCE_BOUNDS = 0x28;
 /** Section of a shape's first geometry list; rows count from 1. */
 const FIRST_GEOMETRY = 0x0a;
+/** Offset of the number of lists in the data of a sheet's header. */
+const LIST_COUNT = 8;
 const MAX_SHAPES = 20_000;
 const MAX_POINTS = 5_000;
 
@@ -144,6 +150,14 @@ export class VsdPageChunks {
 
 	get nextShapeId(): number {
 		return this.root.list;
+	}
+
+	/** A new header of the page sheet, which also counts the sheet's lists. */
+	addList(splice: VsdSplice): VsdSplice {
+		const insert = new Uint8Array(splice.insert);
+		const at = this.sheet.start - splice.offset + LIST_COUNT;
+		dataView(insert).setUint16(at, dataView(insert).getUint16(at, true) + 1, true);
+		return { ...splice, insert };
 	}
 
 	setNextShapeId(id: number): VsdSplice {
@@ -265,25 +279,20 @@ function removeFromOwner(chunks: VsdPageChunks, shape: VsdShapeData): VsdSplice[
 	return splices;
 }
 
-/** Offset of the number of lists in the data of a sheet's header. */
-const LIST_COUNT = 8;
-
 /** A page without shapes has no list of them; give it an empty one, and one for their names. */
 function withShapeList(input: Uint8Array, pageId: number): Uint8Array {
 	const edit = new VsdEdit(input);
-	const { block, chunks, sheet } = new VsdPageChunks(edit.page(pageId));
+	const page = new VsdPageChunks(edit.page(pageId));
+	const { block, chunks, sheet } = page;
 	const below = vsdDescendants(chunks, chunks.indexOf(sheet));
 	if (below.some((chunk) => chunk.type === SHAPE_LIST)) return input;
 	const properties = below.findIndex((chunk) => chunk.type === PROPERTIES);
 	const after = properties < 0 ? sheet : (vsdDescendants(below, properties).at(-1) ?? sheet);
-	const count = dataView(block.bytes).getUint16(sheet.start + LIST_COUNT, true) + 1;
 	const { ids } = readVsdListIds(block.bytes, sheet);
 	const header = replaceVsdListIds(block.bytes, sheet, ids, sheet.list + 2);
-	const insert = new Uint8Array(header.insert);
-	dataView(insert).setUint16(sheet.start - header.offset + LIST_COUNT, count, true);
 	edit.splice(
 		block,
-		{ ...header, insert },
+		page.addList(header),
 		{
 			offset: after.end,
 			remove: 0,
@@ -625,6 +634,8 @@ interface NewShape {
 	readonly next: number;
 	readonly master?: { readonly root: number; readonly page: number; readonly shape: number };
 	readonly parent?: number;
+	/** Fill, line and text style, where they are not the drawing's defaults. */
+	readonly styles?: readonly number[];
 }
 
 function shapeHeader(id: number, shape: NewShape, styles: readonly number[], sheet: number): Uint8Array {
@@ -681,11 +692,16 @@ interface Box {
 }
 
 /** Transform of a two-dimensional shape whose pin is its centre. */
-function boxTransform(id: number, { pinX, pinY, width, height }: Box, ellipse = false): Uint8Array {
-	// The curve of an ellipse follows its size as well.
+function boxTransform(id: number, { pinX, pinY, width, height }: Box, kind?: 'ellipse' | 'picture'): Uint8Array {
+	// The curve of an ellipse and the image in a picture follow the size as well.
 	const readers = (cell: number): Uint8Array => {
-		const curve = ellipse ? [at(1, cell, FIRST_GEOMETRY), at(1, cell + 2, FIRST_GEOMETRY)] : [];
-		const entries = [at(1, cell + 2), ...curve].map((address) => vsdDependent(id, address));
+		const more =
+			kind === 'ellipse'
+				? [at(1, cell, FIRST_GEOMETRY), at(1, cell + 2, FIRST_GEOMETRY)]
+				: kind === 'picture'
+					? [at(VSD_IMAGE_ROW, cell)]
+					: [];
+		const entries = [at(1, cell + 2), ...more].map((address) => vsdDependent(id, address));
 		return vsdCellBlock(3, cell, joinBytes(entries));
 	};
 	const values = [pinX, pinY, width, height, width / 2, height / 2].map(inches);
@@ -792,6 +808,8 @@ function textChunk(id: number, text: string): Uint8Array {
 
 /** What a new shape is; every length is in inches of the page. */
 export type VsdNewShape =
+	/** `data` is a PNG, JPEG, GIF or TIFF file. */
+	| ({ readonly kind: 'picture'; readonly data: Uint8Array } & Box)
 	| ({ readonly kind: 'rectangle' | 'ellipse' | 'text'; readonly text?: string } & Box)
 	| {
 			readonly kind: 'line';
@@ -814,7 +832,38 @@ function finite(...values: readonly unknown[]): void {
 	}
 }
 
-function buildShape(id: number, spec: VsdNewShape): NewShape {
+function buildPicture(
+	id: number,
+	{ data, pinX, pinY, width, height }: Extract<VsdNewShape, { kind: 'picture' }>,
+	style: number,
+): NewShape {
+	finite(pinX, pinY, width, height);
+	if (width <= 0 || height <= 0) throw new VsdError('invalid-shape');
+	const format = vsdPictureFormat(data);
+	const parts = [
+		...properties(
+			[
+				boxTransform(id, { pinX, pinY, width, height }, 'picture'),
+				vsdImageRecord(id, 1, width, height, format),
+			],
+			[0, 1],
+		),
+		vsdChunk(PICTURE, 1, 2, data, 0x54),
+		...geometryList(2, closedRows(id, { x: width, y: height }, BOX), false),
+	];
+	return { type: FOREIGN, parts, geometry: [2], next: 3, styles: [style, style, style] };
+}
+
+/** The style without line and fill, which Visio gives to pictures. */
+function plainStyle(edit: VsdEdit): number {
+	const block = edit.drawing.blocks.find((item) => item.type === STYLES);
+	if (!block) return 0;
+	const chunks = readVsdChunks(block.bytes);
+	return chunks.some((chunk) => chunk.type === STYLE && chunk.id === PLAIN_STYLE) ? PLAIN_STYLE : 0;
+}
+
+function buildShape(id: number, spec: VsdNewShape, plain: number): NewShape {
+	if (spec.kind === 'picture') return buildPicture(id, spec, plain);
 	const text = spec.text === undefined || spec.text === '' ? undefined : String(spec.text);
 	const tail = text === undefined ? [] : [textChunk(2, text)];
 	const next = text === undefined ? 2 : 3;
@@ -848,7 +897,7 @@ function buildShape(id: number, spec: VsdNewShape): NewShape {
 	if (width < 0 || height < 0) throw new VsdError('invalid-shape');
 	const size = { x: width, y: height };
 	const rows = spec.kind === 'ellipse' ? [ellipseRow(size)] : closedRows(id, size, BOX);
-	const records = [boxTransform(id, { pinX, pinY, width, height }, spec.kind === 'ellipse')];
+	const records = [boxTransform(id, { pinX, pinY, width, height }, spec.kind === 'ellipse' ? 'ellipse' : undefined)];
 	if (spec.kind === 'text') {
 		if (text === undefined) throw new VsdError('missing-text');
 		records.push(newVsdRecord(0x85, 1, NO_LINE), newVsdRecord(0x86, 2, NO_FILL));
@@ -954,7 +1003,7 @@ export function addVsdShape(
 	const edit = new VsdEdit(withShapeList(input, pageId));
 	const chunks = new VsdPageChunks(edit.page(pageId));
 	const id = chunks.nextShapeId;
-	return insertShapes(edit, chunks, [buildShape(id, spec)]);
+	return insertShapes(edit, chunks, [buildShape(id, spec, plainStyle(edit))]);
 }
 
 function insertShapes(
@@ -969,7 +1018,7 @@ function insertShapes(
 	const styles = defaultStyles(edit);
 	const insert = joinBytes(
 		shapes.flatMap((shape, i) => [
-			shapeHeader(id + i, shape, styles, chunks.sheet.id),
+			shapeHeader(id + i, shape, shape.styles ?? styles, chunks.sheet.id),
 			...shape.parts,
 		]),
 	);

@@ -442,7 +442,8 @@ export class VsdFormats {
 		);
 		return Object.freeze(
 			owned
-				.filter((chunk) => chunk.type === 0xa8)
+				// A deleted layer leaves its number behind.
+				.filter((chunk) => chunk.type === 0xa8 && bytes[chunk.start + 13] !== 1)
 				.map((chunk) => {
 					const data = vsdChunkData(bytes, chunk);
 					requireLength(data, 33);
@@ -485,6 +486,14 @@ function readVsdStrings(drawing: VsdDrawingData): Map<number, string> {
 		if (text) strings.set(block.index, text);
 	}
 	return strings;
+}
+
+/** String constant of a cell of a record. */
+export function firstVsdString(type: number, data: Uint8Array, cell: number): string | undefined {
+	const formula = readVsdRecordCells(type, data).blocks.find(
+		(block) => block.kind === 2 && block.cell === cell,
+	);
+	return formula && firstString(data, formula.offset);
 }
 
 /** Names of pages, masters and styles, by the id their name index refers to. */
