@@ -51,7 +51,7 @@ const edited = writeLegacyOfficeMetadata(fileBytes, 'title', 'New title');
 if (edited === fileBytes) console.log('Unchanged or unsupported edit.');
 ```
 
-Edits target an existing SummaryInformation property and the value must fit its allocated slot. Supported string encodings are Windows-1250 through Windows-1258 and UTF-16.
+`writeLegacyOfficeMetadata` sets one SummaryInformation text property and adds the property or stream when it is missing. For all built-in and custom properties with their types, use `documentProperties` on a document model, or `readOleDocumentProperties` and `editOleDocumentProperties` on bytes. `readOlePropertySets` and `editOlePropertySets` work on a raw property stream. See [Document properties](./document-properties.md).
 
 ## Word
 

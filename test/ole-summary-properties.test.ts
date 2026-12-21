@@ -4,6 +4,7 @@ import {
 	readLegacyOfficeMetadata,
 	writeLegacyOfficeMetadata,
 } from '../src/legacy-office-metadata.js';
+import { readOlePropertySets } from '../src/ole-property-sets.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
 import { parseOle2 } from '../src/ole2-parser-read.js';
 
@@ -87,12 +88,19 @@ describe('SummaryInformation metadata', () => {
 	});
 	it('returns original bytes for unsupported or unsafe edits', () => {
 		const source = fixture();
-		for (const value of ['x'.repeat(50), '\u65e5', 'bad\0value', 'Old'])
+		for (const value of ['bad\0value', 'Old'])
 			expect(writeSummaryTextProperty(source, 'title', value)).toBe(source);
-		expect(writeSummaryTextProperty(source, 'author', 'New')).toBe(source);
-		const unsupported = fixture(30, 932);
+		const unsupported = fixture(30, 37);
 		expect(readSummaryProperties(unsupported)).toEqual({});
 		expect(writeSummaryTextProperty(unsupported, 'title', 'New')).toBe(unsupported);
+	});
+	it('grows, adds and re-encodes text past the original slot, keeping other values', () => {
+		for (const value of ['x'.repeat(50), '\u65e5'])
+			expect(readSummaryProperties(writeSummaryTextProperty(fixture(), 'title', value))).toEqual({ title: value });
+		const added = writeSummaryTextProperty(fixture(), 'author', 'New');
+		expect(readSummaryProperties(added)).toEqual({ title: 'Old', author: 'New' });
+		expect(readOlePropertySets(added)!.propertySets[0]!.properties.find((item) => item.id === 14)!.value).toEqual({ type: 'i4', value: 99 });
+		expect(readSummaryProperties(writeSummaryTextProperty(fixture(30, 932), 'title', '\u65e5'))).toEqual({ title: '\u65e5' });
 	});
 	it('preserves Windows-1250 metadata used by real Visio files', () => {
 		const updated = writeSummaryTextProperty(fixture(30, 1250), 'title', '\u0141\u00f3d\u017a');

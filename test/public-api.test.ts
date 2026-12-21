@@ -35,6 +35,14 @@ describe('@office-viewers/ole2 public barrel', () => {
 	});
 });
 
+describe('document property exports', () => {
+	it('exposes documentProperties on every parsed model', () => {
+		const document = parseOle2(new Uint8Array(readFileSync(new URL('./fixtures/sample-deck.ppt', import.meta.url))));
+		document.documentProperties.setCustom('Public', 'yes');
+		expect(document.documentProperties.custom.at(-1)).toMatchObject({ name: 'Public', value: 'yes' });
+	});
+});
+
 describe('VBA codec exports', () => {
 	it('exports the VBA project API from the root barrel', async () => {
 		const root = await import('../src/index.js');

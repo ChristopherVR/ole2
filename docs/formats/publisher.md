@@ -9,7 +9,7 @@
 The inspector recognizes validated Publisher 97/2000 and 2002 container signatures and returns stream names plus the streams used to validate the result.
 
 - Publisher 2002 requires the Contents, Escher/`EscherStm`, and Quill/`QuillSub`/CONTENTS streams.
-- The generic metadata API can edit an existing `SummaryInformation` text property when the replacement fits its allocated space.
+- `readOleDocumentProperties` and `editOleDocumentProperties` read and edit built-in and custom [document properties](../document-properties.md).
 - Unknown or incomplete signatures do not produce a successful inspection.
 
 ## Known limits

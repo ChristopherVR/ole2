@@ -1,5 +1,6 @@
 /** Shared ownership and transactional serialization for editable legacy models. */
 import { parseOle2 as parseContainer } from './ole2-parser-read.js';
+import { editOleDocumentProperties, OleDocumentProperties } from './ole-document-properties.js';
 import type { Ole2DirectoryEntry, Ole2File, Ole2ParseWarning } from './ole2-parser-types.js';
 
 const copyOf = (bytes: Uint8Array | undefined) => bytes === undefined ? undefined : new Uint8Array(bytes);
@@ -35,6 +36,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
  #container: Ole2File;
  #dirty = false;
  #revision = 0;
+ #documentProperties: OleDocumentProperties | undefined;
  constructor(input: Uint8Array) {
   this.#bytes = new Uint8Array(input);
   this.#container = parseContainer(this.#bytes.buffer as ArrayBuffer);
@@ -57,6 +59,14 @@ export abstract class Ole2DocumentBase implements Ole2File {
  get getStreamByPath(): Ole2File['getStreamByPath'] { return this.#getStreamByPath; }
  get getStreamById(): Ole2File['getStreamById'] { return this.#getStreamById; }
  get findEntry(): Ole2File['findEntry'] { return this.#findEntry; }
+ /** Built-in and custom document properties ([MS-OLEPS]), shared by every format. */
+ get documentProperties(): OleDocumentProperties {
+  return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, edits => {
+   const result = editOleDocumentProperties(this.#bytes, edits);
+   if(!result.ok) throw new UnsupportedOle2EditError(result.reason);
+   if(result.bytes !== this.#bytes) this.commitBytes(result.bytes);
+  });
+ }
  /** Isolated working input: codecs cannot accidentally mutate current state. */
  protected getBytes(): Uint8Array { return new Uint8Array(this.#bytes); }
  /** Validate a candidate before changing any owned state. No-op stays clean. */

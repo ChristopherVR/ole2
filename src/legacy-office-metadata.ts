@@ -1,9 +1,6 @@
-import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
-import {
-	readSummaryProperties,
-	writeSummaryTextProperty,
-	SUMMARY_STREAM_NAME,
-} from './ole-summary-properties.js';
+import { editOleDocumentProperties } from './ole-document-properties.js';
+import { readCompoundFileStream } from './ole2-stream-edit.js';
+import { readSummaryProperties, SUMMARY_STREAM_NAME, writeSummaryTextProperty } from './ole-summary-properties.js';
 import type { SummaryProperties, SummaryTextProperty } from './ole-summary-properties.js';
 
 function summaryStream(bytes: Uint8Array): Uint8Array | undefined {
@@ -16,9 +13,11 @@ export function readLegacyOfficeMetadata(bytes: Uint8Array): SummaryProperties |
 	return stream && readSummaryProperties(stream);
 }
 
-/** Update one existing root-level text property in its allocated space, preserving the rest of the compound file.
- * Applies to legacy DOC/XLS/PPT/VSD/PUB containers carrying SummaryInformation.
- * Returns the exact original input for unsupported edits; does not add missing properties or expand streams.
+/** Set one root-level text property, preserving the rest of the compound file.
+ * Applies to legacy DOC/XLS/PPT/VSD/PUB containers. A missing property is
+ * added, and a missing SummaryInformation stream is created by a canonical
+ * container rebuild. Returns the exact original input for refused edits; use
+ * `editOleDocumentProperties` to get the reason.
  */
 export function writeLegacyOfficeMetadata(
 	bytes: Uint8Array,
@@ -26,9 +25,9 @@ export function writeLegacyOfficeMetadata(
 	value: string,
 ): Uint8Array {
 	const stream = summaryStream(bytes);
-	if (!stream) return bytes;
-	const replacement = writeSummaryTextProperty(stream, key, value);
-	return replacement === stream
-		? bytes
-		: replaceCompoundFileStream(bytes, [SUMMARY_STREAM_NAME], replacement);
+	if (stream?.length) {
+		const replacement = writeSummaryTextProperty(stream, key, value);
+		if (replacement === stream) return bytes;
+	}
+	return editOleDocumentProperties(bytes, [{ builtIn: key, value }]).bytes;
 }

@@ -48,6 +48,9 @@ deleting format-required streams can make an Office document unusable even
 though its CFB container remains valid. Format detection diagnostics describe
 the original parse; structural edits keep this explicit CFB view.
 
+`document.documentProperties` reads and edits built-in and custom
+[document properties](../document-properties.md) on this and every other model.
+
 ## Detection and diagnostics
 
 Automatic parsing falls back to a CFB view with explicit diagnostics for ambiguous or unsupported Office models. Checked Office expectations throw instead.

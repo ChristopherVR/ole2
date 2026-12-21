@@ -43,7 +43,8 @@ export default defineConfig({
 					{ text: 'Serialization contract', link: '/document-model' },
 					{ text: 'Format coverage', link: '/legacy-coverage' },
 					{ text: 'CFB compatibility', link: '/cfb-compatibility' },
-					{ text: 'CFB v4 preservation', link: '/cfb-v4-preservation' },
+					{ text: 'CFB preservation', link: '/cfb-v4-preservation' },
+					{ text: 'Document properties', link: '/document-properties' },
 				],
 			},
 			{
