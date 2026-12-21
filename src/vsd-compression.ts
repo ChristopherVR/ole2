@@ -40,3 +40,30 @@ export function encodeVsdBlock(input: Uint8Array): Uint8Array {
  }
  return output;
 }
+
+/** Dictionary encoding without a size target, for blocks that may be stored at a new length.
+ * Match search is bounded per position; the result always decodes to exactly the input. */
+export function compressVsdBlock(input: Uint8Array): Uint8Array {
+ const heads = new Int32Array(65536).fill(-1), previous = new Int32Array(input.length).fill(-1);
+ const output = new Uint8Array(input.length + Math.ceil(input.length / 8));
+ const hash = (p: number): number => ((input[p]! * 251 + input[p + 1]!) * 251 + input[p + 2]!) & 65535;
+ let cursor = 0, flagOffset = 0, bit = 8;
+ for (let position = 0; position < input.length;) {
+  let length = 1, source = -1;
+  if (position + 2 < input.length) {
+   let candidate = heads[hash(position)]!;
+   // Stay clear of the window cells the reference itself overwrites.
+   for (let attempts = 0; candidate >= 0 && candidate > position - 4078 && attempts < 256; attempts++) {
+    let n = 0; while (n < 18 && position + n < input.length && input[candidate + n] === input[position + n]) n++;
+    if (n >= 3 && n > length) { length = n; source = candidate; if (n === 18) break; }
+    candidate = previous[candidate]!;
+   }
+  }
+  if (bit === 8) { flagOffset = cursor++; output[flagOffset] = 0; bit = 0; }
+  if (source < 0) { output[flagOffset]! |= 1 << bit; output[cursor++] = input[position]!; }
+  else { const address = (source - 18) & 4095; output[cursor++] = address & 255; output[cursor++] = ((address >> 4) & 240) | (length - 3); }
+  bit++;
+  for (const end = position + length; position < end; position++) if (position + 2 < input.length) { const h = hash(position); previous[position] = heads[h]!; heads[h] = position; }
+ }
+ return output.slice(0, cursor);
+}

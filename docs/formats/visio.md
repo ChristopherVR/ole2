@@ -22,16 +22,19 @@ pages and shapes expose real IDs, stored page dimensions/scale, explicit transfo
 
 ## Preserving edits
 
-Supported setters replace edited leaves at their original offsets and stored allocation sizes, retaining pointer ancestors, unknown records and other CFB streams.
+Edits keep unknown records, block order and other CFB streams.
 
-- Text retains UTF-16 length and control positions; fields, shared or overlapping allocations refuse.
-- Bounded compression preserves exact decoded length with no added bytes, at most 8 MiB decoded leaf/allocation and bounded token-fit search; insufficient capacity or budgets refuse atomically.
+- `shape.text` accepts text of any length. It must end with a line feed, as stored text does, and may not contain control characters other than tab and line feed.
+- Character, paragraph and tab runs follow the edit: inserted text joins the run it touches, and a run that loses all its text is removed.
+- Fields appear as U+FFFC. Text around them can change; their number cannot.
+- A same-length edit that fits is stored in place, byte for byte as before. Anything else moves the blocks behind it and rewrites every pointer to them.
+- Blocks are limited to 8 MiB. Shared or overlapping blocks and unresolved pointers refuse without changing the document.
 - Transform writes require an exclusive top-level literal transform with understood unit tags and no parent/master dependency.
 - Literal path points are not automatically scaled or recalculated when transform dimensions change.
 
 ## Evidence and limitations
 
-Native Visio 16 accepts five production exact-length text cases and native save/reopen with only captured target text changed. A newly rejected 0.10 Jello edit exposed unsafe decoded padding; the older handcrafted fixture is also rejected despite libvisio acceptance.
+Visio 16 opens, saves and reopens text edits of any length with only the captured target text and its runs changed. See the [native gate](../visio-com-native-validation.md). The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
 - Earlier binary versions, general `ShapeSheet` evaluation, styles, rich text, embedded content and general drawing reconstruction remain unsupported.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.

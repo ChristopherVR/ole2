@@ -63,7 +63,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 - Binary version 11 only. Earlier versions are not decoded.
 - Pages, shapes, stored transforms, UTF-16 text and move/line geometry are read. Styles, masters, general ShapeSheet and formula evaluation, rich text, embedded content, complex geometry and general drawing reconstruction are not.
-- Text edits must fit the original allocation and exact decoded length. Insufficient capacity or work budgets refuse.
+- Text can change to any length, but only where a shape stores its own text; text fields can be neither added nor removed. Edited blocks are limited to 8 MiB.
 - Transform edits need an exclusive top-level literal transform with understood unit tags and no parent or master dependency. Literal path points are not rescaled when transform dimensions change.
 - Child coordinates remain local and inherited rendering is unresolved.
 - Native transform, rendering and complete round-trip parity are unverified. See [Visio native validation](./visio-com-native-validation.md).

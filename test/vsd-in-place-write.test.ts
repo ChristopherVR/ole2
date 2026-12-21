@@ -48,7 +48,7 @@ describe('VSD writers retain original block locations',()=>{
   expect(()=>{shape.text='World\r\n';}).toThrow(UnsupportedOle2EditError);expect(doc.serialize()).toEqual(committed);
   shape.text='Again\n\n';expect(shape.text).toBe('Again\n\n');expect(doc.revision).toBe(2);expect(doc.serialize().length).toBe(input.length);
  });
- it('refuses an authored capacity-constrained variant atomically rather than relocating',()=>{
+ it('rebuilds the block graph when the original allocation is too small',()=>{
   const input=new Uint8Array(readFileSync(new URL('./fixtures/vsd/native-visio16-v11.vsd',import.meta.url))),drawing=readVsdDrawing(input),block=drawing.pages[0]!.shapes[0]!.textRecord!.block;
   const fit=encodeVsdBlockToSize(block.bytes,1210)!;expect(fit.paddingBytes).toBe(0);
   const stream=drawing.stream.slice();stream.set(fit.bytes,block.offset);
@@ -57,8 +57,10 @@ describe('VSD writers retain original block locations',()=>{
   new DataView(stream.buffer).setUint32(block.parent!.offset+block.pointerOffset+12,fit.bytes.length,true);
   const resized=resizeCompoundFileStream(input,['VisioDocument'],stream);if(!resized.ok)throw new Error(resized.reason);
   const doc=new VsdDocument(resized.bytes),shape=doc.pages[0]!.shapes[0]!,before=doc.serialize();
-  expect(shape.text).toBe('Hello\n\n');expect(()=>{shape.text='World\n\n';}).toThrow(/unsafe-block-relocation/);
-  expect(doc.serialize()).toEqual(before);expect(doc.dirty).toBe(false);expect(doc.revision).toBe(0);expect(shape.text).toBe('Hello\n\n');
+  expect(shape.text).toBe('Hello\n\n');shape.text='World\n\n';
+  expect(doc.serialize()).not.toEqual(before);expect(doc.revision).toBe(1);expect(shape.text).toBe('World\n\n');
+  const next=readVsdDrawing(doc.serialize());expect(next.blocks.map(b=>[b.type,b.format])).toEqual(drawing.blocks.map(b=>[b.type,b.format]));
+  expect(next.pages[0]!.shapes[0]!.textRecord!.block.bytes.length).toBe(block.bytes.length);
  });
  it('refuses an oversized decoded compressed leaf before allocating writer buffers',()=>{
   const drawing=readVsdDrawing(makeVsdFixture({compressed:false})),block=drawing.pages[0]!.shapes[0]!.textRecord!.block;

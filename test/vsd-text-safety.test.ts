@@ -14,7 +14,7 @@ describe('native text exact decoded-length safety',()=>{
  it('retains handles across repeated edits and keeps rejected edits and no-ops atomic',()=>{
   const bytes=input(),doc=new VsdDocument(bytes),shape=doc.pages[0]!.shapes[0]!;shape.text=shape.text!;expect(doc.serialize()).toEqual(bytes);expect(doc.revision).toBe(0);
   for(const word of ['Jello','World','Again'])shape.text=word+'\n\n';expect(doc.revision).toBe(3);const before=doc.serialize();
-  expect(()=>{shape.text='Longer\n\n';}).toThrow(/text-length-change/);expect(doc.serialize()).toEqual(before);expect(doc.revision).toBe(3);expect(shape.text).toBe('Again\n\n');
+  expect(()=>{shape.text='No terminator';}).toThrow(/missing-text-terminator/);expect(doc.serialize()).toEqual(before);expect(doc.revision).toBe(3);expect(shape.text).toBe('Again\n\n');
   shape.text=shape.text!;expect(doc.revision).toBe(3);expect(doc.serialize()).toEqual(before);
  });
 });
