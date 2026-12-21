@@ -15,7 +15,7 @@ import {
 	createHeader, deleteParagraph, deleteRow, directCharacterProps, directParagraphProps, formatCharacters, formatParagraphs,
 	insertParagraphAfter, insertParagraphBefore, insertRow, replaceText, tableRole,
 } from './doc-edit-ops.js';
-import type { CharacterMove, EditOutcome, NewParagraphOptions } from './doc-edit-ops.js';
+import type { CharacterMove, EditOutcome, ItemCounts, NewParagraphOptions } from './doc-edit-ops.js';
 import { openEditSource, paragraphIndexAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { formatStyle } from './doc-edit-styles.js';
@@ -32,9 +32,10 @@ import { removeField, unlinkField } from './doc-edit-fields.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
-import { setContainerText, setText } from './doc-edit-text.js';
+import { createHeaderStory, deleteSectionBreak, insertSectionBreak } from './doc-edit-sections.js';
+import { chain, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
-import type { DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
+import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
 import type { DocField, DocFieldKind } from './doc-objects-types.js';
 import type { DocParaProps } from './doc-para-props.js';
 import { STORY_ORDER } from './doc-story.js';
@@ -194,7 +195,11 @@ export interface DocEditableSection {
 	readonly index: number;
 	/** Page setup with defaults filled in, and the section's position. */
 	readonly properties: DocSection;
+	/** The section's own six header and footer slots. */
+	readonly headersFooters: readonly DocEditableHeaderFooter[];
 	setFormat(change: DocSectionFormatChange): void;
+	/** Remove the break that ends this section. Its text takes over the page setup of the next section. */
+	removeBreak(): void;
 }
 
 export interface DocEditableTextBox extends DocEditableContainer {
@@ -304,7 +309,7 @@ export class DocEditor {
 			const outcome = operation(src);
 			if (outcome.bytes === src.bytes) return;
 			const next = openEditSource(outcome.bytes, src.base);
-			verify(src, next, outcome, expected);
+			verify(src, next, outcome, { ...outcome.items, ...expected });
 			const before = this.revision;
 			this.#host.commit(outcome.bytes);
 			if (this.revision === before) return;
@@ -349,9 +354,6 @@ export class DocEditor {
 	}
 }
 
-/** Items an edit is meant to add (or remove, when negative). */
-type ItemCounts = Partial<Record<NoteKind | 'bookmarks', number>>;
-
 function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expected: ItemCounts): void {
 	const ends = (s: string) => count(s, '\u0015');
 	const known = new Set(src.warnings);
@@ -360,7 +362,7 @@ function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expecte
 	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
 	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
 	for (const key of ['sections', 'footnotes', 'endnotes', 'comments', 'textboxes', 'headersFooters'] as const) {
-		if (next.structure[key].length - src.structure[key].length !== ((expected as Record<string, number>)[key] ?? 0)) refuse(`verification-${key}`);
+		if (next.structure[key].length - src.structure[key].length !== (expected[key] ?? 0)) refuse(`verification-${key}`);
 	}
 }
 
@@ -643,17 +645,64 @@ function tableHandle(editor: DocEditor, src: EditSource, table: DocTable): DocEd
 const HEADER_STI = 31;
 const FOOTER_STI = 32;
 
+/** Slots of a section in the order they are stored. */
+const HEADER_SLOTS: ReadonlyArray<readonly [DocHeaderFooterKind, DocHeaderFooterVariant]> = [
+	['header', 'even'], ['header', 'default'], ['footer', 'even'], ['footer', 'default'], ['header', 'first'], ['footer', 'first'],
+];
+
+const headerAt = (src: EditSource, section: number, slot: number) => src.structure.headersFooters.find((h) =>
+	h.section === section && h.kind === HEADER_SLOTS[slot]![0] && h.variant === HEADER_SLOTS[slot]![1]);
+
+/** Follows a section by the mark that ends it. */
+function sectionFinder(editor: DocEditor, section: DocSection): (src: EditSource) => number {
+	const { revision } = editor;
+	return (src) => {
+		const mark = editor.followCharacter(section.end - 1, revision);
+		const index = src.structure.sections.findIndex((s) => s.end - 1 === mark);
+		return index < 0 ? refuse('stale-section') : index;
+	};
+}
+
+function sectionHandle(editor: DocEditor, section: DocSection): DocEditableSection {
+	const find = sectionFinder(editor, section);
+	return Object.freeze({
+		get index() { return editor.read(find); },
+		get properties() { return editor.read((s) => s.structure.sections[find(s)]!); },
+		get headersFooters() { return editor.read((s) => Object.freeze(headerHandles(editor, s.structure.sections[find(s)]!))); },
+		setFormat(change: DocSectionFormatChange) { editor.apply((s) => formatSection(s, find(s), change)); },
+		removeBreak() { editor.apply((s) => deleteSectionBreak(s, find(s))); },
+	});
+}
+
+const headerHandles = (editor: DocEditor, section: DocSection): DocEditableHeaderFooter[] => {
+	const find = sectionFinder(editor, section);
+	return HEADER_SLOTS.map(([kind, variant], slot) => new HeaderFooterHandle(editor, find, slot, kind, variant));
+};
+
 class HeaderFooterHandle extends ContainerHandle implements DocEditableHeaderFooter {
-	constructor(editor: DocEditor, readonly index: number, readonly section: number, readonly kind: DocHeaderFooterKind, readonly variant: DocHeaderFooterVariant) {
-		super(editor, (src) => rangeExtent(src.structure.headersFooters[index]!.range, true));
+	readonly #section: (src: EditSource) => number;
+	readonly #slot: number;
+	constructor(editor: DocEditor, section: (src: EditSource) => number, slot: number, readonly kind: DocHeaderFooterKind, readonly variant: DocHeaderFooterVariant) {
+		super(editor, (src) => {
+			const h = headerAt(src, section(src), slot);
+			const { start } = src.ctx.extents.headers;
+			return h ? rangeExtent(h.range, true) : [start, start];
+		});
+		this.#section = section;
+		this.#slot = slot;
 	}
-	get inherited() { return this.editor.read((src) => src.structure.headersFooters[this.index]!.inherited); }
-	get empty() { return this.editor.read((src) => src.structure.headersFooters[this.index]!.range.text === ''); }
+	#read<T>(read: (h: DocHeaderFooter | undefined) => T): T { return this.editor.read((src) => read(headerAt(src, this.#section(src), this.#slot))); }
+	get section() { return this.editor.read(this.#section); }
+	get inherited() { return this.#read((h) => h?.inherited ?? false); }
+	get empty() { return this.#read((h) => !h || h.range.text === ''); }
 	override get cpEnd() { return this.empty ? this.cpStart : super.cpEnd; }
 	override get text() { return super.text; }
 	override set text(value: string) {
 		if (!this.empty) super.text = value;
-		else if (value !== '') this.editor.apply((src) => createHeader(src, 6 + this.index, this.kind === 'header' ? HEADER_STI : FOOTER_STI, value));
+		else if (value !== '') this.editor.apply((src) => {
+			const add = (s: EditSource) => createHeader(s, 6 + 6 * this.#section(src) + this.#slot, this.kind === 'header' ? HEADER_STI : FOOTER_STI, value);
+			return src.structure.headersFooters.length ? add(src) : chain(src, [createHeaderStory, add]);
+		});
 	}
 	override get paragraphs() { return this.empty ? Object.freeze([]) : super.paragraphs; }
 }
@@ -794,7 +843,7 @@ export const docHandles = {
 		})))),
 	tables: (e: DocEditor): readonly DocEditableTable[] => e.read((src) => Object.freeze(src.structure.tables.map((t) => tableHandle(e, src, t)))),
 	headersFooters: (e: DocEditor): readonly DocEditableHeaderFooter[] => e.read((src) => Object.freeze(
-		src.structure.headersFooters.map((h, i) => new HeaderFooterHandle(e, i, h.section, h.kind, h.variant)))),
+		src.structure.sections.flatMap((s) => headerHandles(e, s)))),
 	notes: (e: DocEditor, key: 'footnotes' | 'endnotes'): readonly DocEditableNote[] => e.read((src) => Object.freeze(
 		src.structure[key].map((n) => new NoteHandle(e, key, n.refCp)))),
 	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
@@ -802,11 +851,16 @@ export const docHandles = {
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
-	sections: (e: DocEditor): readonly DocEditableSection[] => e.read((src) => Object.freeze(src.structure.sections.map(({ index }) => Object.freeze({
-		index,
-		get properties() { return e.read((s) => s.structure.sections[index]!); },
-		setFormat(change: DocSectionFormatChange) { e.apply((s) => formatSection(s, index, change)); },
-	})))),
+	sections: (e: DocEditor): readonly DocEditableSection[] => e.read((src) => Object.freeze(src.structure.sections.map((s) => sectionHandle(e, s)))),
+	/** End the section around `at` there; returns the section after the break. */
+	addSectionBreak(e: DocEditor, at: number, change: DocSectionFormatChange): DocEditableSection {
+		let index = 0;
+		e.apply((src) => {
+			index = src.structure.sections.findIndex((s) => at < s.end) + 1;
+			return chain(src, [(s) => insertSectionBreak(s, at), ...(Object.keys(change).length ? [(s: EditSource) => formatSection(s, index, change)] : [])]);
+		});
+		return docHandles.sections(e)[index]!;
+	},
 	lists: (e: DocEditor): readonly DocEditableList[] => e.read((src) => Object.freeze(src.formatting.lists.definitions.map((list, index) => Object.freeze({
 		index,
 		lsid: list.lsid,

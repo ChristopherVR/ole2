@@ -13,6 +13,7 @@ import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
 import { chain } from './doc-edit-text.js';
 import type { DocNewTableOptions } from './doc-edit-tables.js';
+import type { DocSectionFormatChange } from './doc-edit-layout.js';
 import type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
 import { deleteParagraph, directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
@@ -91,11 +92,11 @@ const DOC_CAPABILITIES = Object.freeze({
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
 		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
-		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'cell-merge-split',
+		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'cell-merge-split',
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Text boxes, drawings, pictures and sections cannot be created or deleted.',
+		'Text boxes, drawings and pictures cannot be created or deleted.',
 		'Fields are never calculated. Setting a field result stores the text; Word replaces it when it updates the field.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
 		'A populated position table that MS-DOC reserves, or a glossary document, refuses text changes.',
@@ -290,6 +291,8 @@ export class DocDocument extends Ole2DocumentBase {
 	/** List definitions with their nine levels. */
 	get lists(): readonly DocEditableList[] { return docHandles.lists(this.#editor); }
 	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
+	/** End a section at a main-story CP and return the section after it, which keeps the page setup unless changed. */
+	addSectionBreak(cp: number, change: DocSectionFormatChange = {}): DocEditableSection { return docHandles.addSectionBreak(this.#editor, cp, change); }
 	/** Odd and even pages have separate headers and footers. */
 	get facingPages(): boolean { return docHandles.facingPages(this.#editor); }
 	set facingPages(value: boolean) { docHandles.setFacingPages(this.#editor, value); }
