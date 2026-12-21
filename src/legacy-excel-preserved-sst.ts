@@ -9,7 +9,7 @@ export interface PreservedXlsSst {
  start: number;
  end: number;
  total: number;
- entries: ReadonlyArray<{ text: string; richRuns: number; extendedBytes: number; offset: number; recordOffset: number }>;
+ entries: ReadonlyArray<{ text: string; richRuns: number; extendedBytes: number; offset: number; recordOffset: number; runs: readonly { start: number; font: number }[] }>;
  records: readonly BiffRecord[];
 }
 
@@ -71,7 +71,7 @@ export function readPreservedXlsSst(bytes: Uint8Array): PreservedXlsSst {
  const total = cursor.u32();
  const count = cursor.u32();
  if (count>Math.floor(cursor.bytesLeft/3)) throw new Error('SST entry count exceeds payload');
- const entries: Array<{text:string;richRuns:number;extendedBytes:number;offset:number;recordOffset:number}> = [];
+ const entries: Array<PreservedXlsSst['entries'][number]> = [];
  for (let i=0;i<count;i++) {
   const location = cursor.location();
   const source = records[location.segment]!;
@@ -82,8 +82,10 @@ export function readPreservedXlsSst(bytes: Uint8Array): PreservedXlsSst {
   const richRuns = flags & 8 ? cursor.u16() : 0;
   const extendedBytes = flags & 4 ? cursor.u32() : 0;
   const text = cursor.chars(chars,Boolean(flags&1));
-  cursor.skip(richRuns*4+extendedBytes);
-  entries.push({text,richRuns,extendedBytes,offset,recordOffset:source.headerOffset});
+  if (richRuns*4+extendedBytes>cursor.bytesLeft) throw new Error('Truncated SST metadata');
+  const runs = Array.from({length:richRuns},()=>({start:cursor.u16(),font:cursor.u16()}));
+  cursor.skip(extendedBytes);
+  entries.push({text,richRuns,extendedBytes,offset,recordOffset:source.headerOffset,runs});
  }
  if (cursor.bytesLeft!==0) throw new Error('Unaccounted SST bytes');
  const last = records[records.length-1]!;

@@ -1,5 +1,7 @@
 # Preservation-safe XLS string edits
 
+> This page describes the byte-minimal low-level functions and their own refusals. `XlsDocument` falls back to a general editor where they refuse; see [Legacy Excel](./formats/excel.md).
+
 `editXlsPreservedStringCell` replaces an existing BIFF8 `LABELSST`, `RK`, `NUMBER` or `MULRK` cell
 with plain Unicode text. It accepts a whole XLS compound file or a bare Workbook
 stream. `worksheetIndex` follows worksheet tab order and excludes chart/macro

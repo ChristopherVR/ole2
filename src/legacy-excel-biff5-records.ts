@@ -1,0 +1,557 @@
+/**
+ * Reads Excel 5.0/95 (BIFF5/7) workbooks by rewriting their records in BIFF8
+ * form, so that one reader handles both versions. Only layouts that differ are
+ * converted: code page strings, `FONT`, `FORMAT`, `XF`, `BOUNDSHEET`, `NAME`,
+ * `DIMENSIONS`, `NOTE`, `OBJ`, text cells, and the tokens of formulas.
+ *
+ * BIFF5 formulas name other sheets by position, or through the `EXTERNSHEET`
+ * list of their own sheet. These become entries of one workbook-wide BIFF8
+ * `SUPBOOK`/`EXTERNSHEET` table.
+ *
+ * @module legacy-excel-biff5-records
+ */
+import { ByteWriter } from './legacy-excel-stream-model.js';
+import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
+
+const BOF = 0x0809;
+const EOF = 0x000a;
+/** Relative flags: bit 15 row, bit 14 column. BIFF5 keeps them with the row, BIFF8 with the column. */
+const COLUMN_FLAGS = 0xc000;
+const MAX_LINKS = 0xffff;
+/** Longest `NOTE` text gathered from continuation records. */
+const MAX_NOTE = 32767;
+
+const CODE_PAGES: Readonly<Record<number, string>> = {
+	866: 'ibm866',
+	874: 'windows-874',
+	932: 'shift_jis',
+	936: 'gbk',
+	949: 'euc-kr',
+	950: 'big5',
+	10000: 'macintosh',
+	10007: 'x-mac-cyrillic',
+	0x8000: 'macintosh',
+	0x8001: 'windows-1252',
+};
+
+function textDecoder(codePage: number): TextDecoder {
+	const label =
+		CODE_PAGES[codePage] ??
+		(codePage >= 1250 && codePage <= 1258 ? `windows-${codePage}` : 'windows-1252');
+	try {
+		return new TextDecoder(label);
+	} catch {
+		return new TextDecoder('windows-1252');
+	}
+}
+
+type Link =
+	| { kind: 'own' }
+	| { kind: 'sheet'; name: string }
+	| { kind: 'addin' }
+	| { kind: 'external'; path: string; sheet: string };
+
+/** `EXTERNSHEET` entries of one substream, with the add-in names that follow them. */
+interface Links {
+	entries: Link[];
+	names: Map<number, string[]>;
+}
+
+/** Whether a workbook stream starts with a BIFF5/7 `BOF`. */
+export function isBiff5(records: readonly XlsRecord[]): boolean {
+	const first = records[0];
+	return first?.opcode === BOF && new ByteReader(first.data).u16() === 0x0500;
+}
+
+/** The records of a BIFF5/7 stream in BIFF8 form. Offsets keep their original values. */
+export function upgradeBiff5Records(records: readonly XlsRecord[]): XlsRecord[] {
+	return new Upgrade(records).run();
+}
+
+class Upgrade {
+	readonly #decoder: TextDecoder;
+	readonly #sheets: string[] = [];
+	/** `SUPBOOK` entries after the workbook's own (0) and the add-in one (1). */
+	readonly #books: { path: string; sheet: string }[] = [];
+	readonly #addins: string[] = [];
+	readonly #xtis: [number, number, number][] = [];
+	readonly #xtiIndex = new Map<string, number>();
+	#links: Links = { entries: [], names: new Map() };
+	/** Zero-based tab of the current sheet substream, or -1 in the globals. */
+	#tab = -1;
+	#notes = 0;
+
+	constructor(private readonly records: readonly XlsRecord[]) {
+		const page = records.find((record) => record.opcode === 0x0042);
+		this.#decoder = textDecoder(page ? new ByteReader(page.data).u16() : 1252);
+	}
+
+	#text(bytes: Uint8Array): string {
+		return this.#decoder.decode(bytes);
+	}
+
+	run(): XlsRecord[] {
+		const tabs = new Map<number, number>();
+		for (const { opcode, data } of this.records) {
+			if (opcode !== 0x0085) continue;
+			tabs.set(new ByteReader(data).u32(), this.#sheets.length);
+			this.#sheets.push(this.#text(data.subarray(7, 7 + (data[6] ?? 0))));
+		}
+		const out: XlsRecord[] = [];
+		let depth = 0;
+		let globalsEnd = -1;
+		let position = -1;
+		for (let index = 0; index < this.records.length; index++) {
+			const record = this.records[index]!;
+			const { opcode } = record;
+			if (opcode === BOF && depth++ === 0) {
+				this.#links = this.#readLinks(index);
+				this.#tab = position < 0 ? -1 : (tabs.get(record.offset) ?? position);
+				position++;
+			}
+			if (opcode === EOF) {
+				depth--;
+				if (depth === 0 && globalsEnd < 0) globalsEnd = out.length;
+			}
+			if (opcode === 0x001c) {
+				index = this.#note(index, out);
+				continue;
+			}
+			const data = this.#convert(record);
+			if (data) out.push({ opcode, offset: record.offset, data, continues: [] });
+		}
+		if (globalsEnd < 0) return out;
+		return [...out.slice(0, globalsEnd), ...this.#tables(), ...out.slice(globalsEnd)];
+	}
+
+	#readLinks(start: number): Links {
+		const links: Links = { entries: [], names: new Map() };
+		let depth = 0;
+		for (let index = start; index < this.records.length; index++) {
+			const { opcode, data } = this.records[index]!;
+			if (opcode === BOF) depth++;
+			if (opcode === EOF && --depth === 0) break;
+			if (depth !== 1) continue;
+			if (opcode === 0x0017) {
+				const text = data.subarray(1);
+				const count = data[0] ?? 0;
+				const body = (from: number, length: number) => this.#text(text.subarray(from, from + length));
+				if (text[0] === 0x02) links.entries.push({ kind: 'own' });
+				else if (text[0] === 0x03) links.entries.push({ kind: 'sheet', name: body(1, count) });
+				else if (count === 1 && text[0] === 0x3a) links.entries.push({ kind: 'addin' });
+				else {
+					const name = body(0, count);
+					const parts = /\[([^\]]*)\]([^]*)$/.exec(name);
+					links.entries.push({
+						kind: 'external',
+						path: parts?.[1] ?? name,
+						sheet: parts?.[2] ?? '',
+					});
+				}
+			} else if (opcode === 0x0023) {
+				const at = links.entries.length;
+				const names = links.names.get(at) ?? [];
+				names.push(this.#text(data.subarray(7, 7 + (data[6] ?? 0))));
+				links.names.set(at, names);
+			}
+		}
+		return links;
+	}
+
+	#xti(book: number, first: number, last: number): number {
+		const key = `${book},${first},${last}`;
+		let index = this.#xtiIndex.get(key);
+		if (index === undefined) {
+			index = this.#xtis.length;
+			if (index >= MAX_LINKS) throw new RangeError('too many sheet references');
+			this.#xtis.push([book, first, last]);
+			this.#xtiIndex.set(key, index);
+		}
+		return index;
+	}
+
+	/** BIFF8 sheet table index of a 3-D token: `ixals`, 8 unused bytes, first and last tab. */
+	#sheetIndex(ixals: number, first: number, last: number): number {
+		// Negative entries belong to this workbook and use the tab positions.
+		if (ixals < 0) return this.#xti(0, first, last);
+		const link = this.#links.entries[ixals - 1];
+		if (link?.kind === 'external') {
+			let book = this.#books.findIndex(
+				(item) => item.path === link.path && item.sheet === link.sheet,
+			);
+			if (book < 0) book = this.#books.push({ path: link.path, sheet: link.sheet }) - 1;
+			return this.#xti(book + 2, 0, 0);
+		}
+		const tab = link?.kind === 'sheet' ? this.#sheets.indexOf(link.name) : this.#tab;
+		return this.#xti(0, tab < 0 ? 0xffff : tab, tab < 0 ? 0xffff : tab);
+	}
+
+	#tables(): XlsRecord[] {
+		const record = (opcode: number, data: Uint8Array): XlsRecord => ({
+			opcode,
+			offset: -1,
+			data,
+			continues: [],
+		});
+		const out = [
+			record(0x01ae, new ByteWriter().u16(this.#sheets.length).u16(0x0401).done()),
+			record(0x01ae, new ByteWriter().u16(1).u16(0x3a01).done()),
+			...this.#addins.map((name) =>
+				record(0x0023, short(new ByteWriter().bytes(new Uint8Array(6)), name).done()),
+			),
+			...this.#books.map(({ path, sheet }) =>
+				record(0x01ae, long(long(new ByteWriter().u16(1), path), sheet).done()),
+			),
+		];
+		const table = new ByteWriter().u16(this.#xtis.length);
+		for (const [book, first, last] of this.#xtis) table.u16(book).u16(first).u16(last);
+		out.push(record(0x0017, table.done()));
+		return out;
+	}
+
+	/** Converted payload, the original one, or undefined for a record that is dropped. */
+	#convert(record: XlsRecord): Uint8Array | undefined {
+		const { opcode } = record;
+		const data = joinedData(record);
+		const r = new ByteReader(data);
+		const out = new ByteWriter();
+		switch (opcode) {
+			case BOF:
+				return out.u16(0x0600).bytes(data.subarray(2)).done();
+			case 0x0085:
+				return short(out.bytes(data.subarray(0, 6)), this.#text(data.subarray(7, 7 + data[6]!))).done();
+			case 0x0031:
+				return short(
+					out.bytes(data.subarray(0, 14)),
+					this.#text(data.subarray(15, 15 + data[14]!)),
+				).done();
+			case 0x041e:
+				return long(
+					out.bytes(data.subarray(0, 2)),
+					this.#text(data.subarray(3, 3 + data[2]!)),
+				).done();
+			case 0x00e0:
+				return format(r);
+			case 0x0200:
+				return out
+					.u32(r.u16())
+					.u32(r.u16())
+					.u16(r.u16())
+					.u16(r.u16())
+					.u16(0)
+					.done();
+			case 0x0204:
+			case 0x00d6: {
+				r.skip(6);
+				const count = r.u16();
+				const bytes = data.subarray(8, 8 + count);
+				long(out.bytes(data.subarray(0, 6)), this.#text(bytes));
+				if (opcode === 0x0204) return out.done();
+				r.skip(count);
+				const runs = Math.min(r.u8(), Math.floor(Math.max(0, r.remaining) / 2));
+				out.u16(runs);
+				for (let i = 0; i < runs; i++) {
+					// Runs count bytes, which are not characters in double-byte code pages.
+					out.u16(this.#text(bytes.subarray(0, r.u8())).length).u16(r.u8());
+				}
+				return out.done();
+			}
+			case 0x0207: {
+				const count = r.u16();
+				return long(out, this.#text(data.subarray(2, 2 + count))).done();
+			}
+			case 0x0018: {
+				const [length, size] = [data[3] ?? 0, new ByteReader(data, 4).u16()];
+				const name = this.#text(data.subarray(14, 14 + length));
+				const tokens = data.subarray(14 + length);
+				const body = this.#formula(tokens, size);
+				if (!body) return undefined;
+				return out
+					.u16(r.u16())
+					.u8(0)
+					.u8(name.length)
+					.u16(body.size)
+					.u16(0)
+					.u16(new ByteReader(data, 8).u16())
+					.u32(0)
+					.u8(1)
+					.chars(name, true)
+					.bytes(body.bytes)
+					.done();
+			}
+			case 0x0006:
+				return this.#withFormula(data, 20);
+			case 0x04bc:
+				return this.#withFormula(data, 8);
+			case 0x0221:
+				return this.#withFormula(data, 12);
+			case 0x005d:
+				// Object type and id follow the object count.
+				return out
+					.u16(0x15)
+					.u16(0x12)
+					.bytes(data.subarray(4, 8))
+					.bytes(new Uint8Array(14))
+					.done();
+			// Replaced by the workbook-wide tables; these keep their old layout otherwise.
+			case 0x0017:
+			case 0x0023:
+			case 0x01b6:
+				return undefined;
+			default:
+				return data;
+		}
+	}
+
+	/** Header up to the token size at `at`, then converted tokens; undecodable ones stay marked. */
+	#withFormula(data: Uint8Array, at: number): Uint8Array {
+		const size = new ByteReader(data, at).u16();
+		const body = this.#formula(data.subarray(at + 2), size);
+		const out = new ByteWriter().bytes(data.subarray(0, at));
+		// 0xFF is no token, so the reader reports the formula as undecoded.
+		return body ? out.u16(body.size).bytes(body.bytes).done() : out.u16(1).u8(0xff).done();
+	}
+
+	/** Tokens and their extra data in BIFF8 layout. */
+	#formula(data: Uint8Array, size: number): { bytes: Uint8Array; size: number } | undefined {
+		if (size > data.length) return undefined;
+		const r = new ByteReader(data.subarray(0, size));
+		const extra = new ByteReader(data, size);
+		const out = new ByteWriter();
+		const tail = new ByteWriter();
+		// Jump distances in PtgAttr are left as they were: the reader does not follow them.
+		while (r.remaining > 0) {
+			const ptg = r.u8();
+			const base = ptg >= 0x40 && ptg < 0x80 ? (ptg & 0x1f) | 0x20 : ptg;
+			out.u8(ptg);
+			if (base >= 0x03 && base <= 0x16) continue;
+			const copy = COPIED[base];
+			if (copy !== undefined) {
+				if (r.remaining < copy) return undefined;
+				out.bytes(r.bytes.subarray(r.pos, r.pos + copy));
+				r.skip(copy);
+				if (base === 0x20 && !this.#array(extra, tail)) return undefined;
+				if (base === 0x26) {
+					// Cached areas of a PtgMemArea have byte columns.
+					const count = extra.u16();
+					if (count * 6 > extra.remaining) return undefined;
+					tail.u16(count);
+					for (let i = 0; i < count; i++)
+						tail.u16(extra.u16()).u16(extra.u16()).u16(extra.u8()).u16(extra.u8());
+				}
+				continue;
+			}
+			switch (base) {
+				case 0x17: {
+					const count = r.u8();
+					const text = this.#text(r.bytes.subarray(r.pos, r.pos + count));
+					r.skip(count);
+					short(out, text);
+					break;
+				}
+				case 0x19: {
+					const flags = r.u8();
+					const value = r.u16();
+					out.u8(flags).u16(value);
+					if (flags & 0x04)
+						for (let i = 0; i <= value && r.remaining > 0; i++) out.u16(r.u16());
+					break;
+				}
+				case 0x23:
+					out.u16(r.u16()).u16(0);
+					r.skip(12);
+					break;
+				case 0x24:
+				case 0x2a:
+				case 0x2c: {
+					const [row, col] = [r.u16(), r.u8()];
+					cellFields(out, row, col, base === 0x2c);
+					break;
+				}
+				case 0x25:
+				case 0x2b:
+				case 0x2d: {
+					const [first, last, left, right] = [r.u16(), r.u16(), r.u8(), r.u8()];
+					areaFields(out, first, last, left, right, base === 0x2d);
+					break;
+				}
+				case 0x39: {
+					const ixals = r.i16();
+					r.skip(8);
+					const index = r.u16();
+					r.skip(12);
+					const link = ixals > 0 ? this.#links.entries[ixals - 1] : undefined;
+					const name = this.#links.names.get(ixals)?.[index - 1];
+					if (link?.kind === 'addin' && name !== undefined) {
+						let at = this.#addins.indexOf(name);
+						if (at < 0) at = this.#addins.push(name) - 1;
+						out.u16(this.#xti(1, 0xfffe, 0xfffe)).u16(at + 1).u16(0);
+					} else if (link?.kind === 'external') return undefined;
+					else out.u16(this.#xti(0, 0xfffe, 0xfffe)).u16(index).u16(0);
+					break;
+				}
+				case 0x3a:
+				case 0x3b:
+				case 0x3c:
+				case 0x3d: {
+					const ixals = r.i16();
+					r.skip(8);
+					out.u16(this.#sheetIndex(ixals, r.u16(), r.u16()));
+					if (base === 0x3a || base === 0x3c) cellFields(out, r.u16(), r.u8(), false);
+					else areaFields(out, r.u16(), r.u16(), r.u8(), r.u8(), false);
+					break;
+				}
+				default:
+					return undefined;
+			}
+			if (r.remaining < 0) return undefined;
+		}
+		const tokens = out.done();
+		return {
+			bytes: new ByteWriter().bytes(tokens).bytes(tail.done()).done(),
+			size: tokens.length,
+		};
+	}
+
+	/** Array constant: BIFF5 stores its size as counts and its strings with a byte length. */
+	#array(extra: ByteReader, tail: ByteWriter): boolean {
+		const cols = extra.u8() || 256;
+		const rows = extra.u16();
+		if (cols * rows > extra.remaining || rows === 0) return false;
+		tail.u8(cols - 1).u16(rows - 1);
+		for (let i = 0; i < cols * rows; i++) {
+			const type = extra.u8();
+			tail.u8(type);
+			if (type === 0x02) {
+				const count = extra.u8();
+				long(tail, this.#text(extra.bytes.subarray(extra.pos, extra.pos + count)));
+				extra.skip(count);
+			} else {
+				tail.bytes(extra.bytes.subarray(extra.pos, extra.pos + 8));
+				extra.skip(8);
+			}
+			if (extra.remaining < 0) return false;
+		}
+		return true;
+	}
+
+	/** A cell note with its text becomes the BIFF8 object, text and `NOTE` records. */
+	#note(index: number, out: XlsRecord[]): number {
+		const { data, offset } = this.records[index]!;
+		const r = new ByteReader(data);
+		const [row, col, length] = [r.u16(), r.u16(), r.u16()];
+		const parts = [data.subarray(6)];
+		let left = Math.min(length, MAX_NOTE) - (data.length - 6);
+		let at = index;
+		// Longer texts continue in NOTE records without a row.
+		while (left > 0 && this.records[at + 1]?.opcode === 0x001c) {
+			const next = this.records[at + 1]!.data;
+			if (new ByteReader(next).u16() !== 0xffff) break;
+			parts.push(next.subarray(6));
+			left -= next.length - 6;
+			at++;
+		}
+		const all = new ByteWriter();
+		for (const part of parts) all.bytes(part);
+		const text = this.#text(all.done().subarray(0, length));
+		const id = 0x8000 | (++this.#notes & 0x7fff);
+		const push = (opcode: number, payload: Uint8Array, continues: Uint8Array[] = []): void => {
+			out.push({ opcode, offset: opcode === 0x001c ? offset : -1, data: payload, continues });
+		};
+		push(0x005d, new ByteWriter().u16(0x15).u16(0x12).u16(0x19).u16(id).bytes(new Uint8Array(14)).done());
+		push(
+			0x01b6,
+			new ByteWriter().bytes(new Uint8Array(10)).u16(text.length).bytes(new Uint8Array(6)).done(),
+			[new ByteWriter().u8(1).chars(text, true).done()],
+		);
+		push(0x001c, long(new ByteWriter().u16(row).u16(col).u16(0).u16(id), '').done());
+		return at;
+	}
+}
+
+/** Tokens with the same payload in both versions, by size. */
+const COPIED: Readonly<Record<number, number>> = {
+	0x01: 4,
+	0x02: 4,
+	0x1c: 1,
+	0x1d: 1,
+	0x1e: 2,
+	0x1f: 8,
+	0x20: 7,
+	0x21: 2,
+	0x22: 3,
+	0x26: 6,
+	0x27: 6,
+	0x28: 6,
+	0x29: 2,
+	0x2e: 2,
+	0x2f: 2,
+};
+
+/** Row with its two relative flags and a byte column, as BIFF8 row and flagged column. */
+function cellFields(out: ByteWriter, row: number, col: number, offset: boolean): void {
+	out.u16(rowField(row, offset)).u16(col | columnFlags(row));
+}
+
+function areaFields(
+	out: ByteWriter,
+	first: number,
+	last: number,
+	left: number,
+	right: number,
+	offset: boolean,
+): void {
+	// A whole column ends at the last BIFF5 row.
+	const whole = !offset && (first & 0x3fff) === 0 && (last & 0x3fff) === 0x3fff;
+	out
+		.u16(rowField(first, offset))
+		.u16(whole ? 0xffff : rowField(last, offset))
+		.u16(left | columnFlags(first))
+		.u16(right | columnFlags(last));
+}
+
+/** Relative rows of shared formulas are signed 14-bit offsets. */
+function rowField(row: number, offset: boolean): number {
+	const value = row & 0x3fff;
+	return offset && row & 0x8000 && value & 0x2000 ? value | 0xc000 : value;
+}
+
+const columnFlags = (row: number): number => row & COLUMN_FLAGS;
+
+/** `ShortXLUnicodeString`. */
+function short(out: ByteWriter, text: string): ByteWriter {
+	return out.u8(text.length).u8(1).chars(text, true);
+}
+
+/** `XLUnicodeString`. */
+function long(out: ByteWriter, text: string): ByteWriter {
+	return out.u16(text.length).u8(1).chars(text, true);
+}
+
+/** 16-byte BIFF5 `XF` as a 20-byte BIFF8 one. */
+function format(r: ByteReader): Uint8Array {
+	const [font, code, type, align, colors, bottom, sides, left] = Array.from({ length: 8 }, () =>
+		r.u16(),
+	) as [number, number, number, number, number, number, number, number];
+	const rotation = [0, 255, 90, 180][(align >>> 8) & 0x03]!;
+	const first =
+		((sides >>> 3) & 0x07) |
+		(((sides >>> 6) & 0x07) << 4) |
+		((sides & 0x07) << 8) |
+		(((bottom >>> 6) & 0x07) << 12) |
+		((left & 0x7f) << 16) |
+		(((left >>> 7) & 0x7f) << 23);
+	const second = (sides >>> 9) | ((bottom >>> 9) << 7) | ((bottom & 0x3f) << 26);
+	return new ByteWriter()
+		.u16(font)
+		.u16(code)
+		.u16(type)
+		.u8(align & 0x7f)
+		.u8(rotation)
+		.u8(0)
+		.u8((align >>> 8) & 0xfc)
+		.u32(first >>> 0)
+		.u32(second >>> 0)
+		.u16(colors & 0x3fff)
+		.done();
+}

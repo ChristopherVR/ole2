@@ -85,7 +85,7 @@ describe('explicit bounded absent numeric cell creation', () => {
  });
  it('leaves model bytes and dirty state unchanged after an explicit creation refusal', () => {
   const input = fixture(), document = parseXls(input);
-  expect(() => document.sheets[0]!.createNumericCell(65535, 2, 1, 62)).toThrow();
+  expect(() => document.sheets[0]!.createNumericCell(65536, 2, 1, 62)).toThrow();
   expect(document.serialize()).toEqual(input); expect(document.dirty).toBe(false); expect(document.recalculationRequired).toBe(false);
  });
  it('preserves already-dirty mixed edits when a later creation fails', () => {

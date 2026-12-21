@@ -94,7 +94,7 @@ describe('explicit XLS scalar cell creation', () => {
 	it('keeps previous edits on refused overwrites and unsupported row/style requests', () => {
 		const document = parseXls(fixture()), sheet = document.sheets[0]!;
 		const created = sheet.createCell(2, 6, 'Kept', 15), committed = document.serialize();
-		for (const action of [() => sheet.createCell(2, 6, true, 15), () => sheet.createCell(65535, 6, true, 15),
+		for (const action of [() => sheet.createCell(2, 6, true, 15), () => sheet.createCell(65536, 6, true, 15),
 			() => sheet.createCell(3, 3, true, 0)]) {
 			expect(action).toThrow(); expect(document.serialize()).toEqual(committed); expect(document.revision).toBe(1);
 			expect(created.value).toBe('Kept');

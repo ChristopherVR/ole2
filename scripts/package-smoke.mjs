@@ -174,7 +174,7 @@ for (const col of [1, 2, 3]) for (const value of [37.125, 'Converted Ω 日本']
   assert.equal(reparsed.type, typeof value);
   assert.equal(reparsed.xf, xf);
   const saved = scalarModel.serialize(), revision = scalarModel.revision;
-  assert.throws(() => { selected.value = null; });
+  assert.throws(() => { selected.value = undefined; });
   assert.deepEqual(scalarModel.serialize(), saved);
   assert.equal(scalarModel.revision, revision);
 }

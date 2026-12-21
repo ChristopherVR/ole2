@@ -272,9 +272,9 @@ describe('BIFF8 formula tokens', () => {
 });
 
 describe('readXlsWorkbook errors', () => {
-	it('rejects BIFF5 and FILEPASS streams with typed codes', () => {
-		const biff5 = new Uint8Array([...bof(0x0005, 0x0500), ...EOF]);
-		expect(() => readXlsWorkbook(biff5)).toThrow(
+	it('rejects pre-BIFF5 and FILEPASS streams with typed codes', () => {
+		const biff4 = new Uint8Array([...bof(0x0005, 0x0400), ...EOF]);
+		expect(() => readXlsWorkbook(biff4)).toThrow(
 			expect.objectContaining({ code: 'unsupported-version' }),
 		);
 		const encrypted = workbookStream([], record(0x002f, [1, 0, 1, 0, 1, 0]));
@@ -283,11 +283,11 @@ describe('readXlsWorkbook errors', () => {
 		);
 	});
 
-	it('rejects compound files without a Workbook stream and BIFF5 Book streams', () => {
+	it('rejects compound files without a Workbook stream and pre-BIFF5 Book streams', () => {
 		const other = buildOle2(new Map([['Other', new Uint8Array(8)]]));
 		expect(() => readXlsWorkbook(new Uint8Array(other))).toThrow(XlsReadError);
-		const book = buildOle2(new Map([['Book', new Uint8Array([...bof(0x0005, 0x0500), ...EOF])]]));
-		expect(() => readXlsWorkbook(new Uint8Array(book))).toThrow(/BIFF5/);
+		const book = buildOle2(new Map([['Book', new Uint8Array([...bof(0x0005, 0x0400), ...EOF])]]));
+		expect(() => readXlsWorkbook(new Uint8Array(book))).toThrow(/older Excel format/);
 	});
 
 	it('falls back to file order when a BOUNDSHEET offset is wrong', () => {

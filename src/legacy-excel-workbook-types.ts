@@ -53,6 +53,15 @@ export interface XlsCell {
 	arrayRange?: XlsRange;
 	/** True when the formula came from a shared-formula (`SHRFMLA`) definition. */
 	sharedFormula?: boolean;
+	/** Formatting runs of a rich string: `font` applies from character `start` on. */
+	richText?: XlsTextRun[];
+}
+
+/** A formatting run; characters before the first run use the cell's font. */
+export interface XlsTextRun {
+	start: number;
+	/** Index into {@link XlsWorkbook.fonts}. */
+	font: number;
 }
 
 /**
@@ -269,6 +278,70 @@ export interface XlsComment {
 	visible: boolean;
 }
 
+export type XlsComparison =
+	| 'between'
+	| 'notBetween'
+	| 'equal'
+	| 'notEqual'
+	| 'greaterThan'
+	| 'lessThan'
+	| 'greaterThanOrEqual'
+	| 'lessThanOrEqual';
+
+/**
+ * A data validation rule. Relative references in its formulas are written as
+ * they read from the first cell of the first range.
+ */
+export interface XlsDataValidation {
+	ranges: XlsRange[];
+	type: 'any' | 'whole' | 'decimal' | 'list' | 'date' | 'time' | 'textLength' | 'custom';
+	/** For number, date, time and length rules. */
+	operator?: XlsComparison;
+	/** Formula text. A literal list is a string constant such as `"a,b,c"`. */
+	formula1?: string;
+	formula2?: string;
+	allowBlank: boolean;
+	/** List rules show a drop-down arrow in the cell. */
+	showDropDown: boolean;
+	errorStyle: 'stop' | 'warning' | 'information';
+	/** The rule rejects or warns about invalid input. */
+	showError: boolean;
+	errorTitle?: string;
+	error?: string;
+	/** The input message is shown when a cell is selected. */
+	showPrompt: boolean;
+	promptTitle?: string;
+	prompt?: string;
+}
+
+/** Formatting a conditional format applies on top of the cell's own. */
+export interface XlsDifferentialStyle {
+	font?: Partial<Pick<XlsFont, 'bold' | 'italic' | 'underline' | 'strike' | 'color'>>;
+	/** For a `solid` fill, `fg` is the cell colour. */
+	fill?: { pattern: XlsFillPattern; fg?: XlsColor; bg?: XlsColor };
+	/** `null` marks an edge the rule removes. */
+	border?: Partial<Record<'left' | 'right' | 'top' | 'bottom', XlsBorderEdge | null>>;
+	numFmt?: string;
+}
+
+export interface XlsConditionalRule {
+	/** Colour scales, data bars and icon sets are identified but their settings are not decoded. */
+	type: 'cellIs' | 'expression' | 'colorScale' | 'dataBar' | 'top10' | 'iconSet';
+	operator?: XlsComparison;
+	formula1?: string;
+	formula2?: string;
+	style?: XlsDifferentialStyle;
+	/** Evaluation order in the sheet, 1 first; absent in files of Excel 2003 and earlier. */
+	priority?: number;
+	stopIfTrue: boolean;
+}
+
+/** Rules that share the same ranges. Relative references read from the first cell of the first range. */
+export interface XlsConditionalFormat {
+	ranges: XlsRange[];
+	rules: XlsConditionalRule[];
+}
+
 export type XlsSheetState = 'visible' | 'hidden' | 'veryHidden';
 export type XlsSheetKind = 'worksheet' | 'chart' | 'macro' | 'vba' | 'unknown';
 
@@ -292,6 +365,8 @@ export interface XlsSheet {
 	view: XlsSheetView;
 	hyperlinks: XlsHyperlink[];
 	comments: XlsComment[];
+	dataValidations: XlsDataValidation[];
+	conditionalFormats: XlsConditionalFormat[];
 	tabColor?: XlsColor;
 	protection?: { passwordHash?: string };
 	/** Content this reader saw but does not model (charts, pictures, conditional formats, ...). */
@@ -299,7 +374,8 @@ export interface XlsSheet {
 }
 
 export interface XlsWorkbook {
-	biffVersion: 8;
+	/** 8 for Excel 97-2003, 5 for Excel 5.0/95. */
+	biffVersion: 8 | 5;
 	/** Dates count from 1904-01-01 (`DATEMODE`). */
 	date1904: boolean;
 	sheets: XlsSheet[];

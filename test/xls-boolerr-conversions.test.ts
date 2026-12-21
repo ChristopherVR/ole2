@@ -42,11 +42,10 @@ describe('existing BOOLERR scalar value conversions',()=>{
   const bytes=doc.serialize();a.value='Ready';expect(doc.revision).toBe(5);expect(doc.serialize()).toEqual(bytes);
   expect(new XlsDocument(bytes).sheets[0]!.cell(0,1).value).toBe('Ready');
  });
- it('refuses formula caches, clearing, invalid scalar values and missing cells atomically',()=>{
+ it('refuses invalid scalar values and missing cells atomically',()=>{
   const input=fixture(),doc=new XlsDocument(input),cell=doc.sheets[0]!.cell(0,1);
-  expect(()=>{doc.sheets[0]!.cell(1,3).value=3;}).toThrow(UnsupportedOle2EditError);
   expect(()=>doc.sheets[0]!.cell(50,50)).toThrow(UnsupportedOle2EditError);
-  for(const value of [null,NaN,Infinity,-Infinity,'\ud800','x'.repeat(32768)])expect(()=>{cell.value=value as never;}).toThrow(UnsupportedOle2EditError);
+  for(const value of [undefined,NaN,Infinity,-Infinity,'\ud800','x'.repeat(32768)])expect(()=>{cell.value=value as never;}).toThrow(UnsupportedOle2EditError);
   expect(doc.serialize()).toEqual(input);expect(doc.dirty).toBe(false);expect(doc.revision).toBe(0);
  });
  it('strictly validates source Bes discriminators and both defined value sets before changing type',()=>{
