@@ -23,7 +23,7 @@ const TABID = 0x013d;
 const SUPBOOK = 0x01ae;
 const NAME = 0x0018;
 const OBPROJ = 0x00d3;
-const MAX_SHEETS = 4000;
+export const MAX_SHEETS = 4000;
 const DELETED = 0xffff;
 const DCONREF = 0x0051;
 const WINDOW1 = 0x003d;
@@ -44,7 +44,7 @@ export function checkSheetName(name: string, others: readonly string[]): void {
 		refuse('duplicate-sheet-name');
 }
 
-function sheetNameBytes(name: string): Uint8Array {
+export function sheetNameBytes(name: string): Uint8Array {
 	const wide = needsWide(name);
 	return new ByteWriter()
 		.u8(name.length)
@@ -151,7 +151,7 @@ export function activateVisible(editor: XlsWorkbookEditor): void {
  * Renumber every stored tab position. `next` gives the new position of an old
  * one, or undefined for a removed sheet.
  */
-function renumberTabs(
+export function renumberTabs(
 	editor: XlsWorkbookEditor,
 	order: readonly XlsRec[],
 	next: (tab: number) => number | undefined,
@@ -259,6 +259,19 @@ export function removeSheet(editor: XlsWorkbookEditor, tab: number): void {
 
 /** Insert an empty worksheet. */
 export function addSheet(editor: XlsWorkbookEditor, name: string, at: number): void {
+	const { globals, substreams } = editor.stream;
+	const model = substreams.find((sheet) => sheet.kind === 0x10);
+	insertTab(editor, name, at, 0, emptyWorksheet(globals[0]!, model));
+}
+
+/** Insert a sheet of a `BOUNDSHEET` type: 0 worksheet, 2 chart. */
+export function insertTab(
+	editor: XlsWorkbookEditor,
+	name: string,
+	at: number,
+	type: number,
+	sheet: XlsSubstream,
+): void {
 	const { stream } = editor;
 	const old = editor.bounds();
 	checkSheetName(name, old.map(boundSheetName));
@@ -266,17 +279,16 @@ export function addSheet(editor: XlsWorkbookEditor, name: string, at: number): v
 	if (old.length >= MAX_SHEETS) refuse('sheet-limit');
 	const bound = rec(
 		BOUNDSHEET,
-		new ByteWriter().u32(0).u16(0).bytes(sheetNameBytes(name)).done(),
+		new ByteWriter().u32(0).u8(0).u8(type).bytes(sheetNameBytes(name)).done(),
 	);
-	const model = stream.substreams.find((sheet) => sheet.kind === 0x10);
-	stream.bounds.set(bound, emptyWorksheet(stream.globals[0]!, model));
+	stream.bounds.set(bound, sheet);
 	const order = [...old];
 	order.splice(at, 0, bound);
 	renumberTabs(editor, order, (tab) => (tab >= at ? tab + 1 : tab));
 }
 
 /** The records Excel writes for an empty worksheet, with the calculation settings of `model`. */
-function emptyWorksheet(globalBof: XlsRec, model: XlsSubstream | undefined): XlsSubstream {
+export function emptyWorksheet(globalBof: XlsRec, model: XlsSubstream | undefined): XlsSubstream {
 	const bof = globalBof.data.slice();
 	viewOf(bof).setUint16(2, 0x0010, true);
 	const words = (...values: number[]): Uint8Array => {

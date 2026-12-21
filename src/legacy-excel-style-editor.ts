@@ -94,14 +94,18 @@ const CRC_TABLE = Array.from({ length: 256 }, (_, i) => {
 	return value;
 });
 
-/** `MsoCrc32Compute` (MS-OSHARED 2.4.3) over the payload of every `XF`. */
-export function xfChecksum(records: readonly XlsRec[]): number {
+/** `MsoCrc32Compute` (MS-OSHARED 2.4.3) over consecutive parts. */
+export function msoCrc32(parts: Iterable<Uint8Array>): number {
 	let crc = 0;
-	for (const record of records) {
-		for (const byte of record.data)
-			crc = ((crc << 8) ^ CRC_TABLE[((crc >>> 24) ^ byte) & 0xff]!) >>> 0;
+	for (const part of parts) {
+		for (const byte of part) crc = ((crc << 8) ^ CRC_TABLE[((crc >>> 24) ^ byte) & 0xff]!) >>> 0;
 	}
 	return crc;
+}
+
+/** Checksum over the payload of every `XF`. */
+export function xfChecksum(records: readonly XlsRec[]): number {
+	return msoCrc32(records.map((record) => record.data));
 }
 
 export interface EncodedColor {
@@ -158,6 +162,11 @@ export class XlsStyleEditor {
 		if (this.isCellFormat(15)) return 15;
 		const at = this.#all(RT.XF).findIndex((_, index) => this.isCellFormat(index));
 		return at < 0 ? refuse('cell-format-not-found') : at;
+	}
+
+	/** `RRGGBB` of a palette entry. */
+	paletteColor(index: number): string | undefined {
+		return this.#palette[index];
 	}
 
 	/** A colour as palette index, plus the exact value when the palette lacks it. */

@@ -10,6 +10,9 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { XlsChart } from './legacy-excel-chart-read.js';
+import type { XlsPicture } from './legacy-excel-object-read.js';
+
 /** Excel error literals a BIFF8 cell or formula result can hold. */
 export type XlsErrorCode =
 	| '#NULL!'
@@ -367,6 +370,10 @@ export interface XlsSheet {
 	comments: XlsComment[];
 	dataValidations: XlsDataValidation[];
 	conditionalFormats: XlsConditionalFormat[];
+	/** Pictures, in drawing order. Image data is read through `XlsPictureNode.data`. */
+	pictures: XlsPicture[];
+	/** Embedded charts in drawing order, or the one chart of a chart sheet. */
+	charts: XlsChart[];
 	tabColor?: XlsColor;
 	protection?: { passwordHash?: string };
 	/** Content this reader saw but does not model (charts, pictures, conditional formats, ...). */

@@ -18,7 +18,8 @@ export interface DeclaredChange {
 	formulas?: boolean | 'references';
 	/** New position of each earlier sheet, undefined for a removed one. */
 	order?: readonly (number | undefined)[];
-	names?: boolean;
+	/** Names may differ, or only be added after the existing ones. */
+	names?: boolean | 'added';
 	activeSheet?: boolean;
 	/** Tab selection may differ on every sheet. */
 	views?: boolean;
@@ -39,10 +40,16 @@ const PARTS: readonly SheetPart[] = [
 	'comments',
 	'dataValidations',
 	'conditionalFormats',
+	'pictures',
+	'charts',
 	'tabColor',
 	'protection',
 	'unsupported',
 ];
+
+/** `JSON.stringify` filter for charts, whose references may name another sheet after an edit. */
+const withoutFormulas = (key: string, value: unknown): unknown =>
+	key === 'formula' ? undefined : value;
 
 function sameCell(a: XlsCell, b: XlsCell, formulas: boolean | 'references'): boolean {
 	const value =
@@ -92,7 +99,7 @@ export function unrelatedChange(
 		if (after.numberFormats.get(id) !== code) return 'numberFormats';
 	if (before.date1904 !== after.date1904) return 'date1904';
 	if (!change.activeSheet && order[before.activeSheet] !== after.activeSheet) return 'activeSheet';
-	if (!change.names) {
+	if (change.names !== true) {
 		// Hidden `_xlfn.` names are added when a formula uses a newer function.
 		const visible = (book: XlsWorkbook, moved: boolean) =>
 			book.names.flatMap((name) => {
@@ -104,7 +111,10 @@ export function unrelatedChange(
 					{ ...name, localSheet: sheet, formula: change.formulas ? undefined : name.formula },
 				];
 			});
-		if (JSON.stringify(visible(before, true)) !== JSON.stringify(visible(after, false)))
+		const earlier = visible(before, true);
+		const later = visible(after, false);
+		if (change.names === 'added') later.splice(earlier.length);
+		if (JSON.stringify(earlier) !== JSON.stringify(later))
 			return 'names';
 	}
 	for (let index = 0; index < before.sheets.length; index++) {
@@ -123,7 +133,8 @@ export function unrelatedChange(
 				key === 'rows'
 					? rows(b.rows).filter((row) => !change.cells || known.has(row.row))
 					: b[key];
-			if (JSON.stringify(left) !== JSON.stringify(right)) return `${key} of sheet ${index}`;
+			const text = key === 'charts' && change.formulas ? withoutFormulas : undefined;
+			if (JSON.stringify(left, text) !== JSON.stringify(right, text)) return `${key} of sheet ${index}`;
 		}
 		const left = untouched(a, index, change);
 		const right = untouched(b, index, change);
@@ -133,4 +144,20 @@ export function unrelatedChange(
 				return `cell ${left[i]!.row},${left[i]!.col} of sheet ${index}`;
 	}
 	return undefined;
+}
+
+/** Whether a copied sheet holds what its source does; only formula texts may name other sheets. */
+export function sameSheet(source: XlsSheet, copy: XlsSheet): boolean {
+	const own: readonly SheetPart[] = ['name', 'view', 'dataValidations', 'conditionalFormats'];
+	return (
+		source.cells.length === copy.cells.length &&
+		source.cells.every((cell, i) => sameCell(cell, copy.cells[i]!, true)) &&
+		source.dataValidations.length === copy.dataValidations.length &&
+		source.conditionalFormats.length === copy.conditionalFormats.length &&
+		PARTS.every(
+			(key) =>
+				own.includes(key) ||
+				JSON.stringify(source[key], withoutFormulas) === JSON.stringify(copy[key], withoutFormulas),
+		)
+	);
 }

@@ -189,6 +189,11 @@ export class XlsReferenceTables implements FormulaScope {
 		return out;
 	}
 
+	/** `XTI` index that names of this workbook use where a formula needs one. */
+	workbookXti(): number {
+		return this.#xti(this.#book('self'), WORKBOOK_LEVEL, WORKBOOK_LEVEL);
+	}
+
 	/** Sheet whose formulas are being compiled: its own names win over workbook names. */
 	scopeSheet: number | undefined;
 

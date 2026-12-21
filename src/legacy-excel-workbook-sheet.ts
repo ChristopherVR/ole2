@@ -75,6 +75,8 @@ export function parseSheet(
 		comments: [],
 		dataValidations: [],
 		conditionalFormats: [],
+		pictures: [],
+		charts: [],
 		unsupported: [],
 	};
 	const rules = new SheetRules(globals.context, globals.palette);

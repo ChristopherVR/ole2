@@ -4,6 +4,19 @@
 
 `parseXls` returns an `XlsDocument` with tab-order sheets and stable cell handles. Read-only snapshots come from `document.workbook`; every edit goes through the document, its sheets or its cells, and commits one revision.
 
+## Creating
+
+```ts
+import { createXls } from '@christophervr/ole2';
+
+const workbook = createXls(); // one empty sheet, `Sheet1`
+const book = createXls({ sheets: ['Orders', 'Settings'], date1904: false });
+book.sheets[0].setCell(0, 0, 'Item');
+const bytes = book.serialize();
+```
+
+`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font and the standard palette. Everything below works on it as on an opened file.
+
 ## Reading
 
 `document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks, data validation, conditional formats and defined names. `cell.richText` splits a string at its formatting runs.
@@ -109,6 +122,89 @@ sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 - A changed comment keeps its box and font; formatting runs inside the text are dropped. A new one gets Excel's default box beside the cell.
 - A hyperlink does not change the text or style of its cell.
 
+## Pictures
+
+```ts
+const logo = sheet.insertPicture(pngBytes, { row: 1, col: 6 }); // the image's own size
+sheet.insertPicture(emfBytes, {
+  row: 10,
+  col: 6,
+  width: 144, // points
+  height: 72,
+  name: 'Drawing',
+  description: 'Alternative text',
+  placement: 'moveAndSize', // or 'move' (default), 'free'
+});
+logo.place({ row: 2, offsetX: 6, width: 120 }); // whatever is left out stays
+logo.place({ to: { row: 8, col: 9 } }); // stretch to the corner of a cell
+logo.replace(jpegBytes); // same position and size
+logo.name = 'Logo';
+
+for (const picture of sheet.pictures) {
+  picture.format; // 'png', 'jpeg', 'bmp', 'emf', 'wmf', 'pict' or 'tiff'
+  picture.data; // the image file
+  picture.anchor; // the cells it reaches from and to
+  picture.bounds; // points from the corner of the sheet
+}
+logo.remove();
+```
+
+- PNG, JPEG, BMP, EMF and placeable WMF files can be stored. The same image is stored once, and dropped when no picture uses it any more.
+- XLS stores the cells an object reaches from and to, not its size. Points are converted with the column widths Excel has at 96 dpi; on other screens Excel rounds columns differently, so its size can deviate by a few percent. Changing column widths or row heights through the document stretches the pictures above them.
+- A picture inside a group can be read and replaced, but not moved or removed on its own.
+- Pictures belonging to embedded objects and controls are not listed.
+
+## Charts
+
+```ts
+const chart = sheet.insertChart(
+  {
+    type: 'column', // or 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter'
+    grouping: 'stacked', // or 'standard' (default), 'percent'
+    title: 'Sales by month', // or { formula: 'Data!$A$1' }
+    legend: 'bottom', // 'right' by default, null for none
+    series: [
+      { name: { formula: 'Data!$B$1' }, values: 'Data!$B$2:$B$5', categories: 'Data!$A$2:$A$5' },
+      { name: 'Target', values: 'Data!$C$2:$C$5', categories: 'Data!$A$2:$A$5', fill: { rgb: 'FF9900' } },
+    ],
+    axes: { value: { title: 'Pieces', min: 0, numFmt: '0' } },
+  },
+  { row: 6, col: 0, width: 360, height: 216 },
+);
+
+chart.setTitle('Sales');
+chart.setLegend('right');
+chart.setAxis('value', { max: 50, majorUnit: 10, minorGridlines: true }); // null means automatic
+chart.setSeries(0, { values: 'Data!$B$2:$B$4', line: { rgb: '333333', weight: 'medium' } });
+chart.setGroup(0, { type: 'line', grouping: 'standard' });
+chart.setSeries(0, { marker: { type: 'circle', size: 7, rgb: '336699' }, smooth: true });
+chart.addSeries({ name: 'Third', values: 'Data!$C$2:$C$5' });
+chart.removeSeries(2);
+chart.setArea('plot', { fill: { type: 'none' } });
+chart.place({ row: 8 });
+
+for (const item of sheet.charts) {
+  item.type;
+  item.title?.text;
+  item.series.map((series) => series.values.formula);
+  item.axes.value?.max; // undefined when automatic
+}
+
+const pie = document.addChartSheet('Share', {
+  type: 'pie',
+  series: [{ values: 'Data!$B$2:$B$5', categories: 'Data!$A$2:$A$5' }],
+});
+pie.charts[0].setPoint(0, 1, { fill: { rgb: 'CC0000' }, explosion: 15 }); // one slice
+chart.remove();
+```
+
+- References name their sheet and are stored as absolute. A defined name or a union such as `(Data!$B$2:$B$3,Data!$B$7)` works too. In a scatter chart `categories` are the horizontal values.
+- `series[].values.cache` holds the values stored with the chart. They are written when a series is set and do not follow later cell edits; Excel updates them when it opens the file.
+- Charts made of several groups, with or without secondary axes, can be read and edited (`groups`, `secondaryValue`). New charts have one group.
+- Column, bar, line and area can be turned into each other, and so can pie and doughnut. Bubble, radar, surface and pie-of-pie charts can be read, and their titles, series, axes and formatting changed, but not created. A bubble chart cannot get more series, since bubble sizes are read-only.
+- Trend lines, error bars, data labels, data tables, drop lines, up and down bars, 3-D settings and shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them.
+- Fills, marker interiors and the lines of line and scatter charts keep any colour. Marker borders, and borders around a filled area, get the nearest palette colour. Formatting that only Excel 2007 and later know, such as a gradient or shadow, is replaced by the plain formatting of an element once that element is formatted here.
+
 ## Sheets and names
 
 ```ts
@@ -117,12 +213,16 @@ document.sheets[2].state = 'hidden'; // 'visible', 'hidden' or 'veryHidden'
 const added = document.addSheet('Notes', 0); // position is optional
 added.move(2);
 added.remove();
+const copy = document.sheets[0].copy(); // `Budget 2025 (2)`, next to the original
+document.sheets[0].copy('Archive', 0); // name and position are optional
 document.defineName('Rate', "'Budget 2025'!$B$2");
 document.defineName('Local', '1+1', { sheet: 1 });
 document.removeName('Rate');
 ```
 
 Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arguments and the location of internal hyperlinks keep the old name, as in Excel. A name that a formula uses cannot be removed.
+
+A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. A reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range; Excel writes `#REF!` there. Pivot tables of the copy use the same source data. Chart sheets can be copied too. Refused are sheets with a query table or a list (`sheet-has-query-table`, `sheet-has-list`), with form controls linked to cells (`object-formulas-not-supported`), and sheets of a VBA project.
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
 
@@ -133,8 +233,7 @@ Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has
 - Formulas are not evaluated, and row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Charts, drawings, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
-- There is no fresh-workbook writer.
+- Shapes other than pictures and charts, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
 
 ## Compatibility APIs
 

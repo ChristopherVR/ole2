@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { createXls, identifyLegacyOffice, parseOle2, parseXls } from '../src/index.js';
+import { checkXlsPointers } from './helpers/xls-pointers.js';
+
+describe('createXls', () => {
+	it('creates an unchanged document with one empty worksheet', () => {
+		const document = createXls();
+		expect([document.kind, document.dirty, document.revision]).toEqual(['xls', false, 0]);
+		const bytes = document.serialize();
+		checkXlsPointers(bytes);
+		expect(identifyLegacyOffice(bytes)).toMatchObject({ format: 'xls' });
+		expect(parseOle2(bytes).kind).toBe('xls');
+		const { workbook } = parseXls(bytes);
+		expect(workbook.sheets).toHaveLength(1);
+		expect(workbook.sheets[0]).toMatchObject({
+			name: 'Sheet1',
+			kind: 'worksheet',
+			state: 'visible',
+			cells: [],
+			view: { selected: true, showGridLines: true },
+			unsupported: [],
+		});
+		expect(workbook).toMatchObject({ activeSheet: 0, date1904: false, unsupported: [], names: [] });
+		expect(workbook.fonts[0]).toMatchObject({ name: 'Arial', size: 10, bold: false });
+		expect(workbook.xfs[15]).toMatchObject({ isStyle: false, numFmt: 'General', font: 0 });
+	});
+
+	it('names several sheets in tab order and selects the first', () => {
+		const document = createXls({ sheets: ['Daten', '日本', 'Third'], date1904: true });
+		expect(document.revision).toBe(0);
+		const { workbook } = parseXls(document.serialize());
+		expect(workbook.sheets.map((sheet) => sheet.name)).toEqual(['Daten', '日本', 'Third']);
+		expect(workbook.sheets.map((sheet) => sheet.view.selected)).toEqual([true, false, false]);
+		expect([workbook.date1904, workbook.activeSheet]).toEqual([true, 0]);
+	});
+
+	it('is filled through the document model', () => {
+		const document = createXls({ sheets: ['Orders', 'Settings'] });
+		const [orders, settings] = document.sheets;
+		const range = { firstRow: 1, lastRow: 2, firstCol: 1, lastCol: 1 };
+		orders!.setCells([
+			{ row: 0, col: 0, value: 'Item' },
+			{ row: 1, col: 0, value: 'Ünïcode 日本' },
+			{ row: 1, col: 1, value: 12.5 },
+			{ row: 2, col: 1, value: 7 },
+			{ row: 65535, col: 255, value: true },
+		]);
+		settings!.setCell(0, 0, 0.2);
+		document.defineName('Rate', 'Settings!$A$1');
+		orders!.setFormula(3, 1, 'SUM(B2:B3)*Rate', 3.9);
+		orders!.cell(0, 0).setStyle({ font: { bold: true, color: { rgb: '1F4E79' } } });
+		orders!.cell(1, 1).setStyle({ numFmt: '#,##0.00' });
+		orders!.setColumns(0, 0, { width: 24 });
+		orders!.mergeCells({ firstRow: 5, lastRow: 6, firstCol: 0, lastCol: 1 });
+		orders!.setComment(1, 1, { text: 'note' });
+		orders!.addDataValidation([range], { type: 'decimal', operator: 'greaterThan', formula1: '0' });
+		orders!.addConditionalFormat([range], [
+			{ type: 'cellIs', operator: 'greaterThan', formula1: '10', style: { font: { bold: true } } },
+		]);
+		document.addSheet('Notes', 0);
+		document.documentProperties.setBuiltIn('title', 'Made here');
+		orders!.setCell(4, 0, 'after the property');
+		const bytes = document.serialize();
+		checkXlsPointers(bytes);
+		const saved = parseXls(bytes);
+		expect(saved.workbook).toEqual(document.workbook);
+		expect(saved.sheets.map((sheet) => sheet.name)).toEqual(['Notes', 'Orders', 'Settings']);
+		expect(saved.sheets[1]!.cell(3, 1).snapshot).toMatchObject({
+			formula: 'SUM(B2:B3)*Rate',
+			value: 3.9,
+		});
+		expect(saved.sheets[1]!.cell(0, 0).style).toMatchObject({ isStyle: false });
+		expect(saved.documentProperties.builtIn.title).toBe('Made here');
+	});
+
+	it('refuses sheet lists Excel cannot open', () => {
+		expect(() => createXls({ sheets: [] })).toThrow('sheet-required');
+		expect(() => createXls({ sheets: ['a/b'] })).toThrow('invalid-sheet-name');
+		expect(() => createXls({ sheets: ['Same', 'same'] })).toThrow('duplicate-sheet-name');
+	});
+});
