@@ -21,12 +21,14 @@ import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
+import { addPictureNode, XlsPictureNode, type XlsNewObjectInput } from './xls-objects.js';
 
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
+export { XlsPictureNode, type XlsNewObjectInput, type XlsObjectInput } from './xls-objects.js';
 
 /** One cell of a `setCells` batch. `xf` defaults to the current or inherited format. */
 export type XlsCellInput = { row: number; col: number; xf?: number } & (
@@ -187,12 +189,15 @@ export class XlsSheetNode {
  addConditionalFormat(ranges: readonly XlsRange[], rules: readonly XlsConditionalRuleInput[]): void { this.document.editRules(this.index, 'conditionalFormats', editor => addConditionalFormat(editor, this.index, ranges, rules)); }
  /** Removes the group at a position of `conditionalFormats`. */
  removeConditionalFormat(index: number): void { this.document.editRules(this.index, 'conditionalFormats', editor => removeConditionalFormat(editor, this.index, index)); }
+ get pictures(): readonly XlsPictureNode[] { return Object.freeze(this.document.sheetObjects(this.index).pictures.map(item => new XlsPictureNode(this.document, this, item.id))); }
+ /** Adds a PNG, JPEG, BMP, EMF or placeable WMF image. Without a size it gets the image's own. */
+ insertPicture(data: Uint8Array, position: XlsNewObjectInput): XlsPictureNode { return addPictureNode(this.document, this, data, position); }
 }
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only', 'Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, moving, resizing and removing pictures', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only', 'Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, shapes other than pictures and pivot tables are preserved but not editable']),
  });
 /** Excel document. BIFF8 files are editable, Excel 5.0/95 files read-only. Every edit is verified before it is committed; formulas are not evaluated. */
 export class XlsDocument extends Ole2DocumentBase {
@@ -223,6 +228,12 @@ export class XlsDocument extends Ole2DocumentBase {
   if (!cells?.length) throw new UnsupportedOle2EditError('cell-not-found');
   if (cells.length !== 1) throw new UnsupportedOle2EditError('ambiguous-cell');
   return structuredClone(cells[0]!);
+ }
+ /** @internal Drawing objects of a sheet, without copying its cells. */
+ sheetObjects(sheetIndex: number): XlsReadonly<Pick<XlsSheet, 'pictures'>> {
+  const sheet = this.#model.sheets[sheetIndex];
+  if (!sheet) throw new UnsupportedOle2EditError('sheet-not-found');
+  return snapshot({ pictures: sheet.pictures });
  }
  /** @internal All changes are validated and parsed before committing bytes. */
  setCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
@@ -418,7 +429,7 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['columns'] } }, false, editor => setColumns(editor, sheetIndex, firstCol, lastCol, copy)); });
  }
  /** @internal */
- editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats', apply: (editor: XlsWorkbookEditor) => void): void {
+ editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats' | 'pictures', apply: (editor: XlsWorkbookEditor) => void): void {
   this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: [part, 'unsupported'] } }, false, apply));
  }
  /** @internal */

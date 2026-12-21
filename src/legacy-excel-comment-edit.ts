@@ -312,7 +312,7 @@ const art = (out: ByteWriter, version: number, type: number, length: number): By
 	out.u16(version).u16(type).u32(length);
 
 /** A drawing group without drawings, with Excel's default shape properties. */
-function emptyGroup(): Uint8Array {
+export function emptyGroup(): Uint8Array {
 	const out = art(new ByteWriter(), 0x0f, DGG_CONTAINER, 74);
 	art(out, 0, FDGG, 16).u32(CLUSTER).u32(1).u32(0).u32(0);
 	art(out, 0x33, 0xf00b, 18)

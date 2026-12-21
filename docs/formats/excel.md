@@ -122,6 +122,38 @@ sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 - A changed comment keeps its box and font; formatting runs inside the text are dropped. A new one gets Excel's default box beside the cell.
 - A hyperlink does not change the text or style of its cell.
 
+## Pictures
+
+```ts
+const logo = sheet.insertPicture(pngBytes, { row: 1, col: 6 }); // the image's own size
+sheet.insertPicture(emfBytes, {
+  row: 10,
+  col: 6,
+  width: 144, // points
+  height: 72,
+  name: 'Drawing',
+  description: 'Alternative text',
+  placement: 'moveAndSize', // or 'move' (default), 'free'
+});
+logo.place({ row: 2, offsetX: 6, width: 120 }); // whatever is left out stays
+logo.place({ to: { row: 8, col: 9 } }); // stretch to the corner of a cell
+logo.replace(jpegBytes); // same position and size
+logo.name = 'Logo';
+
+for (const picture of sheet.pictures) {
+  picture.format; // 'png', 'jpeg', 'bmp', 'emf', 'wmf', 'pict' or 'tiff'
+  picture.data; // the image file
+  picture.anchor; // the cells it reaches from and to
+  picture.bounds; // points from the corner of the sheet
+}
+logo.remove();
+```
+
+- PNG, JPEG, BMP, EMF and placeable WMF files can be stored. The same image is stored once, and dropped when no picture uses it any more.
+- XLS stores the cells an object reaches from and to, not its size. Points are converted with the column widths Excel has at 96 dpi; on other screens Excel rounds columns differently, so its size can deviate by a few percent. Changing column widths or row heights through the document stretches the pictures above them.
+- A picture inside a group can be read and replaced, but not moved or removed on its own.
+- Pictures belonging to embedded objects and controls are not listed.
+
 ## Sheets and names
 
 ```ts
@@ -145,7 +177,7 @@ Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has
 - Formulas are not evaluated, and row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Charts, drawings, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
+- Charts, shapes other than pictures, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
 
 ## Compatibility APIs
 

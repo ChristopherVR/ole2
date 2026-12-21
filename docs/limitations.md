@@ -50,7 +50,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Workbooks with record types outside MS-XLS refuse edits that move records.
 - Comments can be added, changed and removed, but the size, position and text formatting of their boxes cannot be set.
 - Data validation and conditional format formulas cannot refer to other sheets. Colour scales, data bars, icon sets and top-10 rules are identified and removable, but not decoded or written. Conditional formats cannot set a number format.
-- Charts, pictures, drawings, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved.
+- Charts, shapes other than pictures, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved.
+- Pictures in a group can be read and replaced, but not moved or removed on their own. Embedded objects, linked images and the cropping, rotation and colour effects of pictures cannot be created or changed. Picture sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
 - `createXls` always starts from Arial 10 and the standard palette; the default font of a new workbook cannot be chosen.
 
 ## PowerPoint (PPT)
