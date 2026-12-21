@@ -19,6 +19,8 @@ export interface DocFkpRun {
 	grpprl: Uint8Array;
 	/** Paragraph style index for PAPX ranges. */
 	istd?: number;
+	/** The grpprl stored in the page when {@link grpprl} was expanded from the `Data` stream (sprmPHugePapx). */
+	stored?: Uint8Array;
 }
 
 /** Page and run budgets. */
@@ -103,6 +105,26 @@ function decodeRun(
 	if (offset + (cb === 0 ? 2 : 1) + bytes > PAGE - 1 || bytes < 2) return undefined;
 	const istd = word[start]! | (word[start + 1]! << 8);
 	return { fcStart, fcEnd, grpprl: word.subarray(start + 2, start + bytes), istd };
+}
+
+/**
+ * Replace a paragraph range whose only sprm is sprmPHugePapx by the grpprl it
+ * points to in the `Data` stream ([MS-DOC] 2.6.2, PrcData 2.9.211).
+ */
+export function expandHugePapx(run: DocFkpRun, data: Uint8Array | undefined): DocFkpRun {
+	let grpprl = run.grpprl;
+	for (let depth = 0; depth < 4 && grpprl.length >= 6 && grpprl[0] === 0x46 && grpprl[1] === 0x66; depth++) {
+		const at = view(grpprl).getUint32(2, true);
+		if (!data || at + 2 > data.length) return run;
+		const cb = data[at]! | (data[at + 1]! << 8);
+		if (cb > 0x3fa2 || at + 2 + cb > data.length) return run;
+		grpprl = data.subarray(at + 2, at + 2 + cb);
+	}
+	if (grpprl === run.grpprl) return run;
+	const out: DocFkpRun = { ...run, grpprl, stored: run.grpprl };
+	// The stored istd must be 0 here, so the style travels as a leading sprmPIstd.
+	if (grpprl.length >= 4 && grpprl[0] === 0 && grpprl[1] === 0x46) out.istd = grpprl[2]! | (grpprl[3]! << 8);
+	return out;
 }
 
 /** Index of the first run whose `fcEnd` is greater than `fc` (binary search). */

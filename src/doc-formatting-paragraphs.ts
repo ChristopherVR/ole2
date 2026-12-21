@@ -61,7 +61,7 @@ export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
 		const key = run ?? null;
 		let inner = propsCache.get(key);
 		if (!inner) propsCache.set(key, (inner = new Map()));
-		const id = `${paraStyle}:${piece.prm & 1 ? piece.prm : 0}`;
+		const id = `${paraStyle}:${piece.prm}`;
 		const hit = inner.get(id);
 		if (hit) return hit;
 		const sprms = [...grpprlOf(run), ...ctx.pieceSprms(piece)];
