@@ -24,11 +24,16 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Word (DOC)
 
-- Only main-body paragraphs and a bounded direct-formatting slice (bold, italic, font size, underline, paragraph alignment) are modeled.
-- No style resolution and no new formatting records.
-- No paragraph insertion or removal and no embedded paragraph breaks.
-- Edits inside field code or result ranges and other CP-dependent structures are refused; tables, objects and other stories have no editable model.
-- Mirrored alignment admits only direction-independent center and justify.
+- Text and formatting of every story can be edited, but these items cannot be created or deleted: notes, comments, text boxes and other drawings, pictures, sections, fields, tables and table columns. Table rows and bookmarks can.
+- An edit that would remove a note or comment reference, a drawing anchor, a content control mark, one half of a field, or a cell, row or section mark is refused with a specific `reason`.
+- A row that starts a vertical merge covering other rows cannot be copied or deleted.
+- A document with no header story at all gets no first header or footer; empty slots of a document that has one can be filled.
+- Fields are not calculated, so Word replaces a stored result when it updates the field.
+- One run holds at most 255 bytes of direct formatting and one paragraph about 480 bytes; more is refused.
+- Text changes are refused when the file uses a table that MS-DOC reserves, or holds an AutoText (glossary) document. Obsolete layout and undo caches are dropped.
+- Edits are not recorded as tracked changes.
+- Section page setup, table and cell properties, list definitions, and document properties are read-only.
+- Each edit appends the changed paragraphs to the document stream; earlier versions of them stay in the file as unreferenced bytes until Word saves it.
 - There is no fresh-document writer.
 
 ## Excel (XLS)

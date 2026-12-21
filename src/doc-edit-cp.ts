@@ -1,0 +1,349 @@
+/**
+ * Character-position bookkeeping for DOC edits: every `(fc, lcb)` pair of the
+ * FIB ([MS-DOC] 2.5.6 to 2.5.10) is classified, and every table that stores
+ * character positions (CPs) is rewritten for a text change. A populated pair
+ * that is not classified refuses the edit, so no table is left silently stale.
+ *
+ * @module doc-edit-cp
+ */
+import { refuse } from './doc-edit-error.js';
+import type { DocStoryId, StoryContext } from './doc-story.js';
+
+/** One text change in absolute document CPs: `removed` characters at `at` become `inserted` characters. */
+export interface CpEdit {
+	readonly at: number;
+	readonly removed: number;
+	readonly inserted: number;
+	/** The insertion belongs before whatever starts at `at` (a new paragraph or row), so a bookmark starting there moves. */
+	readonly before?: boolean;
+	/** Bookmark (index in start order) at `at` that takes in the inserted text although it is empty. */
+	readonly growBookmark?: number;
+	/** Whole edited paragraphs (absolute, before the edit), marked for rechecking in the proofing tables. */
+	/** Empty header or footer story (index in PlcfHdd) that receives the text inserted at `at`. */
+	readonly growHeader?: number;
+	readonly dirtyStart: number;
+	readonly dirtyEnd: number;
+	/** The one story the change lies in. */
+	readonly story: DocStoryId;
+}
+
+type Frame = DocStoryId | 'document';
+
+/** CPs of special characters; every entry but the last names a character. */
+const CHARACTER_PLCS: ReadonlyMap<number, readonly [Frame, number, 'field' | 'anchor']> = new Map([
+	[2, ['main', 2, 'anchor']], [4, ['main', 30, 'anchor']], [46, ['main', 2, 'anchor']],
+	[40, ['main', 26, 'anchor']], [41, ['headers', 26, 'anchor']],
+	[16, ['main', 2, 'field']], [17, ['headers', 2, 'field']], [18, ['footnotes', 2, 'field']],
+	[19, ['comments', 2, 'field']], [48, ['endnotes', 2, 'field']], [57, ['textboxes', 2, 'field']],
+	[59, ['headerTextboxes', 2, 'field']],
+] as const);
+
+/** CPs that partition a story into sections, notes, header stories or text boxes. The flag allows empty items. */
+const PARTITION_PLCS: ReadonlyMap<number, readonly [Frame, number, boolean]> = new Map([
+	[6, ['main', 12, false]], [3, ['footnotes', 0, false]], [5, ['comments', 0, false]], [47, ['endnotes', 0, false]],
+	[11, ['headers', 0, true]], [54, ['main', 12, false]],
+	[56, ['textboxes', 22, false]], [58, ['headerTextboxes', 22, false]],
+	[75, ['textboxes', 6, false]], [76, ['headerTextboxes', 6, false]],
+] as const);
+
+/** Bookmark pairs: start index, limit index, start data size, limit data size. */
+const BOOKMARK_PLCS: ReadonlyArray<readonly [number, number, number, number]> = [
+	[22, 23, 4, 0], [42, 43, 4, 0], [115, 117, 6, 4], [121, 122, 6, 4], [124, 125, 4, 0], [138, 139, 10, 8], [142, 143, 6, 0],
+];
+
+/** Proofing state per text range (spelling, grammar, language detection, smart tags): SPLS values. */
+const PROOFING_PLCS = [55, 90, 98, 132] as const;
+const SPLF_DIRTY = 3;
+
+/** Grammar cookies: positions only, duplicates allowed. */
+const COOKIE_PLCS: ReadonlyMap<number, number> = new Map([[101, 16], [116, 10]]);
+
+const SUMMARY_PLC = 89;
+const SELECTION = 30;
+const TABLE_CHARACTER_CACHE = 93;
+const TEXT_SERVICES = 110;
+
+/** Deprecated layout, numbering, author-filter and undo caches ("SHOULD be ignored"): unlinked by a text change. */
+const CACHES = new Set([
+	8, 63, 64, 65, 66, 67, 68, 77, 78, 79, 80, 81, 82, 86, 88, 92, 102, 103, 104, 105, 106, 107, 119,
+	128, 129, 130, 133, 134, 135, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163,
+]);
+
+/** Tables without character positions, tables handled by their owner (CLX, PlcBte), and pairs the format ignores. */
+const INDEPENDENT = new Set([
+	0, 1, 9, 12, 13, 15, 21, 24, 27, 28, 29, 31, 32, 33, 36, 37, 44, 50, 51, 52, 53, 60, 61, 62, 70, 71, 72, 73, 74, 83, 84, 85,
+	87, 91, 94, 95, 96, 97, 99, 100, 109, 111, 112, 113, 114, 118, 120, 123, 126, 127, 136, 137, 140, 141, 144, 181, 182,
+]);
+
+/** Pairs whose fields are not pointers to a table ([MS-DOC]: undefined, ignored, or a timestamp). */
+export const NOT_A_TABLE: ReadonlySet<number> = new Set([0, 87, 95, 181, 182]);
+
+interface RawPlc {
+	cps: number[];
+	data: Uint8Array[];
+}
+
+function readPlc(ctx: StoryContext, index: number, size: number): RawPlc | undefined {
+	const at = ctx.pair(index);
+	if (at.lcb === 0) return undefined;
+	if (at.lcb < 4 || at.fc > ctx.table.length - at.lcb || (at.lcb - 4) % (4 + size)) refuse(`invalid-table-${index}`);
+	const n = (at.lcb - 4) / (4 + size);
+	if (n > ctx.limits.maxEntries) refuse('resource-limit');
+	const view = new DataView(ctx.table.buffer, ctx.table.byteOffset + at.fc, at.lcb);
+	const cps = Array.from({ length: n + 1 }, (_, i) => view.getInt32(i * 4, true));
+	const start = at.fc + (n + 1) * 4;
+	return { cps, data: Array.from({ length: n }, (_, i) => ctx.table.slice(start + i * size, start + (i + 1) * size)) };
+}
+
+function writePlc(plc: RawPlc, size: number): Uint8Array {
+	const out = new Uint8Array(plc.cps.length * 4 + plc.data.length * size);
+	const view = new DataView(out.buffer);
+	plc.cps.forEach((cp, i) => view.setInt32(i * 4, cp, true));
+	plc.data.forEach((d, i) => out.set(d, plc.cps.length * 4 + i * size));
+	return out;
+}
+
+/** The edit relative to a table's frame, or undefined when the table lies in another story. */
+function relative(ctx: StoryContext, frame: Frame, edit: CpEdit): CpEdit | undefined {
+	if (frame === 'document') return edit;
+	if (frame !== edit.story) return undefined;
+	return { ...edit, at: edit.at - ctx.extents[frame].start };
+}
+
+/** Shift an ignored final CP without letting it overflow or fall below its predecessor. */
+function shiftLast(cp: number, edit: CpEdit, floor: number): number {
+	const moved = cp >= edit.at + edit.removed ? cp + edit.inserted - edit.removed : cp;
+	return Math.max(moved > 0x7fffffff ? cp : moved, floor);
+}
+
+function mapCharacters(plc: RawPlc, e: CpEdit, kind: 'field' | 'anchor'): RawPlc {
+	const out: RawPlc = { cps: [], data: [] };
+	const delta = e.inserted - e.removed;
+	for (let i = 0; i < plc.data.length; i++) {
+		const cp = plc.cps[i]!;
+		if (cp >= e.at && cp < e.at + e.removed) {
+			if (kind === 'anchor') refuse('reference-mark');
+			continue;
+		}
+		out.cps.push(cp < e.at ? cp : cp + delta);
+		out.data.push(plc.data[i]!);
+	}
+	out.cps.push(shiftLast(plc.cps.at(-1)!, e, (out.cps.at(-1) ?? -1) + 1));
+	return out;
+}
+
+function mapBoundary(cp: number, e: CpEdit): number {
+	if (cp <= e.at) return cp;
+	return cp >= e.at + e.removed ? cp + e.inserted - e.removed : e.at + e.inserted;
+}
+
+function mapPartition(plc: RawPlc, e: CpEdit, allowEmpty: boolean, grow = Infinity): RawPlc {
+	const n = plc.data.length || plc.cps.length - 1;
+	const cps = plc.cps.map((cp, i) => {
+		if (cp > e.at && cp < e.at + e.removed) refuse('spans-containers');
+		if (i === n) return shiftLast(cp, e, 0);
+		return cp === e.at && i > grow ? cp + e.inserted : mapBoundary(cp, e);
+	});
+	for (let i = 1; i < n; i++) {
+		if (cps[i]! < cps[i - 1]! || (!allowEmpty && cps[i] === cps[i - 1])) refuse('empty-container');
+	}
+	return { cps, data: plc.data };
+}
+
+/** Rewrite a bookmark pair. Limits are kept sorted, so the start records' limit indexes are renumbered. */
+function mapBookmarks(starts: RawPlc, limits: RawPlc, e: CpEdit, index: number, startSize: number, limitSize: number): [RawPlc, RawPlc] {
+	const n = starts.data.length;
+	// FBKF, FBKFD and FBKLD link with 16-bit indexes; BKF, BKFD and BKLD with 32-bit ones.
+	const width = startSize === 10 || (startSize === 6 && limitSize === 0) ? 4 : 2;
+	const get = (d: Uint8Array) => {
+		const v = new DataView(d.buffer, d.byteOffset, d.byteLength);
+		return width === 4 ? v.getUint32(0, true) : v.getUint16(0, true);
+	};
+	const put = (d: Uint8Array, value: number) => {
+		const copy = d.slice();
+		const v = new DataView(copy.buffer);
+		if (width === 4) v.setUint32(0, value, true);
+		else v.setUint16(0, value, true);
+		return copy;
+	};
+	const limitCount = limits.cps.length - 1;
+	const used = new Set<number>();
+	const delta = e.inserted - e.removed;
+	const end = e.at + e.removed;
+	const items = starts.data.map((d, i) => {
+		const at = get(d);
+		if (limitCount !== n || at >= limitCount || used.has(at)) refuse(`invalid-table-${index}`);
+		used.add(at);
+		const s = starts.cps[i]!;
+		const l = limits.cps[at]!;
+		if (l < s) refuse(`invalid-table-${index}`);
+		// Text put before a paragraph stays outside a bookmark that starts there; other insertions extend it.
+		const moves = e.before === true && e.removed === 0 && s === e.at;
+		const start = s < e.at || (s === e.at && !moves) ? s : s >= end ? s + delta : e.at + e.inserted;
+		const grown = index === 22 && e.growBookmark === i && l === e.at;
+		const limit = grown ? l + delta : l >= end && l > e.at ? l + delta : l < e.at ? l : Math.max(start, e.at);
+		return { start, limit, startData: d, limitData: limits.data[at], order: at };
+	});
+	const sorted = items.map((item, i) => ({ item, i })).sort((a, b) => a.item.limit - b.item.limit || a.item.order - b.item.order);
+	const place = new Map(sorted.map(({ i }, k) => [i, k]));
+	return [
+		{ cps: [...items.map((x) => x.start), starts.cps.at(-1)! + delta], data: items.map((x, i) => put(x.startData, place.get(i)!)) },
+		{
+			cps: [...sorted.map((x) => x.item.limit), limits.cps.at(-1)! + delta],
+			data: limitSize ? sorted.map((x) => put(x.item.limitData!, x.i)) : [],
+		},
+	];
+}
+
+/** Text ranges with a state: the edited paragraphs become one dirty range, the rest moves. */
+function mapProofing(plc: RawPlc, e: CpEdit): RawPlc {
+	const delta = e.inserted - e.removed;
+	const from = e.dirtyStart;
+	const to = e.dirtyEnd;
+	const last = plc.cps.at(-1)!;
+	const cps: number[] = [];
+	const data: Uint8Array[] = [];
+	const add = (cp: number, d: Uint8Array) => {
+		cps.push(cp);
+		data.push(d);
+	};
+	let resume: Uint8Array | undefined;
+	plc.data.forEach((d, i) => {
+		const cp = plc.cps[i]!;
+		if (cp < from) add(cp, d);
+		if (cp <= to) resume = d;
+	});
+	if (to + delta > from) add(from, Uint8Array.of(SPLF_DIRTY, 0));
+	if (resume && last > to && !plc.cps.slice(0, -1).includes(to)) add(to + delta, resume);
+	plc.data.forEach((d, i) => {
+		if (plc.cps[i]! >= to) add(plc.cps[i]! + delta, d);
+	});
+	const end = last >= to ? last + delta : Math.max(last, to + delta);
+	cps.push(Math.max(end, cps.at(-1) ?? 0));
+	return { cps, data };
+}
+
+function mapSummary(plc: RawPlc, e: CpEdit): RawPlc {
+	const cps = plc.cps.map((cp) => mapBoundary(cp, e));
+	const out: RawPlc = { cps: [], data: [] };
+	plc.data.forEach((d, i) => {
+		if (cps[i + 1]! <= cps[i]!) return;
+		out.cps.push(cps[i]!);
+		out.data.push(d);
+	});
+	out.cps.push(cps.at(-1)!);
+	return out;
+}
+
+/** Last selection: moved with the text, dropped when the edit touches it. */
+function mapSelection(ctx: StoryContext, e: CpEdit): Uint8Array | null {
+	const at = ctx.pair(SELECTION);
+	if (at.lcb !== 36 || at.fc > ctx.table.length - 36) return null;
+	const out = ctx.table.slice(at.fc, at.fc + 36);
+	const view = new DataView(out.buffer);
+	const first = view.getInt32(4, true);
+	const limit = view.getInt32(8, true);
+	if (limit >= e.at && first <= e.at + e.removed) return null;
+	if (first > e.at) for (const field of [4, 8, 20, 28]) view.setInt32(field, view.getInt32(field, true) + e.inserted - e.removed, true);
+	return out;
+}
+
+function mapTextServices(plc: RawPlc, e: CpEdit): RawPlc {
+	return {
+		data: plc.data,
+		cps: plc.cps.map((cp, i) => {
+			const d = plc.data[i];
+			if (!d) return shiftLast(cp, e, 0);
+			const length = new DataView(d.buffer, d.byteOffset, d.byteLength).getInt32(8, true);
+			if (cp < e.at + e.removed && cp + length > e.at) refuse('text-services-data');
+			return cp >= e.at + e.removed ? cp + e.inserted - e.removed : cp;
+		}),
+	};
+}
+
+/** The cache of table characters, written in its "undefined" form ([MS-DOC] 2.8.29). */
+function undefinedTableCache(mainLength: number): Uint8Array {
+	const out = new Uint8Array(20);
+	const view = new DataView(out.buffer);
+	view.setInt32(4, mainLength, true);
+	view.setInt32(8, mainLength + 2, true);
+	out[16] = 1;
+	return out;
+}
+
+/** Rewritten table bytes by FIB pair index; `null` unlinks a stale cache. */
+export type TableUpdates = Map<number, Uint8Array | null>;
+
+/** Refuse when a populated table is of a kind the edit engine does not know. */
+export function assertKnownTables(ctx: StoryContext): void {
+	const bookmarks = new Set(BOOKMARK_PLCS.flatMap((b) => [b[0], b[1]]));
+	for (let i = 0; i < ctx.fib.fibRgFcLcbCount; i++) {
+		if (ctx.pair(i).lcb === 0 || INDEPENDENT.has(i) || CACHES.has(i) || CHARACTER_PLCS.has(i) || PARTITION_PLCS.has(i) ||
+			bookmarks.has(i) || COOKIE_PLCS.has(i) || (PROOFING_PLCS as readonly number[]).includes(i) ||
+			i === SUMMARY_PLC || i === SELECTION || i === TABLE_CHARACTER_CACHE || i === TEXT_SERVICES) continue;
+		// The remaining indexes are reserved ("MUST be zero") or the AutoText table of a glossary document.
+		refuse(`unknown-table-${i}`);
+	}
+}
+
+/** Rewrite every position table for one text change. */
+export function shiftCpTables(ctx: StoryContext, edit: CpEdit): TableUpdates {
+	assertKnownTables(ctx);
+	const out: TableUpdates = new Map();
+	for (const [index, [frame, size, kind]] of CHARACTER_PLCS) {
+		const e = relative(ctx, frame, edit);
+		const plc = e && readPlc(ctx, index, size);
+		if (plc) out.set(index, writePlc(mapCharacters(plc, e!, kind), size));
+	}
+	for (const [index, [frame, size, allowEmpty]] of PARTITION_PLCS) {
+		const e = relative(ctx, frame, edit);
+		const plc = e && readPlc(ctx, index, size);
+		if (plc) out.set(index, writePlc(mapPartition(plc, e!, allowEmpty, index === 11 ? e!.growHeader : undefined), size));
+	}
+	for (const [startIndex, limitIndex, startSize, limitSize] of BOOKMARK_PLCS) {
+		const starts = readPlc(ctx, startIndex, startSize);
+		const limits = readPlc(ctx, limitIndex, limitSize);
+		if (!starts && !limits) continue;
+		if (!starts || !limits) refuse(`invalid-table-${startIndex}`);
+		const [s, l] = mapBookmarks(starts, limits, edit, startIndex, startSize, limitSize);
+		out.set(startIndex, writePlc(s, startSize));
+		out.set(limitIndex, writePlc(l, limitSize));
+	}
+	for (const index of PROOFING_PLCS) {
+		const plc = readPlc(ctx, index, 2);
+		if (plc) out.set(index, writePlc(mapProofing(plc, edit), 2));
+	}
+	for (const [index, size] of COOKIE_PLCS) {
+		const plc = readPlc(ctx, index, size);
+		if (plc) out.set(index, writePlc({ data: plc.data, cps: plc.cps.map((cp) => mapBoundary(cp, edit)) }, size));
+	}
+	const summary = readPlc(ctx, SUMMARY_PLC, 4);
+	if (summary) out.set(SUMMARY_PLC, writePlc(mapSummary(summary, edit), 4));
+	const services = readPlc(ctx, TEXT_SERVICES, 20);
+	if (services) out.set(TEXT_SERVICES, writePlc(mapTextServices(services, edit), 20));
+	if (ctx.pair(SELECTION).lcb) out.set(SELECTION, mapSelection(ctx, edit));
+	if (ctx.pair(TABLE_CHARACTER_CACHE).lcb) {
+		const main = ctx.extents.main.length + (edit.story === 'main' ? edit.inserted - edit.removed : 0);
+		out.set(TABLE_CHARACTER_CACHE, undefinedTableCache(main));
+	}
+	for (const index of CACHES) if (ctx.pair(index).lcb) out.set(index, null);
+	return out;
+}
+
+/** Absolute CPs of characters that terminate a section, note, header story, comment or text box and must survive. */
+export function containerMarks(ctx: StoryContext): ReadonlySet<number> {
+	const out = new Set<number>();
+	for (const story of ctx.stories) out.add(story.cpEnd - 1);
+	for (const [index, [frame, size]] of PARTITION_PLCS) {
+		if (frame === 'document') continue;
+		const extent = ctx.extents[frame];
+		const plc = extent.length ? readPlc(ctx, index, size) : undefined;
+		for (const cp of plc?.cps ?? []) {
+			if (cp <= 0 || cp > extent.length) continue;
+			out.add(extent.start + cp - 1);
+			// Header stories and text boxes end with an extra empty paragraph, so the mark before it stays too.
+			if (cp > 1 && (index === 11 || index === 56 || index === 58)) out.add(extent.start + cp - 2);
+		}
+	}
+	return out;
+}

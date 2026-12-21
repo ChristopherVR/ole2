@@ -3,7 +3,7 @@
 `readDocModel(bytes, limits?)` composes the three rich Word 97-2003 readers into one block-tree model for a
 consumer that maps it to WordprocessingML. It returns `undefined` for input that is not a readable unencrypted
 `.doc`, throws `DocResourceLimitError` when a budget in `limits` is exceeded (and `Error` for an invalid limit), and
-lists recoverable damage in `warnings`. It is read-only.
+lists recoverable damage in `warnings`. It is read-only; [`DocDocument`](./formats/word.md) edits the same content.
 
 ```ts
 import { readDocModel } from '@christophervr/ole2';

@@ -1,5 +1,8 @@
 # Direct legacy Word paragraph alignment
 
+> This page describes the in-place byte patch, which is still tried first. Where it does not apply,
+> `directAlignment` now writes a new formatting record. See [Word](./formats/word.md).
+
 The typed model exposes a logical direct formatting exception on each stable
 paragraph handle:
 

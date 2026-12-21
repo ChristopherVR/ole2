@@ -3,6 +3,19 @@ import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-documen
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
 import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
+import { DocEditor, docHandles } from './doc-edit-handles.js';
+import type {
+	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditableNote,
+	DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
+} from './doc-edit-handles.js';
+import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
+import { deleteParagraph, directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
+import { paragraphAt } from './doc-edit-source.js';
+import type { EditSource } from './doc-edit-source.js';
+import { setText } from './doc-edit-text.js';
+import type { DocCharProps } from './doc-char-props.js';
+import type { DocFormatParagraph } from './doc-formatting.js';
+import type { DocParaProps } from './doc-para-props.js';
 import { readDocParagraphAlignments, writeDocParagraphAlignment } from './ole-document-doc-paragraph-format.js';
 
 /** Supported direct stored underline exceptions; styles remain unresolved. */
@@ -22,10 +35,14 @@ export interface DocCharacterRun {
 	directFontSizePoints: number | undefined;
 	directUnderline?: DocUnderline | undefined;
 	readonly sprms: readonly DocSprm[];
+	/** Formatting after defaults, styles and direct exceptions. */
+	readonly format?: Readonly<DocCharProps> | undefined;
+	/** Set or remove (`null`) any direct character formatting. Expires the handle. */
+	setFormat?(change: DocCharacterFormatChange): void;
 }
 
-/** Plain main-story paragraph text. Structural content remains readable, but
- * the setter refuses edits that the preservation-safe DOC writer cannot apply. */
+/** Main-story text up to a paragraph mark (CR). Table cell marks and section
+ * breaks stay inside the text; use `tables` to edit single cells. */
 export interface DocParagraph {
 	readonly index: number;
 	text: string;
@@ -40,33 +57,63 @@ export interface ParsedDocParagraph extends DocParagraph {
 	readonly runs: readonly DocCharacterRun[];
 	readonly styleIndex: number | undefined;
 	directAlignment: DocParagraphAlignment | undefined;
+	/** Formatting after defaults, style and direct exceptions. */
+	readonly format: Readonly<DocParaProps>;
+	readonly directFormat: Readonly<DocParaProps>;
+	setFormat(change: DocParagraphFormatChange): void;
+	/** Insert a paragraph with this paragraph's formatting; line breaks in `text` add more. */
+	insertBefore(text: string, options?: DocNewParagraphOptions): void;
+	insertAfter(text: string, options?: DocNewParagraphOptions): void;
+	remove(): void;
 }
 
 const DOC_CAPABILITIES = Object.freeze({
-	read: Object.freeze(['paragraph-text', 'character-runs', 'direct-character-formatting', 'paragraph-style-index', 'direct-paragraph-alignment', 'compound-streams']),
-	write: Object.freeze(['paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment']),
+	read: Object.freeze([
+		'paragraph-text', 'character-runs', 'direct-character-formatting', 'paragraph-style-index', 'direct-paragraph-alignment', 'compound-streams',
+		'resolved-formatting', 'stories', 'tables', 'headers-footers', 'notes', 'comments', 'text-boxes', 'fields', 'bookmarks', 'styles',
+	]),
+	write: Object.freeze([
+		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
+		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
+		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
+	]),
 	limitations: Object.freeze([
-		'Paragraph insertion, removal and embedded paragraph breaks are unsupported.',
-		'Character formatting reports direct CHPX exceptions, without resolving styles or piece PRMs.',
-		'Bold/italic setters force an absolute value in an existing exclusive understood CHPX run. Run handles expire after edits.',
-		'Underline setters replace an existing exclusive sprmCKul byte with none, single or double; inherited and other styles refuse.',
-		'Font-size setters replace an existing exclusive sprmCHps slot with 1..1638 points in exact half-point increments.',
-		'Fields, tables, objects and inherited styles are preserved where supported; their models are not editable.',
+		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
+		'Notes, comments, text boxes, sections, tables and columns cannot be created or deleted; table rows can.',
+		'Fields are never calculated. Setting a field result stores the text; Word replaces it when it updates the field.',
+		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
+		'A populated position table that MS-DOC reserves, or a glossary document, refuses text changes.',
+		'Direct formatting of one run is limited to 255 bytes and of one paragraph to about 480 bytes.',
+		'Tracked changes are kept, and edits are not themselves recorded as tracked changes.',
+		'Run handles expire after every edit. Other handles follow their item until it is deleted.',
 		'Unsupported edits and processing limits throw without changing the document.',
-		'Text uses the bounded DOC codec defaults: 16,777,216 main-story characters and 65,536 pieces or field records.',
+		'Text uses the bounded DOC codec defaults: 16,777,216 characters and 65,536 pieces or field records.',
 		'Character run inspection is bounded to 262,144 SPRM records before allocation, including shared or stale formatting runs.',
 		'Rich formatting is bounded to 65,536 physical/mapped runs and paragraph style records.',
-		'Logical paragraph alignment replaces a sole existing exclusive sprmPJc slot. Matching legacy mirrors support center/justify only, with both slots updated. Styles, legacy-only alignment, tables and opaque formatting refuse.',
 		'Paragraph alignment inspection is bounded to 262,144 SPRM records before allocation, including shared or stale formatting runs.',
 	]),
 });
 
-/** Editable legacy Word document. The paragraph collection has fixed structure;
- * text setters preserve supported formatting and commit only validated results. */
+const ALIGNMENTS = { start: 'left', center: 'center', end: 'right', justify: 'justify' } as const;
+
+/** One entry of `paragraphs`: a stable handle and where it is now (-1 once deleted). */
+interface Item {
+	index: number;
+	start: number;
+	handle: ParsedDocParagraph;
+}
+
+/** Processing limits must stop an edit, not send it to another writer. */
+const isLimit = (error: unknown) => error instanceof Error && /limit/iu.test(error.message);
+
+/** Editable legacy Word document. Collections return live
+ * handles; every edit is built on a copy, re-read, checked and then committed. */
 export class DocDocument extends Ole2DocumentBase {
 	get kind(): 'doc' { return 'doc'; }
 	get capabilities() { return DOC_CAPABILITIES; }
-	readonly #paragraphs: readonly ParsedDocParagraph[];
+	#paragraphs: readonly ParsedDocParagraph[] = [];
+	#items: readonly Item[] = [];
+	readonly #editor: DocEditor;
 	#text: readonly string[];
 	#runsCache: { revision: number; runs: readonly ParsedDocCharacterRun[] } | undefined;
 	#stylesCache: { revision: number; styles: readonly (number | undefined)[] } | undefined;
@@ -77,27 +124,146 @@ export class DocDocument extends Ole2DocumentBase {
 		const text = readOleDocParagraphs(this.getBytes());
 		if (!text) throw new Ole2DocumentError('invalid-format', 'Not a supported unencrypted DOC document');
 		this.#text = Object.freeze(text);
-		this.#paragraphs = Object.freeze(text.map((_, index) => {
-			const owner = this;
-			return Object.freeze({
-				index,
-				get text() { return owner.#text[index]!; },
-				set text(value: string) { owner.#setParagraphText(index, value); },
-				get directAlignment() {
-					try { return owner.#paragraphAlignments()[index]; }
-					catch { throw new UnsupportedOle2EditError('unsupported-formatting'); }
-				},
-				set directAlignment(value: DocParagraphAlignment | undefined) { owner.#setParagraphAlignment(index, value); },
-				get runs() { return owner.#paragraphRuns(index); },
-				get styleIndex() {
-					try { return owner.#paragraphStyles()[index]; }
-					catch { throw new UnsupportedOle2EditError('unsupported-formatting'); }
-				},
-			});
-		}));
+		const owner = this;
+		this.#editor = new DocEditor({
+			get revision() { return owner.revision; },
+			getBytes: () => owner.getBytes(),
+			commit: (bytes) => owner.#commit(bytes),
+		});
+		this.#index(text, () => undefined);
 	}
 
-	get paragraphs(): readonly ParsedDocParagraph[] { return this.#paragraphs; }
+	/** Commit engine output. The handles are matched afterwards, once the editor knows how text moved. */
+	#commit(bytes: Uint8Array): void {
+		const text = readOleDocParagraphs(bytes);
+		if (!text) throw new UnsupportedOle2EditError('invalid-document');
+		this.commitBytes(bytes);
+		this.#text = Object.freeze(text);
+	}
+
+	/** Lay out `paragraphs` for the current text, reusing the handles of paragraphs that still exist. */
+	#index(text: readonly string[], follow: (item: Item) => number | undefined): void {
+		const known = new Map<number, Item>();
+		for (const item of this.#items) {
+			const start = follow(item);
+			if (start === undefined || known.has(start)) item.start = -1;
+			else known.set(start, item);
+		}
+		let start = 0;
+		const items = text.map((t, index) => {
+			const item = known.get(start) ?? this.#item();
+			known.delete(start);
+			item.index = index;
+			item.start = start;
+			start += t.length + 1;
+			return item;
+		});
+		for (const item of known.values()) item.start = -1;
+		const same = items.length === this.#items.length && items.every((item, i) => item === this.#items[i]);
+		this.#items = items;
+		if (!same) this.#paragraphs = Object.freeze(items.map((item) => item.handle));
+	}
+
+	/** Run an edit and match the handles to the new text. */
+	#edit(operation: (src: EditSource) => ReturnType<typeof replaceText>): void {
+		this.#sync();
+		this.#editor.apply(operation);
+		this.#sync();
+	}
+
+	#follow(revision: number): void {
+		this.#index(this.#text, (item) => (item.start < 0 ? undefined : this.#editor.followStart(item.start, revision)));
+	}
+
+	#item(): Item {
+		const owner = this;
+		const live = () => {
+			owner.#sync();
+			if (item.start < 0) throw new UnsupportedOle2EditError('stale-paragraph');
+			return item.index;
+		};
+		/** First and last paragraph of the text: more than one when it holds table cells or a section break. */
+		const range = (src: EditSource): readonly [DocFormatParagraph, DocFormatParagraph] => {
+			const index = live();
+			return [paragraphAt(src, item.start), paragraphAt(src, item.start + owner.#text[index]!.length)];
+		};
+		const handle: ParsedDocParagraph = Object.freeze({
+			get index() { return live(); },
+			get text() { return owner.#text[live()]!; },
+			set text(value: string) { owner.#setParagraphText(live(), value); },
+			get directAlignment() {
+				const index = live();
+				try { return owner.#paragraphAlignments()[index]; }
+				catch { throw new UnsupportedOle2EditError('unsupported-formatting'); }
+			},
+			set directAlignment(value: DocParagraphAlignment | undefined) { owner.#setParagraphAlignment(live(), value); },
+			get runs() { return owner.#paragraphRuns(live()); },
+			get styleIndex() {
+				const index = live();
+				try { return owner.#paragraphStyles()[index]; }
+				catch { throw new UnsupportedOle2EditError('unsupported-formatting'); }
+			},
+			get format() { return owner.#editor.read((src) => Object.freeze({ ...range(src)[0].props })); },
+			get directFormat() { return owner.#editor.read((src) => Object.freeze(directParagraphProps(src, range(src)[0]))); },
+			setFormat(change: DocParagraphFormatChange) {
+				owner.#edit((src) => formatParagraphs(src, range(src)[0].cpStart, range(src)[1].cpEnd, change));
+			},
+			insertBefore(text: string, options: DocNewParagraphOptions = {}) { owner.#edit((src) => insertParagraphBefore(src, range(src)[0], text, options)); },
+			insertAfter(text: string, options: DocNewParagraphOptions = {}) { owner.#edit((src) => insertParagraphAfter(src, range(src)[1], text, options)); },
+			remove() {
+				owner.#edit((src) => {
+					const [first, last] = range(src);
+					if (first !== last) throw new UnsupportedOle2EditError('table-mark');
+					return deleteParagraph(src, first);
+				});
+			},
+		});
+		const item: Item = { index: 0, start: 0, handle };
+		return item;
+	}
+
+	/** Main-story paragraphs in order. Handles of paragraphs that still exist are the same objects after an edit. */
+	get paragraphs(): readonly ParsedDocParagraph[] { this.#sync(); return this.#paragraphs; }
+
+	/** Revision {@link paragraphs} was last matched to; handles from other collections can edit in between. */
+	#synced = 0;
+	#sync(): void {
+		if (this.#synced === this.revision) return;
+		const from = this.#synced;
+		this.#synced = this.revision;
+		this.#follow(from);
+	}
+
+	/** Every non-empty story: main text, footnotes, headers, comments, endnotes and text boxes. */
+	get stories(): readonly DocEditableContainer[] { return docHandles.stories(this.#editor); }
+	/** Outermost tables of all stories; nested tables hang off their cells. */
+	get tables(): readonly DocEditableTable[] { return docHandles.tables(this.#editor); }
+	/** Six slots per section, also when the section has no header or footer of its own. */
+	get headersFooters(): readonly DocEditableHeaderFooter[] { return docHandles.headersFooters(this.#editor); }
+	get footnotes(): readonly DocEditableNote[] { return docHandles.notes(this.#editor, 'footnotes'); }
+	get endnotes(): readonly DocEditableNote[] { return docHandles.notes(this.#editor, 'endnotes'); }
+	get comments(): readonly DocEditableComment[] { return docHandles.comments(this.#editor); }
+	get textBoxes(): readonly DocEditableTextBox[] { return docHandles.textBoxes(this.#editor); }
+	get fields(): readonly DocEditableField[] { return docHandles.fields(this.#editor); }
+	get bookmarks(): readonly DocEditableBookmark[] { return docHandles.bookmarks(this.#editor); }
+	get styles(): readonly DocEditableStyle[] { return docHandles.styles(this.#editor); }
+
+	/** Replace absolute CPs `[cpStart, cpEnd)`, inside one story, with text of any length. `\r` or `\n` starts a paragraph. */
+	replaceRange(cpStart: number, cpEnd: number, text: string): void {
+		this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
+	}
+	/** Set or remove direct character formatting on absolute CPs `[cpStart, cpEnd)` of one story. */
+	formatRange(cpStart: number, cpEnd: number, change: DocCharacterFormatChange): void {
+		this.#edit((src) => formatCharacters(src, cpStart, cpEnd, change));
+	}
+	/** Set or remove direct paragraph formatting on every paragraph `[cpStart, cpEnd)` touches. */
+	formatParagraphs(cpStart: number, cpEnd: number, change: DocParagraphFormatChange): void {
+		this.#edit((src) => formatParagraphs(src, cpStart, cpEnd, change));
+	}
+	/** Add a bookmark over absolute CPs `[cpStart, cpEnd)` of one story. */
+	addBookmark(name: string, cpStart: number, cpEnd: number = cpStart): DocEditableBookmark {
+		return docHandles.addBookmark(this.#editor, name, cpStart, cpEnd);
+	}
 
 	#paragraphAlignments(): readonly (DocParagraphAlignment | undefined)[] {
 		if (this.#alignmentsCache?.revision !== this.revision)
@@ -107,9 +273,20 @@ export class DocDocument extends Ole2DocumentBase {
 
 	#setParagraphAlignment(index: number, value: DocParagraphAlignment | undefined): void {
 		if (typeof value !== 'string') throw new UnsupportedOle2EditError('invalid-formatting');
+		if (!Object.hasOwn(ALIGNMENTS, value)) throw new UnsupportedOle2EditError('invalid-formatting');
 		let bytes: Uint8Array;
 		try { bytes = writeDocParagraphAlignment(this.getBytes(), index, value); }
-		catch (error) { throw new UnsupportedOle2EditError(error instanceof Error ? error.message : 'unsupported-formatting'); }
+		catch (error) {
+			if (isLimit(error)) throw new UnsupportedOle2EditError((error as Error).message);
+			// No exclusive operand to overwrite: write a new exception instead.
+			const { start } = this.#items[index]!;
+			this.#edit((src) => {
+				const outcome = formatParagraphs(src, start, start + this.#text[index]!.length + 1, { alignment: ALIGNMENTS[value] });
+				if (readDocParagraphAlignments(outcome.bytes)[index] !== value) throw new UnsupportedOle2EditError('opaque-formatting');
+				return outcome;
+			});
+			return;
+		}
 		const text = readOleDocParagraphs(bytes), alignments = readDocParagraphAlignments(bytes);
 		if (!text || text.length !== this.#text.length || text.some((t, i) => t !== this.#text[i]) || alignments[index] !== value)
 			throw new UnsupportedOle2EditError('invalid-document');
@@ -141,7 +318,19 @@ export class DocDocument extends Ole2DocumentBase {
 					if (flag === 'underline' ? typeof value !== 'string' : flag === 'size' ? typeof value !== 'number' : typeof value !== 'boolean') throw new UnsupportedOle2EditError('invalid-formatting');
 					let bytes: Uint8Array;
 					try { bytes = flag === 'underline' ? writeDocCharacterRunUnderline(owner.getBytes(), cpStart, cpEnd, value as DocUnderline) : flag === 'size' ? writeDocCharacterRunFontSize(owner.getBytes(), cpStart, cpEnd, value as number) : writeDocCharacterRunFlag(owner.getBytes(), cpStart, cpEnd, flag, value as boolean); }
-					catch (error) { throw new UnsupportedOle2EditError(error instanceof Error ? error.message : 'unsupported-formatting'); }
+					catch (error) {
+						const reason = error instanceof Error ? error.message : 'unsupported-formatting';
+						if (reason === 'invalid-formatting' || isLimit(error)) throw new UnsupportedOle2EditError(reason);
+						// No exclusive operand to overwrite: write a new exception for exactly this run.
+						const key = ({ bold: 'directBold', italic: 'directItalic', size: 'directFontSizePoints', underline: 'directUnderline' } as const)[flag];
+						owner.#edit((src) => {
+							const outcome = formatCharacters(src, cpStart, cpEnd, { [flag === 'size' ? 'sizePt' : flag]: value });
+							// Properties this handle cannot decode would keep hiding the value; `setFormat` accepts them.
+							if (readDocCharacterRuns(outcome.bytes).find((r) => r.cpStart <= cpStart && r.cpEnd > cpStart)?.[key] !== value) throw new UnsupportedOle2EditError('opaque-formatting');
+							return outcome;
+						});
+						bytes = owner.getBytes();
+					}
 					const text = readOleDocParagraphs(bytes);
 					if (!text || text.length !== owner.#text.length || text.some((t, i) => t !== owner.#text[i])) throw new UnsupportedOle2EditError('invalid-document');
 					readDocCharacterRuns(bytes); // Revalidate the candidate before the atomic commit.
@@ -149,10 +338,18 @@ export class DocDocument extends Ole2DocumentBase {
 					if (flag === 'bold') bold = value as boolean; else if (flag === 'italic') italic = value as boolean; else if (flag === 'underline') underline = value as DocUnderline; else size = value as number;
 					const opcode = flag === 'bold' ? 0x0835 : flag === 'italic' ? 0x0836 : flag === 'underline' ? 0x2a3e : 0x4a43;
 					const operand = flag === 'size' ? [(value as number) * 2 & 255, (value as number) * 2 >>> 8] : flag === 'underline' ? [value === 'none' ? 0 : value === 'single' ? 1 : 3] : [Number(value)];
-					sprms = Object.freeze(sprms.map((p) => p.opcode === opcode ?
-						Object.freeze({ opcode: p.opcode, operand: Object.freeze(operand) }) : p));
+					const written = Object.freeze({ opcode, operand: Object.freeze(operand) });
+					sprms = Object.freeze(sprms.some((p) => p.opcode === opcode) ? sprms.map((p) => (p.opcode === opcode ? written : p)) : [...sprms, written]);
 				};
 				return Object.freeze({ cpStart, cpEnd, text: run.text.slice(cpStart - run.cpStart, cpEnd - run.cpStart), get directFontSizePoints() { return size; }, set directFontSizePoints(value: number | undefined) { set('size', value); }, get sprms() { return sprms; },
+					get format() {
+						if (owner.revision !== revision) throw new UnsupportedOle2EditError('stale-run');
+						return owner.#editor.read((src) => paragraphAt(src, cpStart).runs.find((r) => cpStart >= r.cpStart && cpStart < r.cpEnd)?.props);
+					},
+					setFormat(change: DocCharacterFormatChange) {
+						if (owner.revision !== revision) throw new UnsupportedOle2EditError('stale-run');
+						owner.formatRange(cpStart, cpEnd, change);
+					},
 					get directBold() { return bold; }, set directBold(value: boolean | undefined) { set('bold', value); },
 					get directUnderline() { return underline; }, set directUnderline(value: DocUnderline | undefined) { set('underline', value); },
 					get directItalic() { return italic; }, set directItalic(value: boolean | undefined) { set('italic', value); },
@@ -166,14 +363,30 @@ export class DocDocument extends Ole2DocumentBase {
 
 	#setParagraphText(index: number, value: string): void {
 		if (typeof value !== 'string') throw new UnsupportedOle2EditError('invalid-text');
-		if (/[\r\n]/u.test(value)) throw new UnsupportedOle2EditError('paragraph-structure');
-		if (value === this.#text[index]) return;
-		const result = tryWriteOleDocParagraphEdit(this.getBytes(), index, value);
-		if (result.status !== 'edited') throw new UnsupportedOle2EditError(result.reason);
-		const text = readOleDocParagraphs(result.bytes);
+		const old = this.#text[index]!;
+		if (value === old) return;
+		const { start } = this.#items[index]!;
+		// Text that fits its place is patched in place, which leaves every table and formatting page as it was.
+		const patch = value.length === old.length && !/[\r\n]/u.test(value) ? tryWriteOleDocParagraphEdit(this.getBytes(), index, value) : undefined;
+		if (patch?.status === 'edited' && patch.strategy === 'preserved-runs') return this.#commitLegacy(patch.bytes, index, value);
+		try {
+			this.#editor.source();
+		} catch (error) {
+			// Another part of the file is unreadable to the model; the narrow writer checks what it needs itself.
+			const result = /[\r\n]/u.test(value) ? undefined : tryWriteOleDocParagraphEdit(this.getBytes(), index, value);
+			if (result?.status !== 'edited') throw error;
+			this.#commitLegacy(result.bytes, index, value);
+			this.#editor.record(start, old.length, value.length);
+			return;
+		}
+		this.#edit((src) => setText(src, start, start + old.length, value));
+	}
+
+	#commitLegacy(bytes: Uint8Array, index: number, value: string): void {
+		const text = readOleDocParagraphs(bytes);
 		if (!text || text.length !== this.#text.length || text[index] !== value)
 			throw new UnsupportedOle2EditError('invalid-document');
-		this.commitBytes(result.bytes);
+		this.commitBytes(bytes);
 		this.#text = Object.freeze(text);
 	}
 }

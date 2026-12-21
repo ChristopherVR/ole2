@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { expectRefused, expectWritten } from './doc-edit-assert.js';
 import { DocDocument } from '../src/doc-document.js';
 import { parseDoc } from '../src/index.js';
 import { UnsupportedOle2EditError } from '../src/ole2-document-base.js';
@@ -104,13 +105,13 @@ describe('exclusive direct DOC font size', () => {
 		expect(doc.paragraphs[1]!.runs[0]!.directFontSizePoints).toBe(13.5);
 	});
 
-	it('refuses inherited, malformed, duplicate, opaque and shared operands transactionally', () => {
-		for (const input of [original(), prepared('invalid-old'), prepared('duplicate'), prepared('opaque'), prepared('shared')]) {
-			const doc = new DocDocument(input);
-			expect(() => { doc.paragraphs[1]!.runs[0]!.directFontSizePoints = 13.5; }).toThrow(UnsupportedOle2EditError);
-			expect(doc.serialize()).toStrictEqual(input);
-			expect(doc.dirty).toBe(false);
+	it('writes a new exception where the operand is inherited, invalid or shared, and refuses broken or opaque ones', () => {
+		for (const input of [original(), prepared('invalid-old'), prepared('shared')]) {
+			const text = new DocDocument(input).paragraphs[1]!.runs[0]!.text;
+			expectWritten(input, 1, (doc) => { doc.paragraphs[1]!.runs[0]!.directFontSizePoints = 13.5; },
+				(doc) => doc.paragraphs[1]!.runs.find((r) => r.text === text)?.directFontSizePoints, 13.5);
 		}
+		for (const variant of ['duplicate', 'opaque']) expectRefused(prepared(variant), (doc) => { doc.paragraphs[1]!.runs[0]!.directFontSizePoints = 13.5; });
 	});
 
 	it('bounds direct helper inputs before parsing and refuses partial logical runs', () => {
