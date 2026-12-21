@@ -1,28 +1,19 @@
 /**
- * Adding and deleting shapes.
+ * Deleting shapes together with everything that refers to them.
  *
  * @module ppt/edit/shape-structure
  */
 
-import { OA, RT } from '../record-types.js';
-import { ByteWriter } from '../writer/byte-writer.js';
-import { allShapes, forgetShapes, newShapeId } from './drawing-ids.js';
+import { OA } from '../record-types.js';
+import { allShapes, forgetShapes } from './drawing-ids.js';
+import { releaseLinks } from './links.js';
 import { entryOf, LIST_SLIDES, outlineReference, removeOutlineText } from './outline.js';
 import { releasePictures } from './pictures.js';
 import { PPT10, readTag } from './prog-tags.js';
-import { atom, childOf, childrenOf, container, patched, viewOf, walk, type PptNode } from './record-node.js';
+import { childOf, childrenOf, patched, viewOf, walk, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
-import { PROP, setComplexProp, setProps } from './shape-props.js';
-import {
-	drawingOf,
-	findShape,
-	FSP,
-	patriarchOf,
-	shapeIdOf,
-	writeAnchor,
-	type Rect,
-} from './shape-tree.js';
-import { encodeText, refuse } from './text-body.js';
+import { drawingOf, findShape, shapeIdOf } from './shape-tree.js';
+import { refuse } from './text-body.js';
 
 const RT_ANIMATION_INFO = 0x1014;
 const RT_VISUAL_SHAPE = 0x2afb;
@@ -45,6 +36,21 @@ export function* shapeReferences(records: readonly PptNode[]): Generator<{ node:
 export function connectorRules(sheet: PptNode): PptNode[] {
 	const solver = childOf(drawingOf(sheet), OA.SolverContainer);
 	return solver ? childrenOf(solver, CONNECTOR_RULE).filter((rule) => rule.data?.length === 24) : [];
+}
+
+/** Whether an effect or a build refers to a shape or one of its members. */
+export function isAnimated(sheet: PptNode, unit: PptNode): boolean {
+	const shapes = [...allShapes(unit)];
+	const ids = new Set(shapes.map(shapeIdOf));
+	return (
+		shapes.some((shape) => {
+			const client = childOf(shape, OA.ClientData);
+			return client !== undefined && childOf(client, RT_ANIMATION_INFO) !== undefined;
+		}) ||
+		[...shapeReferences(readTag(sheet, PPT10) ?? [])].some(({ node, at }) =>
+			ids.has(viewOf(node.data!).getUint32(at, true)),
+		)
+	);
 }
 
 export function deleteShape(session: EditSession, sheetId: number, shapeId: number): void {
@@ -99,41 +105,5 @@ export function deleteShape(session: EditSession, sheetId: number, shapeId: numb
 	}
 	releasePictures(document, shapes);
 	forgetShapes(document, sheet, shapes.length);
-}
-
-/** Append a text box above the existing shapes and return its identifier. */
-export function addTextBox(
-	session: EditSession,
-	sheetId: number,
-	bounds: Rect,
-	text: string,
-	name: string | undefined,
-): number {
-	const sheet = session.edit(sheetId, 'Slide');
-	const document = session.editDocument();
-	const id = newShapeId(document, sheet);
-	const fsp = new ByteWriter().u32(id).u32(FSP.hasAnchor | FSP.hasType).toBytes();
-	const header = atom(RT.TextHeaderAtom, new ByteWriter().u32(4).toBytes());
-	const wide = /[^\u0000-\u00ff]/u.test(text);
-	const shape = container(OA.SpContainer, [
-		atom(OA.FSP, fsp, 202, 2),
-		{
-			...container(OA.ClientTextbox, [
-				header,
-				...(text ? [atom(wide ? RT.TextCharsAtom : RT.TextBytesAtom, encodeText(text, wide))] : []),
-			]),
-			version: 0,
-		},
-	]);
-	setProps(
-		shape,
-		new Map([
-			[PROP.fillFlags, 0x100000],
-			[PROP.lineFlags, 0x80000],
-		]),
-	);
-	setComplexProp(shape, PROP.name, new ByteWriter().utf16(`${name ?? `TextBox ${id & 0x3ff}`}\0`).toBytes());
-	writeAnchor(shape, bounds, false);
-	patriarchOf(sheet).children!.push(shape);
-	return id;
+	releaseLinks(session, shapes);
 }

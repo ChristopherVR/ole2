@@ -3,6 +3,7 @@ import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { readPptIndexedTexts, PptTextError, type PptTextAtom } from './legacy-ppt-text.js';
 import { readRecordOrThrow, type PptRecord } from './legacy-ppt-record-stream.js';
 import { buildPersistDirectory } from './ppt/persist-directory.js';
+import { complexSize } from './ppt/edit/shape-props.js';
 import { OA, RT, HEADER_TOKEN_ENCRYPTED } from './legacy-ppt-record-types.js';
 
 export interface PptShapeReadLimits { maxRecords?: number; maxShapes?: number; maxProperties?: number; maxNameChars?: number; maxTextBytes?: number }
@@ -156,11 +157,12 @@ export function readPptSheetShapes(view: DataView, slideRecord: PptRecord, texts
 						if (id === 0x3a9) shape.mirrored = true;
 						if (id === 4) shape.rotation = view.getInt32(at + 2, true) / 65536;
 						if (packed & 0x8000) {
-							if (value > rec.dataOffset + rec.recLen - complexOffset) throw new PptTextError('corrupt', 'Shape complex property exceeds record');
+							const size = complexSize(view, id, complexOffset, value, rec.dataOffset + rec.recLen);
+							if (size > rec.dataOffset + rec.recLen - complexOffset) throw new PptTextError('corrupt', 'Shape complex property exceeds record');
 							if (id === 0x380 && value >= 2 && value % 2 === 0 && view.getUint16(complexOffset + value - 2, true) === 0) {
 								let name = ''; for (let p = 0; p < value - 2; p += 2) name += String.fromCharCode(view.getUint16(complexOffset + p, true)); shape.name = name;
 							}
-							complexOffset += value;
+							complexOffset += size;
 						}
 					}
 					if (complexOffset !== rec.dataOffset + rec.recLen) propertyAmbiguity = tableAmbiguity = true;

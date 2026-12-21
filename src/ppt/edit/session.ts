@@ -34,6 +34,9 @@ export class EditSession {
 	read(persistId: number): PptNode {
 		return this.#changes.get(persistId) ?? this.pkg.object(persistId);
 	}
+	has(persistId: number): boolean {
+		return this.#changes.has(persistId) || (!this.#removed.has(persistId) && this.pkg.directory.has(persistId));
+	}
 	/** Tree of an object that will be written back. */
 	edit(persistId: number, what = 'Edited'): PptNode {
 		const node = this.read(persistId);

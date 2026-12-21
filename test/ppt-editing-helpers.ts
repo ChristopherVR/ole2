@@ -49,7 +49,7 @@ export function expectRefusal(document: PptDocument, edit: () => unknown, reason
 	const before = document.serialize();
 	const { dirty, revision } = document;
 	expect(edit).toThrow(reason);
-	expect(document.serialize()).toEqual(before);
+	expect(Buffer.compare(document.serialize(), before)).toBe(0);
 	expect([document.dirty, document.revision]).toEqual([dirty, revision]);
 }
 

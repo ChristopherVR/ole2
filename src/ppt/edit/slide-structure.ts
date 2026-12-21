@@ -8,6 +8,7 @@ import { PptParseError } from '../record-stream.js';
 import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { allShapes, forgetDrawing, newShapeId, renumberDrawing } from './drawing-ids.js';
+import { releaseLinks } from './links.js';
 import {
 	entryOf,
 	entryRecords,
@@ -95,6 +96,7 @@ function dropSheet(session: EditSession, document: PptNode, entry: ListEntry): v
 	forgetDrawing(document, sheet);
 	removeEntry(document, entry);
 	session.remove(entry.persistId);
+	releaseLinks(session, [sheet]);
 }
 
 /** Copy a sheet's tree with identifiers of its own. */

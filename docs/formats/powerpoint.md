@@ -30,8 +30,23 @@ Replaced and deleted content stays in the earlier save. Call `document.compact()
 `slide.texts`, `shape.texts`, `notes.texts` and `master.texts` hold text wherever the file stores it: in the shape, or in the outline with the shape pointing at it.
 
 - `text.text = value` and `text.replaceText(start, end, value)` accept any length. Paragraphs are separated by `\r`, line breaks are `\v`. Text is widened to UTF-16 when needed, and formatting, language runs, field positions and link ranges move along.
-- Field markers cannot be replaced. Removing a hyperlink or bookmark range needs `{ removeAnchors: true }`.
+- Replacing text that holds a field, or a whole hyperlink or bookmark range, needs `{ removeAnchors: true }`.
 - `shape.text` also works on a shape that has no text yet.
+
+### Links and fields
+
+```ts
+const box = slide.addTextBox({ bounds: { x: 320, y: 2400, width: 3200, height: 320 }, text: 'See the site. Page ' });
+const text = box.texts[0]!;
+text.setLink(8, 12, { type: 'url', url: 'https://example.com/#news', tooltip: 'Opens the news page' });
+text.insertField(19, { kind: 'slideNumber' });
+box.setLink({ type: 'action', action: 'nextSlide' }, 'hover');
+slide.setHeaderFooter({ slideNumber: true, footer: 'Internal', date: { format: 2 } });
+```
+
+- `text.links` and `text.setLink(start, end, link, trigger?)` work on ranges; `shape.link`, `shape.hoverLink` and `shape.setLink(link, trigger?)` on whole shapes. Link types are `url`, `email`, `file`, `slide`, `action` (next, previous, first, last, last viewed, end show), `program`, `macro` and `customShow`. Pass `undefined` to remove a link.
+- `text.fields`, `insertField`, `replaceField` and `removeField` handle slide numbers, dates, headers and footers. A field stands for the single character at its position. A `date` takes one of PowerPoint's formats (0 to 13), a `formattedDate` its own pattern.
+- `slide.headerFooter` and `slide.setHeaderFooter(change)` turn the slide's date, number and footer on or off. If the master does not draw an item itself, its placeholder is copied to the slide, as newer PowerPoint versions do.
 
 ## Formatting
 
@@ -47,8 +62,37 @@ Each value is available as stored (`direct`) and with master and document defaul
 Coordinates are master units, 576 per inch (eight per point).
 
 - `bounds` uses the shape's own coordinate space; `absoluteBounds` and `absoluteRotation` are slide coordinates, also inside groups. Both bounds are writable, as are `rotation`, `flipHorizontal` and `flipVertical`.
-- `fill`, `line`, `setFill` and `setLine` cover visibility, solid colour, opacity, width and dash.
-- `slide.addTextBox({ bounds, text, name })` and `shape.delete()`. Deleting a shape also removes its connector rules and outline text.
+- `fill`, `line`, `setFill` and `setLine` cover visibility, colour, opacity, width, dash and arrowheads. `setFill` also takes a `gradient` (linear or rectangular, 2 to 100 stops), one of PowerPoint's 48 `pattern` names, or a `picture`, stretched or tiled.
+- `name`, `description` (alternative text) and `adjustments` are writable.
+- `zOrder`, `bringToFront()` and `sendToBack()` restack a shape within its slide or group.
+- `shape.delete()` also removes connector rules and outline text that belong to the shape.
+
+New objects go in front of the others:
+
+```ts
+const slide = document.addSlide();
+const start = slide.addShape({
+  type: 'roundedRectangle',
+  bounds: { x: 320, y: 480, width: 1200, height: 480 },
+  text: 'Start',
+  fill: { gradient: { angle: 45, stops: [{ position: 0, color: { rgb: 'DDEBF7' } }, { position: 1, color: { rgb: '2E75B6' } }] } },
+});
+const end = slide.addShape({ type: 'ellipse', bounds: { x: 2600, y: 480, width: 1200, height: 480 }, text: 'End' });
+slide.addConnector({
+  kind: 'straight',
+  from: { shapeId: start.shapeId, site: 3 },
+  to: { shapeId: end.shapeId, site: 2 },
+  line: { widthPoints: 2, end: { type: 'triangle' } },
+});
+slide.addPicture({ data: pngBytes, bounds: { x: 320, y: 1400, width: 1280, height: 720 }, crop: { left: 0.1 }, description: 'Site photo' });
+const pair = slide.group([start, end], 'Flow');
+pair.rotation = 15;
+```
+
+- `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, BMP, EMF, placeable WMF) and `slide.addConnector`.
+- Connection sites count counterclockwise from the top: four on rectangles, diamonds, text boxes and pictures, eight on ellipses. Give a position for other shapes.
+- `slide.group(shapes, name)` and `group.ungroup()` keep every member where it is on the slide.
+- `shape.crop` and `shape.setCrop(change)` give the fraction of the image cut from each side.
 
 ### OOXML copies
 
@@ -62,9 +106,10 @@ PowerPoint 2007 and later can store an OOXML copy next to a shape's binary recor
 
 ## Limits
 
-- Hyperlinks, pictures, tables and charts cannot be inserted. Only solid fills can be written.
+- Tables and charts cannot be inserted.
+- PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Animated shapes cannot be deleted, and slides with embedded, linked or media objects cannot be duplicated.
-- `absoluteBounds` cannot be set inside a rotated or flipped group.
+- `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.
 - Charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
 - Encrypted PPT cannot produce a model.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.

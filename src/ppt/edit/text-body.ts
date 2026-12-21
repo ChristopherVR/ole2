@@ -12,7 +12,7 @@
 import { PptParseError } from '../record-stream.js';
 import { RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
-import { atom, viewOf, type PptNode } from './record-node.js';
+import { atom, cloneNode, viewOf, type PptNode } from './record-node.js';
 import {
 	attachProp9,
 	cfKey,
@@ -39,8 +39,69 @@ import {
 
 export const RT_TEXT_RULER = 0x0fa6;
 const RT_TEXT_BOOKMARK = 0x0fa7;
-/** Slide number, date, header, footer and RTF date markers all start with a position. */
-const FIELD_ATOMS = new Set([0x0fd8, 0x0ff7, 0x0ff8, 0x0ff9, 0x0ffa, 0x1015]);
+/** Markers of generated text; each starts with the position of its placeholder character. */
+const FIELD_TYPES = {
+	slideNumber: 0x0fd8,
+	date: 0x0ff7,
+	/** The date chosen for the slide's date placeholder. */
+	placeholderDate: 0x0ff8,
+	header: 0x0ff9,
+	footer: 0x0ffa,
+	/** A date with its own format string. */
+	formattedDate: 0x1015,
+} as const;
+const FIELD_ATOMS = new Set<number>(Object.values(FIELD_TYPES));
+const DATE_FORMATS = 14;
+export type PptFieldKind = keyof typeof FIELD_TYPES;
+export interface PptField {
+	readonly kind: PptFieldKind;
+	/** PowerPoint's date format list, 0 to 13; only for kind 'date'. */
+	readonly format?: number;
+	/** Picture string such as 'yyyy-MM-dd'; only for kind 'formattedDate'. */
+	readonly pattern?: string;
+}
+export interface PptTextField extends PptField {
+	/** Position of the placeholder character in the text. */
+	readonly position: number;
+}
+function readField(node: PptNode): PptTextField | undefined {
+	const kind = (Object.keys(FIELD_TYPES) as PptFieldKind[]).find((key) => FIELD_TYPES[key] === node.type);
+	const data = node.data;
+	if (!kind || !data || data.length < 4) return undefined;
+	const view = viewOf(data);
+	let pattern = '';
+	for (let at = 4; kind === 'formattedDate' && at + 1 < data.length && view.getUint16(at, true); at += 2)
+		pattern += String.fromCharCode(view.getUint16(at, true));
+	return Object.freeze({
+		position: view.getInt32(0, true),
+		kind,
+		...(kind === 'date' && data.length > 4 ? { format: data[4]! } : {}),
+		...(kind === 'formattedDate' ? { pattern } : {}),
+	});
+}
+function fieldAtom(position: number, field: PptField): PptNode {
+	if (typeof field !== 'object' || field === null || !Object.hasOwn(FIELD_TYPES, field.kind)) refuse('Unknown field kind');
+	const { kind, format = 0, pattern } = field;
+	const w = new ByteWriter().i32(position);
+	if (kind === 'date') {
+		if (!Number.isInteger(format) || format < 0 || format >= DATE_FORMATS) refuse('Date format must be 0 to 13');
+		w.u8(format).u8(0).u16(0);
+	} else if (field.format !== undefined) refuse('Only a date field has a format');
+	if (kind === 'formattedDate') {
+		if (typeof pattern !== 'string' || !pattern || pattern.length > 63 || pattern.includes('\0'))
+			refuse('A formatted date needs a pattern of 1 to 63 characters');
+		w.utf16(pattern).bytes(new Uint8Array(128 - pattern.length * 2));
+	} else if (pattern !== undefined) refuse('Only a formatted date has a pattern');
+	return atom(FIELD_TYPES[kind], w.toBytes());
+}
+
+/** A click (0) or mouse-over (1) action on a range of the text. */
+export interface TextInteraction {
+	info: PptNode;
+	begin: number;
+	end: number;
+	instance: number;
+}
 const MAX_TEXT = 8 * 1024 * 1024;
 
 export class PptEditRefusal extends Error {
@@ -257,6 +318,69 @@ export class TextBody {
 		else records.splice(records.indexOf(this.#header) + 1, 0, encoded);
 	}
 
+	/** Fields in text order. */
+	fields(): PptTextField[] {
+		return this.#group()
+			.flatMap((node) => readField(node) ?? [])
+			.sort((a, b) => a.position - b.position);
+	}
+	#fieldAt(position: number): PptNode | undefined {
+		return this.#group().find((node) => FIELD_ATOMS.has(node.type) && readField(node)?.position === position);
+	}
+	/** Put a field in front of the character at `position`. */
+	insertField(position: number, field: PptField): void {
+		const node = fieldAtom(position, field);
+		this.replace(position, position, '*');
+		this.#insertAfter([RT.TextCharsAtom, RT.TextBytesAtom, RT.StyleTextPropAtom, RT.MasterTextPropAtom, ...FIELD_ATOMS], node);
+	}
+	replaceField(position: number, field: PptField): void {
+		const old = this.#fieldAt(position) ?? refuse('Text has no field at that position');
+		const records = this.#owner.children!;
+		records[records.indexOf(old)] = fieldAtom(position, field);
+	}
+	removeField(position: number): void {
+		if (!this.#fieldAt(position)) refuse('Text has no field at that position');
+		this.replace(position, position + 1, '', { removeAnchors: true });
+	}
+	#insertAfter(types: readonly number[], ...nodes: PptNode[]): void {
+		const records = this.#owner.children!;
+		const last = [...this.#group()].reverse().find((node) => types.includes(node.type)) ?? this.#header;
+		records.splice(records.indexOf(last) + 1, 0, ...nodes);
+	}
+
+	/** Actions on ranges of the text, in file order. */
+	interactions(): TextInteraction[] {
+		const group = this.#group();
+		return group.flatMap((node, index) => {
+			const info = group[index - 1];
+			if (node.type !== RT.TextInteractiveInfoAtom || (node.data?.length ?? 0) < 8 || info?.type !== RT.InteractiveInfo) return [];
+			const view = viewOf(node.data!);
+			return [{ info, begin: view.getInt32(0, true), end: view.getInt32(4, true), instance: node.instance }];
+		});
+	}
+	setInteractions(items: readonly TextInteraction[]): void {
+		const old = new Set<PptNode>();
+		const group = this.#group();
+		group.forEach((node, index) => {
+			if (node.type !== RT.TextInteractiveInfoAtom || group[index - 1]?.type !== RT.InteractiveInfo) return;
+			old.add(node).add(group[index - 1]!);
+		});
+		this.#owner.children = this.#owner.children!.filter((node) => !old.has(node));
+		const used = new Set<PptNode>();
+		const nodes = items.flatMap(({ info, begin, end, instance }) => {
+			// One link that was cut in two needs its records twice.
+			const own = used.has(info) ? cloneNode(info) : info;
+			used.add(info);
+			return [own, atom(RT.TextInteractiveInfoAtom, new ByteWriter().i32(begin).i32(end).toBytes(), instance)];
+		});
+		this.#insertAfter(
+			[RT.TextCharsAtom, RT.TextBytesAtom, RT.StyleTextPropAtom, RT.MasterTextPropAtom, RT.TextSpecInfoAtom, RT_TEXT_BOOKMARK, ...FIELD_ATOMS],
+			...nodes,
+		);
+	}
+	/** Action records that an edit removed from the text. */
+	readonly dropped: PptNode[] = [];
+
 	#moveAnchors(start: number, end: number, inserted: number, remove: boolean): void {
 		const group = this.#group();
 		const dropped = new Set<PptNode>();
@@ -291,8 +415,10 @@ export class TextBody {
 					lost(node.type === RT_TEXT_BOOKMARK ? 'bookmark' : 'hyperlink');
 					dropped.add(node);
 					const before = group[index - 1];
-					if (node.type !== RT_TEXT_BOOKMARK && before?.type === RT.InteractiveInfo)
+					if (node.type !== RT_TEXT_BOOKMARK && before?.type === RT.InteractiveInfo) {
 						dropped.add(before);
+						this.dropped.push(before);
+					}
 				} else {
 					const data = new Uint8Array(node.data!);
 					viewOf(data).setInt32(0, next.begin, true);

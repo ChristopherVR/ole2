@@ -106,6 +106,17 @@ function buildChunk(type: string, data: Uint8Array): Uint8Array {
 
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+/** PNG file from its IHDR payload, optional palette and filtered scanlines. */
+export function encodePngParts(ihdr: Uint8Array, palette: Uint8Array | undefined, raw: Uint8Array): Uint8Array {
+	return concatBytes([
+		PNG_SIGNATURE,
+		buildChunk('IHDR', ihdr),
+		...(palette ? [buildChunk('PLTE', palette)] : []),
+		buildChunk('IDAT', zlibStore(raw)),
+		buildChunk('IEND', new Uint8Array(0)),
+	]);
+}
+
 /**
  * Encode an RGBA pixel buffer as a PNG file.
  *

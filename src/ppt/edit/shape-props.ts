@@ -13,23 +13,77 @@ import { refuse } from './text-body.js';
 
 export const PROP = {
 	rotation: 4,
+	protection: 127,
 	textId: 128,
+	marginLeft: 129,
+	marginTop: 130,
+	marginRight: 131,
+	marginBottom: 132,
+	textAnchor: 135,
 	nextShape: 138,
+	textFlags: 191,
+	cropTop: 256,
+	cropBottom: 257,
+	cropLeft: 258,
+	cropRight: 259,
 	pictureIndex: 260,
+	pictureFlags: 319,
+	adjustment: 327,
 	fillType: 384,
 	fillColor: 385,
 	fillOpacity: 386,
+	fillBackColor: 387,
+	fillBackOpacity: 388,
+	fillPicture: 390,
+	fillAngle: 395,
+	fillFocus: 396,
+	fillToLeft: 397,
+	fillToTop: 398,
+	fillToRight: 399,
+	fillToBottom: 400,
+	fillStops: 407,
 	fillFlags: 447,
 	lineColor: 448,
 	lineOpacity: 449,
+	linePicture: 453,
 	lineWidth: 459,
 	lineDash: 462,
+	startArrow: 464,
+	endArrow: 465,
+	startArrowWidth: 466,
+	startArrowLength: 467,
+	endArrowWidth: 468,
+	endArrowLength: 469,
 	lineFlags: 511,
 	masterShape: 769,
+	connectorStyle: 771,
 	name: 896,
+	description: 897,
+	shapeFlags: 959,
 	/** OOXML package that newer PowerPoint versions prefer over the binary shape. */
 	metroBlob: 937,
+	tableFlags: 927,
+	tableRowHeights: 928,
 } as const;
+
+/** Properties whose value is a picture store index and need the fBid bit. */
+const BLIP_PROPS: ReadonlySet<number> = new Set([
+	PROP.pictureIndex,
+	PROP.fillPicture,
+	PROP.linePicture,
+]);
+/** Vertices, segments, connection sites, guides, inscribe boxes, stops, dashes and wrap points. */
+export const ARRAY_PROPS: ReadonlySet<number> = new Set([325, 326, 337, 338, 341, 342, 343, 407, 463, 899]);
+
+/**
+ * Size of a complex property. PowerPoint declares some arrays without their
+ * six byte header ([MS-ODRAW] 2.2.51 IMsoArray), which the elements reveal.
+ */
+export function complexSize(view: DataView, id: number, at: number, declared: number, end: number): number {
+	if (!ARRAY_PROPS.has(id) || declared === 0 || at + declared + 6 > end) return declared;
+	const size = view.getUint16(at + 4, true);
+	return view.getUint16(at, true) * (size === 0xfff0 ? 4 : size) === declared ? declared + 6 : declared;
+}
 
 const OA_SECONDARY_FOPT = 0xf121;
 const TABLES: readonly number[] = [OA.FOPT, OA_SECONDARY_FOPT, OA.TertiaryFOPT];
@@ -53,15 +107,15 @@ function readTable(node: PptNode): Property[] {
 		const value = view.getUint32(i * 6 + 2, true);
 		const property: Property = { op, value };
 		if (op & 0x8000) {
-			if (value > data.length - complexAt)
+			const size = complexSize(view, op & 0x3fff, complexAt, value, data.length);
+			if (size > data.length - complexAt)
 				throw new PptParseError('Shape complex property exceeds record');
-			property.complex = data.subarray(complexAt, complexAt + value);
-			complexAt += value;
+			property.complex = data.subarray(complexAt, complexAt + size);
+			complexAt += size;
 		}
 		properties.push(property);
 	}
-	// Some writers leave array headers out of the declared size; rewriting
-	// such a table would move the bytes that follow.
+	// Rewriting a table that is not fully understood could move other bytes.
 	if (complexAt !== data.length) refuse('Shape property table has an ambiguous payload');
 	return properties;
 }
@@ -127,9 +181,26 @@ export function setProps(shape: PptNode, changes: ReadonlyMap<number, number | u
 		shape.children!.splice(fsp + 1, 0, table);
 	}
 	const properties = readTable(table);
-	for (const [id, value] of added) properties.push({ op: id, value: value! >>> 0 });
+	for (const [id, value] of added) properties.push({ op: BLIP_PROPS.has(id) ? id | 0x4000 : id, value: value! >>> 0 });
 	properties.sort((a, b) => (a.op & 0x3fff) - (b.op & 0x3fff));
 	writeTable(table, properties);
+}
+
+/** UTF-16 text of a complex string property, without its terminator. */
+export function getTextProp(shape: PptNode, id: number): string | undefined {
+	const data = getComplexProp(shape, id);
+	if (!data) return undefined;
+	const view = viewOf(data);
+	let text = '';
+	for (let at = 0; at + 1 < data.length; at += 2) {
+		const code = view.getUint16(at, true);
+		if (!code) break;
+		text += String.fromCharCode(code);
+	}
+	return text;
+}
+export function setTextProp(shape: PptNode, id: number, text: string): void {
+	setComplexProp(shape, id, new ByteWriter().utf16(`${text}\0`).toBytes());
 }
 
 /** Set a complex property such as the UTF-16 shape name. */
