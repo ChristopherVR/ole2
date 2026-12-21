@@ -1,0 +1,159 @@
+/**
+ * Excel serial dates in the 1900 and 1904 systems, and dates written as text.
+ * The 1900 system keeps the day 1900-02-29 that never existed.
+ *
+ * @module legacy-excel-calc-dates
+ */
+import type { TextRules } from './legacy-excel-calc-values.js';
+import { XlsUncalculated } from './legacy-excel-calc-values.js';
+
+const DAY = 86400000;
+/** 1899-12-30, day zero for dates after February 1900. */
+const EPOCH = Date.UTC(1899, 11, 30) / DAY;
+const EPOCH_1904 = Date.UTC(1904, 0, 1) / DAY;
+/** 9999-12-31 in each system. */
+const LAST = 2958465;
+const LAST_1904 = 2957003;
+
+export interface DateParts {
+	year: number;
+	/** One-based. */
+	month: number;
+	day: number;
+}
+
+export function lastSerial(date1904: boolean): number {
+	return date1904 ? LAST_1904 : LAST;
+}
+
+/** Calendar date of a whole serial, or undefined outside the date range. */
+export function serialToDate(serial: number, date1904: boolean): DateParts | undefined {
+	const day = Math.floor(serial);
+	if (day < 0 || day > lastSerial(date1904)) return undefined;
+	if (!date1904) {
+		if (day === 0) return { year: 1900, month: 1, day: 0 };
+		if (day === 60) return { year: 1900, month: 2, day: 29 };
+	}
+	const days = date1904 ? day + EPOCH_1904 : day + EPOCH + (day < 60 ? 1 : 0);
+	const date = new Date(days * DAY);
+	return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate() };
+}
+
+/** Serial of a calendar date; months and days outside their range carry over. */
+export function dateToSerial(
+	year: number,
+	month: number,
+	day: number,
+	date1904: boolean,
+): number | undefined {
+	const at = new Date(0);
+	at.setUTCFullYear(year, month - 1, 1);
+	const first = at.getTime() / DAY;
+	if (!Number.isFinite(first)) return undefined;
+	let serial: number;
+	if (date1904) serial = first - EPOCH_1904 + day - 1;
+	else {
+		const start = first - EPOCH;
+		// Days count on through the false leap day.
+		serial = (start < 61 ? start - 1 : start) + day - 1;
+	}
+	return serial < 0 || serial > lastSerial(date1904) ? undefined : serial;
+}
+
+export function daysInMonth(year: number, month: number): number {
+	return new Date(Date.UTC(2000 + (year % 400), month, 0)).getUTCDate();
+}
+export const isLeap = (year: number): boolean =>
+	(year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+
+export interface TimeParts {
+	hours: number;
+	minutes: number;
+	seconds: number;
+}
+/** Time of day of a serial, rounded to whole seconds. */
+export function serialToTime(serial: number): TimeParts {
+	const total = Math.floor((serial - Math.floor(serial)) * 86400 + 0.5) % 86400;
+	return {
+		hours: Math.floor(total / 3600),
+		minutes: Math.floor(total / 60) % 60,
+		seconds: total % 60,
+	};
+}
+
+const MONTHS = 'january february march april may june july august september october november december'.split(' ');
+function monthNamed(text: string): number | undefined {
+	const name = text.toLowerCase();
+	if (name.length < 3) return undefined;
+	const at = MONTHS.findIndex((month) => month === name || (name.length === 3 && month.startsWith(name)));
+	return at < 0 ? undefined : at + 1;
+}
+const fullYear = (text: string): number => {
+	const year = Number(text);
+	return text.length > 2 ? year : year < 30 ? 2000 + year : 1900 + year;
+};
+
+function parseTime(text: string): number | undefined {
+	const match = /^(\d{1,4})(?::(\d{1,4})(?::(\d{1,4}(?:\.\d*)?))?)?(?: ?([ap])m?)?$/i.exec(text);
+	if (!match || (match[2] === undefined && !match[4])) return undefined;
+	let hours = Number(match[1]);
+	const minutes = Number(match[2] ?? 0);
+	const seconds = Number(match[3] ?? 0);
+	if (match[4]) {
+		if (hours > 12) return undefined;
+		hours = (hours % 12) + (match[4].toLowerCase() === 'p' ? 12 : 0);
+	}
+	const over = [hours > 23, minutes > 59, seconds >= 60].filter(Boolean).length;
+	if (over > 1 || hours > 9999) return undefined;
+	return (hours * 3600 + minutes * 60 + seconds) / 86400;
+}
+
+/** Date or time written as text. Undefined when the text is neither. */
+export function parseDateText(source: string, rules: TextRules): number | undefined {
+	const text = source.trim().replace(/ +/g, ' ');
+	const alone = parseTime(text);
+	if (alone !== undefined) return alone;
+	const timed = /^(.*?)[ T](\d{1,2}(?::\d{1,2}(?::\d{1,2}(?:\.\d*)?)?)?(?: ?[ap]m?)?)$/i.exec(text);
+	const time = timed ? parseTime(timed[2]!) : undefined;
+	const date = parseDay(time === undefined ? text : timed![1]!.trim(), rules);
+	return date === undefined ? undefined : date + (time ?? 0);
+}
+
+function parseDay(text: string, rules: TextRules): number | undefined {
+	const make = (year: number, month: number, day: number): number | undefined => {
+		if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+			if (!(year === 1900 && month === 2 && day === 29 && !rules.date1904)) return undefined;
+		}
+		return dateToSerial(year, month, day, rules.date1904);
+	};
+	const iso = /^(\d{4})([-/])(\d{1,2})(?:\2(\d{1,2}))?$/.exec(text);
+	if (iso) return make(Number(iso[1]), Number(iso[3]), Number(iso[4] ?? 1));
+	// "5 Jan 2020", "5-Jan-20", "5 January"
+	const dayFirst = /^(\d{1,2})[ -/]?([a-z]{3,9})(?:[ -/,]+(\d{2}|\d{4}))?$/i.exec(text);
+	if (dayFirst) {
+		const month = monthNamed(dayFirst[2]!);
+		if (!month) return undefined;
+		return make(dayFirst[3] ? fullYear(dayFirst[3]) : rules.year(), month, Number(dayFirst[1]));
+	}
+	// "Jan 5, 2020", "Jan 2020", "January 5"
+	const monthFirst = /^([a-z]{3,9})[ -/]?(\d{1,2}|\d{4})(?:(?:, ?| )(\d{2}|\d{4}))?$/i.exec(text);
+	if (monthFirst) {
+		const month = monthNamed(monthFirst[1]!);
+		if (!month) return undefined;
+		const [, , second = '', year] = monthFirst;
+		if (year) return second.length > 2 ? undefined : make(fullYear(year), month, Number(second));
+		if (second.length === 4) return make(Number(second), month, 1);
+		const day = Number(second);
+		return make(rules.year(), month, day) ?? make(fullYear(second), month, 1);
+	}
+	const digits = /^(\d{1,4})([-/])(\d{1,2})(?:\2(\d{1,4}))?$/.exec(text);
+	if (!digits) return undefined;
+	// Only the system's regional settings say which number is the month.
+	if (!rules.dateOrder) throw new XlsUncalculated('date-text-depends-on-region');
+	const parts = [digits[1]!, digits[3]!, digits[4]];
+	const [a, b, c] = parts as [string, string, string | undefined];
+	if (rules.dateOrder === 'ymd')
+		return c === undefined ? make(rules.year(), Number(a), Number(b)) : make(fullYear(a), Number(b), Number(c));
+	const [month, day] = rules.dateOrder === 'mdy' ? [a, b] : [b, a];
+	return make(c === undefined ? rules.year() : fullYear(c), Number(month), Number(day));
+}
