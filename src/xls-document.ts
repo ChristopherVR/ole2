@@ -9,6 +9,25 @@ import { editXlsBlankCell } from './legacy-excel-blank-edit.js';
 import { editXlsBoolErrorScalarCell } from './legacy-excel-bool-error-conversion.js';
 import { createXlsCell, type XlsCreatableCellValue } from './legacy-excel-create-cell.js';
 import { editXlsStringScalarCell } from './legacy-excel-string-scalar-conversion.js';
+import { EditError } from './legacy-excel-record-edit-model.js';
+import { XlsRefusal } from './legacy-excel-stream-model.js';
+import { XlsFormulaError } from './legacy-excel-formula-parse.js';
+import { XlsWorkbookEditor, type XlsCellContent, type XlsRichTextRun } from './legacy-excel-workbook-editor.js';
+import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type XlsRowPatch } from './legacy-excel-layout-edit.js';
+import { renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
+import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
+import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
+import type { XlsStylePatch } from './legacy-excel-style-editor.js';
+import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
+
+export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
+export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
+export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
+
+/** One cell of a `setCells` batch. `xf` defaults to the current or inherited format. */
+export type XlsCellInput = { row: number; col: number; xf?: number } & (
+ | { value: XlsCellValue; formula?: undefined }
+ | { formula: string; value?: XlsCellValue });
 
 export type XlsCellType = 'number' | 'string' | 'boolean' | 'error' | 'blank' | 'formula';
 function cellType(cell: XlsCell): XlsCellType {
@@ -37,51 +56,117 @@ function snapshot<T>(value: T): XlsReadonly<T> {
  return copy as XlsReadonly<T>;
 }
 
-/** Existing cell handle. Only value writes use binary editors; metadata is a snapshot. */
+/** Cell handle. Reads are snapshots; setters commit one document revision each. */
 export class XlsCellNode {
- constructor(private readonly document: XlsDocument, readonly sheetIndex: number, readonly row: number, readonly col: number) { Object.freeze(this); }
+ readonly #sheet: XlsSheetNode;
+ constructor(private readonly document: XlsDocument, sheetIndex: number, readonly row: number, readonly col: number) {
+  this.#sheet = document.sheets[sheetIndex]!;
+  Object.freeze(this);
+ }
+ /** Current tab index of the cell's sheet. */
+ get sheetIndex(): number { return this.#sheet.index; }
  get value(): XlsCellValue { return structuredClone(this.document.cellModel(this.sheetIndex, this.row, this.col).value); }
+ /** Replaces a value or a formula. `null` leaves a formatted blank cell. */
  set value(value: XlsCellValue) { this.document.setCellValue(this.sheetIndex, this.row, this.col, value); }
  get snapshot(): XlsReadonly<XlsCell & { type: XlsCellType }> {
   const cell = this.document.cellModel(this.sheetIndex, this.row, this.col);
   return snapshot({ ...cell, type: cellType(cell) });
  }
  get xf(): number { return this.snapshot.xf; }
+ /** Points the cell at an existing cell format of `workbook.xfs`. */
+ set xf(xf: number) { this.document.setCellFormat(this.sheetIndex, this.row, this.col, xf); }
  get type(): XlsCellType { return cellType(this.document.cellModel(this.sheetIndex, this.row, this.col)); }
  get formula(): string | undefined { return this.snapshot.formula; }
+ /** Writes a formula without evaluating it; see `setFormula` to supply its result. */
+ set formula(formula: string | undefined) { this.setFormula(formula as string); }
+ /** `value` is stored as the cached result until the file is recalculated (default 0). */
+ setFormula(formula: string, value?: XlsCellValue): void {
+  this.document.setCells(this.sheetIndex, [{ row: this.row, col: this.col, formula, value }]);
+ }
  get formulaUndecoded(): boolean | undefined { return this.snapshot.formulaUndecoded; }
  get style() { return this.document.workbook.xfs[this.xf]; }
+ /** Changes only the given formatting, reusing or adding format records. */
+ setStyle(patch: XlsStylePatch): void { this.document.setCellStyle(this.sheetIndex, this.row, this.col, patch); }
+ /** The text split at its formatting runs; `font` is undefined where the cell's font applies. */
+ get richText(): readonly { text: string; font?: XlsReadonly<XlsFont> }[] | undefined {
+  const { value, richText } = this.snapshot;
+  if (typeof value !== 'string' || !richText?.length) return undefined;
+  const fonts = this.document.workbook.fonts;
+  const runs = [...richText].sort((a, b) => a.start - b.start).filter(run => run.start < value.length);
+  const parts = runs.map((run, i) => ({ text: value.slice(run.start, runs[i + 1]?.start), font: fonts[run.font] }));
+  const lead = value.slice(0, runs[0]?.start);
+  return Object.freeze([...(lead ? [{ text: lead }] : []), ...parts].filter(part => part.text));
+ }
+ /** Stores a string with explicit formatting runs. */
+ setRichText(runs: readonly XlsRichTextRun[]): void { this.document.setCellRichText(this.sheetIndex, this.row, this.col, runs); }
+ /** Deletes the cell record, formatting included. The handle then refers to a missing cell. */
+ remove(): void { this.document.removeCell(this.sheetIndex, this.row, this.col); }
 }
 
-/** Tab-order sheet handle, including read-only chart/macro tabs. */
+/** Sheet handle, including read-only chart/macro tabs. Handles follow their sheet when tabs move. */
 export class XlsSheetNode {
- constructor(private readonly document: XlsDocument, readonly index: number) { Object.freeze(this); }
- get snapshot(): XlsReadonly<XlsSheet> { return this.document.workbook.sheets[this.index]!; }
+ constructor(private readonly document: XlsDocument, index: number) { void index; Object.freeze(this); }
+ /** Tab position, or -1 after the sheet was deleted. */
+ get index(): number { return this.document.sheets.indexOf(this); }
+ get snapshot(): XlsReadonly<XlsSheet> {
+  const sheet = this.document.workbook.sheets[this.index];
+  if (!sheet) throw new UnsupportedOle2EditError('sheet-not-found');
+  return sheet;
+ }
  get name(): string { return this.snapshot.name; }
+ /** Renames the tab. Formulas follow; text such as INDIRECT arguments does not. */
+ set name(name: string) { this.document.renameSheet(this.index, name); }
  get kind() { return this.snapshot.kind; }
- get state() { return this.snapshot.state; }
+ get state(): XlsSheetState { return this.snapshot.state; }
+ set state(state: XlsSheetState) { this.document.setSheetState(this.index, state); }
  get merges() { return this.snapshot.merges; }
- get cells(): readonly XlsCellNode[] { return Object.freeze(this.snapshot.cells.map(c => new XlsCellNode(this.document, this.index, c.row, c.col))); }
+ get cells(): readonly XlsCellNode[] { const index = this.index; return Object.freeze(this.snapshot.cells.map(c => new XlsCellNode(this.document, index, c.row, c.col))); }
  cell(row: number, col: number): XlsCellNode {
   this.document.cellModel(this.index, row, col);
   return new XlsCellNode(this.document, this.index, row, col);
  }
- /** Explicit creation in a verified existing row; xf is an existing cell format index. */
+ /** Creates an absent numeric cell; xf is an existing cell format index. */
  createNumericCell(row: number, col: number, value: number, xf: number): XlsCellNode {
   return this.document.createNumericCell(this.index, row, col, value, xf);
  }
- /** Explicit scalar creation in a verified existing row with an existing cell XF. */
+ /** Creates an absent scalar cell in any row with an existing cell XF. */
  createCell(row: number, col: number, value: XlsCreatableCellValue, xf: number): XlsCellNode {
   return this.document.createCell(this.index, row, col, value, xf);
  }
+ /** Sets a cell whether or not it exists. A new cell inherits its row or column format. */
+ setCell(row: number, col: number, value: XlsCellValue, xf?: number): XlsCellNode {
+  this.document.setCells(this.index, [{ row, col, value, xf }]);
+  return new XlsCellNode(this.document, this.index, row, col);
+ }
+ /** Sets a formula in a new or existing cell, with an optional cached result. */
+ setFormula(row: number, col: number, formula: string, value?: XlsCellValue): XlsCellNode {
+  this.document.setCells(this.index, [{ row, col, formula, value }]);
+  return new XlsCellNode(this.document, this.index, row, col);
+ }
+ /** Sets many cells as one revision; either all are written or none. */
+ setCells(cells: readonly XlsCellInput[]): void { this.document.setCells(this.index, cells); }
+ /** Enters one array formula over a range. `values` are optional cached results by row. */
+ setArrayFormula(range: XlsRange, formula: string, values?: readonly (readonly XlsCellValue[])[]): void {
+  this.document.setArrayFormula(this.index, range, formula, values);
+ }
+ /** Blanks a range and keeps its formats. Array formulas must lie inside it completely. */
+ clearRange(range: XlsRange): void { this.document.clearRange(this.index, range); }
+ /** Merges a range. Other cells with content are refused unless `discardValues` blanks them. */
+ mergeCells(range: XlsRange, options: { discardValues?: boolean } = {}): void { this.document.mergeCells(this.index, range, options.discardValues === true); }
+ /** Splits the merged range that contains a cell. */
+ unmergeCells(row: number, col: number): void { this.document.unmergeCells(this.index, row, col); }
+ /** Changes a row's height, visibility, outline level or default format. */
+ setRow(row: number, patch: XlsRowPatch): void { this.document.setRow(this.index, row, patch); }
+ /** Changes the width, visibility, outline level or default format of a span of columns. */
+ setColumns(firstCol: number, lastCol: number, patch: XlsColumnPatch): void { this.document.setColumns(this.index, firstCol, lastCol, patch); }
 }
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['No implicit cell creation, new rows, formula editing or recalculation', 'Explicit scalar creation requires a numeric predecessor, an existing cell XF and coordinates within DIMENSIONS', 'Packed numeric values promote to NUMBER only when relocation is verified', 'Resizing writes reject unsupported relocation records and container layouts', 'Plain string replacement removes selected rich text runs', 'String scalar conversions require validated LABELSST/SST references']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'sheet names and visibility, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  limitations: Object.freeze(['Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
  });
-/** BIFF8 Excel document. Cell creation is explicit; formula caches are not recalculated. */
+/** BIFF8 Excel document. Every edit is verified before it is committed; formulas are not evaluated. */
 export class XlsDocument extends Ole2DocumentBase {
  get kind(): 'xls' { return 'xls'; }
  get capabilities() { return XLS_CAPABILITIES; }
@@ -135,7 +220,14 @@ export class XlsDocument extends Ole2DocumentBase {
    if (this.#model.sheets[sheetIndex]?.kind !== 'worksheet') throw new UnsupportedOle2EditError('sheet-not-supported');
    const worksheetIndex = this.#model.sheets.slice(0, sheetIndex).filter(s => s.kind === 'worksheet').length;
    const result = createXlsCell(this.getBytes(), {row, col, value, xf, worksheetIndex});
-   if (result.status !== 'edited') throw new UnsupportedOle2EditError(result.reason);
+   if (result.status !== 'edited') {
+    if (result.reason === 'invalid-edit') throw new UnsupportedOle2EditError(result.reason);
+    if (this.#model.sheets[sheetIndex]?.cells.some(c => c.row === row && c.col === col)) throw new UnsupportedOle2EditError('cell-already-exists');
+    const content = value;
+    this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col }, true, editor => editor.setCell(sheetIndex, row, col, { value: content }, xf),
+     next => holds(next, sheetIndex, row, col, content, xf));
+    return new XlsCellNode(this, sheetIndex, row, col);
+   }
    const next = readXlsWorkbook(result.bytes), selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
    if (selected?.length !== 1 || !sameValue(selected[0]!.value, value) || selected[0]!.xf !== xf) throw new UnsupportedOle2EditError('edit-verification-failed');
    this.commitBytes(result.bytes); this.#model = next; this.#needsRecalculation = true;
@@ -149,11 +241,13 @@ export class XlsDocument extends Ole2DocumentBase {
    value = normalized;
   }
   const cell = this.cellModel(sheetIndex, row, col);
-  if (cell.formula !== undefined || cell.formulaUndecoded || cell.arrayRange || cell.sharedFormula)
-   throw new UnsupportedOle2EditError('formula-edit-not-supported');
   const sheet = this.#model.sheets[sheetIndex];
   if (sheet?.kind !== 'worksheet') throw new UnsupportedOle2EditError('sheet-not-supported');
-  if (cell.value === null && value === null) return;
+  const formula = cell.formula !== undefined || cell.formulaUndecoded || cell.arrayRange || cell.sharedFormula;
+  if (!formula && cell.value === null && value === null) return;
+  const general = (): void => this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col }, true, editor => editor.setCell(sheetIndex, row, col, { value }),
+   next => holds(next, sheetIndex, row, col, value, cell.xf));
+  if (formula || value === null) return general();
   if (typeof value !== 'number' && typeof value !== 'string' && typeof value !== 'boolean' && !isXlsErrorValue(value))
    throw new UnsupportedOle2EditError('value-type-not-supported');
   const boolError = typeof cell.value === 'boolean' || isXlsErrorValue(cell.value);
@@ -170,7 +264,7 @@ export class XlsDocument extends Ole2DocumentBase {
    ? editXlsNumericCell(this.getBytes(), { ...edit, value })
    : typeof value === 'string' ? editXlsPreservedStringCell(this.getBytes(), { ...edit, value })
    : editXlsBoolErrorCell(this.getBytes(), { ...edit, value });
-  if (result.status !== 'edited') throw new UnsupportedOle2EditError(result.reason);
+  if (result.status !== 'edited') return general();
   const next = readXlsWorkbook(result.bytes);
   const selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
   if (selected?.length !== 1 || !sameValue(selected[0]!.value, value))
@@ -179,4 +273,149 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#model = next;
   this.#needsRecalculation = true;
  }
+ /** One transaction: edit a private copy, re-read it, verify it, then commit. */
+ #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true): void {
+  try {
+   const input = this.getBytes(), stream = workbookStream(input);
+   const editor = new XlsWorkbookEditor(stream.bytes);
+   apply(editor);
+   const bytes = storeWorkbookStream(input, stream.name, editor.finish());
+   const next = readXlsWorkbook(bytes);
+   if (!check(next)) throw new XlsRefusal('edit-verification-failed');
+   const unrelated = unrelatedChange(this.#model, next, change);
+   if (unrelated !== undefined) throw new XlsRefusal(`edit-verification-failed: ${unrelated}`);
+   this.commitBytes(bytes);
+   this.#model = next;
+   if (recalculate) this.#needsRecalculation = true;
+  } catch (error) {
+   if (error instanceof XlsFormulaError) throw new UnsupportedOle2EditError(error.message);
+   if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
+   throw error;
+  }
+ }
+ /** Callers' objects can run code while they are read; keep those reads out of a running edit. */
+ #exclusive(run: () => void): void {
+  if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
+  this.#settingCellValue = true;
+  try { run(); } finally { this.#settingCellValue = false; }
+ }
+ /** @internal */
+ setCells(sheetIndex: number, cells: readonly XlsCellInput[]): void {
+  this.#exclusive(() => {
+   const list = Array.from(cells, ({ row, col, xf, value, formula }) => ({ row, col, xf, value: value === undefined ? undefined : structuredClone(value), formula }));
+   if (!list.length) return;
+   const targets = new Map(list.map(item => [item.row * 256 + item.col, item]));
+   this.#edit({ cells: (s, r, c) => s === sheetIndex && targets.has(r * 256 + c) }, true, editor => {
+    for (const { row, col, xf, value, formula } of list) {
+     if (formula === undefined && value === undefined) throw new XlsRefusal('invalid-edit');
+     const content: XlsCellContent = formula === undefined ? { value: value! } : { formula, value };
+     editor.setCell(sheetIndex, row, col, content, xf);
+    }
+   }, next => {
+    const found = new Map(next.sheets[sheetIndex]!.cells.map(c => [c.row * 256 + c.col, c]));
+    return [...targets].every(([key, item]) => {
+     const cell = found.get(key);
+     if (!cell || (item.xf !== undefined && cell.xf !== item.xf)) return false;
+     if (item.formula === undefined) return cell.formula === undefined && sameValue(cell.value, item.value!);
+     return cell.formula !== undefined;
+    });
+   });
+  });
+ }
+ /** @internal */
+ setArrayFormula(sheetIndex: number, range: XlsRange, formula: string, values?: readonly (readonly XlsCellValue[])[]): void {
+  this.#exclusive(() => {
+   const area = { ...range }, results = structuredClone(values);
+   this.#edit({ cells: inside(sheetIndex, area) }, true, editor => editor.setArrayFormula(sheetIndex, area, formula, results),
+    next => next.sheets[sheetIndex]!.cells.some(c => c.row === area.firstRow && c.col === area.firstCol && c.arrayRange !== undefined && c.formula !== undefined));
+  });
+ }
+ /** @internal */
+ clearRange(sheetIndex: number, range: XlsRange): void {
+  this.#exclusive(() => { const area = { ...range }; this.#edit({ cells: inside(sheetIndex, area) }, true, editor => editor.clear(sheetIndex, area)); });
+ }
+ /** @internal */
+ removeCell(sheetIndex: number, row: number, col: number): void {
+  this.#exclusive(() => this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col }, true, editor => editor.removeCell(sheetIndex, row, col),
+   next => !next.sheets[sheetIndex]!.cells.some(c => c.row === row && c.col === col)));
+ }
+ /** @internal */
+ setCellRichText(sheetIndex: number, row: number, col: number, runs: readonly XlsRichTextRun[]): void {
+  this.#exclusive(() => {
+   const parts = structuredClone(runs) as XlsRichTextRun[];
+   this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col }, true, editor => editor.setCell(sheetIndex, row, col, { richText: parts }),
+    next => next.sheets[sheetIndex]!.cells.some(c => c.row === row && c.col === col && c.value === parts.map(part => part.text).join('')));
+  });
+ }
+ /** @internal */
+ setCellStyle(sheetIndex: number, row: number, col: number, patch: XlsStylePatch): void {
+  this.#exclusive(() => {
+   const copy = structuredClone(patch);
+   this.#restyle(sheetIndex, row, col, editor => editor.setStyle(sheetIndex, row, col, copy));
+  });
+ }
+ /** @internal */
+ setCellFormat(sheetIndex: number, row: number, col: number, xf: number): void {
+  this.#exclusive(() => this.#restyle(sheetIndex, row, col, editor => editor.setFormat(sheetIndex, row, col, xf)));
+ }
+ #restyle(sheetIndex: number, row: number, col: number, apply: (editor: XlsWorkbookEditor) => void): void {
+  const before = this.#model.sheets[sheetIndex]?.cells.find(c => c.row === row && c.col === col);
+  this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col }, false, apply, next => {
+   const cell = next.sheets[sheetIndex]!.cells.find(c => c.row === row && c.col === col);
+   return cell !== undefined && sameValue(cell.value, before?.value ?? null) && cell.formula === before?.formula;
+  });
+ }
+ /** @internal */
+ mergeCells(sheetIndex: number, range: XlsRange, discard: boolean): void {
+  this.#exclusive(() => {
+   const area = { ...range };
+   this.#edit({ cells: inside(sheetIndex, area), parts: { sheet: sheetIndex, keys: ['merges'] } }, discard, editor => mergeCells(editor, sheetIndex, area, discard));
+  });
+ }
+ /** @internal */
+ unmergeCells(sheetIndex: number, row: number, col: number): void {
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: ['merges'] } }, false, editor => unmergeCells(editor, sheetIndex, { row, col })));
+ }
+ /** @internal */
+ setRow(sheetIndex: number, row: number, patch: XlsRowPatch): void {
+  this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['rows'] } }, false, editor => setRow(editor, sheetIndex, row, copy)); });
+ }
+ /** @internal */
+ setColumns(sheetIndex: number, firstCol: number, lastCol: number, patch: XlsColumnPatch): void {
+  this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['columns'] } }, false, editor => setColumns(editor, sheetIndex, firstCol, lastCol, copy)); });
+ }
+ /** @internal */
+ renameSheet(sheetIndex: number, name: string): void {
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: ['name'] }, formulas: true }, false, editor => renameSheet(editor, sheetIndex, name), next => next.sheets[sheetIndex]!.name === name));
+ }
+ /** @internal */
+ setSheetState(sheetIndex: number, state: XlsSheetState): void {
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: ['state'] }, activeSheet: true, views: true }, false, editor => setSheetState(editor, sheetIndex, state), next => next.sheets[sheetIndex]!.state === state));
+ }
+ /** Creates or redefines a defined name. `sheet` (tab index) makes it local to one sheet. */
+ defineName(name: string, formula: string, options: { sheet?: number; hidden?: boolean } = {}): void {
+  this.#exclusive(() => {
+   const { sheet, hidden } = options;
+   this.#edit({ names: true }, true, editor => { editor.references.define(name, formula, { sheet, hidden }); editor.recalculate(); },
+    next => next.names.some(item => item.name.toLowerCase() === name.toLowerCase() && item.localSheet === sheet && item.formula !== undefined));
+  });
+ }
+ /** Removes a defined name that no formula uses. */
+ removeName(name: string, options: { sheet?: number } = {}): void {
+  this.#exclusive(() => { const { sheet } = options; this.#edit({ names: true }, false, editor => editor.references.remove(name, sheet)); });
+ }
+ /** Marks the saved file so that Excel recalculates every formula when it opens it. */
+ requestRecalculation(): void {
+  this.#exclusive(() => this.#edit({}, true, editor => editor.recalculate()));
+ }
+}
+
+function inside(sheetIndex: number, area: XlsRange): (sheet: number, row: number, col: number) => boolean {
+ return (sheet, row, col) => sheet === sheetIndex && row >= area.firstRow && row <= area.lastRow && col >= area.firstCol && col <= area.lastCol;
+}
+
+/** Whether a cell now holds a plain value with a format. */
+function holds(workbook: XlsWorkbook, sheetIndex: number, row: number, col: number, value: XlsCellValue, xf: number): boolean {
+ const cells = workbook.sheets[sheetIndex]!.cells.filter(c => c.row === row && c.col === col);
+ return cells.length === 1 && cells[0]!.xf === xf && cells[0]!.formula === undefined && !cells[0]!.formulaUndecoded && sameValue(cells[0]!.value, value);
 }

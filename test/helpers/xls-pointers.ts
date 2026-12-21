@@ -18,6 +18,10 @@ export function checkXlsPointers(input: Uint8Array): void {
 		let address = first.dataOffset + first.length;
 		for (let i = 0; i < rows.length; i++) {
 			address += view.getUint16(record.dataOffset + 4 + i * 2, true);
+			// A row without cells has no address of its own.
+			const row = view.getUint16(rows[i]!.dataOffset, true);
+			const last = rows[rows.length - 1]!, cells = [0x06, 0xbd, 0xbe, 0xd6, 0xfd, 0x201, 0x203, 0x204, 0x205, 0x27e];
+			if (!records.some(r => cells.includes(r.opcode) && r.headerOffset > last.headerOffset && r.headerOffset < record.headerOffset && view.getUint16(r.dataOffset, true) === row)) continue;
 			expect(view.getUint16(byOffset.get(address)!.dataOffset, true)).toBe(view.getUint16(rows[i]!.dataOffset, true));
 		}
 	}

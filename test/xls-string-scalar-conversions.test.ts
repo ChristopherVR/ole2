@@ -93,11 +93,11 @@ describe('existing XLS string to scalar conversions', () => {
 		}
 	});
 
-	it('refuses formula targets, merged followers, invalid values and clearing without changing document state', () => {
+	it('refuses invalid values without changing document state', () => {
 		const input = fixture(), document = parseXls(input);
 		const formula = document.sheets[1]!.cell(2, 0); expect(formula.type).toBe('formula');
-		expect(() => { formula.value = true; }).toThrow();
-		for (const value of [null, NaN, Infinity, { error: '#INVALID!' }])
+		expect(() => { formula.value = NaN; }).toThrow();
+		for (const value of [undefined, NaN, Infinity, { error: '#INVALID!' }])
 			expect(() => { document.sheets[0]!.cell(0, 0).value = value as never; }).toThrow();
 		const source = raw(input), merged = readRecords(source, 0, source.length).find(r => r.opcode === 0xe5)!;
 		const malformed = source.slice(), view = new DataView(malformed.buffer);

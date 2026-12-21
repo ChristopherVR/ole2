@@ -54,18 +54,18 @@ describe('XlsDocument transactional adapter', () => {
   after.sheets[0]!.cells.find(c => c.row === row && c.col === col)!.value = before.sheets[0]!.cells.find(c => c.row === row && c.col === col)!.value;
   expect(after).toEqual(before);
  });
- it('refuses missing cells, formulas, unsafe numeric values and type changes atomically', () => {
+ it('refuses missing cells and unsafe values atomically', () => {
   const input = fixture(), document = new XlsDocument(input), sheet = document.sheets[0]!;
   expect(() => sheet.cell(65535, 255)).toThrow(UnsupportedOle2EditError);
   expect(() => sheet.cell(-1, 0)).toThrow(UnsupportedOle2EditError);
   const formula = sheet.cells.find(c => c.formula !== undefined || c.formulaUndecoded)!;
   expect(formula).toBeDefined();
-  expect(() => { formula.value = 3; }).toThrow(UnsupportedOle2EditError);
+  expect(() => { formula.value = NaN; }).toThrow(UnsupportedOle2EditError);
   const numeric = sheet.cell(1, 1);
   expect(() => { numeric.value = Infinity; }).toThrow(UnsupportedOle2EditError);
-  expect(() => { numeric.value = null; }).toThrow(UnsupportedOle2EditError);
+  expect(() => { numeric.value = undefined as never; }).toThrow(UnsupportedOle2EditError);
   const text = sheet.cells.find(c => typeof c.value === 'string' && !c.formula)!;
-  expect(() => { text.value = null; }).toThrow(UnsupportedOle2EditError);
+  expect(() => { text.value = '\ud800'; }).toThrow(UnsupportedOle2EditError);
   expect(document.serialize()).toEqual(input);
   expect(document.dirty).toBe(false);
   expect(document.recalculationRequired).toBe(false);
