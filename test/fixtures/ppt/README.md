@@ -29,3 +29,10 @@ PowerPoint snapshots are independent evidence for captured text, notes and shape
 geometry only; no full rendering, theme, image or unsupported-record fidelity is
 claimed. Historical `sample-deck.ppt`/`picture-fixture.ppt` remain unchanged and
 their original provenance remains explicitly unverified.
+
+`editing.ppt` is the fixture for general edits. `generate-editing-fixture.ps1`
+authors it in PowerPoint 16: placeholders, mixed run and paragraph formatting,
+numbering, a hyperlink, a group, rotated and flipped shapes, a connector, one
+picture shown twice, and notes. It has no personal content. PowerPoint 16 stores
+placeholder text in the slide; tests move it into the outline to cover decks
+written by PowerPoint 97-2003 (`outlineDeck` in `test/ppt-editing-helpers.ts`).
