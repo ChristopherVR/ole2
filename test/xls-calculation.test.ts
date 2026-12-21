@@ -50,6 +50,19 @@ describe('formula results recorded from Excel 16', () => {
 });
 
 describe('document.recalculate', () => {
+	it('runs the example of the Excel guide', () => {
+		const { document } = calculationWorkbook();
+		const sheet = document.sheets[0]!;
+		sheet.setCells([
+			{ row: 0, col: 0, value: 1200 },
+			{ row: 0, col: 1, formula: 'ROUND(A1*1.21,2)' },
+			{ row: 1, col: 1, formula: 'TEXT(TODAY(),"d mmm yyyy")' },
+		]);
+		expect(document.recalculate({ now: new Date(2026, 0, 5) }).uncalculated).toEqual([]);
+		expect(sheet.cell(0, 1).value).toBe(1452);
+		expect(sheet.cell(1, 1).value).toBe('5 Jan 2026');
+	});
+
 	it('counts days from 1904 where the workbook does', () => {
 		const document = load('workbook-1904');
 		const sheet = document.addSheet('Dates');

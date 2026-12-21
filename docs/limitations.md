@@ -40,7 +40,10 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 ## Excel (XLS)
 
 - Excel 5.0/95 (BIFF5/7) workbooks can be read but not edited: edits throw `biff5-read-only`. Excel 4 and earlier files throw `unsupported-version`.
-- Formulas are written but never evaluated. A new formula stores the caller's cached value or 0, and `recalculationRequired` signals stale results. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
+- Setting a formula does not calculate it. It stores the caller's cached value or 0, and `recalculationRequired` signals stale results until `recalculate()` has calculated every formula. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
+- `recalculate()` keeps the stored result of a formula it cannot calculate, and of every formula that depends on it, and lists them with a reason. Not calculated are references to other workbooks, data tables, circular references, VBA functions, computed database criteria, and these functions: `ACCRINT`, `BESSELI`, `BESSELJ`, `BESSELK`, `BESSELY`, `CUBE...`, `ODDFPRICE`, `ODDFYIELD`, `ODDLPRICE`, `ODDLYIELD`, `FORECAST.ETS`, `GETPIVOTDATA`, `INFO`, `PHONETIC`, `ASC`, `BAHTTEXT`, `WEBSERVICE`, `FILTERXML`, `RTD` and most dynamic-array functions. Workbooks set to "precision as displayed" are refused.
+- `recalculate()` follows English (United States) regional settings: decimal point, comma, English month names and the ANSI code page 1252. Dates such as `"1/2/2020"` in text need the `dateOrder` option.
+- Calculated results agree with Excel 16 except for the last digits of a number. `RATE`, `IRR`, `XIRR`, `YIELD` and the inverse distributions are solved further than Excel does and can differ from its result by up to 1 part in 10 million.
 - Formula text cannot refer to other workbooks, use R1C1 or structured references, or go beyond 65,536 rows and 256 columns.
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - Row heights are not fitted to new content. Sheet protection is not enforced.

@@ -45,9 +45,38 @@ Edits first try the smallest possible change to the stored bytes. Where that is 
 
 Formula text uses English function names, commas and A1 references, as Excel's `Formula` property does. The leading `=` is optional. Supported are all operators, unions and intersections, references to other sheets of the workbook, defined names, array constants, all built-in BIFF8 functions, the Analysis ToolPak functions, and later functions such as `IFERROR` or `NORM.DIST` through hidden `_xlfn.` names.
 
-Formulas are never evaluated. A formula without a supplied value stores 0. `document.recalculationRequired` reports that saved results may be stale. Files whose cells were written by the general path are marked so that Excel recalculates them on opening. The byte-minimal path leaves that mark alone; call `document.requestRecalculation()` to set it.
+Setting a formula does not calculate it. A formula without a supplied value stores 0. `document.recalculationRequired` reports that saved results may be stale. Files whose cells were written by the general path are marked so that Excel recalculates them on opening. The byte-minimal path leaves that mark alone; call `document.requestRecalculation()` to set it.
 
 Refused with a `formula` reason: unknown functions, names or sheets, external workbook references, R1C1 and structured references, rows or columns outside 65,536 × 256.
+
+## Calculation
+
+`document.recalculate()` calculates every formula and stores the results, so that readers that do not calculate show current values:
+
+```ts
+const sheet = document.sheets[0];
+sheet.setCells([
+  { row: 0, col: 0, value: 1200 },
+  { row: 0, col: 1, formula: 'ROUND(A1*1.21,2)' },
+  { row: 1, col: 1, formula: 'TEXT(TODAY(),"d mmm yyyy")' },
+]);
+const { calculated, changed, uncalculated } = document.recalculate({ now: new Date(2026, 0, 5) });
+sheet.cell(0, 1).value; // 1452
+sheet.cell(1, 1).value; // '5 Jan 2026'
+```
+
+It knows about 450 functions: nearly all built-in functions, the Analysis ToolPak and most later functions that a `.xls` file can hold. Array formulas, shared formulas, defined names, 3-D references and both date systems are followed.
+
+A formula that cannot be calculated keeps its stored result, and so does every formula that depends on it. `uncalculated` lists each of them with its `sheet`, `row`, `col` and a `reason` such as `function-not-supported: CUBEVALUE`, `circular-reference` or `depends-on-uncalculated-cell`. `document.recalculationRequired` becomes false only when the list is empty.
+
+Options, all optional:
+
+- `now`: the time that `NOW` and `TODAY` return.
+- `random`: the source of `RAND` and `RANDBETWEEN`.
+- `dateOrder`: `'mdy'`, `'dmy'` or `'ymd'`, for dates written as text, such as `"1/2/2020"`. Excel takes the order from the system's regional settings. Without the option, formulas that need it are not calculated.
+- `currency`: the currency symbol in text and `DOLLAR` (default `$`).
+
+The functions were compared with Excel 16 on more than 24,000 generated formulas. See [limitations](../limitations.md#excel-xls) for the functions left out and for differences in the last digits.
 
 ## Formatting and layout
 
@@ -129,7 +158,7 @@ Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has
 ## Limits
 
 - Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5, but not edited: edits throw `biff5-read-only`. Text is decoded with the workbook's code page. Files of Excel 4 and earlier, and encrypted files, are not read.
-- Formulas are not evaluated, and row heights are not fitted to new content.
+- Row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
 - Charts, drawings, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
