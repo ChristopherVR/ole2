@@ -568,7 +568,7 @@ export function removeComment(
 	const dropped = new Set<XlsRec>([records[object]!, note.record]);
 	for (let i = 0; i < recordSpan(records, text); i++) dropped.add(records[text + i]!);
 	for (const record of editor.records(tab, MSODRAWINGSELECTION)) dropped.add(record);
-	let carried = new Uint8Array();
+	let carried: Uint8Array = new Uint8Array();
 	for (const part of parts) {
 		const kept = new ByteWriter()
 			.bytes(carried)
