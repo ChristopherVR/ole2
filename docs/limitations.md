@@ -42,14 +42,17 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## PowerPoint (PPT)
 
-- Text edits keep the UTF-16 length, original encoding and control/field marker positions; arbitrary growth is not supported.
-- Slides with an OOXML `metroBlob` mirror, and physical text atoms shared by several active slide positions, are refused.
-- Shape geometry edits cover only unmirrored top-level small-anchor rectangles and text boxes. Shared, grouped, inherited, rotated or flipped geometry is refused.
-- Direct character runs are read-only apart from existing inline text-box font sizes; there is no style insertion, run splitting or inheritance resolution.
-- Notes fields, rich-run changes and note creation are refused. Outline-to-shape text references can stay unresolved, and group/child coordinates remain local.
+- Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused unless the caller opts in with `ooxmlMirror: 'discard'` or `shape.discardOoxmlMirror()`, which drops the copy and with it anything only OOXML can express.
+- An edit is an incremental save, so replaced or deleted content stays in the file until `document.compact()`.
+- Text cannot replace a field marker (slide number, date), and dropping a hyperlink or bookmark range needs `removeAnchors: true`. Hyperlinks cannot be added.
+- `absoluteBounds` cannot be set for shapes inside a rotated or flipped group; set `bounds` in group coordinates instead.
+- Gradient, pattern and picture fills are reported by kind; only solid fills can be written.
+- Animated shapes cannot be deleted, and slides with embedded, linked or media objects cannot be duplicated.
+- New slides are blank and new shapes are text boxes. Pictures can be replaced but not inserted.
+- Tables are groups of shapes; charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
+- `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - Encrypted files cannot produce a model.
 - `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
-- Layout, masters, pictures and animations are not decoded into an editable presentation model.
 
 ### PPT export
 
