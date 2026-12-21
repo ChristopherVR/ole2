@@ -200,7 +200,7 @@ export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?:
 	const { ctx } = src;
 	const updates: TableUpdates = edit.change ? shiftCpTables(ctx, edit.change) : new Map();
 	for (const [index, bytes] of edit.tables ?? []) updates.set(index, bytes);
-	let word = ctx.word.slice();
+	let word: Uint8Array = ctx.word.slice();
 	if (edit.content) word = appendContent(src, edit.content, updates);
 	if (edit.tail) {
 		word = concatBytes([ctx.word, new Uint8Array(tailOffset(ctx) - ctx.word.length), edit.tail]);

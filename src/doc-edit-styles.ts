@@ -64,14 +64,14 @@ function rebuild(
 	const v = new DataView(std.buffer, std.byteOffset, std.byteLength);
 	let at = cbBase + 2 + v.getUint16(cbBase, true) * 2 + 2;
 	if (at & 1) at++;
-	const parts = [std.slice(0, at)];
+	const parts: Uint8Array[] = [std.slice(0, at)];
 	const count = v.getUint16(4, true) & 0xf;
 	const kinds = type === 'paragraph' ? ['paragraph', 'character'] as const : ['character'] as const;
 	for (let i = 0; i < count; i++) {
 		if (at + 2 > std.length) return refuse('invalid-style');
 		const cb = v.getUint16(at, true);
 		if (at + 2 + cb > std.length) return refuse('invalid-style');
-		let upx = std.slice(at + 2, at + 2 + cb);
+		let upx: Uint8Array = std.slice(at + 2, at + 2 + cb);
 		const kind = kinds[i];
 		if (kind === 'character') upx = edit(kind, upx).slice();
 		else if (kind === 'paragraph') upx = concatBytes([u16(istd), edit(kind, upx.subarray(2))]);
