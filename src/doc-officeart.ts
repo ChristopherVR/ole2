@@ -87,7 +87,12 @@ export interface ArtShape {
 }
 
 function mergeProps(a: ArtProperties, b: ArtProperties): ArtProperties {
-	for (const [k, v] of b.values) a.values.set(k, v);
+	for (const [k, v] of b.values) {
+		const old = a.values.get(k);
+		// The last property of each set holds flags; only those whose "use" bit is set are given.
+		const used = (v >>> 16) * 0x10001;
+		a.values.set(k, old !== undefined && (k & 0x3f) === 0x3f ? ((old & ~used) | (v & used)) >>> 0 : v);
+	}
 	for (const k of b.blipIds) a.blipIds.add(k);
 	for (const [k, v] of b.complex) a.complex.set(k, v);
 	return a;

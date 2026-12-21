@@ -7,6 +7,7 @@
  */
 import type { CpEdit, FieldMark, TableUpdates } from './doc-edit-cp.js';
 import { refuse } from './doc-edit-error.js';
+import { closingParagraph, documentLength } from './doc-edit-notes.js';
 import { neighbourFormatting, sliceRuns, storyAt, tableRole } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
@@ -211,9 +212,7 @@ export function createHeaderStory(src: EditSource): EditOutcome {
 	const end = separators.length * 2;
 	const starts = [0, 3, 6, 6, 9, 12, ...Array.from({ length: SLOTS * src.structure.sections.length + 1 }, () => end)];
 	const at = ctx.extents.headers.start;
-	const main = ctx.extents.main.length;
-	const only = Object.values(ctx.extents).every((e, i) => i === 0 || e.length === 0);
-	const all = only ? joinBlocks([block, lastMark(src, main)]) : block;
+	const all = documentLength(src) === ctx.extents.main.length ? joinBlocks([block, closingParagraph(src)]) : block;
 	const change: CpEdit = { at, removed: 0, inserted: text.length, story: 'headers', before: true, dirtyStart: at, dirtyEnd: at, skip: new Set([HEADERS]) };
 	return {
 		bytes: writeEdit(src, { content: { start: at, end: at, block: all }, change, tables: new Map([[HEADERS, headerTable(starts)]]) }),
@@ -221,10 +220,4 @@ export function createHeaderStory(src: EditSource): EditOutcome {
 		moves: [{ at, removed: 0, inserted: all.text.length, gone: new Set(), before: true }],
 		items: { headersFooters: SLOTS * src.structure.sections.length },
 	};
-}
-
-/** The mark that closes the whole document when other stories follow the main one: a copy of the last main mark. */
-function lastMark(src: EditSource, main: number): EditBlock {
-	const block = readBlock(src, src.paragraphs.at(-1)!.cpStart, main);
-	return { text: '\r', runs: [{ length: 1, grpprl: block.runs.at(-1)!.grpprl }], paragraphs: [{ ...block.paragraphs.at(-1)!, length: 1 }] };
 }

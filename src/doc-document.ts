@@ -6,13 +6,15 @@ import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture,
+	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
 import { chain } from './doc-edit-text.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
+import { addFloatingPicture, addShape } from './doc-edit-shapes.js';
+import type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange } from './doc-edit-shapes.js';
 import type { DocNewTableOptions } from './doc-edit-tables.js';
 import type { DocSectionFormatChange } from './doc-edit-layout.js';
 import type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
@@ -93,11 +95,10 @@ const DOC_CAPABILITIES = Object.freeze({
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
 		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
-		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'inline-pictures', 'cell-merge-split',
+		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'inline-pictures', 'floating-shapes', 'text-boxes-insert-delete', 'cell-merge-split',
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Text boxes and floating drawings cannot be created or deleted.',
 		'Fields are never calculated. Setting a field result stores the text; Word replaces it when it updates the field.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
 		'A populated position table that MS-DOC reserves, or a glossary document, refuses text changes.',
@@ -276,6 +277,8 @@ export class DocDocument extends Ole2DocumentBase {
 	get fields(): readonly DocEditableField[] { return docHandles.fields(this.#editor); }
 	/** Inline pictures of all stories; previews of embedded objects are not included. */
 	get pictures(): readonly DocEditablePicture[] { return docHandles.pictures(this.#editor); }
+	/** Floating shapes, pictures and text boxes of the main text and the headers. */
+	get shapes(): readonly DocEditableShape[] { return docHandles.shapes(this.#editor); }
 	get bookmarks(): readonly DocEditableBookmark[] { return docHandles.bookmarks(this.#editor); }
 	get styles(): readonly DocEditableStyle[] { return docHandles.styles(this.#editor); }
 
@@ -323,6 +326,19 @@ export class DocDocument extends Ole2DocumentBase {
 	/** Add an inline PNG, JPEG, BMP, EMF or placeable WMF picture at an absolute CP of any story. */
 	addPicture(cp: number, bytes: Uint8Array, options: DocNewPictureOptions = {}): DocEditablePicture {
 		return docHandles.addPicture(this.#editor, cp, bytes, options);
+	}
+
+	/** Add a floating shape anchored at an absolute CP of the main text or a header. With `text` it holds a text box. */
+	addShape(cp: number, options: DocNewShapeOptions = {}): DocEditableShape {
+		return docHandles.addShape(this.#editor, cp, (src) => addShape(src, cp, options));
+	}
+	/** Add a text box; shorthand for {@link addShape} with type `textBox`. */
+	addTextBox(cp: number, text: string, options: DocShapeFormatChange = {}): DocEditableShape {
+		return this.addShape(cp, { ...options, type: 'textBox', text });
+	}
+	/** Add a floating picture anchored at an absolute CP of the main text or a header. */
+	addFloatingPicture(cp: number, bytes: Uint8Array, options: DocNewFloatingPictureOptions = {}): DocEditableShape {
+		return docHandles.addShape(this.#editor, cp, (src) => addFloatingPicture(src, cp, bytes, options));
 	}
 
 	/** Add a bookmark over absolute CPs `[cpStart, cpEnd)` of one story. */

@@ -31,6 +31,8 @@ import type { DocSection } from './doc-sections.js';
 import { removeField, unlinkField } from './doc-edit-fields.js';
 import { insertPicture, replacePicture, resizePicture, setPictureAlt } from './doc-edit-pictures.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
+import { formatShape, removeShape, replaceFloatingPicture } from './doc-edit-shapes.js';
+import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
@@ -38,7 +40,8 @@ import { createHeaderStory, deleteSectionBreak, insertSectionBreak } from './doc
 import { chain, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
-import type { DocField, DocFieldKind, DocInlinePicture } from './doc-objects-types.js';
+import type { DocTextBox } from './doc-notes.js';
+import type { DocField, DocFieldKind, DocFloatingShape, DocInlinePicture } from './doc-objects-types.js';
 import type { DocParaProps } from './doc-para-props.js';
 import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
@@ -245,6 +248,19 @@ export interface DocEditableStyle {
 	readonly character: Readonly<DocCharProps>;
 	/** Change the style's own formatting; every use of the style follows. */
 	setFormat(change: StyleChange): void;
+}
+
+/** A floating shape, picture or text box. */
+export interface DocEditableShape {
+	/** Position, size and look as stored. */
+	readonly details: DocFloatingShape;
+	/** The shape's text, when it has any. */
+	readonly textBox: DocEditableTextBox | undefined;
+	setFormat(change: DocShapeFormatChange): void;
+	/** Show another image in a floating picture. */
+	replacePicture(bytes: Uint8Array): void;
+	/** Delete the shape with its text. */
+	remove(): void;
 }
 
 /** An inline picture. */
@@ -770,12 +786,13 @@ class CommentHandle extends ContainerHandle implements DocEditableComment {
 }
 
 class TextBoxHandle extends ContainerHandle implements DocEditableTextBox {
-	readonly #index: number;
-	constructor(editor: DocEditor, index: number) {
-		super(editor, (src) => rangeExtent(src.structure.textboxes[index]!.range, true));
-		this.#index = index;
+	readonly #find: (src: EditSource) => DocTextBox;
+	constructor(editor: DocEditor, box: DocTextBox) {
+		const find = textBoxFinder(editor, box);
+		super(editor, (src) => rangeExtent(find(src).range, true));
+		this.#find = find;
 	}
-	get shapeId() { return this.editor.read((src) => src.structure.textboxes[this.#index]!.shapeId); }
+	get shapeId() { return this.editor.read((src) => this.#find(src).shapeId); }
 }
 
 const fieldType = (instruction: string) => instruction.trim().split(/\s/u)[0]!.toUpperCase();
@@ -852,6 +869,36 @@ function styleHandle(editor: DocEditor, istd: number): DocEditableStyle {
 	});
 }
 
+/** Follows a text box by the mark that ends its text. */
+function textBoxFinder(editor: DocEditor, box: DocTextBox): (src: EditSource) => DocTextBox {
+	const { revision } = editor;
+	return (src) => {
+		const mark = editor.followCharacter(box.range.cpEnd - 1, revision);
+		return src.structure.textboxes.find((t) => t.range.cpEnd - 1 === mark) ?? refuse('stale-text-box');
+	};
+}
+
+function shapeHandle(editor: DocEditor, shape: DocFloatingShape): DocEditableShape {
+	const { revision } = editor;
+	const find = (src: EditSource): DocFloatingShape => {
+		const cp = editor.followCharacter(shape.cp, revision);
+		return src.objects.floatingShapes.find((s) => s.cp === cp && s.spid === shape.spid) ?? refuse('stale-shape');
+	};
+	return Object.freeze({
+		get details() { return editor.read(find); },
+		get textBox() {
+			return editor.read((s) => {
+				const { spid } = find(s);
+				const box = s.structure.textboxes.find((t) => t.shapeId === spid);
+				return box && new TextBoxHandle(editor, box);
+			});
+		},
+		setFormat(change: DocShapeFormatChange) { editor.apply((s) => formatShape(s, find(s).cp, shape.spid, change)); },
+		replacePicture(bytes: Uint8Array) { editor.apply((s) => replaceFloatingPicture(s, find(s).cp, shape.spid, bytes)); },
+		remove() { editor.apply((s) => removeShape(s, find(s).cp, shape.spid)); },
+	});
+}
+
 function pictureHandle(editor: DocEditor, picture: DocInlinePicture): DocEditablePicture {
 	const { revision } = editor;
 	const find = (src: EditSource): DocInlinePicture => {
@@ -889,7 +936,7 @@ export const docHandles = {
 	notes: (e: DocEditor, key: 'footnotes' | 'endnotes'): readonly DocEditableNote[] => e.read((src) => Object.freeze(
 		src.structure[key].map((n) => new NoteHandle(e, key, n.refCp)))),
 	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
-	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((_, i) => new TextBoxHandle(e, i)))),
+	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((t) => new TextBoxHandle(e, t)))),
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
@@ -932,6 +979,11 @@ export const docHandles = {
 	addPicture(e: DocEditor, at: number, bytes: Uint8Array, options: DocNewPictureOptions): DocEditablePicture {
 		e.apply((src) => insertPicture(src, at, bytes, options));
 		return e.read((src) => pictureHandle(e, src.objects.inlinePictures.find((p) => p.cp === at) ?? refuse('stale-picture')));
+	},
+	shapes: (e: DocEditor): readonly DocEditableShape[] => e.read((src) => Object.freeze(src.objects.floatingShapes.map((s) => shapeHandle(e, s)))),
+	addShape(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableShape {
+		e.apply(edit);
+		return e.read((src) => shapeHandle(e, src.objects.floatingShapes.find((s) => s.cp === at) ?? refuse('stale-shape')));
 	},
 	/** Add a field and return its handle; `edit` puts its begin mark at `at`. */
 	addField(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableField {

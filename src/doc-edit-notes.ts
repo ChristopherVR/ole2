@@ -67,7 +67,8 @@ const u16 = (v: number) => Uint8Array.of(v & 255, (v >>> 8) & 255);
 const u32 = (v: number) => Uint8Array.of(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255);
 const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 
-const storyTotal = (src: EditSource) => Object.values(src.ctx.extents).reduce((n, e) => n + e.length, 0);
+/** Characters in all stories, without the mark that closes the document. */
+export const documentLength = (src: EditSource) => Object.values(src.ctx.extents).reduce((n, e) => n + e.length, 0);
 
 function styleOf(src: EditSource, sti: number, type: 'paragraph' | 'character'): number | undefined {
 	return src.formatting.styles.find((s) => s?.sti === sti && s.type === type)?.istd;
@@ -78,6 +79,12 @@ function markFormatting(src: EditSource, kind: NoteKind): Uint8Array {
 	const istd = styleOf(src, LAYOUT[kind].markSti, 'character');
 	const look = istd !== undefined ? prl16(0x4a30, istd) : kind === 'comments' ? new Uint8Array(0) : prl(0x2a48, 1);
 	return concatBytes([look, prl(0x0855, 1)]);
+}
+
+/** The mark that closes the whole document when other stories follow the main one: a copy of the last main mark. */
+export function closingParagraph(src: EditSource): EditBlock {
+	const from = readBlock(src, src.paragraphs.at(-1)!.cpStart, src.ctx.extents.main.length);
+	return { text: '\r', runs: [{ length: 1, grpprl: from.runs.at(-1)!.grpprl }], paragraphs: [{ ...from.paragraphs.at(-1)!, length: 1 }] };
 }
 
 /** Put a new note's paragraphs at item `index` of its story, creating the story when it is empty. */
@@ -109,7 +116,7 @@ function insertStoryText(src: EditSource, kind: NoteKind, index: number, value: 
 		texts = { cps: [0, note.length, note.length + 3], data: [] };
 		// The first story after the main one also needs the mark that closes the whole document.
 		const main = ctx.extents.main.length;
-		if (storyTotal(src) === main) add('\r', readBlock(src, src.paragraphs.at(-1)!.cpStart, main));
+		if (documentLength(src) === main) add('\r', readBlock(src, src.paragraphs.at(-1)!.cpStart, main));
 	} else {
 		const at = texts.cps[index] ?? refuse(`invalid-table-${layout.text}`);
 		texts.cps = [...texts.cps.slice(0, index + 1), ...texts.cps.slice(index).map((cp) => cp + note.length)];
@@ -128,7 +135,7 @@ function insertStoryText(src: EditSource, kind: NoteKind, index: number, value: 
 function insertReference(src: EditSource, kind: NoteKind, index: number, at: number, data: Uint8Array): EditOutcome {
 	const layout = LAYOUT[kind];
 	const refs = readPlc(src, layout.refs, layout.size);
-	const end = refs.cps.at(-1) ?? storyTotal(src) + 1;
+	const end = refs.cps.at(-1) ?? documentLength(src) + 1;
 	const starts = refs.cps.slice(0, -1);
 	const plc: Plc = {
 		cps: [...starts.slice(0, index), at, ...starts.slice(index).map((cp) => cp + 1), end + 1],
@@ -298,7 +305,7 @@ function removeStoryText(src: EditSource, kind: NoteKind, index: number): EditOu
 		tables.set(layout.text, writePlc({ cps: [...texts.cps.slice(0, index + 1), ...texts.cps.slice(index + 2).map((cp) => cp - size)], data: [] }));
 	}
 	// Without any story after the main one the mark that closes the document goes too.
-	const closing = only && storyTotal(src) === ctx.extents.main.length + extent.length && ctx.text.length === storyTotal(src) + 1 ? 1 : 0;
+	const closing = only && documentLength(src) === ctx.extents.main.length + extent.length && ctx.text.length === documentLength(src) + 1 ? 1 : 0;
 	const change = { at: start, removed, inserted: 0, story: kind as DocStoryId, dirtyStart: start, dirtyEnd: end, skip: new Set([layout.refs, layout.text, ...(only ? [layout.fields] : [])]) };
 	return {
 		bytes: writeEdit(src, { content: { start, end: end + closing, block: { text: '', runs: [], paragraphs: [] } }, change, tables }),

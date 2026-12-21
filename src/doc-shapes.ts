@@ -12,7 +12,7 @@ import type { DocBlip, DocFloatingShape, DocShapeAnchorRelative, DocShapeWrap } 
 
 const FSPA_SIZE = 26;
 const WRAP: readonly DocShapeWrap[] = ['unknown', 'topAndBottom', 'square', 'none', 'tight', 'through'];
-const REL_X: readonly DocShapeAnchorRelative[] = ['column', 'margin', 'page'];
+const REL_X: readonly DocShapeAnchorRelative[] = ['margin', 'page', 'column'];
 const REL_Y: readonly DocShapeAnchorRelative[] = ['margin', 'page', 'paragraph'];
 const WRAP_SIDE = ['both', 'left', 'right', 'largest'] as const;
 const MSOSPT_PICTURE_FRAME = 75;

@@ -51,7 +51,7 @@ describe('readDocObjects', () => {
 		const pic = byName.get('FloatPng')!;
 		expect(pic.isPicture).toBe(true);
 		expect(pic.wrap).toBe('square');
-		expect(pic.relativeX).toBe('page');
+		expect(pic.relativeX).toBe('column');
 		expect(pic.relativeY).toBe('paragraph');
 		expect([pic.leftTwips, pic.topTwips, pic.widthTwips, pic.heightTwips]).toEqual([6000, 2400, 2000, 1500]);
 		expect(same(pic.blip!.data, png)).toBe(true);
