@@ -1,5 +1,6 @@
 /** Unified, checked format dispatch. Erased generics never substitute validation. */
-import { Ole2DocumentError } from './ole2-document-base.js';
+import { Ole2DocumentError, Ole2PasswordError } from './ole2-document-base.js';
+import { openOfficeDocument } from './office-encryption.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { CfbDocument } from './cfb-document.js';
 import { DocDocument } from './doc-document.js';
@@ -11,8 +12,12 @@ export type Ole2Input = Uint8Array | ArrayBuffer;
 export type Ole2Document = CfbDocument | DocDocument | XlsDocument | PptDocument | VsdDocument;
 export interface Ole2DocumentsByKind {cfb:CfbDocument;doc:DocDocument;xls:XlsDocument;ppt:PptDocument;vsd:VsdDocument}
 export type Ole2Format = keyof Ole2DocumentsByKind;
-export interface Ole2ParseOptions<K extends Ole2Format> {readonly expect:K}
-export interface Ole2ModelDiagnostic {readonly code:'ambiguous-format'|'unsupported-model';readonly message:string}
+/** `password` opens a protected DOC, XLS or PPT file. It is ignored for an unprotected one. */
+export interface Ole2PasswordOptions {readonly password?:string}
+export interface Ole2ParseOptions<K extends Ole2Format> extends Ole2PasswordOptions {readonly expect:K}
+export interface Ole2ModelDiagnostic {readonly code:'ambiguous-format'|'unsupported-model';readonly message:string;
+ /** Set when the file is protected and no password was given. */
+ readonly passwordRequired?:true}
 
 export { CfbStorage, CfbStream, type CfbEntry } from './cfb-storage.js';
 export { CfbDocument } from './cfb-document.js';
@@ -35,36 +40,46 @@ function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd';ambiguous:boo
 /** Default parsing preserves the original CFB inspection surface. Unsupported
  * Office decoding falls back to CfbDocument with an explicit diagnostic.
  * Checked parsing requires a runtime expectation. `expect:'cfb'` explicitly
- * selects container inspection for any valid compound file. */
-export function parseOle2(input:Ole2Input):Ole2Document;
+ * selects container inspection for any valid compound file, as stored: a
+ * password is not used. A wrong password always throws Ole2PasswordError. */
+export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions):Ole2Document;
 export function parseOle2<K extends Ole2Format>(input:Ole2Input,options:Ole2ParseOptions<K>):Ole2DocumentsByKind[K];
-export function parseOle2(input:Ole2Input,options?:Ole2ParseOptions<Ole2Format>):Ole2Document {
+export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format}):Ole2Document {
+ const checked=options?.expect!==undefined;
  const bytes=bytesOf(input);
  const container=new CfbDocument(bytes);
  const detected=detect(bytes);
  if(options?.expect==='cfb')return new CfbDocument(bytes,detected.format,detected.ambiguous?[{code:'ambiguous-format',message:'Multiple root format identities; container inspection only.'}]:[]);
  if(detected.ambiguous) {
-  if(options)throw new Ole2DocumentError('ambiguous-format','Multiple root format identities; no format model can be selected.');
+  if(checked)throw new Ole2DocumentError('ambiguous-format','Multiple root format identities; no format model can be selected.');
   return new CfbDocument(bytes,undefined,[{code:'ambiguous-format',message:'Multiple root format identities; container inspection only.'}]);
  }
- if(options&&options.expect!==detected.format)throw new Ole2DocumentError('format-mismatch',`Expected ${options.expect}; detected ${detected.format??'cfb'}.`);
+ if(checked&&options.expect!==detected.format)throw new Ole2DocumentError('format-mismatch',`Expected ${options.expect}; detected ${detected.format??'cfb'}.`);
  if(!detected.format)return container;
  try {
-  switch(detected.format) {
-   case'doc':return new DocDocument(bytes);
-   case'xls':return new XlsDocument(bytes);
-   case'ppt':return new PptDocument(bytes);
-   case'vsd':return new VsdDocument(bytes);
-  }
+  const opened=openOfficeDocument(bytes,options?.password);
+  const document=createModel(detected.format,opened.bytes);
+  if(opened.protection)document.keepProtection(opened.protection);
+  return document;
  } catch(error) {
-  if(options)throw new Ole2DocumentError('unsupported-model',`Cannot decode ${detected.format} model: ${error instanceof Error?error.message:String(error)}`);
-  return new CfbDocument(bytes,detected.format,[{code:'unsupported-model',message:error instanceof Error?error.message:String(error)}]);
+  const passwordRequired=error instanceof Ole2PasswordError&&error.code==='password-required';
+  if(error instanceof Ole2PasswordError&&(checked||options?.password!==undefined))throw error;
+  if(checked)throw new Ole2DocumentError('unsupported-model',`Cannot decode ${detected.format} model: ${error instanceof Error?error.message:String(error)}`);
+  return new CfbDocument(bytes,detected.format,[{code:'unsupported-model',message:error instanceof Error?error.message:String(error),...(passwordRequired?{passwordRequired}:{})}]);
  }
 }
-export function parseDoc(input:Ole2Input):DocDocument {return parseOle2(input,{expect:'doc'});}
-export function parseXls(input:Ole2Input):XlsDocument {return parseOle2(input,{expect:'xls'});}
-export function parsePpt(input:Ole2Input,options:PptDocumentOptions={}):PptDocument {
- const document=parseOle2(input,{expect:'ppt'});
+function createModel(format:'doc'|'xls'|'ppt'|'vsd',bytes:Uint8Array):DocDocument|XlsDocument|PptDocument|VsdDocument {
+ switch(format) {
+  case'doc':return new DocDocument(bytes);
+  case'xls':return new XlsDocument(bytes);
+  case'ppt':return new PptDocument(bytes);
+  case'vsd':return new VsdDocument(bytes);
+ }
+}
+export function parseDoc(input:Ole2Input,options:Ole2PasswordOptions={}):DocDocument {return parseOle2(input,{password:options.password,expect:'doc'});}
+export function parseXls(input:Ole2Input,options:Ole2PasswordOptions={}):XlsDocument {return parseOle2(input,{password:options.password,expect:'xls'});}
+export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2PasswordOptions={}):PptDocument {
+ const document=parseOle2(input,{password:options.password,expect:'ppt'});
  if(options.ooxmlMirror!==undefined)document.ooxmlMirror=options.ooxmlMirror;
  return document;
 }

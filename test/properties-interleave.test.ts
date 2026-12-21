@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseDoc, parseVsd, parseXls } from '../src/ole2-document.js';
+import { parseDoc, parsePpt, parseVsd, parseXls } from '../src/ole2-document.js';
 
 const load = (path: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${path}`, import.meta.url)));
 
@@ -38,6 +38,23 @@ describe('content and property edits on one document', () => {
 		const reopened = parseXls(doc.serialize());
 		expect([40, 41].map((row) => reopened.sheets[0]!.cell(row, 3).value)).toEqual(['Before', 'After']);
 		expect(reopened.documentProperties.builtIn.title).toBe('Changed title');
+	});
+	it('keeps both in protected files', () => {
+		const password = 'Test-Pass-1';
+		const book = parseXls(load('protected/protected.xls'), { password }), sheet = book.sheets[0]!;
+		sheet.setCell(40, 3, 'Before');
+		book.documentProperties.setBuiltIn('title', 'Changed title');
+		sheet.setCell(41, 3, 'After');
+		const reopened = parseXls(book.serialize(), { password });
+		expect([40, 41].map((row) => reopened.sheets[0]!.cell(row, 3).value)).toEqual(['Before', 'After']);
+		expect(reopened.documentProperties.builtIn.title).toBe('Changed title');
+		const deck = parsePpt(load('protected/protected.ppt'), { password, ooxmlMirror: 'discard' });
+		deck.slides[0]!.texts[0]!.text = 'Before the property edit';
+		deck.documentProperties.setBuiltIn('title', 'Changed title');
+		deck.slides[0]!.texts[1]!.text = 'After the property edit';
+		const again = parsePpt(deck.serialize(), { password });
+		expect(again.slides[0]!.texts.slice(0, 2).map((text) => text.text)).toEqual(['Before the property edit', 'After the property edit']);
+		expect(again.documentProperties.builtIn.title).toBe('Changed title');
 	});
 	it('keeps both in a drawing', () => {
 		const doc = parseVsd(load('vsd/native-visio16-v11.vsd')), shape = doc.pages[0]!.shapes.find((item) => item.text)!;
