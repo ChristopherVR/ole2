@@ -50,6 +50,23 @@ describe('formula results recorded from Excel 16', () => {
 });
 
 describe('document.recalculate', () => {
+	it('takes the current time and random numbers from the caller', () => {
+		const { document, sheet } = calculationWorkbook();
+		sheet.setCells([
+			{ row: 0, col: 0, formula: 'TEXT(NOW(),"yyyy-mm-dd hh:mm:ss")' },
+			{ row: 1, col: 0, formula: 'TODAY()' },
+			{ row: 2, col: 0, formula: 'RAND()*8' },
+			{ row: 3, col: 0, formula: 'VALUE("5/1/2020")' },
+		]);
+		const now = new Date(2020, 0, 5, 14, 30, 15);
+		expect(document.recalculate({ now, random: () => 0.25 }).uncalculated).toEqual([
+			{ sheet: sheet.index, row: 3, col: 0, reason: 'date-text-depends-on-region' },
+		]);
+		expect([0, 1, 2].map((row) => sheet.cell(row, 0).value)).toEqual(['2020-01-05 14:30:15', 43835, 2]);
+		expect(document.recalculate({ now, dateOrder: 'dmy' }).uncalculated).toEqual([]);
+		expect(sheet.cell(3, 0).value).toBe(43952);
+	});
+
 	it('follows dependencies in any order, over long chains', () => {
 		const { document, sheet } = calculationWorkbook();
 		const last = 20000;

@@ -614,6 +614,8 @@ export class XlsCalculator {
 				if (!(value instanceof Reference)) throw isError(value) ? value : E.VALUE;
 			} else if (type === 'm') value = context.matrix(value);
 			else if (single(type)) {
+				// Add-in functions take one cell, never a range of them.
+				if (type === 'a' && value instanceof Reference && !isCell(value)) value = E.VALUE;
 				const all = node.cls === 'A' && value instanceof Reference;
 				value = catching(() => (all ? context.matrix(value) : context.values(value)));
 				if (value instanceof Matrix && value.data.length === 1) value = value.at(0, 0);
@@ -659,6 +661,8 @@ export class XlsCalculator {
 	}
 }
 
+const isCell = ({ areas }: Reference): boolean =>
+	areas.length === 1 && areas[0]!.r1 === areas[0]!.r2 && areas[0]!.c1 === areas[0]!.c2;
 const isWide = (range: CalcUnit['range']): boolean =>
 	!!range && (range.firstRow !== range.lastRow || range.firstCol !== range.lastCol);
 
