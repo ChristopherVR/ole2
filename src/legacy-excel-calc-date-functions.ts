@@ -20,6 +20,7 @@ import {
 	isError,
 	Matrix,
 	Reference,
+	XlsUncalculated,
 	type Operand,
 } from './legacy-excel-calc-values.js';
 
@@ -37,11 +38,16 @@ export function serialOf(c: CalcContext, year: number, month: number, day: numbe
 	if (serial === undefined) throw E.NUM;
 	return serial;
 }
+/** Excel counts below zero with 1904 dates. */
+const early = (c: CalcContext, year: number): void => {
+	if (c.rules.date1904 && year < 1904) throw new XlsUncalculated('date-before-1904');
+};
 /** The same day some months later, or the last one of a shorter month. */
 export function addMonths(c: CalcContext, serial: number, months: number): number {
 	const { year, month, day } = dateOf(c, serial);
 	const at = year * 12 + month - 1 + months;
 	const [y, m] = [Math.floor(at / 12), (at % 12) + 1];
+	early(c, y);
 	return serialOf(c, y, m, Math.min(day, daysInMonth(y, m)));
 }
 /** Weekday from 0, Sunday. */
@@ -53,7 +59,7 @@ def('TODAY', '', (c) => Math.floor(c.calculator.workbook.now()));
 def('DATE', 'nnn', (c, y, m, d) => {
 	let year = Math.trunc(y);
 	if (year < 0 || year > 9999) throw E.NUM;
-	if (year < (c.rules.date1904 ? 1904 : 1900)) year += 1900;
+	if (year < 1900) year += 1900;
 	// Both are 16-bit numbers, and a day outside them counts as the largest.
 	const month = Math.floor(m);
 	if (Math.abs(month) > 32767) throw E.NUM;
@@ -100,6 +106,7 @@ def('EOMONTH', 'aa', (c, start, months) => {
 	const { year, month } = dateOf(c, start);
 	const at = year * 12 + month - 1 + Math.trunc(months);
 	const [y, m] = [Math.floor(at / 12), (at % 12) + 1];
+	early(c, y);
 	if (y < 1900) throw E.NUM;
 	return serialOf(c, y, m, daysInMonth(y, m));
 });
@@ -107,7 +114,7 @@ const isoWeek = (c: CalcContext, serial: number): number => {
 	const day = Math.floor(serial);
 	// The Thursday of the week decides the year.
 	const thursday = day - ((weekday(c, day) + 6) % 7) + 3;
-	if (thursday < 1 && !c.rules.date1904) return 52;
+	if (thursday < 1) return c.rules.date1904 ? 53 : 52;
 	const { year } = dateOf(c, Math.max(thursday, 0));
 	return Math.floor((thursday - serialOf(c, year, 1, 1)) / 7) + 1;
 };
@@ -148,7 +155,10 @@ export function yearFraction(c: CalcContext, a: number, b: number, basisArg: num
 	const basis = Math.trunc(basisArg);
 	if (basis < 0 || basis > 4) throw E.NUM;
 	const [low, high] = a <= b ? [Math.floor(a), Math.floor(b)] : [Math.floor(b), Math.floor(a)];
-	const [from, to] = [dateOf(c, low), dateOf(c, high)];
+	// With 1904 dates Excel counts months of 30 days from the day after.
+	const late = c.rules.date1904 && (basis === 0 || basis === 4) ? 1 : 0;
+	dateOf(c, low);
+	const [from, to] = [dateOf(c, low + late), dateOf(c, high + late)];
 	if (low === high) return 0;
 	if (basis === 0) return days360(from, to, false, true) / 360;
 	if (basis === 4) return days360(from, to, true) / 360;

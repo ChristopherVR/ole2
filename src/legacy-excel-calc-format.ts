@@ -337,8 +337,8 @@ function number(section: Section, value: number): string {
 function date(section: Section, value: number, date1904: boolean): string {
 	const { tokens } = section;
 	const spans = tokens.every((token) => token.type === 'text' || (token.type === 'date' && token.elapsed));
-	if (value < 0 && spans) return `-${date(section, -value, date1904)}`;
-	if (value < 0 || value >= lastSerial(date1904) + 1) throw E.VALUE;
+	if (value < 0 && (spans || date1904)) return `-${date(section, -value, date1904)}`;
+	if (value < 0 || (!spans && value >= lastSerial(date1904) + 1)) throw E.VALUE;
 	// Digits after a point that follows seconds are parts of a second.
 	let places = 0;
 	const parts: (Token | { type: 'sub'; digits: number })[] = [];
@@ -363,8 +363,8 @@ function date(section: Section, value: number, date1904: boolean): string {
 	const seconds = Math.floor(inDay / 10 ** places);
 	const sub = String(inDay % 10 ** places).padStart(places, '0');
 	const calendar = serialToDate(day, date1904);
-	if (!calendar) throw E.VALUE;
-	const { year, month } = calendar;
+	if (!calendar && !spans) throw E.VALUE;
+	const { year, month, day: dayOfMonth } = calendar ?? { year: 0, month: 1, day: 0 };
 	const units = parts.flatMap((part, i) => (part.type === 'date' ? [i] : []));
 	const half = units.some((i) => /p/i.test((parts[i] as { unit: string }).unit));
 	const elapsed = Math.floor(ticks / 10 ** places);
@@ -391,7 +391,7 @@ function date(section: Section, value: number, date1904: boolean): string {
 				case 'y':
 					return width > 2 ? pad(year, 4) : pad(year % 100, 2);
 				case 'd': {
-					if (width < 3) return pad(calendar.day, width);
+					if (width < 3) return pad(dayOfMonth, width);
 					const weekday = DAYS[(day + (date1904 ? 5 : 6)) % 7]!;
 					return width === 3 ? weekday.slice(0, 3) : weekday;
 				}

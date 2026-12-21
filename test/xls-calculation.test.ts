@@ -50,6 +50,22 @@ describe('formula results recorded from Excel 16', () => {
 });
 
 describe('document.recalculate', () => {
+	it('counts days from 1904 where the workbook does', () => {
+		const document = load('workbook-1904');
+		const sheet = document.addSheet('Dates');
+		// Results of Excel 16 in the same workbook.
+		const cases = [
+			['DATE(2020,1,5)', 42373],
+			['DATE(1900,3,1)', { error: '#NUM!' }],
+			['YEARFRAC(43555,43889)', 0.9138888888888889],
+			['ISOWEEKNUM(1)', 53],
+			['TEXT(-1,"yyyy-mm-dd")', '-1904-01-02'],
+		] as const;
+		sheet.setCells(cases.map(([formula], row) => ({ row, col: 0, formula })));
+		document.recalculate();
+		expect(cases.map((_, row) => sheet.cell(row, 0).value)).toEqual(cases.map(([, value]) => value));
+	});
+
 	it('takes the current time and random numbers from the caller', () => {
 		const { document, sheet } = calculationWorkbook();
 		sheet.setCells([
@@ -63,7 +79,7 @@ describe('document.recalculate', () => {
 			{ sheet: sheet.index, row: 3, col: 0, reason: 'date-text-depends-on-region' },
 		]);
 		expect([0, 1, 2].map((row) => sheet.cell(row, 0).value)).toEqual(['2020-01-05 14:30:15', 43835, 2]);
-		expect(document.recalculate({ now, dateOrder: 'dmy' }).uncalculated).toEqual([]);
+		expect(document.recalculate({ now, dateOrder: 'mdy' }).uncalculated).toEqual([]);
 		expect(sheet.cell(3, 0).value).toBe(43952);
 	});
 

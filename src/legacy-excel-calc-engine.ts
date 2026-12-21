@@ -635,6 +635,9 @@ export class XlsCalculator {
 				if (type === 'n') return toNumber(value as Scalar, rules);
 				if (type === 'a') {
 					if (typeof value === 'boolean') throw E.VALUE;
+					// Add-in functions read such dates with an offset of their own.
+					if (rules.date1904 && typeof value === 'string' && /[^\d.\s]/.test(value))
+						throw new XlsUncalculated('date-text-in-1904-system');
 					return toNumber(value as Scalar, rules);
 				}
 				if (type === 't') return toText(value as Scalar);
