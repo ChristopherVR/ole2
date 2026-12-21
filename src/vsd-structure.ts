@@ -94,7 +94,7 @@ export interface VsdPoint {
 }
 
 /** The chunks of a page, by owner. The page sheet is a sheet like any shape. */
-class PageChunks {
+export class VsdPageChunks {
 	readonly block: VsdBlock;
 	readonly chunks: VsdChunk[];
 	readonly root: VsdChunk;
@@ -172,7 +172,7 @@ export function vsdShapeTree(page: VsdPageData, shapeId: number): VsdShapeData[]
 }
 
 /** The entry of a shape in its owner's list. */
-function shapeItem(chunks: PageChunks, shape: VsdShapeData): VsdChunk {
+function shapeItem(chunks: VsdPageChunks, shape: VsdShapeData): VsdChunk {
 	const items = chunks.below(chunks.shapeList(chunks.ownerOf(shape)));
 	const view = dataView(chunks.bytes);
 	const item = items.find(
@@ -184,7 +184,7 @@ function shapeItem(chunks: PageChunks, shape: VsdShapeData): VsdChunk {
 
 /** Store the names of an owner's shapes, in a new list when there is none yet. */
 function setShapeNames(
-	chunks: PageChunks,
+	chunks: VsdPageChunks,
 	owner: VsdChunk,
 	entries: readonly VsdNameEntry[],
 ): VsdSplice[] {
@@ -207,7 +207,7 @@ export function readVsdShapeName(
 	formats: VsdFormats,
 ): string | undefined {
 	if (page.shapeOrderIssue) return undefined;
-	const chunks = new PageChunks(page);
+	const chunks = new VsdPageChunks(page);
 	const shape = page.shapes.find(({ id }) => id === shapeId);
 	if (!shape) throw new VsdError('missing-shape');
 	const names = chunks.nameList(chunks.ownerOf(shape));
@@ -228,7 +228,7 @@ export function renameVsdShape(
 	const edit = new VsdEdit(input);
 	const page = edit.page(pageId);
 	const [shape] = vsdShapeTree(page, shapeId) as [VsdShapeData];
-	const chunks = new PageChunks(page);
+	const chunks = new VsdPageChunks(page);
 	const owner = chunks.ownerOf(shape);
 	const names = chunks.nameList(owner);
 	const entries = names ? readVsdNameEntries(vsdChunkData(chunks.bytes, names)) : [];
@@ -245,7 +245,7 @@ export function renameVsdShape(
 }
 
 /** Take a shape out of its owner's list, name entries included. */
-function removeFromOwner(chunks: PageChunks, shape: VsdShapeData): VsdSplice[] {
+function removeFromOwner(chunks: VsdPageChunks, shape: VsdShapeData): VsdSplice[] {
 	const { bytes } = chunks;
 	const list = chunks.shapeList(chunks.ownerOf(shape));
 	const item = shapeItem(chunks, shape);
@@ -271,7 +271,7 @@ const LIST_COUNT = 8;
 /** A page without shapes has no list of them; give it an empty one, and one for their names. */
 function withShapeList(input: Uint8Array, pageId: number): Uint8Array {
 	const edit = new VsdEdit(input);
-	const { block, chunks, sheet } = new PageChunks(edit.page(pageId));
+	const { block, chunks, sheet } = new VsdPageChunks(edit.page(pageId));
 	const below = vsdDescendants(chunks, chunks.indexOf(sheet));
 	if (below.some((chunk) => chunk.type === SHAPE_LIST)) return input;
 	const properties = below.findIndex((chunk) => chunk.type === PROPERTIES);
@@ -297,7 +297,7 @@ function withShapeList(input: Uint8Array, pageId: number): Uint8Array {
 }
 
 /** Append a shape to an owner's list. */
-function addToOwner(chunks: PageChunks, owner: VsdChunk, id: number, type: number): VsdSplice[] {
+function addToOwner(chunks: VsdPageChunks, owner: VsdChunk, id: number, type: number): VsdSplice[] {
 	const { bytes } = chunks;
 	const list = chunks.shapeList(owner);
 	const { ids } = readVsdListIds(bytes, list);
@@ -314,15 +314,15 @@ function addToOwner(chunks: PageChunks, owner: VsdChunk, id: number, type: numbe
 	];
 }
 
-interface SheetLinks {
+export interface VsdSheetLinks {
 	readonly chunk: VsdChunk;
 	readonly data: Uint8Array;
 	readonly owner: VsdChunk;
 }
 
 /** Records of every sheet on the page that can name another sheet. */
-function linkedRecords(chunks: PageChunks): SheetLinks[] {
-	const result: SheetLinks[] = [];
+export function linkedVsdRecords(chunks: VsdPageChunks): VsdSheetLinks[] {
+	const result: VsdSheetLinks[] = [];
 	const headers = new Set([
 		chunks.sheet,
 		...chunks.page.shapes.map((shape) => chunks.header(shape)),
@@ -344,7 +344,7 @@ interface ReleasedEnds {
 
 /** What the glue of a connector becomes when one of its ends lets go. */
 function releasedGlue(
-	chunks: PageChunks,
+	chunks: VsdPageChunks,
 	header: VsdChunk,
 	isGone: (sheet: number) => boolean,
 ): ReleasedEnds {
@@ -405,7 +405,7 @@ function isReleasedEnd(
 export function deleteVsdShape(input: Uint8Array, pageId: number, shapeId: number): Uint8Array {
 	const edit = new VsdEdit(input);
 	const page = edit.page(pageId);
-	const chunks = new PageChunks(page);
+	const chunks = new VsdPageChunks(page);
 	const tree = vsdShapeTree(page, shapeId);
 	const gone = new Set(tree.map((shape) => shape.id));
 	const removed = new Set<VsdChunk>();
@@ -422,7 +422,7 @@ export function deleteVsdShape(input: Uint8Array, pageId: number, shapeId: numbe
 		});
 	}
 	const released = new Map<VsdChunk, ReleasedEnds>();
-	for (const { chunk, data, owner } of linkedRecords(chunks)) {
+	for (const { chunk, data, owner } of linkedVsdRecords(chunks)) {
 		if (removed.has(chunk)) continue;
 		if (!released.has(owner)) {
 			released.set(owner, releasedGlue(chunks, owner, (id) => gone.has(id)));
@@ -462,7 +462,7 @@ export function duplicateVsdShape(
 ): { bytes: Uint8Array; id: number } {
 	const edit = new VsdEdit(input);
 	const page = edit.page(pageId);
-	const chunks = new PageChunks(page);
+	const chunks = new VsdPageChunks(page);
 	const tree = vsdShapeTree(page, shapeId);
 	if (tree[0]!.kind === 'guide') throw new VsdError('unsupported-guide-copy');
 	const first = chunks.nextShapeId;
@@ -600,7 +600,7 @@ function objectRow(type: number): number | undefined {
 	return undefined;
 }
 
-function outsideRecord(chunks: PageChunks, sheet: number, row: number): { chunk: VsdChunk; data: Uint8Array } {
+function outsideRecord(chunks: VsdPageChunks, sheet: number, row: number): { chunk: VsdChunk; data: Uint8Array } {
 	const shape = chunks.page.shapes.find((item) => item.id === sheet);
 	const header = shape ? chunks.header(shape) : sheet === chunks.sheet.id ? chunks.sheet : undefined;
 	const type = VSD_OBJECT_ROWS.get(row);
@@ -952,14 +952,14 @@ export function addVsdShape(
 	spec: VsdNewShape,
 ): { bytes: Uint8Array; id: number } {
 	const edit = new VsdEdit(withShapeList(input, pageId));
-	const chunks = new PageChunks(edit.page(pageId));
+	const chunks = new VsdPageChunks(edit.page(pageId));
 	const id = chunks.nextShapeId;
 	return insertShapes(edit, chunks, [buildShape(id, spec)]);
 }
 
 function insertShapes(
 	edit: VsdEdit,
-	chunks: PageChunks,
+	chunks: VsdPageChunks,
 	shapes: readonly NewShape[],
 ): { bytes: Uint8Array; id: number } {
 	const id = chunks.nextShapeId;
@@ -996,7 +996,7 @@ function instanceTransform(source: VsdShapeData, pin?: VsdPoint): Uint8Array {
 }
 
 /** The first instance on a page is named after its master, as in Visio; others have no name. */
-function nameInstance(edit: VsdEdit, chunks: PageChunks, masterId: number): void {
+function nameInstance(edit: VsdEdit, chunks: VsdPageChunks, masterId: number): void {
 	const names = chunks.nameList(chunks.sheet);
 	const master = edit.drawing.blocks.some((item) => item.type === NAMES && item.parent?.type === MASTERS)
 		? edit.names(MASTERS).entries.find((entry) => entry.owner === masterId)
@@ -1019,7 +1019,7 @@ export function addVsdMasterInstance(
 	const { x, y } = pin;
 	finite(x, y);
 	const edit = new VsdEdit(withShapeList(input, pageId));
-	const chunks = new PageChunks(edit.page(pageId));
+	const chunks = new VsdPageChunks(edit.page(pageId));
 	const master = edit.drawing.masters.find((item) => item.id === masterId);
 	if (!master) throw new VsdError('missing-master');
 	if (master.issue) throw new VsdError('unsupported-master-shape');

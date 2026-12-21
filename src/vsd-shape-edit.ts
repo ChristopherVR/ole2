@@ -168,6 +168,8 @@ function insertGeometry(sheet: VsdSheet): VsdSplice[] {
 		for (const row of master.children(list)) {
 			const data = vsdChunkData(master.block.bytes, row);
 			let copy: Uint8Array;
+			// The points of these rows are in the master's own shape data.
+			if (row.type === 0xc1 || row.type === 0xc3) throw new VsdError('unsupported-inherited-geometry');
 			if (vsdCellLayout(row.type)) copy = inheritedVsdRecord(row.type, data);
 			else if (row.type === 0x89 && data.length === 3) copy = Uint8Array.of(data[0]!, 0, 0);
 			else throw new VsdError('unsupported-inherited-geometry');

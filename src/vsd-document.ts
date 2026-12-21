@@ -5,6 +5,8 @@ import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
 import { editVsdEndpoints, editVsdGeometryRow } from './vsd-shape-edit.js';
 import { readVsdNames, VsdFormats, type VsdCharacterFormat, type VsdFillFormat, type VsdLayer, type VsdLineFormat, type VsdParagraphFormat, type VsdPicture, type VsdTextBlockFormat, type VsdTextRun } from './vsd-format.js';
 import { editVsdCharacters, editVsdFill, editVsdLayer, editVsdLine, editVsdParagraphs, editVsdTextBlock, type VsdCharacterChanges, type VsdFillChanges, type VsdLayerChanges, type VsdLineChanges, type VsdParagraphChanges, type VsdTextBlockChanges, type VsdTextRange } from './vsd-format-edit.js';
+import type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';
+import { addVsdGeometryRow, addVsdGeometrySection, deleteVsdGeometryRow, deleteVsdGeometrySection, editVsdGeometryFlags, editVsdGeometryPoints, type VsdGeometryFlags, type VsdNewGeometryRow } from './vsd-geometry-edit.js';
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
 import { addVsdMasterInstance, addVsdShape, copyVsdShape, deleteVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
 import type { VsdSheet } from './vsd-sheet.js';
@@ -87,13 +89,25 @@ export class VsdShape {
  /** Copy this shape, with everything in it, to a place `offset` inches away; returns the copy.
   * Ends that were glued to shapes outside the copy become loose. */
  duplicate(offset: VsdPoint = { x: 0.25, y: -0.25 }): VsdShape {
-  const {page}=this.#source();let id=-1;
-  this.#edit(bytes => { const copy = copyVsdShape(bytes, this.#pageId, this.id, offset); id = copy.id; return copy.bytes; }, 'invalid-offset');
-  return page.shape(id);
+  const {page}=this.#source();
+  return page.shape(this.#create(bytes => copyVsdShape(bytes, this.#pageId, this.id, offset), 'invalid-offset'));
  }
  /** Delete this shape and everything in it. Connectors that were glued to it stay in place.
   * Refused while formulas of other shapes read it. */
  delete(): void { this.#edit(bytes => deleteVsdShape(bytes, this.#pageId, this.id), 'edit-failed'); }
+ /** Insert a row into `geometrySections[sectionIndex].rows`, in front of position `index` or at the end;
+  * returns its id. Coordinates follow the size of the shape from then on, as for drawn shapes. */
+ addGeometryRow(sectionIndex: number, row: VsdNewGeometryRow, index?: number): number { return this.#create(bytes => addVsdGeometryRow(bytes, this.#pageId, this.id, sectionIndex, row, index), 'invalid-geometry'); }
+ /** Delete a row. Refused for the first row of a path and for rows that formulas read. */
+ deleteGeometryRow(sectionIndex: number, rowId: number): void { this.#edit(bytes => deleteVsdGeometryRow(bytes, this.#pageId, this.id, sectionIndex, rowId), 'invalid-geometry'); }
+ /** Add a path behind the others; returns its index in `geometrySections`. */
+ addGeometrySection(rows: readonly VsdNewGeometryRow[], flags?: VsdGeometryFlags): number { return this.#create(bytes => addVsdGeometrySection(bytes, this.#pageId, this.id, rows, flags), 'invalid-geometry'); }
+ deleteGeometrySection(sectionIndex: number): void { this.#edit(bytes => deleteVsdGeometrySection(bytes, this.#pageId, this.id, sectionIndex), 'invalid-geometry'); }
+ /** Say whether a path is filled, outlined and shown; flags left out stay as they are. */
+ setGeometryFlags(sectionIndex: number, flags: VsdGeometryFlags): void { this.#edit(bytes => editVsdGeometryFlags(bytes, this.#pageId, this.id, sectionIndex, flags), 'invalid-geometry'); }
+ /** Replace the `points` of a polyline or NURBS row, in the units in which they are read. */
+ setGeometryPoints(sectionIndex: number, rowId: number, points: readonly (VsdCurvePoint | VsdNurbsPoint)[]): void { this.#edit(bytes => editVsdGeometryPoints(bytes, this.#pageId, this.id, sectionIndex, rowId, points), 'invalid-geometry'); }
+ #create(prepare: Parameters<VsdCreate>[0], reason: string): number { let id = -1; this.#edit(bytes => { const result = prepare(bytes); id = result.id; return result.bytes; }, reason); return id; }
  /** Validated drawing order of this owner's explicit children; undefined when unresolved. */
  get childShapeIds():readonly number[]|undefined {const ids=this.#read().childShapeIds;return ids&&Object.freeze([...ids]);}
  get shapeOrderIssue():string|undefined{return this.#read().shapeOrderIssue;}

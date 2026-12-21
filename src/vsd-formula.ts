@@ -13,7 +13,8 @@ export interface VsdCellAddress {
 }
 
 /** A whole-shape cell that has no known row still names its sheet. */
-export type VsdFormulaToken = Token & { /** Offset of a sheet id inside the formula. */ readonly sheetAt?: number };
+export type VsdFormulaToken = Token & { /** Offset of a sheet id inside the formula. */ readonly sheetAt?: number;
+	/** Offset of a row number, followed by its section, inside the formula. */ readonly rowAt?: number };
 
 type Token =
 	| { readonly kind: 'number'; readonly value: number }
@@ -106,7 +107,7 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			if (!need(7)) return undefined;
 			const row = view.getUint32(cursor, true);
 			const section = formula[cursor + 4]!;
-			tokens.push({ kind: 'reference', address: { section, row, cell: formula[cursor + 5]! } });
+			tokens.push({ kind: 'reference', address: { section, row, cell: formula[cursor + 5]! }, rowAt: cursor });
 			cursor += 7;
 		} else if (code === 0x74) {
 			if (!need(8) || formula[cursor + 1] || formula[cursor + 2]) return undefined;
@@ -125,7 +126,7 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			const row = view.getUint32(cursor + 4, true);
 			const section = formula[cursor + 8]!;
 			const address = { section, row, cell: formula[cursor + 9]!, sheet: view.getUint32(cursor, true) };
-			tokens.push({ kind: 'reference', address, sheetAt: cursor });
+			tokens.push({ kind: 'reference', address, sheetAt: cursor, rowAt: cursor + 4 });
 			cursor += 11;
 		} else if (code === 0x80 || code === 0x7a || code === 0x7b || code === 0x81) {
 			// 0x7b and 0x81 carry an argument count before the function number.
