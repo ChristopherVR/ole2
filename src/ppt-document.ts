@@ -20,6 +20,8 @@ import { EditSession } from './ppt/edit/session.js';
 import { setBlip } from './ppt/edit/fill-effects.js';
 import { readShapeLink, readTextLinks, releaseLinks, writeShapeLink, writeTextLink, type PptLink, type PptLinkChange, type PptLinkTrigger, type PptTextLink } from './ppt/edit/links.js';
 import { readHeaderFooter, writeHeaderFooter, type PptHeaderFooter, type PptHeaderFooterChange } from './ppt/edit/header-footer.js';
+import { addTable, borderOf, cellShapeId, editTable, isTable, keepTable, readTable } from './ppt/edit/tables.js';
+import { PptTable } from './ppt/table-model.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
 import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
@@ -41,6 +43,7 @@ export { presetNames as pptPresetShapes } from './ppt/edit/shape-presets.js';
 export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowAction, PptTextLink } from './ppt/edit/links.js';
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
 export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-footer.js';
+export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
 export type { PptMasterKind } from './ppt/edit/model.js';
 export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
 export type { PptPictureFormat } from './ppt/edit/pictures.js';
@@ -56,9 +59,9 @@ export interface PptReplaceTextOptions {
 }
 
 const PPT_CAPABILITIES = Object.freeze({
-	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
-	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
-	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'animations', 'embedded-objects', 'tables-and-charts']),
+	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
+	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
+	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'animations', 'embedded-objects', 'charts']),
 });
 
 const checkName = (value: string): string => {
@@ -281,6 +284,15 @@ export interface PptPictureOptions {
 	/** Alternative text. */
 	readonly description?: string;
 }
+export interface PptTableOptions {
+	readonly rows: number;
+	readonly columns: number;
+	/** Rows and columns start with equal sizes. */
+	readonly bounds: PptShapeBounds;
+	/** Cell texts by row and column; missing ones are empty. */
+	readonly texts?: ReadonlyArray<readonly string[]>;
+	readonly name?: string;
+}
 export interface PptConnectorOptions extends PptNewShapeFormat {
 	/** 'line' for a plain line; the others can be attached to shapes. */
 	readonly kind?: PptConnectorKind;
@@ -346,6 +358,11 @@ export class PptSlide {
 		}, { bounds, name });
 	}
 	/** Add a line or connector between positions, or connection sites of shapes. */
+	/** Add a table with thin borders and no fill. Its model is `shape.table`. */
+	addTable(options: PptTableOptions): PptShape {
+		const { rows, columns, name, texts = [] } = options, bounds = { ...options.bounds };
+		return this.#live().add(session => addTable(session, this.persistId, { bounds, rows, columns, name, texts }), { bounds, ...(name === undefined ? {} : { name }) });
+	}
 	addConnector(options: PptConnectorOptions): PptShape {
 		const { kind = 'straight', from, to, name, line } = options;
 		return this.#live().add(session => {
@@ -477,6 +494,7 @@ interface ShapeHost {
 	editable: () => boolean;
 	chain: (found: FoundShape, session: EditSession) => { chain: ReturnType<typeof propertyChain>; scheme?: readonly string[] };
 	discardMirror: () => void;
+	table: () => PptTable | undefined;
 }
 /** A preserved OfficeArt shape. Bounds are exact master units (1/8 point),
  * local to coordinateSpace; absoluteBounds are always in slide space. */
@@ -553,7 +571,7 @@ export class PptShape {
 	/** Clockwise degrees of the shape itself, as PowerPoint shows them. Flipping a
 	 * turned shape along one axis mirrors its angle, as it does in PowerPoint. */
 	get rotation(): number { return this.#host ? this.#host.view(found => rotationOf(found.shape)) : this.#read().rotation; }
-	set rotation(value: number) { if (value !== this.rotation) this.#live().edit('Shape', found => setRotation(found.shape, value, found.groups.length > 0)); }
+	set rotation(value: number) { if (value !== this.rotation) this.#live().edit('Shape', found => { keepTable(found, 'turned'); if (isTable(found.shape)) refuse('A table cannot be turned'); setRotation(found.shape, value, found.groups.length > 0); }); }
 	#flip(bit: number, value: boolean): void {
 		if (typeof value !== 'boolean') throw new UnsupportedOle2EditError('Flip must be true or false');
 		this.#live().edit('Shape', found => setShapeFlags(found.shape, value ? shapeFlags(found.shape) | bit : shapeFlags(found.shape) & ~bit));
@@ -591,6 +609,8 @@ export class PptShape {
 			setProps(found.shape, new Map([...Array.from({ length: 10 }, (_, i) => [PROP.adjustment + i, undefined] as const), ...adjustmentProps(values)]));
 		});
 	}
+	/** Rows, columns and cells of a table; undefined for other shapes. */
+	get table(): PptTable | undefined { return this.#live().table(); }
 	/** Click action of the whole shape. */
 	get link(): PptLink | undefined { return this.#live().view((found, session) => readShapeLink(session.document, found.shape, 'click')); }
 	/** Mouse-over action of the whole shape. */
@@ -601,7 +621,7 @@ export class PptShape {
 	}
 	/** Position among the shapes of the same slide or group, from back (0) to front. */
 	get zOrder(): number { return this.#live().view(found => stackIndex(found)); }
-	set zOrder(value: number) { this.#live().edit('Shape', found => restack(found, value)); }
+	set zOrder(value: number) { this.#live().edit('Shape', found => { keepTable(found, 'moved'); restack(found, value); }); }
 	bringToFront(): void { this.zOrder = Infinity; }
 	sendToBack(): void { this.zOrder = 0; }
 	/** Replace this group by its members, which keep their place, and return them. */
@@ -638,7 +658,7 @@ export class PptDocument extends Ole2DocumentBase {
 		this.#mirrorPolicy = value;
 	}
 	get unsupported(): readonly string[] {
-		return Object.freeze(['animations', 'embedded-objects', 'tables-and-charts', ...(this.#current().notesDiagnostic ? ['notes-decoding'] : []),
+		return Object.freeze(['animations', 'embedded-objects', 'charts', ...(this.#current().notesDiagnostic ? ['notes-decoding'] : []),
 			...(this.#current().slides.some(slide => slide.shapes.some(shape => shape.textReference === 'unresolved' && shape.outlineIndex === undefined)) ? ['unresolved-outline-shape-text'] : [])]);
 	}
 	get slides(): readonly PptSlide[] { return this.#list('slides', () => this.#current().slides.map(sheet => this.#slide(sheet))); }
@@ -1012,6 +1032,20 @@ export class PptDocument extends Ole2DocumentBase {
 				}
 				return { chain: propertyChain(found.shape, session.document, master), ...(scheme ? { scheme } : {}) };
 			},
+			table: () => {
+				if (!host.view(found => isTable(found.shape))) return undefined;
+				return this.#handle(`table:${persistId}:${shapeId}`, () => new PptTable({
+					read: view => host.view(found => view(readTable(found))),
+					edit: change => { read(); this.#apply('table edit', session => editTable(session, persistId, shapeId, change)); },
+					shapeOf: cell => this.#shapes(this.#findSheet(id, persistId)).find(shape => shape.shapeId === cellShapeId(cell))!,
+					border: (grid, cell, side) => host.view((_found, session) => {
+						const line = borderOf(grid, cell, side);
+						if (!line) return undefined;
+						const { chain, scheme } = host.chain({ shape: line, unit: line, parent: line, groups: [] }, session);
+						return readLine(chain, scheme);
+					}),
+				}));
+			},
 			discardMirror: () => { read(); this.#apply('shape edit', session => { const { shape } = findShape(session.edit(persistId, 'Slide'), shapeId); if (hasMirror(shape)) removeMirror(shape); }); },
 		};
 		return new PptShape({ slideId: id, persistId }, original, [], read, value => this.#editShape(id, persistId, read(), value, edit), host);
@@ -1030,6 +1064,7 @@ export class PptDocument extends Ole2DocumentBase {
 		if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during the geometry edit');
 		const old = current.anchor.bounds;
 		if (bounds.x === old.x && bounds.y === old.y && bounds.width === old.width && bounds.height === old.height) return;
+		if (current.parentGroupId !== undefined) this.#view(session => keepTable(findShape(session.read(persistId), current.shapeId), 'moved or resized'));
 		if (!current.geometryRefusal) {
 			const result = editPptShapeBounds(this.getBytes(), { slideId, persistId, shapeId: current.shapeId, expectedHeaderOffset: current.headerOffset, expectedBounds: old, bounds });
 			if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during the geometry edit');

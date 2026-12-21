@@ -14,7 +14,7 @@ const title = slide.shapes.find((shape) => shape.name === 'Title 1')!;
 title.text = 'A title of any length';
 title.texts[0]!.formatCharacters(0, 7, { bold: true, color: { rgb: 'C00000' }, fontName: 'Georgia' });
 title.absoluteBounds = { x: 400, y: 200, width: 4800, height: 640 };
-slide.createNotes('Remember to pause here');
+document.addSlide().createNotes('Remember to pause here');
 slide.duplicate();
 const saved = document.serialize();
 ```
@@ -47,6 +47,22 @@ slide.setHeaderFooter({ slideNumber: true, footer: 'Internal', date: { format: 2
 - `text.links` and `text.setLink(start, end, link, trigger?)` work on ranges; `shape.link`, `shape.hoverLink` and `shape.setLink(link, trigger?)` on whole shapes. Link types are `url`, `email`, `file`, `slide`, `action` (next, previous, first, last, last viewed, end show), `program`, `macro` and `customShow`. Pass `undefined` to remove a link.
 - `text.fields`, `insertField`, `replaceField` and `removeField` handle slide numbers, dates, headers and footers. A field stands for the single character at its position. A `date` takes one of PowerPoint's formats (0 to 13), a `formattedDate` its own pattern.
 - `slide.headerFooter` and `slide.setHeaderFooter(change)` turn the slide's date, number and footer on or off. If the master does not draw an item itself, its placeholder is copied to the slide, as newer PowerPoint versions do.
+
+### Tables
+
+```ts
+const grid = slide.addTable({
+  rows: 2, columns: 3, bounds: { x: 320, y: 2800, width: 3600, height: 640 },
+  texts: [['Region', 'Q1', 'Q2'], ['North', '10', '12']],
+}).table!;
+grid.insertRow();
+grid.cell(2, 0)!.text = 'South';
+grid.cell(0, 0)!.shape.setFill({ color: { rgb: 'DDEEFF' } });
+grid.cell(0, 0)!.setBorder('bottom', { widthPoints: 2 });
+grid.mergeCells(2, 1, 2, 2);
+```
+
+`shape.table` is set for a group that PowerPoint shows as a table. It lists `cells`, `rowHeights` and `columnWidths`, and can insert, delete and resize rows and columns, merge and unmerge cells, and change borders. `cell.shape` is the cell's own shape, so all text, link and fill methods apply. Use `shape.delete()` to remove the table.
 
 ## Formatting
 
@@ -106,7 +122,7 @@ PowerPoint 2007 and later can store an OOXML copy next to a shape's binary recor
 
 ## Limits
 
-- Tables and charts cannot be inserted.
+- Charts cannot be inserted.
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Animated shapes cannot be deleted, and slides with embedded, linked or media objects cannot be duplicated.
 - `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.

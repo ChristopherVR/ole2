@@ -13,6 +13,7 @@ import { PPT10, readTag } from './prog-tags.js';
 import { childOf, childrenOf, patched, viewOf, walk, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
 import { drawingOf, findShape, shapeIdOf } from './shape-tree.js';
+import { keepTable } from './tables.js';
 import { refuse } from './text-body.js';
 
 const RT_ANIMATION_INFO = 0x1014;
@@ -57,6 +58,7 @@ export function deleteShape(session: EditSession, sheetId: number, shapeId: numb
 	const sheet = session.edit(sheetId, 'Slide');
 	const document = session.editDocument();
 	const found = findShape(sheet, shapeId);
+	keepTable(found, 'deleted');
 	if (found.groups.length) {
 		session.releaseMirrors({ ...found, shape: found.groups[0]!, groups: found.groups.slice(1) }, 'Shape group has an OOXML metroBlob mirror');
 		if (found.parent.children!.length <= 2) refuse('A group must keep a shape; delete the group instead');

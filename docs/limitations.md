@@ -62,7 +62,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Connectors can be attached to rectangles, diamonds, ellipses, text boxes and pictures; other shapes need a position, because their connection sites are not modelled.
 - Animated shapes cannot be deleted, and slides with embedded, linked or media objects cannot be duplicated.
 - New slides are blank. Freeforms and WordArt cannot be created.
-- Tables are groups of shapes; charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
+- Tables whose cells do not form a regular grid are read as groups only. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
+- Charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - Encrypted files cannot produce a model.
 - `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
