@@ -1,5 +1,7 @@
 # Direct legacy Word paragraph alignment
 
+> This page describes the byte-minimal low-level functions and their own refusals. `DocDocument` uses a general editor where they refuse; see [Legacy Word](./formats/word.md).
+
 > This page describes the in-place byte patch, which is still tried first. Where it does not apply,
 > `directAlignment` now writes a new formatting record. See [Word](./formats/word.md).
 

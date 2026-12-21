@@ -10,7 +10,7 @@ Framework-neutral TypeScript codecs for **MS-CFB / OLE2** compound files and the
 | Format | Extension | Document class |
 | --- | --- | --- |
 | Word 97-2003 | `.doc` | `DocDocument` |
-| Excel BIFF8 | `.xls` | `XlsDocument` |
+| Excel 97-2003 (editing), 5.0/95 (reading) | `.xls` | `XlsDocument` |
 | PowerPoint 97-2003 | `.ppt` | `PptDocument` |
 | Visio (binary) | `.vsd` | `VsdDocument` |
 | Any compound file | any | `CfbDocument` |
@@ -52,13 +52,14 @@ console.log(parseOle2(bytes, { expect: 'cfb' }).getStream('Example'));
 ## What is included
 
 - **Document models** for DOC, XLS, PPT and VSD with checked parsing and transactional edits.
-- **MS-CFB containers**: stream reading and writing, mini streams, FAT/DIFAT, in-place stream resizing and SummaryInformation metadata.
-- **Word**: main-body paragraphs, rich runs, direct formatting and guarded text edits.
+- **MS-CFB containers**: stream reading and writing, mini streams, FAT/DIFAT, in-place stream resizing.
+- **Document properties**: read, create, change and delete built-in and custom properties in every format through `documentProperties`.
+- **Word**: text of any length in the main text, tables, headers, footers, notes, comments and text boxes; character, paragraph, style, list, section, row and cell formatting; adding and removing paragraphs, rows, notes, comments and bookmarks.
 - **Word formatting**: `readDocFormatting(bytes, limits?)` returns the stylesheet, list definitions and instances, fonts, and main-story paragraphs and runs keyed by character position, with typed character and paragraph properties resolved through the style cascade (raw style references kept). Read-only; it is bounded by `DocFormattingLimits` and returns `undefined` for unreadable or encrypted files.
 - **Word model**: `readDocModel(bytes, limits?)` composes formatting, objects and structure into one block tree per story: paragraphs with formatted inline items (text, pictures, field marks, bookmarks, note and comment references, shape and text box anchors), tables with nested cell blocks, sections with their header and footer stories, styles, lists and fonts. Every story is formatted, not only the main one. See `docs/doc-model.md`.
-- **Excel**: whole-workbook reading (cells, cached formula results, styles, merges, comments, hyperlinks, names) and typed cell edits.
-- **PowerPoint**: active slides, text, shapes and notes, bounded text and geometry edits, and a binary `.ppt` writer (`buildPptFile`).
-- **Visio**: version 11 pages, shapes, drawing order, transforms, text and geometry, with preserving text and transform edits.
+- **Excel**: whole-workbook reading (cells, cached formula results, styles, merges, comments, hyperlinks, names) and editing of cells, formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation and conditional formats. Formulas are written, not calculated.
+- **PowerPoint**: slides, masters, notes, shapes, text and pictures, with editing of text, formatting, geometry, fills, lines, pictures and slide order, and a binary `.ppt` writer (`buildPptFile`).
+- **Visio**: version 11 pages, shapes, layers, masters, text, geometry, pictures and resolved formats, with editing of text, transforms, geometry, line, fill and text formatting.
 - **Publisher**: container inspection.
 - **VBA projects**: [MS-OVBA] compression, reading, writing and creating `vbaProject.bin` and the legacy `Macros` / `_VBA_PROJECT_CUR` storages, with module source, references and preserved designer storages. Read the layout and initial values of supported UserForms with `readVbaUserForm` (`@christophervr/ole2/vba`).
 

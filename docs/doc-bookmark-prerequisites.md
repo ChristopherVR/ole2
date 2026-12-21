@@ -1,5 +1,7 @@
 # DOC bookmark growth prerequisites
 
+> This page describes the byte-minimal low-level functions and their own refusals. `DocDocument` uses a general editor where they refuse; see [Legacy Word](./formats/word.md).
+
 > Historical audit. `DocDocument` now moves, creates, renames and deletes bookmarks; see [Word](./formats/word.md). The refusal described here still applies to `tryWriteOleDocParagraphEdit`.
 
 This audit covers FIB pairs 21 (`SttbfBkmk`), 22 (`PlcfBkf`) and 23 (`PlcfBkl`).

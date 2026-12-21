@@ -32,7 +32,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - One run holds at most 255 bytes of direct formatting and one paragraph about 480 bytes; more is refused.
 - Text changes are refused when the file uses a table that MS-DOC reserves, or holds an AutoText (glossary) document. Obsolete layout and undo caches are dropped.
 - Edits are not recorded as tracked changes.
-- Read-only: cell widths and merging, table styles, list level overrides, custom note marks, drawing and picture properties. A comment that has replies cannot be deleted. Title, author and similar properties that already exist can be changed with `writeLegacyOfficeMetadata`, within their stored length.
+- Read-only: cell widths and merging, table styles, list level overrides, custom note marks, drawing and picture properties. A comment that has replies cannot be deleted.
 - Adding a comment to a file set to remove personal information keeps the author until Word saves it; Word then replaces the name.
 - Each edit appends the changed paragraphs to the document stream; earlier versions of them stay in the file as unreferenced bytes until Word saves it.
 - There is no fresh-document writer.

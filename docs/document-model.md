@@ -23,13 +23,13 @@ xls.sheets[0]!.cell(1, 0).value = 'Unicode Ω 日本';
 const savedXls = xls.serialize();
 ```
 
-All five classes extend `Ole2DocumentBase`. DOC owns stable paragraph handles;
-XLS owns stable tab/cell handles and exposes read-only workbook, style, formula
-and merge snapshots; PPT owns active slides with stable text/shape identities.
-VSD owns version 11 pages and shapes with stored values. CFB
-exposes existing stream handles by full storage path: `cfb.stream(['Custom',
-'Data']).bytes = replacement`. This operation edits the container and does not
-repair Office record offsets. No new directory entries are created.
+All five classes extend `Ole2DocumentBase`, which also provides
+[`documentProperties`](document-properties.md). DOC, XLS, PPT and VSD hand out
+stable handles for their content; see the [Word](formats/word.md),
+[Excel](formats/excel.md), [PowerPoint](formats/powerpoint.md) and
+[Visio](formats/visio.md) guides. CFB exposes stream handles by full storage path:
+`cfb.stream(['Custom', 'Data']).bytes = replacement`. That edits the container and
+does not repair Office record offsets.
 
 ## Checked parsing
 
@@ -48,7 +48,7 @@ Checked Office parsing throws `Ole2DocumentError` instead of returning a false
 model. `{expect: 'cfb'}` explicitly selects container inspection for any valid
 compound file. Invalid CFB allocation/header parsing still throws.
 
-VSD version 11 has a bounded stored-value drawing model. Earlier binary versions
+VSD version 11 has a bounded drawing model with editing. Earlier binary versions
 remain unsupported for drawing decoding, with structural inspection available.
 PUB page models remain unimplemented.
 
@@ -70,93 +70,28 @@ serialization output cannot alias owned bytes. Inspection snapshots are detached
 only supported model setters edit the document. Protected base methods are
 internal adapter hooks, not a supported external mutation API.
 
-| Model | Supported mutations | Explicit limitations |
+| Model | Supported mutations | Main limitations |
 | --- | --- | --- |
-| DOC | Existing plain paragraph text; guarded growth/shrink outside balanced main-story fields; existing exclusive direct bold/italic, font-size, none/single/double underline and logical paragraph-alignment operands | No style resolution, new formatting records, paragraph insertion/removal, table/object model writes, field-code/result editing or unsupported CP-table shifts; processing budgets apply |
-| XLS | Existing numeric/string cells; physical BLANK/MULBLANK to number/plain string/boolean/error; NUMBER/RK/MULRK to boolean/error and existing BOOLERR replacement and conversion to finite number/plain string | Missing cells, merged followers, formulas, recalculation, unsupported type changes and unsafe relocation records/layouts refuse; selected rich string becomes plain while retaining XF and other aliases |
-| PPT | Existing active fixed-length slide and notes-body text; existing exclusive inline text-box font-size operands; supported small-anchor rectangle/text-box bounds | Inline shape text is linked by validated identity; outline refs may remain unresolved. Group/mirror/inherited/rotated/large-anchor edits refuse; no notes creation, field replacement or general rich-run reconstruction |
-| VSD v11 | Existing same-length UTF-16 shape text; exclusive top-level literal transforms within an unchanged stored block allocation | No older-version model, formula/style/master evaluation, fields or structural creation; block relocation, shared/overlapping blocks and dependent transform edits refuse |
-| CFB | Supported existing regular/mini stream resizing with path/hierarchy preservation | No new directory entries, external DIFAT expansion or variable-length v4 mini transitions; container support is separate from Office fidelity |
+| DOC | Text of any length in every story; character, paragraph, style, list, section, row and cell formatting; add/remove paragraphs, rows, notes, comments and bookmarks | Drawings, pictures, sections, fields, tables and columns cannot be created or deleted |
+| XLS | Any cell in any row; formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation and conditional formats | Formulas are not calculated; BIFF5/7 is read-only; charts, pivot tables and drawings are only preserved |
+| PPT | Text of any length, character and paragraph formatting, geometry, fill, line, text boxes, picture replacement, slides, notes and master text styles | Shapes with an OOXML copy need an opt-in; pictures and hyperlinks cannot be inserted |
+| VSD v11 | Text of any length, transforms, endpoints, geometry rows, line, fill, text formats and layer switches | Shapes and pages cannot be added or deleted; glued connectors refuse |
+| CFB | Stream resizing in place; create, delete, rename and move entries by rebuilding | Irregular containers refuse until repaired |
 
-Native Microsoft Visio 16.0.20430.20140 accepted the owned native baseline and
-its byte-exact no-op serialization. Its own save/reopen preserved all captured
-fields. The released 0.9.0 VSD text writer returned a corrupt file after an
-equal-length `Hello\n\n` to `World\n\n` edit: relocating the page block was
-rejected by Visio even though the CFB container and parser self-roundtrip passed.
-The 0.9.1 containment refused that edit. The 0.10 encoded-fit writer admitted
-World, but a later Jello edit in another native fixture was rejected by Visio.
-The writer now preserves exact decoded block length as well as original encoded
-allocation, using bounded token variations without added decoded bytes or page
-and ancestor relocation. Five production text cases open and survive native
-save/reopen, with only captured target text changed. Insufficient capacity,
-shared blocks and compression budgets still refuse without changing bytes,
-dirty state or revision. This establishes the tested text case, not native
-acceptance for every admitted write. The authored
-synthetic fixture was also rejected by Visio; its libvisio results are separate
-parser-mechanics evidence. Stored native text retains a terminal paragraph LF
-that the COM `Text` property omits. Positive master/layer fidelity and rendering
-remain unverified.
+[Limitations](limitations.md) has the complete list, and
+[Format coverage](legacy-coverage.md) the native comparisons.
 
-`paragraph.directAlignment` reports a direct logical value: `'start'`, `'center'`,
-`'end'` or `'justify'`. Undefined means inherited or undecoded alignment. A setter
-replaces an exclusive existing modern PAPX operand; matching legacy mirrors
-admit only center/justify and update both operands. Legacy-only, conflicting,
-shared, opaque or direction-dependent mirrored values refuse. Paragraph handles
-remain stable across edits. Inspection bounds aggregate SPRM allocation to
-262,144 records. Native Word center/justify edits and save/reopen preserve the
-other captured paragraph and character fields; restoration is byte-exact.
-
-`cell.value` can fill an existing physical BIFF8 BLANK or one cell in MULBLANK.
-The selected XF and neighboring blank records remain intact. This does not
-create a missing cell or clear an existing value implicitly. Native Excel
-normal-load and save/reopen comparisons cover number, plain string, boolean and
-error values while retaining captured formatting, anchors and other sheets.
-
-`slide.notesStatus` distinguishes `'present'`, `'absent'` and `'unsupported'`;
-`slide.notesDiagnostic` explains unsupported notes. For present notes,
-`slide.notes.texts` exposes validated text atoms, including their `role`,
-`encoding` and `editRefusal`. Only an eligible `'body'` atom accepts a same-length
-UTF-16 replacement with supported controls/codepage. Rich-run modifications and
-mirrors remain unsupported; existing run records stay unchanged.
-Unknown fields remain readable where validated and preserved. Malformed notes
-do not prevent a valid slide model from opening. Overlapping live objects or
-save-history metadata refuse writes. Native PowerPoint comparisons cover ASCII
-and Unicode notes; native saves may regenerate note shape IDs, so saved output
-is compared against an unchanged native-save control.
-
-For DOC, `doc.paragraphs[index].runs[runIndex].directFontSizePoints = 13.5`
-replaces an existing exclusive direct `sprmCHps` operand. Values must be primitive
-finite numbers from 1 to 1638 points in exact 0.5-point increments, matching the
-[MS-DOC character properties specification](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/7022285b-9621-42e9-ad4d-4e02c115ef18).
-Missing, invalid or duplicate slots, opaque formatting, piece PRMs, partial runs
-and shared or aliased formatting are refused. The setter preserves every byte
-outside that operand. It does not insert font records, resolve inherited styles
-or set complex-script font size. An undefined getter means inherited or
-undecoded formatting. Invalid values throw `UnsupportedOle2EditError` with
-`reason: 'invalid-formatting'`; expired handles throw `reason: 'stale-run'`.
-After a successful mutation, reacquire the run through the stable paragraph's
-`.runs` getter before another edit. No-op setters retain the handle and revision.
+Replaced content can remain in the saved file: PPT keeps it in the earlier save
+until `document.compact()`, DOC keeps old paragraphs as unreferenced bytes until
+Word saves the file, and container resizing releases sectors without erasing them.
+Do not treat an edit as redaction.
 
 ## Compatibility and migration
 
-PPT `text.runs` now returns readonly direct character-run handles instead of
-throwing. `runsStatus` distinguishes decoded, absent and unsupported formatting;
-`runsDiagnostic` explains decode limitations. A run's `directFontSizePoints`
-can replace an existing eligible inline text-box operand with integer points
-from 1 to 4000. Missing/inherited slots, shared ownership, mirrors, unsupported
-shape contexts and style insertion remain refused. Notes rich runs stay
-undecoded. See [PPT character runs](ppt-character-runs.md).
-
-`doc.paragraphs[index].runs[runIndex].directUnderline` edits an existing exclusive
-direct operand using `'none'`, `'single'` or `'double'`. Inherited, missing, opaque
-or aliased operands refuse. Reacquire the run after an edit; no formatting record
-is inserted. See [direct underline](doc-underline.md).
-
-Existing XLS boolean/error cells can become finite numbers or plain strings
-through `cell.value`. The selected XF and unrelated records, SST aliases and
-formula caches are retained. Missing cells, formula cells, clearing, malformed
-BOOLERR discriminators and unsafe relocation records refuse atomically. Formula
-caches are not recalculated; `recalculationRequired` remains explicit.
+The direct accessors of earlier versions (`directBold`, `directFontSizePoints`,
+`directUnderline`, `directAlignment`) remain, and now also write values that were
+missing or shared. DOC character-run handles expire after an edit; reacquire
+`paragraph.runs`. The lower-level functions keep their narrower contracts.
 
 The root `parseOle2` keeps the complete `Ole2File` inspection shape (`entries` and
 `getStream`) while returning the document union. `parseCompoundFile` names the

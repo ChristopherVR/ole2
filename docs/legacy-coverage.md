@@ -7,25 +7,21 @@ separate validation layers.
 
 | Layer/format | Read coverage | Write/edit coverage | Remaining parity gaps |
 | --- | --- | --- | --- |
-| MS-CFB v3/v4 | Bounded directory, FAT/DIFAT, mini/regular stream reads; typed storage/stream hierarchy | V3/v4 structural create/delete/rename/move via version-preserving canonical rebuild; preserving v3 regular/mini growth/shrink and transitions; v4 regular growth/shrink, header-only DIFAT | Variable-length preserving v4 mini edits, high 64-bit sizes, preserving external DIFAT expansion |
-| MS-OLEPS properties | Standard SummaryInformation properties | Existing supported text slots only | Creating/expanding properties, complete property-set models |
-| DOC 97-2003 | DocDocument main-body paragraphs, CP-mapped CHPX runs, direct formatting, PAPX style indices and logical paragraph alignment | Transactional paragraph text setters; guarded growth/shrink outside balanced main-story fields with CP relocation; existing exclusive bold/italic, half-point font-size, none/single/double underline and paragraph-alignment operands | Style resolution and new formatting records; mirrored alignment admits only direction-independent center/justify; editable table/object models, edits inside fields or other CP features/stories, paragraph creation and fresh-document writer |
-| XLS BIFF8 | XlsDocument tab-order sheets/cells; value type, read-only workbook/style/formula/merge snapshots | Explicit scalar creation in verified existing row blocks; transactional numeric/string values; existing physical BLANK/MULBLANK to number/plain string/boolean/error; LABELSST strings to finite number/boolean/error; NUMBER/RK/MULRK to BOOLERR and existing boolean/error replacement and conversion to finite number/plain string; continued SSTs and supported offset relocation | General missing-cell/new-row/formula creation or recalculation, merged followers, legacy LABEL conversion, unsafe pointer records, charts/drawings, fresh workbook writer; BIFF5 and earlier |
-| PPT 97-2003 | Active slides, OfficeArt shape IDs/kinds/flags/names, explicit anchor geometry, validated inline text, direct character-run spans/font sizes and linked speaker-notes text; bounded persist traversal | Fixed-slot slide and validated notes-body text; existing exclusive inline text-box font-size operands; conservative unmirrored top-level small-anchor rectangle/text-box bounds; separate neutral WDeck exporter | Outline shape refs may be unresolved; groups stay local; large anchors are raw; inherited formatting and other rich-run writes, notes fields and structural changes, and mirrored/inherited/rotated edits unsupported |
-| Binary VSD v11 | Typed pages/shapes, dimensions/scale, explicit transforms, validated page/group drawing-order IDs, UTF-16 text and move/line geometry; bounded compressed pointers/records | Same-length text with bounded compression into the original allocation; exclusive supported literal transforms; no page/table relocation, original unknown records and CFB streams retained | Earlier versions, insufficient allocation capacity, general style/master/ShapeSheet evaluation, rich text, complex geometry and general native Visio fidelity; V5/V6+ structural inspection remains separate |
-| PUB 97/2000/2002 inspection | Recognized signatures and required streams | Existing metadata slots only | Publication/page models and content writer |
+| MS-CFB v3/v4 | Bounded directory, FAT/DIFAT, mini/regular stream reads, 64-bit v4 sizes; typed storage/stream hierarchy | Structural create/delete/rename/move via version-preserving canonical rebuild; preserving in-place resizing of regular and mini streams in v3 and v4, including external DIFAT growth | Irregular containers need `repairCompoundFile` first; v3 output stops at 2 GiB |
+| MS-OLEPS properties | SummaryInformation, DocumentSummaryInformation and user-defined properties with typed values | Create, change, grow and delete built-in and custom properties, including missing streams | Arrays and other undecoded types stay raw; encrypted files and malformed property streams refuse |
+| DOC 97-2003 | Every story, tables, sections, notes, comments, text boxes, fields, bookmarks, lists, styles, pictures; direct and resolved formatting | Text of any length in every story; character, paragraph, style, list, section, row and cell formatting; add/remove paragraphs, rows, notes, comments and bookmarks | Creating or deleting drawings, pictures, sections, fields, tables and columns; cell widths and merging; fresh-document writer |
+| XLS BIFF8, BIFF5/7 read | Cells, formulas, rich text, styles, merges, layout, names, hyperlinks, comments, data validation, conditional formats; the same model for BIFF5/7 | Any cell in any row, formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats | Formula evaluation, external references, BIFF5 editing, charts, pivot tables and drawings (preserved), sheet copy, fresh-workbook writer |
+| PPT 97-2003 | Slides, masters, notes, shapes with slide coordinates, outline and inline text, direct and inherited formatting, pictures | Text of any length, character and paragraph formatting, geometry, fill, line, text boxes, picture replacement, slide add/move/duplicate/delete, notes creation, master text styles; separate neutral WDeck exporter | Inserting pictures, hyperlinks, tables and charts; animations, embedded objects and media (preserved); encrypted files |
+| Binary VSD v11 | Pages, shapes, guides, masters, layers, text, all geometry rows, pictures, resolved line, fill and text formats | Text of any length, transforms and endpoints with dependent formulas, geometry rows, line, fill, text block, character and paragraph formats, layer switches | Earlier versions; adding or deleting shapes, pages, rows, styles and fonts; glued connectors; user, property and action rows |
+| PUB 97/2000/2002 inspection | Recognized signatures and required streams | Document properties through the byte functions | Publication/page models and content writer |
 
-PPT text edits preserve character offsets and reject text that has an OOXML
-`metroBlob` mirror. Unknown records and streams are retained by fixed-length
-replacement. Rebuilding a format stream or a flat container has narrower
-preservation guarantees and must refuse layouts it cannot safely update.
+Edits preserve unknown records and streams. PPT shapes with an OOXML `metroBlob`
+copy refuse edits unless the caller chooses to discard that copy. Rebuilding a
+container keeps every reachable stream but not physical padding or slack. See
+[the v4 preservation scope](cfb-v4-preservation.md). Synthetic CFB checks establish
+container correctness, separately from native application comparisons.
 
-V4 regular-stream resizing preserves nested hierarchy, raw directory metadata,
-4096-byte header padding and unrelated physical bytes; it validates the declared
-directory-sector count. Variable-length v4 mini edits and mini/regular transitions
-remain refused. See [the v4 preservation scope](cfb-v4-preservation.md) for tested
-and refused scenarios. Synthetic CFB checks establish container correctness,
-separately from native application comparisons.
+The current refusals are listed in [Limitations](limitations.md).
 
 ## Independent evidence
 
@@ -83,19 +79,21 @@ cases pass native open/save/reopen; edits without a bounded exact fit refuse.
 PPT slide/outline text and geometry writes also refuse overlapping live persist
 objects and save-history metadata. No-op edits retain bytes and clean state.
 
+The paragraphs above record earlier releases and their then-current refusals.
+Since then the general editors for each format were compared with Office 16:
+edited files were opened, read back, saved and reopened in Word, Excel,
+PowerPoint and Visio. The format guides state what was and was not compared.
+Rendering, other Office versions and encrypted files were not covered.
+
 ## Next engineering priorities
 
-1. Grow a reproducible, licensed corpus with independent consumers, including
-   complex fields/runs, Excel SST continuations, reordered sheet tabs and
-   incremental PPT saves. Keep unsupported and malformed-input outcomes explicit.
-2. Extend preservation-based models before general reconstruction: v4 mini-stream
-   allocation changes, additional DOC CP tables, and further XLS
-   cell conversions and verified pointer-bearing record handling.
-3. Build complete format models and format writers incrementally; share codecs
-   with viewer consumers without duplicating renderer or OOXML implementations.
-   Extend VSD writes only with independent native transform/text mutation
-   isolation and save/reopen evidence; formula/style/master evaluation remains
-   a separate gap.
+1. Grow a reproducible, licensed corpus, including files saved by the original
+   Office 95-2003 applications. Keep unsupported and malformed input explicit.
+2. Create structures that can only be edited today: DOC tables, drawings and
+   fields, PPT pictures and hyperlinks, VSD shapes and pages, and XLS charts.
+3. Decode Publisher text and pages; this needs fixtures saved by Publisher.
+4. Fresh-document writers for DOC and XLS, sharing codecs with viewer consumers
+   without duplicating renderer or OOXML implementations.
 
 References: [MS-CFB](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cfb/53989ce4-7b05-4f8d-829b-d08d6148375b),
 [MS-DOC](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/ccd7b486-7881-484c-a137-51170af7cc22),

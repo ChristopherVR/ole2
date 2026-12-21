@@ -1,5 +1,7 @@
 # Existing direct DOC underline
 
+> This page describes the byte-minimal low-level functions and their own refusals. `DocDocument` uses a general editor where they refuse; see [Legacy Word](./formats/word.md).
+
 > This page describes the in-place byte patch, which is still tried first. Where it does not apply, `directUnderline` now writes a new formatting record, and `run.setFormat({ underline })` accepts every underline style. See [Word](./formats/word.md).
 
 `DocDocument.paragraphs[index].runs[index].directUnderline` reads and edits an existing direct CHPX `sprmCKul` operand. Supported values are `none`, `single`, and `double` (Kul bytes 0, 1, and 3). Absence, style inheritance, piece PRMs, duplicate operands, opaque context and other underline styles return `undefined` or refuse mutation. No formatting record is inserted and styles or underline colors are not resolved.
