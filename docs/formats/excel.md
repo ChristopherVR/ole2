@@ -71,13 +71,16 @@ sheet.setColumns(1, 3, { width: 18, hidden: false }); // characters
 - Assigning a string removes rich text runs from that cell. Other cells that share the string keep theirs.
 - `mergeCells` refuses to hide values unless `discardValues` is set.
 
-## Links, validation and conditional formats
+## Comments, links, validation and conditional formats
 
 ```ts
 const b2 = { firstRow: 1, lastRow: 1, firstCol: 1, lastCol: 1 };
 sheet.setHyperlink(b2, { target: 'https://example.com/', tooltip: 'Open' });
 sheet.setHyperlink(b2, { location: "'My sheet'!A1" }); // replaces the first link
 sheet.removeHyperlink(1, 1);
+
+sheet.setComment(1, 1, { text: 'Check this', author: 'Reviewer', visible: false }); // adds or changes
+sheet.removeComment(1, 1);
 
 sheet.addDataValidation([b2], { type: 'list', formula1: '"yes,no"', error: 'Pick one' });
 sheet.replaceDataValidation(0, [b2], {
@@ -103,6 +106,7 @@ sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 - A cell has at most one validation rule. Overlapping rules are refused.
 - A conditional format group holds up to three `cellIs` or `expression` rules. Their styles can set font style and colour, borders and fill.
 - Colour scales, data bars, icon sets and top-10 rules are identified in `rule.type` and can be removed, but their settings are neither decoded nor written.
+- A changed comment keeps its box and font; formatting runs inside the text are dropped. A new one gets Excel's default box beside the cell.
 - A hyperlink does not change the text or style of its cell.
 
 ## Sheets and names

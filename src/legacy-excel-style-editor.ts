@@ -169,7 +169,8 @@ export class XlsStyleEditor {
 		}
 		if (input.index !== undefined && !(input.rgb && this.#palette[input.index] !== input.rgb)) {
 			check(Number.isInteger(input.index) && input.index >= 0);
-			check(input.index <= 65 || input.index === 0x7fff);
+			// 81 is the system tooltip text, which comments use.
+			check([81, 0x7fff].includes(input.index) || input.index <= 65);
 			if (!input.tint) return { index: input.index };
 			return { index: input.index, full: this.#full(1, input.index, input.tint) };
 		}

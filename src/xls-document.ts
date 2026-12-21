@@ -16,6 +16,7 @@ import { XlsWorkbookEditor, type XlsCellContent, type XlsRichTextRun } from './l
 import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type XlsRowPatch } from './legacy-excel-layout-edit.js';
 import { addConditionalFormat, addDataValidation, removeConditionalFormat, removeDataValidation, removeHyperlink, setHyperlink, type XlsConditionalRuleInput, type XlsDataValidationInput, type XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
+import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
@@ -23,6 +24,7 @@ import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-t
 
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
+export type { XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
 
@@ -173,6 +175,9 @@ export class XlsSheetNode {
  setHyperlink(range: XlsRange, link: XlsHyperlinkInput): void { this.document.editRules(this.index, 'hyperlinks', editor => setHyperlink(editor, this.index, range, link)); }
  /** Removes every link that covers a cell. */
  removeHyperlink(row: number, col: number): void { this.document.editRules(this.index, 'hyperlinks', editor => removeHyperlink(editor, this.index, row, col)); }
+ /** Adds a comment to a cell or changes its comment. */
+ setComment(row: number, col: number, comment: XlsCommentInput): void { this.document.editRules(this.index, 'comments', editor => setComment(editor, this.index, row, col, comment)); }
+ removeComment(row: number, col: number): void { this.document.editRules(this.index, 'comments', editor => removeComment(editor, this.index, row, col)); }
  /** Adds a validation rule. Relative references in its formulas read from the first cell of the first range. */
  addDataValidation(ranges: readonly XlsRange[], rule: XlsDataValidationInput): void { this.document.editRules(this.index, 'dataValidations', editor => addDataValidation(editor, this.index, ranges, rule)); }
  /** Replaces the rule at a position of `dataValidations`. */
@@ -186,7 +191,7 @@ export class XlsSheetNode {
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'hyperlinks, data validation and conditional formats', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text without evaluation, including array formulas', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
   limitations: Object.freeze(['Formulas are not evaluated; Excel recalculates edited files when it opens them', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
  });
 /** BIFF8 Excel document. Every edit is verified before it is committed; formulas are not evaluated. */
