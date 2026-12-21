@@ -165,6 +165,11 @@ export function yearFraction(c: CalcContext, a: number, b: number, basisArg: num
 	const days = high - low;
 	if (basis === 2) return days / 360;
 	if (basis === 3) return days / 365;
+	return days / yearLength(c, low, high);
+}
+/** Days in the year of the actual/actual count: this year's, or an average over the years touched. */
+export function yearLength(c: CalcContext, low: number, high: number): number {
+	const [from, to] = [dateOf(c, low), dateOf(c, high)];
 	const within =
 		to.year === from.year ||
 		(to.year === from.year + 1 && (to.month < from.month || (to.month === from.month && to.day <= from.day)));
@@ -174,10 +179,10 @@ export function yearFraction(c: CalcContext, a: number, b: number, basisArg: num
 			(from.year !== to.year &&
 				((isLeap(from.year) && low <= serialOf(c, from.year, 2, 29)) ||
 					(isLeap(to.year) && high >= serialOf(c, to.year, 2, 29))));
-		return days / (leap ? 366 : 365);
+		return leap ? 366 : 365;
 	}
 	const years = to.year - from.year + 1;
-	return days / ((serialOf(c, to.year + 1, 1, 1) - serialOf(c, from.year, 1, 1)) / years);
+	return (serialOf(c, to.year + 1, 1, 1) - serialOf(c, from.year, 1, 1)) / years;
 }
 def('YEARFRAC', 'aaa?', (c, a, b, basis = 0) => yearFraction(c, a, b, basis));
 def('DATEDIF', 'nnt', (c, a, b, unit: string) => {
