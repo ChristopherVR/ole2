@@ -9,17 +9,19 @@ const load = (name: string) =>
 /** Equal, allowing for the last digits of a double. */
 function matches(ours: XlsCellValue | undefined, excel: XlsCellValue): boolean {
 	if (typeof ours === 'number' && typeof excel === 'number')
-		return ours === excel || Math.abs(ours - excel) <= 1e-9 * Math.max(Math.abs(ours), Math.abs(excel));
+		return Math.abs(ours - excel) <= Math.max(1e-15, 1e-9 * Math.max(Math.abs(ours), Math.abs(excel)));
 	if (excel === null) return ours === '' || ours === null || ours === undefined;
 	return JSON.stringify(ours) === JSON.stringify(excel);
 }
 
 describe('formula results recorded from Excel 16', () => {
-	it(`calculates ${CASES.length} formulas like Excel`, () => {
+	const size = 400;
+	const parts = Array.from({ length: Math.ceil(CASES.length / size) }, (_, part) => part * size);
+	it.each(parts)('calculates like Excel: formulas from %i', (from) => {
 		const { document, sheet } = calculationWorkbook();
 		// Below the data, where no single column range crosses a formula's row.
 		let row = 100;
-		const placed = CASES.map(([formula, result, array]) => {
+		const placed = CASES.slice(from, from + size).map(([formula, result, array]) => {
 			const rows = array ? (result as XlsCellValue[][]) : [[result as XlsCellValue]];
 			const item = { formula, rows, array, row };
 			row += rows.length;

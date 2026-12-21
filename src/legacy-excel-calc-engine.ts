@@ -12,6 +12,12 @@
  *
  * @module legacy-excel-calc-engine
  */
+import {
+	argumentType,
+	namedArgumentType,
+	XLS_FUNCTION_SIGNATURES,
+	XLS_FUTURE_FUNCTIONS,
+} from './legacy-excel-function-signatures.js';
 import type { CalcNode, Corner } from './legacy-excel-calc-tokens.js';
 import {
 	compare,
@@ -49,6 +55,7 @@ export interface CalcUnit {
 	state: 'new' | 'done' | 'failed';
 	result: Scalar | Matrix;
 	reason?: string;
+	subtotal?: boolean;
 	/** Unit this one last waited for. */
 	waits?: CalcUnit;
 	/** Units it refers to that still have to be visited. */
@@ -104,6 +111,8 @@ export interface CalcPlace {
 	row: number;
 	col: number;
 	array: boolean;
+	/** An array formula of more than one cell, or a name. */
+	many: boolean;
 	/** Nesting of names. */
 	depth: number;
 }
@@ -231,7 +240,7 @@ export class XlsCalculator {
 	#attempt(unit: CalcUnit): CalcUnit | undefined {
 		const { tab, row, col, range } = unit;
 		try {
-			const place = { tab, row, col, array: range !== undefined, depth: 0 };
+			const place = { tab, row, col, array: range !== undefined, many: isWide(range), depth: 0 };
 			const context = new CalcContext(this, place);
 			const tree = unit.tree();
 			let value = this.evaluate(tree, place, true);
@@ -262,7 +271,7 @@ export class XlsCalculator {
 		} catch {
 			return;
 		}
-		const place = { ...unit, array: false, depth: 0 };
+		const place = { ...unit, array: false, many: false, depth: 0 };
 		const nodes = [tree];
 		while (nodes.length) {
 			const node = nodes.pop()!;
@@ -356,6 +365,31 @@ export class XlsCalculator {
 		});
 	}
 
+	/** Whether a formula holds a `SUBTOTAL` or `AGGREGATE`, which other subtotals leave out. */
+	isSubtotal(unit: CalcUnit): boolean {
+		if (unit.subtotal !== undefined) return unit.subtotal;
+		const nodes = [unit.tree()];
+		let found = false;
+		while (nodes.length && !found) {
+			const node = nodes.pop()!;
+			if (node.type === 'call') {
+				found = node.name === 'SUBTOTAL' || node.name === 'AGGREGATE';
+				nodes.push(...node.args);
+			} else if (node.type === 'binary') nodes.push(node.left, node.right);
+			else if (node.type === 'unary') nodes.push(node.arg);
+			else if (node.type === 'group') nodes.push(node.inner);
+		}
+		return (unit.subtotal = found);
+	}
+
+	/** Last row of a sheet that holds a cell. */
+	lastRow(tab: number): number {
+		const sheet = this.workbook.sheets[tab];
+		if (!sheet) throw E.REF;
+		sheet.order ??= [...sheet.rows.keys()].sort((a, b) => a - b);
+		return sheet.order.at(-1) ?? 0;
+	}
+
 	/** Stored cells of an area with their position. */
 	visitAll(area: Area, visit: (value: Scalar, row: number, col: number) => void): void {
 		this.visit(area, (value, entry, row) => visit(value, row!, entry!.col));
@@ -413,7 +447,7 @@ export class XlsCalculator {
 			case 'missing':
 				return null;
 			case 'array':
-				return node.value;
+				return node.cls === 'V' && !place.array ? node.value.at(0, 0) : node.value;
 			case 'refError':
 				return E.REF;
 			case 'group':
@@ -464,7 +498,7 @@ export class XlsCalculator {
 		const name = this.workbook.names[node.index - 1];
 		if (!name) throw E.NAME;
 		if (place.depth > 40) throw new XlsUncalculated('circular-name');
-		const value = this.evaluate(name.tree(), { ...place, array: true, depth: place.depth + 1 });
+		const value = this.evaluate(name.tree(), { ...place, array: true, many: true, depth: place.depth + 1 });
 		return this.#classed(value, node.cls, place);
 	}
 
@@ -569,13 +603,26 @@ export class XlsCalculator {
 				values.push(arg);
 				return;
 			}
-			let value = catching(() => this.evaluate(arg, place));
+			const whole = arg.type === 'array' && SPREADS.has(node.name);
+			let value = whole ? arg.value : catching(() => this.evaluate(arg, place));
+			const cut = (list: Matrix): Operand => {
+				if (place.many) throw new XlsUncalculated('array-argument-in-array-formula');
+				return list.at(0, 0);
+			};
+			if (node.cls !== 'V' && place.array && arg.type === 'array' && arg.cls === 'V' && !whole) value = cut(arg.value);
 			if (type === 'R') {
 				if (!(value instanceof Reference)) throw isError(value) ? value : E.VALUE;
 			} else if (type === 'm') value = context.matrix(value);
 			else if (single(type)) {
-				value = catching(() => context.values(value));
-				if (value instanceof Matrix) spread = true;
+				const all = node.cls === 'A' && value instanceof Reference;
+				value = catching(() => (all ? context.matrix(value) : context.values(value)));
+				if (value instanceof Matrix && value.data.length === 1) value = value.at(0, 0);
+				if (value instanceof Matrix) {
+					const kind = singleKind(node.name, i);
+					if (kind === 'builtin' && node.cls === 'V' && !place.array) value = value.at(0, 0);
+					else if (kind === 'future' && node.cls === 'A' && place.array) value = cut(value);
+					else spread = true;
+				}
 			}
 			values.push(value);
 		});
@@ -592,18 +639,44 @@ export class XlsCalculator {
 				if (type === 'b') return toBoolean(value as Scalar, rules);
 				return value;
 			});
-		if (!spread) return definition.run(context, ...convert(values));
+		if (!spread) {
+			const result = definition.run(context, ...convert(values));
+			// A single value is taken from an array where the formula wants one.
+			return result instanceof Matrix && node.cls === 'V' && !place.array && !MAPS.has(node.name) ? result.at(0, 0) : result;
+		}
 		const spreading = values.flatMap((value, i) => (single(typeAt(i)) ? [i] : []));
 		return this.#map(
 			spreading.map((i) => values[i] as Scalar | Matrix),
 			(items) => {
 				const list = [...values];
 				spreading.forEach((i, at) => (list[i] = items[at]));
-				return context.scalar(definition.run(context, ...convert(list)));
+				const result = definition.run(context, ...convert(list));
+				if (result instanceof Reference && node.name !== 'INDEX')
+					throw new XlsUncalculated('array-of-references');
+				return context.scalar(result);
 			},
 		);
 	}
 }
+
+const isWide = (range: CalcUnit['range']): boolean =>
+	!!range && (range.firstRow !== range.lastRow || range.firstCol !== range.lastCol);
+
+/**
+ * Whether Excel types an argument as one value. What then happens to an array
+ * depends on the token classes and on the kind of function; measured.
+ */
+function singleKind(name: string, index: number): 'builtin' | 'future' | undefined {
+	const builtin = XLS_FUNCTION_SIGNATURES.get(name);
+	const future = XLS_FUTURE_FUNCTIONS.get(name);
+	if (!builtin && (!future || SPREADS.has(name))) return undefined;
+	const type = builtin ? argumentType(builtin, index) : namedArgumentType(future!, index);
+	return type === 'P' || type === 'U' || type === 'T' ? (builtin ? 'builtin' : 'future') : undefined;
+}
+/** Conditional functions spread over an array of criteria whatever its token class. */
+const SPREADS = new Set(['COUNTIFS', 'SUMIFS', 'AVERAGEIFS', 'MAXIFS', 'MINIFS']);
+/** Functions that map arrays themselves; their array results are not cut to one value. */
+const MAPS = new Set(['N', 'T', 'AGGREGATE']);
 
 function catching(run: () => Operand): Operand {
 	try {
