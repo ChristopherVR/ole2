@@ -3,6 +3,7 @@
  *
  * @module legacy-excel-pivot-items
  */
+import { generalText } from './legacy-excel-calc-values.js';
 import type { XlsErrorCode } from './legacy-excel-workbook-types.js';
 
 /** A distinct value of the source. `date` is a serial number of the 1900 system. */
@@ -38,4 +39,12 @@ export function dateSerial([year, month, day, hour, minute, second]: number[]): 
 	if (year === 1900 && month === 2 && day === 29) return 60 + time;
 	const days = Math.round((Date.UTC(year!, month! - 1, day) - Date.UTC(1899, 11, 30)) / 86400000);
 	return (days < 61 ? days - 1 : days) + time;
+}
+
+/** Name of an item in formulas; dates have none that is the same on every computer. */
+export function itemName(item: PivotItem): string {
+	if (item === null) return '(blank)';
+	if (typeof item === 'number') return generalText(item);
+	if (typeof item === 'object') return 'date' in item ? '' : item.error;
+	return typeof item === 'boolean' ? (item ? 'TRUE' : 'FALSE') : item;
 }

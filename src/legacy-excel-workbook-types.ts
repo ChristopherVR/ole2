@@ -540,6 +540,8 @@ export interface XlsPivotField {
 	group?: XlsPivotGroup;
 	/** Formula of a calculated field over the sums of other fields. */
 	formula?: string;
+	/** Formulas of items over the other items of the field. */
+	calculatedItems?: Record<string, string>;
 	/** `outline` lists the items inside an item on lines of their own below it. */
 	layout?: 'outline';
 	/** In outline layout: whether subtotals stand beside the item instead of below its group. */
@@ -630,6 +632,8 @@ export interface XlsPivotFieldInput {
 	showAll?: boolean;
 	/** Groups the values of a field of the source; `null` removes its groups. */
 	group?: XlsPivotGroupInput | null;
+	/** Formulas over the other items of the field, by the name of the new item; `null` removes one. */
+	calculatedItems?: Readonly<Record<string, string | null>>;
 	/** For fields in the rows: whether the items inside an item start beside it or below it. */
 	layout?: 'tabular' | 'outline';
 	subtotalsAtTop?: boolean;

@@ -54,6 +54,8 @@ export interface ViewItem {
 	collapsed: boolean;
 	/** The source no longer has the value. */
 	missing?: boolean;
+	/** Has a formula in the cache. */
+	calculated?: boolean;
 	/** Caption that replaces the value. */
 	name?: string;
 }
@@ -259,13 +261,13 @@ export function readPivotView(records: readonly XlsRec[]): PivotView {
 			const item = take(ITEM);
 			const [type, bits, index] = [item.u16(), item.u16(), item.i16()];
 			const name = optional(item);
-			if (bits & 0x08) refuse('pivot-calculation-not-supported');
 			if (type) continue;
 			if (index < 0) bad();
 			field.items!.push({
 				cache: index,
 				hidden: (bits & 1) !== 0,
 				collapsed: (bits & 2) !== 0,
+				...(bits & 0x08 ? { calculated: true } : {}),
 				...(bits & 0x10 ? { missing: true } : {}),
 				...(name === undefined ? {} : { name }),
 			});
@@ -371,7 +373,7 @@ export function writePivotView(view: PivotView): XlsRec[] {
 		const data = new ByteWriter().u16(place | (summed.has(index) ? 8 : 0)).u16(used).u16(field.subtotals);
 		out.push(rec(FIELD, string(data.u16(items.length + subtotals.length), field.caption).done()));
 		for (const item of items) {
-			const bits = (item.hidden ? 1 : 0) | (item.collapsed ? 2 : 0) | (item.missing ? 0x10 : 0);
+			const bits = (item.hidden ? 1 : 0) | (item.collapsed ? 2 : 0) | (item.calculated ? 0x08 : 0) | (item.missing ? 0x10 : 0);
 			out.push(rec(ITEM, string(new ByteWriter().u16(0).u16(bits).u16(item.cache), item.name).done()));
 		}
 		for (const bit of subtotals)

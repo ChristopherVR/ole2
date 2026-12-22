@@ -52,9 +52,22 @@ export function calculatedText({ rgce, fields }: CalculatedField, names: readonl
 	return decodeFormulaBounded(rgce, new Uint8Array(), context, { row: 0, col: 0 }, { maxChars: 65536, work: 1e6 }).text;
 }
 
+/** What a formula can name. */
+interface Names {
+	names: readonly string[];
+	/** Position that a name stands for, when there are several names for one. */
+	index?: readonly number[];
+	/** Names that would read as a number or logical value are taken only with quotes. */
+	quoted?: ReadonlySet<number>;
+	missing: string;
+}
+
 /** Replace the names of fields, which can hold spaces, by plain ones the formula parser takes. */
-function plainNames(text: string, names: readonly string[]): string {
-	const byLength = names.map((name, i) => ({ name, i })).sort((a, b) => b.name.length - a.name.length);
+function plainNames(text: string, { names, quoted, missing, index }: Names): string {
+	const byLength = names
+		.map((name, i) => ({ name, i }))
+		.filter(({ i }) => !quoted?.has(i))
+		.sort((a, b) => b.name.length - a.name.length);
 	const letter = /[\p{L}\p{N}_.\\?]/u;
 	let out = '';
 	for (let at = 0; at < text.length; ) {
@@ -66,8 +79,8 @@ function plainNames(text: string, names: readonly string[]): string {
 			if (char === '"') out += text.slice(at, end + 1);
 			else {
 				const field = names.findIndex((name) => same(name, inner.replace(/''/g, "'")));
-				if (field < 0) refuse('pivot-field-not-found');
-				out += `\\f_${field}`;
+				if (field < 0) refuse(missing);
+				out += `\\f_${index?.[field] ?? field}`;
 			}
 			at = end + 1;
 			continue;
@@ -80,7 +93,7 @@ function plainNames(text: string, names: readonly string[]): string {
 				})
 			: undefined;
 		if (found) {
-			out += `\\f_${found.i}`;
+			out += `\\f_${index?.[found.i] ?? found.i}`;
 			at += found.name.length;
 		} else {
 			out += char;
@@ -104,7 +117,18 @@ function checkNode(node: FormulaNode): void {
 }
 
 /** Compile a formula such as `=Price*Units`; `names` are all fields of the cache. */
-export function compileCalculated(text: string, names: readonly string[]): CalculatedField {
+export const compileCalculated = (text: string, names: readonly string[]): CalculatedField =>
+	compileNames(text, { names, missing: 'pivot-field-not-found' });
+
+/** Compile a formula over the items of a field, such as `=Tea+'Green tea'` or `=Item[Tea]*2`. */
+export function compileCalculatedItem(text: string, field: string, items: readonly string[]): CalculatedField {
+	const own = items.map((_, i) => i);
+	const quoted = new Set(own.filter((i) => !/^[\p{L}_]/u.test(items[i]!) || /^(true|false)$/i.test(items[i]!)));
+	const names = [...items, ...items.map((item) => `${field}[${item}]`)];
+	return compileNames(text, { names, index: [...own, ...own], quoted, missing: 'pivot-item-not-found' });
+}
+
+function compileNames(text: string, names: Names): CalculatedField {
 	if (typeof text !== 'string' || !text.trim() || text.length > 8192) refuse('invalid-pivot-formula');
 	const fields: number[] = [];
 	const unsupported = (): never => refuse('pivot-formula-not-supported');
@@ -115,7 +139,7 @@ export function compileCalculated(text: string, names: readonly string[]): Calcu
 		addin: unsupported,
 		name: (name) => {
 			const field = /^\\f_(\d+)$/.exec(name)?.[1];
-			if (field === undefined) return refuse('pivot-field-not-found');
+			if (field === undefined) return refuse(names.missing);
 			let index = fields.indexOf(Number(field));
 			if (index < 0) index = fields.push(Number(field)) - 1;
 			return { index, pivotField: true };

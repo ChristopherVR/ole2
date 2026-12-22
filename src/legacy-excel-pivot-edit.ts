@@ -573,7 +573,7 @@ function moveItems(view: PivotView, old: PivotCacheData, next: PivotCacheData, n
 			const edge = natural && stored?.group?.range?.kind === source.group!.range!.kind && (item.cache === 0 || item.cache === before.length - 1);
 			const cache = value === undefined ? undefined : edge ? (item.cache ? items.length - 1 : 0) : known.get(itemKey(value));
 			if (cache === undefined) return [];
-			const { missing: _, ...rest } = item;
+			const { missing: _, calculated: __, ...rest } = item;
 			return [{ from, to: -1, item: { ...rest, cache } }];
 		});
 		const taken = new Set(kept.map(({ item }) => item.cache));
@@ -585,6 +585,8 @@ function moveItems(view: PivotView, old: PivotCacheData, next: PivotCacheData, n
 			field.items = [...chosen].sort((a, b) => a.cache - b.cache);
 			for (const entry of kept) entry.to = field.items.indexOf(entry.item);
 		}
+		const formulas = new Set(source.formulas?.map(({ item }) => item));
+		for (const item of field.items) if (formulas.has(item.cache)) item.calculated = true;
 		const moved = new Map(kept.map(({ from, to }, at) => [from, to < 0 ? at : to]));
 		for (const page of view.pages)
 			if (page.field === index && page.item !== ALL_ITEMS) page.item = moved.get(page.item) ?? ALL_ITEMS;
@@ -621,6 +623,7 @@ class Setup {
 		const all = [...rows, ...columns, ...pages];
 		if (new Set(all).size !== all.length) refuse('pivot-field-used-twice');
 		if (all.some((field) => this.plan.isCalculated(field))) refuse('pivot-calculated-field-on-axis');
+		if (pages.some((field) => this.plan.hasFormulas(field))) refuse('pivot-calculated-item-on-page');
 		if (rows.length > 255 || columns.length > 255) refuse('pivot-table-too-large');
 		if (input.pages) view.pages = pages.map((field) => view.pages.find((page) => page.field === field) ?? { field, item: ALL_ITEMS, object: 0 });
 		if (input.values) {

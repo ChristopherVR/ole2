@@ -4,8 +4,8 @@
  *
  * @module legacy-excel-pivot-derived
  */
-import type { CacheField, PivotCacheData } from './legacy-excel-pivot-cache.js';
-import { compileCalculated, type CalculatedField } from './legacy-excel-pivot-formula.js';
+import { MAX_ITEMS, type CacheField, type ItemFormula, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { compileCalculated, compileCalculatedItem, type CalculatedField } from './legacy-excel-pivot-formula.js';
 import {
 	fitRange,
 	gather,
@@ -16,7 +16,7 @@ import {
 	type GroupRange,
 	type RangeKind,
 } from './legacy-excel-pivot-groups.js';
-import { itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
+import { itemKey, itemName, type PivotItem } from './legacy-excel-pivot-items.js';
 import type { XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { refuse } from './legacy-excel-stream-model.js';
 import type { XlsCellValue, XlsPivotGroupInput } from './legacy-excel-workbook-types.js';
@@ -39,6 +39,12 @@ interface Derived {
 	calculated?: CalculatedField | string;
 }
 
+/** A calculated item, with the items its tokens name when it was there before. */
+interface CalculatedItem {
+	name: string;
+	formula: string | { rgce: Uint8Array; items: PivotItem[] };
+}
+
 export interface DerivedPlan {
 	/** Fields to add after those of the source. */
 	added: readonly Derived[];
@@ -48,6 +54,7 @@ export interface DerivedPlan {
 	removed: Map<number, number | undefined>;
 	isGroup(field: number): boolean;
 	isCalculated(field: number): boolean;
+	hasFormulas(field: number): boolean;
 	/** Add the fields to a cache built from the source. */
 	apply(cache: PivotCacheData): void;
 }
@@ -102,6 +109,28 @@ function byHand(groups: Readonly<Record<string, readonly XlsCellValue[]>>): Grou
 		if ([...captions.keys()].some((key) => !known.has(key))) refuse('pivot-item-not-found');
 		return gather(base, items, (item) => captions.get(plainKey(item)) ?? item);
 	};
+}
+
+/** Add calculated items to those of a field. */
+function addItems(field: string, items: PivotItem[], list: readonly CalculatedItem[]): ItemFormula[] {
+	if (items.some((item) => typeof item === 'object' && item && 'date' in item)) refuse('pivot-calculation-not-supported');
+	const texts = items.map(itemName);
+	const first = items.length;
+	for (const { name } of list) {
+		if (texts.some((text) => same(text, name))) refuse('pivot-item-name-in-use');
+		items.push(name);
+		texts.push(name);
+	}
+	if (items.length > MAX_ITEMS) refuse('pivot-item-limit');
+	return list.map(({ formula }, i) => {
+		if (typeof formula !== 'object' || formula === null)
+			return { item: first + i, formula: compileCalculatedItem(formula, field, texts) };
+		const fields = formula.items.map((item) => {
+			const at = items.findIndex((other) => itemKey(other) === itemKey(item));
+			return at >= 0 ? at : refuse('pivot-item-not-found');
+		});
+		return { item: first + i, formula: { rgce: formula.rgce, fields } };
+	});
 }
 
 export function planDerived(
@@ -173,6 +202,39 @@ export function planDerived(
 			added.push({ name, calculated: formula });
 		}
 	}
+	const formulas = new Map<string, CalculatedItem[]>();
+	old.fields.forEach(({ name, items = [], formulas: list }) => {
+		if (!list || !names.some((item) => same(item, name))) return;
+		formulas.set(
+			name.toLowerCase(),
+			list.map(({ item, formula: { rgce, fields } }) => ({
+				name: String(items[item]),
+				formula: { rgce, items: fields.map((at) => items[at]!) },
+			})),
+		);
+	});
+	for (const [name, change] of Object.entries(input.fields ?? {})) {
+		if (!change?.calculatedItems) continue;
+		const base = names.find((item) => same(item, name)) ?? refuse('pivot-field-not-found');
+		let list = formulas.get(base.toLowerCase()) ?? [];
+		for (const [item, formula] of Object.entries(change.calculatedItems)) {
+			const known = list.find((entry) => same(entry.name, item));
+			if (formula === null) {
+				if (!known) refuse('pivot-item-not-found');
+				list = list.filter((entry) => entry !== known);
+			} else if (known) known.formula = formula;
+			else {
+				if (!item || item.length > 255) refuse('invalid-pivot-caption');
+				list.push({ name: item, formula });
+			}
+		}
+		if (list.length) formulas.set(base.toLowerCase(), list);
+		else formulas.delete(base.toLowerCase());
+	}
+	// How formulas of two fields combine is not confirmed.
+	if (formulas.size > 1) refuse('pivot-calculation-not-supported');
+	for (const field of formulas.keys())
+		if (inside.has(field) || added.some(({ base }) => base !== undefined && same(base, field))) refuse('pivot-field-is-grouped');
 	// A group of a column that is gone goes with it.
 	drop((field) => field.base !== undefined && !names.some((name) => same(name, field.base!)));
 	const all = [...names, ...added.map(({ name }) => name)];
@@ -190,7 +252,7 @@ export function planDerived(
 				}),
 			};
 	}
-	const bases = [...added.flatMap(({ base }) => (base === undefined ? [] : [base])), ...inside.keys()]
+	const bases = [...added.flatMap(({ base }) => (base === undefined ? [] : [base])), ...inside.keys(), ...formulas.keys()]
 		.map(position)
 		.filter((index) => index >= 0 && index < names.length);
 	return {
@@ -199,7 +261,13 @@ export function planDerived(
 		removed,
 		isGroup: (field) => added[field - names.length]?.group !== undefined,
 		isCalculated: (field) => added[field - names.length]?.calculated !== undefined,
+		hasFormulas: (field) => formulas.has(names[field]?.toLowerCase() ?? ''),
 		apply(cache) {
+			names.forEach((name, index) => {
+				const list = formulas.get(name.toLowerCase());
+				const field = cache.fields[index]!;
+				if (list) field.formulas = addItems(name, field.items!, list);
+			});
 			names.forEach((name, index) => {
 				const group = inside.get(name.toLowerCase());
 				if (group) cache.fields[index]!.group = group(index, cache.fields[index]!.items!);

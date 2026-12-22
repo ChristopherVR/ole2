@@ -369,7 +369,7 @@ report.removePivotTable('Units');
 | `rows`, `columns`, `pages` | Field names from the outside in. Page fields go above the table and can name the one `item` to show. |
 | `values`, `valuesAxis` | Summaries with `function`, `name`, `numFmt` and `showAs` (difference, share, running total, index), and the axis that lists them. |
 | `grandTotals` | `rows` for the last column, `columns` for the last row. |
-| `fields` | Per field: `caption`, `sort`, `order`, `hidden`, `collapsed`, `top`, `subtotals`, `showAll`, `group`, `layout` (`tabular` or `outline`), `subtotalsAtTop` and `blankLines`. |
+| `fields` | Per field: `caption`, `sort`, `order`, `hidden`, `collapsed`, `top`, `subtotals`, `showAll`, `group`, `layout` (`tabular` or `outline`), `subtotalsAtTop`, `blankLines` and `calculatedItems`. |
 | `calculatedFields` | Formulas over the sums of other fields, by the name of the new field. |
 | `classic` | `true` rebuilds a table of Excel 2007 or later without its style, compact layout and newer filters. |
 
@@ -396,6 +396,17 @@ report.updatePivotTable('Sales', {
 
 Periods need a source column with nothing but dates, intervals one with nothing but numbers. Limits follow the data unless `start` and `end` set them. Groups and calculated fields belong to the shared data, so every table on it gets the fields. A formula works on the sums of the fields for each cell; it cannot refer to cells or names. Names with spaces go in single quotes.
 
+`calculatedItems` adds items with a formula over the other items of a field, and `null` removes one:
+
+```ts
+report.updatePivotTable('Sales', {
+	fields: { Item: { group: null, calculatedItems: { Hot: "=Tea*2+Item[Milk]" } } },
+	rows: ['Item'],
+});
+```
+
+As in Excel, such an item is calculated for every combination of the items beside it, counts in the grand totals, and excludes averages, deviations and variances, a second summary of the same field, and page fields.
+
 A refresh reads calculated cells as they are, so call `recalculate()` first when the source has formulas. It rebuilds every pivot table that shares the data. The cells the tables need must be free, otherwise the edit throws `pivot-overlaps-cells`, `pivot-table-overlap` or `merged-cell`. Formatting that was applied by hand to cells of the table is replaced.
 
 ## Excel 5.0/95 workbooks
@@ -419,7 +430,7 @@ Kept are cells, formulas, cached results, styles, layout, page and printer setti
 - Row heights are not measured here. Excel fits rows without a height of their own when it opens the file.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables with calculated items or on external data are preserved but not rebuilt. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
+- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables with calculated items in several fields or beside grouped fields, or on external data, are preserved but not rebuilt. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
 
 ## Compatibility APIs
 

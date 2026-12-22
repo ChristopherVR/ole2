@@ -6,7 +6,7 @@
  * @module legacy-excel-pivot-cache
  */
 import { ByteWriter, needsWide, refuse, viewOf } from './legacy-excel-stream-model.js';
-import { CalculatedField, readCalculated, writeCalculated } from './legacy-excel-pivot-formula.js';
+import { readCalculated, writeCalculated, type CalculatedField } from './legacy-excel-pivot-formula.js';
 import { RANGE_KINDS, rangeIndex, type FieldGroup, type GroupRange } from './legacy-excel-pivot-groups.js';
 import { dateParts, dateSerial, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';
@@ -27,6 +27,11 @@ const SXISXOPER = 0x00d9;
 const SXFMLA = 0x00f9;
 const SXNAME = 0x00f6;
 const SXDBEX = 0x0122;
+const SXPAIR = 0x00f8;
+const SXRULE = 0x00f0;
+const SXFILT = 0x00f2;
+const SXITM = 0x00f5;
+const SXFORMULA = 0x0103;
 const SXFDBTYPE = 0x01bb;
 const EOF = 0x000a;
 /** `crdbdb` is 32 bits wide, but no sheet has more rows. */
@@ -43,6 +48,14 @@ export interface CacheField {
 	/** Field that groups the items of this one, as the file names it. */
 	parent?: number;
 	calculated?: CalculatedField;
+	/** Items that are calculated from others; they follow the items of the source. */
+	formulas?: ItemFormula[];
+}
+
+export interface ItemFormula {
+	item: number;
+	/** `fields` are positions among the items. */
+	formula: CalculatedField;
 }
 
 export interface PivotCacheData {
@@ -84,7 +97,40 @@ function readItem(op: number, data: Uint8Array): PivotItem | undefined {
 	return undefined;
 }
 
-/** Decode a cache stream. Calculated items are refused. */
+/** Reads the formula of a calculated item, which names the items of one field. */
+function readItemFormula(
+	records: readonly { op: number; data: Uint8Array }[],
+	at: number,
+): { field: number; formula: ItemFormula; next: number } {
+	const bad = (): never => refuse('pivot-calculation-not-supported');
+	const take = (op: number, length: number): DataView => {
+		const record = records[at++];
+		return record?.op === op && record.data.length >= length ? viewOf(record.data) : bad();
+	};
+	const { data } = records[at++]!;
+	const items: number[] = [];
+	const fields = new Set<number>();
+	while (records[at]?.op === SXNAME) {
+		if (take(SXNAME, 8).getUint16(6, true) !== 1) bad();
+		const pair = take(SXPAIR, 8);
+		// Positions in the table instead of items.
+		if (pair.getUint16(6, true) & 0xfffe) bad();
+		fields.add(pair.getUint16(0, true));
+		items.push(pair.getUint16(2, true));
+	}
+	const rule = take(SXRULE, 8);
+	if (rule.getUint8(1) !== 0xff || rule.getUint8(2) >>> 4 !== 1 || rule.getUint16(6, true) !== 1) bad();
+	const filter = take(SXFILT, 8);
+	const field = (filter.getUint32(0, true) >>> 16) & 0x3ff;
+	if (filter.getUint16(6, true) !== 1) bad();
+	const item = take(SXITM, 2).getUint16(0, true);
+	take(SXFORMULA, 4);
+	fields.add(field);
+	if (fields.size > 1) bad();
+	return { field, formula: { item, formula: readCalculated(data, items) }, next: at };
+}
+
+/** Decode a cache stream. */
 export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	const bad = (): never => refuse('pivot-cache-not-supported');
 	const records: { op: number; data: Uint8Array }[] = [];
@@ -112,6 +158,7 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 		cache.who = length * (wide ? 2 : 1) > r.remaining ? '' : r.chars(length, wide);
 	}
 	if (total < own) bad();
+	const formulas = new Map<number, ItemFormula[]>();
 	let at = 1;
 	const next = (): PivotItem => {
 		const record = records[at++];
@@ -121,7 +168,14 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	while (at < records.length && cache.fields.length < total) {
 		const { op, data } = records[at++]!;
 		// Formulas before the first field belong to calculated items.
-		if (op === SXFMLA) refuse('pivot-calculation-not-supported');
+		if (op === SXFMLA && !cache.fields.length) {
+			const { field, formula, next: after } = readItemFormula(records, at - 1);
+			const list = formulas.get(field);
+			if (list) list.push(formula);
+			else formulas.set(field, [formula]);
+			at = after;
+			continue;
+		}
 		if (op !== SXFDB) continue;
 		if (data.length < 17) bad();
 		const f = new ByteReader(data);
@@ -169,6 +223,16 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 		if (!items || group.base >= own || (index < own && group.base !== index)) return bad();
 		if (group.range) group.map = items.map((item) => rangeIndex(group.range!, group.items.length, item));
 		if (group.map.length < items.length || group.map.some((item) => item >= group.items.length)) bad();
+	}
+	for (const [index, list] of formulas) {
+		const field = cache.fields[index];
+		if (!field?.items || field.group || index >= own) return bad();
+		const count = field.items.length;
+		if (list.some(({ item, formula }) => item >= count || formula.fields.some((other) => other >= count))) bad();
+		// Items of the source come first, so that records keep their indexes.
+		if (list.some(({ item }) => item < count - list.length) || new Set(list.map(({ item }) => item)).size !== list.length)
+			refuse('pivot-calculation-not-supported');
+		field.formulas = list;
 	}
 	const source = cache.fields.slice(0, own);
 	const indexed = source.flatMap((field, i) => (field.items ? [i] : []));
@@ -331,15 +395,30 @@ export function writePivotCache(cache: PivotCacheData, stream: number, now: numb
 	out.u16(own).u16(fields.length).u16(records.length).u16(cache.source);
 	if (who === undefined) out.u16(0xffff);
 	else out.u16(who.length).u8(wide ? 1 : 0).chars(who, wide);
-	out.u16(SXDBEX).u16(12).f64(now).u32(0);
-	fields.forEach(({ name, items, group, parent, calculated }, col) => {
+	out.u16(SXDBEX).u16(12).f64(now).u32(fields.reduce((sum, field) => sum + (field.formulas?.length ?? 0), 0));
+	fields.forEach(({ formulas = [] }, field) => {
+		const calculated = new Set(formulas.map(({ item }) => item));
+		for (const { item, formula } of formulas) {
+			const data = writeCalculated(formula);
+			out.u16(SXFMLA).u16(data.length).bytes(data);
+			for (const other of formula.fields) {
+				out.u16(SXNAME).u16(8).u16(0).u16(0xffff).u16(0xffff).u16(1);
+				out.u16(SXPAIR).u16(8).u16(field).u16(other).u16(0).u16(calculated.has(other) ? 1 : 0);
+			}
+			out.u16(SXRULE).u16(8).u8(0).u8(0xff).u8(0x10).u8(0x42).u16(0).u16(1);
+			out.u16(SXFILT).u16(8).u32((0x04000001 | (field << 16)) >>> 0).u16(1).u16(1);
+			out.u16(SXITM).u16(2).u16(item);
+			out.u16(SXFORMULA).u16(4).u16(0).u16(0xffff);
+		}
+	});
+	fields.forEach(({ name, items, group, parent, calculated, formulas }, col) => {
 		const derived = col >= own;
 		const values = items ?? (derived ? [] : records.map((record) => record[col] as PivotItem));
 		const unique = group?.items.length ?? items?.length ?? new Set(values.map(itemKey)).size;
 		const text = needsWide(name);
 		let bits = 0x8425;
 		if (!calculated) {
-			bits = derived ? 0x0001 : fieldBits(values, items !== undefined, (items?.length ?? 0) > 255);
+			bits = derived ? 0x0001 : fieldBits(formulas ? values.slice(0, -formulas.length) : values, items !== undefined, (items?.length ?? 0) > 255);
 			if (parent !== undefined) bits |= 0x08;
 			if (group?.range) bits |= 0x10;
 		}

@@ -64,19 +64,11 @@ describe('grouped and calculated pivot fields of Excel', () => {
 			for (const { start, end } of viewRanges(records)) {
 				const own = records.slice(start, end);
 				// Excel repeats old items in the unused places of subtotal lines.
-				const view = () => readPivotView(own);
-				let again: ReturnType<typeof readPivotView>;
-				try {
-					again = readPivotView(writePivotView(view()));
-				} catch (error) {
-					expect(String(error)).toContain('pivot-calculation-not-supported');
-					continue;
-				}
-				expect(again).toEqual(view());
+				expect(readPivotView(writePivotView(readPivotView(own)))).toEqual(readPivotView(own));
 			}
 		for (let id = 1; id <= 6; id++) {
 			const cache = readCompoundFileStream(bytes, ['_SX_DB_CUR', `000${id}`]);
-			if (!cache || (name === 'groups' && id === 5)) continue;
+			if (!cache) continue;
 			const time = new DataView(cache.buffer, cache.byteOffset + 4 + cache[2]! + 4).getFloat64(0, true);
 			expect(writePivotCache(readPivotCache(cache), id, time)).toEqual(cache);
 		}
@@ -90,6 +82,7 @@ describe('grouped and calculated pivot fields of Excel', () => {
 		expect(field(1, 'Qty')).toMatchObject({ group: { field: 'Qty', every: 10, start: 0, end: 40 } });
 		expect(field(2, 'Item2')).toMatchObject({ group: { field: 'Item', groups: { Group1: ['Ink', 'Cap'] } } });
 		expect(field(3, 'Margin')).toMatchObject({ formula: 'Qty*2-Cost' });
+		expect(field(4, 'Item')).toMatchObject({ calculatedItems: { Both: 'Pen+Ink*2' } });
 		expect(field(5, 'Item')).toMatchObject({ blankLines: true });
 		const outline = load('outline').workbook.sheets[1]!.pivotTables!.find((table) => table.name === 'Top')!;
 		expect(outline.fields[0]).toMatchObject({ layout: 'outline', subtotalsAtTop: true });
@@ -97,7 +90,7 @@ describe('grouped and calculated pivot fields of Excel', () => {
 
 	it('keep their cells when they are refreshed', () => {
 		for (const [name, sheets] of [
-			['groups', [1, 2, 3, 4, 6]],
+			['groups', [1, 2, 3, 4, 5, 6]],
 			['outline', [1]],
 		] as const) {
 			const document = load(name);
@@ -191,6 +184,34 @@ describe('new pivot groups', () => {
 		expect(grid(next, 1, 5).at(-1)).toEqual(['Grand Total', '', 135]);
 	});
 
+	it('calculate items as Excel does', () => {
+		// The results are those of Excel 16 for the same tables.
+		const document = createXls();
+		const data = document.sheets[0]!;
+		const rows = [['A', 'B', 'C', 'Q'], ['x', 'p', 1, 2], ['x', 'p', 1, 3], ['x', 'p', 2, 5], ['y', 'p', 1, 7], ['y', 'p', 2, 11], ['x', 'q', 1, 13], ['y', 'q', 1, 17], ['y', 'q', 3, 19], ['z', 'q', 1, 23]];
+		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		const report = document.addSheet('Report');
+		const range = { firstRow: 0, lastRow: 9, firstCol: 0, lastCol: 3 };
+		const show = (input: Partial<XlsNewPivotTableInput>): XlsCellValue[][] => {
+			report.updatePivotTable('T', { rows: ['A'], columns: [], values: [{ field: 'Q' }], ...input });
+			return grid(document, 1, 2);
+		};
+		report.addPivotTable({ name: 'T', row: 0, col: 0, source: { sheet: data.name, range }, values: [{ field: 'Q' }] });
+		expect(show({ fields: { A: { calculatedItems: { m: '=x*y', n: '=A[m]+z+1' }, order: ['x', 'y', 'z', 'm', 'n'] } } })).toEqual([['x', 23], ['y', 54], ['z', 23], ['m', 1242], ['n', 1266], ['Grand Total', 2608]]);
+		expect(show({ columns: ['B'] }).slice(3)).toEqual([['m', 180, 468, 648], ['n', 181, 492, 673], ['Grand Total', 389, 1032, 1421]]);
+		expect(show({ columns: ['B'], values: [{ field: 'Q', function: 'count' }] }).slice(3)).toEqual([['m', 6, 2, 8], ['n', 7, 4, 11], ['Grand Total', 18, 10, 28]]);
+		expect(show({ columns: ['B'], values: [{ field: 'Q', function: 'max' }] }).slice(3)).toEqual([['m', 55, 247, 247], ['n', 56, 271, 271], ['Grand Total', 56, 271, 271]]);
+		expect(show({ rows: ['B'] })).toEqual([['p', 28], ['q', 72], ['Grand Total', 100]]);
+		expect(show({ rows: ['A', 'C'] }).slice(-9)).toEqual([['m', 1, 432], ['', 2, 55], ['', 3, 0], ['m Total', '', 487], ['n', 1, 456], ['', 2, 56], ['', 3, 1], ['n Total', '', 513], ['Grand Total', '', 1100]]);
+		expect(show({ columns: ['B'], fields: { A: { calculatedItems: { n: null }, hidden: ['x'] } } }).slice(-2)).toEqual([['m', 180, 468, 648], ['Grand Total', 198, 527, 725]]);
+		const field = { calculatedFields: { K: 'Q*2+1' }, values: [{ field: 'K' }], fields: { A: { hidden: [] } } };
+		expect(show({ columns: ['B'], ...field }).slice(3)).toEqual([['m', 361, 937, 1297], ['Grand Total', 417, 1081, 1497]]);
+		data.setCell(1, 3, 12);
+		report.refreshPivotTable('T');
+		expect(grid(document, 1, 5)[0]).toEqual(['m', 721, 937, 1657]);
+		reopen(document);
+	});
+
 	it('run the example of the Excel guide', () => {
 		const document = createXls();
 		const data = document.sheets[0]!;
@@ -231,6 +252,11 @@ describe('new pivot groups', () => {
 			['Drinks Total', '', 13],
 			['Grand Total', '', 17],
 		]);
+		report.updatePivotTable('Sales', {
+			fields: { Item: { group: null, calculatedItems: { Hot: '=Tea*2+Item[Milk]' } } },
+			rows: ['Item'],
+		});
+		expect(grid(document, 1, 2)).toEqual([['Bread', 4], ['Milk', 8], ['Tea', 5], ['Hot', 18], ['Grand Total', 35]]);
 		reopen(document);
 	});
 
@@ -251,6 +277,12 @@ describe('new pivot groups', () => {
 			['pivot-formula-not-supported', { calculatedFields: { M: 'A1+Qty' } }],
 			['pivot-formula-not-supported', { calculatedFields: { M: 'Qty*RAND()' } }],
 			['invalid-pivot-formula', { calculatedFields: { M: 'Qty*' } }],
+			['pivot-item-not-found', { fields: { Kind: { calculatedItems: { m: 'a+zz' } } } }],
+			['pivot-item-name-in-use', { fields: { Kind: { calculatedItems: { A: 'a+b' } } } }],
+			['pivot-formula-circular', { fields: { Kind: { calculatedItems: { m: 'n', n: 'm' } } } }],
+			['pivot-field-is-grouped', { fields: { Kind: { group: { groups: { x: ['a'] } }, calculatedItems: { m: 'a' } } } }],
+			['pivot-calculated-item-on-page', { rows: [], pages: ['Kind'], fields: { Kind: { calculatedItems: { m: 'a' } } } }],
+			['invalid-pivot-function', { values: [{ field: 'Qty', function: 'average' }], fields: { Kind: { calculatedItems: { m: 'a' } } } }],
 			['pivot-formula-circular', { calculatedFields: { M: 'N+1', N: 'M+1' }, values: [{ field: 'M' }] }],
 			['pivot-calculated-field-on-axis', { calculatedFields: { M: 'Qty+1' }, rows: ['M'] }],
 		] as const) {

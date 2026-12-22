@@ -108,6 +108,14 @@ function summarize(values: readonly PivotItem[], fn: number): Result {
 	return fn > 8 ? variance : Math.sqrt(variance);
 }
 
+function evaluate(formula: PivotFormula, values: readonly Result[]): Result {
+	const result = formula.evaluate(
+		values.map((value): Scalar => (typeof value === 'object' && value ? errorOf(value.error) : value)),
+	);
+	if (result instanceof XlsCalcError) return { error: result.code };
+	return typeof result === 'string' ? { error: '#VALUE!' } : Number(result);
+}
+
 type Record = PivotCacheData['records'][number];
 
 export class PivotLayout {
@@ -132,15 +140,23 @@ export class PivotLayout {
 			this.#index(index);
 		}
 		const pages = view.pages.map(({ field, item }) => ({ field, item: item === ALL_ITEMS ? undefined : item }));
-		this.#records = cache.records.filter((record) => {
+		const formulas = this.#formulaField();
+		const records = cache.records.filter((record) => {
 			for (const { field, item } of pages)
 				if (item !== undefined && this.#position(record, field) !== item) return false;
 			for (const [field] of this.#positions) {
-				if (pages.some((page) => page.field === field && page.item !== undefined)) continue;
+				// Formulas work with hidden items as well.
+				if (field === formulas || pages.some((page) => page.field === field && page.item !== undefined)) continue;
 				if (view.fields[field]!.items![this.#position(record, field)]!.hidden) return false;
 			}
 			return true;
 		});
+		this.#records =
+			formulas === undefined
+				? records
+				: [...records, ...this.#calculateItems(records, formulas)].filter(
+						(record) => !view.fields[formulas]!.items![this.#position(record, formulas)]!.hidden,
+					);
 		for (const field of [...view.rows, ...view.columns]) if (field !== VALUES) this.#sort(field);
 		// Every field picks its best items out of all records, not of what others leave.
 		const kept = [...view.rows, ...view.columns].flatMap((field) => (field === VALUES ? [] : [this.#best(field)]));
@@ -161,13 +177,109 @@ export class PivotLayout {
 	}
 
 	#position(record: Record, field: number): number {
+		const made = this.#made.get(record);
+		if (made) return made.places.get(field)!;
 		return this.#positions.get(field)!.get(axisIndex(this.#cache, record, field)) ?? refuse('pivot-table-not-supported');
 	}
 
 	#summary(records: readonly Record[], value: number, fn = this.#view.values[value]!.fn): Result {
 		const { field } = this.#view.values[value]!;
 		if (this.#cache.fields[field]!.calculated) return this.#calculate(records, field, 0);
-		return summarize(records.map((record) => recordValue(this.#cache, record, field)), fn);
+		return this.#summarize(records, field, fn);
+	}
+
+	/** Results of calculated items, for each combination of the other items, that stand among the records. */
+	readonly #made = new Map<Record, { places: Map<number, number>; results: Map<string, Result> }>();
+
+	#summarize(records: readonly Record[], field: number, fn: number): Result {
+		const real = this.#made.size ? records.filter((record) => !this.#made.has(record)) : records;
+		const total = summarize(real.map((record) => recordValue(this.#cache, record, field)), fn);
+		if (real.length === records.length) return total;
+		const parts = [total, ...records.flatMap((record) => this.#made.get(record)?.results.get(`${field};${fn}`) ?? [])];
+		// Counts add up like sums.
+		return summarize(parts, fn === 1 || fn === 6 ? 0 : fn);
+	}
+
+	/** The placed field with calculated items. */
+	#formulaField(): number | undefined {
+		const { rows, columns, pages, values, fields } = this.#view;
+		const has = ({ formulas }: PivotCacheData['fields'][number]): boolean => formulas !== undefined;
+		if (!this.#cache.fields.some(has)) return undefined;
+		// Excel allows neither these functions nor a field twice.
+		if (values.some(({ fn }) => ![0, 1, 3, 4, 5, 6].includes(fn))) refuse('invalid-pivot-function');
+		if (new Set(values.map(({ field }) => field)).size !== values.length) refuse('pivot-field-used-twice');
+		const placed = [...rows, ...columns].filter((field) => field !== VALUES);
+		const found = placed.find((field) => has(this.#cache.fields[field]!));
+		if (pages.some(({ field }) => has(this.#cache.fields[field]!))) refuse('pivot-calculated-item-on-page');
+		if (found === undefined) return undefined;
+		// Not confirmed: groups beside calculated items, and subtotals of another function.
+		if (placed.some((field) => this.#cache.fields[field]!.group || fields[field]!.subtotals > 1))
+			refuse('pivot-calculation-not-supported');
+		return found;
+	}
+
+	/** Excel calculates the item for every combination of the items beside it, also for those without data. */
+	#calculateItems(records: readonly Record[], field: number): Record[] {
+		const { rows, columns, values, fields } = this.#view;
+		const others = [...rows, ...columns].filter((other) => other !== VALUES && other !== field);
+		const formulas = this.#cache.fields[field]!.formulas!;
+		const count = others.reduce((product, other) => product * fields[other]!.items!.length, formulas.length);
+		if (count > MAX_LINES) refuse('pivot-table-too-large');
+		/** Every summary that the values need, of fields of the source. */
+		const needs = new Map<string, { source: number; fn: number }>();
+		const need = (source: number, fn: number, depth: number): void => {
+			const { calculated } = this.#cache.fields[source]!;
+			if (depth > 20) refuse('pivot-formula-circular');
+			if (calculated) for (const other of calculated.fields) need(other, 0, depth + 1);
+			else needs.set(`${source};${fn}`, { source, fn });
+		};
+		for (const { field: source, fn } of values) need(source, fn, 0);
+		const groups = new Map<string, Map<number, Record[]>>();
+		for (const record of records) {
+			const key = others.map((other) => this.#position(record, other)).join();
+			let group = groups.get(key);
+			if (!group) groups.set(key, (group = new Map()));
+			const item = record[field] as number;
+			const list = group.get(item);
+			if (list) list.push(record);
+			else group.set(item, [record]);
+		}
+		const compiled = new Map(formulas.map(({ item, formula }) => [item, new PivotFormula(formula, this.date1904)]));
+		let places: number[][] = [[]];
+		for (const other of others)
+			places = places.flatMap((path) =>
+				fields[other]!.items!.flatMap((item, at) => (item.hidden ? [] : [[...path, at]])),
+			);
+		return places.flatMap((path) => {
+			const group = groups.get(path.join());
+			const known = new Map<string, Result>();
+			const value = (item: number, key: string, depth: number): Result => {
+				const id = `${item};${key}`;
+				const old = known.get(id);
+				if (old !== undefined) return old;
+				if (depth > 50) refuse('pivot-formula-circular');
+				const formula = compiled.get(item);
+				const { source, fn } = needs.get(key)!;
+				let result: Result;
+				if (!formula)
+					result = summarize((group?.get(item) ?? []).map((record) => recordValue(this.#cache, record, source)), fn);
+				else
+					result = evaluate(
+						formula,
+						formula.source.fields.map((other) => value(other, key, depth + 1)),
+					);
+				known.set(id, result);
+				return result;
+			};
+			return formulas.map(({ item }): Record => {
+				const record: Record = [];
+				this.#made.set(record, {
+					places: new Map([...others.map((other, i) => [other, path[i]!] as const), [field, this.#positions.get(field)!.get(item)!]]),
+					results: new Map([...needs.keys()].map((key) => [key, value(item, key, 0)])),
+				});
+				return record;
+			});
+		});
 	}
 
 	readonly #formulas = new Map<number, PivotFormula>();
@@ -180,17 +292,12 @@ export class PivotLayout {
 			formula = new PivotFormula(this.#cache.fields[index]!.calculated!, this.date1904);
 			this.#formulas.set(index, formula);
 		}
-		const sums = formula.source.fields.map((field): Scalar => {
+		const sums = formula.source.fields.map((field): Result => {
 			const source = this.#cache.fields[field];
 			if (!source || (source.group && field >= this.#cache.own)) return refuse('pivot-formula-not-supported');
-			const sum = source.calculated
-				? this.#calculate(records, field, depth + 1)
-				: summarize(records.map((record) => recordValue(this.#cache, record, field)), 0);
-			return typeof sum === 'object' && sum ? errorOf(sum.error) : sum;
+			return source.calculated ? this.#calculate(records, field, depth + 1) : this.#summarize(records, field, 0);
 		});
-		const result = formula.evaluate(sums);
-		if (result instanceof XlsCalcError) return { error: result.code };
-		return typeof result === 'string' ? { error: '#VALUE!' } : Number(result);
+		return evaluate(formula, sums);
 	}
 
 	/** Total of every item of a field, for sorting and filtering by a value. */

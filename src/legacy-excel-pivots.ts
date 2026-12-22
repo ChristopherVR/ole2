@@ -16,7 +16,7 @@ import {
 import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { calculatedText } from './legacy-excel-pivot-formula.js';
 import type { FieldGroup } from './legacy-excel-pivot-groups.js';
-import type { PivotItem } from './legacy-excel-pivot-items.js';
+import { itemName, type PivotItem } from './legacy-excel-pivot-items.js';
 import {
 	ALL_ITEMS,
 	FIELD_BITS,
@@ -383,6 +383,12 @@ function describe(
 		if (source?.calculated) {
 			const formula = calculatedText(source.calculated, names);
 			if (formula !== undefined) out.formula = formula;
+		}
+		if (source?.formulas) {
+			const items = source.items!.map(itemName);
+			out.calculatedItems = Object.fromEntries(
+				source.formulas.map(({ item, formula }) => [items[item]!, calculatedText(formula, items) ?? '']),
+			);
 		}
 		if (rows.includes(index)) {
 			if (field.flags & FIELD_BITS.outline) {
