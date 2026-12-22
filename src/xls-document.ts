@@ -389,7 +389,7 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /**
   * Rewrites an Excel 5.0/95 workbook as an Excel 97-2003 one, so that it can be edited. Returns
-  * what the new file does not have, such as drawings, charts and macros; an empty list means
+  * what the new file does not have, such as VBA macros and damaged objects; an empty list means
   * that everything this package reads was kept. A workbook that needs no upgrade is not changed.
   */
  upgradeToBiff8(): string[] {

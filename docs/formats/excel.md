@@ -370,7 +370,7 @@ if (document.workbook.biffVersion === 5) {
 document.sheets[0].setCell(0, 0, 'edited');
 ```
 
-Kept are cells, formulas, cached results, styles, layout, page setup, names, notes, sheet protection, links to other workbooks and the document properties. The result lists what the file had and the new one does not, for example `drawings and controls`, `charts`, `filters`, `pivot tables`, `macros` or `printer settings`. A chart, dialog or macro sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded.
+Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets, shapes, pictures, form controls with their linked cells and macros, filters, scenarios, pivot tables, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros` for a VBA project, or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded.
 
 ## Limits
 

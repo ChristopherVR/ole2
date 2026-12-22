@@ -1016,6 +1016,20 @@ export class ChartEditor {
 
 	// --- data stored with the chart -------------------------------------------
 
+	/** Read the values that the chart stores with it from the cells again. */
+	refresh(): void {
+		findAll(this.body, CH.series).forEach((item, series) => {
+			for (const id of [1, 2] as const) {
+				const data = referenceNode(item, id)?.rec.data;
+				if (!data || data.length <= 8) continue;
+				const points = this.#points(data.slice(8, 8 + viewOf(data).getUint16(6, true)));
+				const cached = points.flatMap((value, i): [number, XlsCellValue][] => (value === null ? [] : [[i, value]]));
+				this.#cache[id]!.set(series, new Map(cached));
+			}
+		});
+		this.#cacheChanged = true;
+	}
+
 	/** The changed records. */
 	finish(): ChartNode[] {
 		balanceBlocks(this.root);

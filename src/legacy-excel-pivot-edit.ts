@@ -5,7 +5,8 @@
  * @module legacy-excel-pivot-edit
  */
 import { XlsFormulaError, parseFormula } from './legacy-excel-formula-parse.js';
-import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
+import { XlsDrawing } from './legacy-excel-drawing.js';
+import { addDropDown } from './legacy-excel-drop-down.js';
 import { removeObject } from './legacy-excel-picture-edit.js';
 import { cacheFrom, itemKey, readPivotCache, writePivotCache, type PivotCacheData, type PivotItem } from './legacy-excel-pivot-cache.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
@@ -33,15 +34,11 @@ import type {
 	XlsRange,
 	XlsWorkbook,
 } from './legacy-excel-workbook-types.js';
-import { atom, container } from './ppt/edit/record-node.js';
-import { OA } from './ppt/record-types.js';
 
 const STREAM_ID = 0x00d5;
 const RANGE = 0x0051;
 const NAMED = 0x0052;
 const REFRESH = 0x04;
-/** Object type of a drop-down. */
-const DROP_DOWN = 0x14;
 const LINE = { style: 'thin', color: { rgb: 'ABABAB' } } as const;
 const EDGES = {
 	line: LINE,
@@ -431,30 +428,7 @@ export class PivotEditor {
 	#addObjects({ tab, view }: Table): void {
 		const sheet = this.editor.sheet(tab);
 		view.pages.forEach((page, i) => {
-			const row = view.row - 1 - view.pages.length + i;
-			const col = view.col + 1;
-			const group = new XlsDrawingGroup(this.editor.stream.globals);
-			const drawing = new XlsDrawing(sheet.records);
-			const shape = group.reserve(drawing);
-			const id = drawing.newObjectId();
-			const properties = new ByteWriter();
-			for (const [key, value] of [[0x7f, 0x01040104], [0xbf, 0x00080008], [0x1ff, 0x00080000], [0x3bf, 0x00020000]] as const)
-				properties.u16(key).u32(value);
-			const anchor = new ByteWriter().u16(1);
-			for (const value of [col, 0, row, 0, col + 1, 0, row + 1, 0]) anchor.u16(value);
-			const node = container(OA.SpContainer, [
-				atom(OA.FSP, new ByteWriter().u32(shape).u32(0x0a00).done(), 201, 2),
-				atom(OA.FOPT, properties.done(), 4, 3),
-				atom(OA.ClientAnchor, anchor.done()),
-				atom(OA.ClientData, new Uint8Array()),
-			]);
-			const object = new ByteWriter().u16(0x15).u16(0x12).u16(DROP_DOWN).u16(id).u16(0x2101).bytes(new Uint8Array(12));
-			object.bytes(hex('0c0014000000000000000000640001000a00000010000100'));
-			object.bytes(hex('1300ee1f0000000000000101000002000800000000000000'));
-			drawing.add(node, shape, [rec(0x005d, object.done())]);
-			drawing.write();
-			group.write();
-			page.object = id;
+			page.object = addDropDown(this.editor, tab, view.row - 1 - view.pages.length + i, view.col + 1, { kind: 1 });
 		});
 		const { start, end } =
 			viewRanges(sheet.records).find((range) => {
@@ -480,7 +454,7 @@ const emptyField = (): ViewField => ({
 });
 
 /** `SXADDLCACHE` for a cache of version 2000. */
-function cacheTail(stream: number): XlsRec[] {
+export function cacheTail(stream: number): XlsRec[] {
 	const id = [stream & 0xff, stream >>> 8].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 	return [`640800000300${id}00000000`, `640800000302000000000000ffffffff0400${'00'.repeat(8)}0000`, '640800000318010000000000', '6408000003ff000000000000'].map(
 		(text) => rec(0x0864, hex(text)),
@@ -488,7 +462,7 @@ function cacheTail(stream: number): XlsRec[] {
 }
 
 /** `PIVOTFRT` for a table of version 2000. */
-function viewTail(name: string): XlsRec[] {
+export function viewTail(name: string): XlsRec[] {
 	const wide = needsWide(name);
 	const string = (out: ByteWriter): ByteWriter => out.u16(name.length).u8(wide ? 1 : 0).chars(name, wide);
 	return [

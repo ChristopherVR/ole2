@@ -95,7 +95,7 @@ describe('upgrading Excel 5.0/95 workbooks', () => {
 			if (op === 0x0018 && kept++ === 1) data[18] = 0x7f;
 		});
 		expect(document.upgradeToBiff8().sort()).toEqual([
-			'contents of chart, dialog and macro sheets',
+			'contents of module sheets',
 			'definitions of names',
 			'filters',
 			'formulas, replaced by their values',
