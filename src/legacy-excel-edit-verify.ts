@@ -91,6 +91,9 @@ function sameCell(a: XlsCell, b: XlsCell, formulas: boolean | 'references'): boo
 	);
 }
 
+const pivotCharts = ({ charts }: XlsSheet): Set<number> =>
+	new Set(charts.flatMap(({ id, unsupported }) => (unsupported.includes('pivot chart') ? [id] : [])));
+
 /** Row-major copy of the cells an edit must not change. */
 function untouched(sheet: XlsSheet, index: number, change: DeclaredChange): XlsCell[] {
 	const kept = change.cells
@@ -166,6 +169,16 @@ export function unrelatedChange(
 					? rows(b.rows).filter((row) => !change.cells || known.has(row.row))
 					: b[key];
 			const text = LINKED.includes(key) && change.formulas ? withoutFormulas : undefined;
+			// Pivot charts follow their table, and become plain charts without it.
+			const pivot = change.pivots || change.order ? pivotCharts(a) : new Set<number>();
+			if (pivot.size && key === 'charts' && b.charts.length === a.charts.length) {
+				const others = (list: XlsSheet['charts']) => list.filter(({ id }) => !pivot.has(id));
+				if (JSON.stringify(others(a.charts), text) === JSON.stringify(others(b.charts), text)) continue;
+			}
+			if (pivot.size && key === 'unsupported') {
+				const others = (list: readonly string[]): string => list.filter((item) => item !== 'charts').join();
+				if (others(a.unsupported) === others(b.unsupported)) continue;
+			}
 			if (JSON.stringify(left, text) !== JSON.stringify(right, text)) return `${key} of sheet ${index}`;
 		}
 		const left = untouched(a, index, change);

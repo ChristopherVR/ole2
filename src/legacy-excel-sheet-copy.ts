@@ -16,6 +16,7 @@ import {
 } from './legacy-excel-drawing.js';
 import { renumberLists } from './legacy-excel-list-record.js';
 import { copyObjectData } from './legacy-excel-ole-edit.js';
+import { retargetPivotCharts } from './legacy-excel-pivot-names.js';
 import { visitFormulas, type PtgToken } from './legacy-excel-ptg-rewrite.js';
 import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { checkSheetName, MAX_SHEETS, renumberTabs, sheetNameBytes } from './legacy-excel-sheet-edit.js';
@@ -73,6 +74,7 @@ export function copySheet(editor: XlsWorkbookEditor, tab: number, name: string, 
 	if (source.kind !== 0x10 && source.kind !== 0x20) refuse('sheet-not-supported');
 	const copy = cloneSheet(source);
 	copyDrawings(editor, copy.records);
+	retargetPivotCharts(copy.records, boundSheetName(bound), name);
 	copySheetModule(editor.storages, copy.records, source.kind);
 	const names = editor.references.names().map((item) => item.name);
 	renumberLists(stream.substreams, copy.records, names);

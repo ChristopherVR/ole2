@@ -7,14 +7,17 @@
  */
 import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { followQueryTables } from './legacy-excel-query-table.js';
-import { releaseStorages } from './legacy-excel-object-edit.js';
+import { XlsDrawingGroup } from './legacy-excel-drawing.js';
+import { drawingsOf, picturesOf, release, releaseStorages } from './legacy-excel-object-edit.js';
 import { usedStorages } from './legacy-excel-ole-read.js';
+import { renameInPivots, unlinkPivotCharts } from './legacy-excel-pivot-names.js';
 import {
 	ByteWriter,
 	needsWide,
 	rec,
 	refuse,
 	viewOf,
+	XlsRefusal,
 	type XlsRec,
 	type XlsSubstream,
 } from './legacy-excel-stream-model.js';
@@ -28,7 +31,6 @@ const SUPBOOK = 0x01ae;
 const NAME = 0x0018;
 export const MAX_SHEETS = 4000;
 const DELETED = 0xffff;
-const DCONREF = 0x0051;
 const WINDOW1 = 0x003d;
 const WINDOW2 = 0x023e;
 const STATES: readonly XlsSheetState[] = ['visible', 'hidden', 'veryHidden'];
@@ -58,7 +60,7 @@ export function sheetNameBytes(name: string): Uint8Array {
 
 /**
  * Rename a tab. Formulas store sheet indices, so they follow the new name.
- * Pivot table sources (`DCONREF`) store the name itself and are updated; text
+ * Pivot table sources and the links of pivot charts store the name itself and are updated; text
  * such as `INDIRECT("Old!A1")` or a hyperlink location is left alone, as in Excel.
  */
 export function renameSheet(editor: XlsWorkbookEditor, tab: number, name: string): void {
@@ -71,30 +73,8 @@ export function renameSheet(editor: XlsWorkbookEditor, tab: number, name: string
 	bound.data = new ByteWriter().bytes(bound.data.subarray(0, 6)).bytes(sheetNameBytes(name)).done();
 	const { stream } = editor;
 	followQueryTables(stream.globals, stream.bounds.get(bound)?.records ?? [], old, name);
-	for (const records of [stream.globals, ...stream.substreams.map((sheet) => sheet.records)]) {
-		for (const record of records) {
-			if (record.op !== DCONREF || record.data.length < 9) continue;
-			const { data } = record;
-			const count = viewOf(data).getUint16(6, true);
-			const wide = (data[8]! & 1) !== 0;
-			const size = count * (wide ? 2 : 1);
-			if (9 + size > data.length) refuse('malformed-records');
-			let path = '';
-			for (let i = 0; i < count; i++)
-				path += String.fromCharCode(wide ? viewOf(data).getUint16(9 + i * 2, true) : data[9 + i]!);
-			// \u0002 marks a sheet of this workbook.
-			if (path[0] !== '\u0002' || path.slice(1).toLowerCase() !== old.toLowerCase()) continue;
-			const next = `\u0002${name}`;
-			const nextWide = needsWide(next);
-			record.data = new ByteWriter()
-				.bytes(data.subarray(0, 6))
-				.u16(next.length)
-				.u8(nextWide ? 1 : 0)
-				.chars(next, nextWide)
-				.bytes(data.subarray(9 + size))
-				.done();
-		}
-	}
+	for (const records of [stream.globals, ...stream.substreams.map((sheet) => sheet.records)])
+		renameInPivots(records, old, name);
 }
 
 /** Show or hide a tab. At least one stays visible; a hidden active tab hands over to another. */
@@ -256,6 +236,8 @@ export function removeSheet(editor: XlsWorkbookEditor, tab: number): void {
 		releaseStorages(editor, usedStorages([sheet]));
 		removeSheetModule(editor.storages, sheet.records);
 		followQueryTables(stream.globals, sheet.records, boundSheetName(bound), undefined);
+		unlinkPivotCharts(editor, boundSheetName(bound));
+		releasePictures(editor, sheet);
 	}
 	references.removeEntries(references.names().filter((name) => name.sheet === tab));
 	const order = old.filter((item) => item !== bound);
@@ -263,6 +245,22 @@ export function removeSheet(editor: XlsWorkbookEditor, tab: number): void {
 		index === tab ? undefined : index > tab ? index - 1 : index,
 	);
 	editor.recalculate();
+}
+
+/** Drop the pictures that only the shapes and comments of a removed sheet show. */
+function releasePictures(editor: XlsWorkbookEditor, sheet: XlsSubstream): void {
+	let used: number[];
+	try {
+		used = drawingsOf([sheet]).flatMap(picturesOf);
+	} catch (error) {
+		// Without a readable drawing the pictures stay.
+		if (error instanceof XlsRefusal) return;
+		throw error;
+	}
+	if (!used.length) return;
+	const group = new XlsDrawingGroup(editor.stream.globals);
+	for (const index of used) release(editor, group, index);
+	group.write();
 }
 
 /** Insert an empty worksheet. */

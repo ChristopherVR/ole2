@@ -10,6 +10,9 @@ import { XlsDrawing } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
 import { removeObject } from './legacy-excel-shape-edit.js';
 import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { updatePivotCharts } from './legacy-excel-pivot-charts.js';
+import { isOutside, sourceSheet, unlinkPivotCharts } from './legacy-excel-pivot-names.js';
+import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
 import { itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
@@ -184,7 +187,8 @@ export class PivotEditor {
 		}
 	}
 
-	#sourceRange({ op, data }: XlsRec): { sheet: string; range: XlsRange } {
+	#sourceRange(record: XlsRec): { sheet: string; range: XlsRange } {
+		const { op, data } = record;
 		const text = (at: number, length: number): string => {
 			const wide = (data[at]! & 1) !== 0;
 			let out = '';
@@ -200,7 +204,11 @@ export class PivotEditor {
 			return { sheet: file.slice(1), range: { firstRow, lastRow, firstCol: data[4]!, lastCol: data[5]! } };
 		}
 		const name = text(2, view.getUint16(0, true));
-		const known = this.workbook.names.find((item) => item.localSheet === undefined && same(item.name, name));
+		// The name can belong to a sheet, or be one of another workbook.
+		const sheet = sourceSheet(record);
+		const tab = sheet === undefined ? undefined : this.workbook.sheets.findIndex((item) => same(item.name, sheet));
+		if (sheet === undefined && isOutside(record)) refuse('pivot-source-not-supported');
+		const known = this.workbook.names.find((item) => item.localSheet === tab && same(item.name, name));
 		if (!known?.formula) refuse('name-not-found');
 		try {
 			const node = parseFormula(known.formula);
@@ -213,7 +221,7 @@ export class PivotEditor {
 			if (!(error instanceof XlsFormulaError)) throw error;
 		}
 		// A name that is calculated, for example with OFFSET.
-		const found = calculatedNameRange(this.editor, this.workbook, name);
+		const found = calculatedNameRange(this.editor, this.workbook, name, tab);
 		if (!found) return refuse('pivot-source-not-supported');
 		return { sheet: this.workbook.sheets[found.tab]!.name, range: found.range };
 	}
@@ -295,8 +303,20 @@ export class PivotEditor {
 		this.#clear(table);
 		records.splice(start, end - start);
 		for (const { object } of view.pages) this.#removeObject(tab, object);
-		if (this.editor.stream.substreams.some((sheet) => sheet.records.some((record) => record.op === 0x00b0 && viewOf(record.data).getUint16(14, true) === view.cache))) return;
-		const cache = this.#caches()[view.cache];
+		unlinkPivotCharts(this.editor, boundSheetName(this.editor.bounds()[tab]!), view.name);
+		this.#dropCache(view.cache);
+	}
+
+	/** Remove the data that only the tables of a sheet use, before the sheet goes. */
+	leave(tab: number): void {
+		const { records } = this.editor.sheet(tab);
+		const used = new Set(records.flatMap(({ op, data }) => (op === 0x00b0 && data.length >= 16 ? [viewOf(data).getUint16(14, true)] : [])));
+		for (const index of [...used].sort((a, b) => b - a)) this.#dropCache(index, records);
+	}
+
+	#dropCache(index: number, leaving?: readonly XlsRec[]): void {
+		if (this.editor.stream.substreams.some((sheet) => sheet.records !== leaving && sheet.records.some((record) => record.op === 0x00b0 && viewOf(record.data).getUint16(14, true) === index))) return;
+		const cache = this.#caches()[index];
 		if (!cache) return;
 		const { globals } = this.editor.stream;
 		let to = cache.at + 1;
@@ -307,10 +327,10 @@ export class PivotEditor {
 		for (const sheet of this.editor.stream.substreams)
 			for (const record of sheet.records) {
 				if (record.op !== 0x00b0) continue;
-				const index = viewOf(record.data).getUint16(14, true);
-				if (index <= view.cache) continue;
+				const old = viewOf(record.data).getUint16(14, true);
+				if (old <= index) continue;
 				record.data = new Uint8Array(record.data);
-				viewOf(record.data).setUint16(14, index - 1, true);
+				viewOf(record.data).setUint16(14, old - 1, true);
 			}
 	}
 
@@ -363,7 +383,10 @@ export class PivotEditor {
 		const last = age && stored!.length >= age + 8 ? viewOf(stored!).getFloat64(age, true) : undefined;
 		const serial = last ?? (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
 		// Later tables are written first, so that positions in the records stay valid.
-		const drawn = users.map((item) => ({ item, cells: new PivotLayout(next, item.view, this.workbook.date1904).run() }));
+		const drawn = users.map((item) => {
+			const layout = new PivotLayout(next, item.view, this.workbook.date1904);
+			return { item, layout, cells: layout.run() };
+		});
 		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));
 		if (classic) {
 			const { globals } = this.editor.stream;
@@ -397,6 +420,7 @@ export class PivotEditor {
 			for (const { object } of olds[i]!) this.#removeObject(item.tab, object);
 			if (item.view.pages.length) this.#addObjects(item);
 		});
+		if (!created) for (const { item, layout } of drawn) updatePivotCharts(this.editor, item.tab, item.view.name, () => layout.chartData());
 	}
 
 	/** Body and page fields of a table. */

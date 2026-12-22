@@ -6,7 +6,7 @@
 import { art, XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { readStoredPicture } from './legacy-excel-object-read.js';
 import { release } from './legacy-excel-object-edit.js';
-import { refuse } from './legacy-excel-stream-model.js';
+import { refuse, XlsRefusal } from './legacy-excel-stream-model.js';
 import type { XlsColorInput } from './legacy-excel-style-editor.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsColor, XlsComment, XlsCommentLine } from './legacy-excel-workbook-types.js';
@@ -91,6 +91,24 @@ export function setCommentLook(
 	if (!used) return;
 	const group = new XlsDrawingGroup(editor.stream.globals);
 	release(editor, group, used);
+	group.write();
+}
+
+/** Stored pictures that the box of a comment shows. */
+export function lookPictures(editor: XlsWorkbookEditor, tab: number, id: number): number[] {
+	try {
+		const node = new XlsDrawing(editor.sheet(tab).records).find(id)?.node;
+		return node ? [PROP.fillPicture, PROP.linePicture].flatMap((prop) => getProp(node, prop) || []) : [];
+	} catch (error) {
+		if (error instanceof XlsRefusal) return [];
+		throw error;
+	}
+}
+/** Drop the pictures of a removed box that nothing else shows. */
+export function releaseLook(editor: XlsWorkbookEditor, pictures: readonly number[]): void {
+	if (!pictures.length) return;
+	const group = new XlsDrawingGroup(editor.stream.globals);
+	for (const index of pictures) release(editor, group, index);
 	group.write();
 }
 

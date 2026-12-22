@@ -10,7 +10,7 @@
  * @module legacy-excel-comment-edit
  */
 import { readAnchor, SheetGrid, writeAnchor, type XlsAnchor, type XlsPlacementInput } from './legacy-excel-anchor.js';
-import { hasLook, setCommentLook, type XlsCommentLook } from './legacy-excel-comment-look.js';
+import { hasLook, lookPictures, releaseLook, setCommentLook, type XlsCommentLook } from './legacy-excel-comment-look.js';
 import {
 	ByteWriter,
 	joinRecord,
@@ -747,6 +747,7 @@ export function removeComment(
 	if (!note) refuse('comment-not-found');
 	const drawing = new Drawing(editor, tab);
 	const { records, parts } = drawing;
+	const pictures = lookPictures(editor, tab, note.id);
 	const object = objectIndex(drawing, note.id);
 	const text = textIndex(drawing, object);
 	// The shape spans the part before its object and the part before its text.
@@ -778,6 +779,7 @@ export function removeComment(
 	const group = new DrawingGroup(editor);
 	group.count(-1);
 	group.write();
+	releaseLook(editor, pictures);
 }
 
 const clamp = (offset: number, part: { start: number; end: number }): number =>

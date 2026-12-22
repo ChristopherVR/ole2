@@ -436,6 +436,27 @@ export class PivotLayout {
 		return [...this.#pageCells(), ...this.#headCells(labels, heads), ...this.#bodyCells(labels)];
 	}
 
+	/** What a pivot chart shows: the lines of both axes without totals. */
+	chartData(): { categories: string[]; series: { name: string; values: XlsCellValue[] }[] } {
+		const { rows, columns, rowLines, columnLines, fields, values } = this.#view;
+		const shown = (axis: readonly number[], lines: readonly PivotLine[]): PivotLine[] =>
+			lines.filter(
+				({ type, path }) =>
+					!type && (path.length === axis.length || fields[axis[path.length - 1]!]?.items?.[path.at(-1)!]?.collapsed === true),
+			);
+		const label = (axis: readonly number[], { path }: PivotLine, joint: string): string =>
+			path.map((at, i) => this.#label(axis[i]!, at).text).join(joint);
+		const [across, down] = [shown(rows, rowLines), shown(columns, columnLines)];
+		const list = rows.includes(VALUES);
+		return {
+			categories: across.map((line) => label(rows, line, ' ') || values[0]!.name),
+			series: down.map((column) => ({
+				name: label(columns, column, ' - ') || 'Total',
+				values: across.map((row) => this.#cell(row, column, list ? row.value : columns.includes(VALUES) ? column.value : 0)),
+			})),
+		};
+	}
+
 	#caption(field: number): string {
 		if (field === VALUES) return this.#view.valuesCaption;
 		return this.#view.fields[field]!.caption ?? this.#cache.fields[field]!.name;

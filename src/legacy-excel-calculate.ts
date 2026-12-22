@@ -179,12 +179,13 @@ export function calculatedNameRange(
 	editor: XlsWorkbookEditor,
 	model: XlsWorkbook,
 	name: string,
+	sheet?: number,
 ): { tab: number; range: XlsRange } | undefined {
 	const none = (): never => {
 		throw new XlsUncalculated('not-a-range');
 	};
 	const known = names(editor);
-	const found = known.find((item) => item.tab === undefined && item.name.toLowerCase() === name.toLowerCase());
+	const found = known.find((item) => item.tab === sheet && item.name.toLowerCase() === name.toLowerCase());
 	if (!found) return undefined;
 	const book: CalcWorkbook = {
 		sheets: model.sheets.map((sheet) => {
@@ -208,7 +209,7 @@ export function calculatedNameRange(
 		reference: (text, a1, tab, row, col) => parseReferenceText(text, a1, { tab, row, col }, editor.references),
 	};
 	try {
-		const place = { tab: 0, row: 0, col: 0, array: true, many: true, depth: 0 };
+		const place = { tab: sheet ?? 0, row: 0, col: 0, array: true, many: true, depth: 0 };
 		const result = new XlsCalculator(book, XLS_CALC_FUNCTIONS).evaluate(found.tree(), place);
 		const [area] = result instanceof Reference ? result.areas : [];
 		if (!(result instanceof Reference) || result.areas.length !== 1 || !area || area.first !== area.last) return undefined;

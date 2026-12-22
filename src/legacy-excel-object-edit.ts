@@ -18,7 +18,7 @@ import { refit } from './legacy-excel-shape-frame.js';
 import { usedStorages } from './legacy-excel-ole-read.js';
 import { isShape } from './legacy-excel-shape-read.js';
 import { objectStorageName } from './legacy-excel-storages.js';
-import { ByteWriter, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
+import { ByteWriter, rec, refuse, viewOf, XlsRefusal, type XlsRec, type XlsSubstream } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { encodePicture } from './ppt/edit/pictures.js';
 import { childOf, walk } from './ppt/edit/record-node.js';
@@ -193,23 +193,31 @@ export function releaseStorages(editor: XlsWorkbookEditor, numbers: Iterable<num
 /** Take one use off a stored picture and drop the image when nothing shows it any more. */
 export function release(editor: XlsWorkbookEditor, group: XlsDrawingGroup, index: number): void {
 	try {
-		group.release(index, [...drawings(editor)]);
+		group.release(index, drawingsOf(editor.stream.substreams));
 	} catch (error) {
 		// A drawing that cannot be read may use the picture, which then stays.
 		if (!(error instanceof XlsRefusal)) throw error;
 	}
 }
 
-/** Every drawing of the workbook, including those inside charts. */
-function* drawings(editor: XlsWorkbookEditor): Generator<ArtNode> {
-	for (const { records } of editor.stream.substreams) {
+/** Indexes of the pictures in a drawing, once for each use. */
+export const picturesOf = (root: ArtNode): number[] =>
+	[...walk(root)]
+		.flatMap(({ node }) => (node.type === OA.SpContainer && node.children ? PICTURES.flatMap((id) => getProps(node, id)) : []))
+		.filter((index) => index > 0);
+
+/** Every drawing of some sheets, including those inside charts. */
+export function drawingsOf(sheets: readonly XlsSubstream[]): ArtNode[] {
+	const out: ArtNode[] = [];
+	for (const { records } of sheets) {
 		let depth = 0;
 		const starts: number[] = [];
 		for (let at = 0; at < records.length; at++) {
 			if (records[at]!.op === 0x0809) starts[depth++] = at;
 			if (records[at]!.op !== 0x000a) continue;
 			const { root } = new XlsDrawing(records.slice(starts[--depth]!, at + 1));
-			if (root) yield root;
+			if (root) out.push(root);
 		}
 	}
+	return out;
 }

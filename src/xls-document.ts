@@ -630,8 +630,12 @@ export class XlsDocument extends Ole2DocumentBase {
  removeSheet(index: number): void {
   this.#exclusive(() => {
    const order = this.#model.sheets.map((_, i) => i === index ? undefined : i > index ? i - 1 : i);
-   this.#edit({ order, formulas: 'references', activeSheet: true, views: true }, true, editor => removeSheet(editor, index),
-    next => next.sheets.length === order.length - 1);
+   let pivots: PivotEditor | undefined;
+   this.#edit({ order, formulas: 'references', activeSheet: true, views: true }, true, editor => {
+    pivots = new PivotEditor(editor, this.#model, () => undefined, new Date());
+    if (this.#model.sheets[index]?.pivotTables?.length) pivots.leave(index);
+    removeSheet(editor, index);
+   }, next => next.sheets.length === order.length - 1, bytes => storeStreams(bytes, '_SX_DB_CUR', pivots!.changes.streams));
    this.#sheetNodes = Object.freeze(this.#sheetNodes.filter((_, i) => i !== index));
   });
  }

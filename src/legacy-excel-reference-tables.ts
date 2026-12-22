@@ -9,6 +9,7 @@
 import { compileFormula, type FormulaScope } from './legacy-excel-formula-compile.js';
 import { parseFormula, type SheetSpan } from './legacy-excel-formula-parse.js';
 import { externalName, externalSheet } from './legacy-excel-external-books.js';
+import { isPivotSource } from './legacy-excel-pivot-names.js';
 import { visitFormulas } from './legacy-excel-ptg-rewrite.js';
 import {
 	ByteWriter,
@@ -303,6 +304,8 @@ export class XlsReferenceTables implements FormulaScope {
 			(item) => fold(item.name) === fold(name) && item.sheet === sheet,
 		);
 		if (!entry) refuse('name-not-found');
+		// A pivot table names its source as text.
+		if (isPivotSource(this.#globals, entry.name, sheet === undefined ? undefined : this.sheetNames()[sheet])) refuse('name-in-use');
 		this.removeEntries([entry]);
 	}
 

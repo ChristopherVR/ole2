@@ -903,8 +903,29 @@ export class ChartEditor {
 		return added;
 	}
 
+	#following = false;
+	/** Take over the results of a pivot table: a series for each of its columns, a point for each of its rows. */
+	follow(categories: readonly string[], series: readonly { name: string; values: readonly XlsCellValue[] }[]): void {
+		this.#following = true;
+		const labels = categories.slice(0, MAX_POINTS).map((label) => label.slice(0, 255));
+		check(labels.length > 0 && series.length > 0, 'pivot-chart');
+		series.slice(0, MAX_SERIES).forEach((item, i) => {
+			const patch = {
+				name: item.name.slice(0, 255),
+				// A chart has no place for errors.
+				values: item.values.slice(0, MAX_POINTS).map((value) => (typeof value === 'number' ? value : null)),
+				categories: labels,
+			};
+			if (i < dataSeries(this.body).length) this.setSeries(i, patch);
+			else this.addSeries(patch);
+		});
+		while (dataSeries(this.body).length > series.length) this.removeSeries(dataSeries(this.body).length - 1);
+		this.#following = false;
+	}
+
 	/** The series of a pivot chart follow its pivot table. */
 	protected ownData(): void {
+		if (this.#following) return;
 		const pivot = [...this.root, ...this.body].some(
 			({ rec: { op } }) => op === CH.pivotReference || op === CH.pivotLink,
 		);
