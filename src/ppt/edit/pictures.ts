@@ -46,6 +46,19 @@ export function readPicture(
 	const budget = { maxBlipBytes: MAX_PICTURE, maxTotalBlipBytes: MAX_PICTURE, used: 0 };
 	return record && decodeBlip(pictures, record, index, budget, true);
 }
+/** Natural size in points of a stored metafile, as its header states it. */
+export function metafileSize(document: PptNode, pictures: Uint8Array | undefined, index: number): { width: number; height: number } | undefined {
+	const entry = pictureEntries(document)[index - 1];
+	if (!isEntry(entry) || !pictures) return undefined;
+	const offset = viewOf(entry.data!).getUint32(28, true);
+	if (!viewOf(entry.data!).getUint32(20, true) || offset + 74 > pictures.length) return undefined;
+	const view = viewOf(pictures);
+	const type = view.getUint16(offset + 2, true);
+	if (type < 0xf01a || type > 0xf01c) return undefined;
+	const at = offset + ((view.getUint16(offset, true) >> 4) & 1 ? 40 : 24);
+	const [width, height] = [view.getInt32(at + 20, true) / 12700, view.getInt32(at + 24, true) / 12700];
+	return width > 1 && height > 1 && width < 10000 && height < 10000 ? { width, height } : undefined;
+}
 export const pictureReferences = (document: PptNode, index: number): number => {
 	const entry = pictureEntries(document)[index - 1];
 	return isEntry(entry) ? viewOf(entry.data!).getUint32(24, true) : 0;

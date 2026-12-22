@@ -136,7 +136,7 @@ function storageId(session: EditSession, object: PptNode): number | undefined {
 	const id = ole && viewOf(ole.data!).getUint32(16, true);
 	return id && session.has(id) && session.read(id).type === RT.ExternalOleObjectStg ? id : undefined;
 }
-function readStorage(session: EditSession, object: PptNode): Uint8Array | undefined {
+export function readStorage(session: EditSession, object: PptNode): Uint8Array | undefined {
 	const id = storageId(session, object);
 	const node = id === undefined ? undefined : session.read(id);
 	if (!node?.data) return undefined;
@@ -153,7 +153,7 @@ function readStorage(session: EditSession, object: PptNode): Uint8Array | undefi
 	}
 	return refuse('Embedded object is damaged');
 }
-function open(storage: Uint8Array): CfbDocument | undefined {
+export function open(storage: Uint8Array): CfbDocument | undefined {
 	if (!isCompound(storage)) return undefined;
 	try {
 		return new CfbDocument(storage);
@@ -162,7 +162,7 @@ function open(storage: Uint8Array): CfbDocument | undefined {
 		throw error;
 	}
 }
-const streamOf = (file: CfbDocument, name: string): Uint8Array | undefined => {
+export const streamOf = (file: CfbDocument, name: string): Uint8Array | undefined => {
 	const entry = file.root.children.find((item) => item.name === name);
 	return entry && 'bytes' in entry ? entry.bytes : undefined;
 };
@@ -248,7 +248,7 @@ function withClass(storage: Uint8Array, clsid: Uint8Array): Uint8Array {
 	result.set(clsid, at);
 	return result;
 }
-function writeStorage(session: EditSession, object: PptNode, storage: Uint8Array): void {
+export function writeStorage(session: EditSession, object: PptNode, storage: Uint8Array): void {
 	const id = storageId(session, object) ?? refuse('Object has no embedded file');
 	const node = session.edit(id, 'Object');
 	node.instance = 0;

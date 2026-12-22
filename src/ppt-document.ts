@@ -14,7 +14,7 @@ import { readTextStyle, writeTextStyle, type PptMasterLevelStyle, type PptMaster
 import { listMasters, readModel, readSheet, type PptMasterKind, type PptModel, type SheetRecord, type TextRecord } from './ppt/edit/model.js';
 import { LIST_MASTERS, listEntries } from './ppt/edit/outline.js';
 import { PptPackage, type PptBaseline } from './ppt/edit/persist-package.js';
-import { addStoredPicture, packPictures, pictureEntries, pictureReferences, readPicture, replaceStoredPicture, type PptPictureFormat } from './ppt/edit/pictures.js';
+import { addStoredPicture, metafileSize, packPictures, pictureEntries, pictureReferences, readPicture, replaceStoredPicture, type PptPictureFormat } from './ppt/edit/pictures.js';
 import { encodeNode } from './ppt/edit/record-node.js';
 import { EditSession } from './ppt/edit/session.js';
 import { setBlip } from './ppt/edit/fill-effects.js';
@@ -26,6 +26,8 @@ import { clearAnimations, editAnimations, moveTextTargets, readAnimations, remov
 import { isHidden, readTransition, setHidden, writeTransition, type PptTransition, type PptTransitionChange } from './ppt/edit/transitions.js';
 import { addObject, describeObject, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
 import { PptObject } from './ppt/object-model.js';
+import { PptChart, type PptChartInput } from './ppt/chart-model.js';
+import { buildChart, chartProgram, drawChart, openChart, storeChart } from './ppt/edit/charts.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
 import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
@@ -50,6 +52,7 @@ export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-f
 export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
 export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect } from './ppt/edit/animations.js';
 export type { PptTransition, PptTransitionChange, PptTransitionDirection, PptTransitionEffect } from './ppt/edit/transitions.js';
+export { PptChart, type PptChartData, type PptChartEditOptions, type PptChartInput } from './ppt/chart-model.js';
 export { PptObject, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions } from './ppt/object-model.js';
 export type { PptMasterKind } from './ppt/edit/model.js';
 export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
@@ -66,8 +69,8 @@ export interface PptReplaceTextOptions {
 }
 
 const PPT_CAPABILITIES = Object.freeze({
-	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'embedded-objects-and-media', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
-	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'embedded-objects-and-media', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
+	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'embedded-objects-and-media', 'charts', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
+	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'embedded-objects-and-media', 'charts', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
 	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'chart-content']),
 });
 
@@ -310,6 +313,12 @@ export interface PptObjectOptions {
 	readonly bounds: PptShapeBounds;
 	readonly name?: string;
 }
+export interface PptChartOptions extends PptChartInput {
+	readonly bounds: PptShapeBounds;
+	readonly name?: string;
+	/** Picture to show instead of the drawn one. */
+	readonly preview?: Uint8Array;
+}
 export interface PptTableOptions {
 	readonly rows: number;
 	readonly columns: number;
@@ -395,6 +404,15 @@ export class PptSlide {
 	addObject(options: PptObjectOptions): PptShape {
 		const { data, fileName, chart = false, preview, showAsIcon = false, name } = options, bounds = { ...options.bounds };
 		return this.#live().add(session => addObject(session, this.persistId, { data, fileName, chart, preview, icon: showAsIcon, bounds, name }), { bounds, ...(name === undefined ? {} : { name }) });
+	}
+	/** Charts on this slide, from Excel or Microsoft Graph. */
+	get charts(): readonly PptChart[] { return Object.freeze(this.shapes.flatMap(shape => shape.chart ?? [])); }
+	/** Add a chart with its own workbook. The picture shown on the slide is drawn from the data. */
+	addChart(options: PptChartOptions): PptShape {
+		const { bounds: { x, y, width, height }, name, preview, ...input } = options, bounds = { x, y, width, height };
+		const workbook = buildChart(input, width / 8, height / 8);
+		const picture = preview ?? drawChart(workbook, { width: width / 8, height: height / 8 }) ?? refuse('This chart type needs a preview picture');
+		return this.addObject({ data: workbook.serialize(), chart: true, preview: picture, bounds, ...(name === undefined ? {} : { name }) });
 	}
 	addConnector(options: PptConnectorOptions): PptShape {
 		const { kind = 'straight', from, to, name, line } = options;
@@ -547,6 +565,7 @@ interface ShapeHost {
 	discardMirror: () => void;
 	table: () => PptTable | undefined;
 	object: (shape: PptShape) => PptObject | undefined;
+	chart: (shape: PptShape) => PptChart | undefined;
 }
 /** A preserved OfficeArt shape. Bounds are exact master units (1/8 point),
  * local to coordinateSpace; absoluteBounds are always in slide space. */
@@ -663,6 +682,8 @@ export class PptShape {
 	}
 	/** Embedded or linked object, sound or movie that the shape shows. */
 	get object(): PptObject | undefined { return this.#live().object(this); }
+	/** The chart of an embedded Excel or Microsoft Graph chart; undefined for other shapes. */
+	get chart(): PptChart | undefined { return this.#live().chart(this); }
 	/** Rows, columns and cells of a table; undefined for other shapes. */
 	get table(): PptTable | undefined { return this.#live().table(); }
 	/** Click action of the whole shape. */
@@ -1105,6 +1126,25 @@ export class PptDocument extends Ole2DocumentBase {
 						replaceObjectFile(session, found.shape, data, name);
 						if (preview) setBlip(session, found.shape, PROP.pictureIndex, addStoredPicture(session, new Uint8Array(preview)));
 					}),
+				}));
+			},
+			chart: shape => {
+				const node = (found: FoundShape, session: EditSession) => objectOf(session.document, found.shape);
+				const program = () => host.view((found, session) => { const object = node(found, session); return object && chartProgram(object); });
+				if (!program()) return undefined;
+				return this.#handle(`chart:${persistId}:${shapeId}`, () => new PptChart(shape, {
+					program: () => program() ?? refuse('Shape has no chart'),
+					revision: () => this.revision,
+					open: () => host.view((found, session) => openChart(session, node(found, session) ?? refuse('Shape has no chart'))),
+					size: () => {
+						const { width, height } = shape.absoluteBounds ?? shape.bounds ?? refuse('PPT shape has no decoded anchor');
+						const natural = host.view((found, session) => metafileSize(session.document, session.pictures, getProp(found.shape, PROP.pictureIndex) ?? 0));
+						return { width: width / 8, height: height / 8, natural };
+					},
+					store: (workbook, preview, revision) => {
+						if (this.revision !== revision) refuse('Document changed during the chart edit');
+						edit('Chart', (found, session) => storeChart(session, found.shape, workbook, preview));
+					},
 				}));
 			},
 			table: () => {

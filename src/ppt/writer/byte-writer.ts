@@ -51,6 +51,20 @@ export class ByteWriter {
 		return this;
 	}
 
+	public f32(value: number): this {
+		const b = new Uint8Array(4);
+		new DataView(b.buffer).setFloat32(0, value, true);
+		this.push(b);
+		return this;
+	}
+
+	public f64(value: number): this {
+		const b = new Uint8Array(8);
+		new DataView(b.buffer).setFloat64(0, value, true);
+		this.push(b);
+		return this;
+	}
+
 	public i32(value: number): this {
 		const b = new Uint8Array(4);
 		new DataView(b.buffer).setInt32(0, value | 0, true);

@@ -138,7 +138,7 @@ slide.moveAnimation(3, 2);
 - `slide.animations` lists effects in playing order. Entrances and exits: `appear`, `fly`, `blinds`, `dissolve`, `fade`, `split`, `wipe`, `zoom`. Emphasis: `growShrink`, `spin`, `transparency`, `fillColor`, `boldFlash`, `teeter`. Other effects are listed by number; they can be moved, retimed and removed.
 - `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
 
-## Embedded objects, sounds and charts
+## Embedded objects and sounds
 
 ```ts
 import { createPpt, parsePpt } from '@christophervr/ole2';
@@ -159,8 +159,33 @@ document.addSlide();
 - `slide.objects` lists embedded and linked objects, controls, sounds and movies; `shape.object` gives the one a shape shows. `object.file` is the embedded file: an OOXML file, a binary Office file, a packaged file with its name, or WAV sound. Linked sounds and movies have an editable `path` instead.
 - `object.replace(data, { name, preview })` needs a file of the same kind. PowerPoint shows the preview picture until someone opens the object, so pass a new `preview` when the look changes. `shape.replacePicture(data)` changes the preview alone.
 - `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
-- PowerPoint 97-2003 has no chart records. PowerPoint 16 saves a chart to PPT as an embedded Excel workbook with `progId` `Excel.Chart.8`: open `object.file.data` with `parseXls`, change cells and pass the serialized workbook to `replace`. `addObject({ data, chart: true, ... })` embeds a binary workbook whose active sheet is a chart sheet. Series, axes and chart formatting are not modelled, and the preview is not redrawn.
 - An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. It can be moved or deleted after dropping the copy, but its data is not exposed.
+
+## Charts
+
+```ts
+const board = document.addSlide();
+const { chart } = board.addChart({
+  type: 'column', title: 'Sales', legend: 'bottom',
+  categories: ['North', 'South'],
+  series: [{ name: '2023', values: [12, 8] }, { name: '2024', values: [15, null] }],
+  bounds: { x: 400, y: 600, width: 4600, height: 3000 },
+});
+chart!.setData({ categories: ['Q1', 'Q2', 'Q3'], series: [{ name: 'Units', values: [4, 9, 7] }] });
+chart!.edit((node, workbook) => {
+  node.setTitle('Units sold');
+  node.setAxis('value', { title: 'Units', max: 10 });
+  node.setSeries(0, { fill: { rgb: '336699' } });
+  workbook.sheets.find((sheet) => sheet.name === 'Sheet1')!.setCell(1, 1, 5);
+});
+console.log(chart!.type, chart!.title, chart!.series[0]!.values.cache); // column Units sold [ 5, 9, 7 ]
+```
+
+- PowerPoint 97-2003 has no chart records: a chart is an embedded Excel workbook or a Microsoft Graph object. `slide.charts` and `shape.chart` read both; `chart.program` tells them apart. PowerPoint 16 saves its own charts to PPT as Excel workbooks.
+- `chart.edit(change)` hands over the chart and its workbook with the API of the [Excel documents](./excel.md): types, titles, axes, legend, series, points and cells. All changes are stored in one step, formulas are recalculated first, and nothing changes if `change` throws. `chart.setData(data)` replaces the table and keeps the formatting of the series.
+- A Graph chart appears as a workbook with one sheet, `Datasheet`. Its series are whole rows or whole columns of that sheet; other references, extra sheets and titles linked to cells are refused.
+- `slide.addChart` creates column, bar, line, area, pie, doughnut and scatter charts in an Excel workbook.
+- After every edit the picture on the slide is drawn again as a metafile. It shows the current data with the chart's titles, axes, legend, colours and markers, flat even where the chart is three-dimensional, and without data labels, trend lines or error bars. Pass `{ preview }` to use a picture of your own. Surface charts are not drawn and keep their picture. `chart.redraw()` draws it for a changed shape size.
 
 ## New presentations
 
@@ -172,7 +197,7 @@ document.addSlide();
 - Shapes inside a group cannot be animated, and motion paths cannot be added. Transition sounds are kept but not changed.
 - Slides with linked OLE objects or ActiveX controls cannot be duplicated. Sounds and movies cannot be inserted.
 - `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.
-- Chart content is reachable only through its embedded workbook. VBA is preserved but not modelled.
+- Pictures of charts are simplified, and those of surface charts are not redrawn. VBA is preserved but not modelled.
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 
