@@ -6,32 +6,40 @@
  */
 import { SheetGrid, writeAnchor } from './legacy-excel-anchor.js';
 import {
-	ChartEditor,
 	positionNode,
 	type ChartValues,
 	type XlsChartAxisPatch,
-	type XlsChartGroupPatch,
-	type XlsChartSeriesInput,
 	type XlsChartTextInput,
-	type XlsNewChartType,
 } from './legacy-excel-chart-edit.js';
-import type { XlsChartAxisName, XlsChartGrouping, XlsLegendPosition } from './legacy-excel-chart-read.js';
+import {
+	ChartPartsEditor,
+	type XlsChartFullSeriesInput,
+} from './legacy-excel-chart-parts-edit.js';
+import {
+	kindRecord,
+	type XlsChartGroupPatch,
+	type XlsNewChartType,
+} from './legacy-excel-chart-type-edit.js';
+import type {
+	XlsChartAxisName,
+	XlsChartDataTable,
+	XlsChartGrouping,
+	XlsLegendPosition,
+} from './legacy-excel-chart-read.js';
 import { CH, chartRecords, node, parseChart, type ChartNode } from './legacy-excel-chart-records.js';
 import { art, XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { CHART_OBJECT, chartSubstream, isChart } from './legacy-excel-object-read.js';
 import {
+	DrawingEdit,
 	freeName,
 	objectRecord,
-	release,
-	removeObject,
 	setLabels,
 	type XlsObjectInput,
-} from './legacy-excel-picture-edit.js';
+} from './legacy-excel-object-edit.js';
 import { insertTab } from './legacy-excel-sheet-edit.js';
 import { ByteWriter, refuse, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
-import { atom, container, walk } from './ppt/edit/record-node.js';
-import { getProps } from './ppt/edit/shape-props.js';
+import { atom, container } from './ppt/edit/record-node.js';
 import { OA } from './ppt/record-types.js';
 
 /** A new chart. Only the type and at least one series are required. */
@@ -39,24 +47,17 @@ export interface XlsChartInput {
 	type: XlsNewChartType;
 	/** Column, bar, line and area charts. */
 	grouping?: XlsChartGrouping;
-	series: readonly Omit<XlsChartSeriesInput, 'group'>[];
+	/** A series with a `type` or `secondary` of its own makes a combined chart. */
+	series: readonly Omit<XlsChartFullSeriesInput, 'group'>[];
 	title?: XlsChartTextInput;
 	/** Defaults to the right; `null` leaves the legend out. */
 	legend?: Exclude<XlsLegendPosition, 'manual'> | null;
-	axes?: { [K in Extract<XlsChartAxisName, 'category' | 'value'>]?: XlsChartAxisPatch };
-	/** Bar overlap and gap, pie angle, doughnut hole and colours by point. */
+	axes?: { [K in XlsChartAxisName]?: XlsChartAxisPatch };
+	dataTable?: Partial<XlsChartDataTable>;
+	/** Settings of the chart type, such as bar gap, pie angle or `view3d`. */
 	options?: Omit<XlsChartGroupPatch, 'type' | 'grouping'>;
 }
 
-const TYPES: readonly XlsNewChartType[] = [
-	'column',
-	'bar',
-	'line',
-	'area',
-	'pie',
-	'doughnut',
-	'scatter',
-];
 /** Size of a new chart in points, that of Excel. */
 const SIZE = { width: 360, height: 216 };
 const words = (...values: number[]): ByteWriter => {
@@ -65,32 +66,12 @@ const words = (...values: number[]): ByteWriter => {
 	return out;
 };
 
-function groupRecordFor(type: XlsNewChartType): ChartNode {
-	switch (type) {
-		case 'column':
-		case 'bar':
-			return node(CH.bar, words(0, 150, type === 'bar' ? 1 : 0));
-		case 'line':
-			return node(CH.line, words(0));
-		case 'area':
-			return node(CH.area, words(0));
-		case 'pie':
-		case 'doughnut':
-			return node(CH.pie, words(0, type === 'pie' ? 0 : 50, 0));
-		case 'scatter':
-			return node(CH.scatter, words(100, 1, 0));
-		default:
-			return refuse('chart-type-not-supported');
-	}
-}
-
 const valueRange = (): ChartNode =>
 	node(CH.valueRange, new ByteWriter().bytes(new Uint8Array(40)).u16(0x011f));
 
-/** Records of a chart without series, in the order of MS-XLS 2.1.7.20.1. */
+/** Records of a column chart without series, in the order of MS-XLS 2.1.7.20.1. */
 function emptyChart(
 	editor: XlsWorkbookEditor,
-	type: XlsNewChartType,
 	size: { width: number; height: number },
 	ownSheet: boolean,
 ): ChartNode[] {
@@ -99,23 +80,15 @@ function emptyChart(
 	const line = (): ChartNode => node(CH.lineFormat, new ByteWriter().u32(0).u16(0).u16(0xffff).u16(9).u16(0x4d));
 	const area = (): ChartNode =>
 		node(CH.areaFormat, new ByteWriter().u32(0xffffff).u32(0).u16(1).u16(1).u16(0x4e).u16(0x4d));
-	const round = type === 'pie' || type === 'doughnut';
-	const axes = round
-		? []
-		: [
-				node(CH.axis, new Uint8Array(18), [
-					...(type === 'scatter'
-						? [valueRange()]
-						: [
-								// An area chart fills the plot area from edge to edge.
-								node(CH.catSerRange, words(1, 1, 1, type === 'area' ? 0 : 1)),
-								node(CH.axisExtension, words(0, 0, 1, 0, 1, 0, 0, 0, 0xef)),
-							]),
-				]),
-				node(CH.axis, [1, ...new Uint8Array(17)], [valueRange()]),
-				node(CH.plotArea),
-				node(CH.frame, words(0, 3), [line(), area()]),
-			];
+	const axes = [
+		node(CH.axis, new Uint8Array(18), [
+			node(CH.catSerRange, words(1, 1, 1, 1)),
+			node(CH.axisExtension, words(0, 0, 1, 0, 1, 0, 0, 0, 0xef)),
+		]),
+		node(CH.axis, [1, ...new Uint8Array(17)], [valueRange()]),
+		node(CH.plotArea),
+		node(CH.frame, words(0, 3), [line(), area()]),
+	];
 	return [
 		node(CH.bof, head),
 		// Header, footer, centring and page setup.
@@ -146,8 +119,8 @@ function emptyChart(
 				node(CH.axisParent, new Uint8Array(18), [
 					positionNode(2, 2),
 					...axes,
-					node(CH.chartFormat, new ByteWriter().bytes(new Uint8Array(16)).u16(round ? 1 : 0).u16(0), [
-						groupRecordFor(type),
+					node(CH.chartFormat, new Uint8Array(20), [
+						kindRecord('column'),
 						node(CH.crtLink, new Uint8Array(10)),
 					]),
 				]),
@@ -169,23 +142,33 @@ function buildChart(
 	size: { width: number; height: number },
 	ownSheet: boolean,
 ): XlsRec[] {
-	const { type, grouping, series, title, legend = 'right', axes, options } = input;
-	if (!TYPES.includes(type)) refuse('chart-type-not-supported');
+	const { grouping, series, title, legend = 'right', axes = {}, dataTable, options = {} } = input;
+	const stock = input.type === 'stock';
+	const type = input.type === 'stock' ? 'line' : input.type;
 	if (!series?.length) refuse('chart-needs-series');
-	const chart = new ChartEditor(editor, emptyChart(editor, type, size, ownSheet), values);
-	for (const item of series) {
+	// High, low and close, with the opening price before them.
+	if (stock && series.length !== 3 && series.length !== 4) refuse('stock-chart-needs-3-or-4-series');
+	const chart = new ChartPartsEditor(editor, emptyChart(editor, size, ownSheet), values);
+	const { view3d, ...settings } = options;
+	chart.setGroup(0, { type, grouping, ...(view3d ? { view3d } : {}) });
+	for (const [i, item] of series.entries()) {
 		const own = { ...item };
+		const kind = own.type ?? type;
 		// Without records of their own, lines would get markers and points a line.
-		if (type === 'line' && own.marker === undefined) own.marker = { type: 'none' };
-		if (type === 'scatter' && own.line === undefined) own.line = { style: 'none' };
+		if ((kind === 'line' || kind === 'radar') && own.marker === undefined)
+			own.marker = stock && i === series.length - 1 ? { type: 'shortBar', size: 3 } : { type: 'none' };
+		if ((kind === 'scatter' || stock) && own.line === undefined) own.line = { style: 'none' };
 		chart.addSeries(own);
 	}
-	if (grouping || options) chart.setGroup(0, { type, grouping, ...options });
-	if (axes?.value) chart.setAxis('value', { majorGridlines: true, ...axes.value });
-	else if (type !== 'pie' && type !== 'doughnut') chart.setAxis('value', { majorGridlines: true });
-	if (axes?.category) chart.setAxis('category', axes.category);
+	if (stock) chart.setGroup(0, { highLowLines: true, ...(series.length === 4 ? { upDownBars: true } : {}) });
+	chart.setGroup(0, settings);
+	const names = chart.axisNames();
+	if (names.includes('value')) chart.setAxis('value', { majorGridlines: true });
+	for (const [name, patch] of Object.entries(axes))
+		if (patch) chart.setAxis(name as XlsChartAxisName, patch);
 	chart.setTitle(title ?? null);
 	chart.setLegend(legend);
+	if (dataTable) chart.setDataTable(dataTable);
 	return chartRecords(chart.finish());
 }
 
@@ -250,12 +233,12 @@ export function editChart(
 	tab: number,
 	id: number,
 	values: ChartValues,
-	apply: (chart: ChartEditor) => void,
+	apply: (chart: ChartPartsEditor) => void,
 ): void {
 	const bound = editor.bounds()[tab];
 	const sheet = (bound && editor.stream.bounds.get(bound)) ?? refuse('sheet-not-found');
 	const run = (records: readonly XlsRec[]): XlsRec[] => {
-		const chart = new ChartEditor(editor, parseChart(records), values);
+		const chart = new ChartPartsEditor(editor, parseChart(records), values);
 		apply(chart);
 		return chartRecords(chart.finish());
 	};
@@ -275,17 +258,9 @@ export function editChart(
 
 /** Remove a chart from a worksheet, with the shapes drawn inside it. */
 export function removeChart(editor: XlsWorkbookEditor, tab: number, id: number): void {
-	const shape = new XlsDrawing(editor.sheet(tab).records).find(id);
+	const edit = new DrawingEdit(editor, tab);
+	const shape = edit.drawing.find(id);
 	if (!shape || !isChart(shape)) refuse('chart-not-found');
-	const { root } = new XlsDrawing(chartSubstream(shape.host));
-	removeObject(editor, tab, id, isChart);
-	if (!root) return;
-	const group = new XlsDrawingGroup(editor.stream.globals);
-	const shapes = [...walk(root)].map((item) => item.node).filter((item) => item.type === OA.SpContainer);
-	group.forget(shapes.length);
-	const used = art(() =>
-		shapes.flatMap((item) => [260, 390, 453].flatMap((key) => getProps(item, key))),
-	);
-	for (const index of used) if (index > 0) release(editor, group, index);
-	group.write();
+	edit.remove(shape);
+	edit.finish();
 }

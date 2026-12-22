@@ -54,6 +54,9 @@ const CLUSTER = 1024;
 const MAX_DRAWING = 0x0ffe;
 const MAX_SHAPE = 0x03ffd7ff;
 const FBSE_SIZE = 36;
+const CONNECTOR_RULE = 0xf012;
+const ARC_RULE = 0xf014;
+const CALLOUT_RULE = 0xf017;
 /** Properties that name a picture of the store. */
 const PICTURE_PROPERTIES = [260, 390, 453];
 
@@ -76,9 +79,19 @@ export interface DrawingShape {
 	owner: ArtNode;
 	/** Nested in a group, so its position is relative to that group. */
 	grouped: boolean;
+	/** Every enclosing group, innermost first: its own shape and its container. */
+	groups: Pick<DrawingShape, 'node' | 'owner'>[];
+	/** The container that holds `owner`. */
+	parent: ArtNode;
 	obj?: XlsRec;
 	/** Records after `OBJ`, such as the substream of a chart. */
 	host: XlsRec[];
+}
+
+/** What an end of a connector is attached to; shape 0 for nothing. */
+export interface ConnectorEnd {
+	shape: number;
+	site: number;
 }
 
 export const objectType = (obj: XlsRec | undefined): number | undefined =>
@@ -197,26 +210,31 @@ export class XlsDrawing {
 		if (!this.root) return [];
 		const out: DrawingShape[] = [];
 		const top = this.#shapes();
-		const collect = (group: ArtNode, grouped: boolean): void => {
+		const collect = (group: ArtNode, parent: ArtNode, groups: DrawingShape['groups']): void => {
+			const leader = group.children?.[0];
+			const inner = group === top || !leader ? groups : [{ node: leader, owner: group }, ...groups];
 			(group.children ?? []).forEach((child, index) => {
 				// The first shape of a group is the group itself.
-				if (child.type === OA.SpgrContainer) return collect(child, grouped || group !== top);
+				if (child.type === OA.SpgrContainer) return collect(child, group, inner);
 				if (child.type !== OA.SpContainer || !child.children) return;
 				if (group === top && index === 0) return;
 				const leads = group !== top && index === 0;
+				const own = leads ? groups : inner;
 				const data = childOf(child, OA.ClientData);
 				const host = (data && this.hosts.get(data)) ?? [];
 				const obj = host[0]?.op === OBJ ? host[0] : undefined;
 				out.push({
 					node: child,
 					owner: leads ? group : child,
-					grouped: leads ? grouped : group !== top,
+					grouped: own.length > 0,
+					groups: own,
+					parent: leads ? parent : group,
 					...(obj ? { obj } : {}),
 					host: obj ? host.slice(1) : host,
 				});
 			});
 		};
-		collect(top, false);
+		collect(top, top, []);
 		return out;
 	}
 
@@ -254,22 +272,84 @@ export class XlsDrawing {
 		this.count(1, shape);
 	}
 
-	/** Remove a top-level shape with everything inside it; returns the removed shape nodes. */
+	/**
+	 * Remove a shape with everything inside it, and a group that would be empty
+	 * without it. Connectors let go of the shape. Returns the removed shape nodes.
+	 */
 	remove(shape: DrawingShape): ArtNode[] {
-		if (shape.grouped) refuse('object-in-group');
-		const { children } = this.#shapes();
+		if (shape.grouped && shape.parent.children!.length <= 2) {
+			const group = this.shapes().find((item) => item.owner === shape.parent);
+			return this.remove(group ?? refuse('drawing-layout-not-supported'));
+		}
+		const { children } = shape.parent;
 		const at = children!.indexOf(shape.owner);
 		if (at < 0) refuse('drawing-layout-not-supported');
-		const id = shapeId(shape.node);
-		for (const { node } of walk(this.root!))
-			if (node.type === OA.SolverContainer && encodeNode(node).length > 8 && mentions(node, id))
-				refuse('object-has-connector');
 		children!.splice(at, 1);
 		const removed = [...walk(shape.owner)]
 			.map(({ node }) => node)
 			.filter((node) => node.type === OA.SpContainer);
+		this.release(new Set(removed.map(shapeId)));
 		this.count(-removed.length);
 		return removed;
+	}
+
+	#solver(): ArtNode | undefined {
+		return childOf(this.root!, OA.SolverContainer);
+	}
+	/** Connector rules: which shapes the ends of a connector are attached to. */
+	connections(): { rule: ArtNode; connector: number; ends: ConnectorEnd[] }[] {
+		if (!this.root) return [];
+		return (this.#solver()?.children ?? []).flatMap((rule) => {
+			if (rule.type !== CONNECTOR_RULE || rule.data?.length !== 24) return [];
+			const view = viewOf(rule.data);
+			const end = (at: number): ConnectorEnd => ({
+				shape: view.getUint32(at, true),
+				site: view.getUint32(at + 12, true),
+			});
+			return [{ rule, connector: view.getUint32(12, true), ends: [end(4), end(8)] }];
+		});
+	}
+	/**
+	 * Attach the ends of a connector, or detach them where `end` is undefined.
+	 * Excel takes a connector without a rule for a plain shape, so only a removed
+	 * one, with no `ends` at all, loses its rule.
+	 */
+	connect(connector: number, ends: readonly (ConnectorEnd | undefined)[]): void {
+		const drawing = this.root!;
+		let solver = this.#solver();
+		const old = this.connections().find((item) => item.connector === connector)?.rule;
+		if (solver && old) solver.children = solver.children!.filter((rule) => rule !== old);
+		const [from, to] = ends;
+		if (ends.length) {
+			if (!solver?.children) {
+				solver = container(OA.SolverContainer, []);
+				drawing.children!.push(solver);
+			}
+			const last = solver.children!.reduce((max, { data }) => (data && data.length >= 4 ? Math.max(max, viewOf(data).getUint32(0, true)) : max), 0);
+			const data = new ByteWriter().u32(last + 1).u32(from?.shape ?? 0).u32(to?.shape ?? 0).u32(connector);
+			solver.children!.push(atom(CONNECTOR_RULE, data.u32(from?.site ?? 0xffffffff).u32(to?.site ?? 0xffffffff).done(), 0, 1));
+		}
+		this.#tidy();
+	}
+	/** Take shapes that are gone out of the drawing's rules. */
+	release(removed: ReadonlySet<number>): void {
+		for (const { connector, ends } of this.connections()) {
+			if (!removed.has(connector) && !ends.some((end) => removed.has(end.shape))) continue;
+			this.connect(connector, removed.has(connector) ? [] : ends.map((end) => (removed.has(end.shape) || !end.shape ? undefined : end)));
+		}
+		const solver = this.#solver();
+		if (solver?.children)
+			solver.children = solver.children.filter(({ type, data }) => {
+				const single = type === ARC_RULE || type === CALLOUT_RULE;
+				return !single || !data || data.length < 8 || !removed.has(viewOf(data).getUint32(4, true));
+			});
+		this.#tidy();
+	}
+	#tidy(): void {
+		const solver = this.#solver();
+		if (!solver?.children) return;
+		solver.instance = solver.children.length;
+		if (!solver.children.length) this.root!.children = this.root!.children!.filter((node) => node !== solver);
 	}
 
 	/** Change the shape count and note the id used last. */
@@ -333,17 +413,6 @@ export class XlsDrawing {
 function sizeOf(node: ArtNode): number {
 	if (!node.children) return 8 + (node.data?.length ?? 0);
 	return node.children.reduce((sum, child) => sum + sizeOf(child), 8);
-}
-
-/** Whether a connector rule names a shape id. */
-function mentions(solver: ArtNode, id: number): boolean {
-	for (const { node } of walk(solver)) {
-		if (!node.data) continue;
-		const view = viewOf(node.data);
-		for (let at = 0; at + 4 <= node.data.length; at += 4)
-			if (view.getUint32(at, true) === id) return true;
-	}
-	return false;
 }
 
 export function shapeId(shape: ArtNode): number {

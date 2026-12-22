@@ -299,7 +299,7 @@ export function parseNoteShape(
 }
 
 /** `OfficeArtCOLORREF`: a colour, or an index into the palette. */
-function shapeColor(value: number, palette: readonly string[]): XlsColor {
+export function shapeColor(value: number, palette: readonly string[]): XlsColor {
 	if (value >>> 24 === 0x08) return paletteColor(value & 0xffff, palette);
 	const rgb = [value, value >>> 8, value >>> 16];
 	return {

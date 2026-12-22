@@ -24,7 +24,7 @@ function workbook(): ole2.XlsDocument {
 }
 
 describe('XLS guide', () => {
-	it.each(['Creating', 'Pictures', 'Charts', 'Sheets and names'])('runs the examples under %s', (heading) => {
+	it.each(['Creating', 'Pictures', 'Shapes', 'Form controls', 'Embedded objects', 'Charts', 'Sheets and names'])('runs the examples under %s', (heading) => {
 		const code = example(heading);
 		expect(code.length).toBeGreaterThan(50);
 		const document = workbook();

@@ -32,6 +32,23 @@ import { XlsReadError, type XlsSheet, type XlsWorkbook } from './legacy-excel-wo
 export * from './legacy-excel-workbook-types.js';
 export type { XlsPicture, XlsPictureFormat } from './legacy-excel-object-read.js';
 export type {
+	XlsConnection,
+	XlsGradientStop,
+	XlsLineDash,
+	XlsLineEnd,
+	XlsPatternName,
+	XlsShape,
+	XlsShapeFill,
+	XlsShapeGradient,
+	XlsShapeKind,
+	XlsShapeLine,
+	XlsShapeText,
+	XlsWordArtText,
+} from './legacy-excel-shape-read.js';
+export type { XlsControl, XlsControlKind } from './legacy-excel-control-read.js';
+export type { XlsList } from './legacy-excel-list-record.js';
+export type { XlsOleObject, XlsOleObjectKind } from './legacy-excel-ole-read.js';
+export type {
 	XlsAxisLabels,
 	XlsAxisTicks,
 	XlsChart,
@@ -47,6 +64,19 @@ export type {
 	XlsChartLineWeight,
 	XlsChartMarker,
 	XlsChartMarkerType,
+	XlsBarShape,
+	XlsChartDataTable,
+	XlsChartErrorBars,
+	XlsChartFont,
+	XlsChartGroupLine,
+	XlsChartLabels,
+	XlsChartSplit,
+	XlsChartTrendline,
+	XlsChartUpDownBars,
+	XlsChartView3d,
+	XlsErrorBarType,
+	XlsLabelPosition,
+	XlsTrendlineType,
 	XlsChartSeries,
 	XlsChartText,
 	XlsChartType,
@@ -157,6 +187,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 			formulas: globals.context,
 			numberFormats: globals.numberFormats,
 			palette: globals.palette,
+			fonts: globals.fonts,
 		});
 
 	if (!biff5) {

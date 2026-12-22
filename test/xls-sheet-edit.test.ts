@@ -92,11 +92,9 @@ describe('XLS sheet list edits', () => {
 		expect(reopen(document).workbook.names.filter((name) => name.name === 'Local')).toHaveLength(1);
 	});
 
-	it('refuses to remove the last visible sheet or a sheet of a VBA project', () => {
+	it('refuses to remove the last visible sheet', () => {
 		const document = load('xls/workbook-features.xls');
 		document.sheets[0]!.remove();
 		refuses(document, () => document.sheets[0]!.remove(), 'last-visible-sheet');
-		const macros = load('vba/excel-modules.xls');
-		refuses(macros, () => macros.sheets[0]!.remove(), 'vba-project');
 	});
 });

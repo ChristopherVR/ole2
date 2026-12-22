@@ -84,7 +84,8 @@ under `rc4-cryptoapi`. Excel also leaves a readable copy of embedded objects.
   document that has an `ObjectPool` with an RC4 scheme is refused, because the
   objects would stay readable.
 - XOR obfuscation of an Excel 97-2003 workbook with drawings or comments is
-  refused: Excel 16 rejects such files. Choose another scheme. This includes a
+  refused: the file validation of Excel 16 rejects such files, however the drawing
+  records are encoded, and Excel 16 cannot write one itself. Choose another scheme. This includes a
   protected Excel 95 workbook with notes after `upgradeToBiff8()`, because its
   notes become comments; save it with `{ scheme: 'rc4-cryptoapi' }`.
 - XOR passwords have at most 15 characters, and are matched by their low bytes

@@ -7,6 +7,9 @@
 import { decodeBlip, imagePixelSize, isBlipRecord } from './doc-blip.js';
 import { readArtRecord, type ArtRecord } from './doc-officeart.js';
 import { readAnchor, type XlsAnchor } from './legacy-excel-anchor.js';
+import { describeControl, isControl, shareLinkedCells, type XlsControl } from './legacy-excel-control-read.js';
+import { describeOleObject, isOleObject, type XlsOleObject } from './legacy-excel-ole-read.js';
+import { describeShape, isShape, ShapeIndex, type XlsShape } from './legacy-excel-shape-read.js';
 import { readChart, type ChartContext, type XlsChart } from './legacy-excel-chart-read.js';
 import {
 	objectId,
@@ -21,6 +24,7 @@ import type { XlsRecord } from './legacy-excel-workbook-records.js';
 import type { XlsSheet } from './legacy-excel-workbook-types.js';
 import { childOf } from './ppt/edit/record-node.js';
 import { getComplexProp, getProp } from './ppt/edit/shape-props.js';
+import { FSP, rotationOf, shapeFlags } from './ppt/edit/shape-tree.js';
 import { OA } from './ppt/record-types.js';
 
 export type XlsPictureFormat = 'png' | 'jpeg' | 'bmp' | 'emf' | 'wmf' | 'pict' | 'tiff';
@@ -45,12 +49,45 @@ export interface XlsPicture {
 	anchor?: XlsAnchor;
 	/** Part cut off each side, as a fraction of the image. */
 	crop?: { left: number; top: number; right: number; bottom: number };
+	/** Clockwise, in degrees; missing for a picture that is not turned. */
+	rotation?: number;
+	flipH?: boolean;
+	flipV?: boolean;
+	/** -1 (black) to 1 (white); missing when unchanged. */
+	brightness?: number;
+	/** -1 (grey) to 1 (only full colours); missing when unchanged. */
+	contrast?: number;
+	/** Missing for the picture's own colours. */
+	colorMode?: 'grayscale' | 'blackAndWhite';
+	/** Colour shown as transparent, `RRGGBB`. */
+	transparentColor?: string;
 	hidden: boolean;
 	grouped: boolean;
+	/** Id of the group the picture is in. */
+	groupId?: number;
 }
+
+/** Shape properties of a picture's looks (MS-ODRAW 2.3.23). */
+export const PICTURE_PROPS = {
+	index: 260,
+	link: 261,
+	linkFlags: 262,
+	transparent: 263,
+	contrast: 264,
+	brightness: 265,
+	flags: 319,
+} as const;
+/** `pibFlags`: the name is a file or an address, the image is not in the workbook, and is a link. */
+export const LINK = { file: 1, url: 2, notSaved: 4, linked: 8 } as const;
+export const GRAYSCALE = 4;
+export const BLACK_AND_WHITE = 2;
 
 export const PICTURE_OBJECT = 0x08;
 export const CHART_OBJECT = 0x05;
+/** Pictures, charts and comments. */
+const KNOWN = [PICTURE_OBJECT, CHART_OBJECT, 0x19];
+/** In `unsupported` until the drawing shows what the sheet has. */
+export const SHAPES = 'shapes and form controls';
 const PICTURE_INDEX = 260;
 const PICTURE_LINK = 261;
 const CROP = { top: 256, bottom: 257, left: 258, right: 259 } as const;
@@ -147,6 +184,35 @@ export function readStoredPicture(entry: ArtNode | undefined): Uint8Array | unde
 	return out;
 }
 
+const rounded = (value: number): number => Math.round(value * 10000) / 10000;
+
+/** Rotation, flips and colour changes that differ from the image itself. */
+function pictureLooks(node: ArtNode): Partial<XlsPicture> {
+	const out: Partial<XlsPicture> = {};
+	const rotation = rounded(rotationOf(node));
+	const flags = shapeFlags(node);
+	if (rotation) out.rotation = rotation;
+	if (flags & FSP.flipH) out.flipH = true;
+	if (flags & FSP.flipV) out.flipV = true;
+	const brightness = getProp(node, PICTURE_PROPS.brightness);
+	if (brightness) out.brightness = rounded((brightness | 0) / 0x8000);
+	const contrast = getProp(node, PICTURE_PROPS.contrast);
+	if (contrast !== undefined && contrast !== 0x10000) {
+		const gain = (contrast | 0) / 0x10000;
+		out.contrast = rounded(gain <= 1 ? gain - 1 : 1 - 1 / gain);
+	}
+	const mode = getProp(node, PICTURE_PROPS.flags) ?? 0;
+	const on = (bit: number): boolean => (mode & bit) !== 0 && (mode & (bit << 16)) !== 0;
+	if (on(BLACK_AND_WHITE)) out.colorMode = 'blackAndWhite';
+	else if (on(GRAYSCALE)) out.colorMode = 'grayscale';
+	const transparent = getProp(node, PICTURE_PROPS.transparent);
+	if (transparent !== undefined && transparent >>> 24 === 0)
+		out.transparentColor = [transparent, transparent >>> 8, transparent >>> 16]
+			.map((part) => (part & 0xff).toString(16).padStart(2, '0').toUpperCase())
+			.join('');
+	return out;
+}
+
 const fraction = (value: number | undefined): number => ((value ?? 0) | 0) / 65536;
 
 export function describePicture(shape: DrawingShape, group: XlsDrawingGroup): XlsPicture {
@@ -178,7 +244,8 @@ export function describePicture(shape: DrawingShape, group: XlsDrawingGroup): Xl
 			const size = imagePixelSize(bytes.subarray(head, record.end), format);
 			if (size) [picture.widthPx, picture.heightPx] = size;
 		}
-	} else if (link) picture.link = link;
+	}
+	if (link && (!image || (getProp(node, PICTURE_PROPS.linkFlags) ?? 0) & LINK.linked)) picture.link = link;
 	const crop = {
 		left: fraction(getProp(node, CROP.left)),
 		top: fraction(getProp(node, CROP.top)),
@@ -186,6 +253,7 @@ export function describePicture(shape: DrawingShape, group: XlsDrawingGroup): Xl
 		bottom: fraction(getProp(node, CROP.bottom)),
 	};
 	if (Object.values(crop).some((value) => value !== 0)) picture.crop = crop;
+	Object.assign(picture, pictureLooks(node));
 	return picture;
 }
 
@@ -231,6 +299,11 @@ export interface SheetObjects {
 	chartsComplete: boolean;
 	/** False when a picture object could not be read as one. */
 	complete: boolean;
+	shapes: XlsShape[];
+	controls: XlsControl[];
+	oleObjects: XlsOleObject[];
+	/** Whether the sheet has objects that are none of the above. */
+	others: boolean;
 }
 
 /** Pictures of one sheet substream; undefined when its drawing cannot be read. */
@@ -240,20 +313,32 @@ export function readSheetObjects(
 	context: ChartContext,
 ): SheetObjects | undefined {
 	try {
-		const shapes = new XlsDrawing(records).shapes();
-		const pictures = shapes.filter(isPicture).map((shape) => describePicture(shape, group));
+		const drawing = new XlsDrawing(records);
+		const index = new ShapeIndex(drawing);
+		const shapes = drawing.shapes();
+		const pictures = shapes.filter(isPicture).map((shape) => {
+			const groupId = index.groupOf(shape);
+			return { ...describePicture(shape, group), ...(groupId === undefined ? {} : { groupId }) };
+		});
+		const ole = shapes.filter(isOleObject);
 		const objects = shapes.filter((shape) => objectType(shape.obj) === PICTURE_OBJECT);
 		const chartShapes = shapes.filter(isChart);
 		const charts = chartShapes.flatMap((shape) => describeChart(shape, context) ?? []);
+		const controls = shapes.filter((shape) => isControl(shape) === true).map((shape) => describeControl(shape, index, { ...context, group }));
+		shareLinkedCells(controls, shapes);
 		return {
 			pictures,
 			charts,
+			shapes: shapes.filter(isShape).map((shape) => describeShape(shape, index, { ...context, group })),
+			controls,
+			oleObjects: ole.map((shape) => describeOleObject(shape, index, { ...context, group })),
+			others: shapes.some((shape) => shape.obj && !isShape(shape) && !isControl(shape) && !KNOWN.includes(objectType(shape.obj)!)),
 			chartsComplete:
 				charts.length > 0 &&
 				charts.length === chartShapes.length &&
 				charts.every((chart) => !chart.unsupported.length),
 			complete:
-				objects.length === pictures.length &&
+				objects.length === pictures.length + ole.length &&
 				pictures.every((picture) => picture.format || picture.link),
 		};
 	} catch {
@@ -281,7 +366,7 @@ export function readDrawings(
 ): void {
 	const drawn = sheets.map(
 		({ unsupported, kind }) =>
-			kind === 'chart' || unsupported.includes('pictures') || unsupported.includes('charts'),
+			kind === 'chart' || ['pictures', 'charts', SHAPES].some((item) => unsupported.includes(item)),
 	);
 	if (!drawn.includes(true)) return;
 	// Points a file really stores need a record each; the rest is room for sparse series.
@@ -314,6 +399,10 @@ export function readDrawings(
 		if (!objects) return;
 		sheet.pictures = objects.pictures;
 		sheet.charts = objects.charts;
+		sheet.shapes = objects.shapes;
+		sheet.controls = objects.controls;
+		sheet.oleObjects = objects.oleObjects;
+		if (!objects.others) sheet.unsupported = sheet.unsupported.filter((item) => item !== SHAPES);
 		if (objects.chartsComplete)
 			sheet.unsupported = sheet.unsupported.filter((item) => item !== 'charts');
 		if (objects.complete)

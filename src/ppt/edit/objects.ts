@@ -247,7 +247,10 @@ export function readObjectFile(session: EditSession, object: PptNode): PptObject
 		return data && Object.freeze({ type: typeOf(data), ...(name ? { name } : {}), data: new Uint8Array(data) });
 	}
 	const storage = kindOf(object) === 'linked' ? undefined : readStorage(session, object);
-	if (!storage) return undefined;
+	return storage && storedFile(storage);
+}
+/** The file inside the storage of an embedded object, in any format. */
+export function storedFile(storage: Uint8Array): PptObjectFile {
 	const file = open(storage);
 	const packed = file && streamOf(file, PACKAGE);
 	if (packed) return Object.freeze({ type: typeOf(packed), data: packed });
@@ -318,25 +321,27 @@ export function replaceObjectFile(session: EditSession, shape: PptNode, data: Ui
 		return;
 	}
 	const old = readStorage(session, object) ?? refuse('Object has no embedded file');
+	writeStorage(session, object, withFile(old, bytes, name));
+}
+/** The storage of an embedded object with another file in it, stored the same way. */
+export function withFile(old: Uint8Array, bytes: Uint8Array, name: string | undefined): Uint8Array {
+	if (name !== undefined) checkName(name);
 	const file = open(old);
 	if (file && streamOf(file, PACKAGE)) {
 		if (name !== undefined) refuse('This kind of object has no file name');
 		if (!isZip(bytes)) refuse('Object needs an OOXML file');
 		file.stream([PACKAGE]).bytes = bytes;
-		writeStorage(session, object, file.serialize());
-		return;
+		return file.serialize();
 	}
 	const native = file && streamOf(file, NATIVE);
 	if (file && native) {
 		const next = name ?? readNative(native)?.name ?? 'file';
 		file.stream([NATIVE]).bytes = buildOle10Native(next, next, bytes);
-		writeStorage(session, object, file.serialize());
-		return;
+		return file.serialize();
 	}
 	if (name !== undefined) refuse('This kind of object has no file name');
 	if (!file) {
-		writeStorage(session, object, bytes);
-		return;
+		return bytes;
 	}
 	const next = open(bytes) ?? refuse('Object needs a binary compound file');
 	const main = file.root.children.map((item) => item.name).filter((item) => !/^[\u0001\u0005]/.test(item));
@@ -349,7 +354,7 @@ export function replaceObjectFile(session: EditSession, shape: PptNode, data: Ui
 		else next.createStream([stream], own);
 	}
 	const clsid = file.root.entry.clsid;
-	writeStorage(session, object, clsid.some((byte) => byte) ? withClass(next.serialize(), clsid) : next.serialize());
+	return clsid.some((byte) => byte) ? withClass(next.serialize(), clsid) : next.serialize();
 }
 function setText(owner: PptNode, instance: number, value: string): void {
 	const node = atom(RT.CString, new ByteWriter().utf16(value).toBytes(), instance);
@@ -554,22 +559,14 @@ export interface NewObject {
 	icon: boolean;
 	bounds: Rect;
 }
-export function addObject(session: EditSession, sheetId: number, options: NewObject): number {
-	const document = session.editDocument();
-	if (options.path !== undefined) {
-		if (options.data !== undefined || options.fileName !== undefined || options.chart) refuse('An object is either linked with a path or embedded with its data');
-		const path = checkMediaPath(options.path);
-		const known = OFFICE.find(({ progId }) => progId === EXTENSIONS[/\.(\w+)$/.exec(path)?.[1]?.toLowerCase() ?? '']);
-		const { progId, name, clsid } = known ?? { progId: PACKAGE, name: PACKAGE, clsid: PACKAGE_CLASS };
-		const storage = new Uint8Array(buildOle2(new Map([[LINK, writeLinkPath(path, { clsid, automatic: options.autoUpdate })]]), LINK_CLASS));
-		return showObject(session, sheetId, options, storage, 'linked', { menu: known ? name.replace(/^Microsoft \w+ /, '') : 'Packager Shell Object', progId, name });
-	}
-	if (!(options.data instanceof Uint8Array) || !options.data.length) refuse('Embedded object needs a nonempty file');
-	const data = new Uint8Array(options.data);
+/** Storage and names of a new embedded object. A file no Office application opens itself becomes a package. */
+export function newStorage(
+	data: Uint8Array,
+	options: { fileName?: string | undefined; chart?: boolean },
+): { storage: Uint8Array; menu: string; progId: string; name: string } {
 	const compound = open(data);
 	const known = OFFICE.find(({ part }) => (compound ? compound.root.children.some((item) => item.name === part) : isZip(data) && hasText(data, part)));
 	let storage: Uint8Array;
-	let labels: Labels;
 	if (options.chart && known?.progId !== 'Excel.Sheet.8') refuse('A chart object needs a binary Excel workbook');
 	if (known && options.fileName === undefined) {
 		const { progId, name, clsid } = options.chart ? CHART : known;
@@ -589,12 +586,22 @@ export function addObject(session: EditSession, sheetId: number, options: NewObj
 					clsid,
 				),
 			);
-		labels = { menu: options.chart ? 'Chart' : name.replace(/^Microsoft \w+ /, ''), progId, name };
-	} else {
-		const file = checkName(options.fileName ?? 'file.bin');
-		storage = buildPackageStorage(file, file, data);
-		labels = { menu: 'Packager Shell Object', progId: PACKAGE, name: PACKAGE };
+		return { storage, menu: options.chart ? 'Chart' : name.replace(/^Microsoft \w+ /, ''), progId, name };
 	}
+	const file = checkName(options.fileName ?? 'file.bin');
+	return { storage: buildPackageStorage(file, file, data), menu: 'Packager Shell Object', progId: PACKAGE, name: PACKAGE };
+}
+export function addObject(session: EditSession, sheetId: number, options: NewObject): number {
+	if (options.path !== undefined) {
+		if (options.data !== undefined || options.fileName !== undefined || options.chart) refuse('An object is either linked with a path or embedded with its data');
+		const path = checkMediaPath(options.path);
+		const known = OFFICE.find(({ progId }) => progId === EXTENSIONS[/\.(\w+)$/.exec(path)?.[1]?.toLowerCase() ?? '']);
+		const { progId, name, clsid } = known ?? { progId: PACKAGE, name: PACKAGE, clsid: PACKAGE_CLASS };
+		const storage = new Uint8Array(buildOle2(new Map([[LINK, writeLinkPath(path, { clsid, automatic: options.autoUpdate })]]), LINK_CLASS));
+		return showObject(session, sheetId, options, storage, 'linked', { menu: known ? name.replace(/^Microsoft \w+ /, '') : 'Packager Shell Object', progId, name });
+	}
+	if (!(options.data instanceof Uint8Array) || !options.data.length) refuse('Embedded object needs a nonempty file');
+	const { storage, ...labels } = newStorage(new Uint8Array(options.data), options);
 	return showObject(session, sheetId, options, storage, 'embedded', labels);
 }
 interface Labels {

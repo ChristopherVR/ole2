@@ -73,6 +73,17 @@ describe('createXls', () => {
 		expect(saved.documentProperties.builtIn.title).toBe('Made here');
 	});
 
+	it('starts from another default font', () => {
+		const document = createXls({ font: { name: 'Calibri', size: 11 }, sheets: ['A', 'B'] });
+		checkXlsPointers(document.serialize());
+		expect(document.workbook.fonts.every(({ name, size }) => name === 'Calibri' && size === 11)).toBe(true);
+		// Excel makes rows of Calibri 11 fifteen points high.
+		const picture = document.sheets[1]!.insertShape('rectangle', { row: 2, col: 0 });
+		expect(picture.bounds!.top).toBe(30);
+		for (const font of [{ name: '' }, { name: 'x'.repeat(32) }, { size: 0 }, { size: 410 }, { size: Number.NaN }])
+			expect(() => createXls({ font })).toThrow('invalid-font');
+	});
+
 	it('refuses sheet lists Excel cannot open', () => {
 		expect(() => createXls({ sheets: [] })).toThrow('sheet-required');
 		expect(() => createXls({ sheets: ['a/b'] })).toThrow('invalid-sheet-name');

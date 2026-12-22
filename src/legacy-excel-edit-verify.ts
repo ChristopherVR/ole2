@@ -46,15 +46,27 @@ const PARTS: readonly SheetPart[] = [
 	'conditionalFormats',
 	'pictures',
 	'charts',
+	'shapes',
+	'controls',
+	'oleObjects',
 	'tabColor',
 	'protection',
 	'pivotTables',
+	'queryTables',
+	'lists',
 	'unsupported',
 ];
 
-/** `JSON.stringify` filter for charts, whose references may name another sheet after an edit. */
+/** Drawing objects that can show or change cells. */
+const LINKED: readonly SheetPart[] = ['charts', 'shapes', 'controls', 'oleObjects'];
+
+/** `JSON.stringify` filter for them, whose references may name another sheet after an edit. */
+const REFERENCES = ['formula', 'linkedCell', 'listRange'];
 const withoutFormulas = (key: string, value: unknown): unknown =>
-	key === 'formula' ? undefined : value;
+	REFERENCES.includes(key) ? undefined : value;
+/** A copied object keeps its file in a storage of its own. */
+const ofCopy = (key: string, value: unknown): unknown =>
+	key === 'storage' ? undefined : withoutFormulas(key, value);
 
 function sameCell(a: XlsCell, b: XlsCell, formulas: boolean | 'references'): boolean {
 	const value =
@@ -148,7 +160,7 @@ export function unrelatedChange(
 				key === 'rows'
 					? rows(b.rows).filter((row) => !change.cells || known.has(row.row))
 					: b[key];
-			const text = key === 'charts' && change.formulas ? withoutFormulas : undefined;
+			const text = LINKED.includes(key) && change.formulas ? withoutFormulas : undefined;
 			if (JSON.stringify(left, text) !== JSON.stringify(right, text)) return `${key} of sheet ${index}`;
 		}
 		const left = untouched(a, index, change);
@@ -163,16 +175,18 @@ export function unrelatedChange(
 
 /** Whether a copied sheet holds what its source does; only formula texts may name other sheets. */
 export function sameSheet(source: XlsSheet, copy: XlsSheet): boolean {
-	const own: readonly SheetPart[] = ['name', 'view', 'dataValidations', 'conditionalFormats'];
+	// A copied list gets a name of its own.
+	const own: readonly SheetPart[] = ['name', 'lists', 'view', 'dataValidations', 'conditionalFormats'];
 	return (
 		source.cells.length === copy.cells.length &&
 		source.cells.every((cell, i) => sameCell(cell, copy.cells[i]!, true)) &&
+		source.lists?.length === copy.lists?.length &&
 		source.dataValidations.length === copy.dataValidations.length &&
 		source.conditionalFormats.length === copy.conditionalFormats.length &&
 		PARTS.every(
 			(key) =>
 				own.includes(key) ||
-				JSON.stringify(source[key], withoutFormulas) === JSON.stringify(copy[key], withoutFormulas),
+				JSON.stringify(source[key], ofCopy) === JSON.stringify(copy[key], ofCopy),
 		)
 	);
 }

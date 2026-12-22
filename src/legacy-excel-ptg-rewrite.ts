@@ -6,6 +6,8 @@
  *
  * @module legacy-excel-ptg-rewrite
  */
+import { isListRecord, joinList, listLayout, writeJoined } from './legacy-excel-list-record.js';
+import { objectFormulas } from './legacy-excel-object-record.js';
 import { reject } from './legacy-excel-record-edit-model.js';
 import { refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 
@@ -152,6 +154,12 @@ function spans(record: XlsRec): FormulaSpan[] {
 			return checked([{ start: 8, length: u16(6) }]);
 		case 0x087a:
 			return checked(conditionSpans(data) ?? []);
+		case 0x005d:
+		case 0x01b6:
+			return checked(objectFormulas(record) ?? []);
+		case 0x0872:
+		case 0x0878:
+			return checked(listLayout(record)?.formulas ?? []);
 		default:
 			return [];
 	}
@@ -206,7 +214,7 @@ function conditionSpans(data: Uint8Array): FormulaSpan[] | undefined {
 }
 
 /** Records that may hold tokens this module does not locate. */
-const OPAQUE_FORMULAS = new Set([0x005d, 0x01b6, 0x087a]);
+const OPAQUE_FORMULAS = new Set([0x005d, 0x01b6, 0x087a, 0x0872, 0x0878]);
 
 /**
  * Visit every token of every formula in `records`, allowing same-size changes.
@@ -217,33 +225,24 @@ export function visitFormulas(
 	visit: (token: PtgToken, view: DataView, record: XlsRec) => void,
 ): boolean {
 	let complete = true;
-	for (const record of records) {
+	records.forEach((stored, index) => {
+		const list = isListRecord(stored.op);
+		const record = list ? joinList(records, index) : stored;
 		if (OPAQUE_FORMULAS.has(record.op) && hasOpaqueFormula(record)) complete = false;
 		for (const span of spans(record)) {
 			const rgce = record.data.subarray(span.start, span.start + span.length);
 			const view = viewOf(rgce);
-			for (const token of ptgTokens(rgce)) visit(token, view, record);
+			for (const token of ptgTokens(rgce)) visit(token, view, stored);
 		}
-	}
+		if (list && record.data !== stored.data) writeJoined(records, index, record.data);
+	});
 	return complete;
 }
 
-/** `OBJ` and `TXO` without a linked cell, list range or macro hold no tokens; those of a `CF12` are located. */
-function hasOpaqueFormula(record: XlsRec): boolean {
-	const { op, data } = record;
-	const view = viewOf(data);
-	if (op === 0x01b6) return data.length > 18;
-	if (op === 0x087a) return conditionSpans(data) === undefined;
-	if (op !== 0x005d) return true;
-	for (let at = 0; at + 4 <= data.length; ) {
-		const type = view.getUint16(at, true);
-		const size = view.getUint16(at + 2, true);
-		if (type === 0) return false;
-		// A drop-down list ends the record; the filter arrows of Excel name no range.
-		if (type === 0x13) return at + 6 > data.length || view.getUint16(at + 4, true) !== 0;
-		// FtCmo, FtGmo, FtCf, FtPioGrbit, FtSbs, FtNts carry no formula.
-		if (![0x15, 0x06, 0x07, 0x08, 0x0c, 0x0d].includes(type)) return true;
-		at += 4 + size;
-	}
-	return false;
-}
+/** Whether the formulas of a record that may have some could not be located. */
+const hasOpaqueFormula = (record: XlsRec): boolean =>
+	(record.op === 0x087a
+		? conditionSpans(record.data)
+		: isListRecord(record.op)
+			? listLayout(record)
+			: objectFormulas(record)) === undefined;

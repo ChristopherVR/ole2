@@ -6,6 +6,9 @@
  * @module legacy-excel-sheet-edit
  */
 import { boundSheetName } from './legacy-excel-reference-tables.js';
+import { followQueryTables } from './legacy-excel-query-table.js';
+import { releaseStorages } from './legacy-excel-object-edit.js';
+import { usedStorages } from './legacy-excel-ole-read.js';
 import {
 	ByteWriter,
 	needsWide,
@@ -15,6 +18,7 @@ import {
 	type XlsRec,
 	type XlsSubstream,
 } from './legacy-excel-stream-model.js';
+import { removeSheetModule } from './legacy-excel-vba-modules.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsSheetState } from './legacy-excel-workbook-types.js';
 
@@ -22,7 +26,6 @@ const BOUNDSHEET = 0x0085;
 const TABID = 0x013d;
 const SUPBOOK = 0x01ae;
 const NAME = 0x0018;
-const OBPROJ = 0x00d3;
 export const MAX_SHEETS = 4000;
 const DELETED = 0xffff;
 const DCONREF = 0x0051;
@@ -67,6 +70,7 @@ export function renameSheet(editor: XlsWorkbookEditor, tab: number, name: string
 	const old = names[tab]!;
 	bound.data = new ByteWriter().bytes(bound.data.subarray(0, 6)).bytes(sheetNameBytes(name)).done();
 	const { stream } = editor;
+	followQueryTables(stream.globals, stream.bounds.get(bound)?.records ?? [], old, name);
 	for (const records of [stream.globals, ...stream.substreams.map((sheet) => sheet.records)]) {
 		for (const record of records) {
 			if (record.op !== DCONREF || record.data.length < 9) continue;
@@ -243,12 +247,16 @@ export function removeSheet(editor: XlsWorkbookEditor, tab: number): void {
 	const old = editor.bounds();
 	const bound = old[tab];
 	if (!bound) refuse('sheet-not-found');
-	if (stream.globals.some((record) => record.op === OBPROJ)) refuse('vba-project');
 	if (!old.some((item, index) => index !== tab && (item.data[4]! & 3) === 0))
 		refuse('last-visible-sheet');
 	const sheet = stream.bounds.get(bound);
 	stream.bounds.delete(bound);
 	if (sheet) stream.substreams.splice(stream.substreams.indexOf(sheet), 1);
+	if (sheet) {
+		releaseStorages(editor, usedStorages([sheet]));
+		removeSheetModule(editor.storages, sheet.records);
+		followQueryTables(stream.globals, sheet.records, boundSheetName(bound), undefined);
+	}
 	references.removeEntries(references.names().filter((name) => name.sheet === tab));
 	const order = old.filter((item) => item !== bound);
 	renumberTabs(editor, order, (index) =>

@@ -58,8 +58,9 @@ describe('XLS pictures', () => {
 		expect([left, top, width, height].map(Math.round)).toEqual([60, 30, 120, 80]);
 		expect(cropped!.snapshot.crop!.left).toBeCloseTo(1 / 6, 3);
 		expect(cropped!.snapshot.crop!.bottom).toBeCloseTo(0.5, 3);
-		expect(grouped!.bounds).toBeUndefined();
-		expect(sheet!.snapshot.unsupported).toEqual(['shapes and form controls']);
+		const inGroup = grouped!.bounds!;
+		expect([inGroup.left, inGroup.top, inGroup.width, inGroup.height].map(Math.round)).toEqual([260, 150, 60, 30]);
+		expect(sheet!.snapshot.unsupported).toEqual([]);
 	});
 
 	it('inserts every supported format into a new workbook', () => {
@@ -141,8 +142,72 @@ describe('XLS pictures', () => {
 		refuses(document, () => data!.insertPicture(png, { row: 0, col: 255, width: 4000 }), 'object-outside-sheet');
 		refuses(document, () => data!.insertPicture(png, { row: 0, col: 0, width: -1 }), 'invalid-placement');
 		refuses(document, () => data!.insertPicture(png, { row: 5, col: 5, to: { row: 4, col: 6 } }), 'invalid-placement');
-		refuses(document, () => sheet!.pictures[3]!.place({ row: 1 }), 'object-in-group');
-		refuses(document, () => sheet!.pictures[3]!.remove(), 'object-in-group');
+		refuses(document, () => sheet!.pictures[3]!.place({ placement: 'free' }), 'object-in-group');
+		refuses(document, () => sheet!.pictures[0]!.adjust({ brightness: 2 }), 'invalid-shape-format');
+		refuses(document, () => sheet!.pictures[0]!.adjust({ crop: { left: 0.6, right: 0.5 } }), 'invalid-shape-format');
+		refuses(document, () => data!.insertPicture({ link: 'C:\\a.png' }, { row: 0, col: 0 }), 'linked-picture-needs-size');
 		refuses(document, () => document.sheets[2]!.insertPicture(png, { row: 0, col: 0 }), 'sheet-not-supported');
+	});
+
+	it('moves and removes a picture inside a group', () => {
+		const document = load();
+		const sheet = document.sheets[1]!;
+		const picture = sheet.pictures[3]!;
+		const group = sheet.shapes.find((shape) => shape.kind === 'group')!;
+		expect(group.snapshot.members).toContain(picture.id);
+		picture.place({ row: 1, col: 1 });
+		expect(picture.bounds!.left).toBeCloseTo(48, 1);
+		// The group reaches around the picture at its new place.
+		expect(group.bounds!.left).toBeCloseTo(48, 1);
+		picture.remove();
+		expect(group.snapshot.members).toHaveLength(1);
+		expect(holds(document, jpg)).toBe(true);
+		sheet.shapes.find((shape) => shape.name === 'Box')!.remove();
+		expect(sheet.shapes).toHaveLength(0);
+		reopen(document);
+	});
+
+	it('crops, turns and recolours pictures and links them to files', () => {
+		const document = createXls({ sheets: ['One'] });
+		const sheet = document.sheets[0]!;
+		const picture = sheet.insertPicture(png, {
+			row: 1,
+			col: 1,
+			crop: { left: 0.25, bottom: 0.125 },
+			rotation: 90,
+			flipH: true,
+			brightness: 0.5,
+			contrast: 0.5,
+			colorMode: 'grayscale',
+			transparentColor: 'FF0000',
+			line: { color: { rgb: '00FF00' }, width: 2 },
+		});
+		expect(picture.snapshot).toMatchObject({
+			crop: { left: 0.25, top: 0, right: 0, bottom: 0.125 },
+			rotation: 90,
+			flipH: true,
+			brightness: 0.5,
+			contrast: 0.5,
+			colorMode: 'grayscale',
+			transparentColor: 'FF0000',
+		});
+		// Turning a picture keeps its centre and its size.
+		expect(picture.bounds!.width).toBeCloseTo(48, 0);
+		expect(picture.bounds!.height).toBeCloseTo(36, 0);
+		picture.adjust({ colorMode: 'watermark', rotation: 0, transparentColor: null, flipH: false });
+		expect(picture.snapshot).toMatchObject({ brightness: 0.7, contrast: -0.7 });
+		expect(picture.snapshot.rotation).toBeUndefined();
+		picture.adjust({ colorMode: 'automatic', brightness: 0, contrast: 0, crop: { left: 0, bottom: 0 } });
+		expect(Object.keys(picture.snapshot)).not.toEqual(expect.arrayContaining(['crop']));
+		const linked = sheet.insertPicture({ link: 'C:\\images\\a.png' }, { row: 9, col: 0, width: 50, height: 40 });
+		const both = sheet.insertPicture({ link: 'https://example.com/a.png', data: jpg }, { row: 9, col: 4 });
+		expect(linked.snapshot).toMatchObject({ link: 'C:\\images\\a.png' });
+		expect(linked.data).toBeUndefined();
+		expect(both.snapshot).toMatchObject({ link: 'https://example.com/a.png', format: 'jpeg' });
+		expect(both.data).toEqual(jpg);
+		linked.replace(png);
+		expect(linked.snapshot.link).toBeUndefined();
+		expect(linked.data).toEqual(png);
+		reopen(document);
 	});
 });

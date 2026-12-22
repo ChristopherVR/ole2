@@ -40,7 +40,7 @@ const DASHES: Partial<Record<XlsChartLine['style'], readonly number[]>> = {
 const GRID: Stroke = { rgb: '808080', width: 0.5 };
 const AXIS: Stroke = { rgb: '404040', width: 0.75 };
 type Box = { x: number; y: number; w: number; h: number };
-type Drawn = XlsChartSeries & { index: number; numbers: (number | undefined)[]; labels: readonly XlsCellValue[]; title: string };
+type Drawn = XlsChartSeries & { index: number; numbers: (number | undefined)[]; categoryNames: readonly XlsCellValue[]; title: string };
 
 const numberOf = (value: XlsCellValue | undefined): number | undefined =>
 	typeof value === 'number' && Number.isFinite(value) ? value : typeof value === 'boolean' ? Number(value) : undefined;
@@ -141,7 +141,7 @@ class Renderer {
 			...series,
 			index,
 			numbers: source.values(series.values).slice(0, MAX_POINTS).map(numberOf),
-			labels: source.values(series.categories).slice(0, MAX_POINTS),
+			categoryNames: source.values(series.categories).slice(0, MAX_POINTS),
 			title: series.name?.text ?? `Series${index + 1}`,
 		}));
 		this.#series.sort((a, b) => a.order - b.order);
@@ -281,9 +281,9 @@ class Renderer {
 		return this.#stroke(series.points?.find((item) => item.index === point)?.line ?? series.line, { rgb: '000000', width: 0.5 });
 	}
 	#category(series: Drawn, index: number): string {
-		const value = series.labels[index];
+		const value = series.categoryNames[index];
 		if (typeof value === 'number') return this.source.format(value, this.#chart.axes.category?.numFmt ?? this.source.formatOf(series.categories));
-		return series.labels.length ? textOf(value) : String(index + 1);
+		return series.categoryNames.length ? textOf(value) : String(index + 1);
 	}
 	#marker(series: Drawn, marker: XlsChartMarker | undefined, x: number, y: number): void {
 		const automatic: XlsChartMarker = {
@@ -557,7 +557,7 @@ class Renderer {
 		return new Scale(niceScale(Math.min(...all), Math.max(...all), category, box.w / 1.6), category);
 	}
 	#horizontal(series: Drawn): (number | undefined)[] {
-		const own = series.labels.map(numberOf);
+		const own = series.categoryNames.map(numberOf);
 		// Excel counts from one when the horizontal values are not numbers.
 		return own.some((value) => value !== undefined) ? own : series.numbers.map((_, i) => i + 1);
 	}

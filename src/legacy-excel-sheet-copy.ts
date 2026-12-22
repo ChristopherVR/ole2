@@ -14,6 +14,8 @@ import {
 	XlsDrawingGroup,
 	type ArtNode,
 } from './legacy-excel-drawing.js';
+import { renumberLists } from './legacy-excel-list-record.js';
+import { copyObjectData } from './legacy-excel-ole-edit.js';
 import { visitFormulas, type PtgToken } from './legacy-excel-ptg-rewrite.js';
 import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { checkSheetName, MAX_SHEETS, renumberTabs, sheetNameBytes } from './legacy-excel-sheet-edit.js';
@@ -27,27 +29,19 @@ import {
 	type XlsSubstream,
 } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import { copySheetModule } from './legacy-excel-vba-modules.js';
 import { childOf, walk } from './ppt/edit/record-node.js';
 import { getProp, getProps, setProps } from './ppt/edit/shape-props.js';
 import { OA } from './ppt/record-types.js';
 
 const BOUNDSHEET = 0x0085;
 const NAME = 0x0018;
-const OBPROJ = 0x00d3;
-const CODENAME = 0x01ba;
 const WINDOW2 = 0x023e;
 const BOF = 0x0809;
 const EOF = 0x000a;
 const VIEW_BEGIN = 0x01aa;
 const VIEW_END = 0x01ab;
 const TEXT_ID = 128;
-/** Records that belong to something with an identity of its own in the workbook. */
-const NOT_COPIED: Readonly<Record<number, string>> = {
-	0x01ad: 'sheet-has-query-table',
-	0x0872: 'sheet-has-list',
-	0x0877: 'sheet-has-list',
-	0x0878: 'sheet-has-list',
-};
 /** Shape ids in a connector, arc and callout rule, by record type. */
 const RULE_SHAPES: Readonly<Record<number, readonly number[]>> = {
 	0xf012: [4, 8, 12],
@@ -77,13 +71,11 @@ export function copySheet(editor: XlsWorkbookEditor, tab: number, name: string, 
 	if (!Number.isInteger(at) || at < 0 || at > old.length) refuse('invalid-sheet-position');
 	if (old.length >= MAX_SHEETS) refuse('sheet-limit');
 	if (source.kind !== 0x10 && source.kind !== 0x20) refuse('sheet-not-supported');
-	if (
-		stream.globals.some((record) => record.op === OBPROJ) &&
-		source.records.some((record) => record.op === CODENAME)
-	)
-		refuse('vba-project');
 	const copy = cloneSheet(source);
 	copyDrawings(editor, copy.records);
+	copySheetModule(editor.storages, copy.records, source.kind);
+	const names = editor.references.names().map((item) => item.name);
+	renumberLists(stream.substreams, copy.records, names);
 
 	const next = rec(
 		BOUNDSHEET,
@@ -112,11 +104,9 @@ function cloneSheet(source: XlsSubstream): XlsSubstream {
 		const { op, data } = record;
 		if (op === BOF) depth++;
 		if (op === EOF) depth--;
-		const reason = depth === 1 ? NOT_COPIED[op] : undefined;
-		if (reason) refuse(reason);
-		// The code name is unique, and custom views list the sheets they apply to.
+		// As in Excel, the copy is not part of the custom views.
 		if (op === VIEW_BEGIN) view = true;
-		const skipped = view || (depth === 1 && op === CODENAME);
+		const skipped = view;
 		if (op === VIEW_END) view = false;
 		if (skipped) continue;
 		const clone = rec(op, data.slice());
@@ -149,11 +139,19 @@ function retarget(
 	const { references, stream } = editor;
 	const xtis = references.xtis();
 	const self = references.selfXtis();
-	const own = new Set([...self].filter((i) => xtis[i]!.first === from && xtis[i]!.last === from));
+	const holds = (i: number): boolean => xtis[i]!.first <= from && xtis[i]!.last >= from;
+	const spans = new Set([...self].filter((i) => holds(i) && xtis[i]!.first < xtis[i]!.last));
+	const own = new Set([...self].filter((i) => holds(i) && !spans.has(i)));
+	// As in Excel, a range over several sheets has no counterpart when the sheet is one of its ends.
+	const cut = new Set([...spans].filter((i) => xtis[i]!.first === from || xtis[i]!.last === from));
 	const label = references.sheetNames()[to]!;
 	let target: number | undefined;
 	const sheet = (): number =>
 		(target ??= references.sheets({ first: label, last: label }) ?? refuse('sheet-not-found'));
+	let missing: number | undefined;
+	const none = (): number =>
+		(missing ??=
+			references.sheets({ first: label, last: label, deleted: true }) ?? refuse('sheet-not-found'));
 
 	const names = references.names();
 	const records = names.map(({ at }) =>
@@ -162,6 +160,7 @@ function retarget(
 	const local = new Set(
 		names.filter((name) => name.sheet === from).map((name) => name.name.toLowerCase()),
 	);
+	const leading = new Set([...own, ...spans]);
 	const copied = new Set<number>();
 	for (const name of names) if (name.sheet === from && !name.macro) copied.add(name.index);
 	// Workbook names that lead to the sheet, directly or through another such name.
@@ -176,7 +175,7 @@ function retarget(
 						? copied.has(view.getUint32(at + 1, true))
 						: base === 0x39
 							? self.has(view.getUint16(at + 1, true)) && copied.has(view.getUint16(at + 3, true))
-							: base >= 0x3a && base <= 0x3d && own.has(view.getUint16(at + 1, true));
+							: base >= 0x3a && base <= 0x3d && leading.has(view.getUint16(at + 1, true));
 				if (!leads || copied.has(index)) return;
 				copied.add(index);
 				grown = true;
@@ -191,8 +190,11 @@ function retarget(
 		} else if (base === 0x39 && self.has(view.getUint16(at + 1, true))) {
 			const name = next.get(view.getUint16(at + 3, true));
 			if (name !== undefined) view.setUint16(at + 3, name, true);
-		} else if (base >= 0x3a && base <= 0x3d && own.has(view.getUint16(at + 1, true)))
-			view.setUint16(at + 1, sheet(), true);
+		} else if (base >= 0x3a && base <= 0x3d) {
+			const used = view.getUint16(at + 1, true);
+			if (own.has(used)) view.setUint16(at + 1, sheet(), true);
+			else if (cut.has(used)) view.setUint16(at + 1, none(), true);
+		}
 	};
 	const added: XlsRec[] = [];
 	for (const index of copied) {
@@ -226,6 +228,7 @@ function copyDrawings(editor: XlsWorkbookEditor, records: XlsRec[]): void {
 			list.splice(list.indexOf(host[at]!), end + 1 - at, ...inner);
 		}
 		renumberShapes(drawing, group);
+		copyObjectData(editor, drawing);
 		drawing.write();
 	};
 	renumber(records);

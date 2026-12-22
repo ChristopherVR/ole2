@@ -29,9 +29,10 @@ function plainLine(list: readonly ChartNode[] | undefined): ChartNode | undefine
 	return line && line.rec.data.length >= 12 && (!area || field(area, 10) & 1) ? line : undefined;
 }
 
-export function readLineXml(list: readonly ChartNode[] | undefined): string | undefined {
+/** `context` is the element of the parent the stream is for, such as the gridlines (1) of an axis. */
+export function readLineXml(list: readonly ChartNode[] | undefined, context = 0): string | undefined {
 	const line = plainLine(list);
-	const stream = line && list?.find((item) => item.rec.op === CH.shapeProperties && field(item, 12) === 0);
+	const stream = line && list?.find((item) => item.rec.op === CH.shapeProperties && field(item, 12) === context);
 	if (!stream || stream.rec.data.length < 25) return undefined;
 	if (viewOf(stream.rec.data).getUint32(16, true) !== lineChecksum(line)) return undefined;
 	const bytes = nodeData(stream).subarray(24, 24 + 4096);
@@ -41,7 +42,7 @@ export function readLineXml(list: readonly ChartNode[] | undefined): string | un
 }
 
 /** Undefined when the line cannot have an exact colour. */
-export function lineXml(list: readonly ChartNode[], rgb: string): ChartNode | undefined {
+export function lineXml(list: readonly ChartNode[], rgb: string, context = 0): ChartNode | undefined {
 	const line = plainLine(list);
 	const dash = line && DASHES[field(line, 4)];
 	if (!line || dash === undefined || field(line, 8) & 1) return undefined;
@@ -55,7 +56,9 @@ export function lineXml(list: readonly ChartNode[], rgb: string): ChartNode | un
 		CH.shapeProperties,
 		new ByteWriter()
 			.u16(CH.shapeProperties)
-			.bytes(new Uint8Array(14))
+			.bytes(new Uint8Array(10))
+			.u16(context)
+			.u16(0)
 			.u32(lineChecksum(line))
 			.u32(xml.length)
 			.chars(xml, false),

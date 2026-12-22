@@ -36,6 +36,7 @@ import {
 	type XlsSubstream,
 } from './legacy-excel-stream-model.js';
 import { XlsStyleEditor, type XlsFontPatch, type XlsStylePatch } from './legacy-excel-style-editor.js';
+import { XlsStorages } from './legacy-excel-storages.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';
 import type { XlsCellValue, XlsRange } from './legacy-excel-workbook-types.js';
 
@@ -79,6 +80,8 @@ export function checkRange(range: XlsRange): XlsRange {
 export class XlsWorkbookEditor {
 	readonly stream: XlsStreamModel;
 	readonly references: XlsReferenceTables;
+	/** Files of embedded objects, ActiveX data and the macro project. */
+	readonly storages: XlsStorages;
 	#styles: XlsStyleEditor | undefined;
 	#sst: XlsSstEditor | undefined;
 	readonly #tables = new Map<XlsSubstream, XlsCellTable>();
@@ -86,7 +89,9 @@ export class XlsWorkbookEditor {
 	readonly #changed = new Set<XlsSubstream>();
 	#recalculate = false;
 
-	constructor(workbook: Uint8Array) {
+	/** `container` is the file the stream belongs to; without it, embedded objects cannot be changed. */
+	constructor(workbook: Uint8Array, container?: Uint8Array) {
+		this.storages = new XlsStorages(container ?? new Uint8Array());
 		this.stream = parseXlsStream(workbook);
 		this.references = new XlsReferenceTables(this.stream);
 	}
