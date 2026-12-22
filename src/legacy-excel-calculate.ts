@@ -12,6 +12,7 @@ import { errorOf, isError, Matrix, XlsUncalculated, type Scalar } from './legacy
 import { FORMULA, inRange, refU, type CellItem } from './legacy-excel-cell-table.js';
 import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
+import { externalBooks } from './legacy-excel-external-books.js';
 import { joinRecord, refuse, viewOf } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsCellValue, XlsRange, XlsWorkbook } from './legacy-excel-workbook-types.js';
@@ -217,15 +218,44 @@ function functionNames(editor: XlsWorkbookEditor): Resolver {
 	};
 }
 
-function links(editor: XlsWorkbookEditor): Pick<CalcWorkbook, 'xti'> {
+/** Reads areas from the cached cells of other workbooks. */
+function externalCache(editor: XlsWorkbookEditor): (sheet: string) => ((area: XlsRange) => Matrix) | undefined {
+	const sheets = new Map<string, Map<number, XlsCellValue>>();
+	for (const { index, book } of externalBooks(editor.stream.globals))
+		book.sheets.forEach(({ cells }, sheet) => {
+			if (!cells) return;
+			const values = new Map(cells.map(({ row, col, value }) => [row * 256 + col, value]));
+			sheets.set(`${index}:${sheet}`, values);
+		});
+	return (sheet) => {
+		const values = sheets.get(sheet);
+		return (
+			values &&
+			(({ firstRow, lastRow, firstCol, lastCol }) =>
+				Matrix.of(lastRow - firstRow + 1, lastCol - firstCol + 1, (r, c) => {
+					const value = values.get((firstRow + r) * 256 + firstCol + c) ?? null;
+					return typeof value === 'object' && value ? errorOf(value.error) : value;
+				}))
+		);
+	};
+}
+
+function links(editor: XlsWorkbookEditor): Pick<CalcWorkbook, 'xti' | 'external'> {
 	const xtis = editor.references.xtis();
 	const self = editor.references.selfXtis();
+	const cache = externalCache(editor);
 	return {
 		xti: (index) => {
 			const item = xtis[index];
 			if (!item || !self.has(index)) return undefined;
 			if (item.first === 0xffff) return 'deleted';
 			return { first: Math.min(item.first, item.last), last: Math.max(item.first, item.last) };
+		},
+		external: (index, area) => {
+			const item = xtis[index];
+			// Excel has no 3-D references into other workbooks.
+			if (!item || item.first !== item.last) return undefined;
+			return cache(`${item.book}:${item.first}`)?.(area);
 		},
 	};
 }

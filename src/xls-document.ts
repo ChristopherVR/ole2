@@ -18,10 +18,11 @@ import { addConditionalFormat, addDataValidation, removeConditionalFormat, remov
 import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { calculateWorkbook, type XlsCalculationOptions, type XlsCalculationResult } from './legacy-excel-calculate.js';
+import { setExternalCells } from './legacy-excel-external-books.js';
 import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
-import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
+import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
 
 export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
@@ -470,6 +471,13 @@ export class XlsDocument extends Ole2DocumentBase {
    this.#edit({ names: true }, true, editor => { editor.references.define(name, formula, { sheet, hidden }); editor.recalculate(); },
     next => next.names.some(item => item.name.toLowerCase() === name.toLowerCase() && item.localSheet === sheet && item.formula !== undefined));
   });
+ }
+ /**
+  * Sets the values that the file keeps of a sheet in another workbook. `path` is a path or URL, or the name
+  * of a book in `workbook.externalBooks`; both are added when unknown. The sheet's earlier values are dropped.
+  */
+ setExternalCells(path: string, sheet: string, cells: readonly XlsExternalCell[]): void {
+  this.#exclusive(() => { const copy = cells.map(cell => ({ ...cell })); this.#edit({ externalCells: true }, true, editor => setExternalCells(editor.stream.globals, path, sheet, copy)); });
  }
  /** Removes a defined name that no formula uses. */
  removeName(name: string, options: { sheet?: number } = {}): void {

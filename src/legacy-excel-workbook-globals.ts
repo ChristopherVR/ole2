@@ -7,6 +7,7 @@
  * @module legacy-excel-workbook-globals
  */
 import { decodeFormula, quoteSheetName, type PtgContext } from './legacy-excel-workbook-ptg.js';
+import { readExternalBooks } from './legacy-excel-external-books.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { parseSharedStrings } from './legacy-excel-workbook-sst.js';
 import {
@@ -20,6 +21,7 @@ import {
 } from './legacy-excel-workbook-styles.js';
 import {
 	XlsReadError,
+	type XlsExternalBook,
 	type XlsFont,
 	type XlsName,
 	type XlsSheetKind,
@@ -43,6 +45,8 @@ export const RT = {
 	PALETTE: 0x0092,
 	BOUNDSHEET: 0x0085,
 	SUPBOOK: 0x01ae,
+	XCT: 0x0059,
+	CRN: 0x005a,
 	EXTERNNAME: 0x0023,
 	EXTERNSHEET: 0x0017,
 	NAME: 0x0018,
@@ -77,6 +81,7 @@ export interface XlsGlobals {
 	numberFormats: Map<number, string>;
 	palette: string[];
 	names: XlsName[];
+	externalBooks: XlsExternalBook[];
 	date1904: boolean;
 	activeSheet: number;
 	codepage?: number;
@@ -163,6 +168,12 @@ function sheetRange(first: string, last: string): string {
 	return plain ? `${first}:${last}` : `'${`${first}:${last}`.replace(/'/g, "''")}'`;
 }
 
+function* externalRecords(records: readonly XlsRecord[]): Generator<{ op: number; data: Uint8Array }> {
+	for (const record of records)
+		if ([RT.SUPBOOK, RT.XCT, RT.CRN].includes(record.opcode as typeof RT.SUPBOOK))
+			yield { op: record.opcode, data: joinedData(record) };
+}
+
 /** Parse the globals substream records (from its `BOF` to its `EOF`). */
 export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 	const first = records[0];
@@ -198,6 +209,7 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 		numberFormats,
 		palette,
 		names: [],
+		externalBooks: readExternalBooks(externalRecords(globals)).map(({ book }) => book),
 		date1904: false,
 		activeSheet: 0,
 		structureLocked: false,

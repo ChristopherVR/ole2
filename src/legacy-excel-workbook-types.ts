@@ -460,6 +460,21 @@ export interface XlsSheet {
 	unsupported: string[];
 }
 
+/** A cell value of another workbook, as Excel last read it. */
+export interface XlsExternalCell {
+	row: number;
+	col: number;
+	value: XlsCellValue;
+}
+
+/** Another workbook that formulas refer to. */
+export interface XlsExternalBook {
+	/** Absolute path or URL, or a path relative to this workbook. */
+	path: string;
+	/** `cells` is absent when the file keeps no values of the sheet. */
+	sheets: { name: string; cells?: XlsExternalCell[] }[];
+}
+
 export interface XlsWorkbook {
 	/** 8 for Excel 97-2003, 5 for Excel 5.0/95. */
 	biffVersion: 8 | 5;
@@ -473,6 +488,8 @@ export interface XlsWorkbook {
 	/** The effective 64-entry palette (`RRGGBB`), `PALETTE` overrides applied. */
 	palette: string[];
 	names: XlsName[];
+	/** Other workbooks that formulas refer to; absent when there are none. */
+	externalBooks?: XlsExternalBook[];
 	/** Zero-based index of the active sheet (`WINDOW1`). */
 	activeSheet: number;
 	/** `CODEPAGE`, when present. */

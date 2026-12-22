@@ -19,6 +19,8 @@ export interface DeclaredChange {
 	/** New position of each earlier sheet, undefined for a removed one. */
 	order?: readonly (number | undefined)[];
 	names?: boolean;
+	/** Cached cells of other workbooks may differ. */
+	externalCells?: boolean;
 	activeSheet?: boolean;
 	/** Tab selection may differ on every sheet. */
 	views?: boolean;
@@ -92,6 +94,14 @@ export function unrelatedChange(
 		if (after.numberFormats.get(id) !== code) return 'numberFormats';
 	if (before.date1904 !== after.date1904) return 'date1904';
 	if (!change.activeSheet && order[before.activeSheet] !== after.activeSheet) return 'activeSheet';
+	// Formulas can add books and sheets, but not change the known ones.
+	for (const [index, book] of (before.externalBooks ?? []).entries()) {
+		const next = after.externalBooks?.[index];
+		const known = next && { path: next.path, sheets: next.sheets.slice(0, book.sheets.length) };
+		const cells = (key: string, value: unknown): unknown =>
+			key === 'cells' && change.externalCells ? undefined : value;
+		if (JSON.stringify(known, cells) !== JSON.stringify(book, cells)) return 'externalBooks';
+	}
 	if (!change.names) {
 		// Hidden `_xlfn.` names are added when a formula uses a newer function.
 		const visible = (book: XlsWorkbook, moved: boolean) =>

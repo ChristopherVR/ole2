@@ -112,6 +112,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 		numberFormats: globals.numberFormats,
 		palette: globals.palette,
 		names: globals.names,
+		...(globals.externalBooks.length ? { externalBooks: globals.externalBooks } : {}),
 		activeSheet: globals.activeSheet,
 		...(globals.codepage === undefined ? {} : { codepage: globals.codepage }),
 		structureLocked: globals.structureLocked,

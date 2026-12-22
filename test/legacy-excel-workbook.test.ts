@@ -214,7 +214,18 @@ describe('readXlsWorkbook: formatting and sheet layout', () => {
 			},
 		]);
 		expect(sheet?.comments).toEqual([
-			{ row: 5, col: 0, author: 'Author', text: 'Reviewed by QA', visible: false },
+			{
+				row: 5,
+				col: 0,
+				author: 'Author',
+				text: 'Reviewed by QA',
+				visible: false,
+				richText: [{ start: 0, font: expect.any(Number) }],
+				horizontal: 'left',
+				vertical: 'top',
+				fill: expect.objectContaining({ index: 80 }),
+				anchor: expect.objectContaining({ placement: 'free' }),
+			},
 		]);
 	});
 });

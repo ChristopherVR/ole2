@@ -47,7 +47,16 @@ Formula text uses English function names, commas and A1 references, as Excel's `
 
 Setting a formula does not calculate it. A formula without a supplied value stores 0. `document.recalculationRequired` reports that saved results may be stale. Files whose cells were written by the general path are marked so that Excel recalculates them on opening. The byte-minimal path leaves that mark alone; call `document.requestRecalculation()` to set it.
 
-Refused with a `formula` reason: unknown functions, names or sheets, external workbook references, R1C1 and structured references, rows or columns outside 65,536 × 256.
+A formula can refer to another workbook as `[Book.xls]Sheet1!A1`, with a folder or URL in front of the bracket if it is not in the same folder: `'C:\data\[Book.xls]My sheet'!A1`. The file keeps the values that Excel last read from there. `workbook.externalBooks` lists them, and `setExternalCells` replaces them:
+
+```ts
+sheet.setFormula(0, 0, "'[Prices.xls]List'!B2*2");
+document.setExternalCells('Prices.xls', 'List', [{ row: 1, col: 1, value: 2.5 }]);
+```
+
+Without stored values, Excel shows `#REF!` until the user updates the links. This package never opens the other workbook.
+
+Refused with a `formula` reason: unknown functions, names or sheets, names of another workbook, R1C1 and structured references, rows or columns outside 65,536 × 256.
 
 ## Calculation
 
