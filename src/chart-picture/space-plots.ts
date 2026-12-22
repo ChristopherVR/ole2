@@ -114,7 +114,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 	const percent = grouping === 'percent';
 	const bands = surface ? surfaceBands(p) : undefined;
 	const [low, high] = reachOf(stacked.flatMap(({ to }) => to));
-	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, flat ? outer.w / 2 : outer.h * 0.7), axes.value);
+	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, flat ? outer.w / 2 : outer.h * 0.7, percent), axes.value);
 
 	// Width, height and depth in units of one category.
 	const between = !surface && !(axes.category?.betweenCategories === false || (type === 'area' && axes.category?.betweenCategories !== true));
