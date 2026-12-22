@@ -7,6 +7,7 @@
  */
 import { compileFormula } from './legacy-excel-formula-compile.js';
 import { inRange } from './legacy-excel-cell-table.js';
+import { topParameters, writeVisuals } from './legacy-excel-condition-visuals.js';
 import { insertTail, replaceTail } from './legacy-excel-layout-edit.js';
 import {
 	ByteWriter,
@@ -343,15 +344,26 @@ function validationRanges({ data }: XlsRec): XlsRange[] {
 
 export type XlsConditionalRuleInput = Pick<
 	XlsConditionalRule,
-	'operator' | 'formula1' | 'formula2' | 'priority'
-> & { type: 'cellIs' | 'expression'; style: XlsDifferentialStyle; stopIfTrue?: boolean };
+	| 'type'
+	| 'operator'
+	| 'formula1'
+	| 'formula2'
+	| 'priority'
+	| 'colorScale'
+	| 'dataBar'
+	| 'iconSet'
+	| 'top10'
+> & {
+	/** For `cellIs`, `expression` and `top10`; the other types have no style. */
+	style?: XlsDifferentialStyle;
+	stopIfTrue?: boolean;
+};
 
 /** `DXFN` with the full colours the palette cannot hold. */
 function differentialStyle(
 	editor: XlsWorkbookEditor,
 	style: XlsDifferentialStyle,
 ): { dxf: Uint8Array; full: [number, Uint8Array][] } {
-	if (style.numFmt !== undefined) refuse('conditional-number-format-not-supported');
 	const full: [number, Uint8Array][] = [];
 	const color = (input: XlsColorInput, automatic: number, type: number): number => {
 		const encoded: EncodedColor = editor.styles.color(input, automatic);
@@ -361,8 +373,18 @@ function differentialStyle(
 	// Every "not included" bit starts set; the reserved ones as Excel writes them.
 	let flags = 0x803fffff;
 	const body = new ByteWriter();
-	const { font, fill, border } = style;
+	const { font, fill, border, numFmt } = style;
 	const invalid = (): never => refuse('invalid-style');
+	if (numFmt !== undefined) {
+		if (typeof numFmt !== 'string' || !numFmt || numFmt.length > 255) invalid();
+		flags = (flags | (1 << 25)) & ~(1 << 19);
+		const wide = needsWide(numFmt);
+		body
+			.u16(5 + numFmt.length * (wide ? 2 : 1))
+			.u16(numFmt.length)
+			.u8(wide ? 1 : 0)
+			.chars(numFmt, wide);
+	}
 	if (font) {
 		flags |= 1 << 26;
 		const { bold, italic, underline, strike } = font;
@@ -423,9 +445,43 @@ function differentialStyle(
 					((back ? color(back, 65, 5) & 0x7f : 0x41) << 7),
 			);
 	}
-	const dxf = new ByteWriter().u32(flags >>> 0).u16(0x8002).bytes(body.done()).done();
+	const dxf = new ByteWriter().u32(flags >>> 0).u16(numFmt === undefined ? 0x8002 : 0x8003).bytes(body.done()).done();
 	return { dxf, full };
 }
+
+/** `DXFN12`: the differential style with its size and full colours. */
+function extendedStyle({ dxf, full }: ReturnType<typeof differentialStyle>): Uint8Array {
+	const out = new ByteWriter();
+	const size = 8 + full.reduce((sum, [, value]) => sum + 4 + value.length, 0);
+	out.u32(dxf.length + (full.length ? size : 0)).bytes(dxf);
+	if (full.length) out.u16(0).u16(0xffff).u16(0).u16(full.length);
+	for (const [type, value] of full)
+		out
+			.u16(type)
+			.u16(value.length + 4)
+			.bytes(value);
+	return out.done();
+}
+
+/** Tokens of a formula whose references are all absolute. */
+function fixedFormula(
+	editor: XlsWorkbookEditor,
+	tab: number,
+	formula: string,
+	reason = 'relative-reference-in-rule-value',
+): Uint8Array {
+	const [first, second] = [0, 1].map((at) =>
+		ruleFormula(editor, tab, 'condition', formula, [
+			{ firstRow: at, lastRow: at, firstCol: at, lastCol: at },
+		]),
+	) as [Uint8Array, Uint8Array];
+	if (first.join() !== second.join()) refuse(reason);
+	return first;
+}
+
+const CONDITION_TYPES = ['cellIs', 'expression', 'colorScale', 'dataBar', 'top10', 'iconSet'];
+/** `icfTemplate` by condition type. */
+const TEMPLATES = [0, 1, 2, 3, 5, 4];
 
 const conditionId = (record: XlsRec): number =>
 	viewOf(record.data).getUint16(record.op === CONDFMT ? 2 : 14, true) >>> 1;
@@ -450,21 +506,69 @@ export function addConditionalFormat(
 		firstCol: Math.min(...area.map((range) => range.firstCol)),
 		lastCol: Math.max(...area.map((range) => range.lastCol)),
 	};
-	const head = refBytes(new ByteWriter().u16(rules.length).u16(id << 1), bound);
-	const group = [rec(CONDFMT, sqref(head, area).done())];
+	// A `CF` holds neither number formats nor the rule types of Excel 2007.
+	const modern = rules.some(
+		(rule) => !['cellIs', 'expression'].includes(rule.type) || rule.style?.numFmt !== undefined,
+	);
+	const head = modern ? refBytes(new ByteWriter().u16(CONDFMT12).u16(1), bound) : new ByteWriter();
+	refBytes(head.u16(rules.length).u16(id << 1), bound);
+	const group = [rec(modern ? CONDFMT12 : CONDFMT, sqref(head, area).done())];
 	const details: XlsRec[] = [];
 	let next = highestPriority(editor, tab);
 	rules.forEach((rule, index) => {
 		const cellIs = rule.type === 'cellIs';
 		const operator = cellIs ? XLS_COMPARISONS.indexOf(rule.operator ?? 'equal') + 1 : 0;
-		if ((!cellIs && rule.type !== 'expression') || (cellIs && operator === 0)) refuse('invalid-rule');
+		const type = CONDITION_TYPES.indexOf(rule.type) + 1;
+		if (type === 0 || (cellIs && operator === 0)) refuse('invalid-rule');
 		const two = cellIs && operator < 3;
-		if (rule.formula1 === undefined || (rule.formula2 !== undefined) !== two) refuse('invalid-rule');
+		if ((rule.formula1 === undefined) !== type > 2 || (rule.formula2 !== undefined) !== two) refuse('invalid-rule');
 		const first = ruleFormula(editor, tab, 'condition', rule.formula1, area);
 		const second = ruleFormula(editor, tab, 'condition', rule.formula2, area);
 		const priority = rule.priority ?? ++next;
 		if (!Number.isInteger(priority) || priority < 1 || priority > 0xffff) refuse('invalid-rule');
-		const { dxf, full } = differentialStyle(editor, rule.style ?? {});
+		const styled = type < 3 || type === 5;
+		if (!styled && (rule.style || rule.stopIfTrue)) refuse('rule-type-without-style');
+		const style = differentialStyle(editor, rule.style ?? {});
+		const stop = flag(rule.stopIfTrue, styled) ? 0x02 : 0;
+		if (modern) {
+			// Excel drops such a rule when it opens the file, even one that it wrote itself.
+			if (rule.formula2 !== undefined)
+				fixedFormula(editor, tab, rule.formula2, 'relative-second-formula-with-number-format');
+			const settings =
+				type > 2
+					? writeVisuals(rule, {
+							color: (input) => editor.styles.color(input, 64),
+							formula: (text) => fixedFormula(editor, tab, text),
+						})
+					: new Uint8Array();
+			const parameters = new Uint8Array(16);
+			if (rule.top10 && type === 5) parameters.set(topParameters(rule.top10));
+			const { data } = rec(
+				CF12,
+				new ByteWriter()
+					.u16(CF12)
+					.bytes(new Uint8Array(10))
+					.u8(type)
+					.u8(operator)
+					.u16(first.length)
+					.u16(second.length)
+					.bytes(styled ? extendedStyle(style) : new Uint8Array(6))
+					.bytes(first)
+					.bytes(second)
+					.u16(0)
+					.u8(stop)
+					.u16(priority)
+					.u16(TEMPLATES[type - 1]!)
+					.u8(16)
+					.bytes(parameters)
+					.bytes(settings)
+					.done(),
+			);
+			if (data.length > MAX_RECORD_DATA) refuse('rule-too-long');
+			group.push({ op: CF12, data });
+			return;
+		}
+		const { dxf, full } = style;
 		group.push(
 			rec(
 				CF,
@@ -486,17 +590,9 @@ export function addConditionalFormat(
 			.u8(operator)
 			.u8(cellIs ? 0 : 1)
 			.u16(priority)
-			.u8(flag(rule.stopIfTrue, true) ? 0x02 : 0)
+			.u8(stop)
 			.u8(full.length ? 1 : 0);
-		if (full.length) {
-			const size = 8 + full.reduce((sum, [, value]) => sum + 4 + value.length, 0);
-			out.u32(dxf.length + size).bytes(dxf).u16(0).u16(0xffff).u16(0).u16(full.length);
-			for (const [type, value] of full)
-				out
-					.u16(type)
-					.u16(value.length + 4)
-					.bytes(value);
-		}
+		if (full.length) out.bytes(extendedStyle(style));
 		details.push(rec(CFEX, out.u8(16).bytes(new Uint8Array(16)).done()));
 	});
 	// `CFEX` records follow every group of the sheet.

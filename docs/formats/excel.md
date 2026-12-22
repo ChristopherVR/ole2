@@ -128,13 +128,28 @@ sheet.addConditionalFormat([b2], [
     style: { font: { bold: true }, fill: { pattern: 'solid', fg: { rgb: 'FFC7CE' } } },
   },
 ]);
+sheet.addConditionalFormat([{ firstRow: 0, lastRow: 9, firstCol: 2, lastCol: 2 }], [
+  {
+    type: 'colorScale',
+    colorScale: [
+      { at: { type: 'min' }, color: { rgb: 'F8696B' } },
+      { at: { type: 'percentile', value: 50 }, color: { rgb: 'FFEB84' } },
+      { at: { type: 'max' }, color: { rgb: '63BE7B' } },
+    ],
+  },
+  { type: 'dataBar', dataBar: { color: { rgb: '638EC6' }, max: { type: 'number', value: 100 } } },
+  { type: 'iconSet', iconSet: { icons: '3TrafficLights1', reverse: true } },
+]);
 sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 ```
 
 - Relative references in rule formulas read from the first cell of the first range. BIFF8 does not allow references to other sheets here; use a defined name.
 - A cell has at most one validation rule. Overlapping rules are refused.
-- A conditional format group holds up to three `cellIs` or `expression` rules. Their styles can set font style and colour, borders and fill.
-- Colour scales, data bars, icon sets and top-10 rules are identified in `rule.type` and can be removed, but their settings are neither decoded nor written.
+- A conditional format group holds up to three rules. `cellIs`, `expression` and `top10` rules have a style with font style and colour, borders, fill and number format. `colorScale`, `dataBar` and `iconSet` rules take their settings in the property of the same name.
+- Colour scales, data bars, icon sets, top-10 rules and number formats exist in Excel 2007 and later. Excel 2003 ignores groups that hold them.
+- Rules such as "above average" or "duplicate values" are stored as `expression` rules. `rule.preset` tells which one Excel shows; the property is not written.
+- References in the values of colour scales, data bars and icon sets must be absolute.
+- A `between` rule in a group with number formats needs an absolute `formula2`, because Excel drops the rule otherwise.
 - A changed comment keeps its box and font; formatting runs inside the text are dropped. A new one gets Excel's default box beside the cell.
 - A hyperlink does not change the text or style of its cell.
 

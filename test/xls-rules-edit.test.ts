@@ -2,13 +2,11 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseXls } from '../src/ole2-document.js';
 import type { XlsRange } from '../src/legacy-excel-workbook-types.js';
-import type { XlsDocument, XlsSheetNode } from '../src/xls-document.js';
+import type { XlsConditionalRuleInput, XlsDocument, XlsSheetNode } from '../src/xls-document.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
-const load = (): XlsDocument =>
-	parseXls(
-		new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-editing.xls', import.meta.url))),
-	);
+const load = (name = 'workbook-editing.xls'): XlsDocument =>
+	parseXls(new Uint8Array(readFileSync(new URL(`./fixtures/xls/${name}`, import.meta.url))));
 const area = (firstRow: number, firstCol: number, lastRow = firstRow, lastCol = firstCol): XlsRange => ({
 	firstRow,
 	lastRow,
@@ -242,6 +240,128 @@ describe('XLS conditional formats', () => {
 		}
 	});
 
+	it('reads colour scales, data bars, icon sets, top rules and number formats', () => {
+		const rules = load('workbook-conditions.xls').sheets[0]!.conditionalFormats.map(({ rules }) => rules);
+		expect(rules.map((list) => list.length)).toEqual([...new Array<number>(12).fill(1), 2]);
+		expect(rules.map((list) => list.at(-1))).toMatchObject([
+			{
+				type: 'colorScale',
+				colorScale: [
+					{ at: { type: 'min' }, color: { rgb: 'FF7128' } },
+					{ at: { type: 'max' }, color: { rgb: 'FFEF9C' } },
+				],
+			},
+			{
+				colorScale: [
+					{ at: { type: 'number', value: 2 }, color: { rgb: 'FF0000' } },
+					{ at: { type: 'percentile', value: 40 }, color: { theme: 4 } },
+					{ at: { type: 'formula', formula: 'Rules!$A$1*2' } },
+				],
+			},
+			{
+				type: 'dataBar',
+				dataBar: {
+					color: { rgb: '996633' },
+					min: { type: 'min' },
+					max: { type: 'max' },
+					showValue: true,
+					minLength: 0,
+					maxLength: 100,
+				},
+			},
+			{
+				dataBar: {
+					min: { type: 'number', value: 3 },
+					max: { type: 'percent', value: 90 },
+					showValue: false,
+					minLength: 5,
+					maxLength: 80,
+				},
+			},
+			{
+				type: 'iconSet',
+				iconSet: {
+					icons: '3TrafficLights1',
+					showValue: true,
+					reverse: false,
+					thresholds: [
+						{ at: { type: 'percent', value: 33 }, orEqual: true },
+						{ at: { type: 'percent', value: 67 }, orEqual: true },
+					],
+				},
+			},
+			{
+				iconSet: {
+					icons: '5Quarters',
+					showValue: false,
+					reverse: true,
+					thresholds: [{ at: { type: 'number', value: 3 }, orEqual: false }, {}, {}, {}],
+				},
+			},
+			{ type: 'top10', top10: { rank: 3, percent: false, bottom: false }, style: { fill: {} } },
+			{ type: 'top10', top10: { rank: 20, percent: true, bottom: true } },
+			{ type: 'expression', preset: 'aboveAverage' },
+			{ type: 'expression', preset: 'duplicateValues' },
+			{ type: 'cellIs', style: { numFmt: expect.stringMatching(/^"x".*0\.000$/), font: { bold: true } } },
+			{ type: 'cellIs', style: { numFmt: '0.00%' } },
+			{ type: 'colorScale' },
+		]);
+	});
+
+	it('writes what it reads of them', () => {
+		const document = load('workbook-conditions.xls');
+		const sheet = document.sheets[0]!;
+		const groups = sheet.conditionalFormats;
+		const plain = (list: typeof groups) =>
+			list.map(({ rules }) =>
+				rules.map(({ priority, preset, formula1, ...rule }) => ({
+					...rule,
+					...(rule.type === 'top10' ? {} : { formula1 }),
+				})),
+			);
+		for (const { ranges, rules } of groups)
+			sheet.addConditionalFormat(
+				ranges,
+				rules.map(({ priority, preset, ...rule }) => {
+					const { formula1, ...rest } = rule;
+					const text = JSON.stringify(rule.type === 'top10' ? rest : rule);
+					return JSON.parse(text.replaceAll('Rules!', '')) as XlsConditionalRuleInput;
+				}),
+			);
+		const added = sheet.conditionalFormats.slice(groups.length);
+		const own = JSON.stringify(plain(groups)).replaceAll('Rules!', '');
+		// A colour that the palette holds is read with its index.
+		const text = JSON.stringify(plain(added)).replace(/"index":\d+,"rgb"/g, '"rgb"');
+		expect(text).toBe(own.replace(/"index":\d+,"rgb"/g, '"rgb"'));
+		const bytes = document.serialize();
+		checkXlsPointers(bytes);
+		expect(parseXls(bytes).workbook).toEqual(document.workbook);
+		while (sheet.conditionalFormats.length) sheet.removeConditionalFormat(0);
+		document.serialize();
+	});
+
+	it('runs the example of the Excel guide', () => {
+		const document = load();
+		const sheet = document.sheets[0]!;
+		sheet.addConditionalFormat(
+			[{ firstRow: 0, lastRow: 9, firstCol: 2, lastCol: 2 }],
+			[
+				{
+					type: 'colorScale',
+					colorScale: [
+						{ at: { type: 'min' }, color: { rgb: 'F8696B' } },
+						{ at: { type: 'percentile', value: 50 }, color: { rgb: 'FFEB84' } },
+						{ at: { type: 'max' }, color: { rgb: '63BE7B' } },
+					],
+				},
+				{ type: 'dataBar', dataBar: { color: { rgb: '638EC6' }, max: { type: 'number', value: 100 } } },
+				{ type: 'iconSet', iconSet: { icons: '3TrafficLights1', reverse: true } },
+			],
+		);
+		expect(sheet.conditionalFormats.at(-1)!.rules[2]!.iconSet!.thresholds).toHaveLength(2);
+		reopen(document);
+	});
+
 	it('refuses invalid rules', () => {
 		const document = load();
 		const sheet = document.sheets[EXTRAS]!;
@@ -254,11 +374,31 @@ describe('XLS conditional formats', () => {
 			() => sheet.addConditionalFormat(at, [{ ...rule, formula1: 'NOPE(' }]),
 			'formula',
 		);
+		const between = { type: 'cellIs', operator: 'between', formula1: '1', style: { numFmt: '0.0' } } as const;
 		refuses(
 			document,
-			() => sheet.addConditionalFormat(at, [{ ...rule, style: { numFmt: '0' } }]),
-			'number-format',
+			() => sheet.addConditionalFormat(at, [{ ...between, formula2: 'B42' }]),
+			'relative-second-formula-with-number-format',
 		);
+		const low = { at: { type: 'min' }, color: { rgb: 'FFFFFF' } } as const;
+		for (const [invalid, reason] of [
+			[{ type: 'colorScale', colorScale: [low] }, 'invalid-rule'],
+			[{ type: 'colorScale', colorScale: [low, low] }, 'invalid-rule'],
+			[{ type: 'colorScale' }, 'invalid-rule'],
+			[
+				{
+					type: 'colorScale',
+					colorScale: [low, { at: { type: 'formula', formula: 'A1' }, color: { index: 10 } }],
+				},
+				'relative-reference-in-rule-value',
+			],
+			[{ type: 'dataBar', dataBar: { color: { index: 10 }, minLength: 50, maxLength: 40 } }, 'invalid-rule'],
+			[{ type: 'dataBar', dataBar: { color: { index: 10 } }, style: {} }, 'rule-type-without-style'],
+			[{ type: 'iconSet', iconSet: { icons: '4Rating', thresholds: [] } }, 'invalid-rule'],
+			[{ type: 'top10', top10: { rank: 101, percent: true } }, 'invalid-rule'],
+			[{ type: 'top10', top10: { rank: 1 }, formula1: '1' }, 'invalid-rule'],
+		] as const)
+			refuses(document, () => sheet.addConditionalFormat(at, [invalid as XlsConditionalRuleInput]), reason);
 		refuses(document, () => sheet.removeConditionalFormat(5), 'rule-not-found');
 	});
 });

@@ -295,9 +295,6 @@ export function parseSheet(
 	const { validations, formats } = rules.finish();
 	sheet.dataValidations = validations;
 	sheet.conditionalFormats = formats;
-	const partial = ['colorScale', 'dataBar', 'iconSet'];
-	if (formats.some((format) => format.rules.some((rule) => partial.includes(rule.type))))
-		addUnique(sheet.unsupported, 'conditional formatting');
 	for (const note of notes) {
 		sheet.comments.push({
 			row: note.row,
