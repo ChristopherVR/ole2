@@ -6,7 +6,10 @@
  * @module pub/publisher98-shapes
  */
 
-import { joinBytes, PubFormatError, u16, utf16Of, viewOf } from './fields.js';
+import { FT, joinBytes, parseBlock, PubFormatError, u16, utf16Of, viewOf, type PubField } from './fields.js';
+import { decodeControl, type PubFormControl } from './form-controls.js';
+import { readReference } from './object-reference.js';
+import { holdsDrawing } from './publisher98-drawing.js';
 import type { Pub98Arrow, Pub98Cell, Pub98Line, Pub98Shape, Pub98ShapeType, Pub98Table } from './publisher98-types.js';
 import type { PubQuill } from './quill.js';
 import type { PubColor } from './text-format.js';
@@ -17,11 +20,11 @@ const FIRST = 256;
 const MAX_DEPTH = 32;
 /** Record types. */
 export const T = {
-	picture: 0x02, line: 0x04, rectangle: 0x05, shape: 0x06, ellipse: 0x07, textBox: 0x08, table: 0x0a, group: 0x0f,
-	page: 0x14, document: 0x15, pictureData: 0x21, settings: 0x33, publication: 0x47, cellLooks: 0x4e, cells: 0x4f, description: 0x55,
+	picture: 0x02, object: 0x03, line: 0x04, rectangle: 0x05, shape: 0x06, ellipse: 0x07, textBox: 0x08, control: 0x09, table: 0x0a, group: 0x0f,
+	page: 0x14, document: 0x15, borderArt: 0x1f, pictureData: 0x21, reference: 0x22, settings: 0x33, publication: 0x47, cellLooks: 0x4e, cells: 0x4f, description: 0x55,
 } as const;
 const SHAPES: Readonly<Record<number, Pub98ShapeType>> = {
-	[T.picture]: 'picture', [T.line]: 'line', [T.rectangle]: 'rectangle', [T.shape]: 'shape', [T.ellipse]: 'ellipse', [T.textBox]: 'textBox', [T.table]: 'table', [T.group]: 'group',
+	[T.picture]: 'picture', [T.line]: 'line', [T.rectangle]: 'rectangle', [T.shape]: 'shape', [T.ellipse]: 'ellipse', [T.textBox]: 'textBox', [T.table]: 'table', [T.group]: 'group', [T.object]: 'object', [T.control]: 'formControl',
 };
 
 export interface Item {
@@ -144,15 +147,49 @@ const LOOK = { size: 45, color: 2, pattern: 10, margins: 11, left: 20, top: 26, 
 const VERTICAL = ['top', 'middle', 'bottom'] as const;
 const TWIPS = 20;
 
-const DRAWING_MARK = [...'MSOFFICE9.0'].map((letter) => letter.charCodeAt(0));
-/** A comment of the metafile holds the form it was drawn from. */
-const holdsDrawing = (data: Uint8Array): boolean => {
-	for (let at = data.indexOf(DRAWING_MARK[0]!); at >= 0; at = data.indexOf(DRAWING_MARK[0]!, at + 1))
-		if (DRAWING_MARK.every((code, i) => data[at + i] === code)) return true;
-	return false;
+interface BorderArt {
+	readonly name: string;
+	readonly picture: Uint8Array;
+}
+/** Eight equal parts and one metafile, as every art seen so far has them. */
+const ART_PARTS = [...Array.from({ length: 8 }, () => [0x6c, 0]).flat(), 1, 0, 9, 0];
+/** Border art by the number shapes use; undefined for one that is not a single repeated picture. */
+function readBorderArts(items: ReadonlyMap<number, Item>): (BorderArt | undefined)[] {
+	const item = [...items.values()].find((found) => found.type === T.borderArt);
+	if (!item || item.data.length < 0x16) return [];
+	const { data, view } = item;
+	const count = view.getUint32(4, true);
+	const base = 0x16;
+	if (count > 1000 || base + (count + 1) * 4 > data.length) return [];
+	return Array.from({ length: count }, (_, i) => {
+		const [start, end] = [view.getUint32(base + i * 4, true) + base, Math.min(data.length, view.getUint32(base + i * 4 + 4, true) + base)];
+		if (start + 4 > end) return undefined;
+		const art = data.subarray(start, end);
+		let stop = 2;
+		while (stop + 1 < art.length && (art[stop] || art[stop + 1])) stop += 2;
+		const at = art.findIndex((_byte, from) => ART_PARTS.every((byte, k) => art[from + k] === byte));
+		const name = utf16Of(art.subarray(2, stop));
+		return name && at >= 0 ? { name, picture: new Uint8Array(art.subarray(at + ART_PARTS.length - 4)) } : undefined;
+	});
+}
+const CONTROL = { kind: 0x31, settings: 0x3d } as const;
+/** The settings are fields as in the current format, counted from 0 and with texts as plain bytes. */
+const currentFields = (fields: readonly PubField[], shift: number): PubField[] =>
+	fields.map((field) => ({ ...field, id: field.id + shift, ...(field.type === FT.blob ? { type: FT.text } : {}), ...(field.fields ? { fields: currentFields(field.fields, 0) } : {}) }));
+
+/** Where the handles of a form lie by default, as parts of its sides. */
+const HANDLES: Readonly<Record<number, readonly number[]>> = {
+	3: [0.75, 0.75], 6: [0.5], 7: [0.25], 9: [0.8, 0.75], 13: [0.75], 14: [0.75], 19: [0.75], 24: [0.25], 27: [0.9375], 29: [0.75, 0.5], 30: [0.7929], 32: [0.75], 33: [0.9375],
 };
+const ROUNDED = 0;
+/** Forms whose one handle is the same part of the width in both formats. */
+const ALONG_WIDTH = [6, 7, 24];
+const UNIT = 21600;
+const DEFAULT_ROUNDING = 3600;
+const close = (value: number, wanted: number, side: number): boolean => Math.abs(value - wanted) <= side * 0.005;
+
 /** A metafile as a file: records from Publisher lack the header that states the size. */
-function pictureOf(data: Uint8Array, frame: { width: number; height: number }): { format: string; data: Uint8Array } | undefined {
+export function pictureOf(data: Uint8Array, frame: { width: number; height: number }): { format: string; data: Uint8Array } | undefined {
 	const starts = (...values: number[]): boolean => values.every((value, i) => data[i] === value);
 	if (starts(1, 0, 9, 0, 0, 3)) {
 		const sides = [frame.width, frame.height].map((side) => Math.max(1, Math.min(0x7fff, Math.round(side * TWIPS))));
@@ -187,6 +224,7 @@ export class Reader {
 	readonly #shift: number;
 	readonly #quill: PubQuill;
 	readonly #size: { width: number; height: number };
+	readonly #arts: readonly (BorderArt | undefined)[];
 	readonly #seen = new Set<number>();
 	/** Objects that belong to a shape, by its number and their type. */
 	readonly #owned: ReadonlyMap<string, Item>;
@@ -197,6 +235,7 @@ export class Reader {
 		this.#shift = shift;
 		this.#quill = quill;
 		this.#size = size;
+		this.#arts = readBorderArts(items);
 		this.#owned = new Map([...items.values()].map((item) => [`${item.owner}/${item.type}`, item]));
 	}
 	item(id: number): Item {
@@ -247,11 +286,15 @@ export class Reader {
 			flipVertical: (flips & FLIP.vertical) !== 0,
 			...(story ? { storyId: story, ...(chain ? { chainIndex: chain } : type === 'textBox' ? { chainIndex: 0 } : {}) } : {}),
 			...(plain && type !== 'line' ? this.#fill(item) : {}),
-			...(plain ? this.#line(item, type) : {}),
+			...(plain ? (this.#borderArt(item, type).borderArt ? { line: null } : this.#line(item, type)) : {}),
 			...(type === 'line' ? this.#ends(item, flips !== 0) : {}),
 			...(type === 'textBox' ? this.#box(item) : {}),
 			...(type === 'picture' ? this.#picture(id, { width: Math.abs(right! - left!), height: Math.abs(bottom! - top!) }) : {}),
 			...(table ? { table } : {}),
+			...(type === 'object' ? this.#object(id) : {}),
+			...(type === 'formControl' ? this.#control(item) : {}),
+			...this.#borderArt(item, type),
+			...(type === 'shape' ? this.#adjustments(item, Math.abs(right! - left!) * EMU, Math.abs(bottom! - top!) * EMU) : {}),
 			notRead: Object.freeze(this.#rest(item, type)),
 			children: Object.freeze(members),
 		});
@@ -299,6 +342,49 @@ export class Reader {
 		const picture = pictureOf(item.data.subarray(8, 8 + size), frame);
 		return picture ? { picture: Object.freeze(picture) } : {};
 	}
+	#object(id: number): Pick<Pub98Shape, 'object'> {
+		const item = this.#owned.get(`${id}/${T.reference}`);
+		if (!item) return {};
+		need(item, 8);
+		const reference = readReference(item.data.subarray(8));
+		return reference ? { object: Object.freeze(reference) } : {};
+	}
+	#control(item: Item): { formControl?: PubFormControl } {
+		need(item, CONTROL.settings + 4);
+		const control = decodeControl(item.view.getUint32(CONTROL.kind, true), currentFields(parseBlock(item.data, CONTROL.settings).fields, 1));
+		return control ? { formControl: control } : {};
+	}
+	#borderArt(item: Item, type: Pub98ShapeType): Pick<Pub98Shape, 'borderArt'> {
+		if (type !== 'rectangle' && type !== 'textBox' && type !== 'picture') return {};
+		need(item, 0x46);
+		const index = item.view.getUint16(BORDER_ART, true);
+		const art = index === NO_ART ? undefined : this.#arts[index];
+		const [width, color] = [item.data[0x2a + this.#shift]!, item.view.getUint32(0x2b + this.#shift, true)];
+		if (!art || !width) return {};
+		// The text colour of the scheme and black stand for art in its own colours.
+		const own = color && translateColor(color) !== 0x08000000 ? colorOf(color, this.#scheme) : undefined;
+		return { borderArt: Object.freeze({ ...art, widthPoints: widthOf(width), ...(own ? { color: own } : {}) }) };
+	}
+	/** Undefined adjustments stand for the default; `null` for handles that cannot be translated. */
+	#handles(item: Item, width: number, height: number): readonly number[] | null | undefined {
+		const form = item.view.getUint16(FORM.number, true);
+		const [first, second] = [item.view.getInt32(FORM.adjustments, true), item.view.getInt32(FORM.adjustments + 4, true)];
+		if (!first && !second && form !== ROUNDED) return undefined;
+		if (form === ROUNDED) {
+			const side = Math.min(width, height);
+			const value = side ? Math.round((1 - first / side) * UNIT) : DEFAULT_ROUNDING;
+			return Math.abs(value - DEFAULT_ROUNDING) < 60 ? undefined : value >= 0 && value <= UNIT / 2 ? [value] : null;
+		}
+		const parts = HANDLES[form];
+		if (!parts) return null;
+		// Forms that point down or sideways are stored with their sides exchanged.
+		if ([[width, height], [height, width]].some(([a, b]) => close(first, parts[0]! * a!, a!) && close(second, (parts[1] ?? 0) * b!, b!))) return undefined;
+		return ALONG_WIDTH.includes(form) && width && first >= 0 && first <= width ? [Math.round((first / width) * UNIT)] : null;
+	}
+	#adjustments(item: Item, width: number, height: number): Pick<Pub98Shape, 'adjustments'> {
+		const values = this.#handles(item, width, height);
+		return values ? { adjustments: Object.freeze(values) } : {};
+	}
 	#rest(item: Item, type: Pub98ShapeType): string[] {
 		const picture = type === 'picture' ? this.#owned.get(`${item.id}/${T.pictureData}`) : undefined;
 		const framed = type === 'rectangle' || type === 'textBox' || type === 'table' || type === 'picture';
@@ -306,15 +392,17 @@ export class Reader {
 		return [
 			...(item.data.length > 0x16 && item.data[0x16]! & 1 ? ['shadow'] : []),
 			...(picture && holdsDrawing(picture.data) ? ['stored drawing'] : []),
-			...(framed && item.view.getUint16(BORDER_ART, true) !== NO_ART ? ['border art'] : []),
-			...(type === 'shape' && (item.view.getUint32(FORM.adjustments, true) || item.view.getUint32(FORM.adjustments + 4, true)) ? ['adjusted form'] : []),
+			...(framed && item.view.getUint16(BORDER_ART, true) !== NO_ART && !this.#borderArt(item, type).borderArt ? ['border art'] : []),
+			...(type === 'shape' && this.#handles(item, item.view.getInt32(14, true) - item.view.getInt32(6, true), item.view.getInt32(18, true) - item.view.getInt32(10, true)) === null ? ['adjusted form'] : []),
 		];
 	}
-	#fill(item: Item): { fillColor?: PubColor | null; patternColor?: PubColor } {
+	#fill(item: Item): Pick<Pub98Shape, 'fillColor' | 'patternColor' | 'patternBackColor' | 'pattern'> {
 		const pattern = item.data[0x28 + this.#shift];
 		if (pattern === 0) return { fillColor: null };
 		const color = colorOf(item.view.getUint32(0x20 + this.#shift, true), this.#scheme);
-		return color ? { [pattern === 2 ? 'fillColor' : 'patternColor']: color } : {};
+		if (pattern === 2) return color ? { fillColor: color } : {};
+		const back = colorOf(item.view.getUint32(0x24 + this.#shift, true), this.#scheme);
+		return { ...(pattern === undefined ? {} : { pattern }), ...(color ? { patternColor: color } : {}), ...(back ? { patternBackColor: back } : {}) };
 	}
 	#lineOf({ width, color }: { width: number; color: number }): Pub98Line | null {
 		const found = colorOf(color, this.#scheme);
