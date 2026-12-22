@@ -50,10 +50,11 @@ export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, Xls
 export {
  XlsChartNode, type XlsChartAxisPatch, type XlsChartDataInput, type XlsChartFillInput, type XlsChartFontPatch, type XlsChartLabelsInput, type XlsChartView3dPatch, type XlsErrorBarsInput, type XlsTrendlineInput, type XlsChartGroupPatch, type XlsChartInput, type XlsChartLineInput, type XlsChartMarkerInput,
  type XlsChartOptions, type XlsChartPointPatch, type XlsChartSeriesInput, type XlsChartSeriesPatch, type XlsChartTextInput, type XlsNewChartType,
+ type XlsNewChartPictureInput,
 } from './xls-charts.js';
 export { XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsObjectInput, type XlsPictureInput, type XlsPictureLooks } from './xls-objects.js';
 export {
- XlsControlNode, XlsOleObjectNode, type XlsControlInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput,
+ XlsControlNode, XlsOleObjectNode, type XlsControlInput, type XlsNewChartControlInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput,
  type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXType, type XlsNewActiveXInput,
 } from './xls-controls.js';
 export {

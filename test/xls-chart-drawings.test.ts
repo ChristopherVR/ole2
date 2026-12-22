@@ -137,6 +137,47 @@ describe('XLS shapes in charts', () => {
 		reopen(document);
 	});
 
+	it('reads and changes pictures and controls Excel put in charts', () => {
+		const document = parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-chart-pictures.xls', import.meta.url))));
+		const [sheet, embedded] = [0, 1].map((index) => document.sheets[index]!.charts[0]!) as [XlsChartNode, XlsChartNode];
+		for (const chart of [sheet, embedded]) {
+			expect(chart.unsupported).toEqual([]);
+			expect(chart.pictures.map(({ name, format }) => [name, format])).toEqual([['Picture 2', 'png']]);
+			expect(chart.shapes.map(({ name }) => name)).toEqual(['Box']);
+			chart.pictures[0]!.place({ left: 5, top: 5, width: 50, height: 40 });
+			chart.pictures[0]!.replace(bmpImage(4, 3));
+			expect(rounded(chart.pictures[0]!.bounds)).toEqual([5, 5, 50, 40]);
+			expect(chart.pictures[0]!.data).toEqual(bmpImage(4, 3));
+		}
+		expect(sheet.controls.map(({ kind, text }) => [kind, text])).toEqual([['checkBox', 'Check Box 1'], ['checkBox', 'Check Box 2']]);
+		sheet.controls[0]!.set({ checked: true, linkedCell: 'Sheet1!C1' });
+		sheet.controls[1]!.remove();
+		const spin = sheet.insertControl('spinner', { left: 200, top: 150, value: 4, linkedCell: 'Sheet1!C2' });
+		spin.place({ left: 220 });
+		expect(Math.round(spin.bounds!.left)).toBe(220);
+		expect(document.workbook.sheets[1]!.cells.filter(({ col }) => col === 2).map(({ value }) => value)).toEqual([true, 4]);
+		refuses(document, () => sheet.insertControl('checkBox', { left: 1, top: 1, linkedCell: 'A1' }), 'invalid-object-reference');
+		refuses(document, () => embedded.insertControl('checkBox', { left: 1, top: 1 }), 'charts-on-worksheets-hold-no-controls');
+		reopen(document);
+	});
+
+	it('adds, copies and removes pictures in a chart', () => {
+		const { document, chart } = column();
+		const picture = chart.insertPicture(bmpImage(8, 6), { left: 20, top: 20, width: 60, height: 40, name: 'Logo', rotation: 90 });
+		chart.insertPicture(bmpImage(8, 6, 3), { left: 100, top: 20 });
+		expect(picture.snapshot).toMatchObject({ name: 'Logo', rotation: 90, format: 'bmp' });
+		picture.adjust({ crop: { left: 0.25, top: 0, right: 0, bottom: 0 } });
+		refuses(document, () => picture.place({ row: 1 } as never), 'chart-shapes-have-no-cells');
+		document.sheets[0]!.copy();
+		picture.remove();
+		const opened = parseXls(document.serialize({ password: 'secret' }), { password: 'secret' });
+		expect(opened.sheets.map((item) => item.charts[0]!.pictures.length)).toEqual([1, 2]);
+		expect(opened.sheets[1]!.charts[0]!.pictures[0]!.data).toEqual(bmpImage(8, 6));
+		for (const item of document.sheets) for (const each of item.charts[0]!.pictures) each.remove();
+		expect(new XlsDrawingGroup(parseXlsStream(parseOle2(document.serialize()).getStream('Workbook')!).globals).entries()).toEqual([]);
+		reopen(document);
+	});
+
 	it('formats the series of a pivot chart and leaves their data to the pivot table', () => {
 		const document = load();
 		const chart = chartOf(document, 'Pivot');

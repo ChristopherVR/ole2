@@ -5,6 +5,7 @@
  *
  * @module legacy-excel-picture-edit
  */
+import type { ShapeTarget } from './legacy-excel-chart-grid.js';
 import { art, objectId, type ArtNode, type DrawingShape } from './legacy-excel-drawing.js';
 import {
 	DrawingEdit,
@@ -128,8 +129,8 @@ function setLooks(edit: DrawingEdit, shape: DrawingShape, looks: XlsPictureLooks
 	turnShape(shape, { rotation, flipH, flipV }, edit.grid);
 }
 
-export function insertPicture(editor: XlsWorkbookEditor, tab: number, source: XlsImageSource, input: XlsPictureInput): number {
-	const edit = new DrawingEdit(editor, tab);
+export function insertPicture(editor: XlsWorkbookEditor, target: ShapeTarget, source: XlsImageSource, input: XlsPictureInput): number {
+	const edit = new DrawingEdit(editor, target);
 	const { looks, place } = split(input);
 	const file = source instanceof Uint8Array ? source : source?.data;
 	if (!file && !(place.to || (place.width && place.height)) && !(source instanceof Uint8Array)) {
@@ -155,8 +156,8 @@ export function insertPicture(editor: XlsWorkbookEditor, tab: number, source: Xl
 	return objectId(shape.obj!);
 }
 
-function editPicture(editor: XlsWorkbookEditor, tab: number, id: number, apply: (edit: DrawingEdit, shape: DrawingShape) => void): void {
-	const edit = new DrawingEdit(editor, tab);
+function editPicture(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, apply: (edit: DrawingEdit, shape: DrawingShape) => void): void {
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.drawing.find(id);
 	if (!shape || !isPicture(shape)) refuse('picture-not-found');
 	apply(edit, shape);
@@ -164,15 +165,15 @@ function editPicture(editor: XlsWorkbookEditor, tab: number, id: number, apply: 
 }
 
 /** Show another image in a picture, which keeps its position, size and labels but shows all of the image. */
-export function replacePicture(editor: XlsWorkbookEditor, tab: number, id: number, source: XlsImageSource): void {
-	editPicture(editor, tab, id, (edit, { node }) => {
+export function replacePicture(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, source: XlsImageSource): void {
+	editPicture(editor, target, id, (edit, { node }) => {
 		setImage(edit, node, source);
 		art(() => setProps(node, new Map([256, 257, 258, 259].map((item) => [item, undefined]))));
 	});
 }
 
-export function adjustPicture(editor: XlsWorkbookEditor, tab: number, id: number, looks: XlsPictureLooks): void {
+export function adjustPicture(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, looks: XlsPictureLooks): void {
 	if (typeof looks !== 'object' || looks === null || Object.keys(looks).some((key) => !(LOOKS as readonly string[]).includes(key)))
 		refuse('invalid-shape-format');
-	editPicture(editor, tab, id, (edit, shape) => art(() => setLooks(edit, shape, looks)));
+	editPicture(editor, target, id, (edit, shape) => art(() => setLooks(edit, shape, looks)));
 }

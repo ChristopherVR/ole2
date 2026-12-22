@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-control-edit
  */
+import type { ShapeTarget } from './legacy-excel-chart-grid.js';
 import {
 	controlKind,
 	controlType,
@@ -392,13 +393,15 @@ function newParts(kind: XlsNewControlKind, height: number): [number, Uint8Array]
 
 export function insertControl(
 	editor: XlsWorkbookEditor,
-	tab: number,
+	target: ShapeTarget,
 	kind: XlsNewControlKind,
 	input: XlsObjectInput & XlsControlInput,
 	cells: ControlCells,
 ): number {
 	if (!Object.hasOwn(SIZES, kind)) refuse('unknown-control-kind');
-	const edit = new DrawingEdit(editor, tab);
+	// Excel puts them on the worksheet behind the chart instead.
+	if (typeof target !== 'number' && target.chart) refuse('charts-on-worksheets-hold-no-controls');
+	const edit = new DrawingEdit(editor, target);
 	const settings: Record<string, unknown> = {};
 	const place: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(input)) (key in SETTINGS || COMMON.includes(key) ? settings : place)[key] = value;
@@ -446,24 +449,24 @@ export function insertControl(
 function find(edit: DrawingEdit, id: number): DrawingShape {
 	return edit.find(id, (shape) => isControl(shape) === true);
 }
-export function setControl(editor: XlsWorkbookEditor, tab: number, id: number, input: XlsControlInput, cells: ControlCells): void {
-	const edit = new DrawingEdit(editor, tab);
+export function setControl(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, input: XlsControlInput, cells: ControlCells): void {
+	const edit = new DrawingEdit(editor, target);
 	change(edit, find(edit, id), input, cells);
 	edit.finish();
 }
 /** Move, resize or relabel a control. Option buttons then work with those they are next to. */
-export function moveControl(editor: XlsWorkbookEditor, tab: number, id: number, input: XlsObjectInput, cells: ControlCells): void {
-	const before = new DrawingEdit(editor, tab);
+export function moveControl(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, input: XlsObjectInput, cells: ControlCells): void {
+	const before = new DrawingEdit(editor, target);
 	const kind = controlKind(find(before, id));
 	const links = ringLinks(before);
-	moveObject(editor, tab, id, input, (shape) => isControl(shape) === true);
+	moveObject(editor, target, id, input, (shape) => isControl(shape) === true);
 	if (kind !== 'optionButton' && kind !== 'groupBox') return;
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	relinkOptionButtons(edit, links, cells, kind === 'optionButton' ? id : undefined);
 	edit.finish();
 }
-export function removeControl(editor: XlsWorkbookEditor, tab: number, id: number, cells: ControlCells): void {
-	const edit = new DrawingEdit(editor, tab);
+export function removeControl(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, cells: ControlCells): void {
+	const edit = new DrawingEdit(editor, target);
 	const shape = find(edit, id);
 	const links = ringLinks(edit);
 	edit.remove(shape);

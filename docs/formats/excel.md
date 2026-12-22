@@ -357,6 +357,7 @@ link.replace({ path: 'C:\\data\\Prices 2.xlsx', autoUpdate: true });
 const done = sheet.insertActiveX('checkBox', { row: 20, col: 1, caption: 'Done', checked: true, linkedCell: 'H1' });
 done.control?.checked; // true
 done.setControl({ caption: 'Finished', checked: false }); // and H1 becomes FALSE
+done.setControl({ font: { name: 'Arial', size: 9, bold: true }, picture: pngBytes, picturePosition: 'leftCenter' });
 ```
 
 - Word, Excel and PowerPoint files, binary or OOXML, open in their application. Other files need a `fileName` and become a package that opens like the file itself.
@@ -365,7 +366,7 @@ done.setControl({ caption: 'Finished', checked: false }); // and H1 becomes FALS
 - `insertOleObject({ range: 'Data!$A$1:$B$3', preview, … })` adds a live picture of cells (the camera of Excel), and `replace({ range })` shows other cells. Excel draws it again when it opens the file.
 - Copying a sheet copies its embedded files. A linked object and its copy share a link until one of them gets another path.
 - A linked file is not opened and need not exist. Excel draws a new preview when the link is updated, on request or with `autoUpdate`. New links cover whole files. A link to a part of a file, such as a range, keeps its path.
-- `insertActiveX` adds the controls of Microsoft Forms: `commandButton`, `label`, `textBox`, `checkBox`, `optionButton`, `toggleButton`, `comboBox`, `listBox`, `spinButton`, `scrollBar` and `image`. Lists take their items from `listRange`. `control` reads what a control holds and `setControl` changes it, with the preview and the linked cell; fonts and pictures of controls cannot be set. Controls of other libraries keep their data as it is.
+- `insertActiveX` adds the controls of Microsoft Forms: `commandButton`, `label`, `textBox`, `checkBox`, `optionButton`, `toggleButton`, `comboBox`, `listBox`, `spinButton`, `scrollBar` and `image`. Lists take their items from `listRange`. `control` reads what a control holds and `setControl` changes it, with the preview and the linked cell. `font`, `textAlign`, `picture`, `picturePosition`, `mouseIcon` and, for images, `pictureSizeMode` set the looks; `null` removes a font or picture. The drawn preview shows bitmaps and PNG files, and only frames other pictures until Excel draws the control. Controls of other libraries keep their data as it is.
 
 ## Charts
 
@@ -406,6 +407,8 @@ chart.place({ row: 8 });
 const callout = chart.insertShape('textBox', { left: 200, top: 10, width: 90, height: 24, text: 'Peak' });
 const spot = chart.insertShape('ellipse', { left: 150, top: 60, width: 20, height: 20, fill: { visible: false } });
 chart.insertConnector('straight', { shapeId: callout.id, site: 2 }, { shapeId: spot.id, site: 0 });
+const stamp = chart.insertPicture(pngBytes, { left: 10, top: 10, width: 40, height: 30 });
+stamp.replace(pngBytes);
 callout.place({ left: 220 });
 chart.shapes.map((shape) => shape.text);
 
@@ -433,6 +436,7 @@ chart.remove();
 - `chart.shapes` lists the shapes, text boxes, lines, WordArt and groups drawn inside a chart or chart sheet. They have the same methods as those of a sheet, but `left` and `top` in points from the corner of the chart instead of a cell, and keep their place when the chart changes size. Pictures and controls inside a chart are named in `chart.unsupported` and kept.
 - Excel keeps shapes in place relative to the plot area. For a chart that Excel has not saved yet its position is estimated, so Excel can show such a shape a few points off.
 - Fills, marker interiors and the lines of line and scatter charts keep any colour. Marker borders, and borders around a filled area, get the nearest palette colour. Formatting that only Excel 2007 and later know, such as a gradient or shadow, is replaced by the plain formatting of an element once that element is formatted here.
+- `chart.pictures` and `insertPicture` work in every chart. Form controls (`chart.controls`, `insertControl`) stand only on chart sheets, as in Excel, and name cells with their sheet; ActiveX controls and embedded objects cannot be in a chart.
 
 ## Sheets and names
 

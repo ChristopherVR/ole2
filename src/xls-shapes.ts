@@ -168,7 +168,7 @@ export function cellText(document: XlsDocument, tab: number, reference: string |
 	return value === null || value === undefined ? '' : typeof value === 'boolean' ? String(value).toUpperCase() : String(value);
 }
 
-const targetOf = ({ index: tab }: XlsSheetNode, chart: number | undefined): ShapeTarget => (chart === undefined ? tab : { tab, chart });
+export const targetOf = ({ index: tab }: XlsSheetNode, chart: number | undefined): ShapeTarget => (chart === undefined ? tab : { tab, chart });
 const shapesOf = ({ shapes, charts }: XlsReadonly<Pick<XlsSheet, 'shapes' | 'charts'>>, chart: number | undefined): readonly XlsReadonly<XlsShape>[] | undefined =>
 	chart === undefined ? shapes : charts.find((item) => item.id === chart)?.shapes;
 

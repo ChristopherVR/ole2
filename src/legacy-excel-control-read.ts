@@ -4,7 +4,7 @@
  *
  * @module legacy-excel-control-read
  */
-import type { XlsAnchor } from './legacy-excel-anchor.js';
+import type { XlsAnchor, XlsBounds } from './legacy-excel-anchor.js';
 import { objectId, objectType, type DrawingShape } from './legacy-excel-drawing.js';
 import { FT, objectParts, type ObjectPart } from './legacy-excel-object-record.js';
 import {
@@ -39,6 +39,8 @@ export interface XlsControl {
 	/** Alternative text. */
 	description?: string;
 	hidden: boolean;
+	/** Of a control on a chart sheet: its rectangle, in fractions of the size of the chart. */
+	position?: XlsBounds;
 	/** Missing for a control in a group. */
 	anchor?: XlsAnchor;
 	/** Id of the group the control is in. */

@@ -23,12 +23,15 @@ import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import { storedFile, type PptObjectFile } from './ppt/edit/objects.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
 import { boundsOf, detach, recordsOf, streamOf, type XlsNewObjectInput } from './xls-objects.js';
-import { cellText } from './xls-shapes.js';
+import type { ShapeTarget } from './legacy-excel-chart-grid.js';
+import { cellText, inChart, targetOf, type XlsChartPlacementInput } from './xls-shapes.js';
 
 export type { XlsActiveXControl, XlsActiveXInput, XlsActiveXType } from './legacy-excel-activex.js';
 export type { XlsControlInput, XlsNewControlKind } from './legacy-excel-control-edit.js';
 export type { XlsOleObjectInput } from './legacy-excel-ole-edit.js';
 export type XlsNewControlInput = XlsControlInput & XlsNewObjectInput;
+/** Settings and place of a control on a chart sheet, in points from the corner of the chart. */
+export type XlsNewChartControlInput = XlsControlInput & XlsChartPlacementInput & { left: number; top: number };
 export type XlsNewOleObjectInput = XlsOleObjectInput & XlsNewObjectInput;
 /** Another file, name, link or preview picture for an object. */
 export type XlsOleObjectPatch = Partial<Pick<XlsOleObjectInput, 'data' | 'fileName' | 'preview' | 'path' | 'autoUpdate' | 'range'>>;
@@ -38,29 +41,33 @@ export type XlsOleObjectFile = PptObjectFile;
 
 type Order = 'front' | 'back' | 'forward' | 'backward';
 
-/** A form control on a worksheet. Reads are snapshots; every change commits one document revision. */
+/** A form control on a worksheet or a chart sheet. Reads are snapshots; every change commits one document revision. */
 export class XlsControlNode {
 	readonly #document: XlsDocument;
 	readonly #sheet: XlsSheetNode;
 	/** Object id, unique on its sheet. */
 	readonly id: number;
-	constructor(document: XlsDocument, sheet: XlsSheetNode, id: number) {
+	/** 0 for a control on a chart sheet; undefined on a worksheet. */
+	readonly chartId: number | undefined;
+	constructor(document: XlsDocument, sheet: XlsSheetNode, id: number, chartId?: number) {
 		this.#document = document;
 		this.#sheet = sheet;
 		this.id = id;
+		this.chartId = chartId;
 		Object.freeze(this);
 	}
-	#edit(apply: (editor: XlsWorkbookEditor, tab: number) => void): void {
+	get #target(): ShapeTarget { return targetOf(this.#sheet, this.chartId); }
+	#edit(apply: (editor: XlsWorkbookEditor, target: ShapeTarget) => void): void {
 		void this.snapshot;
-		const tab = this.#sheet.index;
-		this.#document.editRules(tab, 'controls', (editor) => apply(editor, tab));
+		const target = this.#target;
+		this.#document.editRules(this.#sheet.index, 'controls', (editor) => apply(editor, target));
 	}
-	#withCells(apply: (editor: XlsWorkbookEditor, tab: number, cells: ControlCells) => void): void {
-		const { listRange } = this.snapshot, tab = this.#sheet.index;
-		editWithCells(this.#document, tab, 'controls', (editor, cells) => apply(editor, tab, cells), listRange);
+	#withCells(apply: (editor: XlsWorkbookEditor, target: ShapeTarget, cells: ControlCells) => void): void {
+		const { listRange } = this.snapshot, target = this.#target;
+		editWithCells(this.#document, this.#sheet.index, 'controls', (editor, cells) => apply(editor, target, cells), listRange);
 	}
 	get snapshot(): XlsReadonly<XlsControl> {
-		const found = this.#document.sheetObjects(this.#sheet.index).controls.find((item) => item.id === this.id);
+		const found = controlsOf(this.#document.sheetObjects(this.#sheet.index), this.chartId)?.find((item) => item.id === this.id);
 		if (!found) throw new UnsupportedOle2EditError('control-not-found');
 		return found;
 	}
@@ -75,14 +82,14 @@ export class XlsControlNode {
 	set text(text: string) { this.set({ text }); }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet.index, this.id); }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#target, this.id); }
 	/** Changes the settings of the control. What `input` leaves out stays; the linked cell gets the new value. */
 	set(input: XlsControlInput): void {
 		const own = structuredClone(input);
 		this.#withCells((editor, tab, cells) => setControl(editor, tab, this.id, own, cells));
 	}
 	/** Moves, resizes or relabels the control. An option button works with the others in the same group box. */
-	place(input: XlsObjectInput): void { const own = detach(input); this.#withCells((editor, tab, cells) => moveControl(editor, tab, this.id, own, cells)); }
+	place(input: XlsObjectInput | XlsChartPlacementInput): void { const own = this.chartId === undefined ? detach(input as XlsObjectInput) : inChart(input); this.#withCells((editor, tab, cells) => moveControl(editor, tab, this.id, own, cells)); }
 	order(to: Order): void { this.#edit((editor, tab) => orderShape(editor, tab, this.id, to, (shape) => isControl(shape) === true)); }
 	remove(): void { this.#withCells((editor, tab, cells) => removeControl(editor, tab, this.id, cells)); }
 }
@@ -182,12 +189,14 @@ function editWithCells(
 		},
 	}), check, written);
 }
-export function addControlNode(document: XlsDocument, sheet: XlsSheetNode, kind: XlsNewControlKind, input: XlsNewControlInput): XlsControlNode {
+const controlsOf = ({ controls, charts }: XlsReadonly<Pick<XlsSheet, 'controls' | 'charts'>>, chart: number | undefined): readonly XlsReadonly<XlsControl>[] | undefined =>
+	chart === undefined ? controls : charts.find((item) => item.id === chart)?.controls;
+export function addControlNode(document: XlsDocument, sheet: XlsSheetNode, kind: XlsNewControlKind, input: XlsControlInput & XlsObjectInput, chart?: number): XlsControlNode {
 	const own = structuredClone(input), tab = sheet.index;
 	let id = 0;
-	editWithCells(document, tab, 'controls', (editor, cells) => { id = insertControl(editor, tab, kind, own, cells); }, undefined,
-		(next) => next.controls.some((item) => item.id === id && item.kind === kind));
-	return new XlsControlNode(document, sheet, id);
+	editWithCells(document, tab, 'controls', (editor, cells) => { id = insertControl(editor, targetOf(sheet, chart), kind, own, cells); }, undefined,
+		(next) => !!controlsOf(next, chart)?.some((item) => item.id === id && item.kind === kind));
+	return new XlsControlNode(document, sheet, id, chart);
 }
 export function addOleObjectNode(document: XlsDocument, sheet: XlsSheetNode, input: XlsNewOleObjectInput): XlsOleObjectNode {
 	const own = detach(input), tab = sheet.index;
