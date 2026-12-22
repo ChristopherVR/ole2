@@ -70,6 +70,9 @@ interface Drawing {
 	readonly node: ArtNode;
 }
 
+/** The container that describes a shape or group itself. */
+export const headOf = (node: ArtNode): ArtNode => spOf(node) ?? refuse('invalid-drawing');
+
 const spOf = (node: ArtNode): ArtNode | undefined => (node.type === ART.spContainer ? node : node.children?.find((c) => c.type === ART.spContainer));
 export const shapeId = (node: ArtNode): number | undefined => {
 	const fsp = spOf(node) && childOf(spOf(node)!, ART.fsp);
@@ -122,6 +125,17 @@ export class DrawingEditor {
 		return undefined;
 	}
 
+	/** Nodes from `top` down to the shape or group with an id. */
+	path(top: ArtNode, spid: number): ArtNode[] | undefined {
+		if (shapeId(top) === spid) return [top];
+		if (top.type !== ART.spgrContainer) return undefined;
+		for (const child of top.children!.slice(1)) {
+			const below = this.path(child, spid);
+			if (below) return [top, ...below];
+		}
+		return undefined;
+	}
+
 	/** Every shape container of the main (0) or header (1) drawing, nested ones included. */
 	shapes(label: number): ArtNode[] {
 		const out: ArtNode[] = [];
@@ -148,7 +162,7 @@ export class DrawingEditor {
 		this.#drawings.sort((a, b) => a.label - b.label);
 		const fdgg = this.#fdgg();
 		view(fdgg).setUint32(12, view(fdgg).getUint32(12, true) + 1, true);
-		const patriarch = this.#allocate(drawing);
+		const patriarch = this.allocate(drawing);
 		childOf(drawing.node, ART.spgrContainer)!.children!.push(container(ART.spContainer, [
 			leaf(SPGR, new Uint8Array(16), 0, 1),
 			leaf(ART.fsp, Uint8Array.of(...u32(patriarch), 5, 0, 0, 0), 0, 2), // a group, the topmost one
@@ -157,7 +171,7 @@ export class DrawingEditor {
 	}
 
 	/** A new shape id from a cluster of 1024 the drawing owns ([MS-ODRAW] 2.2.46 OfficeArtIDCL). */
-	#allocate(drawing: Drawing): number {
+	allocate(drawing: Drawing): number {
 		const block = childOf(this.#group, ART.fdggBlock)!;
 		const fdg = childOf(drawing.node, FDG);
 		if (!fdg || fdg.data.length < 8) return refuse('invalid-drawing');
@@ -185,7 +199,7 @@ export class DrawingEditor {
 	/** Add a shape to the main (0) or header (1) drawing. */
 	add(label: number, make: (spid: number) => ArtNode): number {
 		const drawing = this.#drawing(label);
-		const spid = this.#allocate(drawing);
+		const spid = this.allocate(drawing);
 		(childOf(drawing.node, ART.spgrContainer) ?? refuse('invalid-drawing')).children!.push(make(spid));
 		return spid;
 	}
@@ -193,8 +207,12 @@ export class DrawingEditor {
 	remove(entry: ShapeEntry): void {
 		entry.parent.children!.splice(entry.parent.children!.indexOf(entry.node), 1);
 		const count = (node: ArtNode): number => (node.type === ART.spContainer ? 1 : 0) + (node.children ?? []).reduce((n, c) => n + count(c), 0);
-		const gone = count(entry.node);
-		const fdg = childOf(entry.drawing.node, FDG)!;
+		this.uncount(entry.drawing, count(entry.node));
+	}
+
+	/** Take shapes off the counts of a drawing. */
+	uncount(drawing: Drawing, gone: number): void {
+		const fdg = childOf(drawing.node, FDG)!;
 		const fdgg = this.#fdgg();
 		view(fdg.data).setUint32(0, Math.max(1, view(fdg.data).getUint32(0, true) - gone), true);
 		view(fdgg).setUint32(8, Math.max(1, view(fdgg).getUint32(8, true) - gone), true);

@@ -205,7 +205,8 @@ export interface NewCommentOptions {
 	date?: string | undefined;
 }
 
-function dttm(value: string | undefined): number {
+/** A date as DTTM ([MS-DOC] 2.9.62); 0 when there is none. */
+export function shortDate(value: string | undefined): number {
 	if (value === undefined) return 0;
 	const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)/u.exec(value);
 	if (!m) return refuse('invalid-date');
@@ -305,7 +306,7 @@ export function addComment(
 	const text = editableText(value);
 	const author = shortText(options.author ?? '', 255);
 	const initials = shortText(options.initials ?? author.split(/\s+/u).map((w) => w.slice(0, 1)).join('').slice(0, 9), 9);
-	const stamp = dttm(options.date);
+	const stamp = shortDate(options.date);
 	if (storyAt(src, start, end) !== 'main') refuse('note-outside-main-text');
 	const index = referenceIndex(src, 'comments', end);
 	const count = src.structure.comments.length;

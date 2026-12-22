@@ -6,15 +6,28 @@ export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme 
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
-	DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableShape,
-	DocEditableNote, DocEditableParagraph, DocEditableList, DocEditableListInstance, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
+	DocEditableAutoText, DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableRevision, DocEditableShape, DocEditableShapeMember,
+	DocEditableNote, DocEditableParagraph, DocEditableFormField, DocEditableObject, DocEditableList, DocEditableListInstance, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
 	DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 export type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
 export type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
 export type { DocNewPictureOptions } from './doc-edit-pictures.js';
-export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange } from './doc-edit-shapes.js';
+export type { DocNewMemberOptions } from './doc-edit-groups.js';
+export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange, DocWordArtChange } from './doc-edit-shapes.js';
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
+export type { DocFormField, DocFormFieldType, DocFormTextType } from './doc-form-fields.js';
+export type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+export type { DocGraphChange, DocGraphData, DocGraphSeries, DocGraphType, DocNewGraph } from './doc-graph.js';
+export type { DocObjectFile, DocObjectSource } from './doc-ole-storage.js';
+export type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
+export type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+export type { DocVariable } from './doc-variables.js';
+export type { DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
+export type { DocRevision, DocRevisionType } from './doc-edit-revisions.js';
+export type { DocChangeAuthor } from './doc-edit-record.js';
+export type { DocApplyTableStyleOptions, DocTablePartChange, DocTableStyleChange } from './doc-edit-table-styles.js';
+export type { DocTableStyleFormat, DocTableStyleOptions } from './doc-table-styles.js';
 export { createDoc } from './doc-create.js';
 export type { DocCreateOptions } from './doc-create.js';
 export type { DocNewStyleOptions } from './doc-edit-styles.js';

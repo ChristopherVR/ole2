@@ -9,7 +9,7 @@ import { refuse } from './doc-edit-error.js';
 import { FontEditor } from './doc-edit-fonts.js';
 import { characterEdits, paragraphEdits } from './doc-edit-format.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
-import { editGrpprl, inheritableChpx, inheritablePapx, withTableMembership } from './doc-edit-prl.js';
+import { editGrpprl, inheritableChpx, inheritablePapx, joinPrls, prl16, splitPrls, withTableMembership } from './doc-edit-prl.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditRun, EditSource } from './doc-edit-source.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
@@ -39,9 +39,11 @@ export interface EditOutcome {
 	readonly moves: readonly CharacterMove[];
 	/** Items the edit adds, or removes when negative. */
 	readonly items?: ItemCounts;
+	/** The container later edits start from, when the edit changed storages. */
+	readonly base?: Uint8Array;
 }
 
-export type ItemCounts = Partial<Record<'sections' | 'footnotes' | 'endnotes' | 'comments' | 'textboxes' | 'headersFooters' | 'bookmarks' | 'pictures' | 'shapes', number>>;
+export type ItemCounts = Partial<Record<'sections' | 'footnotes' | 'endnotes' | 'comments' | 'textboxes' | 'headersFooters' | 'bookmarks' | 'pictures' | 'shapes' | 'oleObjects', number>>;
 
 /** The move for a change, with the paragraphs whose start and mark it removed. */
 export function moveOf(src: EditSource, at: number, removed: number, inserted: number, before?: boolean): CharacterMove {
@@ -279,13 +281,17 @@ export function styleParagraphProps(src: EditSource, istd: number): DocParaProps
 
 function formatParagraph(src: EditSource, stored: EditParagraph, change: DocParagraphFormatChange): EditParagraph {
 	const p: EditParagraph = { length: stored.length, ...(stored.expanded ?? { istd: stored.istd, grpprl: stored.grpprl }) };
-	const istd = change.styleId ?? p.istd;
+	// A tracked change of the style keeps the former one in place and names the new one among the properties.
+	const tracked = splitPrls(p.grpprl).filter((x) => x.opcode === 0x4600).at(-1);
+	const istd = change.styleId ?? (tracked ? tracked.bytes[2]! | (tracked.bytes[3]! << 8) : p.istd);
 	const edits = paragraphEdits(change, {
 		isParagraphStyle: (id) => src.formatting.styles[id]?.type === 'paragraph',
 		listCount: src.formatting.lists.overrides.length,
 		style: styleParagraphProps(src, istd),
 	});
-	return { length: p.length, istd, grpprl: editGrpprl(p.grpprl, edits) };
+	if (!tracked) return { length: p.length, istd, grpprl: editGrpprl(p.grpprl, edits) };
+	const renamed = joinPrls(splitPrls(p.grpprl).map((x) => (x.opcode === 0x4600 ? { opcode: 0x4600, bytes: prl16(0x4600, istd) } : x)));
+	return { length: p.length, istd: p.istd, grpprl: editGrpprl(renamed, edits) };
 }
 
 /** Set or remove direct character formatting on `[start, end)`; runs are split at the range's ends. */

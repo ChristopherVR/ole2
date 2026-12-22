@@ -13,8 +13,9 @@ import type { EditOutcome } from './doc-edit-ops.js';
 import { writeSplices } from './doc-edit-parts.js';
 import type { Splice } from './doc-edit-parts.js';
 import { concatBytes, editGrpprl, filterPrls, prl } from './doc-edit-prl.js';
+import { locate, u32 } from './doc-edit-pictures.js';
 import { paragraphAt, readBlock } from './doc-edit-source.js';
-import type { EditSource } from './doc-edit-source.js';
+import type { DataStore, EditSource } from './doc-edit-source.js';
 import { parseFieldInstruction } from './doc-field-instruction.js';
 import type { DocField } from './doc-objects-types.js';
 
@@ -60,8 +61,18 @@ function fieldCode(value: unknown): { text: string; type: number } {
 	return type === undefined ? refuse('unsupported-field-type') : { text: ` ${text} `, type };
 }
 
+export interface FieldCode {
+	text: string;
+	type: number;
+	/** Record in the `Data` stream for a data character at the end of the code. */
+	data?: { offset: number; store: DataStore } | undefined;
+	endFlags?: number;
+	/** Storage and preview of an embedded object. */
+	object?: { id: number; picture: number; store: DataStore } | undefined;
+}
+
 /** Marks and code of a field around the text `[start, end)`, or around `result` at a position. */
-function wrap(src: EditSource, start: number, end: number, code: { text: string; type: number }, result: string, options: DocNewFieldOptions): EditOutcome {
+export function wrapField(src: EditSource, start: number, end: number, code: FieldCode, result: string, options: DocNewFieldOptions): EditOutcome {
 	const story = storyAt(src, start, end);
 	const p = paragraphAt(src, start);
 	if (end > p.cpEnd - 1) refuse('spans-paragraphs');
@@ -74,18 +85,24 @@ function wrap(src: EditSource, start: number, end: number, code: { text: string;
 	const fonts = new FontEditor(src.ctx);
 	const look = options.characterFormat ? editGrpprl(base, characterEdits(options.characterFormat, characterContext(src, fonts))) : base;
 	const mark = concatBytes([filterPrls(base, (op) => op !== 0x0855), SPECIAL]);
-	const head = `\u0013${code.text}\u0014`;
-	const opening = [{ length: 1, grpprl: mark }, { length: code.text.length, grpprl: base }, { length: 1, grpprl: mark }];
+	const { data } = code;
+	const head = `\u0013${code.text}${data ? '\u0001' : ''}\u0014`;
+	const opening = [{ length: 1, grpprl: mark }, { length: code.text.length, grpprl: base }, ...(data ? [{ length: 1, grpprl: locate(base, data.offset, true) }] : []), { length: 1, grpprl: mark }];
 	const begin = [{ offset: 0, ch: 0x13, value: code.type }, { offset: head.length - 1, ch: 0x14, value: 0xff }];
-	const closing = { ch: 0x15, value: HAS_SEPARATOR };
+	const closing = { ch: 0x15, value: HAS_SEPARATOR | (code.endFlags ?? 0) };
 	const font = fonts.table();
 	const tables = new Map(font ? [font] : []);
 	if (end === start) {
-		const text = `${head}${result}\u0015`;
+		const { object } = code;
+		const text = `${head}${object ? '\u0001' : result}\u0015`;
+		const shown = object ? { length: 1, grpprl: locate(base, object.picture) } : { length: result.length, grpprl: look };
+		// The separator of an object names its storage: sprmCPicLocation, sprmCFOle2 and sprmCFObj.
+		if (object) opening[opening.length - 1] = { length: 1, grpprl: concatBytes([mark, prl(0x6a03, ...u32(object.id)), prl(0x080a, 1), prl(0x0856, 1)]) };
+		const store = object?.store ?? data?.store;
 		return writeSplices(src, [{
-			start, end, text, runs: [...opening, { length: result.length, grpprl: look }, { length: 1, grpprl: mark }],
+			start, end, text, runs: [...opening, shown, { length: 1, grpprl: mark }],
 			fieldMarks: [...begin, { offset: text.length - 1, ...closing }],
-		}], tables);
+		}], tables, store && { data: store.data!, hasPictures: object !== undefined });
 	}
 	return writeSplices(src, [
 		{ start, end: start, text: head, runs: opening, fieldMarks: begin },
@@ -95,7 +112,7 @@ function wrap(src: EditSource, start: number, end: number, code: { text: string;
 
 /** Add a field with a stored result at a position. */
 export function insertField(src: EditSource, at: number, instruction: unknown, result: unknown, options: DocNewFieldOptions): EditOutcome {
-	return wrap(src, at, at, fieldCode(instruction), editableText(result), options);
+	return wrapField(src, at, at, fieldCode(instruction), editableText(result), options);
 }
 
 const quoted = (value: unknown): string => {
@@ -110,9 +127,9 @@ export function insertHyperlink(src: EditSource, start: number, end: number, opt
 	if (url === undefined && anchor === undefined) refuse('invalid-hyperlink');
 	const code = ['HYPERLINK', ...(url === undefined ? [] : [quoted(url)]),
 		...([['l', anchor], ['o', tooltip], ['t', target]] as const).flatMap(([key, value]) => (value === undefined ? [] : [`\\${key} ${quoted(value)}`]))].join(' ');
-	if (end === start) return wrap(src, start, end, fieldCode(code), editableText(text ?? url ?? anchor), { characterFormat: options.characterFormat ?? LINK });
+	if (end === start) return wrapField(src, start, end, fieldCode(code), editableText(text ?? url ?? anchor), { characterFormat: options.characterFormat ?? LINK });
 	if (text !== undefined) refuse('invalid-hyperlink');
-	return wrap(src, start, end, fieldCode(code), '', {});
+	return wrapField(src, start, end, fieldCode(code), '', {});
 }
 
 /** Look given to text that becomes a link. */

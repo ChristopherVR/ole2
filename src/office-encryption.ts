@@ -15,6 +15,7 @@
 
 import { createCipher, XorCipher, type CipherParameters, type OfficeCipher, type OfficeEncryptionScheme } from './encryption/ciphers.js';
 import { decryptDoc, docTableName, encryptDoc, isEncryptedDoc, readDocProtection, type DocStreams } from './encryption/doc.js';
+import { packObjectPool, restoreObjectPool } from './encryption/doc-objects.js';
 import { decryptPpt, encryptPpt, readPptProtection, type PptStreams } from './encryption/ppt.js';
 import { readSummaryStream, restoreItem, takeItems, writeSummaryStream } from './encryption/summary-stream.js';
 import { decryptXls, encryptXls, EXCEL_DEFAULT_PASSWORD, readFilePass, XLS_MOVED_ENTRY } from './encryption/xls.js';
@@ -163,8 +164,9 @@ export function openOfficeDocument(input: Uint8Array, password?: string): { byte
 			...items.flatMap(restoreItem),
 		];
 	}
+	const bytes = buildCompoundFile(plain, options);
 	return {
-		bytes: buildCompoundFile(plain, options),
+		bytes: found.encryption.format === 'doc' && found.encryption.scheme === 'rc4-cryptoapi' ? restoreObjectPool(bytes) : bytes,
 		protection: { encryption: found.encryption, parameters: found.parameters, password: opened.password, original: new Uint8Array(input) },
 	};
 }
@@ -173,8 +175,9 @@ export function openOfficeDocument(input: Uint8Array, password?: string): { byte
 export function protectOfficeDocument(input: Uint8Array, password: string, requested?: Partial<CipherParameters>): Uint8Array {
 	if (typeof password !== 'string') throw new TypeError('A password must be a string');
 	if (detectProtection(input)) refuse('already-encrypted');
-	const { nodes, options } = listCompoundFile(input);
-	const word = rootStream(nodes, 'WordDocument'), workbook = workbookNode(nodes), presentation = rootStream(nodes, 'PowerPoint Document');
+	let { nodes, options } = listCompoundFile(input);
+	let word = rootStream(nodes, 'WordDocument');
+	const workbook = workbookNode(nodes), presentation = rootStream(nodes, 'PowerPoint Document');
 	if ([word, workbook, presentation].filter(Boolean).length !== 1) refuse('password-protection-not-supported');
 	const legacyBook = workbook !== undefined && workbook.data!.length >= 6 && workbook.data![5] !== 6;
 	const scheme = requested?.scheme ?? (legacyBook ? 'xor' : 'rc4-cryptoapi');
@@ -185,8 +188,12 @@ export function protectOfficeDocument(input: Uint8Array, password: string, reque
 	if (rootNode(nodes, summaryName)) refuse('already-encrypted');
 	const moved: string[] = [];
 	if (word) {
-		// [MS-DOC] 2.2.6.3: an ObjectPool would leave the embedded objects readable.
-		if (scheme !== 'xor' && rootNode(nodes, 'ObjectPool')) refuse('embedded-objects-would-stay-unencrypted');
+		if (scheme !== 'xor' && rootNode(nodes, 'ObjectPool')) {
+			// Only RC4 CryptoAPI has another place for embedded objects ([MS-DOC] 2.2.6.3); elsewhere they would stay readable.
+			if (scheme !== 'rc4-cryptoapi') refuse('embedded-objects-would-stay-unencrypted');
+			({ nodes, options } = listCompoundFile(packObjectPool(input)));
+			word = rootStream(nodes, 'WordDocument')!;
+		}
 		encryptDoc(docStreams(nodes, word), cipher);
 	} else if (workbook) {
 		encryptXls(nodes, workbook, cipher);

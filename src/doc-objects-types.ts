@@ -2,6 +2,7 @@
  * fields, bookmarks and embedded objects). Positions are absolute character
  * positions (CPs) across all stories, as in the piece table. */
 
+import type { DocFormField } from './doc-form-fields.js';
 import { DEFAULT_DOC_LIMITS } from './doc-limits.js';
 import type { DocModelLimits as DocLimitsBase } from './doc-limits.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
@@ -70,8 +71,50 @@ export interface DocInlinePicture {
 export type DocShapeWrap = 'topAndBottom' | 'square' | 'none' | 'tight' | 'through' | 'unknown';
 export type DocShapeAnchorRelative = 'margin' | 'page' | 'column' | 'paragraph' | 'unknown';
 
-export interface DocFloatingShape {
+/** Text drawn as a shape. */
+export interface DocWordArt {
+	readonly text: string;
+	readonly font: string | undefined;
+	readonly bold: boolean;
+	readonly italic: boolean;
+}
+
+/** What a floating shape and a member of a group have in common. */
+export interface DocShapeLook {
 	readonly spid: number;
+	/** OfficeArt shape type (msosptRect = 1, msosptPictureFrame = 75, msosptTextBox = 202, ...). */
+	readonly shapeType: number | undefined;
+	readonly isPicture: boolean;
+	readonly blip: DocBlip | undefined;
+	readonly blipIndex: number | undefined;
+	readonly crop: DocCrop | undefined;
+	/** Text-box id (OfficeArt lTxid): high 16 bits index the text-box PLC (one-based), low 16 bits the place in a chain of linked boxes. */
+	readonly textboxId: number | undefined;
+	/** Id of the shape the text runs on into. */
+	readonly nextShapeId: number | undefined;
+	readonly fill: { readonly enabled: boolean; readonly colorRgb: number | undefined; readonly opacity: number | undefined } | undefined;
+	readonly line: { readonly enabled: boolean; readonly colorRgb: number | undefined; readonly widthEmu: number | undefined } | undefined;
+	readonly rotationDegrees: number | undefined;
+	readonly name: string | undefined;
+	readonly alt: string | undefined;
+	readonly wordArt: DocWordArt | undefined;
+	readonly isGroup: boolean;
+	/** Shapes and groups directly inside a group, from back to front. */
+	readonly members: readonly DocShapeMember[];
+	/** OfficeArt property table, id (with flag bits cleared) to simple value. */
+	readonly properties: ReadonlyMap<number, number>;
+}
+
+/** A shape inside a group. */
+export interface DocShapeMember extends DocShapeLook {
+	/** Position in twips from the top left corner of the outermost group, before any rotation. */
+	readonly leftTwips: number;
+	readonly topTwips: number;
+	readonly widthTwips: number;
+	readonly heightTwips: number;
+}
+
+export interface DocFloatingShape extends DocShapeLook {
 	/** Absolute CP of the anchor character. */
 	readonly cp: number;
 	readonly story: DocStoryKind;
@@ -90,21 +133,6 @@ export interface DocFloatingShape {
 	readonly inHeader: boolean;
 	/** Number of text boxes chained from this shape (FSPA cTxbx). */
 	readonly textboxCount: number;
-	/** OfficeArt shape type (msosptRect = 1, msosptPictureFrame = 75, msosptTextBox = 202, ...). */
-	readonly shapeType: number | undefined;
-	readonly isPicture: boolean;
-	readonly blip: DocBlip | undefined;
-	readonly blipIndex: number | undefined;
-	readonly crop: DocCrop | undefined;
-	/** Text-box id (OfficeArt lTxid): high 16 bits index the text-box PLC (one-based). */
-	readonly textboxId: number | undefined;
-	readonly fill: { readonly enabled: boolean; readonly colorRgb: number | undefined; readonly opacity: number | undefined } | undefined;
-	readonly line: { readonly enabled: boolean; readonly colorRgb: number | undefined; readonly widthEmu: number | undefined } | undefined;
-	readonly rotationDegrees: number | undefined;
-	readonly name: string | undefined;
-	readonly alt: string | undefined;
-	/** OfficeArt property table, id (with flag bits cleared) to simple value. */
-	readonly properties: ReadonlyMap<number, number>;
 }
 
 export type DocFieldKind =
@@ -130,6 +158,8 @@ export interface DocFieldBase {
 	readonly switches: Readonly<Record<string, string | true>>;
 	/** Flag byte on the end mark (fDiffer, fZombieEmbed, fResultDirty, fResultEdited, fLocked, fPrivateResult, fNested, fHasSep). */
 	readonly endFlags: number;
+	/** Settings and state of a form field. */
+	readonly formField?: DocFormField;
 }
 
 export interface DocHyperlinkField extends DocFieldBase { readonly kind: 'hyperlink'; readonly url: string | undefined; readonly anchor: string | undefined; readonly tooltip: string | undefined; readonly target: string | undefined }
@@ -167,6 +197,8 @@ export interface DocOleObject {
 	/** Preview picture, when the run carries one. */
 	readonly preview: DocInlinePicture | undefined;
 	readonly linked: boolean;
+	/** The preview is an icon, not the content. */
+	readonly showAsIcon: boolean;
 }
 
 export interface DocObjects {

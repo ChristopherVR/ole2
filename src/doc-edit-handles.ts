@@ -18,10 +18,19 @@ import {
 import type { CharacterMove, EditOutcome, ItemCounts, NewParagraphOptions } from './doc-edit-ops.js';
 import { openEditSource, paragraphIndexAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
-import { addStyle, formatStyle } from './doc-edit-styles.js';
+import { addBuiltInStyles, addStyle, formatStyle } from './doc-edit-styles.js';
 import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
+import { dropStorages, insertGraph, insertObject, removeObject, replaceObject, setGraph, setPreview } from './doc-edit-objects.js';
+import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+import { readGraph } from './doc-graph.js';
+import type { DocGraphChange, DocGraphData } from './doc-graph.js';
+import { graphStream, readObjectFile } from './doc-ole-storage.js';
+import type { DocObjectFile } from './doc-ole-storage.js';
+import { formatFormField, formsOnly, insertFormField, removeFormField, setFormsOnly, setFormText } from './doc-edit-forms.js';
+import type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
+import type { DocFormField, DocFormFieldType } from './doc-form-fields.js';
 import { addList, addListInstance, formatListLevel, overrideListLevel } from './doc-edit-lists.js';
 import type { DocListLevelFormatChange, DocNewListOptions } from './doc-edit-lists.js';
 import type { DocListLevel, DocListLevelOverride } from './doc-lists.js';
@@ -31,21 +40,37 @@ import type { DocSection } from './doc-sections.js';
 import { removeField, unlinkField } from './doc-edit-fields.js';
 import { insertPicture, replacePicture, resizePicture, setPictureAlt } from './doc-edit-pictures.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
+import { addMember, formatMember, groupShapes, removeMember, replaceMemberPicture, ungroupShape } from './doc-edit-groups.js';
+import type { DocNewMemberOptions } from './doc-edit-groups.js';
+import { linkTextBoxes } from './doc-edit-boxes.js';
 import { formatShape, removeShape, replaceFloatingPicture } from './doc-edit-shapes.js';
 import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
+import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry, renameEntry, setEntryText, setTemplate } from './doc-autotext.js';
+import type { DocAutoText, DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
+import { updateFields } from './doc-edit-field-results.js';
+import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+import { readVariables, setVariable } from './doc-variables.js';
+import type { DocVariable } from './doc-variables.js';
+import { recordOutcome } from './doc-edit-record.js';
+import type { DocChangeAuthor } from './doc-edit-record.js';
+import { listRevisions, setTracksChanges, settleRevision, settleRevisions, tracksChanges } from './doc-edit-revisions.js';
+import type { DocRevision } from './doc-edit-revisions.js';
 import { createHeaderStory, deleteSectionBreak, insertSectionBreak } from './doc-edit-sections.js';
 import { chain, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
 import type { DocTextBox } from './doc-notes.js';
-import type { DocField, DocFieldKind, DocFloatingShape, DocInlinePicture } from './doc-objects-types.js';
+import type { DocField, DocFieldKind, DocFloatingShape, DocInlinePicture, DocOleObject, DocShapeLook, DocShapeMember } from './doc-objects-types.js';
 import type { DocParaProps } from './doc-para-props.js';
 import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
 import type { DocStyle, DocStyleType } from './doc-styles.js';
+import type { DocApplyTableStyleOptions } from './doc-edit-table-styles.js';
+import { readTableStyle } from './doc-table-styles.js';
+import type { DocTableStyleFormat, DocTableStyleOptions } from './doc-table-styles.js';
 import type { DocCellProps, DocRowProps } from './doc-table-props.js';
 import type { DocTable, DocTableCell, DocTableRow } from './doc-tables.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
@@ -148,8 +173,17 @@ export interface DocEditableTable {
 	/** Add a column before grid column `index`; the column count adds it at the end. */
 	insertColumn(index: number, options?: DocNewColumnOptions): void;
 	deleteColumn(index: number): void;
-	/** Use a table style (istd). */
+	/** Table style (istd); that of Table Normal when the table names none. */
+	readonly styleId: number;
+	/** Parts of the style the table uses. */
+	readonly styleOptions: DocTableStyleOptions;
+	/** Name a table style (istd) without changing how the cells look. */
 	setStyle(styleId: number): void;
+	/**
+	 * Give the cells the borders, shading and vertical alignment of the table style, in place of their own.
+	 * Text takes its formatting from the style; `replaceText` takes away direct formatting that hides it, except in cells that hold another table.
+	 */
+	applyStyle(options?: DocApplyTableStyleOptions): void;
 	/** Delete the table with its content. */
 	remove(): void;
 }
@@ -237,11 +271,49 @@ export interface DocEditableField {
 	readonly details: DocField;
 	/** Field code. The field type (its first word) cannot change. */
 	instruction: string;
-	/** Stored result text; fields are never calculated. */
+	/** Stored result text. {@link update} works it out anew. */
 	result: string;
+	/** Work the result out, for the kinds of field that need no page layout. The rest is left alone and says why. */
+	update(options?: DocUpdateFieldOptions): DocFieldUpdate;
 	/** Replace the field by its result. */
 	unlink(): void;
 	/** Delete the field with its result. */
+	remove(): void;
+}
+
+export interface DocEditableFormField {
+	readonly story: DocStoryId;
+	readonly type: DocFormFieldType;
+	readonly name: string;
+	/** Settings and state at the time of reading. */
+	readonly details: DocFormField;
+	/** Text of a text field, state of a check box, or index of the chosen entry. */
+	value: string | boolean | number;
+	/** Change settings; a new name also renames the bookmark around the field. */
+	setFormat(change: DocFormFieldChange): void;
+	/** Delete the field, its result and its bookmark. */
+	remove(): void;
+}
+
+export interface DocEditableObject {
+	readonly story: DocStoryId;
+	/** Position of the character that stands for the object. */
+	readonly cp: number;
+	/** Class name of the application that edits the object, such as `Excel.Sheet.8`. */
+	readonly progId: string | undefined;
+	readonly linked: boolean;
+	readonly showAsIcon: boolean;
+	readonly preview: DocInlinePicture | undefined;
+	/** The embedded file, ready to save or open; undefined for a link or a control. */
+	readonly file: DocObjectFile | undefined;
+	/** Data of a Microsoft Graph chart; undefined for other objects. A chart of Excel is in `file`. */
+	readonly chart: DocGraphData | undefined;
+	/** Change the data or title of a Microsoft Graph chart. The preview stays until it is replaced. */
+	setChart(change: DocGraphChange): void;
+	/** Embed another file. The preview and its size stay unless given. */
+	replace(options: DocNewObjectOptions): void;
+	/** Show another picture, or resize the current one when `picture` is left out. */
+	setPreview(picture: Uint8Array | undefined, options?: DocNewPictureOptions): void;
 	remove(): void;
 }
 
@@ -265,12 +337,37 @@ export interface DocEditableStyle {
 	/** The style's own formatting, without the styles it is based on. */
 	readonly paragraph: Readonly<DocParaProps>;
 	readonly character: Readonly<DocCharProps>;
+	/** Borders, shading and parts of a table style; undefined for other styles. */
+	readonly table: DocTableStyleFormat | undefined;
 	/** Change the style's own formatting; every use of the style follows. */
 	setFormat(change: StyleChange): void;
 }
 
+/** What a floating shape and a member of a group can do. */
+interface DocShapeActions {
+	/** The shapes and groups directly inside a group, from back to front. */
+	readonly members: readonly DocEditableShapeMember[];
+	/** Add a shape, text box, WordArt or picture in front of the other members of a group. Positions count from the corner of the outermost group. */
+	addMember(options: DocNewMemberOptions): DocEditableShapeMember;
+	/** Let the text of this box run on into another, empty one of the same story. */
+	linkTo(next: DocEditableShape | DocEditableShapeMember): void;
+	/** End the text in this box; the boxes after it start an empty text of their own. */
+	unlink(): void;
+}
+
+/** A shape or group inside a group. */
+export interface DocEditableShapeMember extends DocShapeActions {
+	readonly details: DocShapeMember;
+	readonly textBox: DocEditableTextBox | undefined;
+	/** Position and size count from the corner of the outermost group. The groups around the member grow or shrink to fit. */
+	setFormat(change: DocShapeFormatChange): void;
+	replacePicture(bytes: Uint8Array): void;
+	/** Delete the member with its text. The last member of a group cannot go. */
+	remove(): void;
+}
+
 /** A floating shape, picture or text box. */
-export interface DocEditableShape {
+export interface DocEditableShape extends DocShapeActions {
 	/** Position, size and look as stored. */
 	readonly details: DocFloatingShape;
 	/** The shape's text, when it has any. */
@@ -278,7 +375,9 @@ export interface DocEditableShape {
 	setFormat(change: DocShapeFormatChange): void;
 	/** Show another image in a floating picture. */
 	replacePicture(bytes: Uint8Array): void;
-	/** Delete the shape with its text. */
+	/** Replace a group by its members, each anchored where the group was; returns them. */
+	ungroup(): readonly DocEditableShape[];
+	/** Delete the shape with its text. Text shared with other linked boxes stays in those. */
 	remove(): void;
 }
 
@@ -295,6 +394,16 @@ export interface DocEditablePicture {
 	/** Show another PNG, JPEG, BMP, EMF or placeable WMF file. Size, crop and description stay unless given. */
 	replace(bytes: Uint8Array, options?: DocNewPictureOptions): void;
 	remove(): void;
+}
+
+/** A tracked change. */
+export interface DocEditableRevision extends DocRevision {
+	/** The changed characters. */
+	readonly text: string;
+	/** Make the change final. Accepting a deletion removes its text. */
+	accept(): void;
+	/** Undo the change. Rejecting an insertion removes its text. */
+	reject(): void;
 }
 
 export interface DocEditHost {
@@ -329,6 +438,9 @@ export class DocEditor {
 	#source: { revision: number; source: EditSource } | undefined;
 	readonly #log: TrackedMove[] = [];
 
+	/** Edits are written as tracked changes of this author. */
+	recording: DocChangeAuthor | undefined;
+
 	constructor(host: DocEditHost) {
 		this.#host = host;
 		this.#base = host.getBytes();
@@ -355,16 +467,32 @@ export class DocEditor {
 	}
 
 	/** Build, re-read and check a candidate, then commit it. On any problem the document is unchanged. */
-	apply(operation: (src: EditSource) => EditOutcome, expected: ItemCounts = {}): void {
+	apply(operation: (src: EditSource) => EditOutcome, expected: ItemCounts = {}, untracked = false): void {
 		guarded(() => {
 			const src = this.source();
-			const outcome = operation(src);
+			let outcome = operation(src);
 			if (outcome.bytes === src.bytes) return;
-			const next = openEditSource(outcome.bytes, src.base);
+			if (this.recording && !untracked) {
+				const recorded = recordOutcome(src, { ...outcome, items: { ...outcome.items, ...expected } }, this.recording);
+				({ outcome } = recorded);
+				if (recorded.rewritten) expected = {};
+			}
+			let base = outcome.base ?? src.base;
+			let next = openEditSource(outcome.bytes, base);
 			verify(src, next, outcome, { ...outcome.items, ...expected });
+			// Storages of deleted objects go with them.
+			const marks = (s: EditSource) => count(s.ctx.text, '\u0001') + count(s.ctx.text, '\u0014');
+			const unused = marks(next) < marks(src) ? new Set(src.objects.oleObjects.map((o) => o.storageName)) : new Set<string>();
+			if (unused.size) for (const o of next.objects.oleObjects) unused.delete(o.storageName);
+			if (unused.size) {
+				const slim = dropStorages(outcome.bytes, base, unused);
+				({ base } = slim);
+				next = openEditSource(slim.bytes, base);
+			}
 			const before = this.revision;
-			this.#host.commit(outcome.bytes);
+			this.#host.commit(next.bytes);
 			if (this.revision === before) return;
+			this.#base = base;
 			this.#source = { revision: this.revision, source: next };
 			for (const move of outcome.moves) this.#log.push({ ...move, revision: this.revision });
 		});
@@ -414,6 +542,7 @@ function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expecte
 	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
 	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
 	if (expected.pictures && next.objects.inlinePictures.length - src.objects.inlinePictures.length !== expected.pictures) refuse('verification-pictures');
+	if (expected.oleObjects && next.objects.oleObjects.length - src.objects.oleObjects.length !== expected.oleObjects) refuse('verification-objects');
 	if (expected.shapes && next.objects.floatingShapes.length - src.objects.floatingShapes.length !== expected.shapes) refuse('verification-shapes');
 	for (const key of ['sections', 'footnotes', 'endnotes', 'comments', 'textboxes', 'headersFooters'] as const) {
 		if (next.structure[key].length - src.structure[key].length !== (expected[key] ?? 0)) refuse(`verification-${key}`);
@@ -691,7 +820,10 @@ function tableHandle(editor: DocEditor, src: EditSource, table: DocTable): DocEd
 		setColumnWidths(widths: readonly number[]) { change((t) => t.setColumnWidths(widths)); },
 		insertColumn(index: number, options: DocNewColumnOptions = {}) { change((t) => t.insertColumn(index, options)); },
 		deleteColumn(index: number) { change((t) => t.deleteColumn(index)); },
+		get styleId() { return editor.read((s) => new TableEditor(s, find(s)).styleId); },
+		get styleOptions() { return editor.read((s) => new TableEditor(s, find(s)).look); },
 		setStyle(styleId: number) { change((t) => t.setStyle(styleId)); },
+		applyStyle(options: DocApplyTableStyleOptions = {}) { change((t) => t.applyStyle(options)); },
 		remove() { change((t) => t.remove()); },
 	});
 }
@@ -833,12 +965,70 @@ class TextBoxHandle extends ContainerHandle implements DocEditableTextBox {
 
 const fieldType = (instruction: string) => instruction.trim().split(/\s/u)[0]!.toUpperCase();
 
-function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
+/** Follows a field by the mark that ends it. */
+function fieldFinder(editor: DocEditor, field: DocField): (src: EditSource) => DocField {
 	const { revision } = editor;
-	const find = (src: EditSource): DocField => {
+	return (src) => {
 		const end = editor.followCharacter(field.cpEnd, revision);
 		return src.fields.find((f) => f.cpEnd === end) ?? refuse('stale-field');
 	};
+}
+
+function objectHandle(editor: DocEditor, object: DocOleObject): DocEditableObject {
+	const { revision } = editor;
+	const find = (src: EditSource): DocOleObject => {
+		const cp = editor.followCharacter(object.cp, revision);
+		return src.objects.oleObjects.find((o) => o.cp === cp) ?? refuse('stale-object');
+	};
+	return Object.freeze({
+		get story() { return editor.read((src) => find(src).story); },
+		get cp() { return editor.read((src) => find(src).cp); },
+		get progId() { return editor.read((src) => find(src).progId); },
+		get linked() { return editor.read((src) => find(src).linked); },
+		get showAsIcon() { return editor.read((src) => find(src).showAsIcon); },
+		get preview() { return editor.read((src) => find(src).preview); },
+		get file() { return editor.read((src) => (find(src).linked ? undefined : readObjectFile(src.bytes, find(src).storageName))); },
+		get chart() {
+			return editor.read((src) => {
+				const stream = graphStream(src.bytes, find(src));
+				return stream && readGraph(stream);
+			});
+		},
+		setChart(change: DocGraphChange) { editor.apply((src) => setGraph(src, find(src), change)); },
+		replace(options: DocNewObjectOptions) { editor.apply((src) => replaceObject(src, find(src), options)); },
+		setPreview(picture: Uint8Array | undefined, options: DocNewPictureOptions = {}) { editor.apply((src) => setPreview(src, find(src), picture, options)); },
+		remove() { editor.apply((src) => removeObject(src, find(src))); },
+	});
+}
+
+function formFieldHandle(editor: DocEditor, field: DocField): DocEditableFormField {
+	const find = fieldFinder(editor, field);
+	const form = (src: EditSource) => find(src).formField ?? refuse('stale-field');
+	return Object.freeze({
+		get story() { return editor.read((src) => find(src).story); },
+		get type() { return editor.read((src) => form(src).type); },
+		get name() { return editor.read((src) => form(src).name); },
+		get details() { return editor.read(form); },
+		get value() {
+			return editor.read((src) => {
+				const f = form(src);
+				return f.type === 'text' ? find(src).result : f.type === 'checkbox' ? f.checked! : f.selected!;
+			});
+		},
+		set value(value: string | boolean | number) {
+			editor.apply((src) => {
+				const f = find(src), { type } = form(src);
+				if (type === 'text') return setFormText(src, f, value as string);
+				return formatFormField(src, f, type === 'checkbox' ? { checked: value as boolean } : { selected: value as number });
+			});
+		},
+		setFormat(change: DocFormFieldChange) { editor.apply((src) => formatFormField(src, find(src), change)); },
+		remove() { editor.apply((src) => removeFormField(src, find(src))); },
+	});
+}
+
+function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
+	const find = fieldFinder(editor, field);
 	return Object.freeze({
 		get story() { return editor.read((src) => find(src).story); },
 		get kind() { return editor.read((src) => find(src).kind); },
@@ -850,6 +1040,7 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 				if (typeof value !== 'string' || /[\r\n]/u.test(value)) refuse('invalid-text');
 				if (fieldType(value) !== fieldType(f.instruction)) refuse('field-type');
 				if (value === f.instruction) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+				if (f.formField) refuse('form-field');
 				return replaceText(src, f.cpBegin + 1, f.cpSeparator ?? f.cpEnd, value);
 			});
 		},
@@ -861,6 +1052,9 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 				if (value === f.result) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
 				return replaceText(src, f.cpSeparator + 1, f.cpEnd, value);
 			});
+		},
+		update(options: DocUpdateFieldOptions = {}) {
+			return docHandles.updateFields(editor, options, (src) => find(src).cpBegin)[0]!;
 		},
 		unlink() { editor.apply((src) => unlinkField(src, find(src))); },
 		remove() { editor.apply((src) => removeField(src, find(src))); },
@@ -901,6 +1095,7 @@ function styleHandle(editor: DocEditor, istd: number): DocEditableStyle {
 		get basedOn() { return style().basedOn; },
 		get paragraph() { return Object.freeze({ ...style().paragraph }); },
 		get character() { return Object.freeze({ ...style().character }); },
+		get table() { return editor.read((src) => (style().type === 'table' ? readTableStyle(style(), { remaining: src.ctx.limits.maxSprms }) : undefined)); },
 		setFormat(change: StyleChange) { editor.apply((src) => formatStyle(src, istd, change)); },
 	});
 }
@@ -914,6 +1109,60 @@ function textBoxFinder(editor: DocEditor, box: DocTextBox): (src: EditSource) =>
 	};
 }
 
+/** The text a shape shows; linked boxes share one. */
+function shapeText(editor: DocEditor, src: EditSource, look: DocShapeLook): TextBoxHandle | undefined {
+	if (look.textboxId === undefined) return undefined;
+	const id = look.textboxId & ~0xffff;
+	const first = [...allShapes(src.objects.floatingShapes)].find((s) => s.textboxId === id);
+	const box = src.structure.textboxes.find((t) => t.shapeId === (first ?? look).spid);
+	return box && new TextBoxHandle(editor, box);
+}
+
+function* allShapes(shapes: readonly DocShapeLook[]): Generator<DocShapeLook> {
+	for (const shape of shapes) {
+		yield shape;
+		yield* allShapes(shape.members);
+	}
+}
+
+/** `outer` finds the anchored shape, `find` the shape itself, which may be a member of it. */
+function shapeActions(editor: DocEditor, outer: (src: EditSource) => DocFloatingShape, find: (src: EditSource) => DocShapeLook): Omit<DocShapeActions, 'members'> {
+	return {
+		addMember(options: DocNewMemberOptions) {
+			editor.apply((s) => addMember(s, outer(s).cp, outer(s).spid, find(s).spid, options));
+			return memberHandle(editor, outer, editor.read((s) => find(s).members.at(-1)!.spid));
+		},
+		linkTo(next: DocEditableShape | DocEditableShapeMember) {
+			const { spid } = next.details;
+			editor.apply((s) => linkTextBoxes(s, outer(s).cp, find(s).spid, spid));
+		},
+		unlink() { editor.apply((s) => linkTextBoxes(s, outer(s).cp, find(s).spid, undefined)); },
+	};
+}
+
+const memberHandles = (editor: DocEditor, outer: (src: EditSource) => DocFloatingShape, find: (src: EditSource) => DocShapeLook): readonly DocEditableShapeMember[] =>
+	editor.read((s) => Object.freeze(find(s).members.map((m) => memberHandle(editor, outer, m.spid))));
+
+function memberHandle(editor: DocEditor, outer: (src: EditSource) => DocFloatingShape, spid: number): DocEditableShapeMember {
+	const find = (src: EditSource): DocShapeMember => {
+		const queue = [...outer(src).members];
+		for (const m of queue) {
+			if (m.spid === spid) return m;
+			queue.push(...m.members);
+		}
+		return refuse('stale-shape');
+	};
+	return Object.freeze({
+		get details() { return editor.read(find); },
+		get textBox() { return editor.read((s) => shapeText(editor, s, find(s))); },
+		get members() { return memberHandles(editor, outer, find); },
+		...shapeActions(editor, outer, find),
+		setFormat(change: DocShapeFormatChange) { editor.apply((s) => formatMember(s, outer(s).cp, outer(s).spid, find(s).spid, change)); },
+		replacePicture(bytes: Uint8Array) { editor.apply((s) => replaceMemberPicture(s, outer(s).cp, outer(s).spid, find(s).spid, bytes)); },
+		remove() { editor.apply((s) => removeMember(s, outer(s).cp, outer(s).spid, find(s).spid)); },
+	});
+}
+
 function shapeHandle(editor: DocEditor, shape: DocFloatingShape): DocEditableShape {
 	const { revision } = editor;
 	const find = (src: EditSource): DocFloatingShape => {
@@ -922,12 +1171,13 @@ function shapeHandle(editor: DocEditor, shape: DocFloatingShape): DocEditableSha
 	};
 	return Object.freeze({
 		get details() { return editor.read(find); },
-		get textBox() {
-			return editor.read((s) => {
-				const { spid } = find(s);
-				const box = s.structure.textboxes.find((t) => t.shapeId === spid);
-				return box && new TextBoxHandle(editor, box);
-			});
+		get textBox() { return editor.read((s) => shapeText(editor, s, find(s))); },
+		get members() { return memberHandles(editor, find, find); },
+		...shapeActions(editor, find, find),
+		ungroup() {
+			const spids = editor.read((s) => find(s).members.map((m) => m.spid));
+			editor.apply((s) => ungroupShape(s, find(s).cp, shape.spid));
+			return editor.read((s) => Object.freeze(s.objects.floatingShapes.filter((f) => spids.includes(f.spid)).map((f) => shapeHandle(editor, f))));
 		},
 		setFormat(change: DocShapeFormatChange) { editor.apply((s) => formatShape(s, find(s).cp, shape.spid, change)); },
 		replacePicture(bytes: Uint8Array) { editor.apply((s) => replaceFloatingPicture(s, find(s).cp, shape.spid, bytes)); },
@@ -959,7 +1209,90 @@ function pictureHandle(editor: DocEditor, picture: DocInlinePicture): DocEditabl
 }
 
 /** Collections of handles for `DocDocument`. */
+/** An AutoText entry of a template. */
+export interface DocEditableAutoText {
+	/** Up to 32 characters, unlike the name of any other entry. */
+	name: string;
+	readonly type: DocAutoTextType;
+	readonly style: string | undefined;
+	/** The text, with a line break for every paragraph mark. */
+	text: string;
+	/** Where the text is in the document that `editAutoText` hands out. */
+	readonly cpStart: number;
+	readonly cpEnd: number;
+	remove(): void;
+}
+
+function autoTextHandle(editor: DocEditor, entry: DocAutoText): DocEditableAutoText {
+	let { name } = entry;
+	const at = (all: readonly DocAutoText[]) => {
+		const i = all.findIndex((e) => e.name === name && e.type === entry.type);
+		return i < 0 ? refuse('stale-autotext') : i;
+	};
+	const now = () => editor.read((src) => { const all = autoTextOf(src); return all[at(all)]!; });
+	const edit = (run: (bytes: Uint8Array, index: number) => Uint8Array) =>
+		editor.apply((src) => { const index = at(autoTextOf(src)); return editEntries(src, (bytes) => run(bytes, index)); }, {}, true);
+	return Object.freeze({
+		get name() { return now().name; },
+		set name(value: string) { edit((bytes, i) => renameEntry(bytes, i, value)); name = value; },
+		type: entry.type,
+		get style() { return now().style; },
+		get text() { return now().text; },
+		set text(value: string) { edit((bytes, i) => setEntryText(bytes, i, value)); },
+		get cpStart() { return now().cpStart; },
+		get cpEnd() { return now().cpEnd; },
+		remove() { edit(removeEntry); },
+	});
+}
+
+/** Follows a change by its first character. */
+function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision {
+	let { revision } = editor;
+	let at = r.cpStart;
+	const find = (src: EditSource): DocRevision => {
+		const cp = editor.followCharacter(at, revision);
+		const now = cp === undefined ? undefined : listRevisions(src).find((x) => x.type === r.type && x.cpStart <= cp && x.cpEnd > cp);
+		if (!now) return refuse('stale-revision');
+		at = cp!;
+		({ revision } = editor);
+		return now;
+	};
+	return Object.freeze({
+		...r,
+		get cpStart() { return editor.read((src) => find(src).cpStart); },
+		get cpEnd() { return editor.read((src) => find(src).cpEnd); },
+		get text() { return editor.read((src) => { const x = find(src); return src.ctx.text.slice(x.cpStart, x.cpEnd); }); },
+		accept() { editor.apply((src) => settleRevision(src, find(src), true), {}, true); },
+		reject() { editor.apply((src) => settleRevision(src, find(src), false), {}, true); },
+	});
+}
+
 export const docHandles = {
+	updateFields(e: DocEditor, options: DocUpdateFieldOptions, only?: (src: EditSource) => number): readonly DocFieldUpdate[] {
+		let updates: readonly DocFieldUpdate[] = [];
+		e.apply((src) => {
+			const done = updateFields(src, options, only?.(src));
+			({ updates } = done);
+			return done.outcome;
+		}, {}, true); // results are worked out again at any time, so they are not tracked
+		return Object.freeze(updates);
+	},
+	variables: (e: DocEditor): readonly DocVariable[] => e.read((src) => Object.freeze(readVariables(src))),
+	setVariable(e: DocEditor, name: string, value: string | undefined): void { e.apply((src) => setVariable(src, name, value)); },
+	autoText: (e: DocEditor): readonly DocEditableAutoText[] => e.read((src) => Object.freeze(autoTextOf(src).map((x) => autoTextHandle(e, x)))),
+	addAutoText(e: DocEditor, name: string, options: DocNewAutoTextOptions): DocEditableAutoText {
+		e.apply((src) => editEntries(src, (bytes) => addEntry(bytes, name, options)), {}, true);
+		return docHandles.autoText(e).at(-1)!;
+	},
+	editAutoText(e: DocEditor, edit: (bytes: Uint8Array) => Uint8Array): void {
+		e.apply((src) => (hasAutoText(src) ? editEntries(src, edit) : refuse('no-autotext')), {}, true);
+	},
+	isTemplate: (e: DocEditor): boolean => e.read(isTemplate),
+	setTemplate(e: DocEditor, value: boolean): void { e.apply((src) => setTemplate(src, value), {}, true); },
+	revisions: (e: DocEditor): readonly DocEditableRevision[] => e.read((src) => Object.freeze(listRevisions(src).map((r) => revisionHandle(e, r)))),
+	settleRevisions(e: DocEditor, accept: boolean): void { e.apply((src) => settleRevisions(src, accept), {}, true); },
+	tracksChanges: (e: DocEditor): boolean => e.read(tracksChanges),
+	setTracksChanges(e: DocEditor, value: boolean): void { e.apply((src) => setTracksChanges(src, value), {}, true); },
 	stories: (e: DocEditor): readonly DocEditableContainer[] => e.read((src) => Object.freeze(
 		STORY_ORDER.filter((id) => src.ctx.extents[id].length > 0).map((id) => new ContainerHandle(e, (s) => {
 			const x = s.ctx.extents[id];
@@ -974,14 +1307,31 @@ export const docHandles = {
 	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
 	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((t) => new TextBoxHandle(e, t)))),
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
+	formFields: (e: DocEditor): readonly DocEditableFormField[] => e.read((src) => Object.freeze(src.fields.filter((f) => f.formField).map((f) => formFieldHandle(e, f)))),
+	addFormField(e: DocEditor, at: number, options: DocNewFormFieldOptions): DocEditableFormField {
+		e.apply((src) => insertFormField(src, at, options));
+		return e.read((src) => formFieldHandle(e, src.fields.find((f) => f.cpBegin === at) ?? refuse('stale-field')));
+	},
+	objects: (e: DocEditor): readonly DocEditableObject[] => e.read((src) => Object.freeze(src.objects.oleObjects.map((o) => objectHandle(e, o)))),
+	addObject(e: DocEditor, at: number, options: DocNewObjectOptions): DocEditableObject {
+		e.apply((src) => insertObject(src, at, options));
+		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
+	},
+	addGraph(e: DocEditor, at: number, options: DocNewGraphOptions): DocEditableObject {
+		e.apply((src) => insertGraph(src, at, options));
+		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
+	},
+	formsOnly: (e: DocEditor): boolean => e.read(formsOnly),
+	setFormsOnly(e: DocEditor, value: boolean): void { e.apply((src) => setFormsOnly(src, value)); },
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
+	addBuiltInStyles(e: DocEditor): void { e.apply(addBuiltInStyles); },
 	addStyle(e: DocEditor, options: DocNewStyleOptions): DocEditableStyle {
 		let istd = 0;
 		e.apply((src) => {
 			const added = addStyle(src, options);
 			({ istd } = added);
-			return chain(src, [() => added.outcome, (s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph })]);
+			return added.outcome;
 		});
 		return styleHandle(e, istd);
 	},
@@ -1043,6 +1393,12 @@ export const docHandles = {
 	addShape(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableShape {
 		e.apply(edit);
 		return e.read((src) => shapeHandle(e, src.objects.floatingShapes.find((s) => s.cp === at) ?? refuse('stale-shape')));
+	},
+	/** Group shapes; the group is anchored where the first one was. */
+	groupShapes(e: DocEditor, shapes: readonly DocEditableShape[], name: string | undefined): DocEditableShape {
+		const found = shapes.map(({ details }) => ({ cp: details.cp, spid: details.spid }));
+		e.apply((src) => groupShapes(src, found, name));
+		return e.read((src) => shapeHandle(e, src.objects.floatingShapes.find((s) => s.members.some((m) => m.spid === found[0]!.spid)) ?? refuse('stale-shape')));
 	},
 	/** Add a field and return its handle; `edit` puts its begin mark at `at`. */
 	addField(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableField {

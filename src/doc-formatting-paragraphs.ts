@@ -14,6 +14,7 @@ import { paragraphInfoAt } from './doc-papx-index.js';
 import { parseGrpprl } from './doc-sprm.js';
 import type { DocRawSprm } from './doc-sprm.js';
 import type { StoryContext } from './doc-story.js';
+import type { TableTextLayer } from './doc-table-style-text.js';
 import type { DocStyleResolver } from './doc-style-resolve.js';
 import { DocResourceLimitError } from './ole-document-doc-pieces.js';
 import type { DocPiece } from './ole-document-doc-pieces.js';
@@ -33,6 +34,8 @@ export interface SplitInput {
 	/** Absolute CPs just past a section mark; a form feed there ends a paragraph (main story only). */
 	sectionEnds: ReadonlySet<number>;
 	counters: SplitCounters;
+	/** Formatting from the style of the table around a paragraph mark. */
+	tableLayer: (cp: number) => TableTextLayer | undefined;
 }
 
 function deepFreeze<T extends DocCharProps>(p: T): T {
@@ -57,17 +60,17 @@ export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
 	const propsCache = new Map<DocFkpRun | null, Map<string, Readonly<DocCharProps>>>();
 
 	/** Resolved character properties for a CHPX range under a paragraph style and piece. */
-	const charProps = (run: DocFkpRun | undefined, paraStyle: number, piece: DocPiece): Readonly<DocCharProps> => {
+	const charProps = (run: DocFkpRun | undefined, paraStyle: number, piece: DocPiece, layer: TableTextLayer | undefined): Readonly<DocCharProps> => {
 		const key = run ?? null;
 		let inner = propsCache.get(key);
 		if (!inner) propsCache.set(key, (inner = new Map()));
-		const id = `${paraStyle}:${piece.prm}`;
+		const id = `${paraStyle}:${piece.prm}:${layer?.id ?? 0}`;
 		const hit = inner.get(id);
 		if (hit) return hit;
 		const sprms = [...grpprlOf(run), ...ctx.pieceSprms(piece)];
 		let cstyle: number | undefined;
 		for (const s of sprms) if (s.opcode === 0x4a30 && s.operand.length >= 2) cstyle = s.operand[0]! | (s.operand[1]! << 8);
-		const props = resolver.baseCharProps(paraStyle, cstyle);
+		const props = resolver.baseCharProps(paraStyle, cstyle, layer);
 		applyCharSprms(props, sprms);
 		if (cstyle !== undefined) props.styleId = cstyle;
 		resolver.withFontNames(props);
@@ -84,7 +87,7 @@ export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
 
 	const paraProps = (cp: number) => {
 		const info = paragraphInfoAt(ctx, cp);
-		return resolver.paragraphProps(info.istd, info.sprms);
+		return resolver.paragraphProps(info.istd, info.sprms, input.tableLayer(cp));
 	};
 	const count = () => {
 		if (++counters.paragraphs > ctx.limits.maxParagraphs) throw new DocResourceLimitError('DOC paragraph count exceeds the processing limit');
@@ -101,7 +104,7 @@ export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
 		// A bell is only a paragraph mark inside tables; elsewhere it is ordinary text.
 		if (code === 7 && !props.inTable && !props.tableRowEnd) continue;
 		count();
-		paragraphs.push(build(start, cp, text[cp]!, props, charProps(chpxAt(fcOf(piece, cp)), props.styleId ?? 0, piece)));
+		paragraphs.push(build(start, cp, text[cp]!, props, charProps(chpxAt(fcOf(piece, cp)), props.styleId ?? 0, piece, input.tableLayer(cp))));
 		start = cp + 1;
 	}
 	if (start < end) {
@@ -110,18 +113,18 @@ export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
 		const piece = last ?? ctx.pieces[0];
 		if (piece) {
 			count();
-			paragraphs.push(build(start, end, '', props, charProps(undefined, props.styleId ?? 0, piece)));
+			paragraphs.push(build(start, end, '', props, charProps(undefined, props.styleId ?? 0, piece, undefined)));
 		}
 	}
 	return paragraphs;
 
 	function build(s: number, e: number, terminator: string, props: DocFormatParagraph['props'], mark: Readonly<DocCharProps>): DocFormatParagraph {
 		const style = props.styleId ?? 0;
-		const runs = runsFor(s, e, style);
+		const runs = runsFor(s, e, style, terminator ? input.tableLayer(e) : undefined);
 		return { cpStart: s, cpEnd: terminator ? e + 1 : e, text: text.slice(s, e), style, props, markProps: mark, terminator, runs };
 	}
 
-	function runsFor(s: number, e: number, paraStyle: number): DocFormatRun[] {
+	function runsFor(s: number, e: number, paraStyle: number, layer: TableTextLayer | undefined): DocFormatRun[] {
 		const runs: DocFormatRun[] = [];
 		let cp = s;
 		while (cp < e) {
@@ -142,7 +145,7 @@ export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
 					next = Math.min(stop, cp + Math.max(1, Math.ceil((run.fcEnd - fc) / unit)));
 					if (fcOf(piece, next) >= run.fcEnd) idx++;
 				}
-				const props = charProps(used, paraStyle, piece);
+				const props = charProps(used, paraStyle, piece, layer);
 				const prev = runs.at(-1);
 				if (prev && prev.props === props && prev.cpEnd === cp) prev.cpEnd = next;
 				else {

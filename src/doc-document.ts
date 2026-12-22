@@ -4,15 +4,22 @@ import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-documen
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
 import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
+import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
+import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
+import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+import type { DocVariable } from './doc-variables.js';
+import type { DocNewAutoTextOptions } from './doc-autotext.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture, DocEditableShape,
+	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
+import { changeAuthor } from './doc-edit-record.js';
+import type { DocChangeAuthor } from './doc-edit-record.js';
 import { chain } from './doc-edit-text.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { addFloatingPicture, addShape } from './doc-edit-shapes.js';
@@ -92,20 +99,24 @@ const DOC_CAPABILITIES = Object.freeze({
 	read: Object.freeze([
 		'paragraph-text', 'character-runs', 'direct-character-formatting', 'paragraph-style-index', 'direct-paragraph-alignment', 'compound-streams',
 		'resolved-formatting', 'stories', 'tables', 'headers-footers', 'notes', 'comments', 'text-boxes', 'fields', 'bookmarks', 'styles',
+		'form-fields', 'embedded-objects', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables',
 	]),
 	write: Object.freeze([
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
 		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
 		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'inline-pictures', 'floating-shapes', 'text-boxes-insert-delete', 'cell-merge-split', 'comment-replies', 'note-marks', 'lists', 'styles-insert', 'fresh-document',
+		'form-fields', 'embedded-objects', 'charts', 'shape-groups', 'word-art', 'linked-text-boxes', 'table-styles', 'tracked-changes', 'record-changes', 'autotext',
+		'field-calculation', 'document-variables', 'built-in-styles',
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Fields are never calculated. Setting a field result stores the text; Word replaces it when it updates the field.',
+		'Fields are worked out only by updateFields. Those that need page layout, list numbers or other files keep their stored result.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
-		'A populated position table that MS-DOC reserves refuses text changes. AutoText entries of a template are kept but not exposed.',
-		'Drawing objects are created in the main text, headers and footers only; members of groups are not edited one by one.',
-		'Tracked changes are kept, and edits are not themselves recorded as tracked changes.',
+		'A populated position table that MS-DOC reserves refuses text changes.',
+		'Drawing objects can stand in the main text, headers and footers only.',
+		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, character and paragraph formatting and whole rows.',
+		'Content controls are plain text in this format. The custom XML tags of Word 2003 are kept but not exposed.',
 		'Run handles expire after every edit. Other handles follow their item until it is deleted.',
 		'Unsupported edits and processing limits throw without changing the document.',
 		'Text uses the bounded DOC codec defaults: 16,777,216 characters and 65,536 pieces or field records.',
@@ -123,6 +134,9 @@ interface Item {
 	start: number;
 	handle: ParsedDocParagraph;
 }
+
+/** Tracked changes need the general writer. */
+const unfit = (): never => { throw new Error('tracked'); };
 
 /** Processing limits must stop an edit, not send it to another writer. */
 const isLimit = (error: unknown) => error instanceof Error && /limit/iu.test(error.message);
@@ -277,10 +291,55 @@ export class DocDocument extends Ole2DocumentBase {
 	get comments(): readonly DocEditableComment[] { return docHandles.comments(this.#editor); }
 	get textBoxes(): readonly DocEditableTextBox[] { return docHandles.textBoxes(this.#editor); }
 	get fields(): readonly DocEditableField[] { return docHandles.fields(this.#editor); }
+	/** Text, check box and drop-down form fields of all stories. */
+	get formFields(): readonly DocEditableFormField[] { return docHandles.formFields(this.#editor); }
+	/** Add a form field, and the bookmark that carries its name, at an absolute CP of any story. */
+	addFormField(cp: number, options: DocNewFormFieldOptions): DocEditableFormField { return docHandles.addFormField(this.#editor, cp, options); }
+	/** Embedded and linked OLE objects of every story, in text order. */
+	get objects(): readonly DocEditableObject[] { return docHandles.objects(this.#editor); }
+	/** Embed a file at a position, shown by a preview picture. Office files keep their application; other files need `fileName`. */
+	addObject(cp: number, options: DocNewObjectOptions): DocEditableObject { return docHandles.addObject(this.#editor, cp, options); }
+	/** Embed a Microsoft Graph chart with its data. Without `preview` it shows an empty frame until it is opened in Word. */
+	addChart(cp: number, options: DocNewGraphOptions): DocEditableObject { return docHandles.addGraph(this.#editor, cp, options); }
+	/** Only form fields can be filled in. Setting it uses no password; clearing it drops one. */
+	get formsOnly(): boolean { return docHandles.formsOnly(this.#editor); }
+	set formsOnly(value: boolean) { docHandles.setFormsOnly(this.#editor, value); }
 	/** Inline pictures of all stories; previews of embedded objects are not included. */
 	get pictures(): readonly DocEditablePicture[] { return docHandles.pictures(this.#editor); }
 	/** Floating shapes, pictures and text boxes of the main text and the headers. */
 	get shapes(): readonly DocEditableShape[] { return docHandles.shapes(this.#editor); }
+	/** Tracked changes of all stories, in text order. */
+	get revisions(): readonly DocEditableRevision[] { return docHandles.revisions(this.#editor); }
+	acceptAllRevisions(): void { docHandles.settleRevisions(this.#editor, true); }
+	rejectAllRevisions(): void { docHandles.settleRevisions(this.#editor, false); }
+	/** Whether Word tracks what its user changes from now on. It does not affect edits made here; see {@link recordChanges}. */
+	get trackChanges(): boolean { return docHandles.tracksChanges(this.#editor); }
+	set trackChanges(value: boolean) { docHandles.setTracksChanges(this.#editor, value); }
+	/**
+	 * Write edits made here as tracked changes of this author; `undefined` stops it. Removed text stays in
+	 * the document until its deletion is accepted. As in Word, changes to columns, merged cells, shapes,
+	 * comments, styles and page setup are made without a track.
+	 */
+	get recordChanges(): DocChangeAuthor | undefined { return this.#editor.recording; }
+	set recordChanges(value: DocChangeAuthor | undefined) { this.#editor.recording = value === undefined ? undefined : changeAuthor(value); }
+	/** Whether the file is a template (.dot). Only a template holds AutoText entries. */
+	get isTemplate(): boolean { return docHandles.isTemplate(this.#editor); }
+	set isTemplate(value: boolean) { docHandles.setTemplate(this.#editor, value); }
+	/** AutoText entries of a template, and the formatted AutoCorrect entries stored with them. */
+	get autoText(): readonly DocEditableAutoText[] { return docHandles.autoText(this.#editor); }
+	/** Add an entry; a line break in the text starts a paragraph, one at its end takes the paragraph mark in. */
+	addAutoText(name: string, options: DocNewAutoTextOptions): DocEditableAutoText { return docHandles.addAutoText(this.#editor, name, options); }
+	/**
+	 * Edit formatting, tables, pictures and fields of the entries: `edit` gets a document whose main text
+	 * is all of them, each closed by a paragraph mark that stays. It is stored when `edit` returns.
+	 */
+	editAutoText(edit: (content: DocDocument) => void): void {
+		docHandles.editAutoText(this.#editor, (bytes) => {
+			const content = new DocDocument(bytes);
+			edit(content);
+			return content.getBytes();
+		});
+	}
 	get bookmarks(): readonly DocEditableBookmark[] { return docHandles.bookmarks(this.#editor); }
 	get styles(): readonly DocEditableStyle[] { return docHandles.styles(this.#editor); }
 
@@ -304,8 +363,13 @@ export class DocDocument extends Ole2DocumentBase {
 	addList(options?: DocNewListOptions): DocEditableListInstance { return docHandles.addList(this.#editor, options); }
 	/** Another instance of a list, to number or format some of its paragraphs differently. */
 	addListInstance(list: number): DocEditableListInstance { return docHandles.addListInstance(this.#editor, list); }
-	/** Add a paragraph or character style; its `istd` is the `styleId` that text uses. */
+	/**
+	 * Add a paragraph, character or table style; its `istd` is the `styleId` that text uses. With the name of a
+	 * built-in style, such as `Title` or `List Bullet`, it is that style and has a look to start from.
+	 */
 	addStyle(options: DocNewStyleOptions): DocEditableStyle { return docHandles.addStyle(this.#editor, options); }
+	/** Add every built-in style the document does not have, such as Title, Caption, TOC 1 to 9 and Table Grid. */
+	addBuiltInStyles(): void { docHandles.addBuiltInStyles(this.#editor); }
 	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
 	/** End a section at a main-story CP and return the section after it, which keeps the page setup unless changed. */
 	addSectionBreak(cp: number, change: DocSectionFormatChange = {}): DocEditableSection { return docHandles.addSectionBreak(this.#editor, cp, change); }
@@ -321,7 +385,17 @@ export class DocDocument extends Ole2DocumentBase {
 		return docHandles.addComment(this.#editor, cpStart, cpEnd, text, options);
 	}
 
-	/** Add a field at an absolute CP of any story. `result` is stored as it is; fields are never calculated. */
+	/**
+	 * Work out the results of REF, DATE, TIME, SEQ, IF, formula, document property and similar fields, in the
+	 * order Word does. Fields that need page layout, other files or numbers of lists keep their result.
+	 */
+	updateFields(options: DocUpdateFieldOptions = {}): readonly DocFieldUpdate[] { return docHandles.updateFields(this.#editor, options); }
+	/** Values the document keeps for macros and DOCVARIABLE fields. */
+	get variables(): readonly DocVariable[] { return docHandles.variables(this.#editor); }
+	/** Add or change a variable; `undefined` deletes it. */
+	setVariable(name: string, value: string | undefined): void { docHandles.setVariable(this.#editor, name, value); }
+
+	/** Add a field at an absolute CP of any story. `result` is stored as it is until the field is updated. */
 	addField(cp: number, instruction: string, result = '', options: DocNewFieldOptions = {}): DocEditableField {
 		return docHandles.addField(this.#editor, cp, (src) => insertField(src, cp, instruction, result, options));
 	}
@@ -342,8 +416,15 @@ export class DocDocument extends Ole2DocumentBase {
 	addShape(cp: number, options: DocNewShapeOptions = {}): DocEditableShape {
 		return docHandles.addShape(this.#editor, cp, (src) => addShape(src, cp, options));
 	}
+	/**
+	 * Group shapes of the main text or of the headers. The group is anchored where the first one was.
+	 * Their positions must be measured from the same edges.
+	 */
+	groupShapes(shapes: readonly DocEditableShape[], options: { name?: string } = {}): DocEditableShape {
+		return docHandles.groupShapes(this.#editor, shapes, options.name);
+	}
 	/** Add a text box; shorthand for {@link addShape} with type `textBox`. */
-	addTextBox(cp: number, text: string, options: DocShapeFormatChange = {}): DocEditableShape {
+	addTextBox(cp: number, text: string, options: Omit<DocShapeFormatChange, 'wordArt'> = {}): DocEditableShape {
 		return this.addShape(cp, { ...options, type: 'textBox', text });
 	}
 	/** Add a floating picture anchored at an absolute CP of the main text or a header. */
@@ -366,7 +447,7 @@ export class DocDocument extends Ole2DocumentBase {
 		if (typeof value !== 'string') throw new UnsupportedOle2EditError('invalid-formatting');
 		if (!Object.hasOwn(ALIGNMENTS, value)) throw new UnsupportedOle2EditError('invalid-formatting');
 		let bytes: Uint8Array;
-		try { bytes = writeDocParagraphAlignment(this.getBytes(), index, value); }
+		try { bytes = this.#editor.recording ? unfit() : writeDocParagraphAlignment(this.getBytes(), index, value); }
 		catch (error) {
 			if (isLimit(error)) throw new UnsupportedOle2EditError((error as Error).message);
 			// No exclusive operand to overwrite: write a new exception instead.
@@ -408,7 +489,7 @@ export class DocDocument extends Ole2DocumentBase {
 					if (owner.revision !== revision) throw new UnsupportedOle2EditError('stale-run');
 					if (flag === 'underline' ? typeof value !== 'string' : flag === 'size' ? typeof value !== 'number' : typeof value !== 'boolean') throw new UnsupportedOle2EditError('invalid-formatting');
 					let bytes: Uint8Array;
-					try { bytes = flag === 'underline' ? writeDocCharacterRunUnderline(owner.getBytes(), cpStart, cpEnd, value as DocUnderline) : flag === 'size' ? writeDocCharacterRunFontSize(owner.getBytes(), cpStart, cpEnd, value as number) : writeDocCharacterRunFlag(owner.getBytes(), cpStart, cpEnd, flag, value as boolean); }
+					try { bytes = owner.#editor.recording ? unfit() : flag === 'underline' ? writeDocCharacterRunUnderline(owner.getBytes(), cpStart, cpEnd, value as DocUnderline) : flag === 'size' ? writeDocCharacterRunFontSize(owner.getBytes(), cpStart, cpEnd, value as number) : writeDocCharacterRunFlag(owner.getBytes(), cpStart, cpEnd, flag, value as boolean); }
 					catch (error) {
 						const reason = error instanceof Error ? error.message : 'unsupported-formatting';
 						if (reason === 'invalid-formatting' || isLimit(error)) throw new UnsupportedOle2EditError(reason);
@@ -458,13 +539,13 @@ export class DocDocument extends Ole2DocumentBase {
 		if (value === old) return;
 		const { start } = this.#items[index]!;
 		// Text that fits its place is patched in place, which leaves every table and formatting page as it was.
-		const patch = value.length === old.length && !/[\r\n]/u.test(value) ? tryWriteOleDocParagraphEdit(this.getBytes(), index, value) : undefined;
+		const patch = !this.#editor.recording && value.length === old.length && !/[\r\n]/u.test(value) ? tryWriteOleDocParagraphEdit(this.getBytes(), index, value) : undefined;
 		if (patch?.status === 'edited' && patch.strategy === 'preserved-runs') return this.#commitLegacy(patch.bytes, index, value);
 		try {
 			this.#editor.source();
 		} catch (error) {
 			// Another part of the file is unreadable to the model; the narrow writer checks what it needs itself.
-			const result = /[\r\n]/u.test(value) ? undefined : tryWriteOleDocParagraphEdit(this.getBytes(), index, value);
+			const result = this.#editor.recording || /[\r\n]/u.test(value) ? undefined : tryWriteOleDocParagraphEdit(this.getBytes(), index, value);
 			if (result?.status !== 'edited') throw error;
 			this.#commitLegacy(result.bytes, index, value);
 			this.#editor.record(start, old.length, value.length);

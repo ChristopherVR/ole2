@@ -68,17 +68,25 @@ function cipherStreams(streams: DocStreams<CompoundFileNode>, cipher: OfficeCiph
 	if (streams.data?.data) streams.data.data = apply(streams.data.data);
 }
 
-function setProtection(word: Uint8Array, flags: number, key: number): void {
+/** Start of the FIB of the AutoText entries of a template, which is encrypted with the text; undefined without one. */
+function secondFib(word: Uint8Array): number | undefined {
+	const view = viewOf(word), at = view.getUint16(PN_NEXT, true) * 512;
+	return at && at + FC_LCB <= word.length && view.getUint16(at, true) === 0xa5ec ? at : undefined;
+}
+
+function setProtection(word: Uint8Array, flags: number, key: number, fib = 0): void {
 	const view = viewOf(word);
-	view.setUint16(FLAGS, (view.getUint16(FLAGS, true) & ~(ENCRYPTED | OBFUSCATED)) | flags, true);
-	view.setUint32(L_KEY, key, true);
+	view.setUint16(fib + FLAGS, (view.getUint16(fib + FLAGS, true) & ~(ENCRYPTED | OBFUSCATED)) | flags, true);
+	view.setUint32(fib + L_KEY, key, true);
 }
 
 /** Decrypt in place. The header's space in the table stream stays, zeroed, so nothing moves. */
 export function decryptDoc(streams: DocStreams<CompoundFileNode>, cipher: OfficeCipher): void {
 	cipherStreams(streams, cipher);
 	if (cipher instanceof BlockCipher) streams.table.data!.fill(0, 0, cipher.header.length);
-	setProtection(streams.word.data!, 0, 0);
+	const word = streams.word.data!, second = secondFib(word);
+	setProtection(word, 0, 0);
+	if (second !== undefined) setProtection(word, 0, 0, second);
 }
 
 /** Make the first `size` bytes of the table stream free, moving its contents when they are in use. */
@@ -87,20 +95,23 @@ function reserveHeader(streams: DocStreams<CompoundFileNode>, size: number): voi
 	const refuse = (): never => {
 		throw new UnsupportedOle2EditError('unsupported-document-layout');
 	};
-	if (word.length < FC_LCB || view.getUint16(0x20, true) !== 14 || view.getUint16(0x3e, true) !== 22) refuse();
-	const count = view.getUint16(FC_LCB - 2, true);
-	if (FC_LCB + count * 8 > word.length) refuse();
 	const used: number[] = [];
 	let first = table.length;
-	for (let i = 0; i < count; i++) {
-		const at = FC_LCB + i * 8;
-		if (NOT_TABLE.has(i) || view.getUint32(at + 4, true) === 0) continue;
-		used.push(at);
-		first = Math.min(first, view.getUint32(at, true));
+	const second = secondFib(word);
+	if (second === undefined && view.getUint16(PN_NEXT, true) !== 0) refuse();
+	for (const fib of second === undefined ? [0] : [0, second]) {
+		const pairs = fib + FC_LCB;
+		if (word.length < pairs || view.getUint16(fib + 0x20, true) !== 14 || view.getUint16(fib + 0x3e, true) !== 22) refuse();
+		const count = view.getUint16(pairs - 2, true);
+		if (pairs + count * 8 > word.length) refuse();
+		for (let i = 0; i < count; i++) {
+			const at = pairs + i * 8;
+			if (NOT_TABLE.has(i) || view.getUint32(at + 4, true) === 0) continue;
+			used.push(at);
+			first = Math.min(first, view.getUint32(at, true));
+		}
 	}
 	if (first >= size) return;
-	// A glossary document has a second FIB whose positions would have to move too.
-	if (view.getUint16(PN_NEXT, true) !== 0) refuse();
 	const moved = new Uint8Array(table.length + size);
 	moved.set(table, size);
 	streams.table.data = moved;
@@ -109,12 +120,16 @@ function reserveHeader(streams: DocStreams<CompoundFileNode>, size: number): voi
 
 export function encryptDoc(streams: DocStreams<CompoundFileNode>, cipher: OfficeCipher): void {
 	streams.word.data = new Uint8Array(streams.word.data!);
+	const second = secondFib(streams.word.data);
 	if (!(cipher instanceof BlockCipher)) {
+		const key = ((cipher.key << 16) | cipher.verifier) >>> 0;
+		if (second !== undefined) setProtection(streams.word.data, ENCRYPTED | OBFUSCATED, key, second);
 		cipherStreams(streams, cipher);
-		setProtection(streams.word.data!, ENCRYPTED | OBFUSCATED, ((cipher.key << 16) | cipher.verifier) >>> 0);
+		setProtection(streams.word.data!, ENCRYPTED | OBFUSCATED, key);
 		return;
 	}
 	reserveHeader(streams, cipher.header.length);
+	if (second !== undefined) setProtection(streams.word.data, ENCRYPTED, cipher.header.length, second);
 	cipherStreams(streams, cipher);
 	streams.table.data!.set(cipher.header);
 	setProtection(streams.word.data!, ENCRYPTED, cipher.header.length);

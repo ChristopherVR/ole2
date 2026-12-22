@@ -1,0 +1,233 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { DocDocument, UnsupportedOle2EditError, createDoc, parseDoc, readDocModel } from '../src/index.js';
+
+const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/doc/${name}.doc`, import.meta.url)));
+const open = (name: string) => new DocDocument(fixture(name));
+const who = { author: 'Reviewer', date: '2026-01-02T03:04' };
+const main = (d: DocDocument) => d.stories[0]!.text;
+
+/** Text and resolved formatting of every story, with neighbouring equal runs joined. */
+function look(d: DocDocument): unknown {
+	const plain = (o: object | undefined) => JSON.stringify(Object.entries(o ?? {})
+		.filter(([key, v]) => v !== undefined && v !== false && v !== 0 && key !== 'fontIds' && !(key === 'color' && v === 'auto') && !(key === 'alignment' && v === 'left') && !(key === 'tabs' && !v.length)).sort());
+	return d.stories.map((s) => s.paragraphs.map((p) => {
+		const runs: [string, string][] = [];
+		for (const r of p.runs) {
+			const key = plain(r.format);
+			if (runs.at(-1)?.[0] === key) runs.at(-1)![1] += r.text;
+			else runs.push([key, r.text]);
+		}
+		return [p.text, plain(p.format), runs];
+	}));
+}
+
+/** The recorded edit must accept to the plain edit and reject to the original. */
+function expectRecorded(bytes: Uint8Array, edit: (d: DocDocument) => void): DocDocument {
+	const before = look(new DocDocument(bytes));
+	const plain = new DocDocument(bytes);
+	edit(plain);
+	const recorded = new DocDocument(bytes);
+	recorded.recordChanges = who;
+	edit(recorded);
+	const saved = recorded.serialize();
+	expect(readDocModel(saved).warnings).toEqual(readDocModel(bytes).warnings);
+	const accepted = new DocDocument(saved), rejected = new DocDocument(saved);
+	accepted.acceptAllRevisions();
+	rejected.rejectAllRevisions();
+	expect(accepted.revisions).toHaveLength(0);
+	expect(rejected.revisions).toHaveLength(0);
+	expect(look(accepted)).toEqual(look(plain));
+	expect(look(rejected)).toEqual(before);
+	return new DocDocument(saved);
+}
+
+const sample = () => {
+	const d = createDoc();
+	d.paragraphs[0]!.text = 'Alpha beta gamma\rSecond line\rThird line\rLast line';
+	d.paragraphs[1]!.setFormat({ alignment: 'center', tabs: [{ positionTwips: 1000, alignment: 'left', leader: 'none' }] });
+	d.paragraphs[2]!.setCharacterFormat({ bold: true, sizePt: 20, color: 'FF0000', font: 'Arial' });
+	d.paragraphs[3]!.insertTableBefore({ rows: 3, columns: 2, texts: [['a1', 'a2'], ['b1', 'b2'], ['c1', 'c2']] });
+	return d.serialize();
+};
+
+describe('reading tracked changes', () => {
+	it('lists the changes Word lists', () => {
+		const d = open('tracked-changes');
+		expect(d.trackChanges).toBe(true);
+		expect(d.revisions.map((r) => [r.type, r.story, r.cpStart, r.cpEnd])).toEqual([
+			['characterFormat', 'main', 0, 1], ['sectionFormat', 'main', 0, 95], ['insert', 'main', 1, 2], ['characterFormat', 'main', 2, 3],
+			['insert', 'main', 3, 6], ['characterFormat', 'main', 6, 9], ['insert', 'main', 10, 14], ['delete', 'main', 14, 18],
+			['delete', 'main', 31, 53], ['paragraphFormat', 'main', 31, 53], ['insert', 'main', 63, 66], ['delete', 'main', 66, 68],
+			['delete', 'main', 73, 80], ['insert', 'main', 87, 90], ['insert', 'footnotes', 95, 106],
+		]);
+		expect(new Set(d.revisions.map((r) => r.author))).toEqual(new Set(['Test User']));
+		expect(d.revisions[7]).toMatchObject({ text: 'beta', date: '2026-12-22T12:21:00' });
+		expect(open('structure-notes').revisions).toEqual([]);
+	});
+
+	it('shows formatting before and after, and the new style of a paragraph', () => {
+		const d = open('tracked-formatting');
+		const [style, bold] = d.revisions;
+		expect(style!.after).toMatchObject({ styleId: 1 });
+		expect(d.paragraphs[0]!.format.styleId).toBe(1);
+		expect(bold!.before).toMatchObject({ bold: true });
+		expect(bold!.after).toMatchObject({ bold: false });
+	});
+});
+
+describe('accepting and rejecting', () => {
+	// The expected texts are those of Word's own AcceptAll and RejectAll on this file.
+	const accepted = 'A\u0002lX\rYpha BETA gamma delta\rThird one\rnew\u0007c2\u0007\u0007c5\u0007c6\u0007\u0007\u0007\u0007\u0007Last';
+	const rejected = 'Alpha beta gamma delta\rSecond paragraph here\rThird one\rc1\u0007c2\u0007\u0007c3\u0007c4\u0007\u0007c5\u0007c6\u0007\u0007Last';
+
+	it.each([[true, accepted], [false, rejected]] as const)('settles everything at once and one by one (accept: %s)', (accept, text) => {
+		const all = open('tracked-changes');
+		if (accept) all.acceptAllRevisions();
+		else all.rejectAllRevisions();
+		expect(main(all)).toBe(text);
+		expect(all.footnotes).toHaveLength(accept ? 1 : 0);
+		expect(new DocDocument(all.serialize()).revisions).toHaveLength(0);
+		const single = open('tracked-changes');
+		for (let i = 0; i < 20 && single.revisions.length; i++) single.revisions[0]![accept ? 'accept' : 'reject']();
+		expect(look(single)).toEqual(look(all));
+	}, 30_000);
+
+	it('settles style, tab and list changes', () => {
+		const yes = open('tracked-formatting'), no = open('tracked-formatting');
+		yes.acceptAllRevisions();
+		no.rejectAllRevisions();
+		expect(yes.paragraphs.map((p) => p.format.styleId)).toEqual([1, 0, 0, 0, 0, 0, 0]);
+		expect(yes.paragraphs[4]!.format.indentLeftTwips).toBe(720);
+		expect(no.paragraphs[0]!.format.styleId).toBe(0);
+		expect(no.paragraphs[2]!.format.alignment).toBe('center');
+		expect(no.paragraphs[5]!.format.tabs ?? []).toEqual([]);
+		expect(no.paragraphs[6]!.format.ilfo ?? 0).toBe(0);
+	});
+
+	it('expires handles of settled changes', () => {
+		const d = open('tracked-changes');
+		const [first, , second] = d.revisions;
+		first!.accept();
+		second!.reject();
+		expect(d.footnotes).toHaveLength(0);
+		const bytes = d.serialize();
+		expect(() => second!.accept()).toThrow('stale-revision');
+		expect(d.serialize()).toEqual(bytes);
+	});
+});
+
+describe('recording changes', () => {
+	it.each<[string, (d: DocDocument) => void, string[]]>([
+		['a word', (d) => { d.paragraphs[0]!.text = 'Alpha BETA gamma'; }, ['insert BETA', 'delete beta']],
+		['text over paragraphs', (d) => d.replaceRange(3, 20, 'x\ry\rz'), ['insert x\ry\rz', 'delete ha beta gamma\rSec']],
+		['paragraphs', (d) => { d.paragraphs[1]!.remove(); d.paragraphs[0]!.insertBefore('first'); }, ['insert first\r', 'delete Second line\r']],
+		['cells', (d) => { d.tables[0]!.rows[0]!.cells[0]!.text = 'new'; }, ['insert new', 'delete a1']],
+		['a deleted row', (d) => d.tables[0]!.rows[1]!.remove(), ['delete b1\u0007b2\u0007\u0007']],
+		['a new row', (d) => d.tables[0]!.rows[1]!.insertAfter(['n1', 'n2']), ['insert n1\u0007n2\u0007\u0007']],
+		['a deleted table', (d) => d.tables[0]!.remove(), ['delete a1\u0007a2\u0007\u0007b1\u0007b2\u0007\u0007c1\u0007c2\u0007\u0007']],
+		['a footnote', (d) => { d.addFootnote(5, 'a note'); }, ['insert \u0002', 'insert \u0002 a note']],
+		['a section break', (d) => { d.addSectionBreak(17); }, ['insert \u000c']],
+	])('%s', (_, edit, expected) => {
+		const d = expectRecorded(sample(), edit);
+		expect(d.revisions.map((r) => `${r.type} ${r.text}`)).toEqual(expected);
+		expect(d.revisions[0]).toMatchObject({ author: 'Reviewer', date: '2026-01-02T03:04:00' });
+	}, 30_000);
+
+	it('formatting, with what the style says in place of removed properties', () => {
+		const d = expectRecorded(sample(), (x) => {
+			x.paragraphs[0]!.setFormat({ alignment: 'right', indentLeftTwips: 720 });
+			x.formatRange(6, 10, { bold: true });
+			x.paragraphs[1]!.setFormat({ alignment: null, tabs: null });
+			x.paragraphs[2]!.setCharacterFormat({ bold: null, sizePt: null, color: null, font: null });
+		});
+		expect(d.revisions.map((r) => r.type)).toEqual(['paragraphFormat', 'characterFormat', 'paragraphFormat', 'characterFormat']);
+		expectRecorded(sample(), (x) => x.paragraphs[1]!.setFormat({ styleId: 2 }));
+		expectRecorded(sample(), (x) => x.paragraphs[1]!.setFormat({ tabs: [{ positionTwips: 2000, alignment: 'right', leader: 'dot' }] }));
+	}, 30_000);
+
+	it('a link around text, whose text Word would otherwise lose on rejecting', () => {
+		const d = expectRecorded(sample(), (x) => { x.addHyperlink(17, 23, { url: 'https://example.com/' }); });
+		expect(d.revisions.map((r) => r.type)).toEqual(['insert', 'delete']);
+		const linked = new DocDocument(sample());
+		linked.addHyperlink(17, 23, { url: 'https://example.com/' });
+		expectRecorded(linked.serialize(), (x) => x.fields[0]!.unlink());
+	}, 30_000);
+
+	it('removes for good what the same author added', () => {
+		const d = new DocDocument(sample());
+		d.recordChanges = who;
+		d.replaceRange(5, 5, ' extra');
+		d.replaceRange(5, 11, '');
+		expect(d.revisions).toHaveLength(0);
+		d.replaceRange(5, 5, ' extra');
+		d.recordChanges = { author: 'Another', date: '2026-02-03T04:05' };
+		d.replaceRange(5, 11, '');
+		expect(d.revisions.map((r) => [r.type, r.author])).toEqual([['insert', 'Reviewer'], ['delete', 'Another']]);
+	});
+
+	it('makes changes Word does not track directly', () => {
+		const d = new DocDocument(sample());
+		d.recordChanges = who;
+		d.tables[0]!.deleteColumn(1);
+		d.addComment(0, 5, 'Why?', { author: 'X' });
+		d.addBookmark('here', 0, 5);
+		expect(d.revisions).toHaveLength(0);
+		d.recordChanges = undefined;
+		d.replaceRange(0, 0, 'x');
+		expect(d.revisions).toHaveLength(0);
+	});
+
+	it('refuses bad authors and leaves the document alone', () => {
+		const d = new DocDocument(sample());
+		const bytes = d.serialize();
+		expect(() => { d.recordChanges = { author: '' }; }).toThrow(UnsupportedOle2EditError);
+		expect(() => { d.recordChanges = { author: 'A', date: 'yesterday' }; }).toThrow('invalid-date');
+		expect(d.recordChanges).toBeUndefined();
+		expect(d.serialize()).toEqual(bytes);
+	});
+
+	it('survives a protected save, with the switch for Word', () => {
+		const d = new DocDocument(sample());
+		d.recordChanges = who;
+		d.trackChanges = true;
+		d.paragraphs[0]!.text = 'Changed';
+		const back = parseDoc(d.serialize({ password: 'p' }), { password: 'p' });
+		expect(back.trackChanges).toBe(true);
+		expect(back.revisions.map((r) => r.type)).toEqual(['insert', 'delete']);
+		back.trackChanges = false;
+		expect(back.trackChanges).toBe(false);
+	});
+
+	// Word 16 accepts and rejects the same files with the same result.
+	it.each([['*', true], ['ab', true], [undefined, true], ['*', false], [undefined, false]])('settles a note with the mark %s that was added (%s) or deleted', (mark, added) => {
+		const make = () => {
+			const doc = createDoc();
+			doc.paragraphs[0]!.text = 'Hello world text\nSecond';
+			if (!added) doc.addFootnote(8, 'note', mark);
+			doc.recordChanges = { author: 'Reviewer' };
+			if (added) doc.addFootnote(8, 'note', mark);
+			else doc.footnotes[0]!.remove();
+			return doc;
+		};
+		for (const accept of [true, false]) {
+			const doc = make();
+			expect(doc.revisions.map((r) => r.type)).toContain(added ? 'insert' : 'delete');
+			if (accept) doc.acceptAllRevisions();
+			else doc.rejectAllRevisions();
+			expect([doc.footnotes.length, doc.revisions.length]).toStrictEqual([accept === added ? 1 : 0, 0]);
+			expect(doc.paragraphs[0]!.text).toBe(`Hello wo${accept === added ? mark ?? '\u0002' : ''}rld text`);
+			expect(readDocModel(doc.serialize())!.warnings).toStrictEqual([]);
+		}
+	});
+
+	it('deletes several rows of a table at once', () => {
+		const doc = createDoc();
+		doc.paragraphs[0]!.insertTableBefore({ rows: 4, columns: 2, texts: [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g', 'h']] });
+		doc.recordChanges = { author: 'Reviewer' };
+		doc.tables[0]!.rows[0]!.remove();
+		doc.tables[0]!.rows[1]!.remove();
+		doc.acceptAllRevisions();
+		expect(doc.tables[0]!.rows.map((r) => r.cells.map((c) => c.text))).toStrictEqual([['e', 'f'], ['g', 'h']]);
+	});
+});
