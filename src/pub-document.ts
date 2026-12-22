@@ -35,9 +35,14 @@ export type {
 } from './pub/text-format.js';
 
 const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
-	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'document-properties']),
-	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'document-properties']),
-	limitations: Object.freeze([]),
+	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
+	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
+	limitations: Object.freeze([
+		'Shapes of type other, design object data, mail merge fields and HTML fragments are kept but not interpreted',
+		'Reflection, glow, soft edges, 3-D and picture recolouring are kept but not read or changed',
+		'Border art that comes with Publisher can be used only when the publication already stores it',
+		'Tables cannot be grouped, turned or flipped',
+	]),
 });
 /** Object kinds that are listed because this model does not interpret them. */
 export interface PubUnsupportedObject {

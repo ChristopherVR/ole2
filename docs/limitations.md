@@ -97,8 +97,13 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Publisher (PUB)
 
-- In Publisher 98 and 2000 files only text and document properties can be edited in place. `upgradePublisher98` converts them to an editable publication and lists the losses: margin guides, text wrapping, picture cropping, shadows, border art, patterns and gradients (now one colour), and changed proportions of adjustable forms. WordArt and embedded objects are left out. Forms that these versions stored as pictures stay pictures.
+- In Publisher 98 and 2000 files only text and document properties can be edited in place. `upgradePublisher98` converts them to an editable publication and lists the losses: margin guides, text wrapping, picture cropping, the exact pattern (the closest one is used), and changed proportions of some adjustable forms. These versions store only that a shape has a shadow, so it becomes Publisher's usual one. Forms that these versions stored as pictures are drawn again when the picture holds the original drawing, and their position can then be off by the width of the line; other pictures stay pictures. Publisher removes a link without a preview when it saves in these formats, so it cannot be brought back. The box of a turned group can come out a few points larger; its shapes are in place.
 - Tables cannot be grouped, turned or flipped, as in Publisher. A cell divided by a diagonal cannot be merged or split, and a group cannot be made from shapes inside a group.
+- Mail merge fields, catalogue merge areas and Design Gallery objects are kept. Merge areas and Design Gallery groups can be recognised and moved but not created or ungrouped, and a part of a Design Gallery object that Publisher's wizard data names cannot be deleted. Mail merge fields need a data source and are not interpreted.
+- HTML fragments read as plain rectangles; their code is kept but not found. Email, web address and data file settings of form buttons are not available.
+- Picture recolouring, 3-D, glow, reflection and soft edges are kept but not read or changed. Shadows other than plain offset ones can be read but not made.
+- Border art that comes with Publisher can be used only when the publication already stores it, because its pictures are not part of this library. Own art needs a WMF picture.
+- Embedded and linked files get the preview picture that is passed in; this library does not draw one. Publisher can show a security notice when it opens a publication with such files.
 - Pages of a new publication get neutral printer settings.
 - Text is limited to what a paragraph can hold: tabs, line breaks, paragraphs, page numbers and dates. Only one hyperlink can cover a piece of text.
 - `frame` and `fontSizePoints` are stored values. Publisher shrinks text on opening where a frame asks for text to fit, so it can show another size. It also makes a table row taller when longer text needs it; the stored height stays as it was.

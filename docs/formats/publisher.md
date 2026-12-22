@@ -21,11 +21,11 @@ const tables = publication.pages.flatMap((page) => page.shapes).filter((shape) =
 const firstCell = tables[0].table.cell(0, 0).text.text;
 ```
 
-- `shape.type` is `textBox`, `shape`, `picture`, `line`, `group`, `table`, `wordArt` or `other`. A group lists its members in `shape.children`.
+- `shape.type` is `textBox`, `shape`, `picture`, `line`, `group`, `table`, `wordArt`, `object` (an embedded or linked file), `formControl`, `mergeArea` (the part of a page that a catalogue merge repeats) or `other`, for objects this library keeps but does not interpret. A group lists its members in `shape.children`.
 - `publication.masterPages` are the master pages. `page.masterId` names the one a page uses, and `page.ignoreMaster` hides it.
 - `publication.stories` lists every text once. Frames that continue one another share a story, and `shape.linkedShapeIds` lists them in order. The text of a table is one story.
 - Paragraphs are separated by `\r` when read. Text you write may use `\n`.
-- `publication.unsupportedObjects` lists stored objects that are kept but cannot be read.
+- `publication.unsupportedObjects` lists records whose fields cannot be read, such as notes of Publisher's wizards. Shapes and texts are never among them, and all of them are kept.
 
 ## Edit text
 
@@ -133,6 +133,50 @@ const parts = pair.ungroup();
 - Rows and columns can be added and deleted anywhere, also through merged cells.
 - Ungrouping keeps what is seen: the members take over the rotation and flips of the group.
 
+## WordArt, embedded files and freeforms
+
+```ts
+const banner = page.addWordArt({ x: 40, y: 400, width: 200, height: 50, text: 'Sale', style: 'wave1', fontName: 'Georgia' });
+banner.setWordArt({ text: 'Big sale', bold: true });
+banner.setFill({ color: { rgb: 'C00000' } });
+
+const note = page.addObject({ x: 260, y: 400, width: 80, height: 50, data: fileBytes, fileName: 'prices.txt', preview: pngBytes });
+const embedded = note.object.file.data;
+note.replaceObjectFile(fileBytes, { fileName: 'new prices.txt' });
+
+const roof = page.addFreeform([
+  { type: 'move', x: 360, y: 450 },
+  { type: 'line', x: 400, y: 400 },
+  { type: 'line', x: 440, y: 450 },
+  { type: 'close' },
+]);
+```
+
+- `pptWordArtStyles()` lists the outlines WordArt can follow.
+- `addObject` embeds a file with `data` or links to one with `path`. `shape.object` gives its kind, program, path and file, `shape.setObjectPath(path)` changes a link, and `shape.replacePicture(bytes)` changes the preview. Publisher shows a security notice when it opens some files with embedded or linked objects.
+- `shape.path` is the outline of a freeform, and `shape.setPath(commands)` replaces it.
+- `page.addFormControl(type, frame, settings)` adds a check box, option button, list box, text box, text area or button of a web form. `shape.formControl` reads the settings and `shape.setFormControl(change)` changes them.
+
+## Shape effects
+
+```ts
+const badge = page.addShape('roundedRectangle', { x: 40, y: 470, width: 100, height: 60 });
+badge.setShadow({ color: { rgb: '7F7F7F' }, offsetX: 4, offsetY: 4, opacity: 0.5 });
+badge.setAdjustments([8000]);
+badge.setFill({ gradient: { shape: 'linear', angle: 90, stops: [{ position: 0, color: { rgb: 'FFFFFF' } }, { position: 1, color: { rgb: '9DC3E6' } }] } });
+badge.wrap = 'square';
+badge.wrapDistances = { left: 6, top: 6, right: 6, bottom: 6 };
+
+const photo = page.addPicture(pngBytes, { x: 160, y: 470, width: 60, height: 60 });
+photo.setPictureFormat({ brightness: 0.6, colorMode: 'grayscale' });
+photo.setCrop({ left: 0.1 });
+```
+
+- Fills can be solid, gradients, patterns or pictures, and fills and lines have an `opacity`.
+- `shape.wrap`, `shape.wrapSide` and `shape.wrapDistances` control the text around a shape.
+- `publication.addBorderArt(name, wmfBytes)` stores art that repeats a WMF picture, and `shape.setBorderArt({ name, widthPoints })` draws it around a rectangle, text box or picture. `publication.borderArts` lists what the file has; the art that comes with Publisher is only there when a shape already uses it.
+- `shape.setShadow(null)` and `shape.setBorderArt(null)` remove an effect.
+
 ## Create a publication
 
 ```ts
@@ -165,7 +209,7 @@ const olderFrames = older?.pages.flatMap((item) => item.shapes).map((shape) => s
 const changed = replacePublisher98Text(pub98Bytes, { storyId: older.stories[0].id, text: 'New footer' });
 ```
 
-It covers pages and their masters, the colour scheme, shapes with form, frame, rotation, solid fill, lines and line ends, pictures, tables with cell formatting, linked frames, and text with character and paragraph formatting. `older.notRead` names what the file may hold beyond that. `replacePublisher98Text` takes a story id and an optional `start` and `end`, returns a new file, and changes nothing but that text; the new text looks like the text it replaces.
+It covers pages and their masters, the colour scheme, shapes with form, frame, rotation, fill, lines and line ends, border art, pictures, embedded files, form controls, tables with cell formatting, linked frames, and text with character and paragraph formatting. `older.notRead` names what the file may hold beyond that. `replacePublisher98Text` takes a story id and an optional `start` and `end`, returns a new file, and changes nothing but that text; the new text looks like the text it replaces.
 
 ## Identify a file
 

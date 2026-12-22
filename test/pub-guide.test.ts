@@ -23,6 +23,7 @@ const pub98Bytes = new Uint8Array(readFileSync(new URL('./fixtures/pub/publicati
 const pngBytes = new Uint8Array(
 	Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
 );
+const fileBytes = new TextEncoder().encode('Tent 120\r\n');
 
 it('runs the examples of the Publisher guide', () => {
 	const code = [...guide.matchAll(/```ts\r?\n([\s\S]*?)```/g)]
@@ -30,10 +31,10 @@ it('runs the examples of the Publisher guide', () => {
 		.join('')
 		.replace(/^import .*$/gm, '');
 	const run = new Function(
-		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'replacePublisher98Text', 'UnsupportedOle2EditError', 'createPub', 'upgradePublisher98', 'pubBytes', 'pub98Bytes', 'pngBytes',
-		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed, after: publication.serialize(), createdBytes, upgradedBytes, lost, parts };`,
+		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'replacePublisher98Text', 'UnsupportedOle2EditError', 'createPub', 'upgradePublisher98', 'pubBytes', 'pub98Bytes', 'pngBytes', 'fileBytes',
+		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed, after: publication.serialize(), createdBytes, upgradedBytes, lost, parts, embedded };`,
 	);
-	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, createPub, upgradePublisher98, pubBytes, pub98Bytes, pngBytes);
+	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, createPub, upgradePublisher98, pubBytes, pub98Bytes, pngBytes, fileBytes);
 	expect([out.width, out.height]).toEqual([500, 700]);
 	expect(out.outline).toHaveLength(3);
 	expect(out.firstCell).not.toBe('');
@@ -65,6 +66,13 @@ it('runs the examples of the Publisher guide', () => {
 	expect(table.columnCount).toBe(3);
 	expect(table.cell(0, 0).text.text).toBe('Item Price');
 	expect(out.parts).toHaveLength(2);
+	expect(out.embedded).toEqual(fileBytes);
+	expect(page.shapes.find((shape) => shape.wordArt)!.wordArt).toMatchObject({ text: 'Big sale', style: 'wave1', bold: true });
+	expect(page.shapes.find((shape) => shape.object)!.object).toMatchObject({ kind: 'embedded', file: { name: 'new prices.txt' } });
+	expect(page.shapes.find((shape) => shape.presetType === 'freeform')!.path).toHaveLength(4);
+	const badge = page.shapes.find((shape) => shape.shadow)!;
+	expect(badge).toMatchObject({ adjustments: [8000], wrapDistances: { left: 6, top: 6, right: 6, bottom: 6 }, fill: { type: 'gradient' } });
+	expect(page.shapes.find((shape) => shape.pictureFormat?.colorMode === 'grayscale')!.crop.left).toBeCloseTo(0.1, 3);
 	expect(parsePub(out.createdBytes).pageSize).toEqual({ width: 500, height: 300 });
 	expect(parsePub(out.upgradedBytes).pages[0]!.shapes[0]!.text!.text).toBe('Edited');
 	expect(out.lost).toContain('margin guides');
