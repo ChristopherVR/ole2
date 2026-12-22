@@ -9,7 +9,7 @@ describe('createPub', () => {
 		expect(doc.pages).toHaveLength(1);
 		expect(doc.masterPages).toHaveLength(1);
 		expect(doc.pages[0]!.shapes).toEqual([]);
-		expect(doc.textStyles.map((style) => style.name)).toContain('Normal');
+		expect(doc.textStyles).toContain('Normal');
 		expect(parseOle2(doc.serialize()).kind).toBe('pub');
 	});
 
@@ -18,7 +18,7 @@ describe('createPub', () => {
 		expect(doc.pageSize).toEqual({ width: 500, height: 300 });
 		expect(doc.orientation).toBe('landscape');
 		const box = doc.pages[0]!.addTextBox({ x: 20, y: 20, width: 200, height: 50 }, 'Hello');
-		expect(box.text!.runs[0]!.effective).toMatchObject({ fontName: 'Georgia', sizePoints: 14 });
+		expect(box.text!.runs[0]!.effective).toMatchObject({ fontName: 'Georgia', fontSizePoints: 14 });
 	});
 
 	it('is a full base for edits that survive a second read', () => {

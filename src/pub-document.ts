@@ -31,8 +31,8 @@ export type {
 } from './pub/text-format.js';
 
 const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
-	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'document-properties']),
-	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'document-properties']),
+	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'document-properties']),
+	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'document-properties']),
 	limitations: Object.freeze([]),
 });
 /** Object kinds that are listed because this model does not interpret them. */

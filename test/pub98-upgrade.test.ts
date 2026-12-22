@@ -64,7 +64,7 @@ describe.each([['98'], ['2000']] as const)('upgradePublisher98 with a Publisher 
 		expect(lost).toContain('margin guides');
 		expect(lost).not.toContain('unknown text formatting');
 		expect(bytes).toEqual(load(`publication-${version}.pub`));
-		again.pages[0]!.shapes[0]!.text!.replaceText('Edited');
+		again.pages[0]!.shapes[0]!.text!.text = 'Edited';
 		expect(parsePub(again.serialize()).pages[0]!.shapes[0]!.text!.text).toBe('Edited');
 	});
 });

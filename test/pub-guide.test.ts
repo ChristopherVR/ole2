@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import {
+	createPub,
 	inspectLegacyPublisher,
 	parsePub,
 	readPublisher98,
@@ -11,7 +12,9 @@ import {
 	PubTable,
 	PubTableCell,
 	PubText,
+	PubTextStyle,
 	UnsupportedOle2EditError,
+	upgradePublisher98,
 } from '../src/index.js';
 
 const guide = readFileSync(new URL('../docs/formats/publisher.md', import.meta.url), 'utf8');
@@ -27,10 +30,10 @@ it('runs the examples of the Publisher guide', () => {
 		.join('')
 		.replace(/^import .*$/gm, '');
 	const run = new Function(
-		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'replacePublisher98Text', 'UnsupportedOle2EditError', 'pubBytes', 'pub98Bytes', 'pngBytes',
-		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed };`,
+		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'replacePublisher98Text', 'UnsupportedOle2EditError', 'createPub', 'upgradePublisher98', 'pubBytes', 'pub98Bytes', 'pngBytes',
+		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed, after: publication.serialize(), createdBytes, upgradedBytes, lost, parts };`,
 	);
-	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, pubBytes, pub98Bytes, pngBytes);
+	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, createPub, upgradePublisher98, pubBytes, pub98Bytes, pngBytes);
 	expect([out.width, out.height]).toEqual([500, 700]);
 	expect(out.outline).toHaveLength(3);
 	expect(out.firstCell).not.toBe('');
@@ -47,11 +50,29 @@ it('runs the examples of the Publisher guide', () => {
 	expect(saved.pages[3]!.shapes.map((shape) => shape.type)).toEqual(['textBox', 'shape', 'picture', 'table']);
 	expect(saved.pages[3]!.shapes[3]!.table!.rowCount).toBe(3);
 	expect(saved.documentProperties.builtIn.title).toBe('Summer sale');
+
+	const after = parsePub(out.after);
+	expect(after.orientation).toBe('landscape');
+	expect(after.colorScheme[1]).toBe('1F4E79');
+	expect(after.textStyle('Quote')!.character).toMatchObject({ italic: true, fontSizePoints: 14 });
+	const master = after.masterPages.find((page) => page.name === 'Chapter')!;
+	expect(master.shapes[0]!.text!.fields).toMatchObject([{ kind: 'pageNumber' }]);
+	expect(after.pages).toHaveLength(5);
+	const page = after.pages[4]!;
+	expect([after.pages[0]!.masterId, page.masterId]).toEqual([master.id, master.id]);
+	expect(page.shapes[0]!.linkedShapeIds).toHaveLength(2);
+	const table = page.shapes.find((shape) => shape.table)!.table!;
+	expect(table.columnCount).toBe(3);
+	expect(table.cell(0, 0).text.text).toBe('Item Price');
+	expect(out.parts).toHaveLength(2);
+	expect(parsePub(out.createdBytes).pageSize).toEqual({ width: 500, height: 300 });
+	expect(parsePub(out.upgradedBytes).pages[0]!.shapes[0]!.text!.text).toBe('Edited');
+	expect(out.lost).toContain('margin guides');
 });
 
 it('names only members that exist', () => {
-	const types = { publication: PubDocument, page: PubPage, shape: PubShape, text: PubText, table: PubTable, cell: PubTableCell };
-	const missing = [...guide.matchAll(/`(publication|page|shape|text|table|cell)\.(\w+)/g)].filter(([, owner, name]) => {
+	const types = { publication: PubDocument, page: PubPage, shape: PubShape, text: PubText, table: PubTable, cell: PubTableCell, style: PubTextStyle };
+	const missing = [...guide.matchAll(/`(publication|page|shape|text|table|cell|style)\.(\w+)/g)].filter(([, owner, name]) => {
 		for (let type = types[owner as keyof typeof types].prototype; type; type = Object.getPrototypeOf(type)) if (Object.hasOwn(type, name!)) return false;
 		return true;
 	});

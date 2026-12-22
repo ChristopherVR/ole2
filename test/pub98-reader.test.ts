@@ -79,6 +79,20 @@ describe('Publisher 98 and 2000 files', () => {
 		expect(readPublisher98(new Uint8Array(100))).toBeUndefined();
 		expect(parseOle2(load('publication-98.pub')).kind).toBe('cfb');
 	});
+	it.each(['98', '2000'])('reads pictures, line ends, cells and the colour scheme of a Publisher %s file', (version) => {
+		const old = readPublisher98(load(`publication-${version}.pub`))!;
+		expect(old.colorScheme).toEqual([...parsePub(load('publication.pub')).colorScheme]);
+		expect(old.pages.filter((page) => page.kind === 'page').map((page) => page.ignoreMaster)).toEqual([false, true, false]);
+		const shapes = old.pages.flatMap((page) => page.shapes);
+		const picture = shapes.find((shape) => shape.type === 'picture')!;
+		expect(picture.picture!.format).toBe('wmf');
+		expect([...picture.picture!.data.subarray(0, 4)]).toEqual([0xd7, 0xcd, 0xc6, 0x9a]);
+		expect(shapes.find((shape) => shape.type === 'line')!.end).toMatchObject({ type: 'triangle' });
+		const cells = shapes.find((shape) => shape.table)!.table!.cells;
+		expect(cells[0]!.fillColor).toEqual({ rgb: 'FFE080' });
+		// Publisher stores a cell without a fill as a white one.
+		expect(cells[1]!.fillColor).toBeNull();
+	});
 	it('stops at damaged input', () => {
 		const bytes = load('publication-98.pub');
 		for (let i = 0; i < 400; i++) {

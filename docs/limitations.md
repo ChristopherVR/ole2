@@ -95,11 +95,10 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Publisher (PUB)
 
-- In Publisher 98 and 2000 files only text and document properties can be edited. `readPublisher98` does not return lists, arrowheads, fill patterns, wrapping, margins, picture data or table cell formatting; its `notRead` property gives the full list.
-- The page size, linking of text frames, text styles, the colour scheme and the background of a page can be read but not changed.
-- Rows and columns of a table with merged or divided cells cannot be added or deleted, and a cell cannot be merged or divided. Tables cannot be grouped or turned.
-- Shapes inside a turned group cannot be moved, and a turned or nested group cannot be ungrouped.
-- Text is limited to what a paragraph can hold: tabs, line breaks and paragraphs. Fields such as page numbers are listed but cannot be added. Only one hyperlink can cover a piece of text.
+- In Publisher 98 and 2000 files only text and document properties can be edited in place. `upgradePublisher98` converts them to an editable publication and lists the losses: margin guides, text wrapping, picture cropping, shadows, border art, patterns and gradients (now one colour), and changed proportions of adjustable forms. WordArt and embedded objects are left out. Forms that these versions stored as pictures stay pictures.
+- Tables cannot be grouped, turned or flipped, as in Publisher. A cell divided by a diagonal cannot be merged or split, and a group cannot be made from shapes inside a group.
+- Pages of a new publication get neutral printer settings.
+- Text is limited to what a paragraph can hold: tabs, line breaks, paragraphs, page numbers and dates. Only one hyperlink can cover a piece of text.
 - `frame` and `fontSizePoints` are stored values. Publisher shrinks text on opening where a frame asks for text to fit, so it can show another size. It also makes a table row taller when longer text needs it; the stored height stays as it was.
 
 ## VBA projects
