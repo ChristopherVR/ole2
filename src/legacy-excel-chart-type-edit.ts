@@ -534,7 +534,7 @@ export class ChartTypeEditor extends ChartEditor {
 		value.children ??= [];
 		const values = layout === 'values';
 		if (!find(value.children, CH.valueRange)) value.children.unshift(valueRange(0x11f | (secondary && values ? 0x80 : 0)));
-		if (values !== !!find(category.children, CH.valueRange)) {
+		if (values !== !!find(category.children, CH.valueRange) || !find(category.children, values ? CH.valueRange : CH.catSerRange)) {
 			drop(category.children, ({ rec: { op } }) => CATEGORY_RECORDS.includes(op));
 			category.children.unshift(
 				...(values
@@ -632,7 +632,7 @@ export class ChartTypeEditor extends ChartEditor {
 				const { type: other } = this.#kind(group);
 				if (other === wanted) return true;
 				const shared = layoutOf(other, 'standard', undefined) === layout && layout === 'category';
-				return shared && !(isBar(other) && isBar(wanted));
+				return shared && other !== 'bar' && wanted !== 'bar';
 			});
 		// A type that cannot share the axes gets the free ones.
 		if (secondary === undefined && !fits(second) && fits(!second)) second = !second;
@@ -701,10 +701,18 @@ export class ChartTypeEditor extends ChartEditor {
 		const settings = find(this.body, CH.sheetProperties);
 		if (settings && groups.length > 1) setField(settings, 0, field(settings, 0) | 1);
 		const kinds = groups.map((group) => this.#kind(group.node).type);
-		const single = kinds.some((type) => type === 'bubble' || type === 'surface');
+		const single =
+			kinds.includes('surface') || (kinds.includes('bubble') && kinds.some((type) => type !== 'bubble'));
 		const solid = groups.some((group) => find(group.node.children, CH.chart3d));
 		check(groups.length === 1 || (!single && !solid), 'chart-types-cannot-be-combined');
-		check(!(kinds.includes('bar') && kinds.length > 1), 'chart-types-cannot-be-combined');
+		// Bars turn the axes, so they do not share them with other types.
+		check(
+			[true, false].every((side) => {
+				const own = groups.filter((group) => group.secondary === side).map((group) => this.#kind(group.node).type);
+				return !own.includes('bar') || own.length === 1;
+			}),
+			'chart-types-cannot-be-combined',
+		);
 		if (legend && groups[0]) put(groups[0].node.children!, legend, GROUP_ORDER);
 		const all = findAll(this.body, CH.series);
 		const numbers = dataSeries(this.body).map((item) => all.indexOf(item) + 1);

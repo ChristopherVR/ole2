@@ -285,6 +285,43 @@ describe('XLS chart parts', () => {
 		expect(document.serialize()).toEqual(before);
 	});
 
+	it('combines bars with other types on the other axes', { timeout: 30_000 }, () => {
+		const document = data();
+		const others = ['line', 'column', 'area', 'scatter', 'pie', 'radar'] as const;
+		for (const type of others) insert(document, { type: 'bar', series: [S('B'), S('C', { type, secondary: true })] });
+		insert(document, { type: 'column', series: [S('B'), S('C', { type: 'bar', secondary: true })] });
+		const bubble = { categories: 'Data!$B$2:$B$5', bubbleSizes: 'Data!$E$2:$E$5' };
+		insert(document, { type: 'bubble', series: [S('C', bubble), S('D', { ...bubble, secondary: true })] });
+		const later = insert(document, { type: 'bar', series: [S('B'), S('C')] });
+		// A type that cannot share the axes of the bars moves to the free ones.
+		later.setSeries(1, { type: 'line' });
+		const groups = reopen(document).sheets[1]!.charts.map(({ snapshot }) =>
+			snapshot.groups.map(({ type, secondary }) => `${type}${secondary ? '*' : ''}`).join(),
+		);
+		expect(groups).toEqual([
+			...others.map((type) => `bar,${type}*`),
+			'column,bar*',
+			'bubble,bubble*',
+			'bar,line*',
+		]);
+		const before = document.serialize();
+		expect(() => later.setSeries(1, { type: 'line', secondary: false })).toThrow('chart-types-cannot-be-combined');
+		expect(document.serialize()).toEqual(before);
+	});
+
+	it('puts the second value axis on the far side of the category axis', () => {
+		const document = data();
+		insert(document, { type: 'column', series: [S('B'), S('C', { type: 'line', secondary: true })] });
+		const stream = document.getStream('Workbook')!;
+		const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+		const flags: number[] = [];
+		for (let at = 0; at + 4 <= stream.length; at += 4 + view.getUint16(at + 2, true)) {
+			if (view.getUint16(at, true) === 0x1020) flags.push(view.getUint16(at + 10, true));
+		}
+		// Bit 1 of CatSerRange is fMaxCross.
+		expect(flags.map((value) => (value & 2) !== 0)).toEqual([false, true]);
+	});
+
 	it('survives damaged records', { timeout: 30_000 }, () => {
 		const document = data();
 		insert(document, {
