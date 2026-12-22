@@ -1,6 +1,6 @@
 # API
 
-The primary API is `parseOle2` and the concrete `parseDoc`, `parseXls`, `parsePpt` and `parseVsd` helpers. See [Document models](./formats/models.md). This page covers the lower-level functions, which remain available and compatible.
+The primary API is `parseOle2` and the concrete `parseDoc`, `parseXls`, `parsePpt` and `parseVsd` helpers. `createDoc`, `createXls` and `createPpt` make new files. See [Document models](./formats/models.md) and [Password-protected files](./password-protection.md). This page covers the lower-level functions, which remain available and compatible.
 
 The `ole2-parser-*`, `ole-document-doc-*`, `legacy-excel-*` and `legacy-ppt-*` modules are importable as granular subpaths.
 
@@ -77,7 +77,7 @@ else if (result.status === 'unsupported') console.log(result.reason);
 
 The replacement must fit the existing encoding and keep its UTF-16 character count. Paragraph and control characters and field markers must remain at the same offsets. Only the selected text payload changes; unknown records, nested streams, images and save history stay byte-for-byte intact. Outline and inline text are listed separately by storage order.
 
-To create a new deck, see [PPT export](./ppt-export.md).
+To create a new deck, use `createPpt` ([PowerPoint](./formats/powerpoint.md#new-presentations)) or, from a neutral model, [PPT export](./ppt-export.md).
 
 For damaged decks that `readPptSlideTexts` refuses, `salvagePptText(bytes)` recovers read-only text and reports which recovery mode it used. See [CFB compatibility](./cfb-compatibility.md#powerpoint-text-recovery).
 

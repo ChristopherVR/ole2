@@ -41,15 +41,16 @@ generic combined with `{expect: 'xls'}` fail TypeScript compilation.
 Adding `vsd` widens the default union; exhaustive switch consumers must handle it.
 
 Default parsing returns a union discriminated by the immutable `kind` getter.
-Ambiguous root format streams or a malformed/encrypted/unsupported Office model
+Ambiguous root format streams or a malformed or unsupported Office model, or a
+protected file without its [password](password-protection.md),
 return a `CfbDocument` with explicit `diagnostics` and, when uniquely recognized,
 `detectedFormat`. This is container inspection, not successful Office decoding.
 Checked Office parsing throws `Ole2DocumentError` instead of returning a false
-model. `{expect: 'cfb'}` explicitly selects container inspection for any valid
+model, and its subclass `Ole2PasswordError` for a missing or wrong password. `{expect: 'cfb'}` explicitly selects container inspection for any valid
 compound file. Invalid CFB allocation/header parsing still throws.
 
-VSD version 11 has a bounded drawing model with editing. Earlier binary versions
-remain unsupported for drawing decoding, with structural inspection available.
+VSD version 11 has a bounded drawing model with editing; versions 5 and 6 have a
+read-only one, and `version` tells them apart. Other versions give structural inspection only.
 PUB page models remain unimplemented.
 
 ## Mutation and serialization
@@ -65,17 +66,18 @@ are revision snapshots and expire after a successful edit; reacquire `.runs`.
 
 `serialize()` returns a new byte array retaining all opaque data supported by the
 underlying preservation strategy. It does not reset dirty state, write a file or
-reconstruct unsupported content. Input bytes, returned streams, entry CLSIDs and
+reconstruct unsupported content. A document opened with a password is protected
+again unless `serialize({ password: null })` asks otherwise. Input bytes, returned streams, entry CLSIDs and
 serialization output cannot alias owned bytes. Inspection snapshots are detached;
 only supported model setters edit the document. Protected base methods are
 internal adapter hooks, not a supported external mutation API.
 
 | Model | Supported mutations | Main limitations |
 | --- | --- | --- |
-| DOC | Text of any length in every story; character, paragraph, style, list, section, row and cell formatting; add/remove paragraphs, rows, notes, comments and bookmarks | Drawings, pictures, sections, fields, tables and columns cannot be created or deleted |
-| XLS | Any cell in any row; formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation and conditional formats | Formulas are not calculated; BIFF5/7 is read-only; charts, pivot tables and drawings are only preserved |
-| PPT | Text of any length, character and paragraph formatting, geometry, fill, line, text boxes, picture replacement, slides, notes and master text styles | Shapes with an OOXML copy need an opt-in; pictures and hyperlinks cannot be inserted |
-| VSD v11 | Text of any length, transforms, endpoints, geometry rows, line, fill, text formats and layer switches | Shapes and pages cannot be added or deleted; glued connectors refuse |
+| DOC | Text of any length in every story; all formatting that is read; create and delete paragraphs, tables, rows, columns, fields, links, sections, pictures, shapes, text boxes, notes, comments and bookmarks | Embedded objects, form fields and charts cannot be created; members of grouped shapes cannot be edited singly |
+| XLS | Cells, formulas and their calculation, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats, pictures, charts and pivot table sources | BIFF5/7 needs `upgradeToBiff8()` first; pivot table layout and other drawing shapes are only preserved |
+| PPT | Text, formatting, shapes, tables, pictures, links, embedded objects, transitions, animations, slides, notes and master text styles | Shapes with an OOXML copy need an opt-in; chart contents are not modelled; media cannot be inserted |
+| VSD v11 | Shapes, pages, text, transforms, geometry, formats, layers, styles, pictures, connections and shape data | Versions 5 and 6 are read only; some connector routes refuse |
 | CFB | Stream resizing in place; create, delete, rename and move entries by rebuilding | Irregular containers refuse until repaired |
 
 [Limitations](limitations.md) has the complete list, and

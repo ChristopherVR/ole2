@@ -10,9 +10,9 @@ Framework-neutral TypeScript codecs for **MS-CFB / OLE2** compound files and the
 | Format | Extension | Document class |
 | --- | --- | --- |
 | Word 97-2003 | `.doc` | `DocDocument` |
-| Excel 97-2003 (editing), 5.0/95 (reading) | `.xls` | `XlsDocument` |
+| Excel 97-2003, and 5.0/95 (edited after an upgrade) | `.xls` | `XlsDocument` |
 | PowerPoint 97-2003 | `.ppt` | `PptDocument` |
-| Visio (binary) | `.vsd` | `VsdDocument` |
+| Visio 2003-2010 binary, and Visio 5 to 2002 (reading) | `.vsd` | `VsdDocument` |
 | Any compound file | any | `CfbDocument` |
 
 [Documentation](https://christophervr.github.io/ole2/) · [Limitations](https://christophervr.github.io/ole2/limitations) · [npm](https://www.npmjs.com/package/@christophervr/ole2)
@@ -42,6 +42,17 @@ const saved = ppt.serialize();
 
 `parseDoc`, `parseXls`, `parsePpt` and `parseVsd` return the concrete classes. Supported setters commit transactionally; an unsupported edit throws without changing bytes or dirty state. Default parsing falls back to a CFB inspection view with diagnostics when an Office model is unsupported or ambiguous, while a checked `expect` throws instead.
 
+New files come from `createDoc`, `createXls` and `createPpt`. Protected files open with a password and stay protected when saved:
+
+```ts
+import { createXls, parseXls } from '@christophervr/ole2';
+
+const book = createXls({ sheets: ['Sales'] });
+book.sheets[0]!.setCell(0, 0, 42);
+const locked = book.serialize({ password });
+const again = parseXls(locked, { password });
+```
+
 ```ts
 import { buildOle2, parseOle2 } from '@christophervr/ole2';
 
@@ -54,12 +65,13 @@ console.log(parseOle2(bytes, { expect: 'cfb' }).getStream('Example'));
 - **Document models** for DOC, XLS, PPT and VSD with checked parsing and transactional edits.
 - **MS-CFB containers**: stream reading and writing, mini streams, FAT/DIFAT, in-place stream resizing.
 - **Document properties**: read, create, change and delete built-in and custom properties in every format through `documentProperties`.
-- **Word**: text of any length in the main text, tables, headers, footers, notes, comments and text boxes; character, paragraph, style, list, section, row and cell formatting; adding and removing paragraphs, rows, notes, comments and bookmarks.
+- **Password protection**: open, edit and save DOC, XLS and PPT files that need a password, with the schemes of Office 95 to 2003. See the [guide](https://christophervr.github.io/ole2/password-protection).
+- **Word**: text of any length in the main text, tables, headers, footers, notes, comments and text boxes; character, paragraph, style, list, section, table and cell formatting; creating and deleting paragraphs, tables, rows, columns, fields, links, sections, pictures, shapes, text boxes, notes, comments and bookmarks; new documents with `createDoc`.
 - **Word formatting**: `readDocFormatting(bytes, limits?)` returns the stylesheet, list definitions and instances, fonts, and main-story paragraphs and runs keyed by character position, with typed character and paragraph properties resolved through the style cascade (raw style references kept). Read-only; it is bounded by `DocFormattingLimits` and returns `undefined` for unreadable or encrypted files.
 - **Word model**: `readDocModel(bytes, limits?)` composes formatting, objects and structure into one block tree per story: paragraphs with formatted inline items (text, pictures, field marks, bookmarks, note and comment references, shape and text box anchors), tables with nested cell blocks, sections with their header and footer stories, styles, lists and fonts. Every story is formatted, not only the main one. See `docs/doc-model.md`.
-- **Excel**: whole-workbook reading (cells, cached formula results, styles, merges, comments, hyperlinks, names) and editing of cells, formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation and conditional formats. Formulas are written, not calculated.
-- **PowerPoint**: slides, masters, notes, shapes, text and pictures, with editing of text, formatting, geometry, fills, lines, pictures and slide order, and a binary `.ppt` writer (`buildPptFile`).
-- **Visio**: version 11 pages, shapes, layers, masters, text, geometry, pictures and resolved formats, with editing of text, transforms, geometry, line, fill and text formatting.
+- **Excel**: whole-workbook reading and editing of cells, formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats, pictures, charts and pivot table sources; formula calculation with `recalculate()`; new workbooks with `createXls`.
+- **PowerPoint**: slides, masters, notes, shapes, text, tables, pictures, links, embedded objects, transitions and animations, with creating, editing and deleting; new presentations with `createPpt`, and a binary `.ppt` writer for whole decks (`buildPptFile`).
+- **Visio**: pages, shapes, layers, masters, text, geometry, connections, shape data, pictures and resolved formats, with creating, editing and deleting in version 11 drawings; versions 5 and 6 are read only.
 - **Publisher**: container inspection.
 - **VBA projects**: [MS-OVBA] compression, reading, writing and creating `vbaProject.bin` and the legacy `Macros` / `_VBA_PROJECT_CUR` storages, with module source, references and preserved designer storages. Read the layout and initial values of supported UserForms with `readVbaUserForm` (`@christophervr/ole2/vba`).
 

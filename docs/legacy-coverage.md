@@ -8,11 +8,12 @@ separate validation layers.
 | Layer/format | Read coverage | Write/edit coverage | Remaining parity gaps |
 | --- | --- | --- | --- |
 | MS-CFB v3/v4 | Bounded directory, FAT/DIFAT, mini/regular stream reads, 64-bit v4 sizes; typed storage/stream hierarchy | Structural create/delete/rename/move via version-preserving canonical rebuild; preserving in-place resizing of regular and mini streams in v3 and v4, including external DIFAT growth | Irregular containers need `repairCompoundFile` first; v3 output stops at 2 GiB |
-| MS-OLEPS properties | SummaryInformation, DocumentSummaryInformation and user-defined properties with typed values | Create, change, grow and delete built-in and custom properties, including missing streams | Arrays and other undecoded types stay raw; encrypted files and malformed property streams refuse |
-| DOC 97-2003 | Every story, tables, sections, notes, comments, text boxes, fields, bookmarks, lists, styles, pictures; direct and resolved formatting | Text of any length in every story; character, paragraph, style, list, section, row and cell formatting; add/remove paragraphs, rows, notes, comments and bookmarks | Creating or deleting drawings, pictures, sections, fields, tables and columns; cell widths and merging; fresh-document writer |
-| XLS BIFF8, BIFF5/7 read | Cells, formulas, rich text, styles, merges, layout, names, hyperlinks, comments, data validation, conditional formats; the same model for BIFF5/7 | Any cell in any row, formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats | Formula evaluation, external references, BIFF5 editing, charts, pivot tables and drawings (preserved), sheet copy, fresh-workbook writer |
-| PPT 97-2003 | Slides, masters, notes, shapes with slide coordinates, outline and inline text, direct and inherited formatting, pictures | Text of any length, character and paragraph formatting, geometry, fill, line, text boxes, picture replacement, slide add/move/duplicate/delete, notes creation, master text styles; separate neutral WDeck exporter | Inserting pictures, hyperlinks, tables and charts; animations, embedded objects and media (preserved); encrypted files |
-| Binary VSD v11 | Pages, shapes, guides, masters, layers, text, all geometry rows, pictures, resolved line, fill and text formats | Text of any length, transforms and endpoints with dependent formulas, geometry rows, line, fill, text block, character and paragraph formats, layer switches | Earlier versions; adding or deleting shapes, pages, rows, styles and fonts; glued connectors; user, property and action rows |
+| MS-OLEPS properties | SummaryInformation, DocumentSummaryInformation and user-defined properties with typed values | Create, change, grow and delete built-in and custom properties, including missing streams | Arrays and other undecoded types stay raw; malformed property streams refuse |
+| Password protection | XOR, 40-bit RC4 and RC4 CryptoAPI for DOC and XLS; RC4 CryptoAPI for PPT | The same schemes, keeping or changing the password | XOR for XLS files with drawings; encrypted OOXML packages |
+| DOC 97-2003 | Every story, tables, sections, notes, comments, text boxes, fields, bookmarks, lists, styles, pictures; direct and resolved formatting | Text of any length in every story; all formatting that is read; creating and deleting paragraphs, tables, rows, columns, merged cells, fields, links, sections, pictures, shapes, text boxes, notes, comments, lists and styles; fresh documents | OLE objects, form fields, content controls, WordArt and charts; single members of grouped shapes; conditional table styles |
+| XLS BIFF8, BIFF5/7 | Cells, formulas, rich text, styles, merges, layout, names, hyperlinks, comments, data validation, conditional formats, pictures, charts, pivot table definitions, external references; the same model for the cells of BIFF5/7 | All of these in any cell or sheet, except that pivot tables only get another source; formula calculation; sheet copy; fresh workbooks; BIFF5/7 after an upgrade to BIFF8 | Pivot table layout; chart trend lines, error bars and data labels; creating bubble, radar and surface charts; other drawing shapes; data tables and most dynamic array functions |
+| PPT 97-2003 | Slides, masters, notes, shapes with slide coordinates, outline and inline text, direct and inherited formatting, tables, links, pictures, embedded objects, media, transitions and animations | Creating, editing and deleting all of these except sounds and movies, which can only be replaced; slide add/move/duplicate/delete; master text styles; fresh presentations; separate neutral WDeck exporter | Chart series and formatting (the embedded workbook can be edited); inserting media; motion paths; slides with linked objects or controls cannot be duplicated |
+| Binary VSD v11; v5 and v6 read | Pages, shapes, guides, masters, layers, text, all geometry rows, pictures, connections, user, property, action and connection point rows, resolved formats; fewer parts in v5 and v6 | Creating, editing and deleting shapes, pages, geometry, layers, styles, fonts, pictures, connections and rows, with dependent formulas | Editing v5 and v6; versions 1 to 4; some dynamic connector routes; new actions and masters |
 | PUB 97/2000/2002 inspection | Recognized signatures and required streams | Document properties through the byte functions | Publication/page models and content writer |
 
 Edits preserve unknown records and streams. PPT shapes with an OOXML `metroBlob`
@@ -83,17 +84,16 @@ The paragraphs above record earlier releases and their then-current refusals.
 Since then the general editors for each format were compared with Office 16:
 edited files were opened, read back, saved and reopened in Word, Excel,
 PowerPoint and Visio. The format guides state what was and was not compared.
-Rendering, other Office versions and encrypted files were not covered.
+Rendering, other Office versions and versions 5 and 6 of Visio, which Visio 16
+refuses to open by default, were not covered.
 
 ## Next engineering priorities
 
 1. Grow a reproducible, licensed corpus, including files saved by the original
    Office 95-2003 applications. Keep unsupported and malformed input explicit.
-2. Create structures that can only be edited today: DOC tables, drawings and
-   fields, PPT pictures and hyperlinks, VSD shapes and pages, and XLS charts.
-3. Decode Publisher text and pages; this needs fixtures saved by Publisher.
-4. Fresh-document writers for DOC and XLS, sharing codecs with viewer consumers
-   without duplicating renderer or OOXML implementations.
+2. Decode Publisher text and pages; this needs fixtures saved by Publisher.
+3. Chart contents in PPT, pivot table layout in XLS, and embedded objects and form
+   fields in DOC, which are preserved but not modelled today.
 
 References: [MS-CFB](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cfb/53989ce4-7b05-4f8d-829b-d08d6148375b),
 [MS-DOC](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/ccd7b486-7881-484c-a137-51170af7cc22),
