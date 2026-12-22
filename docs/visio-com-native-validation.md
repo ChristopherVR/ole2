@@ -1,5 +1,27 @@
 # Native Visio COM gate
 
+## New and upgraded drawings, 2026-12-22
+
+Two starts of Visio 16 opened generated files, read-only and with macros disabled, and saved each
+under a new name. The saved copies were read again with this library.
+
+| File | Result |
+| --- | --- |
+| `createVsd()` | Opens with one Letter page, 5 styles and no masters; saves |
+| `createVsd` with four pages in millimetres and inches, a style, a font, a layer, a formula, shape data, a master with an instance, a container, a comment and a copied page | Refused at first, see below; then opens with 4 pages, 1 master, 6 styles and the expected texts and sizes; saves |
+| `upgradeVsd` of `Visio6PlanWithDimensions` | Refused at first, see below; then opens with 20 shapes on the page (50 with those in groups), 3 masters, 43 styles, 3 layers and 36 connections; saves |
+| `upgradeVsd` of `Visio5PlanWithDimensions` | The same counts; saves |
+
+In the three files with content, the values that the reader shows for pages, shapes and styles and
+the names of masters were the same in the copy that Visio saved. The numbers of fonts changed:
+Visio writes its own list of fonts. Shapes of masters were not compared. The prompts of the masters
+in the version 5 file were garbled at that time; this is fixed, but was not opened in Visio again.
+
+The first two files stopped Visio with an exception. Two faults were found by comparison with native
+files and fixed together, so it is not known which of them mattered for the upgraded drawing: the first added
+style took the id of the record with the names of the styles, and lists of named rows held the ids
+of their rows. The other upgraded samples, pictures in upgraded drawings and later edits of them were not opened in Visio.
+
 ## Guides, hyperlinks, comments, containers and large blocks, 2026-12-22
 
 - **Deleted references and guides.** Files written here after deleting a shape that others read, and
@@ -100,14 +122,14 @@ Every position and size cell in three samples equals the separately decoded tran
 Version 5 was compared with version 6: libvisio publishes two drawings in both. In
 `PlanWithDimensions` (50 shapes) names, fills, shape data, actions, layers, styles and connections
 are equal. Lines differ in 2 shapes, widths in 7 and positions in 1; those values also differ in the
-records of the two files. User cells differ in 12 shapes, where version 5 stores no formula. In
+records of the two files. User cells differ in 6 shapes, in one row each, where version 5 stores no formula. In
 `TextFieldsWithUnits` 12 shapes agree in all but the default tab stop, and two fields are refused in
 both. All 1,893 formulas of three drawings were followed to their end. No sample has a text of
 version 5 with more than one run.
 
-An upgrade of version 6 drawings to version 11 was tried. Visio opened the converted
-`TextFieldsWithUnits` sample in an early state of the converter, and refused the converted
-`PlanWithDimensions` sample as corrupt in every state. The upgrade is therefore not public.
+An earlier attempt to convert the records in place was refused by Visio. It kept the ids of named rows
+in their lists, which no version 11 file that was compared does; whether that was the reason was
+not checked. The upgrade in the first section of this page replaced it.
 
 ## Variable-size blocks, 2026-12-22
 

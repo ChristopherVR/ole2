@@ -12,7 +12,7 @@ Framework-neutral TypeScript codecs for **MS-CFB / OLE2** compound files and the
 | Word 97-2003 | `.doc` | `DocDocument` |
 | Excel 97-2003, and 5.0/95 (edited after an upgrade) | `.xls` | `XlsDocument` |
 | PowerPoint 97-2003 | `.ppt` | `PptDocument` |
-| Visio 2003-2010 binary, and Visio 5 to 2002 (reading) | `.vsd` | `VsdDocument` |
+| Visio 2003-2010 binary, and Visio 5 to 2002 (reading, upgrade) | `.vsd` | `VsdDocument` |
 | Any compound file | any | `CfbDocument` |
 
 [Documentation](https://christophervr.github.io/ole2/) · [Limitations](https://christophervr.github.io/ole2/limitations) · [npm](https://www.npmjs.com/package/@christophervr/ole2)
@@ -71,7 +71,7 @@ console.log(parseOle2(bytes, { expect: 'cfb' }).getStream('Example'));
 - **Word model**: `readDocModel(bytes, limits?)` composes formatting, objects and structure into one block tree per story: paragraphs with formatted inline items (text, pictures, field marks, bookmarks, note and comment references, shape and text box anchors), tables with nested cell blocks, sections with their header and footer stories, styles, lists and fonts. Every story is formatted, not only the main one. See `docs/doc-model.md`.
 - **Excel**: whole-workbook reading and editing of cells, formulas, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats, pictures, shapes, form and ActiveX controls, embedded and linked objects, charts and pivot tables; formula calculation with `recalculate()`; Excel 5.0/95 files after `upgradeToBiff8()`; new workbooks with `createXls`.
 - **PowerPoint**: slides, masters, notes, shapes, text, tables, pictures, links, embedded objects, charts, sounds, movies, comments, transitions and animations, with creating, editing and deleting; new presentations with `createPpt`, and a binary `.ppt` writer for whole decks (`buildPptFile`).
-- **Visio**: pages, shapes, layers, masters, text, geometry, connections, shape data, pictures and resolved formats, with creating, editing and deleting in version 11 drawings; versions 5 and 6 are read only.
+- **Visio**: pages, shapes, layers, masters, text, geometry, connections, shape data, pictures and resolved formats, with creating, editing and deleting in version 11 drawings; new drawings with `createVsd`; versions 5 and 6 are read, and `upgradeVsd` makes them editable.
 - **Publisher**: pages, master pages, text, styles, shapes, groups, pictures, tables, links and colour schemes of Publisher 2002 and later files, with creating, editing and deleting; new publications with `createPub`; Publisher 98 and 2000 files through `readPublisher98` and `upgradePublisher98`.
 - **VBA projects**: [MS-OVBA] compression, reading, writing and creating `vbaProject.bin` and the legacy `Macros` / `_VBA_PROJECT_CUR` storages, with module source, references and preserved designer storages. Read the layout and initial values of supported UserForms with `readVbaUserForm` (`@christophervr/ole2/vba`).
 
