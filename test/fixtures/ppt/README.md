@@ -36,3 +36,8 @@ numbering, a hyperlink, a group, rotated and flipped shapes, a connector, one
 picture shown twice, and notes. It has no personal content. PowerPoint 16 stores
 placeholder text in the slide; tests move it into the outline to cover decks
 written by PowerPoint 97-2003 (`outlineDeck` in `test/ppt-editing-helpers.ts`).
+
+`objects.ppt` is the fixture for objects and stored animations.
+`generate-objects-fixture.ps1` (needs a built `dist`) authors a packaged text file,
+an embedded and a linked sound, and main and shape-triggered effects. PowerPoint
+records full source paths, so the script replaces them and saves again.

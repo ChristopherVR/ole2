@@ -58,12 +58,15 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 - Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused unless the caller opts in with `ooxmlMirror: 'discard'` or `shape.discardOoxmlMirror()`, which drops the copy and with it anything only OOXML can express.
 - An edit is an incremental save, so replaced or deleted content stays in the file until `document.compact()`.
-- Text cannot replace a field marker (slide number, date), and dropping a hyperlink or bookmark range needs `removeAnchors: true`. Hyperlinks cannot be added.
-- `absoluteBounds` cannot be set for shapes inside a rotated or flipped group; set `bounds` in group coordinates instead.
-- Gradient, pattern and picture fills are reported by kind; only solid fills can be written.
-- Animated shapes cannot be deleted, and slides with embedded, linked or media objects cannot be duplicated.
-- New slides are blank and new shapes are text boxes. Pictures can be replaced but not inserted.
-- Tables are groups of shapes; charts, embedded objects, animations, transitions and VBA are preserved but not modelled.
+- Replacing text that holds a field or a whole hyperlink or bookmark range needs `removeAnchors: true`.
+- `absoluteBounds` is undefined, and cannot be set, where a group stretches an already turned group unevenly; use `bounds` in group coordinates there.
+- New gradients are linear or rectangular. PowerPoint 16 draws binary pattern fills correctly but lists them as textures.
+- Connectors can be attached to rectangles, diamonds, ellipses, text boxes and pictures; other shapes need a position, because their connection sites are not modelled.
+- Embedded objects can be listed, extracted, replaced, added and duplicated, but their preview picture is not redrawn. Slides with linked OLE objects or ActiveX controls cannot be duplicated. Sounds and movies can be replaced or relinked, not inserted.
+- New slides are blank. Freeforms and WordArt cannot be created.
+- Tables whose cells do not form a regular grid are read as groups only. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
+- Common entrance, exit and emphasis effects can be added. Motion paths, effects started by clicking a shape, and other effects are listed and can be retimed or removed but not created. Transition sounds are kept but not editable.
+- A chart is an embedded Excel workbook: its cells can be edited, but series, axes and formatting are not modelled, and MS Graph data is only exposed as raw storage. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
 

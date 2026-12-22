@@ -1,0 +1,609 @@
+/**
+ * The animation sequence of a slide.
+ *
+ * PowerPoint 2002 and later keep a time tree in the slide's ___PPT10 tag; each
+ * shape also carries the simpler record of older versions for its entrance
+ * ([MS-PPT] 2.8.1). Both are kept in step, together with the hash that tells
+ * PowerPoint the time tree still belongs to the older records.
+ *
+ * @module ppt/edit/animations
+ */
+
+import { OA, RT } from '../record-types.js';
+import { ByteWriter } from '../writer/byte-writer.js';
+import { clientData, insertClientRecord } from './links.js';
+import { PPT10, readTag, writeTag } from './prog-tags.js';
+import { atom, childOf, childrenOf, container, patched, viewOf, walk, type PptNode } from './record-node.js';
+import type { EditSession } from './session.js';
+import { shapeIdOf, shapesOf } from './shape-tree.js';
+import { locateText, shapeTextRef } from './text-access.js';
+import { refuse, type TextMove } from './text-body.js';
+import {
+	condition,
+	delayOf,
+	durationOf,
+	effectNode,
+	integer,
+	MOTIONS,
+	nameEffect,
+	NODE_TYPE,
+	nodeVariant,
+	resolveEffect,
+	setDelay,
+	setDuration,
+	setVariant,
+	startAfter,
+	timeNode,
+	TN,
+	VAR,
+	type EffectSpec,
+	type PptEffectClass,
+	type PptEffectDirection,
+	type PptEmphasisEffect,
+	type PptMotionEffect,
+} from './time-nodes.js';
+
+export type { PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect } from './time-nodes.js';
+
+const RT_INFO = 0x1014;
+const RT_INFO_ATOM = 0x0ff1;
+const RT_HASH = 0x2b00;
+const RT_BUILDS = 0x2b02;
+const RT_BUILD_ATOM = 0x2b03;
+const RT_PARAGRAPH_BUILD = 0x2b08;
+const RT_PARAGRAPH_BUILD_ATOM = 0x2b09;
+/** OOXML copy of the animations and its checksum. */
+const COPIES: readonly number[] = [0x2b0b, 0x2b0d];
+const MAX_DELAY = 86400000;
+
+export type PptAnimationTrigger = 'click' | 'withPrevious' | 'afterPrevious';
+const TRIGGERS: Readonly<Record<PptAnimationTrigger, number>> = {
+	click: NODE_TYPE.click,
+	withPrevious: NODE_TYPE.with,
+	afterPrevious: NODE_TYPE.after,
+};
+export interface PptAnimation {
+	readonly shapeId: number;
+	/** Text range of an effect that applies to part of the shape's text. */
+	readonly text?: { readonly start: number; readonly end: number };
+	readonly effectClass: PptEffectClass | 'motionPath' | 'media' | 'other';
+	/** Undefined for effects this package can only move, retime and remove. */
+	readonly effect?: PptMotionEffect | PptEmphasisEffect;
+	readonly direction?: PptEffectDirection;
+	/** PowerPoint's own number of the effect within its class. */
+	readonly effectId: number;
+	readonly trigger: PptAnimationTrigger;
+	readonly delayMs: number;
+	/** Undefined for effects without a length. */
+	readonly durationMs?: number;
+	/** Shape whose click starts the effect, outside the main sequence. */
+	readonly onClickOf?: number;
+}
+export interface PptAnimationTiming {
+	readonly trigger?: PptAnimationTrigger;
+	readonly delayMs?: number;
+	readonly durationMs?: number;
+}
+export interface PptAnimationOptions extends PptAnimationTiming {
+	readonly effect: PptMotionEffect | PptEmphasisEffect;
+	/** 'entrance' by default, or 'emphasis' where the effect is one. */
+	readonly effectClass?: PptEffectClass;
+	readonly direction?: PptEffectDirection;
+	/** Percent for growShrink, degrees for spin, 0 to 1 for transparency. */
+	readonly amount?: number;
+	/** Colour of the fillColor effect. */
+	readonly color?: { readonly rgb: string };
+	/** Animate the paragraphs of the shape's text one by one. */
+	readonly byParagraph?: boolean;
+	/** Position in the main sequence; the end by default. */
+	readonly index?: number;
+}
+
+/** One effect of the main sequence. */
+interface Item {
+	effect: PptNode;
+	/** Click step it came from, to keep unchanged steps as they are. */
+	step?: PptNode;
+	changed?: boolean;
+}
+interface Visual {
+	node: PptNode;
+	shapeId: number;
+	start: number;
+	end: number;
+}
+/** Shape targets below a time node. */
+function* visuals(root: PptNode): Generator<Visual> {
+	for (const { node } of walk(root)) {
+		if (node.type !== TN.visual || node.data?.length !== 20) continue;
+		const view = viewOf(node.data);
+		if (view.getUint32(4, true) !== 1) continue;
+		const text = view.getUint32(0, true) === 2;
+		yield { node, shapeId: view.getUint32(8, true), start: text ? view.getInt32(12, true) : -1, end: text ? view.getInt32(16, true) : -1 };
+	}
+}
+const effectTargets = (effect: PptNode): Visual[] => childrenOf(effect, TN.node).flatMap((node) => [...visuals(node)]);
+const isEffect = (node: PptNode): boolean => nodeVariant(node, VAR.effectId) !== undefined && nodeVariant(node, VAR.effectClass) !== undefined;
+const sequences = (root: PptNode): PptNode[] => childrenOf(root, TN.node).filter((node) => childOf(node, TN.sequence));
+const isMain = (sequence: PptNode): boolean => nodeVariant(sequence, VAR.nodeType) === NODE_TYPE.mainSequence;
+const itemsOf = (sequence: PptNode): Item[] =>
+	childrenOf(sequence, TN.node).flatMap((step) =>
+		childrenOf(step, TN.node).flatMap((group) => childrenOf(group, TN.node).map((effect) => ({ effect, step }))),
+	);
+
+const infoOf = (shape: PptNode): PptNode | undefined => {
+	const client = childOf(shape, OA.ClientData);
+	return client && childOf(client, RT_INFO);
+};
+const infoAtomOf = (shape: PptNode): PptNode | undefined => {
+	const info = infoOf(shape);
+	const data = info && childOf(info, RT_INFO_ATOM);
+	return data?.data?.length === 28 ? data : undefined;
+};
+interface OldEffect {
+	shape: PptNode;
+	spec?: EffectSpec;
+	trigger: PptAnimationTrigger;
+	delay: number;
+	byParagraph: boolean;
+}
+/** Effects of a slide that only has the records of older versions. */
+function oldEffects(sheet: PptNode): OldEffect[] {
+	return [...shapesOf(sheet)]
+		.flatMap(({ shape }) => {
+			const info = infoAtomOf(shape);
+			return info ? [{ shape, view: viewOf(info.data!) }] : [];
+		})
+		.sort((a, b) => a.view.getInt16(16, true) - b.view.getInt16(16, true))
+		.map(({ shape, view }) => {
+			const [kind, way] = [view.getUint8(21), view.getUint8(22)];
+			const automatic = (view.getUint8(4) & 0x0c) !== 0;
+			let spec: EffectSpec | undefined;
+			if (kind === 0) spec = { effect: 'appear', effectClass: 'entrance' };
+			for (const name of Object.keys(MOTIONS) as PptMotionEffect[]) {
+				const motion = MOTIONS[name];
+				if (spec || motion.old !== kind) continue;
+				const directions = Object.entries(motion.directions) as Array<[PptEffectDirection, readonly [number, number]]>;
+				const direction = directions.find(([, [, old]]) => old === way)?.[0];
+				if (direction) spec = { effect: name, effectClass: 'entrance', direction };
+				else if (!directions.length && ('oldWay' in motion ? motion.oldWay === way : true)) spec = { effect: name, effectClass: 'entrance' };
+			}
+			return {
+				shape,
+				...(spec ? { spec } : {}),
+				trigger: automatic ? 'afterPrevious' : 'click',
+				delay: automatic ? Math.max(0, view.getInt32(12, true)) : 0,
+				byParagraph: view.getUint8(20) > 1,
+			};
+		});
+}
+
+export function readAnimations(sheet: PptNode): PptAnimation[] {
+	const root = readTag(sheet, PPT10)?.find((node) => node.type === TN.node);
+	if (!root)
+		return oldEffects(sheet).map(({ shape, spec, trigger, delay }) =>
+			Object.freeze({
+				shapeId: shapeIdOf(shape),
+				effectClass: 'entrance' as const,
+				...(spec ? { effect: spec.effect } : {}),
+				...(spec?.direction ? { direction: spec.direction } : {}),
+				effectId: spec ? MOTIONS[spec.effect as PptMotionEffect].id : 0,
+				trigger,
+				delayMs: delay,
+			}),
+		);
+	return sequences(root).flatMap((sequence) => {
+		const starter = isMain(sequence) ? undefined : childrenOf(sequence, TN.condition).flatMap((node) => [...visuals(node)])[0]?.shapeId;
+		return itemsOf(sequence).flatMap(({ effect }) => {
+			const target = effectTargets(effect)[0];
+			if (!target) return [];
+			const nodeType = nodeVariant(effect, VAR.nodeType);
+			const duration = durationOf(effect);
+			return [
+				Object.freeze({
+					shapeId: target.shapeId,
+					...(target.end > target.start ? { text: Object.freeze({ start: target.start, end: target.end }) } : {}),
+					...nameEffect(effect),
+					trigger: nodeType === NODE_TYPE.with ? ('withPrevious' as const) : nodeType === NODE_TYPE.after ? ('afterPrevious' as const) : ('click' as const),
+					delayMs: delayOf(effect),
+					...(duration ? { durationMs: duration } : {}),
+					...(starter === undefined ? {} : { onClickOf: starter }),
+				}),
+			];
+		});
+	});
+}
+
+let table: Uint32Array | undefined;
+const isMedia = (shape: PptNode): boolean => {
+	const client = childOf(shape, OA.ClientData);
+	return (client ? childrenOf(client, RT.InteractiveInfo) : []).some((info) => childOf(info, RT.InteractiveInfoAtom)?.data?.[8] === 6);
+};
+/** Animation records with the check value of a sheet whose shapes were renumbered. */
+export const rehashed = (sheet: PptNode, records: readonly PptNode[]): PptNode[] =>
+	records.map((node) => (node.type === RT_HASH ? atom(RT_HASH, new ByteWriter().u32(hashOf(sheet)).toBytes()) : node));
+/** Hash over the older animation records of a slide ([MS-PPT] 2.8.3). */
+function hashOf(sheet: PptNode): number {
+	if (!table) {
+		table = new Uint32Array(65536);
+		const next = (value: number): number => ((Math.imul(value, 0x343fd) + 0x269ec3) >>> 16) & 0x7fff;
+		let seed = 1;
+		for (let i = 0; i < table.length; i++) {
+			let word = 0;
+			for (let byte = 0; byte < 4; byte++) {
+				seed = next(seed);
+				word |= (seed & 0xff) << (byte * 8);
+			}
+			table[i] = word;
+		}
+	}
+	let hash = 0;
+	for (const { shape } of shapesOf(sheet)) {
+		// Sounds and movies count even without a record of their own.
+		const data = infoAtomOf(shape)?.data ?? (isMedia(shape) ? new Uint8Array(28) : undefined);
+		const id = shapeIdOf(shape);
+		data?.forEach((value, i) => {
+			hash ^= table![((id * (i + 1)) % 256) * 256 + value]!;
+		});
+	}
+	return hash >>> 0;
+}
+
+function newRoot(): PptNode {
+	const slide = (): PptNode => atom(TN.slideTarget, new ByteWriter().u32(1).toBytes());
+	const main = timeNode({ kind: 1, duration: -1, flags: 0x18 }, [integer(VAR.nodeType, NODE_TYPE.mainSequence)], [
+		atom(TN.sequence, new ByteWriter().u32(1).u32(1).u32(0).u32(0).u32(3).toBytes()),
+		condition(3, [1, 9, 0, 0], slide()),
+		condition(4, [1, 10, 0, 0], slide()),
+	]);
+	return timeNode({ restart: 3, duration: -1, flags: 0x12 }, [integer(VAR.nodeType, NODE_TYPE.root)], [main]);
+}
+const group = (start: PptNode[], children: PptNode[]): PptNode => timeNode({ fill: 3, flags: 1 }, [], [...start, ...children]);
+
+/** Lay the effects of the main sequence out in click steps again. */
+function arrange(main: PptNode, items: readonly Item[]): void {
+	const steps: Item[][] = [];
+	for (const item of items) {
+		if (!steps.length || nodeVariant(item.effect, VAR.nodeType) === NODE_TYPE.click) steps.push([]);
+		steps[steps.length - 1]!.push(item);
+	}
+	const nodes = steps.map((step, index) => {
+		const old = step[0]!.step;
+		const byClick = nodeVariant(step[0]!.effect, VAR.nodeType) === NODE_TYPE.click;
+		const waits = old && childrenOf(old, TN.condition).length === 1;
+		if (old && !step.some((item) => item.changed) && waits === (byClick || index > 0)) {
+			const before = childrenOf(old, TN.node).flatMap((node) => childrenOf(node, TN.node));
+			if (before.length === step.length && before.every((node, i) => node === step[i]!.effect)) return old;
+		}
+		const groups: PptNode[] = [];
+		let begin = 0;
+		let end = 0;
+		let effects: PptNode[] = [];
+		const close = (): void => {
+			if (effects.length) groups.push(group([startAfter(begin)], effects));
+			effects = [];
+		};
+		for (const { effect } of step) {
+			if (effects.length && nodeVariant(effect, VAR.nodeType) === NODE_TYPE.after) {
+				close();
+				begin = end;
+			}
+			effects.push(effect);
+			end = Math.max(end, begin + delayOf(effect) + durationOf(effect));
+		}
+		close();
+		// Without a first click the sequence itself starts the step.
+		return group([startAfter(-1), ...(byClick ? [] : [condition(1, [2, 1, 2, 0])])], groups);
+	});
+	const children = main.children!;
+	const at = children.findIndex((node) => node.type === TN.node);
+	const rest = children.filter((node) => node.type !== TN.node);
+	rest.splice(at < 0 ? rest.length : at, 0, ...nodes);
+	main.children = rest;
+}
+/** Remove effects below any time node, and the groups that end up empty. */
+function prune(node: PptNode, gone: (effect: PptNode) => boolean): void {
+	node.children = node.children!.filter((child) => {
+		if (child.type !== TN.node || !child.children) return true;
+		if (isEffect(child)) return !gone(child);
+		const had = childrenOf(child, TN.node).length;
+		prune(child, gone);
+		return !had || childrenOf(child, TN.node).length > 0;
+	});
+}
+
+export class Timeline {
+	readonly #session: EditSession;
+	readonly #sheetId: number;
+	readonly #sheet: PptNode;
+	readonly #root: PptNode;
+	readonly #main: PptNode;
+	#builds: PptNode[];
+	items: Item[];
+	constructor(session: EditSession, sheetId: number, records: readonly PptNode[]) {
+		this.#session = session;
+		this.#sheetId = sheetId;
+		this.#sheet = session.edit(sheetId, 'Slide');
+		const root = records.find((node) => node.type === TN.node);
+		this.#root = root ?? newRoot();
+		this.#builds = records.find((node) => node.type === RT_BUILDS)?.children ?? [];
+		let main = sequences(this.#root).find(isMain);
+		if (!main) {
+			main = sequences(newRoot())[0]!;
+			const at = this.#root.children!.findIndex((node) => node.type === TN.node);
+			this.#root.children!.splice(at < 0 ? this.#root.children!.length : at, 0, main);
+		}
+		this.#main = main;
+		this.items = itemsOf(main);
+		const effects = [...walk(main)].filter(({ node }) => node.type === TN.node && isEffect(node)).length;
+		if (effects !== this.items.length || this.items.some((item) => !isEffect(item.effect))) refuse('Slide has an animation sequence of an unknown form');
+		if (!root)
+			for (const { shape, spec, trigger, delay, byParagraph } of oldEffects(this.#sheet))
+				this.add(shapeIdOf(shape), { ...(spec ?? refuse('Slide has an older animation effect that cannot be converted')), trigger, delayMs: delay, byParagraph });
+	}
+	get #interactive(): PptNode[] {
+		return sequences(this.#root).filter((node) => node !== this.#main);
+	}
+	/** Effect by its position in the list that callers see. */
+	#effectAt(index: number): Item {
+		const visible = [this.items, ...this.#interactive.map(itemsOf)].flat().filter(({ effect }) => effectTargets(effect).length);
+		return (Number.isInteger(index) ? visible[index] : undefined) ?? refuse('Slide has no such animation');
+	}
+	#mainItem(index: number): Item {
+		const item = this.#effectAt(index);
+		return this.items.includes(item) ? item : refuse('An effect that starts by clicking a shape has no place in the main sequence');
+	}
+
+	add(shapeId: number, options: Omit<PptAnimationOptions, 'effectClass' | 'color'> & { effectClass?: PptEffectClass; color?: string | { rgb: string } }): void {
+		const found = [...shapesOf(this.#sheet)].filter(({ shape }) => shapeIdOf(shape) === shapeId);
+		if (found.length !== 1) refuse('Animated shape is not on this slide');
+		if (found[0]!.groups.length) refuse('Shapes inside a group cannot be animated; animate the group');
+		const { effect, direction, amount, color, durationMs, byParagraph = false, delayMs = 0, trigger = 'click' } = options;
+		const spec = resolveEffect({
+			effect,
+			effectClass: options.effectClass ?? (typeof effect === 'string' && !Object.hasOwn(MOTIONS, effect) ? 'emphasis' : 'entrance'),
+			...(direction ? { direction } : {}),
+			...(amount === undefined ? {} : { amount }),
+			...(color === undefined ? {} : { color: typeof color === 'string' ? color : color.rgb }),
+			...(durationMs === undefined ? {} : { durationMs }),
+		});
+		const nodeType = this.#trigger(trigger);
+		this.#checkDelay(delayMs);
+		let ranges: Array<readonly [number, number]> = [[-1, -1]];
+		if (byParagraph) {
+			const ref = shapeTextRef(this.#session, 0, this.#sheetId, shapeId);
+			const body = ref && locateText(this.#session, ref, false).body;
+			const starts = body?.paragraphStarts() ?? [];
+			ranges = starts.slice(0, -1).flatMap((start, i) => (starts[i + 1]! - start > 1 ? [[start, starts[i + 1]!] as const] : []));
+			if (!ranges.length) refuse('Shape has no text to animate');
+		}
+		const groups = [this.#root].flatMap((root) => [...walk(root)]).flatMap(({ node }) =>
+			node.type === TN.node && isEffect(node) && effectTargets(node).some((item) => item.shapeId === shapeId) ? [nodeVariant(node, VAR.group) ?? 0] : [],
+		);
+		const build = Math.max(-1, ...groups) + 1;
+		const added = ranges.map(([start, end]): Item => ({
+			effect: effectNode(
+				spec,
+				() => atom(TN.visual, new ByteWriter().u32(byParagraph ? 2 : 0).u32(1).u32(shapeId).i32(start).i32(end).toBytes()),
+				nodeType,
+				build,
+				delayMs,
+			),
+		}));
+		const at = options.index ?? this.items.length;
+		if (!Number.isInteger(at) || at < 0 || at > this.items.length) refuse('Animation position is out of range');
+		this.items.splice(at, 0, ...added);
+		const background = byParagraph || spec.effect === 'boldFlash' ? 0 : 1;
+		this.#builds.push(
+			container(RT_PARAGRAPH_BUILD, [
+				atom(RT_BUILD_ATOM, new ByteWriter().u32(1).u32(build).u32(shapeId).u32(1).toBytes()),
+				atom(RT_PARAGRAPH_BUILD_ATOM, new ByteWriter().u32(byParagraph ? 1 : 3).u32(1).u32(background).u32(0).toBytes(), 0, 1),
+			]),
+		);
+	}
+	#trigger(trigger: PptAnimationTrigger): number {
+		return Object.hasOwn(TRIGGERS, trigger) ? TRIGGERS[trigger] : refuse('Unknown animation trigger');
+	}
+	#checkDelay(delay: number): void {
+		if (!Number.isInteger(delay) || delay < 0 || delay > MAX_DELAY) refuse('Animation delay must be 0 to 86400000 milliseconds');
+	}
+	retime(index: number, { trigger, delayMs, durationMs }: PptAnimationTiming): void {
+		const item = trigger === undefined ? this.#effectAt(index) : this.#mainItem(index);
+		if (trigger !== undefined) setVariant(item.effect, VAR.nodeType, this.#trigger(trigger));
+		if (delayMs !== undefined) {
+			this.#checkDelay(delayMs);
+			setDelay(item.effect, delayMs);
+		}
+		if (durationMs !== undefined) {
+			if (!Number.isInteger(durationMs) || durationMs < 10 || durationMs > MAX_DELAY) refuse('Animation duration must be 10 to 86400000 milliseconds');
+			setDuration(item.effect, durationMs);
+		}
+		item.changed = true;
+	}
+	move(from: number, to: number): void {
+		const item = this.#mainItem(from);
+		if (!Number.isInteger(to) || to < 0 || to >= this.items.length) refuse('Animation position is out of range');
+		this.items.splice(this.items.indexOf(item), 1);
+		this.items.splice(to, 0, item);
+	}
+	remove(index: number): void {
+		const { effect } = this.#effectAt(index);
+		this.drop((node) => node === effect);
+	}
+	drop(gone: (effect: PptNode) => boolean, starter: (shapeId: number) => boolean = () => false): void {
+		this.items = this.items.filter(({ effect }) => !gone(effect));
+		for (const sequence of this.#interactive) prune(sequence, gone);
+		const targetGone = (node: PptNode): boolean => {
+			const target = childOf(node, TN.target);
+			return target !== undefined && [...visuals(target)].some(({ shapeId }) => starter(shapeId));
+		};
+		this.#root.children = this.#root.children!.filter(
+			(node) =>
+				node === this.#main ||
+				// Players of sounds and movies stand next to the sequences.
+				(!childOf(node, TN.sequence) && !targetGone(node)) ||
+				(childOf(node, TN.sequence) !== undefined && childrenOf(node, TN.node).length > 0 && !childrenOf(node, TN.condition).some((item) => [...visuals(item)].some(({ shapeId }) => starter(shapeId)))),
+		);
+	}
+	/** Apply `change` to every target of the main and the interactive sequences. */
+	retarget(change: (target: Visual) => boolean): void {
+		this.drop((effect) => effectTargets(effect).filter((target) => !change(target)).length > 0);
+	}
+	/** Records of the slide's tag, with the shapes' older records brought in line. */
+	save(records: readonly PptNode[]): PptNode[] {
+		arrange(this.#main, this.items);
+		const live = new Map<number, Set<number>>();
+		for (const { node } of walk(this.#root))
+			if (node.type === TN.node && isEffect(node))
+				for (const { shapeId } of effectTargets(node)) {
+					const groups = live.get(shapeId) ?? new Set<number>();
+					live.set(shapeId, groups.add(nodeVariant(node, VAR.group) ?? 0));
+				}
+		this.#builds = this.#builds.filter((build) => {
+			const data = childOf(build, RT_BUILD_ATOM)?.data;
+			if (!data || data.length < 12) return true;
+			return live.get(viewOf(data).getUint32(8, true))?.has(viewOf(data).getUint32(4, true)) === true;
+		});
+		for (const { shape } of shapesOf(this.#sheet)) this.#syncShape(shape);
+		const own: readonly number[] = [TN.node, RT_BUILDS, RT_HASH, ...COPIES];
+		const rest = records.filter((node) => !own.includes(node.type));
+		const players = childrenOf(this.#root, TN.node).some((node) => !childOf(node, TN.sequence));
+		if (!live.size && !players) return rest;
+		if (!this.items.length && players) this.#root.children = this.#root.children!.filter((node) => node !== this.#main);
+		return [
+			...rest,
+			atom(RT_HASH, new ByteWriter().u32(hashOf(this.#sheet)).toBytes()),
+			this.#root,
+			...(this.#builds.length ? [container(RT_BUILDS, this.#builds)] : []),
+		];
+	}
+	/** The older record describes a shape's first entrance. */
+	#syncShape(shape: PptNode): void {
+		const id = shapeIdOf(shape);
+		const mine = this.items.map((item, index) => ({ ...item, index, name: nameEffect(item.effect) })).filter(({ effect }) => effectTargets(effect)[0]?.shapeId === id);
+		const first = mine.find(({ name }) => name.effectClass === 'entrance') ?? mine.find(({ name }) => name.effectClass === 'media');
+		const info = infoOf(shape);
+		if (!first) {
+			if (!info) return;
+			const client = childOf(shape, OA.ClientData)!;
+			client.children = client.children!.filter((node) => node !== info);
+			if (!client.children.length) shape.children = shape.children!.filter((node) => node !== client);
+			return;
+		}
+		let data = infoAtomOf(shape);
+		if (!data) {
+			if (first.name.effectClass === 'media' || info) return;
+			const text = effectTargets(first.effect)[0]!.end >= 0;
+			data = atom(
+				RT_INFO_ATOM,
+				new ByteWriter().u32(7).u32(text ? 0x0400 : 0x4400).u32(0).u32(0).u16(0).u16(1).u8(text ? 2 : 1).u8(0).u8(0).u8(0).u32(0).toBytes(),
+				0,
+				1,
+			);
+			insertClientRecord(clientData(shape), container(RT_INFO, [data]));
+		}
+		const motion = first.name.effectClass === 'entrance' && first.name.effect ? MOTIONS[first.name.effect as PptMotionEffect] : undefined;
+		const automatic = nodeVariant(first.effect, VAR.nodeType) !== NODE_TYPE.click;
+		patched(data, (view) => {
+			view.setUint8(4, (view.getUint8(4) & ~0x0c) | (automatic ? 4 : 0));
+			view.setInt32(12, automatic ? delayOf(first.effect) : 0, true);
+			view.setInt16(16, first.index + 2, true);
+			if (!motion) return;
+			const directions: Partial<Record<PptEffectDirection, readonly [number, number]>> = motion.directions;
+			const way = first.name.direction && directions[first.name.direction]?.[1];
+			view.setUint8(21, motion.old);
+			view.setUint8(22, way ?? ('oldWay' in motion ? motion.oldWay : 0));
+		});
+	}
+}
+
+function write(session: EditSession, sheetId: number, records: PptNode[]): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	if (!records.length && !readTag(sheet, PPT10)) return;
+	writeTag(sheet, PPT10, records, (tags) => {
+		const before: readonly number[] = [RT.Drawing, RT.ColorSchemeAtom, RT.CString];
+		const last = sheet.children!.reduce((found, node, i) => (before.includes(node.type) ? i : found), -1);
+		sheet.children!.splice(last + 1, 0, tags);
+	});
+}
+export function editAnimations(session: EditSession, sheetId: number, change: (timeline: Timeline) => void): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	const records = readTag(sheet, PPT10) ?? [];
+	if (!session.discardMirrors && records.some((node) => COPIES.includes(node.type))) refuse('Slide has an OOXML copy of its animations');
+	const timeline = new Timeline(session, sheetId, records);
+	change(timeline);
+	write(session, sheetId, timeline.save(records));
+}
+/** Remove every effect of a slide, whatever its form. */
+export function clearAnimations(session: EditSession, sheetId: number): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	const records = readTag(sheet, PPT10);
+	const own: readonly number[] = [TN.node, RT_BUILDS, RT_HASH, ...COPIES];
+	for (const { shape } of shapesOf(sheet)) dropInfo(shape);
+	if (!records?.some((node) => own.includes(node.type))) return;
+	const root = records.find((node) => node.type === TN.node);
+	if (!root || !childrenOf(root, TN.node).some((node) => !childOf(node, TN.sequence))) {
+		write(session, sheetId, records.filter((node) => !own.includes(node.type)));
+		return;
+	}
+	// The players of sounds and movies are not effects.
+	const kept = records.filter((node) => !COPIES.includes(node.type));
+	const timeline = new Timeline(session, sheetId, kept);
+	timeline.drop(() => true);
+	write(session, sheetId, timeline.save(kept));
+}
+function dropInfo(shape: PptNode): void {
+	const client = childOf(shape, OA.ClientData);
+	const info = infoOf(shape);
+	if (!client || !info) return;
+	client.children = client.children!.filter((node) => node !== info);
+	if (!client.children.length) shape.children = shape.children!.filter((node) => node !== client);
+}
+/** Take one effect out. A slide with only older records does not need converting for that. */
+export function removeAnimation(session: EditSession, sheetId: number, index: number): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	if (readTag(sheet, PPT10)?.some((node) => node.type === TN.node)) {
+		editAnimations(session, sheetId, (timeline) => timeline.remove(index));
+		return;
+	}
+	const old = Number.isInteger(index) ? oldEffects(sheet)[index] : undefined;
+	dropInfo(old?.shape ?? refuse('Slide has no such animation'));
+}
+/** Remove the effects of shapes that are about to be deleted. */
+export function releaseAnimations(session: EditSession, sheetId: number, ids: ReadonlySet<number>): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	const records = readTag(sheet, PPT10);
+	const root = records?.find((node) => node.type === TN.node);
+	if (!root) return;
+	if (![...visuals(root)].some(({ shapeId }) => ids.has(shapeId))) return;
+	editAnimations(session, sheetId, (timeline) =>
+		timeline.drop(
+			(effect) => effectTargets(effect).some(({ shapeId }) => ids.has(shapeId)),
+			(shapeId) => ids.has(shapeId),
+		),
+	);
+}
+
+/**
+ * Follow text edits with the effects that apply to single paragraphs. An
+ * effect goes when its range no longer consists of whole paragraphs.
+ */
+export function moveTextTargets(session: EditSession, sheetId: number, shapeId: number, moves: readonly TextMove[], starts: readonly number[]): void {
+	if (!moves.length) return;
+	const root = readTag(session.read(sheetId), PPT10)?.find((node) => node.type === TN.node);
+	const texts = root ? [...visuals(root)].filter((target) => target.shapeId === shapeId && target.end >= 0) : [];
+	const shift = (position: number): number =>
+		moves.reduce((at, { start, end, length }) => (at <= start ? at : at >= end ? at + length - (end - start) : start + length), position);
+	if (texts.every(({ start, end }) => shift(start) === start && shift(end) === end)) return;
+	editAnimations(session, sheetId, (timeline) =>
+		timeline.retarget((target) => {
+			if (target.shapeId !== shapeId || target.end < 0) return true;
+			const [start, end] = [shift(target.start), shift(target.end)];
+			patched(target.node, (view) => {
+				view.setInt32(12, start, true);
+				view.setInt32(16, end, true);
+			});
+			return end > start && starts.includes(start) && starts.includes(end);
+		}),
+	);
+}

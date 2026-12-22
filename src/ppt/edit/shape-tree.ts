@@ -146,7 +146,7 @@ export function writeAnchor(shape: PptNode, value: Rect, child: boolean): void {
 	);
 	shape.children!.splice(at < 0 ? shape.children!.length : at, 0, anchor);
 }
-function groupSpace(shape: PptNode): Rect | undefined {
+export function groupSpace(shape: PptNode): Rect | undefined {
 	const node = childOf(shape, OA.FSPGR);
 	if (!node?.data || node.data.length !== 16) return undefined;
 	const view = viewOf(node.data);
@@ -159,14 +159,28 @@ function groupSpace(shape: PptNode): Rect | undefined {
 	return { x, y, width: r - x, height: b - y };
 }
 
-/** Rotation in degrees, normalised to [0, 360). */
-export function rotationOf(shape: PptNode): number {
-	const value = (getProp(shape, PROP.rotation) ?? 0) | 0;
-	return (((value / 65536) % 360) + 360) % 360;
+const degrees = (value: number): number => ((value % 360) + 360) % 360;
+/** Stored rotation in degrees, normalised to [0, 360). */
+const storedRotation = (shape: PptNode): number =>
+	degrees(((getProp(shape, PROP.rotation) ?? 0) | 0) / 65536);
+const isMirrored = (shape: PptNode): boolean => {
+	const flags = shapeFlags(shape);
+	return ((flags & FSP.flipH) !== 0) !== ((flags & FSP.flipV) !== 0);
+};
+/**
+ * Clockwise rotation as PowerPoint shows it. The stored angle applies before
+ * the flip, so a shape flipped along one axis turns the other way.
+ */
+export const rotationOf = (shape: PptNode): number =>
+	isMirrored(shape) ? degrees(-storedRotation(shape)) : storedRotation(shape);
+/** Store a rotation given as PowerPoint shows it, for the current flips. */
+export function storeRotation(shape: PptNode, angle: number): void {
+	const value = Math.round(degrees(isMirrored(shape) ? -angle : angle) * 65536);
+	if (value || getProp(shape, PROP.rotation) !== undefined) setProps(shape, new Map([[PROP.rotation, value]]));
 }
 /** The anchor of a shape turned onto its side is stored with swapped extents. */
-const isSideways = (degrees: number): boolean =>
-	(degrees >= 45 && degrees < 135) || (degrees >= 225 && degrees < 315);
+const isSideways = (angle: number): boolean =>
+	(angle >= 45 && angle < 135) || (angle >= 225 && angle < 315);
 const swapped = (rect: Rect): Rect => ({
 	x: rect.x + (rect.width - rect.height) / 2,
 	y: rect.y + (rect.height - rect.width) / 2,
@@ -174,12 +188,12 @@ const swapped = (rect: Rect): Rect => ({
 	height: rect.width,
 });
 
-export function setRotation(shape: PptNode, degrees: number, child: boolean): void {
-	if (!Number.isFinite(degrees) || Math.abs(degrees) > 32767) refuse('Rotation must be a finite angle');
-	const next = ((degrees % 360) + 360) % 360;
-	const before = rotationOf(shape);
+export function setRotation(shape: PptNode, angle: number, child: boolean): void {
+	if (!Number.isFinite(angle) || Math.abs(angle) > 32767) refuse('Rotation must be a finite angle');
+	const before = isSideways(storedRotation(shape));
+	storeRotation(shape, angle);
 	const rect = readAnchor(shape);
-	if (rect && isSideways(before) !== isSideways(next)) {
+	if (rect && isSideways(storedRotation(shape)) !== before) {
 		const turned = swapped(rect);
 		writeAnchor(
 			shape,
@@ -187,7 +201,6 @@ export function setRotation(shape: PptNode, degrees: number, child: boolean): vo
 			child,
 		);
 	}
-	setProps(shape, new Map([[PROP.rotation, Math.round(next * 65536)]]));
 }
 
 export interface Placement {
@@ -214,7 +227,7 @@ export function placementOf(found: FoundShape, inherited?: Rect): Placement | un
 		const outer = readAnchor(group);
 		if (!space || !outer || !space.width || !space.height) return undefined;
 		const groupRotation = rotationOf(group);
-		const target = isSideways(groupRotation) ? swapped(outer) : outer;
+		const target = isSideways(storedRotation(group)) ? swapped(outer) : outer;
 		const sx = target.width / space.width;
 		const sy = target.height / space.height;
 		// Scaling a shape that an inner group already turned would shear it.
@@ -245,7 +258,7 @@ export function placementOf(found: FoundShape, inherited?: Rect): Placement | un
 		rotation += groupRotation;
 		turned ||= groupRotation !== 0;
 	}
-	if (isSideways(rotationOf(found.shape))) rect = swapped(rect);
+	if (isSideways(storedRotation(found.shape))) rect = swapped(rect);
 	return {
 		frame: {
 			x: tidy(rect.x),
@@ -253,7 +266,7 @@ export function placementOf(found: FoundShape, inherited?: Rect): Placement | un
 			width: tidy(rect.width),
 			height: tidy(rect.height),
 		},
-		rotation: tidy(((rotation % 360) + 360) % 360),
+		rotation: tidy(degrees(rotation)),
 		flipH,
 		flipV,
 	};
@@ -263,19 +276,35 @@ export function placementOf(found: FoundShape, inherited?: Rect): Placement | un
 export function anchorForFrame(found: FoundShape, frame: Rect): Rect {
 	if (![frame.x, frame.y, frame.width, frame.height].every(Number.isFinite))
 		refuse('Geometry must use finite numbers');
-	let rect = isSideways(rotationOf(found.shape)) ? swapped(frame) : { ...frame };
+	if (!placementOf(found, { x: 0, y: 0, width: 1, height: 1 }))
+		refuse('Shape has no exact position on the slide inside its groups; set bounds instead');
+	let rect = isSideways(storedRotation(found.shape)) ? swapped(frame) : { ...frame };
 	for (const group of [...found.groups].reverse()) {
 		const space = groupSpace(group);
 		const outer = readAnchor(group);
 		if (!space || !outer || !outer.width || !outer.height)
 			refuse('Shape group has no usable coordinate space');
-		if (rotationOf(group) || shapeFlags(group) & (FSP.flipH | FSP.flipV))
-			refuse('Absolute geometry inside a rotated or flipped group is unsupported; set bounds instead');
-		const sx = space.width / outer.width;
-		const sy = space.height / outer.height;
+		const rotation = rotationOf(group);
+		const target = isSideways(storedRotation(group)) ? swapped(outer) : outer;
+		const flags = shapeFlags(group);
+		if (rotation || flags & (FSP.flipH | FSP.flipV)) {
+			// Undo the group's turn first, then its mirroring, around its centre.
+			const cx = target.x + target.width / 2;
+			const cy = target.y + target.height / 2;
+			const px = rect.x + rect.width / 2 - cx;
+			const py = rect.y + rect.height / 2 - cy;
+			const angle = (-rotation * Math.PI) / 180;
+			let dx = px * Math.cos(angle) - py * Math.sin(angle);
+			let dy = px * Math.sin(angle) + py * Math.cos(angle);
+			if (flags & FSP.flipH) dx = -dx;
+			if (flags & FSP.flipV) dy = -dy;
+			rect = { ...rect, x: cx + dx - rect.width / 2, y: cy + dy - rect.height / 2 };
+		}
+		const sx = space.width / target.width;
+		const sy = space.height / target.height;
 		rect = {
-			x: space.x + (rect.x - outer.x) * sx,
-			y: space.y + (rect.y - outer.y) * sy,
+			x: space.x + (rect.x - target.x) * sx,
+			y: space.y + (rect.y - target.y) * sy,
 			width: rect.width * sx,
 			height: rect.height * sy,
 		};
@@ -286,4 +315,26 @@ export function anchorForFrame(found: FoundShape, frame: Rect): Rect {
 		width: Math.round(rect.width),
 		height: Math.round(rect.height),
 	};
+}
+
+/** Upright rectangle around a frame that is turned about its centre. */
+export function turnedExtent({ frame, rotation }: Placement): Rect {
+	const angle = (rotation * Math.PI) / 180;
+	const cos = Math.abs(Math.cos(angle));
+	const sin = Math.abs(Math.sin(angle));
+	const width = frame.width * cos + frame.height * sin;
+	const height = frame.width * sin + frame.height * cos;
+	return {
+		x: frame.x + (frame.width - width) / 2,
+		y: frame.y + (frame.height - height) / 2,
+		width,
+		height,
+	};
+}
+/** Stored anchor that shows a shape in the given frame, for its current rotation. */
+export function storedFrame(shape: PptNode, frame: Rect): Rect {
+	const rect = isSideways(storedRotation(shape)) ? swapped(frame) : frame;
+	const x = Math.round(rect.x);
+	const y = Math.round(rect.y);
+	return { x, y, width: Math.round(rect.x + rect.width) - x, height: Math.round(rect.y + rect.height) - y };
 }

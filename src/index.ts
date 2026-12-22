@@ -24,6 +24,7 @@ export type { StyleChange as DocStyleFormatChange } from './doc-edit-styles.js';
 export * from './xls-document.js';
 export { createXls, type XlsCreateOptions } from './xls-create.js';
 export * from './ppt-document.js';
+export { createPpt, type CreatePptOptions } from './create-ppt.js';
 export * from './vsd-document.js';
 export { VsdError, type VsdTransform, type VsdEndpoints, type VsdGeometry, type VsdGeometryRow, type VsdEllipseGeometry, type VsdCurveGeometry, type VsdGeometrySection } from './vsd-reader.js';
 export type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';

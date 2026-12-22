@@ -16,8 +16,6 @@ import type { EditSession } from './session.js';
 import { getProp, PROP } from './shape-props.js';
 import { refuse } from './text-body.js';
 
-const FILL_PICTURE = 390;
-const LINE_PICTURE = 453;
 const FBSE_SIZE = 36;
 const MAX_PICTURE = 64 * 1024 * 1024;
 
@@ -132,10 +130,16 @@ export function addStoredPicture(session: EditSession, file: Uint8Array): number
 /** Store indexes used by a shape's picture, fill and line. */
 function* usedPictures(shapes: Iterable<PptNode>): Generator<number> {
 	for (const shape of shapes)
-		for (const id of [PROP.pictureIndex, FILL_PICTURE, LINE_PICTURE]) {
+		for (const id of [PROP.pictureIndex, PROP.fillPicture, PROP.linePicture]) {
 			const index = getProp(shape, id);
 			if (index) yield index;
 		}
+}
+/** Count one use less of a stored picture. */
+export function forgetPicture(document: PptNode, index: number): void {
+	const entry = pictureEntries(document)[index - 1];
+	if (isEntry(entry))
+		patched(entry, (view) => view.setUint32(24, Math.max(0, view.getUint32(24, true) - 1), true));
 }
 function adjust(document: PptNode, shapes: Iterable<PptNode>, delta: number): void {
 	const entries = pictureEntries(document);

@@ -7,6 +7,7 @@
 
 import { OA, RT } from '../record-types.js';
 import { fontIndex, readFonts } from './fonts.js';
+import { clientData } from './links.js';
 import {
 	entryOf,
 	LIST_MASTERS,
@@ -56,16 +57,6 @@ export interface TextTarget {
 
 const HEADERLESS = 'Text atom has no unique valid TextHeader owner';
 export const TEXT_MIRROR = 'Text has an OOXML mirror that could override the binary text';
-
-/** ClientData of a shape, created in front of its text box when missing. */
-function clientData(shape: PptNode): PptNode {
-	const existing = childOf(shape, OA.ClientData);
-	if (existing) return existing;
-	const node = container(OA.ClientData, []);
-	const at = shape.children!.findIndex((child) => child.type === OA.ClientTextbox);
-	shape.children!.splice(at < 0 ? shape.children!.length : at, 0, node);
-	return node;
-}
 
 export function locateText(session: EditSession, ref: TextRef, write: boolean): TextTarget {
 	const open = (id: number, what: string): PptNode => (write ? session.edit(id, what) : session.read(id));

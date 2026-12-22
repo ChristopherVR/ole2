@@ -174,6 +174,8 @@ export function buildDocumentContainer(input: {
 	if (input.paddingBytes) {
 		w.bytes(buildPaddingTag(input.paddingBytes));
 	}
-	w.bytes(buildSlideListWithText(input.slidePersistAtoms, 0)).bytes(endDocumentAtom);
+	// PowerPoint rejects a presentation whose slide list is there but empty.
+	if (input.slidePersistAtoms.length) w.bytes(buildSlideListWithText(input.slidePersistAtoms, 0));
+	w.bytes(endDocumentAtom);
 	return record(RT.Document, w.toBytes(), 0, true);
 }
