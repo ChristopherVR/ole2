@@ -324,7 +324,39 @@ for (const table of document.workbook.sheets[1].pivotTables ?? []) {
 
 The cells of the table keep their old results. Excel rebuilds the table when it opens the file, because a new source also sets `refreshOnLoad`; pass `refreshOnLoad` alone to turn this on or off, for example after changing the source cells. Excel 16 follows this setting but does not write it to `.xls` files that it saves itself. Tables that share a cache change together.
 
-The new source needs a text or value in every header cell (`pivot-header-missing`) and a column for each field in use (`pivot-field-not-in-source`). Fields, axes, filters and formats cannot be changed, and pivot tables cannot be created or removed. The source of tables on external queries, consolidated ranges and other workbooks cannot be changed.
+The new source needs a text or value in every header cell (`pivot-header-missing`) and a column for each field in use (`pivot-field-not-in-source`). With only `source` and `refreshOnLoad`, the cells keep their old results until Excel opens the file.
+
+The other settings rebuild the table from its source cells, as a refresh does:
+
+```ts
+const document = createXls();
+const data = document.sheets[0];
+const rows = [['Region', 'Item', 'Units'], ['North', 'Tea', 10], ['South', 'Tea', 20], ['North', 'Milk', 5]];
+data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+const report = document.addSheet('Report');
+report.addPivotTable({
+	name: 'Units',
+	row: 3,
+	col: 0,
+	source: { sheet: data.name, range: { firstRow: 0, lastRow: 3, firstCol: 0, lastCol: 2 } },
+	rows: ['Region'],
+	columns: ['Item'],
+	values: [{ field: 'Units', function: 'sum', numFmt: '#,##0' }],
+});
+data.setCell(3, 2, 7);
+report.refreshPivotTable('Units');
+report.updatePivotTable('Units', { fields: { Region: { sort: 'descending' } } });
+report.removePivotTable('Units');
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `rows`, `columns`, `pages` | Field names from the outside in. Page fields go above the table and can name the one `item` to show. |
+| `values`, `valuesAxis` | Summaries with `function`, `name`, `numFmt` and `showAs` (difference, share, running total, index), and the axis that lists them. |
+| `grandTotals` | `rows` for the last column, `columns` for the last row. |
+| `fields` | Per field: `caption`, `sort`, `order`, `hidden`, `collapsed`, `top`, `subtotals` and `showAll`. |
+
+A refresh reads calculated cells as they are, so call `recalculate()` first when the source has formulas. It rebuilds every pivot table that shares the data. The cells the tables need must be free, otherwise the edit throws `pivot-overlaps-cells`, `pivot-table-overlap` or `merged-cell`. Formatting that was applied by hand to cells of the table is replaced.
 
 ## Excel 5.0/95 workbooks
 
@@ -347,7 +379,7 @@ Kept are cells, formulas, cached results, styles, layout, page setup, names, not
 - Row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables can only get another source; they keep their cached data until Excel refreshes them.
+- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables with grouped or calculated fields, in outline layout, saved by Excel 2007 or later with newer settings, or on external data are preserved but not rebuilt.
 
 ## Compatibility APIs
 

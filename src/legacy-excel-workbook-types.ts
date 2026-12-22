@@ -501,6 +501,14 @@ export interface XlsPivotField {
 	caption?: string;
 	/** Whether the field is on an axis or summarized. */
 	used: boolean;
+	/** Automatic order of the items; absent when they were put in order by hand. */
+	sort?: { order: 'ascending' | 'descending'; by?: string };
+	/** Items that are left out. A date is a serial number of the 1900 system. */
+	hidden?: XlsCellValue[];
+	/** Filter that shows only the items with the highest or lowest result. */
+	top?: { count: number; by: string; bottom?: boolean };
+	/** Subtotals other than the automatic ones; `false` for none. */
+	subtotals?: false | XlsPivotFunction[];
 }
 
 export interface XlsPivotValue {
@@ -508,9 +516,59 @@ export interface XlsPivotValue {
 	name: string;
 	field: string;
 	function: XlsPivotFunction;
+	/** Number format code, when it is not General. */
+	numFmt?: string;
+	/** Calculation applied to the results. */
+	showAs?: NonNullable<XlsPivotValueInput['showAs']>;
 }
 
 /** Definition of a pivot table. Its results are ordinary cells of the sheet. */
+/** How a summary is shown: as it is, compared with another item, as a running total or as a share. */
+export type XlsPivotShow =
+	| 'difference'
+	| 'percentOf'
+	| 'percentDifference'
+	| 'runningTotal'
+	| 'percentOfRow'
+	| 'percentOfColumn'
+	| 'percentOfTotal'
+	| 'index';
+
+export interface XlsPivotValueInput {
+	field: string;
+	/** Default `sum`. */
+	function?: XlsPivotFunction;
+	/** Default such as `Sum of Units`. It must differ from the names of the source fields. */
+	name?: string;
+	/** Number format code of the results. */
+	numFmt?: string;
+	/** The comparisons need a `field` on an axis, and all but the running total an `item` of it. */
+	showAs?: {
+		type: XlsPivotShow;
+		field?: string;
+		item?: XlsCellValue | { relative: 'previous' | 'next' };
+	} | null;
+}
+
+export interface XlsPivotFieldInput {
+	/** Text shown instead of the name; `null` removes it. */
+	caption?: string | null;
+	/** Order of the items, by themselves or by the name of a summary. */
+	sort?: 'ascending' | 'descending' | 'manual' | { order: 'ascending' | 'descending'; by?: string };
+	/** Items to list first, in this order. */
+	order?: readonly XlsCellValue[];
+	/** Items to leave out; all others are shown. */
+	hidden?: readonly XlsCellValue[];
+	/** Items shown without the fields inside them. */
+	collapsed?: readonly XlsCellValue[];
+	/** Show only the items with the highest or lowest result; `null` removes the filter. */
+	top?: { count: number; by: string; bottom?: boolean } | null;
+	/** Lines with subtotals: automatic, none, or these functions. */
+	subtotals?: boolean | readonly XlsPivotFunction[];
+	/** Also list items that have no data. */
+	showAll?: boolean;
+}
+
 export interface XlsPivotTable {
 	name: string;
 	/** Cells of the table without its page fields. */
@@ -524,6 +582,10 @@ export interface XlsPivotTable {
 	columns: string[];
 	pages: string[];
 	values: XlsPivotValue[];
+	/** The item that page fields are filtered to, by field name; absent for those that show all. */
+	pageItems?: Record<string, XlsCellValue>;
+	/** Totals that are turned off. */
+	grandTotals?: { rows: boolean; columns: boolean };
 	/** Axis along which several values are listed. */
 	valuesAxis?: 'rows' | 'columns';
 }

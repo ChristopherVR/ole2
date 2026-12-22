@@ -23,6 +23,7 @@ import { parseGlobals } from './legacy-excel-workbook-globals.js';
 import { readDrawings } from './legacy-excel-object-read.js';
 import { joinedData, readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { formulaBudgetFor } from './legacy-excel-workbook-formulas.js';
+import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
 import { isPivotRecord, readPivotTables } from './legacy-excel-pivots.js';
 import { parseSheet } from './legacy-excel-workbook-sheet.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
@@ -87,6 +88,7 @@ function addPivotTables(
 	records: readonly XlsRecord[],
 	starts: readonly number[],
 	streams: (name: string) => Uint8Array | undefined,
+	formats: (id: number) => string,
 ): void {
 	const part = (start: number): { op: number; data: Uint8Array }[] => {
 		const out: { op: number; data: Uint8Array }[] = [];
@@ -101,7 +103,7 @@ function addPivotTables(
 		return out;
 	};
 	if (!records.some((record) => record.opcode === 0x00b0)) return;
-	const tables = readPivotTables(part(0), sheets.map((sheet, i) => sheet.kind === 'worksheet' ? part(starts[i]!) : []), streams);
+	const tables = readPivotTables(part(0), sheets.map((sheet, i) => sheet.kind === 'worksheet' ? part(starts[i]!) : []), streams, formats);
 	tables.forEach((list, i) => {
 		if (list.length) sheets[i]!.pivotTables = list;
 	});
@@ -177,6 +179,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 		const starts = globals.sheets.map((bound, i) => byOffset.get(bound.offset) ?? substreams[i] ?? -1);
 		addPivotTables(sheets, records, starts, (name) =>
 			streams.length ? readCompoundFileStream(bytes, ['_SX_DB_CUR', name]) : undefined,
+			(id) => globals.numberFormats.get(id) ?? XLS_BUILTIN_FORMATS[id] ?? 'General',
 		);
 	}
 

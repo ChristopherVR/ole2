@@ -368,10 +368,10 @@ export class PivotLayout {
 				columnLines.forEach((_, i) => {
 					const field = columns[i];
 					if (field !== undefined) cell(0, firstDataCol + i, this.#caption(field), { button: true });
-					else cell(0, firstDataCol + i, null, i || !columns.length ? { left: i ? 'auto' : 'line', button: !columns.length } : {});
+					else cell(0, firstDataCol + i, null, i ? { left: 'auto' } : {});
 				});
 			else if (!columns.length)
-				cell(r, firstDataCol, 'Total', { button: true });
+				cell(r, firstDataCol, 'Total');
 			else this.#columnHeads(r - 1, cell);
 		}
 		return out;

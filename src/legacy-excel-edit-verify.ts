@@ -22,7 +22,7 @@ export interface DeclaredChange {
 	names?: boolean | 'added';
 	/** Cached cells of other workbooks may differ. */
 	externalCells?: boolean;
-	/** Sources of pivot tables may differ. */
+	/** Pivot tables may differ, and drop-downs of their page fields. */
 	pivots?: boolean;
 	/** Calculation settings may differ. */
 	calculation?: boolean;
@@ -143,6 +143,8 @@ export function unrelatedChange(
 			if (allowed.includes(key) || (key === 'view' && change.views)) continue;
 			// A renamed sheet changes the source text too.
 			if (key === 'pivotTables' && (change.pivots || change.formulas === true)) continue;
+			// Page fields bring drop-downs, which are drawing objects.
+			if (key === 'unsupported' && change.pivots) continue;
 			// Writing a cell in an unused row adds that row's record.
 			const known = new Set(key === 'rows' && change.cells ? a.rows.map((row) => row.row) : []);
 			const rows = (list: XlsSheet['rows']) => [...list].sort((x, y) => x.row - y.row);

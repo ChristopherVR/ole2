@@ -30,6 +30,9 @@ export const ALL_ITEMS = 0x7ffd;
 export const PREVIOUS = 0x7ffb;
 export const NEXT = 0x7ffc;
 
+/** Subtotal types of lines, by the types of items: both lists hold the same functions in another order. */
+const LINE_TYPES = [0, 1, 2, 3, 5, 6, 7, 8, 4, 9, 10, 11, 12, 13, 14];
+
 /** Bits of `SXVDEx`. */
 export const FIELD_BITS = {
 	showAll: 1,
@@ -128,16 +131,19 @@ const optional = (r: ByteReader): string | undefined => {
 	return length === 0xffff ? undefined : length ? text(r, length) : '';
 };
 
+/** Records of a table; `SXViewEx` and what follows it belong to tables on external cubes. */
+export const PIVOT_OPS: ReadonlySet<number> = new Set([
+	...[VIEW, FIELD, ITEM, AXIS, LINES, PAGES, VALUE, EXTRA, FIELD_EXTRA, CONTINUE, TAG, EXTRA9, ADDL, ...RULES],
+	...[0x080c, 0x080d, 0x080e, 0x080f, 0x0812, 0x0858],
+]);
+
 /** Start and end of every pivot table among the records of a sheet. */
 export function viewRanges(records: readonly XlsRec[]): { start: number; end: number }[] {
-	const known = new Set([VIEW, FIELD, ITEM, AXIS, LINES, PAGES, VALUE, EXTRA, FIELD_EXTRA, CONTINUE, TAG, EXTRA9, ADDL, ...RULES]);
-	// `SXViewEx` and what follows it belong to tables on external cubes.
-	for (const op of [0x080c, 0x080d, 0x080e, 0x080f, 0x0812, 0x0858]) known.add(op);
 	const out: { start: number; end: number }[] = [];
 	for (let at = 0; at < records.length; at++) {
 		if (records[at]!.op !== VIEW) continue;
 		let end = at + 1;
-		while (end < records.length && known.has(records[end]!.op) && records[end]!.op !== VIEW) end++;
+		while (end < records.length && PIVOT_OPS.has(records[end]!.op) && records[end]!.op !== VIEW) end++;
 		out.push({ start: at, end });
 		at = end - 1;
 	}
@@ -150,7 +156,7 @@ function readLines(data: Uint8Array, count: number, width: number): PivotLine[] 
 	const items: number[] = [];
 	for (let i = 0; i < count && r.remaining >= 8 + width * 2; i++) {
 		r.skip(2);
-		const type = r.u16() & 0x7fff;
+		const type = LINE_TYPES.indexOf(r.u16() & 0x7fff);
 		const shown = r.u16();
 		const flags = r.u16();
 		for (let k = 0; k < width; k++) items[k] = r.u16();
@@ -301,7 +307,7 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 		const named = grand ? position >= 0 : type > 0 && position >= 0 && path.length <= position;
 		const flags =
 			(named ? 1 : 0) | (value << 1) | (type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 ? 0x1000 : 0);
-		out.u16(same).u16(type).u16(shown).u16(flags);
+		out.u16(same).u16(LINE_TYPES[type]!).u16(shown).u16(flags);
 		for (let i = 0; i < axis.length; i++) out.u16(path[i] ?? (grand ? 0 : 0x7fff));
 		last = grand ? [] : path;
 	}

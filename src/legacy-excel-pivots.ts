@@ -10,15 +10,31 @@ import {
 	needsWide,
 	refuse,
 	viewOf,
+	XlsRefusal,
 	type XlsRec,
 } from './legacy-excel-stream-model.js';
+import { readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import {
+	ALL_ITEMS,
+	FIELD_BITS,
+	NEXT,
+	PIVOT_OPS,
+	PREVIOUS,
+	readPivotView,
+	viewRanges,
+	type PivotView,
+} from './legacy-excel-pivot-view.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import type {
+	XlsCellValue,
 	XlsPivotField,
+	XlsPivotFieldInput,
 	XlsPivotFunction,
+	XlsPivotShow,
 	XlsPivotSource,
 	XlsPivotTable,
 	XlsPivotValue,
+	XlsPivotValueInput,
 	XlsRange,
 	XlsWorkbook,
 } from './legacy-excel-workbook-types.js';
@@ -41,7 +57,7 @@ const REFRESH = 0x04;
 /** Position of the data fields among the fields of an axis. */
 const VALUES = -2;
 
-const FUNCTIONS: readonly XlsPivotFunction[] = [
+export const PIVOT_FUNCTIONS: readonly XlsPivotFunction[] = [
 	'sum',
 	'count',
 	'average',
@@ -55,13 +71,55 @@ const FUNCTIONS: readonly XlsPivotFunction[] = [
 	'varP',
 ];
 
-/** Where the pivot table takes its data from now on. */
+/** Calculations of `SXDI.df`. */
+export const PIVOT_SHOW: readonly (XlsPivotShow | undefined)[] = [
+	undefined,
+	'difference',
+	'percentOf',
+	'percentDifference',
+	'runningTotal',
+	'percentOfRow',
+	'percentOfColumn',
+	'percentOfTotal',
+	'index',
+];
+
+/**
+ * What to change in a pivot table. With only `source` and `refreshOnLoad`, the cells keep their
+ * old results until Excel opens the file; any other setting rebuilds them from the source cells.
+ */
 export interface XlsPivotTableInput {
 	/** Cells including the header row, or a defined name. */
 	source?: { range: XlsRange; sheet: string } | { name: string };
 	/** Rebuild the table when Excel opens the file. Default when `source` is given: true. */
 	refreshOnLoad?: boolean;
+	/** Names of the fields on an axis, from the outside in. They replace the fields that were there. */
+	rows?: readonly string[];
+	columns?: readonly string[];
+	/** Fields above the table that filter it, with the only item to show; `null` shows all. */
+	pages?: readonly (string | { field: string; item?: XlsCellValue })[];
+	/** The summaries. */
+	values?: readonly XlsPivotValueInput[];
+	/** Where several summaries are listed. */
+	valuesAxis?: 'rows' | 'columns';
+	/** `rows` is the last column, with a total for every row; `columns` is the last row. */
+	grandTotals?: { rows?: boolean; columns?: boolean };
+	/** Settings of fields, by name. */
+	fields?: Readonly<Record<string, XlsPivotFieldInput>>;
 }
+
+/** A new pivot table. `row` and `col` are its top left cell; page fields go above it. */
+export interface XlsNewPivotTableInput extends XlsPivotTableInput {
+	name: string;
+	source: NonNullable<XlsPivotTableInput['source']>;
+	row: number;
+	col: number;
+	values: readonly XlsPivotValueInput[];
+}
+
+/** Whether an input needs the cells of the table to be written again. */
+export const rebuildsPivot = (input: XlsPivotTableInput): boolean =>
+	Object.entries(input).some(([key, value]) => key !== 'source' && key !== 'refreshOnLoad' && value !== undefined);
 
 /** A record, however the caller stores it. */
 interface Item {
@@ -79,6 +137,7 @@ interface PivotCache {
 	sourceFields: number;
 	fields: string[];
 	refreshOnLoad: boolean;
+	bytes?: Uint8Array;
 }
 
 /** Reads a stream of the `_SX_DB_CUR` storage. */
@@ -128,6 +187,7 @@ function readCache(items: readonly Item[], at: number, streams: PivotStreams): P
 	}
 	const bytes = streams(cache.stream);
 	if (!bytes) return cache;
+	cache.bytes = bytes;
 	const r = new ByteReader(bytes);
 	while (r.remaining >= 4) {
 		const [op, size] = [r.u16(), r.u16()];
@@ -239,7 +299,7 @@ function readViews(records: readonly Item[], caches: readonly PivotCache[]): Vie
 			const value: XlsPivotValue = {
 				name: length === 0xffff ? name(field) : characters(r, length),
 				field: name(field),
-				function: FUNCTIONS[kind] ?? 'sum',
+				function: PIVOT_FUNCTIONS[kind] ?? 'sum',
 			};
 			table.values.push(value);
 		}
@@ -249,17 +309,103 @@ function readViews(records: readonly Item[], caches: readonly PivotCache[]): Vie
 
 /** Whether a record is part of what `readPivotTables` decodes. */
 export const isPivotRecord = (op: number): boolean =>
-	[STREAM_ID, SOURCE_KIND, RANGE, NAMED, BUILTIN, VIEW, FIELD, VALUE, AXIS, PAGES].includes(op);
+	[STREAM_ID, SOURCE_KIND, RANGE, NAMED, BUILTIN].includes(op) || PIVOT_OPS.has(op);
+
+function attempt<T>(run: () => T): T | undefined {
+	try {
+		return run();
+	} catch (error) {
+		if (error instanceof XlsRefusal) return undefined;
+		throw error;
+	}
+}
+
+/** Settings that `readViews` leaves out, as far as the table can be decoded in full. */
+function describe(
+	table: XlsPivotTable,
+	view: PivotView,
+	cache: PivotCacheData | undefined,
+	formats: (id: number) => string,
+): void {
+	const item = (field: number, at: number): XlsCellValue | undefined => {
+		const entry = view.fields[field]?.items?.[at];
+		const value = entry && cache?.fields[field]?.items?.[entry.cache];
+		return typeof value === 'object' && value && 'date' in value ? value.date : value;
+	};
+	const { rows, columns, pages, values } = view;
+	view.fields.forEach((field, index) => {
+		const out = table.fields[index]!;
+		const by = (at: number): string => values[at]?.name ?? '';
+		if (field.flags & FIELD_BITS.autoSort)
+			out.sort = {
+				order: field.flags & FIELD_BITS.ascending ? 'ascending' : 'descending',
+				...(field.sortBy >= 0 ? { by: by(field.sortBy) } : {}),
+			};
+		const hidden = (field.items ?? []).flatMap((entry, at) => {
+			const value = entry.hidden ? item(index, at) : undefined;
+			return value === undefined ? [] : [value];
+		});
+		if (hidden.length) out.hidden = hidden;
+		if (field.flags & FIELD_BITS.autoShow && field.showBy >= 0)
+			out.top = {
+				count: field.flags >>> 24,
+				by: by(field.showBy),
+				...(field.flags & FIELD_BITS.top ? {} : { bottom: true }),
+			};
+		const placed = rows.includes(index) || columns.includes(index);
+		if (placed && field.subtotals !== 1)
+			out.subtotals = field.subtotals ? PIVOT_FUNCTIONS.filter((_, at) => field.subtotals & (2 << at)) : false;
+	});
+	values.forEach(({ show, baseField, baseItem, numFmt }, i) => {
+		const out = table.values[i];
+		if (!out) return;
+		const code = formats(numFmt);
+		if (code !== 'General') out.numFmt = code;
+		const type = PIVOT_SHOW[show];
+		if (!type) return;
+		out.showAs = { type };
+		if (show > 4) return;
+		out.showAs.field = table.fields[baseField]?.name ?? '';
+		if (show === 4) return;
+		const base =
+			baseItem === PREVIOUS || baseItem === NEXT
+				? { relative: baseItem === PREVIOUS ? ('previous' as const) : ('next' as const) }
+				: item(baseField, baseItem);
+		if (base !== undefined) out.showAs.item = base;
+	});
+	const chosen = pages.flatMap((page): [string, XlsCellValue][] => {
+		const value = page.item === ALL_ITEMS ? undefined : item(page.field, page.item);
+		return value === undefined ? [] : [[table.fields[page.field]!.name, value]];
+	});
+	if (chosen.length) table.pageItems = Object.fromEntries(chosen);
+	if ((view.flags & 3) !== 3) table.grandTotals = { rows: (view.flags & 1) !== 0, columns: (view.flags & 2) !== 0 };
+}
 
 /** Pivot tables of every sheet, by the records of the globals and of each tab. */
 export function readPivotTables(
 	globals: readonly Item[],
 	sheets: readonly (readonly Item[])[],
 	streams: PivotStreams,
+	formats: (id: number) => string = () => 'General',
 ): XlsPivotTable[][] {
 	if (!sheets.some((records) => records.some((record) => record.op === VIEW))) return sheets.map(() => []);
 	const caches = readCaches(globals, streams);
-	return sheets.map((records) => readViews(records, caches).map((view) => view.table));
+	const data = new Map<number, PivotCacheData | undefined>();
+	/** Parsed at most once per cache; undefined for what this package cannot rebuild. */
+	const cacheData = (index: number): PivotCacheData | undefined => {
+		if (!data.has(index)) data.set(index, caches[index]?.bytes && attempt(() => readPivotCache(caches[index]!.bytes!)));
+		return data.get(index);
+	};
+	return sheets.map((records) => {
+		const tables = readViews(records, caches);
+		const ranges = tables.length ? viewRanges(records) : [];
+		return tables.map(({ cache, table }, i) => {
+			const range = ranges.length === tables.length ? ranges[i] : undefined;
+			const view = range && attempt(() => readPivotView(records.slice(range.start, range.end)));
+			if (view && view.fields.length === table.fields.length) describe(table, view, cacheData(cache), formats);
+			return table;
+		});
+	});
 }
 
 const sameText = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -277,7 +423,7 @@ function headers(workbook: XlsWorkbook, sheet: string, range: XlsRange): string[
 	});
 }
 
-function sourceRecord(workbook: XlsWorkbook, source: NonNullable<XlsPivotTableInput['source']>): Item {
+export function sourceRecord(workbook: XlsWorkbook, source: NonNullable<XlsPivotTableInput['source']>): Item {
 	if ('name' in source) {
 		const known = workbook.names.find(
 			(item) => item.localSheet === undefined && sameText(item.name, source.name),

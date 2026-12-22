@@ -396,6 +396,19 @@ export class XlsStyleEditor {
 		return this.#addFormat(xfs, data, ext);
 	}
 
+	/** A format with another number format id and, for field captions of pivot tables, a drop-down. */
+	pivotFormat(base: number, numberFormat: number | undefined, button: boolean): number {
+		const xfs = this.#all(RT.XF);
+		const data = (xfs[base]?.data ?? refuse('cell-format-not-found')).slice();
+		const view = viewOf(data);
+		if (numberFormat !== undefined) {
+			view.setUint16(2, numberFormat, true);
+			data[9] = data[9]! | 0x04;
+		}
+		if (button) view.setUint16(18, view.getUint16(18, true) | 0x4000, true);
+		return this.#addFormat(xfs, data, this.#extensions(base));
+	}
+
 	#alignment(data: Uint8Array, patch: Partial<XlsAlignment>): void {
 		if (patch.horizontal !== undefined)
 			data[6] = (data[6]! & ~0x07) | indexOf(XLS_HORIZONTAL_ALIGNMENTS, patch.horizontal);
