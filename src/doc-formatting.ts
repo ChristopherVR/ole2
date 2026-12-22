@@ -55,6 +55,8 @@ export interface DocFormatParagraph {
 	markProps: Readonly<DocCharProps>;
 	/** The terminating character: carriage return, the table cell/row mark (U+0007), or a section form feed (U+000C). */
 	terminator: string;
+	/** The mark is a tracked deletion: the paragraph joins the next one when that is accepted. */
+	isDeleted?: true;
 	runs: DocFormatRun[];
 }
 

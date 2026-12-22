@@ -73,6 +73,8 @@ interface ListState {
 	/** Instances met so far, and the levels of each whose own first number is used up: it applies once. */
 	readonly seen: Set<number>;
 	readonly used: Set<number>;
+	/** Of the used ones, those that no paragraph has shown, with their level. */
+	readonly passed: Map<number, number>;
 }
 
 /** Numbers of the list paragraphs of one story, by index. */
@@ -86,9 +88,14 @@ export function storyListNumbers(paragraphs: readonly DocFormatParagraph[], list
 		if (!instance || !definition || p.props.tableRowEnd || p.props.innerTableRowEnd) return undefined;
 		const level = Math.min(Math.max(p.props.ilvl ?? 0, 0), definition.levels.length - 1);
 		const levels = definition.levels.map((l, i) => instance.levels.find((o) => o.level === i)?.definition ?? l).slice(0, level + 1);
+		if (p.isDeleted) {
+			// Word leaves it out of the count and shows the first numbers of the list.
+			const place = { ilfo, level, lsid: definition.lsid, levels, counts: levels.map((l) => l.startAt) };
+			return { ...place, text: numberText(place), value: hasNumber(levels[level]!) ? levels[level]!.startAt : undefined, isBullet: levels[level]!.isBullet };
+		}
 		let state = states.get(definition.lsid);
-		if (!state) states.set(definition.lsid, (state = { counts: [], implied: [], first: [], seen: new Set(), used: new Set() }));
-		const { counts, implied, first, seen, used } = state;
+		if (!state) states.set(definition.lsid, (state = { counts: [], implied: [], first: [], seen: new Set(), used: new Set(), passed: new Map() }));
+		const { counts, implied, first, seen, used, passed } = state;
 		const own = levels[level]!;
 		const starts: (number | undefined)[] = [];
 		const met = seen.has(ilfo);
@@ -96,7 +103,11 @@ export function storyListNumbers(paragraphs: readonly DocFormatParagraph[], list
 		for (const o of instance.levels) {
 			const key = ilfo * 9 + o.level;
 			if (o.startAt !== undefined && !(o.level <= level ? used.has(key) : met)) starts[o.level] = o.definition?.startAt ?? o.startAt;
-			if (o.level <= level) used.add(key);
+			if (o.level > level) continue;
+			// A level above that is counting already passes over the first number until it starts again.
+			if (o.level < level && counts[o.level] !== undefined && !used.has(key)) passed.set(key, o.level);
+			else if (o.level === level) passed.delete(key);
+			if (o.level === level || !o.definition || counts[o.level] === undefined) used.add(key);
 		}
 		counts[level] = starts[level] ?? (counts[level] === undefined ? first[level] ?? own.startAt : counts[level]! + 1);
 		implied[level] = undefined;
@@ -104,14 +115,17 @@ export function storyListNumbers(paragraphs: readonly DocFormatParagraph[], list
 			if (counts[i] !== undefined) continue;
 			// Word counts on from the instance's own first number, but shows that of the list.
 			counts[i] = starts[i] ?? levels[i]!.startAt;
-			implied[i] = definition.levels[i]!.startAt;
+			implied[i] = first[i] ?? definition.levels[i]!.startAt;
 		}
 		// Deeper levels start again, unless theirs goes on after this one.
 		definition.levels.forEach((l, i) => {
 			if (i <= level) return;
 			if (!(l.noRestart && level >= l.restartLimit)) counts[i] = implied[i] = undefined;
-			if (starts[i] !== undefined) counts[i] = implied[i] = undefined;
+			// One that goes on stands before its first number from here.
+			else counts[i] ??= l.startAt - 1;
+			if (starts[i] !== undefined && !l.noRestart) counts[i] = implied[i] = undefined;
 			// A level the instance replaces restarts at that level's first number.
+			for (const [key, at] of passed) if (at === i && counts[i] === undefined && passed.delete(key)) used.delete(key);
 			first[i] = starts[i] ?? instance.levels.find((o) => o.level === i)?.definition?.startAt;
 		});
 		const place = { ilfo, level, lsid: definition.lsid, levels, counts: counts.slice(0, level + 1).map((n, i) => implied[i] ?? n!) };

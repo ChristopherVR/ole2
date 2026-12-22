@@ -116,6 +116,11 @@ describe('chart pictures', () => {
 		expectInside(emf);
 		if (type !== 'surface') expect(texts(emf)).toContain('Aa');
 	}, 30000);
+	it.each([{}, { options: { view3d: {} } }])('ends the axis of shares at 100%% (%j)', (options) => {
+		const shown = texts(draw({ type: 'column', grouping: 'percent', ...options }, 3));
+		expect(shown).toContain('100%');
+		expect(shown.filter((text) => /^1[1-9]\d%$/u.test(text))).toEqual([]);
+	}, 30000);
 	it.each(['column', 'bar', 'line', 'area', 'pie'] as const)('draws a 3-D %s chart', (type) => {
 		const flat = draw({ type }, 2);
 		const solid = draw({ type, options: { view3d: { rotation: 20, elevation: 15 } } }, 2);

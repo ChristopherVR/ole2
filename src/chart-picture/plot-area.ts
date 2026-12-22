@@ -152,11 +152,12 @@ class PlotArea {
 			const extra = Math.ceil(Math.min(1000, Math.max(0, ...forward)) - (between ? 0.5 : 0));
 			const count = Math.max(longest + Math.max(0, extra), shared && !points ? shared.count : 1);
 			if (shared && !points) shared.count = count;
+			const percent = !points && own.every((i) => groups[i]!.grouping === 'percent');
 			const scale =
 				shared && !values
 					? shared.scale
 					: new Scale(
-							niceScale(...reachOf(this.#reach(secondary || axes.secondaryValue ? own : groups.map((_, i) => i).filter((i) => own.includes(i) || this.#follows(i, flat, points)))), values, flat ? box.w / 2 : box.h),
+							niceScale(...reachOf(this.#reach(secondary || axes.secondaryValue ? own : groups.map((_, i) => i).filter((i) => own.includes(i) || this.#follows(i, flat, points)))), values, flat ? box.w / 2 : box.h, percent),
 							values,
 						);
 			let across: Scale | undefined;
@@ -178,7 +179,7 @@ class PlotArea {
 				values,
 				scale,
 				across,
-				percent: !points && own.every((i) => groups[i]!.grouping === 'percent'),
+				percent,
 				count,
 				between,
 			});

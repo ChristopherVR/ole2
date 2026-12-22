@@ -7,7 +7,7 @@
 import type { XlsChartAxis } from '../legacy-excel-chart-read.js';
 
 /** Round limits and a step for a scale that covers `low` to `high`. */
-export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, room: number): { min: number; max: number; step: number } {
+export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, room: number, percent = false): { min: number; max: number; step: number } {
 	let bottom = Math.min(low, high);
 	let top = Math.max(low, high);
 	if (!Number.isFinite(bottom) || !Number.isFinite(top)) [bottom, top] = [0, 1];
@@ -30,7 +30,8 @@ export function niceScale(low: number, high: number, axis: XlsChartAxis | undefi
 	const raw = span / Math.max(2, Math.min(10, Math.floor(room / 24)));
 	const power = 10 ** Math.floor(Math.log10(raw));
 	const step = axis?.majorUnit ?? ([1, 2, 5, 10].find((factor) => factor * power >= raw * 0.999) ?? 10) * power;
-	const pad = (last - first) * 0.05;
+	// Shares of a whole end at 100%.
+	const pad = percent ? 0 : (last - first) * 0.05;
 	const min = axis?.min ?? (first === 0 ? 0 : Math.floor((first - (first < 0 ? pad : 0)) / step) * step);
 	const max = axis?.max ?? (last === 0 ? 0 : Math.ceil((last + pad) / step - 1e-9) * step);
 	return { min, max: max > min ? max : min + step, step };

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createDoc, DocDocument, parseDoc, readDocModel } from '../src/index.js';
 import type { DocListLevelFormatChange } from '../src/index.js';
@@ -50,6 +51,35 @@ describe('DOC list numbers', () => {
 		expect(doc.paragraphs.map((p) => p.listNumber!.text)).toStrictEqual(['(1st)', '(2nd)', '(5th)', '(6th)', '(7th)']);
 	});
 
+	it('counts as Word does with levels that go on, tracked deletions, hidden text, notes and headers', () => {
+		const doc = new DocDocument(new Uint8Array(readFileSync(new URL('./fixtures/doc/list-numbers.doc', import.meta.url))));
+		const shown = (story: string) => doc.stories.find((s) => s.story === story)!.paragraphs.flatMap((p) => p.listNumber?.text ?? []);
+		// Paragraphs 4, 8 and 10 are deleted: they show first numbers and do not count.
+		expect(shown('main')).toStrictEqual(['1.', '1.1.', '1.1.1.', '1.1.1.', '1.2.', '1.2.2.', '1.2.2.1.', '1.', '2.', '1.1.', '2.1.3.', '2.1.3.1.', '3.', '3.1.4.']);
+		expect(shown('footnotes')).toStrictEqual(['1.', '1.1.']);
+		expect(shown('headers')).toStrictEqual(['1.', '2.', '2.1.']);
+	});
+
+	it('counts as Word does through instances that replace levels and first numbers', { timeout: 60_000 }, () => {
+		// Random lists that showed how Word counts, with the numbers Word 16 gave them.
+		type Level = [numberFormat: number, text: string, startAt: number, flags: number];
+		type Case = { lists: Level[][]; instances: [list: number, ...[level: number, startAt: number, numberFormat?: number, text?: string][]][]; paragraphs: (0 | [ilfo: number, ilvl: number, shown: string])[] };
+		const cases = JSON.parse(readFileSync(new URL('./fixtures/doc/list-numbers.json', import.meta.url), 'utf8')) as Case[];
+		for (const { lists, instances, paragraphs } of cases) {
+			const doc = createDoc();
+			doc.paragraphs[0]!.text = paragraphs.map((_, i) => `p${i}`).join('\n');
+			let known = 0;
+			for (const [list, ...overrides] of instances) {
+				const made = list < known ? doc.addListInstance(list) : doc.addList({
+					levels: lists[known++]!.map(([numberFormat, text, startAt, flags]) => ({ numberFormat, text, startAt, legal: (flags & 1) !== 0, noRestart: (flags & 2) !== 0 })),
+				});
+				for (const [at, startAt, numberFormat, text] of overrides) doc.listInstances[made.ilfo - 1]!.overrideLevel(at, numberFormat === undefined ? { startAt } : { startAt, numberFormat, text });
+			}
+			paragraphs.forEach((p, i) => { if (p) doc.paragraphs[i]!.setFormat({ ilfo: p[0], ilvl: p[1] }); });
+			expect(doc.paragraphs.map((p) => p.listNumber?.text)).toStrictEqual(paragraphs.map((p) => (p ? p[2] : undefined)));
+		}
+	});
+
 	it('gives no text for a number format it does not write', () => {
 		expect(outline([level(10, '%1.')]).paragraphs[0]!.listNumber).toMatchObject({ text: undefined, value: 1 });
 	});
@@ -68,6 +98,14 @@ describe('REF to paragraph numbers', () => {
 		expect(references(separate, '\\r', 1)).toBe('1 | a | i | i.1) | b | b.i | 2 | 2.a');
 		expect(references(separate, '\\r', 5)).toBe('1 | a | a.i | a.i.1) | b | i | 2 | 2.a');
 		expect(references(articles, '\\r', 1)).toBe('Article I | Section I.01 | (a) | (a)(i) - | Section I.02 | Section I.02(a) | Article II | Section II.01');
+	});
+
+	it('gives 0 for a paragraph without a number', () => {
+		const doc = outline(separate);
+		doc.addBookmark('none', doc.paragraphs[8]!.cpStart, doc.paragraphs[8]!.cpStart + 2);
+		for (const switches of ['\\n', '\\w \\p', '\\n \\t']) doc.addField(doc.paragraphs[8]!.cpEnd - 1, `REF none ${switches}`, '?');
+		doc.updateFields();
+		expect(doc.fields.map((f) => f.result)).toStrictEqual(['0', '0 above', '0']);
 	});
 
 	it('drops words with \\t and adds the direction with \\p', () => {
