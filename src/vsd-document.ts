@@ -2,7 +2,8 @@
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
-import { editVsdEndpoints, editVsdGeometryRow } from './vsd-shape-edit.js';
+import { editVsdEndpoints, editVsdGeometryRow, VsdPageSheets } from './vsd-shape-edit.js';
+import { readVsdNamedCell, setVsdFormula, type VsdCell, type VsdFormulaResult } from './vsd-cell-edit.js';
 import { readVsdNames, VsdFormats, type VsdCharacterFormat, type VsdFillFormat, type VsdLayer, type VsdLineFormat, type VsdParagraphFormat, type VsdPicture, type VsdTextBlockFormat, type VsdTextRun } from './vsd-format.js';
 import { editVsdCharacters, editVsdFill, editVsdLayer, editVsdLine, editVsdParagraphs, editVsdTextBlock, type VsdCharacterChanges, type VsdFillChanges, type VsdLayerChanges, type VsdLineChanges, type VsdParagraphChanges, type VsdTextBlockChanges, type VsdTextRange } from './vsd-format-edit.js';
 import type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';
@@ -29,7 +30,7 @@ const GEOMETRY_CELLS: Readonly<Record<string, readonly string[]>> = Object.freez
 });
 
 /** Reads of one shape in the current drawing, shared by the format getters. */
-interface VsdShapeSource { readonly page: VsdPage; readonly pageData: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheet: VsdSheet }
+interface VsdShapeSource { readonly page: VsdPage; readonly pageData: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheet: VsdSheet; readonly sheets: VsdPageSheets }
 
 function requireVersion(formats: VsdFormats, least: number): void {
  const { version } = formats.drawing;
@@ -54,6 +55,11 @@ export class VsdShape {
  get text(): string | undefined { return this.#read().text; }
  set text(value: string) { this.#editText(value); }
  get transform(): Readonly<VsdTransform> | undefined { const value=this.#read().transform; return value && Object.freeze({...value}); }
+ /** Read any ShapeSheet cell by its Visio name, such as `Width`, `User.Total` or `Geometry1.X2`. */
+ cell(name: string): VsdCell { this.#since(11); return readVsdNamedCell(this.#source().sheets, this.id, name); }
+ /** Give a cell a formula as Visio writes it in English, such as `Width*0.5`. Its result is calculated,
+  * and so are the cells that read it. A formula that cannot be calculated needs a `result` to store. */
+ setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes => setVsdFormula(bytes, this.#pageId, this.id, name, formula, result), 'invalid-formula'); }
  /** Changed values become constants. Unchanged ones keep their formulas and may be recalculated,
   * so a new width also moves a local pin that is stored as `Width*0.5`. */
  set transform(value: VsdTransform) { this.#editTransform(value); }
@@ -168,8 +174,8 @@ export class VsdShape {
  get geometry(): readonly VsdGeometry[] { return Object.freeze(this.#read().geometry.map(row=>Object.freeze({...row}))); }
 }
 export class VsdPage {
- #shapes:()=>readonly VsdShape[]; #read:()=>VsdDrawingData['pages'][number]; #formats:()=>VsdFormats; #edit:VsdEdit; #create:VsdCreate; #pageAt:(id:number)=>VsdPage;
- constructor(readonly id: number, shapes: ()=>readonly VsdShape[], read: ()=>VsdDrawingData['pages'][number], formats: ()=>VsdFormats, edit: VsdEdit, pageAt: (id:number)=>VsdPage) {this.#read=read;this.#formats=formats;this.#edit=edit;this.#shapes=shapes;this.#pageAt=pageAt;this.#create=(prepare,reason)=>{let id=-1;edit(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}; Object.freeze(this); }
+ #sheets:()=>VsdPageSheets; #shapes:()=>readonly VsdShape[]; #read:()=>VsdDrawingData['pages'][number]; #formats:()=>VsdFormats; #edit:VsdEdit; #create:VsdCreate; #pageAt:(id:number)=>VsdPage;
+ constructor(readonly id: number, shapes: ()=>readonly VsdShape[], read: ()=>VsdDrawingData['pages'][number], formats: ()=>VsdFormats, edit: VsdEdit, pageAt: (id:number)=>VsdPage, sheets: ()=>VsdPageSheets) {this.#sheets=sheets;this.#read=read;this.#formats=formats;this.#edit=edit;this.#shapes=shapes;this.#pageAt=pageAt;this.#create=(prepare,reason)=>{let id=-1;edit(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}; Object.freeze(this); }
  /** Every shape of the page, group members included. A handle stays valid until its shape is deleted. */
  get shapes(): readonly VsdShape[] { return this.#shapes(); }
  shape(id: number): VsdShape { const shape=this.shapes.find(item=>item.id===id); if(!shape)throw new VsdError('missing-shape'); return shape; }
@@ -179,6 +185,10 @@ export class VsdPage {
  addShape(shape: VsdNewShape): VsdShape { return this.shape(this.#create(bytes=>addVsdShape(bytes,this.id,shape),'invalid-shape')); }
  /** Place an instance of one of the document's `masters` with its pin at a point. */
  addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>addVsdMasterInstance(bytes,this.id,masterId,pin),'invalid-shape')); }
+ /** Read a cell of the page itself, such as `PageWidth` or `User.Total`. */
+ cell(name: string): VsdCell { requireVersion(this.#formats(), 11); return readVsdNamedCell(this.#sheets(), 0, name); }
+ /** Give a cell of the page a formula; see `VsdShape.setFormula`. */
+ setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes=>setVsdFormula(bytes,this.id,0,name,formula,result),'invalid-formula'); }
  /** Connections of all connectors on this page. */
  get connections(): readonly VsdConnection[] { return Object.freeze(this.shapes.flatMap(shape=>shape.connections)); }
  /** Draw a connector between two upright rectangles, which must be far enough apart for a straight
@@ -217,7 +227,7 @@ export class VsdPage {
 }
 const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-and-connection-point-rows']),limitations:Object.freeze(['Versions 5 and 6 are read only, and version 5 without formats, names and rows; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits need stored text, keep the final line feed and the number of fields, and support at most 8 MiB decoded blocks.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Actions can be changed and deleted but not added.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
 export class VsdDocument extends Ole2DocumentBase {
- #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit;
+ #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit; readonly #sheets = new Map<number, VsdPageSheets>();
  get kind(): 'vsd' {return 'vsd';}
  get version(): 5 | 6 | 11 {return this.#drawing.version;}
  get pages(): readonly VsdPage[] {return this.#pages;}
@@ -250,7 +260,7 @@ export class VsdDocument extends Ole2DocumentBase {
  #syncHandles(): void {
   const pages=new Map(this.#pages.map(page=>[page.id,page])),handles=new Map<VsdPage,readonly VsdShape[]>();
   this.#pages=Object.freeze(this.#drawing.pages.map(({id,shapes})=>{
-   const page:VsdPage=pages.get(id)??new VsdPage(id,():readonly VsdShape[]=>{this.#page(id);return this.#handles.get(page)??[];},()=>this.#page(id),()=>this.#formats,this.#run,other=>this.page(other));
+   const page:VsdPage=pages.get(id)??new VsdPage(id,():readonly VsdShape[]=>{this.#page(id);return this.#handles.get(page)??[];},()=>this.#page(id),()=>this.#formats,this.#run,other=>this.page(other),()=>this.#pageSheets(id));
    const known=new Map((this.#handles.get(page)??[]).map(shape=>[shape.id,shape]));
    handles.set(page,Object.freeze(shapes.map(shape=>known.get(shape.id)??this.#newShape(page,shape.id))));
    return page;
@@ -258,8 +268,10 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#handles=handles;
  }
  #newShape(page:VsdPage,id:number):VsdShape {
-  return new VsdShape(id,page.id,this.#run,()=>this.#shape(page.id,id),text=>this.#edit(()=>replaceVsdShapeText(this.getBytes(),page.id,id,text),'invalid-text'),value=>this.#editTransform(page.id,id,value),()=>({page,pageData:this.#page(page.id),formats:this.#formats,sheet:this.#formats.sheet(this.#shape(page.id,id),this.#page(page.id).shapes)}));
+  return new VsdShape(id,page.id,this.#run,()=>this.#shape(page.id,id),text=>this.#edit(()=>replaceVsdShapeText(this.getBytes(),page.id,id,text),'invalid-text'),value=>this.#editTransform(page.id,id,value),()=>({page,pageData:this.#page(page.id),formats:this.#formats,sheets:this.#pageSheets(page.id),sheet:this.#formats.sheet(this.#shape(page.id,id),this.#page(page.id).shapes)}));
  }
+ /** Sheets for reading, which last until the next edit. */
+ #pageSheets(id:number):VsdPageSheets {let sheets=this.#sheets.get(id);if(!sheets)this.#sheets.set(id,sheets=new VsdPageSheets(this.#drawing,this.#page(id),this.#formats));return sheets;}
  #page(id:number) {const page=this.#drawing.pages.find(p=>p.id===id);if(!page)throw new VsdError('stale-page');return page;}
  #shape(pageId:number,id:number) {const shape=this.#page(pageId).shapes.find(s=>s.id===id);if(!shape)throw new VsdError('stale-shape');return shape;}
  #editTransform(pageId:number,shapeId:number,value:VsdTransform):void {
@@ -274,6 +286,6 @@ export class VsdDocument extends Ole2DocumentBase {
  }
  #commit(candidate:Uint8Array):void {
   const drawing=readVsdDrawing(candidate);
-  this.commitBytes(candidate);this.#drawing=drawing;this.#formats=new VsdFormats(drawing);this.#syncHandles();
+  this.commitBytes(candidate);this.#sheets.clear();this.#drawing=drawing;this.#formats=new VsdFormats(drawing);this.#syncHandles();
  }
 }

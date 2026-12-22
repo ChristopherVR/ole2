@@ -65,13 +65,12 @@ describe('VSD transform edits with dependent formulas', () => {
 		expect(shapeOf(next, 0, 3).transform).toMatchObject({ pinX: 4.5 });
 	});
 
-	it('refuses a change that reaches a formula it cannot evaluate', () => {
+	it('follows a change through functions on other shapes', () => {
 		const doc = load('native-formulas');
 		const shape = shapeOf(doc, 0, 1);
 		// Shape 3 has Width = 4 in - Cells!Height, and Height = IF(...) of that width.
-		expectRefusal(doc, 'unsupported-dependent-formula', () => {
-			shape.transform = { ...shape.transform!, height: 3 };
-		});
+		shape.transform = { ...shape.transform!, height: 3 };
+		expect(shapeOf(reload(doc), 0, 3).transform).toMatchObject({ width: 1, height: 1 });
 	});
 
 	it('gives an instance its own geometry when it no longer matches the master', () => {

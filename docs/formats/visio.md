@@ -60,6 +60,14 @@ Edits keep unknown records, block order and other CFB streams.
 - `setUserRow`, `setProperty` and `setAction` change the fields they are given. The first two add a row when there is none with that name. New actions are not supported.
 - `addConnectionPoint({x, y})` adds a point that follows the size of the shape and returns its index. `setConnectionPoint` and `deleteConnectionPoint` take that index.
 
+## Formulas
+
+- `shape.cell('Width')` and `page.cell('PageWidth')` read any ShapeSheet cell by its Visio name: `formula` as Visio shows it, the current `value` with its `unit`, an `error` such as `#DIV/0!`, and whether the shape only inherits the cell.
+- `setFormula('Height', 'Width*0.5')` gives a cell another formula or a constant. The result is calculated and stored, the cell is entered in the reader lists of the cells it names, and every cell that reads it gets its new result.
+- Formulas are written in English with decimal points, as in Visio's `FormulaU`. References can name cells of the shape, other shapes of the page (`Box!Width`, `Sheet.4!Width`), `ThePage`, `TheDoc` and `Styles!name!`.
+- A formula that is not calculated here, such as `TEXTWIDTH`, is refused with a reason. Pass its result as a third argument to store it anyway.
+- A formula that fails in Visio is stored with its error, and the cell keeps the value it had.
+
 ## Versions 5 and 6
 
 `doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is.
@@ -68,13 +76,13 @@ Edits keep unknown records, block order and other CFB streams.
 - Version 5 gives pages, shapes, groups, transforms, geometry, text, masters and fonts. Reading names, formats, layers, styles or rows throws `version-5`.
 - Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
 
-The edit refuses, without changing the document, when a dependent formula uses a function other than arithmetic, `SQRT`, `ATAN2` or `GUARD`, when the route of a glued connector is not known, when the line itself is glued, or when the master cannot be resolved.
+The edit refuses, without changing the document, when a dependent formula uses a function that is not calculated here (see [limitations](../limitations.md)), when the route of a glued connector is not known, when the line itself is glued, or when the master cannot be resolved.
 
 ## Evidence and limitations
 
 Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and format edits listed in the [native gate](../visio-com-native-validation.md), and reports the same cells as when Visio makes the edit itself. The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
-- Versions 1 to 4, new masters, new actions and formula text are not supported.
+- Versions 1 to 4, new masters, and new actions are not supported.
 - A text run that gets its own row stores the values it had, so a cell that followed the Visio 2013 theme no longer does.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.
 
@@ -89,6 +97,7 @@ shape.text = 'World\n\n'; // Native fixture stores Hello plus two LF characters.
 shape.transform = { ...shape.transform!, width: 3 };
 shape.setLine({ weight: 2 / 72, color: { red: 200, green: 0, blue: 0 } });
 shape.setCharacterFormat({ bold: true }, { start: 0, end: 5 });
+shape.setFormula('Height', 'Width*0.5'); // Follows the width from now on.
 const saved = drawing.serialize();
 ```
 

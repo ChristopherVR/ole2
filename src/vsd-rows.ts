@@ -416,6 +416,17 @@ function ownRows(input: Uint8Array, pageId: number, shapeId: number, kind: RowKi
 	return edit.apply();
 }
 
+/** Give an instance its own copy of the named rows in a section; the same bytes if it has one. */
+export function ownVsdRows(
+	input: Uint8Array,
+	pageId: number,
+	shapeId: number,
+	section: number,
+): Uint8Array {
+	const kind = [USER, PROPERTY, ACTION].find((item) => item.section === section);
+	return kind ? ownRows(input, pageId, shapeId, kind) : input;
+}
+
 function findRow({ edit, entries }: OwnRows, name: string): VsdNameEntry | undefined {
 	const lower = String(name).toLowerCase();
 	return entries.find((entry) => edit.string(entry.name)?.toLowerCase() === lower);

@@ -76,7 +76,7 @@ export function vsdList(
 }
 
 /** A cell block of a record: kind 2 is a formula and kind 3 a list of dependents. */
-export function vsdCellBlock(kind: 2 | 3, cell: number, data: Uint8Array): Uint8Array {
+export function vsdCellBlock(kind: 1 | 2 | 3 | 4 | 5, cell: number, data: Uint8Array): Uint8Array {
 	return joinBytes([u32(data.length + 6), Uint8Array.of(kind, cell), data]);
 }
 
@@ -159,7 +159,7 @@ export function readVsdRecordLinks(type: number, data: Uint8Array): VsdRecordLin
 					cell: data[at + 9]!,
 				});
 			}
-		} else {
+		} else if (kind !== 1 && kind !== 4 && kind !== 5) {
 			throw new VsdError('unsupported-cell-block');
 		}
 	}
@@ -184,7 +184,7 @@ export function changeVsdRecordLinks(
 	data: Uint8Array,
 	change: VsdLinkChange,
 ): Uint8Array {
-	const { layout } = readVsdRecordCells(type, data);
+	const { layout, blocks: stored } = readVsdRecordCells(type, data);
 	const links = readVsdRecordLinks(type, data)!;
 	const first = layout.flag + 1 + layout.maskBytes;
 	const head = new Uint8Array(Math.max(first, Math.min(data.length, first)));
@@ -213,6 +213,13 @@ export function changeVsdRecordLinks(
 			head[layout.flag] = 1;
 			head[layout.flag + 1 + (formula.cell >>> 3)]! |= 1 << (formula.cell & 7);
 		}
+	}
+	// Errors and large values belong to a formula, and readers in styles stay as they are.
+	for (const { kind, cell, offset, length } of stored) {
+		if (kind === 2 || kind === 3) continue;
+		const formula = links.formulas.find((item) => item.cell === cell);
+		if (kind !== 5 && formula && change.formula && !change.formula(formula)) continue;
+		blocks.push(data.subarray(offset, offset + length));
 	}
 	return joinBytes([head, ...blocks]);
 }

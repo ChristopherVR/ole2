@@ -3,6 +3,7 @@ import { evaluateGluePoint, followVsdGlue, gluePoint } from './vsd-connections.j
 import { inheritedVsdRecord, vsdCellLayout, vsdChunkData } from './vsd-cells.js';
 import {
 	dataView,
+	readVsdChunks,
 	readVsdListIds,
 	replaceVsdListIds,
 	VSD_CHUNK_HEADER,
@@ -26,14 +27,29 @@ import {
 	type VsdBlock,
 	type VsdDrawingData,
 	type VsdEndpoints,
+	type VsdPageData,
+	type VsdRecordLocation,
 	type VsdShapeData,
 	type VsdTransform,
 } from './vsd-reader.js';
+import { emptyVsdTextBlock, refreshVsdCell } from './vsd-cell-edit.js';
+import { vsdColorAt, vsdColorIndex } from './vsd-colors.js';
 import { VsdFormats } from './vsd-format.js';
+import { ownVsdRuns } from './vsd-format-edit.js';
+import type { VsdRgb } from './vsd-formula-color.js';
+import { ownVsdRows } from './vsd-rows.js';
 import { findVsdMaster, VSD_OBJECT_ROWS, VsdInheritedRecordError, VsdSheet } from './vsd-sheet.js';
+import { readVsdShapeName } from './vsd-structure.js';
 
 const NONE = 0xffffffff;
 const PROPERTY_LIST = 0x68;
+const TEXT_TRANSFORM = 0x9c;
+/** Rows that a shape copies as a whole when it changes one of its master's. */
+const NAMED_SECTIONS = new Set([0xf0, 0xf2, 0xf3]);
+const STYLE_TABLE = 0x1a;
+const STYLE = 0x4a;
+const DOCUMENT_BLOCK = 0x31;
+const DOCUMENT_SHEET = 0x4f;
 const MAX_EVALUATIONS = 20_000;
 const MAX_COPIED_RECORDS = 64;
 
@@ -42,6 +58,19 @@ export interface VsdCellEdit {
 	readonly value: number;
 }
 
+/** A sheet that is no shape: a page, a style or the document. */
+const bareShape = (id: number, headerRecord: VsdRecordLocation): VsdShapeData => ({
+	id,
+	kind: 'shape',
+	headerRecord,
+	coordinateSpace: 'shape-local',
+	unsupportedGeometry: false,
+	unsafeTransform: false,
+	unsafeText: false,
+	geometry: [],
+	geometrySections: [],
+});
+
 /** The sheets of one page, created on demand with their master shapes. */
 export class VsdPageSheets {
 	readonly #sheets = new Map<number, VsdSheet>();
@@ -49,26 +78,88 @@ export class VsdPageSheets {
 	/** Changes to blocks that hold no sheet, such as the colour table. */
 	readonly blockEdits = new Map<VsdBlock, VsdSplice[]>();
 
+	readonly #styles = new Map<number, VsdSheet>();
+	#document?: VsdSheet;
+
 	constructor(
 		readonly drawing: VsdDrawingData,
-		readonly shapes: readonly VsdShapeData[],
+		readonly page: VsdPageData,
+		formats?: VsdFormats,
 	) {
-		this.formats = new VsdFormats(drawing);
+		this.formats = formats ?? new VsdFormats(drawing);
 	}
 
+	get shapes(): readonly VsdShapeData[] {
+		return this.page.shapes;
+	}
+
+	/** The sheet of a shape, or of the page itself for 0. */
 	get(id: number): VsdSheet {
 		let sheet = this.#sheets.get(id);
 		if (!sheet) {
-			const shape = this.shapes.find((item) => item.id === id);
-			if (!shape) throw new VsdError('missing-shape');
-			sheet = new VsdSheet(shape, this.#master(shape));
+			if (id) {
+				const shape = this.shapes.find((item) => item.id === id);
+				if (!shape) throw new VsdError('missing-shape');
+				sheet = new VsdSheet(shape, this.#master(shape));
+			} else {
+				if (!this.page.sheetRecord) throw new VsdError('missing-page-sheet');
+				sheet = new VsdSheet(bareShape(0, this.page.sheetRecord));
+			}
 			this.#sheets.set(id, sheet);
 		}
 		return sheet;
 	}
 
+	/** Whether a sheet is one of this page's, rather than a master's or a style's. */
+	has(sheet: VsdSheet): boolean {
+		return this.#sheets.get(sheet.shape.id) === sheet;
+	}
+
+	style(id: number): VsdSheet {
+		let sheet = this.#styles.get(id);
+		if (!sheet) {
+			sheet = new VsdSheet(this.#root(STYLE_TABLE, STYLE, id), undefined, 'style');
+			this.#styles.set(id, sheet);
+		}
+		return sheet;
+	}
+
+	/** The sheet of the document, whose cells formulas call `TheDoc`. */
+	document(): VsdSheet {
+		this.#document ??= new VsdSheet(
+			this.#root(DOCUMENT_BLOCK, DOCUMENT_SHEET, 0),
+			undefined,
+			'document',
+		);
+		return this.#document;
+	}
+
+	#root(blockType: number, type: number, id: number): VsdShapeData {
+		const block = this.drawing.blocks.find((item) => item.type === blockType);
+		const chunk =
+			block && readVsdChunks(block.bytes).find((item) => item.type === type && item.id === id);
+		if (!block || !chunk) throw new VsdError('missing-sheet');
+		return bareShape(id, { block, offset: chunk.start, length: chunk.length });
+	}
+
+	shapeName(id: number): string {
+		return readVsdShapeName(this.page, id, this.formats) ?? `Sheet.${id}`;
+	}
+
+	colorIndex(color: VsdRgb): number {
+		return vsdColorIndex(this, color);
+	}
+
+	colorAt(index: number): VsdRgb | undefined {
+		return vsdColorAt(this, index);
+	}
+
 	all(): VsdSheet[] {
-		return [...this.#sheets.values()];
+		return [
+			...this.#sheets.values(),
+			...this.#styles.values(),
+			...(this.#document ? [this.#document] : []),
+		];
 	}
 
 	#master(shape: VsdShapeData): VsdSheet | undefined {
@@ -87,7 +178,7 @@ export function applyVsdCellEdits(sheets: VsdPageSheets, shapeId: number, edits:
 		sheet.set(address, value, 'local');
 		work.push({ sheet, address });
 	}
-	settle(sheets, work);
+	settleVsdCells(sheets, work);
 }
 
 interface VsdSheetCell {
@@ -97,10 +188,10 @@ interface VsdSheetCell {
 
 /** Evaluate cells again, and then the cells that read them. */
 export function refreshVsdCells(sheets: VsdPageSheets, cells: readonly VsdSheetCell[]): void {
-	settle(sheets, cells.filter(({ sheet, address }) => refresh(sheets, sheet, address)));
+	settleVsdCells(sheets, cells.filter(({ sheet, address }) => refresh(sheets, sheet, address)));
 }
 
-function settle(sheets: VsdPageSheets, changed: readonly VsdSheetCell[]): void {
+export function settleVsdCells(sheets: VsdPageSheets, changed: readonly VsdSheetCell[]): void {
 	const work = [...changed];
 	let evaluations = 0;
 	for (let next = work.shift(); next; next = work.shift()) {
@@ -128,6 +219,27 @@ function refresh(sheets: VsdPageSheets, target: VsdSheet, address: VsdCellAddres
 		if (target.own(address)) return false;
 		throw new VsdError('missing-dependent-cell');
 	}
+	try {
+		return refreshNumber(sheets, target, address, formula);
+	} catch (error) {
+		if (!(error instanceof VsdError) || error instanceof VsdInheritedRecordError) throw error;
+		// Texts, colours, units and most functions need the whole evaluator.
+		try {
+			return refreshVsdCell(sheets, target, address, formula);
+		} catch (other) {
+			if (other instanceof VsdInheritedRecordError || !(other instanceof VsdError)) throw other;
+			throw error;
+		}
+	}
+}
+
+/** Calculate a cell that holds a plain number. */
+function refreshNumber(
+	sheets: VsdPageSheets,
+	target: VsdSheet,
+	address: VsdCellAddress,
+	formula: { readonly bytes: Uint8Array; readonly inherited: boolean },
+): boolean {
 	const point = formula.inherited ? undefined : gluePoint(formula.bytes);
 	let value: number;
 	if (point && address.row === VSD_ROW_ENDPOINTS && address.section === VSD_OBJECT_SECTION) {
@@ -220,18 +332,23 @@ function insertGeometry(sheet: VsdSheet): VsdSplice[] {
 }
 
 function insertInherited(
+	sheets: VsdPageSheets,
 	sheet: VsdSheet,
 	{ section, row }: VsdCellAddress,
-	formats: VsdFormats,
 ): VsdSplice[] {
+	const { formats } = sheets;
 	if (section >= VSD_FIRST_GEOMETRY_SECTION && section <= VSD_LAST_GEOMETRY_SECTION) {
 		if (sheet.geometryLists().length) throw new VsdError('geometry-section-order');
 		return insertGeometry(sheet);
 	}
 	const type = section === VSD_OBJECT_SECTION ? VSD_OBJECT_ROWS.get(row) : undefined;
-	const source = type === undefined ? undefined : formats.record(sheet, type);
-	if (type === undefined || !source) throw new VsdError('unsupported-dependent-cell');
-	return insertVsdProperty(sheet, type, inheritedVsdRecord(type, source.data));
+	if ((section === 3 || section === 4) && row === 0) return ownVsdRuns(sheets, sheet, section);
+	if (type === undefined) throw new VsdError('unsupported-dependent-cell');
+	const source = formats.record(sheet, type)?.data ?? formats.styleRecord(type, 0);
+	if (source) return insertVsdProperty(sheet, type, inheritedVsdRecord(type, source));
+	// The formulas of a text block follow as soon as one of its cells is changed.
+	if (type === TEXT_TRANSFORM) return insertVsdProperty(sheet, type, emptyVsdTextBlock());
+	throw new VsdError('unsupported-dependent-cell');
 }
 
 /** Run an edit against the sheets of a page and write every changed record. */
@@ -245,7 +362,7 @@ export function editVsdSheets(
 		const drawing = readVsdDrawing(current);
 		const page = drawing.pages.find((item) => item.id === pageId);
 		if (!page) throw new VsdError('missing-page');
-		const sheets = new VsdPageSheets(drawing, page.shapes);
+		const sheets = new VsdPageSheets(drawing, page);
 		const edits = new Map<VsdBlock, VsdSplice[]>();
 		const add = (sheet: VsdSheet, splices: readonly VsdSplice[]): void => {
 			if (splices.length) edits.set(sheet.block, [...(edits.get(sheet.block) ?? []), ...splices]);
@@ -254,7 +371,15 @@ export function editVsdSheets(
 			apply(sheets);
 		} catch (error) {
 			if (!(error instanceof VsdInheritedRecordError)) throw error;
-			add(error.sheet, insertInherited(error.sheet, error.address, sheets.formats));
+			const { sheet, address } = error;
+			if (NAMED_SECTIONS.has(address.section)) {
+				if (!sheets.has(sheet)) throw new VsdError('missing-row');
+				const next = ownVsdRows(current, pageId, sheet.shape.id, address.section);
+				if (next === current) throw new VsdError('missing-row');
+				current = next;
+				continue;
+			}
+			add(sheet, insertInherited(sheets, sheet, address));
 			current = rewriteVsdBlocks(current, drawing, edits);
 			continue;
 		}

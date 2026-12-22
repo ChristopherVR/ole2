@@ -239,7 +239,7 @@ export function addVsdConnector(
 	const page = edit.page(pageId);
 	const chunks = new VsdPageChunks(page);
 	const id = chunks.nextShapeId;
-	const sheets = new VsdPageSheets(edit.drawing, page.shapes);
+	const sheets = new VsdPageSheets(edit.drawing, page);
 	const glue: VsdConnection[] = [
 		{ connectorId: id, end: 'begin', shapeId: from },
 		{ connectorId: id, end: 'end', shapeId: to },

@@ -46,12 +46,9 @@ import type { VsdSheet } from './vsd-sheet.js';
 const ROW_LINE = 2;
 const ROW_FILL = 3;
 const ROW_TEXT_BLOCK = 0x0b;
-const COLOR_TABLE = 0x16;
 const LAYER = 0xa8;
 /** Colours Visio always has at the start of the table; they are stored by index alone. */
 const STANDARD_COLORS = 24;
-/** 255 means "no colour" where a colour is optional. */
-const MAX_COLORS = 254;
 
 export interface VsdRgb {
 	readonly red: number;
@@ -135,7 +132,7 @@ const TEXT_BLOCK_FIELDS: Readonly<Record<string, Field>> = {
 	verticalAlign: { kind: 'name', cell: 4, names: VSD_VERTICAL_ALIGNMENTS },
 	background: { kind: 'color', cell: 5, shift: 1 },
 	defaultTabStop: length(6, 0),
-	vertical: { kind: 'boolean', cell: 7 },
+	vertical: { kind: 'boolean', cell: 10 },
 };
 const PARAGRAPH_FIELDS: Readonly<Record<string, Field>> = {
 	firstIndent: length(0),
@@ -174,41 +171,6 @@ const invalid = (): never => {
 
 function isUnit(value: unknown): value is number {
 	return typeof value === 'number' && value >= 0 && value <= 1;
-}
-
-/** Colour table index for an RGB value, added to the table when it is new. */
-function colorIndex(sheets: VsdPageSheets, { red, green, blue }: VsdRgb): number {
-	if (![red, green, blue].every((v) => Number.isInteger(v) && v >= 0 && v <= 255)) invalid();
-	const block = sheets.drawing.blocks.find((item) => item.type === COLOR_TABLE);
-	if (!block) throw new VsdError('missing-color-table');
-	const start = block.format & 2 ? 4 : 0;
-	const added = (sheets.blockEdits.get(block) ?? [])
-		.filter((splice) => !splice.remove)
-		.map((splice) => splice.insert);
-	const count = block.bytes[start + 2] ?? 0;
-	const first = start + 4;
-	if (block.bytes.length < first + count * 4) throw new VsdError('color-table');
-	const entries = [
-		...Array.from({ length: count }, (_, i) => block.bytes.subarray(first + i * 4, first + i * 4 + 3)),
-		...added,
-	];
-	const found = entries.findIndex((entry) => entry[0] === red && entry[1] === green && entry[2] === blue);
-	if (found >= 0) return found;
-	if (entries.length >= MAX_COLORS) throw new VsdError('color-table-full');
-	added.push(Uint8Array.of(red, green, blue, 0));
-	const splices: VsdSplice[] = [
-		{ offset: start + 2, remove: 1, insert: Uint8Array.of(entries.length + 1) },
-		...added.map((insert) => ({ offset: first + count * 4, remove: 0, insert })),
-	];
-	if (start) {
-		// A compressed table starts with its decoded size; Visio rejects a stale one.
-		const size = new Uint8Array(4);
-		const stored = dataView(block.bytes).getUint32(0, true);
-		dataView(size).setUint32(0, stored + added.length * 4, true);
-		splices.unshift({ offset: 0, remove: 4, insert: size });
-	}
-	sheets.blockEdits.set(block, splices);
-	return entries.length;
 }
 
 /** `RGB(r,g,b)` in Visio's postfix form. */
@@ -259,7 +221,7 @@ function applyFields(
 			if (typeof value !== 'object' || value === null) invalid();
 			const { red, green, blue } = value as VsdRgb;
 			const rgb = { red, green, blue };
-			const index = colorIndex(sheets, rgb);
+			const index = sheets.colorIndex(rgb);
 			const stored = sheet.bytes({ section, row, cell: field.cell });
 			const bytes = Uint8Array.of(index + (field.shift ?? 0), red, green, blue, stored[4]!);
 			put(field.cell, bytes, index < STANDARD_COLORS ? undefined : rgbFormula(rgb));
@@ -385,6 +347,21 @@ function inheritedRuns(sheets: VsdPageSheets, sheet: VsdSheet, kind: RunKind): U
 	return [row];
 }
 
+/** A shape's own list of character or paragraph rows, holding what it so far inherits. */
+export function ownVsdRuns(sheets: VsdPageSheets, sheet: VsdSheet, section: number): VsdSplice[] {
+	const kind = section === CHARACTER_RUNS.section ? CHARACTER_RUNS : PARAGRAPH_RUNS;
+	const { bytes } = sheet.block;
+	const rows = inheritedRuns(sheets, sheet, kind);
+	return [
+		replaceVsdListIds(bytes, sheet.header, readVsdListIds(bytes, sheet.header).ids, sheet.header.list + 1),
+		{
+			offset: sheet.chunks.at(-1)?.end ?? sheet.header.end,
+			remove: 0,
+			insert: newRunList(sheet, kind, rows),
+		},
+	];
+}
+
 /** Split the runs of a list so that both ends of a range fall between two runs. */
 function splitRuns(
 	sheet: VsdSheet,
@@ -466,14 +443,7 @@ function editRuns(
 			};
 			const list = sheet.first(kind.list);
 			if (!list) {
-				const rows = inheritedRuns(sheets, sheet, kind);
-				const at = sheet.chunks.at(-1)?.end ?? sheet.header.end;
-				const { ids } = readVsdListIds(block.bytes, sheet.header);
-				add([
-					replaceVsdListIds(block.bytes, sheet.header, ids, sheet.header.list + 1),
-					{ offset: at, remove: 0, insert: newRunList(sheet, kind, rows) },
-				]);
-				return;
+				return add(ownVsdRuns(sheets, sheet, kind.section));
 			}
 			const splices = splitRuns(sheet, list, kind, text.length, { start, end });
 			if (splices.length) return add(splices);
