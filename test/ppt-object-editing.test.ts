@@ -143,12 +143,12 @@ describe('PPT embedded objects and media', () => {
 		const chart = slide.objects[0]!;
 		const workbook = parseXls(chart.file!.data);
 		const cell = workbook.sheets.flatMap((sheet) => sheet.cells).find((item) => typeof item.value === 'number')!;
-		const { address } = cell;
+		const { row, col } = cell;
 		cell.value = 4242;
 		chart.replace(new Uint8Array(workbook.serialize()));
 		const after = reopen(document).slides.at(-1)!.objects[0]!;
 		expect(after.progId).toBe('Excel.Chart.8');
-		expect(parseXls(after.file!.data).sheets.flatMap((sheet) => sheet.cells).some((item) => item.address === address && item.value === 4242)).toBe(true);
+		expect(parseXls(after.file!.data).sheets.flatMap((sheet) => sheet.cells).some((item) => item.row === row && item.col === col && item.value === 4242)).toBe(true);
 		const root = parseOle2(after.file!.data).entries.find((entry) => entry.type === 5)!;
 		expect([...root.clsid.subarray(0, 4)]).toEqual([0x21, 8, 2, 0]);
 		const other = new Uint8Array(buildOle2(new Map([['WordDocument', new Uint8Array(4096)]])));

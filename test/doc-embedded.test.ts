@@ -75,7 +75,6 @@ describe('DOC embedded objects', () => {
 		expect(kinds(again)).toStrictEqual([['Package', 'file', 'big.bin'], ['Excel.Sheet.8', 'compound', undefined]]);
 		expect(again.objects[0]!.file!.data).toStrictEqual(doc.objects[0]!.file!.data);
 		// Opening and saving again does not make the file grow.
-		again.paragraphs[0]!.format.bold;
 		expect(encryptOfficeDocument(decryptOfficeDocument(saved, 'secret'), 'secret').length).toBeLessThanOrEqual(saved.length);
 	}, 30_000);
 

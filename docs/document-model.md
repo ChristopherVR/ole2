@@ -76,7 +76,7 @@ internal adapter hooks, not a supported external mutation API.
 
 | Model | Supported mutations | Main limitations |
 | --- | --- | --- |
-| DOC | Text of any length in every story; all formatting that is read; create and delete paragraphs, tables, rows, columns, fields, links, sections, pictures, shapes, text boxes, form fields, embedded objects, charts, notes, comments, tracked changes and bookmarks | Fields that need page layout are not updated |
+| DOC | Text of any length in every story; all formatting that is read; create and delete paragraphs, tables, rows, columns, fields, links, sections, pictures, shapes, text boxes, form fields, ActiveX controls, embedded objects, charts, notes, comments, tracked changes and bookmarks | Fields that need page layout are not updated |
 | XLS | Cells, formulas and their calculation, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats, pictures, shapes, form and ActiveX controls, embedded and linked objects, charts and pivot tables | BIFF5/7 needs `upgradeToBiff8()` first; pivot tables with settings of Excel 2007 or later need `classic: true` |
 | PPT | Text, formatting, shapes, tables, pictures, links, embedded objects, charts, sounds, linked movies, comments, transitions, animations, slides, layouts, notes and master text styles | Shapes with an OOXML copy need an opt-in; movies cannot be embedded |
 | VSD v11 | Shapes, pages, text, transforms, geometry, formats, layers, styles, pictures, connections and shape data | Versions 5 and 6 are read only; some connector routes refuse |

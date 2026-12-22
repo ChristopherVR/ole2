@@ -138,7 +138,8 @@ describe('DOC text edits in every story', () => {
 		doc.replaceRange(3, 5, 'XXXX\rYY');
 		const now = readDocStructure(doc.serialize()).sections;
 		expect(now.map((s) => s.end)).toStrictEqual(before.map((s) => s.end + 5));
-		expect(now.map((s) => s.page)).toStrictEqual(before.map((s) => s.page));
+		const layout = ({ start: _start, end: _end, ...page }: (typeof now)[number]) => page;
+		expect(now.map(layout)).toStrictEqual(before.map(layout));
 	});
 
 	it('refuses to remove half of a structure and leaves the document untouched', () => {

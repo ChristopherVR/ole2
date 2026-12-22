@@ -176,7 +176,7 @@ describe('XLS shapes', () => {
 		expect(free.connectionSites).toHaveLength(3);
 		loose.connect({ to: { shapeId: free.id, site: 1 } });
 		refuses(document, () => loose.connect({ to: { shapeId: free.id, site: 3 } }), 'connection-site-not-found');
-		const pair = sheet.groupShapes([word, free]);
+		const pair = sheet.groupShapes([word.id, free.id]);
 		expect(pair.connectionSites).toBeUndefined();
 		refuses(document, () => loose.connect({ to: { shapeId: pair.id, site: 0 } }), 'group-has-no-connection-sites');
 		loose.remove();

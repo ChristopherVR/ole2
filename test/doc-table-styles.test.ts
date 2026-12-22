@@ -4,6 +4,7 @@ import { createDoc, DocDocument, parseDoc, readDocModel } from '../src/index.js'
 
 const word = () => new DocDocument(new Uint8Array(readFileSync(new URL('./fixtures/doc/table-styles.doc', import.meta.url))));
 const istd = (doc: DocDocument, name: string) => doc.styles.find((s) => s.name === name)!.istd;
+const textOf = (doc: DocDocument) => doc.paragraphs.map((p) => p.text);
 const reopen = (doc: DocDocument) => {
 	const saved = doc.serialize();
 	expect(readDocModel(saved).warnings).toStrictEqual([]);
@@ -44,12 +45,12 @@ describe('DOC table styles', () => {
 		// The second table got its look before its options were changed, so they are given here.
 		const second = { firstRow: true, firstColumn: true, lastRow: false, lastColumn: false, rowBands: true, columnBands: false };
 		for (const [table, options] of [[0, {}], [1, second]] as const) {
-			const doc = word(), before = look(doc, table), text = doc.text;
+			const doc = word(), before = look(doc, table), text = textOf(doc);
 			doc.tables[table]!.applyStyle({ styleId: istd(doc, 'Rich'), ...options });
 			const after = reopen(doc);
 			expect(look(after, table)).toStrictEqual(before);
 			expect(after.tables[table]!.styleId).toBe(istd(doc, 'Rich'));
-			expect(after.text).toBe(text);
+			expect(textOf(after)).toStrictEqual(text);
 			expect(look(after, 2)).toStrictEqual(look(word(), 2));
 		}
 	});
@@ -83,7 +84,7 @@ describe('DOC table styles', () => {
 		expect(size()).toBe(15);
 		doc.tables[0]!.applyStyle({ replaceText: true });
 		expect(size()).toBe(9); // from the style
-		expect(reopen(doc).text).toBe(word().text);
+		expect(textOf(reopen(doc))).toStrictEqual(textOf(word()));
 	});
 
 	it('refuses what a table style cannot hold', () => {

@@ -109,8 +109,8 @@ describe('CFB v4 structural editing', () => {
 		const snapshot = (bytes: Uint8Array) => {
 			if (kind === 'doc') return parseDoc(bytes).paragraphs.map(p => ({ text: p.text, style: p.styleIndex,
 				runs: p.runs.map(run => ({ text: run.text, bold: run.directBold, italic: run.directItalic, size: run.directFontSizePoints })) }));
-			if (kind === 'ppt') return parsePpt(bytes).slides.map(slide => ({ id: slide.id, texts: slide.texts.map(text => text.text),
-				shapes: slide.shapes.map(shape => ({ id: shape.id, kind: shape.kind, bounds: shape.bounds })), notes: slide.notes?.texts.map(text => text.text) }));
+			if (kind === 'ppt') return parsePpt(bytes).slides.map(slide => ({ id: slide.slideId, texts: slide.texts.map(text => text.text),
+				shapes: slide.shapes.map(shape => ({ id: shape.shapeId, kind: shape.kind, bounds: shape.bounds })), notes: slide.notes?.texts.map(text => text.text) }));
 			return parseXls(bytes).workbook;
 		};
 		const baseline = snapshot(original), listed = listCompoundFile(original);

@@ -7,6 +7,7 @@ import { openEditSource } from '../src/doc-edit-source.js';
 
 const file = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/doc/${name}`, import.meta.url)));
 const png = file('objects-input-a.png');
+const textOf = (doc: DocDocument) => doc.paragraphs.map((p) => p.text);
 const reopen = (doc: DocDocument) => {
 	const saved = doc.serialize();
 	expect(readDocModel(saved).warnings).toStrictEqual([]);
@@ -69,7 +70,7 @@ describe('DOC grouped shapes', () => {
 		const last = reopen(after);
 		expect(last.textBoxes).toHaveLength(0);
 		expect(named(last, 'G2').details).toMatchObject({ widthTwips: 1600, heightTwips: 1950 });
-		expect(last.text).toBe(group().doc.text);
+		expect(textOf(last)).toStrictEqual(textOf(group().doc));
 	});
 
 	it('scales a group with its members, and gives its colours to them', () => {

@@ -150,7 +150,7 @@ describe('protecting files', () => {
 		expect(parseXls(protectedBook, { password: PASSWORD }).workbook).toEqual(parseXls(book).workbook);
 		const text = load('doc/rich-runs.doc'), protectedText = encryptOfficeDocument(text, PASSWORD, options);
 		const document = parseDoc(protectedText, { password: PASSWORD }), original = parseDoc(text);
-		expect(document.paragraphs.map((item) => item.runs.map((run) => [run.text, run.bold, run.italic]))).toEqual(original.paragraphs.map((item) => item.runs.map((run) => [run.text, run.bold, run.italic])));
+		expect(document.paragraphs.map((item) => item.runs.map((run) => [run.text, run.directBold, run.directItalic]))).toEqual(original.paragraphs.map((item) => item.runs.map((run) => [run.text, run.directBold, run.directItalic])));
 		// A later save keeps the scheme.
 		document.paragraphs[0]!.text = 'Changed';
 		expect(readOfficeEncryption(document.serialize())).toEqual(readOfficeEncryption(protectedText));

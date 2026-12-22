@@ -33,7 +33,7 @@ describe('DOC list numbers', () => {
 		]);
 		expect(doc.stories[0]!.paragraphs[1]!.listNumber).toStrictEqual({ ilfo: 1, level: 1, text: 'Section I.01', value: 1, isBullet: false });
 		expect(outline(bullets).paragraphs[0]!.listNumber).toStrictEqual({ ilfo: 1, level: 0, text: '\u2022', value: undefined, isBullet: true });
-		const block = readDocModel(doc.serialize()).sections[0]!.blocks[4]!;
+		const block = readDocModel(doc.serialize())!.body.blocks[4]!;
 		expect(block.type === 'paragraph' && block.list?.number?.text).toBe('Section I.02');
 		expect(parseDoc(doc.serialize({ password: 'p' }), { password: 'p' }).paragraphs[4]!.listNumber?.text).toBe('Section I.02');
 		doc.paragraphs[0]!.remove();

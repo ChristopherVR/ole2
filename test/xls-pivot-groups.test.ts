@@ -466,18 +466,18 @@ describe('pivot sources and versions', () => {
 	it('take a name that belongs to a sheet, which cannot be removed meanwhile', () => {
 		const document = create({ rows: ['Kind'] });
 		const [data, report] = document.sheets;
-		document.setName('Src', `'${data!.name}'!$A$1:$D$5`);
-		report!.updatePivotTable('P', { source: { name: 'Src' }, rows: ['Kind'] });
-		expect(() => document.removeName('Src')).toThrow('name-in-use');
+		document.defineName('Src', `'${data!.name}'!$A$1:$D$5`, { sheet: 0 });
+		report!.updatePivotTable('P', { source: { sheet: data!.name, name: 'Src' }, rows: ['Kind'] });
+		expect(() => document.removeName('Src', { sheet: 0 })).toThrow('name-in-use');
 		report!.removePivotTable('P');
-		document.removeName('Src');
+		document.removeName('Src', { sheet: 0 });
 		reopen(document);
 	});
 
 	it('reads the cells of a calculated name again at each refresh', () => {
 		const document = create({ rows: ['Kind'] });
 		const [data, report] = document.sheets;
-		document.setName('Rows', `OFFSET('${data!.name}'!$A$1,0,0,COUNTA('${data!.name}'!$A:$A),4)`);
+		document.defineName('Rows', `OFFSET('${data!.name}'!$A$1,0,0,COUNTA('${data!.name}'!$A:$A),4)`);
 		report!.updatePivotTable('P', { source: { name: 'Rows' } });
 		expect(grid(document, 1).at(-1)).toEqual(['Grand Total', 68]);
 		data!.setCells([DAY, 'd', 100, 1].map((value, col) => ({ row: 5, col, value })));

@@ -31,8 +31,8 @@ export interface Item {
 	data: Uint8Array;
 }
 
-/** Cells including the header row, or a defined name for them. */
-export type XlsPivotSourceCells = { range: XlsRange; sheet: string } | { name: string };
+/** Cells including the header row, or a defined name for them; `sheet` for a name that belongs to a sheet. */
+export type XlsPivotSourceCells = { range: XlsRange; sheet: string } | { name: string; sheet?: string };
 
 /**
  * Ranges with labels in the first row and the first column. The table has the fields `Row`,
@@ -188,13 +188,20 @@ const sameText = (a: string, b: string): boolean => a.toLowerCase() === b.toLowe
 
 export function sourceRecord(workbook: XlsWorkbook, source: XlsPivotSourceCells): Item {
 	if ('name' in source) {
+		const { sheet: owner } = source;
+		const local = owner === undefined ? undefined : workbook.sheets.findIndex((item) => sameText(item.name, owner));
+		if (local === -1) refuse('sheet-not-found');
 		const known = workbook.names.find(
-			(item) => item.localSheet === undefined && sameText(item.name, source.name),
+			(item) => item.localSheet === local && sameText(item.name, source.name),
 		);
 		if (!known) refuse('name-not-found');
 		const wide = needsWide(known.name);
 		const out = new ByteWriter().u16(known.name.length).u8(wide ? 1 : 0).chars(known.name, wide);
-		return { op: NAMED, data: out.u16(0).done() };
+		if (local === undefined) return { op: NAMED, data: out.u16(0).done() };
+		const place = INTERNAL + workbook.sheets[local]!.name;
+		const widePlace = needsWide(place);
+		out.u16(place.length).u8(widePlace ? 1 : 0).chars(place, widePlace);
+		return { op: NAMED, data: out.done() };
 	}
 	const { firstRow, lastRow, firstCol, lastCol } = source.range;
 	const whole = [firstRow, lastRow, firstCol, lastCol].every(Number.isInteger);
