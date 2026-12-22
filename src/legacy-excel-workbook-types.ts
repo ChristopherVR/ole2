@@ -456,6 +456,8 @@ export interface XlsSheet {
 	conditionalFormats: XlsConditionalFormat[];
 	tabColor?: XlsColor;
 	protection?: { passwordHash?: string };
+	/** Definitions of the sheet's pivot tables, when there are any. */
+	pivotTables?: XlsPivotTable[];
 	/** Content this reader saw but does not model (charts, pictures, conditional formats, ...). */
 	unsupported: string[];
 }
@@ -465,6 +467,59 @@ export interface XlsExternalCell {
 	row: number;
 	col: number;
 	value: XlsCellValue;
+}
+
+export type XlsPivotFunction =
+	| 'sum'
+	| 'count'
+	| 'average'
+	| 'max'
+	| 'min'
+	| 'product'
+	| 'countNumbers'
+	| 'stdDev'
+	| 'stdDevP'
+	| 'var'
+	| 'varP';
+
+/** Where a pivot table takes its data from. `other` includes ranges in other workbooks. */
+export type XlsPivotSource =
+	| { type: 'range'; sheet: string; range: XlsRange }
+	| { type: 'name'; name: string; sheet?: string }
+	| { type: 'query' | 'consolidation' | 'other' };
+
+export interface XlsPivotField {
+	/** Header of the field in the source data. */
+	name: string;
+	/** Text shown instead of the name. */
+	caption?: string;
+	/** Whether the field is on an axis or summarized. */
+	used: boolean;
+}
+
+export interface XlsPivotValue {
+	/** Text shown for the summary, such as `Sum of Units`. */
+	name: string;
+	field: string;
+	function: XlsPivotFunction;
+}
+
+/** Definition of a pivot table. Its results are ordinary cells of the sheet. */
+export interface XlsPivotTable {
+	name: string;
+	/** Cells of the table without its page fields. */
+	range: XlsRange;
+	source: XlsPivotSource;
+	/** Excel rebuilds the table when it opens the file. */
+	refreshOnLoad: boolean;
+	fields: XlsPivotField[];
+	/** Names of the fields on each axis, from the outside in. */
+	rows: string[];
+	columns: string[];
+	pages: string[];
+	values: XlsPivotValue[];
+	/** Axis along which several values are listed. */
+	valuesAxis?: 'rows' | 'columns';
 }
 
 /** Another workbook that formulas refer to. */

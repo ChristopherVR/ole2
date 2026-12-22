@@ -184,6 +184,25 @@ Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arg
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
 
+## Pivot tables
+
+`pivotTables` of a sheet model describes each pivot table: its name, cells, source, fields, the fields on each axis and the summarized values. `updatePivotTable` changes the source to a range with a header row or to a defined name:
+
+```ts
+const sheet = document.sheets[1];
+for (const table of document.workbook.sheets[1].pivotTables ?? []) {
+	if (table.source.type !== 'range') continue;
+	const { sheet: name, range } = table.source;
+	sheet.updatePivotTable(table.name, {
+		source: { sheet: name, range: { ...range, lastRow: range.lastRow + 2 } },
+	});
+}
+```
+
+The cells of the table keep their old results. Excel rebuilds the table when it opens the file, because a new source also sets `refreshOnLoad`; pass `refreshOnLoad` alone to turn this on or off, for example after changing the source cells. Excel 16 follows this setting but does not write it to `.xls` files that it saves itself. Tables that share a cache change together.
+
+The new source needs a text or value in every header cell (`pivot-header-missing`) and a column for each field in use (`pivot-field-not-in-source`). Fields, axes, filters and formats cannot be changed, and pivot tables cannot be created or removed. The source of tables on external queries, consolidated ranges and other workbooks cannot be changed.
+
 ## Excel 5.0/95 workbooks
 
 Edits to an Excel 5.0/95 workbook throw `biff5-read-only`. `upgradeToBiff8` first rewrites it as an Excel 97-2003 workbook:
@@ -204,7 +223,7 @@ Kept are cells, formulas, cached results, styles, layout, page setup, names, not
 - Row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Charts, drawings, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
+- Charts, drawings and VBA are preserved but not editable. Pivot tables can only get another source; they keep their cached data until Excel refreshes them.
 - There is no fresh-workbook writer.
 
 ## Compatibility APIs

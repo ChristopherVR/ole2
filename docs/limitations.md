@@ -53,7 +53,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Workbooks with record types outside MS-XLS refuse edits that move records.
 - The border, shape, pattern fills and transparency of comment boxes are preserved but cannot be set.
 - Data validation and conditional format formulas cannot refer to other sheets. New rules cannot be named presets of Excel 2007 such as "above average"; write them as `expression` rules. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
-- Charts, pictures, drawings, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved. There is no fresh-workbook writer.
+- The definition of pivot tables is read, and `updatePivotTable` changes their source range and whether Excel refreshes them on opening. Their fields, filters and formats are preserved but cannot be changed, and their cells are not recalculated until Excel refreshes them.
+- Charts, pictures, drawings and VBA are listed as unsupported rather than decoded, and are preserved. There is no fresh-workbook writer.
 
 ## PowerPoint (PPT)
 

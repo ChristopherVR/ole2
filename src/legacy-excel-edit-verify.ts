@@ -21,6 +21,8 @@ export interface DeclaredChange {
 	names?: boolean;
 	/** Cached cells of other workbooks may differ. */
 	externalCells?: boolean;
+	/** Sources of pivot tables may differ. */
+	pivots?: boolean;
 	activeSheet?: boolean;
 	/** Tab selection may differ on every sheet. */
 	views?: boolean;
@@ -43,6 +45,7 @@ const PARTS: readonly SheetPart[] = [
 	'conditionalFormats',
 	'tabColor',
 	'protection',
+	'pivotTables',
 	'unsupported',
 ];
 
@@ -125,6 +128,8 @@ export function unrelatedChange(
 		const allowed = change.parts?.sheet === index ? change.parts.keys : [];
 		for (const key of PARTS) {
 			if (allowed.includes(key) || (key === 'view' && change.views)) continue;
+			// A renamed sheet changes the source text too.
+			if (key === 'pivotTables' && (change.pivots || change.formulas === true)) continue;
 			// Writing a cell in an unused row adds that row's record.
 			const known = new Set(key === 'rows' && change.cells ? a.rows.map((row) => row.row) : []);
 			const rows = (list: XlsSheet['rows']) => [...list].sort((x, y) => x.row - y.row);
