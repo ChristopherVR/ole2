@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseDoc, parsePpt, parseVsd, parseXls } from '../src/ole2-document.js';
+import { parseDoc, parsePpt, parsePub, parseVsd, parseXls } from '../src/ole2-document.js';
 
 const load = (path: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${path}`, import.meta.url)));
 
@@ -75,5 +75,16 @@ describe('content and property edits on one document', () => {
 		const reopened = parseVsd(doc.serialize());
 		expect(reopened.pages[0]!.shapes.find((item) => item.id === shape.id)!.text).toBe('After the property edit\n\n');
 		expect(reopened.documentProperties.builtIn.title).toBe('Changed title');
+	});
+	it('keeps both in a publication', () => {
+		const doc = parsePub(load('pub/publication.pub')), shape = doc.pages[0]!.shapes[0]!;
+		shape.text!.text = 'Before the property edit';
+		doc.documentProperties.setBuiltIn('title', 'Changed title');
+		shape.text!.text = 'After the property edit';
+		doc.documentProperties.setCustom('Stage', 'final');
+		const reopened = parsePub(doc.serialize());
+		expect(reopened.pages[0]!.shapes[0]!.text!.text).toBe('After the property edit');
+		expect(reopened.documentProperties.builtIn.title).toBe('Changed title');
+		expect(reopened.documentProperties.custom.map((item) => [item.name, item.value])).toEqual([['Stage', 'final']]);
 	});
 });

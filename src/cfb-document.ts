@@ -28,9 +28,9 @@ export class CfbDocument extends Ole2DocumentBase {
 	#editingStructure = false;
 	get kind(): 'cfb' { return 'cfb'; }
 	get capabilities(): Ole2DocumentCapabilities { return CFB_CAPABILITIES; }
-	declare readonly detectedFormat: 'doc' | 'xls' | 'ppt' | 'vsd' | undefined;
+	declare readonly detectedFormat: 'doc' | 'xls' | 'ppt' | 'vsd' | 'pub' | undefined;
 	declare readonly diagnostics: readonly Ole2ModelDiagnostic[];
-	constructor(input: Uint8Array, detectedFormat?: 'doc' | 'xls' | 'ppt' | 'vsd', diagnostics: readonly Ole2ModelDiagnostic[] = []) {
+	constructor(input: Uint8Array, detectedFormat?: 'doc' | 'xls' | 'ppt' | 'vsd' | 'pub', diagnostics: readonly Ole2ModelDiagnostic[] = []) {
 		super(input);
 		Object.defineProperty(this, 'detectedFormat', { value: detectedFormat, enumerable: true, writable: false });
 		Object.defineProperty(this, 'diagnostics', { value: Object.freeze(diagnostics.map(item => Object.freeze({ ...item }))), enumerable: true, writable: false });

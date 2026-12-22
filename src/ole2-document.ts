@@ -7,10 +7,11 @@ import { DocDocument } from './doc-document.js';
 import { XlsDocument } from './xls-document.js';
 import { PptDocument, type PptDocumentOptions } from './ppt-document.js';
 import { VsdDocument } from './vsd-document.js';
+import { PubDocument } from './pub-document.js';
 
 export type Ole2Input = Uint8Array | ArrayBuffer;
-export type Ole2Document = CfbDocument | DocDocument | XlsDocument | PptDocument | VsdDocument;
-export interface Ole2DocumentsByKind {cfb:CfbDocument;doc:DocDocument;xls:XlsDocument;ppt:PptDocument;vsd:VsdDocument}
+export type Ole2Document = CfbDocument | DocDocument | XlsDocument | PptDocument | VsdDocument | PubDocument;
+export interface Ole2DocumentsByKind {cfb:CfbDocument;doc:DocDocument;xls:XlsDocument;ppt:PptDocument;vsd:VsdDocument;pub:PubDocument}
 export type Ole2Format = keyof Ole2DocumentsByKind;
 /** `password` opens a protected DOC, XLS or PPT file. It is ignored for an unprotected one. */
 export interface Ole2PasswordOptions {readonly password?:string}
@@ -27,14 +28,21 @@ function bytesOf(input:Ole2Input):Uint8Array {
  try {return new Uint8Array(ArrayBuffer.prototype.slice.call(input,0));}
  catch {throw new TypeError('OLE2 input must be an ArrayBuffer or Uint8Array');}
 }
-function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd';ambiguous:boolean} {
+/** `Contents` is a common name, so the signature and the text stream decide. */
+function isPublication(bytes:Uint8Array):boolean {
+ const contents=readCompoundFileStream(bytes,['Contents']);
+ return contents!==undefined&&contents.length>4&&contents[0]===0xe8&&contents[1]===0xac&&contents[3]===0&&(contents[2]===0x2c||contents[2]===0x22)
+  &&readCompoundFileStream(bytes,['Quill','QuillSub','CONTENTS'])!==undefined;
+}
+function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguous:boolean} {
  const root=(name:string)=>readCompoundFileStream(bytes,[name])!==undefined;
- const formats:Array<'doc'|'xls'|'ppt'|'vsd'>=[];
+ const formats:Array<'doc'|'xls'|'ppt'|'vsd'|'pub'>=[];
  if(root('WordDocument'))formats.push('doc');
  const workbook=root('Workbook'),book=root('Book');
  if(workbook||book)formats.push('xls');
  if(root('PowerPoint Document'))formats.push('ppt');
  if(root('VisioDocument'))formats.push('vsd');
+ if(isPublication(bytes))formats.push('pub');
  return {format:formats.length===1?formats[0]:undefined,ambiguous:formats.length>1||(workbook&&book)};
 }
 /** Default parsing preserves the original CFB inspection surface. Unsupported
@@ -68,12 +76,13 @@ export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions&{readonly
   return new CfbDocument(bytes,detected.format,[{code:'unsupported-model',message:error instanceof Error?error.message:String(error),...(passwordRequired?{passwordRequired}:{})}]);
  }
 }
-function createModel(format:'doc'|'xls'|'ppt'|'vsd',bytes:Uint8Array):DocDocument|XlsDocument|PptDocument|VsdDocument {
+function createModel(format:'doc'|'xls'|'ppt'|'vsd'|'pub',bytes:Uint8Array):DocDocument|XlsDocument|PptDocument|VsdDocument|PubDocument {
  switch(format) {
   case'doc':return new DocDocument(bytes);
   case'xls':return new XlsDocument(bytes);
   case'ppt':return new PptDocument(bytes);
   case'vsd':return new VsdDocument(bytes);
+  case'pub':return new PubDocument(bytes);
  }
 }
 export function parseDoc(input:Ole2Input,options:Ole2PasswordOptions={}):DocDocument {return parseOle2(input,{password:options.password,expect:'doc'});}
@@ -84,3 +93,4 @@ export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2Password
  return document;
 }
 export function parseVsd(input:Ole2Input):VsdDocument {return parseOle2(input,{expect:'vsd'});}
+export function parsePub(input:Ole2Input):PubDocument {return parseOle2(input,{expect:'pub'});}

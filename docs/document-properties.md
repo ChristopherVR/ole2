@@ -24,7 +24,7 @@ is one transaction and one document revision. Use `update([...])` for several
 changes, which also keeps the file smaller. A refused edit throws
 `UnsupportedOle2EditError` and changes nothing.
 
-For files without a document model, such as PUB, use the functions on bytes:
+For files without a document model, such as those of Publisher 98 and 2000, use the functions on bytes:
 `readOleDocumentProperties(bytes)` and `editOleDocumentProperties(bytes, edits)`.
 
 ## Values

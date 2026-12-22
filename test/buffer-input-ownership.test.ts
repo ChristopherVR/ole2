@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import * as ole2 from '../src/index.js';
 
 const load = (path: string): Buffer => readFileSync(new URL(`./fixtures/${path}`, import.meta.url));
-const doc = 'doc/rich-runs.doc', xls = 'xls/workbook-features.xls', ppt = 'ppt/native-text.ppt', vsd = 'vsd/native-visio16-v11.vsd';
+const doc = 'doc/rich-runs.doc', xls = 'xls/workbook-features.xls', ppt = 'ppt/native-text.ppt', vsd = 'vsd/native-visio16-v11.vsd', pub = 'pub/publication.pub';
 const summary = (input: Uint8Array) => ole2.readCompoundFileStream(input, ['\u0005SummaryInformation'])!;
 const bareWorkbook = () => Buffer.from(ole2.readCompoundFileStream(load(xls), ['Workbook'])!);
 const numeric = () => ole2.parseXls(load(xls)).sheets[0]!.cells.find((cell) => cell.type === 'number')!;
@@ -36,12 +36,13 @@ describe('byte functions given a Buffer', () => {
 		output.fill(0);
 		expect(Buffer.compare(input, before)).toBe(0);
 	});
-	it.each([['doc', doc], ['xls', xls], ['ppt', ppt], ['vsd', vsd]] as const)('a %s document never writes to its input', (_kind, path) => {
+	it.each([['doc', doc], ['xls', xls], ['ppt', ppt], ['vsd', vsd], ['pub', pub]] as const)('a %s document never writes to its input', (_kind, path) => {
 		const input = load(path), before = Uint8Array.from(input), document = ole2.parseOle2(input);
 		if (document.kind === 'doc') document.paragraphs[0]!.text = 'Changed';
 		if (document.kind === 'xls') document.sheets[0]!.setCell(1, 1, 5);
 		if (document.kind === 'ppt') document.slides[0]!.texts[0]!.text = 'Changed';
 		if (document.kind === 'vsd') document.pages[0]!.shapes.find((shape) => shape.text)!.text = 'World\n\n';
+		if (document.kind === 'pub') document.pages[0]!.shapes[0]!.text!.text = 'Changed';
 		document.documentProperties.setBuiltIn('title', 'T');
 		expect(document.dirty).toBe(true);
 		document.serialize().fill(0);

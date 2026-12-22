@@ -51,11 +51,11 @@ for (const page of drawing.pages) {
 ```
 
 ```ts [Publisher]
-import { inspectLegacyPublisher } from '@christophervr/ole2';
+import { parsePub } from '@christophervr/ole2';
 
-const info = inspectLegacyPublisher(bytes);
-if (info) {
-  console.log(info.version, info.validatedStreams);
+const publication = parsePub(bytes);
+for (const page of publication.pages) {
+  console.log(page.shapes.map(shape => shape.text?.text));
 }
 ```
 
