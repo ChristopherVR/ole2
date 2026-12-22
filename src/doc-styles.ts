@@ -36,6 +36,8 @@ export interface DocStyle {
 	/** Raw sprms behind {@link paragraph} and {@link character}, kept for lossless consumers. */
 	paragraphSprms: readonly DocRawSprm[];
 	characterSprms: readonly DocRawSprm[];
+	/** Raw table sprms of a table style. */
+	tableSprms?: readonly DocRawSprm[];
 }
 
 /** Parsed stylesheet. `styles` is sparse and indexed by istd. */
@@ -150,6 +152,7 @@ function readStd(std: Uint8Array, istd: number, cbBase: number, budget: SprmBudg
 function applyUpx(style: DocStyle, upx: Uint8Array[], budget: SprmBudget): void {
 	const papxAt = style.type === 'paragraph' ? 0 : style.type === 'table' ? 1 : style.type === 'list' ? 0 : -1;
 	const chpxAt = style.type === 'paragraph' ? 1 : style.type === 'character' ? 0 : style.type === 'table' ? 2 : -1;
+	if (style.type === 'table' && upx[0]) style.tableSprms = parseGrpprl(upx[0], budget);
 	const papx = papxAt >= 0 ? upx[papxAt] : undefined;
 	if (papx && papx.length >= 2) {
 		const sprms = parseGrpprl(papx.subarray(2), budget);

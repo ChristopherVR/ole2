@@ -58,6 +58,9 @@ import type { DocParaProps } from './doc-para-props.js';
 import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
 import type { DocStyle, DocStyleType } from './doc-styles.js';
+import type { DocApplyTableStyleOptions } from './doc-edit-table-styles.js';
+import { readTableStyle } from './doc-table-styles.js';
+import type { DocTableStyleFormat, DocTableStyleOptions } from './doc-table-styles.js';
 import type { DocCellProps, DocRowProps } from './doc-table-props.js';
 import type { DocTable, DocTableCell, DocTableRow } from './doc-tables.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
@@ -160,8 +163,17 @@ export interface DocEditableTable {
 	/** Add a column before grid column `index`; the column count adds it at the end. */
 	insertColumn(index: number, options?: DocNewColumnOptions): void;
 	deleteColumn(index: number): void;
-	/** Use a table style (istd). */
+	/** Table style (istd); that of Table Normal when the table names none. */
+	readonly styleId: number;
+	/** Parts of the style the table uses. */
+	readonly styleOptions: DocTableStyleOptions;
+	/** Name a table style (istd) without changing how the cells look. */
 	setStyle(styleId: number): void;
+	/**
+	 * Give the cells the borders, shading and vertical alignment of the table style, in place of their own.
+	 * Text takes its formatting from the style; `replaceText` takes away direct formatting that hides it, except in cells that hold another table.
+	 */
+	applyStyle(options?: DocApplyTableStyleOptions): void;
 	/** Delete the table with its content. */
 	remove(): void;
 }
@@ -313,6 +325,8 @@ export interface DocEditableStyle {
 	/** The style's own formatting, without the styles it is based on. */
 	readonly paragraph: Readonly<DocParaProps>;
 	readonly character: Readonly<DocCharProps>;
+	/** Borders, shading and parts of a table style; undefined for other styles. */
+	readonly table: DocTableStyleFormat | undefined;
 	/** Change the style's own formatting; every use of the style follows. */
 	setFormat(change: StyleChange): void;
 }
@@ -776,7 +790,10 @@ function tableHandle(editor: DocEditor, src: EditSource, table: DocTable): DocEd
 		setColumnWidths(widths: readonly number[]) { change((t) => t.setColumnWidths(widths)); },
 		insertColumn(index: number, options: DocNewColumnOptions = {}) { change((t) => t.insertColumn(index, options)); },
 		deleteColumn(index: number) { change((t) => t.deleteColumn(index)); },
+		get styleId() { return editor.read((s) => new TableEditor(s, find(s)).styleId); },
+		get styleOptions() { return editor.read((s) => new TableEditor(s, find(s)).look); },
 		setStyle(styleId: number) { change((t) => t.setStyle(styleId)); },
+		applyStyle(options: DocApplyTableStyleOptions = {}) { change((t) => t.applyStyle(options)); },
 		remove() { change((t) => t.remove()); },
 	});
 }
@@ -1045,6 +1062,7 @@ function styleHandle(editor: DocEditor, istd: number): DocEditableStyle {
 		get basedOn() { return style().basedOn; },
 		get paragraph() { return Object.freeze({ ...style().paragraph }); },
 		get character() { return Object.freeze({ ...style().character }); },
+		get table() { return editor.read((src) => (style().type === 'table' ? readTableStyle(style(), { remaining: src.ctx.limits.maxSprms }) : undefined)); },
 		setFormat(change: StyleChange) { editor.apply((src) => formatStyle(src, istd, change)); },
 	});
 }
@@ -1196,7 +1214,7 @@ export const docHandles = {
 		e.apply((src) => {
 			const added = addStyle(src, options);
 			({ istd } = added);
-			return chain(src, [() => added.outcome, (s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph })]);
+			return chain(src, [() => added.outcome, (s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph, table: options.table })]);
 		});
 		return styleHandle(e, istd);
 	},

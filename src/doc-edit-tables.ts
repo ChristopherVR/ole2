@@ -25,6 +25,11 @@ import type { DocFormatParagraph } from './doc-formatting.js';
 import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
 import type { Part } from './doc-edit-parts.js';
 import { chain } from './doc-edit-text.js';
+import { findSprm, sprmUint } from './doc-sprm.js';
+import { applyLook, styleLook } from './doc-edit-table-styles.js';
+import type { DocApplyTableStyleOptions } from './doc-edit-table-styles.js';
+import { LOOK_BITS, readTableLook } from './doc-table-styles.js';
+import type { DocTableStyleOptions } from './doc-table-styles.js';
 import { gridBoundaries } from './doc-tables.js';
 import type { DocTable, DocTableCell, DocTableRow } from './doc-tables.js';
 
@@ -223,6 +228,45 @@ export class TableEditor {
 			return this.#close(open);
 		}));
 	}
+
+	/** Use a style, and write the borders and shading it gives each cell into the rows. */
+	applyStyle(options: DocApplyTableStyleOptions): EditOutcome {
+		const { rows } = this.#table;
+		const { styleId, replaceText, ...parts } = options ?? refuse('invalid-formatting');
+		for (const [key, value] of Object.entries(parts)) if (!Object.hasOwn(LOOK_BITS, key) || (value !== undefined && typeof value !== 'boolean')) refuse('invalid-formatting');
+		const istd = styleId ?? this.styleId;
+		const style = styleLook(this.#src, istd);
+		const look = { ...this.look, ...Object.fromEntries(Object.entries(parts).filter(([, v]) => v !== undefined)) };
+		// Rows marked as headers count as the first row, from the top.
+		let headers = 1;
+		while (headers < rows.length && rows[headers - 1]!.props?.isHeader && rows[headers]!.props?.isHeader) headers++;
+		return writeParts(this.#src, rows.flatMap((row, r) => {
+			const open = this.#open(row);
+			applyLook(open.tap, row.cells.map((c, cell) => ({
+				row: r, rows: rows.length, header: r < headers, headers, cell, cells: row.cells.length, column: c.gridColumn,
+			})), istd, look, style);
+			const text = replaceText && style.text.size ? row.cells.flatMap((c, i): Part[] => {
+				if (c.nestedTables.length) return [];
+				const { from, to, block } = this.#cell(open, i);
+				const plain = (grpprl: Uint8Array) => filterPrls(grpprl, (op) => !style.text.has(op));
+				return [{ from, to, block: {
+					text: block.text,
+					runs: block.runs.map((run) => ({ ...run, grpprl: plain(run.grpprl) })),
+					paragraphs: block.paragraphs.map((p) => ({ length: p.length, istd: (p.expanded ?? p).istd, grpprl: plain((p.expanded ?? p).grpprl) })),
+				} }];
+			}) : [];
+			return [...text, this.#close(open)];
+		}));
+	}
+
+	get styleId(): number {
+		const [row] = this.#table.rows;
+		const own = row?.props && findSprm(row.props.sprms, 0x563a);
+		// Newer versions of Word name the style where they keep the row for themselves.
+		return own ? sprmUint(own) : this.#src.formatting.styles.find((s) => s?.sti === 105)?.istd ?? 11;
+	}
+
+	get look(): DocTableStyleOptions { return readTableLook(this.#table.rows[0]?.props?.sprms ?? []); }
 
 	/** Resize one cell; the cells right of it in its row move. */
 	setCellWidth(row: DocTableRow, cell: DocTableCell, width: unknown): EditOutcome {
