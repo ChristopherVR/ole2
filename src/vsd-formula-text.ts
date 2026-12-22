@@ -7,7 +7,9 @@ import { VSD_OBJECT_SECTION, type VsdCellAddress } from './vsd-formula.js';
 import {
 	VSD_ROW_SECTIONS,
 	VSD_AREA_UNITS,
+	VSD_UNIT_PAIRS,
 	VSD_UNITS,
+	splitVsdPair,
 	vsdFunctionByName,
 	vsdFunctionByNumber,
 	vsdObjectCell,
@@ -229,7 +231,8 @@ function numberText(value: number, code: number, power = 1): string {
 	if (!unit || (VSD_AREA_UNITS.has(code) && power !== 2)) {
 		throw new VsdError('unsupported-formula-token');
 	}
-	if (VSD_AREA_UNITS.has(code)) return `${formatVsdNumber(value / unit.size ** 2)} ${unit.name}`;
+	const area = VSD_AREA_UNITS.get(code);
+	if (area) return `${formatVsdNumber(value / area)} ${unit.name}`;
 	if (power !== 1) {
 		const amount = formatVsdNumber(value / unit.size ** power);
 		const square = power === 2 && unit.kind === 'length' && !PLAIN_POWER.has(code);
@@ -238,11 +241,11 @@ function numberText(value: number, code: number, power = 1): string {
 	if (code === 0x20) return formatVsdNumber(value);
 	if (code === 0x21) return `${formatVsdNumber(value * 100)}%`;
 	if (unit.kind === 'date') return `DATETIME(${formatVsdNumber(value)})`;
-	if (code === UNIT_FEET_INCHES) {
-		const feet = Math.trunc(value / 12 + Math.sign(value) * 1e-12);
-		const inches = Math.abs(value - feet * 12);
-		const sign = value < 0 && !feet ? '-' : '';
-		return `${sign}${feet} ft${inches < 1e-10 ? '' : ` ${formatVsdNumber(inches)} in`}`;
+	if (VSD_UNIT_PAIRS.has(code)) {
+		const { sign, whole, part } = splitVsdPair(value, code);
+		// Picas and ciceros show no name for the smaller unit, but always its number.
+		if (code !== UNIT_FEET_INCHES) return `${sign}${whole} ${unit.name} ${formatVsdNumber(part)}`;
+		return `${sign}${whole} ft${part ? ` ${formatVsdNumber(part)} in` : ''}`;
 	}
 	if (code === UNIT_DEGREES_MINUTES) {
 		const seconds = Math.round((Math.abs(value) / unit.size) * 3600 * 1e9) / 1e9;
@@ -345,6 +348,8 @@ export function decompileVsdFormula(formula: Uint8Array, names: VsdFormulaNames)
 }
 
 const UNIT_NAMES = new Map<string, number>([
+	['acre', 0x24],
+	['ha', 0x25],
 	['ew', 0x2b],
 	['ed', 0x2c],
 	['eh', 0x2d],
@@ -375,6 +380,8 @@ const UNSCALED = new Set([0x30, 0x3f, 0x40, 0x50]);
 
 const NUMBER = /(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/iy;
 const UNIT = /\s*([a-z]+)(?![\p{L}\p{N}_.!([])/iuy;
+/** `1 p 6` and `1c6`: picas and points, ciceros and didots. */
+const PAIR = /\s*([pc])\s*((?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(?:\s*(pt|d)(?![\p{L}\p{N}_.!([]))?/iuy;
 const SPACE = /\s+/y;
 const NAME = /[\p{L}_][\p{L}\p{N}_.]*/uy;
 
@@ -560,6 +567,13 @@ class Parser {
 		}
 		const angle = this.#angle(value);
 		if (angle !== undefined) return { kind: 'number', value: angle, unit: UNIT_DEGREES_MINUTES };
+		const pair = this.#match(PAIR);
+		if (pair) {
+			const [code, part] = pair[1]!.toLowerCase() === 'p' ? [0x31, 0x32] : [0x34, 0x35];
+			if (pair[3] && UNIT_NAMES.get(pair[3].toLowerCase()) !== part) this.#fail();
+			const whole = VSD_UNITS.get(code!)!.size;
+			return { kind: 'number', value: value * whole + Number(pair[2]) * VSD_UNITS.get(part!)!.size, unit: code! };
+		}
 		const square = !!this.#match(/\s*sq(?=\s)/iy);
 		const unit = this.#unit();
 		if (unit === undefined) {
@@ -580,6 +594,12 @@ class Parser {
 		}
 		// The units of the drawing are stored as the internal ones.
 		const size = UNSCALED.has(unit) ? 1 : VSD_UNITS.get(unit)!.size;
+		const area = VSD_AREA_UNITS.get(unit);
+		// Visio does not know `sq pt` either; it writes `pt^2`.
+		if (square && (area || PLAIN_POWER.has(unit))) this.#fail();
+		if (area) {
+			return { kind: 'number', value: value * area, unit, power: 2 };
+		}
 		const power = square ? 2 : unit === 0x21 ? 1 : Number(this.#match(/\s*\^\s*([2-9])(?![\d.])/y)?.[1] ?? 1);
 		if (power !== 1) return { kind: 'number', value: value * size ** power, unit, power };
 		return { kind: 'number', value: value * size, unit };

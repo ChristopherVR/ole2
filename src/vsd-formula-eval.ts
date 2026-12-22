@@ -14,7 +14,7 @@ import {
 	type VsdDateParts,
 } from './vsd-formula-date.js';
 import { formatVsdEscape, formatVsdPicture, vsdFieldPicture } from './vsd-formula-picture.js';
-import { VSD_PI, VSD_UNITS } from './vsd-formula-names.js';
+import { VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import type { VsdFormulaNode, VsdSheetReference } from './vsd-formula-text.js';
 import {
 	failValue,
@@ -28,7 +28,6 @@ import {
 	UNIT_DAYS,
 	UNIT_DEGREES,
 	UNIT_DRAWING,
-	UNIT_FEET,
 	UNIT_FEET_INCHES,
 	UNIT_NUMBER,
 	UNIT_PERCENT,
@@ -91,9 +90,13 @@ function mainUnit(a: VsdNumberValue, b: VsdNumberValue): number {
 }
 const powerOf = (value: VsdNumberValue): number => (isPlain(value) ? 0 : value.power);
 const kindOf = (value: VsdNumberValue): string => VSD_UNITS.get(value.unit)?.kind ?? 'number';
-/** The number that is shown, without its unit. Feet and inches count as inches here. */
+/** The number that is shown, without its unit. A pair of units counts in its smaller one here. */
 const shownSize = ({ unit, power }: VsdNumberValue): number =>
-	(unit === UNIT_FEET_INCHES ? 1 : (VSD_UNITS.get(unit)?.size ?? 1)) ** power;
+	(VSD_UNITS.get(VSD_UNIT_PAIRS.get(unit)?.part ?? unit)?.size ?? 1) ** power;
+
+/** A product, quotient or root. A length or a volume made of acres is in the drawing's unit. */
+const raised = (value: number, unit: number, power: number): VsdNumberValue =>
+	vsdNumber(value, VSD_AREA_UNITS.has(unit) && power !== 2 && power !== 0 ? UNIT_DRAWING : unit, power);
 
 function arithmetic(operator: string, a: VsdNumberValue, b: VsdNumberValue): VsdNumberValue {
 	const unit = mainUnit(a, b);
@@ -101,24 +104,27 @@ function arithmetic(operator: string, a: VsdNumberValue, b: VsdNumberValue): Vsd
 		const value = operator === '+' ? a.value + b.value : a.value - b.value;
 		if (a.unit === UNIT_DATE && b.unit === UNIT_DATE && operator === '-') return vsdNumber(value, UNIT_DAYS);
 		const date = kindOf(a) === 'duration' && b.unit === UNIT_DATE;
-		return vsdNumber(value, date ? UNIT_DATE : unit, isPlain(b) ? a.power : b.power);
+		return raised(value, date ? UNIT_DATE : unit, isPlain(b) ? a.power : b.power);
 	}
-	if (operator === '*' && a.unit === UNIT_FEET_INCHES && !isPlain(b)) {
-		return vsdNumber(a.value * b.value, UNIT_FEET, a.power + b.power);
+	const pair = VSD_UNIT_PAIRS.get(a.unit);
+	if (operator === '*' && pair && !isPlain(b)) {
+		return vsdNumber(a.value * b.value, pair.whole, a.power + b.power);
 	}
-	if (operator === '*') return vsdNumber(a.value * b.value, unit, powerOf(a) + powerOf(b) || 1);
+	if (operator === '*') return raised(a.value * b.value, unit, powerOf(a) + powerOf(b) || 1);
 	if (operator === '/') {
 		if (b.value === 0) throw new VsdFormulaFailure(VSD_FORMULA_ERRORS.divideByZero);
 		const value = a.value / b.value;
 		if (isPlain(b)) {
 			if (a.unit !== UNIT_NUMBER || b.unit === UNIT_NUMBER) return vsdNumber(value, a.unit, a.power);
-		} else if (!isPlain(a)) return vsdNumber(value, unit, a.power - b.power);
+		} else if (!isPlain(a)) return raised(value, unit, a.power - b.power);
 		else if (b.unit === UNIT_DRAWING) return vsdNumber(value, unit, -b.power);
 		// A plain number over one with a unit is divided as shown and keeps the unit.
-		if (a.unit !== UNIT_NUMBER || b.power !== 1 || b.unit === UNIT_FEET_INCHES) {
+		const area = VSD_AREA_UNITS.get(b.unit);
+		if (a.unit !== UNIT_NUMBER || (b.power !== 1 && !area)) {
 			return unsupported('unsupported-formula-unit');
 		}
-		const { size } = VSD_UNITS.get(b.unit)!;
+		const size = area ?? VSD_UNITS.get(b.unit)!.size;
+		if (area) return vsdNumber((a.value / (b.value / size)) * size, b.unit, b.power);
 		return vsdNumber((a.value / (b.value / size)) * size, b.unit);
 	}
 	return power(a, b);
@@ -134,7 +140,10 @@ function power(a: VsdNumberValue, b: VsdNumberValue): VsdNumberValue {
 		throw new VsdFormulaFailure(VSD_FORMULA_ERRORS.dimension);
 	}
 	const value = a.value ** exponent;
-	return isPlain(a) ? vsdNumber(value, a.unit) : vsdNumber(value, a.unit, Math.round(next));
+	if (isPlain(a)) return vsdNumber(value, a.unit);
+	const pair = VSD_UNIT_PAIRS.get(a.unit);
+	if (pair) return vsdNumber(value, pair.whole, Math.round(next));
+	return raised(value, a.unit, Math.round(next));
 }
 
 function compare(operator: string, left: VsdFormulaValue, right: VsdFormulaValue): boolean {
@@ -168,18 +177,34 @@ const plain = (value: number): VsdNumberValue => vsdNumber(value);
 const fail = (code: number): never => {
 	throw new VsdFormulaFailure(code);
 };
+/** Visio rounds acres and hectares by the side of a square of that size, which gives no useful area. */
+function refuseArea(value: VsdNumberValue): void {
+	if (VSD_AREA_UNITS.has(value.unit)) unsupported('unsupported-formula-unit');
+}
+/** For `-(1 p 6.5)` Visio's `INT` gives `-0 p 6`: it drops the whole picas. */
+function refuseNegativePair(value: VsdNumberValue): void {
+	if (value.value < 0 && VSD_UNIT_PAIRS.has(value.unit)) unsupported('unsupported-formula-unit');
+}
 /** Numbers without a unit keep none; true, false, colours and money become numbers. */
 const kept = (from: VsdNumberValue, value: number): VsdNumberValue => vsdNumber(value, from.unit, from.power);
 
 function rounded(value: VsdNumberValue, digits: VsdNumberValue, round: (value: number) => number): VsdNumberValue {
+	refuseArea(value);
+	refuseNegativePair(value);
 	const size = shownSize(value);
 	const scale = 10 ** Math.trunc(digits.value);
 	const shown = value.value / size;
+	// How Visio rounds a half depends on the last bits of its own conversion to the smaller unit.
+	if (value.unit !== UNIT_FEET_INCHES && VSD_UNIT_PAIRS.has(value.unit)) {
+		const rest = (Math.abs(shown) * scale) % 1;
+		if (Math.abs(rest - 0.5) < 1e-9) return unsupported('unsupported-formula-unit');
+	}
 	return kept(value, (Math.sign(shown) * round(Math.abs(shown) * scale) * size) / scale);
 }
 
 function multiple(value: VsdNumberValue, step: VsdNumberValue | undefined, up: boolean): VsdNumberValue {
-	const size = value.unit === UNIT_FEET_INCHES ? 12 : shownSize(value);
+	refuseArea(value);
+	const size = VSD_UNIT_PAIRS.has(value.unit) ? VSD_UNITS.get(value.unit)!.size : shownSize(value);
 	const shown = value.value / size;
 	const by = step?.value ?? (Math.sign(shown) || 1);
 	if (by === 0 || shown === 0) return kept(value, 0);
@@ -277,6 +302,8 @@ function choose(evaluator: Evaluator, items: readonly VsdFormulaNode[], most: bo
 const lengthOf = ({ x, y }: Extract<VsdFormulaValue, { kind: 'point' }>): VsdNumberValue =>
 	vsdNumber(Math.sqrt(x.value ** 2 + y.value ** 2), UNIT_DRAWING);
 const whole = (value: VsdNumberValue, round: (value: number) => number): VsdNumberValue => {
+	refuseArea(value);
+	refuseNegativePair(value);
 	const size = shownSize(value);
 	const shown = value.value / size;
 	const near = Math.round(shown);
@@ -579,6 +606,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		return vsdText(evaluator.context.facts?.(node.sheet).text ?? unsupported());
 	},
 	SIGN: numeric((a, tolerance) => {
+		refuseArea(a!);
 		const near = tolerance?.value ?? TOLERANCE;
 		const value = Math.abs(a!.value) <= near ? 0 : Math.sign(a!.value);
 		return vsdNumber(value, tolerance ? mainUnit(a!, tolerance) : a!.unit);
@@ -592,7 +620,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		if (a.value < 0) return fail(VSD_FORMULA_ERRORS.number);
 		if (isPlain(a)) return kept(a, Math.sqrt(a.value));
 		if (a.power % 2) return fail(VSD_FORMULA_ERRORS.dimension);
-		return vsdNumber(Math.sqrt(a.value), a.unit, a.power / 2);
+		return raised(Math.sqrt(a.value), a.unit, a.power / 2);
 	},
 	STRSAME: (evaluator, items) => {
 		const values = evaluator.values(items);
