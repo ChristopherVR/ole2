@@ -27,8 +27,9 @@ function build(lengths: ArrayLike<number>, n: number): Huffman {
 
 let fixedLit: Huffman | undefined, fixedDist: Huffman | undefined;
 
-/** Inflate raw DEFLATE data starting at `start`; throws DocInflateError past `maxOutput` or on corrupt input. */
-export function inflateRaw(src: Uint8Array, start: number, maxOutput: number): Uint8Array {
+/** Inflate raw DEFLATE data starting at `start`; throws DocInflateError past `maxOutput` or on corrupt input.
+ * `unfinished` accepts data that was flushed but never closed: it may end after any block. */
+export function inflateRaw(src: Uint8Array, start: number, maxOutput: number, unfinished = false): Uint8Array {
 	let pos = start, bitBuf = 0, bitCnt = 0;
 	let out = new Uint8Array(Math.min(Math.max(1024, (src.length - start) * 3), maxOutput + 1));
 	let outLen = 0;
@@ -60,6 +61,7 @@ export function inflateRaw(src: Uint8Array, start: number, maxOutput: number): U
 	};
 	let last = 0;
 	while (!last) {
+		if (unfinished && pos >= src.length && outLen) break;
 		last = bits(1);
 		const type = bits(2);
 		if (type === 0) {
@@ -121,8 +123,8 @@ export function inflateRaw(src: Uint8Array, start: number, maxOutput: number): U
 }
 
 /** Inflate a zlib stream (2-byte header, DEFLATE data; the Adler-32 trailer is not enforced). */
-export function inflateZlib(src: Uint8Array, maxOutput: number): Uint8Array {
+export function inflateZlib(src: Uint8Array, maxOutput: number, unfinished = false): Uint8Array {
 	if (src.length < 2 || (src[0]! & 0x0f) !== 8 || ((src[0]! << 8) | src[1]!) % 31 !== 0 || (src[1]! & 0x20))
 		throw new DocInflateError('Not a zlib stream');
-	return inflateRaw(src, 2, maxOutput);
+	return inflateRaw(src, 2, maxOutput, unfinished);
 }

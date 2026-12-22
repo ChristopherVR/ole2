@@ -6,7 +6,7 @@ import { atom, childOf, childrenOf, type PptNode } from '../src/ppt/edit/record-
 import { EditSession } from '../src/ppt/edit/session.js';
 import { shapesOf } from '../src/ppt/edit/shape-tree.js';
 import { PptDocument as Document } from '../src/ppt-document.js';
-import { describeSlide, editing, expectRefusal, reopen } from './ppt-editing-helpers.js';
+import { describeSlide, editing, expectRefusal, fixture, reopen } from './ppt-editing-helpers.js';
 
 function deck() {
 	const document = editing();
@@ -29,6 +29,59 @@ function records(document: PptDocument): { tag: PptNode[]; infos: number } {
 	}).length;
 	return { tag: (readTag(sheet, '___PPT10') ?? []).filter((node) => [0xf144, 0x2b00, 0x2b02].includes(node.type)), infos };
 }
+
+const hashes = (document: PptDocument): (number | undefined)[] => {
+	const pkg = new PptPackage(document.serialize());
+	return document.slides.map((slide) => {
+		const node = (readTag(pkg.object(slide.persistId), '___PPT10') ?? []).find((item) => item.type === 0x2b00);
+		return node && new DataView(node.data!.buffer, node.data!.byteOffset).getUint32(0, true);
+	});
+};
+
+describe('PPT animations stored by PowerPoint', () => {
+	const objects = () => new Document(fixture('ppt/objects.ppt'), { ooxmlMirror: 'discard' });
+	it('reads main and shape-triggered sequences', () => {
+		const slide = objects().slides[2]!;
+		expect(short(slide)).toEqual(['Box entrance fade click', 'Box emphasis spin afterPrevious', 'Box emphasis growShrink click']);
+		expect(slide.animations[2]!.onClickOf).toBe(slide.shapes[1]!.shapeId);
+	});
+	it('writes the check value PowerPoint writes, sounds included', () => {
+		const document = objects();
+		const [, sounds, effects] = hashes(document);
+		document.slides[2]!.setAnimationTiming(0, { durationMs: 700 });
+		document.slides[1]!.addShape({ type: 'rectangle', name: 'New', bounds: { x: 0, y: 0, width: 100, height: 100 } });
+		const added = document.slides[1]!.shapes.at(-1)!;
+		document.slides[1]!.addAnimation(added, { effect: 'fade' });
+		document.slides[1]!.clearAnimations();
+		expect(hashes(document)).toEqual([undefined, sounds, effects]);
+	});
+	it('recomputes the check value of a duplicated slide', () => {
+		const document = objects();
+		const copy = document.slides[2]!.duplicate();
+		const [before] = [hashes(document)[3]];
+		expect(before).not.toBe(hashes(document)[2]);
+		copy.setAnimationTiming(0, { durationMs: 700 });
+		expect(hashes(document)[3]).toBe(before);
+		expect(short(copy)).toEqual(short(document.slides[2]!));
+	});
+	it('drops the player of a deleted sound and keeps the others', () => {
+		const document = objects();
+		const players = (): number => {
+			const tag = readTag(new PptPackage(document.serialize()).object(document.slides[1]!.persistId), '___PPT10') ?? [];
+			return tag.flatMap((node) => childrenOf(node, 0xf144)).length;
+		};
+		const before = players();
+		document.slides[1]!.shapes[0]!.delete();
+		// Each sound has a player and a sequence that a click on it starts.
+		expect(before).toBe(4);
+		expect(players()).toBe(2);
+		const left = hashes(document)[1];
+		document.slides[1]!.clearAnimations();
+		expect(hashes(document)[1]).toBe(left);
+		document.slides[1]!.shapes[0]!.delete();
+		expect(players()).toBe(0);
+	});
+});
 
 describe('PPT transitions', () => {
 	it('reads the default, sets, changes and removes a transition', () => {

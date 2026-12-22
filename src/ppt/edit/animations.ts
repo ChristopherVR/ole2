@@ -215,6 +215,13 @@ export function readAnimations(sheet: PptNode): PptAnimation[] {
 }
 
 let table: Uint32Array | undefined;
+const isMedia = (shape: PptNode): boolean => {
+	const client = childOf(shape, OA.ClientData);
+	return (client ? childrenOf(client, RT.InteractiveInfo) : []).some((info) => childOf(info, RT.InteractiveInfoAtom)?.data?.[8] === 6);
+};
+/** Animation records with the check value of a sheet whose shapes were renumbered. */
+export const rehashed = (sheet: PptNode, records: readonly PptNode[]): PptNode[] =>
+	records.map((node) => (node.type === RT_HASH ? atom(RT_HASH, new ByteWriter().u32(hashOf(sheet)).toBytes()) : node));
 /** Hash over the older animation records of a slide ([MS-PPT] 2.8.3). */
 function hashOf(sheet: PptNode): number {
 	if (!table) {
@@ -232,7 +239,8 @@ function hashOf(sheet: PptNode): number {
 	}
 	let hash = 0;
 	for (const { shape } of shapesOf(sheet)) {
-		const data = infoAtomOf(shape)?.data;
+		// Sounds and movies count even without a record of their own.
+		const data = infoAtomOf(shape)?.data ?? (isMedia(shape) ? new Uint8Array(28) : undefined);
 		const id = shapeIdOf(shape);
 		data?.forEach((value, i) => {
 			hash ^= table![((id * (i + 1)) % 256) * 256 + value]!;
@@ -425,11 +433,16 @@ export class Timeline {
 	drop(gone: (effect: PptNode) => boolean, starter: (shapeId: number) => boolean = () => false): void {
 		this.items = this.items.filter(({ effect }) => !gone(effect));
 		for (const sequence of this.#interactive) prune(sequence, gone);
+		const targetGone = (node: PptNode): boolean => {
+			const target = childOf(node, TN.target);
+			return target !== undefined && [...visuals(target)].some(({ shapeId }) => starter(shapeId));
+		};
 		this.#root.children = this.#root.children!.filter(
 			(node) =>
 				node === this.#main ||
-				!childOf(node, TN.sequence) ||
-				(childrenOf(node, TN.node).length > 0 && !childrenOf(node, TN.condition).some((item) => [...visuals(item)].some(({ shapeId }) => starter(shapeId)))),
+				// Players of sounds and movies stand next to the sequences.
+				(!childOf(node, TN.sequence) && !targetGone(node)) ||
+				(childOf(node, TN.sequence) !== undefined && childrenOf(node, TN.node).length > 0 && !childrenOf(node, TN.condition).some((item) => [...visuals(item)].some(({ shapeId }) => starter(shapeId)))),
 		);
 	}
 	/** Apply `change` to every target of the main and the interactive sequences. */
@@ -454,7 +467,9 @@ export class Timeline {
 		for (const { shape } of shapesOf(this.#sheet)) this.#syncShape(shape);
 		const own: readonly number[] = [TN.node, RT_BUILDS, RT_HASH, ...COPIES];
 		const rest = records.filter((node) => !own.includes(node.type));
-		if (!live.size) return rest;
+		const players = childrenOf(this.#root, TN.node).some((node) => !childOf(node, TN.sequence));
+		if (!live.size && !players) return rest;
+		if (!this.items.length && players) this.#root.children = this.#root.children!.filter((node) => node !== this.#main);
 		return [
 			...rest,
 			atom(RT_HASH, new ByteWriter().u32(hashOf(this.#sheet)).toBytes()),
@@ -524,8 +539,18 @@ export function clearAnimations(session: EditSession, sheetId: number): void {
 	const sheet = session.edit(sheetId, 'Slide');
 	const records = readTag(sheet, PPT10);
 	const own: readonly number[] = [TN.node, RT_BUILDS, RT_HASH, ...COPIES];
-	if (records?.some((node) => own.includes(node.type))) write(session, sheetId, records.filter((node) => !own.includes(node.type)));
 	for (const { shape } of shapesOf(sheet)) dropInfo(shape);
+	if (!records?.some((node) => own.includes(node.type))) return;
+	const root = records.find((node) => node.type === TN.node);
+	if (!root || !childrenOf(root, TN.node).some((node) => !childOf(node, TN.sequence))) {
+		write(session, sheetId, records.filter((node) => !own.includes(node.type)));
+		return;
+	}
+	// The players of sounds and movies are not effects.
+	const kept = records.filter((node) => !COPIES.includes(node.type));
+	const timeline = new Timeline(session, sheetId, kept);
+	timeline.drop(() => true);
+	write(session, sheetId, timeline.save(kept));
 }
 function dropInfo(shape: PptNode): void {
 	const client = childOf(shape, OA.ClientData);

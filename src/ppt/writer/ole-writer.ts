@@ -121,7 +121,7 @@ function utf16NoZ(text: string): Uint8Array {
  * per field) was the only change needed to make a from-scratch OLE embed
  * open in real PowerPoint again.
  */
-function buildOle10Native(label: string, sourcePath: string, data: Uint8Array): Uint8Array {
+export function buildOle10Native(label: string, sourcePath: string, data: Uint8Array): Uint8Array {
 	const labelZ = ansiZ(label);
 	const pathZ = ansiZ(sourcePath);
 	const commandZ = ansiZ(sourcePath);
@@ -158,8 +158,8 @@ export function buildPackageStorage(
 	data: Uint8Array,
 ): Uint8Array {
 	const streams = new Map<string, Uint8Array>();
-	streams.set('CompObj', hexToBytes(COMP_OBJ_HEX));
-	streams.set('Ole10Native', buildOle10Native(label, sourcePath, data));
+	streams.set('\u0001CompObj', hexToBytes(COMP_OBJ_HEX));
+	streams.set('\u0001Ole10Native', buildOle10Native(label, sourcePath, data));
 	return new Uint8Array(buildOle2(streams, PACKAGE_ROOT_CLSID));
 }
 

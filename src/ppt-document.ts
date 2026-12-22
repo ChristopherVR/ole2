@@ -24,6 +24,8 @@ import { addTable, borderOf, cellShapeId, editTable, isTable, keepTable, readTab
 import { PptTable } from './ppt/table-model.js';
 import { clearAnimations, editAnimations, moveTextTargets, readAnimations, removeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
 import { isHidden, readTransition, setHidden, writeTransition, type PptTransition, type PptTransitionChange } from './ppt/edit/transitions.js';
+import { addObject, describeObject, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
+import { PptObject } from './ppt/object-model.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
 import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
@@ -31,7 +33,7 @@ import { groupShapes, restack, stackIndex, ungroupShape } from './ppt/edit/shape
 import { addConnector, addPicture, addPreset, addTextBox, adjustmentProps, readAdjustments, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
 import { presetName } from './ppt/edit/shape-presets.js';
 import { anchorForFrame, findShape, shapeIdOf, FSP, placementOf, rotationOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
-import { addSlide, createNotes, deleteSlide, duplicateSlide, masterIdOf, moveSlide } from './ppt/edit/slide-structure.js';
+import { addSlide, createNotes, deleteSlide, duplicateSlide, masterIdOf, moveSlide, readSlideSize, setSlideSize } from './ppt/edit/slide-structure.js';
 import { addTextBody, formatCharacters, formatParagraphs, locateText, shapeTextRef, sheetScheme, TEXT_MIRROR, TextFormats, type CharacterFormats, type ParagraphRecord, type TextRef, type TextTarget } from './ppt/edit/text-access.js';
 import { PptEditRefusal, checkText, refuse, type PptField, type PptTextField, type TextBody, type TextReplaceOptions } from './ppt/edit/text-body.js';
 import type { PptCharacterChange, PptCharacterFormat, PptParagraphChange, PptParagraphFormat } from './ppt/edit/text-format.js';
@@ -48,6 +50,7 @@ export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-f
 export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
 export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect } from './ppt/edit/animations.js';
 export type { PptTransition, PptTransitionChange, PptTransitionDirection, PptTransitionEffect } from './ppt/edit/transitions.js';
+export { PptObject, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions } from './ppt/object-model.js';
 export type { PptMasterKind } from './ppt/edit/model.js';
 export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
 export type { PptPictureFormat } from './ppt/edit/pictures.js';
@@ -63,9 +66,9 @@ export interface PptReplaceTextOptions {
 }
 
 const PPT_CAPABILITIES = Object.freeze({
-	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
-	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
-	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'embedded-objects', 'charts']),
+	read: Object.freeze(['active-slide-ids', 'active-outline-and-inline-text', 'text-encoding', 'direct-character-run-spans-and-font-size', 'direct-and-effective-character-formatting', 'direct-and-effective-paragraph-formatting', 'active-shape-ids-and-flags', 'primitive-shape-kind', 'explicit-anchor-geometry', 'absolute-group-geometry', 'fill-and-line-formatting', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'embedded-objects-and-media', 'inline-and-outline-shape-text', 'active-notes-identities-and-inline-text', 'masters', 'pictures', 'fonts', 'opaque-streams']),
+	write: Object.freeze(['existing-text-fixed-utf16-length', 'existing-literal-inline-text-box-font-size', 'unmirrored-top-level-small-anchor-bounds', 'existing-notes-body-fixed-utf16-length', 'variable-length-text', 'character-formatting', 'paragraph-formatting', 'shape-geometry', 'fill-and-line-formatting', 'shape-deletion', 'text-box-creation', 'preset-shape-line-and-connector-creation', 'picture-insertion-and-crop', 'gradient-pattern-and-picture-fills', 'grouping-and-z-order', 'hyperlinks-and-actions', 'text-fields', 'slide-header-and-footer', 'tables', 'transitions', 'animations', 'embedded-objects-and-media', 'slide-creation-duplication-order-and-deletion', 'notes-creation', 'picture-replacement', 'master-text-styles']),
+	limitations: Object.freeze(['OOXML-mirrored-shapes-refuse-by-default', 'chart-content']),
 });
 
 /** Store a changed text and bring everything that points into it along. */
@@ -294,6 +297,19 @@ export interface PptPictureOptions {
 	/** Alternative text. */
 	readonly description?: string;
 }
+export interface PptObjectOptions {
+	/** An Office file is embedded for its own application, any other file as a package. */
+	readonly data: Uint8Array;
+	/** Embed the file as a package with this name, whatever its type. */
+	readonly fileName?: string;
+	/** Embed a binary workbook as a chart; its active sheet is the chart. */
+	readonly chart?: boolean;
+	/** Picture shown on the slide: PNG, JPEG, BMP, EMF or placeable WMF. */
+	readonly preview: Uint8Array;
+	readonly showAsIcon?: boolean;
+	readonly bounds: PptShapeBounds;
+	readonly name?: string;
+}
 export interface PptTableOptions {
 	readonly rows: number;
 	readonly columns: number;
@@ -372,6 +388,13 @@ export class PptSlide {
 	addTable(options: PptTableOptions): PptShape {
 		const { rows, columns, name, texts = [] } = options, bounds = { ...options.bounds };
 		return this.#live().add(session => addTable(session, this.persistId, { bounds, rows, columns, name, texts }), { bounds, ...(name === undefined ? {} : { name }) });
+	}
+	/** Embedded and linked objects, sounds and movies on this slide. */
+	get objects(): readonly PptObject[] { return Object.freeze(this.shapes.flatMap(shape => shape.object ?? [])); }
+	/** Embed a file behind a preview picture. */
+	addObject(options: PptObjectOptions): PptShape {
+		const { data, fileName, chart = false, preview, showAsIcon = false, name } = options, bounds = { ...options.bounds };
+		return this.#live().add(session => addObject(session, this.persistId, { data, fileName, chart, preview, icon: showAsIcon, bounds, name }), { bounds, ...(name === undefined ? {} : { name }) });
 	}
 	addConnector(options: PptConnectorOptions): PptShape {
 		const { kind = 'straight', from, to, name, line } = options;
@@ -523,6 +546,7 @@ interface ShapeHost {
 	chain: (found: FoundShape, session: EditSession) => { chain: ReturnType<typeof propertyChain>; scheme?: readonly string[] };
 	discardMirror: () => void;
 	table: () => PptTable | undefined;
+	object: (shape: PptShape) => PptObject | undefined;
 }
 /** A preserved OfficeArt shape. Bounds are exact master units (1/8 point),
  * local to coordinateSpace; absoluteBounds are always in slide space. */
@@ -637,6 +661,8 @@ export class PptShape {
 			setProps(found.shape, new Map([...Array.from({ length: 10 }, (_, i) => [PROP.adjustment + i, undefined] as const), ...adjustmentProps(values)]));
 		});
 	}
+	/** Embedded or linked object, sound or movie that the shape shows. */
+	get object(): PptObject | undefined { return this.#live().object(this); }
 	/** Rows, columns and cells of a table; undefined for other shapes. */
 	get table(): PptTable | undefined { return this.#live().table(); }
 	/** Click action of the whole shape. */
@@ -686,7 +712,7 @@ export class PptDocument extends Ole2DocumentBase {
 		this.#mirrorPolicy = value;
 	}
 	get unsupported(): readonly string[] {
-		return Object.freeze(['embedded-objects', 'charts', ...(this.#current().notesDiagnostic ? ['notes-decoding'] : []),
+		return Object.freeze(['chart-content', ...(this.#current().notesDiagnostic ? ['notes-decoding'] : []),
 			...(this.#current().slides.some(slide => slide.shapes.some(shape => shape.textReference === 'unresolved' && shape.outlineIndex === undefined)) ? ['unresolved-outline-shape-text'] : [])]);
 	}
 	get slides(): readonly PptSlide[] { return this.#list('slides', () => this.#current().slides.map(sheet => this.#slide(sheet))); }
@@ -701,6 +727,14 @@ export class PptDocument extends Ole2DocumentBase {
 		}))));
 	}
 	/** Every entry of the picture store. */
+	/** Slide width and height in master units. Changing it leaves shapes where they are. */
+	get slideSize(): { readonly width: number; readonly height: number } {
+		return readSlideSize(this.#readSession().document);
+	}
+	set slideSize(value: { readonly width: number; readonly height: number }) {
+		const { width, height } = value;
+		this.#apply('slide size', session => setSlideSize(session, width, height));
+	}
 	get pictures(): readonly PptPicture[] {
 		return this.#list('pictures', () => pictureEntries(this.#readSession().document).map((_entry, i) => this.#handle(`picture:${i + 1}`, () => new PptPicture(i + 1,
 			() => {
@@ -741,7 +775,7 @@ export class PptDocument extends Ole2DocumentBase {
 	#unreachable(session: EditSession): Set<number> {
 		// Deleted slides keep their entry in the persist directory of earlier saves.
 		const live = new Set<number>([...this.#current().slides.map(slide => slide.persistId), ...[0, 1, 2].flatMap(kind => listEntries(session.document, kind).map(entry => entry.persistId))]);
-		const removed = new Set<number>();
+		const removed = new Set<number>(unusedStorages(session));
 		for (const id of session.pkg.directory.keys()) {
 			const type = session.pkg.object(id).type;
 			if ((type === 0x03ee || (type === 0x03f0 && !listMasters(session.pkg).some(master => master.persistId === id))) && !live.has(id)) removed.add(id);
@@ -1059,6 +1093,19 @@ export class PptDocument extends Ole2DocumentBase {
 					try { master = findShape(session.read(sheet.persistId), masterId).shape; break; } catch { /* another master owns the shape */ }
 				}
 				return { chain: propertyChain(found.shape, session.document, master), ...(scheme ? { scheme } : {}) };
+			},
+			object: shape => {
+				if (!host.view((found, session) => objectOf(session.document, found.shape))) return undefined;
+				const node = (found: FoundShape, session: EditSession) => objectOf(session.document, found.shape) ?? refuse('Shape has no object');
+				return this.#handle(`object:${persistId}:${shapeId}`, () => new PptObject(shape, {
+					info: () => host.view((found, session) => describeObject(node(found, session))),
+					file: () => host.view((found, session) => readObjectFile(session, node(found, session))),
+					setPath: path => edit('Object', (found, session) => setObjectPath(session, found.shape, path)),
+					replace: (data, { name, preview }) => edit('Object', (found, session) => {
+						replaceObjectFile(session, found.shape, data, name);
+						if (preview) setBlip(session, found.shape, PROP.pictureIndex, addStoredPicture(session, new Uint8Array(preview)));
+					}),
+				}));
 			},
 			table: () => {
 				if (!host.view(found => isTable(found.shape))) return undefined;

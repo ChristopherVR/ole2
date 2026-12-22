@@ -8,7 +8,9 @@ import { PptParseError } from '../record-stream.js';
 import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { allShapes, forgetDrawing, newShapeId, renumberDrawing } from './drawing-ids.js';
+import { rehashed } from './animations.js';
 import { releaseLinks } from './links.js';
+import { copyObjects, releaseObjects } from './objects.js';
 import {
 	entryOf,
 	entryRecords,
@@ -33,7 +35,7 @@ import { encodeText, refuse } from './text-body.js';
 const RT_NAMED_SHOWS = 0x0410;
 const RT_NAMED_SHOW_SLIDES = 0x0412;
 const RT_ANIMATION_COPY = 0x2b0b;
-const RT_ANIMATION_HASH = 0x2b0d;
+const RT_ANIMATION_COPY_HASH = 0x2b0d;
 const MASTER_ATOM = 12;
 const NOTES_REF = 16;
 const FIRST_SLIDE_ID = 256;
@@ -95,18 +97,17 @@ function dropSheet(session: EditSession, document: PptNode, entry: ListEntry): v
 	releasePictures(document, allShapes(drawingOf(sheet)));
 	forgetDrawing(document, sheet);
 	removeEntry(document, entry);
+	// PowerPoint rejects a list that is there but empty.
+	if (!childOf(entry.list, RT.SlidePersistAtom)) document.children = document.children!.filter((node) => node !== entry.list);
 	session.remove(entry.persistId);
+	releaseObjects(session, allShapes(drawingOf(sheet)));
 	releaseLinks(session, [sheet]);
 }
 
 /** Copy a sheet's tree with identifiers of its own. */
-function cloneSheet(document: PptNode, source: PptNode): PptNode {
+function cloneSheet(session: EditSession, document: PptNode, source: PptNode): PptNode {
 	const copy = cloneNode(source);
-	for (const shape of allShapes(drawingOf(copy))) {
-		const client = childOf(shape, OA.ClientData);
-		if (client && childOf(client, RT.ExternalObjectRefAtom))
-			refuse('Slide has an embedded, linked or media object, which cannot be shared by two slides');
-	}
+	copyObjects(session, allShapes(drawingOf(copy)));
 	const ids = renumberDrawing(document, copy);
 	const moved = (node: PptNode, at: number): void => {
 		const next = ids.get(viewOf(node.data!).getUint32(at, true));
@@ -126,7 +127,10 @@ function cloneSheet(document: PptNode, source: PptNode): PptNode {
 		writeTag(
 			copy,
 			PPT10,
-			records.filter((node) => node.type !== RT_ANIMATION_COPY && node.type !== RT_ANIMATION_HASH),
+			rehashed(
+				copy,
+				records.filter((node) => node.type !== RT_ANIMATION_COPY && node.type !== RT_ANIMATION_COPY_HASH),
+			),
 		);
 	}
 	retainPictures(document, allShapes(drawingOf(copy)));
@@ -137,7 +141,7 @@ export function duplicateSlide(session: EditSession, persistId: number, index: n
 	const document = session.editDocument();
 	const source = entryOf(document, LIST_SLIDES, persistId);
 	const slide = session.read(persistId);
-	const copy = cloneSheet(document, slide);
+	const copy = cloneSheet(session, document, slide);
 	const id = nextId(document, LIST_SLIDES);
 	const copyId = session.create(copy);
 	const records = entryRecords(source).map(cloneNode);
@@ -151,7 +155,7 @@ export function duplicateSlide(session: EditSession, persistId: number, index: n
 	const notes = listEntries(document, LIST_NOTES).find((entry) => notesId && entry.id === notesId);
 	let newNotes = 0;
 	if (notes) {
-		const page = cloneSheet(document, session.read(notes.persistId));
+		const page = cloneSheet(session, document, session.read(notes.persistId));
 		const pageId = session.create(page);
 		newNotes = nextId(document, LIST_NOTES);
 		patched(childOf(page, RT.NotesAtom)!, (view) => view.setUint32(0, id, true));
@@ -299,4 +303,28 @@ export function createNotes(session: EditSession, slidePersistId: number, text: 
 	insertEntry(document, LIST_NOTES, [persistAtom(persistId, id, 0)], listEntries(document, LIST_NOTES).pop());
 	patched(slideAtom(slide), (data) => data.setUint32(NOTES_REF, id, true));
 	return persistId;
+}
+
+const documentData = (document: PptNode): PptNode => {
+	const node = childOf(document, RT.DocumentAtom);
+	if (node?.data?.length !== 40) throw new PptParseError('Invalid DocumentAtom');
+	return node;
+};
+export function readSlideSize(document: PptNode): { readonly width: number; readonly height: number } {
+	const view = viewOf(documentData(document).data!);
+	return Object.freeze({ width: view.getInt32(0, true), height: view.getInt32(4, true) });
+}
+export function setSlideSize(session: EditSession, width: number, height: number): void {
+	checkSlideSize(width, height);
+	const old = readSlideSize(session.document);
+	if (old.width === width && old.height === height) return;
+	patched(documentData(session.editDocument()), (view) => {
+		view.setInt32(0, width, true);
+		view.setInt32(4, height, true);
+		view.setUint16(34, 6, true); // SS_Custom
+	});
+}
+/** PowerPoint's own range is 1 to 56 inches. */
+export function checkSlideSize(width: number, height: number): void {
+	for (const size of [width, height]) if (!Number.isSafeInteger(size) || size < 576 || size > 32256) refuse('Slide size must be between 576 and 32256 master units');
 }

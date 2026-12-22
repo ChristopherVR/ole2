@@ -60,11 +60,11 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - `absoluteBounds` is undefined, and cannot be set, where a group stretches an already turned group unevenly; use `bounds` in group coordinates there.
 - New gradients are linear or rectangular. PowerPoint 16 draws binary pattern fills correctly but lists them as textures.
 - Connectors can be attached to rectangles, diamonds, ellipses, text boxes and pictures; other shapes need a position, because their connection sites are not modelled.
-- Slides with embedded, linked or media objects cannot be duplicated.
+- Embedded objects can be listed, extracted, replaced, added and duplicated, but their preview picture is not redrawn. Slides with linked OLE objects or ActiveX controls cannot be duplicated. Sounds and movies can be replaced or relinked, not inserted.
 - New slides are blank. Freeforms and WordArt cannot be created.
 - Tables whose cells do not form a regular grid are read as groups only. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
 - Common entrance, exit and emphasis effects can be added. Motion paths, effects started by clicking a shape, and other effects are listed and can be retimed or removed but not created. Transition sounds are kept but not editable.
-- Charts, embedded objects and VBA are preserved but not modelled.
+- A chart is an embedded Excel workbook: its cells can be edited, but series, axes and formatting are not modelled, and MS Graph data is only exposed as raw storage. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - Encrypted files cannot produce a model.
 - `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.

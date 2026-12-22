@@ -6,11 +6,12 @@
 
 import { OA } from '../record-types.js';
 import { allShapes, forgetShapes } from './drawing-ids.js';
-import { releaseAnimations } from './animations.js';
+import { rehashed, releaseAnimations } from './animations.js';
 import { releaseLinks } from './links.js';
+import { releaseObjects } from './objects.js';
 import { entryOf, LIST_SLIDES, outlineReference, removeOutlineText } from './outline.js';
 import { releasePictures } from './pictures.js';
-import { PPT10, readTag } from './prog-tags.js';
+import { PPT10, readTag, writeTag } from './prog-tags.js';
 import { childOf, childrenOf, patched, viewOf, walk, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
 import { drawingOf, findShape, shapeIdOf } from './shape-tree.js';
@@ -77,6 +78,8 @@ export function deleteShape(session: EditSession, sheetId: number, shapeId: numb
 	// Later outline texts first, so earlier indexes stay valid.
 	for (const index of outline.sort((a, b) => b - a))
 		removeOutlineText(document, sheet, entryOf(document, LIST_SLIDES, sheetId), index);
+	const animated = readTag(sheet, PPT10);
+	if (animated) writeTag(sheet, PPT10, rehashed(sheet, animated));
 	const drawing = drawingOf(sheet);
 	const solver = childOf(drawing, OA.SolverContainer);
 	if (solver) {
@@ -105,5 +108,6 @@ export function deleteShape(session: EditSession, sheetId: number, shapeId: numb
 	}
 	releasePictures(document, shapes);
 	forgetShapes(document, sheet, shapes.length);
+	releaseObjects(session, shapes);
 	releaseLinks(session, shapes);
 }
