@@ -10,11 +10,11 @@ import {
 	AXIS_LABELS,
 	AXIS_TARGETS,
 	AXIS_TICKS,
+	BAR_SHAPES,
 	axisNodes,
 	chartGroups,
 	dataSeries,
 	EMPTY_CELLS,
-	groupRecord,
 	groupType,
 	LEGEND_POSITIONS,
 	legendNode,
@@ -28,8 +28,9 @@ import {
 	type XlsAxisLabels,
 	type XlsAxisTicks,
 	type XlsChart,
+	type XlsBarShape,
 	type XlsChartAxisName,
-	type XlsChartGrouping,
+	type XlsChartType,
 	type XlsChartLineStyle,
 	type XlsChartLineWeight,
 	type XlsChartMarkerType,
@@ -52,11 +53,10 @@ import { compileFormula } from './legacy-excel-formula-compile.js';
 import { ptgTokens } from './legacy-excel-ptg-rewrite.js';
 import { ByteWriter, needsWide, refuse, viewOf } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';
 import type { XlsCellValue, XlsRange } from './legacy-excel-workbook-types.js';
 
-/** Chart types that can be created. */
-export type XlsNewChartType = 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter';
 
 /** Plain text, or the cell the text comes from: `{ formula: 'Data!$B$1' }`. */
 export type XlsChartTextInput = string | { formula: string };
@@ -69,6 +69,16 @@ export type XlsChartMarkerInput =
 	| { type: XlsChartMarkerType; size?: number; rgb?: string; borderRgb?: string }
 	| null;
 
+export interface XlsChartFontPatch {
+	name?: string;
+	/** In points. */
+	size?: number;
+	bold?: boolean;
+	italic?: boolean;
+	/** Stored as the nearest palette colour. */
+	rgb?: string;
+}
+
 export interface XlsChartPointPatch {
 	fill?: XlsChartFillInput;
 	line?: XlsChartLineInput;
@@ -77,18 +87,27 @@ export interface XlsChartPointPatch {
 	/** Pie and doughnut: distance from the centre, as a percentage. */
 	explosion?: number;
 }
+/** A reference or name, or values to store in the chart itself; `null` leaves a gap. */
+export type XlsChartDataInput = string | readonly (number | string | null)[];
+
 /** Changes to a series. `null` removes a name or the categories. */
 export interface XlsChartSeriesPatch extends XlsChartPointPatch {
 	name?: XlsChartTextInput | null;
-	/** Reference to the values, such as `Data!$B$2:$B$9` or a defined name. */
-	values?: string;
-	/** Reference to the category labels, or to the horizontal values of a scatter chart. */
-	categories?: string | null;
+	/** Reference to the values, such as `Data!$B$2:$B$9` or a defined name, or the values themselves. */
+	values?: XlsChartDataInput;
+	/** Category labels, or the horizontal values of a scatter or bubble chart. */
+	categories?: XlsChartDataInput | null;
+	/** Bubble charts. */
+	bubbleSizes?: XlsChartDataInput;
 	/** Line and scatter charts. */
 	smooth?: boolean;
+	/** Shape of 3-D columns and bars. */
+	shape?: XlsBarShape;
+	/** Bubble charts. */
+	bubble3d?: boolean;
 }
 export interface XlsChartSeriesInput extends XlsChartSeriesPatch {
-	values: string;
+	values: XlsChartDataInput;
 	/** Position in `groups` of the group that shows the series. */
 	group?: number;
 }
@@ -110,20 +129,12 @@ export interface XlsChartAxisPatch {
 	labels?: XlsAxisLabels;
 	majorTicks?: XlsAxisTicks;
 	minorTicks?: XlsAxisTicks;
-	majorGridlines?: boolean;
-	minorGridlines?: boolean;
-	line?: boolean;
-}
-
-export interface XlsChartGroupPatch {
-	/** Column, bar, line and area can replace each other, and so can pie and doughnut. */
-	type?: XlsNewChartType;
-	grouping?: XlsChartGrouping;
-	overlap?: number;
-	gap?: number;
-	firstSliceAngle?: number;
-	holeSize?: number;
-	varyColors?: boolean;
+	/** Whether the lines are drawn, or their format. */
+	majorGridlines?: boolean | XlsChartLineInput;
+	minorGridlines?: boolean | XlsChartLineInput;
+	line?: boolean | XlsChartLineInput;
+	titleFont?: XlsChartFontPatch;
+	labelFont?: XlsChartFontPatch;
 }
 
 export interface XlsChartOptions {
@@ -134,31 +145,33 @@ export interface XlsChartOptions {
 /** Values of a range, by row, for the copy a chart keeps of its data. */
 export type ChartValues = (tab: number, range: XlsRange) => XlsCellValue[];
 
+/** Charts of slices, which have no axes. */
+export const PIES: readonly XlsChartType[] = ['pie', 'doughnut', 'pieOfPie', 'barOfPie'];
 const MAX_POINTS = 32000;
 const MAX_SERIES = 255;
 const TEXT_AUTOMATIC = 0x10 | 0x20;
 const TEXT_DELETED = 0x40;
 
-function check(condition: boolean, reason = 'invalid-chart-value'): asserts condition {
+export function check(condition: boolean, reason = 'invalid-chart-value'): asserts condition {
 	if (!condition) refuse(reason);
 }
-function position<T>(list: readonly T[], value: T): number {
+export function position<T>(list: readonly T[], value: T): number {
 	const index = list.indexOf(value);
 	check(index >= 0);
 	return index;
 }
-const integer = (value: number, low: number, high: number): number => {
+export const integer = (value: number, low: number, high: number): number => {
 	check(Number.isInteger(value) && value >= low && value <= high);
 	return value;
 };
-const flag = (value: boolean): boolean => {
+export const flag = (value: boolean): boolean => {
 	check(typeof value === 'boolean');
 	return value;
 };
 
 /** Order of the records that make up formatting; others follow them. */
-const FORMAT_ORDER: readonly number[] = [
-	0x105f,
+export const FORMAT_ORDER: readonly number[] = [
+	CH.barShape,
 	CH.lineFormat,
 	CH.areaFormat,
 	CH.pieFormat,
@@ -177,23 +190,31 @@ const AXIS_ORDER: readonly number[] = [
 	CH.tick,
 	CH.fontX,
 ];
-const GROUP_ORDER: readonly number[] = [
+export const GROUP_ORDER: readonly number[] = [
 	CH.bar,
 	CH.line,
-	0x1067,
+	CH.barOfPie,
+	CH.barOfPieCustom,
 	CH.pie,
 	CH.area,
 	CH.scatter,
+	CH.radar,
+	CH.radarArea,
+	CH.surface,
 	CH.crtLink,
 	CH.seriesList,
 	CH.chart3d,
 	CH.legend,
+	CH.dropBar,
+	CH.chartLine,
 ];
+/** Records at the end of an axis or group. */
+const LAST_RECORDS: readonly number[] = [CH.endBlock, CH.textProperties, CH.extension];
 const isMarker = ({ rec: { op } }: ChartNode): boolean =>
 	op === CH.startBlock || op === CH.endBlock;
 
 /** Replace the record of the same type, or insert one where the order puts it. */
-function put(list: ChartNode[], item: ChartNode, order: readonly number[]): void {
+export function put(list: ChartNode[], item: ChartNode, order: readonly number[]): void {
 	const { op } = item.rec;
 	const at = list.findIndex((entry) => entry.rec.op === op);
 	if (at >= 0) {
@@ -208,7 +229,7 @@ function put(list: ChartNode[], item: ChartNode, order: readonly number[]): void
 	});
 	list.splice(to, 0, item);
 }
-function drop(list: ChartNode[], test: (item: ChartNode) => boolean): void {
+export function drop(list: ChartNode[], test: (item: ChartNode) => boolean): void {
 	for (let at = list.length - 1; at >= 0; at--) if (test(list[at]!)) list.splice(at, 1);
 }
 
@@ -227,21 +248,21 @@ interface ChartColor {
 }
 export class ChartEditor {
 	readonly body: ChartNode[];
-	readonly #cache: CacheTable[];
-	#cacheChanged = false;
+	protected readonly cache: CacheTable[];
+	protected cacheChanged = false;
 
 	constructor(
-		private readonly editor: XlsWorkbookEditor,
+		protected readonly editor: XlsWorkbookEditor,
 		readonly root: ChartNode[],
 		private readonly values: ChartValues,
 	) {
 		this.body = chartBody(root);
-		this.#cache = readCache(root);
+		this.cache = readCache(root);
 	}
 
 	// --- formatting -----------------------------------------------------------
 
-	#color(rgb: string): ChartColor {
+	protected colorOf(rgb: string): ChartColor {
 		check(typeof rgb === 'string' && /^#?[0-9A-Fa-f]{6}$/.test(rgb), 'invalid-color');
 		const hex = rgb.replace('#', '');
 		const encoded = this.editor.styles.color({ rgb: hex }, 0x4d);
@@ -255,7 +276,7 @@ export class ChartEditor {
 		};
 	}
 
-	#line(input: XlsChartLineInput, old: ChartNode | undefined, more = 0): ChartNode {
+	protected lineRecord(input: XlsChartLineInput, old: ChartNode | undefined, more = 0): ChartNode {
 		const out = new ByteWriter();
 		if (!input) return node(CH.lineFormat, out.u32(0).u16(0).u16(0xffff).u16(9 | more).u16(0x4d));
 		const automatic = !old || (field(old, 8) & 1) !== 0;
@@ -270,7 +291,7 @@ export class ChartEditor {
 					: field(old, 6)
 				: position(LINE_WEIGHTS, input.weight) - 1;
 		if (input.rgb !== undefined) {
-			const color = this.#color(input.rgb);
+			const color = this.colorOf(input.rgb);
 			return node(
 				CH.lineFormat,
 				out.u32(color.value).u16(pattern).u16(weight & 0xffff).u16(more).u16(color.index),
@@ -289,7 +310,7 @@ export class ChartEditor {
 		);
 	}
 
-	#fill(list: ChartNode[], input: XlsChartFillInput, frame: boolean): void {
+	protected fillRecords(list: ChartNode[], input: XlsChartFillInput, frame: boolean): void {
 		drop(list, (item) => item.rec.op === CH.gelFrame);
 		const out = new ByteWriter();
 		const automatic = frame ? 0x4e : 0x4d;
@@ -297,7 +318,7 @@ export class ChartEditor {
 		else if (input.type === 'none') out.u32(0xffffff).u32(0).u16(0).u16(0).u16(0x4e).u16(0x4d);
 		else {
 			check(input.type === undefined || input.type === 'solid');
-			const color = this.#color(input.rgb);
+			const color = this.colorOf(input.rgb);
 			out.u32(color.value).u32(0xffffff).u16(1).u16(0).u16(color.index).u16(9);
 			// The record above can only name a palette colour.
 			if (color.exact !== color.value) put(list, gelFrame(color.exact), FORMAT_ORDER);
@@ -318,8 +339,8 @@ export class ChartEditor {
 		const type = position(MARKERS, input.type);
 		const { size = old ? viewOf(old.rec.data).getUint32(16, true) / 20 : 5 } = input;
 		check(typeof size === 'number' && size >= 2 && size <= 72);
-		const fill = input.rgb === undefined ? undefined : this.#color(input.rgb);
-		const edge = input.borderRgb === undefined ? fill : this.#color(input.borderRgb);
+		const fill = input.rgb === undefined ? undefined : this.colorOf(input.rgb);
+		const edge = input.borderRgb === undefined ? fill : this.colorOf(input.borderRgb);
 		return node(
 			CH.markerFormat,
 			out
@@ -334,17 +355,17 @@ export class ChartEditor {
 	}
 
 	/** `lines` marks a series drawn as a line, `frame` an area that is not a series. */
-	#format(list: ChartNode[], patch: XlsChartPointPatch, { frame = false, lines = false } = {}): void {
+	protected format(list: ChartNode[], patch: XlsChartPointPatch, { frame = false, lines = false } = {}): void {
 		if (patch.fill !== undefined || patch.line !== undefined) {
 			const line = find(list, CH.lineFormat);
 			const input = patch.line?.rgb;
-			const rgb = input === undefined ? patch.line !== null && readLineXml(list) : this.#color(input).hex;
+			const rgb = input === undefined ? patch.line !== null && readLineXml(list) : this.colorOf(input).hex;
 			if (!line || patch.line !== undefined)
-				put(list, this.#line(patch.line ?? null, line), FORMAT_ORDER);
+				put(list, this.lineRecord(patch.line ?? null, line), FORMAT_ORDER);
 			if (!find(list, CH.areaFormat) || patch.fill !== undefined)
-				this.#fill(list, patch.fill ?? null, frame);
+				this.fillRecords(list, patch.fill ?? null, frame);
 			drop(list, isXmlFormat(0));
-			const color = rgb && this.#color(rgb);
+			const color = rgb && this.colorOf(rgb);
 			// An area Excel wrote for a line is unused, but would enter the checksum.
 			if (lines) this.#area(list);
 			const xml = color && color.exact !== color.value && lineXml(list, color.hex);
@@ -352,7 +373,7 @@ export class ChartEditor {
 				let end = list.length;
 				while (end > 0 && list[end - 1]!.rec.op === CH.endBlock) end--;
 				list.splice(end, 0, xml);
-				this.#allowExtensions();
+				this.allowExtensions();
 			}
 		}
 		if (patch.marker !== undefined) {
@@ -361,7 +382,7 @@ export class ChartEditor {
 			// A line has no area to fill, so the exact fill is that of the markers.
 			drop(list, (item) => item.rec.op === CH.gelFrame);
 			const rgb = patch.marker?.rgb;
-			const color = rgb === undefined ? undefined : this.#color(rgb);
+			const color = rgb === undefined ? undefined : this.colorOf(rgb);
 			if (color && color.exact !== color.value) put(list, gelFrame(color.exact), FORMAT_ORDER);
 		}
 		if (patch.explosion !== undefined)
@@ -372,8 +393,8 @@ export class ChartEditor {
 			);
 		// The three records only occur together.
 		if (!frame && (find(list, CH.lineFormat) || find(list, CH.pieFormat))) {
-			if (!find(list, CH.lineFormat)) put(list, this.#line(null, undefined), FORMAT_ORDER);
-			if (!find(list, CH.areaFormat)) this.#fill(list, null, false);
+			if (!find(list, CH.lineFormat)) put(list, this.lineRecord(null, undefined), FORMAT_ORDER);
+			if (!find(list, CH.areaFormat)) this.fillRecords(list, null, false);
 			if (!find(list, CH.pieFormat)) put(list, node(CH.pieFormat, [0, 0]), FORMAT_ORDER);
 		}
 	}
@@ -400,13 +421,13 @@ export class ChartEditor {
 			list.splice(last + 1, 0, frame);
 		}
 		frame.children ??= [];
-		this.#format(frame.children, { fill, line }, { frame: true });
+		this.format(frame.children, { fill, line }, { frame: true });
 	}
 
 	// --- references and texts -------------------------------------------------
 
 	/** Tokens of a chart reference: absolute areas on sheets of this workbook, or a name. */
-	#reference(text: string): Uint8Array {
+	protected referenceOf(text: string): Uint8Array {
 		check(typeof text === 'string', 'invalid-chart-reference');
 		const { references } = this.editor;
 		const { rgce, extra } = compileFormula(text, references, { kind: 'name' });
@@ -436,7 +457,7 @@ export class ChartEditor {
 	}
 
 	/** Current values of a reference. A name must stand for cells to have any. */
-	#points(rgce: Uint8Array, followed = false): XlsCellValue[] {
+	protected pointsOf(rgce: Uint8Array, followed = false): XlsCellValue[] {
 		const { references, stream } = this.editor;
 		const xtis = references.xtis();
 		const view = viewOf(rgce);
@@ -448,7 +469,7 @@ export class ChartEditor {
 				const data = entry && stream.globals[entry.at]!.data;
 				if (!data || followed) return [];
 				const start = 15 + data[3]! * (data[14]! & 1 ? 2 : 1);
-				return this.#points(data.slice(start, start + viewOf(data).getUint16(4, true)), true);
+				return this.pointsOf(data.slice(start, start + viewOf(data).getUint16(4, true)), true);
 			}
 			if (base !== 0x3a && base !== 0x3b) {
 				if (![0x29, 0x10, 0x15].includes(base)) return [];
@@ -469,7 +490,7 @@ export class ChartEditor {
 		return out;
 	}
 
-	#setText(item: ChartNode, input: XlsChartTextInput | null): void {
+	protected setText(item: ChartNode, input: XlsChartTextInput | null): void {
 		const list = (item.children ??= []);
 		const old = referenceNode(item, 0);
 		const at = old ? list.indexOf(old) : refuse('chart-layout-not-supported');
@@ -478,9 +499,8 @@ export class ChartEditor {
 		let rgce = new Uint8Array();
 		if (typeof input === 'string') text = input;
 		else if (input) {
-			rgce = new Uint8Array(this.#reference(input.formula));
-			const value = this.#points(rgce)[0] ?? '';
-			text = (typeof value === 'object' ? value.error : String(value)).slice(0, 255);
+			rgce = new Uint8Array(this.referenceOf(input.formula));
+			text = cellText(this.pointsOf(rgce)[0] ?? null);
 		}
 		check(typeof text === 'string' && text.length <= 255 && !text.includes('\u0000'), 'invalid-chart-text');
 		list.splice(
@@ -496,18 +516,18 @@ export class ChartEditor {
 		if (input === null) {
 			drop(this.body, (item) => item === old);
 			// Excel titles a chart of one series by itself unless a deleted title says not to.
-			if (dataSeries(this.body).length <= 1) this.#addTitle(this.#title(1, true));
+			if (dataSeries(this.body).length <= 1) this.addTitle(this.newTitle(1, true));
 			return;
 		}
 		if (old) this.#retitle(old, input);
 		else {
-			const title = this.#title(1, false);
-			this.#setText(title, input);
-			this.#addTitle(title);
+			const title = this.newTitle(1, false);
+			this.setText(title, input);
+			this.addTitle(title);
 		}
 	}
 
-	#addTitle(title: ChartNode): void {
+	protected addTitle(title: ChartNode): void {
 		const list = this.body;
 		const before = [CH.axisParent, CH.layout, 0x08a7, CH.dataTable] as number[];
 		const last = list.map((item) => before.includes(item.rec.op)).lastIndexOf(true);
@@ -518,18 +538,18 @@ export class ChartEditor {
 	#retitle(title: ChartNode, input: XlsChartTextInput): void {
 		if (field(title, 24) & TEXT_DELETED) {
 			// Only a marker: it has neither position nor font.
-			const fresh = this.#title(textTarget(title)!, false);
+			const fresh = this.newTitle(textTarget(title)!, false);
 			title.rec = fresh.rec;
 			title.children = fresh.children;
 		}
-		this.#setText(title, input);
+		this.setText(title, input);
 		setField(title, 24, field(title, 24) & ~TEXT_AUTOMATIC);
 		// Both describe the characters of the old text.
 		drop(title.children!, ({ rec: { op } }) => op === CH.richText || op === CH.textRuns);
 	}
 
 	/** `Text` for a title: centred, automatic colour, at its default place. */
-	#title(target: number, deleted: boolean): ChartNode {
+	protected newTitle(target: number, deleted: boolean): ChartNode {
 		const flags = 0x01 | 0x80 | (deleted ? TEXT_DELETED | TEXT_AUTOMATIC : 0);
 		const { index } = this.editor.styles.font(0, { size: target === 1 ? 12 : 10, bold: true });
 		const data = new ByteWriter()
@@ -595,17 +615,17 @@ export class ChartEditor {
 			[positionNode(2, 2), reference(0, 0)],
 		);
 		const frame = node(CH.frame, [0, 0, 3, 0], []);
-		this.#format(frame.children!, { fill: null, line: null }, { frame: true });
+		this.format(frame.children!, { fill: null, line: null }, { frame: true });
 		put(
 			group.children,
 			node(CH.legend, data, [legendPosition(), text, frame, legendLayout(type, 1)]),
 			GROUP_ORDER,
 		);
-		this.#allowExtensions();
+		this.allowExtensions();
 	}
 
 	/** Extension records of charts need the record that announces them. */
-	#allowExtensions(): void {
+	protected allowExtensions(): void {
 		if (find(this.root, 0x0850)) return;
 		const ranges: [number, number][] = [
 			[0x0850, 0x085a],
@@ -616,6 +636,20 @@ export class ChartEditor {
 		const out = new ByteWriter().u16(0x0850).u16(0).u8(0x0e).u8(0x0e).u16(ranges.length);
 		for (const [first, last] of ranges) out.u16(first).u16(last);
 		this.root.splice(1, 0, node(0x0850, out));
+	}
+
+	/** A copy of the `Tick` data of an axis, or the default. */
+	#tick(list: readonly ChartNode[]): Uint8Array {
+		const old = find(list, CH.tick)?.rec.data.slice();
+		check(!old || old.length >= 30, 'malformed-records');
+		return (
+			old ??
+			new ByteWriter().u8(2).u8(0).u8(3).u8(1).bytes(new Uint8Array(20)).u16(0x23).u16(0x4d).u16(0).done()
+		);
+	}
+
+	axisNames(): XlsChartAxisName[] {
+		return axisNodes(this.body).map((item) => item.name);
 	}
 
 	setAxis(name: XlsChartAxisName, patch: XlsChartAxisPatch): void {
@@ -633,30 +667,39 @@ export class ChartEditor {
 		}
 		const { labels, majorTicks, minorTicks } = patch;
 		if (labels !== undefined || majorTicks !== undefined || minorTicks !== undefined) {
-			const old = find(list, CH.tick);
-			const data =
-				old?.rec.data.slice() ??
-				new ByteWriter().u8(2).u8(0).u8(3).u8(1).bytes(new Uint8Array(20)).u16(0x23).u16(0x4d).u16(0).done();
-			check(data.length >= 30, 'malformed-records');
+			const data = this.#tick(list);
 			if (majorTicks !== undefined) data[0] = position(AXIS_TICKS, majorTicks);
 			if (minorTicks !== undefined) data[1] = position(AXIS_TICKS, minorTicks);
 			if (labels !== undefined) data[2] = position(AXIS_LABELS, labels);
 			put(list, node(CH.tick, data), AXIS_ORDER);
 		}
-		if (patch.line !== undefined) this.#axisLine(list, 0, flag(patch.line));
-		if (patch.majorGridlines !== undefined) this.#axisLine(list, 1, flag(patch.majorGridlines));
-		if (patch.minorGridlines !== undefined) this.#axisLine(list, 2, flag(patch.minorGridlines));
+		if (patch.line !== undefined) this.axisLine(list, 0, patch.line);
+		if (patch.majorGridlines !== undefined) this.axisLine(list, 1, patch.majorGridlines);
+		if (patch.minorGridlines !== undefined) this.axisLine(list, 2, patch.minorGridlines);
+		if (patch.labelFont) this.axisFont(list, patch.labelFont);
+		if (patch.titleFont) {
+			const title = titleNode(axis.parent.children, AXIS_TARGETS[axis.type]!);
+			check(!!title, 'title-not-found');
+			this.textFont(title, patch.titleFont);
+		}
 	}
 
 	/** The axis line (0) or gridlines (1 major, 2 minor): an `AxisLine` and the `LineFormat` after it. */
-	#axisLine(list: ChartNode[], part: number, shown: boolean): void {
+	protected axisLine(list: ChartNode[], part: number, input: boolean | XlsChartLineInput): void {
+		const shown = input !== false;
+		const own = typeof input === 'boolean' ? undefined : input;
 		const at = list.findIndex((item) => item.rec.op === CH.axisLine && field(item, 0) === part);
 		const old = at >= 0 && list[at + 1]?.rec.op === CH.lineFormat ? list[at + 1] : undefined;
-		if (old && shown && field(old, 4) !== 5) return;
+		if (own === undefined) check(typeof input === 'boolean');
+		if (old && own === undefined && shown && field(old, 4) !== 5) return;
+		const kept = old && own && own.rgb === undefined ? readLineXml([old, ...list], part) : undefined;
 		if (at >= 0) list.splice(at, old ? 2 : 1);
 		drop(list, isXmlFormat(part));
 		if (!shown && part) return;
-		const line = shown ? this.#line(null, undefined, part ? 0 : 4) : this.#line({ style: 'none' }, undefined);
+		const more = part ? 0 : 4;
+		const line = !shown
+			? this.lineRecord({ style: 'none' }, undefined)
+			: this.lineRecord(own ?? null, own ? old : undefined, more);
 		let to = -1;
 		list.forEach((item, i) => {
 			if (item.rec.op === CH.axisLine && field(item, 0) < part)
@@ -671,6 +714,78 @@ export class ChartEditor {
 			while (to > 0 && isMarker(list[to - 1]!)) to--;
 		}
 		list.splice(to, 0, node(CH.axisLine, [part, 0]), line);
+		this.exactLine(list, line, own?.rgb ?? kept, part);
+	}
+
+	/** Add the exact colour of a line whose record can only name a palette colour. */
+	protected exactLine(list: ChartNode[], line: ChartNode, rgb: string | undefined, part: number): void {
+		drop(list, isXmlFormat(part));
+		const color = rgb === undefined ? undefined : this.colorOf(rgb);
+		const xml = color && color.exact !== color.value && lineXml([line], color.hex, part);
+		if (!xml) return;
+		// `TextPropsStream` and `CrtMlFrt` come after the streams of lines.
+		let end = list.length;
+		while (end > 0 && LAST_RECORDS.includes(list[end - 1]!.rec.op)) end--;
+		list.splice(end, 0, xml);
+		this.allowExtensions();
+	}
+
+	/** `FontX` index of a changed font; the record counts fonts from 1. */
+	#fontRecord(list: readonly ChartNode[] | undefined, patch: XlsChartFontPatch): ChartNode {
+		const old = field(find(list, CH.fontX), 0) || 1;
+		const { name, size, bold, italic } = patch;
+		const font = Object.fromEntries(
+			Object.entries({ name, size, bold, italic }).filter(([, value]) => value !== undefined),
+		);
+		const { index } = this.editor.styles.font(old <= 4 ? old - 1 : old, font);
+		return node(CH.fontX, new ByteWriter().u16(index < 4 ? index + 1 : index));
+	}
+
+	/** Font and colour of a `Text`. */
+	protected textFont(item: ChartNode, patch: XlsChartFontPatch): void {
+		const list = (item.children ??= []);
+		put(list, this.#fontRecord(list, patch), [CH.position, CH.fontX]);
+		if (patch.rgb !== undefined) {
+			const color = this.colorOf(patch.rgb);
+			setField(item, 4, color.value & 0xffff);
+			setField(item, 6, color.value >>> 16);
+			setField(item, 26, color.index);
+			setField(item, 24, field(item, 24) & ~1);
+		}
+		drop(list, ({ rec: { op } }) => op === CH.textProperties || op === CH.richText || op === CH.textRuns);
+	}
+
+	protected axisFont(list: ChartNode[], patch: XlsChartFontPatch): void {
+		put(list, this.#fontRecord(list, patch), AXIS_ORDER);
+		if (patch.rgb !== undefined) {
+			const color = this.colorOf(patch.rgb);
+			const data = this.#tick(list);
+			const view = viewOf(data);
+			view.setUint32(4, color.value, true);
+			view.setUint16(24, view.getUint16(24, true) & ~1, true);
+			view.setUint16(26, color.index, true);
+			put(list, node(CH.tick, data), AXIS_ORDER);
+		}
+		drop(list, ({ rec: { op } }) => op === CH.textProperties);
+	}
+
+	/** Changes the font of the title, the legend or the data table. */
+	setFont(part: 'title' | 'legend' | 'dataTable', patch: XlsChartFontPatch): void {
+		if (part === 'title') {
+			const title = titleNode(this.body, 1);
+			check(!!title && !(field(title, 24) & TEXT_DELETED), 'title-not-found');
+			this.textFont(title, patch);
+			return;
+		}
+		check(part === 'legend' || part === 'dataTable');
+		const legend =
+			part === 'legend'
+				? legendNode(this.body)?.node
+				: find(find(this.body, CH.dataTable)?.children, CH.legend);
+		const text = find(legend?.children, CH.text);
+		check(!!legend && !!text, part === 'legend' ? 'legend-not-found' : 'data-table-not-found');
+		this.textFont(text, patch);
+		drop(legend.children!, ({ rec: { op } }) => op === CH.textProperties);
 	}
 
 	#scale(list: ChartNode[], patch: XlsChartAxisPatch): void {
@@ -741,60 +856,11 @@ export class ChartEditor {
 		if (input === null) drop(list, (item) => item === old);
 		else if (old) this.#retitle(old, input);
 		else {
-			const title = this.#title(target, false);
-			this.#setText(title, input);
+			const title = this.newTitle(target, false);
+			this.setText(title, input);
 			const last = list.map(({ rec: { op } }) => op === CH.axis || op === CH.text).lastIndexOf(true);
 			list.splice(last + 1, 0, title);
 		}
-	}
-
-	setGroup(index: number, patch: XlsChartGroupPatch): void {
-		const group = chartGroups(this.body)[index]?.node;
-		const old = group && groupType(group);
-		const kind = group && groupRecord(group);
-		check(!!group && !!old && !!kind, 'chart-group-not-found');
-		const type = patch.type ?? old.type;
-		const grouping = patch.grouping ?? (patch.type === undefined ? old.grouping : 'standard');
-		const stacked = position(['standard', 'stacked', 'percent'], grouping);
-		const stack = [0, 1, 3][stacked]!;
-		const families: readonly string[][] = [
-			['column', 'bar', 'line', 'area'],
-			['pie', 'doughnut'],
-			['scatter'],
-		];
-		if (type !== old.type && !families.some((all) => all.includes(type) && all.includes(old.type)))
-			refuse('chart-type-change-not-supported');
-		const { overlap, gap, firstSliceAngle, holeSize, varyColors } = patch;
-		const bars = type === 'column' || type === 'bar';
-		const wasBars = old.type === 'column' || old.type === 'bar';
-		check(bars || (overlap === undefined && gap === undefined), 'not-a-bar-chart');
-		check(families[1]!.includes(type) || firstSliceAngle === undefined, 'not-a-pie-chart');
-		check(type === 'doughnut' || holeSize === undefined, 'not-a-doughnut-chart');
-		check(!stacked || families[0]!.includes(type), 'grouping-not-supported');
-		// Shadows and leader lines keep their bits.
-		if (bars) {
-			const flags = wasBars ? field(kind, 4) & ~7 : 0;
-			const covers =
-				overlap ??
-				(wasBars && grouping === old.grouping ? undefined : stacked ? 100 : 0);
-			const stored = covers === undefined ? field(kind, 0) : -integer(covers, -100, 100) & 0xffff;
-			kind.rec = node(
-				CH.bar,
-				new ByteWriter()
-					.u16(stored)
-					.u16(gap === undefined ? (wasBars ? field(kind, 2) : 150) : integer(gap, 0, 500))
-					.u16(flags | (type === 'bar' ? 1 : 0) | (stack << 1)),
-			).rec;
-		} else if (type === 'line' || type === 'area') {
-			const flags = type === old.type ? field(kind, 0) & ~3 : 0;
-			kind.rec = node(type === 'line' ? CH.line : CH.area, new ByteWriter().u16(flags | stack)).rec;
-		} else if (type === 'pie' || type === 'doughnut') {
-			const hole = type === 'pie' ? 0 : integer(holeSize ?? (field(kind, 2) || 50), 10, 90);
-			const angle = firstSliceAngle === undefined ? field(kind, 0) : integer(firstSliceAngle, 0, 360);
-			kind.rec = node(CH.pie, new ByteWriter().u16(angle).u16(hole).u16(field(kind, 4))).rec;
-		}
-		if (varyColors !== undefined)
-			setField(group, 16, (field(group, 16) & ~1) | (flag(varyColors) ? 1 : 0));
 	}
 
 	setOptions({ emptyCells, visibleOnly }: XlsChartOptions): void {
@@ -807,12 +873,12 @@ export class ChartEditor {
 
 	// --- series ---------------------------------------------------------------
 
-	#series(index: number): ChartNode {
+	protected seriesAt(index: number): ChartNode {
 		return dataSeries(this.body)[index] ?? refuse('chart-series-not-found');
 	}
 
 	/** The formatting record of a series (`point` 0xffff) or one of its points. */
-	#dataFormat(item: ChartNode, point: number): ChartNode {
+	protected dataFormat(item: ChartNode, point: number): ChartNode {
 		const list = item.children!;
 		const formats = findAll(list, CH.dataFormat);
 		const own = formats.find((entry) => field(entry, 0) === point);
@@ -838,87 +904,166 @@ export class ChartEditor {
 	}
 
 	/** The series of a pivot chart follow its pivot table. */
-	#ownData(): void {
+	protected ownData(): void {
 		const pivot = [...this.root, ...this.body].some(
 			({ rec: { op } }) => op === CH.pivotReference || op === CH.pivotLink,
 		);
 		check(!pivot, 'pivot-chart');
 	}
 
+	/** Type of the group a series belongs to. */
+	protected typeOf(item: ChartNode): XlsChartType | undefined {
+		const group = chartGroups(this.body)[field(find(item.children, CH.seriesToGroup), 0)];
+		return group && groupType(group.node)?.type;
+	}
+
 	/** Whether a series is drawn as a line with markers; the others have a fill instead. */
 	#drawsLines(item: ChartNode, patch: XlsChartPointPatch): boolean {
-		const group = chartGroups(this.body)[field(find(item.children, CH.seriesToGroup), 0)];
-		const type = group && groupType(group.node)?.type;
+		const type = this.typeOf(item);
 		const lines = type === 'line' || type === 'scatter' || type === 'radar';
 		check(lines || patch.marker === undefined, 'series-has-no-markers');
 		check(!lines || patch.fill === undefined, 'series-has-no-fill');
-		check(patch.explosion === undefined || type === 'pie' || type === 'doughnut', 'not-a-pie-chart');
+		check(patch.explosion === undefined || PIES.includes(type!), 'not-a-pie-chart');
 		return lines;
 	}
 
 	setSeries(index: number, patch: XlsChartSeriesPatch): void {
-		const item = this.#series(index);
-		const { name, values, categories, smooth, fill, line, marker, explosion } = patch;
-		if (name !== undefined) this.#setText(item, name);
-		if (values !== undefined) this.#setData(item, 1, values);
-		if (categories !== undefined) this.#setData(item, 2, categories);
+		const item = this.seriesAt(index);
+		const { name, values, categories, bubbleSizes, smooth, fill, line, marker, explosion } = patch;
+		const { shape, bubble3d } = patch;
+		const type = this.typeOf(item);
+		if (name !== undefined) this.setText(item, name);
+		if (values !== undefined) this.setData(item, 1, values);
+		if (categories !== undefined) this.setData(item, 2, categories);
+		if (bubbleSizes !== undefined) {
+			check(type === 'bubble', 'not-a-bubble-chart');
+			this.setData(item, 3, bubbleSizes);
+		}
+		if (shape !== undefined) {
+			const group = chartGroups(this.body)[field(find(item.children, CH.seriesToGroup), 0)];
+			const solid = !!find(group?.node.children, CH.chart3d) && (type === 'column' || type === 'bar');
+			check(solid, 'not-a-3-d-bar-chart');
+			const index = position(BAR_SHAPES, shape);
+			const { children } = this.dataFormat(item, 0xffff);
+			put(children!, node(CH.barShape, [index & 1, index >> 1]), FORMAT_ORDER);
+		}
+		check(bubble3d === undefined || type === 'bubble', 'not-a-bubble-chart');
 		const lines = this.#drawsLines(item, patch);
 		check(lines || smooth === undefined, 'series-has-no-line');
 		const formatted = [fill, line, marker, explosion].some((value) => value !== undefined);
-		if (formatted || smooth !== undefined) {
-			const { children } = this.#dataFormat(item, 0xffff);
-			this.#format(children!, { fill, line, marker, explosion }, { lines });
-			if (smooth !== undefined) {
-				const old = field(find(children, CH.seriesFormat), 0);
-				const next = (old & ~1) | (flag(smooth) ? 1 : 0);
-				put(children!, node(CH.seriesFormat, new ByteWriter().u16(next)), FORMAT_ORDER);
-			}
+		if (formatted || smooth !== undefined || bubble3d !== undefined) {
+			const { children } = this.dataFormat(item, 0xffff);
+			this.format(children!, { fill, line, marker, explosion }, { lines });
+			if (smooth !== undefined)
+				this.#seriesFlag(children!, 1, smooth);
+			if (bubble3d !== undefined) this.#seriesFlag(children!, 2, bubble3d);
 		}
 	}
 
+	#seriesFlag(list: ChartNode[], mask: number, on: boolean): void {
+		const old = field(find(list, CH.seriesFormat), 0);
+		const next = (old & ~mask) | (flag(on) ? mask : 0);
+		put(list, node(CH.seriesFormat, new ByteWriter().u16(next)), FORMAT_ORDER);
+	}
+
 	setPoint(index: number, point: number, patch: XlsChartPointPatch): void {
-		const item = this.#series(index);
+		const item = this.seriesAt(index);
 		integer(point, 0, 31999);
 		const { fill, line, marker, explosion } = patch;
 		const lines = this.#drawsLines(item, patch);
-		const { children } = this.#dataFormat(item, point);
-		this.#format(children!, { fill, line, marker, explosion }, { lines });
+		const { children } = this.dataFormat(item, point);
+		this.format(children!, { fill, line, marker, explosion }, { lines });
 	}
 
-	#setData(item: ChartNode, id: 1 | 2, text: string | null): void {
-		check(id === 2 || typeof text === 'string', 'invalid-chart-reference');
-		this.#ownData();
+	/** Data of one part of a series: 1 values, 2 categories, 3 bubble sizes. */
+	protected setData(item: ChartNode, id: 1 | 2 | 3, input: XlsChartDataInput | null): void {
+		check(id === 2 || typeof input === 'string' || Array.isArray(input), 'invalid-chart-reference');
+		this.ownData();
 		const list = item.children!;
 		const old = referenceNode(item, id);
 		check(!!old, 'chart-layout-not-supported');
-		const rgce = text === null ? new Uint8Array() : this.#reference(text);
-		const points = text === null ? [] : this.#points(rgce);
-		const next = reference(id, rgce.length ? 2 : 0, rgce);
+		const literal = input !== null && typeof input !== 'string';
+		const rgce = input === null || literal ? new Uint8Array() : this.referenceOf(input as string);
+		const points = literal ? literalPoints(input, id === 2) : input === null ? [] : this.pointsOf(rgce);
+		const next = reference(id, rgce.length ? 2 : literal || id === 3 ? 1 : 0, rgce);
 		// The number format stays with the axis unless the chart follows its cells.
 		setField(next, 2, field(old, 2));
 		setField(next, 4, field(old, 4));
 		list[list.indexOf(old)] = next;
+		this.store(item, id, points);
+	}
+
+	/** Keep the points of a series with the chart, and their number with the series. */
+	protected store(item: ChartNode, id: 1 | 2 | 3, points: readonly XlsCellValue[]): void {
 		const series = findAll(this.body, CH.series).indexOf(item);
-		const table = this.#cache[id]!;
+		const table = this.cache[id]!;
 		table.delete(series);
 		const cached = points.flatMap((value, i): [number, XlsCellValue][] =>
 			value === null ? [] : [[i, value]],
 		);
 		if (cached.length) table.set(series, new Map(cached));
-		setField(item, id === 1 ? 6 : 4, points.length);
+		setField(item, id === 1 ? 6 : id === 2 ? 4 : 10, points.length);
 		if (id === 2) setField(item, 0, points.some((value) => typeof value === 'string') ? 3 : 1);
-		this.#cacheChanged = true;
+		this.cacheChanged = true;
+	}
+
+	/** Read all referenced cells again, for the values and texts the chart keeps of them. */
+	refresh(): void {
+		const current = (rgce: Uint8Array): XlsCellValue[] | undefined => {
+			try {
+				return this.pointsOf(rgce);
+			} catch (error) {
+				// Cells of other workbooks, and references that broke, keep what is stored.
+				if (error instanceof UnsupportedOle2EditError) return undefined;
+				throw error;
+			}
+		};
+		const linked = (item: ChartNode, id: number): Uint8Array | undefined => {
+			const data = referenceNode(item, id)?.rec.data;
+			return data && data[1] === 2 && data.length > 8 ? data.subarray(8) : undefined;
+		};
+		const text = (item: ChartNode): void => {
+			const rgce = linked(item, 0);
+			const value = rgce && current(rgce)?.[0];
+			if (value === undefined) return;
+			const list = item.children!;
+			const at = list.indexOf(referenceNode(item, 0)!) + 1;
+			const next = seriesText(cellText(value));
+			if (list[at]?.rec.op === CH.seriesText) list[at] = next;
+			else list.splice(at, 0, next);
+		};
+		const texts = (list: readonly ChartNode[]): void => {
+			for (const item of list) {
+				if (item.rec.op === CH.text) text(item);
+				if (item.children && item.rec.op !== CH.series) texts(item.children);
+			}
+		};
+		texts(this.body);
+		for (const item of findAll(this.body, CH.series)) {
+			const own = !find(item.children, CH.seriesParent);
+			if (own) text(item);
+			for (const id of own ? ([1, 2, 3] as const) : ([1, 2] as const)) {
+				const rgce = linked(item, id);
+				const points = rgce && current(rgce);
+				if (!points?.length) continue;
+				this.store(item, id, points);
+				const bars = own ? undefined : find(item.children, CH.errorBars);
+				if (!bars) continue;
+				// Error bars count their lengths here, along either axis.
+				setField(item, 4, 1);
+				setField(item, 6, points.length);
+				if (bars.rec.data.length >= 14) setField(bars, 12, points.length);
+			}
+		}
 	}
 
 	addSeries(input: XlsChartSeriesInput): number {
-		this.#ownData();
+		this.ownData();
 		const all = findAll(this.body, CH.series);
 		check(all.length < MAX_SERIES, 'chart-series-limit');
 		const { group = 0, ...patch } = input;
 		const target = chartGroups(this.body)[group];
 		check(!!target, 'chart-group-not-found');
-		// Excel cannot save a bubble series without sizes.
-		check(groupType(target!.node)?.type !== 'bubble', 'bubble-series-not-supported');
 		check(patch.values !== undefined, 'invalid-chart-reference');
 		const order = 1 + Math.max(-1, ...dataSeries(this.body).map((item) => {
 			const format = find(item.children, CH.dataFormat);
@@ -947,24 +1092,34 @@ export class ChartEditor {
 			: list.map(({ rec: { op } }) => op === 0x00a0 || op === 0x1064 || op === CH.frame).lastIndexOf(true);
 		list.splice(at + 1, 0, item);
 		const index = dataSeries(list).indexOf(item);
+		// Excel cannot save a bubble series without sizes.
+		if (this.typeOf(item) === 'bubble' && patch.bubbleSizes === undefined)
+			this.setData(item, 3, Array<number>(Math.max(1, field(item, 6))).fill(1));
 		this.setSeries(index, patch);
 		return index;
 	}
 
 	/** Remove a series with its trend line, error bars and labels, and close the gap in every index. */
 	removeSeries(index: number): void {
-		this.#ownData();
-		const item = this.#series(index);
+		this.ownData();
+		const item = this.seriesAt(index);
 		check(dataSeries(this.body).length > 1, 'last-chart-series');
+		const order = this.#order(item, findAll(this.body, CH.series).indexOf(item));
+		this.removeEntries([item], order);
+		// The one series left would give the chart its name as title.
+		if (!titleNode(this.body, 1)) this.setTitle(null);
+	}
+
+	/** Remove `Series` records and what refers to them. Series plotted after `order` move up. */
+	protected removeEntries(items: readonly ChartNode[], order = 0xffff): void {
 		const all = findAll(this.body, CH.series);
-		const at = all.indexOf(item);
-		const gone = new Set([at]);
+		const gone = new Set(items.map((item) => all.indexOf(item)));
 		all.forEach((entry, i) => {
-			if (field(find(entry.children, CH.seriesParent), 0) === at + 1) gone.add(i);
+			const parent = field(find(entry.children, CH.seriesParent), 0);
+			if (parent && gone.has(parent - 1)) gone.add(i);
 		});
 		const next = (i: number): number | undefined =>
 			gone.has(i) ? undefined : i - [...gone].filter((other) => other < i).length;
-		const order = this.#order(item, at);
 		drop(this.body, (entry) => gone.has(all.indexOf(entry)));
 		// A label is a `Text`, which later versions wrap in records of their own.
 		for (const text of findAll(this.body, CH.text)) {
@@ -996,7 +1151,7 @@ export class ChartEditor {
 			for (const i of kept) out.u16(i + 1);
 			list.rec.data = out.done();
 		}
-		for (const table of this.#cache) {
+		for (const table of this.cache) {
 			const moved = [...table].flatMap(([series, points]): [number, Map<number, XlsCellValue>][] => {
 				const to = next(series);
 				return to === undefined ? [] : [[to, points]];
@@ -1004,9 +1159,7 @@ export class ChartEditor {
 			table.clear();
 			for (const [series, points] of moved) table.set(series, points);
 		}
-		// The one series left would give the chart its name as title.
-		if (!titleNode(this.body, 1)) this.setTitle(null);
-		this.#cacheChanged = true;
+		this.cacheChanged = true;
 	}
 
 	#order(item: ChartNode, fallback: number): number {
@@ -1019,7 +1172,7 @@ export class ChartEditor {
 	/** The changed records. */
 	finish(): ChartNode[] {
 		balanceBlocks(this.root);
-		if (this.#cacheChanged) this.#writeCache();
+		if (this.cacheChanged) this.#writeCache();
 		return this.root;
 	}
 
@@ -1034,7 +1187,7 @@ export class ChartEditor {
 		const out: ChartNode[] = [];
 		for (const id of [2, 1, 3]) {
 			out.push(node(CH.cacheIndex, new ByteWriter().u16(id)));
-			const cells = [...this.#cache[id]!].flatMap(([series, points]) =>
+			const cells = [...this.cache[id]!].flatMap(([series, points]) =>
 				[...points].map(([row, value]) => ({ row, series, value })),
 			);
 			cells.sort((a, b) => a.row - b.row || a.series - b.series);
@@ -1116,6 +1269,18 @@ function gelFrame(color: number): ChartNode {
 	const out = new ByteWriter().u16((properties.length << 4) | 3).u16(0xf00b).u32(properties.length * 6);
 	for (const [id, value] of properties) out.u16(id).u32(value);
 	return node(CH.gelFrame, out.u16(0x0003).u16(0xf122).u32(0));
+}
+
+const cellText = (value: XlsCellValue): string =>
+	(value === null ? '' : typeof value === 'object' ? value.error : String(value)).slice(0, 255);
+
+function literalPoints(input: XlsChartDataInput, texts: boolean): XlsCellValue[] {
+	check(Array.isArray(input) && input.length > 0 && input.length <= MAX_POINTS, 'invalid-chart-value');
+	return Array.from(input, (value) => {
+		const text = texts && typeof value === 'string' && value.length <= 255;
+		check(value === null || text || (typeof value === 'number' && Number.isFinite(value)));
+		return value;
+	});
 }
 
 function cacheCell(row: number, series: number, value: XlsCellValue): ChartNode {

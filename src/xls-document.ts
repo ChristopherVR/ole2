@@ -26,7 +26,7 @@ import { setExternalCells } from './legacy-excel-external-books.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
-import { addChartNode, chartSheetWriter, XlsChartNode, type XlsChartInput } from './xls-charts.js';
+import { addChartNode, chartSheetWriter, refreshCharts, XlsChartNode, type XlsChartInput } from './xls-charts.js';
 import { addPictureNode, XlsPictureNode, type XlsNewObjectInput } from './xls-objects.js';
 
 export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
@@ -37,7 +37,7 @@ export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
 export {
- XlsChartNode, type XlsChartAxisPatch, type XlsChartFillInput, type XlsChartGroupPatch, type XlsChartInput, type XlsChartLineInput, type XlsChartMarkerInput,
+ XlsChartNode, type XlsChartAxisPatch, type XlsChartDataInput, type XlsChartFillInput, type XlsChartFontPatch, type XlsChartLabelsInput, type XlsChartView3dPatch, type XlsErrorBarsInput, type XlsTrendlineInput, type XlsChartGroupPatch, type XlsChartInput, type XlsChartLineInput, type XlsChartMarkerInput,
  type XlsChartOptions, type XlsChartPointPatch, type XlsChartSeriesInput, type XlsChartSeriesPatch, type XlsChartTextInput, type XlsNewChartType,
 } from './xls-charts.js';
 export { XlsPictureNode, type XlsNewObjectInput, type XlsObjectInput } from './xls-objects.js';
@@ -508,6 +508,8 @@ export class XlsDocument extends Ole2DocumentBase {
   const at = index ?? this.#model.sheets.length;
   return this.#insertSheet(name, at, chartSheetWriter(this, name, at, chart), sheet => sheet.charts[0]?.series.length === chart.series.length);
  }
+ /** Reads the cells of every chart again. Charts keep the values they were made with until then, or until Excel opens the file. */
+ refreshCharts(): void { refreshCharts(this); }
  #insertSheet(name: string, at: number, apply: (editor: XlsWorkbookEditor) => void, check: (sheet: XlsSheet) => boolean): XlsSheetNode {
   const count = this.#model.sheets.length;
   let node: XlsSheetNode | undefined;

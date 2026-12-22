@@ -54,7 +54,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Data validation and conditional format formulas cannot refer to other sheets. New rules cannot be named presets of Excel 2007 such as "above average"; write them as `expression` rules. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
 - The definition of pivot tables is read, and `updatePivotTable` changes their source range and whether Excel refreshes them on opening. Their fields, filters and formats are preserved but cannot be changed, and their cells are not recalculated until Excel refreshes them.
 - Shapes other than pictures and charts, and VBA, are listed as unsupported rather than decoded, and are preserved.
-- Charts: trend lines, error bars, data labels, data tables, drop lines, up and down bars and 3-D settings are named in `chart.unsupported` and preserved. Bubble, radar, surface and pie-of-pie charts and combinations of chart types can be edited but not created.
+- Charts: shapes inside a chart are named in `chart.unsupported` and preserved. Bar, bubble, surface and 3-D charts cannot be combined with other types, and the series of pivot charts cannot be changed.
 - Pictures in a group can be read and replaced, but not moved or removed on their own. Embedded objects, linked images and the cropping, rotation and colour effects of pictures cannot be created or changed. Picture sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
 - `createXls` always starts from Arial 10 and the standard palette; the default font of a new workbook cannot be chosen.
 

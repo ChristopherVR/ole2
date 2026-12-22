@@ -47,6 +47,19 @@ export type {
 	XlsChartLineWeight,
 	XlsChartMarker,
 	XlsChartMarkerType,
+	XlsBarShape,
+	XlsChartDataTable,
+	XlsChartErrorBars,
+	XlsChartFont,
+	XlsChartGroupLine,
+	XlsChartLabels,
+	XlsChartSplit,
+	XlsChartTrendline,
+	XlsChartUpDownBars,
+	XlsChartView3d,
+	XlsErrorBarType,
+	XlsLabelPosition,
+	XlsTrendlineType,
 	XlsChartSeries,
 	XlsChartText,
 	XlsChartType,
@@ -157,6 +170,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 			formulas: globals.context,
 			numberFormats: globals.numberFormats,
 			palette: globals.palette,
+			fonts: globals.fonts,
 		});
 
 	if (!biff5) {

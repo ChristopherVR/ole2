@@ -217,7 +217,7 @@ logo.remove();
 ```ts
 const chart = sheet.insertChart(
   {
-    type: 'column', // or 'bar', 'line', 'area', 'pie', 'doughnut', 'scatter'
+    type: 'column', // or 'bar', 'line', 'area', 'pie', 'scatter', 'bubble', 'radar', …
     grouping: 'stacked', // or 'standard' (default), 'percent'
     title: 'Sales by month', // or { formula: 'Data!$A$1' }
     legend: 'bottom', // 'right' by default, null for none
@@ -239,6 +239,13 @@ chart.setSeries(0, { marker: { type: 'circle', size: 7, rgb: '336699' }, smooth:
 chart.addSeries({ name: 'Third', values: 'Data!$C$2:$C$5' });
 chart.removeSeries(2);
 chart.setArea('plot', { fill: { type: 'none' } });
+chart.addTrendline(0, { type: 'linear', forward: 1, showEquation: true });
+chart.setErrorBars(0, 'y', { type: 'percent', amount: 5 }); // null removes them
+chart.setSeries(1, { labels: { value: true, position: 'above' } });
+chart.setPoint(1, 0, { labels: { text: 'First' } });
+chart.setSeries(1, { type: 'column', secondary: true }); // a combined chart
+chart.setDataTable({ legendKeys: false });
+document.refreshCharts(); // read changed cells again
 chart.place({ row: 8 });
 
 for (const item of sheet.charts) {
@@ -257,10 +264,11 @@ chart.remove();
 ```
 
 - References name their sheet and are stored as absolute. A defined name or a union such as `(Data!$B$2:$B$3,Data!$B$7)` works too. In a scatter chart `categories` are the horizontal values.
-- `series[].values.cache` holds the values stored with the chart. They are written when a series is set and do not follow later cell edits; Excel updates them when it opens the file.
-- Charts made of several groups, with or without secondary axes, can be read and edited (`groups`, `secondaryValue`). New charts have one group.
-- Column, bar, line and area can be turned into each other, and so can pie and doughnut. Bubble, radar, surface and pie-of-pie charts can be read, and their titles, series, axes and formatting changed, but not created. A bubble chart cannot get more series, since bubble sizes are read-only.
-- Trend lines, error bars, data labels, data tables, drop lines, up and down bars, 3-D settings and shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them.
+- `series[].values.cache` holds the values stored with the chart. They do not follow later cell edits until `chart.refresh()` or `document.refreshCharts()`; Excel also updates them when it opens the file. Instead of a reference, `values`, `categories` and `bubbleSizes` take an array of literal values.
+- Every type of Excel 97-2003 can be created and turned into the others: also `bubble`, `radar`, `filledRadar`, `surface`, `pieOfPie`, `barOfPie`, and `stock` for three or four series (high, low, close, with the opening price first). A stock chart is stored, and read back, as a line chart with `highLowLines` and `upDownBars`. `options: { view3d: {} }` makes a 3-D chart.
+- A series with a `type` or `secondary: true` of its own makes a combined chart. Column, line and area share axes; a type that cannot share them moves to the free axes. Bar, bubble, surface and 3-D charts cannot be combined (`chart-types-cannot-be-combined`).
+- As in Excel, trend lines and error bars are lost when a chart gets a type that cannot show them.
+- Shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them.
 - Fills, marker interiors and the lines of line and scatter charts keep any colour. Marker borders, and borders around a filled area, get the nearest palette colour. Formatting that only Excel 2007 and later know, such as a gradient or shadow, is replaced by the plain formatting of an element once that element is formatted here.
 
 ## Sheets and names

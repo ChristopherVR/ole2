@@ -243,7 +243,6 @@ describe('XLS charts', () => {
 			[() => chart.setSeries(4, { name: 'x' }), 'chart-series-not-found'],
 			[() => chart.setSeries(0, { fill: { rgb: 'red' } }), 'invalid-color'],
 			[() => chart.removeSeries(0), 'last-chart-series'],
-			[() => chart.setGroup(0, { type: 'pie' }), 'chart-type-change-not-supported'],
 			[() => chart.setAxis('secondaryValue', { min: 1 }), 'axis-not-found'],
 			[() => chart.setAxis('value', { min: 5, max: 1 }), 'invalid-chart-value'],
 			[() => chart.setAxis('category', { min: 5 }), 'not-a-value-axis'],
@@ -251,7 +250,7 @@ describe('XLS charts', () => {
 			[() => pie.setGroup(0, { holeSize: 30 }), 'not-a-doughnut-chart'],
 			[() => chart.setTitle('x'.repeat(256)), 'invalid-chart-text'],
 			[() => document.sheets[1]!.insertChart({ type: 'column', series: [] }, at), 'chart-needs-series'],
-			[() => document.sheets[1]!.insertChart({ type: 'radar' as 'line', series: [series('B')] }, at), 'chart-type-not-supported'],
+			[() => document.sheets[1]!.insertChart({ type: 'funnel' as 'line', series: [series('B')] }, at), 'chart-type-not-supported'],
 			[() => document.addChartSheet('Data', { type: 'line', series: [series('B')] }), 'duplicate-sheet-name'],
 		];
 		for (const [run, reason] of cases) expect(run, reason).toThrow(reason);

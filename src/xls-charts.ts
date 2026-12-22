@@ -1,15 +1,21 @@
 /** Handles for charts, on worksheets and as chart sheets. */
 import type {
-	ChartEditor,
 	ChartValues,
 	XlsChartAxisPatch,
-	XlsChartGroupPatch,
+	XlsChartFontPatch,
 	XlsChartOptions,
 	XlsChartPointPatch,
-	XlsChartSeriesInput,
-	XlsChartSeriesPatch,
 	XlsChartTextInput,
 } from './legacy-excel-chart-edit.js';
+import type {
+	ChartPartsEditor,
+	XlsChartFullPointPatch,
+	XlsChartFullSeriesInput,
+	XlsChartFullSeriesPatch,
+	XlsErrorBarsInput,
+	XlsTrendlineInput,
+} from './legacy-excel-chart-parts-edit.js';
+import type { XlsChartGroupPatch } from './legacy-excel-chart-type-edit.js';
 import {
 	addChartSheet,
 	editChart,
@@ -21,7 +27,9 @@ import type {
 	XlsChart,
 	XlsChartAxisName,
 	XlsChartAxis,
+	XlsChartDataTable,
 	XlsChartGroup,
+	XlsChartGrouping,
 	XlsChartSeries,
 	XlsChartText,
 	XlsChartType,
@@ -36,17 +44,23 @@ import { detach, recordsOf, streamOf, type XlsNewObjectInput } from './xls-objec
 
 export type {
 	XlsChartAxisPatch,
+	XlsChartDataInput,
 	XlsChartFillInput,
-	XlsChartGroupPatch,
+	XlsChartFontPatch,
 	XlsChartLineInput,
 	XlsChartMarkerInput,
 	XlsChartOptions,
-	XlsChartPointPatch,
-	XlsChartSeriesInput,
-	XlsChartSeriesPatch,
 	XlsChartTextInput,
-	XlsNewChartType,
 } from './legacy-excel-chart-edit.js';
+export type {
+	XlsChartFullPointPatch as XlsChartPointPatch,
+	XlsChartFullSeriesInput as XlsChartSeriesInput,
+	XlsChartFullSeriesPatch as XlsChartSeriesPatch,
+	XlsChartLabelsInput,
+	XlsErrorBarsInput,
+	XlsTrendlineInput,
+} from './legacy-excel-chart-parts-edit.js';
+export type { XlsChartGroupPatch, XlsChartView3dPatch, XlsNewChartType } from './legacy-excel-chart-type-edit.js';
 export type { XlsChartInput } from './legacy-excel-chart-objects.js';
 
 /** A chart. Reads are snapshots; every change commits one document revision. */
@@ -61,7 +75,7 @@ export class XlsChartNode {
 		this.id = id;
 		Object.freeze(this);
 	}
-	#edit(apply: (chart: ChartEditor) => void): void {
+	#edit(apply: (chart: ChartPartsEditor) => void): void {
 		const document = this.#document, tab = this.#sheet.index, { id } = this;
 		// Refuse a handle of a removed chart before anything runs.
 		void this.snapshot;
@@ -103,12 +117,14 @@ export class XlsChartNode {
 	setAxis(axis: XlsChartAxisName, patch: XlsChartAxisPatch): void { const own = structuredClone(patch); this.#edit((chart) => chart.setAxis(axis, own)); }
 	/** Changes the type, stacking or proportions of a chart group. */
 	setGroup(index: number, patch: XlsChartGroupPatch): void { const own = structuredClone(patch); this.#edit((chart) => chart.setGroup(index, own)); }
+	/** Gives all series one type. `setGroup` changes one group of a combined chart. */
+	setType(type: XlsChartType, grouping?: XlsChartGrouping): void { this.#edit((chart) => chart.setType(type, grouping)); }
 	/** Changes the data, name or formatting of a series by its position in `series`. */
-	setSeries(index: number, patch: XlsChartSeriesPatch): void { const own = structuredClone(patch); this.#edit((chart) => chart.setSeries(index, own)); }
+	setSeries(index: number, patch: XlsChartFullSeriesPatch): void { const own = structuredClone(patch); this.#edit((chart) => chart.setSeries(index, own)); }
 	/** Formats one point of a series, such as a slice of a pie. */
-	setPoint(series: number, point: number, patch: XlsChartPointPatch): void { const own = structuredClone(patch); this.#edit((chart) => chart.setPoint(series, point, own)); }
+	setPoint(series: number, point: number, patch: XlsChartFullPointPatch): void { const own = structuredClone(patch); this.#edit((chart) => chart.setPoint(series, point, own)); }
 	/** Adds a series after the others and returns its position. */
-	addSeries(series: XlsChartSeriesInput): number {
+	addSeries(series: XlsChartFullSeriesInput): number {
 		const own = structuredClone(series);
 		let index = 0;
 		this.#edit((chart) => { index = chart.addSeries(own); });
@@ -116,8 +132,27 @@ export class XlsChartNode {
 	}
 	/** Removes a series with its trend lines, error bars and labels. The last one cannot be removed. */
 	removeSeries(index: number): void { this.#edit((chart) => chart.removeSeries(index)); }
-	/** Formats the background and border of the whole chart or of the plot area. */
-	setArea(part: 'chart' | 'plot', patch: Pick<XlsChartPointPatch, 'fill' | 'line'>): void { const own = structuredClone(patch); this.#edit((chart) => chart.setArea(part, own)); }
+	/** Formats the background and border of the whole chart, the plot area, or the walls and floor of a 3-D chart. */
+	setArea(part: 'chart' | 'plot' | 'walls' | 'floor', patch: Pick<XlsChartPointPatch, 'fill' | 'line'>): void {
+		const own = structuredClone(patch);
+		this.#edit((chart) => part === 'walls' || part === 'floor' ? chart.setSurface(part, own) : chart.setArea(part, own));
+	}
+	setFont(part: 'title' | 'legend' | 'dataTable', font: XlsChartFontPatch): void { const own = structuredClone(font); this.#edit((chart) => chart.setFont(part, own)); }
+	/** Adds a trend line to a series and returns its position in `trendlines`. */
+	addTrendline(series: number, trendline: XlsTrendlineInput): number {
+		const own = structuredClone(trendline);
+		let index = 0;
+		this.#edit((chart) => { index = chart.addTrendline(series, own); });
+		return index;
+	}
+	setTrendline(series: number, index: number, patch: XlsTrendlineInput): void { const own = structuredClone(patch); this.#edit((chart) => chart.setTrendline(series, index, own)); }
+	removeTrendline(series: number, index: number): void { this.#edit((chart) => chart.removeTrendline(series, index)); }
+	/** Adds, changes or, with `null`, removes the error bars of a series along one axis. */
+	setErrorBars(series: number, axis: 'x' | 'y', input: XlsErrorBarsInput | null): void { const own = structuredClone(input); this.#edit((chart) => chart.setErrorBars(series, axis, own)); }
+	/** Shows the values in a table below the plot area. `null` removes it. */
+	setDataTable(input: Partial<XlsChartDataTable> | null): void { const own = structuredClone(input); this.#edit((chart) => chart.setDataTable(own)); }
+	/** Reads the referenced cells again, for the values and texts stored with the chart. */
+	refresh(): void { this.#edit((chart) => chart.refresh()); }
 	setOptions(options: XlsChartOptions): void { const own = structuredClone(options); this.#edit((chart) => chart.setOptions(own)); }
 	/** Moves, resizes or relabels a chart on a worksheet. What `input` leaves out stays. */
 	place(input: XlsObjectInput): void {
@@ -135,6 +170,16 @@ export class XlsChartNode {
 }
 
 const valuesOf = (document: XlsDocument): ChartValues => (tab, range) => document.rangeValues(tab, range);
+
+/** Used by `XlsDocument.refreshCharts`. */
+export function refreshCharts(document: XlsDocument): void {
+	const values = valuesOf(document);
+	for (const { index: tab, charts } of document.sheets)
+		if (charts.length)
+			document.editRules(tab, 'charts', (editor) => {
+				for (const { id } of charts) editChart(editor, tab, id, values, (chart) => chart.refresh());
+			});
+}
 
 /** Used by `XlsSheetNode.insertChart`. */
 export function addChartNode(document: XlsDocument, sheet: XlsSheetNode, input: XlsChartInput, position: XlsNewObjectInput): XlsChartNode {

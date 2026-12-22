@@ -1,0 +1,253 @@
+/**
+ * Formatting, texts and data references of chart elements, and their types.
+ *
+ * @module legacy-excel-chart-format-read
+ */
+import { readLineXml } from './legacy-excel-chart-line-xml.js';
+import type { XlsChartErrorBars, XlsChartLabels, XlsChartTrendline } from './legacy-excel-chart-parts-read.js';
+import { CH, field, find, findAll, nodeData, readSeriesText, type ChartNode } from './legacy-excel-chart-records.js';
+import { viewOf } from './legacy-excel-stream-model.js';
+import { decodeFormulaBounded, type PtgContext } from './legacy-excel-workbook-ptg.js';
+import type { XlsCellValue, XlsFont } from './legacy-excel-workbook-types.js';
+
+/** Text of a title or series name. `formula` is the cell it comes from. */
+export interface XlsChartText {
+	text: string;
+	formula?: string;
+}
+
+/** Data of a series: a reference such as `Data!$B$2:$B$9`, and the values stored with the chart. */
+export interface XlsChartData {
+	/** Missing for values typed into the chart. */
+	formula?: string;
+	/** Values Excel last plotted. They change when Excel opens the file, not when a cell is edited here. */
+	cache: XlsCellValue[];
+}
+
+export interface XlsChartFill {
+	type: 'none' | 'solid' | 'gradient' | 'pattern' | 'picture';
+	/** `RRGGBB` */
+	rgb?: string;
+}
+export type XlsChartLineStyle =
+	| 'solid'
+	| 'dash'
+	| 'dot'
+	| 'dashDot'
+	| 'dashDotDot'
+	| 'none'
+	| 'darkGray'
+	| 'mediumGray'
+	| 'lightGray';
+export type XlsChartLineWeight = 'hairline' | 'thin' | 'medium' | 'thick';
+export interface XlsChartLine {
+	style: XlsChartLineStyle;
+	weight: XlsChartLineWeight;
+	rgb?: string;
+}
+export type XlsChartMarkerType =
+	| 'none'
+	| 'square'
+	| 'diamond'
+	| 'triangle'
+	| 'x'
+	| 'star'
+	| 'shortBar'
+	| 'longBar'
+	| 'circle'
+	| 'plus';
+export interface XlsChartMarker {
+	type: XlsChartMarkerType;
+	/** In points. */
+	size: number;
+	/** Interior; missing when it is not filled. */
+	rgb?: string;
+	borderRgb?: string;
+}
+
+/** `ToMax`: cut off where the shape of the largest value would be as thin. */
+export type XlsBarShape = 'box' | 'cylinder' | 'cone' | 'pyramid' | 'coneToMax' | 'pyramidToMax';
+export const BAR_SHAPES: readonly XlsBarShape[] = ['box', 'cylinder', 'pyramid', 'cone', 'pyramidToMax', 'coneToMax'];
+
+export interface XlsChartPoint {
+	/** Position in the series, from 0. */
+	index: number;
+	fill?: XlsChartFill;
+	line?: XlsChartLine;
+	marker?: XlsChartMarker;
+	explosion?: number;
+	labels?: XlsChartLabels;
+}
+
+export interface XlsChartSeries {
+	/** Missing for a series Excel names itself (`Series1`). */
+	name?: XlsChartText;
+	/** Position of its chart group in `groups`. */
+	group: number;
+	/** Plot order, from 0. */
+	order: number;
+	/** Values; the vertical values of a scatter or bubble chart. */
+	values: XlsChartData;
+	/** Category labels; the horizontal values of a scatter or bubble chart. */
+	categories?: XlsChartData;
+	bubbleSizes?: XlsChartData;
+	/** Formatting is missing where it is automatic. */
+	fill?: XlsChartFill;
+	line?: XlsChartLine;
+	marker?: XlsChartMarker;
+	smooth: boolean;
+	/** Distance of pie slices from the centre, as a percentage. */
+	explosion?: number;
+	/** Shape of 3-D columns and bars. */
+	shape?: XlsBarShape;
+	/** Whether bubbles look like balls. */
+	bubble3d?: boolean;
+	labels?: XlsChartLabels;
+	trendlines?: XlsChartTrendline[];
+	/** Error bars along the value axis, and along the horizontal axis of a scatter or bubble chart. */
+	errorBars?: { y?: XlsChartErrorBars; x?: XlsChartErrorBars };
+	/** Points with formatting or labels of their own, such as the slices of a pie. */
+	points?: XlsChartPoint[];
+}
+
+export interface XlsChartAreaFormat {
+	fill?: XlsChartFill;
+	line?: XlsChartLine;
+}
+
+export const LINE_STYLES: readonly XlsChartLineStyle[] = [
+	'solid',
+	'dash',
+	'dot',
+	'dashDot',
+	'dashDotDot',
+	'none',
+	'darkGray',
+	'mediumGray',
+	'lightGray',
+];
+/** By `we + 1`. */
+export const LINE_WEIGHTS: readonly XlsChartLineWeight[] = ['hairline', 'thin', 'medium', 'thick'];
+export const MARKERS: readonly XlsChartMarkerType[] = [
+	'none',
+	'square',
+	'diamond',
+	'triangle',
+	'x',
+	'star',
+	'shortBar',
+	'longBar',
+	'circle',
+	'plus',
+];
+export interface ChartContext {
+	formulas: PtgContext;
+	numberFormats: ReadonlyMap<number, string>;
+	palette: readonly string[];
+	fonts: readonly XlsFont[];
+	/** Cached points that may still be read from the file; a tiny file can claim very many. */
+	budget: { points: number; work: number };
+}
+
+const rgbAt = (data: Uint8Array, at: number): string =>
+	[0, 1, 2].map((i) => (data[at + i] ?? 0).toString(16).padStart(2, '0')).join('').toUpperCase();
+
+export function readFill(list: readonly ChartNode[] | undefined): XlsChartFill | undefined {
+	const area = find(list, CH.areaFormat);
+	if (!area || area.rec.data.length < 16 || field(area, 10) & 1) return undefined;
+	const pattern = field(area, 8);
+	if (pattern === 0) return { type: 'none' };
+	const gel = find(list, CH.gelFrame);
+	const properties = gel && fillProperties(nodeData(gel));
+	if (properties) {
+		const { type: kind, color } = properties;
+		// msofillSolid, msofillPattern, msofillTexture, msofillPicture, then the shaded kinds.
+		if (kind === 1) return { type: 'pattern', rgb: rgbAt(area.rec.data, 0) };
+		if (kind === 2 || kind === 3) return { type: 'picture' };
+		if (kind >= 4) return { type: 'gradient', rgb: rgbAt(area.rec.data, 0) };
+		if (color !== undefined) return { type: 'solid', rgb: color };
+	}
+	return { type: pattern === 1 ? 'solid' : 'pattern', rgb: rgbAt(area.rec.data, 0) };
+}
+
+/** Fill type and plain colour of the property table in a `GelFrame`. */
+export function fillProperties(data: Uint8Array): { type: number; color?: string } | undefined {
+	if (data.length < 8) return undefined;
+	const view = viewOf(data);
+	const count = view.getUint16(0, true) >> 4;
+	const out: { type: number; color?: string } = { type: 0 };
+	for (let i = 0, at = 8; i < count && at + 6 <= data.length; i++, at += 6) {
+		const id = view.getUint16(at, true) & 0x3fff;
+		if (id === 0x0180) out.type = view.getUint32(at + 2, true);
+		// The top byte marks palette indexes, scheme and system colours; 2 is a plain colour too.
+		if (id === 0x0181 && (data[at + 5]! & ~0x02) === 0) out.color = rgbAt(data, at + 2);
+	}
+	return out;
+}
+
+export function readLine(list: readonly ChartNode[] | undefined, context = 0): XlsChartLine | undefined {
+	const item = find(list, CH.lineFormat);
+	const data = item?.rec.data;
+	if (!item || !data || data.length < 12 || field(item, 8) & 1) return undefined;
+	const style = LINE_STYLES[field(item, 4)] ?? 'solid';
+	const weight = LINE_WEIGHTS[(field(item, 6) + 1) & 0xffff] ?? 'thin';
+	return { style, weight, ...(style === 'none' ? {} : { rgb: readLineXml(list, context) ?? rgbAt(data, 0) }) };
+}
+
+export function readMarker(item: ChartNode | undefined): XlsChartMarker | undefined {
+	const data = item?.rec.data;
+	if (!item || !data || data.length < 20) return undefined;
+	const flags = field(item, 10);
+	if (flags & 1) return undefined;
+	const type = MARKERS[field(item, 8)] ?? 'none';
+	return {
+		type,
+		size: viewOf(data).getUint32(16, true) / 20,
+		...(type === 'none' || flags & 0x10 ? {} : { rgb: rgbAt(data, 4) }),
+		...(type === 'none' || flags & 0x20 ? {} : { borderRgb: rgbAt(data, 0) }),
+	};
+}
+
+export const areaFormat = (frame: ChartNode | undefined): XlsChartAreaFormat => {
+	const fill = readFill(frame?.children);
+	const line = readLine(frame?.children);
+	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}) };
+};
+
+/** `BRAI` of one part of a series or label: 0 name, 1 values, 2 categories, 3 bubble sizes. */
+export const referenceNode = (item: ChartNode, id: number): ChartNode | undefined =>
+	findAll(item.children, CH.reference).find((entry) => entry.rec.data[0] === id);
+
+export function formulaOf(item: ChartNode | undefined, context: ChartContext): string | undefined {
+	const data = item?.rec.data;
+	if (!item || !data || data[1] !== 2 || data.length <= 8) return undefined;
+	const { budget, formulas } = context;
+	const result = decodeFormulaBounded(
+		data.subarray(8, 8 + field(item, 6)),
+		new Uint8Array(),
+		formulas,
+		{ row: 0, col: 0 },
+		{ maxChars: 8192, work: Math.min(budget.work, 32768) },
+	);
+	budget.work = Math.max(0, budget.work - result.work);
+	return result.text;
+}
+
+export function readText(item: ChartNode, context: ChartContext): XlsChartText | undefined {
+	const list = item.children ?? [];
+	const reference = referenceNode(item, 0);
+	const at = reference ? list.indexOf(reference) : -1;
+	const next = at < 0 ? undefined : list[at + 1];
+	const text = readSeriesText(next?.rec.op === CH.seriesText ? next : undefined);
+	const formula = formulaOf(reference, context);
+	if (text === undefined && formula === undefined) return undefined;
+	return { text: text ?? '', ...(formula === undefined ? {} : { formula }) };
+}
+
+export function pointList(points: ReadonlyMap<number, XlsCellValue>, { budget }: ChartContext): XlsCellValue[] {
+	let length = 0;
+	for (const index of points.keys()) length = Math.max(length, index + 1);
+	if (length > budget.points) return [];
+	budget.points -= length;
+	return Array.from({ length }, (_, i) => points.get(i) ?? null);
+}
