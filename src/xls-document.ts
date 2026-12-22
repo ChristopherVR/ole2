@@ -31,8 +31,8 @@ import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy
 import { addChartNode, chartSheetWriter, refreshCharts, XlsChartNode, type XlsChartInput } from './xls-charts.js';
 import { addPictureNode, XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsPictureInput } from './xls-objects.js';
 import {
- addConnectorNode, addGroupNode, addShapeNode, addWordArtNode, XlsShapeNode,
- type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewShapeInput, type XlsNewWordArtInput,
+ addConnectorNode, addGroupNode, addFreeformNode, addShapeNode, addWordArtNode, XlsShapeNode,
+ type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
 } from './xls-shapes.js';
 
 export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
@@ -52,7 +52,7 @@ export {
  type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch,
 } from './xls-controls.js';
 export {
- XlsShapeNode, xlsShapeTypes, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewShapeInput, type XlsNewWordArtInput,
+ XlsShapeNode, xlsShapeTypes, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
  type XlsShapeFillInput, type XlsShapeFormatInput, type XlsShapeInput, type XlsShapeLineInput, type XlsShapeTextInput, type XlsWordArtInput,
 } from './xls-shapes.js';
 
@@ -222,6 +222,8 @@ export class XlsSheetNode {
  insertPicture(image: XlsImageSource, position: XlsPictureInput & { row: number; col: number }): XlsPictureNode { return addPictureNode(this.document, this, image, position); }
  /** Autoshapes, lines, connectors, text boxes, WordArt and groups, in drawing order. */
  get shapes(): readonly XlsShapeNode[] { return Object.freeze(this.document.sheetObjects(this.index).shapes.map(item => new XlsShapeNode(this.document, this, item.id))); }
+ /** Draws an outline of lines and curves; coordinates are points unless `width` and `height` scale them. */
+ insertFreeform(path: XlsShapePathInput, input: XlsNewFreeformInput): XlsShapeNode { return addFreeformNode(this.document, this, path, input); }
  /** Adds a preset shape such as `rectangle`, or a `textBox`. `xlsShapeTypes()` lists the presets. */
  insertShape(type: string, input: XlsNewShapeInput): XlsShapeNode { return addShapeNode(this.document, this, type, input); }
  /** Adds text drawn as a picture. */

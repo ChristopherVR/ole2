@@ -10,12 +10,12 @@
 import { createXls } from '@christophervr/ole2';
 
 const workbook = createXls(); // one empty sheet, `Sheet1`
-const book = createXls({ sheets: ['Orders', 'Settings'], date1904: false });
+const book = createXls({ sheets: ['Orders', 'Settings'], date1904: false, font: { name: 'Calibri', size: 11 } });
 book.sheets[0].setCell(0, 0, 'Item');
 const bytes = book.serialize();
 ```
 
-`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font and the standard palette. Everything below works on it as on an opened file.
+`createXls` returns an `XlsDocument` with empty worksheets, the standard palette and Arial 10 as the default font, or the one `font` names. Everything below works on it as on an opened file.
 
 ## Reading
 
@@ -237,6 +237,7 @@ const box = sheet.insertShape('roundedRectangle', {
 const note = sheet.insertShape('textBox', { row: 2, col: 6, width: 100, height: 40, text: { formula: 'Data!$A$1' } });
 const arrow = sheet.insertConnector('elbow', { shapeId: box.id, site: 3 }, { shapeId: note.id, site: 1 }, { line: { end: { type: 'triangle' } } });
 sheet.insertConnector('line', { row: 8, col: 1 }, { row: 8, col: 6, offsetX: 20 });
+sheet.insertFreeform({ steps: [{ move: [0, 0] }, { line: [60, 20] }, { curve: [70, 30, 40, 50, 0, 40] }, { close: true }] }, { row: 14, col: 1 });
 sheet.insertWordArt('Draft', { row: 10, col: 1, type: 'textWave1', size: 48, fill: { color: { rgb: 'C00000' } } });
 
 box.text = 'Begin';
@@ -254,14 +255,15 @@ for (const shape of sheet.shapes) {
   shape.type; // preset, such as 'rectangle'
   shape.text;
   shape.bounds; // points from the corner of the sheet, before rotation
+  shape.connectionSites; // points where connectors can hold on, by site number
   shape.snapshot; // fill, line, text, adjustments, connections, members, ...
 }
 note.remove();
 ```
 
-- `xlsShapeTypes()` lists the presets of `insertShape`, `xlsWordArtTypes()` those of `insertWordArt`. Freeform outlines are read and formatted, but not created, and their points are not changed.
+- `xlsShapeTypes()` lists the presets of `insertShape`, `xlsWordArtTypes()` those of `insertWordArt`. `insertFreeform` draws an outline of moves, lines, cubic Bezier curves and closed parts in points, or in a space of `width` by `height` that is stretched over the shape. `shape.snapshot.path` reads it and `shape.setPath` replaces it; outlines with arcs or formulas have no `path`.
 - A `fill` is a `color`, a `gradient`, a `pattern` with `color` and `backColor`, or a `picture`; `opacity` and `visible` apply to each. Colours are `rgb`, or `index` for an entry of the workbook's palette.
-- Connection sites count counterclockwise from the top: four for rectangles, text boxes, pictures and diamonds, eight for ellipses. Sites of other outlines are unknown here (`connection-sites-unknown`). Connectors in a group, or turned ones, do not follow a moved shape.
+- `shape.connectionSites` lists where connectors can hold on; the index is the `site`. Rectangles, text boxes, pictures and diamonds have four, counterclockwise from the top, and every preset has its own. The sites of freeforms, WordArt, groups and presets with moved handles are unknown here (`connection-sites-unknown`). Connectors in a group, or turned ones, do not follow a moved shape.
 - Text that comes from a cell shows the value the cell has when the link is set, until Excel updates it. The link is a formula: it follows renamed sheets.
 - Excel 2007 and later store a second copy of a shape beside the records and prefer it. Formatting a shape here removes that copy, and with it effects that only those versions know, such as a glow.
 - Excel 16 shows WordArt as a shape with a text effect of the same form.

@@ -4,6 +4,7 @@ import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { isPicture, pictureIndex, readStoredPicture, type XlsPicture, type XlsPictureFormat } from './legacy-excel-object-read.js';
 import type { XlsObjectInput } from './legacy-excel-object-edit.js';
 import { adjustPicture, insertPicture, replacePicture, type XlsImageSource, type XlsPictureInput, type XlsPictureLooks } from './legacy-excel-picture-edit.js';
+import { sitePosition, sitesOf } from './legacy-excel-connection-sites.js';
 import { moveObject, removeObject } from './legacy-excel-shape-edit.js';
 import { frameOf } from './legacy-excel-shape-frame.js';
 import { parseXlsStream, type XlsStreamModel } from './legacy-excel-stream-model.js';
@@ -42,6 +43,15 @@ export function boundsOf(document: XlsDocument, sheet: XlsSheetNode, id: number)
 	if (!frame) return undefined;
 	const { left, top, width, height } = frame;
 	return { left, top, width, height };
+}
+
+/** Connection sites of a shape in points on the sheet; undefined when they are unknown. */
+export function connectionSitesOf(document: XlsDocument, sheet: XlsSheetNode, id: number): ({ x: number; y: number } | undefined)[] | undefined {
+	const stream = streamOf(document), records = recordsOf(stream, sheet.index);
+	const shape = new XlsDrawing(records).find(id);
+	const frame = shape && frameOf(shape, new SheetGrid(stream.globals, records));
+	const sites = frame && sitesOf(shape.node, frame);
+	return sites?.map((site) => site && sitePosition(frame!, site));
 }
 
 /** Detach a caller's input: it could change or run code while an edit is applied. */

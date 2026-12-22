@@ -39,6 +39,8 @@ import {
 	type XlsLineEnd,
 	type XlsPatternName,
 } from './legacy-excel-shape-read.js';
+import { isClosedPath, shapePath, writeShapePath, type XlsShapePathInput } from './legacy-excel-shape-path.js';
+import { sitePosition, sitesOf } from './legacy-excel-connection-sites.js';
 import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsColorInput, XlsFontPatch } from './legacy-excel-style-editor.js';
 import type { XlsRichTextRun, XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
@@ -46,7 +48,7 @@ import { parseTxoFormat, XLS_TEXT_ALIGNMENTS } from './legacy-excel-workbook-she
 import { FILL_KIND_PROPS, patternImage, writeGradient } from './ppt/edit/fill-effects.js';
 import { atom, childOf, container, walk } from './ppt/edit/record-node.js';
 import { writeLine } from './ppt/edit/shape-format.js';
-import { adjustmentProps, connectionSites } from './ppt/edit/shape-insert.js';
+import { adjustmentProps } from './ppt/edit/shape-insert.js';
 import { presetType } from './ppt/edit/shape-presets.js';
 import { getProp, PROP, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import {
@@ -144,6 +146,7 @@ const TEXT_BOX = 202;
 const LINE = 20;
 const OBJECT_TYPES: Readonly<Record<number, number>> = { 0: 0, 1: 2, 3: 3, [LINE]: 1, [TEXT_BOX]: 6 };
 const OFFICE_ART = 0x1e;
+const POLYGON = 9;
 const FILL_ON = 0x10;
 const CONNECTORS: Readonly<Record<XlsConnectorKind, { type: number; style?: number }>> = {
 	line: { type: LINE },
@@ -494,6 +497,36 @@ export function insertShape(editor: XlsWorkbookEditor, tab: number, type: string
 	return objectId(shape.obj!);
 }
 
+/** Draw an outline of its own. An outline without a closed part starts without a fill. */
+export function insertFreeform(editor: XlsWorkbookEditor, tab: number, input: XlsShapePathInput, options: XlsShapeInput): number {
+	const edit = new DrawingEdit(editor, tab);
+	const path = shapePath(input);
+	const { format, text, place } = splitInput(options);
+	if (options.type !== undefined) refuse('invalid-shape-format');
+	const shape = addShape(edit, {
+		type: 0,
+		input: place,
+		natural: { width: path.width, height: path.height },
+		label: 'Freeform',
+		props: isClosedPath(path) ? PLAIN : PLAIN.map(([id, value]) => [id, id === PROP.fillFlags ? 0x00100000 : value]),
+		obj: (id) => objectRecord(POLYGON, id, new ByteWriter()),
+	});
+	writeShapePath(shape.node, path);
+	formatNode(edit, shape, format);
+	if (text !== undefined)
+		art(() => setNodeText(edit, shape.node, { horizontal: 'center', vertical: 'center', ...textInput(text) }));
+	edit.finish();
+	return objectId(shape.obj!);
+}
+export function setShapePath(editor: XlsWorkbookEditor, tab: number, id: number, input: XlsShapePathInput): void {
+	const edit = new DrawingEdit(editor, tab);
+	const shape = edit.find(id);
+	if (kindOf(shape.node) !== 'freeform') refuse('shape-is-not-a-freeform');
+	dropMirrors(shape);
+	writeShapePath(shape.node, shapePath(input));
+	edit.finish();
+}
+
 export function insertWordArt(
 	editor: XlsWorkbookEditor,
 	tab: number,
@@ -530,19 +563,12 @@ interface Point {
 /** Position of a connection site on the sheet, in points. */
 function siteOf(edit: DrawingEdit, { shapeId: id, site }: XlsConnection): Point {
 	const shape = edit.drawing.find(id) ?? refuse('object-not-found');
-	const type = childOf(shape.node, OA.FSP)!.instance;
-	const known = shapeFlags(shape.node) & FSP.group ? undefined : connectionSites(type === 201 ? 1 : type);
+	const frame = frameOf(shape, edit.grid);
+	const known = sitesOf(shape.node, frame ?? { width: 1, height: 1 });
 	if (!known) refuse('connection-sites-unknown');
 	const at = Number.isInteger(site) ? known[site] : undefined;
 	if (!at) refuse('connection-site-not-found');
-	const { left, top, width, height, rotation, flipH, flipV } = frameOf(shape, edit.grid) ?? refuse('object-in-group');
-	const dx = (at[0] - 0.5) * width * (flipH ? -1 : 1);
-	const dy = (at[1] - 0.5) * height * (flipV ? -1 : 1);
-	const angle = (rotation * Math.PI) / 180;
-	return {
-		x: left + width / 2 + dx * Math.cos(angle) - dy * Math.sin(angle),
-		y: top + height / 2 + dx * Math.sin(angle) + dy * Math.cos(angle),
-	};
+	return sitePosition(frame ?? refuse('object-in-group'), at);
 }
 function pointOf(edit: DrawingEdit, end: XlsConnectorEnd): Point {
 	if (typeof end !== 'object' || end === null) refuse('invalid-placement');
@@ -652,8 +678,8 @@ function reroute(edit: DrawingEdit, moved: DrawingShape): void {
 		const next = ends.map((end, i) => {
 			const target = bySpid.get(end.shape);
 			if (!ids.has(end.shape) || !target?.obj) return current[i]!;
-			const sites = connectionSites(childOf(target.node, OA.FSP)!.instance);
-			return sites?.[end.site] ? siteOf(edit, { shapeId: objectId(target.obj), site: end.site }) : current[i]!;
+			const place = frameOf(target, edit.grid);
+			return place && sitesOf(target.node, place)?.[end.site] ? siteOf(edit, { shapeId: objectId(target.obj), site: end.site }) : current[i]!;
 		});
 		stretch(edit, shape, next[0]!, next[1]!);
 	}

@@ -309,14 +309,18 @@ export class XlsDrawing {
 			return [{ rule, connector: view.getUint32(12, true), ends: [end(4), end(8)] }];
 		});
 	}
-	/** Attach the ends of a connector, or detach them where `end` is undefined. */
+	/**
+	 * Attach the ends of a connector, or detach them where `end` is undefined.
+	 * Excel takes a connector without a rule for a plain shape, so only a removed
+	 * one, with no `ends` at all, loses its rule.
+	 */
 	connect(connector: number, ends: readonly (ConnectorEnd | undefined)[]): void {
 		const drawing = this.root!;
 		let solver = this.#solver();
 		const old = this.connections().find((item) => item.connector === connector)?.rule;
 		if (solver && old) solver.children = solver.children!.filter((rule) => rule !== old);
 		const [from, to] = ends;
-		if (from || to) {
+		if (ends.length) {
 			if (!solver?.children) {
 				solver = container(OA.SolverContainer, []);
 				drawing.children!.push(solver);

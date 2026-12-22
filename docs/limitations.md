@@ -55,8 +55,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - The definition of pivot tables is read, and `updatePivotTable` changes their source range and whether Excel refreshes them on opening. Their fields, filters and formats are preserved but cannot be changed, and their cells are not recalculated until Excel refreshes them.
 - VBA is preserved but not part of the workbook model; `readVbaProject` and `createVbaProject` read and write it.
 - Charts: shapes inside a chart are named in `chart.unsupported` and preserved. As in Excel, bubble, surface and 3-D charts cannot be combined with other types. The series of pivot charts cannot be changed.
-- Freeform shapes can be read, formatted, moved and removed, but not drawn. Linked objects and ActiveX controls can be moved, copied and removed, but not created or set. The preview of an embedded object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. Picture and shape sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
-- `createXls` always starts from Arial 10 and the standard palette; the default font of a new workbook cannot be chosen.
+- Freeforms with arcs or formulas have no readable outline. Connectors cannot be attached to freeforms, WordArt, groups or presets with moved handles, but attached ones are kept. Linked objects and ActiveX controls can be moved, copied and removed, but not created or set. The preview of an embedded object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. Picture and shape sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
 
 ## PowerPoint (PPT)
 

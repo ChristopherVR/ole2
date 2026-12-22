@@ -6,7 +6,9 @@ import {
 	formatShape,
 	groupShapes,
 	insertConnector,
+	insertFreeform,
 	insertShape,
+	setShapePath,
 	insertWordArt,
 	moveObject,
 	orderShape,
@@ -23,12 +25,14 @@ import {
 	type XlsWordArtInput,
 } from './legacy-excel-shape-edit.js';
 import { isShape, WORD_ART_NAMES, type XlsShape, type XlsShapeKind } from './legacy-excel-shape-read.js';
+import type { XlsPathStep, XlsShapePath, XlsShapePathInput } from './legacy-excel-shape-path.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import { presetNames } from './ppt/edit/shape-presets.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
-import { boundsOf, detach } from './xls-objects.js';
+import { boundsOf, connectionSitesOf, detach } from './xls-objects.js';
 
+export type { XlsPathStep, XlsShapePath, XlsShapePathInput } from './legacy-excel-shape-path.js';
 export type {
 	XlsConnectorEnd,
 	XlsConnectorKind,
@@ -42,6 +46,7 @@ export type {
 
 type AtCell = { row: number; col: number };
 export type XlsNewShapeInput = XlsShapeInput & AtCell;
+export type XlsNewFreeformInput = Omit<XlsNewShapeInput, 'type' | 'adjustments'>;
 export type XlsNewWordArtInput = Omit<XlsShapeInput, 'text'> & Omit<XlsWordArtInput, 'text'> & AtCell;
 export interface XlsNewConnectorInput {
 	name?: string;
@@ -93,12 +98,16 @@ export class XlsShapeNode {
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points, before the shape is turned; undefined when its group distorts it. */
 	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet, this.id); }
+	/** Points on the sheet where connectors can hold on, by site number; undefined when they are not known. */
+	get connectionSites(): readonly ({ x: number; y: number } | undefined)[] | undefined { void this.snapshot; return connectionSitesOf(this.#document, this.#sheet, this.id); }
 	/** Moves, resizes or relabels the shape. Attached connectors follow. */
 	place(input: XlsObjectInput): void { const own = detach(input); this.#edit((editor, tab) => moveObject(editor, tab, this.id, own, isShape)); }
 	/** Changes fill, outline, rotation, flips, handles or the preset. */
 	format(input: XlsShapeFormatInput): void { const own = structuredClone(input); this.#edit((editor, tab) => formatShape(editor, tab, this.id, own)); }
 	/** Sets text, fonts and alignment, or the cell the text comes from. */
 	setText(input: XlsShapeTextInput): void { const own = structuredClone(input); this.#edit((editor, tab) => setShapeText(editor, tab, this.id, withCellText(this.#document, tab, own))); }
+	/** Gives a freeform another outline, which is stretched over its present frame. */
+	setPath(path: XlsShapePathInput): void { const own = structuredClone(path); this.#edit((editor, tab) => setShapePath(editor, tab, this.id, own)); }
 	setWordArt(input: XlsWordArtInput): void { const own = { ...input }; this.#edit((editor, tab) => setWordArt(editor, tab, this.id, own)); }
 	/** Moves the ends of a line or connector, or attaches them to shapes. */
 	connect(ends: { from?: XlsConnectorEnd; to?: XlsConnectorEnd }): void { const own = structuredClone(ends); this.#edit((editor, tab) => connectShape(editor, tab, this.id, own)); }
@@ -145,6 +154,11 @@ export function addShapeNode(document: XlsDocument, sheet: XlsSheetNode, type: s
 	const own = structuredClone(input);
 	if (typeof own.text === 'object') own.text = withCellText(document, sheet.index, own.text);
 	return add(document, sheet, (editor, tab) => insertShape(editor, tab, type, own));
+}
+export function addFreeformNode(document: XlsDocument, sheet: XlsSheetNode, path: XlsShapePathInput, input: XlsNewFreeformInput): XlsShapeNode {
+	const outline = structuredClone(path), own = structuredClone(input);
+	if (typeof own.text === 'object') own.text = withCellText(document, sheet.index, own.text);
+	return add(document, sheet, (editor, tab) => insertFreeform(editor, tab, outline, own));
 }
 export function addWordArtNode(document: XlsDocument, sheet: XlsSheetNode, text: string, input: XlsNewWordArtInput): XlsShapeNode {
 	const own = structuredClone(input);

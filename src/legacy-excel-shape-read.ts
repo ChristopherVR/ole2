@@ -17,6 +17,7 @@ import {
 } from './legacy-excel-drawing.js';
 import { isShapeHidden, readStoredPicture, shapeDescription, shapeName } from './legacy-excel-object-read.js';
 import { objectFormulas, type ObjectFormulaRole } from './legacy-excel-object-record.js';
+import { readShapePath, type XlsShapePath } from './legacy-excel-shape-path.js';
 import { viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { decodeFormulaBounded } from './legacy-excel-workbook-ptg.js';
 import { parseTxoFormat, parseTxoText, shapeColor } from './legacy-excel-workbook-sheet-extras.js';
@@ -130,6 +131,8 @@ export interface XlsShape {
 	flipV: boolean;
 	/** Values of the preset's yellow handles; most use a square of 21600 units. */
 	adjustments?: (number | null)[];
+	/** Outline of a freeform, unless it uses arcs or formulas. */
+	path?: XlsShapePath;
 	fill?: XlsShapeFill;
 	line?: XlsShapeLine;
 	text?: XlsShapeText;
@@ -380,6 +383,8 @@ export function describeShape(shape: DrawingShape, index: ShapeIndex, context: S
 	}
 	const adjustments = readAdjustments(node);
 	if (adjustments.length) out.adjustments = adjustments.map((value) => value ?? null);
+	const path = kind === 'freeform' ? readShapePath(node) : undefined;
+	if (path) out.path = path;
 	Object.assign(out, readFormat(node, context));
 	const text = readShapeText(node, drawing, context);
 	if (text) out.text = text;

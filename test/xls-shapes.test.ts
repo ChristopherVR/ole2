@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, parseXls, xlsShapeTypes, xlsWordArtTypes, type XlsDocument } from '../src/index.js';
+import { createXls, parseXls, xlsShapeTypes, xlsWordArtTypes, type XlsDocument, type XlsPathStep } from '../src/index.js';
+import type { ArtNode } from '../src/legacy-excel-drawing.js';
+import { readShapePath } from '../src/legacy-excel-shape-path.js';
+import { setComplexProp, setProps } from '../src/ppt/edit/shape-props.js';
 import { bmpImage } from './helpers/images.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
@@ -138,6 +141,85 @@ describe('XLS shapes', () => {
 		refuses(document, () => line.connect({ to: { shapeId: a.id, site: 1 } }), 'line-cannot-be-attached');
 		refuses(document, () => connector.connect({ to: { shapeId: a.id, site: 4 } }), 'connection-site-not-found');
 		reopen(document);
+	});
+
+	it('keeps loose connectors and knows the sites of the presets', { timeout: 30_000 }, () => {
+		const document = createXls({ sheets: ['Data'] });
+		const sheet = document.sheets[0]!;
+		const loose = sheet.insertConnector('straight', { row: 1, col: 1 }, { row: 4, col: 4 });
+		// Without a rule in the drawing Excel takes it for a plain shape.
+		const rules = (): number => Buffer.from(document.getStream('Workbook')!).toString('latin1').split('\x12\xf0\x18\0\0\0').length - 1;
+		expect(rules()).toBe(1);
+		const callout = sheet.insertShape('borderCallout1', { row: 5, col: 0, width: 96, height: 51 });
+		const [first, ...sites] = callout.connectionSites!;
+		expect(first).toBeUndefined();
+		expect(sites.map((site) => [Math.round(site!.x), Math.round(site!.y)])).toEqual([[48, 64], [48, 115], [0, 89], [96, 89]]);
+		loose.connect({ from: { shapeId: callout.id, site: 4 } });
+		expect(rounded(loose.bounds)[0]).toBe(96);
+		refuses(document, () => loose.connect({ to: { shapeId: callout.id, site: 0 } }), 'connection-site-not-found');
+		loose.connect({ from: { row: 1, col: 1 } });
+		expect(rules()).toBe(1);
+		const known = xlsShapeTypes().filter((type) => sheet.insertShape(type, { row: 9, col: 9 }).connectionSites);
+		expect(known).toEqual(xlsShapeTypes());
+		const arrow = sheet.insertShape('rightArrow', { row: 9, col: 9, adjustments: [10000] });
+		expect(arrow.connectionSites).toBeUndefined();
+		refuses(document, () => loose.connect({ to: { shapeId: arrow.id, site: 0 } }), 'connection-sites-unknown');
+		loose.remove();
+		expect(rules()).toBe(0);
+	});
+
+	it('draws freeforms and gives them other outlines', () => {
+		const document = createXls({ sheets: ['Data'] });
+		const sheet = document.sheets[0]!;
+		const steps: XlsPathStep[] = [{ move: [0, 0] }, { line: [100, 0] }, { curve: [140, 10, 140, 70, 100, 80] }, { line: [0, 80.5] }, { close: true }];
+		const shape = sheet.insertFreeform({ steps }, { row: 2, col: 1, text: 'Hi', fill: { color: { rgb: 'FFCC00' } } });
+		expect(shape.snapshot).toMatchObject({ kind: 'freeform', path: { width: 140, height: 80.5, steps }, text: { text: 'Hi' }, fill: { visible: true } });
+		expect(rounded(shape.bounds)).toEqual([48, 26, 140, 80]);
+		const open = sheet.insertFreeform({ width: 10, height: 10, steps: [{ move: [0, 0] }, { line: [5, 10] }, { line: [10, 0] }] }, { row: 2, col: 5, width: 90, height: 30 });
+		expect(open.snapshot.fill!.visible).toBe(false);
+		expect(rounded(open.bounds)).toEqual([240, 26, 90, 30]);
+		open.setPath({ steps: [{ move: [0, 0] }, { line: [7, 0] }] });
+		expect(open.snapshot.path).toEqual({ width: 7, height: 1, steps: [{ move: [0, 0] }, { line: [7, 0] }] });
+		expect(rounded(open.bounds)).toEqual([240, 26, 90, 30]);
+		const bad: unknown[] = [
+			[], [{ move: [0, 0] }], [{ line: [0, 0] }, { line: [1, 1] }], [{ move: [0, 0] }, { close: true }],
+			[{ move: [0, 0] }, { move: [1, 1] }, { line: [2, 2] }], [{ move: [0, 0] }, { line: [1, NaN] }],
+			[{ move: [0, 0] }, { line: [1, 1] }, { close: true }, { line: [2, 2] }], [{ move: [0, 0] }, { line: [1, 1], close: true }],
+			[{ move: [0, 0] }, { curve: [1, 1] }], [{ move: [0, 0] }, null], [{ move: [0, 0] }, { line: [1, 1] }, { move: [3, 3] }],
+		];
+		for (const list of bad) refuses(document, () => open.setPath({ steps: list as XlsPathStep[] }), 'invalid-shape-path');
+		const box = sheet.insertShape('rectangle', { row: 0, col: 0 });
+		refuses(document, () => box.setPath({ steps }), 'shape-is-not-a-freeform');
+		document.copySheet(0);
+		const locked = parseXls(document.serialize({ password: 'pw' }), { password: 'pw' });
+		expect(locked.sheets[1]!.shapes[0]!.snapshot.path).toEqual({ width: 140, height: 80.5, steps });
+		reopen(document);
+	});
+
+	it('reads outlines Excel wrote, and none it cannot state', () => {
+		const node = (vertices: string, segments: string, simple: [number, number][] = []): ArtNode => {
+			const out: ArtNode = { type: 0xf004, version: 15, instance: 0, children: [] };
+			setProps(out, new Map(simple));
+			setComplexProp(out, 325, Uint8Array.from(Buffer.from(vertices, 'hex')));
+			if (segments) setComplexProp(out, 326, Uint8Array.from(Buffer.from(segments, 'hex')));
+			return out;
+		};
+		// A shape drawn with BuildFreeform in Excel 16: two lines.
+		const excel = '030003000800000000000000000078b0090060c00700f060130000000000';
+		const size: [number, number][] = [[322, 0x1360f1], [323, 0x7c061]];
+		const lines = [{ move: [0, 0] }, { line: [50, 40] }, { line: [100, 0] }];
+		expect(readShapePath(node(excel, '0400040002000040010001000080', size))?.steps).toEqual(lines);
+		// The same with the editing hints other writers add, or with no segments but a kind of path.
+		expect(readShapePath(node(excel, '050005000200004000ac010001000080', size))?.steps).toEqual(lines);
+		expect(readShapePath(node(excel, '', [...size, [324, 0]]))?.steps).toEqual(lines);
+		expect(readShapePath(node(excel, '', size))?.steps).toEqual([...lines, { close: true }]);
+		// Points of two bytes a coordinate.
+		expect(readShapePath(node('03000200f0ff0000000060545454', '', [[324, 0]]))).toBeUndefined();
+		expect(readShapePath(node('02000200f0ff0000000060545454', '', [[324, 0]]))?.steps).toHaveLength(2);
+		// An arc, more segments than points, and a coordinate from a formula.
+		expect(readShapePath(node(excel, '010001000200' + '04a3', size))).toBeUndefined();
+		expect(readShapePath(node(excel, '020002000200' + '0040' + 'ff1f', size))).toBeUndefined();
+		expect(readShapePath(node(excel.replace('080000000000', '080000000080'), '0400040002000040010001000080', size))).toBeUndefined();
 	});
 
 	it('groups, moves, turns and breaks up groups', () => {
