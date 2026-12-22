@@ -99,6 +99,44 @@ describe('formulas that refer to other workbooks', () => {
 		reopen(document);
 	});
 
+	it('writes and calculates names of other workbooks', () => {
+		const document = load();
+		const sheet = document.sheets[0]!;
+		expect(() => sheet.setFormula(40, 5, 'SUM(Prices.xls!Total)')).toThrow('formula-unknown-name');
+		document.setExternalName('C:\\data\\Prices.xls', 'Total', 'List!$B$1:$B$3');
+		document.setExternalName('Prices.xls', 'Rate', 'Rates!A2', { sheet: 'List' });
+		document.setExternalCells('Prices.xls', 'List', [1, 2, 4].map((value, row) => ({ row, col: 1, value })));
+		document.setExternalCells('Prices.xls', 'Rates', [{ row: 1, col: 0, value: 0.5 }]);
+		const formulas: [string, string, number][] = [
+			['SUM(Prices.xls!Total)', 'SUM(Prices.xls!Total)', 7],
+			["SUM('C:\\data\\Prices.xls'!total)*2", 'SUM(Prices.xls!Total)*2', 14],
+			['[Prices.xls]List!Rate+1', "'[Prices.xls]List'!Rate+1", 1.5],
+		];
+		formulas.forEach(([formula], i) => sheet.setFormula(40 + i, 5, formula));
+		const check = (item: XlsDocument): void => {
+			expect(item.recalculate().uncalculated.filter(({ row }) => row >= 40)).toEqual([]);
+			const cells = formulas.map((_, i) => item.sheets[0]!.cell(40 + i, 5));
+			expect(cells.map(({ formula, value }) => [formula, value])).toEqual(formulas.map(([, text, value]) => [text, value]));
+			expect(item.workbook.externalBooks![0]!.names).toEqual([
+				{ name: 'Total', refersTo: { sheet: 'List', range: { firstRow: 0, lastRow: 2, firstCol: 1, lastCol: 1 } } },
+				{ name: 'Rate', sheet: 'List', refersTo: { sheet: 'Rates', range: { firstRow: 1, lastRow: 1, firstCol: 0, lastCol: 0 } } },
+			]);
+		};
+		check(document);
+		const next = reopen(document);
+		check(next);
+		// The text of a formula can be written back.
+		next.sheets[0]!.setFormula(50, 5, next.sheets[0]!.cell(42, 5).formula!);
+		next.setExternalName('Prices.xls', 'total', 'List!B1:B2');
+		next.recalculate();
+		expect(next.sheets[0]!.cell(40, 5).value).toBe(3);
+		expect(reopen(next).workbook.externalBooks![0]!.names).toHaveLength(2);
+		const before = next.serialize();
+		for (const [name, target] of [['A1', 'List!B1'], ['x', 'B1'], ['x', '1+1'], ['x', 'A:B!C1'], ['x', '[a.xls]S!B1']] as const)
+			expect(() => next.setExternalName('Prices.xls', name, target)).toThrow();
+		expect(next.serialize()).toEqual(before);
+	});
+
 	it('refuses what it cannot store', () => {
 		const document = load();
 		const sheet = document.sheets[0]!;
@@ -122,6 +160,10 @@ it('runs the example of the Excel guide', () => {
 	const sheet = document.sheets[0]!;
 	sheet.setFormula(0, 0, "'[Prices.xls]List'!B2*2");
 	document.setExternalCells('Prices.xls', 'List', [{ row: 1, col: 1, value: 2.5 }]);
+	document.setExternalName('Prices.xls', 'Rate', 'List!$B$2');
+	sheet.setFormula(6, 0, 'Prices.xls!Rate*2');
+	for (const col of [1, 2, 3]) sheet.setFormulaR1C1(9, col, 'SUM(R1C:R[-1]C)');
+	expect([sheet.cell(9, 1).formulaR1C1, sheet.cell(9, 1).formula]).toEqual(['SUM(R1C:R[-1]C)', 'SUM(B$1:B9)']);
 	document.recalculate();
-	expect(sheet.cell(0, 0).value).toBe(5);
+	expect([sheet.cell(0, 0).value, sheet.cell(6, 0).value]).toEqual([5, 5]);
 });

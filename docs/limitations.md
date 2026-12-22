@@ -45,7 +45,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - `LET`, `LAMBDA` and the functions that take one cannot be written: a `.xls` file cannot hold them, and Excel replaces them with `#VALUE!` when it saves one. Formulas do not spill; functions that return arrays need an array formula of a fixed size.
 - `recalculate()` follows English (United States) regional settings: decimal point, comma, English month names and the ANSI code page 1252. Dates such as `"1/2/2020"` in text need the `dateOrder` option.
 - Calculated results agree with Excel 16 except for the last digits of a number. `RATE`, `IRR`, `XIRR`, `YIELD` and the inverse distributions are solved further than Excel does and can differ from its result by up to 1 part in 10 million. The Bessel functions are exact to about 13 digits, where Excel's have 3 to 9.
-- Formula text can refer to cells of other workbooks but not to their names, and shows only the file name of the workbook; `workbook.externalBooks` has the path. It cannot use R1C1 or structured references, or go beyond 65,536 rows and 256 columns.
+- Formula text shows only the file name of another workbook; `workbook.externalBooks` has the path. A name of another workbook has to be in the file already or be added with `setExternalName`. Formulas cannot use structured references such as `Table1[Price]`, for which the format has no token, or go beyond 65,536 rows and 256 columns.
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - Row heights are not fitted to new content. Sheet protection is not enforced.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.

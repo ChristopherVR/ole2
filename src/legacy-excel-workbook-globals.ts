@@ -170,7 +170,7 @@ function sheetRange(first: string, last: string): string {
 
 function* externalRecords(records: readonly XlsRecord[]): Generator<{ op: number; data: Uint8Array }> {
 	for (const record of records)
-		if ([RT.SUPBOOK, RT.XCT, RT.CRN].includes(record.opcode as typeof RT.SUPBOOK))
+		if ([RT.SUPBOOK, RT.EXTERNNAME, RT.XCT, RT.CRN].includes(record.opcode as typeof RT.SUPBOOK))
 			yield { op: record.opcode, data: joinedData(record) };
 }
 
@@ -260,7 +260,21 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 			case RT.EXTERNNAME: {
 				const book = supbooks[supbooks.length - 1];
 				const nr = new ByteReader(joinedData(record), 6);
-				book?.externNames.push(nr.shortXlString());
+				nr.pos = 2;
+				const scope = nr.u16();
+				nr.skip(2);
+				const name = nr.shortXlString();
+				if (!book) break;
+				const { kind, path, sheets } = book;
+				// A name of a sheet carries that sheet; a DDE link has no sheets and stays bare.
+				const owner = scope ? sheets[scope - 1] : undefined;
+				const prefix =
+					kind !== 'external' || !sheets.length
+						? undefined
+						: owner === undefined
+							? quoteSheetName(path)
+							: quoteSheetName(`[${path}]${owner}`);
+				book.externNames.push(prefix === undefined ? name : `${prefix}!${name}`);
 				break;
 			}
 			case RT.EXTERNSHEET: {

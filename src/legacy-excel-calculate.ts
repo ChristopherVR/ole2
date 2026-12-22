@@ -292,10 +292,11 @@ function externalCache(editor: XlsWorkbookEditor): (sheet: string) => ((area: Xl
 	};
 }
 
-function links(editor: XlsWorkbookEditor): Pick<CalcWorkbook, 'xti' | 'external'> {
+function links(editor: XlsWorkbookEditor): Pick<CalcWorkbook, 'xti' | 'external' | 'externalName'> {
 	const xtis = editor.references.xtis();
 	const self = editor.references.selfXtis();
 	const cache = externalCache(editor);
+	const books = new Map(externalBooks(editor.stream.globals).map(({ index, book }) => [index, book]));
 	return {
 		xti: (index) => {
 			const item = xtis[index];
@@ -308,6 +309,12 @@ function links(editor: XlsWorkbookEditor): Pick<CalcWorkbook, 'xti' | 'external'
 			// Excel has no 3-D references into other workbooks.
 			if (!item || item.first !== item.last) return undefined;
 			return cache(`${item.book}:${item.first}`)?.(area);
+		},
+		externalName: (index, name) => {
+			const book = xtis[index]?.book ?? -1;
+			const target = books.get(book)?.names?.[name - 1]?.refersTo;
+			const sheet = books.get(book)?.sheets.findIndex((item) => item.name === target?.sheet);
+			return target && cache(`${book}:${sheet}`)?.(target.range);
 		},
 	};
 }

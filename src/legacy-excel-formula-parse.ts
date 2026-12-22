@@ -58,7 +58,8 @@ export type FormulaNode = { ws: string } & (
 	| { type: 'array'; rows: ArrayValue[][] }
 	| { type: 'ref'; first: CellPoint; last?: CellPoint; sheets?: SheetSpan }
 	| { type: 'refError'; sheets?: SheetSpan }
-	| { type: 'name'; name: string; sheet?: string }
+	/** `book` is the path of another workbook; without it, `sheet` can also be the file name of one. */
+	| { type: 'name'; name: string; sheet?: string; book?: string }
 	| { type: 'call'; name: string; args: FormulaNode[]; closeWs: string }
 	| { type: 'group'; inner: FormulaNode; closeWs: string }
 	| { type: 'unary'; op: '+' | '-' | '%'; arg: FormulaNode }
@@ -268,7 +269,8 @@ class Parser {
 			const ref = this.#rowSpan() ?? this.#cells();
 			if (ref) return this.#spill({ ws, type: 'ref', ...ref, sheets });
 			const name = this.#identifier();
-			if (sheets.book !== undefined) throw new XlsFormulaError('formula-external-reference');
+			if (name && sheets.first === sheets.last && sheets.book !== undefined)
+				return { ws, type: 'name', name, sheet: sheets.first, book: sheets.book };
 			if (!name || sheets.first !== sheets.last) this.#fail();
 			return { ws, type: 'name', name, sheet: sheets.first };
 		}
@@ -416,6 +418,7 @@ class Parser {
 			}
 			if (!this.#take('!')) this.#fail();
 			if (name.includes('[')) return this.#external(name);
+			if (/[\\/]/.test(name)) return { first: name, last: name };
 			const [first = '', last = first, extra] = name.split(':');
 			if (extra !== undefined) this.#fail();
 			return { first, last };

@@ -23,7 +23,9 @@ import { calculateWorkbook, type XlsCalculationOptions, XlsFunctionCall, type Xl
 import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settings.js';
 import { editPivotTable, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
-import { setExternalCells } from './legacy-excel-external-books.js';
+import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
+import { externalRange } from './legacy-excel-reference-tables.js';
+import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
@@ -103,6 +105,12 @@ export class XlsCellNode {
  setFormula(formula: string, value?: XlsCellValue): void {
   this.document.setCells(this.sheetIndex, [{ row: this.row, col: this.col, formula, value }]);
  }
+ /** The formula in R1C1 notation, where a relative reference is an offset from this cell: `SUM(R[-3]C:R[-1]C)`. */
+ get formulaR1C1(): string | undefined {
+  const { formula } = this.snapshot;
+  return formula === undefined ? undefined : toR1C1(formula, this.row, this.col);
+ }
+ set formulaR1C1(formula: string | undefined) { this.setFormula(fromR1C1(formula as string, this.row, this.col)); }
  get formulaUndecoded(): boolean | undefined { return this.snapshot.formulaUndecoded; }
  get style() { return this.document.workbook.xfs[this.xf]; }
  /** Changes only the given formatting, reusing or adding format records. */
@@ -172,6 +180,10 @@ export class XlsSheetNode {
  setFormula(row: number, col: number, formula: string, value?: XlsCellValue): XlsCellNode {
   this.document.setCells(this.index, [{ row, col, formula, value }]);
   return new XlsCellNode(this.document, this.index, row, col);
+ }
+ /** Writes a formula in R1C1 notation. The same text gives matching formulas in every cell it is written to. */
+ setFormulaR1C1(row: number, col: number, formula: string, value?: XlsCellValue): XlsCellNode {
+  return this.setFormula(row, col, fromR1C1(formula, row, col), value);
  }
  /** Sets many cells as one revision; either all are written or none. */
  setCells(cells: readonly XlsCellInput[]): void { this.document.setCells(this.index, cells); }
@@ -574,6 +586,18 @@ export class XlsDocument extends Ole2DocumentBase {
   */
  setExternalCells(path: string, sheet: string, cells: readonly XlsExternalCell[]): void {
   this.#exclusive(() => { const copy = cells.map(cell => ({ ...cell })); this.#edit({ externalCells: true }, true, editor => setExternalCells(editor.stream.globals, path, sheet, copy)); });
+ }
+ /**
+  * Adds a name of another workbook, so that formulas can use it as `[Book.xls]Sheet1!Name`, or as `Book.xls!Name`
+  * for a name of the whole workbook. `refersTo` is its range, such as `Sheet1!$A$1:$B$9`; give `sheet` when the
+  * name belongs to that sheet only. Its values come from `setExternalCells`.
+  */
+ setExternalName(path: string, name: string, refersTo: string, options: { sheet?: string } = {}): void {
+  this.#exclusive(() => {
+   const target = externalRange(name, refersTo);
+   const { sheet } = options;
+   this.#edit({ externalCells: true }, true, editor => setExternalName(editor.stream.globals, path, { name, sheet, refersTo: target }));
+  });
  }
  /** Removes a defined name that no formula uses. */
  removeName(name: string, options: { sheet?: number } = {}): void {

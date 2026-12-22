@@ -65,11 +65,22 @@ A formula can refer to another workbook as `[Book.xls]Sheet1!A1`, with a folder 
 ```ts
 sheet.setFormula(0, 0, "'[Prices.xls]List'!B2*2");
 document.setExternalCells('Prices.xls', 'List', [{ row: 1, col: 1, value: 2.5 }]);
+document.setExternalName('Prices.xls', 'Rate', 'List!$B$2');
+sheet.setFormula(6, 0, 'Prices.xls!Rate*2');
 ```
 
 Without stored values, Excel shows `#REF!` until the user updates the links. This package never opens the other workbook.
 
-Refused with a `formula` reason: unknown functions, names or sheets, names of another workbook, R1C1 and structured references, rows or columns outside 65,536 × 256.
+`setExternalName` adds a name of the other workbook: `Prices.xls!Rate`, or `[Prices.xls]List!Rate` for a name that belongs to one sheet (`{ sheet: 'List' }`).
+
+In R1C1 notation, a relative reference is an offset from the cell, so the same text fits every cell of a row or column:
+
+```ts
+for (const col of [1, 2, 3]) sheet.setFormulaR1C1(9, col, 'SUM(R1C:R[-1]C)');
+sheet.cell(9, 1).formulaR1C1; // 'SUM(R1C:R[-1]C)', with formula 'SUM(B$1:B9)'
+```
+
+Refused with a `formula` reason: unknown functions, names or sheets, structured references, rows or columns outside 65,536 × 256.
 
 ## Calculation
 

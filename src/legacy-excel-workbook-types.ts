@@ -534,6 +534,16 @@ export interface XlsExternalBook {
 	path: string;
 	/** `cells` is absent when the file keeps no values of the sheet. */
 	sheets: { name: string; cells?: XlsExternalCell[] }[];
+	/** Names of the workbook that formulas use. */
+	names?: XlsExternalName[];
+}
+
+export interface XlsExternalName {
+	name: string;
+	/** Sheet of the other workbook that owns the name; absent for a name of the workbook. */
+	sheet?: string;
+	/** The range the name stood for when Excel last read it, when the file keeps one. */
+	refersTo?: { sheet: string; range: XlsRange };
 }
 
 /** How formulas of the workbook are calculated. */

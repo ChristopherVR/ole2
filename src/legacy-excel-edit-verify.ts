@@ -110,10 +110,10 @@ export function unrelatedChange(
 	// Formulas can add books and sheets, but not change the known ones.
 	for (const [index, book] of (before.externalBooks ?? []).entries()) {
 		const next = after.externalBooks?.[index];
-		const known = next && { path: next.path, sheets: next.sheets.slice(0, book.sheets.length) };
+		const known = next && { path: next.path, sheets: next.sheets.slice(0, book.sheets.length), names: next.names };
 		const cells = (key: string, value: unknown): unknown =>
-			key === 'cells' && change.externalCells ? undefined : value;
-		if (JSON.stringify(known, cells) !== JSON.stringify(book, cells)) return 'externalBooks';
+			(key === 'cells' || key === 'names') && change.externalCells ? undefined : value;
+		if (JSON.stringify(known, cells) !== JSON.stringify({ path: book.path, sheets: book.sheets, names: book.names }, cells)) return 'externalBooks';
 	}
 	if (change.names !== true) {
 		// Hidden `_xlfn.` names are added when a formula uses a newer function.

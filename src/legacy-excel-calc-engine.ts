@@ -101,6 +101,8 @@ export interface CalcWorkbook {
 	xti(index: number): { first: number; last: number } | 'deleted' | undefined;
 	/** Cached value of a cell in another workbook, when the file stores one. */
 	external?(ixti: number, area: XlsRange): Operand | undefined;
+	/** Cached values of the range that a name in another workbook stands for. */
+	externalName?(ixti: number, index: number): Operand | undefined;
 	units: CalcUnit[];
 	/** Set when the workbook allows circular references. */
 	iteration?: { count: number; change: number };
@@ -675,8 +677,11 @@ export class XlsCalculator {
 	}
 
 	#name(node: CalcNode & { type: 'name' }, place: CalcPlace): Operand {
-		if (node.ixti !== undefined && this.workbook.xti(node.ixti) === undefined)
-			throw new XlsUncalculated('external-workbook');
+		if (node.ixti !== undefined && this.workbook.xti(node.ixti) === undefined) {
+			const cached = this.workbook.externalName?.(node.ixti, node.index);
+			if (cached === undefined) throw new XlsUncalculated('external-workbook');
+			return cached;
+		}
 		const name = this.workbook.names[node.index - 1];
 		if (!name) throw E.NAME;
 		if (place.depth > 40) throw new XlsUncalculated('circular-name');

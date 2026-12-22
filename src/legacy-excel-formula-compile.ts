@@ -34,7 +34,7 @@ export interface FormulaScope {
 	/** `XTI` index of a sheet span, or undefined when a sheet does not exist. */
 	sheets(span: SheetSpan): number | undefined;
 	/** One-based `NAME` index, with an `XTI` index when the name belongs to another sheet. */
-	name(name: string, sheet?: string): { index: number; ixti?: number } | undefined;
+	name(name: string, sheet?: string, book?: string): { index: number; ixti?: number } | undefined;
 	/** One-based `NAME` index of an existing macro function. */
 	macro(name: string): number | undefined;
 	/** One-based `NAME` index of the hidden name of a newer function. */
@@ -192,7 +192,7 @@ class Compiler {
 				else out.u8(this.#class(mode, reference) | 0x0a).u32(0);
 				return;
 			case 'name': {
-				const name = this.scope.name(node.name, node.sheet);
+				const name = this.scope.name(node.name, node.sheet, node.book);
 				if (!name) throw new XlsFormulaError('formula-unknown-name', node.name);
 				this.#space(node.ws, 0);
 				if (name.ixti === undefined)
