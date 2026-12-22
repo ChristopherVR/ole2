@@ -6,9 +6,11 @@
  * @module legacy-excel-pivot-cache
  */
 import { ByteWriter, needsWide, refuse, viewOf } from './legacy-excel-stream-model.js';
+import { CalculatedField, readCalculated, writeCalculated } from './legacy-excel-pivot-formula.js';
+import { RANGE_KINDS, rangeIndex, type FieldGroup, type GroupRange } from './legacy-excel-pivot-groups.js';
+import { dateParts, dateSerial, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
-import type { XlsErrorCode } from './legacy-excel-workbook-types.js';
 
 const SXDB = 0x00c6;
 const SXFDB = 0x00c7;
@@ -20,6 +22,10 @@ const SXINT = 0x00cc;
 const SXSTRING = 0x00cd;
 const SXDTR = 0x00ce;
 const SXNIL = 0x00cf;
+const SXRNG = 0x00d8;
+const SXISXOPER = 0x00d9;
+const SXFMLA = 0x00f9;
+const SXNAME = 0x00f6;
 const SXDBEX = 0x0122;
 const SXFDBTYPE = 0x01bb;
 const EOF = 0x000a;
@@ -28,13 +34,15 @@ const MAX_RECORDS = 65535;
 /** Excel's limit for the items of a field in a version 2000 table. */
 export const MAX_ITEMS = 32500;
 
-/** A distinct value of the source. `date` is a serial number of the 1900 system. */
-export type PivotItem = null | number | string | boolean | { error: XlsErrorCode } | { date: number };
-
 export interface CacheField {
 	name: string;
 	/** Distinct values in order of appearance; undefined when records hold the values themselves. */
 	items?: PivotItem[];
+	/** Groups the table shows instead of the values. */
+	group?: FieldGroup;
+	/** Field that groups the items of this one, as the file names it. */
+	parent?: number;
+	calculated?: CalculatedField;
 }
 
 export interface PivotCacheData {
@@ -42,42 +50,12 @@ export interface PivotCacheData {
 	flags: number;
 	source: number;
 	fields: CacheField[];
+	/** Fields of the source; grouped and calculated fields without data of their own follow them. */
+	own: number;
 	/** Values by record and field: an index into `items`, or the value of a field without them. */
 	records: (number | PivotItem)[][];
 	/** Name of whoever refreshed the cache, kept as it is. */
 	who?: string;
-}
-
-const isDate = (item: PivotItem): item is { date: number } =>
-	typeof item === 'object' && item !== null && 'date' in item;
-
-/** Items are the same value when their keys are; text ignores case. */
-export function itemKey(item: PivotItem): string {
-	if (item === null) return 'z';
-	if (typeof item === 'number') return `n${item}`;
-	if (typeof item === 'string') return `s${item.toLowerCase()}`;
-	if (typeof item === 'boolean') return `b${item}`;
-	return isDate(item) ? `d${item.date}` : `e${item.error}`;
-}
-
-/** Days from 1899-12-31, with Excel's 29 February 1900, to a calendar date and back. */
-function dateParts(serial: number): number[] {
-	const seconds = Math.round((serial - Math.floor(serial)) * 86400);
-	const day = Math.floor(serial) + (seconds === 86400 ? 1 : 0);
-	const time = seconds % 86400;
-	const clock = [Math.floor(time / 3600), Math.floor(time / 60) % 60, time % 60];
-	if (day <= 0) return [1900, 1, 0, ...clock];
-	if (day === 60) return [1900, 2, 29, ...clock];
-	const date = new Date(Date.UTC(1899, 11, day < 60 ? 31 : 30) + day * 86400000);
-	return [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), ...clock];
-}
-
-function dateSerial([year, month, day, hour, minute, second]: number[]): number {
-	const time = (hour! * 3600 + minute! * 60 + second!) / 86400;
-	if (day === 0) return time;
-	if (year === 1900 && month === 2 && day === 29) return 60 + time;
-	const days = Math.round((Date.UTC(year!, month! - 1, day) - Date.UTC(1899, 11, 30)) / 86400000);
-	return (days < 61 ? days - 1 : days) + time;
 }
 
 function readItem(op: number, data: Uint8Array): PivotItem | undefined {
@@ -106,7 +84,7 @@ function readItem(op: number, data: Uint8Array): PivotItem | undefined {
 	return undefined;
 }
 
-/** Decode a cache stream. Grouped and calculated fields are refused: their items are not values. */
+/** Decode a cache stream. Calculated items are refused. */
 export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	const bad = (): never => refuse('pivot-cache-not-supported');
 	const records: { op: number; data: Uint8Array }[] = [];
@@ -127,39 +105,74 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	r.skip(2);
 	const [own, total] = [r.u16(), r.u16()];
 	r.skip(2);
-	const cache: PivotCacheData = { flags, source: r.u16(), fields: [], records: [] };
+	const cache: PivotCacheData = { flags, source: r.u16(), fields: [], own, records: [] };
 	const length = r.u16();
 	if (length !== 0xffff) {
 		const wide = (r.u8() & 1) !== 0;
 		cache.who = length * (wide ? 2 : 1) > r.remaining ? '' : r.chars(length, wide);
 	}
-	if (own !== total) refuse('pivot-calculation-not-supported');
+	if (total < own) bad();
 	let at = 1;
-	while (at < records.length && cache.fields.length < own) {
+	const next = (): PivotItem => {
+		const record = records[at++];
+		const item = record && readItem(record.op, record.data);
+		return item === undefined ? bad() : item;
+	};
+	while (at < records.length && cache.fields.length < total) {
 		const { op, data } = records[at++]!;
+		// Formulas before the first field belong to calculated items.
+		if (op === SXFMLA) refuse('pivot-calculation-not-supported');
 		if (op !== SXFDB) continue;
 		if (data.length < 17) bad();
 		const f = new ByteReader(data);
 		const bits = f.u16();
-		f.skip(6);
-		const [grouped, base, count] = [f.u16(), f.u16(), f.u16()];
-		if (bits & 0x8018 || grouped || base) refuse('pivot-grouping-not-supported');
+		const [parent, base] = [f.u16(), f.u16()];
+		f.skip(2);
+		const [grouped, mapped, count] = [f.u16(), f.u16(), f.u16()];
 		const field: CacheField = { name: f.xlString() };
+		const index = cache.fields.length;
 		if (records[at]?.op === SXFDBTYPE) at++;
-		if (bits & 1) {
-			field.items = [];
-			for (let i = 0; i < count; i++) {
-				const record = records[at++];
-				const item = record && readItem(record.op, record.data);
-				if (item === undefined) bad();
-				field.items.push(item!);
-			}
+		if (bits & 0x8000) {
+			const formula = records[at++];
+			if (formula?.op !== SXFMLA) return bad();
+			const names: number[] = [];
+			while (records[at]?.op === SXNAME) names.push(calculatedName(records[at++]!.data));
+			field.calculated = readCalculated(formula.data, names);
+			cache.fields.push(field);
+			continue;
 		}
+		if (bits & 0x08) field.parent = parent;
+		if (grouped || mapped || bits & 0x10) {
+			const own = base === 0xffff ? index : base;
+			const items = Array.from({ length: grouped }, next);
+			const group: FieldGroup = { base: own, items, map: [] };
+			if (bits & 0x10) group.range = readRange(records.slice(at, (at += 4)), bad);
+			while (group.map.length < mapped) {
+				const record = records[at++];
+				if (record?.op !== SXISXOPER || record.data.length < 2) return bad();
+				const map = new ByteReader(record.data);
+				while (map.remaining >= 2 && group.map.length < mapped) group.map.push(map.u16());
+			}
+			if (group.map.some((item) => item >= grouped)) bad();
+			field.group = group;
+		}
+		if (bits & 1 && count) field.items = Array.from({ length: count }, next);
+		else if (bits & 1 && index < own) field.items = [];
+		if (index >= own && !field.group) bad();
 		cache.fields.push(field);
 	}
-	if (cache.fields.length !== own) bad();
-	const indexed = cache.fields.flatMap((field, i) => (field.items ? [i] : []));
-	const inline = cache.fields.flatMap((field, i) => (field.items ? [] : [i]));
+	if (cache.fields.length !== total) bad();
+	for (const [index, { parent, group }] of cache.fields.entries()) {
+		if (parent !== undefined && parent >= total) bad();
+		if (!group) continue;
+		const { items } = cache.fields[group.base] ?? {};
+		if (!items || group.base >= own || (index < own && group.base !== index)) return bad();
+		if (group.range) group.map = items.map((item) => rangeIndex(group.range!, group.items.length, item));
+		if (group.map.length < items.length || group.map.some((item) => item >= group.items.length)) bad();
+	}
+	const source = cache.fields.slice(0, own);
+	const indexed = source.flatMap((field, i) => (field.items ? [i] : []));
+	const inline = source.flatMap((field, i) => (field.items ? [] : [i]));
 	while (at < records.length && records[at]!.op !== EOF && cache.records.length < MAX_RECORDS) {
 		const line: (number | PivotItem)[] = [];
 		if (indexed.length) {
@@ -186,6 +199,36 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	return cache;
 }
 
+/** Field of an `SXName`; one with a pair names an item. */
+function calculatedName(data: Uint8Array): number {
+	if (data.length < 8 || viewOf(data).getUint16(6, true)) refuse('pivot-calculation-not-supported');
+	return viewOf(data).getUint16(2, true);
+}
+
+/** `SXRng` with its limits and interval. */
+function readRange(records: readonly { op: number; data: Uint8Array }[], bad: () => never): GroupRange {
+	const [head, ...rest] = records;
+	if (head?.op !== SXRNG || head.data.length < 2 || rest.length < 3) return bad();
+	const [start, end, step] = rest.map(({ op, data }) => {
+		const item = readItem(op, data) ?? bad();
+		const value = isDate(item) ? item.date : item;
+		return typeof value === 'number' ? value : bad();
+	}) as [number, number, number];
+	const flags = viewOf(head.data).getUint16(0, true);
+	const kind = RANGE_KINDS[(flags >>> 2) & 7]!;
+	if (!(step > 0) || !(end >= start)) bad();
+	return { kind, start, end, step, autoStart: (flags & 1) !== 0, autoEnd: (flags & 2) !== 0 };
+}
+
+/** Items that a field shows on an axis. */
+export const axisItems = ({ group, items }: CacheField): PivotItem[] | undefined => group?.items ?? items;
+
+/** Position of a record's item among `axisItems`. */
+export function axisIndex(cache: PivotCacheData, record: (number | PivotItem)[], field: number): number {
+	const { group } = cache.fields[field]!;
+	return group ? group.map[record[group.base] as number]! : (record[field] as number);
+}
+
 /** Value of a field in a record. */
 export function recordValue(cache: PivotCacheData, record: (number | PivotItem)[], field: number): PivotItem {
 	const { items } = cache.fields[field]!;
@@ -200,7 +243,12 @@ export function cacheFrom(
 	base: { flags: number; source: number; who?: string },
 ): PivotCacheData {
 	if (rows.length > MAX_RECORDS) refuse('pivot-source-too-large');
-	const cache: PivotCacheData = { ...base, fields: names.map((name) => ({ name })), records: rows.map(() => []) };
+	const cache: PivotCacheData = {
+		...base,
+		fields: names.map((name) => ({ name })),
+		own: names.length,
+		records: rows.map(() => []),
+	};
 	cache.fields.forEach((field, col) => {
 		const plain = rows.every((row) => {
 			const value = row[col]!;
@@ -261,30 +309,63 @@ function fieldBits(values: readonly PivotItem[], indexed: boolean, many: boolean
 	);
 }
 
+function writeRange(out: ByteWriter, range: GroupRange): void {
+	const { kind, start, end, step, autoStart, autoEnd } = range;
+	out.u16(SXRNG).u16(2);
+	out.u16((autoStart ? 1 : 0) | (autoEnd ? 2 : 0) | (RANGE_KINDS.indexOf(kind) << 2));
+	if (kind === 'numbers') for (const value of [start, end, step]) writeItem(out, value);
+	else {
+		writeItem(out, { date: start });
+		writeItem(out, { date: end });
+		out.u16(SXINT).u16(2).u16(step);
+	}
+}
+
 /** Encode a cache stream. `now` is the time of the refresh as a serial number. */
 export function writePivotCache(cache: PivotCacheData, stream: number, now: number): Uint8Array {
 	const out = new ByteWriter();
-	const { fields, records, who } = cache;
+	const { fields, own, records, who } = cache;
 	const wide = who !== undefined && needsWide(who);
 	out.u16(SXDB).u16(20 + (who === undefined ? 0 : 1 + who.length * (wide ? 2 : 1)));
 	out.u32(records.length).u16(stream).u16(cache.flags).u16(0x07ff);
-	out.u16(fields.length).u16(fields.length).u16(records.length).u16(cache.source);
+	out.u16(own).u16(fields.length).u16(records.length).u16(cache.source);
 	if (who === undefined) out.u16(0xffff);
 	else out.u16(who.length).u8(wide ? 1 : 0).chars(who, wide);
 	out.u16(SXDBEX).u16(12).f64(now).u32(0);
-	fields.forEach(({ name, items }, col) => {
-		const values = items ?? records.map((record) => record[col] as PivotItem);
-		const unique = items?.length ?? new Set(values.map(itemKey)).size;
+	fields.forEach(({ name, items, group, parent, calculated }, col) => {
+		const derived = col >= own;
+		const values = items ?? (derived ? [] : records.map((record) => record[col] as PivotItem));
+		const unique = group?.items.length ?? items?.length ?? new Set(values.map(itemKey)).size;
 		const text = needsWide(name);
+		let bits = 0x8425;
+		if (!calculated) {
+			bits = derived ? 0x0001 : fieldBits(values, items !== undefined, (items?.length ?? 0) > 255);
+			if (parent !== undefined) bits |= 0x08;
+			if (group?.range) bits |= 0x10;
+		}
+		const base = calculated ? col : group && derived ? group.base : 0xffff;
 		out.u16(SXFDB).u16(17 + name.length * (text ? 2 : 1));
-		out.u16(fieldBits(values, items !== undefined, (items?.length ?? 0) > 255));
-		out.u16(0xffff).u16(0xffff).u16(unique).u16(0).u16(0).u16(items?.length ?? 0);
+		out.u16(bits).u16(parent ?? 0xffff).u16(base).u16(calculated ? records.length : unique);
+		out.u16(group?.items.length ?? 0).u16(group && !group.range ? group.map.length : 0);
+		out.u16(derived ? 0 : (items?.length ?? 0));
 		out.u16(name.length).u8(text ? 1 : 0).chars(name, text);
 		out.u16(SXFDBTYPE).u16(2).u16(0);
+		if (calculated) {
+			const formula = writeCalculated(calculated);
+			out.u16(SXFMLA).u16(formula.length).bytes(formula);
+			for (const field of calculated.fields) out.u16(SXNAME).u16(8).u16(0).u16(field).u16(0xffff).u16(0);
+		}
+		for (const item of group?.items ?? []) writeItem(out, item);
+		if (group?.range) writeRange(out, group.range);
+		else if (group) {
+			out.u16(SXISXOPER).u16(group.map.length * 2);
+			for (const item of group.map) out.u16(item);
+		}
 		for (const item of items ?? []) writeItem(out, item);
 	});
-	const indexed = fields.flatMap((field, i) => (field.items ? [i] : []));
-	const inline = fields.flatMap((field, i) => (field.items ? [] : [i]));
+	const source = fields.slice(0, own);
+	const indexed = source.flatMap((field, i) => (field.items ? [i] : []));
+	const inline = source.flatMap((field, i) => (field.items ? [] : [i]));
 	const size = indexed.reduce((sum, i) => sum + (fields[i]!.items!.length > 255 ? 2 : 1), 0);
 	for (const record of records) {
 		if (indexed.length) {

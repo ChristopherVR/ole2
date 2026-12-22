@@ -536,7 +536,41 @@ export interface XlsPivotField {
 	top?: { count: number; by: string; bottom?: boolean };
 	/** Subtotals other than the automatic ones; `false` for none. */
 	subtotals?: false | XlsPivotFunction[];
+	/** How a grouped field takes its items from the values of `field`. */
+	group?: XlsPivotGroup;
+	/** Formula of a calculated field over the sums of other fields. */
+	formula?: string;
+	/** `outline` lists the items inside an item on lines of their own below it. */
+	layout?: 'outline';
+	/** In outline layout: whether subtotals stand beside the item instead of below its group. */
+	subtotalsAtTop?: boolean;
+	/** An empty line after each item. */
+	blankLines?: boolean;
 }
+
+export type XlsPivotPeriod = 'seconds' | 'minutes' | 'hours' | 'days' | 'months' | 'quarters' | 'years';
+
+export interface XlsPivotGroup {
+	field: string;
+	/** Dates by period. */
+	period?: XlsPivotPeriod;
+	/** Interval of numbers, or number of days. */
+	every?: number;
+	/** Limits that do not follow the data. A date is a serial number of the 1900 system. */
+	start?: number;
+	end?: number;
+	/** Items put together by hand, by the caption of the group. */
+	groups?: Record<string, XlsCellValue[]>;
+}
+
+/**
+ * New groups of a field. Periods and `groups` make fields of their own, named such as
+ * `Months (Day)` or `Item2`; `every` groups the numbers of the field itself.
+ */
+export type XlsPivotGroupInput =
+	| { periods: readonly XlsPivotPeriod[]; start?: number; end?: number; every?: number }
+	| { every: number; start?: number; end?: number }
+	| { groups: Readonly<Record<string, readonly XlsCellValue[]>>; name?: string };
 
 export interface XlsPivotValue {
 	/** Text shown for the summary, such as `Sum of Units`. */
@@ -594,6 +628,12 @@ export interface XlsPivotFieldInput {
 	subtotals?: boolean | readonly XlsPivotFunction[];
 	/** Also list items that have no data. */
 	showAll?: boolean;
+	/** Groups the values of a field of the source; `null` removes its groups. */
+	group?: XlsPivotGroupInput | null;
+	/** For fields in the rows: whether the items inside an item start beside it or below it. */
+	layout?: 'tabular' | 'outline';
+	subtotalsAtTop?: boolean;
+	blankLines?: boolean;
 }
 
 export interface XlsPivotTable {

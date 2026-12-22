@@ -8,7 +8,9 @@ import { XlsFormulaError, parseFormula } from './legacy-excel-formula-parse.js';
 import { XlsDrawing } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
 import { removeObject } from './legacy-excel-picture-edit.js';
-import { cacheFrom, itemKey, readPivotCache, writePivotCache, type PivotCacheData, type PivotItem } from './legacy-excel-pivot-cache.js';
+import { axisItems, cacheFrom, readPivotCache, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
+import { itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
 import {
 	ALL_ITEMS,
@@ -249,7 +251,7 @@ export class PivotEditor {
 			flags: 0x020b,
 			autoFormat: 1,
 			valuesCaption: 'Data',
-			fields: names.map(emptyField),
+			fields: names.map(() => emptyField()),
 			rows: [],
 			columns: [],
 			pages: [],
@@ -303,7 +305,7 @@ export class PivotEditor {
 		if (!rows.length) refuse('invalid-range');
 		const stored = created ? undefined : this.streams(streamName(cache.stream));
 		if (!stored && !created) refuse('pivot-cache-not-supported');
-		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: 1, fields: [], records: [] };
+		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: 1, fields: [], own: 0, records: [] };
 		const users = tables.filter((item) => item.view.cache === index);
 		const olds = users.map(({ view }) => structuredClone(view.pages));
 		for (const item of users) {
@@ -311,24 +313,28 @@ export class PivotEditor {
 			if (!(item === target && created)) this.#clear(item);
 		}
 		if (!created && users.some(({ view }) => view.fields.length !== old.fields.length)) refuse('pivot-cache-not-supported');
+		const plan = planDerived(old, names, input);
+		const all = fieldNames(plan, names);
 		// Fields follow their header text to a new column.
-		if (!created) for (const { view } of users) moveFields(view, old, names);
-		const own = target && new Setup(target.view, names);
+		if (created) target!.view.fields = all.map((_, i) => emptyField(plan.isCalculated(i)));
+		else for (const { view } of users) moveFields(view, old, all, plan);
+		const own = target && new Setup(target.view, all, plan);
 		own?.place(input);
-		const placed = new Set<number>();
+		const placed = new Set<number>(plan.bases);
 		for (const { view } of users)
 			for (const field of [...view.rows, ...view.columns, ...view.pages.map((page) => page.field)]) placed.add(field);
 		placed.delete(VALUES);
-		const next = cacheFrom(rows, names, placed, old);
+		const next = cacheFrom(rows, names, new Set([...placed].filter((field) => field < names.length)), old);
+		plan.apply(next);
 		if (old.who !== undefined) next.who = old.who;
 		const refresh = input.refreshOnLoad;
 		if (refresh !== undefined) next.flags = refresh ? next.flags | REFRESH : next.flags & ~REFRESH;
-		for (const { view } of users) moveItems(view, old, next, names);
+		for (const { view } of users) moveItems(view, old, next, all);
 		own?.items(input, next, (code) => this.editor.styles.numberFormat(code));
 		const now = this.now;
 		const serial = (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
 		// Later tables are written first, so that positions in the records stay valid.
-		const drawn = users.map((item) => ({ item, cells: new PivotLayout(next, item.view).run() }));
+		const drawn = users.map((item) => ({ item, cells: new PivotLayout(next, item.view, this.workbook.date1904).run() }));
 		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));
 		for (let at = cache.at; at < this.editor.stream.globals.length; at++) {
 			const record = this.editor.stream.globals[at]!;
@@ -444,9 +450,10 @@ function isNewer({ op, data }: XlsRec): boolean {
 	return op === 0x0864 && data.length > 6 && data[4] === 0 && data[5] === 2 && data[6]! >= 3;
 }
 
-const emptyField = (): ViewField => ({
-	subtotals: 1,
-	flags: FIELD_FLAGS,
+/** A calculated field can only be summarized. */
+const emptyField = (calculated = false): ViewField => ({
+	subtotals: calculated ? 0 : 1,
+	flags: calculated ? (FIELD_FLAGS & ~0x0e) | FIELD_BITS.calculated : FIELD_FLAGS,
 	sortBy: -1,
 	showBy: -1,
 	numFmt: 0,
@@ -476,11 +483,42 @@ export function viewTail(name: string): XlsRec[] {
 }
 
 /** Point the fields of a table at the columns that have their names now. */
-function moveFields(view: PivotView, old: PivotCacheData, names: readonly string[]): void {
-	const to = old.fields.map((field) => names.findIndex((name) => same(name, field.name)));
+function moveFields(view: PivotView, old: PivotCacheData, names: readonly string[], plan: DerivedPlan): void {
+	const to = old.fields.map((field, i) => (plan.removed.has(i) ? -1 : names.findIndex((name) => same(name, field.name))));
+	// Removed groups leave the table; the field they came from takes the place of the first one.
+	const onAxis = (field: number): boolean =>
+		view.rows.includes(field) || view.columns.includes(field) || view.pages.some((page) => page.field === field);
+	for (const [index, base] of plan.removed) {
+		if (base !== undefined && onAxis(index) && !onAxis(base)) {
+			view.rows = view.rows.map((field) => (field === index ? base : field));
+			view.columns = view.columns.map((field) => (field === index ? base : field));
+			for (const page of view.pages) if (page.field === index) Object.assign(page, { field: base, item: ALL_ITEMS });
+		}
+		view.rows = view.rows.filter((field) => field !== index);
+		view.columns = view.columns.filter((field) => field !== index);
+		view.pages = view.pages.filter((page) => page.field !== index);
+		const kept = view.values.filter((value) => value.field !== index);
+		if (kept.length < view.values.length) {
+			if (!kept.length) refuse('pivot-needs-value');
+			const moved = new Map(view.values.map((value, i) => [i, kept.indexOf(value)]));
+			view.values = kept;
+			for (const field of view.fields) {
+				if (field.sortBy >= 0) field.sortBy = moved.get(field.sortBy) ?? -1;
+				if (field.showBy < 0) continue;
+				field.showBy = moved.get(field.showBy) ?? -1;
+				if (field.showBy < 0) field.flags &= ~FIELD_BITS.autoShow;
+			}
+			if (kept.length === 1) {
+				view.rows = view.rows.filter((field) => field !== VALUES);
+				view.columns = view.columns.filter((field) => field !== VALUES);
+			}
+		}
+		for (const value of view.values)
+			if (value.show >= 1 && value.show <= 4 && value.baseField === index) Object.assign(value, { show: 0, baseField: 0, baseItem: 0 });
+	}
 	const used = [...view.rows, ...view.columns, ...view.pages.map((page) => page.field), ...view.values.map((value) => value.field)];
 	if (used.some((field) => field !== VALUES && to[field]! < 0)) refuse('pivot-field-not-in-source');
-	const fields = names.map(emptyField);
+	const fields = names.map((_, i) => emptyField(plan.isCalculated(i)));
 	view.fields.forEach((field, i) => {
 		if (to[i]! >= 0) fields[to[i]!] = field;
 	});
@@ -504,20 +542,32 @@ function moveItems(view: PivotView, old: PivotCacheData, next: PivotCacheData, n
 			delete field.items;
 			return;
 		}
-		const items = next.fields[index]!.items!;
-		const before = old.fields.find((item) => same(item.name, names[index]!))?.items ?? [];
+		const source = next.fields[index]!;
+		const items = axisItems(source)!;
+		const stored = old.fields.find((item) => same(item.name, names[index]!));
+		const before = (stored && axisItems(stored)) ?? [];
+		// Periods and intervals are listed in their own order.
+		const natural = source.group?.range !== undefined;
 		const known = new Map(items.map((item, i) => [itemKey(item), i]));
 		const kept = (field.items ?? []).flatMap((item, from) => {
 			const value = before[item.cache];
-			const cache = value === undefined ? undefined : known.get(itemKey(value));
+			// Captions with the limits change with the data.
+			const edge = natural && stored?.group?.range?.kind === source.group!.range!.kind && (item.cache === 0 || item.cache === before.length - 1);
+			const cache = value === undefined ? undefined : edge ? (item.cache ? items.length - 1 : 0) : known.get(itemKey(value));
 			if (cache === undefined) return [];
 			const { missing: _, ...rest } = item;
-			return [{ from, item: { ...rest, cache } }];
+			return [{ from, to: -1, item: { ...rest, cache } }];
 		});
 		const taken = new Set(kept.map(({ item }) => item.cache));
-		const added = sortedItems(items).filter((cache) => !taken.has(cache));
+		if (natural && !stored?.group) kept.length = 0;
+		const added = (natural ? items.map((_, i) => i) : sortedItems(items)).filter((cache) => !taken.has(cache));
 		field.items = [...kept.map(({ item }) => item), ...added.map((cache) => ({ cache, hidden: false, collapsed: false }))];
-		const moved = new Map(kept.map(({ from }, to) => [from, to]));
+		if (natural && added.length) {
+			const chosen = field.items;
+			field.items = [...chosen].sort((a, b) => a.cache - b.cache);
+			for (const entry of kept) entry.to = field.items.indexOf(entry.item);
+		}
+		const moved = new Map(kept.map(({ from, to }, at) => [from, to < 0 ? at : to]));
 		for (const page of view.pages)
 			if (page.field === index && page.item !== ALL_ITEMS) page.item = moved.get(page.item) ?? ALL_ITEMS;
 		for (const value of view.values)
@@ -531,6 +581,7 @@ class Setup {
 	constructor(
 		private readonly view: PivotView,
 		private readonly names: readonly string[],
+		private readonly plan: DerivedPlan,
 	) {}
 
 	#field(name: unknown): number {
@@ -551,6 +602,7 @@ class Setup {
 		const pages = input.pages ? Array.from(input.pages, (page) => this.#field(typeof page === 'string' ? page : page?.field)) : view.pages.map((page) => page.field);
 		const all = [...rows, ...columns, ...pages];
 		if (new Set(all).size !== all.length) refuse('pivot-field-used-twice');
+		if (all.some((field) => this.plan.isCalculated(field))) refuse('pivot-calculated-field-on-axis');
 		if (rows.length > 255 || columns.length > 255) refuse('pivot-table-too-large');
 		if (input.pages) view.pages = pages.map((field) => view.pages.find((page) => page.field === field) ?? { field, item: ALL_ITEMS, object: 0 });
 		if (input.values) {
@@ -597,6 +649,9 @@ class Setup {
 		const field = this.#field(input?.field);
 		const fn = PIVOT_FUNCTIONS.indexOf(input.function ?? 'sum');
 		if (fn < 0) refuse('invalid-pivot-function');
+		if (this.plan.isGroup(field)) refuse('pivot-group-has-no-value');
+		// The formula already works on sums.
+		if (fn && this.plan.isCalculated(field)) refuse('invalid-pivot-function');
 		const known = this.view.values.find((value) => value.field === field && value.fn === fn && (input.name === undefined || same(value.name, input.name)));
 		const name = input.name ?? known?.name ?? `${LABELS[PIVOT_FUNCTIONS[fn]!]} of ${this.names[field]!}`;
 		if (typeof name !== 'string' || !name || name.length > 255) refuse('invalid-pivot-caption');
@@ -610,7 +665,7 @@ class Setup {
 			const { items } = view.fields[field]!;
 			if (!items) return refuse('pivot-field-not-on-axis');
 			const at = items.findIndex((entry) => {
-				const stored = cache.fields[field]!.items![entry.cache]!;
+				const stored = axisItems(cache.fields[field]!)![entry.cache]!;
 				const plain = typeof stored === 'object' && stored !== null && 'date' in stored ? stored.date : stored;
 				return itemKey(plain) === itemKey(value) || (typeof value === 'string' && entry.name !== undefined && same(entry.name, value));
 			});
@@ -656,6 +711,12 @@ class Setup {
 			}
 			if (change.showAll !== undefined) bit(FIELD_BITS.showAll, change.showAll === true);
 			if (change.subtotals !== undefined) field.subtotals = subtotalBits(change.subtotals);
+			if (change.layout !== undefined) {
+				if (!['tabular', 'outline'].includes(change.layout)) refuse('invalid-pivot-table');
+				bit(FIELD_BITS.outline, change.layout === 'outline');
+			}
+			if (change.subtotalsAtTop !== undefined) bit(FIELD_BITS.subtotalsAtTop, change.subtotalsAtTop === true);
+			if (change.blankLines !== undefined) bit(FIELD_BITS.blankRow, change.blankLines === true);
 			if (change.top !== undefined) {
 				bit(FIELD_BITS.autoShow, change.top !== null);
 				field.showBy = change.top ? value(change.top.by) : -1;
@@ -669,7 +730,7 @@ class Setup {
 		}
 		Array.from(input.pages ?? []).forEach((page, i) => {
 			if (typeof page === 'string' || page.item === undefined) return;
-			view.pages[i]!.item = page.item === null && !cache.fields[view.pages[i]!.field]!.items!.includes(null) ? ALL_ITEMS : item(view.pages[i]!.field, page.item);
+			view.pages[i]!.item = page.item === null && !axisItems(cache.fields[view.pages[i]!.field]!)!.includes(null) ? ALL_ITEMS : item(view.pages[i]!.field, page.item);
 		});
 		Array.from(input.values ?? []).forEach(({ numFmt, showAs }, i) => {
 			const entry = view.values[i]!;

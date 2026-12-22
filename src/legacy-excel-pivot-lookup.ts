@@ -4,8 +4,8 @@
  * @module legacy-excel-pivot-lookup
  */
 import { XlsUncalculated, type Scalar } from './legacy-excel-calc-values.js';
-import { readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
-import { ALL_ITEMS, readPivotView, VALUES, viewRanges, type PivotLine, type PivotView } from './legacy-excel-pivot-view.js';
+import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { ALL_ITEMS, isBare, readPivotView, VALUES, viewRanges, type PivotLine, type PivotView } from './legacy-excel-pivot-view.js';
 import type { PivotStreams } from './legacy-excel-pivots.js';
 import { viewOf, XlsRefusal } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
@@ -67,7 +67,7 @@ export function pivotLookup(editor: XlsWorkbookEditor, streams: PivotStreams): P
 		for (const [name, item] of items) {
 			const field = fields.findIndex((entry, i) => same(cache.fields[i]!.name, name) || (entry.caption !== undefined && same(entry.caption, name)));
 			const at = fields[field]?.items?.findIndex((entry) => {
-				const stored = entry.name ?? cache.fields[field]!.items![entry.cache]!;
+				const stored = entry.name ?? axisItems(cache.fields[field]!)![entry.cache]!;
 				const plain = stored === null ? '(blank)' : typeof stored !== 'object' ? stored : 'date' in stored ? stored.date : stored.error;
 				if (typeof plain === 'string') return typeof item === 'string' && same(plain, item);
 				if (typeof item === 'string') {
@@ -87,8 +87,9 @@ export function pivotLookup(editor: XlsWorkbookEditor, streams: PivotStreams): P
 		// Every line shows the total of the items on its path.
 		const line = (axis: readonly number[], lines: readonly PivotLine[]): number => {
 			const count = axis.filter((field) => chosen.has(field)).length;
-			return lines.findIndex(({ type, path, value: own }) => {
-				if (type > 1 && type !== 13) return false;
+			return lines.findIndex((entry) => {
+				const { type, path, value: own } = entry;
+				if ((type > 1 && type !== 13) || isBare(view, axis, entry)) return false;
 				if (axis.includes(VALUES) && own !== value) return false;
 				return (
 					path.length - (path.some((_, i) => axis[i] === VALUES) ? 1 : 0) === count &&

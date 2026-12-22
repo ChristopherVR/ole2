@@ -106,6 +106,11 @@ export function parseCalcTokens(
 			case 0x17:
 				push({ type: 'value', value: r.shortXlString() });
 				continue;
+			case 0x18:
+				// `PtgSxName`: a field of a pivot table.
+				if (r.u8() !== 0x1d) fail('unknown-token');
+				push({ type: 'name', index: r.u32() + 1, cls: 'V' });
+				continue;
 			case 0x19: {
 				const flags = r.u8();
 				if (flags & 0x04) r.skip((r.u16() + 1) * 2);

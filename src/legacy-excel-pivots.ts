@@ -13,7 +13,10 @@ import {
 	XlsRefusal,
 	type XlsRec,
 } from './legacy-excel-stream-model.js';
-import { readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { calculatedText } from './legacy-excel-pivot-formula.js';
+import type { FieldGroup } from './legacy-excel-pivot-groups.js';
+import type { PivotItem } from './legacy-excel-pivot-items.js';
 import {
 	ALL_ITEMS,
 	FIELD_BITS,
@@ -30,6 +33,7 @@ import type {
 	XlsPivotField,
 	XlsPivotFieldInput,
 	XlsPivotFunction,
+	XlsPivotGroup,
 	XlsPivotShow,
 	XlsPivotSource,
 	XlsPivotTable,
@@ -106,6 +110,8 @@ export interface XlsPivotTableInput {
 	grandTotals?: { rows?: boolean; columns?: boolean };
 	/** Settings of fields, by name. */
 	fields?: Readonly<Record<string, XlsPivotFieldInput>>;
+	/** Formulas over the sums of other fields, by the name of the new field; `null` removes one. */
+	calculatedFields?: Readonly<Record<string, string | null>>;
 }
 
 /** A new pivot table. `row` and `col` are its top left cell; page fields go above it. */
@@ -320,6 +326,36 @@ function attempt<T>(run: () => T): T | undefined {
 	}
 }
 
+const plain = (value: PivotItem | undefined): XlsCellValue | undefined =>
+	typeof value === 'object' && value && 'date' in value ? value.date : value;
+
+function groupOf({ base, items, range, map }: FieldGroup, cache: PivotCacheData): XlsPivotGroup {
+	const field = cache.fields[base]!;
+	if (range) {
+		const { kind, start, end, step, autoStart, autoEnd } = range;
+		return {
+			field: field.name,
+			...(kind === 'numbers' ? {} : { period: kind }),
+			...(kind === 'numbers' || step !== 1 ? { every: step } : {}),
+			...(autoStart ? {} : { start }),
+			...(autoEnd ? {} : { end }),
+		};
+	}
+	const groups: Record<string, XlsCellValue[]> = {};
+	items.forEach((caption, index) => {
+		const members = field.items!.filter((_, i) => map[i] === index);
+		// A value in no group stands for itself.
+		if (typeof caption !== 'string' || (members.length === 1 && members[0] === caption)) return;
+		Object.defineProperty(groups, caption, {
+			value: members.map((item) => plain(item)!),
+			enumerable: true,
+			configurable: true,
+			writable: true,
+		});
+	});
+	return { field: field.name, groups };
+}
+
 /** Settings that `readViews` leaves out, as far as the table can be decoded in full. */
 function describe(
 	table: XlsPivotTable,
@@ -329,13 +365,27 @@ function describe(
 ): void {
 	const item = (field: number, at: number): XlsCellValue | undefined => {
 		const entry = view.fields[field]?.items?.[at];
-		const value = entry && cache?.fields[field]?.items?.[entry.cache];
-		return typeof value === 'object' && value && 'date' in value ? value.date : value;
+		const owner = cache?.fields[field];
+		return entry && owner && plain(axisItems(owner)?.[entry.cache]);
 	};
+	const names = cache?.fields.map((field) => field.name) ?? [];
 	const { rows, columns, pages, values } = view;
 	view.fields.forEach((field, index) => {
 		const out = table.fields[index]!;
 		const by = (at: number): string => values[at]?.name ?? '';
+		const source = cache?.fields[index];
+		if (source?.group && cache) out.group = groupOf(source.group, cache);
+		if (source?.calculated) {
+			const formula = calculatedText(source.calculated, names);
+			if (formula !== undefined) out.formula = formula;
+		}
+		if (rows.includes(index)) {
+			if (field.flags & FIELD_BITS.outline) {
+				out.layout = 'outline';
+				out.subtotalsAtTop = (field.flags & FIELD_BITS.subtotalsAtTop) !== 0;
+			}
+			if (field.flags & FIELD_BITS.blankRow) out.blankLines = true;
+		}
 		if (field.flags & FIELD_BITS.autoSort)
 			out.sort = {
 				order: field.flags & FIELD_BITS.ascending ? 'ascending' : 'descending',

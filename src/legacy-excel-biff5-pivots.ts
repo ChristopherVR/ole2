@@ -86,7 +86,10 @@ export function convertPivotCache(stream: Uint8Array, id: number, decode: (bytes
 		else push(op, data);
 		if (op === 0x000a) break;
 	}
-	return writePivotCache(readPivotCache(out.done()), id, now);
+	const cache = readPivotCache(out.done());
+	// How Excel 5.0/95 stores groups and formulas is not confirmed.
+	if (cache.fields.some(({ group, calculated }) => group || calculated)) refuse('pivot-grouping-not-supported');
+	return writePivotCache(cache, id, now);
 }
 
 /** Records of the globals about a cache: its stream, kind and source. */

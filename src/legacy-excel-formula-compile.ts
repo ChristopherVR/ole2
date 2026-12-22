@@ -33,8 +33,11 @@ import { ByteWriter, needsWide } from './legacy-excel-stream-model.js';
 export interface FormulaScope {
 	/** `XTI` index of a sheet span, or undefined when a sheet does not exist. */
 	sheets(span: SheetSpan): number | undefined;
-	/** One-based `NAME` index, with an `XTI` index when the name belongs to another sheet. */
-	name(name: string, sheet?: string, book?: string): { index: number; ixti?: number } | undefined;
+	/**
+	 * One-based `NAME` index, with an `XTI` index when the name belongs to another sheet;
+	 * for `pivotField` a position in the list of fields beside the formula.
+	 */
+	name(name: string, sheet?: string, book?: string): { index: number; ixti?: number; pivotField?: boolean } | undefined;
 	/** One-based `NAME` index of an existing macro function. */
 	macro(name: string): number | undefined;
 	/** One-based `NAME` index of the hidden name of a newer function. */
@@ -196,7 +199,8 @@ class Compiler {
 				const name = this.scope.name(node.name, node.sheet, node.book);
 				if (!name) throw new XlsFormulaError('formula-unknown-name', node.name);
 				this.#space(node.ws, 0);
-				if (name.ixti === undefined)
+				if (name.pivotField) out.u8(0x18).u8(0x1d).u32(name.index);
+				else if (name.ixti === undefined)
 					out.u8(this.#class(mode, reference) | 0x03).u32(name.index);
 				else if (this.#relative) throw new XlsFormulaError('formula-not-supported-here');
 				else

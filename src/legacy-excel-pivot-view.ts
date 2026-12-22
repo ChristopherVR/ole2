@@ -40,8 +40,11 @@ export const FIELD_BITS = {
 	ascending: 0x400,
 	autoShow: 0x800,
 	top: 0x1000,
+	calculated: 0x2000,
 	outline: 0x200000,
 	blankRow: 0x400000,
+	/** In outline layout; every new field has it. */
+	subtotalsAtTop: 0x800000,
 };
 
 export interface ViewItem {
@@ -82,8 +85,11 @@ export interface ViewValue {
 	numFmt: number;
 }
 
+/** Empty line between groups. */
+export const BLANK_LINE = 14;
+
 export interface PivotLine {
-	/** 0 data, 1 automatic subtotal, 2-12 other subtotals, 13 grand total. */
+	/** 0 data, 1 automatic subtotal, 2-12 other subtotals, 13 grand total, 14 empty. */
 	type: number;
 	/** Items shown, from the outside in; the index of the value for the value list. */
 	path: number[];
@@ -120,6 +126,24 @@ export interface PivotView {
 	extra: Uint8Array;
 	/** Records after `SXEx`: selections, formats and what later versions add. */
 	rest: XlsRec[];
+}
+
+/** Whether a line of row labels has no results: an empty one, or an outline item with its total below. */
+export function isBare(view: PivotView, axis: readonly number[], { type, path }: PivotLine): boolean {
+	if (type === BLANK_LINE) return true;
+	if (type || path.length >= axis.length || axis !== view.rows) return false;
+	const index = axis[path.length - 1]!;
+	const field = view.fields[index];
+	if (!field || !(field.flags & FIELD_BITS.outline) || field.items?.[path.at(-1)!]?.collapsed) return false;
+	return !totalsAtTop(view, path.length - 1);
+}
+
+/** Whether an outline field at a level of the rows shows its total beside the item. */
+export function totalsAtTop({ rows, fields }: PivotView, level: number): boolean {
+	const { flags, subtotals } = fields[rows[level]!]!;
+	const list = rows.indexOf(VALUES);
+	// Several totals need lines of their own.
+	return (flags & FIELD_BITS.subtotalsAtTop) !== 0 && subtotals !== 0 && !(subtotals & (subtotals - 1)) && list <= level;
 }
 
 const text = (r: ByteReader, length: number): string => {
@@ -300,6 +324,12 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 	const position = values > 1 ? axis.indexOf(VALUES) : -1;
 	let last: number[] = [];
 	for (const { type, path, value } of lines) {
+		if (type === BLANK_LINE) {
+			out.u16(path.length - 1).u16(LINE_TYPES[type]!).u16(path.length).u16(0x2000);
+			for (let i = 0; i < axis.length; i++) out.u16(path[i] ?? 0);
+			last = path;
+			continue;
+		}
 		const grand = type === 13;
 		const shown = grand ? 1 : path.length;
 		let same = 0;

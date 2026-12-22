@@ -16,6 +16,8 @@ export interface PtgContext {
 	name(index: number): string | undefined;
 	/** The external or add-in name at a one-based index within the `XTI`'s supporting book. */
 	externName(ixti: number, index: number): string | undefined;
+	/** The field a calculated field of a pivot table names. */
+	field?(index: number): string | undefined;
 }
 
 export interface PtgOptions {
