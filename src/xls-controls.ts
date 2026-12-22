@@ -72,7 +72,7 @@ export class XlsControlNode {
 	set text(text: string) { this.set({ text }); }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet, this.id); }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet.index, this.id); }
 	/** Changes the settings of the control. What `input` leaves out stays; the linked cell gets the new value. */
 	set(input: XlsControlInput): void {
 		const own = structuredClone(input);
@@ -115,7 +115,7 @@ export class XlsOleObjectNode {
 	set description(description: string) { this.place({ description }); }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet, this.id); }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet.index, this.id); }
 	/** The embedded file, or the stored settings of an ActiveX control; undefined for a link and for data that is missing. */
 	get file(): XlsOleObjectFile | undefined {
 		const { storage } = this.snapshot;

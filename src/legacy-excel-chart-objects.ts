@@ -28,7 +28,8 @@ import type {
 } from './legacy-excel-chart-read.js';
 import { CH, chartRecords, node, parseChart, type ChartNode } from './legacy-excel-chart-records.js';
 import { art, XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
-import { CHART_OBJECT, chartSubstream, isChart } from './legacy-excel-object-read.js';
+import { openChart } from './legacy-excel-chart-grid.js';
+import { CHART_OBJECT, isChart } from './legacy-excel-object-read.js';
 import {
 	DrawingEdit,
 	freeName,
@@ -235,25 +236,10 @@ export function editChart(
 	values: ChartValues,
 	apply: (chart: ChartPartsEditor) => void,
 ): void {
-	const bound = editor.bounds()[tab];
-	const sheet = (bound && editor.stream.bounds.get(bound)) ?? refuse('sheet-not-found');
-	const run = (records: readonly XlsRec[]): XlsRec[] => {
-		const chart = new ChartPartsEditor(editor, parseChart(records), values);
-		apply(chart);
-		return chartRecords(chart.finish());
-	};
-	if (sheet.kind === 0x20) {
-		sheet.records = run(sheet.records);
-		return;
-	}
-	const drawing = new XlsDrawing(editor.sheet(tab).records);
-	const shape = drawing.find(id);
-	if (!shape || !isChart(shape)) refuse('chart-not-found');
-	const old = chartSubstream(shape.host);
-	const next = run(old);
-	const host = [...drawing.hosts.values()].find((list) => list.includes(old[0]!))!;
-	host.splice(host.indexOf(old[0]!), old.length, ...next);
-	drawing.write();
+	const open = openChart(editor.stream, tab, id);
+	const chart = new ChartPartsEditor(editor, parseChart(open.records), values);
+	apply(chart);
+	open.commit(chartRecords(chart.finish()));
 }
 
 /** Remove a chart from a worksheet, with the shapes drawn inside it. */

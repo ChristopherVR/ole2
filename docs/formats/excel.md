@@ -354,6 +354,12 @@ chart.setDataTable({ legendKeys: false });
 document.refreshCharts(); // read changed cells again
 chart.place({ row: 8 });
 
+const callout = chart.insertShape('textBox', { left: 200, top: 10, width: 90, height: 24, text: 'Peak' });
+const spot = chart.insertShape('ellipse', { left: 150, top: 60, width: 20, height: 20, fill: { visible: false } });
+chart.insertConnector('straight', { shapeId: callout.id, site: 2 }, { shapeId: spot.id, site: 0 });
+callout.place({ left: 220 });
+chart.shapes.map((shape) => shape.text);
+
 for (const item of sheet.charts) {
   item.type;
   item.title?.text;
@@ -374,7 +380,9 @@ chart.remove();
 - Every type of Excel 97-2003 can be created and turned into the others: also `bubble`, `radar`, `filledRadar`, `surface`, `pieOfPie`, `barOfPie`, and `stock` for three or four series (high, low, close, with the opening price first). A stock chart is stored, and read back, as a line chart with `highLowLines` and `upDownBars`. `options: { view3d: {} }` makes a 3-D chart.
 - A series with a `type` or `secondary: true` of its own makes a combined chart. Column, line and area share axes; a type that cannot share them moves to the free axes. Bars combine with the other types only on the other axes, and bubbles only with bubbles on the other axes. As in Excel, surface and 3-D charts cannot be combined (`chart-types-cannot-be-combined`).
 - As in Excel, trend lines and error bars are lost when a chart gets a type that cannot show them.
-- Shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them.
+- The series of a pivot chart can be formatted, given another type or the secondary axes, labels, trend lines and error bars. As in Excel their names and data come from the pivot table, so those, new series, and scatter and bubble types are refused (`pivot-chart`).
+- `chart.shapes` lists the shapes, text boxes, lines, WordArt and groups drawn inside a chart or chart sheet. They have the same methods as those of a sheet, but `left` and `top` in points from the corner of the chart instead of a cell, and keep their place when the chart changes size. Pictures and controls inside a chart are named in `chart.unsupported` and kept.
+- Excel keeps shapes in place relative to the plot area. For a chart that Excel has not saved yet its position is estimated, so Excel can show such a shape a few points off.
 - Fills, marker interiors and the lines of line and scatter charts keep any colour. Marker borders, and borders around a filled area, get the nearest palette colour. Formatting that only Excel 2007 and later know, such as a gradient or shadow, is replaced by the plain formatting of an element once that element is formatted here.
 
 ## Sheets and names

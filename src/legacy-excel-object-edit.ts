@@ -4,7 +4,8 @@
  *
  * @module legacy-excel-object-edit
  */
-import { SheetGrid, type XlsPlacementInput } from './legacy-excel-anchor.js';
+import type { XlsPlacementInput } from './legacy-excel-anchor.js';
+import { openChart, sheetGrid, type OpenChart, type ShapeGrid, type ShapeTarget } from './legacy-excel-chart-grid.js';
 import { imagePixelSize } from './doc-blip.js';
 import {
 	art,
@@ -132,23 +133,28 @@ export function freeName(drawing: XlsDrawing, kind: string, id: number): string 
 	return `${kind} ${number}`;
 }
 
-/** One edit of a sheet's drawing, written back by `finish`. */
+/** One edit of the drawing of a sheet or chart, written back by `finish`. */
 export class DrawingEdit {
 	readonly drawing: XlsDrawing;
 	readonly group: XlsDrawingGroup;
-	#grid: SheetGrid | undefined;
+	/** The tab of the sheet, or of the one the chart is on. */
+	readonly tab: number;
+	readonly #chart: OpenChart | undefined;
+	#grid: ShapeGrid | undefined;
 	readonly #dropped: number[] = [];
 	readonly #storages: number[] = [];
 
 	constructor(
 		readonly editor: XlsWorkbookEditor,
-		readonly tab: number,
+		target: ShapeTarget,
 	) {
-		this.drawing = new XlsDrawing(editor.sheet(tab).records);
+		this.tab = typeof target === 'number' ? target : target.tab;
+		this.#chart = typeof target === 'number' ? undefined : openChart(editor.stream, target.tab, target.chart);
+		this.drawing = new XlsDrawing(this.#chart?.records ?? editor.sheet(this.tab).records);
 		this.group = new XlsDrawingGroup(editor.stream.globals);
 	}
-	get grid(): SheetGrid {
-		return (this.#grid ??= new SheetGrid(this.editor.stream.globals, this.editor.sheet(this.tab).records));
+	get grid(): ShapeGrid {
+		return (this.#grid ??= this.#chart?.grid ?? sheetGrid(this.editor.stream.globals, this.editor.sheet(this.tab).records));
 	}
 	find(id: number, check: (shape: DrawingShape) => boolean = isShape): DrawingShape {
 		const shape = this.drawing.find(id);
@@ -176,6 +182,7 @@ export class DrawingEdit {
 	}
 	finish(): void {
 		this.drawing.write();
+		this.#chart?.commit(this.drawing.records);
 		for (const index of this.#dropped) release(this.editor, this.group, index);
 		releaseStorages(this.editor, this.#storages);
 		this.group.write();

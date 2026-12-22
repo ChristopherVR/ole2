@@ -1,19 +1,14 @@
 /**
- * Position, size, rotation and flips of drawing shapes on a worksheet, through
- * the groups they are in. A shape at the top level is anchored to cells, a member
+ * Position, size, rotation and flips of drawing shapes on a worksheet or in
+ * a chart, through the groups they are in. A shape at the top level is anchored to cells, a member
  * of a group to the coordinate space of that group; both convert to one frame in
  * points here. The anchor of a shape that is turned onto its side is stored with
  * width and height exchanged, as in every OfficeArt drawing.
  *
  * @module legacy-excel-shape-frame
  */
-import {
-	readAnchor,
-	writeAnchor,
-	type SheetGrid,
-	type XlsBounds,
-	type XlsPlacementInput,
-} from './legacy-excel-anchor.js';
+import type { XlsBounds, XlsPlacementInput } from './legacy-excel-anchor.js';
+import type { ShapeGrid } from './legacy-excel-chart-grid.js';
 import { art, type ArtNode, type DrawingShape } from './legacy-excel-drawing.js';
 import { ByteWriter, refuse } from './legacy-excel-stream-model.js';
 import { atom, childOf } from './ppt/edit/record-node.js';
@@ -57,16 +52,16 @@ export const pointsOf = ({ x, y, width, height }: Rect): XlsBounds => ({
 });
 
 /** The shape with its cell anchor replaced by a rectangle on the sheet. */
-export function onSheet(node: ArtNode, grid: SheetGrid): ArtNode {
+export function onSheet(node: ArtNode, grid: ShapeGrid): ArtNode {
 	const anchor = childOf(node, OA.ClientAnchor);
-	const cells = readAnchor(anchor?.data);
+	const cells = grid.read(anchor?.data);
 	if (!anchor || !cells) return node;
 	const { x, y, width, height } = scaled(grid.bounds(cells));
 	const data = new ByteWriter().u32(x).u32(y).u32(x + width).u32(y + height).done();
 	const rect = atom(OA.ClientAnchor, data);
 	return { ...node, children: node.children!.map((child) => (child === anchor ? rect : child)) };
 }
-const located = (shape: DrawingShape, grid: SheetGrid): FoundShape => ({
+const located = (shape: DrawingShape, grid: ShapeGrid): FoundShape => ({
 	shape: onSheet(shape.node, grid),
 	unit: shape.owner,
 	parent: shape.parent,
@@ -74,7 +69,7 @@ const located = (shape: DrawingShape, grid: SheetGrid): FoundShape => ({
 });
 
 /** Where a shape is on the sheet; undefined when its groups distort it. */
-export function frameOf(shape: DrawingShape, grid: SheetGrid): ShapeFrame | undefined {
+export function frameOf(shape: DrawingShape, grid: ShapeGrid): ShapeFrame | undefined {
 	const place = art(() => placementOf(located(shape, grid)));
 	if (!place) return undefined;
 	const { frame, rotation, flipH, flipV } = place;
@@ -87,7 +82,7 @@ export const isSideways = (node: ArtNode): boolean => {
 };
 
 /** Put a shape at a frame, keeping its rotation and flips. */
-export function setFrame(shape: DrawingShape, frame: XlsBounds, grid: SheetGrid): void {
+export function setFrame(shape: DrawingShape, frame: XlsBounds, grid: ShapeGrid): void {
 	const { node } = shape;
 	if (shape.grouped) {
 		art(() => writeChildAnchor(node, anchorForFrame(located(shape, grid), scaled(frame)), true));
@@ -95,9 +90,9 @@ export function setFrame(shape: DrawingShape, frame: XlsBounds, grid: SheetGrid)
 		return;
 	}
 	const anchor = childOf(node, OA.ClientAnchor);
-	const current = readAnchor(anchor?.data);
+	const current = grid.read(anchor?.data);
 	if (!anchor || !current) refuse('drawing-layout-not-supported');
-	anchor.data = writeAnchor(grid.locate(isSideways(node) ? turned(frame) : frame, current.placement));
+	anchor.data = grid.write(grid.locate(isSideways(node) ? turned(frame) : frame, current.placement));
 }
 const turned = ({ left, top, width, height }: XlsBounds): XlsBounds => ({
 	left: left + (width - height) / 2,
@@ -107,14 +102,14 @@ const turned = ({ left, top, width, height }: XlsBounds): XlsBounds => ({
 });
 
 /** Move or resize a shape by the input of the public API. */
-export function placeShape(shape: DrawingShape, input: XlsPlacementInput, grid: SheetGrid): void {
+export function placeShape(shape: DrawingShape, input: XlsPlacementInput, grid: ShapeGrid): void {
 	const { node } = shape;
 	if (!Object.values(input).some((value) => value !== undefined)) return;
 	const anchor = childOf(node, OA.ClientAnchor);
-	const current = readAnchor(anchor?.data);
+	const current = grid.read(anchor?.data);
 	if (!shape.grouped && !isSideways(node)) {
 		if (!anchor || !current) refuse('drawing-layout-not-supported');
-		anchor.data = writeAnchor(grid.place(input, current, { width: 0, height: 0 }));
+		anchor.data = grid.write(grid.place(input, current, { width: 0, height: 0 }));
 		return;
 	}
 	if (shape.grouped && input.placement !== undefined) refuse('object-in-group');
@@ -123,14 +118,14 @@ export function placeShape(shape: DrawingShape, input: XlsPlacementInput, grid: 
 	const next = grid.place(input, from, { width: 0, height: 0 });
 	setFrame(shape, grid.bounds(next), grid);
 	if (input.placement !== undefined && anchor)
-		anchor.data = writeAnchor({ ...readAnchor(anchor.data)!, placement: input.placement });
+		anchor.data = grid.write({ ...grid.read(anchor.data)!, placement: input.placement });
 }
 
 /** Turn or mirror a shape around its centre. */
 export function turnShape(
 	shape: DrawingShape,
 	change: { rotation?: number; flipH?: boolean; flipV?: boolean },
-	grid: SheetGrid,
+	grid: ShapeGrid,
 ): void {
 	const { node } = shape;
 	const { rotation, flipH, flipV } = change;
@@ -189,7 +184,7 @@ export const groupSpaceData = ({ x, y, width, height }: Rect): Uint8Array =>
 	new ByteWriter().u32(x).u32(y).u32(x + width).u32(y + height).done();
 
 /** Let the enclosing groups reach exactly around their members, innermost first. */
-export function refit(groups: DrawingShape['groups'], grid: SheetGrid): void {
+export function refit(groups: DrawingShape['groups'], grid: ShapeGrid): void {
 	groups.forEach(({ node: leader, owner: group }, index) => {
 		const space = childOf(leader, OA.FSPGR);
 		if (!space?.data || space.data.length !== 16) return;
@@ -218,8 +213,8 @@ export function refit(groups: DrawingShape['groups'], grid: SheetGrid): void {
 		if (nested) art(() => writeChildAnchor(leader, rounded(rect), true));
 		else {
 			const anchor = childOf(leader, OA.ClientAnchor)!;
-			const { placement } = readAnchor(anchor.data)!;
-			anchor.data = writeAnchor(grid.locate(pointsOf(rect), placement));
+			const { placement } = grid.read(anchor.data)!;
+			anchor.data = grid.write(grid.locate(pointsOf(rect), placement));
 		}
 	});
 }

@@ -4,7 +4,7 @@
  *
  * @module legacy-excel-shape-read
  */
-import { readAnchor, type XlsAnchor } from './legacy-excel-anchor.js';
+import { readAnchor, type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
 import type { ChartContext } from './legacy-excel-chart-format-read.js';
 import {
 	objectId,
@@ -119,8 +119,10 @@ export interface XlsShape {
 	/** Alternative text. */
 	description?: string;
 	hidden: boolean;
-	/** Missing for a member of a group. */
+	/** Missing for a member of a group and in a chart. */
 	anchor?: XlsAnchor;
+	/** Place of a shape in a chart, in fractions of the chart area; missing for a member of a group. */
+	position?: XlsBounds;
 	/** Id of the group the shape is in. */
 	groupId?: number;
 	/** Object ids of the members of a group, including its pictures and charts. */

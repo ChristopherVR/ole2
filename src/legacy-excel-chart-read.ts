@@ -55,6 +55,7 @@ import {
 	textTarget,
 	type ChartNode,
 } from './legacy-excel-chart-records.js';
+import type { XlsShape } from './legacy-excel-shape-read.js';
 import { viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';
@@ -185,6 +186,8 @@ export interface XlsChart {
 	emptyCells: 'gap' | 'zero' | 'interpolated';
 	/** Whether hidden rows and columns are left out. */
 	visibleOnly: boolean;
+	/** Shapes and text boxes drawn inside the chart, in drawing order. Their object ids are unique in the chart. */
+	shapes: XlsShape[];
 	/** Parts this model does not describe. They are kept when the chart is edited. */
 	unsupported: string[];
 }
@@ -606,6 +609,8 @@ export function readChart(
 		...(floor ? { floor: surfaceFormat(floor.node) } : {}),
 		emptyCells: EMPTY_CELLS[properties?.[2] ?? 0] ?? 'gap',
 		visibleOnly: ((properties?.[0] ?? 2) & 2) !== 0,
+		// Added by the caller, which knows the picture store.
+		shapes: [],
 		unsupported: [...unsupported],
 	};
 }

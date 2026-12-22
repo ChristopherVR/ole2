@@ -52,7 +52,7 @@ export {
  type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch,
 } from './xls-controls.js';
 export {
- XlsShapeNode, xlsShapeTypes, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
+ XlsShapeNode, xlsShapeTypes, type XlsChartConnectorEnd, type XlsChartPlacementInput, type XlsNewChartShapeInput, type XlsNewChartWordArtInput, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
  type XlsShapeFillInput, type XlsShapeFormatInput, type XlsShapeInput, type XlsShapeLineInput, type XlsShapeTextInput, type XlsWordArtInput,
 } from './xls-shapes.js';
 
