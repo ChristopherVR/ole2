@@ -308,6 +308,87 @@ describe('XLS conditional formats', () => {
 		]);
 	});
 
+	it('writes rules under the names Excel shows', () => {
+		const document = load();
+		const sheet = document.sheets[EXTRAS]!;
+		const at = [area(40, 1, 49), area(52, 1, 53)];
+		const presets = [
+			'uniqueValues',
+			'duplicateValues',
+			'containsBlanks',
+			'notContainsBlanks',
+			'containsErrors',
+			'notContainsErrors',
+			'today',
+			'tomorrow',
+			'yesterday',
+			'last7Days',
+			'lastMonth',
+			'nextMonth',
+			'thisWeek',
+			'nextWeek',
+			'lastWeek',
+			'thisMonth',
+			'aboveAverage',
+			'belowAverage',
+			'aboveOrEqualAverage',
+			'belowOrEqualAverage',
+		] as const;
+		const rules = [
+			...presets.map((preset) => ({ preset })),
+			{ preset: 'aboveAverage' as const, standardDeviations: 1 },
+			{ preset: 'belowAverage' as const, standardDeviations: 3 },
+			...(['contains', 'notContains', 'beginsWith', 'endsWith'] as const).map((textMatch) => ({
+				preset: 'containsText' as const,
+				text: 'a"b',
+				textMatch,
+			})),
+		];
+		const before = sheet.conditionalFormats.length;
+		for (const rule of rules) {
+			sheet.addConditionalFormat(at, [{ type: 'expression', ...rule, style: { font: { bold: true } } }]);
+			// A number format needs the record of Excel 2007.
+			sheet.addConditionalFormat(at, [{ type: 'expression', ...rule, style: { numFmt: '0.0' } }]);
+		}
+		const saved = reopen(document).conditionalFormats.slice(before);
+		expect(saved.map((format) => format.rules[0])).toMatchObject(rules.flatMap((rule) => [rule, rule]));
+		expect(saved[2]!.rules[0]!.formula1).toBe(
+			'AND(COUNTIF($B$41:$B$50,B41)+COUNTIF($B$53:$B$54,B41)>1,NOT(ISBLANK(B41)))',
+		);
+		const rule = { type: 'expression', style: {} } as const;
+		const fresh = load();
+		for (const input of [
+			{ ...rule, preset: 'nope' as never },
+			{ ...rule, preset: 'aboveAverage', standardDeviations: 4 },
+			{ ...rule, preset: 'aboveOrEqualAverage', standardDeviations: 1 },
+			{ ...rule, preset: 'containsText' },
+			{ ...rule, preset: 'today', text: 'x' },
+			{ ...rule, formula1: 'TRUE', textMatch: 'contains' },
+			{ type: 'cellIs', preset: 'today', formula1: '1' },
+		] as const)
+			refuses(fresh, () => fresh.sheets[EXTRAS]!.addConditionalFormat(at, [input]), 'invalid-rule');
+	});
+
+	it('takes newer functions and the name of its own sheet in rules', () => {
+		const document = load();
+		const sheet = document.sheets[EXTRAS]!;
+		const other = document.sheets[0]!.name;
+		const own = `'${sheet.name.replace(/'/g, "''")}'!`;
+		sheet.addConditionalFormat([area(40, 1, 49)], [
+			{ type: 'expression', formula1: `IFERROR(${own}B41,0)>3`, style: {} },
+		]);
+		expect(reopen(document).conditionalFormats.at(-1)!.rules[0]!.formula1).toBe('IFERROR(B41,0)>3');
+		const fresh = load();
+		refuses(
+			fresh,
+			() =>
+				fresh.sheets[EXTRAS]!.addConditionalFormat([area(40, 1)], [
+					{ type: 'expression', formula1: `'${other}'!A1>0`, style: {} },
+				]),
+			'formula-not-supported-here',
+		);
+	});
+
 	it('writes what it reads of them', () => {
 		const document = load('workbook-conditions.xls');
 		const sheet = document.sheets[0]!;
@@ -359,6 +440,12 @@ describe('XLS conditional formats', () => {
 			],
 		);
 		expect(sheet.conditionalFormats.at(-1)!.rules[2]!.iconSet!.thresholds).toHaveLength(2);
+		sheet.addConditionalFormat([{ firstRow: 0, lastRow: 9, firstCol: 3, lastCol: 3 }], [
+			{ type: 'expression', preset: 'aboveAverage', standardDeviations: 1, style: { font: { bold: true } } },
+			{ type: 'expression', preset: 'containsText', text: 'late', textMatch: 'beginsWith', style: { font: { strike: true } } },
+			{ type: 'expression', preset: 'lastMonth', style: { font: { italic: true } } },
+		]);
+		expect(sheet.conditionalFormats.at(-1)!.rules).toHaveLength(3);
 		reopen(document);
 	});
 

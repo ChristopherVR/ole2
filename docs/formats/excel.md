@@ -158,6 +158,15 @@ sheet.setComment(1, 1, {
   richText: [{ text: 'Check ', font: { bold: true } }, { text: 'this' }],
   box: { width: 160, height: 60, fill: { rgb: 'FFF2CC' }, horizontal: 'center' },
 });
+sheet.setComment(1, 1, {
+  box: {
+    shape: 'cloudCallout',
+    line: { color: { rgb: 'C00000' }, width: 1.5, dash: 'dash' },
+    pattern: 'trellis',
+    backColor: { rgb: 'FFFFFF' },
+    opacity: 0.8,
+  },
+});
 sheet.removeComment(1, 1);
 
 sheet.addDataValidation([b2], { type: 'list', formula1: '"yes,no"', error: 'Pick one' });
@@ -189,18 +198,23 @@ sheet.addConditionalFormat([{ firstRow: 0, lastRow: 9, firstCol: 2, lastCol: 2 }
   { type: 'dataBar', dataBar: { color: { rgb: '638EC6' }, max: { type: 'number', value: 100 } } },
   { type: 'iconSet', iconSet: { icons: '3TrafficLights1', reverse: true } },
 ]);
+sheet.addConditionalFormat([{ firstRow: 0, lastRow: 9, firstCol: 3, lastCol: 3 }], [
+  { type: 'expression', preset: 'aboveAverage', standardDeviations: 1, style: { font: { bold: true } } },
+  { type: 'expression', preset: 'containsText', text: 'late', textMatch: 'beginsWith', style: { font: { strike: true } } },
+  { type: 'expression', preset: 'lastMonth', style: { font: { italic: true } } },
+]);
 sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 ```
 
-- Relative references in rule formulas read from the first cell of the first range. BIFF8 does not allow references to other sheets here; use a defined name.
+- Relative references in rule formulas read from the first cell of the first range. BIFF8 does not allow references to other sheets here: give the cells a name with `document.setName` and use the name.
 - A cell has at most one validation rule. Overlapping rules are refused.
 - A conditional format group holds up to three rules. `cellIs`, `expression` and `top10` rules have a style with font style and colour, borders, fill and number format. `colorScale`, `dataBar` and `iconSet` rules take their settings in the property of the same name.
 - Colour scales, data bars, icon sets, top-10 rules and number formats exist in Excel 2007 and later. Excel 2003 ignores groups that hold them.
-- Rules such as "above average" or "duplicate values" are stored as `expression` rules. `rule.preset` tells which one Excel shows; the property is not written.
+- `preset` makes an `expression` rule that Excel shows under a name, such as `aboveAverage`, `duplicateValues`, `containsText` or `lastWeek`. Its formula is made from the ranges, and a `formula1` passed with it is ignored. `aboveAverage` and `belowAverage` take `standardDeviations` (1 to 3); `containsText` takes `text` and `textMatch` (`contains`, `notContains`, `beginsWith`, `endsWith`).
 - References in the values of colour scales, data bars and icon sets must be absolute.
 - A `between` rule in a group with number formats needs an absolute `formula2`, because Excel drops the rule otherwise.
 - A changed comment keeps everything that the call leaves out. Changing `text` drops the runs inside it; `richText` sets them. A new comment gets Excel's default box beside the cell.
-- `box` takes a position (`row`, `col`, `offsetX`, `offsetY`), a size (`width` and `height` in points, or the corner cell `to`), `placement`, `fill`, `horizontal`, `vertical` and `autoSize`. With `autoSize`, Excel fits the box to its text when it opens the file. `sheet.comments` reports the same settings, with the position as `anchor`.
+- `box` takes a position (`row`, `col`, `offsetX`, `offsetY`), a size (`width` and `height` in points, or the corner cell `to`), `placement`, `fill`, `opacity`, `pattern` with `backColor`, `line`, `shape`, `horizontal`, `vertical` and `autoSize`. `shape` is the name of a preset outline, or `textBox`; `line` takes `visible`, `color`, `width` in points, `dash` and `opacity`; `pattern: null` goes back to one colour. With `autoSize`, Excel fits the box to its text when it opens the file. `sheet.comments` reports the same settings, with the position as `anchor`.
 - A hyperlink does not change the text or style of its cell.
 
 ## Pictures

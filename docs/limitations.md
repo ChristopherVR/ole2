@@ -52,8 +52,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Sheets of a workbook with a VBA project cannot be removed. They cannot be copied either. Copying also refuses sheets with a query table, a list or form controls linked to cells, and does not copy custom views.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
-- The border, shape, pattern fills and transparency of comment boxes are preserved but cannot be set.
-- Data validation and conditional format formulas cannot refer to other sheets. New rules cannot be named presets of Excel 2007 such as "above average"; write them as `expression` rules. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
+- Gradient and picture fills of comment boxes are preserved but cannot be set.
+- Data validation and conditional format formulas refer to other sheets only through a defined name. MS-XLS does not allow direct references, and Excel removes such a rule without a message when it saves the file. Add-in and VBA functions, and reference operators such as unions, are refused in rules too. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
 - Pivot tables can be created, changed, refreshed and removed. Not rebuilt are tables with grouped fields, calculated fields or items, outline layout or blank lines between items, tables with settings of Excel 2007 or later, and tables on external queries, consolidated ranges, other workbooks or names that are calculated; these are preserved and throw a reason such as `pivot-grouping-not-supported`.
 - Shapes other than pictures and charts, and VBA, are listed as unsupported rather than decoded, and are preserved.
 - Charts: trend lines, error bars, data labels, data tables, drop lines, up and down bars and 3-D settings are named in `chart.unsupported` and preserved. Bubble, radar, surface and pie-of-pie charts and combinations of chart types can be edited but not created.

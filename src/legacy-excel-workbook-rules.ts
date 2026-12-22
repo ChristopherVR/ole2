@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-workbook-rules
  */
+import { presetOfTemplate, readPreset } from './legacy-excel-condition-presets.js';
 import { readTop, readVisuals } from './legacy-excel-condition-visuals.js';
 import { decodeFormulaBounded, type PtgContext } from './legacy-excel-workbook-ptg.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
@@ -20,7 +21,6 @@ import type {
 	XlsComparison,
 	XlsConditionalFormat,
 	XlsConditionalRule,
-	XlsConditionPreset,
 	XlsDataValidation,
 	XlsDifferentialStyle,
 	XlsRange,
@@ -59,29 +59,6 @@ const RULE_TYPES: Readonly<Record<number, XlsConditionalRule['type']>> = {
 	4: 'dataBar',
 	5: 'top10',
 	6: 'iconSet',
-};
-const PRESETS: Readonly<Record<number, XlsConditionPreset>> = {
-	0x07: 'uniqueValues',
-	0x08: 'containsText',
-	0x09: 'containsBlanks',
-	0x0a: 'notContainsBlanks',
-	0x0b: 'containsErrors',
-	0x0c: 'notContainsErrors',
-	0x0f: 'today',
-	0x10: 'tomorrow',
-	0x11: 'yesterday',
-	0x12: 'last7Days',
-	0x13: 'lastMonth',
-	0x14: 'nextMonth',
-	0x15: 'thisWeek',
-	0x16: 'nextWeek',
-	0x17: 'lastWeek',
-	0x18: 'thisMonth',
-	0x19: 'aboveAverage',
-	0x1a: 'belowAverage',
-	0x1b: 'duplicateValues',
-	0x1d: 'aboveOrEqualAverage',
-	0x1e: 'belowOrEqualAverage',
 };
 /** Text and work budget of all rule formulas of one sheet. */
 const MAX_CHARS = 65536;
@@ -234,18 +211,19 @@ export class SheetRules {
 		const priority = r.u16();
 		const flags = r.u8();
 		if (!rule) return;
-		const preset = PRESETS[template];
-		if (preset) rule.preset = preset;
+		const preset = presetOfTemplate(template);
 		rule.priority = priority;
 		rule.stopIfTrue = (flags & 0x02) !== 0;
 		if (r.u8()) {
 			const style = this.#extendedStyle(r);
 			if (style && Object.keys(style).length) rule.style = style;
 		}
+		const size = r.u8();
 		if (template === 5) {
 			rule.type = 'top10';
-			if (r.u8() >= 3) Object.assign(rule, readTop(r));
-		}
+			if (size >= 3) Object.assign(rule, readTop(r));
+		} else if (preset)
+			Object.assign(rule, readPreset(preset, r.bytes.subarray(r.pos, r.pos + size), rule.formula1));
 	}
 
 	#rule12(r: ByteReader): void {
@@ -258,9 +236,11 @@ export class SheetRules {
 		r.skip(r.u16());
 		rule.stopIfTrue = (r.u8() & 0x02) !== 0;
 		rule.priority = r.u16();
-		const preset = PRESETS[r.u16()];
-		if (preset) rule.preset = preset;
-		r.skip(r.u8());
+		const preset = presetOfTemplate(r.u16());
+		const length = r.u8();
+		if (preset)
+			Object.assign(rule, readPreset(preset, r.bytes.subarray(r.pos, r.pos + length), rule.formula1));
+		r.skip(length);
 		if (type >= 3)
 			Object.assign(
 				rule,

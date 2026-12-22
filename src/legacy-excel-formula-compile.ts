@@ -47,11 +47,12 @@ export interface CompileOptions {
 	/**
 	 * `cell` and `array` formulas and defined names keep absolute coordinates.
 	 * `condition` (conditional formats) and `list` (validation ranges) store
-	 * relative coordinates as offsets from `row`/`col` and cannot name sheets.
+	 * relative coordinates as offsets from `row`/`col` and cannot name sheets other than `sheet`, their own.
 	 */
 	kind: 'cell' | 'array' | 'name' | 'condition' | 'list';
 	row?: number;
 	col?: number;
+	sheet?: string;
 }
 
 export interface CompiledFormula {
@@ -243,6 +244,12 @@ class Compiler {
 		}
 	}
 
+	/** Whether a rule names the sheet it is on, which its records leave out. */
+	#isOwn({ first, last, book, deleted }: SheetSpan): boolean {
+		const own = this.#relative ? this.options.sheet?.toUpperCase() : undefined;
+		return own !== undefined && !book && !deleted && [first, last].every((name) => name.toUpperCase() === own);
+	}
+
 	#sheets(span: SheetSpan): number {
 		if (this.#relative) throw new XlsFormulaError('formula-not-supported-here', 'sheet reference');
 		const ixti = this.scope.sheets(span);
@@ -264,7 +271,7 @@ class Compiler {
 	#ref(node: FormulaNode & { type: 'ref' }, cls: number): void {
 		const first = this.#point(node.first);
 		const last = node.last && this.#point(node.last);
-		const ixti = node.sheets && this.#sheets(node.sheets);
+		const ixti = node.sheets && !this.#isOwn(node.sheets) ? this.#sheets(node.sheets) : undefined;
 		this.#space(node.ws, 0);
 		const out = this.#out;
 		const relative =
@@ -425,10 +432,11 @@ class Compiler {
 
 	/** Newer functions, add-in functions and macros: `PtgFuncVar` 255 with the name as first operand. */
 	#userCall(node: FormulaNode & { type: 'call' }, name: string, mode: Mode, reference: boolean): void {
-		if (this.#relative) throw new XlsFormulaError('formula-not-supported-here', name);
 		if (node.args.length > 29) throw new XlsFormulaError('formula-argument-count', name);
 		const out = this.#out;
 		const macro = this.scope.macro(node.name);
+		if (this.#relative && macro !== undefined)
+			throw new XlsFormulaError('formula-not-supported-here', name);
 		const signature = macro === undefined ? XLS_FUTURE_FUNCTIONS.get(name) : undefined;
 		if (macro !== undefined) out.u8(0x23).u32(macro);
 		else if (signature) {
@@ -437,6 +445,7 @@ class Compiler {
 			out.u8(0x23).u32(this.scope.future(name));
 		}
 		else if (XLS_ADDIN_FUNCTIONS.has(name)) {
+			if (this.#relative) throw new XlsFormulaError('formula-not-supported-here', name);
 			const { ixti, index } = this.scope.addin(name);
 			out.u8(0x39).u16(ixti).u16(index).u16(0);
 		} else throw new XlsFormulaError('formula-unknown-function', node.name);
