@@ -9,7 +9,7 @@
  * @module ppt/edit/media
  */
 
-import { EmfCanvas } from '../chart/emf-canvas.js';
+import { EmfCanvas } from '../../chart-picture/emf-canvas.js';
 import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { editAnimations, visualTarget, type Timeline } from './animations.js';

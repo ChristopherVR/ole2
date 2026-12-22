@@ -7,7 +7,7 @@
  * @module ppt/edit/form-controls
  */
 
-import { EmfCanvas, textWidth, type Point } from '../chart/emf-canvas.js';
+import { EmfCanvas, textWidth, type Point } from '../../chart-picture/emf-canvas.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { viewOf } from './record-node.js';
 import { refuse } from './text-body.js';

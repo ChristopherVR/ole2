@@ -3,17 +3,16 @@
  * formats describe a chart with the same records; Graph keeps the numbers in a
  * datasheet of its own and points at whole rows or columns of it.
  *
- * @module ppt/chart/graph-workbook
+ * @module chart-picture/graph-workbook
  */
 
-import { ByteWriter, needsWide, parseXlsStream, rec, serializeXlsStream, viewOf, type XlsRec } from '../../legacy-excel-stream-model.js';
-import type { XlsCellValue } from '../../legacy-excel-workbook-types.js';
-import { buildCompoundFile } from '../../ole2-tree-write.js';
-import { createXls } from '../../xls-create.js';
-import { XlsDocument, type XlsCellInput } from '../../xls-document.js';
-import { readCompoundFileStream } from '../../ole2-stream-edit.js';
-import { refuse } from '../edit/text-body.js';
-import { cellName, parseReference } from './chart-data.js';
+import { ByteWriter, needsWide, parseXlsStream, rec, serializeXlsStream, viewOf, type XlsRec } from '../legacy-excel-stream-model.js';
+import type { XlsCellValue } from '../legacy-excel-workbook-types.js';
+import { buildCompoundFile } from '../ole2-tree-write.js';
+import { createXls } from '../xls-create.js';
+import { XlsDocument, type XlsCellInput } from '../xls-document.js';
+import { readCompoundFileStream } from '../ole2-stream-edit.js';
+import { cellName, parseReference, refuse } from './references.js';
 
 const OP = {
 	bof: 0x0809,
@@ -38,6 +37,8 @@ const OP = {
 	excludeRows: 0x1053,
 	excludeColumns: 0x1054,
 	orient: 0x1055,
+	extensions: 0x0850,
+	labelContents: 0x086b,
 } as const;
 const MAX_CELLS = 100000;
 export const DATASHEET = 'Datasheet';
@@ -223,7 +224,8 @@ export function graphToWorkbook(stream: Uint8Array): XlsDocument {
 		return `${DATASHEET}!${a}:${b}`;
 	};
 	const blocks = [...seriesBlocks(graph.body)];
-	node.series.forEach((_series, i) => {
+	const { groups } = node;
+	node.series.forEach(({ group }, i) => {
 		const rowOf = (id: number): number | undefined => {
 			const part = blocks[i]?.parts.find((item) => item.id === id);
 			const data = part && graph.body[part.index]!.data;
@@ -233,11 +235,13 @@ export function graphToWorkbook(stream: Uint8Array): XlsDocument {
 		if (values === undefined) return;
 		const name = rowOf(0);
 		const categories = rowOf(2);
+		const sizes = groups[group]!.type === 'bubble' ? rowOf(3) : undefined;
 		const label = name === undefined ? undefined : `${DATASHEET}!${rows ? cellName(name, 0) : cellName(0, name)}`;
 		node.setSeries(i, {
 			values: line(values),
 			...(label ? { name: { formula: label } } : {}),
 			...(categories === undefined ? {} : { categories: line(categories) }),
+			...(sizes === undefined ? {} : { bubbleSizes: line(sizes) }),
 		});
 	});
 	return new XlsDocument(workbook.serialize());
@@ -263,7 +267,7 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 	const { records } = charts[0]!;
 	const units = records.findIndex((item) => item.op === OP.units);
 	const end = blockEnd(records, records.findIndex((item) => item.op === OP.chart));
-	const body = records.slice(units, end + 1).filter(({ op }) => op < 0x0850 || op > 0x08ff).map(wideText);
+	const body = records.slice(units, end + 1).filter(({ op }) => op < 0x0850 || op > 0x08ff || op === OP.labelContents).map(wideText);
 
 	const old = new Map(readCells(graph.datasheet).map((cell) => [cell.row * 256 + cell.col, cell]));
 	const codes = new Map([...formatCodes(model.globals)].map(([id, code]) => [code, id]));
@@ -274,7 +278,8 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 		const format = codes.get(style.numFmt) ?? (style.numFmt === 'General' ? 0 : (old.get(row * 256 + col)?.format ?? 0));
 		cells.set(row * 256 + col, { row, col, format, value: plain(value) });
 	}
-	const { series } = chartSheet.charts[0]!;
+	const chart = chartSheet.charts[0]!;
+	const { series } = chart;
 	const areas = series.map((item) => area(item.values.formula));
 	let rows = inRows(graph.datasheet);
 	if (rows && areas.some((item) => item.lastRow > item.firstRow)) rows = false;
@@ -284,10 +289,13 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 			refuse(`${what} of a Graph chart must be a whole row or column of ${DATASHEET}, starting at its second cell`);
 		return rows ? item.firstRow : item.firstCol;
 	};
+	const custom = series.some(({ errorBars: { x, y } = {} }) => x?.type === 'custom' || y?.type === 'custom');
+	if (custom) refuse('A Graph chart cannot store custom lengths of error bars');
 	const blocks = [...seriesBlocks(body)];
 	series.forEach((item, i) => {
 		const own = indexOf(areas[i]!, 'Values');
 		const categories = item.categories?.formula === undefined ? 0 : indexOf(area(item.categories.formula), 'Categories');
+		const sizes = chart.groups[item.group]!.type === 'bubble' ? indexOf(area(item.bubbleSizes?.formula), 'Bubble sizes') : 0;
 		const header = rows ? own * 256 : own;
 		const name = item.name;
 		if (name?.formula === undefined) cells.set(header, { row: rows ? own : 0, col: rows ? 0 : own, format: 0, value: name?.text ?? `Series${i + 1}` });
@@ -299,7 +307,7 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 			const data = body[part.index]!.data;
 			const next = data.slice(0, 8);
 			next.set([1, 2, 0], 1);
-			viewOf(next).setUint16(6, part.id === 2 ? categories : part.id === 3 ? 0 : own, true);
+			viewOf(next).setUint16(6, part.id === 2 ? categories : part.id === 3 ? sizes : own, true);
 			body[part.index] = rec(OP.reference, next);
 		}
 	});
@@ -353,6 +361,9 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 		viewOf(copy).setUint16(10, Math.max(0, height - 1), true);
 		return rec(item.op, copy);
 	});
+	// Contents of data labels are an extension, which has to be announced.
+	if (body.some(({ op }) => op === OP.labelContents) && ![...head, ...body].some(({ op }) => op === OP.extensions))
+		body.unshift(rec(OP.extensions, new ByteWriter().u16(OP.extensions).u16(0).u8(0x0a).u8(0x0a).u16(3).u16(0x0850).u16(0x085a).u16(0x0861).u16(0x0861).u16(0x086a).u16(0x086b).done()));
 	keepColors(body, head);
 	const start = join(globals).length;
 	for (const item of globals)

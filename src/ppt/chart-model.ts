@@ -74,10 +74,9 @@ export class PptChart {
 		const own = structuredClone(data) as PptChartData;
 		this.edit((_chart, workbook) => setChartData(workbook, own), options);
 	}
-	/** Draw the picture again, for example after resizing the shape. Surface charts keep the picture they have. */
+	/** Draw the picture again, for example after resizing the shape. */
 	redraw(): void {
 		const revision = this.#host.revision();
-		const preview = drawChart(this.#host.open(), this.#host.size());
-		if (preview) this.#host.store(undefined, preview, revision);
+		this.#host.store(undefined, drawChart(this.#host.open(), this.#host.size()), revision);
 	}
 }

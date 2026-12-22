@@ -2,10 +2,10 @@
  * Draws lines, areas and text into an enhanced metafile ([MS-EMF]).
  * Coordinates are points; the file stores twentieths of a point.
  *
- * @module ppt/chart/emf-canvas
+ * @module chart-picture/emf-canvas
  */
 
-import { ByteWriter } from '../writer/byte-writer.js';
+import { ByteWriter } from '../ppt/writer/byte-writer.js';
 
 export type Point = readonly [x: number, y: number];
 export interface Stroke {
