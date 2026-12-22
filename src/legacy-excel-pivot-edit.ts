@@ -10,9 +10,8 @@ import { XlsDrawing } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
 import { removeObject } from './legacy-excel-shape-edit.js';
 import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
-import { updatePivotCharts } from './legacy-excel-pivot-charts.js';
-import { isOutside, sourceSheet, unlinkPivotCharts } from './legacy-excel-pivot-names.js';
-import { boundSheetName } from './legacy-excel-reference-tables.js';
+import { detachPivotCharts, updatePivotCharts } from './legacy-excel-pivot-charts.js';
+import { isOutside, sourceSheet } from './legacy-excel-pivot-names.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
 import { isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
@@ -58,6 +57,7 @@ const ADDITIONAL = 0x0864;
 /** Records between the source and `SXADDLCACHE`: a query and what does not fit into one record. */
 const isSource = ({ op }: XlsRec): boolean => op === KIND || op === 0x00dc || op === 0x003c || SOURCE_OPS.has(op);
 const REFRESH = 0x04;
+const ENABLE_REFRESH = 0x20;
 const LINE = { style: 'thin', color: { rgb: 'ABABAB' } } as const;
 const EDGES = {
 	line: LINE,
@@ -353,12 +353,21 @@ export class PivotEditor {
 		this.#clear(table);
 		records.splice(start, end - start);
 		for (const { object } of view.pages) this.#removeObject(tab, object);
-		unlinkPivotCharts(this.editor, boundSheetName(this.editor.bounds()[tab]!), view.name);
+		this.#detachCharts(table);
 		this.#dropCache(view.cache);
+	}
+
+	#detachCharts({ tab, view }: Table): void {
+		const known = this.workbook.sheets[tab]!.pivotTables!.find((table) => same(table.name, view.name));
+		const [column, ...more] = view.columns;
+		const single = column !== undefined && column !== VALUES && !more.length ? known?.fields[column] : undefined;
+		const totals = view.rowLines.filter(({ type }) => type === 13).length;
+		detachPivotCharts(this.editor, tab, view.name, { totals, field: single && (single.caption ?? single.name) });
 	}
 
 	/** Remove the data that only the tables of a sheet use, before the sheet goes. */
 	leave(tab: number): void {
+		for (const table of this.#tables()) if (table.tab === tab) this.#detachCharts(table);
 		const { records } = this.editor.sheet(tab);
 		const used = new Set(records.flatMap(({ op, data }) => (op === 0x00b0 && data.length >= 16 ? [viewOf(data).getUint16(14, true)] : [])));
 		for (const index of [...used].sort((a, b) => b - a)) this.#dropCache(index, records);
@@ -431,6 +440,8 @@ export class PivotEditor {
 		next.extra = Math.max(0, ...users.map(({ view }) => calculatedCells(view, next)));
 		const refresh = input.refreshOnLoad;
 		if (refresh !== undefined) next.flags = refresh ? next.flags | REFRESH : next.flags & ~REFRESH;
+		// Newer versions clear the flag that lets Excel 2003 refresh the table; without it no version refreshes a classic one.
+		if (classic) next.flags |= ENABLE_REFRESH;
 		for (const { view } of users) moveItems(view, old, next, all);
 		own?.items(input, next, (code) => this.editor.styles.numberFormat(code));
 		const now = this.now;
@@ -668,7 +679,8 @@ function calculatedCells(view: PivotView, cache: PivotCacheData): number {
 function moveItems(view: PivotView, old: PivotCacheData, next: PivotCacheData, names: readonly string[]): void {
 	const placed = [...view.rows, ...view.columns, ...view.pages.map((page) => page.field)];
 	view.fields.forEach((field, index) => {
-		if (!placed.includes(index)) {
+		// Excel does not open a table that leaves the items of a field with calculated ones out.
+		if (!placed.includes(index) && !next.fields[index]!.formulas) {
 			delete field.items;
 			return;
 		}
@@ -758,9 +770,10 @@ class Setup {
 		}
 		view.rows = rows;
 		view.columns = columns;
+		// The first bit stands for the last row, the total of each column.
 		const totals = input.grandTotals;
-		if (totals?.rows !== undefined) view.flags = totals.rows ? view.flags | 1 : view.flags & ~1;
-		if (totals?.columns !== undefined) view.flags = totals.columns ? view.flags | 2 : view.flags & ~2;
+		if (totals?.rows !== undefined) view.flags = totals.rows ? view.flags | 2 : view.flags & ~2;
+		if (totals?.columns !== undefined) view.flags = totals.columns ? view.flags | 1 : view.flags & ~1;
 		for (const [name, change] of Object.entries(input.fields ?? {})) this.#caption(this.#field(name), change);
 	}
 

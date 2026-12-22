@@ -321,7 +321,7 @@ export class PivotLayout {
 	/** Result of a calculated field: its formula over the sums of the fields it names. */
 	#calculate(records: readonly Record[], index: number, depth: number): Result {
 		if (depth > 20) refuse('pivot-formula-circular');
-		if (!records.length) return null;
+		// Excel calculates a field for combinations without data too, with nothing but zeros.
 		let formula = this.#formulas.get(index);
 		if (!formula) {
 			formula = new PivotFormula(this.#cache.fields[index]!.calculated!, this.date1904);
@@ -455,8 +455,8 @@ export class PivotLayout {
 		const { rows, columns, values } = view;
 		const several = values.length > 1;
 		if (several !== (rows.includes(VALUES) || columns.includes(VALUES))) refuse('pivot-table-not-supported');
-		view.rowLines = this.#lines(rows, (view.flags & 2) !== 0);
-		view.columnLines = this.#lines(columns, (view.flags & 1) !== 0);
+		view.rowLines = this.#lines(rows, (view.flags & 1) !== 0);
+		view.columnLines = this.#lines(columns, (view.flags & 2) !== 0);
 		const [high, wide] = [view.rowLines.length, view.columnLines.length];
 		if (high * wide > MAX_CELLS) refuse('pivot-table-too-large');
 		const labels = Math.max(1, rows.length);
