@@ -129,7 +129,7 @@ function noStyle(font: number): readonly Preset[] {
 				...list(25, whole(0), whole(0x409), event, of(PERCENT, 1)),
 			],
 		],
-		[0x84, joinBytes([zeros(12), bytes(1, 0, 0)])],
+		[0x84, zeros(12)],
 		[0xa3, joinBytes([u32(UNSET, UNSET, UNSET, UNSET), zeros(12)]), each(0, 3, event)],
 		[0xa7, u32(UNSET), each(0, 0, event)],
 		[
@@ -139,7 +139,7 @@ function noStyle(font: number): readonly Preset[] {
 		],
 		[
 			0xbd,
-			joinBytes([f64(1), bytes(0x88, 0x13, 0x88, 0x13), zeros(28), bytes(1)]),
+			joinBytes([f64(1), bytes(0x88, 0x13, 0x88, 0x13), zeros(28)]),
 			[...list(0, whole(1), of(PERCENT, 0.5), of(PERCENT, 0.5)), ...each(3, 7, of(PERCENT, 0)), [8, whole(0)]],
 		],
 		[0xbe, joinBytes([bytes(1, 2, 6), zeros(17)]), list(0, whole(1), whole(2), flag(0), flag(1), flag(1), flag(0))],
@@ -175,7 +175,7 @@ function noStyle(font: number): readonly Preset[] {
 		],
 		[
 			0x92,
-			joinBytes([...margin(PAGE_LENGTH), of(0x49, 0), of(0x49, 0), zeros(23), of(0x50, 0), zeros(41)]),
+			joinBytes([...margin(PAGE_LENGTH), of(0x49, 0), of(0x49, 0), zeros(23), of(0x50, 0), zeros(39)]),
 		],
 		[
 			0x94,
@@ -205,12 +205,12 @@ function noStyle(font: number): readonly Preset[] {
 
 /** Lists of their own: characters, paragraphs and tab stops. */
 const LISTS: Readonly<Record<number, number>> = { 0x94: 0x69, 0x95: 0x6a, 0x88: 0x6b };
-const PROPERTIES: Preset = [0x93, bytes(1, 1, 1, 0, 1), list(0, whole(1), whole(1), whole(1), flag(0))];
+const PROPERTIES: Preset = [0x93, bytes(1, 1, 1, 0), list(0, whole(1), whole(1), whole(1), flag(0))];
 
 function record([type, values, constants = []]: Preset, id: number): Uint8Array {
 	const { flag: at, maskBytes } = vsdCellLayout(type)!;
 	if (values.length !== at) throw new RangeError(`style record ${type.toString(16)}: ${values.length}`);
-	const state = [0x93, 0x84, 0xbd, 0x92].includes(type) ? 0 : 1;
+	const state = type === 0x92 ? 0 : 1;
 	return newVsdRecord(
 		type,
 		id,
