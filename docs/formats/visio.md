@@ -66,6 +66,7 @@ Edits keep unknown records, block order and other CFB streams.
 - `doc.addPage`, `page.duplicate(name)`, `page.delete()`, `page.move(index)`, `page.name = ...`, `page.setSize`, `page.setScale` and `page.backgroundPageId` edit pages. `doc.pageOrder` lists page ids in the order that Visio shows.
 - `addGeometrySection`, `deleteGeometrySection`, `addGeometryRow`, `deleteGeometryRow` and `setGeometryFlags` change outlines.
 - `addLayer`, `renameLayer`, `deleteLayer` and `shape.setLayerIndexes` edit layers; `doc.addStyle`, `doc.deleteStyle` and `shape.setStyles` edit styles; `shape.setPicture(bytes)` replaces a PNG, JPEG, GIF or TIFF picture.
+- The names of deleted pages, masters, styles, shapes and rows stay in the file, and so can released parts of it. `doc.compact()` takes them out, for example before sharing the drawing.
 
 ## Masters
 

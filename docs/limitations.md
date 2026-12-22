@@ -17,7 +17,7 @@ For the per-format coverage table and the validation behind it, see [Format cove
 - Reading accepts only irregularities that cannot change stream bytes; see [CFB compatibility](./cfb-compatibility.md). In-place edits refuse irregular containers until they are rebuilt with `repairCompoundFile`.
 - `CfbStorage` and `CfbDocument` structural operations create, recursively delete, rename and move entries by rebuilding canonical allocation using the original v3/v4 version. They retain reachable stream contents and supported metadata, not physical layout, padding or slack. Irregular containers and incorrect v4 directory-sector counts are refused.
 - Creating new storage entries is not done in place; it uses the structural rebuild above. A single stream must fit in one `Uint8Array`, and `buildCompoundFile` refuses output above 2 GiB.
-- Allocations are appended, so shrinking a stream does not compact the file.
+- Allocations are appended and old ones released without erasing them, so shrinking a stream does not compact the file and its old bytes remain. `CfbDocument.compact()` rebuilds the container without them; it does not look inside streams.
 - Document properties: built-in and custom properties can be read, created, changed and deleted. Arrays and other undecoded types are kept as raw bytes. Irregular containers and malformed property streams are refused. Hosts may show some values from elsewhere: Word takes the creation date from the document body. See [Document properties](./document-properties.md).
 - Password-protected DOC, XLS and PPT files open, edit and save with the password you supply. Encrypted OOXML packages are not opened, a DOC with embedded objects cannot be saved with plain RC4, and an XLS with drawings cannot be saved with XOR obfuscation. Byte-level functions need `decryptOfficeDocument` first. See [Password-protected files](./password-protection.md).
 
@@ -52,6 +52,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Sheets with a list of a SharePoint server cannot be copied. Lists and query tables are read by name, range and columns; they cannot be created, resized or refreshed. Copying or removing a sheet of a workbook with a signed VBA project makes the signature invalid.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
+- Removed text and pictures can stay in the file until `document.compact()`. What the workbook still holds remains: stored pivot table data until the table is refreshed, the change history of a shared workbook, values kept for links to other workbooks, and the contents of embedded files. In an Excel 5.0/95 workbook only the container is cleaned.
 - Data validation and conditional format formulas refer to other sheets only through a defined name. MS-XLS does not allow direct references, and Excel removes such a rule without a message when it saves the file. Add-in and VBA functions, and reference operators such as unions, are refused in rules too. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
 - Pivot tables can be created, changed, refreshed and removed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which gives those settings up. As in Excel, a table cannot have both groups and calculated items (`pivot-field-is-grouped`). A table with calculated items whose fields have subtotals of another function than the automatic one is preserved but not rebuilt.
 - A pivot table on an external query or another workbook can be laid out again from the data stored with it, but not refreshed or created: this package opens no other files and makes no connections.
@@ -63,7 +64,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 ## PowerPoint (PPT)
 
 - Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused unless the caller opts in with `ooxmlMirror: 'discard'` or `shape.discardOoxmlMirror()`, which drops the copy and with it anything only OOXML can express.
-- An edit is an incremental save, so replaced or deleted content stays in the file until `document.compact()`.
+- An edit is an incremental save, so replaced or deleted content, pictures included, stays in the file until `document.compact()`.
 - Replacing text that holds a field or a whole hyperlink or bookmark range needs `removeAnchors: true`.
 - New gradients are linear or rectangular. PowerPoint 16 draws binary pattern fills correctly but lists them as textures.
 - Connectors can be attached to every preset shape, but arcs, circular arrows, curved ribbons and a few other shapes with changed adjustments need a position, because their connection sites are not known then.
@@ -84,6 +85,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Visio (VSD)
 
+- The names of deleted pages, masters, styles, shapes and rows, and released sectors, stay in the file until `document.compact()`. A drawing whose blocks share space refuses it (`shared-or-overlapping-allocation`), and so do versions 5 and 6.
 - Editing needs binary version 11. Versions 5 and 6 are read only: Visio 16 refuses to open them under its default File Block settings and cannot save them, so an edit could not be verified. `upgradeVsd` converts them to version 11 and lists the losses: VBA projects, printer settings, settings of add-ons, open stencils, metafile pictures and embedded objects (which become empty frames), and cropping of pictures. Hyperlinks and comments in these versions are refused when read, because no sample drawing shows how they are stored. Numbers in picas with points or ciceros with didots are refused. Versions 1 to 4 are not decoded: the sample collections of libvisio and Apache POI list no file of them.
 - Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles.
 - A shape of a master cannot be deleted while an instance uses it (`master-shape-in-use`). A new `Dynamic connector` master has a plain icon, fixed values where Visio's own follows the theme, and no `Connector` layer.
@@ -96,6 +98,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Publisher (PUB)
 
+- Edits write the publication again without removed text and pictures. `document.compact()` does the same without another edit, for leftovers of the program that saved the file.
 - In Publisher 98 and 2000 files only text and document properties can be edited in place. `upgradePublisher98` converts them to an editable publication and lists the losses: margin guides, text wrapping, picture cropping, the exact pattern (the closest one is used), and changed proportions of some adjustable forms. These versions store only that a shape has a shadow, so it becomes Publisher's usual one. Forms that these versions stored as pictures are drawn again when the picture holds the original drawing, and their position can then be off by the width of the line; other pictures stay pictures. Publisher removes a link without a preview when it saves in these formats, so it cannot be brought back. The box of a turned group can come out a few points larger; its shapes are in place.
 - Tables cannot be grouped, turned or flipped, as in Publisher. A cell divided by a diagonal cannot be merged or split, and a group cannot be made from shapes inside a group.
 - Mail merge fields, catalogue merge areas and Design Gallery objects are kept. Merge areas and Design Gallery groups can be recognised and moved but not created or ungrouped, and a part of a Design Gallery object that Publisher's wizard data names cannot be deleted. Mail merge fields need a data source and are not interpreted.
