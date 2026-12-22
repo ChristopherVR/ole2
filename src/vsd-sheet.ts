@@ -150,6 +150,8 @@ export class VsdSheet {
 		readonly master?: VsdSheet,
 		/** What the records belong to; a page counts as shape 0. */
 		readonly container: 'shape' | 'style' | 'document' = 'shape',
+		/** Shape of this instance that stands for a shape of its master. */
+		readonly peer?: (masterShapeId: number) => number | undefined,
 	) {
 		const location = shape.headerRecord;
 		if (!location) throw new VsdError('unsupported-shape-record');
@@ -267,7 +269,25 @@ export class VsdSheet {
 			if (!cells.mask.length || isLocalVsdCell(cells, address.cell)) return undefined;
 		}
 		const inherited = this.master?.formula(address);
-		return inherited && { bytes: inherited.bytes, inherited: true };
+		if (!inherited) return undefined;
+		const bytes = this.ownReferences(inherited.bytes);
+		if (!bytes) throw new VsdError('missing-dependent-cell');
+		return { bytes, inherited: true };
+	}
+
+	/** A formula of the master that names the shapes of this instance; undefined when one is gone. */
+	ownReferences(formula: Uint8Array): Uint8Array | undefined {
+		if (!this.peer) return formula;
+		let copy: Uint8Array | undefined;
+		for (const { sheetAt } of readVsdFormula(formula) ?? []) {
+			if (sheetAt === undefined) continue;
+			const id = dataView(formula).getUint32(sheetAt, true);
+			const own = id ? this.peer(id) : 0;
+			if (own === undefined) return undefined;
+			copy ??= new Uint8Array(formula);
+			dataView(copy).setUint32(sheetAt, own, true);
+		}
+		return copy ?? formula;
 	}
 
 	/** Cells that Visio lists as readers of a cell, on this sheet or another one. */
@@ -295,8 +315,16 @@ export class VsdSheet {
 			item.sheet === this.shape.id ? { ...item, sheet: undefined } : item,
 		);
 		for (const item of this.master?.listedDependents(address) ?? []) {
-			// A master's other sheets have different ids in the instance.
-			if (item.sheet !== undefined) throw new VsdError('unsupported-dependent-cell');
+			if (item.sheet !== undefined) {
+				// A master's other sheets have different ids in the instance.
+				const sheet = item.sheet && this.peer?.(item.sheet);
+				// The master's own page does not follow, and a shape may be gone from the instance.
+				if (!sheet) continue;
+				if (!own.some((other) => other.sheet === sheet && sameVsdAddress(other, item))) {
+					own.push({ ...item, sheet });
+				}
+				continue;
+			}
 			if (!own.some((other) => other.sheet === undefined && sameVsdAddress(other, item))) {
 				own.push(item);
 			}
@@ -492,6 +520,22 @@ export class VsdSheet {
 		}
 		return splices;
 	}
+}
+
+/** Outermost shape of the instance that a shape belongs to; its header names it. */
+export function vsdInstanceRoot({ headerRecord }: VsdShapeData): number {
+	if (!headerRecord) return NONE;
+	return dataView(headerRecord.block.bytes).getUint32(headerRecord.offset + 14, true);
+}
+
+/** Finds the shape of an instance that stands for a shape of the master. */
+export function vsdInstancePeer(
+	shape: VsdShapeData,
+	siblings: readonly VsdShapeData[],
+): (masterShapeId: number) => number | undefined {
+	const root = vsdInstanceRoot(shape);
+	return (id) =>
+		siblings.find((item) => item.masterShapeId === id && vsdInstanceRoot(item) === root)?.id;
 }
 
 /** The master sheet behind a shape. A shape inside a group instance names only the master shape;

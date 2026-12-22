@@ -116,11 +116,28 @@ function checkStyles(styles: readonly VsdChunk[], ids: VsdStyleIds): void {
 	}
 }
 
-/** Add a style that takes every value from the styles it is based on. */
+/** Type and content of a record that a style has of its own. */
+export type VsdStyleRecord = readonly [type: number, data: Uint8Array];
+
+export interface VsdStyleRecords {
+	readonly records?: readonly VsdStyleRecord[];
+	readonly characters?: Uint8Array;
+}
+
+/** Content of a style of another drawing, with its own chunks already built. */
+export interface VsdStyleCopy {
+	readonly head: Uint8Array;
+	readonly level: number;
+	readonly content: Uint8Array;
+	readonly next: number;
+}
+
+/** Add a style that takes every value from the styles it is based on, but for its own records. */
 export function addVsdStyle(
 	input: Uint8Array,
 	name: string,
 	basedOn: VsdStyleIds,
+	own: VsdStyleRecords | VsdStyleCopy = {},
 ): { bytes: Uint8Array; id: number } {
 	validateVsdName(name);
 	const edit = new VsdEdit(input);
@@ -145,10 +162,14 @@ export function addVsdStyle(
 	const id = root.list;
 	if (id >= MAX_STYLES) throw new VsdError('style-budget');
 	const index = edit.addString(name);
-	const head = new Uint8Array(0x44);
+	const copy = 'content' in own ? own : undefined;
+	if (copy && copy.level !== last.level) throw new VsdError('unsupported-style-layout');
+	const head: Uint8Array<ArrayBuffer> = copy ? new Uint8Array(copy.head) : new Uint8Array(0x44);
 	const view = dataView(head);
-	view.setUint16(0, 1, true);
-	head.fill(0xff, 2, 46);
+	if (!copy) {
+		view.setUint16(0, 1, true);
+		head.fill(0xff, 2, 46);
+	}
 	view.setUint32(FILL_LINK - 8, fill, true);
 	view.setUint32(LINE_LINK - 8, line, true);
 	view.setUint32(TEXT_LINK - 8, text, true);
@@ -158,6 +179,7 @@ export function addVsdStyle(
 		...[1, 1, 1, 0].map((value, cell) => vsdFormula(cell, code.whole(value))),
 	]);
 	const below = vsdDescendants(chunks, chunks.indexOf(last));
+	const { records = [], characters }: VsdStyleRecords = 'content' in own ? {} : own;
 	const next = [...entries, { name: index, universal: index, owner: id, flag: 0 }];
 	edit.splice(
 		block,
@@ -167,9 +189,20 @@ export function addVsdStyle(
 			offset: below.at(-1)?.end ?? last.end,
 			remove: 0,
 			insert: joinBytes([
-				vsdList(STYLE, id, last.level, [], 1, 0x50, head),
-				vsdList(0x68, 0, last.level + 1, [0]),
-				newVsdRecord(STYLE_PROPERTIES, 0, properties, last.level + 2),
+				vsdList(STYLE, id, last.level, [], copy?.next ?? (characters ? 2 : 1), 0x50, head),
+				...(copy
+					? [copy.content]
+					: [
+							vsdList(0x68, 0, last.level + 1, [0, ...records.map((_, i) => i + 1)]),
+							newVsdRecord(STYLE_PROPERTIES, 0, properties, last.level + 2),
+							...records.map(([type, data], i) => newVsdRecord(type, i + 1, data, last.level + 2)),
+							...(characters
+								? [
+										vsdList(0x69, 1, last.level + 1, [0]),
+										newVsdRecord(0x94, 0, characters, last.level + 2),
+									]
+								: []),
+						]),
 			]),
 		},
 	);

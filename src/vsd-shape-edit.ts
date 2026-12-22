@@ -38,7 +38,7 @@ import { VsdFormats } from './vsd-format.js';
 import { ownVsdRuns } from './vsd-format-edit.js';
 import type { VsdRgb } from './vsd-formula-color.js';
 import { ownVsdRows } from './vsd-rows.js';
-import { findVsdMaster, VSD_OBJECT_ROWS, VsdInheritedRecordError, VsdSheet } from './vsd-sheet.js';
+import { findVsdMaster, VSD_OBJECT_ROWS, vsdInstancePeer, VsdInheritedRecordError, VsdSheet } from './vsd-sheet.js';
 import { readVsdShapeName } from './vsd-structure.js';
 
 const NONE = 0xffffffff;
@@ -100,7 +100,9 @@ export class VsdPageSheets {
 			if (id) {
 				const shape = this.shapes.find((item) => item.id === id);
 				if (!shape) throw new VsdError('missing-shape');
-				sheet = new VsdSheet(shape, this.#master(shape));
+				const master = this.#master(shape);
+				const peer = master && vsdInstancePeer(shape, this.shapes);
+				sheet = new VsdSheet(shape, master, 'shape', peer);
 			} else {
 				if (!this.page.sheetRecord) throw new VsdError('missing-page-sheet');
 				sheet = new VsdSheet(bareShape(0, this.page.sheetRecord));
@@ -249,7 +251,6 @@ function refreshNumber(
 		if (!tokens) throw new VsdError('unsupported-dependent-formula');
 		value = evaluateVsdFormula(tokens, (reference) => {
 			if (reference.sheet === undefined) return target.read(reference);
-			if (formula.inherited) throw new VsdError('unsupported-dependent-formula');
 			return sheets.get(reference.sheet).read(reference);
 		});
 	}

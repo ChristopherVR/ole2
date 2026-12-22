@@ -557,7 +557,7 @@ function setRow(
 		const data = applyChanges(kind, emptyRow(kind), values);
 		const level = header.level + 2;
 		// Rows of one name in several shapes share the stored text.
-		row = edit.findString(name) ?? edit.addString(name);
+		row = edit.addString(name);
 		const id = list?.list ?? 1;
 		const next = [...entries, { name: row, universal: row, owner: id, flag: 0 }];
 		const record = rowChunk(kind.record, id, level, data);

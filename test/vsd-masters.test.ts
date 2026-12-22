@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { VsdDocument, type VsdMaster } from '../src/index.js';
+
+const open = (name: string): VsdDocument =>
+	new VsdDocument(new Uint8Array(readFileSync(new URL(`./fixtures/vsd/${name}`, import.meta.url))));
+const again = (doc: VsdDocument): VsdDocument => new VsdDocument(doc.serialize());
+const rich = (): VsdDocument => open('native-rich.vsd');
+
+function expectRefusal(doc: VsdDocument, edit: () => unknown, reason: string): void {
+	const { revision } = doc;
+	const before = doc.serialize();
+	expect(edit).toThrow(expect.objectContaining({ reason }));
+	expect(doc.revision).toBe(revision);
+	expect(doc.serialize()).toEqual(before);
+}
+
+describe('VSD masters', () => {
+	it('adds a master, draws in it and places it on a page', () => {
+		const doc = open('native-visio16-v11.vsd');
+		const master = doc.addMaster('Valve');
+		expect([master.width, master.height]).toEqual([1, 1]);
+		master.prompt = 'A valve';
+		master.keywords = 'pipe,flow';
+		master.setSize({ width: 3, height: 2 });
+		const shape = master.addShape({ kind: 'rectangle', pinX: 1.5, pinY: 1, width: 2, height: 1, text: 'V1' });
+		doc.documentProperties.setBuiltIn('title', 'Valves');
+		const instance = doc.pages[0]!.addMasterInstance(master.id, { x: 4, y: 4 });
+		expect(instance.effectiveText).toBe('V1\n');
+
+		shape.setFormula('Width', '2.5 in');
+		shape.setFill({ foreground: { red: 1, green: 2, blue: 3 } });
+		const read = again(doc);
+		const copy = read.master(master.id);
+		expect([copy.name, copy.prompt, copy.keywords, copy.width]).toEqual(['Valve', 'A valve', 'pipe,flow', 3]);
+		expect(read.documentProperties.builtIn.title).toBe('Valves');
+		const placed = read.pages[0]!.shape(instance.id);
+		expect(placed.cell('Width').value).toBe(2.5);
+		expect(placed.fill?.foreground).toMatchObject({ red: 1, green: 2, blue: 3 });
+	});
+
+	it('changes instances only in what they inherit', () => {
+		const doc = rich();
+		const page = doc.page(4);
+		page.shape(4).delete();
+		const [shape] = doc.master(2).shapes;
+		shape!.text = 'Changed\n';
+		const read = again(doc).page(4);
+		expect(read.shape(2).effectiveText).toBe('Changed\n');
+		expect(read.shape(3).effectiveText).toBe('Local text\n');
+	});
+
+	it('makes a master from a shape, copies and renames it', () => {
+		const doc = rich();
+		const page = doc.pages[0]!;
+		const before = page.shapes.length;
+		const master = doc.addMaster('Taken', { pageId: page.id, shapeId: page.shapes[0]!.id });
+		expect(page.shapes).toHaveLength(before);
+		const copy = master.duplicate('Second');
+		copy.name = 'Third';
+		expectRefusal(doc, () => (copy.name = 'taken'), 'duplicate-name');
+		expectRefusal(doc, () => doc.addMaster(''), 'invalid-name');
+		expect(again(doc).masters.map(({ name }) => name)).toEqual([
+			'Owned master',
+			'Dynamic connector',
+			'Taken',
+			'Third',
+		]);
+	});
+
+	it('deletes a master and keeps its instances', () => {
+		const doc = rich();
+		const shape = doc.page(4).shape(2);
+		const before = [shape.effectiveText, shape.cell('Width').value, shape.fill, shape.line];
+		const master = doc.master(2);
+		master.delete();
+		expect([shape.effectiveText, shape.cell('Width').value, shape.fill, shape.line].map((x) => JSON.stringify(x))).toEqual(
+			before.map((x) => JSON.stringify(x)),
+		);
+		expect(doc.masters.map(({ id }) => id)).toEqual([5]);
+		expect(() => master.width).toThrow('stale-master');
+		shape.text = 'Free\n';
+		expect(again(doc).page(4).shape(2).text).toBe('Free\n');
+	});
+
+	it('copies masters from another drawing with their styles, fonts and names', () => {
+		const source = rich();
+		const style = source.addStyle('Mine', { line: 3, fill: 3, text: 3 });
+		const shape = source.pages[0]!.addShape({ kind: 'rectangle', pinX: 2, pinY: 2, width: 2, height: 1, text: 'Sent' });
+		shape.setStyles({ line: style, fill: style, text: style });
+		shape.setFill({ foreground: { red: 11, green: 22, blue: 33 } });
+		shape.setCharacterFormat({ fontId: source.addFont('Georgia') });
+		shape.setProperty('Cost', { label: 'Cost', formula: 'Width*2' });
+		shape.setUserRow('Mine', { formula: 'Prop.Cost+1' });
+		const from = source.addMaster('Sent', { pageId: source.pages[0]!.id, shapeId: shape.id });
+		const sent = source.serialize();
+
+		const doc = open('native-visio16-v11.vsd');
+		const master = doc.addMasterFrom(source, from.id);
+		expect(source.serialize()).toEqual(sent);
+		const check = (item: VsdMaster, owner: VsdDocument): void => {
+			const [copy] = item.shapes;
+			expect(copy!.text).toBe('Sent\n');
+			expect(copy!.fill?.foreground).toMatchObject({ red: 11, green: 22, blue: 33 });
+			expect(copy!.characterRuns[0]!.fontName).toBe('Georgia');
+			expect(copy!.properties[0]).toMatchObject({ name: 'Cost' });
+			expect(copy!.cell('User.Mine')).toMatchObject({ formula: 'Prop.Cost+1', value: 5 });
+			expect(owner.styles.find(({ id }) => id === copy!.styleIds.fill)?.name).toBe('Mine');
+		};
+		check(master, doc);
+		const read = again(doc);
+		check(read.master(master.id), read);
+		master.shapes[0]!.setProperty('Cost', { formula: 'Width*3' });
+		expect(master.shapes[0]!.cell('User.Mine').value).toBe(7);
+		expectRefusal(doc, () => doc.addMasterFrom(source, from.id), 'duplicate-name');
+		expectRefusal(doc, () => doc.addMasterFrom(source, 999), 'missing-master');
+	});
+
+	it('adds the connector master when a drawing has none', () => {
+		const doc = open('native-visio16-v11.vsd');
+		const page = doc.addPage({ name: 'Flow' });
+		const add = (pinX: number, pinY = 9): number =>
+			page.addShape({ kind: 'rectangle', pinX, pinY, width: 1, height: 1 }).id;
+		const connector = page.addConnector(add(1), add(5));
+		page.addConnector(add(1, 6), add(5, 6));
+		const read = again(doc);
+		expect(read.masters.map(({ name }) => name)).toEqual(['Dynamic connector']);
+		expect(read.page(page.id).shape(connector.id).cell('Width')).toMatchObject({ formula: 'GUARD(EndX-BeginX)', value: 3 });
+		expect(read.styles.at(-1)?.name).toBe('Connector');
+	});
+});

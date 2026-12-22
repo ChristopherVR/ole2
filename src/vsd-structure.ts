@@ -21,13 +21,19 @@ import {
 import {
 	encodeVsdNameEntries,
 	readVsdNameEntries,
+	readVsdUsedList,
 	validateVsdName,
 	type VsdNameEntry,
 	VsdEdit,
 	vsdBlockData,
 	vsdPageBlock,
 } from './vsd-edit.js';
-import { readVsdFormula, VSD_OBJECT_SECTION, VSD_ROW_ENDPOINTS } from './vsd-formula.js';
+import {
+	readVsdFormula,
+	VSD_OBJECT_SECTION,
+	VSD_ROW_ENDPOINTS,
+	type VsdCellAddress,
+} from './vsd-formula.js';
 import {
 	readVsdDrawing,
 	VsdError,
@@ -52,7 +58,7 @@ import {
 import { editVsdEndpoints, newVsdRecord } from './vsd-shape-edit.js';
 import { validateVsdText } from './vsd-text.js';
 import type { VsdFormats } from './vsd-format.js';
-import { VSD_OBJECT_ROWS } from './vsd-sheet.js';
+import { VSD_OBJECT_ROWS, VSD_SECTION_RECORDS } from './vsd-sheet.js';
 import { replaceVsdShapeTransform } from './vsd-writer.js';
 
 const NONE = 0xffffffff;
@@ -289,7 +295,7 @@ function removeFromOwner(chunks: VsdPageChunks, shape: VsdShapeData): VsdSplice[
 }
 
 /** A page without shapes has no list of them; give it an empty one, and one for their names. */
-function withShapeList(input: Uint8Array, pageId: number): Uint8Array {
+export function withVsdShapeList(input: Uint8Array, pageId: number): Uint8Array {
 	const edit = new VsdEdit(input);
 	const page = new VsdPageChunks(edit.page(pageId));
 	const { block, chunks, sheet } = page;
@@ -500,28 +506,61 @@ export function deleteVsdShape(input: Uint8Array, pageId: number, shapeId: numbe
 	return edit.apply();
 }
 
-/** Copy a shape with everything in it, next to the original and with the same owner. Ends that
- * were glued to shapes outside the copy stay in place without glue. */
-export function duplicateVsdShape(
-	input: Uint8Array,
-	pageId: number,
-	shapeId: number,
-): { bytes: Uint8Array; id: number } {
-	const edit = new VsdEdit(input);
-	const page = edit.page(pageId);
-	const chunks = new VsdPageChunks(page);
-	const tree = vsdShapeTree(page, shapeId);
-	if (tree[0]!.kind === 'guide') throw new VsdError('unsupported-guide-copy');
-	const first = chunks.nextShapeId;
-	if (page.shapes.length + tree.length > MAX_SHAPES) throw new VsdError('shape-budget');
-	const ids = new Map(tree.map((shape, i) => [shape.id, first + i]));
-	const outside = new Map<string, { sheet: number; row: number; cell: number; entries: VsdDependentEntry[] }>();
+/** A copied formula that reads a sheet outside the copy. */
+export interface VsdOutsideReader {
+	readonly sheet: number;
+	/** What it reads. */
+	readonly address: VsdCellAddress;
+	readonly reader: VsdDependentEntry;
+}
+
+/** Section and row of a record below a sheet's header, as formulas name them. */
+export function vsdRecordAddress(
+	bytes: Uint8Array,
+	header: VsdChunk,
+	own: readonly VsdChunk[],
+	chunk: VsdChunk,
+): { readonly section: number; readonly row: number } | undefined {
+	const at = own.indexOf(chunk);
+	const list = own.slice(0, at).filter((item) => item.level < chunk.level).at(-1);
+	if (!list) return undefined;
+	if (list.type === PROPERTIES) {
+		const row = objectRow(chunk.type);
+		return row === undefined ? undefined : { section: VSD_OBJECT_SECTION, row };
+	}
+	if (list.type === GEOMETRY) {
+		const section = readVsdListIds(bytes, header).ids.indexOf(list.id);
+		const row = readVsdListIds(bytes, list).ids.indexOf(chunk.id);
+		return section < 0 || row < 0 ? undefined : { section: FIRST_GEOMETRY + section, row };
+	}
+	const place = [...VSD_SECTION_RECORDS].find(([, item]) => item.list === list.type);
+	if (!place) return undefined;
+	const [section] = place;
+	const names = vsdDescendants(own, own.indexOf(list)).find((item) => item.type === NAMES);
+	if (names) {
+		const entry = readVsdNameEntries(vsdChunkData(bytes, names)).find(({ owner }) => owner === chunk.id);
+		return entry && { section, row: entry.name };
+	}
+	const row = readVsdListIds(bytes, list).ids.indexOf(chunk.id);
+	return row < 0 ? undefined : { section, row };
+}
+
+/** The chunks of copied shapes under new ids. `link` says whether a formula may go on reading a
+ * sheet outside the copy; otherwise its value becomes a constant. */
+export function copyVsdTree(
+	chunks: VsdPageChunks,
+	tree: readonly VsdShapeData[],
+	ids: ReadonlyMap<number, number>,
+	link: (item: VsdOutsideReader) => boolean,
+): Uint8Array[] {
+	const copied = new Set(ids.values());
 	const copies: Uint8Array[] = [];
 	for (const shape of tree) {
 		const header = chunks.header(shape);
 		const glue = releasedGlue(chunks, header, (id) => !ids.has(id));
 		const copyId = ids.get(shape.id)!;
-		for (const chunk of [header, ...chunks.below(header)]) {
+		const own = chunks.below(header);
+		for (const chunk of [header, ...own]) {
 			const raw = new Uint8Array(chunks.bytes.subarray(chunk.offset, chunk.end));
 			const view = dataView(raw);
 			if (chunk === header) {
@@ -544,7 +583,7 @@ export function duplicateVsdShape(
 				}
 			} else if (vsdCellLayout(chunk.type)) {
 				const data = vsdChunkData(chunks.bytes, chunk);
-				const row = objectRow(chunk.type);
+				const place = vsdRecordAddress(chunks.bytes, header, own, chunk);
 				const next = changeVsdRecordLinks(chunk.type, glueCode(chunk, data, glue) ?? data, {
 					formula: ({ cell, bytes, sheets }) => {
 						const kept = withoutGlue(chunk.type, cell, bytes, glue);
@@ -557,16 +596,10 @@ export function duplicateVsdShape(
 						for (const token of readVsdFormula(copy)!) {
 							if (token.sheetAt === undefined) continue;
 							const sheet = dataView(copy).getUint32(token.sheetAt, true);
-							if ([...ids.values()].includes(sheet)) continue;
-							if (token.kind !== 'reference' || row === undefined) {
-								throw new VsdError('unsupported-formula');
-							}
-							const { address } = token;
-							if (address.section !== VSD_OBJECT_SECTION) throw new VsdError('unsupported-formula');
-							const key = `${sheet}.${address.row}.${address.cell}`;
-							const target = outside.get(key) ?? { sheet, row: address.row, cell: address.cell, entries: [] };
-							outside.set(key, target);
-							target.entries.push({ sheet: copyId, section: VSD_OBJECT_SECTION, row, cell });
+							if (copied.has(sheet)) continue;
+							if (token.kind !== 'reference' || !place) throw new VsdError('unsupported-formula');
+							const { sheet: _, ...address } = token.address;
+							if (!link({ sheet, address, reader: { sheet: copyId, ...place, cell } })) return undefined;
 						}
 						return copy;
 					},
@@ -587,30 +620,112 @@ export function duplicateVsdShape(
 			copies.push(raw);
 		}
 	}
+	return copies;
+}
+
+/** Enter readers in the records of the sheets that they read. */
+function addVsdReaders(chunks: VsdPageChunks, readers: readonly VsdOutsideReader[]): VsdSplice[] {
+	const records = new Map<string, VsdOutsideReader[]>();
+	for (const item of readers) {
+		const key = `${item.sheet}.${item.address.row}`;
+		records.set(key, [...(records.get(key) ?? []), item]);
+	}
+	return [...records.values()].map((items) => {
+		const { sheet, address } = items[0]!;
+		const { chunk, data } = outsideRecord(chunks, sheet, address.row);
+		const add = new Map<number, VsdDependentEntry[]>();
+		for (const { address: { cell }, reader } of items) {
+			add.set(cell, [...(add.get(cell) ?? []), reader]);
+		}
+		return replaceVsdChunkData(chunks.bytes, chunk, changeVsdRecordLinks(chunk.type, data, { add }));
+	});
+}
+
+/** Copy a shape with everything in it, next to the original and with the same owner. Ends that
+ * were glued to shapes outside the copy stay in place without glue. */
+export function duplicateVsdShape(
+	input: Uint8Array,
+	pageId: number,
+	shapeId: number,
+): { bytes: Uint8Array; id: number } {
+	const edit = new VsdEdit(input);
+	const page = edit.page(pageId);
+	const chunks = new VsdPageChunks(page);
+	const tree = vsdShapeTree(page, shapeId);
+	if (tree[0]!.kind === 'guide') throw new VsdError('unsupported-guide-copy');
+	const first = chunks.nextShapeId;
+	if (page.shapes.length + tree.length > MAX_SHAPES) throw new VsdError('shape-budget');
+	const ids = new Map(tree.map((shape, i) => [shape.id, first + i]));
+	const outside: VsdOutsideReader[] = [];
+	const copies = copyVsdTree(chunks, tree, ids, (item) => {
+		if (item.address.section !== VSD_OBJECT_SECTION) throw new VsdError('unsupported-formula');
+		outside.push(item);
+		return true;
+	});
 	const splices = [
 		chunks.setNextShapeId(first + tree.length),
 		...addToOwner(chunks, chunks.ownerOf(tree[0]!), first, chunks.header(tree[0]!).type),
 	];
-	for (const target of outside.values()) {
-		const { chunk, data } = outsideRecord(chunks, target.sheet, target.row);
-		// Several cells of one record are rare; each needs its own pass over the same bytes.
-		if (splices.some((splice) => splice.offset === chunk.offset)) {
-			throw new VsdError('unsupported-dependent-cell');
-		}
-		const add = new Map(
-			[...outside.values()]
-				.filter((item) => item.sheet === target.sheet && item.row === target.row)
-				.map((item) => [item.cell, item.entries]),
-		);
-		splices.push(
-			replaceVsdChunkData(chunks.bytes, chunk, changeVsdRecordLinks(chunk.type, data, { add })),
-		);
-		for (const [key, item] of outside) {
-			if (item !== target && item.sheet === target.sheet && item.row === target.row) outside.delete(key);
-		}
-	}
+	splices.push(...addVsdReaders(chunks, outside));
 	splices.push({ offset: chunks.end, remove: 0, insert: joinBytes(copies) });
 	edit.splice(chunks.block, ...splices);
+	return { bytes: edit.apply(), id: first };
+}
+
+/** Put a copy of a shape on another page of the drawing, on top of the shapes there. Formulas that
+ * read other shapes of its page become constants; those that read the page read the new one. */
+export function transferVsdShape(
+	input: Uint8Array,
+	fromId: number,
+	shapeId: number,
+	toId: number,
+): { bytes: Uint8Array; id: number } {
+	const edit = new VsdEdit(withVsdShapeList(input, toId));
+	const source = new VsdPageChunks(edit.page(fromId));
+	const target = new VsdPageChunks(edit.page(toId));
+	const tree = vsdShapeTree(source.page, shapeId);
+	const [top] = tree as [VsdShapeData];
+	if (target.page.shapes.length + tree.length > MAX_SHAPES) throw new VsdError('shape-budget');
+	const first = target.nextShapeId;
+	const ids = new Map(tree.map((shape, i) => [shape.id, first + i]));
+	const outside: VsdOutsideReader[] = [];
+	const records = target.below(target.sheet);
+	const copies = joinBytes(
+		copyVsdTree(source, tree, ids, (item) => {
+			const type = VSD_OBJECT_ROWS.get(item.address.row);
+			const known =
+				item.sheet === 0 &&
+				item.address.section === VSD_OBJECT_SECTION &&
+				records.some((chunk) => chunk.type === type);
+			if (known) outside.push(item);
+			return known;
+		}),
+	);
+	// The copy lies on the page itself, even when the original is in a group.
+	dataView(copies).setUint32(VSD_CHUNK_HEADER + 10, target.sheet.id, true);
+	for (const kind of [0, 1] as const) {
+		const used = edit.usedList(fromId, kind);
+		if (used) edit.markAllUsed(toId, kind, readVsdUsedList(edit.data(used)));
+	}
+	const listed = source.nameList(source.ownerOf(top));
+	const name =
+		listed &&
+		readVsdNameEntries(vsdChunkData(source.bytes, listed)).find(({ owner }) => owner === top.id);
+	const names = target.nameList(target.sheet);
+	const taken = names ? readVsdNameEntries(vsdChunkData(target.bytes, names)) : [];
+	if (name && !taken.some((entry) => entry.name === name.name)) {
+		edit.splice(
+			target.block,
+			...setShapeNames(target, target.sheet, [...taken, { ...name, owner: first }]),
+		);
+	}
+	edit.splice(
+		target.block,
+		target.setNextShapeId(first + tree.length),
+		...addToOwner(target, target.sheet, first, source.header(top).type),
+		...addVsdReaders(target, outside),
+		{ offset: target.end, remove: 0, insert: copies },
+	);
 	return { bytes: edit.apply(), id: first };
 }
 
@@ -1040,7 +1155,7 @@ export function addVsdShape(
 	pageId: number,
 	spec: VsdNewShape,
 ): { bytes: Uint8Array; id: number } {
-	const edit = new VsdEdit(withShapeList(input, pageId));
+	const edit = new VsdEdit(withVsdShapeList(input, pageId));
 	const chunks = new VsdPageChunks(edit.page(pageId));
 	const id = chunks.nextShapeId;
 	return insertShapes(edit, chunks, [buildShape(id, spec, plainStyle(edit))]);
@@ -1069,6 +1184,18 @@ function insertShapes(
 		{ offset: chunks.end, remove: 0, insert },
 	);
 	return { bytes: edit.apply(), id };
+}
+
+/** Add a shape from records that are already built, with one style for line, fill and text. */
+export function insertVsdParts(
+	edit: VsdEdit,
+	chunks: VsdPageChunks,
+	parts: readonly Uint8Array[],
+	geometry: readonly number[],
+	next: number,
+	style: number,
+): { bytes: Uint8Array; id: number } {
+	return insertShapes(edit, chunks, [{ type: SHAPE, parts, geometry, next, styles: [style, style, style] }]);
 }
 
 /** Transform of a master instance: the master's values, all inherited except where it is. */
@@ -1123,7 +1250,7 @@ export function addVsdMasterInstance(
 ): { bytes: Uint8Array; id: number } {
 	const { x, y } = pin;
 	finite(x, y);
-	const edit = new VsdEdit(withShapeList(input, pageId));
+	const edit = new VsdEdit(withVsdShapeList(input, pageId));
 	const chunks = new VsdPageChunks(edit.page(pageId));
 	const master = edit.drawing.masters.find((item) => item.id === masterId);
 	if (!master) throw new VsdError('missing-master');

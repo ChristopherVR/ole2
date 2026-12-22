@@ -369,7 +369,7 @@ function evaluate(sheets: VsdPageSheets, sheet: VsdSheet, node: VsdFormulaNode, 
 }
 
 /** Tables that a sheet's values point into. */
-function tables(sheets: VsdPageSheets, sheet: VsdSheet): VsdValueTables {
+export function vsdValueTables(sheets: VsdPageSheets, sheet: VsdSheet): VsdValueTables {
 	return {
 		colorIndex: (color) => sheets.colorIndex(color),
 		color: (index) => sheets.colorAt(index),
@@ -389,9 +389,6 @@ export function refreshVsdCell(
 	if (!record) throw new VsdInheritedRecordError(sheet, address);
 	const type = record.chunk.type;
 	const node = parseVsdFormula(formula.bytes);
-	if (formula.inherited && vsdFormulaReferences(node).some((item) => item.sheet?.kind === 'shape' && item.sheet.id)) {
-		throw new VsdError('unsupported-dependent-formula');
-	}
 	const form = vsdCellForm(type, address.cell);
 	if (!form) throw new VsdError('unsupported-dependent-cell');
 	if (form.kind === 'none') return false;
@@ -404,7 +401,7 @@ export function refreshVsdCell(
 	const data = sheet.data(record);
 	const before = readVsdStoredCell(type, data, address.cell, (index) => sheet.textAt(index)).value;
 	const after = storeVsdCellValue(type, data, address.cell, value, {
-		...tables(sheets, sheet),
+		...vsdValueTables(sheets, sheet),
 		// Only a text that differs gets a place of its own.
 		textIndex: (text) =>
 			before.kind === 'text' && before.value === text && node.kind !== 'text'
@@ -527,7 +524,7 @@ export function storeVsdFormula(
 		sheet.data(record),
 		address.cell,
 		value,
-		tables(sheets, sheet),
+		vsdValueTables(sheets, sheet),
 		node.kind === 'text',
 	);
 	sheet.update(record, changeVsdStoredCell(type, address.cell, stored, bytes));
@@ -687,6 +684,7 @@ export function readVsdNamedCell(sheets: VsdPageSheets, shapeId: number, name: s
 		if (!found) continue;
 		const data = at.data(found);
 		bytes = vsdFormulaIn(found.chunk.type, data, address.cell);
+		if (bytes && at !== sheet) bytes = sheet.ownReferences(bytes) ?? bytes;
 		if (isOwnCell(found.chunk.type, data, address.cell)) break;
 	}
 	if (!bytes && record?.style) bytes = vsdFormulaIn(record.type, record.data, address.cell);

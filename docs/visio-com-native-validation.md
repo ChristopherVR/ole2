@@ -1,5 +1,23 @@
 # Native Visio COM gate
 
+## Masters, 2026-12-22
+
+Each file was written by this package, opened, saved and reopened in Visio 16, and compared cell by
+cell with the file that Visio makes when it does the same edit.
+
+- **Create, make from a shape, duplicate.** The masters are listed with name, prompt and size, and
+  can be dropped on a page.
+- **Edit.** A changed text, fill, line and size of a master gave equal cells in the master and in
+  both instances. For a group master with a resized instance, 14,637 cells of the drawing were equal
+  after a change inside the group and after deleting the master.
+- **Delete.** The former instances equal those that Visio leaves.
+- **`Dynamic connector`.** In a drawing without masters, 255 of 262 cells of the new connector equal
+  one that Visio's connector tool draws. The others are theme formulas that Visio 16 adds, the colour
+  number of the text background, a zero shown as `FALSE`, and the layer.
+- **From another drawing.** Four masters copied from three drawings differ from their originals only
+  in the numbers of colours, which stand for the same colour. In an earlier attempt Visio lost master
+  names whose string stood in the string table twice; a string is now stored once.
+
 ## Formulas, text fields and rows with formulas, 2026-12-22
 
 - **Compiler and decompiler.** 4,436 formulas set in Visio 16 and saved as version 11 were read back

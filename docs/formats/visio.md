@@ -49,11 +49,18 @@ Edits keep unknown records, block order and other CFB streams.
 - `addGeometrySection`, `deleteGeometrySection`, `addGeometryRow`, `deleteGeometryRow` and `setGeometryFlags` change outlines.
 - `addLayer`, `renameLayer`, `deleteLayer` and `shape.setLayerIndexes` edit layers; `doc.addStyle`, `doc.deleteStyle` and `shape.setStyles` edit styles; `shape.setPicture(bytes)` replaces a PNG, JPEG, GIF or TIFF picture.
 
+## Masters
+
+- `doc.masters` lists the masters; `doc.master(id)` gives one with its `name`, `prompt`, `keywords`, size and `shapes`. Its shapes are edited like those of a page, and instances on the pages follow in everything that they inherit.
+- `doc.addMaster(name)` adds an empty master, and `doc.addMaster(name, {pageId, shapeId})` one made from a copy of a shape. `master.addShape` draws in it.
+- `master.duplicate(name)` copies a master. `doc.addMasterFrom(otherDoc, masterId, name?)` copies one from another version 11 drawing, with the styles, fonts, colours and names that it needs. A style or font that the drawing already has by that name is used as it is.
+- `master.delete()` removes a master. As in Visio, its instances stay and become shapes of their own.
+
 ## Connections
 
 `page.connections` and `shape.connections` list which end of a connector is glued to which shape, and to which connection point.
 
-- `page.addConnector(from, to)` draws a dynamic connector between two shapes, in a drawing that already holds the `Dynamic connector` master. `line.connect(end, shapeId, pointIndex)` glues the end of a line to a connection point, and `disconnect` releases it.
+- `page.addConnector(from, to)` draws a dynamic connector between two shapes. The first one also adds the `Dynamic connector` master and the style `Connector`. `line.connect(end, shapeId, pointIndex)` glues the end of a line to a connection point, and `disconnect` releases it.
 - Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
 
 ## Shape data and other rows
@@ -85,7 +92,7 @@ The edit refuses, without changing the document, when a dependent formula uses a
 
 Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and format edits listed in the [native gate](../visio-com-native-validation.md), and reports the same cells as when Visio makes the edit itself. The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
-- Versions 1 to 4 and new masters are not supported.
+- Versions 1 to 4 are not supported.
 - A text run that gets its own row stores the values it had, so a cell that followed the Visio 2013 theme no longer does.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.
 
@@ -104,7 +111,7 @@ shape.setFormula('Height', 'Width*0.5'); // Follows the width from now on.
 const saved = drawing.serialize();
 ```
 
-New content, in a drawing that has been used with connectors before:
+New content:
 
 ```ts
 const flow = parseVsd(flowBytes);

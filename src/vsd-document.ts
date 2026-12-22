@@ -1,4 +1,5 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
+import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
@@ -16,6 +17,7 @@ import { addVsdLayer, deleteVsdLayer, renameVsdLayer, setVsdShapeLayers } from '
 import { replaceVsdPicture } from './vsd-pictures.js';
 import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
+import { addVsdMaster, addVsdMasterFromShape, deleteVsdMaster, duplicateVsdMaster, editVsdMaster, openVsdMaster, readVsdMasterText, renameVsdMaster, setVsdMasterText } from './vsd-masters.js';
 import { addVsdMasterInstance, addVsdShape, copyVsdShape, deleteVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
 import type { VsdSheet } from './vsd-sheet.js';
 
@@ -31,7 +33,7 @@ const GEOMETRY_CELLS: Readonly<Record<string, readonly string[]>> = Object.freez
 });
 
 /** Reads of one shape in the current drawing, shared by the format getters. */
-interface VsdShapeSource { readonly page: VsdPage; readonly pageData: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheet: VsdSheet; readonly sheets: VsdPageSheets }
+interface VsdShapeSource { readonly page: { shape(id: number): VsdShape }; readonly pageData: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheet: VsdSheet; readonly sheets: VsdPageSheets }
 
 function requireVersion(formats: VsdFormats, least: number): void {
  const { version } = formats.drawing;
@@ -39,8 +41,9 @@ function requireVersion(formats: VsdFormats, least: number): void {
 }
 
 export class VsdShape {
- #source:()=>VsdShapeSource; #read: () => VsdDrawingData['pages'][number]['shapes'][number]; #editText:(text:string)=>void; #editTransform:(value:VsdTransform)=>void; #pageId:number; #edit:VsdEdit;
- constructor(readonly id: number, pageId: number, edit: VsdEdit, read: () => VsdDrawingData['pages'][number]['shapes'][number], editText: (text:string)=>void, editTransform: (value:VsdTransform)=>void, source: ()=>VsdShapeSource) { this.#read=read;this.#source=source;this.#editText=editText;this.#editTransform=editTransform;this.#pageId=pageId;this.#edit=edit;Object.freeze(this); }
+ #source:()=>VsdShapeSource; #read: () => VsdDrawingData['pages'][number]['shapes'][number]; #editText:(text:string)=>void; #editTransform:(value:VsdTransform)=>void; #pageAt:()=>number; #edit:VsdEdit;
+ constructor(readonly id: number, pageId: () => number, edit: VsdEdit, read: () => VsdDrawingData['pages'][number]['shapes'][number], editText: (text:string)=>void, editTransform: (value:VsdTransform)=>void, source: ()=>VsdShapeSource) { this.#read=read;this.#source=source;this.#editText=editText;this.#editTransform=editTransform;this.#pageAt=pageId;this.#edit=edit;Object.freeze(this); }
+ get #pageId(): number { return this.#pageAt(); }
  /** Versions 5 and 6 are read as far as their layout is known. */
  #since(version: number): void { requireVersion(this.#source().formats, version); }
  get kind(): VsdShapeKind { return this.#read().kind; }
@@ -234,9 +237,43 @@ export class VsdPage {
  /** Stored internal inches multiply by scale for rendered page coordinates. */
  get scale(): number | undefined {return this.#read().scale;}
 }
-const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-and-connection-point-rows']),limitations:Object.freeze(['Versions 5 and 6 are read only, and version 5 without formats, names and rows; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits need stored text, keep the final line feed and the number of fields, and support at most 8 MiB decoded blocks.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
+/** A master: a small drawing that `page.addMasterInstance` places on pages. Its shapes are edited like those
+ * of a page, and instances follow in everything that they inherit. */
+export class VsdMaster {
+ #view:()=>VsdMasterView; #edit:VsdEdit; #create:VsdCreate; #run:VsdEdit; #shapes:(master:VsdMaster)=>readonly VsdShape[]; #masterAt:(id:number)=>VsdMaster;
+ /** `run` edits the drawing, and `edit` the content of this master. */
+ constructor(readonly id: number, view: ()=>VsdMasterView, shapes: (master:VsdMaster)=>readonly VsdShape[], run: VsdEdit, edit: VsdEdit, masterAt: (id:number)=>VsdMaster) {this.#view=view;this.#shapes=shapes;this.#run=run;this.#edit=edit;this.#masterAt=masterAt;this.#create=(prepare,reason)=>{let created=-1;edit(bytes=>{const result=prepare(bytes);created=result.id;return result.bytes;},reason);return created;};Object.freeze(this);}
+ get name(): string | undefined { return this.#view().name; }
+ set name(value: string) { this.#run(bytes=>renameVsdMaster(bytes,this.id,value),'invalid-name'); }
+ /** Tip that Visio shows for the master. */
+ get prompt(): string { return this.#view().text('prompt'); }
+ set prompt(value: string) { this.#run(bytes=>setVsdMasterText(bytes,this.id,'prompt',value),'invalid-master-text'); }
+ /** Words that Visio's search finds, separated by commas. */
+ get keywords(): string { return this.#view().text('keywords'); }
+ set keywords(value: string) { this.#run(bytes=>setVsdMasterText(bytes,this.id,'keywords',value),'invalid-master-text'); }
+ get shapes(): readonly VsdShape[] { return this.#shapes(this); }
+ shape(id: number): VsdShape { const shape=this.shapes.find(item=>item.id===id); if(!shape)throw new VsdError('missing-shape'); return shape; }
+ get topLevelShapeIds(): readonly number[] | undefined { const ids=this.#view().page.topLevelShapeIds; return ids&&Object.freeze([...ids]); }
+ get width(): number | undefined { return this.#view().page.width; }
+ get height(): number | undefined { return this.#view().page.height; }
+ setSize(size: { readonly width: number; readonly height: number }): void { this.#edit(bytes=>{const {width,height}=size;return editVsdPageSize(bytes,this.#view().page.id,width,height);},'invalid-page-size'); }
+ /** Add a shape, as on a page. */
+ addShape(shape: VsdNewShape): VsdShape { return this.shape(this.#create(bytes=>addVsdShape(bytes,this.#view().page.id,shape),'invalid-shape')); }
+ cell(name: string): VsdCell { return readVsdNamedCell(this.#view().sheets, 0, name); }
+ setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes=>setVsdFormula(bytes,this.#view().page.id,0,name,formula,result),'invalid-formula'); }
+ /** Copy this master. */
+ duplicate(name: string): VsdMaster { let id=-1; this.#run(bytes=>{const result=duplicateVsdMaster(bytes,this.id,name);id=result.id;return result.bytes;},'invalid-name'); return this.#masterAt(id); }
+ /** Delete this master. Its instances stay and keep how they look, as shapes of their own. */
+ delete(): void { this.#run(bytes=>deleteVsdMaster(bytes,this.id),'edit-failed'); }
+}
+
+/** A master laid out as a page of a copy of the drawing. */
+interface VsdMasterView { readonly name: string | undefined; readonly page: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheets: VsdPageSheets; text(kind: 'prompt' | 'keywords'): string }
+
+const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-action-and-connection-point-rows','text-fields','formulas','masters']),limitations:Object.freeze(['Versions 5 and 6 are read only, and version 5 without formats, names and rows; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits keep the final line feed, and edited blocks hold at most 8 MiB when decoded.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
 export class VsdDocument extends Ole2DocumentBase {
  #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit; readonly #sheets = new Map<number, VsdPageSheets>();
+ readonly #masters = new Map<number, VsdMaster>(); readonly #masterViews = new Map<number, VsdMasterView>(); readonly #masterHandles = new Map<number, Map<number, VsdShape>>();
  get kind(): 'vsd' {return 'vsd';}
  get version(): 5 | 6 | 11 {return this.#drawing.version;}
  get pages(): readonly VsdPage[] {return this.#pages;}
@@ -247,6 +284,44 @@ export class VsdDocument extends Ole2DocumentBase {
  addPage(page: VsdNewPage): VsdPage {return this.page(this.#create(bytes=>addVsdPage(bytes,page),'invalid-page'));}
  /** Masters by id, which is what `shape.masterPageId` refers to. */
  get masters(): readonly {readonly id:number;readonly name:string|undefined}[] {const names=readVsdNames(this.#drawing,0x1d);return Object.freeze(this.#drawing.masters.map(({id})=>Object.freeze({id,name:names.get(id)})));}
+ master(id: number): VsdMaster {
+  if(this.version!==11)throw new VsdError(`version-${this.version}`);
+  if(!this.#drawing.masters.some(master=>master.id===id))throw new VsdError('missing-master');
+  let master=this.#masters.get(id);
+  if(!master)this.#masters.set(id,master=new VsdMaster(id,()=>this.#masterView(id),owner=>this.#masterShapes(owner),this.#run,this.#masterEdit(id),other=>this.master(other)));
+  return master;
+ }
+ /** Add an empty master, or one made from a copy of a shape on a page. */
+ addMaster(name: string, shape?: { readonly pageId: number; readonly shapeId: number }): VsdMaster {
+  return this.master(this.#create(bytes=>shape?addVsdMasterFromShape(bytes,shape.pageId,shape.shapeId,name):addVsdMaster(bytes,name),'invalid-name'));
+ }
+ /** Copy a master of another drawing, with the styles and fonts that it needs. */
+ addMasterFrom(source: VsdDocument, masterId: number, name?: string): VsdMaster {
+  if(!(source instanceof VsdDocument)||source.version!==11)throw new UnsupportedOle2EditError('invalid-source');
+  return this.master(this.#create(bytes=>copyVsdMasterFrom(bytes,source.getBytes(),masterId,name),'invalid-name'));
+ }
+ #masterEdit(id: number): VsdEdit { return (prepare,reason)=>this.#run(bytes=>editVsdMaster(bytes,id,prepare),reason); }
+ #masterView(id: number): VsdMasterView {
+  let view=this.#masterViews.get(id);
+  if(!view){
+   if(!this.#drawing.masters.some(master=>master.id===id))throw new VsdError('stale-master');
+   const {bytes,pageId}=openVsdMaster(this.getBytes(),id),drawing=readVsdDrawing(bytes),page=drawing.pages.find(item=>item.id===pageId)!,formats=new VsdFormats(drawing);
+   view={name:readVsdNames(drawing,0x1d).get(id),page,formats,sheets:new VsdPageSheets(drawing,page,formats),text:kind=>readVsdMasterText(drawing,id,kind)};
+   this.#masterViews.set(id,view);
+  }
+  return view;
+ }
+ #masterShapes(master: VsdMaster): readonly VsdShape[] {
+  const known=this.#masterHandles.get(master.id)??new Map<number,VsdShape>();this.#masterHandles.set(master.id,known);
+  const {shapes}=this.#masterView(master.id).page;
+  for(const id of known.keys())if(!shapes.some(shape=>shape.id===id))known.delete(id);
+  return Object.freeze(shapes.map(({id})=>{let shape=known.get(id);if(!shape)known.set(id,shape=this.#masterShape(master,id));return shape;}));
+ }
+ #masterShape(master: VsdMaster, id: number): VsdShape {
+  const edit=this.#masterEdit(master.id),view=()=>this.#masterView(master.id);
+  const read=()=>{const shape=view().page.shapes.find(item=>item.id===id);if(!shape)throw new VsdError('stale-shape');return shape;};
+  return new VsdShape(id,()=>view().page.id,edit,read,text=>edit(bytes=>replaceVsdShapeText(bytes,view().page.id,id,text),'invalid-text'),value=>edit(bytes=>replaceVsdShapeTransform(bytes,view().page.id,id,value),'invalid-transform'),()=>{const {page,formats,sheets}=view();return {page:master,pageData:page,formats,sheets,sheet:formats.sheet(read(),page.shapes)};});
+ }
  /** Styles by id, which is what `shape.styleIds` refers to. */
  get styles(): readonly VsdStyle[] {requireVersion(this.#formats,6);return readVsdStyles(this.#drawing,this.#formats);}
  /** Add a style that takes its values from other styles, by default from `No Style`; returns its id. */
@@ -277,7 +352,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#handles=handles;
  }
  #newShape(page:VsdPage,id:number):VsdShape {
-  return new VsdShape(id,page.id,this.#run,()=>this.#shape(page.id,id),text=>this.#edit(()=>replaceVsdShapeText(this.getBytes(),page.id,id,text),'invalid-text'),value=>this.#editTransform(page.id,id,value),()=>({page,pageData:this.#page(page.id),formats:this.#formats,sheets:this.#pageSheets(page.id),sheet:this.#formats.sheet(this.#shape(page.id,id),this.#page(page.id).shapes)}));
+  return new VsdShape(id,()=>page.id,this.#run,()=>this.#shape(page.id,id),text=>this.#edit(()=>replaceVsdShapeText(this.getBytes(),page.id,id,text),'invalid-text'),value=>this.#editTransform(page.id,id,value),()=>({page,pageData:this.#page(page.id),formats:this.#formats,sheets:this.#pageSheets(page.id),sheet:this.#formats.sheet(this.#shape(page.id,id),this.#page(page.id).shapes)}));
  }
  /** Sheets for reading, which last until the next edit. */
  #pageSheets(id:number):VsdPageSheets {let sheets=this.#sheets.get(id);if(!sheets)this.#sheets.set(id,sheets=new VsdPageSheets(this.#drawing,this.#page(id),this.#formats));return sheets;}
@@ -295,6 +370,6 @@ export class VsdDocument extends Ole2DocumentBase {
  }
  #commit(candidate:Uint8Array):void {
   const drawing=readVsdDrawing(candidate);
-  this.commitBytes(candidate);this.#sheets.clear();this.#drawing=drawing;this.#formats=new VsdFormats(drawing);this.#syncHandles();
+  this.commitBytes(candidate);this.#sheets.clear();this.#masterViews.clear();this.#drawing=drawing;this.#formats=new VsdFormats(drawing);this.#syncHandles();
  }
 }

@@ -72,6 +72,17 @@ export class VsdPointerTable {
 		this.order = this.order.filter((item) => item !== index);
 	}
 
+	/** Index of the first pointer of a type. */
+	find(type: number): number | undefined {
+		const index = this.#pointers.findIndex((pointer) => dataView(pointer).getUint32(0, true) === type);
+		return index < 0 ? undefined : index;
+	}
+
+	/** Drop free pointers at the end, down to a length. */
+	trim(length: number): void {
+		while (this.#pointers.length > length && this.isFree(this.#pointers.length - 1)) this.#pointers.pop();
+	}
+
 	/** Change bytes of the header, which starts at the table's own size word. */
 	get header(): DataView {
 		return new DataView(this.#head.buffer, this.#shift, this.#head.length - this.#shift);
