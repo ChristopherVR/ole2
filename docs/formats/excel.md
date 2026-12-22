@@ -11,11 +11,12 @@ import { createXls } from '@christophervr/ole2';
 
 const workbook = createXls(); // one empty sheet, `Sheet1`
 const book = createXls({ sheets: ['Orders', 'Settings'], date1904: false });
+const large = createXls({ defaultFont: { name: 'Calibri', size: 11 } });
 book.sheets[0].setCell(0, 0, 'Item');
 const bytes = book.serialize();
 ```
 
-`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font and the standard palette. Everything below works on it as on an opened file.
+`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font unless `defaultFont` names another, and the standard palette. Everything below works on it as on an opened file.
 
 ## Reading
 
@@ -136,7 +137,7 @@ sheet.cell(0, 0).setStyle({
 sheet.cell(0, 0).setRichText([{ text: 'Plain ' }, { text: 'bold', font: { bold: true } }]);
 sheet.mergeCells({ firstRow: 4, lastRow: 5, firstCol: 0, lastCol: 3 }, { discardValues: true });
 sheet.unmergeCells(4, 0);
-sheet.setRow(0, { height: 24 }); // points; null for the default height
+sheet.setRow(0, { height: 24 }); // points; null lets Excel fit the row to its content
 sheet.setColumns(1, 3, { width: 18, hidden: false }); // characters
 ```
 
@@ -390,7 +391,7 @@ Kept are cells, formulas, cached results, styles, layout, page and printer setti
 
 - Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5. They have to be [upgraded](#excel-5-0-95-workbooks) before an edit. Text is decoded with the workbook's code page. Files of Excel 4 and earlier are not read.
 - Password-protected workbooks need their password: see [Password-protected files](../password-protection.md).
-- Row heights are not fitted to new content.
+- Row heights are not measured here. Excel fits rows without a height of their own when it opens the file.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
 - Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables with grouped or calculated fields, in outline layout, saved by Excel 2007 or later with newer settings, or on external data are preserved but not rebuilt.

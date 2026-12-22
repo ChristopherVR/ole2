@@ -25,6 +25,8 @@ export interface XlsCreateOptions {
 	sheets?: readonly string[];
 	/** Count dates from 1904-01-01, as old Excel for Mac did. Default: false (1900). */
 	date1904?: boolean;
+	/** Font of the Normal style, in which column widths count characters. Default: Arial 10. */
+	defaultFont?: { name: string; size: number };
 }
 
 /** `CLSID_ExcelWorkbook8`, {00020820-0000-0000-C000-000000000046}. */
@@ -66,9 +68,41 @@ function xf(font: number, format: number, parent: number, used: number): XlsRec 
 	);
 }
 
-function globalRecords(name: string, date1904: boolean): { records: XlsRec[]; bound: XlsRec } {
-	const font = new ByteWriter().u16(200).u16(0).u16(0x7fff).u16(400).u16(0).u8(0).u8(2).u8(0).u8(0);
-	const arial = font.u8(5).u8(0).chars('Arial', false).done();
+interface DefaultFont {
+	name: string;
+	/** In twentieths of a point. */
+	height: number;
+}
+
+function defaultFont(input: XlsCreateOptions['defaultFont']): DefaultFont {
+	if (input === undefined) return { name: 'Arial', height: 200 };
+	const { name, size } = input ?? {};
+	const valid =
+		typeof name === 'string' &&
+		name.trim() !== '' &&
+		name.length <= 31 &&
+		!/[\u0000-\u001f]/.test(name) &&
+		typeof size === 'number' &&
+		size >= 1 &&
+		size <= 409;
+	if (!valid) throw new UnsupportedOle2EditError('invalid-default-font');
+	return { name, height: Math.round(size * 20) };
+}
+
+/** Row height for one line of a font, in whole pixels at 96 dpi; Excel measures again when it opens the file. */
+function lineHeight({ height }: DefaultFont): number {
+	if (height === 200) return 255;
+	return Math.min(8190, (Math.ceil((height / 15) * 1.2) + 2) * 15);
+}
+
+function globalRecords(name: string, date1904: boolean, normal: DefaultFont): { records: XlsRec[]; bound: XlsRec } {
+	const wideFont = needsWide(normal.name);
+	const font = new ByteWriter().u16(normal.height).u16(0).u16(0x7fff).u16(400).u16(0).u8(0).u8(2).u8(0).u8(0);
+	const fontData = font
+		.u8(normal.name.length)
+		.u8(wideFont ? 1 : 0)
+		.chars(normal.name, wideFont)
+		.done();
 	const wide = needsWide(name);
 	const bound = rec(
 		0x0085,
@@ -98,7 +132,7 @@ function globalRecords(name: string, date1904: boolean): { records: XlsRec[]; bo
 		rec(0x000e, words(1)),
 		rec(0x01b7, words(0)),
 		rec(0x00da, words(0)),
-		...Array.from({ length: NORMAL_FONTS }, () => rec(0x0031, arial.slice())),
+		...Array.from({ length: NORMAL_FONTS }, () => rec(0x0031, fontData.slice())),
 	];
 	for (const id of [5, 6, 7, 8, 42, 41, 44, 43]) {
 		const code = XLS_BUILTIN_FORMATS[id]!;
@@ -129,8 +163,8 @@ function globalRecords(name: string, date1904: boolean): { records: XlsRec[]; bo
 }
 
 /**
- * A new workbook with empty worksheets, Arial 10 as its default font and the
- * standard palette. Refuses names Excel does not accept.
+ * A new workbook with empty worksheets, Arial 10 as its default font unless
+ * the options name another, and the standard palette. Refuses names Excel does not accept.
  */
 export function createXls(options: XlsCreateOptions = {}): XlsDocument {
 	const names = options.sheets === undefined ? ['Sheet1'] : [...options.sheets];
@@ -142,8 +176,11 @@ export function createXls(options: XlsCreateOptions = {}): XlsDocument {
 		if (error instanceof XlsRefusal) throw new UnsupportedOle2EditError(error.reason);
 		throw error;
 	}
-	const { records, bound } = globalRecords(first, options.date1904 === true);
+	const normal = defaultFont(options.defaultFont);
+	const { records, bound } = globalRecords(first, options.date1904 === true, normal);
 	const sheet = emptyWorksheet(records[0]!, undefined);
+	const rows = sheet.records.find((record) => record.op === 0x0225)!;
+	viewOf(rows.data).setUint16(2, lineHeight(normal), true);
 	const window = sheet.records.find((record) => record.op === 0x023e)!;
 	// The first tab is selected and active.
 	viewOf(window.data).setUint16(0, 0x06b6, true);

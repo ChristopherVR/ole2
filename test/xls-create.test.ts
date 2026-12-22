@@ -73,6 +73,19 @@ describe('createXls', () => {
 		expect(saved.documentProperties.builtIn.title).toBe('Made here');
 	});
 
+	it('takes another default font', () => {
+		const document = createXls({ sheets: ['A', 'B'], defaultFont: { name: 'Calibri', size: 11 } });
+		expect(document.dirty).toBe(false);
+		document.sheets[1]!.setCell(0, 0, 'x');
+		const { workbook } = parseXls(document.serialize());
+		expect(workbook.fonts.slice(0, 4).map(({ name, size }) => [name, size])).toEqual(
+			Array.from({ length: 4 }, () => ['Calibri', 11]),
+		);
+		expect(workbook.sheets.map(({ defaultRowHeight }) => defaultRowHeight)).toEqual([15, 15]);
+		for (const defaultFont of [{ name: '', size: 10 }, { name: 'Arial', size: 0 }, { name: 'x'.repeat(32), size: 10 }, null as never])
+			expect(() => createXls({ defaultFont })).toThrow('invalid-default-font');
+	});
+
 	it('refuses sheet lists Excel cannot open', () => {
 		expect(() => createXls({ sheets: [] })).toThrow('sheet-required');
 		expect(() => createXls({ sheets: ['a/b'] })).toThrow('invalid-sheet-name');

@@ -47,7 +47,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Calculated results agree with Excel 16 except for the last digits of a number. `RATE`, `IRR`, `XIRR`, `YIELD` and the inverse distributions are solved further than Excel does and can differ from its result by up to 1 part in 10 million. The Bessel functions are exact to about 13 digits, where Excel's have 3 to 9.
 - Formula text shows only the file name of another workbook; `workbook.externalBooks` has the path. A name of another workbook has to be in the file already or be added with `setExternalName`. Formulas cannot use structured references such as `Table1[Price]`, for which the format has no token, or go beyond 65,536 rows and 256 columns.
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
-- Row heights are not fitted to new content. Sheet protection is not enforced.
+- Row heights are not measured by this package, so `rows` shows the stored height until Excel has saved the file. Excel fits every row without a height of its own when it opens the file; `setRow(row, { height: null })` makes a row such a one. Sheet protection is not enforced.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
 - Sheets of a workbook with a VBA project cannot be removed. They cannot be copied either. Copying also refuses sheets with a query table, a list or form controls linked to cells, and does not copy custom views.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
@@ -58,7 +58,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Shapes other than pictures and charts, and VBA, are listed as unsupported rather than decoded, and are preserved.
 - Charts: trend lines, error bars, data labels, data tables, drop lines, up and down bars and 3-D settings are named in `chart.unsupported` and preserved. Bubble, radar, surface and pie-of-pie charts and combinations of chart types can be edited but not created.
 - Pictures in a group can be read and replaced, but not moved or removed on their own. Embedded objects, linked images and the cropping, rotation and colour effects of pictures cannot be created or changed. Picture sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
-- `createXls` always starts from Arial 10 and the standard palette; the default font of a new workbook cannot be chosen.
+- `createXls` starts from the standard palette.
 
 ## PowerPoint (PPT)
 
