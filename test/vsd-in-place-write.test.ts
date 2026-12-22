@@ -63,7 +63,8 @@ describe('VSD writers retain original block locations',()=>{
   expect(next.pages[0]!.shapes[0]!.textRecord!.block.bytes.length).toBe(block.bytes.length);
  });
  it('edits a decoded compressed leaf of more than 8 MiB',()=>{
-  const drawing=readVsdDrawing(makeVsdFixture({compressed:false})),block=drawing.pages[0]!.shapes[0]!.textRecord!.block;
+  // A native file: tables that are not compressed need the word behind them that Visio writes.
+  const drawing=readVsdDrawing(new Uint8Array(readFileSync(new URL('./fixtures/vsd/native-visio16-v11.vsd',import.meta.url)))),block=drawing.pages[0]!.shapes[0]!.textRecord!.block;
   // Authored mechanical bounds fixture: valid chunks plus a large zero suffix,
   // encoded with independent direct LZSS zero references. No native claim.
   const prefix=new Uint8Array(Math.ceil((block.bytes.length+8)/8)*8);prefix.set(block.bytes);
@@ -73,8 +74,8 @@ describe('VSD writers retain original block locations',()=>{
   const stream=new Uint8Array(drawing.stream.length+stored.length);stream.set(drawing.stream);stream.set(stored,drawing.stream.length);
   const view=new DataView(stream.buffer),pointer=block.parent!.offset+block.pointerOffset;view.setUint32(pointer+8,drawing.stream.length,true);view.setUint32(pointer+12,stored.length,true);view.setUint16(pointer+16,block.format|2,true);view.setUint32(28,stream.length,true);
   const input=new Uint8Array(buildOle2(new Map([['VisioDocument',stream]]))),doc=new VsdDocument(input);
-  expect(doc.pages[0]!.shapes[0]!.text).toBe('Hello\n');
-  doc.pages[0]!.shapes[0]!.text='World\n';
-  expect(new VsdDocument(doc.getBytes()).pages[0]!.shapes[0]!.text).toBe('World\n');expect(doc.revision).toBe(1);
+  expect(doc.pages[0]!.shapes[0]!.text).toBe('Hello\n\n');
+  doc.pages[0]!.shapes[0]!.text='World\n\n';
+  expect(new VsdDocument(doc.getBytes()).pages[0]!.shapes[0]!.text).toBe('World\n\n');expect(doc.revision).toBe(1);
  },30_000);
 });

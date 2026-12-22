@@ -110,7 +110,9 @@ describe('VSD versions 5 and 6', () => {
 		expect(page.layers.map(({ name }) => name)).toEqual(['Entities', 'Relationships']);
 		expect(page.shape(1)).toMatchObject({ name: 'Entity', kind: 'group', childShapeIds: [2, 3] });
 		expect(page.shape(2).text).toBe('PropertySheet\n');
-		expect(page.shape(2).userRows.map(({ name }) => name)).toEqual(['Width', 'Height']);
+		// The shape's own list of names has all three; the last row itself is only in the master.
+		expect(page.shape(2).userRows.map(({ name }) => name)).toEqual(['Width', 'Height', 'SubShapeID']);
+		expect(page.shape(2).userRows[2]).toMatchObject({ value: 5, formula: 'GUARD(5)' });
 		expect(page.connections).toHaveLength(2);
 		expect(page.shapes.flatMap(({ actions }) => actions)).toHaveLength(14);
 		// No sample drawing of version 6 holds any of these.
