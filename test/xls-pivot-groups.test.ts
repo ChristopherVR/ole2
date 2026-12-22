@@ -69,6 +69,9 @@ describe('grouped and calculated pivot fields of Excel', () => {
 		for (let id = 1; id <= 6; id++) {
 			const cache = readCompoundFileStream(bytes, ['_SX_DB_CUR', `000${id}`]);
 			if (!cache) continue;
+			// The upper 11 bits of `SXRng` are undefined ([MS-XLS] 2.4.300); Excel leaves whatever was there.
+			for (let at = 0; at + 4 <= cache.length; at += 4 + cache[at + 2]! + cache[at + 3]! * 256)
+				if (cache[at] === 0xd8 && !cache[at + 1]) cache.set([cache[at + 4]! & 0x1f, 0], at + 4);
 			const time = new DataView(cache.buffer, cache.byteOffset + 4 + cache[2]! + 4).getFloat64(0, true);
 			expect(writePivotCache(readPivotCache(cache), id, time)).toEqual(cache);
 		}
@@ -254,7 +257,7 @@ describe('new pivot groups', () => {
 			['Grand Total', '', 17],
 		]);
 		report.updatePivotTable('Sales', {
-			fields: { Item: { group: null, calculatedItems: { Hot: '=Tea*2+Item[Milk]' } } },
+			fields: { Units: { group: null }, Item: { group: null, calculatedItems: { Hot: '=Tea*2+Item[Milk]' } } },
 			rows: ['Item'],
 		});
 		expect(grid(document, 1, 2)).toEqual([['Bread', 4], ['Milk', 8], ['Tea', 5], ['Hot', 18], ['Grand Total', 35]]);

@@ -6,10 +6,16 @@ import { CASES, calculationWorkbook } from './helpers/calculation-workbook.js';
 const load = (name: string) =>
 	parseXls(new Uint8Array(readFileSync(new URL(`./fixtures/xls/${name}.xls`, import.meta.url))));
 
+/**
+ * Excel stops its search for this yield early. At 29 of the 67 recorded yields the price, by the rules that
+ * give all recorded ODDFPRICE results, is off by more than 1e-10, up to 7.2e-8. Ours solves for the price exactly.
+ */
+const searched = (formula: string): number => (formula.startsWith('ODDFYIELD(') ? 1.2e-10 : 1e-15);
+
 /** Equal, allowing for the last digits of a double. */
-function matches(ours: XlsCellValue | undefined, excel: XlsCellValue): boolean {
+function matches(ours: XlsCellValue | undefined, excel: XlsCellValue, least = 1e-15): boolean {
 	if (typeof ours === 'number' && typeof excel === 'number')
-		return Math.abs(ours - excel) <= Math.max(1e-15, 1e-9 * Math.max(Math.abs(ours), Math.abs(excel)));
+		return Math.abs(ours - excel) <= Math.max(least, 1e-9 * Math.max(Math.abs(ours), Math.abs(excel)));
 	if (excel === null) return ours === '' || ours === null || ours === undefined;
 	return JSON.stringify(ours) === JSON.stringify(excel);
 }
@@ -50,7 +56,7 @@ describe('formula results recorded from Excel 16', () => {
 			rows.flatMap((line, r) =>
 				line.flatMap((excel, c) => {
 					const ours = values.get((first + r) * 256 + c);
-					return matches(ours, excel) ? [] : [{ formula, r, c, ours, excel }];
+					return matches(ours, excel, searched(formula)) ? [] : [{ formula, r, c, ours, excel }];
 				}),
 			),
 		);

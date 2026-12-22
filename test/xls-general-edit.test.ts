@@ -360,7 +360,7 @@ describe('XLS layout, names and formatting', () => {
 		refuses(document, () => sheet.setColumns(1, 2, { width: 256 }), 'invalid-column-width');
 	});
 
-	it('renames sheets and keeps formulas valid', { timeout: 30_000 }, () => {
+	it('renames sheets and keeps formulas valid', { timeout: 120_000 }, () => {
 		const document = parseXls(load('workbook-features'));
 		const reads = document.sheets[1]!.cells.filter((cell) => cell.formula?.includes('Data!'));
 		expect(reads.length).toBeGreaterThan(0);

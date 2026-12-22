@@ -672,7 +672,8 @@ function oddFirst(c: CalcContext, dates: readonly number[], frequency: number, b
 	const coupons = regular(c, maturity, step, true);
 	let count = 0;
 	while (coupons(-count) > first) count++;
-	needs(coupons(-count) === first);
+	// A day that February cut off counts from the maturity too.
+	needs(coupons(-count) === first || addMonths(c, maturity, -count * step) === first);
 	const at = regular(c, first, step, false);
 	// Only the length of a period in days follows the ends of months.
 	const ends = regular(c, first, step, true);

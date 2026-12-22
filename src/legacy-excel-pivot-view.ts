@@ -364,10 +364,11 @@ export function writePivotView(view: PivotView): XlsRec[] {
 	const summed = new Set(values.map((value) => value.field));
 	fields.forEach((field, index) => {
 		const place = rows.includes(index) ? 1 : columns.includes(index) ? 2 : paged.includes(index) ? 4 : 0;
-		const subtotals = place
+		// Fields beside the table can keep their items.
+		const subtotals = place || field.items
 			? Array.from({ length: 12 }, (_, bit) => bit).filter((bit) => field.subtotals & (1 << bit))
 			: [];
-		const items = place ? (field.items ?? []) : [];
+		const items = field.items ?? [];
 		let used = 0;
 		for (let bits = field.subtotals; bits; bits >>>= 1) used += bits & 1;
 		const data = new ByteWriter().u16(place | (summed.has(index) ? 8 : 0)).u16(used).u16(field.subtotals);

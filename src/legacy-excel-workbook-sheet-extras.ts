@@ -6,7 +6,7 @@
  *
  * @module legacy-excel-workbook-sheet-extras
  */
-import { readCommentFill, readCommentLook } from './legacy-excel-comment-look.js';
+import { notePattern, readCommentFill, readCommentLook } from './legacy-excel-comment-look.js';
 import { readAnchor } from './legacy-excel-anchor.js';
 import { ByteReader, SegmentReader, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
@@ -277,6 +277,7 @@ export function parseNoteShape(
 	const r = new ByteReader(data);
 	let out: ReturnType<typeof parseNoteShape> = {};
 	let shape = 0;
+	let look = new Map<number, number>();
 	const color = (value: number): XlsColor => shapeColor(value, palette);
 	while (r.remaining >= 8) {
 		const head = r.u16();
@@ -298,12 +299,14 @@ export function parseNoteShape(
 				if (property === 0x0181) out.fill = color(value);
 				if (!(property & 0x8000)) properties.set(property, value);
 			}
+			look = properties;
 			Object.assign(out, readCommentLook(shape, properties, color));
 			// Only a filled box of another kind than one colour has more to tell.
 			if (properties.get(0x0180)) Object.assign(out, readCommentFill(data.subarray(start, Math.min(start + size, data.length)), head >>> 4, palette));
 		}
 		r.pos = Math.min(start + size, data.length);
 	}
+	notePattern(out.anchor, look);
 	return out;
 }
 

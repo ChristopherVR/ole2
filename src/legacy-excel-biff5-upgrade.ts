@@ -565,6 +565,9 @@ function comparable(
 				// The reader of the old format does not know these.
 				pictures: [],
 				charts: [],
+				shapes: [],
+				controls: [],
+				oleObjects: [],
 				pivotTables: [],
 				unsupported: [],
 			};
