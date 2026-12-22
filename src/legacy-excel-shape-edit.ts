@@ -524,6 +524,7 @@ export function setShapePath(editor: XlsWorkbookEditor, tab: number, id: number,
 	if (kindOf(shape.node) !== 'freeform') refuse('shape-is-not-a-freeform');
 	dropMirrors(shape);
 	writeShapePath(shape.node, shapePath(input));
+	reroute(edit, shape);
 	edit.finish();
 }
 
@@ -565,7 +566,7 @@ function siteOf(edit: DrawingEdit, { shapeId: id, site }: XlsConnection): Point 
 	const shape = edit.drawing.find(id) ?? refuse('object-not-found');
 	const frame = frameOf(shape, edit.grid);
 	const known = sitesOf(shape.node, frame ?? { width: 1, height: 1 });
-	if (!known) refuse('connection-sites-unknown');
+	if (!known) refuse(shapeFlags(shape.node) & FSP.group ? 'group-has-no-connection-sites' : 'connection-sites-unknown');
 	const at = Number.isInteger(site) ? known[site] : undefined;
 	if (!at) refuse('connection-site-not-found');
 	return sitePosition(frame ?? refuse('object-in-group'), at);

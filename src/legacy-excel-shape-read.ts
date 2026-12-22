@@ -17,7 +17,7 @@ import {
 } from './legacy-excel-drawing.js';
 import { isShapeHidden, readStoredPicture, shapeDescription, shapeName } from './legacy-excel-object-read.js';
 import { objectFormulas, type ObjectFormulaRole } from './legacy-excel-object-record.js';
-import { readShapePath, type XlsShapePath } from './legacy-excel-shape-path.js';
+import { isOutline, readShapePath, type XlsShapePath } from './legacy-excel-shape-path.js';
 import { viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { decodeFormulaBounded } from './legacy-excel-workbook-ptg.js';
 import { parseTxoFormat, parseTxoText, shapeColor } from './legacy-excel-workbook-sheet-extras.js';
@@ -131,7 +131,7 @@ export interface XlsShape {
 	flipV: boolean;
 	/** Values of the preset's yellow handles; most use a square of 21600 units. */
 	adjustments?: (number | null)[];
-	/** Outline of a freeform, unless it uses arcs or formulas. */
+	/** Outline of a freeform; arcs are given as curves. */
 	path?: XlsShapePath;
 	fill?: XlsShapeFill;
 	line?: XlsShapeLine;
@@ -180,7 +180,7 @@ export const kindOf = (node: ArtNode): XlsShapeKind => {
 	if ((type >= 24 && type <= 31) || (type >= 136 && type <= 175)) return 'wordArt';
 	if (type === 20) return 'line';
 	if (type >= 32 && type <= 40) return 'connector';
-	return type === 0 || type === 100 ? 'freeform' : 'shape';
+	return type === 0 || isOutline(node) ? 'freeform' : 'shape';
 };
 
 /** The shape with palette colours replaced by their values, for the shared format readers. */
@@ -364,7 +364,7 @@ export function describeShape(shape: DrawingShape, index: ShapeIndex, context: S
 	const kind = kindOf(node);
 	const flags = shapeFlags(node);
 	const type = childOf(node, OA.FSP)!.instance;
-	const preset = presetName(type) ?? WORD_ART[type - FIRST_WORD_ART];
+	const preset = (kind === 'freeform' ? 'freeform' : presetName(type)) ?? WORD_ART[type - FIRST_WORD_ART];
 	const macro = objectFormulaText(obj!, 'macro', context);
 	const out: XlsShape = {
 		...describeObject(shape),

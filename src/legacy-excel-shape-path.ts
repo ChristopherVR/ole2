@@ -6,7 +6,10 @@
  */
 import { art, type ArtNode } from './legacy-excel-drawing.js';
 import { ByteWriter, refuse, viewOf } from './legacy-excel-stream-model.js';
+import { readPath } from './ppt/edit/geometry.js';
+import { childOf } from './ppt/edit/record-node.js';
 import { getComplexProp, getProp, setComplexProp, setProps } from './ppt/edit/shape-props.js';
+import { OA } from './ppt/record-types.js';
 
 /** One step of an outline. A curve is a cubic Bezier: two control points, then its end. */
 export type XlsPathStep =
@@ -28,14 +31,17 @@ export interface XlsShapePathInput {
 	steps: readonly XlsPathStep[];
 }
 
-const GEOMETRY = { left: 320, top: 321, right: 322, bottom: 323, path: 324, vertices: 325, segments: 326, inscribe: 343, flags: 383 };
-/** Geometry that belongs to another outline: handles, guides and connection sites. */
-const DROPPED = [337, 338, 341, 342];
+const GEOMETRY = { left: 320, top: 321, right: 322, bottom: 323, path: 324, vertices: 325, segments: 326, sites: 337, angles: 338, inscribe: 343, siteKind: 344, flags: 383 };
+/** Geometry that belongs to another outline: handles, guides and stretch limits. */
+const DROPPED = [339, 340, 341, 342];
 const DEFAULT_SIZE = 21600;
+const NAMED_OUTLINE = 100;
 const COMPLEX = 4;
 const UNIT = 12700;
 const MAX_SIZE = 100_000;
 const MAX_STEPS = 4096;
+const RECT_SITES = 3;
+const CUSTOM_SITES = 2;
 const LINE = 0;
 const CURVE = 1;
 const MOVE = 2;
@@ -56,8 +62,35 @@ function elements(data: Uint8Array | undefined, size: number): { count: number; 
 	return { count, width, view };
 }
 
-/** The outline of a freeform; undefined when it uses arcs, formulas or anything else a path cannot state. */
+/** Whether a shape draws an outline of its own. Excel gives some of them the number of a preset. */
+export const isOutline = (node: ArtNode): boolean =>
+	[0, NAMED_OUTLINE].includes(childOf(node, OA.FSP)?.instance ?? -1) && getComplexProp(node, GEOMETRY.vertices) !== undefined;
+/** The shape with the number the shared geometry reader expects of a freeform. */
+export const asFreeform = (node: ArtNode): ArtNode => ({
+	...node,
+	children: node.children!.map((child) => (child.type === OA.FSP ? { ...child, instance: 0 } : child)),
+});
+
+/** The outline of a freeform, with arcs and results of formulas as curves and points; undefined when it cannot be read. */
 export function readShapePath(node: ArtNode): XlsShapePath | undefined {
+	const plain = readSteps(node);
+	if (plain || !isOutline(node)) return plain;
+	const size = (from: number, to: number): number =>
+		(((getProp(node, to) ?? DEFAULT_SIZE) | 0) - ((getProp(node, from) ?? 0) | 0)) / UNIT;
+	const width = size(GEOMETRY.left, GEOMETRY.right);
+	const height = size(GEOMETRY.top, GEOMETRY.bottom);
+	if (!(width > 0 && height > 0)) return undefined;
+	const steps = readPath(asFreeform(node), { x: 0, y: 0, width, height })?.map((step): XlsPathStep => {
+		if (step.type === 'close') return { close: true };
+		if (step.type === 'curve') return { curve: [step.x1, step.y1, step.x2, step.y2, step.x, step.y] };
+		return step.type === 'move' ? { move: [step.x, step.y] } : { line: [step.x, step.y] };
+	});
+	return steps?.length ? { width: rounded(width), height: rounded(height), steps } : undefined;
+}
+const rounded = (value: number): number => Math.round(value * 1e5) / 1e5;
+
+/** An outline of points only; undefined when it uses anything else. */
+function readSteps(node: ArtNode): XlsShapePath | undefined {
 	const points = elements(getComplexProp(node, GEOMETRY.vertices), 8);
 	if (!points?.count || points.count > MAX_STEPS * 3) return undefined;
 	const left = (getProp(node, GEOMETRY.left) ?? 0) | 0;
@@ -65,7 +98,7 @@ export function readShapePath(node: ArtNode): XlsShapePath | undefined {
 	const width = ((getProp(node, GEOMETRY.right) ?? DEFAULT_SIZE) | 0) - left;
 	const height = ((getProp(node, GEOMETRY.bottom) ?? DEFAULT_SIZE) | 0) - top;
 	if (width <= 0 || height <= 0) return undefined;
-	const scaled = (value: number): number => Math.round((value / UNIT) * 1e5) / 1e5;
+	const scaled = (value: number): number => rounded(value / UNIT);
 	const steps: XlsPathStep[] = [];
 	let used = 0;
 	let known = true;
@@ -111,6 +144,38 @@ export function readShapePath(node: ArtNode): XlsShapePath | undefined {
 	return known ? { width: scaled(width), height: scaled(height), steps } : undefined;
 }
 
+/**
+ * Connection sites of a freeform as fractions of its frame. As in Excel these
+ * are the ones the file lists; an outline without a list has none.
+ */
+export function freeformSites(node: ArtNode): (readonly [number, number] | undefined)[] | undefined {
+	const kind = getProp(node, GEOMETRY.siteKind);
+	if (kind === RECT_SITES)
+		return [
+			[0.5, 0],
+			[0, 0.5],
+			[0.5, 1],
+			[1, 0.5],
+		];
+	const points = elements(getComplexProp(node, GEOMETRY.sites), 8);
+	if (!points?.count || kind === 0) return undefined;
+	const edge = (id: number, usual: number): number => (getProp(node, id) ?? usual) | 0;
+	const fraction = (value: number, from: number, to: number): number => (to === from ? 0 : (value - from) / (to - from));
+	return Array.from({ length: points.count }, (_, i) => {
+		const at = 6 + i * points.width;
+		const [x, y] =
+			points.width === 4
+				? [points.view.getInt16(at, true), points.view.getInt16(at + 2, true)]
+				: [points.view.getInt32(at, true), points.view.getInt32(at + 4, true)];
+		// A formula of the shape instead of a coordinate.
+		if (x < -0x7fffff80 || y < -0x7fffff80) return undefined;
+		return [
+			fraction(x, edge(GEOMETRY.left, 0), edge(GEOMETRY.right, DEFAULT_SIZE)),
+			fraction(y, edge(GEOMETRY.top, 0), edge(GEOMETRY.bottom, DEFAULT_SIZE)),
+		] as const;
+	});
+}
+
 /** A checked path with its size filled in. */
 export function shapePath(input: XlsShapePathInput): XlsShapePath {
 	const steps = input?.steps;
@@ -143,6 +208,23 @@ export function shapePath(input: XlsShapePathInput): XlsShapePath {
 
 export const isClosedPath = ({ steps }: XlsShapePath): boolean => steps.some((step) => 'close' in step);
 
+/** As Excel does: every end of a line or curve once, without the one that returns to the start. */
+function endPoints({ steps }: XlsShapePath): number[] {
+	const ends: number[] = [];
+	let start = 0;
+	for (const step of steps) {
+		if ('move' in step) start = ends.length;
+		if ('close' in step) {
+			const last = ends.length - 2;
+			if (last > start && ends[last] === ends[start] && ends[last + 1] === ends[start + 1]) ends.length = last;
+			continue;
+		}
+		const points = 'move' in step ? step.move : 'line' in step ? step.line : step.curve;
+		ends.push(...points.slice(-2));
+	}
+	return ends;
+}
+
 /** Give a shape the outline of a checked path. */
 export function writeShapePath(node: ArtNode, path: XlsShapePath): void {
 	const points: number[] = [];
@@ -171,11 +253,17 @@ export function writeShapePath(node: ArtNode, path: XlsShapePath): void {
 			[GEOMETRY.right, right],
 			[GEOMETRY.bottom, bottom],
 			[GEOMETRY.path, COMPLEX],
+			[GEOMETRY.siteKind, CUSTOM_SITES],
 			// The outline takes a line and a fill.
 			[GEOMETRY.flags, 0x190019],
 		]));
 		setComplexProp(node, GEOMETRY.vertices, vertices.done());
 		setComplexProp(node, GEOMETRY.segments, infos.done());
+		const ends = endPoints(path);
+		const sites = array(ends.length / 2, 8);
+		for (const value of ends) sites.u32(Math.round(value * UNIT) >>> 0);
+		setComplexProp(node, GEOMETRY.sites, sites.done());
+		setComplexProp(node, GEOMETRY.angles, array(ends.length / 2, 4).bytes(new Uint8Array(ends.length * 2)).done());
 		setComplexProp(node, GEOMETRY.inscribe, array(1, 16).u32(0).u32(0).u32(right).u32(bottom).done());
 	});
 }

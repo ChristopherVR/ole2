@@ -261,9 +261,9 @@ for (const shape of sheet.shapes) {
 note.remove();
 ```
 
-- `xlsShapeTypes()` lists the presets of `insertShape`, `xlsWordArtTypes()` those of `insertWordArt`. `insertFreeform` draws an outline of moves, lines, cubic Bezier curves and closed parts in points, or in a space of `width` by `height` that is stretched over the shape. `shape.snapshot.path` reads it and `shape.setPath` replaces it; outlines with arcs or formulas have no `path`.
+- `xlsShapeTypes()` lists the presets of `insertShape`, `xlsWordArtTypes()` those of `insertWordArt`. `insertFreeform` draws an outline of moves, lines, cubic Bezier curves and closed parts in points, or in a space of `width` by `height` that is stretched over the shape. `shape.snapshot.path` reads it and `shape.setPath` replaces it. Arcs and points from formulas are read as curves and points.
 - A `fill` is a `color`, a `gradient`, a `pattern` with `color` and `backColor`, or a `picture`; `opacity` and `visible` apply to each. Colours are `rgb`, or `index` for an entry of the workbook's palette.
-- `shape.connectionSites` lists where connectors can hold on; the index is the `site`. Rectangles, text boxes, pictures and diamonds have four, counterclockwise from the top, and every preset has its own. The sites of freeforms, WordArt, groups and presets with moved handles are unknown here (`connection-sites-unknown`). Connectors in a group, or turned ones, do not follow a moved shape.
+- `shape.connectionSites` lists where connectors can hold on; the index is the `site`. Rectangles, text boxes, pictures and diamonds have four, counterclockwise from the top, and every preset has its own. Presets with moved handles have their sites where the handles put them, freeforms one at every end of a line or curve, and WordArt four. Excel gives groups none (`group-has-no-connection-sites`): connect to a member. Connectors in a group, or turned ones, do not follow a moved shape.
 - Text that comes from a cell shows the value the cell has when the link is set, until Excel updates it. The link is a formula: it follows renamed sheets.
 - Excel 2007 and later store a second copy of a shape beside the records and prefer it. Formatting a shape here removes that copy, and with it effects that only those versions know, such as a glow.
 - Excel 16 shows WordArt as a shape with a text effect of the same form.
