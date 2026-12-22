@@ -6,6 +6,7 @@
  *
  * @module legacy-excel-workbook-sheet-extras
  */
+import { readCommentLook } from './legacy-excel-comment-look.js';
 import { readAnchor } from './legacy-excel-anchor.js';
 import { ByteReader, SegmentReader, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
@@ -272,9 +273,11 @@ export function parseTxoFormat(
 export function parseNoteShape(
 	data: Uint8Array,
 	palette: readonly string[],
-): Partial<Pick<XlsComment, 'anchor' | 'fill' | 'autoSize'>> {
+): Partial<Omit<XlsComment, 'row' | 'col' | 'text' | 'author' | 'visible'>> {
 	const r = new ByteReader(data);
 	let out: ReturnType<typeof parseNoteShape> = {};
+	let shape = 0;
+	const color = (value: number): XlsColor => shapeColor(value, palette);
 	while (r.remaining >= 8) {
 		const head = r.u16();
 		const type = r.u16();
@@ -285,13 +288,17 @@ export function parseNoteShape(
 		if (type === 0xf010) {
 			const anchor = readAnchor(data.subarray(start, start + size));
 			if (anchor) out.anchor = anchor;
-		} else if (type === 0xf00b) {
+		} else if (type === 0xf00a) shape = head >>> 4;
+		else if (type === 0xf00b) {
+			const properties = new Map<number, number>();
 			for (let i = head >>> 4; i > 0 && r.remaining >= 6; i--) {
 				const property = r.u16();
 				const value = r.u32();
 				if (property === 0x00bf && value & 0x20000) out.autoSize = (value & 2) !== 0;
-				if (property === 0x0181) out.fill = shapeColor(value, palette);
+				if (property === 0x0181) out.fill = color(value);
+				if (!(property & 0x8000)) properties.set(property, value);
 			}
+			Object.assign(out, readCommentLook(shape, properties, color));
 		}
 		r.pos = Math.min(start + size, data.length);
 	}

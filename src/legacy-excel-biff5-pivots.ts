@@ -1,0 +1,114 @@
+/**
+ * Pivot tables of Excel 5.0/95 in BIFF8 form.
+ *
+ * @module legacy-excel-biff5-pivots
+ */
+import { readPivotCache, writePivotCache } from './legacy-excel-pivot-cache.js';
+import { cacheTail, viewTail } from './legacy-excel-pivot-edit.js';
+import { readPivotView, writePivotView } from './legacy-excel-pivot-view.js';
+import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
+
+/** Fields allowed on every axis, ten items for a "top" filter, no order. */
+const FIELD = Uint8Array.of(0x1e, 0x14, 0x80, 0x0a, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0);
+const EXTRA = Uint8Array.from([0, 0, ...new Array<number>(6).fill(0xff), 0, 0, 0, 0, 0, 0, 0, 2, 0x4f, 0, ...new Array<number>(6).fill(0xff)]);
+
+/** Texts after `size` fixed bytes, whose lengths are 16-bit fields at the end of those. */
+function texts(data: Uint8Array, size: number, count: number, decode: (bytes: Uint8Array) => string): Uint8Array {
+	if (data.length < size) return refuse('malformed-records');
+	const head = new Uint8Array(data.subarray(0, size));
+	const view = viewOf(head);
+	const out = new ByteWriter();
+	let at = size;
+	for (let i = 0; i < count; i++) {
+		const field = size - (count - i) * 2;
+		const length = view.getUint16(field, true);
+		if (length === 0xffff) continue;
+		if (at + length > data.length) refuse('malformed-records');
+		const text = decode(data.subarray(at, at + length));
+		at += length;
+		view.setUint16(field, text.length, true);
+		if (text) out.u8(1).chars(text, true);
+	}
+	if (at !== data.length) refuse('malformed-records');
+	return new ByteWriter().bytes(head).bytes(out.done()).done();
+}
+
+/** The records of one table on a sheet, from its `SXVIEW` on. */
+export function convertPivotView(records: readonly XlsRec[], decode: (bytes: Uint8Array) => string): XlsRec[] {
+	const out: XlsRec[] = [];
+	let fields = false;
+	const close = (): void => {
+		if (fields) out.push(rec(0x0100, FIELD));
+		fields = false;
+	};
+	for (const { op, data } of records) {
+		if (op === 0x00b2) out.push(rec(op, texts(data, 8, 1, decode)));
+		else {
+			close();
+			if (op === 0x00b0) out.push(rec(op, texts(data, 44, 2, decode)));
+			else if (op === 0x00b1) {
+				out.push(rec(op, texts(data, 10, 1, decode)));
+				fields = true;
+			} else if (op === 0x00c5) out.push(rec(op, texts(data, 14, 1, decode)));
+			else out.push(rec(op, new Uint8Array(data)));
+		}
+	}
+	close();
+	out.push(rec(0x00f1, new Uint8Array(EXTRA)));
+	const view = readPivotView(out);
+	viewOf(view.extra).setUint16(10, view.pages.length, true);
+	viewOf(view.extra).setUint16(12, view.pages.length ? 1 : 0, true);
+	// The arrows of page fields are added as objects of their own.
+	for (const page of view.pages) page.object = 0;
+	view.rest = viewTail(view.name);
+	return writePivotView(view);
+}
+
+/** A cache stream of the `_SX_DB` storage. */
+export function convertPivotCache(stream: Uint8Array, id: number, decode: (bytes: Uint8Array) => string, now: number): Uint8Array {
+	const view = viewOf(stream);
+	const out = new ByteWriter();
+	const push = (op: number, data: Uint8Array): void => {
+		out.u16(op).u16(data.length).bytes(data);
+	};
+	for (let at = 0; at + 4 <= stream.length; ) {
+		const [op, size] = [view.getUint16(at, true), view.getUint16(at + 2, true)];
+		const data = stream.subarray(at + 4, at + 4 + size);
+		if (data.length !== size) refuse('malformed-records');
+		at += 4 + size;
+		if (op === 0x00c6) {
+			push(op, texts(data, 20, 1, decode));
+			push(0x0122, new Uint8Array(12));
+		} else if (op === 0x00c7) {
+			push(op, texts(data, 16, 1, decode));
+			push(0x01bb, new Uint8Array(2));
+		} else if (op === 0x00cd) push(op, texts(data, 2, 1, decode));
+		else push(op, data);
+		if (op === 0x000a) break;
+	}
+	const cache = readPivotCache(out.done());
+	// How Excel 5.0/95 stores groups and formulas is not confirmed.
+	if (cache.fields.some(({ group, calculated, formulas }) => group || calculated || formulas)) refuse('pivot-grouping-not-supported');
+	return writePivotCache(cache, id, now);
+}
+
+/** Records of the globals about a cache: its stream, kind and source. */
+export function convertPivotSource(records: readonly XlsRec[], decode: (bytes: Uint8Array) => string): XlsRec[] {
+	const [stream, kind, source, more] = records;
+	if (stream?.op !== 0x00d5 || kind?.op !== 0x00e3 || !source || more) return refuse('pivot-source-not-supported');
+	const { op, data } = source;
+	const out = new ByteWriter();
+	if (op === 0x0051 && data.length === 7 + data[6]!) {
+		const text = decode(data.subarray(7));
+		out.bytes(data.subarray(0, 6)).u16(text.length).u8(1).chars(text, true);
+	} else if (op === 0x0052 && data.length === 2 + data[0]! && data.at(-1) === 0) {
+		const text = decode(data.subarray(1, 1 + data[0]!));
+		out.u16(text.length).u8(1).chars(text, true).u16(0);
+	} else refuse('pivot-source-not-supported');
+	return [
+		rec(stream.op, new Uint8Array(stream.data)),
+		rec(kind.op, new Uint8Array(kind.data)),
+		rec(op, out.done()),
+		...cacheTail(viewOf(stream.data).getUint16(0, true)),
+	];
+}

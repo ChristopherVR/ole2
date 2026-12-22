@@ -10,6 +10,8 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { PptPatternName } from './ppt/edit/fill-effects.js';
+import type { PptLineDash } from './ppt/edit/shape-format.js';
 import type { XlsAnchor } from './legacy-excel-anchor.js';
 import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
@@ -278,6 +280,16 @@ export interface XlsHyperlink {
 	tooltip?: string;
 }
 
+/** Border of a comment box. */
+export interface XlsCommentLine {
+	visible: boolean;
+	color?: XlsColor;
+	/** In points. */
+	width: number;
+	dash: PptLineDash;
+	opacity: number;
+}
+
 export interface XlsComment {
 	row: number;
 	col: number;
@@ -289,6 +301,14 @@ export interface XlsComment {
 	/** Position of the box, when its shape is in the drawing. */
 	anchor?: XlsAnchor;
 	fill?: XlsColor;
+	/** Transparency of the background: 0 (transparent) to 1. Missing when opaque. */
+	opacity?: number;
+	/** Preset pattern in the `fill` colour over `backColor`. */
+	pattern?: PptPatternName;
+	backColor?: XlsColor;
+	line?: XlsCommentLine;
+	/** Outline, when the box is not a plain text box. */
+	shape?: string;
 	horizontal?: 'left' | 'center' | 'right' | 'justify' | 'distributed';
 	vertical?: 'top' | 'center' | 'bottom' | 'justify' | 'distributed';
 	/** The box takes the size of its text when the text is edited in Excel. */
@@ -394,6 +414,8 @@ export type XlsConditionPreset =
 	| 'aboveOrEqualAverage'
 	| 'belowOrEqualAverage';
 
+export type XlsTextMatch = 'contains' | 'notContains' | 'beginsWith' | 'endsWith';
+
 export interface XlsConditionalRule {
 	type: 'cellIs' | 'expression' | 'colorScale' | 'dataBar' | 'top10' | 'iconSet';
 	operator?: XlsComparison;
@@ -424,6 +446,11 @@ export interface XlsConditionalRule {
 	top10?: { rank: number; percent?: boolean; bottom?: boolean };
 	/** For `expression` rules that Excel shows under a name of their own. */
 	preset?: XlsConditionPreset;
+	/** For `aboveAverage` and `belowAverage`: how many standard deviations away, 1 to 3. */
+	standardDeviations?: number;
+	/** What `containsText` looks for, and where (`contains` when absent). */
+	text?: string;
+	textMatch?: XlsTextMatch;
 	/** Evaluation order in the sheet, 1 first; absent in files of Excel 2003 and earlier. */
 	priority?: number;
 	stopIfTrue: boolean;
@@ -515,16 +542,118 @@ export interface XlsPivotField {
 	caption?: string;
 	/** Whether the field is on an axis or summarized. */
 	used: boolean;
+	/** Automatic order of the items; absent when they were put in order by hand. */
+	sort?: { order: 'ascending' | 'descending'; by?: string };
+	/** Items that are left out. A date is a serial number of the 1900 system. */
+	hidden?: XlsCellValue[];
+	/** Filter that shows only the items with the highest or lowest result. */
+	top?: { count: number; by: string; bottom?: boolean };
+	/** Subtotals other than the automatic ones; `false` for none. */
+	subtotals?: false | XlsPivotFunction[];
+	/** How a grouped field takes its items from the values of `field`. */
+	group?: XlsPivotGroup;
+	/** Formula of a calculated field over the sums of other fields. */
+	formula?: string;
+	/** Formulas of items over the other items of the field. */
+	calculatedItems?: Record<string, string>;
+	/** `outline` lists the items inside an item on lines of their own below it. */
+	layout?: 'outline';
+	/** In outline layout: whether subtotals stand beside the item instead of below its group. */
+	subtotalsAtTop?: boolean;
+	/** An empty line after each item. */
+	blankLines?: boolean;
 }
+
+export type XlsPivotPeriod = 'seconds' | 'minutes' | 'hours' | 'days' | 'months' | 'quarters' | 'years';
+
+export interface XlsPivotGroup {
+	field: string;
+	/** Dates by period. */
+	period?: XlsPivotPeriod;
+	/** Interval of numbers, or number of days. */
+	every?: number;
+	/** Limits that do not follow the data. A date is a serial number of the 1900 system. */
+	start?: number;
+	end?: number;
+	/** Items put together by hand, by the caption of the group. */
+	groups?: Record<string, XlsCellValue[]>;
+}
+
+/**
+ * New groups of a field. Periods and `groups` make fields of their own, named such as
+ * `Months (Day)` or `Item2`; `every` groups the numbers of the field itself.
+ */
+export type XlsPivotGroupInput =
+	| { periods: readonly XlsPivotPeriod[]; start?: number; end?: number; every?: number }
+	| { every: number; start?: number; end?: number }
+	| { groups: Readonly<Record<string, readonly XlsCellValue[]>>; name?: string };
 
 export interface XlsPivotValue {
 	/** Text shown for the summary, such as `Sum of Units`. */
 	name: string;
 	field: string;
 	function: XlsPivotFunction;
+	/** Number format code, when it is not General. */
+	numFmt?: string;
+	/** Calculation applied to the results. */
+	showAs?: NonNullable<XlsPivotValueInput['showAs']>;
 }
 
 /** Definition of a pivot table. Its results are ordinary cells of the sheet. */
+/** How a summary is shown: as it is, compared with another item, as a running total or as a share. */
+export type XlsPivotShow =
+	| 'difference'
+	| 'percentOf'
+	| 'percentDifference'
+	| 'runningTotal'
+	| 'percentOfRow'
+	| 'percentOfColumn'
+	| 'percentOfTotal'
+	| 'index';
+
+export interface XlsPivotValueInput {
+	field: string;
+	/** Default `sum`. */
+	function?: XlsPivotFunction;
+	/** Default such as `Sum of Units`. It must differ from the names of the source fields. */
+	name?: string;
+	/** Number format code of the results. */
+	numFmt?: string;
+	/** The comparisons need a `field` on an axis, and all but the running total an `item` of it. */
+	showAs?: {
+		type: XlsPivotShow;
+		field?: string;
+		item?: XlsCellValue | { relative: 'previous' | 'next' };
+	} | null;
+}
+
+export interface XlsPivotFieldInput {
+	/** Text shown instead of the name; `null` removes it. */
+	caption?: string | null;
+	/** Order of the items, by themselves or by the name of a summary. */
+	sort?: 'ascending' | 'descending' | 'manual' | { order: 'ascending' | 'descending'; by?: string };
+	/** Items to list first, in this order. */
+	order?: readonly XlsCellValue[];
+	/** Items to leave out; all others are shown. */
+	hidden?: readonly XlsCellValue[];
+	/** Items shown without the fields inside them. */
+	collapsed?: readonly XlsCellValue[];
+	/** Show only the items with the highest or lowest result; `null` removes the filter. */
+	top?: { count: number; by: string; bottom?: boolean } | null;
+	/** Lines with subtotals: automatic, none, or these functions. */
+	subtotals?: boolean | readonly XlsPivotFunction[];
+	/** Also list items that have no data. */
+	showAll?: boolean;
+	/** Groups the values of a field of the source; `null` removes its groups. */
+	group?: XlsPivotGroupInput | null;
+	/** Formulas over the other items of the field, by the name of the new item; `null` removes one. */
+	calculatedItems?: Readonly<Record<string, string | null>>;
+	/** For fields in the rows: whether the items inside an item start beside it or below it. */
+	layout?: 'tabular' | 'outline';
+	subtotalsAtTop?: boolean;
+	blankLines?: boolean;
+}
+
 export interface XlsPivotTable {
 	name: string;
 	/** Cells of the table without its page fields. */
@@ -538,6 +667,10 @@ export interface XlsPivotTable {
 	columns: string[];
 	pages: string[];
 	values: XlsPivotValue[];
+	/** The item that page fields are filtered to, by field name; absent for those that show all. */
+	pageItems?: Record<string, XlsCellValue>;
+	/** Totals that are turned off. */
+	grandTotals?: { rows: boolean; columns: boolean };
 	/** Axis along which several values are listed. */
 	valuesAxis?: 'rows' | 'columns';
 }
@@ -548,6 +681,27 @@ export interface XlsExternalBook {
 	path: string;
 	/** `cells` is absent when the file keeps no values of the sheet. */
 	sheets: { name: string; cells?: XlsExternalCell[] }[];
+	/** Names of the workbook that formulas use. */
+	names?: XlsExternalName[];
+}
+
+export interface XlsExternalName {
+	name: string;
+	/** Sheet of the other workbook that owns the name; absent for a name of the workbook. */
+	sheet?: string;
+	/** The range the name stood for when Excel last read it, when the file keeps one. */
+	refersTo?: { sheet: string; range: XlsRange };
+}
+
+/** How formulas of the workbook are calculated. */
+export interface XlsCalculationSettings {
+	/** Circular references are calculated repeatedly instead of being an error. */
+	iterate: boolean;
+	maxIterations: number;
+	/** Repetition stops when no number changes by this much. */
+	maxChange: number;
+	/** Results are rounded to what their cells show. */
+	precisionAsDisplayed: boolean;
 }
 
 export interface XlsWorkbook {
@@ -565,6 +719,7 @@ export interface XlsWorkbook {
 	names: XlsName[];
 	/** Other workbooks that formulas refer to; absent when there are none. */
 	externalBooks?: XlsExternalBook[];
+	calculation: XlsCalculationSettings;
 	/** Zero-based index of the active sheet (`WINDOW1`). */
 	activeSheet: number;
 	/** `CODEPAGE`, when present. */

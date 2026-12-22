@@ -7,8 +7,8 @@
  * @module legacy-excel-reference-tables
  */
 import { compileFormula, type FormulaScope } from './legacy-excel-formula-compile.js';
-import type { SheetSpan } from './legacy-excel-formula-parse.js';
-import { externalSheet } from './legacy-excel-external-books.js';
+import { parseFormula, type SheetSpan } from './legacy-excel-formula-parse.js';
+import { externalName, externalSheet } from './legacy-excel-external-books.js';
 import { visitFormulas } from './legacy-excel-ptg-rewrite.js';
 import {
 	ByteWriter,
@@ -22,6 +22,7 @@ import {
 	type XlsRec,
 	type XlsStreamModel,
 } from './legacy-excel-stream-model.js';
+import type { XlsRange } from './legacy-excel-workbook-types.js';
 import { XLS_BUILTIN_NAMES } from './legacy-excel-workbook-globals.js';
 
 const SUPBOOK = 0x01ae;
@@ -206,12 +207,20 @@ export class XlsReferenceTables implements FormulaScope {
 	/** Sheet whose formulas are being compiled: its own names win over workbook names. */
 	scopeSheet: number | undefined;
 
-	name(name: string, sheet?: string): { index: number; ixti?: number } | undefined {
+	#externalName(path: string, name: string, sheet?: string): { index: number; ixti: number } | undefined {
+		const found = externalName(this.#globals, path, name, sheet);
+		return found && { index: found.index, ixti: this.#xti(found.book, WORKBOOK_LEVEL, WORKBOOK_LEVEL) };
+	}
+
+	name(name: string, sheet?: string, book?: string): { index: number; ixti?: number } | undefined {
+		if (book !== undefined) return this.#externalName(book, name, sheet);
 		const matches = this.names().filter((item) => !item.macro && fold(item.name) === fold(name));
 		if (sheet !== undefined) {
 			const tab = this.tab(sheet);
-			const own = tab < 0 ? undefined : matches.find((item) => item.sheet === tab);
-			const entry = own ?? (tab < 0 ? undefined : matches.find((item) => item.sheet === undefined));
+			// `Book.xls!Name` has the form of a sheet and a name.
+			if (tab < 0) return this.#externalName(sheet, name);
+			const own = matches.find((item) => item.sheet === tab);
+			const entry = own ?? matches.find((item) => item.sheet === undefined);
 			if (!entry) return undefined;
 			if (tab === this.scopeSheet) return { index: entry.index };
 			return {
@@ -351,6 +360,19 @@ function boundText(data: Uint8Array, at: number): string {
 			wide ? data[at + 2 + i * 2]! | (data[at + 3 + i * 2]! << 8) : data[at + 2 + i]!,
 		);
 	return text;
+}
+
+/** Range of a name in another workbook, from text such as `Sheet1!$A$1:$B$9`. */
+export function externalRange(name: string, refersTo: string): { sheet: string; range: XlsRange } {
+	checkName(name);
+	const node = typeof refersTo === 'string' ? parseFormula(refersTo) : refuse('invalid-external-name');
+	if (node.type !== 'ref' || !node.sheets || node.sheets.book !== undefined || node.sheets.first !== node.sheets.last)
+		return refuse('invalid-external-name');
+	const { first, last = first, sheets } = node;
+	return {
+		sheet: sheets.first,
+		range: { firstRow: first.row, lastRow: last.row, firstCol: first.col, lastCol: last.col },
+	};
 }
 
 /** `NAME` (`Lbl`, MS-XLS 2.4.150). */

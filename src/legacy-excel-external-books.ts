@@ -24,6 +24,8 @@ import type {
 	XlsErrorCode,
 	XlsExternalBook,
 	XlsExternalCell,
+	XlsExternalName,
+	XlsRange,
 } from './legacy-excel-workbook-types.js';
 
 const SUPBOOK = 0x01ae;
@@ -104,6 +106,31 @@ function readValue(r: ByteReader): XlsCellValue | undefined {
 	return undefined;
 }
 
+/** `ExternDocName` (MS-XLS 2.5.106) and the range it stands for. */
+function readName(data: Uint8Array, book: XlsExternalBook): XlsExternalName {
+	const r = new ByteReader(data, 2);
+	const scope = r.u16();
+	r.skip(2);
+	const out: XlsExternalName = { name: r.shortXlString() };
+	const owner = scope ? book.sheets[scope - 1]?.name : undefined;
+	if (owner !== undefined) out.sheet = owner;
+	if (r.remaining < 3) return out;
+	r.skip(2);
+	const ptg = r.u8();
+	if ((ptg !== 0x3a || r.remaining < 8) && (ptg !== 0x3b || r.remaining < 12)) return out;
+	const [first, last] = [r.u16(), r.u16()];
+	const sheet = book.sheets[first]?.name;
+	if (first !== last || sheet === undefined) return out;
+	const area = ptg === 0x3b;
+	const firstRow = r.u16();
+	const lastRow = area ? r.u16() : firstRow;
+	const firstCol = r.u16() & 0xff;
+	const lastCol = area ? r.u16() & 0xff : firstCol;
+	if (lastRow >= firstRow && lastCol >= firstCol)
+		out.refersTo = { sheet, range: { firstRow, lastRow, firstCol, lastCol } };
+	return out;
+}
+
 /** `data` is joined with its continuations; `at` counts the records given. */
 export function readExternalBooks(
 	records: Iterable<{ op: number; data: Uint8Array }>,
@@ -127,6 +154,8 @@ export function readExternalBooks(
 			current = { path, sheets: [] };
 			for (let i = 0; i < count && r.remaining > 0; i++) current.sheets.push({ name: r.xlString() });
 			out.push({ index, at, book: current });
+		} else if (op === EXTERNNAME && current) {
+			(current.names ??= []).push(readName(data, current));
 		} else if (op === XCT && current) {
 			const sheet = current.sheets[new ByteReader(data, 2).u16()];
 			cells = sheet && (sheet.cells ??= []);
@@ -180,12 +209,7 @@ export function externalSheet(
 ): { book: number; sheet: number } {
 	if (typeof sheet !== 'string' || !sheet || sheet.length > 31 || /[\u0000-\u001f:\\/?*[\]]/.test(sheet))
 		refuse('invalid-sheet-name');
-	const wanted = fold(path.replace(/\//g, '\\'));
-	const known = externalBooks(globals);
-	const plain = !/[\\/]/.test(path);
-	const entry =
-		known.find(({ book }) => fold(book.path.replace(/\//g, '\\')) === wanted) ??
-		(plain ? known.find(({ book }) => fold(bookName(book.path)) === wanted) : undefined);
+	const entry = findBook(globals, path);
 	if (!entry) {
 		const records = supBook({ path, sheets: [{ name: sheet }] });
 		const count = globals.filter((record) => record.op === SUPBOOK).length;
@@ -215,6 +239,67 @@ function endOfBooks(globals: readonly XlsRec[]): number {
 	for (let at = globals.length - 1; at >= 0; at--)
 		if (before.includes(globals[at]!.op)) return at + recordSpan(globals, at);
 	return refuse('malformed-records');
+}
+
+/** The book that `path` means, by its full path or, without a folder, by its file name. */
+function findBook(globals: readonly XlsRec[], path: string): ExternalBookEntry | undefined {
+	const wanted = fold(path.replace(/\//g, '\\'));
+	const known = externalBooks(globals);
+	return (
+		known.find(({ book }) => fold(book.path.replace(/\//g, '\\')) === wanted) ??
+		(/[\\/]/.test(path)
+			? undefined
+			: known.find(({ book }) => fold(bookName(book.path)) === wanted))
+	);
+}
+
+const sameName = (item: XlsExternalName, name: string, sheet: string | undefined): boolean =>
+	fold(item.name) === fold(name) && fold(item.sheet ?? '') === fold(sheet ?? '');
+
+/** Table index of the book and one-based index of a name that the file already has. */
+export function externalName(
+	globals: readonly XlsRec[],
+	path: string,
+	name: string,
+	sheet?: string,
+): { book: number; index: number } | undefined {
+	const entry = findBook(globals, path);
+	const at = entry?.book.names?.findIndex((item) => sameName(item, name, sheet)) ?? -1;
+	return entry && at >= 0 ? { book: entry.index, index: at + 1 } : undefined;
+}
+
+/** Add a name of another workbook, or change the range it stands for. */
+export function setExternalName(
+	globals: XlsRec[],
+	path: string,
+	{ name, sheet, refersTo }: XlsExternalName & { refersTo: { sheet: string; range: XlsRange } },
+): void {
+	const { firstRow, lastRow, firstCol, lastCol } = refersTo.range;
+	const target = externalSheet(globals, path, refersTo.sheet);
+	const scope = sheet === undefined ? 0 : externalSheet(globals, path, sheet).sheet + 1;
+	const entry = externalBooks(globals).find(({ index }) => index === target.book)!;
+	const known = entry.book.names?.findIndex((item) => sameName(item, name, sheet)) ?? -1;
+	// The spelling that formulas show stays.
+	const text = entry.book.names?.[known]?.name ?? name;
+	let at = entry.at + recordSpan(globals, entry.at);
+	for (let left = known < 0 ? Infinity : known; left > 0 && globals[at]?.op === EXTERNNAME; left--)
+		at += recordSpan(globals, at);
+	const wide = needsWide(text);
+	const single = firstRow === lastRow && firstCol === lastCol;
+	const body = new ByteWriter()
+		.u16(0)
+		.u16(scope)
+		.u16(0)
+		.u8(text.length)
+		.u8(wide ? 1 : 0)
+		.chars(text, wide)
+		.u16(single ? 9 : 13)
+		.u8(single ? 0x3a : 0x3b)
+		.u16(target.sheet)
+		.u16(target.sheet);
+	if (single) body.u16(firstRow).u16(firstCol);
+	else body.u16(firstRow).u16(lastRow).u16(firstCol).u16(lastCol);
+	globals.splice(at, known < 0 ? 0 : recordSpan(globals, at), ...splitRecord(EXTERNNAME, body.done()));
 }
 
 /** Replace the cached cells of one sheet of another workbook. */

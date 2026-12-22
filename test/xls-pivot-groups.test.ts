@@ -1,0 +1,351 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { createXls, parseXls, type XlsCellValue } from '../src/index.js';
+import { readPivotCache, writePivotCache } from '../src/legacy-excel-pivot-cache.js';
+import { readPivotView, viewRanges, writePivotView } from '../src/legacy-excel-pivot-view.js';
+import { parseXlsStream, rec, serializeXlsStream } from '../src/legacy-excel-stream-model.js';
+import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
+import { resizeCompoundFileStream } from '../src/ole2-stream-resize.js';
+import type { XlsDocument, XlsNewPivotTableInput } from '../src/xls-document.js';
+import { checkXlsPointers } from './helpers/xls-pointers.js';
+
+const load = (name: string): XlsDocument =>
+	parseXls(new Uint8Array(readFileSync(new URL(`./fixtures/xls/workbook-pivot-${name}.xls`, import.meta.url))));
+
+function grid(document: XlsDocument, sheet: number, firstRow = 0): XlsCellValue[][] {
+	const rows: XlsCellValue[][] = [];
+	for (const { row, col, value } of document.sheets[sheet]!.snapshot.cells)
+		if (row >= firstRow) (rows[row - firstRow] ??= [])[col] = value ?? '';
+	return Array.from(rows, (row) => Array.from(row ?? [], (value) => value ?? ''));
+}
+/** Values by position, without the blank cells that differ in borders only. */
+const values = (document: XlsDocument, sheet: number): string[] =>
+	document.sheets[sheet]!.snapshot.cells
+		.filter(({ value }) => value !== null)
+		.map(({ row, col, value }) => `${row},${col}=${JSON.stringify(value)}`)
+		.sort();
+
+function reopen(document: XlsDocument): XlsDocument {
+	const bytes = document.serialize();
+	checkXlsPointers(bytes);
+	const next = parseXls(bytes);
+	expect(next.workbook).toEqual(document.workbook);
+	return next;
+}
+
+const DAY = 43831; // 1 January 2020
+const DATA: XlsCellValue[][] = [
+	['Day', 'Kind', 'Qty', 'Unit cost'],
+	[DAY, 'a', 1, 10],
+	[DAY + 40, 'b', 12, 20],
+	[DAY + 100, 'c', 25, 30],
+	[DAY + 370, 'a', 30, 40],
+];
+function create(input: Partial<XlsNewPivotTableInput>, rows = DATA): XlsDocument {
+	const document = createXls();
+	const sheet = document.sheets[0]!;
+	sheet.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+	for (let row = 1; row < rows.length; row++) sheet.cell(row, 0)!.setStyle({ numFmt: 'm/d/yyyy' });
+	document.addSheet('Report').addPivotTable({
+		name: 'P',
+		row: 3,
+		col: 0,
+		source: { sheet: sheet.name, range: { firstRow: 0, lastRow: rows.length - 1, firstCol: 0, lastCol: 3 } },
+		values: [{ field: 'Qty' }],
+		...input,
+	});
+	return document;
+}
+
+describe('grouped and calculated pivot fields of Excel', () => {
+	it.each(['groups', 'outline'])('are encoded again byte for byte (%s)', (name) => {
+		const bytes = load(name).serialize();
+		for (const { records } of parseXlsStream(readCompoundFileStream(bytes, ['Workbook'])!).substreams)
+			for (const { start, end } of viewRanges(records)) {
+				const own = records.slice(start, end);
+				// Excel repeats old items in the unused places of subtotal lines.
+				expect(readPivotView(writePivotView(readPivotView(own)))).toEqual(readPivotView(own));
+			}
+		for (let id = 1; id <= 6; id++) {
+			const cache = readCompoundFileStream(bytes, ['_SX_DB_CUR', `000${id}`]);
+			if (!cache) continue;
+			const time = new DataView(cache.buffer, cache.byteOffset + 4 + cache[2]! + 4).getFloat64(0, true);
+			expect(writePivotCache(readPivotCache(cache), id, time)).toEqual(cache);
+		}
+	});
+
+	it('are described', () => {
+		const tables = load('groups').workbook.sheets.flatMap((sheet) => sheet.pivotTables ?? []);
+		const field = (table: number, name: string) => tables[table]!.fields.find((item) => item.name === name);
+		expect(tables[0]!.rows).toEqual(['Years (Day)', 'Quarters (Day)', 'Months (Day)']);
+		expect(field(0, 'Months (Day)')).toMatchObject({ group: { field: 'Day', period: 'months' } });
+		expect(field(1, 'Qty')).toMatchObject({ group: { field: 'Qty', every: 10, start: 0, end: 40 } });
+		expect(field(2, 'Item2')).toMatchObject({ group: { field: 'Item', groups: { Group1: ['Ink', 'Cap'] } } });
+		expect(field(3, 'Margin')).toMatchObject({ formula: 'Qty*2-Cost' });
+		expect(field(4, 'Item')).toMatchObject({ calculatedItems: { Both: 'Pen+Ink*2' } });
+		expect(field(5, 'Item')).toMatchObject({ blankLines: true });
+		const outline = load('outline').workbook.sheets[1]!.pivotTables!.find((table) => table.name === 'Top')!;
+		expect(outline.fields[0]).toMatchObject({ layout: 'outline', subtotalsAtTop: true });
+	});
+
+	it('keep their cells when they are refreshed', () => {
+		for (const [name, sheets] of [
+			['groups', [1, 2, 3, 4, 5, 6]],
+			['outline', [1]],
+		] as const) {
+			const document = load(name);
+			for (const index of sheets) {
+				const before = values(document, index);
+				for (const table of document.workbook.sheets[index]!.pivotTables!)
+					document.sheets[index]!.refreshPivotTable(table.name);
+				// The captions of the limits, which no line shows, are the only text that can change.
+				expect(values(document, index)).toEqual(before);
+			}
+			reopen(document);
+		}
+	});
+});
+
+describe('new pivot groups', () => {
+	it('take dates by period', () => {
+		const document = create({
+			fields: { Day: { group: { periods: ['years', 'months'] } } },
+			rows: ['Years (Day)', 'Months (Day)'],
+		});
+		expect(grid(document, 1, 5)).toEqual([
+			['2020', 'Jan', 1],
+			['', 'Feb', 12],
+			['', 'Apr', 25],
+			['2020 Total', '', 38],
+			['2021', 'Jan', 30],
+			['2021 Total', '', 30],
+			['Grand Total', '', 68],
+		]);
+		const next = reopen(document);
+		// Later dates move the limits.
+		next.sheets[0]!.setCell(4, 0, DAY + 800);
+		next.sheets[1]!.refreshPivotTable('P');
+		expect(grid(next, 1, 5).slice(-3)).toEqual([['2022', 'Mar', 30], ['2022 Total', '', 30], ['Grand Total', '', 68]]);
+		next.sheets[1]!.updatePivotTable('P', { fields: { Day: { group: null } } });
+		expect(next.workbook.sheets[1]!.pivotTables![0]!.rows).toEqual(['Day']);
+		expect(next.workbook.sheets[1]!.pivotTables![0]!.fields).toHaveLength(4);
+		reopen(next);
+	});
+
+	it('take numbers by interval and items by hand', () => {
+		const document = create({ rows: ['Qty'], fields: { Qty: { group: { every: 10, start: 0, end: 30 } } } });
+		expect(grid(document, 1, 5)).toEqual([['0-9', 1], ['10-19', 12], ['20-30', 55], ['Grand Total', 68]]);
+		const report = document.sheets[1]!;
+		report.updatePivotTable('P', {
+			fields: { Qty: { group: null }, Kind: { group: { groups: { Both: ['a', 'c'] }, name: 'Set' } } },
+			rows: ['Set', 'Kind'],
+		});
+		expect(grid(document, 1, 5)).toEqual([
+			['b', 'b', 12],
+			['b Total', '', 12],
+			['Both', 'a', 31],
+			['', 'c', 25],
+			['Both Total', '', 56],
+			['Grand Total', '', 68],
+		]);
+		document.sheets[0]!.setCell(2, 1, 'new');
+		report.refreshPivotTable('P');
+		expect(document.workbook.sheets[1]!.pivotTables![0]!.fields.at(-1)!.group).toEqual({ field: 'Kind', groups: { Both: ['a', 'c'] } });
+		const opened = parseXls(document.serialize({ password: 'secret' }), { password: 'secret' });
+		expect(opened.workbook.sheets).toEqual(document.workbook.sheets);
+	});
+
+	it('calculate fields and lay rows out as an outline', () => {
+		const document = create({
+			calculatedFields: { Margin: "=IF('Unit cost'>30,Qty*2,Qty)-1", Twice: 'Margin*2' },
+			rows: ['Kind', 'Qty'],
+			values: [{ field: 'Twice' }],
+			fields: { Kind: { layout: 'outline', blankLines: true } },
+		});
+		expect(grid(document, 1, 5)).toEqual([
+			['a', '', 122],
+			['', 1, 0],
+			['', 30, 118],
+			['', '', ''],
+			['b', '', 22],
+			['', 12, 22],
+			['', '', ''],
+			['c', '', 48],
+			['', 25, 48],
+			['', '', ''],
+			['Grand Total', '', 270],
+		]);
+		const next = reopen(document);
+		expect(next.workbook.sheets[1]!.pivotTables![0]!.fields.slice(-2)).toMatchObject([
+			{ name: 'Margin', formula: "IF('Unit cost'>30,Qty*2,Qty)-1" },
+			{ name: 'Twice', formula: 'Margin*2' },
+		]);
+		next.sheets[1]!.updatePivotTable('P', { calculatedFields: { Twice: null }, values: [{ field: 'Margin' }] });
+		expect(grid(next, 1, 5).at(-1)).toEqual(['Grand Total', '', 135]);
+	});
+
+	it('calculate items as Excel does', () => {
+		// The results are those of Excel 16 for the same tables.
+		const document = createXls();
+		const data = document.sheets[0]!;
+		const rows = [['A', 'B', 'C', 'Q'], ['x', 'p', 1, 2], ['x', 'p', 1, 3], ['x', 'p', 2, 5], ['y', 'p', 1, 7], ['y', 'p', 2, 11], ['x', 'q', 1, 13], ['y', 'q', 1, 17], ['y', 'q', 3, 19], ['z', 'q', 1, 23]];
+		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		const report = document.addSheet('Report');
+		const range = { firstRow: 0, lastRow: 9, firstCol: 0, lastCol: 3 };
+		const show = (input: Partial<XlsNewPivotTableInput>): XlsCellValue[][] => {
+			report.updatePivotTable('T', { rows: ['A'], columns: [], values: [{ field: 'Q' }], ...input });
+			return grid(document, 1, 2);
+		};
+		report.addPivotTable({ name: 'T', row: 0, col: 0, source: { sheet: data.name, range }, values: [{ field: 'Q' }] });
+		expect(show({ fields: { A: { calculatedItems: { m: '=x*y', n: '=A[m]+z+1' }, order: ['x', 'y', 'z', 'm', 'n'] } } })).toEqual([['x', 23], ['y', 54], ['z', 23], ['m', 1242], ['n', 1266], ['Grand Total', 2608]]);
+		expect(show({ columns: ['B'] }).slice(3)).toEqual([['m', 180, 468, 648], ['n', 181, 492, 673], ['Grand Total', 389, 1032, 1421]]);
+		expect(show({ columns: ['B'], values: [{ field: 'Q', function: 'count' }] }).slice(3)).toEqual([['m', 6, 2, 8], ['n', 7, 4, 11], ['Grand Total', 18, 10, 28]]);
+		expect(show({ columns: ['B'], values: [{ field: 'Q', function: 'max' }] }).slice(3)).toEqual([['m', 55, 247, 247], ['n', 56, 271, 271], ['Grand Total', 56, 271, 271]]);
+		expect(show({ rows: ['B'] })).toEqual([['p', 28], ['q', 72], ['Grand Total', 100]]);
+		expect(show({ rows: ['A', 'C'] }).slice(-9)).toEqual([['m', 1, 432], ['', 2, 55], ['', 3, 0], ['m Total', '', 487], ['n', 1, 456], ['', 2, 56], ['', 3, 1], ['n Total', '', 513], ['Grand Total', '', 1100]]);
+		expect(show({ columns: ['B'], fields: { A: { calculatedItems: { n: null }, hidden: ['x'] } } }).slice(-2)).toEqual([['m', 180, 468, 648], ['Grand Total', 198, 527, 725]]);
+		const field = { calculatedFields: { K: 'Q*2+1' }, values: [{ field: 'K' }], fields: { A: { hidden: [] } } };
+		expect(show({ columns: ['B'], ...field }).slice(3)).toEqual([['m', 361, 937, 1297], ['Grand Total', 417, 1081, 1497]]);
+		data.setCell(1, 3, 12);
+		report.refreshPivotTable('T');
+		expect(grid(document, 1, 5)[0]).toEqual(['m', 721, 937, 1657]);
+		reopen(document);
+	});
+
+	it('run the example of the Excel guide', () => {
+		const document = createXls();
+		const data = document.sheets[0]!;
+		const rows = [
+			['Day', 'Item', 'Units', 'Unit price', 'Cost'],
+			[DAY, 'Tea', 10, 2, 5],
+			[DAY + 40, 'Milk', 20, 1, 8],
+			[DAY + 400, 'Bread', 5, 3, 4],
+		];
+		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		for (let row = 1; row < 4; row++) data.cell(row, 0)!.setStyle({ numFmt: 'm/d/yyyy' });
+		const report = document.addSheet('Report');
+		const range = { firstRow: 0, lastRow: 3, firstCol: 0, lastCol: 4 };
+		report.addPivotTable({ name: 'Sales', row: 0, col: 0, source: { sheet: data.name, range }, values: [{ field: 'Cost' }] });
+		report.updatePivotTable('Sales', {
+			fields: { Day: { group: { periods: ['years', 'months'] } } },
+			calculatedFields: { Margin: "=Units*'Unit price'-Cost" },
+			rows: ['Years (Day)', 'Months (Day)'],
+			values: [{ field: 'Margin' }],
+		});
+		// 35 units at a summed price of 6, less 17.
+		expect(grid(document, 1).at(-1)).toEqual(['Grand Total', '', 193]);
+		report.updatePivotTable('Sales', {
+			fields: {
+				Units: { group: { every: 10, start: 0, end: 100 } },
+				Item: { group: { groups: { Drinks: ['Tea', 'Milk'] } } },
+				Day: { group: null },
+			},
+			calculatedFields: { Margin: null },
+			rows: ['Item2', 'Item'],
+			values: [{ field: 'Cost' }],
+		});
+		expect(grid(document, 1, 2)).toEqual([
+			['Bread', 'Bread', 4],
+			['Bread Total', '', 4],
+			['Drinks', 'Milk', 8],
+			['', 'Tea', 5],
+			['Drinks Total', '', 13],
+			['Grand Total', '', 17],
+		]);
+		report.updatePivotTable('Sales', {
+			fields: { Item: { group: null, calculatedItems: { Hot: '=Tea*2+Item[Milk]' } } },
+			rows: ['Item'],
+		});
+		expect(grid(document, 1, 2)).toEqual([['Bread', 4], ['Milk', 8], ['Tea', 5], ['Hot', 18], ['Grand Total', 35]]);
+		reopen(document);
+	});
+
+	it('change nothing when they are refused', () => {
+		const document = create({ rows: ['Kind'] });
+		const report = document.sheets[1]!;
+		const before = document.serialize();
+		for (const [reason, change] of [
+			['pivot-group-needs-dates', { fields: { Qty: { group: { periods: ['months'] } } } }],
+			['pivot-group-needs-values', { fields: { Kind: { group: { every: 5 } } } }],
+			['invalid-pivot-group', { fields: { Qty: { group: { every: 0 } } } }],
+			['invalid-pivot-group', { fields: { Day: { group: { periods: ['weeks' as never] } } } }],
+			['pivot-item-limit', { fields: { Qty: { group: { every: 0.0001 } } } }],
+			['pivot-item-not-found', { fields: { Kind: { group: { groups: { x: ['z'] } } } } }],
+			['pivot-item-used-twice', { fields: { Kind: { group: { groups: { x: ['a'], y: ['a'] } } } } }],
+			['pivot-field-name-in-use', { calculatedFields: { Kind: 'Qty' } }],
+			['pivot-field-not-found', { calculatedFields: { M: 'Nope+1' } }],
+			['pivot-formula-not-supported', { calculatedFields: { M: 'A1+Qty' } }],
+			['pivot-formula-not-supported', { calculatedFields: { M: 'Qty*RAND()' } }],
+			['invalid-pivot-formula', { calculatedFields: { M: 'Qty*' } }],
+			['pivot-item-not-found', { fields: { Kind: { calculatedItems: { m: 'a+zz' } } } }],
+			['pivot-item-name-in-use', { fields: { Kind: { calculatedItems: { A: 'a+b' } } } }],
+			['pivot-formula-circular', { fields: { Kind: { calculatedItems: { m: 'n', n: 'm' } } } }],
+			['pivot-field-is-grouped', { fields: { Kind: { group: { groups: { x: ['a'] } }, calculatedItems: { m: 'a' } } } }],
+			['pivot-calculated-item-on-page', { rows: [], pages: ['Kind'], fields: { Kind: { calculatedItems: { m: 'a' } } } }],
+			['invalid-pivot-function', { values: [{ field: 'Qty', function: 'average' }], fields: { Kind: { calculatedItems: { m: 'a' } } } }],
+			['pivot-formula-circular', { calculatedFields: { M: 'N+1', N: 'M+1' }, values: [{ field: 'M' }] }],
+			['pivot-calculated-field-on-axis', { calculatedFields: { M: 'Qty+1' }, rows: ['M'] }],
+		] as const) {
+			let message = '';
+			try {
+				report.updatePivotTable('P', change);
+			} catch (error) {
+				message = String(error);
+			}
+			expect([reason, message]).toEqual([reason, expect.stringContaining(reason)]);
+		}
+		expect(document.serialize()).toEqual(before);
+	});
+});
+
+describe('pivot sources and versions', () => {
+	it('reads the cells of a calculated name again at each refresh', () => {
+		const document = create({ rows: ['Kind'] });
+		const [data, report] = document.sheets;
+		document.setName('Rows', `OFFSET('${data!.name}'!$A$1,0,0,COUNTA('${data!.name}'!$A:$A),4)`);
+		report!.updatePivotTable('P', { source: { name: 'Rows' } });
+		expect(grid(document, 1).at(-1)).toEqual(['Grand Total', 68]);
+		data!.setCells([DAY, 'd', 100, 1].map((value, col) => ({ row: 5, col, value })));
+		data!.cell(5, 0)!.setStyle({ numFmt: 'm/d/yyyy' });
+		report!.refreshPivotTable('P');
+		expect(grid(document, 1).at(-1)).toEqual(['Grand Total', 168]);
+		reopen(document);
+	});
+
+	it('lays a table out again from its stored data when the source is another workbook', () => {
+		const bytes = create({ rows: ['Kind'] }).serialize();
+		const stream = parseXlsStream(readCompoundFileStream(bytes, ['Workbook'])!);
+		const source = stream.globals.find(({ op }) => op === 0x0051)!;
+		const file = new TextEncoder().encode('\u0001[b.xls]Data');
+		source.data = Uint8Array.of(...source.data.slice(0, 6), file.length, 0, 0, ...file);
+		const moved = resizeCompoundFileStream(bytes, ['Workbook'], serializeXlsStream(stream));
+		if (!moved.ok) throw new Error('fixture');
+		const document = parseXls(moved.bytes);
+		document.sheets[0]!.setCell(1, 2, 500);
+		const report = document.sheets[1]!;
+		expect(() => report.refreshPivotTable('P')).toThrow('pivot-source-not-supported');
+		report.updatePivotTable('P', { rows: ['Kind'], values: [{ field: 'Unit cost', function: 'max' }] });
+		expect(grid(document, 1, 5)).toEqual([['a', 40], ['b', 20], ['c', 30], ['Grand Total', 40]]);
+		report.updatePivotTable('P', { values: [{ field: 'Qty' }] });
+		expect(grid(document, 1, 5).at(-1)).toEqual(['Grand Total', 68]);
+		reopen(document);
+	});
+
+	it('gives up the settings of Excel 2007 only when asked', () => {
+		const bytes = create({ rows: ['Kind'] }).serialize();
+		const stream = parseXlsStream(readCompoundFileStream(bytes, ['Workbook'])!);
+		const { records } = stream.substreams[1]!;
+		const { end } = viewRanges(records)[0]!;
+		// `SXAddl_SXCView_SXDVer12Info`, which only newer versions write.
+		records.splice(end - 1, 0, rec(0x0864, Uint8Array.of(0x64, 8, 0, 0, 0, 2, 3, 0x41, 0, 0, 0, 0)));
+		const resized = resizeCompoundFileStream(bytes, ['Workbook'], serializeXlsStream(stream));
+		if (!resized.ok) throw new Error('fixture');
+		const document = parseXls(resized.bytes);
+		const report = document.sheets[1]!;
+		expect(() => report.refreshPivotTable('P')).toThrow('pivot-version-not-supported');
+		expect(document.dirty).toBe(false);
+		report.updatePivotTable('P', { classic: true, rows: ['Kind', 'Qty'] });
+		report.refreshPivotTable('P');
+		reopen(document);
+	});
+});

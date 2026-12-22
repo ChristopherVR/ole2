@@ -1,0 +1,731 @@
+/**
+ * Calculates a pivot table from its cache: which items each axis shows and in what
+ * order, the lines with subtotals and grand totals, the summaries, and the cells
+ * they fill, in the tabular form that `.xls` tables have.
+ *
+ * @module legacy-excel-pivot-layout
+ */
+import { compareText, errorOf, generalText, round15, XlsCalcError, type Scalar } from './legacy-excel-calc-values.js';
+import { axisIndex, axisItems, recordValue, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { PivotFormula } from './legacy-excel-pivot-formula.js';
+import { dateParts, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
+import {
+	ALL_ITEMS,
+	BLANK_LINE,
+	FIELD_BITS,
+	isBare,
+	NEXT,
+	PREVIOUS,
+	totalsAtTop,
+	VALUES,
+	type PivotLine,
+	type PivotView,
+	type ViewField,
+} from './legacy-excel-pivot-view.js';
+import { refuse } from './legacy-excel-stream-model.js';
+import type { XlsCellValue, XlsErrorCode } from './legacy-excel-workbook-types.js';
+
+/** What a cell is for; decides its border and number format. */
+export interface PivotCell {
+	row: number;
+	col: number;
+	value: XlsCellValue;
+	/** Edges drawn, as in Excel's classic format; `follow` cells continue a label. */
+	left: 'line' | 'none' | 'white' | 'auto';
+	top: 'line' | 'none' | 'white';
+	right: boolean;
+	bottom: boolean;
+	/** A field caption, which gets a drop-down. */
+	button: boolean;
+	numFmt?: number;
+	date?: boolean;
+}
+
+const MAX_CELLS = 1_000_000;
+const MAX_LINES = 65536;
+/** Subtotal bit to summary function: sum, count, average, max, min, product, numbers, deviations, variances. */
+const SUBTOTAL_NAMES = ['', 'Sum', 'Count', 'Average', 'Max', 'Min', 'Product', 'Count', 'StdDev', 'StdDevp', 'Var', 'Varp'];
+/** Lists that sort by position, not by text. */
+const LISTS = [
+	'sun mon tue wed thu fri sat',
+	'sunday monday tuesday wednesday thursday friday saturday',
+	'jan feb mar apr may jun jul aug sep oct nov dec',
+	'january february march april may june july august september october november december',
+].map((list) => list.split(' '));
+
+/** Ascending order of items: numbers and dates, text, logical values, errors, blank. */
+export function compareItems(a: PivotItem, b: PivotItem): number {
+	const rank = (item: PivotItem): number =>
+		item === null ? 4 : typeof item === 'number' || isDate(item) ? 0 : typeof item === 'string' ? 1 : typeof item === 'boolean' ? 2 : 3;
+	const [x, y] = [rank(a), rank(b)];
+	if (x !== y) return x - y;
+	if (typeof a === 'string' && typeof b === 'string') {
+		for (const list of LISTS) {
+			const [i, k] = [list.indexOf(a.toLowerCase()), list.indexOf(b.toLowerCase())];
+			if (i >= 0 && k >= 0) return i - k;
+		}
+		return compareText(a, b);
+	}
+	if (x === 0) return amount(a) - amount(b);
+	if (x === 2) return Number(a) - Number(b);
+	return itemKey(a) < itemKey(b) ? -1 : itemKey(a) > itemKey(b) ? 1 : 0;
+}
+const amount = (item: PivotItem): number => (typeof item === 'number' ? item : isDate(item) ? item.date : 0);
+
+type Result = number | null | { error: XlsErrorCode };
+
+/** Summary of values; blank when there is nothing to summarize. */
+function summarize(values: readonly PivotItem[], fn: number): Result {
+	const present = values.filter((value) => value !== null);
+	if (!present.length) return null;
+	if (fn === 1) return present.length;
+	const numbers: number[] = [];
+	for (const value of present) {
+		if (typeof value === 'object' && !isDate(value)) {
+			if (fn !== 6) return { error: value.error };
+		} else if (typeof value === 'number' || isDate(value)) numbers.push(amount(value));
+	}
+	const count = numbers.length;
+	const total = numbers.reduce((sum, value) => sum + value, 0);
+	switch (fn) {
+		case 0:
+			return total;
+		case 2:
+			return count ? total / count : { error: '#DIV/0!' };
+		case 3:
+			return numbers.reduce((max, value) => Math.max(max, value), count ? -Infinity : 0);
+		case 4:
+			return numbers.reduce((min, value) => Math.min(min, value), count ? Infinity : 0);
+		case 5:
+			return count ? numbers.reduce((product, value) => product * value, 1) : 0;
+		case 6:
+			return count;
+	}
+	const sample = fn === 7 || fn === 9;
+	if (count < (sample ? 2 : 1)) return { error: '#DIV/0!' };
+	const mean = total / count;
+	const variance = numbers.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (sample ? count - 1 : count);
+	return fn > 8 ? variance : Math.sqrt(variance);
+}
+
+function evaluate(formula: PivotFormula, values: readonly Result[]): Result {
+	const result = formula.evaluate(
+		values.map((value): Scalar => (typeof value === 'object' && value ? errorOf(value.error) : value)),
+	);
+	if (result instanceof XlsCalcError) return { error: result.code };
+	return typeof result === 'string' ? { error: '#VALUE!' } : Number(result);
+}
+
+type Record = PivotCacheData['records'][number];
+
+export class PivotLayout {
+	readonly #records: Record[];
+	readonly #cache: PivotCacheData;
+	readonly #view: PivotView;
+	/** Items of each placed field that the table shows, by position in the field. */
+	readonly #shown = new Map<number, Set<number>>();
+	readonly #positions = new Map<number, Map<number, number>>();
+	readonly #totals = new Map<string, Result>();
+
+	constructor(
+		cache: PivotCacheData,
+		view: PivotView,
+		private readonly date1904 = false,
+	) {
+		this.#cache = cache;
+		this.#view = view;
+		if (!view.values.length) refuse('pivot-needs-value');
+		for (const [index, field] of view.fields.entries()) {
+			if (!field.items) continue;
+			this.#index(index);
+		}
+		const pages = view.pages.map(({ field, item }) => ({ field, item: item === ALL_ITEMS ? undefined : item }));
+		const formulas = this.#formulaField();
+		const records = cache.records.filter((record) => {
+			for (const { field, item } of pages)
+				if (item !== undefined && this.#position(record, field) !== item) return false;
+			for (const [field] of this.#positions) {
+				// Formulas work with hidden items as well.
+				if (field === formulas || pages.some((page) => page.field === field && page.item !== undefined)) continue;
+				if (view.fields[field]!.items![this.#position(record, field)]!.hidden) return false;
+			}
+			return true;
+		});
+		this.#records =
+			formulas === undefined
+				? records
+				: [...records, ...this.#calculateItems(records, formulas)].filter(
+						(record) => !view.fields[formulas]!.items![this.#position(record, formulas)]!.hidden,
+					);
+		for (const field of [...view.rows, ...view.columns]) if (field !== VALUES) this.#sort(field);
+		// Every field picks its best items out of all records, not of what others leave.
+		const kept = [...view.rows, ...view.columns].flatMap((field) => (field === VALUES ? [] : [this.#best(field)]));
+		for (const set of kept) if (set) this.#shown.set(set.field, set.items);
+		if (this.#shown.size)
+			this.#records = this.#records.filter((record) =>
+				[...this.#shown].every(([field, items]) => items.has(this.#position(record, field))),
+			);
+		this.#totals.clear();
+	}
+
+	get records(): number {
+		return this.#records.length;
+	}
+
+	#index(field: number): void {
+		this.#positions.set(field, new Map(this.#view.fields[field]!.items!.map((item, i) => [item.cache, i])));
+	}
+
+	#position(record: Record, field: number): number {
+		const made = this.#made.get(record);
+		if (made) return made.places.get(field)!;
+		return this.#positions.get(field)!.get(axisIndex(this.#cache, record, field)) ?? refuse('pivot-table-not-supported');
+	}
+
+	#summary(records: readonly Record[], value: number, fn = this.#view.values[value]!.fn): Result {
+		const { field } = this.#view.values[value]!;
+		if (this.#cache.fields[field]!.calculated) return this.#calculate(records, field, 0);
+		return this.#summarize(records, field, fn);
+	}
+
+	/** Results of calculated items, for each combination of the other items, that stand among the records. */
+	readonly #made = new Map<Record, { places: Map<number, number>; results: Map<string, Result> }>();
+
+	#summarize(records: readonly Record[], field: number, fn: number): Result {
+		const real = this.#made.size ? records.filter((record) => !this.#made.has(record)) : records;
+		const total = summarize(real.map((record) => recordValue(this.#cache, record, field)), fn);
+		if (real.length === records.length) return total;
+		const parts = [total, ...records.flatMap((record) => this.#made.get(record)?.results.get(`${field};${fn}`) ?? [])];
+		// Counts add up like sums.
+		return summarize(parts, fn === 1 || fn === 6 ? 0 : fn);
+	}
+
+	/** The placed field with calculated items. */
+	#formulaField(): number | undefined {
+		const { rows, columns, pages, values, fields } = this.#view;
+		const has = ({ formulas }: PivotCacheData['fields'][number]): boolean => formulas !== undefined;
+		if (!this.#cache.fields.some(has)) return undefined;
+		// Excel allows neither these functions nor a field twice.
+		if (values.some(({ fn }) => ![0, 1, 3, 4, 5, 6].includes(fn))) refuse('invalid-pivot-function');
+		if (new Set(values.map(({ field }) => field)).size !== values.length) refuse('pivot-field-used-twice');
+		const placed = [...rows, ...columns].filter((field) => field !== VALUES);
+		const found = placed.find((field) => has(this.#cache.fields[field]!));
+		if (pages.some(({ field }) => has(this.#cache.fields[field]!))) refuse('pivot-calculated-item-on-page');
+		if (found === undefined) return undefined;
+		// Not confirmed: groups beside calculated items, and subtotals of another function.
+		if (placed.some((field) => this.#cache.fields[field]!.group || fields[field]!.subtotals > 1))
+			refuse('pivot-calculation-not-supported');
+		return found;
+	}
+
+	/** Excel calculates the item for every combination of the items beside it, also for those without data. */
+	#calculateItems(records: readonly Record[], field: number): Record[] {
+		const { rows, columns, values, fields } = this.#view;
+		const others = [...rows, ...columns].filter((other) => other !== VALUES && other !== field);
+		const formulas = this.#cache.fields[field]!.formulas!;
+		const count = others.reduce((product, other) => product * fields[other]!.items!.length, formulas.length);
+		if (count > MAX_LINES) refuse('pivot-table-too-large');
+		/** Every summary that the values need, of fields of the source. */
+		const needs = new Map<string, { source: number; fn: number }>();
+		const need = (source: number, fn: number, depth: number): void => {
+			const { calculated } = this.#cache.fields[source]!;
+			if (depth > 20) refuse('pivot-formula-circular');
+			if (calculated) for (const other of calculated.fields) need(other, 0, depth + 1);
+			else needs.set(`${source};${fn}`, { source, fn });
+		};
+		for (const { field: source, fn } of values) need(source, fn, 0);
+		const groups = new Map<string, Map<number, Record[]>>();
+		for (const record of records) {
+			const key = others.map((other) => this.#position(record, other)).join();
+			let group = groups.get(key);
+			if (!group) groups.set(key, (group = new Map()));
+			const item = record[field] as number;
+			const list = group.get(item);
+			if (list) list.push(record);
+			else group.set(item, [record]);
+		}
+		const compiled = new Map(formulas.map(({ item, formula }) => [item, new PivotFormula(formula, this.date1904)]));
+		let places: number[][] = [[]];
+		for (const other of others)
+			places = places.flatMap((path) =>
+				fields[other]!.items!.flatMap((item, at) => (item.hidden ? [] : [[...path, at]])),
+			);
+		return places.flatMap((path) => {
+			const group = groups.get(path.join());
+			const known = new Map<string, Result>();
+			const value = (item: number, key: string, depth: number): Result => {
+				const id = `${item};${key}`;
+				const old = known.get(id);
+				if (old !== undefined) return old;
+				if (depth > 50) refuse('pivot-formula-circular');
+				const formula = compiled.get(item);
+				const { source, fn } = needs.get(key)!;
+				let result: Result;
+				if (!formula)
+					result = summarize((group?.get(item) ?? []).map((record) => recordValue(this.#cache, record, source)), fn);
+				else
+					result = evaluate(
+						formula,
+						formula.source.fields.map((other) => value(other, key, depth + 1)),
+					);
+				known.set(id, result);
+				return result;
+			};
+			return formulas.map(({ item }): Record => {
+				const record: Record = [];
+				this.#made.set(record, {
+					places: new Map([...others.map((other, i) => [other, path[i]!] as const), [field, this.#positions.get(field)!.get(item)!]]),
+					results: new Map([...needs.keys()].map((key) => [key, value(item, key, 0)])),
+				});
+				return record;
+			});
+		});
+	}
+
+	readonly #formulas = new Map<number, PivotFormula>();
+	/** Result of a calculated field: its formula over the sums of the fields it names. */
+	#calculate(records: readonly Record[], index: number, depth: number): Result {
+		if (depth > 20) refuse('pivot-formula-circular');
+		if (!records.length) return null;
+		let formula = this.#formulas.get(index);
+		if (!formula) {
+			formula = new PivotFormula(this.#cache.fields[index]!.calculated!, this.date1904);
+			this.#formulas.set(index, formula);
+		}
+		const sums = formula.source.fields.map((field): Result => {
+			const source = this.#cache.fields[field];
+			if (!source || (source.group && field >= this.#cache.own)) return refuse('pivot-formula-not-supported');
+			return source.calculated ? this.#calculate(records, field, depth + 1) : this.#summarize(records, field, 0);
+		});
+		return evaluate(formula, sums);
+	}
+
+	/** Total of every item of a field, for sorting and filtering by a value. */
+	#ranking(field: number, value: number): Map<number, number> {
+		const groups = new Map<number, Record[]>();
+		for (const record of this.#records) {
+			const at = this.#position(record, field);
+			const list = groups.get(at);
+			if (list) list.push(record);
+			else groups.set(at, [record]);
+		}
+		return new Map(
+			[...groups].map(([at, records]) => {
+				const total = this.#summary(records, value);
+				return [at, typeof total === 'number' ? round15(total) : -Infinity];
+			}),
+		);
+	}
+
+	#sort(index: number): void {
+		const field = this.#view.fields[index]!;
+		if (!(field.flags & FIELD_BITS.autoSort)) return;
+		const up = field.flags & FIELD_BITS.ascending ? 1 : -1;
+		const source = this.#cache.fields[index]!;
+		const values = axisItems(source);
+		const text = (item: { cache: number; name?: string }): PivotItem => item.name ?? values![item.cache]!;
+		const byText = (a: { cache: number; name?: string }, b: { cache: number; name?: string }): number =>
+			// Periods and intervals keep their own order.
+			source.group?.range && !a.name && !b.name ? a.cache - b.cache : compareItems(text(a), text(b));
+		const items = field.items!.map((item, at) => ({ item, at }));
+		if (field.sortBy >= 0) {
+			const totals = this.#ranking(index, field.sortBy);
+			const total = (at: number): number => totals.get(at) ?? -Infinity;
+			items.sort((a, b) => {
+				const [x, y] = [total(a.at), total(b.at)];
+				return x === y ? byText(a.item, b.item) : x < y ? -up : up;
+			});
+		} else
+			items.sort((a, b) => byText(a.item, b.item) * up);
+		const moved = new Map(items.map(({ at }, next) => [at, next]));
+		for (const page of this.#view.pages)
+			if (page.field === index && page.item !== ALL_ITEMS) page.item = moved.get(page.item)!;
+		for (const value of this.#view.values)
+			if (value.baseField === index && moved.has(value.baseItem)) value.baseItem = moved.get(value.baseItem)!;
+		field.items = items.map(({ item }) => item);
+		this.#index(index);
+	}
+
+	#best(field: number): { field: number; items: Set<number> } | undefined {
+		const { flags, showBy } = this.#view.fields[field]!;
+		if (!(flags & FIELD_BITS.autoShow) || showBy < 0) return undefined;
+		const totals = [...this.#ranking(field, showBy)];
+		const up = flags & FIELD_BITS.top ? 1 : -1;
+		const limit = totals.map(([, total]) => total * up).sort((a, b) => b - a)[Math.max(1, flags >>> 24) - 1];
+		// Items that tie with the last one are shown as well.
+		const items = totals.filter(([, total]) => limit === undefined || total * up >= limit).map(([at]) => at);
+		return { field, items: new Set(items) };
+	}
+
+	#lines(axis: readonly number[], grand: boolean): PivotLine[] {
+		const { fields, values } = this.#view;
+		const list = axis.indexOf(VALUES);
+		const real = axis.filter((field) => field !== VALUES);
+		const onRows = axis === this.#view.rows;
+		const lines: PivotLine[] = [];
+		const add = (line: PivotLine): void => {
+			if (lines.push(line) > MAX_LINES) refuse('pivot-table-too-large');
+		};
+		/** One line, or one for every value when the list of values lies inside. */
+		const total = (type: number, path: number[], value: number, each: boolean): void => {
+			if (each) values.forEach((_, i) => add({ type, path, value: i }));
+			else add({ type, path, value });
+		};
+		const walk = (level: number, records: readonly Record[], path: number[], value: number): void => {
+			const field = axis[level]!;
+			const last = level === axis.length - 1;
+			if (field === VALUES) {
+				values.forEach((_, i) => {
+					if (last) add({ type: 0, path: [...path, i], value: i });
+					else walk(level + 1, records, [...path, i], i);
+				});
+				return;
+			}
+			const { items, flags, subtotals } = fields[field]!;
+			const groups = new Map<number, Record[]>();
+			for (const record of records) {
+				const at = this.#position(record, field);
+				const group = groups.get(at);
+				if (group) group.push(record);
+				else groups.set(at, [record]);
+			}
+			const inner = axis.slice(level + 1).some((item) => item !== VALUES);
+			items!.forEach((item, at) => {
+				const group = groups.get(at);
+				const all = flags & FIELD_BITS.showAll && !item.hidden && (this.#shown.get(field)?.has(at) ?? true);
+				if (!group && !all) return;
+				const next = [...path, at];
+				if (last) add({ type: 0, path: next, value });
+				else if (item.collapsed && inner) total(0, next, value, list > level);
+				else {
+					const outline = onRows && (flags & FIELD_BITS.outline) !== 0;
+					if (outline) add({ type: 0, path: next, value });
+					walk(level + 1, group ?? [], next, value);
+					if (inner && !(outline && totalsAtTop(this.#view, level)))
+						for (let bit = 0; bit < 12; bit++)
+							if (subtotals & (1 << bit)) total(bit + 1, next, value, list > level);
+				}
+				if (!last && onRows && flags & FIELD_BITS.blankRow) add({ type: BLANK_LINE, path: next, value });
+			});
+		};
+		if (!axis.length) return [{ type: 0, path: [], value: 0 }];
+		walk(0, this.#records, [], 0);
+		if (grand && real.length) total(13, [], 0, list >= 0);
+		return lines;
+	}
+
+	/** Lay the table out: sets its lines and area, and returns its cells. */
+	run(): PivotCell[] {
+		const view = this.#view;
+		const { rows, columns, values } = view;
+		const several = values.length > 1;
+		if (several !== (rows.includes(VALUES) || columns.includes(VALUES))) refuse('pivot-table-not-supported');
+		view.rowLines = this.#lines(rows, (view.flags & 2) !== 0);
+		view.columnLines = this.#lines(columns, (view.flags & 1) !== 0);
+		const [high, wide] = [view.rowLines.length, view.columnLines.length];
+		if (high * wide > MAX_CELLS) refuse('pivot-table-too-large');
+		const labels = Math.max(1, rows.length);
+		// Several values listed in the rows need no line above the captions.
+		const heads = columns.length || (several ? 0 : 1);
+		view.firstHead = view.row + 1 + (columns.length || several ? 0 : 1);
+		view.firstData = view.row + 1 + heads;
+		view.firstDataCol = view.col + labels;
+		view.lastRow = view.firstData + high - 1;
+		view.lastCol = view.firstDataCol + wide - 1;
+		if (view.lastRow > 65535 || view.lastCol > 255) refuse('pivot-table-too-large');
+		return [...this.#pageCells(), ...this.#headCells(labels, heads), ...this.#bodyCells(labels)];
+	}
+
+	#caption(field: number): string {
+		if (field === VALUES) return this.#view.valuesCaption;
+		return this.#view.fields[field]!.caption ?? this.#cache.fields[field]!.name;
+	}
+
+	/** Label of an item: its own value, so that numbers and dates stay numbers. */
+	#label(field: number, at: number): { value: XlsCellValue; date?: boolean; text: string } {
+		if (field === VALUES) return { value: this.#view.values[at]!.name, text: this.#view.values[at]!.name };
+		const item = this.#view.fields[field]!.items![at]!;
+		const value = item.name ?? axisItems(this.#cache.fields[field]!)![item.cache]!;
+		if (value === null) return { value: '(blank)', text: '(blank)' };
+		if (typeof value === 'object') {
+			if (!('date' in value)) return { value, text: value.error };
+			const [year, month, day] = dateParts(value.date);
+			return {
+				value: value.date,
+				date: true,
+				text: `${month}/${day}/${year}`,
+			};
+		}
+		if (typeof value === 'number') return { value, text: generalText(value) };
+		return { value, text: typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : value };
+	}
+
+	#totalLabel(axis: readonly number[], { type, path, value }: PivotLine): string {
+		const each = this.#view.values.length > 1 && axis.indexOf(VALUES) >= path.length;
+		const name = this.#view.values[value]!.name;
+		if (type === 13) return each ? `Total ${name}` : 'Grand Total';
+		const { text } = this.#label(axis[path.length - 1]!, path.at(-1)!);
+		if (type === 1) return each ? `${text} ${name}` : `${text} Total`;
+		const fn = SUBTOTAL_NAMES[type - 1]!;
+		return each ? `${text} ${fn} of ${this.#caption(this.#view.values[value]!.field)}` : `${text} ${fn}`;
+	}
+
+	#pageCells(): PivotCell[] {
+		const { pages, row, col } = this.#view;
+		return pages.flatMap(({ field, item }, i) => {
+			const at = { row: row - 1 - pages.length + i, left: 'line', top: 'line', right: true, bottom: true } as const;
+			const shown = this.#view.fields[field]!.items!;
+			const label =
+				item === ALL_ITEMS
+					? { value: shown.some((entry) => entry.hidden) ? '(Multiple Items)' : '(All)' }
+					: this.#label(field, item);
+			return [
+				{ ...at, col, value: this.#caption(field), button: true },
+				{ ...at, col: col + 1, value: label.value, button: false, ...('date' in label ? { date: true } : {}) },
+			];
+		});
+	}
+
+	#headCells(labels: number, heads: number): PivotCell[] {
+		const { row, col, rows, columns, values, columnLines, firstDataCol } = this.#view;
+		const out: PivotCell[] = [];
+		const cell = (r: number, c: number, value: XlsCellValue, more: Partial<PivotCell> = {}): void => {
+			const last = c === firstDataCol + columnLines.length - 1;
+			const at = { row: row + r, col: c, value, left: 'line', top: 'line', right: last, bottom: false, button: false };
+			out.push({ ...(at as PivotCell), ...more });
+		};
+		// The first row holds the captions of the column fields, the last one those of the row fields.
+		const single = values.length > 1 ? null : values[0]!.name;
+		for (let r = 0; r <= heads; r++) {
+			for (let i = 0; i < labels; i++) {
+				const value = r === 0 && i === 0 && heads ? single : r === heads && rows.length ? this.#caption(rows[i]!) : null;
+				const button = value !== null;
+				if (button || (r === 0 && i === 0)) cell(r, col + i, value, { button });
+				else if (r === 0) cell(r, col + i, null, { left: 'auto' });
+				else cell(r, col + i, null, i ? { left: 'none', top: 'none' } : { top: 'white' });
+			}
+			if (r === 0 && heads)
+				columnLines.forEach((_, i) => {
+					const field = columns[i];
+					if (field !== undefined) cell(0, firstDataCol + i, this.#caption(field), { button: true });
+					else cell(0, firstDataCol + i, null, i ? { left: 'auto' } : {});
+				});
+			else if (!columns.length)
+				cell(r, firstDataCol, 'Total');
+			else this.#columnHeads(r - 1, cell);
+		}
+		return out;
+	}
+
+	#columnHeads(level: number, cell: (r: number, c: number, value: XlsCellValue, more?: Partial<PivotCell>) => void): void {
+		const { columns, columnLines, firstDataCol } = this.#view;
+		let last: number[] = [];
+		let closed = true;
+		columnLines.forEach((line, i) => {
+			const { type, path } = line;
+			let same = 0;
+			while (same < path.length - 1 && last[same] === path[same]) same++;
+			const ends = Math.max(1, path.length) - 1;
+			const inner = level === columns.length - 1;
+			// Items of the innermost field stand side by side without a line between them.
+			const left = i === 0 || type || closed || same < columns.length - 1 ? 'line' : 'none';
+			if (type && level === (type === 13 ? 0 : ends))
+				cell(level + 1, firstDataCol + i, this.#totalLabel(columns, line));
+			else if (!type && level < path.length && level >= same) {
+				const { value, date } = this.#label(columns[level]!, path[level]!);
+				cell(level + 1, firstDataCol + i, value, { left: inner ? left : 'line', ...(date ? { date } : {}) });
+			} else if (level < (type ? ends : same)) cell(level + 1, firstDataCol + i, null, { left: 'auto' });
+			else cell(level + 1, firstDataCol + i, null, { top: 'none' });
+			last = type ? path.slice(0, -1) : path;
+			closed = type > 0;
+		});
+	}
+
+	#bodyCells(labels: number): PivotCell[] {
+		const { rows, columns, col, firstData, firstDataCol, rowLines, columnLines, values } = this.#view;
+		const out: PivotCell[] = [];
+		const lefts = this.#columnEdges();
+		let last: number[] = [];
+		let closed = true;
+		rowLines.forEach((line, i) => {
+			const { type, path } = line;
+			const row = firstData + i;
+			const bottom = i === rowLines.length - 1;
+			let same = 0;
+			while (same < path.length - 1 && last[same] === path[same]) same++;
+			const start = type ? Math.max(0, path.length - 1) : same;
+			const ruled = i === 0 || type > 0 || closed || start < labels - 1;
+			for (let c = 0; c < labels; c++) {
+				let value: XlsCellValue = null;
+				let date: boolean | undefined;
+				if (type === BLANK_LINE) value = null;
+				else if (type && c === start) value = this.#totalLabel(rows, line);
+				else if (!rows.length) value = 'Total';
+				else if (!type && c >= start && c < path.length) ({ value, date } = this.#label(rows[c]!, path[c]!));
+				const follows = c > start && (type > 0 || c >= path.length);
+				out.push({
+					row,
+					col: col + c,
+					value,
+					left: follows ? (bottom ? 'white' : 'auto') : 'line',
+					top: c < start ? 'white' : ruled ? 'line' : 'none',
+					right: false,
+					bottom,
+					button: false,
+					...(date ? { date } : {}),
+				});
+			}
+			columnLines.forEach((column, c) => {
+				const value = rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
+				out.push({
+					row,
+					col: firstDataCol + c,
+					value: isBare(this.#view, rows, line) ? null : this.#cell(line, column, value),
+					left: lefts[c] ? 'line' : 'none',
+					top: ruled ? 'line' : 'none',
+					right: c === columnLines.length - 1,
+					bottom,
+					button: false,
+					numFmt: values[value]!.numFmt,
+				});
+			});
+			last = type ? path.slice(0, -1) : path;
+			closed = type > 0;
+		});
+		return out;
+	}
+
+	/** Columns of the data that start with a line. */
+	#columnEdges(): boolean[] {
+		const { columns, columnLines } = this.#view;
+		let last: number[] = [];
+		let closed = true;
+		return columnLines.map(({ type, path }, i) => {
+			let same = 0;
+			while (same < path.length - 1 && last[same] === path[same]) same++;
+			const line = i === 0 || type > 0 || closed || same < columns.length - 1;
+			last = type ? [] : path;
+			closed = type > 0;
+			return line;
+		});
+	}
+
+	/** Items that a line stands for, by field. */
+	#filter(axis: readonly number[], { path }: PivotLine): [number, number][] {
+		return path.flatMap((at, i) => (axis[i] === VALUES ? [] : [[axis[i]!, at] as [number, number]]));
+	}
+
+	#total(filter: readonly [number, number][], value: number, fn: number): Result {
+		const key = `${value};${fn};${[...filter].sort((a, b) => a[0] - b[0]).join(';')}`;
+		const known = this.#totals.get(key);
+		if (known !== undefined) return known;
+		const records = this.#group(filter);
+		const total = this.#summary(records, value, fn);
+		this.#totals.set(key, total);
+		return total;
+	}
+
+	readonly #groups = new Map<string, Record[]>();
+	#group(filter: readonly [number, number][]): Record[] {
+		if (!filter.length) return this.#records;
+		const sorted = [...filter].sort((a, b) => a[0] - b[0]);
+		const key = sorted.map(([field]) => field).join();
+		// One pass per set of fields, so that large tables stay linear.
+		if (!this.#groups.has(`${key}!`)) {
+			this.#groups.set(`${key}!`, []);
+			for (const record of this.#records) {
+				const at = `${key}:${sorted.map(([field]) => this.#position(record, field)).join()}`;
+				const list = this.#groups.get(at);
+				if (list) list.push(record);
+				else this.#groups.set(at, [record]);
+			}
+		}
+		return this.#groups.get(`${key}:${sorted.map(([, at]) => at).join()}`) ?? [];
+	}
+
+	#cell(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
+		const { rows, columns, values, fields } = this.#view;
+		const level = row.path.length - 1;
+		// An outline item can show a total of another function.
+		const bits = fields[rows[level]!]?.subtotals ?? 0;
+		if (!row.type && level >= 0 && level < rows.length - 1 && bits > 1 && totalsAtTop(this.#view, level))
+			row = { ...row, type: Math.log2(bits) + 1 };
+		const type = row.type > 1 && row.type < 13 ? row.type : column.type > 1 && column.type < 13 ? column.type : 0;
+		const { fn, show, baseField, baseItem } = values[value]!;
+		// Two different subtotal functions have no common value.
+		if (row.type > 1 && row.type < 13 && column.type > 1 && column.type < 13 && row.type !== column.type) return null;
+		const use = type ? type - 2 : fn;
+		const across = this.#filter(rows, row);
+		const down = this.#filter(columns, column);
+		const all = [...across, ...down];
+		const plain = this.#total(all, value, use);
+		if (!show) return plain;
+		const ratio = (part: Result, whole: Result): XlsCellValue => {
+			if (typeof part === 'object' && part) return part;
+			if (typeof whole === 'object' && whole) return whole;
+			if (show < 5) {
+				if (part === null) return { error: '#NULL!' };
+				if (whole === null) return null;
+			}
+			return whole ? (part ?? 0) / whole : { error: whole === null ? '#NULL!' : '#DIV/0!' };
+		};
+		if (show === 5) return ratio(plain, this.#total(across, value, use));
+		if (show === 6) return ratio(plain, this.#total(down, value, use));
+		if (show === 7) return ratio(plain, this.#total([], value, use));
+		if (show === 8) {
+			const [r, c, t] = [across, down, []].map((filter) => this.#total(filter as [number, number][], value, use));
+			const error = [plain, r, c, t].find((item) => typeof item === 'object' && item);
+			if (error !== undefined) return error as XlsCellValue;
+			return ratio(((plain ?? 0) as number) * ((t ?? 0) as number), ((r ?? 0) as number) * ((c ?? 0) as number));
+		}
+		const at = all.findIndex(([field]) => field === baseField);
+		if (at < 0) return null;
+		const items = this.#view.fields[baseField]!.items!;
+		const position = all[at]![1];
+		const other = (item: number): Result =>
+			this.#total(all.map((entry, i) => (i === at ? [baseField, item] : entry)), value, use);
+		if (show === 4) {
+			let sum = 0;
+			for (let i = 0; i <= position; i++) {
+				if (items[i]!.hidden || !(this.#shown.get(baseField)?.has(i) ?? true)) continue;
+				const part = other(i);
+				if (typeof part === 'object' && part) return part;
+				sum += part ?? 0;
+			}
+			return sum;
+		}
+		// Only items that have a line with the same outer and inner items can be compared with.
+		const line = across.some(([field]) => field === baseField) ? across : down;
+		const visible = this.#visible(baseField).filter((item) =>
+			this.#group(line.map((entry) => (entry[0] === baseField ? [baseField, item] : entry))).length,
+		);
+		const step = baseItem === PREVIOUS ? -1 : baseItem === NEXT ? 1 : 0;
+		const target = step ? visible[visible.indexOf(position) + step] : baseItem;
+		if (target === undefined) return show === 2 && plain !== null ? 1 : null;
+		if (target === position) return show === 2 && plain !== null ? ratio(plain, plain) : null;
+		if (!visible.includes(target)) return { error: '#N/A' };
+		const base = other(target);
+		if (show === 2) return ratio(plain, base);
+		if (typeof plain === 'object' && plain) return plain;
+		if (typeof base === 'object' && base) return base;
+		const difference = (plain ?? 0) - (base ?? 0);
+		if (show === 1) return difference;
+		if (plain === null) return { error: '#NULL!' };
+		if (base === null) return null;
+		return base ? difference / base : { error: '#DIV/0!' };
+	}
+
+	#visible(field: number): number[] {
+		const present = new Set(this.#records.map((record) => this.#position(record, field)));
+		return this.#view.fields[field]!.items!.flatMap((_, i) => (present.has(i) ? [i] : []));
+	}
+}
+
+/** Order of the items of a new field, or of items that a refresh adds. */
+export function sortedItems(items: readonly PivotItem[]): number[] {
+	return items.map((_, i) => i).sort((a, b) => compareItems(items[a]!, items[b]!));
+}
+
+/** Subtotals that a field shows, as function numbers; 0 is the automatic one. */
+export const subtotalList = (field: ViewField): number[] =>
+	Array.from({ length: 12 }, (_, bit) => bit).filter((bit) => field.subtotals & (1 << bit));

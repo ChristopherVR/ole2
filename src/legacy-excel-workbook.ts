@@ -16,12 +16,16 @@
  * Reference: [MS-XLS] Excel Binary File Format.
  * @module legacy-excel-workbook
  */
+import { readCalculationSettings } from './legacy-excel-calc-settings.js';
 import { isBiff5, upgradeBiff5Records } from './legacy-excel-biff5-records.js';
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
-import { readDrawings } from './legacy-excel-object-read.js';
+import { nameCommentPatterns } from './legacy-excel-comment-look.js';
+import { XlsDrawingGroup } from './legacy-excel-drawing.js';
+import { physicalRecords, readDrawings } from './legacy-excel-object-read.js';
 import { joinedData, readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { formulaBudgetFor } from './legacy-excel-workbook-formulas.js';
+import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
 import { isPivotRecord, readPivotTables } from './legacy-excel-pivots.js';
 import { parseSheet } from './legacy-excel-workbook-sheet.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
@@ -116,6 +120,7 @@ function addPivotTables(
 	records: readonly XlsRecord[],
 	starts: readonly number[],
 	streams: (name: string) => Uint8Array | undefined,
+	formats: (id: number) => string,
 ): void {
 	const part = (start: number): { op: number; data: Uint8Array }[] => {
 		const out: { op: number; data: Uint8Array }[] = [];
@@ -130,10 +135,23 @@ function addPivotTables(
 		return out;
 	};
 	if (!records.some((record) => record.opcode === 0x00b0)) return;
-	const tables = readPivotTables(part(0), sheets.map((sheet, i) => sheet.kind === 'worksheet' ? part(starts[i]!) : []), streams);
+	const tables = readPivotTables(part(0), sheets.map((sheet, i) => sheet.kind === 'worksheet' ? part(starts[i]!) : []), streams, formats);
 	tables.forEach((list, i) => {
 		if (list.length) sheets[i]!.pivotTables = list;
 	});
+}
+
+function calculation(records: readonly XlsRecord[], starts: readonly (number | undefined)[]) {
+	function* part(start: number): Generator<{ op: number; data: Uint8Array }> {
+		// Settings come before the cells.
+		for (let i = start; i < records.length; i++) {
+			const { opcode, data } = records[i]!;
+			if (opcode === 0x000a || opcode === 0x0200) return;
+			yield { op: opcode, data };
+		}
+	}
+	const sheet = starts.find((start) => start !== undefined);
+	return readCalculationSettings(part(0), sheet === undefined ? [] : part(sheet));
 }
 
 /**
@@ -189,11 +207,16 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 			palette: globals.palette,
 			fonts: globals.fonts,
 		});
+	nameCommentPatterns(
+		sheets.flatMap(({ comments }) => comments),
+		() => new XlsDrawingGroup(physicalRecords(records.slice(0, records.findIndex(({ opcode }) => opcode === 0x000a) + 1))),
+	);
 
 	if (!biff5) {
 		const starts = globals.sheets.map((bound, i) => byOffset.get(bound.offset) ?? substreams[i] ?? -1);
 		addPivotTables(sheets, records, starts, (name) =>
 			streams.length ? readCompoundFileStream(bytes, ['_SX_DB_CUR', name]) : undefined,
+			(id) => globals.numberFormats.get(id) ?? XLS_BUILTIN_FORMATS[id] ?? 'General',
 		);
 	}
 
@@ -207,6 +230,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 		palette: globals.palette,
 		names: globals.names,
 		...(globals.externalBooks.length ? { externalBooks: globals.externalBooks } : {}),
+		calculation: calculation(records, globals.sheets.map((bound, i) => bound.kind === 'worksheet' ? (byOffset.get(bound.offset) ?? substreams[i]) : undefined)),
 		activeSheet: globals.activeSheet,
 		...(globals.codepage === undefined ? {} : { codepage: globals.codepage }),
 		structureLocked: globals.structureLocked,

@@ -131,7 +131,12 @@ function decode(
 		if (name === '') {
 			const first = args.shift();
 			if (first === undefined) throw new Unsupported();
-			fn = first.trim().replace(/^_xlfn\./, '');
+			fn = first.trim().replace(/^_xlfn\.(_xlws\.)?/, '');
+			if (fn === 'ANCHORARRAY' && args.length === 1) {
+				push(`${args[0]!}#${closeSpace}`);
+				closeSpace = '';
+				return;
+			}
 		}
 		push(`${fn}(${args.join(',')}${closeSpace})`);
 		closeSpace = '';
@@ -174,6 +179,12 @@ function decode(
 			case 0x17:
 				push(stringLiteral(reader.shortXlString()));
 				continue;
+			case 0x18: {
+				const field = reader.u8() === 0x1d ? context.field?.(reader.u32()) : undefined;
+				if (field === undefined) return undefined;
+				push(field);
+				continue;
+			}
 			case 0x19:
 				readAttr(
 					reader,

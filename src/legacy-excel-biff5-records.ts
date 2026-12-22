@@ -10,6 +10,9 @@
  *
  * @module legacy-excel-biff5-records
  */
+import { convertChartRecord, type Biff5ChartContext } from './legacy-excel-biff5-charts.js';
+import { XlsRefusal } from './legacy-excel-stream-model.js';
+import { DEFAULT_XLS_PALETTE, parsePalette } from './legacy-excel-workbook-styles.js';
 import { ByteWriter } from './legacy-excel-stream-model.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
 
@@ -71,12 +74,20 @@ export function isBiff5(records: readonly XlsRecord[]): boolean {
 
 /**
  * The records of a BIFF5/7 stream in BIFF8 form. Offsets keep their original values.
- * With `strict`, for writing, a formula also needs correct distances between its tokens
- * and named sheets in other workbooks.
+ * With `hooks`, for writing, charts are converted as well, and a formula also needs
+ * correct distances between its tokens and named sheets in other workbooks.
  */
-export function upgradeBiff5Records(records: readonly XlsRecord[], strict = false): XlsRecord[] {
-	return new Upgrade(records, strict).run();
+export function upgradeBiff5Records(records: readonly XlsRecord[], hooks?: Biff5Hooks): XlsRecord[] {
+	return new Upgrade(records, hooks).run();
 }
+
+/** Told about objects and charts while their references can be converted. */
+export interface Biff5Hooks {
+	object(offset: number, data: Uint8Array, text: (bytes: Uint8Array) => string, formula: TokenConverter): void;
+	/** A chart record that has no BIFF8 form. */
+	unconverted(offset: number): void;
+}
+export type TokenConverter = (tokens: Uint8Array, size: number) => Uint8Array | undefined;
 
 /** Whether a converted `NAME` or formula record could not be decoded: its only token is 0xFF. */
 export const UNDECODED_TOKEN = 0xff;
@@ -93,11 +104,14 @@ class Upgrade {
 	/** Zero-based tab of the current sheet substream, or -1 in the globals. */
 	#tab = -1;
 	#notes = 0;
+	#palette: string[] | undefined;
+	private readonly strict: boolean;
 
 	constructor(
 		private readonly records: readonly XlsRecord[],
-		private readonly strict: boolean,
+		private readonly hooks: Biff5Hooks | undefined,
 	) {
+		this.strict = hooks !== undefined;
 		this.#decoder = biff5Decoder(records);
 	}
 
@@ -116,6 +130,7 @@ class Upgrade {
 		let depth = 0;
 		let globalsEnd = -1;
 		let position = -1;
+		let outer: Links | undefined;
 		for (let index = 0; index < this.records.length; index++) {
 			const record = this.records[index]!;
 			const { opcode } = record;
@@ -124,7 +139,13 @@ class Upgrade {
 				this.#tab = position < 0 ? -1 : (tabs.get(record.offset) ?? position);
 				position++;
 			}
+			else if (opcode === BOF && depth === 2 && this.hooks) {
+				// A chart on a sheet has references of its own.
+				outer = this.#links;
+				this.#links = this.#readLinks(index);
+			}
 			if (opcode === EOF) {
+				if (depth === 2 && outer) this.#links = outer;
 				depth--;
 				if (depth === 0 && globalsEnd < 0) globalsEnd = out.length;
 			}
@@ -273,6 +294,15 @@ class Upgrade {
 		const data = joinedData(record);
 		const r = new ByteReader(data);
 		const out = new ByteWriter();
+		if (this.hooks && opcode >= 0x1000 && opcode < 0x1100) {
+			try {
+				return convertChartRecord(opcode, data, this.#chartContext);
+			} catch (error) {
+				if (!(error instanceof XlsRefusal)) throw error;
+				this.hooks.unconverted(record.offset);
+				return data;
+			}
+		}
 		switch (opcode) {
 			case BOF:
 				return out.u16(0x0600).bytes(data.subarray(2)).done();
@@ -350,6 +380,10 @@ class Upgrade {
 			case 0x0221:
 				return this.#withFormula(data, 12);
 			case 0x005d:
+				if (this.hooks) {
+					this.hooks.object(record.offset, data, (bytes) => this.#text(bytes), this.#tokens);
+					return data;
+				}
 				// Object type and id follow the object count.
 				return out
 					.u16(0x15)
@@ -368,6 +402,31 @@ class Upgrade {
 				return data;
 		}
 	}
+
+	readonly #tokens = (tokens: Uint8Array, size: number): Uint8Array | undefined => {
+		const body = this.#formula(tokens, size);
+		// Charts and controls have no room for the data of array constants.
+		return body && body.bytes.length === body.size ? body.bytes : undefined;
+	};
+	readonly #chartContext: Biff5ChartContext = {
+		text: (bytes) => this.#text(bytes),
+		formula: this.#tokens,
+		index: (rgb) => {
+			const stored = this.records.find((record) => record.opcode === 0x0092);
+			this.#palette ??= stored ? parsePalette(joinedData(stored)) : [...DEFAULT_XLS_PALETTE];
+			const parts = (value: number): number[] => [value & 0xff, (value >>> 8) & 0xff, (value >>> 16) & 0xff];
+			const wanted = parts(rgb);
+			let best = 8;
+			let least = Infinity;
+			this.#palette.forEach((color, i) => {
+				if (i < 8 || i > 63) return;
+				const own = [0, 2, 4].map((at) => parseInt(color.slice(at, at + 2), 16));
+				const distance = own.reduce((sum, value, k) => sum + (value - wanted[k]!) ** 2, 0);
+				if (distance < least) [least, best] = [distance, i];
+			});
+			return best;
+		},
+	};
 
 	/** Header up to the token size at `at`, then converted tokens; undecodable ones stay marked. */
 	#withFormula(data: Uint8Array, at: number): Uint8Array {

@@ -73,15 +73,26 @@ describe('createXls', () => {
 		expect(saved.documentProperties.builtIn.title).toBe('Made here');
 	});
 
-	it('starts from another default font', () => {
-		const document = createXls({ font: { name: 'Calibri', size: 11 }, sheets: ['A', 'B'] });
+	it('starts shapes from the row height of the default font', () => {
+		const document = createXls({ defaultFont: { name: 'Calibri', size: 11 }, sheets: ['A', 'B'] });
 		checkXlsPointers(document.serialize());
 		expect(document.workbook.fonts.every(({ name, size }) => name === 'Calibri' && size === 11)).toBe(true);
 		// Excel makes rows of Calibri 11 fifteen points high.
 		const picture = document.sheets[1]!.insertShape('rectangle', { row: 2, col: 0 });
 		expect(picture.bounds!.top).toBe(30);
-		for (const font of [{ name: '' }, { name: 'x'.repeat(32) }, { size: 0 }, { size: 410 }, { size: Number.NaN }])
-			expect(() => createXls({ font })).toThrow('invalid-font');
+	});
+
+	it('takes another default font', () => {
+		const document = createXls({ sheets: ['A', 'B'], defaultFont: { name: 'Calibri', size: 11 } });
+		expect(document.dirty).toBe(false);
+		document.sheets[1]!.setCell(0, 0, 'x');
+		const { workbook } = parseXls(document.serialize());
+		expect(workbook.fonts.slice(0, 4).map(({ name, size }) => [name, size])).toEqual(
+			Array.from({ length: 4 }, () => ['Calibri', 11]),
+		);
+		expect(workbook.sheets.map(({ defaultRowHeight }) => defaultRowHeight)).toEqual([15, 15]);
+		for (const defaultFont of [{ name: '', size: 10 }, { size: 0 }, { size: 410 }, { size: Number.NaN }, { name: 'x'.repeat(32), size: 10 }, null as never])
+			expect(() => createXls({ defaultFont })).toThrow('invalid-default-font');
 	});
 
 	it('refuses sheet lists Excel cannot open', () => {

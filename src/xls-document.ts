@@ -21,11 +21,15 @@ import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { copyName, copySheet } from './legacy-excel-sheet-copy.js';
 import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
-import { calculateWorkbook, type XlsCalculationOptions, type XlsCalculationResult } from './legacy-excel-calculate.js';
-import { editPivotTable, type XlsPivotTableInput } from './legacy-excel-pivots.js';
+import { calculateWorkbook, type XlsCalculationOptions, XlsFunctionCall, type XlsCalculationResult } from './legacy-excel-calculate.js';
+import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settings.js';
+import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
+import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
-import { setExternalCells } from './legacy-excel-external-books.js';
-import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
+import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
+import { externalRange } from './legacy-excel-reference-tables.js';
+import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
+import { storeStreams, storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
 import { addChartNode, chartSheetWriter, refreshCharts, XlsChartNode, type XlsChartInput } from './xls-charts.js';
@@ -35,8 +39,9 @@ import {
  type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
 } from './xls-shapes.js';
 
-export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
-export type { XlsPivotTableInput } from './legacy-excel-pivots.js';
+export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
+export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
+export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
@@ -115,6 +120,12 @@ export class XlsCellNode {
  setFormula(formula: string, value?: XlsCellValue): void {
   this.document.setCells(this.sheetIndex, [{ row: this.row, col: this.col, formula, value }]);
  }
+ /** The formula in R1C1 notation, where a relative reference is an offset from this cell: `SUM(R[-3]C:R[-1]C)`. */
+ get formulaR1C1(): string | undefined {
+  const { formula } = this.snapshot;
+  return formula === undefined ? undefined : toR1C1(formula, this.row, this.col);
+ }
+ set formulaR1C1(formula: string | undefined) { this.setFormula(fromR1C1(formula as string, this.row, this.col)); }
  get formulaUndecoded(): boolean | undefined { return this.snapshot.formulaUndecoded; }
  get style() { return this.document.workbook.xfs[this.xf]; }
  /** Changes only the given formatting, reusing or adding format records. */
@@ -185,6 +196,10 @@ export class XlsSheetNode {
   this.document.setCells(this.index, [{ row, col, formula, value }]);
   return new XlsCellNode(this.document, this.index, row, col);
  }
+ /** Writes a formula in R1C1 notation. The same text gives matching formulas in every cell it is written to. */
+ setFormulaR1C1(row: number, col: number, formula: string, value?: XlsCellValue): XlsCellNode {
+  return this.setFormula(row, col, fromR1C1(formula, row, col), value);
+ }
  /** Sets many cells as one revision; either all are written or none. */
  setCells(cells: readonly XlsCellInput[]): void { this.document.setCells(this.index, cells); }
  /** Enters one array formula over a range. `values` are optional cached results by row. */
@@ -248,6 +263,15 @@ export class XlsSheetNode {
   * of the table keep their old results until then. Tables that share a cache change together.
   */
  updatePivotTable(name: string, change: XlsPivotTableInput): void { this.document.updatePivotTable(this.index, name, change); }
+ /** Reads the source cells again and rebuilds the table, with all others that share its data. */
+ refreshPivotTable(name: string): void { this.document.editPivots((editor) => editor.refresh(this.index, name)); }
+ /** Creates a pivot table on cells with a header row. The cells it fills must be empty. */
+ addPivotTable(input: XlsNewPivotTableInput): void {
+  const copy = structuredClone(input);
+  this.document.editPivots((editor) => editor.add(this.index, copy));
+ }
+ /** Removes a pivot table and its cells. */
+ removePivotTable(name: string): void { this.document.editPivots((editor) => editor.remove(this.index, name)); }
 }
 
 /** Parts that one change of a drawing can touch: a member moves its group, a shape its connectors. */
@@ -255,8 +279,8 @@ const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'controls' | 'oleObj
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls and embedded objects', 'sources of pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Linked objects and ActiveX controls can be moved, copied and removed, not created', 'Pivot tables can only get another source; Excel refreshes them']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls and embedded objects', 'creating, changing, refreshing and removing pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Linked objects and ActiveX controls can be moved, copied and removed, not created', 'Pivot tables on consolidated ranges, or with calculated items in several fields or beside groups, are preserved but not rebuilt']),
  });
 /** Excel document. BIFF8 files are editable, Excel 5.0/95 files only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
 export class XlsDocument extends Ole2DocumentBase {
@@ -403,7 +427,7 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /**
   * Rewrites an Excel 5.0/95 workbook as an Excel 97-2003 one, so that it can be edited. Returns
-  * what the new file does not have, such as drawings, charts and macros; an empty list means
+  * what the new file does not have, such as VBA macros and damaged objects; an empty list means
   * that everything this package reads was kept. A workbook that needs no upgrade is not changed.
   */
  upgradeToBiff8(): string[] {
@@ -421,12 +445,24 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** @internal */
  updatePivotTable(sheetIndex: number, name: string, change: XlsPivotTableInput): void {
+  const wanted = structuredClone(change);
+  if (rebuildsPivot(wanted)) return this.editPivots(editor => editor.update(sheetIndex, name, wanted));
   this.#exclusive(() => {
    const input = structuredClone(change), path = (stream: string) => ['_SX_DB_CUR', stream];
    let cache: { stream: string; bytes: Uint8Array } | undefined;
    this.#edit({ pivots: true }, false, editor => {
     cache = editPivotTable(this.#model, editor.stream.globals, editor.sheet(sheetIndex).records, name, input, stream => readCompoundFileStream(this.getBytes(), path(stream)));
    }, undefined, bytes => replaceCompoundFileStream(bytes, path(cache!.stream), cache!.bytes));
+  });
+ }
+ /** @internal */
+ editPivots(run: (editor: PivotEditor) => void): void {
+  this.#exclusive(() => {
+   let pivots: PivotEditor | undefined;
+   this.#edit({ pivots: true, cells: (tab, row, col) => pivots?.changes.cells.has(`${tab},${row},${col}`) ?? false }, true, editor => {
+    pivots = new PivotEditor(editor, this.#model, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream]), new Date());
+    run(pivots);
+   }, undefined, bytes => storeStreams(bytes, '_SX_DB_CUR', pivots!.changes.streams));
   });
  }
  #checkWritable(): void {
@@ -614,9 +650,25 @@ export class XlsDocument extends Ole2DocumentBase {
  setExternalCells(path: string, sheet: string, cells: readonly XlsExternalCell[]): void {
   this.#exclusive(() => { const copy = cells.map(cell => ({ ...cell })); this.#edit({ externalCells: true }, true, editor => setExternalCells(editor.stream.globals, path, sheet, copy)); });
  }
+ /**
+  * Adds a name of another workbook, so that formulas can use it as `[Book.xls]Sheet1!Name`, or as `Book.xls!Name`
+  * for a name of the whole workbook. `refersTo` is its range, such as `Sheet1!$A$1:$B$9`; give `sheet` when the
+  * name belongs to that sheet only. Its values come from `setExternalCells`.
+  */
+ setExternalName(path: string, name: string, refersTo: string, options: { sheet?: string } = {}): void {
+  this.#exclusive(() => {
+   const target = externalRange(name, refersTo);
+   const { sheet } = options;
+   this.#edit({ externalCells: true }, true, editor => setExternalName(editor.stream.globals, path, { name, sheet, refersTo: target }));
+  });
+ }
  /** Removes a defined name that no formula uses. */
  removeName(name: string, options: { sheet?: number } = {}): void {
   this.#exclusive(() => { const { sheet } = options; this.#edit({ names: true }, false, editor => editor.references.remove(name, sheet)); });
+ }
+ /** Turns the calculation of circular references on or off, for Excel and `recalculate`. The settings are in `workbook.calculation`. */
+ setIteration(settings: XlsIterationInput): void {
+  this.#exclusive(() => { const copy = { ...settings }; this.#edit({ calculation: true }, true, editor => { setIteration(editor.stream, copy); editor.recalculate(); }); });
  }
  /**
   * Calculates every formula and stores the results. Formulas it cannot calculate, and those that
@@ -627,7 +679,7 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#exclusive(() => {
    const touched = this.#model.sheets.map(() => new Set<number>()), before = this.#model;
    this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c) }, true,
-    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }); },
+    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream])); },
     next => next.sheets.every((sheet, i) => {
      const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));
      return sheet.cells.every(c => { const o = old.get(c.row * 256 + c.col); return o !== undefined && o.xf === c.xf && o.formula === c.formula && o.formulaUndecoded === c.formulaUndecoded; });

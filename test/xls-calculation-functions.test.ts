@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+import { createXls, parseXls, type XlsCellValue, type XlsFunctionCall } from '../src/index.js';
+
+/** Results of formulas in the first column of a new workbook. */
+function results(formulas: readonly string[], options: Parameters<ReturnType<typeof createXls>['recalculate']>[0] = {}) {
+	const document = createXls();
+	const sheet = document.sheets[0]!;
+	formulas.forEach((formula, row) => sheet.setFormula(row, 0, formula));
+	const { uncalculated } = document.recalculate(options);
+	return { document, sheet, uncalculated, values: formulas.map((_, row) => sheet.cell(row, 0).value) };
+}
+
+describe('GETPIVOTDATA', () => {
+	it('reads the cell of a pivot table that shows a result', () => {
+		const document = createXls();
+		const data = document.sheets[0]!;
+		const rows: XlsCellValue[][] = [['Area', 'Item', 'Units'], ['East', 'Tea', 3], ['West', 'Tea', 4], ['West', 'Milk', 5], ['West', 7, 6], ['North', 'Milk', null]];
+		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		const source = { sheet: data.name, range: { firstRow: 0, lastRow: 5, firstCol: 0, lastCol: 2 } };
+		const sheet = document.addSheet('P');
+		sheet.addPivotTable({ name: 'A', row: 3, col: 0, source, rows: ['Area', 'Item'], values: [{ field: 'Units' }, { field: 'Units', function: 'max' }] });
+		sheet.addPivotTable({ name: 'B', row: 3, col: 6, source, rows: ['Area'], pages: [{ field: 'Item', item: 'Tea' }], values: [{ field: 'Units' }] });
+		const get = (args: string): string => `GETPIVOTDATA(${args})`;
+		const formulas: [string, XlsCellValue | undefined][] = [
+			[get('"Sum of Units",P!A4'), 18],
+			[get('"max of units",P!A4'), 6],
+			[get('"Units",P!B6,"Area","west"'), 15],
+			[get('"Units",P!A4,"Item","Tea","Area","East"'), 3],
+			[get('"Units",P!A4,"Area","West","Item",7'), 6],
+			[get('"Max of Units",P!A4,"Area","West"'), 6],
+			// The table shows no total of one item over all areas.
+			[get('"Units",P!A4,"Item","Tea"'), { error: '#REF!' }],
+			[get('"Units",P!A4,"Area","South"'), { error: '#REF!' }],
+			[get('"Units",P!A1'), { error: '#REF!' }],
+			[get('"Units",P!G4,"Area","West","Item","Tea"'), 4],
+			[get('"Units",P!G4,"Item","Milk"'), { error: '#REF!' }],
+			[get('"Units",P!G4'), 7],
+			[get('"Units",P!H2'), 7],
+			[get('"Units",P!A4,"Area","North"'), 0],
+		];
+		formulas.forEach(([formula], row) => data.setFormula(row, 5, formula));
+		expect(document.recalculate().uncalculated).toEqual([]);
+		expect(formulas.map(([formula], row) => [formula, data.cell(row, 5).value])).toEqual(formulas);
+	});
+});
+
+describe('Bessel functions', () => {
+	it('agree with published values and with Excel as far as it is exact', () => {
+		// Abramowitz and Stegun, tables 9.1, 9.2 and 9.8 to 9.11.
+		const cases: [string, number][] = [
+			['BESSELJ(2,0)', 0.223890779141236],
+			['BESSELJ(8,1)', 0.234636346853915],
+			['BESSELJ(-8,1)', -0.234636346853915],
+			['BESSELJ(10,10)', 0.207486106633359],
+			['BESSELJ(0,0)', 1],
+			['BESSELY(2,0)', 0.510375672649745],
+			['BESSELY(2,1)', -0.107032431540938],
+			['BESSELY(0.1,1)', -6.4589510947020265],
+			['BESSELI(1,0)', 1.26606587775201],
+			['BESSELI(1.5,1)', 0.981666428577908],
+			['BESSELI(-1.5,1)', -0.981666428577908],
+			['BESSELK(1,0)', 0.421024438240708],
+			['BESSELK(1.5,1)', 0.277387800456844],
+		];
+		const { values, uncalculated } = results(cases.map(([formula]) => formula));
+		expect(uncalculated).toEqual([]);
+		values.forEach((value, i) => expect([cases[i]![0], Math.abs((value as number) / cases[i]![1] - 1) < 1e-13]).toEqual([cases[i]![0], true]));
+		expect(results(['BESSELY(0,1)', 'BESSELK(-1,1)', 'BESSELJ(1,-1)']).values).toEqual(Array(3).fill({ error: '#NUM!' }));
+	});
+});
+
+describe('criteria that are formulas', () => {
+	const rows: XlsCellValue[][] = [
+		['Tree', 'Height', 'Age', 'Yield'],
+		['Apple', 18, 20, 14],
+		['Pear', 12, 12, 10],
+		['Cherry', 13, 14, 9],
+		['Apple', 14, 15, 10],
+		['Pear', 9, 8, 8],
+		['Apple', 8, 9, 6],
+		['Plum', null, 3, 'n/a'],
+	];
+	it('are calculated for every record, as in Excel', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		sheet.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		sheet.setCell(1, 25, 1);
+		// Number of records and sum of Age that Excel 16 returns.
+		const cases: [string, number, number][] = [
+			['B2>12', 3, 49],
+			['$B$2>12', 7, 81],
+			['AND(B2>10,C2<15)', 2, 26],
+			['B2>AVERAGE($B$2:$B$8)', 3, 49],
+			['B2>AVERAGE(B2:B8)', 5, 69],
+			['C2>C1', 3, 38],
+			['B2/0>1', 0, 0],
+			['"TRUE"', 7, 81],
+			['"x"', 0, 0],
+			['B2:B8>12', 0, 0],
+			['COUNTIF($A$2:A2,A2)=1', 4, 49],
+			['INDIRECT("B2")>12', 7, 81],
+			['ISBLANK(B2)', 1, 3],
+			// References to cells beside the records do not work.
+			['Z2>0', 0, 0],
+			['TYPE(Z2)', 7, 81],
+			['$Z$2', 7, 81],
+			['B1="Height"', 0, 0],
+		];
+		cases.forEach(([formula], i) => {
+			const row = 20 + i * 3;
+			sheet.setCells([
+				{ row, col: 0, value: 'Rule' },
+				{ row: row + 1, col: 0, formula },
+				{ row, col: 5, formula: `DCOUNTA(A1:D8,"Tree",A${row + 1}:A${row + 2})` },
+				{ row, col: 6, formula: `DSUM(A1:D8,"Age",A${row + 1}:A${row + 2})` },
+			]);
+		});
+		expect(document.recalculate().uncalculated).toEqual([]);
+		expect(cases.map(([formula], i) => [formula, sheet.cell(20 + i * 3, 5).value, sheet.cell(20 + i * 3, 6).value])).toEqual(cases);
+	});
+});
+
+describe('arrays that spill in later versions', () => {
+	it('are held in array formulas of a fixed size', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		sheet.setCells([3, 1, 2, 3].map((value, row) => ({ row, col: 0, value })));
+		sheet.setArrayFormula({ firstRow: 0, lastRow: 3, firstCol: 2, lastCol: 2 }, 'SORT(UNIQUE(A1:A4),1,-1)');
+		sheet.setFormula(5, 0, 'SUM(C1#)+ROWS(C1#)');
+		sheet.setFormula(6, 0, 'IFERROR(FILTER(A1:A4,A1:A4>9),"none")');
+		sheet.setFormula(7, 0, 'FILTER(A1:A4,A1:A4>9)');
+		const check = (item: typeof document): void => {
+			const cells = item.sheets[0]!;
+			expect([0, 1, 2, 3].map((row) => cells.cell(row, 2).value)).toEqual([3, 2, 1, { error: '#N/A' }]);
+			expect(cells.cell(5, 0).formula).toBe('SUM(C1#)+ROWS(C1#)');
+			expect(cells.cell(0, 2).formula).toBe('SORT(UNIQUE(A1:A4),1,-1)');
+			// #CALC! in Excel, which stores it as #VALUE!.
+			expect([6, 7].map((row) => cells.cell(row, 0).value)).toEqual(['none', { error: '#VALUE!' }]);
+		};
+		expect(document.recalculate().uncalculated).toEqual([]);
+		expect(sheet.cell(5, 0).value).toEqual({ error: '#N/A' });
+		check(document);
+		check(parseXls(document.serialize()));
+	});
+});
+
+describe('results from outside the workbook', () => {
+	it('runs the example of the Excel guide', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		sheet.setFormula(0, 0, 'A2+1');
+		sheet.setFormula(1, 0, 'MIN(A1,50)');
+		sheet.setFormula(2, 0, 'LEN(WEBSERVICE("https://example.com/"))');
+		const pages = new Map([['https://example.com/', '<html/>']]);
+		document.setIteration({ iterate: true, maxIterations: 100, maxChange: 0.001 });
+		const { uncalculated: left } = document.recalculate({
+			resolver: ({ name, args }) => (name === 'WEBSERVICE' ? pages.get(String(args[0])) : undefined),
+		});
+		expect(left).toEqual([]);
+		expect([0, 1, 2].map((row) => sheet.cell(row, 0).value)).toEqual([51, 50, 7]);
+	});
+
+	it('come from the resolver of the caller', () => {
+		const calls: XlsFunctionCall[] = [];
+		const resolver = (call: XlsFunctionCall): XlsCellValue | XlsCellValue[][] | undefined => {
+			calls.push(call);
+			if (call.name === 'WEBSERVICE') return '<r><a>5</a><a>7</a></r>';
+			if (call.name === 'CUBEVALUE') return { error: '#N/A' };
+			if (call.name === 'RTD') return [[1, 2]];
+			return undefined;
+		};
+		const { document, sheet, uncalculated, values } = results(
+			['SUMPRODUCT(FILTERXML(WEBSERVICE("https://example.com/"),"//a"))', 'CUBEVALUE("c","[m]")', 'RTD("server",,"topic",A1)', 'INFO("directory")', 'INFO("release")'],
+			{ resolver },
+		);
+		expect(values).toEqual([12, { error: '#N/A' }, 1, 0, '16.0']);
+		expect(uncalculated).toEqual([{ sheet: 0, row: 3, col: 0, reason: 'computer-information' }]);
+		expect(calls.find((call) => call.name === 'RTD')).toEqual({ name: 'RTD', args: ['server', null, 'topic', 12], sheet: 0, row: 2, col: 0 });
+		sheet.setCell(3, 0, null);
+		expect(document.recalculate().uncalculated.map((item) => item.reason)).toContain('function-not-supported: WEBSERVICE');
+		for (const bad of [Number.NaN, [[1], [1, 2]], [], { error: '#OTHER!' }, 'x'.repeat(40000), () => 1])
+			expect(() => document.recalculate({ resolver: () => bad as unknown as XlsCellValue })).toThrow('invalid-resolver-result');
+	});
+});

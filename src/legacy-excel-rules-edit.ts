@@ -7,6 +7,7 @@
  */
 import { compileFormula } from './legacy-excel-formula-compile.js';
 import { inRange } from './legacy-excel-cell-table.js';
+import { buildPreset, type PresetRule } from './legacy-excel-condition-presets.js';
 import { topParameters, writeVisuals } from './legacy-excel-condition-visuals.js';
 import { insertTail, replaceTail } from './legacy-excel-layout-edit.js';
 import {
@@ -209,6 +210,7 @@ function ruleFormula(
 		kind,
 		row: ranges[0]!.firstRow,
 		col: ranges[0]!.firstCol,
+		sheet: editor.references.sheetNames()[tab],
 	});
 	if (extra.length) refuse('rule-formula-not-supported');
 	return rgce;
@@ -353,6 +355,10 @@ export type XlsConditionalRuleInput = Pick<
 	| 'dataBar'
 	| 'iconSet'
 	| 'top10'
+	| 'preset'
+	| 'standardDeviations'
+	| 'text'
+	| 'textMatch'
 > & {
 	/** For `cellIs`, `expression` and `top10`; the other types have no style. */
 	style?: XlsDifferentialStyle;
@@ -515,7 +521,9 @@ export function addConditionalFormat(
 	const group = [rec(modern ? CONDFMT12 : CONDFMT, sqref(head, area).done())];
 	const details: XlsRec[] = [];
 	let next = highestPriority(editor, tab);
-	rules.forEach((rule, index) => {
+	rules.forEach((input, index) => {
+		const preset = presetRule(input, area);
+		const rule = preset ? { ...input, formula1: preset.formula } : input;
 		const cellIs = rule.type === 'cellIs';
 		const operator = cellIs ? XLS_COMPARISONS.indexOf(rule.operator ?? 'equal') + 1 : 0;
 		const type = CONDITION_TYPES.indexOf(rule.type) + 1;
@@ -542,7 +550,8 @@ export function addConditionalFormat(
 						})
 					: new Uint8Array();
 			const parameters = new Uint8Array(16);
-			if (rule.top10 && type === 5) parameters.set(topParameters(rule.top10));
+			if (preset) parameters.set(preset.parameters);
+			else if (rule.top10 && type === 5) parameters.set(topParameters(rule.top10));
 			const { data } = rec(
 				CF12,
 				new ByteWriter()
@@ -558,7 +567,7 @@ export function addConditionalFormat(
 					.u16(0)
 					.u8(stop)
 					.u16(priority)
-					.u16(TEMPLATES[type - 1]!)
+					.u16(preset?.template ?? TEMPLATES[type - 1]!)
 					.u8(16)
 					.bytes(parameters)
 					.bytes(settings)
@@ -588,18 +597,32 @@ export function addConditionalFormat(
 			.u16(id)
 			.u16(index)
 			.u8(operator)
-			.u8(cellIs ? 0 : 1)
+			.u8(preset?.template ?? (cellIs ? 0 : 1))
 			.u16(priority)
 			.u8(stop)
 			.u8(full.length ? 1 : 0);
 		if (full.length) out.bytes(extendedStyle(style));
-		details.push(rec(CFEX, out.u8(16).bytes(new Uint8Array(16)).done()));
+		details.push(rec(CFEX, out.u8(16).bytes(preset?.parameters ?? new Uint8Array(16)).done()));
 	});
 	// `CFEX` records follow every group of the sheet.
 	const firstDetail = sheet.records.indexOf(editor.records(tab, CFEX)[0]!);
 	if (firstDetail >= 0) sheet.records.splice(firstDetail, 0, ...group);
 	else insertTail(sheet, CONDFMT, group);
 	insertTail(sheet, CFEX, details);
+}
+
+/** Formula and settings of a rule with a name; its `formula1` is always made anew. */
+function presetRule(
+	rule: XlsConditionalRuleInput,
+	ranges: readonly XlsRange[],
+): PresetRule | undefined {
+	if (typeof rule !== 'object' || rule === null) refuse('invalid-rule');
+	if (rule.preset === undefined) {
+		if ((rule.standardDeviations ?? rule.text ?? rule.textMatch) !== undefined) refuse('invalid-rule');
+		return undefined;
+	}
+	if (rule.type !== 'expression' || rule.formula2 !== undefined) refuse('invalid-rule');
+	return buildPreset(rule, ranges);
 }
 
 function highestPriority(editor: XlsWorkbookEditor, tab: number): number {

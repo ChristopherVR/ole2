@@ -5,7 +5,7 @@
  * @module legacy-excel-calc-format
  */
 import { lastSerial, serialToDate } from './legacy-excel-calc-dates.js';
-import { E, generalText, round15, XlsUncalculated } from './legacy-excel-calc-values.js';
+import { E, generalText, round15, roundTo, XlsUncalculated } from './legacy-excel-calc-values.js';
 
 type Token =
 	| { type: 'digit'; char: '0' | '#' | '?' }
@@ -190,7 +190,8 @@ function place(tokens: readonly Token[], digits: string, thousands: boolean): st
 	return (slots ? '' : left) + [...out.join('')].reverse().join('');
 }
 
-function fraction(tokens: readonly Token[], value: number): string {
+/** Placeholders of a fraction and the closest fraction they can show. */
+function split(tokens: readonly Token[], value: number) {
 	const slash = tokens.findIndex((token) => token.type === 'slash');
 	// Numerator: the run of placeholders before the slash.
 	let start = slash;
@@ -220,6 +221,13 @@ function fraction(tokens: readonly Token[], value: number): string {
 		bottom = Number(fixed);
 		top = Math.floor(round15(rest * bottom) + 0.5);
 	} else [top, bottom] = approximate(rest, 10 ** Math.min(below.length, 7) - 1);
+	return { slash, above, below, head, mixed, fixed, whole, top, bottom };
+}
+
+function fraction(tokens: readonly Token[], value: number): string {
+	const parts = split(tokens, value);
+	const { slash, above, below, head, mixed, fixed, whole, bottom } = parts;
+	let { top } = parts;
 	let shown = whole;
 	if (mixed && top === bottom) [shown, top] = [whole + 1, 0];
 	if (!mixed && fixed && top > 99999) throw E.VALUE;
@@ -483,6 +491,40 @@ export function formatValue(value: number | string, format: string, date1904: bo
 	}
 	return section.kind === 'number' && !/[1-9]/.test(numberOnly(section, size)) ? text : `-${text}`;
 }
+/**
+ * A value rounded to what its number format shows, for workbooks that calculate with
+ * "precision as displayed". Excel picks the section by the sign and ignores conditions.
+ */
+export function displayedValue(value: number, format: string): number {
+	const sections = parse(format).filter((item, i) => i < 3 && item.kind !== 'text');
+	const section = sections[value < 0 && sections.length > 1 ? 1 : 0];
+	if (!section || section.kind !== 'number' || value === 0) return value;
+	const { tokens } = section;
+	const digitAt = tokens.flatMap((token, i) => (token.type === 'digit' ? [i] : []));
+	// An empty section rounds to a whole number; one with only text leaves the value alone.
+	if (!digitAt.length && tokens.length) return value;
+	const point = tokens.findIndex((token) => token.type === 'point');
+	const percent = tokens.filter((token) => token.type === 'percent').length;
+	const count = (from: number, to: number): number => digitAt.filter((i) => i > from && i < to).length;
+	const slash = tokens.findIndex((token) => token.type === 'slash');
+	if (slash >= 0) {
+		const { whole, top, bottom } = split(tokens, Math.abs(value) * 100 ** percent);
+		return (Math.sign(value) * (whole + top / bottom)) / 100 ** percent;
+	}
+	const exponent = tokens.findIndex((token) => token.type === 'exponent');
+	if (exponent >= 0) return Number(value.toPrecision(15)) === 0 ? 0 : significant(value, 1 + (point < 0 ? 0 : count(point, exponent)));
+	const lastDigit = digitAt.at(-1) ?? 0;
+	const lastWhole = digitAt.filter((i) => point < 0 || i < point).at(-1) ?? -1;
+	const scale = tokens.filter((token, i) => token.type === 'comma' && i > lastWhole && (point < 0 || i < point || i > lastDigit)).length;
+	const places = (point < 0 ? 0 : count(point, tokens.length)) + 2 * percent - 3 * scale;
+	return places > 15 ? value : roundTo(value, places);
+}
+
+function significant(value: number, digits: number): number {
+	const exponent = Number(value.toExponential(14).split('e')[1]);
+	return roundTo(value, digits - 1 - exponent);
+}
+
 /** Digits a section shows, without its literal text. */
 function numberOnly(section: Section, value: number): string {
 	if (!section.tokens.some((token) => token.type === 'digit')) return '1';

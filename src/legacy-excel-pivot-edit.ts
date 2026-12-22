@@ -1,0 +1,829 @@
+/**
+ * Creates, changes, refreshes and removes pivot tables. Every table of a cache is
+ * rebuilt together from the source cells, as Excel does when it refreshes one.
+ *
+ * @module legacy-excel-pivot-edit
+ */
+import { calculatedNameRange } from './legacy-excel-calculate.js';
+import { XlsFormulaError, parseFormula } from './legacy-excel-formula-parse.js';
+import { XlsDrawing } from './legacy-excel-drawing.js';
+import { addDropDown } from './legacy-excel-drop-down.js';
+import { removeObject } from './legacy-excel-shape-edit.js';
+import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
+import { itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
+import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
+import {
+	ALL_ITEMS,
+	dropRules,
+	FIELD_BITS,
+	NEXT,
+	PREVIOUS,
+	readPivotView,
+	VALUES,
+	viewRanges,
+	writePivotView,
+	type PivotView,
+	type ViewField,
+} from './legacy-excel-pivot-view.js';
+import { PIVOT_FUNCTIONS, PIVOT_SHOW, sourceRecord, type PivotStreams, type XlsPivotTableInput } from './legacy-excel-pivots.js';
+import { ByteWriter, needsWide, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
+import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import type {
+	XlsCellValue,
+	XlsPivotFieldInput,
+	XlsPivotFunction,
+	XlsPivotValueInput,
+	XlsRange,
+	XlsWorkbook,
+} from './legacy-excel-workbook-types.js';
+
+const STREAM_ID = 0x00d5;
+const RANGE = 0x0051;
+const NAMED = 0x0052;
+const REFRESH = 0x04;
+const LINE = { style: 'thin', color: { rgb: 'ABABAB' } } as const;
+const EDGES = {
+	line: LINE,
+	white: { style: 'thin', color: { rgb: 'FFFFFF' } },
+	auto: { style: 'thin', color: { index: 65 } },
+	none: null,
+} as const;
+/** Fields allowed on every axis, subtotals above, ten items for a "top" filter. */
+const FIELD_FLAGS = 0x0a80141e;
+const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+const hex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g)!, (pair) => parseInt(pair, 16));
+
+interface Cache {
+	/** Position of `SXStreamID` in the globals. */
+	at: number;
+	stream: number;
+	/** Position of the record that names the source, or -1. */
+	source: number;
+}
+
+interface Table {
+	tab: number;
+	records: XlsRec[];
+	start: number;
+	end: number;
+	view: PivotView;
+}
+
+export interface PivotChanges {
+	/** Cells that belong to a table before or after the edit, as `tab,row,col`. */
+	cells: Set<string>;
+	/** Cache streams to store, or to delete when undefined. */
+	streams: Map<string, Uint8Array | undefined>;
+}
+
+const streamName = (id: number): string => id.toString(16).toUpperCase().padStart(4, '0');
+
+/** Date formats have a day, month, year or time letter outside quotes and brackets. */
+const isDateFormat = (code: string): boolean =>
+	/[dmyhs]/i.test(code.replace(/"[^"]*"|\\.|_.|\*.|\[(?!h+\]|m+\]|s+\])[^\]]*\]/gi, '').replace(/general|e[+-]/gi, ''));
+
+export class PivotEditor {
+	readonly changes: PivotChanges = { cells: new Set(), streams: new Map() };
+	readonly #formats = new Map<string, number>();
+
+	constructor(
+		private readonly editor: XlsWorkbookEditor,
+		private readonly workbook: XlsWorkbook,
+		private readonly streams: PivotStreams,
+		private readonly now: Date,
+	) {}
+
+	#caches(): Cache[] {
+		const { globals } = this.editor.stream;
+		return globals.flatMap(({ op, data }, at) => {
+			if (op !== STREAM_ID || data.length < 2) return [];
+			const next = globals[at + 2]?.op ?? 0;
+			return [{ at, stream: viewOf(data).getUint16(0, true), source: [RANGE, NAMED].includes(next) ? at + 2 : -1 }];
+		});
+	}
+
+	#tables(): Table[] {
+		return this.workbook.sheets.flatMap((sheet, tab) => {
+			if (sheet.kind !== 'worksheet' || !sheet.pivotTables?.length) return [];
+			const { records } = this.editor.sheet(tab);
+			return viewRanges(records).map(({ start, end }) => ({
+				tab,
+				records,
+				start,
+				end,
+				view: readPivotView(records.slice(start, end)),
+			}));
+		});
+	}
+
+	#find(tab: number, name: string): Table {
+		if (typeof name !== 'string') refuse('pivot-table-not-found');
+		return this.#tables().find((item) => item.tab === tab && same(item.view.name, name)) ?? refuse('pivot-table-not-found');
+	}
+
+	/** Header texts and values of the source cells. */
+	#source(record: XlsRec): { names: string[]; rows: PivotItem[][] } {
+		const { sheet: name, range } = this.#sourceRange(record);
+		const sheet = this.workbook.sheets.find((item) => item.kind === 'worksheet' && same(item.name, name));
+		if (!sheet) return refuse('sheet-not-found');
+		const { firstRow, lastRow, firstCol, lastCol } = range;
+		if (lastRow <= firstRow) refuse('invalid-range');
+		const width = lastCol - firstCol + 1;
+		// A reference to whole columns ends with the last row that has a value.
+		const cells = sheet.cells.filter(
+			({ row, col, value }) => value !== null && row >= firstRow && row <= lastRow && col >= firstCol && col <= lastCol,
+		);
+		const end = cells.reduce((max, { row }) => Math.max(max, row), firstRow);
+		const blank = (): PivotItem[] => new Array<PivotItem>(width).fill(null);
+		const height = lastRow === 65535 ? Math.min(lastRow, end + 1) - firstRow : lastRow - firstRow;
+		const rows = Array.from({ length: height }, blank);
+		const names = new Array<string>(width).fill('');
+		const shift = this.workbook.date1904 ? 1462 : 0;
+		const dated = new Map<number, boolean>();
+		for (const { row, col, xf, value } of cells) {
+			if (row === firstRow) {
+				names[col - firstCol] = typeof value === 'object' && value ? value.error : String(value);
+				continue;
+			}
+			let date = dated.get(xf);
+			if (date === undefined) dated.set(xf, (date = isDateFormat(this.workbook.xfs[xf]?.numFmt ?? '')));
+			const line = rows[row - firstRow - 1];
+			if (!line) continue;
+			if (typeof value === 'number' && date && value + shift >= 0 && value + shift < 2958466)
+				line[col - firstCol] = { date: value + shift };
+			else line[col - firstCol] = value;
+		}
+		if (names.some((item) => !item)) refuse('pivot-header-missing');
+		const taken = new Set<string>();
+		const unique = names.map((item) => {
+			const base = item.slice(0, 255);
+			let next = base;
+			for (let i = 2; taken.has(next.toLowerCase()); i++) next = `${base}${i}`;
+			taken.add(next.toLowerCase());
+			return next;
+		});
+		return { names: unique, rows };
+	}
+
+	/** Values of the source; those in the cache when this package cannot read the source and nobody asked to. */
+	#rows({ source }: Cache, old: PivotCacheData, stored: boolean): { names: string[]; rows: PivotItem[][]; kept?: boolean } {
+		try {
+			if (source < 0) refuse('pivot-source-not-supported');
+			return this.#source(this.editor.stream.globals[source]!);
+		} catch (error) {
+			const outside = error instanceof XlsRefusal && error.reason === 'pivot-source-not-supported';
+			// Worksheets of other workbooks and external queries; not consolidated ranges and scenarios.
+			if (!outside || !stored || ![1, 2].includes(old.source) || !old.records.length) throw error;
+			const fields = old.fields.slice(0, old.own);
+			return {
+				kept: true,
+				names: fields.map(({ name }) => name),
+				rows: old.records.map((record) => fields.map((_, field) => recordValue(old, record, field))),
+			};
+		}
+	}
+
+	#sourceRange({ op, data }: XlsRec): { sheet: string; range: XlsRange } {
+		const text = (at: number, length: number): string => {
+			const wide = (data[at]! & 1) !== 0;
+			let out = '';
+			for (let i = 0; i < length; i++)
+				out += String.fromCharCode(wide ? data[at + 1 + i * 2]! | (data[at + 2 + i * 2]! << 8) : data[at + 1 + i]!);
+			return out;
+		};
+		const view = viewOf(data);
+		if (op === RANGE) {
+			const file = text(8, view.getUint16(6, true));
+			if (file[0] !== '\u0002') refuse('pivot-source-not-supported');
+			const [firstRow, lastRow] = [view.getUint16(0, true), view.getUint16(2, true)];
+			return { sheet: file.slice(1), range: { firstRow, lastRow, firstCol: data[4]!, lastCol: data[5]! } };
+		}
+		const name = text(2, view.getUint16(0, true));
+		const known = this.workbook.names.find((item) => item.localSheet === undefined && same(item.name, name));
+		if (!known?.formula) refuse('name-not-found');
+		try {
+			const node = parseFormula(known.formula);
+			if (node.type === 'ref' && node.sheets && !node.sheets.book && node.sheets.first === node.sheets.last) {
+				const { first, last = first } = node;
+				const range = { firstRow: first.row, lastRow: last.row, firstCol: first.col, lastCol: last.col };
+				return { sheet: node.sheets.first, range };
+			}
+		} catch (error) {
+			if (!(error instanceof XlsFormulaError)) throw error;
+		}
+		// A name that is calculated, for example with OFFSET.
+		const found = calculatedNameRange(this.editor, this.workbook, name);
+		if (!found) return refuse('pivot-source-not-supported');
+		return { sheet: this.workbook.sheets[found.tab]!.name, range: found.range };
+	}
+
+	/** Read the source of a cache again and rebuild all tables that use it. */
+	refresh(tab: number, name: string): void {
+		const table = this.#find(tab, name);
+		this.#rebuild(table.view.cache, this.#tables(), {});
+	}
+
+	update(tab: number, name: string, input: XlsPivotTableInput): void {
+		const tables = this.#tables();
+		const table = tables.find((item) => item.tab === tab && same(item.view.name, name)) ?? refuse('pivot-table-not-found');
+		const cache = this.#caches()[table.view.cache] ?? refuse('pivot-cache-not-supported');
+		if (input.source) {
+			if (cache.source < 0) refuse('pivot-source-not-supported');
+			const { op, data } = sourceRecord(this.workbook, input.source);
+			this.editor.stream.globals[cache.source] = rec(op, data);
+		}
+		this.#rebuild(table.view.cache, tables, { table, input });
+	}
+
+	add(tab: number, input: XlsPivotTableInput & { name: string; source: NonNullable<XlsPivotTableInput['source']>; row: number; col: number }): void {
+		const { name, row, col } = input;
+		if (typeof name !== 'string' || !name || name.length > 255) refuse('invalid-pivot-table-name');
+		const records = this.editor.sheet(tab).records;
+		const tables = this.#tables();
+		if (tables.some((item) => item.tab === tab && same(item.view.name, name))) refuse('pivot-table-name-in-use');
+		if (![row, col].every(Number.isInteger) || row < 0 || col < 0 || row > 65535 || col > 255) refuse('invalid-cell-coordinate');
+		const { op, data } = sourceRecord(this.workbook, input.source);
+		const { names } = this.#source(rec(op, data));
+		const caches = this.#caches();
+		const stream = caches.reduce((max, item) => Math.max(max, item.stream), 0) + 1;
+		if (stream > 0xffff) refuse('pivot-cache-limit');
+		const { globals } = this.editor.stream;
+		let at = globals.findIndex((record) => [0x00b8, 0x01a9, 0x0160, 0x0085].includes(record.op));
+		if (caches.length) {
+			at = caches.at(-1)!.at + 1;
+			while ([0x00e3, RANGE, NAMED, 0x01b5, 0x00cd, 0x00dc, 0x0864, 0x003c, 0x00d0, 0x00d1].includes(globals[at]!.op)) at++;
+		}
+		if (at < 0) refuse('malformed-records');
+		const id = new ByteWriter().u16(stream).done();
+		globals.splice(at, 0, rec(STREAM_ID, id), rec(0x00e3, hex('0100')), rec(op, data), ...cacheTail(stream));
+		const view: PivotView = {
+			name,
+			cache: caches.length,
+			row,
+			col,
+			lastRow: row,
+			lastCol: col,
+			firstHead: 0,
+			firstData: 0,
+			firstDataCol: 0,
+			valuesAxis: 1,
+			valuesPosition: -1,
+			flags: 0x020b,
+			autoFormat: 1,
+			valuesCaption: 'Data',
+			fields: names.map(() => emptyField()),
+			rows: [],
+			columns: [],
+			pages: [],
+			values: [],
+			rowLines: [],
+			columnLines: [],
+			extra: emptyExtra(),
+			rest: viewTail(name),
+		};
+		const last = viewRanges(records).at(-1)?.end;
+		const before = records.findIndex((record) => [0x0050, 0x023e].includes(record.op));
+		const start = last ?? (before < 0 ? refuse('malformed-records') : before);
+		const table: Table = { tab, records, start, end: start, view };
+		this.#rebuild(view.cache, [...tables, table], { table, input, created: true });
+	}
+
+	remove(tab: number, name: string): void {
+		const table = this.#find(tab, name);
+		const { view, records, start, end } = table;
+		this.#clear(table);
+		records.splice(start, end - start);
+		for (const { object } of view.pages) this.#removeObject(tab, object);
+		if (this.editor.stream.substreams.some((sheet) => sheet.records.some((record) => record.op === 0x00b0 && viewOf(record.data).getUint16(14, true) === view.cache))) return;
+		const cache = this.#caches()[view.cache];
+		if (!cache) return;
+		const { globals } = this.editor.stream;
+		let to = cache.at + 1;
+		while (to < globals.length && [0x00e3, RANGE, NAMED, 0x01b5, 0x00cd, 0x00dc, 0x0864, 0x003c, 0x00d0, 0x00d1].includes(globals[to]!.op)) to++;
+		globals.splice(cache.at, to - cache.at);
+		this.changes.streams.set(streamName(cache.stream), undefined);
+		// Tables name their cache by position.
+		for (const sheet of this.editor.stream.substreams)
+			for (const record of sheet.records) {
+				if (record.op !== 0x00b0) continue;
+				const index = viewOf(record.data).getUint16(14, true);
+				if (index <= view.cache) continue;
+				record.data = new Uint8Array(record.data);
+				viewOf(record.data).setUint16(14, index - 1, true);
+			}
+	}
+
+	#rebuild(
+		index: number,
+		tables: readonly Table[],
+		{ table: target, input = {}, created = false }: { table?: Table; input?: XlsPivotTableInput; created?: boolean },
+	): void {
+		const cache = this.#caches()[index];
+		if (!cache) return refuse('pivot-cache-not-supported');
+		const stored = created ? undefined : this.streams(streamName(cache.stream));
+		if (!stored && !created) refuse('pivot-cache-not-supported');
+		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: 1, fields: [], own: 0, records: [] };
+		const { names, rows, kept } = this.#rows(cache, old, !created && !input.source && Object.keys(input).length > 0);
+		if (!rows.length) refuse('invalid-range');
+		const users = tables.filter((item) => item.view.cache === index);
+		const olds = users.map(({ view }) => structuredClone(view.pages));
+		let classic = false;
+		for (const item of users) {
+			if (item.view.rest.some((record) => isNewer(record))) {
+				if (input.classic !== true) refuse('pivot-version-not-supported');
+				item.view.rest = viewTail(item.view.name);
+				item.view.extra = emptyExtra();
+				classic = true;
+			}
+			if (!(item === target && created)) this.#clear(item);
+		}
+		if (!created && users.some(({ view }) => view.fields.length !== old.fields.length)) refuse('pivot-cache-not-supported');
+		const plan = planDerived(old, names, input);
+		const all = fieldNames(plan, names);
+		// Fields follow their header text to a new column.
+		if (created) target!.view.fields = all.map((_, i) => emptyField(plan.isCalculated(i)));
+		else for (const { view } of users) moveFields(view, old, all, plan);
+		const own = target && new Setup(target.view, all, plan);
+		own?.place(input);
+		const placed = new Set<number>(plan.bases);
+		for (const { view } of users)
+			for (const field of [...view.rows, ...view.columns, ...view.pages.map((page) => page.field)]) placed.add(field);
+		placed.delete(VALUES);
+		const next = cacheFrom(rows, names, new Set([...placed].filter((field) => field < names.length)), old);
+		plan.apply(next);
+		if (old.who !== undefined) next.who = old.who;
+		const refresh = input.refreshOnLoad;
+		if (refresh !== undefined) next.flags = refresh ? next.flags | REFRESH : next.flags & ~REFRESH;
+		for (const { view } of users) moveItems(view, old, next, all);
+		own?.items(input, next, (code) => this.editor.styles.numberFormat(code));
+		const now = this.now;
+		// The data is only as recent as its last refresh.
+		const age = kept && stored && stored.length > 4 ? viewOf(stored).getUint16(2, true) + 8 : 0;
+		const last = age && stored!.length >= age + 8 ? viewOf(stored!).getFloat64(age, true) : undefined;
+		const serial = last ?? (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
+		// Later tables are written first, so that positions in the records stay valid.
+		const drawn = users.map((item) => ({ item, cells: new PivotLayout(next, item.view, this.workbook.date1904).run() }));
+		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));
+		if (classic) {
+			const { globals } = this.editor.stream;
+			const from = cache.source + 1;
+			let to = from;
+			while (to < globals.length && [0x0864, 0x003c].includes(globals[to]!.op)) to++;
+			globals.splice(from, to - from, ...cacheTail(cache.stream));
+		}
+		for (let at = cache.at; at < this.editor.stream.globals.length; at++) {
+			const record = this.editor.stream.globals[at]!;
+			if (at > cache.at && record.op === STREAM_ID) break;
+			// `SXAddl_SXCCache_SXDVer10Info` repeats the time.
+			if (record.op !== 0x0864 || record.data.length < 28 || record.data[4] !== 3 || record.data[5] !== 2) continue;
+			const data = new Uint8Array(record.data);
+			viewOf(data).setFloat64(18, serial, true);
+			this.editor.stream.globals[at] = rec(0x0864, data);
+		}
+		for (const { item } of drawn) this.#checkArea(item, tables);
+		drawn.sort((a, b) => b.item.start - a.item.start);
+		for (const { item, cells } of drawn) {
+			if (item === target || item.view.fields.some((field) => field.items)) dropRules(item.view);
+			viewOf(item.view.extra).setUint16(10, item.view.pages.length, true);
+			viewOf(item.view.extra).setUint16(12, item.view.pages.length ? 1 : 0, true);
+			this.#draw(item, cells);
+			const { records, start, end, view } = item;
+			for (const page of view.pages) page.object = 0;
+			records.splice(start, end - start, ...writePivotView(view));
+		}
+		// Drop-downs of page fields are drawing objects; adding them moves records.
+		users.forEach((item, i) => {
+			for (const { object } of olds[i]!) this.#removeObject(item.tab, object);
+			if (item.view.pages.length) this.#addObjects(item);
+		});
+	}
+
+	/** Body and page fields of a table. */
+	#areas({ row, col, lastRow, lastCol, pages }: PivotView): XlsRange[] {
+		const body = { firstRow: row, lastRow, firstCol: col, lastCol };
+		if (!pages.length) return [body];
+		const top = row - 1 - pages.length;
+		if (top < 0) refuse('pivot-page-fields-need-rows');
+		return [body, { firstRow: top, lastRow: row - 2, firstCol: col, lastCol: col + 1 }];
+	}
+
+	#clear({ tab, view }: Table): void {
+		const cells = this.editor.cells(tab);
+		for (const { firstRow, lastRow, firstCol, lastCol } of this.#areas(view))
+			for (let row = firstRow; row <= lastRow; row++)
+				for (let col = firstCol; col <= lastCol; col++) {
+					if (!cells.find(row, col)) continue;
+					this.changes.cells.add(`${tab},${row},${col}`);
+					this.editor.removeCell(tab, row, col);
+				}
+	}
+
+	/** The new area must be free: other cells with a value, merged cells and other tables stop the edit. */
+	#checkArea(table: Table, tables: readonly Table[]): void {
+		const meets = (a: XlsRange, b: XlsRange): boolean =>
+			a.firstRow <= b.lastRow && b.firstRow <= a.lastRow && a.firstCol <= b.lastCol && b.firstCol <= a.lastCol;
+		const sheet = this.workbook.sheets[table.tab]!;
+		for (const area of this.#areas(table.view)) {
+			if (area.lastCol > 255) refuse('pivot-table-too-large');
+			if (sheet.merges.some((range) => meets(range, area))) refuse('merged-cell');
+			for (const other of tables)
+				if (other !== table && other.tab === table.tab && this.#areas(other.view).some((range) => meets(range, area)))
+					refuse('pivot-table-overlap');
+			for (const { row, col, value, formula } of sheet.cells) {
+				if (row < area.firstRow || row > area.lastRow || col < area.firstCol || col > area.lastCol) continue;
+				if (value === null && formula === undefined) continue;
+				if (!this.changes.cells.has(`${table.tab},${row},${col}`)) refuse('pivot-overlaps-cells');
+			}
+		}
+	}
+
+	#draw({ tab }: Table, cells: readonly PivotCell[]): void {
+		const { styles } = this.editor;
+		for (const { row, col, value, left, top, right, bottom, button, numFmt, date } of cells) {
+			const key = [left, top, right, bottom, button, numFmt, date].join();
+			let xf = this.#formats.get(key);
+			if (xf === undefined) {
+				const border = {
+					left: EDGES[left],
+					top: EDGES[top],
+					...(right ? { right: LINE } : {}),
+					...(bottom ? { bottom: LINE } : {}),
+				};
+				const plain = left === 'none' && top === 'none' && !right && !bottom;
+				xf = styles.defaultFormat();
+				if (!plain) xf = styles.format(xf, { border });
+				if (button || numFmt !== undefined || date) xf = styles.pivotFormat(xf, date ? 14 : numFmt, button);
+				this.#formats.set(key, xf);
+			}
+			this.changes.cells.add(`${tab},${row},${col}`);
+			this.editor.setCell(tab, row, col, { value }, xf);
+		}
+	}
+
+	#removeObject(tab: number, id: number): void {
+		if (!id) return;
+		const shape = new XlsDrawing(this.editor.sheet(tab).records).find(id);
+		if (shape) removeObject(this.editor, tab, id, () => true);
+	}
+
+	#addObjects({ tab, view }: Table): void {
+		const sheet = this.editor.sheet(tab);
+		view.pages.forEach((page, i) => {
+			page.object = addDropDown(this.editor, tab, view.row - 1 - view.pages.length + i, view.col + 1, { kind: 1 });
+		});
+		const { start, end } =
+			viewRanges(sheet.records).find((range) => {
+				const known = readPivotView(sheet.records.slice(range.start, range.end));
+				return known.name === view.name && known.row === view.row && known.col === view.col;
+			}) ?? refuse('malformed-records');
+		sheet.records.splice(start, end - start, ...writePivotView(view));
+	}
+}
+
+/** Tables of Excel 2007 and later keep settings that the older records cannot express. */
+function isNewer({ op, data }: XlsRec): boolean {
+	return op === 0x0864 && data.length > 6 && data[4] === 0 && data[5] === 2 && data[6]! >= 3;
+}
+
+const emptyExtra = (): Uint8Array => hex('0000ffffffffffff00000000000000024f00ffffffffffff');
+
+/** A calculated field can only be summarized. */
+const emptyField = (calculated = false): ViewField => ({
+	subtotals: calculated ? 0 : 1,
+	flags: calculated ? (FIELD_FLAGS & ~0x0e) | FIELD_BITS.calculated : FIELD_FLAGS,
+	sortBy: -1,
+	showBy: -1,
+	numFmt: 0,
+	tail: hex('ffff0000000000000000'),
+});
+
+/** `SXADDLCACHE` for a cache of version 2000. */
+export function cacheTail(stream: number): XlsRec[] {
+	const id = [stream & 0xff, stream >>> 8].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+	return [`640800000300${id}00000000`, `640800000302000000000000ffffffff0400${'00'.repeat(8)}0000`, '640800000318010000000000', '6408000003ff000000000000'].map(
+		(text) => rec(0x0864, hex(text)),
+	);
+}
+
+/** `PIVOTFRT` for a table of version 2000. */
+export function viewTail(name: string): XlsRec[] {
+	const wide = needsWide(name);
+	const string = (out: ByteWriter): ByteWriter => out.u16(name.length).u8(wide ? 1 : 0).chars(name, wide);
+	return [
+		rec(0x0802, string(new ByteWriter().bytes(hex('02080000010001000000000008001000'))).u16(1).done()),
+		rec(0x0810, hex('1008000000000000200000000100000000')),
+		rec(0x0864, string(new ByteWriter().bytes(hex('640800000000')).u32(name.length).u16(0)).done()),
+		...['640800000002014100000000', '64080000001e00000000000033000000', '640800000001020000000000', '640800000001ff0000000000', '6408000000ff000000000000'].map(
+			(text) => rec(0x0864, hex(text)),
+		),
+	];
+}
+
+/** Point the fields of a table at the columns that have their names now. */
+function moveFields(view: PivotView, old: PivotCacheData, names: readonly string[], plan: DerivedPlan): void {
+	const to = old.fields.map((field, i) => (plan.removed.has(i) ? -1 : names.findIndex((name) => same(name, field.name))));
+	// Removed groups leave the table; the field they came from takes the place of the first one.
+	const onAxis = (field: number): boolean =>
+		view.rows.includes(field) || view.columns.includes(field) || view.pages.some((page) => page.field === field);
+	for (const [index, base] of plan.removed) {
+		if (base !== undefined && onAxis(index) && !onAxis(base)) {
+			view.rows = view.rows.map((field) => (field === index ? base : field));
+			view.columns = view.columns.map((field) => (field === index ? base : field));
+			for (const page of view.pages) if (page.field === index) Object.assign(page, { field: base, item: ALL_ITEMS });
+		}
+		view.rows = view.rows.filter((field) => field !== index);
+		view.columns = view.columns.filter((field) => field !== index);
+		view.pages = view.pages.filter((page) => page.field !== index);
+		const kept = view.values.filter((value) => value.field !== index);
+		if (kept.length < view.values.length) {
+			if (!kept.length) refuse('pivot-needs-value');
+			const moved = new Map(view.values.map((value, i) => [i, kept.indexOf(value)]));
+			view.values = kept;
+			for (const field of view.fields) {
+				if (field.sortBy >= 0) field.sortBy = moved.get(field.sortBy) ?? -1;
+				if (field.showBy < 0) continue;
+				field.showBy = moved.get(field.showBy) ?? -1;
+				if (field.showBy < 0) field.flags &= ~FIELD_BITS.autoShow;
+			}
+			if (kept.length === 1) {
+				view.rows = view.rows.filter((field) => field !== VALUES);
+				view.columns = view.columns.filter((field) => field !== VALUES);
+			}
+		}
+		for (const value of view.values)
+			if (value.show >= 1 && value.show <= 4 && value.baseField === index) Object.assign(value, { show: 0, baseField: 0, baseItem: 0 });
+	}
+	const used = [...view.rows, ...view.columns, ...view.pages.map((page) => page.field), ...view.values.map((value) => value.field)];
+	if (used.some((field) => field !== VALUES && to[field]! < 0)) refuse('pivot-field-not-in-source');
+	const fields = names.map((_, i) => emptyField(plan.isCalculated(i)));
+	view.fields.forEach((field, i) => {
+		if (to[i]! >= 0) fields[to[i]!] = field;
+	});
+	const move = (field: number): number => (field === VALUES ? VALUES : to[field]!);
+	view.fields = fields;
+	view.rows = view.rows.map(move);
+	view.columns = view.columns.map(move);
+	for (const page of view.pages) page.field = move(page.field);
+	for (const value of view.values) {
+		value.field = move(value.field);
+		if (value.show >= 1 && value.show <= 4) value.baseField = to[value.baseField] ?? -1;
+		else value.baseField = 0;
+	}
+}
+
+/** Give every placed field the items of the new cache, in the order it had; new ones follow. */
+function moveItems(view: PivotView, old: PivotCacheData, next: PivotCacheData, names: readonly string[]): void {
+	const placed = [...view.rows, ...view.columns, ...view.pages.map((page) => page.field)];
+	view.fields.forEach((field, index) => {
+		if (!placed.includes(index)) {
+			delete field.items;
+			return;
+		}
+		const source = next.fields[index]!;
+		const items = axisItems(source)!;
+		const stored = old.fields.find((item) => same(item.name, names[index]!));
+		const before = (stored && axisItems(stored)) ?? [];
+		// Periods and intervals are listed in their own order.
+		const natural = source.group?.range !== undefined;
+		const known = new Map(items.map((item, i) => [itemKey(item), i]));
+		const kept = (field.items ?? []).flatMap((item, from) => {
+			const value = before[item.cache];
+			// Captions with the limits change with the data.
+			const edge = natural && stored?.group?.range?.kind === source.group!.range!.kind && (item.cache === 0 || item.cache === before.length - 1);
+			const cache = value === undefined ? undefined : edge ? (item.cache ? items.length - 1 : 0) : known.get(itemKey(value));
+			if (cache === undefined) return [];
+			const { missing: _, calculated: __, ...rest } = item;
+			return [{ from, to: -1, item: { ...rest, cache } }];
+		});
+		const taken = new Set(kept.map(({ item }) => item.cache));
+		if (natural && !stored?.group) kept.length = 0;
+		const added = (natural ? items.map((_, i) => i) : sortedItems(items)).filter((cache) => !taken.has(cache));
+		field.items = [...kept.map(({ item }) => item), ...added.map((cache) => ({ cache, hidden: false, collapsed: false }))];
+		if (natural && added.length) {
+			const chosen = field.items;
+			field.items = [...chosen].sort((a, b) => a.cache - b.cache);
+			for (const entry of kept) entry.to = field.items.indexOf(entry.item);
+		}
+		const formulas = new Set(source.formulas?.map(({ item }) => item));
+		for (const item of field.items) if (formulas.has(item.cache)) item.calculated = true;
+		const moved = new Map(kept.map(({ from, to }, at) => [from, to < 0 ? at : to]));
+		for (const page of view.pages)
+			if (page.field === index && page.item !== ALL_ITEMS) page.item = moved.get(page.item) ?? ALL_ITEMS;
+		for (const value of view.values)
+			if (value.baseField === index && value.show >= 1 && value.show <= 3 && value.baseItem < NEXT - 1)
+				value.baseItem = moved.get(value.baseItem) ?? refuse('pivot-item-not-found');
+	});
+}
+
+/** Applies what a caller asks for to a table. */
+class Setup {
+	constructor(
+		private readonly view: PivotView,
+		private readonly names: readonly string[],
+		private readonly plan: DerivedPlan,
+	) {}
+
+	#field(name: unknown): number {
+		if (typeof name !== 'string') return refuse('pivot-field-not-found');
+		const found = this.names.findIndex((item) => same(item, name));
+		if (found >= 0) return found;
+		const caption = this.view.fields.findIndex((field) => field.caption !== undefined && same(field.caption, name));
+		return caption >= 0 ? caption : refuse('pivot-field-not-found');
+	}
+
+	/** Fields on the axes and the values, before the cache is built. */
+	place(input: XlsPivotTableInput): void {
+		const { view } = this;
+		const list = (names: readonly string[] | undefined, old: readonly number[]): number[] =>
+			names ? Array.from(names, (name) => this.#field(name)) : old.filter((field) => field !== VALUES);
+		const rows = list(input.rows, view.rows);
+		const columns = list(input.columns, view.columns);
+		const pages = input.pages ? Array.from(input.pages, (page) => this.#field(typeof page === 'string' ? page : page?.field)) : view.pages.map((page) => page.field);
+		const all = [...rows, ...columns, ...pages];
+		if (new Set(all).size !== all.length) refuse('pivot-field-used-twice');
+		if (all.some((field) => this.plan.isCalculated(field))) refuse('pivot-calculated-field-on-axis');
+		if (pages.some((field) => this.plan.hasFormulas(field))) refuse('pivot-calculated-item-on-page');
+		if (rows.length > 255 || columns.length > 255) refuse('pivot-table-too-large');
+		if (input.pages) view.pages = pages.map((field) => view.pages.find((page) => page.field === field) ?? { field, item: ALL_ITEMS, object: 0 });
+		if (input.values) {
+			if (!input.values.length) refuse('pivot-needs-value');
+			view.values = Array.from(input.values, (value) => this.#value(value));
+		}
+		const names = view.values.map((value) => value.name.toLowerCase());
+		if (new Set(names).size !== names.length || names.some((name) => this.names.some((field) => same(field, name)))) refuse('pivot-value-name-in-use');
+		const axis = input.valuesAxis ?? (view.columns.includes(VALUES) || view.valuesAxis === 2 ? 'columns' : 'rows');
+		if (axis !== 'rows' && axis !== 'columns') refuse('invalid-pivot-table');
+		const old = axis === 'rows' ? view.rows : view.columns;
+		view.valuesAxis = axis === 'rows' ? 1 : 2;
+		const target = axis === 'rows' ? rows : columns;
+		if (view.values.length > 1) {
+			const at = old.indexOf(VALUES);
+			const inside = at < 0 || at === old.length - 1 || at > target.length;
+			target.splice(inside ? target.length : at, 0, VALUES);
+		}
+		view.rows = rows;
+		view.columns = columns;
+		const totals = input.grandTotals;
+		if (totals?.rows !== undefined) view.flags = totals.rows ? view.flags | 1 : view.flags & ~1;
+		if (totals?.columns !== undefined) view.flags = totals.columns ? view.flags | 2 : view.flags & ~2;
+		for (const [name, change] of Object.entries(input.fields ?? {})) this.#caption(this.#field(name), change);
+	}
+
+	#caption(index: number, { caption }: XlsPivotFieldInput): void {
+		if (caption === undefined) return;
+		const field = this.view.fields[index]!;
+		if (caption === null || caption === '') {
+			delete field.caption;
+			return;
+		}
+		if (typeof caption !== 'string' || caption.length > 255) refuse('invalid-pivot-caption');
+		const used =
+			this.names.some((name, i) => i !== index && same(name, caption)) ||
+			this.view.fields.some((other) => other !== field && other.caption !== undefined && same(other.caption, caption)) ||
+			this.view.values.some((value) => same(value.name, caption));
+		if (used) refuse('pivot-caption-in-use');
+		field.caption = caption;
+	}
+
+	#value(input: XlsPivotValueInput): PivotView['values'][number] {
+		const field = this.#field(input?.field);
+		const fn = PIVOT_FUNCTIONS.indexOf(input.function ?? 'sum');
+		if (fn < 0) refuse('invalid-pivot-function');
+		if (this.plan.isGroup(field)) refuse('pivot-group-has-no-value');
+		// The formula already works on sums.
+		if (fn && this.plan.isCalculated(field)) refuse('invalid-pivot-function');
+		const known = this.view.values.find((value) => value.field === field && value.fn === fn && (input.name === undefined || same(value.name, input.name)));
+		const name = input.name ?? known?.name ?? `${LABELS[PIVOT_FUNCTIONS[fn]!]} of ${this.names[field]!}`;
+		if (typeof name !== 'string' || !name || name.length > 255) refuse('invalid-pivot-caption');
+		return { show: 0, baseField: 0, baseItem: 0, numFmt: 0, ...known, field, fn, name };
+	}
+
+	/** Settings that name items, once the cache has them. */
+	items(input: XlsPivotTableInput, cache: PivotCacheData, numberFormat: (code: string) => number): void {
+		const { view } = this;
+		const item = (field: number, value: XlsCellValue): number => {
+			const { items } = view.fields[field]!;
+			if (!items) return refuse('pivot-field-not-on-axis');
+			const at = items.findIndex((entry) => {
+				const stored = axisItems(cache.fields[field]!)![entry.cache]!;
+				const plain = typeof stored === 'object' && stored !== null && 'date' in stored ? stored.date : stored;
+				return itemKey(plain) === itemKey(value) || (typeof value === 'string' && entry.name !== undefined && same(entry.name, value));
+			});
+			return at >= 0 ? at : refuse('pivot-item-not-found');
+		};
+		const value = (name: string): number => {
+			const at = view.values.findIndex((entry) => typeof name === 'string' && same(entry.name, name));
+			return at >= 0 ? at : refuse('pivot-value-not-found');
+		};
+		for (const [name, change] of Object.entries(input.fields ?? {})) {
+			const index = this.#field(name);
+			const field = view.fields[index]!;
+			const bit = (mask: number, on: boolean): void => {
+				field.flags = (on ? field.flags | mask : field.flags & ~mask) >>> 0;
+			};
+			if (change.order) {
+				const first = Array.from(change.order, (entry) => item(index, entry));
+				const rest = field.items!.map((_, i) => i).filter((i) => !first.includes(i));
+				if (new Set(first).size !== first.length) refuse('pivot-item-used-twice');
+				const items = field.items!;
+				const order = [...first, ...rest];
+				for (const page of view.pages) if (page.field === index && page.item !== ALL_ITEMS) page.item = order.indexOf(page.item);
+				for (const entry of view.values)
+					if (entry.baseField === index && entry.baseItem < PREVIOUS) entry.baseItem = Math.max(0, order.indexOf(entry.baseItem));
+				field.items = order.map((i) => items[i]!);
+				bit(FIELD_BITS.autoSort, false);
+			}
+			if (change.sort !== undefined) {
+				const by = typeof change.sort === 'string' ? { order: change.sort, by: undefined } : change.sort;
+				if (!['ascending', 'descending', 'manual'].includes(by.order)) refuse('invalid-pivot-sort');
+				bit(FIELD_BITS.autoSort, by.order !== 'manual');
+				bit(FIELD_BITS.ascending, by.order !== 'descending');
+				field.sortBy = by.order === 'manual' || by.by === undefined ? -1 : value(by.by);
+			}
+			if (change.hidden) {
+				const hidden = new Set(Array.from(change.hidden, (entry) => item(index, entry)));
+				if (!field.items || hidden.size >= field.items.length) refuse('pivot-needs-visible-item');
+				field.items.forEach((entry, i) => (entry.hidden = hidden.has(i)));
+			}
+			if (change.collapsed) {
+				const collapsed = new Set(Array.from(change.collapsed, (entry) => item(index, entry)));
+				field.items!.forEach((entry, i) => (entry.collapsed = collapsed.has(i)));
+			}
+			if (change.showAll !== undefined) bit(FIELD_BITS.showAll, change.showAll === true);
+			if (change.subtotals !== undefined) field.subtotals = subtotalBits(change.subtotals);
+			if (change.layout !== undefined) {
+				if (!['tabular', 'outline'].includes(change.layout)) refuse('invalid-pivot-table');
+				bit(FIELD_BITS.outline, change.layout === 'outline');
+			}
+			if (change.subtotalsAtTop !== undefined) bit(FIELD_BITS.subtotalsAtTop, change.subtotalsAtTop === true);
+			if (change.blankLines !== undefined) bit(FIELD_BITS.blankRow, change.blankLines === true);
+			if (change.top !== undefined) {
+				bit(FIELD_BITS.autoShow, change.top !== null);
+				field.showBy = change.top ? value(change.top.by) : -1;
+				if (change.top) {
+					const { count, bottom } = change.top;
+					if (!Number.isInteger(count) || count < 1 || count > 255) refuse('invalid-pivot-filter');
+					bit(FIELD_BITS.top, !bottom);
+					field.flags = ((field.flags & 0xffffff) | (count << 24)) >>> 0;
+				}
+			}
+		}
+		Array.from(input.pages ?? []).forEach((page, i) => {
+			if (typeof page === 'string' || page.item === undefined) return;
+			view.pages[i]!.item = page.item === null && !axisItems(cache.fields[view.pages[i]!.field]!)!.includes(null) ? ALL_ITEMS : item(view.pages[i]!.field, page.item);
+		});
+		Array.from(input.values ?? []).forEach(({ numFmt, showAs }, i) => {
+			const entry = view.values[i]!;
+			if (numFmt !== undefined) entry.numFmt = numFmt === 'General' ? 0 : numberFormat(numFmt);
+			if (showAs === undefined) return;
+			if (showAs === null) {
+				Object.assign(entry, { show: 0, baseField: 0, baseItem: 0 });
+				return;
+			}
+			const show = PIVOT_SHOW.indexOf(showAs.type);
+			if (show < 1) refuse('invalid-pivot-calculation');
+			entry.show = show;
+			entry.baseField = 0;
+			entry.baseItem = 0;
+			if (show > 4) return;
+			entry.baseField = this.#field(showAs.field);
+			if (!view.rows.includes(entry.baseField) && !view.columns.includes(entry.baseField)) refuse('pivot-field-not-on-axis');
+			if (show === 4) return;
+			if (showAs.item === undefined) refuse('pivot-item-not-found');
+			const relative = typeof showAs.item === 'object' && showAs.item !== null && 'relative' in showAs.item ? showAs.item.relative : undefined;
+			entry.baseItem = relative === 'previous' ? PREVIOUS : relative === 'next' ? NEXT : item(entry.baseField, showAs.item as XlsCellValue);
+		});
+		for (const field of view.fields) {
+			if (field.sortBy >= view.values.length) field.sortBy = -1;
+			if (field.showBy >= view.values.length) {
+				field.showBy = -1;
+				field.flags &= ~FIELD_BITS.autoShow;
+			}
+		}
+		for (const entry of view.values)
+			if (entry.show >= 1 && entry.show <= 4 && ![...view.rows, ...view.columns].includes(entry.baseField)) refuse('pivot-field-not-on-axis');
+	}
+}
+
+const LABELS: Readonly<Record<XlsPivotFunction, string>> = {
+	sum: 'Sum',
+	count: 'Count',
+	average: 'Average',
+	max: 'Max',
+	min: 'Min',
+	product: 'Product',
+	countNumbers: 'Count',
+	stdDev: 'StdDev',
+	stdDevP: 'StdDevp',
+	var: 'Var',
+	varP: 'Varp',
+};
+
+function subtotalBits(input: boolean | readonly XlsPivotFunction[]): number {
+	if (typeof input === 'boolean') return input ? 1 : 0;
+	return Array.from(input).reduce((bits, name) => {
+		const at = PIVOT_FUNCTIONS.indexOf(name);
+		return at >= 0 ? bits | (2 << at) : refuse('invalid-pivot-function');
+	}, 0);
+}

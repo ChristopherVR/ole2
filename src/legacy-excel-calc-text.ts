@@ -202,30 +202,3 @@ def('DOLLAR USDOLLAR', 'nn?', (c, value, digits = 2) => {
 def('ENCODEURL', 't', (_, text: string) =>
 	encodeURIComponent(text).replace(/[!'()*~]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`),
 );
-/** Part of a text before or after the nth delimiter. */
-const cut = (name: string, before: boolean): void =>
-	def(name, 'trn?n?n?x?', (c, text: string, between: Operand, which = 1, fold = 0, atEnd = 0, absent?: Scalar) => {
-		const marks = texts(c, [between]).sort((a, b) => b.length - a.length);
-		const nth = Math.trunc(which);
-		if (nth === 0 || Math.abs(nth) > text.length + 1) throw E.VALUE;
-		if (marks.includes('')) return nth > 0 === before ? '' : text;
-		const source = fold ? text.toLowerCase() : text;
-		const found: { at: number; size: number }[] = [];
-		for (let i = 0; i < source.length; ) {
-			const mark = marks.find((item) => source.startsWith(fold ? item.toLowerCase() : item, i));
-			if (mark) found.push({ at: i, size: mark.length });
-			i += mark ? mark.length : 1;
-		}
-		if (atEnd) {
-			if (nth > 0) found.push({ at: text.length, size: 0 });
-			else found.unshift({ at: 0, size: 0 });
-		}
-		const hit = found.at(nth > 0 ? nth - 1 : nth);
-		if (!hit) {
-			if (absent === undefined || absent === null) throw E.NA;
-			return absent;
-		}
-		return before ? text.slice(0, hit.at) : text.slice(hit.at + hit.size);
-	});
-cut('TEXTBEFORE', true);
-cut('TEXTAFTER', false);
