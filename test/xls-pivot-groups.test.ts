@@ -58,7 +58,7 @@ function create(input: Partial<XlsNewPivotTableInput>, rows = DATA): XlsDocument
 }
 
 describe('grouped and calculated pivot fields of Excel', () => {
-	it.each(['groups', 'outline'])('are encoded again byte for byte (%s)', (name) => {
+	it.each(['groups', 'outline', 'consolidated'])('are encoded again byte for byte (%s)', (name) => {
 		const bytes = load(name).serialize();
 		for (const { records } of parseXlsStream(readCompoundFileStream(bytes, ['Workbook'])!).substreams)
 			for (const { start, end } of viewRanges(records)) {
@@ -92,6 +92,7 @@ describe('grouped and calculated pivot fields of Excel', () => {
 		for (const [name, sheets] of [
 			['groups', [1, 2, 3, 4, 5, 6]],
 			['outline', [1]],
+			['consolidated', [1, 3, 4]],
 		] as const) {
 			const document = load(name);
 			for (const index of sheets) {
@@ -281,6 +282,8 @@ describe('new pivot groups', () => {
 			['pivot-item-name-in-use', { fields: { Kind: { calculatedItems: { A: 'a+b' } } } }],
 			['pivot-formula-circular', { fields: { Kind: { calculatedItems: { m: 'n', n: 'm' } } } }],
 			['pivot-field-is-grouped', { fields: { Kind: { group: { groups: { x: ['a'] } }, calculatedItems: { m: 'a' } } } }],
+			// Excel: "This PivotTable report field is grouped. You cannot add a calculated item to a grouped field."
+			['pivot-field-is-grouped', { fields: { Kind: { calculatedItems: { m: 'a' } }, Qty: { group: { every: 10 } } } }],
 			['pivot-calculated-item-on-page', { rows: [], pages: ['Kind'], fields: { Kind: { calculatedItems: { m: 'a' } } } }],
 			['invalid-pivot-function', { values: [{ field: 'Qty', function: 'average' }], fields: { Kind: { calculatedItems: { m: 'a' } } } }],
 			['pivot-formula-circular', { calculatedFields: { M: 'N+1', N: 'M+1' }, values: [{ field: 'M' }] }],
@@ -298,7 +301,179 @@ describe('new pivot groups', () => {
 	});
 });
 
+describe('calculated items in several pivot fields', () => {
+	/** `=x*y` in A and then `=B[p]+B[q]` in B, as Excel shows them. */
+	const EXCEL = [
+		['x', 10, 13, 23, 46],
+		['y', 18, 36, 54, 108],
+		['z', '', 23, 23, 46],
+		['m', 180, 468, 648, 1296],
+		['Grand Total', 208, 540, 748, 1496],
+	];
+
+	it('are read with their formulas and kept by a refresh', () => {
+		const document = load('consolidated');
+		const { fields } = document.workbook.sheets[1]!.pivotTables![0]!;
+		expect(fields[0]).toMatchObject({ calculatedItems: { m: 'x*y' } });
+		expect(fields[1]).toMatchObject({ calculatedItems: { w: 'p+q' } });
+		document.sheets[1]!.refreshPivotTable('TTwo');
+		expect(grid(document, 1, 5)).toEqual(EXCEL);
+	});
+
+	it('use the formula that was added last where they meet', () => {
+		const document = createXls();
+		const data = document.sheets[0]!;
+		const rows = [['A', 'B', 'C', 'Q'], ['x', 'p', 1, 2], ['x', 'p', 1, 3], ['x', 'p', 2, 5], ['y', 'p', 1, 7], ['y', 'p', 2, 11], ['x', 'q', 1, 13], ['y', 'q', 1, 17], ['y', 'q', 3, 19], ['z', 'q', 1, 23]];
+		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		const report = document.addSheet('Report');
+		const source = { sheet: data.name, range: { firstRow: 0, lastRow: 9, firstCol: 0, lastCol: 3 } };
+		report.addPivotTable({ name: 'T', row: 3, col: 0, source, rows: ['A'], columns: ['B'], values: [{ field: 'Q' }] });
+		report.updatePivotTable('T', { fields: { A: { calculatedItems: { m: '=x*y' } } } });
+		report.updatePivotTable('T', { fields: { B: { calculatedItems: { w: '=B[p]+B[q]' } } } });
+		expect(grid(document, 1, 5)).toEqual(EXCEL);
+		reopen(document).sheets[1]!.refreshPivotTable('T');
+		// In the other order the product applies: 23 * 54.
+		report.updatePivotTable('T', { fields: { A: { calculatedItems: { m: null } } } });
+		report.updatePivotTable('T', { fields: { A: { calculatedItems: { m: '=x*y' } } } });
+		expect(grid(document, 1, 8)[0]).toEqual(['m', 180, 468, 1242, 1890]);
+	});
+});
+
+describe('pivot tables on consolidated ranges', () => {
+	const RANGES = [
+		{ sheet: 'Data', range: { firstRow: 0, lastRow: 4, firstCol: 5, lastCol: 7 } },
+		{ sheet: 'Data', range: { firstRow: 7, lastRow: 8, firstCol: 5, lastCol: 7 } },
+	];
+
+	it('are described and refreshed', () => {
+		const document = load('consolidated');
+		const report = document.sheets[3]!;
+		expect(report.snapshot.pivotTables![0]).toMatchObject({
+			source: { type: 'consolidation', ranges: [{ ...RANGES[0], items: ['Item1'] }, { ...RANGES[1], items: ['Item2'] }] },
+			rows: ['Row'],
+			columns: ['Column'],
+			pages: ['Page1'],
+		});
+		report.updatePivotTable('TCons', { values: [{ field: 'Value' }] });
+		expect(grid(document, 3, 5)).toEqual([['a', 6, 8, '', 14], ['b', 3, 10, 20, 33], ['(blank)', 7, 0, '', 7], ['Grand Total', 16, 18, 20, 54]]);
+		document.sheets[0]!.setCell(8, 7, 25);
+		report.refreshPivotTable('TCons');
+		expect(grid(document, 3, 8)[0]).toEqual(['Grand Total', 16, 18, 25, 59]);
+		reopen(document);
+	});
+
+	it('are made with page fields of their own, and take other ranges', () => {
+		const document = load('consolidated');
+		const report = document.addSheet('New');
+		const [first, second] = RANGES as [(typeof RANGES)[0], (typeof RANGES)[0]];
+		const at = document.sheets.length - 1;
+		report.addPivotTable({
+			name: 'N',
+			row: 5,
+			col: 0,
+			source: { ranges: [{ ...first, items: ['North', '2024'] }, { ...second, items: ['South', null] }] },
+			rows: ['Page1', 'Row'],
+			pages: [{ field: 'Page2', item: '2024' }],
+			values: [{ field: 'Value' }],
+		});
+		expect(grid(document, at, 7)).toEqual([['North', 'a', 14], ['', 'b', 3], ['', '(blank)', 7], ['North Total', '', 24], ['Grand Total', '', 24]]);
+		expect(report.snapshot.pivotTables![0]!.source).toEqual({
+			type: 'consolidation',
+			ranges: [{ ...first, items: ['North', '2024'] }, { ...second, items: ['South', null] }],
+		});
+		report.updatePivotTable('N', { source: { ranges: [{ ...second, items: ['South', '2024'] }] } });
+		expect(grid(document, at, 7)).toEqual([['South', 'b', 30], ['South Total', '', 30], ['Grand Total', '', 30]]);
+		document.sheets[0]!.name = 'Input';
+		report.refreshPivotTable('N');
+		const next = reopen(document);
+		next.sheets[at]!.removePivotTable('N');
+		reopen(next);
+		const before = document.serialize();
+		for (const ranges of [[], [{ ...first, items: ['a'] }, second], [{ ...first, items: ['a', 'b', 'c', 'd', 'e'] }], [{ sheet: 'Input', range: { firstRow: 0, lastRow: 4, firstCol: 5, lastCol: 5 } }]])
+			expect(() => report.updatePivotTable('N', { source: { ranges } })).toThrow(/invalid-(pivot-source|range)/);
+		expect(document.serialize()).toEqual(before);
+	});
+
+	it('run the example of the Excel guide', () => {
+		const document = createXls();
+		const quarter = (name: string, values: number[][]): string => {
+			const sheet = document.addSheet(name);
+			const rows = [['', 'Tea', 'Milk'], ['North', ...values[0]!], ['South', ...values[1]!]];
+			sheet.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value: value === '' ? null : value }))));
+			return sheet.name;
+		};
+		quarter('Q1', [[1, 2], [3, 4]]);
+		quarter('Q2', [[10, 20], [30, 40]]);
+		const report = document.sheets[0]!;
+		const range = { firstRow: 0, lastRow: 2, firstCol: 0, lastCol: 2 };
+		report.addPivotTable({
+			name: 'Year',
+			row: 3,
+			col: 0,
+			source: {
+				ranges: [
+					{ sheet: 'Q1', range, items: ['First quarter'] },
+					{ sheet: 'Q2', range, items: ['Second quarter'] },
+				],
+			},
+			rows: ['Row'],
+			columns: ['Column'],
+			pages: ['Page1'],
+			values: [{ field: 'Value' }],
+		});
+		expect(grid(document, 0, 5)).toEqual([['North', 22, 11, 33], ['South', 44, 33, 77], ['Grand Total', 66, 44, 110]]);
+	});
+});
+
+describe('pivot charts', () => {
+	const cache = (document: XlsDocument, sheet: number) =>
+		document.workbook.sheets[sheet]!.charts[0]!.series.map(({ values, categories }) => [categories?.cache, values?.cache]);
+
+	it('follow their table when it is refreshed, renamed and copied', () => {
+		const document = load('consolidated');
+		const report = document.sheets[4]!;
+		expect(document.workbook.sheets[4]!.charts[0]!.unsupported).toContain('pivot chart');
+		report.name = "Bob's charts";
+		document.sheets[0]!.setCell(1, 3, 102);
+		report.refreshPivotTable('TCh');
+		const names = ['x', 'y', 'z'];
+		expect(cache(document, 4)).toEqual([[names, [110, 18, null]], [names, [13, 36, 23]]]);
+		report.updatePivotTable('TCh', { columns: [] });
+		expect(cache(document, 4)).toEqual([[names, [123, 54, 23]]]);
+		const copy = report.copy('Copy');
+		copy.removePivotTable('TCh');
+		const kinds = document.workbook.sheets.filter(({ charts }) => charts.length).map(({ name, charts }) => [name, charts[0]!.unsupported.includes('pivot chart')]);
+		expect(kinds).toEqual([["Bob's charts", true], ['Copy', false]]);
+		expect(cache(document, 5)).toEqual([[names, [123, 54, 23]]]);
+		reopen(document);
+	});
+
+	it('leave no data behind when their sheets are removed', () => {
+		const document = load('consolidated');
+		const stream = (name: string): boolean => readCompoundFileStream(document.serialize(), ['_SX_DB_CUR', name]) !== undefined;
+		expect(['0001', '0002', '0003', '0004'].map(stream)).toEqual([true, true, true, true]);
+		document.sheets[2]!.remove();
+		document.sheets[1]!.remove();
+		expect(['0001', '0002', '0003', '0004'].map(stream)).toEqual([false, false, true, true]);
+		// Their positions among the caches have changed.
+		document.sheets[1]!.refreshPivotTable('TCons');
+		document.sheets[2]!.refreshPivotTable('TCh');
+		reopen(document);
+	});
+});
+
 describe('pivot sources and versions', () => {
+	it('take a name that belongs to a sheet, which cannot be removed meanwhile', () => {
+		const document = create({ rows: ['Kind'] });
+		const [data, report] = document.sheets;
+		document.setName('Src', `'${data!.name}'!$A$1:$D$5`);
+		report!.updatePivotTable('P', { source: { name: 'Src' }, rows: ['Kind'] });
+		expect(() => document.removeName('Src')).toThrow('name-in-use');
+		report!.removePivotTable('P');
+		document.removeName('Src');
+		reopen(document);
+	});
+
 	it('reads the cells of a calculated name again at each refresh', () => {
 		const document = create({ rows: ['Kind'] });
 		const [data, report] = document.sheets;

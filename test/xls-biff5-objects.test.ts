@@ -116,6 +116,28 @@ describe('objects of Excel 5.0/95 workbooks', () => {
 		expect(pivot.cell(5, 1).value).toBe(103);
 	});
 
+	it('shows shapes and controls in the model and lets them change', () => {
+		const document = upgraded();
+		const sheet = document.sheets[1]!;
+		const { shapes, controls, oleObjects } = document.workbook.sheets[1]!;
+		expect(shapes.map(({ kind }) => kind)).toEqual(['textBox', 'line', 'freeform', 'group', 'shape', 'shape']);
+		expect(shapes[0]!.text?.text).toBe('Hello wörld bold');
+		expect(shapes[2]!.path?.steps.length).toBeGreaterThan(2);
+		expect(shapes.filter(({ groupId }) => groupId === shapes[3]!.id)).toHaveLength(2);
+		expect(controls.map(({ kind }) => kind)).toEqual(['button', 'checkBox', 'optionButton', 'scrollBar', 'dropDown', 'listBox', 'groupBox']);
+		expect(controls[1]!.linkedCell).toContain('$H$1');
+		expect(oleObjects).toEqual([]);
+		// Filter arrows belong to the filter.
+		expect(document.workbook.sheets[0]!.controls).toEqual([]);
+		sheet.shapes[0]!.format({ fill: { color: { rgb: 'FFCC00' } } });
+		sheet.shapes[4]!.remove();
+		sheet.controls[1]!.set({ checked: true });
+		const next = parseXls(document.serialize());
+		expect(next.workbook.sheets[1]!.shapes[0]!.fill.color).toEqual({ rgb: 'FFCC00' });
+		expect(next.workbook.sheets[1]!.controls[1]!.checked).toBe(true);
+		checkXlsPointers(document.serialize());
+	});
+
 	it('allows edits of what it carried over, in a protected file too', { timeout: 30_000 }, () => {
 		const document = upgraded();
 		const sheet = document.sheets[1]!;

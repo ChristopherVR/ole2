@@ -42,6 +42,7 @@ import {
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
+export type { XlsConsolidationInput, XlsPivotSourceCells } from './legacy-excel-pivot-source.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
@@ -282,7 +283,7 @@ const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'controls' | 'oleObj
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
   write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'creating, changing, refreshing and removing pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms can be moved, copied and removed, not changed', 'Pivot tables on consolidated ranges, or with calculated items in several fields or beside groups, are preserved but not rebuilt']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms can be moved, copied and removed, not changed', 'Pivot tables with settings of Excel 2007 or later are rebuilt only without those settings']),
  });
 /** Excel document. BIFF8 files are editable, Excel 5.0/95 files only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
 export class XlsDocument extends Ole2DocumentBase {
@@ -632,8 +633,12 @@ export class XlsDocument extends Ole2DocumentBase {
  removeSheet(index: number): void {
   this.#exclusive(() => {
    const order = this.#model.sheets.map((_, i) => i === index ? undefined : i > index ? i - 1 : i);
-   this.#edit({ order, formulas: 'references', activeSheet: true, views: true }, true, editor => removeSheet(editor, index),
-    next => next.sheets.length === order.length - 1);
+   let pivots: PivotEditor | undefined;
+   this.#edit({ order, formulas: 'references', activeSheet: true, views: true }, true, editor => {
+    pivots = new PivotEditor(editor, this.#model, () => undefined, new Date());
+    if (this.#model.sheets[index]?.pivotTables?.length) pivots.leave(index);
+    removeSheet(editor, index);
+   }, next => next.sheets.length === order.length - 1, bytes => storeStreams(bytes, '_SX_DB_CUR', pivots!.changes.streams));
    this.#sheetNodes = Object.freeze(this.#sheetNodes.filter((_, i) => i !== index));
   });
  }

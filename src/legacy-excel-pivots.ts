@@ -6,8 +6,6 @@
  * @module legacy-excel-pivots
  */
 import {
-	ByteWriter,
-	needsWide,
 	refuse,
 	viewOf,
 	XlsRefusal,
@@ -27,6 +25,17 @@ import {
 	viewRanges,
 	type PivotView,
 } from './legacy-excel-pivot-view.js';
+import {
+	characters,
+	CONSOLIDATED,
+	describeConsolidation,
+	readSource,
+	SOURCE_OPS,
+	sourceRecord,
+	type Item,
+	type XlsConsolidationInput,
+	type XlsPivotSourceCells,
+} from './legacy-excel-pivot-source.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import type {
 	XlsCellValue,
@@ -93,8 +102,8 @@ export const PIVOT_SHOW: readonly (XlsPivotShow | undefined)[] = [
  * old results until Excel opens the file; any other setting rebuilds them from the source cells.
  */
 export interface XlsPivotTableInput {
-	/** Cells including the header row, or a defined name. */
-	source?: { range: XlsRange; sheet: string } | { name: string };
+	/** Cells including the header row, a defined name, or several ranges to consolidate. */
+	source?: XlsPivotSourceCells | XlsConsolidationInput;
 	/** Rebuild the table when Excel opens the file. Default when `source` is given: true. */
 	refreshOnLoad?: boolean;
 	/** Names of the fields on an axis, from the outside in. They replace the fields that were there. */
@@ -130,13 +139,8 @@ export interface XlsNewPivotTableInput extends XlsPivotTableInput {
 
 /** Whether an input needs the cells of the table to be written again. */
 export const rebuildsPivot = (input: XlsPivotTableInput): boolean =>
+	(input.source !== undefined && input.source !== null && 'ranges' in input.source) ||
 	Object.entries(input).some(([key, value]) => key !== 'source' && key !== 'refreshOnLoad' && value !== undefined);
-
-/** A record, however the caller stores it. */
-interface Item {
-	op: number;
-	data: Uint8Array;
-}
 
 interface PivotCache {
 	/** Name of the cache's stream in the `_SX_DB_CUR` storage. */
@@ -154,31 +158,6 @@ interface PivotCache {
 /** Reads a stream of the `_SX_DB_CUR` storage. */
 export type PivotStreams = (name: string) => Uint8Array | undefined;
 
-/** `XLUnicodeStringNoCch`. */
-function characters(r: ByteReader, count: number): string {
-	const wide = (r.u8() & 1) !== 0;
-	return count * (wide ? 2 : 1) > r.remaining ? '' : r.chars(count, wide);
-}
-
-const INTERNAL = '\u0002';
-
-function readSource(kind: number, item: Item | undefined): XlsPivotSource {
-	if (kind !== 1 || !item) return { type: kind === 4 ? 'consolidation' : kind === 2 ? 'query' : 'other' };
-	const r = new ByteReader(item.data);
-	if (item.op === RANGE) {
-		const [firstRow, lastRow, firstCol, lastCol] = [r.u16(), r.u16(), r.u8(), r.u8()];
-		const file = characters(r, r.u16());
-		if (file[0] !== INTERNAL) return { type: 'other' };
-		return { type: 'range', sheet: file.slice(1), range: { firstRow, lastRow, firstCol, lastCol } };
-	}
-	if (item.op !== NAMED) return { type: 'other' };
-	const name = characters(r, r.u16());
-	const length = r.u16();
-	if (!length) return { type: 'name', name };
-	const file = characters(r, length);
-	return file[0] === INTERNAL ? { type: 'name', name, sheet: file.slice(1) } : { type: 'other' };
-}
-
 function readCache(items: readonly Item[], at: number, streams: PivotStreams): PivotCache {
 	const id = new ByteReader(items[at]!.data).u16();
 	const cache: PivotCache = {
@@ -193,7 +172,8 @@ function readCache(items: readonly Item[], at: number, streams: PivotStreams): P
 	if (kind?.op === SOURCE_KIND) {
 		const next = items[at + 2];
 		const named = next && [RANGE, NAMED, BUILTIN].includes(next.op) ? next : undefined;
-		cache.source = readSource(new ByteReader(kind.data).u16(), named);
+		const type = new ByteReader(kind.data).u16();
+		cache.source = type === CONSOLIDATED ? describeConsolidation(items, at + 2) : readSource(type, named);
 		if (named) cache.record = at + 2;
 	}
 	const bytes = streams(cache.stream);
@@ -320,7 +300,7 @@ function readViews(records: readonly Item[], caches: readonly PivotCache[]): Vie
 
 /** Whether a record is part of what `readPivotTables` decodes. */
 export const isPivotRecord = (op: number): boolean =>
-	[STREAM_ID, SOURCE_KIND, RANGE, NAMED, BUILTIN].includes(op) || PIVOT_OPS.has(op);
+	op === STREAM_ID || op === SOURCE_KIND || SOURCE_OPS.has(op) || PIVOT_OPS.has(op);
 
 function attempt<T>(run: () => T): T | undefined {
 	try {
@@ -484,29 +464,6 @@ function headers(workbook: XlsWorkbook, sheet: string, range: XlsRange): string[
 	});
 }
 
-export function sourceRecord(workbook: XlsWorkbook, source: NonNullable<XlsPivotTableInput['source']>): Item {
-	if ('name' in source) {
-		const known = workbook.names.find(
-			(item) => item.localSheet === undefined && sameText(item.name, source.name),
-		);
-		if (!known) refuse('name-not-found');
-		const wide = needsWide(known.name);
-		const out = new ByteWriter().u16(known.name.length).u8(wide ? 1 : 0).chars(known.name, wide);
-		return { op: NAMED, data: out.u16(0).done() };
-	}
-	const { firstRow, lastRow, firstCol, lastCol } = source.range;
-	const whole = [firstRow, lastRow, firstCol, lastCol].every(Number.isInteger);
-	if (!whole || firstRow < 0 || firstCol < 0 || lastRow > 65535 || lastCol > 255) refuse('invalid-range');
-	// A header row and at least one row of data.
-	if (lastRow <= firstRow || lastCol < firstCol) refuse('invalid-range');
-	const sheet = workbook.sheets.find((item) => sameText(item.name, source.sheet));
-	if (sheet?.kind !== 'worksheet') refuse('sheet-not-found');
-	const wide = needsWide(sheet.name);
-	const out = new ByteWriter().u16(firstRow).u16(lastRow).u8(firstCol).u8(lastCol);
-	out.u16(sheet.name.length + 1).u8(wide ? 1 : 0).chars(INTERNAL + sheet.name, wide);
-	return { op: RANGE, data: out.done() };
-}
-
 /** Changes the cache of a pivot table; tables that share the cache change with it. */
 export function editPivotTable(
 	workbook: XlsWorkbook,
@@ -524,8 +481,9 @@ export function editPivotTable(
 	if (!cache || !old || !cache.fields.length) refuse('pivot-cache-not-supported');
 	if (input.source) {
 		if (cache.record < 0) refuse('pivot-source-not-supported');
+		if ('ranges' in input.source) refuse('pivot-source-not-supported');
 		const record = sourceRecord(workbook, input.source);
-		if (!('name' in input.source)) {
+		if ('range' in input.source) {
 			const titles = headers(workbook, input.source.sheet, input.source.range);
 			const missing = view.table.fields
 				.slice(0, cache.sourceFields)

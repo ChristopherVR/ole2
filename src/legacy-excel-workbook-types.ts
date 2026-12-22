@@ -10,6 +10,7 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { XlsShapeGradient } from './legacy-excel-shape-read.js';
 import type { PptPatternName } from './ppt/edit/fill-effects.js';
 import type { PptLineDash } from './ppt/edit/shape-format.js';
 import type { XlsAnchor } from './legacy-excel-anchor.js';
@@ -306,6 +307,9 @@ export interface XlsComment {
 	/** Preset pattern in the `fill` colour over `backColor`. */
 	pattern?: PptPatternName;
 	backColor?: XlsColor;
+	/** Kind of the background, when it is not one colour. */
+	fillType?: 'pattern' | 'texture' | 'picture' | 'gradient' | 'background';
+	gradient?: XlsShapeGradient;
 	line?: XlsCommentLine;
 	/** Outline, when the box is not a plain text box. */
 	shape?: string;
@@ -533,7 +537,19 @@ export type XlsPivotFunction =
 export type XlsPivotSource =
 	| { type: 'range'; sheet: string; range: XlsRange }
 	| { type: 'name'; name: string; sheet?: string }
-	| { type: 'query' | 'consolidation' | 'other' };
+	/** `ranges` is absent when they cannot be read. */
+	| { type: 'consolidation'; ranges?: XlsConsolidatedRange[] }
+	| { type: 'query' | 'other' };
+
+/** One of several ranges behind a pivot table; without a place, it lies in another workbook. */
+export interface XlsConsolidatedRange {
+	sheet?: string;
+	range?: XlsRange;
+	/** Defined name instead of a range. */
+	name?: string;
+	/** Text of the range in each page field. */
+	items: (string | null)[];
+}
 
 export interface XlsPivotField {
 	/** Header of the field in the source data. */

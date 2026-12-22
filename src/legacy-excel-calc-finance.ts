@@ -551,37 +551,54 @@ def('ACCRINTM', 'aaaaa?', (c, issue, settle, rate, par = 1000, basis = 0) => {
 });
 
 // Bonds with a first or last period of another length. Such a period is counted in regular ones.
-/** From these days Excel counts periods in ways that could not be worked out, so nothing is calculated. */
-function monthEnd(c: CalcContext, date: number, after = 28, last = true): void {
-	if (dateOf(c, date).day > after || (last && dateOf(c, date + 1).day === 1)) throw new XlsUncalculated('bond-at-month-end');
-}
-/** Whether steps of some months from a date reach February. */
-const february = (c: CalcContext, date: number, step: number): boolean => (dateOf(c, date).month + 10) % step === 0;
-/** Moves a date by whole coupon periods from an anchor, keeping the end of a month. */
-function regular(c: CalcContext, anchor: number, step: number, ends = true): (index: number) => number {
+/**
+ * Coupon dates before and after an anchor. Each comes from the one beside it, so a day that a short month
+ * cut off stays lost, unless the anchor ends its month and `ends` is set: then all of them do.
+ */
+function regular(c: CalcContext, anchor: number, step: number, ends: boolean): (index: number) => number {
 	const base = dateOf(c, anchor);
 	const last = ends && base.day === daysInMonth(base.year, base.month);
+	const [after, before] = [[anchor], [anchor]];
 	return (index) => {
-		if (index === 0) return anchor;
-		const month = base.year * 12 + base.month - 1 + index * step;
-		const [y, m] = [Math.floor(month / 12), (month % 12) + 1];
-		return serialOf(c, y, m, last ? daysInMonth(y, m) : Math.min(base.day, daysInMonth(y, m)));
+		const list = index < 0 ? before : after;
+		while (list.length <= Math.abs(index)) {
+			const { year, month, day } = dateOf(c, list.at(-1)!);
+			const next = year * 12 + month - 1 + (index < 0 ? -step : step);
+			const [y, m] = [Math.floor(next / 12), (next % 12) + 1];
+			list.push(serialOf(c, y, m, last ? daysInMonth(y, m) : Math.min(day, daysInMonth(y, m))));
+		}
+		return list[Math.abs(index)]!;
 	};
 }
-/** Regular periods between two dates, with the parts of the first and last one. */
-function periods(c: CalcContext, at: (index: number) => number, from: number, to: number, basis: number, frequency: number): number {
+/** Days of a whole period, from its first and last day. */
+function periodLength(c: CalcContext, start: number, end: number, basis: number, frequency: number): number {
+	if (basis === 1) return end - start;
+	if (basis === 2) return 360 / frequency;
+	if (basis === 3) return 365 / frequency;
+	const [from, to] = [dateOf(c, start), dateOf(c, end)];
+	if (basis === 4) return days360(from, to, true);
+	// The last day of February stands for the 30th.
+	const day = ({ year, month, day: own }: typeof from): number => (month === 2 && own === daysInMonth(year, 2) ? 30 : Math.min(own, 30));
+	return (to.year - from.year) * 360 + (to.month - from.month) * 30 + day(to) - day(from);
+}
+/** Regular periods between two dates; `length` gives the days of the one that starts at an index. */
+function periods(
+	c: CalcContext,
+	at: (index: number) => number,
+	from: number,
+	to: number,
+	basis: number,
+	length: (index: number) => number,
+	inDays = false,
+): number {
 	let index = 0;
 	while (at(index) > from) index--;
 	while (at(index + 1) <= from) index++;
 	let total = 0;
 	for (; at(index) < to; index++) {
 		const [start, end] = [at(index), at(index + 1)];
-		if (start >= from && end <= to) {
-			total++;
-			continue;
-		}
-		const length = basis === 1 ? end - start : basis === 3 ? 365 / frequency : 360 / frequency;
-		total += daysBetween(c, Math.max(start, from), Math.min(end, to), basis) / length;
+		if (!inDays && start >= from && end <= to) total++;
+		else total += daysBetween(c, Math.max(start, from), Math.min(end, to), basis) / length(index);
 	}
 	return total;
 }
@@ -590,41 +607,43 @@ def('ACCRINT', 'aaaaxaa?x?', (c, issueArg, firstArg, settleArg, rate, parArg: Sc
 	const [frequency, basis] = [frequencyOf(freq), basisOf(basisArg)];
 	const [issue, first, settle] = [Math.floor(issueArg), Math.floor(firstArg), Math.floor(settleArg)];
 	needs(rate > 0 && par > 0 && issue < settle);
-	const at = regular(c, first, 12 / frequency);
-	const length = (from: number, to: number): number =>
-		basis === 1 ? to - from : basis === 3 ? 365 / frequency : basis === 4 ? 360 / frequency : daysBetween(c, from, to, 0);
-	// The part up to the first coupon after the issue, whole periods, and the time since the coupon before
-	// `first`, which can be negative and is measured in periods like the one that ends at `first`.
+	const step = 12 / frequency;
+	const forward = regular(c, first, step, true);
+	// A coupon period is measured like the one that ends at `first`.
+	const before = forward(-1);
+	const normal = basis === 1 ? first - before : basis === 3 ? 365 / frequency : 360 / frequency;
+	const all = c.number(method) !== 0;
+	// Excel goes from the first coupon on to the last one before the settlement, and from there back to the issue.
+	let steps = 0;
+	if (all) while (forward(steps + 1) < settle) steps++;
+	const { year, month, day } = dateOf(c, first);
+	const top = forward(steps);
+	const at = steps && day < daysInMonth(year, month) ? regular(c, top, step, false) : (index: number) => forward(steps + index);
 	let index = 0;
 	while (at(index) > issue) index--;
 	while (at(index) < issue) index++;
 	const start = at(index);
-	const head = start === issue ? 0 : daysBetween(c, issue, start, basis) / length(at(index - 1), start);
-	const before = at(-1);
-	const normal = basis === 1 ? first - before : basis === 3 ? 365 / frequency : 360 / frequency;
-	if (index === 0 && (settle <= first || c.number(method) === 0))
+	if (index === 0 && steps === 0 && (settle <= first || !all))
 		return finite((((par * rate) / frequency) * daysBetween(c, issue, settle, basis)) / normal);
-	if (february(c, first, 12 / frequency)) monthEnd(c, first, 27);
-	if (dateOf(c, issue).month === 2 || dateOf(c, before).day < dateOf(c, first).day) monthEnd(c, issue);
-	let whole = -1 - index;
-	let base = before;
-	if (c.number(method) === 0) whole = 0;
-	else
-		for (let k = 0; at(k) < settle; k++) {
-			base = at(k);
-			whole++;
-		}
+	const length = (from: number, to: number): number => (basis === 1 || basis > 2 ? periodLength(c, from, to, basis, frequency) : daysBetween(c, from, to, 0));
+	const head = start === issue ? 0 : daysBetween(c, issue, start, basis) / length(at(index - 1), start);
+	const late = all && first < settle;
+	const whole = !all ? 0 : late ? -index : -1 - index;
+	const base = late ? top : before;
 	const tail = base <= settle ? daysBetween(c, base, settle, basis) : -daysBetween(c, settle, base, basis);
 	return finite(((par * rate) / frequency) * (head + whole + tail / normal));
 });
+/** Counts the periods of a bond after its last regular coupon. */
+function oddLast(c: CalcContext, last: number, frequency: number, basisArg: number): (from: number, to: number) => number {
+	const at = regular(c, last, 12 / frequency, false);
+	const basis = basisArg === 2 || basisArg === 3 ? 1 : basisArg;
+	return (from, to) => periods(c, at, from, to, basis, (index) => periodLength(c, at(index), at(index + 1), basis, frequency));
+}
 def('ODDLPRICE', 'aaaaaaaa?', (c, settleArg, maturityArg, lastArg, rate, yld, redemption, freq, basisArg = 0) => {
 	const [frequency, basis] = [frequencyOf(freq), basisOf(basisArg)];
 	const [settle, maturity, last] = [Math.floor(settleArg), Math.floor(maturityArg), Math.floor(lastArg)];
 	needs(rate >= 0 && yld >= 0 && redemption > 0 && last < settle && settle < maturity);
-	monthEnd(c, last, february(c, last, 12 / frequency) ? 27 : 28);
-	if (basis === 0) for (const date of [settle, maturity]) monthEnd(c, date, 30, false);
-	const at = regular(c, last, 12 / frequency, false);
-	const part = (from: number, to: number): number => periods(c, at, from, to, basis === 2 || basis === 3 ? 1 : basis, frequency);
+	const part = oddLast(c, last, frequency, basis);
 	const coupon = (100 * rate) / frequency;
 	const paid = redemption + part(last, maturity) * coupon;
 	return finite(paid / (1 + (part(settle, maturity) * yld) / frequency) - part(last, settle) * coupon);
@@ -633,10 +652,7 @@ def('ODDLYIELD', 'aaaaaaaa?', (c, settleArg, maturityArg, lastArg, rate, cost, r
 	const [frequency, basis] = [frequencyOf(freq), basisOf(basisArg)];
 	const [settle, maturity, last] = [Math.floor(settleArg), Math.floor(maturityArg), Math.floor(lastArg)];
 	needs(rate >= 0 && cost > 0 && redemption > 0 && last < settle && settle < maturity);
-	monthEnd(c, last, february(c, last, 12 / frequency) ? 27 : 28);
-	if (basis === 0) for (const date of [settle, maturity]) monthEnd(c, date, 30, false);
-	const at = regular(c, last, 12 / frequency, false);
-	const part = (from: number, to: number): number => periods(c, at, from, to, basis === 2 || basis === 3 ? 1 : basis, frequency);
+	const part = oddLast(c, last, frequency, basis);
 	const coupon = (100 * rate) / frequency;
 	const paid = cost + part(last, settle) * coupon;
 	return finite((((redemption + part(last, maturity) * coupon - paid) / paid) * frequency) / part(settle, maturity));
@@ -652,16 +668,35 @@ interface OddFirst {
 function oddFirst(c: CalcContext, dates: readonly number[], frequency: number, basis: number): OddFirst {
 	const [settle, maturity, issue, first] = dates.map(Math.floor) as [number, number, number, number];
 	needs(issue < settle && settle < first && first < maturity);
-	const at = regular(c, maturity, 12 / frequency);
+	const step = 12 / frequency;
+	const coupons = regular(c, maturity, step, true);
 	let count = 0;
-	while (at(-count) > first) count++;
-	needs(at(-count) === first);
-	const part = (from: number, to: number): number => periods(c, at, from, to, basis, frequency);
-	monthEnd(c, maturity, february(c, maturity, 12 / frequency) ? 27 : 28);
-	// The settlement or issue on a 31st gives results in Excel that are off by up to 0.0001.
-	if (basis === 0) for (const date of [settle, issue]) monthEnd(c, date, 30, false);
-	if ((basis === 2 || basis === 3) && frequency > 1 && issue < at(-count - 1)) throw new XlsUncalculated('long-first-period');
-	return { count, first: part(issue, first), ahead: part(settle, first), held: part(issue, settle) };
+	while (coupons(-count) > first) count++;
+	needs(coupons(-count) === first);
+	const at = regular(c, first, step, false);
+	// Only the length of a period in days follows the ends of months.
+	const ends = regular(c, first, step, true);
+	const length = (index: number): number => (basis === 1 ? ends(index + 1) - ends(index) : (basis === 3 ? 365 : 360) / frequency);
+	const part = (to: number, inDays: boolean): number => periods(c, at, issue, to, basis, length, inDays);
+	let index = -1;
+	while (at(index) > settle) index--;
+	let start = index;
+	while (at(start) > issue) start--;
+	const long = start < -1;
+	const rest =
+		basis === 0 || (basis === 4 && long)
+			? length(index) - daysBetween(c, at(index), settle, basis)
+			: daysBetween(c, settle, at(index + 1), basis);
+	let ahead = rest / length(index) - index - 1;
+	if (long) {
+		// Counted forward from before the issue, a date after a short month falls ahead of the first coupon and adds a period.
+		const forward = regular(c, at(start), step, false);
+		let steps = 0;
+		while (forward(steps) < first) steps++;
+		ahead += steps + start;
+	}
+	// Whole periods before the settlement count with their own days when years have 360 or 365.
+	return { count, first: part(first, false), ahead, held: part(settle, basis === 2 || basis === 3) };
 }
 function oddFirstPrice({ count, first, ahead, held }: OddFirst, rate: number, yld: number, redemption: number, frequency: number): number {
 	const discount = 1 + yld / frequency;

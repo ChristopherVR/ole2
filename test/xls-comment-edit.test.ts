@@ -156,6 +156,44 @@ describe('XLS comments', () => {
 			expect(() => next.setComment(0, 0, { box })).toThrow('invalid-comment');
 	});
 
+	it('fills the box with a gradient or a picture', () => {
+		const png = new Uint8Array(readFileSync(new URL('./fixtures/doc/objects-input-a.png', import.meta.url)));
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		const gradient = { shape: 'linear' as const, angle: 90, stops: [{ position: 0, rgb: 'FF0000' }, { position: 0.4, rgb: 'FFFFFF' }, { position: 1, rgb: '0000FF' }] };
+		sheet.setComment(0, 0, { text: 'Gradient', box: { gradient, line: { width: 2 } } });
+		sheet.setComment(9, 0, { text: 'Picture', box: { picture: { data: png } } });
+		sheet.setComment(19, 0, { text: 'Tile', box: { picture: { data: png, tile: true }, opacity: 0.5 } });
+		const pictures = () => document.serialize().length;
+		const full = pictures();
+		expect(sheet.comments).toMatchObject([
+			{ text: 'Gradient', fillType: 'gradient', gradient, line: { width: 2 } },
+			{ text: 'Picture', fillType: 'picture' },
+			{ text: 'Tile', fillType: 'texture', opacity: 0.5 },
+		]);
+		reopen(document);
+		// The look and the text can change on their own; one colour or a pattern replaces the fill.
+		sheet.setComment(0, 0, { text: 'Changed', box: { autoSize: true, shape: 'ellipse' } });
+		expect(sheet.comments[0]).toMatchObject({ text: 'Changed', fillType: 'gradient', gradient, shape: 'ellipse' });
+		sheet.setComment(0, 0, { box: { fill: { rgb: 'CCFFCC' } } });
+		sheet.setComment(9, 0, { box: { pattern: 'trellis', fill: { rgb: '0000FF' } } });
+		expect(sheet.comments[0]).toMatchObject({ fill: { rgb: 'CCFFCC' } });
+		expect(sheet.comments[0]).not.toHaveProperty('fillType');
+		expect(sheet.comments[1]).toMatchObject({ fillType: 'pattern', pattern: 'trellis', fill: { rgb: '0000FF' } });
+		sheet.copy('Copy');
+		sheet.setComment(19, 0, { box: { picture: null } });
+		expect(sheet.comments[2]).not.toHaveProperty('fillType');
+		expect(document.sheets[1]!.comments[2]).toMatchObject({ fillType: 'texture' });
+		document.sheets[1]!.removeComment(19, 0);
+		// Nothing shows the picture any more, so the file has lost it.
+		expect(pictures()).toBeLessThan(full);
+		reopen(document);
+		const before = document.serialize();
+		for (const box of [{ gradient, picture: { data: png } }, { gradient, fill: { rgb: '000000' } }, { gradient: { stops: [] } }, { gradient, pattern: 'trellis' as const }])
+			expect(() => sheet.setComment(0, 0, { box })).toThrow('invalid-comment');
+		expect(document.serialize()).toEqual(before);
+	});
+
 	it('sets fonts, size, place and look of the box', () => {
 		const document = load();
 		const sheet = document.sheets[3]!;

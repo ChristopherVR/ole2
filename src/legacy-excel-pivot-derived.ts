@@ -43,6 +43,7 @@ interface Derived {
 interface CalculatedItem {
 	name: string;
 	formula: string | { rgce: Uint8Array; items: PivotItem[] };
+	order: number;
 }
 
 export interface DerivedPlan {
@@ -122,14 +123,14 @@ function addItems(field: string, items: PivotItem[], list: readonly CalculatedIt
 		texts.push(name);
 	}
 	if (items.length > MAX_ITEMS) refuse('pivot-item-limit');
-	return list.map(({ formula }, i) => {
+	return list.map(({ formula, order }, i) => {
 		if (typeof formula !== 'object' || formula === null)
-			return { item: first + i, formula: compileCalculatedItem(formula, field, texts) };
+			return { item: first + i, order, formula: compileCalculatedItem(formula, field, texts) };
 		const fields = formula.items.map((item) => {
 			const at = items.findIndex((other) => itemKey(other) === itemKey(item));
 			return at >= 0 ? at : refuse('pivot-item-not-found');
 		});
-		return { item: first + i, formula: { rgce: formula.rgce, fields } };
+		return { item: first + i, order, formula: { rgce: formula.rgce, fields } };
 	});
 }
 
@@ -203,12 +204,15 @@ export function planDerived(
 		}
 	}
 	const formulas = new Map<string, CalculatedItem[]>();
+	// New formulas are worked out after those that were there.
+	let order = old.fields.reduce((max, { formulas: list = [] }) => list.reduce((last, item) => Math.max(last, item.order + 1), max), 0);
 	old.fields.forEach(({ name, items = [], formulas: list }) => {
 		if (!list || !names.some((item) => same(item, name))) return;
 		formulas.set(
 			name.toLowerCase(),
-			list.map(({ item, formula: { rgce, fields } }) => ({
+			list.map(({ item, order: place, formula: { rgce, fields } }) => ({
 				name: String(items[item]),
+				order: place,
 				formula: { rgce, items: fields.map((at) => items[at]!) },
 			})),
 		);
@@ -225,18 +229,17 @@ export function planDerived(
 			} else if (known) known.formula = formula;
 			else {
 				if (!item || item.length > 255) refuse('invalid-pivot-caption');
-				list.push({ name: item, formula });
+				list.push({ name: item, formula, order: order++ });
 			}
 		}
 		if (list.length) formulas.set(base.toLowerCase(), list);
 		else formulas.delete(base.toLowerCase());
 	}
-	// How formulas of two fields combine is not confirmed.
-	if (formulas.size > 1) refuse('pivot-calculation-not-supported');
-	for (const field of formulas.keys())
-		if (inside.has(field) || added.some(({ base }) => base !== undefined && same(base, field))) refuse('pivot-field-is-grouped');
 	// A group of a column that is gone goes with it.
 	drop((field) => field.base !== undefined && !names.some((name) => same(name, field.base!)));
+	// Excel takes no calculated item in any field of a table with groups, nor groups beside one.
+	if (formulas.size && ([...inside.keys()].some((field) => names.some((name) => same(name, field))) || added.some(({ group }) => group)))
+		refuse('pivot-field-is-grouped');
 	const all = [...names, ...added.map(({ name }) => name)];
 	const position = (name: string): number => all.findIndex((item) => same(item, name));
 	for (const field of added) {

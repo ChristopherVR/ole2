@@ -186,7 +186,7 @@ export const kindOf = (node: ArtNode): XlsShapeKind => {
 };
 
 /** The shape with palette colours replaced by their values, for the shared format readers. */
-function resolved(node: ArtNode, palette: readonly string[]): ArtNode {
+export function resolved(node: ArtNode, palette: readonly string[]): ArtNode {
 	const copy = { ...node, children: (node.children ?? []).map((child) => ({ ...child })) };
 	const literal = (value: number): number => {
 		if (value >>> 24 !== 0x08) return value;
@@ -221,6 +221,13 @@ export interface ShapeContext extends ChartContext {
 	group: XlsDrawingGroup;
 }
 
+export const gradientOf = (gradient: NonNullable<ReturnType<typeof readFill>['gradient']>): XlsShapeGradient => ({
+	shape: gradient.shape,
+	...(gradient.angle === undefined ? {} : { angle: gradient.angle }),
+	...(gradient.center ? { center: { ...gradient.center } } : {}),
+	stops: gradient.stops.map((stop) => ({ position: stop.position, rgb: stop.color.rgb ?? '000000' })),
+});
+
 function readFormat(node: ArtNode, { palette, group }: ShapeContext): Pick<XlsShape, 'fill' | 'line'> {
 	const plain = [node, group.root];
 	const chain = plain.map((owner) => resolved(owner, palette));
@@ -241,14 +248,7 @@ function readFormat(node: ArtNode, { palette, group }: ShapeContext): Pick<XlsSh
 			opacity: fill.opacity,
 			...(backColor ? { backColor } : {}),
 			...(gradient
-				? {
-						gradient: {
-							shape: gradient.shape,
-							...(gradient.angle === undefined ? {} : { angle: gradient.angle }),
-							...(gradient.center ? { center: { ...gradient.center } } : {}),
-							stops: gradient.stops.map((stop) => ({ position: stop.position, rgb: stop.color.rgb ?? '000000' })),
-						},
-					}
+				? { gradient: gradientOf(gradient) }
 				: {}),
 			...(pattern ? { pattern } : {}),
 		},

@@ -5,15 +5,17 @@
  */
 import { art, XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { readStoredPicture } from './legacy-excel-object-read.js';
-import { release } from './legacy-excel-object-edit.js';
-import { refuse } from './legacy-excel-stream-model.js';
+import { DrawingEdit, release } from './legacy-excel-object-edit.js';
+import { setFill, type XlsShapeFillInput } from './legacy-excel-shape-edit.js';
+import { gradientOf, resolved } from './legacy-excel-shape-read.js';
+import { refuse, XlsRefusal } from './legacy-excel-stream-model.js';
 import type { XlsColorInput } from './legacy-excel-style-editor.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsColor, XlsComment, XlsCommentLine } from './legacy-excel-workbook-types.js';
-import { patternImage, patternOf } from './ppt/edit/fill-effects.js';
+import { FILL_KIND_PROPS, patternImage, patternOf } from './ppt/edit/fill-effects.js';
 import { encodePicture } from './ppt/edit/pictures.js';
 import { atom, childOf } from './ppt/edit/record-node.js';
-import { readLine, writeLine } from './ppt/edit/shape-format.js';
+import { readFill, readLine, writeLine } from './ppt/edit/shape-format.js';
 import { presetName, presetType } from './ppt/edit/shape-presets.js';
 import { getProp, PROP, setProps } from './ppt/edit/shape-props.js';
 import { PptEditRefusal } from './ppt/edit/text-body.js';
@@ -28,23 +30,61 @@ export interface XlsCommentLook {
 	/** Dots or lines in the `fill` colour over `backColor`; `null` goes back to one colour. */
 	pattern?: NonNullable<XlsComment['pattern']> | null;
 	backColor?: XlsColorInput;
+	/** Colours that run into each other instead of `fill`; `null` goes back to one colour. */
+	gradient?: NonNullable<XlsShapeFillInput['gradient']> | null;
+	/** Image file behind the text, stretched unless `tile` is set; `null` goes back to one colour. */
+	picture?: NonNullable<XlsShapeFillInput['picture']> | null;
 	/** Border, with its width in points. */
 	line?: Partial<Omit<XlsCommentLine, 'color'>> & { color?: XlsColorInput };
 	/** Outline, such as `rectangle`, `roundedRectangle`, `ellipse` or `cloudCallout`. */
 	shape?: string;
 }
 
-const LOOK = ['opacity', 'pattern', 'backColor', 'line', 'shape'] as const;
+const LOOK = ['opacity', 'pattern', 'backColor', 'gradient', 'picture', 'line', 'shape'] as const;
 export const hasLook = (box: XlsCommentLook): boolean => LOOK.some((key) => box[key] !== undefined);
+
+/** Whether a box shows a texture, a picture or a gradient, which one colour or a pattern must replace. */
+export function hasRichFill(editor: XlsWorkbookEditor, tab: number, id: number): boolean {
+	try {
+		const node = new XlsDrawing(editor.sheet(tab).records).find(id)?.node;
+		return (node && (getProp(node, PROP.fillType) ?? 0) > PATTERN_FILL) === true;
+	} catch (error) {
+		if (error instanceof XlsRefusal) return false;
+		throw error;
+	}
+}
+
+/** Fill a box with a gradient or picture, or take one away. */
+function setRichFill(editor: XlsWorkbookEditor, tab: number, id: number, { gradient, picture }: XlsCommentLook): void {
+	const edit = new DrawingEdit(editor, tab);
+	const node = edit.drawing.find(id)?.node ?? refuse('comment-object-not-found');
+	try {
+		if (gradient) setFill(edit, node, { gradient });
+		else if (picture) setFill(edit, node, { picture });
+		else {
+			edit.drop(getProp(node, PROP.fillPicture));
+			setProps(node, new Map([...FILL_KIND_PROPS.map((prop) => [prop, undefined] as const), [PROP.fillType, 0]]));
+		}
+	} catch (error) {
+		if (error instanceof XlsRefusal && error.reason === 'invalid-shape-format') refuse('invalid-comment');
+		throw error;
+	}
+	edit.finish();
+}
 
 /** Give the box of a comment, found by its object id, another look. */
 export function setCommentLook(
 	editor: XlsWorkbookEditor,
 	tab: number,
 	id: number,
-	{ opacity, pattern, backColor, line, shape }: XlsCommentLook,
+	look: XlsCommentLook & { fill?: XlsColorInput },
 	colorRef: (color: XlsColorInput) => number,
 ): void {
+	const { opacity, pattern, backColor, gradient, picture, line, shape, fill } = look;
+	if (gradient || picture) {
+		if ((gradient && picture) || fill || pattern || backColor) refuse('invalid-comment');
+		setRichFill(editor, tab, id, look);
+	} else if ((gradient === null || picture === null || fill || pattern) && hasRichFill(editor, tab, id)) setRichFill(editor, tab, id, {});
 	const drawing = new XlsDrawing(editor.sheet(tab).records);
 	const node = drawing.find(id)?.node ?? refuse('comment-object-not-found');
 	if (shape !== undefined) {
@@ -60,8 +100,8 @@ export function setCommentLook(
 	}
 	if (backColor !== undefined) props.set(PROP.fillBackColor, colorRef(backColor));
 	const used = pattern === undefined ? undefined : getProp(node, PROP.fillPicture);
-	if (pattern === null) props.set(PROP.fillType, 0).set(PROP.fillPicture, undefined);
-	else if (pattern !== undefined) {
+	if (pattern === null && !gradient && !picture) props.set(PROP.fillType, 0).set(PROP.fillPicture, undefined);
+	else if (pattern) {
 		const group = new XlsDrawingGroup(editor.stream.globals);
 		const image = patternImage(pattern) ?? refuse('invalid-comment');
 		props.set(PROP.fillPicture, group.addPicture(encodePicture(image))).set(PROP.fillType, PATTERN_FILL);
@@ -88,14 +128,45 @@ export function setCommentLook(
 		if (value !== undefined) setProps(node, new Map([[PROP.lineColor, value]]));
 	});
 	drawing.write();
-	if (!used) return;
+	if (!used || gradient || picture) return;
 	const group = new XlsDrawingGroup(editor.stream.globals);
 	release(editor, group, used);
 	group.write();
 }
 
+/** Stored pictures that the box of a comment shows. */
+export function lookPictures(editor: XlsWorkbookEditor, tab: number, id: number): number[] {
+	try {
+		const node = new XlsDrawing(editor.sheet(tab).records).find(id)?.node;
+		return node ? [PROP.fillPicture, PROP.linePicture].flatMap((prop) => getProp(node, prop) || []) : [];
+	} catch (error) {
+		if (error instanceof XlsRefusal) return [];
+		throw error;
+	}
+}
+/** Drop the pictures of a removed box that nothing else shows. */
+export function releaseLook(editor: XlsWorkbookEditor, pictures: readonly number[]): void {
+	if (!pictures.length) return;
+	const group = new XlsDrawingGroup(editor.stream.globals);
+	for (const index of pictures) release(editor, group, index);
+	group.write();
+}
+
 /** Images of patterned boxes, to be named once the picture store is read. */
 const patterns = new WeakMap<object, number>();
+
+/** Kind of the background and its gradient, from the content of an `OfficeArtFOPT`. */
+export function readCommentFill(data: Uint8Array, count: number, palette: readonly string[]): Pick<XlsComment, 'fillType' | 'gradient'> {
+	try {
+		const node = resolved({ type: OA.SpContainer, instance: 0, version: 15, children: [atom(OA.FOPT, data, count, 3)] }, palette);
+		const { type, gradient } = readFill([node]);
+		return { ...(type === 'solid' ? {} : { fillType: type }), ...(gradient ? { gradient: gradientOf(gradient) } : {}) };
+	} catch (error) {
+		// Damaged properties leave the fill out.
+		if (error instanceof RangeError || error instanceof PptEditRefusal) return {};
+		throw error;
+	}
+}
 
 /** Look of a box from its shape type and simple properties. */
 export function readCommentLook(
