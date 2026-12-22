@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
 	createXls,
+	parseOle2,
 	parseXls,
 	readXlsWorkbook,
 	type XlsChartInput,
@@ -154,6 +155,20 @@ describe('XLS chart parts', () => {
 		chart.setType('pie');
 		expect(chart.series.some((item) => item.trendlines)).toBe(false);
 		reopen(document);
+	});
+
+	it('stores as many x lengths as the points have', () => {
+		const document = createXls({ sheets: ['Data'] });
+		[1, 2, 3].forEach((value, row) => document.sheets[0]!.setCells([{ row, col: 0, value }, { row, col: 1, value: value * 2 }]));
+		const chart = document.sheets[0]!.insertChart({ type: 'scatter', series: [{ categories: 'Data!$A$1:$A$3', values: 'Data!$B$1:$B$3' }] }, { row: 5, col: 0 });
+		chart.setErrorBars(0, 'x', { type: 'custom', plus: [1, 2, 3], minus: [3, 2, 1] });
+		const stream = parseOle2(document.serialize()).getStream('Workbook')!;
+		const view = new DataView(stream.buffer, stream.byteOffset, stream.length);
+		const series: number[][] = [];
+		for (let at = 0; at + 4 <= stream.length; at += 4 + view.getUint16(at + 2, true))
+			if (view.getUint16(at, true) === 0x1003) series.push([view.getUint16(at + 8, true), view.getUint16(at + 10, true)]);
+		// Excel reads only as many x lengths as the number of x values says.
+		expect(series.slice(1).map((counts) => counts[0])).toEqual([3, 3]);
 	});
 
 	it('follows a renamed sheet in the lengths of error bars', () => {

@@ -303,8 +303,10 @@ export class ChartPartsEditor extends ChartTypeEditor {
 					this.setData(entry, part, lengths);
 					view.setUint16(12, field(entry, part === 1 ? 6 : 4), true);
 				}
-				setField(entry, 4, 1);
-				setField(entry, 6, view.getUint16(12, true));
+				// The lengths are the x values of the entry for x bars, and its values for y bars.
+				const [other, own] = part === 1 ? [4, 6] : [6, 4];
+				setField(entry, other, Math.max(1, field(item, other)));
+				setField(entry, own, view.getUint16(12, true));
 			} else {
 				if (was === 4) this.setData(entry, part, []);
 				view.setUint16(12, 1, true);
