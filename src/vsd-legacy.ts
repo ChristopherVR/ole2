@@ -7,9 +7,11 @@
  * headers, 16-bit ids, and keeps the records of a list inside the list, followed by a directory
  * of `{type, offset}` pairs in reverse order, their count, and the offset of the directory. */
 import { decodeCodePageText } from './ole-property-codec.js';
-import { readVsdRecordCells } from './vsd-cells.js';
+import { readVsdRecordCells, vsdCellLayout } from './vsd-cells.js';
+import { growVsdRecord } from './vsd-legacy-records.js';
+import { widenVsdFormula } from './vsd-legacy-formula.js';
 import { VSD_CHUNK_HEADER, vsdTrailerLength } from './vsd-chunks.js';
-import { decodeVsdBlock } from './vsd-compression.js';
+import { compressVsdBlock, decodeVsdBlock } from './vsd-compression.js';
 import { VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
 
 export type VsdLegacyVersion = 5 | 6;
@@ -26,8 +28,35 @@ const COLORS = 0x16;
 const FONTS = 0x18;
 const FONT = 0x19;
 const STRING = 0x33;
+const STRINGS = 0x32;
+const STRING_FORMAT = 0x45;
 const NAMES = 0xc9;
+/** Actions and controls; their sections in references. */
+const ACTION_SECTION = 0xf0;
+const CONTROL_SECTION = 9;
+const NAMED_LISTS = new Map([
+	[0x6e, ACTION_SECTION],
+	[0x70, CONTROL_SECTION],
+]);
+/** Flag of a name that Visio made up. */
+const UNNAMED = 0x11;
+const MAX_NAMED_ROWS = 10_000;
 const FONT_BLOCK = 0xd7;
+const FONT_TABLE = 0xd8;
+/** Printer settings, solutions and other blocks that version 11 has no place for. */
+/** The VBA project, in a last slot of the root table that version 11 does not have. */
+const MACROS = 0x0d;
+const ROOT_SLOTS = 22;
+const NOT_KEPT = new Set([0x1b, 0x1c, 0x26, 0x2e, 0x3d, 0xca, MACROS]);
+/** Prompt and keywords of a master. */
+const MASTER_TEXTS = 0x0a;
+/** Text that a field shows. */
+const SHOWN_TEXT = 0x2d;
+/** A window, and where the path of its stencil stands. */
+const WINDOW = 0x2a;
+const WINDOW_PATH = 227;
+/** Bytes of a font: flags, a name of 32 characters and its signature. */
+const FONT_SIZE = 106;
 const PAGE = 0x15;
 const PAGE_SHEET = 0x46;
 const TEXT = 0x0e;
@@ -39,8 +68,6 @@ const SHAPES = new Set([0x47, 0x48, 0x4d, 0x4e]);
 const PACKED = new Set([0x64, 0x65, 0x66, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6e, 0x6f, 0x70, 0x71]);
 const LISTS = new Set([0x71, 0x70, 0x6b, 0x6a, 0x69, 0x66, 0x65, 0x2c]);
 const WITHOUT_TRAILER = new Set([0x1f, NAMES, 0x2d, 0xd1]);
-/** Layers, user cells and shape data. */
-const WITH_STRINGS = new Set([0xa8, 0xb4, 0xb6]);
 /** Offsets of the first pointer in version 5; the word before it counts them. */
 const TABLES: Readonly<Record<number, number>> = { [ROOT]: 0x84, 0x1d: 0x20, 0x1e: 0x38 };
 
@@ -55,6 +82,8 @@ const COLOR_FIELDS: Readonly<Record<number, readonly number[]>> = {
 };
 const TEXT_BLOCK = 0x87;
 
+/** Size, kind and cell in front of a formula. */
+const BLOCK_HEAD = 6;
 const FIELD = 0x1e;
 const FIELD_CHARACTER = '\ufffc';
 
@@ -144,12 +173,17 @@ class Converter {
 	#colors: Uint8Array = new Uint8Array(0);
 	#size = HEADER;
 	#budget: number;
+	/** Texts in the string table, and names of rows to add to them. */
+	#strings = 0;
+	#rowNames = 0;
 	#records = 0;
 
 	constructor(
 		readonly stream: Uint8Array,
 		readonly version: VsdLegacyVersion,
 		codePage: number | undefined,
+		/** Write blocks as Visio stores them, for a file rather than for the reader alone. */
+		readonly complete = false,
 	) {
 		this.#codePage = codePage ?? 1252;
 		this.#budget = VSD_MAX_BYTES;
@@ -181,12 +215,38 @@ class Converter {
 
 	/** Store an uncompressed block and return the pointer to it. */
 	#store(type: number, format: number, bytes: Uint8Array): Uint8Array {
+		if (this.complete) return this.#storeComplete(type, format, bytes);
+		return this.#storeAs(type, format & ~2, bytes);
+	}
+
+	#storeComplete(type: number, format: number, content: Uint8Array): Uint8Array {
+		const mode = (format >>> 4) & 15;
+		// Empty tables have no mode. Visio stores them as they are, not compressed.
+		if (!mode) return this.#storeAs(type, format & ~2, content);
+		const table = mode === 5 || type === ROOT;
+		let data = content;
+		let size = content.length - (type === FONT_BLOCK ? 4 : 0);
+		if (table) {
+			// The slot behind the pointers, and what the table takes in memory.
+			data = concat([content, new Uint8Array(4)]);
+			const view = dataView(data);
+			const head = view.getUint32(0, true);
+			const memory = view.getInt32(head, true) * 27 + view.getUint32(head - 4, true) * 4;
+			view.setUint32(4, memory, true);
+			size = head + memory + 16;
+		}
+		const prefix = new Uint8Array(mode === 8 || mode === 12 || mode === 13 ? 0 : 4);
+		if (prefix.length) dataView(prefix).setUint32(0, size, true);
+		return this.#storeAs(type, (format & ~4) | 2, compressVsdBlock(concat([prefix, data])));
+	}
+
+	#storeAs(type: number, format: number, bytes: Uint8Array): Uint8Array {
 		const result = new Uint8Array(POINTER);
 		const view = dataView(result);
 		view.setUint32(0, type, true);
 		view.setUint32(8, this.#size, true);
 		view.setUint32(12, bytes.length, true);
-		view.setUint16(16, format & ~2, true);
+		view.setUint16(16, format, true);
 		this.#size += bytes.length;
 		if (this.#size > VSD_MAX_BYTES) throw new VsdError('decoded-budget');
 		this.#parts.push(bytes);
@@ -197,7 +257,7 @@ class Converter {
 	#block(pointer: Pointer, depth: number): Uint8Array {
 		const { type, offset, length, format } = pointer;
 		const empty = new Uint8Array(POINTER);
-		if (!type || !length) return empty;
+		if (!type || !length || (this.complete && NOT_KEPT.has(type))) return empty;
 		if (depth > MAX_DEPTH || ++this.#records > MAX_RECORDS) throw new VsdError('traversal-limit');
 		const size = dataView(this.stream).getUint32(28, true);
 		if (offset < HEADER || offset > size || length > size - offset) {
@@ -240,6 +300,15 @@ class Converter {
 				new Uint8Array(2),
 			]);
 		}
+		if (type === MASTER_TEXTS && this.version === 6) {
+			// Several texts, each ended by a zero, and one more zero.
+			const texts = this.#decode(bytes, this.#codePage);
+			return concat([utf16(texts), new Uint8Array(2)]);
+		}
+		if (type === WINDOW && this.complete && bytes.length > WINDOW_PATH) {
+			const path = this.#decode(beforeZero(bytes.subarray(WINDOW_PATH)), this.#codePage);
+			return concat([bytes.subarray(0, WINDOW_PATH), utf16(path), new Uint8Array(2)]);
+		}
 		// Names lead to a string table with a layout of its own in version 5.
 		return type === NAMES && this.version === 5 ? new Uint8Array(4) : bytes;
 	}
@@ -255,11 +324,48 @@ class Converter {
 		if (count < 0 || count > (bytes.length - table - 12) / POINTER) {
 			throw new VsdError('pointer-count');
 		}
-		for (let i = 0; i < count; i++) {
-			const at = table + 12 + i * POINTER;
-			result.set(this.#block(this.#pointer(bytes, at), depth + 1), at);
+		const pointers = Array.from({ length: count }, (_, i) => this.#pointer(bytes, table + 12 + i * POINTER));
+		if (type === ROOT) this.#strings = this.#stringCount(pointers);
+		// The names of rows are known when everything else has been read.
+		const order = pointers.map((_, i) => i);
+		order.sort((a, b) => +(pointers[a]!.type === STRINGS) - +(pointers[b]!.type === STRINGS));
+		for (const i of order) result.set(this.#block(pointers[i]!, depth + 1), table + 12 + i * POINTER);
+		if (type === STRINGS && this.#rowNames) return this.#store(type, format, this.#withRowNames(result, table, count));
+		if (type === ROOT && this.complete && pointers.slice(ROOT_SLOTS).every((p) => !p.type || NOT_KEPT.has(p.type)) && count > ROOT_SLOTS) {
+			view.setUint32(table + 4, ROOT_SLOTS, true);
+			return this.#store(type, format, result.subarray(0, table + 12 + ROOT_SLOTS * POINTER));
 		}
 		return this.#store(type, format, result);
+	}
+
+	/** Number of texts in the string table. */
+	#stringCount(pointers: readonly Pointer[]): number {
+		const strings = pointers.find(({ type }) => type === STRINGS);
+		if (!strings) throw new VsdError('missing-strings');
+		const { offset, length, format } = strings;
+		if (offset + length > this.stream.length) throw new VsdError('pointer-bounds');
+		const stored = this.stream.subarray(offset, offset + length);
+		const bytes = format & 2 ? decodeVsdBlock(stored, this.#budget).subarray(4) : stored;
+		const view = dataView(bytes);
+		const table = bytes.length < 4 ? -1 : view.getUint32(0, true) - 4;
+		if (table < 0 || table + 12 > bytes.length) throw new VsdError('record-bounds');
+		return view.getUint32(table + 4, true);
+	}
+
+	#withRowNames(bytes: Uint8Array, table: number, count: number): Uint8Array {
+		const end = table + 12 + count * POINTER;
+		const ordered = dataView(bytes).getUint32(table, true);
+		if (end + ordered * 4 > bytes.length) throw new VsdError('pointer-order');
+		const head = new Uint8Array(bytes.subarray(0, table + 12));
+		const added = Array.from({ length: this.#rowNames }, (_, i) => i);
+		dataView(head).setUint32(table + 4, count + added.length, true);
+		if (ordered) dataView(head).setUint32(table, ordered + added.length, true);
+		const pointers = added.map((i) =>
+			this.#store(STRING, STRING_FORMAT, concat([Uint8Array.of(1, 0, 0, 0), utf16(`Row_${i + 1}\0`)])),
+		);
+		const order = new Uint8Array(ordered ? added.length * 4 : 0);
+		if (ordered) added.forEach((i) => dataView(order).setUint32(i * 4, count + i, true));
+		return concat([head, bytes.subarray(table + 12, end), ...pointers, bytes.subarray(end, end + ordered * 4), order]);
 	}
 
 	#table5(type: number, format: number, bytes: Uint8Array, depth: number): Uint8Array {
@@ -432,8 +538,20 @@ class Converter {
 		const count = Math.max(-1, ...fonts.keys()) + 1;
 		const pointers = Array.from({ length: count }, (_, id) => {
 			const font = fonts.get(id);
-			return font ? this.#store(FONT_BLOCK, 0x40, font) : new Uint8Array(POINTER);
+			if (!font) return new Uint8Array(POINTER);
+			if (!this.complete) return this.#store(FONT_BLOCK, 0x40, font);
+			const data = new Uint8Array(FONT_SIZE);
+			data.set(font.subarray(0, 66));
+			dataView(data).setUint32(0, 0x0104, true);
+			return this.#store(FONT_BLOCK, 0x40, data);
 		});
+		if (this.complete) {
+			// This table has a longer head than the others.
+			const head = new Uint8Array(32);
+			dataView(head).setUint32(0, 24, true);
+			dataView(head).setUint32(24, count, true);
+			return this.#store(FONT_TABLE, 0x50, concat([head, ...pointers]));
+		}
 		return this.#store(FONTS, 0x50, concat([tableHead(count), ...pointers]));
 	}
 
@@ -450,9 +568,11 @@ class Converter {
 	#chunks(records: LegacyRecord[], block: number): Uint8Array {
 		if (block !== 0x1a) this.#texts(records);
 		if (this.version === 6) {
+			this.#nameRows(records);
 			for (const record of records) {
+				record.data = growVsdRecord(record.type, record.data);
 				this.#resolveColors(record);
-				if (WITH_STRINGS.has(record.type)) record.data = this.#widen(record.type, record.data);
+				this.#complete(record);
 			}
 		}
 		return concat(
@@ -469,6 +589,101 @@ class Converter {
 		);
 	}
 
+	/** Rows of actions and controls go by the number of their name in version 11. */
+	readonly #rowOf = (section: number, row: number): number => {
+		if (section !== ACTION_SECTION && section !== CONTROL_SECTION) return row;
+		if (row >= MAX_NAMED_ROWS) throw new VsdError('row-budget');
+		this.#rowNames = Math.max(this.#rowNames, row + 1);
+		return this.#strings + row;
+	};
+
+	/** Give the rows of actions and controls names, as version 11 does. */
+	#nameRows(records: LegacyRecord[]): void {
+		for (let i = 0; i < records.length; i++) {
+			const list = records[i]!;
+			const section = NAMED_LISTS.get(list.type);
+			if (section === undefined) continue;
+			let end = i + 1;
+			while (end < records.length && records[end]!.level > list.level) end++;
+			const rows = records.slice(i + 1, end);
+			if (!rows.length || rows.some(({ type }) => type === NAMES)) continue;
+			const view = dataView(list.data);
+			const ids = Array.from({ length: rows.length }, (_, k) =>
+				36 + k * 4 <= list.data.length ? view.getUint32(32 + k * 4, true) : NONE,
+			);
+			const ordered = ids.flatMap((id) => rows.find((row) => row.id === id) ?? []);
+			if (new Set(ordered).size !== rows.length) throw new VsdError('row-order');
+			const names = new Uint8Array(4 + rows.length * 13);
+			const entries = dataView(names);
+			entries.setUint32(0, rows.length, true);
+			ordered.forEach((row, k) => {
+				const at = 4 + k * 13;
+				const name = this.#rowOf(section, k);
+				[name, name, k + 1].forEach((value, n) => entries.setUint32(at + n * 4, value, true));
+				names[at + 12] = UNNAMED;
+			});
+			const data = new Uint8Array(36);
+			dataView(data).setUint32(0, 24, true);
+			dataView(data).setUint32(24, rows.length + 1, true);
+			records.splice(
+				i,
+				end - i,
+				{ ...list, list: rows.length + 1, data, trailer: 12 },
+				{ type: NAMES, id: 0, level: list.level + 1, marker: 0x50, list: 0, data: names, trailer: 0 },
+				...ordered.map((row, k) => ({ ...row, id: k + 1, marker: row.marker & ~1 })),
+			);
+			i = end;
+		}
+	}
+
+	#formula(bytes: Uint8Array): Uint8Array {
+		try {
+			return widenVsdFormula(bytes, (text) => this.#decode(beforeZero(text), this.#codePage), this.#rowOf);
+		} catch (error) {
+			// The reader reports a formula that it cannot follow where it is asked for.
+			if (this.complete || !(error instanceof VsdError)) throw error;
+			return bytes;
+		}
+	}
+
+	/** Widen texts and formulas, and complete the header of a page. */
+	#complete(record: LegacyRecord): void {
+		const { type, data } = record;
+		if (type === SHOWN_TEXT) {
+			record.data = concat([utf16(this.#decode(beforeZero(data), this.#codePage)), new Uint8Array(2)]);
+		} else if (type === PAGE && data.length - record.trailer === 80) {
+			const head = new Uint8Array(96);
+			head.set(data.subarray(0, 80));
+			head[0] = 96;
+			head.fill(0xff, 68, 76);
+			record.data = concat([head, data.subarray(80)]);
+		} else if (vsdCellLayout(type)) {
+			const parts: Uint8Array[] = [];
+			let at = 0;
+			for (const { kind, offset, length } of readVsdRecordCells(type, data).blocks) {
+				if (kind === 3 || kind === 5) {
+					const block = new Uint8Array(data.subarray(offset, offset + length));
+					const entries = dataView(block);
+					// Sheet, row, section and cell of each reader.
+					const size = kind === 3 ? 10 : 16;
+					for (let i = BLOCK_HEAD; i + size <= length; i += size) {
+						entries.setUint32(i + 4, this.#rowOf(block[i + 8]!, entries.getUint32(i + 4, true)), true);
+					}
+					parts.push(data.subarray(at, offset), block);
+					at = offset + length;
+				}
+				if (kind !== 2) continue;
+				const formula = this.#formula(data.subarray(offset + BLOCK_HEAD, offset + length));
+				// The block starts with its own size, a kind and a cell.
+				const head = new Uint8Array(data.subarray(offset, offset + BLOCK_HEAD));
+				dataView(head).setUint32(0, BLOCK_HEAD + formula.length, true);
+				parts.push(data.subarray(at, offset), head, formula);
+				at = offset + length;
+			}
+			if (at) record.data = concat([...parts, data.subarray(at)]);
+		}
+	}
+
 	#resolveColors(record: LegacyRecord): void {
 		const fields = COLOR_FIELDS[record.type];
 		if (!fields) return;
@@ -481,26 +696,6 @@ class Converter {
 				record.data.set(color, at + 1);
 			}
 		}
-	}
-
-	/** String constants of rows: a length byte and as many characters. */
-	#widen(type: number, data: Uint8Array): Uint8Array {
-		const parts: Uint8Array[] = [];
-		let at = 0;
-		for (const { offset, length } of readVsdRecordCells(type, data).blocks) {
-			const start = offset + 8;
-			const end = start + (data[start - 1] ?? 0);
-			if (length < 8 || data[start - 2] !== 0x60 || end > offset + length) continue;
-			// The final zero, which stays behind the text, grows to two bytes.
-			const text = this.#decode(beforeZero(data.subarray(start, end)), this.#codePage);
-			const size = new Uint8Array(4);
-			dataView(size).setUint32(0, length - (end - start) + text.length * 2 + 1, true);
-			const head = data.subarray(offset + 4, start - 1);
-			parts.push(data.subarray(at, offset), size, head);
-			parts.push(Uint8Array.of(text.length), utf16(text), Uint8Array.of(0));
-			at = end;
-		}
-		return at ? concat([...parts, data.subarray(at)]) : data;
 	}
 
 	/** Decode texts with the character sets of their fonts. */
@@ -592,6 +787,15 @@ function characterRuns(records: readonly LegacyRecord[]): { count: number; font:
 		const view = dataView(data);
 		return [{ count: view.getUint32(0, true), font: view.getUint16(4, true) }];
 	});
+}
+
+/** A stream that Visio can open as version 11. */
+export function upgradeVsdLegacyStream(
+	stream: Uint8Array,
+	version: VsdLegacyVersion,
+	codePage: number | undefined,
+): Uint8Array {
+	return new Converter(stream, version, codePage, true).convert();
 }
 
 export function convertVsdLegacyStream(
