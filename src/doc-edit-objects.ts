@@ -113,7 +113,7 @@ export function insertGraph(src: EditSource, at: number, options: DocNewGraphOpt
 	return insertObject(src, at, { data: graphFile(stream), widthTwips, heightTwips, preview: preview ?? graphPreview(stream, widthTwips, heightTwips), alt });
 }
 
-/** Change the data of a Microsoft Graph chart and draw its picture again; a surface chart keeps the one it has. */
+/** Change the data of a Microsoft Graph chart and draw its picture again. A chart that cannot be drawn keeps the picture it has. */
 export function setGraph(src: EditSource, object: DocOleObject, change: DocGraphChange): EditOutcome {
 	const stream = graphStream(src.bytes, object) ?? refuse('not-a-chart');
 	const changed = changeGraph(stream, change ?? refuse('invalid-chart'));
