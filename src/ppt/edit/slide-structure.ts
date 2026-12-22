@@ -29,6 +29,7 @@ import { atom, childOf, childrenOf, cloneNode, container, patched, viewOf, type 
 import type { EditSession } from './session.js';
 import { getProp, PROP, setProps } from './shape-props.js';
 import { connectorRules, shapeReferences } from './shape-structure.js';
+import { addPlaceholders, isLayout, layoutBytes, type PptSlideLayout } from './slide-layouts.js';
 import { drawingOf, FSP, patriarchOf, shapesOf, writeAnchor, type Rect } from './shape-tree.js';
 import { encodeText, refuse } from './text-body.js';
 
@@ -104,10 +105,10 @@ function dropSheet(session: EditSession, document: PptNode, entry: ListEntry): v
 	releaseLinks(session, [sheet]);
 }
 
-/** Copy a sheet's tree with identifiers of its own. */
-function cloneSheet(session: EditSession, document: PptNode, source: PptNode): PptNode {
+/** Copy a sheet's tree, for the slide `slideId`, with identifiers of its own. */
+function cloneSheet(session: EditSession, document: PptNode, source: PptNode, slideId: number): PptNode {
 	const copy = cloneNode(source);
-	copyObjects(session, allShapes(drawingOf(copy)));
+	copyObjects(session, allShapes(drawingOf(copy)), slideId);
 	const ids = renumberDrawing(document, copy);
 	const moved = (node: PptNode, at: number): void => {
 		const next = ids.get(viewOf(node.data!).getUint32(at, true));
@@ -141,8 +142,8 @@ export function duplicateSlide(session: EditSession, persistId: number, index: n
 	const document = session.editDocument();
 	const source = entryOf(document, LIST_SLIDES, persistId);
 	const slide = session.read(persistId);
-	const copy = cloneSheet(session, document, slide);
 	const id = nextId(document, LIST_SLIDES);
+	const copy = cloneSheet(session, document, slide, id);
 	const copyId = session.create(copy);
 	const records = entryRecords(source).map(cloneNode);
 	patched(records[0]!, (view) => {
@@ -155,7 +156,7 @@ export function duplicateSlide(session: EditSession, persistId: number, index: n
 	const notes = listEntries(document, LIST_NOTES).find((entry) => notesId && entry.id === notesId);
 	let newNotes = 0;
 	if (notes) {
-		const page = cloneSheet(session, document, session.read(notes.persistId));
+		const page = cloneSheet(session, document, session.read(notes.persistId), id);
 		const pageId = session.create(page);
 		newNotes = nextId(document, LIST_NOTES);
 		patched(childOf(page, RT.NotesAtom)!, (view) => view.setUint32(0, id, true));
@@ -184,8 +185,19 @@ function schemeOf(sheet: PptNode | undefined): PptNode {
 	return cloneNode(scheme);
 }
 
-/** Add an empty slide that follows a master. */
-export function addSlide(session: EditSession, masterId: number, index: number | undefined): number {
+/** Master for a layout: title slides use the title master that belongs to a main master, others the main master. */
+function masterFor(session: EditSession, masterId: number, layout: PptSlideLayout): number {
+	const masters = listEntries(session.document, LIST_MASTERS).map(({ id, persistId }) => ({ id, sheet: session.read(persistId) }));
+	const own = masters.find((master) => master.id === masterId);
+	const main = own && own.sheet.type !== RT.MainMaster ? masterIdOf(own.sheet) : masterId;
+	const title = layout === 'title' ? masters.find((master) => master.sheet.type !== RT.MainMaster && masterIdOf(master.sheet) === main) : undefined;
+	return title?.id ?? (masters.some((master) => master.id === main) ? main : masterId);
+}
+/** Add a slide that follows a master, with the empty placeholders of its layout. */
+export function addSlide(session: EditSession, wanted: { masterId: number; exact: boolean; layout: PptSlideLayout }, index: number | undefined): number {
+	const { layout } = wanted;
+	if (!isLayout(layout)) refuse('Unknown slide layout');
+	const masterId = wanted.exact ? wanted.masterId : masterFor(session, wanted.masterId, layout);
 	const document = session.editDocument();
 	const master = listEntries(document, LIST_MASTERS).find((entry) => entry.id === masterId);
 	if (!master) refuse('Master is not part of the presentation');
@@ -194,8 +206,7 @@ export function addSlide(session: EditSession, masterId: number, index: number |
 		atom(
 			RT.SlideAtom,
 			new ByteWriter()
-				.u32(0x10) // SL_Blank
-				.bytes(new Uint8Array(8))
+				.bytes(layoutBytes(layout))
 				.u32(masterId)
 				.u32(0)
 				.u16(7) // follow the master's objects, scheme and background
@@ -208,6 +219,7 @@ export function addSlide(session: EditSession, masterId: number, index: number |
 		schemeOf(session.read(master.persistId)),
 	]);
 	renumberDrawing(document, slide);
+	addPlaceholders(document, slide, session.read(master.persistId), layout, readSlideSize(document));
 	const persistId = session.create(slide);
 	const id = nextId(document, LIST_SLIDES);
 	insertEntry(document, LIST_SLIDES, [persistAtom(persistId, id, 0)], slides[slides.length - 1]);

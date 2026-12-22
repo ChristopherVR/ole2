@@ -50,7 +50,7 @@ export class PptObject {
 	get showAsIcon(): boolean {
 		return this.#host.info().showAsIcon;
 	}
-	/** File of a linked sound or movie. */
+	/** File of a linked object, sound or movie. */
 	get path(): string | undefined {
 		return this.#host.info().path;
 	}

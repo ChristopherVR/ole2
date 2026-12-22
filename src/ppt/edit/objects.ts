@@ -15,6 +15,7 @@ import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { buildOle10Native, buildPackageStorage } from '../writer/ole-writer.js';
 import { externalObjects, insertClientRecord, clientData, newExternalId } from './links.js';
+import { LINK_CLASS, readLinkPath, writeLinkPath } from './ole-links.js';
 import { LIST_MASTERS, LIST_NOTES, LIST_SLIDES, listEntries } from './outline.js';
 import { addStoredPicture } from './pictures.js';
 import { atom, childOf, childrenOf, cloneNode, container, patched, viewOf, walk, type PptNode } from './record-node.js';
@@ -36,6 +37,8 @@ const TYPES = {
 	linkedSound: 0x1010,
 } as const;
 export type PptObjectKind = keyof typeof TYPES;
+const RT_LINK = 0x0fd1;
+const RT_CONTROL = 0x0ffb;
 const RT_VIDEO = 0x1005;
 const RT_SOUND_ATOM = 0x1013;
 const RT_SOUND = 0x07e6;
@@ -110,24 +113,40 @@ export interface ObjectInfo {
 	showAsIcon: boolean;
 	path?: string;
 }
-export function describeObject(object: PptNode): ObjectInfo {
+/** Class and name of the application of an OLE object. */
+export function describeClass(object: PptNode): { kind: PptObjectKind; progId?: string; typeName?: string } {
+	const [progId, typeName] = oleAtom(object) ? [text(childOf(object, RT.CString, 2)), text(childOf(object, RT.CString, 3))] : [];
+	return { kind: kindOf(object)!, ...(progId ? { progId } : {}), ...(typeName ? { typeName } : {}) };
+}
+export function describeObject(session: EditSession, object: PptNode): ObjectInfo {
 	const ole = oleAtom(object);
-	const [progId, typeName] = ole ? [text(childOf(object, RT.CString, 2)), text(childOf(object, RT.CString, 3))] : [];
-	const path = text(pathNode(object));
+	const link = linkStream(session, object)?.stream;
+	const path = link ? readLinkPath(link) : text(pathNode(object));
 	return {
-		kind: kindOf(object)!,
-		...(progId ? { progId } : {}),
-		...(typeName ? { typeName } : {}),
+		...describeClass(object),
 		showAsIcon: ole !== undefined && viewOf(ole.data!).getUint32(0, true) === 4,
 		...(path === undefined ? {} : { path }),
 	};
+}
+const LINK = '\u0001Ole';
+function linkStream(session: EditSession, object: PptNode): { file: CfbDocument; stream: Uint8Array } | undefined {
+	const storage = kindOf(object) === 'linked' ? readStorage(session, object) : undefined;
+	const file = storage && open(storage);
+	const stream = file && streamOf(file, LINK);
+	return stream && { file, stream };
 }
 export const checkMediaPath = (path: string): string =>
 	typeof path !== 'string' || !path || path.length > 1024 || /[\0-\x1f]/.test(path) ? refuse('File path must be a nonempty string without control characters') : path;
 export function setObjectPath(session: EditSession, shape: PptNode, path: string): void {
 	const object = objectOf(session.editDocument(), shape);
+	const link = object && linkStream(session, object);
+	if (link) {
+		link.file.stream([LINK]).bytes = writeLinkPath(checkMediaPath(path), link);
+		writeStorage(session, object, link.file.serialize());
+		return;
+	}
 	const node = object && pathNode(object);
-	if (!node) refuse('Object is not a linked media file');
+	if (!node) refuse('Object is not linked to a file');
 	node.data = new ByteWriter().utf16(checkMediaPath(path)).toBytes();
 }
 
@@ -225,7 +244,7 @@ export function readObjectFile(session: EditSession, object: PptNode): PptObject
 		const name = sound && text(childOf(sound, RT.CString, 0));
 		return data && Object.freeze({ type: typeOf(data), ...(name ? { name } : {}), data: new Uint8Array(data) });
 	}
-	const storage = readStorage(session, object);
+	const storage = kindOf(object) === 'linked' ? undefined : readStorage(session, object);
 	if (!storage) return undefined;
 	const file = open(storage);
 	const packed = file && streamOf(file, PACKAGE);
@@ -444,8 +463,8 @@ export function releaseObjects(session: EditSession, removed: Iterable<PptNode>)
 		if (sound && !soundUsers(session, sound.id)) sound.list.children = sound.list.children!.filter((node) => node !== sound.sound);
 	}
 }
-/** Give copied shapes objects of their own. */
-export function copyObjects(session: EditSession, shapes: Iterable<PptNode>): void {
+/** Give shapes copied to the slide `slideId` objects of their own. */
+export function copyObjects(session: EditSession, shapes: Iterable<PptNode>, slideId: number): void {
 	const document = session.editDocument();
 	const copies = new Map<number, number>();
 	for (const shape of shapes) {
@@ -457,8 +476,12 @@ export function copyObjects(session: EditSession, shapes: Iterable<PptNode>): vo
 			const source = findObject(document, old) ?? refuse('Slide has an object the presentation does not describe');
 			const copy = cloneNode(source);
 			const storage = storageId(session, source);
-			if (kindOf(source) === 'control' || kindOf(source) === 'linked' || (kindOf(source) === 'embedded' && storage === undefined))
-				refuse('Slide has a linked object or control, which cannot be copied');
+			const kind = kindOf(source);
+			if ((kind === 'control' || kind === 'embedded') && storage === undefined) refuse('Slide has an object without its data');
+			// Controls, and links in some files, name the slide they are on.
+			for (const node of copy.children!)
+				if (node.data && ((node.type === RT_CONTROL && node.data.length === 4) || (node.type === RT_LINK && node.data.length === 12 && viewOf(node.data).getUint32(0, true))))
+					patched(node, (view) => view.setUint32(0, slideId, true));
 			const next = newExternalId(document);
 			id = next;
 			const own = identity(copy)!;
@@ -504,8 +527,23 @@ function compObj(clsid: Uint8Array, name: string, progId: string): Uint8Array {
 	return w.u32(0x71b239f4).u32(0).u32(0).u32(0).toBytes();
 }
 
+/** Classes by the extension of a linked file; everything else is a package. */
+const EXTENSIONS: Readonly<Record<string, (typeof OFFICE)[number]['progId']>> = {
+	xlsx: 'Excel.Sheet.12',
+	docx: 'Word.Document.12',
+	pptx: 'PowerPoint.Show.12',
+	xls: 'Excel.Sheet.8',
+	doc: 'Word.Document.8',
+	ppt: 'PowerPoint.Show.8',
+};
+const PACKAGE_CLASS = guid('0c00030000000000c000000000000046');
+
 export interface NewObject {
-	data: Uint8Array;
+	/** The file to embed, or nothing for a link. */
+	data: Uint8Array | undefined;
+	/** File to link to, and whether PowerPoint refreshes the picture when it opens the presentation. */
+	path: string | undefined;
+	autoUpdate: boolean;
 	name: string | undefined;
 	fileName: string | undefined;
 	/** Show a binary workbook as a chart object. */
@@ -515,13 +553,21 @@ export interface NewObject {
 	bounds: Rect;
 }
 export function addObject(session: EditSession, sheetId: number, options: NewObject): number {
+	const document = session.editDocument();
+	if (options.path !== undefined) {
+		if (options.data !== undefined || options.fileName !== undefined || options.chart) refuse('An object is either linked with a path or embedded with its data');
+		const path = checkMediaPath(options.path);
+		const known = OFFICE.find(({ progId }) => progId === EXTENSIONS[/\.(\w+)$/.exec(path)?.[1]?.toLowerCase() ?? '']);
+		const { progId, name, clsid } = known ?? { progId: PACKAGE, name: PACKAGE, clsid: PACKAGE_CLASS };
+		const storage = new Uint8Array(buildOle2(new Map([[LINK, writeLinkPath(path, { clsid, automatic: options.autoUpdate })]]), LINK_CLASS));
+		return showObject(session, sheetId, options, storage, { menu: known ? name.replace(/^Microsoft \w+ /, '') : 'Packager Shell Object', progId, name }, true);
+	}
 	if (!(options.data instanceof Uint8Array) || !options.data.length) refuse('Embedded object needs a nonempty file');
 	const data = new Uint8Array(options.data);
-	const document = session.editDocument();
 	const compound = open(data);
 	const known = OFFICE.find(({ part }) => (compound ? compound.root.children.some((item) => item.name === part) : isZip(data) && hasText(data, part)));
 	let storage: Uint8Array;
-	let labels: { menu: string; progId: string; name: string };
+	let labels: Labels;
 	if (options.chart && known?.progId !== 'Excel.Sheet.8') refuse('A chart object needs a binary Excel workbook');
 	if (known && options.fileName === undefined) {
 		const { progId, name, clsid } = options.chart ? CHART : known;
@@ -547,17 +593,26 @@ export function addObject(session: EditSession, sheetId: number, options: NewObj
 		storage = buildPackageStorage(file, file, data);
 		labels = { menu: 'Packager Shell Object', progId: PACKAGE, name: PACKAGE };
 	}
+	return showObject(session, sheetId, options, storage, labels, false);
+}
+interface Labels {
+	menu: string;
+	progId: string;
+	name: string;
+}
+function showObject(session: EditSession, sheetId: number, options: NewObject, storage: Uint8Array, labels: Labels, linked: boolean): number {
+	const document = session.editDocument();
 	const stored = session.create(atom(RT.ExternalOleObjectStg, storage));
 	const id = newExternalId(document);
 	const string = (instance: number, value: string): PptNode => atom(RT.CString, new ByteWriter().utf16(value).toBytes(), instance);
 	externalObjects(document).children!.push(
-		container(RT.ExternalOleEmbed, [
-			atom(RT.ExternalOleEmbedAtom, new ByteWriter().u32(0).u8(1).u8(0).u8(0).u8(0).toBytes()),
+		container(linked ? TYPES.linked : RT.ExternalOleEmbed, [
+			linked ? atom(RT_LINK, new ByteWriter().u32(0).u32(options.autoUpdate ? 1 : 3).u32(0).toBytes()) : atom(RT.ExternalOleEmbedAtom, new ByteWriter().u32(0).u8(1).u8(0).u8(0).u8(0).toBytes()),
 			atom(
 				RT.ExternalOleObjectAtom,
 				new ByteWriter()
 					.u32(options.icon ? 4 : 1)
-					.u32(0)
+					.u32(linked ? 1 : 0)
 					.u32(id)
 					.u32(options.chart ? 14 : labels.progId.startsWith('Excel') ? 3 : labels.progId.startsWith('Word') ? 2 : 0)
 					.u32(stored)

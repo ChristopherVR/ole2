@@ -16,7 +16,7 @@ import { chartSource, chartTable, parseReference, type PptChartData } from '../c
 import { canRender, renderChart } from '../chart/chart-render.js';
 import { graphToWorkbook, workbookToGraph } from '../chart/graph-workbook.js';
 import { addStoredPicture } from './pictures.js';
-import { describeObject, objectOf, open, readStorage, streamOf, writeStorage } from './objects.js';
+import { describeClass, objectOf, open, readStorage, streamOf, writeStorage } from './objects.js';
 import type { PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
 import { setBlip } from './fill-effects.js';
@@ -29,7 +29,7 @@ const PRESENTATION = '\u0002OlePres000';
 export type ChartProgram = 'excel' | 'graph';
 /** Which program's chart an object holds. */
 export function chartProgram(object: PptNode): ChartProgram | undefined {
-	const { kind, progId = '' } = describeObject(object);
+	const { kind, progId = '' } = describeClass(object);
 	if (kind !== 'embedded') return undefined;
 	return /^Excel\.Chart\b/i.test(progId) ? 'excel' : /^MSGraph\.Chart\b/i.test(progId) ? 'graph' : undefined;
 }

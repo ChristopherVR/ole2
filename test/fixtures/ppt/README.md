@@ -48,3 +48,6 @@ chart; a title and one value are changed, the rest is the applications' sample d
 
 `freeforms.ppt` holds three freeforms drawn by `generate-freeforms-fixture.ps1` in
 PowerPoint 16: a closed outline, an open one, and a single curve.
+
+`controls.ppt` holds one slide with a command button and a text box from Microsoft
+Forms, inserted by `generate-controls-fixture.ps1` in PowerPoint 16 and left unchanged.

@@ -126,7 +126,20 @@ PowerPoint 2007 and later can store an OOXML copy next to a shape's binary recor
 
 ## Slides, masters and pictures
 
-- `slide.moveTo(index)`, `slide.delete()`, `slide.duplicate(index?)`, `document.addSlide({ index, masterId })`, `slide.createNotes(text)`.
+```ts
+const agenda = document.addSlide({ layout: 'twoTexts' });
+const [heading, left, right] = agenda.shapes;
+heading!.text = 'Agenda';
+left!.text = 'Results\rPlans';
+right!.text = 'Questions';
+document.setCustomShow('Short version', [document.slides[0]!, agenda]);
+agenda.addComment({ author: 'Ann Example', text: 'Add the date', x: 320, y: 160 });
+```
+
+- `document.addSlide` makes a blank slide, or one with the empty placeholders of a `layout` from `pptSlideLayouts()`. They take their place and look from the master. `slide.layout` reads the stored name; PowerPoint 2007 and later store every slide as `blank`.
+- `document.customShows`, `setCustomShow(name, slides)` and `removeCustomShow(name)` cover custom shows.
+- `slide.comments`, `addComment`, `setComment` and `removeComment` cover the review comments of PowerPoint 2002 and 2003. PowerPoint 365 shows them, but leaves out its own newer comments when it saves a PPT file.
+- `slide.moveTo(index)`, `slide.delete()`, `slide.duplicate(index?)`, `document.addSlide({ index, masterId, layout })`, `slide.createNotes(text)`.
 - `document.masters` lists main, title, notes and handout masters with their texts, shapes and colour scheme.
 - `document.pictures` lists stored pictures with their format, bytes and number of uses. `picture.replace(bytes)` changes every use; `shape.replacePicture(bytes)` changes one. PNG, JPEG, BMP, EMF and placeable WMF are accepted.
 
@@ -188,6 +201,7 @@ document.addSlide();
 - `slide.objects` lists embedded and linked objects, controls, sounds and movies; `shape.object` gives the one a shape shows. `object.file` is the embedded file: an OOXML file, a binary Office file, a packaged file with its name, or WAV sound. Linked sounds and movies have an editable `path` instead.
 - `object.replace(data, { name, preview })` needs a file of the same kind. PowerPoint shows the preview picture until someone opens the object, so pass a new `preview` when the look changes. `shape.replacePicture(data)` changes the preview alone.
 - `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
+- `slide.addObject({ path, preview, bounds })` links to a file instead. `object.path` reads and changes where a linked object, sound or movie points; a link to part of a file, such as a cell range, cannot be moved. With `autoUpdate: true` PowerPoint refreshes the picture when it opens the presentation, and may resize the shape.
 - An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. It can be moved or deleted after dropping the copy, but its data is not exposed.
 
 ## Charts
@@ -224,7 +238,6 @@ console.log(chart!.type, chart!.title, chart!.series[0]!.values.cache); // colum
 
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
-- Slides with linked OLE objects or ActiveX controls cannot be duplicated.
 - Pictures of charts are simplified, and those of surface charts are not redrawn. VBA is preserved but not modelled.
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.

@@ -38,7 +38,10 @@ import { isFreeform, readPath, writePath, type PptPathCommand } from './ppt/edit
 import { addWordArt, readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from './ppt/edit/word-art.js';
 import { presetName, presetType } from './ppt/edit/shape-presets.js';
 import { anchorForFrame, findShape, fspOf, ownFrame, shapeIdOf, storedFrame, FSP, placementOf, rotationOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
-import { addSlide, createNotes, deleteSlide, duplicateSlide, masterIdOf, moveSlide, readSlideSize, setSlideSize } from './ppt/edit/slide-structure.js';
+import { readLayout, type PptSlideLayout } from './ppt/edit/slide-layouts.js';
+import { readNamedShows, writeNamedShow } from './ppt/edit/named-shows.js';
+import { addComment, editComment, readComments, type PptComment, type PptCommentOptions } from './ppt/edit/comments.js';
+import { addSlide, createNotes, deleteSlide, duplicateSlide, masterIdOf, moveSlide, readSlideSize, setSlideSize, slideAtom } from './ppt/edit/slide-structure.js';
 import { addTextBody, formatCharacters, formatParagraphs, locateText, shapeTextRef, sheetScheme, TEXT_MIRROR, TextFormats, type CharacterFormats, type ParagraphRecord, type TextRef, type TextTarget } from './ppt/edit/text-access.js';
 import { PptEditRefusal, checkText, refuse, type PptField, type PptTextField, type TextBody, type TextReplaceOptions } from './ppt/edit/text-body.js';
 import type { PptCharacterChange, PptCharacterFormat, PptParagraphChange, PptParagraphFormat } from './ppt/edit/text-format.js';
@@ -49,6 +52,8 @@ export type { PptGradient, PptGradientChange, PptGradientShape, PptGradientStop,
 export type { PptConnectorEnd, PptConnectorKind, PptCrop } from './ppt/edit/shape-insert.js';
 /** Names accepted by `slide.addShape`. */
 export { presetNames as pptPresetShapes } from './ppt/edit/shape-presets.js';
+export { pptSlideLayouts, type PptSlideLayout } from './ppt/edit/slide-layouts.js';
+export type { PptComment, PptCommentOptions } from './ppt/edit/comments.js';
 export type { PptPathCommand } from './ppt/edit/geometry.js';
 export { pptWordArtStyles, type PptWordArt, type PptWordArtAlignment, type PptWordArtChange } from './ppt/edit/word-art.js';
 export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowAction, PptTextLink } from './ppt/edit/links.js';
@@ -278,6 +283,11 @@ interface SlideHost {
 	group: (shapes: readonly PptShape[], name?: string) => PptShape;
 	createNotes: (text: string) => PptNotes;
 }
+export interface PptCustomShow {
+	readonly name: string;
+	/** In playing order. */
+	readonly slides: readonly PptSlide[];
+}
 export interface PptTextBoxOptions {
 	/** Slide position in master units (1/8 point). */
 	readonly bounds: PptShapeBounds;
@@ -318,8 +328,12 @@ export interface PptPictureOptions {
 	readonly description?: string;
 }
 export interface PptObjectOptions {
-	/** An Office file is embedded for its own application, any other file as a package. */
-	readonly data: Uint8Array;
+	/** The file to embed: an Office file for its own application, any other file as a package. */
+	readonly data?: Uint8Array;
+	/** Link to this file instead of embedding one. */
+	readonly path?: string;
+	/** Let PowerPoint refresh a link whenever it opens the presentation. It then resizes the shape to the content. */
+	readonly autoUpdate?: boolean;
 	/** Embed the file as a package with this name, whatever its type. */
 	readonly fileName?: string;
 	/** Embed a binary workbook as a chart; its active sheet is the chart. */
@@ -456,10 +470,10 @@ export class PptSlide {
 	}
 	/** Embedded and linked objects, sounds and movies on this slide. */
 	get objects(): readonly PptObject[] { return Object.freeze(this.shapes.flatMap(shape => shape.object ?? [])); }
-	/** Embed a file behind a preview picture. */
+	/** Embed or link a file behind a preview picture. */
 	addObject(options: PptObjectOptions): PptShape {
-		const { data, fileName, chart = false, preview, showAsIcon = false, name } = options, bounds = { ...options.bounds };
-		return this.#live().add(session => addObject(session, this.persistId, { data, fileName, chart, preview, icon: showAsIcon, bounds, name }), { bounds, ...(name === undefined ? {} : { name }) });
+		const { data, path, autoUpdate = false, fileName, chart = false, preview, showAsIcon = false, name } = options, bounds = { ...options.bounds };
+		return this.#live().add(session => addObject(session, this.persistId, { data, path, autoUpdate, fileName, chart, preview, icon: showAsIcon, bounds, name }), { bounds, ...(name === undefined ? {} : { name }) });
 	}
 	/** Add a sound: a WAV file kept in the presentation, or a link to a file. It plays when clicked unless `playback` says otherwise. */
 	addSound(options: PptSoundOptions): PptShape { return this.#addMedia(false, options); }
@@ -488,6 +502,14 @@ export class PptSlide {
 	}
 	/** Group shapes of this slide, or of one group on it. */
 	group(shapes: readonly PptShape[], name?: string): PptShape { return this.#live().group(shapes, name); }
+	/** The layout the slide names. PowerPoint 2007 and later name every slide 'blank', whatever its placeholders are. */
+	get layout(): PptSlideLayout | undefined { return this.#live().view(session => readLayout(slideAtom(session.read(this.persistId)).data!)); }
+	/** Review comments as PowerPoint 2002 and 2003 store them. */
+	get comments(): readonly PptComment[] { return this.#live().view(session => Object.freeze(readComments(session.read(this.persistId)))); }
+	addComment(options: PptCommentOptions): void { this.#live().edit('comment edit', session => addComment(session, session.edit(this.persistId, 'Slide'), { ...options })); }
+	/** Change the text or position of a comment. `index` is its position in `comments`. */
+	setComment(index: number, change: { readonly text?: string; readonly x?: number; readonly y?: number }): void { this.#live().edit('comment edit', session => editComment(session.edit(this.persistId, 'Slide'), index, { ...change })); }
+	removeComment(index: number): void { this.#live().edit('comment edit', session => editComment(session.edit(this.persistId, 'Slide'), index, null)); }
 	/** Date, slide number and footer shown on this slide. */
 	get headerFooter(): PptHeaderFooter { return this.#live().view(session => readHeaderFooter(session, this.persistId)); }
 	/** Items that are left out stay as they are; `null` or `false` turns one off. */
@@ -857,13 +879,31 @@ export class PptDocument extends Ole2DocumentBase {
 	/** Names in the font collection. Formatting with another name adds it. */
 	get fonts(): readonly string[] { return this.#list('fonts', () => [...readFonts(this.#readSession().document).values()]); }
 
-	/** Add an empty slide, at the end unless `index` is given. It follows the master
-	 * of the last slide unless `masterId` is given. */
-	addSlide(options: { readonly index?: number; readonly masterId?: number } = {}): PptSlide {
+	/** Named selections of slides that can be shown on their own. */
+	get customShows(): readonly PptCustomShow[] {
+		return this.#list('shows', () => {
+			const byId = new Map(this.slides.map(slide => [slide.slideId, slide]));
+			return readNamedShows(this.#readSession().document).map(({ name, slideIds }) => Object.freeze({ name, slides: Object.freeze(slideIds.flatMap(id => byId.get(id) ?? [])) }));
+		});
+	}
+	/** Create a custom show, or replace the slides of the one with this name. A slide can appear more than once. */
+	setCustomShow(name: string, slides: readonly PptSlide[]): void {
+		const own = this.slides;
+		if (slides.some(slide => !own.includes(slide))) throw new UnsupportedOle2EditError('A custom show needs slides of this presentation');
+		const ids = slides.map(slide => slide.slideId);
+		this.#apply('custom show edit', session => writeNamedShow(session, name, ids));
+	}
+	removeCustomShow(name: string): void { this.#apply('custom show edit', session => writeNamedShow(session, name, null)); }
+
+	/** Add a slide, at the end unless `index` is given. It is blank unless a `layout` from
+	 * `pptSlideLayouts()` gives it empty placeholders, and follows the master of the last
+	 * slide unless `masterId` is given. */
+	addSlide(options: { readonly index?: number; readonly masterId?: number; readonly layout?: PptSlideLayout } = {}): PptSlide {
 		const persistId = this.#apply('slide edit', session => {
 			const last = this.#current().slides.at(-1), masters = listEntries(session.document, LIST_MASTERS);
 			const master = options.masterId ?? (last ? masterIdOf(session.read(last.persistId)) : masters[0]?.id);
-			return addSlide(session, master ?? refuse('Presentation has no master'), options.index);
+			const layout = options.layout ?? 'blank';
+			return addSlide(session, { masterId: master ?? refuse('Presentation has no master'), exact: options.masterId !== undefined || options.layout === undefined, layout }, options.index);
 		});
 		return this.#slideAt(persistId);
 	}
@@ -1208,7 +1248,7 @@ export class PptDocument extends Ole2DocumentBase {
 				if (!host.view((found, session) => objectOf(session.document, found.shape))) return undefined;
 				const node = (found: FoundShape, session: EditSession) => objectOf(session.document, found.shape) ?? refuse('Shape has no object');
 				return this.#handle(`object:${persistId}:${shapeId}`, () => new PptObject(shape, {
-					info: () => host.view((found, session) => describeObject(node(found, session))),
+					info: () => host.view((found, session) => describeObject(session, node(found, session))),
 					file: () => host.view((found, session) => readObjectFile(session, node(found, session))),
 					playback: () => host.view((found, session) => isMediaKind(kindOf(node(found, session))) ? readPlayback(session, persistId, found.shape) : undefined),
 					setPlayback: change => edit('Playback', (found, session) => writePlayback(session, persistId, found.shape, change)),
