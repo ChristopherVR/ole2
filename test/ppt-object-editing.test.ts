@@ -78,7 +78,7 @@ describe('PPT embedded objects and media', () => {
 		const [sound, link] = document.slides[1]!.objects;
 		expectRefusal(document, () => sound!.replace(text('no sound')), /WAV file/);
 		expectRefusal(document, () => link!.replace(wave(10)), /no embedded file/);
-		expectRefusal(document, () => (sound!.path = 'x'), /not a linked media file/);
+		expectRefusal(document, () => (sound!.path = 'x'), /not linked to a file/);
 		expectRefusal(document, () => document.slides[0]!.objects[0]!.replace(new Uint8Array()), /nonempty/);
 		expectRefusal(document, () => document.slides[0]!.objects[0]!.replace(text('a'), { name: '' }), /File name/);
 		const strict = new PptDocument(fixture('ppt/objects.ppt'));

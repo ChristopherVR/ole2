@@ -5,8 +5,12 @@
  */
 
 import type { PptShape } from '../ppt-document.js';
+import type { PptControl, PptControlChange } from './edit/form-controls.js';
+import type { PptPlayback, PptPlaybackChange } from './edit/media.js';
 import type { ObjectInfo, PptObjectFile, PptObjectKind } from './edit/objects.js';
 
+export type { PptMediaStart, PptPlayback, PptPlaybackChange } from './edit/media.js';
+export type { PptControl, PptControlChange, PptControlType } from './edit/form-controls.js';
 export type { PptObjectFile, PptObjectKind } from './edit/objects.js';
 
 export interface ObjectHost {
@@ -14,6 +18,10 @@ export interface ObjectHost {
 	file: () => PptObjectFile | undefined;
 	setPath: (path: string) => void;
 	replace: (data: Uint8Array, options: PptObjectReplaceOptions) => void;
+	playback: () => PptPlayback | undefined;
+	setPlayback: (change: PptPlaybackChange) => void;
+	control: () => PptControl | undefined;
+	setControl: (change: PptControlChange, preview: Uint8Array | undefined) => void;
 }
 export interface PptObjectReplaceOptions {
 	/** New file name, for a packaged file or a sound. */
@@ -46,7 +54,7 @@ export class PptObject {
 	get showAsIcon(): boolean {
 		return this.#host.info().showAsIcon;
 	}
-	/** File of a linked sound or movie. */
+	/** File of a linked object, sound or movie. */
 	get path(): string | undefined {
 		return this.#host.info().path;
 	}
@@ -59,6 +67,22 @@ export class PptObject {
 	 */
 	get file(): PptObjectFile | undefined {
 		return this.#host.file();
+	}
+	/** How a sound or movie starts and plays; undefined for other objects. */
+	get playback(): PptPlayback | undefined {
+		return this.#host.playback();
+	}
+	/** Values that are left out stay as they are. */
+	setPlayback(change: PptPlaybackChange): void {
+		this.#host.setPlayback({ ...change });
+	}
+	/** What a control of Microsoft Forms holds, such as its caption; undefined for other objects. */
+	get control(): PptControl | undefined {
+		return this.#host.control();
+	}
+	/** Change a control of Microsoft Forms. Values that are left out stay; the picture is drawn again unless one is given. */
+	setControl(change: PptControlChange, options: { readonly preview?: Uint8Array } = {}): void {
+		this.#host.setControl({ ...change }, options.preview);
 	}
 	/** Replace the embedded file with one of the same kind. */
 	replace(data: Uint8Array, options: PptObjectReplaceOptions = {}): void {

@@ -6,13 +6,15 @@
 
 import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
+import { connectionSites } from './connection-sites.js';
 import { newShapeId } from './drawing-ids.js';
+import { freeformSites, writePath, type PptPathCommand } from './geometry.js';
 import { addStoredPicture } from './pictures.js';
 import { atom, childOf, container, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
 import { getProp, PROP, setProps, setTextProp } from './shape-props.js';
 import { presetType } from './shape-presets.js';
-import { drawingOf, findShape, FSP, patriarchOf, placementOf, shapeFlags, writeAnchor, type Rect } from './shape-tree.js';
+import { drawingOf, findShape, FSP, fspOf, patriarchOf, placementOf, shapeFlags, writeAnchor, type FoundShape, type Rect } from './shape-tree.js';
 import { encodeText, refuse } from './text-body.js';
 
 const PICTURE_FRAME = 75;
@@ -84,10 +86,28 @@ export function addPreset(session: EditSession, sheetId: number, type: string | 
 		],
 	});
 }
+/** Add a shape with an outline of its own, filled when it is closed. */
+export function addFreeform(session: EditSession, sheetId: number, path: readonly PptPathCommand[], name: string | undefined): { id: number; shape: PptNode } {
+	const closed = Array.isArray(path) && path.some((command: PptPathCommand) => command.type === 'close');
+	const { id, shape } = insertShape(session, sheetId, {
+		type: 0,
+		bounds: { x: 0, y: 0, width: 0, height: 0 },
+		name: name ?? 'Freeform ',
+		props: [
+			...(closed ? ([[PROP.fillColor, 0x08000004]] as const) : []),
+			[PROP.fillFlags, closed ? 0x100010 : 0x100000],
+			[PROP.lineColor, 0x08000001],
+			[PROP.lineWidth, 9525],
+			[PROP.lineFlags, closed ? 0x80008 : 0x180018],
+		],
+	});
+	writeAnchor(shape, writePath(shape, path), false);
+	return { id, shape };
+}
 /** Adjustment handles in the preset's own units; most use a 21600 unit square. */
 export function adjustmentProps(values: readonly (number | undefined)[]): Array<[number, number | undefined]> {
 	if (!Array.isArray(values) || values.length > 10) refuse('A shape has at most ten adjustments');
-	return values.map((value, i) => {
+	return Array.from(values as readonly (number | undefined)[], (value, i) => {
 		if (value !== undefined && (!Number.isInteger(value) || Math.abs(value) > 0x7fffffff))
 			refuse('Adjustments must be 32-bit integers');
 		return [PROP.adjustment + i, value];
@@ -157,45 +177,26 @@ const CONNECTORS: Readonly<Record<PptConnectorKind, { type: number; style: numbe
 	elbow: { type: 34, style: 1 },
 	curved: { type: 38, style: 2 },
 };
-const RECTANGLE_SITES = [
-	[0.5, 0],
-	[0, 0.5],
-	[0.5, 1],
-	[1, 0.5],
-] as const;
-const EDGE = (1 - Math.SQRT1_2) / 2;
-const ELLIPSE_SITES = [
-	[0.5, 0],
-	[EDGE, EDGE],
-	[0, 0.5],
-	[EDGE, 1 - EDGE],
-	[0.5, 1],
-	[1 - EDGE, 1 - EDGE],
-	[1, 0.5],
-	[1 - EDGE, EDGE],
-] as const;
-/** Shapes with one site in the middle of each side, counted counterclockwise from the top. */
-const FOUR_SITES = new Set([1, 2, 4, 75, 109, 110, 116, 176, TEXT_BOX]);
-
-/** Slide position of a connection site. */
-function sitePosition(sheet: PptNode, shapeId: number, site: number): { x: number; y: number } {
-	const found = findShape(sheet, shapeId);
-	const type = childOf(found.shape, OA.FSP)!.instance;
-	const sites: ReadonlyArray<readonly [number, number]> | undefined =
-		type === 3 || type === 120 ? ELLIPSE_SITES : FOUR_SITES.has(type) ? RECTANGLE_SITES : undefined;
-	if (!sites || shapeFlags(found.shape) & FSP.group) refuse('Connection sites of this shape type are unknown; use a position instead');
-	const at = Number.isInteger(site) ? sites[site] : undefined;
-	if (!at) refuse('Shape has no such connection site');
+/** Slide positions of the connection sites of a shape; undefined when they are not known. */
+export function sitePositions(found: FoundShape): { x: number; y: number }[] | undefined {
 	const place = placementOf(found);
-	if (!place) refuse('Shape has no position on the slide');
+	if (!place || shapeFlags(found.shape) & FSP.group) return undefined;
 	const { frame, rotation, flipH, flipV } = place;
-	const dx = (at[0] - 0.5) * frame.width * (flipH ? -1 : 1);
-	const dy = (at[1] - 0.5) * frame.height * (flipV ? -1 : 1);
 	const angle = (rotation * Math.PI) / 180;
-	return {
-		x: Math.round(frame.x + frame.width / 2 + dx * Math.cos(angle) - dy * Math.sin(angle)),
-		y: Math.round(frame.y + frame.height / 2 + dx * Math.sin(angle) + dy * Math.cos(angle)),
-	};
+	const type = fspOf(found.shape).instance;
+	const sites = type ? connectionSites(found.shape, type, frame.width, frame.height) : freeformSites(found.shape);
+	return sites?.map((at) => {
+		const dx = (at[0] - 0.5) * frame.width * (flipH ? -1 : 1);
+		const dy = (at[1] - 0.5) * frame.height * (flipV ? -1 : 1);
+		return {
+			x: Math.round(frame.x + frame.width / 2 + dx * Math.cos(angle) - dy * Math.sin(angle)),
+			y: Math.round(frame.y + frame.height / 2 + dx * Math.sin(angle) + dy * Math.cos(angle)),
+		};
+	});
+}
+function sitePosition(sheet: PptNode, shapeId: number, site: number): { x: number; y: number } {
+	const sites = sitePositions(findShape(sheet, shapeId)) ?? refuse('Shape has no known connection sites; use a position instead');
+	return (Number.isInteger(site) ? sites[site] : undefined) ?? refuse('Shape has no such connection site');
 }
 
 export function addConnector(session: EditSession, sheetId: number, kind: PptConnectorKind, from: PptConnectorEnd, to: PptConnectorEnd, name: string | undefined): { id: number; shape: PptNode } {

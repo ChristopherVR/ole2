@@ -62,7 +62,7 @@ grid.cell(0, 0)!.setBorder('bottom', { widthPoints: 2 });
 grid.mergeCells(2, 1, 2, 2);
 ```
 
-`shape.table` is set for a group that PowerPoint shows as a table. It lists `cells`, `rowHeights` and `columnWidths`, and can insert, delete and resize rows and columns, merge and unmerge cells, and change borders. `cell.shape` is the cell's own shape, so all text, link and fill methods apply. Use `shape.delete()` to remove the table.
+`shape.table` is set for a group that PowerPoint shows as a table. It lists `cells`, `rowHeights` and `columnWidths`, and can insert, delete and resize rows and columns, merge and unmerge cells, and change borders. `cell.shape` is the cell's own shape, so all text, link and fill methods apply. Use `shape.delete()` to remove the table. Where the file leaves out a cell, `cell(row, column)` is undefined until an edit of the table adds it.
 
 ## Formatting
 
@@ -103,10 +103,20 @@ slide.addConnector({
 slide.addPicture({ data: pngBytes, bounds: { x: 320, y: 1400, width: 1280, height: 720 }, crop: { left: 0.1 }, description: 'Site photo' });
 const pair = slide.group([start, end], 'Flow');
 pair.rotation = 15;
+const flag = slide.addFreeform({ path: [
+  { type: 'move', x: 3600, y: 1400 },
+  { type: 'curve', x1: 4000, y1: 1200, x2: 4400, y2: 1600, x: 4800, y: 1400 },
+  { type: 'line', x: 4800, y: 2100 },
+  { type: 'close' },
+] });
+flag.setPath(flag.path!.map((command) => (command.type === 'line' ? { ...command, y: 2400 } : command)));
+slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: { x: 1800, y: 2800, width: 2400, height: 800 } });
 ```
 
 - `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, BMP, EMF, placeable WMF) and `slide.addConnector`.
-- Connection sites count counterclockwise from the top: four on rectangles, diamonds, text boxes and pictures, eight on ellipses. Give a position for other shapes.
+- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, with arcs as curves, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. Outlines with arcs or computed points read as undefined.
+- `slide.addWordArt` takes a style from `pptWordArtStyles()`; `shape.wordArt` and `shape.setWordArt(change)` cover text, style, font, size, bold, italic, alignment and letter spacing. WordArt of PowerPoint 2007 and later is ordinary text with effects and is not listed here.
+- `shape.connectionSites` lists where connectors can be attached, in the order of the `site` numbers. On most shapes they count counterclockwise from the top. They follow the adjustments of the shape; a few adjusted shapes, such as arcs, need a position instead.
 - `slide.group(shapes, name)` and `group.ungroup()` keep every member where it is on the slide.
 - `shape.crop` and `shape.setCrop(change)` give the fraction of the image cut from each side.
 
@@ -116,7 +126,21 @@ PowerPoint 2007 and later can store an OOXML copy next to a shape's binary recor
 
 ## Slides, masters and pictures
 
-- `slide.moveTo(index)`, `slide.delete()`, `slide.duplicate(index?)`, `document.addSlide({ index, masterId })`, `slide.createNotes(text)`.
+```ts
+const agenda = document.addSlide({ layout: 'twoTexts' });
+const [heading, left, right] = agenda.shapes;
+heading!.text = 'Agenda';
+left!.text = 'Results\rPlans';
+right!.text = 'Questions';
+document.setCustomShow('Short version', [document.slides[0]!, agenda]);
+agenda.addComment({ author: 'Ann Example', text: 'Add the date', x: 320, y: 160 });
+```
+
+- `document.addSlide` makes a blank slide, or one with the empty placeholders of a `layout` from `pptSlideLayouts()`. They take their place and look from the master. `slide.layout` reads the stored name; PowerPoint 2007 and later store every slide as `blank`.
+- `document.customShows`, `setCustomShow(name, slides)` and `removeCustomShow(name)` cover custom shows.
+- `slide.comments`, `addComment`, `setComment` and `removeComment` cover the review comments of PowerPoint 2002 and 2003. PowerPoint 365 shows them, but leaves out its own newer comments when it saves a PPT file.
+- `master.duplicate()` adds a copy of a main master, `slide.masterId = master.masterId` moves a slide to it, and `master.delete()` removes one that no slide follows, with the layouts newer PowerPoint versions store beside it.
+- `slide.moveTo(index)`, `slide.delete()`, `slide.duplicate(index?)`, `document.addSlide({ index, masterId, layout })`, `slide.createNotes(text)`.
 - `document.masters` lists main, title, notes and handout masters with their texts, shapes and colour scheme.
 - `document.pictures` lists stored pictures with their format, bytes and number of uses. `picture.replace(bytes)` changes every use; `shape.replacePicture(bytes)` changes one. PNG, JPEG, BMP, EMF and placeable WMF are accepted.
 
@@ -130,15 +154,34 @@ slide.setTransition({ effect: 'push', direction: 'down', speed: 'fast', advanceA
 slide.addAnimation(box, { effect: 'wipe', direction: 'left', byParagraph: true });
 slide.addAnimation(star, { effect: 'spin', amount: 180, trigger: 'afterPrevious', delayMs: 250 });
 slide.addAnimation(star, { effect: 'fade', effectClass: 'exit' });
+slide.addAnimation(star, { effect: 'pathHeart', onClickOf: box });
+slide.addAnimation(star, { effect: 'customPath', path: 'M 0 0 L 0.25 0 E', trigger: 'withPrevious', onClickOf: box });
 slide.setAnimationTiming(3, { durationMs: 1200 });
 slide.moveAnimation(3, 2);
 ```
 
 - `slide.transition` and `slide.setTransition(change)` cover the 97-2003 transition effects with direction, speed and automatic advance; `slide.hidden` skips the slide in a show. Newer effects are stored by PowerPoint as their nearest old one.
-- `slide.animations` lists effects in playing order. Entrances and exits: `appear`, `fly`, `blinds`, `dissolve`, `fade`, `split`, `wipe`, `zoom`. Emphasis: `growShrink`, `spin`, `transparency`, `fillColor`, `boldFlash`, `teeter`. Other effects are listed by number; they can be moved, retimed and removed.
+- `setTransition({ sound: { data, name, loop } })` adds a WAV sound, `sound: 'stop'` ends the one that is playing and `sound: null` removes either. `slide.transitionSound` returns the stored sound.
+- `slide.animations` lists effects in playing order. `pptAnimationEffects` names the effects that can be added: every entrance, exit, emphasis and motion path preset of PowerPoint, with their directions. Colour effects take `color`, and `customPath` takes a `path` of `M`, `L` and `C` commands in fractions of the slide, ended by `Z` or `E`. The named paths are drawn by this package; they resemble PowerPoint's own but are not the same curves.
+- `onClickOf` starts an effect by a click on that shape instead of in the main order. PowerPoint does not animate shapes inside a group, so neither the animated shape nor the one that starts it can be a group member; use the group.
 - `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
 
-## Embedded objects, sounds and charts
+## Sounds and movies
+
+```ts
+const show = document.addSlide();
+const wav = new Uint8Array(844).fill(128, 44);
+wav.set([0x52, 0x49, 0x46, 0x46, 0x44, 3, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20, 16, 0, 0, 0, 1, 0, 1, 0,
+  0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 1, 0, 8, 0, 0x64, 0x61, 0x74, 0x61, 0x20, 3, 0, 0]);
+show.addSound({ data: wav, fileName: 'ping.wav', bounds: { x: 400, y: 400, width: 480, height: 480 } });
+const film = show.addMovie({ path: 'C:\\media\\film.avi', bounds: { x: 1200, y: 400, width: 2560, height: 1920 } });
+film.object!.setPlayback({ start: 'automatically', loop: true, volume: 0.5 });
+```
+
+- `slide.addSound` keeps a WAV file in the presentation, or links to a sound file with `path`. The format has no way to embed a movie, so `slide.addMovie` always links. Pass `preview` to show a picture instead of the plain icon.
+- `object.playback` and `object.setPlayback(change)` cover the start (`whenClicked`, `inSequence` or `automatically`), looping, rewinding, hiding while stopped, `stopAfterSlides`, `volume`, `muted` and `fullScreen`.
+
+## Embedded objects
 
 ```ts
 import { createPpt, parsePpt } from '@christophervr/ole2';
@@ -159,8 +202,35 @@ document.addSlide();
 - `slide.objects` lists embedded and linked objects, controls, sounds and movies; `shape.object` gives the one a shape shows. `object.file` is the embedded file: an OOXML file, a binary Office file, a packaged file with its name, or WAV sound. Linked sounds and movies have an editable `path` instead.
 - `object.replace(data, { name, preview })` needs a file of the same kind. PowerPoint shows the preview picture until someone opens the object, so pass a new `preview` when the look changes. `shape.replacePicture(data)` changes the preview alone.
 - `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
-- PowerPoint 97-2003 has no chart records. PowerPoint 16 saves a chart to PPT as an embedded Excel workbook with `progId` `Excel.Chart.8`: open `object.file.data` with `parseXls`, change cells and pass the serialized workbook to `replace`. `addObject({ data, chart: true, ... })` embeds a binary workbook whose active sheet is a chart sheet. Series, axes and chart formatting are not modelled, and the preview is not redrawn.
+- `slide.addObject({ path, preview, bounds })` links to a file instead. `object.path` reads and changes where a linked object, sound or movie points; a link to part of a file, such as a cell range, cannot be moved. With `autoUpdate: true` PowerPoint refreshes the picture when it opens the presentation, and may resize the shape.
+- `slide.addControl({ type: 'checkBox', caption: 'Done', checked: true, bounds })` adds an ActiveX control of Microsoft Forms; `pptControlTypes()` lists the types. `object.control` reads what a control holds (caption, text, state, limits, colours) and `object.setControl(change)` changes it. Other kinds of control can only be moved, copied and deleted. When PowerPoint saves a file with new controls it adds a macro project and may add a digit to their names.
 - An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. It can be moved or deleted after dropping the copy, but its data is not exposed.
+
+## Charts
+
+```ts
+const board = document.addSlide();
+const { chart } = board.addChart({
+  type: 'column', title: 'Sales', legend: 'bottom',
+  categories: ['North', 'South'],
+  series: [{ name: '2023', values: [12, 8] }, { name: '2024', values: [15, null] }],
+  bounds: { x: 400, y: 600, width: 4600, height: 3000 },
+});
+chart!.setData({ categories: ['Q1', 'Q2', 'Q3'], series: [{ name: 'Units', values: [4, 9, 7] }] });
+chart!.edit((node, workbook) => {
+  node.setTitle('Units sold');
+  node.setAxis('value', { title: 'Units', max: 10 });
+  node.setSeries(0, { fill: { rgb: '336699' } });
+  workbook.sheets.find((sheet) => sheet.name === 'Sheet1')!.setCell(1, 1, 5);
+});
+console.log(chart!.type, chart!.title, chart!.series[0]!.values.cache); // column Units sold [ 5, 9, 7 ]
+```
+
+- PowerPoint 97-2003 has no chart records: a chart is an embedded Excel workbook or a Microsoft Graph object. `slide.charts` and `shape.chart` read both; `chart.program` tells them apart. PowerPoint 16 saves its own charts to PPT as Excel workbooks.
+- `chart.edit(change)` hands over the chart and its workbook with the API of the [Excel documents](./excel.md): types, titles, axes, legend, series, points and cells. All changes are stored in one step, formulas are recalculated first, and nothing changes if `change` throws. `chart.setData(data)` replaces the table and keeps the formatting of the series.
+- A Graph chart appears as a workbook with one sheet, `Datasheet`. Its series are whole rows or whole columns of that sheet; other references, extra sheets and titles linked to cells are refused.
+- `slide.addChart` creates column, bar, line, area, pie, doughnut and scatter charts in an Excel workbook.
+- After every edit the picture on the slide is drawn again as a metafile. It shows the current data with the chart's titles, axes, legend, colours and markers, flat even where the chart is three-dimensional, and without data labels, trend lines or error bars. Pass `{ preview }` to use a picture of your own. Surface charts are not drawn and keep their picture. `chart.redraw()` draws it for a changed shape size.
 
 ## New presentations
 
@@ -169,10 +239,8 @@ document.addSlide();
 ## Limits
 
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
-- Shapes inside a group cannot be animated, and motion paths cannot be added. Transition sounds are kept but not changed.
-- Slides with linked OLE objects or ActiveX controls cannot be duplicated. Sounds and movies cannot be inserted.
-- `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.
-- Chart content is reachable only through its embedded workbook. VBA is preserved but not modelled.
+- Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
+- Pictures of charts are simplified, and those of surface charts are not redrawn. VBA is preserved but not modelled.
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 

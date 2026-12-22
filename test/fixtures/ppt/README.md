@@ -41,3 +41,13 @@ written by PowerPoint 97-2003 (`outlineDeck` in `test/ppt-editing-helpers.ts`).
 `generate-objects-fixture.ps1` (needs a built `dist`) authors a packaged text file,
 an embedded and a linked sound, and main and shape-triggered effects. PowerPoint
 records full source paths, so the script replaces them and saves again.
+
+`charts.ppt` is the fixture for charts. `generate-charts-fixture.ps1` inserts two
+new Microsoft Graph charts, one plotted by row and one by column, and a new Excel
+chart; a title and one value are changed, the rest is the applications' sample data.
+
+`freeforms.ppt` holds three freeforms drawn by `generate-freeforms-fixture.ps1` in
+PowerPoint 16: a closed outline, an open one, and a single curve.
+
+`controls.ppt` holds one slide with a command button and a text box from Microsoft
+Forms, inserted by `generate-controls-fixture.ps1` in PowerPoint 16 and left unchanged.

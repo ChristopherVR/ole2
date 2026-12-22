@@ -6,8 +6,10 @@
  */
 
 import { ByteWriter } from '../writer/byte-writer.js';
+import { checkPath, isMotionPath, motionPathId, motionPathName, NAMES, presetPath, type PptMotionPathEffect } from './motion-paths.js';
 import { atom, childOf, childrenOf, container, patched, viewOf, type PptNode } from './record-node.js';
 import { refuse } from './text-body.js';
+import { EMPHASIS_PRESETS, PRESETS, type EmphasisPreset, type MotionPreset } from './time-presets.js';
 
 export const TN = {
 	node: 0xf144,
@@ -30,6 +32,10 @@ export const TN = {
 	animateAtom: 0xf134,
 	color: 0xf12c,
 	colorAtom: 0xf135,
+	motion: 0xf12e,
+	motionAtom: 0xf137,
+	command: 0xf132,
+	commandAtom: 0xf13b,
 	effect: 0xf12d,
 	effectAtom: 0xf136,
 	rotate: 0xf12f,
@@ -40,24 +46,25 @@ export const TN = {
 	setAtom: 0xf13a,
 } as const;
 /** Property numbers of a time node. */
-export const VAR = { effectId: 9, direction: 10, effectClass: 11, group: 19, nodeType: 20 } as const;
+export const VAR = { effectId: 9, direction: 10, effectClass: 11, slideCount: 15, hideWhenStopped: 18, group: 19, nodeType: 20, volume: 22, muted: 23, fullScreen: 26 } as const;
 export const NODE_TYPE = { click: 1, with: 2, after: 3, mainSequence: 4, interactive: 5, root: 9 } as const;
+export type { PptMotionPathEffect } from './motion-paths.js';
 const DURATION = 24;
 const DELAY = 12;
 
-const words = (...values: number[]): Uint8Array => {
+export const words = (...values: number[]): Uint8Array => {
 	const w = new ByteWriter();
 	for (const value of values) w.i32(value);
 	return w.toBytes();
 };
 export const integer = (instance: number, value: number): PptNode =>
 	atom(TN.variant, new ByteWriter().u8(1).i32(value).toBytes(), instance);
-const float = (value: number): Uint8Array => {
+export const float = (value: number): Uint8Array => {
 	const bytes = new Uint8Array(4);
 	viewOf(bytes).setFloat32(0, value, true);
 	return bytes;
 };
-const text = (value: string, instance = 0): PptNode =>
+export const text = (value: string, instance = 0): PptNode =>
 	atom(TN.variant, new ByteWriter().u8(3).utf16(`${value}\0`).toBytes(), instance);
 
 /** Timing of a node: kind 0 runs its children together, 1 in sequence, 3 is a behaviour. */
@@ -144,244 +151,324 @@ export type PptEffectDirection =
 	| 'horizontalIn'
 	| 'horizontalOut'
 	| 'verticalIn'
-	| 'verticalOut';
-/** Effect number, directions with their numbers, and the older record's effect and direction numbers. */
-interface Motion {
-	id: number;
-	directions: Partial<Record<PptEffectDirection, readonly [number, number]>>;
-	old: number;
-	oldWay?: number;
-}
-const SIDES = { bottom: [4, 3], top: [1, 1], left: [8, 0], right: [2, 2] } as const;
-export const MOTIONS = {
-	appear: { id: 1, directions: {}, old: 0 },
-	fly: {
-		id: 2,
-		directions: { ...SIDES, topLeft: [9, 4], topRight: [3, 5], bottomLeft: [12, 6], bottomRight: [6, 7] },
-		old: 12,
-	},
-	blinds: { id: 3, directions: { horizontal: [10, 1], vertical: [5, 0] }, old: 2 },
-	dissolve: { id: 9, directions: {}, old: 5 },
-	fade: { id: 10, directions: {}, old: 0 },
-	split: {
-		id: 16,
-		directions: { verticalIn: [21, 3], verticalOut: [37, 2], horizontalIn: [26, 1], horizontalOut: [42, 0] },
-		old: 13,
-	},
-	wipe: { id: 22, directions: { bottom: [4, 1], top: [1, 3], left: [8, 2], right: [2, 0] }, old: 10 },
-	zoom: { id: 23, directions: {}, old: 12, oldWay: 16 },
-} as const satisfies Record<string, Motion>;
-export const EMPHASES = { fillColor: 1, growShrink: 6, spin: 8, transparency: 9, boldFlash: 10, teeter: 32 } as const;
-export type PptMotionEffect = keyof typeof MOTIONS;
-export type PptEmphasisEffect = keyof typeof EMPHASES;
+	| 'verticalOut'
+	| 'in'
+	| 'inSlightly'
+	| 'inCenter'
+	| 'inBottom'
+	| 'out'
+	| 'outSlightly'
+	| 'outCenter'
+	| 'outBottom';
+export type PptMotionEffect = keyof typeof PRESETS;
+export type PptEmphasisEffect = keyof typeof EMPHASIS_PRESETS;
+export type PptEffect = PptMotionEffect | PptEmphasisEffect | PptMotionPathEffect;
+export const MOTIONS: Readonly<Record<PptMotionEffect, MotionPreset>> = PRESETS;
+const EMPHASES: Readonly<Record<PptEmphasisEffect, EmphasisPreset>> = EMPHASIS_PRESETS;
+/** Names of the effects that can be added, by class. */
+export const pptAnimationEffects = Object.freeze({
+	entrance: Object.freeze(Object.keys(PRESETS) as PptMotionEffect[]),
+	exit: Object.freeze(Object.keys(PRESETS) as PptMotionEffect[]),
+	emphasis: Object.freeze(Object.keys(EMPHASIS_PRESETS) as PptEmphasisEffect[]),
+	motionPath: Object.freeze([...NAMES, 'customPath'] as PptMotionPathEffect[]),
+});
+type Ways = NonNullable<MotionPreset['ways']>;
+const waysOf = (motion: MotionPreset, out: boolean): Ways => (out ? motion.leaveWays : undefined) ?? motion.ways ?? {};
 
-const FLAGS = 0x19;
-const FILTER_FLAGS = 0x18;
 const HOLD = 3;
-type Behavior = { type: number; own: PptNode[]; names?: readonly string[]; additive?: boolean; nameProps?: PptNode[]; props?: PptNode[] };
-/** One behaviour node acting on a target. */
-function step(target: PptNode, duration: number, behavior: Behavior, options: { delay?: number; fill?: number; flags?: number } = {}): PptNode {
-	const { type, own, names, additive, nameProps = [], props } = behavior;
-	return timeNode({ kind: 3, fill: options.fill ?? HOLD, duration, flags: options.flags ?? FLAGS }, [], [
-		container(type, [
-			...own,
-			container(TN.behavior, [
-				atom(TN.behaviorAtom, words((names ? 4 : 0) | (additive ? 1 : 0), 0, 0, 0)),
-				...(names ? [container(TN.names, [...names.map((name) => text(name)), ...nameProps], 1)] : []),
-				...(props ? [container(TN.props, props)] : []),
-				container(TN.target, [target]),
-			]),
+const MOTION_PATH = 4;
+const SPOKES: readonly number[] = [1, 2, 3, 4, 8];
+const numbers = (list: string): number[] => list.split(',').map(Number);
+const plainNode = (id: number, value: string): PptNode => (value.startsWith('=') ? atom(TN.variant, new ByteWriter().u8(2).bytes(float(Number(value.slice(1)))).toBytes(), id) : text(value, id));
+/** Behaviour records for the part of a step after its timing; see time-presets. */
+function behaviour(line: string, target: PptNode): PptNode {
+	const [word = '', name = '', ...rest] = line.split('|');
+	const [kind, option] = [word[0]!, word.slice(1)];
+	let type: number;
+	let own: PptNode[] = [];
+	let names = name ? name.split(',') : [''];
+	let props: PptNode[] = option.includes('t') ? [integer(6, 1)] : option.includes('p') ? [text('PPT', 2)] : [];
+	let additive = option.includes('+') ? [5, 0] : option.includes('*') ? [5, 1] : undefined;
+	switch (kind) {
+		case 'v':
+		case 'h':
+			type = TN.set;
+			names = ['style.visibility'];
+			own = [atom(TN.setAtom, words(1, 1)), text(kind === 'v' ? 'visible' : 'hidden', 1)];
+			break;
+		case 's':
+			type = TN.set;
+			own = [atom(TN.setAtom, words(1, 1)), text(rest[0]!, 1)];
+			break;
+		case 'f':
+		case 'o':
+			type = TN.effect;
+			own = [atom(TN.effectAtom, words(3, kind === 'o' ? 1 : 0)), text(name, 1)];
+			names = [];
+			if (rest[0]) props = [text(rest[0], 1)];
+			break;
+		case 'a': {
+			type = TN.animate;
+			const how = option.includes('c') ? [0, 0x38, 2] : option.includes('d') ? [0, 0x38, 0] : [1, 0x38, 1];
+			const keys = rest.flatMap((key) => {
+				const at = key.indexOf('=');
+				const [value = '', formula = ''] = key.slice(at + 1).split('@');
+				return [atom(TN.time, words(Number(key.slice(0, at)))), plainNode(0, value), text(formula, 1)];
+			});
+			own = [atom(TN.animateAtom, words(...how)), container(TN.values, keys)];
+			break;
+		}
+		case 'r':
+			type = TN.animate;
+			own = [atom(TN.animateAtom, words(1, 0x2e, 1)), text(rest[0]!, 2), text(rest[1]!, 3)];
+			break;
+		case 'b':
+			type = TN.animate;
+			own = [atom(TN.animateAtom, words(1, 0x29, 1)), text(rest[0]!, 1)];
+			break;
+		case 'n':
+			type = TN.animate;
+			own = [atom(TN.animateAtom, words(1, 0x2c, 1)), text(rest[0] ?? '', 3)];
+			break;
+		case 'c': {
+			type = TN.color;
+			const rgb = rest[0]!.replace('#', '');
+			own = [atom(TN.colorAtom, words(4, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...[0, 2, 4].map((at) => Number.parseInt(rgb.slice(at, at + 2), 16))))];
+			props.push(integer(4, 0), integer(5, 0));
+			break;
+		}
+		case 'l':
+			type = TN.color;
+			own = [atom(TN.colorAtom, words(1, 1, ...numbers(rest[0]!), 0, 0, 0, 0, 0, 0, 0, 0))];
+			props.push(integer(4, 1), integer(5, 0));
+			break;
+		case 'm':
+			type = TN.motion;
+			names = ['ppt_x', 'ppt_y'];
+			own = [atom(TN.motionAtom, new ByteWriter().u32(152).bytes(float(100)).bytes(float(100)).u32(0).u32(0).bytes(float(100)).bytes(float(100)).u32(2).toBytes()), text(name, 1)];
+			props = [atom(TN.variant, Uint8Array.of(0, 1), 3), text('', 10)];
+			break;
+		case 'q':
+			type = TN.rotate;
+			names = ['r'];
+			own = [atom(TN.rotateAtom, new ByteWriter().u32(1).bytes(float(Number(name))).u32(0).bytes(float(360)).u32(0).toBytes())];
+			break;
+		case 'z': {
+			type = TN.scale;
+			names = [];
+			const w = new ByteWriter().u32(Number(option));
+			for (const value of numbers(name)) w.bytes(float(value));
+			own = [atom(TN.scaleAtom, w.u32(1).toBytes())];
+			break;
+		}
+		default:
+			throw new Error(`Unknown animation step ${line}`);
+	}
+	return container(type, [
+		...own,
+		container(TN.behavior, [
+			atom(TN.behaviorAtom, words(...(additive ?? [names.length ? 4 : 0, 0]), 0, 0)),
+			container(TN.names, names.map((item) => text(item)), 1),
+			...(props.length ? [container(TN.props, props)] : []),
+			container(TN.target, [target]),
 		]),
-		...(options.delay === undefined ? [] : [startAfter(options.delay)]),
 	]);
 }
-const setTo = (target: PptNode, name: string, value: string, duration: number, options: { delay?: number; fill?: number } = {}, kind = 1): PptNode =>
-	step(target, duration, { type: TN.set, own: [atom(TN.setAtom, words(kind === 3 ? 3 : 1, kind === 3 ? 0 : 1)), text(value, 1)], names: [name] }, options);
-type Key = readonly [number, string | number];
-const animate = (target: PptNode, name: string, keys: readonly Key[], duration: number, fill: number, additive: boolean, how: readonly [number, number, number] = [1, 0x38, 1], nameProps?: PptNode[]): PptNode =>
-	step(
-		target,
-		duration,
-		{
-			type: TN.animate,
-			own: [
-				atom(TN.animateAtom, words(...how)),
-				container(
-					TN.values,
-					keys.flatMap(([at, value]) => [
-						atom(TN.time, words(at)),
-						typeof value === 'string' ? text(value) : atom(TN.variant, new ByteWriter().u8(2).bytes(float(value)).toBytes()),
-						text('', 1),
-					]),
-				),
-			],
-			names: [name],
-			additive,
-			...(nameProps ? { nameProps } : {}),
-		},
-		{ fill },
-	);
-const filter = (target: PptNode, name: string, duration: number, out: boolean): PptNode =>
-	step(target, duration, { type: TN.effect, own: [atom(TN.effectAtom, words(3, out ? 1 : 0)), text(name, 1)] }, { fill: 0, flags: FILTER_FLAGS });
-const rotate = (target: PptNode, by: number, duration: number, delay?: number): PptNode =>
-	step(
-		target,
-		duration,
-		{ type: TN.rotate, own: [atom(TN.rotateAtom, new ByteWriter().u32(1).bytes(float(by)).u32(0).bytes(float(360)).u32(0).toBytes())], names: ['r'] },
-		delay === undefined ? {} : { delay },
-	);
-
-/** Steps of an entrance or exit. */
-function motionSteps(name: PptMotionEffect, way: PptEffectDirection | undefined, out: boolean, target: () => PptNode, duration: number): PptNode[] {
-	const visible = setTo(target(), 'style.visibility', out ? 'hidden' : 'visible', 1, { delay: out ? (name === 'appear' ? 0 : duration - 1) : 0 });
-	const size = out ? 'ppt_' : '#ppt_';
-	const move = (axis: string, away: string | number, additive: boolean): PptNode => {
-		const home = `${size}${axis}`;
-		return animate(target(), `ppt_${axis}`, out ? [[0, home], [1000, away]] : [[0, away], [1000, home]], duration, out ? 0 : HOLD, additive);
-	};
-	let steps: PptNode[] = [];
-	if (name === 'fly') {
-		const side = way!.toLowerCase();
-		const x = side.includes('left') ? `0-${size}w/2` : side.includes('right') ? `1+${size}w/2` : `${size}x`;
-		const y = side.includes('top') ? `0-${size}h/2` : side.includes('bottom') ? `1+${size}h/2` : `${size}y`;
-		steps = [move('x', x, true), move('y', y, true)];
-	} else if (name === 'zoom') steps = [move('w', 0, false), move('h', 0, false)];
-	else if (name !== 'appear') {
-		const wipe: Partial<Record<PptEffectDirection, string>> = { top: 'up', bottom: 'down', left: 'left', right: 'right' };
-		const kind =
-			name === 'wipe'
-				? `wipe(${wipe[way!]})`
-				: name === 'blinds'
-					? `blinds(${way})`
-					: name === 'split'
-						? `barn(${way!.endsWith('In') ? 'in' : 'out'}${way!.startsWith('vertical') ? 'Vertical' : 'Horizontal'})`
-						: name;
-		steps = [filter(target(), kind, duration, out)];
+const modifier = (id: number, value: number): PptNode => atom(TN.modifier, new ByteWriter().u32(id).bytes(float(value)).toBytes());
+const STEP = /^(?:\{([^}]*)\})?(-?\d+)(?:\+(\d+))?([~-]?)(?:<([\d.]+))?(?:>([\d.]+))?(&?) (.*)$/s;
+/** Turn the notation of time-presets into the parts of an effect. */
+function compile(source: string, target: () => PptNode): { fill: number; flags: number; modifiers: PptNode[]; steps: PptNode[] } {
+	const result = { fill: HOLD, flags: 1, modifiers: [] as PptNode[], steps: [] as PptNode[] };
+	for (const line of source.split('\n')) {
+		if (!line) continue;
+		if (line[0] === '!') {
+			result.fill = Number(line[1]);
+			result.flags = result.fill ? 1 : 0;
+			continue;
+		}
+		if (line[0] === '@') {
+			result.modifiers = line.slice(1).split(',').map((item) => modifier(Number(item[0]), Number(item.slice(2))));
+			continue;
+		}
+		const [, timing, duration, delay, end, faster, slower, back, rest] = STEP.exec(line) ?? refuse('Animation step cannot be read');
+		const fill = end === '~' ? HOLD : end === '-' ? 1 : 0;
+		result.steps.push(
+			timeNode({ kind: 3, fill, duration: Number(duration), flags: fill ? 0x19 : 0x18 }, timing ? [text(timing, 16)] : [], [
+				behaviour(rest!, target()),
+				...(delay === undefined ? [] : [startAfter(Number(delay))]),
+				...(faster ? [modifier(3, Number(faster))] : []),
+				...(slower ? [modifier(4, Number(slower))] : []),
+				...(back ? [modifier(5, 1)] : []),
+			]),
+		);
 	}
-	return out ? [...steps, visible] : [visible, ...steps];
+	return result;
 }
+/** Fading to a fixed transparency uses a filter of Internet Explorer. */
+function transparency(opacity: string, target: () => PptNode): PptNode[] {
+	return [
+		...compile(`-1 s|style.opacity|${opacity}`, target).steps,
+		timeNode({ kind: 3, duration: -1, flags: 0x18 }, [], [
+			container(TN.effect, [
+				atom(TN.effectAtom, words(2, 0)),
+				text('image', 1),
+				text('IE', 3),
+				container(TN.behavior, [
+					atom(TN.behaviorAtom, words(0, 0, 0, 0)),
+					container(TN.names, [], 1),
+					container(TN.props, [text('IE', 2), text(`opacity: ${opacity}`, 1)]),
+					container(TN.target, [target()]),
+				]),
+			]),
+		]),
+	];
+}
+
 export interface EmphasisOptions {
-	/** Percent for growShrink, degrees for spin, 0 to 1 for transparency. */
+	/** Percent for growShrink, degrees for spin, 0 to 1 for transparency, a factor for font sizes. */
 	amount?: number;
-	/** RRGGBB for fillColor. */
+	/** RRGGBB for effects with a colour. */
 	color?: string;
+	/** Second colour of colorReveal. */
+	secondColor?: string;
+	fontName?: string;
+	fontStyle?: { readonly bold?: boolean; readonly italic?: boolean; readonly underline?: boolean };
 }
-const EMPHASIS_TIME = 2000;
-function emphasisSteps(name: PptEmphasisEffect, options: EmphasisOptions, target: () => PptNode, duration: number): PptNode[] {
-	const { amount, color } = options;
-	const within = (fallback: number, low: number, high: number): number => {
-		const value = amount ?? fallback;
-		if (!Number.isFinite(value) || value < low || value > high) refuse(`Amount of this effect must be ${low} to ${high}`);
-		return value;
-	};
-	if (amount !== undefined && !['growShrink', 'spin', 'transparency'].includes(name)) refuse('This effect has no amount');
-	if (color !== undefined && name !== 'fillColor') refuse('This effect has no colour');
-	switch (name) {
-		case 'spin':
-			return [rotate(target(), within(360, -36000, 36000), duration)];
-		case 'growShrink': {
-			const percent = float(within(150, 0, 10000));
-			const own = new ByteWriter().u32(1).bytes(percent).bytes(percent).u32(0).u32(0).bytes(float(100)).bytes(float(100)).u32(1);
-			return [step(target(), duration, { type: TN.scale, own: [atom(TN.scaleAtom, own.toBytes())] })];
-		}
-		case 'teeter':
-			return [rotate(target(), 2, 100, 0), rotate(target(), -4, 200, 200), rotate(target(), 4, 200, 400), rotate(target(), -4, 200, 600), rotate(target(), 2, 200, 800)];
-		case 'transparency': {
-			const opacity = String(Math.round((1 - within(0.5, 0, 1)) * 1000) / 1000);
-			return [
-				setTo(target(), 'style.opacity', opacity, -1, { fill: 0 }),
-				step(
-					target(),
-					-1,
-					{ type: TN.effect, own: [atom(TN.effectAtom, words(2, 0)), text('image', 1), text('IE', 3)], props: [text(`opacity: ${opacity}`, 1), text('IE', 2)] },
-					{ fill: 0 },
-				),
-			];
-		}
-		case 'boldFlash':
-			return [
-				animate(target(), 'style.fontWeight', [[0, 'normal'], [500, 'bold'], [600, 'normal'], [1000, 'normal']], duration, HOLD, false, [0, 0x38, 0], [integer(6, 1)]),
-			];
-		case 'fillColor': {
-			if (typeof color !== 'string' || !/^[0-9a-f]{6}$/i.test(color)) refuse('Fill colour effect needs an RRGGBB colour');
-			const channel = (at: number): number => Number.parseInt(color.slice(at, at + 2), 16);
-			const own = atom(TN.colorAtom, words(4, 0, 0, 0, 0, 0, 0, 0, 0, 0, channel(0), channel(2), channel(4)));
-			return [
-				step(target(), duration, { type: TN.color, own: [own], names: ['fillcolor'], props: [integer(4, 0), integer(5, 0)] }),
-				setTo(target(), 'fill.type', 'solid', duration),
-				setTo(target(), 'fill.on', 'true', duration, {}, 3),
-			];
-		}
-	}
-}
-
 export interface EffectSpec extends EmphasisOptions {
-	effect: PptMotionEffect | PptEmphasisEffect;
-	effectClass: PptEffectClass;
+	effect: PptEffect;
+	effectClass: PptEffectClass | 'motionPath';
 	direction?: PptEffectDirection;
+	/** Spokes of the wheel effect. */
+	spokes?: number;
+	/** Path of a customPath effect. */
+	path?: string;
 	durationMs?: number;
 }
 const isMotion = (name: string): name is PptMotionEffect => Object.hasOwn(MOTIONS, name);
+const isEmphasis = (name: string): name is PptEmphasisEffect => Object.hasOwn(EMPHASES, name);
+export const defaultClass = (effect: string): EffectSpec['effectClass'] => (isMotion(effect) ? 'entrance' : isMotionPath(effect) ? 'motionPath' : 'emphasis');
 /** Check a request and fill in PowerPoint's defaults. */
 export function resolveEffect(spec: EffectSpec): EffectSpec {
-	const { effect, effectClass, direction, durationMs } = spec;
-	if (!EFFECT_CLASSES.includes(effectClass)) refuse('Animation class must be entrance, emphasis or exit');
-	if (typeof effect !== 'string' || !(effectClass === 'emphasis' ? Object.hasOwn(EMPHASES, effect) : isMotion(effect))) refuse(`Unknown ${effectClass} effect`);
+	const { effect, effectClass, direction, durationMs, amount, color, secondColor, fontName, fontStyle, spokes, path } = spec;
+	if (effectClass !== 'motionPath' && !EFFECT_CLASSES.includes(effectClass)) refuse('Animation class must be entrance, emphasis, exit or motionPath');
+	const known = typeof effect === 'string' && (effectClass === 'emphasis' ? isEmphasis : effectClass === 'motionPath' ? isMotionPath : isMotion)(effect);
+	if (!known) refuse(`Unknown ${effectClass} effect`);
 	if (durationMs !== undefined && !(Number.isInteger(durationMs) && durationMs >= 10 && durationMs <= 86400000))
 		refuse('Animation duration must be 10 to 86400000 milliseconds');
-	if (durationMs !== undefined && (effect === 'appear' || effect === 'transparency')) refuse('This animation effect has no duration');
-	const directions = isMotion(effect) ? (Object.keys(MOTIONS[effect].directions) as PptEffectDirection[]) : [];
+	const motion = effectClass === 'entrance' || effectClass === 'exit' ? MOTIONS[effect as PptMotionEffect] : undefined;
+	const directions = Object.keys(motion ? waysOf(motion, effectClass === 'exit') : {}) as PptEffectDirection[];
 	if (direction !== undefined && !directions.includes(direction)) refuse('This animation effect does not have that direction');
-	if (isMotion(effect) && (spec.amount !== undefined || spec.color !== undefined)) refuse('Only an emphasis effect has an amount or colour');
+	const emphasis = effectClass === 'emphasis' ? EMPHASES[effect as PptEmphasisEffect] : undefined;
+	if (motion && amount !== undefined) refuse('Only an emphasis effect has an amount or colour');
+	if (amount !== undefined) {
+		const [, low, high] = emphasis?.amount ?? refuse('This effect has no amount');
+		if (!Number.isFinite(amount) || amount < low || amount > high) refuse(`Amount of this effect must be ${low} to ${high}`);
+	}
+	const isColor = (value: unknown): boolean => typeof value === 'string' && /^[0-9a-f]{6}$/i.test(value);
+	const colored = emphasis?.color === true || effect === 'colorReveal';
+	if (color !== undefined && !colored) refuse(motion ? 'Only an emphasis effect has an amount or colour' : 'This effect has no colour');
+	if (colored && !isColor(color)) refuse(effect === 'fillColor' ? 'Fill colour effect needs an RRGGBB colour' : 'This effect needs an RRGGBB colour');
+	if (secondColor !== undefined && (effect !== 'colorReveal' || !isColor(secondColor))) refuse('Only colorReveal has a second RRGGBB colour');
+	if (effect === 'font' ? typeof fontName !== 'string' || !fontName || fontName.length > 31 || /[\0-\x1f|]/.test(fontName) : fontName !== undefined)
+		refuse(effect === 'font' ? 'Font effect needs a font name of 1 to 31 characters' : 'This effect has no font');
+	if (fontStyle !== undefined && (effect !== 'fontStyle' || typeof fontStyle !== 'object' || fontStyle === null || Object.values(fontStyle).some((value) => value !== undefined && typeof value !== 'boolean')))
+		refuse('Font style of an effect must be bold, italic and underline values for fontStyle');
+	if (spokes !== undefined && (effect !== 'wheel' || !SPOKES.includes(spokes))) refuse('Only a wheel has 1, 2, 3, 4 or 8 spokes');
+	if (effect === 'customPath' ? path === undefined : path !== undefined) refuse(effect === 'customPath' ? 'A custom motion path needs its path' : 'Only customPath takes a path');
 	const way = direction ?? directions[0];
-	return { ...spec, ...(way ? { direction: way } : {}) };
+	const result = { ...spec, ...(way ? { direction: way } : {}), ...(path === undefined ? {} : { path: checkPath(path) }) };
+	if (durationMs !== undefined && !durationOf(effectNode(result, () => atom(TN.visual, new Uint8Array(20)), 1, 0, 0, true))) refuse('This animation effect has no duration');
+	return result;
+}
+function sourceOf(spec: EffectSpec): string {
+	const { effect, effectClass, direction, amount, color, secondColor, fontName, fontStyle, spokes, path } = spec;
+	const colors = (source: string): string => source.replaceAll('$c', `#${color}`).replaceAll('$d', `#${secondColor ?? color}`);
+	if (effectClass === 'motionPath') return `@3:.5,4:.5\n2000~ m|${path ?? presetPath(effect as Exclude<PptMotionPathEffect, 'customPath'>)}`;
+	if (effectClass === 'emphasis') {
+		const preset = EMPHASES[effect as PptEmphasisEffect];
+		const onOff = (value: boolean | undefined, on: string, off: string): string => (value ? on : off);
+		return colors(preset.steps)
+			.replaceAll('$n', String(amount ?? preset.amount?.[0]))
+			.replaceAll('$i', onOff(fontStyle?.italic, 'italic', 'normal'))
+			.replaceAll('$b', onOff(fontStyle?.bold ?? fontStyle === undefined, 'bold', 'normal'))
+			.replaceAll('$u', onOff(fontStyle?.underline, 'true', 'false'))
+			.replaceAll('$f', () => fontName!);
+	}
+	const motion = MOTIONS[effect as PptMotionEffect];
+	const out = effectClass === 'exit';
+	const written = out ? motion.leave : motion.enter;
+	const source = effect === 'colorReveal' ? colors(written as string) : typeof written === 'string' ? written : written(direction!, spokes ?? 1);
+	if (!out) return effect === 'flashOnce' ? source : `1+0~ v\n${source}`;
+	const total = Math.max(1, ...source.split('\n').map((line) => { const step = STEP.exec(line); return step ? Number(step[2]) + Number(step[3] ?? 0) : 0; }));
+	return `${source}\n1+${total - 1}~ h`;
 }
 /** Time node of one effect. `target` makes a fresh target record each time. */
-export function effectNode(spec: EffectSpec, target: () => PptNode, nodeType: number, group: number, delay: number): PptNode {
-	const { effect, effectClass, direction, durationMs } = spec;
-	const motion: Motion | undefined = isMotion(effect) ? MOTIONS[effect] : undefined;
-	const out = effectClass === 'exit';
-	const steps = motion
-		? motionSteps(effect as PptMotionEffect, direction, out, target, durationMs ?? 500)
-		: emphasisSteps(effect as PptEmphasisEffect, spec, target, effect === 'teeter' ? 1000 : (durationMs ?? EMPHASIS_TIME));
-	const way = motion ? (effect === 'zoom' ? (out ? 32 : 16) : direction ? motion.directions[direction]![0] : 0) : 0;
+export function effectNode(spec: EffectSpec, target: () => PptNode, nodeType: number, group: number, delay: number, keepLength = false): PptNode {
+	const { effect, effectClass, direction, durationMs, spokes, amount } = spec;
+	const { fill, flags, modifiers, steps } = compile(sourceOf(spec), target);
+	if (effect === 'transparency') steps.push(...transparency(String(Math.round((1 - (amount ?? 0.5)) * 1000) / 1000), target));
+	const motion = effectClass === 'entrance' || effectClass === 'exit' ? MOTIONS[effect as PptMotionEffect] : undefined;
+	const id = motion?.id ?? (effectClass === 'motionPath' ? motionPathId(effect as PptMotionPathEffect) : EMPHASES[effect as PptEmphasisEffect].id);
+	const way = effect === 'wheel' ? (spokes ?? 1) : motion && direction ? waysOf(motion, effectClass === 'exit')[direction]![0] : effectClass === 'emphasis' ? (EMPHASES[effect as PptEmphasisEffect].way ?? 0) : 0;
 	const node = timeNode(
-		{ fill: effect === 'transparency' ? 0 : HOLD, flags: 1 },
+		{ fill, flags },
 		[
-			integer(VAR.nodeType, nodeType),
-			integer(VAR.effectId, motion?.id ?? EMPHASES[effect as PptEmphasisEffect]),
+			integer(VAR.effectId, id),
+			integer(VAR.effectClass, effectClass === 'motionPath' ? MOTION_PATH : EFFECT_CLASSES.indexOf(effectClass) + 1),
 			integer(VAR.direction, way),
-			integer(VAR.effectClass, EFFECT_CLASSES.indexOf(effectClass) + 1),
+			integer(VAR.nodeType, nodeType),
 			integer(VAR.group, group),
 		],
-		[
-			startAfter(delay),
-			...(effect === 'boldFlash' ? [condition(2, [2, 3, 5, 0])] : []),
-			...(out ? [3, 4, 5].map((id) => atom(TN.modifier, words(id, 0))) : []),
-			...steps,
-		],
+		[startAfter(delay), ...modifiers, ...steps],
 	);
-	if (effect === 'teeter' && durationMs !== undefined) setDuration(node, durationMs);
+	if (durationMs !== undefined && !keepLength) setDuration(node, durationMs);
 	return node;
 }
+
 export interface EffectName {
 	effectClass: PptEffectClass | 'motionPath' | 'media' | 'other';
-	effect?: PptMotionEffect | PptEmphasisEffect;
+	effect?: PptEffect;
 	direction?: PptEffectDirection;
+	spokes?: number;
+	path?: string;
 	effectId: number;
+}
+const wideText = (data: Uint8Array): string => {
+	const view = viewOf(data);
+	let value = '';
+	for (let at = 1; at + 1 < data.length; at += 2) value += String.fromCharCode(view.getUint16(at, true));
+	return value.replace(/\0+$/, '');
+};
+const pathNode = (effect: PptNode): { owner: PptNode; node: PptNode } | undefined => {
+	for (const step of childrenOf(effect, TN.node)) {
+		const owner = childOf(step, TN.motion);
+		const node = owner && childOf(owner, TN.variant, 1);
+		if (owner && node?.data?.[0] === 3) return { owner, node };
+	}
+	return undefined;
+};
+export function setPath(effect: PptNode, path: string): void {
+	if (nodeVariant(effect, VAR.effectClass) !== MOTION_PATH) refuse('Only a motion path effect has a path');
+	const { owner, node } = pathNode(effect) ?? refuse('This motion effect has no path that can be changed');
+	owner.children![owner.children!.indexOf(node)] = text(checkPath(path), 1);
 }
 export function nameEffect(node: PptNode): EffectName {
 	const effectId = nodeVariant(node, VAR.effectId) ?? 0;
 	const kind = nodeVariant(node, VAR.effectClass) ?? 0;
 	const way = nodeVariant(node, VAR.direction) ?? 0;
-	const effectClass = EFFECT_CLASSES[kind - 1] ?? (kind === 4 ? 'motionPath' : kind === 5 || kind === 6 ? 'media' : 'other');
+	const effectClass = (EFFECT_CLASSES as ReadonlyArray<PptEffectClass | undefined>)[kind - 1] ?? (kind === MOTION_PATH ? 'motionPath' : kind === 5 || kind === 6 ? 'media' : 'other');
+	if (effectClass === 'motionPath') {
+		const effect = motionPathName(effectId);
+		const found = pathNode(node);
+		return { effectClass, ...(effect ? { effect } : {}), ...(found ? { path: wideText(found.node.data!) } : {}), effectId };
+	}
 	if (effectClass === 'emphasis') {
-		const effect = (Object.keys(EMPHASES) as PptEmphasisEffect[]).find((name) => EMPHASES[name] === effectId);
+		const effect = (Object.keys(EMPHASES) as PptEmphasisEffect[]).find((name) => EMPHASES[name].id === effectId);
 		return { effectClass, ...(effect ? { effect } : {}), effectId };
 	}
 	if (effectClass !== 'entrance' && effectClass !== 'exit') return { effectClass, effectId };
 	const effect = (Object.keys(MOTIONS) as PptMotionEffect[]).find((name) => MOTIONS[name].id === effectId);
-	const directions = Object.entries(effect ? MOTIONS[effect].directions : {}) as Array<[PptEffectDirection, readonly [number, number]]>;
+	const directions = Object.entries(effect ? waysOf(MOTIONS[effect], effectClass === 'exit') : {}) as Array<[PptEffectDirection, readonly [number, number]]>;
 	const direction = directions.find(([, [value]]) => value === way)?.[0];
-	return { effectClass, ...(effect ? { effect } : {}), ...(direction ? { direction } : {}), effectId };
+	return { effectClass, ...(effect ? { effect } : {}), ...(direction ? { direction } : {}), ...(effect === 'wheel' ? { spokes: way } : {}), effectId };
 }

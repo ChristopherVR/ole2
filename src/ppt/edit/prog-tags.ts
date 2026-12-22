@@ -92,6 +92,16 @@ export function shapeProp9(shape: PptNode, clientData: () => PptNode): Prop9Stor
 		},
 	};
 }
+/** The document information list, added after the master list when the file has none. */
+export function documentList(document: PptNode): PptNode {
+	const existing = childOf(document, RT.List);
+	if (existing?.children) return existing;
+	const list = container(RT.List, []);
+	const siblings = document.children!;
+	const masters = siblings.findIndex((node) => node.type === RT.SlideListWithText && node.instance === 1);
+	siblings.splice(masters < 0 ? siblings.length - 1 : masters + 1, 0, list);
+	return list;
+}
 /** Extended text properties of an outline text, kept in the document's tag. */
 export function outlineProp9(
 	document: PptNode,
@@ -127,8 +137,7 @@ export function outlineProp9(
 					atom(RT_STYLE_TEXT_PROP9, data),
 				);
 			}
-			if (!list) throw new Error('Presentation has no document information list');
-			writeTag(list, PPT9, records);
+			writeTag(documentList(document), PPT9, records);
 		},
 	};
 }

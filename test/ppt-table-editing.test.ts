@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { parsePpt } from '../src/index.js';
 import type { PptTable } from '../src/ppt-document.js';
 import { PptPackage } from '../src/ppt/edit/persist-package.js';
-import { childOf } from '../src/ppt/edit/record-node.js';
+import { childOf, type PptNode } from '../src/ppt/edit/record-node.js';
+import { EditSession } from '../src/ppt/edit/session.js';
+import { findShape, fspOf, readAnchor, writeAnchor } from '../src/ppt/edit/shape-tree.js';
 import { describeSlide, editing, expectRefusal, reopen } from './ppt-editing-helpers.js';
 
 const BOUNDS = { x: 200, y: 200, width: 3000, height: 900 };
@@ -131,5 +134,46 @@ describe('PPT tables', () => {
 		expectRefusal(document, () => table.setBorder(0, 0, 'middle' as never, null), /Unknown table border/);
 		expectRefusal(document, () => slide.addTable({ rows: 0, columns: 2, bounds: BOUNDS }), /1 to 75/);
 		expectRefusal(document, () => slide.addTable({ rows: 1, columns: 1, bounds: BOUNDS, texts: [['a', 'b']] }), /do not fit/);
+	});
+});
+
+describe('PPT tables with uneven grids', () => {
+	/** The table of `deck` after moving, resizing or dropping some of its shapes. */
+	function uneven(change: (cells: PptNode[], lines: PptNode[], move: (shape: PptNode, dx: number, dy: number, dw: number, dh: number) => void, drop: (shape: PptNode) => void) => void) {
+		const { document, slide, shape } = deck();
+		const pkg = new PptPackage(document.serialize());
+		const session = new EditSession(pkg, false);
+		const { unit } = findShape(session.edit(slide.persistId, 'Slide'), shape.shapeId);
+		const of = (type: number) => unit.children!.slice(1).filter((node) => fspOf(node).instance === type);
+		change(of(1), of(20), (node, dx, dy, dw, dh) => {
+			const rect = readAnchor(node)!;
+			writeAnchor(node, { x: rect.x + dx, y: rect.y + dy, width: rect.width + dw, height: rect.height + dh }, true);
+		}, (node) => void unit.children!.splice(unit.children!.indexOf(node), 1));
+		const opened = parsePpt(session.commit(pkg.baseline));
+		return { opened, table: () => opened.slides.at(-1)!.shapes.find((item) => item.name === 'T')!.table! };
+	}
+	it('reads missing cells as gaps and fills them with the next edit', () => {
+		const { opened, table } = uneven((cells, _lines, _move, drop) => drop(cells[4]!));
+		expect([table().rowCount, table().cells.length, table().cell(1, 1)]).toEqual([3, 8, undefined]);
+		table().setRowHeight(0, 400);
+		expect(layout(table())).toEqual(['0,0:A', '0,1:B', '0,2:C', '1,0:1', '1,1:', '1,2:3', '2,0:4', '2,1:5', '2,2:6']);
+		table().cell(1, 1)!.text = 'new';
+		expect(layout(reopen(opened).slides.at(-1)!.shapes.find((item) => item.name === 'T')!.table!)[4]).toBe('1,1:new');
+	});
+	it('cuts back cells that lie behind others', () => {
+		const { table } = uneven((cells, _lines, move) => move(cells[4]!, -400, 0, 400, 0));
+		expect(table().columnWidths).toEqual([600, 400, 1000, 1000]);
+		expect(layout(table()).slice(3, 6)).toEqual(['1,0:1', '1,1+1x2:2', '1,3:3']);
+	});
+	it('takes border lines between the cells as columns', () => {
+		const { table } = uneven((_cells, lines, move) => move(lines[0]!, 200, 0, 0, 0));
+		expect([table().columnWidths, layout(table())[1]]).toEqual([[1000, 200, 800, 1000], '0,1+1x2:B']);
+		table().deleteColumn(1);
+		expect([table().columnWidths, layout(table())[1]]).toEqual([[1000, 800, 1000], '0,1:B']);
+	});
+	it('refuses cells that overlap in both directions', () => {
+		const { table } = uneven((cells, _lines, move) => move(cells[4]!, 200, 100, 0, 0));
+		expect(() => table()).not.toThrow();
+		expect(() => table().rowCount).toThrow(/regular grid/);
 	});
 });

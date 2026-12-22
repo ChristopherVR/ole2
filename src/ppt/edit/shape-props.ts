@@ -20,6 +20,7 @@ export const PROP = {
 	marginRight: 131,
 	marginBottom: 132,
 	textAnchor: 135,
+	textFlow: 136,
 	nextShape: 138,
 	textFlags: 191,
 	cropTop: 256,

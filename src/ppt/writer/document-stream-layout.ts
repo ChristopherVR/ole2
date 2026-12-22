@@ -21,10 +21,10 @@ import { MASTER_PLACEHOLDER_ORDER } from './master-placeholders-writer.js';
 import { masterStyleFonts } from './master-style-fonts.js';
 import { buildOtherTextStyle } from './master-text-styles-writer.js';
 import { buildSoundCollection, MediaCollector } from './media-writer.js';
-import { buildNotesContainer } from './notes-writer.js';
+import { buildNotesContainer, NOTES_SHAPE_COUNT } from './notes-writer.js';
 import { buildExOleObjStg, OleCollector } from './ole-writer.js';
 import { buildMainMasterContainer, buildSlideContainer } from './slide-writer.js';
-import type { WDeck, WMaster } from './write-model.js';
+import type { WDeck, WMaster, WParagraph } from './write-model.js';
 
 /**
  * `[MS-PPT]` names a main master by the `slideId` of its `SlidePersistAtom`
@@ -36,6 +36,11 @@ import type { WDeck, WMaster } from './write-model.js';
 function masterSlideId(index: number): number {
 	return MASTER_SLIDE_ID_SENTINEL + index;
 }
+
+/** Id of the first slide; the slides follow in order. */
+const FIRST_SLIDE_ID = 256;
+/** Id of a slide's notes page, in the notes list's own number range. */
+const notesSlideId = (slideIndex: number): number => FIRST_SLIDE_ID + slideIndex;
 
 /** The deck's main masters in write order; one from the legacy fields when `masters` is absent. */
 function resolveDeckMasters(deck: WDeck): WMaster[] {
@@ -75,13 +80,10 @@ function collectFonts(deck: WDeck, masters: WMaster[]): string[] {
 		if (shape.kind === 'group') {
 			return shape.children.flatMap(collect);
 		}
-		if (shape.kind !== 'shape' || !shape.text) {
-			return [];
-		}
-		return shape.text.paragraphs.flatMap((p) =>
-			p.runs.map((r) => r.fontName).filter((n): n is string => Boolean(n)),
-		);
+		return shape.kind === 'shape' && shape.text ? fontsOf(shape.text.paragraphs) : [];
 	};
+	const fontsOf = (paragraphs: WParagraph[]): string[] =>
+		paragraphs.flatMap((p) => p.runs.map((r) => r.fontName).filter((n): n is string => Boolean(n)));
 	// Font 0 is the default face of every run and master level that names
 	// none: the theme's minor (body) face, as PowerPoint's own SaveAs orders it.
 	const themeMinor = masters[0]?.roundTrip?.themeFonts?.minor;
@@ -89,6 +91,7 @@ function collectFonts(deck: WDeck, masters: WMaster[]): string[] {
 		new Set([
 			...(themeMinor ? [themeMinor] : []),
 			...deck.slides.flatMap((slide) => slide.shapes.flatMap(collect)),
+			...deck.slides.flatMap((slide) => fontsOf(slide.notesParagraphs ?? [])),
 			...masters.flatMap((master) => masterStyleFonts(master.styles)),
 		]),
 	);
@@ -133,7 +136,7 @@ export function layoutDocumentStream(deck: WDeck): DocumentStreamLayout {
 	const shapesPerDrawing = [
 		...masters.map(() => 1 + MASTER_PLACEHOLDER_ORDER.length), // patriarch + placeholders
 		...deck.slides.map((slide) => countDrawingShapes(slide.shapes)),
-		...deck.slides.filter((s) => s.notesParagraphs?.length).map(() => 2), // patriarch + body placeholder
+		...deck.slides.filter((s) => s.notesParagraphs?.length).map(() => 1 + NOTES_SHAPE_COUNT),
 	];
 
 	const fonts = collectFonts(deck, masters);
@@ -154,7 +157,7 @@ export function layoutDocumentStream(deck: WDeck): DocumentStreamLayout {
 			slide,
 			slideRect,
 			masterSlideId(slideMasterIndex(slide.masterIndex, masters.length)),
-			notesIds[i]!,
+			notesIds[i] ? notesSlideId(i) : 0,
 			fonts,
 			slideDrawingIds[i]!,
 			hyperlinks,
@@ -168,7 +171,8 @@ export function layoutDocumentStream(deck: WDeck): DocumentStreamLayout {
 				? buildNotesContainer(
 						slide.notesParagraphs!,
 						notesRect,
-						slideIds[i]!,
+						slideRect,
+						FIRST_SLIDE_ID + i,
 						fonts,
 						notesDrawingIds[i]!,
 						hyperlinks,
@@ -194,7 +198,8 @@ export function layoutDocumentStream(deck: WDeck): DocumentStreamLayout {
 	const masterPersistAtoms = masterIds.map((id, i) => buildSlidePersistAtom(id, masterSlideId(i)));
 	// flags=4: real (COM-written) files set this bit on a SLIDE's own
 	// SlidePersistAtom (never on a master's); see buildSlidePersistAtom's doc.
-	const slidePersistAtoms = slideIds.map((id, i) => buildSlidePersistAtom(id, 256 + i, 4));
+	const slidePersistAtoms = slideIds.map((id, i) => buildSlidePersistAtom(id, FIRST_SLIDE_ID + i, 4));
+	const notesPersistAtoms = notesIds.flatMap((id, i) => (id ? [buildSlidePersistAtom(id, notesSlideId(i))] : []));
 
 	// Every OLE embed's ExOleObjStg is its own persist object (referenced by
 	// ExOleObjAtom.persistIdRef), allocated AFTER every slide/notes/master
@@ -219,6 +224,7 @@ export function layoutDocumentStream(deck: WDeck): DocumentStreamLayout {
 		fonts,
 		masterPersistAtoms,
 		slidePersistAtoms,
+		notesPersistAtoms,
 		dggContainer,
 		exObjList,
 		soundCollection,

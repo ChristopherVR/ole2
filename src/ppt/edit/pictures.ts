@@ -46,6 +46,19 @@ export function readPicture(
 	const budget = { maxBlipBytes: MAX_PICTURE, maxTotalBlipBytes: MAX_PICTURE, used: 0 };
 	return record && decodeBlip(pictures, record, index, budget, true);
 }
+/** Natural size in points of a stored metafile, as its header states it. */
+export function metafileSize(document: PptNode, pictures: Uint8Array | undefined, index: number): { width: number; height: number } | undefined {
+	const entry = pictureEntries(document)[index - 1];
+	if (!isEntry(entry) || !pictures) return undefined;
+	const offset = viewOf(entry.data!).getUint32(28, true);
+	if (!viewOf(entry.data!).getUint32(20, true) || offset + 74 > pictures.length) return undefined;
+	const view = viewOf(pictures);
+	const type = view.getUint16(offset + 2, true);
+	if (type < 0xf01a || type > 0xf01c) return undefined;
+	const at = offset + ((view.getUint16(offset, true) >> 4) & 1 ? 40 : 24);
+	const [width, height] = [view.getInt32(at + 20, true) / 12700, view.getInt32(at + 24, true) / 12700];
+	return width > 1 && height > 1 && width < 10000 && height < 10000 ? { width, height } : undefined;
+}
 export const pictureReferences = (document: PptNode, index: number): number => {
 	const entry = pictureEntries(document)[index - 1];
 	return isEntry(entry) ? viewOf(entry.data!).getUint32(24, true) : 0;
@@ -90,16 +103,31 @@ export function encodePicture(file: Uint8Array): WPictureData {
 	refuse('Picture must be a PNG, JPEG, BMP, EMF or placeable WMF file');
 }
 
+/**
+ * End of the last picture. PowerPoint fills a short stream with zeros; a
+ * picture behind them would be out of reach of a reader that walks the
+ * stream, as the one for protected files does.
+ */
+function picturesEnd(session: EditSession): number {
+	const stream = session.pictures;
+	let end = 0;
+	for (const entry of pictureEntries(session.document)) {
+		const view = isEntry(entry) ? viewOf(entry.data!) : undefined;
+		if (view?.getUint32(20, true)) end = Math.max(end, view.getUint32(28, true) + view.getUint32(20, true));
+	}
+	return end <= stream.length && stream.subarray(end).every((byte) => byte === 0) ? end : stream.length;
+}
 /** Append a BLIP to the Pictures stream and return its store entry. */
 function appendBlip(session: EditSession, picture: WPictureData, references: number): PptNode {
 	const uid = pictureUid(picture);
 	const blip = buildBlip(picture, uid);
 	const old = session.pictures;
-	const next = new Uint8Array(old.length + blip.length);
+	const at = picturesEnd(session);
+	const next = new Uint8Array(Math.max(old.length, at + blip.length));
 	next.set(old);
-	next.set(blip, old.length);
+	next.set(blip, at);
 	session.pictures = next;
-	const entry = parseNode(buildFbse(picture, uid, old.length, blip.length), 0);
+	const entry = parseNode(buildFbse(picture, uid, at, blip.length), 0);
 	patched(entry, (view) => view.setUint32(24, references, true));
 	return entry;
 }
@@ -173,13 +201,15 @@ export function packPictures(session: EditSession): void {
 		parts.push(old.subarray(offset, record.end));
 		length += record.end - offset;
 	}
-	if (length === old.length) return;
+	// Keep the least size PowerPoint gives the stream, so that it stays out of the small-stream area.
+	const size = Math.max(length, Math.min(old.length, 4096));
+	if (size === old.length) return;
 	session.editDocument();
 	for (const entry of entries) {
 		const next = offsets.get(viewOf(entry.data!).getUint32(28, true));
 		if (next !== undefined) patched(entry, (view) => view.setUint32(28, next, true));
 	}
-	const packed = new Uint8Array(length);
+	const packed = new Uint8Array(size);
 	let at = 0;
 	for (const part of parts) {
 		packed.set(part, at);

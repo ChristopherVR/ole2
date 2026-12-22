@@ -77,7 +77,8 @@ export class PptTable {
 		const cells = this.#host.read((grid) => grid.cells.map((cell) => ({ ...cell })));
 		return Object.freeze(cells.map((cell) => new PptTableCell(this, cell, this.#host.shapeOf(cell))));
 	}
-	/** The cell that covers a grid square; undefined outside the table. */
+	/** The cell that covers a grid square; undefined outside the table, and where the file leaves out a cell.
+	 * Any edit of the table adds the missing ones. */
 	cell(row: number, column: number): PptTableCell | undefined {
 		return this.cells.find(
 			(cell) => cell.row <= row && row < cell.row + cell.rowSpan && cell.column <= column && column < cell.column + cell.columnSpan,
