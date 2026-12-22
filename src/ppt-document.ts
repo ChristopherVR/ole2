@@ -23,9 +23,10 @@ import { readHeaderFooter, writeHeaderFooter, type PptHeaderFooter, type PptHead
 import { addTable, borderOf, cellShapeId, editTable, isTable, keepTable, readTable } from './ppt/edit/tables.js';
 import { PptTable } from './ppt/table-model.js';
 import { clearAnimations, editAnimations, moveTextTargets, readAnimations, removeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
-import { isHidden, readTransition, setHidden, writeTransition, type PptTransition, type PptTransitionChange } from './ppt/edit/transitions.js';
-import { addObject, describeObject, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
-import { PptObject } from './ppt/object-model.js';
+import { isHidden, readTransition, setHidden, transitionSound, writeTransition, type PptTransition, type PptTransitionChange, type PptTransitionSound } from './ppt/edit/transitions.js';
+import { addMedia, isMediaKind, readPlayback, writePlayback } from './ppt/edit/media.js';
+import { addObject, describeObject, kindOf, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
+import { PptObject, type PptPlaybackChange } from './ppt/object-model.js';
 import { PptChart, type PptChartInput } from './ppt/chart-model.js';
 import { buildChart, chartProgram, drawChart, openChart, storeChart } from './ppt/edit/charts.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
@@ -50,10 +51,11 @@ export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowActi
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
 export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-footer.js';
 export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
-export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect } from './ppt/edit/animations.js';
-export type { PptTransition, PptTransitionChange, PptTransitionDirection, PptTransitionEffect } from './ppt/edit/transitions.js';
+export { pptAnimationEffects } from './ppt/edit/animations.js';
+export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffect, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect, PptMotionPathEffect } from './ppt/edit/animations.js';
+export type { PptTransition, PptTransitionChange, PptTransitionDirection, PptTransitionEffect, PptTransitionSound } from './ppt/edit/transitions.js';
 export { PptChart, type PptChartData, type PptChartEditOptions, type PptChartInput } from './ppt/chart-model.js';
-export { PptObject, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions } from './ppt/object-model.js';
+export { PptObject, type PptMediaStart, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions, type PptPlayback, type PptPlaybackChange } from './ppt/object-model.js';
 export type { PptMasterKind } from './ppt/edit/model.js';
 export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
 export type { PptPictureFormat } from './ppt/edit/pictures.js';
@@ -313,6 +315,25 @@ export interface PptObjectOptions {
 	readonly bounds: PptShapeBounds;
 	readonly name?: string;
 }
+interface PptMediaOptions {
+	/** Picture shown on the slide; a simple icon without one. */
+	readonly preview?: Uint8Array;
+	readonly bounds: PptShapeBounds;
+	readonly name?: string;
+	readonly playback?: PptPlaybackChange;
+}
+export interface PptMovieOptions extends PptMediaOptions {
+	/** Path of the movie file, as PowerPoint should look for it. */
+	readonly path: string;
+}
+export interface PptSoundOptions extends PptMediaOptions {
+	/** WAV file to embed. */
+	readonly data?: Uint8Array;
+	/** Name of the embedded file. */
+	readonly fileName?: string;
+	/** Path of a sound file to link to instead. */
+	readonly path?: string;
+}
 export interface PptChartOptions extends PptChartInput {
 	readonly bounds: PptShapeBounds;
 	readonly name?: string;
@@ -405,6 +426,14 @@ export class PptSlide {
 		const { data, fileName, chart = false, preview, showAsIcon = false, name } = options, bounds = { ...options.bounds };
 		return this.#live().add(session => addObject(session, this.persistId, { data, fileName, chart, preview, icon: showAsIcon, bounds, name }), { bounds, ...(name === undefined ? {} : { name }) });
 	}
+	/** Add a sound: a WAV file kept in the presentation, or a link to a file. It plays when clicked unless `playback` says otherwise. */
+	addSound(options: PptSoundOptions): PptShape { return this.#addMedia(false, options); }
+	/** Add a movie, which the presentation only links to. */
+	addMovie(options: PptMovieOptions): PptShape { return this.#addMedia(true, options); }
+	#addMedia(movie: boolean, options: PptSoundOptions | PptMovieOptions): PptShape {
+		const { data, path, fileName, preview, name, playback = {}, bounds: { x, y, width, height } }: PptSoundOptions = options, bounds = { x, y, width, height };
+		return this.#live().add(session => addMedia(session, this.persistId, { movie, data, path, fileName, preview, bounds, name, playback: { ...playback } }), { bounds, ...(name === undefined ? {} : { name }) });
+	}
 	/** Charts on this slide, from Excel or Microsoft Graph. */
 	get charts(): readonly PptChart[] { return Object.freeze(this.shapes.flatMap(shape => shape.chart ?? [])); }
 	/** Add a chart with its own workbook. The picture shown on the slide is drawn from the data. */
@@ -431,7 +460,9 @@ export class PptSlide {
 	/** How the show moves to this slide, and when it moves on. */
 	get transition(): PptTransition { return this.#live().view(session => readTransition(session.read(this.persistId))); }
 	/** Values that are left out stay as they are; `{ effect: 'none' }` removes the effect. */
-	setTransition(change: PptTransitionChange): void { this.#live().edit('transition edit', session => writeTransition(session.edit(this.persistId, 'Slide'), { ...change })); }
+	setTransition(change: PptTransitionChange): void { this.#live().edit('transition edit', session => writeTransition(session, session.edit(this.persistId, 'Slide'), { ...change })); }
+	/** The embedded sound that starts with the transition. */
+	get transitionSound(): PptTransitionSound | undefined { return this.#live().view(session => transitionSound(session.document, session.read(this.persistId))); }
 	/** Whether the slide show skips this slide. */
 	get hidden(): boolean { return this.#live().view(session => isHidden(session.read(this.persistId))); }
 	set hidden(value: boolean) { if (value !== this.hidden) this.#live().edit('transition edit', session => setHidden(session.edit(this.persistId, 'Slide'), value)); }
@@ -1121,6 +1152,8 @@ export class PptDocument extends Ole2DocumentBase {
 				return this.#handle(`object:${persistId}:${shapeId}`, () => new PptObject(shape, {
 					info: () => host.view((found, session) => describeObject(node(found, session))),
 					file: () => host.view((found, session) => readObjectFile(session, node(found, session))),
+					playback: () => host.view((found, session) => isMediaKind(kindOf(node(found, session))) ? readPlayback(session, persistId, found.shape) : undefined),
+					setPlayback: change => edit('Playback', (found, session) => writePlayback(session, persistId, found.shape, change)),
 					setPath: path => edit('Object', (found, session) => setObjectPath(session, found.shape, path)),
 					replace: (data, { name, preview }) => edit('Object', (found, session) => {
 						replaceObjectFile(session, found.shape, data, name);

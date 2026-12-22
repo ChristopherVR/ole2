@@ -59,7 +59,7 @@ export function objectRef(shape: PptNode): PptNode | undefined {
 	const node = client && childOf(client, RT.ExternalObjectRefAtom);
 	return node?.data?.length === 4 ? node : undefined;
 }
-const refId = (shape: PptNode): number | undefined => {
+export const refId = (shape: PptNode): number | undefined => {
 	const node = objectRef(shape);
 	return node && viewOf(node.data!).getUint32(0, true);
 };
@@ -71,7 +71,7 @@ function identity(object: PptNode): { node: PptNode; at: number } | undefined {
 	}
 	return undefined;
 }
-const kindOf = (object: PptNode): PptObjectKind | undefined => (Object.keys(TYPES) as PptObjectKind[]).find((kind) => TYPES[kind] === object.type);
+export const kindOf = (object: PptNode): PptObjectKind | undefined => (Object.keys(TYPES) as PptObjectKind[]).find((kind) => TYPES[kind] === object.type);
 function findObject(document: PptNode, id: number): PptNode | undefined {
 	const list = childOf(document, RT.ExternalObjectList);
 	return list?.children?.find((node) => {
@@ -122,12 +122,13 @@ export function describeObject(object: PptNode): ObjectInfo {
 		...(path === undefined ? {} : { path }),
 	};
 }
+export const checkMediaPath = (path: string): string =>
+	typeof path !== 'string' || !path || path.length > 1024 || /[\0-\x1f]/.test(path) ? refuse('File path must be a nonempty string without control characters') : path;
 export function setObjectPath(session: EditSession, shape: PptNode, path: string): void {
 	const object = objectOf(session.editDocument(), shape);
 	const node = object && pathNode(object);
 	if (!node) refuse('Object is not a linked media file');
-	if (typeof path !== 'string' || !path || path.length > 1024 || /[\0-\x1f]/.test(path)) refuse('File path must be a nonempty string without control characters');
-	node.data = new ByteWriter().utf16(path).toBytes();
+	node.data = new ByteWriter().utf16(checkMediaPath(path)).toBytes();
 }
 
 /** Persist object that keeps an embedded object's file. */
@@ -266,7 +267,7 @@ const waveLength = (data: Uint8Array): number => {
 	}
 	return refuse('Sound must be a WAV file');
 };
-const checkName = (name: string): string =>
+export const checkName = (name: string): string =>
 	typeof name !== 'string' || !name || name.length > 255 || /[\0-\x1f]/.test(name) ? refuse('File name must be 1 to 255 characters without control characters') : name;
 
 /** Replace the embedded file, keeping the kind of storage the object uses. */
@@ -334,6 +335,40 @@ function setText(owner: PptNode, instance: number, value: string): void {
 	const old = childOf(owner, RT.CString, instance);
 	if (old) owner.children![owner.children!.indexOf(old)] = node;
 	else owner.children!.unshift(node);
+}
+/** Sounds of the presentation; the list comes after the environment record. */
+function soundList(document: PptNode): PptNode {
+	const existing = childOf(document, RT.SoundCollection);
+	if (existing) return existing;
+	const list = container(RT.SoundCollection, [atom(RT.SoundCollectionAtom, new Uint8Array(4))], 5);
+	const children = document.children!;
+	const at = Math.max(...[RT.DocumentAtom, RT.ExternalObjectList, RT.Environment].map((type) => children.findIndex((node) => node.type === type)));
+	children.splice(at + 1, 0, list);
+	return list;
+}
+/** Store a WAV file and give its identifier. */
+export function addSoundData(session: EditSession, data: Uint8Array, name: string): { id: number; length: number } {
+	if (!(data instanceof Uint8Array) || !isWave(data)) refuse('Sound must be a WAV file');
+	const bytes = new Uint8Array(data);
+	const length = waveLength(bytes);
+	const list = soundList(session.editDocument());
+	const id = newSoundId(list);
+	const string = (instance: number, value: string): PptNode => atom(RT.CString, new ByteWriter().utf16(value).toBytes(), instance);
+	list.children!.push(container(RT_SOUND, [string(0, checkName(name)), string(1, '.WAV'), string(2, String(id)), atom(RT_SOUND_DATA, bytes)]));
+	return { id, length };
+}
+/** An embedded sound by its identifier. */
+export function readSound(document: PptNode, id: number): { name: string; data: Uint8Array } | undefined {
+	const sound = childOf(document, RT.SoundCollection)?.children?.find((node) => node.type === RT_SOUND && Number(text(childOf(node, RT.CString, 2))) === id);
+	const data = sound && childOf(sound, RT_SOUND_DATA)?.data;
+	return data && { name: text(childOf(sound, RT.CString, 0)) ?? '', data: new Uint8Array(data) };
+}
+/** Drop a sound that nothing plays any more. */
+export function releaseSound(session: EditSession, id: number): void {
+	const list = childOf(session.document, RT.SoundCollection);
+	if (!id || !list || soundUsers(session, id)) return;
+	const own = childOf(session.editDocument(), RT.SoundCollection)!;
+	own.children = own.children!.filter((node) => node.type !== RT_SOUND || Number(text(childOf(node, RT.CString, 2))) !== id);
 }
 function newSoundId(list: PptNode): number {
 	const seed = childOf(list, RT.SoundCollectionAtom);

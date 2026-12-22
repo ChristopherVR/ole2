@@ -5,12 +5,14 @@
  */
 
 import { RT } from '../record-types.js';
+import { addSoundData, readSound, releaseSound } from './objects.js';
 import { atom, childOf, patched, viewOf, type PptNode } from './record-node.js';
+import type { EditSession } from './session.js';
 import { refuse } from './text-body.js';
 
 const RT_SHOW_INFO = 0x03f9;
 const AT = { time: 0, sound: 4, direction: 8, effect: 9, flags: 10, speed: 12 } as const;
-const FLAG = { manual: 0x0001, hidden: 0x0004, sound: 0x0010, auto: 0x0400 } as const;
+const FLAG = { manual: 0x0001, hidden: 0x0004, sound: 0x0010, loop: 0x0040, stop: 0x0100, auto: 0x0400 } as const;
 const MAX_TIME = 86399000;
 
 const EDGES = ['left', 'up', 'right', 'down'] as const;
@@ -67,6 +69,17 @@ export interface PptTransition {
 	readonly advanceAfterMs?: number;
 	/** Whether a sound starts with the transition. */
 	readonly sound: boolean;
+	/** Present when that sound repeats until another one starts. */
+	readonly soundLoops?: true;
+	/** Present when the transition ends the sound that is playing. */
+	readonly stopsSound?: true;
+}
+export interface PptTransitionSound {
+	/** WAV file. */
+	readonly data: Uint8Array;
+	readonly name?: string;
+	/** Repeat until another sound starts. */
+	readonly loop?: boolean;
 }
 export interface PptTransitionChange {
 	/** 'none' removes the effect; timing stays. */
@@ -76,6 +89,8 @@ export interface PptTransitionChange {
 	readonly speed?: PptTransition['speed'];
 	readonly advanceOnClick?: boolean;
 	readonly advanceAfterMs?: number | null;
+	/** A sound to play, 'stop' to end the one that is playing, or `null` for neither. */
+	readonly sound?: PptTransitionSound | 'stop' | null;
 }
 
 const infoOf = (slide: PptNode): PptNode | undefined => {
@@ -100,6 +115,8 @@ export function readTransition(slide: PptNode): PptTransition {
 		advanceOnClick: (flags & FLAG.manual) !== 0,
 		...(flags & FLAG.auto ? { advanceAfterMs: view.getInt32(AT.time, true) } : {}),
 		sound: (flags & FLAG.sound) !== 0,
+		...((flags & (FLAG.sound | FLAG.loop)) === (FLAG.sound | FLAG.loop) ? { soundLoops: true } : {}),
+		...(flags & FLAG.stop ? { stopsSound: true } : {}),
 	});
 }
 
@@ -117,7 +134,28 @@ function editInfo(slide: PptNode): PptNode {
 const onOff = (value: unknown, what: string): boolean =>
 	typeof value === 'boolean' ? value : refuse(`${what} must be true or false`);
 
-export function writeTransition(slide: PptNode, change: PptTransitionChange): void {
+/** The embedded sound a transition plays. */
+export function transitionSound(document: PptNode, slide: PptNode): PptTransitionSound | undefined {
+	const view = viewOf(infoOf(slide)?.data ?? new Uint8Array(16));
+	const flags = view.getUint16(AT.flags, true);
+	const sound = flags & FLAG.sound ? readSound(document, view.getUint32(AT.sound, true)) : undefined;
+	return sound && Object.freeze({ ...sound, loop: (flags & FLAG.loop) !== 0 });
+}
+function writeSound(session: EditSession, slide: PptNode, sound: NonNullable<PptTransitionChange['sound']> | null): void {
+	if (sound !== null && sound !== 'stop' && (typeof sound !== 'object' || !(sound.data instanceof Uint8Array))) refuse("Transition sound must be a WAV file, 'stop' or null");
+	const loop = sound !== null && typeof sound === 'object' && onOff(sound.loop ?? false, 'Sound loop');
+	const id = sound !== null && typeof sound === 'object' ? addSoundData(session, sound.data, sound.name ?? 'sound.wav').id : 0;
+	const node = editInfo(slide);
+	const old = viewOf(node.data!).getUint32(AT.sound, true);
+	patched(node, (view) => {
+		const flags = view.getUint16(AT.flags, true) & ~(FLAG.sound | FLAG.loop | FLAG.stop);
+		view.setUint32(AT.sound, id, true);
+		view.setUint16(AT.flags, flags | (id ? FLAG.sound : 0) | (loop ? FLAG.loop : 0) | (sound === 'stop' ? FLAG.stop : 0), true);
+	});
+	releaseSound(session, old);
+}
+
+export function writeTransition(session: EditSession, slide: PptNode, change: PptTransitionChange): void {
 	const { effect, direction, spokes, speed, advanceOnClick, advanceAfterMs } = change;
 	const old = readTransition(slide);
 	const name = effect ?? old.effect;
@@ -155,6 +193,7 @@ export function writeTransition(slide: PptNode, change: PptTransitionChange): vo
 		}
 		view.setUint16(AT.flags, flags, true);
 	});
+	if (change.sound !== undefined) writeSound(session, slide, change.sound);
 }
 export function isHidden(slide: PptNode): boolean {
 	const node = infoOf(slide);

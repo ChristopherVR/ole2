@@ -130,15 +130,34 @@ slide.setTransition({ effect: 'push', direction: 'down', speed: 'fast', advanceA
 slide.addAnimation(box, { effect: 'wipe', direction: 'left', byParagraph: true });
 slide.addAnimation(star, { effect: 'spin', amount: 180, trigger: 'afterPrevious', delayMs: 250 });
 slide.addAnimation(star, { effect: 'fade', effectClass: 'exit' });
+slide.addAnimation(star, { effect: 'pathHeart', onClickOf: box });
+slide.addAnimation(star, { effect: 'customPath', path: 'M 0 0 L 0.25 0 E', trigger: 'withPrevious', onClickOf: box });
 slide.setAnimationTiming(3, { durationMs: 1200 });
 slide.moveAnimation(3, 2);
 ```
 
 - `slide.transition` and `slide.setTransition(change)` cover the 97-2003 transition effects with direction, speed and automatic advance; `slide.hidden` skips the slide in a show. Newer effects are stored by PowerPoint as their nearest old one.
-- `slide.animations` lists effects in playing order. Entrances and exits: `appear`, `fly`, `blinds`, `dissolve`, `fade`, `split`, `wipe`, `zoom`. Emphasis: `growShrink`, `spin`, `transparency`, `fillColor`, `boldFlash`, `teeter`. Other effects are listed by number; they can be moved, retimed and removed.
+- `setTransition({ sound: { data, name, loop } })` adds a WAV sound, `sound: 'stop'` ends the one that is playing and `sound: null` removes either. `slide.transitionSound` returns the stored sound.
+- `slide.animations` lists effects in playing order. `pptAnimationEffects` names the effects that can be added: every entrance, exit, emphasis and motion path preset of PowerPoint, with their directions. Colour effects take `color`, and `customPath` takes a `path` of `M`, `L` and `C` commands in fractions of the slide, ended by `Z` or `E`. The named paths are drawn by this package; they resemble PowerPoint's own but are not the same curves.
+- `onClickOf` starts an effect by a click on that shape instead of in the main order. PowerPoint does not animate shapes inside a group, so neither the animated shape nor the one that starts it can be a group member; use the group.
 - `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
 
-## Embedded objects and sounds
+## Sounds and movies
+
+```ts
+const show = document.addSlide();
+const wav = new Uint8Array(844).fill(128, 44);
+wav.set([0x52, 0x49, 0x46, 0x46, 0x44, 3, 0, 0, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20, 16, 0, 0, 0, 1, 0, 1, 0,
+  0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0, 1, 0, 8, 0, 0x64, 0x61, 0x74, 0x61, 0x20, 3, 0, 0]);
+show.addSound({ data: wav, fileName: 'ping.wav', bounds: { x: 400, y: 400, width: 480, height: 480 } });
+const film = show.addMovie({ path: 'C:\\media\\film.avi', bounds: { x: 1200, y: 400, width: 2560, height: 1920 } });
+film.object!.setPlayback({ start: 'automatically', loop: true, volume: 0.5 });
+```
+
+- `slide.addSound` keeps a WAV file in the presentation, or links to a sound file with `path`. The format has no way to embed a movie, so `slide.addMovie` always links. Pass `preview` to show a picture instead of the plain icon.
+- `object.playback` and `object.setPlayback(change)` cover the start (`whenClicked`, `inSequence` or `automatically`), looping, rewinding, hiding while stopped, `stopAfterSlides`, `volume`, `muted` and `fullScreen`.
+
+## Embedded objects
 
 ```ts
 import { createPpt, parsePpt } from '@christophervr/ole2';
@@ -194,8 +213,8 @@ console.log(chart!.type, chart!.title, chart!.series[0]!.values.cache); // colum
 ## Limits
 
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
-- Shapes inside a group cannot be animated, and motion paths cannot be added. Transition sounds are kept but not changed.
-- Slides with linked OLE objects or ActiveX controls cannot be duplicated. Sounds and movies cannot be inserted.
+- Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
+- Slides with linked OLE objects or ActiveX controls cannot be duplicated.
 - `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.
 - Pictures of charts are simplified, and those of surface charts are not redrawn. VBA is preserved but not modelled.
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.

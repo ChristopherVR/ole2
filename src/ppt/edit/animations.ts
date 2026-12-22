@@ -20,6 +20,7 @@ import { locateText, shapeTextRef } from './text-access.js';
 import { refuse, type TextMove } from './text-body.js';
 import {
 	condition,
+	defaultClass,
 	delayOf,
 	durationOf,
 	effectNode,
@@ -31,19 +32,23 @@ import {
 	resolveEffect,
 	setDelay,
 	setDuration,
+	setPath,
 	setVariant,
 	startAfter,
+	text,
 	timeNode,
 	TN,
 	VAR,
+	type EffectName,
 	type EffectSpec,
+	type PptEffect,
 	type PptEffectClass,
 	type PptEffectDirection,
-	type PptEmphasisEffect,
 	type PptMotionEffect,
 } from './time-nodes.js';
 
-export type { PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect } from './time-nodes.js';
+export { pptAnimationEffects } from './time-nodes.js';
+export type { PptEffect, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect, PptMotionPathEffect } from './time-nodes.js';
 
 const RT_INFO = 0x1014;
 const RT_INFO_ATOM = 0x0ff1;
@@ -68,8 +73,12 @@ export interface PptAnimation {
 	readonly text?: { readonly start: number; readonly end: number };
 	readonly effectClass: PptEffectClass | 'motionPath' | 'media' | 'other';
 	/** Undefined for effects this package can only move, retime and remove. */
-	readonly effect?: PptMotionEffect | PptEmphasisEffect;
+	readonly effect?: PptEffect;
 	readonly direction?: PptEffectDirection;
+	/** Spokes of the wheel effect. */
+	readonly spokes?: number;
+	/** Path of a motion path effect, in fractions of the slide from the shape's place. */
+	readonly path?: string;
 	/** PowerPoint's own number of the effect within its class. */
 	readonly effectId: number;
 	readonly trigger: PptAnimationTrigger;
@@ -83,23 +92,38 @@ export interface PptAnimationTiming {
 	readonly trigger?: PptAnimationTrigger;
 	readonly delayMs?: number;
 	readonly durationMs?: number;
+	/** New path of a motion path effect. */
+	readonly path?: string;
 }
 export interface PptAnimationOptions extends PptAnimationTiming {
-	readonly effect: PptMotionEffect | PptEmphasisEffect;
-	/** 'entrance' by default, or 'emphasis' where the effect is one. */
-	readonly effectClass?: PptEffectClass;
+	/** Effects whose names start with 'path' move the shape; 'customPath' takes `path`. */
+	readonly effect: PptEffect;
+	/** By default 'entrance', or 'emphasis' or 'motionPath' where the effect is one. */
+	readonly effectClass?: PptEffectClass | 'motionPath';
 	readonly direction?: PptEffectDirection;
-	/** Percent for growShrink, degrees for spin, 0 to 1 for transparency. */
+	/** Spokes of the wheel effect: 1, 2, 3, 4 or 8. */
+	readonly spokes?: number;
+	/** Percent for growShrink, degrees for spin, 0 to 1 for transparency, a factor for fontSize and growWithColor. */
 	readonly amount?: number;
-	/** Colour of the fillColor effect. */
+	/** Colour of effects such as fillColor, fontColor and colorBlend. */
 	readonly color?: { readonly rgb: string };
+	/** Second colour of colorReveal; the first one by default. */
+	readonly secondColor?: { readonly rgb: string };
+	/** Font of the font effect. */
+	readonly fontName?: string;
+	/** Style of the fontStyle effect; bold by default. */
+	readonly fontStyle?: { readonly bold?: boolean; readonly italic?: boolean; readonly underline?: boolean };
+	/** Shape whose click starts the effect, by itself or by its identifier. */
+	readonly onClickOf?: number | { readonly shapeId: number };
 	/** Animate the paragraphs of the shape's text one by one. */
 	readonly byParagraph?: boolean;
-	/** Position in the main sequence; the end by default. */
+	/** Position in the main sequence, or among the effects that start with the same shape; the end by default. */
 	readonly index?: number;
 }
 
-/** One effect of the main sequence. */
+export type AddOptions = Omit<PptAnimationOptions, 'color' | 'secondColor'> & { readonly color?: string | { readonly rgb: string }; readonly secondColor?: string | { readonly rgb: string } };
+
+/** One effect of a sequence. */
 interface Item {
 	effect: PptNode;
 	/** Click step it came from, to keep unchanged steps as they are. */
@@ -126,6 +150,7 @@ const effectTargets = (effect: PptNode): Visual[] => childrenOf(effect, TN.node)
 const isEffect = (node: PptNode): boolean => nodeVariant(node, VAR.effectId) !== undefined && nodeVariant(node, VAR.effectClass) !== undefined;
 const sequences = (root: PptNode): PptNode[] => childrenOf(root, TN.node).filter((node) => childOf(node, TN.sequence));
 const isMain = (sequence: PptNode): boolean => nodeVariant(sequence, VAR.nodeType) === NODE_TYPE.mainSequence;
+const starterOf = (sequence: PptNode): number | undefined => childrenOf(sequence, TN.condition).flatMap((node) => [...visuals(node)])[0]?.shapeId;
 const itemsOf = (sequence: PptNode): Item[] =>
 	childrenOf(sequence, TN.node).flatMap((step) =>
 		childrenOf(step, TN.node).flatMap((group) => childrenOf(group, TN.node).map((effect) => ({ effect, step }))),
@@ -163,10 +188,10 @@ function oldEffects(sheet: PptNode): OldEffect[] {
 			for (const name of Object.keys(MOTIONS) as PptMotionEffect[]) {
 				const motion = MOTIONS[name];
 				if (spec || motion.old !== kind) continue;
-				const directions = Object.entries(motion.directions) as Array<[PptEffectDirection, readonly [number, number]]>;
+				const directions = Object.entries(motion.ways ?? {}) as Array<[PptEffectDirection, readonly [number, number]]>;
 				const direction = directions.find(([, [, old]]) => old === way)?.[0];
 				if (direction) spec = { effect: name, effectClass: 'entrance', direction };
-				else if (!directions.length && ('oldWay' in motion ? motion.oldWay === way : true)) spec = { effect: name, effectClass: 'entrance' };
+				else if (!directions.length && (motion.oldWay ?? way) === way) spec = { effect: name, effectClass: 'entrance' };
 			}
 			return {
 				shape,
@@ -193,7 +218,7 @@ export function readAnimations(sheet: PptNode): PptAnimation[] {
 			}),
 		);
 	return sequences(root).flatMap((sequence) => {
-		const starter = isMain(sequence) ? undefined : childrenOf(sequence, TN.condition).flatMap((node) => [...visuals(node)])[0]?.shapeId;
+		const starter = isMain(sequence) ? undefined : starterOf(sequence);
 		return itemsOf(sequence).flatMap(({ effect }) => {
 			const target = effectTargets(effect)[0];
 			if (!target) return [];
@@ -258,10 +283,22 @@ function newRoot(): PptNode {
 	]);
 	return timeNode({ restart: 3, duration: -1, flags: 0x12 }, [integer(VAR.nodeType, NODE_TYPE.root)], [main]);
 }
+/** Sequence that a click on a shape starts. */
+function newInteractive(target: () => PptNode): PptNode {
+	return timeNode({ restart: 2, kind: 1, fill: 3, flags: 0x0b }, [text('cancelBubble', 17), integer(VAR.nodeType, NODE_TYPE.interactive)], [
+		atom(TN.sequence, new ByteWriter().u32(1).u32(1).u32(0).u32(0).u32(3).toBytes()),
+		condition(3, [1, 5, 0, 0], target()),
+		condition(1, [1, 5, 0, 0], target()),
+		condition(5, [3, 4, 2, 0]),
+	]);
+}
+/** What a time node acts on: 0 the whole shape, 2 a range of its text, 3 its sound, 4 its movie. */
+export const visualTarget = (shapeId: number, kind = 0, start = -1, end = -1): PptNode =>
+	atom(TN.visual, new ByteWriter().u32(kind).u32(1).u32(shapeId).i32(start).i32(end).toBytes());
 const group = (start: PptNode[], children: PptNode[]): PptNode => timeNode({ fill: 3, flags: 1 }, [], [...start, ...children]);
 
-/** Lay the effects of the main sequence out in click steps again. */
-function arrange(main: PptNode, items: readonly Item[]): void {
+/** Lay the effects of a sequence out in click steps again. */
+function arrange(main: PptNode, items: readonly Item[], interactive = false): void {
 	const steps: Item[][] = [];
 	for (const item of items) {
 		if (!steps.length || nodeVariant(item.effect, VAR.nodeType) === NODE_TYPE.click) steps.push([]);
@@ -271,7 +308,7 @@ function arrange(main: PptNode, items: readonly Item[]): void {
 		const old = step[0]!.step;
 		const byClick = nodeVariant(step[0]!.effect, VAR.nodeType) === NODE_TYPE.click;
 		const waits = old && childrenOf(old, TN.condition).length === 1;
-		if (old && !step.some((item) => item.changed) && waits === (byClick || index > 0)) {
+		if (old && !step.some((item) => item.changed) && (interactive || waits === (byClick || index > 0))) {
 			const before = childrenOf(old, TN.node).flatMap((node) => childrenOf(node, TN.node));
 			if (before.length === step.length && before.every((node, i) => node === step[i]!.effect)) return old;
 		}
@@ -293,7 +330,7 @@ function arrange(main: PptNode, items: readonly Item[]): void {
 		}
 		close();
 		// Without a first click the sequence itself starts the step.
-		return group([startAfter(-1), ...(byClick ? [] : [condition(1, [2, 1, 2, 0])])], groups);
+		return group([startAfter(interactive && !index ? 0 : -1), ...(byClick || interactive ? [] : [condition(1, [2, 1, 2, 0])])], groups);
 	});
 	const children = main.children!;
 	const at = children.findIndex((node) => node.type === TN.node);
@@ -339,36 +376,104 @@ export class Timeline {
 		if (effects !== this.items.length || this.items.some((item) => !isEffect(item.effect))) refuse('Slide has an animation sequence of an unknown form');
 		if (!root)
 			for (const { shape, spec, trigger, delay, byParagraph } of oldEffects(this.#sheet))
-				this.add(shapeIdOf(shape), { ...(spec ?? refuse('Slide has an older animation effect that cannot be converted')), trigger, delayMs: delay, byParagraph });
+				{
+				const { effect, direction } = spec ?? refuse('Slide has an older animation effect that cannot be converted');
+				this.add(shapeIdOf(shape), { effect, ...(direction ? { direction } : {}), trigger, delayMs: delay, byParagraph });
+			}
 	}
 	get #interactive(): PptNode[] {
 		return sequences(this.#root).filter((node) => node !== this.#main);
 	}
+	/** Sequences in the order callers see their effects. */
+	#lists(): Array<{ node: PptNode; items: Item[] }> {
+		return [{ node: this.#main, items: this.items }, ...this.#interactive.map((node) => ({ node, items: itemsOf(node) }))];
+	}
 	/** Effect by its position in the list that callers see. */
-	#effectAt(index: number): Item {
-		const visible = [this.items, ...this.#interactive.map(itemsOf)].flat().filter(({ effect }) => effectTargets(effect).length);
+	#effectAt(index: number): { node: PptNode; items: Item[]; item: Item } {
+		const visible = this.#lists().flatMap(({ node, items }) => items.filter(({ effect }) => effectTargets(effect).length).map((item) => ({ node, items, item })));
 		return (Number.isInteger(index) ? visible[index] : undefined) ?? refuse('Slide has no such animation');
 	}
-	#mainItem(index: number): Item {
-		const item = this.#effectAt(index);
-		return this.items.includes(item) ? item : refuse('An effect that starts by clicking a shape has no place in the main sequence');
+	#store(node: PptNode, items: Item[]): void {
+		if (node === this.#main) {
+			this.items = items;
+			return;
+		}
+		const [first] = items;
+		if (first && nodeVariant(first.effect, VAR.nodeType) !== NODE_TYPE.click) refuse('The first effect that a shape starts must wait for the click');
+		arrange(node, items, true);
 	}
 
-	add(shapeId: number, options: Omit<PptAnimationOptions, 'effectClass' | 'color'> & { effectClass?: PptEffectClass; color?: string | { rgb: string } }): void {
-		const found = [...shapesOf(this.#sheet)].filter(({ shape }) => shapeIdOf(shape) === shapeId);
+	/** Sequence started by a click on a shape, made when there is none. */
+	interactive(starter: number, kind = 0): PptNode {
+		const own = this.#interactive.find((node) => starterOf(node) === starter && childrenOf(node, TN.condition).some((item) => [...visuals(item)].some((target) => viewOf(target.node.data!).getUint32(0, true) === kind)));
+		if (own) return own;
+		const node = newInteractive(() => visualTarget(starter, kind));
+		this.#root.children!.push(node);
+		return node;
+	}
+	/** Put effects in the main sequence, or in one that a shape starts. */
+	place(added: readonly PptNode[], index?: number, sequence?: PptNode): void {
+		const list = [...(sequence ? itemsOf(sequence) : this.items)];
+		const at = index ?? list.length;
+		if (!Number.isInteger(at) || at < 0 || at > list.length) refuse('Animation position is out of range');
+		list.splice(at, 0, ...added.map((effect) => ({ effect })));
+		this.#store(sequence ?? this.#main, list);
+	}
+	/** Nodes that play a sound or movie and are not part of a sequence. */
+	players(shapeId: number): PptNode[] {
+		return childrenOf(this.#root, TN.node).filter((node) => {
+			const target = childOf(node, TN.sequence) ? undefined : childOf(node, TN.target);
+			return target !== undefined && [...visuals(target)].some((item) => item.shapeId === shapeId);
+		});
+	}
+	setPlayer(shapeId: number, node: PptNode): void {
+		const [old, ...extra] = this.players(shapeId);
+		const children = this.#root.children!.filter((item) => !extra.includes(item));
+		if (old) children[children.indexOf(old)] = node;
+		else children.push(node);
+		this.#root.children = children;
+	}
+	/** Effects that play the sound or movie of a shape, with the way they start. */
+	plays(shapeId: number): Array<{ effect: PptNode; starter?: number; nodeType: number }> {
+		return this.#lists().flatMap(({ node, items }) =>
+			items
+				.filter(({ effect }) => nameEffect(effect).effectClass === 'media' && effectTargets(effect).some((target) => target.shapeId === shapeId))
+				.map(({ effect }) => {
+					const starter = node === this.#main ? undefined : starterOf(node);
+					return { effect, nodeType: nodeVariant(effect, VAR.nodeType) ?? 0, ...(starter === undefined ? {} : { starter }) };
+				}),
+		);
+	}
+
+	add(shapeId: number, options: AddOptions): void {
+		const shapes = [...shapesOf(this.#sheet)];
+		const found = shapes.filter(({ shape }) => shapeIdOf(shape) === shapeId);
 		if (found.length !== 1) refuse('Animated shape is not on this slide');
+		// PowerPoint drops this and every later effect of the slide.
 		if (found[0]!.groups.length) refuse('Shapes inside a group cannot be animated; animate the group');
-		const { effect, direction, amount, color, durationMs, byParagraph = false, delayMs = 0, trigger = 'click' } = options;
+		const { effect, direction, amount, color, secondColor, fontName, fontStyle, spokes, path, durationMs, byParagraph = false, delayMs = 0, trigger = 'click', onClickOf } = options;
+		const rgb = (value: string | { rgb: string }): string => (typeof value === 'string' ? value : value.rgb);
 		const spec = resolveEffect({
 			effect,
-			effectClass: options.effectClass ?? (typeof effect === 'string' && !Object.hasOwn(MOTIONS, effect) ? 'emphasis' : 'entrance'),
+			effectClass: options.effectClass ?? defaultClass(effect),
 			...(direction ? { direction } : {}),
 			...(amount === undefined ? {} : { amount }),
-			...(color === undefined ? {} : { color: typeof color === 'string' ? color : color.rgb }),
+			...(color === undefined ? {} : { color: rgb(color) }),
+			...(secondColor === undefined ? {} : { secondColor: rgb(secondColor) }),
+			...(fontName === undefined ? {} : { fontName }),
+			...(fontStyle === undefined ? {} : { fontStyle }),
+			...(spokes === undefined ? {} : { spokes }),
+			...(path === undefined ? {} : { path }),
 			...(durationMs === undefined ? {} : { durationMs }),
 		});
 		const nodeType = this.#trigger(trigger);
 		this.#checkDelay(delayMs);
+		const starter = typeof onClickOf === 'object' ? onClickOf.shapeId : onClickOf;
+		if (starter !== undefined) {
+			const by = shapes.find(({ shape }) => shapeIdOf(shape) === starter) ?? refuse('Shape that starts the effect is not on this slide');
+			// PowerPoint moves the effect to the main sequence when it saves.
+			if (by.groups.length) refuse('A shape inside a group cannot start an effect; use the group');
+		}
 		let ranges: Array<readonly [number, number]> = [[-1, -1]];
 		if (byParagraph) {
 			const ref = shapeTextRef(this.#session, 0, this.#sheetId, shapeId);
@@ -377,22 +482,15 @@ export class Timeline {
 			ranges = starts.slice(0, -1).flatMap((start, i) => (starts[i + 1]! - start > 1 ? [[start, starts[i + 1]!] as const] : []));
 			if (!ranges.length) refuse('Shape has no text to animate');
 		}
-		const groups = [this.#root].flatMap((root) => [...walk(root)]).flatMap(({ node }) =>
+		const groups = [...walk(this.#root)].flatMap(({ node }) =>
 			node.type === TN.node && isEffect(node) && effectTargets(node).some((item) => item.shapeId === shapeId) ? [nodeVariant(node, VAR.group) ?? 0] : [],
 		);
 		const build = Math.max(-1, ...groups) + 1;
-		const added = ranges.map(([start, end]): Item => ({
-			effect: effectNode(
-				spec,
-				() => atom(TN.visual, new ByteWriter().u32(byParagraph ? 2 : 0).u32(1).u32(shapeId).i32(start).i32(end).toBytes()),
-				nodeType,
-				build,
-				delayMs,
-			),
-		}));
-		const at = options.index ?? this.items.length;
-		if (!Number.isInteger(at) || at < 0 || at > this.items.length) refuse('Animation position is out of range');
-		this.items.splice(at, 0, ...added);
+		this.place(
+			ranges.map(([start, end]) => effectNode(spec, () => visualTarget(shapeId, byParagraph ? 2 : 0, start, end), nodeType, build, delayMs)),
+			options.index,
+			starter === undefined ? undefined : this.interactive(starter),
+		);
 		const background = byParagraph || spec.effect === 'boldFlash' ? 0 : 1;
 		this.#builds.push(
 			container(RT_PARAGRAPH_BUILD, [
@@ -407,8 +505,8 @@ export class Timeline {
 	#checkDelay(delay: number): void {
 		if (!Number.isInteger(delay) || delay < 0 || delay > MAX_DELAY) refuse('Animation delay must be 0 to 86400000 milliseconds');
 	}
-	retime(index: number, { trigger, delayMs, durationMs }: PptAnimationTiming): void {
-		const item = trigger === undefined ? this.#effectAt(index) : this.#mainItem(index);
+	retime(index: number, { trigger, delayMs, durationMs, path }: PptAnimationTiming): void {
+		const { node, items, item } = this.#effectAt(index);
 		if (trigger !== undefined) setVariant(item.effect, VAR.nodeType, this.#trigger(trigger));
 		if (delayMs !== undefined) {
 			this.#checkDelay(delayMs);
@@ -418,16 +516,26 @@ export class Timeline {
 			if (!Number.isInteger(durationMs) || durationMs < 10 || durationMs > MAX_DELAY) refuse('Animation duration must be 10 to 86400000 milliseconds');
 			setDuration(item.effect, durationMs);
 		}
+		if (path !== undefined) setPath(item.effect, path);
 		item.changed = true;
+		this.#store(node, items);
 	}
 	move(from: number, to: number): void {
-		const item = this.#mainItem(from);
-		if (!Number.isInteger(to) || to < 0 || to >= this.items.length) refuse('Animation position is out of range');
-		this.items.splice(this.items.indexOf(item), 1);
-		this.items.splice(to, 0, item);
+		const { node, items, item } = this.#effectAt(from);
+		const { items: target, item: other } = Number.isInteger(to) && to >= 0 ? (from === to ? { items, item } : this.#visible(to)) : refuse('Animation position is out of range');
+		if (target !== items && !target.some(({ effect }) => items.some((mine) => mine.effect === effect)))
+			refuse('An effect that starts by clicking a shape has no place in the main sequence');
+		const at = items.findIndex(({ effect }) => effect === other.effect);
+		const next = items.filter((mine) => mine !== item);
+		next.splice(at, 0, item);
+		this.#store(node, next);
+	}
+	#visible(index: number): { items: Item[]; item: Item } {
+		const count = this.#lists().flatMap(({ items }) => items.filter(({ effect }) => effectTargets(effect).length)).length;
+		return index < count ? this.#effectAt(index) : refuse('Animation position is out of range');
 	}
 	remove(index: number): void {
-		const { effect } = this.#effectAt(index);
+		const { effect } = this.#effectAt(index).item;
 		this.drop((node) => node === effect);
 	}
 	drop(gone: (effect: PptNode) => boolean, starter: (shapeId: number) => boolean = () => false): void {
@@ -491,12 +599,13 @@ export class Timeline {
 			return;
 		}
 		let data = infoAtomOf(shape);
+		const media = first.name.effectClass === 'media';
 		if (!data) {
-			if (first.name.effectClass === 'media' || info) return;
+			if (info) return;
 			const text = effectTargets(first.effect)[0]!.end >= 0;
 			data = atom(
 				RT_INFO_ATOM,
-				new ByteWriter().u32(7).u32(text ? 0x0400 : 0x4400).u32(0).u32(0).u16(0).u16(1).u8(text ? 2 : 1).u8(0).u8(0).u8(0).u32(0).toBytes(),
+				new ByteWriter().u32(0x07000000).u32(media ? 0 : text ? 0x0400 : 0x4400).u32(0).u32(0).u16(0).u16(media ? 0 : 1).u8(media ? 0 : text ? 2 : 1).u8(0).u8(0).u8(0).u32(0).toBytes(),
 				0,
 				1,
 			);
@@ -508,11 +617,15 @@ export class Timeline {
 			view.setUint8(4, (view.getUint8(4) & ~0x0c) | (automatic ? 4 : 0));
 			view.setInt32(12, automatic ? delayOf(first.effect) : 0, true);
 			view.setInt16(16, first.index + 2, true);
+			const player = this.players(id)[0];
+			if (player) {
+				const hides = childOf(player, TN.props)?.children?.some((node) => node.instance === VAR.hideWhenStopped && node.data?.[0] === 0 && node.data[1] === 1);
+				view.setUint16(4, (view.getUint16(4, true) & ~0x1100) | (mine.some(({ name }) => name.effectClass === 'media') ? 0x0100 : 0) | (hides ? 0x1000 : 0), true);
+				view.setUint16(18, nodeVariant(player, VAR.slideCount) ?? 0, true);
+			}
 			if (!motion) return;
-			const directions: Partial<Record<PptEffectDirection, readonly [number, number]>> = motion.directions;
-			const way = first.name.direction && directions[first.name.direction]?.[1];
-			view.setUint8(21, motion.old);
-			view.setUint8(22, way ?? ('oldWay' in motion ? motion.oldWay : 0));
+			view.setUint8(21, motion.old ?? 0);
+			view.setUint8(22, (first.name.direction && motion.ways?.[first.name.direction]?.[1]) ?? motion.oldWay ?? 0);
 		});
 	}
 }

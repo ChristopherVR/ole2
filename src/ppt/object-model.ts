@@ -5,8 +5,10 @@
  */
 
 import type { PptShape } from '../ppt-document.js';
+import type { PptPlayback, PptPlaybackChange } from './edit/media.js';
 import type { ObjectInfo, PptObjectFile, PptObjectKind } from './edit/objects.js';
 
+export type { PptMediaStart, PptPlayback, PptPlaybackChange } from './edit/media.js';
 export type { PptObjectFile, PptObjectKind } from './edit/objects.js';
 
 export interface ObjectHost {
@@ -14,6 +16,8 @@ export interface ObjectHost {
 	file: () => PptObjectFile | undefined;
 	setPath: (path: string) => void;
 	replace: (data: Uint8Array, options: PptObjectReplaceOptions) => void;
+	playback: () => PptPlayback | undefined;
+	setPlayback: (change: PptPlaybackChange) => void;
 }
 export interface PptObjectReplaceOptions {
 	/** New file name, for a packaged file or a sound. */
@@ -59,6 +63,14 @@ export class PptObject {
 	 */
 	get file(): PptObjectFile | undefined {
 		return this.#host.file();
+	}
+	/** How a sound or movie starts and plays; undefined for other objects. */
+	get playback(): PptPlayback | undefined {
+		return this.#host.playback();
+	}
+	/** Values that are left out stay as they are. */
+	setPlayback(change: PptPlaybackChange): void {
+		this.#host.setPlayback({ ...change });
 	}
 	/** Replace the embedded file with one of the same kind. */
 	replace(data: Uint8Array, options: PptObjectReplaceOptions = {}): void {
