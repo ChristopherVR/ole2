@@ -109,6 +109,18 @@ describe('compact', () => {
 		expect([document.autoText.length, document.formFields[0]!.value]).toStrictEqual([4, true]);
 	});
 
+	it('stores large row formatting without a style of its own', () => {
+		// With a sprmPIstd 0 in front of them Word gave the columns of such a table other widths.
+		const document = createDoc();
+		document.paragraphs[0]!.insertTableAfter({ rows: 2, columns: 40 });
+		document.compact();
+		const bytes = document.serialize();
+		const data = Buffer.from(listCompoundFile(bytes).nodes.find((n) => n.path.join('/') === 'Data')!.data!);
+		expect(data.length).toBeGreaterThan(800);
+		expect(data.includes(Uint8Array.of(0x00, 0x46, 0, 0))).toBe(false);
+		expect(new DocDocument(bytes).tables[0]!.rows[1]!.cells).toHaveLength(40);
+	});
+
 	it('compacts a document that is saved with a password', () => {
 		const document = parseDoc(new DocDocument(load('objects.doc')).serialize({ password: 'pw' }), { password: 'pw' });
 		const last = document.paragraphs.at(-1)!;
