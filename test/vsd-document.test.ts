@@ -38,7 +38,7 @@ describe('binary VSD version 11 stored drawing model',()=>{
   expect(()=>{shape.text='No terminator';}).toThrow('missing-text-terminator');expect(()=>{shape.text='\ud800ello\n';}).toThrow();
   expect(()=>{shape.transform={...shape.transform!,width:NaN};}).toThrow('invalid-transform');expect(doc.serialize()).toEqual(before);expect(shape.text).toBe('Hello\n');
  });
- it.each([5,6,0,12])('refuses unsupported binary version %s',version=>expect(()=>parseVsd(fixture(false,s=>new DataView(s.buffer).setUint16(26,version,true)))).toThrow(`version-${version}`));
+ it.each([4,10,0,12])('refuses unsupported binary version %s',version=>expect(()=>parseVsd(fixture(false,s=>new DataView(s.buffer).setUint16(26,version,true)))).toThrow(`version-${version}`));
  it('rejects trailer outside document bounds and cyclic pointer graph',()=>{
   expect(()=>parseVsd(fixture(false,s=>new DataView(s.buffer).setUint32(44,0xffffffff,true)))).toThrow('pointer-bounds');
   expect(()=>parseVsd(fixture(false,s=>{const v=new DataView(s.buffer),root=v.getUint32(44,true);v.setUint32(root+28,root,true);}))).toThrow('pointer-cycle');

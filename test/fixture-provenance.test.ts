@@ -8,7 +8,7 @@ describe('tracked binary fixture provenance', () => {
     it(`pins ${fixture.path} to its recorded origin`, () => {
       const bytes = readFileSync(new URL(`./fixtures/${fixture.path}`, import.meta.url));
       expect(createHash('sha256').update(bytes).digest('hex')).toBe(fixture.sha256);
-      expect(['repository-owned-synthetic', 'unverified-existing-repository-fixture']).toContain(fixture.provenance);
+      expect(['repository-owned-synthetic', 'unverified-existing-repository-fixture', 'openly-licensed-third-party']).toContain(fixture.provenance);
       if (fixture.generator) expect(readFileSync(new URL(`./fixtures/${fixture.generator}`, import.meta.url)).length).toBeGreaterThan(0);
     });
   }

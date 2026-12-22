@@ -1,3 +1,4 @@
+import { VsdSheet } from './vsd-sheet.js';
 import { resizeCompoundFileStream } from './ole2-stream-resize.js';
 import { encodeVsdBlock } from './vsd-compression.js';
 import { encodeVsdBlockToSize, VsdCompressionFitError, VSD_COMPRESSION_FIT_MAX_BYTES } from './vsd-compression-fit.js';
@@ -60,7 +61,9 @@ export function replaceVsdShapeTransform(input: Uint8Array, pageId: number, shap
  const flipX=transform.flipX,flipY=transform.flipY;
  if (!values.every(Number.isFinite) || values[2]! < 0 || values[3]! < 0 || typeof flipX !== 'boolean' || typeof flipY !== 'boolean') throw new VsdError('invalid-transform');
  const next: VsdTransform = {pinX:values[0]!,pinY:values[1]!,width:values[2]!,height:values[3]!,localPinX:values[4]!,localPinY:values[5]!,angle:values[6]!,flipX,flipY};
- const candidate = replaceTransformInPlace(input, drawing, shape, next) ?? editVsdTransform(input, pageId, shapeId, next);
+ // Connectors have to follow the shape that they are glued to.
+ const glued = new VsdSheet(shape).hasGluedConnector();
+ const candidate = (glued ? undefined : replaceTransformInPlace(input, drawing, shape, next)) ?? editVsdTransform(input, pageId, shapeId, next);
  const actual=readVsdDrawing(candidate).pages.find(p=>p.id===pageId)?.shapes.find(s=>s.id===shapeId)?.transform;
  const changed=(Object.keys(next) as (keyof VsdTransform)[]).filter(key=>next[key]!==shape.transform![key]);
  if(!actual || changed.some(key=>actual[key]!==next[key])) throw new VsdError('transform-edit-verification');

@@ -93,7 +93,7 @@ describe('VSD transform edits with dependent formulas', () => {
 		expect(shapeOf(reload(doc), 0, 12).transform).toMatchObject({ pinX: 0.75, width: 0.6, localPinX: 0.3 });
 	});
 
-	it('refuses to move a shape that a connector is glued to', () => {
+	it('refuses to move a shape to where its connector would take another path', () => {
 		const doc = load('native-rich');
 		const shape = shapeOf(doc, 4, 2);
 		expectRefusal(doc, 'glued-connector', () => {

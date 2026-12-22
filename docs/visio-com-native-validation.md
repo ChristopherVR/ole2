@@ -1,5 +1,38 @@
 # Native Visio COM gate
 
+## New and deleted content, connections and rows, 2026-12-22
+
+Each kind of edit was made twice from the same drawing: by Visio 16 through COM, and by this
+package. Visio opened every file of the package, saved it as a Visio 2003-2010 drawing and reopened
+it. Both results were also saved as VSDX and their XML compared, cell by cell.
+
+| Edit | Compared with the same edit in Visio |
+| --- | --- |
+| Add a layer, change membership, delete a style, use a new font | equal |
+| User cells, shape data, connection points, deleted rows | equal |
+| Glue an end to a connection point | equal |
+| Move, resize or flip a glued shape (8 cases) | equal except unit labels of cached lengths |
+| Release glued ends (3 cases) | equal except unit labels |
+| Delete a layer | equal, but shapes no longer list the deleted index, which Visio keeps |
+| Add a style, add a picture | Visio's own action also stores a few optional default cells |
+| New dynamic connector | equal, but Visio also puts it on a layer named `Connector` |
+| Rows of a master instance, of a group, changed actions, several edits in a row | opened, saved and reopened; values read back; no equal native action to compare |
+
+The route of a dynamic connector was derived from about 600 random positions of two rectangles in
+Visio. Within the limits stated in the [limitations](./limitations.md) every route matched; outside
+them the package refuses.
+
+## Versions 5 and 6, 2026-12-22
+
+Visio 16 refused all six sample drawings of these versions with `-2032465725` (blocked by the File
+Block settings of the Trust Center). The settings were not changed, so **these versions have no COM
+evidence**. The reader was compared with two metafiles that libvisio publishes beside the same
+drawings. A Windows program recorded them through GDI, presumably Visio, but the producer is not
+recorded. Of the 61 lines and outlines in each, 41 (version 5) and 43
+(version 6) lie within 1.6 pixels of an outline that was read. The rest are line ends, boxes behind
+text, two extension lines in version 5, and in version 6 one outline. Bold and italic runs, text
+background colours and the frame's fill colour of version 6 equal the fonts and brushes.
+
 ## Variable-size blocks, 2026-12-22
 
 Earlier versions refused to move a page block because Visio rejected the result as corrupt. The

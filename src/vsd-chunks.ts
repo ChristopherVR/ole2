@@ -36,9 +36,10 @@ const LISTS_WITH_TRAILER = new Set([0x71, 0x70, 0x6b, 0x6a, 0x69, 0x66, 0x65, 0x
 const CHUNKS_WITH_SEPARATOR = new Set([
 	0x64, 0x65, 0x66, 0x69, 0x6a, 0x6b, 0x6f, 0x71, 0x92, 0xa9, 0xb4, 0xb6, 0xb9, 0xc7,
 ]);
+const CONTROL_ROW = 0xaa;
 const CHUNKS_WITHOUT_TRAILER = new Set([0x1f, 0xc9, 0x2d, 0xd1]);
 
-function trailerLength(type: number, list: number, level: number, marker: number): number {
+export function vsdTrailerLength(type: number, list: number, level: number, marker: number): number {
 	if (CHUNKS_WITHOUT_TRAILER.has(type)) return 0;
 	let trailer = list || LISTS_WITH_TRAILER.has(type) ? 8 : 0;
 	if (
@@ -72,7 +73,13 @@ export function readVsdChunks(bytes: Uint8Array): VsdChunk[] {
 		const level = view.getUint16(cursor + 16, true);
 		const marker = bytes[cursor + 18]!;
 		const start = cursor + VSD_CHUNK_HEADER;
-		const trailer = trailerLength(type, list, level, marker);
+		let trailer = vsdTrailerLength(type, list, level, marker);
+		// Records of a master's top level and control rows end with a zero word too. No chunk
+		// starts with one, so it belongs to this chunk and has to be copied along with it.
+		const tail = start + length;
+		if (!trailer && (marker === 0x51 || type === CONTROL_ROW) && tail + 4 <= bytes.length) {
+			if (view.getUint32(tail, true) === 0) trailer = 4;
+		}
 		if (length + trailer > bytes.length - start) throw new VsdError('chunk-bounds');
 		const end = start + length + trailer;
 		const id = view.getUint32(cursor + 4, true);
@@ -158,7 +165,13 @@ export function removeVsdChunk(chunk: VsdChunk): VsdSplice {
 export function spliceVsdBytes(bytes: Uint8Array, splices: readonly VsdSplice[]): Uint8Array {
 	const ordered = splices
 		.map((splice, index) => ({ splice, index }))
-		.sort((a, b) => a.splice.offset - b.splice.offset || a.index - b.index)
+		.sort(
+			(a, b) =>
+				a.splice.offset - b.splice.offset ||
+				// An insertion goes in front of what is replaced at the same place.
+				Number(a.splice.remove > 0) - Number(b.splice.remove > 0) ||
+				a.index - b.index,
+		)
 		.map(({ splice }) => splice);
 	let length = bytes.length;
 	for (const { remove, insert } of ordered) length += insert.length - remove;

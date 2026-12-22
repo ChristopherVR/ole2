@@ -112,6 +112,7 @@ export class VsdSheet {
 	readonly block: VsdBlock;
 	readonly #records = new Map<string, CellRecord | undefined>();
 	readonly #byChunk = new Map<VsdChunk, CellRecord>();
+	readonly #splices: VsdSplice[] = [];
 
 	constructor(
 		readonly shape: VsdShapeData,
@@ -245,6 +246,8 @@ export class VsdSheet {
 				if ((block.length - 6) % 10) throw new VsdError('dependent-list');
 				const view = dataView(record.data);
 				for (let at = block.offset + 6; at < block.offset + block.length; at += 10) {
+					// Visio leaves such an entry for a reader that is gone.
+					if (view.getUint32(at, true) === 0xffffffff) continue;
 					found.push({
 						sheet: view.getUint32(at, true),
 						row: view.getUint32(at + 4, true),
@@ -303,15 +306,20 @@ export class VsdSheet {
 		return !!this.first(0x9d) || !!this.master?.isOneDimensional();
 	}
 
-	/** Connectors glued to this shape follow its transform events and are routed by Visio. */
+	/** Whether ends of other shapes follow the moves of this one. */
 	hasGluedConnector(): boolean {
-		return this.chunks.some(
-			(chunk) =>
-				chunk.type === CHUNK_EVENT &&
-				readVsdRecordCells(CHUNK_EVENT, vsdChunkData(this.block.bytes, chunk)).blocks.some(
-					(block) => block.kind === 3,
-				),
-		);
+		return this.chunks.some((chunk) => {
+			if (chunk.type !== CHUNK_EVENT) return false;
+			const data = vsdChunkData(this.block.bytes, chunk);
+			return readVsdRecordCells(CHUNK_EVENT, data).blocks.some(({ kind, offset, length }) => {
+				if (kind !== 3) return false;
+				// A glued line also lists its own ends.
+				for (let at = offset + 6; at + 10 <= offset + length; at += 10) {
+					if (dataView(data).getUint32(at, true) !== this.shape.id) return true;
+				}
+				return false;
+			});
+		});
 	}
 
 	set(address: VsdCellAddress, value: number, origin: VsdCellChange['origin']): void {
@@ -347,8 +355,18 @@ export class VsdSheet {
 		record.changes.set(address.cell, { cell: address.cell, value, origin: 'local', formula });
 	}
 
+	/** Store other data in one of the shape's records. */
+	replace(chunk: VsdChunk, data: Uint8Array): void {
+		if (this.#byChunk.get(chunk)?.changes.size) throw new VsdError('unsupported-dependent-cell');
+		this.splice(replaceVsdChunkData(this.block.bytes, chunk, data));
+	}
+
+	splice(...splices: readonly VsdSplice[]): void {
+		this.#splices.push(...splices);
+	}
+
 	splices(): VsdSplice[] {
-		const splices: VsdSplice[] = [];
+		const splices: VsdSplice[] = [...this.#splices];
 		for (const { chunk, data, changes } of this.#byChunk.values()) {
 			if (!changes.size) continue;
 			const next = changeVsdCells(chunk.type, data, [...changes.values()]);

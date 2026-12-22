@@ -211,6 +211,7 @@ export class VsdFormats {
 	#styles?: Map<number, { readonly header: VsdChunk; readonly chunks: readonly VsdChunk[] }>;
 	#styleBlock?: VsdBlock;
 	#fonts?: Map<number, string>;
+	#strings?: Map<number, string>;
 	#pageNames?: Map<number, string>;
 	readonly #sheets = new WeakMap<VsdShapeData, VsdSheet>();
 
@@ -228,6 +229,12 @@ export class VsdFormats {
 	pageName(id: number): string | undefined {
 		this.#pageNames ??= readVsdNames(this.drawing, 0x27);
 		return this.#pageNames.get(id);
+	}
+
+	/** A string of the drawing's string table. */
+	string(index: number): string | undefined {
+		this.#strings ??= readVsdStrings(this.drawing);
+		return this.#strings.get(index);
 	}
 
 	fontName(id: number): string | undefined {
@@ -435,7 +442,8 @@ export class VsdFormats {
 		);
 		return Object.freeze(
 			owned
-				.filter((chunk) => chunk.type === 0xa8)
+				// A deleted layer leaves its number behind.
+				.filter((chunk) => chunk.type === 0xa8 && bytes[chunk.start + 13] !== 1)
 				.map((chunk) => {
 					const data = vsdChunkData(bytes, chunk);
 					requireLength(data, 33);
@@ -470,14 +478,28 @@ function firstString(data: Uint8Array, block: number): string | undefined {
 	return new TextDecoder('utf-16le').decode(data.subarray(start, end));
 }
 
-/** Names of pages, masters and styles, by the id their name index refers to. */
-export function readVsdNames(drawing: VsdDrawingData, ownerType: number): Map<number, string> {
-	const result = new Map<number, string>();
+function readVsdStrings(drawing: VsdDrawingData): Map<number, string> {
 	const strings = new Map<number, string>();
 	for (const block of drawing.blocks) {
 		if (block.type !== 0x33 || block.parent?.type !== 0x32) continue;
-		strings.set(block.index, readZeroTerminated(block.bytes, block.format & 2 ? 8 : 4, 0x7fff));
+		const text = readZeroTerminated(block.bytes, block.format & 2 ? 8 : 4, 0x7fff);
+		if (text) strings.set(block.index, text);
 	}
+	return strings;
+}
+
+/** String constant of a cell of a record. */
+export function firstVsdString(type: number, data: Uint8Array, cell: number): string | undefined {
+	const formula = readVsdRecordCells(type, data).blocks.find(
+		(block) => block.kind === 2 && block.cell === cell,
+	);
+	return formula && firstString(data, formula.offset);
+}
+
+/** Names of pages, masters and styles, by the id their name index refers to. */
+export function readVsdNames(drawing: VsdDrawingData, ownerType: number): Map<number, string> {
+	const result = new Map<number, string>();
+	const strings = readVsdStrings(drawing);
 	const index = drawing.blocks.find(
 		(block) => block.type === 0xc9 && block.parent?.type === ownerType,
 	);

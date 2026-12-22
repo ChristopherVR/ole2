@@ -4,7 +4,9 @@
  * These are binary implementation references, not the XML MS-VSDX spec.
  * This reader exposes explicit stored values, without master/style evaluation. */
 import { readCompoundFileStream } from './ole2-stream-edit.js';
+import { readOlePropertySetStream } from './ole-document-properties.js';
 import { decodeVsdBlock } from './vsd-compression.js';
+import { convertVsdLegacyStream } from './vsd-legacy.js';
 import { readVsdCurveRow, VSD_CURVE_ROWS, type VsdCurvePoint, type VsdNurbsPoint } from './vsd-geometry.js';
 
 export class VsdError extends Error {
@@ -35,7 +37,7 @@ export interface VsdPageData { topLevelShapeIds?: readonly number[]; shapeOrderI
 /** A master drawing; `issue` reports content that could not be decoded. */
 export interface VsdMasterData extends VsdPageData { issue?: string }
 export interface VsdBlock { offset: number; length: number; format: number; type: number; bytes: Uint8Array; parent?: VsdBlock; pointerOffset: number; /** Position in the pointer table that names this block. */ index: number }
-export interface VsdDrawingData { stream: Uint8Array; streamPath: string[]; version: 11; pages: VsdPageData[]; masters: VsdMasterData[]; blocks: VsdBlock[]; writable: boolean }
+export interface VsdDrawingData { stream: Uint8Array; streamPath: string[]; version: 5 | 6 | 11; pages: VsdPageData[]; masters: VsdMasterData[]; blocks: VsdBlock[]; writable: boolean }
 export const VSD_MAX_BYTES = 64 * 1024 * 1024;
 const MAX_BYTES = VSD_MAX_BYTES;
 export function validateVsdInput(input: Uint8Array): Uint8Array {
@@ -45,22 +47,28 @@ function view(bytes: Uint8Array): DataView { return new DataView(bytes.buffer, b
 function bounded(bytes: Uint8Array, offset: number, length: number): void {
  if (!Number.isSafeInteger(offset) || offset < 0 || length < 0 || offset > bytes.length || length > bytes.length - offset) throw new VsdError('record-bounds');
 }
+/** Texts of old versions without a character set of their own use the code page of the system. */
+function summaryCodePage(input: Uint8Array): number | undefined {
+ return readOlePropertySetStream(input, 'summary')?.propertySets[0]?.codePage;
+}
 function numeric(bytes: Uint8Array, offset: number): number {
  bounded(bytes, offset, 8); const value = view(bytes).getFloat64(offset, true);
  if (!Number.isFinite(value)) throw new VsdError('non-finite-geometry'); return value;
 }
-export function readVsdDrawing(input: Uint8Array): VsdDrawingData {
+/** Versions 5 and 6 are read only, so whatever edits a drawing leaves them out. */
+export function readVsdDrawing(input: Uint8Array, legacy = false): VsdDrawingData {
  validateVsdInput(input);
  for (const name of ['EncryptedPackage', 'EncryptionInfo']) if (readCompoundFileStream(input, [name])) throw new VsdError('encrypted-container');
  const streamPath = ['VisioDocument'], candidateStream = readCompoundFileStream(input, streamPath);
  if (!candidateStream || candidateStream.length < 54 || candidateStream.length > MAX_BYTES) throw new VsdError('missing-or-oversized-visio-stream');
- const stream = candidateStream;
+ let stream = candidateStream;
  if (new TextDecoder().decode(stream.subarray(0, 20)) !== 'Visio (TM) Drawing\r\n') throw new VsdError('signature');
- const header = view(stream), version = header.getUint16(26, true);
- if (version !== 11) throw new VsdError(`version-${version}`);
+ let header = view(stream); const version = header.getUint16(26, true);
+ if (version !== 11 && !(legacy && (version === 5 || version === 6))) throw new VsdError(`version-${version}`);
+ if (version !== 11) { if (header.getUint32(28, true) > stream.length) throw new VsdError('document-size'); stream = convertVsdLegacyStream(stream, version, summaryCodePage(input)); header = view(stream); }
  const size = header.getUint32(28, true);
  if (size < 54 || size > stream.length) throw new VsdError('document-size');
- const data: VsdDrawingData = { stream, streamPath, version: 11, pages: [], masters: [], blocks: [], writable: true };
+ const data: VsdDrawingData = { stream, streamPath, version, pages: [], masters: [], blocks: [], writable: version === 11 };
  interface ShapeOrder { owner?: VsdShapeData; elements:number[]; ids:Map<number,number>; issue?:string; level:number }
  const shapeOrders=new Map<VsdPageData,Map<VsdShapeData|undefined,ShapeOrder>>(),sheetIds=new Map<VsdPageData,number|undefined>();
  let orderElements=0;
@@ -244,6 +252,8 @@ export function readVsdDrawing(input: Uint8Array): VsdDrawingData {
   for(const shape of page.shapes){if(rootParent(shape))rootIds.add(shape.id);if(shape.parentId!==undefined){const children=childrenByParent.get(shape.parentId)??new Set<number>();children.add(shape.id);childrenByParent.set(shape.parentId,children);}}
   const resolve=(owner:VsdShapeData|undefined):number[]|undefined=>{
    const order=orders?.get(owner);let issue=order?.issue;
+   // Visio stores no shape list on a page without shapes.
+   if(!order&&!owner&&!page.shapes.length)return [];
    if(!order)issue='missing-shape-order';
    if(owner&&owner.kind!=='group'&&order?.elements.length)issue='unsupported-child-owner';
    const result:number[]=[],seen=new Set<number>();
