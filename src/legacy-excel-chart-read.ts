@@ -175,6 +175,8 @@ export interface XlsChart {
 	groups: XlsChartGroup[];
 	title?: XlsChartText;
 	titleFont?: XlsChartFont;
+	/** Font of texts that name none. */
+	font?: XlsChartFont;
 	axes: { [K in XlsChartAxisName]?: XlsChartAxis };
 	legend?: { position: XlsLegendPosition; font?: XlsChartFont };
 	dataTable?: XlsChartDataTable;
@@ -591,6 +593,8 @@ export function readChart(
 
 	const title = readTitle(body, 1, context);
 	const titleFont = title && textFont(titleNode(body, 1), context);
+	const defaults = findAll(body, CH.defaultText).map((item) => body[body.indexOf(item) + 1]);
+	const font = textFont(defaults.at(-1), context);
 	const legend = legendNode(body);
 	const legendFont = legend && textFont(find(legend.node.children, CH.text), context);
 	const dataTable = readDataTable(body);
@@ -606,6 +610,7 @@ export function readChart(
 		groups,
 		...(title ? { title } : {}),
 		...(titleFont ? { titleFont } : {}),
+		...(font ? { font } : {}),
 		axes,
 		...(legend
 			? { legend: { position: legendPosition(legend.node), ...(legendFont ? { font: legendFont } : {}) } }
