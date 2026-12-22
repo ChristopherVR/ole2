@@ -10,6 +10,8 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { PptPatternName } from './ppt/edit/fill-effects.js';
+import type { PptLineDash } from './ppt/edit/shape-format.js';
 import type { XlsAnchor } from './legacy-excel-anchor.js';
 import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
@@ -274,6 +276,16 @@ export interface XlsHyperlink {
 	tooltip?: string;
 }
 
+/** Border of a comment box. */
+export interface XlsCommentLine {
+	visible: boolean;
+	color?: XlsColor;
+	/** In points. */
+	width: number;
+	dash: PptLineDash;
+	opacity: number;
+}
+
 export interface XlsComment {
 	row: number;
 	col: number;
@@ -285,6 +297,14 @@ export interface XlsComment {
 	/** Position of the box, when its shape is in the drawing. */
 	anchor?: XlsAnchor;
 	fill?: XlsColor;
+	/** Transparency of the background: 0 (transparent) to 1. Missing when opaque. */
+	opacity?: number;
+	/** Preset pattern in the `fill` colour over `backColor`. */
+	pattern?: PptPatternName;
+	backColor?: XlsColor;
+	line?: XlsCommentLine;
+	/** Outline, when the box is not a plain text box. */
+	shape?: string;
 	horizontal?: 'left' | 'center' | 'right' | 'justify' | 'distributed';
 	vertical?: 'top' | 'center' | 'bottom' | 'justify' | 'distributed';
 	/** The box takes the size of its text when the text is edited in Excel. */
@@ -390,6 +410,8 @@ export type XlsConditionPreset =
 	| 'aboveOrEqualAverage'
 	| 'belowOrEqualAverage';
 
+export type XlsTextMatch = 'contains' | 'notContains' | 'beginsWith' | 'endsWith';
+
 export interface XlsConditionalRule {
 	type: 'cellIs' | 'expression' | 'colorScale' | 'dataBar' | 'top10' | 'iconSet';
 	operator?: XlsComparison;
@@ -420,6 +442,11 @@ export interface XlsConditionalRule {
 	top10?: { rank: number; percent?: boolean; bottom?: boolean };
 	/** For `expression` rules that Excel shows under a name of their own. */
 	preset?: XlsConditionPreset;
+	/** For `aboveAverage` and `belowAverage`: how many standard deviations away, 1 to 3. */
+	standardDeviations?: number;
+	/** What `containsText` looks for, and where (`contains` when absent). */
+	text?: string;
+	textMatch?: XlsTextMatch;
 	/** Evaluation order in the sheet, 1 first; absent in files of Excel 2003 and earlier. */
 	priority?: number;
 	stopIfTrue: boolean;

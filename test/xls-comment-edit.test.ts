@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { readRecords } from '../src/legacy-excel-biff8.js';
 import { unwrapXlsBytes } from '../src/legacy-excel-cfb.js';
 import { parseXls } from '../src/ole2-document.js';
+import { createXls } from '../src/index.js';
 import type { XlsDocument } from '../src/xls-document.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
@@ -115,6 +116,44 @@ describe('XLS comments', () => {
 		document.sheets[0]!.setComment(2, 2, { text: 'Only' });
 		document.addSheet('More').setComment(1, 1, { text: 'Also' });
 		expect(reopen(document).sheets.map((sheet) => sheet.comments.length)).toEqual([1, 1]);
+	});
+
+	it('sets border, outline, pattern and transparency of the box', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		sheet.setComment(0, 0, {
+			text: 'Look',
+			box: {
+				shape: 'cloudCallout',
+				opacity: 0.5,
+				line: { color: { rgb: 'FF0000' }, width: 2.25, dash: 'dash', opacity: 0.25 },
+			},
+		});
+		sheet.setComment(9, 0, {
+			text: 'Pattern',
+			box: { pattern: 'trellis', fill: { rgb: '0000FF' }, backColor: { index: 13 }, line: { visible: false } },
+		});
+		const next = reopen(document).sheets[0]!;
+		expect(next.comments).toMatchObject([
+			{
+				shape: 'cloudCallout',
+				opacity: 0.5,
+				line: { visible: true, color: { rgb: 'FF0000' }, width: 2.25, dash: 'dash', opacity: 0.25 },
+			},
+			{ pattern: 'trellis', fill: { rgb: '0000FF' }, backColor: { index: 13 }, line: { visible: false } },
+		]);
+		next.setComment(9, 0, { box: { pattern: null, shape: 'textBox' } });
+		expect(next.comments[1]).toMatchObject({ text: 'Pattern', fill: { rgb: '0000FF' } });
+		expect(next.comments[1]).not.toHaveProperty('pattern');
+		for (const box of [
+			{ shape: 'line' },
+			{ opacity: 2 },
+			{ pattern: 'tartan' as never },
+			{ line: { width: -1 } },
+			{ line: { dash: 'zigzag' as never } },
+			{ line: { start: null } as never },
+		])
+			expect(() => next.setComment(0, 0, { box })).toThrow('invalid-comment');
 	});
 
 	it('sets fonts, size, place and look of the box', () => {

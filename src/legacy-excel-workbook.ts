@@ -20,7 +20,9 @@ import { readCalculationSettings } from './legacy-excel-calc-settings.js';
 import { isBiff5, upgradeBiff5Records } from './legacy-excel-biff5-records.js';
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
-import { readDrawings } from './legacy-excel-object-read.js';
+import { nameCommentPatterns } from './legacy-excel-comment-look.js';
+import { XlsDrawingGroup } from './legacy-excel-drawing.js';
+import { physicalRecords, readDrawings } from './legacy-excel-object-read.js';
 import { joinedData, readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { formulaBudgetFor } from './legacy-excel-workbook-formulas.js';
 import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
@@ -174,6 +176,10 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 			numberFormats: globals.numberFormats,
 			palette: globals.palette,
 		});
+	nameCommentPatterns(
+		sheets.flatMap(({ comments }) => comments),
+		() => new XlsDrawingGroup(physicalRecords(records.slice(0, records.findIndex(({ opcode }) => opcode === 0x000a) + 1))),
+	);
 
 	if (!biff5) {
 		const starts = globals.sheets.map((bound, i) => byOffset.get(bound.offset) ?? substreams[i] ?? -1);

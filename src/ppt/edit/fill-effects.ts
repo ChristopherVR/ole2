@@ -100,6 +100,15 @@ function patternFile(rows: readonly number[]): Uint8Array {
 	const header = new Uint8Array([0, 0, 0, 8, 0, 0, 0, 8, 1, 3, 0, 0, 0]);
 	return encodePngParts(header, Uint8Array.of(0, 0, 0, 255, 255, 255), Uint8Array.from(rows.flatMap((row) => [0, row])));
 }
+/** Image file of a preset pattern, or undefined for an unknown name. */
+export const patternImage = (name: string): Uint8Array | undefined =>
+	Object.hasOwn(PATTERNS, name) ? patternFile(rowsOf(PATTERNS[name as PptPatternName])) : undefined;
+/** Name of the preset pattern an image shows, or undefined for a custom one. */
+export function patternOf(data: Uint8Array): PptPatternName | undefined {
+	const rows = data[0] === 0x89 ? pngRows(data) : bitmapRows(data);
+	const hex = rows && hexOf(rows);
+	return (Object.keys(PATTERNS) as PptPatternName[]).find((name) => PATTERNS[name] === hex);
+}
 /** Pattern rows of a stored bitmap, when it is an uncompressed 8 by 8 two colour image. */
 function bitmapRows(data: Uint8Array): number[] | undefined {
 	const view = viewOf(data);

@@ -10,6 +10,7 @@
  * @module legacy-excel-comment-edit
  */
 import { readAnchor, SheetGrid, writeAnchor, type XlsAnchor, type XlsPlacementInput } from './legacy-excel-anchor.js';
+import { hasLook, setCommentLook, type XlsCommentLook } from './legacy-excel-comment-look.js';
 import {
 	ByteWriter,
 	joinRecord,
@@ -51,7 +52,7 @@ const FDG = 0xf008;
 const CLUSTER = 1024;
 
 /** Place and look of a comment's box. Everything left out keeps its value. */
-export interface XlsCommentBoxInput extends XlsPlacementInput {
+export interface XlsCommentBoxInput extends XlsPlacementInput, XlsCommentLook {
 	/** Background; theme colours are not possible here. */
 	fill?: XlsColorInput;
 	horizontal?: NonNullable<XlsComment['horizontal']>;
@@ -492,7 +493,7 @@ const places = (box: XlsCommentBoxInput): boolean =>
 function placeBox(
 	editor: XlsWorkbookEditor,
 	tab: number,
-	{ fill, horizontal, vertical, autoSize, ...place }: XlsCommentBoxInput,
+	{ fill, horizontal, vertical, autoSize, opacity, pattern, backColor, line, shape, ...place }: XlsCommentBoxInput,
 	current: XlsAnchor,
 ): XlsAnchor {
 	const grid = new SheetGrid(editor.stream.globals, editor.sheet(tab).records);
@@ -516,6 +517,8 @@ export function setComment(
 	const note = findNote(editor, tab, row, col);
 	if (note) changeComment(editor, tab, drawing, note, comment);
 	else addComment(editor, tab, drawing, row, col, comment);
+	const id = (note ?? findNote(editor, tab, row, col))!.id;
+	if (hasLook(comment.box)) setCommentLook(editor, tab, id, comment.box, shapeColor);
 }
 
 function objectIndex(drawing: Drawing, id: number): number {
