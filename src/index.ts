@@ -18,6 +18,7 @@ export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatCh
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 export type { DocFormField, DocFormFieldType, DocFormTextType } from './doc-form-fields.js';
 export type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+export type { DocControl, DocControlChange, DocControlPreviewOptions, DocControlType, DocNewControlOptions } from './doc-edit-controls.js';
 export type { DocGraphChange, DocGraphData, DocGraphSeries, DocGraphType, DocNewGraph } from './doc-graph.js';
 export type { DocObjectFile, DocObjectSource } from './doc-ole-storage.js';
 export type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
