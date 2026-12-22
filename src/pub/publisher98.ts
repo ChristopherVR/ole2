@@ -1,8 +1,8 @@
 /**
- * Read-only access to files that Publisher saves as "Publisher 98" and
- * "Publisher 2000". Their text stream is close to the current one, but Contents
- * holds fixed records: two type bytes, two sizes, then values at fixed places,
- * with an object list behind the 10 byte entries of a directory.
+ * Files that Publisher saves as "Publisher 98" and "Publisher 2000": reading
+ * them and replacing their text. The text stream is close to the current one,
+ * but Contents holds fixed records: a type byte, two sizes, then values at
+ * fixed places, found through the 10 byte entries of a directory.
  *
  * There is no published specification. The places were found by saving one
  * publication in every format, and only values matched that way are returned;
@@ -11,9 +11,14 @@
  * @module pub/publisher98
  */
 
+import { UnsupportedOle2EditError } from '../ole2-document-base.js';
 import { readCompoundFileStream } from '../ole2-stream-edit.js';
+import { buildCompoundFile, listCompoundFile } from '../ole2-tree-write.js';
+import { PptEditRefusal } from '../ppt/edit/text-body.js';
+import { replaceStoryText } from './edit-text.js';
 import { encodeFields, FT, longField, numberOf, PubFormatError, QUILL, structField, viewOf, parseFields, textOf, fieldOf, type PubField } from './fields.js';
-import { parseQuill, type PubQuill, type QuillRun } from './quill.js';
+import { encodeQuill, parseQuill, withChunk, type PubQuill, type QuillRun } from './quill.js';
+import { refusePub } from './refusal.js';
 import { characterFormat, CP, effectiveCharacters, effectiveParagraph, paragraphFormat, readTextTables, type PubCharacterFormat, type PubColor, type PubParagraphFormat, type TextTables } from './text-format.js';
 import { isLink, readCellEnds, readTokens, tokenText } from './tokens.js';
 
@@ -46,6 +51,8 @@ export interface Pub98Page {
 	readonly id: number;
 	readonly kind: 'page' | 'master' | 'other';
 	readonly name?: string;
+	/** Master page behind a page. With two masters, pages use them in turn. */
+	readonly masterId?: number;
 	readonly shapes: readonly Pub98Shape[];
 }
 export interface Pub98TextRun {
@@ -82,9 +89,11 @@ export interface Pub98Publication {
 
 const NOT_READ = Object.freeze([
 	'lists', 'arrowheads', 'line ends', 'fill patterns', 'border art', 'text wrapping', 'margins', 'columns',
-	'vertical text alignment', 'table cell formatting', 'picture data', 'master page of a page', 'alternative text',
+	'vertical text alignment', 'table cell formatting', 'picture data', 'alternative text',
 	'fields other than links',
 ]);
+const TEXT_PATH = ['Quill', 'QuillSub', 'CONTENTS'] as const;
+const LAYOUT = 'MCLD';
 const EMU = 12700;
 const FIRST = 256;
 const MAX_DEPTH = 32;
@@ -201,7 +210,8 @@ class Reader {
 		if (!item) throw new PubFormatError(`Publisher object ${id} is missing`);
 		return item;
 	}
-	shape(id: number, depth = 0): Pub98Shape {
+	/** `centre` is the horizontal place on the page that positions count from. */
+	shape(id: number, centre: number, depth = 0): Pub98Shape {
 		// Every shape lies on one page, so a second visit means a damaged file.
 		if (depth > MAX_DEPTH || this.#seen.has(id)) throw new PubFormatError('Publisher shapes are nested in a loop');
 		this.#seen.add(id);
@@ -216,23 +226,25 @@ class Reader {
 		// Counted up from 1; 0 stands for no text.
 		const story = type === 'textBox' ? view.getUint16(0x58, true) : type === 'table' ? view.getUint16(0x66, true) : 0;
 		const chain = type === 'textBox' ? view.getUint16(0x5c, true) : 0;
+		const table = type === 'table' && story ? this.#table(item, story) : undefined;
 		const plain = type === 'textBox' || type === 'rectangle' || type === 'ellipse' || type === 'line';
 		if (plain) need(item, 0x2f + this.#shift);
 		return Object.freeze({
 			id,
 			type,
 			frame: Object.freeze({
-				x: round(Math.min(left!, right!) + this.#size.width / 2),
+				x: round(Math.min(left!, right!) + centre),
 				y: round(Math.min(top!, bottom!) + this.#size.height / 2),
 				width: round(Math.abs(right! - left!)),
-				height: round(Math.abs(bottom! - top!)),
+				// The stored height of a table can lag behind its rows.
+				height: round(table ? table.rowHeights.reduce((sum, row) => sum + row, 0) : Math.abs(bottom! - top!)),
 			}),
 			rotationDegrees: turned ? (3600 - turned) / 10 : 0,
 			...(story ? { storyId: story, ...(chain ? { chainIndex: chain } : type === 'textBox' ? { chainIndex: 0 } : {}) } : {}),
 			...(plain && type !== 'line' ? this.#fill(item) : {}),
 			...(plain ? this.#line(item, type) : {}),
-			...(type === 'table' && story ? { table: this.#table(item, story) } : {}),
-			children: Object.freeze(type === 'group' ? handles(item).map((child) => this.shape(child, depth + 1)) : []),
+			...(table ? { table } : {}),
+			children: Object.freeze(type === 'group' ? handles(item).map((child) => this.shape(child, centre, depth + 1)) : []),
 		});
 	}
 	#fill(item: Item): { fillColor?: PubColor | null } {
@@ -384,7 +396,7 @@ function readStories(quill: PubQuill, scheme: readonly (string | undefined)[]): 
  */
 export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined {
 	const contents = readCompoundFileStream(bytes, ['Contents']);
-	const text = readCompoundFileStream(bytes, ['Quill', 'QuillSub', 'CONTENTS']);
+	const text = readCompoundFileStream(bytes, TEXT_PATH);
 	if (!contents || !text || contents.length < 0x30 || contents[0] !== 0xe8 || contents[1] !== 0xac || contents[2] !== 0x22 || contents[3] !== 0) return undefined;
 	const version = VERSIONS[viewOf(contents).getUint16(0x22, true)];
 	if (!version) throw new PubFormatError('Unknown version of the Publisher Contents stream');
@@ -408,10 +420,16 @@ export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined
 	// Masters have layout guides; an extra page in front of them and the last three belong to Publisher.
 	const guides = listed.map((page) => page.view.getUint16(4, true) !== 0);
 	const firstMaster = guides.indexOf(true);
+	const masters = listed.filter((_, i) => guides[i]).map((page) => page.id);
+	const middle = size.width / 2;
 	const pages = listed.map((page, i): Pub98Page => {
 		const kind = guides[i] ? 'master' : i > firstMaster && i < listed.length - INTERNAL_PAGES ? 'page' : 'other';
 		const name = names.get(page.id);
-		return Object.freeze({ id: page.id, kind, ...(name ? { name } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id))) });
+		// Two masters are the right and the left half of one spread, whose middle is the origin.
+		const centre = kind === 'master' && masters.length === 2 ? (page.id === masters[0] ? 0 : size.width) : middle;
+		const turn = masters.length === 2 ? (listed.slice(firstMaster + masters.length, i).length + 1) % 2 : 0;
+		const master = kind === 'page' && masters.length <= 2 ? masters[turn] : undefined;
+		return Object.freeze({ id: page.id, kind, ...(name ? { name } : {}), ...(master ? { masterId: master } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id, centre))) });
 	});
 	return Object.freeze({
 		version: version.name,
@@ -420,4 +438,40 @@ export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined
 		stories: Object.freeze(readStories(quill, scheme)),
 		notRead: NOT_READ,
 	});
+}
+
+export interface Pub98TextEdit {
+	readonly storyId: number;
+	/** Replace this part of the text; both ends default to those of the story. */
+	readonly start?: number;
+	readonly end?: number;
+	readonly text: string;
+}
+/**
+ * Replace text of a Publisher 98 or 2000 file and return the new file. New
+ * text looks like the text it replaces. Everything else is kept, including the
+ * stored layout, which Publisher makes again when it opens the file.
+ */
+export function replacePublisher98Text(bytes: Uint8Array, edit: Pub98TextEdit): Uint8Array {
+	try {
+		if (!readPublisher98(bytes)) refusePub('The file is not a Publisher 98 or 2000 publication');
+		const { nodes, options } = listCompoundFile(bytes);
+		const stream = nodes.find((node) => node.path.join('/') === TEXT_PATH.join('/'));
+		if (!stream?.data) return refusePub('The publication has no text');
+		const quill = parseQuill(stream.data);
+		const index = quill.stories.findIndex((story) => story.id === edit.storyId);
+		const story = quill.stories[index] ?? refusePub('The publication has no story with this id');
+		const range = { start: edit.start ?? 0, end: edit.end ?? story.end - story.start - 1 };
+		const changed = replaceStoryText(quill, index, range, edit.text);
+		const layout = quill.chunks.find((chunk) => chunk.name === LAYOUT);
+		const data = encodeQuill(layout ? withChunk(changed, LAYOUT, layout.index, layout.data, layout.format) : changed);
+		const result = buildCompoundFile(nodes.map((node) => (node === stream ? { ...node, data } : node)), options);
+		const [before, after] = [bytes, result].map((file) => readPublisher98(file)!.stories);
+		const others = (stories: readonly Pub98Story[]): string => JSON.stringify(stories.filter((item) => item.id !== edit.storyId));
+		if (others(before!) !== others(after!)) throw new PubFormatError('The edit would change other text');
+		return result;
+	} catch (error) {
+		if (error instanceof PptEditRefusal || error instanceof PubFormatError) throw new UnsupportedOle2EditError(error.message);
+		throw error;
+	}
 }

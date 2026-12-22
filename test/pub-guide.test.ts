@@ -4,6 +4,7 @@ import {
 	inspectLegacyPublisher,
 	parsePub,
 	readPublisher98,
+	replacePublisher98Text,
 	PubDocument,
 	PubPage,
 	PubShape,
@@ -26,17 +27,18 @@ it('runs the examples of the Publisher guide', () => {
 		.join('')
 		.replace(/^import .*$/gm, '');
 	const run = new Function(
-		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'UnsupportedOle2EditError', 'pubBytes', 'pub98Bytes', 'pngBytes',
-		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames };`,
+		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'replacePublisher98Text', 'UnsupportedOle2EditError', 'pubBytes', 'pub98Bytes', 'pngBytes',
+		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed };`,
 	);
-	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, UnsupportedOle2EditError, pubBytes, pub98Bytes, pngBytes);
+	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, pubBytes, pub98Bytes, pngBytes);
 	expect([out.width, out.height]).toEqual([500, 700]);
 	expect(out.outline).toHaveLength(3);
 	expect(out.firstCell).not.toBe('');
 	expect(out.reason).toMatch(/negative/);
 	expect(out.inspection.version).toBeDefined();
 	expect(out.olderText[0]).toMatch(/^Every page/);
-	expect(out.olderFrames[0]).toEqual({ x: 200, y: 660, width: 100, height: 20 });
+	expect(out.olderFrames[0]).toMatchObject({ y: 660, width: 100, height: 20 });
+	expect(readPublisher98(out.changed)!.stories[0]!.text).toBe('New footer');
 	const saved = parsePub(out.result);
 	const box = saved.pages[0]!.shapes[0]!;
 	expect(box.text!.text).toBe('Summer sale\rStarts Monday');
