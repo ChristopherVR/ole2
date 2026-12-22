@@ -276,7 +276,7 @@ export function addSheet(editor: XlsWorkbookEditor, name: string, at: number): v
 }
 
 /** The records Excel writes for an empty worksheet, with the calculation settings of `model`. */
-function emptyWorksheet(globalBof: XlsRec, model: XlsSubstream | undefined): XlsSubstream {
+export function emptyWorksheet(globalBof: XlsRec, model: XlsSubstream | undefined): XlsSubstream {
 	const bof = globalBof.data.slice();
 	viewOf(bof).setUint16(2, 0x0010, true);
 	const words = (...values: number[]): Uint8Array => {

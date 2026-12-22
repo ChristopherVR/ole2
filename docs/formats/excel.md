@@ -184,9 +184,23 @@ Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arg
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
 
+## Excel 5.0/95 workbooks
+
+Edits to an Excel 5.0/95 workbook throw `biff5-read-only`. `upgradeToBiff8` first rewrites it as an Excel 97-2003 workbook:
+
+```ts
+if (document.workbook.biffVersion === 5) {
+	const lost = document.upgradeToBiff8();
+	if (lost.length) console.warn('Not in the new file:', lost);
+}
+document.sheets[0].setCell(0, 0, 'edited');
+```
+
+Kept are cells, formulas, cached results, styles, layout, page setup, names, notes, sheet protection, links to other workbooks and the document properties. The result lists what the file had and the new one does not, for example `drawings and controls`, `charts`, `filters`, `pivot tables`, `macros` or `printer settings`. A chart, dialog or macro sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded.
+
 ## Limits
 
-- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5, but not edited: edits throw `biff5-read-only`. Text is decoded with the workbook's code page. Files of Excel 4 and earlier, and encrypted files, are not read.
+- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5. They have to be [upgraded](#excel-5-0-95-workbooks) before an edit. Text is decoded with the workbook's code page. Files of Excel 4 and earlier, and encrypted files, are not read.
 - Row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.

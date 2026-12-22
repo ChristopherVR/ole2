@@ -18,6 +18,7 @@ import { addConditionalFormat, addDataValidation, removeConditionalFormat, remov
 import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { calculateWorkbook, type XlsCalculationOptions, type XlsCalculationResult } from './legacy-excel-calculate.js';
+import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { setExternalCells } from './legacy-excel-external-books.js';
 import { unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
@@ -195,9 +196,9 @@ export class XlsSheetNode {
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
   write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'adding, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Charts, pictures and pivot tables are preserved but not editable']),
  });
-/** Excel document. BIFF8 files are editable, Excel 5.0/95 files read-only. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
+/** Excel document. BIFF8 files are editable, Excel 5.0/95 files only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
 export class XlsDocument extends Ole2DocumentBase {
  get kind(): 'xls' { return 'xls'; }
  get capabilities() { return XLS_CAPABILITIES; }
@@ -321,6 +322,24 @@ export class XlsDocument extends Ole2DocumentBase {
    if (recalculate) this.#needsRecalculation = true;
   } catch (error) {
    if (error instanceof XlsFormulaError) throw new UnsupportedOle2EditError(error.message);
+   if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
+   throw error;
+  }
+ }
+ /**
+  * Rewrites an Excel 5.0/95 workbook as an Excel 97-2003 one, so that it can be edited. Returns
+  * what the new file does not have, such as drawings, charts and macros; an empty list means
+  * that everything this package reads was kept. A workbook that needs no upgrade is not changed.
+  */
+ upgradeToBiff8(): string[] {
+  if (this.#model.biffVersion === 8) return [];
+  try {
+   const { bytes, model, lost } = upgradeBiff5Workbook(this.getBytes(), this.#model);
+   this.commitBytes(bytes);
+   this.#model = model;
+   this.#needsRecalculation = true;
+   return lost;
+  } catch (error) {
    if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
    throw error;
   }
