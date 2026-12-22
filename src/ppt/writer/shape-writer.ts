@@ -82,6 +82,7 @@ export function buildClientData(
 	hyperlink: WHyperlink | undefined,
 	hyperlinks: HyperlinkCollector,
 	exObjId?: number,
+	position = -1,
 ): Uint8Array {
 	const w = new ByteWriter();
 	if (placeholderId !== undefined) {
@@ -92,7 +93,7 @@ export function buildClientData(
 		// second byte, which PowerPoint rejected outright ("Office has detected a
 		// problem with this file") for any deck with a title/body placeholder.
 		const placeholderData = new ByteWriter()
-			.i32(-1) // position: none (a slide placeholder)
+			.i32(position) // -1: none (a slide placeholder)
 			.u8(placeholderId) // placementId (PlaceholderEnum)
 			.u8(0) // size: full
 			.u16(0) // unused
@@ -119,6 +120,8 @@ export function buildShapeContainer(
 	allocator: ShapeIdAllocator,
 	hyperlinks: HyperlinkCollector,
 	inGroup = false,
+	/** Placeholder of a notes page, which the write model has no name for. */
+	placeholder?: { id: number; position: number },
 ): Uint8Array {
 	let flags = inGroup ? FSP_FLAG_CHILD : 0;
 	if (shape.flipH) {
@@ -144,9 +147,12 @@ export function buildShapeContainer(
 	}
 	parts.push(buildShapeAnchor(shape.anchor, inGroup));
 
-	if (shape.placeholderType || shape.hyperlink) {
-		const placeholderId = shape.placeholderType ? PLACEHOLDER_ID[shape.placeholderType] : undefined;
-		parts.push(buildClientData(placeholderId, shape.hyperlink, hyperlinks));
+	if (placeholder || shape.placeholderType || shape.hyperlink) {
+		const placeholderId =
+			placeholder?.id ?? (shape.placeholderType ? PLACEHOLDER_ID[shape.placeholderType] : undefined);
+		parts.push(
+			buildClientData(placeholderId, shape.hyperlink, hyperlinks, undefined, placeholder?.position),
+		);
 	}
 	if (shape.text && shape.text.paragraphs.some((p) => p.runs.some((r) => r.text.length > 0))) {
 		parts.push(buildClientTextbox(buildTextAtoms(shape.text, fonts, hyperlinks)));

@@ -75,7 +75,6 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ### PPT export
 
-- **Several slide masters** are written following `[MS-PPT]` but the consecutive ids for masters after the first have not been verified by reopening in PowerPoint. The first id is verified for single-master decks.
 - **Picture formats** are `png`, `jpg`, `emf`, `wmf` and `dib`. GIF, TIFF and SVG sources must be converted by the caller first.
 - **Media**: embedded sound is written as a playable WAV. The model has no video record, so video and non-WAV audio should be passed as their poster picture.
 - **Encryption** uses RC4 CryptoAPI, the only scheme the PPT format has.

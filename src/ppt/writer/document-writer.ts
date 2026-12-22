@@ -64,8 +64,8 @@ export function buildSlidePersistAtom(
 	return record(RT.SlidePersistAtom, data, 0, false, 0);
 }
 
-/** Build a SlideListWithText container (instance 0 = slides, 1 = masters). */
-export function buildSlideListWithText(persistAtoms: Uint8Array[], instance: 0 | 1): Uint8Array {
+/** Build a SlideListWithText container (instance 0 = slides, 1 = masters, 2 = notes). */
+export function buildSlideListWithText(persistAtoms: Uint8Array[], instance: 0 | 1 | 2): Uint8Array {
 	const data = new ByteWriter();
 	for (const atom of persistAtoms) {
 		data.bytes(atom);
@@ -147,6 +147,8 @@ export function buildDocumentContainer(input: {
 	/** Every main master's persist atom, in master order. */
 	masterPersistAtoms?: Uint8Array[];
 	slidePersistAtoms: Uint8Array[];
+	/** One entry per notes page. */
+	notesPersistAtoms?: Uint8Array[];
 	dggContainer: Uint8Array;
 	paddingBytes?: number;
 	exObjList?: Uint8Array;
@@ -176,6 +178,7 @@ export function buildDocumentContainer(input: {
 	}
 	// PowerPoint rejects a presentation whose slide list is there but empty.
 	if (input.slidePersistAtoms.length) w.bytes(buildSlideListWithText(input.slidePersistAtoms, 0));
+	if (input.notesPersistAtoms?.length) w.bytes(buildSlideListWithText(input.notesPersistAtoms, 2));
 	w.bytes(endDocumentAtom);
 	return record(RT.Document, w.toBytes(), 0, true);
 }
