@@ -3,16 +3,25 @@
 import { readPicture } from '../ppt/edit/pictures.js';
 import { presetName } from '../ppt/edit/shape-presets.js';
 import { getProp, getTextProp, PROP, setProps, setTextProp } from '../ppt/edit/shape-props.js';
-import { readCrop, writeCrop, type PptCrop } from '../ppt/edit/shape-insert.js';
+import { adjustmentProps, readAdjustments, readCrop, writeCrop, type PptCrop } from '../ppt/edit/shape-insert.js';
+import type { PptPathCommand } from '../ppt/edit/geometry.js';
+import { readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from '../ppt/edit/word-art.js';
 import { readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from '../ppt/edit/shape-format.js';
-import { objectOwner, objectType, PO } from './contents.js';
+import { isGroupObject, objectOwner, objectType, PO } from './contents.js';
 import type { ArtNode } from './escher.js';
 import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordField } from './fields.js';
 import { frameOf, pageTurn, setFrame, setRotation, setTurn, shapeType, shownAngle, type Rect } from './geometry.js';
 import { refusePub } from './refusal.js';
 import { ignoresMaster, isGroup, PAGE, pageName, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
 import { SHAPE } from './shape-fields.js';
-import { addLine, addPicture, addPresetShape, addTable, addTextBox, deleteShape, group, replacePicture, restack, setFields, ungroup, type Point } from './edit-shapes.js';
+import { addLine, addPicture, addPresetShape, addTable, addTextBox, deleteShape, group, isMergeArea, replacePicture, restack, setFields, ungroup, type Point } from './edit-shapes.js';
+import { addFreeform, addWordArt, pathOf, setPath } from './drawn-shapes.js';
+import { addFormControl, readFormControl, setFormControl, type PubFormControl, type PubFormControlChange, type PubFormControlType } from './form-controls.js';
+import { addOleObject, readOleObject, replaceObjectFile, setObjectPath, type NewOleObject, type PubEmbeddedObject } from './ole-objects.js';
+import {
+	readBorderArt, readPictureFormat, readShadow, readWrapDistances, setBorderArt, setPictureFormat, setShadow, setWrapDistances,
+	type PubBorderArt, type PubBorderArtChange, type PubPictureFormat, type PubPictureFormatChange, type PubShadow, type PubShadowChange, type PubWrapDistances,
+} from './shape-effects.js';
 import { linkFrames, unlinkFrames } from './edit-frames.js';
 import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
 import { withoutLayout } from './layout.js';
@@ -40,7 +49,12 @@ export type PubFillChange = PptFillChange;
 export type PubLine = PptLineFormat;
 export type PubLineChange = PptLineChange;
 export type PubCrop = PptCrop;
-export type PubShapeType = 'textBox' | 'shape' | 'picture' | 'line' | 'group' | 'table' | 'wordArt' | 'other';
+/** One step of a freeform outline, in points on the page. */
+export type PubPathCommand = PptPathCommand;
+export type PubWordArt = PptWordArt;
+export type PubWordArtChange = PptWordArtChange;
+/** `object` is an embedded or linked file, `mergeArea` the part of a page that a catalogue merge repeats. */
+export type PubShapeType = 'textBox' | 'shape' | 'picture' | 'line' | 'group' | 'table' | 'wordArt' | 'object' | 'formControl' | 'mergeArea' | 'other';
 export type PubWrap = 'none' | 'square' | 'tight' | 'through' | 'topAndBottom';
 export type PubWrapSide = 'both' | 'left' | 'right' | 'largest';
 export type PubVerticalAlignment = 'top' | 'middle' | 'bottom';
@@ -58,8 +72,7 @@ export interface PubPicture {
 }
 
 /** Type of a shape record, before its Publisher object is considered. */
-const ART_TYPE = { textBox: 202, wordArtFirst: 136, wordArtLast: 175 } as const;
-const WORD_ART = { text: 0xc0, font: 0xc5 } as const;
+const ART_TYPE = { textBox: 202, wordArtFirst: 136, wordArtLast: 175, freeform: 0 } as const;
 const MARGIN_PROPS = [PROP.marginLeft, PROP.marginTop, PROP.marginRight, PROP.marginBottom] as const;
 /** Margin of a text box that states none. */
 const DEFAULT_MARGINS = [91440, 45720, 91440, 45720];
@@ -95,16 +108,19 @@ export class PubShape {
 		return this.#read((found, session) => {
 			const object = objectType(session.object(this.id));
 			if (object === PO.table) return 'table';
-			if (object === PO.group || isGroup(found.unit)) return 'group';
+			if (isMergeArea(found)) return 'mergeArea';
+			if (isGroupObject(session.object(this.id)) || isGroup(found.unit)) return 'group';
+			if (object === PO.control) return 'formControl';
 			const type = shapeType(found.shape);
 			if (type >= ART_TYPE.wordArtFirst && type <= ART_TYPE.wordArtLast) return 'wordArt';
-			if (object === PO.line) return 'line';
+			if (object === PO.line) return type === ART_TYPE.freeform ? 'shape' : 'line';
 			if (object !== PO.shape) return 'other';
+			if (fieldOf(session.fields(this.id), SHAPE.ole)) return 'object';
 			if (getProp(found.shape, PROP.pictureIndex)) return 'picture';
 			return type === ART_TYPE.textBox ? 'textBox' : 'shape';
 		});
 	}
-	/** Name of the drawn form, such as `ellipse`; undefined for a free form. */
+	/** Name of the drawn form, such as `ellipse` or `freeform`; undefined for one without a name. */
 	get presetType(): string | undefined {
 		return this.#read((found) => presetName(shapeType(found.shape)));
 	}
@@ -205,7 +221,7 @@ export class PubShape {
 	get parentId(): number | undefined {
 		return this.#read((_found, session) => {
 			const owner = objectOwner(session.object(this.id))!;
-			return objectType(session.object(owner)) === PO.group ? owner : undefined;
+			return isGroupObject(session.object(owner)) ? owner : undefined;
 		});
 	}
 	/** Position in the stacking order of the page or group; 0 is at the back. */
@@ -236,8 +252,10 @@ export class PubShape {
 		});
 	}
 	#styled(what: string): void {
-		if (this.type === 'group') refusePub(`A group has no ${what}; format its shapes`);
-		if (this.type === 'table') refusePub(`Use the table cells to set the ${what} of a table`);
+		const { type } = this;
+		if (type === 'group' || type === 'mergeArea') refusePub(`A group has no ${what}; format its shapes`);
+		if (type === 'table') refusePub(`Use the table cells to set the ${what} of a table`);
+		if (type === 'formControl') refusePub(`A form control has no ${what}`);
 	}
 	/** How text of other frames flows around the shape. */
 	get wrap(): PubWrap {
@@ -258,8 +276,68 @@ export class PubShape {
 			session.quill = withoutLayout(session.quill);
 		});
 	}
+	/** Sides of the shape that text runs along. */
 	get wrapSide(): PubWrapSide {
 		return SIDES[(this.#field(SHAPE.wrapSide) ?? 0) & 255] ?? 'both';
+	}
+	set wrapSide(value: PubWrapSide) {
+		const index = SIDES.indexOf(value);
+		if (index < 0) refusePub('Unknown wrapping side');
+		this.#edit((session) => {
+			if (this.parentId !== undefined) refusePub('Text wraps around the whole group');
+			if (this.wrap !== 'square' && this.wrap !== 'tight' && this.wrap !== 'through') refusePub('Only text that runs beside a shape has a side');
+			setFields(session, this.id, (fields) => withField(fields, SHAPE.wrapSide, index ? wordField(SHAPE.wrapSide, WRAP_SET | index, FT.short) : undefined));
+			session.quill = withoutLayout(session.quill);
+		});
+	}
+	/** Room between the shape and the text around it, in points. */
+	get wrapDistances(): PubWrapDistances | 'automatic' {
+		return this.#read((found, session) => readWrapDistances(session, found));
+	}
+	set wrapDistances(value: PubWrapDistances | 'automatic') {
+		this.#edit((session, found) => {
+			setWrapDistances(session, found, value);
+			session.quill = withoutLayout(session.quill);
+		});
+	}
+	/** Undefined for a shape without a shadow. */
+	get shadow(): PubShadow | undefined {
+		return this.#read(({ shape }, session) => readShadow(shape, schemeOf(session)));
+	}
+	/** Add or change a shadow; `null` removes it. */
+	setShadow(change: PubShadowChange | null): void {
+		this.#edit((_session, { shape }) => {
+			this.#styled('shadow');
+			setShadow(shape, change);
+		});
+	}
+	/** Art drawn along the sides instead of a line. */
+	get borderArt(): PubBorderArt | undefined {
+		return this.#read((found, session) => readBorderArt(session, found, schemeOf(session)));
+	}
+	/** Draw art of `publication.borderArts` along the sides, change it, or remove it with `null`. */
+	setBorderArt(change: PubBorderArtChange | null): void {
+		this.#edit((session, found) => setBorderArt(session, found, change));
+	}
+	/** Handles of a preset shape in its own units, most of which divide its size by 21600; undefined where the preset decides. */
+	get adjustments(): readonly (number | undefined)[] {
+		return this.#read(({ shape }) => Object.freeze(readAdjustments(shape)));
+	}
+	setAdjustments(values: readonly (number | undefined)[]): void {
+		this.#edit((_session, { shape }) => {
+			if (this.type !== 'shape' && this.type !== 'wordArt') refusePub('Only drawn shapes have adjustments');
+			setProps(shape, new Map(adjustmentProps(values)));
+		});
+	}
+	/** Outline of a freeform; undefined for every other shape. */
+	get path(): readonly PubPathCommand[] | undefined {
+		const { frame } = this;
+		return this.#read(({ shape }) => pathOf(shape, frame));
+	}
+	/** Give a freeform another outline, which also sets its frame. */
+	setPath(path: readonly PubPathCommand[]): void {
+		if (!this.path) refusePub('Only a freeform has an outline of its own');
+		this.#edit((session, found) => setFrame(session, found, setPath(found.shape, path)));
 	}
 	/** Text of this frame. Linked frames share one text; `linkedShapeIds` lists them. */
 	get text(): PubText | undefined {
@@ -284,13 +362,35 @@ export class PubShape {
 	unlink(): void {
 		this.#edit((session) => unlinkFrames(session, this.id));
 	}
-	/** Text and font of WordArt, which is not part of any story. */
-	get wordArt(): { readonly text: string; readonly fontName?: string } | undefined {
-		return this.#read(({ shape }) => {
-			const text = getTextProp(shape, WORD_ART.text);
-			const fontName = getTextProp(shape, WORD_ART.font);
-			return text === undefined ? undefined : Object.freeze({ text, ...(fontName ? { fontName } : {}) });
+	/** Text and look of WordArt, which is not part of any story. */
+	get wordArt(): PubWordArt | undefined {
+		return this.#read(({ shape }) => readWordArt(shape));
+	}
+	/** Change WordArt; `setFill` and `setLine` colour its letters. */
+	setWordArt(change: PubWordArtChange): void {
+		this.#edit((_session, { shape }) => {
+			if (!readWordArt(shape)) refusePub('The shape is not WordArt');
+			writeWordArt(shape, { ...change });
 		});
+	}
+	/** The embedded or linked file behind the shape. `picture` is its preview, and `replacePicture` changes that. */
+	get object(): PubEmbeddedObject | undefined {
+		return this.#read((_found, session) => readOleObject(session, this.id));
+	}
+	/** Put another file in an embedded object. The preview stays until Publisher or `replacePicture` changes it. */
+	replaceObjectFile(data: Uint8Array, options: { readonly fileName?: string } = {}): void {
+		this.#edit((session) => replaceObjectFile(session, this.id, data, options.fileName));
+	}
+	/** Point a linked object at another file. */
+	setObjectPath(path: string): void {
+		this.#edit((session) => setObjectPath(session, this.id, path));
+	}
+	/** Settings of a control on a web form. */
+	get formControl(): PubFormControl | undefined {
+		return this.#read((_found, session) => readFormControl(session, this.id));
+	}
+	setFormControl(change: PubFormControlChange): void {
+		this.#edit((session) => setFormControl(session, this.id, change));
 	}
 	get margins(): PubMargins {
 		return this.#read(({ shape }) => {
@@ -346,6 +446,15 @@ export class PubShape {
 	replacePicture(data: Uint8Array, options: { readonly fileName?: string } = {}): void {
 		this.#edit((session, found) => replacePicture(session, found, data, fileNameOf(options.fileName)));
 	}
+	get pictureFormat(): PubPictureFormat | undefined {
+		return this.#read(({ shape }) => (getProp(shape, PROP.pictureIndex) ? readPictureFormat(shape) : undefined));
+	}
+	setPictureFormat(change: PubPictureFormatChange): void {
+		this.#edit((_session, { shape }) => {
+			if (this.type !== 'picture') refusePub('The shape does not show a picture');
+			setPictureFormat(shape, change);
+		});
+	}
 	/** Parts of the picture that are cut off, as fractions of its size. */
 	get crop(): PubCrop {
 		return this.#read(({ shape }) => readCrop(shape));
@@ -384,6 +493,10 @@ function fileNameOf(value: string | undefined): string {
 export interface PubPictureOptions extends PubRect {
 	/** Name stored with the picture. */
 	readonly fileName?: string;
+}
+export interface PubObjectOptions extends PubRect, NewOleObject {}
+export interface PubWordArtOptions extends PubRect, PubWordArtChange {
+	readonly text: string;
 }
 export interface PubTableOptions extends PubRect {
 	readonly rows: number;
@@ -488,6 +601,24 @@ export class PubPage {
 	/** `preset` is a preset name such as `rect`, `ellipse` or `rightArrow`. */
 	addShape(preset: string, frame: PubRect): PubShape {
 		return this.#add((session) => addPresetShape(session, this.id, preset, emuRect(frame)));
+	}
+	/** Draw an outline of lines and curves; it is filled when it is closed. */
+	addFreeform(path: readonly PubPathCommand[]): PubShape {
+		return this.#add((session) => addFreeform(session, this.id, path));
+	}
+	/** Text drawn as a shape. `style` is one of `pptWordArtStyles()`. */
+	addWordArt(options: PubWordArtOptions): PubShape {
+		const { x, y, width, height, ...change } = options;
+		return this.#add((session) => addWordArt(session, this.id, emuRect({ x, y, width, height }), change));
+	}
+	/** Embed a file with `data`, or link to one with `path`, behind a preview picture. */
+	addObject(options: PubObjectOptions): PubShape {
+		const { x, y, width, height, ...source } = options;
+		return this.#add((session) => addOleObject(session, this.id, emuRect({ x, y, width, height }), source));
+	}
+	/** Add a control for a publication that is saved as a web page. */
+	addFormControl(type: PubFormControlType, frame: PubRect, change: PubFormControlChange = {}): PubShape {
+		return this.#add((session) => addFormControl(session, this.id, type, emuRect(frame), change));
 	}
 	addLine(from: Point, to: Point): PubShape {
 		const point = (value: Point): Point => ({ x: toEmu(value.x), y: toEmu(value.y) });

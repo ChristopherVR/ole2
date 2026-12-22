@@ -12,12 +12,14 @@ import { atom, container } from '../ppt/edit/record-node.js';
 import { presetType } from '../ppt/edit/shape-presets.js';
 import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
 import { RT } from '../ppt/record-types.js';
-import { editObjects, childHandles, objectOwner, objectType, PO, withChildren, withFields, type PubObject } from './contents.js';
+import { editObjects, childHandles, isGroupObject, objectOwner, objectType, PO, withChildren, withFields, type PubObject } from './contents.js';
 import { ART, clientFields, clientRecord, PAGE_DRAWING, type ArtNode } from './escher.js';
 import { addStory, deleteStory } from './edit-text.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, trueField, u32, viewOf, withField, wordField, type PubField } from './fields.js';
 import { checkRect, frameOf, groupSpace, pageTurn, setFrame, setTurn, turnedBox, widenGroups, type Rect } from './geometry.js';
 import { withoutLayout } from './layout.js';
+import { objectReference } from './object-reference.js';
+import { withObjectStorage } from './object-storage.js';
 import { refusePub } from './refusal.js';
 import { DOC, handleOf, isGroup, PAGE, type PubSession, type ShapeRecord } from './session.js';
 import { SHAPE } from './shape-fields.js';
@@ -25,7 +27,7 @@ import { SHAPE } from './shape-fields.js';
 const MARGIN = 36576;
 const DECORATIONS = 2;
 /** Shape types without a preset name that this module creates. */
-const TYPE = { line: 20, picture: 1, table: 201, textBox: 202 } as const;
+export const TYPE = { line: 20, picture: 1, table: 201, textBox: 202 } as const;
 const FSP = { group: 0x01, child: 0x02, anchored: 0x200, typed: 0x800 } as const;
 const MAX_HANDLE = 0xffff;
 
@@ -55,7 +57,7 @@ export function setFields(session: PubSession, handle: number, change: (fields: 
 
 /** Children of a page or group in the Contents stream. */
 function childList(session: PubSession, owner: number): { count: number; list: number } {
-	return objectType(session.object(owner)) === PO.group
+	return isGroupObject(session.object(owner))
 		? { count: SHAPE.groupCount, list: SHAPE.group }
 		: { count: PAGE.count, list: PAGE.shapes };
 }
@@ -88,7 +90,7 @@ const inks: readonly ArtProperty[] = [
 	[513, 0x08000000],
 	...[900, 901, 902, 903].map((id): ArtProperty => [id, MARGIN]),
 ];
-const filled: readonly ArtProperty[] = [
+export const filled: readonly ArtProperty[] = [
 	[PROP.fillColor, 0x08000001],
 	[PROP.fillBackColor, 0x08000007],
 	[PROP.fillFlags, 0x100010],
@@ -102,19 +104,19 @@ const bare: readonly ArtProperty[] = [
 ];
 const EMPTY_PAIR = new Uint8Array(8);
 /** Fields that every shape object starts with. */
-const baseFields = (wrap: number | undefined): PubField[] => [
+export const baseFields = (wrap: number | undefined): PubField[] => [
 	trueField(2),
 	...(wrap === undefined ? [] : [wordField(SHAPE.wrap, wrap, FT.short)]),
 	{ id: 0x0c, type: FT.pair, data: EMPTY_PAIR },
 	{ id: 0x0d, type: FT.pair, data: EMPTY_PAIR },
 ];
-const extent = (frame: Rect): PubField[] => [
+export const extent = (frame: Rect): PubField[] => [
 	longField(SHAPE.width, Math.round(frame.width)),
 	longField(SHAPE.height, Math.round(frame.height)),
 ];
 
 /** Create the two halves of a shape and put it in front of its page. */
-function insertShape(session: PubSession, page: number, spec: NewShape): number {
+export function insertShape(session: PubSession, page: number, spec: NewShape): number {
 	const record = session.page(page);
 	if (record.kind === 'other') refusePub('The page cannot take shapes');
 	checkRect(spec.frame);
@@ -158,6 +160,10 @@ export function addFrame(session: PubSession, page: number, frame: Rect, storyId
 export function addPresetShape(session: PubSession, page: number, preset: string, frame: Rect): number {
 	const type = typeof preset === 'string' ? presetType(preset) : undefined;
 	if (type === undefined) refusePub('Unknown preset shape');
+	return addForm(session, page, type, frame);
+}
+/** A drawn form by its number, which can hold text later. */
+export function addForm(session: PubSession, page: number, type: number, frame: Rect): number {
 	return insertShape(session, page, {
 		type,
 		object: PO.shape,
@@ -357,6 +363,10 @@ export function removeObjects(session: PubSession, handles: readonly number[]): 
 		for (const handle of weakReferences(object.fields ?? []))
 			if (gone.has(handle)) refusePub(`Publisher object ${object.handle} still refers to what would be deleted`);
 	}
+	for (const handle of handles) {
+		const reference = objectReference(session, handle);
+		if (reference) session.nodes = withObjectStorage(session.nodes, reference.number, undefined);
+	}
 	session.contents = editObjects(session.contents, (map) => handles.forEach((handle) => map.delete(handle)));
 }
 
@@ -395,7 +405,7 @@ export function deleteShape(session: PubSession, handle: number): void {
 	session.shapesChanged();
 	for (const story of stories) leaveStory(session, story);
 	dropUnusedPictures(session);
-	if (objectType(session.object(owner)) !== PO.group) return;
+	if (!isGroupObject(session.object(owner))) return;
 	const rest = session.shapesOf(owner);
 	if (rest.length > 1) widenGroups(rest[0]!);
 	else if (rest.length) ungroup(session, owner);
@@ -501,9 +511,14 @@ function toTopLevel(shape: ArtNode): void {
 	shape.children![at] = clientRecord(ART.anchor, [1, 2, 3, 4].map((side) => longField(side, 0)));
 	setInfoFlags(shape, (flags) => flags & ~FSP.child);
 }
+const MERGE_AREA = 0x500;
+/** The part of a page that a catalogue merge repeats is stored as a group with a mark. */
+export const isMergeArea = (found: ShapeRecord): boolean => isGroup(found.unit) && getProp(found.shape, MERGE_AREA) !== undefined;
 export function ungroup(session: PubSession, handle: number): number[] {
 	const found = session.shape(handle);
 	if (!isGroup(found.unit) || !groupSpace(found.unit)) refusePub('The shape is not a group');
+	if (objectType(session.object(handle)) !== PO.group) refusePub('Publisher keeps this group for a design object; it cannot be broken up');
+	if (isMergeArea(found)) refusePub('The area of a catalogue merge cannot be broken up');
 	const owner = objectOwner(session.object(handle))!;
 	const members = session.shapesOf(handle);
 	const looks = members.map((shape) => ({ frame: frameOf(session, shape)!, turn: pageTurn(session, shape) }));

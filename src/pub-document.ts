@@ -10,6 +10,7 @@ import { PubPage, PubShape } from './pub/model.js';
 import { refusePub } from './pub/refusal.js';
 import { PubSession } from './pub/session.js';
 import { SHAPE } from './pub/shape-fields.js';
+import { addBorderArt, borderArtNames } from './pub/shape-effects.js';
 import { PubTextStyle } from './pub/style-model.js';
 import { PubText, type PubHost } from './pub/text-model.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
@@ -22,6 +23,9 @@ export { PubText, type PubLink, type PubParagraph, type PubTextField, type PubTe
 export type { PubLinkTarget } from './pub/edit-text.js';
 export type { PubDatePattern, PubNewField, PubPageNumberOf } from './pub/edit-fields.js';
 export { PubTextStyle } from './pub/style-model.js';
+export type { PubBorderArt, PubBorderArtChange, PubPictureFormat, PubPictureFormatChange, PubShadow, PubShadowChange, PubWrapDistances } from './pub/shape-effects.js';
+export type { NewOleObject, PubEmbeddedObject, PubObjectFile } from './pub/ole-objects.js';
+export type { PubFormControl, PubFormControlChange, PubFormControlItem, PubFormControlType } from './pub/form-controls.js';
 export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';
 export type { PubPageKind } from './pub/session.js';
@@ -158,7 +162,19 @@ export class PubDocument extends Ole2DocumentBase {
 	setColorScheme(colors: readonly (string | undefined)[], name = 'Custom'): void {
 		this.#edit((session) => setColorScheme(session, colors, name));
 	}
-	/** Objects that are kept as they are and cannot be read. */
+	/** Names of the border art stored in the publication, for `shape.setBorderArt()`. */
+	get borderArts(): readonly string[] {
+		return Object.freeze(borderArtNames(this.#session));
+	}
+	/** Store border art that repeats a WMF picture along the sides of a shape. */
+	addBorderArt(name: string, picture: Uint8Array): void {
+		this.#edit((session) => addBorderArt(session, name, picture));
+	}
+	/**
+	 * Records that are kept as they are because their fields cannot be read.
+	 * They are internal to Publisher, such as notes of its wizards; shapes and
+	 * texts are never among them.
+	 */
 	get unsupportedObjects(): readonly PubUnsupportedObject[] {
 		return Object.freeze(
 			[...this.#session.contents.objects.values()]
