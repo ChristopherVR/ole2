@@ -64,7 +64,7 @@ const MARGIN_PROPS = [PROP.marginLeft, PROP.marginTop, PROP.marginRight, PROP.ma
 /** Margin of a text box that states none. */
 const DEFAULT_MARGINS = [91440, 45720, 91440, 45720];
 /** The stored spacing is twice what Publisher shows. */
-const COLUMN_PROPS = { count: 0x8c, spacing: 0x8d } as const;
+export const COLUMN_PROPS = { count: 0x8c, spacing: 0x8d } as const;
 const WRAPS: readonly PubWrap[] = ['none', 'square', 'tight', 'through'];
 const SIDES: readonly PubWrapSide[] = ['both', 'left', 'right', 'largest'];
 const WRAP_NEITHER_SIDE = 4;

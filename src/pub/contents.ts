@@ -93,6 +93,8 @@ export const withOwner = (object: PubObject, owner: number): PubObject => ({
 export function parseContents(bytes: Uint8Array): PubContents {
 	if (bytes.length < 0x30 || bytes[0] !== 0xe8 || bytes[1] !== 0xac)
 		throw new PubFormatError('Not a Publisher Contents stream');
+	if (bytes[2] === 0x22 && bytes[3] === 0)
+		throw new PubFormatError('Publisher 98 and 2000 files are read by readPublisher98 and converted by upgradePublisher98');
 	if (bytes[2] !== 0x2c || bytes[3] !== 0) throw new PubFormatError('Unsupported Publisher Contents version');
 	const view = viewOf(bytes);
 	const directoryAt = view.getUint32(0x1a, true);

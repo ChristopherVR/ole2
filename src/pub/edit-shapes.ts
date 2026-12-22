@@ -142,13 +142,17 @@ function insertShape(session: PubSession, page: number, spec: NewShape): number 
 export function addTextBox(session: PubSession, page: number, frame: Rect, text: string): number {
 	const story = addStory(session.quill, [text]);
 	session.quill = story.quill;
+	return addFrame(session, page, frame, story.id);
+}
+/** A text box that shows a story the publication already has. */
+export function addFrame(session: PubSession, page: number, frame: Rect, storyId: number): number {
 	return insertShape(session, page, {
 		type: TYPE.textBox,
 		object: PO.shape,
 		frame,
-		storyId: story.id,
-		properties: [...bare, [PROP.textId, story.id], [133, 1], [PROP.textFlags, 0x20000]],
-		fields: [...baseFields(259), longField(SHAPE.story, story.id), ...extent(frame), longField(0xb7, 0)],
+		storyId,
+		properties: [...bare, [PROP.textId, storyId], [133, 1], [PROP.textFlags, 0x20000]],
+		fields: [...baseFields(259), longField(SHAPE.story, storyId), ...extent(frame), longField(0xb7, 0)],
 	});
 }
 export function addPresetShape(session: PubSession, page: number, preset: string, frame: Rect): number {
@@ -252,31 +256,48 @@ export function addTable(session: PubSession, page: number, spec: TableSpec): nu
 	const { rows, columns, frame, texts } = spec;
 	const story = addStory(session.quill, texts);
 	session.quill = story.quill;
+	return addStoryTable(session, page, {
+		frame,
+		storyId: story.id,
+		widths: evenly(Math.round(frame.width), columns),
+		heights: evenly(Math.round(frame.height), rows),
+		cells: Array.from({ length: rows * columns }, (_, i) => cellField(Math.floor(i / columns), i % columns)),
+	});
+}
+export interface StoryTable {
+	readonly frame: Rect;
+	readonly storyId: number;
+	readonly widths: readonly number[];
+	readonly heights: readonly number[];
+	/** Cells in the order of their texts. */
+	readonly cells: readonly PubField[];
+}
+/** A table that shows a story the publication already has. */
+export function addStoryTable(session: PubSession, page: number, { frame, storyId, widths, heights, cells: list }: StoryTable): number {
 	const cells = nextHandle(session, 1);
 	const handle = insertShape(session, page, {
 		type: TYPE.table,
 		object: PO.table,
 		frame,
-		storyId: story.id,
+		storyId,
 		properties: [
 			[PROP.marginLeft, 0], [PROP.marginTop, 0], [PROP.marginRight, 0], [PROP.marginBottom, 0],
-			[PROP.textId, story.id], [383, 0x300000], [PROP.lineFlags, 0x80000],
+			[PROP.textId, storyId], [383, 0x300000], [PROP.lineFlags, 0x80000],
 		],
 		fields: [
 			...baseFields(259),
-			longField(SHAPE.story, story.id),
+			longField(SHAPE.story, storyId),
 			trueField(0x2a),
-			longField(SHAPE.rows, rows),
-			longField(SHAPE.columns, columns),
+			longField(SHAPE.rows, heights.length),
+			longField(SHAPE.columns, widths.length),
 			longField(SHAPE.tableWidth, Math.round(frame.width)),
 			longField(SHAPE.tableHeight, Math.round(frame.height)),
 			longField(SHAPE.cells, cells, FT.own),
-			gridField(evenly(Math.round(frame.width), columns), evenly(Math.round(frame.height), rows)),
+			gridField(widths, heights),
 			longField(0x70, -3),
 			longField(0xb7, 0),
 		],
 	});
-	const list = Array.from({ length: rows * columns }, (_, i) => cellField(Math.floor(i / columns), i % columns));
 	putObjects(session, [
 		{ handle: cells, entry: entryOf(PO.tableCells, handle, 258, 1, true), fields: [wordField(1, list.length), { id: 2, type: FT.array, fields: list }] },
 	]);

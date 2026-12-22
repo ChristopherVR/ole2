@@ -28,6 +28,7 @@ export { createPpt, type CreatePptOptions } from './create-ppt.js';
 export * from './vsd-document.js';
 export * from './pub-document.js';
 export { createPub, type CreatePubOptions } from './create-pub.js';
+export { upgradePublisher98, type PubUpgradeResult } from './upgrade-pub98.js';
 export * from './pub/publisher98.js';
 export { VsdError, type VsdTransform, type VsdEndpoints, type VsdGeometry, type VsdGeometryRow, type VsdEllipseGeometry, type VsdCurveGeometry, type VsdGeometrySection } from './vsd-reader.js';
 export type { VsdNewShape, VsdPoint } from './vsd-structure.js';
