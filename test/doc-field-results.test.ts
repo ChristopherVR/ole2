@@ -1,6 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { DocDocument, createDoc, parseDoc, readDocModel } from '../src/index.js';
+
+// Word shows stored times in local time, and these files were made ten hours ahead of UTC.
+const zone = process.env.TZ;
+process.env.TZ = 'Etc/GMT-10';
+afterAll(() => {
+	if (zone === undefined) delete process.env.TZ;
+	else process.env.TZ = zone;
+});
 
 const word = (name: string) => new DocDocument(new Uint8Array(readFileSync(new URL(`./fixtures/doc/field-${name}.doc`, import.meta.url))));
 const settings = (time: string) => ({ now: new Date(`2026-12-22T${time}`), datePicture: 'yyyy-MM-dd', fileName: 'Document1' });
