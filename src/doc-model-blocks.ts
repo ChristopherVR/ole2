@@ -9,6 +9,8 @@ import type { DocFormatParagraph } from './doc-formatting.js';
 import { buildInlines } from './doc-model-inline.js';
 import type { FieldState, InlineEnv } from './doc-model-inline.js';
 import type { DocBlock, DocParagraphBlock, DocParagraphList, DocTableBlock, DocTableCellBlock } from './doc-model-types.js';
+import { listInstance, listNumber } from './doc-list-numbers.js';
+import type { ListPlace } from './doc-list-numbers.js';
 import type { DocLists } from './doc-lists.js';
 import { gridBoundaries } from './doc-tables.js';
 import type { DocTable } from './doc-tables.js';
@@ -17,6 +19,7 @@ import { DocResourceLimitError } from './ole-document-doc-pieces.js';
 export interface BlockEnv {
 	readonly inline: InlineEnv;
 	readonly lists: DocLists;
+	readonly numbers: ReadonlyMap<number, ListPlace>;
 	/** Absolute paragraph-end CP to the index of the section that paragraph ends. */
 	readonly sectionEnds: ReadonlyMap<number, number>;
 	/** Absolute CP of each story's first character, by story, to turn story-relative table CPs absolute. */
@@ -36,13 +39,13 @@ function lowerBound(paras: readonly DocFormatParagraph[], cp: number): number {
 }
 
 function listOf(env: BlockEnv, p: DocFormatParagraph): DocParagraphList | undefined {
-	const ilfo = p.props.ilfo ?? 0;
-	if (ilfo <= 0) return undefined;
+	const ilfo = listInstance(p.props.ilfo);
+	if (!ilfo) return undefined;
 	const level = Math.min(Math.max(p.props.ilvl ?? 0, 0), 8);
 	const override = env.lists.overrides.find((o) => o.ilfo === ilfo);
 	const definition = override?.definitionIndex === undefined ? undefined : env.lists.definitions[override.definitionIndex];
 	const levelDefinition = override?.levels.find((l) => l.level === level)?.definition ?? definition?.levels[level];
-	return { ilfo, level, override, definition, levelDefinition };
+	return { ilfo, level, override, definition, levelDefinition, number: listNumber(env.numbers.get(p.cpStart)) };
 }
 
 function paragraphBlock(env: BlockEnv, p: DocFormatParagraph, state: FieldState): DocParagraphBlock {

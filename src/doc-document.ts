@@ -9,6 +9,8 @@ import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
+import { listNumber, listPlaces } from './doc-list-numbers.js';
+import type { DocListNumber } from './doc-list-numbers.js';
 import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
 import type { DocVariable } from './doc-variables.js';
 import type { DocNewAutoTextOptions } from './doc-autotext.js';
@@ -79,6 +81,8 @@ export interface ParsedDocParagraph extends DocParagraph {
 	/** Formatting after defaults, style and direct exceptions. */
 	readonly format: Readonly<DocParaProps>;
 	readonly directFormat: Readonly<DocParaProps>;
+	/** The number or bullet a list paragraph shows; undefined outside lists. */
+	readonly listNumber: DocListNumber | undefined;
 	/** Absolute CP of the first character. */
 	readonly cpStart: number;
 	/** Absolute CP just past the paragraph mark. */
@@ -99,7 +103,7 @@ const DOC_CAPABILITIES = Object.freeze({
 	read: Object.freeze([
 		'paragraph-text', 'character-runs', 'direct-character-formatting', 'paragraph-style-index', 'direct-paragraph-alignment', 'compound-streams',
 		'resolved-formatting', 'stories', 'tables', 'headers-footers', 'notes', 'comments', 'text-boxes', 'fields', 'bookmarks', 'styles',
-		'form-fields', 'embedded-objects', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables',
+		'form-fields', 'embedded-objects', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables', 'list-numbers',
 	]),
 	write: Object.freeze([
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
@@ -107,11 +111,11 @@ const DOC_CAPABILITIES = Object.freeze({
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
 		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'inline-pictures', 'floating-shapes', 'text-boxes-insert-delete', 'cell-merge-split', 'comment-replies', 'note-marks', 'lists', 'styles-insert', 'fresh-document',
 		'form-fields', 'embedded-objects', 'charts', 'shape-groups', 'word-art', 'linked-text-boxes', 'table-styles', 'tracked-changes', 'record-changes', 'autotext',
-		'field-calculation', 'document-variables', 'built-in-styles',
+		'field-calculation', 'document-variables', 'built-in-styles', 'compaction',
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Fields are worked out only by updateFields. Those that need page layout, list numbers or other files keep their stored result.',
+		'Fields are worked out only by updateFields. Those that need page layout or other files keep their stored result.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
 		'A populated position table that MS-DOC reserves refuses text changes.',
 		'Drawing objects can stand in the main text, headers and footers only.',
@@ -244,6 +248,7 @@ export class DocDocument extends Ole2DocumentBase {
 			},
 			get format() { return owner.#editor.read((src) => Object.freeze({ ...range(src)[0].props })); },
 			get directFormat() { return owner.#editor.read((src) => Object.freeze(directParagraphProps(src, range(src)[0]))); },
+			get listNumber() { return owner.#editor.read((src) => listNumber(listPlaces(src.formatting).get(range(src)[0].cpStart))); },
 			get cpStart() { return owner.#editor.read((src) => range(src)[0].cpStart); },
 			get cpEnd() { return owner.#editor.read((src) => range(src)[1].cpEnd); },
 			setFormat(change: DocParagraphFormatChange) {
@@ -387,7 +392,7 @@ export class DocDocument extends Ole2DocumentBase {
 
 	/**
 	 * Work out the results of REF, DATE, TIME, SEQ, IF, formula, document property and similar fields, in the
-	 * order Word does. Fields that need page layout, other files or numbers of lists keep their result.
+	 * order Word does. Fields that need page layout or other files keep their result.
 	 */
 	updateFields(options: DocUpdateFieldOptions = {}): readonly DocFieldUpdate[] { return docHandles.updateFields(this.#editor, options); }
 	/**

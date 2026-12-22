@@ -23,6 +23,8 @@ import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
 import { compactDocument } from './doc-compact.js';
+import { listNumber, listPlaces } from './doc-list-numbers.js';
+import type { DocListNumber } from './doc-list-numbers.js';
 import { dropStorages, insertGraph, insertObject, removeObject, replaceObject, setGraph, setPreview } from './doc-edit-objects.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 import { readGraph } from './doc-graph.js';
@@ -107,6 +109,8 @@ export interface DocEditableParagraph {
 	readonly directFormat: Readonly<DocParaProps>;
 	/** Resolved character formatting of the paragraph mark. */
 	readonly markFormat: Readonly<DocCharProps>;
+	/** The number or bullet a list paragraph shows; undefined outside lists. */
+	readonly listNumber: DocListNumber | undefined;
 	/** The paragraph ends a table cell. */
 	readonly endsCell: boolean;
 	readonly runs: readonly DocEditableRun[];
@@ -590,6 +594,7 @@ export class ParagraphHandle implements DocEditableParagraph {
 	get format() { return this.#get((p) => Object.freeze({ ...p.props })); }
 	get directFormat() { return this.#get((p, src) => Object.freeze(directParagraphProps(src, p))); }
 	get markFormat() { return this.#get((p) => p.markProps); }
+	get listNumber() { return this.#get((p, src) => listNumber(listPlaces(src.formatting).get(p.cpStart))); }
 	get endsCell() { return this.#get((p) => tableRole(p) === 'cell'); }
 	get runs(): readonly DocEditableRun[] {
 		return this.#get((p, src) => Object.freeze(p.runs.filter((r) => r.cpStart < p.cpEnd - 1).map((r) => runHandle(this.#editor, src, r.cpStart, Math.min(r.cpEnd, p.cpEnd - 1), r.props))));
