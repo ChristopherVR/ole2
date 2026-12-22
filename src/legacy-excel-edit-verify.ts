@@ -20,6 +20,10 @@ export interface DeclaredChange {
 	order?: readonly (number | undefined)[];
 	/** Names may differ, or only be added after the existing ones. */
 	names?: boolean | 'added';
+	/** Cached cells of other workbooks may differ. */
+	externalCells?: boolean;
+	/** Sources of pivot tables may differ. */
+	pivots?: boolean;
 	activeSheet?: boolean;
 	/** Tab selection may differ on every sheet. */
 	views?: boolean;
@@ -44,6 +48,7 @@ const PARTS: readonly SheetPart[] = [
 	'charts',
 	'tabColor',
 	'protection',
+	'pivotTables',
 	'unsupported',
 ];
 
@@ -99,6 +104,14 @@ export function unrelatedChange(
 		if (after.numberFormats.get(id) !== code) return 'numberFormats';
 	if (before.date1904 !== after.date1904) return 'date1904';
 	if (!change.activeSheet && order[before.activeSheet] !== after.activeSheet) return 'activeSheet';
+	// Formulas can add books and sheets, but not change the known ones.
+	for (const [index, book] of (before.externalBooks ?? []).entries()) {
+		const next = after.externalBooks?.[index];
+		const known = next && { path: next.path, sheets: next.sheets.slice(0, book.sheets.length) };
+		const cells = (key: string, value: unknown): unknown =>
+			key === 'cells' && change.externalCells ? undefined : value;
+		if (JSON.stringify(known, cells) !== JSON.stringify(book, cells)) return 'externalBooks';
+	}
 	if (change.names !== true) {
 		// Hidden `_xlfn.` names are added when a formula uses a newer function.
 		const visible = (book: XlsWorkbook, moved: boolean) =>
@@ -125,6 +138,8 @@ export function unrelatedChange(
 		const allowed = change.parts?.sheet === index ? change.parts.keys : [];
 		for (const key of PARTS) {
 			if (allowed.includes(key) || (key === 'view' && change.views)) continue;
+			// A renamed sheet changes the source text too.
+			if (key === 'pivotTables' && (change.pivots || change.formulas === true)) continue;
 			// Writing a cell in an unused row adds that row's record.
 			const known = new Set(key === 'rows' && change.cells ? a.rows.map((row) => row.row) : []);
 			const rows = (list: XlsSheet['rows']) => [...list].sort((x, y) => x.row - y.row);

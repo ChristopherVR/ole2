@@ -1,0 +1,74 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { createXls, encryptOfficeDocument, parseXls, UnsupportedOle2EditError, type XlsSheetNode } from '../src/index.js';
+
+const load = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
+const png = load('doc/objects-input-a.png');
+
+/** Features that were written separately and share the workbook model. */
+describe('XLS features used together', () => {
+	it('copies a sheet with a pivot table and changes the source of the copy', () => {
+		const document = parseXls(load('xls/workbook-pivots.xls'));
+		const index = document.workbook.sheets.findIndex((sheet) => sheet.pivotTables?.length);
+		const before = document.workbook.sheets[index]!.pivotTables!;
+		document.sheets[index]!.copy('Copied');
+		const copied = parseXls(document.serialize()).workbook.sheets[index + 1]!;
+		expect(copied.name).toBe('Copied');
+		expect(copied.pivotTables).toStrictEqual(before);
+	});
+
+	it('keeps charts, pictures and visual rules when it calculates, copies and changes properties', () => {
+		const document = createXls({ sheets: ['Data', 'Report'] }), [data, report] = document.sheets as [XlsSheetNode, XlsSheetNode];
+		[3, 9, 6].forEach((value, row) => data!.setCell(row, 0, value));
+		data!.setCell(3, 0, 0);
+		data!.cell(3, 0).formula = '=SUM(A1:A3)';
+		data!.addConditionalFormat([{ firstRow: 0, lastRow: 2, firstCol: 0, lastCol: 0 }], [{ type: 'colorScale', colorScale: [{ at: { type: 'min' }, color: { rgb: 'FF0000' } }, { at: { type: 'max' }, color: { rgb: '00FF00' } }] }]);
+		report!.insertChart({ type: 'column', series: [{ values: 'Data!$A$1:$A$3' }] }, { row: 0, col: 0 });
+		report!.insertPicture(png, { row: 20, col: 0 });
+		document.documentProperties.setBuiltIn('title', 'Combined');
+		expect(document.recalculate().uncalculated).toStrictEqual([]);
+		report!.copy();
+		data!.copy();
+		const again = parseXls(document.serialize());
+		expect(again.sheets.map((sheet) => sheet.name)).toStrictEqual(['Data', 'Data (2)', 'Report', 'Report (2)']);
+		expect([0, 1].map((index) => again.sheets[index]!.cell(3, 0).value)).toStrictEqual([18, 18]);
+		expect([0, 1].map((index) => again.workbook.sheets[index]!.conditionalFormats[0]!.rules[0]!.type)).toStrictEqual(['colorScale', 'colorScale']);
+		expect([2, 3].map((index) => [again.sheets[index]!.charts.length, again.sheets[index]!.pictures.length])).toStrictEqual([[1, 1], [1, 1]]);
+		expect(again.documentProperties.builtIn.title).toBe('Combined');
+	});
+
+	it('follows names and sheets in the values of visual rules', () => {
+		const document = createXls({ sheets: ['Data', 'Other', 'Last'] }), [data] = document.sheets as [XlsSheetNode];
+		const at = (formula: string) => ({ type: 'formula' as const, formula }), color = { rgb: '336699' };
+		document.defineName('First', '=Data!$A$1');
+		document.defineName('Low', '=Data!$B$1');
+		document.defineName('High', '=Data!$B$2');
+		const range = (col: number) => [{ firstRow: 0, lastRow: 4, firstCol: col, lastCol: col }];
+		data.addConditionalFormat(range(0), [{ type: 'colorScale', colorScale: [{ at: at('Low'), color }, { at: { type: 'percentile', value: 50 }, color }, { at: at('High'), color }] }]);
+		data.addConditionalFormat(range(1), [{ type: 'dataBar', dataBar: { color, min: at('Low'), max: at('High') } }]);
+		data.addConditionalFormat(range(2), [{ type: 'iconSet', iconSet: { icons: '3Arrows', thresholds: [{ at: at('Low'), orEqual: true }, { at: at('High'), orEqual: false }] } }]);
+		const values = (sheet: number) => JSON.stringify(parseXls(document.serialize()).workbook.sheets[sheet]!.conditionalFormats).match(/"formula":"[^"]*"/gu)!.map((text) => text.slice(11, -1));
+		expect(values(0)).toStrictEqual(['Low', 'High', 'Low', 'High', 'Low', 'High']);
+		expect(() => document.removeName('Low')).toThrow('name-in-use');
+		document.removeName('First'); // moves the names behind it
+		document.sheets[1]!.remove();
+		expect(values(0)).toStrictEqual(['Low', 'High', 'Low', 'High', 'Low', 'High']);
+		data.copy();
+		expect(values(1)).toStrictEqual(['Low', 'High', 'Low', 'High', 'Low', 'High']);
+	});
+
+	it('upgrades a protected Excel 95 workbook and keeps it protected', () => {
+		const password = 'Test-Pass-1';
+		const document = parseXls(encryptOfficeDocument(load('xls/workbook-biff5.xls'), password, { scheme: 'xor' }), { password });
+		document.upgradeToBiff8();
+		document.sheets[0]!.setCell(50, 0, 'edited');
+		// Notes became comments, which are drawings; Excel rejects those under the old scheme.
+		expect(() => document.serialize()).toThrow(UnsupportedOle2EditError);
+		const saved = document.serialize({ scheme: 'rc4-cryptoapi' });
+		expect(() => parseXls(saved)).toThrow('password');
+		const again = parseXls(saved, { password });
+		expect([again.workbook.biffVersion, again.sheets[0]!.cell(50, 0).value]).toStrictEqual([8, 'edited']);
+		again.sheets[0]!.insertPicture(png, { row: 60, col: 0 });
+		expect(parseXls(again.serialize(), { password }).sheets[0]!.pictures).toHaveLength(1);
+	});
+});

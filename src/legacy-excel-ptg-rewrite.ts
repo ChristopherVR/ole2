@@ -150,13 +150,63 @@ function spans(record: XlsRec): FormulaSpan[] {
 		}
 		case 0x1051:
 			return checked([{ start: 8, length: u16(6) }]);
+		case 0x087a:
+			return checked(conditionSpans(data) ?? []);
 		default:
 			return [];
 	}
 }
 
+/**
+ * Formulas of a `CF12` rule (MS-XLS 2.4.43): its conditions, and the values of a colour scale, data bar
+ * or icon set. Undefined when the record does not have the expected layout.
+ */
+function conditionSpans(data: Uint8Array): FormulaSpan[] | undefined {
+	const view = viewOf(data);
+	const out: FormulaSpan[] = [];
+	let at = 0;
+	const u16 = (): number => {
+		at += 2;
+		return view.getUint16(at - 2, true);
+	};
+	const formula = (length: number): void => {
+		out.push({ start: at, length });
+		at += length;
+	};
+	/** `CFVO`: a formula, or a number unless it is the smallest or largest value. */
+	const value = (): void => {
+		const type = view.getUint8(at++);
+		const length = u16();
+		if (length) formula(length);
+		else if (type !== 2 && type !== 3) at += 8;
+	};
+	try {
+		at = 22 + (view.getUint32(18, true) || 2);
+		formula(view.getUint16(14, true));
+		formula(view.getUint16(16, true));
+		formula(u16());
+		at += 5; // stop flag, priority and template
+		at += 1 + view.getUint8(at);
+		const kind = data[12];
+		if (kind === 3 || kind === 4 || kind === 6) {
+			const count = kind === 4 ? 2 : view.getUint8(at + 3);
+			if (count > (kind === 3 ? 3 : 5)) return undefined;
+			at += 6;
+			if (kind === 4) at += 16; // colour
+			for (let i = 0; i < count; i++) {
+				value();
+				at += kind === 3 ? 8 : kind === 6 ? 5 : 0;
+			}
+		}
+	} catch (error) {
+		if (error instanceof RangeError) return undefined;
+		throw error;
+	}
+	return at <= data.length ? out : undefined;
+}
+
 /** Records that may hold tokens this module does not locate. */
-const OPAQUE_FORMULAS = new Set([0x005d, 0x01b6, 0x087a, 0x0879]);
+const OPAQUE_FORMULAS = new Set([0x005d, 0x01b6, 0x087a]);
 
 /**
  * Visit every token of every formula in `records`, allowing same-size changes.
@@ -178,11 +228,12 @@ export function visitFormulas(
 	return complete;
 }
 
-/** `OBJ` and `TXO` without a linked cell, list range or macro hold no tokens. */
+/** `OBJ` and `TXO` without a linked cell, list range or macro hold no tokens; those of a `CF12` are located. */
 function hasOpaqueFormula(record: XlsRec): boolean {
 	const { op, data } = record;
 	const view = viewOf(data);
 	if (op === 0x01b6) return data.length > 18;
+	if (op === 0x087a) return conditionSpans(data) === undefined;
 	if (op !== 0x005d) return true;
 	for (let at = 0; at + 4 <= data.length; ) {
 		const type = view.getUint16(at, true);

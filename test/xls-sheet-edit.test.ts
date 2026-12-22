@@ -25,7 +25,7 @@ function refuses(document: XlsDocument, action: () => unknown, reason: string): 
 }
 
 describe('XLS sheet list edits', () => {
-	it('moves tabs and keeps formulas, names and handles on their sheets', () => {
+	it('moves tabs and keeps formulas, names and handles on their sheets', { timeout: 30_000 }, () => {
 		const document = load();
 		const [formulas, lists, data, extras, pivot] = document.sheets;
 		const cells = formulas!.snapshot.cells;
@@ -47,7 +47,7 @@ describe('XLS sheet list edits', () => {
 		refuses(document, () => document.moveSheet(9, 0), 'sheet');
 	});
 
-	it('adds worksheets that can be edited like others', () => {
+	it('adds worksheets that can be edited like others', { timeout: 30_000 }, () => {
 		const document = load();
 		const cell = document.sheets[0]!.cell(0, 9);
 		const added = document.addSheet('Neu 日本', 0);

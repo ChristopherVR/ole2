@@ -112,13 +112,32 @@ export class XlsWorkbookEditor {
 		return sheet;
 	}
 
-	/** The cell table of a tab, marked for rewriting. */
-	table(tab: number): XlsCellTable {
+	/** The cell table of a tab, for reading. */
+	cells(tab: number): XlsCellTable {
 		const sheet = this.sheet(tab);
 		let table = this.#tables.get(sheet);
 		if (!table) this.#tables.set(sheet, (table = new XlsCellTable(sheet)));
-		this.#changed.add(sheet);
 		return table;
+	}
+
+	/** The cell table of a tab, marked for rewriting. */
+	table(tab: number): XlsCellTable {
+		const table = this.cells(tab);
+		this.#changed.add(this.sheet(tab));
+		return table;
+	}
+
+	/** Replace the stored result of a formula cell. Its tokens stay as they are. */
+	setResult(tab: number, item: CellItem, value: XlsCellValue): void {
+		const [main, ...attached] = item.records;
+		if (main?.op !== FORMULA || main.data.length < 22) refuse('malformed-records');
+		const text = typeof value === 'string' && value ? stringRecords(value) : [];
+		const at = attached.findIndex((record) => record.op === STRING);
+		const kept = at < 0 ? attached : attached.slice(0, at);
+		const data = new Uint8Array(main.data);
+		data.set(cachedResult(value), 6);
+		item.records = [{ op: FORMULA, data }, ...kept, ...text];
+		this.table(tab);
 	}
 
 	/** Ask Excel to recalculate every formula when the file is opened. */
@@ -465,6 +484,21 @@ function checkValue(value: XlsCellValue): XlsCellValue {
 	return normalizeXlsErrorValue(value) ?? refuse('invalid-edit');
 }
 
+/** `FormulaValue` of a cached result (MS-XLS 2.5.133). */
+function cachedResult(value: XlsCellValue): Uint8Array {
+	const out = new ByteWriter();
+	if (typeof value === 'number') return out.f64(value).done();
+	const [type, result] =
+		typeof value === 'string'
+			? [value ? 0 : 3, 0]
+			: typeof value === 'boolean'
+				? [1, value ? 1 : 0]
+				: value === null
+					? [3, 0]
+					: [2, errorCode(value.error)];
+	return out.u8(type).u8(0).u8(result).u8(0).u16(0).u16(0xffff).done();
+}
+
 /** `FORMULA` with its cached result, and the `STRING` record a text result needs. */
 function formulaRecords(
 	row: number,
@@ -473,19 +507,7 @@ function formulaRecords(
 	{ rgce, extra }: CompiledFormula,
 	value: XlsCellValue,
 ): XlsRec[] {
-	const out = new ByteWriter().u16(row).u16(col).u16(xf);
-	if (typeof value === 'number') out.f64(value);
-	else {
-		const [type, result] =
-			typeof value === 'string'
-				? [value ? 0 : 3, 0]
-				: typeof value === 'boolean'
-					? [1, value ? 1 : 0]
-					: value === null
-						? [3, 0]
-						: [2, errorCode(value.error)];
-		out.u8(type).u8(0).u8(result).u8(0).u16(0).u16(0xffff);
-	}
+	const out = new ByteWriter().u16(row).u16(col).u16(xf).bytes(cachedResult(value));
 	// fAlwaysCalc: evaluate at the next recalculation.
 	out.u16(0x0001).u32(0).u16(rgce.length).bytes(rgce).bytes(extra);
 	const formula = rec(FORMULA, out.done());

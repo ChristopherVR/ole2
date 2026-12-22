@@ -25,7 +25,7 @@ Unsupported edits return the exact input byte array; check that result before re
 
 `readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks, data validation, conditional formats and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (Excel 4 and earlier) or `'corrupt'`. For a protected file, pass the result of `decryptOfficeDocument(bytes, password)`; see [Password-protected files](./password-protection.md).
 
-It never evaluates formulas: cells carry the cached result Excel saved, and the formula text when every token is understood. Charts, pictures, shapes, pivot tables and VBA are listed in `unsupported` rather than decoded.
+Reading calculates nothing: cells carry the cached result Excel saved, and the formula text when every token is understood. `XlsDocument.recalculate(options?)` calculates the formulas of a BIFF8 document and returns `{ calculated, changed, uncalculated }`; see the [Excel guide](formats/excel.md#calculation). Charts, pictures, shapes, pivot tables and VBA are listed in `unsupported` rather than decoded.
 
 ### Numeric edits
 

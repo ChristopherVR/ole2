@@ -8,6 +8,7 @@
  */
 import { compileFormula, type FormulaScope } from './legacy-excel-formula-compile.js';
 import type { SheetSpan } from './legacy-excel-formula-parse.js';
+import { externalSheet } from './legacy-excel-external-books.js';
 import { visitFormulas } from './legacy-excel-ptg-rewrite.js';
 import {
 	ByteWriter,
@@ -132,11 +133,19 @@ export class XlsReferenceTables implements FormulaScope {
 	}
 
 	sheets(span: SheetSpan): number | undefined {
+		if (span.book !== undefined) return this.#external(span.book, span.first, span.last);
 		if (span.deleted) return this.#xti(this.#book('self'), DELETED, DELETED);
 		const first = this.tab(span.first);
 		const last = this.tab(span.last);
 		if (first < 0 || last < 0) return undefined;
 		return this.#xti(this.#book('self'), Math.min(first, last), Math.max(first, last));
+	}
+
+	#external(path: string, from: string, to: string): number {
+		const first = externalSheet(this.#globals, path, from);
+		const last = externalSheet(this.#globals, path, to);
+		const ends = [first.sheet, last.sheet];
+		return this.#xti(first.book, Math.min(...ends), Math.max(...ends));
 	}
 
 	addin(name: string): { ixti: number; index: number } {

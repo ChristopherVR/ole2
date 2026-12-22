@@ -20,8 +20,9 @@ import { isBiff5, upgradeBiff5Records } from './legacy-excel-biff5-records.js';
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
 import { readDrawings } from './legacy-excel-object-read.js';
-import { readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
+import { joinedData, readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { formulaBudgetFor } from './legacy-excel-workbook-formulas.js';
+import { isPivotRecord, readPivotTables } from './legacy-excel-pivots.js';
 import { parseSheet } from './legacy-excel-workbook-sheet.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { parseOle2 } from './ole2-parser-read.js';
@@ -80,6 +81,31 @@ function topLevelSubstreams(records: XlsRecord[]): number[] {
 	return starts;
 }
 
+function addPivotTables(
+	sheets: readonly XlsSheet[],
+	records: readonly XlsRecord[],
+	starts: readonly number[],
+	streams: (name: string) => Uint8Array | undefined,
+): void {
+	const part = (start: number): { op: number; data: Uint8Array }[] => {
+		const out: { op: number; data: Uint8Array }[] = [];
+		let depth = 0;
+		for (let i = start; i >= 0 && i < records.length; i++) {
+			const record = records[i]!;
+			if (record.opcode === 0x0809) depth++;
+			if (record.opcode === 0x000a && --depth <= 0) break;
+			if (depth === 1 && isPivotRecord(record.opcode))
+				out.push({ op: record.opcode, data: joinedData(record) });
+		}
+		return out;
+	};
+	if (!records.some((record) => record.opcode === 0x00b0)) return;
+	const tables = readPivotTables(part(0), sheets.map((sheet, i) => sheet.kind === 'worksheet' ? part(starts[i]!) : []), streams);
+	tables.forEach((list, i) => {
+		if (list.length) sheets[i]!.pivotTables = list;
+	});
+}
+
 /**
  * Read a BIFF8 or BIFF5/7 `.xls` workbook. Accepts the whole compound file or a bare
  * `Workbook` stream.
@@ -133,6 +159,13 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 			palette: globals.palette,
 		});
 
+	if (!biff5) {
+		const starts = globals.sheets.map((bound, i) => byOffset.get(bound.offset) ?? substreams[i] ?? -1);
+		addPivotTables(sheets, records, starts, (name) =>
+			streams.length ? readCompoundFileStream(bytes, ['_SX_DB_CUR', name]) : undefined,
+		);
+	}
+
 	return {
 		biffVersion: biff5 ? 5 : 8,
 		date1904: globals.date1904,
@@ -142,6 +175,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 		numberFormats: globals.numberFormats,
 		palette: globals.palette,
 		names: globals.names,
+		...(globals.externalBooks.length ? { externalBooks: globals.externalBooks } : {}),
 		activeSheet: globals.activeSheet,
 		...(globals.codepage === undefined ? {} : { codepage: globals.codepage }),
 		structureLocked: globals.structureLocked,

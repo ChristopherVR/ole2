@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-workbook-rules
  */
+import { readTop, readVisuals } from './legacy-excel-condition-visuals.js';
 import { decodeFormulaBounded, type PtgContext } from './legacy-excel-workbook-ptg.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { readRef8 } from './legacy-excel-workbook-sheet-extras.js';
@@ -19,6 +20,7 @@ import type {
 	XlsComparison,
 	XlsConditionalFormat,
 	XlsConditionalRule,
+	XlsConditionPreset,
 	XlsDataValidation,
 	XlsDifferentialStyle,
 	XlsRange,
@@ -57,6 +59,29 @@ const RULE_TYPES: Readonly<Record<number, XlsConditionalRule['type']>> = {
 	4: 'dataBar',
 	5: 'top10',
 	6: 'iconSet',
+};
+const PRESETS: Readonly<Record<number, XlsConditionPreset>> = {
+	0x07: 'uniqueValues',
+	0x08: 'containsText',
+	0x09: 'containsBlanks',
+	0x0a: 'notContainsBlanks',
+	0x0b: 'containsErrors',
+	0x0c: 'notContainsErrors',
+	0x0f: 'today',
+	0x10: 'tomorrow',
+	0x11: 'yesterday',
+	0x12: 'last7Days',
+	0x13: 'lastMonth',
+	0x14: 'nextMonth',
+	0x15: 'thisWeek',
+	0x16: 'nextWeek',
+	0x17: 'lastWeek',
+	0x18: 'thisMonth',
+	0x19: 'aboveAverage',
+	0x1a: 'belowAverage',
+	0x1b: 'duplicateValues',
+	0x1d: 'aboveOrEqualAverage',
+	0x1e: 'belowOrEqualAverage',
 };
 /** Text and work budget of all rule formulas of one sheet. */
 const MAX_CHARS = 65536;
@@ -209,12 +234,17 @@ export class SheetRules {
 		const priority = r.u16();
 		const flags = r.u8();
 		if (!rule) return;
-		if (template === 5) rule.type = 'top10';
+		const preset = PRESETS[template];
+		if (preset) rule.preset = preset;
 		rule.priority = priority;
 		rule.stopIfTrue = (flags & 0x02) !== 0;
 		if (r.u8()) {
 			const style = this.#extendedStyle(r);
 			if (style && Object.keys(style).length) rule.style = style;
+		}
+		if (template === 5) {
+			rule.type = 'top10';
+			if (r.u8() >= 3) Object.assign(rule, readTop(r));
 		}
 	}
 
@@ -228,6 +258,14 @@ export class SheetRules {
 		r.skip(r.u16());
 		rule.stopIfTrue = (r.u8() & 0x02) !== 0;
 		rule.priority = r.u16();
+		const preset = PRESETS[r.u16()];
+		if (preset) rule.preset = preset;
+		r.skip(r.u8());
+		if (type >= 3)
+			Object.assign(
+				rule,
+				readVisuals(r, type, this.palette, (rgce) => this.#formula(rgce, format.ranges)),
+			);
 		format.rules.push(rule);
 	}
 
@@ -270,7 +308,7 @@ export class SheetRules {
 				r.pos = end;
 			} else {
 				r.skip(1);
-				code = XLS_BUILTIN_FORMATS[r.u8()];
+				code = XLS_BUILTIN_FORMATS[STYLE_FORMATS[r.u8()] ?? -1];
 			}
 			if (code !== undefined && !unset(19)) style.numFmt = code;
 		}
@@ -325,6 +363,11 @@ export class SheetRules {
 	}
 }
 
+/** Built-in formats in the order `DXFNumIFmt` counts them, which is that of Excel 4. */
+const STYLE_FORMATS = [
+	0, 1, 2, 3, 4, 37, 38, 39, 40, 5, 6, 7, 8, 9, 10, 11, 48, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+	45, 47, 49, 46, 42, 41, 44, 43,
+];
 const UNDERLINES: Readonly<Record<number, XlsUnderline>> = {
 	0x00: 'none',
 	0x01: 'single',

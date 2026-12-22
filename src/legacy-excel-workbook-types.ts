@@ -10,6 +10,7 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { XlsAnchor } from './legacy-excel-anchor.js';
 import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
 
@@ -279,6 +280,15 @@ export interface XlsComment {
 	author: string;
 	text: string;
 	visible: boolean;
+	/** Runs of the text, when more than one font is used or the text is not empty. */
+	richText?: XlsTextRun[];
+	/** Position of the box, when its shape is in the drawing. */
+	anchor?: XlsAnchor;
+	fill?: XlsColor;
+	horizontal?: 'left' | 'center' | 'right' | 'justify' | 'distributed';
+	vertical?: 'top' | 'center' | 'bottom' | 'justify' | 'distributed';
+	/** The box takes the size of its text when the text is edited in Excel. */
+	autoSize?: boolean;
 }
 
 export type XlsComparison =
@@ -327,13 +337,89 @@ export interface XlsDifferentialStyle {
 	numFmt?: string;
 }
 
+/** A value that a colour, bar length or icon starts at. */
+export interface XlsConditionValue {
+	/** `percent` counts from the smallest to the largest value of the range. */
+	type: 'number' | 'min' | 'max' | 'percent' | 'percentile' | 'formula';
+	/** Not for `min`, `max` and `formula`. */
+	value?: number;
+	/** Replaces `value`; its references must be absolute. */
+	formula?: string;
+}
+
+export type XlsIconSet =
+	| '3Arrows'
+	| '3ArrowsGray'
+	| '3Flags'
+	| '3TrafficLights1'
+	| '3TrafficLights2'
+	| '3Signs'
+	| '3Symbols'
+	| '3Symbols2'
+	| '4Arrows'
+	| '4ArrowsGray'
+	| '4RedToBlack'
+	| '4Rating'
+	| '4TrafficLights'
+	| '5Arrows'
+	| '5ArrowsGray'
+	| '5Rating'
+	| '5Quarters';
+
+/** What Excel 2007 and later name a rule whose test is stored as a formula. */
+export type XlsConditionPreset =
+	| 'uniqueValues'
+	| 'duplicateValues'
+	| 'containsText'
+	| 'containsBlanks'
+	| 'notContainsBlanks'
+	| 'containsErrors'
+	| 'notContainsErrors'
+	| 'today'
+	| 'tomorrow'
+	| 'yesterday'
+	| 'last7Days'
+	| 'lastMonth'
+	| 'nextMonth'
+	| 'thisWeek'
+	| 'nextWeek'
+	| 'lastWeek'
+	| 'thisMonth'
+	| 'aboveAverage'
+	| 'belowAverage'
+	| 'aboveOrEqualAverage'
+	| 'belowOrEqualAverage';
+
 export interface XlsConditionalRule {
-	/** Colour scales, data bars and icon sets are identified but their settings are not decoded. */
 	type: 'cellIs' | 'expression' | 'colorScale' | 'dataBar' | 'top10' | 'iconSet';
 	operator?: XlsComparison;
 	formula1?: string;
 	formula2?: string;
 	style?: XlsDifferentialStyle;
+	/** Two or three points of a colour scale, lowest first. */
+	colorScale?: { at: XlsConditionValue; color: XlsColor }[];
+	dataBar?: {
+		color: XlsColor;
+		/** Values with the shortest and the longest bar; the smallest and largest when absent. */
+		min?: XlsConditionValue;
+		max?: XlsConditionValue;
+		showValue?: boolean;
+		rightToLeft?: boolean;
+		/** Bar lengths in percent of the cell (default 0 and 100). */
+		minLength?: number;
+		maxLength?: number;
+	};
+	iconSet?: {
+		icons: XlsIconSet;
+		showValue?: boolean;
+		reverse?: boolean;
+		/** Where the second and later icons start; even percentages when absent. */
+		thresholds?: { at: XlsConditionValue; orEqual?: boolean }[];
+	};
+	/** The `rank` largest cells, or smallest ones with `bottom`; a share of them with `percent`. */
+	top10?: { rank: number; percent?: boolean; bottom?: boolean };
+	/** For `expression` rules that Excel shows under a name of their own. */
+	preset?: XlsConditionPreset;
 	/** Evaluation order in the sheet, 1 first; absent in files of Excel 2003 and earlier. */
 	priority?: number;
 	stopIfTrue: boolean;
@@ -376,8 +462,78 @@ export interface XlsSheet {
 	charts: XlsChart[];
 	tabColor?: XlsColor;
 	protection?: { passwordHash?: string };
+	/** Definitions of the sheet's pivot tables, when there are any. */
+	pivotTables?: XlsPivotTable[];
 	/** Content this reader saw but does not model (charts, pictures, conditional formats, ...). */
 	unsupported: string[];
+}
+
+/** A cell value of another workbook, as Excel last read it. */
+export interface XlsExternalCell {
+	row: number;
+	col: number;
+	value: XlsCellValue;
+}
+
+export type XlsPivotFunction =
+	| 'sum'
+	| 'count'
+	| 'average'
+	| 'max'
+	| 'min'
+	| 'product'
+	| 'countNumbers'
+	| 'stdDev'
+	| 'stdDevP'
+	| 'var'
+	| 'varP';
+
+/** Where a pivot table takes its data from. `other` includes ranges in other workbooks. */
+export type XlsPivotSource =
+	| { type: 'range'; sheet: string; range: XlsRange }
+	| { type: 'name'; name: string; sheet?: string }
+	| { type: 'query' | 'consolidation' | 'other' };
+
+export interface XlsPivotField {
+	/** Header of the field in the source data. */
+	name: string;
+	/** Text shown instead of the name. */
+	caption?: string;
+	/** Whether the field is on an axis or summarized. */
+	used: boolean;
+}
+
+export interface XlsPivotValue {
+	/** Text shown for the summary, such as `Sum of Units`. */
+	name: string;
+	field: string;
+	function: XlsPivotFunction;
+}
+
+/** Definition of a pivot table. Its results are ordinary cells of the sheet. */
+export interface XlsPivotTable {
+	name: string;
+	/** Cells of the table without its page fields. */
+	range: XlsRange;
+	source: XlsPivotSource;
+	/** Excel rebuilds the table when it opens the file. */
+	refreshOnLoad: boolean;
+	fields: XlsPivotField[];
+	/** Names of the fields on each axis, from the outside in. */
+	rows: string[];
+	columns: string[];
+	pages: string[];
+	values: XlsPivotValue[];
+	/** Axis along which several values are listed. */
+	valuesAxis?: 'rows' | 'columns';
+}
+
+/** Another workbook that formulas refer to. */
+export interface XlsExternalBook {
+	/** Absolute path or URL, or a path relative to this workbook. */
+	path: string;
+	/** `cells` is absent when the file keeps no values of the sheet. */
+	sheets: { name: string; cells?: XlsExternalCell[] }[];
 }
 
 export interface XlsWorkbook {
@@ -393,6 +549,8 @@ export interface XlsWorkbook {
 	/** The effective 64-entry palette (`RRGGBB`), `PALETTE` overrides applied. */
 	palette: string[];
 	names: XlsName[];
+	/** Other workbooks that formulas refer to; absent when there are none. */
+	externalBooks?: XlsExternalBook[];
 	/** Zero-based index of the active sheet (`WINDOW1`). */
 	activeSheet: number;
 	/** `CODEPAGE`, when present. */

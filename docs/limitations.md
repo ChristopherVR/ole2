@@ -38,18 +38,22 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Excel (XLS)
 
-- Excel 5.0/95 (BIFF5/7) workbooks can be read but not edited: edits throw `biff5-read-only`. Excel 4 and earlier files throw `unsupported-version`.
-- Formulas are written but never evaluated. A new formula stores the caller's cached value or 0, and `recalculationRequired` signals stale results. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
-- Formula text cannot refer to other workbooks, use R1C1 or structured references, or go beyond 65,536 rows and 256 columns.
+- Excel 5.0/95 (BIFF5/7) workbooks can be read. Edits throw `biff5-read-only` until `upgradeToBiff8()` has rewritten the workbook as an Excel 97-2003 one. This leaves out charts, drawings, filters, pivot tables, scenarios, macros and printer settings, and returns a list of what was left out. The file cannot be saved as Excel 5.0/95 afterwards. Excel 4 and earlier files throw `unsupported-version`.
+- Setting a formula does not calculate it. It stores the caller's cached value or 0, and `recalculationRequired` signals stale results until `recalculate()` has calculated every formula. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
+- `recalculate()` keeps the stored result of a formula it cannot calculate, and of every formula that depends on it, and lists them with a reason. Not calculated are references to other workbooks for which the file keeps no values, data tables, circular references, VBA functions, computed database criteria, and these functions: `ACCRINT`, `BESSELI`, `BESSELJ`, `BESSELK`, `BESSELY`, `CUBE...`, `ODDFPRICE`, `ODDFYIELD`, `ODDLPRICE`, `ODDLYIELD`, `FORECAST.ETS`, `GETPIVOTDATA`, `INFO`, `PHONETIC`, `ASC`, `BAHTTEXT`, `WEBSERVICE`, `FILTERXML`, `RTD` and most dynamic-array functions. Workbooks set to "precision as displayed" are refused.
+- `recalculate()` follows English (United States) regional settings: decimal point, comma, English month names and the ANSI code page 1252. Dates such as `"1/2/2020"` in text need the `dateOrder` option.
+- Calculated results agree with Excel 16 except for the last digits of a number. `RATE`, `IRR`, `XIRR`, `YIELD` and the inverse distributions are solved further than Excel does and can differ from its result by up to 1 part in 10 million.
+- Formula text can refer to cells of other workbooks but not to their names, and shows only the file name of the workbook; `workbook.externalBooks` has the path. It cannot use R1C1 or structured references, or go beyond 65,536 rows and 256 columns.
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - Row heights are not fitted to new content. Sheet protection is not enforced.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
 - Sheets of a workbook with a VBA project cannot be removed. They cannot be copied either. Copying also refuses sheets with a query table, a list or form controls linked to cells, and does not copy custom views.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
-- Comments can be added, changed and removed, but the size, position and text formatting of their boxes cannot be set.
-- Data validation and conditional format formulas cannot refer to other sheets. Colour scales, data bars, icon sets and top-10 rules are identified and removable, but not decoded or written. Conditional formats cannot set a number format.
-- Shapes other than pictures and charts, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved.
+- The border, shape, pattern fills and transparency of comment boxes are preserved but cannot be set.
+- Data validation and conditional format formulas cannot refer to other sheets. New rules cannot be named presets of Excel 2007 such as "above average"; write them as `expression` rules. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
+- The definition of pivot tables is read, and `updatePivotTable` changes their source range and whether Excel refreshes them on opening. Their fields, filters and formats are preserved but cannot be changed, and their cells are not recalculated until Excel refreshes them.
+- Shapes other than pictures and charts, and VBA, are listed as unsupported rather than decoded, and are preserved.
 - Charts: trend lines, error bars, data labels, data tables, drop lines, up and down bars and 3-D settings are named in `chart.unsupported` and preserved. Bubble, radar, surface and pie-of-pie charts and combinations of chart types can be edited but not created.
 - Pictures in a group can be read and replaced, but not moved or removed on their own. Embedded objects, linked images and the cropping, rotation and colour effects of pictures cannot be created or changed. Picture sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
 - `createXls` always starts from Arial 10 and the standard palette; the default font of a new workbook cannot be chosen.

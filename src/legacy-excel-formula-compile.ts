@@ -23,6 +23,7 @@ import {
 	argumentType,
 	XLS_ADDIN_FUNCTIONS,
 	XLS_FUNCTION_SIGNATURES,
+	namedArgumentType,
 	XLS_FUTURE_FUNCTIONS,
 	type XlsArgumentType,
 } from './legacy-excel-function-signatures.js';
@@ -428,16 +429,22 @@ class Compiler {
 		if (node.args.length > 29) throw new XlsFormulaError('formula-argument-count', name);
 		const out = this.#out;
 		const macro = this.scope.macro(node.name);
+		const signature = macro === undefined ? XLS_FUTURE_FUNCTIONS.get(name) : undefined;
 		if (macro !== undefined) out.u8(0x23).u32(macro);
-		else if (XLS_FUTURE_FUNCTIONS.has(name)) out.u8(0x23).u32(this.scope.future(name));
+		else if (signature) {
+			if (node.args.length < signature.min || node.args.length > signature.max)
+				throw new XlsFormulaError('formula-argument-count', name);
+			out.u8(0x23).u32(this.scope.future(name));
+		}
 		else if (XLS_ADDIN_FUNCTIONS.has(name)) {
 			const { ixti, index } = this.scope.addin(name);
 			out.u8(0x39).u16(ixti).u16(index).u16(0);
 		} else throw new XlsFormulaError('formula-unknown-function', node.name);
-		for (const arg of node.args) {
-			const context = this.#argument('R', mode, 0);
+		node.args.forEach((arg, i) => {
+			const type = signature ? namedArgumentType(signature, i) : 'R';
+			const context = this.#argument(type, mode, 0);
 			this.#node(arg, context.mode, context.reference);
-		}
+		});
 		this.#space(node.closeWs, 4);
 		this.#space(node.ws, 0);
 		out

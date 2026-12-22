@@ -6,9 +6,13 @@
  *
  * @module legacy-excel-workbook-sheet-extras
  */
+import { readAnchor } from './legacy-excel-anchor.js';
 import { ByteReader, SegmentReader, type XlsRecord } from './legacy-excel-workbook-records.js';
+import { paletteColor } from './legacy-excel-workbook-styles.js';
 import type {
+	XlsColor,
 	XlsColumnInfo,
+	XlsComment,
 	XlsHyperlink,
 	XlsRange,
 	XlsRowInfo,
@@ -218,6 +222,89 @@ export function parseTxoText(record: XlsRecord): string {
 	const reader = new SegmentReader(record.continues);
 	const wide = (reader.u8() & 1) !== 0;
 	return reader.continuedChars(count, wide).replace(/\r\n?/g, '\n');
+}
+
+export const XLS_TEXT_ALIGNMENTS = {
+	horizontal: ['left', 'center', 'right', 'justify', undefined, undefined, 'distributed'],
+	vertical: ['top', 'center', 'bottom', 'justify', undefined, undefined, 'distributed'],
+} as const;
+
+/** Formatting runs and alignment of a `TXO`. */
+export function parseTxoFormat(
+	record: XlsRecord,
+): Partial<Pick<XlsComment, 'richText' | 'horizontal' | 'vertical'>> {
+	const r = new ByteReader(record.data);
+	const flags = r.u16();
+	r.skip(8);
+	const count = r.u16();
+	const size = r.u16();
+	const horizontal = XLS_TEXT_ALIGNMENTS.horizontal[((flags >>> 1) & 7) - 1];
+	const vertical = XLS_TEXT_ALIGNMENTS.vertical[((flags >>> 4) & 7) - 1];
+	const out: ReturnType<typeof parseTxoFormat> = {
+		...(horizontal ? { horizontal } : {}),
+		...(vertical ? { vertical } : {}),
+	};
+	if (!count || size < 16) return out;
+	// The runs are the last bytes of the continuations; the final one marks the end of the text.
+	const total = record.continues.reduce((sum, part) => sum + part.length, 0);
+	if (size > total) return out;
+	const tail = new Uint8Array(size);
+	let end = size;
+	for (let i = record.continues.length - 1; i >= 0 && end > 0; i--) {
+		const part = record.continues[i]!;
+		const used = part.subarray(Math.max(0, part.length - end));
+		end -= used.length;
+		tail.set(used, end);
+	}
+	const runs = new ByteReader(tail);
+	out.richText = [];
+	for (let i = 0; i + 1 < size >>> 3; i++) {
+		const start = runs.u16();
+		const font = runs.u16();
+		// Font index 4 does not exist in BIFF.
+		out.richText.push({ start, font: font >= 4 ? font - 1 : font });
+		runs.skip(4);
+	}
+	return out;
+}
+
+/** Position and fill of the last shape that a drawing record holds. */
+export function parseNoteShape(
+	data: Uint8Array,
+	palette: readonly string[],
+): Partial<Pick<XlsComment, 'anchor' | 'fill' | 'autoSize'>> {
+	const r = new ByteReader(data);
+	let out: ReturnType<typeof parseNoteShape> = {};
+	while (r.remaining >= 8) {
+		const head = r.u16();
+		const type = r.u16();
+		const size = r.u32();
+		if (type === 0xf004) out = {};
+		if ((head & 0x0f) === 0x0f) continue;
+		const start = r.pos;
+		if (type === 0xf010) {
+			const anchor = readAnchor(data.subarray(start, start + size));
+			if (anchor) out.anchor = anchor;
+		} else if (type === 0xf00b) {
+			for (let i = head >>> 4; i > 0 && r.remaining >= 6; i--) {
+				const property = r.u16();
+				const value = r.u32();
+				if (property === 0x00bf && value & 0x20000) out.autoSize = (value & 2) !== 0;
+				if (property === 0x0181) out.fill = shapeColor(value, palette);
+			}
+		}
+		r.pos = Math.min(start + size, data.length);
+	}
+	return out;
+}
+
+/** `OfficeArtCOLORREF`: a colour, or an index into the palette. */
+function shapeColor(value: number, palette: readonly string[]): XlsColor {
+	if (value >>> 24 === 0x08) return paletteColor(value & 0xffff, palette);
+	const rgb = [value, value >>> 8, value >>> 16];
+	return {
+		rgb: rgb.map((part) => (part & 0xff).toString(16).padStart(2, '0').toUpperCase()).join(''),
+	};
 }
 
 /** `NOTE`: comment anchor, visibility, object id and author. */

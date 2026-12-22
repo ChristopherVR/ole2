@@ -1,0 +1,581 @@
+/**
+ * Financial functions of the formula calculator. Functions for bonds with an
+ * odd first or last period are left out.
+ *
+ * @module legacy-excel-calc-finance
+ */
+import { addMonths, dateOf, days360, serialOf, yearFraction, yearLength } from './legacy-excel-calc-date-functions.js';
+import { daysInMonth } from './legacy-excel-calc-dates.js';
+import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
+import type { CalcContext } from './legacy-excel-calc-engine.js';
+import {
+	E,
+	finite,
+	isError,
+	Matrix,
+	Reference,
+	round15,
+	roundTo,
+	XlsUncalculated,
+	type Operand,
+} from './legacy-excel-calc-values.js';
+
+export const FINANCE: FunctionTable = new Map();
+const def = definer(FINANCE);
+
+const needs = (test: boolean): void => {
+	if (!test) throw E.NUM;
+};
+const div = (a: number, b: number): number => {
+	if (b === 0) throw E.DIV;
+	return finite(a / b);
+};
+const stuck = (): never => {
+	throw new XlsUncalculated('no-convergence');
+};
+
+// Payments at a constant rate.
+/** `(1 + rate)^n`. */
+const growth = (rate: number, n: number): number => {
+	if (rate === -1 && n === 0) throw E.NUM;
+	if (rate === -1 && n < 0) throw E.DIV;
+	return finite((1 + rate) ** n);
+};
+function pmt(rate: number, n: number, pv: number, fv: number, start: boolean): number {
+	needs(n !== 0);
+	needs(rate !== -1);
+	if (rate === 0) return -(pv + fv) / n;
+	const f = growth(rate, n);
+	return finite((-rate * (pv * f + fv)) / ((start ? 1 + rate : 1) * (f - 1)));
+}
+function futureValue(rate: number, n: number, payment: number, pv: number, start: boolean): number {
+	if (rate === 0) return finite(-(pv + payment * n));
+	const f = growth(rate, n);
+	return finite(-(pv * f + (payment * (start ? 1 + rate : 1) * (f - 1)) / rate));
+}
+function presentValue(rate: number, n: number, payment: number, fv: number, start: boolean): number {
+	if (rate === 0) return finite(-(fv + payment * n));
+	const f = growth(rate, n);
+	return div(-(fv + (payment * (start ? 1 + rate : 1) * (f - 1)) / rate), f);
+}
+function interest(rate: number, period: number, n: number, pv: number, fv: number, start: boolean): number {
+	needs(period >= 1 && period < n + 1 && n > 0);
+	const payment = pmt(rate, n, pv, fv, start);
+	if (start && period === 1) return 0;
+	const balance = start
+		? futureValue(rate, period - 2, payment, pv, true) - payment
+		: futureValue(rate, period - 1, payment, pv, false);
+	return finite(balance * rate);
+}
+def('PMT', 'nnnn?n?', (_, rate, n, pv, fv = 0, type = 0) => pmt(rate, n, pv, fv, type !== 0));
+def('FV', 'nnnn?n?', (_, rate, n, payment, pv = 0, type = 0) => futureValue(rate, n, payment, pv, type !== 0));
+def('PV', 'nnnn?n?', (_, rate, n, payment, fv = 0, type = 0) => presentValue(rate, n, payment, fv, type !== 0));
+def('NPER', 'nnnn?n?', (_, rate, payment, pv, fv = 0, type = 0) => {
+	needs(rate > -1);
+	if (rate === 0) {
+		needs(payment !== 0);
+		return finite(-(pv + fv) / payment);
+	}
+	const due = (payment * (type ? 1 + rate : 1)) / rate;
+	const part = (due - fv) / (due + pv);
+	needs(part > 0);
+	return finite(Math.log(part) / Math.log1p(rate));
+});
+def('IPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => interest(rate, period, n, pv, fv, type !== 0));
+def('PPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => {
+	const paid = interest(rate, period, n, pv, fv, type !== 0);
+	return finite(pmt(rate, n, pv, fv, type !== 0) - paid);
+});
+def('ISPMT', 'nnnn', (_, rate, period, n, pv) => {
+	if (n === 0) throw E.DIV;
+	return finite(pv * rate * (period / n - 1));
+});
+const cumulative = (name: string, principal: boolean): void =>
+	def(name, 'aaaaaa', (_, rate, periods, pv, from, to, type) => {
+		const [n, first, last] = [Math.trunc(periods), Math.ceil(from), Math.trunc(to)];
+		needs(rate > 0 && n > 0 && pv > 0 && first >= 1 && last >= first && last <= n && (type === 0 || type === 1));
+		if (last - first > 1e6) throw new XlsUncalculated('calculation-too-large');
+		const payment = pmt(rate, n, pv, 0, type === 1);
+		let total = 0;
+		for (let period = first; period <= last; period++) {
+			const part = interest(rate, period, n, pv, 0, type === 1);
+			total += principal ? payment - part : part;
+		}
+		return finite(total);
+	});
+cumulative('CUMIPMT', false);
+cumulative('CUMPRINC', true);
+
+/** Newton's method with the slope measured numerically and a bracketing fallback. */
+function root(f: (x: number) => number, guess: number, low: number): number | undefined {
+	let x = guess;
+	for (let i = 0; i < 100; i++) {
+		const y = f(x);
+		if (!Number.isFinite(y)) break;
+		const h = Math.max(1e-7, Math.abs(x) * 1e-7);
+		const slope = (f(x + h) - f(x - h)) / (2 * h);
+		if (!Number.isFinite(slope) || slope === 0) break;
+		const next = x - y / slope;
+		if (!(next > low)) break;
+		if (Math.abs(next - x) <= 1e-15 + 1e-14 * Math.abs(next)) return next;
+		x = next;
+	}
+	return undefined;
+}
+/** Zero closest to a guess, found by widening steps and halving. */
+function search(f: (x: number) => number, guess: number, low: number): number | undefined {
+	const zero = root(f, guess, low);
+	if (zero !== undefined) return zero;
+	let [a, b] = [guess, guess];
+	let step = 0.01;
+	const crossing = (from: number, to: number): number | undefined => {
+		let [l, h] = [from, to];
+		let [yl, yh] = [f(l), f(h)];
+		if (!Number.isFinite(yl) || !Number.isFinite(yh) || yl * yh > 0) return undefined;
+		for (let i = 0; i < 200 && h - l > 1e-16 * Math.max(1, Math.abs(l)); i++) {
+			const middle = (l + h) / 2;
+			const y = f(middle);
+			if (y === 0) return middle;
+			if (y * yl < 0) [h, yh] = [middle, y];
+			else [l, yl] = [middle, y];
+		}
+		return (l + h) / 2;
+	};
+	for (let i = 0; i < 60; i++) {
+		const [below, above] = [Math.max(low + (a - low) / 2, a - step), b + step];
+		const found = crossing(below, a) ?? crossing(b, above);
+		if (found !== undefined) return found;
+		[a, b] = [below, above];
+		step *= 1.6;
+	}
+	return undefined;
+}
+def('RATE', 'nnnn?n?n?', (_, n, payment, pv, fv = 0, type = 0, guess = 0.1) => {
+	needs(n > 0 && guess > -1);
+	const f = (rate: number): number => {
+		if (Math.abs(rate) < 1e-9) return pv + payment * n + fv + rate * n * (pv + payment * (type ? 1 : 0) + (payment * (n - 1)) / 2);
+		const power = Math.exp(n * Math.log1p(rate));
+		return pv * power + (payment * (type ? 1 + rate : 1) * (power - 1)) / rate + fv;
+	};
+	const found = search(f, guess, -1);
+	if (found === undefined) return stuck();
+	return finite(Math.abs(found) < 1e-14 ? 0 : found);
+});
+
+// Cash flows.
+def('NPV', 'nr*', (c, rate, ...flows: Operand[]) => {
+	const values = c.numbers(flows);
+	if (!values.length) throw E.VALUE;
+	if (rate === -1) throw E.DIV;
+	let total = 0;
+	for (let i = values.length - 1; i >= 0; i--) total = (total + values[i]!) / (1 + rate);
+	return finite(total);
+});
+const mixed = (values: readonly number[]): boolean => values.some((v) => v > 0) && values.some((v) => v < 0);
+def('IRR', 'rn?', (c, flows: Operand, guess = 0.1) => {
+	const values = c.numbers([flows]);
+	needs(mixed(values) && guess > -1);
+	const f = (rate: number): number => {
+		let total = 0;
+		for (let i = values.length - 1; i >= 0; i--) total = total / (1 + rate) + values[i]!;
+		return total;
+	};
+	const found = search(f, guess, -1);
+	return found === undefined ? stuck() : finite(found);
+});
+def('MIRR', 'rnn', (c, flows: Operand, finance, reinvest) => {
+	const values = c.numbers([flows]);
+	if (!mixed(values)) throw E.DIV;
+	needs(finance >= -1 && reinvest > -1);
+	const n = values.length;
+	let [up, down] = [0, 0];
+	values.forEach((value, i) => {
+		if (value > 0) up += value * (1 + reinvest) ** (n - 1 - i);
+		else down += value / (1 + finance) ** i;
+	});
+	return finite((up / -down) ** (1 / (n - 1)) - 1);
+});
+/** Flows and their distance in years from the first date. */
+function dated(c: CalcContext, flows: Operand, dates: Operand): { values: number[]; years: number[] } {
+	const list = (operand: Operand): number[] =>
+		c.matrix(operand).data.map((value) => {
+			if (isError(value)) throw value;
+			if (typeof value === 'boolean' || typeof value === 'string') throw E.VALUE;
+			return value ?? 0;
+		});
+	const values = list(flows);
+	const days = list(dates).map(Math.floor);
+	needs(values.length === days.length);
+	for (const day of days) {
+		dateOf(c, day);
+		needs(day >= days[0]!);
+	}
+	return { values, years: days.map((day) => (day - days[0]!) / 365) };
+}
+const present = (values: readonly number[], years: readonly number[], rate: number): number =>
+	values.reduce((total, value, i) => total + value / (1 + rate) ** years[i]!, 0);
+def('XNPV', 'arr', (c, rate, flows: Operand, dates: Operand) => {
+	const { values, years } = dated(c, flows, dates);
+	needs(rate > 0);
+	return finite(present(values, years, rate));
+});
+def('XIRR', 'rra?', (c, flows: Operand, dates: Operand, guess = 0.1) => {
+	const { values, years } = dated(c, flows, dates);
+	needs(mixed(values) && guess > -1);
+	const found = search((rate) => present(values, years, rate), guess, -1);
+	return found === undefined ? stuck() : finite(found);
+});
+def('FVSCHEDULE', 'ar', (c, principal, rates: Operand) => {
+	let total = principal;
+	const add = (value: unknown): void => {
+		if (isError(value)) throw value;
+		if (value === null) return;
+		if (typeof value !== 'number') throw E.VALUE;
+		total *= 1 + value;
+	};
+	if (rates instanceof Matrix || rates instanceof Reference) c.each(rates, add);
+	else add(rates);
+	return finite(total);
+});
+def('EFFECT', 'aa', (_, nominal, periods) => {
+	const n = Math.trunc(periods);
+	needs(nominal > 0 && n >= 1);
+	return finite((1 + nominal / n) ** n - 1);
+});
+def('NOMINAL', 'aa', (_, effective, periods) => {
+	const n = Math.trunc(periods);
+	needs(effective > 0 && n >= 1);
+	return finite(((1 + effective) ** (1 / n) - 1) * n);
+});
+def('RRI', 'nnn', (_, n, pv, fv) => {
+	needs(n > 0 && pv !== 0 && fv / pv >= 0);
+	return finite((fv / pv) ** (1 / n) - 1);
+});
+def('PDURATION', 'nnn', (_, rate, pv, fv) => {
+	needs(rate > 0 && pv > 0 && fv > 0);
+	return finite(Math.log(fv / pv) / Math.log1p(rate));
+});
+const dollar = (names: string, back: boolean): void =>
+	def(names, 'aa', (_, value, fractionArg) => {
+		const fraction = Math.trunc(fractionArg);
+		needs(fraction >= 0);
+		if (fraction === 0) throw E.DIV;
+		const scale = 10 ** Math.ceil(Math.log10(fraction));
+		const whole = Math.trunc(value);
+		const rest = value - whole;
+		return finite(whole + (back ? (rest * fraction) / scale : (rest * scale) / fraction));
+	});
+dollar('DOLLARDE', false);
+dollar('DOLLARFR', true);
+
+// Depreciation.
+def('SLN', 'nnn', (_, cost, salvage, life) => div(cost - salvage, life));
+def('SYD', 'nnnn', (_, cost, salvage, life, period) => {
+	needs(life > 0 && period > 0 && period <= life);
+	return finite(((cost - salvage) * (life - period + 1) * 2) / (life * (life + 1)));
+});
+def('DB', 'nnnnn?', (_, cost, salvage, lifeArg, periodArg, monthArg = 12) => {
+	const [life, period, month] = [Math.trunc(lifeArg), Math.trunc(periodArg), Math.trunc(monthArg)];
+	needs(cost >= 0 && salvage >= 0 && life > 0 && period > 0 && month >= 1 && month <= 12 && period <= life + (month < 12 ? 1 : 0));
+	if (cost === 0) return 0;
+	if (period > 1e5) throw new XlsUncalculated('calculation-too-large');
+	const rate = roundTo(1 - (salvage / cost) ** (1 / life), 3);
+	const first = (cost * rate * month) / 12;
+	if (period === 1) return finite(first);
+	let total = first;
+	for (let i = 2; i < Math.min(period, life + 1); i++) total += (cost - total) * rate;
+	if (period === life + 1) return finite(((cost - total) * rate * (12 - month)) / 12);
+	return finite((cost - total) * rate);
+});
+/** Declining balance over one period. */
+function declining(cost: number, salvage: number, life: number, period: number, factor: number): number {
+	const rate = Math.min(1, factor / life);
+	const before = rate >= 1 ? (period === 1 ? cost : 0) : cost * (1 - rate) ** (period - 1);
+	const after = rate >= 1 ? 0 : cost * (1 - rate) ** period;
+	return Math.max(0, before - Math.max(after, salvage));
+}
+def('DDB', 'nnnnn?', (_, cost, salvage, life, period, factor = 2) => {
+	needs(cost >= 0 && salvage >= 0 && life > 0 && period > 0 && period <= life && factor > 0);
+	return finite(declining(cost, salvage, life, Math.max(period, 1), factor));
+});
+/** Depreciation up to a moment, switching to the straight line when that is more. */
+function variable(cost: number, salvage: number, life: number, left: number, moment: number, factor: number): number {
+	const whole = Math.ceil(moment);
+	if (whole > 1e6) throw new XlsUncalculated('calculation-too-large');
+	let total = 0;
+	let line = 0;
+	let rest = cost - salvage;
+	let straight = false;
+	for (let i = 1; i <= whole; i++) {
+		let part: number;
+		if (straight) part = line;
+		else {
+			const balance = declining(cost, salvage, life, i, factor);
+			line = rest / (left - (i - 1));
+			// Compared with the full rate, even where the salvage value cuts it short.
+			if (line > declining(cost, 0, life, i, factor)) {
+				part = line;
+				straight = true;
+			} else {
+				part = balance;
+				rest -= balance;
+			}
+		}
+		if (i === whole) part *= moment + 1 - whole;
+		total += part;
+	}
+	return total;
+}
+def('VDB', 'nnnnnn?x?', (c, cost, salvage, life, start, end, factor = 2, plain = false) => {
+	needs(cost >= 0 && salvage >= 0 && life > 0 && start >= 0 && end >= start && end <= life && factor > 0);
+	if (salvage > cost) throw new XlsUncalculated('salvage-above-cost');
+	const [from, to] = [Math.floor(start), Math.ceil(end)];
+	if (c.number(plain) !== 0) {
+		let total = 0;
+		if (to - from > 1e6) throw new XlsUncalculated('calculation-too-large');
+		for (let i = from + 1; i <= to; i++) {
+			let part = declining(cost, salvage, life, i, factor);
+			if (i === from + 1) part *= Math.min(end, from + 1) - start;
+			else if (i === to) part *= end + 1 - to;
+			total += part;
+		}
+		return finite(total);
+	}
+	// A part from the middle starts over with what is left of cost and life.
+	const spent = variable(cost, salvage, life, life, start, factor);
+	return finite(variable(cost - spent, salvage, life, life - start, end - start, factor));
+});
+def('AMORLINC', 'aaaaaaa?', (c, cost, bought, first, salvage, periodArg, rate, basis = 0) => {
+	const period = Math.trunc(periodArg);
+	needs(cost > 0 && salvage >= 0 && salvage < cost && period >= 0 && rate > 0 && bought <= first);
+	needs(Math.trunc(basis) !== 2);
+	const whole = cost * rate;
+	const start = yearFraction(c, bought, first, basis) * rate * cost;
+	const full = Math.trunc((cost - salvage - start) / whole);
+	if (period === 0) return finite(start);
+	if (period <= full) return finite(whole);
+	return period === full + 1 ? finite(cost - salvage - whole * full - start) : 0;
+});
+def('AMORDEGRC', 'aaaaaaa?', (c, cost, bought, first, salvage, periodArg, rate, basis = 0) => {
+	const period = Math.trunc(periodArg);
+	needs(cost > 0 && salvage >= 0 && salvage < cost && period >= 0 && rate > 0 && bought <= first);
+	needs(Math.trunc(basis) !== 2);
+	const life = round15(1 / rate);
+	needs(life > 2);
+	const speed = rate * (life <= 4 ? 1.5 : life <= 6 ? 2 : 2.5);
+	const periods = Math.ceil(life);
+	let part = roundTo(yearFraction(c, bought, first, basis) * speed * cost, 0);
+	let left = cost;
+	for (let i = 1; i <= period; i++) {
+		left -= part;
+		if (i >= periods || left <= salvage) return 0;
+		// The last two periods share what is left.
+		part = i === periods - 2 ? left / 2 : i === periods - 1 ? left : speed * left;
+	}
+	return roundTo(part, 0);
+});
+
+// Securities. Day counts: 0 US 30/360, 1 actual, 2 actual/360, 3 actual/365, 4 European 30/360.
+const basisOf = (basis: number): number => {
+	const kind = Math.trunc(basis);
+	needs(kind >= 0 && kind <= 4);
+	return kind;
+};
+const frequencyOf = (value: number): number => {
+	const frequency = Math.trunc(value);
+	needs(frequency === 1 || frequency === 2 || frequency === 4);
+	return frequency;
+};
+function daysBetween(c: CalcContext, a: number, b: number, basis: number): number {
+	if (basis === 0 || basis === 4) return days360(dateOf(c, a), dateOf(c, b), basis === 4, true);
+	return b - a;
+}
+interface Coupons {
+	settle: number;
+	maturity: number;
+	previous: number;
+	next: number;
+	/** Coupons still to come. */
+	count: number;
+	/** Days since the previous coupon, in the period, and to the next. */
+	passed: number;
+	period: number;
+	left: number;
+}
+function coupons(c: CalcContext, settleArg: number, maturityArg: number, frequency: number, basis: number, ends = true): Coupons {
+	const [settle, maturity] = [Math.floor(settleArg), Math.floor(maturityArg)];
+	const end = dateOf(c, maturity);
+	const start = dateOf(c, settle);
+	needs(settle < maturity);
+	const step = 12 / frequency;
+	const last = ends && end.day === daysInMonth(end.year, end.month);
+	const at = (index: number): number => {
+		const month = end.year * 12 + end.month - 1 - index * step;
+		const [y, m] = [Math.floor(month / 12), (month % 12) + 1];
+		return serialOf(c, y, m, last ? daysInMonth(y, m) : Math.min(end.day, daysInMonth(y, m)));
+	};
+	let count = Math.max(0, Math.floor(((end.year - start.year) * 12 + end.month - start.month) / step) - 1);
+	while (at(count) > settle) count++;
+	const [previous, next] = [at(count), at(count - 1)];
+	const period = basis === 1 ? next - previous : basis === 3 ? 365 / frequency : 360 / frequency;
+	const passed = daysBetween(c, previous, settle, basis);
+	const left = basis === 0 || basis === 4 ? period - passed : next - settle;
+	return { settle, maturity, previous, next, count, passed, period, left };
+}
+const coupon = (name: string, pick: (found: Coupons) => number): void =>
+	def(name, 'aaaa?', (c, settle, maturity, frequency, basis = 0) =>
+		finite(pick(coupons(c, settle, maturity, frequencyOf(frequency), basisOf(basis)))),
+	);
+coupon('COUPPCD', (found) => found.previous);
+coupon('COUPNCD', (found) => found.next);
+coupon('COUPNUM', (found) => found.count);
+coupon('COUPDAYBS', (found) => found.passed);
+def('COUPDAYS', 'aaaa?', (c, settle, maturity, frequency, basis = 0) => {
+	const found = coupons(c, settle, maturity, frequencyOf(frequency), basisOf(basis));
+	if (Math.trunc(basis) !== 1) return found.period;
+	// A coupon on the day itself starts the period; otherwise a month's last day is not followed.
+	if (found.previous === found.settle) return addMonths(c, found.settle, 12 / Math.trunc(frequency)) - found.settle;
+	return coupons(c, settle, maturity, frequencyOf(frequency), 1, false).period;
+});
+def('COUPDAYSNC', 'aaaa?', (c, settle, maturity, frequency, basis = 0) => {
+	const found = coupons(c, settle, maturity, frequencyOf(frequency), basisOf(basis));
+	return Math.trunc(basis) === 4 ? daysBetween(c, found.settle, found.next, 4) : found.left;
+});
+
+function price(found: Coupons, rate: number, yld: number, redemption: number, frequency: number): number {
+	const { count, passed, period } = found;
+	const part = (100 * rate) / frequency;
+	const ahead = (period - passed) / period;
+	if (count === 1) return (redemption + part) / (1 + (ahead * yld) / frequency) - (part * passed) / period;
+	const discount = 1 + yld / frequency;
+	let total = redemption / discount ** (count - 1 + ahead);
+	for (let k = 0; k < count; k++) total += part / discount ** (k + ahead);
+	return total - (part * passed) / period;
+}
+def('PRICE', 'aaaaaaa?', (c, settle, maturity, rate, yld, redemption, freq, basis = 0) => {
+	const frequency = frequencyOf(freq);
+	needs(rate >= 0 && yld >= 0 && redemption > 0);
+	return finite(price(coupons(c, settle, maturity, frequency, basisOf(basis)), rate, yld, redemption, frequency));
+});
+def('YIELD', 'aaaaaaa?', (c, settle, maturity, rate, cost, redemption, freq, basis = 0) => {
+	const frequency = frequencyOf(freq);
+	needs(rate >= 0 && cost > 0 && redemption > 0);
+	let found = coupons(c, settle, maturity, frequency, basisOf(basis));
+	if (found.count === 1) {
+		// Within the last period every actual count works like actual/actual.
+		const kind = Math.trunc(basis);
+		if (kind === 2 || kind === 3) found = coupons(c, settle, maturity, frequency, 1);
+		const left = kind === 0 ? daysBetween(c, found.settle, found.next, 0) : found.period - found.passed;
+		const part = (100 * rate) / frequency;
+		const paid = cost + (part * found.passed) / found.period;
+		return finite((((redemption + part - paid) / paid) * frequency * found.period) / left);
+	}
+	const zero = search((yld) => price(found, rate, yld, redemption, frequency) - cost, Math.max(rate, 0.01), -frequency);
+	return zero === undefined ? stuck() : finite(zero);
+});
+function duration(c: CalcContext, args: readonly number[]): { years: number; yld: number; frequency: number } {
+	const [settle, maturity, rate, yld, freq, basis = 0] = args as [number, number, number, number, number, number?];
+	const frequency = frequencyOf(freq);
+	needs(rate >= 0 && yld >= 0);
+	const { count, passed, period } = coupons(c, settle, maturity, frequency, basisOf(basis));
+	const ahead = (period - passed) / period;
+	const part = (100 * rate) / frequency;
+	const discount = 1 + yld / frequency;
+	let [weighted, total] = [0, 0];
+	for (let k = 0; k < count; k++) {
+		const value = (part + (k === count - 1 ? 100 : 0)) / discount ** (k + ahead);
+		weighted += (k + ahead) * value;
+		total += value;
+	}
+	return { years: finite(weighted / total / frequency), yld, frequency };
+}
+def('DURATION', 'aaaaaa?', (c, ...args) => duration(c, args).years);
+def('MDURATION', 'aaaaaa?', (c, ...args) => {
+	const { years, yld, frequency } = duration(c, args);
+	return finite(years / (1 + yld / frequency));
+});
+
+/** Years from issue to maturity, to settlement, and between those, on the count of the first two. */
+function matured(c: CalcContext, issue: number, settle: number, maturity: number, basisArg: number) {
+	const basis = basisOf(basisArg);
+	needs(Math.floor(settle) < Math.floor(maturity) && Math.floor(issue) < Math.floor(settle));
+	if (basis !== 1) {
+		const all = yearFraction(c, issue, maturity, basis);
+		const held = yearFraction(c, issue, settle, basis);
+		return { all, held, left: all - held };
+	}
+	const [from, middle, to] = [Math.floor(issue), Math.floor(settle), Math.floor(maturity)];
+	const year = yearLength(c, from, middle);
+	return { all: (to - from) / year, held: (middle - from) / year, left: (to - middle) / year };
+}
+/** Two dates in order and the fraction of a year between them. */
+function span(c: CalcContext, from: number, to: number, basis: number): number {
+	needs(Math.floor(from) < Math.floor(to));
+	return yearFraction(c, from, to, basisOf(basis));
+}
+def('DISC', 'aaaaa?', (c, settle, maturity, cost, redemption, basis = 0) => {
+	needs(cost > 0 && redemption > 0);
+	return finite((redemption - cost) / redemption / span(c, settle, maturity, basis));
+});
+def('INTRATE', 'aaaaa?', (c, settle, maturity, invested, redemption, basis = 0) => {
+	needs(invested > 0 && redemption > 0);
+	return finite((redemption - invested) / invested / span(c, settle, maturity, basis));
+});
+def('RECEIVED', 'aaaaa?', (c, settle, maturity, invested, discount, basis = 0) => {
+	needs(invested > 0 && discount > 0);
+	const rest = 1 - discount * span(c, settle, maturity, basis);
+	needs(rest > 0);
+	return finite(invested / rest);
+});
+def('PRICEDISC', 'aaaaa?', (c, settle, maturity, discount, redemption, basis = 0) => {
+	needs(discount > 0 && redemption > 0);
+	return finite(redemption - discount * redemption * span(c, settle, maturity, basis));
+});
+def('YIELDDISC', 'aaaaa?', (c, settle, maturity, cost, redemption, basis = 0) => {
+	needs(cost > 0 && redemption > 0);
+	return finite((redemption / cost - 1) / span(c, settle, maturity, basis));
+});
+def('PRICEMAT', 'aaaaaa?', (c, settle, maturity, issue, rate, yld, basis = 0) => {
+	needs(rate >= 0 && yld >= 0);
+	const { all, held, left } = matured(c, issue, settle, maturity, basis);
+	return finite((100 + all * rate * 100) / (1 + left * yld) - held * rate * 100);
+});
+def('YIELDMAT', 'aaaaaa?', (c, settle, maturity, issue, rate, cost, basis = 0) => {
+	needs(rate >= 0 && cost > 0);
+	const { all, held, left } = matured(c, issue, settle, maturity, basis);
+	return finite(((1 + all * rate) / (cost / 100 + held * rate) - 1) / left);
+});
+def('ACCRINTM', 'aaaaa?', (c, issue, settle, rate, par = 1000, basis = 0) => {
+	needs(rate > 0 && par > 0);
+	return finite(par * rate * span(c, issue, settle, basis));
+});
+/** Days of a bill, at most a year. */
+function bill(c: CalcContext, settle: number, maturity: number): number {
+	const [from, to] = [Math.floor(settle), Math.floor(maturity)];
+	dateOf(c, from);
+	dateOf(c, to);
+	needs(from < to && to <= addMonths(c, from, 12));
+	return to - from;
+}
+def('TBILLPRICE', 'aaa', (c, settle, maturity, discount) => {
+	const days = bill(c, settle, maturity);
+	needs(discount > 0);
+	const value = 100 * (1 - (discount * days) / 360);
+	needs(value >= 0);
+	return finite(value);
+});
+def('TBILLYIELD', 'aaa', (c, settle, maturity, cost) => {
+	const days = bill(c, settle, maturity);
+	needs(cost > 0);
+	return finite(((100 - cost) / cost) * (360 / days));
+});
+def('TBILLEQ', 'aaa', (c, settle, maturity, discount) => {
+	const days = bill(c, settle, maturity);
+	needs(discount > 0);
+	if (days <= 182) return finite((365 * discount) / (360 - discount * days));
+	const cost = (100 - (discount * 100 * days) / 360) / 100;
+	needs(cost > 0);
+	const year = days === 366 ? 366 : 365;
+	const part = days / year;
+	return finite((-2 * part + 2 * Math.sqrt(part ** 2 - (2 * part - 1) * (1 - 1 / cost))) / (2 * part - 1));
+});

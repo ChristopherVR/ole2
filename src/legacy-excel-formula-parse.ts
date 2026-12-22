@@ -42,6 +42,8 @@ export interface CellPoint {
 export interface SheetSpan {
 	first: string;
 	last: string;
+	/** Path of another workbook. */
+	book?: string;
 	deleted?: boolean;
 }
 
@@ -260,13 +262,13 @@ class Parser {
 		if (rows) return { ws, type: 'ref', ...rows };
 		if (/[0-9.]/.test(char)) return { ws, type: 'number', value: this.#number() };
 		if (char === '#') return { ws, ...this.#errorOrDeleted() };
-		if (char === '[') throw new XlsFormulaError('formula-external-reference');
 		const sheets = this.#sheets();
 		if (sheets) {
 			if (this.#take('#REF!')) return { ws, type: 'refError', sheets };
 			const ref = this.#rowSpan() ?? this.#cells();
 			if (ref) return { ws, type: 'ref', ...ref, sheets };
 			const name = this.#identifier();
+			if (sheets.book !== undefined) throw new XlsFormulaError('formula-external-reference');
 			if (!name || sheets.first !== sheets.last) this.#fail();
 			return { ws, type: 'name', name, sheet: sheets.first };
 		}
@@ -407,10 +409,17 @@ class Parser {
 				this.#at++;
 			}
 			if (!this.#take('!')) this.#fail();
-			if (name.includes('[')) throw new XlsFormulaError('formula-external-reference');
+			if (name.includes('[')) return this.#external(name);
 			const [first = '', last = first, extra] = name.split(':');
 			if (extra !== undefined) this.#fail();
 			return { first, last };
+		}
+		if (this.text[this.#at] === '[') {
+			const end = this.text.indexOf('!', this.#at);
+			const name = this.text.slice(this.#at, end);
+			if (end < 0 || /['"\s(){},;]/.test(name)) this.#fail();
+			this.#at = end + 1;
+			return this.#external(name);
 		}
 		const match = /^([^\s'!:()[\]{}"#,;+\-*/^&=<>%]+)(?::([^\s'!:()[\]{}"#,;+\-*/^&=<>%]+))?!/.exec(
 			this.text.slice(this.#at, this.#at + 80),
@@ -421,6 +430,14 @@ class Parser {
 		}
 		this.#at += match[0].length;
 		return { first: match[1]!, last: match[2] ?? match[1]! };
+	}
+
+	/** `path[Book.xls]Sheet` or `path[Book.xls]First:Last`. */
+	#external(text: string): SheetSpan {
+		const match = /^([^[\]]*)\[([^[\]]+)\]([^[\]:]+)(?::([^[\]:]+))?$/.exec(text);
+		if (!match) throw new XlsFormulaError('formula-external-reference');
+		const [, folder, file, first, last = first] = match;
+		return { first: first!, last: last!, book: folder! + file! };
 	}
 
 	#boundary(): boolean {

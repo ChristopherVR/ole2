@@ -58,9 +58,47 @@ Edits first try the smallest possible change to the stored bytes. Where that is 
 
 Formula text uses English function names, commas and A1 references, as Excel's `Formula` property does. The leading `=` is optional. Supported are all operators, unions and intersections, references to other sheets of the workbook, defined names, array constants, all built-in BIFF8 functions, the Analysis ToolPak functions, and later functions such as `IFERROR` or `NORM.DIST` through hidden `_xlfn.` names.
 
-Formulas are never evaluated. A formula without a supplied value stores 0. `document.recalculationRequired` reports that saved results may be stale. Files whose cells were written by the general path are marked so that Excel recalculates them on opening. The byte-minimal path leaves that mark alone; call `document.requestRecalculation()` to set it.
+Setting a formula does not calculate it. A formula without a supplied value stores 0. `document.recalculationRequired` reports that saved results may be stale. Files whose cells were written by the general path are marked so that Excel recalculates them on opening. The byte-minimal path leaves that mark alone; call `document.requestRecalculation()` to set it.
 
-Refused with a `formula` reason: unknown functions, names or sheets, external workbook references, R1C1 and structured references, rows or columns outside 65,536 × 256.
+A formula can refer to another workbook as `[Book.xls]Sheet1!A1`, with a folder or URL in front of the bracket if it is not in the same folder: `'C:\data\[Book.xls]My sheet'!A1`. The file keeps the values that Excel last read from there. `workbook.externalBooks` lists them, and `setExternalCells` replaces them:
+
+```ts
+sheet.setFormula(0, 0, "'[Prices.xls]List'!B2*2");
+document.setExternalCells('Prices.xls', 'List', [{ row: 1, col: 1, value: 2.5 }]);
+```
+
+Without stored values, Excel shows `#REF!` until the user updates the links. This package never opens the other workbook.
+
+Refused with a `formula` reason: unknown functions, names or sheets, names of another workbook, R1C1 and structured references, rows or columns outside 65,536 × 256.
+
+## Calculation
+
+`document.recalculate()` calculates every formula and stores the results, so that readers that do not calculate show current values:
+
+```ts
+const sheet = document.sheets[0];
+sheet.setCells([
+  { row: 0, col: 0, value: 1200 },
+  { row: 0, col: 1, formula: 'ROUND(A1*1.21,2)' },
+  { row: 1, col: 1, formula: 'TEXT(TODAY(),"d mmm yyyy")' },
+]);
+const { calculated, changed, uncalculated } = document.recalculate({ now: new Date(2026, 0, 5) });
+sheet.cell(0, 1).value; // 1452
+sheet.cell(1, 1).value; // '5 Jan 2026'
+```
+
+It knows about 450 functions: nearly all built-in functions, the Analysis ToolPak and most later functions that a `.xls` file can hold. Array formulas, shared formulas, defined names, 3-D references and both date systems are followed.
+
+A formula that cannot be calculated keeps its stored result, and so does every formula that depends on it. `uncalculated` lists each of them with its `sheet`, `row`, `col` and a `reason` such as `function-not-supported: CUBEVALUE`, `circular-reference` or `depends-on-uncalculated-cell`. `document.recalculationRequired` becomes false only when the list is empty.
+
+Options, all optional:
+
+- `now`: the time that `NOW` and `TODAY` return.
+- `random`: the source of `RAND` and `RANDBETWEEN`.
+- `dateOrder`: `'mdy'`, `'dmy'` or `'ymd'`, for dates written as text, such as `"1/2/2020"`. Excel takes the order from the system's regional settings. Without the option, formulas that need it are not calculated.
+- `currency`: the currency symbol in text and `DOLLAR` (default `$`).
+
+The functions were compared with Excel 16 on more than 24,000 generated formulas. See [limitations](../limitations.md#excel-xls) for the functions left out and for differences in the last digits.
 
 ## Formatting and layout
 
@@ -93,6 +131,10 @@ sheet.setHyperlink(b2, { location: "'My sheet'!A1" }); // replaces the first lin
 sheet.removeHyperlink(1, 1);
 
 sheet.setComment(1, 1, { text: 'Check this', author: 'Reviewer', visible: false }); // adds or changes
+sheet.setComment(1, 1, {
+  richText: [{ text: 'Check ', font: { bold: true } }, { text: 'this' }],
+  box: { width: 160, height: 60, fill: { rgb: 'FFF2CC' }, horizontal: 'center' },
+});
 sheet.removeComment(1, 1);
 
 sheet.addDataValidation([b2], { type: 'list', formula1: '"yes,no"', error: 'Pick one' });
@@ -112,14 +154,30 @@ sheet.addConditionalFormat([b2], [
     style: { font: { bold: true }, fill: { pattern: 'solid', fg: { rgb: 'FFC7CE' } } },
   },
 ]);
+sheet.addConditionalFormat([{ firstRow: 0, lastRow: 9, firstCol: 2, lastCol: 2 }], [
+  {
+    type: 'colorScale',
+    colorScale: [
+      { at: { type: 'min' }, color: { rgb: 'F8696B' } },
+      { at: { type: 'percentile', value: 50 }, color: { rgb: 'FFEB84' } },
+      { at: { type: 'max' }, color: { rgb: '63BE7B' } },
+    ],
+  },
+  { type: 'dataBar', dataBar: { color: { rgb: '638EC6' }, max: { type: 'number', value: 100 } } },
+  { type: 'iconSet', iconSet: { icons: '3TrafficLights1', reverse: true } },
+]);
 sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 ```
 
 - Relative references in rule formulas read from the first cell of the first range. BIFF8 does not allow references to other sheets here; use a defined name.
 - A cell has at most one validation rule. Overlapping rules are refused.
-- A conditional format group holds up to three `cellIs` or `expression` rules. Their styles can set font style and colour, borders and fill.
-- Colour scales, data bars, icon sets and top-10 rules are identified in `rule.type` and can be removed, but their settings are neither decoded nor written.
-- A changed comment keeps its box and font; formatting runs inside the text are dropped. A new one gets Excel's default box beside the cell.
+- A conditional format group holds up to three rules. `cellIs`, `expression` and `top10` rules have a style with font style and colour, borders, fill and number format. `colorScale`, `dataBar` and `iconSet` rules take their settings in the property of the same name.
+- Colour scales, data bars, icon sets, top-10 rules and number formats exist in Excel 2007 and later. Excel 2003 ignores groups that hold them.
+- Rules such as "above average" or "duplicate values" are stored as `expression` rules. `rule.preset` tells which one Excel shows; the property is not written.
+- References in the values of colour scales, data bars and icon sets must be absolute.
+- A `between` rule in a group with number formats needs an absolute `formula2`, because Excel drops the rule otherwise.
+- A changed comment keeps everything that the call leaves out. Changing `text` drops the runs inside it; `richText` sets them. A new comment gets Excel's default box beside the cell.
+- `box` takes a position (`row`, `col`, `offsetX`, `offsetY`), a size (`width` and `height` in points, or the corner cell `to`), `placement`, `fill`, `horizontal`, `vertical` and `autoSize`. With `autoSize`, Excel fits the box to its text when it opens the file. `sheet.comments` reports the same settings, with the position as `anchor`.
 - A hyperlink does not change the text or style of its cell.
 
 ## Pictures
@@ -226,14 +284,47 @@ A copy holds the cells, formats, layout, merges, comments, links, rules, picture
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
 
+## Pivot tables
+
+`pivotTables` of a sheet model describes each pivot table: its name, cells, source, fields, the fields on each axis and the summarized values. `updatePivotTable` changes the source to a range with a header row or to a defined name:
+
+```ts
+const sheet = document.sheets[1];
+for (const table of document.workbook.sheets[1].pivotTables ?? []) {
+	if (table.source.type !== 'range') continue;
+	const { sheet: name, range } = table.source;
+	sheet.updatePivotTable(table.name, {
+		source: { sheet: name, range: { ...range, lastRow: range.lastRow + 2 } },
+	});
+}
+```
+
+The cells of the table keep their old results. Excel rebuilds the table when it opens the file, because a new source also sets `refreshOnLoad`; pass `refreshOnLoad` alone to turn this on or off, for example after changing the source cells. Excel 16 follows this setting but does not write it to `.xls` files that it saves itself. Tables that share a cache change together.
+
+The new source needs a text or value in every header cell (`pivot-header-missing`) and a column for each field in use (`pivot-field-not-in-source`). Fields, axes, filters and formats cannot be changed, and pivot tables cannot be created or removed. The source of tables on external queries, consolidated ranges and other workbooks cannot be changed.
+
+## Excel 5.0/95 workbooks
+
+Edits to an Excel 5.0/95 workbook throw `biff5-read-only`. `upgradeToBiff8` first rewrites it as an Excel 97-2003 workbook:
+
+```ts
+if (document.workbook.biffVersion === 5) {
+	const lost = document.upgradeToBiff8();
+	if (lost.length) console.warn('Not in the new file:', lost);
+}
+document.sheets[0].setCell(0, 0, 'edited');
+```
+
+Kept are cells, formulas, cached results, styles, layout, page setup, names, notes, sheet protection, links to other workbooks and the document properties. The result lists what the file had and the new one does not, for example `drawings and controls`, `charts`, `filters`, `pivot tables`, `macros` or `printer settings`. A chart, dialog or macro sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded.
+
 ## Limits
 
-- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5, but not edited: edits throw `biff5-read-only`. Text is decoded with the workbook's code page. Files of Excel 4 and earlier are not read.
+- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5. They have to be [upgraded](#excel-5-0-95-workbooks) before an edit. Text is decoded with the workbook's code page. Files of Excel 4 and earlier are not read.
 - Password-protected workbooks need their password: see [Password-protected files](../password-protection.md).
-- Formulas are not evaluated, and row heights are not fitted to new content.
+- Row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Shapes other than pictures and charts, pivot tables and VBA are preserved but not editable. A pivot table keeps its cached data until Excel refreshes it.
+- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables can only get another source; they keep their cached data until Excel refreshes them.
 
 ## Compatibility APIs
 
