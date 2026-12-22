@@ -47,6 +47,8 @@ const PARTS: readonly SheetPart[] = [
 	'pictures',
 	'charts',
 	'shapes',
+	'controls',
+	'oleObjects',
 	'tabColor',
 	'protection',
 	'pivotTables',
@@ -54,11 +56,15 @@ const PARTS: readonly SheetPart[] = [
 ];
 
 /** Drawing objects that can show or change cells. */
-const LINKED: readonly SheetPart[] = ['charts', 'shapes'];
+const LINKED: readonly SheetPart[] = ['charts', 'shapes', 'controls', 'oleObjects'];
 
 /** `JSON.stringify` filter for them, whose references may name another sheet after an edit. */
+const REFERENCES = ['formula', 'linkedCell', 'listRange'];
 const withoutFormulas = (key: string, value: unknown): unknown =>
-	key === 'formula' ? undefined : value;
+	REFERENCES.includes(key) ? undefined : value;
+/** A copied object keeps its file in a storage of its own. */
+const ofCopy = (key: string, value: unknown): unknown =>
+	key === 'storage' ? undefined : withoutFormulas(key, value);
 
 function sameCell(a: XlsCell, b: XlsCell, formulas: boolean | 'references'): boolean {
 	const value =
@@ -176,7 +182,7 @@ export function sameSheet(source: XlsSheet, copy: XlsSheet): boolean {
 		PARTS.every(
 			(key) =>
 				own.includes(key) ||
-				JSON.stringify(source[key], withoutFormulas) === JSON.stringify(copy[key], withoutFormulas),
+				JSON.stringify(source[key], ofCopy) === JSON.stringify(copy[key], ofCopy),
 		)
 	);
 }

@@ -13,6 +13,8 @@
 import type { XlsAnchor } from './legacy-excel-anchor.js';
 import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
+import type { XlsControl } from './legacy-excel-control-read.js';
+import type { XlsOleObject } from './legacy-excel-ole-read.js';
 import type { XlsShape } from './legacy-excel-shape-read.js';
 
 /** Excel error literals a BIFF8 cell or formula result can hold. */
@@ -463,6 +465,10 @@ export interface XlsSheet {
 	charts: XlsChart[];
 	/** Autoshapes, lines, connectors, text boxes, WordArt and groups, in drawing order. */
 	shapes: XlsShape[];
+	/** Form controls, in drawing order. */
+	controls: XlsControl[];
+	/** Embedded and linked objects and ActiveX controls, in drawing order. */
+	oleObjects: XlsOleObject[];
 	tabColor?: XlsColor;
 	protection?: { passwordHash?: string };
 	/** Definitions of the sheet's pivot tables, when there are any. */

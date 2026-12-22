@@ -45,6 +45,8 @@ export type {
 	XlsShapeText,
 	XlsWordArtText,
 } from './legacy-excel-shape-read.js';
+export type { XlsControl, XlsControlKind } from './legacy-excel-control-read.js';
+export type { XlsOleObject, XlsOleObjectKind } from './legacy-excel-ole-read.js';
 export type {
 	XlsAxisLabels,
 	XlsAxisTicks,

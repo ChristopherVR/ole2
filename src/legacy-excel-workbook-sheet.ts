@@ -80,6 +80,8 @@ export function parseSheet(
 		conditionalFormats: [],
 		pictures: [],
 		shapes: [],
+		controls: [],
+		oleObjects: [],
 		charts: [],
 		unsupported: [],
 	};

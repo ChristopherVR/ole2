@@ -14,6 +14,7 @@ import {
 	XlsDrawingGroup,
 	type ArtNode,
 } from './legacy-excel-drawing.js';
+import { copyObjectData } from './legacy-excel-ole-edit.js';
 import { visitFormulas, type PtgToken } from './legacy-excel-ptg-rewrite.js';
 import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { checkSheetName, MAX_SHEETS, renumberTabs, sheetNameBytes } from './legacy-excel-sheet-edit.js';
@@ -226,6 +227,7 @@ function copyDrawings(editor: XlsWorkbookEditor, records: XlsRec[]): void {
 			list.splice(list.indexOf(host[at]!), end + 1 - at, ...inner);
 		}
 		renumberShapes(drawing, group);
+		copyObjectData(editor, drawing);
 		drawing.write();
 	};
 	renumber(records);

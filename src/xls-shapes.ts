@@ -118,16 +118,21 @@ export class XlsShapeNode {
 function withCellText(document: XlsDocument, tab: number, input: XlsShapeTextInput): XlsShapeTextInput {
 	const { formula, text, richText } = input;
 	if (typeof formula !== 'string' || text !== undefined || richText !== undefined) return input;
-	const match = /^=?(?:(.+)!)?\$?([a-z]{1,2})\$?(\d+)$/i.exec(formula.trim());
-	if (!match) return input;
+	const value = cellText(document, tab, formula, 0);
+	return value === undefined ? input : { ...input, text: value };
+}
+/** Text of a cell, or of a row of a range, as a drawing object shows it; undefined for anything but a plain reference. */
+export function cellText(document: XlsDocument, tab: number, reference: string | undefined, down: number): string | undefined {
+	const match = /^=?(?:(.+)!)?\$?([a-z]{1,2})\$?(\d+)(?::\$?[a-z]{1,2}\$?(\d+))?$/i.exec(reference?.trim() ?? '');
+	if (!match) return undefined;
 	const name = match[1]?.replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase();
 	const sheet = name === undefined ? tab : document.sheets.findIndex((item) => item.name.toLowerCase() === name);
 	const col = [...match[2]!.toUpperCase()].reduce((sum, char) => sum * 26 + char.charCodeAt(0) - 64, 0) - 1;
-	const row = Number(match[3]) - 1;
-	if (sheet < 0 || row < 0) return input;
+	const row = Number(match[3]) - 1 + down;
+	if (sheet < 0 || row < 0) return undefined;
 	const [value] = document.rangeValues(sheet, { firstRow: row, lastRow: row, firstCol: col, lastCol: col });
-	if (typeof value === 'object' && value !== null) return { ...input, text: value.error };
-	return { ...input, text: value === null || value === undefined ? '' : typeof value === 'boolean' ? String(value).toUpperCase() : String(value) };
+	if (typeof value === 'object' && value !== null) return value.error;
+	return value === null || value === undefined ? '' : typeof value === 'boolean' ? String(value).toUpperCase() : String(value);
 }
 
 const add = (document: XlsDocument, sheet: XlsSheetNode, apply: (editor: XlsWorkbookEditor, tab: number) => number): XlsShapeNode => {

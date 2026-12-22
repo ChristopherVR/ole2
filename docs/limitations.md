@@ -47,15 +47,15 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - Row heights are not fitted to new content. Sheet protection is not enforced.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
-- Sheets of a workbook with a VBA project cannot be removed. They cannot be copied either. Copying also refuses sheets with a query table, a list or form controls linked to cells, and does not copy custom views.
+- Sheets of a workbook with a VBA project cannot be removed. They cannot be copied either. Copying also refuses sheets with a query table or a list, and does not copy custom views.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
 - The border, shape, pattern fills and transparency of comment boxes are preserved but cannot be set.
 - Data validation and conditional format formulas cannot refer to other sheets. New rules cannot be named presets of Excel 2007 such as "above average"; write them as `expression` rules. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
 - The definition of pivot tables is read, and `updatePivotTable` changes their source range and whether Excel refreshes them on opening. Their fields, filters and formats are preserved but cannot be changed, and their cells are not recalculated until Excel refreshes them.
-- Form controls and embedded objects are listed as unsupported rather than decoded, and are preserved, as is VBA.
+- VBA is preserved but not part of the workbook model; `readVbaProject` and `createVbaProject` read and write it.
 - Charts: shapes inside a chart are named in `chart.unsupported` and preserved. Bar, bubble, surface and 3-D charts cannot be combined with other types, and the series of pivot charts cannot be changed.
-- Freeform shapes can be read, formatted, moved and removed, but not drawn. Embedded objects and form controls cannot be created or changed. Formatting a shape drops the effects that only Excel 2007 and later know. Picture and shape sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
+- Freeform shapes can be read, formatted, moved and removed, but not drawn. Linked objects and ActiveX controls can be moved, copied and removed, but not created or set. The preview of an embedded object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. Picture and shape sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
 - `createXls` always starts from Arial 10 and the standard palette; the default font of a new workbook cannot be chosen.
 
 ## PowerPoint (PPT)

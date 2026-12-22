@@ -239,6 +239,15 @@ export class XlsReferenceTables implements FormulaScope {
 		return this.#append(nameRecord(0x0b, prefixed, 0, Uint8Array.of(0x1c, 0x1d)));
 	}
 
+	/** Index of the name of a VBA macro, which is added when an object uses the macro for the first time. */
+	macroName(name: string): number {
+		const existing = this.names().find((item) => item.sheet === undefined && fold(item.name) === fold(name));
+		if (!existing) return this.#append(nameRecord(0, name, 0, new Uint8Array()));
+		// Only the name of a macro has no formula.
+		if (viewOf(this.#globals[existing.at]!.data).getUint16(4, true)) refuse('macro-name-is-a-defined-name');
+		return existing.index;
+	}
+
 	#append(records: XlsRec[]): number {
 		const count = this.#globals.filter((record) => record.op === NAME).length;
 		const at = count

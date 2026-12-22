@@ -25,6 +25,8 @@ describe('XLS features used together', () => {
 		data!.addConditionalFormat([{ firstRow: 0, lastRow: 2, firstCol: 0, lastCol: 0 }], [{ type: 'colorScale', colorScale: [{ at: { type: 'min' }, color: { rgb: 'FF0000' } }, { at: { type: 'max' }, color: { rgb: '00FF00' } }] }]);
 		report!.insertChart({ type: 'column', series: [{ values: 'Data!$A$1:$A$3' }] }, { row: 0, col: 0 });
 		report!.insertPicture(png, { row: 20, col: 0 });
+		report!.insertControl('spinner', { row: 30, col: 0, linkedCell: 'Data!$A$2', value: 9 });
+		report!.insertOleObject({ row: 34, col: 0, data: Uint8Array.of(7), fileName: 'a.bin', preview: png });
 		document.documentProperties.setBuiltIn('title', 'Combined');
 		expect(document.recalculate().uncalculated).toStrictEqual([]);
 		report!.copy();
@@ -34,6 +36,7 @@ describe('XLS features used together', () => {
 		expect([0, 1].map((index) => again.sheets[index]!.cell(3, 0).value)).toStrictEqual([18, 18]);
 		expect([0, 1].map((index) => again.workbook.sheets[index]!.conditionalFormats[0]!.rules[0]!.type)).toStrictEqual(['colorScale', 'colorScale']);
 		expect([2, 3].map((index) => [again.sheets[index]!.charts.length, again.sheets[index]!.pictures.length])).toStrictEqual([[1, 1], [1, 1]]);
+		expect([2, 3].map((index) => [again.sheets[index]!.controls[0]!.snapshot.linkedCell, again.sheets[index]!.oleObjects[0]!.file!.data[0]])).toStrictEqual([['Data!$A$2', 7], ['Data!$A$2', 7]]);
 		expect(again.documentProperties.builtIn.title).toBe('Combined');
 	});
 

@@ -13,9 +13,8 @@ import {
 	type ArtNode,
 	type DrawingShape,
 } from './legacy-excel-drawing.js';
-import { compileFormula } from './legacy-excel-formula-compile.js';
 import { DrawingEdit, freeName, objectRecord, parseImage, setLabels, type XlsObjectInput } from './legacy-excel-object-edit.js';
-import { ptgTokens } from './legacy-excel-ptg-rewrite.js';
+import { objectFormula, ObjectParts, objectTokens, setMacro } from './legacy-excel-object-parts.js';
 import {
 	around,
 	frameOf,
@@ -107,6 +106,8 @@ export interface XlsShapeFormatInput {
 	/** Changes the outline to another preset. */
 	type?: string;
 	hidden?: boolean;
+	/** Macro of the workbook's VBA project to run on a click, such as `Module1.Update`; `null` removes it. It is never run here. */
+	macro?: string | null;
 }
 export interface XlsShapeTextInput {
 	/** Text with one font: `font`, or the font the shape's text starts with. */
@@ -246,7 +247,7 @@ function outline(type: string): number {
 
 export function formatNode(edit: DrawingEdit, shape: DrawingShape, input: XlsShapeFormatInput): void {
 	const { node } = shape;
-	const { fill, line, rotation, flipH, flipV, adjustments, type, hidden } = input;
+	const { fill, line, rotation, flipH, flipV, adjustments, type, hidden, macro } = input;
 	isFlag(hidden);
 	const kind = kindOf(node);
 	if (kind === 'group' && (fill || line || adjustments || type !== undefined)) refuse('shape-is-a-group');
@@ -267,6 +268,11 @@ export function formatNode(edit: DrawingEdit, shape: DrawingShape, input: XlsSha
 		checkedFormat(() => setProps(node, new Map(adjustmentProps(adjustments.map((value) => value ?? undefined)))));
 	}
 	if (hidden !== undefined) setProps(node, new Map([[PROP.shapeFlags, flagged(node, PROP.shapeFlags, 2, hidden)]]));
+	if (macro !== undefined) {
+		const parts = new ObjectParts(shape);
+		setMacro(edit.editor, parts, macro);
+		parts.write();
+	}
 	if (fill !== undefined) setFill(edit, node, fill);
 	if (line !== undefined) setLine(node, line);
 	turnShape(shape, { rotation, flipH, flipV }, edit.grid);
@@ -290,44 +296,6 @@ export function formatShape(editor: XlsWorkbookEditor, tab: number, id: number, 
 	formatNode(edit, shape, input);
 	reroute(edit, shape);
 	edit.finish();
-}
-
-/** Tokens for a cell, range or name in an object record. Cells of the sheet itself are stored without their sheet. */
-export function objectTokens(editor: XlsWorkbookEditor, tab: number, text: string, area: boolean): Uint8Array {
-	if (typeof text !== 'string') refuse('invalid-object-reference');
-	const { references } = editor;
-	const own = references.sheetNames()[tab]!;
-	const plain = text.trim().replace(/^=/, '');
-	const local = /^\$?[a-z]{1,2}\$?\d+(:\$?[a-z]{1,2}\$?\d+)?$/i.test(plain);
-	const full = local ? `'${own.replace(/'/g, "''")}'!${plain}` : plain;
-	const { rgce, extra } = compileFormula(full, references, { kind: 'name' });
-	const tokens = ptgTokens(rgce);
-	const [token] = tokens;
-	if (tokens.length !== 1 || extra.length || !token) refuse('invalid-object-reference');
-	const view = viewOf(rgce);
-	if (token.base === 0x23) return new ByteWriter().u8(0x23).u32(view.getUint32(1, true)).done();
-	const range = token.base === 0x3b;
-	if ((token.base !== 0x3a && !range) || (range && !area)) refuse('invalid-object-reference');
-	const ixti = view.getUint16(1, true);
-	const xti = references.xtis()[ixti];
-	if (!references.selfXtis().has(ixti) || !xti || xti.first !== xti.last) refuse('invalid-object-reference');
-	const inside = xti.first === tab;
-	const out = new ByteWriter();
-	if (inside) out.u8(range ? 0x25 : 0x24);
-	else out.u8(range ? 0x3b : 0x3a).u16(ixti);
-	out.u16(view.getUint16(3, true));
-	if (range) out.u16(view.getUint16(5, true));
-	// Always absolute: an object has no cell to be relative to.
-	for (const at of range ? [7, 9] : [5]) out.u16(view.getUint16(at, true) & 0xff);
-	return out.done();
-}
-/** `ObjFmla` around tokens; no tokens make an empty one. */
-export function objectFormula(rgce: Uint8Array | undefined): Uint8Array {
-	if (!rgce) return new ByteWriter().u16(0).done();
-	const size = 6 + rgce.length;
-	const out = new ByteWriter().u16(size + (size & 1)).u16(rgce.length).u32(0).bytes(rgce);
-	if (size & 1) out.u8(0);
-	return out.done();
 }
 
 const TEXT_KEYS = ['text', 'font', 'richText', 'horizontal', 'vertical', 'direction', 'autoSize', 'formula'];
@@ -489,9 +457,9 @@ export function addShape(
 	return drawing.find(id)!;
 }
 
-const splitInput = ({ fill, line, rotation, flipH, flipV, adjustments, hidden, text, ...rest }: XlsShapeInput) => {
+const splitInput = ({ fill, line, rotation, flipH, flipV, adjustments, hidden, macro, text, ...rest }: XlsShapeInput) => {
 	const { type: _type, ...place } = rest;
-	return { format: { fill, line, rotation, flipH, flipV, adjustments, hidden }, text, place };
+	return { format: { fill, line, rotation, flipH, flipV, adjustments, hidden, macro }, text, place };
 };
 const textInput = (text: string | XlsShapeTextInput): XlsShapeTextInput => (typeof text === 'string' ? { text } : text);
 
@@ -716,18 +684,9 @@ export function removeObject(
 ): void {
 	const edit = new DrawingEdit(editor, tab);
 	const shape = edit.find(id, check);
-	const inside = edit.drawing.shapes().filter((item) => item.groups.some((group) => group.owner === shape.owner));
-	if (inside.some((item) => objectType(item.obj) === 0x08 && !isPlainPicture(item))) refuse('group-has-embedded-object');
 	edit.remove(shape);
 	edit.finish();
 }
-const isPlainPicture = ({ obj }: DrawingShape): boolean => {
-	const { data } = obj!;
-	const view = viewOf(data);
-	for (let at = 0; at + 4 <= data.length && view.getUint16(at, true); at += 4 + view.getUint16(at + 2, true))
-		if (view.getUint16(at, true) === 0x09) return false;
-	return true;
-};
 
 /** Put a shape in front of or behind the others of its sheet or group. */
 export function orderShape(

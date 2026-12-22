@@ -6,6 +6,8 @@
  * @module legacy-excel-sheet-edit
  */
 import { boundSheetName } from './legacy-excel-reference-tables.js';
+import { releaseStorages } from './legacy-excel-object-edit.js';
+import { usedStorages } from './legacy-excel-ole-read.js';
 import {
 	ByteWriter,
 	needsWide,
@@ -249,6 +251,7 @@ export function removeSheet(editor: XlsWorkbookEditor, tab: number): void {
 	const sheet = stream.bounds.get(bound);
 	stream.bounds.delete(bound);
 	if (sheet) stream.substreams.splice(stream.substreams.indexOf(sheet), 1);
+	if (sheet) releaseStorages(editor, usedStorages([sheet]));
 	references.removeEntries(references.names().filter((name) => name.sheet === tab));
 	const order = old.filter((item) => item !== bound);
 	renumberTabs(editor, order, (index) =>

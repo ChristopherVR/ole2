@@ -7,6 +7,8 @@
 import { decodeBlip, imagePixelSize, isBlipRecord } from './doc-blip.js';
 import { readArtRecord, type ArtRecord } from './doc-officeart.js';
 import { readAnchor, type XlsAnchor } from './legacy-excel-anchor.js';
+import { describeControl, isControl, shareLinkedCells, type XlsControl } from './legacy-excel-control-read.js';
+import { describeOleObject, isOleObject, type XlsOleObject } from './legacy-excel-ole-read.js';
 import { describeShape, isShape, ShapeIndex, type XlsShape } from './legacy-excel-shape-read.js';
 import { readChart, type ChartContext, type XlsChart } from './legacy-excel-chart-read.js';
 import {
@@ -298,6 +300,8 @@ export interface SheetObjects {
 	/** False when a picture object could not be read as one. */
 	complete: boolean;
 	shapes: XlsShape[];
+	controls: XlsControl[];
+	oleObjects: XlsOleObject[];
 	/** Whether the sheet has objects that are none of the above. */
 	others: boolean;
 }
@@ -316,20 +320,25 @@ export function readSheetObjects(
 			const groupId = index.groupOf(shape);
 			return { ...describePicture(shape, group), ...(groupId === undefined ? {} : { groupId }) };
 		});
+		const ole = shapes.filter(isOleObject);
 		const objects = shapes.filter((shape) => objectType(shape.obj) === PICTURE_OBJECT);
 		const chartShapes = shapes.filter(isChart);
 		const charts = chartShapes.flatMap((shape) => describeChart(shape, context) ?? []);
+		const controls = shapes.filter((shape) => isControl(shape) === true).map((shape) => describeControl(shape, index, { ...context, group }));
+		shareLinkedCells(controls, shapes);
 		return {
 			pictures,
 			charts,
 			shapes: shapes.filter(isShape).map((shape) => describeShape(shape, index, { ...context, group })),
-			others: shapes.some((shape) => shape.obj && !isShape(shape) && !KNOWN.includes(objectType(shape.obj)!)),
+			controls,
+			oleObjects: ole.map((shape) => describeOleObject(shape, index, { ...context, group })),
+			others: shapes.some((shape) => shape.obj && !isShape(shape) && !isControl(shape) && !KNOWN.includes(objectType(shape.obj)!)),
 			chartsComplete:
 				charts.length > 0 &&
 				charts.length === chartShapes.length &&
 				charts.every((chart) => !chart.unsupported.length),
 			complete:
-				objects.length === pictures.length &&
+				objects.length === pictures.length + ole.length &&
 				pictures.every((picture) => picture.format || picture.link),
 		};
 	} catch {
@@ -391,6 +400,8 @@ export function readDrawings(
 		sheet.pictures = objects.pictures;
 		sheet.charts = objects.charts;
 		sheet.shapes = objects.shapes;
+		sheet.controls = objects.controls;
+		sheet.oleObjects = objects.oleObjects;
 		if (!objects.others) sheet.unsupported = sheet.unsupported.filter((item) => item !== SHAPES);
 		if (objects.chartsComplete)
 			sheet.unsupported = sheet.unsupported.filter((item) => item !== 'charts');

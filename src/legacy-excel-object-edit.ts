@@ -15,7 +15,9 @@ import {
 } from './legacy-excel-drawing.js';
 import { chartSubstream, shapeName } from './legacy-excel-object-read.js';
 import { refit } from './legacy-excel-shape-frame.js';
+import { usedStorages } from './legacy-excel-ole-read.js';
 import { isShape } from './legacy-excel-shape-read.js';
+import { objectStorageName } from './legacy-excel-storages.js';
 import { ByteWriter, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { encodePicture } from './ppt/edit/pictures.js';
@@ -136,6 +138,7 @@ export class DrawingEdit {
 	readonly group: XlsDrawingGroup;
 	#grid: SheetGrid | undefined;
 	readonly #dropped: number[] = [];
+	readonly #storages: number[] = [];
 
 	constructor(
 		readonly editor: XlsWorkbookEditor,
@@ -160,6 +163,8 @@ export class DrawingEdit {
 		const removed = this.drawing.remove(shape);
 		const inner = removed.flatMap((node) => {
 			const data = childOf(node, OA.ClientData);
+			const own = usedStorages([{ records: (data && this.drawing.hosts.get(data)) ?? [] }]);
+			this.#storages.push(...own);
 			const chart = chartSubstream((data && this.drawing.hosts.get(data)) ?? []);
 			const { root } = new XlsDrawing(chart);
 			return root ? [...walk(root)].flatMap((item) => (item.node.type === OA.SpContainer ? [item.node] : [])) : [];
@@ -172,8 +177,17 @@ export class DrawingEdit {
 	finish(): void {
 		this.drawing.write();
 		for (const index of this.#dropped) release(this.editor, this.group, index);
+		releaseStorages(this.editor, this.#storages);
 		this.group.write();
 	}
+}
+
+/** Remove the storages that no object uses any more. */
+export function releaseStorages(editor: XlsWorkbookEditor, numbers: Iterable<number>): void {
+	const list = [...numbers];
+	if (!list.length) return;
+	const used = usedStorages(editor.stream.substreams);
+	for (const number of list) if (!used.has(number)) editor.storages.remove(objectStorageName(number));
 }
 
 /** Take one use off a stored picture and drop the image when nothing shows it any more. */

@@ -220,7 +220,7 @@ logo.remove();
 - `insertPicture` also takes what `adjust` takes, with `flipH`, `flipV`, `contrast` and `transparentColor`. `replace` shows the whole new image, so it drops the cropping.
 - With `link`, Excel loads the image from a file or address when it opens the workbook. `data` stores a copy as well; without it the picture needs a size, and nothing shows where the link cannot be followed. This package never follows the link.
 - A picture inside a group can be moved, resized and removed; the group then reaches around its other members. `groupId` in its snapshot names the group.
-- Pictures belonging to embedded objects and controls are not listed.
+- The previews of embedded objects and ActiveX controls are not listed here, but with their object.
 
 ## Shapes
 
@@ -264,7 +264,57 @@ note.remove();
 - Connection sites count counterclockwise from the top: four for rectangles, text boxes, pictures and diamonds, eight for ellipses. Sites of other outlines are unknown here (`connection-sites-unknown`). Connectors in a group, or turned ones, do not follow a moved shape.
 - Text that comes from a cell shows the value the cell has when the link is set, until Excel updates it. The link is a formula: it follows renamed sheets.
 - Excel 2007 and later store a second copy of a shape beside the records and prefer it. Formatting a shape here removes that copy, and with it effects that only those versions know, such as a glow.
-- Excel has not confirmed these edits yet. They follow the published format and the files Excel wrote for the tests.
+- Excel 16 shows WordArt as a shape with a text effect of the same form.
+
+## Form controls
+
+```ts
+const check = sheet.insertControl('checkBox', { row: 2, col: 5, text: 'Paid', checked: true, linkedCell: 'H1' });
+const list = sheet.insertControl('dropDown', { row: 4, col: 5, listRange: 'Data!$A$2:$A$5', value: 2, linkedCell: 'H2' });
+sheet.insertControl('listBox', { row: 6, col: 5, items: ['Red', 'Green'], selection: 'multiple', selected: [1] });
+sheet.insertControl('scrollBar', { row: 2, col: 8, min: 0, max: 200, step: 5, page: 20, horizontal: true });
+sheet.insertControl('button', { row: 12, col: 5, text: 'Update', macro: 'Module1.Update' });
+sheet.insertControl('groupBox', { row: 14, col: 5, width: 120, height: 60, text: 'Size' });
+sheet.insertControl('optionButton', { row: 15, col: 5, text: 'Small', width: 80 });
+
+check.set({ checked: false }); // H1 becomes FALSE
+list.set({ value: 3, dropDownLines: 4 });
+list.place({ row: 5, width: 120 });
+for (const control of sheet.controls) {
+  control.kind; // 'button', 'checkBox', 'optionButton', 'label', 'spinner', 'scrollBar', 'listBox', 'dropDown', 'groupBox', ...
+  control.snapshot; // value, checked, linkedCell, listRange, items, macro, ...
+}
+check.remove();
+```
+
+- The value of a control is also written to its linked cell, as Excel does. When Excel opens a file, the cell decides, so after changing such a cell set the control too.
+- Option buttons work together when they are in the same group box, or in none, and then share one linked cell with the position of the checked one. Moving a button to another box changes its group.
+- `macro` names a macro of the VBA project, also in `format()` of a shape. The name is not checked and the macro never runs here.
+- Items in `selected` and `value` count from 1. A `null` removes `linkedCell`, `listRange` or `macro`.
+- The arrows of filters, pivot tables, lists and validation belong to those features and are not listed. Edit boxes and dialog frames of Excel 5 dialog sheets are read and changed, but not created.
+
+## Embedded objects
+
+```ts
+const preview = pngBytes; // the picture that shows the object
+const file = createXls({ sheets: ['Inner'] }).serialize();
+const book = sheet.insertOleObject({ data: file, preview, row: 2, col: 1 });
+const note = sheet.insertOleObject({ data: new TextEncoder().encode('Text'), fileName: 'note.txt', preview, icon: true, row: 8, col: 1 });
+
+for (const object of sheet.oleObjects) {
+  object.kind; // 'embedded', 'linked', 'activeX' or 'camera' (a picture of cells)
+  object.progId; // such as 'Excel.Sheet.8' or 'Package'
+  object.file?.data; // the embedded file, with `type` and, for packages, `name`
+}
+note.replace({ data: new TextEncoder().encode('More text') });
+book.place({ width: 200, height: 100 });
+book.remove(); // with its file and preview
+```
+
+- Word, Excel and PowerPoint files, binary or OOXML, open in their application. Other files need a `fileName` and become a package that opens like the file itself.
+- The preview is an image you supply. It does not follow the file; Excel draws a new one when the object is edited there.
+- `replace` takes a file of the same kind. Linked objects, ActiveX controls and camera pictures can be moved, copied and removed, but not created.
+- Copying a sheet copies its embedded files.
 
 ## Charts
 
@@ -342,7 +392,7 @@ document.removeName('Rate');
 
 Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arguments and the location of internal hyperlinks keep the old name, as in Excel. A name that a formula uses cannot be removed.
 
-A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. A reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range; Excel writes `#REF!` there. Pivot tables of the copy use the same source data. Chart sheets can be copied too. Refused are sheets with a query table or a list (`sheet-has-query-table`, `sheet-has-list`), with form controls linked to cells (`object-formulas-not-supported`), and sheets of a VBA project.
+A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, shapes, controls, embedded files, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. A reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range; Excel writes `#REF!` there. Pivot tables of the copy use the same source data. Chart sheets can be copied too. Refused are sheets with a query table or a list (`sheet-has-query-table`, `sheet-has-list`), and sheets of a VBA project.
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
 
@@ -386,7 +436,7 @@ Kept are cells, formulas, cached results, styles, layout, page setup, names, not
 - Row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Form controls, embedded objects and VBA are preserved but not editable. Pivot tables can only get another source; they keep their cached data until Excel refreshes them.
+- VBA is preserved but not part of the workbook model. Pivot tables can only get another source; they keep their cached data until Excel refreshes them.
 
 ## Compatibility APIs
 
