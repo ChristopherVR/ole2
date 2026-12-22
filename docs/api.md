@@ -1,6 +1,6 @@
 # API
 
-The primary API is `parseOle2` and the concrete `parseDoc`, `parseXls`, `parsePpt` and `parseVsd` helpers. `createDoc`, `createXls` and `createPpt` make new files. See [Document models](./formats/models.md) and [Password-protected files](./password-protection.md). This page covers the lower-level functions, which remain available and compatible.
+The primary API is `parseOle2` and the concrete `parseDoc`, `parseXls`, `parsePpt`, `parseVsd` and `parsePub` helpers. `createDoc`, `createXls`, `createPpt` and `createPub` make new files. See [Document models](./formats/models.md) and [Password-protected files](./password-protection.md). This page covers the lower-level functions, which remain available and compatible.
 
 The `ole2-parser-*`, `ole-document-doc-*`, `legacy-excel-*` and `legacy-ppt-*` modules are importable as granular subpaths.
 
@@ -25,7 +25,7 @@ Unsupported edits return the exact input byte array; check that result before re
 
 `readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks, data validation, conditional formats and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (Excel 4 and earlier) or `'corrupt'`. For a protected file, pass the result of `decryptOfficeDocument(bytes, password)`; see [Password-protected files](./password-protection.md).
 
-Reading calculates nothing: cells carry the cached result Excel saved, and the formula text when every token is understood. `XlsDocument.recalculate(options?)` calculates the formulas of a BIFF8 document and returns `{ calculated, changed, uncalculated }`; see the [Excel guide](formats/excel.md#calculation). Charts, pictures, shapes, pivot tables and VBA are listed in `unsupported` rather than decoded.
+Reading calculates nothing: cells carry the cached result Excel saved, and the formula text when every token is understood. `XlsDocument.recalculate(options?)` calculates the formulas of a BIFF8 document and returns `{ calculated, changed, uncalculated }`; see the [Excel guide](formats/excel.md#calculation). What this reader does not decode is listed in `unsupported`; `XlsDocument` has the charts, pictures, shapes and controls.
 
 ### Numeric edits
 

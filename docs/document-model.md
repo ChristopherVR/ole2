@@ -5,9 +5,9 @@ follows the viewer's document/content navigation pattern while retaining opaque
 binary bytes rather than pretending the legacy formats have a complete model.
 
 ```ts
-import {parseOle2, parseDoc, parseXls, parsePpt, parseVsd} from '@christophervr/ole2';
+import {parseOle2, parseDoc, parseXls, parsePpt, parseVsd, parsePub} from '@christophervr/ole2';
 
-const document = parseOle2(bytes); // CFB | DOC | XLS | PPT | VSD document classes
+const document = parseOle2(bytes); // CFB | DOC | XLS | PPT | VSD | PUB document classes
 if (document.kind === 'xls') document.sheets[0]!.cell(1, 0).value = 'Updated';
 
 const ppt = parseOle2<'ppt'>(pptBytes, {expect: 'ppt'});
@@ -23,22 +23,23 @@ xls.sheets[0]!.cell(1, 0).value = 'Unicode Ω 日本';
 const savedXls = xls.serialize();
 ```
 
-All five classes extend `Ole2DocumentBase`, which also provides
-[`documentProperties`](document-properties.md). DOC, XLS, PPT and VSD hand out
+All six classes extend `Ole2DocumentBase`, which also provides
+[`documentProperties`](document-properties.md). DOC, XLS, PPT, VSD and PUB hand out
 stable handles for their content; see the [Word](formats/word.md),
-[Excel](formats/excel.md), [PowerPoint](formats/powerpoint.md) and
-[Visio](formats/visio.md) guides. CFB exposes stream handles by full storage path:
+[Excel](formats/excel.md), [PowerPoint](formats/powerpoint.md),
+[Visio](formats/visio.md) and [Publisher](formats/publisher.md) guides. CFB exposes stream handles by full storage path:
 `cfb.stream(['Custom', 'Data']).bytes = replacement`. That edits the container and
 does not repair Office record offsets.
 
 ## Checked parsing
 
-The generic is a format key (`'cfb' | 'doc' | 'xls' | 'ppt' | 'vsd'`), not a document-class
+The generic is a format key (`'cfb' | 'doc' | 'xls' | 'ppt' | 'vsd' | 'pub'`), not a document-class
 cast. The overload requires `{expect: K}` for `parseOle2<K>` and validates that
 expectation at runtime. Both `parseOle2<'ppt'>(bytes)` and an explicit `'ppt'`
 generic combined with `{expect: 'xls'}` fail TypeScript compilation.
-`parseDoc`, `parseXls`, `parsePpt` and `parseVsd` return concrete checked classes.
-Adding `vsd` widens the default union; exhaustive switch consumers must handle it.
+`parseDoc`, `parseXls`, `parsePpt`, `parseVsd` and `parsePub` return concrete checked classes.
+The union includes `pub` after version 0.17: Publisher 2002 and later files, which used to
+come back as `cfb`, are now a `PubDocument`, and exhaustive switches must handle it.
 
 Default parsing returns a union discriminated by the immutable `kind` getter.
 Ambiguous root format streams or a malformed or unsupported Office model, or a
@@ -51,7 +52,8 @@ compound file. Invalid CFB allocation/header parsing still throws.
 
 VSD version 11 has a bounded drawing model with editing; versions 5 and 6 have a
 read-only one, and `version` tells them apart. Other versions give structural inspection only.
-PUB page models remain unimplemented.
+PUB has an editable model from Publisher 2002 on. Publisher 98 and 2000 files stay a
+`CfbDocument`; read them with `readPublisher98` or convert them with `upgradePublisher98`.
 
 ## Mutation and serialization
 
@@ -78,6 +80,7 @@ internal adapter hooks, not a supported external mutation API.
 | XLS | Cells, formulas and their calculation, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats, pictures, shapes, form controls, embedded objects, charts and pivot tables | BIFF5/7 needs `upgradeToBiff8()` first; some pivot tables with calculated items or consolidated ranges are only preserved |
 | PPT | Text, formatting, shapes, tables, pictures, links, embedded objects, charts, sounds, linked movies, comments, transitions, animations, slides, layouts, notes and master text styles | Shapes with an OOXML copy need an opt-in; movies cannot be embedded |
 | VSD v11 | Shapes, pages, text, transforms, geometry, formats, layers, styles, pictures, connections and shape data | Versions 5 and 6 are read only; some connector routes refuse |
+| PUB 2002 and later | Pages, master pages, text, styles, fields, shapes, groups, pictures, tables, links, colour schemes and page setup | Publisher 98 and 2000 files need `upgradePublisher98`, which drops some formatting |
 | CFB | Stream resizing in place; create, delete, rename and move entries by rebuilding | Irregular containers refuse until repaired |
 
 [Limitations](limitations.md) has the complete list, and

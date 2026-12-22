@@ -80,7 +80,7 @@ under `rc4-cryptoapi`. Excel also leaves a readable copy of embedded objects.
 - A protected PPT holds one save by definition, so saving drops the history of
   earlier edits.
 - Word keeps the embedded objects of an encrypted document in its Data stream.
-  They are preserved, but `readDocObjects` does not list them. Protecting a
+  `document.objects` lists them and they can be edited. Protecting a
   document that has an `ObjectPool` with an RC4 scheme is refused, because the
   objects would stay readable.
 - XOR obfuscation of an Excel 97-2003 workbook with drawings or comments is

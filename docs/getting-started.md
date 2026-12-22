@@ -11,7 +11,7 @@
 | Publisher 2002 and later | `.pub` | `PubDocument` |
 | Any MS-CFB compound file | any | `CfbDocument` |
 
-Publisher 98 and 2000 files are read with `readPublisher98`; of their content only text can be changed.
+Publisher 98 and 2000 files are read with `readPublisher98`, which can also change their text. `upgradePublisher98` converts them to an editable `PubDocument`.
 
 ## Installation
 

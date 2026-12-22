@@ -35,6 +35,23 @@ describe('@office-viewers/ole2 public barrel', () => {
 	});
 });
 
+describe('new documents', () => {
+	it('creates every format that has a creator from the root barrel', async () => {
+		const root = await import('../src/index.js');
+		for (const [kind, document] of [
+			['doc', root.createDoc()],
+			['xls', root.createXls()],
+			['ppt', root.createPpt()],
+			['pub', root.createPub()],
+		] as const) {
+			expect(document.kind).toBe(kind);
+			expect(document.dirty).toBe(false);
+			expect(root.parseOle2(document.serialize()).kind).toBe(kind);
+		}
+		expect(typeof root.upgradePublisher98).toBe('function');
+	});
+});
+
 describe('document property exports', () => {
 	it('exposes documentProperties on every parsed model', () => {
 		const document = parseOle2(new Uint8Array(readFileSync(new URL('./fixtures/sample-deck.ppt', import.meta.url))));
