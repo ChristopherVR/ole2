@@ -295,7 +295,7 @@ check.remove();
 - Items in `selected` and `value` count from 1. A `null` removes `linkedCell`, `listRange` or `macro`.
 - The arrows of filters, pivot tables, lists and validation belong to those features and are not listed. Edit boxes and dialog frames of Excel 5 dialog sheets are read and changed, but not created.
 
-## Embedded objects
+## Embedded and linked objects, ActiveX controls
 
 ```ts
 const preview = pngBytes; // the picture that shows the object
@@ -311,12 +311,23 @@ for (const object of sheet.oleObjects) {
 note.replace({ data: new TextEncoder().encode('More text') });
 book.place({ width: 200, height: 100 });
 book.remove(); // with its file and preview
+
+const link = sheet.insertOleObject({ path: 'C:\\data\\Prices.xlsx', preview, row: 14, col: 1 });
+link.path; // 'C:\\data\\Prices.xlsx'
+link.replace({ path: 'C:\\data\\Prices 2.xlsx', autoUpdate: true });
+
+const done = sheet.insertActiveX('checkBox', { row: 20, col: 1, caption: 'Done', checked: true, linkedCell: 'H1' });
+done.control?.checked; // true
+done.setControl({ caption: 'Finished', checked: false }); // and H1 becomes FALSE
 ```
 
 - Word, Excel and PowerPoint files, binary or OOXML, open in their application. Other files need a `fileName` and become a package that opens like the file itself.
 - The preview is an image you supply. It does not follow the file; Excel draws a new one when the object is edited there.
-- `replace` takes a file of the same kind. Linked objects, ActiveX controls and camera pictures can be moved, copied and removed, but not created.
-- Copying a sheet copies its embedded files.
+- `replace` takes a file of the same kind.
+- `insertOleObject({ range: 'Data!$A$1:$B$3', preview, … })` adds a live picture of cells (the camera of Excel), and `replace({ range })` shows other cells. Excel draws it again when it opens the file.
+- Copying a sheet copies its embedded files. A linked object and its copy share a link until one of them gets another path.
+- A linked file is not opened and need not exist. Excel draws a new preview when the link is updated, on request or with `autoUpdate`. New links cover whole files. A link to a part of a file, such as a range, keeps its path.
+- `insertActiveX` adds the controls of Microsoft Forms: `commandButton`, `label`, `textBox`, `checkBox`, `optionButton`, `toggleButton`, `comboBox`, `listBox`, `spinButton`, `scrollBar` and `image`. Lists take their items from `listRange`. `control` reads what a control holds and `setControl` changes it, with the preview and the linked cell; fonts and pictures of controls cannot be set. Controls of other libraries keep their data as it is.
 
 ## Charts
 

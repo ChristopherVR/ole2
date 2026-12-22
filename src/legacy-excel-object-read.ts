@@ -271,9 +271,6 @@ export function chartSubstream(host: readonly XlsRec[]): XlsRec[] {
 	return start < 0 || end < start ? [] : host.slice(start, end + 1);
 }
 
-/** Fractions of any chart are the points of one with a size of one point. */
-const FRACTIONS = new ChartGrid(1, 1);
-
 /** Read a chart with the shapes drawn in it. */
 function readWithShapes(records: XlsRec[], context: ShapeContext): ReturnType<typeof readChart> {
 	const chart = readChart(records, context);
@@ -281,10 +278,12 @@ function readWithShapes(records: XlsRec[], context: ShapeContext): ReturnType<ty
 	const drawing = new XlsDrawing(records);
 	const index = new ShapeIndex(drawing);
 	const all = drawing.shapes();
+	// Fractions of any chart are the points of one with a size of one point.
+	const fractions = new ChartGrid(1, 1);
 	chart.shapes = all.filter(isShape).map((shape) => {
 		const { anchor: _cells, ...own } = describeShape(shape, index, context);
-		const place = shape.grouped ? undefined : FRACTIONS.read(childOf(shape.node, OA.ClientAnchor)?.data);
-		return place ? { ...own, position: FRACTIONS.bounds(place) } : own;
+		const place = shape.grouped ? undefined : fractions.read(childOf(shape.node, OA.ClientAnchor)?.data);
+		return place ? { ...own, position: fractions.bounds(place) } : own;
 	});
 	if (all.every(isShape)) chart.unsupported = chart.unsupported.filter((item) => item !== DRAWINGS);
 	return chart;

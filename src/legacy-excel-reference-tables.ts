@@ -96,6 +96,14 @@ export class XlsReferenceTables implements FormulaScope {
 		return books.length;
 	}
 
+	/** Add a supporting book with the records that belong to it; returns its position among the books. */
+	addBook(records: readonly XlsRec[]): number {
+		const count = this.#globals.filter((record) => record.op === SUPBOOK).length;
+		const externAt = this.#globals.findIndex((record) => record.op === EXTERNSHEET);
+		const at = externAt >= 0 ? externAt : this.#lastOf([BOUNDSHEET, 0x008c, SUPBOOK, EXTERNNAME, 0x0059, 0x005a]);
+		this.#globals.splice(at, 0, ...records);
+		return count;
+	}
 	xtis(): Xti[] {
 		const at = this.#globals.findIndex((record) => record.op === EXTERNSHEET);
 		if (at < 0) return [];
@@ -198,9 +206,9 @@ export class XlsReferenceTables implements FormulaScope {
 		return out;
 	}
 
-	/** `XTI` index that names of this workbook use where a formula needs one. */
-	workbookXti(): number {
-		return this.#xti(this.#book('self'), WORKBOOK_LEVEL, WORKBOOK_LEVEL);
+	/** `XTI` index for a book as a whole; names of this workbook use its own where a formula needs one. */
+	workbookXti(book = this.#book('self')): number {
+		return this.#xti(book, WORKBOOK_LEVEL, WORKBOOK_LEVEL);
 	}
 
 	/** Sheet whose formulas are being compiled: its own names win over workbook names. */

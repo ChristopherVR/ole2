@@ -40,6 +40,23 @@ describe('XLS features used together', () => {
 		expect(again.documentProperties.builtIn.title).toBe('Combined');
 	});
 
+	it('copies and protects a sheet with shapes in a chart, controls and links', () => {
+		const document = createXls({ sheets: ['Data'] }), [data] = document.sheets as [XlsSheetNode];
+		[3, 9, 6].forEach((value, row) => data.setCell(row, 0, value));
+		const chart = data.insertChart({ type: 'column', series: [{ values: 'Data!$A$1:$A$3' }] }, { row: 5, col: 0 });
+		chart.insertShape('textBox', { left: 10, top: 10, width: 60, height: 20, text: 'Peak' });
+		data.insertActiveX('comboBox', { row: 30, col: 0, text: '9', listRange: 'A1:A3', linkedCell: 'B1' });
+		data.insertOleObject({ row: 34, col: 0, path: 'C:\\data\\a.xls', preview: png });
+		data.insertControl('spinner', { row: 40, col: 0, linkedCell: 'B2', value: 4 });
+		data.copy();
+		const again = parseXls(document.serialize({ password: 'secret' }), { password: 'secret' });
+		for (const sheet of again.sheets) {
+			expect(sheet.charts[0]!.shapes.map((shape) => shape.text)).toStrictEqual(['Peak']);
+			expect(sheet.oleObjects.map((item) => item.control?.text ?? item.path)).toStrictEqual(['9', 'C:\\data\\a.xls']);
+			expect(sheet.controls[0]!.snapshot.linkedCell).toBe('$B$2');
+		}
+	});
+
 	it('follows names and sheets in the values of visual rules', () => {
 		const document = createXls({ sheets: ['Data', 'Other', 'Last'] }), [data] = document.sheets as [XlsSheetNode];
 		const at = (formula: string) => ({ type: 'formula' as const, formula }), color = { rgb: '336699' };

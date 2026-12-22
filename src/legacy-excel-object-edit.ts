@@ -15,6 +15,9 @@ import {
 	type DrawingShape,
 } from './legacy-excel-drawing.js';
 import { chartSubstream, shapeName } from './legacy-excel-object-read.js';
+import { writeControls } from './legacy-excel-control-data.js';
+import { pictureSource } from './legacy-excel-object-record.js';
+import { dropOleLink, OleLinkTable } from './legacy-excel-ole-links.js';
 import { refit } from './legacy-excel-shape-frame.js';
 import { usedStorages } from './legacy-excel-ole-read.js';
 import { isShape } from './legacy-excel-shape-read.js';
@@ -143,6 +146,7 @@ export class DrawingEdit {
 	#grid: ShapeGrid | undefined;
 	readonly #dropped: number[] = [];
 	readonly #storages: number[] = [];
+	readonly #objects: XlsRec[] = [];
 
 	constructor(
 		readonly editor: XlsWorkbookEditor,
@@ -167,6 +171,10 @@ export class DrawingEdit {
 	/** Remove a shape with its members and the pictures they show. */
 	remove(shape: DrawingShape): ArtNode[] {
 		const removed = this.drawing.remove(shape);
+		this.#objects.push(...removed.flatMap((node) => {
+			const data = childOf(node, OA.ClientData);
+			return (data && this.drawing.hosts.get(data))?.slice(0, 1) ?? [];
+		}));
 		const inner = removed.flatMap((node) => {
 			const data = childOf(node, OA.ClientData);
 			const own = usedStorages([{ records: (data && this.drawing.hosts.get(data)) ?? [] }]);
@@ -185,6 +193,7 @@ export class DrawingEdit {
 		this.#chart?.commit(this.drawing.records);
 		for (const index of this.#dropped) release(this.editor, this.group, index);
 		releaseStorages(this.editor, this.#storages);
+		releaseObjectData(this.editor, this.#objects);
 		this.group.write();
 	}
 }
@@ -195,6 +204,20 @@ export function releaseStorages(editor: XlsWorkbookEditor, numbers: Iterable<num
 	if (!list.length) return;
 	const used = usedStorages(editor.stream.substreams);
 	for (const number of list) if (!used.has(number)) editor.storages.remove(objectStorageName(number));
+}
+
+/** Drop the links and the control data that only these removed objects used. */
+export function releaseObjectData(editor: XlsWorkbookEditor, objects: readonly XlsRec[]): void {
+	let controls = false;
+	for (const { op, data } of objects) {
+		if (op !== 0x005d) continue;
+		const source = pictureSource(data);
+		if (source?.size !== undefined) controls = true;
+		// Dropping a link keeps the number of every other one.
+		const link = source && source.location === undefined ? new OleLinkTable(editor.stream.globals).find(data) : undefined;
+		if (link) dropOleLink(editor, link);
+	}
+	if (controls && editor.storages.controls()) writeControls(editor);
 }
 
 /** Take one use off a stored picture and drop the image when nothing shows it any more. */

@@ -1,6 +1,6 @@
 /** Structured BIFF8 document adapter over the preservation-safe cell editors. */
 import { XlsStorages } from './legacy-excel-storages.js';
-import { addControlNode, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
+import { addActiveXNode, addControlNode, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsActiveXType, type XlsNewActiveXInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
 import { readXlsWorkbook, type XlsWorkbook, type XlsSheet, type XlsCell, type XlsCellValue } from './legacy-excel-workbook.js';
@@ -49,7 +49,7 @@ export {
 export { XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsObjectInput, type XlsPictureInput, type XlsPictureLooks } from './xls-objects.js';
 export {
  XlsControlNode, XlsOleObjectNode, type XlsControlInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput,
- type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch,
+ type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXType, type XlsNewActiveXInput,
 } from './xls-controls.js';
 export {
  XlsShapeNode, xlsShapeTypes, type XlsChartConnectorEnd, type XlsChartPlacementInput, type XlsNewChartShapeInput, type XlsNewChartWordArtInput, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
@@ -237,8 +237,10 @@ export class XlsSheetNode {
  insertControl(kind: XlsNewControlKind, input: XlsNewControlInput): XlsControlNode { return addControlNode(this.document, this, kind, input); }
  /** Embedded and linked objects and ActiveX controls. */
  get oleObjects(): readonly XlsOleObjectNode[] { return Object.freeze(this.document.sheetObjects(this.index).oleObjects.map(item => new XlsOleObjectNode(this.document, this, item.id))); }
- /** Embeds a file, shown by a preview picture. */
+ /** Embeds a file, or links to one with `path`, shown by a preview picture. */
  insertOleObject(input: XlsNewOleObjectInput): XlsOleObjectNode { return addOleObjectNode(this.document, this, input); }
+ /** Adds an ActiveX control of Microsoft Forms, such as a `commandButton` or `comboBox`. */
+ insertActiveX(type: XlsActiveXType, input: XlsNewActiveXInput): XlsOleObjectNode { return addActiveXNode(this.document, this, type, input); }
  /** Charts on this worksheet, or the one chart of a chart sheet. */
  get charts(): readonly XlsChartNode[] { return Object.freeze(this.document.sheetObjects(this.index).charts.map(item => new XlsChartNode(this.document, this, item.id))); }
  /** Adds a chart. Its references name their sheet, as in `Data!$B$2:$B$9`. */
@@ -255,7 +257,7 @@ const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'controls' | 'oleObj
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls and embedded objects', 'sources of pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'sources of pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
   limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Linked objects and ActiveX controls can be moved, copied and removed, not created', 'Pivot tables can only get another source; Excel refreshes them']),
  });
 /** Excel document. BIFF8 files are editable, Excel 5.0/95 files only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */

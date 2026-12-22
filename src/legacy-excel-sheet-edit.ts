@@ -7,7 +7,7 @@
  */
 import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { followQueryTables } from './legacy-excel-query-table.js';
-import { releaseStorages } from './legacy-excel-object-edit.js';
+import { releaseObjectData, releaseStorages } from './legacy-excel-object-edit.js';
 import { usedStorages } from './legacy-excel-ole-read.js';
 import {
 	ByteWriter,
@@ -254,6 +254,7 @@ export function removeSheet(editor: XlsWorkbookEditor, tab: number): void {
 	if (sheet) stream.substreams.splice(stream.substreams.indexOf(sheet), 1);
 	if (sheet) {
 		releaseStorages(editor, usedStorages([sheet]));
+		releaseObjectData(editor, sheet.records);
 		removeSheetModule(editor.storages, sheet.records);
 		followQueryTables(stream.globals, sheet.records, boundSheetName(bound), undefined);
 	}
