@@ -131,7 +131,12 @@ function decode(
 		if (name === '') {
 			const first = args.shift();
 			if (first === undefined) throw new Unsupported();
-			fn = first.trim().replace(/^_xlfn\./, '');
+			fn = first.trim().replace(/^_xlfn\.(_xlws\.)?/, '');
+			if (fn === 'ANCHORARRAY' && args.length === 1) {
+				push(`${args[0]!}#${closeSpace}`);
+				closeSpace = '';
+				return;
+			}
 		}
 		push(`${fn}(${args.join(',')}${closeSpace})`);
 		closeSpace = '';

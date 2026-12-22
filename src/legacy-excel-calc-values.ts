@@ -21,12 +21,18 @@ export const E = {
 	NA: new XlsCalcError('#N/A'),
 	DATA: new XlsCalcError('#GETTING_DATA'),
 } as const;
+/** `#CALC!`, for an array without elements. A `.xls` file holds it as `#VALUE!`. */
+export const EMPTY_ARRAY = new XlsCalcError('#VALUE!');
 const BY_CODE = new Map(Object.values(E).map((error) => [error.code, error]));
 export const errorOf = (code: XlsErrorCode): XlsCalcError => BY_CODE.get(code) ?? E.NA;
 
 /** The formula needs something this calculator does not do. Its stored result stays. */
 export class XlsUncalculated {
-	constructor(readonly reason: string) {}
+	constructor(
+		readonly reason: string,
+		/** The cell waits for a circular reference. */
+		readonly circular = false,
+	) {}
 }
 
 export type Scalar = number | string | boolean | null | XlsCalcError;

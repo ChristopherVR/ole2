@@ -87,7 +87,9 @@ sheet.cell(0, 1).value; // 1452
 sheet.cell(1, 1).value; // '5 Jan 2026'
 ```
 
-It knows about 450 functions: nearly all built-in functions, the Analysis ToolPak and most later functions that a `.xls` file can hold. Array formulas, shared formulas, defined names, 3-D references and both date systems are followed.
+It knows about 500 functions: the built-in functions, the Analysis ToolPak and the later functions that a `.xls` file can hold. Array formulas, shared formulas, data tables, defined names, 3-D references, both date systems and "precision as displayed" are followed.
+
+Functions such as `UNIQUE`, `SORT`, `FILTER` and `TEXTSPLIT` need an array formula of a fixed size, set with `setArrayFormula`: a `.xls` file has no formulas that spill. In an ordinary formula, Excel takes one value of their result. `C1#` stands for the array formula that starts in C1. `LET` and `LAMBDA` cannot be stored; Excel itself writes `#VALUE!` in their place.
 
 A formula that cannot be calculated keeps its stored result, and so does every formula that depends on it. `uncalculated` lists each of them with its `sheet`, `row`, `col` and a `reason` such as `function-not-supported: CUBEVALUE`, `circular-reference` or `depends-on-uncalculated-cell`. `document.recalculationRequired` becomes false only when the list is empty.
 
@@ -97,8 +99,18 @@ Options, all optional:
 - `random`: the source of `RAND` and `RANDBETWEEN`.
 - `dateOrder`: `'mdy'`, `'dmy'` or `'ymd'`, for dates written as text, such as `"1/2/2020"`. Excel takes the order from the system's regional settings. Without the option, formulas that need it are not calculated.
 - `currency`: the currency symbol in text and `DOLLAR` (default `$`).
+- `resolver`: returns results of functions that need something outside the workbook: VBA and add-in functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `INFO` and `CELL("filename")`. It gets `{ name, args, sheet, row, col }` and returns a value, rows of values, or `undefined` to leave the stored result. The calculation never loads anything itself, so get the data first.
 
-The functions were compared with Excel 16 on more than 24,000 generated formulas. See [limitations](../limitations.md#excel-xls) for the functions left out and for differences in the last digits.
+Circular references are errors until the workbook allows them, as in Excel. `setIteration` changes that, and `workbook.calculation` shows the settings:
+
+```ts
+document.setIteration({ iterate: true, maxIterations: 100, maxChange: 0.001 });
+const { uncalculated: left } = document.recalculate({
+  resolver: ({ name, args }) => (name === 'WEBSERVICE' ? pages.get(String(args[0])) : undefined),
+});
+```
+
+The functions were compared with Excel 16 on more than 30,000 generated formulas. See [limitations](../limitations.md#excel-xls) for the functions left out and for differences in the last digits.
 
 ## Formatting and layout
 

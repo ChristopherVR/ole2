@@ -24,6 +24,8 @@ export interface DeclaredChange {
 	externalCells?: boolean;
 	/** Sources of pivot tables may differ. */
 	pivots?: boolean;
+	/** Calculation settings may differ. */
+	calculation?: boolean;
 	activeSheet?: boolean;
 	/** Tab selection may differ on every sheet. */
 	views?: boolean;
@@ -103,6 +105,7 @@ export function unrelatedChange(
 	for (const [id, code] of before.numberFormats)
 		if (after.numberFormats.get(id) !== code) return 'numberFormats';
 	if (before.date1904 !== after.date1904) return 'date1904';
+	if (!change.calculation && JSON.stringify(before.calculation) !== JSON.stringify(after.calculation)) return 'calculation';
 	if (!change.activeSheet && order[before.activeSheet] !== after.activeSheet) return 'activeSheet';
 	// Formulas can add books and sheets, but not change the known ones.
 	for (const [index, book] of (before.externalBooks ?? []).entries()) {

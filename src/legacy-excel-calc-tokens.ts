@@ -29,7 +29,8 @@ export type CalcNode =
 	| { type: 'ref'; first: Corner; last: Corner; ixti?: number; tab?: number; cls: TokenClass }
 	| { type: 'refError' }
 	| { type: 'name'; index: number; ixti?: number; cls: TokenClass }
-	| { type: 'call'; name: string; args: CalcNode[]; cls: TokenClass }
+	/** `user` marks functions of VBA projects and add-ins. */
+	| { type: 'call'; name: string; user?: boolean; args: CalcNode[]; cls: TokenClass }
 	| { type: 'group'; inner: CalcNode }
 	| { type: 'unary'; op: '+' | '-' | '%'; arg: CalcNode }
 	| { type: 'binary'; op: string; left: CalcNode; right: CalcNode };
@@ -56,7 +57,7 @@ export function parseCalcTokens(
 	rgce: Uint8Array,
 	extraData: Uint8Array,
 	relative: boolean,
-	functionName: (index: number, ixti?: number) => string | undefined,
+	functionName: (index: number, ixti?: number) => { name: string; user?: boolean } | undefined,
 ): CalcNode {
 	const r = new ByteReader(rgce);
 	const extra = new ByteReader(extraData);
@@ -147,9 +148,9 @@ export function parseCalcTokens(
 					for (let i = 0; i < argc; i++) args.push(pop());
 					args.reverse();
 					const target = args.shift()!;
-					const name = target.type === 'name' ? functionName(target.index, target.ixti) : undefined;
-					if (name === undefined) return fail('user-defined-function');
-					push({ type: 'call', name, args, cls });
+					const found = target.type === 'name' ? functionName(target.index, target.ixti) : undefined;
+					if (found === undefined) return fail('user-defined-function');
+					push({ type: 'call', ...found, args, cls });
 				} else {
 					const info = id & 0x8000 ? undefined : XLS_FUNCTIONS.get(id);
 					if (!info) return fail('unknown-function');

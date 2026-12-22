@@ -19,7 +19,8 @@ import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { copyName, copySheet } from './legacy-excel-sheet-copy.js';
 import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
-import { calculateWorkbook, type XlsCalculationOptions, type XlsCalculationResult } from './legacy-excel-calculate.js';
+import { calculateWorkbook, type XlsCalculationOptions, XlsFunctionCall, type XlsCalculationResult } from './legacy-excel-calculate.js';
+import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settings.js';
 import { editPivotTable, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { setExternalCells } from './legacy-excel-external-books.js';
@@ -29,7 +30,8 @@ import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy
 import { addChartNode, chartSheetWriter, XlsChartNode, type XlsChartInput } from './xls-charts.js';
 import { addPictureNode, XlsPictureNode, type XlsNewObjectInput } from './xls-objects.js';
 
-export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
+export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
+export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsPivotTableInput } from './legacy-excel-pivots.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
@@ -576,6 +578,10 @@ export class XlsDocument extends Ole2DocumentBase {
  /** Removes a defined name that no formula uses. */
  removeName(name: string, options: { sheet?: number } = {}): void {
   this.#exclusive(() => { const { sheet } = options; this.#edit({ names: true }, false, editor => editor.references.remove(name, sheet)); });
+ }
+ /** Turns the calculation of circular references on or off, for Excel and `recalculate`. The settings are in `workbook.calculation`. */
+ setIteration(settings: XlsIterationInput): void {
+  this.#exclusive(() => { const copy = { ...settings }; this.#edit({ calculation: true }, true, editor => { setIteration(editor.stream, copy); editor.recalculate(); }); });
  }
  /**
   * Calculates every formula and stores the results. Formulas it cannot calculate, and those that

@@ -16,6 +16,7 @@
  * Reference: [MS-XLS] Excel Binary File Format.
  * @module legacy-excel-workbook
  */
+import { readCalculationSettings } from './legacy-excel-calc-settings.js';
 import { isBiff5, upgradeBiff5Records } from './legacy-excel-biff5-records.js';
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
@@ -106,6 +107,19 @@ function addPivotTables(
 	});
 }
 
+function calculation(records: readonly XlsRecord[], starts: readonly (number | undefined)[]) {
+	function* part(start: number): Generator<{ op: number; data: Uint8Array }> {
+		// Settings come before the cells.
+		for (let i = start; i < records.length; i++) {
+			const { opcode, data } = records[i]!;
+			if (opcode === 0x000a || opcode === 0x0200) return;
+			yield { op: opcode, data };
+		}
+	}
+	const sheet = starts.find((start) => start !== undefined);
+	return readCalculationSettings(part(0), sheet === undefined ? [] : part(sheet));
+}
+
 /**
  * Read a BIFF8 or BIFF5/7 `.xls` workbook. Accepts the whole compound file or a bare
  * `Workbook` stream.
@@ -176,6 +190,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 		palette: globals.palette,
 		names: globals.names,
 		...(globals.externalBooks.length ? { externalBooks: globals.externalBooks } : {}),
+		calculation: calculation(records, globals.sheets.map((bound, i) => bound.kind === 'worksheet' ? (byOffset.get(bound.offset) ?? substreams[i]) : undefined)),
 		activeSheet: globals.activeSheet,
 		...(globals.codepage === undefined ? {} : { codepage: globals.codepage }),
 		structureLocked: globals.structureLocked,

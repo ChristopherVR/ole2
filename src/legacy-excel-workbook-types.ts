@@ -536,6 +536,17 @@ export interface XlsExternalBook {
 	sheets: { name: string; cells?: XlsExternalCell[] }[];
 }
 
+/** How formulas of the workbook are calculated. */
+export interface XlsCalculationSettings {
+	/** Circular references are calculated repeatedly instead of being an error. */
+	iterate: boolean;
+	maxIterations: number;
+	/** Repetition stops when no number changes by this much. */
+	maxChange: number;
+	/** Results are rounded to what their cells show. */
+	precisionAsDisplayed: boolean;
+}
+
 export interface XlsWorkbook {
 	/** 8 for Excel 97-2003, 5 for Excel 5.0/95. */
 	biffVersion: 8 | 5;
@@ -551,6 +562,7 @@ export interface XlsWorkbook {
 	names: XlsName[];
 	/** Other workbooks that formulas refer to; absent when there are none. */
 	externalBooks?: XlsExternalBook[];
+	calculation: XlsCalculationSettings;
 	/** Zero-based index of the active sheet (`WINDOW1`). */
 	activeSheet: number;
 	/** `CODEPAGE`, when present. */

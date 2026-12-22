@@ -357,7 +357,7 @@ class Compiler {
 		const signature = XLS_FUNCTION_SIGNATURES.get(name);
 		const { args } = node;
 		if (!signature) {
-			this.#userCall(node, name, mode);
+			this.#userCall(node, name, mode, reference);
 			return;
 		}
 		if (args.length < signature.min || args.length > signature.max)
@@ -424,7 +424,7 @@ class Compiler {
 	}
 
 	/** Newer functions, add-in functions and macros: `PtgFuncVar` 255 with the name as first operand. */
-	#userCall(node: FormulaNode & { type: 'call' }, name: string, mode: Mode): void {
+	#userCall(node: FormulaNode & { type: 'call' }, name: string, mode: Mode, reference: boolean): void {
 		if (this.#relative) throw new XlsFormulaError('formula-not-supported-here', name);
 		if (node.args.length > 29) throw new XlsFormulaError('formula-argument-count', name);
 		const out = this.#out;
@@ -442,13 +442,14 @@ class Compiler {
 		} else throw new XlsFormulaError('formula-unknown-function', node.name);
 		node.args.forEach((arg, i) => {
 			const type = signature ? namedArgumentType(signature, i) : 'R';
+			if (type === 'F' && !isReference(arg)) throw new XlsFormulaError('invalid-formula', `${name} needs a reference`);
 			const context = this.#argument(type, mode, 0);
 			this.#node(arg, context.mode, context.reference);
 		});
 		this.#space(node.closeWs, 4);
 		this.#space(node.ws, 0);
 		out
-			.u8(CLASS[mode] | 0x02)
+			.u8((name === 'ANCHORARRAY' && reference ? REF_CLASS : CLASS[mode]) | 0x02)
 			.u8(node.args.length + 1)
 			.u16(255);
 	}

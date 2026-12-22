@@ -266,20 +266,26 @@ class Parser {
 		if (sheets) {
 			if (this.#take('#REF!')) return { ws, type: 'refError', sheets };
 			const ref = this.#rowSpan() ?? this.#cells();
-			if (ref) return { ws, type: 'ref', ...ref, sheets };
+			if (ref) return this.#spill({ ws, type: 'ref', ...ref, sheets });
 			const name = this.#identifier();
 			if (sheets.book !== undefined) throw new XlsFormulaError('formula-external-reference');
 			if (!name || sheets.first !== sheets.last) this.#fail();
 			return { ws, type: 'name', name, sheet: sheets.first };
 		}
 		const ref = this.#cells();
-		if (ref) return { ws, type: 'ref', ...ref };
+		if (ref) return this.#spill({ ws, type: 'ref', ...ref });
 		const name = this.#identifier();
 		if (!name) this.#fail();
 		if (this.#take('(')) return { ws, type: 'call', name, ...this.#args() };
 		if (/^(TRUE|FALSE)$/i.test(name))
 			return { ws, type: 'boolean', value: name.toUpperCase() === 'TRUE' };
 		return { ws, type: 'name', name };
+	}
+
+	/** `A1#`, the whole array that starts in a cell. */
+	#spill(ref: FormulaNode & { type: 'ref' }): FormulaNode {
+		if (ref.last || !this.#take('#')) return ref;
+		return { ws: ref.ws, type: 'call', name: 'ANCHORARRAY', args: [{ ...ref, ws: '' }], closeWs: '' };
 	}
 
 	#args(): { args: FormulaNode[]; closeWs: string } {
@@ -527,7 +533,7 @@ function orderPoints(a: CellPoint, b: CellPoint): { first: CellPoint; last: Cell
 	};
 }
 
-const REFERENCE_CALLS = new Set(['IF', 'CHOOSE', 'INDEX', 'OFFSET', 'INDIRECT']);
+const REFERENCE_CALLS = new Set(['ANCHORARRAY', 'IF', 'CHOOSE', 'INDEX', 'OFFSET', 'INDIRECT']);
 
 /** Whether a node can stand on either side of a reference operator. */
 export function isReference(node: FormulaNode): boolean {

@@ -60,6 +60,15 @@ export interface CalcUnit {
 	waits?: CalcUnit;
 	/** Units it refers to that still have to be visited. */
 	hints?: Iterator<CalcUnit>;
+	/** Input cells of a data table over `range`: which one takes the top row, which the left column. */
+	table?: { row?: CalcCell | 'deleted'; col?: CalcCell | 'deleted' };
+	/** Part of a circular reference, or dependent on one. */
+	circular?: boolean;
+}
+
+export interface CalcCell {
+	row: number;
+	col: number;
 }
 
 export interface CalcEntry {
@@ -93,9 +102,19 @@ export interface CalcWorkbook {
 	/** Cached value of a cell in another workbook, when the file stores one. */
 	external?(ixti: number, area: XlsRange): Operand | undefined;
 	units: CalcUnit[];
+	/** Set when the workbook allows circular references. */
+	iteration?: { count: number; change: number };
+	/** Rounds a result to what its cell shows, in workbooks with "precision as displayed". */
+	displayed?(value: number, tab: number, row: number, col: number): number;
 	rules: TextRules;
 	now(): number;
 	random(): number;
+	/** Format, protection and column of a cell, for `CELL`. */
+	appearance?(tab: number, row: number, col: number): { format: string; locked: boolean; align: string; width: number; customWidth: boolean };
+	/** The workbook is calculated only when the user asks for it. */
+	manual?: boolean;
+	/** Asks the caller for the result of a function that needs something outside the workbook. */
+	outside?(name: string, args: readonly (Scalar | Matrix)[], place: CalcPlace): Scalar | Matrix | undefined;
 	/** Parse reference text for `INDIRECT`. */
 	reference(text: string, a1: boolean, tab: number, row: number, col: number): CalcNode | undefined;
 }
@@ -140,6 +159,12 @@ export class CalcContext {
 	) {}
 	get rules(): TextRules {
 		return this.calculator.workbook.rules;
+	}
+	/** Result the caller gives for a function, or `reason` for not calculating it. */
+	outside(name: string, args: readonly (Scalar | Matrix)[], reason: string): Scalar | Matrix {
+		const value = this.calculator.workbook.outside?.(name, args, this.place);
+		if (value === undefined) throw new XlsUncalculated(reason);
+		return value;
 	}
 	number(value: Scalar): number {
 		return toNumber(value, this.rules);
@@ -187,9 +212,21 @@ export class CalcContext {
 	}
 }
 
+/** Data tables whose formula depends on other data tables. */
+const MAX_TABLE_DEPTH = 6;
+
+/** A calculation with other values in some cells, for one cell of a data table. */
+interface Trial {
+	values: Map<CalcEntry, Scalar>;
+	units: Map<CalcUnit, CalcUnit>;
+	depth: number;
+}
+
 export class XlsCalculator {
 	readonly #functions: ReadonlyMap<string, CalcFunction>;
-	#work = 0;
+	/** Shared with the calculations of data tables. */
+	#work = { spent: 0 };
+	#trial: Trial | undefined;
 
 	constructor(
 		readonly workbook: CalcWorkbook,
@@ -198,14 +235,88 @@ export class XlsCalculator {
 		this.#functions = functions;
 	}
 
+	/** Range of the array formula that covers a cell. */
+	arrayAt(tab: number, row: number, col: number): XlsRange | undefined {
+		return this.entry(tab, row, col)?.unit?.range;
+	}
+
+	/** Where a reference within the workbook points. */
+	area(node: CalcNode, place: CalcPlace): Area | undefined {
+		return node.type === 'ref' ? this.#area(node, place) : undefined;
+	}
+
+	/** Text of a name that has no definition. */
+	undefinedName(index: number): string | undefined {
+		const found = this.workbook.names[index - 1];
+		const tree = found?.tree();
+		return tree?.type === 'value' && tree.value === E.NAME ? found!.name : undefined;
+	}
+
 	#spend(amount: number): void {
-		this.#work += amount;
-		if (this.#work > MAX_WORK) throw new XlsUncalculated('calculation-too-large');
+		this.#work.spent += amount;
+		if (this.#work.spent > MAX_WORK) throw new XlsUncalculated('calculation-too-large');
+	}
+
+	/** The unit this calculation uses for a formula: a copy of its own in a trial. */
+	#own(unit: CalcUnit): CalcUnit {
+		if (!this.#trial) return unit;
+		let copy = this.#trial.units.get(unit);
+		if (!copy) {
+			const { hints, waits, reason, circular, ...rest } = unit;
+			copy = { ...rest, state: 'new', result: null };
+			this.#trial.units.set(unit, copy);
+		}
+		return copy;
 	}
 
 	/** Calculate every unit. */
 	run(): void {
-		for (const root of this.workbook.units) {
+		const { units, iteration } = this.workbook;
+		this.#solve(units);
+		if (iteration) this.#iterate(iteration.count, iteration.change);
+	}
+
+	/**
+	 * Circular references as Excel iterates them: sheet by sheet in the order of their names,
+	 * cell by cell in row order, starting from the stored results.
+	 */
+	#iterate(count: number, change: number): void {
+		let units = this.workbook.units.filter((unit) => unit.circular && unit.state === 'failed');
+		if (!units.length) return;
+		const { sheets } = this.workbook;
+		const names = sheets.map((sheet, tab) => ({ name: sheet.name.toUpperCase(), tab }));
+		names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+		const order = new Map(names.map(({ tab }, i) => [tab, i]));
+		units.sort((a, b) => order.get(a.tab)! - order.get(b.tab)! || a.row - b.row || a.col - b.col);
+		const seed = (unit: CalcUnit, row: number, col: number): Scalar => this.entry(unit.tab, row, col)?.value ?? 0;
+		// A cell that cannot be calculated takes its dependents out, and the rest starts over.
+		for (let restart = 0; units.length && restart <= 1000; restart++) {
+			for (const unit of units) {
+				const { range, row, col } = unit;
+				unit.state = 'done';
+				unit.result = range
+					? Matrix.of(range.lastRow - row + 1, range.lastCol - col + 1, (r, c) => seed(unit, row + r, col + c))
+					: seed(unit, row, col);
+			}
+			let failed = false;
+			for (let step = 0; step < count && !failed; step++) {
+				let largest = 0;
+				for (const unit of units) {
+					const before = unit.result;
+					this.#attempt(unit);
+					if ((unit.state as CalcUnit['state']) === 'failed') failed = true;
+					else largest = Math.max(largest, difference(before, unit.result));
+				}
+				if (largest < change) break;
+			}
+			if (!failed) return;
+			units = units.filter((unit) => unit.state === 'done');
+		}
+		for (const unit of units) fail(unit, 'circular-reference');
+	}
+
+	#solve(units: readonly CalcUnit[]): void {
+		for (const root of units) {
 			if (root.state !== 'new') continue;
 			const stack = [root];
 			while (stack.length) {
@@ -231,7 +342,11 @@ export class XlsCalculator {
 					loop.push(at);
 					at = at.waits;
 				}
-				if (at === unit) for (const item of loop) fail(item, 'circular-reference');
+				if (at === unit)
+					for (const item of loop) {
+						fail(item, 'circular-reference');
+						item.circular = true;
+					}
 				else stack.push(needed);
 			}
 		}
@@ -242,6 +357,11 @@ export class XlsCalculator {
 		try {
 			const place = { tab, row, col, array: range !== undefined, many: isWide(range), depth: 0 };
 			const context = new CalcContext(this, place);
+			if (unit.table && range) {
+				unit.result = this.#table(tab, range, unit.table);
+				unit.state = 'done';
+				return undefined;
+			}
 			const tree = unit.tree();
 			let value = this.evaluate(tree, place, true);
 			if (range) {
@@ -250,10 +370,14 @@ export class XlsCalculator {
 				value = context.scalar(value);
 				unit.result = value ?? 0;
 			}
+			if (this.workbook.displayed) unit.result = this.#displayed(unit, unit.result);
 			unit.state = 'done';
 		} catch (error) {
 			if (error instanceof Waiting) return error.unit;
-			if (error instanceof XlsUncalculated) fail(unit, error.reason);
+			if (error instanceof XlsUncalculated) {
+				fail(unit, error.reason);
+				if (error.circular) unit.circular = true;
+			}
 			else if (isError(error)) {
 				unit.result = error;
 				unit.state = 'done';
@@ -261,6 +385,60 @@ export class XlsCalculator {
 			else throw error;
 		}
 		return undefined;
+	}
+
+	/** Results of an array formula or a cell, rounded to what each cell shows. */
+	#displayed(unit: CalcUnit, result: Scalar | Matrix): Scalar | Matrix {
+		const { tab, row, col, range } = unit;
+		const round = (value: Scalar, r: number, c: number): Scalar =>
+			typeof value === 'number' ? this.workbook.displayed!(value, tab, row + r, col + c) : value;
+		if (!(result instanceof Matrix)) return round(result, 0, 0);
+		if (!range) return result;
+		return Matrix.of(range.lastRow - row + 1, range.lastCol - col + 1, (r, c) => round(result.get(r, c), r, c));
+	}
+
+	/** Every cell of a data table: its formula, calculated with other values in the input cells. */
+	#table(tab: number, range: XlsRange, { row, col }: NonNullable<CalcUnit['table']>): Matrix {
+		const rows = range.lastRow - range.firstRow + 1;
+		const cols = range.lastCol - range.firstCol + 1;
+		if (row === 'deleted' || col === 'deleted') return Matrix.of(rows, cols, () => E.REF);
+		const [top, left] = [range.firstRow - 1, range.firstCol - 1];
+		if (top < 0 || left < 0) throw new XlsUncalculated('damaged-formula');
+		const depth = (this.#trial?.depth ?? 0) + 1;
+		if (depth > MAX_TABLE_DEPTH) throw new XlsUncalculated('circular-reference');
+		// All inputs first: they are values of this calculation, not of the trials.
+		const across = Array.from({ length: cols }, (_, i) => (row ? this.cell(tab, top, range.firstCol + i) : null));
+		const down = Array.from({ length: rows }, (_, i) => (col ? this.cell(tab, range.firstRow + i, left) : null));
+		return Matrix.of(rows, cols, (r, c) => {
+			const trial = new XlsCalculator(this.workbook, this.#functions);
+			trial.#work = this.#work;
+			const values = new Map(this.#trial?.values);
+			if (row) values.set(this.#input(tab, row), across[c]!);
+			if (col) values.set(this.#input(tab, col), down[r]!);
+			trial.#trial = { values, units: new Map(), depth };
+			const entry = this.entry(tab, row && !col ? range.firstRow + r : top, row ? left : range.firstCol + c);
+			if (!entry) return 0;
+			if (entry.unit && !values.has(entry)) trial.#solve([trial.#own(entry.unit)]);
+			const value = trial.#value(entry, row && !col ? range.firstRow + r : top) ?? 0;
+			return typeof value === 'number' && this.workbook.displayed
+				? this.workbook.displayed(value, tab, range.firstRow + r, range.firstCol + c)
+				: value;
+		});
+	}
+
+	/** The entry of an input cell; an empty one gets a blank entry. */
+	#input(tab: number, { row, col }: CalcCell): CalcEntry {
+		const known = this.entry(tab, row, col);
+		if (known) return known;
+		const sheet = this.workbook.sheets[tab]!;
+		const list = sheet.rows.get(row) ?? [];
+		const entry: CalcEntry = { col, value: null };
+		list.splice(search(list.length, (i) => list[i]!.col, col), 0, entry);
+		if (list.length === 1) {
+			sheet.rows.set(row, list);
+			sheet.order = undefined;
+		}
+		return entry;
 	}
 
 	/** Units in the ranges a formula names, as a hint for the order. */
@@ -295,8 +473,9 @@ export class XlsCalculator {
 						if (!list) continue;
 						let at = search(list.length, (i) => list[i]!.col, area.c1);
 						for (; at < list.length && list[at]!.col <= area.c2; at++) {
-							const other = list[at]!.unit;
-							if (++this.#work > MAX_WORK) return;
+							const found = list[at]!.unit;
+							const other = found && !this.#trial?.values.has(list[at]!) ? this.#own(found) : undefined;
+							if (++this.#work.spent > MAX_WORK) return;
 							if (other?.state === 'new' && !other.hints) yield other;
 						}
 					}
@@ -350,10 +529,12 @@ export class XlsCalculator {
 	}
 
 	#value(entry: CalcEntry, row: number): Scalar {
-		const { unit } = entry;
-		if (!unit) return entry.value;
+		const trial = this.#trial?.values.get(entry);
+		if (trial !== undefined) return trial;
+		if (!entry.unit) return entry.value;
+		const unit = this.#own(entry.unit);
 		if (unit.state === 'new') throw new Waiting(unit);
-		if (unit.state === 'failed') throw new XlsUncalculated('depends-on-uncalculated-cell');
+		if (unit.state === 'failed') throw new XlsUncalculated('depends-on-uncalculated-cell', unit.circular);
 		if (!(unit.result instanceof Matrix)) return unit.result;
 		return unit.result.get(row - unit.row, entry.col - unit.col) ?? 0;
 	}
@@ -368,6 +549,7 @@ export class XlsCalculator {
 	/** Whether a formula holds a `SUBTOTAL` or `AGGREGATE`, which other subtotals leave out. */
 	isSubtotal(unit: CalcUnit): boolean {
 		if (unit.subtotal !== undefined) return unit.subtotal;
+		if (unit.table) return false;
 		const nodes = [unit.tree()];
 		let found = false;
 		while (nodes.length && !found) {
@@ -588,8 +770,20 @@ export class XlsCalculator {
 
 	#call(node: CalcNode & { type: 'call' }, place: CalcPlace): Operand {
 		const definition = this.#functions.get(node.name);
-		if (!definition) throw new XlsUncalculated(`function-not-supported: ${node.name}`);
 		const { args } = node;
+		if (!definition || node.user) {
+			const context = new CalcContext(this, place);
+			const values = this.workbook.outside
+				? args.map((arg): Scalar | Matrix => {
+						const value = catching(() => this.evaluate(arg, place));
+						const matrix = value instanceof Reference ? context.matrix(value) : value;
+						return matrix instanceof Matrix && matrix.data.length === 1 ? matrix.at(0, 0) : (matrix as Scalar | Matrix);
+					})
+				: [];
+			const reason = node.user ? 'user-defined-function' : `function-not-supported: ${node.name}`;
+			const result = context.outside(node.name, values, reason);
+			return result instanceof Matrix && node.cls === 'V' && !place.array ? result.at(0, 0) : result;
+		}
 		const { types, min, max } = definition;
 		if (args.length < min || args.length > max) throw new XlsUncalculated('damaged-formula');
 		const context = new CalcContext(this, place);
@@ -692,6 +886,18 @@ function catching(run: () => Operand): Operand {
 		if (error instanceof XlsCalcError) return error;
 		throw error;
 	}
+}
+
+/** Largest change of a number between two iterations. Other values do not count. */
+function difference(before: Scalar | Matrix, after: Scalar | Matrix): number {
+	if (typeof before === 'number' && typeof after === 'number') return Math.abs(after - before);
+	if (!(before instanceof Matrix) || !(after instanceof Matrix)) return 0;
+	let most = 0;
+	before.data.forEach((value, i) => {
+		const next = after.data[i];
+		if (typeof value === 'number' && typeof next === 'number') most = Math.max(most, Math.abs(next - value));
+	});
+	return most;
 }
 
 function fail(unit: CalcUnit, reason: string): void {

@@ -9,13 +9,14 @@ import { XlsCalculator, type CalcEntry, type CalcSheet, type CalcUnit, type Calc
 import { XLS_CALC_FUNCTIONS } from './legacy-excel-calc-functions.js';
 import { parseCalcTokens, type CalcNode } from './legacy-excel-calc-tokens.js';
 import { errorOf, isError, Matrix, XlsUncalculated, type Scalar } from './legacy-excel-calc-values.js';
+import { displayedValue } from './legacy-excel-calc-format.js';
 import { FORMULA, inRange, refU, type CellItem } from './legacy-excel-cell-table.js';
 import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
 import { externalBooks } from './legacy-excel-external-books.js';
 import { joinRecord, refuse, viewOf } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
-import type { XlsCellValue, XlsRange, XlsWorkbook } from './legacy-excel-workbook-types.js';
+import type { XlsCellValue, XlsErrorCode, XlsRange, XlsWorkbook } from './legacy-excel-workbook-types.js';
 
 export interface XlsCalculationOptions {
 	/** Current time for `NOW` and `TODAY`, in local time. Defaults to the system clock. */
@@ -29,6 +30,24 @@ export interface XlsCalculationOptions {
 	dateOrder?: 'mdy' | 'dmy' | 'ymd';
 	/** Currency symbol of the regional settings (default `$`). */
 	currency?: string;
+	/**
+	 * Gives the results of functions that need something outside the workbook: VBA and add-in
+	 * functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `INFO` and `CELL("filename")`. Without
+	 * it, or where it returns undefined, such formulas keep their stored results. Nothing is ever
+	 * loaded by the calculation itself, and the result has to be there at once.
+	 */
+	resolver?: (call: XlsFunctionCall) => XlsCellValue | XlsCellValue[][] | undefined;
+}
+
+/** A function the caller is asked to calculate. */
+export interface XlsFunctionCall {
+	name: string;
+	/** Values of the arguments; ranges and arrays as rows. */
+	args: (XlsCellValue | XlsCellValue[][])[];
+	/** The formula's cell. */
+	sheet: number;
+	row: number;
+	col: number;
 }
 
 /** A formula whose stored result was left as it was. */
@@ -59,6 +78,7 @@ interface Target {
 
 const SHRFMLA = 0x04bc;
 const ARRAY = 0x0221;
+const TABLE = 0x0236;
 
 export function calculateWorkbook(
 	editor: XlsWorkbookEditor,
@@ -67,9 +87,8 @@ export function calculateWorkbook(
 	/** Told about every cell that gets a new result. */
 	touched: (tab: number, row: number, col: number) => void,
 ): XlsCalculationResult {
-	const { globals } = editor.stream;
-	const precision = globals.find((record) => record.op === 0x000e);
-	if (precision && viewOf(precision.data).getUint16(0, true) === 0) refuse('precision-as-displayed');
+	const { iterate, maxIterations, maxChange, precisionAsDisplayed } = model.calculation;
+	const xf = precisionAsDisplayed ? cellFormats(model) : undefined;
 	const clock = options.now ?? new Date();
 	if (!(clock instanceof Date) || Number.isNaN(clock.getTime())) refuse('invalid-calculation-options');
 	const random = options.random ?? Math.random;
@@ -78,6 +97,8 @@ export function calculateWorkbook(
 		sheets: [],
 		names: names(editor),
 		units: [],
+		...(iterate ? { iteration: { count: Math.max(1, Math.min(maxIterations, 32767)), change: maxChange } } : {}),
+		...(xf ? { displayed: (value: number, tab: number, row: number, col: number) => displayedValue(value, xf(tab, row, col)) } : {}),
 		...links(editor),
 		rules: {
 			date1904: model.date1904,
@@ -85,6 +106,9 @@ export function calculateWorkbook(
 			currency: options.currency ?? '$',
 			year: () => clock.getFullYear(),
 		},
+		manual: manual(editor),
+		appearance: appearance(model),
+		...(options.resolver ? { outside: outside(options.resolver) } : {}),
 		now: () => serial(clock, model.date1904),
 		random: () => {
 			const value = Number(random());
@@ -145,6 +169,30 @@ export function calculateWorkbook(
 	return result;
 }
 
+/** Number format of a cell by its position. */
+function cellFormats(model: XlsWorkbook): (tab: number, row: number, col: number) => string {
+	const formats = model.sheets.map((sheet) => new Map(sheet.cells.map((cell) => [cell.row * 256 + cell.col, cell.xf])));
+	return (tab, row, col) => model.xfs[formats[tab]?.get(row * 256 + col) ?? -1]?.numFmt ?? 'General';
+}
+
+function appearance(model: XlsWorkbook): NonNullable<CalcWorkbook['appearance']> {
+	const cells = lazy(() => model.sheets.map((sheet) => new Map(sheet.cells.map((cell) => [cell.row * 256 + cell.col, cell.xf]))));
+	return (tab, row, col) => {
+		const { rows, columns, defaultColWidth = 8 } = model.sheets[tab]!;
+		const column = columns.find((item) => col >= item.firstCol && col <= item.lastCol);
+		const index = cells()[tab]!.get(row * 256 + col) ?? rows.find((item) => item.row === row)?.xf ?? column?.xf ?? 15;
+		const xf = model.xfs[index];
+		return {
+			format: xf?.numFmt ?? 'General',
+			locked: xf?.locked ?? true,
+			align: xf?.alignment.horizontal ?? 'general',
+			// The stored width includes the margins of a cell.
+			width: column ? (column.hidden ? 0 : Math.round(column.width < 1.71 ? column.width / 1.71 : column.width - 0.71)) : defaultColWidth,
+			customWidth: column?.customWidth ?? false,
+		};
+	};
+}
+
 function stored(value: Scalar): XlsCellValue {
 	if (isError(value)) return { error: value.code };
 	return value ?? 0;
@@ -169,7 +217,7 @@ function serial(clock: Date, date1904: boolean): number {
 	return local / 86400000 + (date1904 ? 24107 : 25569);
 }
 
-type Resolver = (index: number, ixti?: number) => string | undefined;
+type Resolver = (index: number, ixti?: number) => { name: string; user?: boolean } | undefined;
 
 const lazy = <T>(run: () => T): (() => T) => {
 	let value: { done: T } | undefined;
@@ -186,7 +234,9 @@ function names(editor: XlsWorkbookEditor): CalcWorkbook['names'] {
 			const data = joinRecord(globals, at);
 			const start = 15 + data[3]! * (data[14]! & 1 ? 2 : 1);
 			const end = start + viewOf(data).getUint16(4, true);
-			if (end > data.length || end === start) throw new XlsUncalculated('damaged-formula');
+			// Excel keeps names that were used but never defined.
+			if (end === start) return { type: 'value', value: errorOf('#NAME?') };
+			if (end > data.length) throw new XlsUncalculated('damaged-formula');
 			return parseCalcTokens(data.subarray(start, end), data.subarray(end), true, resolve);
 		}),
 	}));
@@ -211,10 +261,12 @@ function functionNames(editor: XlsWorkbookEditor): Resolver {
 	return (index, ixti) => {
 		if (ixti !== undefined) {
 			const name = books[xtis[ixti]?.book ?? -1]?.[index - 1]?.toUpperCase();
-			return name !== undefined && XLS_ADDIN_FUNCTIONS.has(name) ? name : undefined;
+			return name === undefined ? undefined : XLS_ADDIN_FUNCTIONS.has(name) ? { name } : { name, user: true };
 		}
-		const match = /^_xlfn\.(?:_xlws\.)?(.+)$/i.exec(own[index - 1]?.name ?? '');
-		return match?.[1]!.toUpperCase();
+		const name = own[index - 1]?.name;
+		if (name === undefined) return undefined;
+		const match = /^_xlfn\.(?:_xlws\.)?(.+)$/i.exec(name);
+		return match ? { name: match[1]!.toUpperCase() } : { name, user: true };
 	};
 }
 
@@ -260,6 +312,53 @@ function links(editor: XlsWorkbookEditor): Pick<CalcWorkbook, 'xti' | 'external'
 	};
 }
 
+function manual(editor: XlsWorkbookEditor): boolean {
+	const sheet = editor.stream.substreams.find((part) => part.kind === 0x0010);
+	const mode = sheet?.records.find((record) => record.op === 0x000d);
+	return mode !== undefined && mode.data.length >= 2 && viewOf(mode.data).getUint16(0, true) === 0;
+}
+
+const plainValue = (value: Scalar): XlsCellValue => (isError(value) ? { error: value.code } : value);
+function outside(resolver: NonNullable<XlsCalculationOptions['resolver']>): NonNullable<CalcWorkbook['outside']> {
+	const scalar = (value: unknown): Scalar => {
+		if (value === null || typeof value === 'boolean') return value;
+		if (typeof value === 'number') return Number.isFinite(value) ? value : refuse('invalid-resolver-result');
+		if (typeof value === 'string') return value.length <= 32767 ? value : refuse('invalid-resolver-result');
+		const { error } = value as { error?: XlsErrorCode };
+		return typeof error === 'string' && errorOf(error).code === error ? errorOf(error) : refuse('invalid-resolver-result');
+	};
+	return (name, args, { tab, row, col }) => {
+		const result = resolver({
+			name,
+			args: args.map((arg) =>
+				arg instanceof Matrix
+					? Array.from({ length: arg.rows }, (_, r) => Array.from({ length: arg.cols }, (__, c) => plainValue(arg.at(r, c))))
+					: plainValue(arg),
+			),
+			sheet: tab,
+			row,
+			col,
+		});
+		if (result === undefined) return undefined;
+		if (!Array.isArray(result)) return scalar(result);
+		const width = result[0]?.length ?? 0;
+		if (!width || result.some((line) => !Array.isArray(line) || line.length !== width)) refuse('invalid-resolver-result');
+		return Matrix.of(result.length, width, (r, c) => scalar(result[r]![c]));
+	};
+}
+
+/** Input cells of a `TABLE` record. */
+function tableInputs(data: Uint8Array): NonNullable<CalcUnit['table']> {
+	const view = viewOf(data);
+	const flags = view.getUint16(6, true);
+	const input = (at: number, deleted: number) =>
+		flags & deleted
+			? ('deleted' as const)
+			: { row: view.getUint16(at, true), col: view.getUint16(at + 2, true) & 0xff };
+	if (flags & 0x08) return { row: input(8, 0x10), col: input(12, 0x20) };
+	return flags & 0x04 ? { row: input(8, 0x10) } : { col: input(8, 0x10) };
+}
+
 /** Formula units of a worksheet by cell, with shared and array formulas resolved. */
 function sheetUnits(
 	editor: XlsWorkbookEditor,
@@ -293,6 +392,16 @@ function sheetUnits(
 		if (item.records[0]!.op !== FORMULA) continue;
 		formulas.push(item);
 		for (const { op, data } of item.records) {
+			if (op === TABLE && data.length >= 16) {
+				const range = refU(data);
+				const noTree = (): never => {
+					throw new XlsUncalculated('data-table');
+				};
+				const table = unit(range.firstRow, range.firstCol, noTree, range);
+				table.table = tableInputs(data);
+				arrays.set(range.firstRow * 256 + range.firstCol, table);
+				continue;
+			}
 			if (op !== SHRFMLA && op !== ARRAY) continue;
 			const range = refU(data);
 			const corner = range.firstRow * 256 + range.firstCol;
@@ -307,7 +416,7 @@ function sheetUnits(
 		const { data } = item.records[0]!;
 		const { row, first: col } = item;
 		let found: CalcUnit | undefined;
-		if (data.length >= 27 && viewOf(data).getUint16(20, true) === 5 && data[22] === 0x01) {
+		if (data.length >= 27 && viewOf(data).getUint16(20, true) === 5 && (data[22] === 0x01 || data[22] === 0x02)) {
 			const key = viewOf(data).getUint16(23, true) * 256 + viewOf(data).getUint16(25, true);
 			const array = arrays.get(key);
 			const definition = shared.get(key);

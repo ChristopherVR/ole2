@@ -11,6 +11,7 @@ import type { CalcNode } from './legacy-excel-calc-tokens.js';
 import {
 	compare,
 	E,
+	EMPTY_ARRAY,
 	isError,
 	Matrix,
 	MAX_ELEMENTS,
@@ -190,6 +191,7 @@ def('ISREF', 'r', (_, operand: Operand) => operand instanceof Reference);
 def('NA', '', () => E.NA);
 const ERROR_TYPES = [E.NULL, E.DIV, E.VALUE, E.REF, E.NAME, E.NUM, E.NA, E.DATA];
 def('ERROR.TYPE', 'x', (_, value: Scalar) => {
+	if (value === EMPTY_ARRAY) return 14;
 	const at = isError(value) ? ERROR_TYPES.indexOf(value) : -1;
 	if (at < 0) throw E.NA;
 	return at + 1;
@@ -236,12 +238,17 @@ def('CELL', 'tR?', (c, kind: string, reference?: Reference) => {
 	// Without a reference Excel reports on the last changed cell.
 	if (!reference) throw new XlsUncalculated('last-changed-cell');
 	const { first: tab, r1, c1 } = reference.areas[0]!;
+	const look = () => {
+		const found = c.calculator.workbook.appearance?.(tab, r1, c1);
+		if (!found) throw new XlsUncalculated('cell-information');
+		return found;
+	};
 	switch (kind.toLowerCase()) {
 		case 'address': {
 			const cell = `$${columnName(c1)}$${r1 + 1}`;
 			if (tab === c.place.tab) return cell;
-			// The text would include the file name.
-			throw new XlsUncalculated('file-name');
+			// The text includes the file name.
+			return c.outside('CELL', ['address', `${quoteSheetName(c.calculator.workbook.sheets[tab]!.name)}!${cell}`], 'file-name');
 		}
 		case 'col':
 			return c1 + 1;
@@ -253,10 +260,52 @@ def('CELL', 'tR?', (c, kind: string, reference?: Reference) => {
 			const value = c.calculator.cell(tab, r1, c1);
 			return value === null ? 'b' : typeof value === 'string' ? 'l' : 'v';
 		}
+		case 'filename':
+			return c.outside('CELL', ['filename', c.calculator.workbook.sheets[tab]!.name], 'file-name');
+		case 'format':
+			return formatCode(look().format);
+		case 'color':
+			return coloured(look().format) ? 1 : 0;
+		case 'parentheses':
+			return bracketed(look().format) ? 1 : 0;
+		case 'protect':
+			return look().locked ? 1 : 0;
+		case 'prefix':
+			return typeof c.calculator.cell(tab, r1, c1) === 'string' ? (PREFIXES[look().align] ?? "'") : '';
+		case 'width': {
+			const { width, customWidth } = look();
+			return c.place.array ? new Matrix(1, 2, [width, !customWidth]) : width;
+		}
 		default:
-			throw new XlsUncalculated(`cell-information: ${kind.slice(0, 40)}`);
+			throw E.VALUE;
 	}
 });
+const PREFIXES: Record<string, string> = { right: '"', center: '^', centerContinuous: '^', fill: '\\' };
+/** A number format without its quoted and escaped text. */
+const bare = (format: string): string => format.replace(/"[^"]*"|\\.|[_*]./g, '');
+const coloured = (format: string): boolean => {
+	const [first = '', second] = bare(format).split(';');
+	const colour = /\[(black|blue|cyan|green|magenta|red|white|yellow|color ?\d+)\]/i;
+	return second !== undefined && colour.test(/\[<0\]/.test(first) ? first : second);
+};
+const bracketed = (format: string): boolean => format.replace(/[_*]./g, '').split(';')[0]!.includes('(');
+/** The code `CELL("format")` has for a number format. */
+function formatCode(format: string): string {
+	const first = bare(format).split(';')[0]!;
+	const text = first.replace(/\[[^\]]*\]/g, '');
+	const suffix = (coloured(format) ? '-' : '') + (bracketed(format) ? '()' : '');
+	const date = [...text.toLowerCase().replace(/am\/pm|a\/p/g, 'p').replace(/[^ymdhsp]/g, '')].filter((char, i, all) => char !== all[i - 1]).join('');
+	if (date) {
+		if (/\[[hms]+\]/i.test(first)) return `G${suffix}`;
+		const code = [[/^dmy/, 1], [/^dm$/, 2], [/^my$/, 3], [/^mdy/, 4], [/^md$/, 5], [/^hmsp$/, 6], [/^hmp$/, 7], [/^hms$/, 8], [/^hm$/, 9]] as const;
+		const found = code.find(([pattern]) => pattern.test(date));
+		return `${found ? `D${found[1]}` : 'G'}${suffix}`;
+	}
+	if (/general|@|\//i.test(text) || !/[0#?]/.test(text)) return `G${suffix}`;
+	const places = /\.([0#?]*)/.exec(text)?.[1]!.length ?? 0;
+	const kind = /e[+-]/i.test(text) ? 'S' : text.includes('%') ? 'P' : /\$/.test(format.replace(/\[[^\]]*\]/g, '').split(';')[0]!) ? 'C' : /[0#?],[0#?]/.test(text) ? ',' : 'F';
+	return `${kind}${places}${suffix}`;
+}
 def('SHEET', 'r?', (c, target?: Operand) => {
 	if (target === undefined) return c.place.tab + 1;
 	if (target instanceof Reference) return target.areas[0]!.first + 1;
@@ -388,11 +437,29 @@ def('MATCH', 'xrn?', (c, goal: Scalar, range: Operand, kind = 1) => {
 	if (found < 0) throw E.NA;
 	return found + 1;
 });
+/** Binary search as `XMATCH` does it in a list the caller says is sorted. */
+function halving(goal: Scalar, vector: Vector, kind: number, down: boolean): number {
+	if (kind === 2) throw E.VALUE;
+	let hit = -1;
+	let [low, high] = [0, vector.length - 1];
+	while (low <= high) {
+		const middle = (low + high) >> 1;
+		const value = vector.at(middle);
+		if (value === null || isError(value)) throw new XlsUncalculated('binary-search-mode');
+		const order = compare(value, goal) * (down ? -1 : 1);
+		if (order === 0) hit = middle;
+		// Of equal values it finds the first, or the last when descending.
+		if (order < 0 || (order === 0 && down)) low = middle + 1;
+		else high = middle - 1;
+	}
+	if (hit >= 0 || kind === 0) return hit;
+	const at = kind < 0 === down ? low : high;
+	return at < vector.length ? at : -1;
+}
 /** Position of an `XMATCH`/`XLOOKUP` goal, or -1. */
 function modern(sought: Scalar, vector: Vector, kindArg: number, orderArg: number): number {
 	const [kind, order] = [Math.trunc(kindArg), Math.trunc(orderArg)];
 	if (![-1, 0, 1, 2].includes(kind) || ![1, -1, 2, -2].includes(order)) throw E.VALUE;
-	if (Math.abs(order) === 2) throw new XlsUncalculated('binary-search-mode');
 	const backwards = order < 0;
 	if (sought === null)
 		for (let i = 0; i < vector.length; i++) {
@@ -400,6 +467,7 @@ function modern(sought: Scalar, vector: Vector, kindArg: number, orderArg: numbe
 			if (vector.at(at) === null) return at;
 		}
 	const goal = sought ?? '';
+	if (Math.abs(order) === 2) return halving(goal, vector, kind, backwards);
 	const found = exact(goal, vector, kind === 2, backwards);
 	if (found >= 0 || kind === 0 || kind === 2) return found;
 	let best = -1;
@@ -557,9 +625,11 @@ def('HYPERLINK', 'xx?', (_, link: Scalar, label?: Scalar) => {
 	if (isError(link)) throw link;
 	return (label === undefined ? link : label) ?? 0;
 });
-def('SEQUENCE', 'nn?n?n?', (_, rowsArg, colsArg = 1, start = 1, step = 1) => {
+def('SEQUENCE', 'xx?x?x?', (c, ...args: Scalar[]) => {
+	const [rowsArg, colsArg, start, step] = Array.from({ length: 4 }, (_, i) => c.number(args[i] ?? 1)) as [number, number, number, number];
 	const [rows, cols] = [Math.trunc(rowsArg), Math.trunc(colsArg)];
 	if (rows < 0 || cols < 0) throw E.VALUE;
+	if (rows === 0 || cols === 0) throw EMPTY_ARRAY;
 	if (rows * cols > MAX_ELEMENTS) throw new XlsUncalculated('array-too-large');
 	return Matrix.of(rows, cols, (r, c) => start + (r * cols + c) * step);
 });
@@ -580,7 +650,7 @@ def('UNIQUE', 'mb?b?', (_, matrix: Matrix, byColumn = false, once = false) => {
 		else seen.set(key, { item, count: 1 });
 	}
 	const kept = [...seen.values()].filter((entry) => !once || entry.count === 1).map((entry) => entry.item);
-	if (!kept.length) throw new XlsUncalculated('empty-array');
+	if (!kept.length) throw EMPTY_ARRAY;
 	return byColumn
 		? Matrix.of(matrix.rows, kept.length, (r, c) => matrix.at(r, kept[c]!) ?? 0)
 		: Matrix.of(kept.length, matrix.cols, (r, c) => matrix.at(kept[r]!, c) ?? 0);
