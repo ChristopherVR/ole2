@@ -190,6 +190,7 @@ const letters = (n: number) => String.fromCharCode(65 + ((n - 1) % 26)).repeat(M
 /** A list number in one of the formats of [MS-OSHARED] 2.2.1.3 MSONFC, or undefined for the others. */
 export function levelNumber(n: number, format: number): string | undefined {
 	// Word shows a space for a zero that the format cannot write.
+	if (n < 0) return '';
 	if (n === 0 && format >= 1 && format <= 4) return ' ';
 	switch (format) {
 		case 0: return String(n);

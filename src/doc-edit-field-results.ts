@@ -308,7 +308,7 @@ class Updater {
 	#number(f: DocField, cp: number, p: Parsed): string {
 		const places = listPlaces(this.#src.formatting);
 		const place = places.get(paragraphAt(this.#src, cp).cpStart);
-		if (!place) return p.switches.has('p') ? skip('unsupported-switch') : '0';
+		if (!place) return '0';
 		// The place of the field in the list is that of the last paragraph of the list up to it.
 		const here = (): ListPlace | undefined => {
 			let last: ListPlace | undefined;

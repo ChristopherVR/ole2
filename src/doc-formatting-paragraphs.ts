@@ -44,6 +44,8 @@ function deepFreeze<T extends DocCharProps>(p: T): T {
 	return Object.freeze(p);
 }
 
+/** sprmCFRMarkDel */
+const DELETED = 0x0800;
 const EMPTY: Uint8Array = new Uint8Array(0);
 
 export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
@@ -104,7 +106,11 @@ export function splitParagraphs(input: SplitInput): DocFormatParagraph[] {
 		// A bell is only a paragraph mark inside tables; elsewhere it is ordinary text.
 		if (code === 7 && !props.inTable && !props.tableRowEnd) continue;
 		count();
-		paragraphs.push(build(start, cp, text[cp]!, props, charProps(chpxAt(fcOf(piece, cp)), props.styleId ?? 0, piece, input.tableLayer(cp))));
+		const run = chpxAt(fcOf(piece, cp));
+		const paragraph = build(start, cp, text[cp]!, props, charProps(run, props.styleId ?? 0, piece, input.tableLayer(cp)));
+		const deleted = [...grpprlOf(run), ...ctx.pieceSprms(piece)].filter((s) => s.opcode === DELETED).at(-1)?.operand[0];
+		if (deleted === 1 || deleted === 0x81) paragraph.isDeleted = true;
+		paragraphs.push(paragraph);
 		start = cp + 1;
 	}
 	if (start < end) {
