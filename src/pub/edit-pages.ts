@@ -196,21 +196,24 @@ export function renameMaster(session: PubSession, handle: number, change: { read
 /** Show another master page behind a page, also when the page showed none before. */
 export function setMaster(session: PubSession, page: number, master: number): void {
 	session.publicationPage(page);
-	const [first] = wholeMaster(session, master);
-	setFields(session, page, (fields) => withField(withField(fields, PAGE.master, longField(PAGE.master, first!, FT.link)), PAGE.ignoreMaster, undefined));
+	linkMaster(session, page, wholeMaster(session, master)[0]!);
+}
+/** Let a page show exactly this master page, which may be one half of a pair. */
+export function linkMaster(session: PubSession, page: number, master: number): void {
+	setFields(session, page, (fields) => withField(withField(fields, PAGE.master, longField(PAGE.master, master, FT.link)), PAGE.ignoreMaster, undefined));
 }
 
 /** Smallest and largest side of a page Publisher sets up: 0.1 and 240 inches. */
-const SIDE = { least: 91440, most: 240 * 914400 } as const;
+export const SIDE = { least: 91440, most: 240 * 914400 } as const;
 /** Fields of the layout guides of a master page. */
 const GUIDES = { list: 2, page: 3, columnGap: 4, rowGap: 5, columns: 6, position: 1 } as const;
 /** The middle of the area a page lies in, in the two coordinate systems of a page. */
-const MIDDLES = [
+export const MIDDLES = [
 	{ field: PAGE.centre, value: 22860000 },
 	{ field: PAGE.scratchCentre, value: 110185200 },
 ] as const;
 /** Field of the print settings: the sheet lies on its side. */
-const LANDSCAPE = 0x0d;
+export const LANDSCAPE = 0x0d;
 
 const sizeField = (id: number, width: number, height: number): PubField => structField(id, [longField(1, width), longField(2, height)]);
 

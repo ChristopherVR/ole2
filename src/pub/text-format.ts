@@ -150,7 +150,7 @@ export const CP = {
 	shadow: 0x5c,
 	reflection: 0x5d,
 } as const;
-const PP = {
+export const PP = {
 	bulletSize: 0x02,
 	bulletFont: 0x03,
 	alignment: 0x04,

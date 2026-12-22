@@ -39,6 +39,7 @@ export const ART = {
 	childAnchor: 0xf00f,
 	anchor: 0xf010,
 	data: 0xf011,
+	recentColors: 0xf11e,
 	tertiary: 0xf122,
 } as const;
 
