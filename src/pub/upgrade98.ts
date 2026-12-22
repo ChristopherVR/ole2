@@ -23,7 +23,7 @@ import { FT, longField, PubFormatError, viewOf, withField, wordField, type PubFi
 import { addFormControl } from './form-controls.js';
 import { setFrame } from './geometry.js';
 import { COLUMN_PROPS, PubPage, PubShape, type PubRect } from './model.js';
-import { readObjectStorage } from './object-storage.js';
+import { readObjectStorage, storageNumbers } from './object-storage.js';
 import { addStorage } from './ole-objects.js';
 import { storedDrawing, type StoredDrawing } from './publisher98-drawing.js';
 import { EMU, pictureOf } from './publisher98-shapes.js';
@@ -376,6 +376,7 @@ function addPages(upgrade: Upgrade, publication: Pub98Publication): void {
 	if (publication.pages.some((page) => page.kind === 'other' && page.shapes.length)) lost.add('shapes beside the pages');
 }
 
+const withMembers = (shapes: readonly Pub98Shape[]): Pub98Shape[] => shapes.flatMap((shape) => [shape, ...withMembers(shape.children)]);
 /** The new file and what the old one holds that it does not. */
 export function upgradePublication(bytes: Uint8Array, publication: Pub98Publication, text: Uint8Array): { bytes: Uint8Array; lost: string[] } {
 	const lost = new Set<string>(['margin guides']);
@@ -387,10 +388,15 @@ export function upgradePublication(bytes: Uint8Array, publication: Pub98Publicat
 	if (colorScheme.some((color) => color === undefined) || colorScheme.length < 8) lost.add('scheme colours of an unknown kind');
 	const known = colorScheme.map((color, i) => (color !== undefined && color !== (session.scheme[i] ?? '000000') ? color : undefined));
 	if (known.some((color) => color)) setColorScheme(session, known, 'Custom');
-	const types = new Set(publication.pages.flatMap((page) => page.shapes.map((shape) => shape.type)));
+	const all = publication.pages.flatMap((page) => withMembers(page.shapes));
+	const types = new Set(all.map((shape) => shape.type));
 	if (types.has('picture')) lost.add('cropping of pictures');
 	if (types.has('textBox') && types.size > 1) lost.add('changed text wrapping around shapes');
-	const upgrade = new Upgrade(session, lost, listCompoundFile(bytes).nodes);
+	const { nodes } = listCompoundFile(bytes);
+	const used = new Set(all.flatMap((shape) => (shape.object ? [shape.object.number] : [])));
+	// Publisher turns a link without a picture into a rectangle in these versions and leaves its storage behind.
+	if (storageNumbers(nodes).some((number) => !used.has(number))) lost.add('embedded or linked files that no shape shows');
+	const upgrade = new Upgrade(session, lost, nodes);
 	addPages(upgrade, publication);
 	upgrade.finish();
 	return { bytes: withProperties(session.encode(), bytes), lost: [...lost].sort() };
