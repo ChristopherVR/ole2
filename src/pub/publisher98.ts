@@ -76,13 +76,11 @@ export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined
 	const pages = listed.map((page, i): Pub98Page => {
 		const kind = guides[i] ? 'master' : i > firstMaster && i < listed.length - INTERNAL_PAGES ? 'page' : 'other';
 		const name = names.get(page.id);
-		// Two masters are the right and the left half of one spread, whose middle is the origin.
-		const centre = kind === 'master' && masters.length === 2 ? (page.id === masters[0] ? 0 : size.width) : middle;
 		const turn = masters.length === 2 ? (listed.slice(firstMaster + masters.length, i).length + 1) % 2 : 0;
 		const master = kind === 'page' && masters.length <= 2 ? masters[turn] : undefined;
 		need(page, IGNORE_MASTER + 2);
 		const ignoreMaster = kind === 'page' && page.view.getUint16(IGNORE_MASTER, true) !== 0;
-		return Object.freeze({ id: page.id, kind, ignoreMaster, ...(name ? { name } : {}), ...(master ? { masterId: master } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id, centre))) });
+		return Object.freeze({ id: page.id, kind, ignoreMaster, ...(name ? { name } : {}), ...(master ? { masterId: master } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id, middle))) });
 	});
 	return Object.freeze({
 		version: version.name,

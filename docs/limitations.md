@@ -107,7 +107,9 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - HTML fragments read as plain rectangles; their code is kept but not found. Email, web address and data file settings of form buttons are not available.
 - Picture recolouring, 3-D, glow, reflection and soft edges are kept but not read or changed. Shadows other than plain offset ones can be read but not made.
 - Border art that comes with Publisher can be used only when the publication already stores it, because its pictures are not part of this library. Own art needs a WMF picture.
-- Embedded and linked files get the preview picture that is passed in; this library does not draw one. Publisher can show a security notice when it opens a publication with such files.
+- Embedded and linked files get the preview picture that is passed in; this library does not draw one. Publisher shows a security notice ("Some active content has been disabled") when it opens a publication with such files, so files with objects written here have not been checked in Publisher, only read back by this library.
+- Names of text styles have at most 31 characters, as Publisher refuses longer ones. When Publisher itself saves a style that is based on another style, it can drop the RGB font colour of that style, also from styles it made.
+- `frame` counts from the corner of the page, also on both halves of a two-page master. Publisher's automation interface reports shapes on those halves from another origin, half a page away.
 - Pages of a new publication get neutral printer settings.
 - Text is limited to what a paragraph can hold: tabs, line breaks, paragraphs, page numbers and dates. Only one hyperlink can cover a piece of text.
 - `frame` and `fontSizePoints` are stored values. Publisher shrinks text on opening where a frame asks for text to fit, so it can show another size. It also makes a table row taller when longer text needs it; the stored height stays as it was.

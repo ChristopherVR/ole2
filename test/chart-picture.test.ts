@@ -116,6 +116,14 @@ describe('chart pictures', () => {
 		expectInside(emf);
 		if (type !== 'surface') expect(texts(emf)).toContain('Aa');
 	}, 30000);
+	it('turns both plots of a pie of pie alike, as Graph does', () => {
+		const slices = read(draw({ type: 'pieOfPie' }, 1)).filter((item) => item.type === 3 && item.points!.length > 6);
+		const start = ({ points: [middle, from] = [] }: Item) => Math.atan2(from![1] - middle![1], from![0] - middle![0]);
+		// Three slices and the rest, and then the two slices of the rest.
+		expect(slices).toHaveLength(6);
+		expect(slices[4]!.points![0]![0]).toBeGreaterThan(slices[0]!.points![0]![0] + 50);
+		expect(start(slices[4]!)).toBeCloseTo(start(slices[0]!), 1);
+	});
 	it.each([{}, { options: { view3d: {} } }])('ends the axis of shares at 100%% (%j)', (options) => {
 		const shown = texts(draw({ type: 'column', grouping: 'percent', ...options }, 3));
 		expect(shown).toContain('100%');

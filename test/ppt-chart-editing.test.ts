@@ -169,6 +169,31 @@ describe('PPT charts', () => {
 		expectRefusal(document, () => chart.edit((node) => node.setErrorBars(0, 'y', { type: 'custom', plus: [1, 2], minus: [1, 2] })), /custom lengths/);
 	}, 30000);
 
+	it('takes categories and X values of a Graph chart from the first row only', () => {
+		const document = charts();
+		const chart = document.slides[0]!.charts[0]!;
+		const row = (number: number) => `Datasheet!$B$${number}:$E$${number}`;
+		// Graph draws 1, 2, 3 or the first row for every other row that a series names.
+		expectRefusal(document, () => chart.edit((node) => node.setSeries(0, { categories: row(3) })), /Categories of a Graph chart must be in the first row/);
+		chart.edit((node, workbook) => {
+			const sheet = workbook.sheets.find(({ name }) => name === 'Datasheet')!;
+			[1, 2, 4, 7].forEach((value, i) => sheet.setCell(0, i + 1, value));
+			node.setGroup(0, { view3d: null });
+			node.removeSeries(2);
+			node.removeSeries(1);
+			node.setType('bubble');
+			node.setSeries(0, { categories: row(1), bubbleSizes: row(3) });
+		});
+		const [saved] = reopen(document).slides[0]!.charts[0]!.series;
+		expect(saved).toMatchObject({ categories: { cache: [1, 2, 4, 7] }, values: { cache: [12.5, 27.4, 90, 20.4] }, bubbleSizes: { formula: row(3), cache: [30.6, 38.6, 34.6, 31.6] } });
+	}, 30000);
+
+	it('knows the size of texts without a font of their own', () => {
+		// Graph reports 18 points for the title of this chart and 15 for its axes.
+		const { titleFont, font, axes } = charts().slides[0]!.charts[0]!.snapshot;
+		expect([titleFont?.size, axes.value?.labelFont, font?.size]).toEqual([18, undefined, 15]);
+	});
+
 	it('recalculates formulas behind the chart and redraws after resizing', () => {
 		const document = blank();
 		const shape = document.slides[0]!.addChart({ ...data, type: 'column', bounds });

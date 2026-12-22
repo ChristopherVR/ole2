@@ -6,10 +6,9 @@ const load = (name: string): Uint8Array => new Uint8Array(readFileSync(new URL(`
 /** The same publication in the current format, whose values Publisher itself confirmed. */
 const current = parsePub(load('publication.pub'));
 
-function compare(old: Pub98Shape, shape: PubShape, shift = 0): void {
+function compare(old: Pub98Shape, shape: PubShape): void {
 	expect(old.id).toBe(shape.id);
-	expect(old.frame.x).toBeCloseTo(shape.frame.x + shift, 1);
-	for (const side of ['y', 'width', 'height'] as const) expect(old.frame[side]).toBeCloseTo(shape.frame[side], 1);
+	for (const side of ['x', 'y', 'width', 'height'] as const) expect(old.frame[side]).toBeCloseTo(shape.frame[side], 1);
 	expect(old.rotationDegrees).toBe(shape.rotationDegrees);
 	if ('fillColor' in old) expect(old.fillColor).toEqual(shape.fill.visible ? shape.fill.color : null);
 	if ('line' in old) expect(old.line?.widthPoints).toBe(shape.line.visible ? shape.line.widthPoints : undefined);
@@ -33,10 +32,10 @@ describe('Publisher 98 and 2000 files', () => {
 		expect(of('master').map((page) => page.id)).toEqual(current.masterPages.map((page) => page.id));
 		// Publisher shows two masters of an old file as one spread and gives them to its pages in turn.
 		expect(of('page').map((page) => page.masterId)).toEqual([299, 263, 299]);
-		for (const [pages, others, shift] of [[of('page'), current.pages, 0], [of('master'), current.masterPages, -250]] as const)
+		for (const [pages, others] of [[of('page'), current.pages], [of('master'), current.masterPages]] as const)
 			pages.forEach((page, i) => {
 				expect(page.shapes).toHaveLength(others[i]!.shapes.length);
-				page.shapes.forEach((shape, k) => compare(shape, others[i]!.shapes[k]!, shift));
+				page.shapes.forEach((shape, k) => compare(shape, others[i]!.shapes[k]!));
 			});
 		expect(old.stories.map((story) => story.id)).toEqual(current.stories.map((story) => story.storyId));
 		// Publisher writes the one tab of this text differently in the old formats.

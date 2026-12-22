@@ -292,9 +292,12 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 	const custom = series.some(({ errorBars: { x, y } = {} }) => x?.type === 'custom' || y?.type === 'custom');
 	if (custom) refuse('A Graph chart cannot store custom lengths of error bars');
 	const blocks = [...seriesBlocks(body)];
+	// Rows of categories the object came with. Graph keeps their numbers, but always shows the first row.
+	const known = new Set([...seriesBlocks(graph.body)].flatMap(({ parts }) => parts.filter(({ id }) => id === 2).map(({ index }) => viewOf(graph.body[index]!.data).getUint16(6, true))));
 	series.forEach((item, i) => {
 		const own = indexOf(areas[i]!, 'Values');
 		const categories = item.categories?.formula === undefined ? 0 : indexOf(area(item.categories.formula), 'Categories');
+		if (categories && !known.has(categories)) refuse(`Categories of a Graph chart must be in the first row or column of ${DATASHEET}`);
 		const sizes = chart.groups[item.group]!.type === 'bubble' ? indexOf(area(item.bubbleSizes?.formula), 'Bubble sizes') : 0;
 		const header = rows ? own * 256 : own;
 		const name = item.name;

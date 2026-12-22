@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { createPub, listCompoundFile, parsePub, UnsupportedOle2EditError, type PubDocument, type PubShape } from '../src/index.js';
+import { pictureEntries } from '../src/ppt/edit/pictures.js';
 import { encodeNode } from '../src/ppt/edit/record-node.js';
+import { getProp, getTextProp, PROP } from '../src/ppt/edit/shape-props.js';
 import { holdsDrawing, storedDrawing } from '../src/pub/publisher98-drawing.js';
 import { PubSession } from '../src/pub/session.js';
 
@@ -142,6 +144,48 @@ describe('shape effects in publications', () => {
 		refuses(doc, () => doc.addBorderArt('Other', png), /WMF/);
 		shape.setBorderArt(null);
 		expect(reopened(doc)[0]!.borderArt).toBeUndefined();
+	});
+	it('stores patterns so that Publisher knows them', () => {
+		const doc = createPub();
+		const shape = doc.pages[0]!.addShape('rectangle', at(20, 20));
+		const stored = () => {
+			const session = new PubSession(doc.serialize());
+			const properties = session.shape(shape.id).shape;
+			const entry = pictureEntries(session.store.document)[(getProp(properties, PROP.fillPicture) ?? 0) - 1];
+			return { name: getTextProp(properties, 391), tag: entry && session.pictures[new DataView(entry.data!.buffer, entry.data!.byteOffset).getUint32(28, true) + 24] };
+		};
+		// Numbers and names from a file in which Publisher drew all of its patterns.
+		for (const [pattern, name, tag] of [['horizontalBrick', 'Horizontal brick', 225], ['percent50', ' 50%', 197], ['weave', 'Weave', 233]] as const) {
+			shape.setFill({ pattern, color: { rgb: '804000' }, backColor: { rgb: 'FFFFFF' } });
+			expect(stored()).toEqual({ name, tag });
+			expect(reopened(doc)[0]!.fill).toMatchObject({ type: 'pattern', pattern });
+		}
+		shape.setFill({ color: { rgb: '00FF00' } });
+		expect(stored()).toEqual({ name: undefined, tag: undefined });
+	});
+	it('leaves nothing behind the last picture, which Publisher does not open', () => {
+		const doc = createPub();
+		const page = doc.pages[0]!;
+		const first = page.addPicture(png, at(20, 20));
+		page.addPicture(png, at(120, 20));
+		page.addShape('ellipse', at(20, 120)).setFill({ pattern: 'weave', color: { rgb: '804000' } });
+		const expectPacked = () => {
+			const session = new PubSession(doc.serialize());
+			const entries = pictureEntries(session.store.document).map((entry) => new DataView(entry.data!.buffer, entry.data!.byteOffset)).filter((view) => view.getUint32(20, true));
+			expect(session.pictures.length).toBe(entries.reduce((sum, view) => sum + view.getUint32(20, true), 0));
+		};
+		expectPacked();
+		first.delete();
+		expectPacked();
+		doc.compact();
+		expectPacked();
+		expect(reopened(doc)[0]!.picture!.data).toEqual(png);
+	});
+	it('reads an arc as a drawn shape', () => {
+		const doc = createPub();
+		doc.pages[0]!.addShape('arc', at(20, 20));
+		doc.pages[0]!.addLine({ x: 0, y: 0 }, { x: 50, y: 50 });
+		expect(reopened(doc).map((shape) => shape.type)).toEqual(['shape', 'line']);
 	});
 	it('draws freeforms and changes their outline', () => {
 		const doc = createPub();

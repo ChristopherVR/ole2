@@ -97,7 +97,8 @@ export class ChartPainter {
 		const { chart } = source;
 		this.chart = chart;
 		this.size = Math.max(6, Math.min(12, Math.min(width / 36, height / 22)));
-		this.#baseFont = (chart.axes.value ?? chart.axes.category)?.labelFont?.size ?? chart.legend?.font?.size ?? 10;
+		const axis = chart.axes.value ?? chart.axes.category;
+		this.#baseFont = axis?.labelFont?.size ?? (axis ? chart.font?.size : undefined) ?? chart.legend?.font?.size ?? chart.font?.size ?? 10;
 		this.series = chart.series.map((series, index) => ({
 			...series,
 			index,

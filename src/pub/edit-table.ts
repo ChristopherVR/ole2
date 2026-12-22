@@ -372,7 +372,7 @@ export function divideCell(session: PubSession, table: number, index: number, di
 	const old = diagonalOf(cell);
 	if (old === diagonal) return;
 	const second = grid.cells.findIndex((other) => other.second && other.row === cell.row && other.column === cell.column);
-	const half = (bits: number): PubField[] => withField(cell.fields, CELL.diagonal, wordField(CELL.diagonal, HALF.divided | (diagonal === 'down' ? HALF.down : 0) | bits));
+	const half = (bits: number): PubField[] => withField(cell.fields, CELL.diagonal, wordField(CELL.diagonal, HALF.divided | (diagonal === 'down' ? HALF.down : 0) | bits, FT.short));
 	const first: NewCell = {
 		place: { ...cell, fields: diagonal ? half(HALF.first) : undivided(cell.fields) },
 		text: { from: !diagonal && second >= 0 ? [index, second] : [index], look: index },
@@ -382,7 +382,9 @@ export function divideCell(session: PubSession, table: number, index: number, di
 	const look = line && { color: getProp(line, PROP.lineColor) ?? 0, width: getProp(line, PROP.lineWidth) ?? 9525 };
 	setDiagonalLine(session, table, cell);
 	const other: NewCell[] = diagonal ? [{ place: { ...cell, fields: withField(half(0), CELL.height, undefined) }, text: { from: second < 0 ? [] : [second], look: index }, ...(second < 0 ? {} : { fill: second }) }] : [];
-	rebuild(session, table, grid, grid.cells.flatMap((item, i) => (i === index ? [first, ...other] : i === second ? [] : [kept(item, i)])));
+	// Publisher keeps second halves behind all cells.
+	const rest = grid.cells.flatMap((item, i) => (i === index ? [first] : i === second ? [] : [kept(item, i)]));
+	rebuild(session, table, grid, [...rest, ...other]);
 	if (diagonal && look) setDiagonalLine(session, table, gridOf(session, table).cells[index]!, look);
 	session.quill = withoutLayout(session.quill);
 }
