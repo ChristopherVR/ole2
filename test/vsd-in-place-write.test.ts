@@ -62,7 +62,7 @@ describe('VSD writers retain original block locations',()=>{
   const next=readVsdDrawing(doc.serialize());expect(next.blocks.map(b=>[b.type,b.format])).toEqual(drawing.blocks.map(b=>[b.type,b.format]));
   expect(next.pages[0]!.shapes[0]!.textRecord!.block.bytes.length).toBe(block.bytes.length);
  });
- it('refuses an oversized decoded compressed leaf before allocating writer buffers',()=>{
+ it('edits a decoded compressed leaf of more than 8 MiB',()=>{
   const drawing=readVsdDrawing(makeVsdFixture({compressed:false})),block=drawing.pages[0]!.shapes[0]!.textRecord!.block;
   // Authored mechanical bounds fixture: valid chunks plus a large zero suffix,
   // encoded with independent direct LZSS zero references. No native claim.
@@ -72,9 +72,9 @@ describe('VSD writers retain original block locations',()=>{
   for(let g=0;g<groups;g++){stored[cursor++]=0;for(let token=0;token<8;token++){const address=(position-26)&4095;stored[cursor++]=address&255;stored[cursor++]=((address>>4)&240)|15;position+=18;}}
   const stream=new Uint8Array(drawing.stream.length+stored.length);stream.set(drawing.stream);stream.set(stored,drawing.stream.length);
   const view=new DataView(stream.buffer),pointer=block.parent!.offset+block.pointerOffset;view.setUint32(pointer+8,drawing.stream.length,true);view.setUint32(pointer+12,stored.length,true);view.setUint16(pointer+16,block.format|2,true);view.setUint32(28,stream.length,true);
-  const input=new Uint8Array(buildOle2(new Map([['VisioDocument',stream]]))),doc=new VsdDocument(input),before=doc.serialize();
+  const input=new Uint8Array(buildOle2(new Map([['VisioDocument',stream]]))),doc=new VsdDocument(input);
   expect(doc.pages[0]!.shapes[0]!.text).toBe('Hello\n');
-  expect(()=>{doc.pages[0]!.shapes[0]!.text='World\n';}).toThrow(/compression-input-budget/);
-  expect(doc.serialize()).toEqual(before);expect(doc.revision).toBe(0);expect(doc.dirty).toBe(false);
- });
+  doc.pages[0]!.shapes[0]!.text='World\n';
+  expect(new VsdDocument(doc.getBytes()).pages[0]!.shapes[0]!.text).toBe('World\n');expect(doc.revision).toBe(1);
+ },30_000);
 });

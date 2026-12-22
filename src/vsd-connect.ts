@@ -1,16 +1,17 @@
 /** Makes and removes connections between shapes and connectors. */
 import { inheritedVsdRecord, vsdChunkData } from './vsd-cells.js';
 import { dataView, readVsdListIds } from './vsd-chunks.js';
+import { addVsdConnectorMaster } from './vsd-connector-master.js';
 import { VsdEdit } from './vsd-edit.js';
 import { VSD_OBJECT_SECTION, VSD_ROW_ENDPOINTS, type VsdCellAddress } from './vsd-formula.js';
 import {
 	checkRoutes,
 	readVsdGlue,
 	vsdPathList,
-	vsdRouteEnds,
+	planVsdRoute,
 	type VsdConnection,
 } from './vsd-connections.js';
-import { VsdError, type VsdDrawingData } from './vsd-reader.js';
+import { readVsdDrawing, VsdError, type VsdDrawingData } from './vsd-reader.js';
 import {
 	changeVsdRecordLinks,
 	joinBytes,
@@ -24,7 +25,7 @@ import {
 	vsdList,
 	type VsdDependentEntry,
 } from './vsd-records.js';
-import { vsdRoute, vsdRouteRecords } from './vsd-route.js';
+import { vsdRouteRecords } from './vsd-route.js';
 import {
 	editVsdSheets,
 	insertVsdProperties,
@@ -214,7 +215,7 @@ export function disconnectVsdShape(
 }
 
 /** The master of Visio's routed connector, which has layout values and a single path. */
-function connectorMaster(drawing: VsdDrawingData): { id: number; sheet: VsdSheet } {
+function findConnectorMaster(drawing: VsdDrawingData): { id: number; sheet: VsdSheet } | undefined {
 	for (const master of drawing.masters) {
 		const [shape, ...others] = master.shapes;
 		if (master.issue || others.length || !shape?.endpoints || !shape.headerRecord) continue;
@@ -222,7 +223,7 @@ function connectorMaster(drawing: VsdDrawingData): { id: number; sheet: VsdSheet
 		const needed = [LAYOUT, TRIGGERS, TEXT_TRANSFORM, CONTROLS].every((type) => sheet.first(type));
 		if (needed && sheet.geometryLists().length === 1) return { id: master.id, sheet };
 	}
-	throw new VsdError('missing-connector-master');
+	return undefined;
 }
 
 /** Draw a connector from one shape to another, with the path that Visio gives it. */
@@ -232,23 +233,23 @@ export function addVsdConnector(
 	from: number,
 	to: number,
 ): { bytes: Uint8Array; id: number } {
-	const prepared = editVsdSheets(input, pageId, (sheets) => {
+	const known = findConnectorMaster(readVsdDrawing(input));
+	const prepared = editVsdSheets(known ? input : addVsdConnectorMaster(input).bytes, pageId, (sheets) => {
 		for (const id of new Set([from, to])) addPlacement(sheets.get(id));
 	});
 	const edit = new VsdEdit(prepared);
 	const page = edit.page(pageId);
 	const chunks = new VsdPageChunks(page);
 	const id = chunks.nextShapeId;
-	const sheets = new VsdPageSheets(edit.drawing, page.shapes);
+	const sheets = new VsdPageSheets(edit.drawing, page);
 	const glue: VsdConnection[] = [
 		{ connectorId: id, end: 'begin', shapeId: from },
 		{ connectorId: id, end: 'end', shapeId: to },
 	];
-	const route = vsdRoute(...vsdRouteEnds(sheets, glue, true));
-	if (!route) throw new VsdError('unsupported-connector-route');
-	const { id: masterId, sheet: master } = connectorMaster(edit.drawing);
-	const { transform, endpoints, points, label } = vsdRouteRecords(id, route);
-	checkRoutes(sheets, [{ connectorId: id, route, ends: [from, to] }]);
+	const route = planVsdRoute(sheets, glue, undefined, true);
+	const { id: masterId, sheet: master } = findConnectorMaster(edit.drawing)!;
+	const { transform, endpoints, points, label } = vsdRouteRecords(id, route.path);
+	checkRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to] }]);
 
 	const source = (type: number, chunk = master.first(type)!): Uint8Array =>
 		inheritedVsdRecord(type, vsdChunkData(master.block.bytes, chunk));

@@ -1,5 +1,59 @@
 # Native Visio COM gate
 
+## Guides, hyperlinks, comments, containers and large blocks, 2026-12-22
+
+- **Deleted references and guides.** Files written here after deleting a shape that others read, and
+  after moving, copying and deleting guides, were compared record by record with the ones that Visio
+  saves. They differ in rounding, block order, unused next ids and the point that a remaining guide
+  formula names, which gives the same position.
+- **Hyperlinks, comments and containers.** Visio listed two links of a shape, one of a page, six
+  comments by two people and a container with its members as written here, also after a deletion and
+  after saving and reopening. A first attempt was rejected as corrupt because a list of several
+  hyperlinks has to name its rows.
+- **Comment positions.** Visio does not correct the stored place of a comment when it opens and saves
+  a file, so an edit that moves a shape moves its comments.
+- **Visio's own container.** For one that Visio dropped from its stencil, all 29 user rows are read,
+  most of them inherited by name only. After a move, a changed margin, a new user row, a heading and
+  a third member, Visio opened the file and showed those values and the same colours as before.
+- **Large blocks.** A drawing with a generated picture of 14.8 MiB, and a text edited afterwards on
+  the same page, opened and was saved.
+
+## Masters, 2026-12-22
+
+Each file was written by this package, opened, saved and reopened in Visio 16, and compared cell by
+cell with the file that Visio makes when it does the same edit.
+
+- **Create, make from a shape, duplicate.** The masters are listed with name, prompt and size, and
+  can be dropped on a page.
+- **Edit.** A changed text, fill, line and size of a master gave equal cells in the master and in
+  both instances. For a group master with a resized instance, 14,637 cells of the drawing were equal
+  after a change inside the group and after deleting the master.
+- **Delete.** The former instances equal those that Visio leaves.
+- **`Dynamic connector`.** In a drawing without masters, 255 of 262 cells of the new connector equal
+  one that Visio's connector tool draws. The others are theme formulas that Visio 16 adds, the colour
+  number of the text background, a zero shown as `FALSE`, and the layer.
+- **From another drawing.** Four masters copied from three drawings differ from their originals only
+  in the numbers of colours, which stand for the same colour. In an earlier attempt Visio lost master
+  names whose string stood in the string table twice; a string is now stored once.
+
+## Formulas, text fields and rows with formulas, 2026-12-22
+
+- **Compiler and decompiler.** 4,436 formulas set in Visio 16 and saved as version 11 were read back
+  and compiled again. 8 bytes and 4 texts differ, all of kinds that are refused (`Pages[...]!`,
+  `Tabs.X1`, two unused document cells, a hectare constant).
+- **Calculation.** 3,728 results were compared with Visio's; 5 differ, for reasons of the comparison
+  such as the time of day. About 210 further formulas are refused rather than calculated. 1,524 of
+  the results are kept in `test/fixtures/vsd/formulas.json`. 408 numbered field formats were equal.
+- **Reading.** 13,638 cells of six drawings read as in Visio. Cells that came after version 11,
+  `THEMEVAL()`, which Visio 16 shows for some of them, and the point lists of three curves differ.
+- **`setFormula`.** 82 edits of `native-rich.vsd` were made by Visio and by this package. 6,159 cells
+  were equal and 32 differ only in the unit label of a cached length. After the same further change
+  in Visio, both followed it alike, so the reader lists work.
+- **Fields, first texts, actions, user cells and shape data.** Visio opened the edited drawing,
+  showed the texts, menus, results and errors that its own edit gives, and followed a changed width.
+  A text with quotation marks was first shown with each mark doubled; it is now stored in the
+  shape's list of texts, as Visio does, and reads back correctly.
+
 ## New and deleted content, connections and rows, 2026-12-22
 
 Each kind of edit was made twice from the same drawing: by Visio 16 through COM, and by this
@@ -18,9 +72,13 @@ it. Both results were also saved as VSDX and their XML compared, cell by cell.
 | New dynamic connector | equal, but Visio also puts it on a layer named `Connector` |
 | Rows of a master instance, of a group, changed actions, several edits in a row | opened, saved and reopened; values read back; no equal native action to compare |
 
-The route of a dynamic connector was derived from about 600 random positions of two rectangles in
-Visio. Within the limits stated in the [limitations](./limitations.md) every route matched; outside
-them the package refuses.
+The route of a dynamic connector was derived from about 2,900 connectors that Visio drew between
+rectangles, ellipses, diamonds and groups, turned and upright, in 23 route styles and beside other
+shapes. Where the package calls a route known, all sampled ones matched. As a check on files, 60 pages
+with connectors written by the package were opened, before and after a shape was moved here: Visio kept
+all 120 paths and their glue. Moving the same shape in Visio gave the same path in all 15 cases that the
+package accepts, and in 27 of the 45 that it refuses; there `connectorRouting: 'simple'` wrote the
+path.
 
 ## Versions 5 and 6, 2026-12-22
 
@@ -32,6 +90,24 @@ recorded. Of the 61 lines and outlines in each, 41 (version 5) and 43
 (version 6) lie within 1.6 pixels of an outline that was read. The rest are line ends, boxes behind
 text, two extension lines in version 5, and in version 6 one outline. Bold and italic runs, text
 background colours and the frame's fill colour of version 6 equal the fonts and brushes.
+
+Cells, actions, fields and connections of version 6 were checked without Visio, by comparison with
+masters of the same name in a version 11 drawing that libvisio publishes: user rows, shape data and
+connection points are equal, and actions differ only in prompts, which are empty in the version 11
+file. That drawing's page is a different one, so it says nothing about the shapes on the page.
+Every position and size cell in three samples equals the separately decoded transform.
+
+Version 5 was compared with version 6: libvisio publishes two drawings in both. In
+`PlanWithDimensions` (50 shapes) names, fills, shape data, actions, layers, styles and connections
+are equal. Lines differ in 2 shapes, widths in 7 and positions in 1; those values also differ in the
+records of the two files. User cells differ in 12 shapes, where version 5 stores no formula. In
+`TextFieldsWithUnits` 12 shapes agree in all but the default tab stop, and two fields are refused in
+both. All 1,893 formulas of three drawings were followed to their end. No sample has a text of
+version 5 with more than one run.
+
+An upgrade of version 6 drawings to version 11 was tried. Visio opened the converted
+`TextFieldsWithUnits` sample in an early state of the converter, and refused the converted
+`PlanWithDimensions` sample as corrupt in every state. The upgrade is therefore not public.
 
 ## Variable-size blocks, 2026-12-22
 

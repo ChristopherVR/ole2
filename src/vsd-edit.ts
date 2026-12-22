@@ -166,11 +166,10 @@ export class VsdEdit {
 		for (const item of vsdBlockTree(this.drawing, block)) this.#removed.add(item);
 	}
 
-	/** Add a string to the drawing's string table and return its index. */
 	/** Index of a stored text. */
 	findString(text: string): number | undefined {
 		const wanted = `${text}\0`;
-		return this.drawing.blocks.find(
+		return [...this.drawing.blocks, ...this.#added].find(
 			(item) =>
 				item.type === STRING &&
 				item.parent?.type === STRING_TABLE &&
@@ -178,8 +177,12 @@ export class VsdEdit {
 		)?.index;
 	}
 
+	/** Index of a string in the drawing's string table, where it is added when it is new. Visio
+	 * loses names whose string stands in the table twice. */
 	addString(text: string): number {
 		validateVsdName(text);
+		const known = this.findString(text);
+		if (known !== undefined) return known;
 		const strings = this.find(STRING_TABLE, 0x14);
 		const table = this.table(strings);
 		const index = table.length;
@@ -214,11 +217,15 @@ export class VsdEdit {
 
 	/** Record that a page uses a string or font. */
 	markUsed(pageId: number, kind: 0 | 1, index: number, tableOwner = PAGES): void {
+		this.markAllUsed(pageId, kind, [index], tableOwner);
+	}
+
+	markAllUsed(pageId: number, kind: 0 | 1, indexes: readonly number[], tableOwner = PAGES): void {
 		const block = this.usedList(pageId, kind, tableOwner);
 		if (!block) return;
 		const values = readVsdUsedList(this.data(block));
-		if (values.includes(index)) return;
-		this.setData(block, encodeVsdUsedList([...values, index]));
+		const next = new Set([...values, ...indexes]);
+		if (next.size !== values.length) this.setData(block, encodeVsdUsedList([...next]));
 	}
 
 	/** Name lists that are blocks of their own, such as the page names. */

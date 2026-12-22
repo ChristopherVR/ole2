@@ -1,6 +1,7 @@
 /** Token stream of a stored ShapeSheet formula: enough to find its references and to evaluate
  * plain arithmetic. Formulas are stored in postfix order and end with 0xfe. */
 import { dataView } from './vsd-chunks.js';
+import { vsdObjectCellByCode } from './vsd-formula-names.js';
 import { VsdError } from './vsd-reader.js';
 
 /** A cell of one sheet: ShapeSheet section, row and cell number. */
@@ -41,14 +42,9 @@ export const VSD_FIRST_GEOMETRY_SECTION = 0x0a;
 export const VSD_LAST_GEOMETRY_SECTION = 0xee;
 
 /** Whole-shape cells are numbered through their rows in a local reference. */
-function localAddress(cell: number): VsdCellAddress | undefined {
-	const section = VSD_OBJECT_SECTION;
-	if (cell <= 9) return { section, row: VSD_ROW_TRANSFORM, cell };
-	if (cell >= 0x0a && cell <= 0x0d) return { section, row: VSD_ROW_ENDPOINTS, cell: cell - 0x0a };
-	if (cell >= 0x1d && cell <= 0x23) {
-		return { section, row: VSD_ROW_TEXT_TRANSFORM, cell: cell - 0x1d };
-	}
-	return undefined;
+function localAddress(code: number): VsdCellAddress | undefined {
+	const place = vsdObjectCellByCode(code);
+	return place && { section: VSD_OBJECT_SECTION, row: place.row, cell: place.cell };
 }
 
 /** Decode a formula; undefined when it holds a token this library cannot walk past. */
@@ -60,7 +56,12 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 	while (cursor < formula.length) {
 		const code = formula[cursor++]!;
 		if (code === END) return cursor === formula.length ? tokens : undefined;
-		if (code >= 0x20 && code < 0x60) {
+		if (code === 0x29) {
+			// A number with a power of a unit.
+			if (!need(10)) return undefined;
+			tokens.push({ kind: 'opaque' });
+			cursor += 10;
+		} else if (code >= 0x20 && code < 0x60) {
 			if (!need(8)) return undefined;
 			tokens.push({ kind: 'number', value: view.getFloat64(cursor, true) });
 			cursor += 8;
@@ -73,6 +74,11 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			if (!need(1) || !need(3 + formula[cursor]! * 2)) return undefined;
 			tokens.push({ kind: 'opaque' });
 			cursor += 3 + formula[cursor]! * 2;
+		} else if (code === 0x69) {
+			// The same with a count of four bytes.
+			if (!need(6) || !need(6 + view.getUint32(cursor, true) * 2)) return undefined;
+			tokens.push({ kind: 'opaque' });
+			cursor += 6 + view.getUint32(cursor, true) * 2;
 		} else if (code >= 0x03 && code <= 0x07) {
 			tokens.push({ kind: 'operator', code });
 		} else if (code === NEGATE) {
@@ -83,7 +89,7 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 		} else if (code === 0x61) {
 			if (!need(1)) return undefined;
 			tokens.push({ kind: 'number', value: formula[cursor++]! });
-		} else if ((code >= 0xa0 && code <= 0xa3) || code === 0x92) {
+		} else if ((code >= 0xa0 && code <= 0xa3) || code === 0x91 || code === 0x92) {
 			// Jumps inside a conditional formula.
 			if (!need(4)) return undefined;
 			tokens.push({ kind: 'opaque' });
@@ -96,11 +102,31 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			if (!need(size)) return undefined;
 			tokens.push({ kind: 'opaque' });
 			cursor += size;
+		} else if (code === 0xe5) {
+			// A left out argument.
+			tokens.push({ kind: 'opaque' });
+		} else if (code === 0x76) {
+			// A cell of a style or of the document, or one that `GetRef` names on any sheet.
+			if (!need(17)) return undefined;
+			const row = view.getUint32(cursor + 10, true);
+			const address = { section: formula[cursor + 14]!, row, cell: formula[cursor + 15]! };
+			const sheet = view.getUint32(cursor + 6, true);
+			tokens.push(
+				formula[cursor]
+					? { kind: 'opaque' }
+					: {
+							kind: 'reference',
+							address: { ...address, sheet },
+							sheetAt: cursor + 6,
+							rowAt: cursor + 10,
+						},
+			);
+			cursor += 17;
 		} else if (code === 0xe4) {
 			tokens.push({ kind: 'group' });
 		} else if (code === 0x75) {
-			if (!need(4) || formula[cursor + 1] || formula[cursor + 2]) return undefined;
-			const address = localAddress(formula[cursor]!);
+			if (!need(4) || formula[cursor + 2]) return undefined;
+			const address = localAddress(view.getUint16(cursor, true));
 			tokens.push(address ? { kind: 'reference', address } : { kind: 'opaque' });
 			cursor += 4;
 		} else if (code === 0x72) {
@@ -110,8 +136,8 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			tokens.push({ kind: 'reference', address: { section, row, cell: formula[cursor + 5]! }, rowAt: cursor });
 			cursor += 7;
 		} else if (code === 0x74) {
-			if (!need(8) || formula[cursor + 1] || formula[cursor + 2]) return undefined;
-			const address = localAddress(formula[cursor]!);
+			if (!need(8) || formula[cursor + 2]) return undefined;
+			const address = localAddress(view.getUint16(cursor, true));
 			const sheet = view.getUint32(cursor + 4, true);
 			const sheetAt = cursor + 4;
 			tokens.push(

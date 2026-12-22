@@ -9,7 +9,6 @@
  * rejects a drawing whose table lost those bytes, so they always travel with the table. */
 import { resizeCompoundFileStream } from './ole2-stream-resize.js';
 import { spliceVsdBytes, type VsdSplice } from './vsd-chunks.js';
-import { VSD_COMPRESSION_FIT_MAX_BYTES } from './vsd-compression-fit.js';
 import { compressVsdBlock } from './vsd-compression.js';
 import {
 	readVsdDrawing,
@@ -100,16 +99,10 @@ export function rewriteVsdBlocks(
 ): Uint8Array {
 	const replacements = new Map<VsdBlock, Uint8Array>();
 	for (const [block, splices] of edits) {
-		if (Math.max(block.bytes.length, block.length) > VSD_COMPRESSION_FIT_MAX_BYTES) {
-			throw new VsdError('compression-input-budget');
-		}
 		if (splices.length) replacements.set(block, spliceVsdBytes(block.bytes, splices));
 	}
 	for (const [block, bytes] of replaced) {
 		if (replacements.has(block)) throw new VsdError('conflicting-block-edits');
-		if (Math.max(bytes.length, block.length) > VSD_COMPRESSION_FIT_MAX_BYTES) {
-			throw new VsdError('compression-input-budget');
-		}
 		replacements.set(block, bytes);
 	}
 	const stream = rebuildVsdStream(drawing, replacements, structure);

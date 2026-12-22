@@ -111,12 +111,52 @@ describe('VSD versions 5 and 6', () => {
 		expect(page.shape(1)).toMatchObject({ name: 'Entity', kind: 'group', childShapeIds: [2, 3] });
 		expect(page.shape(2).text).toBe('PropertySheet\n');
 		expect(page.shape(2).userRows.map(({ name }) => name)).toEqual(['Width', 'Height']);
-		for (const read of [() => page.connections, () => page.shape(1).actions]) {
+		expect(page.connections).toHaveLength(2);
+		expect(page.shapes.flatMap(({ actions }) => actions)).toHaveLength(14);
+		// No sample drawing of version 6 holds any of these.
+		for (const read of [
+			() => page.comments,
+			() => page.shape(1).hyperlinks,
+			() => page.shape(1).containers,
+		]) {
 			expect(read).toThrow('version-6');
 		}
 	});
 
-	it('reads shapes and texts of version 5 and says what it does not read', () => {
+	it('reads cells, actions, fields and connections of version 6', () => {
+		const page = open('Visio6PlanWithDimensions').page(0);
+		for (const shape of page.shapes) {
+			const { pinX, pinY, width, height } = shape.transform!;
+			expect(shape.cell('PinX').value).toBeCloseTo(pinX, 9);
+			expect(shape.cell('PinY').value).toBeCloseTo(pinY, 9);
+			expect(shape.cell('Width').value).toBeCloseTo(width, 9);
+			expect(shape.cell('Height').value).toBeCloseTo(height, 9);
+		}
+		expect(page.shape(1).actions[1]).toMatchObject({
+			menu: '_Auto Si&ze',
+			prompt: 'Automatically size the Space to its current location',
+			action: 'RUNADDON("AutoSpaceResize")',
+		});
+		expect(page.shape(1).fields.map(({ formula }) => formula)).toEqual([
+			'User.visFmName',
+			'User.visFMAreaDisplay',
+		]);
+		// The formula of the glued end and the stored connection name the same point.
+		expect(page.shape(38).cell('BeginX').formula).toBe(
+			'PAR(PNT(Wall!Connections.X3,Wall!Connections.Y3))',
+		);
+		expect(page.shape(38).connections[0]).toEqual({
+			connectorId: 38,
+			end: 'begin',
+			shapeId: 2,
+			pointIndex: 2,
+		});
+		expect(() => {
+			page.shape(38).text = 'no';
+		}).toThrow('version-6');
+	});
+
+	it('reads names, formats, rows and styles of version 5', () => {
 		const doc = open('v5_Connection_Types');
 		expect(doc.version).toBe(5);
 		expect(doc.pageOrder).toEqual([0]);
@@ -126,16 +166,52 @@ describe('VSD versions 5 and 6', () => {
 		expect(open('Visio5PlanWithDimensions').page(0).shape(38).text).toBe(
 			'Indexed Background Colour \ufffc\n',
 		);
-		const shape = page.shapes[0]!;
-		const reads = [
-			() => shape.name,
-			() => shape.line,
-			() => shape.characterRuns,
-			() => shape.userRows,
-			() => page.layers,
-			() => doc.styles,
+		expect(page.name).toBe('Page-1');
+		expect(page.layers.map(({ name }) => name)).toEqual(['Flowchart']);
+		expect(doc.masters.map(({ name }) => name)).toEqual(['Process']);
+		expect(doc.styles).toHaveLength(12);
+		expect(doc.styles.slice(3, 6).map(({ name }) => name)).toEqual([
+			'Normal',
+			'Flow Normal',
+			'White line',
+		]);
+		const shape = page.shape(1);
+		expect(shape.name).toBe('Process');
+		expect(shape.properties.map(({ name }) => name)).toEqual(['Cost', 'Duration', 'Resources']);
+		expect(() => shape.hyperlinks).toThrow('version-5');
+		expect(() => {
+			page.shape(12).text = 'no';
+		}).toThrow('version-5');
+	});
+
+	// Both files hold the same drawing, apart from a few texts and sizes.
+	it('reads the same from versions 5 and 6 of a drawing', () => {
+		const [old, next] = ['Visio5PlanWithDimensions', 'Visio6PlanWithDimensions'].map(open) as [
+			VsdDocument,
+			VsdDocument,
 		];
-		for (const read of reads) expect(read).toThrow('version-5');
+		expect(old.styles).toEqual(next.styles);
+		expect(old.masters).toEqual(next.masters);
+		expect(old.page(0).layers).toEqual(next.page(0).layers);
+		// Guides 44 to 49 and shape 50.
+		const resized = new Set([44, 45, 46, 47, 48, 49, 50]);
+		for (const shape of old.page(0).shapes) {
+			const other = next.page(0).shape(shape.id);
+			expect(shape.name).toBe(other.name);
+			expect(shape.fill).toEqual(other.fill);
+			expect(shape.properties).toEqual(other.properties);
+			expect(shape.actions).toEqual(other.actions);
+			expect(shape.connections).toEqual(other.connections);
+			expect(shape.layerIndexes).toEqual(other.layerIndexes);
+			if (resized.has(shape.id)) continue;
+			// The corners of one dimension line are rounded more in the newer file.
+			if (shape.id !== 38) expect(shape.line).toEqual(other.line);
+			expect(shape.cell('PinX').formula).toBe(other.cell('PinX').formula);
+			expect(shape.cell('Width').formula).toBe(other.cell('Width').formula);
+		}
+		expect(old.page(0).shape(40).fields).toEqual([
+			{ position: 0, formula: 'User.LengthText', format: 'FIELDPICTURE(0)', text: `5'-0"` },
+		]);
 	});
 
 	it.each(['Visio5PlanWithDimensions', 'v6-non-utf16le'])('leaves %s as it is', (name) => {

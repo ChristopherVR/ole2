@@ -2,7 +2,8 @@
  *
  * A record stores the current value of each cell at a fixed offset, then a flag byte, a bit mask
  * of the cells that hold a local constant, and a list of length-prefixed blocks. A block of kind 2
- * holds the formula of one cell; kind 3 lists cells elsewhere that depend on one cell. A cell with
+ * holds the formula of one cell; kind 3 lists cells elsewhere that depend on one cell, kind 1 is an
+ * error in place of a value and kind 4 a value that is too large for its place. A cell with
  * neither a mask bit nor a formula inherits from its master or style, and the stored value is the
  * inherited result. These rules were derived from drawings saved by Visio 16. */
 import { dataView, type VsdChunk } from './vsd-chunks.js';
@@ -27,6 +28,8 @@ const doubles = (count: number, first: number): Cell[] =>
 
 const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0x84: { cells: [], flag: 15, maskBytes: 1 },
+	// Switches of a geometry section: no fill, no line, hidden, no snapping.
+	0x89: { cells: [], flag: 1, maskBytes: 1 },
 	0x88: { cells: [], flag: 5, maskBytes: 1 },
 	0x93: { cells: [], flag: 5, maskBytes: 1 },
 	0xa0: { cells: [], flag: 20, maskBytes: 3 },
@@ -39,7 +42,9 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0xbe: { cells: [], flag: 20, maskBytes: 4 },
 	0xbf: { cells: [], flag: 31, maskBytes: 6 },
 	0xc0: { cells: [], flag: 137, maskBytes: 6 },
-	0xc4: { cells: [], flag: 43, maskBytes: 2 },
+	0xc4: { cells: [], flag: 42, maskBytes: 3 },
+	0xc5: { cells: [], flag: 34, maskBytes: 3 },
+	0xc6: { cells: [], flag: 57, maskBytes: 3 },
 	0xc8: { cells: [], flag: 68, maskBytes: 3 },
 	// Line: weight, colour, pattern, rounding, end arrow size, begin arrow, end arrow, cap, begin
 	// arrow size and transparency, which is the last byte of the colour.
@@ -56,7 +61,7 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 		maskBytes: 2,
 	},
 	// Text block: margins, vertical alignment, background, default tab stop, direction.
-	0x87: { cells: [...tagged(4), [36, 1], [37, 5], [43, 8], [63, 1]], flag: 87, maskBytes: 4 },
+	0x87: { cells: [...tagged(4), [36, 1], [37, 5], [43, 8], undefined, undefined, undefined, [63, 1]], flag: 87, maskBytes: 4 },
 	// Move and line rows, arcs, infinite lines, ellipses and elliptical arcs.
 	0x8a: { cells: tagged(2), flag: 18, maskBytes: 1 },
 	0x8b: { cells: tagged(2), flag: 18, maskBytes: 1 },
@@ -95,6 +100,7 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0x9c: { cells: tagged(7), flag: 66, maskBytes: 2 },
 	0x9d: { cells: tagged(4), flag: 36, maskBytes: 1 },
 	0x9e: { cells: tagged(6), flag: 54, maskBytes: 1 },
+	0x9f: { cells: tagged(6), flag: 54, maskBytes: 1 },
 	0xa1: { cells: [[8, 8]], flag: 51, maskBytes: 2 },
 	0xa5: { cells: [...tagged(2), ...doubles(3, 18), [42, 2]], flag: 44, maskBytes: 1 },
 	0xa6: { cells: [...tagged(2), ...doubles(1, 18)], flag: 26, maskBytes: 1 },
@@ -107,6 +113,8 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0xaa: { cells: tagged(4), flag: 44, maskBytes: 2 },
 	0xb4: { cells: [[1, 8]], flag: 13, maskBytes: 1 },
 	0xb6: { cells: [[1, 8]], flag: 31, maskBytes: 4 },
+	// Settings of the document.
+	0xbc: { cells: [], flag: 38, maskBytes: 4 },
 	0xc1: { cells: tagged(2), flag: 27, maskBytes: 1 },
 	0xc3: { cells: [...tagged(2), ...doubles(4, 18)], flag: 59, maskBytes: 1 },
 };
@@ -221,7 +229,7 @@ export function changeVsdCells(
 	}
 	const kept: Uint8Array[] = [output.subarray(0, first)];
 	for (const block of blocks) {
-		if (block.kind === 2 && dropped.has(block.cell)) continue;
+		if (block.kind !== 3 && block.kind !== 5 && dropped.has(block.cell)) continue;
 		kept.push(output.subarray(block.offset, block.offset + block.length));
 	}
 	kept.push(...added);

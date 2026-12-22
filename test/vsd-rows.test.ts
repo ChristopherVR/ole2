@@ -107,7 +107,7 @@ describe('VSD user cells and shape data', () => {
 			box.setUserRow('A', { label: 'x' } as object),
 		);
 		expectRefusal(doc, 'missing-row', () => box.deleteUserRow('B'));
-		expectRefusal(doc, 'missing-row', () => box.setAction('B', { menu: 'x' }));
+		expectRefusal(doc, 'missing-row', () => box.deleteAction('B'));
 		expect(box.actions).toEqual([]);
 	});
 });

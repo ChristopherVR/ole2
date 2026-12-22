@@ -471,11 +471,14 @@ function readZeroTerminated(bytes: Uint8Array, start: number, limit: number): st
 
 /** Text of a formula block that is a single string constant. */
 function firstString(data: Uint8Array, block: number): string | undefined {
-	if (data.length < block + 8 || data[block + 6] !== 0x60) return undefined;
-	const start = block + 8;
-	const end = start + data[block + 7]! * 2;
-	if (end > data.length) return undefined;
-	return new TextDecoder('utf-16le').decode(data.subarray(start, end));
+	if (data.length < block + 11 || (data[block + 6] !== 0x60 && data[block + 6] !== 0x69)) return undefined;
+	const long = data[block + 6] === 0x69;
+	const start = block + (long ? 11 : 8);
+	const end = start + (long ? dataView(data).getUint32(block + 7, true) : data[block + 7]!) * 2;
+	// A zero ends the text, and nothing may follow it in the formula.
+	if (end + 2 >= data.length || data[end + 2] !== 0xfe) return undefined;
+	// A quotation mark is stored twice, as in the formula.
+	return new TextDecoder('utf-16le').decode(data.subarray(start, end)).replaceAll('""', '"');
 }
 
 function readVsdStrings(drawing: VsdDrawingData): Map<number, string> {

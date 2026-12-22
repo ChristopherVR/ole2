@@ -210,9 +210,15 @@ export function editVsdPageScale(input: Uint8Array, pageId: number, scale: numbe
 
 /** Give a page its entries in the two parallel tables: the strings and fonts it uses, and page
  * data. Visio's empty tables have headers of zeros around their own sizes. */
-function addPageEntries(edit: VsdEdit, pageId: number, name: number, from?: number): void {
+export function addVsdPageEntries(
+	edit: VsdEdit,
+	pageId: number,
+	tableOwner: number,
+	strings: readonly number[],
+	fonts: readonly number[],
+): void {
 	const parallel = edit.drawing.blocks.filter(
-		(block) => block.parent?.type === PAGES && [USED_TABLES, DATA_TABLES].includes(block.type),
+		(block) => block.parent?.type === tableOwner && [USED_TABLES, DATA_TABLES].includes(block.type),
 	);
 	for (const block of parallel) {
 		const used = block.type === USED_TABLES;
@@ -224,17 +230,14 @@ function addPageEntries(edit: VsdEdit, pageId: number, name: number, from?: numb
 		const entry = edit.addBlock(block, pageId, used ? 0x40 : 0x45, 0x52, empty);
 		edit.table(entry);
 		if (!used) continue;
-		for (const kind of [0, 1] as const) {
-			const list = from === undefined ? undefined : edit.usedList(from, kind);
-			const values = list ? readVsdUsedList(edit.data(list)) : [];
-			if (!kind) values.push(name);
+		[strings, fonts].forEach((values, kind) => {
 			edit.addBlock(entry, kind, 0x0b, 0x41, encodeVsdUsedList(values), true);
-		}
+		});
 	}
 }
 
-/** The chunks of an empty page with Visio's default sheet. */
-function newPageStream(width: number, height: number): Uint8Array {
+/** First chunk of a page: how it is shown, and the id that its next shape gets. */
+export function vsdPageRoot(width: number, height: number, next = 1): Uint8Array {
 	const view = joinBytes([
 		u32(0x60, 0, NONE),
 		new Uint8Array(14),
@@ -244,8 +247,17 @@ function newPageStream(width: number, height: number): Uint8Array {
 		u32(NONE, NONE),
 		new Uint8Array(22),
 	]);
-	const root = joinBytes([vsdChunk(PAGE, NONE, 0, view, 0), u32(1, 0, 0)]);
-	dataView(root).setUint32(8, 1, true);
+	const root = joinBytes([vsdChunk(PAGE, NONE, 0, view, 0), u32(next, 0, 0)]);
+	dataView(root).setUint32(8, next, true);
+	return root;
+}
+
+/** The chunks of an empty page with Visio's default sheet. */
+function newPageStream(width: number, height: number): Uint8Array {
+	return joinBytes([vsdPageRoot(width, height), newVsdPageSheet(width, height)]);
+}
+
+export function newVsdPageSheet(width: number, height: number): Uint8Array {
 	const sheetHead = new Uint8Array(0x44);
 	dataView(sheetHead).setUint16(0, 2, true);
 	sheetHead.fill(0xff, 2, 26);
@@ -276,7 +288,6 @@ function newPageStream(width: number, height: number): Uint8Array {
 		Uint8Array.of(1, 0, 0, 0, 0x40, 0, 0),
 	]);
 	return joinBytes([
-		root,
 		vsdList(PAGE_SHEET, 0, 1, [], 2, 0x50, sheetHead),
 		vsdList(0x68, 0, 2, [0, 1, 2], 3),
 		newVsdRecord(PAGE_CELLS, 0, page),
@@ -305,7 +316,11 @@ function insertPage(
 		const after = from === undefined ? table.order.length : table.order.indexOf(from) + 1;
 		table.order.splice(after, 0, id);
 	}
-	addPageEntries(edit, id, addPageName(edit, id, name), from);
+	const used = (kind: 0 | 1): number[] => {
+		const list = from === undefined ? undefined : edit.usedList(from, kind);
+		return list ? readVsdUsedList(edit.data(list)) : [];
+	};
+	addVsdPageEntries(edit, id, PAGES, [...used(0), addPageName(edit, id, name)], used(1));
 	const root = edit.drawing.blocks.find((block) => block.type === ROOT && !block.parent);
 	if (root) {
 		const { header } = edit.table(root);

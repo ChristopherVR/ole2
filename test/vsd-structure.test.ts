@@ -205,9 +205,9 @@ describe('copying and deleting VSD shapes', () => {
 		expect(page.shape(3).transform!.pinX).toBe(1);
 	});
 
-	it('refuses to copy guides or delete shapes that others read', () => {
+	it('copies guides and refuses an offset that is no number', () => {
 		const doc = open();
-		expectRefusal(doc, () => doc.page(0).shape(15).duplicate(), 'unsupported-guide-copy');
+		expect(doc.page(0).shape(15).duplicate().kind).toBe('guide');
 		expectRefusal(doc, () => doc.page(0).shape(1).duplicate({ x: NaN, y: 0 }), 'invalid-shape');
 	});
 });

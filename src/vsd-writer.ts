@@ -4,7 +4,8 @@ import { encodeVsdBlock } from './vsd-compression.js';
 import { encodeVsdBlockToSize, VsdCompressionFitError, VSD_COMPRESSION_FIT_MAX_BYTES } from './vsd-compression-fit.js';
 import { readVsdDrawing, VsdError, type VsdDrawingData, type VsdRecordLocation, type VsdShapeData, type VsdTransform } from './vsd-reader.js';
 import { rewriteVsdBlocks } from './vsd-rebuild.js';
-import { editVsdTransform } from './vsd-shape-edit.js';
+import { hasVsdComments } from './vsd-comments.js';
+import { editVsdTransform, VsdPageSheets } from './vsd-shape-edit.js';
 import { editVsdText } from './vsd-text.js';
 
 /** Store a changed leaf at its original offset and size. This stays the first choice for a
@@ -30,15 +31,16 @@ function replaceRecord(input: Uint8Array, drawing: VsdDrawingData, record: VsdRe
 export function replaceVsdShapeText(input: Uint8Array, pageId: number, shapeId: number, text: string): Uint8Array {
  if (typeof text !== 'string') throw new TypeError('VSD text must be a string');
  const drawing = readVsdDrawing(input), shape = drawing.pages.find(p => p.id === pageId)?.shapes.find(s => s.id === shapeId);
- if (!shape?.textRecord || shape.text === undefined) throw new VsdError('missing-explicit-shape-text');
+ if (!shape?.headerRecord) throw new VsdError('missing-shape');
  if (text === shape.text) return new Uint8Array(input);
- const candidate = replaceTextInPlace(input, drawing, shape, text) ?? rewriteVsdBlocks(input, drawing, new Map([[shape.textRecord.block, editVsdText(shape, text)]]));
+ const candidate = replaceTextInPlace(input, drawing, shape, text) ?? rewriteVsdBlocks(input, drawing, new Map([[shape.headerRecord.block, editVsdText(shape, text)]]));
  if(readVsdDrawing(candidate).pages.find(p=>p.id===pageId)?.shapes.find(s=>s.id===shapeId)?.text!==text) throw new VsdError('text-edit-verification');
  return candidate;
 }
 /** The original exact-length write; undefined when the text or its encoding needs another size. */
 function replaceTextInPlace(input: Uint8Array, drawing: VsdDrawingData, shape: VsdShapeData, text: string): Uint8Array | undefined {
- const before = shape.text!, record = shape.textRecord!;
+ if (shape.text === undefined) return undefined;
+ const before = shape.text, record = shape.textRecord!;
  if (shape.unsafeText || /[\u0000\ufffc\ufffd]/u.test(before) || /[\u0000\ufffc\ufffd]/u.test(text)) return undefined;
  if (text.length !== before.length) return undefined;
  for(let i=0;i<text.length;i++) if ((text.charCodeAt(i)<32 || before.charCodeAt(i)<32) && text[i]!==before[i]) return undefined;
@@ -48,7 +50,7 @@ function replaceTextInPlace(input: Uint8Array, drawing: VsdDrawingData, shape: V
  for (let i = 0; i < text.length; i++) view.setUint16(8 + i * 2, text.charCodeAt(i), true);
  new TextDecoder('utf-16le', {fatal:true}).decode(replacement.subarray(8));
  try { return replaceRecord(input, drawing, record, replacement); }
- catch (error) { if (error instanceof VsdError && ['unsafe-block-relocation','compression-work-limit'].includes(error.reason)) return undefined; throw error; }
+ catch (error) { if (error instanceof VsdError && ['unsafe-block-relocation','compression-work-limit','compression-input-budget'].includes(error.reason)) return undefined; throw error; }
 }
 export function replaceVsdShapeTransform(input: Uint8Array, pageId: number, shapeId: number, transform: VsdTransform): Uint8Array {
  const drawing = readVsdDrawing(input), shape = drawing.pages.find(p => p.id === pageId)?.shapes.find(s => s.id === shapeId);
@@ -61,8 +63,8 @@ export function replaceVsdShapeTransform(input: Uint8Array, pageId: number, shap
  const flipX=transform.flipX,flipY=transform.flipY;
  if (!values.every(Number.isFinite) || values[2]! < 0 || values[3]! < 0 || typeof flipX !== 'boolean' || typeof flipY !== 'boolean') throw new VsdError('invalid-transform');
  const next: VsdTransform = {pinX:values[0]!,pinY:values[1]!,width:values[2]!,height:values[3]!,localPinX:values[4]!,localPinY:values[5]!,angle:values[6]!,flipX,flipY};
- // Connectors have to follow the shape that they are glued to.
- const glued = new VsdSheet(shape).hasGluedConnector();
+ // Connectors have to follow the shape that they are glued to, and comments the one that they are about.
+ const glued = new VsdSheet(shape).hasGluedConnector() || hasVsdComments(new VsdPageSheets(drawing, drawing.pages.find(p => p.id === pageId)!), shapeId);
  const candidate = (glued ? undefined : replaceTransformInPlace(input, drawing, shape, next)) ?? editVsdTransform(input, pageId, shapeId, next);
  const actual=readVsdDrawing(candidate).pages.find(p=>p.id===pageId)?.shapes.find(s=>s.id===shapeId)?.transform;
  const changed=(Object.keys(next) as (keyof VsdTransform)[]).filter(key=>next[key]!==shape.transform![key]);
@@ -78,5 +80,5 @@ function replaceTransformInPlace(input: Uint8Array, drawing: VsdDrawingData, sha
  replacement[63] = +transform.flipX; replacement[64] = +transform.flipY;
  if (replacement.every((value,i)=>value===record.block.bytes[record.offset+i])) return new Uint8Array(input);
  try { return replaceRecord(input, drawing, record, replacement); }
- catch (error) { if (error instanceof VsdError && ['unsafe-block-relocation','compression-work-limit'].includes(error.reason)) return undefined; throw error; }
+ catch (error) { if (error instanceof VsdError && ['unsafe-block-relocation','compression-work-limit','compression-input-budget'].includes(error.reason)) return undefined; throw error; }
 }

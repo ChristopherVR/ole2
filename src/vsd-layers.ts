@@ -1,4 +1,5 @@
 /** Adds, renames and deletes layers of a page, and puts shapes on them. */
+import { storeVsdFormulaText } from './vsd-cell-edit.js';
 import { vsdChunkData } from './vsd-cells.js';
 import {
 	readVsdListIds,
@@ -23,6 +24,7 @@ import { VsdPageChunks } from './vsd-structure.js';
 
 const LAYERS = 0x6f;
 const LAYER = 0xa8;
+const LAYER_SECTION = 0xf1;
 const MEMBERSHIP = 0xa7;
 const DELETED = 13;
 const MAX_LAYERS = 1_000;
@@ -111,7 +113,7 @@ export function addVsdLayer(
 			},
 		);
 	}
-	return { bytes: edit.apply(), id };
+	return { bytes: quoteName(edit.apply(), pageId, id, name), id };
 }
 
 function findLayer(layers: readonly VsdChunk[], bytes: Uint8Array, index: number): VsdChunk {
@@ -136,7 +138,18 @@ export function renameVsdLayer(
 			cell === 0 || cell === 10 ? joinBytes([code.text(name), code.end]) : bytes,
 	});
 	edit.splice(chunks.block, replaceVsdChunkData(chunks.bytes, layer, next));
-	return edit.apply();
+	return quoteName(edit.apply(), pageId, index, name);
+}
+
+/** A text with quotation marks is kept in the page's list of texts as well. */
+function quoteName(input: Uint8Array, pageId: number, row: number, name: string): Uint8Array {
+	if (!name.includes('"')) return input;
+	return editVsdSheets(input, pageId, (sheets) => {
+		for (const cell of [0, 10]) {
+			const address = { section: LAYER_SECTION, row, cell };
+			storeVsdFormulaText(sheets, sheets.get(0), address, `"${name.replaceAll('"', '""')}"`);
+		}
+	});
 }
 
 const memberData = (indexes: readonly number[]): Uint8Array =>

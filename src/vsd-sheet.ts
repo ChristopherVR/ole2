@@ -17,6 +17,8 @@ import {
 	readVsdChunks,
 	readVsdListIds,
 	replaceVsdChunkData,
+	replaceVsdListIds,
+	VSD_CHUNK_HEADER,
 	vsdDescendants,
 	type VsdChunk,
 	type VsdSplice,
@@ -32,6 +34,7 @@ import {
 	VSD_ROW_TRANSFORM,
 	type VsdCellAddress,
 } from './vsd-formula.js';
+import { joinBytes, vsdChunk, vsdList } from './vsd-records.js';
 import {
 	VsdError,
 	type VsdBlock,
@@ -45,8 +48,16 @@ const CHUNK_GEOMETRY_LIST = 0x6c;
 const CHUNK_NAMES = 0xc9;
 const CHUNK_EVENT = 0x84;
 const CHUNK_TRANSFORM = 0x9b;
+const CONNECTIONS = 7;
+const LAYERS = 0xf1;
+const CHUNK_SHAPE_DATA = 0x2c;
+const CHUNK_TEXT = 0x2d;
+/** Offset of the number of lists in the data of a sheet's header. */
+const LIST_COUNT = 8;
 
 /** Rows of the object section and the record that stores each of them. */
+/** What a shape glued to a guide keeps on it. */
+export const VSD_ROW_ALIGN = 0x0e;
 export const VSD_OBJECT_ROWS = new Map([
 	[VSD_ROW_TRANSFORM, CHUNK_TRANSFORM],
 	[VSD_ROW_ENDPOINTS, 0x9d],
@@ -56,15 +67,34 @@ export const VSD_OBJECT_ROWS = new Map([
 	[0x0a, 0x92],
 	[0x0b, 0x87],
 	[VSD_ROW_TEXT_TRANSFORM, 0x9c],
+	[VSD_ROW_ALIGN, 0x9f],
+	[5, 0x84],
+	[6, 0xa7],
+	[8, 0x93],
+	[0x0f, 0xa0],
+	[0x10, 0xa3],
+	[0x11, 0xa4],
+	[0x12, 0xb7],
+	[0x14, 0xbc],
+	[0x15, 0xbd],
+	[0x16, 0xbe],
+	[0x17, 0xbf],
+	[0x18, 0xc0],
+	[0x19, 0xc8],
 ]);
-/** Sections whose rows are records in their own list; the last two address rows by name id. */
-const SECTION_RECORDS = new Map([
+/** Sections whose rows are records in their own list. Named rows are addressed by name id, and
+ * connection points too as soon as one of them has a name. */
+export const VSD_SECTION_RECORDS = new Map([
 	[3, { list: 0x69, record: 0x94, named: false }],
 	[4, { list: 0x6a, record: 0x95, named: false }],
 	[6, { list: 0x64, record: 0x9e, named: false }],
 	[7, { list: 0x71, record: 0x99, named: false }],
 	[8, { list: 0x66, record: 0xa1, named: false }],
+	[0xf4, { list: 0x73, record: 0xc4, named: true }],
+	[0xf6, { list: 0x75, record: 0xc6, named: false }],
 	[9, { list: 0x70, record: 0xaa, named: true }],
+	[0xf0, { list: 0x6e, record: 0xa9, named: true }],
+	[0xf1, { list: 0x6f, record: 0xa8, named: false }],
 	[0xf2, { list: 0x67, record: 0xb4, named: true }],
 	[0xf3, { list: 0x6d, record: 0xb6, named: true }],
 ]);
@@ -77,9 +107,11 @@ function chunksOf(block: VsdBlock): readonly VsdChunk[] {
 	return chunks;
 }
 
-interface CellRecord {
+export interface VsdCellRecord {
 	readonly chunk: VsdChunk;
-	readonly data: Uint8Array;
+	/** Content, with every change that is not in `changes`. */
+	data: Uint8Array;
+	changed: boolean;
 	readonly changes: Map<number, VsdCellChange>;
 }
 
@@ -110,13 +142,21 @@ export class VsdSheet {
 	readonly chunks: readonly VsdChunk[];
 	readonly header: VsdChunk;
 	readonly block: VsdBlock;
-	readonly #records = new Map<string, CellRecord | undefined>();
-	readonly #byChunk = new Map<VsdChunk, CellRecord>();
+	readonly #records = new Map<string, VsdCellRecord | undefined>();
+	readonly #byChunk = new Map<VsdChunk, VsdCellRecord>();
 	readonly #splices: VsdSplice[] = [];
+	/** Texts that formulas made, by the number that cells refer to them with. */
+	#texts?: Map<number, string>;
+	#nextText = 0;
+	readonly #newTexts = new Set<number>();
 
 	constructor(
 		readonly shape: VsdShapeData,
 		readonly master?: VsdSheet,
+		/** What the records belong to; a page counts as shape 0. */
+		readonly container: 'shape' | 'style' | 'document' = 'shape',
+		/** Shape of this instance that stands for a shape of its master. */
+		readonly peer?: (masterShapeId: number) => number | undefined,
 	) {
 		const location = shape.headerRecord;
 		if (!location) throw new VsdError('unsupported-shape-record');
@@ -138,10 +178,10 @@ export class VsdSheet {
 		return this.chunks.find((chunk) => chunk.type === type);
 	}
 
-	record(chunk: VsdChunk): CellRecord {
+	record(chunk: VsdChunk): VsdCellRecord {
 		let record = this.#byChunk.get(chunk);
 		if (!record) {
-			record = { chunk, data: vsdChunkData(this.block.bytes, chunk), changes: new Map() };
+			record = { chunk, data: vsdChunkData(this.block.bytes, chunk), changed: false, changes: new Map() };
 			this.#byChunk.set(chunk, record);
 		}
 		return record;
@@ -173,16 +213,17 @@ export class VsdSheet {
 			return this.first(type);
 		}
 		if (isGeometry(section)) return this.geometryRow(section, row);
-		const place = SECTION_RECORDS.get(section);
+		const place = VSD_SECTION_RECORDS.get(section);
 		if (!place) throw new VsdError('unsupported-dependent-cell');
 		const list = this.first(place.list);
 		if (!list) return undefined;
 		const rows = this.children(list);
-		if (!place.named) {
-			const id = readVsdListIds(this.block.bytes, list).ids[row];
+		const names = rows.find((chunk) => chunk.type === CHUNK_NAMES);
+		if (!place.named && !(section === CONNECTIONS && names)) {
+			const { ids } = readVsdListIds(this.block.bytes, list);
+			const id = ids.length || section !== LAYERS ? ids[row] : row;
 			return rows.find((chunk) => chunk.type === place.record && chunk.id === id);
 		}
-		const names = rows.find((chunk) => chunk.type === CHUNK_NAMES);
 		if (!names) return undefined;
 		const data = vsdChunkData(this.block.bytes, names);
 		const view = dataView(data);
@@ -195,7 +236,7 @@ export class VsdSheet {
 		return undefined;
 	}
 
-	own(address: VsdCellAddress): CellRecord | undefined {
+	own(address: VsdCellAddress): VsdCellRecord | undefined {
 		const key = `${address.section}.${address.row}`;
 		if (!this.#records.has(key)) {
 			const chunk = this.#chunkAt(address);
@@ -233,7 +274,25 @@ export class VsdSheet {
 			if (!cells.mask.length || isLocalVsdCell(cells, address.cell)) return undefined;
 		}
 		const inherited = this.master?.formula(address);
-		return inherited && { bytes: inherited.bytes, inherited: true };
+		if (!inherited) return undefined;
+		const bytes = this.ownReferences(inherited.bytes);
+		if (!bytes) throw new VsdError('missing-dependent-cell');
+		return { bytes, inherited: true };
+	}
+
+	/** A formula of the master that names the shapes of this instance; undefined when one is gone. */
+	ownReferences(formula: Uint8Array): Uint8Array | undefined {
+		if (!this.peer) return formula;
+		let copy: Uint8Array | undefined;
+		for (const { sheetAt } of readVsdFormula(formula) ?? []) {
+			if (sheetAt === undefined) continue;
+			const id = dataView(formula).getUint32(sheetAt, true);
+			const own = id ? this.peer(id) : 0;
+			if (own === undefined) return undefined;
+			copy ??= new Uint8Array(formula);
+			dataView(copy).setUint32(sheetAt, own, true);
+		}
+		return copy ?? formula;
 	}
 
 	/** Cells that Visio lists as readers of a cell, on this sheet or another one. */
@@ -261,8 +320,16 @@ export class VsdSheet {
 			item.sheet === this.shape.id ? { ...item, sheet: undefined } : item,
 		);
 		for (const item of this.master?.listedDependents(address) ?? []) {
-			// A master's other sheets have different ids in the instance.
-			if (item.sheet !== undefined) throw new VsdError('unsupported-dependent-cell');
+			if (item.sheet !== undefined) {
+				// A master's other sheets have different ids in the instance.
+				const sheet = item.sheet && this.peer?.(item.sheet);
+				// The master's own page does not follow, and a shape may be gone from the instance.
+				if (!sheet) continue;
+				if (!own.some((other) => other.sheet === sheet && sameVsdAddress(other, item))) {
+					own.push({ ...item, sheet });
+				}
+				continue;
+			}
 			if (!own.some((other) => other.sheet === undefined && sameVsdAddress(other, item))) {
 				own.push(item);
 			}
@@ -355,9 +422,93 @@ export class VsdSheet {
 		record.changes.set(address.cell, { cell: address.cell, value, origin: 'local', formula });
 	}
 
+	#shapeTexts(): Map<number, string> {
+		if (this.#texts) return this.#texts;
+		this.#texts = new Map();
+		const list = this.first(CHUNK_SHAPE_DATA);
+		if (!list) return this.#texts;
+		this.#nextText = list.list;
+		for (const chunk of this.children(list)) {
+			if (chunk.type !== CHUNK_TEXT) continue;
+			const data = vsdChunkData(this.block.bytes, chunk);
+			const text = new TextDecoder('utf-16le').decode(data.subarray(0, data.length & ~1));
+			this.#texts.set(chunk.id, text.split('\0', 1)[0]!);
+		}
+		return this.#texts;
+	}
+
+	textAt(index: number): string | undefined {
+		return this.#shapeTexts().get(index);
+	}
+
+	/** Keep a text that a formula made; returns its number. */
+	addText(text: string): number {
+		const texts = this.#shapeTexts();
+		const id = this.#nextText++;
+		texts.set(id, text);
+		this.#newTexts.add(id);
+		return id;
+	}
+
+	#textSplices(): VsdSplice[] {
+		const stored = this.first(CHUNK_SHAPE_DATA);
+		const level = (stored?.level ?? this.header.level + 1) + 1;
+		const added = joinBytes(
+			[...this.#newTexts].map((id) => {
+				const text = this.#texts!.get(id)!;
+				const data = new Uint8Array(text.length * 2 + 2);
+				for (let i = 0; i < text.length; i++) {
+					dataView(data).setUint16(i * 2, text.charCodeAt(i), true);
+				}
+				return vsdChunk(CHUNK_TEXT, id, level, data);
+			}),
+		);
+		if (!added.length) return [];
+		const { bytes } = this.block;
+		if (stored) {
+			const { ids } = readVsdListIds(bytes, stored);
+			const offset = this.children(stored).at(-1)?.end ?? stored.end;
+			return [
+				replaceVsdListIds(bytes, stored, ids, this.#nextText),
+				{ offset, remove: 0, insert: added },
+			];
+		}
+		const { ids } = readVsdListIds(bytes, this.header);
+		const next = this.header.list;
+		const header = replaceVsdListIds(bytes, this.header, ids, next + 1);
+		const insert = new Uint8Array(header.insert);
+		const count = VSD_CHUNK_HEADER + LIST_COUNT;
+		dataView(insert).setUint16(count, dataView(insert).getUint16(count, true) + 1, true);
+		const head = new Uint8Array(20);
+		const list = vsdList(CHUNK_SHAPE_DATA, next, level - 1, [], this.#nextText, 0x50, head);
+		const offset = this.chunks.at(-1)?.end ?? this.header.end;
+		return [
+			{ ...header, insert },
+			{ offset, remove: 0, insert: joinBytes([list, added]) },
+		];
+	}
+
+	/** Content of a record with everything that was stored in it so far. */
+	data(record: VsdCellRecord): Uint8Array {
+		if (record.changes.size) {
+			record.data = changeVsdCells(record.chunk.type, record.data, [...record.changes.values()]);
+			record.changes.clear();
+			record.changed = true;
+		}
+		return record.data;
+	}
+
+	/** Give a record other content, which later reads see. */
+	update(record: VsdCellRecord, data: Uint8Array): void {
+		if (record.changes.size) throw new VsdError('unsupported-dependent-cell');
+		record.data = data;
+		record.changed = true;
+	}
+
 	/** Store other data in one of the shape's records. */
 	replace(chunk: VsdChunk, data: Uint8Array): void {
-		if (this.#byChunk.get(chunk)?.changes.size) throw new VsdError('unsupported-dependent-cell');
+		const record = this.#byChunk.get(chunk);
+		if (record?.changes.size || record?.changed) throw new VsdError('unsupported-dependent-cell');
 		this.splice(replaceVsdChunkData(this.block.bytes, chunk, data));
 	}
 
@@ -366,14 +517,30 @@ export class VsdSheet {
 	}
 
 	splices(): VsdSplice[] {
-		const splices: VsdSplice[] = [...this.#splices];
-		for (const { chunk, data, changes } of this.#byChunk.values()) {
-			if (!changes.size) continue;
-			const next = changeVsdCells(chunk.type, data, [...changes.values()]);
-			splices.push(replaceVsdChunkData(this.block.bytes, chunk, next));
+		const splices: VsdSplice[] = [...this.#splices, ...this.#textSplices()];
+		for (const record of this.#byChunk.values()) {
+			const { chunk } = record;
+			const next = this.data(record);
+			if (record.changed) splices.push(replaceVsdChunkData(this.block.bytes, chunk, next));
 		}
 		return splices;
 	}
+}
+
+/** Outermost shape of the instance that a shape belongs to; its header names it. */
+export function vsdInstanceRoot({ headerRecord }: VsdShapeData): number {
+	if (!headerRecord) return NONE;
+	return dataView(headerRecord.block.bytes).getUint32(headerRecord.offset + 14, true);
+}
+
+/** Finds the shape of an instance that stands for a shape of the master. */
+export function vsdInstancePeer(
+	shape: VsdShapeData,
+	siblings: readonly VsdShapeData[],
+): (masterShapeId: number) => number | undefined {
+	const root = vsdInstanceRoot(shape);
+	return (id) =>
+		siblings.find((item) => item.masterShapeId === id && vsdInstanceRoot(item) === root)?.id;
 }
 
 /** The master sheet behind a shape. A shape inside a group instance names only the master shape;

@@ -527,7 +527,7 @@ export function addVsdShapeList(
 }
 
 function shapeHeader(
-	{ chunks, header }: Pick<Target, 'chunks' | 'header'>,
+	{ chunks, header }: { readonly chunks: { readonly bytes: Uint8Array }; readonly header: VsdChunk },
 	ids: readonly number[],
 	next: number,
 	added: number,
@@ -537,6 +537,12 @@ function shapeHeader(
 	const at = VSD_CHUNK_HEADER + LIST_COUNT;
 	dataView(insert).setUint16(at, dataView(insert).getUint16(at, true) + added, true);
 	return { ...splice, insert };
+}
+
+/** The header of a sheet that gets one more list, under the id that the header names next. */
+export function countVsdList(bytes: Uint8Array, header: VsdChunk): VsdSplice {
+	const { ids } = readVsdListIds(bytes, header);
+	return shapeHeader({ chunks: { bytes }, header }, ids, header.list + 1, 1);
 }
 
 /** Add a path behind the others and return its position. */
