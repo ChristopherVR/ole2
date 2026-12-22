@@ -31,12 +31,19 @@ const GEOMETRY_CELLS: Readonly<Record<string, readonly string[]>> = Object.freez
 /** Reads of one shape in the current drawing, shared by the format getters. */
 interface VsdShapeSource { readonly page: VsdPage; readonly pageData: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheet: VsdSheet }
 
+function requireVersion(formats: VsdFormats, least: number): void {
+ const { version } = formats.drawing;
+ if (version < least) throw new VsdError(`version-${version}`);
+}
+
 export class VsdShape {
  #source:()=>VsdShapeSource; #read: () => VsdDrawingData['pages'][number]['shapes'][number]; #editText:(text:string)=>void; #editTransform:(value:VsdTransform)=>void; #pageId:number; #edit:VsdEdit;
  constructor(readonly id: number, pageId: number, edit: VsdEdit, read: () => VsdDrawingData['pages'][number]['shapes'][number], editText: (text:string)=>void, editTransform: (value:VsdTransform)=>void, source: ()=>VsdShapeSource) { this.#read=read;this.#source=source;this.#editText=editText;this.#editTransform=editTransform;this.#pageId=pageId;this.#edit=edit;Object.freeze(this); }
+ /** Versions 5 and 6 are read as far as their layout is known. */
+ #since(version: number): void { requireVersion(this.#source().formats, version); }
  get kind(): VsdShapeKind { return this.#read().kind; }
  /** Stored name; Visio shows a shape without one as `Sheet.<id>`. Names are unique within an owner. */
- get name(): string | undefined { const {formats,pageData}=this.#source(); return readVsdShapeName(pageData, this.id, formats); }
+ get name(): string | undefined { this.#since(6); const {formats,pageData}=this.#source(); return readVsdShapeName(pageData, this.id, formats); }
  set name(value: string) { this.#edit(bytes => renameVsdShape(bytes, this.#pageId, this.id, value), 'invalid-name'); }
  get coordinateSpace(): 'shape-local' { return this.#read().coordinateSpace; }
  get transformCoordinateSpace(): 'parent-local' {return 'parent-local';}
@@ -61,21 +68,21 @@ export class VsdShape {
  /** Stored text, or the master shape's text while this shape has none of its own. */
  get effectiveText(): string | undefined { return this.text ?? this.#source().sheet.master?.shape.text; }
  /** Line values in effect: the shape's own, its master's or its style's. */
- get line(): VsdLineFormat | undefined { const {formats,sheet}=this.#source(); return formats.line(sheet); }
- get fill(): VsdFillFormat | undefined { const {formats,sheet}=this.#source(); return formats.fill(sheet); }
- get textBlock(): VsdTextBlockFormat | undefined { const {formats,sheet}=this.#source(); return formats.textBlock(sheet); }
+ get line(): VsdLineFormat | undefined { this.#since(6); const {formats,sheet}=this.#source(); return formats.line(sheet); }
+ get fill(): VsdFillFormat | undefined { this.#since(6); const {formats,sheet}=this.#source(); return formats.fill(sheet); }
+ get textBlock(): VsdTextBlockFormat | undefined { this.#since(6); const {formats,sheet}=this.#source(); return formats.textBlock(sheet); }
  /** Character formats over `effectiveText`. */
- get characterRuns(): readonly VsdTextRun<VsdCharacterFormat>[] { const {formats,sheet}=this.#source(); return formats.characters(sheet, this.effectiveText?.length ?? 0); }
- get paragraphRuns(): readonly VsdTextRun<VsdParagraphFormat>[] { const {formats,sheet}=this.#source(); return formats.paragraphs(sheet, this.effectiveText?.length ?? 0); }
+ get characterRuns(): readonly VsdTextRun<VsdCharacterFormat>[] { this.#since(6); const {formats,sheet}=this.#source(); return formats.characters(sheet, this.effectiveText?.length ?? 0); }
+ get paragraphRuns(): readonly VsdTextRun<VsdParagraphFormat>[] { this.#since(6); const {formats,sheet}=this.#source(); return formats.paragraphs(sheet, this.effectiveText?.length ?? 0); }
  /** Indexes into the page's `layers`. */
- get layerIndexes(): readonly number[] { const {formats,sheet}=this.#source(); return formats.layerIndexes(sheet); }
+ get layerIndexes(): readonly number[] { this.#since(6); const {formats,sheet}=this.#source(); return formats.layerIndexes(sheet); }
  /** Put the shape on exactly these layers of the page. */
  setLayerIndexes(indexes: readonly number[]): void { this.#edit(bytes => setVsdShapeLayers(bytes, this.#pageId, this.id, indexes), 'invalid-layer'); }
  /** Styles of this shape's own line, fill and text; a master instance without them has its master's. */
- get styleIds(): VsdStyleIds { const {sheet}=this.#source(); return readVsdStyleIds(sheet.block.bytes, sheet.header); }
+ get styleIds(): VsdStyleIds { this.#since(6); const {sheet}=this.#source(); return readVsdStyleIds(sheet.block.bytes, sheet.header); }
  /** Give the shape other styles. Values that it sets itself stay. */
  setStyles(ids: VsdStyleIds): void { this.#edit(bytes => setVsdShapeStyles(bytes, this.#pageId, this.id, ids), 'invalid-style'); }
- get picture(): VsdPicture | undefined { const {formats,sheet}=this.#source(); return formats.picture(sheet); }
+ get picture(): VsdPicture | undefined { this.#since(6); const {formats,sheet}=this.#source(); return formats.picture(sheet); }
  /** Put another PNG, JPEG, GIF or TIFF file in this picture, which keeps its size and cropping. */
  setPicture(data: Uint8Array): void { this.#edit(bytes => replaceVsdPicture(bytes, this.#pageId, this.id, data), 'invalid-picture'); }
  /** Give the shape its own values; those left out stay as they are. */
@@ -126,28 +133,28 @@ export class VsdShape {
  setGeometryPoints(sectionIndex: number, rowId: number, points: readonly (VsdCurvePoint | VsdNurbsPoint)[]): void { this.#edit(bytes => editVsdGeometryPoints(bytes, this.#pageId, this.id, sectionIndex, rowId, points), 'invalid-geometry'); }
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number { let id = -1; this.#edit(bytes => { const result = prepare(bytes); id = result.id; return result.bytes; }, reason); return id; }
  /** User-defined cells, including those of the master. */
- get userRows(): readonly VsdUserRow[] { const {formats,sheet}=this.#source(); return readVsdUserRows(sheet, formats); }
+ get userRows(): readonly VsdUserRow[] { this.#since(6); const {formats,sheet}=this.#source(); return readVsdUserRows(sheet, formats); }
  /** Change a user-defined cell, or add it. Numbers are stored in the unit that the cell has. */
  setUserRow(name: string, changes: VsdUserChanges): void { this.#edit(bytes => setVsdUserRow(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteUserRow(name: string): void { this.#edit(bytes => deleteVsdUserRow(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Shape data, which older versions call custom properties. */
- get properties(): readonly VsdPropertyRow[] { const {formats,sheet}=this.#source(); return readVsdProperties(sheet, formats); }
+ get properties(): readonly VsdPropertyRow[] { this.#since(6); const {formats,sheet}=this.#source(); return readVsdProperties(sheet, formats); }
  /** Change a field of shape data, or add it. */
  setProperty(name: string, changes: VsdPropertyChanges): void { this.#edit(bytes => setVsdProperty(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteProperty(name: string): void { this.#edit(bytes => deleteVsdProperty(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Entries of the shape's shortcut menu. */
- get actions(): readonly VsdActionRow[] { const {formats,sheet}=this.#source(); return readVsdActions(sheet, formats); }
+ get actions(): readonly VsdActionRow[] { this.#since(11); const {formats,sheet}=this.#source(); return readVsdActions(sheet, formats); }
  /** Change the texts of an action. What it does stays, and new actions cannot be added. */
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
- get connectionPoints(): readonly VsdConnectionPoint[] { return readVsdConnectionPoints(this.#source().sheet); }
+ get connectionPoints(): readonly VsdConnectionPoint[] { this.#since(6); return readVsdConnectionPoints(this.#source().sheet); }
  /** Add a connection point that follows the size of the shape; returns its index. */
  addConnectionPoint(point: VsdPoint): number { return this.#create(bytes => addVsdConnectionPoint(bytes, this.#pageId, this.id, point), 'invalid-connection-point'); }
  /** Move a connection point to a fixed place, along with the ends that are glued to it. */
  setConnectionPoint(index: number, point: Partial<VsdPoint>): void { this.#edit(bytes => editVsdConnectionPoint(bytes, this.#pageId, this.id, index, point), 'invalid-connection-point'); }
  deleteConnectionPoint(index: number): void { this.#edit(bytes => deleteVsdConnectionPoint(bytes, this.#pageId, this.id, index), 'invalid-connection-point'); }
  /** Shapes that this connector is glued to. */
- get connections(): readonly VsdConnection[] { return Object.freeze(readVsdGlue(this.#source().sheet).map(item => Object.freeze(item))); }
+ get connections(): readonly VsdConnection[] { this.#since(11); return Object.freeze(readVsdGlue(this.#source().sheet).map(item => Object.freeze(item))); }
  /** Glue an end of this line to a connection point of another shape. The end moves there now, and with
   * the shape later on. */
  connect(end: VsdConnection['end'], shapeId: number, pointIndex: number): void { this.#edit(bytes => connectVsdPoint(bytes, this.#pageId, this.id, end, shapeId, pointIndex), 'invalid-connection'); }
@@ -180,7 +187,7 @@ export class VsdPage {
  /** Validated top-level drawing order. The existing shapes array remains flat. */
  get topLevelShapeIds():readonly number[]|undefined {const ids=this.#read().topLevelShapeIds;return ids&&Object.freeze([...ids]);}
  get shapeOrderIssue():string|undefined{return this.#read().shapeOrderIssue;}
- get name(): string | undefined { return this.#formats().pageName(this.id); }
+ get name(): string | undefined { requireVersion(this.#formats(), 6); return this.#formats().pageName(this.id); }
  set name(value: string) { this.#edit(bytes=>renameVsdPage(bytes,this.id,value),'invalid-name'); }
  /** Page shown behind this one; undefined for none. Only background pages can be used. */
  get backgroundPageId(): number | undefined { return readVsdBackPage(this.#read()); }
@@ -195,7 +202,7 @@ export class VsdPage {
  delete(): void { this.#edit(bytes=>deleteVsdPage(bytes,this.id),'edit-failed'); }
  /** Move this page to a position among the foreground pages, counted from 0. */
  move(index: number): void { this.#edit(bytes=>moveVsdPage(bytes,this.id,index),'invalid-page-index'); }
- get layers(): readonly VsdLayer[] { return this.#formats().layers(this.#read().sheetRecord); }
+ get layers(): readonly VsdLayer[] { requireVersion(this.#formats(), 6); return this.#formats().layers(this.#read().sheetRecord); }
  setLayer(index: number, changes: VsdLayerChanges): void { this.#edit(bytes => editVsdLayer(bytes, this.id, index, changes), 'invalid-format-value'); }
  /** Add a visible, printable layer; returns its index. */
  addLayer(name: string): number { return this.#create(bytes => addVsdLayer(bytes, this.id, name), 'invalid-name'); }
@@ -212,7 +219,7 @@ const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze
 export class VsdDocument extends Ole2DocumentBase {
  #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit;
  get kind(): 'vsd' {return 'vsd';}
- get version(): 11 {return 11;}
+ get version(): 5 | 6 | 11 {return this.#drawing.version;}
  get pages(): readonly VsdPage[] {return this.#pages;}
  page(id: number): VsdPage {const page=this.#pages.find(item=>item.id===id);if(!page)throw new VsdError('missing-page');return page;}
  /** Ids of the foreground pages in the order in which Visio shows them; `pages` is in stored order. */
@@ -222,7 +229,7 @@ export class VsdDocument extends Ole2DocumentBase {
  /** Masters by id, which is what `shape.masterPageId` refers to. */
  get masters(): readonly {readonly id:number;readonly name:string|undefined}[] {const names=readVsdNames(this.#drawing,0x1d);return Object.freeze(this.#drawing.masters.map(({id})=>Object.freeze({id,name:names.get(id)})));}
  /** Styles by id, which is what `shape.styleIds` refers to. */
- get styles(): readonly VsdStyle[] {return readVsdStyles(this.#drawing,this.#formats);}
+ get styles(): readonly VsdStyle[] {requireVersion(this.#formats,6);return readVsdStyles(this.#drawing,this.#formats);}
  /** Add a style that takes its values from other styles, by default from `No Style`; returns its id. */
  addStyle(name: string, basedOn: VsdStyleIds = {}): number {return this.#create(bytes=>addVsdStyle(bytes,name,basedOn),'invalid-style');}
  /** Delete a style that no shape and no other style uses. */
@@ -236,7 +243,7 @@ export class VsdDocument extends Ole2DocumentBase {
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
-  super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes());this.#formats=new VsdFormats(this.#drawing);
+  super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
   this.#run=(prepare,reason)=>this.#edit(()=>prepare(this.getBytes()),reason);this.#syncHandles();
  }
  /** Match the handles to the drawing; pages and shapes that are still there keep theirs. */
@@ -259,7 +266,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
  #edit(prepare:()=>Uint8Array,invalidReason:string):void {
-  try {const revision=this.revision,candidate=prepare();if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);}
+  try {if(this.version!==11)throw new VsdError(`version-${this.version}`);const revision=this.revision,candidate=prepare();if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');

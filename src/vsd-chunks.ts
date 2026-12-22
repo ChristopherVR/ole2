@@ -39,7 +39,7 @@ const CHUNKS_WITH_SEPARATOR = new Set([
 const CONTROL_ROW = 0xaa;
 const CHUNKS_WITHOUT_TRAILER = new Set([0x1f, 0xc9, 0x2d, 0xd1]);
 
-function trailerLength(type: number, list: number, level: number, marker: number): number {
+export function vsdTrailerLength(type: number, list: number, level: number, marker: number): number {
 	if (CHUNKS_WITHOUT_TRAILER.has(type)) return 0;
 	let trailer = list || LISTS_WITH_TRAILER.has(type) ? 8 : 0;
 	if (
@@ -73,7 +73,7 @@ export function readVsdChunks(bytes: Uint8Array): VsdChunk[] {
 		const level = view.getUint16(cursor + 16, true);
 		const marker = bytes[cursor + 18]!;
 		const start = cursor + VSD_CHUNK_HEADER;
-		let trailer = trailerLength(type, list, level, marker);
+		let trailer = vsdTrailerLength(type, list, level, marker);
 		// Records of a master's top level and control rows end with a zero word too. No chunk
 		// starts with one, so it belongs to this chunk and has to be copied along with it.
 		const tail = start + length;
