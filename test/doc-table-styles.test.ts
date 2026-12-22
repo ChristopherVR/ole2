@@ -79,9 +79,10 @@ describe('DOC table styles', () => {
 	it('takes away direct text formatting that hides the style when asked', () => {
 		const doc = word(), size = () => doc.tables[0]!.rows[1]!.cells[1]!.paragraphs[0]!.runs[0]!.format.sizePt;
 		doc.tables[0]!.applyStyle({ styleId: istd(doc, 'Rich') });
-		expect(size()).toBe(9);
+		doc.tables[0]!.rows[1]!.cells[1]!.paragraphs[0]!.setCharacterFormat({ sizePt: 15 });
+		expect(size()).toBe(15);
 		doc.tables[0]!.applyStyle({ replaceText: true });
-		expect(size()).not.toBe(9);
+		expect(size()).toBe(9); // from the style
 		expect(reopen(doc).text).toBe(word().text);
 	});
 
@@ -92,5 +93,33 @@ describe('DOC table styles', () => {
 		refused(doc, () => doc.styles[0]!.setFormat({ table: {} }), 'unsupported-style-type');
 		refused(doc, () => doc.tables[0]!.applyStyle({ styleId: 0 }), 'unknown-style');
 		refused(doc, () => doc.tables[0]!.applyStyle({ firstRow: 1 as never }), 'invalid-formatting');
+	});
+
+	// Font and paragraph values Word 16 reports for the same document.
+	it.each([[11, 11, 11], [12, 20, 14]])('resolves the text formatting a table style gives, below the paragraph style (Normal %i pt)', (normal, first, other) => {
+		const doc = createDoc({ fontSizePt: normal });
+		const ts = doc.addStyle({
+			name: 'TS', type: 'table', character: { sizePt: 14, color: 'FF0000', italic: true, font: 'Georgia' }, paragraph: { alignment: 'right', spaceAfterTwips: 100 },
+			table: { parts: {
+				firstRow: { character: { bold: true, color: '00FF00' }, paragraph: { alignment: 'center' } },
+				firstColumn: { character: { underline: 'single', sizePt: 20, italic: false } }, oddRows: { character: { color: '0000FF' } },
+			} },
+		});
+		const own = doc.addStyle({ name: 'Own', character: { color: '777777' }, paragraph: { spaceAfterTwips: 40 } });
+		const table = doc.paragraphs[0]!.insertTableBefore({ rows: 3, columns: 2, styleId: ts.istd, texts: [['a', 'b'], ['c', 'd'], ['e', 'f']] });
+		table.applyStyle({ firstRow: true, firstColumn: true, rowBands: true });
+		doc.tables[0]!.rows[1]!.cells[1]!.paragraphs[0]!.setFormat({ styleId: own.istd });
+		const after = new DocDocument(doc.serialize());
+		const seen = after.tables[0]!.rows.flatMap((r) => r.cells.map((c) => {
+			const p = c.paragraphs[0]!, f = p.runs[0]!.format;
+			return [p.text, f.sizePt, !!f.bold, !!f.italic, f.underline ?? '-', f.color, f.fonts?.ascii, p.format.alignment, p.format.spaceAfterTwips];
+		}));
+		const G = 'Georgia';
+		expect(seen).toStrictEqual([
+			['a', first, true, false, 'single', '00FF00', G, 'center', 100], ['b', other, true, true, '-', '00FF00', G, 'center', 100],
+			['c', first, false, false, 'single', '0000FF', G, 'right', 100], ['d', other, false, true, '-', '777777', G, 'right', 40],
+			['e', first, false, false, 'single', 'FF0000', G, 'right', 100], ['f', other, false, true, '-', 'FF0000', G, 'right', 100],
+		]);
+		expect(after.paragraphs.at(-1)!.runs[0]?.format.italic ?? false).toBe(false);
 	});
 });

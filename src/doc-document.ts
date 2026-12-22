@@ -359,8 +359,13 @@ export class DocDocument extends Ole2DocumentBase {
 	addList(options?: DocNewListOptions): DocEditableListInstance { return docHandles.addList(this.#editor, options); }
 	/** Another instance of a list, to number or format some of its paragraphs differently. */
 	addListInstance(list: number): DocEditableListInstance { return docHandles.addListInstance(this.#editor, list); }
-	/** Add a paragraph or character style; its `istd` is the `styleId` that text uses. */
+	/**
+	 * Add a paragraph, character or table style; its `istd` is the `styleId` that text uses. With the name of a
+	 * built-in style, such as `Title` or `List Bullet`, it is that style and has a look to start from.
+	 */
 	addStyle(options: DocNewStyleOptions): DocEditableStyle { return docHandles.addStyle(this.#editor, options); }
+	/** Add every built-in style the document does not have, such as Title, Caption, TOC 1 to 9 and Table Grid. */
+	addBuiltInStyles(): void { docHandles.addBuiltInStyles(this.#editor); }
 	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
 	/** End a section at a main-story CP and return the section after it, which keeps the page setup unless changed. */
 	addSectionBreak(cp: number, change: DocSectionFormatChange = {}): DocEditableSection { return docHandles.addSectionBreak(this.#editor, cp, change); }

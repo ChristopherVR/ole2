@@ -18,7 +18,7 @@ import {
 import type { CharacterMove, EditOutcome, ItemCounts, NewParagraphOptions } from './doc-edit-ops.js';
 import { openEditSource, paragraphIndexAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
-import { addStyle, formatStyle } from './doc-edit-styles.js';
+import { addBuiltInStyles, addStyle, formatStyle } from './doc-edit-styles.js';
 import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
@@ -1325,12 +1325,13 @@ export const docHandles = {
 	setFormsOnly(e: DocEditor, value: boolean): void { e.apply((src) => setFormsOnly(src, value)); },
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
+	addBuiltInStyles(e: DocEditor): void { e.apply(addBuiltInStyles); },
 	addStyle(e: DocEditor, options: DocNewStyleOptions): DocEditableStyle {
 		let istd = 0;
 		e.apply((src) => {
 			const added = addStyle(src, options);
 			({ istd } = added);
-			return chain(src, [() => added.outcome, (s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph, table: options.table })]);
+			return added.outcome;
 		});
 		return styleHandle(e, istd);
 	},

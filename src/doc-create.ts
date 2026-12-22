@@ -30,6 +30,8 @@ export interface DocCreateOptions {
 	marginTwips?: number;
 	/** Language of the text as a Windows LCID. Default 0x0409, English (United States). */
 	languageId?: number;
+	/** Write all built-in styles, not only Normal and Heading 1 to 9. Default false. */
+	builtInStyles?: boolean;
 }
 
 const FC_TEXT = 0x800;
@@ -90,7 +92,10 @@ function documentProperties(): Uint8Array {
 /** A document with one empty paragraph. */
 export function createDoc(options: DocCreateOptions = {}): DocDocument {
 	try {
-		return new DocDocument(build(options));
+		const created = new DocDocument(build(options));
+		if (!options.builtInStyles) return created;
+		created.addBuiltInStyles();
+		return new DocDocument(created.serialize());
 	} catch (error) {
 		if (error instanceof DocEditRefusal) throw new UnsupportedOle2EditError(error.reason);
 		throw error;

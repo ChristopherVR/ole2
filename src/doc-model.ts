@@ -49,7 +49,7 @@ function composeModel(ctx: StoryContext): DocModel {
 	const structure = structureFromContext(ctx);
 	const sectionEnds = new Map<number, number>();
 	structure.sections.forEach((s, i) => sectionEnds.set(s.end, i));
-	const formatting = formatFromContext(ctx, new Set(sectionEnds.keys()));
+	const formatting = formatFromContext(ctx, new Set(sectionEnds.keys()), structure.tables);
 	const objects = objectsFromContext(ctx);
 
 	const textBoxIds = new Map<number, number>();

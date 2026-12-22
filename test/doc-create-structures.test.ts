@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DocDocument, openStoryContext, readDocModel } from '../src/index.js';
+import { createDoc, DocDocument, openStoryContext, parseDoc, readDocModel } from '../src/index.js';
 import { expectRefused } from './doc-edit-assert.js';
 
 const load = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/doc/${name}`, import.meta.url)));
@@ -105,6 +105,41 @@ describe('DOC lists and styles', () => {
 		expectRefused(load('table-style.doc'), (d) => d.addStyle({ name: 'my table' }), 'style-exists');
 		expectRefused(load('table-style.doc'), (d) => d.addStyle({ name: 'x', basedOn: 10 }), 'unknown-style');
 	});
+});
+
+describe('built-in styles', () => {
+	it('gives a style with a built-in name its identifier and a look to start from', () => {
+		const doc = createDoc();
+		const title = doc.addStyle({ name: 'title', character: { color: 'FF0000' } });
+		const list = doc.addStyle({ name: 'List Number 2' });
+		doc.paragraphs[0]!.text = 'T\none';
+		doc.paragraphs[0]!.setFormat({ styleId: title.istd });
+		doc.paragraphs[1]!.setFormat({ styleId: list.istd });
+		const after = reopen(doc);
+		expect(after.styles.find((s) => s.istd === title.istd)).toMatchObject({ name: 'Title', basedOn: 0 });
+		expect(readDocModel(doc.serialize())!.styles[title.istd]).toMatchObject({ sti: 62, builtIn: true, next: 0 });
+		expect(after.stories[0]!.paragraphs[0]!.runs[0]!.format).toMatchObject({ sizePt: 28, color: 'FF0000' });
+		expect(after.paragraphs[1]!.format).toMatchObject({ ilfo: 1, ilvl: 0 });
+		expectRefused(createDoc().serialize(), (d) => d.addStyle({ name: 'Strong', type: 'paragraph' }), 'unsupported-style-type');
+	});
+
+	it('writes all of them, once, also under a password', () => {
+		const doc = createDoc({ builtInStyles: true });
+		const bytes = doc.serialize({ password: 'p' });
+		expect(doc.serialize().length).toBeLessThan(40_000);
+		const after = parseDoc(bytes, { password: 'p' });
+		const names = after.styles.map((s) => s.name);
+		expect(new Set(names).size).toBe(names.length);
+		expect(names.length).toBe(121);
+		expect(names).toEqual(expect.arrayContaining(['TOC 9', 'List Bullet 5', 'Table Grid', 'Footnote Text', 'Book Title']));
+		after.addFootnote(0, 'Note');
+		expect(after.footnotes[0]!.paragraphs[0]!.format.styleId).toBe(after.styles.find((s) => s.name === 'Footnote Text')!.istd);
+		const revision = after.revision;
+		after.addBuiltInStyles();
+		expect(after.styles).toHaveLength(121);
+		expect(after.revision).toBeLessThanOrEqual(revision + 1);
+		expect(readDocModel(doc.serialize())!.warnings).toEqual([]);
+	}, 30_000);
 });
 
 describe('DOC templates with AutoText', () => {

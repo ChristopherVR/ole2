@@ -4,17 +4,21 @@
  *
  * @module doc-edit-styles
  */
+import { BUILT_IN_STYLES, builtInStyle } from './doc-builtin-styles.js';
+import type { BuiltInStyle } from './doc-builtin-styles.js';
 import { refuse } from './doc-edit-error.js';
 import { FontEditor } from './doc-edit-fonts.js';
 import { characterEdits, paragraphEdits } from './doc-edit-format.js';
 import type { CharacterFormatContext, ParagraphFormatContext } from './doc-edit-format.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
+import { addList, copyFormatTables } from './doc-edit-lists.js';
 import { styleParagraphProps } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { editTableStyle } from './doc-edit-table-styles.js';
 import type { DocTableStyleChange } from './doc-edit-table-styles.js';
+import { chain } from './doc-edit-text.js';
 import { concatBytes, editGrpprl, prl16 } from './doc-edit-prl.js';
-import { writeEdit } from './doc-edit-source.js';
+import { openEditSource, writeEdit } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 
 const STSH = 1;
@@ -75,7 +79,7 @@ export interface DocNewStyleOptions extends StyleChange {
 const DEFAULT_STI = { paragraph: 0, character: 65, table: 105 } as const;
 
 /** Append an empty style to the stylesheet. */
-export function addStyle(src: EditSource, options: DocNewStyleOptions): { istd: number; outcome: EditOutcome } {
+function appendStyle(src: EditSource, options: DocNewStyleOptions, own?: BuiltInStyle): { istd: number; outcome: EditOutcome } {
 	const { ctx } = src;
 	const { styles } = src.formatting;
 	const { name, type = 'paragraph' } = options;
@@ -93,9 +97,46 @@ export function addStyle(src: EditSource, options: DocNewStyleOptions): { istd: 
 	if (base !== undefined && styles[base]?.type !== type) refuse('unknown-style');
 	const next = options.next ?? istd;
 	if (next !== istd && styles[next]?.type !== 'paragraph') refuse('unknown-style');
-	const std = buildStd({ cbBase, sti: 0xffe, type, name, base: base ?? 0xfff, next, flags: 0x1000, sets: [...(type === 'table' ? [prl16(0x563a, istd)] : []), ...(type === 'character' ? [] : [u16(istd)]), EMPTY] });
+	const std = buildStd({
+		cbBase, sti: own?.sti ?? 0xffe, type, name, base: own?.basedOn === null ? 0xfff : base ?? 0xfff, next,
+		// Styles without a place in the gallery are hidden until they are used.
+		flags: own && own.priority === undefined ? 0x900 : 0x1000, priority: own ? own.priority ?? 99 : 0,
+		sets: [...(type === 'table' ? [prl16(0x563a, istd)] : []), ...(type === 'character' ? [] : [u16(istd)]), EMPTY],
+	});
 	v.setUint16(2, istd + 1, true);
 	return { istd, outcome: { bytes: writeEdit(src, { tables: new Map([[STSH, concatBytes([sheet, u16(std.length), std])]]) }), text: ctx.text, moves: [] } };
+}
+
+/** Add a style. One with the name of a built-in style becomes that style, with its look below what the caller sets. */
+export function addStyle(src: EditSource, options: DocNewStyleOptions): { istd: number; outcome: EditOutcome } {
+	const { styles } = src.formatting;
+	const own = typeof options.name === 'string' ? builtInStyle(options.name) : undefined;
+	if (own && (options.type ?? own.type) !== own.type) refuse('unsupported-style-type');
+	const named = (name?: string | null) => (name ? styles.find((s) => s?.name.toLowerCase() === name.toLowerCase())?.istd : undefined);
+	const next = options.next ?? (own?.next ? named(own.next) ?? named('Normal') : undefined);
+	const basedOn = options.basedOn ?? named(own?.basedOn);
+	const added = appendStyle(src, {
+		...options, ...(own && { name: own.name, type: own.type }), ...(basedOn !== undefined && { basedOn }), ...(next !== undefined && { next }),
+	}, own);
+	const { istd } = added;
+	const steps: ((s: EditSource) => EditOutcome)[] = [() => added.outcome];
+	let paragraph = own?.paragraph;
+	if (own?.list) {
+		const { bullets, step } = own.list;
+		const ilfo = src.formatting.lists.overrides.length + 1;
+		steps.push((s) => addList(s, { bullets, levels: [{ paragraph: { indentLeftTwips: 360 * (step + 1), firstLineTwips: -360 } }] }));
+		paragraph = { ...paragraph, ilfo, ilvl: 0 };
+	}
+	if (own) steps.push((s) => formatStyle(s, istd, { character: own.character, paragraph, table: own.table }));
+	steps.push((s) => formatStyle(s, istd, { character: options.character, paragraph: options.paragraph, table: options.table }));
+	return { istd, outcome: chain(src, steps) };
+}
+
+/** Add the built-in styles the document does not have yet. */
+export function addBuiltInStyles(src: EditSource): EditOutcome {
+	const done = chain(src, BUILT_IN_STYLES.map(({ name }) => (s: EditSource) =>
+		(s.formatting.styles.some((x) => x?.name.toLowerCase() === name.toLowerCase()) ? { bytes: s.bytes, text: s.ctx.text, moves: [] } : addStyle(s, { name }).outcome)));
+	return done.bytes === src.bytes ? done : copyFormatTables(src, openEditSource(done.bytes, src.base));
 }
 
 /** Set or remove properties of one paragraph, character or table style. */

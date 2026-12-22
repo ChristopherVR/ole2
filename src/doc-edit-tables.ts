@@ -26,6 +26,7 @@ import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
 import type { Part } from './doc-edit-parts.js';
 import { chain } from './doc-edit-text.js';
 import { findSprm, sprmUint } from './doc-sprm.js';
+import { headerRows } from './doc-table-style-text.js';
 import { applyLook, styleLook } from './doc-edit-table-styles.js';
 import type { DocApplyTableStyleOptions } from './doc-edit-table-styles.js';
 import { LOOK_BITS, readTableLook } from './doc-table-styles.js';
@@ -238,8 +239,7 @@ export class TableEditor {
 		const style = styleLook(this.#src, istd);
 		const look = { ...this.look, ...Object.fromEntries(Object.entries(parts).filter(([, v]) => v !== undefined)) };
 		// Rows marked as headers count as the first row, from the top.
-		let headers = 1;
-		while (headers < rows.length && rows[headers - 1]!.props?.isHeader && rows[headers]!.props?.isHeader) headers++;
+		const headers = headerRows(rows);
 		return writeParts(this.#src, rows.flatMap((row, r) => {
 			const open = this.#open(row);
 			applyLook(open.tap, row.cells.map((c, cell) => ({

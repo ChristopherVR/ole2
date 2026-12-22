@@ -11,9 +11,12 @@ import { applyParaSprms, cloneParaProps } from './doc-para-props.js';
 import type { DocParaProps } from './doc-para-props.js';
 import type { DocFont } from './doc-fonts.js';
 import type { DocStyle, DocStylesheet } from './doc-styles.js';
+import type { TableTextLayer } from './doc-table-style-text.js';
 import type { DocRawSprm } from './doc-sprm.js';
 
 const MAX_DEPTH = 64;
+/** sprmCHps. */
+const SIZE = 0x4a43;
 
 /** Resolved formatting of a paragraph style: its own paragraph properties and the run defaults it implies. */
 export interface ResolvedStyle {
@@ -26,7 +29,7 @@ const TABLE_MEMBERSHIP: ReadonlySet<number> = new Set([0x2416, 0x2417, 0x6649, 0
 
 /** Cached cascade over one stylesheet. */
 export class DocStyleResolver {
-	private readonly cache = new Map<number, ResolvedStyle>();
+	private readonly cache = new Map<number | string, ResolvedStyle>();
 	private readonly root: DocCharProps;
 
 	constructor(
@@ -51,24 +54,31 @@ export class DocStyleResolver {
 		return out.reverse();
 	}
 
-	/** Cascade of a style (paragraph or character) from its ancestors; memoised and shared, never mutate. */
-	resolve(istd: number): ResolvedStyle {
-		const hit = this.cache.get(istd);
+	/** Cascade of a style (paragraph or character) from its ancestors, above what the style of a table says; memoised and shared, never mutate. */
+	resolve(istd: number, layer?: TableTextLayer): ResolvedStyle {
+		const key = layer ? `${istd}:${layer.id}` : istd;
+		const hit = this.cache.get(key);
 		if (hit) return hit;
 		const paragraph: DocParaProps = {};
 		const character = cloneCharProps(this.root);
+		if (layer) {
+			applyParaSprms(paragraph, layer.paragraph);
+			applyCharSprms(character, layer.character);
+		}
+		// Word lets the size in a table style win over a Normal style of 12 points, the default of Word 97 to 2003.
+		const sizes = layer?.character.some((s) => s.opcode === SIZE);
 		for (const style of this.chain(istd)) {
 			applyParaSprms(paragraph, style.paragraphSprms);
-			applyCharSprms(character, style.characterSprms);
+			applyCharSprms(character, sizes && style.sti === 0 ? style.characterSprms.filter((s) => s.opcode !== SIZE || s.operand[0] !== 24 || s.operand[1]) : style.characterSprms);
 		}
 		const resolved = { paragraph, character };
-		this.cache.set(istd, resolved);
+		this.cache.set(key, resolved);
 		return resolved;
 	}
 
 	/** Base run properties of a paragraph in style `paragraphStyle`, with an optional character style layered on top. */
-	baseCharProps(paragraphStyle: number | undefined, characterStyle: number | undefined): DocCharProps {
-		const out = cloneCharProps(this.resolve(paragraphStyle ?? 0).character);
+	baseCharProps(paragraphStyle: number | undefined, characterStyle: number | undefined, layer?: TableTextLayer): DocCharProps {
+		const out = cloneCharProps(this.resolve(paragraphStyle ?? 0, layer).character);
 		if (characterStyle !== undefined) {
 			for (const style of this.chain(characterStyle)) applyCharSprms(out, style.characterSprms);
 		}
@@ -76,14 +86,14 @@ export class DocStyleResolver {
 	}
 
 	/** Paragraph properties of style `istd` plus direct sprms. */
-	paragraphProps(istd: number, direct: readonly DocRawSprm[]): DocParaProps {
+	paragraphProps(istd: number, direct: readonly DocRawSprm[], layer?: TableTextLayer): DocParaProps {
 		// A tracked change of the style names the new one among the properties, and starts over from it.
 		const at = direct.map((s) => s.opcode === 0x4600 && s.operand.length >= 2).lastIndexOf(true);
 		if (at >= 0) {
 			const style = direct[at]!.operand[0]! | (direct[at]!.operand[1]! << 8);
-			return this.paragraphProps(style, [...direct.slice(0, at).filter((s) => TABLE_MEMBERSHIP.has(s.opcode)), ...direct.slice(at + 1)]);
+			return this.paragraphProps(style, [...direct.slice(0, at).filter((s) => TABLE_MEMBERSHIP.has(s.opcode)), ...direct.slice(at + 1)], layer);
 		}
-		const out = cloneParaProps(this.resolve(istd).paragraph);
+		const out = cloneParaProps(this.resolve(istd, layer).paragraph);
 		applyParaSprms(out, direct);
 		out.styleId = istd;
 		return out;

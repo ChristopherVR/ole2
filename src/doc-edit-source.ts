@@ -83,7 +83,7 @@ export function openEditSource(bytes: Uint8Array, base: Uint8Array = bytes): Edi
 	const ctx = openStoryContext(bytes);
 	if (ctx.text.length < ctx.extents.main.length) refuse('invalid-document');
 	const structure = structureFromContext(ctx);
-	const formatting = formatFromContext(ctx, new Set(structure.sections.map((s) => s.end)));
+	const formatting = formatFromContext(ctx, new Set(structure.sections.map((s) => s.end)), structure.tables);
 	const fields = readDocFields(ctx);
 	const bookmarks = readDocBookmarks(ctx);
 	let objects: DocObjects | undefined;

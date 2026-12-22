@@ -21,6 +21,10 @@ import type { DocParaProps } from './doc-para-props.js';
 import { readDocSections } from './doc-sections.js';
 import { openStoryContext, STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, StoryContext } from './doc-story.js';
+import { tableTextLayers } from './doc-table-style-text.js';
+import type { TableTextLayer } from './doc-table-style-text.js';
+import { readDocTables } from './doc-tables.js';
+import type { DocTable } from './doc-tables.js';
 import { DocStyleResolver } from './doc-style-resolve.js';
 import { readDocStylesheet } from './doc-styles.js';
 import type { DocStyle } from './doc-styles.js';
@@ -83,7 +87,7 @@ const FIB_STSH = 1, FIB_FFN = 15, FIB_DOP = 31, FIB_LST = 73, FIB_LFO = 74;
  * Damaged optional tables become warnings; budget overruns throw
  * {@link DocResourceLimitError}.
  */
-export function formatFromContext(ctx: StoryContext, sectionEnds: ReadonlySet<number>): DocFormatting {
+export function formatFromContext(ctx: StoryContext, sectionEnds: ReadonlySet<number>, tables: readonly DocTable[]): DocFormatting {
 	const warnings: string[] = [];
 	const attempt = <T>(label: string, fallback: T, fn: () => T): T => {
 		try {
@@ -104,12 +108,13 @@ export function formatFromContext(ctx: StoryContext, sectionEnds: ReadonlySet<nu
 			maxLists: limits.maxLists, budget, fontNames: (p) => resolver.withFontNames(p),
 		}));
 	const properties = attempt('document properties', {} as DocProperties, () => readDocProperties(table, ctx.pair(FIB_DOP)));
+	const tableLayer = attempt('table styles', () => undefined as TableTextLayer | undefined, () => tableTextLayers(ctx, sheet.styles, tables));
 	const counters: SplitCounters = { paragraphs: 0, runs: 0 };
 	const stories: Partial<Record<DocStoryId, DocFormatParagraph[]>> = {};
 	for (const id of STORY_ORDER) {
 		const e = ctx.extents[id];
 		if (e.length <= 0) continue;
-		stories[id] = splitParagraphs({ ctx, resolver, cpStart: e.start, cpEnd: e.start + e.length, sectionEnds, counters });
+		stories[id] = splitParagraphs({ ctx, resolver, cpStart: e.start, cpEnd: e.start + e.length, sectionEnds, counters, tableLayer });
 	}
 	const defaultFonts = resolver.withFontNames({ fontIds: { ...sheet.defaultFonts } }).fonts ?? {};
 	return {
@@ -137,7 +142,13 @@ export function readDocFormatting(bytes: Uint8Array, limits?: DocFormattingLimit
 		} catch (e) {
 			if (e instanceof DocResourceLimitError) throw e;
 		}
-		return formatFromContext(ctx, sectionEnds);
+		let tables: DocTable[] = [];
+		try {
+			tables = readDocTables(ctx, sectionEnds);
+		} catch (e) {
+			if (e instanceof DocResourceLimitError) throw e;
+		}
+		return formatFromContext(ctx, sectionEnds, tables);
 	} catch (e) {
 		if (e instanceof DocResourceLimitError) throw e;
 		return undefined;

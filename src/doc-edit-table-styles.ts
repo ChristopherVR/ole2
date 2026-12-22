@@ -14,6 +14,8 @@ import { concatBytes, editGrpprl, joinPrls, prl, prl16, splitPrls } from './doc-
 import type { RawPrl } from './doc-edit-prl.js';
 import type { EditSource } from './doc-edit-source.js';
 import type { DocStyle } from './doc-styles.js';
+import { tableRegions } from './doc-table-style-text.js';
+import type { CellPlace } from './doc-table-style-text.js';
 import type { Tap } from './doc-edit-tap.js';
 import {
 	BASE_BORDERS, COLUMN_BANDS, CONDITIONS, EDGES, PART_BORDERS, PART_SHADING, ROW_BANDS, TABLE_PARTS, tableLookBits, VERTICAL_ALIGN,
@@ -131,6 +133,12 @@ export function editTableStyle(kind: keyof typeof CONDITIONS, grpprl: Uint8Array
 				: kind === 'character' ? characterEdits(part.character ?? {}, character) : paragraphEdits(part.paragraph ?? {}, paragraph);
 		if (!edits || edits.length) out = editPart(out, CONDITIONS[kind], TABLE_PARTS[name], edits && ((inner) => editGrpprl(inner, edits)));
 	}
+	// Word shows bands only for a style that says how many rows or columns one has.
+	if (kind === 'table') {
+		for (const [opcode, names] of [[ROW_BANDS, ['oddRows', 'evenRows']], [COLUMN_BANDS, ['oddColumns', 'evenColumns']]] as const) {
+			if (names.some((n) => change.parts?.[n]) && !splitPrls(out).some((p) => p.opcode === opcode)) out = editGrpprl(out, [{ remove: [], add: prl(opcode, 1) }]);
+		}
+	}
 	return out;
 }
 
@@ -158,7 +166,7 @@ export function styleLook(src: EditSource, istd: number): StyleLook {
 		chain.unshift(style);
 	}
 	if (!chain.length) return refuse('unknown-style');
-	const out: StyleLook = { parts: new Map(), rows: 1, columns: 1, text: new Set() };
+	const out: StyleLook = { parts: new Map(), rows: 0, columns: 0, text: new Set() };
 	const part = (id: number): RawLook => {
 		const known = out.parts.get(id) ?? { borders: [], shading: undefined, align: undefined };
 		out.parts.set(id, known);
@@ -192,60 +200,6 @@ export function styleLook(src: EditSource, istd: number): StyleLook {
 			}
 		}
 	}
-	return out;
-}
-
-/** Where a cell stands in its table. */
-export interface CellPlace {
-	readonly row: number;
-	readonly rows: number;
-	/** Rows marked as headers count as the first row. */
-	readonly header: boolean;
-	readonly headers: number;
-	readonly cell: number;
-	readonly cells: number;
-	readonly column: number;
-}
-
-/** The number of the band, or `undefined` for a row or column that has formatting of its own. */
-const band = (at: number, first: number, size: number, own: boolean) => (own ? undefined : Math.floor((at - first) / size));
-
-interface Region {
-	readonly cnfc: number;
-	/** Whether the neighbour on each side belongs to the same part. */
-	readonly up: boolean;
-	readonly down: boolean;
-	readonly left: boolean;
-	readonly right: boolean;
-}
-
-/** Parts a cell belongs to, in the order they apply. */
-function regions(place: CellPlace, look: DocTableStyleOptions, style: StyleLook): Region[] {
-	const { row, rows, cell, cells, column, headers } = place;
-	const top = look.firstRow && place.header;
-	const isLast = (r: number) => look.lastRow && r === rows - 1 && !(look.firstRow && r < headers);
-	const left = look.firstColumn && cell === 0;
-	const right = look.lastColumn && cell === cells - 1 && !left;
-	const out: Region[] = [];
-	const wide = { left: cell > 0, right: cell < cells - 1 };
-	const tall = { up: row > 0, down: row < rows - 1 };
-	const firstBand = look.firstRow ? headers : 0;
-	const rowBand = band(row, firstBand, style.rows, top || isLast(row));
-	if (look.rowBands && rowBand !== undefined) {
-		const same = (r: number) => r >= firstBand && r < rows && band(r, firstBand, style.rows, isLast(r)) === rowBand;
-		out.push({ cnfc: rowBand % 2 ? 0x80 : 0x40, ...wide, up: same(row - 1), down: same(row + 1) });
-	}
-	const firstColumn = look.firstColumn ? 1 : 0;
-	const columnBand = band(column, firstColumn, style.columns, left || right);
-	if (look.columnBands && columnBand !== undefined) {
-		const same = (c: number, i: number) => i >= firstColumn && i < cells && band(c, firstColumn, style.columns, look.lastColumn && i === cells - 1) === columnBand;
-		out.push({ cnfc: columnBand % 2 ? 0x20 : 0x10, ...tall, left: same(column - 1, cell - 1), right: same(column + 1, cell + 1) });
-	}
-	if (left || right) out.push({ cnfc: left ? 4 : 8, ...tall, left: false, right: false });
-	if (top) out.push({ cnfc: 1, ...wide, up: row > 0, down: row + 1 < headers });
-	else if (isLast(row)) out.push({ cnfc: 2, ...wide, up: false, down: false });
-	const corner = (top || isLast(row)) && (left || right);
-	if (corner) out.push({ cnfc: top ? (left ? 0x200 : 0x100) : left ? 0x800 : 0x400, up: false, down: false, left: false, right: false });
 	return out;
 }
 
@@ -289,7 +243,7 @@ export function applyLook(tap: Tap, places: readonly CellPlace[], istd: number, 
 		const lines: (Uint8Array | undefined)[] = [];
 		let shading = base?.shading;
 		let align = base?.align;
-		for (const region of regions(places[i]!, look, style)) {
+		for (const region of tableRegions(places[i]!, look, style)) {
 			const part = style.parts.get(region.cnfc);
 			if (!part) continue;
 			shading = part.shading ?? shading;

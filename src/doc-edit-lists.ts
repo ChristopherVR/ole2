@@ -261,7 +261,18 @@ export interface DocNewListOptions {
 
 /** Tables with one string per list definition ([MS-DOC] 2.9.292, SttbRgtplc). */
 const PER_LIST = [91, 96];
+const STSH = 1, FONTS = 15;
 const BULLETS = ['\u2022', 'o', '\u25aa'];
+
+/** Write the styles, fonts and lists of `from`, a later state of `src`, in one go, without the states in between. */
+export function copyFormatTables(src: EditSource, from: EditSource): EditOutcome {
+	const extra = new Map<number, Uint8Array>();
+	for (const index of [STSH, FONTS, ...PER_LIST]) {
+		const at = from.ctx.pair(index);
+		if (at.lcb) extra.set(index, from.ctx.table.slice(at.fc, at.fc + at.lcb));
+	}
+	return writeRaw(src, readRaw(from), new FontEditor(src.ctx), extra);
+}
 
 export function addList(src: EditSource, options: DocNewListOptions = {}): EditOutcome {
 	const { bullets = false, levels = [] } = options;
