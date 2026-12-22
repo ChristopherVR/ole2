@@ -1,0 +1,156 @@
+= 1/3+0.1234567
+= 2.567/1
+= 2.5678
+= 1/3*1.000
+= 1234.5678 * 1
+= 1,234.5 + 1
+= 1000 + 1,000
+= $5 + 2
+= 5.125
+= 0.125*1
+= 2.675*1
+= 2.5 \# 0
+= 3.5 \# 0
+= -2.5 \# 0
+= -5 \# "0.00"
+= 5 \# "+0"
+= -5 \# "+0"
+= 5 \# "-0"
+= -5 \# "-0"
+= 0 \# "0;(0);zero"
+= -3 \# "0;(0);zero"
+= 7 \# "0 'items'"
+= 1234567 \# "#,##0"
+= 1234567 \# ",0"
+= 1234567 \# "0"
+= 12 \# "0000"
+= 12.5 \# "$###,##0.00"
+= 1234.567 \# "0.0#"
+= 1234.5 \# "0.0##"
+= 111053+111439 \# x##
+= 1/8 \# 0.00x
+= 3/4 \# .x
+= 33 \# "##%"
+= 95 \# "##.00 'percent'"
+= 5 \# "0.00 USD"
+= 1e3
+= 2^0.5
+= -2^2
+= 10-4-3
+= 2^3^2
+= 100/10/2
+= (1<2)+(3>=3)
+= 1<2<3
+= SUM(num1, 3)
+= num1
+= nosuch + 1
+= word1
+= IF(TRUE,"a","b")
+= ROUND(1234.5,-2)
+= ROUND(-2.5,0)
+= INT(-7.9)
+= MOD(-7,3)
+= sum(1,2)
+= 50% * 10
+= 5 * -3
+= FALSE
+= 1 \* CardText
+= 0 \* CardText
+= 1000 \* CardText
+= 1234567 \* CardText
+= 115 \* CardText
+= 12.6 \* CardText
+= -4 \* CardText
+= 20 \* OrdText
+= 100 \* OrdText
+= 1000 \* OrdText
+= 12 \* OrdText
+= 11 \* Ordinal
+= 112 \* Ordinal
+= 22 \* Ordinal
+= 101 \* Ordinal
+= 28 \* ALPHABETIC
+= 53 \* alphabetic
+= 0 \* ALPHABETIC
+= 4000 \* Roman
+= 49 \* roman
+= 300 \* Hex
+= 1234.5 \* DollarText
+= 0.999 \* DollarText
+= 5 \* CardText \* Caps
+= 25 \* CardText \* Upper
+= 25 \* CardText \* FirstCap
+QUOTE "McDONALD o'neil two-three" \* Caps
+QUOTE "McDONALD o'neil" \* FirstCap
+QUOTE "McDONALD" \* Lower
+QUOTE a b c
+QUOTE "quo\"te \\ back"
+QUOTE 65
+IF 10 = 10.0 "y" "n"
+IF "10" = 10 "y" "n"
+IF abc < abd "y" "n"
+IF abc <> abc "y" "n"
+IF "" = "" "y" "n"
+IF 1 = 1 "y"
+IF 1 = 2 "y"
+IF num1 = 12 "y" "n"
+IF "a?c" = "abc" "y" "n"
+IF "abc" = "a?c" "y" "n"
+IF $5 = 5 "y" "n"
+IF 1,000 = 1000 "y" "n"
+IF 50% = 0.5 "y" "n"
+IF -1 < 0 "y" "n"
+COMPARE "abc" = "ab?"
+COMPARE 1 > 2
+DATE \@ "M/d/yy"
+DATE \@ "MM.dd.yyyy"
+DATE \@ "D/M/YYYY"
+DATE \@ "dddd d"
+DATE \@ "MMMM" \* Upper
+DATE \@ "HH:mm"
+TIME \@ "H-h-hh-m-mm"
+TIME \@ "h:mm AM/PM"
+TIME \@ "h A/P"
+TIME \@ "h:mm:ss"
+DATE \@ yyyy
+DATE \@ "d 'of' MMMM"
+DATE \@ "d MMM yyyy" \* Upper
+DATE \@ "y yy yyy yyyy"
+DATE \@ "ddddd MMMMM"
+DOCPROPERTY MyNumber \# "0.00"
+DOCPROPERTY MyNumber \* CardText
+DOCPROPERTY MyDate \@ "d MMM yyyy"
+DOCPROPERTY MyDate \@ "HH:mm"
+DOCPROPERTY MyText \* Upper
+DOCPROPERTY "MyText"
+DOCPROPERTY Author
+DOCPROPERTY Keywords
+DOCPROPERTY Category
+DOCPROPERTY Manager
+DOCPROPERTY CreateTime
+DOCPROPERTY Pages
+DOCPROPERTY Words
+SAVEDATE \@ "yyyy"
+PRINTDATE \@ "yyyy"
+TITLE "New title"
+AUTHOR \* Caps
+COMMENTS
+INFO Author
+INFO NumWords
+NUMPAGES
+REF two
+REF two \* Upper
+REF fldb
+REF num1 \h
+REF num1 \n
+REF num1 \w
+REF para
+REF num1 \d "-"
+SEQ A \r 3
+SEQ A \n
+SEQ A \c
+SEQ B \c
+SEQ A num1
+SEQ A \* CardText
+SEQ C \r0
+SEQ C

@@ -1,0 +1,111 @@
+REF num1
+REF num1 \* ORDINAL
+REF num1 \* Roman
+REF num1 \* CardText
+REF num1 \* OrdText
+REF num1 \* alphabetic
+REF num1 \* Hex
+REF num1 \* DollarText
+REF num1 \# "#,##0.00"
+word1
+REF word1 \* Upper
+REF word1 \* Caps
+REF word1 \* FirstCap
+REF word1 \* MERGEFORMAT
+REF nosuch
+REF word1 \p
+= 2+3*4
+= (2+3)*4^2
+= 10/4
+= 1/3
+= 1000000/3 \# "#,##0.00"
+= -5 \# "$#,##0.00;($#,##0.00)"
+= 0.5 \# 0%
+= 1234.5 \# "00000.0"
+= 12 \# "###.##"
+= 12.345 \# "x##.##"
+= num1 * 2
+= SUM(1,2,3)
+= AVERAGE(1;2;6)
+= ROUND(2.567,1)
+= INT(7.9)
+= MOD(17,5)
+= ABS(-3)
+= SIGN(-3)
+= MAX(1,9,4)
+= MIN(4,2)
+= PRODUCT(2,3,4)
+= COUNT(1,2,3)
+= IF(1<2,10,20)
+= AND(1,0)
+= OR(1,0)
+= NOT(0)
+= DEFINED(num1)
+= DEFINED(nosuch)
+= TRUE
+= 5 = 5
+= 5 <> 5
+= 1/0
+= 2 +
+= 50%
+= 12345678
+= 0.000012345
+= 1.23456789
+= 100 * 1.1
+= 3 \* Ordinal
+= 21 \* CardText
+= 121 \* OrdText
+= 27 \* ALPHABETIC
+= 1999 \* Roman
+= 255 \* Hex
+= 12.34 \* DollarText
+= 4 \* Arabic
+= 4 \* ArabicDash
+SEQ Fig
+SEQ Fig
+SEQ Tab \* roman
+SEQ Fig \c
+SEQ Fig \r 10
+SEQ Fig
+SEQ Fig \h
+SEQ Fig \n
+IF 1 = 1 "yes" "no"
+IF "abc" = "a*" "yes" "no"
+IF "abc" = "ABC" "yes" "no"
+IF 3 > 12 "yes" "no"
+IF 3 <= 12 yes no
+COMPARE 3 < 12
+QUOTE "some text"
+QUOTE "some text" \* Upper
+AUTHOR
+TITLE
+TITLE \* Upper
+SUBJECT
+KEYWORDS
+COMMENTS
+LASTSAVEDBY
+REVNUM
+DOCPROPERTY Title
+DOCPROPERTY Company
+DOCPROPERTY MyText
+DOCPROPERTY MyNumber
+DOCPROPERTY MyDate
+DOCPROPERTY MyBool
+DOCPROPERTY Nope
+INFO Title
+CREATEDATE \@ "yyyy-MM-dd"
+DATE \@ "d MMMM yyyy"
+DATE \@ "dddd, MMM d, yy"
+DATE \@ "ddd dd/MM/yyyy"
+DATE \@ "'Today is' d"
+TIME \@ "HH:mm"
+TIME \@ "h:mm am/pm"
+DATE
+TIME
+EDITTIME
+NUMWORDS
+NUMCHARS
+FILENAME
+DOCVARIABLE v1
+SET x1 "77"
+REF x1
