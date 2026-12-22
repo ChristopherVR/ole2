@@ -1,0 +1,53 @@
+import { readFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import {
+	inspectLegacyPublisher,
+	parsePub,
+	PubDocument,
+	PubPage,
+	PubShape,
+	PubTable,
+	PubTableCell,
+	PubText,
+	UnsupportedOle2EditError,
+} from '../src/index.js';
+
+const guide = readFileSync(new URL('../docs/formats/publisher.md', import.meta.url), 'utf8');
+const pubBytes = new Uint8Array(readFileSync(new URL('./fixtures/pub/publication.pub', import.meta.url)));
+const pngBytes = new Uint8Array(
+	Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
+);
+
+it('runs the examples of the Publisher guide', () => {
+	const code = [...guide.matchAll(/```ts\r?\n([\s\S]*?)```/g)]
+		.map((match) => match[1]!)
+		.join('')
+		.replace(/^import .*$/gm, '');
+	const run = new Function(
+		'inspectLegacyPublisher', 'parsePub', 'UnsupportedOle2EditError', 'pubBytes', 'pngBytes',
+		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection };`,
+	);
+	const out = run(inspectLegacyPublisher, parsePub, UnsupportedOle2EditError, pubBytes, pngBytes);
+	expect([out.width, out.height]).toEqual([500, 700]);
+	expect(out.outline).toHaveLength(3);
+	expect(out.firstCell).not.toBe('');
+	expect(out.reason).toMatch(/negative/);
+	expect(out.inspection.version).toBeDefined();
+	const saved = parsePub(out.result);
+	const box = saved.pages[0]!.shapes[0]!;
+	expect(box.text!.text).toBe('Summer sale\rStarts Monday');
+	expect(box.text!.links).toMatchObject([{ text: 'Monday', url: 'https://example.com/' }]);
+	expect(box.rotationDegrees).toBe(10);
+	expect(saved.pages[3]!.shapes.map((shape) => shape.type)).toEqual(['textBox', 'shape', 'picture', 'table']);
+	expect(saved.pages[3]!.shapes[3]!.table!.rowCount).toBe(3);
+	expect(saved.documentProperties.builtIn.title).toBe('Summer sale');
+});
+
+it('names only members that exist', () => {
+	const types = { publication: PubDocument, page: PubPage, shape: PubShape, text: PubText, table: PubTable, cell: PubTableCell };
+	const missing = [...guide.matchAll(/`(publication|page|shape|text|table|cell)\.(\w+)/g)].filter(([, owner, name]) => {
+		for (let type = types[owner as keyof typeof types].prototype; type; type = Object.getPrototypeOf(type)) if (Object.hasOwn(type, name!)) return false;
+		return true;
+	});
+	expect(missing.map((match) => match[0])).toEqual([]);
+});
