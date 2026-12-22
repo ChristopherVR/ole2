@@ -357,8 +357,15 @@ export class DocDocument extends Ole2DocumentBase {
 	addShape(cp: number, options: DocNewShapeOptions = {}): DocEditableShape {
 		return docHandles.addShape(this.#editor, cp, (src) => addShape(src, cp, options));
 	}
+	/**
+	 * Group shapes of the main text or of the headers. The group is anchored where the first one was.
+	 * Their positions must be measured from the same edges.
+	 */
+	groupShapes(shapes: readonly DocEditableShape[], options: { name?: string } = {}): DocEditableShape {
+		return docHandles.groupShapes(this.#editor, shapes, options.name);
+	}
 	/** Add a text box; shorthand for {@link addShape} with type `textBox`. */
-	addTextBox(cp: number, text: string, options: DocShapeFormatChange = {}): DocEditableShape {
+	addTextBox(cp: number, text: string, options: Omit<DocShapeFormatChange, 'wordArt'> = {}): DocEditableShape {
 		return this.addShape(cp, { ...options, type: 'textBox', text });
 	}
 	/** Add a floating picture anchored at an absolute CP of the main text or a header. */

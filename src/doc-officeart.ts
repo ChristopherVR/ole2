@@ -16,7 +16,7 @@ export interface ArtRecord {
 export const ART = {
 	dggContainer: 0xf000, bstore: 0xf001, dgContainer: 0xf002, spgrContainer: 0xf003, spContainer: 0xf004,
 	fdggBlock: 0xf006, fbse: 0xf007, fsp: 0xf00a, fopt: 0xf00b, clientTextbox: 0xf00d, clientAnchor: 0xf010,
-	clientData: 0xf011, tertiaryFopt: 0xf122, secondaryFopt: 0xf121,
+	clientData: 0xf011, childAnchor: 0xf00f, groupSpace: 0xf009, tertiaryFopt: 0xf122, secondaryFopt: 0xf121,
 } as const;
 
 /** Read the record header at `off`; undefined when it does not fit in `[off, limit)`. */
@@ -84,7 +84,21 @@ export interface ArtShape {
 	readonly properties: ArtProperties;
 	readonly hasTextbox: boolean;
 	readonly isGroup: boolean;
+	/** Rectangle (left, top, right, bottom) of a group member in the coordinates of its group. */
+	readonly anchor: ArtRect | undefined;
+	/** Coordinates a group's rectangle stands for. */
+	readonly space: ArtRect | undefined;
+	/** Shapes and groups directly inside a group. */
+	readonly members: ArtShape[];
 }
+
+export type ArtRect = readonly [left: number, top: number, right: number, bottom: number];
+
+const readRect = (bytes: Uint8Array, rec: ArtRecord): ArtRect | undefined => {
+	if (rec.end - rec.body < 16) return undefined;
+	const view = new DataView(bytes.buffer, bytes.byteOffset + rec.body, 16);
+	return [view.getInt32(0, true), view.getInt32(4, true), view.getInt32(8, true), view.getInt32(12, true)];
+};
 
 function mergeProps(a: ArtProperties, b: ArtProperties): ArtProperties {
 	for (const [k, v] of b.values) {
@@ -101,6 +115,7 @@ function mergeProps(a: ArtProperties, b: ArtProperties): ArtProperties {
 /** Read one OfficeArtSpContainer. */
 export function readArtShape(bytes: Uint8Array, sp: ArtRecord, maxRecords: number): ArtShape | undefined {
 	let spid = 0, shapeType = 0, flags = 0, found = false, hasTextbox = false;
+	let anchor: ArtRect | undefined, space: ArtRect | undefined;
 	let properties: ArtProperties = { values: new Map(), blipIds: new Set(), complex: new Map() };
 	for (const child of artChildren(bytes, sp, maxRecords)) {
 		if (child.type === ART.fsp && child.end - child.body >= 8) {
@@ -111,14 +126,23 @@ export function readArtShape(bytes: Uint8Array, sp: ArtRecord, maxRecords: numbe
 		} else if (child.type === ART.fopt || child.type === ART.secondaryFopt || child.type === ART.tertiaryFopt) {
 			properties = mergeProps(properties, readArtProperties(bytes, child));
 		} else if (child.type === ART.clientTextbox) hasTextbox = true;
+		else if (child.type === ART.childAnchor) anchor = readRect(bytes, child);
+		else if (child.type === ART.groupSpace) space = readRect(bytes, child);
 	}
-	return found ? { spid, shapeType, flags, properties, hasTextbox, isGroup: (flags & 1) !== 0 } : undefined;
+	return found ? { spid, shapeType, flags, properties, hasTextbox, isGroup: (flags & 1) !== 0, anchor, space, members: [] } : undefined;
 }
 
-/** Collect every shape under a drawing (or group) container, depth- and count-limited. */
+/** Collect every shape under a drawing (or group) container, depth- and count-limited. Members are also listed in their group. */
 export function collectArtShapes(
 	bytes: Uint8Array, container: ArtRecord, limits: { maxRecords: number; maxArtDepth: number }, out: ArtShape[] = [], depth = 0,
 ): ArtShape[] {
+	// The first shape of a group container describes the group.
+	let group: ArtShape | undefined;
+	const add = (shape: ArtShape | undefined) => {
+		if (container.type !== ART.spgrContainer || !shape) return;
+		if (group) group.members.push(shape);
+		else group = shape;
+	};
 	if (depth > limits.maxArtDepth) throw new DocResourceLimitError('OfficeArt nesting exceeds the processing limit');
 	for (const child of artChildren(bytes, container, limits.maxRecords)) {
 		if (child.type === ART.spContainer) {
@@ -126,9 +150,12 @@ export function collectArtShapes(
 			if (shape) {
 				if (out.length >= limits.maxRecords) throw new DocResourceLimitError('OfficeArt shape count exceeds the processing limit');
 				out.push(shape);
+				add(shape);
 			}
 		} else if (child.type === ART.spgrContainer || child.type === ART.dgContainer) {
+			const first = out.length;
 			collectArtShapes(bytes, child, limits, out, depth + 1);
+			add(out[first]);
 		}
 	}
 	return out;

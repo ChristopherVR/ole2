@@ -6,14 +6,15 @@ export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme 
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
-	DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableShape,
+	DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableShape, DocEditableShapeMember,
 	DocEditableNote, DocEditableParagraph, DocEditableFormField, DocEditableObject, DocEditableList, DocEditableListInstance, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
 	DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 export type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
 export type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
 export type { DocNewPictureOptions } from './doc-edit-pictures.js';
-export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange } from './doc-edit-shapes.js';
+export type { DocNewMemberOptions } from './doc-edit-groups.js';
+export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange, DocWordArtChange } from './doc-edit-shapes.js';
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 export type { DocFormField, DocFormFieldType, DocFormTextType } from './doc-form-fields.js';
 export type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';

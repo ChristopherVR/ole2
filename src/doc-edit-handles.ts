@@ -40,6 +40,9 @@ import type { DocSection } from './doc-sections.js';
 import { removeField, unlinkField } from './doc-edit-fields.js';
 import { insertPicture, replacePicture, resizePicture, setPictureAlt } from './doc-edit-pictures.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
+import { addMember, formatMember, groupShapes, removeMember, replaceMemberPicture, ungroupShape } from './doc-edit-groups.js';
+import type { DocNewMemberOptions } from './doc-edit-groups.js';
+import { linkTextBoxes } from './doc-edit-boxes.js';
 import { formatShape, removeShape, replaceFloatingPicture } from './doc-edit-shapes.js';
 import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
@@ -50,7 +53,7 @@ import { chain, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
 import type { DocTextBox } from './doc-notes.js';
-import type { DocField, DocFieldKind, DocFloatingShape, DocInlinePicture, DocOleObject } from './doc-objects-types.js';
+import type { DocField, DocFieldKind, DocFloatingShape, DocInlinePicture, DocOleObject, DocShapeLook, DocShapeMember } from './doc-objects-types.js';
 import type { DocParaProps } from './doc-para-props.js';
 import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
@@ -314,8 +317,31 @@ export interface DocEditableStyle {
 	setFormat(change: StyleChange): void;
 }
 
+/** What a floating shape and a member of a group can do. */
+interface DocShapeActions {
+	/** The shapes and groups directly inside a group, from back to front. */
+	readonly members: readonly DocEditableShapeMember[];
+	/** Add a shape, text box, WordArt or picture in front of the other members of a group. Positions count from the corner of the outermost group. */
+	addMember(options: DocNewMemberOptions): DocEditableShapeMember;
+	/** Let the text of this box run on into another, empty one of the same story. */
+	linkTo(next: DocEditableShape | DocEditableShapeMember): void;
+	/** End the text in this box; the boxes after it start an empty text of their own. */
+	unlink(): void;
+}
+
+/** A shape or group inside a group. */
+export interface DocEditableShapeMember extends DocShapeActions {
+	readonly details: DocShapeMember;
+	readonly textBox: DocEditableTextBox | undefined;
+	/** Position and size count from the corner of the outermost group. The groups around the member grow or shrink to fit. */
+	setFormat(change: DocShapeFormatChange): void;
+	replacePicture(bytes: Uint8Array): void;
+	/** Delete the member with its text. The last member of a group cannot go. */
+	remove(): void;
+}
+
 /** A floating shape, picture or text box. */
-export interface DocEditableShape {
+export interface DocEditableShape extends DocShapeActions {
 	/** Position, size and look as stored. */
 	readonly details: DocFloatingShape;
 	/** The shape's text, when it has any. */
@@ -323,7 +349,9 @@ export interface DocEditableShape {
 	setFormat(change: DocShapeFormatChange): void;
 	/** Show another image in a floating picture. */
 	replacePicture(bytes: Uint8Array): void;
-	/** Delete the shape with its text. */
+	/** Replace a group by its members, each anchored where the group was; returns them. */
+	ungroup(): readonly DocEditableShape[];
+	/** Delete the shape with its text. Text shared with other linked boxes stays in those. */
 	remove(): void;
 }
 
@@ -1030,6 +1058,60 @@ function textBoxFinder(editor: DocEditor, box: DocTextBox): (src: EditSource) =>
 	};
 }
 
+/** The text a shape shows; linked boxes share one. */
+function shapeText(editor: DocEditor, src: EditSource, look: DocShapeLook): TextBoxHandle | undefined {
+	if (look.textboxId === undefined) return undefined;
+	const id = look.textboxId & ~0xffff;
+	const first = [...allShapes(src.objects.floatingShapes)].find((s) => s.textboxId === id);
+	const box = src.structure.textboxes.find((t) => t.shapeId === (first ?? look).spid);
+	return box && new TextBoxHandle(editor, box);
+}
+
+function* allShapes(shapes: readonly DocShapeLook[]): Generator<DocShapeLook> {
+	for (const shape of shapes) {
+		yield shape;
+		yield* allShapes(shape.members);
+	}
+}
+
+/** `outer` finds the anchored shape, `find` the shape itself, which may be a member of it. */
+function shapeActions(editor: DocEditor, outer: (src: EditSource) => DocFloatingShape, find: (src: EditSource) => DocShapeLook): Omit<DocShapeActions, 'members'> {
+	return {
+		addMember(options: DocNewMemberOptions) {
+			editor.apply((s) => addMember(s, outer(s).cp, outer(s).spid, find(s).spid, options));
+			return memberHandle(editor, outer, editor.read((s) => find(s).members.at(-1)!.spid));
+		},
+		linkTo(next: DocEditableShape | DocEditableShapeMember) {
+			const { spid } = next.details;
+			editor.apply((s) => linkTextBoxes(s, outer(s).cp, find(s).spid, spid));
+		},
+		unlink() { editor.apply((s) => linkTextBoxes(s, outer(s).cp, find(s).spid, undefined)); },
+	};
+}
+
+const memberHandles = (editor: DocEditor, outer: (src: EditSource) => DocFloatingShape, find: (src: EditSource) => DocShapeLook): readonly DocEditableShapeMember[] =>
+	editor.read((s) => Object.freeze(find(s).members.map((m) => memberHandle(editor, outer, m.spid))));
+
+function memberHandle(editor: DocEditor, outer: (src: EditSource) => DocFloatingShape, spid: number): DocEditableShapeMember {
+	const find = (src: EditSource): DocShapeMember => {
+		const queue = [...outer(src).members];
+		for (const m of queue) {
+			if (m.spid === spid) return m;
+			queue.push(...m.members);
+		}
+		return refuse('stale-shape');
+	};
+	return Object.freeze({
+		get details() { return editor.read(find); },
+		get textBox() { return editor.read((s) => shapeText(editor, s, find(s))); },
+		get members() { return memberHandles(editor, outer, find); },
+		...shapeActions(editor, outer, find),
+		setFormat(change: DocShapeFormatChange) { editor.apply((s) => formatMember(s, outer(s).cp, outer(s).spid, find(s).spid, change)); },
+		replacePicture(bytes: Uint8Array) { editor.apply((s) => replaceMemberPicture(s, outer(s).cp, outer(s).spid, find(s).spid, bytes)); },
+		remove() { editor.apply((s) => removeMember(s, outer(s).cp, outer(s).spid, find(s).spid)); },
+	});
+}
+
 function shapeHandle(editor: DocEditor, shape: DocFloatingShape): DocEditableShape {
 	const { revision } = editor;
 	const find = (src: EditSource): DocFloatingShape => {
@@ -1038,12 +1120,13 @@ function shapeHandle(editor: DocEditor, shape: DocFloatingShape): DocEditableSha
 	};
 	return Object.freeze({
 		get details() { return editor.read(find); },
-		get textBox() {
-			return editor.read((s) => {
-				const { spid } = find(s);
-				const box = s.structure.textboxes.find((t) => t.shapeId === spid);
-				return box && new TextBoxHandle(editor, box);
-			});
+		get textBox() { return editor.read((s) => shapeText(editor, s, find(s))); },
+		get members() { return memberHandles(editor, find, find); },
+		...shapeActions(editor, find, find),
+		ungroup() {
+			const spids = editor.read((s) => find(s).members.map((m) => m.spid));
+			editor.apply((s) => ungroupShape(s, find(s).cp, shape.spid));
+			return editor.read((s) => Object.freeze(s.objects.floatingShapes.filter((f) => spids.includes(f.spid)).map((f) => shapeHandle(editor, f))));
 		},
 		setFormat(change: DocShapeFormatChange) { editor.apply((s) => formatShape(s, find(s).cp, shape.spid, change)); },
 		replacePicture(bytes: Uint8Array) { editor.apply((s) => replaceFloatingPicture(s, find(s).cp, shape.spid, bytes)); },
@@ -1175,6 +1258,12 @@ export const docHandles = {
 	addShape(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableShape {
 		e.apply(edit);
 		return e.read((src) => shapeHandle(e, src.objects.floatingShapes.find((s) => s.cp === at) ?? refuse('stale-shape')));
+	},
+	/** Group shapes; the group is anchored where the first one was. */
+	groupShapes(e: DocEditor, shapes: readonly DocEditableShape[], name: string | undefined): DocEditableShape {
+		const found = shapes.map(({ details }) => ({ cp: details.cp, spid: details.spid }));
+		e.apply((src) => groupShapes(src, found, name));
+		return e.read((src) => shapeHandle(e, src.objects.floatingShapes.find((s) => s.members.some((m) => m.spid === found[0]!.spid)) ?? refuse('stale-shape')));
 	},
 	/** Add a field and return its handle; `edit` puts its begin mark at `at`. */
 	addField(e: DocEditor, at: number, edit: (src: EditSource) => EditOutcome): DocEditableField {
