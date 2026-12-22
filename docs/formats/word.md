@@ -112,6 +112,8 @@ box.textBox.text = 'Final';
 
 `document.objects` lists embedded and linked OLE objects with `progId`, `linked`, `showAsIcon`, `preview` and `file`, the bytes of the object. `document.addObject(cp, options)` embeds a file with a preview picture; `object.replace(options)`, `setPreview(picture)` and `remove()` change it. `document.addChart(cp, options)` embeds a Microsoft Graph chart with its data sheet, and `object.setChart(change)` edits one. Both draw the picture of the chart that stands in the text, as a metafile; `preview` or `setPreview` puts your own in its place.
 
+`document.addControl(cp, { type: 'checkBox', caption: 'Agree', checked: true })` adds an ActiveX control of Microsoft Forms, with the size of `widthTwips` and `heightTwips`, `font`, `picture` and `mouseIcon` as in [Excel](./excel.md). `object.control` reads what a control holds, `object.controlName` its name, and `object.setControl(change)` changes it and draws its picture again.
+
 ## Lists and sections
 
 ```ts

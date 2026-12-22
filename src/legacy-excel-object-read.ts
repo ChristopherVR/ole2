@@ -6,7 +6,7 @@
  */
 import { decodeBlip, imagePixelSize, isBlipRecord } from './doc-blip.js';
 import { readArtRecord, type ArtRecord } from './doc-officeart.js';
-import { readAnchor, type XlsAnchor } from './legacy-excel-anchor.js';
+import { readAnchor, type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
 import { describeControl, isControl, shareLinkedCells, type XlsControl } from './legacy-excel-control-read.js';
 import { describeOleObject, isOleObject, type XlsOleObject } from './legacy-excel-ole-read.js';
 import { ChartGrid } from './legacy-excel-chart-grid.js';
@@ -46,6 +46,8 @@ export interface XlsPicture {
 	heightPx?: number;
 	/** Digest that identifies the image; pictures with the same image share it. */
 	uid?: string;
+	/** Of a picture in a chart: its rectangle, in fractions of the size of the chart. */
+	position?: XlsBounds;
 	/** Missing for a picture in a group, whose position belongs to the group. */
 	anchor?: XlsAnchor;
 	/** Part cut off each side, as a fraction of the image. */
@@ -271,7 +273,7 @@ export function chartSubstream(host: readonly XlsRec[]): XlsRec[] {
 	return start < 0 || end < start ? [] : host.slice(start, end + 1);
 }
 
-/** Read a chart with the shapes drawn in it. */
+/** Read a chart with the shapes, pictures and controls in it. */
 function readWithShapes(records: XlsRec[], context: ShapeContext): ReturnType<typeof readChart> {
 	const chart = readChart(records, context);
 	if (!chart?.unsupported.includes(DRAWINGS)) return chart;
@@ -280,12 +282,20 @@ function readWithShapes(records: XlsRec[], context: ShapeContext): ReturnType<ty
 	const all = drawing.shapes();
 	// Fractions of any chart are the points of one with a size of one point.
 	const fractions = new ChartGrid(1, 1);
-	chart.shapes = all.filter(isShape).map((shape) => {
-		const { anchor: _cells, ...own } = describeShape(shape, index, context);
+	const placed = <T extends { anchor?: XlsAnchor }>(shape: DrawingShape, { anchor: _cells, ...own }: T) => {
 		const place = shape.grouped ? undefined : fractions.read(childOf(shape.node, OA.ClientAnchor)?.data);
 		return place ? { ...own, position: fractions.bounds(place) } : own;
+	};
+	const controls = all.filter((shape) => isControl(shape) === true);
+	chart.shapes = all.filter(isShape).map((shape) => placed(shape, describeShape(shape, index, context)));
+	chart.pictures = all.filter(isPicture).map((shape) => {
+		const groupId = index.groupOf(shape);
+		return placed(shape, { ...describePicture(shape, context.group), ...(groupId === undefined ? {} : { groupId }) });
 	});
-	if (all.every(isShape)) chart.unsupported = chart.unsupported.filter((item) => item !== DRAWINGS);
+	chart.controls = controls.map((shape) => placed(shape, describeControl(shape, index, context)));
+	shareLinkedCells(chart.controls, all);
+	const known = (shape: DrawingShape): boolean => isShape(shape) || isPicture(shape) || controls.includes(shape);
+	if (all.every(known) && chart.pictures.every((picture) => picture.format || picture.link)) chart.unsupported = chart.unsupported.filter((item) => item !== DRAWINGS);
 	return chart;
 }
 

@@ -48,7 +48,7 @@ const stored = (name: string, storage: ObjectStorage): CompoundFileNode[] => [
 	{ path: ['ObjectPool', name], clsid: storage.clsid }, ...storage.nodes.map((n) => ({ ...n, path: ['ObjectPool', name, ...n.path] })),
 ];
 
-function putStorage(src: EditSource, name: string, storage: ObjectStorage): Uint8Array {
+export function putStorage(src: EditSource, name: string, storage: ObjectStorage): Uint8Array {
 	return withNodes(src, (nodes) => {
 		const kept = nodes.filter((n) => !(isPool(n) && n.path[1] === name));
 		const pool = kept.find(isPool)?.path[0];
@@ -85,7 +85,12 @@ function emptyFrame(): Uint8Array {
 /** Embed a file at a position. */
 export function insertObject(src: EditSource, at: number, options: DocNewObjectOptions): EditOutcome {
 	const storage = objectStorage(options);
-	const file = pictureFile(options.preview ?? emptyFrame());
+	return embedStorage(src, at, storage, { text: ` EMBED ${storage.progId} `, type: EMBED }, options.preview ?? emptyFrame(), options);
+}
+
+/** Put a storage in the pool and its field, shown by a picture, at a position. */
+export function embedStorage(src: EditSource, at: number, storage: ObjectStorage, code: { text: string; type: number }, preview: Uint8Array, options: DocNewPictureOptions): EditOutcome {
+	const file = pictureFile(preview);
 	const [width, height] = chosenSize(file, options);
 	const { nodes } = listCompoundFile(src.base, { strict: true });
 	const used = nodes.filter((n) => isPool(n) && n.path.length === 2).map((n) => idOf(n.path[1]));
@@ -94,7 +99,7 @@ export function insertObject(src: EditSource, at: number, options: DocNewObjectO
 	const store = new DataStore(src.ctx.data);
 	const picture = store.add(newRecord(file, width, height, options.alt));
 	const base = putStorage(src, `_${id}`, storage);
-	const outcome = wrapField({ ...src, base }, at, at, { text: ` EMBED ${storage.progId} `, type: EMBED, object: { id, picture, store } }, '', {});
+	const outcome = wrapField({ ...src, base }, at, at, { ...code, object: { id, picture, store } }, '', {});
 	return { ...outcome, base, items: { oleObjects: 1 } };
 }
 

@@ -5,6 +5,7 @@
  * @module chart-picture/emf-canvas
  */
 
+import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
 
 export type Point = readonly [x: number, y: number];
@@ -18,6 +19,11 @@ export interface Stroke {
 export interface TextStyle {
 	size: number;
 	bold?: boolean;
+	italic?: boolean;
+	underline?: boolean;
+	strikethrough?: boolean;
+	/** Typeface; Arial when left out. */
+	face?: string;
 	rgb?: string;
 	align?: 'left' | 'center' | 'right';
 	/** Turned a quarter to the left. */
@@ -191,15 +197,43 @@ export class EmfCanvas {
 			stroke,
 		);
 	}
+	/** A part of a bitmap, from its top left corner, drawn at a place and size. */
+	image({ header, pixels, height: rows }: Bitmap, part: readonly [x: number, y: number, width: number, height: number], x: number, y: number, width: number, height: number): void {
+		const [sx, sy, sw, sh] = part.map(Math.round) as [number, number, number, number];
+		if (sw < 1 || sh < 1 || width <= 0 || height <= 0) return;
+		const [left, top, right, bottom] = [this.#at(x), this.#at(y), this.#at(x + width), this.#at(y + height)];
+		const at = 80 + header.length;
+		const w = new ByteWriter();
+		this.#bounds(w, [[left, top], [right, bottom]])
+			.i32(left)
+			.i32(top)
+			.i32(sx)
+			// Rows count from the bottom of the bitmap.
+			.i32(rows - sy - sh)
+			.i32(sw)
+			.i32(sh)
+			.u32(80)
+			.u32(header.length)
+			.u32(at)
+			.u32(pixels.length)
+			.u32(0)
+			.u32(0x00cc0020)
+			.i32(right - left)
+			.i32(bottom - top)
+			.bytes(header)
+			.bytes(pixels);
+		while (w.size % 4) w.u8(0);
+		this.#add(81, w);
+	}
 	/** One line of text whose baseline runs through `x`, `y`. */
 	text(value: string, x: number, y: number, style: TextStyle): void {
 		if (!value) return;
-		const { size, bold = false, rgb = '000000', align = 'left', vertical = false } = style;
+		const { size, bold = false, italic = false, underline = false, strikethrough = false, face: typeface = 'Arial', rgb = '000000', align = 'left', vertical = false } = style;
 		const text = value.slice(0, 1000);
 		const width = textWidth(text, size, bold);
 		const back = align === 'center' ? width / 2 : align === 'right' ? width : 0;
 		const at: Point = vertical ? [x, y + back] : [x - back, y];
-		this.#select('font', `${size} ${bold} ${vertical}`, (handle) => {
+		this.#select('font', `${size} ${bold} ${vertical} ${italic} ${underline} ${strikethrough} ${typeface}`, (handle) => {
 			const w = new ByteWriter()
 				.u32(handle)
 				.i32(-Math.round(size * UNIT))
@@ -207,10 +241,13 @@ export class EmfCanvas {
 				.i32(vertical ? 900 : 0)
 				.i32(vertical ? 900 : 0)
 				.i32(bold ? 700 : 400)
-				.u32(0)
+				.u8(italic ? 1 : 0)
+				.u8(underline ? 1 : 0)
+				.u8(strikethrough ? 1 : 0)
+				.u8(0)
 				.u32(0x22000000); // default precision and quality, variable pitch, sans serif
 			const face = new Uint8Array(64);
-			face.set(new ByteWriter().utf16('Arial').toBytes());
+			face.set(new ByteWriter().utf16(typeface.slice(0, 31)).toBytes());
 			this.#add(82, w.bytes(face));
 		});
 		if (this.#color !== rgb) {

@@ -22,6 +22,7 @@ import type { XlsCellValue } from './legacy-excel-workbook-types.js';
 import {
 	changeControl,
 	controlClass,
+	controlSize,
 	controlType,
 	drawControl,
 	isControlType,
@@ -47,13 +48,6 @@ export interface XlsActiveXInput extends PptControlChange {
 const CLASS_SIZE = 16;
 /** Units of the shared control code for each point. */
 const UNITS = 8;
-const SIZES: Partial<Record<XlsActiveXType, readonly [width: number, height: number]>> = {
-	commandButton: [72, 24],
-	listBox: [96, 60],
-	spinButton: [13.5, 27],
-	scrollBar: [13.5, 72],
-	image: [72, 72],
-};
 const LISTS: readonly XlsActiveXType[] = ['comboBox', 'listBox'];
 const GROUPED: readonly XlsActiveXType[] = ['checkBox', 'optionButton'];
 const WITHOUT_CELL: readonly XlsActiveXType[] = ['commandButton', 'label', 'image'];
@@ -135,7 +129,7 @@ export function insertActiveX(
 	const { cells: ranges, state } = splitInput(own);
 	const edit = new DrawingEdit(editor, tab);
 	const { name: className, clsid } = controlClass(type);
-	const [usualWidth, usualHeight] = SIZES[type] ?? [96, 24];
+	const [usualWidth, usualHeight] = controlSize(type);
 	const formula = classFormula(`Forms.${className}.1`);
 	const key = keyData(edit, type, ranges);
 	const source = new ByteWriter().bytes(formula).u32(0).u32(0).u32(0).bytes(key).done();
@@ -207,8 +201,9 @@ export function setActiveX(editor: XlsWorkbookEditor, tab: number, id: number, i
 	if (!controls || place.position + place.size > controls.length || place.size < CLASS_SIZE) refuse('control-data-is-missing');
 	const part = controls.subarray(place.position, place.position + place.size);
 	const { cells: ranges, state } = splitInput(input);
-	const old = forms(() => readControl(type, part.subarray(CLASS_SIZE)), 'control-state-not-supported');
-	const data = Object.values(state).some((value) => value !== undefined)
+	forms(() => readControl(type, part.subarray(CLASS_SIZE)), 'control-state-not-supported');
+	const changed = Object.values(state).some((value) => value !== undefined);
+	const data = changed
 		? forms(() => changeControl(type, part.subarray(CLASS_SIZE), state))
 		: part.subarray(CLASS_SIZE);
 	if (ranges.linkedCell !== undefined || ranges.listRange !== undefined) {
@@ -227,7 +222,7 @@ export function setActiveX(editor: XlsWorkbookEditor, tab: number, id: number, i
 		parts.write();
 	}
 	const control = forms(() => readControl(type, data));
-	if (JSON.stringify(old) !== JSON.stringify(control)) setPicture(edit, shape, control);
+	if (changed) setPicture(edit, shape, control);
 	writeCell(edit, shape, control, cells);
 	edit.finish();
 	writeControls(editor, new Map([[shape.obj!, new ByteWriter().bytes(part.subarray(0, CLASS_SIZE)).bytes(data).done()]]));

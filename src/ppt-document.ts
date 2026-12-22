@@ -67,7 +67,7 @@ export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimatio
 export type { PptTransition, PptTransitionChange, PptTransitionDirection, PptTransitionEffect, PptTransitionSound } from './ppt/edit/transitions.js';
 export { PptChart, type PptChartData, type PptChartEditOptions, type PptChartInput } from './ppt/chart-model.js';
 export { pptControlTypes } from './ppt/edit/form-controls.js';
-export { PptObject, type PptControl, type PptControlChange, type PptControlType, type PptMediaStart, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions, type PptPlayback, type PptPlaybackChange } from './ppt/object-model.js';
+export { PptObject, type PptControl, type PptControlChange, type PptControlFont, type PptControlPictureAlign, type PptControlPicturePosition, type PptControlPictureSizeMode, type PptControlTextAlign, type PptControlType, type PptMediaStart, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions, type PptPlayback, type PptPlaybackChange } from './ppt/object-model.js';
 export type { PptMasterKind } from './ppt/edit/model.js';
 export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
 export type { PptPictureFormat } from './ppt/edit/pictures.js';

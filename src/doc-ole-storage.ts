@@ -77,7 +77,7 @@ function hasText(bytes: Uint8Array, value: string): boolean {
 }
 
 /** Class information stream ([MS-OLEDS] 2.3.8). */
-function compObj(clsid: Uint8Array, name: string, progId: string): Uint8Array {
+export function compObj(clsid: Uint8Array, name: string, progId: string): Uint8Array {
 	const ansi = (value: string) => {
 		const out = new Uint8Array(value.length + 5);
 		viewOf(out).setUint32(0, value.length + 1, true);

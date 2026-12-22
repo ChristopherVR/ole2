@@ -186,12 +186,13 @@ describe('PPT slides with controls and linked objects', () => {
 
 describe('PPT form controls', () => {
 	const native = () => parsePpt(new Uint8Array(readFileSync(new URL('./fixtures/ppt/controls.ppt', import.meta.url))));
+	const font = { name: 'Arial', size: 14, bold: false, italic: false, underline: false, strikethrough: false };
 	it('reads and changes controls saved by PowerPoint', () => {
 		const document = native();
 		const [button, box] = document.slides[0]!.objects;
 		expect([button!.control, box!.control]).toEqual([
-			{ type: 'commandButton', caption: 'CommandButton1', enabled: true, locked: false },
-			{ type: 'textBox', text: '', enabled: true, locked: false, multiLine: false },
+			{ type: 'commandButton', caption: 'CommandButton1', enabled: true, locked: false, font, textAlign: 'center' },
+			{ type: 'textBox', text: '', enabled: true, locked: false, multiLine: false, font, textAlign: 'left' },
 		]);
 		const before = button!.shape.pictureIndex;
 		button!.setControl({ caption: 'Ωk', textColor: '102030', enabled: false });
@@ -199,18 +200,18 @@ describe('PPT form controls', () => {
 		const reopened = parsePpt(document.serialize({ password: 'secret' }), { password: 'secret' });
 		const saved = reopened.slides[0]!.objects;
 		expect(saved.map((object) => object.control)).toEqual([
-			{ type: 'commandButton', caption: 'Ωk', textColor: '102030', enabled: false, locked: false },
-			{ type: 'textBox', text: 'one\r\ntwo', enabled: true, locked: false, multiLine: true, maxLength: 20 },
+			{ type: 'commandButton', caption: 'Ωk', textColor: '102030', enabled: false, locked: false, font, textAlign: 'center' },
+			{ type: 'textBox', text: 'one\r\ntwo', enabled: true, locked: false, multiLine: true, maxLength: 20, font, textAlign: 'left' },
 		]);
 		const index = saved[0]!.shape.pictureIndex!;
 		expect(index).not.toBe(before);
 		expect(reopened.pictures[index - 1]!.image?.format).toBe('emf');
 	}, 30_000);
 	it('adds every type with every property it has', () => {
-		const all: PptControlChange = { caption: 'Zoë & Ω', text: 'Hello', checked: true, min: -2, max: 50, value: 7, enabled: false, locked: true, multiLine: true, maxLength: 12, groupName: 'grp', textColor: 'FF0000', fillColor: 'DDFFDD' };
+		const all: PptControlChange = { caption: 'Zoë & Ω', text: 'Hello', checked: true, min: -2, max: 50, value: 7, enabled: false, locked: true, multiLine: true, maxLength: 12, groupName: 'grp', textColor: 'FF0000', fillColor: 'DDFFDD', font: { ...font, italic: true }, textAlign: 'right' };
 		const own: Record<string, string> = {
 			commandButton: 'caption enabled locked textColor fillColor',
-			label: 'caption enabled textColor fillColor',
+			label: 'caption enabled textColor fillColor font textAlign',
 			textBox: 'text enabled locked multiLine maxLength textColor fillColor',
 			checkBox: 'caption checked enabled locked groupName textColor fillColor',
 			optionButton: 'caption checked enabled locked groupName textColor fillColor',
@@ -227,7 +228,8 @@ describe('PPT form controls', () => {
 		const expected = pptControlTypes().map((type) => {
 			const change = Object.fromEntries(own[type]!.split(' ').map((name) => [name, all[name as keyof PptControlChange]]));
 			slide.addControl({ type, name: type, bounds, ...change });
-			return { type, ...change };
+			const text = !['spinButton', 'scrollBar', 'image'].includes(type);
+			return { type, ...(text ? { font, textAlign: type === 'commandButton' || type === 'toggleButton' ? 'center' : 'left' } : {}), ...change };
 		});
 		const saved = reopen(document).slides[0]!;
 		expect(saved.objects.map((object) => object.control)).toEqual(expected);

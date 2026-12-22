@@ -41,7 +41,8 @@ import type { XlsObjectInput } from './legacy-excel-object-edit.js';
 import { moveObject } from './legacy-excel-shape-edit.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
-import { boundsOf, detach, type XlsNewObjectInput } from './xls-objects.js';
+import { addPictureNode, boundsOf, detach, XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsPictureLooks } from './xls-objects.js';
+import { addControlNode, XlsControlNode, type XlsNewChartControlInput, type XlsNewControlKind } from './xls-controls.js';
 import {
 	addConnectorNode,
 	addFreeformNode,
@@ -51,6 +52,7 @@ import {
 	inChart,
 	XlsShapeNode,
 	type XlsChartConnectorEnd,
+	type XlsChartPlacementInput,
 	type XlsConnectorKind,
 	type XlsNewChartShapeInput,
 	type XlsNewChartWordArtInput,
@@ -78,6 +80,9 @@ export type {
 } from './legacy-excel-chart-parts-edit.js';
 export type { XlsChartGroupPatch, XlsChartView3dPatch, XlsNewChartType } from './legacy-excel-chart-type-edit.js';
 export type { XlsChartInput } from './legacy-excel-chart-objects.js';
+
+/** Looks and place of a picture in a chart, in points from the corner of the chart. */
+export type XlsNewChartPictureInput = XlsPictureLooks & XlsChartPlacementInput & { left: number; top: number };
 
 /** A chart. Reads are snapshots; every change commits one document revision. */
 export class XlsChartNode {
@@ -127,6 +132,14 @@ export class XlsChartNode {
 	insertConnector(kind: XlsConnectorKind, from: XlsChartConnectorEnd, to: XlsChartConnectorEnd, input: XlsNewConnectorInput = {}): XlsShapeNode { return addConnectorNode(this.#document, this.#sheet, kind, from, to, input, this.id); }
 	/** Groups shapes of the chart by object id. */
 	groupShapes(ids: readonly number[], name?: string): XlsShapeNode { return addGroupNode(this.#document, this.#sheet, ids, name, this.id); }
+	/** Pictures inside the chart. */
+	get pictures(): readonly XlsPictureNode[] { return Object.freeze(this.snapshot.pictures.map((item) => new XlsPictureNode(this.#document, this.#sheet, item.id, this.id))); }
+	/** Puts a PNG, JPEG, BMP, EMF or placeable WMF image in the chart. */
+	insertPicture(image: XlsImageSource, input: XlsNewChartPictureInput): XlsPictureNode { return addPictureNode(this.#document, this.#sheet, image, inChart(input), this.id); }
+	/** Form controls on a chart sheet. */
+	get controls(): readonly XlsControlNode[] { return Object.freeze(this.snapshot.controls.map((item) => new XlsControlNode(this.#document, this.#sheet, item.id, this.id))); }
+	/** Adds a form control to a chart sheet. As in Excel, a chart on a worksheet takes none. */
+	insertControl(kind: XlsNewControlKind, input: XlsNewChartControlInput): XlsControlNode { return addControlNode(this.#document, this.#sheet, kind, inChart(input), this.id); }
 	/** Parts of the chart this package keeps but does not describe. */
 	get unsupported(): readonly string[] { return this.snapshot.unsupported; }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }

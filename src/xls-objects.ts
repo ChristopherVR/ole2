@@ -1,7 +1,7 @@
 /** Handles for drawing objects of a worksheet. A handle follows its object by id, also when the sheet moves. */
 import { openDrawing, type ShapeTarget } from './legacy-excel-chart-grid.js';
 import type { XlsAnchor, XlsBounds, XlsPlacementInput } from './legacy-excel-anchor.js';
-import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
+import { XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { isPicture, pictureIndex, readStoredPicture, type XlsPicture, type XlsPictureFormat } from './legacy-excel-object-read.js';
 import type { XlsObjectInput } from './legacy-excel-object-edit.js';
 import { adjustPicture, insertPicture, replacePicture, type XlsImageSource, type XlsPictureInput, type XlsPictureLooks } from './legacy-excel-picture-edit.js';
@@ -10,6 +10,9 @@ import { moveObject, removeObject } from './legacy-excel-shape-edit.js';
 import { frameOf } from './legacy-excel-shape-frame.js';
 import { parseXlsStream, type XlsStreamModel } from './legacy-excel-stream-model.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
+import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import type { XlsSheet } from './legacy-excel-workbook-types.js';
+import { inChart, type XlsChartPlacementInput } from './xls-shapes.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
 
 export type { XlsObjectInput } from './legacy-excel-object-edit.js';
@@ -59,20 +62,29 @@ export const detach = <T extends XlsPlacementInput>(input: T): T => ({
 	...(input.to ? { to: { ...input.to } } : {}),
 });
 
-/** A picture on a worksheet. Reads are snapshots; every change commits one document revision. */
+/** A picture on a worksheet or in a chart. Reads are snapshots; every change commits one document revision. */
 export class XlsPictureNode {
 	readonly #document: XlsDocument;
 	readonly #sheet: XlsSheetNode;
-	/** Object id, unique on its sheet. */
+	/** Object id, unique on its sheet, or in its chart. */
 	readonly id: number;
-	constructor(document: XlsDocument, sheet: XlsSheetNode, id: number) {
+	/** Object id of the chart the picture is in, 0 for a chart sheet; undefined on a worksheet. */
+	readonly chartId: number | undefined;
+	constructor(document: XlsDocument, sheet: XlsSheetNode, id: number, chartId?: number) {
 		this.#document = document;
 		this.#sheet = sheet;
 		this.id = id;
+		this.chartId = chartId;
 		Object.freeze(this);
 	}
+	get #target(): ShapeTarget { return this.chartId === undefined ? this.#sheet.index : { tab: this.#sheet.index, chart: this.chartId }; }
+	#edit(apply: (editor: XlsWorkbookEditor, target: ShapeTarget) => void): void {
+		const target = this.#target;
+		void this.snapshot;
+		this.#document.editRules(this.#sheet.index, this.chartId === undefined ? 'pictures' : 'charts', (editor) => apply(editor, target));
+	}
 	get snapshot(): XlsReadonly<XlsPicture> {
-		const found = this.#document.sheetObjects(this.#sheet.index).pictures.find((item) => item.id === this.id);
+		const found = picturesOf(this.#document.sheetObjects(this.#sheet.index), this.chartId)?.find((item) => item.id === this.id);
 		if (!found) throw new UnsupportedOle2EditError('picture-not-found');
 		return found;
 	}
@@ -86,39 +98,42 @@ export class XlsPictureNode {
 	/** The cells the picture reaches from and to. */
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points, for the column widths Excel uses at 96 dpi. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet.index, this.id); }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#target, this.id); }
 	/** The image file as stored; undefined for a linked picture. */
 	get data(): Uint8Array | undefined {
 		if (!this.snapshot.format) return undefined;
 		const stream = streamOf(this.#document);
-		const shape = new XlsDrawing(recordsOf(stream, this.#sheet.index)).find(this.id)!;
+		const shape = openDrawing(stream, this.#target).drawing.find(this.id)!;
 		return readStoredPicture(new XlsDrawingGroup(stream.globals).entries()[pictureIndex(shape.node) - 1]);
 	}
-	/** Moves, resizes or relabels the picture. What `input` leaves out stays. */
-	place(input: XlsObjectInput): void {
-		const own = detach(input), tab = this.#sheet.index;
-		this.#document.editRules(tab, 'pictures', (editor) => moveObject(editor, tab, this.id, own, isPicture));
+	/** Moves, resizes or relabels the picture: by cells on a worksheet, by `left` and `top` in a chart. What `input` leaves out stays. */
+	place(input: XlsObjectInput | XlsChartPlacementInput): void {
+		const own = this.chartId === undefined ? detach(input as XlsObjectInput) : inChart(input);
+		this.#edit((editor, target) => moveObject(editor, target, this.id, own, isPicture));
 	}
 	/** Changes cropping, rotation, flips, brightness, contrast, colours or outline. */
 	adjust(looks: XlsPictureLooks): void {
-		const own = structuredClone(looks), tab = this.#sheet.index;
-		this.#document.editRules(tab, 'pictures', (editor) => adjustPicture(editor, tab, this.id, own));
+		const own = structuredClone(looks);
+		this.#edit((editor, target) => adjustPicture(editor, target, this.id, own));
 	}
 	/** Shows another PNG, JPEG, BMP, EMF or placeable WMF image, or a linked file, at the same position and size. */
 	replace(source: XlsImageSource): void {
-		const data = source instanceof Uint8Array ? source : { ...source }, tab = this.#sheet.index;
-		this.#document.editRules(tab, 'pictures', (editor) => replacePicture(editor, tab, this.id, data));
+		const data = source instanceof Uint8Array ? source : { ...source };
+		this.#edit((editor, target) => replacePicture(editor, target, this.id, data));
 	}
 	remove(): void {
-		const tab = this.#sheet.index;
-		this.#document.editRules(tab, 'pictures', (editor) => removeObject(editor, tab, this.id, isPicture));
+		this.#edit((editor, target) => removeObject(editor, target, this.id, isPicture));
 	}
 }
 
-/** Used by `XlsSheetNode.insertPicture`. */
-export function addPictureNode(document: XlsDocument, sheet: XlsSheetNode, source: XlsImageSource, input: XlsPictureInput & { row: number; col: number }): XlsPictureNode {
+const picturesOf = ({ pictures, charts }: XlsReadonly<Pick<XlsSheet, 'pictures' | 'charts'>>, chart: number | undefined): readonly XlsReadonly<XlsPicture>[] | undefined =>
+	chart === undefined ? pictures : charts.find((item) => item.id === chart)?.pictures;
+
+/** Used by `XlsSheetNode.insertPicture` and, with an object id, by `XlsChartNode.insertPicture`. */
+export function addPictureNode(document: XlsDocument, sheet: XlsSheetNode, source: XlsImageSource, input: XlsPictureInput, chart?: number): XlsPictureNode {
 	const own = structuredClone(input), data = source instanceof Uint8Array ? source : { ...source }, tab = sheet.index;
 	let id = 0;
-	document.editRules(tab, 'pictures', (editor) => { id = insertPicture(editor, tab, data, own); });
-	return new XlsPictureNode(document, sheet, id);
+	document.editRules(tab, chart === undefined ? 'pictures' : 'charts', (editor) => { id = insertPicture(editor, chart === undefined ? tab : { tab, chart }, data, own); },
+		(next) => !!picturesOf(next, chart)?.some((item) => item.id === id));
+	return new XlsPictureNode(document, sheet, id, chart);
 }

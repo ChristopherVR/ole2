@@ -81,6 +81,8 @@ export function objectTokens(editor: XlsWorkbookEditor, tab: number, text: strin
 	const ixti = view.getUint16(1, true);
 	const xti = references.xtis()[ixti];
 	if (!references.selfXtis().has(ixti) || !xti || xti.first !== xti.last) refuse('invalid-object-reference');
+	// The sheet of a chart has no cells of its own.
+	if (editor.stream.bounds.get(editor.bounds()[xti.first]!)?.kind === 0x20) refuse('invalid-object-reference');
 	const inside = xti.first === tab;
 	const out = new ByteWriter();
 	if (inside) out.u8(range ? 0x25 : 0x24);

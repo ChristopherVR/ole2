@@ -10,7 +10,8 @@ import type { PptPlayback, PptPlaybackChange } from './edit/media.js';
 import type { ObjectInfo, PptObjectFile, PptObjectKind } from './edit/objects.js';
 
 export type { PptMediaStart, PptPlayback, PptPlaybackChange } from './edit/media.js';
-export type { PptControl, PptControlChange, PptControlType } from './edit/form-controls.js';
+export type { PptControlFont, PptControlTextAlign } from './edit/control-font.js';
+export type { PptControl, PptControlChange, PptControlPictureAlign, PptControlPicturePosition, PptControlPictureSizeMode, PptControlType } from './edit/form-controls.js';
 export type { PptObjectFile, PptObjectKind } from './edit/objects.js';
 
 export interface ObjectHost {

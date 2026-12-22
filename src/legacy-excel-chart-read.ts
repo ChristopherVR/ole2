@@ -4,6 +4,8 @@
  *
  * @module legacy-excel-chart-read
  */
+import type { XlsControl } from './legacy-excel-control-read.js';
+import type { XlsPicture } from './legacy-excel-object-read.js';
 import type { XlsAnchor } from './legacy-excel-anchor.js';
 import {
 	areaFormat,
@@ -188,6 +190,10 @@ export interface XlsChart {
 	visibleOnly: boolean;
 	/** Shapes and text boxes drawn inside the chart, in drawing order. Their object ids are unique in the chart. */
 	shapes: XlsShape[];
+	/** Pictures inside the chart. */
+	pictures: XlsPicture[];
+	/** Form controls, which only the chart of a chart sheet can have. */
+	controls: XlsControl[];
 	/** Parts this model does not describe. They are kept when the chart is edited. */
 	unsupported: string[];
 }
@@ -611,6 +617,8 @@ export function readChart(
 		visibleOnly: ((properties?.[0] ?? 2) & 2) !== 0,
 		// Added by the caller, which knows the picture store.
 		shapes: [],
+		pictures: [],
+		controls: [],
 		unsupported: [...unsupported],
 	};
 }

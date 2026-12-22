@@ -6,6 +6,7 @@ import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
 import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+import type { DocNewControlOptions } from './doc-edit-controls.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
@@ -103,14 +104,14 @@ const DOC_CAPABILITIES = Object.freeze({
 	read: Object.freeze([
 		'paragraph-text', 'character-runs', 'direct-character-formatting', 'paragraph-style-index', 'direct-paragraph-alignment', 'compound-streams',
 		'resolved-formatting', 'stories', 'tables', 'headers-footers', 'notes', 'comments', 'text-boxes', 'fields', 'bookmarks', 'styles',
-		'form-fields', 'embedded-objects', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables', 'list-numbers',
+		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables', 'list-numbers',
 	]),
 	write: Object.freeze([
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
 		'text-ranges', 'paragraph-insert-delete', 'character-formatting', 'paragraph-formatting', 'table-cell-text', 'table-rows',
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
 		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'inline-pictures', 'floating-shapes', 'text-boxes-insert-delete', 'cell-merge-split', 'comment-replies', 'note-marks', 'lists', 'styles-insert', 'fresh-document',
-		'form-fields', 'embedded-objects', 'charts', 'shape-groups', 'word-art', 'linked-text-boxes', 'table-styles', 'tracked-changes', 'record-changes', 'autotext',
+		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'word-art', 'linked-text-boxes', 'table-styles', 'tracked-changes', 'record-changes', 'autotext',
 		'field-calculation', 'document-variables', 'built-in-styles', 'compaction',
 	]),
 	limitations: Object.freeze([
@@ -304,6 +305,8 @@ export class DocDocument extends Ole2DocumentBase {
 	get objects(): readonly DocEditableObject[] { return docHandles.objects(this.#editor); }
 	/** Embed a file at a position, shown by a preview picture. Office files keep their application; other files need `fileName`. */
 	addObject(cp: number, options: DocNewObjectOptions): DocEditableObject { return docHandles.addObject(this.#editor, cp, options); }
+	/** Add an ActiveX control of Microsoft Forms, such as a `checkBox` or `textBox`, at a position. */
+	addControl(cp: number, options: DocNewControlOptions): DocEditableObject { return docHandles.addControl(this.#editor, cp, options); }
 	/** Embed a Microsoft Graph chart with its data. Its picture is drawn from the data unless `preview` gives one. */
 	addChart(cp: number, options: DocNewGraphOptions): DocEditableObject { return docHandles.addGraph(this.#editor, cp, options); }
 	/** Only form fields can be filled in. Setting it uses no password; clearing it drops one. */
