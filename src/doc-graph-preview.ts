@@ -8,10 +8,10 @@ import { formatValue } from './legacy-excel-calc-format.js';
 import { readChart } from './legacy-excel-chart-read.js';
 import type { XlsChart, XlsChartData } from './legacy-excel-chart-read.js';
 import { chartRecords, field } from './legacy-excel-chart-records.js';
-import { DEFAULT_XLS_PALETTE, parseFormat, parsePalette, XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
+import { DEFAULT_XLS_PALETTE, parseFont, parseFormat, parsePalette, XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
 import { canRender, renderChart } from './ppt/chart/chart-render.js';
 
-const FORMAT = 0x041e, PALETTE = 0x0092;
+const FONT = 0x0031, FORMAT = 0x041e, PALETTE = 0x0092;
 
 /** An enhanced metafile of the chart, or undefined for a chart that cannot be drawn. */
 export function graphPreview(bytes: Uint8Array, widthTwips: number, heightTwips: number): Uint8Array | undefined {
@@ -24,7 +24,9 @@ export function graphPreview(bytes: Uint8Array, widthTwips: number, heightTwips:
 		// The values are in the data sheet; Graph has no cells to refer to.
 		const none = () => undefined;
 		const read = readChart(chartRecords(graph.root), {
-			formulas: { sheetPrefix: none, name: none, externName: none }, numberFormats: formats, palette, budget: { points: 0, work: 0 },
+			formulas: { sheetPrefix: none, name: none, externName: none }, numberFormats: formats, palette,
+			fonts: graph.globals.filter((r) => r.op === FONT).map((r) => parseFont(r.data, palette)),
+			budget: { points: 0, work: 0 },
 		});
 		if (!read || read.series.length > series.length) return undefined;
 		const chart: XlsChart = {

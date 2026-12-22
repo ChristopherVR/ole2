@@ -83,10 +83,9 @@ internal adapter hooks, not a supported external mutation API.
 [Limitations](limitations.md) has the complete list, and
 [Format coverage](legacy-coverage.md) the native comparisons.
 
-Replaced content can remain in the saved file: PPT keeps it in the earlier save
-until `document.compact()`, DOC keeps old paragraphs as unreferenced bytes until
-Word saves the file, and container resizing releases sectors without erasing them.
-Do not treat an edit as redaction.
+Replaced content can remain in the saved file: PPT keeps it in the earlier save and
+DOC as unreferenced bytes, both until `document.compact()`, and container resizing
+releases sectors without erasing them. Do not treat an edit alone as redaction.
 
 ## Compatibility and migration
 
