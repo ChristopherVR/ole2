@@ -14,7 +14,7 @@ import { readTextStyle, writeTextStyle, type PptMasterLevelStyle, type PptMaster
 import { listMasters, readModel, readSheet, type PptMasterKind, type PptModel, type SheetRecord, type TextRecord } from './ppt/edit/model.js';
 import { LIST_MASTERS, listEntries } from './ppt/edit/outline.js';
 import { PptPackage, type PptBaseline } from './ppt/edit/persist-package.js';
-import { addStoredPicture, metafileSize, packPictures, pictureEntries, pictureReferences, readPicture, replaceStoredPicture, type PptPictureFormat } from './ppt/edit/pictures.js';
+import { addStoredPicture, dropUnusedPictures, metafileSize, packPictures, pictureEntries, pictureReferences, readPicture, replaceStoredPicture, type PptPictureFormat } from './ppt/edit/pictures.js';
 import { encodeNode } from './ppt/edit/record-node.js';
 import { EditSession } from './ppt/edit/session.js';
 import { setBlip } from './ppt/edit/fill-effects.js';
@@ -943,7 +943,10 @@ export class PptDocument extends Ole2DocumentBase {
 		const revision = this.revision;
 		let bytes: Uint8Array;
 		try {
-			const session = this.#newSession(); packPictures(session);
+			const session = this.#newSession();
+			const gone = this.#unreachable(session);
+			dropUnusedPictures(session, [...session.pkg.directory.keys()].filter(id => !gone.has(id)).map(id => session.pkg.object(id)));
+			packPictures(session);
 			const pictures = session.pictures;
 			bytes = new PptPackage(session.commit(session.pkg.baseline)).compact(this.#unreachable(session), pictures.length ? pictures : undefined);
 			readModel(bytes);
