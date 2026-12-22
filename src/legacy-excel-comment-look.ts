@@ -23,6 +23,8 @@ import { OA } from './ppt/record-types.js';
 
 const TEXT_BOX = 202;
 const PATTERN_FILL = 1;
+/** Palette entry of the text of tooltips, which borders have by default. */
+const TOOLTIP_TEXT = 81;
 
 export interface XlsCommentLook {
 	/** 0 (transparent) to 1 (opaque) for the background. */
@@ -152,8 +154,12 @@ export function releaseLook(editor: XlsWorkbookEditor, pictures: readonly number
 	group.write();
 }
 
-/** Images of patterned boxes, to be named once the picture store is read. */
+/** Images of patterned boxes by their anchors, to be named once the picture store is read. */
 const patterns = new WeakMap<object, number>();
+export function notePattern(anchor: XlsComment['anchor'], props: ReadonlyMap<number, number>): void {
+	const image = props.get(PROP.fillPicture | 0x4000) ?? props.get(PROP.fillPicture);
+	if (anchor && image && props.get(PROP.fillType) === PATTERN_FILL) patterns.set(anchor, image);
+}
 
 /** Kind of the background and its gradient, from the content of an `OfficeArtFOPT`. */
 export function readCommentFill(data: Uint8Array, count: number, palette: readonly string[]): Pick<XlsComment, 'fillType' | 'gradient'> {
@@ -183,27 +189,31 @@ export function readCommentLook(
 	const shape = presetName(type);
 	const opacity = props.get(PROP.fillOpacity);
 	const back = props.get(PROP.fillBackColor);
-	const image = props.get(PROP.fillPicture | 0x4000) ?? props.get(PROP.fillPicture);
 	const patterned = props.get(PROP.fillType) === PATTERN_FILL;
-	const out = {
+	const border = {
+		visible: line.visible,
+		...(lineColor === undefined ? {} : { color: color(lineColor) }),
+		width: line.widthPoints,
+		dash: line.dash,
+		opacity: line.opacity,
+	};
+	const plain =
+		border.visible &&
+		(!border.color || border.color.index === TOOLTIP_TEXT) &&
+		border.width === 0.75 &&
+		border.dash === 'solid' &&
+		border.opacity === 1;
+	return {
 		...(shape && type !== TEXT_BOX ? { shape } : {}),
 		...(opacity === undefined || opacity === 65536 ? {} : { opacity: Math.round((opacity / 65536) * 1000) / 1000 }),
 		...(patterned && back !== undefined ? { backColor: color(back) } : {}),
-		line: {
-			visible: line.visible,
-			...(lineColor === undefined ? {} : { color: color(lineColor) }),
-			width: line.widthPoints,
-			dash: line.dash,
-			opacity: line.opacity,
-		},
+		...(plain ? {} : { line: border }),
 	};
-	if (patterned && image) patterns.set(out.line, image);
-	return out;
 }
 
 /** Name the patterns of comment boxes from the workbook's pictures. */
 export function nameCommentPatterns(comments: readonly XlsComment[], pictures: () => XlsDrawingGroup): void {
-	const used = comments.filter(({ line }) => line && patterns.has(line));
+	const used = comments.filter(({ anchor }) => anchor && patterns.has(anchor));
 	if (!used.length) return;
 	let entries: ReturnType<XlsDrawingGroup['entries']>;
 	try {
@@ -212,7 +222,7 @@ export function nameCommentPatterns(comments: readonly XlsComment[], pictures: (
 		return;
 	}
 	for (const comment of used) {
-		const file = readStoredPicture(entries[patterns.get(comment.line!)! - 1]);
+		const file = readStoredPicture(entries[patterns.get(comment.anchor!)! - 1]);
 		const pattern = file && patternOf(file);
 		if (pattern) comment.pattern = pattern;
 	}

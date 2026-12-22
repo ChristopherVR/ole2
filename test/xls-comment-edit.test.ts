@@ -5,6 +5,7 @@ import { unwrapXlsBytes } from '../src/legacy-excel-cfb.js';
 import { parseXls } from '../src/ole2-document.js';
 import { createXls } from '../src/index.js';
 import type { XlsDocument } from '../src/xls-document.js';
+import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const load = (name = 'editing'): XlsDocument =>
@@ -164,8 +165,9 @@ describe('XLS comments', () => {
 		sheet.setComment(0, 0, { text: 'Gradient', box: { gradient, line: { width: 2 } } });
 		sheet.setComment(9, 0, { text: 'Picture', box: { picture: { data: png } } });
 		sheet.setComment(19, 0, { text: 'Tile', box: { picture: { data: png, tile: true }, opacity: 0.5 } });
-		const pictures = () => document.serialize().length;
-		const full = pictures();
+		// The container keeps freed sectors, so only the workbook stream tells what the file holds.
+		const holdsPicture = () => Buffer.from(readCompoundFileStream(document.serialize(), ['Workbook'])!).includes(png);
+		expect(holdsPicture()).toBe(true);
 		expect(sheet.comments).toMatchObject([
 			{ text: 'Gradient', fillType: 'gradient', gradient, line: { width: 2 } },
 			{ text: 'Picture', fillType: 'picture' },
@@ -184,9 +186,10 @@ describe('XLS comments', () => {
 		sheet.setComment(19, 0, { box: { picture: null } });
 		expect(sheet.comments[2]).not.toHaveProperty('fillType');
 		expect(document.sheets[1]!.comments[2]).toMatchObject({ fillType: 'texture' });
+		expect(holdsPicture()).toBe(true);
 		document.sheets[1]!.removeComment(19, 0);
 		// Nothing shows the picture any more, so the file has lost it.
-		expect(pictures()).toBeLessThan(full);
+		expect(holdsPicture()).toBe(false);
 		reopen(document);
 		const before = document.serialize();
 		for (const box of [{ gradient, picture: { data: png } }, { gradient, fill: { rgb: '000000' } }, { gradient: { stops: [] } }, { gradient, pattern: 'trellis' as const }])

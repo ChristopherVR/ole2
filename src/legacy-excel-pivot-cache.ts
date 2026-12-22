@@ -71,6 +71,8 @@ export interface PivotCacheData {
 	own: number;
 	/** Values by record and field: an index into `items`, or the value of a field without them. */
 	records: (number | PivotItem)[][];
+	/** Results of calculated items in the table, which Excel counts among the used records. */
+	extra?: number;
 	/** Name of whoever refreshed the cache, kept as it is. */
 	who?: string;
 }
@@ -155,7 +157,7 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	const flags = r.u16();
 	r.skip(2);
 	const [own, total] = [r.u16(), r.u16()];
-	r.skip(2);
+	const used = r.u16();
 	const cache: PivotCacheData = { flags, source: r.u16(), fields: [], own, records: [] };
 	const length = r.u16();
 	if (length !== 0xffff) {
@@ -163,6 +165,8 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 		cache.who = length * (wide ? 2 : 1) > r.remaining ? '' : r.chars(length, wide);
 	}
 	if (total < own) bad();
+	const extra = used - viewOf(head.data).getUint32(0, true);
+	if (extra > 0) cache.extra = extra;
 	const formulas = new Map<number, ItemFormula[]>();
 	let order = 0;
 	let at = 1;
@@ -399,7 +403,7 @@ export function writePivotCache(cache: PivotCacheData, stream: number, now: numb
 	const wide = who !== undefined && needsWide(who);
 	out.u16(SXDB).u16(20 + (who === undefined ? 0 : 1 + who.length * (wide ? 2 : 1)));
 	out.u32(records.length).u16(stream).u16(cache.flags).u16(0x07ff);
-	out.u16(own).u16(fields.length).u16(records.length).u16(cache.source);
+	out.u16(own).u16(fields.length).u16(Math.min(records.length + (cache.extra ?? 0), 0xffff)).u16(cache.source);
 	if (who === undefined) out.u16(0xffff);
 	else out.u16(who.length).u8(wide ? 1 : 0).chars(who, wide);
 	out.u16(SXDBEX).u16(12).f64(now).u32(fields.reduce((sum, field) => sum + (field.formulas?.length ?? 0), 0));

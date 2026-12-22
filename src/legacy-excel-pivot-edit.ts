@@ -413,7 +413,7 @@ export class PivotEditor {
 		const all = fieldNames(plan, names);
 		// Fields follow their header text to a new column.
 		if (created) target!.view.fields = all.map((_, i) => emptyField(plan.isCalculated(i)));
-		else for (const { view } of users) moveFields(view, old, all, plan);
+		else for (const item of users) moveFields(item.view, old, all, plan, item === target && input.values !== undefined);
 		const own = target && new Setup(target.view, all, plan);
 		own?.place(input);
 		const placed = new Set<number>(plan.bases);
@@ -428,6 +428,7 @@ export class PivotEditor {
 			for (const formula of formulas) formula.axis = across ? 2 : 1;
 		}
 		if (old.who !== undefined) next.who = old.who;
+		next.extra = Math.max(0, ...users.map(({ view }) => calculatedCells(view, next)));
 		const refresh = input.refreshOnLoad;
 		if (refresh !== undefined) next.flags = refresh ? next.flags | REFRESH : next.flags & ~REFRESH;
 		for (const { view } of users) moveItems(view, old, next, all);
@@ -598,8 +599,8 @@ export function viewTail(name: string): XlsRec[] {
 	];
 }
 
-/** Point the fields of a table at the columns that have their names now. */
-function moveFields(view: PivotView, old: PivotCacheData, names: readonly string[], plan: DerivedPlan): void {
+/** Point the fields of a table at the columns that have their names now. `replaced` tells that new values follow. */
+function moveFields(view: PivotView, old: PivotCacheData, names: readonly string[], plan: DerivedPlan, replaced: boolean): void {
 	const to = old.fields.map((field, i) => (plan.removed.has(i) ? -1 : names.findIndex((name) => same(name, field.name))));
 	// Removed groups leave the table; the field they came from takes the place of the first one.
 	const onAxis = (field: number): boolean =>
@@ -615,7 +616,7 @@ function moveFields(view: PivotView, old: PivotCacheData, names: readonly string
 		view.pages = view.pages.filter((page) => page.field !== index);
 		const kept = view.values.filter((value) => value.field !== index);
 		if (kept.length < view.values.length) {
-			if (!kept.length) refuse('pivot-needs-value');
+			if (!kept.length && !replaced) refuse('pivot-needs-value');
 			const moved = new Map(view.values.map((value, i) => [i, kept.indexOf(value)]));
 			view.values = kept;
 			for (const field of view.fields) {
@@ -650,6 +651,19 @@ function moveFields(view: PivotView, old: PivotCacheData, names: readonly string
 	}
 }
 
+/** Combinations of the items on the axes that have a calculated one among them. */
+function calculatedCells(view: PivotView, cache: PivotCacheData): number {
+	let [all, plain] = [1, 1];
+	for (const index of [...view.rows, ...view.columns]) {
+		const field = cache.fields[index];
+		if (!field) continue;
+		const { length } = axisItems(field)!;
+		all *= length;
+		plain *= length - (field.formulas?.length ?? 0);
+	}
+	return all - plain;
+}
+
 /** Give every placed field the items of the new cache, in the order it had; new ones follow. */
 function moveItems(view: PivotView, old: PivotCacheData, next: PivotCacheData, names: readonly string[]): void {
 	const placed = [...view.rows, ...view.columns, ...view.pages.map((page) => page.field)];
@@ -676,14 +690,16 @@ function moveItems(view: PivotView, old: PivotCacheData, next: PivotCacheData, n
 		});
 		const taken = new Set(kept.map(({ item }) => item.cache));
 		if (natural && !stored?.group) kept.length = 0;
-		const added = (natural ? items.map((_, i) => i) : sortedItems(items)).filter((cache) => !taken.has(cache));
+		const formulas = new Set(source.formulas?.map(({ item }) => item));
+		const order = natural ? items.map((_, i) => i) : sortedItems(items);
+		// Excel adds calculated items at the end.
+		const added = [...order.filter((cache) => !formulas.has(cache)), ...formulas].filter((cache) => !taken.has(cache));
 		field.items = [...kept.map(({ item }) => item), ...added.map((cache) => ({ cache, hidden: false, collapsed: false }))];
 		if (natural && added.length) {
 			const chosen = field.items;
 			field.items = [...chosen].sort((a, b) => a.cache - b.cache);
 			for (const entry of kept) entry.to = field.items.indexOf(entry.item);
 		}
-		const formulas = new Set(source.formulas?.map(({ item }) => item));
 		for (const item of field.items) if (formulas.has(item.cache)) item.calculated = true;
 		const moved = new Map(kept.map(({ from, to }, at) => [from, to < 0 ? at : to]));
 		for (const page of view.pages)

@@ -310,6 +310,7 @@ export interface XlsComment {
 	/** Kind of the background, when it is not one colour. */
 	fillType?: 'pattern' | 'texture' | 'picture' | 'gradient' | 'background';
 	gradient?: XlsShapeGradient;
+	/** Border, when it is not the usual thin black line. */
 	line?: XlsCommentLine;
 	/** Outline, when the box is not a plain text box. */
 	shape?: string;

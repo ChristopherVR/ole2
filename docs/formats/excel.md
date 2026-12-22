@@ -539,7 +539,7 @@ Periods need a source column with nothing but dates, intervals one with nothing 
 
 ```ts
 report.updatePivotTable('Sales', {
-	fields: { Item: { group: null, calculatedItems: { Hot: "=Tea*2+Item[Milk]" } } },
+	fields: { Units: { group: null }, Item: { group: null, calculatedItems: { Hot: "=Tea*2+Item[Milk]" } } },
 	rows: ['Item'],
 });
 ```

@@ -512,6 +512,9 @@ export function readChart(
 			const points = cache[table]!.get(index);
 			const values = points ? pointList(points, context) : [];
 			if (formula === undefined && !values.length) return undefined;
+			// Without cells to look at, blanks at the end show in the number of points only.
+			const count = formula === undefined ? Math.min(field(item, [6, 4, 10][table - 1]!), 4000) : 0;
+			while (values.length < count) values.push(null);
 			return { ...(formula === undefined ? {} : { formula }), cache: values };
 		};
 		const name = readText(item, context);
