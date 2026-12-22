@@ -29,6 +29,8 @@ export type ShapeTarget = number | { tab: number; chart: number };
 export interface ShapeGrid extends Pick<SheetGrid, 'bounds' | 'locate' | 'place'> {
 	read(data: Uint8Array | undefined): XlsAnchor | undefined;
 	write(anchor: XlsAnchor): Uint8Array;
+	/** For form controls, where their positions start from another point. */
+	readonly controls?: ShapeGrid;
 }
 
 /** Parts of the chart area positions count in. */
@@ -36,6 +38,11 @@ const UNITS = 4000;
 const KEEP_SIZE = 2;
 /** What the border Excel leaves free takes off the size of a chart, in points. */
 const BORDER = { object: 6, sheet: 7.5 };
+/**
+ * Where the points of a chart sheet start: Excel 16 stores a drawing at 0, 0 of
+ * the chart this far from the corner, but not a control, and none on a worksheet.
+ */
+const SHEET_ORIGIN = 4;
 const CHART = 0x1002;
 const CHART_SHEET = 0x20;
 
@@ -43,7 +50,11 @@ export class ChartGrid implements ShapeGrid {
 	constructor(
 		readonly width: number,
 		readonly height: number,
+		readonly origin = 0,
 	) {}
+	get controls(): ChartGrid {
+		return this.origin ? new ChartGrid(this.width, this.height) : this;
+	}
 	read(data: Uint8Array | undefined): XlsAnchor | undefined {
 		if (!data || data.length < 18) return undefined;
 		const view = viewOf(data);
@@ -57,8 +68,8 @@ export class ChartGrid implements ShapeGrid {
 	}
 	bounds({ from, to }: XlsAnchor): XlsBounds {
 		return {
-			left: from.x * this.width,
-			top: from.y * this.height,
+			left: from.x * this.width - this.origin,
+			top: from.y * this.height - this.origin,
 			width: Math.max(0, to.x - from.x) * this.width,
 			height: Math.max(0, to.y - from.y) * this.height,
 		};
@@ -67,6 +78,7 @@ export class ChartGrid implements ShapeGrid {
 	locate({ left, top, width, height }: XlsBounds, placement: XlsObjectPlacement): XlsAnchor {
 		const part = (value: number, size: number): number => {
 			if (!Number.isFinite(value)) refuse('invalid-placement');
+			value += this.origin;
 			// Up to a point of rounding still ends at the edge.
 			if (value > size + 1) refuse('object-outside-chart');
 			return Math.min(1, Math.max(0, value / size));
@@ -113,8 +125,8 @@ function statedSize(records: readonly XlsRec[]): { width: number; height: number
 	const view = viewOf(data);
 	return { width: view.getInt32(8, true) / 65536, height: view.getInt32(12, true) / 65536 };
 }
-const inside = ({ width, height }: { width: number; height: number }, border: number): ChartGrid =>
-	new ChartGrid(Math.max(1, width - border), Math.max(1, height - border));
+const inside = ({ width, height }: { width: number; height: number }, border: number, origin = 0): ChartGrid =>
+	new ChartGrid(Math.max(1, width - border), Math.max(1, height - border), origin);
 
 /** Open the chart `id` of a tab; 0 is that of a chart sheet. */
 export function openChart(stream: XlsStreamModel, tab: number, id: number): OpenChart {
@@ -143,7 +155,7 @@ export function openChart(stream: XlsStreamModel, tab: number, id: number): Open
 	};
 }
 const settle = (records: readonly XlsRec[], { width, height }: ChartGrid): XlsRec[] => settleLayout(records, width, height);
-const chartGrid = (records: readonly XlsRec[]): ChartGrid => inside(statedSize(records), BORDER.sheet);
+const chartGrid = (records: readonly XlsRec[]): ChartGrid => inside(statedSize(records), BORDER.sheet, SHEET_ORIGIN);
 
 /** The drawing a target names, for reading. */
 export function openDrawing(stream: XlsStreamModel, target: ShapeTarget): { drawing: XlsDrawing; grid: ShapeGrid } {

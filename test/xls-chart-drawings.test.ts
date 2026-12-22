@@ -52,7 +52,8 @@ describe('XLS shapes in charts', () => {
 		expect(byName(chart, 'Group').snapshot.members).toHaveLength(2);
 		const [round] = chartOf(document, 'Chart').shapes;
 		expect([round!.type, round!.chartId]).toEqual(['roundedRectangle', 0]);
-		expect(rounded(round!.bounds).slice(2)).toEqual([200, 99]);
+		// Excel 16 reports 99.9, 49.9, 199.9, 99.9 for it, as it was drawn.
+		expect(rounded(round!.bounds)).toEqual([100, 50, 200, 99]);
 	});
 
 	it('changes and removes them', () => {
@@ -74,6 +75,9 @@ describe('XLS shapes in charts', () => {
 		const [round] = chartOf(document, 'Chart').shapes;
 		round!.place({ left: 20 });
 		expect(Math.round(round!.bounds!.left)).toBe(20);
+		// Its distance in the file counts from 4 points further out.
+		const { width } = round!.snapshot.position!;
+		expect((round!.snapshot.position!.left * round!.bounds!.width) / width).toBeCloseTo(24, 0);
 		reopen(document);
 	});
 
@@ -149,6 +153,8 @@ describe('XLS shapes in charts', () => {
 			expect(rounded(chart.pictures[0]!.bounds)).toEqual([5, 5, 50, 40]);
 			expect(chart.pictures[0]!.data).toEqual(bmpImage(4, 3));
 		}
+		// Where Excel 16 reports them: the points of controls start at the corner of the sheet.
+		expect(sheet.controls.map(({ bounds }) => rounded(bounds).slice(0, 2))).toEqual([[11, 53], [11, 63]]);
 		expect(sheet.controls.map(({ kind, text }) => [kind, text])).toEqual([['checkBox', 'Check Box 1'], ['checkBox', 'Check Box 2']]);
 		sheet.controls[0]!.set({ checked: true, linkedCell: 'Sheet1!C1' });
 		sheet.controls[1]!.remove();
