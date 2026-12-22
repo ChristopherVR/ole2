@@ -4,11 +4,12 @@ import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-documen
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
 import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
+import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture, DocEditableShape,
+	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
@@ -277,6 +278,13 @@ export class DocDocument extends Ole2DocumentBase {
 	get comments(): readonly DocEditableComment[] { return docHandles.comments(this.#editor); }
 	get textBoxes(): readonly DocEditableTextBox[] { return docHandles.textBoxes(this.#editor); }
 	get fields(): readonly DocEditableField[] { return docHandles.fields(this.#editor); }
+	/** Text, check box and drop-down form fields of all stories. */
+	get formFields(): readonly DocEditableFormField[] { return docHandles.formFields(this.#editor); }
+	/** Add a form field, and the bookmark that carries its name, at an absolute CP of any story. */
+	addFormField(cp: number, options: DocNewFormFieldOptions): DocEditableFormField { return docHandles.addFormField(this.#editor, cp, options); }
+	/** Only form fields can be filled in. Setting it uses no password; clearing it drops one. */
+	get formsOnly(): boolean { return docHandles.formsOnly(this.#editor); }
+	set formsOnly(value: boolean) { docHandles.setFormsOnly(this.#editor, value); }
 	/** Inline pictures of all stories; previews of embedded objects are not included. */
 	get pictures(): readonly DocEditablePicture[] { return docHandles.pictures(this.#editor); }
 	/** Floating shapes, pictures and text boxes of the main text and the headers. */

@@ -7,7 +7,7 @@ export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
 	DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableShape,
-	DocEditableNote, DocEditableParagraph, DocEditableList, DocEditableListInstance, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
+	DocEditableNote, DocEditableParagraph, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
 	DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 export type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
@@ -15,6 +15,8 @@ export type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fiel
 export type { DocNewPictureOptions } from './doc-edit-pictures.js';
 export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange } from './doc-edit-shapes.js';
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
+export type { DocFormField, DocFormFieldType, DocFormTextType } from './doc-form-fields.js';
+export type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
 export { createDoc } from './doc-create.js';
 export type { DocCreateOptions } from './doc-create.js';
 export type { DocNewStyleOptions } from './doc-edit-styles.js';

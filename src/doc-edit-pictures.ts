@@ -104,11 +104,16 @@ export function insertPicture(src: EditSource, at: number, bytes: unknown, optio
 
 const u32 = (v: number) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
 
-const locate = (grpprl: Uint8Array, location: number): Uint8Array =>
-	concatBytes([filterPrls(grpprl, (op) => !IDENTITY.has(op)), prl(0x6a03, ...u32(location)), prl(0x0855, 1)]);
+/** Formatting of a character that stands for a record of the `Data` stream: a picture, or the data of a field. */
+export const locate = (grpprl: Uint8Array, location: number, fieldData = false): Uint8Array =>
+	concatBytes([
+		filterPrls(grpprl, (op) => !IDENTITY.has(op) && !(fieldData && op === 0x0802)),
+		// Word reads field data only from a character that also has sprmCFFldVanish.
+		...(fieldData ? [prl(0x0802, 0x81)] : []), prl(0x6a03, ...u32(location)), ...(fieldData ? [prl(0x0806, 1)] : []), prl(0x0855, 1),
+	]);
 
-/** Point the picture character at a new record. */
-function relocate(src: EditSource, cp: number, bytes: Uint8Array): EditOutcome {
+/** Point the picture or data character at a new record. */
+export function relocate(src: EditSource, cp: number, bytes: Uint8Array, fieldData = false): EditOutcome {
 	const p = paragraphAt(src, cp);
 	const block = readBlock(src, p.cpStart, p.cpEnd);
 	const at = cp - p.cpStart;
@@ -116,7 +121,7 @@ function relocate(src: EditSource, cp: number, bytes: Uint8Array): EditOutcome {
 	const location = store.add(bytes);
 	block.runs = [
 		...sliceRuns(block.runs, 0, at),
-		...sliceRuns(block.runs, at, at + 1).map((r) => ({ length: 1, grpprl: locate(r.grpprl, location) })),
+		...sliceRuns(block.runs, at, at + 1).map((r) => ({ length: 1, grpprl: locate(r.grpprl, location, fieldData) })),
 		...sliceRuns(block.runs, at + 1, block.text.length),
 	];
 	return { bytes: writeEdit(src, { content: { start: p.cpStart, end: p.cpEnd, block }, data: store.data! }), text: src.ctx.text, moves: [] };

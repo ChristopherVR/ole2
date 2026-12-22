@@ -6,6 +6,7 @@ import { DocResourceLimitError } from './ole-document-doc-pieces.js';
 import { FCLCB, tableRange } from './doc-objects-context.js';
 import type { DocObjectsContext } from './doc-objects-context.js';
 import { parseFieldInstruction, typeField } from './doc-field-instruction.js';
+import { formDataAt, readFormField } from './doc-form-fields.js';
 import type { DocField, DocStoryKind } from './doc-objects-types.js';
 
 const FIELD_TABLES: readonly [number, DocStoryKind][] = [
@@ -105,10 +106,12 @@ export function readDocFields(ctx: DocObjectsContext): DocField[] {
 		const resultRange = p.separator === undefined ? undefined : { cpStart: p.separator + 1, cpEnd: p.end };
 		const result = resultRange ? flatten(ctx, resultRange.cpStart, resultRange.cpEnd, byBegin) : '';
 		const parsed = parseFieldInstruction(instruction);
+		const data = p.flt === 0x46 || p.flt === 0x47 || p.flt === 0x53 ? formDataAt(ctx, p.begin, codeEnd) : undefined;
+		const formField = data && readFormField(ctx.data, data.offset);
 		return typeField({
 			story: stories[i]!, cpBegin: p.begin, cpSeparator: p.separator, cpEnd: p.end, flt: p.flt,
 			parent: p.parent < 0 ? -1 : newIndex.get(p.parent) ?? -1, depth: p.depth,
-			instruction, result, resultRange, switches: {}, endFlags: p.endFlags,
+			instruction, result, resultRange, switches: {}, endFlags: p.endFlags, ...(formField ? { formField } : {}),
 		}, parsed);
 	});
 }

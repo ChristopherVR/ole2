@@ -22,6 +22,9 @@ import { addStyle, formatStyle } from './doc-edit-styles.js';
 import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
+import { formatFormField, formsOnly, insertFormField, removeFormField, setFormsOnly, setFormText } from './doc-edit-forms.js';
+import type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
+import type { DocFormField, DocFormFieldType } from './doc-form-fields.js';
 import { addList, addListInstance, formatListLevel, overrideListLevel } from './doc-edit-lists.js';
 import type { DocListLevelFormatChange, DocNewListOptions } from './doc-edit-lists.js';
 import type { DocListLevel, DocListLevelOverride } from './doc-lists.js';
@@ -242,6 +245,20 @@ export interface DocEditableField {
 	/** Replace the field by its result. */
 	unlink(): void;
 	/** Delete the field with its result. */
+	remove(): void;
+}
+
+export interface DocEditableFormField {
+	readonly story: DocStoryId;
+	readonly type: DocFormFieldType;
+	readonly name: string;
+	/** Settings and state at the time of reading. */
+	readonly details: DocFormField;
+	/** Text of a text field, state of a check box, or index of the chosen entry. */
+	value: string | boolean | number;
+	/** Change settings; a new name also renames the bookmark around the field. */
+	setFormat(change: DocFormFieldChange): void;
+	/** Delete the field, its result and its bookmark. */
 	remove(): void;
 }
 
@@ -833,12 +850,43 @@ class TextBoxHandle extends ContainerHandle implements DocEditableTextBox {
 
 const fieldType = (instruction: string) => instruction.trim().split(/\s/u)[0]!.toUpperCase();
 
-function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
+/** Follows a field by the mark that ends it. */
+function fieldFinder(editor: DocEditor, field: DocField): (src: EditSource) => DocField {
 	const { revision } = editor;
-	const find = (src: EditSource): DocField => {
+	return (src) => {
 		const end = editor.followCharacter(field.cpEnd, revision);
 		return src.fields.find((f) => f.cpEnd === end) ?? refuse('stale-field');
 	};
+}
+
+function formFieldHandle(editor: DocEditor, field: DocField): DocEditableFormField {
+	const find = fieldFinder(editor, field);
+	const form = (src: EditSource) => find(src).formField ?? refuse('stale-field');
+	return Object.freeze({
+		get story() { return editor.read((src) => find(src).story); },
+		get type() { return editor.read((src) => form(src).type); },
+		get name() { return editor.read((src) => form(src).name); },
+		get details() { return editor.read(form); },
+		get value() {
+			return editor.read((src) => {
+				const f = form(src);
+				return f.type === 'text' ? find(src).result : f.type === 'checkbox' ? f.checked! : f.selected!;
+			});
+		},
+		set value(value: string | boolean | number) {
+			editor.apply((src) => {
+				const f = find(src), { type } = form(src);
+				if (type === 'text') return setFormText(src, f, value as string);
+				return formatFormField(src, f, type === 'checkbox' ? { checked: value as boolean } : { selected: value as number });
+			});
+		},
+		setFormat(change: DocFormFieldChange) { editor.apply((src) => formatFormField(src, find(src), change)); },
+		remove() { editor.apply((src) => removeFormField(src, find(src))); },
+	});
+}
+
+function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
+	const find = fieldFinder(editor, field);
 	return Object.freeze({
 		get story() { return editor.read((src) => find(src).story); },
 		get kind() { return editor.read((src) => find(src).kind); },
@@ -850,6 +898,7 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 				if (typeof value !== 'string' || /[\r\n]/u.test(value)) refuse('invalid-text');
 				if (fieldType(value) !== fieldType(f.instruction)) refuse('field-type');
 				if (value === f.instruction) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+				if (f.formField) refuse('form-field');
 				return replaceText(src, f.cpBegin + 1, f.cpSeparator ?? f.cpEnd, value);
 			});
 		},
@@ -974,6 +1023,13 @@ export const docHandles = {
 	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
 	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((t) => new TextBoxHandle(e, t)))),
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
+	formFields: (e: DocEditor): readonly DocEditableFormField[] => e.read((src) => Object.freeze(src.fields.filter((f) => f.formField).map((f) => formFieldHandle(e, f)))),
+	addFormField(e: DocEditor, at: number, options: DocNewFormFieldOptions): DocEditableFormField {
+		e.apply((src) => insertFormField(src, at, options));
+		return e.read((src) => formFieldHandle(e, src.fields.find((f) => f.cpBegin === at) ?? refuse('stale-field')));
+	},
+	formsOnly: (e: DocEditor): boolean => e.read(formsOnly),
+	setFormsOnly(e: DocEditor, value: boolean): void { e.apply((src) => setFormsOnly(src, value)); },
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
 	addStyle(e: DocEditor, options: DocNewStyleOptions): DocEditableStyle {

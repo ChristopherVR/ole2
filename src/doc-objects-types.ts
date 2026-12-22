@@ -2,6 +2,7 @@
  * fields, bookmarks and embedded objects). Positions are absolute character
  * positions (CPs) across all stories, as in the piece table. */
 
+import type { DocFormField } from './doc-form-fields.js';
 import { DEFAULT_DOC_LIMITS } from './doc-limits.js';
 import type { DocModelLimits as DocLimitsBase } from './doc-limits.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
@@ -130,6 +131,8 @@ export interface DocFieldBase {
 	readonly switches: Readonly<Record<string, string | true>>;
 	/** Flag byte on the end mark (fDiffer, fZombieEmbed, fResultDirty, fResultEdited, fLocked, fPrivateResult, fNested, fHasSep). */
 	readonly endFlags: number;
+	/** Settings and state of a form field. */
+	readonly formField?: DocFormField;
 }
 
 export interface DocHyperlinkField extends DocFieldBase { readonly kind: 'hyperlink'; readonly url: string | undefined; readonly anchor: string | undefined; readonly tooltip: string | undefined; readonly target: string | undefined }
