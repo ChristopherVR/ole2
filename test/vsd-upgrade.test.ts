@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createVsd, parseVsd, UnsupportedOle2EditError, upgradeVsd, type VsdDocument } from '../src/index.js';
+import { vsdChunkData } from '../src/vsd-cells.js';
 import { readVsdChunks } from '../src/vsd-chunks.js';
+import { firstVsdString } from '../src/vsd-format.js';
 import { readVsdDrawing, type VsdBlock } from '../src/vsd-reader.js';
 
 const file = (name: string): Uint8Array =>
@@ -54,6 +56,44 @@ describe('upgrading VSD versions 5 and 6', () => {
 			expect(document.master(id).shapes.map(({ text }) => text)).toEqual(old.master(id).shapes.map(({ text }) => text));
 		}
 	}, 30_000);
+
+	/** Local and universal name of each layer of the pages. */
+	const layerNames = (bytes: Uint8Array) =>
+		streams(bytes)
+			.filter(({ type }) => type === 0x15)
+			.flatMap(({ bytes: page }) =>
+				readVsdChunks(page)
+					.filter(({ type }) => type === 0xa8)
+					.map((chunk) => [0, 10].map((cell) => firstVsdString(0xa8, vsdChunkData(page, chunk), cell))),
+			);
+
+	// The last layer has no universal name in the file of version 6, nor in the one of version 11
+	// that Visio made of the same drawing. Visio lists it under its local name.
+	it('leaves the universal name of a layer as it is, and gives new layers both', () => {
+		const { document } = upgradeVsd(file('Visio6PlanWithDimensions'));
+		const old = [
+			['Spaces', 'Spaces'],
+			['Building Envelope', 'Building Envelope'],
+			['Dimensions', ''],
+		];
+		expect(layerNames(document.serialize())).toEqual(old);
+		document.page(0).addLayer('Added');
+		expect(layerNames(document.serialize())).toEqual([...old, ['Added', 'Added']]);
+		expect(parseVsd(document.serialize()).page(0).layers.map(({ name }) => name)).toEqual([
+			'Spaces',
+			'Building Envelope',
+			'Dimensions',
+			'Added',
+		]);
+	});
+
+	it('gives the layers of a new drawing both names', () => {
+		const document = createVsd();
+		const page = document.page(0);
+		page.addLayer('First');
+		page.renameLayer(page.addLayer('Old'), 'Last');
+		expect(layerNames(document.serialize())).toEqual([['First', 'First'], ['Last', 'Last']]);
+	});
 
 	it('names what does not come across', () => {
 		const { lost } = upgradeVsd(file('Visio6PlanWithDimensions'));

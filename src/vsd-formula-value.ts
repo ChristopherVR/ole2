@@ -1,5 +1,5 @@
 /** Results of ShapeSheet formulas, and how they turn into numbers and text. */
-import { VSD_AREA_UNITS, VSD_PI, VSD_UNITS } from './vsd-formula-names.js';
+import { splitVsdPair, VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import { formatVsdNumber } from './vsd-formula-text.js';
 import { VsdError } from './vsd-reader.js';
 
@@ -85,6 +85,12 @@ const LONG_UNITS: Readonly<Record<string, number>> = {
 	foot: 0x42,
 	feet: 0x42,
 	"'": 0x42,
+	p: 0x33,
+	c: 0x36,
+	d: 0x35,
+	acre: 0x24,
+	acres: 0x24,
+	ha: 0x25,
 	mm: 0x46,
 	cm: 0x45,
 	m: 0x47,
@@ -118,6 +124,16 @@ export function parseVsdNumberText(text: string): VsdNumberValue | undefined {
 		const inches = Number(feet[2]) * 12 + Number(feet[3]);
 		return vsdNumber(feet[1] === '-' ? -inches : inches, UNIT_FEET_INCHES);
 	}
+	const pair = /^([+-]?)(\d+\.?\d*)\s*([pc])\s*(-?)(\d+\.?\d*)\s*(pt|d)?$/.exec(clean);
+	if (pair) {
+		// Visio reads `1p-6` as something else, and a name that does not belong as no number.
+		if (pair[4]) return unsupported('unsupported-formula-number');
+		if (pair[6] && (pair[6] === 'pt') !== (pair[3] === 'p')) return undefined;
+		const unit = pair[3] === 'p' ? 0x31 : 0x34;
+		const { whole, part } = VSD_UNIT_PAIRS.get(unit)!;
+		const value = Number(pair[2]) * VSD_UNITS.get(whole)!.size + Number(pair[5]) * VSD_UNITS.get(part)!.size;
+		return vsdNumber(pair[1] === '-' ? -value : value, unit);
+	}
 	const match =
 		/^([+-]*)(?:(\d+)\s+)?(\d+\.?\d*(?:e[+-]?\d+)?|\.\d+(?:e[+-]?\d+)?)(?:\/(\d+\.?\d*))?\s*([a-z]*\.?|["'%°])$/.exec(
 			clean,
@@ -126,11 +142,14 @@ export function parseVsdNumberText(text: string): VsdNumberValue | undefined {
 	const [, signs = '', whole, amount = '', divisor, name = ''] = match;
 	if (whole !== undefined && divisor === undefined) return undefined;
 	let unit = name ? LONG_UNITS[name.replace(/\.$/, '')] : UNIT_NUMBER;
+	if (unit === 0x24 && name.endsWith('.')) return undefined;
+	if (/^[pcd]\.$/.test(name)) return unsupported('unsupported-formula-number');
 	if (unit === UNIT_INCHES && whole !== undefined) unit = UNIT_INCH_FRACTION;
 	if (unit === undefined || (divisor !== undefined && !Number(divisor))) return undefined;
 	let value = Number(amount) / Number(divisor ?? 1) + Number(whole ?? 0);
 	if (signs.replaceAll('+', '').length % 2) value = -value;
-	return vsdNumber(value * VSD_UNITS.get(unit)!.size, unit);
+	const area = VSD_AREA_UNITS.get(unit);
+	return area ? vsdNumber(value * area, unit, 2) : vsdNumber(value * VSD_UNITS.get(unit)!.size, unit);
 }
 
 /** The number behind a value. `loose` turns text that is no number into 0, as comparisons do. */
@@ -193,14 +212,21 @@ export function textOfValue(value: VsdFormulaValue): string {
 	// Dates are written the way the computer is set up to show them.
 	if (unit === UNIT_DATE) return unsupported('locale-dependent-formula');
 	if (unit === 0x52) return unsupported('unsupported-formula-unit');
-	if (VSD_AREA_UNITS.has(unit)) return unsupported();
+	const area = VSD_AREA_UNITS.get(unit);
+	if (area) {
+		if (power !== 2) return unsupported('unsupported-formula-unit');
+		return `${formatVsdNumber(amount / area, 'E')}${unit === 0x24 ? 'ACRES' : 'HA.'}`;
+	}
 	if (power !== 1) {
 		return `${formatVsdNumber(amount / info.size ** power, 'E')}${info.name.toUpperCase()}.^${power}`;
 	}
 	if (unit === UNIT_FEET_INCHES) {
-		const feet = Math.trunc(amount / 12);
-		const inches = Math.abs(amount - feet * 12);
-		return `${amount < 0 && !feet ? '-' : ''}${feet}'${inches < 1e-10 ? '' : ` ${formatVsdNumber(inches, 'E')}"`}`;
+		const { sign, whole, part } = splitVsdPair(amount, unit);
+		return `${sign}${whole}'${part ? ` ${formatVsdNumber(part, 'E')}"` : ''}`;
+	}
+	if (VSD_UNIT_PAIRS.has(unit)) {
+		const { sign, whole, part } = splitVsdPair(amount, unit);
+		return `${sign}${whole}${info.name.toUpperCase()}${formatVsdNumber(part, 'E')}`;
 	}
 	return `${formatVsdNumber(amount / info.size, 'E')}${SHORT_SUFFIXES[unit] ?? `${info.name.toUpperCase()}.`}`;
 }

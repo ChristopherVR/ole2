@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createVsd, parseVsd, UnsupportedOle2EditError } from '../src/index.js';
 import { writeVsdFormula, type VsdFormulaNames } from '../src/vsd-formula-text.js';
 
 const names = {
@@ -11,8 +12,9 @@ const text = (value: number, unit: number, power?: number): string =>
 
 describe('VSD area units', () => {
 	// The stored values are those of a drawing that libvisio publishes.
+	// Visio 16 shows `1 acre` for the acre of that drawing and does not know `1 ac`.
 	it('names acres and hectares', () => {
-		expect(text(6272639.999999968, 0x24, 2)).toBe('1 ac');
+		expect(text(6272639.999999968, 0x24, 2)).toBe('1 acre');
 		expect(text(15500031.000062002, 0x25, 2)).toBe('1 ha');
 	});
 
@@ -24,5 +26,45 @@ describe('VSD area units', () => {
 	it('refuses area units that are no area, and unknown units', () => {
 		expect(() => text(1, 0x24)).toThrow('unsupported-formula-token');
 		expect(() => text(1, 0x22, 2)).toThrow('unsupported-formula-token');
+	});
+});
+
+describe('VSD units of area and pairs of units in a cell', () => {
+	const box = () => {
+		const doc = createVsd();
+		const shape = doc.page(0).addShape({ kind: 'rectangle', pinX: 2, pinY: 2, width: 1, height: 1 });
+		return { doc, shape };
+	};
+
+	it('stores and reads them', () => {
+		const { doc, shape } = box();
+		shape.setUserRow('Area', { formula: '2.5 acre' });
+		shape.setUserRow('Shown', { formula: '(1 p 6)&" "&(2 c 6.5)&" "&(2.5 acre)&" "&(1 ha)' });
+		shape.setFormula('Width', '6 p 3');
+		shape.setFormula('Height', '9 c 6*2');
+		const read = parseVsd(doc.serialize()).page(0).shape(shape.id);
+		expect(read.userRows.map(({ value }) => value)).toEqual([15681599.999999922, '1P6 2C6.5 2.5ACRES 1HA.']);
+		expect(read.userRows[0]!.formula).toBe('2.5 acre');
+		expect(read.transform!.width).toBeCloseTo(75 / 72, 12);
+		expect(read.transform!.height).toBeCloseTo((19 * 4.5) / 25.4, 12);
+		expect(read.cell('Height').formula).toBe('9 c 6*2');
+	});
+
+	// Visio has a result for these, but by rules that are not known or that give no useful value.
+	it.each([
+		'INT(2.7 acre)',
+		'ROUND(2.55 ha,1)',
+		'ROUND(1 p 6.55,1)',
+		'INT(-(1 p 6.5))',
+		'"1p-6"+0 in',
+		'1 ac',
+		'1 acres',
+		'1 p 6 d',
+		'1 sq pt',
+	])('refuses %s', (formula) => {
+		const { doc, shape } = box();
+		const before = doc.serialize();
+		expect(() => shape.setUserRow('Row', { formula })).toThrow(UnsupportedOle2EditError);
+		expect(doc.serialize()).toEqual(before);
 	});
 });

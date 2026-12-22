@@ -1,6 +1,6 @@
 /** Number pictures of the ShapeSheet function `FORMAT`, such as `0.00 u` or `# #/8 u`. */
-import { VSD_UNITS } from './vsd-formula-names.js';
-import { UNIT_FEET_INCHES, UNIT_NUMBER, type VsdNumberValue } from './vsd-formula-value.js';
+import { VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
+import { UNIT_NUMBER, type VsdNumberValue } from './vsd-formula-value.js';
 
 const UNIT_WORDS: Readonly<Record<string, string>> = { '%': '%' };
 
@@ -59,7 +59,7 @@ function fraction(value: number, whole: string, top: string, bottom: string): st
 
 /** Text of a number; undefined for a picture whose result is not known for certain. */
 export function formatVsdPicture(value: VsdNumberValue, picture: string): string | undefined {
-	if (value.unit === UNIT_FEET_INCHES || value.power !== 1) return undefined;
+	if (VSD_UNIT_PAIRS.has(value.unit) || value.power !== 1) return undefined;
 	const shown = value.value / VSD_UNITS.get(value.unit)!.size;
 	const size = Math.abs(shown);
 	if (/^@[+-]?$/.test(picture)) {
@@ -183,7 +183,7 @@ export function vsdFieldPicture(number: number): string | undefined {
 /** Text of a number in one of the formats 0 to 18, which `FIELDPICTURE` calls `esc(n)`. */
 export function formatVsdEscape(value: VsdNumberValue, number: number): string | undefined {
 	const { value: amount, power } = value;
-	if (value.unit === UNIT_FEET_INCHES || power !== 1) return undefined;
+	if (VSD_UNIT_PAIRS.has(value.unit) || power !== 1) return undefined;
 	const sign = amount < 0 ? '-' : '';
 	const size = Math.abs(amount);
 	const plain = (count: number, mask: string): string | undefined => {
