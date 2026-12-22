@@ -24,6 +24,7 @@ import {
 	QUILL,
 	signedOf,
 	structField,
+	textField,
 	trueField,
 	u16,
 	u32,
@@ -149,7 +150,7 @@ export const CP = {
 	shadow: 0x5c,
 	reflection: 0x5d,
 } as const;
-const PP = {
+export const PP = {
 	bulletSize: 0x02,
 	bulletFont: 0x03,
 	alignment: 0x04,
@@ -268,7 +269,7 @@ export function itemText(item: Uint8Array): { text: string; end: number } {
 	return { text: utf16Of(item.subarray(2, end)), end };
 }
 
-function mergeFields(base: readonly PubField[], own: readonly PubField[]): PubField[] {
+export function mergeFields(base: readonly PubField[], own: readonly PubField[]): PubField[] {
 	let merged = [...base];
 	for (const field of own) {
 		if (!field.id && (field.type & ~QUILL) === FT.none) continue;
@@ -280,31 +281,73 @@ function mergeFields(base: readonly PubField[], own: readonly PubField[]): PubFi
 	return merged;
 }
 
-function readStyles(quill: PubQuill): PubTextStyle[] {
-	const [names, properties, links] = [0, 1, 2].map((index) => chunkOf(quill, 'STSH', index)?.data);
+/** One text style as the three style lists hold it. */
+export interface StoredStyle {
+	/** Empty for a built-in style, which only has a number. */
+	readonly label: string;
+	readonly number: number;
+	/** All properties that hold for the style, those of its base style included. */
+	readonly character: readonly PubField[];
+	readonly paragraph: readonly PubField[];
+	/** What the style states itself; empty when it is not based on another one. */
+	readonly ownCharacter: readonly PubField[];
+	readonly ownParagraph: readonly PubField[];
+	/** Position of the style this one is based on, or -1. */
+	readonly base: number;
+	/** Position of the style of the paragraph that follows. */
+	readonly next: number;
+}
+/** Names, properties, and links between styles. */
+const STYLE_LISTS = [0, 1, 2] as const;
+export const styleName = (style: Pick<StoredStyle, 'label' | 'number'>): string => style.label || STYLE_NAMES[style.number] || `Style ${style.number}`;
+/** Size in words, a field block and two more bytes. */
+const LINKS = { base: 2, next: 6, own: 10 } as const;
+
+export function readStoredStyles(quill: PubQuill): StoredStyle[] {
+	const [names, properties, links] = STYLE_LISTS.map((index) => chunkOf(quill, 'STSH', index)?.data);
 	if (!names || !properties || !links) return [];
 	const labels = readList(names);
 	const bodies = readList(properties);
 	const bases = readList(links);
-	if (bodies.length !== labels.length * 2 || bases.length !== bodies.length)
-		throw new PubFormatError('Quill style lists disagree');
-	const own = bodies.map((body) => (body.length >= 6 ? parseBlock(body, 2).fields : []));
-	const resolve = (index: number, seen: ReadonlySet<number>): PubField[] => {
-		const base = bases[index]!.length >= 6 ? viewOf(bases[index]!).getInt32(2, true) : -1;
-		const parent = base * 2 + (index & 1);
-		if (base < 0 || seen.has(parent) || parent >= own.length) return own[index]!;
-		return mergeFields(resolve(parent, new Set([...seen, index])), own[index]!);
-	};
+	if (bodies.length !== labels.length * 2 || bases.length !== bodies.length) throw new PubFormatError('Quill style lists disagree');
+	const body = (index: number): PubField[] => (bodies[index]!.length >= 6 ? parseBlock(bodies[index]!, 2).fields : []);
+	const own = (index: number): PubField[] => (bases[index]!.length >= LINKS.own + 4 ? parseBlock(bases[index]!, LINKS.own).fields : []);
+	const link = (index: number, at: number): number => (bases[index]!.length >= at + 4 ? viewOf(bases[index]!).getInt32(at, true) : -1);
 	return labels.map((label, i) => {
 		const { text, end } = itemText(label);
-		const number = label.length >= end + 4 ? -viewOf(label).getInt32(end, true) : 0;
 		return {
-			name: text || STYLE_NAMES[number] || `Style ${number}`,
-			character: resolve(i * 2, new Set([i * 2])),
-			paragraph: resolve(i * 2 + 1, new Set([i * 2 + 1])),
+			label: text,
+			number: label.length >= end + 4 ? -viewOf(label).getInt32(end, true) : 0,
+			character: body(i * 2),
+			paragraph: body(i * 2 + 1),
+			ownCharacter: own(i * 2),
+			ownParagraph: own(i * 2 + 1),
+			base: link(i * 2, LINKS.base),
+			next: link(i * 2, LINKS.next),
 		};
 	});
 }
+export function writeStoredStyles(quill: PubQuill, styles: readonly StoredStyle[]): PubQuill {
+	const old = STYLE_LISTS.map((index) => chunkOf(quill, 'STSH', index)?.data);
+	const sized = (parts: readonly Uint8Array[]): Uint8Array => {
+		const length = parts.reduce((sum, part) => sum + part.length, 2);
+		if (length > 0x1fffe) refusePub('The text style has too many properties');
+		return joinBytes([u16(length / 2), ...parts, u16(0)]);
+	};
+	// Every field takes an even number of bytes, so the size in words is exact.
+	const body = (fields: readonly PubField[]): Uint8Array => sized([encodeBlock(fields)]);
+	const lists = [
+		styles.map(({ label, number }) => joinBytes([u16(label.length), textField(0, label).data!, u32(-number)])),
+		styles.flatMap((style) => [body(style.character), body(style.paragraph)]),
+		styles.flatMap(({ base, next, ownCharacter, ownParagraph }) =>
+			[ownCharacter, ownParagraph].map((fields) => sized([u32(base), u32(next), encodeBlock(fields)])),
+		),
+	];
+	return STYLE_LISTS.reduce((result, index) => withChunk(result, 'STSH', index, writeList(old[index], lists[index]!), 'STSH'), quill);
+}
+const readStyles = (quill: PubQuill): PubTextStyle[] =>
+	readStoredStyles(quill).map((style) => ({ name: styleName(style), character: style.character, paragraph: style.paragraph }));
+
 /** Colour items follow the count, their size in memory and an unused value. */
 const COLOR_HEADER = 12;
 function readColors(data: Uint8Array | undefined): PubField[][] {
@@ -475,11 +518,34 @@ const DEFAULT_LOOK: readonly PubField[] = [
 	longField(CP.size, 12 * EMU, FT.long | QUILL),
 	structField(CP.fonts, [structField(0, [wordField(0, 0)])], FT.struct | QUILL),
 ];
+/** Text without a list. */
+const PLAIN_LIST = (): PubField => structField(PP.list, [longField(0, NO_LIST, FT.long | QUILL), longField(1, 0, FT.long | QUILL), longField(2, 0, FT.long | QUILL)], FT.struct | QUILL);
+const NEUTRAL_LONGS: ReadonlyMap<number, number> = new Map([
+	[CP.size, 12 * EMU], [CP.position, 0], [CP.kerning, 0], [CP.tracking, 1000], [CP.scaling, 1000], [CP.script, 0], [CP.underline, 0],
+]);
+const NEUTRAL_PARAGRAPH: ReadonlyMap<number, number> = new Map([
+	[PP.alignment, 0], [PP.firstLine, 0], [PP.left, 0], [PP.right, 0], [PP.before, 0], [PP.after, 0], [PP.direction, 0], [PP.listIndent, 0],
+	[PP.lineSpacing, LINE_UNIT | SPACING.multiple],
+]);
+const withValue = (field: PubField, value: number): PubField => ({ ...field, data: field.data!.length === 2 ? u16(value) : u32(value) });
+const isSwitch = (field: PubField): boolean => (field.type & ~QUILL) === FT.true;
+/** A field that takes back what a base style states; undefined for one this model does not know. */
+export function neutralField(field: PubField, kind: 'character' | 'paragraph'): PubField | undefined {
+	if (isSwitch(field)) return { ...field, type: FT.none | QUILL };
+	const value = (kind === 'character' ? NEUTRAL_LONGS : NEUTRAL_PARAGRAPH).get(field.id);
+	if (value !== undefined && field.data) return withValue(field, value);
+	if (kind === 'paragraph') return field.id === PP.list ? PLAIN_LIST() : undefined;
+	const zero = (item: PubField): PubField => (item.fields ? { ...item, fields: item.fields.map(zero) } : item.data ? withValue(item, 0) : item);
+	if (field.id === CP.fonts || field.id === CP.color || field.id === CP.underlineColor) return zero(field);
+	return field.id === CP.fill ? { ...field, fields: field.fields!.map((item) => (item.id === 1 ? withValue(item, 0) : item)) } : undefined;
+}
+/** Character properties of a style, down to what holds when nothing states them. */
+export const styleCharacters = (character: readonly PubField[]): readonly PubField[] => mergeFields(DEFAULT_LOOK, character);
 export const effectiveCharacters = (
 	run: readonly PubField[],
 	paragraph: readonly PubField[],
 	tables: TextTables,
-): readonly PubField[] => mergeFields(mergeFields(DEFAULT_LOOK, tables.styles[styleIndexOf(paragraph)]?.character ?? []), run);
+): readonly PubField[] => mergeFields(styleCharacters(tables.styles[styleIndexOf(paragraph)]?.character ?? []), run);
 export const effectiveParagraph = (paragraph: readonly PubField[], tables: TextTables): readonly PubField[] =>
 	mergeFields(tables.styles[styleIndexOf(paragraph)]?.paragraph ?? [], paragraph);
 

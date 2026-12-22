@@ -2,14 +2,14 @@
 
 *PUB · PUBLISHER*
 
-`parsePub` opens a publication in the format of Publisher 2002 and later as an editable `PubDocument`: pages, shapes, text, tables and pictures. `readPublisher98` reads files saved as Publisher 98 or 2000, and `replacePublisher98Text` changes their text.
+`parsePub` opens a publication in the format of Publisher 2002 and later as an editable `PubDocument`: pages, shapes, text, tables and pictures. `createPub` makes a new one. `upgradePublisher98` converts a file saved as Publisher 98 or 2000, `readPublisher98` reads such a file as plain data, and `replacePublisher98Text` changes its text.
 
 ## Read a publication
 
 Positions and sizes are in points from the top left corner of the page, before rotation. Page and shape numbers count from 0; an `id` stays the same until the object is deleted.
 
 ```ts
-import { inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError } from '@christophervr/ole2';
+import { createPub, inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, upgradePublisher98 } from '@christophervr/ole2';
 
 const publication = parsePub(pubBytes);
 const { width, height } = publication.pageSize;
@@ -74,7 +74,87 @@ try {
 }
 ```
 
+## Page setup and master pages
+
+```ts
+publication.setPageSize({ width: 595, height: 842 });
+publication.orientation = 'landscape';
+
+const master = publication.addMasterPage({ abbreviation: 'Z', name: 'Chapter' });
+master.setBackground({ color: { scheme: 1 } });
+const footer = master.addTextBox({ x: 40, y: 540, width: 200, height: 24 }, 'Page ');
+footer.text.insertField(5, { kind: 'pageNumber' });
+page.setMaster(master);
+
+const copy = page.duplicate();
+copy.move(0);
+```
+
+- Changing the page size keeps the distance of every shape from the centre of the page, as Publisher does.
+- `insertField` adds a page number (of the current, next or previous page) or a date. Publisher writes the current date when it opens the file. `text.fields` lists the fields.
+- A master page made with `twoPages: true` has a left and a right half. Deleting a master page gives its pages another one.
+- `page.removeBackground()` and `page.ignoreMaster` undo what a page or its master shows.
+
+## Linked frames, styles and colours
+
+```ts
+const next = page.addTextBox({ x: 300, y: 72, width: 200, height: 40 });
+const start = page.shapes[0];
+start.linkTo(next);
+
+const quote = publication.addTextStyle('Quote', {
+  basedOn: 'Normal',
+  character: { italic: true, color: { scheme: 1 } },
+  paragraph: { alignment: 'center' },
+});
+quote.change({ character: { fontSizePoints: 14 } });
+start.text.formatParagraphs({ styleName: 'Quote' });
+
+publication.setColorScheme([undefined, '1F4E79'], 'Sea');
+```
+
+- `linkTo` lets the text continue in an empty frame, and `unlink()` ends the chain at a frame.
+- `publication.textStyles` lists the names, and `publication.textStyle(name)` returns a style to read, change, rename or delete. Built-in styles keep their names.
+- A colour is `{ rgb }` or `{ scheme }` with a slot from 0 to 7. Slots given as `undefined` keep their colour, and everything that uses a slot follows it.
+
+## Merged cells and groups
+
+```ts
+grid.table.mergeCells({ row: 0, column: 0, rowSpan: 1, columnSpan: 2 });
+grid.table.cell(1, 1).diagonal = 'down';
+grid.table.insertColumn(1);
+
+const pair = page.group([page.shapes[1], page.shapes[2]]);
+pair.rotationDegrees = 30;
+const parts = pair.ungroup();
+```
+
+- Merging joins the texts with a space. `cell.unmerge()` divides a merged cell again. A cell with a diagonal has a second text in `cell.secondText`.
+- Rows and columns can be added and deleted anywhere, also through merged cells.
+- Ungrouping keeps what is seen: the members take over the rotation and flips of the group.
+
+## Create a publication
+
+```ts
+const created = createPub({ width: 500, height: 300, margin: 36, fontName: 'Georgia', fontSizePoints: 12 });
+created.pages[0].addTextBox({ x: 36, y: 36, width: 200, height: 40 }, 'Hello');
+const createdBytes = created.serialize();
+```
+
+Without options the page is US Letter with margins of one inch. The new file has one page, one master page, the styles Normal, Heading 1 to 3, Title and Body Text, and a colour scheme.
+
 ## Publisher 98 and 2000 files
+
+`upgradePublisher98` writes the content into a new publication that can be edited like any other. The old bytes do not change, and `lost` names what the new file does not have or shows differently.
+
+```ts
+const upgrade = upgradePublisher98(pub98Bytes);
+upgrade.document.pages[0].shapes[0].text.text = 'Edited';
+const upgradedBytes = upgrade.document.serialize();
+const lost = upgrade.lost;
+```
+
+Because of these losses `parsePub` does not convert on its own: it refuses the file and names this function, and `parseOle2` opens it as a `CfbDocument` with a diagnostic.
 
 `readPublisher98` returns plain, read-only data, or `undefined` when the file has another format. A damaged file throws `PubFormatError`.
 
@@ -85,7 +165,7 @@ const olderFrames = older?.pages.flatMap((item) => item.shapes).map((shape) => s
 const changed = replacePublisher98Text(pub98Bytes, { storyId: older.stories[0].id, text: 'New footer' });
 ```
 
-It covers pages, shape frames and rotation, solid fills, line width and colour, table grids and cell text, linked frames, and text with character and paragraph formatting. `older.notRead` names what the file may hold beyond that. `replacePublisher98Text` takes a story id and an optional `start` and `end`, returns a new file, and changes nothing but that text; the new text looks like the text it replaces. `parseOle2` opens these files as a `CfbDocument`.
+It covers pages and their masters, the colour scheme, shapes with form, frame, rotation, solid fill, lines and line ends, pictures, tables with cell formatting, linked frames, and text with character and paragraph formatting. `older.notRead` names what the file may hold beyond that. `replacePublisher98Text` takes a story id and an optional `start` and `end`, returns a new file, and changes nothing but that text; the new text looks like the text it replaces.
 
 ## Identify a file
 

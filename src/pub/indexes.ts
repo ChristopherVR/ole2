@@ -22,6 +22,8 @@ import {
 import { SHAPE } from './shape-fields.js';
 
 const STORY_ID = 1;
+/** Number of linked frames, when there is more than one. */
+const FRAME_COUNT = 2;
 const IS_TABLE = 3;
 const LAYOUT_ID = 7;
 /** A float every publication stores twice for a story whose text was never fitted. */
@@ -66,13 +68,18 @@ function indexStories(contents: PubContents, stories: readonly number[], lastLay
 	const tables = new Set<number>();
 	for (const object of contents.objects.values())
 		if (objectType(object) === PO.table) tables.add(numberOf(object.fields, SHAPE.story) ?? 0);
+	const counts = new Map<number, number>();
+	for (const object of contents.objects.values()) {
+		const story = FRAMES.has(objectType(object)) ? numberOf(object.fields, SHAPE.story) : undefined;
+		if (story !== undefined) counts.set(story, (counts.get(story) ?? 0) + 1);
+	}
 	const known = new Map(childrenOf(index.fields, 2).map((item) => [numberOf(item.fields, STORY_ID), item]));
 	let last = [...known.values()].reduce((max, item) => Math.max(max, numberOf(item.fields, LAYOUT_ID) ?? 0), lastLayout);
 	return writeList(
 		contents,
 		index,
-		stories.map(
-			(id) =>
+		stories.map((id) => {
+			const item =
 				known.get(id) ??
 				structField(0, [
 					longField(STORY_ID, id),
@@ -80,8 +87,10 @@ function indexStories(contents: PubContents, stories: readonly number[], lastLay
 					longField(LAYOUT_ID, ++last),
 					{ id: 8, type: 0x58, data: UNFITTED },
 					{ id: 9, type: 0x58, data: UNFITTED },
-				]),
-		),
+				]);
+			const count = counts.get(id) ?? 1;
+			return { ...item, fields: withField(item.fields ?? [], FRAME_COUNT, count > 1 ? wordField(FRAME_COUNT, count) : undefined) };
+		}),
 	);
 }
 

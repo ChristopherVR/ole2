@@ -5,7 +5,8 @@ import type { PubField } from './fields.js';
 import type { PubQuill, QuillRun } from './quill.js';
 import { readCellEnds, readTokens, writeCellEnds, writeTokens, type QuillToken } from './tokens.js';
 
-const cut = (runs: readonly QuillRun[], start: number, end: number, to: number): QuillRun[] => {
+/** The runs of one range, moved so that it starts at `to`. */
+export const cut = (runs: readonly QuillRun[], start: number, end: number, to: number): QuillRun[] => {
 	const found: QuillRun[] = [];
 	let from = 0;
 	for (const run of runs) {
@@ -17,41 +18,53 @@ const cut = (runs: readonly QuillRun[], start: number, end: number, to: number):
 	}
 	return found;
 };
-const lookBefore = (runs: readonly QuillRun[], position: number): readonly PubField[] => runs.find((run) => run.end > position)!.fields;
+const lookAt = (runs: readonly QuillRun[], position: number): readonly PubField[] => runs.find((run) => run.end > position)!.fields;
 
-/**
- * Build the story again from its cells. A number names an old cell, undefined
- * a new empty one, which takes the look of the cell before it.
- */
-export function addTableText(quill: PubQuill, story: number, cells: readonly (number | undefined)[]): PubQuill {
+/** Text of a cell that is written again: old cells joined with spaces, or none for an empty cell. */
+export interface CellText {
+	readonly from: readonly number[];
+	/** Old cell that an empty cell, and the end of joined ones, look like. */
+	readonly look: number;
+}
+/** Build the story of a table again from its cells. */
+export function setTableText(quill: PubQuill, story: number, cells: readonly CellText[]): PubQuill {
 	const { start: base, end: limit } = quill.stories[story]!;
 	const ends = readCellEnds(quill, story) ?? [limit - base - 1];
-	const range = (cell: number): [number, number] => [base + (cell ? ends[cell - 1]! + 1 : 0), base + ends[cell]! + 1];
+	/** Characters of an old cell without its last paragraph mark. */
+	const range = (cell: number): [number, number] => [base + (cell ? ends[cell - 1]! + 1 : 0), base + ends[cell]!];
 	const tokens = readTokens(quill, story);
 	const moved: QuillToken[] = [];
 	const nextEnds: number[] = [];
 	const characters: QuillRun[] = [];
 	const paragraphs: QuillRun[] = [];
-	let text = '';
-	let last = 0;
-	for (const cell of cells) {
-		const at = base + text.length;
-		if (cell === undefined) {
-			const mark = range(last)[1] - 1;
-			text += '\r';
-			characters.push({ end: at + 1, fields: lookBefore(quill.characters, mark) });
-			paragraphs.push({ end: at + 1, fields: lookBefore(quill.paragraphs, mark) });
-		} else {
-			const [from, to] = range(cell);
+	const parts: string[] = [];
+	let length = 0;
+	const push = (value: string): void => void (parts.push(value), (length += value.length));
+	for (const { from, look } of cells) {
+		const filled = from.length > 1 ? from.filter((cell) => range(cell)[1] > range(cell)[0]) : from;
+		filled.forEach((cell, i) => {
+			const [start, end] = range(cell);
+			if (i) {
+				push(' ');
+				characters.push({ end: base + length, fields: characters.at(-1)?.fields ?? lookAt(quill.characters, start) });
+			}
+			const at = base + length;
 			for (const token of tokens?.tokens ?? [])
-				if (base + token.start >= from && base + token.start < to) moved.push({ ...token, start: base + token.start - from + at - base });
-			text += quill.text.slice(from, to);
-			characters.push(...cut(quill.characters, from, to, at));
-			paragraphs.push(...cut(quill.paragraphs, from, to, at));
-			last = cell;
-		}
-		nextEnds.push(text.length - 1);
+				if (base + token.start >= start && base + token.start < end) moved.push({ ...token, start: base + token.start - start + at - base });
+			characters.push(...cut(quill.characters, start, end, at));
+			paragraphs.push(...cut(quill.paragraphs, start, end, at).filter((run) => run.end < at + end - start || quill.text[end - 1] === '\r'));
+			push(quill.text.slice(start, end));
+		});
+		// The mark at the end of a single paragraph looks like that of the first cell.
+		const last = filled.at(-1);
+		const single = filled.every((cell) => !quill.text.slice(...range(cell)).includes('\r'));
+		const mark = range(last === undefined || single ? look : last)[1];
+		push('\r');
+		characters.push({ end: base + length, fields: lookAt(quill.characters, mark) });
+		paragraphs.push({ end: base + length, fields: lookAt(quill.paragraphs, mark) });
+		nextEnds.push(length - 1);
 	}
+	const text = parts.join('');
 	const delta = text.length - (limit - base);
 	const splice = (runs: readonly QuillRun[], own: readonly QuillRun[]): QuillRun[] => [
 		...cut(runs, 0, base, 0),
@@ -68,4 +81,3 @@ export function addTableText(quill: PubQuill, story: number, cells: readonly (nu
 	next = writeCellEnds(next, story, nextEnds);
 	return tokens ? writeTokens(next, story, { ...tokens, tokens: moved }) : next;
 }
-export const removeTableText = (quill: PubQuill, story: number, kept: readonly number[]): PubQuill => addTableText(quill, story, kept);

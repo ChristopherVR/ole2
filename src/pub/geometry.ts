@@ -1,7 +1,8 @@
 /**
  * Shape frames. A shape on a page is stored relative to the centre of the
- * page, one in a group in the coordinates of that group. Frames are given in
- * EMU from the top left corner of the page.
+ * page, one in a group in the coordinates of that group, which may itself be
+ * turned and flipped. Frames are given in EMU from the top left corner of the
+ * page.
  *
  * @module pub/geometry
  */
@@ -24,10 +25,44 @@ const FLIP = { horizontal: 0x40, vertical: 0x80 } as const;
 
 const record = (node: ArtNode, type: number): ArtNode | undefined => node.children?.find((child) => child.type === type);
 
-export const rotationOf = (shape: ArtNode): number => {
-	const turned = (((getProp(shape, PROP.rotation) ?? 0) | 0) / 65536) % 360;
-	return Math.round((turned < 0 ? turned + 360 : turned) * 10000) / 10000;
+/** 0 up to 360. */
+const wrapped = (angle: number): number => Math.round((((angle % 360) + 360) % 360) * 10000) / 10000 % 360;
+/** Rotation as stored: the shape is turned first and flipped afterwards. */
+export const rotationOf = (shape: ArtNode): number => wrapped(((getProp(shape, PROP.rotation) ?? 0) | 0) / 65536);
+
+/** What happens to a shape: it is turned clockwise and then flipped. */
+interface Turn {
+	readonly angle: number;
+	readonly horizontal: boolean;
+	readonly vertical: boolean;
+}
+const UPRIGHT: Turn = { angle: 0, horizontal: false, vertical: false };
+/** A single flip reverses the direction of a turn. */
+const isMirrored = (turn: Turn): boolean => turn.horizontal !== turn.vertical;
+/** The turn of something inside a turned group. */
+const combined = (outer: Turn, inner: Turn): Turn => ({
+	angle: wrapped(inner.angle + (isMirrored(inner) ? -outer.angle : outer.angle)),
+	horizontal: outer.horizontal !== inner.horizontal,
+	vertical: outer.vertical !== inner.vertical,
+});
+/** The turn that gives `total` inside `outer`. */
+const inside = (outer: Turn, total: Turn): Turn => {
+	const flips = { horizontal: outer.horizontal !== total.horizontal, vertical: outer.vertical !== total.vertical };
+	return { ...flips, angle: wrapped(total.angle - (flips.horizontal !== flips.vertical ? -outer.angle : outer.angle)) };
 };
+interface Point {
+	readonly x: number;
+	readonly y: number;
+}
+const turnedPoint = (turn: Turn, { x, y }: Point): Point => {
+	const radians = (turn.angle * Math.PI) / 180;
+	const [sin, cos] = [Math.sin(radians), Math.cos(radians)];
+	return { x: (x * cos - y * sin) * (turn.horizontal ? -1 : 1), y: (x * sin + y * cos) * (turn.vertical ? -1 : 1) };
+};
+const turnedBack = (turn: Turn, point: Point): Point =>
+	turnedPoint({ ...UPRIGHT, angle: -turn.angle }, { x: point.x * (turn.horizontal ? -1 : 1), y: point.y * (turn.vertical ? -1 : 1) });
+const middleOf = (rect: Rect): Point => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
+const around = (middle: Point, width: number, height: number): Rect => ({ x: middle.x - width / 2, y: middle.y - height / 2, width, height });
 /** A shape turned onto its side is stored with width and height exchanged. */
 const isSideways = (angle: number): boolean => (angle >= 45 && angle < 135) || (angle >= 225 && angle < 315);
 const exchanged = (rect: Rect): Rect => ({
@@ -76,36 +111,54 @@ export const groupSpace = (group: ArtNode): Rect | undefined => {
 	return bounds?.data && sides(bounds.data);
 };
 
-const scaled = (rect: Rect, from: Rect, to: Rect): Rect => {
-	const sx = from.width ? to.width / from.width : 1;
-	const sy = from.height ? to.height / from.height : 1;
-	return { x: to.x + (rect.x - from.x) * sx, y: to.y + (rect.y - from.y) * sy, width: rect.width * sx, height: rect.height * sy };
-};
 const unturned = (shape: ArtNode, rect: Rect): Rect => (isSideways(rotationOf(shape)) ? exchanged(rect) : rect);
+const turnOf = (shape: ArtNode): Turn => ({ angle: rotationOf(shape), horizontal: isFlipped(shape, 'horizontal'), vertical: isFlipped(shape, 'vertical') });
 
-/**
- * The coordinates a shape is stored in and where they lie on the page. Boxes
- * are scaled as stored, so a side is exchanged only after scaling.
- */
-function placeOf(session: PubSession, found: ShapeRecord): { from: Rect; to: Rect } | undefined {
+/** The coordinates a shape is stored in: where their middle lies on the page, and their scale and turn. */
+interface Space {
+	readonly middle: Point;
+	readonly target: Point;
+	readonly scaleX: number;
+	readonly scaleY: number;
+	readonly turn: Turn;
+}
+/** Boxes are scaled as stored, so sides are exchanged only after scaling. */
+const outOf = (space: Space, stored: Rect): Rect => {
+	const { x, y } = middleOf(stored);
+	const moved = turnedPoint(space.turn, { x: (x - space.middle.x) * space.scaleX, y: (y - space.middle.y) * space.scaleY });
+	return around({ x: space.target.x + moved.x, y: space.target.y + moved.y }, stored.width * space.scaleX, stored.height * space.scaleY);
+};
+const into = (space: Space, rect: Rect): Rect => {
+	const { x, y } = middleOf(rect);
+	const moved = turnedBack(space.turn, { x: x - space.target.x, y: y - space.target.y });
+	const middle = { x: space.middle.x + moved.x / space.scaleX, y: space.middle.y + moved.y / space.scaleY };
+	return around(middle, rect.width / space.scaleX, rect.height / space.scaleY);
+};
+const spaceOf = (group: Rect, frame: Rect, turn: Turn): Space => ({
+	middle: middleOf(group),
+	target: middleOf(frame),
+	scaleX: group.width && frame.width ? frame.width / group.width : 1,
+	scaleY: group.height && frame.height ? frame.height / group.height : 1,
+	turn,
+});
+
+function placeOf(session: PubSession, groups: readonly ArtNode[]): Space | undefined {
 	const { width, height } = session.pageSize;
-	let from: Rect = { x: -width / 2, y: -height / 2, width, height };
-	let to: Rect = { x: 0, y: 0, width, height };
-	for (const group of found.groups) {
+	let space: Space = { middle: { x: 0, y: 0 }, target: { x: width / 2, y: height / 2 }, scaleX: 1, scaleY: 1, turn: UPRIGHT };
+	for (const group of groups) {
 		const holder = group.children![0]!;
-		const space = groupSpace(group);
+		const own = groupSpace(group);
 		const stored = storedRect(holder);
-		if (!space || !stored) return undefined;
-		to = unturned(holder, scaled(stored, from, to));
-		from = space;
+		if (!own || !stored) return undefined;
+		space = spaceOf(own, unturned(holder, outOf(space, stored)), combined(space.turn, turnOf(holder)));
 	}
-	return { from, to };
+	return space;
 }
 /** Unrotated frame on the page. */
 export function frameOf(session: PubSession, found: ShapeRecord): Rect | undefined {
 	const stored = storedRect(found.shape);
-	const place = placeOf(session, found);
-	return stored && place && unturned(found.shape, scaled(stored, place.from, place.to));
+	const place = placeOf(session, found.groups);
+	return stored && place && unturned(found.shape, outOf(place, stored));
 }
 export function checkRect(rect: Rect): Rect {
 	for (const key of ['x', 'y', 'width', 'height'] as const)
@@ -115,19 +168,19 @@ export function checkRect(rect: Rect): Rect {
 }
 export function setFrame(session: PubSession, found: ShapeRecord, frame: Rect): void {
 	checkRect(frame);
-	const place = placeOf(session, found);
+	const place = placeOf(session, found.groups);
 	if (!place || !storedRect(found.shape)) refusePub('The shape has no position');
-	storeRect(found.shape, scaled(unturned(found.shape, frame), place.to, place.from));
-	if (isGroup(found.unit)) return;
-	widenGroups(session, found);
+	storeRect(found.shape, into(place, unturned(found.shape, frame)));
+	widenGroups(found);
 }
-/** A group is as large as its contents. */
-export function widenGroups(session: PubSession, found: ShapeRecord): void {
+/** A group is as large as its contents, which stay where they are. */
+export function widenGroups(found: ShapeRecord): void {
 	for (let depth = found.groups.length - 1; depth >= 0; depth--) {
 		const group = found.groups[depth]!;
-		const from = groupSpace(group);
 		const holder = group.children![0]!;
-		if (!from || rotationOf(holder)) refusePub('A shape in a turned group cannot be moved or resized');
+		const own = groupSpace(group);
+		const old = storedRect(holder);
+		if (!own || !old) refusePub('The group has no position');
 		const boxes = group.children!.slice(1).flatMap((unit) => {
 			const shape = isGroup(unit) ? unit.children![0]! : unit;
 			const rect = storedRect(shape);
@@ -137,10 +190,10 @@ export function widenGroups(session: PubSession, found: ShapeRecord): void {
 		const left = Math.min(...boxes.map((box) => box.x));
 		const top = Math.min(...boxes.map((box) => box.y));
 		const next = fromSides(left, top, Math.max(...boxes.map((box) => box.x + box.width)), Math.max(...boxes.map((box) => box.y + box.height)));
-		const old = storedRect(holder)!;
 		const bounds = [next.x, next.y, next.x + next.width, next.y + next.height].map(Math.round);
+		const space = spaceOf(own, unturned(holder, old), turnOf(holder));
 		record(holder, ART.bounds)!.data = joinBytes(bounds.map(u32));
-		storeRect(holder, scaled(next, from, old));
+		storeRect(holder, unturned(holder, outOf(space, next)));
 	}
 }
 /** Upright box around a turned frame. */
@@ -151,13 +204,26 @@ export function turnedBox(rect: Rect, angle: number): Rect {
 	const height = rect.width * sin + rect.height * cos;
 	return { x: rect.x + (rect.width - width) / 2, y: rect.y + (rect.height - height) / 2, width, height };
 }
+/** Rotation and flips on the page, which those of the groups are part of. */
+export function pageTurn(session: PubSession, found: ShapeRecord): Turn {
+	return combined(placeOf(session, found.groups)?.turn ?? UPRIGHT, turnOf(found.shape));
+}
+/** Clockwise angle the shape is seen at when it is flipped first and turned afterwards, as Publisher shows it. */
+export const shownAngle = (turn: Turn): number => (isMirrored(turn) ? wrapped(-turn.angle) : turn.angle);
+
+/** Give a shape a rotation and flips on the page. Its frame stays. */
+export function setTurn(session: PubSession, found: ShapeRecord, total: Turn, frame = frameOf(session, found)): void {
+	if (!frame) refusePub('The shape has no position');
+	const own = inside(placeOf(session, found.groups)?.turn ?? UPRIGHT, total);
+	setProps(found.shape, new Map([[PROP.rotation, own.angle ? Math.round(own.angle * 65536) : undefined]]));
+	setFlipped(found.shape, 'horizontal', own.horizontal);
+	setFlipped(found.shape, 'vertical', own.vertical);
+	setFrame(session, found, frame);
+}
 export function setRotation(session: PubSession, found: ShapeRecord, angle: number): void {
 	if (!Number.isFinite(angle) || Math.abs(angle) > 32767) refusePub('Rotation must be a finite angle');
-	const frame = frameOf(session, found);
-	if (!frame) refusePub('The shape has no position');
-	const turned = ((angle % 360) + 360) % 360;
-	setProps(found.shape, new Map([[PROP.rotation, turned ? Math.round(turned * 65536) : undefined]]));
-	setFrame(session, found, frame);
+	const old = pageTurn(session, found);
+	setTurn(session, found, { ...old, angle: wrapped(isMirrored(old) ? -angle : angle) });
 }
 
 const infoOf = (shape: ArtNode): ArtNode => {
@@ -167,9 +233,8 @@ const infoOf = (shape: ArtNode): ArtNode => {
 };
 export const shapeFlags = (shape: ArtNode): number => viewOf(infoOf(shape).data!).getUint32(4, true);
 export const shapeType = (shape: ArtNode): number => infoOf(shape).instance;
-export const isFlipped = (shape: ArtNode, axis: keyof typeof FLIP): boolean => (shapeFlags(shape) & FLIP[axis]) !== 0;
-export function setFlipped(shape: ArtNode, axis: keyof typeof FLIP, on: boolean): void {
-	if (typeof on !== 'boolean') refusePub('Flip must be true or false');
+const isFlipped = (shape: ArtNode, axis: keyof typeof FLIP): boolean => (shapeFlags(shape) & FLIP[axis]) !== 0;
+function setFlipped(shape: ArtNode, axis: keyof typeof FLIP, on: boolean): void {
 	const info = infoOf(shape);
 	const data = new Uint8Array(info.data!);
 	const flags = viewOf(data).getUint32(4, true);

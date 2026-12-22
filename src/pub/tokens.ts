@@ -91,6 +91,12 @@ export function writeTokens(quill: PubQuill, story: number, table: TokenTable | 
 }
 
 export type PubFieldKind = 'pageNumber' | 'date' | 'other';
+export const TOKEN_KIND = { pageNumber: -5, date: 6 } as const;
+export const fieldToken = (kind: number, length: number): PubField[] => [
+	longField(TOKEN.family, 0, 0x22),
+	longField(TOKEN.length, length, 0x22),
+	longField(TOKEN.kind, kind, 0x22),
+];
 export const tokenKind = (token: QuillToken): number => (numberOf(token.fields, TOKEN.kind) ?? 0) | 0;
 export const isLink = (token: QuillToken): boolean => numberOf(token.fields, TOKEN.family) === LINK;
 export const linkFields = (kind: number, length: number): PubField[] => [
@@ -111,6 +117,7 @@ export function readCellEnds(quill: PubQuill, story: number): number[] | undefin
 	return [...positions.slice(0, -1), length - 1];
 }
 export function writeCellEnds(quill: PubQuill, story: number, ends: readonly number[]): PubQuill {
+	if (ends.length < 2) return withChunk(quill, 'TCD', story, undefined);
 	const chunk = chunkOf(quill, 'TCD', story);
 	const { size, flags, rest } = chunk ? readTable(chunk.data) : { size: 0, flags: 0xff00, rest: new Uint8Array() };
 	const data = writeTable({ size, flags, rest, positions: [...ends.slice(0, -1), ends.at(-1)! + 1] });

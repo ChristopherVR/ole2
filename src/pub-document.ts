@@ -1,21 +1,29 @@
 /** Editable model of Publisher 2002 and later publications (.pub). */
 
 import { PptEditRefusal } from './ppt/edit/text-body.js';
-import { addPage } from './pub/edit-shapes.js';
+import { addMaster, addPage, setPageSize, type PubMasterOptions } from './pub/edit-pages.js';
+import { addStyle, type PubStyleChange } from './pub/edit-styles.js';
+import { colorSchemeName, setColorScheme } from './pub/edit-scheme.js';
 import { frameOf } from './pub/geometry.js';
 import { numberOf, PubFormatError } from './pub/fields.js';
 import { PubPage, PubShape } from './pub/model.js';
 import { refusePub } from './pub/refusal.js';
 import { PubSession } from './pub/session.js';
 import { SHAPE } from './pub/shape-fields.js';
+import { PubTextStyle } from './pub/style-model.js';
 import { PubText, type PubHost } from './pub/text-model.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 
 export { PubPage, PubShape } from './pub/model.js';
 export type * from './pub/model.js';
 export { PubTable, PubTableCell, type PubBorder, type PubCellSide } from './pub/table-model.js';
+export type { PubCellDiagonal, PubCellRange } from './pub/edit-table.js';
 export { PubText, type PubLink, type PubParagraph, type PubTextField, type PubTextRun } from './pub/text-model.js';
 export type { PubLinkTarget } from './pub/edit-text.js';
+export type { PubDatePattern, PubNewField, PubPageNumberOf } from './pub/edit-fields.js';
+export { PubTextStyle } from './pub/style-model.js';
+export type { PubStyleChange } from './pub/edit-styles.js';
+export type { PubMasterOptions } from './pub/edit-pages.js';
 export type { PubPageKind } from './pub/session.js';
 export type {
 	PubAlignment, PubCharacterChange, PubCharacterFormat, PubColor, PubLineSpacing, PubList, PubListSeparator, PubListStyle,
@@ -23,8 +31,8 @@ export type {
 } from './pub/text-format.js';
 
 const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
-	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'document-properties']),
-	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'document-properties']),
+	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'document-properties']),
+	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'document-properties']),
 	limitations: Object.freeze([]),
 });
 /** Object kinds that are listed because this model does not interpret them. */
@@ -68,6 +76,24 @@ export class PubDocument extends Ole2DocumentBase {
 		const { width, height } = this.#session.pageSize;
 		return Object.freeze({ width: width / 12700, height: height / 12700 });
 	}
+	/**
+	 * Change the size of every page. Shapes keep their distance from the centre
+	 * of the page, as they do in Publisher.
+	 */
+	setPageSize(change: { readonly width?: number; readonly height?: number }): void {
+		const { width, height } = { ...this.pageSize, ...change };
+		if (!Number.isFinite(width) || !Number.isFinite(height)) refusePub('Width and height must be finite numbers');
+		this.#edit((session) => setPageSize(session, Math.round(width * 12700), Math.round(height * 12700)));
+	}
+	/** `landscape` when the pages are wider than high. Setting it exchanges width and height. */
+	get orientation(): 'portrait' | 'landscape' {
+		return this.pageSize.width > this.pageSize.height ? 'landscape' : 'portrait';
+	}
+	set orientation(value: 'portrait' | 'landscape') {
+		if (value !== 'portrait' && value !== 'landscape') refusePub('Orientation must be portrait or landscape');
+		const { width, height } = this.pageSize;
+		if (value !== this.orientation) this.setPageSize({ width: height, height: width });
+	}
 	#pages(kind: 'page' | 'master'): readonly PubPage[] {
 		return Object.freeze(this.#session.pages.filter((page) => page.kind === kind).map((page) => new PubPage(this.#host, page.handle)));
 	}
@@ -104,9 +130,33 @@ export class PubDocument extends Ole2DocumentBase {
 	get textStyles(): readonly string[] {
 		return Object.freeze(this.#session.tables.styles.map((style) => style.name));
 	}
+	textStyle(name: string): PubTextStyle | undefined {
+		return this.textStyles.includes(name) ? new PubTextStyle(this.#host, name) : undefined;
+	}
+	/**
+	 * Add a text style. It starts out like the style it is based on, or like the
+	 * first style, `Normal`; apply it with `formatParagraphs({ styleName })`.
+	 */
+	addTextStyle(name: string, options: PubStyleChange = {}): PubTextStyle {
+		this.#edit((session) => {
+			session.quill = addStyle(session.quill, name, options, session.scheme);
+		});
+		return new PubTextStyle(this.#host, name);
+	}
 	/** RRGGBB colours that `scheme` numbers refer to. */
 	get colorScheme(): readonly string[] {
 		return Object.freeze(this.#session.scheme.slice(0, 8).map((color) => color ?? '000000'));
+	}
+	/** Name of the colour scheme. */
+	get colorSchemeName(): string | undefined {
+		return colorSchemeName(this.#session);
+	}
+	/**
+	 * Change colours of the scheme by their position; everything that uses a
+	 * scheme colour follows. Leave out or pass undefined for colours that stay.
+	 */
+	setColorScheme(colors: readonly (string | undefined)[], name = 'Custom'): void {
+		this.#edit((session) => setColorScheme(session, colors, name));
 	}
 	/** Objects that are kept as they are and cannot be read. */
 	get unsupportedObjects(): readonly PubUnsupportedObject[] {
@@ -126,6 +176,13 @@ export class PubDocument extends Ole2DocumentBase {
 		const master = options.master;
 		if (master && !this.masterPages.some((page) => page.id === master.id)) refusePub('The master page does not belong to this publication');
 		return new PubPage(this.#host, this.#edit((session) => addPage(session, after.id, master?.id)));
+	}
+	/**
+	 * Add an empty master page. It gets the layout guides of the first one; put
+	 * shapes on it and show it with `page.setMaster()`.
+	 */
+	addMasterPage(options: PubMasterOptions = {}): PubPage {
+		return new PubPage(this.#host, this.#edit((session) => addMaster(session, options)));
 	}
 }
 

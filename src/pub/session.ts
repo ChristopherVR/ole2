@@ -10,7 +10,7 @@ import type { EditSession } from '../ppt/edit/session.js';
 import { container } from '../ppt/edit/record-node.js';
 import { buildCompoundFile, listCompoundFile } from '../ole2-tree-write.js';
 import { childHandles, encodeContents, objectFields, objectOwner, objectType, parseContents, PO, type PubContents, type PubObject } from './contents.js';
-import { ART, clientFields, encodeEscher, PAGE_DRAWING, parseEscher, stampClientRecords, type ArtNode, type PubEscher } from './escher.js';
+import { ART, BACKGROUND_DRAWING, clientFields, encodeEscher, PAGE_DRAWING, parseEscher, stampClientRecords, type ArtNode, type PubEscher } from './escher.js';
 import { childrenOf, fieldOf, isTrue, numberOf, PubFormatError, textOf, type PubField } from './fields.js';
 import { decodeColor, readTextTables, type TextTables } from './text-format.js';
 import { syncIndexes } from './indexes.js';
@@ -27,11 +27,13 @@ const PATHS = {
 } as const;
 
 /** Fields of the objects in the Contents stream. */
-export const DOC = { pages: 2, size: 0x12, scheme: 0x22, printing: 3, pageCount: 0x23 } as const;
+export const DOC = { pages: 2, size: 0x12, scheme: 0x22, printing: 3, pageCount: 0x23, masterCount: 0x2d } as const;
 export const PAGE = {
-	count: 1, shapes: 2, guides: 3, place: 6, ignoreMaster: 7, web: 9, background: 0x0a, form: 0x0b, master: 0x0d,
-	abbreviation: 0x0e, description: 0x0f, role: 0x10,
+	count: 1, shapes: 2, guides: 3, centre: 5, place: 6, ignoreMaster: 7, web: 9, background: 0x0a, form: 0x0b, master: 0x0d,
+	abbreviation: 0x0e, description: 0x0f, role: 0x10, scratchCentre: 0x11,
 } as const;
+/** What a page is; the halves of a two-page master have roles of their own. */
+export const PAGE_ROLE = { left: 0, right: 1, master: 3, page: 5 } as const;
 const INTERNAL_PAGES = 4;
 export type PubPageKind = 'page' | 'master' | 'other';
 export interface PageRecord {
@@ -158,10 +160,27 @@ export class PubSession {
 
 	/** Container of the shapes on all pages. */
 	get canvas(): ArtNode {
-		const drawing = this.escher.drawings.find((item) => item.number === PAGE_DRAWING);
+		return this.canvasOf(PAGE_DRAWING);
+	}
+	canvasOf(number: number): ArtNode {
+		const drawing = this.escher.drawings.find((item) => item.number === number);
 		const canvas = drawing && childOf(drawing.node, ART.shapes);
 		if (!canvas) throw new PubFormatError('Publisher page drawing is missing');
 		return canvas;
+	}
+	/** Shape records of the page backgrounds by object number. */
+	get backgrounds(): ReadonlyMap<number, ArtNode> {
+		if (!this.escher.drawings.some((item) => item.number === BACKGROUND_DRAWING)) return new Map();
+		return new Map(
+			this.canvasOf(BACKGROUND_DRAWING).children!.flatMap((shape) => {
+				const handle = shape.type === ART.shape ? handleOf(shape) : undefined;
+				return handle === undefined ? [] : [[handle, shape] as const];
+			}),
+		);
+	}
+	backgroundOf(page: number): ArtNode | undefined {
+		const handle = numberOf(this.fields(page), PAGE.background);
+		return handle === undefined ? undefined : this.backgrounds.get(handle);
 	}
 	/** Shapes by object number, back to front. */
 	get shapes(): ReadonlyMap<number, ShapeRecord> {
@@ -194,11 +213,7 @@ export class PubSession {
 	}
 	/** Shapes directly on a page or in a group, back to front. */
 	shapesOf(owner: number): ShapeRecord[] {
-		return [...this.shapes.values()].filter((shape) => objectOwner(this.object(shape.handle)) === owner && !this.isBackground(shape.handle, owner));
-	}
-	isBackground(handle: number, owner: number): boolean {
-		const object = this.contents.objects.get(owner);
-		return object?.fields !== undefined && objectType(object) === PO.page && numberOf(object.fields, PAGE.background) === handle;
+		return [...this.shapes.values()].filter((shape) => objectOwner(this.object(shape.handle)) === owner);
 	}
 
 	/** Handles of the shapes that show a story, in reading order. */

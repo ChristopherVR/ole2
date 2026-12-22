@@ -5,8 +5,9 @@
  * @module pub/edit-text
  */
 
-import { FT, longField, numberOf, QUILL, u16, viewOf, joinBytes, type PubField } from './fields.js';
+import { FT, longField, QUILL, u16, viewOf, joinBytes, wordField, type PubField } from './fields.js';
 import type { PubQuill, QuillRun } from './quill.js';
+import { cut } from './edit-table-text.js';
 import { refusePub } from './refusal.js';
 import {
 	applyChanges,
@@ -43,11 +44,17 @@ export function checkRange(range: TextRange, length: number): TextRange {
 }
 
 const runAt = (runs: readonly QuillRun[], position: number): QuillRun => runs.find((run) => run.end > position) ?? runs.at(-1)!;
-/** Properties that belong to the placeholder of a field, not to its look. */
+/** The mark of a placeholder has the same number as the empty field every run starts with. */
+const isPlaceholder = (field: PubField): boolean => field.id === CP.special && (field.type & ~QUILL) === FT.short;
+/** Without the properties that belong to the placeholder of a field, not to its look. */
 const plainRun = (fields: readonly PubField[]): readonly PubField[] =>
-	numberOf(fields, CP.special) === undefined
-		? fields
-		: applyChanges([], new Map(fields.filter((field) => field.id !== CP.special && field.id !== CP.fieldMark).map((field) => [field.id, field])));
+	fields.some(isPlaceholder) ? fields.filter((field) => !isPlaceholder(field) && field.id !== CP.fieldMark) : fields;
+/** The look of a run as the placeholder of a field. */
+export const placeholderRun = (fields: readonly PubField[], mark: number): PubField[] => {
+	const [lead, ...rest] = applyChanges(plainRun(fields), new Map([[CP.fieldMark, longField(CP.fieldMark, mark, FT.long | QUILL)]]));
+	return [lead!, wordField(CP.special, SPECIAL, FT.short | QUILL), ...rest];
+};
+const SPECIAL = 5;
 
 /** Replace part of a run list and shift what follows. */
 function spliceRuns(runs: readonly QuillRun[], start: number, end: number, inserted: readonly QuillRun[], delta: number): QuillRun[] {
@@ -130,7 +137,7 @@ function spliceParagraphs(
 	return spliceRuns(quill.paragraphs, base, limit, own, delta);
 }
 
-function formatRuns(runs: readonly QuillRun[], start: number, end: number, format: (fields: readonly PubField[]) => PubField[]): QuillRun[] {
+export function formatRuns(runs: readonly QuillRun[], start: number, end: number, format: (fields: readonly PubField[]) => PubField[]): QuillRun[] {
 	const next: QuillRun[] = [];
 	let from = 0;
 	for (const run of runs) {
@@ -186,7 +193,8 @@ export function formatStoryParagraphs(
 
 export type PubLinkTarget = { readonly url: string } | { readonly pageId: number };
 export const LINK_KIND = { url: 1, page: 3 } as const;
-const stored = (text: string): Uint8Array => {
+/** A string as the string lists hold it. */
+export const stored = (text: string): Uint8Array => {
 	const data = new Uint8Array(text.length * 2);
 	for (let i = 0; i < text.length; i++) viewOf(data).setUint16(i * 2, text.charCodeAt(i), true);
 	return joinBytes([u16(text.length), data]);
@@ -260,10 +268,30 @@ export function addStory(quill: PubQuill, texts: readonly string[], languageId =
 	}
 	return { quill: next, id };
 }
+/** Append a copy of a story with its formatting, links, fields and table cells. */
+export function copyStory(quill: PubQuill, index: number): { quill: PubQuill; id: number } {
+	const id = Math.max(quill.lastStoryId, ...quill.stories.map((story) => story.id), 1) + 1;
+	const { start, end } = quill.stories[index]!;
+	const base = quill.text.length;
+	if (base + end - start > MAX_TEXT) refusePub('Text is too long');
+	const story = quill.stories.length;
+	let next: PubQuill = withoutLayout({
+		...quill,
+		text: quill.text + quill.text.slice(start, end),
+		lastStoryId: id,
+		stories: [...quill.stories, { id, start: base, end: base + end - start, fields: [] }],
+		paragraphs: [...quill.paragraphs, ...cut(quill.paragraphs, start, end, base)],
+		characters: [...quill.characters, ...cut(quill.characters, start, end, base)],
+	});
+	const cells = readCellEnds(quill, index);
+	if (cells) next = writeCellEnds(next, story, cells);
+	const tokens = readTokens(quill, index);
+	return { quill: tokens ? writeTokens(next, story, tokens) : next, id };
+}
 export function deleteStory(quill: PubQuill, index: number): PubQuill {
 	const story = quill.stories[index]!;
 	const size = story.end - story.start;
-	const cut = (runs: readonly QuillRun[]): QuillRun[] => spliceRuns(runs, story.start, story.end, [], -size);
+	const without = (runs: readonly QuillRun[]): QuillRun[] => spliceRuns(runs, story.start, story.end, [], -size);
 	const stories = quill.stories.flatMap((item, i) => {
 		if (i === index) return [];
 		// The first record states the values that the others inherit.
@@ -280,7 +308,7 @@ export function deleteStory(quill: PubQuill, index: number): PubQuill {
 		chunks,
 		stories,
 		text: quill.text.slice(0, story.start) + quill.text.slice(story.end),
-		paragraphs: cut(quill.paragraphs),
-		characters: cut(quill.characters),
+		paragraphs: without(quill.paragraphs),
+		characters: without(quill.characters),
 	});
 }
