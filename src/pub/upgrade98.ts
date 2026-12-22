@@ -60,14 +60,14 @@ class Upgrade {
 	page(handle: number): PubPage {
 		return new PubPage(this.#host, handle);
 	}
-	shapes(page: Pub98Page, handle: number, shift = 0): void {
-		for (const shape of page.shapes) this.#add(shape, handle, shift);
+	shapes(page: Pub98Page, handle: number): void {
+		for (const shape of page.shapes) this.#add(shape, handle);
 	}
 	/** Add a shape with everything known about it; undefined when it has no counterpart. */
-	#add(old: Pub98Shape, page: number, shift: number): PubShape | undefined {
+	#add(old: Pub98Shape, page: number): PubShape | undefined {
 		for (const item of old.notRead) if (NOT_READ[item]) this.lost.add(NOT_READ[item]);
-		const frame = { ...old.frame, x: old.frame.x + shift, width: Math.max(old.frame.width, 0), height: Math.max(old.frame.height, 0) };
-		if (old.type === 'group') return this.#group(old, page, shift);
+		const frame = { ...old.frame, width: Math.max(old.frame.width, 0), height: Math.max(old.frame.height, 0) };
+		if (old.type === 'group') return this.#group(old, page);
 		const handle = this.#make(old, page, frame);
 		if (handle === undefined) return undefined;
 		const shape = new PubShape(this.#host, handle);
@@ -251,15 +251,15 @@ class Upgrade {
 	 * Shapes of a turned group are stored as they are seen. They are turned back
 	 * before they are grouped, and the group then turns them again.
 	 */
-	#group(old: Pub98Shape, page: number, shift: number): PubShape | undefined {
-		const members = old.children.flatMap((child) => this.#add(child, page, shift) ?? []);
+	#group(old: Pub98Shape, page: number): PubShape | undefined {
+		const members = old.children.flatMap((child) => this.#add(child, page) ?? []);
 		const taken = members.filter((shape) => shape.type !== 'table');
 		if (taken.length !== members.length) this.lost.add('tables in groups, now beside them');
 		if (taken.length < 2) return taken[0];
 		const angle = old.rotationDegrees;
 		const seen = taken[0]!.frame;
 		if (angle) {
-			const [x, y] = [old.frame.x + shift + old.frame.width / 2, old.frame.y + old.frame.height / 2];
+			const [x, y] = [old.frame.x + old.frame.width / 2, old.frame.y + old.frame.height / 2];
 			const radians = (-angle * Math.PI) / 180;
 			for (const shape of taken) {
 				const { frame } = shape;
@@ -345,9 +345,8 @@ function addPages(upgrade: Upgrade, publication: Pub98Publication): void {
 		const known = session.pages.filter((page) => page.kind === 'master').map((page) => page.handle);
 		const right = known[known.indexOf(left) + 1]!;
 		pair = left;
-		const half = publication.pageSize.width / 2;
-		upgrade.shapes(masters[0]!, left, half);
-		upgrade.shapes(masters[1]!, right, -half);
+		upgrade.shapes(masters[0]!, left);
+		upgrade.shapes(masters[1]!, right);
 		handles.set(masters[0]!.id, left).set(masters[1]!.id, right);
 	} else
 		masters.forEach((master, i) => {

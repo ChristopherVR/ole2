@@ -68,6 +68,7 @@ export class PubSession {
 	nodes: CompoundFileNode[];
 	readonly #options: ReturnType<typeof listCompoundFile>['options'];
 	#shapes: ReadonlyMap<number, ShapeRecord> | undefined;
+	#pages: { contents: PubContents; pages: readonly PageRecord[] } | undefined;
 	#tables: { quill: PubQuill; contents: PubContents; tables: TextTables } | undefined;
 
 	constructor(bytes: Uint8Array) {
@@ -128,16 +129,20 @@ export class PubSession {
 		return { width, height };
 	}
 	/** Master pages, which have layout guides, come first, then the pages, then four pages Publisher uses itself. */
-	get pages(): PageRecord[] {
+	get pages(): readonly PageRecord[] {
+		if (this.#pages?.contents !== this.contents) this.#pages = { contents: this.contents, pages: this.#readPages() };
+		return this.#pages.pages;
+	}
+	#readPages(): PageRecord[] {
 		const pages = childHandles(objectFields(this.document), DOC.pages).map((handle) => {
 			const fields = this.fields(handle);
 			return { handle, fields, master: fieldOf(fields, PAGE.guides) !== undefined };
 		});
-		const own = pages.filter((page) => !page.master).slice(0, -INTERNAL_PAGES);
+		const own = new Set(pages.filter((page) => !page.master).slice(0, -INTERNAL_PAGES).map((page) => page.handle));
 		return pages.map(({ handle, fields, master }) => ({
 			handle,
 			fields,
-			kind: master ? 'master' : own.some((page) => page.handle === handle) ? 'page' : 'other',
+			kind: master ? 'master' : own.has(handle) ? 'page' : 'other',
 		}));
 	}
 	page(handle: number): PageRecord {

@@ -16,7 +16,7 @@ import { editObjects, childHandles, isGroupObject, objectOwner, objectType, PO, 
 import { ART, clientFields, clientRecord, PAGE_DRAWING, type ArtNode } from './escher.js';
 import { addStory, deleteStory } from './edit-text.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, trueField, u32, viewOf, withField, wordField, type PubField } from './fields.js';
-import { checkRect, frameOf, groupSpace, pageTurn, setFrame, setTurn, turnedBox, widenGroups, type Rect } from './geometry.js';
+import { checkRect, frameOf, groupSpace, originOf, pageTurn, setFrame, setTurn, turnedBox, widenGroups, type Rect } from './geometry.js';
 import { withoutLayout } from './layout.js';
 import { objectReference } from './object-reference.js';
 import { withObjectStorage } from './object-storage.js';
@@ -440,7 +440,7 @@ export function group(session: PubSession, handles: readonly number[]): number {
 	const members = session.shapesOf(owner).filter((shape) => handles.includes(shape.handle));
 	if (members.length !== handles.length) refusePub('The shapes of a group must be on the same page');
 	if (objectType(session.object(owner)) !== PO.page) refusePub('Shapes inside a group cannot be grouped again');
-	const { width, height } = session.pageSize;
+	const page = originOf(session, handles[0]!);
 	const boxes = members.map((shape) => {
 		const frame = frameOf(session, shape);
 		if (!frame || objectType(session.object(shape.handle)) === PO.table) refusePub('A table cannot be grouped');
@@ -455,7 +455,7 @@ export function group(session: PubSession, handles: readonly number[]): number {
 		height: Math.max(...boxes.map((box) => box.y + box.height)) - top,
 	};
 	const centre = groupOrigin(session, owner);
-	const space: Rect = { ...frame, x: frame.x - width / 2 + centre.x, y: frame.y - height / 2 + centre.y };
+	const space: Rect = { ...frame, x: frame.x - page.x + centre.x, y: frame.y - page.y + centre.y };
 	const handle = nextHandle(session);
 	const id = newShapeId(session.store.document, drawingSheet(session));
 	const holder = container(ART.shape, [
