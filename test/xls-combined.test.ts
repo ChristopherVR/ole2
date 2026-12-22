@@ -57,6 +57,40 @@ describe('XLS features used together', () => {
 		expect(values(1)).toStrictEqual(['Low', 'High', 'Low', 'High', 'Low', 'High']);
 	});
 
+	it('keeps pivot tables, comment boxes, named rules and links apart in one protected file', () => {
+		const document = createXls({ sheets: ['Data', 'Report'], defaultFont: { name: 'Calibri', size: 11 } });
+		const [data, report] = document.sheets as [XlsSheetNode, XlsSheetNode];
+		const rows = [['Kind', 'Qty', 'Cost'], ['a', 5, 2], ['b', 15, 3], ['a', 25, 4]];
+		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		data.setCell(4, 1, 0);
+		data.cell(4, 1).formula = '=SUM(B2:B4)';
+		data.setComment(0, 0, { text: 'Look', box: { shape: 'ellipse', pattern: 'trellis', line: { width: 2 } } });
+		data.addConditionalFormat([{ firstRow: 1, lastRow: 3, firstCol: 1, lastCol: 1 }], [{ type: 'expression', preset: 'aboveAverage', style: { font: { bold: true } } }]);
+		// The page field adds a drop-down, the picture shares the picture store with the pattern.
+		report.insertPicture(png, { row: 30, col: 0 });
+		report.addPivotTable({
+			name: 'P',
+			row: 4,
+			col: 0,
+			source: { sheet: 'Data', range: { firstRow: 0, lastRow: 3, firstCol: 0, lastCol: 2 } },
+			pages: ['Kind'],
+			rows: ['Qty'],
+			fields: { Qty: { group: { every: 10, start: 0, end: 30 } } },
+			calculatedFields: { Margin: 'Qty-Cost' },
+			values: [{ field: 'Margin' }],
+		});
+		data.setCell(4, 2, 0);
+		data.cell(4, 2).formula = '=GETPIVOTDATA("Margin",Report!A5)';
+		expect(document.recalculate().uncalculated).toStrictEqual([]);
+		expect([1, 2].map((col) => data.cell(4, col).value)).toStrictEqual([45, 36]);
+		data.setComment(0, 0, { box: { pattern: null } });
+		const opened = parseXls(document.serialize({ password: 'secret' }), { password: 'secret' });
+		expect(opened.workbook.sheets).toStrictEqual(document.workbook.sheets);
+		expect(opened.sheets[1]!.pictures).toHaveLength(1);
+		opened.sheets[1]!.refreshPivotTable('P');
+		expect(opened.workbook.sheets[1]!.cells).toStrictEqual(document.workbook.sheets[1]!.cells);
+	});
+
 	it('upgrades a protected Excel 95 workbook and keeps it protected', () => {
 		const password = 'Test-Pass-1';
 		const document = parseXls(encryptOfficeDocument(load('xls/workbook-biff5.xls'), password, { scheme: 'xor' }), { password });

@@ -658,6 +658,8 @@ function oddFirst(c: CalcContext, dates: readonly number[], frequency: number, b
 	needs(at(-count) === first);
 	const part = (from: number, to: number): number => periods(c, at, from, to, basis, frequency);
 	monthEnd(c, maturity, february(c, maturity, 12 / frequency) ? 27 : 28);
+	// The settlement or issue on a 31st gives results in Excel that are off by up to 0.0001.
+	if (basis === 0) for (const date of [settle, issue]) monthEnd(c, date, 30, false);
 	if ((basis === 2 || basis === 3) && frequency > 1 && issue < at(-count - 1)) throw new XlsUncalculated('long-first-period');
 	return { count, first: part(issue, first), ahead: part(settle, first), held: part(issue, settle) };
 }
