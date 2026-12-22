@@ -110,7 +110,7 @@ Options, all optional:
 - `random`: the source of `RAND` and `RANDBETWEEN`.
 - `dateOrder`: `'mdy'`, `'dmy'` or `'ymd'`, for dates written as text, such as `"1/2/2020"`. Excel takes the order from the system's regional settings. Without the option, formulas that need it are not calculated.
 - `currency`: the currency symbol in text and `DOLLAR` (default `$`).
-- `resolver`: returns results of functions that need something outside the workbook: VBA and add-in functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `INFO` and `CELL("filename")`. It gets `{ name, args, sheet, row, col }` and returns a value, rows of values, or `undefined` to leave the stored result. The calculation never loads anything itself, so get the data first.
+- `resolver`: returns results of functions that need something outside the workbook: VBA and add-in functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `FORECAST.ETS`, `INFO` and `CELL("filename")`. It gets `{ name, args, sheet, row, col }` and returns a value, rows of values, or `undefined` to leave the stored result. The calculation never loads anything itself, so get the data first.
 
 Circular references are errors until the workbook allows them, as in Excel. `setIteration` changes that, and `workbook.calculation` shows the settings:
 

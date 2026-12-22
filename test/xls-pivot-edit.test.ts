@@ -106,7 +106,6 @@ describe('changes to pivot tables', () => {
 		const document = create({ rows: ['Month', 'Kind'], values: [{ field: 'Qty' }, { field: 'Price', function: 'max', name: 'Top' }] });
 		// Month names are sorted as months.
 		expect(grid(document, 1, 4)).toEqual([
-			['', '', 'Data', ''],
 			['Month', 'Kind', 'Data', 'Total'],
 			...[
 				['Jan', 'a', 8, 40],
@@ -125,7 +124,7 @@ describe('changes to pivot tables', () => {
 			['Mar Top', '', '', 30],
 			['Total Sum of Qty', '', '', 15],
 			['Total Top', '', '', 50],
-		].map((row, i) => (i ? row : ['', '', '', ''])));
+		]);
 		const report = document.sheets[1]!;
 		report.updatePivotTable('Totals', { rows: ['Month'], columns: ['Kind'], values: [{ field: 'Qty' }] });
 		const expected = [
@@ -181,6 +180,16 @@ describe('changes to pivot tables', () => {
 		expect(show(null)).toEqual([60, 60, 30, 150]);
 		expect(show({ type: 'difference', field: 'Month', item: 'Mar' })).toEqual([30, 30, '', '']);
 		expect(show({ type: 'percentOf', field: 'Month', item: { relative: 'previous' } })).toEqual([1, 1, 0.5, '']);
+		// Excel's own results for combinations without data.
+		const sparse: XlsCellValue[][] = [['R', 'C', 'N'], ['p', 'a', 1], ['p', 'c', 3], ['q', 'b', 4], ['r', 'b', 0], ['r', 'a', 7]];
+		const table = create({ rows: ['R'], columns: ['C'], values: [{ field: 'N', name: 'P', showAs: { type: 'percentOf', field: 'C', item: 'b' } }] }, sparse);
+		const [none, zero] = [{ error: '#NULL!' }, { error: '#DIV/0!' }];
+		expect(grid(table, 1, 6)).toEqual([
+			['p', '', '', '', ''],
+			['q', none, 1, none, ''],
+			['r', zero, zero, none, ''],
+			['Grand Total', 2, 1, 0.75, ''],
+		]);
 		expect(show({ type: 'percentDifference', field: 'Month', item: { relative: 'next' } })).toEqual([0, 1, '', '']);
 		expect(show({ type: 'runningTotal', field: 'Month' })).toEqual([60, 120, 150, '']);
 		expect(show({ type: 'percentOfTotal' })).toEqual([0.4, 0.4, 0.2, 1]);

@@ -51,7 +51,12 @@ export function pivotLookup(editor: XlsWorkbookEditor, streams: PivotStreams): P
 		return cache;
 	};
 	return (tab, row, col, wanted, items) => {
-		const view = tables(tab).find((item) => row >= item.row && row <= item.lastRow && col >= item.col && col <= item.lastCol);
+		const view = tables(tab).find((item) => {
+			if (row >= item.row && row <= item.lastRow && col >= item.col && col <= item.lastCol) return true;
+			// Page fields lie above the table, after an empty row.
+			const top = item.row - 1 - item.pages.length;
+			return item.pages.length > 0 && row >= top && row < item.row - 1 && col >= item.col && col <= item.col + 1;
+		});
 		if (!view) return undefined;
 		const cache = cacheOf(view);
 		const { fields, values } = view;

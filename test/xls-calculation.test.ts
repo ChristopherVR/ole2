@@ -15,13 +15,22 @@ function matches(ours: XlsCellValue | undefined, excel: XlsCellValue): boolean {
 }
 
 describe('formula results recorded from Excel 16', () => {
-	const size = 400;
-	const parts = Array.from({ length: Math.ceil(CASES.length / size) }, (_, part) => part * size);
-	it.each(parts)('calculates like Excel: formulas from %i', (from) => {
+	// Every array formula is an edit of its own, so few of them go in one part.
+	const parts: [from: number, to: number][] = [];
+	let arrays = 0;
+	CASES.forEach(([, , array], i) => {
+		if (!parts.length || i - parts.at(-1)![0] >= 400 || arrays >= 40) {
+			parts.push([i, i]);
+			arrays = 0;
+		}
+		if (array) arrays++;
+		parts.at(-1)![1] = i + 1;
+	});
+	it.each(parts)('calculates like Excel: formulas %i to %i', (from, to) => {
 		const { document, sheet } = calculationWorkbook();
 		// Below the data, where no single column range crosses a formula's row.
 		let row = 100;
-		const placed = CASES.slice(from, from + size).map(([formula, result, array]) => {
+		const placed = CASES.slice(from, to).map(([formula, result, array]) => {
 			const rows = array ? (result as XlsCellValue[][]) : [[result as XlsCellValue]];
 			const item = { formula, rows, array, row };
 			row += rows.length;

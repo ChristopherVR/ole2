@@ -199,10 +199,7 @@ export class PivotLayout {
 				return x === y ? byText(a.item, b.item) : x < y ? -up : up;
 			});
 		} else
-			// Blank items stay last in either order.
-			items.sort((a, b) =>
-				text(a.item) === null ? 1 : text(b.item) === null ? -1 : byText(a.item, b.item) * up,
-			);
+			items.sort((a, b) => byText(a.item, b.item) * up);
 		const moved = new Map(items.map(({ at }, next) => [at, next]));
 		for (const page of this.#view.pages)
 			if (page.field === index && page.item !== ALL_ITEMS) page.item = moved.get(page.item)!;
@@ -286,8 +283,9 @@ export class PivotLayout {
 		const [high, wide] = [view.rowLines.length, view.columnLines.length];
 		if (high * wide > MAX_CELLS) refuse('pivot-table-too-large');
 		const labels = Math.max(1, rows.length);
-		const heads = Math.max(1, columns.length);
-		view.firstHead = view.row + 1 + (columns.length ? 0 : 1);
+		// Several values listed in the rows need no line above the captions.
+		const heads = columns.length || (several ? 0 : 1);
+		view.firstHead = view.row + 1 + (columns.length || several ? 0 : 1);
 		view.firstData = view.row + 1 + heads;
 		view.firstDataCol = view.col + labels;
 		view.lastRow = view.firstData + high - 1;
@@ -358,13 +356,13 @@ export class PivotLayout {
 		const single = values.length > 1 ? null : values[0]!.name;
 		for (let r = 0; r <= heads; r++) {
 			for (let i = 0; i < labels; i++) {
-				const value = r === 0 && i === 0 ? single : r === heads && rows.length ? this.#caption(rows[i]!) : null;
+				const value = r === 0 && i === 0 && heads ? single : r === heads && rows.length ? this.#caption(rows[i]!) : null;
 				const button = value !== null;
 				if (button || (r === 0 && i === 0)) cell(r, col + i, value, { button });
 				else if (r === 0) cell(r, col + i, null, { left: 'auto' });
 				else cell(r, col + i, null, i ? { left: 'none', top: 'none' } : { top: 'white' });
 			}
-			if (r === 0)
+			if (r === 0 && heads)
 				columnLines.forEach((_, i) => {
 					const field = columns[i];
 					if (field !== undefined) cell(0, firstDataCol + i, this.#caption(field), { button: true });
@@ -396,7 +394,7 @@ export class PivotLayout {
 				cell(level + 1, firstDataCol + i, value, { left: inner ? left : 'line', ...(date ? { date } : {}) });
 			} else if (level < (type ? ends : same)) cell(level + 1, firstDataCol + i, null, { left: 'auto' });
 			else cell(level + 1, firstDataCol + i, null, { top: 'none' });
-			last = type ? [] : path;
+			last = type ? path.slice(0, -1) : path;
 			closed = type > 0;
 		});
 	}
@@ -448,7 +446,7 @@ export class PivotLayout {
 					numFmt: values[value]!.numFmt,
 				});
 			});
-			last = type ? [] : path;
+			last = type ? path.slice(0, -1) : path;
 			closed = type > 0;
 		});
 		return out;
@@ -517,7 +515,10 @@ export class PivotLayout {
 		const ratio = (part: Result, whole: Result): XlsCellValue => {
 			if (typeof part === 'object' && part) return part;
 			if (typeof whole === 'object' && whole) return whole;
-			if (part === null && show !== 2) return null;
+			if (show < 5) {
+				if (part === null) return { error: '#NULL!' };
+				if (whole === null) return null;
+			}
 			return whole ? (part ?? 0) / whole : { error: whole === null ? '#NULL!' : '#DIV/0!' };
 		};
 		if (show === 5) return ratio(plain, this.#total(across, value, use));
@@ -525,8 +526,9 @@ export class PivotLayout {
 		if (show === 7) return ratio(plain, this.#total([], value, use));
 		if (show === 8) {
 			const [r, c, t] = [across, down, []].map((filter) => this.#total(filter as [number, number][], value, use));
-			if ([plain, r, c, t].some((item) => typeof item !== 'number')) return null;
-			return ratio((plain as number) * (t as number), (r as number) * (c as number));
+			const error = [plain, r, c, t].find((item) => typeof item === 'object' && item);
+			if (error !== undefined) return error as XlsCellValue;
+			return ratio(((plain ?? 0) as number) * ((t ?? 0) as number), ((r ?? 0) as number) * ((c ?? 0) as number));
 		}
 		const at = all.findIndex(([field]) => field === baseField);
 		if (at < 0) return null;
@@ -544,10 +546,15 @@ export class PivotLayout {
 			}
 			return sum;
 		}
-		const visible = this.#visible(baseField);
+		// Only items that have a line with the same outer and inner items can be compared with.
+		const line = across.some(([field]) => field === baseField) ? across : down;
+		const visible = this.#visible(baseField).filter((item) =>
+			this.#group(line.map((entry) => (entry[0] === baseField ? [baseField, item] : entry))).length,
+		);
 		const step = baseItem === PREVIOUS ? -1 : baseItem === NEXT ? 1 : 0;
 		const target = step ? visible[visible.indexOf(position) + step] : baseItem;
-		if (target === undefined || target === position) return show === 2 && plain !== null ? 1 : null;
+		if (target === undefined) return show === 2 && plain !== null ? 1 : null;
+		if (target === position) return show === 2 && plain !== null ? ratio(plain, plain) : null;
 		if (!visible.includes(target)) return { error: '#N/A' };
 		const base = other(target);
 		if (show === 2) return ratio(plain, base);
@@ -555,7 +562,9 @@ export class PivotLayout {
 		if (typeof base === 'object' && base) return base;
 		const difference = (plain ?? 0) - (base ?? 0);
 		if (show === 1) return difference;
-		return base ? difference / base : { error: base === null ? '#NULL!' : '#DIV/0!' };
+		if (plain === null) return { error: '#NULL!' };
+		if (base === null) return null;
+		return base ? difference / base : { error: '#DIV/0!' };
 	}
 
 	#visible(field: number): number[] {

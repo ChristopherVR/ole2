@@ -598,9 +598,7 @@ def('GETPIVOTDATA', 'rrx?*', (c, value: Operand, table: Operand, ...pairs: Scala
 	const cell = c.calculator.workbook.pivot?.(first, r1, c1, c.text(name), items);
 	if (!cell) throw E.REF;
 	const area = { first, last: first, r1: cell.row, r2: cell.row, c1: cell.col, c2: cell.col };
-	const result = c.scalar(new Reference([area]));
-	if (result === null) throw new XlsUncalculated('empty-pivot-cell');
-	return result;
+	return c.scalar(new Reference([area])) ?? 0;
 });
 const own = (c: CalcContext, operand: Operand | undefined): Area => {
 	const { tab, row, col } = c.place;

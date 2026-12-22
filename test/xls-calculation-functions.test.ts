@@ -14,9 +14,9 @@ describe('GETPIVOTDATA', () => {
 	it('reads the cell of a pivot table that shows a result', () => {
 		const document = createXls();
 		const data = document.sheets[0]!;
-		const rows: XlsCellValue[][] = [['Area', 'Item', 'Units'], ['East', 'Tea', 3], ['West', 'Tea', 4], ['West', 'Milk', 5], ['West', 7, 6]];
+		const rows: XlsCellValue[][] = [['Area', 'Item', 'Units'], ['East', 'Tea', 3], ['West', 'Tea', 4], ['West', 'Milk', 5], ['West', 7, 6], ['North', 'Milk', null]];
 		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
-		const source = { sheet: data.name, range: { firstRow: 0, lastRow: 4, firstCol: 0, lastCol: 2 } };
+		const source = { sheet: data.name, range: { firstRow: 0, lastRow: 5, firstCol: 0, lastCol: 2 } };
 		const sheet = document.addSheet('P');
 		sheet.addPivotTable({ name: 'A', row: 3, col: 0, source, rows: ['Area', 'Item'], values: [{ field: 'Units' }, { field: 'Units', function: 'max' }] });
 		sheet.addPivotTable({ name: 'B', row: 3, col: 6, source, rows: ['Area'], pages: [{ field: 'Item', item: 'Tea' }], values: [{ field: 'Units' }] });
@@ -30,11 +30,13 @@ describe('GETPIVOTDATA', () => {
 			[get('"Max of Units",P!A4,"Area","West"'), 6],
 			// The table shows no total of one item over all areas.
 			[get('"Units",P!A4,"Item","Tea"'), { error: '#REF!' }],
-			[get('"Units",P!A4,"Area","North"'), { error: '#REF!' }],
+			[get('"Units",P!A4,"Area","South"'), { error: '#REF!' }],
 			[get('"Units",P!A1'), { error: '#REF!' }],
 			[get('"Units",P!G4,"Area","West","Item","Tea"'), 4],
 			[get('"Units",P!G4,"Item","Milk"'), { error: '#REF!' }],
 			[get('"Units",P!G4'), 7],
+			[get('"Units",P!H2'), 7],
+			[get('"Units",P!A4,"Area","North"'), 0],
 		];
 		formulas.forEach(([formula], row) => data.setFormula(row, 5, formula));
 		expect(document.recalculate().uncalculated).toEqual([]);
