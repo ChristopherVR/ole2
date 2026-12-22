@@ -49,3 +49,18 @@ export function emfImage(): Uint8Array {
 	words(view, 88, [43, 24, 10, 10, 190, 90, 14, 20, 0, 16, 20], 4);
 	return out;
 }
+
+/** A black and white icon of 32 x 32 pixels. */
+export function iconImage(): Uint8Array {
+	const out = new Uint8Array(326);
+	const view = new DataView(out.buffer);
+	words(view, 2, [1, 1], 2);
+	out.set([32, 32, 2], 6);
+	words(view, 10, [1, 1], 2);
+	words(view, 14, [304, 22, 40, 32, 64], 4);
+	words(view, 34, [1, 1], 2);
+	view.setUint32(42, 256, true);
+	out.set([255, 255, 255], 66);
+	out.fill(0x0f, 70, 198);
+	return out;
+}

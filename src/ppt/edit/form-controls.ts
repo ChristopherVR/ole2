@@ -1,14 +1,15 @@
 /**
  * State of the ActiveX controls of Microsoft Forms ([MS-OFORMS] 2.2). Each
  * stream holds a mask of the properties that differ from their defaults, the
- * short values, the long ones, and then pictures and the font, which are kept
- * as they are.
+ * short values, the long ones, and then pictures and the font.
  *
  * @module ppt/edit/form-controls
  */
 
 import { EmfCanvas, textWidth, type Point } from '../../chart-picture/emf-canvas.js';
 import { ByteWriter } from '../writer/byte-writer.js';
+import { alignOf, changeAlign, changeFont, fontOf, readText, writeText, type PptControlFont, type PptControlTextAlign, type TextState } from './control-font.js';
+import { bitmapOf, type Bitmap, isPreview, pictureOf, storedPictureSize, storeMouseIcon, storePicture } from './control-picture.js';
 import { viewOf } from './record-node.js';
 import { refuse } from './text-body.js';
 import { rgbOf } from './text-styles.js';
@@ -123,6 +124,29 @@ const IMAGE: readonly Field[] = [
 	['mouseIcon', 14, 2],
 ];
 
+/** Where a picture stands and the caption next to it. */
+const POSITIONS = {
+	leftTop: 0x00020000,
+	leftCenter: 0x00050003,
+	leftBottom: 0x00080006,
+	rightTop: 0x00000002,
+	rightCenter: 0x00030005,
+	rightBottom: 0x00060008,
+	aboveLeft: 0x00060000,
+	aboveCenter: 0x00070001,
+	aboveRight: 0x00080002,
+	belowLeft: 0x00000006,
+	belowCenter: 0x00010007,
+	belowRight: 0x00020008,
+	center: 0x00040004,
+} as const;
+const SIZE_MODES = { clip: 0, stretch: 1, zoom: 3 } as const;
+const PICTURE_ALIGN = { topLeft: 0, topRight: 1, center: 2, bottomLeft: 3, bottomRight: 4 } as const;
+export type PptControlPicturePosition = keyof typeof POSITIONS;
+export type PptControlPictureSizeMode = keyof typeof SIZE_MODES;
+export type PptControlPictureAlign = keyof typeof PICTURE_ALIGN;
+const CUSTOM_POINTER = 99;
+
 const ENABLED = 0x2;
 const LOCKED = 0x4;
 const WORD_WRAP = 0x800000;
@@ -159,9 +183,18 @@ export type PptControlType = keyof typeof CLASSES;
 export const pptControlTypes = (): PptControlType[] => Object.keys(CLASSES) as PptControlType[];
 export const isControlType = (type: string): type is PptControlType => Object.hasOwn(CLASSES, type);
 export const controlClass = (type: PptControlType): ControlClass => CLASSES[type];
-/** Kind of control behind a class name such as `Forms.TextBox.1`. */
-export const controlType = (progId: string | undefined): PptControlType | undefined =>
-	pptControlTypes().find((type) => progId === `Forms.${CLASSES[type].name}.1`);
+/** Kind of control behind a class name such as `Forms.TextBox.1`, or behind a class identifier when there is no name. */
+export const controlType = (progId: string | undefined, clsid?: string): PptControlType | undefined =>
+	pptControlTypes().find((type) => (progId === undefined ? clsid === CLASSES[type].clsid : progId === `Forms.${CLASSES[type].name}.1`));
+const SIZES: Partial<Record<PptControlType, readonly [width: number, height: number]>> = {
+	commandButton: [72, 24],
+	listBox: [96, 60],
+	spinButton: [13.5, 27],
+	scrollBar: [13.5, 72],
+	image: [72, 72],
+};
+/** Points a new control takes when nobody says otherwise. */
+export const controlSize = (type: PptControlType): readonly [width: number, height: number] => SIZES[type] ?? [96, 24];
 
 const TEXT_TYPES: readonly PptControlType[] = ['textBox', 'comboBox'];
 const STATE_TYPES: readonly PptControlType[] = ['checkBox', 'optionButton', 'toggleButton'];
@@ -191,8 +224,26 @@ export interface PptControl {
 	/** RRGGBB; undefined for the control's own or a system colour. */
 	readonly textColor?: string;
 	readonly fillColor?: string;
+	/** Font of the text a control shows. */
+	readonly font?: PptControlFont;
+	readonly textAlign?: PptControlTextAlign;
+	/** Picture on a button, label, check box or image: a BMP, JPEG, GIF, ICO, EMF or placeable WMF file. */
+	readonly picture?: Uint8Array;
+	/** Place of the picture next to the caption; undefined for the usual one, above it. */
+	readonly picturePosition?: PptControlPicturePosition;
+	/** How an image control fits its picture, places it and repeats it; undefined for the usual clipped picture in the centre. */
+	readonly pictureSizeMode?: PptControlPictureSizeMode;
+	readonly pictureAlign?: PptControlPictureAlign;
+	readonly pictureTiling?: boolean;
+	/** Mouse pointer above the control: an ICO or CUR file. */
+	readonly mouseIcon?: Uint8Array;
 }
-export type PptControlChange = Partial<Omit<PptControl, 'type'>>;
+/** Pictures may also be PNG files, which are stored as bitmaps. `null` removes a picture, and gives back the usual font. */
+export interface PptControlChange extends Partial<Omit<PptControl, 'type' | 'font' | 'picture' | 'mouseIcon'>> {
+	readonly font?: Partial<PptControlFont> | null;
+	readonly picture?: Uint8Array | null;
+	readonly mouseIcon?: Uint8Array | null;
+}
 
 interface State {
 	values: Map<string, number | string | Uint8Array>;
@@ -284,14 +335,54 @@ function encode(type: PptControlType, { values, rest }: State): Uint8Array {
 	return w.bytes(short.toBytes()).bytes(long.toBytes()).bytes(rest).toBytes();
 }
 
+type PictureName = 'picture' | 'mouseIcon';
+interface Rest {
+	pictures: Map<PictureName, Uint8Array>;
+	text: TextState | undefined;
+	/** The font as it is stored, and bytes that nothing describes. */
+	stored: Uint8Array;
+	tail: Uint8Array;
+}
+/** The parts behind the values; undefined when they are of another form. */
+function splitRest(type: PptControlType, { values, rest }: State): Rest | undefined {
+	const pictures: Rest['pictures'] = new Map();
+	let at = 0;
+	// Pictures stand in the order of their values.
+	for (const [name] of CLASSES[type].fields) {
+		if ((name !== 'picture' && name !== 'mouseIcon') || !values.has(name)) continue;
+		const size = storedPictureSize(rest, at);
+		if (size === undefined) return undefined;
+		pictures.set(name, rest.subarray(at, at + size));
+		at += size;
+	}
+	const text = HAS_FONT(type) ? readText(rest.subarray(at)) : undefined;
+	if (!text && HAS_FONT(type) && at < rest.length) return undefined;
+	const end = at + (text?.size ?? 0);
+	return { pictures, text: text?.state, stored: rest.subarray(at, end), tail: rest.subarray(end) };
+}
+function joinRest(type: PptControlType, { pictures, stored, tail }: Rest): Uint8Array {
+	const w = new ByteWriter();
+	for (const [name] of CLASSES[type].fields) {
+		const picture = pictures.get(name as PictureName);
+		if (picture) w.bytes(picture);
+	}
+	return w.bytes(stored).bytes(tail).toBytes();
+}
+const nameOf = <T extends string>(names: Readonly<Record<T, number>>, value: unknown): T | undefined =>
+	(Object.keys(names) as T[]).find((name) => names[name] === value);
+const valueOf = <T extends string>(names: Readonly<Record<T, number>>, name: unknown, property: string): number =>
+	typeof name === 'string' && Object.hasOwn(names, name) ? names[name as T] : refuse(`Control ${property} must be one of ${Object.keys(names).join(', ')}`);
+
 /** Properties that a kind of control has. */
 function properties(type: PptControlType): ReadonlySet<keyof PptControlChange> {
 	const has = (name: string): boolean => CLASSES[type].fields.some(([field]) => field === name);
 	const text = TEXT_TYPES.includes(type);
 	const state = STATE_TYPES.includes(type);
 	const range = RANGE_TYPES.includes(type);
+	const image = type === 'image';
+	const caption = state || type === 'commandButton' || type === 'label';
 	const all: ReadonlyArray<readonly [keyof PptControlChange, boolean]> = [
-		['caption', state || type === 'commandButton' || type === 'label'],
+		['caption', caption],
 		['text', text],
 		['checked', state],
 		['value', range],
@@ -304,12 +395,26 @@ function properties(type: PptControlType): ReadonlySet<keyof PptControlChange> {
 		['groupName', type === 'checkBox' || type === 'optionButton'],
 		['textColor', has('textColor')],
 		['fillColor', has('fillColor')],
+		['font', HAS_FONT(type)],
+		['textAlign', HAS_FONT(type)],
+		['picture', caption || image],
+		['picturePosition', caption],
+		['pictureSizeMode', image],
+		['pictureAlign', image],
+		['pictureTiling', image],
+		['mouseIcon', true],
 	];
 	return new Set(all.flatMap(([name, own]) => (own ? [name] : [])));
 }
 
 export function readControl(type: PptControlType, data: Uint8Array): PptControl {
-	const { values } = decode(type, data);
+	const state = decode(type, data);
+	const { values } = state;
+	const rest = splitRest(type, state);
+	const file = (name: PictureName): Uint8Array | undefined => {
+		const stored = rest?.pictures.get(name);
+		return stored && pictureOf(stored);
+	};
 	const own = properties(type);
 	const bits = (values.get('bits') as number | undefined) ?? CLASSES[type].bits;
 	const text = (name: string): string => (values.get(name) as string | undefined) ?? '';
@@ -318,13 +423,13 @@ export function readControl(type: PptControlType, data: Uint8Array): PptControl 
 		const value = values.get(name) as number | undefined;
 		return value === undefined || value >= 0x01000000 ? undefined : rgbOf(value);
 	};
-	const state = text('value');
+	const content = text('value');
 	const maxLength = number('maxLength', 0);
 	const result: PptControl = {
 		type,
 		caption: text('caption'),
 		text: text('value'),
-		checked: state === '1' ? true : state === '0' ? false : undefined,
+		checked: content === '1' ? true : content === '0' ? false : undefined,
 		value: number('position', 0),
 		min: number('min', 0),
 		max: number('max', type === 'scrollBar' ? 32767 : 100),
@@ -335,6 +440,14 @@ export function readControl(type: PptControlType, data: Uint8Array): PptControl 
 		groupName: text('groupName'),
 		textColor: color('textColor'),
 		fillColor: color('fillColor'),
+		font: rest && fontOf(rest.text ?? {}),
+		textAlign: rest && alignOf(rest.text ?? {}),
+		picture: file('picture'),
+		picturePosition: nameOf(POSITIONS, values.get('picturePosition')),
+		pictureSizeMode: nameOf(SIZE_MODES, values.get('pictureSizeMode')),
+		pictureAlign: nameOf(PICTURE_ALIGN, values.get('pictureAlignment')),
+		pictureTiling: values.has('tiling') || undefined,
+		mouseIcon: file('mouseIcon'),
 	};
 	return Object.freeze(Object.fromEntries(Object.entries(result).filter(([name, value]) => name === 'type' || (own.has(name as keyof PptControlChange) && value !== undefined)))) as unknown as PptControl;
 }
@@ -345,10 +458,23 @@ const checkNumber = (value: unknown, name: string): number =>
 	!Number.isInteger(value) || Math.abs(value as number) > 0x7fffffff ? refuse(`Control ${name} must be an integer`) : (value as number);
 
 export function changeControl(type: PptControlType, data: Uint8Array, change: PptControlChange): Uint8Array {
+	if (Object.values(change).every((value) => value === undefined)) return new Uint8Array(data);
 	const state = decode(type, data);
 	const { values } = state;
 	const own = properties(type);
 	const old = readControl(type, data);
+	let parts: Rest | undefined;
+	const rest = (): Rest => (parts ??= splitRest(type, state) ?? refuse('Control has a font or picture of an unknown form'));
+	const setText = (text: TextState): void => void Object.assign(rest(), { text, stored: writeText(text) });
+	const setFile = (name: PictureName, stored: Uint8Array | undefined): void => {
+		if (stored) {
+			rest().pictures.set(name, stored);
+			values.set(name, 0xffff);
+		} else {
+			rest().pictures.delete(name);
+			values.delete(name);
+		}
+	};
 	let bits = (values.get('bits') as number | undefined) ?? CLASSES[type].bits;
 	const flag = (mask: number, on: unknown, name: string): void => {
 		if (typeof on !== 'boolean') refuse(`Control ${name} must be true or false`);
@@ -397,6 +523,34 @@ export function changeControl(type: PptControlType, data: Uint8Array, change: Pp
 				if (typeof value !== 'string' || !/^[0-9a-f]{6}$/i.test(value)) refuse(`Control ${name} must be RRGGBB`);
 				put(name, Number.parseInt((value as string).replace(/(..)(..)(..)/, '$3$2$1'), 16));
 				break;
+			case 'font':
+				setText(changeFont(rest().text ?? {}, value as PptControlChange['font'] & object));
+				break;
+			case 'textAlign':
+				setText(changeAlign(rest().text ?? {}, value));
+				break;
+			case 'picture':
+				setFile(name, value === null ? undefined : storePicture(value, colorOf(change.fillColor) ?? old.fillColor ?? faceOf(type)));
+				break;
+			case 'mouseIcon':
+				setFile(name, value === null ? undefined : storeMouseIcon(value));
+				if (value !== null) values.set('pointer', CUSTOM_POINTER);
+				else if (values.get('pointer') === CUSTOM_POINTER) values.delete('pointer');
+				break;
+			case 'picturePosition':
+				put(name, valueOf(POSITIONS, value, name));
+				break;
+			case 'pictureSizeMode':
+				put(name, valueOf(SIZE_MODES, value, name));
+				break;
+			case 'pictureAlign':
+				put('pictureAlignment', valueOf(PICTURE_ALIGN, value, name));
+				break;
+			case 'pictureTiling':
+				if (typeof value !== 'boolean') refuse('Control pictureTiling must be true or false');
+				if (value) values.set('tiling', 1);
+				else values.delete('tiling');
+				break;
 		}
 	}
 	const next = { ...old, ...change };
@@ -406,24 +560,13 @@ export function changeControl(type: PptControlType, data: Uint8Array, change: Pp
 	}
 	if (next.maxLength && next.text !== undefined && next.text.length > next.maxLength) refuse('Control text is longer than maxLength');
 	if (bits !== CLASSES[type].bits || values.has('bits')) values.set('bits', bits);
+	if (parts) state.rest = joinRest(type, parts);
 	return encode(type, state);
 }
+const colorOf = (value: unknown): string | undefined => (typeof value === 'string' && /^[0-9a-f]{6}$/i.test(value) ? value : undefined);
 
 /** Arial, 14 points, left aligned or centred. */
-const font = (center: boolean): Uint8Array =>
-	new ByteWriter()
-		.u16(0x0200)
-		.u16(24)
-		.u32(center ? 0x75 : 0x35)
-		.u32(COMPRESSED + 5)
-		.u32(280)
-		.u8(0)
-		.u8(2)
-		.u8(center ? 3 : 0)
-		.u8(0)
-		.bytes(Uint8Array.from('Arial', (char) => char.charCodeAt(0)))
-		.bytes(new Uint8Array(3))
-		.toBytes();
+const font = (center: boolean): Uint8Array => writeText({ name: 'Arial', height: 280, charset: 0, pitch: 2, ...(center ? { align: 3 } : {}) });
 const HAS_FONT = (type: PptControlType): boolean => ![...RANGE_TYPES, 'image'].includes(type);
 /** State of a new control; the size is in master units. */
 export function newControl(type: PptControlType, width: number, height: number, change: PptControlChange): Uint8Array {
@@ -436,16 +579,21 @@ export function newControl(type: PptControlType, width: number, height: number, 
 	return changeControl(type, encode(type, { values, rest }), change);
 }
 
-/** Draw a control as Windows shows it, for the picture on the slide; the size is in points. */
+/** Colour of a control that has none of its own. */
+const faceOf = (type: PptControlType): string => (HAS_FONT(type) && type !== 'commandButton' && type !== 'toggleButton' ? 'FFFFFF' : 'F0F0F0');
+const POINTS = 72 / 96;
+
+/** Draw a control as Windows shows it, for the picture in the document; the size is in points. */
 export function drawControl(control: PptControl, width: number, height: number): Uint8Array {
+	const { type, caption = '', text = '', checked = false, enabled, picture } = control;
+	if (type === 'image' && picture && control.pictureSizeMode === 'stretch' && isPreview(picture)) return picture;
 	const canvas = new EmfCanvas(width, height);
-	const { type, caption = '', text = '', checked = false, enabled } = control;
 	const ink = enabled ? (control.textColor ?? '000000') : '808080';
-	const field = type === 'textBox' || type === 'comboBox' || type === 'listBox';
-	const plain = field || type === 'label' || type === 'checkBox' || type === 'optionButton';
-	const face = control.fillColor ?? (plain ? 'FFFFFF' : 'F0F0F0');
+	const face = control.fillColor ?? faceOf(type);
 	const edge = { rgb: '808080', width: 0.75 };
-	const size = Math.max(4, Math.min(14, height * 0.7));
+	const { size: points = 14, name, ...effects } = control.font ?? { size: 14 };
+	const size = Math.max(4, Math.min(points, height * 0.7));
+	const style = { size, rgb: ink, ...effects, ...(name ? { face: name } : {}) };
 	const base = (height + size * 0.7) / 2;
 	const triangle = (x: number, y: number, r: number, down: boolean): void => {
 		const sign = down ? 1 : -1;
@@ -453,15 +601,32 @@ export function drawControl(control: PptControl, width: number, height: number):
 		canvas.polygon(points, ink);
 	};
 	canvas.rect(0, 0, width, height, face, type === 'label' || type === 'checkBox' || type === 'optionButton' ? undefined : edge);
-	const lines = (value: string, left: number, room: number): void => {
+	const lines = (value: string, left: number, room: number, align = control.textAlign ?? 'left'): void => {
+		const at = align === 'center' ? left + room / 2 : align === 'right' ? left + room : left;
 		// Long lines are cut, as a control does with text that does not fit.
 		value.split(/\r\n|\r|\n/).slice(0, Math.max(1, Math.floor(height / (size * 1.2)))).forEach((line, i, all) => {
 			let shown = line;
 			while (shown && textWidth(shown, size) > room) shown = shown.slice(0, -1);
-			canvas.text(shown, left, all.length > 1 || control.multiLine ? size * (1.1 + i * 1.2) : base, { size, rgb: ink });
+			canvas.text(shown, at, all.length > 1 || control.multiLine ? size * (1.1 + i * 1.2) : base, { ...style, align });
 		});
 	};
-	if (type === 'commandButton' || type === 'toggleButton') canvas.text(caption, width / 2, base, { size, rgb: ink, align: 'center' });
+	const image = picture && bitmapOf(picture);
+	if (image && type === 'image') drawImage(canvas, image, control, width, height);
+	else if (image) {
+		// The picture and the caption stand in the middle together.
+		const position = control.picturePosition ?? 'aboveCenter';
+		const beside = /^(left|right)/.test(position);
+		const [room, tall] = [width - 6, height - 4];
+		const words = position === 'center' ? 0 : beside ? (caption ? textWidth(caption, size) + 4 : 0) : caption ? size * 1.3 : 0;
+		const scale = Math.min(1, room / (image.width * POINTS), tall / (image.height * POINTS));
+		const [w, h] = [image.width * POINTS * scale, image.height * POINTS * scale];
+		const lead = position.startsWith('right') || position.startsWith('below') ? words : 0;
+		const x = beside ? Math.max(3, (width - w - words) / 2) + lead : (width - w) / 2;
+		const y = beside || position === 'center' ? (height - h) / 2 : Math.max(2, (height - h - words) / 2) + lead;
+		canvas.image(image, [0, 0, image.width, image.height], x, y, w, h);
+		if (beside) canvas.text(caption, lead ? x - 4 : x + w + 4, base, { ...style, align: lead ? 'right' : 'left' });
+		else canvas.text(caption, width / 2, position === 'center' ? base : lead ? y - size * 0.3 : y + h + size, { ...style, align: 'center' });
+	} else if (type === 'commandButton' || type === 'toggleButton') canvas.text(caption, width / 2, base, { ...style, align: 'center' });
 	else if (type === 'checkBox' || type === 'optionButton') {
 		const r = Math.min(5, height / 3);
 		const [x, y] = [r + 1, height / 2];
@@ -489,4 +654,18 @@ export function drawControl(control: PptControl, width: number, height: number):
 		triangle(width - 8.5, height / 2, 4, true);
 	}
 	return canvas.toBytes();
+}
+/** Picture of an image control, cut at its edges. */
+function drawImage(canvas: EmfCanvas, image: Bitmap, control: PptControl, width: number, height: number): void {
+	const { pictureSizeMode: mode = 'clip', pictureAlign: align = 'center' } = control;
+	const [w, h] = [image.width * POINTS, image.height * POINTS];
+	if (mode === 'stretch') return canvas.image(image, [0, 0, image.width, image.height], 0, 0, width, height);
+	const scale = mode === 'zoom' ? Math.min(width / w, height / h) : 1;
+	const place = (room: number, size: number, last: boolean): number => (align === 'center' ? (room - size) / 2 : last ? room - size : 0);
+	const x = place(width, w * scale, /Right$/.test(align));
+	const y = place(height, h * scale, /^bottom/.test(align));
+	const [left, top] = [Math.max(0, x), Math.max(0, y)];
+	const [right, bottom] = [Math.min(width, x + w * scale), Math.min(height, y + h * scale)];
+	const per = POINTS * scale;
+	canvas.image(image, [(left - x) / per, (top - y) / per, (right - left) / per, (bottom - top) / per], left, top, right - left, bottom - top);
 }

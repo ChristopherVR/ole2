@@ -35,7 +35,7 @@ describe('ActiveX controls of Microsoft Forms in XLS', () => {
 		const document = native();
 		const objects = () => document.sheets.find((sheet) => sheet.name === 'Objects')!.oleObjects;
 		const [check, combo, camera] = objects();
-		expect(check!.control).toEqual({ type: 'checkBox', caption: 'CheckBox1', enabled: true, locked: false, groupName: 'Objects' });
+		expect(check!.control).toMatchObject({ type: 'checkBox', caption: 'CheckBox1', enabled: true, locked: false, groupName: 'Objects' });
 		expect(combo!.control).toMatchObject({ type: 'comboBox', text: '' });
 		expect(camera!.control).toBeUndefined();
 		check!.setControl({ caption: 'A longer caption than before', checked: true });
