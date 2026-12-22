@@ -93,7 +93,7 @@ Edits keep unknown records, block order and other CFB streams.
 `doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is.
 
 - Version 6 gives everything above except `hyperlinks`, `comments`, containers and the shapes of masters, which throw `version-6`.
-- Version 5 gives pages, shapes, groups, transforms, geometry, text, masters and fonts. Reading names, formats, layers, styles or rows throws `version-5`.
+- Version 5 gives the same as version 6. Some rows of its masters hold a value without the formula behind it; such a row has no `formula`.
 - Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
 
 The edit refuses, without changing the document, when a dependent formula uses a function that is not calculated here (see [limitations](../limitations.md)), when the route of a glued connector is not known, when the line itself is glued, or when the master cannot be resolved.

@@ -2,14 +2,15 @@
  * version 11, so that one reader serves all of them. Nothing is ever written back.
  *
  * Layout facts were read from sample drawings and checked against metafile
- * renderings that are published beside them. Both versions store text in a code page. Version 6 differs from
- * version 11 only in the padding after chunks. Version 5 has 16-byte pointers, 12-byte chunk
+ * renderings that are published beside them. Both versions store text in a code page. Version 6
+ * lacks some fields and the padding after chunks. Version 5 has 16-byte pointers, 12-byte chunk
  * headers, 16-bit ids, and keeps the records of a list inside the list, followed by a directory
  * of `{type, offset}` pairs in reverse order, their count, and the offset of the directory. */
 import { decodeCodePageText } from './ole-property-codec.js';
 import { readVsdRecordCells, vsdCellLayout } from './vsd-cells.js';
 import { growVsdRecord } from './vsd-legacy-records.js';
 import { widenVsdFormula } from './vsd-legacy-formula.js';
+import { readVsd5Strings, widenVsd5Names, widenVsd5Record } from './vsd-legacy-v5.js';
 import { VSD_CHUNK_HEADER, vsdTrailerLength } from './vsd-chunks.js';
 import { compressVsdBlock, decodeVsdBlock } from './vsd-compression.js';
 import { VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
@@ -43,15 +44,16 @@ const UNNAMED = 0x11;
 const MAX_NAMED_ROWS = 10_000;
 const FONT_BLOCK = 0xd7;
 const FONT_TABLE = 0xd8;
-/** Printer settings, solutions and other blocks that version 11 has no place for. */
 /** The VBA project, in a last slot of the root table that version 11 does not have. */
 const MACROS = 0x0d;
 const ROOT_SLOTS = 22;
+/** Printer settings, solutions and other blocks that version 11 has no place for. */
 const NOT_KEPT = new Set([0x1b, 0x1c, 0x26, 0x2e, 0x3d, 0xca, MACROS]);
 /** Prompt and keywords of a master. */
 const MASTER_TEXTS = 0x0a;
 /** Text that a field shows. */
 const SHOWN_TEXT = 0x2d;
+const FIELD_RECORD = 0xa1;
 /** A window, and where the path of its stencil stands. */
 const WINDOW = 0x2a;
 const WINDOW_PATH = 227;
@@ -59,6 +61,7 @@ const WINDOW_PATH = 227;
 const FONT_SIZE = 106;
 const PAGE = 0x15;
 const PAGE_SHEET = 0x46;
+const STYLE_SHEET = 0x4a;
 const TEXT = 0x0e;
 const SHAPE_ID = 0x83;
 const CHARACTER = 0x94;
@@ -143,6 +146,18 @@ function utf16(text: string): Uint8Array {
 	const view = dataView(result);
 	for (let i = 0; i < text.length; i++) view.setUint16(i * 2, text.charCodeAt(i), true);
 	return result;
+}
+
+/** Whether a field of version 6 has a formula of its own for its format, which is cell 2. */
+function hasFormatFormula(data: Uint8Array): boolean {
+	const view = dataView(data);
+	for (let at = 36; at + BLOCK_HEAD <= data.length; ) {
+		if (data[at + 4] === 2 && data[at + 5] === 2) return true;
+		const length = view.getUint32(at, true);
+		if (length < BLOCK_HEAD) return false;
+		at += length;
+	}
+	return false;
 }
 
 function beforeZero(bytes: Uint8Array): Uint8Array {
@@ -285,11 +300,31 @@ class Converter {
 				this.#colors = bytes.subarray(4, 4 + (bytes[2] ?? 0) * 4);
 				result = this.#store(type, 0x40, bytes);
 			}
+			else if (type === STRINGS && this.version === 5) result = this.#strings5(bytes);
 			else if (mode === 5 || type === ROOT) result = this.#table(type, format, bytes, depth);
 			else result = this.#store(type, format, this.#plain(type, bytes));
 		}
 		this.#active.delete(offset);
 		return result;
+	}
+
+	/** Version 5 keeps all texts in one block, where later versions have a table of blocks. */
+	#strings5(bytes: Uint8Array): Uint8Array {
+		const pointers = readVsd5Strings(bytes).map(({ uses, text }) => {
+			if (++this.#records > MAX_RECORDS) throw new VsdError('record-count');
+			const head = new Uint8Array(4);
+			dataView(head).setUint32(0, uses, true);
+			return this.#store(
+				STRING,
+				STRING_FORMAT,
+				concat([head, utf16(`${this.#decode(text, this.#codePage)}\0`)]),
+			);
+		});
+		const added = Array.from({ length: this.#rowNames }, (_, i) =>
+			this.#store(STRING, STRING_FORMAT, concat([Uint8Array.of(1, 0, 0, 0), utf16(`Row_${i + 1}\0`)])),
+		);
+		const table = concat([tableHead(pointers.length + added.length), ...pointers, ...added]);
+		return this.#store(STRINGS, 0x50, table);
 	}
 
 	#plain(type: number, bytes: Uint8Array): Uint8Array {
@@ -309,8 +344,7 @@ class Converter {
 			const path = this.#decode(beforeZero(bytes.subarray(WINDOW_PATH)), this.#codePage);
 			return concat([bytes.subarray(0, WINDOW_PATH), utf16(path), new Uint8Array(2)]);
 		}
-		// Names lead to a string table with a layout of its own in version 5.
-		return type === NAMES && this.version === 5 ? new Uint8Array(4) : bytes;
+		return type === NAMES && this.version === 5 ? widenVsd5Names(bytes, UNNAMED) : bytes;
 	}
 
 	#table(type: number, format: number, bytes: Uint8Array, depth: number): Uint8Array {
@@ -347,6 +381,7 @@ class Converter {
 		const stored = this.stream.subarray(offset, offset + length);
 		const bytes = format & 2 ? decodeVsdBlock(stored, this.#budget).subarray(4) : stored;
 		const view = dataView(bytes);
+		if (this.version === 5) return readVsd5Strings(bytes).length;
 		const table = bytes.length < 4 ? -1 : view.getUint32(0, true) - 4;
 		if (table < 0 || table + 12 > bytes.length) throw new VsdError('record-bounds');
 		return view.getUint32(table + 4, true);
@@ -377,9 +412,15 @@ class Converter {
 		if (end > bytes.length) throw new VsdError('pointer-count');
 		const ordered = type === 0x27 ? view.getUint16(start - 4, true) : 0;
 		if (end + ordered * 2 > bytes.length) throw new VsdError('pointer-order');
-		const pointers = Array.from({ length: count }, (_, i) =>
-			this.#block(this.#pointer(bytes, start + i * 16), depth + 1),
-		);
+		const sources = Array.from({ length: count }, (_, i) => this.#pointer(bytes, start + i * 16));
+		if (type === ROOT) this.#strings = this.#stringCount(sources);
+		// The names of rows are known when everything else has been read.
+		const pointers = new Array<Uint8Array>(count);
+		for (const last of [false, true]) {
+			sources.forEach((source, i) => {
+				if ((source.type === STRINGS) === last) pointers[i] = this.#block(source, depth + 1);
+			});
+		}
 		const order = new Uint8Array(ordered * 4);
 		for (let i = 0; i < ordered; i++) {
 			dataView(order).setUint32(i * 4, view.getUint16(end + i * 2, true), true);
@@ -494,15 +535,22 @@ class Converter {
 		const need = (length: number): void => {
 			if (data.length < length) throw new VsdError('record-bounds');
 		};
-		if (SHAPES.has(type) || type === PAGE_SHEET) {
+		if (SHAPES.has(type) || type === PAGE_SHEET || type === STYLE_SHEET) {
 			need(18);
 			const result = new Uint8Array(68);
 			const view = dataView(result);
 			for (const at of [10, 18, 26, 34, 42, 50]) view.setUint32(at, NONE, true);
 			if (type !== PAGE_SHEET) {
 				view.setUint32(10, wide(source.getUint16(2, true)), true);
+				view.setUint32(14, wide(source.getUint16(4, true)), true);
 				view.setUint32(18, wide(source.getUint16(6, true)), true);
 				view.setUint32(26, wide(source.getUint16(8, true)), true);
+			}
+			if (type !== PAGE_SHEET) {
+				// Styles of lines, fills and text; later versions have the fill first.
+				[42, 34, 50].forEach((at, i) =>
+					view.setUint32(at, wide(source.getUint16(10 + i * 2, true)), true),
+				);
 			}
 			return result;
 		}
@@ -520,7 +568,7 @@ class Converter {
 			view.setUint32(4, source.getUint16(2, true), true);
 			return result;
 		}
-		return data;
+		return type === NAMES ? widenVsd5Names(data, UNNAMED) : widenVsd5Record(type, data);
 	}
 
 	/** Fonts are records of one block here, and blocks of their own in version 11. */
@@ -567,13 +615,12 @@ class Converter {
 
 	#chunks(records: LegacyRecord[], block: number): Uint8Array {
 		if (block !== 0x1a) this.#texts(records);
-		if (this.version === 6) {
-			this.#nameRows(records);
-			for (const record of records) {
-				record.data = growVsdRecord(record.type, record.data);
-				this.#resolveColors(record);
-				this.#complete(record);
-			}
+		if (this.version === 5) this.#fieldFormats(records);
+		this.#nameRows(records);
+		for (const record of records) {
+			record.data = growVsdRecord(record.type, record.data);
+			this.#resolveColors(record);
+			this.#complete(record);
 		}
 		return concat(
 			records.flatMap(({ type, id, level, marker, list, data, trailer }) => {
@@ -587,6 +634,31 @@ class Converter {
 				return [head, data, new Uint8Array(padding)];
 			}),
 		);
+	}
+
+	/** Later versions keep the format of a field as a text of the shape as well. Version 5 only has
+	 * its formula, so the text is added where it is missing. */
+	#fieldFormats(records: LegacyRecord[]): void {
+		const shown = ({ data }: LegacyRecord): string => String.fromCharCode(...beforeZero(data));
+		for (let i = 0; i < records.length; i++) {
+			const { type, data } = records[i]!;
+			if (type !== FIELD_RECORD || !hasFormatFormula(data)) continue;
+			let start = i;
+			while (start > 0 && !SHAPES.has(records[start]!.type)) start--;
+			let end = i + 1;
+			while (end < records.length && !SHAPES.has(records[end]!.type)) end++;
+			const texts = records.slice(start, end).filter((item) => item.type === SHOWN_TEXT);
+			const name = `esc(${data[26]})`;
+			let text = texts.find((item) => shown(item) === name);
+			const last = texts.at(-1);
+			if (!text && last) {
+				const id = Math.max(...texts.map((item) => item.id)) + 1;
+				text = { ...last, id, data: Uint8Array.from(`${name}\0`, (char) => char.charCodeAt(0)) };
+				records.splice(records.indexOf(last) + 1, 0, text);
+				if (records.indexOf(last) < i) i++;
+			}
+			if (text) dataView(data).setUint32(18, text.id, true);
+		}
 	}
 
 	/** Rows of actions and controls go by the number of their name in version 11. */
@@ -711,7 +783,7 @@ class Converter {
 			const nested = records.slice(index + 1, end);
 			const next = nested.findIndex((item) => SHAPES.has(item.type));
 			const own = next < 0 ? nested : nested.slice(0, next);
-			const runs = this.version === 6 ? characterRuns(own) : [];
+			const runs = characterRuns(own);
 			const pieces: { start: number; bytes: Uint8Array; codePage: number }[] = [];
 			let start = 0;
 			for (const { count, font } of runs) {

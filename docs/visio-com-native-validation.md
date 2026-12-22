@@ -97,6 +97,14 @@ connection points are equal, and actions differ only in prompts, which are empty
 file. That drawing's page is a different one, so it says nothing about the shapes on the page.
 Every position and size cell in three samples equals the separately decoded transform.
 
+Version 5 was compared with version 6: libvisio publishes two drawings in both. In
+`PlanWithDimensions` (50 shapes) names, fills, shape data, actions, layers, styles and connections
+are equal. Lines differ in 2 shapes, widths in 7 and positions in 1; those values also differ in the
+records of the two files. User cells differ in 12 shapes, where version 5 stores no formula. In
+`TextFieldsWithUnits` 12 shapes agree in all but the default tab stop, and two fields are refused in
+both. All 1,893 formulas of three drawings were followed to their end. No sample has a text of
+version 5 with more than one run.
+
 An upgrade of version 6 drawings to version 11 was tried. Visio opened the converted
 `TextFieldsWithUnits` sample in an early state of the converter, and refused the converted
 `PlanWithDimensions` sample as corrupt in every state. The upgrade is therefore not public.
