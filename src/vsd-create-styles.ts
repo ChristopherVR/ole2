@@ -242,7 +242,8 @@ export function buildVsdStyles(font: number, guideName: number): Uint8Array {
 	const normal = 3;
 	const guideMargins = [...margin(HAIRLINE, inset).slice(0, 2), ...margin(PAGE_LENGTH).slice(0, 2)];
 	return joinBytes([
-		vsdList(0x1a, NONE, 0, [], GUIDE_STYLE + 1, 0, zeros(28)),
+		// The names behind the styles take an id of their own.
+		vsdList(0x1a, NONE, 0, [], GUIDE_STYLE + 2, 0, zeros(28)),
 		style(0, NONE, noStyle(font)),
 		style(1, normal, [
 			[0x85, line(WEIGHT, BLACK, 1)],

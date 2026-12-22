@@ -50,6 +50,7 @@ describe('new documents', () => {
 			expect(root.parseOle2(document.serialize()).kind).toBe(kind);
 		}
 		expect(typeof root.upgradePublisher98).toBe('function');
+		expect(typeof root.upgradeVsd).toBe('function');
 	});
 });
 

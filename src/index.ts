@@ -43,6 +43,7 @@ export * from './pub-document.js';
 export { createPub, type CreatePubOptions } from './create-pub.js';
 export { createVsd, type VsdCreateOptions } from './create-vsd.js';
 export { upgradePublisher98, type PubUpgradeResult } from './upgrade-pub98.js';
+export { upgradeVsd, type VsdUpgradeResult } from './upgrade-vsd.js';
 export * from './pub/publisher98.js';
 export { VsdError, type VsdTransform, type VsdEndpoints, type VsdGeometry, type VsdGeometryRow, type VsdEllipseGeometry, type VsdCurveGeometry, type VsdGeometrySection } from './vsd-reader.js';
 export type { VsdCell, VsdFormulaResult } from './vsd-cell-edit.js';

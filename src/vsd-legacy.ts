@@ -12,7 +12,7 @@ import { growVsdRecord } from './vsd-legacy-records.js';
 import { widenVsdFormula } from './vsd-legacy-formula.js';
 import { readVsd5Strings, widenVsd5Names, widenVsd5Record } from './vsd-legacy-v5.js';
 import { VSD_CHUNK_HEADER, vsdTrailerLength } from './vsd-chunks.js';
-import { compressVsdBlock, decodeVsdBlock } from './vsd-compression.js';
+import { decodeVsdBlock } from './vsd-compression.js';
 import { VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
 
 export type VsdLegacyVersion = 5 | 6;
@@ -43,22 +43,11 @@ const NAMED_LISTS = new Map([
 const UNNAMED = 0x11;
 const MAX_NAMED_ROWS = 10_000;
 const FONT_BLOCK = 0xd7;
-const FONT_TABLE = 0xd8;
-/** The VBA project, in a last slot of the root table that version 11 does not have. */
-const MACROS = 0x0d;
-const ROOT_SLOTS = 22;
-/** Printer settings, solutions and other blocks that version 11 has no place for. */
-const NOT_KEPT = new Set([0x1b, 0x1c, 0x26, 0x2e, 0x3d, 0xca, MACROS]);
 /** Prompt and keywords of a master. */
 const MASTER_TEXTS = 0x0a;
 /** Text that a field shows. */
 const SHOWN_TEXT = 0x2d;
 const FIELD_RECORD = 0xa1;
-/** A window, and where the path of its stencil stands. */
-const WINDOW = 0x2a;
-const WINDOW_PATH = 227;
-/** Bytes of a font: flags, a name of 32 characters and its signature. */
-const FONT_SIZE = 106;
 const PAGE = 0x15;
 const PAGE_SHEET = 0x46;
 const STYLE_SHEET = 0x4a;
@@ -197,8 +186,6 @@ class Converter {
 		readonly stream: Uint8Array,
 		readonly version: VsdLegacyVersion,
 		codePage: number | undefined,
-		/** Write blocks as Visio stores them, for a file rather than for the reader alone. */
-		readonly complete = false,
 	) {
 		this.#codePage = codePage ?? 1252;
 		this.#budget = VSD_MAX_BYTES;
@@ -230,38 +217,12 @@ class Converter {
 
 	/** Store an uncompressed block and return the pointer to it. */
 	#store(type: number, format: number, bytes: Uint8Array): Uint8Array {
-		if (this.complete) return this.#storeComplete(type, format, bytes);
-		return this.#storeAs(type, format & ~2, bytes);
-	}
-
-	#storeComplete(type: number, format: number, content: Uint8Array): Uint8Array {
-		const mode = (format >>> 4) & 15;
-		// Empty tables have no mode. Visio stores them as they are, not compressed.
-		if (!mode) return this.#storeAs(type, format & ~2, content);
-		const table = mode === 5 || type === ROOT;
-		let data = content;
-		let size = content.length - (type === FONT_BLOCK ? 4 : 0);
-		if (table) {
-			// The slot behind the pointers, and what the table takes in memory.
-			data = concat([content, new Uint8Array(4)]);
-			const view = dataView(data);
-			const head = view.getUint32(0, true);
-			const memory = view.getInt32(head, true) * 27 + view.getUint32(head - 4, true) * 4;
-			view.setUint32(4, memory, true);
-			size = head + memory + 16;
-		}
-		const prefix = new Uint8Array(mode === 8 || mode === 12 || mode === 13 ? 0 : 4);
-		if (prefix.length) dataView(prefix).setUint32(0, size, true);
-		return this.#storeAs(type, (format & ~4) | 2, compressVsdBlock(concat([prefix, data])));
-	}
-
-	#storeAs(type: number, format: number, bytes: Uint8Array): Uint8Array {
 		const result = new Uint8Array(POINTER);
 		const view = dataView(result);
 		view.setUint32(0, type, true);
 		view.setUint32(8, this.#size, true);
 		view.setUint32(12, bytes.length, true);
-		view.setUint16(16, format, true);
+		view.setUint16(16, format & ~2, true);
 		this.#size += bytes.length;
 		if (this.#size > VSD_MAX_BYTES) throw new VsdError('decoded-budget');
 		this.#parts.push(bytes);
@@ -272,7 +233,7 @@ class Converter {
 	#block(pointer: Pointer, depth: number): Uint8Array {
 		const { type, offset, length, format } = pointer;
 		const empty = new Uint8Array(POINTER);
-		if (!type || !length || (this.complete && NOT_KEPT.has(type))) return empty;
+		if (!type || !length) return empty;
 		if (depth > MAX_DEPTH || ++this.#records > MAX_RECORDS) throw new VsdError('traversal-limit');
 		const size = dataView(this.stream).getUint32(28, true);
 		if (offset < HEADER || offset > size || length > size - offset) {
@@ -335,14 +296,10 @@ class Converter {
 				new Uint8Array(2),
 			]);
 		}
-		if (type === MASTER_TEXTS && this.version === 6) {
+		if (type === MASTER_TEXTS) {
 			// Several texts, each ended by a zero, and one more zero.
 			const texts = this.#decode(bytes, this.#codePage);
 			return concat([utf16(texts), new Uint8Array(2)]);
-		}
-		if (type === WINDOW && this.complete && bytes.length > WINDOW_PATH) {
-			const path = this.#decode(beforeZero(bytes.subarray(WINDOW_PATH)), this.#codePage);
-			return concat([bytes.subarray(0, WINDOW_PATH), utf16(path), new Uint8Array(2)]);
 		}
 		return type === NAMES && this.version === 5 ? widenVsd5Names(bytes, UNNAMED) : bytes;
 	}
@@ -365,10 +322,6 @@ class Converter {
 		order.sort((a, b) => +(pointers[a]!.type === STRINGS) - +(pointers[b]!.type === STRINGS));
 		for (const i of order) result.set(this.#block(pointers[i]!, depth + 1), table + 12 + i * POINTER);
 		if (type === STRINGS && this.#rowNames) return this.#store(type, format, this.#withRowNames(result, table, count));
-		if (type === ROOT && this.complete && pointers.slice(ROOT_SLOTS).every((p) => !p.type || NOT_KEPT.has(p.type)) && count > ROOT_SLOTS) {
-			view.setUint32(table + 4, ROOT_SLOTS, true);
-			return this.#store(type, format, result.subarray(0, table + 12 + ROOT_SLOTS * POINTER));
-		}
 		return this.#store(type, format, result);
 	}
 
@@ -587,19 +540,8 @@ class Converter {
 		const pointers = Array.from({ length: count }, (_, id) => {
 			const font = fonts.get(id);
 			if (!font) return new Uint8Array(POINTER);
-			if (!this.complete) return this.#store(FONT_BLOCK, 0x40, font);
-			const data = new Uint8Array(FONT_SIZE);
-			data.set(font.subarray(0, 66));
-			dataView(data).setUint32(0, 0x0104, true);
-			return this.#store(FONT_BLOCK, 0x40, data);
+			return this.#store(FONT_BLOCK, 0x40, font);
 		});
-		if (this.complete) {
-			// This table has a longer head than the others.
-			const head = new Uint8Array(32);
-			dataView(head).setUint32(0, 24, true);
-			dataView(head).setUint32(24, count, true);
-			return this.#store(FONT_TABLE, 0x50, concat([head, ...pointers]));
-		}
 		return this.#store(FONTS, 0x50, concat([tableHead(count), ...pointers]));
 	}
 
@@ -713,7 +655,7 @@ class Converter {
 			return widenVsdFormula(bytes, (text) => this.#decode(beforeZero(text), this.#codePage), this.#rowOf);
 		} catch (error) {
 			// The reader reports a formula that it cannot follow where it is asked for.
-			if (this.complete || !(error instanceof VsdError)) throw error;
+			if (!(error instanceof VsdError)) throw error;
 			return bytes;
 		}
 	}
@@ -859,15 +801,6 @@ function characterRuns(records: readonly LegacyRecord[]): { count: number; font:
 		const view = dataView(data);
 		return [{ count: view.getUint32(0, true), font: view.getUint16(4, true) }];
 	});
-}
-
-/** A stream that Visio can open as version 11. */
-export function upgradeVsdLegacyStream(
-	stream: Uint8Array,
-	version: VsdLegacyVersion,
-	codePage: number | undefined,
-): Uint8Array {
-	return new Converter(stream, version, codePage, true).convert();
 }
 
 export function convertVsdLegacyStream(

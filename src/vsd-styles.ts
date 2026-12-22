@@ -186,7 +186,8 @@ export function addVsdStyle(
 		replaceVsdListIds(bytes, root, [], id + 1),
 		replaceVsdChunkData(bytes, names, encodeVsdNameEntries(next.sort((a, b) => a.owner - b.owner))),
 		{
-			offset: below.at(-1)?.end ?? last.end,
+			// Behind the names as well: Visio keeps all of them in the order of their ids.
+			offset: Math.max(names.end, below.at(-1)?.end ?? last.end),
 			remove: 0,
 			insert: joinBytes([
 				vsdList(STYLE, id, last.level, [], copy?.next ?? (characters ? 2 : 1), 0x50, head),

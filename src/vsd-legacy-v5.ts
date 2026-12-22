@@ -202,12 +202,12 @@ function widenBlocks(data: Uint8Array, start: number, marks?: Uint8Array): Uint8
 		let next: Uint8Array;
 		if (kind === 2) next = formulaOf(body);
 		else if (kind === 3) {
-			// Sheet, row, section and cell of each formula that uses this cell.
+			// Sheet, row, section and cell of each formula that uses this cell. An unused entry has none.
 			const entries: Uint8Array[] = [];
 			for (let i = 0; i + 6 <= body.length; i += 6) {
 				entries.push(
-					wide(viewOf(body).getUint16(i, true), false),
-					wide(viewOf(body).getUint16(i + 2, true), false),
+					wide(viewOf(body).getUint16(i, true), true),
+					wide(viewOf(body).getUint16(i + 2, true), true),
 					body.subarray(i + 4, i + 6),
 				);
 			}
