@@ -213,7 +213,7 @@ function drawSplitPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: D
 	if (!other) return;
 	if (!bar) {
 		const parts = slicesOf(series.numbers.map((value, i) => (second.has(i) ? value : undefined)), Math.PI / 2 + half);
-		// Graph turns both plots alike. Percentages stay those of the whole.
+		// Graph and Excel turn both plots alike. Percentages stay those of the whole.
 		drawSlices(p, series, group, parts.map((slice) => ({ ...slice, share: own(slice.point) / total })), { ...main, x: left + small, outer: small });
 		return;
 	}
