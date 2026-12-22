@@ -39,7 +39,8 @@ type Scheme = readonly (string | undefined)[];
 type Changes = ReadonlyMap<number, PubField | undefined>;
 
 const MAX_STYLES = 4000;
-const NAME_LENGTH = 64;
+/** Publisher refuses longer names and shows only this much of them. */
+const NAME_LENGTH = 31;
 const PARAGRAPH_STYLE = 0x19;
 
 export function styleIndex(styles: readonly StoredStyle[], name: string): number {
