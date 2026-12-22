@@ -11,6 +11,7 @@ import type { DocBlip } from '../../doc-objects-types.js';
 import { OA, RT } from '../record-types.js';
 import { buildBlip, buildFbse, pictureUid } from '../writer/blip-writer.js';
 import type { WPictureData } from '../writer/write-model.js';
+import { allShapes } from './drawing-ids.js';
 import { childOf, container, parseNode, patched, viewOf, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
 import { getProp, PROP } from './shape-props.js';
@@ -182,6 +183,27 @@ export const releasePictures = (document: PptNode, shapes: Iterable<PptNode>): v
 export const retainPictures = (document: PptNode, shapes: Iterable<PptNode>): void =>
 	adjust(document, shapes, 1);
 
+/**
+ * Empty the store entries that nothing uses, so that their data can go. The
+ * others keep their numbers. An entry is dropped only when neither its count
+ * nor a shape of the `live` objects speaks for it.
+ */
+export function dropUnusedPictures(session: EditSession, live: Iterable<PptNode>): void {
+	const used = new Set<number>();
+	for (const node of live) for (const index of usedPictures(allShapes(node))) used.add(index);
+	const unused = (entry: PptNode, i: number): boolean =>
+		isEntry(entry) && !viewOf(entry.data!).getUint32(24, true) && !used.has(i + 1) && viewOf(entry.data!).getUint32(20, true) > 0;
+	if (!pictureEntries(session.document).some(unused)) return;
+	const entries = pictureEntries(session.editDocument());
+	for (const entry of entries.filter(unused)) {
+		const data = new Uint8Array(FBSE_SIZE);
+		// No position in the stream, which [MS-ODRAW] pairs with a count of zero.
+		viewOf(data).setUint32(28, 0xffffffff, true);
+		entry.data = data;
+		entry.instance = 0;
+	}
+}
+
 /** Lay the Pictures stream out again with only the pictures the store names. */
 export function packPictures(session: EditSession): void {
 	const old = session.pictures;
@@ -203,17 +225,18 @@ export function packPictures(session: EditSession): void {
 	}
 	// Keep the least size PowerPoint gives the stream, so that it stays out of the small-stream area.
 	const size = Math.max(length, Math.min(old.length, 4096));
-	if (size === old.length) return;
-	session.editDocument();
-	for (const entry of entries) {
-		const next = offsets.get(viewOf(entry.data!).getUint32(28, true));
-		if (next !== undefined) patched(entry, (view) => view.setUint32(28, next, true));
-	}
 	const packed = new Uint8Array(size);
 	let at = 0;
 	for (const part of parts) {
 		packed.set(part, at);
 		at += part.length;
+	}
+	// A stream of the least size can still hold a dropped picture.
+	if (size === old.length && packed.every((byte, i) => byte === old[i])) return;
+	session.editDocument();
+	for (const entry of entries) {
+		const next = offsets.get(viewOf(entry.data!).getUint32(28, true));
+		if (next !== undefined) patched(entry, (view) => view.setUint32(28, next, true));
 	}
 	session.pictures = packed;
 }

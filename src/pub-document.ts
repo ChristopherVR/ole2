@@ -2,6 +2,7 @@
 
 import { PptEditRefusal } from './ppt/edit/text-body.js';
 import { addMaster, addPage, setPageSize, type PubMasterOptions } from './pub/edit-pages.js';
+import { dropUnusedPictures } from './pub/edit-shapes.js';
 import { addStyle, type PubStyleChange } from './pub/edit-styles.js';
 import { colorSchemeName, setColorScheme } from './pub/edit-scheme.js';
 import { frameOf } from './pub/geometry.js';
@@ -79,6 +80,13 @@ export class PubDocument extends Ole2DocumentBase {
 			if (error instanceof PptEditRefusal || error instanceof PubFormatError) throw new UnsupportedOle2EditError(error.message);
 			throw error;
 		}
+	}
+	/**
+	 * Rewrite the file with only what it still uses. Every edit already writes the
+	 * streams again; this also drops what the program that saved the file left behind.
+	 */
+	compact(): void {
+		this.#edit(dropUnusedPictures);
 	}
 	/** Size of every page, in points. */
 	get pageSize(): { readonly width: number; readonly height: number } {
