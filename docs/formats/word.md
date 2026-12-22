@@ -23,6 +23,7 @@
 | `revisions`, `autoText`, `variables` | Tracked changes; AutoText entries of a template; document variables |
 | `bookmarks` | `name`, `text`, `remove()` |
 
+- Edits append to the file, so replaced and deleted content stays in it as unused bytes. Call `document.compact()` to rewrite the document with only what it still uses, for example before sharing it after removing text.
 - Text can have any length. `\r` or `\n` in it starts a new paragraph with the formatting of the edited one.
 - Only the part that differs is replaced, so formatting and bookmarks in the unchanged part stay. New text takes the formatting of the text it replaces, or else of the character before it.
 - `text` contains placeholders for things that are not text: pictures (`\u0001`), automatic note numbers (`\u0002`), comment marks (`\u0005`), drawing anchors (`\u0008`) and field marks (`\u0013` to `\u0015`). Keep them in the new text in the same order, or leave all of them out to replace the whole paragraph. The mark at the start of a note or comment is kept if you leave it out.
@@ -75,7 +76,7 @@ table.rows[2].cells[1].mergeRight(1);
 
 `document.addField(cp, instruction, result)` stores a field such as `PAGE`, `REF name` or `DATE` with the result you give. `document.updateFields(options)` or `field.update(options)` works results out. `document.addHyperlink(cpStart, cpEnd, { url, anchor, text })` links existing text, or adds `text` when the range is empty. `field.unlink()` keeps the result as text and `field.remove()` deletes both.
 
-`updateFields` handles REF, DATE, TIME, SEQ, IF, COMPARE, QUOTE, `=` formulas with bookmarks and table cells, document properties, DOCVARIABLE, and FILENAME when you give `fileName`, with the `\*`, `\#` and `\@` formats. `now`, `datePicture`, `timePicture` and `locale` set what Word takes from the system, and `kinds` limits the update. It returns one entry per field with its `status`; a field that needs page layout, another file or a value that does not exist keeps its result, and `reason` says why. `document.setVariable(name, value)` changes the variables that DOCVARIABLE fields show.
+`updateFields` handles REF, DATE, TIME, SEQ, IF, COMPARE, QUOTE, `=` formulas with bookmarks and table cells, document properties, DOCVARIABLE, and FILENAME when you give `fileName`, with the `\*`, `\#` and `\@` formats. REF also gives paragraph numbers (`\n`, `\r`, `\w`, with `\t` and `\p`). `now`, `datePicture`, `timePicture` and `locale` set what Word takes from the system, and `kinds` limits the update. It returns one entry per field with its `status`; a field that needs page layout, another file or a value that does not exist keeps its result, and `reason` says why. `document.setVariable(name, value)` changes the variables that DOCVARIABLE fields show.
 
 `document.addFormField(cp, options)` adds a `text`, `checkbox` or `dropdown` form field with its bookmark. Its handle in `formFields` reads and changes the settings and the value, and `document.formsOnly` lets a reader fill in form fields only.
 
@@ -109,7 +110,7 @@ box.textBox.text = 'Final';
 
 ## Embedded objects and charts
 
-`document.objects` lists embedded and linked OLE objects with `progId`, `linked`, `showAsIcon`, `preview` and `file`, the bytes of the object. `document.addObject(cp, options)` embeds a file with a preview picture; `object.replace(options)`, `setPreview(picture)` and `remove()` change it. `document.addChart(cp, options)` embeds a Microsoft Graph chart with its data sheet, and `object.setChart(change)` edits one.
+`document.objects` lists embedded and linked OLE objects with `progId`, `linked`, `showAsIcon`, `preview` and `file`, the bytes of the object. `document.addObject(cp, options)` embeds a file with a preview picture; `object.replace(options)`, `setPreview(picture)` and `remove()` change it. `document.addChart(cp, options)` embeds a Microsoft Graph chart with its data sheet, and `object.setChart(change)` edits one. Both draw the picture of the chart that stands in the text, as a metafile; `preview` or `setPreview` puts your own in its place.
 
 ## Lists and sections
 
@@ -123,7 +124,7 @@ report.sections[0].headersFooters.find((h) => h.kind === 'header' && h.variant =
 const reportBytes = report.serialize();
 ```
 
-`addListInstance(list)` gives paragraphs numbers of their own: `overrideLevel(0, { startAt: 1 })` starts them again. `section.removeBreak()` joins a section with the next one, whose page setup then applies. Headers can be added to a file that has none.
+`addListInstance(list)` gives paragraphs numbers of their own: `overrideLevel(0, { startAt: 1 })` starts them again. `paragraph.listNumber` gives the number a paragraph shows, with its `text`, `value` and `level`. `section.removeBreak()` joins a section with the next one, whose page setup then applies. Headers can be added to a file that has none.
 
 ## Tracked changes
 

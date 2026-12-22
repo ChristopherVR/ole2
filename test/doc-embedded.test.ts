@@ -116,6 +116,39 @@ describe('DOC Microsoft Graph charts', () => {
 		expect(parseDoc(doc.serialize({ password: 'p' }), { password: 'p' }).objects.map((o) => o.chart)).toStrictEqual(expected);
 	});
 
+	it('draws the picture of a chart from its data', () => {
+		const drawn = (doc: DocDocument) => {
+			const { blip, ...size } = reopen(doc).objects[0]!.preview!;
+			expect(blip!.format).toBe('emf');
+			const bytes = blip!.data!, view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+			const texts: string[] = [];
+			let at = 0, records = 0;
+			for (; at < bytes.length; at += view.getUint32(at + 4, true), records++) {
+				if (view.getUint32(at, true) !== 84) continue; // EMR_EXTTEXTOUTW
+				const from = at + view.getUint32(at + 48, true);
+				texts.push(Array.from({ length: view.getUint32(at + 44, true) }, (_, i) => String.fromCharCode(view.getUint16(from + i * 2, true))).join(''));
+			}
+			expect([at, records]).toStrictEqual([view.getUint32(48, true), view.getUint32(52, true)]);
+			return { texts, size: [size.widthTwips, size.heightTwips] };
+		};
+		const doc = createDoc();
+		const chart = doc.addChart(0, { type: 'column', title: 'Sales', categories: ['North', 'South'], series: [{ name: 'May', values: [3, 9] }], widthTwips: 5000, heightTwips: 3000 });
+		const first = drawn(doc);
+		expect(first.size).toStrictEqual([5000, 3000]);
+		expect(first.texts).toEqual(expect.arrayContaining(['Sales', 'North', 'South', 'May', '0', '10']));
+		chart.setChart({ title: null, series: [{ name: 'June', values: [300, 900] }] });
+		const second = drawn(doc);
+		expect(second.size).toStrictEqual([5000, 3000]);
+		expect(second.texts).toEqual(expect.arrayContaining(['June', '1000']));
+		expect(second.texts).not.toContain('Sales');
+		// A chart Graph made, and a caller's own picture.
+		const word = new DocDocument(graph), size = word.objects[0]!.preview!;
+		word.objects[0]!.setChart({ title: 'Changed' });
+		expect(drawn(word)).toMatchObject({ texts: expect.arrayContaining(['Changed']) as string[], size: [size.widthTwips, size.heightTwips] });
+		word.objects[0]!.setPreview(picture);
+		expect(reopen(word).objects[0]!.preview!.blip!.format).toBe('png');
+	});
+
 	it('refuses data a chart cannot hold', () => {
 		const good = { type: 'line' as const, categories: ['x'], series: [{ name: 'a', values: [1] }] };
 		expectRefused(graph, (d) => d.addChart(0, { ...good, categories: [] }), 'invalid-chart');

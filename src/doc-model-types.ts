@@ -12,6 +12,7 @@
 import type { DocCharProps, DocFontNames } from './doc-char-props.js';
 import type { DocFont, DocProperties } from './doc-fonts.js';
 import type { DocParaProps } from './doc-para-props.js';
+import type { DocListNumber } from './doc-list-numbers.js';
 import type { DocListDefinition, DocListLevel, DocListOverride, DocLists } from './doc-lists.js';
 import type { DocStyle } from './doc-styles.js';
 import type { DocCellProps, DocRowProps } from './doc-table-props.js';
@@ -158,6 +159,8 @@ export interface DocParagraphList {
 	readonly definition: DocListDefinition | undefined;
 	/** The effective level formatting (an override level when present, else the definition's). */
 	readonly levelDefinition: DocListLevel | undefined;
+	/** What the paragraph shows as its number. */
+	readonly number: DocListNumber | undefined;
 }
 
 export interface DocParagraphBlock {

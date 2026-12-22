@@ -62,6 +62,7 @@ export * from './doc-fonts.js';
 export * from './doc-styles.js';
 export * from './doc-style-resolve.js';
 export * from './doc-lists.js';
+export type { DocListNumber } from './doc-list-numbers.js';
 export * from './doc-formatting.js';
 export * from './ole-document-doc-cfb.js';
 export * from './ole-document-doc-cp1252.js';

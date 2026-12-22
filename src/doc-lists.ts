@@ -30,6 +30,8 @@ export interface DocListLevel {
 	legal: boolean;
 	/** Do not restart numbering after a higher level. */
 	noRestart: boolean;
+	/** With {@link noRestart}: levels above this one still restart the numbering. */
+	restartLimit: number;
 	/** Paragraph formatting the level applies (indents, tabs). */
 	paragraph: DocParaProps;
 	/** Number or bullet character formatting, including the bullet font. */
@@ -123,6 +125,7 @@ function readLvl(b: Uint8Array, pos: number, end: number, level: number, lim: Li
 		follow: (['tab', 'space', 'nothing'] as const)[b[pos + 15]!] ?? 'tab',
 		legal: (flags & 4) !== 0,
 		noRestart: (flags & 8) !== 0,
+		restartLimit: b[pos + 26]!,
 		paragraph,
 		character: lim.fontNames(character),
 	};

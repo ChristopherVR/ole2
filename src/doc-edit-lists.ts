@@ -163,6 +163,9 @@ function readRaw(src: EditSource): RawLists {
 	return raw;
 }
 
+/** The levels of every list, which follow the list table without counting in its size. */
+export const listLevelBytes = (src: EditSource): Uint8Array => concatBytes(readRaw(src).lists.flatMap((l) => l.levels));
+
 function writeRaw(src: EditSource, raw: RawLists, fonts: FontEditor, extra: ReadonlyMap<number, Uint8Array> = new Map()): EditOutcome {
 	const font = fonts.table();
 	const { lists, instances } = raw;
@@ -290,7 +293,7 @@ export function addList(src: EditSource, options: DocNewListOptions = {}): EditO
 	for (let k = 0; k < 9; k++) view(head).setUint16(8 + k * 2, 0xfff, true);
 	const old: DocListLevel = {
 		level: 0, startAt: 1, numberFormat: 0, numberFormatName: 'decimal', text: '', isBullet: false, alignment: 'left', follow: 'tab',
-		legal: false, noRestart: false, paragraph: {}, character: {},
+		legal: false, noRestart: false, restartLimit: 0, paragraph: {}, character: {},
 	};
 	raw.lists.push({ head, levels: Array.from({ length: 9 }, (_, k) => {
 		const change = levels[k] ?? {};

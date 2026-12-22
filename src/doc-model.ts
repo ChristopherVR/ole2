@@ -7,6 +7,7 @@
  */
 import { formatFromContext } from './doc-formatting.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
+import { listPlaces } from './doc-list-numbers.js';
 import { resolveDocLimits } from './doc-limits.js';
 import type { DocModelLimits } from './doc-limits.js';
 import { buildRangeBlocks } from './doc-model-blocks.js';
@@ -72,7 +73,7 @@ function composeModel(ctx: StoryContext): DocModel {
 		textBoxIds,
 		bookmarkItems: bookmarkItemMap(objects.bookmarks),
 	};
-	const env: BlockEnv = { inline, lists: formatting.lists, sectionEnds, storyBase: (s) => ctx.extents[s].start };
+	const env: BlockEnv = { inline, lists: formatting.lists, numbers: listPlaces(formatting), sectionEnds, storyBase: (s) => ctx.extents[s].start };
 	const tablesOf = (story: DocStoryId) => structure.tables.filter((t) => t.story === story);
 	const tables = new Map<DocStoryId, ReturnType<typeof tablesOf>>();
 	const storyTables = (story: DocStoryId) => {

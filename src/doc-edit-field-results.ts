@@ -17,6 +17,8 @@ import { inheritableChpx } from './doc-edit-prl.js';
 import { paragraphAt, readBlock } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain, setText } from './doc-edit-text.js';
+import { firstDifference, listPlaces, referenceNumber } from './doc-list-numbers.js';
+import type { ListPlace } from './doc-list-numbers.js';
 import { decodeDttm } from './doc-notes.js';
 import type { DocField } from './doc-objects-types.js';
 import type { DocTable, DocTableRow } from './doc-tables.js';
@@ -291,14 +293,30 @@ class Updater {
 	#reference(f: DocField, name: string, p: Parsed): Value {
 		const b = this.#bookmark(name) ?? skip('missing-bookmark');
 		if (p.switches.has('f')) skip('unsupported-switch');
+		const side = b.cpStart < f.cpBegin ? 'above' : 'below';
 		if (['n', 'r', 'w'].some((key) => p.switches.has(key))) {
-			if (paragraphAt(this.#src, b.cpStart).props.ilfo) skip('needs-list-numbers');
-			return { text: '0', number: 0 };
+			const text = this.#number(f, b.cpStart, p);
+			return p.switches.has('p') ? { text: `${text} ${side}` } : { text, number: textValue(text) };
 		}
-		if (p.switches.has('p')) return { text: b.cpStart < f.cpBegin ? 'above' : 'below' };
+		if (p.switches.has('p')) return { text: side };
 		if (b.cpStart <= f.cpBegin && b.cpEnd > f.cpBegin) skip('refers-to-itself');
 		const text = this.#visible(b.cpStart, b.cpEnd);
 		return { text, number: textValue(text) };
+	}
+
+	/** Paragraph number of `cp`: alone (`\n`), with all levels above it (`\w`) or with those that differ here (`\r`). */
+	#number(f: DocField, cp: number, p: Parsed): string {
+		const places = listPlaces(this.#src.formatting);
+		const place = places.get(paragraphAt(this.#src, cp).cpStart);
+		if (!place) return p.switches.has('p') ? skip('unsupported-switch') : '0';
+		// The place of the field in the list is that of the last paragraph of the list up to it.
+		const here = (): ListPlace | undefined => {
+			let last: ListPlace | undefined;
+			for (const [at, other] of places) if (at <= f.cpBegin && other.lsid === place.lsid && this.#src.ctx.storyOf(at) === f.story) last = other;
+			return last;
+		};
+		const from = p.switches.has('w') ? 0 : p.switches.has('r') ? firstDifference(place, here()) : place.level;
+		return referenceNumber(place, from, p.switches.has('t')) ?? skip('unsupported-number-format');
 	}
 
 	#property(name: string, p: Parsed): Value {

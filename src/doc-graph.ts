@@ -44,7 +44,7 @@ export interface DocGraphChange {
 	series?: readonly DocGraphSeries[] | undefined;
 }
 
-const GR = {
+export const GR = {
 	eof: 0x000a, blank: 0x0001, number: 0x0003, label: 0x0004, dimensions: 0x0200, fontX: 0x1026,
 	dataSheet: 0x1052, excludeRows: 0x1053, excludeColumns: 0x1054, orient: 0x1055,
 	winDoc: 0x1057, dataWindow: 0x1059, selection: 0x001d, reference: 0x1051,
@@ -81,14 +81,14 @@ function writeRecords(records: readonly XlsRec[]): Uint8Array {
 	return out.done();
 }
 
-interface Graph {
+export interface Graph {
 	globals: XlsRec[];
 	root: ChartNode[];
 	sheet: ChartNode;
 	body: ChartNode[];
 }
 
-function openGraph(bytes: Uint8Array): Graph {
+export function openGraph(bytes: Uint8Array): Graph {
 	const records = readRecords(bytes);
 	const split = records.findIndex((r) => r.op === GR.eof) + 1;
 	if (!split || records[split]?.op !== CH.bof || records.at(-1)!.op !== GR.eof) return refuse('unsupported-chart');
@@ -133,7 +133,7 @@ const typeOf = (body: readonly ChartNode[]): DocGraphType | undefined => {
 };
 const titleOf = (body: readonly ChartNode[]) => body.find((n) => n.rec.op === CH.text && textTarget(n) === 1);
 
-function readData({ sheet, body }: Graph): DocGraphData {
+export function readData({ sheet, body }: Graph): DocGraphData {
 	const cells = readCells(sheet);
 	const inRows = (find(sheet.children, GR.orient)?.rec.data[0] ?? 1) !== 0;
 	const rows = included(find(sheet.children, GR.excludeRows)), columns = included(find(sheet.children, GR.excludeColumns));
