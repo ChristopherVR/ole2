@@ -55,7 +55,7 @@ describe('VSD versions 5 and 6', () => {
 		// reader does not claim: line ends and boxes behind text, and in version 6 the room.
 		['Visio5PlanWithDimensions', [44, 282], 238, 41],
 		['Visio6PlanWithDimensions', [113, 306], 237, 43],
-	] as const)('reads the outlines that Visio drew for %s', (name, [left, bottom], size, count) => {
+	] as const)('reads the outlines that the metafile of %s shows', (name, [left, bottom], size, count) => {
 		const page = open(name).page(0);
 		expect([page.width, page.height, page.shapes.length]).toEqual([528, 408, 50]);
 		const outlines = page.shapes.flatMap((shape) =>
@@ -78,7 +78,7 @@ describe('VSD versions 5 and 6', () => {
 		expect(found).toHaveLength(count);
 	});
 
-	it('reads the formats of version 6 that Visio drew', () => {
+	it('reads the formats of version 6 that the metafile shows', () => {
 		const page = open('Visio6PlanWithDimensions').page(0);
 		const label = page.shape(38);
 		expect(label.text).toBe('Bold Custom Color \ufffc   \n');
@@ -150,7 +150,7 @@ describe('VSD versions 5 and 6', () => {
 			() => doc.addFont('Arial'),
 		];
 		for (const edit of edits) expect(edit).toThrow(`version-${doc.version}`);
-		expect(doc.getBytes()).toEqual(bytes);
+		expect(Buffer.compare(doc.getBytes(), bytes)).toBe(0);
 		expect(doc.dirty).toBe(false);
 	});
 

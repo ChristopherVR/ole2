@@ -17,7 +17,7 @@ describe('checked binary Visio dispatch', () => {
   expect(parseOle2(bytes, {expect:'cfb'})).toBeInstanceOf(CfbDocument);
   expect(() => parseDoc(bytes)).toThrow(/Expected doc/);
  });
- it.each([5,6,12])('retains unsupported version %s as diagnostic CFB inspection', version => {
+ it.each([4,10,12])('retains unsupported version %s as diagnostic CFB inspection', version => {
   const bytes = makeVsdFixture({mutate: stream => new DataView(stream.buffer).setUint16(26,version,true)});
   const document = parseOle2(bytes);
   expect(document.kind).toBe('cfb');

@@ -60,7 +60,7 @@ function expectRefusal(doc: VsdDocument, reason: string, edit: () => void): void
 	const before = doc.getBytes();
 	const { revision } = doc;
 	expect(edit).toThrow(reason);
-	expect(doc.getBytes()).toEqual(before);
+	expect(Buffer.compare(doc.getBytes(), before)).toBe(0);
 	expect(doc.revision).toBe(revision);
 }
 

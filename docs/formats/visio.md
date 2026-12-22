@@ -2,13 +2,13 @@
 
 *VSD · VISIO*
 
-`parseVsd` returns a `VsdDocument` for the supported binary version 11 drawing slice. This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
+`parseVsd` returns a `VsdDocument` for binary version 11 drawings (Visio 2003 to 2010), and a read-only one for versions 5 and 6 (Visio 5, 2000 and 2002). This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
 
 ## Typed drawing model
 
 pages and shapes expose real IDs, stored page dimensions/scale, explicit transforms, UTF-16 text and `MoveTo`/`LineTo` geometry.
 
-- Version 11 only; unsupported versions fail checked parsing or remain diagnostic CFB inspection in automatic parsing.
+- Other versions fail checked parsing or remain diagnostic CFB inspection in automatic parsing.
 - `transform`, `endpoints` and geometry are stored values: Visio keeps the last result of every formula, and the reader reports that result.
 - `line`, `fill`, `textBlock`, `characterRuns` and `paragraphRuns` are the values in effect: the shape's own, its master shape's, or the first in its chain of line, fill or text styles. Lengths and font sizes are inches.
 - `effectiveText` is the shape's text or its master's. `picture` returns embedded bytes. `page.name`, `page.layers`, `shape.layerIndexes` and `doc.masters` are also read.
@@ -34,19 +34,47 @@ Edits keep unknown records, block order and other CFB streams.
 - `shape.transform = {...}` works for top-level shapes, group members, groups and master instances. A changed value becomes a constant, and every formula that reads it, on the page or in a master, is evaluated and its stored result updated. Visio does not do this when it opens a file.
 - An instance that no longer matches its master's size gets its own geometry, with the formulas still inherited. Resizing a group does not resize its members, unless their cells refer to the group.
 - `shape.endpoints = {...}` moves the ends of a line; its pin, size and angle follow.
-- `shape.setGeometryRow(section, rowId, {x, y, ...})` changes coordinates of any row that is read. Polyline and NURBS point lists are read-only.
+- `shape.setGeometryRow(section, rowId, {x, y, ...})` changes coordinates of any row that is read. `setGeometryPoints` replaces the points of a polyline or NURBS row.
 - `setLine`, `setFill` and `setTextBlock` change the named values. Colours are RGB; a new colour is added to the drawing's colour table.
-- `setCharacterFormat(changes, {start, end})` and `setParagraphFormat` split runs at the ends of the range. A paragraph range grows to whole paragraphs. Only fonts the drawing already lists can be used.
+- `setCharacterFormat(changes, {start, end})` and `setParagraphFormat` split runs at the ends of the range. A paragraph range grows to whole paragraphs. `doc.addFont(name)` adds a font to use.
 - `page.setLayer(index, {visible, printable, locked})` changes layer switches.
 
-The edit refuses, without changing the document, when a dependent formula uses a function other than arithmetic, `SQRT`, `ATAN2` or `GUARD`, when a connector is glued to the shape or the line, or when the master cannot be resolved.
+## Shapes and pages
+
+- `page.addShape` draws a `rectangle`, `ellipse`, `line`, `polyline`, `text` or `picture`; `page.addMasterInstance(masterId, {x, y})` places a master that the drawing holds.
+- `shape.duplicate()` and `shape.delete()` include group members. Deleting a shape releases connectors that are glued to it and takes it out of its group, its layers and the drawing order.
+- `doc.addPage`, `page.duplicate(name)`, `page.delete()`, `page.move(index)`, `page.name = ...`, `page.setSize`, `page.setScale` and `page.backgroundPageId` edit pages. `doc.pageOrder` lists page ids in the order that Visio shows.
+- `addGeometrySection`, `deleteGeometrySection`, `addGeometryRow`, `deleteGeometryRow` and `setGeometryFlags` change outlines.
+- `addLayer`, `renameLayer`, `deleteLayer` and `shape.setLayerIndexes` edit layers; `doc.addStyle`, `doc.deleteStyle` and `shape.setStyles` edit styles; `shape.setPicture(bytes)` replaces a PNG, JPEG, GIF or TIFF picture.
+
+## Connections
+
+`page.connections` and `shape.connections` list which end of a connector is glued to which shape, and to which connection point.
+
+- `page.addConnector(from, to)` draws a dynamic connector between two shapes, in a drawing that already holds the `Dynamic connector` master. `line.connect(end, shapeId, pointIndex)` glues the end of a line to a connection point, and `disconnect` releases it.
+- Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
+
+## Shape data and other rows
+
+- `shape.userRows`, `shape.properties`, `shape.actions` and `shape.connectionPoints` include what the master supplies.
+- `setUserRow`, `setProperty` and `setAction` change the fields they are given. The first two add a row when there is none with that name. New actions are not supported.
+- `addConnectionPoint({x, y})` adds a point that follows the size of the shape and returns its index. `setConnectionPoint` and `deleteConnectionPoint` take that index.
+
+## Versions 5 and 6
+
+`doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is.
+
+- Version 6 gives everything above except `connections` and `actions`.
+- Version 5 gives pages, shapes, groups, transforms, geometry, text, masters and fonts. Reading names, formats, layers, styles or rows throws `version-5`.
+- Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
+
+The edit refuses, without changing the document, when a dependent formula uses a function other than arithmetic, `SQRT`, `ATAN2` or `GUARD`, when the route of a glued connector is not known, when the line itself is glued, or when the master cannot be resolved.
 
 ## Evidence and limitations
 
 Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and format edits listed in the [native gate](../visio-com-native-validation.md), and reports the same cells as when Visio makes the edit itself. The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
-- Versions 1 to 10, adding or deleting shapes, pages, rows, styles or fonts, and changing picture data are not supported.
-- User, property, action and connection-point rows are kept and updated as dependents, but not exposed.
+- Versions 1 to 4, new masters, new actions and formula text are not supported.
 - A text run that gets its own row stores the values it had, so a cell that followed the Visio 2013 theme no longer does.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.
 
@@ -62,6 +90,19 @@ shape.transform = { ...shape.transform!, width: 3 };
 shape.setLine({ weight: 2 / 72, color: { red: 200, green: 0, blue: 0 } });
 shape.setCharacterFormat({ bold: true }, { start: 0, end: 5 });
 const saved = drawing.serialize();
+```
+
+New content, in a drawing that has been used with connectors before:
+
+```ts
+const flow = parseVsd(flowBytes);
+const page = flow.addPage({ name: 'Flow', width: 11, height: 8.5 });
+const start = page.addShape({ kind: 'rectangle', pinX: 2, pinY: 4, width: 2, height: 1 });
+const end = page.addShape({ kind: 'rectangle', pinX: 7, pinY: 4, width: 2, height: 1 });
+const connector = page.addConnector(start.id, end.id);
+start.setProperty('Owner', { label: 'Owner', value: 'Ana' });
+end.transform = { ...end.transform!, pinX: 8 }; // The connector follows.
+connector.connections; // begin: start, end: end
 ```
 
 `shape.geometrySections` exposes Geometry-header record IDs, `noFill`, `noLine`,

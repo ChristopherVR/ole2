@@ -76,12 +76,13 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Visio (VSD)
 
-- Binary version 11 only. Earlier versions are not decoded: Visio 16 cannot save them, so there is nothing to verify a reader against.
-- Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles. User, property, action and connection-point rows are kept but not exposed.
-- Shapes, pages, geometry rows, styles, fonts and pictures can be neither added nor removed. Polyline and NURBS point lists are read-only.
+- Editing needs binary version 11. Versions 5 and 6 are read only: Visio 16 refuses to open them under its default File Block settings and cannot save them, so an edit could not be verified. Version 6 is read without connections and actions; version 5 gives pages, shapes, geometry, text and fonts, and reading its names, formats, layers or rows throws `version-5`. Versions 1 to 4 are not decoded.
+- Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles.
+- Shapes that other shapes read through formulas cannot be deleted, and guides cannot be copied. Masters can be used but not created or edited, so a new connector needs a drawing that holds the `Dynamic connector` master.
+- Actions can be changed and deleted but not added: what an action does is a formula, and formula text is not compiled.
 - Text can change to any length, but only where a shape stores its own text; text fields can be neither added nor removed. Edited blocks are limited to 8 MiB.
 - An edit that reaches a formula with functions other than arithmetic, `SQRT`, `ATAN2` or `GUARD` refuses, because Visio does not recalculate stored results when it opens a drawing.
-- Shapes with a glued connector, and glued line ends, cannot be moved or resized: the connector's route is computed by Visio.
+- Visio computes the route of a dynamic connector, and a moved shape is refused (`glued-connector`, `obstructed-connector`) unless the route is one that was matched with Visio: a straight line where two rectangles face each other for 0.5 inch or more with a gap of at least 0.25 inch, or a single bend where both gaps are 0.75 inch or more. Other outlines, turned shapes, groups and routes that pass another shape are refused. Ends glued to a connection point always follow.
 - Child coordinates remain local. Rendering is not verified. See [Visio native validation](./visio-com-native-validation.md).
 
 ## Publisher (PUB)

@@ -1,8 +1,8 @@
 /** Turns the drawing stream of Visio 5 or 2000 (versions 5 and 6) into an equal stream of
  * version 11, so that one reader serves all of them. Nothing is ever written back.
  *
- * Layout facts were read from sample drawings and checked against the metafiles that Visio
- * itself exported from them. Both versions store text in a code page. Version 6 differs from
+ * Layout facts were read from sample drawings and checked against metafile
+ * renderings that are published beside them. Both versions store text in a code page. Version 6 differs from
  * version 11 only in the padding after chunks. Version 5 has 16-byte pointers, 12-byte chunk
  * headers, 16-bit ids, and keeps the records of a list inside the list, followed by a directory
  * of `{type, offset}` pairs in reverse order, their count, and the offset of the directory. */

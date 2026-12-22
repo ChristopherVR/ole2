@@ -10,8 +10,9 @@ part of the npm package.
 | `v5_Connection_Types.vsd` | [Apache POI](https://github.com/apache/poi/tree/trunk/test-data/diagram) | Apache-2.0 |
 | `v6-non-utf16le.vsd` | [Apache POI](https://github.com/apache/poi/tree/trunk/test-data/diagram) | Apache-2.0 |
 
-The metafiles are renderings of the drawings beside them, so they are evidence of what the
-drawings hold that does not depend on this package. `vsd-legacy.test.ts` compares outlines, fonts
+The metafiles are renderings of the drawings beside them, recorded by a Windows program through
+GDI. That was presumably Visio, but the files do not name it. They are evidence of what the drawings
+hold that does not depend on this package. `vsd-legacy.test.ts` compares outlines, fonts
 and colours with them.
 
 SHA-256:

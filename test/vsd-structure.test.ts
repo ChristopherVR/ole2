@@ -26,7 +26,7 @@ const expectRefusal = (doc: VsdDocument, edit: () => unknown, reason: string): v
 	const shapes = doc.pages.map((page) => page.shapes);
 	expect(edit).toThrow(reason);
 	expect(edit).toThrow(UnsupportedOle2EditError);
-	expect(doc.getBytes()).toEqual(bytes);
+	expect(Buffer.compare(doc.getBytes(), bytes)).toBe(0);
 	expect(doc.revision).toBe(revision);
 	expect(doc.dirty).toBe(dirty);
 	doc.pages.forEach((page, i) => expect(page.shapes).toBe(shapes[i]));
