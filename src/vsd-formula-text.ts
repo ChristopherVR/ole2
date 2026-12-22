@@ -39,6 +39,8 @@ export type VsdFormulaNode =
 			readonly address: Omit<VsdCellAddress, 'sheet'>;
 			/** Absent for the formula's own sheet. */
 			readonly sheet?: VsdSheetReference;
+			/** `GetRef(cell)`: the cell itself rather than its value. */
+			readonly byName?: true;
 	  }
 	| { readonly kind: 'negate' | 'group'; readonly operand: VsdFormulaNode }
 	| {
@@ -163,13 +165,15 @@ export function parseVsdFormula(formula: Uint8Array): VsdFormulaNode {
 			else if (code === 0x70) {
 				push({ kind: 'cell', address, sheet: { kind: 'shape', id: view.getUint32(start, true) } });
 			} else {
-				const container = view.getUint16(start, true);
-				if (container !== 3 && container !== 4) throw new VsdError('unsupported-formula-reference');
+				const container = formula[start]!;
+				const byName = formula[start + 1] === 1;
+				const id = view.getUint32(start + 6, true);
+				if (container !== 3 && container !== 4 && (container || !byName)) {
+					throw new VsdError('unsupported-formula-reference');
+				}
 				const sheet: VsdSheetReference =
-					container === 4
-						? { kind: 'document' }
-						: { kind: 'style', id: view.getUint32(start + 6, true) };
-				push({ kind: 'cell', address, sheet });
+					container === 4 ? { kind: 'document' } : { kind: container ? 'style' : 'shape', id };
+				push({ kind: 'cell', address, sheet, ...(byName ? { byName } : {}) });
 			}
 		} else if (code === 0x80 || code === 0x7a || code === 0x81 || code === 0x7b) {
 			const counted = code === 0x81 || code === 0x7b;
@@ -297,7 +301,7 @@ export function writeVsdFormula(node: VsdFormulaNode, names: VsdFormulaNames): s
 			case 'missing':
 				return '';
 			case 'cell':
-				return `${sheetText(item.sheet, names)}${vsdCellName(item.address, names, item.sheet)}`;
+				return cellText(item, names);
 			case 'negate':
 				return `-${write(item.operand, depth + 1)}`;
 			case 'group':
@@ -311,6 +315,14 @@ export function writeVsdFormula(node: VsdFormulaNode, names: VsdFormulaNames): s
 		}
 	};
 	return write(node, 0);
+}
+
+function cellText(node: Extract<VsdFormulaNode, { kind: 'cell' }>, names: VsdFormulaNames): string {
+	// `GetRef` always stores a sheet, which is left out for the formula's own.
+	const own = node.sheet?.kind === 'shape' && node.sheet.id === names.sheet;
+	const sheet = own ? undefined : node.sheet;
+	const text = `${sheetText(sheet, names)}${vsdCellName(node.address, names, sheet)}`;
+	return node.byName ? `GetRef(${text})` : text;
 }
 
 /** Text of a stored formula, without a leading equals sign. */
@@ -640,6 +652,11 @@ class Parser {
 			if (!items.length || items.some(({ kind }) => kind === 'missing')) this.#fail('formula-arguments');
 			return { kind: 'call', name: upper, arguments: items };
 		}
+		if (upper === 'GETREF') {
+			const [cell] = items;
+			if (items.length !== 1 || cell?.kind !== 'cell' || cell.byName) this.#fail('formula-arguments');
+			return { ...cell, byName: true };
+		}
 		const info = vsdFunctionByName(name);
 		if (!info) this.#fail('unknown-formula-function');
 		if (items.length < info.least || (!info.variadic && items.length > info.least)) {
@@ -666,13 +683,17 @@ function reference(
 	node: Extract<VsdFormulaNode, { kind: 'cell' }>,
 	names: VsdFormulaNames,
 ): Uint8Array {
-	const { address, sheet } = node;
+	const { address, sheet, byName } = node;
 	const { section, row, cell } = address;
 	const tail = joinBytes([u32(row), Uint8Array.of(section, cell, 0xc0)]);
+	if (byName && sheet?.kind !== 'style' && sheet?.kind !== 'document') {
+		const id = sheet ? sheet.id : names.sheet;
+		return joinBytes([Uint8Array.of(0x76, 0, 1), u32(0xffffffff, id), tail]);
+	}
 	if (sheet && sheet.kind !== 'shape') {
 		const kind = sheet.kind === 'style' ? 3 : 4;
 		const id = sheet.kind === 'style' ? sheet.id : 0;
-		return joinBytes([Uint8Array.of(0x76, kind, 0), u32(0xffffffff, id), tail]);
+		return joinBytes([Uint8Array.of(0x76, kind, byName ? 1 : 0), u32(0xffffffff, id), tail]);
 	}
 	if (section === VSD_OBJECT_SECTION) {
 		const code = vsdObjectCell(row, cell)?.code;
@@ -768,13 +789,15 @@ export function compileVsdFormula(text: string, names: VsdFormulaNames): Uint8Ar
 	return encodeVsdFormula(readVsdFormulaText(text, names), names);
 }
 
-/** Cells that a formula names. */
+/** Cells that a formula reads; `GetRef` does not read the cell that it names. */
 export function vsdFormulaReferences(
 	node: VsdFormulaNode,
 ): Extract<VsdFormulaNode, { kind: 'cell' }>[] {
 	const found: Extract<VsdFormulaNode, { kind: 'cell' }>[] = [];
 	const visit = (item: VsdFormulaNode): void => {
-		if (item.kind === 'cell') found.push(item);
+		if (item.kind === 'cell') {
+			if (!item.byName) found.push(item);
+		}
 		else if (item.kind === 'negate' || item.kind === 'group') visit(item.operand);
 		else if (item.kind === 'binary') {
 			visit(item.left);

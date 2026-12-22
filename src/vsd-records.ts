@@ -99,7 +99,8 @@ export const vsdFormulaCode = {
 	row: (row: number, section: number, cell: number): Uint8Array =>
 		joinBytes([Uint8Array.of(0x72), u32(row), Uint8Array.of(section, cell, 0)]),
 	/** `a;b` as a string constant. */
-	text: (value: string): Uint8Array => {
+	text: (text: string): Uint8Array => {
+		const value = text.replaceAll('"', '""');
 		if (value.length > 255) throw new VsdError('string-length');
 		const bytes = new Uint8Array(4 + value.length * 2);
 		bytes[0] = 0x60;

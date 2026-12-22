@@ -1,5 +1,23 @@
 # Native Visio COM gate
 
+## Formulas, text fields and rows with formulas, 2026-12-22
+
+- **Compiler and decompiler.** 4,436 formulas set in Visio 16 and saved as version 11 were read back
+  and compiled again. 8 bytes and 4 texts differ, all of kinds that are refused (`Pages[...]!`,
+  `Tabs.X1`, two unused document cells, a hectare constant).
+- **Calculation.** 3,728 results were compared with Visio's; 5 differ, for reasons of the comparison
+  such as the time of day. About 210 further formulas are refused rather than calculated. 1,524 of
+  the results are kept in `test/fixtures/vsd/formulas.json`. 408 numbered field formats were equal.
+- **Reading.** 13,638 cells of six drawings read as in Visio. Cells that came after version 11,
+  `THEMEVAL()`, which Visio 16 shows for some of them, and the point lists of three curves differ.
+- **`setFormula`.** 82 edits of `native-rich.vsd` were made by Visio and by this package. 6,159 cells
+  were equal and 32 differ only in the unit label of a cached length. After the same further change
+  in Visio, both followed it alike, so the reader lists work.
+- **Fields, first texts, actions, user cells and shape data.** Visio opened the edited drawing,
+  showed the texts, menus, results and errors that its own edit gives, and followed a changed width.
+  A text with quotation marks was first shown with each mark doubled; it is now stored in the
+  shape's list of texts, as Visio does, and reads back correctly.
+
 ## New and deleted content, connections and rows, 2026-12-22
 
 Each kind of edit was made twice from the same drawing: by Visio 16 through COM, and by this

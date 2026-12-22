@@ -11,6 +11,7 @@ import { addVsdGeometryRow, addVsdGeometrySection, deleteVsdGeometryRow, deleteV
 import { addVsdConnector, connectVsdPoint, disconnectVsdShape } from './vsd-connect.js';
 import { readVsdGlue, type VsdConnection } from './vsd-connections.js';
 import { addVsdConnectionPoint, deleteVsdAction, deleteVsdConnectionPoint, deleteVsdProperty, deleteVsdUserRow, editVsdConnectionPoint, readVsdActions, readVsdConnectionPoints, readVsdProperties, readVsdUserRows, setVsdAction, setVsdProperty, setVsdUserRow, type VsdActionChanges, type VsdActionRow, type VsdConnectionPoint, type VsdPropertyChanges, type VsdPropertyRow, type VsdUserChanges, type VsdUserRow } from './vsd-rows.js';
+import { deleteVsdField, editVsdField, insertVsdField, readVsdFields, type VsdFieldChanges, type VsdTextField } from './vsd-fields.js';
 import { addVsdLayer, deleteVsdLayer, renameVsdLayer, setVsdShapeLayers } from './vsd-layers.js';
 import { replaceVsdPicture } from './vsd-pictures.js';
 import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
@@ -139,20 +140,28 @@ export class VsdShape {
  setGeometryPoints(sectionIndex: number, rowId: number, points: readonly (VsdCurvePoint | VsdNurbsPoint)[]): void { this.#edit(bytes => editVsdGeometryPoints(bytes, this.#pageId, this.id, sectionIndex, rowId, points), 'invalid-geometry'); }
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number { let id = -1; this.#edit(bytes => { const result = prepare(bytes); id = result.id; return result.bytes; }, reason); return id; }
  /** User-defined cells, including those of the master. */
- get userRows(): readonly VsdUserRow[] { this.#since(6); const {formats,sheet}=this.#source(); return readVsdUserRows(sheet, formats); }
+ get userRows(): readonly VsdUserRow[] { this.#since(6); const {sheets,sheet}=this.#source(); return readVsdUserRows(sheet, sheets); }
  /** Change a user-defined cell, or add it. Numbers are stored in the unit that the cell has. */
  setUserRow(name: string, changes: VsdUserChanges): void { this.#edit(bytes => setVsdUserRow(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteUserRow(name: string): void { this.#edit(bytes => deleteVsdUserRow(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Shape data, which older versions call custom properties. */
- get properties(): readonly VsdPropertyRow[] { this.#since(6); const {formats,sheet}=this.#source(); return readVsdProperties(sheet, formats); }
+ get properties(): readonly VsdPropertyRow[] { this.#since(6); const {sheets,sheet}=this.#source(); return readVsdProperties(sheet, sheets); }
  /** Change a field of shape data, or add it. */
  setProperty(name: string, changes: VsdPropertyChanges): void { this.#edit(bytes => setVsdProperty(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteProperty(name: string): void { this.#edit(bytes => deleteVsdProperty(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Entries of the shape's shortcut menu. */
- get actions(): readonly VsdActionRow[] { this.#since(11); const {formats,sheet}=this.#source(); return readVsdActions(sheet, formats); }
- /** Change the texts of an action. What it does stays, and new actions cannot be added. */
+ get actions(): readonly VsdActionRow[] { this.#since(11); const {sheets,sheet}=this.#source(); return readVsdActions(sheet, sheets); }
+ /** Change an action, or add it. */
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
+ /** Fields in `effectiveText`, which holds U+FFFC in place of each. */
+ get fields(): readonly VsdTextField[] { this.#since(11); return readVsdFields(this.#source().sheets, this.id); }
+ /** Put a field into the text in front of `position`; returns its index in `fields`. The format is a picture
+  * such as `0.00 u` or the number of one of Visio's own formats, by default the value as it is. */
+ insertField(position: number, formula: string, format?: string | number): number { return this.#create(bytes => insertVsdField(bytes, this.#pageId, this.id, position, formula, format), 'invalid-field'); }
+ setField(index: number, changes: VsdFieldChanges): void { this.#edit(bytes => editVsdField(bytes, this.#pageId, this.id, index, changes), 'invalid-field'); }
+ /** Take a field out of the text. */
+ deleteField(index: number): void { this.#edit(bytes => deleteVsdField(bytes, this.#pageId, this.id, index), 'invalid-field'); }
  get connectionPoints(): readonly VsdConnectionPoint[] { this.#since(6); return readVsdConnectionPoints(this.#source().sheet); }
  /** Add a connection point that follows the size of the shape; returns its index. */
  addConnectionPoint(point: VsdPoint): number { return this.#create(bytes => addVsdConnectionPoint(bytes, this.#pageId, this.id, point), 'invalid-connection-point'); }
@@ -225,7 +234,7 @@ export class VsdPage {
  /** Stored internal inches multiply by scale for rendered page coordinates. */
  get scale(): number | undefined {return this.#read().scale;}
 }
-const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-and-connection-point-rows']),limitations:Object.freeze(['Versions 5 and 6 are read only, and version 5 without formats, names and rows; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits need stored text, keep the final line feed and the number of fields, and support at most 8 MiB decoded blocks.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Actions can be changed and deleted but not added.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
+const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-and-connection-point-rows']),limitations:Object.freeze(['Versions 5 and 6 are read only, and version 5 without formats, names and rows; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits need stored text, keep the final line feed and the number of fields, and support at most 8 MiB decoded blocks.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
 export class VsdDocument extends Ole2DocumentBase {
  #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit; readonly #sheets = new Map<number, VsdPageSheets>();
  get kind(): 'vsd' {return 'vsd';}

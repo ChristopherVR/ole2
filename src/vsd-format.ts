@@ -474,8 +474,10 @@ function firstString(data: Uint8Array, block: number): string | undefined {
 	if (data.length < block + 8 || data[block + 6] !== 0x60) return undefined;
 	const start = block + 8;
 	const end = start + data[block + 7]! * 2;
-	if (end > data.length) return undefined;
-	return new TextDecoder('utf-16le').decode(data.subarray(start, end));
+	// A zero ends the text, and nothing may follow it in the formula.
+	if (end + 2 >= data.length || data[end + 2] !== 0xfe) return undefined;
+	// A quotation mark is stored twice, as in the formula.
+	return new TextDecoder('utf-16le').decode(data.subarray(start, end)).replaceAll('""', '"');
 }
 
 function readVsdStrings(drawing: VsdDrawingData): Map<number, string> {

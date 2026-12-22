@@ -101,9 +101,21 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			// A left out argument.
 			tokens.push({ kind: 'opaque' });
 		} else if (code === 0x76) {
-			// A cell of a style or of the document.
+			// A cell of a style or of the document, or one that `GetRef` names on any sheet.
 			if (!need(17)) return undefined;
-			tokens.push({ kind: 'opaque' });
+			const row = view.getUint32(cursor + 10, true);
+			const address = { section: formula[cursor + 14]!, row, cell: formula[cursor + 15]! };
+			const sheet = view.getUint32(cursor + 6, true);
+			tokens.push(
+				formula[cursor]
+					? { kind: 'opaque' }
+					: {
+							kind: 'reference',
+							address: { ...address, sheet },
+							sheetAt: cursor + 6,
+							rowAt: cursor + 10,
+						},
+			);
 			cursor += 17;
 		} else if (code === 0xe4) {
 			tokens.push({ kind: 'group' });

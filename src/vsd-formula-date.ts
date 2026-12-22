@@ -117,8 +117,7 @@ const pad = (value: number, length = 2): string => `${value}`.padStart(length, '
 export function formatDate(value: number, picture: string): string | undefined {
 	const parts = datePartsOf(value);
 	const inner = /^\{\{(.*)\}\}$/.exec(picture)?.[1] ?? picture;
-	const half = /t/.test(inner.replace(/"[^"]*"/g, ''));
-	const hour = half ? parts.hour % 12 || 12 : parts.hour;
+	const hour = parts.hour % 12 || 12;
 	let output = '';
 	let rest = inner;
 	const known: Readonly<Record<string, () => string>> = {
@@ -144,13 +143,16 @@ export function formatDate(value: number, picture: string): string | undefined {
 		t: () => (parts.hour < 12 ? 'A' : 'P'),
 	};
 	while (rest) {
-		const quoted = /^"([^"]*)"/.exec(rest);
+		const quoted = /^"([^"]*)"|^'([^']*)'/.exec(rest);
 		const field = /^([A-Za-z])\1*/.exec(rest)?.[0];
-		if (quoted) output += quoted[1];
+		if (quoted) output += quoted[1] ?? quoted[2];
 		else if (field) {
 			const write = known[field];
 			if (!write || !Object.hasOwn(known, field)) return undefined;
 			output += write();
+		} else if (rest[0] === '/' && inner === picture) {
+			// Outside of double braces this is the separator of the system.
+			return undefined;
 		} else if (/^[/:,.\- ]/.test(rest)) output += rest[0];
 		else return undefined;
 		rest = rest.slice((quoted?.[0] ?? field ?? rest[0]!).length);

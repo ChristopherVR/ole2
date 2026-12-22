@@ -11,6 +11,8 @@ import {
 	type VsdSplice,
 } from './vsd-chunks.js';
 import { VsdError, type VsdShapeData } from './vsd-reader.js';
+import { vsdChunk } from './vsd-records.js';
+import { VsdSheet } from './vsd-sheet.js';
 
 const TEXT = 0x0e;
 const CHARACTER_LIST = 0x69;
@@ -21,19 +23,20 @@ const RUN_TYPES = new Map([
 	[PARAGRAPH_LIST, new Set([0x95])],
 	[TAB_LIST, new Set([0x88, 0x96, 0x97, 0xb5])],
 ]);
-const FIELD_CHARACTER = '\ufffc';
+/** Stands for a field in stored text. */
+export const VSD_FIELD_CHARACTER = '\ufffc';
 
 /** Reject text Visio cannot hold: controls other than tab and line feed, U+FFFD and lone
- * surrogates. Stored text always ends with the line feed of its last paragraph. */
+ * surrogates. Stored text ends with the line feed of its last paragraph, unless it is empty. */
 export function validateVsdText(text: string): void {
 	if (/[\u0000-\u0008\u000b-\u001f\ufffd]/u.test(text) || /\p{Surrogate}/u.test(text)) {
 		throw new VsdError('invalid-text-character');
 	}
-	if (!text.endsWith('\n')) throw new VsdError('missing-text-terminator');
+	if (text && !text.endsWith('\n')) throw new VsdError('missing-text-terminator');
 }
 
 function countFields(text: string): number {
-	return text.split(FIELD_CHARACTER).length - 1;
+	return text.split(VSD_FIELD_CHARACTER).length - 1;
 }
 
 /** Offset, removed length and inserted length of the smallest edit between two texts. */
@@ -71,6 +74,16 @@ function alignToParagraphs(ends: readonly number[], text: string): number[] {
 	});
 }
 
+/** Text without characters keeps the format of its start, in one run that covers all there is. */
+function emptyRuns(bytes: Uint8Array, list: VsdChunk, runs: readonly VsdChunk[]): VsdSplice[] {
+	const [first, ...rest] = runs;
+	return [
+		{ offset: first!.start, remove: 4, insert: new Uint8Array(4) },
+		...rest.map(removeVsdChunk),
+		...(rest.length ? [replaceVsdListIds(bytes, list, [first!.id])] : []),
+	];
+}
+
 function runSplices(
 	bytes: Uint8Array,
 	list: VsdChunk,
@@ -90,6 +103,7 @@ function runSplices(
 		if (!run || run.length < 4) throw new VsdError('text-run-order');
 		return run;
 	});
+	if (!after || !before) return emptyRuns(bytes, list, ordered);
 	const counts = ordered.map((run) => view.getUint32(run.start, true));
 	// A final count of zero covers the rest of the text and needs no change.
 	const open = counts.at(-1) === 0;
@@ -123,14 +137,46 @@ function runSplices(
 	return splices;
 }
 
+function textData(text: string, head?: Uint8Array): Uint8Array {
+	const data = new Uint8Array(8 + text.length * 2);
+	if (head) data.set(head);
+	const view = dataView(data);
+	for (let i = 0; i < text.length; i++) view.setUint16(8 + i * 2, text.charCodeAt(i), true);
+	return data;
+}
+
+/** Give a shape its first text, which is a new record behind its other content. */
+function addText(shape: VsdShapeData, text: string): VsdSplice[] {
+	const { headerRecord } = shape;
+	if (!headerRecord || shape.kind === 'guide') throw new VsdError('missing-explicit-shape-text');
+	const { bytes } = headerRecord.block;
+	const sheet = new VsdSheet(shape);
+	const { header } = sheet;
+	return [
+		replaceVsdListIds(bytes, header, readVsdListIds(bytes, header).ids, header.list + 1),
+		{
+			offset: sheet.chunks.at(-1)?.end ?? header.end,
+			remove: 0,
+			insert: vsdChunk(TEXT, header.list, header.level + 1, textData(text)),
+		},
+	];
+}
+
 /** Splices that store `text` in a shape's text record and move its formatting runs. */
-export function editVsdText(shape: VsdShapeData, text: string): VsdSplice[] {
+export function editVsdText(
+	shape: VsdShapeData,
+	text: string,
+	/** Set when the caller takes care of the shape's fields. */
+	options: { readonly fields?: boolean } = {},
+): VsdSplice[] {
 	validateVsdText(text);
-	const before = shape.text;
+	const before = shape.text ?? '';
 	const record = shape.textRecord;
-	if (before === undefined || !record) throw new VsdError('missing-explicit-shape-text');
 	// Fields fill U+FFFC positions in order, so their number and order must not change.
-	if (countFields(before) !== countFields(text)) throw new VsdError('text-field-count');
+	if (!options.fields && countFields(before) !== countFields(text)) {
+		throw new VsdError('text-field-count');
+	}
+	if (shape.text === undefined || !record) return addText(shape, text);
 	const bytes = record.block.bytes;
 	const chunks = readVsdChunks(bytes);
 	const textIndex = chunks.findIndex((chunk) => chunk.start === record.offset);
@@ -140,10 +186,7 @@ export function editVsdText(shape: VsdShapeData, text: string): VsdSplice[] {
 	while (shapeIndex >= 0 && chunks[shapeIndex]!.level >= textChunk.level) shapeIndex--;
 	const owned = shapeIndex < 0 ? chunks : vsdDescendants(chunks, shapeIndex);
 	const change = changedRange(before, text);
-	const data = new Uint8Array(8 + text.length * 2);
-	data.set(bytes.subarray(textChunk.start, textChunk.start + 8));
-	const view = dataView(data);
-	for (let i = 0; i < text.length; i++) view.setUint16(8 + i * 2, text.charCodeAt(i), true);
+	const data = textData(text, bytes.subarray(textChunk.start, textChunk.start + 8));
 	const splices = [replaceVsdChunkData(bytes, textChunk, data)];
 	owned.forEach((list, index) => {
 		const types = RUN_TYPES.get(list.type);

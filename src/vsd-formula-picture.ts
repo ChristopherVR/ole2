@@ -62,6 +62,12 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 	if (value.unit === UNIT_FEET_INCHES || value.power !== 1) return undefined;
 	const shown = value.value / VSD_UNITS.get(value.unit)!.size;
 	const size = Math.abs(shown);
+	if (/^@[+-]?$/.test(picture)) {
+		// A number in a format for text has four decimal places.
+		const text = (digits(size, '0.0000') ?? '') + unitSuffix(value);
+		if (picture === '@+') return `${shown < 0 ? '-' : ''}${text.toUpperCase()}`;
+		return `${shown < 0 ? '-' : ''}${text}`;
+	}
 	let output = '';
 	let numbers = 0;
 	let rest = picture;
@@ -96,4 +102,115 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 		rest = rest.slice(length);
 	}
 	return numbers ? output : undefined;
+}
+
+const FIRST_DATE_PICTURE = 20;
+/** Pictures of the numbered formats 20 to 81 that text fields use; Visio calls them `visFmt...`. */
+const DATE_PICTURES: readonly string[] = [
+	'ddddd',
+	'dddddd',
+	'M/d/y',
+	'MM/dd/yy',
+	'MMM d, yyyy',
+	'MMMM d, yyyy',
+	'd/M/YY',
+	'dd/MM/yy',
+	'd MMM, yyyy',
+	'd MMMM, yyyy',
+	'T',
+	'h:mm',
+	'hh:mm',
+	'H:mm',
+	'HH:mm',
+	'h:mm tt',
+	'hh:mm tt',
+	'@',
+	'@-',
+	'@+',
+	"ggg_je_j'年'M'月'd'日 'ww_j",
+	"yyyy'年'M'月'd'日 'ww_j",
+	"ggg_je_j'年'M'月'd'日'",
+	"yyyy'年'M'月'd'日'",
+	'yyyy/M/d',
+	'yy/MM/dd',
+	't_j h:mm',
+	't_j h:mm',
+	"t_j hh'時'm'分'",
+	"HH'時'm'分'",
+	"ggg_cE_c'年'MMMM_c'月'D_c'日'",
+	"gg_cE_c'年'MMMM_c'月'D_c'日'",
+	"nn_c'年'M'月'd'日 'w_c",
+	"nn_c'年'M'月'd'日'",
+	"ggg_je_j'年'M'月'd'日 'ww_j",
+	"yyyy'年'M'月'd'日 'ww_j",
+	"ggg_je_j'年'M'月'd'日'",
+	"yyyy'年'M'月'd'日'",
+	"e_c'年'MMMM_c'月'D_c'日 'w_c",
+	"e_c'年'MMMM_c'月'D_c'日'",
+	"ggg_ke_k'년'M'월'd'일 'w_k",
+	"yyyy'년'M'월'd'일 'w_k",
+	"ggg_ke_k'년'M'월'd'일'",
+	"yyyy'년'M'월'd'일'",
+	'yyyy-M-d',
+	'yy-MM-dd',
+	't_c h:mm',
+	't_k h:mm',
+	"t_j h'時'm'分'",
+	"HH'時'm'分'",
+	"t_c h'時'm'分'",
+	"HH'時'm'分'",
+	"t_k h'시'm'분'",
+	"HH'시'm'분'",
+	'h:mm tt_e',
+	'hh:mm tt_e',
+	"yyyy'年'M'月'd'日'",
+	"yyyy' 'MM' 'dd",
+	"w_s' 'yyyy' 'MM' 'dd",
+	"w_s' 'yyyy'年'M'月'd'日'",
+	't_s h:mm',
+	't_s hh:mm',
+];
+const LAST_NUMBERED = 130;
+
+/** Result of `FIELDPICTURE`; undefined where it is not known. */
+export function vsdFieldPicture(number: number): string | undefined {
+	if (number < 0 || number > LAST_NUMBERED) return undefined;
+	if (number < FIRST_DATE_PICTURE - 1) return `esc(${number})`;
+	if (number === FIRST_DATE_PICTURE - 1) return '';
+	return DATE_PICTURES[number - FIRST_DATE_PICTURE] ?? '0';
+}
+
+/** Text of a number in one of the formats 0 to 18, which `FIELDPICTURE` calls `esc(n)`. */
+export function formatVsdEscape(value: VsdNumberValue, number: number): string | undefined {
+	const { value: amount, power } = value;
+	if (value.unit === UNIT_FEET_INCHES || power !== 1) return undefined;
+	const sign = amount < 0 ? '-' : '';
+	const size = Math.abs(amount);
+	const plain = (count: number, mask: string): string | undefined => {
+		const text = digits(count, mask);
+		return text && (/[1-9]/.test(text) ? sign : '') + text;
+	};
+	if (number < 10) {
+		const mask = number < 2 ? '0.####' : `0.${'0'.repeat((number >>> 1) - 1)}`.replace(/\.$/, '');
+		const text = plain(size / VSD_UNITS.get(value.unit)!.size, mask);
+		return text && text + (number % 2 ? unitSuffix(value) : '');
+	}
+	if (number === 11) return plain(size, '0.####')?.concat(' rad.');
+	if (number === 12) return plain((size * 180) / Math.PI, '0.00')?.concat(' deg.');
+	if (number === 10 || number === 13 || number === 14) {
+		const feet = Math.floor(size / 12 + 1e-9);
+		const rest = Math.max(0, size - feet * 12);
+		const inches =
+			number === 10 ? digits(rest, '0.###') : fraction(rest, '#', '#', '#'.repeat(number - 12));
+		return inches && `${sign}${feet}' ${inches}"`;
+	}
+	const mask = number < 17 ? '#' : '##';
+	const text = fraction(size / VSD_UNITS.get(value.unit)!.size, '#', mask, mask);
+	return text && (text === '0' ? '' : sign) + text + (number % 2 ? '' : unitSuffix(value));
+}
+
+/** The unit behind a number; a percent sign follows it directly. */
+function unitSuffix(value: VsdNumberValue): string {
+	const unit = unitText(value);
+	return unit && (unit === '%' ? unit : ` ${unit}`);
 }

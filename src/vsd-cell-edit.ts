@@ -23,7 +23,7 @@ import {
 	VSD_ROW_TRANSFORM,
 	type VsdCellAddress,
 } from './vsd-formula.js';
-import { evaluateVsdFormulaNode, type VsdFormulaContext, type VsdSheetFacts } from './vsd-formula-eval.js';
+import { evaluateVsdFormulaNode, formatVsdValue, type VsdFormulaContext, type VsdSheetFacts } from './vsd-formula-eval.js';
 import {
 	decompileVsdFormula,
 	encodeVsdFormula,
@@ -323,6 +323,11 @@ export function vsdFormulaContext(
 ): VsdFormulaContext {
 	const at = (reference: VsdSheetReference | undefined): VsdSheet => vsdSheetOf(sheets, sheet, reference);
 	return {
+		now: () => {
+			// Days since 30 December 1899 in local time, as Visio counts them.
+			const date = new Date();
+			return (date.getTime() - date.getTimezoneOffset() * 60_000) / 86_400_000 + 25_569;
+		},
 		read: (node) => readVsdCell(sheets, at(node.sheet), node.address, depth + 1),
 		exists: (node, local) => {
 			const source = at(node.sheet);
@@ -590,18 +595,57 @@ export function setVsdFormula(
 	text: string,
 	result?: VsdFormulaResult,
 ): Uint8Array {
-	return editVsdSheets(input, pageId, (sheets) => {
-		const sheet = sheets.get(shapeId);
-		const names = vsdFormulaNames(sheets, sheet);
-		const address = localAddress(resolveVsdCell(name, names));
-		const node = readVsdFormulaText(text, names);
-		const { section, row } = address;
-		const whole = section === VSD_OBJECT_SECTION;
-		if (whole && row === VSD_ROW_TEXT_TRANSFORM) completeTextBlock(sheets, sheet, names);
-		storeVsdFormula(sheets, sheet, address, node, names, result);
-		settleVsdCells(sheets, [{ sheet, address }]);
-		if (shapeId && whole && row === VSD_ROW_TRANSFORM) followVsdGlue(sheets, shapeId);
-	});
+	return editVsdSheets(input, pageId, (sheets) =>
+		storeVsdNamedFormula(sheets, shapeId, name, text, result),
+	);
+}
+
+/** The same within an edit of a page's sheets. */
+export function storeVsdNamedFormula(
+	sheets: VsdPageSheets,
+	shapeId: number,
+	name: string,
+	text: string,
+	result?: VsdFormulaResult,
+): void {
+	const sheet = sheets.get(shapeId);
+	const address = localAddress(resolveVsdCell(name, vsdFormulaNames(sheets, sheet)));
+	storeVsdFormulaText(sheets, sheet, address, text, result);
+}
+
+/** Store a formula in a cell and refresh what reads it. */
+export function storeVsdFormulaText(
+	sheets: VsdPageSheets,
+	sheet: VsdSheet,
+	address: VsdCellAddress,
+	text: string,
+	result?: VsdFormulaResult,
+): void {
+	const { id: shapeId } = sheet.shape;
+	const names = vsdFormulaNames(sheets, sheet);
+	const node = readVsdFormulaText(text, names);
+	const { section, row } = address;
+	const whole = section === VSD_OBJECT_SECTION;
+	if (whole && row === VSD_ROW_TEXT_TRANSFORM) completeTextBlock(sheets, sheet, names);
+	storeVsdFormula(sheets, sheet, address, node, names, result);
+	settleVsdCells(sheets, [{ sheet, address }]);
+	if (shapeId && whole && row === VSD_ROW_TRANSFORM) followVsdGlue(sheets, shapeId);
+}
+
+/** What a text field shows: its value in its format. */
+export function vsdFieldText(
+	sheets: VsdPageSheets,
+	sheet: VsdSheet,
+	row: number,
+): string | undefined {
+	try {
+		const [value, picture] = [0, 2].map((cell) => readVsdCell(sheets, sheet, { section: 8, row, cell }));
+		if (value!.kind === 'error') return ERROR_NAMES.get(value!.code);
+		return formatVsdValue(value!, textOfValue(picture!));
+	} catch (error) {
+		if (error instanceof VsdError) return undefined;
+		throw error;
+	}
 }
 
 export interface VsdCell {

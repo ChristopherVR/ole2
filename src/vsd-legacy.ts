@@ -491,13 +491,13 @@ class Converter {
 			const start = offset + 8;
 			const end = start + (data[start - 1] ?? 0);
 			if (length < 8 || data[start - 2] !== 0x60 || end > offset + length) continue;
-			// The count includes a final zero that version 11 leaves out.
+			// The final zero, which stays behind the text, grows to two bytes.
 			const text = this.#decode(beforeZero(data.subarray(start, end)), this.#codePage);
 			const size = new Uint8Array(4);
-			dataView(size).setUint32(0, length - (end - start) + text.length * 2, true);
+			dataView(size).setUint32(0, length - (end - start) + text.length * 2 + 1, true);
 			const head = data.subarray(offset + 4, start - 1);
 			parts.push(data.subarray(at, offset), size, head);
-			parts.push(Uint8Array.of(text.length), utf16(text));
+			parts.push(Uint8Array.of(text.length), utf16(text), Uint8Array.of(0));
 			at = end;
 		}
 		return at ? concat([...parts, data.subarray(at)]) : data;

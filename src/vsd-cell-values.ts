@@ -177,6 +177,8 @@ const FORMS: Readonly<Record<number, Forms>> = {
 	0x9d: lengths(4),
 	0x9e: { ...lengths(2), ...run(2, 4, (i) => any(18 + i * 9)) },
 	0xa0: bytes(20, 0),
+	// Text field: value, format, type and the choices of Visio's dialog.
+	0xa1: { 0: any(7), 2: any(17), 3: word(26), 4: byte(28), 5: byte(29), 6: byte(30) },
 	0xa3: { 0: text(0), 1: text(4) },
 	0xa4: {
 		...bits(8, 0),
@@ -191,7 +193,7 @@ const FORMS: Readonly<Record<number, Forms>> = {
 		28: double(24),
 	},
 	0xa7: { 0: text(0) },
-	0xa8: { 2: color(8), ...run(3, 7, (i) => flag(13 + i)) },
+	0xa8: { 0: text(0), 1: text(4), 2: color(8), 10: text(20), ...run(3, 7, (i) => flag(13 + i)) },
 	0xa9: {
 		0: text(0),
 		1: text(4),
@@ -430,6 +432,8 @@ export function storeVsdCellValue(
 ): VsdStoredValue {
 	const form = vsdCellForm(type, cell);
 	if (!form) throw new VsdError('unsupported-cell');
+	// Visio shows a text in the formula as it is stored there, with its quotation marks doubled.
+	const inFormula = literal && !(value.kind === 'text' && value.value.includes('"'));
 	const data = new Uint8Array(source);
 	if (data.length < form.at + vsdFormLength(form)) throw new VsdError('cell-bounds');
 	if (form.kind === 'none') return { data };
@@ -439,9 +443,9 @@ export function storeVsdCellValue(
 	};
 	try {
 		if (value.kind === 'error') throw new VsdFormulaFailure(value.code);
-		if (form.kind === 'any') return storeAny(data, form.at, value, tables, literal);
+		if (form.kind === 'any') return storeAny(data, form.at, value, tables, inFormula);
 		if (form.kind === 'text') {
-			return put(u32(literal ? VSD_TEXT_IN_FORMULA : tables.textIndex(tables.textOf(value))));
+			return put(u32(inFormula ? VSD_TEXT_IN_FORMULA : tables.textIndex(tables.textOf(value))));
 		}
 		if (form.kind === 'color') return storeColor(data, form.at, form.shift, value, tables);
 		const amount =

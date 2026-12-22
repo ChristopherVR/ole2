@@ -30,15 +30,16 @@ function replaceRecord(input: Uint8Array, drawing: VsdDrawingData, record: VsdRe
 export function replaceVsdShapeText(input: Uint8Array, pageId: number, shapeId: number, text: string): Uint8Array {
  if (typeof text !== 'string') throw new TypeError('VSD text must be a string');
  const drawing = readVsdDrawing(input), shape = drawing.pages.find(p => p.id === pageId)?.shapes.find(s => s.id === shapeId);
- if (!shape?.textRecord || shape.text === undefined) throw new VsdError('missing-explicit-shape-text');
+ if (!shape?.headerRecord) throw new VsdError('missing-shape');
  if (text === shape.text) return new Uint8Array(input);
- const candidate = replaceTextInPlace(input, drawing, shape, text) ?? rewriteVsdBlocks(input, drawing, new Map([[shape.textRecord.block, editVsdText(shape, text)]]));
+ const candidate = replaceTextInPlace(input, drawing, shape, text) ?? rewriteVsdBlocks(input, drawing, new Map([[shape.headerRecord.block, editVsdText(shape, text)]]));
  if(readVsdDrawing(candidate).pages.find(p=>p.id===pageId)?.shapes.find(s=>s.id===shapeId)?.text!==text) throw new VsdError('text-edit-verification');
  return candidate;
 }
 /** The original exact-length write; undefined when the text or its encoding needs another size. */
 function replaceTextInPlace(input: Uint8Array, drawing: VsdDrawingData, shape: VsdShapeData, text: string): Uint8Array | undefined {
- const before = shape.text!, record = shape.textRecord!;
+ if (shape.text === undefined) return undefined;
+ const before = shape.text, record = shape.textRecord!;
  if (shape.unsafeText || /[\u0000\ufffc\ufffd]/u.test(before) || /[\u0000\ufffc\ufffd]/u.test(text)) return undefined;
  if (text.length !== before.length) return undefined;
  for(let i=0;i<text.length;i++) if ((text.charCodeAt(i)<32 || before.charCodeAt(i)<32) && text[i]!==before[i]) return undefined;

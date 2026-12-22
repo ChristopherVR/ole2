@@ -13,7 +13,7 @@ import {
 	parseDateText,
 	type VsdDateParts,
 } from './vsd-formula-date.js';
-import { formatVsdPicture } from './vsd-formula-picture.js';
+import { formatVsdEscape, formatVsdPicture, vsdFieldPicture } from './vsd-formula-picture.js';
 import { VSD_PI, VSD_UNITS } from './vsd-formula-names.js';
 import type { VsdFormulaNode, VsdSheetReference } from './vsd-formula-text.js';
 import {
@@ -389,10 +389,14 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		const at = find(text, inside, start - 1, !!values[3] && truthOf(values[3]));
 		return at < 0 ? failValue() : plain(at + 1);
 	},
+	FIELDPICTURE: (evaluator, items) => {
+		const number = Math.trunc(numberOf(evaluator.values(items)[0]!).value);
+		return vsdText(vsdFieldPicture(number) ?? unsupported('unsupported-formula-picture'));
+	},
 	FLOOR: (evaluator, items) => evaluator.step(items, false),
 	FORMAT: (evaluator, items) => {
 		const [value, picture] = evaluator.values(items);
-		return vsdText(formatValue(value!, textOfValue(picture!)));
+		return vsdText(formatVsdValue(value!, textOfValue(picture!)));
 	},
 	FORMATEX: (evaluator, items) => {
 		const values = items.map((item) => (item.kind === 'missing' ? vsdText('') : evaluator.run(item)));
@@ -402,7 +406,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		let amount = numberOf(value!);
 		if (input && amount.unit === UNIT_NUMBER) amount = vsdNumber(amount.value * input.value, input.unit);
 		if (output && output.unit !== UNIT_NUMBER) amount = vsdNumber(amount.value, output.unit);
-		return vsdText(formatValue(amount, textOfValue(picture!)));
+		return vsdText(formatVsdValue(amount, textOfValue(picture!)));
 	},
 	FORMULAEXISTS: (evaluator, items) => evaluator.exists(items, false),
 	GRAVITY: numeric((a, low, high) => {
@@ -648,9 +652,12 @@ export function canEvaluateVsdFunction(name: string): boolean {
 	return name === 'IF' || name === 'AND' || name === 'OR' || Object.hasOwn(FUNCTIONS, name);
 }
 
-function formatValue(value: VsdFormulaValue, picture: string): string {
+/** Text of a value in a picture, as `FORMAT` gives it. */
+export function formatVsdValue(value: VsdFormulaValue, picture: string): string {
 	if (!picture) return '';
+	const numbered = /^esc\((\d+)\)$/.exec(picture);
 	if (value.kind === 'text') {
+		if (numbered) return value.value;
 		let output = '';
 		for (const [part, quoted, mark] of picture.matchAll(/"([^"]*)"|@([+-]?)|./g)) {
 			if (quoted !== undefined) output += quoted;
@@ -663,8 +670,12 @@ function formatValue(value: VsdFormulaValue, picture: string): string {
 	const amount = numberOf(value);
 	const kind = kindOf(amount);
 	let output: string | undefined;
-	if (kind === 'date') output = formatDate(amount.value, picture);
-	else if (kind === 'duration') output = formatDuration(amount.value, picture);
+	if (kind === 'date' && numbered) return unsupported('unsupported-formula-picture');
+	if (kind === 'date' || (!numbered && /^[dMyhHms]/.test(picture))) {
+		if (amount.value < 0) return failValue();
+		output = formatDate(amount.value, picture);
+	} else if (kind === 'duration') output = formatDuration(amount.value, picture);
+	else if (numbered) output = formatVsdEscape(amount, Number(numbered[1]));
 	else output = formatVsdPicture(amount, picture);
 	return output ?? unsupported('unsupported-formula-picture');
 }
@@ -686,6 +697,7 @@ class Evaluator {
 			case 'missing':
 				return plain(0);
 			case 'cell': {
+				if (node.byName) return unsupported('unsupported-formula-function');
 				const value = this.context.read(node);
 				if (value.kind === 'error') throw new VsdFormulaFailure(value.code);
 				return value;

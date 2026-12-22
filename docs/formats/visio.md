@@ -28,7 +28,9 @@ Edits keep unknown records, block order and other CFB streams.
 
 - `shape.text` accepts text of any length. It must end with a line feed, as stored text does, and may not contain control characters other than tab and line feed.
 - Character, paragraph and tab runs follow the edit: inserted text joins the run it touches, and a run that loses all its text is removed.
-- Fields appear as U+FFFC. Text around them can change; their number cannot.
+- Fields appear as U+FFFC. Text around them can change; their number changes only through the calls below.
+- `shape.fields` lists them with their formula, format and shown text. `insertField(position, 'Width', '0.00 u')` puts one into the text, `setField(index, {formula, format})` changes it and `deleteField(index)` takes it out. A format is a picture or the number of one of Visio's own formats.
+- A shape, group or picture without a text gets one when `text` is set.
 - A same-length edit that fits is stored in place, byte for byte as before. Anything else moves the blocks behind it and rewrites every pointer to them.
 - Blocks are limited to 8 MiB. Shared or overlapping blocks and unresolved pointers refuse without changing the document.
 - `shape.transform = {...}` works for top-level shapes, group members, groups and master instances. A changed value becomes a constant, and every formula that reads it, on the page or in a master, is evaluated and its stored result updated. Visio does not do this when it opens a file.
@@ -57,7 +59,8 @@ Edits keep unknown records, block order and other CFB streams.
 ## Shape data and other rows
 
 - `shape.userRows`, `shape.properties`, `shape.actions` and `shape.connectionPoints` include what the master supplies.
-- `setUserRow`, `setProperty` and `setAction` change the fields they are given. The first two add a row when there is none with that name. New actions are not supported.
+- `setUserRow`, `setProperty` and `setAction` change the fields they are given, and add a row when there is none with that name.
+- `setUserRow('Total', {formula: 'Width*2'})` and `setProperty` take a formula in place of a value. `setAction('Grow', {menu: 'Grow', action: 'SETF(GetRef(Width),"3 in")'})` stores what the action does.
 - `addConnectionPoint({x, y})` adds a point that follows the size of the shape and returns its index. `setConnectionPoint` and `deleteConnectionPoint` take that index.
 
 ## Formulas
@@ -82,7 +85,7 @@ The edit refuses, without changing the document, when a dependent formula uses a
 
 Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and format edits listed in the [native gate](../visio-com-native-validation.md), and reports the same cells as when Visio makes the edit itself. The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
-- Versions 1 to 4, new masters, and new actions are not supported.
+- Versions 1 to 4 and new masters are not supported.
 - A text run that gets its own row stores the values it had, so a cell that followed the Visio 2013 theme no longer does.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.
 

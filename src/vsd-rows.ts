@@ -1,4 +1,6 @@
 /** User cells, shape data, actions and connection points: the rows that a shape can hold. */
+import { storeVsdFormulaText, vsdFormulaIn, vsdFormulaNames } from './vsd-cell-edit.js';
+import { readVsdStoredCell } from './vsd-cell-values.js';
 import { isLocalVsdCell, readVsdRecordCells, vsdChunkData } from './vsd-cells.js';
 import {
 	dataView,
@@ -16,6 +18,7 @@ import {
 	type VsdNameEntry,
 } from './vsd-edit.js';
 import { firstVsdString, type VsdFormats } from './vsd-format.js';
+import { decompileVsdFormula } from './vsd-formula-text.js';
 import { VsdError } from './vsd-reader.js';
 import {
 	changeVsdRecordLinks,
@@ -29,7 +32,13 @@ import {
 	vsdList,
 } from './vsd-records.js';
 import { addVsdShapeList, moveVsdReferences } from './vsd-geometry-edit.js';
-import { applyVsdCellEdits, editVsdSheets, newVsdRecord } from './vsd-shape-edit.js';
+import {
+	applyVsdCellEdits,
+	editVsdSheets,
+	newVsdRecord,
+	settleVsdCells,
+	type VsdPageSheets,
+} from './vsd-shape-edit.js';
 import type { VsdSheet } from './vsd-sheet.js';
 import { VsdPageChunks } from './vsd-structure.js';
 
@@ -55,8 +64,11 @@ export interface VsdUserRow {
 	readonly name: string;
 	/** Current result; absent for kinds of values that are not text, numbers or true and false. */
 	readonly value?: VsdRowValue;
+	/** Formula behind the value; absent for a constant. */
+	readonly formula?: string;
 	readonly prompt: string;
 }
+/** A formula replaces the value; giving both is refused. */
 export type VsdUserChanges = Partial<Omit<VsdUserRow, 'name'>>;
 
 const PROPERTY_TYPES = [
@@ -83,8 +95,17 @@ export type VsdPropertyChanges = Partial<Omit<VsdPropertyRow, 'name'>>;
 
 export interface VsdActionRow {
 	readonly name: string;
+	/** Text in the menu; `&` stands in front of the access key. */
 	readonly menu: string;
 	readonly prompt: string;
+	/** Formula that runs when the entry is chosen, such as `SETF(GetRef(Width),"3 in")`. */
+	readonly action: string;
+	readonly checked: boolean;
+	readonly disabled: boolean;
+	readonly invisible: boolean;
+	/** A line stands above the entry. */
+	readonly beginGroup: boolean;
+	readonly sortKey: string;
 }
 export type VsdActionChanges = Partial<Omit<VsdActionRow, 'name'>>;
 
@@ -98,7 +119,18 @@ export interface VsdConnectionPoint {
 
 /** Cells of text fields. */
 const TEXTS: Readonly<Record<string, number>> = { prompt: 1, label: 2, format: 3, sortKey: 4 };
-const ACTION_TEXTS: Readonly<Record<string, number>> = { menu: 0, prompt: 1 };
+const ACTION_TEXTS: Readonly<Record<string, number>> = { menu: 0, prompt: 1, sortKey: 16 };
+/** Switches of an action with a byte of their own, and those that share one. */
+const ACTION_BYTES: Readonly<Record<string, readonly [offset: number, cell: number]>> = {
+	checked: [21, 4],
+	disabled: [22, 5],
+};
+const ACTION_SWITCH_BYTE = 23;
+const ACTION_SWITCHES: Readonly<Record<string, readonly [bit: number, cell: number]>> = {
+	invisible: [2, 7],
+	beginGroup: [4, 8],
+};
+const ACTION_CELL = 3;
 const TYPE_BYTE = 25;
 const TYPE_CELL = 5;
 /** Both switches of shape data share a byte. */
@@ -112,8 +144,10 @@ interface NamedRow {
 	readonly entry: VsdNameEntry;
 	readonly chunk: VsdChunk;
 	readonly data: Uint8Array;
-	/** Record of the same row in the master, for what this one inherits. */
-	readonly master?: Uint8Array;
+	/** The sheet that holds the row. */
+	readonly sheet: VsdSheet;
+	/** The same row in the master, for what this one inherits. */
+	readonly master?: NamedRow;
 }
 
 /** Named rows of a shape. A list of its own is complete: it replaces the master's. */
@@ -125,71 +159,93 @@ function namedRows(sheet: VsdSheet, kind: RowKind): NamedRow[] {
 	const chunks = sheet.children(list);
 	const names = chunks.find((chunk) => chunk.type === NAMES);
 	if (!names) return [];
-	const inherited = master?.first(kind.list) ? master.children(master.first(kind.list)!) : [];
+	const inherited = master ? namedRows(master, kind) : [];
 	return readVsdNameEntries(vsdChunkData(bytes, names)).flatMap((entry): NamedRow[] => {
 		const same = ({ type, id }: VsdChunk): boolean => type === kind.record && id === entry.owner;
 		const chunk = chunks.find(same);
 		if (!chunk) return [];
-		const source = inherited.find(same);
+		const source = inherited.find(({ entry: other }) => other.owner === entry.owner);
 		return [
 			{
 				entry,
 				chunk,
 				data: vsdChunkData(bytes, chunk),
-				...(source ? { master: vsdChunkData(master!.block.bytes, source) } : {}),
+				sheet,
+				...(source ? { master: source } : {}),
 			},
 		];
 	});
 }
 
-function textOf(kind: RowKind, row: NamedRow, cell: number): string {
-	return (
-		firstVsdString(kind.record, row.data, cell) ??
-		(row.master ? firstVsdString(kind.record, row.master, cell) : undefined) ??
-		''
-	);
+/** Result of a cell; undefined for a kind of value that this cannot tell. */
+function resultOf(kind: RowKind, row: NamedRow, cell: number): VsdRowValue | undefined {
+	const stored = readVsdStoredCell(kind.record, row.data, cell, (index) => row.sheet.textAt(index));
+	if (stored.literal) {
+		return firstVsdString(kind.record, row.data, cell) ?? (row.master ? resultOf(kind, row.master, cell) : '');
+	}
+	if (stored.inheritedText) return row.master ? resultOf(kind, row.master, cell) : '';
+	const { value } = stored;
+	if (value.kind === 'number') return Number.isFinite(value.value) ? value.value : undefined;
+	return value.kind === 'text' || value.kind === 'boolean' ? value.value : undefined;
 }
 
-/** Result of the value cell. */
-function valueOf(kind: RowKind, row: NamedRow): VsdRowValue | undefined {
-	const { data } = row;
-	if (data.length < 9) throw new VsdError('cell-bounds');
-	const unit = data[0]!;
-	if (unit === 0xe8) return textOf(kind, row, 0);
-	if (unit === 0x61) return data[1] !== 0;
-	if (unit >= 0x20 && unit < 0x60) {
-		const value = dataView(data).getFloat64(1, true);
-		return Number.isFinite(value) ? value : undefined;
+function textOf(kind: RowKind, row: NamedRow, cell: number): string {
+	return String(resultOf(kind, row, cell) ?? '');
+}
+
+/** Value and formula of a row's first cell. */
+function valueOf(kind: RowKind, row: NamedRow, sheets: VsdPageSheets): { value?: VsdRowValue; formula?: string } {
+	if (row.data.length < 9) throw new VsdError('cell-bounds');
+	let value: VsdRowValue | undefined;
+	try {
+		value = resultOf(kind, row, 0);
+	} catch (error) {
+		// Areas, blocks of data and other rare values.
+		if (!(error instanceof VsdError)) throw error;
 	}
-	return undefined;
+	const formula = formulaOf(kind, row, 0, sheets);
+	return {
+		...(value === undefined ? {} : { value }),
+		...(formula === undefined || firstVsdString(kind.record, row.data, 0) === value ? {} : { formula }),
+	};
+}
+
+function formulaOf(kind: RowKind, row: NamedRow, cell: number, sheets: VsdPageSheets): string | undefined {
+	const { sheet, data } = row;
+	const bytes = vsdFormulaIn(kind.record, data, cell);
+	if (!bytes) return row.master && formulaOf(kind, row.master, cell, sheets);
+	try {
+		return decompileVsdFormula(bytes, vsdFormulaNames(sheets, sheet));
+	} catch (error) {
+		if (error instanceof VsdError) return undefined;
+		throw error;
+	}
 }
 
 function rowName(formats: VsdFormats, { name }: VsdNameEntry): string {
 	return formats.string(name) ?? `Row_${name}`;
 }
 
-export function readVsdUserRows(sheet: VsdSheet, formats: VsdFormats): readonly VsdUserRow[] {
+export function readVsdUserRows(sheet: VsdSheet, sheets: VsdPageSheets): readonly VsdUserRow[] {
 	return Object.freeze(
 		namedRows(sheet, USER).map((row) => {
-			const value = valueOf(USER, row);
 			return Object.freeze({
-				name: rowName(formats, row.entry),
-				...(value === undefined ? {} : { value }),
+				name: rowName(sheets.formats, row.entry),
+				...valueOf(USER, row, sheets),
 				prompt: textOf(USER, row, 1),
 			});
 		}),
 	);
 }
 
-export function readVsdProperties(sheet: VsdSheet, formats: VsdFormats): readonly VsdPropertyRow[] {
+export function readVsdProperties(sheet: VsdSheet, sheets: VsdPageSheets): readonly VsdPropertyRow[] {
 	return Object.freeze(
 		namedRows(sheet, PROPERTY).map((row) => {
-			const value = valueOf(PROPERTY, row);
 			if (row.data.length < 31) throw new VsdError('cell-bounds');
 			return Object.freeze({
-				name: rowName(formats, row.entry),
+				name: rowName(sheets.formats, row.entry),
 				label: textOf(PROPERTY, row, 2),
-				...(value === undefined ? {} : { value }),
+				...valueOf(PROPERTY, row, sheets),
 				type: PROPERTY_TYPES[row.data[TYPE_BYTE]!] ?? 'string',
 				format: textOf(PROPERTY, row, 3),
 				prompt: textOf(PROPERTY, row, 1),
@@ -201,15 +257,22 @@ export function readVsdProperties(sheet: VsdSheet, formats: VsdFormats): readonl
 	);
 }
 
-export function readVsdActions(sheet: VsdSheet, formats: VsdFormats): readonly VsdActionRow[] {
+export function readVsdActions(sheet: VsdSheet, sheets: VsdPageSheets): readonly VsdActionRow[] {
 	return Object.freeze(
-		namedRows(sheet, ACTION).map((row) =>
-			Object.freeze({
-				name: rowName(formats, row.entry),
+		namedRows(sheet, ACTION).map((row) => {
+			if (row.data.length < 40) throw new VsdError('cell-bounds');
+			return Object.freeze({
+				name: rowName(sheets.formats, row.entry),
 				menu: textOf(ACTION, row, 0),
 				prompt: textOf(ACTION, row, 1),
-			}),
-		),
+				action: formulaOf(ACTION, row, 3, sheets)?.replace(/^""$/, '') ?? '',
+				checked: !!row.data[21],
+				disabled: !!row.data[22],
+				invisible: !!(row.data[ACTION_SWITCH_BYTE]! & 2),
+				beginGroup: !!(row.data[ACTION_SWITCH_BYTE]! & 4),
+				sortKey: textOf(ACTION, row, 16),
+			});
+		}),
 	);
 }
 
@@ -269,7 +332,9 @@ function applyChanges(
 	const constants: [number, number, Uint8Array][] = [];
 	const names = kind === ACTION ? ACTION_TEXTS : TEXTS;
 	let next = data;
-	let switches = kind === PROPERTY ? data[SWITCH_BYTE]! : 0;
+	const switchByte = kind === ACTION ? ACTION_SWITCH_BYTE : SWITCH_BYTE;
+	const switchCells = kind === ACTION ? ACTION_SWITCHES : SWITCHES;
+	let switches = kind === USER ? 0 : data[switchByte]!;
 	for (const [name, value] of Object.entries(changes)) {
 		if (value === undefined) continue;
 		if (name === 'value' && kind !== ACTION) {
@@ -290,11 +355,15 @@ function applyChanges(
 			const type = PROPERTY_TYPES.indexOf(value as (typeof PROPERTY_TYPES)[number]);
 			if (type < 0) throw new VsdError('invalid-row-value');
 			constants.push([TYPE_CELL, TYPE_BYTE, Uint8Array.of(type, 0)]);
-		} else if (Object.hasOwn(SWITCHES, name) && kind === PROPERTY) {
+		} else if (Object.hasOwn(ACTION_BYTES, name) && kind === ACTION) {
 			if (typeof value !== 'boolean') throw new VsdError('invalid-row-value');
-			const [bit, cell] = SWITCHES[name]!;
+			const [offset, cell] = ACTION_BYTES[name]!;
+			constants.push([cell, offset, Uint8Array.of(+value)]);
+		} else if (Object.hasOwn(switchCells, name) && kind !== USER) {
+			if (typeof value !== 'boolean') throw new VsdError('invalid-row-value');
+			const [bit, cell] = switchCells[name]!;
 			switches = value ? switches | bit : switches & ~bit;
-			constants.push([cell, SWITCH_BYTE, Uint8Array.of(switches)]);
+			constants.push([cell, switchByte, Uint8Array.of(switches)]);
 		} else throw new VsdError('unsupported-row-field');
 	}
 	return texts.size || constants.length ? changeRow(kind.record, next, texts, constants) : data;
@@ -306,6 +375,18 @@ function emptyRow(kind: RowKind): Uint8Array {
 	const zero = joinBytes([Uint8Array.of(0x20), f64(0)]);
 	if (kind === USER) {
 		return joinBytes([zero, u32(NO_TEXT), Uint8Array.of(1, 1), ...empty(1)]);
+	}
+	if (kind === ACTION) {
+		return joinBytes([
+			u32(NO_TEXT, NO_TEXT, NO_TEXT),
+			zero,
+			// Checked, disabled and the switches.
+			new Uint8Array(3),
+			u32(NO_TEXT, NO_TEXT, NO_TEXT, NO_TEXT),
+			new Uint8Array(12),
+			Uint8Array.of(1, 0xf0, 3, 0, 0),
+			...empty(0, 1, 2, 3, 14, 15, 16),
+		]);
 	}
 	return joinBytes([
 		TEXT_VALUE,
@@ -432,6 +513,14 @@ function findRow({ edit, entries }: OwnRows, name: string): VsdNameEntry | undef
 	return entries.find((entry) => edit.string(entry.name)?.toLowerCase() === lower);
 }
 
+function quotedTexts(kind: RowKind, values: Record<string, unknown>): [number, string][] {
+	const names = { ...(kind === ACTION ? ACTION_TEXTS : TEXTS), ...(kind === ACTION ? {} : { value: 0 }) };
+	return Object.entries(names).flatMap(([name, cell]): [number, string][] => {
+		const text = values[name];
+		return typeof text === 'string' && text.includes('"') ? [[cell, text]] : [];
+	});
+}
+
 /** Change a row, or add it when the shape has none with this name. */
 function setRow(
 	input: Uint8Array,
@@ -441,7 +530,11 @@ function setRow(
 	name: string,
 	changes: object,
 ): Uint8Array {
-	const values: Record<string, unknown> = { ...changes };
+	const { formula, action, ...values }: Record<string, unknown> = { ...changes };
+	if (formula !== undefined && (kind === ACTION || values.value !== undefined)) {
+		throw new VsdError('unsupported-row-field');
+	}
+	if (action !== undefined && kind !== ACTION) throw new VsdError('unsupported-row-field');
 	const target = open(ownRows(input, pageId, shapeId, kind), pageId, shapeId, kind);
 	const { edit, chunks, header, list, names, entries } = target;
 	const found = findRow(target, name);
@@ -452,17 +545,11 @@ function setRow(
 			.find((item) => item.type === kind.record && item.id === found.owner);
 		if (!chunk) throw new VsdError('missing-row');
 		const data = vsdChunkData(chunks.bytes, chunk);
-		if (values.value !== undefined && typeof values.value !== 'number') {
-			// Formulas that read the row would need its new text.
-			const links = readVsdRecordLinks(kind.record, data)!;
-			if (links.dependents.get(0)?.length) throw new VsdError('unsupported-dependent-cell');
-		}
 		const next = applyChanges(kind, data, values);
-		if (next === data) return input;
-		edit.splice(chunks.block, replaceVsdChunkData(chunks.bytes, chunk, next));
+		if (next === data && formula === undefined && action === undefined) return input;
+		if (next !== data) edit.splice(chunks.block, replaceVsdChunkData(chunks.bytes, chunk, next));
 		row = found.name;
 	} else {
-		if (kind === ACTION) throw new VsdError('missing-row');
 		if (typeof name !== 'string' || !/^\p{L}[\p{L}\p{N}_.]{0,254}$/u.test(name) || /\p{Surrogate}/u.test(name)) {
 			throw new VsdError('invalid-name');
 		}
@@ -504,13 +591,25 @@ function setRow(
 	}
 	const { value } = values;
 	const output = edit.apply();
-	if (typeof value !== 'number') return output;
+	const text = formula ?? action;
+	// Texts with quotation marks are kept in the shape's list of texts as well.
+	const quoted = quotedTexts(kind, values);
+	if (value === undefined && text === undefined && !quoted.length) return output;
 	// Cells that read this one get their new results.
-	return editVsdSheets(output, pageId, (sheets) =>
-		applyVsdCellEdits(sheets, shapeId, [
-			{ address: { section: kind.section, row, cell: 0 }, value },
-		]),
-	);
+	return editVsdSheets(output, pageId, (sheets) => {
+		const address = { section: kind.section, row, cell: action === undefined ? 0 : ACTION_CELL };
+		const sheet = sheets.get(shapeId);
+		for (const [cell, item] of quoted) {
+			storeVsdFormulaText(sheets, sheet, { ...address, cell }, `"${item.replaceAll('"', '""')}"`);
+		}
+		if (text !== undefined) {
+			if (typeof text !== 'string') throw new VsdError('invalid-row-value');
+			// No action at all is an empty text.
+			storeVsdFormulaText(sheets, sheet, address, text.trim() || '""');
+		} else if (typeof value === 'number') {
+			applyVsdCellEdits(sheets, shapeId, [{ address, value }]);
+		} else settleVsdCells(sheets, [{ sheet, address }]);
+	});
 }
 
 function deleteRow(
