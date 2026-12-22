@@ -380,12 +380,16 @@ export function sitePosition(
 	{ left, top, width, height, rotation, flipH, flipV }: ShapeFrame,
 	at: readonly [number, number],
 ): { x: number; y: number } {
-	const dx = (at[0] - 0.5) * width * (flipH ? -1 : 1);
-	const dy = (at[1] - 0.5) * height * (flipV ? -1 : 1);
+	const across = flipH ? 1 - at[0] : at[0];
+	const down = flipV ? 1 - at[1] : at[1];
+	const dx = (across - 0.5) * width;
+	const dy = (down - 0.5) * height;
 	const angle = (rotation * Math.PI) / 180;
+	const turned = 1 - Math.cos(angle);
+	// Counted from the corner, so that a site on the edge of an upright shape is exactly there.
 	return {
-		x: left + width / 2 + dx * Math.cos(angle) - dy * Math.sin(angle),
-		y: top + height / 2 + dx * Math.sin(angle) + dy * Math.cos(angle),
+		x: left + across * width - (dx * turned + dy * Math.sin(angle)),
+		y: top + down * height - (dy * turned - dx * Math.sin(angle)),
 	};
 }
 
