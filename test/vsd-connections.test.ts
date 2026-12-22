@@ -100,15 +100,118 @@ describe('VSD dynamic connectors', () => {
 		const move = (values: object) => () => {
 			shape.transform = { ...shape.transform!, ...values };
 		};
-		// Too close for a straight line, too little in common, and turned.
+		// Too close for a straight line, and too little in common.
 		expectRefusal(doc, 'glued-connector', move({ pinX: 4.6 }));
-		expectRefusal(doc, 'glued-connector', move({ pinX: 7, pinY: 9.1 }));
-		expectRefusal(doc, 'glued-connector', move({ angle: 0.5 }));
-		page.addShape({ kind: 'rectangle', pinX: 5, pinY: 9.5, width: 0.5, height: 0.5 });
+		expectRefusal(doc, 'glued-connector', move({ pinX: 7, pinY: 8.95 }));
+		// A shape in the way counts only once connectors may be led around it.
+		const block = page.addShape({ kind: 'rectangle', pinX: 5, pinY: 10.5, width: 0.5, height: 3 });
 		move({ pinX: 9 })();
-		expectRefusal(doc, 'obstructed-connector', move({ pinX: 8, pinY: 9.9 }));
+		move({ pinX: 9, pinY: 11 })();
+		move({ pinX: 9, pinY: 8 })();
+		block.setFormula('ObjType', '1');
+		expectRefusal(doc, 'obstructed-connector', move({ pinX: 9, pinY: 11 }));
 		expectRefusal(doc, 'glued-connector', () => page.addConnector(2, 2));
 		expectRefusal(doc, 'missing-shape', () => page.addConnector(2, 99));
+	});
+});
+
+interface Sample {
+	readonly style: number;
+	readonly shapes: string;
+	readonly path: string | null;
+}
+
+/** Draw the shapes of a sample: `r` rectangle, `e` ellipse, `d` diamond, then x, y, width, height
+ * and angle. The third is one that connectors are led around. */
+function drawSample({ style, shapes }: Sample) {
+	const doc = open();
+	const page = doc.addPage({ name: 'Sample' });
+	const ids = shapes.split(' ').map((item) => {
+		const [kind, ...values] = item.split(',');
+		const [x, y, width, height, angle = 0] = values.map(Number) as [number, number, number, number];
+		const corners = [
+			{ x: x - width / 2, y },
+			{ x, y: y + height / 2 },
+			{ x: x + width / 2, y },
+			{ x, y: y - height / 2 },
+		];
+		const shape =
+			kind === 'd'
+				? page.addShape({ kind: 'polyline', closed: true, points: corners })
+				: page.addShape({
+						kind: kind === 'e' ? 'ellipse' : 'rectangle',
+						pinX: x,
+						pinY: y,
+						width,
+						height,
+					});
+		if (angle) shape.transform = { ...shape.transform!, angle };
+		return shape.id;
+	});
+	if (style) page.setFormula('RouteStyle', String(style));
+	if (ids[2] !== undefined) page.shape(ids[2]).setFormula('ObjType', '1');
+	return { doc, page, from: ids[0]!, to: ids[1]! };
+}
+
+describe('VSD connector routes', () => {
+	const samples = (
+		JSON.parse(
+			readFileSync(new URL('./fixtures/vsd/routes.json', import.meta.url), 'utf8'),
+		) as [number, string, string | null][]
+	).map(([style, shapes, path]): Sample => ({ style, shapes, path }));
+
+	it('draws the paths that Visio 16 drew', { timeout: 30_000 }, () => {
+		const known = samples.filter((sample) => sample.path);
+		expect(new Set(known.map((sample) => sample.style)).size).toBeGreaterThan(15);
+		for (const sample of known) {
+			const { page, from, to } = drawSample(sample);
+			const { id } = page.addConnector(from, to);
+			const { pinX, pinY, localPinX, localPinY } = page.shape(id).transform!;
+			const drawn = path(page, id).map(([x, y]) => [
+				x! + pinX - localPinX,
+				y! + pinY - localPinY,
+			]);
+			const expected = sample.path!.split(' ').map((point) => point.split(',').map(Number));
+			expect(drawn, sample.shapes).toHaveLength(expected.length);
+			drawn.flat().forEach((value, i) => {
+				expect(value, `${sample.style} ${sample.shapes}`).toBeCloseTo(expected.flat()[i]!, 3);
+			});
+		}
+	});
+
+	it('draws a simple path on request where Visio may choose another', { timeout: 30_000 }, () => {
+		for (const sample of samples.filter((item) => !item.path)) {
+			const { doc, page, from, to } = drawSample(sample);
+			expectRefusal(doc, 'glued-connector', () => page.addConnector(from, to));
+			expect(doc.simpleRoutes).toEqual([]);
+			doc.connectorRouting = 'simple';
+			const { id } = page.addConnector(from, to);
+			const pageId = page.id;
+			const report = { pageId, connectorId: id, reason: 'glued-connector' };
+			expect(doc.simpleRoutes).toEqual([report]);
+			expect(reopen(doc, page).shape(id).connections).toHaveLength(2);
+		}
+	});
+
+	it('reports a simple path until the route is known again', () => {
+		const doc = open();
+		const page = doc.page(4);
+		const shape = page.shape(3);
+		const before = shape.transform!;
+		expect(doc.connectorRouting).toBe('exact');
+		doc.connectorRouting = 'simple';
+		shape.transform = { ...before, pinX: 4.6 };
+		expect(doc.simpleRoutes).toEqual([
+			{ pageId: 4, connectorId: 4, reason: 'glued-connector' },
+		]);
+		expect(page.shape(4).endpoints).toMatchObject({ beginX: 3 });
+		const { connections } = reopen(doc, page);
+		expect(connections).toHaveLength(2);
+		page.shape(4).delete();
+		expect(doc.simpleRoutes).toEqual([]);
+		expect(() => {
+			doc.connectorRouting = 'other' as 'exact';
+		}).toThrow('invalid-connector-routing');
 	});
 });
 

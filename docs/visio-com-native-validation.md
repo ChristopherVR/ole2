@@ -54,9 +54,13 @@ it. Both results were also saved as VSDX and their XML compared, cell by cell.
 | New dynamic connector | equal, but Visio also puts it on a layer named `Connector` |
 | Rows of a master instance, of a group, changed actions, several edits in a row | opened, saved and reopened; values read back; no equal native action to compare |
 
-The route of a dynamic connector was derived from about 600 random positions of two rectangles in
-Visio. Within the limits stated in the [limitations](./limitations.md) every route matched; outside
-them the package refuses.
+The route of a dynamic connector was derived from about 2,900 connectors that Visio drew between
+rectangles, ellipses, diamonds and groups, turned and upright, in 23 route styles and beside other
+shapes. Where the package calls a route known, all sampled ones matched. As a check on files, 60 pages
+with connectors written by the package were opened, before and after a shape was moved here: Visio kept
+all 120 paths and their glue. Moving the same shape in Visio gave the same path in all 15 cases that the
+package accepts, and in 27 of the 45 that it refuses; there `connectorRouting: 'simple'` wrote the
+path.
 
 ## Versions 5 and 6, 2026-12-22
 

@@ -33,6 +33,7 @@ export type { VsdNewShape, VsdPoint } from './vsd-structure.js';
 export type { VsdGeometryFlags, VsdNewGeometryRow } from './vsd-geometry-edit.js';
 export type { VsdFont, VsdStyle, VsdStyleIds } from './vsd-styles.js';
 export type { VsdConnection } from './vsd-connections.js';
+export type { VsdConnectorRouting, VsdSimpleRoute } from './vsd-routing.js';
 export type { VsdActionChanges, VsdActionRow, VsdConnectionPoint, VsdPropertyChanges, VsdPropertyRow, VsdRowValue, VsdUserChanges, VsdUserRow } from './vsd-rows.js';
 export type { VsdNewPage } from './vsd-pages.js';
 export type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';

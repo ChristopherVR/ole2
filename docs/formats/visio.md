@@ -62,6 +62,8 @@ Edits keep unknown records, block order and other CFB streams.
 
 - `page.addConnector(from, to)` draws a dynamic connector between two shapes. The first one also adds the `Dynamic connector` master and the style `Connector`. `line.connect(end, shapeId, pointIndex)` glues the end of a line to a connection point, and `disconnect` releases it.
 - Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
+- Routes follow the route style of the connector or its page, between rectangles, ellipses, convex polygons and groups, turned or not, and beside shapes that connectors are led around.
+- `doc.connectorRouting = 'simple'` writes a plain path instead of refusing. `doc.simpleRoutes` then lists each such connector with the reason. The connector stays glued, and Visio may draw it differently once one of its shapes is moved there.
 
 ## Shape data and other rows
 

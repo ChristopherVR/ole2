@@ -1,4 +1,5 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
+import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
@@ -334,6 +335,13 @@ export class VsdDocument extends Ole2DocumentBase {
  addFont(name: string): number {return this.#create(bytes=>addVsdFont(bytes,name),'invalid-name');}
  /** Delete a font that no text and no style uses. */
  deleteFont(id: number): void {this.#run(bytes=>deleteVsdFont(bytes,id),'edit-failed');}
+ #routing: VsdConnectorRouting = 'exact'; readonly #simpleRoutes = new Map<string, VsdSimpleRoute>();
+ /** What an edit does with a routed connector whose path in Visio is not known. `exact`, the default, refuses
+  * the edit. `simple` draws a plain path between the shapes and lists the connector in `simpleRoutes`. */
+ get connectorRouting(): VsdConnectorRouting {return this.#routing;}
+ set connectorRouting(value: VsdConnectorRouting) {if(value!=='exact'&&value!=='simple')throw new UnsupportedOle2EditError('invalid-connector-routing');this.#routing=value;}
+ /** Connectors that edits of this document gave a path which Visio may draw otherwise once their shapes move. */
+ get simpleRoutes(): readonly VsdSimpleRoute[] {return Object.freeze([...this.#simpleRoutes.values()].filter(({pageId,connectorId})=>this.#drawing.pages.some(page=>page.id===pageId&&page.shapes.some(shape=>shape.id===connectorId))));}
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
@@ -362,7 +370,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
  #edit(prepare:()=>Uint8Array,invalidReason:string):void {
-  try {if(this.version!==11)throw new VsdError(`version-${this.version}`);const revision=this.revision,candidate=prepare();if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);}
+  try {if(this.version!==11)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,prepare);if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');

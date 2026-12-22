@@ -58,3 +58,7 @@ different styles and from cells of their own.
 typed text, the text that Visio shows, the bytes in the file saved as version 11, and the stored
 result (a number with its unit byte, text, true or false, a colour or an error number). The shape was
 2 by 1 inch with its pin at (6, 8.5) and a line of 2 points.
+
+`routes.json` holds paths of dynamic connectors that Visio 16 drew between shapes placed through COM:
+the route style, the shapes (`r` rectangle, `e` ellipse, `d` diamond with x, y, width, height and
+angle) and the corners of the path in page coordinates. Without a path the package refuses the route.
