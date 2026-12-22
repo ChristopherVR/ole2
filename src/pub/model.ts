@@ -313,7 +313,7 @@ export class PubShape {
 		const index = VERTICAL.indexOf(value);
 		if (index < 0) refusePub('Unknown vertical alignment');
 		this.#layout('vertical alignment', (session) =>
-			setFields(session, this.id, (fields) => withField(fields, SHAPE.anchor, index ? wordField(SHAPE.anchor, index, FT.short) : undefined)),
+			setFields(session, this.id, (fields) => withField(fields, SHAPE.anchor, index ? longField(SHAPE.anchor, index) : undefined)),
 		);
 	}
 	get picture(): PubPicture | undefined {

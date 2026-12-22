@@ -182,6 +182,26 @@ describe('Publisher editing', () => {
 		expect(shapes.some((shape) => shape.name === 'Pair' && shape.children.length === 2)).toBe(true);
 		expect(shapes[2]!.text!.links[0]).toMatchObject({ start: 0, end: 9, url: 'https://example.org/a' });
 	});
+	it('sets margins, vertical alignment, wrapping and page settings', () => {
+		const document = parsePub(bytes);
+		const box = document.pages[0]!.shapes[0]!;
+		box.setMargins({ left: 10, top: 7 });
+		box.verticalAlignment = 'middle';
+		document.pages[0]!.shapes[1]!.wrap = 'topAndBottom';
+		document.pages[0]!.shapes[2]!.wrap = 'tight';
+		document.pages[0]!.ignoreMaster = true;
+		document.pages[1]!.name = 'Renamed';
+		const after = parsePub(document.serialize());
+		const [first, second, third] = after.pages[0]!.shapes;
+		expect(first!.margins).toMatchObject({ left: 10, top: 7, right: 2.88 });
+		expect(first!.verticalAlignment).toBe('middle');
+		expect([second!.wrap, third!.wrap]).toEqual(['topAndBottom', 'tight']);
+		expect(after.pages[0]!.ignoreMaster).toBe(true);
+		expect(after.pages[1]!.name).toBe('Renamed');
+		// Publisher refuses a file in which the alignment is stored in 16 bits.
+		const session = new PubSession(document.serialize());
+		expect(session.fields(first!.id).find((field) => field.id === 0x35)!.data).toHaveLength(4);
+	});
 	it('refuses without a trace', () => {
 		const document = parsePub(bytes);
 		const shape = document.pages[0]!.shapes[0]!;
