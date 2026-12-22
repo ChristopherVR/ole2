@@ -13,6 +13,7 @@ import type { PubObject } from './contents.js';
 import { decorationFields, decorations, drawingSheet, nextHandle, numberFrames, ownedObjects, putObjects, tableOf } from './edit-shapes.js';
 import { copyStory } from './edit-text.js';
 import { ART, BACKGROUND_DRAWING, clientFields, clientRecord, PAGE_DRAWING, type ArtNode } from './escher.js';
+import { copyObjectStorage } from './ole-objects.js';
 import { FT, joinBytes, longField, numberOf, u32, viewOf, withField, type PubField } from './fields.js';
 import type { PubSession } from './session.js';
 import { SHAPE } from './shape-fields.js';
@@ -80,6 +81,7 @@ export function copyPage(session: PubSession, page: number): number {
 	for (const unit of units) session.canvas.children!.push(copyRecord(session, PAGE_DRAWING, unit, twins, stories));
 	if (background) session.canvasOf(BACKGROUND_DRAWING).children!.push(copyRecord(session, BACKGROUND_DRAWING, background, twins, stories));
 	copyDecorations(session, twins);
+	for (const twin of twins.values()) copyObjectStorage(session, twin);
 	session.shapesChanged();
 	// A chain that went on to other pages is as long as its copied part.
 	for (const story of stories.values()) numberFrames(session, session.framesOf(story));

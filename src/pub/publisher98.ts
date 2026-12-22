@@ -27,8 +27,7 @@ export { PubFormatError } from './fields.js';
 export type * from './publisher98-types.js';
 
 const NOT_READ = Object.freeze([
-	'lists', 'fill patterns', 'border art', 'text wrapping', 'cropping of pictures', 'shadows', 'adjusted forms', 'margin guides',
-	'fields other than links',
+	'lists', 'text wrapping', 'cropping of pictures', 'shadows', 'some adjusted forms', 'margin guides', 'fields other than links',
 ]);
 const TEXT_PATH = ['Quill', 'QuillSub', 'CONTENTS'] as const;
 const LAYOUT = 'MCLD';

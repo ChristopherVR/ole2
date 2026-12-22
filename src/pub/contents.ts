@@ -32,9 +32,17 @@ export const PO = {
 	shape: 0x01,
 	table: 0x10,
 	line: 0x20,
+	/** A form control of a web publication. */
+	control: 0x21,
 	group: 0x30,
+	/** A group that a wizard or the Design Gallery made and still knows about. */
+	designGroup: 0x31,
 	page: 0x43,
 	document: 0x44,
+	/** Border art that shapes refer to by its place. */
+	borderArt: 0x46,
+	/** Names the storage of an embedded or linked object. */
+	ole: 0x48,
 	printing: 0x4b,
 	/** Lists the text frames by story and place in the chain. */
 	frameIndex: 0x61,
@@ -76,6 +84,7 @@ export interface PubContents {
 
 export const objectType = (object: PubObject): number => numberOf(object.entry, DIR.type)!;
 export const objectOwner = (object: PubObject): number | undefined => numberOf(object.entry, DIR.owner);
+export const isGroupObject = (object: PubObject): boolean => objectType(object) === PO.group || objectType(object) === PO.designGroup;
 export function objectFields(object: PubObject): readonly PubField[] {
 	if (!object.fields) throw new PubFormatError(`Publisher object ${object.handle} is not understood`);
 	return object.fields;

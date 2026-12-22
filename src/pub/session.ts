@@ -8,7 +8,7 @@
 import { RT } from '../ppt/record-types.js';
 import type { EditSession } from '../ppt/edit/session.js';
 import { container } from '../ppt/edit/record-node.js';
-import { buildCompoundFile, listCompoundFile } from '../ole2-tree-write.js';
+import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from '../ole2-tree-write.js';
 import { childHandles, encodeContents, objectFields, objectOwner, objectType, parseContents, PO, type PubContents, type PubObject } from './contents.js';
 import { ART, BACKGROUND_DRAWING, clientFields, encodeEscher, PAGE_DRAWING, parseEscher, stampClientRecords, type ArtNode, type PubEscher } from './escher.js';
 import { childrenOf, fieldOf, isTrue, numberOf, PubFormatError, textOf, type PubField } from './fields.js';
@@ -64,14 +64,18 @@ export class PubSession {
 	/** Picture data, in the order the picture store names it. */
 	pictures: Uint8Array;
 	readonly #opened: PubQuill;
-	readonly #file: ReturnType<typeof listCompoundFile>;
+	/** Every storage and stream of the file; the ones below `Objects` hold embedded files. */
+	nodes: CompoundFileNode[];
+	readonly #options: ReturnType<typeof listCompoundFile>['options'];
 	#shapes: ReadonlyMap<number, ShapeRecord> | undefined;
 	#tables: { quill: PubQuill; contents: PubContents; tables: TextTables } | undefined;
 
 	constructor(bytes: Uint8Array) {
-		this.#file = listCompoundFile(bytes);
+		const { nodes, options } = listCompoundFile(bytes);
+		this.nodes = nodes;
+		this.#options = options;
 		const read = (path: string): Uint8Array => {
-			const data = this.#file.nodes.find((node) => node.path.join('/') === path)?.data;
+			const data = nodes.find((node) => node.path.join('/') === path)?.data;
 			if (!data) throw new PubFormatError(`Publisher stream ${path} is missing`);
 			return data;
 		};
@@ -79,7 +83,7 @@ export class PubSession {
 		this.quill = parseQuill(read(PATHS.quill));
 		this.#opened = this.quill;
 		this.escher = parseEscher(read(PATHS.escher));
-		this.pictures = this.#file.nodes.find((node) => node.path.join('/') === PATHS.delay)?.data ?? new Uint8Array();
+		this.pictures = nodes.find((node) => node.path.join('/') === PATHS.delay)?.data ?? new Uint8Array();
 	}
 
 	/** The container with the changed streams; everything else is kept. */
@@ -93,7 +97,7 @@ export class PubSession {
 			[PATHS.escher, encodeEscher(this.escher)],
 			[PATHS.quill, encodeQuill(this.quill)],
 		]);
-		const { nodes, options } = this.#file;
+		const { nodes } = this;
 		const hasDelay = nodes.some((node) => node.path.join('/') === PATHS.delay);
 		if (hasDelay || this.pictures.length) next.set(PATHS.delay, this.pictures);
 		const kept = nodes.map((node) => {
@@ -101,7 +105,7 @@ export class PubSession {
 			return data ? { ...node, data } : node;
 		});
 		if (!hasDelay && this.pictures.length) kept.push({ path: PATHS.delay.split('/'), data: this.pictures });
-		return buildCompoundFile(kept, options);
+		return buildCompoundFile(kept, this.#options);
 	}
 
 	object(handle: number): PubObject {

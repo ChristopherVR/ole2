@@ -1,9 +1,10 @@
 /** What a Publisher 98 or 2000 file holds. */
 
+import type { PubFormControl } from './form-controls.js';
 import type { PubMargins, PubVerticalAlignment } from './model.js';
 import type { PubCharacterFormat, PubColor, PubParagraphFormat } from './text-format.js';
 
-export type Pub98ShapeType = 'textBox' | 'rectangle' | 'ellipse' | 'shape' | 'line' | 'picture' | 'table' | 'group' | 'other';
+export type Pub98ShapeType = 'textBox' | 'rectangle' | 'ellipse' | 'shape' | 'line' | 'picture' | 'table' | 'group' | 'object' | 'formControl' | 'other';
 export interface Pub98Line {
 	readonly widthPoints: number;
 	readonly color?: PubColor;
@@ -31,12 +32,21 @@ export interface Pub98Shape {
 	readonly chainIndex?: number;
 	/** Colour of a solid fill; `null` without a fill, undefined for a pattern. */
 	readonly fillColor?: PubColor | null;
-	/** First colour of a pattern or gradient. */
+	/** Colours of a pattern or gradient, and the number Publisher has for it: from 128 on it is a gradient. */
 	readonly patternColor?: PubColor;
+	readonly patternBackColor?: PubColor;
+	readonly pattern?: number;
 	/** `null` without a line, undefined when the sides differ. */
 	readonly line?: Pub98Line | null;
 	/** The sides as they are stored, when they differ. */
 	readonly sideLines?: readonly (Pub98Line | null)[];
+	/** Art along the sides instead of a line. `picture` is the metafile that is repeated. */
+	readonly borderArt?: { readonly name: string; readonly widthPoints: number; readonly color?: PubColor; readonly picture: Uint8Array };
+	/** Handles of a drawn form that were moved, in the units of the current format. */
+	readonly adjustments?: readonly number[];
+	/** Storage of an embedded or linked file: `Objects/Object <number>` in the container. */
+	readonly object?: { readonly number: number; readonly linked: boolean };
+	readonly formControl?: PubFormControl;
 	/** Arrowheads of a line. */
 	readonly start?: Pub98Arrow;
 	readonly end?: Pub98Arrow;
@@ -46,7 +56,7 @@ export interface Pub98Shape {
 	readonly verticalAlignment?: PubVerticalAlignment;
 	/** Undefined for a picture in a form that is not known here. */
 	readonly picture?: { readonly format: string; readonly data: Uint8Array };
-	/** Things the shape has that are not read: `shadow`, `border art`, `adjusted form`, and `stored drawing` for a form saved as a picture. */
+	/** Things the shape has that are not read: `shadow`, `border art` that is not one repeated picture, `adjusted form`, and `stored drawing` for a form saved as a picture. */
 	readonly notRead: readonly string[];
 	readonly table?: Pub98Table;
 	readonly children: readonly Pub98Shape[];

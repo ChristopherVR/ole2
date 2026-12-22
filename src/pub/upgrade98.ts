@@ -6,20 +6,31 @@
  * @module pub/upgrade98
  */
 
-import { buildCompoundFile, listCompoundFile } from '../ole2-tree-write.js';
-import { setProps } from '../ppt/edit/shape-props.js';
+import { readCompoundFileStream } from '../ole2-stream-edit.js';
+import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from '../ole2-tree-write.js';
+import type { PptPatternName } from '../ppt/edit/fill-effects.js';
+import { colorRef } from '../ppt/edit/shape-colors.js';
+import { PROP, setProps } from '../ppt/edit/shape-props.js';
 import { buildPublication } from './create.js';
 import { setColorScheme } from './edit-scheme.js';
 import { addMaster, addPage, deletePage, linkMaster, renameMaster } from './edit-pages.js';
-import { addFrame, addStoryTable, cellField, group, numberFrames } from './edit-shapes.js';
+import { insertDrawn } from './drawn-shapes.js';
+import { ART } from './escher.js';
+import { addForm, addFrame, addStoryTable, cellField, group, numberFrames } from './edit-shapes.js';
 import { CELL } from './edit-table.js';
 import { deleteStory } from './edit-text.js';
-import { FT, longField, PubFormatError, withField, wordField, type PubField } from './fields.js';
+import { FT, longField, PubFormatError, viewOf, withField, wordField, type PubField } from './fields.js';
+import { addFormControl } from './form-controls.js';
+import { setFrame } from './geometry.js';
 import { COLUMN_PROPS, PubPage, PubShape, type PubRect } from './model.js';
-import { EMU } from './publisher98-shapes.js';
+import { readObjectStorage, storageNumbers } from './object-storage.js';
+import { addStorage } from './ole-objects.js';
+import { storedDrawing, type StoredDrawing } from './publisher98-drawing.js';
+import { EMU, pictureOf } from './publisher98-shapes.js';
 import type { Pub98Arrow, Pub98Cell, Pub98Line, Pub98Page, Pub98Publication, Pub98Shape } from './publisher98-types.js';
 import { parseQuill, type PubQuill } from './quill.js';
 import { PubSession } from './session.js';
+import { addBorderArt, borderArtNames, oldShadow, setBorderArt, writeShadow } from './shape-effects.js';
 import type { PubHost } from './text-model.js';
 import { hasTextTables, relinkPages, upgradeText } from './upgrade98-text.js';
 
@@ -31,13 +42,16 @@ const emu = (points: number): number => Math.round(points * EMU);
 class Upgrade {
 	readonly session: PubSession;
 	readonly lost: Set<string>;
+	/** Entries of the old file, among them the storages of embedded files. */
+	readonly nodes: readonly CompoundFileNode[];
 	readonly #host: PubHost;
 	readonly #stories: ReadonlySet<number>;
 	/** Frames of each story with their place in the chain. */
 	readonly #frames = new Map<number, { handle: number; order: number }[]>();
 	readonly #tables = new Set<number>();
 
-	constructor(session: PubSession, lost: Set<string>) {
+	constructor(session: PubSession, lost: Set<string>, nodes: readonly CompoundFileNode[]) {
+		this.nodes = nodes;
 		this.session = session;
 		this.lost = lost;
 		this.#host = { view: () => session, edit: (change) => change(session) };
@@ -51,7 +65,7 @@ class Upgrade {
 	}
 	/** Add a shape with everything known about it; undefined when it has no counterpart. */
 	#add(old: Pub98Shape, page: number, shift: number): PubShape | undefined {
-		for (const item of old.notRead) this.lost.add(NOT_READ[item] ?? item);
+		for (const item of old.notRead) if (NOT_READ[item]) this.lost.add(NOT_READ[item]);
 		const frame = { ...old.frame, x: old.frame.x + shift, width: Math.max(old.frame.width, 0), height: Math.max(old.frame.height, 0) };
 		if (old.type === 'group') return this.#group(old, page, shift);
 		const handle = this.#make(old, page, frame);
@@ -59,7 +73,9 @@ class Upgrade {
 		const shape = new PubShape(this.#host, handle);
 		if (old.alternativeText) shape.alternativeText = old.alternativeText.replace(/[^\P{Cc}\t\r\n]/gu, ' ').slice(0, 4096);
 		if (old.type === 'table') return shape;
-		if (old.rotationDegrees) shape.rotationDegrees = old.rotationDegrees;
+		if (old.rotationDegrees) shape.rotationDegrees = turned(shape.rotationDegrees + old.rotationDegrees);
+		if (old.notRead.includes('shadow')) writeShadow(this.session.shape(handle).shape, oldShadow);
+		if (old.borderArt) this.#art(old.borderArt, handle);
 		return shape;
 	}
 	#make(old: Pub98Shape, page: number, frame: PubRect): number | undefined {
@@ -86,6 +102,8 @@ class Upgrade {
 				return shape.id;
 			}
 			case 'picture': {
+				const drawing = old.picture && storedDrawing(old.picture.data);
+				if (drawing) return this.#drawing(drawing, page, frame);
 				if (!old.picture) this.lost.add('pictures of an unknown kind, now empty frames');
 				const shape = old.picture ? target.addPicture(old.picture.data, { ...frame, fileName: `picture.${old.picture.format}` }) : target.addShape('rectangle', frame);
 				if (!old.picture) shape.setFill({ visible: false });
@@ -99,18 +117,80 @@ class Upgrade {
 				const shape = target.addShape(preset ?? 'rectangle', frame);
 				if (old.flipHorizontal) shape.flipHorizontal = true;
 				if (old.flipVertical) shape.flipVertical = true;
+				if (old.adjustments) shape.setAdjustments(old.adjustments);
 				this.#look(old, shape);
 				return shape.id;
 			}
+			case 'object':
+				return this.#object(old, page, frame);
+			case 'formControl': {
+				if (!old.formControl) return this.#unknown();
+				const { type, maximumLength, ...settings } = old.formControl;
+				const limit = maximumLength !== undefined && maximumLength >= 1 && maximumLength <= 255 ? { maximumLength } : {};
+				return addFormControl(this.session, page, type, emuRect(frame), { ...settings, ...limit }, {});
+			}
 			default:
-				this.lost.add('embedded objects, WordArt and other special objects');
-				return undefined;
+				return this.#unknown();
 		}
 	}
+	#unknown(): undefined {
+		this.lost.add('special objects of an unknown kind');
+		return undefined;
+	}
+	/** A form that the old file only holds as a picture, drawn again from the original inside that picture. */
+	#drawing({ type, flips, properties, size, plainFill }: StoredDrawing, page: number, box: PubRect): number {
+		if (plainFill) this.lost.add('pictures and patterns inside drawings that are stored as pictures');
+		const { width, height } = size ?? box;
+		const drawn = DRAWN.some(([from, to]) => type >= from && type <= to);
+		const frame = emuRect({ x: box.x + (box.width - width) / 2, y: box.y + (box.height - height) / 2, width, height });
+		const handle = drawn ? insertDrawn(this.session, page, type, frame) : addForm(this.session, page, type, frame);
+		const { shape } = this.session.shape(handle);
+		const info = shape.children!.find((node) => node.type === ART.info)!;
+		viewOf((info.data = new Uint8Array(info.data!))).setUint32(4, viewOf(info.data).getUint32(4, true) | flips, true);
+		shape.children = shape.children!.map((node) => (node.type === ART.properties ? properties : node));
+		// The anchor depends on the rotation that has just come in.
+		setFrame(this.session, this.session.shape(handle), frame);
+		// The old picture is the box around what is seen, which an outline can overhang on one side.
+		if (Math.abs(width - box.width) > 4 || Math.abs(height - box.height) > 4) this.lost.add('exact position of forms that are stored as pictures');
+		return handle;
+	}
+	#object(old: Pub98Shape, page: number, frame: PubRect): number | undefined {
+		const storage = old.object && readObjectStorage(this.nodes, old.object.number);
+		if (!old.object || !storage) return this.#unknown();
+		const preview = presentationOf(storage, frame);
+		if (!preview) this.lost.add('preview pictures of embedded files, which Publisher draws again when they are opened');
+		return addStorage(this.session, page, emuRect(frame), storage, old.object.linked, preview);
+	}
+	#art(art: NonNullable<Pub98Shape['borderArt']>, handle: number): void {
+		const name = art.name.replace(/\p{Cc}/gu, ' ').slice(0, 64);
+		if (!borderArtNames(this.session).includes(name)) addBorderArt(this.session, name, art.picture);
+		const widthPoints = Math.min(250, Math.max(1, art.widthPoints));
+		setBorderArt(this.session, this.session.shape(handle), { name, widthPoints, ...(art.color ? { color: art.color } : {}) });
+	}
+	/** True when the pattern or gradient has a counterpart. */
+	#pattern(old: Pub98Shape, shape: PubShape): boolean {
+		const { pattern = 0, patternColor: color, patternBackColor: backColor } = old;
+		if (!color || !backColor) return false;
+		const gradient = GRADIENTS[pattern];
+		if (gradient) {
+			const [type, angle, focus, ...to] = gradient;
+			const values: [number, number | undefined][] = [
+				[PROP.fillType, type], [PROP.fillColor, colorRef(color)], [PROP.fillBackColor, colorRef(backColor)], [PROP.fillAngle, angle || undefined], [PROP.fillFocus, focus],
+				...to.map((value, i): [number, number | undefined] => [PROP.fillToLeft + i, value || undefined]), [PROP.fillFlags, 0x100010],
+			];
+			setProps(this.session.shape(shape.id).shape, new Map(values));
+			return true;
+		}
+		const name = PATTERNS[pattern];
+		if (!name) return false;
+		this.lost.add('patterns, now the closest one of the current format');
+		shape.setFill({ pattern: name, color, backColor });
+		return true;
+	}
 	#look(old: Pub98Shape, shape: PubShape): void {
-		if (old.type !== 'line') {
+		if (old.type !== 'line' && (old.fillColor !== undefined || !this.#pattern(old, shape))) {
 			const color = old.fillColor ?? old.patternColor;
-			if (old.fillColor === undefined) this.lost.add('patterns and gradients, now one colour');
+			if (old.fillColor === undefined) this.lost.add('patterns and gradients of an unknown kind, now one colour');
 			if (old.fillColor === null) shape.setFill({ visible: false });
 			else if (color) shape.setFill({ type: 'solid', color });
 		}
@@ -211,11 +291,36 @@ class Upgrade {
 }
 /** What the reader notes about a shape, as an entry of the list of what is lost. */
 const NOT_READ: Readonly<Record<string, string>> = {
-	shadow: 'shadows',
-	'border art': 'border art',
-	'stored drawing': 'drawn forms that the file holds as pictures, which stay pictures',
-	'adjusted form': 'proportions of adjustable forms, now those of a new shape',
+	'border art': 'border art with more than one picture',
+	'adjusted form': 'proportions of some adjusted forms, now those of a new shape',
 };
+/** Forms whose object is a drawing without text: freeforms, arcs, lines, connectors and WordArt. */
+const DRAWN = [[0, 0], [19, 20], [32, 40], [136, 175]] as const;
+/** Fill type, angle, focus and the four sides of the middle, by the number of the gradient. */
+const GRADIENTS: Readonly<Record<number, readonly [number, number, number, ...number[]]>> = {
+	128: [6, 0, 100, 0x8000, 0x8000, 0x8000, 0x8000], 129: [5, 0, 100], 130: [5, 0, 100, 0x10000, 0, 0x10000, 0], 131: [5, 0, 100, 0x10000, 0x10000, 0x10000, 0x10000],
+	132: [5, 0, 100, 0, 0x10000, 0, 0x10000], 134: [7, 0xff790000, 100], 135: [7, 0xffd30000, 0], 136: [7, 0xff790000, 0], 137: [7, 0xffd30000, 100],
+	138: [7, 0, 100], 139: [7, 0, 0], 140: [7, 0xffa60000, 100], 141: [7, 0xffa60000, 0], 142: [7, 0, -50], 143: [7, 0xffa60000, 50], 144: [7, 0xffd30000, -50], 145: [7, 0xff790000, -50],
+};
+/** Publisher saves several patterns under one old number; these are the plainest ones. */
+const PATTERNS: Readonly<Record<number, PptPatternName>> = {
+	9: 'smallCheckerBoard', 10: 'smallGrid', 11: 'largeConfetti', 12: 'lightDownwardDiagonal', 13: 'lightUpwardDiagonal', 14: 'lightVertical', 15: 'darkDownwardDiagonal',
+	16: 'darkUpwardDiagonal', 17: 'darkVertical', 18: 'lightHorizontal', 19: 'darkHorizontal', 20: 'dottedGrid', 21: 'horizontalBrick', 22: 'diagonalBrick', 23: 'solidDiamond',
+};
+const PRESENTATION = '\u0002OlePres000';
+const METAFILE = 3;
+/** Picture of an object in its storage ([MS-OLEDS] 2.3.4), when it is a Windows metafile. */
+function presentationOf(storage: Uint8Array, frame: PubRect): Uint8Array | undefined {
+	const data = readCompoundFileStream(storage, [PRESENTATION]);
+	if (!data || data.length < 12) return undefined;
+	const view = viewOf(data);
+	if (view.getUint32(0, true) !== 0xffffffff || view.getUint32(4, true) !== METAFILE) return undefined;
+	const at = 8 + view.getUint32(8, true) + 24;
+	if (at + 4 > data.length) return undefined;
+	const size = view.getUint32(at, true);
+	return size > 18 && size <= data.length - at - 4 ? pictureOf(data.subarray(at + 4, at + 4 + size), frame)?.data : undefined;
+}
+const emuRect = ({ x, y, width, height }: PubRect): PubRect => ({ x: emu(x), y: emu(y), width: emu(width), height: emu(height) });
 function cellRecord(cell: Pub98Cell): PubField {
 	const field = cellField(cell.row, cell.column, cell.row + cell.rowSpan - 1, cell.column + cell.columnSpan - 1);
 	const { left, right, top, bottom } = cell.margins;
@@ -271,6 +376,7 @@ function addPages(upgrade: Upgrade, publication: Pub98Publication): void {
 	if (publication.pages.some((page) => page.kind === 'other' && page.shapes.length)) lost.add('shapes beside the pages');
 }
 
+const withMembers = (shapes: readonly Pub98Shape[]): Pub98Shape[] => shapes.flatMap((shape) => [shape, ...withMembers(shape.children)]);
 /** The new file and what the old one holds that it does not. */
 export function upgradePublication(bytes: Uint8Array, publication: Pub98Publication, text: Uint8Array): { bytes: Uint8Array; lost: string[] } {
 	const lost = new Set<string>(['margin guides']);
@@ -282,10 +388,15 @@ export function upgradePublication(bytes: Uint8Array, publication: Pub98Publicat
 	if (colorScheme.some((color) => color === undefined) || colorScheme.length < 8) lost.add('scheme colours of an unknown kind');
 	const known = colorScheme.map((color, i) => (color !== undefined && color !== (session.scheme[i] ?? '000000') ? color : undefined));
 	if (known.some((color) => color)) setColorScheme(session, known, 'Custom');
-	const types = new Set(publication.pages.flatMap((page) => page.shapes.map((shape) => shape.type)));
+	const all = publication.pages.flatMap((page) => withMembers(page.shapes));
+	const types = new Set(all.map((shape) => shape.type));
 	if (types.has('picture')) lost.add('cropping of pictures');
 	if (types.has('textBox') && types.size > 1) lost.add('changed text wrapping around shapes');
-	const upgrade = new Upgrade(session, lost);
+	const { nodes } = listCompoundFile(bytes);
+	const used = new Set(all.flatMap((shape) => (shape.object ? [shape.object.number] : [])));
+	// Publisher turns a link without a picture into a rectangle in these versions and leaves its storage behind.
+	if (storageNumbers(nodes).some((number) => !used.has(number))) lost.add('embedded or linked files that no shape shows');
+	const upgrade = new Upgrade(session, lost, nodes);
 	addPages(upgrade, publication);
 	upgrade.finish();
 	return { bytes: withProperties(session.encode(), bytes), lost: [...lost].sort() };
