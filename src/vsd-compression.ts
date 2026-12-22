@@ -41,10 +41,13 @@ export function encodeVsdBlock(input: Uint8Array): Uint8Array {
  return output;
 }
 
+/** Last place of each hash. It is shared, as filling a new one costs more than most blocks. */
+const heads = new Int32Array(65536).fill(-1);
+
 /** Dictionary encoding without a size target, for blocks that may be stored at a new length.
  * Match search is bounded per position; the result always decodes to exactly the input. */
 export function compressVsdBlock(input: Uint8Array): Uint8Array {
- const heads = new Int32Array(65536).fill(-1), previous = new Int32Array(input.length).fill(-1);
+ const previous = new Int32Array(input.length).fill(-1);
  const output = new Uint8Array(input.length + Math.ceil(input.length / 8));
  const hash = (p: number): number => ((input[p]! * 251 + input[p + 1]!) * 251 + input[p + 2]!) & 65535;
  let cursor = 0, flagOffset = 0, bit = 8;
@@ -65,5 +68,7 @@ export function compressVsdBlock(input: Uint8Array): Uint8Array {
   bit++;
   for (const end = position + length; position < end; position++) if (position + 2 < input.length) { const h = hash(position); previous[position] = heads[h]!; heads[h] = position; }
  }
+ // The next block starts with an empty table again.
+ for (let position = 0; position + 2 < input.length; position++) heads[hash(position)] = -1;
  return output.slice(0, cursor);
 }

@@ -102,13 +102,21 @@ describe('VSD user cells and shape data', () => {
 		expectRefusal(doc, 'invalid-name', () => box.setUserRow('1 two', { value: 1 }));
 		expectRefusal(doc, 'invalid-row-value', () => box.setUserRow('A', { value: NaN }));
 		expectRefusal(doc, 'invalid-row-value', () => box.setUserRow('A', { value: 'a\0b' }));
-		expectRefusal(doc, 'string-length', () => box.setUserRow('A', { value: 'x'.repeat(256) }));
+		expectRefusal(doc, 'string-length', () => box.setUserRow('A', { value: 'x'.repeat(32_001) }));
 		expectRefusal(doc, 'unsupported-row-field', () =>
 			box.setUserRow('A', { label: 'x' } as object),
 		);
 		expectRefusal(doc, 'missing-row', () => box.deleteUserRow('B'));
 		expectRefusal(doc, 'missing-row', () => box.deleteAction('B'));
 		expect(box.actions).toEqual([]);
+	});
+});
+
+describe('VSD row texts of more than 255 characters', () => {
+	it.each([255, 256, 32_000])('keeps %i characters', (length) => {
+		const doc = open();
+		doc.page(0).shape(2).setUserRow('A', { value: 'x'.repeat(length) });
+		expect(saved(doc, 0, 2).userRows.find(({ name }) => name === 'A')!.value).toBe('x'.repeat(length));
 	});
 });
 
