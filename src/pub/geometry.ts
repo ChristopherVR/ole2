@@ -8,6 +8,7 @@
  */
 
 import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
+import { objectOwner, objectType, PO } from './contents.js';
 import { ART, clientFields, clientRecord, type ArtNode } from './escher.js';
 import { FT, joinBytes, longField, signedOf, u32, viewOf, withField, type PubField } from './fields.js';
 import { refusePub } from './refusal.js';
@@ -21,6 +22,8 @@ export interface Rect {
 }
 /** Largest page size and distance Publisher works with: 240 inches. */
 const LIMIT = 240 * 914400;
+/** Groups in groups; owners in a damaged file could form a circle. */
+const MAX_DEPTH = 64;
 const FLIP = { horizontal: 0x40, vertical: 0x80 } as const;
 
 const record = (node: ArtNode, type: number): ArtNode | undefined => node.children?.find((child) => child.type === type);
@@ -142,9 +145,17 @@ const spaceOf = (group: Rect, frame: Rect, turn: Turn): Space => ({
 	turn,
 });
 
-function placeOf(session: PubSession, groups: readonly ArtNode[]): Space | undefined {
+/** Where the shapes of a page are stored from. Those beside the pages are stored from the corner of the page. */
+export function originOf(session: PubSession, handle: number): Point {
+	const { objects } = session.contents;
+	let object = objects.get(handle);
+	for (let depth = 0; object && objectType(object) !== PO.page && depth < MAX_DEPTH; depth++) object = objects.get(objectOwner(object) ?? 0);
+	if (session.pages.find((page) => page.handle === object?.handle)?.kind === 'other') return { x: 0, y: 0 };
 	const { width, height } = session.pageSize;
-	let space: Space = { middle: { x: 0, y: 0 }, target: { x: width / 2, y: height / 2 }, scaleX: 1, scaleY: 1, turn: UPRIGHT };
+	return { x: width / 2, y: height / 2 };
+}
+function placeOf(session: PubSession, { handle, groups }: ShapeRecord): Space | undefined {
+	let space: Space = { middle: { x: 0, y: 0 }, target: originOf(session, handle), scaleX: 1, scaleY: 1, turn: UPRIGHT };
 	for (const group of groups) {
 		const holder = group.children![0]!;
 		const own = groupSpace(group);
@@ -157,7 +168,7 @@ function placeOf(session: PubSession, groups: readonly ArtNode[]): Space | undef
 /** Unrotated frame on the page. */
 export function frameOf(session: PubSession, found: ShapeRecord): Rect | undefined {
 	const stored = storedRect(found.shape);
-	const place = placeOf(session, found.groups);
+	const place = placeOf(session, found);
 	return stored && place && unturned(found.shape, outOf(place, stored));
 }
 export function checkRect(rect: Rect): Rect {
@@ -168,7 +179,7 @@ export function checkRect(rect: Rect): Rect {
 }
 export function setFrame(session: PubSession, found: ShapeRecord, frame: Rect): void {
 	checkRect(frame);
-	const place = placeOf(session, found.groups);
+	const place = placeOf(session, found);
 	if (!place || !storedRect(found.shape)) refusePub('The shape has no position');
 	storeRect(found.shape, into(place, unturned(found.shape, frame)));
 	widenGroups(found);
@@ -206,7 +217,7 @@ export function turnedBox(rect: Rect, angle: number): Rect {
 }
 /** Rotation and flips on the page, which those of the groups are part of. */
 export function pageTurn(session: PubSession, found: ShapeRecord): Turn {
-	return combined(placeOf(session, found.groups)?.turn ?? UPRIGHT, turnOf(found.shape));
+	return combined(placeOf(session, found)?.turn ?? UPRIGHT, turnOf(found.shape));
 }
 /** Clockwise angle the shape is seen at when it is flipped first and turned afterwards, as Publisher shows it. */
 export const shownAngle = (turn: Turn): number => (isMirrored(turn) ? wrapped(-turn.angle) : turn.angle);
@@ -214,7 +225,7 @@ export const shownAngle = (turn: Turn): number => (isMirrored(turn) ? wrapped(-t
 /** Give a shape a rotation and flips on the page. Its frame stays. */
 export function setTurn(session: PubSession, found: ShapeRecord, total: Turn, frame = frameOf(session, found)): void {
 	if (!frame) refusePub('The shape has no position');
-	const own = inside(placeOf(session, found.groups)?.turn ?? UPRIGHT, total);
+	const own = inside(placeOf(session, found)?.turn ?? UPRIGHT, total);
 	setProps(found.shape, new Map([[PROP.rotation, own.angle ? Math.round(own.angle * 65536) : undefined]]));
 	setFlipped(found.shape, 'horizontal', own.horizontal);
 	setFlipped(found.shape, 'vertical', own.vertical);

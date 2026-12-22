@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { parsePub, UnsupportedOle2EditError, type PubDocument } from '../src/index.js';
+import { CELL, gridOf } from '../src/pub/edit-table.js';
+import { childrenOf, fieldOf, FT } from '../src/pub/fields.js';
+import { PubSession } from '../src/pub/session.js';
 import { bytes, describePage, describeShape, edit, near, ofType, PNG } from './pub-support.js';
 
 /** Each attempt is refused and leaves the publication as it was. */
@@ -213,6 +216,7 @@ describe('Publisher text features', () => {
 	it('refuses style and scheme changes that cannot be', () => {
 		expectRefusals([
 			(document) => document.addTextStyle(''),
+			(document) => document.addTextStyle('x'.repeat(32)),
 			(document) => document.addTextStyle('Normal'),
 			(document) => document.addTextStyle('New', { basedOn: 'Missing' }),
 			(document) => document.textStyle('Normal')!.delete(),
@@ -257,6 +261,25 @@ describe('Publisher tables with merged cells', () => {
 		expect(layout(after)[0]).toEqual([0, 0, 1, 2, 'r1c1 r1c2']);
 		expect(table(after).cell(0, 0).border('bottom')).toMatchObject({ widthPoints: 2, color: { rgb: '123456' } });
 		expect(layout(after).at(-1)).toEqual([2, 2, 1, 1, 'r3c3']);
+	});
+	it('divides cells the way Publisher stores them', () => {
+		const divided = edit((document) => {
+			const cell = table(document).cell(0, 0);
+			cell.diagonal = 'up';
+			cell.secondText!.text = 'second';
+			cell.setBorder('diagonal', { widthPoints: 2, color: { rgb: '00FF00' } });
+		});
+		const cell = table(divided).cell(0, 0);
+		expect([cell.diagonal, cell.text.text, cell.secondText!.text]).toEqual(['up', 'r1c1', 'second']);
+		expect(cell.border('diagonal')).toMatchObject({ widthPoints: 2, color: { rgb: '00FF00' } });
+		expect(layout(divided).slice(0, 2)).toEqual([[0, 0, 1, 1, 'r1c1'], [0, 1, 1, 1, 'r1c2']]);
+		// Publisher cannot open a file with these bits in a field of another type.
+		const session = new PubSession(divided.serialize());
+		const stored = childrenOf(session.fields(gridOf(session, ofType(divided, 'table').id).cellsObject), 2);
+		const bits = stored.map((item) => fieldOf(item.fields, CELL.diagonal));
+		expect(bits.map((field) => field?.type)).toEqual([FT.short, ...Array.from({ length: 8 }), FT.short]);
+		cell.diagonal = undefined;
+		expect([cell.diagonal, cell.secondText, cell.text.text]).toEqual([undefined, undefined, 'r1c1 second']);
 	});
 	it('refuses ranges that cut a merged cell or leave the table', () => {
 		const document = parsePub(bytes);
