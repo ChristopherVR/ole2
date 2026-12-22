@@ -6,10 +6,11 @@ import { getProp, getTextProp, PROP, setProps, setTextProp } from '../ppt/edit/s
 import { adjustmentProps, readAdjustments, readCrop, writeCrop, type PptCrop } from '../ppt/edit/shape-insert.js';
 import type { PptPathCommand } from '../ppt/edit/geometry.js';
 import { readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from '../ppt/edit/word-art.js';
-import { readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from '../ppt/edit/shape-format.js';
+import { readFill, readLine, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from '../ppt/edit/shape-format.js';
 import { isGroupObject, objectOwner, objectType, PO } from './contents.js';
 import type { ArtNode } from './escher.js';
 import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordField } from './fields.js';
+import { setFill } from './fill.js';
 import { frameOf, pageTurn, setFrame, setRotation, setTurn, shapeType, shownAngle, type Rect } from './geometry.js';
 import { refusePub } from './refusal.js';
 import { ignoresMaster, isGroup, PAGE, pageName, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
@@ -72,7 +73,7 @@ export interface PubPicture {
 }
 
 /** Type of a shape record, before its Publisher object is considered. */
-const ART_TYPE = { textBox: 202, wordArtFirst: 136, wordArtLast: 175, freeform: 0 } as const;
+const ART_TYPE = { textBox: 202, wordArtFirst: 136, wordArtLast: 175, line: 20, connectorFirst: 32, connectorLast: 40 } as const;
 const MARGIN_PROPS = [PROP.marginLeft, PROP.marginTop, PROP.marginRight, PROP.marginBottom] as const;
 /** Margin of a text box that states none. */
 const DEFAULT_MARGINS = [91440, 45720, 91440, 45720];
@@ -113,7 +114,7 @@ export class PubShape {
 			if (object === PO.control) return 'formControl';
 			const type = shapeType(found.shape);
 			if (type >= ART_TYPE.wordArtFirst && type <= ART_TYPE.wordArtLast) return 'wordArt';
-			if (object === PO.line) return type === ART_TYPE.freeform ? 'shape' : 'line';
+			if (object === PO.line) return type === ART_TYPE.line || (type >= ART_TYPE.connectorFirst && type <= ART_TYPE.connectorLast) ? 'line' : 'shape';
 			if (object !== PO.shape) return 'other';
 			if (fieldOf(session.fields(this.id), SHAPE.ole)) return 'object';
 			if (getProp(found.shape, PROP.pictureIndex)) return 'picture';
@@ -239,7 +240,7 @@ export class PubShape {
 	setFill(change: PubFillChange): void {
 		this.#edit((session, { shape }) => {
 			this.#styled('fill');
-			writeFill(session.store, shape, change);
+			setFill(session, shape, change);
 		});
 	}
 	get line(): PubLine {
@@ -582,7 +583,7 @@ export class PubPage {
 	}
 	/** Give the page a background, or change the one it has. */
 	setBackground(change: PubFillChange): void {
-		this.#host.edit((session) => writeFill(session.store, ensureBackground(session, this.id), change));
+		this.#host.edit((session) => setFill(session, ensureBackground(session, this.id), change));
 	}
 	/** Remove the background; the one of the master page shows again. */
 	removeBackground(): void {
