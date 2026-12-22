@@ -1,5 +1,5 @@
 /**
- * Adding, removing and arranging shapes and pages. A shape is an OfficeArt
+ * Adding, removing and arranging shapes. A shape is an OfficeArt
  * record in the page drawing and an object in the Contents stream that point
  * at each other; text adds a story.
  *
@@ -16,7 +16,7 @@ import { editObjects, childHandles, objectOwner, objectType, PO, withChildren, w
 import { ART, clientFields, clientRecord, PAGE_DRAWING, type ArtNode } from './escher.js';
 import { addStory, deleteStory } from './edit-text.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, trueField, u32, viewOf, withField, wordField, type PubField } from './fields.js';
-import { checkRect, frameOf, groupSpace, setFrame, turnedBox, rotationOf, widenGroups, type Rect } from './geometry.js';
+import { checkRect, frameOf, groupSpace, pageTurn, setFrame, setTurn, turnedBox, widenGroups, type Rect } from './geometry.js';
 import { withoutLayout } from './layout.js';
 import { refusePub } from './refusal.js';
 import { DOC, handleOf, isGroup, PAGE, type PubSession, type ShapeRecord } from './session.js';
@@ -29,24 +29,24 @@ const TYPE = { line: 20, picture: 1, table: 201, textBox: 202 } as const;
 const FSP = { group: 0x01, child: 0x02, anchored: 0x200, typed: 0x800 } as const;
 const MAX_HANDLE = 0xffff;
 
-const drawingSheet = (session: PubSession, number = PAGE_DRAWING): ArtNode =>
+export const drawingSheet = (session: PubSession, number = PAGE_DRAWING): ArtNode =>
 	container(RT.Slide, [container(RT.Drawing, [session.escher.drawings.find((item) => item.number === number)!.node])]);
 
 /** Next free object number. Numbers are never used twice. */
-function nextHandle(session: PubSession, offset = 0): number {
+export function nextHandle(session: PubSession, offset = 0): number {
 	const handle = session.contents.slots + offset;
 	if (handle > MAX_HANDLE) refusePub('The publication has no free object numbers');
 	return handle;
 }
 /** Directory fields of an object as Publisher writes them. */
-const entryOf = (type: number, owner: number, flags: number, revision?: number, marked = false): PubField[] => [
+export const entryOf = (type: number, owner: number, flags: number, revision?: number, marked = false): PubField[] => [
 	wordField(2, type),
 	longField(5, owner, FT.link),
 	wordField(6, flags, FT.short),
 	...(marked ? [trueField(8)] : []),
 	...(revision === undefined ? [] : [wordField(0x0b, revision)]),
 ];
-const putObjects = (session: PubSession, objects: readonly PubObject[]): void => {
+export const putObjects = (session: PubSession, objects: readonly PubObject[]): void => {
 	session.contents = editObjects(session.contents, (map) => objects.forEach((object) => map.set(object.handle, object)));
 };
 export function setFields(session: PubSession, handle: number, change: (fields: readonly PubField[]) => readonly PubField[]): void {
@@ -311,7 +311,7 @@ export const tableOf = (node: ArtNode): number | undefined => {
 };
 
 /** Every object owned by one, itself included. */
-function ownedObjects(session: PubSession, handle: number): number[] {
+export function ownedObjects(session: PubSession, handle: number): number[] {
 	const owned: number[] = [];
 	const queue = [handle];
 	while (queue.length) {
@@ -329,7 +329,7 @@ function* weakReferences(fields: readonly PubField[]): Generator<number> {
 		else if (field.type === FT.link) yield viewOf(field.data!).getUint32(0, true);
 	}
 }
-function removeObjects(session: PubSession, handles: readonly number[]): void {
+export function removeObjects(session: PubSession, handles: readonly number[]): void {
 	const gone = new Set(handles);
 	for (const object of session.contents.objects.values()) {
 		if (gone.has(object.handle) || objectType(object) === PO.frameIndex) continue;
@@ -340,7 +340,7 @@ function removeObjects(session: PubSession, handles: readonly number[]): void {
 }
 
 /** Take the story away with its last frame, or close the gap in the chain. */
-function leaveStory(session: PubSession, storyId: number): void {
+export function leaveStory(session: PubSession, storyId: number): void {
 	const frames = session.framesOf(storyId);
 	if (!frames.length) {
 		session.quill = deleteStory(session.quill, session.storyIndex(storyId));
@@ -369,16 +369,14 @@ export function deleteShape(session: PubSession, handle: number): void {
 	releasePictures(session.store.document, records);
 	found.parent.children = found.parent.children!.filter((unit) => unit !== found.unit);
 	forgetShapes(session.store.document, drawingSheet(session), records.length);
-	const isBackground = session.isBackground(handle, owner);
-	if (isBackground) setFields(session, owner, (fields) => withField(fields, PAGE.background, undefined));
-	else editChildren(session, owner, (children) => children.filter((child) => child !== handle));
+	editChildren(session, owner, (children) => children.filter((child) => child !== handle));
 	removeObjects(session, [...new Set(handles.flatMap((item) => ownedObjects(session, item)))]);
 	session.shapesChanged();
 	for (const story of stories) leaveStory(session, story);
 	dropUnusedPictures(session);
 	if (objectType(session.object(owner)) !== PO.group) return;
 	const rest = session.shapesOf(owner);
-	if (rest.length > 1) widenGroups(session, rest[0]!);
+	if (rest.length > 1) widenGroups(rest[0]!);
 	else if (rest.length) ungroup(session, owner);
 	else deleteShape(session, owner);
 }
@@ -415,7 +413,7 @@ export function group(session: PubSession, handles: readonly number[]): number {
 	const boxes = members.map((shape) => {
 		const frame = frameOf(session, shape);
 		if (!frame || objectType(session.object(shape.handle)) === PO.table) refusePub('A table cannot be grouped');
-		return turnedBox(frame, rotationOf(shape.shape));
+		return turnedBox(frame, pageTurn(session, shape).angle);
 	});
 	const left = Math.min(...boxes.map((box) => box.x));
 	const top = Math.min(...boxes.map((box) => box.y));
@@ -459,7 +457,7 @@ export function group(session: PubSession, handles: readonly number[]): number {
 	members.forEach((shape, i) => setFrame(session, session.shape(shape.handle), frames[i]!));
 	return handle;
 }
-const reowned = (object: PubObject, owner: number): PubObject => ({ ...object, entry: withField(object.entry, 5, longField(5, owner, FT.link)) });
+export const reowned = (object: PubObject, owner: number): PubObject => ({ ...object, entry: withField(object.entry, 5, longField(5, owner, FT.link)) });
 /** Where the page centre lies in the coordinates of its groups. */
 function groupOrigin(session: PubSession, page: number): Point {
 	const origin = fieldOf(session.fields(page), 0x11)?.fields;
@@ -485,14 +483,12 @@ function toTopLevel(shape: ArtNode): void {
 export function ungroup(session: PubSession, handle: number): number[] {
 	const found = session.shape(handle);
 	if (!isGroup(found.unit) || !groupSpace(found.unit)) refusePub('The shape is not a group');
-	if (rotationOf(found.shape)) refusePub('A turned group cannot be ungrouped');
 	const owner = objectOwner(session.object(handle))!;
-	if (objectType(session.object(owner)) !== PO.page) refusePub('A group inside a group cannot be ungrouped');
 	const members = session.shapesOf(handle);
-	const frames = members.map((shape) => frameOf(session, shape)!);
+	const looks = members.map((shape) => ({ frame: frameOf(session, shape)!, turn: pageTurn(session, shape) }));
 	const at = found.parent.children!.indexOf(found.unit);
 	found.parent.children!.splice(at, 1, ...found.unit.children!.slice(1));
-	for (const shape of members) toTopLevel(shape.shape);
+	if (!found.groups.length) for (const shape of members) toTopLevel(shape.shape);
 	forgetShapes(session.store.document, drawingSheet(session), 1);
 	session.contents = editObjects(session.contents, (map) => {
 		members.forEach((shape) => map.set(shape.handle, reowned(map.get(shape.handle)!, owner)));
@@ -500,60 +496,6 @@ export function ungroup(session: PubSession, handle: number): number[] {
 	});
 	session.shapesChanged();
 	editChildren(session, owner, () => session.shapesOf(owner).map((shape) => shape.handle));
-	members.forEach((shape, i) => setFrame(session, session.shape(shape.handle), frames[i]!));
+	members.forEach((shape, i) => setTurn(session, session.shape(shape.handle), looks[i]!.turn, looks[i]!.frame));
 	return members.map((shape) => shape.handle);
-}
-
-/** Field of the page settings that holds the name. */
-export const PAGE_NAME = 1;
-
-/** Add an empty page behind another one, with the same master. */
-export function addPage(session: PubSession, after: number, masterId: number | undefined): number {
-	const source = session.publicationPage(after);
-	const root = session.document;
-	const handle = nextHandle(session);
-	const web = numberOf(source.fields, PAGE.web);
-	const form = numberOf(source.fields, PAGE.form);
-	if (web === undefined || form === undefined) refusePub('The page has no settings to copy');
-	const count = numberOf(root.fields, DOC.pageCount) ?? 0;
-	const fields = [PAGE.count, PAGE.shapes, PAGE.ignoreMaster, PAGE.background].reduce<readonly PubField[]>(
-		(list, id) => withField(list, id, undefined),
-		source.fields,
-	);
-	const place = new Uint8Array(8);
-	viewOf(place).setUint32(0, 2, true);
-	viewOf(place).setUint32(4, count, true);
-	const changes: PubField[] = [
-		{ id: PAGE.place, type: FT.pair, data: place },
-		longField(PAGE.web, handle + 1, FT.own),
-		longField(PAGE.form, handle + 2, FT.own),
-		...(masterId === undefined ? [] : [longField(PAGE.master, masterId, FT.link)]),
-	];
-	const copy = (from: number, to: number): PubObject => ({ ...reowned(session.object(from), handle), handle: to });
-	putObjects(session, [
-		{
-			handle,
-			entry: session.object(after).entry,
-			fields: changes.reduce<readonly PubField[]>((list, field) => withField(list, field.id, field), fields),
-		},
-		{ ...copy(web, handle + 1), fields: withField(session.fields(web), PAGE_NAME, undefined), raw: undefined },
-		copy(form, handle + 2),
-	]);
-	setFields(session, root.handle, (list) => {
-		const pages = childHandles(list, DOC.pages);
-		pages.splice(pages.indexOf(after) + 1, 0, handle);
-		return withField(withChildren(list, pages, 1, DOC.pages), DOC.pageCount, longField(DOC.pageCount, count + 1));
-	});
-	return handle;
-}
-export function deletePage(session: PubSession, handle: number): void {
-	const page = session.publicationPage(handle);
-	if (session.pages.filter((item) => item.kind === 'page').length < 2) refusePub('A publication needs at least one page');
-	const background = numberOf(page.fields, PAGE.background);
-	if (background !== undefined && session.shapes.has(background)) deleteShape(session, background);
-	for (const shape of session.shapesOf(handle)) deleteShape(session, shape.handle);
-	setFields(session, session.document.handle, (fields) =>
-		withChildren(fields, childHandles(fields, DOC.pages).filter((item) => item !== handle), 1, DOC.pages),
-	);
-	removeObjects(session, ownedObjects(session, handle));
 }

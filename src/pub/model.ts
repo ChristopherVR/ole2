@@ -8,14 +8,17 @@ import { readFill, readLine, writeFill, writeLine, type PptFillChange, type PptF
 import { objectOwner, objectType, PO } from './contents.js';
 import type { ArtNode } from './escher.js';
 import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordField } from './fields.js';
-import { frameOf, isFlipped, rotationOf, setFlipped, setFrame, setRotation, shapeType, type Rect } from './geometry.js';
+import { frameOf, pageTurn, setFrame, setRotation, setTurn, shapeType, shownAngle, type Rect } from './geometry.js';
 import { refusePub } from './refusal.js';
 import { ignoresMaster, isGroup, PAGE, pageName, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
 import { SHAPE } from './shape-fields.js';
-import { addLine, addPicture, addPresetShape, addTable, addTextBox, deletePage, deleteShape, group, PAGE_NAME, replacePicture, restack, setFields, ungroup, type Point } from './edit-shapes.js';
+import { addLine, addPicture, addPresetShape, addTable, addTextBox, deleteShape, group, replacePicture, restack, setFields, ungroup, type Point } from './edit-shapes.js';
+import { linkFrames, unlinkFrames } from './edit-frames.js';
+import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
 import { withoutLayout } from './layout.js';
 import { PubText, type PubHost } from './text-model.js';
-import { PubTable, tableSize } from './table-model.js';
+import { tableSize } from './edit-table.js';
+import { PubTable } from './table-model.js';
 
 const EMU = 12700;
 const toPoints = (value: number): number => Math.round((value / EMU) * 1000) / 1000;
@@ -162,9 +165,9 @@ export class PubShape {
 		});
 		session.quill = withoutLayout(session.quill);
 	}
-	/** Clockwise, 0 up to 360. */
+	/** Clockwise, 0 up to 360, as seen on the page: the rotation of a group counts for its shapes. */
 	get rotationDegrees(): number {
-		return this.#read((found) => rotationOf(found.shape));
+		return this.#read((found, session) => shownAngle(pageTurn(session, found)));
 	}
 	set rotationDegrees(value: number) {
 		this.#edit((session, found) => {
@@ -172,22 +175,24 @@ export class PubShape {
 			setRotation(session, found, value);
 		});
 	}
+	/** Flipping mirrors what is seen, so a turned shape is turned the other way afterwards. */
 	get flipHorizontal(): boolean {
-		return this.#read((found) => isFlipped(found.shape, 'horizontal'));
+		return this.#read((found, session) => pageTurn(session, found).horizontal);
 	}
 	set flipHorizontal(value: boolean) {
 		this.#flip('horizontal', value);
 	}
 	get flipVertical(): boolean {
-		return this.#read((found) => isFlipped(found.shape, 'vertical'));
+		return this.#read((found, session) => pageTurn(session, found).vertical);
 	}
 	set flipVertical(value: boolean) {
 		this.#flip('vertical', value);
 	}
 	#flip(axis: 'horizontal' | 'vertical', value: boolean): void {
-		this.#edit((_session, found) => {
+		if (typeof value !== 'boolean') refusePub('Flip must be true or false');
+		this.#edit((session, found) => {
 			if (this.type === 'table') refusePub('Publisher does not flip tables');
-			setFlipped(found.shape, axis, value);
+			setTurn(session, found, { ...pageTurn(session, found), [axis]: value });
 		});
 	}
 	/** Shapes of a group, back to front. */
@@ -267,6 +272,17 @@ export class PubShape {
 			const story = numberOf(session.fields(this.id), SHAPE.story);
 			return Object.freeze(story === undefined ? [] : session.framesOf(story));
 		});
+	}
+	/**
+	 * Let the text continue in another frame, which must be empty. Frames that
+	 * are already linked behind that one follow.
+	 */
+	linkTo(next: PubShape): void {
+		this.#edit((session) => linkFrames(session, this.id, session.shape(next.id).handle));
+	}
+	/** End the text in this frame; the frames that followed become empty. */
+	unlink(): void {
+		this.#edit((session) => unlinkFrames(session, this.id));
 	}
 	/** Text and font of WordArt, which is not part of any story. */
 	get wordArt(): { readonly text: string; readonly fontName?: string } | undefined {
@@ -409,6 +425,7 @@ export class PubPage {
 		if (value !== undefined && (typeof value !== 'string' || value.length > 255 || /\p{Cc}/u.test(value))) refusePub('A page name must have at most 255 characters');
 		this.#host.edit((session) => {
 			const { fields, kind } = session.page(this.id);
+			if (kind === 'master') return renameMaster(session, this.id, { name: value ?? '' });
 			const settings = kind === 'page' ? numberOf(fields, PAGE.web) : undefined;
 			if (settings === undefined) refusePub('Only pages can be renamed');
 			setFields(session, settings, (list) => withField(list, PAGE_NAME, value ? textField(PAGE_NAME, `${value}\0`) : undefined));
@@ -418,9 +435,20 @@ export class PubPage {
 	get abbreviation(): string | undefined {
 		return textOf(this.#record().fields, PAGE.abbreviation) || undefined;
 	}
+	set abbreviation(value: string | undefined) {
+		this.#host.edit((session) => renameMaster(session, this.id, { abbreviation: value ?? '' }));
+	}
+	/** True for the halves of a master page for facing pages. They are created, copied and deleted together. */
+	get isTwoPageMaster(): boolean {
+		return isMasterHalf(this.#record());
+	}
 	/** Master page whose shapes appear behind the ones of this page. */
 	get masterId(): number | undefined {
 		return this.#record().kind === 'page' ? numberOf(this.#record().fields, PAGE.master) : undefined;
+	}
+	/** Show another master page behind this page. */
+	setMaster(master: PubPage): void {
+		this.#host.edit((session) => setMaster(session, this.id, master.id));
 	}
 	/** True when the page does not show its master page. */
 	get ignoreMaster(): boolean {
@@ -436,9 +464,16 @@ export class PubPage {
 	/** Fill behind everything else; undefined when the page has none of its own. */
 	get background(): PubFill | undefined {
 		const session = this.#host.view();
-		const handle = numberOf(this.#record().fields, PAGE.background);
-		const shape = handle === undefined ? undefined : session.shapes.get(handle);
-		return shape && readFill([shape.shape], schemeOf(session), { document: session.store.document, pictures: session.pictures });
+		const shape = session.backgroundOf(this.id);
+		return shape && readFill([shape], schemeOf(session), { document: session.store.document, pictures: session.pictures });
+	}
+	/** Give the page a background, or change the one it has. */
+	setBackground(change: PubFillChange): void {
+		this.#host.edit((session) => writeFill(session.store, ensureBackground(session, this.id), change));
+	}
+	/** Remove the background; the one of the master page shows again. */
+	removeBackground(): void {
+		this.#host.edit((session) => deleteBackground(session, this.id));
 	}
 	/** Shapes on the page, back to front. Shapes of the master page are not included. */
 	get shapes(): readonly PubShape[] {
@@ -485,7 +520,15 @@ export class PubPage {
 			return group(session, shapes.map((shape) => shape.id));
 		});
 	}
-	/** Delete the page with its shapes. */
+	/** Copy the page or master page with its shapes and texts; the copy comes right behind it. */
+	duplicate(): PubPage {
+		return new PubPage(this.#host, this.#host.edit((session) => duplicatePage(session, this.id)));
+	}
+	/** Give the page another place among the pages, from 0. */
+	move(index: number): void {
+		this.#host.edit((session) => movePage(session, this.id, index));
+	}
+	/** Delete the page with its shapes. Pages that used a deleted master page get the first one. */
 	delete(): void {
 		this.#host.edit((session) => deletePage(session, this.id));
 	}

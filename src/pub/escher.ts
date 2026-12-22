@@ -20,6 +20,8 @@ export interface PubEscher {
 }
 /** The drawing that holds the shapes of all pages. */
 export const PAGE_DRAWING = 0;
+/** The drawing that holds the backgrounds of pages and master pages. */
+export const BACKGROUND_DRAWING = 1;
 
 export const ART = {
 	group: 0xf000,

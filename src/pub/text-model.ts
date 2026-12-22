@@ -1,11 +1,13 @@
 /** Text handles: a story, or the part of one that a table cell shows. */
 
 import { addStoryLink, checkRange, formatStoryCharacters, formatStoryParagraphs, LINK_KIND, removeStoryLink, replaceStoryText, type PubLinkTarget, type TextRange } from './edit-text.js';
-import type { PubField } from './fields.js';
+import { datePattern, insertStoryField, PAGE_MARK, type PubNewField, type PubPageNumberOf } from './edit-fields.js';
+import { signedOf, type PubField } from './fields.js';
 import type { QuillRun } from './quill.js';
 import type { PubSession } from './session.js';
 import {
 	characterFormat,
+	CP,
 	effectiveCharacters,
 	effectiveParagraph,
 	paragraphFormat,
@@ -14,7 +16,7 @@ import {
 	type PubParagraphChange,
 	type PubParagraphFormat,
 } from './text-format.js';
-import { isLink, readTokens, tokenKind, tokenText, type PubFieldKind } from './tokens.js';
+import { isLink, readTokens, tokenKind, tokenText, TOKEN_KIND, type PubFieldKind } from './tokens.js';
 
 /** Access to the document that owns a handle. */
 export interface PubHost {
@@ -44,8 +46,10 @@ export interface PubLink extends TextRange {
 }
 export interface PubTextField extends TextRange {
 	readonly kind: PubFieldKind;
-	/** Format string of a date. */
+	/** Pattern of a date, such as `yyyy-MM-dd`. */
 	readonly format?: string;
+	/** The page a page number stands for. */
+	readonly page?: PubPageNumberOf;
 }
 
 const lookAt = (runs: readonly QuillRun[], position: number): readonly PubField[] =>
@@ -177,13 +181,13 @@ export class PubText {
 			session.quill = formatStoryParagraphs(session.quill, index, whole, change, session.scheme);
 		});
 	}
-	#tokens<T>(select: (token: NonNullable<ReturnType<typeof readTokens>>['tokens'][number], text: string, start: number) => T | undefined): readonly T[] {
+	#tokens<T>(select: (token: NonNullable<ReturnType<typeof readTokens>>['tokens'][number], text: string, start: number, at: number) => T | undefined): readonly T[] {
 		return this.#read(({ quill }, { index, base, part }) =>
 			Object.freeze(
 				(readTokens(quill, index)?.tokens ?? []).flatMap((token) => {
 					if (token.start < part.start || token.start + token.length > part.end) return [];
 					const text = quill.text.slice(base + token.start, base + token.start + token.length);
-					const found = select(token, text, token.start - part.start);
+					const found = select(token, text, token.start - part.start, base + token.start);
 					return found === undefined ? [] : [found];
 				}),
 			),
@@ -200,11 +204,20 @@ export class PubText {
 	}
 	/** Page numbers, dates and other values that Publisher keeps up to date. */
 	get fields(): readonly PubTextField[] {
-		return this.#tokens((token, _text, start) => {
+		const { quill } = this.#host.view();
+		return this.#tokens((token, _text, start, at) => {
 			if (isLink(token)) return undefined;
-			const kind = tokenKind(token) === PAGE_NUMBER ? 'pageNumber' : tokenKind(token) === DATE ? 'date' : 'other';
-			const format = kind === 'date' ? tokenText(token) : undefined;
-			return Object.freeze({ kind, start, end: start + token.length, ...(format ? { format } : {}) }) as PubTextField;
+			const kind = tokenKind(token) === TOKEN_KIND.pageNumber ? 'pageNumber' : tokenKind(token) === TOKEN_KIND.date ? 'date' : 'other';
+			const format = kind === 'date' ? datePattern(tokenText(token) ?? '') : undefined;
+			const mark = kind === 'pageNumber' ? signedOf(lookAt(quill.characters, at), CP.fieldMark) : undefined;
+			const page = (Object.keys(PAGE_MARK) as PubPageNumberOf[]).find((name) => PAGE_MARK[name] === mark);
+			return Object.freeze({ kind, start, end: start + token.length, ...(format ? { format } : {}), ...(page ? { page } : {}) }) as PubTextField;
+		});
+	}
+	/** Insert a page number or date that Publisher keeps up to date. */
+	insertField(position: number, field: PubNewField): void {
+		this.#change({ start: position, end: position }, (session, index, inner) => {
+			session.quill = insertStoryField(session.quill, index, inner.start, field);
 		});
 	}
 	addLink(range: TextRange, target: PubLinkTarget): void {
@@ -220,5 +233,3 @@ export class PubText {
 		});
 	}
 }
-const PAGE_NUMBER = -5;
-const DATE = 6;

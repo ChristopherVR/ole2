@@ -35,6 +35,7 @@ export const PO = {
 	group: 0x30,
 	page: 0x43,
 	document: 0x44,
+	printing: 0x4b,
 	/** Lists the text frames by story and place in the chain. */
 	frameIndex: 0x61,
 	tableCells: 0x63,
