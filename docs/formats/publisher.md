@@ -2,14 +2,14 @@
 
 *PUB · PUBLISHER*
 
-`parsePub` opens a publication in the format of Publisher 2002 and later as an editable `PubDocument`: pages, shapes, text, tables and pictures. Older files are identified with `inspectLegacyPublisher` but not decoded.
+`parsePub` opens a publication in the format of Publisher 2002 and later as an editable `PubDocument`: pages, shapes, text, tables and pictures. `readPublisher98` reads files saved as Publisher 98 or 2000, which cannot be edited.
 
 ## Read a publication
 
 Positions and sizes are in points from the top left corner of the page, before rotation. Page and shape numbers count from 0; an `id` stays the same until the object is deleted.
 
 ```ts
-import { inspectLegacyPublisher, parsePub, UnsupportedOle2EditError } from '@christophervr/ole2';
+import { inspectLegacyPublisher, parsePub, readPublisher98, UnsupportedOle2EditError } from '@christophervr/ole2';
 
 const publication = parsePub(pubBytes);
 const { width, height } = publication.pageSize;
@@ -73,6 +73,18 @@ try {
   if (error instanceof UnsupportedOle2EditError) reason = error.message;
 }
 ```
+
+## Read Publisher 98 and 2000 files
+
+`readPublisher98` returns plain, read-only data, or `undefined` when the file has another format. A damaged file throws `PubFormatError`.
+
+```ts
+const older = readPublisher98(pub98Bytes);
+const olderText = older?.stories.map((story) => story.text);
+const olderFrames = older?.pages.flatMap((item) => item.shapes).map((shape) => shape.frame);
+```
+
+It covers pages, shape frames and rotation, solid fills, line width and colour, table grids and cell text, linked frames, and text with character and paragraph formatting. `older.notRead` names what the file may hold beyond that. `parseOle2` opens these files as a `CfbDocument`.
 
 ## Identify a file
 

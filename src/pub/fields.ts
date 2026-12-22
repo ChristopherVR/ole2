@@ -50,6 +50,9 @@ export const FT = {
 
 /** Set in the type of every field of the Quill stream. */
 export const QUILL = 0x02;
+/** Ninth bit of the field number, which only files of Publisher 98 and 2000 use. */
+const HIGH_ID = 0x01;
+const baseOf = (type: number): number => type & ~(QUILL | HIGH_ID);
 
 const FIXED: Readonly<Record<number, number>> = {
 	[FT.none]: 0,
@@ -101,9 +104,9 @@ export function parseFields(
 	for (let at = start; at < end; ) {
 		if (--budget.fields < 0) throw new PubFormatError('Publisher field budget exceeded');
 		if (end - at < 2) throw new PubFormatError('Truncated Publisher field');
-		const id = bytes[at]!;
 		const type = bytes[at + 1]!;
-		const base = type & ~QUILL;
+		const id = bytes[at]! | ((type & HIGH_ID) << 8);
+		const base = baseOf(type);
 		at += 2;
 		const size = FIXED[base];
 		if (size !== undefined) {
@@ -125,7 +128,7 @@ export function parseFields(
 	return fields;
 }
 
-const isFixed = (type: number): boolean => FIXED[type & ~QUILL] !== undefined;
+const isFixed = (type: number): boolean => FIXED[baseOf(type)] !== undefined;
 const sizeOf = (field: PubField): number => {
 	const body = field.fields ? fieldsSize(field.fields) : field.data!.length;
 	return 2 + (isFixed(field.type) ? body : 4 + body);
@@ -135,10 +138,10 @@ export const fieldsSize = (fields: readonly PubField[]): number =>
 
 function write(out: Uint8Array, view: DataView, at: number, fields: readonly PubField[]): number {
 	for (const field of fields) {
-		out[at] = field.id;
+		out[at] = field.id & 0xff;
 		out[at + 1] = field.type;
 		if (!isFixed(field.type)) view.setUint32(at + 2, sizeOf(field) - 2, true);
-		else if (field.data!.length !== FIXED[field.type & ~QUILL])
+		else if (field.data!.length !== FIXED[baseOf(field.type)])
 			throw new PubFormatError('Publisher field has the wrong size');
 		at += isFixed(field.type) ? 2 : 6;
 		if (field.fields) at = write(out, view, at, field.fields);

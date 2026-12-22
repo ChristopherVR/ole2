@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import {
 	inspectLegacyPublisher,
 	parsePub,
+	readPublisher98,
 	PubDocument,
 	PubPage,
 	PubShape,
@@ -14,6 +15,7 @@ import {
 
 const guide = readFileSync(new URL('../docs/formats/publisher.md', import.meta.url), 'utf8');
 const pubBytes = new Uint8Array(readFileSync(new URL('./fixtures/pub/publication.pub', import.meta.url)));
+const pub98Bytes = new Uint8Array(readFileSync(new URL('./fixtures/pub/publication-98.pub', import.meta.url)));
 const pngBytes = new Uint8Array(
 	Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'),
 );
@@ -24,15 +26,17 @@ it('runs the examples of the Publisher guide', () => {
 		.join('')
 		.replace(/^import .*$/gm, '');
 	const run = new Function(
-		'inspectLegacyPublisher', 'parsePub', 'UnsupportedOle2EditError', 'pubBytes', 'pngBytes',
-		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection };`,
+		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'UnsupportedOle2EditError', 'pubBytes', 'pub98Bytes', 'pngBytes',
+		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames };`,
 	);
-	const out = run(inspectLegacyPublisher, parsePub, UnsupportedOle2EditError, pubBytes, pngBytes);
+	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, UnsupportedOle2EditError, pubBytes, pub98Bytes, pngBytes);
 	expect([out.width, out.height]).toEqual([500, 700]);
 	expect(out.outline).toHaveLength(3);
 	expect(out.firstCell).not.toBe('');
 	expect(out.reason).toMatch(/negative/);
 	expect(out.inspection.version).toBeDefined();
+	expect(out.olderText[0]).toMatch(/^Every page/);
+	expect(out.olderFrames[0]).toEqual({ x: 200, y: 660, width: 100, height: 20 });
 	const saved = parsePub(out.result);
 	const box = saved.pages[0]!.shapes[0]!;
 	expect(box.text!.text).toBe('Summer sale\rStarts Monday');

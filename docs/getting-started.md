@@ -11,7 +11,7 @@
 | Publisher 2002 and later | `.pub` | `PubDocument` |
 | Any MS-CFB compound file | any | `CfbDocument` |
 
-Publisher 98 and 2000 files can be identified but not parsed into a publication model.
+Publisher 98 and 2000 files are read with `readPublisher98` and cannot be edited.
 
 ## Installation
 

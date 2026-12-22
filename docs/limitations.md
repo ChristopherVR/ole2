@@ -95,7 +95,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Publisher (PUB)
 
-- Only the format of Publisher 2002 and later is decoded. Publisher 98 and 2000 files store Contents in a different, undocumented layout; they are identified, and their document properties can be edited.
+- Only the format of Publisher 2002 and later can be edited. `readPublisher98` reads Publisher 98 and 2000 files without lists, arrowheads, fill patterns, wrapping, margins, picture data, table cell formatting and the master page of a page; its `notRead` property gives the full list. Their document properties can be edited.
 - The page size, linking of text frames, text styles, the colour scheme and the background of a page can be read but not changed.
 - Rows and columns of a table with merged or divided cells cannot be added or deleted, and a cell cannot be merged or divided. Tables cannot be grouped or turned.
 - Shapes inside a turned group cannot be moved, and a turned or nested group cannot be ungrouped.
