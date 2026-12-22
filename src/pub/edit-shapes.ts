@@ -236,6 +236,12 @@ export function dropUnusedPictures(session: PubSession): void {
 		entry.instance = 0;
 	}
 	packPictures(session.store);
+	// Packing fills a short stream with zeros as PowerPoint does; Publisher does not open a file with them.
+	const end = (store?.children ?? []).reduce((last, { data }) => {
+		const view = data && data.length >= 36 ? viewOf(data) : undefined;
+		return view?.getUint32(20, true) ? Math.max(last, view.getUint32(28, true) + view.getUint32(20, true)) : last;
+	}, 0);
+	if (end < session.pictures.length && session.pictures.subarray(end).every((byte) => byte === 0)) session.pictures = new Uint8Array(session.pictures.subarray(0, end));
 }
 
 export interface TableSpec {

@@ -163,6 +163,24 @@ describe('shape effects in publications', () => {
 		shape.setFill({ color: { rgb: '00FF00' } });
 		expect(stored()).toEqual({ name: undefined, tag: undefined });
 	});
+	it('leaves nothing behind the last picture, which Publisher does not open', () => {
+		const doc = createPub();
+		const page = doc.pages[0]!;
+		const first = page.addPicture(png, at(20, 20));
+		page.addPicture(png, at(120, 20));
+		page.addShape('ellipse', at(20, 120)).setFill({ pattern: 'weave', color: { rgb: '804000' } });
+		const expectPacked = () => {
+			const session = new PubSession(doc.serialize());
+			const entries = pictureEntries(session.store.document).map((entry) => new DataView(entry.data!.buffer, entry.data!.byteOffset)).filter((view) => view.getUint32(20, true));
+			expect(session.pictures.length).toBe(entries.reduce((sum, view) => sum + view.getUint32(20, true), 0));
+		};
+		expectPacked();
+		first.delete();
+		expectPacked();
+		doc.compact();
+		expectPacked();
+		expect(reopened(doc)[0]!.picture!.data).toEqual(png);
+	});
 	it('reads an arc as a drawn shape', () => {
 		const doc = createPub();
 		doc.pages[0]!.addShape('arc', at(20, 20));

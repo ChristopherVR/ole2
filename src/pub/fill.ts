@@ -9,6 +9,7 @@ import { patternImage, type PptPatternName } from '../ppt/edit/fill-effects.js';
 import { pictureEntries, replaceStoredPicture } from '../ppt/edit/pictures.js';
 import { writeFill, type PptFillChange } from '../ppt/edit/shape-format.js';
 import { getProp, PROP, setProps, setTextProp } from '../ppt/edit/shape-props.js';
+import { dropUnusedPictures } from './edit-shapes.js';
 import type { ArtNode } from './escher.js';
 import { joinBytes, u16, u32, viewOf } from './fields.js';
 import type { PubSession } from './session.js';
@@ -66,6 +67,8 @@ export function setFill(session: PubSession, shape: ArtNode, change: PptFillChan
 		const pictures = new Uint8Array(store.pictures!);
 		pictures[viewOf(pictureEntries(store.document)[index - 1]!.data!).getUint32(OFFSET, true) + TAG] = tag;
 		store.pictures = pictures;
+		// The picture that stood in for the bitmap goes again.
+		dropUnusedPictures(session);
 		setTextProp(shape, PICTURE_NAME, name);
 	} else if (type ?? gradient ?? picture ?? (backColor === undefined ? color : undefined)) setProps(shape, new Map([[PICTURE_NAME, undefined]]));
 }
