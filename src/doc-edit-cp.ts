@@ -55,10 +55,13 @@ const CHARACTER_PLCS: ReadonlyMap<number, readonly [Frame, number, 'field' | 'an
 	[59, ['headerTextboxes', 2, 'field']],
 ] as const);
 
+/** Starts of the AutoText entries of a template. */
+const AUTOTEXT = 10;
+
 /** CPs that partition a story into sections, notes, header stories or text boxes. The flag allows empty items. */
 const PARTITION_PLCS: ReadonlyMap<number, readonly [Frame, number, boolean]> = new Map([
 	[6, ['main', 12, false]], [3, ['footnotes', 0, false]], [5, ['comments', 0, false]], [47, ['endnotes', 0, false]],
-	[10, ['main', 0, false]], // AutoText entries
+	[AUTOTEXT, ['main', 0, false]],
 	[11, ['headers', 0, true]], [54, ['main', 12, false]],
 	[56, ['textboxes', 22, false]], [58, ['headerTextboxes', 22, false]],
 	[75, ['textboxes', 6, false]], [76, ['headerTextboxes', 6, false]],
@@ -318,6 +321,7 @@ export type TableUpdates = Map<number, Uint8Array | null>;
 export function assertKnownTables(ctx: StoryContext): void {
 	const bookmarks = new Set(BOOKMARK_PLCS.flatMap((b) => [b[0], b[1]]));
 	for (let i = 0; i < ctx.fib.fibRgFcLcbCount; i++) {
+		if (i === AUTOTEXT && ctx.pair(i).lcb && !(ctx.fib.flags1 & 2)) refuse(`unknown-table-${i}`); // only for fGlsy
 		if (ctx.pair(i).lcb === 0 || INDEPENDENT.has(i) || CACHES.has(i) || CHARACTER_PLCS.has(i) || PARTITION_PLCS.has(i) ||
 			bookmarks.has(i) || COOKIE_PLCS.has(i) || (PROOFING_PLCS as readonly number[]).includes(i) ||
 			i === SUMMARY_PLC || i === SELECTION || i === TABLE_CHARACTER_CACHE || i === TEXT_SERVICES) continue;

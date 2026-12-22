@@ -21,6 +21,8 @@ export type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects
 export type { DocGraphChange, DocGraphData, DocGraphSeries, DocGraphType, DocNewGraph } from './doc-graph.js';
 export type { DocObjectFile, DocObjectSource } from './doc-ole-storage.js';
 export type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
+export type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+export type { DocVariable } from './doc-variables.js';
 export type { DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
 export type { DocRevision, DocRevisionType } from './doc-edit-revisions.js';
 export type { DocChangeAuthor } from './doc-edit-record.js';

@@ -9,6 +9,8 @@ import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
+import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+import type { DocVariable } from './doc-variables.js';
 import type { DocNewAutoTextOptions } from './doc-autotext.js';
 import type {
 	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
@@ -374,7 +376,17 @@ export class DocDocument extends Ole2DocumentBase {
 		return docHandles.addComment(this.#editor, cpStart, cpEnd, text, options);
 	}
 
-	/** Add a field at an absolute CP of any story. `result` is stored as it is; fields are never calculated. */
+	/**
+	 * Work out the results of REF, DATE, TIME, SEQ, IF, formula, document property and similar fields, in the
+	 * order Word does. Fields that need page layout, other files or numbers of lists keep their result.
+	 */
+	updateFields(options: DocUpdateFieldOptions = {}): readonly DocFieldUpdate[] { return docHandles.updateFields(this.#editor, options); }
+	/** Values the document keeps for macros and DOCVARIABLE fields. */
+	get variables(): readonly DocVariable[] { return docHandles.variables(this.#editor); }
+	/** Add or change a variable; `undefined` deletes it. */
+	setVariable(name: string, value: string | undefined): void { docHandles.setVariable(this.#editor, name, value); }
+
+	/** Add a field at an absolute CP of any story. `result` is stored as it is until the field is updated. */
 	addField(cp: number, instruction: string, result = '', options: DocNewFieldOptions = {}): DocEditableField {
 		return docHandles.addField(this.#editor, cp, (src) => insertField(src, cp, instruction, result, options));
 	}

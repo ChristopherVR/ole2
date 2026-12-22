@@ -50,6 +50,10 @@ import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.
 import { gridBoundaries } from './doc-tables.js';
 import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry, renameEntry, setEntryText, setTemplate } from './doc-autotext.js';
 import type { DocAutoText, DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
+import { updateFields } from './doc-edit-field-results.js';
+import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+import { readVariables, setVariable } from './doc-variables.js';
+import type { DocVariable } from './doc-variables.js';
 import { recordOutcome } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
 import { listRevisions, setTracksChanges, settleRevision, settleRevisions, tracksChanges } from './doc-edit-revisions.js';
@@ -267,8 +271,10 @@ export interface DocEditableField {
 	readonly details: DocField;
 	/** Field code. The field type (its first word) cannot change. */
 	instruction: string;
-	/** Stored result text; fields are never calculated. */
+	/** Stored result text. {@link update} works it out anew. */
 	result: string;
+	/** Work the result out, for the kinds of field that need no page layout. The rest is left alone and says why. */
+	update(options?: DocUpdateFieldOptions): DocFieldUpdate;
 	/** Replace the field by its result. */
 	unlink(): void;
 	/** Delete the field with its result. */
@@ -1047,6 +1053,9 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 				return replaceText(src, f.cpSeparator + 1, f.cpEnd, value);
 			});
 		},
+		update(options: DocUpdateFieldOptions = {}) {
+			return docHandles.updateFields(editor, options, (src) => find(src).cpBegin)[0]!;
+		},
 		unlink() { editor.apply((src) => unlinkField(src, find(src))); },
 		remove() { editor.apply((src) => removeField(src, find(src))); },
 	});
@@ -1259,6 +1268,17 @@ function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision 
 }
 
 export const docHandles = {
+	updateFields(e: DocEditor, options: DocUpdateFieldOptions, only?: (src: EditSource) => number): readonly DocFieldUpdate[] {
+		let updates: readonly DocFieldUpdate[] = [];
+		e.apply((src) => {
+			const done = updateFields(src, options, only?.(src));
+			({ updates } = done);
+			return done.outcome;
+		});
+		return Object.freeze(updates);
+	},
+	variables: (e: DocEditor): readonly DocVariable[] => e.read((src) => Object.freeze(readVariables(src))),
+	setVariable(e: DocEditor, name: string, value: string | undefined): void { e.apply((src) => setVariable(src, name, value)); },
 	autoText: (e: DocEditor): readonly DocEditableAutoText[] => e.read((src) => Object.freeze(autoTextOf(src).map((x) => autoTextHandle(e, x)))),
 	addAutoText(e: DocEditor, name: string, options: DocNewAutoTextOptions): DocEditableAutoText {
 		e.apply((src) => editEntries(src, (bytes) => addEntry(bytes, name, options)), {}, true);
