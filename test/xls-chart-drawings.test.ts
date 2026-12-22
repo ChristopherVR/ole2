@@ -1,0 +1,162 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { createXls, parseOle2, parseXls, UnsupportedOle2EditError, type XlsBounds, type XlsChartNode, type XlsDocument } from '../src/index.js';
+import { XlsDrawing, XlsDrawingGroup } from '../src/legacy-excel-drawing.js';
+import { parseXlsStream } from '../src/legacy-excel-stream-model.js';
+import { checkXlsPointers } from './helpers/xls-pointers.js';
+import { bmpImage } from './helpers/images.js';
+
+const load = (): XlsDocument => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-chart-drawings.xls', import.meta.url))));
+const chartOf = (document: XlsDocument, name: string): XlsChartNode => document.sheets.find((item) => item.name === name)!.charts[0]!;
+const rounded = (bounds: XlsBounds | undefined): number[] => [bounds!.left, bounds!.top, bounds!.width, bounds!.height].map(Math.round);
+const byName = (chart: XlsChartNode, name: string) => chart.shapes.find((shape) => shape.name === name)!;
+
+function refuses(document: XlsDocument, run: () => void, reason: string): void {
+	const { revision } = document;
+	const before = document.serialize();
+	expect(run).toThrow(UnsupportedOle2EditError);
+	expect(run).toThrow(reason);
+	expect(document.revision).toBe(revision);
+	expect(document.serialize()).toEqual(before);
+}
+function reopen(document: XlsDocument): XlsDocument {
+	const bytes = document.serialize();
+	checkXlsPointers(bytes);
+	const next = parseXls(bytes);
+	expect(next.workbook).toEqual(document.workbook);
+	return next;
+}
+function column(): { document: XlsDocument; chart: XlsChartNode } {
+	const document = createXls({ sheets: ['Data'] });
+	const sheet = document.sheets[0]!;
+	sheet.setCells([1, 2, 3].map((value, row) => ({ row, col: 0, value })));
+	return { document, chart: sheet.insertChart({ type: 'column', series: [{ values: 'Data!$A$1:$A$3' }] }, { row: 1, col: 2 }) };
+}
+
+describe('XLS shapes in charts', () => {
+	it('reads the shapes Excel drew in a chart and a chart sheet', () => {
+		const document = load();
+		const chart = chartOf(document, 'Plain');
+		expect(chart.unsupported).toEqual([]);
+		expect(chart.shapes.map(({ name, kind, text, bounds }) => [name, kind, text, rounded(bounds)])).toEqual([
+			['Box', 'shape', 'In chart', [30, 40, 91, 50]],
+			['Text', 'textBox', 'Note', [151, 20, 80, 30]],
+			['Line', 'line', '', [10, 10, 91, 91]],
+			['Group', 'group', '', [205, 125, 90, 70]],
+			['A', 'shape', '', [201, 121, 40, 30]],
+			['B', 'shape', '', [251, 151, 40, 40]],
+		]);
+		expect(byName(chart, 'Box').snapshot).toMatchObject({ rotation: 15, fill: { color: { rgb: 'FF0000' } } });
+		expect(byName(chart, 'Box').snapshot.anchor).toBeUndefined();
+		expect(byName(chart, 'Box').snapshot.position!.left).toBeCloseTo(0.085, 2);
+		expect(byName(chart, 'Group').snapshot.members).toHaveLength(2);
+		const [round] = chartOf(document, 'Chart').shapes;
+		expect([round!.type, round!.chartId]).toEqual(['roundedRectangle', 0]);
+		expect(rounded(round!.bounds).slice(2)).toEqual([200, 99]);
+	});
+
+	it('changes and removes them', () => {
+		const document = load();
+		const chart = chartOf(document, 'Plain');
+		const box = byName(chart, 'Box');
+		box.format({ rotation: 0, fill: { color: { rgb: '00FF00' } } });
+		box.place({ left: 50, width: 70 });
+		box.text = 'Changed';
+		expect([rounded(box.bounds), box.text]).toEqual([[50, 40, 70, 50], 'Changed']);
+		byName(chart, 'Text').remove();
+		byName(chart, 'Group').ungroup();
+		expect(chart.shapes.map((shape) => shape.name)).toEqual(['Box', 'Line', 'A', 'B']);
+		byName(chart, 'A').order('front');
+		expect(chart.shapes.at(-1)!.name).toBe('A');
+		refuses(document, () => box.place({ row: 1, col: 1 }), 'chart-shapes-have-no-cells');
+		refuses(document, () => box.place({ left: 400 }), 'object-outside-chart');
+		refuses(document, () => box.place({ left: -1 }), 'invalid-placement');
+		const [round] = chartOf(document, 'Chart').shapes;
+		round!.place({ left: 20 });
+		expect(Math.round(round!.bounds!.left)).toBe(20);
+		reopen(document);
+	});
+
+	it('draws every kind of shape', () => {
+		const { document, chart } = column();
+		const note = chart.insertShape('textBox', { left: 200, top: 10, width: 100, height: 30, text: 'Peak' });
+		const oval = chart.insertShape('ellipse', { left: 250, top: 60, width: 60, height: 40, fill: { picture: { data: bmpImage(4, 3) } } });
+		const link = chart.insertConnector('straight', { shapeId: note.id, site: 2 }, { shapeId: oval.id, site: 0 }, { line: { end: { type: 'triangle' } } });
+		expect(link.snapshot).toMatchObject({ kind: 'connector', from: { shapeId: note.id, site: 2 } });
+		oval.place({ left: 200 });
+		expect(rounded(link.bounds)[0]).toBe(230);
+		chart.insertConnector('line', { left: 5, top: 5 }, { left: 340, top: 5 });
+		chart.insertFreeform({ steps: [{ move: [0, 0] }, { line: [30, 0] }, { line: [15, 20] }, { close: true }] }, { left: 100, top: 100 });
+		chart.insertWordArt('Word', { left: 20, top: 150, width: 80, height: 30 });
+		const group = chart.groupShapes([note.id, oval.id], 'Both');
+		expect(group.snapshot.members).toEqual([note.id, oval.id]);
+		expect(chart.shapes.map((shape) => shape.kind)).toEqual(['group', 'textBox', 'shape', 'connector', 'line', 'freeform', 'wordArt']);
+		refuses(document, () => chart.insertShape('rectangle', { top: 5 } as never), 'invalid-placement');
+		refuses(document, () => chart.insertShape('rectangle', { left: 5, top: 5, row: 1 } as never), 'chart-shapes-have-no-cells');
+		refuses(document, () => chart.insertConnector('line', { row: 1, col: 1 } as never, { left: 1, top: 1 }), 'chart-shapes-have-no-cells');
+		// Shapes of the sheet and of its charts have ids of their own.
+		expect(document.sheets[0]!.insertShape('rectangle', { row: 30, col: 0 }).id).toBe(2);
+		expect(document.sheets[0]!.shapes).toHaveLength(1);
+		reopen(document);
+	});
+
+	it('gives a chart Excel never saw a place for its plot area', () => {
+		const { document, chart } = column();
+		const plot = (): number[] => {
+			const stream = Buffer.from(parseOle2(document.serialize()).getStream('Workbook')!);
+			for (let at = 0; at + 4 <= stream.length; at += 4 + stream.readUInt16LE(at + 2))
+				if (stream.readUInt16LE(at) === 0x1041) return [0, 4, 8, 12].map((i) => stream.readInt32LE(at + 6 + i));
+			return [];
+		};
+		expect(plot()).toEqual([0, 0, 0, 0]);
+		chart.insertShape('rectangle', { left: 10, top: 10, width: 50, height: 20 });
+		const [left, top, width, height] = plot() as [number, number, number, number];
+		expect(left > 200 && top > 200 && left + width < 3600 && top + height < 3700).toBe(true);
+		chart.setTitle('Title');
+		expect(plot()[1]).toBeGreaterThan(top + 400);
+		chart.setLegend(null);
+		expect(plot()[2]).toBeGreaterThan(width);
+		reopen(document);
+	});
+
+	it('keeps them through sheet copies, chart edits and a protected save', () => {
+		const { document, chart } = column();
+		chart.insertShape('rectangle', { left: 10, top: 10, width: 50, height: 20, text: 'One', fill: { picture: { data: bmpImage(4, 3) } } });
+		chart.setType('line');
+		document.copySheet(0);
+		document.sheets[0]!.charts[0]!.remove();
+		const locked = parseXls(document.serialize({ password: 'pw' }), { password: 'pw' });
+		const [kept] = locked.sheets[1]!.charts;
+		expect(kept!.shapes.map((shape) => [shape.text, rounded(shape.bounds)])).toEqual([['One', [10, 10, 50, 20]]]);
+		const stream = parseXlsStream(parseOle2(document.serialize()).getStream('Workbook')!);
+		// The picture is stored once and still used by the copy.
+		expect(new XlsDrawingGroup(stream.globals).entries()).toHaveLength(1);
+		expect(new XlsDrawing([...stream.bounds.values()][1]!.records).shapes()).toHaveLength(1);
+		kept!.shapes[0]!.remove();
+		expect(kept!.shapes).toEqual([]);
+		reopen(document);
+	});
+
+	it('formats the series of a pivot chart and leaves their data to the pivot table', () => {
+		const document = load();
+		const chart = chartOf(document, 'Pivot');
+		expect(chart.unsupported).toEqual(['pivot chart']);
+		chart.setSeries(0, { fill: { rgb: 'FF00FF' }, labels: { value: true } });
+		chart.addTrendline(0, { type: 'linear' });
+		chart.setErrorBars(0, 'y', { type: 'fixed', amount: 2 });
+		chart.setSeries(1, { type: 'line', secondary: true });
+		chart.insertShape('rectangle', { left: 10, top: 10, width: 50, height: 20 });
+		expect(chart.series[0]).toMatchObject({ fill: { rgb: 'FF00FF' }, trendlines: [{ type: 'linear' }] });
+		expect(chart.groups.map((group) => group.type)).toEqual(['column', 'line']);
+		for (const change of [
+			() => chart.setSeries(0, { name: 'Other' }),
+			() => chart.setSeries(0, { values: 'Data!$C$2:$C$4' }),
+			() => chart.setErrorBars(0, 'y', { type: 'custom', plus: [1], minus: [1] }),
+			() => chart.addSeries({ values: [1] }),
+			() => chart.removeSeries(0),
+			() => chart.setType('scatter'),
+		])
+			refuses(document, change, 'pivot-chart');
+		reopen(document);
+	});
+});

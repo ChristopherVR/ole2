@@ -1,4 +1,5 @@
 /** Handles for the form controls and OLE objects of a worksheet. */
+import { insertActiveX, readActiveX, setActiveX, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXType } from './legacy-excel-activex.js';
 import type { XlsAnchor, XlsBounds } from './legacy-excel-anchor.js';
 import {
 	insertControl,
@@ -24,12 +25,14 @@ import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
 import { boundsOf, detach, recordsOf, streamOf, type XlsNewObjectInput } from './xls-objects.js';
 import { cellText } from './xls-shapes.js';
 
+export type { XlsActiveXControl, XlsActiveXInput, XlsActiveXType } from './legacy-excel-activex.js';
 export type { XlsControlInput, XlsNewControlKind } from './legacy-excel-control-edit.js';
 export type { XlsOleObjectInput } from './legacy-excel-ole-edit.js';
 export type XlsNewControlInput = XlsControlInput & XlsNewObjectInput;
 export type XlsNewOleObjectInput = XlsOleObjectInput & XlsNewObjectInput;
-/** Another file, name or preview picture for an embedded object. */
-export type XlsOleObjectPatch = Partial<Pick<XlsOleObjectInput, 'data' | 'fileName' | 'preview'>>;
+/** Another file, name, link or preview picture for an object. */
+export type XlsOleObjectPatch = Partial<Pick<XlsOleObjectInput, 'data' | 'fileName' | 'preview' | 'path' | 'autoUpdate' | 'range'>>;
+export type XlsNewActiveXInput = XlsActiveXInput & XlsNewObjectInput;
 /** The file inside an embedded object: `zip` is an OOXML file, `compound` a binary Office file or another application's storage. */
 export type XlsOleObjectFile = PptObjectFile;
 
@@ -54,7 +57,7 @@ export class XlsControlNode {
 	}
 	#withCells(apply: (editor: XlsWorkbookEditor, tab: number, cells: ControlCells) => void): void {
 		const { listRange } = this.snapshot, tab = this.#sheet.index;
-		editWithCells(this.#document, tab, (editor, cells) => apply(editor, tab, cells), listRange);
+		editWithCells(this.#document, tab, 'controls', (editor, cells) => apply(editor, tab, cells), listRange);
 	}
 	get snapshot(): XlsReadonly<XlsControl> {
 		const found = this.#document.sheetObjects(this.#sheet.index).controls.find((item) => item.id === this.id);
@@ -72,7 +75,7 @@ export class XlsControlNode {
 	set text(text: string) { this.set({ text }); }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet, this.id); }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet.index, this.id); }
 	/** Changes the settings of the control. What `input` leaves out stays; the linked cell gets the new value. */
 	set(input: XlsControlInput): void {
 		const own = structuredClone(input);
@@ -115,7 +118,7 @@ export class XlsOleObjectNode {
 	set description(description: string) { this.place({ description }); }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet, this.id); }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet.index, this.id); }
 	/** The embedded file, or the stored settings of an ActiveX control; undefined for a link and for data that is missing. */
 	get file(): XlsOleObjectFile | undefined {
 		const { storage } = this.snapshot;
@@ -128,6 +131,20 @@ export class XlsOleObjectNode {
 		if (!data || !('position' in data) || !controls || data.position + data.size > controls.length) return undefined;
 		return Object.freeze({ type: 'file', data: new Uint8Array(controls.subarray(data.position, data.position + data.size)) });
 	}
+	/** Settings of an ActiveX control of Microsoft Forms; undefined for other objects and controls. */
+	get control(): XlsActiveXControl | undefined {
+		const { kind, progId } = this.snapshot;
+		const data = kind === 'activeX' ? this.file?.data : undefined;
+		return data && readActiveX(progId, data);
+	}
+	/** Changes the settings of such a control, its linked cell or list range. The linked cell gets the new value. */
+	setControl(input: XlsActiveXInput): void {
+		void this.snapshot;
+		const own = structuredClone(input), tab = this.#sheet.index;
+		editWithCells(this.#document, tab, 'oleObjects', (editor, cells) => setActiveX(editor, tab, this.id, own, cells));
+	}
+	/** File a linked object shows. */
+	get path(): string | undefined { return this.snapshot.path; }
 	/** The picture that shows the object. */
 	get preview(): Uint8Array | undefined {
 		void this.snapshot;
@@ -138,7 +155,7 @@ export class XlsOleObjectNode {
 		const stream = streamOf(this.#document);
 		return { stream, shape: new XlsDrawing(recordsOf(stream, this.#sheet.index)).find(this.id)! };
 	}
-	/** Embeds another file of the same kind, or shows another preview. The preview does not follow the file by itself. */
+	/** Embeds another file of the same kind, links to another one, or shows another preview. The preview does not follow the file by itself. */
 	replace(input: XlsOleObjectPatch): void { const own = { ...input }; this.#edit((editor, tab) => replaceOleObject(editor, tab, this.id, own)); }
 	/** Moves, resizes or relabels the object. */
 	place(input: XlsObjectInput): void { const own = detach(input); this.#edit((editor, tab) => moveObject(editor, tab, this.id, own, isOleObject)); }
@@ -151,12 +168,13 @@ export class XlsOleObjectNode {
 function editWithCells(
 	document: XlsDocument,
 	tab: number,
+	part: 'controls' | 'oleObjects',
 	apply: (editor: XlsWorkbookEditor, cells: ControlCells) => void,
 	listRange?: string,
 	check?: (next: XlsSheet) => boolean,
 ): void {
 	const written = new Set<string>();
-	document.editRules(tab, 'controls', (editor) => apply(editor, {
+	document.editRules(tab, part, (editor) => apply(editor, {
 		text: (range, row) => cellText(document, tab, range ?? listRange, row),
 		write: (sheet, row, col, value) => {
 			written.add(`${sheet},${row},${col}`);
@@ -167,7 +185,7 @@ function editWithCells(
 export function addControlNode(document: XlsDocument, sheet: XlsSheetNode, kind: XlsNewControlKind, input: XlsNewControlInput): XlsControlNode {
 	const own = structuredClone(input), tab = sheet.index;
 	let id = 0;
-	editWithCells(document, tab, (editor, cells) => { id = insertControl(editor, tab, kind, own, cells); }, undefined,
+	editWithCells(document, tab, 'controls', (editor, cells) => { id = insertControl(editor, tab, kind, own, cells); }, undefined,
 		(next) => next.controls.some((item) => item.id === id && item.kind === kind));
 	return new XlsControlNode(document, sheet, id);
 }
@@ -175,6 +193,13 @@ export function addOleObjectNode(document: XlsDocument, sheet: XlsSheetNode, inp
 	const own = detach(input), tab = sheet.index;
 	let id = 0;
 	document.editRules(tab, 'oleObjects', (editor) => { id = insertOleObject(editor, tab, own); },
-		(next) => next.oleObjects.some((item) => item.id === id && item.storage !== undefined));
+		(next) => next.oleObjects.some((item) => item.id === id && (item.storage ?? item.path ?? item.formula) !== undefined));
+	return new XlsOleObjectNode(document, sheet, id);
+}
+export function addActiveXNode(document: XlsDocument, sheet: XlsSheetNode, type: XlsActiveXType, input: XlsNewActiveXInput): XlsOleObjectNode {
+	const own = structuredClone(input), tab = sheet.index;
+	let id = 0;
+	editWithCells(document, tab, 'oleObjects', (editor, cells) => { id = insertActiveX(editor, tab, type, own, cells); }, undefined,
+		(next) => next.oleObjects.some((item) => item.id === id && item.kind === 'activeX'));
 	return new XlsOleObjectNode(document, sheet, id);
 }

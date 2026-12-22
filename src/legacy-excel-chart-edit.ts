@@ -903,7 +903,7 @@ export class ChartEditor {
 		return added;
 	}
 
-	/** The series of a pivot chart follow its pivot table. */
+	/** The names and data of the series of a pivot chart follow its pivot table; Excel only lets them be formatted. */
 	protected ownData(): void {
 		const pivot = [...this.root, ...this.body].some(
 			({ rec: { op } }) => op === CH.pivotReference || op === CH.pivotLink,
@@ -932,7 +932,10 @@ export class ChartEditor {
 		const { name, values, categories, bubbleSizes, smooth, fill, line, marker, explosion } = patch;
 		const { shape, bubble3d } = patch;
 		const type = this.typeOf(item);
-		if (name !== undefined) this.setText(item, name);
+		if (name !== undefined) {
+			this.ownData();
+			this.setText(item, name);
+		}
 		if (values !== undefined) this.setData(item, 1, values);
 		if (categories !== undefined) this.setData(item, 2, categories);
 		if (bubbleSizes !== undefined) {

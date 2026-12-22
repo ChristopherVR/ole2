@@ -1,9 +1,10 @@
 /**
- * Creates, formats, moves, groups and removes the shapes of a worksheet.
+ * Creates, formats, moves, groups and removes the shapes of a worksheet or chart.
  *
  * @module legacy-excel-shape-edit
  */
-import { writeAnchor, type XlsBounds } from './legacy-excel-anchor.js';
+import type { XlsBounds } from './legacy-excel-anchor.js';
+import type { ShapeTarget } from './legacy-excel-chart-grid.js';
 import { textRecords, textRuns } from './legacy-excel-comment-edit.js';
 import {
 	art,
@@ -132,8 +133,11 @@ export interface XlsWordArtInput {
 	bold?: boolean;
 	italic?: boolean;
 }
-/** An end of a line: a point relative to a cell, or a connection site of a shape. */
-export type XlsConnectorEnd = { row: number; col: number; offsetX?: number; offsetY?: number } | XlsConnection;
+/** An end of a line: a point relative to a cell, a point in points from the corner of the sheet or chart, or a connection site of a shape. */
+export type XlsConnectorEnd =
+	| { row: number; col: number; offsetX?: number; offsetY?: number }
+	| { left: number; top: number }
+	| XlsConnection;
 export type XlsConnectorKind = 'line' | 'straight' | 'elbow' | 'curved';
 
 export type XlsShapeInput = XlsObjectInput &
@@ -293,8 +297,8 @@ function dropMirrors({ node, groups }: DrawingShape): void {
 	});
 }
 
-export function formatShape(editor: XlsWorkbookEditor, tab: number, id: number, input: XlsShapeFormatInput): void {
-	const edit = new DrawingEdit(editor, tab);
+export function formatShape(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, input: XlsShapeFormatInput): void {
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	formatNode(edit, shape, input);
 	reroute(edit, shape);
@@ -385,8 +389,8 @@ function currentText(records: readonly XlsRec[]): string {
 	return out;
 }
 
-export function setShapeText(editor: XlsWorkbookEditor, tab: number, id: number, input: XlsShapeTextInput): void {
-	const edit = new DrawingEdit(editor, tab);
+export function setShapeText(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, input: XlsShapeTextInput): void {
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	if (!['shape', 'freeform', 'textBox'].includes(kindOf(shape.node))) refuse('shape-has-no-text');
 	dropMirrors(shape);
@@ -416,9 +420,9 @@ function writeWordArt(node: ArtNode, { text, font, size, bold, italic }: XlsWord
 	if (italic !== undefined) flags = (flags & ~0x10) | 0x100000 | (italic ? 0x10 : 0);
 	setProps(node, new Map([[TEXT_PROPS.flags, flags >>> 0]]));
 }
-export function setWordArt(editor: XlsWorkbookEditor, tab: number, id: number, input: XlsWordArtInput): void {
+export function setWordArt(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, input: XlsWordArtInput): void {
 	known(input, ['text', 'font', 'size', 'bold', 'italic']);
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	if (kindOf(shape.node) !== 'wordArt') refuse('shape-is-not-word-art');
 	dropMirrors(shape);
@@ -449,7 +453,7 @@ export function addShape(
 	const id = drawing.newObjectId();
 	const node = container(OA.SpContainer, [
 		atom(OA.FSP, new ByteWriter().u32(own).u32((spec.flags ?? 0) | FSP.hasAnchor | FSP.hasType).done(), spec.type, 2),
-		atom(OA.ClientAnchor, writeAnchor(anchor)),
+		atom(OA.ClientAnchor, grid.write(anchor)),
 		atom(OA.ClientData, new Uint8Array()),
 	]);
 	art(() => {
@@ -475,8 +479,8 @@ const PLAIN: ReadonlyArray<readonly [number, number]> = [
 	[PROP.lineFlags, 0x00080008],
 ];
 
-export function insertShape(editor: XlsWorkbookEditor, tab: number, type: string, input: XlsShapeInput): number {
-	const edit = new DrawingEdit(editor, tab);
+export function insertShape(editor: XlsWorkbookEditor, target: ShapeTarget, type: string, input: XlsShapeInput): number {
+	const edit = new DrawingEdit(editor, target);
 	const preset = outline(type);
 	if (wordArtType(type) !== undefined) refuse('unknown-shape-type');
 	const { format, text, place } = splitInput(input);
@@ -498,8 +502,8 @@ export function insertShape(editor: XlsWorkbookEditor, tab: number, type: string
 }
 
 /** Draw an outline of its own. An outline without a closed part starts without a fill. */
-export function insertFreeform(editor: XlsWorkbookEditor, tab: number, input: XlsShapePathInput, options: XlsShapeInput): number {
-	const edit = new DrawingEdit(editor, tab);
+export function insertFreeform(editor: XlsWorkbookEditor, target: ShapeTarget, input: XlsShapePathInput, options: XlsShapeInput): number {
+	const edit = new DrawingEdit(editor, target);
 	const path = shapePath(input);
 	const { format, text, place } = splitInput(options);
 	if (options.type !== undefined) refuse('invalid-shape-format');
@@ -518,22 +522,23 @@ export function insertFreeform(editor: XlsWorkbookEditor, tab: number, input: Xl
 	edit.finish();
 	return objectId(shape.obj!);
 }
-export function setShapePath(editor: XlsWorkbookEditor, tab: number, id: number, input: XlsShapePathInput): void {
-	const edit = new DrawingEdit(editor, tab);
+export function setShapePath(editor: XlsWorkbookEditor, target: ShapeTarget, id: number, input: XlsShapePathInput): void {
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	if (kindOf(shape.node) !== 'freeform') refuse('shape-is-not-a-freeform');
 	dropMirrors(shape);
 	writeShapePath(shape.node, shapePath(input));
+	reroute(edit, shape);
 	edit.finish();
 }
 
 export function insertWordArt(
 	editor: XlsWorkbookEditor,
-	tab: number,
+	target: ShapeTarget,
 	text: string,
 	input: XlsShapeInput & Omit<XlsWordArtInput, 'text'>,
 ): number {
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	const { font = 'Arial Black', size = 36, bold, italic, ...rest } = input;
 	if (rest.text !== undefined) refuse('invalid-shape-text');
 	const type = rest.type ?? 'textPlain';
@@ -565,7 +570,7 @@ function siteOf(edit: DrawingEdit, { shapeId: id, site }: XlsConnection): Point 
 	const shape = edit.drawing.find(id) ?? refuse('object-not-found');
 	const frame = frameOf(shape, edit.grid);
 	const known = sitesOf(shape.node, frame ?? { width: 1, height: 1 });
-	if (!known) refuse('connection-sites-unknown');
+	if (!known) refuse(shapeFlags(shape.node) & FSP.group ? 'group-has-no-connection-sites' : 'connection-sites-unknown');
 	const at = Number.isInteger(site) ? known[site] : undefined;
 	if (!at) refuse('connection-site-not-found');
 	return sitePosition(frame ?? refuse('object-in-group'), at);
@@ -573,6 +578,12 @@ function siteOf(edit: DrawingEdit, { shapeId: id, site }: XlsConnection): Point 
 function pointOf(edit: DrawingEdit, end: XlsConnectorEnd): Point {
 	if (typeof end !== 'object' || end === null) refuse('invalid-placement');
 	if ('shapeId' in end) return siteOf(edit, end);
+	if ('left' in end) {
+		const { left: x, top: y } = end;
+		if (![x, y].every((value) => typeof value === 'number' && value >= 0)) refuse('invalid-placement');
+		edit.grid.locate({ left: x, top: y, width: 0, height: 0 }, 'move');
+		return { x, y };
+	}
 	const { row, col, offsetX, offsetY } = end;
 	const anchor = edit.grid.place({ row, col, offsetX, offsetY, width: 1, height: 1 }, undefined, { width: 1, height: 1 });
 	const { left, top } = edit.grid.bounds(anchor);
@@ -590,13 +601,13 @@ const spidOf = (edit: DrawingEdit, end: XlsConnectorEnd): { shape: number; site:
 
 export function insertConnector(
 	editor: XlsWorkbookEditor,
-	tab: number,
+	target: ShapeTarget,
 	kind: XlsConnectorKind,
 	from: XlsConnectorEnd,
 	to: XlsConnectorEnd,
 	input: { name?: string; description?: string; line?: XlsShapeLineInput; adjustments?: readonly (number | null)[] },
 ): number {
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	const { type, style } = Object.hasOwn(CONNECTORS, kind) ? CONNECTORS[kind] : refuse('unknown-shape-type');
 	const [a, b] = [pointOf(edit, from), pointOf(edit, to)];
 	if (kind === 'line' && ('shapeId' in from || 'shapeId' in to)) refuse('line-cannot-be-attached');
@@ -632,11 +643,11 @@ function endsOf({ left, top, width, height, flipH, flipV }: ShapeFrame): [Point,
 /** Move an end of a line or connector, or attach it to another shape. */
 export function connectShape(
 	editor: XlsWorkbookEditor,
-	tab: number,
+	target: ShapeTarget,
 	id: number,
 	ends: { from?: XlsConnectorEnd; to?: XlsConnectorEnd },
 ): void {
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	const kind = kindOf(shape.node);
 	if (kind !== 'connector' && kind !== 'line') refuse('shape-is-not-a-connector');
@@ -661,8 +672,8 @@ export function connectShape(
 function stretch(edit: DrawingEdit, { node }: DrawingShape, a: Point, b: Point): void {
 	setShapeFlags(node, (shapeFlags(node) & ~(FSP.flipH | FSP.flipV)) | flipsOf(a, b));
 	const anchor = childOf(node, OA.ClientAnchor) ?? refuse('drawing-layout-not-supported');
-	const placement = (['moveAndSize', 'free', 'move', 'free'] as const)[viewOf(anchor.data!).getUint16(0, true) & 3]!;
-	anchor.data = writeAnchor(edit.grid.locate(between(a, b), placement));
+	const { placement } = edit.grid.read(anchor.data) ?? refuse('drawing-layout-not-supported');
+	anchor.data = edit.grid.write(edit.grid.locate(between(a, b), placement));
 }
 /** Connectors keep hold of shapes that moved, unless they are turned or in a group. */
 function reroute(edit: DrawingEdit, moved: DrawingShape): void {
@@ -688,12 +699,12 @@ function reroute(edit: DrawingEdit, moved: DrawingShape): void {
 /** Move, resize or relabel a shape, a member of a group too. */
 export function moveObject(
 	editor: XlsWorkbookEditor,
-	tab: number,
+	target: ShapeTarget,
 	id: number,
 	input: XlsObjectInput,
 	check: (shape: DrawingShape) => boolean,
 ): void {
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id, check);
 	const { name, description, ...place } = input;
 	art(() => setLabels(shape.node, { name, description }));
@@ -704,11 +715,11 @@ export function moveObject(
 
 export function removeObject(
 	editor: XlsWorkbookEditor,
-	tab: number,
+	target: ShapeTarget,
 	id: number,
 	check: (shape: DrawingShape) => boolean,
 ): void {
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id, check);
 	edit.remove(shape);
 	edit.finish();
@@ -717,12 +728,12 @@ export function removeObject(
 /** Put a shape in front of or behind the others of its sheet or group. */
 export function orderShape(
 	editor: XlsWorkbookEditor,
-	tab: number,
+	target: ShapeTarget,
 	id: number,
 	to: 'front' | 'back' | 'forward' | 'backward',
 	check: (shape: DrawingShape) => boolean,
 ): void {
-	const edit = new DrawingEdit(editor, tab);
+	const edit = new DrawingEdit(editor, target);
 	const { owner, parent } = edit.find(id, check);
 	const list = parent.children!;
 	const at = list.indexOf(owner);
@@ -752,8 +763,8 @@ function reanchor(node: ArtNode, data: { child: Rect } | { cells: Uint8Array }):
 	}
 }
 
-export function groupShapes(editor: XlsWorkbookEditor, tab: number, ids: readonly number[], name: string | undefined): number {
-	const edit = new DrawingEdit(editor, tab);
+export function groupShapes(editor: XlsWorkbookEditor, target: ShapeTarget, ids: readonly number[], name: string | undefined): number {
+	const edit = new DrawingEdit(editor, target);
 	const { drawing, grid } = edit;
 	if (!Array.isArray(ids) || ids.length < 2 || new Set(ids).size !== ids.length) refuse('group-needs-shapes');
 	const shapes = ids.map((id) => drawing.find(id) ?? refuse('object-not-found'));
@@ -779,7 +790,7 @@ export function groupShapes(editor: XlsWorkbookEditor, tab: number, ids: readonl
 		setLabels(leader, { name: name ?? freeName(drawing, 'Group', id) });
 	});
 	if (groups.length) reanchor(leader, { child: bounds });
-	else reanchor(leader, { cells: writeAnchor(grid.locate(pointsOf(bounds), 'move')) });
+	else reanchor(leader, { cells: grid.write(grid.locate(pointsOf(bounds), 'move')) });
 	const list = parent.children!;
 	const units = shapes.map((shape) => shape.owner).sort((a, b) => list.indexOf(a) - list.indexOf(b));
 	const top = list.indexOf(units.at(-1)!) - (units.length - 1);
@@ -798,8 +809,8 @@ export function groupShapes(editor: XlsWorkbookEditor, tab: number, ids: readonl
 }
 
 /** Replace a group by its members, which keep their place on the sheet; returns their ids. */
-export function ungroupShape(editor: XlsWorkbookEditor, tab: number, id: number): number[] {
-	const edit = new DrawingEdit(editor, tab);
+export function ungroupShape(editor: XlsWorkbookEditor, target: ShapeTarget, id: number): number[] {
+	const edit = new DrawingEdit(editor, target);
 	const { drawing, grid } = edit;
 	const group = edit.find(id);
 	if (kindOf(group.node) !== 'group') refuse('shape-is-not-a-group');
@@ -818,7 +829,7 @@ export function ungroupShape(editor: XlsWorkbookEditor, tab: number, id: number)
 		setShapeFlags(shape, flags);
 		art(() => storeRotation(shape, place.rotation));
 		const rect = rounded(isSideways(shape) ? swapped(place.frame) : place.frame);
-		reanchor(shape, nested ? { child: rect } : { cells: writeAnchor(grid.locate(pointsOf(rect), 'move')) });
+		reanchor(shape, nested ? { child: rect } : { cells: grid.write(grid.locate(pointsOf(rect), 'move')) });
 	}
 	parent.children!.splice(parent.children!.indexOf(owner), 1, ...owner.children!.slice(1));
 	drawing.release(new Set([shapeId(group.node)]));

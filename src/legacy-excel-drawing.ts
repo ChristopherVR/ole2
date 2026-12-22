@@ -48,8 +48,8 @@ const CONTINUE = 0x003c;
 const SST = 0x00fc;
 const BOF = 0x0809;
 const EOF = 0x000a;
-/** Records after the sheet's objects, in case it has none yet. */
-const AFTER_OBJECTS = [0x0866, 0x001c, 0x00b0, 0x0050, 0x023e];
+/** Records after the objects of a chart or sheet, in case it has none yet. */
+const AFTER_OBJECTS = [0x1001, 0x0866, 0x001c, 0x00b0, 0x0050, 0x023e];
 const CLUSTER = 1024;
 const MAX_DRAWING = 0x0ffe;
 const MAX_SHAPE = 0x03ffd7ff;

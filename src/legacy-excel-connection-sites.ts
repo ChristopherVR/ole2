@@ -1,17 +1,22 @@
 /**
- * Connection sites of the preset shapes, as measured in Excel 16. Sites of
- * shapes with moved handles are not known.
+ * Connection sites of shapes: measured in Excel 16 for the presets, by the
+ * formulas of the shared Office geometry for presets with moved handles, and
+ * the list in the file for freeforms. Excel gives groups none.
  *
  * @module legacy-excel-connection-sites
  */
+import { freeformSites, isOutline } from './legacy-excel-shape-path.js';
 import type { ArtNode } from './legacy-excel-drawing.js';
 import type { ShapeFrame } from './legacy-excel-shape-frame.js';
+import { connectionSites } from './ppt/edit/connection-sites.js';
 import { childOf } from './ppt/edit/record-node.js';
 import { readAdjustments } from './ppt/edit/shape-insert.js';
 import { presetName } from './ppt/edit/shape-presets.js';
 import { FSP, shapeFlags } from './ppt/edit/shape-tree.js';
+import { PptEditRefusal } from './ppt/edit/text-body.js';
 import { OA } from './ppt/record-types.js';
 
+type Site = readonly [number, number] | undefined;
 type Sites = readonly (readonly [number, number])[];
 const RECTANGLE: Sites = [
 	[0.5, 0],
@@ -356,6 +361,8 @@ const SITES: readonly (readonly [names: string, sites: string])[] = [
 /** Shapes whose handles move a line outside of the outline the sites are on. */
 const FREE_HANDLES = /^(accent|border)*callout/i;
 const PICTURE_CONTROL = 201;
+const FIRST_WORD_ART = 136;
+const LAST_WORD_ART = 175;
 
 let table: Map<string, (number[] | undefined)[]> | undefined;
 function measured(name: string): (number[] | undefined)[] | undefined {
@@ -382,18 +389,48 @@ export function sitePosition(
 	};
 }
 
+/**
+ * Sites of a preset with moved handles. The formulas count the sites in
+ * another order, which the positions they have by default tell.
+ */
+function adjusted(node: ArtNode, type: number, name: string, width: number, height: number): Site[] | undefined {
+	const plain = { ...node, children: node.children!.filter((child) => child.type === OA.FSP) };
+	const usual = measured(name);
+	try {
+		const before = connectionSites(plain, type, width, height);
+		const after = connectionSites(node, type, width, height);
+		if (!usual || !before || !after) return undefined;
+		const side = Math.min(width, height);
+		const taken = new Set<number>();
+		const sites = usual.map((site) => {
+			if (!site) return undefined;
+			const [x, y] = place(site, width, height, side);
+			const at = before.findIndex((item, i) => !taken.has(i) && Math.abs(item[0] - x) < 0.01 && Math.abs(item[1] - y) < 0.01);
+			taken.add(at);
+			return after[at];
+		});
+		return taken.has(-1) ? undefined : sites;
+	} catch (error) {
+		if (error instanceof PptEditRefusal) return undefined;
+		throw error;
+	}
+}
+const place = ([x = 0, y = 0, dx = 0, dy = 0]: readonly number[], width: number, height: number, side: number): [number, number] => [
+	x + (width ? (dx * side) / width : 0),
+	y + (height ? (dy * side) / height : 0),
+];
+
 /** Positions of the sites of a shape as fractions of its frame; undefined when unknown. */
-export function sitesOf(node: ArtNode, { width, height }: { width: number; height: number }): (readonly [number, number] | undefined)[] | undefined {
+export function sitesOf(node: ArtNode, { width, height }: { width: number; height: number }): Site[] | undefined {
 	if (shapeFlags(node) & FSP.group) return undefined;
 	const type = childOf(node, OA.FSP)!.instance;
 	const fixed = FIXED.get(type === PICTURE_CONTROL ? 1 : type);
 	if (fixed) return [...fixed];
+	if (isOutline(node)) return freeformSites(node);
+	if (type >= FIRST_WORD_ART && type <= LAST_WORD_ART) return [...RECTANGLE];
 	const name = presetName(type);
-	if (!name || (readAdjustments(node).length && !FREE_HANDLES.test(name))) return undefined;
+	if (!name) return undefined;
+	if (readAdjustments(node).length && !FREE_HANDLES.test(name)) return adjusted(node, type, name, width, height);
 	const side = Math.min(width, height);
-	return measured(name)?.map((site) => {
-		if (!site) return undefined;
-		const [x = 0, y = 0, dx = 0, dy = 0] = site;
-		return [x + (width ? (dx * side) / width : 0), y + (height ? (dy * side) / height : 0)];
-	});
+	return measured(name)?.map((site) => site && place(site, width, height, side));
 }

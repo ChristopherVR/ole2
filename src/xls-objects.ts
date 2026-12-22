@@ -1,5 +1,6 @@
 /** Handles for drawing objects of a worksheet. A handle follows its object by id, also when the sheet moves. */
-import { SheetGrid, type XlsAnchor, type XlsBounds, type XlsPlacementInput } from './legacy-excel-anchor.js';
+import { openDrawing, type ShapeTarget } from './legacy-excel-chart-grid.js';
+import type { XlsAnchor, XlsBounds, XlsPlacementInput } from './legacy-excel-anchor.js';
 import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { isPicture, pictureIndex, readStoredPicture, type XlsPicture, type XlsPictureFormat } from './legacy-excel-object-read.js';
 import type { XlsObjectInput } from './legacy-excel-object-edit.js';
@@ -35,21 +36,19 @@ export function recordsOf(stream: XlsStreamModel, tab: number) {
 	return stream.bounds.get(bound!)!.records;
 }
 
-/** Position and size of a drawing object in points, before it is turned. */
-export function boundsOf(document: XlsDocument, sheet: XlsSheetNode, id: number): XlsBounds | undefined {
-	const stream = streamOf(document), records = recordsOf(stream, sheet.index);
-	const shape = new XlsDrawing(records).find(id);
-	const frame = shape && frameOf(shape, new SheetGrid(stream.globals, records));
+/** Position and size of a drawing object in points on its sheet or in its chart, before it is turned. */
+export function boundsOf(document: XlsDocument, target: ShapeTarget, id: number): XlsBounds | undefined {
+	const { drawing, grid } = openDrawing(streamOf(document), target);
+	const shape = drawing.find(id), frame = shape && frameOf(shape, grid);
 	if (!frame) return undefined;
 	const { left, top, width, height } = frame;
 	return { left, top, width, height };
 }
 
-/** Connection sites of a shape in points on the sheet; undefined when they are unknown. */
-export function connectionSitesOf(document: XlsDocument, sheet: XlsSheetNode, id: number): ({ x: number; y: number } | undefined)[] | undefined {
-	const stream = streamOf(document), records = recordsOf(stream, sheet.index);
-	const shape = new XlsDrawing(records).find(id);
-	const frame = shape && frameOf(shape, new SheetGrid(stream.globals, records));
+/** Connection sites of a shape in points on the sheet or in the chart; undefined when they are unknown. */
+export function connectionSitesOf(document: XlsDocument, target: ShapeTarget, id: number): ({ x: number; y: number } | undefined)[] | undefined {
+	const { drawing, grid } = openDrawing(streamOf(document), target);
+	const shape = drawing.find(id), frame = shape && frameOf(shape, grid);
 	const sites = frame && sitesOf(shape.node, frame);
 	return sites?.map((site) => site && sitePosition(frame!, site));
 }
@@ -87,7 +86,7 @@ export class XlsPictureNode {
 	/** The cells the picture reaches from and to. */
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points, for the column widths Excel uses at 96 dpi. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet, this.id); }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet.index, this.id); }
 	/** The image file as stored; undefined for a linked picture. */
 	get data(): Uint8Array | undefined {
 		if (!this.snapshot.format) return undefined;

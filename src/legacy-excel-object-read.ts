@@ -9,7 +9,8 @@ import { readArtRecord, type ArtRecord } from './doc-officeart.js';
 import { readAnchor, type XlsAnchor } from './legacy-excel-anchor.js';
 import { describeControl, isControl, shareLinkedCells, type XlsControl } from './legacy-excel-control-read.js';
 import { describeOleObject, isOleObject, type XlsOleObject } from './legacy-excel-ole-read.js';
-import { describeShape, isShape, ShapeIndex, type XlsShape } from './legacy-excel-shape-read.js';
+import { ChartGrid } from './legacy-excel-chart-grid.js';
+import { describeShape, isShape, ShapeIndex, type ShapeContext, type XlsShape } from './legacy-excel-shape-read.js';
 import { readChart, type ChartContext, type XlsChart } from './legacy-excel-chart-read.js';
 import {
 	objectId,
@@ -88,6 +89,8 @@ export const CHART_OBJECT = 0x05;
 const KNOWN = [PICTURE_OBJECT, CHART_OBJECT, 0x19];
 /** In `unsupported` until the drawing shows what the sheet has. */
 export const SHAPES = 'shapes and form controls';
+/** In `unsupported` of a chart with objects drawn in it, until they turn out to be shapes. */
+const DRAWINGS = 'drawings';
 const PICTURE_INDEX = 260;
 const PICTURE_LINK = 261;
 const CROP = { top: 256, bottom: 257, left: 258, right: 259 } as const;
@@ -268,11 +271,29 @@ export function chartSubstream(host: readonly XlsRec[]): XlsRec[] {
 	return start < 0 || end < start ? [] : host.slice(start, end + 1);
 }
 
-function describeChart(shape: DrawingShape, context: ChartContext): XlsChart | undefined {
+/** Read a chart with the shapes drawn in it. */
+function readWithShapes(records: XlsRec[], context: ShapeContext): ReturnType<typeof readChart> {
+	const chart = readChart(records, context);
+	if (!chart?.unsupported.includes(DRAWINGS)) return chart;
+	const drawing = new XlsDrawing(records);
+	const index = new ShapeIndex(drawing);
+	const all = drawing.shapes();
+	// Fractions of any chart are the points of one with a size of one point.
+	const fractions = new ChartGrid(1, 1);
+	chart.shapes = all.filter(isShape).map((shape) => {
+		const { anchor: _cells, ...own } = describeShape(shape, index, context);
+		const place = shape.grouped ? undefined : fractions.read(childOf(shape.node, OA.ClientAnchor)?.data);
+		return place ? { ...own, position: fractions.bounds(place) } : own;
+	});
+	if (all.every(isShape)) chart.unsupported = chart.unsupported.filter((item) => item !== DRAWINGS);
+	return chart;
+}
+
+function describeChart(shape: DrawingShape, context: ShapeContext): XlsChart | undefined {
 	const { node, obj, grouped, host } = shape;
 	let chart: ReturnType<typeof readChart>;
 	try {
-		chart = readChart(chartSubstream(host), context);
+		chart = readWithShapes(chartSubstream(host), context);
 	} catch {
 		return undefined;
 	}
@@ -323,7 +344,7 @@ export function readSheetObjects(
 		const ole = shapes.filter(isOleObject);
 		const objects = shapes.filter((shape) => objectType(shape.obj) === PICTURE_OBJECT);
 		const chartShapes = shapes.filter(isChart);
-		const charts = chartShapes.flatMap((shape) => describeChart(shape, context) ?? []);
+		const charts = chartShapes.flatMap((shape) => describeChart(shape, { ...context, group }) ?? []);
 		const controls = shapes.filter((shape) => isControl(shape) === true).map((shape) => describeControl(shape, index, { ...context, group }));
 		shareLinkedCells(controls, shapes);
 		return {
@@ -347,9 +368,9 @@ export function readSheetObjects(
 	}
 }
 
-function readChartSheet(sheet: XlsSheet, records: XlsRec[], context: ChartContext): void {
+function readChartSheet(sheet: XlsSheet, records: XlsRec[], context: ShapeContext): void {
 	try {
-		const chart = readChart(records, context);
+		const chart = readWithShapes(records, context);
 		if (chart) sheet.charts = [{ id: 0, hidden: false, grouped: false, ...chart }];
 	} catch {
 		// The sheet stays listed without its chart.
@@ -392,7 +413,7 @@ export function readDrawings(
 		}
 		const own = physicalRecords(records.slice(start, end + 1));
 		if (sheet.kind === 'chart') {
-			readChartSheet(sheet, own, context);
+			readChartSheet(sheet, own, { ...context, group });
 			return;
 		}
 		const objects = readSheetObjects(own, group, context);

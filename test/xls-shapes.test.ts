@@ -161,9 +161,24 @@ describe('XLS shapes', () => {
 		expect(rules()).toBe(1);
 		const known = xlsShapeTypes().filter((type) => sheet.insertShape(type, { row: 9, col: 9 }).connectionSites);
 		expect(known).toEqual(xlsShapeTypes());
-		const arrow = sheet.insertShape('rightArrow', { row: 9, col: 9, adjustments: [10000] });
-		expect(arrow.connectionSites).toBeUndefined();
-		refuses(document, () => loose.connect({ to: { shapeId: arrow.id, site: 0 } }), 'connection-sites-unknown');
+		// Moved handles move the sites with them; Excel 16 puts connectors at the same places.
+		const arrow = sheet.insertShape('rightArrow', { row: 9, col: 1, width: 100, height: 60, adjustments: [10000, 2000] });
+		const at = arrow.connectionSites!.map((site) => [Math.round(site!.x - arrow.bounds!.left), Math.round(site!.y - arrow.bounds!.top)]);
+		expect(at).toEqual([[46, 0], [0, 30], [46, 60], [100, 30]]);
+		loose.connect({ to: { shapeId: arrow.id, site: 0 } });
+		arrow.format({ adjustments: [15000] });
+		expect(Math.abs(loose.bounds!.left + loose.bounds!.width - arrow.connectionSites![0]!.x)).toBeLessThan(0.1);
+		const word = sheet.insertWordArt('Word', { row: 20, col: 1 });
+		expect(word.connectionSites).toHaveLength(4);
+		loose.connect({ to: { shapeId: word.id, site: 2 } });
+		const free = sheet.insertFreeform({ steps: [{ move: [0, 0] }, { line: [80, 0] }, { curve: [100, 10, 100, 50, 80, 60] }, { line: [0, 0] }, { close: true }] }, { row: 25, col: 1 });
+		// One site for every end, and none again for the return to the start.
+		expect(free.connectionSites).toHaveLength(3);
+		loose.connect({ to: { shapeId: free.id, site: 1 } });
+		refuses(document, () => loose.connect({ to: { shapeId: free.id, site: 3 } }), 'connection-site-not-found');
+		const pair = sheet.groupShapes([word, free]);
+		expect(pair.connectionSites).toBeUndefined();
+		refuses(document, () => loose.connect({ to: { shapeId: pair.id, site: 0 } }), 'group-has-no-connection-sites');
 		loose.remove();
 		expect(rules()).toBe(0);
 	});
@@ -220,6 +235,25 @@ describe('XLS shapes', () => {
 		expect(readShapePath(node(excel, '010001000200' + '04a3', size))).toBeUndefined();
 		expect(readShapePath(node(excel, '020002000200' + '0040' + 'ff1f', size))).toBeUndefined();
 		expect(readShapePath(node(excel.replace('080000000000', '080000000080'), '0400040002000040010001000080', size))).toBeUndefined();
+	});
+
+	it('states arcs as curves', () => {
+		const node: ArtNode = { type: 0xf004, version: 15, instance: 0, children: [{ type: 0xf00a, version: 2, instance: 0, data: new Uint8Array(8) }] };
+		const bytes = (hex: string): Uint8Array => Uint8Array.from(Buffer.from(hex, 'hex'));
+		setProps(node, new Map([[322, 1270000], [323, 1270000], [324, 4]]));
+		// An ellipse around the middle: centre, radii, and angles of 0 and 360 degrees.
+		const points = [635000, 635000, 635000, 635000, 0, 360 * 65536].map((value) => {
+			const out = Buffer.alloc(4);
+			out.writeInt32LE(value);
+			return out.toString('hex');
+		});
+		setComplexProp(node, 325, bytes('030003000800' + points.join('')));
+		setComplexProp(node, 326, bytes('030003000200' + '03a2' + '0160' + '0080'));
+		const path = readShapePath(node)!;
+		expect(path).toMatchObject({ width: 100, height: 100 });
+		expect(path.steps.filter((step) => 'curve' in step).length).toBeGreaterThan(1);
+		const [first] = path.steps;
+		expect((first as { move: number[] }).move.map(Math.round)).toEqual([100, 50]);
 	});
 
 	it('groups, moves, turns and breaks up groups', () => {

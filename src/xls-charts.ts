@@ -42,6 +42,21 @@ import { moveObject } from './legacy-excel-shape-edit.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
 import { boundsOf, detach, type XlsNewObjectInput } from './xls-objects.js';
+import {
+	addConnectorNode,
+	addFreeformNode,
+	addGroupNode,
+	addShapeNode,
+	addWordArtNode,
+	inChart,
+	XlsShapeNode,
+	type XlsChartConnectorEnd,
+	type XlsConnectorKind,
+	type XlsNewChartShapeInput,
+	type XlsNewChartWordArtInput,
+	type XlsNewConnectorInput,
+	type XlsShapePathInput,
+} from './xls-shapes.js';
 
 export type {
 	XlsChartAxisPatch,
@@ -101,11 +116,22 @@ export class XlsChartNode {
 	get axes(): { readonly [K in XlsChartAxisName]?: XlsReadonly<XlsChartAxis> } { return this.snapshot.axes; }
 	get legend(): XlsLegendPosition | undefined { return this.snapshot.legend?.position; }
 	get series(): XlsReadonly<XlsChartSeries[]> { return this.snapshot.series; }
+	/** Shapes and text boxes drawn inside the chart. Their positions count in points from its top left corner. */
+	get shapes(): readonly XlsShapeNode[] { return Object.freeze(this.snapshot.shapes.map((item) => new XlsShapeNode(this.#document, this.#sheet, item.id, this.id))); }
+	/** Draws a preset shape such as `rectangle`, or a `textBox`, inside the chart. */
+	insertShape(type: string, input: XlsNewChartShapeInput): XlsShapeNode { return addShapeNode(this.#document, this.#sheet, type, inChart(input), this.id); }
+	/** Draws an outline of lines and curves inside the chart. */
+	insertFreeform(path: XlsShapePathInput, input: Omit<XlsNewChartShapeInput, 'type' | 'adjustments'>): XlsShapeNode { return addFreeformNode(this.#document, this.#sheet, path, inChart(input), this.id); }
+	insertWordArt(text: string, input: XlsNewChartWordArtInput): XlsShapeNode { return addWordArtNode(this.#document, this.#sheet, text, inChart(input), this.id); }
+	/** Draws a line, or a connector whose ends can hold on to shapes of the chart. */
+	insertConnector(kind: XlsConnectorKind, from: XlsChartConnectorEnd, to: XlsChartConnectorEnd, input: XlsNewConnectorInput = {}): XlsShapeNode { return addConnectorNode(this.#document, this.#sheet, kind, from, to, input, this.id); }
+	/** Groups shapes of the chart by object id. */
+	groupShapes(ids: readonly number[], name?: string): XlsShapeNode { return addGroupNode(this.#document, this.#sheet, ids, name, this.id); }
 	/** Parts of the chart this package keeps but does not describe. */
 	get unsupported(): readonly string[] { return this.snapshot.unsupported; }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points; undefined for a chart sheet. */
-	get bounds(): XlsBounds | undefined { void this.snapshot; return this.id ? boundsOf(this.#document, this.#sheet, this.id) : undefined; }
+	get bounds(): XlsBounds | undefined { void this.snapshot; return this.id ? boundsOf(this.#document, this.#sheet.index, this.id) : undefined; }
 	/** Sets the title, from text or a cell. `null` removes it. */
 	setTitle(title: XlsChartTextInput | null): void { const own = structuredClone(title); this.#edit((chart) => chart.setTitle(own)); }
 	/** Shows the legend on one side of the chart. `null` removes it. */

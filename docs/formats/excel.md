@@ -299,9 +299,9 @@ for (const shape of sheet.shapes) {
 note.remove();
 ```
 
-- `xlsShapeTypes()` lists the presets of `insertShape`, `xlsWordArtTypes()` those of `insertWordArt`. `insertFreeform` draws an outline of moves, lines, cubic Bezier curves and closed parts in points, or in a space of `width` by `height` that is stretched over the shape. `shape.snapshot.path` reads it and `shape.setPath` replaces it; outlines with arcs or formulas have no `path`.
+- `xlsShapeTypes()` lists the presets of `insertShape`, `xlsWordArtTypes()` those of `insertWordArt`. `insertFreeform` draws an outline of moves, lines, cubic Bezier curves and closed parts in points, or in a space of `width` by `height` that is stretched over the shape. `shape.snapshot.path` reads it and `shape.setPath` replaces it. Arcs and points from formulas are read as curves and points.
 - A `fill` is a `color`, a `gradient`, a `pattern` with `color` and `backColor`, or a `picture`; `opacity` and `visible` apply to each. Colours are `rgb`, or `index` for an entry of the workbook's palette.
-- `shape.connectionSites` lists where connectors can hold on; the index is the `site`. Rectangles, text boxes, pictures and diamonds have four, counterclockwise from the top, and every preset has its own. The sites of freeforms, WordArt, groups and presets with moved handles are unknown here (`connection-sites-unknown`). Connectors in a group, or turned ones, do not follow a moved shape.
+- `shape.connectionSites` lists where connectors can hold on; the index is the `site`. Rectangles, text boxes, pictures and diamonds have four, counterclockwise from the top, and every preset has its own. Presets with moved handles have their sites where the handles put them, freeforms one at every end of a line or curve, and WordArt four. Excel gives groups none (`group-has-no-connection-sites`): connect to a member. Connectors in a group, or turned ones, do not follow a moved shape.
 - Text that comes from a cell shows the value the cell has when the link is set, until Excel updates it. The link is a formula: it follows renamed sheets.
 - Excel 2007 and later store a second copy of a shape beside the records and prefer it. Formatting a shape here removes that copy, and with it effects that only those versions know, such as a glow.
 - Excel 16 shows WordArt as a shape with a text effect of the same form.
@@ -333,7 +333,7 @@ check.remove();
 - Items in `selected` and `value` count from 1. A `null` removes `linkedCell`, `listRange` or `macro`.
 - The arrows of filters, pivot tables, lists and validation belong to those features and are not listed. Edit boxes and dialog frames of Excel 5 dialog sheets are read and changed, but not created.
 
-## Embedded objects
+## Embedded and linked objects, ActiveX controls
 
 ```ts
 const preview = pngBytes; // the picture that shows the object
@@ -349,12 +349,23 @@ for (const object of sheet.oleObjects) {
 note.replace({ data: new TextEncoder().encode('More text') });
 book.place({ width: 200, height: 100 });
 book.remove(); // with its file and preview
+
+const link = sheet.insertOleObject({ path: 'C:\\data\\Prices.xlsx', preview, row: 14, col: 1 });
+link.path; // 'C:\\data\\Prices.xlsx'
+link.replace({ path: 'C:\\data\\Prices 2.xlsx', autoUpdate: true });
+
+const done = sheet.insertActiveX('checkBox', { row: 20, col: 1, caption: 'Done', checked: true, linkedCell: 'H1' });
+done.control?.checked; // true
+done.setControl({ caption: 'Finished', checked: false }); // and H1 becomes FALSE
 ```
 
 - Word, Excel and PowerPoint files, binary or OOXML, open in their application. Other files need a `fileName` and become a package that opens like the file itself.
 - The preview is an image you supply. It does not follow the file; Excel draws a new one when the object is edited there.
-- `replace` takes a file of the same kind. Linked objects, ActiveX controls and camera pictures can be moved, copied and removed, but not created.
-- Copying a sheet copies its embedded files.
+- `replace` takes a file of the same kind.
+- `insertOleObject({ range: 'Data!$A$1:$B$3', preview, … })` adds a live picture of cells (the camera of Excel), and `replace({ range })` shows other cells. Excel draws it again when it opens the file.
+- Copying a sheet copies its embedded files. A linked object and its copy share a link until one of them gets another path.
+- A linked file is not opened and need not exist. Excel draws a new preview when the link is updated, on request or with `autoUpdate`. New links cover whole files. A link to a part of a file, such as a range, keeps its path.
+- `insertActiveX` adds the controls of Microsoft Forms: `commandButton`, `label`, `textBox`, `checkBox`, `optionButton`, `toggleButton`, `comboBox`, `listBox`, `spinButton`, `scrollBar` and `image`. Lists take their items from `listRange`. `control` reads what a control holds and `setControl` changes it, with the preview and the linked cell; fonts and pictures of controls cannot be set. Controls of other libraries keep their data as it is.
 
 ## Charts
 
@@ -392,6 +403,12 @@ chart.setDataTable({ legendKeys: false });
 document.refreshCharts(); // read changed cells again
 chart.place({ row: 8 });
 
+const callout = chart.insertShape('textBox', { left: 200, top: 10, width: 90, height: 24, text: 'Peak' });
+const spot = chart.insertShape('ellipse', { left: 150, top: 60, width: 20, height: 20, fill: { visible: false } });
+chart.insertConnector('straight', { shapeId: callout.id, site: 2 }, { shapeId: spot.id, site: 0 });
+callout.place({ left: 220 });
+chart.shapes.map((shape) => shape.text);
+
 for (const item of sheet.charts) {
   item.type;
   item.title?.text;
@@ -412,7 +429,9 @@ chart.remove();
 - Every type of Excel 97-2003 can be created and turned into the others: also `bubble`, `radar`, `filledRadar`, `surface`, `pieOfPie`, `barOfPie`, and `stock` for three or four series (high, low, close, with the opening price first). A stock chart is stored, and read back, as a line chart with `highLowLines` and `upDownBars`. `options: { view3d: {} }` makes a 3-D chart.
 - A series with a `type` or `secondary: true` of its own makes a combined chart. Column, line and area share axes; a type that cannot share them moves to the free axes. Bars combine with the other types only on the other axes, and bubbles only with bubbles on the other axes. As in Excel, surface and 3-D charts cannot be combined (`chart-types-cannot-be-combined`).
 - As in Excel, trend lines and error bars are lost when a chart gets a type that cannot show them.
-- Shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them.
+- The series of a pivot chart can be formatted, given another type or the secondary axes, labels, trend lines and error bars. As in Excel their names and data come from the pivot table, so those, new series, and scatter and bubble types are refused (`pivot-chart`).
+- `chart.shapes` lists the shapes, text boxes, lines, WordArt and groups drawn inside a chart or chart sheet. They have the same methods as those of a sheet, but `left` and `top` in points from the corner of the chart instead of a cell, and keep their place when the chart changes size. Pictures and controls inside a chart are named in `chart.unsupported` and kept.
+- Excel keeps shapes in place relative to the plot area. For a chart that Excel has not saved yet its position is estimated, so Excel can show such a shape a few points off.
 - Fills, marker interiors and the lines of line and scatter charts keep any colour. Marker borders, and borders around a filled area, get the nearest palette colour. Formatting that only Excel 2007 and later know, such as a gradient or shadow, is replaced by the plain formatting of an element once that element is formatted here.
 
 ## Sheets and names

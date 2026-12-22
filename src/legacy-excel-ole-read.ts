@@ -6,11 +6,12 @@
  * @module legacy-excel-ole-read
  */
 import type { XlsAnchor } from './legacy-excel-anchor.js';
-import { objectType, type DrawingShape } from './legacy-excel-drawing.js';
+import { objectType, type DrawingShape, type XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { FT, objectParts, pictureSource } from './legacy-excel-object-record.js';
+import { OleLinkTable } from './legacy-excel-ole-links.js';
 import { describeObject, objectFormulaText, type ShapeContext, type ShapeIndex } from './legacy-excel-shape-read.js';
 import { objectStorageName } from './legacy-excel-storages.js';
-import { viewOf, type XlsRec } from './legacy-excel-stream-model.js';
+import { ByteWriter, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 
 export type XlsOleObjectKind = 'embedded' | 'linked' | 'activeX' | 'camera';
 
@@ -36,6 +37,10 @@ export interface XlsOleObject {
 	storage?: string;
 	/** Source of a linked object, or the cells a camera picture shows. */
 	formula?: string;
+	/** File a linked object shows. */
+	path?: string;
+	/** Whether Excel updates a linked object by itself. */
+	autoUpdate?: boolean;
 	/** Cell an ActiveX control is linked to. */
 	linkedCell?: string;
 	/** Cells with the items of an ActiveX list. */
@@ -55,6 +60,13 @@ const flagsOf = ({ obj }: DrawingShape): number => {
 export const isOleObject = ({ obj }: DrawingShape): boolean =>
 	objectType(obj) === 0x08 && objectParts(obj!.data)?.some((part) => part.ft === FT.pictureFormula) === true;
 
+/** Formula of an object with data in the file: a token that stands for the data, then its class. */
+export function classFormula(progId: string): Uint8Array {
+	const formula = new ByteWriter().u16(5).u32(0).u8(0x02).u32(0).u8(3).u8(progId.length).u8(0).u8(0).chars(progId, false);
+	if (formula.length & 1) formula.u8(0);
+	return new ByteWriter().u16(formula.length).bytes(formula.done()).done();
+}
+
 /** Where the data of an object is: a storage of its own, or a part of the controls stream. */
 export function oleData(shape: DrawingShape): { number: number; at: number } | { position: number; size: number; at: number } | undefined {
 	const { data } = shape.obj!;
@@ -65,26 +77,37 @@ export function oleData(shape: DrawingShape): { number: number; at: number } | {
 	return { position: number, size: viewOf(data).getUint32(source.size, true), at: source.location };
 }
 
+const tables = new WeakMap<XlsDrawingGroup, OleLinkTable>();
+/** The links of a workbook that is read; its drawing group is made once for all sheets. */
+function linksOf(group: XlsDrawingGroup): OleLinkTable {
+	const known = tables.get(group) ?? new OleLinkTable(group.globals);
+	tables.set(group, known);
+	return known;
+}
+
 export function describeOleObject(shape: DrawingShape, index: ShapeIndex, context: ShapeContext): XlsOleObject {
 	const obj = shape.obj!;
 	const flags = flagsOf(shape);
 	const source = pictureSource(obj.data);
 	const data = oleData(shape);
 	const groupId = index.groupOf(shape);
+	const link = data ? undefined : linksOf(context.group).find(obj.data);
 	const texts = {
-		formula: data ? undefined : objectFormulaText(obj, 'picture', context),
+		formula: data || link ? undefined : objectFormulaText(obj, 'picture', context),
 		linkedCell: objectFormulaText(obj, 'link', context),
 		listRange: objectFormulaText(obj, 'list', context),
 		macro: objectFormulaText(obj, 'macro', context),
 	};
+	const progId = source?.className ?? link?.progId;
 	const kind = flags & OLE_FLAGS.control ? 'activeX' : data ? 'embedded' : flags & OLE_FLAGS.linked ? 'linked' : 'camera';
 	return {
 		...describeObject(shape),
 		kind,
 		...(groupId === undefined ? {} : { groupId }),
-		...(source?.className ? { progId: source.className } : {}),
+		...(progId ? { progId } : {}),
 		icon: (flags & OLE_FLAGS.icon) !== 0,
 		...(data && 'number' in data ? { storage: objectStorageName(data.number) } : {}),
+		...(link ? { path: link.path, autoUpdate: link.autoUpdate } : {}),
 		...Object.fromEntries(Object.entries(texts).filter(([, value]) => value !== undefined)),
 	};
 }

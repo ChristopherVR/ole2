@@ -65,12 +65,31 @@ export class XlsStorages {
 	}
 	/** Number for the storage of a new object. */
 	newObject(): number {
+		return this.newNumber(objectStorageName);
+	}
+	/** The first number for which `nameOf` gives a storage that does not exist. */
+	newNumber(nameOf: (number: number) => string): number {
 		const used = new Set(this.#list().map(({ path }) => fold(path[0]!)));
-		for (let number = 0x00010001; ; number++) if (!used.has(fold(objectStorageName(number)))) return number;
+		for (let number = 0x00010001; ; number++) if (!used.has(fold(nameOf(number)))) return number;
+	}
+	#controls(): CompoundFileNode | undefined {
+		return this.#list().find(({ path, data }) => path.length === 1 && fold(path[0]!) === fold(CONTROLS) && data);
+	}
+	/** The stream with the data of the ActiveX controls. */
+	controls(): Uint8Array | undefined {
+		return this.#controls()?.data;
+	}
+	/** Replace that stream; nothing removes it. */
+	setControls(data: Uint8Array | undefined): void {
+		const node = this.#controls();
+		if (!data) this.#nodes = this.#list().filter((item) => item !== node);
+		else if (node) node.data = data;
+		else this.#list().push({ path: [CONTROLS], data });
+		this.#changed = true;
 	}
 	/** Copy the data of an ActiveX control in the controls stream; returns where the copy is. */
 	copyControl(at: number, size: number): number {
-		const node = this.#list().find(({ path, data }) => path.length === 1 && fold(path[0]!) === fold(CONTROLS) && data);
+		const node = this.#controls();
 		if (!node?.data || at + size > node.data.length) return refuse('control-data-is-missing');
 		const { length } = node.data;
 		const data = new Uint8Array(length + size);
