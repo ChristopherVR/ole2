@@ -51,9 +51,9 @@ Fields, sections, notes, comments, bookmarks, text boxes, drawing anchors, conte
 - `table.setStyle(styleId)` names the table style. Word stores the look of a style in the cells as well, and that part is not recalculated.
 
 ```ts
-import { createDoc, parseDoc } from '@christophervr/ole2';
+import { createDoc } from '@christophervr/ole2';
 
-const report = parseDoc(createDoc({ font: 'Arial', fontSizePt: 10, pageWidthTwips: 11906, pageHeightTwips: 16838 }));
+const report = createDoc({ font: 'Arial', fontSizePt: 10, pageWidthTwips: 11906, pageHeightTwips: 16838 });
 const [heading] = report.paragraphs;
 heading.text = 'Quarterly report\nSales by region';
 heading.setFormat({ styleId: report.styles.find((s) => s.name === 'Heading 1').istd });

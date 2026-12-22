@@ -5,6 +5,7 @@
  *
  * @module doc-create
  */
+import { DocDocument } from './doc-document.js';
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
 import { buildFkpPages, papxBlob } from './doc-edit-fkp.js';
 import { fontEntry, isFontName } from './doc-edit-fonts.js';
@@ -86,10 +87,10 @@ function documentProperties(): Uint8Array {
 	return dop;
 }
 
-/** The bytes of a document with one empty paragraph. */
-export function createDoc(options: DocCreateOptions = {}): Uint8Array {
+/** A document with one empty paragraph. */
+export function createDoc(options: DocCreateOptions = {}): DocDocument {
 	try {
-		return build(options);
+		return new DocDocument(build(options));
 	} catch (error) {
 		if (error instanceof DocEditRefusal) throw new UnsupportedOle2EditError(error.reason);
 		throw error;

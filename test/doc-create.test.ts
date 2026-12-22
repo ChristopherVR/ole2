@@ -9,7 +9,7 @@ const guide = readFileSync(new URL('../docs/formats/word.md', import.meta.url), 
 
 describe('new DOC documents', () => {
 	it('is one empty paragraph with the given font and page', () => {
-		const bytes = createDoc({ font: 'Georgia', fontSizePt: 10.5, pageWidthTwips: 11906, pageHeightTwips: 16838, marginTwips: 1000, languageId: 0x407 });
+		const bytes = createDoc({ font: 'Georgia', fontSizePt: 10.5, pageWidthTwips: 11906, pageHeightTwips: 16838, marginTwips: 1000, languageId: 0x407 }).serialize();
 		const doc = parseDoc(bytes), model = readDocModel(bytes);
 		expect(model.warnings).toStrictEqual([]);
 		expect(doc.paragraphs.map((p) => p.text)).toStrictEqual(['']);
@@ -21,11 +21,11 @@ describe('new DOC documents', () => {
 		expect(after.stories[0]!.paragraphs[0]!.runs[0]!.format).toMatchObject({ fonts: { ascii: 'Georgia' }, sizePt: 10.5 });
 		expect(after.stories[0]!.paragraphs[1]!.runs[0]!.format).toMatchObject({ fonts: { ascii: 'Georgia' }, sizePt: 14, bold: true });
 		expect(after.paragraphs[1]!.format).toMatchObject({ keepWithNext: true, outlineLevel: 1 });
-		expect(createDoc()).toStrictEqual(createDoc({}));
+		expect(createDoc().serialize()).toStrictEqual(createDoc({}).serialize());
 	});
 
 	it('takes every kind of content, and property edits in between', () => {
-		const doc = parseDoc(createDoc());
+		const doc = createDoc();
 		doc.paragraphs[0]!.text = 'One\nTwo\nThree';
 		doc.documentProperties.setBuiltIn('title', 'New title');
 		const input = Buffer.from(png);
@@ -60,7 +60,7 @@ describe('the Word guide', () => {
 	it('runs as written', () => {
 		const code = [...guide.matchAll(/```ts\n([\s\S]*?)```/gu)].map((m) => m[1]!.replace(/^import .*$/gmu, ''));
 		expect(code).toHaveLength(4);
-		const input = parseDoc(createDoc());
+		const input = createDoc();
 		input.paragraphs[0]!.text = 'Title\nCustomer\nMore';
 		input.addBookmark('Customer', 6, 14);
 		input.addFootnote(18, 'Source');
