@@ -87,9 +87,14 @@ internal adapter hooks, not a supported external mutation API.
 [Limitations](limitations.md) has the complete list, and
 [Format coverage](legacy-coverage.md) the native comparisons.
 
-Replaced content can remain in the saved file: PPT keeps it in the earlier save and
-DOC as unreferenced bytes, both until `document.compact()`, and container resizing
-releases sectors without erasing them. Do not treat an edit alone as redaction.
+Replaced content can remain in the saved file: PPT keeps it in the earlier save, DOC
+as unreferenced bytes, XLS in its string table, VSD in its list of names, and
+container resizing releases sectors without erasing them. Do not treat an edit alone
+as redaction. `document.compact()`, which every document type has, writes the file
+again with only what the document still holds, and clears released sectors and the
+space behind the end of streams. It keeps document properties with their preview
+picture, passwords, macros and embedded files. It is an edit like any other: it adds
+one revision, and a refusal leaves the document as it was.
 
 ## Compatibility and migration
 

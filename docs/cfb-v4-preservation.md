@@ -12,8 +12,8 @@ pointers, CLSIDs, state bits, timestamps, unknown streams and slack remain byte
 identical except the target and root start/length, affected FAT/MiniFAT links
 and header allocation fields. A mini-stream resize appends a new copy of the
 root mini stream and MiniFAT; existing mini-sector numbers do not change. The
-file never shrinks: use `buildCompoundFile(listCompoundFile(bytes).nodes, ...)`
-to compact it, which drops padding and slack.
+file never shrinks: use `CfbDocument.compact()` or
+`buildCompoundFile(listCompoundFile(bytes).nodes, ...)` to compact it, which drops padding and slack.
 
 When the FAT outgrows the sectors listed for it, new FAT sectors are appended.
 The first 109 are listed in the header and later ones in external DIFAT sectors,

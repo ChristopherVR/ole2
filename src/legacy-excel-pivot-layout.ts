@@ -471,7 +471,8 @@ export class PivotLayout {
 		return [...this.#pageCells(), ...this.#headCells(labels, heads), ...this.#bodyCells(labels)];
 	}
 
-	/** What a pivot chart shows: the lines of both axes without totals. */
+	/** What Excel stores in a pivot chart: the lines of both axes without totals, but with a point
+	 * for the total row of the table. A series is named after its field and its item. */
 	chartData(): { categories: string[]; series: { name: string; values: XlsCellValue[] }[] } {
 		const { rows, columns, rowLines, columnLines, fields, values } = this.#view;
 		const shown = (axis: readonly number[], lines: readonly PivotLine[]): PivotLine[] =>
@@ -479,14 +480,17 @@ export class PivotLayout {
 				({ type, path }) =>
 					!type && (path.length === axis.length || fields[axis[path.length - 1]!]?.items?.[path.at(-1)!]?.collapsed === true),
 			);
-		const label = (axis: readonly number[], { path }: PivotLine, joint: string): string =>
-			path.map((at, i) => this.#label(axis[i]!, at).text).join(joint);
-		const [across, down] = [shown(rows, rowLines), shown(columns, columnLines)];
+		const label = (axis: readonly number[], line: PivotLine, joint: string): string =>
+			line.type ? this.#totalLabel(axis, line) : line.path.map((at, i) => this.#label(axis[i]!, at).text).join(joint);
+		const totals = rowLines.filter(({ type }) => type === 13);
+		const [across, down] = [[...shown(rows, rowLines), ...totals], shown(columns, columnLines)];
+		// Only for one field is it known how Excel builds the name.
+		const field = columns.length === 1 && columns[0] !== VALUES ? `${this.#caption(columns[0]!)} ` : '';
 		const list = rows.includes(VALUES);
 		return {
 			categories: across.map((line) => label(rows, line, ' ') || values[0]!.name),
 			series: down.map((column) => ({
-				name: label(columns, column, ' - ') || 'Total',
+				name: field + label(columns, column, ' - ') || 'Total',
 				values: across.map((row) => this.#cell(row, column, list ? row.value : columns.includes(VALUES) ? column.value : 0)),
 			})),
 		};

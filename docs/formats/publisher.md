@@ -73,6 +73,7 @@ try {
   if (error instanceof UnsupportedOle2EditError) reason = error.message;
 }
 ```
+- Every edit writes the publication without the text and pictures it no longer has. `publication.compact()` does so for a file as it was opened, which removes what Publisher itself left in it.
 
 ## Page setup and master pages
 

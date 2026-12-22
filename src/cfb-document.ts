@@ -78,6 +78,11 @@ export class CfbDocument extends Ole2DocumentBase {
 			return this.stream(this.#create(path, new Uint8Array(bytes)));
 		});
 	}
+	/** Rewrite the container without released sectors, unreachable entries and bytes behind the end of streams.
+	 * What the streams hold does not change. */
+	compact(): void {
+		this.#structure(() => this.#rebuild(nodes => nodes));
+	}
 	/** Recursively deletes a storage, or deletes a single stream. */
 	delete(path: readonly string[]): void {
 		this.#structure(() => this.#delete(path));

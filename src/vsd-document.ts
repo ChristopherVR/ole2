@@ -5,6 +5,7 @@ import { addVsdContainer, editVsdMember, isVsdContainer, readVsdContainers, read
 import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { upgradeVsdDrawing } from './vsd-upgrade.js';
+import { compactVsdDrawing } from './vsd-compact.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
@@ -374,6 +375,8 @@ export class VsdDocument extends Ole2DocumentBase {
  /** Connectors that edits of this document gave a path which Visio may draw otherwise once their shapes move. */
  get simpleRoutes(): readonly VsdSimpleRoute[] {return Object.freeze([...this.#simpleRoutes.values()].filter(({pageId,connectorId})=>this.#drawing.pages.some(page=>page.id===pageId&&page.shapes.some(shape=>shape.id===connectorId))));}
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
+ /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. */
+ compact(): void {this.#run(compactVsdDrawing,'edit-failed');}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
   super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);

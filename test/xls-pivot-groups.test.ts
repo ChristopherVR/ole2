@@ -439,15 +439,28 @@ describe('pivot charts', () => {
 		report.name = "Bob's charts";
 		document.sheets[0]!.setCell(1, 3, 102);
 		report.refreshPivotTable('TCh');
-		const names = ['x', 'y', 'z'];
-		expect(cache(document, 4)).toEqual([[names, [110, 18, null]], [names, [13, 36, 23]]]);
+		const names = ['x', 'y', 'z', 'Grand Total'];
+		expect(cache(document, 4)).toEqual([[names, [110, 18, null, 128]], [names, [13, 36, 23, 72]]]);
 		report.updatePivotTable('TCh', { columns: [] });
-		expect(cache(document, 4)).toEqual([[names, [123, 54, 23]]]);
+		expect(cache(document, 4)).toEqual([[names, [123, 54, 23, 200]]]);
 		const copy = report.copy('Copy');
 		copy.removePivotTable('TCh');
 		const kinds = document.workbook.sheets.filter(({ charts }) => charts.length).map(({ name, charts }) => [name, charts[0]!.unsupported.includes('pivot chart')]);
 		expect(kinds).toEqual([["Bob's charts", true], ['Copy', false]]);
-		expect(cache(document, 5)).toEqual([[names, [123, 54, 23]]]);
+		expect(cache(document, 5)).toEqual([[names, [123, 54, 23, 200]]]);
+		reopen(document);
+	});
+
+	it.each([['pivot-consolidated', 'Ch', 'TCh'], ['chart-drawings', 'Pivot', 'Table']])('get the points and names that Excel stored in %s', (file, sheet, table) => {
+		const document = parseXls(new Uint8Array(readFileSync(new URL(`./fixtures/xls/workbook-${file}.xls`, import.meta.url))));
+		const tab = document.workbook.sheets.findIndex(({ name }) => name === sheet);
+		const series = () => document.workbook.sheets[tab]!.charts[0]!.series.map(({ name, categories, values }) => [name, categories, values]);
+		const stored = series();
+		document.sheets[tab]!.refreshPivotTable(table);
+		expect(series()).toEqual(stored);
+		// Without a total row there is no such point.
+		document.sheets[tab]!.updatePivotTable(table, { grandTotals: { rows: true, columns: false } });
+		expect(series()[0]![1]).toEqual({ cache: (stored[0]![1] as { cache: string[] }).cache.slice(0, -1) });
 		reopen(document);
 	});
 

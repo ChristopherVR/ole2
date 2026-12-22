@@ -9,7 +9,7 @@ export interface PreservedXlsSst {
  start: number;
  end: number;
  total: number;
- entries: ReadonlyArray<{ text: string; richRuns: number; extendedBytes: number; offset: number; recordOffset: number; runs: readonly { start: number; font: number }[] }>;
+ entries: ReadonlyArray<{ text: string; richRuns: number; extendedBytes: number; offset: number; recordOffset: number; runs: readonly { start: number; font: number }[]; extended?: Uint8Array }>;
  records: readonly BiffRecord[];
 }
 
@@ -33,10 +33,6 @@ class SstCursor {
  }
  u16(): number { return this.u8() | (this.u8()<<8); }
  u32(): number { return (this.u16() | (this.u16()<<16))>>>0; }
- skip(size: number): void {
-  if (!Number.isSafeInteger(size) || size < 0 || size > this.remaining) throw new Error('Truncated SST metadata');
-  for (let i=0;i<size;i++) this.u8();
- }
  chars(count: number, wide: boolean): string {
   let text = '';
   for (let i=0;i<count;i++) {
@@ -84,8 +80,8 @@ export function readPreservedXlsSst(bytes: Uint8Array): PreservedXlsSst {
   const text = cursor.chars(chars,Boolean(flags&1));
   if (richRuns*4+extendedBytes>cursor.bytesLeft) throw new Error('Truncated SST metadata');
   const runs = Array.from({length:richRuns},()=>({start:cursor.u16(),font:cursor.u16()}));
-  cursor.skip(extendedBytes);
-  entries.push({text,richRuns,extendedBytes,offset,recordOffset:source.headerOffset,runs});
+  const extended = extendedBytes ? Uint8Array.from({length:extendedBytes},()=>cursor.u8()) : undefined;
+  entries.push({text,richRuns,extendedBytes,offset,recordOffset:source.headerOffset,runs,...(extended?{extended}:{})});
  }
  if (cursor.bytesLeft!==0) throw new Error('Unaccounted SST bytes');
  const last = records[records.length-1]!;

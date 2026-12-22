@@ -2,7 +2,7 @@
  * Appends strings to the BIFF8 shared string table of an editable stream.
  * Existing entries are never rewritten, so their formatting runs, phonetic data
  * and indices stay as they were. Strings that are no longer used remain in the
- * table; only the reference count follows the cells.
+ * table until `compact()`; only the reference count follows the cells.
  *
  * @module legacy-excel-sst-editor
  */
@@ -21,6 +21,7 @@ import {
 
 const SST = 0x00fc;
 const CONTINUE = 0x003c;
+const LABEL_SST = 0x00fd;
 /** Records that precede the string table in the globals substream. */
 const BEFORE_SST = new Set([0x0085, 0x008c, 0x01ae, 0x0023, 0x0017, 0x0018, 0x01c1, 0x00eb]);
 
@@ -80,7 +81,40 @@ export class XlsSstEditor {
 		return index;
 	}
 
-	#append(text: string, runs: readonly RawRun[]): void {
+	/** Drop the strings that no cell shows and renumber the others. */
+	compact(): void {
+		const cells = this.stream.substreams.flatMap(({ records }) => records.filter(({ op }) => op === LABEL_SST));
+		const used = new Set<number>();
+		for (const { data } of cells) {
+			const index = data.length === 10 ? viewOf(data).getUint32(6, true) : this.#count;
+			if (index >= this.#count) refuse('malformed-records');
+			used.add(index);
+		}
+		if (used.size === this.#count) return;
+		const { entries } = readPreservedXlsSst(this.#bytes());
+		const { globals } = this.stream;
+		const [head, ...rest] = this.#records.splice(0);
+		globals.splice(globals.indexOf(head!) + 1, rest.length);
+		head!.data = new Uint8Array(8);
+		this.#records.push(head!);
+		this.#runs.length = 0;
+		this.#plain.clear();
+		const places = new Map<number, number>();
+		for (const [index, { text, runs, extended }] of entries.entries()) {
+			if (!used.has(index)) continue;
+			places.set(index, places.size);
+			this.#append(text, runs, extended);
+			this.#runs.push(runs);
+			if (!runs.length && !extended && !this.#plain.has(text)) this.#plain.set(text, places.size - 1);
+		}
+		this.#count = places.size;
+		for (const record of cells) {
+			record.data = new Uint8Array(record.data);
+			viewOf(record.data).setUint32(6, places.get(viewOf(record.data).getUint32(6, true))!, true);
+		}
+	}
+
+	#append(text: string, runs: readonly RawRun[], extended: Uint8Array = new Uint8Array()): void {
 		const wide = needsWide(text);
 		const unit = wide ? 2 : 1;
 		const last = this.#records.at(-1)!;
@@ -97,9 +131,10 @@ export class XlsSstEditor {
 			out = new ByteWriter();
 		};
 		// The header and at least one character stay in one record.
-		if (out.length + 5 + unit > MAX_RECORD_DATA) next();
-		out.u16(text.length).u8((wide ? 1 : 0) | (runs.length ? 8 : 0));
+		if (out.length + 5 + (extended.length ? 4 : 0) + unit > MAX_RECORD_DATA) next();
+		out.u16(text.length).u8((wide ? 1 : 0) | (runs.length ? 8 : 0) | (extended.length ? 4 : 0));
 		if (runs.length) out.u16(runs.length);
+		if (extended.length) out.u32(extended.length);
 		for (let at = 0; at < text.length; ) {
 			if (out.length + unit > MAX_RECORD_DATA) {
 				next();
@@ -113,13 +148,19 @@ export class XlsSstEditor {
 			if (out.length + 4 > MAX_RECORD_DATA) next();
 			out.u16(run.start).u16(run.font);
 		}
+		for (let at = 0; at < extended.length; ) {
+			if (out.length === MAX_RECORD_DATA) next();
+			const part = extended.subarray(at, at + MAX_RECORD_DATA - out.length);
+			out.bytes(part);
+			at += part.length;
+		}
 		flush();
 	}
 
 	/** Set the unique and total reference counts. */
 	finish(): void {
 		const references = this.stream.substreams.reduce(
-			(sum, sheet) => sum + sheet.records.filter((record) => record.op === 0x00fd).length,
+			(sum, sheet) => sum + sheet.records.filter((record) => record.op === LABEL_SST).length,
 			0,
 		);
 		const head = this.#records[0]!;

@@ -2,7 +2,7 @@
 
 ## New and upgraded drawings, 2026-12-22
 
-Two starts of Visio 16 opened generated files, read-only and with macros disabled, and saved each
+Two starts of Visio 16 first opened generated files, read-only and with macros disabled, and saved each
 under a new name. The saved copies were read again with this library.
 
 | File | Result |
@@ -20,7 +20,22 @@ in the version 5 file were garbled at that time; this is fixed, but was not open
 The first two files stopped Visio with an exception. Two faults were found by comparison with native
 files and fixed together, so it is not known which of them mattered for the upgraded drawing: the first added
 style took the id of the record with the names of the styles, and lists of named rows held the ids
-of their rows. The other upgraded samples, pictures in upgraded drawings and later edits of them were not opened in Visio.
+of their rows.
+
+A later start opened and saved twelve more files, with the same shapes, texts, positions and page
+sizes in Visio as in the reader, except as listed below: six upgraded samples of versions 5 and 6, an upgraded
+drawing with added shapes, a style, a row, a master instance and a page, new drawings with pages in
+several units and with five added styles, a native file with a changed page size, and one with texts
+of 255, 256 and 32,000 characters. Pictures in upgraded drawings were not opened in Visio.
+
+- **Layers.** Visio lists every layer by its local name, also those added here to a new, an upgraded
+  and a native drawing. Some layers of versions 5 and 6 have no universal name. The version 11 file
+  that Visio made of `PlanWithDimensions`, opened unchanged, has none for the same layer.
+- **Heights in `v6-non-utf16le`.** Four shapes are 0.00005 inch higher in Visio. Their height is
+  `GUARD(TEXTHEIGHT(TheText,TEXTWIDTH(TheText)))`, which Visio measures again when it opens a file.
+- **Units.** 153 formulas with acres, hectares, picas and ciceros were typed into Visio; the results of 93 are
+  in `test/fixtures/vsd/formulas.json`. Acres are written `1 acre`; Visio does not know `1 ac`. Of the
+  same formulas written here, Visio showed all 61 rows that were compared with the same text, unit and value.
 
 ## Guides, hyperlinks, comments, containers and large blocks, 2026-12-22
 

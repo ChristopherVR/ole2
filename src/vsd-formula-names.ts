@@ -283,15 +283,25 @@ const unit = (name: string, size: number, kind: VsdUnit['kind'] = 'length'): Vsd
 	kind,
 });
 
-/** Units that measure an area by themselves: acre and hectare. */
-export const VSD_AREA_UNITS: ReadonlySet<number> = new Set([0x24, 0x25]);
+/** Units that measure an area by themselves, acre and hectare, in square inches as Visio stores them. */
+export const VSD_AREA_UNITS: ReadonlyMap<number, number> = new Map([
+	[0x24, 6272639.999999968],
+	[0x25, 15500031.000062002],
+]);
+
+/** Two units that are shown together, as in `5 ft 3 in` or `1 p 6`, by the byte of the pair. */
+export const VSD_UNIT_PAIRS: ReadonlyMap<number, { readonly whole: number; readonly part: number }> = new Map([
+	[0x31, { whole: 0x33, part: 0x32 }],
+	[0x34, { whole: 0x36, part: 0x35 }],
+	[0x43, { whole: 0x42, part: 0x41 }],
+]);
 
 /** Units by the byte that is stored in front of a number. */
 export const VSD_UNITS: ReadonlyMap<number, VsdUnit> = new Map([
 	[0x20, unit('', 1, 'number')],
 	[0x21, unit('%', 0.01, 'percent')],
 	// Units of area, given as the side of a square; they only occur with the power 2.
-	[0x24, unit('ac', Math.sqrt(43560) * 12)],
+	[0x24, unit('acre', Math.sqrt(43560) * 12)],
 	[0x25, unit('ha', 100_000 * MM)],
 	[0x28, unit('date', 1, 'date')],
 	[0x2b, unit('ew', 7, 'duration')],
@@ -300,8 +310,10 @@ export const VSD_UNITS: ReadonlyMap<number, VsdUnit> = new Map([
 	[0x2e, unit('em', 1 / 1440, 'duration')],
 	[0x2f, unit('es', 1 / 86400, 'duration')],
 	[0x30, unit('pt', 1 / 72)],
+	[0x31, unit('p', 1 / 6)],
 	[0x32, unit('pt', 1 / 72)],
 	[0x33, unit('p', 1 / 6)],
+	[0x34, unit('c', 4.5 * MM)],
 	[0x35, unit('d', 0.375 * MM)],
 	[0x36, unit('c', 4.5 * MM)],
 	// The units of the page and of the drawing, which are shown in the page's own unit.
@@ -324,3 +336,13 @@ export const VSD_UNITS: ReadonlyMap<number, VsdUnit> = new Map([
 	[0x52, unit('deg', DEGREE, 'angle')],
 	[0x53, unit('rad', 1, 'angle')],
 ]);
+
+/** Splits a value of a pair of units into its whole units and the rest in the smaller unit. */
+export function splitVsdPair(value: number, code: number): { sign: string; whole: number; part: number } {
+	const pair = VSD_UNIT_PAIRS.get(code)!;
+	const size = VSD_UNITS.get(pair.whole)!.size;
+	const amount = Math.abs(value);
+	const whole = Math.trunc(amount / size + 1e-12);
+	const rest = (amount - whole * size) / VSD_UNITS.get(pair.part)!.size;
+	return { sign: value < 0 ? '-' : '', whole, part: rest < 1e-10 ? 0 : rest };
+}

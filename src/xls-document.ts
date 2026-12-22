@@ -2,6 +2,7 @@
 import { XlsStorages } from './legacy-excel-storages.js';
 import { addActiveXNode, addControlNode, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsActiveXType, type XlsNewActiveXInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
+import { compactCompoundFile, Ole2CompactError } from './ole2-compact.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
 import { readXlsWorkbook, type XlsWorkbook, type XlsSheet, type XlsCell, type XlsCellValue } from './legacy-excel-workbook.js';
 import { editXlsNumericCell } from './legacy-excel-biff8-edit.js';
@@ -446,6 +447,21 @@ export class XlsDocument extends Ole2DocumentBase {
    if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
    throw error;
   }
+ }
+ /**
+  * Rewrites the file with only what it still uses. Edits leave released sectors and unused
+  * shared strings behind, which can hold replaced and deleted text and pictures.
+  */
+ compact(): void {
+  if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
+  const rebuild = (bytes: Uint8Array): Uint8Array => {
+   try { return compactCompoundFile(bytes); }
+   catch (error) { throw error instanceof Ole2CompactError ? new XlsRefusal(error.message) : error; }
+  };
+  if (this.#model.biffVersion === 8) return this.#edit({}, false, editor => editor.sst.compact(), undefined, rebuild);
+  // No edit changes an Excel 5.0/95 stream, so only the container can hold old bytes.
+  try { this.commitBytes(rebuild(this.getBytes())); }
+  catch (error) { throw error instanceof XlsRefusal ? new UnsupportedOle2EditError(error.reason) : error; }
  }
  /** @internal */
  updatePivotTable(sheetIndex: number, name: string, change: XlsPivotTableInput): void {
