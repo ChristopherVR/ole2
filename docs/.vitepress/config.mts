@@ -13,7 +13,7 @@ export default defineConfig({
 			{ text: 'Formats', link: '/formats/models' },
 			{ text: 'API reference', link: '/api' },
 			{ text: 'Limitations', link: '/limitations' },
-			{ text: 'Releases', link: '/releases/0.17.0' },
+			{ text: 'Releases', link: '/releases/0.18.0' },
 		],
 		sidebar: [
 			{
@@ -66,7 +66,7 @@ export default defineConfig({
 			{
 				text: 'Release notes',
 				collapsed: true,
-				items: ['0.17.0', '0.16.0', '0.15.0', '0.14.2', '0.14.1', '0.14.0', '0.13.0', '0.12.0', '0.11.0', '0.9.0', '0.8.0', '0.7.0', '0.6.0', '0.5.0'].map((v) => ({
+				items: ['0.18.0', '0.17.0', '0.16.0', '0.15.0', '0.14.2', '0.14.1', '0.14.0', '0.13.0', '0.12.0', '0.11.0', '0.9.0', '0.8.0', '0.7.0', '0.6.0', '0.5.0'].map((v) => ({
 					text: v,
 					link: `/releases/${v}`,
 				})),
