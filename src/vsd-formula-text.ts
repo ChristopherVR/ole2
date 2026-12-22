@@ -6,6 +6,7 @@ import { dataView } from './vsd-chunks.js';
 import { VSD_OBJECT_SECTION, type VsdCellAddress } from './vsd-formula.js';
 import {
 	VSD_ROW_SECTIONS,
+	VSD_AREA_UNITS,
 	VSD_UNITS,
 	vsdFunctionByName,
 	vsdFunctionByNumber,
@@ -129,7 +130,7 @@ export function parseVsdFormula(formula: Uint8Array): VsdFormulaNode {
 		} else if (code === NEGATE) push({ kind: 'negate', operand: pop()[0]! });
 		else if (code === 0xe4) push({ kind: 'group', operand: pop()[0]! });
 		else if (code === 0xe5) push({ kind: 'missing' });
-		else if (VSD_UNITS.has(code)) {
+		else if (VSD_UNITS.has(code) && !VSD_AREA_UNITS.has(code)) {
 			push({ kind: 'number', value: view.getFloat64(take(8), true), unit: code });
 		} else if (code === 0x29) {
 			const at = take(10);
@@ -224,7 +225,11 @@ export function formatVsdNumber(value: number, exponent = 'e'): string {
 const PLAIN_POWER = new Set([0x32, 0x33, 0x35, 0x36]);
 
 function numberText(value: number, code: number, power = 1): string {
-	const unit = VSD_UNITS.get(code)!;
+	const unit = VSD_UNITS.get(code);
+	if (!unit || (VSD_AREA_UNITS.has(code) && power !== 2)) {
+		throw new VsdError('unsupported-formula-token');
+	}
+	if (VSD_AREA_UNITS.has(code)) return `${formatVsdNumber(value / unit.size ** 2)} ${unit.name}`;
 	if (power !== 1) {
 		const amount = formatVsdNumber(value / unit.size ** power);
 		const square = power === 2 && unit.kind === 'length' && !PLAIN_POWER.has(code);

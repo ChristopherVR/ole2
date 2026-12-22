@@ -283,10 +283,16 @@ const unit = (name: string, size: number, kind: VsdUnit['kind'] = 'length'): Vsd
 	kind,
 });
 
+/** Units that measure an area by themselves: acre and hectare. */
+export const VSD_AREA_UNITS: ReadonlySet<number> = new Set([0x24, 0x25]);
+
 /** Units by the byte that is stored in front of a number. */
 export const VSD_UNITS: ReadonlyMap<number, VsdUnit> = new Map([
 	[0x20, unit('', 1, 'number')],
 	[0x21, unit('%', 0.01, 'percent')],
+	// Units of area, given as the side of a square; they only occur with the power 2.
+	[0x24, unit('ac', Math.sqrt(43560) * 12)],
+	[0x25, unit('ha', 100_000 * MM)],
 	[0x28, unit('date', 1, 'date')],
 	[0x2b, unit('ew', 7, 'duration')],
 	[0x2c, unit('ed', 1, 'duration')],

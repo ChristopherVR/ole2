@@ -1,5 +1,5 @@
 /** Results of ShapeSheet formulas, and how they turn into numbers and text. */
-import { VSD_PI, VSD_UNITS } from './vsd-formula-names.js';
+import { VSD_AREA_UNITS, VSD_PI, VSD_UNITS } from './vsd-formula-names.js';
 import { formatVsdNumber } from './vsd-formula-text.js';
 import { VsdError } from './vsd-reader.js';
 
@@ -193,6 +193,7 @@ export function textOfValue(value: VsdFormulaValue): string {
 	// Dates are written the way the computer is set up to show them.
 	if (unit === UNIT_DATE) return unsupported('locale-dependent-formula');
 	if (unit === 0x52) return unsupported('unsupported-formula-unit');
+	if (VSD_AREA_UNITS.has(unit)) return unsupported();
 	if (power !== 1) {
 		return `${formatVsdNumber(amount / info.size ** power, 'E')}${info.name.toUpperCase()}.^${power}`;
 	}

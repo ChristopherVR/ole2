@@ -745,5 +745,5 @@ function constantText(
 	if (value.kind === 'text') return `"${value.value.replaceAll('"', '""')}"`;
 	if (value.kind !== 'number') return textOfValue(value);
 	if (form.kind === 'none' || (type === 0xa4 && TRIGGERS.includes(cell))) return '';
-	return writeVsdFormula({ kind: 'number', value: value.value, unit: value.unit }, names);
+	return writeVsdFormula({ kind: 'number', value: value.value, unit: value.unit, power: value.power }, names);
 }

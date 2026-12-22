@@ -64,7 +64,7 @@ export class VsdShape {
  set text(value: string) { this.#editText(value); }
  get transform(): Readonly<VsdTransform> | undefined { const value=this.#read().transform; return value && Object.freeze({...value}); }
  /** Read any ShapeSheet cell by its Visio name, such as `Width`, `User.Total` or `Geometry1.X2`. */
- cell(name: string): VsdCell { this.#since(11); return readVsdNamedCell(this.#source().sheets, this.id, name); }
+ cell(name: string): VsdCell { this.#since(6); return readVsdNamedCell(this.#source().sheets, this.id, name); }
  /** Give a cell a formula as Visio writes it in English, such as `Width*0.5`. Its result is calculated,
   * and so are the cells that read it. A formula that cannot be calculated needs a `result` to store. */
  setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes => setVsdFormula(bytes, this.#pageId, this.id, name, formula, result), 'invalid-formula'); }
@@ -157,7 +157,7 @@ export class VsdShape {
  setProperty(name: string, changes: VsdPropertyChanges): void { this.#edit(bytes => setVsdProperty(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteProperty(name: string): void { this.#edit(bytes => deleteVsdProperty(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Entries of the shape's shortcut menu. */
- get actions(): readonly VsdActionRow[] { this.#since(11); const {sheets,sheet}=this.#source(); return readVsdActions(sheet, sheets); }
+ get actions(): readonly VsdActionRow[] { this.#since(6); const {sheets,sheet}=this.#source(); return readVsdActions(sheet, sheets); }
  /** Change an action, or add it. */
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
@@ -177,7 +177,7 @@ export class VsdShape {
  removeContainerMember(shapeId: number): void { this.#requireContainer(); this.#edit(bytes => editVsdMember(bytes, this.#pageId, this.id, shapeId, false), 'invalid-container'); }
  /** Put this shape at a position among the shapes of its page or group; 0 is at the back. */
  reorder(index: number): void { this.#edit(bytes => reorderVsdShape(bytes, this.#pageId, this.id, index), 'invalid-shape-index'); }
- get fields(): readonly VsdTextField[] { this.#since(11); return readVsdFields(this.#source().sheets, this.id); }
+ get fields(): readonly VsdTextField[] { this.#since(6); return readVsdFields(this.#source().sheets, this.id); }
  /** Put a field into the text in front of `position`; returns its index in `fields`. The format is a picture
   * such as `0.00 u` or the number of one of Visio's own formats, by default the value as it is. */
  insertField(position: number, formula: string, format?: string | number): number { return this.#create(bytes => insertVsdField(bytes, this.#pageId, this.id, position, formula, format), 'invalid-field'); }
@@ -191,7 +191,7 @@ export class VsdShape {
  setConnectionPoint(index: number, point: Partial<VsdPoint>): void { this.#edit(bytes => editVsdConnectionPoint(bytes, this.#pageId, this.id, index, point), 'invalid-connection-point'); }
  deleteConnectionPoint(index: number): void { this.#edit(bytes => deleteVsdConnectionPoint(bytes, this.#pageId, this.id, index), 'invalid-connection-point'); }
  /** Shapes that this connector is glued to. */
- get connections(): readonly VsdConnection[] { this.#since(11); return Object.freeze(readVsdGlue(this.#source().sheet).map(item => Object.freeze(item))); }
+ get connections(): readonly VsdConnection[] { this.#since(6); return Object.freeze(readVsdGlue(this.#source().sheet).map(item => Object.freeze(item))); }
  /** Glue an end of this line to a connection point of another shape. The end moves there now, and with
   * the shape later on. */
  connect(end: VsdConnection['end'], shapeId: number, pointIndex: number): void { this.#edit(bytes => connectVsdPoint(bytes, this.#pageId, this.id, end, shapeId, pointIndex), 'invalid-connection'); }
@@ -217,7 +217,7 @@ export class VsdPage {
  /** Place an instance of one of the document's `masters` with its pin at a point. */
  addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>addVsdMasterInstance(bytes,this.id,masterId,pin),'invalid-shape')); }
  /** Read a cell of the page itself, such as `PageWidth` or `User.Total`. */
- cell(name: string): VsdCell { requireVersion(this.#formats(), 11); return readVsdNamedCell(this.#sheets(), 0, name); }
+ cell(name: string): VsdCell { requireVersion(this.#formats(), 6); return readVsdNamedCell(this.#sheets(), 0, name); }
  /** Give a cell of the page a formula; see `VsdShape.setFormula`. */
  setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes=>setVsdFormula(bytes,this.id,0,name,formula,result),'invalid-formula'); }
  /** Connections of all connectors on this page. */

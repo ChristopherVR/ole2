@@ -91,6 +91,16 @@ recorded. Of the 61 lines and outlines in each, 41 (version 5) and 43
 text, two extension lines in version 5, and in version 6 one outline. Bold and italic runs, text
 background colours and the frame's fill colour of version 6 equal the fonts and brushes.
 
+Cells, actions, fields and connections of version 6 were checked without Visio, by comparison with
+masters of the same name in a version 11 drawing that libvisio publishes: user rows, shape data and
+connection points are equal, and actions differ only in prompts, which are empty in the version 11
+file. That drawing's page is a different one, so it says nothing about the shapes on the page.
+Every position and size cell in three samples equals the separately decoded transform.
+
+An upgrade of version 6 drawings to version 11 was tried. Visio opened the converted
+`TextFieldsWithUnits` sample in an early state of the converter, and refused the converted
+`PlanWithDimensions` sample as corrupt in every state. The upgrade is therefore not public.
+
 ## Variable-size blocks, 2026-12-22
 
 Earlier versions refused to move a page block because Visio rejected the result as corrupt. The

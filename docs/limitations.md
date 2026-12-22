@@ -84,7 +84,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Visio (VSD)
 
-- Editing needs binary version 11. Versions 5 and 6 are read only: Visio 16 refuses to open them under its default File Block settings and cannot save them, so an edit could not be verified. Version 6 is read without connections and actions; version 5 gives pages, shapes, geometry, text and fonts, and reading its names, formats, layers or rows throws `version-5`. Versions 1 to 4 are not decoded.
+- Editing needs binary version 11. Versions 5 and 6 are read only: Visio 16 refuses to open them under its default File Block settings and cannot save them, so an edit could not be verified. An upgrade to version 11 is not offered: of two sample drawings converted that way, Visio opened one and refused the other as corrupt, and the cause is not known yet. Version 6 is read without hyperlinks, comments, containers and the shapes of masters; version 5 gives pages, shapes, geometry, text and fonts, and reading its names, formats, layers or rows throws `version-5`. Versions 1 to 4 are not decoded.
 - Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles.
 - A shape of a master cannot be deleted while an instance uses it (`master-shape-in-use`). A new `Dynamic connector` master has a plain icon, fixed values where Visio's own follows the theme, and no `Connector` layer.
 - A field cannot be inserted into a text that comes from the master and already has fields there (`inherited-text-field`); setting the shape's own text first allows it.

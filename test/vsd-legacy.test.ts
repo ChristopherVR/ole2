@@ -111,9 +111,49 @@ describe('VSD versions 5 and 6', () => {
 		expect(page.shape(1)).toMatchObject({ name: 'Entity', kind: 'group', childShapeIds: [2, 3] });
 		expect(page.shape(2).text).toBe('PropertySheet\n');
 		expect(page.shape(2).userRows.map(({ name }) => name)).toEqual(['Width', 'Height']);
-		for (const read of [() => page.connections, () => page.shape(1).actions]) {
+		expect(page.connections).toHaveLength(2);
+		expect(page.shapes.flatMap(({ actions }) => actions)).toHaveLength(14);
+		// No sample drawing of version 6 holds any of these.
+		for (const read of [
+			() => page.comments,
+			() => page.shape(1).hyperlinks,
+			() => page.shape(1).containers,
+		]) {
 			expect(read).toThrow('version-6');
 		}
+	});
+
+	it('reads cells, actions, fields and connections of version 6', () => {
+		const page = open('Visio6PlanWithDimensions').page(0);
+		for (const shape of page.shapes) {
+			const { pinX, pinY, width, height } = shape.transform!;
+			expect(shape.cell('PinX').value).toBeCloseTo(pinX, 9);
+			expect(shape.cell('PinY').value).toBeCloseTo(pinY, 9);
+			expect(shape.cell('Width').value).toBeCloseTo(width, 9);
+			expect(shape.cell('Height').value).toBeCloseTo(height, 9);
+		}
+		expect(page.shape(1).actions[1]).toMatchObject({
+			menu: '_Auto Si&ze',
+			prompt: 'Automatically size the Space to its current location',
+			action: 'RUNADDON("AutoSpaceResize")',
+		});
+		expect(page.shape(1).fields.map(({ formula }) => formula)).toEqual([
+			'User.visFmName',
+			'User.visFMAreaDisplay',
+		]);
+		// The formula of the glued end and the stored connection name the same point.
+		expect(page.shape(38).cell('BeginX').formula).toBe(
+			'PAR(PNT(Wall!Connections.X3,Wall!Connections.Y3))',
+		);
+		expect(page.shape(38).connections[0]).toEqual({
+			connectorId: 38,
+			end: 'begin',
+			shapeId: 2,
+			pointIndex: 2,
+		});
+		expect(() => {
+			page.shape(38).text = 'no';
+		}).toThrow('version-6');
 	});
 
 	it('reads shapes and texts of version 5 and says what it does not read', () => {
