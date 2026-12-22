@@ -27,16 +27,15 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 - Drawing objects can stand only in the main text, headers and footers, as the format has no place for them elsewhere. Pictures are PNG, JPEG, BMP, EMF or WMF.
 - Content controls do not exist in DOC: Word 16 turns them into plain text when it saves one. The custom XML tags of Word 2003 are kept but not listed, because current versions of Word no longer read or write them.
-- `updateFields` works out fields that need no page layout. PAGE, NUMPAGES, PAGEREF, TOC and INDEX entries, word counts, paragraph numbers (`REF \n`), linked files and questions to the reader keep their stored result, as does a REF to a table, picture or note.
-- The preview picture of an embedded chart or object is not redrawn. Pass one with `setPreview`, or let Word draw it when the object is opened. The number of series of a chart with trendlines or a second axis cannot change.
-- The text of WordArt and shapes is stored with its settings; the picture Word draws of it is not made.
+- `updateFields` works out fields that need no page layout. PAGE, NUMPAGES, PAGEREF, TOC and INDEX entries, word counts, linked files and questions to the reader keep their stored result, as does a REF to a table, picture or note. Paragraph numbers in a number format other than Arabic, Roman, letters, ordinals, words or a leading zero have no text (`listNumber.text`), and REF fields to them keep their result.
+- Creating or editing a chart draws its picture, in two dimensions and without trendlines, error bars or data labels, until Graph draws it again. A surface chart and other embedded objects keep the picture they have or show an empty frame; pass one with `setPreview`. The number of series of a chart with trendlines or a second axis cannot change.
 - As in Word, only text, character and paragraph formatting and whole table rows are recorded as tracked changes. Columns, merged cells, drawings, comments, bookmarks, styles and page setup change at once. An edit that would touch an unsettled change in a way Word cannot track is refused.
 - Word 16 keeps the look of a table style when it saves a DOC, but drops the name of the style from the table.
 - A text edit that would remove a note or comment reference (use `remove()` on the note or comment), a drawing anchor, a custom XML mark, one half of a field, or a cell, row or section mark is refused with a specific `reason`. So is text in the empty paragraph that closes a story or text box.
 - Text changes are refused when the file uses a table that MS-DOC reserves. Obsolete layout and undo caches are dropped.
 - `createDoc({ builtInStyles: true })` writes the built-in paragraph and character styles and Table Grid, not the other built-in table and list styles.
 - Adding a comment to a file set to remove personal information keeps the author until Word saves it; Word then replaces the name.
-- Each edit appends the changed paragraphs to the document stream. Earlier versions of them, including deleted text, stay in the file as unreferenced bytes until Word saves it.
+- Each edit appends the changed paragraphs to the document stream. Earlier versions of them, including deleted text, stay in the file as unreferenced bytes until `document.compact()`. It keeps lists the document still has, such as fonts, styles and names of authors, even where no text uses them, and refuses a file with a table it cannot read.
 
 ## Excel (XLS)
 

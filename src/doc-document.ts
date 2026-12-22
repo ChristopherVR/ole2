@@ -304,7 +304,7 @@ export class DocDocument extends Ole2DocumentBase {
 	get objects(): readonly DocEditableObject[] { return docHandles.objects(this.#editor); }
 	/** Embed a file at a position, shown by a preview picture. Office files keep their application; other files need `fileName`. */
 	addObject(cp: number, options: DocNewObjectOptions): DocEditableObject { return docHandles.addObject(this.#editor, cp, options); }
-	/** Embed a Microsoft Graph chart with its data. Without `preview` it shows an empty frame until it is opened in Word. */
+	/** Embed a Microsoft Graph chart with its data. Its picture is drawn from the data unless `preview` gives one. */
 	addChart(cp: number, options: DocNewGraphOptions): DocEditableObject { return docHandles.addGraph(this.#editor, cp, options); }
 	/** Only form fields can be filled in. Setting it uses no password; clearing it drops one. */
 	get formsOnly(): boolean { return docHandles.formsOnly(this.#editor); }

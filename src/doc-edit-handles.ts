@@ -313,7 +313,7 @@ export interface DocEditableObject {
 	readonly file: DocObjectFile | undefined;
 	/** Data of a Microsoft Graph chart; undefined for other objects. A chart of Excel is in `file`. */
 	readonly chart: DocGraphData | undefined;
-	/** Change the data or title of a Microsoft Graph chart. The preview stays until it is replaced. */
+	/** Change the data or title of a Microsoft Graph chart and draw its picture again; a surface chart keeps the one it has. */
 	setChart(change: DocGraphChange): void;
 	/** Embed another file. The preview and its size stay unless given. */
 	replace(options: DocNewObjectOptions): void;

@@ -18,6 +18,7 @@ import type { EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 import { changeGraph, createGraph } from './doc-graph.js';
 import type { DocGraphChange, DocNewGraph } from './doc-graph.js';
+import { graphPreview } from './doc-graph-preview.js';
 import type { DocField, DocOleObject } from './doc-objects-types.js';
 import { graphFile, graphStream, isPool, objectStorage } from './doc-ole-storage.js';
 import type { DocObjectSource, ObjectStorage } from './doc-ole-storage.js';
@@ -101,21 +102,23 @@ export function insertObject(src: EditSource, at: number, options: DocNewObjectO
 const GRAPH_SIZE = [4200, 2760] as const;
 
 export interface DocNewGraphOptions extends DocNewGraph, Pick<DocNewPictureOptions, 'widthTwips' | 'heightTwips' | 'alt'> {
-	/** Picture of the chart; an empty frame when left out. */
+	/** Picture of the chart; drawn from the data when left out. */
 	preview?: Uint8Array | undefined;
 }
 
 /** Embed a new Microsoft Graph chart. */
 export function insertGraph(src: EditSource, at: number, options: DocNewGraphOptions): EditOutcome {
 	const { widthTwips = GRAPH_SIZE[0], heightTwips = GRAPH_SIZE[1], preview, alt } = options ?? refuse('invalid-chart');
-	const data = graphFile(createGraph(options, integer(widthTwips, 1, MAX_SIDE), integer(heightTwips, 1, MAX_SIDE)));
-	return insertObject(src, at, { data, widthTwips, heightTwips, preview, alt });
+	const stream = createGraph(options, integer(widthTwips, 1, MAX_SIDE), integer(heightTwips, 1, MAX_SIDE));
+	return insertObject(src, at, { data: graphFile(stream), widthTwips, heightTwips, preview: preview ?? graphPreview(stream, widthTwips, heightTwips), alt });
 }
 
-/** Change the data of a Microsoft Graph chart; the preview stays until it is replaced or Word redraws it. */
+/** Change the data of a Microsoft Graph chart and draw its picture again; a surface chart keeps the one it has. */
 export function setGraph(src: EditSource, object: DocOleObject, change: DocGraphChange): EditOutcome {
 	const stream = graphStream(src.bytes, object) ?? refuse('not-a-chart');
-	return replaceObject(src, object, { data: graphFile(changeGraph(stream, change ?? refuse('invalid-chart'))) });
+	const changed = changeGraph(stream, change ?? refuse('invalid-chart'));
+	const { preview } = object;
+	return replaceObject(src, object, { data: graphFile(changed), preview: preview && graphPreview(changed, preview.widthTwips, preview.heightTwips) });
 }
 
 const fieldOf = (src: EditSource, object: DocOleObject): DocField | undefined => src.fields.find((f) => f.cpSeparator === object.cp);

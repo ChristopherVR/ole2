@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDoc, DocDocument, readDocModel } from '../src/index.js';
+import { createDoc, DocDocument, parseDoc, readDocModel } from '../src/index.js';
 import type { DocListLevelFormatChange } from '../src/index.js';
 
 const LEVELS = [0, 1, 2, 3, 1, 2, 0, 1];
@@ -35,6 +35,7 @@ describe('DOC list numbers', () => {
 		expect(outline(bullets).paragraphs[0]!.listNumber).toStrictEqual({ ilfo: 1, level: 0, text: '\u2022', value: undefined, isBullet: true });
 		const block = readDocModel(doc.serialize()).sections[0]!.blocks[4]!;
 		expect(block.type === 'paragraph' && block.list?.number?.text).toBe('Section I.02');
+		expect(parseDoc(doc.serialize({ password: 'p' }), { password: 'p' }).paragraphs[4]!.listNumber?.text).toBe('Section I.02');
 		doc.paragraphs[0]!.remove();
 		expect(doc.paragraphs[0]!.listNumber?.text).toBe('Section I.01');
 	});
