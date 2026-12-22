@@ -103,6 +103,8 @@ const FLAT_ONLY: readonly XlsChartType[] = [
 	'pieOfPie',
 	'barOfPie',
 ];
+/** Types Excel cannot show the data of a pivot table in. */
+const UNPIVOTED: readonly XlsChartType[] = ['scatter', 'bubble'];
 const STACKABLE: readonly XlsChartType[] = ['column', 'bar', 'line', 'area'];
 /** Drawing order of combined types, from back to front. */
 const RANK: readonly XlsChartType[] = [
@@ -199,6 +201,7 @@ export class ChartTypeEditor extends ChartEditor {
 		const group = this.#group(index);
 		const old = this.#kind(group);
 		const type = patch.type ?? old.type;
+		if (type !== old.type && UNPIVOTED.includes(type)) this.ownData();
 		const grouping = patch.grouping ?? (patch.type === undefined ? old.grouping : 'standard');
 		if (type !== old.type || patch.view3d !== undefined || grouping !== old.grouping)
 			this.#convert(group, type, grouping, patch.view3d);
@@ -731,6 +734,7 @@ export class ChartTypeEditor extends ChartEditor {
 
 	override setSeries(index: number, patch: XlsChartSeriesPatch & XlsChartSeriesPlace): void {
 		const { type, secondary, ...rest } = patch;
+		if (type !== undefined && UNPIVOTED.includes(type)) this.ownData();
 		if (type !== undefined || secondary !== undefined) this.place(this.seriesAt(index), { type, secondary });
 		super.setSeries(index, rest);
 	}

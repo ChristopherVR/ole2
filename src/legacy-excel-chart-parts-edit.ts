@@ -169,7 +169,6 @@ export class ChartPartsEditor extends ChartTypeEditor {
 	// --- trend lines ----------------------------------------------------------
 
 	addTrendline(series: number, input: XlsTrendlineInput): number {
-		this.ownData();
 		const item = this.seriesAt(series);
 		const { type, stacked, solid } = this.#groupOf(item);
 		const allowed = ['column', 'bar', 'line', 'area', 'scatter', 'bubble'].includes(type);
@@ -247,7 +246,6 @@ export class ChartPartsEditor extends ChartTypeEditor {
 
 	/** `y` are the bars along the value axis, `x` those along the horizontal axis of a scatter chart. */
 	setErrorBars(series: number, axis: 'x' | 'y', input: XlsErrorBarsInput | null): void {
-		this.ownData();
 		const item = this.seriesAt(series);
 		const ways = position(['x', 'y'], axis) === 0 ? [1, 2] : [3, 4];
 		const own = (way: number): ChartNode | undefined =>
