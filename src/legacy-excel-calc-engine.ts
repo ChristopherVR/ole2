@@ -104,6 +104,14 @@ export interface CalcWorkbook {
 	/** Cached values of the range that a name in another workbook stands for. */
 	externalName?(ixti: number, index: number): Operand | undefined;
 	units: CalcUnit[];
+	/** The cell of a pivot table with a result. */
+	pivot?(
+		tab: number,
+		row: number,
+		col: number,
+		value: string,
+		items: readonly (readonly [string, Scalar])[],
+	): { row: number; col: number } | undefined;
 	/** Set when the workbook allows circular references. */
 	iteration?: { count: number; change: number };
 	/** Rounds a result to what its cell shows, in workbooks with "precision as displayed". */

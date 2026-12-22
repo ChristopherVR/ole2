@@ -10,6 +10,38 @@ function results(formulas: readonly string[], options: Parameters<ReturnType<typ
 	return { document, sheet, uncalculated, values: formulas.map((_, row) => sheet.cell(row, 0).value) };
 }
 
+describe('GETPIVOTDATA', () => {
+	it('reads the cell of a pivot table that shows a result', () => {
+		const document = createXls();
+		const data = document.sheets[0]!;
+		const rows: XlsCellValue[][] = [['Area', 'Item', 'Units'], ['East', 'Tea', 3], ['West', 'Tea', 4], ['West', 'Milk', 5], ['West', 7, 6]];
+		data.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		const source = { sheet: data.name, range: { firstRow: 0, lastRow: 4, firstCol: 0, lastCol: 2 } };
+		const sheet = document.addSheet('P');
+		sheet.addPivotTable({ name: 'A', row: 3, col: 0, source, rows: ['Area', 'Item'], values: [{ field: 'Units' }, { field: 'Units', function: 'max' }] });
+		sheet.addPivotTable({ name: 'B', row: 3, col: 6, source, rows: ['Area'], pages: [{ field: 'Item', item: 'Tea' }], values: [{ field: 'Units' }] });
+		const get = (args: string): string => `GETPIVOTDATA(${args})`;
+		const formulas: [string, XlsCellValue | undefined][] = [
+			[get('"Sum of Units",P!A4'), 18],
+			[get('"max of units",P!A4'), 6],
+			[get('"Units",P!B6,"Area","west"'), 15],
+			[get('"Units",P!A4,"Item","Tea","Area","East"'), 3],
+			[get('"Units",P!A4,"Area","West","Item",7'), 6],
+			[get('"Max of Units",P!A4,"Area","West"'), 6],
+			// The table shows no total of one item over all areas.
+			[get('"Units",P!A4,"Item","Tea"'), { error: '#REF!' }],
+			[get('"Units",P!A4,"Area","North"'), { error: '#REF!' }],
+			[get('"Units",P!A1'), { error: '#REF!' }],
+			[get('"Units",P!G4,"Area","West","Item","Tea"'), 4],
+			[get('"Units",P!G4,"Item","Milk"'), { error: '#REF!' }],
+			[get('"Units",P!G4'), 7],
+		];
+		formulas.forEach(([formula], row) => data.setFormula(row, 5, formula));
+		expect(document.recalculate().uncalculated).toEqual([]);
+		expect(formulas.map(([formula], row) => [formula, data.cell(row, 5).value])).toEqual(formulas);
+	});
+});
+
 describe('Bessel functions', () => {
 	it('agree with published values and with Excel as far as it is exact', () => {
 		// Abramowitz and Stegun, tables 9.1, 9.2 and 9.8 to 9.11.

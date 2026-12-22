@@ -580,6 +580,28 @@ def('INDIRECT', 'tb?', (c, text: string, a1 = true) => {
 	if (!(value instanceof Reference)) throw E.REF;
 	return value;
 });
+def('GETPIVOTDATA', 'rrx?*', (c, value: Operand, table: Operand, ...pairs: Scalar[]) => {
+	// The syntax of Excel 97 has the table first and one text with all names.
+	if (value instanceof Reference && c.calculator.workbook.pivot && !(table instanceof Reference))
+		throw new XlsUncalculated('old-pivot-syntax');
+	const name = c.scalar(value);
+	if (isError(name)) throw name;
+	if (!(table instanceof Reference)) throw isError(table) ? table : E.VALUE;
+	const { first, r1, c1 } = one(table);
+	if (pairs.length % 2) throw E.REF;
+	const items: [string, Scalar][] = [];
+	for (let i = 0; i < pairs.length; i += 2) {
+		const item = pairs[i + 1] ?? null;
+		if (isError(item)) throw item;
+		items.push([c.text(pairs[i] ?? null), item]);
+	}
+	const cell = c.calculator.workbook.pivot?.(first, r1, c1, c.text(name), items);
+	if (!cell) throw E.REF;
+	const area = { first, last: first, r1: cell.row, r2: cell.row, c1: cell.col, c2: cell.col };
+	const result = c.scalar(new Reference([area]));
+	if (result === null) throw new XlsUncalculated('empty-pivot-cell');
+	return result;
+});
 const own = (c: CalcContext, operand: Operand | undefined): Area => {
 	const { tab, row, col } = c.place;
 	if (operand === undefined) return { first: tab, last: tab, r1: row, r2: row, c1: col, c2: col };

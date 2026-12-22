@@ -15,6 +15,8 @@ import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
 import { externalBooks } from './legacy-excel-external-books.js';
 import { joinRecord, refuse, viewOf } from './legacy-excel-stream-model.js';
+import { pivotLookup } from './legacy-excel-pivot-lookup.js';
+import type { PivotStreams } from './legacy-excel-pivots.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsCellValue, XlsErrorCode, XlsRange, XlsWorkbook } from './legacy-excel-workbook-types.js';
 
@@ -86,6 +88,8 @@ export function calculateWorkbook(
 	options: XlsCalculationOptions,
 	/** Told about every cell that gets a new result. */
 	touched: (tab: number, row: number, col: number) => void,
+	/** Streams of the pivot cache storage. */
+	streams: PivotStreams = () => undefined,
 ): XlsCalculationResult {
 	const { iterate, maxIterations, maxChange, precisionAsDisplayed } = model.calculation;
 	const xf = precisionAsDisplayed ? cellFormats(model) : undefined;
@@ -100,6 +104,7 @@ export function calculateWorkbook(
 		...(iterate ? { iteration: { count: Math.max(1, Math.min(maxIterations, 32767)), change: maxChange } } : {}),
 		...(xf ? { displayed: (value: number, tab: number, row: number, col: number) => displayedValue(value, xf(tab, row, col)) } : {}),
 		...links(editor),
+		pivot: pivotLookup(editor, streams),
 		rules: {
 			date1904: model.date1904,
 			dateOrder: options.dateOrder,

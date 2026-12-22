@@ -638,7 +638,7 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#exclusive(() => {
    const touched = this.#model.sheets.map(() => new Set<number>()), before = this.#model;
    this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c) }, true,
-    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }); },
+    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream])); },
     next => next.sheets.every((sheet, i) => {
      const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));
      return sheet.cells.every(c => { const o = old.get(c.row * 256 + c.col); return o !== undefined && o.xf === c.xf && o.formula === c.formula && o.formulaUndecoded === c.formulaUndecoded; });
