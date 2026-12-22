@@ -13,7 +13,7 @@ import type { EditOutcome } from './doc-edit-ops.js';
 import { writeSplices } from './doc-edit-parts.js';
 import type { Splice } from './doc-edit-parts.js';
 import { concatBytes, editGrpprl, filterPrls, prl } from './doc-edit-prl.js';
-import { locate } from './doc-edit-pictures.js';
+import { locate, u32 } from './doc-edit-pictures.js';
 import { paragraphAt, readBlock } from './doc-edit-source.js';
 import type { DataStore, EditSource } from './doc-edit-source.js';
 import { parseFieldInstruction } from './doc-field-instruction.js';
@@ -67,6 +67,8 @@ export interface FieldCode {
 	/** Record in the `Data` stream for a data character at the end of the code. */
 	data?: { offset: number; store: DataStore } | undefined;
 	endFlags?: number;
+	/** Storage and preview of an embedded object. */
+	object?: { id: number; picture: number; store: DataStore } | undefined;
 }
 
 /** Marks and code of a field around the text `[start, end)`, or around `result` at a position. */
@@ -91,11 +93,16 @@ export function wrapField(src: EditSource, start: number, end: number, code: Fie
 	const font = fonts.table();
 	const tables = new Map(font ? [font] : []);
 	if (end === start) {
-		const text = `${head}${result}\u0015`;
+		const { object } = code;
+		const text = `${head}${object ? '\u0001' : result}\u0015`;
+		const shown = object ? { length: 1, grpprl: locate(base, object.picture) } : { length: result.length, grpprl: look };
+		// The separator of an object names its storage: sprmCPicLocation, sprmCFOle2 and sprmCFObj.
+		if (object) opening[opening.length - 1] = { length: 1, grpprl: concatBytes([mark, prl(0x6a03, ...u32(object.id)), prl(0x080a, 1), prl(0x0856, 1)]) };
+		const store = object?.store ?? data?.store;
 		return writeSplices(src, [{
-			start, end, text, runs: [...opening, { length: result.length, grpprl: look }, { length: 1, grpprl: mark }],
+			start, end, text, runs: [...opening, shown, { length: 1, grpprl: mark }],
 			fieldMarks: [...begin, { offset: text.length - 1, ...closing }],
-		}], tables, data && { data: data.store.data!, hasPictures: false });
+		}], tables, store && { data: store.data!, hasPictures: object !== undefined });
 	}
 	return writeSplices(src, [
 		{ start, end: start, text: head, runs: opening, fieldMarks: begin },

@@ -39,9 +39,11 @@ export interface EditOutcome {
 	readonly moves: readonly CharacterMove[];
 	/** Items the edit adds, or removes when negative. */
 	readonly items?: ItemCounts;
+	/** The container later edits start from, when the edit changed storages. */
+	readonly base?: Uint8Array;
 }
 
-export type ItemCounts = Partial<Record<'sections' | 'footnotes' | 'endnotes' | 'comments' | 'textboxes' | 'headersFooters' | 'bookmarks' | 'pictures' | 'shapes', number>>;
+export type ItemCounts = Partial<Record<'sections' | 'footnotes' | 'endnotes' | 'comments' | 'textboxes' | 'headersFooters' | 'bookmarks' | 'pictures' | 'shapes' | 'oleObjects', number>>;
 
 /** The move for a change, with the paragraphs whose start and mark it removed. */
 export function moveOf(src: EditSource, at: number, removed: number, inserted: number, before?: boolean): CharacterMove {

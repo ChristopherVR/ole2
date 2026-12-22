@@ -68,11 +68,12 @@ export function chain(src: EditSource, steps: ReadonlyArray<(s: EditSource) => E
 	let current = src;
 	let result: EditOutcome = { bytes: src.bytes, text: src.ctx.text, moves: [] };
 	steps.forEach((step, i) => {
-		if (i > 0) current = openEditSource(result.bytes, src.base);
+		if (i > 0) current = openEditSource(result.bytes, result.base ?? src.base);
 		const next = step(current);
 		const items = { ...result.items };
 		for (const [key, n] of Object.entries(next.items ?? {}) as [keyof typeof items, number][]) items[key] = (items[key] ?? 0) + n;
-		result = { ...next, moves: [...result.moves, ...next.moves] as CharacterMove[], items };
+		const base = next.base ?? result.base;
+		result = { ...next, ...(base ? { base } : {}), moves: [...result.moves, ...next.moves] as CharacterMove[], items };
 	});
 	return result;
 }

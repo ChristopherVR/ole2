@@ -198,7 +198,7 @@ describe('protecting files', () => {
 		expect(reason(() => encryptOfficeDocument(book, PASSWORD, { scheme: 'rc4' }))).toBe('excel-95-supports-xor-obfuscation-only');
 	});
 	it('refuses what would stay readable or could not be opened', () => {
-		expect(reason(() => encryptOfficeDocument(load('doc/objects.doc'), PASSWORD))).toBe('embedded-objects-would-stay-unencrypted');
+		expect(reason(() => encryptOfficeDocument(load('doc/objects.doc'), PASSWORD, { scheme: 'rc4' }))).toBe('embedded-objects-would-stay-unencrypted');
 		expect(reason(() => encryptOfficeDocument(load('xls/workbook-styles.xls'), PASSWORD, { scheme: 'xor' }))).toContain('xor-obfuscated-drawings');
 		expect(reason(() => encryptOfficeDocument(load('ppt/editing.ppt'), PASSWORD, { scheme: 'rc4' }))).toBe('presentations-support-rc4-cryptoapi-only');
 		expect(reason(() => encryptOfficeDocument(load('protected/protected.xls'), PASSWORD))).toBe('already-encrypted');

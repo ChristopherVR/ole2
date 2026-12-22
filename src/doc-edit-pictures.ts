@@ -76,7 +76,8 @@ const pictureShape = (edits: ArtEdits): Uint8Array => record(ART.spContainer, co
 ]), 0, true);
 
 /** A complete record for a new picture. */
-function newRecord(file: PictureFile, width: number, height: number, alt: string | undefined): Uint8Array {
+export function newRecord(file: PictureFile, width: number, height: number, description: unknown): Uint8Array {
+	const alt = description === undefined ? undefined : altText(description);
 	const out = picf([pictureShape(new Map<number, { blip: number } | string>([[PIB, { blip: 1 }], ...(alt ? [[DESCRIPTION, alt] as const] : [])])), embeddedEntry(file)]);
 	const [w, h] = fitSize(file.width, file.height);
 	const view = new DataView(out.buffer);
@@ -96,13 +97,13 @@ export function insertPicture(src: EditSource, at: number, bytes: unknown, optio
 	if (src.ctx.text[at] === '\u0005' && story === 'comments') refuse('comment-reference');
 	if (src.fields.some((f) => at > f.cpBegin && at <= (f.cpSeparator ?? f.cpEnd))) refuse('field-structure');
 	const store = new DataStore(src.ctx.data);
-	const location = store.add(newRecord(file, width, height, options.alt === undefined ? undefined : altText(options.alt)));
+	const location = store.add(newRecord(file, width, height, options.alt));
 	const base = neighbourFormatting(readBlock(src, p.cpStart, p.cpEnd), at - p.cpStart, at - p.cpStart);
 	const outcome = writeSplices(src, [{ start: at, end: at, text: '\u0001', runs: [{ length: 1, grpprl: locate(base, location) }] }], undefined, { data: store.data!, hasPictures: true });
 	return { ...outcome, items: { pictures: 1 } };
 }
 
-const u32 = (v: number) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
+export const u32 = (v: number) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
 
 /** Formatting of a character that stands for a record of the `Data` stream: a picture, or the data of a field. */
 export const locate = (grpprl: Uint8Array, location: number, fieldData = false): Uint8Array =>

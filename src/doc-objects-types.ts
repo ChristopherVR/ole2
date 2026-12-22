@@ -170,6 +170,8 @@ export interface DocOleObject {
 	/** Preview picture, when the run carries one. */
 	readonly preview: DocInlinePicture | undefined;
 	readonly linked: boolean;
+	/** The preview is an icon, not the content. */
+	readonly showAsIcon: boolean;
 }
 
 export interface DocObjects {

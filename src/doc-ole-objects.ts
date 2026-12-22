@@ -8,6 +8,7 @@ import { DocResourceLimitError } from './ole-document-doc-pieces.js';
 import { SPRM, findSprm, sprmFlag, sprmUint } from './doc-objects-context.js';
 import type { DocObjectsContext } from './doc-objects-context.js';
 import { pictureLocationAt, readPicfAt } from './doc-pictures.js';
+import { isIcon } from './doc-ole-storage.js';
 import type { BlipBudget } from './doc-blip.js';
 import type { DocField, DocInlinePicture, DocOleObject } from './doc-objects-types.js';
 
@@ -83,6 +84,7 @@ export function readOleObjects(
 			const enclosing = fields.filter((f) => f.cpBegin < cp && f.cpEnd > cp).sort((a, b) => b.depth - a.depth)[0];
 			objects.push({
 				cp, story: ctx.storyOf(cp), storageName, progId, clsid: guid(storage.clsid), streams, preview,
+				showAsIcon: isIcon(cfb, storage),
 				linked: /^\s*LINK\b/iu.test(enclosing?.instruction ?? ''),
 			});
 		}

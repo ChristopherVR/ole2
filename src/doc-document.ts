@@ -5,11 +5,12 @@ import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRu
 import type { DocSprm } from './ole-document-doc-runs.js';
 import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
 import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
+import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditablePicture, DocEditableShape,
+	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
@@ -282,6 +283,12 @@ export class DocDocument extends Ole2DocumentBase {
 	get formFields(): readonly DocEditableFormField[] { return docHandles.formFields(this.#editor); }
 	/** Add a form field, and the bookmark that carries its name, at an absolute CP of any story. */
 	addFormField(cp: number, options: DocNewFormFieldOptions): DocEditableFormField { return docHandles.addFormField(this.#editor, cp, options); }
+	/** Embedded and linked OLE objects of every story, in text order. */
+	get objects(): readonly DocEditableObject[] { return docHandles.objects(this.#editor); }
+	/** Embed a file at a position, shown by a preview picture. Office files keep their application; other files need `fileName`. */
+	addObject(cp: number, options: DocNewObjectOptions): DocEditableObject { return docHandles.addObject(this.#editor, cp, options); }
+	/** Embed a Microsoft Graph chart with its data. Without `preview` it shows an empty frame until it is opened in Word. */
+	addChart(cp: number, options: DocNewGraphOptions): DocEditableObject { return docHandles.addGraph(this.#editor, cp, options); }
 	/** Only form fields can be filled in. Setting it uses no password; clearing it drops one. */
 	get formsOnly(): boolean { return docHandles.formsOnly(this.#editor); }
 	set formsOnly(value: boolean) { docHandles.setFormsOnly(this.#editor, value); }

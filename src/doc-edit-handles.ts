@@ -22,6 +22,12 @@ import { addStyle, formatStyle } from './doc-edit-styles.js';
 import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
+import { dropStorages, insertGraph, insertObject, removeObject, replaceObject, setGraph, setPreview } from './doc-edit-objects.js';
+import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+import { readGraph } from './doc-graph.js';
+import type { DocGraphChange, DocGraphData } from './doc-graph.js';
+import { graphStream, readObjectFile } from './doc-ole-storage.js';
+import type { DocObjectFile } from './doc-ole-storage.js';
 import { formatFormField, formsOnly, insertFormField, removeFormField, setFormsOnly, setFormText } from './doc-edit-forms.js';
 import type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
 import type { DocFormField, DocFormFieldType } from './doc-form-fields.js';
@@ -44,7 +50,7 @@ import { chain, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
 import type { DocTextBox } from './doc-notes.js';
-import type { DocField, DocFieldKind, DocFloatingShape, DocInlinePicture } from './doc-objects-types.js';
+import type { DocField, DocFieldKind, DocFloatingShape, DocInlinePicture, DocOleObject } from './doc-objects-types.js';
 import type { DocParaProps } from './doc-para-props.js';
 import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, DocStoryRange } from './doc-story.js';
@@ -262,6 +268,28 @@ export interface DocEditableFormField {
 	remove(): void;
 }
 
+export interface DocEditableObject {
+	readonly story: DocStoryId;
+	/** Position of the character that stands for the object. */
+	readonly cp: number;
+	/** Class name of the application that edits the object, such as `Excel.Sheet.8`. */
+	readonly progId: string | undefined;
+	readonly linked: boolean;
+	readonly showAsIcon: boolean;
+	readonly preview: DocInlinePicture | undefined;
+	/** The embedded file, ready to save or open; undefined for a link or a control. */
+	readonly file: DocObjectFile | undefined;
+	/** Data of a Microsoft Graph chart; undefined for other objects. A chart of Excel is in `file`. */
+	readonly chart: DocGraphData | undefined;
+	/** Change the data or title of a Microsoft Graph chart. The preview stays until it is replaced. */
+	setChart(change: DocGraphChange): void;
+	/** Embed another file. The preview and its size stay unless given. */
+	replace(options: DocNewObjectOptions): void;
+	/** Show another picture, or resize the current one when `picture` is left out. */
+	setPreview(picture: Uint8Array | undefined, options?: DocNewPictureOptions): void;
+	remove(): void;
+}
+
 export interface DocEditableBookmark {
 	name: string;
 	readonly story: DocStoryId;
@@ -377,11 +405,22 @@ export class DocEditor {
 			const src = this.source();
 			const outcome = operation(src);
 			if (outcome.bytes === src.bytes) return;
-			const next = openEditSource(outcome.bytes, src.base);
+			let base = outcome.base ?? src.base;
+			let next = openEditSource(outcome.bytes, base);
 			verify(src, next, outcome, { ...outcome.items, ...expected });
+			// Storages of deleted objects go with them.
+			const marks = (s: EditSource) => count(s.ctx.text, '\u0001') + count(s.ctx.text, '\u0014');
+			const unused = marks(next) < marks(src) ? new Set(src.objects.oleObjects.map((o) => o.storageName)) : new Set<string>();
+			if (unused.size) for (const o of next.objects.oleObjects) unused.delete(o.storageName);
+			if (unused.size) {
+				const slim = dropStorages(outcome.bytes, base, unused);
+				({ base } = slim);
+				next = openEditSource(slim.bytes, base);
+			}
 			const before = this.revision;
-			this.#host.commit(outcome.bytes);
+			this.#host.commit(next.bytes);
 			if (this.revision === before) return;
+			this.#base = base;
 			this.#source = { revision: this.revision, source: next };
 			for (const move of outcome.moves) this.#log.push({ ...move, revision: this.revision });
 		});
@@ -431,6 +470,7 @@ function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expecte
 	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
 	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
 	if (expected.pictures && next.objects.inlinePictures.length - src.objects.inlinePictures.length !== expected.pictures) refuse('verification-pictures');
+	if (expected.oleObjects && next.objects.oleObjects.length - src.objects.oleObjects.length !== expected.oleObjects) refuse('verification-objects');
 	if (expected.shapes && next.objects.floatingShapes.length - src.objects.floatingShapes.length !== expected.shapes) refuse('verification-shapes');
 	for (const key of ['sections', 'footnotes', 'endnotes', 'comments', 'textboxes', 'headersFooters'] as const) {
 		if (next.structure[key].length - src.structure[key].length !== (expected[key] ?? 0)) refuse(`verification-${key}`);
@@ -859,6 +899,33 @@ function fieldFinder(editor: DocEditor, field: DocField): (src: EditSource) => D
 	};
 }
 
+function objectHandle(editor: DocEditor, object: DocOleObject): DocEditableObject {
+	const { revision } = editor;
+	const find = (src: EditSource): DocOleObject => {
+		const cp = editor.followCharacter(object.cp, revision);
+		return src.objects.oleObjects.find((o) => o.cp === cp) ?? refuse('stale-object');
+	};
+	return Object.freeze({
+		get story() { return editor.read((src) => find(src).story); },
+		get cp() { return editor.read((src) => find(src).cp); },
+		get progId() { return editor.read((src) => find(src).progId); },
+		get linked() { return editor.read((src) => find(src).linked); },
+		get showAsIcon() { return editor.read((src) => find(src).showAsIcon); },
+		get preview() { return editor.read((src) => find(src).preview); },
+		get file() { return editor.read((src) => (find(src).linked ? undefined : readObjectFile(src.bytes, find(src).storageName))); },
+		get chart() {
+			return editor.read((src) => {
+				const stream = graphStream(src.bytes, find(src));
+				return stream && readGraph(stream);
+			});
+		},
+		setChart(change: DocGraphChange) { editor.apply((src) => setGraph(src, find(src), change)); },
+		replace(options: DocNewObjectOptions) { editor.apply((src) => replaceObject(src, find(src), options)); },
+		setPreview(picture: Uint8Array | undefined, options: DocNewPictureOptions = {}) { editor.apply((src) => setPreview(src, find(src), picture, options)); },
+		remove() { editor.apply((src) => removeObject(src, find(src))); },
+	});
+}
+
 function formFieldHandle(editor: DocEditor, field: DocField): DocEditableFormField {
 	const find = fieldFinder(editor, field);
 	const form = (src: EditSource) => find(src).formField ?? refuse('stale-field');
@@ -1027,6 +1094,15 @@ export const docHandles = {
 	addFormField(e: DocEditor, at: number, options: DocNewFormFieldOptions): DocEditableFormField {
 		e.apply((src) => insertFormField(src, at, options));
 		return e.read((src) => formFieldHandle(e, src.fields.find((f) => f.cpBegin === at) ?? refuse('stale-field')));
+	},
+	objects: (e: DocEditor): readonly DocEditableObject[] => e.read((src) => Object.freeze(src.objects.oleObjects.map((o) => objectHandle(e, o)))),
+	addObject(e: DocEditor, at: number, options: DocNewObjectOptions): DocEditableObject {
+		e.apply((src) => insertObject(src, at, options));
+		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
+	},
+	addGraph(e: DocEditor, at: number, options: DocNewGraphOptions): DocEditableObject {
+		e.apply((src) => insertGraph(src, at, options));
+		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
 	},
 	formsOnly: (e: DocEditor): boolean => e.read(formsOnly),
 	setFormsOnly(e: DocEditor, value: boolean): void { e.apply((src) => setFormsOnly(src, value)); },
