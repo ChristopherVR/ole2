@@ -190,6 +190,14 @@ export class SheetGrid {
 		return { row: down.index, col: across.index, x: across.fraction, y: down.fraction };
 	}
 
+	/** The anchor of a rectangle on the sheet. A corner outside the sheet moves to its edge. */
+	locate({ left, top, width, height }: XlsBounds, placement: XlsObjectPlacement): XlsAnchor {
+		const at = (x: number, y: number): XlsCellPoint => this.#point(0, 0, Math.max(0, x), Math.max(0, y));
+		if (![left, top, width, height].every((value) => Number.isFinite(value) && Math.abs(value) <= MAX_LENGTH))
+			refuse('invalid-placement');
+		return { from: at(left, top), to: at(left + width, top + height), placement };
+	}
+
 	/** Apply a placement to a new object of a natural size, or to the current anchor. */
 	place(
 		input: XlsPlacementInput,

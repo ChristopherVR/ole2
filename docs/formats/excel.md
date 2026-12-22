@@ -195,8 +195,16 @@ sheet.insertPicture(emfBytes, {
 });
 logo.place({ row: 2, offsetX: 6, width: 120 }); // whatever is left out stays
 logo.place({ to: { row: 8, col: 9 } }); // stretch to the corner of a cell
+logo.adjust({
+  crop: { left: 0.1, right: 0.1 }, // fractions of the image
+  rotation: 15,
+  brightness: 0.2, // -1 to 1, like contrast
+  colorMode: 'grayscale', // 'automatic', 'blackAndWhite' or 'watermark'
+  line: { color: { rgb: '336699' }, width: 1.5 },
+});
 logo.replace(jpegBytes); // same position and size
 logo.name = 'Logo';
+sheet.insertPicture({ link: 'https://example.com/plan.png', data: pngBytes }, { row: 20, col: 6 });
 
 for (const picture of sheet.pictures) {
   picture.format; // 'png', 'jpeg', 'bmp', 'emf', 'wmf', 'pict' or 'tiff'
@@ -209,8 +217,54 @@ logo.remove();
 
 - PNG, JPEG, BMP, EMF and placeable WMF files can be stored. The same image is stored once, and dropped when no picture uses it any more.
 - XLS stores the cells an object reaches from and to, not its size. Points are converted with the column widths Excel has at 96 dpi; on other screens Excel rounds columns differently, so its size can deviate by a few percent. Changing column widths or row heights through the document stretches the pictures above them.
-- A picture inside a group can be read and replaced, but not moved or removed on its own.
+- `insertPicture` also takes what `adjust` takes, with `flipH`, `flipV`, `contrast` and `transparentColor`. `replace` shows the whole new image, so it drops the cropping.
+- With `link`, Excel loads the image from a file or address when it opens the workbook. `data` stores a copy as well; without it the picture needs a size, and nothing shows where the link cannot be followed. This package never follows the link.
+- A picture inside a group can be moved, resized and removed; the group then reaches around its other members. `groupId` in its snapshot names the group.
 - Pictures belonging to embedded objects and controls are not listed.
+
+## Shapes
+
+```ts
+const box = sheet.insertShape('roundedRectangle', {
+  row: 2,
+  col: 1,
+  width: 120, // points
+  height: 40,
+  fill: { color: { rgb: 'DDEBF7' } },
+  line: { color: { rgb: '1F4E79' }, width: 1.5, dash: 'dash' },
+  text: { text: 'Start', font: { bold: true, size: 12 } },
+});
+const note = sheet.insertShape('textBox', { row: 2, col: 6, width: 100, height: 40, text: { formula: 'Data!$A$1' } });
+const arrow = sheet.insertConnector('elbow', { shapeId: box.id, site: 3 }, { shapeId: note.id, site: 1 }, { line: { end: { type: 'triangle' } } });
+sheet.insertConnector('line', { row: 8, col: 1 }, { row: 8, col: 6, offsetX: 20 });
+sheet.insertWordArt('Draft', { row: 10, col: 1, type: 'textWave1', size: 48, fill: { color: { rgb: 'C00000' } } });
+
+box.text = 'Begin';
+box.format({ rotation: 15, fill: { gradient: { angle: 90, stops: [{ position: 0, rgb: 'FFFFFF' }, { position: 1, rgb: '9DC3E6' }] } } });
+note.place({ row: 6 }); // the connector follows
+arrow.connect({ to: { row: 4, col: 8 } });
+
+const group = sheet.groupShapes([box.id, note.id], 'Pair'); // ids of shapes, pictures or charts
+box.place({ width: 90 }); // members stay editable, and the group follows
+group.order('back');
+group.ungroup();
+
+for (const shape of sheet.shapes) {
+  shape.kind; // 'shape', 'freeform', 'line', 'connector', 'textBox', 'wordArt' or 'group'
+  shape.type; // preset, such as 'rectangle'
+  shape.text;
+  shape.bounds; // points from the corner of the sheet, before rotation
+  shape.snapshot; // fill, line, text, adjustments, connections, members, ...
+}
+note.remove();
+```
+
+- `xlsShapeTypes()` lists the presets of `insertShape`, `xlsWordArtTypes()` those of `insertWordArt`. Freeform outlines are read and formatted, but not created, and their points are not changed.
+- A `fill` is a `color`, a `gradient`, a `pattern` with `color` and `backColor`, or a `picture`; `opacity` and `visible` apply to each. Colours are `rgb`, or `index` for an entry of the workbook's palette.
+- Connection sites count counterclockwise from the top: four for rectangles, text boxes, pictures and diamonds, eight for ellipses. Sites of other outlines are unknown here (`connection-sites-unknown`). Connectors in a group, or turned ones, do not follow a moved shape.
+- Text that comes from a cell shows the value the cell has when the link is set, until Excel updates it. The link is a formula: it follows renamed sheets.
+- Excel 2007 and later store a second copy of a shape beside the records and prefer it. Formatting a shape here removes that copy, and with it effects that only those versions know, such as a glow.
+- Excel has not confirmed these edits yet. They follow the published format and the files Excel wrote for the tests.
 
 ## Charts
 
@@ -332,7 +386,7 @@ Kept are cells, formulas, cached results, styles, layout, page setup, names, not
 - Row heights are not fitted to new content.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables can only get another source; they keep their cached data until Excel refreshes them.
+- Form controls, embedded objects and VBA are preserved but not editable. Pivot tables can only get another source; they keep their cached data until Excel refreshes them.
 
 ## Compatibility APIs
 

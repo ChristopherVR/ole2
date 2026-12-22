@@ -27,7 +27,11 @@ import { storeWorkbookStream, workbookStream } from './legacy-excel-edit-contain
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
 import { addChartNode, chartSheetWriter, refreshCharts, XlsChartNode, type XlsChartInput } from './xls-charts.js';
-import { addPictureNode, XlsPictureNode, type XlsNewObjectInput } from './xls-objects.js';
+import { addPictureNode, XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsPictureInput } from './xls-objects.js';
+import {
+ addConnectorNode, addGroupNode, addShapeNode, addWordArtNode, XlsShapeNode,
+ type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewShapeInput, type XlsNewWordArtInput,
+} from './xls-shapes.js';
 
 export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsPivotTableInput } from './legacy-excel-pivots.js';
@@ -40,7 +44,11 @@ export {
  XlsChartNode, type XlsChartAxisPatch, type XlsChartDataInput, type XlsChartFillInput, type XlsChartFontPatch, type XlsChartLabelsInput, type XlsChartView3dPatch, type XlsErrorBarsInput, type XlsTrendlineInput, type XlsChartGroupPatch, type XlsChartInput, type XlsChartLineInput, type XlsChartMarkerInput,
  type XlsChartOptions, type XlsChartPointPatch, type XlsChartSeriesInput, type XlsChartSeriesPatch, type XlsChartTextInput, type XlsNewChartType,
 } from './xls-charts.js';
-export { XlsPictureNode, type XlsNewObjectInput, type XlsObjectInput } from './xls-objects.js';
+export { XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsObjectInput, type XlsPictureInput, type XlsPictureLooks } from './xls-objects.js';
+export {
+ XlsShapeNode, xlsShapeTypes, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewShapeInput, type XlsNewWordArtInput,
+ type XlsShapeFillInput, type XlsShapeFormatInput, type XlsShapeInput, type XlsShapeLineInput, type XlsShapeTextInput, type XlsWordArtInput,
+} from './xls-shapes.js';
 
 /** One cell of a `setCells` batch. `xf` defaults to the current or inherited format. */
 export type XlsCellInput = { row: number; col: number; xf?: number } & (
@@ -205,7 +213,17 @@ export class XlsSheetNode {
  removeConditionalFormat(index: number): void { this.document.editRules(this.index, 'conditionalFormats', editor => removeConditionalFormat(editor, this.index, index)); }
  get pictures(): readonly XlsPictureNode[] { return Object.freeze(this.document.sheetObjects(this.index).pictures.map(item => new XlsPictureNode(this.document, this, item.id))); }
  /** Adds a PNG, JPEG, BMP, EMF or placeable WMF image. Without a size it gets the image's own. */
- insertPicture(data: Uint8Array, position: XlsNewObjectInput): XlsPictureNode { return addPictureNode(this.document, this, data, position); }
+ insertPicture(image: XlsImageSource, position: XlsPictureInput & { row: number; col: number }): XlsPictureNode { return addPictureNode(this.document, this, image, position); }
+ /** Autoshapes, lines, connectors, text boxes, WordArt and groups, in drawing order. */
+ get shapes(): readonly XlsShapeNode[] { return Object.freeze(this.document.sheetObjects(this.index).shapes.map(item => new XlsShapeNode(this.document, this, item.id))); }
+ /** Adds a preset shape such as `rectangle`, or a `textBox`. `xlsShapeTypes()` lists the presets. */
+ insertShape(type: string, input: XlsNewShapeInput): XlsShapeNode { return addShapeNode(this.document, this, type, input); }
+ /** Adds text drawn as a picture. */
+ insertWordArt(text: string, input: XlsNewWordArtInput): XlsShapeNode { return addWordArtNode(this.document, this, text, input); }
+ /** Adds a line, or a connector whose ends can hold on to shapes. */
+ insertConnector(kind: XlsConnectorKind, from: XlsConnectorEnd, to: XlsConnectorEnd, input: XlsNewConnectorInput = {}): XlsShapeNode { return addConnectorNode(this.document, this, kind, from, to, input); }
+ /** Groups shapes, pictures and charts by object id. */
+ groupShapes(ids: readonly number[], name?: string): XlsShapeNode { return addGroupNode(this.document, this, ids, name); }
  /** Charts on this worksheet, or the one chart of a chart sheet. */
  get charts(): readonly XlsChartNode[] { return Object.freeze(this.document.sheetObjects(this.index).charts.map(item => new XlsChartNode(this.document, this, item.id))); }
  /** Adds a chart. Its references name their sheet, as in `Data!$B$2:$B$9`. */
@@ -217,10 +235,13 @@ export class XlsSheetNode {
  updatePivotTable(name: string, change: XlsPivotTableInput): void { this.document.updatePivotTable(this.index, name, change); }
 }
 
+/** Parts that one change of a drawing can touch: a member moves its group, a shape its connectors. */
+const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'unsupported')[] = ['pictures', 'charts', 'shapes', 'unsupported'];
+
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, moving, resizing and removing pictures', 'creating, changing, moving and removing charts', 'sources of pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Shapes other than pictures and charts are preserved but not editable', 'Pivot tables can only get another source; Excel refreshes them']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt', 'creating, changing, moving and removing charts', 'sources of pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'Form controls and embedded objects are preserved but not editable', 'Pivot tables can only get another source; Excel refreshes them']),
  });
 /** Excel document. BIFF8 files are editable, Excel 5.0/95 files only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
 export class XlsDocument extends Ole2DocumentBase {
@@ -253,10 +274,10 @@ export class XlsDocument extends Ole2DocumentBase {
   return structuredClone(cells[0]!);
  }
  /** @internal Drawing objects of a sheet, without copying its cells. */
- sheetObjects(sheetIndex: number): XlsReadonly<Pick<XlsSheet, 'pictures' | 'charts'>> {
+ sheetObjects(sheetIndex: number): XlsReadonly<Pick<XlsSheet, 'pictures' | 'charts' | 'shapes'>> {
   const sheet = this.#model.sheets[sheetIndex];
   if (!sheet) throw new UnsupportedOle2EditError('sheet-not-found');
-  return snapshot({ pictures: sheet.pictures, charts: sheet.charts });
+  return snapshot({ pictures: sheet.pictures, charts: sheet.charts, shapes: sheet.shapes });
  }
  /** @internal Values of a range by row, null where there is no cell. */
  rangeValues(sheetIndex: number, { firstRow, lastRow, firstCol, lastCol }: XlsRange): XlsCellValue[] {
@@ -487,8 +508,8 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['columns'] } }, false, editor => setColumns(editor, sheetIndex, firstCol, lastCol, copy)); });
  }
  /** @internal */
- editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats' | 'pictures' | 'charts', apply: (editor: XlsWorkbookEditor) => void, check: (sheet: XlsSheet) => boolean = () => true): void {
-  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: [part, 'unsupported'] } }, false, apply, next => check(next.sheets[sheetIndex]!)));
+ editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats' | 'pictures' | 'charts' | 'shapes', apply: (editor: XlsWorkbookEditor) => void, check: (sheet: XlsSheet) => boolean = () => true): void {
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: (OBJECTS as readonly string[]).includes(part) ? OBJECTS : [part, 'unsupported'] } }, false, apply, next => check(next.sheets[sheetIndex]!)));
  }
  /** @internal */
  renameSheet(sheetIndex: number, name: string): void {

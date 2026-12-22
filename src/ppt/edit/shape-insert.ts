@@ -177,12 +177,15 @@ const ELLIPSE_SITES = [
 /** Shapes with one site in the middle of each side, counted counterclockwise from the top. */
 const FOUR_SITES = new Set([1, 2, 4, 75, 109, 110, 116, 176, TEXT_BOX]);
 
+/** Number and positions of the connection sites of a shape type, as fractions of its frame; undefined when unknown. */
+export const connectionSites = (type: number): ReadonlyArray<readonly [number, number]> | undefined =>
+	type === 3 || type === 120 ? ELLIPSE_SITES : FOUR_SITES.has(type) ? RECTANGLE_SITES : undefined;
+
 /** Slide position of a connection site. */
 function sitePosition(sheet: PptNode, shapeId: number, site: number): { x: number; y: number } {
 	const found = findShape(sheet, shapeId);
 	const type = childOf(found.shape, OA.FSP)!.instance;
-	const sites: ReadonlyArray<readonly [number, number]> | undefined =
-		type === 3 || type === 120 ? ELLIPSE_SITES : FOUR_SITES.has(type) ? RECTANGLE_SITES : undefined;
+	const sites = connectionSites(type);
 	if (!sites || shapeFlags(found.shape) & FSP.group) refuse('Connection sites of this shape type are unknown; use a position instead');
 	const at = Number.isInteger(site) ? sites[site] : undefined;
 	if (!at) refuse('Shape has no such connection site');

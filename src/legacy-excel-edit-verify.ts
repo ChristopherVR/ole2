@@ -46,13 +46,17 @@ const PARTS: readonly SheetPart[] = [
 	'conditionalFormats',
 	'pictures',
 	'charts',
+	'shapes',
 	'tabColor',
 	'protection',
 	'pivotTables',
 	'unsupported',
 ];
 
-/** `JSON.stringify` filter for charts, whose references may name another sheet after an edit. */
+/** Drawing objects that can show or change cells. */
+const LINKED: readonly SheetPart[] = ['charts', 'shapes'];
+
+/** `JSON.stringify` filter for them, whose references may name another sheet after an edit. */
 const withoutFormulas = (key: string, value: unknown): unknown =>
 	key === 'formula' ? undefined : value;
 
@@ -148,7 +152,7 @@ export function unrelatedChange(
 				key === 'rows'
 					? rows(b.rows).filter((row) => !change.cells || known.has(row.row))
 					: b[key];
-			const text = key === 'charts' && change.formulas ? withoutFormulas : undefined;
+			const text = LINKED.includes(key) && change.formulas ? withoutFormulas : undefined;
 			if (JSON.stringify(left, text) !== JSON.stringify(right, text)) return `${key} of sheet ${index}`;
 		}
 		const left = untouched(a, index, change);

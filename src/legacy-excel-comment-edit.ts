@@ -109,7 +109,7 @@ function noteRecord(
 }
 
 /** `TXO` with its text and formatting runs in `CONTINUE` records. */
-function textRecords(head: Uint8Array, text: string, runs: readonly XlsTextRun[]): XlsRec[] {
+export function textRecords(head: Uint8Array, text: string, runs: readonly XlsTextRun[]): XlsRec[] {
 	const data = head.slice();
 	const view = viewOf(data);
 	view.setUint16(10, text.length, true);
@@ -429,7 +429,7 @@ function check(input: XlsCommentInput): CheckedComment {
 }
 
 /** Text and font runs over a base font. */
-function textRuns(
+export function textRuns(
 	editor: XlsWorkbookEditor,
 	base: number,
 	parts: CommentText,

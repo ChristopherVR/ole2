@@ -36,6 +36,7 @@ import {
 	parseTxoFormat,
 	parseTxoText,
 } from './legacy-excel-workbook-sheet-extras.js';
+import { SHAPES } from './legacy-excel-object-read.js';
 import { SheetRules } from './legacy-excel-workbook-rules.js';
 import { readTextRuns } from './legacy-excel-workbook-sst.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
@@ -78,6 +79,7 @@ export function parseSheet(
 		dataValidations: [],
 		conditionalFormats: [],
 		pictures: [],
+		shapes: [],
 		charts: [],
 		unsupported: [],
 	};
@@ -269,7 +271,7 @@ export function parseSheet(
 					lastObject.type !== 0x19 &&
 					!(lastObject.type === 0x14 && hasAutoFilter)
 				)
-					addUnique(sheet.unsupported, 'shapes and form controls');
+					addUnique(sheet.unsupported, SHAPES);
 				break;
 			}
 			case 0x01b6:

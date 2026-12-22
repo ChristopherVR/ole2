@@ -30,18 +30,16 @@ import { CH, chartRecords, node, parseChart, type ChartNode } from './legacy-exc
 import { art, XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { CHART_OBJECT, chartSubstream, isChart } from './legacy-excel-object-read.js';
 import {
+	DrawingEdit,
 	freeName,
 	objectRecord,
-	release,
-	removeObject,
 	setLabels,
 	type XlsObjectInput,
-} from './legacy-excel-picture-edit.js';
+} from './legacy-excel-object-edit.js';
 import { insertTab } from './legacy-excel-sheet-edit.js';
 import { ByteWriter, refuse, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
-import { atom, container, walk } from './ppt/edit/record-node.js';
-import { getProps } from './ppt/edit/shape-props.js';
+import { atom, container } from './ppt/edit/record-node.js';
 import { OA } from './ppt/record-types.js';
 
 /** A new chart. Only the type and at least one series are required. */
@@ -260,17 +258,9 @@ export function editChart(
 
 /** Remove a chart from a worksheet, with the shapes drawn inside it. */
 export function removeChart(editor: XlsWorkbookEditor, tab: number, id: number): void {
-	const shape = new XlsDrawing(editor.sheet(tab).records).find(id);
+	const edit = new DrawingEdit(editor, tab);
+	const shape = edit.drawing.find(id);
 	if (!shape || !isChart(shape)) refuse('chart-not-found');
-	const { root } = new XlsDrawing(chartSubstream(shape.host));
-	removeObject(editor, tab, id, isChart);
-	if (!root) return;
-	const group = new XlsDrawingGroup(editor.stream.globals);
-	const shapes = [...walk(root)].map((item) => item.node).filter((item) => item.type === OA.SpContainer);
-	group.forget(shapes.length);
-	const used = art(() =>
-		shapes.flatMap((item) => [260, 390, 453].flatMap((key) => getProps(item, key))),
-	);
-	for (const index of used) if (index > 0) release(editor, group, index);
-	group.write();
+	edit.remove(shape);
+	edit.finish();
 }

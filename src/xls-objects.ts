@@ -2,12 +2,16 @@
 import { SheetGrid, type XlsAnchor, type XlsBounds, type XlsPlacementInput } from './legacy-excel-anchor.js';
 import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { isPicture, pictureIndex, readStoredPicture, type XlsPicture, type XlsPictureFormat } from './legacy-excel-object-read.js';
-import { insertPicture, placeObject, removeObject, replacePicture, type XlsObjectInput } from './legacy-excel-picture-edit.js';
+import type { XlsObjectInput } from './legacy-excel-object-edit.js';
+import { adjustPicture, insertPicture, replacePicture, type XlsImageSource, type XlsPictureInput, type XlsPictureLooks } from './legacy-excel-picture-edit.js';
+import { moveObject, removeObject } from './legacy-excel-shape-edit.js';
+import { frameOf } from './legacy-excel-shape-frame.js';
 import { parseXlsStream, type XlsStreamModel } from './legacy-excel-stream-model.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
 
-export type { XlsObjectInput } from './legacy-excel-picture-edit.js';
+export type { XlsObjectInput } from './legacy-excel-object-edit.js';
+export type { XlsImageSource, XlsPictureInput, XlsPictureLooks } from './legacy-excel-picture-edit.js';
 
 /** Position, size and labels of a new object. The cell of its top left corner is required. */
 export type XlsNewObjectInput = XlsObjectInput & { row: number; col: number };
@@ -28,6 +32,16 @@ export function streamOf(document: XlsDocument): XlsStreamModel {
 export function recordsOf(stream: XlsStreamModel, tab: number) {
 	const bound = stream.globals.filter((record) => record.op === 0x0085)[tab];
 	return stream.bounds.get(bound!)!.records;
+}
+
+/** Position and size of a drawing object in points, before it is turned. */
+export function boundsOf(document: XlsDocument, sheet: XlsSheetNode, id: number): XlsBounds | undefined {
+	const stream = streamOf(document), records = recordsOf(stream, sheet.index);
+	const shape = new XlsDrawing(records).find(id);
+	const frame = shape && frameOf(shape, new SheetGrid(stream.globals, records));
+	if (!frame) return undefined;
+	const { left, top, width, height } = frame;
+	return { left, top, width, height };
 }
 
 /** Detach a caller's input: it could change or run code while an edit is applied. */
@@ -63,12 +77,7 @@ export class XlsPictureNode {
 	/** The cells the picture reaches from and to. */
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
 	/** Position and size in points, for the column widths Excel uses at 96 dpi. */
-	get bounds(): XlsBounds | undefined {
-		const { anchor } = this.snapshot;
-		if (!anchor) return undefined;
-		const stream = streamOf(this.#document);
-		return new SheetGrid(stream.globals, recordsOf(stream, this.#sheet.index)).bounds(anchor as XlsAnchor);
-	}
+	get bounds(): XlsBounds | undefined { void this.snapshot; return boundsOf(this.#document, this.#sheet, this.id); }
 	/** The image file as stored; undefined for a linked picture. */
 	get data(): Uint8Array | undefined {
 		if (!this.snapshot.format) return undefined;
@@ -79,11 +88,16 @@ export class XlsPictureNode {
 	/** Moves, resizes or relabels the picture. What `input` leaves out stays. */
 	place(input: XlsObjectInput): void {
 		const own = detach(input), tab = this.#sheet.index;
-		this.#document.editRules(tab, 'pictures', (editor) => placeObject(editor, tab, this.id, own, isPicture));
+		this.#document.editRules(tab, 'pictures', (editor) => moveObject(editor, tab, this.id, own, isPicture));
 	}
-	/** Shows another PNG, JPEG, BMP, EMF or placeable WMF image at the same position and size. */
-	replace(data: Uint8Array): void {
-		const tab = this.#sheet.index;
+	/** Changes cropping, rotation, flips, brightness, contrast, colours or outline. */
+	adjust(looks: XlsPictureLooks): void {
+		const own = structuredClone(looks), tab = this.#sheet.index;
+		this.#document.editRules(tab, 'pictures', (editor) => adjustPicture(editor, tab, this.id, own));
+	}
+	/** Shows another PNG, JPEG, BMP, EMF or placeable WMF image, or a linked file, at the same position and size. */
+	replace(source: XlsImageSource): void {
+		const data = source instanceof Uint8Array ? source : { ...source }, tab = this.#sheet.index;
 		this.#document.editRules(tab, 'pictures', (editor) => replacePicture(editor, tab, this.id, data));
 	}
 	remove(): void {
@@ -93,8 +107,8 @@ export class XlsPictureNode {
 }
 
 /** Used by `XlsSheetNode.insertPicture`. */
-export function addPictureNode(document: XlsDocument, sheet: XlsSheetNode, data: Uint8Array, input: XlsNewObjectInput): XlsPictureNode {
-	const own = detach(input), tab = sheet.index;
+export function addPictureNode(document: XlsDocument, sheet: XlsSheetNode, source: XlsImageSource, input: XlsPictureInput & { row: number; col: number }): XlsPictureNode {
+	const own = structuredClone(input), data = source instanceof Uint8Array ? source : { ...source }, tab = sheet.index;
 	let id = 0;
 	document.editRules(tab, 'pictures', (editor) => { id = insertPicture(editor, tab, data, own); });
 	return new XlsPictureNode(document, sheet, id);

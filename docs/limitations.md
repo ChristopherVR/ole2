@@ -53,9 +53,9 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - The border, shape, pattern fills and transparency of comment boxes are preserved but cannot be set.
 - Data validation and conditional format formulas cannot refer to other sheets. New rules cannot be named presets of Excel 2007 such as "above average"; write them as `expression` rules. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
 - The definition of pivot tables is read, and `updatePivotTable` changes their source range and whether Excel refreshes them on opening. Their fields, filters and formats are preserved but cannot be changed, and their cells are not recalculated until Excel refreshes them.
-- Shapes other than pictures and charts, and VBA, are listed as unsupported rather than decoded, and are preserved.
+- Form controls and embedded objects are listed as unsupported rather than decoded, and are preserved, as is VBA.
 - Charts: shapes inside a chart are named in `chart.unsupported` and preserved. Bar, bubble, surface and 3-D charts cannot be combined with other types, and the series of pivot charts cannot be changed.
-- Pictures in a group can be read and replaced, but not moved or removed on their own. Embedded objects, linked images and the cropping, rotation and colour effects of pictures cannot be created or changed. Picture sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
+- Freeform shapes can be read, formatted, moved and removed, but not drawn. Embedded objects and form controls cannot be created or changed. Formatting a shape drops the effects that only Excel 2007 and later know. Picture and shape sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
 - `createXls` always starts from Arial 10 and the standard palette; the default font of a new workbook cannot be chosen.
 
 ## PowerPoint (PPT)

@@ -32,6 +32,20 @@ import { XlsReadError, type XlsSheet, type XlsWorkbook } from './legacy-excel-wo
 export * from './legacy-excel-workbook-types.js';
 export type { XlsPicture, XlsPictureFormat } from './legacy-excel-object-read.js';
 export type {
+	XlsConnection,
+	XlsGradientStop,
+	XlsLineDash,
+	XlsLineEnd,
+	XlsPatternName,
+	XlsShape,
+	XlsShapeFill,
+	XlsShapeGradient,
+	XlsShapeKind,
+	XlsShapeLine,
+	XlsShapeText,
+	XlsWordArtText,
+} from './legacy-excel-shape-read.js';
+export type {
 	XlsAxisLabels,
 	XlsAxisTicks,
 	XlsChart,

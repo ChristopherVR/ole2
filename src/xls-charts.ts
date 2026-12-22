@@ -35,12 +35,13 @@ import type {
 	XlsChartType,
 	XlsLegendPosition,
 } from './legacy-excel-chart-read.js';
-import { SheetGrid, type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
+import { type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
 import { isChart } from './legacy-excel-object-read.js';
-import { placeObject, type XlsObjectInput } from './legacy-excel-picture-edit.js';
+import type { XlsObjectInput } from './legacy-excel-object-edit.js';
+import { moveObject } from './legacy-excel-shape-edit.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
-import { detach, recordsOf, streamOf, type XlsNewObjectInput } from './xls-objects.js';
+import { boundsOf, detach, type XlsNewObjectInput } from './xls-objects.js';
 
 export type {
 	XlsChartAxisPatch,
@@ -103,13 +104,8 @@ export class XlsChartNode {
 	/** Parts of the chart this package keeps but does not describe. */
 	get unsupported(): readonly string[] { return this.snapshot.unsupported; }
 	get anchor(): XlsReadonly<XlsAnchor> | undefined { return this.snapshot.anchor; }
-	/** Position and size in points; undefined for a chart sheet and for a chart in a group. */
-	get bounds(): XlsBounds | undefined {
-		const { anchor } = this.snapshot;
-		if (!anchor) return undefined;
-		const stream = streamOf(this.#document);
-		return new SheetGrid(stream.globals, recordsOf(stream, this.#sheet.index)).bounds(anchor as XlsAnchor);
-	}
+	/** Position and size in points; undefined for a chart sheet. */
+	get bounds(): XlsBounds | undefined { void this.snapshot; return this.id ? boundsOf(this.#document, this.#sheet, this.id) : undefined; }
 	/** Sets the title, from text or a cell. `null` removes it. */
 	setTitle(title: XlsChartTextInput | null): void { const own = structuredClone(title); this.#edit((chart) => chart.setTitle(own)); }
 	/** Shows the legend on one side of the chart. `null` removes it. */
@@ -158,7 +154,7 @@ export class XlsChartNode {
 	place(input: XlsObjectInput): void {
 		const own = detach(input), tab = this.#sheet.index;
 		if (!this.id) throw new UnsupportedOle2EditError('chart-sheet-has-no-position');
-		this.#document.editRules(tab, 'charts', (editor) => placeObject(editor, tab, this.id, own, isChart));
+		this.#document.editRules(tab, 'charts', (editor) => moveObject(editor, tab, this.id, own, isChart));
 	}
 	/** Removes a chart from its worksheet. A chart sheet is removed as a sheet. */
 	remove(): void {
