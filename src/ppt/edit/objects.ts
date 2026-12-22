@@ -14,6 +14,7 @@ import { UnsupportedOle2EditError } from '../../ole2-document-base.js';
 import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { buildOle10Native, buildPackageStorage } from '../writer/ole-writer.js';
+import { changeControl, controlClass, controlType, drawControl, isControlType, newControl, readControl, type PptControl, type PptControlChange } from './form-controls.js';
 import { externalObjects, insertClientRecord, clientData, newExternalId } from './links.js';
 import { LINK_CLASS, readLinkPath, writeLinkPath } from './ole-links.js';
 import { LIST_MASTERS, LIST_NOTES, LIST_SLIDES, listEntries } from './outline.js';
@@ -48,6 +49,7 @@ const RT_SOUND_DATA = 0x07e7;
 const PICTURE_ID = 267;
 const OLE_SHAPE = 0x10;
 const PICTURE_FRAME = 75;
+const HOST_CONTROL = 201;
 const MAX_STORAGE = 256 * 1024 * 1024;
 const NATIVE = '\u0001Ole10Native';
 const PACKAGE = 'Package';
@@ -560,7 +562,7 @@ export function addObject(session: EditSession, sheetId: number, options: NewObj
 		const known = OFFICE.find(({ progId }) => progId === EXTENSIONS[/\.(\w+)$/.exec(path)?.[1]?.toLowerCase() ?? '']);
 		const { progId, name, clsid } = known ?? { progId: PACKAGE, name: PACKAGE, clsid: PACKAGE_CLASS };
 		const storage = new Uint8Array(buildOle2(new Map([[LINK, writeLinkPath(path, { clsid, automatic: options.autoUpdate })]]), LINK_CLASS));
-		return showObject(session, sheetId, options, storage, { menu: known ? name.replace(/^Microsoft \w+ /, '') : 'Packager Shell Object', progId, name }, true);
+		return showObject(session, sheetId, options, storage, 'linked', { menu: known ? name.replace(/^Microsoft \w+ /, '') : 'Packager Shell Object', progId, name });
 	}
 	if (!(options.data instanceof Uint8Array) || !options.data.length) refuse('Embedded object needs a nonempty file');
 	const data = new Uint8Array(options.data);
@@ -593,26 +595,35 @@ export function addObject(session: EditSession, sheetId: number, options: NewObj
 		storage = buildPackageStorage(file, file, data);
 		labels = { menu: 'Packager Shell Object', progId: PACKAGE, name: PACKAGE };
 	}
-	return showObject(session, sheetId, options, storage, labels, false);
+	return showObject(session, sheetId, options, storage, 'embedded', labels);
 }
 interface Labels {
 	menu: string;
 	progId: string;
 	name: string;
 }
-function showObject(session: EditSession, sheetId: number, options: NewObject, storage: Uint8Array, labels: Labels, linked: boolean): number {
+/** What the new object is to the presentation; the first record of its container depends on it. */
+function objectHeader(session: EditSession, sheetId: number, kind: 'embedded' | 'linked' | 'control', autoUpdate = false): PptNode {
+	if (kind === 'embedded') return atom(RT.ExternalOleEmbedAtom, new ByteWriter().u32(0).u8(1).u8(0).u8(0).u8(0).toBytes());
+	if (kind === 'linked') return atom(RT_LINK, new ByteWriter().u32(0).u32(autoUpdate ? 1 : 3).u32(0).toBytes());
+	const slide = listEntries(session.document, LIST_SLIDES).find((entry) => entry.persistId === sheetId) ?? refuse('Controls can only be added to slides');
+	return atom(RT_CONTROL, new ByteWriter().u32(slide.id).toBytes());
+}
+const OBJECT_TYPE = { embedded: 0, linked: 1, control: 2 } as const;
+type Shown = Pick<NewObject, 'preview' | 'icon' | 'bounds' | 'name'> & Partial<Pick<NewObject, 'chart' | 'autoUpdate'>>;
+function showObject(session: EditSession, sheetId: number, options: Shown, storage: Uint8Array, kind: 'embedded' | 'linked' | 'control', labels: Labels): number {
 	const document = session.editDocument();
 	const stored = session.create(atom(RT.ExternalOleObjectStg, storage));
 	const id = newExternalId(document);
 	const string = (instance: number, value: string): PptNode => atom(RT.CString, new ByteWriter().utf16(value).toBytes(), instance);
 	externalObjects(document).children!.push(
-		container(linked ? TYPES.linked : RT.ExternalOleEmbed, [
-			linked ? atom(RT_LINK, new ByteWriter().u32(0).u32(options.autoUpdate ? 1 : 3).u32(0).toBytes()) : atom(RT.ExternalOleEmbedAtom, new ByteWriter().u32(0).u8(1).u8(0).u8(0).u8(0).toBytes()),
+		container(TYPES[kind], [
+			objectHeader(session, sheetId, kind, options.autoUpdate),
 			atom(
 				RT.ExternalOleObjectAtom,
 				new ByteWriter()
 					.u32(options.icon ? 4 : 1)
-					.u32(linked ? 1 : 0)
+					.u32(OBJECT_TYPE[kind])
 					.u32(id)
 					.u32(options.chart ? 14 : labels.progId.startsWith('Excel') ? 3 : labels.progId.startsWith('Word') ? 2 : 0)
 					.u32(stored)
@@ -628,7 +639,7 @@ function showObject(session: EditSession, sheetId: number, options: NewObject, s
 	);
 	const picture = addStoredPicture(session, options.preview);
 	const { id: shapeId, shape } = insertShape(session, sheetId, {
-		type: PICTURE_FRAME,
+		type: kind === 'control' ? HOST_CONTROL : PICTURE_FRAME,
 		flags: OLE_SHAPE,
 		bounds: options.bounds,
 		name: options.name ?? 'Object ',
@@ -643,4 +654,46 @@ function showObject(session: EditSession, sheetId: number, options: NewObject, s
 	});
 	insertClientRecord(clientData(shape), atom(RT.ExternalObjectRefAtom, new ByteWriter().u32(id).toBytes()));
 	return shapeId;
+}
+
+const CONTENTS = 'contents';
+function controlOf(session: EditSession, object: PptNode): { type: PptControl['type']; file: CfbDocument; data: Uint8Array } | undefined {
+	const type = kindOf(object) === 'control' ? controlType(describeClass(object).progId) : undefined;
+	const storage = type && readStorage(session, object);
+	const file = storage && open(storage);
+	const data = file && streamOf(file, CONTENTS);
+	return type && file && data && { type, file, data };
+}
+/** State of a control of Microsoft Forms; undefined for other objects. */
+export function readFormControl(session: EditSession, object: PptNode): PptControl | undefined {
+	const found = controlOf(session, object);
+	return found && readControl(found.type, found.data);
+}
+/** Change a control and give the new state. */
+export function editFormControl(session: EditSession, shape: PptNode, change: PptControlChange): PptControl {
+	const object = objectOf(session.editDocument(), shape);
+	const { type, file, data } = (object && controlOf(session, object)) ?? refuse('Shape is not a control of Microsoft Forms');
+	const next = changeControl(type, data, change);
+	file.stream([CONTENTS]).bytes = next;
+	writeStorage(session, object!, file.serialize());
+	return readControl(type, next);
+}
+export function addFormControl(session: EditSession, sheetId: number, type: string, change: PptControlChange, options: { bounds: Rect; name: string | undefined; preview: Uint8Array | undefined }): number {
+	if (!isControlType(type)) refuse(`Unknown control type ${String(type)}`);
+	const { width, height } = options.bounds;
+	const { name, clsid } = controlClass(type);
+	const label = `Microsoft Forms 2.0 ${name}`;
+	const progId = `Forms.${name}.1`;
+	const data = newControl(type, width, height, change);
+	const storage = new Uint8Array(
+		buildOle2(
+			new Map([
+				['\u0001CompObj', compObj(guid(clsid), label, progId)],
+				[CONTENTS, data],
+			]),
+			guid(clsid),
+		),
+	);
+	const preview = options.preview ?? drawControl(readControl(type, data), width / 8, height / 8);
+	return showObject(session, sheetId, { ...options, name: options.name ?? `${name} `, preview, icon: false }, storage, 'control', { menu: name, progId, name: label });
 }

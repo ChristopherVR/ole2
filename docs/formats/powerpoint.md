@@ -114,7 +114,7 @@ slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: {
 ```
 
 - `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, BMP, EMF, placeable WMF) and `slide.addConnector`.
-- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. Outlines with arcs or computed points read as undefined.
+- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, with arcs as curves, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. Outlines with arcs or computed points read as undefined.
 - `slide.addWordArt` takes a style from `pptWordArtStyles()`; `shape.wordArt` and `shape.setWordArt(change)` cover text, style, font, size, bold, italic, alignment and letter spacing. WordArt of PowerPoint 2007 and later is ordinary text with effects and is not listed here.
 - `shape.connectionSites` lists where connectors can be attached, in the order of the `site` numbers. On most shapes they count counterclockwise from the top. They follow the adjustments of the shape; a few adjusted shapes, such as arcs, need a position instead.
 - `slide.group(shapes, name)` and `group.ungroup()` keep every member where it is on the slide.
@@ -139,6 +139,7 @@ agenda.addComment({ author: 'Ann Example', text: 'Add the date', x: 320, y: 160 
 - `document.addSlide` makes a blank slide, or one with the empty placeholders of a `layout` from `pptSlideLayouts()`. They take their place and look from the master. `slide.layout` reads the stored name; PowerPoint 2007 and later store every slide as `blank`.
 - `document.customShows`, `setCustomShow(name, slides)` and `removeCustomShow(name)` cover custom shows.
 - `slide.comments`, `addComment`, `setComment` and `removeComment` cover the review comments of PowerPoint 2002 and 2003. PowerPoint 365 shows them, but leaves out its own newer comments when it saves a PPT file.
+- `master.duplicate()` adds a copy of a main master, `slide.masterId = master.masterId` moves a slide to it, and `master.delete()` removes one that no slide follows, with the layouts newer PowerPoint versions store beside it.
 - `slide.moveTo(index)`, `slide.delete()`, `slide.duplicate(index?)`, `document.addSlide({ index, masterId, layout })`, `slide.createNotes(text)`.
 - `document.masters` lists main, title, notes and handout masters with their texts, shapes and colour scheme.
 - `document.pictures` lists stored pictures with their format, bytes and number of uses. `picture.replace(bytes)` changes every use; `shape.replacePicture(bytes)` changes one. PNG, JPEG, BMP, EMF and placeable WMF are accepted.
@@ -202,6 +203,7 @@ document.addSlide();
 - `object.replace(data, { name, preview })` needs a file of the same kind. PowerPoint shows the preview picture until someone opens the object, so pass a new `preview` when the look changes. `shape.replacePicture(data)` changes the preview alone.
 - `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
 - `slide.addObject({ path, preview, bounds })` links to a file instead. `object.path` reads and changes where a linked object, sound or movie points; a link to part of a file, such as a cell range, cannot be moved. With `autoUpdate: true` PowerPoint refreshes the picture when it opens the presentation, and may resize the shape.
+- `slide.addControl({ type: 'checkBox', caption: 'Done', checked: true, bounds })` adds an ActiveX control of Microsoft Forms; `pptControlTypes()` lists the types. `object.control` reads what a control holds (caption, text, state, limits, colours) and `object.setControl(change)` changes it. Other kinds of control can only be moved, copied and deleted. When PowerPoint saves a file with new controls it adds a macro project and may add a digit to their names.
 - An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. It can be moved or deleted after dropping the copy, but its data is not exposed.
 
 ## Charts

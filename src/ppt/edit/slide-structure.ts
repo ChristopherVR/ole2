@@ -93,7 +93,7 @@ export function deleteSlide(session: EditSession, persistId: number): void {
 	const last = viewOf(session.pkg.stream).getUint32(session.pkg.editOffset + 8, true);
 	if (last === entry.id) session.lastSlideId = left[0]?.id ?? 0;
 }
-function dropSheet(session: EditSession, document: PptNode, entry: ListEntry): void {
+export function dropSheet(session: EditSession, document: PptNode, entry: ListEntry): void {
 	const sheet = session.read(entry.persistId);
 	releasePictures(document, allShapes(drawingOf(sheet)));
 	forgetDrawing(document, sheet);
@@ -106,7 +106,7 @@ function dropSheet(session: EditSession, document: PptNode, entry: ListEntry): v
 }
 
 /** Copy a sheet's tree, for the slide `slideId`, with identifiers of its own. */
-function cloneSheet(session: EditSession, document: PptNode, source: PptNode, slideId: number): PptNode {
+export function cloneSheet(session: EditSession, document: PptNode, source: PptNode, slideId: number): PptNode {
 	const copy = cloneNode(source);
 	copyObjects(session, allShapes(drawingOf(copy)), slideId);
 	const ids = renumberDrawing(document, copy);

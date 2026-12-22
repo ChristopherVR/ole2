@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createPpt, parsePpt, pptSlideLayouts, type PptCommentOptions } from '../src/index.js';
+import { CfbDocument } from '../src/cfb-document.js';
+import { createPpt, parsePpt, pptControlTypes, pptSlideLayouts, type PptCommentOptions, type PptControlChange } from '../src/index.js';
 import { PptPackage } from '../src/ppt/edit/persist-package.js';
 import { childOf, patched, viewOf, walk, type PptNode } from '../src/ppt/edit/record-node.js';
 import { EditSession } from '../src/ppt/edit/session.js';
@@ -29,9 +30,49 @@ describe('PPT slide layouts', () => {
 		expect([first!.x, first!.y, second!.x + second!.width]).toEqual([body!.x, body!.y, body!.x + body!.width]);
 		expect(first!.x + first!.width).toBeLessThan(second!.x);
 		head!.text = 'Heading';
-		const sizeOf = (slides: typeof document.slides, index: number) => slides[index]!.shapes[0]!.texts[0]!.characterFormatAt(0).effective.fontSizePt;
+		const sizeOf = (slides: typeof document.slides, index: number) => slides[index]!.shapes[0]!.texts[0]!.characterFormatAt(0).effective.fontSizePoints;
+		expect(sizeOf(document.slides, 0)).toBeGreaterThan(0);
 		expect(sizeOf(reopen(document).slides, 1)).toBe(sizeOf(document.slides, 0));
 		expectRefusal(document, () => document.addSlide({ layout: 'toString' as never }), /Unknown slide layout/);
+	});
+});
+
+describe('PPT masters', () => {
+	it('copies masters, moves slides between them and deletes unused ones', () => {
+		const document = createPpt();
+		const slide = document.addSlide({ layout: 'titleAndText' });
+		const [title, body] = slide.shapes;
+		title!.text = 'Title';
+		body!.bounds = { ...body!.bounds!, y: 1700 };
+		const master = document.masters[0]!.duplicate();
+		expect(master.masterId).toBe(document.masters[0]!.masterId + 1);
+		const place = { x: 1200, y: 900, width: 2000, height: 500 };
+		master.shapes[0]!.bounds = place;
+		master.formatTextStyle('title', 0, { character: { fontSizePoints: 21 } });
+		const sizes = () => reopen(document).slides.map((item) => item.shapes[0]!.texts[0]!.characterFormatAt(0).effective.fontSizePoints);
+		const before = sizes()[0]!;
+		slide.duplicate().masterId = master.masterId;
+		expect(before).not.toBe(21);
+		expect(sizes()).toEqual([before, 21]);
+		// The title was where its master put it; the text had been moved.
+		const moved = reopen(document).slides[1]!;
+		expect([moved.shapes[0]!.bounds, moved.shapes[1]!.bounds]).toEqual([place, body!.bounds]);
+		expectRefusal(document, () => master.delete(), /followed by a slide/);
+		document.slides[1]!.delete();
+		master.delete();
+		expect(reopen(document).masters).toHaveLength(1);
+		expectRefusal(document, () => document.masters[0]!.delete(), /followed by|needs a main master/);
+		expectRefusal(document, () => (slide.masterId = 5), /not part of the presentation/);
+	});
+	it('works on masters saved by PowerPoint', () => {
+		const document = parsePpt(new Uint8Array(readFileSync(new URL('./fixtures/ppt/controls.ppt', import.meta.url))));
+		const count = document.masters.length;
+		const copy = document.masters.find((master) => master.masterId === document.slides[0]!.masterId)!.duplicate();
+		document.slides[0]!.masterId = copy.masterId;
+		expect(reopen(document).masters).toHaveLength(count + 1);
+		// The first master goes with the layouts that belong to it.
+		document.masters[0]!.delete();
+		expect(reopen(document).masters.map((master) => master.masterId)).toEqual([copy.masterId]);
 	});
 });
 
@@ -140,5 +181,79 @@ describe('PPT slides with controls and linked objects', () => {
 		const document = parsePpt(session.commit(pkg.baseline));
 		const copy = document.slides[0]!.duplicate();
 		expect(nodesOf(document.serialize(), 0x0fd1).map((node) => viewOf(node.data!).getUint32(0, true))).toEqual([256, copy.slideId]);
+	});
+});
+
+describe('PPT form controls', () => {
+	const native = () => parsePpt(new Uint8Array(readFileSync(new URL('./fixtures/ppt/controls.ppt', import.meta.url))));
+	it('reads and changes controls saved by PowerPoint', () => {
+		const document = native();
+		const [button, box] = document.slides[0]!.objects;
+		expect([button!.control, box!.control]).toEqual([
+			{ type: 'commandButton', caption: 'CommandButton1', enabled: true, locked: false },
+			{ type: 'textBox', text: '', enabled: true, locked: false, multiLine: false },
+		]);
+		const before = button!.shape.pictureIndex;
+		button!.setControl({ caption: 'Ωk', textColor: '102030', enabled: false });
+		box!.setControl({ text: 'one\r\ntwo', multiLine: true, maxLength: 20 });
+		const reopened = parsePpt(document.serialize({ password: 'secret' }), { password: 'secret' });
+		const saved = reopened.slides[0]!.objects;
+		expect(saved.map((object) => object.control)).toEqual([
+			{ type: 'commandButton', caption: 'Ωk', textColor: '102030', enabled: false, locked: false },
+			{ type: 'textBox', text: 'one\r\ntwo', enabled: true, locked: false, multiLine: true, maxLength: 20 },
+		]);
+		const index = saved[0]!.shape.pictureIndex!;
+		expect(index).not.toBe(before);
+		expect(reopened.pictures[index - 1]!.image?.format).toBe('emf');
+	}, 30_000);
+	it('adds every type with every property it has', () => {
+		const all: PptControlChange = { caption: 'Zoë & Ω', text: 'Hello', checked: true, min: -2, max: 50, value: 7, enabled: false, locked: true, multiLine: true, maxLength: 12, groupName: 'grp', textColor: 'FF0000', fillColor: 'DDFFDD' };
+		const own: Record<string, string> = {
+			commandButton: 'caption enabled locked textColor fillColor',
+			label: 'caption enabled textColor fillColor',
+			textBox: 'text enabled locked multiLine maxLength textColor fillColor',
+			checkBox: 'caption checked enabled locked groupName textColor fillColor',
+			optionButton: 'caption checked enabled locked groupName textColor fillColor',
+			toggleButton: 'caption checked enabled locked textColor fillColor',
+			comboBox: 'text enabled locked maxLength textColor fillColor',
+			listBox: 'enabled locked textColor fillColor',
+			spinButton: 'min max value enabled textColor fillColor',
+			scrollBar: 'min max value enabled textColor fillColor',
+			image: 'enabled fillColor',
+		};
+		expect(pptControlTypes()).toEqual(Object.keys(own));
+		const document = createPpt();
+		const slide = document.addSlide();
+		const expected = pptControlTypes().map((type) => {
+			const change = Object.fromEntries(own[type]!.split(' ').map((name) => [name, all[name as keyof PptControlChange]]));
+			slide.addControl({ type, name: type, bounds, ...change });
+			return { type, ...change };
+		});
+		const saved = reopen(document).slides[0]!;
+		expect(saved.objects.map((object) => object.control)).toEqual(expected);
+		expect(saved.shapes.map((shape) => shape.name)).toEqual(pptControlTypes());
+		// PowerPoint rejects a disabled spin button or scroll bar whose arrows are still on.
+		const spin = saved.objects[8]!;
+		const contents = () => Buffer.from(new CfbDocument(spin.file!.data).stream(['contents']).bytes).toString('hex');
+		const disabled = contents();
+		spin.setControl({ enabled: true });
+		spin.setControl({ enabled: false });
+		expect(contents()).toBe(disabled);
+		expect(disabled).toContain('0000000000000000ffffffff');
+	});
+	it('refuses what a control cannot hold', () => {
+		const document = native();
+		const slide = document.slides[0]!;
+		const [button, box] = slide.objects;
+		expectRefusal(document, () => button!.setControl({ text: 'x' }), /has no text/);
+		expectRefusal(document, () => box!.setControl({ text: 'long', maxLength: 2 }), /longer than maxLength/);
+		expectRefusal(document, () => button!.setControl({ caption: 'a\u0000' }), /control characters/);
+		expectRefusal(document, () => button!.setControl({ fillColor: 'red' }), /RRGGBB/);
+		expectRefusal(document, () => slide.addControl({ type: 'spinButton', bounds, value: 200 }), /between min and max/);
+		expectRefusal(document, () => slide.addControl({ type: 'toString' as never, bounds }), /Unknown control type/);
+		const plain = createPpt();
+		plain.addSlide().addObject({ path: 'a.txt', preview: encodePng(2, 2, new Uint8Array(16)), bounds });
+		expect(plain.slides[0]!.objects[0]!.control).toBeUndefined();
+		expectRefusal(plain, () => plain.slides[0]!.objects[0]!.setControl({ caption: 'x' }), /not a control/);
 	});
 });
