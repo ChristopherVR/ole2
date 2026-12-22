@@ -43,12 +43,14 @@ describe('new documents', () => {
 			['xls', root.createXls()],
 			['ppt', root.createPpt()],
 			['pub', root.createPub()],
+			['vsd', root.createVsd()],
 		] as const) {
 			expect(document.kind).toBe(kind);
 			expect(document.dirty).toBe(false);
 			expect(root.parseOle2(document.serialize()).kind).toBe(kind);
 		}
 		expect(typeof root.upgradePublisher98).toBe('function');
+		expect(typeof root.upgradeVsd).toBe('function');
 	});
 });
 

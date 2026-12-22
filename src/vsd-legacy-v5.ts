@@ -29,7 +29,7 @@ const same = (count: number, rest = 0): Layout => ({
 
 const LAYOUTS: Readonly<Record<number, Layout>> = {
 	0x82: { steps: ['v', 'v', 2], mask: [1, 1] },
-	0x84: { steps: [13, '0000'], mask: [0, 1] },
+	0x84: { steps: [12], mask: [1, 4] },
 	// Line: weight, colour, pattern, rounding, arrows.
 	0x85: { steps: [10, ZERO(4), 14, '0000'], mask: [1, 4] },
 	0x86: { steps: [1, ZERO(4), 1, ZERO(4), 2, ZERO(4), 1, ZERO(4), 1], mask: [1, 2] },
@@ -42,8 +42,8 @@ const LAYOUTS: Readonly<Record<number, Layout>> = {
 	0x8a: same(2),
 	0x8b: same(2),
 	0x8c: same(3),
-	0x92: { steps: [98, ZERO(28)], mask: [4, 4] },
-	0x93: { steps: [3, '00', 1], mask: [0, 1] },
+	0x92: { steps: [98, ZERO(26)], mask: [4, 6] },
+	0x93: { steps: [3, '00'], mask: [1, 2] },
 	0x94: { steps: ['u', 3, ZERO(4), 15, ZERO(4)], mask: [2, 4] },
 	0x95: { steps: ['u', 55, '00feffffff', ZERO(4)], mask: [1, 4] },
 	0x99: { steps: [18, ZERO(20), 'feffffff', '0000'], mask: [1, 3] },
@@ -97,14 +97,19 @@ function plainOperand(code: number): number | undefined {
 	return code === 0x61 ? 1 : code === 0x62 ? 2 : undefined;
 }
 
-/** Operands that were widened: `u` and numbers as in a step, `r` a number with a kind on top. */
-const OPERANDS: Readonly<Record<number, readonly (number | 'u' | 'r')[]>> = {
+/** Operands that were widened: `u` and numbers as in a step, `r` a number with a kind on top, and
+ * `b` a count in one byte. */
+const OPERANDS: Readonly<Record<number, readonly (number | 'u' | 'r' | 'b')[]>> = {
 	0x70: ['u', 'u', 3],
 	0x72: ['u', 3],
 	0x74: ['r', 'u'],
 	0x75: ['r'],
 	0x7a: ['r'],
+	0x7b: ['b', 'r'],
 	0x80: ['r'],
+	0x81: ['b', 'r'],
+	0x91: ['b'],
+	0x92: ['b'],
 };
 const isJump = (code: number): boolean => code >= 0xa0 && code <= 0xa3;
 
@@ -127,9 +132,10 @@ export function widenVsd5Formula(formula: Uint8Array): Uint8Array {
 			pieces.push(formula.subarray(at + 1, end));
 		} else if (operands || isJump(code)) {
 			for (const operand of operands ?? (['u'] as const)) {
-				const size = typeof operand === 'number' ? operand : 2;
+				const size = typeof operand === 'number' ? operand : operand === 'b' ? 1 : 2;
 				if (end + size >= formula.length) fail();
 				if (typeof operand === 'number') pieces.push(formula.subarray(end, end + size));
+				else if (operand === 'b') pieces.push(wide(formula[end]!, false));
 				else {
 					const value = view.getUint16(end, true);
 					const number = operand === 'r' ? (value & 0xfff) + (value >>> 12) * 2 ** 28 : value;
@@ -196,12 +202,12 @@ function widenBlocks(data: Uint8Array, start: number, marks?: Uint8Array): Uint8
 		let next: Uint8Array;
 		if (kind === 2) next = formulaOf(body);
 		else if (kind === 3) {
-			// Sheet, row, section and cell of each formula that uses this cell.
+			// Sheet, row, section and cell of each formula that uses this cell. An unused entry has none.
 			const entries: Uint8Array[] = [];
 			for (let i = 0; i + 6 <= body.length; i += 6) {
 				entries.push(
-					wide(viewOf(body).getUint16(i, true), false),
-					wide(viewOf(body).getUint16(i + 2, true), false),
+					wide(viewOf(body).getUint16(i, true), true),
+					wide(viewOf(body).getUint16(i + 2, true), true),
 					body.subarray(i + 4, i + 6),
 				);
 			}

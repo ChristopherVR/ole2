@@ -229,7 +229,7 @@ function random(length: number): Uint8Array {
 }
 
 /** Head of a new master's table: its size, id, the two parts of its unique ids and settings. */
-function masterHead(id: number, base: Uint8Array, settings: readonly number[]): Uint8Array {
+export function newVsdMasterHead(id: number, base: Uint8Array, settings: readonly number[] = MASTER_SETTINGS): Uint8Array {
 	const head = new Uint8Array(HEAD);
 	const view = dataView(head);
 	view.setUint32(0, HEAD + 4, true);
@@ -264,7 +264,7 @@ function addMaster(
 	content: readonly { index: number; type: number; format: number; data: Uint8Array }[],
 	strings: readonly number[] = [],
 	fonts: readonly number[] = [],
-	head: (id: number) => Uint8Array = (id) => masterHead(id, base, MASTER_SETTINGS),
+	head: (id: number) => Uint8Array = (id) => newVsdMasterHead(id, base, MASTER_SETTINGS),
 ): number {
 	const masters = find(edit.drawing, MASTERS);
 	const table = edit.table(masters);

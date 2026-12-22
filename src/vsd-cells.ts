@@ -27,18 +27,18 @@ const doubles = (count: number, first: number): Cell[] =>
 	Array.from({ length: count }, (_, i) => [first + i * 8, 8]);
 
 const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
-	0x84: { cells: [], flag: 15, maskBytes: 1 },
+	0x84: { cells: [], flag: 12, maskBytes: 4 },
 	// Switches of a geometry section: no fill, no line, hidden, no snapping.
 	0x89: { cells: [], flag: 1, maskBytes: 1 },
 	0x88: { cells: [], flag: 5, maskBytes: 1 },
-	0x93: { cells: [], flag: 5, maskBytes: 1 },
+	0x93: { cells: [], flag: 4, maskBytes: 2 },
 	0xa0: { cells: [], flag: 20, maskBytes: 3 },
 	0xa3: { cells: [], flag: 28, maskBytes: 1 },
 	0xa4: { cells: [], flag: 40, maskBytes: 4 },
 	0xa7: { cells: [], flag: 4, maskBytes: 1 },
 	0xa9: { cells: [], flag: 52, maskBytes: 4 },
 	0xb7: { cells: [], flag: 76, maskBytes: 2 },
-	0xbd: { cells: [], flag: 41, maskBytes: 3 },
+	0xbd: { cells: [], flag: 40, maskBytes: 4 },
 	0xbe: { cells: [], flag: 20, maskBytes: 4 },
 	0xbf: { cells: [], flag: 31, maskBytes: 6 },
 	0xc0: { cells: [], flag: 137, maskBytes: 6 },
@@ -92,7 +92,7 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0x95: { cells: [...tagged(6, 4), [58, 1], [59, 1]], flag: 118, maskBytes: 4 },
 	// On a shape this record holds the shadow offsets and scale; on a page also the size, page
 	// scale and drawing scale.
-	0x92: { cells: tagged(6), flag: 127, maskBytes: 4 },
+	0x92: { cells: tagged(6), flag: 125, maskBytes: 6 },
 	0x98: { cells: tagged(4), flag: 59, maskBytes: 2 },
 	0x99: { cells: tagged(4), flag: 44, maskBytes: 3 },
 	// Transform: pin, size, local pin, angle, flips, resize mode.

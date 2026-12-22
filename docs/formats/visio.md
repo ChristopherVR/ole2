@@ -2,7 +2,7 @@
 
 *VSD · VISIO*
 
-`parseVsd` returns a `VsdDocument` for binary version 11 drawings (Visio 2003 to 2010), and a read-only one for versions 5 and 6 (Visio 5, 2000 and 2002). This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
+`parseVsd` returns a `VsdDocument` for binary version 11 drawings (Visio 2003 to 2010), and a read-only one for versions 5 and 6 (Visio 5, 2000 and 2002). `createVsd` makes a new drawing, and `upgradeVsd` converts versions 5 and 6 to version 11. This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
 
 ## Typed drawing model
 
@@ -13,6 +13,22 @@ pages and shapes expose real IDs, stored page dimensions/scale, explicit transfo
 - `line`, `fill`, `textBlock`, `characterRuns` and `paragraphRuns` are the values in effect: the shape's own, its master shape's, or the first in its chain of line, fill or text styles. Lengths and font sizes are inches.
 - `effectiveText` is the shape's text or its master's. `picture` returns embedded bytes. `page.name`, `page.layers`, `shape.layerIndexes` and `doc.masters` are also read.
 - Compressed pointer/record traversal has input, decoded-byte, depth and record budgets.
+
+## New drawings
+
+`createVsd(options)` returns a `VsdDocument` with one empty Letter page named `Page-1`, or with the pages you list. Sizes are inches; `unit` is the unit that Visio shows for a page. `font` is the font of text without a font of its own, by default Calibri.
+
+```ts
+const plan = createVsd({
+  unit: 'mm',
+  pages: [{ name: 'Plan', width: 420 / 25.4, height: 297 / 25.4 }, { name: 'Back', background: true }],
+});
+const room = plan.pages[0].addShape({ kind: 'rectangle', pinX: 3, pinY: 2, width: 4, height: 2 });
+room.text = 'Room\n';
+```
+
+- The drawing starts with the styles of a blank Visio drawing and without masters. `doc.addMaster` makes masters, and `doc.addMasterFrom` copies one from another drawing.
+- Page names must differ, and at least one page must be in the foreground.
 
 ## Validated drawing order
 
@@ -92,9 +108,18 @@ Edits keep unknown records, block order and other CFB streams.
 
 `doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is.
 
-- Version 6 gives everything above except `hyperlinks`, `comments`, containers and the shapes of masters, which throw `version-6`.
-- Version 5 gives the same as version 6. Some rows of its masters hold a value without the formula behind it; such a row has no `formula`.
+- Everything above can be read except `hyperlinks`, `comments` and containers, which throw `version-5` or `version-6`: no sample drawing holds a hyperlink or a comment, and containers came with Visio 2010.
+- A few rows of masters in version 5 hold a value without the formula behind it; such a row has no `formula`.
 - Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
+
+`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project` or `printer settings`. A picture that is a metafile or an object becomes an empty frame.
+
+```ts
+const upgrade = upgradeVsd(oldBytes);
+const upgraded = upgrade.document;
+upgraded.addPage({ name: 'Notes' });
+upgrade.lost; // Empty when everything came across.
+```
 
 The edit refuses, without changing the document, when a dependent formula uses a function that is not calculated here (see [limitations](../limitations.md)), when the route of a glued connector is not known, when the line itself is glued, or when the master cannot be resolved.
 
@@ -109,7 +134,7 @@ Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and fo
 ## Example
 
 ```ts
-import { parseVsd } from '@christophervr/ole2';
+import { createVsd, parseVsd, upgradeVsd } from '@christophervr/ole2';
 
 const drawing = parseVsd(vsdBytes);
 const shape = drawing.pages[0].shapes.find(shape => shape.id === 1);

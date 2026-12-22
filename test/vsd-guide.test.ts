@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { parseVsd, VsdPage, VsdShape, VsdDocument } from '../src/index.js';
+import { createVsd, parseVsd, upgradeVsd, VsdPage, VsdShape, VsdDocument } from '../src/index.js';
 
 const guide = readFileSync(new URL('../docs/formats/visio.md', import.meta.url), 'utf8');
 
@@ -15,12 +15,26 @@ it('runs the examples of the Visio guide', () => {
 		.replaceAll('transform!', 'transform');
 	const run = new Function(
 		'parseVsd',
+		'createVsd',
+		'upgradeVsd',
 		'vsdBytes',
 		'flowBytes',
-		`${code}\nreturn { drawing, flow, start, end, connector };`,
+		'oldBytes',
+		`${code}\nreturn { drawing, flow, start, end, connector, plan, room, upgrade };`,
 	);
-	const result = run(parseVsd, file('native-visio16-v11'), file('native-rich'));
-	const { drawing, flow, start, end, connector } = result;
+	const result = run(
+		parseVsd,
+		createVsd,
+		upgradeVsd,
+		file('native-visio16-v11'),
+		file('native-rich'),
+		file('../vsd-legacy/v5_Connection_Types'),
+	);
+	const { drawing, flow, start, end, connector, plan, room, upgrade } = result;
+	expect(parseVsd(plan.getBytes()).page(0).shape(room.id).text).toBe('Room\n');
+	expect(plan.pages.map(({ name }: VsdPage) => name)).toEqual(['Plan', 'Back']);
+	expect(upgrade.document.pages.at(-1).name).toBe('Notes');
+	expect(upgrade.lost).toEqual(['printer settings']);
 	expect(parseVsd(drawing.getBytes()).pages[0]!.shapes[0]!.text).toBe('World\n\n');
 	const page = parseVsd(flow.getBytes()).pages.find((item) => item.name === 'Flow')!;
 	expect(page.name).toBe('Flow');

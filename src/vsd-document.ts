@@ -4,6 +4,7 @@ import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type 
 import { addVsdContainer, editVsdMember, isVsdContainer, readVsdContainers, readVsdMembers, type VsdNewContainer } from './vsd-containers.js';
 import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
+import { upgradeVsdDrawing } from './vsd-upgrade.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
@@ -300,10 +301,10 @@ export class VsdMaster {
 /** A master laid out as a page of a copy of the drawing. */
 interface VsdMasterView { readonly name: string | undefined; readonly page: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheets: VsdPageSheets; text(kind: 'prompt' | 'keywords'): string }
 
-const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-action-and-connection-point-rows','text-fields','formulas','masters']),limitations:Object.freeze(['Versions 5 and 6 are read only, and version 5 without formats, names and rows; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits keep the final line feed, and edited blocks hold at most 8 MiB when decoded.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
+const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-action-and-connection-point-rows','text-fields','formulas','masters']),limitations:Object.freeze(['Versions 5 and 6 are read only until `upgradeVsd` converts them; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits keep the final line feed, and edited blocks hold at most 8 MiB when decoded.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
 export class VsdDocument extends Ole2DocumentBase {
  #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit; readonly #sheets = new Map<number, VsdPageSheets>();
- readonly #masters = new Map<number, VsdMaster>(); readonly #masterViews = new Map<number, VsdMasterView>(); readonly #masterHandles = new Map<number, Map<number, VsdShape>>();
+ #upgraded: Uint8Array | undefined; readonly #masters = new Map<number, VsdMaster>(); readonly #masterViews = new Map<number, VsdMasterView>(); readonly #masterHandles = new Map<number, Map<number, VsdShape>>();
  get kind(): 'vsd' {return 'vsd';}
  get version(): 5 | 6 | 11 {return this.#drawing.version;}
  get pages(): readonly VsdPage[] {return this.#pages;}
@@ -315,7 +316,6 @@ export class VsdDocument extends Ole2DocumentBase {
  /** Masters by id, which is what `shape.masterPageId` refers to. */
  get masters(): readonly {readonly id:number;readonly name:string|undefined}[] {const names=readVsdNames(this.#drawing,0x1d);return Object.freeze(this.#drawing.masters.map(({id})=>Object.freeze({id,name:names.get(id)})));}
  master(id: number): VsdMaster {
-  if(this.version!==11)throw new VsdError(`version-${this.version}`);
   if(!this.#drawing.masters.some(master=>master.id===id))throw new VsdError('missing-master');
   let master=this.#masters.get(id);
   if(!master)this.#masters.set(id,master=new VsdMaster(id,()=>this.#masterView(id),owner=>this.#masterShapes(owner),this.#run,this.#masterEdit(id),other=>this.master(other)));
@@ -335,7 +335,9 @@ export class VsdDocument extends Ole2DocumentBase {
   let view=this.#masterViews.get(id);
   if(!view){
    if(!this.#drawing.masters.some(master=>master.id===id))throw new VsdError('stale-master');
-   const {bytes,pageId}=openVsdMaster(this.getBytes(),id),drawing=readVsdDrawing(bytes),page=drawing.pages.find(item=>item.id===pageId)!,formats=new VsdFormats(drawing);
+   // The shapes of an old master are laid out in an upgraded copy, which stays out of sight.
+   const current=this.version===11?this.getBytes():this.#upgraded??=upgradeVsdDrawing(this.getBytes()).bytes;
+   const {bytes,pageId}=openVsdMaster(current,id),drawing={...readVsdDrawing(bytes),version:this.version},page=drawing.pages.find(item=>item.id===pageId)!,formats=new VsdFormats(drawing);
    view={name:readVsdNames(drawing,0x1d).get(id),page,formats,sheets:new VsdPageSheets(drawing,page,formats),text:kind=>readVsdMasterText(drawing,id,kind)};
    this.#masterViews.set(id,view);
   }

@@ -13,6 +13,7 @@ import {
 	VsdEdit,
 	vsdPageBlock,
 } from './vsd-edit.js';
+import { VSD_UNITS } from './vsd-formula-names.js';
 import { VsdError, type VsdBlock, type VsdDrawingData, type VsdPageData } from './vsd-reader.js';
 import { VsdPointerTable } from './vsd-table.js';
 import { f64, joinBytes, readVsdRecordLinks, u32, vsdChunk, vsdList } from './vsd-records.js';
@@ -47,11 +48,23 @@ const DRAWING_SCALE = 5;
 /** Unit code of a value that was entered in inches. */
 const INCHES = 0x41;
 
+/** Unit codes of page sizes and scales. */
+const PAGE_UNITS = { in: INCHES, ft: 0x42, yd: 0x4b, mi: 0x44, mm: 0x46, cm: 0x45, m: 0x47, km: 0x48 } as const;
+
+export type VsdPageUnit = keyof typeof PAGE_UNITS;
+
+/** Unit of a page whose size has a unit code; undefined for other codes. */
+export function vsdPageUnit(code: number): VsdPageUnit | undefined {
+	return (Object.keys(PAGE_UNITS) as VsdPageUnit[]).find((unit) => PAGE_UNITS[unit] === code);
+}
+
 export interface VsdNewPage {
 	readonly name: string;
 	/** Size in inches of the drawing. */
 	readonly width?: number;
 	readonly height?: number;
+	/** Unit in which Visio shows the page and enters lengths on it. Default `in`. */
+	readonly unit?: VsdPageUnit;
 	/** A background page is not in the page order; other pages show it behind their shapes. */
 	readonly background?: boolean;
 }
@@ -179,7 +192,10 @@ function editPageCells(
 	});
 	if (!changes.length) return input;
 	const next = changeVsdCells(PAGE_CELLS, data, changes);
-	for (const { cell } of changes) next[cell * 9] = INCHES;
+	for (const { cell } of changes) {
+		const unit = data[cell * 9]!;
+		next[cell * 9] = vsdPageUnit(unit) ? unit : INCHES;
+	}
 	edit.splice(block, replaceVsdChunkData(block.bytes, chunk, next));
 	return edit.apply();
 }
@@ -253,23 +269,28 @@ export function vsdPageRoot(width: number, height: number, next = 1): Uint8Array
 }
 
 /** The chunks of an empty page with Visio's default sheet. */
-function newPageStream(width: number, height: number): Uint8Array {
-	return joinBytes([vsdPageRoot(width, height), newVsdPageSheet(width, height)]);
+export function newVsdPageStream(width: number, height: number, unit: VsdPageUnit = 'in'): Uint8Array {
+	size(width, height);
+	return joinBytes([vsdPageRoot(width, height), newVsdPageSheet(width, height, unit)]);
 }
 
-export function newVsdPageSheet(width: number, height: number): Uint8Array {
+export function newVsdPageSheet(width: number, height: number, unit: VsdPageUnit = 'in'): Uint8Array {
+	const code = Object.hasOwn(PAGE_UNITS, unit) ? PAGE_UNITS[unit] : undefined;
+	if (code === undefined) throw new VsdError('invalid-page-unit');
+	// The scale is one of the unit; inches are shown as fractions.
+	const scale = code === INCHES ? 0x49 : code;
 	const sheetHead = new Uint8Array(0x44);
 	dataView(sheetHead).setUint16(0, 2, true);
 	sheetHead.fill(0xff, 2, 26);
 	for (const at of [30, 38]) dataView(sheetHead).setUint32(at, NONE, true);
 	const page = joinBytes([
-		tagged(INCHES, width),
-		tagged(INCHES, height),
+		tagged(code, width),
+		tagged(code, height),
 		// Shadow offset, then page and drawing scale.
 		tagged(0x3f, 0.125),
 		tagged(0x3f, -0.125),
-		tagged(0x49, 1),
-		tagged(0x49, 1),
+		tagged(scale, VSD_UNITS.get(scale)!.size),
+		tagged(scale, VSD_UNITS.get(scale)!.size),
 		new Uint8Array(23),
 		tagged(0x50, 0),
 		f64(1),
@@ -334,10 +355,9 @@ function insertPage(
 
 /** Add an empty page behind the others. */
 export function addVsdPage(input: Uint8Array, page: VsdNewPage): { bytes: Uint8Array; id: number } {
-	const { name, width = 8.5, height = 11, background = false } = page;
-	size(width, height);
-	const edit = new VsdEdit(input);
-	return insertPage(edit, newPageStream(width, height), name, !!background);
+	const { name, width = 8.5, height = 11, background = false, unit } = page;
+	const stream = newVsdPageStream(width, height, unit);
+	return insertPage(new VsdEdit(input), stream, name, !!background);
 }
 
 /** Copy a page with everything on it; the copy follows the original. */

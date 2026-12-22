@@ -1,6 +1,6 @@
 # API
 
-The primary API is `parseOle2` and the concrete `parseDoc`, `parseXls`, `parsePpt`, `parseVsd` and `parsePub` helpers. `createDoc`, `createXls`, `createPpt` and `createPub` make new files. See [Document models](./formats/models.md) and [Password-protected files](./password-protection.md). This page covers the lower-level functions, which remain available and compatible.
+The primary API is `parseOle2` and the concrete `parseDoc`, `parseXls`, `parsePpt`, `parseVsd` and `parsePub` helpers. `createDoc`, `createXls`, `createPpt`, `createVsd` and `createPub` make new files. See [Document models](./formats/models.md) and [Password-protected files](./password-protection.md). This page covers the lower-level functions, which remain available and compatible.
 
 The `ole2-parser-*`, `ole-document-doc-*`, `legacy-excel-*` and `legacy-ppt-*` modules are importable as granular subpaths.
 

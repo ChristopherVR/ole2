@@ -51,7 +51,8 @@ model, and its subclass `Ole2PasswordError` for a missing or wrong password. `{e
 compound file. Invalid CFB allocation/header parsing still throws.
 
 VSD version 11 has a bounded drawing model with editing; versions 5 and 6 have a
-read-only one, and `version` tells them apart. Other versions give structural inspection only.
+read-only one, and `version` tells them apart. `upgradeVsd` converts the older two to
+version 11, and `createVsd` makes a new drawing. Other versions give structural inspection only.
 PUB has an editable model from Publisher 2002 on. Publisher 98 and 2000 files stay a
 `CfbDocument`; read them with `readPublisher98` or convert them with `upgradePublisher98`.
 
@@ -79,7 +80,7 @@ internal adapter hooks, not a supported external mutation API.
 | DOC | Text of any length in every story; all formatting that is read; create and delete paragraphs, tables, rows, columns, fields, links, sections, pictures, shapes, text boxes, form fields, ActiveX controls, embedded objects, charts, notes, comments, tracked changes and bookmarks | Fields that need page layout are not updated |
 | XLS | Cells, formulas and their calculation, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats, pictures, shapes, form and ActiveX controls, embedded and linked objects, charts and pivot tables | BIFF5/7 needs `upgradeToBiff8()` first; pivot tables with settings of Excel 2007 or later need `classic: true` |
 | PPT | Text, formatting, shapes, tables, pictures, links, embedded objects, charts, sounds, linked movies, comments, transitions, animations, slides, layouts, notes and master text styles | Shapes with an OOXML copy need an opt-in; movies cannot be embedded |
-| VSD v11 | Shapes, pages, text, transforms, geometry, formats, layers, styles, pictures, connections and shape data | Versions 5 and 6 are read only; some connector routes refuse |
+| VSD v11 | Shapes, pages, text, transforms, geometry, formats, layers, styles, pictures, connections and shape data | Versions 5 and 6 are read only until `upgradeVsd` converts them; some connector routes refuse |
 | PUB 2002 and later | Pages, master pages, text, styles, fields, shapes, WordArt, groups, pictures, tables, embedded and linked objects, web form controls, effects, links, colour schemes and page setup | Publisher 98 and 2000 files need `upgradePublisher98`, which drops some formatting |
 | CFB | Stream resizing in place; create, delete, rename and move entries by rebuilding | Irregular containers refuse until repaired |
 

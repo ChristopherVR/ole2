@@ -1,0 +1,123 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { createVsd, parseVsd, UnsupportedOle2EditError, upgradeVsd, type VsdDocument } from '../src/index.js';
+import { readVsdChunks } from '../src/vsd-chunks.js';
+import { readVsdDrawing, type VsdBlock } from '../src/vsd-reader.js';
+
+const file = (name: string): Uint8Array =>
+	new Uint8Array(readFileSync(new URL(`./fixtures/vsd-legacy/${name}.vsd`, import.meta.url)));
+const NAMES = ['Visio5PlanWithDimensions', 'v5_Connection_Types', 'Visio6PlanWithDimensions', 'v6-non-utf16le'];
+/** Lists of named rows, which do not repeat the ids of their rows. */
+const NAMED_LISTS = new Set([0x67, 0x6d, 0x6e, 0x70]);
+
+const pageOf = (doc: VsdDocument) =>
+	doc.pages.map((page) => ({
+		size: [page.width, page.height, page.name],
+		layers: page.layers,
+		connections: page.connections.map(({ connectorId, end, shapeId }) => [connectorId, end, shapeId]),
+		shapes: page.shapes.map((shape) => ({
+			id: shape.id,
+			name: shape.name,
+			kind: shape.kind,
+			text: shape.text,
+			children: shape.childShapeIds,
+			master: [shape.masterPageId, shape.masterShapeId],
+			transform: shape.transform,
+			geometry: shape.kind === 'guide' ? undefined : shape.geometrySections,
+			line: shape.line,
+			fill: shape.fill,
+			layers: shape.layerIndexes,
+			users: shape.userRows,
+			properties: shape.properties,
+			actions: shape.actions,
+			width: shape.cell('Width').formula,
+		})),
+	}));
+
+const streams = (bytes: Uint8Array): VsdBlock[] =>
+	readVsdDrawing(bytes, true).blocks.filter(({ format }) => [8, 12, 13].includes(format >>> 4));
+
+describe('upgrading VSD versions 5 and 6', () => {
+	it.each(NAMES)('keeps what the reader shows of %s', (name) => {
+		const bytes = file(name);
+		const before = new Uint8Array(bytes);
+		const old = parseVsd(bytes);
+		const { document } = upgradeVsd(bytes);
+		expect([document.version, document.dirty, document.revision]).toEqual([11, false, 0]);
+		expect(Buffer.compare(bytes, before)).toBe(0);
+		expect(pageOf(document)).toEqual(pageOf(old));
+		expect(document.styles).toEqual(old.styles);
+		expect(document.masters).toEqual(old.masters);
+		const fonts = document.fonts.map(({ name: font }) => font);
+		for (const font of old.fonts) expect(fonts).toContain(font.name);
+		for (const { id } of old.masters) {
+			expect(document.master(id).shapes.map(({ text }) => text)).toEqual(old.master(id).shapes.map(({ text }) => text));
+		}
+	}, 30_000);
+
+	it('names what does not come across', () => {
+		const { lost } = upgradeVsd(file('Visio6PlanWithDimensions'));
+		expect(lost).toEqual([
+			'events of add-ons',
+			'open stencils and other windows',
+			'printer settings',
+			'the VBA project',
+		]);
+		expect(Object.isFrozen(lost)).toBe(true);
+		expect(upgradeVsd(file('Visio5PlanWithDimensions')).lost).toEqual([]);
+	});
+
+	it('gives a drawing that can be edited', () => {
+		const { document } = upgradeVsd(file('v5_Connection_Types'));
+		const page = document.page(0);
+		const added = page.addShape({ kind: 'rectangle', pinX: 1, pinY: 1, width: 1, height: 1 });
+		added.text = 'New\n';
+		const style = document.addStyle('Fresh');
+		added.setStyles({ line: style, fill: style, text: style });
+		document.addPage({ name: 'More' });
+		const saved = parseVsd(document.getBytes());
+		expect(saved.pages.map(({ name }) => name)).toEqual(['Page-1', 'More']);
+		expect(saved.page(0).shape(added.id)).toMatchObject({ text: 'New\n', styleIds: { line: style } });
+	});
+
+	// Visio 16 stops with an exception at a style that has the id of the names, and at such a list with ids.
+	it.each(NAMES)('writes the lists of %s as Visio does', (name) => {
+		for (const { bytes } of streams(upgradeVsd(file(name)).document.getBytes())) {
+			const chunks = readVsdChunks(bytes);
+			for (const chunk of chunks) {
+				if (!NAMED_LISTS.has(chunk.type)) continue;
+				expect(new DataView(bytes.buffer, bytes.byteOffset).getUint32(chunk.start + 4, true)).toBe(0);
+			}
+			if (chunks[0]?.type !== 0x1a) continue;
+			const ids = chunks.filter(({ level }) => level === 1).map(({ id }) => id);
+			expect(ids).toEqual([...new Set(ids)].sort((a, b) => a - b));
+			expect(chunks[0].list).toBeGreaterThan(Math.max(...ids));
+		}
+	});
+
+	it('refuses drawings that need no upgrade', () => {
+		expect(() => upgradeVsd(createVsd().getBytes())).toThrow('current-version');
+		expect(() => upgradeVsd(createVsd().getBytes())).toThrow(UnsupportedOle2EditError);
+	});
+
+	it.each(['Visio5PlanWithDimensions', 'Visio6PlanWithDimensions'])('reads the shapes of the masters in %s', (name) => {
+		const doc = parseVsd(file(name));
+		const wall = doc.master(2);
+		expect([wall.name, wall.shapes.length]).toEqual(['Wall', 6]);
+		expect(wall.shapes[0]!.transform!.width).toBe(96);
+		expect(wall.prompt).toMatch(/^Right-click to add a guide and dimension\./);
+		expect(() => {
+			wall.name = 'no';
+		}).toThrow(`version-${doc.version}`);
+		expect(() => wall.shapes[0]!.hyperlinks).toThrow(`version-${doc.version}`);
+		expect([doc.dirty, doc.revision]).toEqual([false, 0]);
+	}, 30_000);
+});
+
+describe('styles of a new VSD drawing', () => {
+	it('get an id that the names of the styles do not have', () => {
+		const doc = createVsd();
+		expect(doc.addStyle('Mine')).toBe(6);
+		expect(parseVsd(doc.getBytes()).styles.at(-1)).toMatchObject({ id: 6, name: 'Mine' });
+	});
+});
