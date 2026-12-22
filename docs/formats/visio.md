@@ -32,7 +32,7 @@ Edits keep unknown records, block order and other CFB streams.
 - `shape.fields` lists them with their formula, format and shown text. `insertField(position, 'Width', '0.00 u')` puts one into the text, `setField(index, {formula, format})` changes it and `deleteField(index)` takes it out. A format is a picture or the number of one of Visio's own formats.
 - A shape, group or picture without a text gets one when `text` is set.
 - A same-length edit that fits is stored in place, byte for byte as before. Anything else moves the blocks behind it and rewrites every pointer to them.
-- Blocks are limited to 8 MiB. Shared or overlapping blocks and unresolved pointers refuse without changing the document.
+- Shared or overlapping blocks and unresolved pointers refuse without changing the document.
 - `shape.transform = {...}` works for top-level shapes, group members, groups and master instances. A changed value becomes a constant, and every formula that reads it, on the page or in a master, is evaluated and its stored result updated. Visio does not do this when it opens a file.
 - An instance that no longer matches its master's size gets its own geometry, with the formulas still inherited. Resizing a group does not resize its members, unless their cells refer to the group.
 - `shape.endpoints = {...}` moves the ends of a line; its pin, size and angle follow.
@@ -44,7 +44,9 @@ Edits keep unknown records, block order and other CFB streams.
 ## Shapes and pages
 
 - `page.addShape` draws a `rectangle`, `ellipse`, `line`, `polyline`, `text` or `picture`; `page.addMasterInstance(masterId, {x, y})` places a master that the drawing holds.
-- `shape.duplicate()` and `shape.delete()` include group members. Deleting a shape releases connectors that are glued to it and takes it out of its group, its layers and the drawing order.
+- `shape.duplicate()` and `shape.delete()` include group members and comments. Deleting a shape releases connectors that are glued to it and takes it out of its group, its layers, its containers and the drawing order. Formulas of other shapes that read it become constants with their last value, as in Visio.
+- Guides are copied and deleted the same way; shapes that were aligned to a deleted guide stay where they are.
+- `shape.reorder(index)` changes the drawing order; 0 is at the back.
 - `doc.addPage`, `page.duplicate(name)`, `page.delete()`, `page.move(index)`, `page.name = ...`, `page.setSize`, `page.setScale` and `page.backgroundPageId` edit pages. `doc.pageOrder` lists page ids in the order that Visio shows.
 - `addGeometrySection`, `deleteGeometrySection`, `addGeometryRow`, `deleteGeometryRow` and `setGeometryFlags` change outlines.
 - `addLayer`, `renameLayer`, `deleteLayer` and `shape.setLayerIndexes` edit layers; `doc.addStyle`, `doc.deleteStyle` and `shape.setStyles` edit styles; `shape.setPicture(bytes)` replaces a PNG, JPEG, GIF or TIFF picture.
@@ -71,6 +73,12 @@ Edits keep unknown records, block order and other CFB streams.
 - `setUserRow`, `setProperty` and `setAction` change the fields they are given, and add a row when there is none with that name.
 - `setUserRow('Total', {formula: 'Width*2'})` and `setProperty` take a formula in place of a value. `setAction('Grow', {menu: 'Grow', action: 'SETF(GetRef(Width),"3 in")'})` stores what the action does.
 - `addConnectionPoint({x, y})` adds a point that follows the size of the shape and returns its index. `setConnectionPoint` and `deleteConnectionPoint` take that index.
+
+## Hyperlinks, comments and containers
+
+- `hyperlinks`, `setHyperlink(name, {address, subAddress, description, newWindow, ...})` and `deleteHyperlink(name)` exist on shapes and on pages.
+- `page.comments` lists text, author, date and the shape that a comment is about. `page.addComment({text, author, shapeId})` returns its index for `setComment` and `deleteComment`. Comments follow a shape that is moved.
+- `shape.isContainer`, `containerMembers` and `containers` tell which shapes lie in which container. `page.addContainer(shapeIds, {margin, text})` draws a plain frame behind the shapes; `addContainerMember` and `removeContainerMember` change what belongs to it. The frame is not resized, and members do not move with it, as they do when someone drags it in Visio.
 
 ## Formulas
 

@@ -36,6 +36,7 @@ import {
 	type VsdFormulaNames,
 	type VsdFormulaNode,
 	type VsdSheetReference,
+	vsdFormulaSheets,
 } from './vsd-formula-text.js';
 import { VSD_UNITS } from './vsd-formula-names.js';
 import {
@@ -483,7 +484,10 @@ const resultValue = (result: VsdFormulaResult): VsdFormulaValue => {
 /** Events, the action of a menu entry and a few locks have a formula without a stored result.
  * Other cells without a place for one are newer than the file format. */
 const keepsFormulaOnly = (type: number, cell: number): boolean =>
-	type === 0x84 || (type === 0xa9 && cell === 3) || (type === 0xa0 && cell >= 20);
+	type === 0x84 ||
+	(type === 0xa9 && cell === 3) ||
+	(type === 0xa0 && cell >= 20) ||
+	(type === 0xbf && cell === 3);
 
 /** Give a cell another formula. The caller refreshes the cells that read it. */
 export function storeVsdFormula(
@@ -513,6 +517,7 @@ export function storeVsdFormula(
 	const bytes = constant ? undefined : encodeVsdFormula(node, names);
 	// Everything that a formula names must exist, even when its value is not used.
 	for (const item of references) readVsdCell(sheets, at(item), item.address);
+	for (const id of vsdFormulaSheets(node)) sheets.get(id);
 	const silent = type === 0x84 || (type === 0xa9 && address.cell === 3);
 	const value = silent
 		? vsdNumber(0)

@@ -74,6 +74,11 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			if (!need(1) || !need(3 + formula[cursor]! * 2)) return undefined;
 			tokens.push({ kind: 'opaque' });
 			cursor += 3 + formula[cursor]! * 2;
+		} else if (code === 0x69) {
+			// The same with a count of four bytes.
+			if (!need(6) || !need(6 + view.getUint32(cursor, true) * 2)) return undefined;
+			tokens.push({ kind: 'opaque' });
+			cursor += 6 + view.getUint32(cursor, true) * 2;
 		} else if (code >= 0x03 && code <= 0x07) {
 			tokens.push({ kind: 'operator', code });
 		} else if (code === NEGATE) {

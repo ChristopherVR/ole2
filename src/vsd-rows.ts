@@ -1,6 +1,6 @@
 /** User cells, shape data, actions and connection points: the rows that a shape can hold. */
 import { storeVsdFormulaText, vsdFormulaIn, vsdFormulaNames } from './vsd-cell-edit.js';
-import { readVsdStoredCell } from './vsd-cell-values.js';
+import { eachVsdText, readVsdStoredCell, vsdCellForm, vsdFormLength } from './vsd-cell-values.js';
 import { isLocalVsdCell, readVsdRecordCells, vsdChunkData } from './vsd-cells.js';
 import {
 	dataView,
@@ -39,7 +39,7 @@ import {
 	settleVsdCells,
 	type VsdPageSheets,
 } from './vsd-shape-edit.js';
-import type { VsdSheet } from './vsd-sheet.js';
+import { vsdInstancePeer, type VsdSheet } from './vsd-sheet.js';
 import { VsdPageChunks } from './vsd-structure.js';
 
 const NAMES = 0xc9;
@@ -56,6 +56,7 @@ interface RowKind {
 const USER: RowKind = { list: 0x67, record: 0xb4, section: 0xf2 };
 const PROPERTY: RowKind = { list: 0x6d, record: 0xb6, section: 0xf3 };
 const ACTION: RowKind = { list: 0x6e, record: 0xa9, section: 0xf0 };
+const HYPERLINK: RowKind = { list: 0x73, record: 0xc4, section: 0xf4 };
 
 /** A number is in inches, radians or whatever unit its cell has. */
 export type VsdRowValue = number | string | boolean;
@@ -109,6 +110,26 @@ export interface VsdActionRow {
 }
 export type VsdActionChanges = Partial<Omit<VsdActionRow, 'name'>>;
 
+export interface VsdHyperlinkRow {
+	readonly name: string;
+	/** Text that Visio shows for the link. */
+	readonly description: string;
+	/** File or web address; empty for a place in this drawing. */
+	readonly address: string;
+	/** Place in the target, such as a page name or an anchor. */
+	readonly subAddress: string;
+	/** Values that a web address takes, such as `x=1&y=2`. */
+	readonly extraInfo: string;
+	/** Frame of the web page to open the link in. */
+	readonly frame: string;
+	readonly sortKey: string;
+	readonly newWindow: boolean;
+	/** The link that opens when the shape has several. */
+	readonly isDefault: boolean;
+	readonly invisible: boolean;
+}
+export type VsdHyperlinkChanges = Partial<Omit<VsdHyperlinkRow, 'name'>>;
+
 export interface VsdConnectionPoint {
 	/** Place in the shape, from its lower left corner. */
 	readonly x: number;
@@ -130,6 +151,20 @@ const ACTION_SWITCHES: Readonly<Record<string, readonly [bit: number, cell: numb
 	invisible: [2, 7],
 	beginGroup: [4, 8],
 };
+const HYPERLINK_TEXTS: Readonly<Record<string, number>> = {
+	description: 0,
+	address: 1,
+	subAddress: 2,
+	extraInfo: 3,
+	frame: 4,
+	sortKey: 15,
+};
+const HYPERLINK_SWITCH_BYTE = 20;
+const HYPERLINK_SWITCHES: Readonly<Record<string, readonly [bit: number, cell: number]>> = {
+	newWindow: [1, 5],
+	isDefault: [4, 7],
+	invisible: [8, 8],
+};
 const ACTION_CELL = 3;
 const TYPE_BYTE = 25;
 const TYPE_CELL = 5;
@@ -139,6 +174,18 @@ const SWITCHES: Readonly<Record<string, readonly [bit: number, cell: number]>> =
 	invisible: [1, 6],
 	ask: [2, 7],
 };
+
+/** Text cells of a kind of row, and its switches. */
+const textsOf = (kind: RowKind): Readonly<Record<string, number>> =>
+	kind === HYPERLINK ? HYPERLINK_TEXTS : kind === ACTION ? ACTION_TEXTS : TEXTS;
+const switchesOf = (kind: RowKind) =>
+	kind === HYPERLINK
+		? ([HYPERLINK_SWITCH_BYTE, HYPERLINK_SWITCHES] as const)
+		: kind === ACTION
+			? ([ACTION_SWITCH_BYTE, ACTION_SWITCHES] as const)
+			: ([SWITCH_BYTE, SWITCHES] as const);
+/** Rows whose first cell holds a value or a formula. */
+const hasValue = (kind: RowKind): boolean => kind === USER || kind === PROPERTY;
 
 interface NamedRow {
 	readonly entry: VsdNameEntry;
@@ -163,8 +210,9 @@ function namedRows(sheet: VsdSheet, kind: RowKind): NamedRow[] {
 	return readVsdNameEntries(vsdChunkData(bytes, names)).flatMap((entry): NamedRow[] => {
 		const same = ({ type, id }: VsdChunk): boolean => type === kind.record && id === entry.owner;
 		const chunk = chunks.find(same);
-		if (!chunk) return [];
 		const source = inherited.find(({ entry: other }) => other.owner === entry.owner);
+		// A row that is as in the master is only named here.
+		if (!chunk) return source ? [{ ...source, entry }] : [];
 		return [
 			{
 				entry,
@@ -213,7 +261,11 @@ function valueOf(kind: RowKind, row: NamedRow, sheets: VsdPageSheets): { value?:
 function formulaOf(kind: RowKind, row: NamedRow, cell: number, sheets: VsdPageSheets): string | undefined {
 	const { sheet, data } = row;
 	const bytes = vsdFormulaIn(kind.record, data, cell);
-	if (!bytes) return row.master && formulaOf(kind, row.master, cell, sheets);
+	if (!bytes) {
+		// A constant of the instance hides the master's formula.
+		if (isLocalVsdCell(readVsdRecordCells(kind.record, data), cell)) return undefined;
+		return row.master && formulaOf(kind, row.master, cell, sheets);
+	}
 	try {
 		return decompileVsdFormula(bytes, vsdFormulaNames(sheets, sheet));
 	} catch (error) {
@@ -276,6 +328,28 @@ export function readVsdActions(sheet: VsdSheet, sheets: VsdPageSheets): readonly
 	);
 }
 
+export function readVsdHyperlinks(sheet: VsdSheet, sheets: VsdPageSheets): readonly VsdHyperlinkRow[] {
+	return Object.freeze(
+		namedRows(sheet, HYPERLINK).map((row) => {
+			if (row.data.length < 42) throw new VsdError('cell-bounds');
+			const text = (cell: number): string => textOf(HYPERLINK, row, cell);
+			const switches = row.data[HYPERLINK_SWITCH_BYTE]!;
+			return Object.freeze({
+				name: rowName(sheets.formats, row.entry),
+				description: text(0),
+				address: text(1),
+				subAddress: text(2),
+				extraInfo: text(3),
+				frame: text(4),
+				sortKey: text(15),
+				newWindow: !!(switches & 1),
+				isDefault: !!(switches & 4),
+				invisible: !!(switches & 8),
+			});
+		}),
+	);
+}
+
 export function readVsdConnectionPoints(sheet: VsdSheet): readonly VsdConnectionPoint[] {
 	const list = sheet.first(POINTS.list);
 	if (!list) return sheet.master ? readVsdConnectionPoints(sheet.master) : Object.freeze([]);
@@ -330,14 +404,22 @@ function applyChanges(
 ): Uint8Array {
 	const texts = new Map<number, string>();
 	const constants: [number, number, Uint8Array][] = [];
-	const names = kind === ACTION ? ACTION_TEXTS : TEXTS;
+	const names = textsOf(kind);
+	const setText = (cell: number, value: string): void => {
+		const form = vsdCellForm(kind.record, cell);
+		// The text is in the formula from now on, not among the shape's texts.
+		if (form?.kind === 'text' && dataView(next).getUint32(form.at, true) !== NO_TEXT) {
+			next = new Uint8Array(next);
+			next.set(u32(NO_TEXT), form.at);
+		}
+		texts.set(cell, value);
+	};
 	let next = data;
-	const switchByte = kind === ACTION ? ACTION_SWITCH_BYTE : SWITCH_BYTE;
-	const switchCells = kind === ACTION ? ACTION_SWITCHES : SWITCHES;
+	const [switchByte, switchCells] = switchesOf(kind);
 	let switches = kind === USER ? 0 : data[switchByte]!;
 	for (const [name, value] of Object.entries(changes)) {
 		if (value === undefined) continue;
-		if (name === 'value' && kind !== ACTION) {
+		if (name === 'value' && hasValue(kind)) {
 			if (typeof value === 'string') {
 				next = new Uint8Array(next);
 				next.set(TEXT_VALUE, 0);
@@ -350,7 +432,7 @@ function applyChanges(
 				constants.push([0, 0, joinBytes([Uint8Array.of(unit), f64(value)])]);
 			} else throw new VsdError('invalid-row-value');
 		} else if (Object.hasOwn(names, name) && (kind !== USER || name === 'prompt')) {
-			texts.set(names[name]!, checkText(value));
+			setText(names[name]!, checkText(value));
 		} else if (name === 'type' && kind === PROPERTY) {
 			const type = PROPERTY_TYPES.indexOf(value as (typeof PROPERTY_TYPES)[number]);
 			if (type < 0) throw new VsdError('invalid-row-value');
@@ -388,6 +470,17 @@ function emptyRow(kind: RowKind): Uint8Array {
 			...empty(0, 1, 2, 3, 14, 15, 16),
 		]);
 	}
+	if (kind === HYPERLINK) {
+		return joinBytes([
+			u32(NO_TEXT, NO_TEXT, NO_TEXT, NO_TEXT, NO_TEXT),
+			Uint8Array.of(0, 0x20),
+			new Uint8Array(8),
+			u32(INHERITED_TEXT, NO_TEXT),
+			new Uint8Array(4),
+			Uint8Array.of(1, 0xa0, 1, 0),
+			...empty(0, 1, 2, 3, 4, 15),
+		]);
+	}
 	return joinBytes([
 		TEXT_VALUE,
 		u32(NO_TEXT, NO_TEXT, NO_TEXT, NO_TEXT),
@@ -411,9 +504,10 @@ function open(input: Uint8Array, pageId: number, shapeId: number, kind: RowKind)
 	const edit = new VsdEdit(input);
 	const page = edit.page(pageId);
 	const shape = page.shapes.find((item) => item.id === shapeId);
-	if (!shape) throw new VsdError('missing-shape');
+	if (!shape && shapeId) throw new VsdError('missing-shape');
 	const chunks = new VsdPageChunks(page);
-	const header = chunks.header(shape);
+	// The page itself counts as shape 0.
+	const header = shape ? chunks.header(shape) : chunks.sheet;
 	const own = chunks.own(header);
 	const list = own.find((chunk) => chunk.type === kind.list);
 	const names = list && chunks.below(list).find((chunk) => chunk.type === NAMES);
@@ -427,18 +521,44 @@ function open(input: Uint8Array, pageId: number, shapeId: number, kind: RowKind)
 	};
 }
 
-function rowChunk(type: number, id: number, level: number, data: Uint8Array): Uint8Array {
-	const record = newVsdRecord(type, id, data, level);
-	record[18] = 0x50;
+function rowChunk(kind: RowKind, id: number, level: number, data: Uint8Array): Uint8Array {
+	const record = newVsdRecord(kind.record, id, data, level);
+	if (!listsRows(kind)) record[18] = 0x50;
 	return record;
 }
 
-/** A master's row as a row of the instance itself. */
-function ownRow(kind: RowKind, data: Uint8Array): Uint8Array {
-	const links = readVsdRecordLinks(kind.record, data)!;
-	if (links.formulas.some(({ sheets }) => sheets.length)) throw new VsdError('unsupported-inherited-row');
-	const next = changeVsdRecordLinks(kind.record, data, { dependents: () => [] });
+/** Lists of hyperlinks name their rows, and the names before them; the other lists do not. */
+const listsRows = (kind: RowKind): boolean => kind === HYPERLINK;
+const namesMarker = (kind: RowKind): number => (listsRows(kind) ? 0x51 : 0x50);
+
+type Peer = (masterShapeId: number) => number | undefined;
+
+/** A master's row as a row of the instance itself, with the results that the instance stored. */
+function ownRow(kind: RowKind, row: NamedRow, peer: Peer, stored?: Uint8Array): Uint8Array {
+	const links = readVsdRecordLinks(kind.record, row.data)!;
+	const next = changeVsdRecordLinks(kind.record, row.data, {
+		dependents: () => [],
+		formula: ({ bytes, sheets }) => {
+			const copy = new Uint8Array(bytes);
+			for (const at of sheets) {
+				const id = dataView(bytes).getUint32(at, true);
+				const target = id ? peer(id) : 0;
+				if (target === undefined) throw new VsdError('unsupported-inherited-row');
+				dataView(copy).setUint32(at, target, true);
+			}
+			return copy;
+		},
+	});
 	const cells = readVsdRecordCells(kind.record, next);
+	if (stored) {
+		cells.layout.cells.forEach((_, cell) => {
+			const form = vsdCellForm(kind.record, cell);
+			const size = form && form.kind !== 'none' ? vsdFormLength(form) : 0;
+			if (!form || !size || form.at + size > Math.min(stored.length, cells.layout.flag)) return;
+			if (form.kind === 'text' && dataView(stored).getUint32(form.at, true) >= INHERITED_TEXT - 1) return;
+			next.set(stored.subarray(form.at, form.at + size), form.at);
+		});
+	}
 	// Every cell without a formula is a constant from now on.
 	const mask = kind === USER ? [1] : kind === PROPERTY ? [0xe1, 0xc1, 0, 0] : undefined;
 	if (mask && !isLocalVsdCell(cells, 0)) {
@@ -450,17 +570,58 @@ function ownRow(kind: RowKind, data: Uint8Array): Uint8Array {
 	return next;
 }
 
+/** Texts of the master that its rows show by number, for the rows that an instance took over. */
+function takeTexts(
+	input: Uint8Array,
+	pageId: number,
+	shapeId: number,
+	kind: RowKind,
+	taken: ReadonlyMap<number, NamedRow>,
+	stored: ReadonlyMap<number, Uint8Array>,
+): Uint8Array {
+	return editVsdSheets(input, pageId, (sheets) => {
+		const sheet = sheets.get(shapeId);
+		for (const row of namedRows(sheet, kind)) {
+			const source = taken.get(row.entry.owner);
+			if (!source || row.sheet !== sheet) continue;
+			const own = stored.get(row.entry.owner);
+			const next = new Uint8Array(row.data);
+			let changed = false;
+			eachVsdText(kind.record, next, (at) => {
+				const index = dataView(next).getUint32(at, true);
+				if (index >= INHERITED_TEXT - 1) return;
+				// A number that the instance stored already counts among its own texts.
+				if (own && own.length >= at + 4 && dataView(own).getUint32(at, true) === index) return;
+				const text = source.sheet.textAt(index);
+				if (text === undefined) return;
+				dataView(next).setUint32(at, sheet.addText(text), true);
+				changed = true;
+			});
+			if (changed) sheet.replace(row.chunk, next);
+		}
+	});
+}
+
 /** Give an instance its own complete list of rows, which is how Visio stores a changed one. */
 function ownRows(input: Uint8Array, pageId: number, shapeId: number, kind: RowKind): Uint8Array {
-	let source: { rows: NamedRow[]; next: number } | undefined;
+	let source: { rows: NamedRow[]; next: number; peer: Peer } | undefined;
 	editVsdSheets(input, pageId, (sheets) => {
-		const { master } = sheets.get(shapeId);
+		const { master, shape } = sheets.get(shapeId);
 		const list = master?.first(kind.list);
-		if (master && list) source = { rows: namedRows(master, kind), next: list.list };
+		const peer = vsdInstancePeer(shape, sheets.shapes);
+		if (master && list) source = { rows: namedRows(master, kind), next: list.list, peer };
 	});
 	if (!source?.rows.length) return input;
 	const { edit, chunks, header, list } = open(input, pageId, shapeId, kind);
-	const { rows, next } = source;
+	const { rows, next, peer } = source;
+	const taken = new Map<number, NamedRow>();
+	const stored = new Map<number, Uint8Array>();
+	const take = (row: NamedRow, own?: Uint8Array): Uint8Array => {
+		taken.set(row.chunk.id, row);
+		if (own) stored.set(row.chunk.id, own);
+		return ownRow(kind, row, peer, own);
+	};
+	const finish = (): Uint8Array => takeTexts(edit.apply(), pageId, shapeId, kind, taken, stored);
 	if (list) {
 		// Rows that so far only repeat the master.
 		const splices: VsdSplice[] = [];
@@ -469,16 +630,39 @@ function ownRows(input: Uint8Array, pageId: number, shapeId: number, kind: RowKi
 			const data = vsdChunkData(chunks.bytes, chunk);
 			const row = rows.find((item) => item.chunk.id === chunk.id);
 			if (!row || data[flag]) continue;
-			splices.push(replaceVsdChunkData(chunks.bytes, chunk, ownRow(kind, row.data)));
+			splices.push(replaceVsdChunkData(chunks.bytes, chunk, take(row, data)));
+		}
+		const names = chunks.below(list).find((item) => item.type === NAMES);
+		const named = names ? readVsdNameEntries(vsdChunkData(chunks.bytes, names)) : [];
+		const present = new Set(chunks.below(list).flatMap(({ type, id }) => (type === kind.record ? [id] : [])));
+		const missing = rows.filter(
+			({ chunk }) => !present.has(chunk.id) && named.some(({ owner }) => owner === chunk.id),
+		);
+		if (missing.length) {
+			const ids = readVsdListIds(chunks.bytes, list);
+			const added = missing.map(({ chunk }) => chunk.id);
+			if (listsRows(kind)) {
+				splices.push(
+					replaceVsdListIds(chunks.bytes, list, [...ids.ids, ...added.filter((id) => !ids.ids.includes(id))]),
+				);
+			}
+			splices.push({
+				offset: chunks.below(list).at(-1)!.end,
+				remove: 0,
+				insert: joinBytes(
+					missing.map((row) => rowChunk(kind, row.chunk.id, list.level + 1, take(row))),
+				),
+			});
 		}
 		if (!splices.length) return input;
 		splices.push({ offset: list.start + 8, remove: 1, insert: Uint8Array.of(1) });
 		edit.splice(chunks.block, ...splices);
-		return edit.apply();
+		return finish();
 	}
 	const level = header.level + 1;
-	const insert = vsdList(kind.list, header.list, level, [], next);
-	insert[insert.length - 4 - 24] = 1;
+	const ids = listsRows(kind) ? [0, ...rows.map(({ chunk }) => chunk.id)] : [];
+	const insert = vsdList(kind.list, header.list, level, ids, next);
+	insert[insert.length - ids.length * 4 - 4 - 24] = 1;
 	edit.splice(
 		chunks.block,
 		...addVsdShapeList(
@@ -486,15 +670,13 @@ function ownRows(input: Uint8Array, pageId: number, shapeId: number, kind: RowKi
 			header,
 			joinBytes([
 				insert,
-				vsdChunk(NAMES, 0, level + 1, encodeVsdNameEntries(rows.map(({ entry }) => entry))),
-				...rows.map(({ chunk, data }) =>
-					rowChunk(kind.record, chunk.id, level + 1, ownRow(kind, data)),
-				),
+				vsdChunk(NAMES, 0, level + 1, encodeVsdNameEntries(rows.map(({ entry }) => entry)), namesMarker(kind)),
+				...rows.map((row) => rowChunk(kind, row.chunk.id, level + 1, take(row))),
 			]),
 		),
 	);
 	for (const { entry } of rows) edit.markUsed(pageId, 0, entry.name);
-	return edit.apply();
+	return finish();
 }
 
 /** Give an instance its own copy of the named rows in a section; the same bytes if it has one. */
@@ -504,7 +686,7 @@ export function ownVsdRows(
 	shapeId: number,
 	section: number,
 ): Uint8Array {
-	const kind = [USER, PROPERTY, ACTION].find((item) => item.section === section);
+	const kind = [USER, PROPERTY, ACTION, HYPERLINK].find((item) => item.section === section);
 	return kind ? ownRows(input, pageId, shapeId, kind) : input;
 }
 
@@ -514,7 +696,7 @@ function findRow({ edit, entries }: OwnRows, name: string): VsdNameEntry | undef
 }
 
 function quotedTexts(kind: RowKind, values: Record<string, unknown>): [number, string][] {
-	const names = { ...(kind === ACTION ? ACTION_TEXTS : TEXTS), ...(kind === ACTION ? {} : { value: 0 }) };
+	const names = { ...textsOf(kind), ...(hasValue(kind) ? { value: 0 } : {}) };
 	return Object.entries(names).flatMap(([name, cell]): [number, string][] => {
 		const text = values[name];
 		return typeof text === 'string' && text.includes('"') ? [[cell, text]] : [];
@@ -531,7 +713,7 @@ function setRow(
 	changes: object,
 ): Uint8Array {
 	const { formula, action, ...values }: Record<string, unknown> = { ...changes };
-	if (formula !== undefined && (kind === ACTION || values.value !== undefined)) {
+	if (formula !== undefined && (!hasValue(kind) || values.value !== undefined)) {
 		throw new VsdError('unsupported-row-field');
 	}
 	if (action !== undefined && kind !== ACTION) throw new VsdError('unsupported-row-field');
@@ -558,13 +740,19 @@ function setRow(
 		const level = header.level + 2;
 		// Rows of one name in several shapes share the stored text.
 		row = edit.addString(name);
-		const id = list?.list ?? 1;
+		// Inherited rows are named under their id in the master, which the list does not count.
+		const id = Math.max(list?.list ?? 1, ...entries.map(({ owner }) => owner + 1));
 		const next = [...entries, { name: row, universal: row, owner: id, flag: 0 }];
-		const record = rowChunk(kind.record, id, level, data);
+		const record = rowChunk(kind, id, level, data);
 		if (list && names) {
 			edit.splice(
 				chunks.block,
-				replaceVsdListIds(chunks.bytes, list, [], id + 1),
+				replaceVsdListIds(
+					chunks.bytes,
+					list,
+					listsRows(kind) ? [...readVsdListIds(chunks.bytes, list).ids, id] : [],
+					id + 1,
+				),
 				replaceVsdChunkData(chunks.bytes, names, encodeVsdNameEntries(next)),
 				{
 					offset: chunks.below(list).at(-1)!.end,
@@ -580,8 +768,8 @@ function setRow(
 					chunks,
 					header,
 					joinBytes([
-						vsdList(kind.list, header.list, level - 1, [], id + 1),
-						vsdChunk(NAMES, 0, level, encodeVsdNameEntries(next)),
+						vsdList(kind.list, header.list, level - 1, listsRows(kind) ? [0, id] : [], id + 1),
+						vsdChunk(NAMES, 0, level, encodeVsdNameEntries(next), namesMarker(kind)),
 						record,
 					]),
 				),
@@ -641,6 +829,9 @@ function deleteRow(
 			names,
 			encodeVsdNameEntries(entries.filter((entry) => entry !== found)),
 		),
+		...(listsRows(kind)
+			? [replaceVsdListIds(chunks.bytes, list, readVsdListIds(chunks.bytes, list).ids.filter((id) => id !== chunk.id))]
+			: []),
 		removeVsdChunk(chunk),
 	);
 	return edit.apply();
@@ -655,6 +846,10 @@ export const setVsdProperty: Edit<VsdPropertyChanges> = (input, page, shape, nam
 	setRow(input, page, shape, PROPERTY, name, changes);
 export const setVsdAction: Edit<VsdActionChanges> = (input, page, shape, name, changes) =>
 	setRow(input, page, shape, ACTION, name, changes);
+export const setVsdHyperlink: Edit<VsdHyperlinkChanges> = (input, page, shape, name, changes) =>
+	setRow(input, page, shape, HYPERLINK, name, changes);
+export const deleteVsdHyperlink: Delete = (input, page, shape, name) =>
+	deleteRow(input, page, shape, HYPERLINK, name);
 export const deleteVsdUserRow: Delete = (input, page, shape, name) =>
 	deleteRow(input, page, shape, USER, name);
 export const deleteVsdProperty: Delete = (input, page, shape, name) =>

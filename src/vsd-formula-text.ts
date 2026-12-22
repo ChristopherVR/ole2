@@ -15,7 +15,7 @@ import {
 	type VsdRowSection,
 } from './vsd-formula-names.js';
 import { VsdError } from './vsd-reader.js';
-import { f64, joinBytes, u32 } from './vsd-records.js';
+import { f64, joinBytes, u32, vsdFormulaCode } from './vsd-records.js';
 
 /** Sheet of a reference: a shape's id (0 is the page), a style, or the document. */
 export type VsdSheetReference =
@@ -34,6 +34,8 @@ export type VsdFormulaNode =
 	| { readonly kind: 'boolean'; readonly value: boolean }
 	| { readonly kind: 'text'; readonly value: string }
 	| { readonly kind: 'missing' }
+	/** `Sheet.5!SheetRef()`: a shape as a whole. */
+	| { readonly kind: 'sheet'; readonly sheet: number }
 	| {
 			readonly kind: 'cell';
 			readonly address: Omit<VsdCellAddress, 'sheet'>;
@@ -85,6 +87,7 @@ const OPERATORS: readonly (readonly [code: number, text: string, precedence: num
 	[0x0e, '<>', 1],
 ];
 const NEGATE = 0x13;
+const WHOLE_SHEET = 4;
 const END = 0xfe;
 const MAX_NODES = 10_000;
 const MAX_DEPTH = 100;
@@ -133,8 +136,8 @@ export function parseVsdFormula(formula: Uint8Array): VsdFormulaNode {
 			const unit = formula[at + 8]!;
 			if (!VSD_UNITS.has(unit)) throw new VsdError('unsupported-formula-token');
 			push({ kind: 'number', value: view.getFloat64(at, true), unit, power: formula[at + 9]! });
-		} else if (code === 0x60) {
-			const length = formula[take(1)]!;
+		} else if (code === 0x60 || code === 0x69) {
+			const length = code === 0x60 ? formula[take(1)]! : view.getUint32(take(4), true);
 			const at = take(length * 2 + 2);
 			let value = '';
 			for (let i = 0; i < length; i++) value += String.fromCharCode(view.getUint16(at + i * 2, true));
@@ -168,6 +171,10 @@ export function parseVsdFormula(formula: Uint8Array): VsdFormulaNode {
 				const container = formula[start]!;
 				const byName = formula[start + 1] === 1;
 				const id = view.getUint32(start + 6, true);
+				if (!container && formula[start + 1] === WHOLE_SHEET) {
+					push({ kind: 'sheet', sheet: id });
+					continue;
+				}
 				if (container !== 3 && container !== 4 && (container || !byName)) {
 					throw new VsdError('unsupported-formula-reference');
 				}
@@ -300,6 +307,8 @@ export function writeVsdFormula(node: VsdFormulaNode, names: VsdFormulaNames): s
 				return `"${item.value.replaceAll('"', '""')}"`;
 			case 'missing':
 				return '';
+			case 'sheet':
+				return `${sheetText({ kind: 'shape', id: item.sheet }, { ...names, sheet: -1 })}SheetRef()`;
 			case 'cell':
 				return cellText(item, names);
 			case 'negate':
@@ -515,8 +524,6 @@ class Parser {
 			value += quote;
 			this.#at++;
 		}
-		// The length is stored in one byte.
-		if (quote === '"' && value.length + value.split('"').length - 1 > 255) this.#fail('string-length');
 		if (/\0/.test(value)) this.#fail();
 		return value;
 	}
@@ -623,6 +630,10 @@ class Parser {
 			if (this.#take('(')) return this.#call(name);
 			if (/^(true|false)$/i.test(name)) return { kind: 'boolean', value: /^t/i.test(name) };
 		}
+		if (found?.sheet?.kind === 'shape' && /^sheetref$/i.test(name) && this.#take('(')) {
+			if (!this.#take(')')) this.#fail();
+			return { kind: 'sheet', sheet: found.sheet.id };
+		}
 		const index = this.#match(/\[\d+\]/y)?.[0] ?? '';
 		const address = resolveVsdCell(name + index, this.names, found?.sheet);
 		return { kind: 'cell', address, ...(found?.sheet ? { sheet: found.sheet } : {}) };
@@ -719,16 +730,14 @@ function encode(node: VsdFormulaNode, names: VsdFormulaNames): Uint8Array {
 			return number(node.value, node.unit, node.power);
 		case 'boolean':
 			return Uint8Array.of(0x61, +node.value);
-		case 'text': {
-			const text = node.value.replaceAll('"', '""');
-			const bytes = new Uint8Array(4 + text.length * 2);
-			bytes[0] = 0x60;
-			bytes[1] = text.length;
-			for (let i = 0; i < text.length; i++) {
-				dataView(bytes).setUint16(2 + i * 2, text.charCodeAt(i), true);
-			}
-			return bytes;
-		}
+		case 'text':
+			return vsdFormulaCode.text(node.value);
+		case 'sheet':
+			return joinBytes([
+				Uint8Array.of(0x76, 0, WHOLE_SHEET),
+				u32(0, node.sheet, 0xffffffff),
+				Uint8Array.of(0xff, 0xff, 0),
+			]);
 		case 'missing':
 			return Uint8Array.of(0xe5);
 		case 'cell':
@@ -808,4 +817,10 @@ export function vsdFormulaReferences(
 	return found;
 }
 
-
+/** Ids of the shapes that a formula names as a whole. */
+export function vsdFormulaSheets(node: VsdFormulaNode): number[] {
+	if (node.kind === 'sheet') return [node.sheet];
+	if (node.kind === 'negate' || node.kind === 'group') return vsdFormulaSheets(node.operand);
+	if (node.kind === 'binary') return [...vsdFormulaSheets(node.left), ...vsdFormulaSheets(node.right)];
+	return node.kind === 'call' ? node.arguments.flatMap(vsdFormulaSheets) : [];
+}

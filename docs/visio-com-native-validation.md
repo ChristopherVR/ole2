@@ -1,5 +1,23 @@
 # Native Visio COM gate
 
+## Guides, hyperlinks, comments, containers and large blocks, 2026-12-22
+
+- **Deleted references and guides.** Files written here after deleting a shape that others read, and
+  after moving, copying and deleting guides, were compared record by record with the ones that Visio
+  saves. They differ in rounding, block order, unused next ids and the point that a remaining guide
+  formula names, which gives the same position.
+- **Hyperlinks, comments and containers.** Visio listed two links of a shape, one of a page, six
+  comments by two people and a container with its members as written here, also after a deletion and
+  after saving and reopening. A first attempt was rejected as corrupt because a list of several
+  hyperlinks has to name its rows.
+- **Comment positions.** Visio does not correct the stored place of a comment when it opens and saves
+  a file, so an edit that moves a shape moves its comments.
+- **Visio's own container.** For one that Visio dropped from its stencil, all 29 user rows are read,
+  most of them inherited by name only. After a move, a changed margin, a new user row, a heading and
+  a third member, Visio opened the file and showed those values and the same colours as before.
+- **Large blocks.** A drawing with a generated picture of 14.8 MiB, and a text edited afterwards on
+  the same page, opened and was saved.
+
 ## Masters, 2026-12-22
 
 Each file was written by this package, opened, saved and reopened in Visio 16, and compared cell by

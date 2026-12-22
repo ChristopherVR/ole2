@@ -4,6 +4,9 @@ import { dataView, VSD_CHUNK_HEADER } from './vsd-chunks.js';
 import { readVsdFormula, type VsdCellAddress } from './vsd-formula.js';
 import { VsdError } from './vsd-reader.js';
 
+/** Most characters of a text in a formula that this package writes. */
+const MAX_TEXT = 32_000;
+
 export function joinBytes(parts: readonly Uint8Array[]): Uint8Array {
 	const output = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
 	let cursor = 0;
@@ -101,14 +104,14 @@ export const vsdFormulaCode = {
 	/** `a;b` as a string constant. */
 	text: (text: string): Uint8Array => {
 		const value = text.replaceAll('"', '""');
-		if (value.length > 255) throw new VsdError('string-length');
-		const bytes = new Uint8Array(4 + value.length * 2);
-		bytes[0] = 0x60;
-		bytes[1] = value.length;
+		if (value.length > MAX_TEXT) throw new VsdError('string-length');
+		// A long text has its length in four bytes.
+		const head = value.length > 255 ? joinBytes([Uint8Array.of(0x69), u32(value.length)]) : Uint8Array.of(0x60, value.length);
+		const bytes = new Uint8Array(value.length * 2 + 2);
 		for (let i = 0; i < value.length; i++) {
-			dataView(bytes).setUint16(2 + i * 2, value.charCodeAt(i), true);
+			dataView(bytes).setUint16(i * 2, value.charCodeAt(i), true);
 		}
-		return bytes;
+		return joinBytes([head, bytes]);
 	},
 	end: Uint8Array.of(0xfe),
 };

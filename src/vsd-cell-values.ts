@@ -1,7 +1,7 @@
 /** How each ShapeSheet cell of a binary Visio v11 record stores its current value.
  *
  * The places were found by giving every cell two values in Visio 16 and comparing the records. */
-import { readVsdRecordCells, type VsdCellBlock } from './vsd-cells.js';
+import { readVsdRecordCells, vsdCellLayout, type VsdCellBlock } from './vsd-cells.js';
 import { dataView } from './vsd-chunks.js';
 import type { VsdRgb } from './vsd-formula-color.js';
 import { VSD_UNITS } from './vsd-formula-names.js';
@@ -113,6 +113,16 @@ const FORMS: Readonly<Record<number, Forms>> = {
 		13: number(41, UNIT_ANGLE),
 		14: double(50),
 	},
+	// Hyperlink: description, address, place in it, extra information, frame, switches, sort key.
+	0xc4: {
+		...run(0, 5, (i) => text(i * 4)),
+		5: { kind: 'bit', at: 20, bit: 0 },
+		7: { kind: 'bit', at: 20, bit: 2 },
+		8: { kind: 'bit', at: 20, bit: 3 },
+		15: text(34),
+	},
+	// Comment: place on the page, reviewer, number, date, text, language.
+	0xc6: { ...lengths(2), 2: word(18), 3: word(22), 4: any(24), 5: text(33), 6: word(37) },
 	0x87: {
 		...lengths(4, 0, PAGE),
 		4: byte(36),
@@ -176,6 +186,7 @@ const FORMS: Readonly<Record<number, Forms>> = {
 	0x9c: TRANSFORM,
 	0x9d: lengths(4),
 	0x9e: { ...lengths(2), ...run(2, 4, (i) => any(18 + i * 9)) },
+	0x9f: lengths(6),
 	0xa0: bytes(20, 0),
 	// Text field: value, format, type and the choices of Visio's dialog.
 	0xa1: { 0: any(7), 2: any(17), 3: word(26), 4: byte(28), 5: byte(29), 6: byte(30) },
@@ -610,4 +621,24 @@ export function changeVsdStoredCell(
 			: [vsdCellBlock(1, cell, Uint8Array.of(0xe0, stored.error))]),
 		...(stored.extended ? [vsdCellBlock(4, cell, stored.extended)] : []),
 	]);
+}
+
+/** Place in a cell that holds the number of a text of its sheet. */
+export function visitVsdText(
+	type: number,
+	cell: number,
+	data: Uint8Array,
+	visit: (at: number, cell: number) => void,
+): void {
+	const form = vsdCellForm(type, cell);
+	if (form?.kind !== 'text' && form?.kind !== 'any') return;
+	if (data.length < form.at + vsdFormLength(form)) return;
+	if (form.kind === 'text') visit(form.at, cell);
+	// These units stand for texts, whose number follows.
+	else if (data[form.at] === 0xe7 || data[form.at] === 0xe8) visit(form.at + 1, cell);
+}
+
+/** Places in a record that hold the number of a text. */
+export function eachVsdText(type: number, data: Uint8Array, visit: (at: number, cell: number) => void): void {
+	vsdCellLayout(type)!.cells.forEach((_, cell) => visitVsdText(type, cell, data, visit));
 }

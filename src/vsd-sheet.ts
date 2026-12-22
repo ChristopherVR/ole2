@@ -56,6 +56,8 @@ const CHUNK_TEXT = 0x2d;
 const LIST_COUNT = 8;
 
 /** Rows of the object section and the record that stores each of them. */
+/** What a shape glued to a guide keeps on it. */
+export const VSD_ROW_ALIGN = 0x0e;
 export const VSD_OBJECT_ROWS = new Map([
 	[VSD_ROW_TRANSFORM, CHUNK_TRANSFORM],
 	[VSD_ROW_ENDPOINTS, 0x9d],
@@ -65,6 +67,7 @@ export const VSD_OBJECT_ROWS = new Map([
 	[0x0a, 0x92],
 	[0x0b, 0x87],
 	[VSD_ROW_TEXT_TRANSFORM, 0x9c],
+	[VSD_ROW_ALIGN, 0x9f],
 	[5, 0x84],
 	[6, 0xa7],
 	[8, 0x93],
@@ -87,6 +90,8 @@ export const VSD_SECTION_RECORDS = new Map([
 	[6, { list: 0x64, record: 0x9e, named: false }],
 	[7, { list: 0x71, record: 0x99, named: false }],
 	[8, { list: 0x66, record: 0xa1, named: false }],
+	[0xf4, { list: 0x73, record: 0xc4, named: true }],
+	[0xf6, { list: 0x75, record: 0xc6, named: false }],
 	[9, { list: 0x70, record: 0xaa, named: true }],
 	[0xf0, { list: 0x6e, record: 0xa9, named: true }],
 	[0xf1, { list: 0x6f, record: 0xa8, named: false }],

@@ -305,6 +305,18 @@ function substitute(values: readonly VsdFormulaValue[]): VsdFormulaValue {
 	}
 }
 
+/** Where two lines meet, each given as a point and an angle. */
+function crossing(lines: readonly VsdNumberValue[]): { readonly x: number; readonly y: number } {
+	const [x1, y1, angle1, x2, y2, angle2] = lines.map((item) => item.value) as [
+		number, number, number, number, number, number,
+	];
+	const [cos1, sin1, cos2, sin2] = [Math.cos(angle1), Math.sin(angle1), Math.cos(angle2), Math.sin(angle2)];
+	const turn = cos1 * sin2 - sin1 * cos2;
+	if (Math.abs(turn) < TOLERANCE) return unsupported();
+	const along = ((x2 - x1) * sin2 - (y2 - y1) * cos2) / turn;
+	return { x: x1 + along * cos1, y: y1 + along * sin1 };
+}
+
 const FUNCTIONS: Readonly<Record<string, Call>> = {
 	ABS: numeric((a) => kept(a!, Math.abs(a!.value))),
 	ACOS: unary((a) => (Math.abs(a) > 1 ? fail(VSD_FORMULA_ERRORS.number) : Math.acos(a)), UNIT_ANGLE),
@@ -436,6 +448,8 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		return entries[at] === undefined ? (values[3] ?? vsdText('')) : vsdText(entries[at]);
 	},
 	INT: (evaluator, items) => evaluator.whole(items, Math.floor),
+	INTERSECTX: numeric((...lines) => kept(lines[0]!, crossing(lines).x)),
+	INTERSECTY: numeric((...lines) => kept(lines[1]!, crossing(lines).y)),
 	INTUP: (evaluator, items) => evaluator.whole(items, Math.ceil),
 	IS1D: fact(({ oneDimensional }) => oneDimensional),
 	ISERR: errorCheck((code) => code !== VSD_FORMULA_ERRORS.notAvailable),
@@ -645,6 +659,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 			'SETF',
 		].map((name) => [name, action]),
 	),
+	_MARKER: numeric((value) => plain(value!.value)),
 };
 
 /** Whether this library knows how Visio calculates a function. */
@@ -709,6 +724,7 @@ class Evaluator {
 				return kept(value, -value.value);
 			}
 			case 'points':
+			case 'sheet':
 				return unsupported('unsupported-formula-token');
 			case 'binary':
 				return this.#binary(node);

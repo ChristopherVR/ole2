@@ -1,4 +1,7 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
+import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
+import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
+import { addVsdContainer, editVsdMember, isVsdContainer, readVsdContainers, readVsdMembers, type VsdNewContainer } from './vsd-containers.js';
 import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
@@ -12,14 +15,14 @@ import type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';
 import { addVsdGeometryRow, addVsdGeometrySection, deleteVsdGeometryRow, deleteVsdGeometrySection, editVsdGeometryFlags, editVsdGeometryPoints, type VsdGeometryFlags, type VsdNewGeometryRow } from './vsd-geometry-edit.js';
 import { addVsdConnector, connectVsdPoint, disconnectVsdShape } from './vsd-connect.js';
 import { readVsdGlue, type VsdConnection } from './vsd-connections.js';
-import { addVsdConnectionPoint, deleteVsdAction, deleteVsdConnectionPoint, deleteVsdProperty, deleteVsdUserRow, editVsdConnectionPoint, readVsdActions, readVsdConnectionPoints, readVsdProperties, readVsdUserRows, setVsdAction, setVsdProperty, setVsdUserRow, type VsdActionChanges, type VsdActionRow, type VsdConnectionPoint, type VsdPropertyChanges, type VsdPropertyRow, type VsdUserChanges, type VsdUserRow } from './vsd-rows.js';
+import { addVsdConnectionPoint, deleteVsdAction, deleteVsdConnectionPoint, deleteVsdProperty, deleteVsdUserRow, editVsdConnectionPoint, readVsdActions, readVsdConnectionPoints, readVsdProperties, readVsdUserRows, setVsdAction, setVsdProperty, setVsdUserRow, type VsdActionChanges, type VsdActionRow, type VsdConnectionPoint, type VsdPropertyChanges, type VsdPropertyRow, type VsdUserChanges, type VsdUserRow, deleteVsdHyperlink, readVsdHyperlinks, setVsdHyperlink, type VsdHyperlinkChanges, type VsdHyperlinkRow } from './vsd-rows.js';
 import { deleteVsdField, editVsdField, insertVsdField, readVsdFields, type VsdFieldChanges, type VsdTextField } from './vsd-fields.js';
 import { addVsdLayer, deleteVsdLayer, renameVsdLayer, setVsdShapeLayers } from './vsd-layers.js';
 import { replaceVsdPicture } from './vsd-pictures.js';
 import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
 import { addVsdMaster, addVsdMasterFromShape, deleteVsdMaster, duplicateVsdMaster, editVsdMaster, openVsdMaster, readVsdMasterText, renameVsdMaster, setVsdMasterText } from './vsd-masters.js';
-import { addVsdMasterInstance, addVsdShape, copyVsdShape, deleteVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
+import { addVsdMasterInstance, addVsdShape, reorderVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
 import type { VsdSheet } from './vsd-sheet.js';
 
 /** Replaces a document's bytes through a function of the current ones, or refuses atomically. */
@@ -125,11 +128,11 @@ export class VsdShape {
   * Ends that were glued to shapes outside the copy become loose. */
  duplicate(offset: VsdPoint = { x: 0.25, y: -0.25 }): VsdShape {
   const {page}=this.#source();
-  return page.shape(this.#create(bytes => copyVsdShape(bytes, this.#pageId, this.id, offset), 'invalid-offset'));
+  return page.shape(this.#create(bytes => duplicateVsdShapeWithComments(bytes, this.#pageId, this.id, offset), 'invalid-offset'));
  }
- /** Delete this shape and everything in it. Connectors that were glued to it stay in place.
-  * Refused while formulas of other shapes read it. */
- delete(): void { this.#edit(bytes => deleteVsdShape(bytes, this.#pageId, this.id), 'edit-failed'); }
+ /** Delete this shape, with everything in it and the comments on it. Connectors that were glued to it stay in
+  * place, and formulas of other shapes that read it become constants with their last value. */
+ delete(): void { this.#edit(bytes => deleteVsdShapeOrGuide(bytes, this.#pageId, this.id), 'edit-failed'); }
  /** Insert a row into `geometrySections[sectionIndex].rows`, in front of position `index` or at the end;
   * returns its id. Coordinates follow the size of the shape from then on, as for drawn shapes. */
  addGeometryRow(sectionIndex: number, row: VsdNewGeometryRow, index?: number): number { return this.#create(bytes => addVsdGeometryRow(bytes, this.#pageId, this.id, sectionIndex, row, index), 'invalid-geometry'); }
@@ -159,6 +162,21 @@ export class VsdShape {
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Fields in `effectiveText`, which holds U+FFFC in place of each. */
+ get hyperlinks(): readonly VsdHyperlinkRow[] { this.#since(11); const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
+ /** Change a hyperlink, or add one when the shape has none with this name. */
+ setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
+ deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
+ /** Whether Visio treats this shape as a container or a list. */
+ get isContainer(): boolean { return this.userRows.some(row => row.name === 'msvStructureType' && isVsdContainer(row.value)); }
+ /** Ids of the shapes that lie in this container. */
+ get containerMembers(): readonly number[] { this.#since(11); return readVsdMembers(this.#source().sheet); }
+ /** Ids of the containers that this shape is in. */
+ get containers(): readonly number[] { this.#since(11); return readVsdContainers(this.#source().sheet); }
+ #requireContainer(): void { if (!this.isContainer) throw new UnsupportedOle2EditError('not-a-container'); }
+ addContainerMember(shapeId: number): void { this.#requireContainer(); this.#edit(bytes => editVsdMember(bytes, this.#pageId, this.id, shapeId, true), 'invalid-container'); }
+ removeContainerMember(shapeId: number): void { this.#requireContainer(); this.#edit(bytes => editVsdMember(bytes, this.#pageId, this.id, shapeId, false), 'invalid-container'); }
+ /** Put this shape at a position among the shapes of its page or group; 0 is at the back. */
+ reorder(index: number): void { this.#edit(bytes => reorderVsdShape(bytes, this.#pageId, this.id, index), 'invalid-shape-index'); }
  get fields(): readonly VsdTextField[] { this.#since(11); return readVsdFields(this.#source().sheets, this.id); }
  /** Put a field into the text in front of `position`; returns its index in `fields`. The format is a picture
   * such as `0.00 u` or the number of one of Visio's own formats, by default the value as it is. */
@@ -225,6 +243,17 @@ export class VsdPage {
  delete(): void { this.#edit(bytes=>deleteVsdPage(bytes,this.id),'edit-failed'); }
  /** Move this page to a position among the foreground pages, counted from 0. */
  move(index: number): void { this.#edit(bytes=>moveVsdPage(bytes,this.id,index),'invalid-page-index'); }
+ get comments(): readonly VsdComment[] { requireVersion(this.#formats(), 11); return readVsdComments(this.#sheets()); }
+ /** Comment on the page, or on one of its shapes; returns the position in `comments`. */
+ addComment(comment: VsdNewComment): number { return this.#create(bytes => addVsdComment(bytes, this.id, comment), 'invalid-comment'); }
+ /** Change a comment. Its date becomes the current one unless `date` is given. */
+ setComment(index: number, changes: VsdCommentChanges): void { this.#edit(bytes => editVsdComment(bytes, this.id, index, changes), 'invalid-comment'); }
+ deleteComment(index: number): void { this.#edit(bytes => deleteVsdComment(bytes, this.id, index), 'invalid-comment'); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { requireVersion(this.#formats(), 11); const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
+ setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.id, 0, name, changes), 'invalid-row-value'); }
+ deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.id, 0, name), 'invalid-row-value'); }
+ /** Draw a frame around shapes of the page, behind the others, as their container. */
+ addContainer(shapeIds: readonly number[], options?: VsdNewContainer): VsdShape { return this.shape(this.#create(bytes=>addVsdContainer(bytes,this.id,shapeIds,options),'invalid-container')); }
  get layers(): readonly VsdLayer[] { requireVersion(this.#formats(), 6); return this.#formats().layers(this.#read().sheetRecord); }
  setLayer(index: number, changes: VsdLayerChanges): void { this.#edit(bytes => editVsdLayer(bytes, this.id, index, changes), 'invalid-format-value'); }
  /** Add a visible, printable layer; returns its index. */

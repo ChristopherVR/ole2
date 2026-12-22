@@ -9,8 +9,9 @@ import { vsdFormulaIn, vsdValueTables } from './vsd-cell-edit.js';
 import {
 	readVsdStoredCell,
 	storeVsdCellValue,
+	eachVsdText,
+	visitVsdText,
 	vsdCellForm,
-	vsdFormLength,
 } from './vsd-cell-values.js';
 import {
 	dataView,
@@ -257,26 +258,12 @@ class Flattening {
 					return sheet === undefined ? [] : [{ ...entry, sheet }];
 				}),
 		});
-		this.#eachText(type, (at) => {
+		eachVsdText(type, next, (at) => {
 			const view = dataView(next);
 			const index = this.#texts.get(view.getUint32(at, true));
 			if (index !== undefined) view.setUint32(at, index, true);
-		}, next);
+		});
 		return next;
-	}
-
-	/** Places in a record that hold the number of a text. */
-	#eachText(type: number, visit: (at: number, cell: number) => void, data: Uint8Array): void {
-		vsdCellLayout(type)!.cells.forEach((_, cell) => this.#textPlace(type, cell, data, visit));
-	}
-
-	#textPlace(type: number, cell: number, data: Uint8Array, visit: (at: number, cell: number) => void): void {
-		const form = vsdCellForm(type, cell);
-		if (form?.kind !== 'text' && form?.kind !== 'any') return;
-		if (data.length < form.at + vsdFormLength(form)) return;
-		if (form.kind === 'text') visit(form.at, cell);
-		// Units from 0xe7 on stand for texts, whose number follows.
-		else if (data[form.at]! >= 0xe0) visit(form.at + 1, cell);
 	}
 
 	/** A list that both have: rows of the shape take over what they inherit. */
@@ -327,7 +314,7 @@ class Flattening {
 				head[layout.flag + 1 + (cell >>> 3)]! |= 1 << (cell & 7);
 			}
 			if (isOwn(cell)) continue;
-			this.#textPlace(type, cell, theirs, (at) => {
+			visitVsdText(type, cell, theirs, (at) => {
 				const from = vsdCellForm(type, cell)!.at;
 				if (dataView(data).getUint32(at, true) >= NO_TEXT) {
 					head.set(theirs.subarray(from, at + 4), from);

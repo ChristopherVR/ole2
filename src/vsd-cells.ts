@@ -42,7 +42,9 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0xbe: { cells: [], flag: 20, maskBytes: 4 },
 	0xbf: { cells: [], flag: 31, maskBytes: 6 },
 	0xc0: { cells: [], flag: 137, maskBytes: 6 },
-	0xc4: { cells: [], flag: 43, maskBytes: 2 },
+	0xc4: { cells: [], flag: 42, maskBytes: 3 },
+	0xc5: { cells: [], flag: 34, maskBytes: 3 },
+	0xc6: { cells: [], flag: 57, maskBytes: 3 },
 	0xc8: { cells: [], flag: 68, maskBytes: 3 },
 	// Line: weight, colour, pattern, rounding, end arrow size, begin arrow, end arrow, cap, begin
 	// arrow size and transparency, which is the last byte of the colour.
@@ -98,6 +100,7 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0x9c: { cells: tagged(7), flag: 66, maskBytes: 2 },
 	0x9d: { cells: tagged(4), flag: 36, maskBytes: 1 },
 	0x9e: { cells: tagged(6), flag: 54, maskBytes: 1 },
+	0x9f: { cells: tagged(6), flag: 54, maskBytes: 1 },
 	0xa1: { cells: [[8, 8]], flag: 51, maskBytes: 2 },
 	0xa5: { cells: [...tagged(2), ...doubles(3, 18), [42, 2]], flag: 44, maskBytes: 1 },
 	0xa6: { cells: [...tagged(2), ...doubles(1, 18)], flag: 26, maskBytes: 1 },

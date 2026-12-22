@@ -178,9 +178,7 @@ function movedReaders(sheet: VsdSheet): VsdCellAddress[] {
 	const chunk = sheet.first(EVENTS);
 	if (!chunk) return [];
 	const links = readVsdRecordLinks(EVENTS, vsdChunkData(sheet.block.bytes, chunk))!;
-	if ([...links.dependents.keys()].some((cell) => cell !== MOVED)) {
-		throw new VsdError('unsupported-dependent-cell');
-	}
+	// Readers of the text and of the other events do not notice a move.
 	return [...(links.dependents.get(MOVED) ?? [])];
 }
 
@@ -226,7 +224,7 @@ const refuseRoute = (): never => {
 };
 
 /** Place of the shape's own coordinates on the page, now or as it was read. */
-function placeOf(sheets: VsdPageSheets, sheet: VsdSheet, stored: boolean) {
+export function vsdPlaceOf(sheets: VsdPageSheets, sheet: VsdSheet, stored: boolean) {
 	const names = [
 		'pinX', 'pinY', 'width', 'height', 'localPinX', 'localPinY', 'angle', 'flipX', 'flipY',
 	] as const;
@@ -328,7 +326,7 @@ function targetOf(
 	stored: boolean,
 ): VsdRouteTarget {
 	const sheet = sheets.get(shapeId);
-	const place = placeOf(sheets, sheet, stored);
+	const place = vsdPlaceOf(sheets, sheet, stored);
 	const { width, height, toPage } = place;
 	const corner = (x: number, y: number): VsdRoutePoint => toPage(x * width, y * height);
 	const group = sheet.shape.kind === 'group';
@@ -420,7 +418,7 @@ export function planVsdRoute(
 		if (taken.has(shape.id) || shape.kind === 'guide') return [];
 		const sheet = sheets.get(shape.id);
 		if (parentOf(sheets, sheet) || sheet.isOneDimensional() || !isObstacle(sheets, sheet)) return [];
-		const { width, height, toPage } = placeOf(sheets, sheet, stored);
+		const { width, height, toPage } = vsdPlaceOf(sheets, sheet, stored);
 		const corners = [toPage(0, 0), toPage(width, 0), toPage(0, height), toPage(width, height)];
 		const [xs, ys] = [corners.map(({ x }) => x), corners.map(({ y }) => y)];
 		return [{ left: Math.min(...xs), right: Math.max(...xs), bottom: Math.min(...ys), top: Math.max(...ys) }];

@@ -1,4 +1,5 @@
 /** Transform, endpoint and geometry edits that keep dependent formulas consistent. */
+import { moveVsdComments } from './vsd-comments.js';
 import { evaluateGluePoint, followVsdGlue, gluePoint } from './vsd-connections.js';
 import { inheritedVsdRecord, vsdCellLayout, vsdChunkData } from './vsd-cells.js';
 import {
@@ -370,6 +371,7 @@ export function editVsdSheets(
 		};
 		try {
 			apply(sheets);
+			moveVsdComments(sheets);
 		} catch (error) {
 			if (!(error instanceof VsdInheritedRecordError)) throw error;
 			const { sheet, address } = error;
