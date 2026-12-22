@@ -14,6 +14,7 @@ import type { XlsAnchor } from './legacy-excel-anchor.js';
 import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
 import type { XlsControl } from './legacy-excel-control-read.js';
+import type { XlsList } from './legacy-excel-list-record.js';
 import type { XlsOleObject } from './legacy-excel-ole-read.js';
 import type { XlsShape } from './legacy-excel-shape-read.js';
 
@@ -473,6 +474,10 @@ export interface XlsSheet {
 	protection?: { passwordHash?: string };
 	/** Definitions of the sheet's pivot tables, when there are any. */
 	pivotTables?: XlsPivotTable[];
+	/** Lists of the sheet, when there are any. */
+	lists?: XlsList[];
+	/** Names of the sheet's query tables, when there are any. */
+	queryTables?: string[];
 	/** Content this reader saw but does not model (charts, pictures, conditional formats, ...). */
 	unsupported: string[];
 }

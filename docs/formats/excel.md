@@ -19,7 +19,7 @@ const bytes = book.serialize();
 
 ## Reading
 
-`document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks, data validation, conditional formats and defined names. `cell.richText` splits a string at its formatting runs.
+`document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks, data validation, conditional formats, lists (tables), query table names, drawing objects and defined names. `cell.richText` splits a string at its formatting runs.
 
 ## Editing cells
 
@@ -392,9 +392,11 @@ document.removeName('Rate');
 
 Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arguments and the location of internal hyperlinks keep the old name, as in Excel. A name that a formula uses cannot be removed.
 
-A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, shapes, controls, embedded files, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. A reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range; Excel writes `#REF!` there. Pivot tables of the copy use the same source data. Chart sheets can be copied too. Refused are sheets with a query table or a list (`sheet-has-query-table`, `sheet-has-list`), and sheets of a VBA project.
+A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, shapes, controls, embedded files, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. In the copy, a reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range when the sheet lies between the two, and becomes `#REF!` when it is one of them. Lists get a new name, such as `Items4`. Query tables keep their connection, and pivot tables their source data. Custom views do not include the copy. Chart sheets can be copied too. Refused are sheets with a list of a SharePoint server (`sheet-has-sharepoint-list`).
 
-Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet, a sheet whose local name another sheet uses, and any sheet of a workbook with a VBA project, because the project holds a module for each sheet.
+In a workbook with a VBA project, the copy gets a copy of the sheet's document module, named like `Sheet3`, and removing a sheet removes its module. Macros are not run or checked: code that names the removed module no longer compiles, and a digital signature of the project becomes invalid.
+
+Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet and a sheet whose local name another sheet uses.
 
 ## Pivot tables
 

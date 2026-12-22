@@ -142,6 +142,38 @@ describe('XLS form controls', () => {
 	});
 });
 
+describe('XLS controls of Excel', () => {
+	const load = () => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-controls.xls', import.meta.url))));
+
+	it('reads and changes them', () => {
+		const document = load();
+		const [sheet, , objects] = document.sheets;
+		const control = (name: string) => sheet!.controls.find((item) => item.name === name)!;
+		expect(sheet!.controls.map((item) => item.kind)).toEqual([
+			'button', 'checkBox', 'optionButton', 'optionButton', 'groupBox', 'optionButton', 'label', 'spinner', 'scrollBar', 'listBox', 'dropDown',
+		]);
+		expect(control('two').snapshot).toMatchObject({ checked: true, linkedCell: '$J$4' });
+		expect(control('spinner').snapshot).toMatchObject({ value: 7, min: 1, max: 50, step: 2, linkedCell: '$J$6' });
+		expect(control('scroll').snapshot).toMatchObject({ value: 40, max: 200, page: 20, horizontal: true });
+		expect(control('drop').snapshot).toMatchObject({ value: 4, dropDownLines: 3, listRange: "'List data'!$A$1:$A$4" });
+		expect(objects!.oleObjects.map((item) => [item.kind, item.progId])).toEqual([
+			['activeX', 'Forms.CheckBox.1'], ['activeX', 'Forms.ComboBox.1'], ['camera', undefined],
+		]);
+		expect(objects!.oleObjects[2]!.snapshot.formula).toBe('Form!$A$1:$B$3');
+		refuses(document, () => objects!.oleObjects[0]!.replace({ data: Uint8Array.of(1), fileName: 'a' }), 'object');
+		control('one').set({ checked: true });
+		control('list').set({ value: 3 });
+		control('inside').place({ row: 20, col: 0 });
+		control('box').remove();
+		expect(control('two').snapshot.checked).toBe(false);
+		expect(control('inside').snapshot.linkedCell).toBe('$J$4');
+		document.sheets[1]!.name = 'Colours';
+		const copy = objects!.copy();
+		expect(copy.oleObjects[1]!.snapshot.listRange).toBe('Colours!$A$1:$A$4');
+		reopen(document);
+	});
+});
+
 describe('damaged XLS controls and objects', () => {
 	it('opens or refuses files with damaged object records', () => {
 		const document = form();

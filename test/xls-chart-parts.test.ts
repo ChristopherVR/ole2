@@ -171,6 +171,27 @@ describe('XLS chart parts', () => {
 		expect(series.slice(1).map((counts) => counts[0])).toEqual([3, 3]);
 	});
 
+	it('reads the chart parts Excel writes', () => {
+		const document = parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-chart-parts.xls', import.meta.url))));
+		const charts = document.workbook.sheets[1]!.charts;
+		expect(charts.map((chart) => [chart.name, chart.type, chart.unsupported])).toEqual([
+			['Trends', 'scatter', []], ['Labels', 'column', []], ['Lines', 'line', []], ['Stock', 'line', []], ['Radar', 'radar', []],
+			['Surface', 'surface', []], ['Pie of pie', 'pieOfPie', []], ['Columns 3-D', 'column', []], ['Bubbles', 'bubble', []],
+		]);
+		const [trends, labels, lines, stock, , , , columns, bubbles] = charts;
+		expect(trends!.series[0]).toMatchObject({
+			trendlines: [{ type: 'polynomial', order: 2, forward: 1, showEquation: true, showRSquared: true, name: 'Curve' }],
+			errorBars: { y: { amount: 2 }, x: { type: 'custom', plus: { formula: 'Data!$D$2:$D$6', cache: [2, 5, 7, 6, 9] } } },
+		});
+		expect(labels!.dataTable).toBeDefined();
+		expect(labels!.series[0]!.labels).toMatchObject({ value: true, category: true });
+		expect(lines!.groups[0]).toMatchObject({ dropLines: {}, highLowLines: {}, upDownBars: { gap: 150 } });
+		expect(stock!.series).toHaveLength(4);
+		expect(columns!.groups[0]!.view3d).toMatchObject({ rotation: 30, elevation: 20 });
+		expect(bubbles!.series[0]!.bubbleSizes).toMatchObject({ formula: 'Data!$C$2:$C$6', cache: [9, 11, 12, 14, 15] });
+		reopen(document);
+	});
+
 	it('follows a renamed sheet in the lengths of error bars', () => {
 		const document = data();
 		const chart = insert(document, {

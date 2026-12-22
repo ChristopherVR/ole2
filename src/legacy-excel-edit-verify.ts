@@ -52,6 +52,8 @@ const PARTS: readonly SheetPart[] = [
 	'tabColor',
 	'protection',
 	'pivotTables',
+	'queryTables',
+	'lists',
 	'unsupported',
 ];
 
@@ -173,10 +175,12 @@ export function unrelatedChange(
 
 /** Whether a copied sheet holds what its source does; only formula texts may name other sheets. */
 export function sameSheet(source: XlsSheet, copy: XlsSheet): boolean {
-	const own: readonly SheetPart[] = ['name', 'view', 'dataValidations', 'conditionalFormats'];
+	// A copied list gets a name of its own.
+	const own: readonly SheetPart[] = ['name', 'lists', 'view', 'dataValidations', 'conditionalFormats'];
 	return (
 		source.cells.length === copy.cells.length &&
 		source.cells.every((cell, i) => sameCell(cell, copy.cells[i]!, true)) &&
+		source.lists?.length === copy.lists?.length &&
 		source.dataValidations.length === copy.dataValidations.length &&
 		source.conditionalFormats.length === copy.conditionalFormats.length &&
 		PARTS.every(

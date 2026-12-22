@@ -47,7 +47,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - Row heights are not fitted to new content. Sheet protection is not enforced.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
-- Sheets of a workbook with a VBA project cannot be removed. They cannot be copied either. Copying also refuses sheets with a query table or a list, and does not copy custom views.
+- Sheets with a list of a SharePoint server cannot be copied. Lists and query tables are read by name, range and columns; they cannot be created, resized or refreshed. Copying or removing a sheet of a workbook with a signed VBA project makes the signature invalid.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
 - The border, shape, pattern fills and transparency of comment boxes are preserved but cannot be set.

@@ -36,7 +36,10 @@ import {
 	parseTxoFormat,
 	parseTxoText,
 } from './legacy-excel-workbook-sheet-extras.js';
+import { isListContinuation, joinList, listLayout } from './legacy-excel-list-record.js';
+import { queryNames } from './legacy-excel-query-table.js';
 import { SHAPES } from './legacy-excel-object-read.js';
+import type { XlsRec } from './legacy-excel-stream-model.js';
 import { SheetRules } from './legacy-excel-workbook-rules.js';
 import { readTextRuns } from './legacy-excel-workbook-sst.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
@@ -299,6 +302,19 @@ export function parseSheet(
 				const hash = r.u16();
 				if (hash)
 					sheet.protection = { passwordHash: hash.toString(16).toUpperCase().padStart(4, '0') };
+				break;
+			}
+			case 0x01ad:
+				(sheet.queryTables ??= []).push(...queryNames([{ op: opcode, data }]));
+				break;
+			case 0x0872:
+			case 0x0878: {
+				const own: XlsRec[] = [{ op: opcode, data }];
+				for (let next = index + 1; records[next] && isListContinuation(records[next]!.opcode); next++)
+					own.push({ op: records[next]!.opcode, data: records[next]!.data });
+				const layout = listLayout(joinList(own, 0));
+				if (layout) (sheet.lists ??= []).push(layout.list);
+				else addUnique(sheet.unsupported, 'lists');
 				break;
 			}
 			default: {

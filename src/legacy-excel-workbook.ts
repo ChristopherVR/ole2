@@ -46,6 +46,7 @@ export type {
 	XlsWordArtText,
 } from './legacy-excel-shape-read.js';
 export type { XlsControl, XlsControlKind } from './legacy-excel-control-read.js';
+export type { XlsList } from './legacy-excel-list-record.js';
 export type { XlsOleObject, XlsOleObjectKind } from './legacy-excel-ole-read.js';
 export type {
 	XlsAxisLabels,
