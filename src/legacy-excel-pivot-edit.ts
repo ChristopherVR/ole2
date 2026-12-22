@@ -9,7 +9,7 @@ import { XlsFormulaError, parseFormula } from './legacy-excel-formula-parse.js';
 import { XlsDrawing } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
 import { removeObject } from './legacy-excel-picture-edit.js';
-import { axisItems, cacheFrom, readPivotCache, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
 import { itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
@@ -27,7 +27,7 @@ import {
 	type ViewField,
 } from './legacy-excel-pivot-view.js';
 import { PIVOT_FUNCTIONS, PIVOT_SHOW, sourceRecord, type PivotStreams, type XlsPivotTableInput } from './legacy-excel-pivots.js';
-import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
+import { ByteWriter, needsWide, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type {
 	XlsCellValue,
@@ -164,6 +164,24 @@ export class PivotEditor {
 			return next;
 		});
 		return { names: unique, rows };
+	}
+
+	/** Values of the source; those in the cache when this package cannot read the source and nobody asked to. */
+	#rows({ source }: Cache, old: PivotCacheData, stored: boolean): { names: string[]; rows: PivotItem[][]; kept?: boolean } {
+		try {
+			if (source < 0) refuse('pivot-source-not-supported');
+			return this.#source(this.editor.stream.globals[source]!);
+		} catch (error) {
+			const outside = error instanceof XlsRefusal && error.reason === 'pivot-source-not-supported';
+			// Worksheets of other workbooks and external queries; not consolidated ranges and scenarios.
+			if (!outside || !stored || ![1, 2].includes(old.source) || !old.records.length) throw error;
+			const fields = old.fields.slice(0, old.own);
+			return {
+				kept: true,
+				names: fields.map(({ name }) => name),
+				rows: old.records.map((record) => fields.map((_, field) => recordValue(old, record, field))),
+			};
+		}
 	}
 
 	#sourceRange({ op, data }: XlsRec): { sheet: string; range: XlsRange } {
@@ -303,12 +321,11 @@ export class PivotEditor {
 	): void {
 		const cache = this.#caches()[index];
 		if (!cache) return refuse('pivot-cache-not-supported');
-		if (cache.source < 0) refuse('pivot-source-not-supported');
-		const { names, rows } = this.#source(this.editor.stream.globals[cache.source]!);
-		if (!rows.length) refuse('invalid-range');
 		const stored = created ? undefined : this.streams(streamName(cache.stream));
 		if (!stored && !created) refuse('pivot-cache-not-supported');
 		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: 1, fields: [], own: 0, records: [] };
+		const { names, rows, kept } = this.#rows(cache, old, !created && !input.source && Object.keys(input).length > 0);
+		if (!rows.length) refuse('invalid-range');
 		const users = tables.filter((item) => item.view.cache === index);
 		const olds = users.map(({ view }) => structuredClone(view.pages));
 		let classic = false;
@@ -341,7 +358,10 @@ export class PivotEditor {
 		for (const { view } of users) moveItems(view, old, next, all);
 		own?.items(input, next, (code) => this.editor.styles.numberFormat(code));
 		const now = this.now;
-		const serial = (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
+		// The data is only as recent as its last refresh.
+		const age = kept && stored && stored.length > 4 ? viewOf(stored).getUint16(2, true) + 8 : 0;
+		const last = age && stored!.length >= age + 8 ? viewOf(stored!).getFloat64(age, true) : undefined;
+		const serial = last ?? (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
 		// Later tables are written first, so that positions in the records stay valid.
 		const drawn = users.map((item) => ({ item, cells: new PivotLayout(next, item.view, this.workbook.date1904).run() }));
 		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));

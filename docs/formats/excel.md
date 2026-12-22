@@ -430,7 +430,7 @@ Kept are cells, formulas, cached results, styles, layout, page and printer setti
 - Row heights are not measured here. Excel fits rows without a height of their own when it opens the file.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables with calculated items in several fields or beside grouped fields, or on external data, are preserved but not rebuilt. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
+- Shapes other than pictures and charts, and VBA, are preserved but not editable. Pivot tables with calculated items in several fields or beside grouped fields or on consolidated ranges are preserved but not rebuilt. Those on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
 
 ## Compatibility APIs
 

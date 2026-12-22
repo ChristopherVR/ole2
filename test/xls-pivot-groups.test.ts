@@ -312,6 +312,25 @@ describe('pivot sources and versions', () => {
 		reopen(document);
 	});
 
+	it('lays a table out again from its stored data when the source is another workbook', () => {
+		const bytes = create({ rows: ['Kind'] }).serialize();
+		const stream = parseXlsStream(readCompoundFileStream(bytes, ['Workbook'])!);
+		const source = stream.globals.find(({ op }) => op === 0x0051)!;
+		const file = new TextEncoder().encode('\u0001[b.xls]Data');
+		source.data = Uint8Array.of(...source.data.slice(0, 6), file.length, 0, 0, ...file);
+		const moved = resizeCompoundFileStream(bytes, ['Workbook'], serializeXlsStream(stream));
+		if (!moved.ok) throw new Error('fixture');
+		const document = parseXls(moved.bytes);
+		document.sheets[0]!.setCell(1, 2, 500);
+		const report = document.sheets[1]!;
+		expect(() => report.refreshPivotTable('P')).toThrow('pivot-source-not-supported');
+		report.updatePivotTable('P', { rows: ['Kind'], values: [{ field: 'Unit cost', function: 'max' }] });
+		expect(grid(document, 1, 5)).toEqual([['a', 40], ['b', 20], ['c', 30], ['Grand Total', 40]]);
+		report.updatePivotTable('P', { values: [{ field: 'Qty' }] });
+		expect(grid(document, 1, 5).at(-1)).toEqual(['Grand Total', 68]);
+		reopen(document);
+	});
+
 	it('gives up the settings of Excel 2007 only when asked', () => {
 		const bytes = create({ rows: ['Kind'] }).serialize();
 		const stream = parseXlsStream(readCompoundFileStream(bytes, ['Workbook'])!);
