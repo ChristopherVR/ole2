@@ -506,7 +506,7 @@ export class PptSlide {
 	addChart(options: PptChartOptions): PptShape {
 		const { bounds: { x, y, width, height }, name, preview, ...input } = options, bounds = { x, y, width, height };
 		const workbook = buildChart(input, width / 8, height / 8);
-		const picture = preview ?? drawChart(workbook, { width: width / 8, height: height / 8 }) ?? refuse('This chart type needs a preview picture');
+		const picture = preview ?? drawChart(workbook, { width: width / 8, height: height / 8 });
 		return this.addObject({ data: workbook.serialize(), chart: true, preview: picture, bounds, ...(name === undefined ? {} : { name }) });
 	}
 	addConnector(options: PptConnectorOptions): PptShape {

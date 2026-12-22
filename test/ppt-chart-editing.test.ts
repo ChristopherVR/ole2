@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createPpt, parsePpt, parseXls } from '../src/index.js';
 import { PptDocument, type PptChart, type PptChartOptions } from '../src/ppt-document.js';
-import { niceScale } from '../src/ppt/chart/chart-render.js';
-import { parseReference } from '../src/ppt/chart/chart-data.js';
+import { niceScale } from '../src/chart-picture/axis-scale.js';
+import { parseReference } from '../src/chart-picture/references.js';
 import { PptPackage } from '../src/ppt/edit/persist-package.js';
 import { metafileSize } from '../src/ppt/edit/pictures.js';
 import { EditSession } from '../src/ppt/edit/session.js';
@@ -113,6 +113,55 @@ describe('PPT charts', () => {
 		}
 		expect(found[0]!.series[0]!.fill).toEqual({ type: 'solid', rgb: '123456' });
 		expect(drawn(image(after, found[4]!))).toEqual(['A pie', 'Aa', 'Bb', 'Cc']);
+	}, 30000);
+
+	it('adds and edits the newer chart types with their labels, trend lines and axes', () => {
+		const document = blank();
+		const slide = document.slides[0]!;
+		const four = { categories: ['Mo', 'Tu', 'We'], series: [[5, 6, 7], [9, 8, 9], [2, 3, 4], [6, 5, 8]].map((values, i) => ({ name: `S${i}`, values })) };
+		slide.addChart({ type: 'bubble', name: 'bubble', bounds, categories: [1, 2, 4], series: [{ name: 'Size', values: [3, 5, 4], sizes: [10, 40, 20] }] });
+		for (const type of ['radar', 'filledRadar', 'stock', 'surface', 'pieOfPie', 'barOfPie'] as const) slide.addChart({ ...four, type, name: type, bounds });
+		slide.addChart({ ...four, type: 'column', name: 'solid', bounds, options: { view3d: { rotation: 30 } } });
+		slide.addChart({
+			...data, type: 'column', name: 'mixed', bounds, dataTable: { legendKeys: true },
+			formats: [{ labels: { value: true }, trendlines: [{ type: 'linear' }], errorBars: { y: { type: 'fixed', amount: 1 } } }, { type: 'line', secondary: true }],
+		});
+		const after = reopen(document);
+		const by = (name: string) => after.slides[0]!.charts.find((chart) => chart.shape.name === name)!;
+		expect(by('bubble').series[0]).toMatchObject({ values: { cache: [3, 5, 4] }, categories: { cache: [1, 2, 4] }, bubbleSizes: { formula: 'Sheet1!$C$2:$C$4', cache: [10, 40, 20] } });
+		expect(['radar', 'filledRadar', 'surface', 'pieOfPie', 'barOfPie'].map((name) => by(name).type)).toEqual(['radar', 'filledRadar', 'surface', 'pieOfPie', 'barOfPie']);
+		expect(by('stock').snapshot.groups[0]).toMatchObject({ type: 'line', highLowLines: {}, upDownBars: {} });
+		expect(by('solid').snapshot.groups[0]!.view3d).toMatchObject({ rotation: 30 });
+		const mixed = by('mixed');
+		expect(mixed.snapshot.groups.map((group) => [group.type, group.secondary])).toEqual([['column', false], ['line', true]]);
+		expect(mixed.series[0]).toMatchObject({ labels: { value: true }, trendlines: [{ type: 'linear' }], errorBars: { y: { amount: 1 } } });
+		expect(drawn(image(after, mixed))).toContain('Linear (One)');
+		by('bubble').setData({ categories: [1, 2], series: [{ name: 'Size', values: [6, 7], sizes: [1, 2] }, { name: 'More', values: [8, 9], sizes: [3, 4] }] });
+		expect(by('bubble').series.map((series) => series.bubbleSizes!.cache)).toEqual([[1, 2], [3, 4]]);
+		by('bubble').edit((_node, workbook) => workbook.sheets.find((sheet) => sheet.name === 'Sheet1')!.setCell(1, 2, 50));
+		expect(by('bubble').series[0]!.bubbleSizes!.cache).toEqual([50, 2]);
+		const old = by('surface').shape.pictureIndex;
+		by('surface').redraw();
+		expect(by('surface').shape.pictureIndex).not.toBe(old);
+		expectRefusal(after, () => by('bubble').setData({ series: [{ values: [1], sizes: [1, 2] }] }), /more bubble sizes/);
+	}, 30000);
+
+	it('stores labels, trend lines and data tables in a Microsoft Graph chart', () => {
+		const document = charts();
+		const chart = document.slides[0]!.charts[0]!;
+		chart.edit((node) => {
+			node.setSeries(0, { labels: { value: true, seriesName: true, separator: '; ' } });
+			node.addTrendline(1, { type: 'linear', showEquation: true });
+			node.setErrorBars(2, 'y', { type: 'percent', amount: 10 });
+			node.setDataTable({});
+		});
+		const saved = reopen(document).slides[0]!.charts[0]!;
+		expect(saved.series).toHaveLength(3);
+		expect(saved.series[0]!.labels).toMatchObject({ value: true, seriesName: true, separator: '; ' });
+		expect(saved.series[1]!.trendlines).toMatchObject([{ type: 'linear', showEquation: true }]);
+		expect(saved.series[2]!.errorBars!.y).toMatchObject({ type: 'percent', amount: 10 });
+		expect(saved.snapshot.dataTable).toBeDefined();
+		expectRefusal(document, () => chart.edit((node) => node.setErrorBars(0, 'y', { type: 'custom', plus: [1, 2], minus: [1, 2] })), /custom lengths/);
 	}, 30000);
 
 	it('recalculates formulas behind the chart and redraws after resizing', () => {

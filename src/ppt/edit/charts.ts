@@ -6,15 +6,17 @@
 
 import { XlsDocument, type XlsSheetNode } from '../../xls-document.js';
 import type { XlsChartNode, XlsNewChartType } from '../../xls-charts.js';
+import { drawWorkbookChart, shownChart, type ChartPictureSize } from '../../chart-picture/index.js';
+import { graphToWorkbook, workbookToGraph } from '../../chart-picture/graph-workbook.js';
+import { parseReference } from '../../chart-picture/references.js';
+import { chartSource } from '../../chart-picture/source.js';
 import type { XlsChartInput } from '../../legacy-excel-chart-objects.js';
 import type { XlsChart } from '../../legacy-excel-chart-read.js';
 import { parseXlsStream, serializeXlsStream, viewOf as recordView } from '../../legacy-excel-stream-model.js';
 import { buildCompoundFile } from '../../ole2-tree-write.js';
 import { readCompoundFileStream } from '../../ole2-stream-edit.js';
 import { createXls } from '../../xls-create.js';
-import { chartSource, chartTable, parseReference, type PptChartData } from '../chart/chart-data.js';
-import { canRender, renderChart } from '../chart/chart-render.js';
-import { graphToWorkbook, workbookToGraph } from '../chart/graph-workbook.js';
+import { chartTable, type PptChartData } from '../chart/chart-data.js';
 import { addStoredPicture } from './pictures.js';
 import { describeClass, objectOf, open, readStorage, streamOf, writeStorage } from './objects.js';
 import type { PptNode } from './record-node.js';
@@ -43,13 +45,7 @@ export function openChart(session: EditSession, object: PptNode): XlsDocument {
 }
 /** The chart an object shows: that of the active sheet, or the first one. */
 export function findChart(workbook: XlsDocument): { sheet: XlsSheetNode; chart: XlsChartNode } {
-	const { activeSheet } = workbook.workbook;
-	const { sheets } = workbook;
-	for (const sheet of [sheets[activeSheet], ...sheets]) {
-		const chart = sheet?.charts[0];
-		if (sheet && chart) return { sheet, chart };
-	}
-	return refuse('Workbook holds no chart that can be decoded');
+	return shownChart(workbook) ?? refuse('Workbook holds no chart that can be decoded');
 }
 
 export function storeChart(session: EditSession, shape: PptNode, workbook: XlsDocument | undefined, preview: Uint8Array | undefined): void {
@@ -65,22 +61,13 @@ export function storeChart(session: EditSession, shape: PptNode, workbook: XlsDo
 	} else writeStorage(session, object, workbook.serialize());
 	if (preview) setBlip(session, shape, PROP.pictureIndex, addStoredPicture(session, preview));
 }
-export interface ChartSize {
-	/** Size of the shape in points. */
-	width: number;
-	height: number;
-	/** Size of the picture shown now, before the shape stretches it. */
-	natural?: { width: number; height: number } | undefined;
-}
-/** Draw the chart for a shape; undefined for surface charts. */
-export function drawChart(workbook: XlsDocument, { width, height, natural }: ChartSize): Uint8Array | undefined {
-	const chart = findChart(workbook).chart.snapshot as XlsChart;
-	if (!canRender(chart)) return undefined;
-	// PowerPoint resizes the shape when an opened object returns a picture of
-	// another size than the stored one, so the picture keeps the size it had.
-	const scale = natural ? natural.width / width : 1;
-	return renderChart(chartSource(workbook, chart), width, natural ? natural.height / scale : height, scale);
-}
+/**
+ * Size of the shape in points, and of the picture it shows now. PowerPoint
+ * resizes the shape when an opened object returns a picture of another size
+ * than the stored one, so the picture keeps the size it had.
+ */
+export type ChartSize = ChartPictureSize;
+export const drawChart = (workbook: XlsDocument, size: ChartSize): Uint8Array => drawWorkbookChart(workbook, size);
 /** Bring formula results and the values stored with the chart up to date after cells changed. */
 export function refreshChart(workbook: XlsDocument): void {
 	if (workbook.recalculationRequired) workbook.recalculate();
@@ -92,10 +79,10 @@ export function refreshChart(workbook: XlsDocument): void {
 		const now = values(data);
 		return Array.from({ length: Math.max(now.length, data.cache.length) }, (_, i) => i).every((i) => JSON.stringify(now[i] ?? null) === JSON.stringify(data.cache[i] ?? null));
 	};
-	snapshot.series.forEach((series, i) => {
-		if (same(series.values) && same(series.categories)) return;
-		chart.setSeries(i, { values: series.values.formula!, ...(series.categories?.formula === undefined ? {} : { categories: series.categories.formula }) });
-	});
+	const current = snapshot.series.every(({ values: own, categories, bubbleSizes, errorBars: { x, y } = {} }) =>
+		[own, categories, bubbleSizes, x?.plus, x?.minus, y?.plus, y?.minus].every(same),
+	);
+	if (!current) chart.refresh();
 }
 
 /** Put a new table under a chart and make its series follow it. */
@@ -103,7 +90,7 @@ export function setChartData(workbook: XlsDocument, data: PptChartData): void {
 	const { sheet: own, chart } = findChart(workbook);
 	const before = chart.snapshot as XlsChart;
 	const used = before.series.flatMap((series) =>
-		[series.name?.formula, series.values.formula, series.categories?.formula].flatMap((formula) => (formula === undefined ? [] : (parseReference(formula) ?? []))),
+		[series.name?.formula, series.values.formula, series.categories?.formula, series.bubbleSizes?.formula].flatMap((formula) => (formula === undefined ? [] : (parseReference(formula) ?? []))),
 	);
 	const named = used.length ? workbook.sheets.find((sheet) => sheet.name.toLowerCase() === used[0]!.sheet.toLowerCase()) : undefined;
 	const sheet = named ?? workbook.sheets.find((item) => item !== own && item.snapshot.kind === 'worksheet') ?? workbook.addSheet('Data');
@@ -117,7 +104,8 @@ export function setChartData(workbook: XlsDocument, data: PptChartData): void {
 	if (table.cells.some((cell) => taken.has(cell.row * 256 + cell.col))) refuse(`The new chart data would overwrite other cells of ${sheet.name}`);
 	sheet.setCells(table.cells);
 	table.series.forEach((series, i) => {
-		const patch = { name: null, categories: null, ...series };
+		const bubbles = before.series[i] && before.groups[before.series[i]!.group]!.type === 'bubble';
+		const patch = { name: null, categories: null, ...(bubbles ? { bubbleSizes: data.series[i]!.values.map(() => 1) } : {}), ...series };
 		if (i < before.series.length) chart.setSeries(i, patch);
 		else chart.addSeries(series);
 	});
@@ -127,7 +115,7 @@ export function setChartData(workbook: XlsDocument, data: PptChartData): void {
 export interface PptChartInput extends Omit<XlsChartInput, 'series' | 'type' | 'title'>, PptChartData {
 	readonly type: XlsNewChartType;
 	readonly title?: string;
-	/** Formatting for the series, in their order. */
+	/** Formatting, labels, trend lines, error bars, `type` and `secondary` for the series, in their order. */
 	readonly formats?: readonly Omit<XlsChartInput['series'][number], 'name' | 'values' | 'categories'>[];
 }
 /** A workbook whose active sheet is a new chart of a size in points. */

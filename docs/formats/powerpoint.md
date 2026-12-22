@@ -224,13 +224,19 @@ chart!.edit((node, workbook) => {
   workbook.sheets.find((sheet) => sheet.name === 'Sheet1')!.setCell(1, 1, 5);
 });
 console.log(chart!.type, chart!.title, chart!.series[0]!.values.cache); // column Units sold [ 5, 9, 7 ]
+board.addChart({
+  type: 'column', categories: ['Q1', 'Q2', 'Q3'],
+  series: [{ name: 'Units', values: [4, 9, 7] }, { name: 'Price', values: [120, 95, 110] }],
+  formats: [{ labels: { value: true }, trendlines: [{ type: 'linear' }] }, { type: 'line', secondary: true }],
+  bounds: { x: 400, y: 600, width: 4600, height: 3000 },
+});
 ```
 
 - PowerPoint 97-2003 has no chart records: a chart is an embedded Excel workbook or a Microsoft Graph object. `slide.charts` and `shape.chart` read both; `chart.program` tells them apart. PowerPoint 16 saves its own charts to PPT as Excel workbooks.
 - `chart.edit(change)` hands over the chart and its workbook with the API of the [Excel documents](./excel.md): types, titles, axes, legend, series, points and cells. All changes are stored in one step, formulas are recalculated first, and nothing changes if `change` throws. `chart.setData(data)` replaces the table and keeps the formatting of the series.
-- A Graph chart appears as a workbook with one sheet, `Datasheet`. Its series are whole rows or whole columns of that sheet; other references, extra sheets and titles linked to cells are refused.
-- `slide.addChart` creates column, bar, line, area, pie, doughnut and scatter charts in an Excel workbook.
-- After every edit the picture on the slide is drawn again as a metafile. It shows the current data with the chart's titles, axes, legend, colours and markers, flat even where the chart is three-dimensional, and without data labels, trend lines or error bars. Pass `{ preview }` to use a picture of your own. Surface charts are not drawn and keep their picture. `chart.redraw()` draws it for a changed shape size.
+- A Graph chart appears as a workbook with one sheet, `Datasheet`. Its series are whole rows or whole columns of that sheet; other references, extra sheets, titles linked to cells and custom lengths of error bars are refused.
+- `slide.addChart` creates every chart type of Excel 97-2003 in an Excel workbook: column, bar, line, area, pie, doughnut, scatter, bubble, radar, filled radar, surface, pie of pie, bar of pie and stock. `options` holds the settings of the type, such as `{ view3d: {} }` for a 3-D chart, and `dataTable` adds a data table. `formats` holds, for each series, colours, `labels`, `trendlines` and `errorBars`, and `type` or `secondary` for a combined chart. `sizes` next to the `values` of a series are the bubble sizes.
+- After every edit the picture on the slide is drawn again as a metafile. It shows the current data with everything the chart model describes, including data labels, trend lines, error bars, data tables and secondary axes. 3-D charts are drawn in a parallel projection, without perspective. Text is in one typeface and sized to the shape, gradients and patterns become one colour, and moved labels return to their usual place. Pass `{ preview }` to use a picture of your own. `chart.redraw()` draws it for a changed shape size.
 
 ## New presentations
 
@@ -240,7 +246,7 @@ console.log(chart!.type, chart!.title, chart!.series[0]!.values.cache); // colum
 
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
-- Pictures of charts are simplified, and those of surface charts are not redrawn. VBA is preserved but not modelled.
+- Pictures of charts are simplified until the chart is opened. VBA is preserved but not modelled.
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 

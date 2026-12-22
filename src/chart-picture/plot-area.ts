@@ -1,0 +1,698 @@
+/**
+ * Flat charts with axes: columns, bars, lines, areas, points and bubbles,
+ * alone or combined, on the primary and secondary axes.
+ *
+ * @module chart-picture/plot-area
+ */
+
+import type { XlsChartAxis, XlsChartGroup } from '../legacy-excel-chart-read.js';
+import type { XlsLabelPosition } from '../legacy-excel-chart-parts-read.js';
+import { niceScale, Scale } from './axis-scale.js';
+import type { Point, Stroke } from './emf-canvas.js';
+import { AXIS, GRID, isPie, MAX_POINTS, numberOf, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
+import { errorRanges, fitTrend, type TrendCurve } from './trend.js';
+
+/** Start and end of every point of a series; stacked series start where the one below ends. */
+export interface Stacked {
+	series: Drawn;
+	from: number[];
+	to: (number | undefined)[];
+}
+export function stackSeries(members: readonly Drawn[], grouping: XlsChartGroup['grouping']): Stacked[] {
+	const count = Math.max(0, ...members.map((series) => series.numbers.length));
+	const totals = Array.from({ length: count }, (_, i) => members.reduce((sum, series) => sum + Math.abs(series.numbers[i] ?? 0), 0));
+	const up = new Array<number>(count).fill(0);
+	const down = new Array<number>(count).fill(0);
+	return members.map((series) => {
+		const from: number[] = [];
+		const to = Array.from({ length: count }, (_, i) => {
+			let value = series.numbers[i];
+			from.push(0);
+			if (value === undefined || grouping === 'standard') return value;
+			if (grouping === 'percent') value = totals[i] ? value / totals[i]! : 0;
+			const pile = value < 0 ? down : up;
+			from[i] = pile[i]!;
+			pile[i]! += value;
+			return pile[i]!;
+		});
+		return { series, from, to };
+	});
+}
+/** Lowest and highest of many numbers. */
+export function reachOf(values: Iterable<number | undefined>): [number, number] {
+	let [low, high] = [Infinity, -Infinity];
+	for (const value of values) {
+		if (value === undefined || !Number.isFinite(value)) continue;
+		low = Math.min(low, value);
+		high = Math.max(high, value);
+	}
+	return [low, high];
+}
+
+/** The groups that share a pair of axes. */
+interface Frame {
+	secondary: boolean;
+	/** Bars: categories run upwards and values to the right. */
+	flat: boolean;
+	/** Scatter and bubble charts have numbers on both axes. */
+	points: boolean;
+	groups: number[];
+	members: Drawn[];
+	category: XlsChartAxis | undefined;
+	values: XlsChartAxis | undefined;
+	scale: Scale;
+	across: Scale | undefined;
+	percent: boolean;
+	count: number;
+	between: boolean;
+}
+type Edge = 'left' | 'right' | 'top' | 'bottom';
+
+interface Series {
+	xs: (number | undefined)[];
+	trends: { curve: TrendCurve; index: number }[];
+	up: ([number, number] | undefined)[] | undefined;
+	across: ([number, number] | undefined)[] | undefined;
+}
+
+class PlotArea {
+	readonly #frames: Frame[] = [];
+	readonly #extras = new Map<Drawn, Series>();
+	#box: Box;
+
+	constructor(
+		readonly p: ChartPainter,
+		readonly outer: Box,
+	) {
+		this.#box = { ...outer };
+	}
+
+	// --- numbers ----------------------------------------------------------------
+
+	#horizontal(series: Drawn): (number | undefined)[] {
+		const own = series.categoryNames.map(numberOf);
+		// Excel counts from one when the horizontal values are not numbers.
+		return own.some((value) => value !== undefined) ? own : series.numbers.map((_, i) => i + 1);
+	}
+	#measure(series: Drawn, points: boolean): Series {
+		const lengths = (data: Drawn['values'] | undefined): (number | undefined)[] => (data ? this.p.source.values(data).slice(0, MAX_POINTS).map(numberOf) : []);
+		const xs = points ? this.#horizontal(series) : series.numbers.map((_, i) => i + 1);
+		const { x, y } = series.errorBars ?? {};
+		const ranges = (bars: typeof x, numbers: readonly (number | undefined)[]) =>
+			bars && errorRanges(bars, numbers, { plus: lengths(bars.plus), minus: lengths(bars.minus) });
+		return {
+			xs,
+			trends: (series.trendlines ?? []).flatMap((line, index) => {
+				const curve = fitTrend(line, xs, series.numbers);
+				return curve ? [{ curve, index }] : [];
+			}),
+			up: ranges(y, series.numbers),
+			across: points ? ranges(x, xs) : undefined,
+		};
+	}
+	/** Values a set of groups reaches, with stacking, error bars and trend lines. */
+	*#reach(groups: readonly number[]): Generator<number | undefined> {
+		for (const index of groups) {
+			const members = this.p.series.filter((series) => series.group === index);
+			for (const { series, to } of stackSeries(members, this.p.chart.groups[index]!.grouping)) {
+				yield* to;
+				const { up, trends } = this.#extras.get(series)!;
+				for (const [i, range] of (up ?? []).entries()) {
+					const lift = (to[i] ?? 0) - (series.numbers[i] ?? 0);
+					if (range) yield* [range[0] + lift, range[1] + lift];
+				}
+				for (const { curve } of trends) yield* [curve.at(curve.from), curve.at(curve.to)];
+			}
+		}
+	}
+	#prepare(): void {
+		const { chart, series } = this.p;
+		const { axes, groups } = chart;
+		const box = this.outer;
+		for (const secondary of [false, true]) {
+			const own = groups.flatMap((group, i) =>
+				group.secondary === secondary && !isPie(group) && group.type !== 'radar' && group.type !== 'filledRadar' && series.some((item) => item.group === i) ? [i] : [],
+			);
+			if (!own.length) continue;
+			const kinds = own.map((i) => groups[i]!.type);
+			const members = series.filter((item) => own.includes(item.group));
+			const points = kinds.every((type) => type === 'scatter' || type === 'bubble');
+			for (const item of members) this.#extras.set(item, this.#measure(item, points));
+			const flat = kinds[0] === 'bar';
+			const main = this.#frames[0];
+			const shared = main && main.flat === flat && main.points === points ? main : undefined;
+			const category = secondary ? axes.secondaryCategory : axes.category;
+			const values = secondary ? axes.secondaryValue : axes.value;
+			// An axis that was deleted leaves its series on the primary one.
+			const base = category?.labels === 'none' && shared ? shared.category : (category ?? shared?.category);
+			// The columns of a data table stand under the middle of their categories.
+			const between = !points && (chart.dataTable !== undefined || !(base?.betweenCategories === false || (kinds.every((type) => type === 'area') && base?.betweenCategories !== true)));
+			const longest = members.reduce((most, item) => Math.max(most, item.numbers.length), 1);
+			const forward = members.flatMap((item) => (points ? [] : (this.#extras.get(item)!.trends.map(({ curve }) => curve.to - item.numbers.length))));
+			const extra = Math.ceil(Math.min(1000, Math.max(0, ...forward)) - (between ? 0.5 : 0));
+			const count = Math.max(longest + Math.max(0, extra), shared && !points ? shared.count : 1);
+			if (shared && !points) shared.count = count;
+			const scale =
+				shared && !values
+					? shared.scale
+					: new Scale(
+							niceScale(...reachOf(this.#reach(secondary || axes.secondaryValue ? own : groups.map((_, i) => i).filter((i) => own.includes(i) || this.#follows(i, flat, points)))), values, flat ? box.w / 2 : box.h),
+							values,
+						);
+			let across: Scale | undefined;
+			if (points && shared && !category) across = shared.across;
+			else if (points) {
+				const reach = members.flatMap((item) => {
+					const { xs, trends, across: bars } = this.#extras.get(item)!;
+					return [...xs, ...trends.flatMap(({ curve }) => [curve.from, curve.to]), ...(bars ?? []).flatMap((range) => range ?? [])];
+				});
+				across = new Scale(niceScale(...reachOf(reach), category, box.w / 1.6), category);
+			}
+			this.#frames.push({
+				secondary,
+				flat,
+				points,
+				groups: own,
+				members,
+				category,
+				values,
+				scale,
+				across,
+				percent: !points && own.every((i) => groups[i]!.grouping === 'percent'),
+				count,
+				between,
+			});
+		}
+	}
+	/** Whether a secondary group without axes of its own uses the primary ones; its values count for their scale. */
+	#follows(index: number, flat: boolean, points: boolean): boolean {
+		const { type, secondary } = this.p.chart.groups[index]!;
+		const [bar, xy] = [type === 'bar', type === 'scatter' || type === 'bubble'];
+		if (!secondary || bar !== flat || xy !== points || isPie({ type }) || type === 'radar' || type === 'filledRadar') return false;
+		for (const item of this.p.series) if (item.group === index && !this.#extras.has(item)) this.#extras.set(item, this.#measure(item, points));
+		return true;
+	}
+
+	// --- positions --------------------------------------------------------------
+
+	/** Position of a category, or a horizontal value, from 0 to 1. Categories count from 1. */
+	#share(frame: Frame, x: number): number {
+		if (frame.across) return frame.across.at(x);
+		const { count, between } = frame;
+		const at = between ? (x - 0.5) / count : count > 1 ? (x - 1) / (count - 1) : 0.5;
+		return this.#turned(frame) ? 1 - at : at;
+	}
+	#turned(frame: Frame): boolean {
+		return (frame.category ?? this.#frames[0]!.category)?.reversed === true;
+	}
+	#point(frame: Frame, x: number, value: number): Point {
+		return this.#spot(frame, this.#share(frame, x), frame.scale.at(value));
+	}
+	#spot({ flat }: Frame, along: number, up: number): Point {
+		const { x, y, w, h } = this.#box;
+		return flat ? [x + up * w, y + h - along * h] : [x + along * w, y + h - up * h];
+	}
+	/** Length of one category in points. */
+	#slot(frame: Frame): number {
+		return (frame.flat ? this.#box.h : this.#box.w) / Math.max(1, frame.between ? frame.count : frame.count - 1);
+	}
+	/** Where the value axis stands along the categories. */
+	#valueLine(frame: Frame): number {
+		const { across, category, secondary, count, between } = frame;
+		if (across) return across.at(across.crossing);
+		const at = category?.crossesAt;
+		if (category === undefined) return secondary ? 1 : 0;
+		const share = at === 'max' ? 1 : typeof at === 'number' ? Math.max(0, Math.min(1, between ? (at - 1) / count : (at - 1) / Math.max(1, count - 1))) : 0;
+		return category.reversed ? 1 - share : share;
+	}
+	/** Where labels lie: next to their axis or at one end of the other. */
+	#labelLine(axis: XlsChartAxis, line: number, other: XlsChartAxis | undefined): number {
+		const end = axis.labels === 'low' ? 0 : axis.labels === 'high' ? 1 : undefined;
+		return end === undefined ? line : other?.reversed ? 1 - end : end;
+	}
+	#edge(flat: boolean, line: number): Edge | undefined {
+		return line <= 0.001 ? (flat ? 'bottom' : 'left') : line >= 0.999 ? (flat ? 'top' : 'right') : undefined;
+	}
+
+	// --- layout -----------------------------------------------------------------
+
+	draw(): void {
+		const { p, outer } = this;
+		const { chart, canvas } = p;
+		this.#prepare();
+		const [main] = this.#frames;
+		if (!main) return;
+		const box = this.#box;
+		const { size } = p;
+		const take = (edge: Edge | undefined, room: number): void => {
+			if (edge === 'left') box.x += room;
+			if (edge === 'top') box.y += room;
+			if (edge === 'left' || edge === 'right') box.w -= room;
+			else if (edge) box.h -= room;
+		};
+		const titles: { edge: Edge; axis: XlsChartAxis }[] = [];
+		for (const { flat, secondary, category, values } of this.#frames) {
+			const upright: Edge = secondary ? 'right' : 'left';
+			const level: Edge = secondary ? 'top' : 'bottom';
+			if (category?.title?.text) titles.push({ edge: flat ? upright : level, axis: category });
+			if (values?.title?.text) titles.push({ edge: flat ? level : upright, axis: values });
+		}
+		const drawTitles = titles.map(({ edge, axis }) => {
+			const look = p.look(axis.titleFont, 1, true);
+			const text = axis.title!.text.replace(/\s+/g, ' ');
+			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
+			take(edge, look.size * 1.5);
+			return (): void => {
+				const vertical = edge === 'left' || edge === 'right';
+				if (vertical) canvas.text(p.clip(text, outer.h, look), edge === 'left' ? x + look.size : x + w - look.size * 0.3, this.#box.y + this.#box.h / 2, { ...look, align: 'center', vertical });
+				else canvas.text(p.clip(text, outer.w, look), this.#box.x + this.#box.w / 2, edge === 'top' ? y + look.size : y + h - look.size * 0.2, { ...look, align: 'center' });
+			};
+		});
+		// The data table takes the place of the category labels.
+		const table = chart.dataTable && this.#frames.every((frame) => !frame.points) ? p.series.slice(0, 40) : [];
+		const row = size * 1.4;
+		if (table.length) take('bottom', row * (table.length + 1));
+		const tableTop = box.y + box.h;
+		const used = new Set<Edge>();
+		const frames = this.#frames.map((frame) => ({ frame, ...this.#labels(frame, table.length > 0, used) }));
+		if (table.length) {
+			const wide = Math.min(outer.w * 0.3, Math.max(...table.map((series) => p.textWidth(series.title, { size }))) + size * 2.4);
+			if (box.x - outer.x < wide) take('left', wide - (box.x - outer.x));
+		}
+		if (box.y - outer.y < size * 0.4) take('top', size * 0.4);
+		// Half of the last label of a horizontal value axis.
+		if (outer.x + outer.w - box.x - box.w < size && (main.flat || main.points)) take('right', size);
+		if (box.w < 5 || box.h < 5) return;
+		canvas.rect(box.x, box.y, box.w, box.h, p.fill(chart.plotArea.fill, undefined), p.stroke(chart.plotArea.line, undefined));
+		for (const frame of this.#frames) this.#grid(frame);
+		for (const frame of this.#frames) for (const index of frame.groups) this.#group(frame, index);
+		for (const { frame, value, category } of frames) this.#axes(frame, value, category);
+		if (table.length) this.#table(main, table, row, tableTop);
+		for (const draw of drawTitles) draw();
+	}
+	/** Space for the labels of both axes, and the lines they stand on. */
+	#labels(frame: Frame, table: boolean, used: Set<Edge>): { value: number | undefined; category: number | undefined } {
+		const { p } = this;
+		const { flat, category, values, scale, across } = frame;
+		const box = this.#box;
+		const reserve = (edge: Edge | undefined, width: number, size: number): void => {
+			const room = edge === 'left' || edge === 'right' ? Math.min(width, this.outer.w * 0.4) + size * 0.6 : size * 1.5;
+			if (!edge) return;
+			used.add(edge);
+			if (edge === 'left') box.x += room;
+			if (edge === 'top') box.y += room;
+			if (edge === 'left' || edge === 'right') box.w -= room;
+			else box.h -= room;
+		};
+		const widest = (texts: Iterable<string>, look: { size: number }): number => {
+			let most = 0;
+			for (const text of texts) most = Math.max(most, p.textWidth(text, look));
+			return most;
+		};
+		const place = (axis: XlsChartAxis | undefined, line: number, other: XlsChartAxis | undefined, turned: boolean, texts: () => Iterable<string>): number | undefined => {
+			if (!axis || axis.labels === 'none') return undefined;
+			let at = this.#labelLine(axis, line, other);
+			// Two axes with labels on one edge would cover each other.
+			if (frame.secondary && this.#edge(turned, at) && used.has(this.#edge(turned, at)!)) at = 1 - at;
+			const look = p.look(axis.labelFont);
+			reserve(this.#edge(turned, at), widest(texts(), look), look.size);
+			return at;
+		};
+		const value = place(values, this.#valueLine(frame), category, flat, () => [...scale.ticks()].map((tick) => p.number(tick, values, frame.percent, frame.members[0])));
+		const names = (): string[] =>
+			across ? [...across.ticks()].map((tick) => this.#acrossText(frame, tick)) : Array.from({ length: Math.min(frame.count, MAX_POINTS) }, (_, i) => p.category(frame.members[0]!, i, category));
+		const hidden = table && !flat && !across;
+		return { value, category: hidden ? undefined : place(category, scale.at(scale.crossing), values, !flat, names) };
+	}
+	#acrossText({ category, members }: Frame, tick: number): string {
+		const { format, formatOf } = this.p.source;
+		return format(tick, category?.numFmt ?? formatOf(members[0]?.categories));
+	}
+
+	// --- axes -------------------------------------------------------------------
+
+	#segment(from: Point, to: Point, stroke: Stroke): void {
+		this.p.canvas.polyline([from, to], stroke);
+	}
+	#minorStep(scale: Scale): number {
+		return scale.axis?.minorUnit ?? scale.step / 5;
+	}
+	#grid(frame: Frame): void {
+		const { p } = this;
+		const { category, values, scale, across, count } = frame;
+		const major = (axis: XlsChartAxis): Stroke => p.stroke(axis.majorGridlineFormat, GRID) ?? GRID;
+		const minor = (axis: XlsChartAxis): Stroke => p.stroke(axis.minorGridlineFormat, { rgb: 'D0D0D0', width: 0.5 }) ?? GRID;
+		const level = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, 0, at), this.#spot(frame, 1, at), stroke);
+		const upright = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, at, 0), this.#spot(frame, at, 1), stroke);
+		if (values?.minorGridlines) for (const tick of scale.ticks(this.#minorStep(scale))) level(scale.at(tick), minor(values));
+		if (values?.majorGridlines) for (const tick of scale.ticks()) level(scale.at(tick), major(values));
+		if (!category) return;
+		if (across) {
+			if (category.minorGridlines) for (const tick of across.ticks(this.#minorStep(across))) upright(across.at(tick), minor(category));
+			if (category.majorGridlines) for (const tick of across.ticks()) upright(across.at(tick), major(category));
+			return;
+		}
+		const parts = Math.max(1, frame.between ? count : count - 1);
+		const every = Math.max(1, category.tickInterval ?? 1);
+		if (category.minorGridlines) for (let i = 0; i < parts; i += every) upright(this.#fromStart(frame, (i + every / 2) / parts), minor(category));
+		if (category.majorGridlines) for (let i = 0; i <= parts; i += every) upright(this.#fromStart(frame, i / parts), major(category));
+	}
+	#fromStart(frame: Frame, share: number): number {
+		const at = Math.min(1, share);
+		return this.#turned(frame) ? 1 - at : at;
+	}
+	/** Axis lines, tick marks and labels, on top of the data. */
+	#axes(frame: Frame, valueLabels: number | undefined, categoryLabels: number | undefined): void {
+		const { p } = this;
+		const { canvas } = p;
+		const { flat, category, values, scale, across, count } = frame;
+		const size = p.size;
+		/** A tick mark across an axis; outside is towards the edge the axis is near. */
+		const tick = (at: Point, upright: boolean, outward: number, style: XlsChartAxis['majorTicks'], length: number): void => {
+			if (style === 'none') return;
+			const out = style === 'inside' ? 0 : length * outward;
+			const back = style === 'outside' ? 0 : -length * outward;
+			this.#segment(upright ? [at[0], at[1] + back] : [at[0] + back, at[1]], upright ? [at[0], at[1] + out] : [at[0] + out, at[1]], AXIS);
+		};
+		const text = (value: string, axis: XlsChartAxis, at: Point, line: number, turned: boolean): void => {
+			const look = p.look(axis.labelFont);
+			// `turned`: the axis is horizontal, so its labels lie below or above it.
+			if (turned) canvas.text(value, at[0], line >= 0.999 ? at[1] - look.size * 0.5 : at[1] + look.size * 1.3, { ...look, align: 'center' });
+			else canvas.text(value, line >= 0.999 ? at[0] + look.size * 0.5 : at[0] - look.size * 0.5, at[1] + look.size * 0.35, { ...look, align: line >= 0.999 ? 'left' : 'right' });
+		};
+		if (category) {
+			const line = scale.at(scale.crossing);
+			const out = (line >= 0.999 ? -1 : 1) * (flat ? -1 : 1);
+			if (category.line) this.#segment(this.#spot(frame, 0, line), this.#spot(frame, 1, line), p.stroke(category.lineFormat, AXIS) ?? AXIS);
+			if (across) {
+				if (category.minorTicks !== 'none') for (const step of across.ticks(this.#minorStep(across))) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, size * 0.18);
+				for (const step of across.ticks()) {
+					tick(this.#spot(frame, across.at(step), line), true, out, category.majorTicks, size * 0.3);
+					if (categoryLabels !== undefined) text(this.#acrossText(frame, step), category, this.#spot(frame, across.at(step), categoryLabels), categoryLabels, true);
+				}
+			} else {
+				const parts = Math.max(1, frame.between ? count : count - 1);
+				const marks = Math.max(1, category.tickInterval ?? 1, Math.floor(parts / 400));
+				for (let i = 0; i <= parts; i += marks) {
+					tick(this.#spot(frame, this.#fromStart(frame, i / parts), line), !flat, out, category.majorTicks, size * 0.3);
+					if (i < parts) tick(this.#spot(frame, this.#fromStart(frame, (i + marks / 2) / parts), line), !flat, out, category.minorTicks, size * 0.18);
+				}
+				if (categoryLabels !== undefined) this.#categoryLabels(frame, category, categoryLabels, text);
+			}
+		}
+		if (!values) return;
+		const line = this.#valueLine(frame);
+		const out = (line >= 0.999 ? 1 : -1) * (flat ? -1 : 1);
+		if (values.line) this.#segment(this.#spot(frame, line, 0), this.#spot(frame, line, 1), p.stroke(values.lineFormat, AXIS) ?? AXIS);
+		if (values.minorTicks !== 'none') for (const step of scale.ticks(this.#minorStep(scale))) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, size * 0.18);
+		for (const step of scale.ticks()) {
+			tick(this.#spot(frame, line, scale.at(step)), flat, out, values.majorTicks, size * 0.3);
+			if (valueLabels !== undefined) text(p.number(step, values, frame.percent, frame.members[0]), values, this.#spot(frame, valueLabels, scale.at(step)), valueLabels, flat);
+		}
+	}
+	#categoryLabels(frame: Frame, axis: XlsChartAxis, line: number, text: (value: string, axis: XlsChartAxis, at: Point, line: number, turned: boolean) => void): void {
+		const { p } = this;
+		const { flat } = frame;
+		const look = p.look(axis.labelFont);
+		const slot = this.#slot(frame);
+		const labels = Array.from({ length: Math.min(frame.count, MAX_POINTS) }, (_, i) => (i < frame.members[0]!.numbers.length || frame.members[0]!.categoryNames.length > i ? p.category(frame.members[0]!, i, axis) : ''));
+		const widest = labels.reduce((most, label) => Math.max(most, Math.min(p.textWidth(label, look), slot * 4)), look.size);
+		const need = flat ? look.size * 1.1 : Math.min(widest + look.size * 0.5, slot * 4);
+		const every = Math.max(axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : 1, Math.ceil(need / slot - 0.35));
+		labels.forEach((label, i) => {
+			if (i % every || !label) return;
+			text(p.clip(label, flat ? this.outer.w * 0.4 : slot * every, look), axis, this.#spot(frame, this.#share(frame, i + 1), line), line, !flat);
+		});
+	}
+	/** Values of all series below the plot area, one column under each category. */
+	#table(frame: Frame, rows: readonly Drawn[], height: number, start: number): void {
+		const { p } = this;
+		const { canvas, size } = p;
+		const { horizontalBorders, verticalBorders, outline, legendKeys } = p.chart.dataTable!;
+		const box = this.#box;
+		const columns = Math.min(frame.count, 500);
+		const wide = box.w / columns;
+		const left = Math.max(this.outer.x, box.x - Math.min(this.outer.w * 0.3, Math.max(...rows.map((series) => p.textWidth(series.title, { size }))) + size * 2.4));
+		const end = start + height * (rows.length + 1);
+		const line = (a: Point, b: Point): void => this.#segment(a, b, THIN);
+		const baseline = (row: number): number => start + height * (row + 0.5) + size * 0.35;
+		const columnOf = (i: number): number => box.x + (this.#turned(frame) && !frame.flat ? columns - 1 - i : i) * wide;
+		for (let i = 0; i < columns; i++)
+			canvas.text(p.clip(p.category(frame.members[0]!, i, frame.category), wide, { size }), columnOf(i) + wide / 2, baseline(0), { size, align: 'center' });
+		rows.forEach((series, r) => {
+			const key = legendKeys ? size * 1.7 : 0;
+			if (legendKeys) p.key(series, left + size * 0.15, start + height * (r + 1.5), size * 1.4);
+			canvas.text(p.clip(series.title, box.x - left - key - size * 0.4, { size }), left + key + size * 0.2, baseline(r + 1), { size });
+			series.numbers.slice(0, columns).forEach((value, i) => {
+				if (value === undefined) return;
+				const text = p.source.format(value, p.source.formatOf(series.values));
+				canvas.text(p.clip(text, wide, { size }), columnOf(i) + wide / 2, baseline(r + 1), { size, align: 'center' });
+			});
+		});
+		if (horizontalBorders) for (let r = 1; r <= rows.length; r++) line([left, start + height * r], [box.x + box.w, start + height * r]);
+		if (verticalBorders) for (let i = 0; i < columns; i++) line([box.x + wide * i, start], [box.x + wide * i, end]);
+		if (!outline) return;
+		line([left, start + height], [left, end]);
+		line([left, end], [box.x + box.w, end]);
+		line([box.x + box.w, start], [box.x + box.w, end]);
+		line([box.x, start], [box.x + box.w, start]);
+		line([box.x, start], [box.x, start + height]);
+		line([left, start + height], [box.x, start + height]);
+	}
+
+	// --- data -------------------------------------------------------------------
+
+	#group(frame: Frame, index: number): void {
+		const { p } = this;
+		const group = p.chart.groups[index]!;
+		const members = frame.members.filter((series) => series.group === index);
+		if (group.type === 'scatter') for (const series of members) this.#scatter(frame, series);
+		else if (group.type === 'bubble') this.#bubbles(frame, members, group);
+		else {
+			const stacked = stackSeries(members, group.grouping);
+			if (group.type === 'column' || group.type === 'bar') this.#bars(frame, stacked, group);
+			else if (group.type === 'area') this.#areas(frame, stacked, group);
+			else this.#lines(frame, stacked, group);
+		}
+		for (const series of members) this.#trends(frame, series);
+	}
+	#bars(frame: Frame, stacked: readonly Stacked[], group: XlsChartGroup): void {
+		const { p } = this;
+		const { flat, scale } = frame;
+		const slot = this.#slot(frame);
+		const pile = group.grouping !== 'standard';
+		const overlap = Math.max(-1, Math.min(1, (group.overlap ?? 0) / 100));
+		const lanes = stacked.length;
+		const thick = slot / (lanes - (lanes - 1) * overlap + (group.gap ?? 150) / 100);
+		const spread = thick * (lanes - (lanes - 1) * overlap);
+		const vary = group.varyColors && lanes === 1;
+		const middles: number[][] = [];
+		stacked.forEach(({ series, from, to }, lane) => {
+			middles.push([]);
+			to.forEach((end, i) => {
+				const centre = flat ? this.#point(frame, i + 1, 0)[1] : this.#point(frame, i + 1, 0)[0];
+				const offset = -spread / 2 + (lane + 0.5) * thick - lane * thick * overlap;
+				const middle = centre + (this.#turned(frame) !== flat ? -offset : offset);
+				middles[lane]!.push(middle);
+				if (end === undefined) return;
+				const [a, b] = [this.#along(frame, pile ? from[i]! : scale.crossing), this.#along(frame, end)];
+				const fill = p.pointFill(series, i, vary);
+				const edge = p.edge(series, i);
+				if (flat) p.canvas.rect(Math.min(a, b), middle - thick / 2, Math.abs(a - b), thick, fill, edge);
+				else p.canvas.rect(middle - thick / 2, Math.min(a, b), thick, Math.abs(a - b), fill, edge);
+				this.#errors(frame, series, i, middle, end);
+				const forward = flat ? b >= a : b <= a;
+				const [outside, inside]: [Side, Side] = flat ? (forward ? ['right', 'left'] : ['left', 'right']) : forward ? ['above', 'below'] : ['below', 'above'];
+				const wanted = p.labelsOf(series, i)?.position;
+				const position = wanted && ['outsideEnd', 'insideEnd', 'center', 'insideBase'].includes(wanted) ? wanted : pile ? 'center' : 'outsideEnd';
+				const at = position === 'center' ? (a + b) / 2 : position === 'insideBase' ? a : b;
+				const side = position === 'center' ? 'center' : position === 'insideEnd' ? inside : outside;
+				p.label(series, i, flat ? [at, middle] : [middle, at], side);
+			});
+		});
+		const line = pile && group.seriesLines && p.stroke(group.seriesLines.line, THIN);
+		if (!line) return;
+		stacked.forEach(({ to }, lane) => {
+			for (let i = 0; i + 1 < to.length; i++) {
+				if (to[i] === undefined || to[i + 1] === undefined) continue;
+				const [a, b] = [middles[lane]![i]!, middles[lane]![i + 1]!];
+				const step = (thick / 2) * Math.sign(b - a);
+				const [u, v] = [this.#along(frame, to[i]!), this.#along(frame, to[i + 1]!)];
+				if (flat) this.#segment([u, a + step], [v, b - step], line);
+				else this.#segment([a + step, u], [b - step, v], line);
+			}
+		});
+	}
+	#along({ flat, scale }: Frame, value: number): number {
+		const { x, y, w, h } = this.#box;
+		return flat ? x + scale.at(value) * w : y + h - scale.at(value) * h;
+	}
+	/** Error bars of one point; `middle` is its position on the category axis in the picture. */
+	#errors(frame: Frame, series: Drawn, i: number, middle: number, end: number): void {
+		const { up, across } = this.#extras.get(series)!;
+		const cap = this.p.size * 0.3;
+		const draw = (bars: { cap: boolean; line?: Drawn['line'] } | undefined, a: Point, b: Point, upright: boolean): void => {
+			const stroke = this.p.stroke(bars?.line, { rgb: '000000', width: 0.75 });
+			if (!bars || !stroke) return;
+			this.#segment(a, b, stroke);
+			if (bars.cap) for (const [x, y] of [a, b]) this.#segment(upright ? [x - cap, y] : [x, y - cap], upright ? [x + cap, y] : [x, y + cap], stroke);
+		};
+		const range = up?.[i];
+		if (range) {
+			const lift = end - (series.numbers[i] ?? 0);
+			const [a, b] = [this.#along(frame, range[0] + lift), this.#along(frame, range[1] + lift)];
+			draw(series.errorBars?.y, frame.flat ? [a, middle] : [middle, a], frame.flat ? [b, middle] : [middle, b], !frame.flat);
+		}
+		const level = across?.[i];
+		if (level && frame.across) draw(series.errorBars?.x, this.#point(frame, level[0], end), this.#point(frame, level[1], end), false);
+	}
+	#trends(frame: Frame, series: Drawn): void {
+		const { p } = this;
+		for (const { curve, index } of this.#extras.get(series)!.trends) {
+			const trend = series.trendlines![index]!;
+			const stroke = p.stroke(trend.line, { rgb: '000000', width: 1.5 });
+			const steps = 80;
+			const path: readonly (readonly [number, number | undefined])[] =
+				curve.corners ?? Array.from({ length: steps + 1 }, (_, i): [number, number | undefined] => {
+					const x = curve.from + ((curve.to - curve.from) * i) / steps;
+					return [x, curve.at(x)];
+				});
+			const parts: Point[][] = [[]];
+			for (const [x, value] of path) {
+				if (value !== undefined && frame.scale.holds(value) && (!frame.across || frame.across.holds(x))) parts.at(-1)!.push(this.#point(frame, x, value));
+				else if (parts.at(-1)!.length) parts.push([]);
+			}
+			if (stroke) for (const part of parts) p.canvas.polyline(part, stroke);
+			const lines = [...(trend.showEquation && curve.equation ? [curve.equation] : []), ...(trend.showRSquared && curve.rSquared !== undefined ? [`R\u00b2 = ${Number(curve.rSquared.toFixed(4))}`] : [])];
+			const last = parts.filter((part) => part.length).at(-1)?.at(-1);
+			if (lines.length && last) p.note(lines, last, 'above', { size: p.size });
+		}
+	}
+	/** Labels and error bars of points on a line. */
+	#marks(frame: Frame, series: Drawn, points: readonly (Point | undefined)[], ends: readonly (number | undefined)[], across?: readonly (number | undefined)[], bubbles?: readonly (number | undefined)[]): void {
+		points.forEach((point, i) => {
+			if (!point) return;
+			this.#errors(frame, series, i, point[0], ends[i]!);
+			const side = sideOf(this.p.labelsOf(series, i)?.position);
+			this.p.label(series, i, point, side, { across: across?.[i], bubble: bubbles?.[i] });
+		});
+	}
+	#lines(frame: Frame, stacked: readonly Stacked[], group: XlsChartGroup): void {
+		const { p } = this;
+		const count = Math.max(0, ...stacked.map(({ to }) => to.length));
+		const spans = Array.from({ length: count }, (_, i) => reachOf(stacked.map(({ to }) => to[i])));
+		this.#dropLines(frame, group, spans);
+		const line = group.highLowLines && p.stroke(group.highLowLines.line, { rgb: '000000', width: 0.75 });
+		if (line) spans.forEach(([low, high], i) => high > low && this.#segment(this.#point(frame, i + 1, low), this.#point(frame, i + 1, high), line));
+		const bars = group.upDownBars;
+		const [first, last] = [stacked[0]?.to, stacked.at(-1)?.to];
+		if (bars && stacked.length > 1) {
+			const thick = this.#slot(frame) / (1 + bars.gap / 100);
+			for (let i = 0; i < count; i++) {
+				const [open, close] = [first![i], last![i]];
+				if (open === undefined || close === undefined) continue;
+				const { fill, line: edge } = close >= open ? bars.up : bars.down;
+				const [x, top] = this.#point(frame, i + 1, Math.max(open, close));
+				const bottom = this.#along(frame, Math.min(open, close));
+				p.canvas.rect(x - thick / 2, Math.min(top, bottom), thick, Math.abs(bottom - top), p.fill(fill, close >= open ? 'FFFFFF' : '000000'), p.stroke(edge, THIN));
+			}
+		}
+		for (const { series, to } of stacked) {
+			const points = to.map((end, i): Point | undefined => (end === undefined ? undefined : this.#point(frame, i + 1, end)));
+			this.#path(series, points);
+			this.#marks(frame, series, points, to);
+		}
+	}
+	#dropLines(frame: Frame, group: XlsChartGroup, spans: readonly (readonly [number, number])[]): void {
+		const line = group.dropLines && this.p.stroke(group.dropLines.line, { rgb: '000000', width: 0.75 });
+		if (!line) return;
+		spans.forEach(([, high], i) => Number.isFinite(high) && this.#segment(this.#point(frame, i + 1, high), this.#point(frame, i + 1, frame.scale.crossing), line));
+	}
+	#areas(frame: Frame, stacked: readonly Stacked[], group: XlsChartGroup): void {
+		const { p } = this;
+		const { scale } = frame;
+		// Without stacking the first series lies behind the others.
+		for (const { series, from, to } of stacked) {
+			const base = (i: number): number => (group.grouping === 'standard' ? scale.crossing : from[i]!);
+			const upper = to.map((end, i): Point => this.#point(frame, i + 1, end ?? base(i)));
+			const lower = to.map((_, i): Point => this.#point(frame, i + 1, base(i))).reverse();
+			p.canvas.polygon([...upper, ...lower], p.pointFill(series, -1, false), p.edge(series));
+			to.forEach((end, i) => {
+				if (end === undefined) return;
+				const [x, y] = upper[i]!;
+				this.#errors(frame, series, i, x, end);
+				p.label(series, i, [x, (y + lower[to.length - 1 - i]![1]) / 2], 'center');
+			});
+		}
+		const count = Math.max(0, ...stacked.map(({ to }) => to.length));
+		this.#dropLines(frame, group, Array.from({ length: count }, (_, i) => reachOf(stacked.map(({ to }) => to[i]))));
+	}
+	/** A line with its markers; missing points leave a gap or are bridged. */
+	#path(series: Drawn, points: readonly (Point | undefined)[]): void {
+		const { p } = this;
+		const stroke = p.lineOf(series);
+		const parts: Point[][] = [[]];
+		for (const point of points) {
+			if (point) parts.at(-1)!.push(point);
+			else if (p.chart.emptyCells === 'gap') parts.push([]);
+		}
+		if (stroke) for (const part of parts) p.canvas.polyline(series.smooth ? smoothed(part) : part, stroke);
+		points.forEach((point, i) => {
+			if (point) p.marker(series, series.formats.get(i)?.marker ?? series.marker, point[0], point[1]);
+		});
+	}
+	#positions(frame: Frame, series: Drawn): (Point | undefined)[] {
+		const { xs } = this.#extras.get(series)!;
+		return series.numbers.map((y, i) => (xs[i] === undefined || y === undefined ? undefined : this.#point(frame, xs[i]!, y)));
+	}
+	#scatter(frame: Frame, series: Drawn): void {
+		const points = this.#positions(frame, series);
+		this.#path(series, points);
+		this.#marks(frame, series, points, series.numbers, this.#extras.get(series)!.xs);
+	}
+	#bubbles(frame: Frame, members: readonly Drawn[], group: XlsChartGroup): void {
+		const { p } = this;
+		const sizes = members.map((series) => p.source.values(series.bubbleSizes).slice(0, MAX_POINTS).map(numberOf));
+		const [, largest] = reachOf(sizes.flat().map((value) => (value === undefined ? undefined : Math.abs(value))));
+		const full = (Math.min(this.#box.w, this.#box.h) * 0.125 * (group.bubbleScale ?? 100)) / 100;
+		const vary = group.varyColors && members.length === 1;
+		members.forEach((series, n) => {
+			const points = this.#positions(frame, series);
+			points.forEach((point, i) => {
+				const value = sizes[n]![i] ?? (sizes[n]!.length ? 0 : 1);
+				if (!point || !value || (value < 0 && !group.negativeBubbles)) return;
+				const share = Number.isFinite(largest) && largest > 0 ? Math.abs(value) / largest : 1;
+				const r = full * (group.bubbleSizeIs === 'width' ? share : Math.sqrt(share));
+				// Bubbles for negative sizes are hollow.
+				const fill = value < 0 ? 'FFFFFF' : p.pointFill(series, i, vary);
+				p.canvas.ellipse(point[0], point[1], r, r, fill, p.edge(series, i));
+				if (series.bubble3d && fill) p.canvas.ellipse(point[0] - r * 0.35, point[1] - r * 0.35, r * 0.22, r * 0.22, 'FFFFFF');
+			});
+			this.#marks(frame, series, points, series.numbers, this.#extras.get(series)!.xs, sizes[n]);
+		});
+	}
+}
+
+export const sideOf = (position: XlsLabelPosition | undefined): Side =>
+	position === 'above' || position === 'below' || position === 'left' || position === 'center' ? position : 'right';
+
+/** Draw the axes and all groups that use them into `box`. */
+export function drawPlotArea(painter: ChartPainter, box: Box): void {
+	new PlotArea(painter, box).draw();
+}
+
+/** A curve through the points (Catmull-Rom), cut into short lines. */
+function smoothed(points: readonly Point[]): readonly Point[] {
+	if (points.length < 3 || points.length > 1000) return points;
+	const out: Point[] = [points[0]!];
+	for (let i = 0; i + 1 < points.length; i++) {
+		const [a, b, c, d] = [points[Math.max(0, i - 1)]!, points[i]!, points[i + 1]!, points[Math.min(points.length - 1, i + 2)]!];
+		for (let step = 1; step <= 8; step++) {
+			const t = step / 8;
+			const mix = (at: 0 | 1): number =>
+				0.5 * (2 * b[at] + (c[at] - a[at]) * t + (2 * a[at] - 5 * b[at] + 4 * c[at] - d[at]) * t * t + (3 * b[at] - a[at] - 3 * c[at] + d[at]) * t * t * t);
+			out.push([mix(0), mix(1)]);
+		}
+	}
+	return out;
+}

@@ -1,0 +1,287 @@
+/**
+ * Pies, doughnuts, pies with a second plot, and radar charts.
+ *
+ * @module chart-picture/round-plots
+ */
+
+import type { XlsChartGroup } from '../legacy-excel-chart-read.js';
+import type { XlsLabelPosition } from '../legacy-excel-chart-parts-read.js';
+import { niceScale, Scale } from './axis-scale.js';
+import type { Point, Stroke } from './emf-canvas.js';
+import { GRID, shaded, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
+import { reachOf, sideOf } from './plot-area.js';
+
+const TURN = Math.PI * 2;
+
+interface Slice {
+	/** Point of the series, or -1 for the points that the second plot shows. */
+	point: number;
+	from: number;
+	sweep: number;
+	share: number;
+}
+interface Disc {
+	x: number;
+	y: number;
+	outer: number;
+	inner: number;
+	/** Height of the ellipse in relation to its width, and thickness below it. */
+	squash: number;
+	thick: number;
+}
+
+/** Draw a pie, doughnut, pie of pie or bar of pie. */
+export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: readonly Drawn[]): void {
+	const rings = group.type === 'doughnut' ? series : series.slice(0, 1);
+	const first = rings[0];
+	if (!first) return;
+	if (group.type === 'pieOfPie' || group.type === 'barOfPie') {
+		drawSplitPie(p, box, group, first);
+		return;
+	}
+	const furthest = Math.max(0, ...rings.flatMap((item) => [item.explosion ?? 0, ...(item.points ?? []).slice(0, 4000).map((point) => point.explosion ?? 0)]));
+	const view = group.type === 'pie' ? group.view3d : undefined;
+	const tilt = ((view?.elevation ?? 90) * Math.PI) / 180;
+	const squash = view ? Math.max(0.1, Math.abs(Math.sin(tilt))) : 1;
+	const depth = view ? 0.25 * Math.cos(tilt) * Math.min(3, (view.height ?? 100) / 100) : 0;
+	const [side, above] = labelRoom(p, first, box);
+	const spread = 1 + furthest / 100;
+	const radius = Math.max(2, Math.min((box.w / 2 - side) / spread, (box.h - above * 2) / (2 * squash * spread + depth)) - 2);
+	const disc: Disc = { x: box.x + box.w / 2, y: box.y + box.h / 2 - (radius * depth) / 2, outer: radius, inner: 0, squash, thick: radius * depth };
+	const hole = group.type === 'doughnut' ? Math.max(0.1, Math.min(0.9, (group.holeSize || 50) / 100)) : 0;
+	const start = ((group.firstSliceAngle ?? view?.rotation ?? 0) * Math.PI) / 180;
+	rings.forEach((item, ring) => {
+		const slices = slicesOf(item.numbers, start);
+		const own = hole ? { ...disc, inner: radius * (hole + ((1 - hole) * ring) / rings.length), outer: radius * (hole + ((1 - hole) * (ring + 1)) / rings.length) } : disc;
+		drawSlices(p, item, group, slices, own);
+	});
+}
+
+function slicesOf(numbers: readonly (number | undefined)[], start: number): Slice[] {
+	const total = numbers.reduce<number>((sum, value) => sum + Math.abs(value ?? 0), 0);
+	let from = start;
+	return numbers.flatMap((value, point): Slice[] => {
+		const share = total ? Math.abs(value ?? 0) / total : 0;
+		if (!share) return [];
+		const slice = { point, from, sweep: share * TURN, share };
+		from += slice.sweep;
+		return [slice];
+	});
+}
+const outside = (position: XlsLabelPosition | undefined): boolean => position !== undefined && ['auto', 'bestFit', 'outsideEnd', 'custom'].includes(position);
+/** Space beside and above a pie for labels outside it. */
+function labelRoom(p: ChartPainter, series: Drawn, box: Box): [number, number] {
+	let [side, above] = [0, 0];
+	if (p.groupOf(series).type === 'doughnut') return [0, 0];
+	series.numbers.forEach((_, i) => {
+		const labels = p.labelsOf(series, i);
+		if (!labels || !outside(labels.position)) return;
+		const look = p.look(labels.font);
+		const lines = p.labelLines(series, i, labels, { share: 1 });
+		side = Math.max(side, ...lines.map((line) => p.textWidth(line, look) + look.size * 0.5));
+		above = Math.max(above, lines.length * look.size * 1.3);
+	});
+	return [Math.min(side, box.w * 0.25), Math.min(above, box.h * 0.2)];
+}
+
+const rim = ({ squash }: Disc, x: number, y: number, r: number, angle: number): Point => [x + Math.sin(angle) * r, y - Math.cos(angle) * r * squash];
+function arc(disc: Disc, x: number, y: number, r: number, from: number, sweep: number): Point[] {
+	const steps = Math.max(2, Math.ceil(sweep / 0.06));
+	return Array.from({ length: steps + 1 }, (_, i) => rim(disc, x, y, r, from + (sweep * i) / steps));
+}
+function drawSlices(p: ChartPainter, series: Drawn, group: XlsChartGroup, slices: readonly Slice[], disc: Disc): void {
+	const { canvas } = p;
+	const centres = new Map<Slice, Point>();
+	for (const slice of slices) {
+		const explosion = slice.point < 0 ? 0 : (series.formats.get(slice.point)?.explosion ?? series.explosion ?? 0);
+		const away = (Math.min(400, explosion) / 100) * disc.outer;
+		centres.set(slice, rim(disc, disc.x, disc.y, away, slice.from + slice.sweep / 2));
+	}
+	// Slices at the back of a 3-D pie come first.
+	const order = disc.thick ? [...slices].sort((a, b) => Math.cos(b.from + b.sweep / 2) - Math.cos(a.from + a.sweep / 2)) : slices;
+	const color = (slice: Slice): string | undefined => p.pointFill(series, slice.point < 0 ? series.numbers.length : slice.point, group.varyColors);
+	// Slices that touch hide the faces between them.
+	const apart = [...centres.values()].some(([x, y]) => x !== disc.x || y !== disc.y);
+	const flank = (slice: Slice): void => drawRim(p, disc, centres.get(slice)!, slice, color(slice), p.edge(series, slice.point), apart);
+	if (disc.thick && !apart) for (const slice of order) flank(slice);
+	for (const slice of order) {
+		const [x, y] = centres.get(slice)!;
+		if (disc.thick && apart) flank(slice);
+		const edge = arc(disc, x, y, disc.outer, slice.from, slice.sweep);
+		const whole = slice.sweep > TURN * 0.9999;
+		const points = disc.inner ? [...edge, ...arc(disc, x, y, disc.inner, slice.from, slice.sweep).reverse()] : whole ? edge : [[x, y] as Point, ...edge];
+		canvas.polygon(points, color(slice), p.edge(series, slice.point));
+		if (slice.point < 0) {
+			// The points of the second plot share one label.
+			const labels = series.labels;
+			if (labels && !labels.hidden) {
+				const [at, side] = labelPlace(disc, slice, [x, y], labels.position);
+				const lines = [...(labels.category ? ['Other'] : []), ...(labels.percentage || labels.value ? [p.source.format(slice.share, '0%')] : [])];
+				if (lines.length) p.note(lines, at, side, p.look(labels.font));
+			}
+			continue;
+		}
+		const position = p.labelsOf(series, slice.point)?.position;
+		if (position === undefined) continue;
+		const [at, side] = labelPlace(disc, slice, [x, y], position);
+		p.label(series, slice.point, at, side, { share: slice.share });
+	}
+}
+/** Visible side of a slice of a 3-D pie: the cut faces and the front of the rim. */
+function drawRim(p: ChartPainter, disc: Disc, [x, y]: Point, { from, sweep }: Slice, fill: string | undefined, edge: Stroke | undefined, apart: boolean): void {
+	if (fill === undefined) return;
+	const dark = shaded(fill, 0.65);
+	const down = ([a, b]: Point): Point => [a, b + disc.thick];
+	for (const angle of apart ? [from, from + sweep] : []) {
+		const at = rim(disc, x, y, disc.outer, angle);
+		p.canvas.polygon([[x, y], at, down(at), down([x, y])], dark, edge);
+	}
+	const steps = Math.max(2, Math.ceil(sweep / 0.06));
+	let front: Point[] = [];
+	const flush = (): void => {
+		if (front.length > 1) p.canvas.polygon([...front, ...front.map(down).reverse()], dark, edge);
+		front = [];
+	};
+	for (let i = 0; i <= steps; i++) {
+		const angle = from + (sweep * i) / steps;
+		if (Math.cos(angle) < 0.02) front.push(rim(disc, x, y, disc.outer, angle));
+		else flush();
+	}
+	flush();
+}
+function labelPlace(disc: Disc, { from, sweep }: Slice, [x, y]: Point, position: XlsLabelPosition): [Point, Side] {
+	const middle = from + sweep / 2;
+	if (disc.inner) return [rim(disc, x, y, (disc.inner + disc.outer) / 2, middle), 'center'];
+	if (!outside(position)) return [rim(disc, x, y, disc.outer * (position === 'insideEnd' ? 0.8 : 0.55), middle), 'center'];
+	const [sin, cos] = [Math.sin(middle), Math.cos(middle)];
+	const at = rim(disc, x, y, disc.outer, middle);
+	const lower: Point = cos < 0 ? [at[0], at[1] + disc.thick] : at;
+	return [lower, sin > 0.35 ? 'right' : sin < -0.35 ? 'left' : cos > 0 ? 'above' : 'below'];
+}
+
+/** Which points the second plot shows. */
+export function secondPlot({ split }: XlsChartGroup, numbers: readonly (number | undefined)[]): Set<number> {
+	const total = numbers.reduce<number>((sum, value) => sum + Math.abs(value ?? 0), 0);
+	const all = numbers.map((_, i) => i);
+	const last = (count: number): number[] => (count > 0 ? all.slice(-count) : []);
+	const { by, amount = 0, points = [] } = split ?? { by: 'auto' };
+	const chosen =
+		by === 'auto'
+			? last(Math.ceil(numbers.length / 3))
+			: by === 'position'
+				? last(amount)
+				: by === 'custom'
+					? all.filter((i) => points.includes(i))
+					: all.filter((i) => Math.abs(numbers[i] ?? 0) < (by === 'percent' ? (total * amount) / 100 : amount));
+	return new Set(chosen);
+}
+function drawSplitPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: Drawn): void {
+	const second = secondPlot(group, series.numbers);
+	const size = Math.max(0.05, Math.min(2, (group.secondSize ?? 75) / 100));
+	const gap = Math.max(0, Math.min(5, (group.gap ?? 100) / 100));
+	const bar = group.type === 'barOfPie';
+	const wide = bar ? size : size * 2;
+	const [side, above] = labelRoom(p, series, box);
+	const radius = Math.max(2, Math.min((box.w - side * 2) / (2 + gap + wide), (box.h / 2 - above) / Math.max(1, size)) - 1);
+	const x = box.x + side + (box.w - side * 2 - radius * (2 + gap + wide)) / 2 + radius;
+	const y = box.y + box.h / 2;
+	const total = series.numbers.reduce<number>((sum, value) => sum + Math.abs(value ?? 0), 0);
+	if (!total) return;
+	const own = (i: number): number => Math.abs(series.numbers[i] ?? 0);
+	const other = [...second].reduce((sum, i) => sum + own(i), 0);
+	// The combined slice faces the second plot.
+	const half = (other / total) * Math.PI;
+	let from = Math.PI / 2 + half;
+	const slices: Slice[] = [];
+	series.numbers.forEach((_, point) => {
+		const share = own(point) / total;
+		if (!share || second.has(point)) return;
+		slices.push({ point, from, sweep: share * TURN, share });
+		from += share * TURN;
+	});
+	if (other) slices.push({ point: -1, from: Math.PI / 2 - half, sweep: half * 2, share: other / total });
+	const main: Disc = { x, y, outer: radius, inner: 0, squash: 1, thick: 0 };
+	const small = radius * size;
+	const left = x + radius * (1 + gap);
+	const line = other ? group.seriesLines && p.stroke(group.seriesLines.line, THIN) : undefined;
+	if (line)
+		for (const way of [-1, 1]) {
+			const start = rim(main, x, y, radius, Math.PI / 2 + Math.min(half, Math.PI / 2) * way);
+			p.canvas.polyline([start, [bar ? left : left + small, y + small * way]], line);
+		}
+	drawSlices(p, series, group, slices, main);
+	if (!other) return;
+	if (!bar) {
+		const parts = slicesOf(series.numbers.map((value, i) => (second.has(i) ? value : undefined)), 0);
+		// Percentages stay those of the whole.
+		drawSlices(p, series, group, parts.map((slice) => ({ ...slice, share: own(slice.point) / total })), { ...main, x: left + small, outer: small });
+		return;
+	}
+	let top = y - small;
+	for (const i of second) {
+		const height = (own(i) / other) * small * 2;
+		if (!height) continue;
+		p.canvas.rect(left, top, small, height, p.pointFill(series, i, group.varyColors), p.edge(series, i));
+		const away = outside(p.labelsOf(series, i)?.position);
+		p.label(series, i, [left + (away ? small : small / 2), top + height / 2], away ? 'right' : 'center', { share: own(i) / total });
+		top += height;
+	}
+}
+
+/** Draw all radar groups on one web. */
+export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): void {
+	const { canvas, size } = p;
+	const { axes, groups } = p.chart;
+	const count = Math.max(3, series.reduce((most, item) => Math.max(most, item.numbers.length), 0));
+	const named = groups.some((group) => (group.type === 'radar' || group.type === 'filledRadar') && group.categoryLabels !== false);
+	const radius = Math.max(5, Math.min(box.w, box.h) / 2 - (named ? size * 1.6 : 2));
+	const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2];
+	const axis = axes.value;
+	const [low, high] = reachOf(series.flatMap((item) => item.numbers));
+	const scale = new Scale(niceScale(Math.min(low, 0), Math.max(high, 0), axis, radius), axis);
+	const at = (index: number, share: number): Point => {
+		const angle = (index / count) * TURN;
+		return [cx + Math.sin(angle) * share * radius, cy - Math.cos(angle) * share * radius];
+	};
+	const ring = (share: number): Point[] => Array.from({ length: count }, (_, i) => at(i, share));
+	const grid = p.stroke(axis?.majorGridlineFormat, GRID);
+	if (axis?.majorGridlines !== false) for (const tick of scale.ticks()) canvas.polygon(ring(scale.at(tick)), undefined, grid);
+	const spokes = p.stroke(axis?.lineFormat, GRID);
+	const look = p.look(axes.category?.labelFont);
+	for (let i = 0; i < count; i++) {
+		if (spokes && axis?.line !== false) canvas.polyline([[cx, cy], at(i, 1)], spokes);
+		if (!named || !series[0] || i >= 360) continue;
+		const [x, y] = at(i, 1 + size / radius);
+		const side = Math.sin((i / count) * TURN);
+		canvas.text(p.clip(p.category(series[0], i), box.w / 3, look), x, y + look.size * 0.35, { ...look, align: side > 0.2 ? 'left' : side < -0.2 ? 'right' : 'center' });
+	}
+	for (const item of series) {
+		// Lines run over missing points only when the chart bridges them.
+		const zero = p.chart.emptyCells === 'zero' ? 0 : undefined;
+		const points = Array.from({ length: count }, (_, i): Point | undefined => {
+			const value = item.numbers[i] ?? zero;
+			return value === undefined ? undefined : at(i, scale.at(value));
+		});
+		const known = points.filter((point): point is Point => point !== undefined);
+		if (p.groupOf(item).type === 'filledRadar') canvas.polygon(points.map((point) => point ?? [cx, cy]), p.pointFill(item, -1, false), p.edge(item));
+		else {
+			const stroke = p.lineOf(item);
+			if (stroke && known.length === count) canvas.polyline([...known, known[0]!], stroke);
+			else if (stroke)
+				points.forEach((point, i) => {
+					const next = points[(i + 1) % count];
+					if (point && next) canvas.polyline([point, next], stroke);
+				});
+			points.forEach((point, i) => point && p.marker(item, item.formats.get(i)?.marker ?? item.marker, point[0], point[1]));
+		}
+		points.forEach((point, i) => {
+			if (!point) return;
+			const position = p.labelsOf(item, i)?.position;
+			p.label(item, i, point, position === undefined || position === 'auto' ? 'above' : sideOf(position));
+		});
+	}
+	if (axis && axis.labels !== 'none') {
+		const own = p.look(axis.labelFont, 0.9);
+		for (const tick of scale.ticks()) canvas.text(p.number(tick, axis, false, series[0]), cx - 3, cy - scale.at(tick) * radius + own.size * 0.35, { ...own, align: 'right' });
+	}
+}

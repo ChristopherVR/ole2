@@ -70,7 +70,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - PPT has no slide sections, and PowerPoint 365 does not store its newer comments in it. Arcs in a freeform outline are read as curves; the connection sites of such an outline are not known.
 - Tables whose cells overlap in both directions are read as groups, as PowerPoint does. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
 - Shapes inside a group cannot be animated or start an effect: PowerPoint drops such effects. Named motion paths resemble PowerPoint's curves but are not identical to them.
-- The picture of an edited chart is drawn flat and without data labels, trend lines or error bars until the chart is opened; surface charts keep their old picture. Microsoft Graph stores series as whole rows or columns of one sheet and cannot link titles to cells. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
+- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
 
