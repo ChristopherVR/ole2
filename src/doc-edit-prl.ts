@@ -93,7 +93,7 @@ export function prl16(opcode: number, value: number): Uint8Array {
  * text inserted next to such a character must not inherit them. */
 const NOT_INHERITED = new Set([
 	0x0800, 0x0801, 0x0802, 0x0806, 0x080a, 0x0855, 0x0856, 0x0818, 0x2a90, 0x6a03, 0x6a09, 0x680e,
-	0x4804, 0x4863, 0x4867, 0x4807, 0x6805, 0x6864, 0xca57, 0xca62, 0xca89, 0x2859, 0xc81a,
+	0x4804, 0x4863, 0x4867, 0x4807, 0x6805, 0x6864, 0xca57, 0xca62, 0xca89, 0x2a83, 0x2859, 0xc81a,
 ]);
 
 /** Character formatting new text takes over from an existing neighbour. */
@@ -107,7 +107,7 @@ const TABLE_MEMBERSHIP = new Set([0x2416, 0x6649, 0x664a, 0x244b, 0x244c, 0x2417
 
 /** Paragraph formatting for an additional paragraph next to an existing one: no cell or row end, no TAP, no tracked change. */
 export function inheritablePapx(grpprl: Uint8Array): Uint8Array {
-	return filterPrls(grpprl, (op) => sprmGroup(op) !== 5 && !PARAGRAPH_TABLE_FLAGS.has(op) && op !== 0xc645 && op !== 0xc66f);
+	return filterPrls(grpprl, (op) => sprmGroup(op) !== 5 && !PARAGRAPH_TABLE_FLAGS.has(op) && op !== 0xc645 && op !== 0xc66f && op !== 0xc63f && op !== 0x2664);
 }
 
 /** `formatting` with the table membership records of `mark` (used when a paragraph takes over a cell mark). */

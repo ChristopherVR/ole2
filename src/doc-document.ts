@@ -10,11 +10,13 @@ import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableShape,
+	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
+import { changeAuthor } from './doc-edit-record.js';
+import type { DocChangeAuthor } from './doc-edit-record.js';
 import { chain } from './doc-edit-text.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { addFloatingPicture, addShape } from './doc-edit-shapes.js';
@@ -125,6 +127,9 @@ interface Item {
 	start: number;
 	handle: ParsedDocParagraph;
 }
+
+/** Tracked changes need the general writer. */
+const unfit = (): never => { throw new Error('tracked'); };
 
 /** Processing limits must stop an edit, not send it to another writer. */
 const isLimit = (error: unknown) => error instanceof Error && /limit/iu.test(error.message);
@@ -296,6 +301,20 @@ export class DocDocument extends Ole2DocumentBase {
 	get pictures(): readonly DocEditablePicture[] { return docHandles.pictures(this.#editor); }
 	/** Floating shapes, pictures and text boxes of the main text and the headers. */
 	get shapes(): readonly DocEditableShape[] { return docHandles.shapes(this.#editor); }
+	/** Tracked changes of all stories, in text order. */
+	get revisions(): readonly DocEditableRevision[] { return docHandles.revisions(this.#editor); }
+	acceptAllRevisions(): void { docHandles.settleRevisions(this.#editor, true); }
+	rejectAllRevisions(): void { docHandles.settleRevisions(this.#editor, false); }
+	/** Whether Word tracks what its user changes from now on. It does not affect edits made here; see {@link recordChanges}. */
+	get trackChanges(): boolean { return docHandles.tracksChanges(this.#editor); }
+	set trackChanges(value: boolean) { docHandles.setTracksChanges(this.#editor, value); }
+	/**
+	 * Write edits made here as tracked changes of this author; `undefined` stops it. Removed text stays in
+	 * the document until its deletion is accepted. As in Word, changes to columns, merged cells, shapes,
+	 * comments, styles and page setup are made without a track.
+	 */
+	get recordChanges(): DocChangeAuthor | undefined { return this.#editor.recording; }
+	set recordChanges(value: DocChangeAuthor | undefined) { this.#editor.recording = value === undefined ? undefined : changeAuthor(value); }
 	get bookmarks(): readonly DocEditableBookmark[] { return docHandles.bookmarks(this.#editor); }
 	get styles(): readonly DocEditableStyle[] { return docHandles.styles(this.#editor); }
 
@@ -388,7 +407,7 @@ export class DocDocument extends Ole2DocumentBase {
 		if (typeof value !== 'string') throw new UnsupportedOle2EditError('invalid-formatting');
 		if (!Object.hasOwn(ALIGNMENTS, value)) throw new UnsupportedOle2EditError('invalid-formatting');
 		let bytes: Uint8Array;
-		try { bytes = writeDocParagraphAlignment(this.getBytes(), index, value); }
+		try { bytes = this.#editor.recording ? unfit() : writeDocParagraphAlignment(this.getBytes(), index, value); }
 		catch (error) {
 			if (isLimit(error)) throw new UnsupportedOle2EditError((error as Error).message);
 			// No exclusive operand to overwrite: write a new exception instead.
@@ -430,7 +449,7 @@ export class DocDocument extends Ole2DocumentBase {
 					if (owner.revision !== revision) throw new UnsupportedOle2EditError('stale-run');
 					if (flag === 'underline' ? typeof value !== 'string' : flag === 'size' ? typeof value !== 'number' : typeof value !== 'boolean') throw new UnsupportedOle2EditError('invalid-formatting');
 					let bytes: Uint8Array;
-					try { bytes = flag === 'underline' ? writeDocCharacterRunUnderline(owner.getBytes(), cpStart, cpEnd, value as DocUnderline) : flag === 'size' ? writeDocCharacterRunFontSize(owner.getBytes(), cpStart, cpEnd, value as number) : writeDocCharacterRunFlag(owner.getBytes(), cpStart, cpEnd, flag, value as boolean); }
+					try { bytes = owner.#editor.recording ? unfit() : flag === 'underline' ? writeDocCharacterRunUnderline(owner.getBytes(), cpStart, cpEnd, value as DocUnderline) : flag === 'size' ? writeDocCharacterRunFontSize(owner.getBytes(), cpStart, cpEnd, value as number) : writeDocCharacterRunFlag(owner.getBytes(), cpStart, cpEnd, flag, value as boolean); }
 					catch (error) {
 						const reason = error instanceof Error ? error.message : 'unsupported-formatting';
 						if (reason === 'invalid-formatting' || isLimit(error)) throw new UnsupportedOle2EditError(reason);
@@ -480,13 +499,13 @@ export class DocDocument extends Ole2DocumentBase {
 		if (value === old) return;
 		const { start } = this.#items[index]!;
 		// Text that fits its place is patched in place, which leaves every table and formatting page as it was.
-		const patch = value.length === old.length && !/[\r\n]/u.test(value) ? tryWriteOleDocParagraphEdit(this.getBytes(), index, value) : undefined;
+		const patch = !this.#editor.recording && value.length === old.length && !/[\r\n]/u.test(value) ? tryWriteOleDocParagraphEdit(this.getBytes(), index, value) : undefined;
 		if (patch?.status === 'edited' && patch.strategy === 'preserved-runs') return this.#commitLegacy(patch.bytes, index, value);
 		try {
 			this.#editor.source();
 		} catch (error) {
 			// Another part of the file is unreadable to the model; the narrow writer checks what it needs itself.
-			const result = /[\r\n]/u.test(value) ? undefined : tryWriteOleDocParagraphEdit(this.getBytes(), index, value);
+			const result = this.#editor.recording || /[\r\n]/u.test(value) ? undefined : tryWriteOleDocParagraphEdit(this.getBytes(), index, value);
 			if (result?.status !== 'edited') throw error;
 			this.#commitLegacy(result.bytes, index, value);
 			this.#editor.record(start, old.length, value.length);

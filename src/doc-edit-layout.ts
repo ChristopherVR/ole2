@@ -67,7 +67,6 @@ function choice<T>(list: readonly T[], value: T): number {
 /** Change one section's page setup. The new record is appended; other sections keep theirs. */
 export function formatSection(src: EditSource, index: number, change: DocSectionFormatChange): EditOutcome {
 	checkKeys(change, SECTION_KEYS);
-	const { ctx } = src;
 	const edits: PrlEdit[] = [];
 	const set = (opcode: number, value: unknown, add: () => Uint8Array, remove: number[] = []) => {
 		if (value !== undefined) edits.push({ remove: [opcode, ...remove], add: add() });
@@ -89,8 +88,12 @@ export function formatSection(src: EditSource, index: number, change: DocSection
 	set(0x300e, change.pageNumberFormat, () => prl(0x300e, choice(NUMBERS, change.pageNumberFormat!)));
 	if (change.pageNumberStart === null) edits.push({ remove: [0x3011, 0x501c, 0x7044] });
 	else set(0x501c, change.pageNumberStart, () => concatBytes([prl(0x3011, 1), prl16(0x501c, integer(change.pageNumberStart, 0, 0x7fff))]), [0x3011, 0x7044]);
-	if (!edits.length) return { bytes: src.bytes, text: ctx.text, moves: [] };
+	return edits.length ? editSepx(src, index, (old) => editGrpprl(old, edits)) : { bytes: src.bytes, text: src.ctx.text, moves: [] };
+}
 
+/** Rewrite the property list of a section. */
+export function editSepx(src: EditSource, index: number, edit: (grpprl: Uint8Array) => Uint8Array): EditOutcome {
+	const { ctx } = src;
 	const plc = ctx.plc(6, 12) ?? refuse('no-sections');
 	const table = ctx.table.slice(ctx.pair(6).fc, ctx.pair(6).fc + ctx.pair(6).lcb);
 	const slot = plc.dataAt(index) - ctx.pair(6).fc + 2;
@@ -102,7 +105,7 @@ export function formatSection(src: EditSource, index: number, change: DocSection
 		if (at + 2 + cb > ctx.word.length) return refuse('invalid-document');
 		old = ctx.word.subarray(at + 2, at + 2 + cb);
 	}
-	const grpprl = editGrpprl(old, edits);
+	const grpprl = edit(old);
 	if (grpprl.length > 0x7ffd) refuse('formatting-too-large');
 	new DataView(table.buffer).setUint32(slot, tailOffset(ctx), true);
 	const tail = concatBytes([Uint8Array.of(...word(grpprl.length)), grpprl]);
@@ -161,7 +164,7 @@ export function newerRowProps(src: EditSource, pointer: RawPrl): Uint8Array {
  * do the reverse (2.6.2). Both copies get the change; the old PrcData stays,
  * as copied rows may share it.
  */
-function editRowMark(src: EditSource, markCp: number, edit: (grpprl: Uint8Array) => Uint8Array): EditOutcome {
+export function editRowMark(src: EditSource, markCp: number, edit: (grpprl: Uint8Array) => Uint8Array): EditOutcome {
 	const p = paragraphAt(src, markCp);
 	const block = readBlock(src, p.cpStart, p.cpEnd);
 	const stored = block.paragraphs[0]!;

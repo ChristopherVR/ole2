@@ -48,6 +48,10 @@ import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
+import { recordOutcome } from './doc-edit-record.js';
+import type { DocChangeAuthor } from './doc-edit-record.js';
+import { listRevisions, setTracksChanges, settleRevision, settleRevisions, tracksChanges } from './doc-edit-revisions.js';
+import type { DocRevision } from './doc-edit-revisions.js';
 import { createHeaderStory, deleteSectionBreak, insertSectionBreak } from './doc-edit-sections.js';
 import { chain, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
@@ -384,6 +388,16 @@ export interface DocEditablePicture {
 	remove(): void;
 }
 
+/** A tracked change. */
+export interface DocEditableRevision extends DocRevision {
+	/** The changed characters. */
+	readonly text: string;
+	/** Make the change final. Accepting a deletion removes its text. */
+	accept(): void;
+	/** Undo the change. Rejecting an insertion removes its text. */
+	reject(): void;
+}
+
 export interface DocEditHost {
 	readonly revision: number;
 	getBytes(): Uint8Array;
@@ -416,6 +430,9 @@ export class DocEditor {
 	#source: { revision: number; source: EditSource } | undefined;
 	readonly #log: TrackedMove[] = [];
 
+	/** Edits are written as tracked changes of this author. */
+	recording: DocChangeAuthor | undefined;
+
 	constructor(host: DocEditHost) {
 		this.#host = host;
 		this.#base = host.getBytes();
@@ -442,11 +459,16 @@ export class DocEditor {
 	}
 
 	/** Build, re-read and check a candidate, then commit it. On any problem the document is unchanged. */
-	apply(operation: (src: EditSource) => EditOutcome, expected: ItemCounts = {}): void {
+	apply(operation: (src: EditSource) => EditOutcome, expected: ItemCounts = {}, untracked = false): void {
 		guarded(() => {
 			const src = this.source();
-			const outcome = operation(src);
+			let outcome = operation(src);
 			if (outcome.bytes === src.bytes) return;
+			if (this.recording && !untracked) {
+				const recorded = recordOutcome(src, { ...outcome, items: { ...outcome.items, ...expected } }, this.recording);
+				({ outcome } = recorded);
+				if (recorded.rewritten) expected = {};
+			}
 			let base = outcome.base ?? src.base;
 			let next = openEditSource(outcome.bytes, base);
 			verify(src, next, outcome, { ...outcome.items, ...expected });
@@ -1176,7 +1198,33 @@ function pictureHandle(editor: DocEditor, picture: DocInlinePicture): DocEditabl
 }
 
 /** Collections of handles for `DocDocument`. */
+/** Follows a change by its first character. */
+function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision {
+	let { revision } = editor;
+	let at = r.cpStart;
+	const find = (src: EditSource): DocRevision => {
+		const cp = editor.followCharacter(at, revision);
+		const now = cp === undefined ? undefined : listRevisions(src).find((x) => x.type === r.type && x.cpStart <= cp && x.cpEnd > cp);
+		if (!now) return refuse('stale-revision');
+		at = cp!;
+		({ revision } = editor);
+		return now;
+	};
+	return Object.freeze({
+		...r,
+		get cpStart() { return editor.read((src) => find(src).cpStart); },
+		get cpEnd() { return editor.read((src) => find(src).cpEnd); },
+		get text() { return editor.read((src) => { const x = find(src); return src.ctx.text.slice(x.cpStart, x.cpEnd); }); },
+		accept() { editor.apply((src) => settleRevision(src, find(src), true), {}, true); },
+		reject() { editor.apply((src) => settleRevision(src, find(src), false), {}, true); },
+	});
+}
+
 export const docHandles = {
+	revisions: (e: DocEditor): readonly DocEditableRevision[] => e.read((src) => Object.freeze(listRevisions(src).map((r) => revisionHandle(e, r)))),
+	settleRevisions(e: DocEditor, accept: boolean): void { e.apply((src) => settleRevisions(src, accept), {}, true); },
+	tracksChanges: (e: DocEditor): boolean => e.read(tracksChanges),
+	setTracksChanges(e: DocEditor, value: boolean): void { e.apply((src) => setTracksChanges(src, value), {}, true); },
 	stories: (e: DocEditor): readonly DocEditableContainer[] => e.read((src) => Object.freeze(
 		STORY_ORDER.filter((id) => src.ctx.extents[id].length > 0).map((id) => new ContainerHandle(e, (s) => {
 			const x = s.ctx.extents[id];

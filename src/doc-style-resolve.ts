@@ -21,6 +21,9 @@ export interface ResolvedStyle {
 	character: DocCharProps;
 }
 
+/** Properties that place a paragraph in a table; a style never changes them. */
+const TABLE_MEMBERSHIP: ReadonlySet<number> = new Set([0x2416, 0x2417, 0x6649, 0x664a, 0x244b, 0x244c]);
+
 /** Cached cascade over one stylesheet. */
 export class DocStyleResolver {
 	private readonly cache = new Map<number, ResolvedStyle>();
@@ -74,6 +77,12 @@ export class DocStyleResolver {
 
 	/** Paragraph properties of style `istd` plus direct sprms. */
 	paragraphProps(istd: number, direct: readonly DocRawSprm[]): DocParaProps {
+		// A tracked change of the style names the new one among the properties, and starts over from it.
+		const at = direct.map((s) => s.opcode === 0x4600 && s.operand.length >= 2).lastIndexOf(true);
+		if (at >= 0) {
+			const style = direct[at]!.operand[0]! | (direct[at]!.operand[1]! << 8);
+			return this.paragraphProps(style, [...direct.slice(0, at).filter((s) => TABLE_MEMBERSHIP.has(s.opcode)), ...direct.slice(at + 1)]);
+		}
 		const out = cloneParaProps(this.resolve(istd).paragraph);
 		applyParaSprms(out, direct);
 		out.styleId = istd;
