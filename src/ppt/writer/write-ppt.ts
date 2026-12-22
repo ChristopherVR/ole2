@@ -40,10 +40,10 @@ interface FinishedStream {
 	offsetToCurrentEdit: number;
 }
 
-async function finishUnencrypted(
+function finishUnencrypted(
 	layout: ReturnType<typeof layoutDocumentStream>,
 	lastSlideId: number,
-): Promise<FinishedStream> {
+): FinishedStream {
 	const w = new ByteWriter().append(layout.bytes);
 	const dirAtom = buildPersistDirectoryAtom(layout.offsets);
 	const dirOffset = w.size;
@@ -105,8 +105,18 @@ export async function buildPptFile(
 
 	const finished = encrypted
 		? await finishEncrypted(layout, lastSlideId, options.password!)
-		: await finishUnencrypted(layout, lastSlideId);
+		: finishUnencrypted(layout, lastSlideId);
 
+	return assemble(finished, encrypted);
+}
+
+/** Build an unencrypted presentation without waiting. */
+export function buildPlainPpt(deck: WDeck): Uint8Array {
+	const layout = layoutDocumentStream(withMasterRelativeRunStyles(deck));
+	return assemble(finishUnencrypted(layout, 256 + Math.max(0, deck.slides.length - 1)), false);
+}
+
+function assemble(finished: FinishedStream, encrypted: boolean): Uint8Array {
 	const currentUser = buildCurrentUserStream(finished.offsetToCurrentEdit, encrypted);
 
 	const streams = new Map<string, Uint8Array>();

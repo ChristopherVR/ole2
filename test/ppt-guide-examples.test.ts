@@ -10,7 +10,7 @@ const examples = [...guide.matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => mat
 const strip = (nodeModule as { stripTypeScriptTypes?: (code: string) => string }).stripTypeScriptTypes;
 
 describe('PPT guide examples', () => {
-	it('covers every feature section', () => expect(examples.length).toBeGreaterThanOrEqual(4));
+	it('covers every feature section', () => expect(examples.length).toBeGreaterThanOrEqual(5));
 	it.skipIf(!strip).each(examples.map((code) => [code.trim().split('\n').find((line) => !line.startsWith('import') && line)!, code]))(
 		'runs: %s',
 		(_title, code) => {

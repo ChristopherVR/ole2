@@ -138,14 +138,41 @@ slide.moveAnimation(3, 2);
 - `slide.animations` lists effects in playing order. Entrances and exits: `appear`, `fly`, `blinds`, `dissolve`, `fade`, `split`, `wipe`, `zoom`. Emphasis: `growShrink`, `spin`, `transparency`, `fillColor`, `boldFlash`, `teeter`. Other effects are listed by number; they can be moved, retimed and removed.
 - `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
 
+## Embedded objects, sounds and charts
+
+```ts
+import { createPpt, parsePpt } from '@christophervr/ole2';
+
+const deck = createPpt();
+const page = deck.addSlide();
+page.addObject({
+  data: new TextEncoder().encode('Meeting notes'), fileName: 'notes.txt',
+  preview: pngBytes, bounds: { x: 320, y: 320, width: 960, height: 640 },
+});
+page.duplicate(); // the copy gets an object of its own
+const [object] = page.objects;
+object!.replace(new TextEncoder().encode('Final notes'), { name: 'final.txt' });
+console.log(object!.progId, object!.file?.name); // Package final.txt
+document.addSlide();
+```
+
+- `slide.objects` lists embedded and linked objects, controls, sounds and movies; `shape.object` gives the one a shape shows. `object.file` is the embedded file: an OOXML file, a binary Office file, a packaged file with its name, or WAV sound. Linked sounds and movies have an editable `path` instead.
+- `object.replace(data, { name, preview })` needs a file of the same kind. PowerPoint shows the preview picture until someone opens the object, so pass a new `preview` when the look changes. `shape.replacePicture(data)` changes the preview alone.
+- `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
+- PowerPoint 97-2003 has no chart records. PowerPoint 16 saves a chart to PPT as an embedded Excel workbook with `progId` `Excel.Chart.8`: open `object.file.data` with `parseXls`, change cells and pass the serialized workbook to `replace`. `addObject({ data, chart: true, ... })` embeds a binary workbook whose active sheet is a chart sheet. Series, axes and chart formatting are not modelled, and the preview is not redrawn.
+- An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. It can be moved or deleted after dropping the copy, but its data is not exposed.
+
+## New presentations
+
+`createPpt({ width, height })` returns an empty presentation with one master (5760 x 4320 master units, 10 x 7.5 inches, by default) that takes every edit on this page. `document.slideSize` reads and changes the slide size; shapes stay where they are.
+
 ## Limits
 
-- Charts cannot be inserted.
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Shapes inside a group cannot be animated, and motion paths cannot be added. Transition sounds are kept but not changed.
-- Slides with embedded, linked or media objects cannot be duplicated.
+- Slides with linked OLE objects or ActiveX controls cannot be duplicated. Sounds and movies cannot be inserted.
 - `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.
-- Charts, embedded objects and VBA are preserved but not modelled.
+- Chart content is reachable only through its embedded workbook. VBA is preserved but not modelled.
 - Encrypted PPT cannot produce a model.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 
