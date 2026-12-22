@@ -30,6 +30,8 @@ import { OA } from './ppt/record-types.js';
 
 /** Units per point of the frames handed to the OfficeArt geometry. */
 const SCALE = 1000;
+/** Shape type of a form control. */
+const HOST_CONTROL = 201;
 
 export interface ShapeFrame extends XlsBounds {
 	/** Clockwise, in degrees. */
@@ -51,8 +53,13 @@ export const pointsOf = ({ x, y, width, height }: Rect): XlsBounds => ({
 	height: height / SCALE,
 });
 
+/** The positions of a shape: those of form controls in a chart sheet have another origin. */
+export const gridFor = (type: number, grid: ShapeGrid): ShapeGrid => (type === HOST_CONTROL ? (grid.controls ?? grid) : grid);
+const gridOf = (node: ArtNode, grid: ShapeGrid): ShapeGrid => gridFor(childOf(node, OA.FSP)?.instance ?? 0, grid);
+
 /** The shape with its cell anchor replaced by a rectangle on the sheet. */
 export function onSheet(node: ArtNode, grid: ShapeGrid): ArtNode {
+	grid = gridOf(node, grid);
 	const anchor = childOf(node, OA.ClientAnchor);
 	const cells = grid.read(anchor?.data);
 	if (!anchor || !cells) return node;
@@ -89,6 +96,7 @@ export function setFrame(shape: DrawingShape, frame: XlsBounds, grid: ShapeGrid)
 		refit(shape.groups, grid);
 		return;
 	}
+	grid = gridOf(node, grid);
 	const anchor = childOf(node, OA.ClientAnchor);
 	const current = grid.read(anchor?.data);
 	if (!anchor || !current) refuse('drawing-layout-not-supported');
@@ -105,6 +113,7 @@ const turned = ({ left, top, width, height }: XlsBounds): XlsBounds => ({
 export function placeShape(shape: DrawingShape, input: XlsPlacementInput, grid: ShapeGrid): void {
 	const { node } = shape;
 	if (!Object.values(input).some((value) => value !== undefined)) return;
+	grid = gridOf(node, grid);
 	const anchor = childOf(node, OA.ClientAnchor);
 	const current = grid.read(anchor?.data);
 	if (!shape.grouped && !isSideways(node)) {

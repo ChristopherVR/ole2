@@ -41,6 +41,7 @@ import {
 	chartBody,
 	field,
 	find,
+	readSeriesText,
 	findAll,
 	node,
 	seriesText,
@@ -921,6 +922,27 @@ export class ChartEditor {
 		});
 		while (dataSeries(this.body).length > series.length) this.removeSeries(dataSeries(this.body).length - 1);
 		this.#following = false;
+	}
+
+	/**
+	 * Keep what a pivot chart shows once its table is gone. Excel stores points for the total rows
+	 * and names with the field in front, but shows neither.
+	 */
+	leaveTable(totals: number, field: string | undefined): void {
+		const all = findAll(this.body, CH.series);
+		const own = dataSeries(this.body);
+		const lists = own.map((item) => [1, 2].map((id) => this.cache[id]!.get(all.indexOf(item)) ?? new Map<number, XlsCellValue>()));
+		const count = Math.max(0, ...lists.flat().flatMap((points) => [...points.keys()].map((at) => at + 1))) - totals;
+		if (count < 1) return;
+		const take = (points: ReadonlyMap<number, XlsCellValue>): XlsCellValue[] => Array.from({ length: count }, (_, at) => points.get(at) ?? null);
+		const prefix = field === undefined ? '' : `${field} `;
+		this.follow(
+			take(lists[0]![1]!).map((label) => (label === null || typeof label === 'object' ? '' : String(label))),
+			own.map((item, i) => {
+				const name = readSeriesText(find(item.children, CH.seriesText)) ?? '';
+				return { name: name.startsWith(prefix) ? name.slice(prefix.length) : name, values: take(lists[i]![0]!) };
+			}),
+		);
 	}
 
 	/** The names and data of the series of a pivot chart follow its pivot table; Excel only lets them be formatted. */

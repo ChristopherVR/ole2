@@ -419,7 +419,7 @@ function describe(
 		return value === undefined ? [] : [[table.fields[page.field]!.name, value]];
 	});
 	if (chosen.length) table.pageItems = Object.fromEntries(chosen);
-	if ((view.flags & 3) !== 3) table.grandTotals = { rows: (view.flags & 1) !== 0, columns: (view.flags & 2) !== 0 };
+	if ((view.flags & 3) !== 3) table.grandTotals = { rows: (view.flags & 2) !== 0, columns: (view.flags & 1) !== 0 };
 }
 
 /** Pivot tables of every sheet, by the records of the globals and of each tab. */

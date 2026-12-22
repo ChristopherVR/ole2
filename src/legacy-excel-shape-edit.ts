@@ -23,6 +23,7 @@ import {
 	isSideways,
 	membersOf,
 	onSheet,
+	gridFor,
 	placeShape,
 	pointsOf,
 	rounded,
@@ -444,7 +445,8 @@ export function addShape(
 		obj: (id: number) => XlsRec;
 	},
 ): DrawingShape {
-	const { drawing, group, grid } = edit;
+	const { drawing, group } = edit;
+	const grid = gridFor(spec.type, edit.grid);
 	const { name, description, ...place } = spec.input;
 	const anchor = spec.bounds
 		? grid.locate(spec.bounds, place.placement ?? 'move')
@@ -828,8 +830,9 @@ export function ungroupShape(editor: XlsWorkbookEditor, target: ShapeTarget, id:
 		if (place.flipV) flags |= FSP.flipV;
 		setShapeFlags(shape, flags);
 		art(() => storeRotation(shape, place.rotation));
+		const own = gridFor(childOf(shape, OA.FSP)?.instance ?? 0, grid);
 		const rect = rounded(isSideways(shape) ? swapped(place.frame) : place.frame);
-		reanchor(shape, nested ? { child: rect } : { cells: grid.write(grid.locate(pointsOf(rect), 'move')) });
+		reanchor(shape, nested ? { child: rect } : { cells: own.write(own.locate(pointsOf(rect), 'move')) });
 	}
 	parent.children!.splice(parent.children!.indexOf(owner), 1, ...owner.children!.slice(1));
 	drawing.release(new Set([shapeId(group.node)]));

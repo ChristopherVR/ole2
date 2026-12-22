@@ -91,7 +91,10 @@ export function rangeItems(range: GroupRange, values: readonly PivotItem[]): str
 	const whole =
 		[range.start, range.end, range.step].every(Number.isInteger) &&
 		values.every((value) => typeof value !== 'number' || Number.isInteger(value));
-	return [`<${text(range.start)}`, ...innerItems(range, whole), `>${text(range.end)}`];
+	const inner = innerItems(range, whole);
+	// The last interval has its full length, and the item above starts behind it.
+	const end = range.kind === 'numbers' ? range.start + inner.length * range.step : range.end;
+	return [`<${text(range.start)}`, ...inner, `>${text(end)}`];
 }
 
 const isDate = (item: PivotItem): item is { date: number } =>

@@ -216,6 +216,31 @@ describe('new pivot groups', () => {
 		reopen(document);
 	});
 
+	it('name the last interval by its full length', () => {
+		// Excel 16 stores these items for the same limits.
+		const document = create({ rows: ['Qty'], fields: { Qty: { group: { every: 7, start: 5, end: 27 } } } });
+		expect(grid(document, 1, 5)).toEqual([['<5', 1], ['12-18', 12], ['19-25', 25], ['>33', 30], ['Grand Total', 68]]);
+		reopen(document);
+	});
+
+	it('calculate fields for combinations without data, as Excel does', () => {
+		const document = create({ rows: ['Kind'], columns: ['Unit cost'], calculatedFields: { K: 'Qty*2+1' }, values: [{ field: 'K' }] });
+		expect(grid(document, 1, 5)).toEqual([['a', 3, 1, 1, 61, 63], ['b', 1, 25, 1, 1, 25], ['c', 1, 1, 51, 1, 51], ['Grand Total', 3, 25, 51, 61, 137]]);
+		reopen(document);
+	});
+
+	it('list the calculated items of a field that is on no axis', () => {
+		// Excel does not open the file without them.
+		const document = create({ rows: ['Kind'], fields: { Kind: { calculatedItems: { m: '=a+b' } } } });
+		document.sheets[1]!.updatePivotTable('P', { rows: ['Unit cost'] });
+		const { records } = parseXlsStream(readCompoundFileStream(document.serialize(), ['Workbook'])!).substreams[1]!;
+		const [{ start, end }] = viewRanges(records) as [{ start: number; end: number }];
+		expect(readPivotView(records.slice(start, end)).fields[1]!.items!.map(({ cache, calculated }) => [cache, calculated === true])).toEqual([[0, false], [1, false], [2, false], [3, true]]);
+		document.sheets[1]!.updatePivotTable('P', { rows: ['Kind'] });
+		expect(grid(document, 1, 5)).toEqual([['a', 31], ['b', 12], ['c', 25], ['m', 43], ['Grand Total', 111]]);
+		reopen(document);
+	});
+
 	it('run the example of the Excel guide', () => {
 		const document = createXls();
 		const data = document.sheets[0]!;
@@ -447,7 +472,8 @@ describe('pivot charts', () => {
 		copy.removePivotTable('TCh');
 		const kinds = document.workbook.sheets.filter(({ charts }) => charts.length).map(({ name, charts }) => [name, charts[0]!.unsupported.includes('pivot chart')]);
 		expect(kinds).toEqual([["Bob's charts", true], ['Copy', false]]);
-		expect(cache(document, 5)).toEqual([[names, [123, 54, 23, 200]]]);
+		// Excel shows no point for the total row, so the plain chart that it leaves behind has none.
+		expect(cache(document, 5)).toEqual([[names.slice(0, 3), [123, 54, 23]]]);
 		reopen(document);
 	});
 
@@ -461,6 +487,19 @@ describe('pivot charts', () => {
 		// Without a total row there is no such point.
 		document.sheets[tab]!.updatePivotTable(table, { grandTotals: { rows: true, columns: false } });
 		expect(series()[0]![1]).toEqual({ cache: (stored[0]![1] as { cache: string[] }).cache.slice(0, -1) });
+		reopen(document);
+	});
+
+	it('become plain charts with the names and points that Excel shows', () => {
+		const plain = [['p', ['x', 'y', 'z'], [10, 18, null]], ['q', ['x', 'y', 'z'], [13, 36, 23]]];
+		const shown = (document: XlsDocument) => {
+			const chart = document.workbook.sheets.flatMap(({ name, charts }) => (name === 'Ch' ? charts : []))[0]!;
+			expect(chart.unsupported).toEqual([]);
+			return chart.series.map(({ name, categories, values }) => [(name as { text: string }).text, categories?.cache, values?.cache]);
+		};
+		const document = load('consolidated');
+		document.sheets[4]!.removePivotTable('TCh');
+		expect(shown(document)).toEqual(plain);
 		reopen(document);
 	});
 
@@ -531,11 +570,19 @@ describe('pivot sources and versions', () => {
 		records.splice(end - 1, 0, rec(0x0864, Uint8Array.of(0x64, 8, 0, 0, 0, 2, 3, 0x41, 0, 0, 0, 0)));
 		const resized = resizeCompoundFileStream(bytes, ['Workbook'], serializeXlsStream(stream));
 		if (!resized.ok) throw new Error('fixture');
-		const document = parseXls(resized.bytes);
+		// They also clear the flag that lets older versions refresh the table.
+		const cacheOf = (file: Uint8Array): Uint8Array => new Uint8Array(readCompoundFileStream(file, ['_SX_DB_CUR', '0001'])!);
+		const stored = cacheOf(resized.bytes);
+		expect(stored[10]! & 0x20).toBe(0x20);
+		stored[10]! &= ~0x20;
+		const newer = resizeCompoundFileStream(resized.bytes, ['_SX_DB_CUR', '0001'], stored);
+		const document = parseXls(newer.bytes);
 		const report = document.sheets[1]!;
 		expect(() => report.refreshPivotTable('P')).toThrow('pivot-version-not-supported');
 		expect(document.dirty).toBe(false);
 		report.updatePivotTable('P', { classic: true, rows: ['Kind', 'Qty'] });
+		// Without it Excel answers a refresh with an error.
+		expect(cacheOf(document.serialize())[10]! & 0x20).toBe(0x20);
 		report.refreshPivotTable('P');
 		reopen(document);
 	});

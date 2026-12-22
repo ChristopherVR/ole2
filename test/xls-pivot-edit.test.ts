@@ -142,6 +142,25 @@ describe('changes to pivot tables', () => {
 		expect(document.workbook.sheets[1]!.pivotTables![0]).toMatchObject({ grandTotals: { rows: false, columns: false } });
 	});
 
+	it('show the totals of rows and of columns on their own', () => {
+		// `ColumnGrand` of Excel, the last row, is the first bit of the flags in the files it saves.
+		const document = createXls();
+		const data = document.sheets[0]!;
+		data.setCells([['A', 'B', 'Q'], ['x', 'p', 1], ['y', 'q', 2]].flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+		const report = document.addSheet('Report');
+		const range = { firstRow: 0, lastRow: 2, firstCol: 0, lastCol: 2 };
+		report.addPivotTable({ name: 'T', row: 0, col: 0, source: { sheet: data.name, range }, rows: ['A'], columns: ['B'], values: [{ field: 'Q' }] });
+		for (const [rows, columns, bits] of [[true, false, 2], [false, true, 1]] as const) {
+			report.updatePivotTable('T', { grandTotals: { rows, columns } });
+			const cells = document.workbook.sheets[1]!.cells.filter(({ value }) => value === 'Grand Total');
+			expect(cells.map(({ row, col }) => [row, col])).toEqual([rows ? [1, 3] : [4, 0]]);
+			const { records } = parseXlsStream(readCompoundFileStream(document.serialize(), ['Workbook'])!).substreams[1]!;
+			const [{ start, end }] = viewRanges(records) as [{ start: number; end: number }];
+			expect(readPivotView(records.slice(start, end)).flags & 3).toBe(bits);
+			expect(document.workbook.sheets[1]!.pivotTables![0]!.grandTotals).toEqual({ rows, columns });
+		}
+	});
+
 	it('sort, filter and format', () => {
 		const document = create({ rows: ['Month'], pages: ['Kind'] });
 		const report = document.sheets[1]!;
