@@ -149,7 +149,12 @@ describe('PPT charts', () => {
 	it('stores labels, trend lines and data tables in a Microsoft Graph chart', () => {
 		const document = charts();
 		const chart = document.slides[0]!.charts[0]!;
+		// The chart is a 3-D column chart, and Graph and Excel allow no trend lines or error bars in those.
+		expect(chart.snapshot.groups[0]!.view3d).toBeDefined();
+		expectRefusal(document, () => chart.edit((node) => node.addTrendline(1, { type: 'linear' })), /trend-line-not-supported/);
+		expectRefusal(document, () => chart.edit((node) => node.setErrorBars(2, 'y', { type: 'percent', amount: 10 })), /error-bars-not-supported/);
 		chart.edit((node) => {
+			node.setGroup(0, { view3d: null });
 			node.setSeries(0, { labels: { value: true, seriesName: true, separator: '; ' } });
 			node.addTrendline(1, { type: 'linear', showEquation: true });
 			node.setErrorBars(2, 'y', { type: 'percent', amount: 10 });

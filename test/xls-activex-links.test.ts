@@ -165,7 +165,8 @@ describe('Linked objects in XLS', () => {
 		expect(text.path).toBe('C:\\data\\Größe.txt');
 		text.remove();
 		expect(parts(document)).toEqual([]);
-		expect(document.sheets[1]!.cell(0, 0).formula).toBe('=Links!A1');
+		// The getter gives the text of a formula without the equals sign, as everywhere.
+		expect(document.sheets[1]!.cell(0, 0).formula).toBe('Links!A1');
 		reopen(document);
 	});
 

@@ -333,7 +333,9 @@ check.remove();
 - Items in `selected` and `value` count from 1. A `null` removes `linkedCell`, `listRange` or `macro`.
 - The arrows of filters, pivot tables, lists and validation belong to those features and are not listed. Edit boxes and dialog frames of Excel 5 dialog sheets are read and changed, but not created.
 
-## Embedded and linked objects, ActiveX controls
+## Embedded objects
+
+Embedded files, links to files, pictures of cells and ActiveX controls are all in `sheet.oleObjects`.
 
 ```ts
 const preview = pngBytes; // the picture that shows the object
@@ -431,7 +433,7 @@ chart.remove();
 - `series[].values.cache` holds the values stored with the chart. They do not follow later cell edits until `chart.refresh()` or `document.refreshCharts()`; Excel also updates them when it opens the file. Instead of a reference, `values`, `categories` and `bubbleSizes` take an array of literal values.
 - Every type of Excel 97-2003 can be created and turned into the others: also `bubble`, `radar`, `filledRadar`, `surface`, `pieOfPie`, `barOfPie`, and `stock` for three or four series (high, low, close, with the opening price first). A stock chart is stored, and read back, as a line chart with `highLowLines` and `upDownBars`. `options: { view3d: {} }` makes a 3-D chart.
 - A series with a `type` or `secondary: true` of its own makes a combined chart. Column, line and area share axes; a type that cannot share them moves to the free axes. Bars combine with the other types only on the other axes, and bubbles only with bubbles on the other axes. As in Excel, surface and 3-D charts cannot be combined (`chart-types-cannot-be-combined`).
-- As in Excel, trend lines and error bars are lost when a chart gets a type that cannot show them.
+- As in Excel, trend lines and error bars are lost when a chart gets a type that cannot show them. 3-D charts take neither, and stacked series take no trend lines; `setGroup(0, { view3d: null })` makes a 3-D chart flat.
 - The series of a pivot chart can be formatted, given another type or the secondary axes, labels, trend lines and error bars. As in Excel their names and data come from the pivot table, so those, new series, and scatter and bubble types are refused (`pivot-chart`). Refreshing or changing the table gives the chart the new results; removing the table leaves a plain chart with the last ones.
 - `chart.shapes` lists the shapes, text boxes, lines, WordArt and groups drawn inside a chart or chart sheet. They have the same methods as those of a sheet, but `left` and `top` in points from the corner of the chart instead of a cell, and keep their place when the chart changes size. Pictures and controls inside a chart are named in `chart.unsupported` and kept.
 - Excel keeps shapes in place relative to the plot area. For a chart that Excel has not saved yet its position is estimated, so Excel can show such a shape a few points off.
