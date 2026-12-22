@@ -215,7 +215,7 @@ sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 - References in the values of colour scales, data bars and icon sets must be absolute.
 - A `between` rule in a group with number formats needs an absolute `formula2`, because Excel drops the rule otherwise.
 - A changed comment keeps everything that the call leaves out. Changing `text` drops the runs inside it; `richText` sets them. A new comment gets Excel's default box beside the cell.
-- `box` takes a position (`row`, `col`, `offsetX`, `offsetY`), a size (`width` and `height` in points, or the corner cell `to`), `placement`, `fill`, `opacity`, `pattern` with `backColor`, `line`, `shape`, `horizontal`, `vertical` and `autoSize`. `shape` is the name of a preset outline, or `textBox`; `line` takes `visible`, `color`, `width` in points, `dash` and `opacity`; `pattern: null` goes back to one colour. With `autoSize`, Excel fits the box to its text when it opens the file. `sheet.comments` reports the same settings, with the position as `anchor`.
+- `box` takes a position (`row`, `col`, `offsetX`, `offsetY`), a size (`width` and `height` in points, or the corner cell `to`), `placement`, `fill`, `opacity`, `pattern` with `backColor`, `gradient`, `picture`, `line`, `shape`, `horizontal`, `vertical` and `autoSize`. `shape` is the name of a preset outline, or `textBox`; `line` takes `visible`, `color`, `width` in points, `dash` and `opacity`; `gradient` takes `shape` (`linear` or `rectangular`), `angle`, `center` and `stops`, and `picture` an image file as `data`, repeated with `tile: true`; neither goes with `fill`. `null` for any of the three goes back to one colour, and so does `fill` on a box with a gradient or picture. With `autoSize`, Excel fits the box to its text when it opens the file. `sheet.comments` reports the same settings, with the position as `anchor`.
 - A hyperlink does not change the text or style of its cell.
 
 ## Pictures
@@ -412,7 +412,7 @@ chart.remove();
 - Every type of Excel 97-2003 can be created and turned into the others: also `bubble`, `radar`, `filledRadar`, `surface`, `pieOfPie`, `barOfPie`, and `stock` for three or four series (high, low, close, with the opening price first). A stock chart is stored, and read back, as a line chart with `highLowLines` and `upDownBars`. `options: { view3d: {} }` makes a 3-D chart.
 - A series with a `type` or `secondary: true` of its own makes a combined chart. Column, line and area share axes; a type that cannot share them moves to the free axes. Bars combine with the other types only on the other axes, and bubbles only with bubbles on the other axes. As in Excel, surface and 3-D charts cannot be combined (`chart-types-cannot-be-combined`).
 - As in Excel, trend lines and error bars are lost when a chart gets a type that cannot show them.
-- Shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them.
+- Shapes inside a chart are named in `chart.unsupported` and kept. Series of a pivot chart are refused (`pivot-chart`), because its pivot table defines them. Refreshing or changing the table gives the chart the new results; removing the table leaves a plain chart with the last ones.
 - Fills, marker interiors and the lines of line and scatter charts keep any colour. Marker borders, and borders around a filled area, get the nearest palette colour. Formatting that only Excel 2007 and later know, such as a gradient or shadow, is replaced by the plain formatting of an element once that element is formatted here.
 
 ## Sheets and names
@@ -521,7 +521,30 @@ report.updatePivotTable('Sales', {
 });
 ```
 
-As in Excel, such an item is calculated for every combination of the items beside it, counts in the grand totals, and excludes averages, deviations and variances, a second summary of the same field, and page fields.
+As in Excel, such an item is calculated for every combination of the items beside it, counts in the grand totals, and excludes averages, deviations and variances, a second summary of the same field, page fields, and groups anywhere in the table. Several fields can have such items; where two of them meet, the formula that was added last applies.
+
+A table can also combine several ranges that have labels in their first row and first column. Its fields are then `Row`, `Column` and `Value`, and `Page1` to `Page4` for the texts in `items`:
+
+```ts
+const range = { firstRow: 0, lastRow: 2, firstCol: 0, lastCol: 2 };
+report.addPivotTable({
+	name: 'Year',
+	row: 3,
+	col: 0,
+	source: {
+		ranges: [
+			{ sheet: 'Q1', range, items: ['First quarter'] },
+			{ sheet: 'Q2', range, items: ['Second quarter'] },
+		],
+	},
+	rows: ['Row'],
+	columns: ['Column'],
+	pages: ['Page1'],
+	values: [{ field: 'Value' }],
+});
+```
+
+A range can be a defined name instead (`{ name: 'Sales' }`). Without `items`, `Page1` numbers the ranges as `Item1`, `Item2` and so on. An `updatePivotTable` with other `ranges` rebuilds the table at once.
 
 A refresh reads calculated cells as they are, so call `recalculate()` first when the source has formulas. It rebuilds every pivot table that shares the data. The cells the tables need must be free, otherwise the edit throws `pivot-overlaps-cells`, `pivot-table-overlap` or `merged-cell`. Formatting that was applied by hand to cells of the table is replaced.
 
@@ -546,7 +569,7 @@ Kept are cells, formulas, cached results, styles, layout, page and printer setti
 - Row heights are not measured here. Excel fits rows without a height of their own when it opens the file.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- VBA is preserved but not part of the workbook model. Pivot tables with calculated items in several fields or beside grouped fields or on consolidated ranges are preserved but not rebuilt. Those on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
+- VBA is preserved but not part of the workbook model. Pivot tables on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
 
 ## Compatibility APIs
 

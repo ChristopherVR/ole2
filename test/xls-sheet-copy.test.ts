@@ -235,6 +235,20 @@ describe('XLS sheet copy', () => {
 		document.sheets[0]!.remove();
 		expect(modules().map((item) => item.name)).toEqual(['ThisWorkbook', 'Module1', 'Counter', 'UserForm1', 'Sheet2']);
 		reopen(document);
+		// A pivot table, a comment box with a pattern and a data table do not get in the way of the modules.
+		const mixed = load('vba/excel-modules.xls');
+		const [data] = mixed.sheets;
+		data!.setCells([['K', 'V'], ['a', 1], ['b', 2]].flatMap((line, row) => line.map((value, col) => ({ row: row + 40, col: col + 20, value }))));
+		data!.addPivotTable({ name: 'P', row: 50, col: 20, source: { sheet: data!.name, range: { firstRow: 40, lastRow: 42, firstCol: 20, lastCol: 21 } }, rows: ['K'], values: [{ field: 'V' }] });
+		data!.setComment(60, 20, { text: 'Look', box: { pattern: 'trellis' } });
+		const twin = data!.copy('Twin');
+		data!.name = 'Input';
+		expect(twin.snapshot.pivotTables).toMatchObject([{ name: 'P', source: { sheet: 'Input' } }]);
+		expect(twin.comments.at(-1)).toMatchObject({ text: 'Look', pattern: 'trellis' });
+		twin.refreshPivotTable('P');
+		data!.remove();
+		expect(mixed.sheets.at(-1)!.snapshot.pivotTables).toBeDefined();
+		reopen(mixed);
 		// ActiveX controls are members of the module.
 		const form = load('xls/workbook-controls.xls');
 		form.sheets[2]!.copy();
