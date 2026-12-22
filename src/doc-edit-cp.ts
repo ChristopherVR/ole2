@@ -314,6 +314,9 @@ function undefinedTableCache(mainLength: number): Uint8Array {
 	return out;
 }
 
+/** Caches and undo data that nothing needs, some of it stored in the document stream ([MS-DOC] 2.5.6 to 2.5.8). */
+export const isDiscardable = (index: number): boolean => CACHES.has(index);
+
 /** Rewritten table bytes by FIB pair index; `null` unlinks a stale cache. */
 export type TableUpdates = Map<number, Uint8Array | null>;
 

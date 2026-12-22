@@ -163,6 +163,9 @@ function readRaw(src: EditSource): RawLists {
 	return raw;
 }
 
+/** The levels of every list, which follow the list table without counting in its size. */
+export const listLevelBytes = (src: EditSource): Uint8Array => concatBytes(readRaw(src).lists.flatMap((l) => l.levels));
+
 function writeRaw(src: EditSource, raw: RawLists, fonts: FontEditor, extra: ReadonlyMap<number, Uint8Array> = new Map()): EditOutcome {
 	const font = fonts.table();
 	const { lists, instances } = raw;

@@ -233,6 +233,36 @@ export class DrawingEditor {
 		return store.inst;
 	}
 
+	/**
+	 * Keep only the stored pictures that a shape property names, renumber the names,
+	 * and pass each kept entry to `visit`.
+	 */
+	packStore(visit: (entry: ArtNode) => void): void {
+		const store = childOf(this.#group, ART.bstore);
+		if (!store) return;
+		const uses: { view: DataView; at: number; index: number }[] = [];
+		const walk = (node: ArtNode) => {
+			if (node.type === ART.fopt || node.type === ART.secondaryFopt || node.type === ART.tertiaryFopt) {
+				for (let i = 0, at = 0; i < node.inst && at + 6 <= node.data.length; i++, at += 6) {
+					const id = view(node.data).getUint16(at, true);
+					// fBid without fComplex: the value is an index into the picture store.
+					if ((id & 0xc000) === 0x4000) uses.push({ view: view(node.data), at: at + 2, index: view(node.data).getUint32(at + 2, true) });
+				}
+			}
+			node.children?.forEach(walk);
+		};
+		walk(this.#group);
+		for (const d of this.#drawings) walk(d.node);
+		const live = new Set(uses.map((u) => u.index));
+		const place = new Map<number, number>();
+		const kept = store.children!.filter((_, i) => live.has(i + 1) && place.set(i + 1, place.size + 1));
+		for (const u of uses) u.view.setUint32(u.at, place.get(u.index) ?? 0, true);
+		kept.forEach(visit);
+		store.children = kept;
+		store.inst = kept.length;
+		if (!kept.length) this.#group.children!.splice(this.#group.children!.indexOf(store), 1);
+	}
+
 	/** Change how many shapes use a stored picture. */
 	countReference(index: number, by: number): void {
 		const entry = this.store[index - 1];

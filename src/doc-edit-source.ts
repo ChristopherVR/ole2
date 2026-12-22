@@ -14,7 +14,7 @@ import { containerMarks, NOT_A_TABLE, shiftCpTables } from './doc-edit-cp.js';
 import type { CpEdit, TableUpdates } from './doc-edit-cp.js';
 import { refuse } from './doc-edit-error.js';
 import { buildFkpPages, chpxBlob, papxBlob } from './doc-edit-fkp.js';
-import type { FkpRow } from './doc-edit-fkp.js';
+import type { FkpPages, FkpRow } from './doc-edit-fkp.js';
 import { concatBytes, filterPrls, joinPrls, prl, prl16, splitPrls } from './doc-edit-prl.js';
 import { readDocBookmarks } from './doc-bookmarks.js';
 import { readDocFields } from './doc-fields.js';
@@ -154,7 +154,7 @@ export function readBlock(src: EditSource, start: number, end: number): EditBloc
 	return { text: ctx.text.slice(start, end), runs, paragraphs };
 }
 
-interface NewPiece {
+export interface NewPiece {
 	readonly piece: Omit<DocPiece, 'cpStart' | 'cpEnd'>;
 	readonly length: number;
 }
@@ -301,7 +301,7 @@ function closingMark(src: EditSource, content: BlockEdit): EditBlock | undefined
 }
 
 /** The Prc records of the piece table; a piece selects one by index (Prm1, [MS-DOC] 2.9.216). */
-class PrcList {
+export class PrcList {
 	bytes: Uint8Array;
 	readonly #known = new Map<string, number>();
 	#count = 0;
@@ -334,6 +334,46 @@ function closePart(parts: NewPiece[], unit: number): NewPiece[] {
 /** Where data appended to the document stream starts. */
 export const tailOffset = (ctx: StoryContext): number => ctx.word.length + (ctx.word.length & 1);
 
+/** A block as it is stored: its text at `fc`, the formatting pages for it and the pieces that select it. */
+export interface StoredBlock {
+	readonly bytes: Uint8Array;
+	readonly fcEnd: number;
+	readonly unit: number;
+	readonly papx: FkpPages;
+	readonly chpx: FkpPages;
+	readonly pieces: NewPiece[];
+}
+
+/** Encode a block for byte `fc` of the document stream. Formatting too large for a page goes to `store` or `prcs`. */
+export function storeBlock(block: EditBlock, fc: number, flagsWord: number, store: DataStore, prcs: PrcList): StoredBlock {
+	const { bytes, compressed } = encodePieceText(block.text);
+	const unit = compressed ? 1 : 2;
+	const fcEnd = fc + bytes.length;
+	const rows = (items: ReadonlyArray<{ length: number; blob: Uint8Array }>): FkpRow[] => {
+		let at = fc;
+		return items.map((x) => ({ fcStart: at, fcEnd: (at += x.length * unit), blob: x.blob }));
+	};
+	const papxRows = rows(block.paragraphs.map((p) => ({
+		length: p.length,
+		// sprmPHugePapx: too large for a page, so the formatting goes to the Data stream with its style, unless that is the default.
+		blob: p.grpprl.length <= MAX_INLINE ? papxBlob(p.istd, p.grpprl)
+			: papxBlob(0, prl(0x6646, ...store.addPrc(concatBytes([...(p.istd ? [prl16(0x4600, p.istd)] : []), p.grpprl])))),
+	})));
+	const runs = mergeRuns(block.runs).map((r) => ({ length: r.length, ...splitChpx(r.grpprl) }));
+	const chpxRows = rows(runs.map((r) => ({ length: r.length, blob: chpxBlob(r.stored) })));
+	if (bytes.length > 0 && (papxRows.at(-1)?.fcEnd !== fcEnd || chpxRows.at(-1)?.fcEnd !== fcEnd)) refuse('invalid-document');
+	const pieces: NewPiece[] = [];
+	let at = 0;
+	for (const r of runs) {
+		const prm = prcs.add(r.over);
+		const last = pieces.at(-1);
+		if (last?.piece.prm === prm) pieces[pieces.length - 1] = { piece: last.piece, length: last.length + r.length };
+		else pieces.push({ piece: { compressed, flagsWord, fc: fc + at * unit, prm }, length: r.length });
+		at += r.length;
+	}
+	return { bytes, fcEnd, unit, papx: buildFkpPages('papx', papxRows), chpx: buildFkpPages('chpx', chpxRows), pieces };
+}
+
 /** Append text and formatting pages, and queue the new piece and page tables. */
 function appendContent(src: EditSource, content: BlockEdit, updates: TableUpdates, store: DataStore): Uint8Array {
 	const { ctx } = src;
@@ -345,25 +385,11 @@ function appendContent(src: EditSource, content: BlockEdit, updates: TableUpdate
 		runs: [...content.block.runs, ...closing.runs],
 		paragraphs: [...content.block.paragraphs, ...closing.paragraphs],
 	} : content.block;
-	const { bytes, compressed } = encodePieceText(block.text);
-	const unit = compressed ? 1 : 2;
 	const fc = tailOffset(ctx);
-	const fcEnd = fc + bytes.length;
-	const rows = (items: ReadonlyArray<{ length: number; blob: Uint8Array }>): FkpRow[] => {
-		let at = fc;
-		return items.map((x) => ({ fcStart: at, fcEnd: (at += x.length * unit), blob: x.blob }));
-	};
-	const papxRows = rows(block.paragraphs.map((p) => ({
-		length: p.length,
-		// sprmPHugePapx: too large for a page, so the formatting goes to the Data stream with its style.
-		blob: p.grpprl.length <= MAX_INLINE ? papxBlob(p.istd, p.grpprl)
-			: papxBlob(0, prl(0x6646, ...store.addPrc(concatBytes([prl16(0x4600, p.istd), p.grpprl])))),
-	})));
-	const runs = mergeRuns(block.runs).map((r) => ({ length: r.length, ...splitChpx(r.grpprl) }));
-	const chpxRows = rows(runs.map((r) => ({ length: r.length, blob: chpxBlob(r.stored) })));
-	if (length > 0 && (papxRows.at(-1)?.fcEnd !== fcEnd || chpxRows.at(-1)?.fcEnd !== fcEnd)) refuse('invalid-document');
-	const papx = buildFkpPages('papx', papxRows);
-	const chpx = buildFkpPages('chpx', chpxRows);
+	const old = ctx.pieceAt(start) ?? ctx.pieceAt(start - 1) ?? refuse('invalid-document');
+	const prcs = new PrcList(ctx.prcBytes);
+	// The new piece holds paragraph marks, so fNoParaLast (bit 0) must be clear.
+	const { bytes, fcEnd, unit, papx, chpx, pieces: parts } = storeBlock(block, fc, old.flagsWord & ~1, store, prcs);
 	const pageBase = Math.ceil(fcEnd / 512);
 	const size = length > 0 ? (pageBase + papx.pages.length + chpx.pages.length) * 512 : ctx.word.length;
 	const word = new Uint8Array(size);
@@ -371,19 +397,6 @@ function appendContent(src: EditSource, content: BlockEdit, updates: TableUpdate
 	if (length > 0) word.set(bytes, fc);
 	[...papx.pages, ...chpx.pages].forEach((page, i) => word.set(page, (pageBase + i) * 512));
 
-	const old = ctx.pieceAt(start) ?? ctx.pieceAt(start - 1) ?? refuse('invalid-document');
-	// The new piece holds paragraph marks, so fNoParaLast (bit 0) must be clear.
-	const added = { fc, compressed, flagsWord: old.flagsWord & ~1, prm: 0 };
-	const prcs = new PrcList(ctx.prcBytes);
-	const parts: NewPiece[] = [];
-	let at = 0;
-	for (const r of runs) {
-		const prm = prcs.add(r.over);
-		const last = parts.at(-1);
-		if (last?.piece.prm === prm) parts[parts.length - 1] = { piece: last.piece, length: last.length + r.length };
-		else parts.push({ piece: { ...added, fc: fc + at * unit, prm }, length: r.length });
-		at += r.length;
-	}
 	const closed = closing ? closePart(parts, unit) : [];
 	let pieces = splicePieces(ctx.pieces, start, end, parts);
 	if (closing) {

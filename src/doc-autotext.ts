@@ -46,7 +46,7 @@ const u32 = (...values: number[]) => u16(...values.flatMap((v) => [v & 0xffff, v
 const viewOf = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 
 /** Size of the file information block at `at`, all of its variable parts included. */
-function fibSize(word: DataView, at: number): number {
+export function fibSize(word: DataView, at: number): number {
 	if (at + PAIRS > word.byteLength || word.getUint16(at, true) !== 0xa5ec) return refuse('invalid-autotext');
 	const pairs = PAIRS + word.getUint16(at + PAIRS - 2, true) * 8;
 	if (at + pairs + 2 > word.byteLength) return refuse('invalid-autotext');
