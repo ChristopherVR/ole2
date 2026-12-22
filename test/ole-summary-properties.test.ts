@@ -144,7 +144,7 @@ describe('SummaryInformation quadratic property scan', () => {
 			view.setUint32(60 + i * 8, 8 + count * 8 + i * 4, true);
 			view.setUint32(48 + 8 + count * 8 + i * 4, 0x1e, true);
 		}
-		// Unfixed, the per-property indexOf takes ~12 s here and trips the 5 s test timeout.
+		// Unfixed, the per-property indexOf takes ~12 s here and trips the 5 s timeout of this test.
 		expect(() => readSummaryProperties(bytes)).not.toThrow();
-	});
+	}, 5_000);
 });
