@@ -1,0 +1,224 @@
+/** Text handles: a story, or the part of one that a table cell shows. */
+
+import { addStoryLink, checkRange, formatStoryCharacters, formatStoryParagraphs, LINK_KIND, removeStoryLink, replaceStoryText, type PubLinkTarget, type TextRange } from './edit-text.js';
+import type { PubField } from './fields.js';
+import type { QuillRun } from './quill.js';
+import type { PubSession } from './session.js';
+import {
+	characterFormat,
+	effectiveCharacters,
+	effectiveParagraph,
+	paragraphFormat,
+	type PubCharacterChange,
+	type PubCharacterFormat,
+	type PubParagraphChange,
+	type PubParagraphFormat,
+} from './text-format.js';
+import { isLink, readTokens, tokenKind, tokenText, type PubFieldKind } from './tokens.js';
+
+/** Access to the document that owns a handle. */
+export interface PubHost {
+	view(): PubSession;
+	edit<T>(change: (session: PubSession) => T): T;
+}
+
+/** Characters with the same formatting. Positions count from the start of the text. */
+export interface PubTextRun extends TextRange {
+	readonly text: string;
+	/** Formatting stored with the text. */
+	readonly direct: PubCharacterFormat;
+	/** Formatting together with the text style of the paragraph. */
+	readonly effective: PubCharacterFormat;
+}
+export interface PubParagraph extends TextRange {
+	/** Without the paragraph mark. */
+	readonly text: string;
+	readonly direct: PubParagraphFormat;
+	readonly effective: PubParagraphFormat;
+}
+export interface PubLink extends TextRange {
+	readonly text: string;
+	readonly url?: string;
+	/** Page the link leads to; see `PubPage.id`. */
+	readonly pageId?: number;
+}
+export interface PubTextField extends TextRange {
+	readonly kind: PubFieldKind;
+	/** Format string of a date. */
+	readonly format?: string;
+}
+
+const lookAt = (runs: readonly QuillRun[], position: number): readonly PubField[] =>
+	runs.find((run) => run.end > position)?.fields ?? [];
+
+export class PubText {
+	readonly #host: PubHost;
+	readonly #story: number;
+	readonly #part: (session: PubSession, story: number) => TextRange;
+	/** @internal */
+	constructor(host: PubHost, story: number, part?: (session: PubSession, story: number) => TextRange) {
+		this.#host = host;
+		this.#story = story;
+		this.#part =
+			part ??
+			((session, index) => {
+				const { start, end } = session.quill.stories[index]!;
+				return { start: 0, end: end - start - 1 };
+			});
+		Object.freeze(this);
+	}
+	/** Number that the shapes of this text refer to. */
+	get storyId(): number {
+		return this.#story;
+	}
+	#locate(session: PubSession): { index: number; base: number; part: TextRange } {
+		const index = session.storyIndex(this.#story);
+		return { index, base: session.quill.stories[index]!.start, part: this.#part(session, index) };
+	}
+	#read<T>(read: (session: PubSession, at: { index: number; base: number; part: TextRange }) => T): T {
+		const session = this.#host.view();
+		return read(session, this.#locate(session));
+	}
+	#change(range: TextRange | undefined, change: (session: PubSession, index: number, range: TextRange) => void): void {
+		this.#host.edit((session) => {
+			const { index, part } = this.#locate(session);
+			const inner = checkRange(range ?? { start: 0, end: part.end - part.start }, part.end - part.start);
+			change(session, index, { start: part.start + inner.start, end: part.start + inner.end });
+		});
+	}
+
+	/** Paragraphs are separated by `\r`; `\n` is accepted when setting. */
+	get text(): string {
+		return this.#read(({ quill }, { base, part }) => quill.text.slice(base + part.start, base + part.end));
+	}
+	set text(value: string) {
+		this.replaceText({ start: 0, end: this.text.length }, value);
+	}
+	/**
+	 * Replace part of the text; an empty range inserts. New text takes the
+	 * formatting of the first character it replaces, or of the one before it.
+	 */
+	replaceText(range: TextRange, value: string): void {
+		this.#change(range, (session, index, inner) => {
+			session.quill = replaceStoryText(session.quill, index, inner, value);
+		});
+	}
+	get runs(): readonly PubTextRun[] {
+		return this.#read((session, { base, part }) => {
+			const { quill, tables } = session;
+			const [from, to] = [base + part.start, base + part.end];
+			const runs: PubTextRun[] = [];
+			const push = (start: number, end: number, fields: readonly PubField[]): void => {
+				if (end <= start) return;
+				runs.push(
+					Object.freeze({
+						start: start - from,
+						end: end - from,
+						text: quill.text.slice(start, end),
+						direct: characterFormat(fields, tables),
+						effective: characterFormat(effectiveCharacters(fields, lookAt(quill.paragraphs, start), tables), tables),
+					}),
+				);
+			};
+			// Styles come from the paragraph, so a run ends where the style changes.
+			let start = from;
+			let paragraph = quill.paragraphs.findIndex((run) => run.end > from);
+			for (const run of quill.characters) {
+				if (run.end <= from) continue;
+				if (start >= to) break;
+				const end = Math.min(run.end, to);
+				while (paragraph >= 0 && quill.paragraphs[paragraph]!.end < end) {
+					const cut = quill.paragraphs[paragraph]!.end;
+					const next = quill.paragraphs[++paragraph]!;
+					if (paragraphFormat(next.fields, tables).styleName === paragraphFormat(quill.paragraphs[paragraph - 1]!.fields, tables).styleName) continue;
+					push(start, cut, run.fields);
+					start = Math.max(start, cut);
+				}
+				push(start, end, run.fields);
+				start = end;
+			}
+			return Object.freeze(runs);
+		});
+	}
+	get paragraphs(): readonly PubParagraph[] {
+		return this.#read(({ quill, tables }, { base, part }) => {
+			const [from, to] = [base + part.start, base + part.end];
+			const paragraphs: PubParagraph[] = [];
+			for (let start = from; start <= to; ) {
+				const mark = quill.text.indexOf('\r', start);
+				const end = mark < 0 ? to : Math.min(mark, to);
+				const fields = lookAt(quill.paragraphs, end);
+				paragraphs.push(
+					Object.freeze({
+						start: start - from,
+						end: end - from,
+						text: quill.text.slice(start, end),
+						direct: paragraphFormat(fields, tables),
+						effective: paragraphFormat(effectiveParagraph(fields, tables), tables),
+					}),
+				);
+				start = end + 1;
+			}
+			return Object.freeze(paragraphs);
+		});
+	}
+	/** Change character formatting; leave the range out for the whole text. */
+	format(change: PubCharacterChange, range?: TextRange): void {
+		this.#change(range, (session, index, inner) => {
+			// The paragraph mark follows when the whole text is formatted.
+			const whole = range === undefined ? { start: inner.start, end: inner.end + 1 } : inner;
+			session.quill = formatStoryCharacters(session.quill, index, whole, change, session.scheme);
+		});
+	}
+	/** Change every paragraph that the range touches. */
+	formatParagraphs(change: PubParagraphChange, range?: TextRange): void {
+		this.#change(range, (session, index, inner) => {
+			const whole = range === undefined ? { start: inner.start, end: inner.end + 1 } : inner;
+			session.quill = formatStoryParagraphs(session.quill, index, whole, change, session.scheme);
+		});
+	}
+	#tokens<T>(select: (token: NonNullable<ReturnType<typeof readTokens>>['tokens'][number], text: string, start: number) => T | undefined): readonly T[] {
+		return this.#read(({ quill }, { index, base, part }) =>
+			Object.freeze(
+				(readTokens(quill, index)?.tokens ?? []).flatMap((token) => {
+					if (token.start < part.start || token.start + token.length > part.end) return [];
+					const text = quill.text.slice(base + token.start, base + token.start + token.length);
+					const found = select(token, text, token.start - part.start);
+					return found === undefined ? [] : [found];
+				}),
+			),
+		);
+	}
+	get links(): readonly PubLink[] {
+		return this.#tokens((token, text, start) => {
+			if (!isLink(token)) return undefined;
+			const value = tokenText(token);
+			const target =
+				tokenKind(token) === LINK_KIND.url ? { url: value } : tokenKind(token) === LINK_KIND.page && value ? { pageId: value.charCodeAt(0) } : {};
+			return Object.freeze({ start, end: start + token.length, text, ...target }) as PubLink;
+		});
+	}
+	/** Page numbers, dates and other values that Publisher keeps up to date. */
+	get fields(): readonly PubTextField[] {
+		return this.#tokens((token, _text, start) => {
+			if (isLink(token)) return undefined;
+			const kind = tokenKind(token) === PAGE_NUMBER ? 'pageNumber' : tokenKind(token) === DATE ? 'date' : 'other';
+			const format = kind === 'date' ? tokenText(token) : undefined;
+			return Object.freeze({ kind, start, end: start + token.length, ...(format ? { format } : {}) }) as PubTextField;
+		});
+	}
+	addLink(range: TextRange, target: PubLinkTarget): void {
+		this.#change(range, (session, index, inner) => {
+			if (typeof target === 'object' && target !== null && 'pageId' in target) session.publicationPage(target.pageId);
+			session.quill = addStoryLink(session.quill, index, inner, target, session.scheme);
+		});
+	}
+	/** Turn a link from `links` into plain text. */
+	removeLink(link: Pick<PubLink, 'start'>): void {
+		this.#change({ start: link.start, end: link.start }, (session, index, inner) => {
+			session.quill = removeStoryLink(session.quill, index, inner.start);
+		});
+	}
+}
+const PAGE_NUMBER = -5;
+const DATE = 6;

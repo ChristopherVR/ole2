@@ -26,6 +26,7 @@ export { createXls, type XlsCreateOptions } from './xls-create.js';
 export * from './ppt-document.js';
 export { createPpt, type CreatePptOptions } from './create-ppt.js';
 export * from './vsd-document.js';
+export * from './pub-document.js';
 export { VsdError, type VsdTransform, type VsdEndpoints, type VsdGeometry, type VsdGeometryRow, type VsdEllipseGeometry, type VsdCurveGeometry, type VsdGeometrySection } from './vsd-reader.js';
 export type { VsdNewShape, VsdPoint } from './vsd-structure.js';
 export type { VsdGeometryFlags, VsdNewGeometryRow } from './vsd-geometry-edit.js';

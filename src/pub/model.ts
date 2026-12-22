@@ -1,0 +1,492 @@
+/** Page, shape and table handles of a publication. Positions are in points. */
+
+import { readPicture } from '../ppt/edit/pictures.js';
+import { presetName } from '../ppt/edit/shape-presets.js';
+import { getProp, getTextProp, PROP, setProps, setTextProp } from '../ppt/edit/shape-props.js';
+import { readCrop, writeCrop, type PptCrop } from '../ppt/edit/shape-insert.js';
+import { readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from '../ppt/edit/shape-format.js';
+import { objectOwner, objectType, PO } from './contents.js';
+import type { ArtNode } from './escher.js';
+import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordField } from './fields.js';
+import { frameOf, isFlipped, rotationOf, setFlipped, setFrame, setRotation, shapeType, type Rect } from './geometry.js';
+import { refusePub } from './refusal.js';
+import { ignoresMaster, isGroup, PAGE, pageName, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
+import { SHAPE } from './shape-fields.js';
+import { addLine, addPicture, addPresetShape, addTable, addTextBox, deletePage, deleteShape, group, PAGE_NAME, replacePicture, restack, setFields, ungroup, type Point } from './edit-shapes.js';
+import { withoutLayout } from './layout.js';
+import { PubText, type PubHost } from './text-model.js';
+import { PubTable, tableSize } from './table-model.js';
+
+const EMU = 12700;
+const toPoints = (value: number): number => Math.round((value / EMU) * 1000) / 1000;
+const toEmu = (value: number): number => {
+	if (typeof value !== 'number' || !Number.isFinite(value)) refusePub('Positions and sizes must be finite numbers');
+	return Math.round(value * EMU);
+};
+const emuRect = (rect: PubRect): Rect => ({ x: toEmu(rect.x), y: toEmu(rect.y), width: toEmu(rect.width), height: toEmu(rect.height) });
+
+/** Points from the top left corner of the page, before rotation. */
+export interface PubRect {
+	readonly x: number;
+	readonly y: number;
+	readonly width: number;
+	readonly height: number;
+}
+export type PubFill = PptFillFormat;
+export type PubFillChange = PptFillChange;
+export type PubLine = PptLineFormat;
+export type PubLineChange = PptLineChange;
+export type PubCrop = PptCrop;
+export type PubShapeType = 'textBox' | 'shape' | 'picture' | 'line' | 'group' | 'table' | 'wordArt' | 'other';
+export type PubWrap = 'none' | 'square' | 'tight' | 'through' | 'topAndBottom';
+export type PubWrapSide = 'both' | 'left' | 'right' | 'largest';
+export type PubVerticalAlignment = 'top' | 'middle' | 'bottom';
+export interface PubMargins {
+	readonly left: number;
+	readonly top: number;
+	readonly right: number;
+	readonly bottom: number;
+}
+export interface PubPicture {
+	readonly format: string;
+	readonly data: Uint8Array;
+	/** Path or name of the inserted file, as stored. */
+	readonly fileName?: string;
+}
+
+/** Type of a shape record, before its Publisher object is considered. */
+const ART_TYPE = { textBox: 202, wordArtFirst: 136, wordArtLast: 175 } as const;
+const WORD_ART = { text: 0xc0, font: 0xc5 } as const;
+const MARGIN_PROPS = [PROP.marginLeft, PROP.marginTop, PROP.marginRight, PROP.marginBottom] as const;
+/** Margin of a text box that states none. */
+const DEFAULT_MARGINS = [91440, 45720, 91440, 45720];
+/** The stored spacing is twice what Publisher shows. */
+const COLUMN_PROPS = { count: 0x8c, spacing: 0x8d } as const;
+const WRAPS: readonly PubWrap[] = ['none', 'square', 'tight', 'through'];
+const SIDES: readonly PubWrapSide[] = ['both', 'left', 'right', 'largest'];
+const WRAP_NEITHER_SIDE = 4;
+const WRAP_SET = 0x100;
+const VERTICAL: readonly PubVerticalAlignment[] = ['top', 'middle', 'bottom'];
+
+export class PubShape {
+	readonly #host: PubHost;
+	/** Stays the same while the shape exists; Publisher reports the same number. */
+	readonly id: number;
+	/** @internal */
+	constructor(host: PubHost, id: number) {
+		this.#host = host;
+		this.id = id;
+		Object.freeze(this);
+	}
+	#read<T>(read: (found: ShapeRecord, session: PubSession) => T): T {
+		const session = this.#host.view();
+		return read(session.shape(this.id), session);
+	}
+	#edit<T>(change: (session: PubSession, found: ShapeRecord) => T): T {
+		return this.#host.edit((session) => change(session, session.shape(this.id)));
+	}
+	#field(id: number): number | undefined {
+		return this.#read((_found, session) => numberOf(session.fields(this.id), id));
+	}
+	get type(): PubShapeType {
+		return this.#read((found, session) => {
+			const object = objectType(session.object(this.id));
+			if (object === PO.table) return 'table';
+			if (object === PO.group || isGroup(found.unit)) return 'group';
+			const type = shapeType(found.shape);
+			if (type >= ART_TYPE.wordArtFirst && type <= ART_TYPE.wordArtLast) return 'wordArt';
+			if (object === PO.line) return 'line';
+			if (object !== PO.shape) return 'other';
+			if (getProp(found.shape, PROP.pictureIndex)) return 'picture';
+			return type === ART_TYPE.textBox ? 'textBox' : 'shape';
+		});
+	}
+	/** Name of the drawn form, such as `ellipse`; undefined for a free form. */
+	get presetType(): string | undefined {
+		return this.#read((found) => presetName(shapeType(found.shape)));
+	}
+	/** Name given to the shape; undefined when Publisher makes one up. */
+	get name(): string | undefined {
+		return this.#read((found) => getTextProp(found.shape, PROP.name) || undefined);
+	}
+	set name(value: string | undefined) {
+		this.#text(PROP.name, value, 'Name');
+	}
+	get alternativeText(): string | undefined {
+		return this.#read((found) => getTextProp(found.shape, PROP.description) || undefined);
+	}
+	set alternativeText(value: string | undefined) {
+		this.#text(PROP.description, value, 'Alternative text');
+	}
+	#text(id: number, value: string | undefined, what: string): void {
+		if (value !== undefined && (typeof value !== 'string' || value.length > 4096 || /\p{Cc}/u.test(value.replace(/[\r\n\t]/gu, ''))))
+			refusePub(`${what} must be text of at most 4096 characters`);
+		this.#edit((_session, { shape }) => (value ? setTextProp(shape, id, value) : setProps(shape, new Map([[id, undefined]]))));
+	}
+	/** Page or master page the shape is on. */
+	get pageId(): number {
+		return this.#read((_found, session) => {
+			let owner = objectOwner(session.object(this.id));
+			for (let depth = 0; owner !== undefined && depth < 64; depth++) {
+				if (objectType(session.object(owner)) === PO.page) return owner;
+				owner = objectOwner(session.object(owner));
+			}
+			return refusePub('The shape has no page');
+		});
+	}
+	get frame(): PubRect {
+		return this.#read((found, session) => {
+			const rect = boundsOf(session, found);
+			return Object.freeze({ x: toPoints(rect.x), y: toPoints(rect.y), width: toPoints(rect.width), height: toPoints(rect.height) });
+		});
+	}
+	set frame(value: PubRect) {
+		this.setFrame(value);
+	}
+	/** Move or resize; members left out keep their value. */
+	setFrame(change: Partial<PubRect>): void {
+		this.#edit((session, found) => {
+			const old = boundsOf(session, found);
+			const pick = (key: keyof PubRect): number => (change[key] === undefined ? old[key] : toEmu(change[key]));
+			const next = { x: pick('x'), y: pick('y'), width: pick('width'), height: pick('height') };
+			const resized = Math.round(old.width) !== next.width || Math.round(old.height) !== next.height;
+			if (resized && this.type === 'table') refusePub('Use the row and column sizes to resize a table');
+			setFrame(session, found, next);
+			if (resized) this.#resize(session, next);
+		});
+	}
+	#resize(session: PubSession, { width, height }: Rect): void {
+		setFields(session, this.id, (fields) => {
+			const sized = fieldOf(fields, SHAPE.width) ? withField(fields, SHAPE.width, longField(SHAPE.width, Math.round(width))) : fields;
+			return fieldOf(fields, SHAPE.height) ? withField(sized, SHAPE.height, longField(SHAPE.height, Math.round(height))) : sized;
+		});
+		session.quill = withoutLayout(session.quill);
+	}
+	/** Clockwise, 0 up to 360. */
+	get rotationDegrees(): number {
+		return this.#read((found) => rotationOf(found.shape));
+	}
+	set rotationDegrees(value: number) {
+		this.#edit((session, found) => {
+			if (this.type === 'table') refusePub('Publisher does not turn tables');
+			setRotation(session, found, value);
+		});
+	}
+	get flipHorizontal(): boolean {
+		return this.#read((found) => isFlipped(found.shape, 'horizontal'));
+	}
+	set flipHorizontal(value: boolean) {
+		this.#flip('horizontal', value);
+	}
+	get flipVertical(): boolean {
+		return this.#read((found) => isFlipped(found.shape, 'vertical'));
+	}
+	set flipVertical(value: boolean) {
+		this.#flip('vertical', value);
+	}
+	#flip(axis: 'horizontal' | 'vertical', value: boolean): void {
+		this.#edit((_session, found) => {
+			if (this.type === 'table') refusePub('Publisher does not flip tables');
+			setFlipped(found.shape, axis, value);
+		});
+	}
+	/** Shapes of a group, back to front. */
+	get children(): readonly PubShape[] {
+		return this.#read((found, session) =>
+			Object.freeze(isGroup(found.unit) ? session.shapesOf(this.id).map((shape) => new PubShape(this.#host, shape.handle)) : []),
+		);
+	}
+	/** Group the shape belongs to. */
+	get parentId(): number | undefined {
+		return this.#read((_found, session) => {
+			const owner = objectOwner(session.object(this.id))!;
+			return objectType(session.object(owner)) === PO.group ? owner : undefined;
+		});
+	}
+	/** Position in the stacking order of the page or group; 0 is at the back. */
+	get zOrder(): number {
+		return this.#read((_found, session) =>
+			session.shapesOf(objectOwner(session.object(this.id))!).findIndex((shape) => shape.handle === this.id),
+		);
+	}
+	set zOrder(value: number) {
+		this.#edit((session, found) => restack(session, found, value));
+	}
+	get fill(): PubFill {
+		return this.#read(({ shape }, session) => readFill([shape], schemeOf(session), { document: session.store.document, pictures: session.pictures }));
+	}
+	setFill(change: PubFillChange): void {
+		this.#edit((session, { shape }) => {
+			this.#styled('fill');
+			writeFill(session.store, shape, change);
+		});
+	}
+	get line(): PubLine {
+		return this.#read(({ shape }, session) => readLine([shape], schemeOf(session)));
+	}
+	setLine(change: PubLineChange): void {
+		this.#edit((_session, { shape }) => {
+			this.#styled('line');
+			writeLine(shape, change);
+		});
+	}
+	#styled(what: string): void {
+		if (this.type === 'group') refusePub(`A group has no ${what}; format its shapes`);
+		if (this.type === 'table') refusePub(`Use the table cells to set the ${what} of a table`);
+	}
+	/** How text of other frames flows around the shape. */
+	get wrap(): PubWrap {
+		if (((this.#field(SHAPE.wrapSide) ?? 0) & 255) === WRAP_NEITHER_SIDE) return 'topAndBottom';
+		const value = this.#field(SHAPE.wrap);
+		return value === undefined ? 'square' : (WRAPS[value & 255] ?? 'none');
+	}
+	set wrap(value: PubWrap) {
+		const index = WRAPS.indexOf(value);
+		if (index < 0 && value !== 'topAndBottom') refusePub('Unknown text wrapping');
+		this.#edit((session) => {
+			if (this.parentId !== undefined) refusePub('Text wraps around the whole group');
+			setFields(session, this.id, (fields) => {
+				const kind = index === 0 || index === 2 || index === 3 ? wordField(SHAPE.wrap, WRAP_SET | index, FT.short) : undefined;
+				const side = value === 'topAndBottom' ? wordField(SHAPE.wrapSide, WRAP_SET | WRAP_NEITHER_SIDE, FT.short) : undefined;
+				return withField(withField(fields, SHAPE.wrap, kind), SHAPE.wrapSide, side);
+			});
+			session.quill = withoutLayout(session.quill);
+		});
+	}
+	get wrapSide(): PubWrapSide {
+		return SIDES[(this.#field(SHAPE.wrapSide) ?? 0) & 255] ?? 'both';
+	}
+	/** Text of this frame. Linked frames share one text; `linkedShapeIds` lists them. */
+	get text(): PubText | undefined {
+		const story = this.#field(SHAPE.story);
+		return story === undefined || this.type === 'table' ? undefined : new PubText(this.#host, story);
+	}
+	/** Every frame the text flows through, in reading order. */
+	get linkedShapeIds(): readonly number[] {
+		return this.#read((_found, session) => {
+			const story = numberOf(session.fields(this.id), SHAPE.story);
+			return Object.freeze(story === undefined ? [] : session.framesOf(story));
+		});
+	}
+	/** Text and font of WordArt, which is not part of any story. */
+	get wordArt(): { readonly text: string; readonly fontName?: string } | undefined {
+		return this.#read(({ shape }) => {
+			const text = getTextProp(shape, WORD_ART.text);
+			const fontName = getTextProp(shape, WORD_ART.font);
+			return text === undefined ? undefined : Object.freeze({ text, ...(fontName ? { fontName } : {}) });
+		});
+	}
+	get margins(): PubMargins {
+		return this.#read(({ shape }) => {
+			const [left, top, right, bottom] = MARGIN_PROPS.map((id, i) => toPoints(getProp(shape, id) ?? DEFAULT_MARGINS[i]!));
+			return Object.freeze({ left: left!, top: top!, right: right!, bottom: bottom! });
+		});
+	}
+	setMargins(change: Partial<PubMargins>): void {
+		this.#layout('margins', (session, shape) => {
+			const values = [change.left, change.top, change.right, change.bottom];
+			const props = new Map<number, number>();
+			values.forEach((value, i) => {
+				if (value === undefined) return;
+				if (!(value >= 0 && value <= 1440)) refusePub('Margins must be 0 to 1440 points');
+				props.set(MARGIN_PROPS[i]!, toEmu(value));
+			});
+			setProps(shape, props);
+		});
+	}
+	#layout(what: string, change: (session: PubSession, shape: ArtNode) => void): void {
+		this.#edit((session, { shape }) => {
+			if (!this.text) refusePub(`A shape without text has no ${what}`);
+			change(session, shape);
+			session.quill = withoutLayout(session.quill);
+		});
+	}
+	get columns(): { readonly count: number; readonly spacingPoints: number } {
+		return this.#read(({ shape }) =>
+			Object.freeze({ count: getProp(shape, COLUMN_PROPS.count) ?? 1, spacingPoints: toPoints((getProp(shape, COLUMN_PROPS.spacing) ?? 0) / 2) }),
+		);
+	}
+	get verticalAlignment(): PubVerticalAlignment {
+		return VERTICAL[this.#field(SHAPE.anchor) ?? 0] ?? 'top';
+	}
+	set verticalAlignment(value: PubVerticalAlignment) {
+		const index = VERTICAL.indexOf(value);
+		if (index < 0) refusePub('Unknown vertical alignment');
+		this.#layout('vertical alignment', (session) =>
+			setFields(session, this.id, (fields) => withField(fields, SHAPE.anchor, index ? wordField(SHAPE.anchor, index, FT.short) : undefined)),
+		);
+	}
+	get picture(): PubPicture | undefined {
+		return this.#read(({ shape }, session) => {
+			const index = getProp(shape, PROP.pictureIndex);
+			const stored = index ? readPicture(session.store.document, session.pictures, index) : undefined;
+			if (!stored) return undefined;
+			const object = numberOf(session.fields(this.id), SHAPE.picture);
+			const fileName = object === undefined ? undefined : textOf(session.fields(object), 3);
+			return Object.freeze({ format: stored.format, data: new Uint8Array(stored.data), ...(fileName ? { fileName } : {}) });
+		});
+	}
+	/** Show another image in the same frame. */
+	replacePicture(data: Uint8Array, options: { readonly fileName?: string } = {}): void {
+		this.#edit((session, found) => replacePicture(session, found, data, fileNameOf(options.fileName)));
+	}
+	/** Parts of the picture that are cut off, as fractions of its size. */
+	get crop(): PubCrop {
+		return this.#read(({ shape }) => readCrop(shape));
+	}
+	setCrop(change: Partial<PubCrop>): void {
+		this.#edit((_session, { shape }) => {
+			if (this.type !== 'picture') refusePub('The shape does not show a picture');
+			writeCrop(shape, change);
+		});
+	}
+	get table(): PubTable | undefined {
+		return this.type === 'table' ? new PubTable(this.#host, this.id) : undefined;
+	}
+	/** Break up a group; its shapes stay on the page. */
+	ungroup(): readonly PubShape[] {
+		return Object.freeze(this.#edit((session) => ungroup(session, this.id)).map((id) => new PubShape(this.#host, id)));
+	}
+	/** Delete the shape, and its text when no other frame shows it. */
+	delete(): void {
+		this.#edit((session) => deleteShape(session, this.id));
+	}
+}
+/** Frame in EMU. */
+function boundsOf(session: PubSession, found: ShapeRecord): Rect {
+	const rect = frameOf(session, found);
+	if (!rect) refusePub('The shape has no position');
+	return objectType(session.object(found.handle)) === PO.table ? { ...rect, ...tableSize(session, found.handle) } : rect;
+}
+const schemeOf = (session: PubSession): string[] => session.scheme.map((color) => color ?? '000000');
+function fileNameOf(value: string | undefined): string {
+	const name = value ?? 'picture';
+	if (typeof name !== 'string' || !name || name.length > 260 || /\p{Cc}/u.test(name)) refusePub('Invalid picture file name');
+	return name;
+}
+
+export interface PubPictureOptions extends PubRect {
+	/** Name stored with the picture. */
+	readonly fileName?: string;
+}
+export interface PubTableOptions extends PubRect {
+	readonly rows: number;
+	readonly columns: number;
+	/** Cell texts by row. */
+	readonly texts?: readonly (readonly string[])[];
+}
+const MAX_CELLS = 16384;
+
+export class PubPage {
+	readonly #host: PubHost;
+	/** Stays the same while the page exists. */
+	readonly id: number;
+	/** @internal */
+	constructor(host: PubHost, id: number) {
+		this.#host = host;
+		this.id = id;
+		Object.freeze(this);
+	}
+	#record(): PageRecord {
+		return this.#host.view().page(this.id);
+	}
+	get kind(): PubPageKind {
+		return this.#record().kind;
+	}
+	/** Position among the pages, or among the master pages, from 0. */
+	get index(): number {
+		const { kind } = this.#record();
+		return this.#host.view().pages.filter((page) => page.kind === kind).findIndex((page) => page.handle === this.id);
+	}
+	/** Name given to a page, or the description of a master page. */
+	get name(): string | undefined {
+		const { fields, kind } = this.#record();
+		if (kind !== 'page') return pageName(fields);
+		const settings = numberOf(fields, PAGE.web);
+		return settings === undefined ? undefined : textOf(this.#host.view().fields(settings), PAGE_NAME) || undefined;
+	}
+	set name(value: string | undefined) {
+		if (value !== undefined && (typeof value !== 'string' || value.length > 255 || /\p{Cc}/u.test(value))) refusePub('A page name must have at most 255 characters');
+		this.#host.edit((session) => {
+			const { fields, kind } = session.page(this.id);
+			const settings = kind === 'page' ? numberOf(fields, PAGE.web) : undefined;
+			if (settings === undefined) refusePub('Only pages can be renamed');
+			setFields(session, settings, (list) => withField(list, PAGE_NAME, value ? textField(PAGE_NAME, `${value}\0`) : undefined));
+		});
+	}
+	/** Letter that a master page is shown with. */
+	get abbreviation(): string | undefined {
+		return textOf(this.#record().fields, PAGE.abbreviation) || undefined;
+	}
+	/** Master page whose shapes appear behind the ones of this page. */
+	get masterId(): number | undefined {
+		return this.#record().kind === 'page' ? numberOf(this.#record().fields, PAGE.master) : undefined;
+	}
+	/** True when the page does not show its master page. */
+	get ignoreMaster(): boolean {
+		return ignoresMaster(this.#record().fields);
+	}
+	set ignoreMaster(value: boolean) {
+		if (typeof value !== 'boolean') refusePub('ignoreMaster must be true or false');
+		this.#host.edit((session) => {
+			session.publicationPage(this.id);
+			setFields(session, this.id, (fields) => withField(fields, PAGE.ignoreMaster, value ? { id: PAGE.ignoreMaster, type: FT.true, data: new Uint8Array() } : undefined));
+		});
+	}
+	/** Fill behind everything else; undefined when the page has none of its own. */
+	get background(): PubFill | undefined {
+		const session = this.#host.view();
+		const handle = numberOf(this.#record().fields, PAGE.background);
+		const shape = handle === undefined ? undefined : session.shapes.get(handle);
+		return shape && readFill([shape.shape], schemeOf(session), { document: session.store.document, pictures: session.pictures });
+	}
+	/** Shapes on the page, back to front. Shapes of the master page are not included. */
+	get shapes(): readonly PubShape[] {
+		return Object.freeze(this.#host.view().shapesOf(this.id).map((shape) => new PubShape(this.#host, shape.handle)));
+	}
+	#add(add: (session: PubSession) => number): PubShape {
+		return new PubShape(this.#host, this.#host.edit(add));
+	}
+	addTextBox(frame: PubRect, text = ''): PubShape {
+		return this.#add((session) => addTextBox(session, this.id, emuRect(frame), text));
+	}
+	/** `preset` is a preset name such as `rect`, `ellipse` or `rightArrow`. */
+	addShape(preset: string, frame: PubRect): PubShape {
+		return this.#add((session) => addPresetShape(session, this.id, preset, emuRect(frame)));
+	}
+	addLine(from: Point, to: Point): PubShape {
+		const point = (value: Point): Point => ({ x: toEmu(value.x), y: toEmu(value.y) });
+		return this.#add((session) => addLine(session, this.id, point(from), point(to)));
+	}
+	/** PNG, JPEG, BMP, EMF or WMF file. */
+	addPicture(data: Uint8Array, options: PubPictureOptions): PubShape {
+		return this.#add((session) => addPicture(session, this.id, data, emuRect(options), fileNameOf(options.fileName)));
+	}
+	addTable(options: PubTableOptions): PubShape {
+		const { rows, columns, texts = [] } = options;
+		if (!Number.isInteger(rows) || !Number.isInteger(columns) || rows < 1 || columns < 1 || rows > 128 || columns > 128 || rows * columns > MAX_CELLS)
+			refusePub('A table needs 1 to 128 rows and columns');
+		if (texts.length > rows || texts.some((row) => row.length > columns)) refusePub('More texts than table cells');
+		const frame = emuRect(options);
+		if (frame.width < columns || frame.height < rows) refusePub('The table is too small');
+		return this.#add((session) =>
+			addTable(session, this.id, {
+				rows,
+				columns,
+				frame,
+				texts: Array.from({ length: rows * columns }, (_, i) => texts[Math.floor(i / columns)]?.[i % columns] ?? ''),
+			}),
+		);
+	}
+	/** Put at least two shapes of this page into a group. */
+	group(shapes: readonly PubShape[]): PubShape {
+		return this.#add((session) => {
+			if (shapes.some((shape) => objectOwner(session.object(shape.id)) !== this.id)) refusePub('The shapes are not on this page');
+			return group(session, shapes.map((shape) => shape.id));
+		});
+	}
+	/** Delete the page with its shapes. */
+	delete(): void {
+		this.#host.edit((session) => deletePage(session, this.id));
+	}
+}

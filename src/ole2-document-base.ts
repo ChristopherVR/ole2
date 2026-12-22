@@ -14,7 +14,7 @@ const detachEntry = (entry: Ole2DirectoryEntry): Ole2DirectoryEntry => ({
  modified: entry.modified && new Date(entry.modified),
 });
 
-export type Ole2DocumentKind = 'cfb' | 'doc' | 'xls' | 'ppt' | 'vsd';
+export type Ole2DocumentKind = 'cfb' | 'doc' | 'xls' | 'ppt' | 'vsd' | 'pub';
 export interface Ole2DocumentCapabilities {
  readonly read: readonly string[];
  readonly write: readonly string[];
@@ -97,7 +97,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
    if(scheme !== undefined) throw new UnsupportedOle2EditError('encryption-scheme-needs-a-password');
    return new Uint8Array(this.#bytes);
   }
-  if(this.kind === 'cfb' || this.kind === 'vsd') throw new UnsupportedOle2EditError('password-protection-not-supported');
+  if(this.kind === 'cfb' || this.kind === 'vsd' || this.kind === 'pub') throw new UnsupportedOle2EditError('password-protection-not-supported');
   if(password === undefined && scheme === undefined && !this.#dirty) return new Uint8Array(protection!.original);
   const same = scheme === undefined || scheme === protection?.parameters.scheme;
   return protectOfficeDocument(this.#bytes, password ?? protection!.password, same ? protection?.parameters : { scheme });
