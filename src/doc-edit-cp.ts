@@ -58,6 +58,7 @@ const CHARACTER_PLCS: ReadonlyMap<number, readonly [Frame, number, 'field' | 'an
 /** CPs that partition a story into sections, notes, header stories or text boxes. The flag allows empty items. */
 const PARTITION_PLCS: ReadonlyMap<number, readonly [Frame, number, boolean]> = new Map([
 	[6, ['main', 12, false]], [3, ['footnotes', 0, false]], [5, ['comments', 0, false]], [47, ['endnotes', 0, false]],
+	[10, ['main', 0, false]], // AutoText entries
 	[11, ['headers', 0, true]], [54, ['main', 12, false]],
 	[56, ['textboxes', 22, false]], [58, ['headerTextboxes', 22, false]],
 	[75, ['textboxes', 6, false]], [76, ['headerTextboxes', 6, false]],
@@ -320,7 +321,7 @@ export function assertKnownTables(ctx: StoryContext): void {
 		if (ctx.pair(i).lcb === 0 || INDEPENDENT.has(i) || CACHES.has(i) || CHARACTER_PLCS.has(i) || PARTITION_PLCS.has(i) ||
 			bookmarks.has(i) || COOKIE_PLCS.has(i) || (PROOFING_PLCS as readonly number[]).includes(i) ||
 			i === SUMMARY_PLC || i === SELECTION || i === TABLE_CHARACTER_CACHE || i === TEXT_SERVICES) continue;
-		// The remaining indexes are reserved ("MUST be zero") or the AutoText table of a glossary document.
+		// The remaining indexes are reserved ("MUST be zero").
 		refuse(`unknown-table-${i}`);
 	}
 }

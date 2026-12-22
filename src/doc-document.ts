@@ -9,8 +9,9 @@ import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
+import type { DocNewAutoTextOptions } from './doc-autotext.js';
 import type {
-	DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
+	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
@@ -315,6 +316,24 @@ export class DocDocument extends Ole2DocumentBase {
 	 */
 	get recordChanges(): DocChangeAuthor | undefined { return this.#editor.recording; }
 	set recordChanges(value: DocChangeAuthor | undefined) { this.#editor.recording = value === undefined ? undefined : changeAuthor(value); }
+	/** Whether the file is a template (.dot). Only a template holds AutoText entries. */
+	get isTemplate(): boolean { return docHandles.isTemplate(this.#editor); }
+	set isTemplate(value: boolean) { docHandles.setTemplate(this.#editor, value); }
+	/** AutoText entries of a template, and the formatted AutoCorrect entries stored with them. */
+	get autoText(): readonly DocEditableAutoText[] { return docHandles.autoText(this.#editor); }
+	/** Add an entry; a line break in the text starts a paragraph, one at its end takes the paragraph mark in. */
+	addAutoText(name: string, options: DocNewAutoTextOptions): DocEditableAutoText { return docHandles.addAutoText(this.#editor, name, options); }
+	/**
+	 * Edit formatting, tables, pictures and fields of the entries: `edit` gets a document whose main text
+	 * is all of them, each closed by a paragraph mark that stays. It is stored when `edit` returns.
+	 */
+	editAutoText(edit: (content: DocDocument) => void): void {
+		docHandles.editAutoText(this.#editor, (bytes) => {
+			const content = new DocDocument(bytes);
+			edit(content);
+			return content.getBytes();
+		});
+	}
 	get bookmarks(): readonly DocEditableBookmark[] { return docHandles.bookmarks(this.#editor); }
 	get styles(): readonly DocEditableStyle[] { return docHandles.styles(this.#editor); }
 

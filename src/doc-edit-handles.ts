@@ -48,6 +48,8 @@ import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
+import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry, renameEntry, setEntryText, setTemplate } from './doc-autotext.js';
+import type { DocAutoText, DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
 import { recordOutcome } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
 import { listRevisions, setTracksChanges, settleRevision, settleRevisions, tracksChanges } from './doc-edit-revisions.js';
@@ -1198,6 +1200,42 @@ function pictureHandle(editor: DocEditor, picture: DocInlinePicture): DocEditabl
 }
 
 /** Collections of handles for `DocDocument`. */
+/** An AutoText entry of a template. */
+export interface DocEditableAutoText {
+	/** Up to 32 characters, unlike the name of any other entry. */
+	name: string;
+	readonly type: DocAutoTextType;
+	readonly style: string | undefined;
+	/** The text, with a line break for every paragraph mark. */
+	text: string;
+	/** Where the text is in the document that `editAutoText` hands out. */
+	readonly cpStart: number;
+	readonly cpEnd: number;
+	remove(): void;
+}
+
+function autoTextHandle(editor: DocEditor, entry: DocAutoText): DocEditableAutoText {
+	let { name } = entry;
+	const at = (all: readonly DocAutoText[]) => {
+		const i = all.findIndex((e) => e.name === name && e.type === entry.type);
+		return i < 0 ? refuse('stale-autotext') : i;
+	};
+	const now = () => editor.read((src) => { const all = autoTextOf(src); return all[at(all)]!; });
+	const edit = (run: (bytes: Uint8Array, index: number) => Uint8Array) =>
+		editor.apply((src) => { const index = at(autoTextOf(src)); return editEntries(src, (bytes) => run(bytes, index)); }, {}, true);
+	return Object.freeze({
+		get name() { return now().name; },
+		set name(value: string) { edit((bytes, i) => renameEntry(bytes, i, value)); name = value; },
+		type: entry.type,
+		get style() { return now().style; },
+		get text() { return now().text; },
+		set text(value: string) { edit((bytes, i) => setEntryText(bytes, i, value)); },
+		get cpStart() { return now().cpStart; },
+		get cpEnd() { return now().cpEnd; },
+		remove() { edit(removeEntry); },
+	});
+}
+
 /** Follows a change by its first character. */
 function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision {
 	let { revision } = editor;
@@ -1221,6 +1259,16 @@ function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision 
 }
 
 export const docHandles = {
+	autoText: (e: DocEditor): readonly DocEditableAutoText[] => e.read((src) => Object.freeze(autoTextOf(src).map((x) => autoTextHandle(e, x)))),
+	addAutoText(e: DocEditor, name: string, options: DocNewAutoTextOptions): DocEditableAutoText {
+		e.apply((src) => editEntries(src, (bytes) => addEntry(bytes, name, options)), {}, true);
+		return docHandles.autoText(e).at(-1)!;
+	},
+	editAutoText(e: DocEditor, edit: (bytes: Uint8Array) => Uint8Array): void {
+		e.apply((src) => (hasAutoText(src) ? editEntries(src, edit) : refuse('no-autotext')), {}, true);
+	},
+	isTemplate: (e: DocEditor): boolean => e.read(isTemplate),
+	setTemplate(e: DocEditor, value: boolean): void { e.apply((src) => setTemplate(src, value), {}, true); },
 	revisions: (e: DocEditor): readonly DocEditableRevision[] => e.read((src) => Object.freeze(listRevisions(src).map((r) => revisionHandle(e, r)))),
 	settleRevisions(e: DocEditor, accept: boolean): void { e.apply((src) => settleRevisions(src, accept), {}, true); },
 	tracksChanges: (e: DocEditor): boolean => e.read(tracksChanges),
