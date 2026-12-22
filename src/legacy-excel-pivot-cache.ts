@@ -56,6 +56,10 @@ export interface ItemFormula {
 	item: number;
 	/** `fields` are positions among the items. */
 	formula: CalculatedField;
+	/** Place among the formulas of all fields. Where two meet, the later one gives the result. */
+	order: number;
+	/** Axis bit of `SXFilt`: 1 for rows, 2 for columns. */
+	axis?: number;
 }
 
 export interface PivotCacheData {
@@ -127,7 +131,8 @@ function readItemFormula(
 	take(SXFORMULA, 4);
 	fields.add(field);
 	if (fields.size > 1) bad();
-	return { field, formula: { item, formula: readCalculated(data, items) }, next: at };
+	const axis = filter.getUint16(0, true) & 3;
+	return { field, formula: { item, formula: readCalculated(data, items), order: 0, ...(axis ? { axis } : {}) }, next: at };
 }
 
 /** Decode a cache stream. */
@@ -159,6 +164,7 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	}
 	if (total < own) bad();
 	const formulas = new Map<number, ItemFormula[]>();
+	let order = 0;
 	let at = 1;
 	const next = (): PivotItem => {
 		const record = records[at++];
@@ -170,6 +176,7 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 		// Formulas before the first field belong to calculated items.
 		if (op === SXFMLA && !cache.fields.length) {
 			const { field, formula, next: after } = readItemFormula(records, at - 1);
+			formula.order = order++;
 			const list = formulas.get(field);
 			if (list) list.push(formula);
 			else formulas.set(field, [formula]);
@@ -396,21 +403,23 @@ export function writePivotCache(cache: PivotCacheData, stream: number, now: numb
 	if (who === undefined) out.u16(0xffff);
 	else out.u16(who.length).u8(wide ? 1 : 0).chars(who, wide);
 	out.u16(SXDBEX).u16(12).f64(now).u32(fields.reduce((sum, field) => sum + (field.formulas?.length ?? 0), 0));
-	fields.forEach(({ formulas = [] }, field) => {
+	const all = fields.flatMap(({ formulas = [] }, field) => {
 		const calculated = new Set(formulas.map(({ item }) => item));
-		for (const { item, formula } of formulas) {
-			const data = writeCalculated(formula);
-			out.u16(SXFMLA).u16(data.length).bytes(data);
-			for (const other of formula.fields) {
-				out.u16(SXNAME).u16(8).u16(0).u16(0xffff).u16(0xffff).u16(1);
-				out.u16(SXPAIR).u16(8).u16(field).u16(other).u16(0).u16(calculated.has(other) ? 1 : 0);
-			}
-			out.u16(SXRULE).u16(8).u8(0).u8(0xff).u8(0x10).u8(0x42).u16(0).u16(1);
-			out.u16(SXFILT).u16(8).u32((0x04000001 | (field << 16)) >>> 0).u16(1).u16(1);
-			out.u16(SXITM).u16(2).u16(item);
-			out.u16(SXFORMULA).u16(4).u16(0).u16(0xffff);
-		}
+		return formulas.map((entry) => ({ ...entry, field, calculated }));
 	});
+	all.sort((a, b) => a.order - b.order);
+	for (const { item, formula, axis = 1, field, calculated } of all) {
+		const data = writeCalculated(formula);
+		out.u16(SXFMLA).u16(data.length).bytes(data);
+		for (const other of formula.fields) {
+			out.u16(SXNAME).u16(8).u16(0).u16(0xffff).u16(0xffff).u16(1);
+			out.u16(SXPAIR).u16(8).u16(field).u16(other).u16(0).u16(calculated.has(other) ? 1 : 0);
+		}
+		out.u16(SXRULE).u16(8).u8(0).u8(0xff).u8(0x10).u8(0x42).u16(0).u16(1);
+		out.u16(SXFILT).u16(8).u32((0x04000000 | axis | (field << 16)) >>> 0).u16(1).u16(1);
+		out.u16(SXITM).u16(2).u16(item);
+		out.u16(SXFORMULA).u16(4).u16(0).u16(0xffff);
+	}
 	fields.forEach(({ name, items, group, parent, calculated, formulas }, col) => {
 		const derived = col >= own;
 		const values = items ?? (derived ? [] : records.map((record) => record[col] as PivotItem));

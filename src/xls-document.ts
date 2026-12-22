@@ -42,6 +42,7 @@ import {
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
+export type { XlsConsolidationInput, XlsPivotSourceCells } from './legacy-excel-pivot-source.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';

@@ -14,7 +14,7 @@ import { updatePivotCharts } from './legacy-excel-pivot-charts.js';
 import { isOutside, sourceSheet, unlinkPivotCharts } from './legacy-excel-pivot-names.js';
 import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
-import { itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
+import { isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
 import {
 	ALL_ITEMS,
@@ -29,7 +29,16 @@ import {
 	type PivotView,
 	type ViewField,
 } from './legacy-excel-pivot-view.js';
-import { PIVOT_FUNCTIONS, PIVOT_SHOW, sourceRecord, type PivotStreams, type XlsPivotTableInput } from './legacy-excel-pivots.js';
+import {
+	CONSOLIDATED,
+	consolidatedFields,
+	readConsolidation,
+	SOURCE_OPS,
+	sourceRecords,
+	type Consolidation,
+	type Item,
+} from './legacy-excel-pivot-source.js';
+import { PIVOT_FUNCTIONS, PIVOT_SHOW, type PivotStreams, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { ByteWriter, needsWide, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type {
@@ -44,6 +53,10 @@ import type {
 const STREAM_ID = 0x00d5;
 const RANGE = 0x0051;
 const NAMED = 0x0052;
+const KIND = 0x00e3;
+const ADDITIONAL = 0x0864;
+/** Records between the source and `SXADDLCACHE`: a query and what does not fit into one record. */
+const isSource = ({ op }: XlsRec): boolean => op === KIND || op === 0x00dc || op === 0x003c || SOURCE_OPS.has(op);
 const REFRESH = 0x04;
 const LINE = { style: 'thin', color: { rgb: 'ABABAB' } } as const;
 const EDGES = {
@@ -61,8 +74,11 @@ interface Cache {
 	/** Position of `SXStreamID` in the globals. */
 	at: number;
 	stream: number;
-	/** Position of the record that names the source, or -1. */
+	/** `SXVS`: 1 for cells, 2 for a query, 4 for consolidated ranges. */
+	kind: number;
+	/** Positions of the records that name the source, and of the first one after them. */
 	source: number;
+	sourceEnd: number;
 }
 
 interface Table {
@@ -101,8 +117,12 @@ export class PivotEditor {
 		const { globals } = this.editor.stream;
 		return globals.flatMap(({ op, data }, at) => {
 			if (op !== STREAM_ID || data.length < 2) return [];
-			const next = globals[at + 2]?.op ?? 0;
-			return [{ at, stream: viewOf(data).getUint16(0, true), source: [RANGE, NAMED].includes(next) ? at + 2 : -1 }];
+			const head = globals[at + 1];
+			const kind = head?.op === KIND && head.data.length >= 2 ? viewOf(head.data).getUint16(0, true) : 0;
+			const source = at + (kind ? 2 : 1);
+			let sourceEnd = source;
+			while (sourceEnd < globals.length && isSource(globals[sourceEnd]!)) sourceEnd++;
+			return [{ at, stream: viewOf(data).getUint16(0, true), kind, source, sourceEnd }];
 		});
 	}
 
@@ -127,36 +147,11 @@ export class PivotEditor {
 
 	/** Header texts and values of the source cells. */
 	#source(record: XlsRec): { names: string[]; rows: PivotItem[][] } {
-		const { sheet: name, range } = this.#sourceRange(record);
-		const sheet = this.workbook.sheets.find((item) => item.kind === 'worksheet' && same(item.name, name));
-		if (!sheet) return refuse('sheet-not-found');
-		const { firstRow, lastRow, firstCol, lastCol } = range;
-		if (lastRow <= firstRow) refuse('invalid-range');
-		const width = lastCol - firstCol + 1;
-		// A reference to whole columns ends with the last row that has a value.
-		const cells = sheet.cells.filter(
-			({ row, col, value }) => value !== null && row >= firstRow && row <= lastRow && col >= firstCol && col <= lastCol,
-		);
-		const end = cells.reduce((max, { row }) => Math.max(max, row), firstRow);
-		const blank = (): PivotItem[] => new Array<PivotItem>(width).fill(null);
-		const height = lastRow === 65535 ? Math.min(lastRow, end + 1) - firstRow : lastRow - firstRow;
-		const rows = Array.from({ length: height }, blank);
-		const names = new Array<string>(width).fill('');
+		const [head, ...rows] = this.#cells(record);
 		const shift = this.workbook.date1904 ? 1462 : 0;
-		const dated = new Map<number, boolean>();
-		for (const { row, col, xf, value } of cells) {
-			if (row === firstRow) {
-				names[col - firstCol] = typeof value === 'object' && value ? value.error : String(value);
-				continue;
-			}
-			let date = dated.get(xf);
-			if (date === undefined) dated.set(xf, (date = isDateFormat(this.workbook.xfs[xf]?.numFmt ?? '')));
-			const line = rows[row - firstRow - 1];
-			if (!line) continue;
-			if (typeof value === 'number' && date && value + shift >= 0 && value + shift < 2958466)
-				line[col - firstCol] = { date: value + shift };
-			else line[col - firstCol] = value;
-		}
+		const names = head!.map((item) =>
+			item === null ? '' : typeof item !== 'object' ? String(item) : isDate(item) ? String(item.date - shift) : item.error,
+		);
 		if (names.some((item) => !item)) refuse('pivot-header-missing');
 		const taken = new Set<string>();
 		const unique = names.map((item) => {
@@ -169,15 +164,68 @@ export class PivotEditor {
 		return { names: unique, rows };
 	}
 
+	/** One record for every value of the ranges, blank ones included, with its row, its column and the items of its range. */
+	#consolidate({ sources, items, pages }: Consolidation): { names: string[]; rows: PivotItem[][] } {
+		const rows: PivotItem[][] = [];
+		sources.forEach((source, i) => {
+			const [head, ...lines] = this.#cells(source, true);
+			if (head!.length < 2) refuse('invalid-range');
+			if (rows.length + lines.length * (head!.length - 1) > 65535) refuse('pivot-source-too-large');
+			for (const [label, ...values] of lines)
+				values.forEach((value, col) => rows.push([label!, head![col + 1]!, value, ...items[i]!]));
+		});
+		return { names: consolidatedFields(pages), rows };
+	}
+
+	/** Values of a source range by row, the first row included. */
+	#cells(record: Item, consolidated = false): PivotItem[][] {
+		const { sheet: name, range } = this.#sourceRange(record);
+		const sheet = this.workbook.sheets.find((item) => item.kind === 'worksheet' && same(item.name, name));
+		if (!sheet) return refuse('sheet-not-found');
+		const { firstRow, lastRow, firstCol, lastCol } = range;
+		if (lastRow <= firstRow) refuse('invalid-range');
+		const width = lastCol - firstCol + 1;
+		// A reference to whole columns ends with the last row that has a value.
+		const cells = sheet.cells.filter(
+			({ row, col, value }) => value !== null && row >= firstRow && row <= lastRow && col >= firstCol && col <= lastCol,
+		);
+		const end = cells.reduce((max, { row }) => Math.max(max, row), firstRow);
+		const blank = (): PivotItem[] => new Array<PivotItem>(width).fill(null);
+		// Consolidated ranges mark all rows with the last row of Excel 95.
+		const whole = lastRow === 65535 || (consolidated && firstRow === 0 && lastRow === 16383);
+		const height = (whole ? Math.min(lastRow, end + 1) : lastRow) - firstRow + 1;
+		const rows = Array.from({ length: height }, blank);
+		const shift = this.workbook.date1904 ? 1462 : 0;
+		const dated = new Map<number, boolean>();
+		for (const { row, col, xf, value } of cells) {
+			let date = dated.get(xf);
+			if (date === undefined) dated.set(xf, (date = isDateFormat(this.workbook.xfs[xf]?.numFmt ?? '')));
+			const line = rows[row - firstRow];
+			if (!line) continue;
+			if (typeof value === 'number' && date && value + shift >= 0 && value + shift < 2958466)
+				line[col - firstCol] = { date: value + shift };
+			else line[col - firstCol] = value;
+		}
+		return rows;
+	}
+
 	/** Values of the source; those in the cache when this package cannot read the source and nobody asked to. */
-	#rows({ source }: Cache, old: PivotCacheData, stored: boolean): { names: string[]; rows: PivotItem[][]; kept?: boolean } {
+	#rows({ kind, source }: Cache, old: PivotCacheData, stored: boolean): { names: string[]; rows: PivotItem[][]; kept?: boolean } {
 		try {
-			if (source < 0) refuse('pivot-source-not-supported');
-			return this.#source(this.editor.stream.globals[source]!);
+			const { globals } = this.editor.stream;
+			if (kind === CONSOLIDATED) {
+				const { names, rows } = this.#consolidate(readConsolidation(globals, source));
+				// Excel stores the names in the language it runs in.
+				const known = old.source === CONSOLIDATED ? old.fields.slice(0, old.own) : [];
+				const own = names.map((name, i) => known[i]?.name ?? name);
+				return { names: new Set(own.map((name) => name.toLowerCase())).size < own.length ? names : own, rows };
+			}
+			if (kind !== 1) refuse('pivot-source-not-supported');
+			return this.#source(globals[source]!);
 		} catch (error) {
 			const outside = error instanceof XlsRefusal && error.reason === 'pivot-source-not-supported';
-			// Worksheets of other workbooks and external queries; not consolidated ranges and scenarios.
-			if (!outside || !stored || ![1, 2].includes(old.source) || !old.records.length) throw error;
+			// Worksheets of other workbooks and external queries; not scenarios.
+			if (!outside || !stored || ![1, 2, CONSOLIDATED].includes(old.source) || !old.records.length) throw error;
 			const fields = old.fields.slice(0, old.own);
 			return {
 				kept: true,
@@ -187,7 +235,7 @@ export class PivotEditor {
 		}
 	}
 
-	#sourceRange(record: XlsRec): { sheet: string; range: XlsRange } {
+	#sourceRange(record: Item): { sheet: string; range: XlsRange } {
 		const { op, data } = record;
 		const text = (at: number, length: number): string => {
 			const wide = (data[at]! & 1) !== 0;
@@ -196,6 +244,7 @@ export class PivotEditor {
 				out += String.fromCharCode(wide ? data[at + 1 + i * 2]! | (data[at + 2 + i * 2]! << 8) : data[at + 1 + i]!);
 			return out;
 		};
+		if (op !== RANGE && op !== NAMED) refuse('pivot-source-not-supported');
 		const view = viewOf(data);
 		if (op === RANGE) {
 			const file = text(8, view.getUint16(6, true));
@@ -237,9 +286,11 @@ export class PivotEditor {
 		const table = tables.find((item) => item.tab === tab && same(item.view.name, name)) ?? refuse('pivot-table-not-found');
 		const cache = this.#caches()[table.view.cache] ?? refuse('pivot-cache-not-supported');
 		if (input.source) {
-			if (cache.source < 0) refuse('pivot-source-not-supported');
-			const { op, data } = sourceRecord(this.workbook, input.source);
-			this.editor.stream.globals[cache.source] = rec(op, data);
+			if (cache.kind !== 1 && cache.kind !== CONSOLIDATED) refuse('pivot-source-not-supported');
+			const { kind, records } = sourceRecords(this.workbook, input.source);
+			const { globals } = this.editor.stream;
+			globals.splice(cache.source, cache.sourceEnd - cache.source, ...records.map(({ op, data }) => rec(op, data)));
+			globals[cache.at + 1] = rec(KIND, new ByteWriter().u16(kind).done());
 		}
 		this.#rebuild(table.view.cache, tables, { table, input });
 	}
@@ -251,8 +302,7 @@ export class PivotEditor {
 		const tables = this.#tables();
 		if (tables.some((item) => item.tab === tab && same(item.view.name, name))) refuse('pivot-table-name-in-use');
 		if (![row, col].every(Number.isInteger) || row < 0 || col < 0 || row > 65535 || col > 255) refuse('invalid-cell-coordinate');
-		const { op, data } = sourceRecord(this.workbook, input.source);
-		const { names } = this.#source(rec(op, data));
+		const { kind, records: from } = sourceRecords(this.workbook, input.source);
 		const caches = this.#caches();
 		const stream = caches.reduce((max, item) => Math.max(max, item.stream), 0) + 1;
 		if (stream > 0xffff) refuse('pivot-cache-limit');
@@ -260,11 +310,11 @@ export class PivotEditor {
 		let at = globals.findIndex((record) => [0x00b8, 0x01a9, 0x0160, 0x0085].includes(record.op));
 		if (caches.length) {
 			at = caches.at(-1)!.at + 1;
-			while ([0x00e3, RANGE, NAMED, 0x01b5, 0x00cd, 0x00dc, 0x0864, 0x003c, 0x00d0, 0x00d1].includes(globals[at]!.op)) at++;
+			while (globals[at] && (isSource(globals[at]!) || globals[at]!.op === ADDITIONAL)) at++;
 		}
 		if (at < 0) refuse('malformed-records');
 		const id = new ByteWriter().u16(stream).done();
-		globals.splice(at, 0, rec(STREAM_ID, id), rec(0x00e3, hex('0100')), rec(op, data), ...cacheTail(stream));
+		globals.splice(at, 0, rec(STREAM_ID, id), rec(KIND, new ByteWriter().u16(kind).done()), ...from.map(({ op, data }) => rec(op, data)), ...cacheTail(stream, kind));
 		const view: PivotView = {
 			name,
 			cache: caches.length,
@@ -280,7 +330,7 @@ export class PivotEditor {
 			flags: 0x020b,
 			autoFormat: 1,
 			valuesCaption: 'Data',
-			fields: names.map(() => emptyField()),
+			fields: [],
 			rows: [],
 			columns: [],
 			pages: [],
@@ -320,7 +370,7 @@ export class PivotEditor {
 		if (!cache) return;
 		const { globals } = this.editor.stream;
 		let to = cache.at + 1;
-		while (to < globals.length && [0x00e3, RANGE, NAMED, 0x01b5, 0x00cd, 0x00dc, 0x0864, 0x003c, 0x00d0, 0x00d1].includes(globals[to]!.op)) to++;
+		while (to < globals.length && (isSource(globals[to]!) || globals[to]!.op === ADDITIONAL)) to++;
 		globals.splice(cache.at, to - cache.at);
 		this.changes.streams.set(streamName(cache.stream), undefined);
 		// Tables name their cache by position.
@@ -343,7 +393,7 @@ export class PivotEditor {
 		if (!cache) return refuse('pivot-cache-not-supported');
 		const stored = created ? undefined : this.streams(streamName(cache.stream));
 		if (!stored && !created) refuse('pivot-cache-not-supported');
-		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: 1, fields: [], own: 0, records: [] };
+		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: cache.kind, fields: [], own: 0, records: [] };
 		const { names, rows, kept } = this.#rows(cache, old, !created && !input.source && Object.keys(input).length > 0);
 		if (!rows.length) refuse('invalid-range');
 		const users = tables.filter((item) => item.view.cache === index);
@@ -370,8 +420,13 @@ export class PivotEditor {
 		for (const { view } of users)
 			for (const field of [...view.rows, ...view.columns, ...view.pages.map((page) => page.field)]) placed.add(field);
 		placed.delete(VALUES);
-		const next = cacheFrom(rows, names, new Set([...placed].filter((field) => field < names.length)), old);
+		const next = cacheFrom(rows, names, new Set([...placed].filter((field) => field < names.length)), { ...old, source: cache.kind });
 		plan.apply(next);
+		// The file notes on which axis a formula works.
+		for (const [index, { formulas = [] }] of next.fields.entries()) {
+			const across = users.some(({ view }) => view.columns.includes(index));
+			for (const formula of formulas) formula.axis = across ? 2 : 1;
+		}
 		if (old.who !== undefined) next.who = old.who;
 		const refresh = input.refreshOnLoad;
 		if (refresh !== undefined) next.flags = refresh ? next.flags | REFRESH : next.flags & ~REFRESH;
@@ -390,10 +445,9 @@ export class PivotEditor {
 		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));
 		if (classic) {
 			const { globals } = this.editor.stream;
-			const from = cache.source + 1;
-			let to = from;
-			while (to < globals.length && [0x0864, 0x003c].includes(globals[to]!.op)) to++;
-			globals.splice(from, to - from, ...cacheTail(cache.stream));
+			let to = cache.sourceEnd;
+			while (to < globals.length && [ADDITIONAL, 0x003c].includes(globals[to]!.op)) to++;
+			globals.splice(cache.sourceEnd, to - cache.sourceEnd, ...cacheTail(cache.stream, cache.kind));
 		}
 		for (let at = cache.at; at < this.editor.stream.globals.length; at++) {
 			const record = this.editor.stream.globals[at]!;
@@ -523,9 +577,9 @@ const emptyField = (calculated = false): ViewField => ({
 });
 
 /** `SXADDLCACHE` for a cache of version 2000. */
-export function cacheTail(stream: number): XlsRec[] {
+export function cacheTail(stream: number, kind = 1): XlsRec[] {
 	const id = [stream & 0xff, stream >>> 8].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-	return [`640800000300${id}00000000`, `640800000302000000000000ffffffff0400${'00'.repeat(8)}0000`, '640800000318010000000000', '6408000003ff000000000000'].map(
+	return [`640800000300${id}00000000`, `640800000302000000000000ffffffff0400${'00'.repeat(8)}0000`, `6408000003180${kind === 1 ? 1 : 0}0000000000`, '6408000003ff000000000000'].map(
 		(text) => rec(0x0864, hex(text)),
 	);
 }

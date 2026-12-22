@@ -533,7 +533,19 @@ export type XlsPivotFunction =
 export type XlsPivotSource =
 	| { type: 'range'; sheet: string; range: XlsRange }
 	| { type: 'name'; name: string; sheet?: string }
-	| { type: 'query' | 'consolidation' | 'other' };
+	/** `ranges` is absent when they cannot be read. */
+	| { type: 'consolidation'; ranges?: XlsConsolidatedRange[] }
+	| { type: 'query' | 'other' };
+
+/** One of several ranges behind a pivot table; without a place, it lies in another workbook. */
+export interface XlsConsolidatedRange {
+	sheet?: string;
+	range?: XlsRange;
+	/** Defined name instead of a range. */
+	name?: string;
+	/** Text of the range in each page field. */
+	items: (string | null)[];
+}
 
 export interface XlsPivotField {
 	/** Header of the field in the source data. */
