@@ -112,6 +112,11 @@ export interface XlsPivotTableInput {
 	fields?: Readonly<Record<string, XlsPivotFieldInput>>;
 	/** Formulas over the sums of other fields, by the name of the new field; `null` removes one. */
 	calculatedFields?: Readonly<Record<string, string | null>>;
+	/**
+	 * Rebuild a table that Excel 2007 or later made, at the cost of what only those versions
+	 * have: its style, compact layout and newer filters. Applies to all tables on the same data.
+	 */
+	classic?: boolean;
 }
 
 /** A new pivot table. `row` and `col` are its top left cell; page fields go above it. */

@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-pivot-edit
  */
+import { calculatedNameRange } from './legacy-excel-calculate.js';
 import { XlsFormulaError, parseFormula } from './legacy-excel-formula-parse.js';
 import { XlsDrawing } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
@@ -194,7 +195,9 @@ export class PivotEditor {
 			if (!(error instanceof XlsFormulaError)) throw error;
 		}
 		// A name that is calculated, for example with OFFSET.
-		return refuse('pivot-source-not-supported');
+		const found = calculatedNameRange(this.editor, this.workbook, name);
+		if (!found) return refuse('pivot-source-not-supported');
+		return { sheet: this.workbook.sheets[found.tab]!.name, range: found.range };
 	}
 
 	/** Read the source of a cache again and rebuild all tables that use it. */
@@ -258,7 +261,7 @@ export class PivotEditor {
 			values: [],
 			rowLines: [],
 			columnLines: [],
-			extra: hex('0000ffffffffffff00000000000000024f00ffffffffffff'),
+			extra: emptyExtra(),
 			rest: viewTail(name),
 		};
 		const last = viewRanges(records).at(-1)?.end;
@@ -308,8 +311,14 @@ export class PivotEditor {
 		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: 1, fields: [], own: 0, records: [] };
 		const users = tables.filter((item) => item.view.cache === index);
 		const olds = users.map(({ view }) => structuredClone(view.pages));
+		let classic = false;
 		for (const item of users) {
-			if (item.view.rest.some((record) => isNewer(record))) refuse('pivot-version-not-supported');
+			if (item.view.rest.some((record) => isNewer(record))) {
+				if (input.classic !== true) refuse('pivot-version-not-supported');
+				item.view.rest = viewTail(item.view.name);
+				item.view.extra = emptyExtra();
+				classic = true;
+			}
 			if (!(item === target && created)) this.#clear(item);
 		}
 		if (!created && users.some(({ view }) => view.fields.length !== old.fields.length)) refuse('pivot-cache-not-supported');
@@ -336,6 +345,13 @@ export class PivotEditor {
 		// Later tables are written first, so that positions in the records stay valid.
 		const drawn = users.map((item) => ({ item, cells: new PivotLayout(next, item.view, this.workbook.date1904).run() }));
 		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));
+		if (classic) {
+			const { globals } = this.editor.stream;
+			const from = cache.source + 1;
+			let to = from;
+			while (to < globals.length && [0x0864, 0x003c].includes(globals[to]!.op)) to++;
+			globals.splice(from, to - from, ...cacheTail(cache.stream));
+		}
 		for (let at = cache.at; at < this.editor.stream.globals.length; at++) {
 			const record = this.editor.stream.globals[at]!;
 			if (at > cache.at && record.op === STREAM_ID) break;
@@ -449,6 +465,8 @@ export class PivotEditor {
 function isNewer({ op, data }: XlsRec): boolean {
 	return op === 0x0864 && data.length > 6 && data[4] === 0 && data[5] === 2 && data[6]! >= 3;
 }
+
+const emptyExtra = (): Uint8Array => hex('0000ffffffffffff00000000000000024f00ffffffffffff');
 
 /** A calculated field can only be summarized. */
 const emptyField = (calculated = false): ViewField => ({

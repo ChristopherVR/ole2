@@ -8,7 +8,7 @@
 import { XlsCalculator, type CalcEntry, type CalcSheet, type CalcUnit, type CalcWorkbook } from './legacy-excel-calc-engine.js';
 import { XLS_CALC_FUNCTIONS } from './legacy-excel-calc-functions.js';
 import { parseCalcTokens, type CalcNode } from './legacy-excel-calc-tokens.js';
-import { errorOf, isError, Matrix, XlsUncalculated, type Scalar } from './legacy-excel-calc-values.js';
+import { errorOf, isError, Matrix, Reference, XlsUncalculated, type Scalar } from './legacy-excel-calc-values.js';
 import { displayedValue } from './legacy-excel-calc-format.js';
 import { FORMULA, inRange, refU, type CellItem } from './legacy-excel-cell-table.js';
 import { parseReferenceText } from './legacy-excel-calc-reference.js';
@@ -172,6 +172,52 @@ export function calculateWorkbook(
 		touched(tab, item.row, item.first);
 	}
 	return result;
+}
+
+/** Cells that a defined name such as `OFFSET(Data!$A$1,0,0,COUNTA(Data!$A:$A),3)` stands for, by the stored values. */
+export function calculatedNameRange(
+	editor: XlsWorkbookEditor,
+	model: XlsWorkbook,
+	name: string,
+): { tab: number; range: XlsRange } | undefined {
+	const none = (): never => {
+		throw new XlsUncalculated('not-a-range');
+	};
+	const known = names(editor);
+	const found = known.find((item) => item.tab === undefined && item.name.toLowerCase() === name.toLowerCase());
+	if (!found) return undefined;
+	const book: CalcWorkbook = {
+		sheets: model.sheets.map((sheet) => {
+			const rows = new Map<number, CalcEntry[]>();
+			for (const { row, col, value } of sheet.cells) {
+				if (value === null) continue;
+				const entry = { col, value: typeof value === 'object' ? errorOf(value.error) : value };
+				const list = rows.get(row);
+				if (list) list.push(entry);
+				else rows.set(row, [entry]);
+			}
+			for (const list of rows.values()) list.sort((a, b) => a.col - b.col);
+			return { name: sheet.name, cells: sheet.kind === 'worksheet', rows, hiddenRows: new Set<number>(), filtered: false };
+		}),
+		names: known,
+		units: [],
+		...links(editor),
+		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', year: none },
+		now: none,
+		random: none,
+		reference: (text, a1, tab, row, col) => parseReferenceText(text, a1, { tab, row, col }, editor.references),
+	};
+	try {
+		const place = { tab: 0, row: 0, col: 0, array: true, many: true, depth: 0 };
+		const result = new XlsCalculator(book, XLS_CALC_FUNCTIONS).evaluate(found.tree(), place);
+		const [area] = result instanceof Reference ? result.areas : [];
+		if (!(result instanceof Reference) || result.areas.length !== 1 || !area || area.first !== area.last) return undefined;
+		const { first: tab, r1, r2, c1, c2 } = area;
+		return { tab, range: { firstRow: r1, lastRow: r2, firstCol: c1, lastCol: c2 } };
+	} catch (error) {
+		if (error instanceof XlsUncalculated || isError(error)) return undefined;
+		throw error;
+	}
 }
 
 /** Number format of a cell by its position. */

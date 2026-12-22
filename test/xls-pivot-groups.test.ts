@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { createXls, parseXls, type XlsCellValue } from '../src/index.js';
 import { readPivotCache, writePivotCache } from '../src/legacy-excel-pivot-cache.js';
 import { readPivotView, viewRanges, writePivotView } from '../src/legacy-excel-pivot-view.js';
-import { parseXlsStream } from '../src/legacy-excel-stream-model.js';
+import { parseXlsStream, rec, serializeXlsStream } from '../src/legacy-excel-stream-model.js';
 import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
+import { resizeCompoundFileStream } from '../src/ole2-stream-resize.js';
 import type { XlsDocument, XlsNewPivotTableInput } from '../src/xls-document.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
@@ -262,5 +263,38 @@ describe('new pivot groups', () => {
 			expect([reason, message]).toEqual([reason, expect.stringContaining(reason)]);
 		}
 		expect(document.serialize()).toEqual(before);
+	});
+});
+
+describe('pivot sources and versions', () => {
+	it('reads the cells of a calculated name again at each refresh', () => {
+		const document = create({ rows: ['Kind'] });
+		const [data, report] = document.sheets;
+		document.setName('Rows', `OFFSET('${data!.name}'!$A$1,0,0,COUNTA('${data!.name}'!$A:$A),4)`);
+		report!.updatePivotTable('P', { source: { name: 'Rows' } });
+		expect(grid(document, 1).at(-1)).toEqual(['Grand Total', 68]);
+		data!.setCells([DAY, 'd', 100, 1].map((value, col) => ({ row: 5, col, value })));
+		data!.cell(5, 0)!.setStyle({ numFmt: 'm/d/yyyy' });
+		report!.refreshPivotTable('P');
+		expect(grid(document, 1).at(-1)).toEqual(['Grand Total', 168]);
+		reopen(document);
+	});
+
+	it('gives up the settings of Excel 2007 only when asked', () => {
+		const bytes = create({ rows: ['Kind'] }).serialize();
+		const stream = parseXlsStream(readCompoundFileStream(bytes, ['Workbook'])!);
+		const { records } = stream.substreams[1]!;
+		const { end } = viewRanges(records)[0]!;
+		// `SXAddl_SXCView_SXDVer12Info`, which only newer versions write.
+		records.splice(end - 1, 0, rec(0x0864, Uint8Array.of(0x64, 8, 0, 0, 0, 2, 3, 0x41, 0, 0, 0, 0)));
+		const resized = resizeCompoundFileStream(bytes, ['Workbook'], serializeXlsStream(stream));
+		if (!resized.ok) throw new Error('fixture');
+		const document = parseXls(resized.bytes);
+		const report = document.sheets[1]!;
+		expect(() => report.refreshPivotTable('P')).toThrow('pivot-version-not-supported');
+		expect(document.dirty).toBe(false);
+		report.updatePivotTable('P', { classic: true, rows: ['Kind', 'Qty'] });
+		report.refreshPivotTable('P');
+		reopen(document);
 	});
 });
