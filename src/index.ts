@@ -41,6 +41,7 @@ export { createPpt, type CreatePptOptions } from './create-ppt.js';
 export * from './vsd-document.js';
 export * from './pub-document.js';
 export { createPub, type CreatePubOptions } from './create-pub.js';
+export { createVsd, type VsdCreateOptions } from './create-vsd.js';
 export { upgradePublisher98, type PubUpgradeResult } from './upgrade-pub98.js';
 export * from './pub/publisher98.js';
 export { VsdError, type VsdTransform, type VsdEndpoints, type VsdGeometry, type VsdGeometryRow, type VsdEllipseGeometry, type VsdCurveGeometry, type VsdGeometrySection } from './vsd-reader.js';
@@ -54,7 +55,7 @@ export type { VsdComment, VsdCommentChanges, VsdNewComment } from './vsd-comment
 export type { VsdNewContainer } from './vsd-containers.js';
 export type { VsdConnectorRouting, VsdSimpleRoute } from './vsd-routing.js';
 export type { VsdActionChanges, VsdActionRow, VsdConnectionPoint, VsdHyperlinkChanges, VsdHyperlinkRow, VsdPropertyChanges, VsdPropertyRow, VsdRowValue, VsdUserChanges, VsdUserRow } from './vsd-rows.js';
-export type { VsdNewPage } from './vsd-pages.js';
+export type { VsdNewPage, VsdPageUnit } from './vsd-pages.js';
 export type { VsdCurvePoint, VsdNurbsPoint } from './vsd-geometry.js';
 export type { VsdCharacterFormat, VsdColor, VsdFillFormat, VsdLayer, VsdLineFormat, VsdParagraphFormat, VsdPicture, VsdTextBlockFormat, VsdTextRun } from './vsd-format.js';
 export type { VsdCharacterChanges, VsdFillChanges, VsdLayerChanges, VsdLineChanges, VsdParagraphChanges, VsdRgb, VsdTextBlockChanges, VsdTextRange } from './vsd-format-edit.js';
