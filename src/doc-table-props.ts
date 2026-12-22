@@ -109,7 +109,7 @@ export function readRowProps(sprms: readonly DocRawSprm[]): DocRowProps | undefi
 	applyCellSprms(sprms, cells);
 	const height = i16(op(findSprm(sprms, 0x9407))) ?? 0;
 	const gapHalf = i16(op(findSprm(sprms, 0x9602))) ?? 0;
-	const jc = u16(op(findSprm(sprms, 0x5400))) ?? 0;
+	const jc = u16(op(findSprm(sprms, 0x5400))) ?? u16(op(findSprm(sprms, 0x548a))) ?? 0;
 	return {
 		gridTwips,
 		indentTwips: (gridTwips[0] ?? 0) + gapHalf,
@@ -175,8 +175,8 @@ function applyCellSprms(sprms: readonly DocRawSprm[], cells: MutableCell[]): voi
 			case 0xd62c: // sprmTVertAlign: itcFirst, itcLim, value
 				for (const c of range(o[0]!, o[1]!)) c.verticalAlign = (['top', 'center', 'bottom'] as const)[o[2]!] ?? 'top';
 				break;
-			case 0xd635: // sprmTCellWidth: itcFirst, itcLim, width
-				for (const c of range(o[0]!, o[1]!)) c.widthTwips = o[2]! | (o[3]! << 8);
+			case 0xd635: // sprmTCellWidth: itcFirst, itcLim, ftsWidth, width
+				for (const c of range(o[0]!, o[1]!)) if (o[2] === 3) c.widthTwips = o[3]! | (o[4]! << 8);
 				break;
 			default:
 		}

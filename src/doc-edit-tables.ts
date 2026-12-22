@@ -1,0 +1,501 @@
+/**
+ * Create and delete tables and columns, resize, merge and split cells. Every
+ * operation rewrites whole paragraphs of one table and lists the position
+ * changes that go with them ([MS-DOC] 2.4.3).
+ *
+ * @module doc-edit-tables
+ */
+import type { CpEdit } from './doc-edit-cp.js';
+import { refuse } from './doc-edit-error.js';
+import { FontEditor } from './doc-edit-fonts.js';
+import { borderOperand, characterEdits, integer, paragraphEdits } from './doc-edit-format.js';
+import type { DocBorderInput, DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
+import {
+	characterContext, checkRemoval, depth, editableText, insertParagraphAfter, moveOf, neighbourFormatting, storyAt, styleParagraphProps, tableRole,
+} from './doc-edit-ops.js';
+import type { EditOutcome } from './doc-edit-ops.js';
+import { concatBytes, editGrpprl, filterPrls, inheritableChpx, inheritablePapx, prl, prl16 } from './doc-edit-prl.js';
+import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
+import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
+import {
+	copyCell, MAX_COLUMNS, MAX_WIDTH, membership, newTap, readTap, setVerticalMerge, setWidth, tableWidthRecord, verticalMerge, writeTap,
+} from './doc-edit-tap.js';
+import type { Tap, TapCell, VerticalMerge } from './doc-edit-tap.js';
+import type { DocFormatParagraph } from './doc-formatting.js';
+import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
+import type { Part } from './doc-edit-parts.js';
+import { chain } from './doc-edit-text.js';
+import { gridBoundaries } from './doc-tables.js';
+import type { DocTable, DocTableCell, DocTableRow } from './doc-tables.js';
+
+/** A new table. */
+export interface DocNewTableOptions {
+	rows: number;
+	/** 1 to 63. */
+	columns: number;
+	/** Column widths in twips; equal columns over the text width when left out. */
+	widthsTwips?: readonly number[] | undefined;
+	/** Cell text by row and column; a line break starts another paragraph in the cell. */
+	texts?: ReadonlyArray<readonly string[]> | undefined;
+	/** One line for all borders, or `null` for none. A single half-point line when left out. */
+	borders?: DocBorderInput | null | undefined;
+	/** Table style (istd). */
+	styleId?: number | undefined;
+	/** Formatting of the cell text; the paragraphs use the Normal style when no `styleId` is given. */
+	paragraphFormat?: DocParagraphFormatChange | undefined;
+	characterFormat?: DocCharacterFormatChange | undefined;
+}
+
+export interface DocNewColumnOptions {
+	/** Width in twips; that of the neighbour when left out. */
+	widthTwips?: number | undefined;
+	/** Cell texts from the first row down. */
+	texts?: readonly string[] | undefined;
+}
+
+const NO_BYTES = new Uint8Array(0);
+const GAP = 108;
+
+interface OpenRow {
+	readonly row: DocTableRow;
+	/** Absolute positions. */
+	readonly start: number;
+	readonly end: number;
+	readonly tap: Tap;
+	/** Formatting of the row-end mark without its row properties. */
+	readonly mark: EditBlock;
+}
+
+export class TableEditor {
+	readonly #src: EditSource;
+	readonly #table: DocTable;
+	readonly #base: number;
+
+	constructor(src: EditSource, table: DocTable) {
+		this.#src = src;
+		this.#table = table;
+		this.#base = src.ctx.extents[table.story].start;
+	}
+
+	#open(row: DocTableRow): OpenRow {
+		if (!row.props) return refuse('unreadable-row');
+		const end = this.#base + row.end;
+		const mark = readBlock(this.#src, end - 1, end);
+		const [paragraph] = mark.paragraphs;
+		return { row, start: this.#base + row.start, end, mark, tap: readTap(this.#src, (paragraph!.expanded ?? paragraph!).grpprl, row.cells.length) };
+	}
+
+	/** The row-end mark with new row properties. */
+	#close(open: OpenRow): Part {
+		return { from: open.end - 1, to: open.end, block: this.#markBlock(open.mark, open.tap) };
+	}
+
+	#markBlock(mark: EditBlock, tap: Tap): EditBlock {
+		const width = tap.cells.reduce((n, c) => n + c.width, 0);
+		for (const [seq, bytes] of tap.row) {
+			if (bytes[0] === 0x14 && bytes[1] === 0xf6 && bytes[2] === 3) tap.row.set(seq, tableWidthRecord(width));
+		}
+		const [paragraph] = mark.paragraphs;
+		return { ...mark, paragraphs: [{ length: 1, istd: (paragraph!.expanded ?? paragraph!).istd, grpprl: writeTap(tap) }] };
+	}
+
+	#cell(open: OpenRow, index: number): { from: number; to: number; mark: number; block: EditBlock } {
+		const cell = open.row.cells[index]!;
+		const from = this.#base + cell.start;
+		const to = this.#base + cell.end;
+		return { from, to, mark: to - 1, block: readBlock(this.#src, from, to) };
+	}
+
+	/** An additional cell with the formatting of `model` (a cell's paragraphs) and the given text. */
+	#newCell(model: EditBlock, text: unknown): EditBlock {
+		const lines = editableText(text ?? '').split('\r');
+		const last = model.paragraphs.at(-1)!;
+		const full = last.expanded ?? last;
+		const markRun = inheritableChpx(model.runs.at(-1)!.grpprl);
+		const body = neighbourFormatting(model, 0, model.text.length - 1);
+		const value = lines.join('\r');
+		return {
+			text: value + model.text.at(-1)!,
+			runs: [{ length: value.length, grpprl: body }, { length: 1, grpprl: markRun }],
+			paragraphs: lines.map((line, i) => ({
+				length: line.length + 1, istd: full.istd, grpprl: i === lines.length - 1 ? full.grpprl : inheritablePapx(full.grpprl),
+			})),
+		};
+	}
+
+	get boundaries(): readonly number[] { return gridBoundaries(this.#table.rows); }
+
+	get columnCount(): number {
+		return Math.max(0, ...this.#table.rows.flatMap((r) => r.cells.map((c) => c.gridColumn + c.columnSpan)));
+	}
+
+	remove(): EditOutcome {
+		const src = this.#src;
+		const start = this.#base + this.#table.start;
+		const end = this.#base + this.#table.end;
+		if (this.#table.rows.some((r) => !r.props)) refuse('unreadable-row');
+		checkRemoval(src, start, end, true);
+		const previous = src.paragraphs[paragraphIndexAt(src, start) - 1];
+		const next = src.paragraphs[paragraphIndexAt(src, end - 1) + 1];
+		if (previous && next && previous.cpEnd > this.#base && tableRole(previous) === 'row' && depth(previous) === this.#table.level && depth(next) >= this.#table.level) refuse('adjacent-tables');
+		return writeParts(src, [{ from: start, to: end, block: EMPTY, change: { at: start, removed: end - start, inserted: 0 } }]);
+	}
+
+	insertColumn(index: number, options: DocNewColumnOptions): EditOutcome {
+		integer(index, 0, this.columnCount);
+		const { texts = [] } = options;
+		if (!Array.isArray(texts) || texts.length > this.#table.rows.length) refuse('invalid-cells');
+		const parts: Part[] = [];
+		this.#table.rows.forEach((row, r) => {
+			const open = this.#open(row);
+			const { cells } = row;
+			const spanning = cells.findIndex((c) => c.gridColumn < index && c.gridColumn + c.columnSpan > index);
+			if (spanning >= 0) {
+				const cell = open.tap.cells[spanning]!;
+				setWidth(cell, cell.width + this.#columnWidth(options.widthTwips, cell), open.tap.places);
+				if (texts[r]) refuse('merged-cells');
+			} else {
+				const before = cells.findIndex((c) => c.gridColumn >= index);
+				const at = before < 0 ? cells.length : before;
+				// Like Word, take the formatting of the cell on the left, or of the first cell.
+				const model = Math.max(0, at - 1);
+				const cell = copyCell(open.tap.cells[model]!);
+				setVerticalMerge(cell, undefined);
+				setWidth(cell, this.#columnWidth(options.widthTwips, cell), open.tap.places);
+				open.tap.cells.splice(at, 0, cell);
+				const position = at < cells.length ? this.#base + cells[at]!.start : open.end - 1;
+				const block = this.#newCell(this.#cell(open, model).block, texts[r]);
+				parts.push({ from: position, to: position, block, change: { at: position, removed: 0, inserted: block.text.length } });
+			}
+			parts.push(this.#close(open));
+		});
+		return writeParts(this.#src, parts);
+	}
+
+	#columnWidth(value: number | undefined, neighbour: TapCell): number {
+		return value === undefined ? neighbour.width : integer(value, 1, MAX_WIDTH);
+	}
+
+	deleteColumn(index: number): EditOutcome {
+		integer(index, 0, this.columnCount - 1);
+		if (this.columnCount === 1) refuse('only-column');
+		const grid = this.boundaries;
+		const parts: Part[] = [];
+		for (const row of this.#table.rows) {
+			const at = row.cells.findIndex((c) => c.gridColumn <= index && c.gridColumn + c.columnSpan > index);
+			if (at < 0) continue;
+			const open = this.#open(row);
+			const cell = open.tap.cells[at]!;
+			if (row.cells[at]!.columnSpan > 1) {
+				setWidth(cell, cell.width - (grid[index + 1]! - grid[index]!), open.tap.places);
+			} else {
+				if (row.cells.length === 1) refuse('only-cell');
+				open.tap.cells.splice(at, 1);
+				const { from, to } = this.#cell(open, at);
+				checkRemoval(this.#src, from, to, true);
+				parts.push({ from, to, block: EMPTY, change: { at: from, removed: to - from, inserted: 0 } });
+			}
+			parts.push(this.#close(open));
+		}
+		return writeParts(this.#src, parts);
+	}
+
+	setColumnWidths(widths: readonly number[]): EditOutcome {
+		if (!Array.isArray(widths) || widths.length !== this.columnCount) refuse('invalid-widths');
+		widths.forEach((w) => integer(w, 1, MAX_WIDTH));
+		return writeParts(this.#src, this.#table.rows.map((row) => {
+			const open = this.#open(row);
+			row.cells.forEach((c, i) => setWidth(
+				open.tap.cells[i]!, widths.slice(c.gridColumn, c.gridColumn + c.columnSpan).reduce((n, w) => n + w, 0), open.tap.places,
+			));
+			return this.#close(open);
+		}));
+	}
+
+	/** Apply a table style to every row. */
+	setStyle(styleId: number): EditOutcome {
+		if (this.#src.formatting.styles[styleId]?.type !== 'table') refuse('unknown-style');
+		return writeParts(this.#src, this.#table.rows.map((row) => {
+			const open = this.#open(row);
+			// Replace the record in its place: it resets the properties before it.
+			const seq = [...open.tap.row].find(([, b]) => b[0] === 0x3a && b[1] === 0x56)?.[0];
+			open.tap.row.set(seq ?? open.tap.places.get(-1)! + 0.5, prl16(0x563a, styleId));
+			return this.#close(open);
+		}));
+	}
+
+	/** Resize one cell; the cells right of it in its row move. */
+	setCellWidth(row: DocTableRow, cell: DocTableCell, width: unknown): EditOutcome {
+		const open = this.#open(row);
+		setWidth(open.tap.cells[row.cells.indexOf(cell)]!, integer(width, 1, MAX_WIDTH), open.tap.places);
+		return writeParts(this.#src, [this.#close(open)]);
+	}
+
+	/** Join a cell with the `count` cells on its right; their paragraphs follow each other. */
+	mergeRight(row: DocTableRow, cell: DocTableCell, count: number): EditOutcome {
+		const first = row.cells.indexOf(cell);
+		integer(count, 1, MAX_COLUMNS);
+		if (first + count >= row.cells.length) refuse('no-such-cell');
+		const open = this.#open(row);
+		const merged = open.tap.cells.slice(first, first + count + 1);
+		if (merged.some((c) => verticalMerge(c))) refuse('merged-cells');
+		setWidth(merged[0]!, merged.reduce((n, c) => n + c.width, 0), open.tap.places);
+		open.tap.cells.splice(first + 1, count);
+		const cells = merged.map((_, i) => this.#cell(open, first + i));
+		// Empty cells leave nothing behind; the last cell with text keeps its mark as the mark of the joined cell.
+		const filled = cells.filter((c) => c.block.text.length > 1);
+		const last = filled.at(-1) ?? cells.at(-1)!;
+		const parts = cells.flatMap((c): Part[] => {
+			if (c === last) return [];
+			if (c.block.text.length === 1) return [{ from: c.from, to: c.to, block: EMPTY, change: { at: c.from, removed: 1, inserted: 0 } }];
+			const block = this.#openEnd(c.block);
+			return [{ from: c.from, to: c.to, block, ...(block.text === c.block.text ? {} : { change: { at: c.mark, removed: 1, inserted: 1 } }) }];
+		});
+		return writeParts(this.#src, [...parts, this.#close(open)]);
+	}
+
+	/** A cell's paragraphs with the cell mark turned into a paragraph mark. */
+	#openEnd(block: EditBlock): EditBlock {
+		const last = block.paragraphs.at(-1)!;
+		const full = last.expanded ?? last;
+		return {
+			text: `${block.text.slice(0, -1)}\r`,
+			runs: block.runs,
+			paragraphs: [...block.paragraphs.slice(0, -1), { length: last.length, istd: full.istd, grpprl: filterPrls(full.grpprl, (op) => op !== 0x244b) }],
+		};
+	}
+
+	/** Merge a cell with the cells of the `count` rows below it. Their text moves into this cell. */
+	mergeDown(row: DocTableRow, cell: DocTableCell, count: number): EditOutcome {
+		const { rows } = this.#table;
+		const top = rows.indexOf(row);
+		integer(count, 1, rows.length);
+		if (cell.props?.vertMerge === 'continue') refuse('merged-cells');
+		const from = top + cell.rowSpan;
+		const limit = from + count;
+		if (limit > rows.length) refuse('no-such-cell');
+		const below = rows.slice(top + 1, limit).map((r) => {
+			const at = r.cells.findIndex((c) => c.gridColumn === cell.gridColumn && c.columnSpan === cell.columnSpan);
+			return at < 0 ? refuse('merged-cells') : { open: this.#open(r), at };
+		});
+		const lastSpan = below.at(-1)!;
+		const next = rows[limit]?.cells.find((c) => c.gridColumn === cell.gridColumn);
+		if (lastSpan.open.row.cells[lastSpan.at]!.rowSpan > 1 || next?.props?.vertMerge === 'continue') refuse('merged-cells');
+		const open = this.#open(row);
+		const own = row.cells.indexOf(cell);
+		setVerticalMerge(open.tap.cells[own]!, 'restart');
+		const target = this.#cell(open, own);
+		const moved: EditBlock[] = [];
+		const parts: Part[] = [];
+		for (const b of below) {
+			const c = this.#cell(b.open, b.at);
+			setVerticalMerge(b.open.tap.cells[b.at]!, 'continue');
+			const length = c.block.text.length - 1;
+			if (length > 0) {
+				// Notes, fields, drawings and nested tables have positions of their own that cannot move past each other.
+				if (/[\u0000-\u0008\u000c\u000e-\u001d]/u.test(c.block.text.slice(0, -1))) refuse('protected-content');
+				if (b.open.row.cells[b.at]!.nestedTables.length) refuse('protected-content');
+				moved.push(c.block);
+				const kept = this.#newCell(c.block, '');
+				parts.push({ from: c.from, to: c.to, block: kept, change: { at: c.from, removed: length, inserted: 0 } });
+			}
+			parts.push(this.#close(b.open));
+		}
+		const head: Part[] = [];
+		if (moved.length) {
+			const blocks = target.block.text.length > 1 ? [target.block, ...moved] : moved;
+			const block = joinBlocks(blocks.map((b, i) => (i < blocks.length - 1 ? this.#openEnd(b) : b)));
+			head.push({ from: target.from, to: target.to, block, change: { at: target.mark, removed: 0, inserted: block.text.length - target.block.text.length } });
+		}
+		return writeParts(this.#src, [...head, this.#close(open), ...parts]);
+	}
+
+	/** Undo a vertical merge: every row gets a cell of its own again. */
+	unmerge(row: DocTableRow, cell: DocTableCell): EditOutcome {
+		const { rows } = this.#table;
+		if (cell.rowSpan < 2) refuse('not-merged');
+		const top = rows.indexOf(row);
+		return writeParts(this.#src, rows.slice(top, top + cell.rowSpan).map((r) => {
+			const open = this.#open(r);
+			setVerticalMerge(open.tap.cells[r.cells.findIndex((c) => c.gridColumn === cell.gridColumn)]!, undefined);
+			return this.#close(open);
+		}));
+	}
+
+	/** Divide a cell into `columns` cells of about the same width; its text stays in the first one. */
+	splitColumns(row: DocTableRow, cell: DocTableCell, columns: number): EditOutcome {
+		integer(columns, 2, MAX_COLUMNS);
+		const { rows } = this.#table;
+		const top = rows.indexOf(row);
+		if (cell.props?.vertMerge === 'continue') refuse('merged-cells');
+		return writeParts(this.#src, rows.slice(top, top + cell.rowSpan).flatMap((r): Part[] => {
+			const open = this.#open(r);
+			const at = r.cells.findIndex((c) => c.gridColumn === cell.gridColumn);
+			const old = open.tap.cells[at]!;
+			const { width } = old;
+			if (width < columns) refuse('table-width');
+			const share = Math.floor(width / columns);
+			const cells = Array.from({ length: columns }, (_, i) => {
+				const c = copyCell(old);
+				setWidth(c, i ? share : width - share * (columns - 1), open.tap.places);
+				return c;
+			});
+			open.tap.cells.splice(at, 1, ...cells);
+			const { to, block } = this.#cell(open, at);
+			const added = joinBlocks(Array.from({ length: columns - 1 }, () => this.#newCell(block, '')));
+			return [{ from: to, to, block: added, change: { at: to, removed: 0, inserted: added.text.length } }, this.#close(open)];
+		}));
+	}
+
+	/** Divide a cell into `count` cells below each other: rows are added in which the other cells are merged. */
+	splitRows(row: DocTableRow, cell: DocTableCell, count: number): EditOutcome {
+		integer(count, 2, 256);
+		if (cell.props?.vertMerge) refuse('merged-cells');
+		const open = this.#open(row);
+		const at = row.cells.indexOf(cell);
+		const others = (to: VerticalMerge) => open.tap.cells.forEach((c, i) => {
+			if (i !== at && !(to === 'restart' && verticalMerge(c))) setVerticalMerge(c, to);
+		});
+		others('restart');
+		const first = this.#close(open);
+		others('continue');
+		const cells = row.cells.map((_, i) => this.#newCell(this.#cell(open, i).block, ''));
+		const added = joinBlocks(Array.from({ length: count - 1 }, () => [...cells, this.#markBlock(open.mark, open.tap)]).flat());
+		return writeParts(this.#src, [first, { from: open.end, to: open.end, block: added, change: { at: open.end, removed: 0, inserted: added.text.length } }]);
+	}
+
+	/** Add a copy of a row without its text. Cells merged across the new row stay merged. */
+	insertRow(row: DocTableRow, after: boolean, texts: readonly unknown[]): EditOutcome {
+		if (!Array.isArray(texts) || texts.length > row.cells.length) refuse('invalid-cells');
+		const open = this.#open(row);
+		const next = this.#table.rows[this.#table.rows.indexOf(row) + 1];
+		row.cells.forEach((c, i) => {
+			const continued = next?.cells.some((n) => n.gridColumn === c.gridColumn && n.props?.vertMerge === 'continue');
+			const merge = c.props?.vertMerge;
+			setVerticalMerge(open.tap.cells[i]!, (after ? merge && continued : merge === 'continue') ? 'continue' : undefined);
+			if (verticalMerge(open.tap.cells[i]!) && texts[i]) refuse('merged-cells');
+		});
+		const at = after ? open.end : open.start;
+		const block = joinBlocks([...row.cells.map((_, i) => this.#newCell(this.#cell(open, i).block, texts[i])), this.#markBlock(open.mark, open.tap)]);
+		return writeParts(this.#src, [{ from: at, to: at, block, change: { at, removed: 0, inserted: block.text.length } }]);
+	}
+
+	/** Delete a row. A merge that starts in it starts in the next row instead. */
+	deleteRow(row: DocTableRow): EditOutcome {
+		const open = this.#open(row);
+		checkRemoval(this.#src, open.start, open.end, true);
+		const parts: Part[] = [{ from: open.start, to: open.end, block: EMPTY, change: { at: open.start, removed: open.end - open.start, inserted: 0 } }];
+		const next = this.#table.rows[this.#table.rows.indexOf(row) + 1];
+		if (next && row.cells.some((c) => c.rowSpan > 1)) {
+			const below = this.#open(next);
+			for (const c of row.cells) {
+				if (c.rowSpan < 2) continue;
+				setVerticalMerge(below.tap.cells[next.cells.findIndex((n) => n.gridColumn === c.gridColumn)]!, c.rowSpan > 2 ? 'restart' : undefined);
+			}
+			parts.push(this.#close(below));
+		}
+		return writeParts(this.#src, parts);
+	}
+}
+
+/** Width available to text at a paragraph, in twips. */
+function textWidth(src: EditSource, p: DocFormatParagraph): number {
+	const { tables, sections } = src.structure;
+	const level = depth(p);
+	if (level) {
+		const cells = (list: readonly DocTable[]): DocTableCell[] => list.flatMap((t) => t.rows.flatMap((r) => r.cells.flatMap((c) => {
+			const base = src.ctx.extents[t.story].start;
+			if (p.cpStart < base + c.start || p.cpStart >= base + c.end) return [];
+			return t.level === level ? [c] : cells(c.nestedTables);
+		})));
+		const [cell] = cells(tables);
+		if (cell?.props) return Math.max(200, cell.props.widthTwips - 2 * GAP);
+	}
+	const section = sections.find((s) => p.cpStart >= s.start && p.cpStart < s.end) ?? sections[0];
+	if (!section) return 9000;
+	const page = section.pageWidthTwips - section.marginLeftTwips - section.marginRightTwips - section.gutterTwips;
+	return Math.max(200, Math.floor((page - section.columnSpacingTwips * (section.columnCount - 1)) / section.columnCount));
+}
+
+/** Where {@link insertTableAfter} puts the table. */
+export function insertTableAfter(src: EditSource, p: DocFormatParagraph, options: DocNewTableOptions): { at: number; outcome: EditOutcome } {
+	if (tableRole(p) === 'row') refuse('table-row-mark');
+	const at = p.cpEnd;
+	if (tableRole(p) !== 'none' || src.marks.has(p.cpEnd - 1)) {
+		// A table cannot end a cell or story: the text after it needs a paragraph.
+		return { at, outcome: chain(src, [(s) => insertParagraphAfter(s, paragraphAt(s, p.cpStart), '', {}), (s) => insertTable(s, paragraphAt(s, at), options)]) };
+	}
+	const next = paragraphAt(src, at);
+	if (depth(next) > depth(p)) refuse('adjacent-tables');
+	return { at, outcome: insertTable(src, next, options) };
+}
+
+/** Put a new table before a paragraph (nested when the paragraph is in a cell). */
+export function insertTable(src: EditSource, p: DocFormatParagraph, options: DocNewTableOptions): EditOutcome {
+	if (options === null || typeof options !== 'object') refuse('invalid-table');
+	const columns = integer(options.columns, 1, MAX_COLUMNS);
+	const rows = integer(options.rows, 1, 32767);
+	const { texts = [] } = options;
+	if (!Array.isArray(texts) || texts.length > rows || texts.some((r) => !Array.isArray(r) || r.length > columns)) refuse('invalid-cells');
+	if (rows * (columns + 1) > src.ctx.limits.maxCells) refuse('resource-limit');
+	if (tableRole(p) === 'row') refuse('table-row-mark');
+	if (src.guards.has(p.cpStart)) refuse('closing-paragraph');
+	const at = p.cpStart;
+	const level = depth(p) + 1;
+	if (level > src.ctx.limits.maxNesting) refuse('nesting-limit');
+	const previous = src.paragraphs[paragraphIndexAt(src, at) - 1];
+	if (previous && tableRole(previous) === 'row' && depth(previous) === level && previous.cpEnd > src.ctx.extents[storyAt(src, at, at)].start) refuse('adjacent-tables');
+
+	const width = textWidth(src, p);
+	const widths = options.widthsTwips === undefined
+		? Array.from({ length: columns }, (_, i) => Math.floor((width * (i + 1)) / columns) - Math.floor((width * i) / columns))
+		: options.widthsTwips;
+	if (!Array.isArray(widths) || widths.length !== columns) refuse('invalid-widths');
+	widths.forEach((w) => integer(w, 1, MAX_WIDTH));
+	const { styleId } = options;
+	if (styleId !== undefined && src.formatting.styles[styleId]?.type !== 'table') refuse('unknown-style');
+	const line = options.borders === null ? undefined : borderOperand(options.borders ?? { type: 1, widthPt: 0.5 });
+	const plainLook = styleId !== undefined && options.borders === undefined;
+	const tap = newTap(widths, -GAP, [
+		membership(level, 'row'), prl16(0x9602, GAP),
+		...(styleId === undefined ? [] : [prl16(0x563a, styleId)]),
+		...(line && !plainLook ? [prl(0xd613, 48, ...Array.from({ length: 6 }, () => line).flat())] : []),
+		tableWidthRecord(widths.reduce((n, w) => n + w, 0)),
+		prl(0xd634, 6, 0, 1, 10, 3, GAP, GAP >> 8),
+	]);
+	const rowProps = writeTap(tap);
+
+	const fonts = new FontEditor(src.ctx);
+	const run = options.characterFormat ? editGrpprl(NO_BYTES, characterEdits(options.characterFormat, characterContext(src, fonts))) : NO_BYTES;
+	const istd = options.paragraphFormat?.styleId ?? 0;
+	const own = options.paragraphFormat ? editGrpprl(NO_BYTES, paragraphEdits(options.paragraphFormat, {
+		isParagraphStyle: (id) => src.formatting.styles[id]?.type === 'paragraph',
+		listCount: src.formatting.lists.overrides.length,
+		style: styleParagraphProps(src, istd),
+	})) : NO_BYTES;
+	const inner = concatBytes([membership(level, 'text'), own]);
+	const last = concatBytes([membership(level, 'cell'), own]);
+	const mark = level === 1 ? '\u0007' : '\r';
+	const block: EditBlock = { text: '', runs: [], paragraphs: [] };
+	const parts: string[] = [];
+	for (let r = 0; r < rows; r++) {
+		for (let c = 0; c < columns; c++) {
+			const lines = editableText(texts[r]?.[c] ?? '').split('\r');
+			parts.push(lines.join('\r'), mark);
+			lines.forEach((l, i): void => void block.paragraphs.push({ length: l.length + 1, istd, grpprl: i === lines.length - 1 ? last : inner } satisfies EditParagraph));
+		}
+		parts.push(mark);
+		block.paragraphs.push({ length: 1, istd: 0, grpprl: rowProps });
+	}
+	block.text = parts.join('');
+	block.runs.push({ length: block.text.length, grpprl: run });
+	if (src.ctx.text.length + block.text.length > src.ctx.limits.maxCharacters) refuse('resource-limit');
+	const change: CpEdit = { at, removed: 0, inserted: block.text.length, story: storyAt(src, at, at), before: true, dirtyStart: at, dirtyEnd: at };
+	const font = fonts.table();
+	return {
+		bytes: writeEdit(src, { content: { start: at, end: at, block }, change, tables: new Map(font ? [font] : []) }),
+		text: src.ctx.text.slice(0, at) + block.text + src.ctx.text.slice(at),
+		moves: [moveOf(src, at, 0, block.text.length, true)],
+	};
+}
+

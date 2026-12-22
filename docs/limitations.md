@@ -25,18 +25,16 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Word (DOC)
 
-- Text and formatting of every story can be edited, but these items cannot be created or deleted: text boxes and other drawings, pictures, sections, fields, tables and table columns. Notes, comments, table rows and bookmarks can.
+- Drawing objects can be created only in the main text, headers and footers. Grouped shapes can be moved and deleted as a whole, but their members cannot be edited one by one. A text box linked to another one cannot be deleted.
+- OLE objects, form fields, content controls, WordArt, and charts cannot be created. Pictures are PNG, JPEG, EMF or WMF.
 - A text edit that would remove a note or comment reference (use `remove()` on the note or comment), a drawing anchor, a content control mark, one half of a field, or a cell, row or section mark is refused with a specific `reason`. So is text in the empty paragraph that closes a story or text box.
-- A row that starts a vertical merge covering other rows cannot be copied or deleted.
-- A document with no header story at all gets no first header or footer; empty slots of a document that has one can be filled.
 - Fields are not calculated, so Word replaces a stored result when it updates the field.
-- One run holds at most 255 bytes of direct formatting and one paragraph about 480 bytes; more is refused.
-- Text changes are refused when the file uses a table that MS-DOC reserves, or holds an AutoText (glossary) document. Obsolete layout and undo caches are dropped.
+- Text changes are refused when the file uses a table that MS-DOC reserves. In a template, the AutoText entries are kept but cannot be read or edited. Obsolete layout and undo caches are dropped.
 - Edits are not recorded as tracked changes.
-- Read-only: cell widths and merging, table styles, list level overrides, custom note marks, drawing and picture properties. A comment that has replies cannot be deleted.
+- Applying or changing a table style does not recalculate the formatting that Word copied from it into the cells. Borders, shading and conditional parts of a table style are kept but cannot be changed.
 - Adding a comment to a file set to remove personal information keeps the author until Word saves it; Word then replaces the name.
 - Each edit appends the changed paragraphs to the document stream; earlier versions of them stay in the file as unreferenced bytes until Word saves it.
-- There is no fresh-document writer.
+- `createDoc` writes the built-in styles Normal and Heading 1 to 9 only; add others with `addStyle`.
 
 ## Excel (XLS)
 

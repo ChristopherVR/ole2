@@ -28,6 +28,8 @@ export interface DocComment {
 	/** Main-story CPs of the commented text; absent for a comment on a point. */
 	readonly scope?: { readonly cpStart: number; readonly cpEnd: number };
 	readonly range: DocStoryRange;
+	/** Index of the comment this one replies to. */
+	readonly parent?: number;
 }
 
 export interface DocTextBox {
@@ -134,6 +136,9 @@ export function readComments(ctx: StoryContext): DocComment[] {
 		for (let c = 0; c < cch; c++) initials += String.fromCharCode(tv.getUint16(at + 2 + c * 2, true));
 		const ibst = tv.getUint16(at + 20, true);
 		const scope = scopes.get(tv.getInt32(at + 26, true));
+		// ATRDPost10: a reply holds the distance to the comment it answers.
+		const entry = extra.fc + i * stride;
+		const parent = extraOk && stride >= 14 && tv.getUint32(entry + 6, true) > 0 ? i + tv.getInt32(entry + 10, true) : i;
 		out.push({
 			index: i,
 			refCp: refs.cps[i]!,
@@ -141,6 +146,7 @@ export function readComments(ctx: StoryContext): DocComment[] {
 			initials: initials || undefined,
 			date: extraOk ? decodeDttm(tv.getUint32(extra.fc + i * stride, true)) : undefined,
 			...(scope ? { scope } : {}),
+			...(parent >= 0 && parent < i ? { parent } : {}),
 			range: ctx.range('comments', txt.cps[i]!, txt.cps[i + 1]!),
 		});
 	}

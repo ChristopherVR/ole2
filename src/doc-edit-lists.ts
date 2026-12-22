@@ -72,7 +72,7 @@ function levelText(value: unknown, level: number, bullet: boolean): { xst: Uint8
 	return { xst: concatBytes([codes.length, ...codes].map((c) => Uint8Array.of(c & 255, c >>> 8))), positions };
 }
 
-function rebuildLevel(src: EditSource, lvl: Uint8Array, level: number, old: DocListLevel, change: DocListLevelFormatChange, fonts: FontEditor): Uint8Array {
+function rebuildLevel(lvl: Uint8Array, level: number, old: DocListLevel, change: DocListLevelFormatChange, fonts: FontEditor): Uint8Array {
 	const head = lvl.slice(0, HEAD);
 	const papxEnd = HEAD + head[25]!;
 	const chpxEnd = papxEnd + head[24]!;
@@ -109,42 +109,196 @@ function rebuildLevel(src: EditSource, lvl: Uint8Array, level: number, old: DocL
 	return concatBytes([head, papx, chpx, xst]);
 }
 
-export function formatListLevel(src: EditSource, list: number, level: number, change: DocListLevelFormatChange): EditOutcome {
-	if (change === null || typeof change !== 'object' || Object.keys(change).some((k) => !KEYS.has(k))) refuse('invalid-formatting');
+/** The list tables cut into records; everything not changed is copied. */
+interface RawLists {
+	lists: { head: Uint8Array; levels: Uint8Array[] }[];
+	instances: { head: Uint8Array; cp: Uint8Array; overrides: { head: Uint8Array; level?: Uint8Array | undefined }[] }[];
+}
+
+const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+const u32 = (v: number) => Uint8Array.of(v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24);
+/** An override that carries a whole level (fFormatting) or only a first number (fStartAt). */
+const START = 0x10;
+const FORMATTING = 0x20;
+const MAX_INSTANCES = 2046;
+
+function readRaw(src: EditSource): RawLists {
 	const { ctx } = src;
-	const { definitions } = src.formatting.lists;
-	const old = definitions[list]?.levels[level] ?? refuse('unknown-list-level');
+	const { definitions, overrides } = src.formatting.lists;
+	const { table } = ctx;
+	const raw: RawLists = { lists: [], instances: [] };
 	const at = ctx.pair(PLF_LST);
-	const start = at.fc + at.lcb;
-	let pos = start;
-	let own = 0;
-	let size = 0;
-	definitions.forEach((definition, i) => {
-		for (let k = 0; k < (definition.simple ? 1 : 9); k++) {
-			const next = levelSize(ctx.table, pos);
-			if (i === list && k === level) [own, size] = [pos, next];
-			pos += next;
-		}
-	});
-	// Definitions the reader could not follow would be lost.
-	if ((ctx.table[at.fc]! | (ctx.table[at.fc + 1]! << 8)) !== definitions.length) refuse('invalid-list');
+	if (at.lcb) {
+		// Definitions the reader could not follow would be lost.
+		if (at.lcb !== 2 + definitions.length * 28 || view(table).getUint16(at.fc, true) !== definitions.length) refuse('invalid-list');
+		let pos = at.fc + at.lcb;
+		definitions.forEach((definition, i) => {
+			const levels: Uint8Array[] = [];
+			for (let k = 0; k < (definition.simple ? 1 : 9); k++) {
+				const size = levelSize(table, pos);
+				levels.push(table.slice(pos, pos + size));
+				pos += size;
+			}
+			raw.lists.push({ head: table.slice(at.fc + 2 + i * 28, at.fc + 30 + i * 28), levels });
+		});
+	}
 	const lfo = ctx.pair(PLF_LFO);
-	const fonts = new FontEditor(ctx);
-	const next = rebuildLevel(src, ctx.table.slice(own, own + size), level, old, change, fonts);
+	if (!lfo.lcb) return raw;
+	const end = lfo.fc + lfo.lcb;
+	if (view(table).getInt32(lfo.fc, true) !== overrides.length) refuse('invalid-list');
+	let pos = lfo.fc + 4 + overrides.length * 16;
+	const take = (size: number): Uint8Array => {
+		if (pos + size > end) return refuse('invalid-list');
+		pos += size;
+		return table.slice(pos - size, pos);
+	};
+	overrides.forEach((_, i) => {
+		const head = table.slice(lfo.fc + 4 + i * 16, lfo.fc + 20 + i * 16);
+		const cp = take(4);
+		raw.instances.push({ head, cp, overrides: Array.from({ length: head[12]! }, () => {
+			const own = take(8);
+			return { head: own, level: own[4]! & FORMATTING ? take(levelSize(table, pos)) : undefined };
+		}) });
+	});
+	return raw;
+}
+
+function writeRaw(src: EditSource, raw: RawLists, fonts: FontEditor, extra: ReadonlyMap<number, Uint8Array> = new Map()): EditOutcome {
 	const font = fonts.table();
+	const { lists, instances } = raw;
+	for (const { head, overrides } of instances) head[12] = overrides.length;
 	return {
 		bytes: writeEdit(src, {
 			tables: new Map([
-				[PLF_LST, ctx.table.slice(at.fc, start)],
-				...(lfo.lcb ? [[PLF_LFO, ctx.table.slice(lfo.fc, lfo.fc + lfo.lcb)] as const] : []),
-				...(font ? [font] : []),
+				[PLF_LST, concatBytes([Uint8Array.of(lists.length & 255, lists.length >>> 8), ...lists.map((l) => l.head)])],
+				...(instances.length ? [[PLF_LFO, concatBytes([
+					u32(instances.length), ...instances.map((x) => x.head),
+					...instances.flatMap((x) => [x.cp, ...x.overrides.flatMap((o) => (o.level ? [o.head, o.level] : [o.head]))]),
+				])] as const] : []),
+				...(font ? [font] : []), ...extra,
 			]),
 			// Word rejects the file unless the list instances follow the levels.
-			trailing: new Map([
-				[PLF_LST, concatBytes([ctx.table.subarray(start, own), next, ctx.table.subarray(own + size, pos)])],
-				[PLF_LFO, new Uint8Array(0)],
-			]),
+			trailing: new Map([[PLF_LST, concatBytes(lists.flatMap((l) => l.levels))], [PLF_LFO, new Uint8Array(0)]]),
 		}),
-		text: ctx.text, moves: [],
+		text: src.ctx.text, moves: [],
 	};
+}
+
+function checkChange(change: DocListLevelFormatChange): void {
+	if (change === null || typeof change !== 'object' || Object.keys(change).some((k) => !KEYS.has(k))) refuse('invalid-formatting');
+}
+
+export function formatListLevel(src: EditSource, list: number, level: number, change: DocListLevelFormatChange): EditOutcome {
+	checkChange(change);
+	const old = src.formatting.lists.definitions[list]?.levels[level] ?? refuse('unknown-list-level');
+	const raw = readRaw(src);
+	const fonts = new FontEditor(src.ctx);
+	const { levels } = raw.lists[list]!;
+	levels[level] = rebuildLevel(levels[level]!, level, old, change, fonts);
+	return writeRaw(src, raw, fonts);
+}
+
+/** Change what one list instance does differently at a level; `null` makes it follow the list again. */
+export function overrideListLevel(src: EditSource, ilfo: number, level: number, change: DocListLevelFormatChange | null): EditOutcome {
+	const { definitions, overrides } = src.formatting.lists;
+	const instance = overrides[ilfo - 1] ?? refuse('unknown-list-instance');
+	const list = instance.definitionIndex ?? refuse('invalid-list');
+	const base = definitions[list]!.levels[level] ?? refuse('unknown-list-level');
+	const raw = readRaw(src);
+	const fonts = new FontEditor(src.ctx);
+	const own = raw.instances[ilfo - 1]!;
+	const at = own.overrides.findIndex((o) => (o.head[4]! & 15) === level);
+	if (change === null) {
+		if (at >= 0) own.overrides.splice(at, 1);
+		return writeRaw(src, raw, fonts);
+	}
+	checkChange(change);
+	const current = at < 0 ? undefined : own.overrides[at];
+	const head = current?.head ?? new Uint8Array(8);
+	head[4] = (head[4]! & 0xf0) | level;
+	const next = { head, level: current?.level };
+	const { startAt, ...rest } = change;
+	if (Object.values(rest).some((v) => v !== undefined) || next.level) {
+		const kept = view(head).getInt32(0, true);
+		const start = startAt ?? (!next.level && head[4]! & START ? kept : undefined);
+		next.level = rebuildLevel(
+			next.level ?? raw.lists[list]!.levels[level]!, level, instance.levels.find((l) => l.level === level)?.definition ?? base,
+			{ ...rest, ...(start === undefined ? {} : { startAt: start }) }, fonts,
+		);
+		head[4]! |= FORMATTING;
+		if (startAt !== undefined) head[4]! |= START;
+	} else if (startAt !== undefined) {
+		view(head).setInt32(0, integer(startAt, 0, 0x7fff), true);
+		head[4]! |= START;
+	} else return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+	if (at >= 0) own.overrides[at] = next;
+	else own.overrides.push(next);
+	own.overrides.sort((a, b) => (a.head[4]! & 15) - (b.head[4]! & 15));
+	return writeRaw(src, raw, fonts);
+}
+
+const newInstance = (lsid: number): RawLists['instances'][number] => {
+	const head = new Uint8Array(16);
+	view(head).setInt32(0, lsid, true);
+	return { head, cp: new Uint8Array(4).fill(255), overrides: [] };
+};
+
+/** Another instance of a list. Its paragraphs go on counting unless a level gets its own first number. */
+export function addListInstance(src: EditSource, list: number): EditOutcome {
+	const { lsid } = src.formatting.lists.definitions[list] ?? refuse('unknown-list');
+	const raw = readRaw(src);
+	if (raw.instances.length >= MAX_INSTANCES) refuse('resource-limit');
+	raw.instances.push(newInstance(lsid));
+	return writeRaw(src, raw, new FontEditor(src.ctx));
+}
+
+/** A new list of nine levels: numbers or bullets with half inch steps, and what the caller gives per level. */
+export interface DocNewListOptions {
+	bullets?: boolean;
+	/** Changes to the levels from the first one on. */
+	levels?: readonly DocListLevelFormatChange[];
+}
+
+/** Tables with one string per list definition ([MS-DOC] 2.9.292, SttbRgtplc). */
+const PER_LIST = [91, 96];
+const BULLETS = ['\u2022', 'o', '\u25aa'];
+
+export function addList(src: EditSource, options: DocNewListOptions = {}): EditOutcome {
+	const { bullets = false, levels = [] } = options;
+	if (!Array.isArray(levels) || levels.length > 9 || typeof bullets !== 'boolean') refuse('invalid-formatting');
+	const raw = readRaw(src);
+	if (raw.instances.length >= MAX_INSTANCES || raw.lists.length >= MAX_INSTANCES) refuse('resource-limit');
+	const fonts = new FontEditor(src.ctx);
+	// Word keeps the lists in the order of their ids and hangs on a file that does not.
+	const lsid = src.formatting.lists.definitions.reduce((n, d) => Math.max(n, d.lsid), 0x10000000) + 1;
+	if (lsid > 0x7fffffff) refuse('resource-limit');
+	const head = new Uint8Array(28);
+	view(head).setInt32(0, lsid, true);
+	// An odd template code would name one of Word's own lists.
+	view(head).setInt32(4, lsid & ~1, true);
+	for (let k = 0; k < 9; k++) view(head).setUint16(8 + k * 2, 0xfff, true);
+	const old: DocListLevel = {
+		level: 0, startAt: 1, numberFormat: 0, numberFormatName: 'decimal', text: '', isBullet: false, alignment: 'left', follow: 'tab',
+		legal: false, noRestart: false, paragraph: {}, character: {},
+	};
+	raw.lists.push({ head, levels: Array.from({ length: 9 }, (_, k) => {
+		const change = levels[k] ?? {};
+		checkChange(change);
+		const level = rebuildLevel(new Uint8Array(HEAD + 2), k, old, {
+			startAt: 1, numberFormat: bullets ? 23 : [0, 4, 2][k % 3]!, text: bullets ? BULLETS[k % 3]! : `%${k + 1}.`,
+			paragraph: { indentLeftTwips: 720 * (k + 1), firstLineTwips: -360 },
+		}, fonts);
+		return rebuildLevel(level, k, { ...old, numberFormat: level[4]!, isBullet: level[4] === 23, text: bullets ? BULLETS[k % 3]! : `%${k + 1}.` }, change, fonts);
+	}) });
+	raw.instances.push(newInstance(lsid));
+	const extra = new Map<number, Uint8Array>();
+	for (const index of PER_LIST) {
+		const at = src.ctx.pair(index);
+		if (!at.lcb) continue;
+		const names = src.ctx.table.slice(at.fc, at.fc + at.lcb);
+		if (names.length < 6 || view(names).getUint16(0, true) !== 0xffff || view(names).getUint16(2, true) !== raw.lists.length - 1) refuse(`invalid-table-${index}`);
+		view(names).setUint16(2, raw.lists.length, true);
+		extra.set(index, concatBytes([names, new Uint8Array(2 + view(names).getUint16(4, true))]));
+	}
+	return writeRaw(src, raw, fonts, extra);
 }

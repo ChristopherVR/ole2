@@ -199,11 +199,18 @@ describe('DOC table cells and rows', () => {
 		expect(again(doc).paragraphs.map((p) => p.text)).toContain('After table');
 	});
 
-	it('refuses to split a vertical merge', () => {
-		const merged = readDocStructure(load('structure-table-merged')).tables[0]!.rows.findIndex((r) => r.cells.some((c) => c.rowSpan > 1));
-		expect(merged).toBeGreaterThanOrEqual(0);
-		expectRefused(load('structure-table-merged'), (d) => d.tables[0]!.rows[merged]!.remove(), 'merged-cells');
-		expectRefused(load('structure-table-merged'), (d) => d.tables[0]!.rows[merged]!.insertAfter(), 'merged-cells');
+	it('keeps a vertical merge together when rows are copied or deleted', () => {
+		const spans = (d: DocDocument) => readDocStructure(d.serialize()).tables[0]!.rows.map((r) => r.cells.at(-1)!).map((c) => [c.rowSpan, c.props!.vertMerge]);
+		const inserted = new DocDocument(load('structure-table-merged'));
+		expect(spans(inserted)).toStrictEqual([[1, undefined], [2, 'restart'], [1, 'continue']]);
+		inserted.tables[0]!.rows[1]!.insertAfter(['in', 'side']);
+		inserted.tables[0]!.rows[1]!.insertBefore(['a', 'b', 'c']);
+		expect(spans(inserted)).toStrictEqual([[1, undefined], [1, undefined], [3, 'restart'], [1, 'continue'], [1, 'continue']]);
+		inserted.tables[0]!.rows[2]!.remove();
+		expect(spans(inserted)).toStrictEqual([[1, undefined], [1, undefined], [2, 'restart'], [1, 'continue']]);
+		inserted.tables[0]!.rows[2]!.remove();
+		expect(spans(inserted)).toStrictEqual([[1, undefined], [1, undefined], [1, undefined]]);
+		expectRefused(load('structure-table-merged'), (d) => d.tables[0]!.rows[1]!.insertAfter(['', '', 'covered']), 'merged-cells');
 	});
 });
 

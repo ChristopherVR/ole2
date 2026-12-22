@@ -7,7 +7,18 @@
  * @module doc-edit-cp
  */
 import { refuse } from './doc-edit-error.js';
+import { STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, StoryContext } from './doc-story.js';
+
+/** A field character added to a story ([MS-DOC] 2.9.88 Fld). */
+export interface FieldMark {
+	/** Offset in the inserted text. */
+	readonly offset: number;
+	/** 0x13 begins a field, 0x14 separates code and result, 0x15 ends it. */
+	readonly ch: number;
+	/** Field type of the begin mark, flags of the end mark. */
+	readonly value: number;
+}
 
 /** One text change in absolute document CPs: `removed` characters at `at` become `inserted` characters. */
 export interface CpEdit {
@@ -27,6 +38,8 @@ export interface CpEdit {
 	readonly story: DocStoryId;
 	/** Reference marks in the removed text go together with their table entries (note and comment removal). */
 	readonly dropReferences?: boolean;
+	/** Field characters in the inserted text, for the story's field table. */
+	readonly fieldMarks?: readonly FieldMark[];
 	/** Tables the caller rewrites itself. */
 	readonly skip?: ReadonlySet<number>;
 }
@@ -137,6 +150,25 @@ function mapCharacters(plc: RawPlc, e: CpEdit, kind: 'field' | 'anchor'): RawPlc
 	}
 	out.cps.push(shiftLast(plc.cps.at(-1)!, e, (out.cps.at(-1) ?? -1) + 1));
 	return out;
+}
+
+/** Put new field characters in a field table and renew the nesting flag of every field. */
+function addFieldMarks(plc: RawPlc | undefined, e: CpEdit, length: number): RawPlc {
+	const marks = (plc?.data ?? []).map((data, i) => ({ cp: plc!.cps[i]!, data }));
+	const at = marks.findIndex((m) => m.cp >= e.at);
+	marks.splice(at < 0 ? marks.length : at, 0, ...e.fieldMarks!.map((m) => ({ cp: e.at + m.offset, data: Uint8Array.of(m.ch, m.value) })));
+	let depth = 0;
+	for (const m of marks) {
+		const ch = m.data[0]! & 0x1f;
+		if (ch === 0x13) depth++;
+		if (ch !== 0x15) continue;
+		if (depth > 0) depth--;
+		m.data = Uint8Array.of(m.data[0]!, depth ? m.data[1]! | 0x40 : m.data[1]! & ~0x40);
+	}
+	return {
+		cps: [...marks.map((m) => m.cp), Math.max(plc?.cps.at(-1) ?? length + e.inserted - e.removed, (marks.at(-1)?.cp ?? -1) + 1)],
+		data: marks.map((m) => m.data),
+	};
 }
 
 function mapBoundary(cp: number, e: CpEdit): number {
@@ -293,15 +325,48 @@ export function assertKnownTables(ctx: StoryContext): void {
 	}
 }
 
-/** Rewrite every position table for one text change. */
-export function shiftCpTables(ctx: StoryContext, edit: CpEdit): TableUpdates {
-	assertKnownTables(ctx);
+/** Rewrite every position table for text changes that apply one after the other. */
+export function shiftCpTables(ctx: StoryContext, edits: readonly CpEdit[]): TableUpdates {
+	if (edits.length) assertKnownTables(ctx);
+	const all: TableUpdates = new Map();
+	let current = ctx;
+	edits.forEach((edit, i) => {
+		for (const [index, bytes] of shiftOnce(current, edit)) all.set(index, bytes);
+		if (i + 1 < edits.length) current = withTables(ctx, all, edits.slice(0, i + 1));
+	});
+	return all;
+}
+
+/** `ctx` as it is after the first changes: rewritten tables and story lengths. */
+function withTables(ctx: StoryContext, updates: TableUpdates, done: readonly CpEdit[]): StoryContext {
+	const places = new Map<number, { fc: number; lcb: number }>();
+	let end = ctx.table.length;
+	for (const [index, bytes] of updates) {
+		places.set(index, { fc: end, lcb: bytes?.length ?? 0 });
+		end += bytes?.length ?? 0;
+	}
+	const table = new Uint8Array(end);
+	table.set(ctx.table);
+	for (const [index, bytes] of updates) if (bytes) table.set(bytes, places.get(index)!.fc);
+	const lengths = new Map<DocStoryId, number>();
+	for (const e of done) lengths.set(e.story, (lengths.get(e.story) ?? 0) + e.inserted - e.removed);
+	const extents = { ...ctx.extents };
+	let start = 0;
+	for (const id of STORY_ORDER) {
+		extents[id] = { start, length: ctx.extents[id].length + (lengths.get(id) ?? 0) };
+		start += extents[id].length;
+	}
+	return { ...ctx, table, extents, pair: (index) => places.get(index) ?? ctx.pair(index) };
+}
+
+function shiftOnce(ctx: StoryContext, edit: CpEdit): TableUpdates {
 	const out: TableUpdates = new Map();
 	for (const [index, [frame, size, kind]] of CHARACTER_PLCS) {
 		if (edit.skip?.has(index)) continue;
 		const e = relative(ctx, frame, edit);
 		const plc = e && readPlc(ctx, index, size);
-		if (plc) out.set(index, writePlc(mapCharacters(plc, e!, kind), size));
+		if (e?.fieldMarks && kind === 'field') out.set(index, writePlc(addFieldMarks(plc && mapCharacters(plc, e, kind), e, ctx.extents[edit.story].length), size));
+		else if (plc) out.set(index, writePlc(mapCharacters(plc, e!, kind), size));
 	}
 	for (const [index, [frame, size, allowEmpty]] of PARTITION_PLCS) {
 		if (edit.skip?.has(index)) continue;
