@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-	buildCompoundFile, createDoc, decryptOfficeDocument, DocDocument, listCompoundFile, openStoryContext, parseDoc, readDocModel,
+	buildCompoundFile, createDoc, decryptOfficeDocument, DocDocument, listCompoundFile, openStoryContext, parseDoc, readDocModel, readDocObjects,
 } from '../src/index.js';
 import { expectRefused } from './doc-edit-assert.js';
 
@@ -15,11 +15,12 @@ const holds = (bytes: Uint8Array, text: string) => {
 };
 const holdsData = (bytes: Uint8Array, data: Uint8Array) => Buffer.from(bytes).includes(Buffer.from(data.subarray(60, 200)));
 
-/** The model without places in the file, with neighbouring runs of equal formatting joined. */
+/** The model without places in the file and numbers of stored pictures, with neighbouring runs of equal formatting joined. */
 function shape(bytes: Uint8Array): unknown {
-	const { fields, bookmarks, inlinePictures, floatingShapes, oleObjects, styles, sections } = readDocModel(bytes);
+	const { styles, sections } = readDocModel(bytes)!;
+	const { fields, bookmarks, inlinePictures, floatingShapes, oleObjects } = readDocObjects(bytes)!;
 	const seen = JSON.stringify([fields, bookmarks, inlinePictures, floatingShapes, oleObjects, styles, sections.map((s) => s.section)],
-		(key, value: unknown) => (key === 'dataOffset' ? undefined : value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value));
+		(key, value: unknown) => (['dataOffset', 'blipIndex'].includes(key) ? undefined : key === 'blip' && value ? { ...value, index: undefined } : value instanceof Uint8Array ? Buffer.from(value).toString('base64') : value));
 	const document = new DocDocument(bytes);
 	const runs = document.stories.flatMap((s) => s.paragraphs).map((p) => {
 		const out: [string, string][] = [];
