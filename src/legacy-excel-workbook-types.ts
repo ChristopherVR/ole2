@@ -10,6 +10,8 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { XlsAnchor } from './legacy-excel-anchor.js';
+
 /** Excel error literals a BIFF8 cell or formula result can hold. */
 export type XlsErrorCode =
 	| '#NULL!'
@@ -276,6 +278,15 @@ export interface XlsComment {
 	author: string;
 	text: string;
 	visible: boolean;
+	/** Runs of the text, when more than one font is used or the text is not empty. */
+	richText?: XlsTextRun[];
+	/** Position of the box, when its shape is in the drawing. */
+	anchor?: XlsAnchor;
+	fill?: XlsColor;
+	horizontal?: 'left' | 'center' | 'right' | 'justify' | 'distributed';
+	vertical?: 'top' | 'center' | 'bottom' | 'justify' | 'distributed';
+	/** The box takes the size of its text when the text is edited in Excel. */
+	autoSize?: boolean;
 }
 
 export type XlsComparison =

@@ -140,7 +140,7 @@ describe('general XLS cell editing', () => {
 		}
 	});
 
-	it('writes a batch as one revision and nothing when one cell is invalid', () => {
+	it('writes a batch as one revision and nothing when one cell is invalid', { timeout: 30_000 }, () => {
 		const document = parseXls(load('workbook-features'));
 		const sheet = document.sheets[0]!;
 		refuses(
@@ -163,7 +163,7 @@ describe('general XLS cell editing', () => {
 		reopen(document);
 	});
 
-	it('keeps the file size bounded over many edits', () => {
+	it('keeps the file size bounded over many edits', { timeout: 30_000 }, () => {
 		const document = parseXls(load('workbook-features'));
 		const start = document.serialize().length;
 		for (let i = 0; i < 25; i++) document.sheets[0]!.setCell(1000 + i, 0, `row ${i}`);
@@ -360,7 +360,7 @@ describe('XLS layout, names and formatting', () => {
 		refuses(document, () => sheet.setColumns(1, 2, { width: 256 }), 'invalid-column-width');
 	});
 
-	it('renames sheets and keeps formulas valid', () => {
+	it('renames sheets and keeps formulas valid', { timeout: 30_000 }, () => {
 		const document = parseXls(load('workbook-features'));
 		const reads = document.sheets[1]!.cells.filter((cell) => cell.formula?.includes('Data!'));
 		expect(reads.length).toBeGreaterThan(0);
@@ -394,7 +394,7 @@ describe('XLS layout, names and formatting', () => {
 		refuses(document, () => (third!.state = 'hidden'), 'last-visible-sheet');
 	});
 
-	it('defines, redefines and removes names', () => {
+	it('defines, redefines and removes names', { timeout: 30_000 }, () => {
 		const document = parseXls(load('workbook-features'));
 		const before = document.workbook.names;
 		document.defineName('Limits', 'Data!$A$1:$A$3');

@@ -26,7 +26,7 @@ import type { XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-t
 export type { XlsCalculationOptions, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
-export type { XlsCommentInput } from './legacy-excel-comment-edit.js';
+export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
 

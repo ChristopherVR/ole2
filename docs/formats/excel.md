@@ -109,6 +109,10 @@ sheet.setHyperlink(b2, { location: "'My sheet'!A1" }); // replaces the first lin
 sheet.removeHyperlink(1, 1);
 
 sheet.setComment(1, 1, { text: 'Check this', author: 'Reviewer', visible: false }); // adds or changes
+sheet.setComment(1, 1, {
+  richText: [{ text: 'Check ', font: { bold: true } }, { text: 'this' }],
+  box: { width: 160, height: 60, fill: { rgb: 'FFF2CC' }, horizontal: 'center' },
+});
 sheet.removeComment(1, 1);
 
 sheet.addDataValidation([b2], { type: 'list', formula1: '"yes,no"', error: 'Pick one' });
@@ -150,7 +154,8 @@ sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 - Rules such as "above average" or "duplicate values" are stored as `expression` rules. `rule.preset` tells which one Excel shows; the property is not written.
 - References in the values of colour scales, data bars and icon sets must be absolute.
 - A `between` rule in a group with number formats needs an absolute `formula2`, because Excel drops the rule otherwise.
-- A changed comment keeps its box and font; formatting runs inside the text are dropped. A new one gets Excel's default box beside the cell.
+- A changed comment keeps everything that the call leaves out. Changing `text` drops the runs inside it; `richText` sets them. A new comment gets Excel's default box beside the cell.
+- `box` takes a position (`row`, `col`, `offsetX`, `offsetY`), a size (`width` and `height` in points, or the corner cell `to`), `placement`, `fill`, `horizontal`, `vertical` and `autoSize`. With `autoSize`, Excel fits the box to its text when it opens the file. `sheet.comments` reports the same settings, with the position as `anchor`.
 - A hyperlink does not change the text or style of its cell.
 
 ## Sheets and names

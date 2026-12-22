@@ -51,7 +51,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Sheets of a workbook with a VBA project cannot be removed. Added sheets are empty; there is no sheet copy.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
-- Comments can be added, changed and removed, but the size, position and text formatting of their boxes cannot be set.
+- The border, shape, pattern fills and transparency of comment boxes are preserved but cannot be set.
 - Data validation and conditional format formulas cannot refer to other sheets. New rules cannot be named presets of Excel 2007 such as "above average"; write them as `expression` rules. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
 - Charts, pictures, drawings, pivot tables and VBA are listed as unsupported rather than decoded, and are preserved. There is no fresh-workbook writer.
 

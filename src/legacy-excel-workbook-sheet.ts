@@ -18,7 +18,7 @@ import {
 	type PendingFormula,
 } from './legacy-excel-workbook-formulas.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg.js';
-import { ByteReader, SegmentReader, type XlsRecord } from './legacy-excel-workbook-records.js';
+import { ByteReader, joinedData, SegmentReader, type XlsRecord } from './legacy-excel-workbook-records.js';
 import {
 	applyPane,
 	applyWindow2,
@@ -28,16 +28,18 @@ import {
 	parseHyperlinkTooltip,
 	parseMergedCells,
 	parseNote,
+	parseNoteShape,
 	parseObj,
 	parseRow,
 	parseScl,
 	parseSelection,
+	parseTxoFormat,
 	parseTxoText,
 } from './legacy-excel-workbook-sheet-extras.js';
 import { SheetRules } from './legacy-excel-workbook-rules.js';
 import { readTextRuns } from './legacy-excel-workbook-sst.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
-import type { XlsCell, XlsSheet } from './legacy-excel-workbook-types.js';
+import type { XlsCell, XlsComment, XlsSheet } from './legacy-excel-workbook-types.js';
 
 const UNSUPPORTED: Readonly<Record<number, string>> = {
 	0x009d: 'autofilter',
@@ -81,7 +83,8 @@ export function parseSheet(
 	const formulas: PendingFormula[] = [];
 	const shared = new Map<string, FormulaDefinition>();
 	const arrays = new Map<string, FormulaDefinition>();
-	const texts = new Map<number, string>();
+	const texts = new Map<number, Partial<XlsComment>>();
+	let shape: XlsRecord | undefined;
 	const notes: ReturnType<typeof parseNote>[] = [];
 	const selections: ReturnType<typeof parseSelection>[] = [];
 	let stringTarget: XlsCell | undefined;
@@ -250,8 +253,13 @@ export function parseSheet(
 				if (link && tip.text) link.tooltip = tip.text;
 				break;
 			}
+			case 0x00ec:
+				shape = record;
+				break;
 			case 0x005d: {
 				lastObject = parseObj(data);
+				if (lastObject?.type === 0x19 && shape)
+					texts.set(lastObject.id, parseNoteShape(joinedData(shape), globals.palette));
 				const kind = lastObject ? OBJECT_KINDS[lastObject.type] : undefined;
 				if (kind) addUnique(sheet.unsupported, kind);
 				else if (
@@ -263,7 +271,12 @@ export function parseSheet(
 				break;
 			}
 			case 0x01b6:
-				if (lastObject?.type === 0x19) texts.set(lastObject.id, parseTxoText(record));
+				if (lastObject?.type === 0x19)
+					texts.set(lastObject.id, {
+						...texts.get(lastObject.id),
+						text: parseTxoText(record),
+						...parseTxoFormat(record),
+					});
 				break;
 			case 0x001c:
 				notes.push(parseNote(data));
@@ -300,8 +313,9 @@ export function parseSheet(
 			row: note.row,
 			col: note.col,
 			author: note.author,
-			text: texts.get(note.id) ?? '',
+			text: '',
 			visible: note.visible,
+			...texts.get(note.id),
 		});
 	}
 	const selection = selections.find((item) => item.pane === activePane) ?? selections[0];

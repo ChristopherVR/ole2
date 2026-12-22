@@ -9,6 +9,7 @@
  *
  * @module legacy-excel-comment-edit
  */
+import { readAnchor, SheetGrid, writeAnchor, type XlsAnchor, type XlsPlacementInput } from './legacy-excel-anchor.js';
 import {
 	ByteWriter,
 	joinRecord,
@@ -21,7 +22,14 @@ import {
 	viewOf,
 	type XlsRec,
 } from './legacy-excel-stream-model.js';
-import { checkCell, type XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import type { XlsColorInput, XlsFontPatch } from './legacy-excel-style-editor.js';
+import {
+	checkCell,
+	type XlsRichTextRun,
+	type XlsWorkbookEditor,
+} from './legacy-excel-workbook-editor.js';
+import { parseTxoFormat, XLS_TEXT_ALIGNMENTS } from './legacy-excel-workbook-sheet-extras.js';
+import type { XlsComment, XlsTextRun } from './legacy-excel-workbook-types.js';
 
 const MSODRAWING = 0x00ec;
 const MSODRAWINGGROUP = 0x00eb;
@@ -42,8 +50,22 @@ const FDGG = 0xf006;
 const FDG = 0xf008;
 const CLUSTER = 1024;
 
+/** Place and look of a comment's box. Everything left out keeps its value. */
+export interface XlsCommentBoxInput extends XlsPlacementInput {
+	/** Background; theme colours are not possible here. */
+	fill?: XlsColorInput;
+	horizontal?: NonNullable<XlsComment['horizontal']>;
+	vertical?: NonNullable<XlsComment['vertical']>;
+	autoSize?: boolean;
+}
+
 export interface XlsCommentInput {
-	text: string;
+	/** Needed for a new comment, unless `richText` is given. Default: unchanged. */
+	text?: string;
+	/** Text with fonts of its own, instead of `text`. */
+	richText?: readonly XlsRichTextRun[];
+	/** Default: unchanged, or a box of Excel's usual size beside the cell. */
+	box?: XlsCommentBoxInput;
 	/** Default: the current author, or an empty name for a new comment. */
 	author?: string;
 	/** Shown all the time instead of only under the pointer. Default: unchanged, or false. */
@@ -87,11 +109,11 @@ function noteRecord(
 }
 
 /** `TXO` with its text and formatting runs in `CONTINUE` records. */
-function textRecords(head: Uint8Array, text: string, font: number): XlsRec[] {
+function textRecords(head: Uint8Array, text: string, runs: readonly XlsTextRun[]): XlsRec[] {
 	const data = head.slice();
 	const view = viewOf(data);
 	view.setUint16(10, text.length, true);
-	view.setUint16(12, text ? 16 : 0, true);
+	view.setUint16(12, text ? (runs.length + 1) * 8 : 0, true);
 	const out = [rec(TXO, data)];
 	if (!text) return out;
 	const wide = needsWide(text);
@@ -101,8 +123,11 @@ function textRecords(head: Uint8Array, text: string, font: number): XlsRec[] {
 		out.push(rec(CONTINUE, part.done()));
 	}
 	// The last run only marks the end of the text.
-	const runs = new ByteWriter().u16(0).u16(font).u32(0).u16(text.length).u16(0).u32(0);
-	out.push(rec(CONTINUE, runs.done()));
+	const table = new ByteWriter();
+	for (const { start, font } of runs) table.u16(start).u16(font).u32(0);
+	const bytes = table.u16(text.length).u16(0).u32(0).done();
+	for (let at = 0; at < bytes.length; at += MAX_RECORD_DATA)
+		out.push(rec(CONTINUE, bytes.slice(at, at + MAX_RECORD_DATA)));
 	return out;
 }
 
@@ -161,14 +186,14 @@ class Drawing {
 		return refuse('drawing-layout-not-supported');
 	}
 
-	/** Make room for one more shape in the first part. */
-	grow(size: number, shape: number): void {
+	/** Make room for more bytes in the first part, and for one more shape. */
+	grow(size: number, shape?: number): void {
 		const first = this.parts[0]!;
 		const at = this.records.indexOf(first.record);
 		const data = joinRecord(this.records, at).slice();
 		if (data.length < 32) refuse('drawing-layout-not-supported');
-		resizeContainers(data, size, 1);
-		viewOf(data).setUint32(20, shape, true);
+		resizeContainers(data, size, shape === undefined ? 0 : 1);
+		if (shape !== undefined) viewOf(data).setUint32(20, shape, true);
 		this.replace(first.record, data);
 	}
 
@@ -331,7 +356,7 @@ function emptyGroup(): Uint8Array {
 }
 
 /** The shape Excel draws for a comment, up to the client data its `OBJ` record holds. */
-function noteShape(shape: number, row: number, col: number, visible: boolean): Uint8Array {
+function noteShape(shape: number, anchor: XlsAnchor, visible: boolean): Uint8Array {
 	const out = art(new ByteWriter(), 0x0f, 0xf004, 150);
 	// Text box with an anchor and a shape type.
 	art(out, 0x0ca2, 0xf00a, 8).u32(shape).u32(0x0a00);
@@ -353,23 +378,128 @@ function noteShape(shape: number, row: number, col: number, visible: boolean): U
 	];
 	art(out, 0x0e3, 0xf00b, properties.length * 6);
 	for (const [id, value] of properties) out.u16(id).u32(value);
-	// Two columns wide and four rows high, next to the cell and inside the sheet.
-	const left = Math.min(col + 1, 253);
-	const top = Math.min(Math.max(row - 1, 0), 65531);
-	art(out, 0, 0xf010, 18).u16(3);
-	out.u16(left).u16(0xa0).u16(top).u16(0x12);
-	out.u16(left + 2).u16(0x14b).u16(top + 4).u16(0x4f);
+	art(out, 0, 0xf010, 18).bytes(writeAnchor(anchor));
 	return art(out, 0, 0xf011, 0).done();
 }
 
-function check(input: XlsCommentInput): XlsCommentInput {
-	const { text, author, visible } = input;
-	if (typeof text !== 'string' || text.length > 32767 || text.includes('\u0000'))
-		refuse('invalid-comment');
+/** Two columns wide and four rows high, next to the cell and inside the sheet. */
+function usualAnchor(row: number, col: number): XlsAnchor {
+	const left = Math.min(col + 1, 253);
+	const top = Math.min(Math.max(row - 1, 0), 65531);
+	return {
+		from: { row: top, col: left, x: 0xa0 / 1024, y: 0x12 / 256 },
+		to: { row: top + 4, col: left + 2, x: 0x14b / 1024, y: 0x4f / 256 },
+		placement: 'free',
+	};
+}
+
+/** Text as one plain run, or the runs given. */
+type CommentText = readonly { text: string; font?: XlsFontPatch }[];
+
+interface CheckedComment {
+	parts?: CommentText;
+	author?: string;
+	visible?: boolean;
+	box: XlsCommentBoxInput;
+}
+
+function check(input: XlsCommentInput): CheckedComment {
+	const { text, richText, author, visible, box = {} } = input;
+	if (text !== undefined && richText !== undefined) refuse('invalid-comment');
+	const parts = richText ?? (text === undefined ? undefined : [{ text }]);
+	if (parts && !Array.isArray(parts)) refuse('invalid-comment');
+	let length = 0;
+	for (const part of parts ?? []) {
+		if (typeof part?.text !== 'string' || part.text.includes('\u0000')) refuse('invalid-comment');
+		length += part.text.length;
+	}
+	if (length > 32767 || typeof box !== 'object' || box === null) refuse('invalid-comment');
+	if (box.autoSize !== undefined && typeof box.autoSize !== 'boolean') refuse('invalid-comment');
 	if (author !== undefined && (typeof author !== 'string' || author.length > 54))
 		refuse('invalid-comment');
 	if (visible !== undefined && typeof visible !== 'boolean') refuse('invalid-comment');
-	return { text: text.replace(/\r\n?/g, '\n'), author, visible };
+	return {
+		...(parts
+			? { parts: parts.map((part) => ({ ...part, text: part.text.replace(/\r\n?/g, '\n') })) }
+			: {}),
+		...(author === undefined ? {} : { author }),
+		...(visible === undefined ? {} : { visible }),
+		box,
+	};
+}
+
+/** Text and font runs over a base font. */
+function textRuns(
+	editor: XlsWorkbookEditor,
+	base: number,
+	parts: CommentText,
+): { text: string; runs: XlsTextRun[] } {
+	let text = '';
+	const runs: XlsTextRun[] = [];
+	for (const part of parts) {
+		const font = part.font ? editor.styles.font(base, part.font).index : base;
+		if (part.text && runs.at(-1)?.font !== font) runs.push({ start: text.length, font });
+		text += part.text;
+	}
+	if (!runs.length) runs.push({ start: 0, font: base });
+	return { text, runs };
+}
+
+/** Put the alignment of a box into the head of its `TXO`. */
+function align(head: Uint8Array, { horizontal, vertical }: XlsCommentBoxInput): Uint8Array {
+	const data = head.slice();
+	const view = viewOf(data);
+	let flags = view.getUint16(0, true);
+	const put = (names: readonly (string | undefined)[], name: string | undefined, shift: number) => {
+		if (name === undefined) return;
+		const at = names.indexOf(name);
+		if (at < 0) refuse('invalid-comment');
+		flags = (flags & ~(7 << shift)) | ((at + 1) << shift);
+	};
+	put(XLS_TEXT_ALIGNMENTS.horizontal, horizontal, 1);
+	put(XLS_TEXT_ALIGNMENTS.vertical, vertical, 4);
+	view.setUint16(0, flags, true);
+	return data;
+}
+
+/** `OfficeArtCOLORREF` of a fill. */
+function shapeColor(color: XlsColorInput): number {
+	if (typeof color.rgb === 'string' && /^[0-9a-f]{6}$/i.test(color.rgb)) {
+		const rgb = parseInt(color.rgb, 16);
+		return ((rgb & 0xff) << 16) | (rgb & 0xff00) | (rgb >>> 16);
+	}
+	const { index } = color;
+	if (index === undefined || !Number.isInteger(index) || index < 8 || index > 81)
+		refuse('comment-colour-not-supported');
+	return 0x08000000 | index;
+}
+
+/** Shape property values: `[id, bits to set, bits to clear first]`. */
+type ShapeChange = [number, number, number][];
+
+function boxProperties({ fill, autoSize }: XlsCommentBoxInput, visible?: boolean): ShapeChange {
+	const out: ShapeChange = [];
+	if (autoSize !== undefined) out.push([0x00bf, 0x00020000 | (autoSize ? 2 : 0), 2]);
+	if (fill) out.push([0x0181, shapeColor(fill), 0xffffffff]);
+	if (visible !== undefined) out.push([0x03bf, 0x00020000 | (visible ? 0 : 2), 2]);
+	return out;
+}
+
+const PLACEMENT_KEYS = ['row', 'col', 'offsetX', 'offsetY', 'width', 'height', 'to', 'placement'] as const;
+const places = (box: XlsCommentBoxInput): boolean =>
+	PLACEMENT_KEYS.some((key) => box[key] !== undefined);
+
+function placeBox(
+	editor: XlsWorkbookEditor,
+	tab: number,
+	{ fill, horizontal, vertical, autoSize, ...place }: XlsCommentBoxInput,
+	current: XlsAnchor,
+): XlsAnchor {
+	const grid = new SheetGrid(editor.stream.globals, editor.sheet(tab).records);
+	const anchor = grid.place(place, current, { width: 0, height: 0 });
+	const { width, height } = grid.bounds(anchor);
+	if (!(width > 0 && height > 0)) refuse('invalid-placement');
+	return anchor;
 }
 
 /** Create the comment of a cell or change the existing one, keeping its shape and font. */
@@ -381,11 +511,11 @@ export function setComment(
 	input: XlsCommentInput,
 ): void {
 	checkCell(row, col);
-	const { text, author, visible } = check(input);
+	const comment = check(input);
 	const drawing = new Drawing(editor, tab);
 	const note = findNote(editor, tab, row, col);
-	if (note) changeComment(drawing, note, text, author, visible);
-	else addComment(editor, tab, drawing, row, col, { text, author, visible });
+	if (note) changeComment(editor, tab, drawing, note, comment);
+	else addComment(editor, tab, drawing, row, col, comment);
 }
 
 function objectIndex(drawing: Drawing, id: number): number {
@@ -405,11 +535,11 @@ function textIndex(drawing: Drawing, object: number): number {
 }
 
 function changeComment(
+	editor: XlsWorkbookEditor,
+	tab: number,
 	drawing: Drawing,
 	note: Note,
-	text: string,
-	author: string | undefined,
-	visible: boolean | undefined,
+	{ parts, author, visible, box }: CheckedComment,
 ): void {
 	const { records } = drawing;
 	const object = objectIndex(drawing, note.id);
@@ -417,10 +547,15 @@ function changeComment(
 	const old = records[at]!;
 	const span = recordSpan(records, at);
 	if (old.data.length < 14) refuse('malformed-records');
-	const hasRuns = viewOf(old.data).getUint16(12, true) >= 8 && span > 2;
-	const runs = hasRuns ? records[at + span - 1]!.data : undefined;
-	const font = runs && runs.length >= 4 ? viewOf(runs).getUint16(2, true) : 0;
-	records.splice(at, span, ...textRecords(old.data, text, font));
+	const head = align(old.data, box);
+	if (parts) {
+		const continues = records.slice(at + 1, at + span).map((record) => record.data);
+		const format = parseTxoFormat({ opcode: TXO, offset: 0, data: old.data, continues });
+		// Back from the position in `fonts` to the stored index, which skips 4.
+		const font = format.richText?.[0]?.font ?? 0;
+		const { text, runs } = textRuns(editor, font >= 4 ? font + 1 : font, parts);
+		records.splice(at, span, ...textRecords(head, text, runs));
+	} else old.data = head;
 
 	const { data } = note.record;
 	const view = viewOf(data);
@@ -442,30 +577,70 @@ function changeComment(
 	// Hidden rows and columns are recorded in further flags.
 	viewOf(next).setUint16(4, (view.getUint16(4, true) & ~0x02) | (shown ? 0x02 : 0), true);
 	note.record.data = next;
-	if (visible !== undefined) showShape(drawing, object, visible);
+	const properties = boxProperties(box, visible);
+	const anchor = places(box)
+		? (current: XlsAnchor): XlsAnchor => placeBox(editor, tab, box, current)
+		: undefined;
+	if (properties.length || anchor) changeShape(drawing, object, properties, anchor);
 }
 
-/** Set the shape's own hidden property to match the `NOTE`. */
-function showShape(drawing: Drawing, object: number, visible: boolean): void {
+/** Change properties and position of the shape before an object. */
+function changeShape(
+	drawing: Drawing,
+	object: number,
+	changes: ShapeChange,
+	anchor: ((current: XlsAnchor) => XlsAnchor) | undefined,
+): void {
 	const part = partBefore(drawing, object);
-	const [start] = drawing.shapeAt(part.end);
-	const data = drawing.bytes.slice(part.start, part.end);
-	const view = viewOf(data);
-	for (let at = start + 8 - part.start; at >= 0 && at + 8 <= data.length; ) {
-		const size = view.getUint32(at + 4, true);
-		if (view.getUint16(at + 2, true) === 0xf00b) {
+	const [shape] = drawing.shapeAt(part.end);
+	if (shape < part.start) refuse('drawing-layout-not-supported');
+	const source = drawing.bytes.subarray(shape, part.end);
+	const view = viewOf(source);
+	const out = new ByteWriter().bytes(source.subarray(0, 8));
+	const pending = new Map(changes.map(([id, set, clear]) => [id, { set, clear }]));
+	let table = false;
+	let placed = !anchor;
+	for (let at = 8; at < source.length; ) {
+		const size = at + 8 <= source.length ? view.getUint32(at + 4, true) : Infinity;
+		const end = at + 8 + size;
+		const type = end <= source.length ? view.getUint16(at + 2, true) : 0;
+		if (!type) refuse('drawing-layout-not-supported');
+		const payload = source.subarray(at + 8, end);
+		if (type === 0xf00b && !table) {
+			table = true;
 			const count = view.getUint16(at, true) >>> 4;
-			for (let i = 0; i < count && at + 14 + i * 6 <= data.length; i++) {
-				const property = at + 8 + i * 6;
-				if (view.getUint16(property, true) !== 0x03bf) continue;
-				const value = view.getUint32(property + 2, true);
-				view.setUint32(property + 2, ((value & ~0x02) | 0x00020000 | (visible ? 0 : 2)) >>> 0, true);
-				drawing.replace(part.record, data);
-				return;
+			if (count * 6 > size) refuse('drawing-layout-not-supported');
+			const properties: [number, number][] = [];
+			for (let i = 0; i < count; i++)
+				properties.push([view.getUint16(at + 8 + i * 6, true), view.getUint32(at + 10 + i * 6, true)]);
+			for (const [id, { set, clear }] of pending) {
+				const found = properties.find((property) => property[0] === id);
+				if (found) found[1] = ((found[1] & ~clear) | set) >>> 0;
+				else {
+					// Properties are in order of their number, ahead of the data of long ones.
+					const next = properties.findIndex((property) => (property[0] & 0x3fff) > id);
+					properties.splice(next < 0 ? properties.length : next, 0, [id, set >>> 0]);
+				}
 			}
-		}
-		at += 8 + size;
+			const extra = payload.subarray(count * 6);
+			art(out, (properties.length << 4) | 3, type, properties.length * 6 + extra.length);
+			for (const [id, value] of properties) out.u16(id).u32(value);
+			out.bytes(extra);
+		} else if (type === 0xf010 && !placed) {
+			const current = readAnchor(payload);
+			if (!current || size !== 18) refuse('drawing-layout-not-supported');
+			out.bytes(source.subarray(at, at + 8)).bytes(writeAnchor(anchor!(current)));
+			placed = true;
+		} else out.bytes(source.subarray(at, end));
+		at = end;
 	}
+	if (!placed || (!table && changes.length)) refuse('drawing-layout-not-supported');
+	const next = out.done();
+	const delta = next.length - source.length;
+	viewOf(next).setUint32(4, view.getUint32(4, true) + delta, true);
+	const lead = drawing.bytes.subarray(part.start, shape);
+	drawing.replace(part.record, new ByteWriter().bytes(lead).bytes(next).done());
+	if (delta) drawing.grow(delta);
 }
 
 /** The `MSODRAWING` run that introduces an object. */
@@ -482,8 +657,9 @@ function addComment(
 	drawing: Drawing,
 	row: number,
 	col: number,
-	{ text, author = '', visible = false }: XlsCommentInput,
+	{ parts, author = '', visible = false, box }: CheckedComment,
 ): void {
+	if (!parts) refuse('invalid-comment');
 	const { records } = drawing;
 	const objects = editor.records(tab, OBJ).map((record) => {
 		if (record.data.length < 8) refuse('malformed-records');
@@ -503,7 +679,10 @@ function addComment(
 	const group = new DrawingGroup(editor);
 	const isNew = drawing.parts.length === 0;
 	const ids = group.allocate(isNew ? undefined : drawing.id);
-	const shape = noteShape(ids.shape, row, col, visible);
+	const usual = usualAnchor(row, col);
+	const anchor = places(box) ? placeBox(editor, tab, box, usual) : usual;
+	const properties = boxProperties(box);
+	const shape = noteShape(ids.shape, anchor, visible);
 	const size = shape.length + 8;
 	const at = drawing.end();
 	let lead = shape;
@@ -534,19 +713,24 @@ function addComment(
 		.u32(0)
 		.done();
 	const textBox = art(new ByteWriter(), 0, 0xf00d, 0).done();
-	const head = new ByteWriter().u16(0x0212).bytes(new Uint8Array(16)).done();
+	const head = align(new ByteWriter().u16(0x0212).bytes(new Uint8Array(16)).done(), box);
+	const { text, runs } = textRuns(editor, font, parts);
 	records.splice(
 		at,
 		0,
 		rec(MSODRAWING, lead),
 		rec(OBJ, object),
 		rec(MSODRAWING, textBox),
-		...textRecords(head, text, font),
+		...textRecords(head, text, runs),
 	);
 	const notes = editor.records(tab, NOTE);
 	const after = notes.length ? records.indexOf(notes.at(-1)!) + 1 : new Drawing(editor, tab).end();
 	records.splice(after, 0, rec(NOTE, noteRecord(row, col, visible, id, author)));
 	group.write();
+	if (properties.length) {
+		const next = new Drawing(editor, tab);
+		changeShape(next, objectIndex(next, id), properties, undefined);
+	}
 }
 
 /** Remove the comment of a cell with its shape. */

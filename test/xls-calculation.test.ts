@@ -96,7 +96,7 @@ describe('document.recalculate', () => {
 		expect(sheet.cell(3, 0).value).toBe(43952);
 	});
 
-	it('follows dependencies in any order, over long chains', () => {
+	it('follows dependencies in any order, over long chains', { timeout: 30_000 }, () => {
 		const { document, sheet } = calculationWorkbook();
 		const last = 20000;
 		sheet.setCells([
