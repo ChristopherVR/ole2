@@ -1274,7 +1274,7 @@ export const docHandles = {
 			const done = updateFields(src, options, only?.(src));
 			({ updates } = done);
 			return done.outcome;
-		});
+		}, {}, true); // results are worked out again at any time, so they are not tracked
 		return Object.freeze(updates);
 	},
 	variables: (e: DocEditor): readonly DocVariable[] => e.read((src) => Object.freeze(readVariables(src))),

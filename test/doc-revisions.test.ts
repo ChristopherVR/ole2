@@ -198,4 +198,36 @@ describe('recording changes', () => {
 		back.trackChanges = false;
 		expect(back.trackChanges).toBe(false);
 	});
+
+	// Word 16 accepts and rejects the same files with the same result.
+	it.each([['*', true], ['ab', true], [undefined, true], ['*', false], [undefined, false]])('settles a note with the mark %s that was added (%s) or deleted', (mark, added) => {
+		const make = () => {
+			const doc = createDoc();
+			doc.paragraphs[0]!.text = 'Hello world text\nSecond';
+			if (!added) doc.addFootnote(8, 'note', mark);
+			doc.recordChanges = { author: 'Reviewer' };
+			if (added) doc.addFootnote(8, 'note', mark);
+			else doc.footnotes[0]!.remove();
+			return doc;
+		};
+		for (const accept of [true, false]) {
+			const doc = make();
+			expect(doc.revisions.map((r) => r.type)).toContain(added ? 'insert' : 'delete');
+			if (accept) doc.acceptAllRevisions();
+			else doc.rejectAllRevisions();
+			expect([doc.footnotes.length, doc.revisions.length]).toStrictEqual([accept === added ? 1 : 0, 0]);
+			expect(doc.paragraphs[0]!.text).toBe(`Hello wo${accept === added ? mark ?? '\u0002' : ''}rld text`);
+			expect(readDocModel(doc.serialize())!.warnings).toStrictEqual([]);
+		}
+	});
+
+	it('deletes several rows of a table at once', () => {
+		const doc = createDoc();
+		doc.paragraphs[0]!.insertTableBefore({ rows: 4, columns: 2, texts: [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g', 'h']] });
+		doc.recordChanges = { author: 'Reviewer' };
+		doc.tables[0]!.rows[0]!.remove();
+		doc.tables[0]!.rows[1]!.remove();
+		doc.acceptAllRevisions();
+		expect(doc.tables[0]!.rows.map((r) => r.cells.map((c) => c.text))).toStrictEqual([['e', 'f'], ['g', 'h']]);
+	});
 });

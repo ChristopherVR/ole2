@@ -65,6 +65,25 @@ describe('field results', () => {
 		expect(updates[4]!.cpBegin).toBe(back.fields[4]!.details.cpBegin);
 	});
 
+	it('takes the result of a field inside an instruction, and never records results as changes', () => {
+		const d = withFields('12', ['SEQ A']);
+		d.addField(d.paragraphs[1]!.cpStart, 'IF  = "2" "yes" "no"', 'old');
+		d.addField(d.fields[0]!.details.cpBegin + 5, '= 1 + 1');
+		d.recordChanges = { author: 'Reviewer' };
+		expect(d.updateFields().map((u) => [u.instruction.slice(0, 3), u.result])).toEqual([['IF ', 'yes'], ['= 1', '2'], ['SEQ', '1']]);
+		expect(d.fields.map((f) => f.result)).toEqual(['yes', '2', '1']);
+		expect(d.revisions).toEqual([]);
+	});
+
+	it('keeps a result that a note or comment stands in', () => {
+		const d = createDoc();
+		d.paragraphs[0]!.text = 'x';
+		d.addField(1, '= 1 + 1', 'old');
+		d.addFootnote(d.fields[0]!.details.cpSeparator! + 2, 'note', '*');
+		expect(d.updateFields()[0]).toMatchObject({ status: 'skipped', reason: 'result-holds-references' });
+		expect(d.footnotes).toHaveLength(1);
+	});
+
 	it('updates one field or some kinds only', () => {
 		const d = withFields('12', ['SEQ A', 'SEQ A', '= 1 + 1']);
 		expect(d.fields[1]!.update()).toMatchObject({ status: 'updated', result: '2' });

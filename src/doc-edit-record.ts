@@ -368,8 +368,9 @@ export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocCha
 	const gone = (['footnotes', 'endnotes'] as const).filter((key) => (items[key] ?? 0) < 0);
 	const steps: ((s: EditSource) => EditOutcome)[] = [(s) => recordFormats(src, next, all, stamp, 'old', s), names];
 	for (const h of [...hunks].reverse()) {
+		// The last note also takes the closing marks after its story along.
 		// The text of a deleted note goes when the deletion of its mark is accepted.
-		if (gone.some((story) => h.from >= src.ctx.extents[story].start && h.to <= src.ctx.extents[story].start + src.ctx.extents[story].length)) continue;
+		if (gone.some((story) => h.from >= src.ctx.extents[story].start && h.from < src.ctx.extents[story].start + src.ctx.extents[story].length)) continue;
 		const breaks = (items.sections ?? 0) < 0 && src.ctx.text.slice(h.from, h.to) === '\u000c';
 		const text = breaks ? '' : next.ctx.text.slice(h.newFrom, h.newTo);
 		if (SPECIAL.test(text)) refuse('change-cannot-be-recorded');

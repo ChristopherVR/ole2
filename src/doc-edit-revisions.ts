@@ -13,7 +13,7 @@ import { refuse } from './doc-edit-error.js';
 import { flag } from './doc-edit-format.js';
 import { unlinkField } from './doc-edit-fields.js';
 import { editRowMark, editSepx } from './doc-edit-layout.js';
-import { removeNote } from './doc-edit-notes.js';
+import { customMark, removeNote } from './doc-edit-notes.js';
 import { checkRemoval, depth, replaceText, storyAt, tableRole } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { concatBytes, filterPrls, joinPrls, splitPrls } from './doc-edit-prl.js';
@@ -248,6 +248,11 @@ export const withoutMarks = (marks: ReadonlySet<number>) => (grpprl: Uint8Array)
  * cannot go, such as the end of a cell or of a note, stays without its mark.
  */
 export function removeMarked(src: EditSource, start: number, end: number, marks: ReadonlySet<number>): EditOutcome {
+	const typed = typedNotes(src, start, end);
+	if (typed.length) {
+		const size = typed.reduce((n, x) => n + x.size, 0);
+		return chain(src, [...typed.map((x) => x.remove), ...(end - size > start ? [(s: EditSource) => removeMarked(s, start, end - size, marks)] : [])]);
+	}
 	const steps: Edit[] = [];
 	const { structure } = src;
 	const keep = (cp: number) => steps.push((s) => rewriteFormatting(s, cp, cp + 1, withoutMarks(marks)));
@@ -269,7 +274,12 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 				steps.push((s) => new TableEditor(s, table).remove());
 				at = from;
 			} else {
-				steps.push((s) => new TableEditor(s, table).deleteRow(row.row));
+				const n = table.rows.indexOf(row.row);
+				// Rows below may be gone by now.
+				steps.push((s) => {
+					const now = allTables(s.structure.tables).find((t) => t.story === table.story && t.level === table.level && t.start === table.start) ?? refuse('stale-table');
+					return new TableEditor(s, now).deleteRow(now.rows[n]!);
+				});
 				at = row.start;
 			}
 			continue;
@@ -334,6 +344,14 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 		at = from;
 	}
 	return chain(src, steps);
+}
+
+/** Notes with a typed mark inside the range, the last one first. Their marks look like any other text. */
+function typedNotes(src: EditSource, start: number, end: number): { size: number; remove: Edit }[] {
+	return (['footnotes', 'endnotes'] as const).flatMap((kind) => src.structure[kind].flatMap((n, i) => {
+		const size = n.refCp >= start && n.refCp < end ? customMark(src, kind, i)?.length ?? 0 : 0;
+		return size && n.refCp + size <= end ? [{ size, at: n.refCp, remove: (s: EditSource) => removeNote(s, kind, i) }] : [];
+	})).sort((a, b) => b.at - a.at);
 }
 
 /** Whether every character in the range has the mark that `marks` starts with. */
@@ -404,6 +422,8 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
 	const all = listRevisions(src);
 	const removes = (r: DocRevision) => r.type === (accept ? 'delete' : 'insert');
+	const typed = all.filter(removes).flatMap((r) => (r.story === 'main' ? typedNotes(src, r.cpStart, r.cpEnd) : []));
+	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept)]);
 	const chosen = (types: readonly DocRevisionType[]) => {
 		const ranges = all.filter((r) => types.includes(r.type));
 		return ranges.length === 0 ? undefined : (from: number, to: number) => ranges.some((r) => r.cpStart < to && r.cpEnd > from);

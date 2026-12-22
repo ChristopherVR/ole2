@@ -147,12 +147,15 @@ class Updater {
 	readonly #sequences = new Map<string, number>();
 	readonly #headings: { cp: number; level: number }[] = [];
 	#properties: OleDocumentPropertyValues | undefined;
+	readonly #references: readonly number[];
 
 	constructor(src: EditSource, options: DocUpdateFieldOptions) {
 		this.#src = src;
 		this.#options = options;
 		this.#now = options.now ?? new Date();
 		this.#byStart = [...src.fields].sort((a, b) => a.cpBegin - b.cpBegin);
+		const { footnotes, endnotes, comments } = src.structure;
+		this.#references = [...footnotes, ...endnotes, ...comments].map((n) => n.refCp);
 		const { start, length } = src.ctx.extents.main;
 		if (src.fields.some((f) => /^\s*SEQ\b.*\\s/iu.test(f.instruction))) {
 			for (const p of src.paragraphs) {
@@ -390,6 +393,9 @@ class Updater {
 		if (/[\u0000-\u0008\u000c\u000e-\u001d]/u.test(text)) skip('unsupported-content');
 		// An empty result is stored without its separator; the field is written anew to hold one.
 		if (text && f.cpSeparator === undefined && this.#byStart.some((x) => x.cpBegin > f.cpBegin && x.cpEnd < f.cpEnd)) skip('field-without-result');
+		// Notes, comments and drawings anchored in the old result would be lost with it.
+		const from = f.cpSeparator ?? f.cpEnd, old = this.#src.ctx.text.slice(from + 1, f.cpEnd);
+		if (text !== old && (/[\u0002\u0005\u0007\u0008\u000c]/u.test(old) || this.#references.some((cp) => cp > from && cp < f.cpEnd))) skip('result-holds-references');
 		return text.length > MAX_RESULT ? skip('result-too-long') : text;
 	}
 
@@ -452,7 +458,8 @@ export function updateFields(src: EditSource, options: DocUpdateFieldOptions, on
 function store(src: EditSource, updates: readonly (DocFieldUpdate & { readonly field: DocField })[]): EditOutcome {
 	const steps: ((s: EditSource) => EditOutcome)[] = [];
 	let batch: { story: string; splices: Splice[] } | undefined;
-	for (const { field, result } of [...updates].reverse()) {
+	// By the place of the result: that of a field inside an instruction comes before the one of the field around it.
+	for (const { field, result } of [...updates].sort((a, b) => b.field.cpEnd - a.field.cpEnd)) {
 		if (field.cpSeparator === undefined) {
 			batch = undefined;
 			steps.push((s) => replaceText(s, field.cpBegin, field.cpEnd + 1, ''), (s) => insertField(s, field.cpBegin, src.ctx.text.slice(field.cpBegin + 1, field.cpEnd), result, {}));
