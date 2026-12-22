@@ -33,9 +33,11 @@ import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillCh
 import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
 import { groupShapes, restack, stackIndex, ungroupShape } from './ppt/edit/shape-arrange.js';
-import { addConnector, addPicture, addPreset, addTextBox, adjustmentProps, readAdjustments, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
-import { presetName } from './ppt/edit/shape-presets.js';
-import { anchorForFrame, findShape, shapeIdOf, FSP, placementOf, rotationOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
+import { addConnector, addFreeform, sitePositions, addPicture, addPreset, addTextBox, adjustmentProps, readAdjustments, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
+import { isFreeform, readPath, writePath, type PptPathCommand } from './ppt/edit/geometry.js';
+import { addWordArt, readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from './ppt/edit/word-art.js';
+import { presetName, presetType } from './ppt/edit/shape-presets.js';
+import { anchorForFrame, findShape, fspOf, ownFrame, shapeIdOf, storedFrame, FSP, placementOf, rotationOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
 import { addSlide, createNotes, deleteSlide, duplicateSlide, masterIdOf, moveSlide, readSlideSize, setSlideSize } from './ppt/edit/slide-structure.js';
 import { addTextBody, formatCharacters, formatParagraphs, locateText, shapeTextRef, sheetScheme, TEXT_MIRROR, TextFormats, type CharacterFormats, type ParagraphRecord, type TextRef, type TextTarget } from './ppt/edit/text-access.js';
 import { PptEditRefusal, checkText, refuse, type PptField, type PptTextField, type TextBody, type TextReplaceOptions } from './ppt/edit/text-body.js';
@@ -47,6 +49,8 @@ export type { PptGradient, PptGradientChange, PptGradientShape, PptGradientStop,
 export type { PptConnectorEnd, PptConnectorKind, PptCrop } from './ppt/edit/shape-insert.js';
 /** Names accepted by `slide.addShape`. */
 export { presetNames as pptPresetShapes } from './ppt/edit/shape-presets.js';
+export type { PptPathCommand } from './ppt/edit/geometry.js';
+export { pptWordArtStyles, type PptWordArt, type PptWordArtAlignment, type PptWordArtChange } from './ppt/edit/word-art.js';
 export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowAction, PptTextLink } from './ppt/edit/links.js';
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
 export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-footer.js';
@@ -293,6 +297,17 @@ export interface PptShapeOptions extends PptNewShapeFormat {
 	readonly fill?: PptFillChange;
 	readonly adjustments?: readonly (number | undefined)[];
 }
+export interface PptFreeformOptions extends PptNewShapeFormat {
+	/** Outline in slide master units; the shape is as large as its points and curves. */
+	readonly path: readonly PptPathCommand[];
+	/** Closed outlines are filled unless this says otherwise. */
+	readonly fill?: PptFillChange;
+}
+export interface PptWordArtOptions extends PptNewShapeFormat, PptWordArtChange {
+	readonly text: string;
+	readonly bounds: PptShapeBounds;
+	readonly fill?: PptFillChange;
+}
 export interface PptPictureOptions {
 	/** PNG, JPEG, BMP, EMF or placeable WMF file. */
 	readonly data: Uint8Array;
@@ -403,6 +418,26 @@ export class PptSlide {
 			}
 			return id;
 		}, { bounds, text, name });
+	}
+	/** Add a shape with an outline of straight lines and curves. */
+	addFreeform(options: PptFreeformOptions): PptShape {
+		const { path, name, fill, line } = options;
+		return this.#live().add(session => {
+			const { id, shape } = addFreeform(session, this.persistId, path, name);
+			if (fill) writeFill(session, shape, fill);
+			if (line) writeLine(shape, line);
+			return id;
+		}, { ...(name === undefined ? {} : { name }) });
+	}
+	/** Add WordArt: letters that fill the frame along one of the outlines in `pptWordArtStyles()`. */
+	addWordArt(options: PptWordArtOptions): PptShape {
+		const { bounds: { x, y, width, height }, name, fill, line, ...change } = options, bounds = { x, y, width, height };
+		return this.#live().add(session => {
+			const { id, shape } = addWordArt(session, this.persistId, bounds, change, name);
+			if (fill) writeFill(session, shape, fill);
+			if (line) writeLine(shape, line);
+			return id;
+		}, { bounds, ...(name === undefined ? {} : { name }) });
 	}
 	/** Insert a picture. Its size is taken from `bounds`, not from the image. */
 	addPicture(options: PptPictureOptions): PptShape {
@@ -711,6 +746,29 @@ export class PptShape {
 			setProps(found.shape, new Map([...Array.from({ length: 10 }, (_, i) => [PROP.adjustment + i, undefined] as const), ...adjustmentProps(values)]));
 		});
 	}
+	/** Slide positions of the connection sites, in the order that `addConnector` numbers them; undefined when they are not known. */
+	get connectionSites(): readonly { readonly x: number; readonly y: number }[] | undefined {
+		return this.#live().view(found => { const sites = sitePositions(found); return sites && Object.freeze(sites.map(site => Object.freeze(site))); });
+	}
+	/** Outline of a freeform in the coordinates of `bounds`, before turning and flipping.
+	 * Undefined for other shapes and for outlines with arcs or computed points. */
+	get path(): readonly PptPathCommand[] | undefined { return this.#live().view(found => { const frame = ownFrame(found.shape); return frame && readPath(found.shape, frame); }); }
+	/** Replace the outline of a freeform, or turn a preset shape into one. The shape gets the size of the new outline. */
+	setPath(path: readonly PptPathCommand[]): void {
+		this.#live().edit('Shape', found => {
+			const fsp = fspOf(found.shape), preset = presetName(fsp.instance);
+			keepTable(found, 'reshaped');
+			if (shapeFlags(found.shape) & (FSP.group | FSP.connector | FSP.ole) || (!isFreeform(found.shape) && (!preset || presetType(preset) === undefined))) refuse('Only freeforms and preset shapes can take a new outline');
+			if (fsp.instance) setProps(found.shape, new Map(Array.from({ length: 10 }, (_, i) => [PROP.adjustment + i, undefined] as const)));
+			fsp.instance = 0;
+			const bounds = writePath(found.shape, path);
+			writeAnchor(found.shape, storedFrame(found.shape, bounds), found.groups.length > 0);
+		});
+	}
+	/** Text, font and outline of WordArt; undefined for other shapes. */
+	get wordArt(): PptWordArt | undefined { return this.#live().view(found => readWordArt(found.shape)); }
+	/** Values that are left out stay as they are. */
+	setWordArt(change: PptWordArtChange): void { this.#live().edit('Shape', found => { if (!readWordArt(found.shape)) refuse('Shape is not WordArt'); writeWordArt(found.shape, { ...change }); }); }
 	/** Embedded or linked object, sound or movie that the shape shows. */
 	get object(): PptObject | undefined { return this.#live().object(this); }
 	/** The chart of an embedded Excel or Microsoft Graph chart; undefined for other shapes. */

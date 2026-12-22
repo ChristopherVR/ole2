@@ -212,63 +212,64 @@ export interface Placement {
 }
 const tidy = (value: number): number => Math.round(value * 1000) / 1000;
 
+/** A group's frame on the slide with the coordinate space of its members. */
+interface GroupPlace extends Placement {
+	space: Rect;
+}
+/** Resolve the enclosing groups, outermost first, to the innermost one. */
+function groupPlace(groups: readonly PptNode[]): GroupPlace | undefined | null {
+	let parent: GroupPlace | null = null;
+	for (const group of [...groups].reverse()) {
+		const space = groupSpace(group);
+		const anchor = readAnchor(group);
+		if (!space || !anchor || !space.width || !space.height) return undefined;
+		parent = { ...placeIn(group, anchor, parent), space };
+	}
+	return parent;
+}
+/**
+ * Position of a shape in its group. PowerPoint stretches a turned shape or
+ * group along the shape's own sides, so an uneven group does not shear it.
+ */
+function placeIn(shape: PptNode, anchor: Rect, parent: GroupPlace | null): Placement {
+	const flags = shapeFlags(shape);
+	let [flipH, flipV] = [(flags & FSP.flipH) !== 0, (flags & FSP.flipV) !== 0];
+	let rotation = rotationOf(shape);
+	let rect = anchor;
+	if (parent) {
+		const { frame, space } = parent;
+		const sx = frame.width / space.width;
+		const sy = frame.height / space.height;
+		const [width, height] = [rect.width * sx, rect.height * sy];
+		let dx = (rect.x - space.x) * sx + width / 2 - frame.width / 2;
+		let dy = (rect.y - space.y) * sy + height / 2 - frame.height / 2;
+		if (parent.flipH) dx = -dx;
+		if (parent.flipV) dy = -dy;
+		if (parent.flipH !== parent.flipV) rotation = -rotation;
+		flipH = flipH !== parent.flipH;
+		flipV = flipV !== parent.flipV;
+		const angle = (parent.rotation * Math.PI) / 180;
+		rect = {
+			x: frame.x + frame.width / 2 + dx * Math.cos(angle) - dy * Math.sin(angle) - width / 2,
+			y: frame.y + frame.height / 2 + dx * Math.sin(angle) + dy * Math.cos(angle) - height / 2,
+			width,
+			height,
+		};
+		rotation += parent.rotation;
+	}
+	if (isSideways(storedRotation(shape))) rect = swapped(rect);
+	return { frame: rect, rotation: degrees(rotation), flipH, flipV };
+}
 /** Resolve a shape through its groups to slide coordinates. */
 export function placementOf(found: FoundShape, inherited?: Rect): Placement | undefined {
-	const own = readAnchor(found.shape) ?? inherited;
-	if (!own) return undefined;
-	let rect = own;
-	let rotation = rotationOf(found.shape);
-	const flags = shapeFlags(found.shape);
-	let flipH = (flags & FSP.flipH) !== 0;
-	let flipV = (flags & FSP.flipV) !== 0;
-	let turned = false;
-	for (const group of found.groups) {
-		const space = groupSpace(group);
-		const outer = readAnchor(group);
-		if (!space || !outer || !space.width || !space.height) return undefined;
-		const groupRotation = rotationOf(group);
-		const target = isSideways(storedRotation(group)) ? swapped(outer) : outer;
-		const sx = target.width / space.width;
-		const sy = target.height / space.height;
-		// Scaling a shape that an inner group already turned would shear it.
-		if (turned && Math.abs(sx / sy - 1) > 0.01) return undefined;
-		rect = {
-			x: target.x + (rect.x - space.x) * sx,
-			y: target.y + (rect.y - space.y) * sy,
-			width: rect.width * sx,
-			height: rect.height * sy,
-		};
-		const groupFlags = shapeFlags(group);
-		const mirrorH = (groupFlags & FSP.flipH) !== 0;
-		const mirrorV = (groupFlags & FSP.flipV) !== 0;
-		if (!mirrorH && !mirrorV && !groupRotation) continue;
-		const cx = target.x + target.width / 2;
-		const cy = target.y + target.height / 2;
-		let dx = rect.x + rect.width / 2 - cx;
-		let dy = rect.y + rect.height / 2 - cy;
-		if (mirrorH) dx = -dx;
-		if (mirrorV) dy = -dy;
-		if (mirrorH !== mirrorV) rotation = -rotation;
-		flipH = flipH !== mirrorH;
-		flipV = flipV !== mirrorV;
-		const angle = (groupRotation * Math.PI) / 180;
-		const px = dx * Math.cos(angle) - dy * Math.sin(angle);
-		const py = dx * Math.sin(angle) + dy * Math.cos(angle);
-		rect = { ...rect, x: cx + px - rect.width / 2, y: cy + py - rect.height / 2 };
-		rotation += groupRotation;
-		turned ||= groupRotation !== 0;
-	}
-	if (isSideways(storedRotation(found.shape))) rect = swapped(rect);
+	const anchor = readAnchor(found.shape) ?? inherited;
+	const parent = groupPlace(found.groups);
+	if (!anchor || parent === undefined) return undefined;
+	const { frame, rotation, ...flips } = placeIn(found.shape, anchor, parent);
 	return {
-		frame: {
-			x: tidy(rect.x),
-			y: tidy(rect.y),
-			width: tidy(rect.width),
-			height: tidy(rect.height),
-		},
-		rotation: tidy(degrees(rotation)),
-		flipH,
-		flipV,
+		frame: { x: tidy(frame.x), y: tidy(frame.y), width: tidy(frame.width), height: tidy(frame.height) },
+		rotation: tidy(rotation),
+		...flips,
 	};
 }
 
@@ -276,37 +277,28 @@ export function placementOf(found: FoundShape, inherited?: Rect): Placement | un
 export function anchorForFrame(found: FoundShape, frame: Rect): Rect {
 	if (![frame.x, frame.y, frame.width, frame.height].every(Number.isFinite))
 		refuse('Geometry must use finite numbers');
-	if (!placementOf(found, { x: 0, y: 0, width: 1, height: 1 }))
-		refuse('Shape has no exact position on the slide inside its groups; set bounds instead');
+	const parent = groupPlace(found.groups);
+	if (parent === undefined || (parent && !(parent.frame.width && parent.frame.height)))
+		refuse('Shape group has no usable coordinate space');
 	let rect = isSideways(storedRotation(found.shape)) ? swapped(frame) : { ...frame };
-	for (const group of [...found.groups].reverse()) {
-		const space = groupSpace(group);
-		const outer = readAnchor(group);
-		if (!space || !outer || !outer.width || !outer.height)
-			refuse('Shape group has no usable coordinate space');
-		const rotation = rotationOf(group);
-		const target = isSideways(storedRotation(group)) ? swapped(outer) : outer;
-		const flags = shapeFlags(group);
-		if (rotation || flags & (FSP.flipH | FSP.flipV)) {
-			// Undo the group's turn first, then its mirroring, around its centre.
-			const cx = target.x + target.width / 2;
-			const cy = target.y + target.height / 2;
-			const px = rect.x + rect.width / 2 - cx;
-			const py = rect.y + rect.height / 2 - cy;
-			const angle = (-rotation * Math.PI) / 180;
-			let dx = px * Math.cos(angle) - py * Math.sin(angle);
-			let dy = px * Math.sin(angle) + py * Math.cos(angle);
-			if (flags & FSP.flipH) dx = -dx;
-			if (flags & FSP.flipV) dy = -dy;
-			rect = { ...rect, x: cx + dx - rect.width / 2, y: cy + dy - rect.height / 2 };
-		}
-		const sx = space.width / target.width;
-		const sy = space.height / target.height;
+	if (parent) {
+		// Undo the group's turn first, then its mirroring, around its centre.
+		const { frame: outer, space } = parent;
+		const px = rect.x + rect.width / 2 - outer.x - outer.width / 2;
+		const py = rect.y + rect.height / 2 - outer.y - outer.height / 2;
+		const angle = (-parent.rotation * Math.PI) / 180;
+		let dx = px * Math.cos(angle) - py * Math.sin(angle);
+		let dy = px * Math.sin(angle) + py * Math.cos(angle);
+		if (parent.flipH) dx = -dx;
+		if (parent.flipV) dy = -dy;
+		const sx = space.width / outer.width;
+		const sy = space.height / outer.height;
+		const [width, height] = [rect.width * sx, rect.height * sy];
 		rect = {
-			x: space.x + (rect.x - target.x) * sx,
-			y: space.y + (rect.y - target.y) * sy,
-			width: rect.width * sx,
-			height: rect.height * sy,
+			x: space.x + (dx + outer.width / 2) * sx - width / 2,
+			y: space.y + (dy + outer.height / 2) * sy - height / 2,
+			width,
+			height,
 		};
 	}
 	return {
@@ -330,6 +322,11 @@ export function turnedExtent({ frame, rotation }: Placement): Rect {
 		width,
 		height,
 	};
+}
+/** Unrotated frame of a shape in the coordinate space of its anchor. */
+export function ownFrame(shape: PptNode): Rect | undefined {
+	const rect = readAnchor(shape);
+	return rect && isSideways(storedRotation(shape)) ? swapped(rect) : rect;
 }
 /** Stored anchor that shows a shape in the given frame, for its current rotation. */
 export function storedFrame(shape: PptNode, frame: Rect): Rect {

@@ -141,13 +141,13 @@ describe('PPT preset shapes and lines', () => {
 	it('refuses unknown presets, sites and line kinds atomically', () => {
 		const { document, slide } = canvas();
 		const shape = rect(slide, 'R', 0, 0);
-		const star = slide.addShape({ type: 'star5', bounds: box(0, 0) });
+		const arc = slide.addShape({ type: 'arc', bounds: box(0, 0), adjustments: [65536] });
 		const at = { x: 0, y: 0 };
 		expectRefusal(document, () => slide.addShape({ type: 'toString', bounds: box(0, 0) }), /Unknown preset/);
 		expectRefusal(document, () => slide.addShape({ type: 75, bounds: box(0, 0) }), /Unknown preset/);
 		expectRefusal(document, () => slide.addShape({ type: 'cube', bounds: box(0, 0), fill: { opacity: 7 } }), /Opacity/);
 		expectRefusal(document, () => slide.addConnector({ from: { shapeId: shape.shapeId, site: 4 }, to: at }), /no such connection site/);
-		expectRefusal(document, () => slide.addConnector({ from: { shapeId: star.shapeId, site: 0 }, to: at }), /unknown; use a position/);
+		expectRefusal(document, () => slide.addConnector({ from: { shapeId: arc.shapeId, site: 0 }, to: at }), /unknown; use a position/);
 		expectRefusal(document, () => slide.addConnector({ kind: 'line', from: { shapeId: shape.shapeId, site: 0 }, to: at }), /Only a connector/);
 		expectRefusal(document, () => slide.addConnector({ kind: 'zigzag' as never, from: at, to: at }), /Unknown line kind/);
 	});

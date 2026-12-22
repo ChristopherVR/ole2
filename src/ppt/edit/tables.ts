@@ -68,6 +68,23 @@ function edgesOf(values: number[]): number[] {
 const indexNear = (edges: readonly number[], value: number): number =>
 	edges.findIndex((edge) => Math.abs(edge - value) <= TOLERANCE);
 
+/** Shrink a cell to the part that another one leaves, if that is a rectangle. */
+function cutBack(cell: TableCell, front: TableCell): boolean {
+	const [bottom, right] = [cell.row + cell.rowSpan, cell.column + cell.columnSpan];
+	const [frontBottom, frontRight] = [front.row + front.rowSpan, front.column + front.columnSpan];
+	if (front.row <= cell.row && frontBottom >= bottom) {
+		if (front.column > cell.column && frontRight >= right) cell.columnSpan = front.column - cell.column;
+		else if (front.column <= cell.column && frontRight < right) [cell.column, cell.columnSpan] = [frontRight, right - frontRight];
+		else return false;
+	} else if (front.column <= cell.column && frontRight >= right) {
+		if (front.row > cell.row && frontBottom >= bottom) cell.rowSpan = front.row - cell.row;
+		else if (front.row <= cell.row && frontBottom < bottom) [cell.row, cell.rowSpan] = [frontBottom, bottom - frontBottom];
+		else return false;
+	} else return false;
+	return true;
+}
+
+/** Rows, columns and cells of a table. Grid squares without a cell shape are left out. */
 export function readTable({ shape, unit }: FoundShape): TableGrid {
 	const irregular = (): never => refuse('Table cells do not form a regular grid');
 	if (!isTable(shape)) refuse('Shape is not a table');
@@ -81,25 +98,32 @@ export function readTable({ shape, unit }: FoundShape): TableGrid {
 		if (!rect) return irregular();
 		(fspOf(member).instance === LINE ? lines : cells).push({ shape: member, rect });
 	}
-	const xs = edgesOf(cells.flatMap(({ rect }) => [rect.x, rect.x + rect.width]));
-	const ys = edgesOf(cells.flatMap(({ rect }) => [rect.y, rect.y + rect.height]));
+	// A line off the cell edges adds a row or column, as it does in PowerPoint.
+	const straight = lines.filter(({ rect }) => rect.width <= TOLERANCE || rect.height <= TOLERANCE);
+	const parts = [...cells, ...straight];
+	const xs = edgesOf(parts.flatMap(({ rect }) => [rect.x, rect.x + rect.width]));
+	const ys = edgesOf(parts.flatMap(({ rect }) => [rect.y, rect.y + rect.height]));
 	const rowCount = ys.length - 1;
 	const columnCount = xs.length - 1;
 	if (rowCount < 1 || columnCount < 1 || rowCount > 1000 || columnCount > 1000) return irregular();
 	const taken = new Map<number, TableCell>();
-	const placed = cells.map(({ shape: cell, rect }): TableCell => {
+	const placed: TableCell[] = [];
+	for (const { shape: cell, rect } of cells) {
 		const [left, right] = [rect.x, rect.x + rect.width].map((value) => indexNear(xs, value));
 		const [top, bottom] = [rect.y, rect.y + rect.height].map((value) => indexNear(ys, value));
 		if (left! < 0 || top! < 0 || right! <= left! || bottom! <= top!) return irregular();
-		const result = { shape: cell, row: top!, column: left!, rowSpan: bottom! - top!, columnSpan: right! - left!, diagonals: [] };
+		const result: TableCell = { shape: cell, row: top!, column: left!, rowSpan: bottom! - top!, columnSpan: right! - left!, diagonals: [] };
+		const covered = new Set<TableCell>();
 		for (let r = top!; r < bottom!; r++)
 			for (let c = left!; c < right!; c++) {
-				if (taken.has(r * columnCount + c)) return irregular();
+				const other = taken.get(r * columnCount + c);
+				if (other) covered.add(other);
 				taken.set(r * columnCount + c, result);
 			}
-		return result;
-	});
-	if (taken.size !== rowCount * columnCount) return irregular();
+		// The cell in front hides part of the one behind it.
+		for (const other of covered) if (!cutBack(other, result)) return irregular();
+		placed.push(result);
+	}
 	const across: Edge[][] = ys.map(() => new Array<Edge>(columnCount).fill(undefined));
 	const down: Edge[][] = xs.map(() => new Array<Edge>(rowCount).fill(undefined));
 	for (const { shape: line, rect } of lines) {
@@ -220,7 +244,9 @@ export function editTable(session: EditSession, sheetId: number, shapeId: number
 	session.releaseMirrors(found, 'Table has an OOXML metroBlob mirror');
 	for (const member of allShapes(found.unit))
 		if (member !== found.shape) session.releaseMirrors({ ...found, shape: member, groups: [found.shape] }, 'Table has an OOXML metroBlob mirror');
-	change(grid, new GridEditor(session, sheet, grid));
+	const edit = new GridEditor(session, sheet, grid);
+	edit.fillGaps();
+	change(grid, edit);
 	writeGrid(session, sheetId, found, grid);
 }
 
@@ -259,6 +285,13 @@ export class GridEditor {
 		if (!Number.isInteger(row) || !Number.isInteger(column) || row < 0 || column < 0 || row >= rows.length || column >= columns.length)
 			refuse('Table has no such cell');
 		return cells.find((cell) => cell.row <= row && row < cell.row + cell.rowSpan && cell.column <= column && column < cell.column + cell.columnSpan)!;
+	}
+	/** Add the cells that the file leaves out, as PowerPoint does when it opens it. */
+	fillGaps(): void {
+		const { rows, columns, cells } = this.#grid;
+		const taken = new Set(cells.flatMap((cell) => Array.from({ length: cell.rowSpan * cell.columnSpan }, (_, i) => (cell.row + Math.floor(i / cell.columnSpan)) * columns.length + cell.column + (i % cell.columnSpan))));
+		for (let i = 0; i < rows.length * columns.length; i++)
+			if (!taken.has(i)) cells.push({ shape: newCell(this.#session, this.#sheet, ''), row: Math.floor(i / columns.length), column: i % columns.length, rowSpan: 1, columnSpan: 1, diagonals: [] });
 	}
 	/** An empty cell with the look of another one. */
 	#copy(cell: TableCell): PptNode {
@@ -432,6 +465,17 @@ function member(type: number, props: ReadonlyArray<readonly [number, number]>): 
 	setProps(shape, new Map(props));
 	return shape;
 }
+function newCell(session: EditSession, sheet: PptNode, text: string): PptNode {
+	const cell = member(RECTANGLE, [
+		[PROP.textFlags, 0x60000],
+		[PROP.fillFlags, 0x100000],
+		[PROP.lineFlags, 0x80000],
+	]);
+	const id = newShapeId(session.editDocument(), sheet);
+	patched(fspOf(cell), (view) => view.setUint32(0, id, true));
+	addTextRecords(cell, text);
+	return cell;
+}
 const newBorder = (): PptNode =>
 	member(LINE, [
 		[PROP.fillFlags, 0x100000],
@@ -474,15 +518,7 @@ export function addTable(session: EditSession, sheetId: number, { bounds, rows, 
 			const text = texts[row]?.[column] ?? '';
 			if (typeof text !== 'string') refuse('Table texts must be strings');
 			checkText(text);
-			const cell = member(RECTANGLE, [
-				[PROP.textFlags, 0x60000],
-				[PROP.fillFlags, 0x100000],
-				[PROP.lineFlags, 0x80000],
-			]);
-			const cellId = newShapeId(document, sheet);
-			patched(fspOf(cell), (view) => view.setUint32(0, cellId, true));
-			addTextRecords(cell, text);
-			cells.push({ shape: cell, row, column, rowSpan: 1, columnSpan: 1, diagonals: [] });
+			cells.push({ shape: newCell(session, sheet, text), row, column, rowSpan: 1, columnSpan: 1, diagonals: [] });
 		}
 	const border = newBorder();
 	const unit = container(OA.SpgrContainer, [shape]);

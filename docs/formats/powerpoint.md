@@ -62,7 +62,7 @@ grid.cell(0, 0)!.setBorder('bottom', { widthPoints: 2 });
 grid.mergeCells(2, 1, 2, 2);
 ```
 
-`shape.table` is set for a group that PowerPoint shows as a table. It lists `cells`, `rowHeights` and `columnWidths`, and can insert, delete and resize rows and columns, merge and unmerge cells, and change borders. `cell.shape` is the cell's own shape, so all text, link and fill methods apply. Use `shape.delete()` to remove the table.
+`shape.table` is set for a group that PowerPoint shows as a table. It lists `cells`, `rowHeights` and `columnWidths`, and can insert, delete and resize rows and columns, merge and unmerge cells, and change borders. `cell.shape` is the cell's own shape, so all text, link and fill methods apply. Use `shape.delete()` to remove the table. Where the file leaves out a cell, `cell(row, column)` is undefined until an edit of the table adds it.
 
 ## Formatting
 
@@ -103,10 +103,20 @@ slide.addConnector({
 slide.addPicture({ data: pngBytes, bounds: { x: 320, y: 1400, width: 1280, height: 720 }, crop: { left: 0.1 }, description: 'Site photo' });
 const pair = slide.group([start, end], 'Flow');
 pair.rotation = 15;
+const flag = slide.addFreeform({ path: [
+  { type: 'move', x: 3600, y: 1400 },
+  { type: 'curve', x1: 4000, y1: 1200, x2: 4400, y2: 1600, x: 4800, y: 1400 },
+  { type: 'line', x: 4800, y: 2100 },
+  { type: 'close' },
+] });
+flag.setPath(flag.path!.map((command) => (command.type === 'line' ? { ...command, y: 2400 } : command)));
+slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: { x: 1800, y: 2800, width: 2400, height: 800 } });
 ```
 
 - `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, BMP, EMF, placeable WMF) and `slide.addConnector`.
-- Connection sites count counterclockwise from the top: four on rectangles, diamonds, text boxes and pictures, eight on ellipses. Give a position for other shapes.
+- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. Outlines with arcs or computed points read as undefined.
+- `slide.addWordArt` takes a style from `pptWordArtStyles()`; `shape.wordArt` and `shape.setWordArt(change)` cover text, style, font, size, bold, italic, alignment and letter spacing. WordArt of PowerPoint 2007 and later is ordinary text with effects and is not listed here.
+- `shape.connectionSites` lists where connectors can be attached, in the order of the `site` numbers. On most shapes they count counterclockwise from the top. They follow the adjustments of the shape; a few adjusted shapes, such as arcs, need a position instead.
 - `slide.group(shapes, name)` and `group.ungroup()` keep every member where it is on the slide.
 - `shape.crop` and `shape.setCrop(change)` give the fraction of the image cut from each side.
 
@@ -215,7 +225,6 @@ console.log(chart!.type, chart!.title, chart!.series[0]!.values.cache); // colum
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
 - Slides with linked OLE objects or ActiveX controls cannot be duplicated.
-- `absoluteBounds` is unavailable where a group stretches an already turned group unevenly, since that shape is sheared.
 - Pictures of charts are simplified, and those of surface charts are not redrawn. VBA is preserved but not modelled.
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.

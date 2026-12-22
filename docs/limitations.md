@@ -63,12 +63,11 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused unless the caller opts in with `ooxmlMirror: 'discard'` or `shape.discardOoxmlMirror()`, which drops the copy and with it anything only OOXML can express.
 - An edit is an incremental save, so replaced or deleted content stays in the file until `document.compact()`.
 - Replacing text that holds a field or a whole hyperlink or bookmark range needs `removeAnchors: true`.
-- `absoluteBounds` is undefined, and cannot be set, where a group stretches an already turned group unevenly; use `bounds` in group coordinates there.
 - New gradients are linear or rectangular. PowerPoint 16 draws binary pattern fills correctly but lists them as textures.
-- Connectors can be attached to rectangles, diamonds, ellipses, text boxes and pictures; other shapes need a position, because their connection sites are not modelled.
+- Connectors can be attached to every preset shape, but arcs, circular arrows, curved ribbons and a few other shapes with changed adjustments need a position, because their connection sites are not known then.
 - Embedded objects can be listed, extracted, replaced, added and duplicated, but only charts get a new preview picture. Slides with linked OLE objects or ActiveX controls cannot be duplicated. Embedded sound is WAV only, and movies can only be linked, because the format has no embedded form for them.
-- New slides are blank. Freeforms and WordArt cannot be created.
-- Tables whose cells do not form a regular grid are read as groups only. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
+- New slides are blank. Freeform outlines with arcs or computed points cannot be read as a path.
+- Tables whose cells overlap in both directions are read as groups, as PowerPoint does. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
 - Shapes inside a group cannot be animated or start an effect: PowerPoint drops such effects. Named motion paths resemble PowerPoint's curves but are not identical to them.
 - The picture of an edited chart is drawn flat and without data labels, trend lines or error bars until the chart is opened; surface charts keep their old picture. Microsoft Graph stores series as whole rows or columns of one sheet and cannot link titles to cells. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
