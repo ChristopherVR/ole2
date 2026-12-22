@@ -80,7 +80,7 @@ internal adapter hooks, not a supported external mutation API.
 | XLS | Cells, formulas and their calculation, rich text, styles, merges, layout, sheets, names, hyperlinks, comments, data validation, conditional formats, pictures, shapes, form and ActiveX controls, embedded and linked objects, charts and pivot tables | BIFF5/7 needs `upgradeToBiff8()` first; pivot tables with settings of Excel 2007 or later need `classic: true` |
 | PPT | Text, formatting, shapes, tables, pictures, links, embedded objects, charts, sounds, linked movies, comments, transitions, animations, slides, layouts, notes and master text styles | Shapes with an OOXML copy need an opt-in; movies cannot be embedded |
 | VSD v11 | Shapes, pages, text, transforms, geometry, formats, layers, styles, pictures, connections and shape data | Versions 5 and 6 are read only; some connector routes refuse |
-| PUB 2002 and later | Pages, master pages, text, styles, fields, shapes, groups, pictures, tables, links, colour schemes and page setup | Publisher 98 and 2000 files need `upgradePublisher98`, which drops some formatting |
+| PUB 2002 and later | Pages, master pages, text, styles, fields, shapes, WordArt, groups, pictures, tables, embedded and linked objects, web form controls, effects, links, colour schemes and page setup | Publisher 98 and 2000 files need `upgradePublisher98`, which drops some formatting |
 | CFB | Stream resizing in place; create, delete, rename and move entries by rebuilding | Irregular containers refuse until repaired |
 
 [Limitations](limitations.md) has the complete list, and
