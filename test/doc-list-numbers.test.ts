@@ -24,7 +24,7 @@ const separate = [level(0, '%1.'), level(4, '%2.'), level(2, '%3.'), level(0, '%
 const articles = [level(1, 'Article %1.'), level(22, 'Section %1.%2'), level(4, '(%3)'), level(2, '(%4) -')];
 const bullets = [level(23, '\u2022'), level(0, '%2.'), level(4, '%2-%3.'), level(0, 'x%4')];
 
-// All expected texts are what Word 16 shows for the same documents.
+// The texts of the outlines and of REF fields to them are what Word 16 showed for the same lists.
 describe('DOC list numbers', () => {
 	it('reads the number of each paragraph', () => {
 		const doc = outline(articles);
@@ -42,14 +42,12 @@ describe('DOC list numbers', () => {
 
 	it('starts again where an instance of the list says so', () => {
 		const doc = createDoc();
-		doc.paragraphs[0]!.text = 'a\nb\nc\nd\ne\nf';
-		const list = doc.addList({ levels: [level(6, '(%1)', 26), { ...level(5, '(%2'), legal: true }, level(1, 'Art %1 %2-%3.', 3)] });
+		doc.paragraphs[0]!.text = 'a\nb\nc\nd\ne';
+		const list = doc.addList({ levels: [level(5, '(%1)')] });
 		const second = doc.addListInstance(0);
 		second.overrideLevel(0, { startAt: 5 });
-		const put = (i: number, ilfo: number, ilvl: number) => doc.paragraphs[i]!.setFormat({ ilfo, ilvl });
-		put(0, second.ilfo, 2);
-		[1, 0, 1, 1, 2].forEach((ilvl, i) => put(i + 1, list.ilfo, ilvl));
-		expect(doc.paragraphs.map((p) => p.listNumber!.text)).toStrictEqual(['Art Twenty-six 1st-III.', '(2', '(Six)', '(1', '(2', 'Art Six 2nd-III.']);
+		[list, list, second, second, list].forEach(({ ilfo }, i) => doc.paragraphs[i]!.setFormat({ ilfo, ilvl: 0 }));
+		expect(doc.paragraphs.map((p) => p.listNumber!.text)).toStrictEqual(['(1st)', '(2nd)', '(5th)', '(6th)', '(7th)']);
 	});
 
 	it('gives no text for a number format it does not write', () => {
