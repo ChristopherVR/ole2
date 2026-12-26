@@ -6,6 +6,7 @@
  */
 
 import { buildOle2 } from '../ole2-parser-write.js';
+import { drawObjectPicture } from '../object-picture/index.js';
 import { addStoredPicture } from '../ppt/edit/pictures.js';
 import { checkMediaPath, newStorage, open, storedFile, streamOf, withFile, type PptObjectFile } from '../ppt/edit/objects.js';
 import { LINK_CLASS, readLinkPath, writeLinkPath } from '../ppt/edit/ole-links.js';
@@ -110,19 +111,20 @@ export interface NewOleObject {
 	readonly path?: string;
 	/** Name of an embedded file that is stored as a package. */
 	readonly fileName?: string;
-	/** Image that is shown on the page. */
+	/** Image that is shown on the page. Drawn with `drawObjectPicture` when left out. */
 	readonly preview?: Uint8Array;
 }
 export function addOleObject(session: PubSession, page: number, frame: Rect, options: NewOleObject): number {
-	const { data, path, fileName, preview } = options;
+	const { data, path, fileName } = options;
 	if ((data === undefined) === (path === undefined)) refusePub('An object is either linked with a path or embedded with its data');
+	const drawn = (): Uint8Array => options.preview ?? drawObjectPicture({ data, path, fileName }, { width: frame.width / 12700, height: frame.height / 12700 });
 	if (path !== undefined) {
 		if (fileName !== undefined) refusePub('Only an embedded file has a file name');
 		const stream = writeLinkPath(checkMediaPath(path), { clsid: PACKAGE_CLASS, automatic: false });
-		return addStorage(session, page, frame, new Uint8Array(buildOle2(new Map([[LINK, stream]]), LINK_CLASS)), true, preview);
+		return addStorage(session, page, frame, new Uint8Array(buildOle2(new Map([[LINK, stream]]), LINK_CLASS)), true, drawn());
 	}
 	if (!(data instanceof Uint8Array) || !data.length) refusePub('An embedded object must be a nonempty file');
-	return addStorage(session, page, frame, newStorage(new Uint8Array(data), fileName === undefined ? {} : { fileName }).storage, false, preview);
+	return addStorage(session, page, frame, newStorage(new Uint8Array(data), fileName === undefined ? {} : { fileName }).storage, false, drawn());
 }
 /** A shape for a storage that is already in the form of a compound file. */
 export function addStorage(session: PubSession, page: number, frame: Rect, storage: Uint8Array, linked: boolean, preview: Uint8Array | undefined): number {

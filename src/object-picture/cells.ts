@@ -7,7 +7,7 @@
  */
 
 import { bitmapFile } from '../chart-picture/bitmap.js';
-import { EmfCanvas, textWidth, type Point, type Stroke } from '../chart-picture/emf-canvas.js';
+import { EmfCanvas, type Point, type Stroke } from '../chart-picture/emf-canvas.js';
 import { chartSource } from '../chart-picture/source.js';
 import { paintChart } from '../chart-picture/index.js';
 import type { Fill } from '../chart-picture/paint.js';
@@ -19,6 +19,8 @@ import type { XlsBorderEdge, XlsBorderStyle, XlsCell, XlsColor, XlsFill, XlsFill
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from '../xls-document.js';
 import { recordsOf, streamOf } from '../xls-objects.js';
 import type { PictureSize } from './icon.js';
+import { drawShape } from './shapes.js';
+import { linesOf, runs, style, widthOf, type Look, type Piece } from './text-lines.js';
 
 /** What Excel shows of a sheet without contents. */
 const EMPTY: XlsRange = { firstRow: 0, lastRow: 9, firstCol: 0, lastCol: 6 };
@@ -81,12 +83,6 @@ interface Area {
 	w: number;
 	h: number;
 }
-type Look = Pick<XlsFont, 'name' | 'size' | 'bold' | 'italic' | 'underline' | 'strike' | 'script'> & { rgb: string };
-interface Piece {
-	text: string;
-	look: Look;
-}
-const isWide = (code: number): boolean => code >= 0x2e80;
 
 class CellPicture {
 	readonly #book: XlsWorkbook;
@@ -107,12 +103,13 @@ class CellPicture {
 		readonly document: XlsDocument,
 		readonly sheet: XlsSheetNode,
 		shape: PictureSize | undefined,
+		chosen: XlsRange | undefined,
 	) {
 		this.#book = document.workbook as XlsWorkbook;
 		const own = (this.#own = sheet.snapshot);
 		const stream = streamOf(document);
 		const grid = new SheetGrid(stream.globals, recordsOf(stream, sheet.index));
-		const wanted = shownRange(document, sheet, grid);
+		const wanted = chosen ?? shownRange(document, sheet, grid);
 		let { lastRow, lastCol } = wanted;
 		for (let col = wanted.firstCol; col <= lastCol; col++) {
 			const next = this.#xs.at(-1)! + grid.width(col);
@@ -242,44 +239,6 @@ class CellPicture {
 		}
 		return typeof value === 'number' ? { text, side: 'right', number: value } : { text, side: 'left' };
 	}
-	#width(text: string, { size, bold, name, script }: Look): number {
-		return textWidth(text, script === 'none' ? size : size * 0.65, bold, name);
-	}
-	/** Lines of a text, split at its own breaks and, with `room`, between words. */
-	#lines(pieces: readonly Piece[], room: number | undefined): Piece[][] {
-		const lines: Piece[][] = [[]];
-		let used = 0;
-		const next = (): void => {
-			lines.push([]);
-			used = 0;
-		};
-		for (const { text, look } of pieces)
-			for (const [i, part] of text.split(/\r\n|[\r\n]/).entries()) {
-				if (i) next();
-				if (room === undefined) {
-					lines.at(-1)!.push({ text: part, look });
-					continue;
-				}
-				for (const word of part.match(/\s*[^\s\u2e80-\uffff]+|\s*[\u2e80-\uffff]|\s+$/g) ?? []) {
-					let own = word;
-					if (used && used + this.#width(own, look) > room) {
-						next();
-						own = own.trimStart();
-					}
-					// A word wider than the cell is cut.
-					while (!used && own.length > 1 && this.#width(own, look) > room && lines.length < 200) {
-						let count = own.length - 1;
-						while (count > 1 && this.#width(own.slice(0, count), look) > room) count--;
-						lines.at(-1)!.push({ text: own.slice(0, count), look });
-						own = own.slice(count);
-						next();
-					}
-					lines.at(-1)!.push({ text: own, look });
-					used += this.#width(own, look);
-				}
-			}
-		return lines.slice(0, 200);
-	}
 	/** Prepares the text of a cell; it is drawn after the grid lines, which it can run over. */
 	#text({ row, col, area, xf, range }: { row: number; col: number; area: Area; xf: XlsXf | undefined; range: XlsRange }): (() => void) | undefined {
 		const cell = this.#cells.get(row * 256 + col);
@@ -294,8 +253,8 @@ class CellPicture {
 		const room = Math.max(1, area.w - PAD - inset);
 		let { text } = shown;
 		const turned = alignment.rotation === 255 ? 0 : alignment.rotation > 90 ? 90 - alignment.rotation : alignment.rotation;
-		if (shown.number !== undefined && !turned && !alignment.shrinkToFit) text = fitted(shown.number, text, xf.numFmt, (value) => this.#width(value, base) <= room + PAD, room / Math.max(1, this.#width('#', base)));
-		if (alignment.horizontal === 'fill' && text) text = text.repeat(Math.max(1, Math.min(200, Math.floor(room / Math.max(1, this.#width(text, base))))));
+		if (shown.number !== undefined && !turned && !alignment.shrinkToFit) text = fitted(shown.number, text, xf.numFmt, (value) => widthOf(value, base) <= room + PAD, room / Math.max(1, widthOf('#', base)));
+		if (alignment.horizontal === 'fill' && text) text = text.repeat(Math.max(1, Math.min(200, Math.floor(room / Math.max(1, widthOf(text, base))))));
 		if (!text) return undefined;
 		const { richText } = cell;
 		const pieces: Piece[] = typeof cell.value === 'string' && richText?.length && text === cell.value ? runs(text, richText, (index) => (index === undefined ? base : this.#look(this.#book.fonts[index]))) : [{ text, look: base }];
@@ -306,8 +265,8 @@ class CellPicture {
 			return () => this.#canvas.clipped(area.x, area.y, area.w, area.h, () => letters.forEach((letter, i) => this.#canvas.text(letter, area.x + area.w / 2, top + base.size * (0.95 + i * 1.15), { ...style(base), align: 'center' })));
 		}
 		if (turned) return () => this.#turnedText(text, base, turned, area, alignment.vertical);
-		const lines = this.#lines(pieces, wrap ? room : undefined);
-		const widths = lines.map((line) => line.reduce((sum, piece) => sum + this.#width(piece.text, piece.look), 0));
+		const lines = linesOf(pieces, wrap ? room : undefined);
+		const widths = lines.map((line) => line.reduce((sum, piece) => sum + widthOf(piece.text, piece.look), 0));
 		const widest = Math.max(...widths);
 		const shrink = alignment.shrinkToFit && !wrap && widest > room ? room / widest : 1;
 		const clip = { ...area };
@@ -325,7 +284,7 @@ class CellPicture {
 					for (const { text: part, look } of line) {
 						const raise = look.script === 'superscript' ? look.size * 0.33 : look.script === 'subscript' ? -look.size * 0.12 : 0;
 						this.#canvas.text(part, x, y + heights[i]! * 0.79 - raise, style(look, shrink));
-						x += this.#width(part, look) * shrink;
+						x += widthOf(part, look) * shrink;
 					}
 					y += heights[i]!;
 				});
@@ -355,7 +314,7 @@ class CellPicture {
 		clip.w += left + right;
 	}
 	#turnedText(text: string, look: Look, angle: number, { x, y, w, h }: Area, vertical: string): void {
-		const width = this.#width(text, look);
+		const width = widthOf(text, look);
 		const turn = (angle * Math.PI) / 180;
 		const [across, down] = [Math.sin(turn) * look.size, Math.cos(turn) * look.size];
 		const height = Math.abs(Math.sin(turn)) * width + Math.abs(down);
@@ -371,7 +330,7 @@ class CellPicture {
 		const { sheet } = this;
 		const [left, top] = [this.#offset(this.#range.firstCol, (i) => this.#grid.width(i)), this.#offset(this.#range.firstRow, (i) => this.#grid.height(i))];
 		const place = (bounds: { left: number; top: number; width: number; height: number } | undefined, draw: (width: number, height: number) => void): void => {
-			if (bounds && bounds.width > 1 && bounds.height > 1) this.#canvas.moved(bounds.left - left, bounds.top - top, () => draw(bounds.width, bounds.height));
+			if (bounds && bounds.width + bounds.height > 1) this.#canvas.moved(bounds.left - left, bounds.top - top, () => draw(bounds.width, bounds.height));
 		};
 		for (const picture of sheet.pictures) {
 			const { hidden, format, rotation, crop } = picture.snapshot;
@@ -381,6 +340,12 @@ class CellPicture {
 			const { left: l = 0, top: t = 0, right: r = 0, bottom: b = 0 } = crop ?? {};
 			const part = [image.width * Math.max(0, l), image.height * Math.max(0, t), image.width * (1 - Math.max(0, l) - Math.max(0, r)), image.height * (1 - Math.max(0, t) - Math.max(0, b))] as const;
 			place(picture.bounds, (width, height) => this.#canvas.image(image, part, 0, 0, width, height));
+		}
+		for (const shape of sheet.shapes) {
+			if (shape.snapshot.hidden) continue;
+			place(shape.bounds, (width, height) =>
+				drawShape(this.#canvas, shape.snapshot, { width, height }, (color, automatic) => this.#color(color, automatic), (font) => this.#look(this.#book.fonts[font])),
+			);
 		}
 		for (const chart of sheet.charts) {
 			if (chart.snapshot.hidden) continue;
@@ -394,23 +359,6 @@ class CellPicture {
 	}
 }
 
-const style = (look: Look, shrink = 1) => ({
-	size: (look.script === 'none' ? look.size : look.size * 0.65) * shrink,
-	bold: look.bold,
-	italic: look.italic,
-	underline: look.underline !== 'none',
-	strikethrough: look.strike,
-	face: look.name,
-	rgb: look.rgb,
-});
-/** Pieces of a rich text. */
-function runs(text: string, list: readonly { readonly start: number; readonly font: number }[], look: (font: number | undefined) => Look): Piece[] {
-	const cuts = [{ start: 0, font: undefined as number | undefined }, ...list.map(({ start, font }) => ({ start, font }))];
-	return cuts.flatMap(({ start, font }, i) => {
-		const part = text.slice(start, cuts[i + 1]?.start ?? text.length);
-		return part ? [{ text: part, look: look(font) }] : [];
-	});
-}
 /** A number that fits its cell: fewer digits in the General format, otherwise number signs. */
 function fitted(value: number, text: string, format: string, fits: (text: string) => boolean, signs: number): string {
 	if (fits(text)) return text;
@@ -450,5 +398,5 @@ function shownRange(document: XlsDocument, sheet: XlsSheetNode, grid: SheetGrid)
 	return range.lastRow < 0 ? EMPTY : range;
 }
 
-/** Draw the used cells of a worksheet as an enhanced metafile. */
-export const drawCells = (document: XlsDocument, sheet: XlsSheetNode, shape?: PictureSize): Uint8Array => new CellPicture(document, sheet, shape).draw();
+/** Draw the used cells of a worksheet, or those of `range`, as an enhanced metafile. */
+export const drawCells = (document: XlsDocument, sheet: XlsSheetNode, shape?: PictureSize, range?: XlsRange): Uint8Array => new CellPicture(document, sheet, shape, range).draw();

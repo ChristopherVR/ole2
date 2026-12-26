@@ -100,6 +100,8 @@ function patternFile(rows: readonly number[]): Uint8Array {
 	const header = new Uint8Array([0, 0, 0, 8, 0, 0, 0, 8, 1, 3, 0, 0, 0]);
 	return encodePngParts(header, Uint8Array.of(0, 0, 0, 255, 255, 255), Uint8Array.from(rows.flatMap((row) => [0, row])));
 }
+/** Rows of a preset pattern, one byte each; set bits show the foreground. */
+export const patternRows = (name: PptPatternName): number[] => rowsOf(PATTERNS[name]);
 /** Image file of a preset pattern, or undefined for an unknown name. */
 export const patternImage = (name: string): Uint8Array | undefined =>
 	Object.hasOwn(PATTERNS, name) ? patternFile(rowsOf(PATTERNS[name as PptPatternName])) : undefined;

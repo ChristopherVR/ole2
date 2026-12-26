@@ -4,6 +4,7 @@ import { drawWorkbookChart } from '../src/chart-picture/index.js';
 import { secondPlot } from '../src/chart-picture/round-plots.js';
 import { errorRanges, fitTrend, trendName } from '../src/chart-picture/trend.js';
 import type { XlsChartInput } from '../src/xls-charts.js';
+import { read, shapes, texts, type Item } from './helpers/emf.js';
 
 type Series = Partial<XlsChartInput['series'][number]>;
 const line = { forward: 0, backward: 0, showEquation: true, showRSquared: true };
@@ -27,34 +28,6 @@ function draw(input: Omit<XlsChartInput, 'series'>, count = 2, formats: readonly
 	workbook.addChartSheet('Picture', { ...input, series }, 0);
 	return drawWorkbookChart(workbook, size);
 }
-interface Item {
-	type: number;
-	text?: string;
-	points?: [number, number][];
-}
-/** Records of a metafile; coordinates are points. Also checks its structure. */
-function read(emf: Uint8Array): Item[] {
-	const view = new DataView(emf.buffer, emf.byteOffset, emf.byteLength);
-	expect([view.getUint32(0, true), view.getUint32(48, true)]).toEqual([1, emf.length]);
-	const out: Item[] = [];
-	let at = 0;
-	for (; at + 8 <= emf.length; at += view.getUint32(at + 4, true)) {
-		const type = view.getUint32(at, true);
-		const item: Item = { type };
-		if (type === 84) {
-			const [count, offset] = [view.getUint32(at + 44, true), view.getUint32(at + 48, true)];
-			item.text = Array.from({ length: count }, (_, i) => String.fromCharCode(view.getUint16(at + offset + i * 2, true))).join('');
-		}
-		if (type === 3 || type === 4)
-			item.points = Array.from({ length: view.getUint32(at + 24, true) }, (_, i) => [view.getInt32(at + 28 + i * 8, true) / 20, view.getInt32(at + 32 + i * 8, true) / 20]);
-		out.push(item);
-	}
-	expect(at).toBe(emf.length);
-	expect(out.length).toBe(view.getUint32(52, true));
-	return out;
-}
-const texts = (emf: Uint8Array) => read(emf).flatMap((item) => item.text ?? []);
-const shapes = (emf: Uint8Array, type: 3 | 4) => read(emf).filter((item) => item.type === type).length;
 /** Nothing may be drawn far outside the picture. */
 function expectInside(emf: Uint8Array): void {
 	for (const { points = [] } of read(emf))

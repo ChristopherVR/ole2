@@ -20,6 +20,8 @@ import { moveObject, orderShape, removeObject } from './legacy-excel-shape-edit.
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsSheet } from './legacy-excel-workbook-types.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
+import { parseReference } from './chart-picture/references.js';
+import { drawCells } from './object-picture/cells.js';
 import { storedFile, type PptObjectFile } from './ppt/edit/objects.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from './xls-document.js';
 import { boundsOf, detach, recordsOf, streamOf, type XlsNewObjectInput } from './xls-objects.js';
@@ -198,9 +200,19 @@ export function addControlNode(document: XlsDocument, sheet: XlsSheetNode, kind:
 		(next) => !!controlsOf(next, chart)?.some((item) => item.id === id && item.kind === kind));
 	return new XlsControlNode(document, sheet, id, chart);
 }
+/** Picture of the cells a camera picture shows; Excel draws it again when it opens the file. */
+function cameraPicture(document: XlsDocument, own: XlsSheetNode, range: string | undefined): Uint8Array | undefined {
+	const cells = range === undefined ? undefined : parseReference(range) ?? parseReference(`_!${range}`);
+	const [area] = cells ?? [];
+	if (!area || cells!.length > 1 || area.lastRow > 0xffff || area.lastCol > 0xff) return undefined;
+	const sheet = area.sheet === '_' ? own : document.sheets.find(({ name }) => name.toLowerCase() === area.sheet.toLowerCase());
+	return sheet && drawCells(document, sheet, undefined, area);
+}
 export function addOleObjectNode(document: XlsDocument, sheet: XlsSheetNode, input: XlsNewOleObjectInput): XlsOleObjectNode {
 	const own = detach(input), tab = sheet.index;
 	let id = 0;
+	const drawn = own.preview ?? cameraPicture(document, sheet, own.range);
+	if (drawn) own.preview = drawn;
 	document.editRules(tab, 'oleObjects', (editor) => { id = insertOleObject(editor, tab, own); },
 		(next) => next.oleObjects.some((item) => item.id === id && (item.storage ?? item.path ?? item.formula) !== undefined));
 	return new XlsOleObjectNode(document, sheet, id);

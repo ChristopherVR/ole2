@@ -11,6 +11,7 @@ import { DocInflateError, inflateZlib } from '../../doc-inflate.js';
 import { Ole2ParseError } from '../../ole2-parser-types.js';
 import { buildOle2 } from '../../ole2-parser-write.js';
 import { UnsupportedOle2EditError } from '../../ole2-document-base.js';
+import { drawObjectPicture } from '../../object-picture/index.js';
 import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { buildOle10Native, buildPackageStorage } from '../writer/ole-writer.js';
@@ -555,7 +556,8 @@ export interface NewObject {
 	fileName: string | undefined;
 	/** Show a binary workbook as a chart object. */
 	chart: boolean;
-	preview: Uint8Array;
+	/** Drawn from the file when missing. */
+	preview: Uint8Array | undefined;
 	icon: boolean;
 	bounds: Rect;
 }
@@ -591,7 +593,9 @@ export function newStorage(
 	const file = checkName(options.fileName ?? 'file.bin');
 	return { storage: buildPackageStorage(file, file, data), menu: 'Packager Shell Object', progId: PACKAGE, name: PACKAGE };
 }
-export function addObject(session: EditSession, sheetId: number, options: NewObject): number {
+export function addObject(session: EditSession, sheetId: number, input: NewObject): number {
+	const { width, height } = input.bounds;
+	const options = { ...input, preview: input.preview ?? drawObjectPicture(input, { width: width / 8, height: height / 8 }) };
 	if (options.path !== undefined) {
 		if (options.data !== undefined || options.fileName !== undefined || options.chart) refuse('An object is either linked with a path or embedded with its data');
 		const path = checkMediaPath(options.path);
@@ -617,7 +621,7 @@ function objectHeader(session: EditSession, sheetId: number, kind: 'embedded' | 
 	return atom(RT_CONTROL, new ByteWriter().u32(slide.id).toBytes());
 }
 const OBJECT_TYPE = { embedded: 0, linked: 1, control: 2 } as const;
-type Shown = Pick<NewObject, 'preview' | 'icon' | 'bounds' | 'name'> & Partial<Pick<NewObject, 'chart' | 'autoUpdate'>>;
+type Shown = Pick<NewObject, 'icon' | 'bounds' | 'name'> & { preview: Uint8Array } & Partial<Pick<NewObject, 'chart' | 'autoUpdate'>>;
 function showObject(session: EditSession, sheetId: number, options: Shown, storage: Uint8Array, kind: 'embedded' | 'linked' | 'control', labels: Labels): number {
 	const document = session.editDocument();
 	const stored = session.create(atom(RT.ExternalOleObjectStg, storage));

@@ -341,8 +341,8 @@ export interface PptObjectOptions {
 	readonly fileName?: string;
 	/** Embed a binary workbook as a chart; its active sheet is the chart. */
 	readonly chart?: boolean;
-	/** Picture shown on the slide: PNG, JPEG, BMP, EMF or placeable WMF. */
-	readonly preview: Uint8Array;
+	/** Picture shown on the slide: PNG, JPEG, BMP, EMF or placeable WMF. Drawn with `drawObjectPicture` when left out. */
+	readonly preview?: Uint8Array;
 	readonly showAsIcon?: boolean;
 	readonly bounds: PptShapeBounds;
 	readonly name?: string;
