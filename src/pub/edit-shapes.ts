@@ -119,7 +119,7 @@ export const extent = (frame: Rect): PubField[] => [
 /** Create the two halves of a shape and put it in front of its page. */
 export function insertShape(session: PubSession, page: number, spec: NewShape): number {
 	const record = session.page(page);
-	if (record.kind === 'other' && page !== session.scratchPage?.handle) refusePub('The page cannot take shapes');
+	if (record.kind === 'other' && ![session.scratchPage, session.barPage].some((item) => item?.handle === page)) refusePub('The page cannot take shapes');
 	checkRect(spec.frame);
 	const handle = nextHandle(session);
 	const text = spec.storyId === undefined ? 258 : 259;

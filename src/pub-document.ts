@@ -11,6 +11,7 @@ import { mergeRecords, type PubMergeOptions, type PubMergeRecord } from './pub/m
 import { selectRecords, type PubMergeSelectOptions } from './pub/merge-select.js';
 import { readMailMerge, setMailMerge, type PubMailMerge, type PubMailMergeChange } from './pub/merge-source.js';
 import { PubPage, PubShape } from './pub/model.js';
+import { isWeb, readNavigationSets, setWeb, type PubNavigationSet } from './pub/navigation-bars.js';
 import { refusePub } from './pub/refusal.js';
 import { PubSession } from './pub/session.js';
 import { SHAPE } from './pub/shape-fields.js';
@@ -41,6 +42,9 @@ export type { PubMeasureOptions, PubTextExtent, PubTextLine, PubTextMeasure, Pub
 export type { PubFormSettings, PubFormSettingsChange } from './pub/web-parts.js';
 export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';
+export type { PubCalendarOptions } from './pub/calendar.js';
+export type { PubNavigationBarOptions, PubNavigationLink, PubNavigationSet } from './pub/navigation-bars.js';
+export type { PubPagePosition, PubShapeLink } from './pub/shape-link.js';
 export type { PubMailMerge, PubMailMergeChange, PubMergeColumn, PubMergeComparison, PubMergeFilter, PubMergeKind, PubMergeSort } from './pub/merge-source.js';
 export type { PubMergeOptions, PubMergeRecord } from './pub/merge.js';
 export type { PubMergeColumnType, PubMergeSelectOptions } from './pub/merge-select.js';
@@ -126,6 +130,18 @@ export class PubDocument extends Ole2DocumentBase {
 		if (value !== 'portrait' && value !== 'landscape') refusePub('Orientation must be portrait or landscape');
 		const { width, height } = this.pageSize;
 		if (value !== this.orientation) this.setPageSize({ width: height, height: width });
+	}
+	/** Whether the pages are meant for paper or for the web. Only a web publication has navigation bars. */
+	get publicationType(): 'print' | 'web' {
+		return isWeb(this.#session) ? 'web' : 'print';
+	}
+	set publicationType(value: 'print' | 'web') {
+		if (value !== 'print' && value !== 'web') refusePub('A publication is for print or web');
+		if (value !== this.publicationType) this.#edit((session) => setWeb(session, value === 'web'));
+	}
+	/** Bars for web navigation by name; `page.addNavigationBar` makes them and shows them on a page. */
+	get navigationSets(): readonly PubNavigationSet[] {
+		return readNavigationSets(this.#session);
 	}
 	#pages(kind: 'page' | 'master'): readonly PubPage[] {
 		return Object.freeze(this.#session.pages.filter((page) => page.kind === kind).map((page) => new PubPage(this.#host, page.handle)));

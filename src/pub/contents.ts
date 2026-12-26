@@ -32,6 +32,8 @@ export const PO = {
 	shape: 0x01,
 	table: 0x10,
 	line: 0x20,
+	/** Names of shapes that Publisher itself looks for. */
+	names: 0x73,
 	/** A form control of a web publication. */
 	control: 0x21,
 	group: 0x30,

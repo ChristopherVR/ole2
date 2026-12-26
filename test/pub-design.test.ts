@@ -54,7 +54,7 @@ describe('groups from the Design Gallery', () => {
 	it('refuse what is no design', () => {
 		const { document, group } = logo();
 		const [page] = document.pages;
-		for (const value of [{ wizardId: 0 }, { wizardId: 35 }, { wizardId: 4, options: [{ id: 1, value: 1 }, { id: 1, value: 2 }] }, { wizardId: 4, options: [{ id: 300, value: 1 }] }])
+		for (const value of [{ wizardId: 0 }, { wizardId: 35 }, { wizardId: 4, options: [{ id: 1, value: 1 }, { id: 1, value: 2 }] }, { wizardId: 4, options: [{ id: 512, value: 1 }] }])
 			expect(() => group.setDesignObject(value)).toThrow(UnsupportedOle2EditError);
 		expect(() => page!.addShape('ellipse', { x: 1, y: 1, width: 9, height: 9 }).setDesignObject({ wizardId: 4 })).toThrow(UnsupportedOle2EditError);
 		expect(() => group.setDesignPart({ tag: 0 })).toThrow(UnsupportedOle2EditError);

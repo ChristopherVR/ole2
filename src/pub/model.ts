@@ -1,6 +1,6 @@
 /** Page, shape and table handles of a publication. Positions are in points. */
 
-import { readDesignObject, readDesignPart, readNavigationBar, setDesignObject, setDesignPart, type PubDesignObject, type PubDesignObjectChange, type PubDesignPart } from './design-objects.js';
+import { readDesignObject, readDesignPart, readNavigationBar, setDesignObject, setDesignPart, type PubDesignObject, type PubDesignObjectChange, type PubDesignPart, type PubMonth } from './design-objects.js';
 import { addHtmlFragment, isHtmlFragment, readFormSettings, readHtml, setFormSettings, setHtml, type PubFormSettings, type PubFormSettingsChange } from './web-parts.js';
 import { addMergeArea, addMergePicture, addToArea, areaItems, areaRepeat, removeArea, setMergeColumn, takeFromArea } from './merge-area.js';
 import { mergeColumns } from './merge-source.js';
@@ -11,6 +11,10 @@ import { adjustmentProps, readAdjustments, readCrop, writeCrop, type PptCrop } f
 import type { PptPathCommand } from '../ppt/edit/geometry.js';
 import { readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from '../ppt/edit/word-art.js';
 import { readFill, readLine, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from '../ppt/edit/shape-format.js';
+import { setCalendarMonth, type PubCalendarOptions } from './calendar.js';
+import { addNavigationBar, type PubNavigationBarOptions } from './navigation-bars.js';
+import { readShapeLink, setShapeLink, type PubShapeLink } from './shape-link.js';
+import { addDesign, designOf, redrawDesign } from './redraw-design.js';
 import { isGroupObject, objectOwner, objectType, PO } from './contents.js';
 import type { ArtNode } from './escher.js';
 import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordField } from './fields.js';
@@ -647,12 +651,43 @@ export class PubShape {
 	setDesignObject(value: PubDesignObjectChange | null): void {
 		this.#edit((session) => setDesignObject(session, this.id, value));
 	}
+	/** Number of the design of a gallery object, from 1; undefined for wizards whose designs this library does not know. */
+	get design(): number | undefined {
+		return this.#read((_found, session) => designOf(session, this.id));
+	}
+	/**
+	 * Draw a gallery object again in another design: a logo (1 to 10), dots (1 to 4), boxes (1 to 3), a
+	 * barbell (1 to 3) or a coupon (1 to 3). Texts and pictures stay, and so do shapes that you added.
+	 * With `measure` the texts get the size that fits, as with `fitText`; otherwise a size in proportion.
+	 */
+	setDesign(design: number, measure?: PubTextMeasure): void {
+		this.#edit((session) => {
+			const host = { view: () => session, edit: <T>(change: (part: PubSession) => T): T => change(session) };
+			redrawDesign(session, new PubPage(host, this.pageId), new PubShape(host, this.id), design, measure);
+		});
+	}
+	/** Show another month in a calendar of the Design Gallery. Weeks are added or taken out; the table keeps its height. */
+	setCalendarMonth(month: PubMonth, options: PubCalendarOptions = {}): void {
+		this.#edit((session) => setCalendarMonth(session, new PubShape({ view: () => session, edit: (change) => change(session) }, this.id), month, options));
+	}
 	/** The part of a design that this shape is. */
 	get designPart(): PubDesignPart | undefined {
 		return this.#read((_found, session) => readDesignPart(session, this.id));
 	}
 	setDesignPart(part: { readonly tag: number; readonly instance?: number } | null): void {
 		this.#edit((session) => setDesignPart(session, this.id, part));
+	}
+	/** Address or page that a click on the shape leads to. Links in its text are in `text.links`. */
+	get link(): PubShapeLink | undefined {
+		return this.#read(({ shape }) => readShapeLink(shape));
+	}
+	/** Let the whole shape lead to an address or a page, or with null nowhere. */
+	setLink(link: PubShapeLink | null): void {
+		this.#edit((session) => {
+			const found = session.shape(this.id);
+			if (this.type === 'group') refusePub('A group has no link; give one to its shapes');
+			setShapeLink(session, found.shape, this.pageId, link);
+		});
 	}
 	/** Name of the set when the group is a web navigation bar. */
 	get navigationBar(): string | undefined {
@@ -803,7 +838,7 @@ export class PubPage {
 	addTextBox(frame: PubRect, text = ''): PubShape {
 		return this.#add((session) => addTextBox(session, this.id, emuRect(frame), text));
 	}
-	/** `preset` is a preset name such as `rect`, `ellipse` or `rightArrow`. */
+	/** `preset` is a preset name such as `rectangle`, `ellipse` or `rightArrow`. */
 	addShape(preset: string, frame: PubRect): PubShape {
 		return this.#add((session) => addPresetShape(session, this.id, preset, emuRect(frame)));
 	}
@@ -867,6 +902,23 @@ export class PubPage {
 				texts: Array.from({ length: rows * columns }, (_, i) => texts[Math.floor(i / columns)]?.[i % columns] ?? ''),
 			}),
 		);
+	}
+	/** Draw a gallery object: wizard 4 is a logo, 49 dots, 50 boxes, 52 a barbell, 53 a checkerboard and 60 a coupon. */
+	addDesignObject(wizardId: number, frame: PubRect, design = 1): PubShape {
+		return this.#add((session) => {
+			const host = { view: () => session, edit: <T>(change: (part: PubSession) => T): T => change(session) };
+			emuRect(frame);
+			return addDesign(session, new PubPage(host, this.id), wizardId, design, frame);
+		});
+	}
+	/** Draw a bar for web navigation with a button for each link. The button of this page looks chosen and leads nowhere. */
+	addNavigationBar(options: PubNavigationBarOptions): PubShape {
+		return this.#add((session) => {
+			const { x, y, width = 1 } = options;
+			emuRect({ x, y, width, height: 1 });
+			const host: PubHost = { view: () => session, edit: (change) => change(session) };
+			return addNavigationBar(session, this.id, options, (id) => new PubPage(host, id));
+		});
 	}
 	/** Put at least two shapes of this page, or of one group on it, into a group. */
 	group(shapes: readonly PubShape[]): PubShape {
