@@ -66,9 +66,7 @@ Checked with Word 16 unless another source is named.
 - `recalculate()` follows English (United States) settings unless `locale` names one of 75 regions or gives the settings. Excel itself was compared through the region codes of `TEXT` only, because the settings of Windows were not changed: separators in text that is read, the date order and the patterns of `DOLLAR` come from Windows' own data for the region. The letters of date formats, such as `TT.MM.JJJJ` in German, are built in for 15 languages; other regions need `formatLetters`. Without `locale` or `dateOrder`, dates such as `"1/2/2020"` in text are not calculated.
 - Calculated results agree with Excel 16 except for the last digits of a number, usually from the 13th on. `RATE`, `IRR`, `XIRR`, `YIELD` and the Bessel functions take the same steps and approximations as Excel. In a few cases where these steps find no rate, Excel sometimes shows one all the same (6 of 283 samples of `IRR`, 1 of 400 of `RATE`); such formulas are listed with `no-convergence`.
 - Formula text shows only the file name of another workbook, as Excel does while that workbook is open; read with `externalPaths` to see the folder too. A name of another workbook has to be in the file already or be added with `setExternalName`.
-- Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - `rows` shows the stored heights. Excel fits every row without a height of its own when it opens the file; `measureRows()` works those heights out before that, and `fitRows()` stores them. It knows the metrics of 18 common fonts from 6 points up; other fonts, wrapped and turned text need a callback, and rows that it cannot measure are returned with a reason. Of 3,784 rows with one line of text, all but 10 had the height of Excel. With the text widths of Excel's own screen, wrapped text agreed in 310 of 320 rows.
-- Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
 - Sheets with a list of a SharePoint server cannot be copied and such lists cannot be changed: there was no server to make a file with and to check the copy. Lists fed by an XML map cannot be changed either. A filter by icon is refused with `filter-not-supported` when the icons start at the result of a formula, or when a rule above them stops the others.
 - Query tables do not fetch rows: `refreshQueryTable` takes them from the caller. Excel moves the cells below when a query returns more rows; this package refuses with `query-overlaps-cells` or, with `overwrite`, writes over them.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides stay with a string that keeps its text and are dropped with another text; `setPhonetic` sets them.
@@ -80,7 +78,7 @@ Checked with Word 16 unless another source is named.
 - Excel moves shapes in a chart that it has not saved yet by as much as its plot area differs from the place this package expects. Over 63 charts opened in Excel 16 that was about 1 point in most. It was up to 18 points where long names of bars were wrapped, 11 in a percentage chart with a legend in the corner, and 7 in a 3-D pie chart.
 - ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
 - `createXls` starts from the standard palette.
-- Sheet protection only binds this package with `enforceProtection`. Sorting and filtering through `setCells` count as changes of cells.
+- Sheet protection only binds this package with `enforceProtection`.
 
 ### Same as in Excel
 
@@ -96,6 +94,10 @@ Checked with Word 16 unless another source is named.
 - A workspace of Excel 2, 3 or 4 has no cells. It lists files, which Excel opens; `readXlsWorkspace()` returns their names.
 - Excel 16 refuses an Excel 5.0/95 file with a damaged object as a whole. `upgradeToBiff8()` leaves the object out, names it and keeps the rest. A shape whose name alone is damaged is kept without it, as in Excel.
 - Connectors cannot be attached to groups, only to their members.
+- Part of an array formula or data table cannot change on its own. Excel drops a value for one of its cells or shows an error; this package always reports it.
+- A value for a hidden cell of a merged range is dropped by Excel without a message. Here such a cell accepts only `null`.
+- Renaming a sheet changes formulas and names, but not the name inside text: `INDIRECT` arguments, `HYPERLINK` formulas and the locations of hyperlinks on cells and shapes keep the old one.
+- Locked cells of a protected sheet cannot be sorted, even with the permission `sort`.
 - GIF and TIFF pictures are stored as PNG, because XLS has no type for GIF and Excel converts both.
 - An Excel 5.0/95 file has 16,384 rows, 255 characters in a cell, one code page and 56 colours, and no merged cells, conditional formats, data validation, hyperlinks or tables.
 - Many passwords open the same protected sheet: the file holds only a hash of 16 bits.
