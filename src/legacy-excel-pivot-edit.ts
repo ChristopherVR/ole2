@@ -67,9 +67,9 @@ const KIND = 0x00e3;
 const isSource = ({ op }: XlsRec): boolean => op === KIND || op === 0x00dc || op === 0x003c || SOURCE_OPS.has(op);
 const REFRESH = 0x04;
 const ENABLE_REFRESH = 0x20;
-const LINE = { style: 'thin', color: { rgb: 'ABABAB' } } as const;
+/** Lines of classic tables. Earlier builds of Excel 16 drew them in the second colour, which a workbook then keeps. */
+const LINE_COLORS = ['999999', 'ABABAB'] as const;
 const EDGES = {
-	line: LINE,
 	white: { style: 'thin', color: { rgb: 'FFFFFF' } },
 	auto: { style: 'thin', color: { index: 65 } },
 	none: null,
@@ -584,6 +584,9 @@ export class PivotEditor {
 
 	#draw({ tab }: Table, cells: readonly PivotCell[]): void {
 		const { styles } = this.editor;
+		const rgb = [...LINE_COLORS].reverse().find((color) => this.workbook.xfs.some(({ border }) => border?.left?.color?.rgb === color || border?.top?.color?.rgb === color)) ?? LINE_COLORS[0];
+		const line = { style: 'thin', color: { rgb } } as const;
+		const edges = { ...EDGES, line };
 		for (const { row, col, value, left, top, right, bottom, button, numFmt, date, align, middle, look } of cells) {
 			const key = look ? JSON.stringify(look) : [left, top, right, bottom, button, numFmt, date, align, middle].join();
 			let xf = this.#formats.get(key);
@@ -592,10 +595,10 @@ export class PivotEditor {
 				this.#formats.set(key, xf);
 			} else if (xf === undefined) {
 				const border = {
-					left: EDGES[left],
-					top: EDGES[top],
-					...(right ? { right: LINE } : {}),
-					...(bottom ? { bottom: LINE } : {}),
+					left: edges[left],
+					top: edges[top],
+					...(right ? { right: line } : {}),
+					...(bottom ? { bottom: line } : {}),
 				};
 				const plain = left === 'none' && top === 'none' && !right && !bottom;
 				xf = styles.defaultFormat();

@@ -99,6 +99,10 @@ export interface PivotLine {
 	value: number;
 	/** Total of an item of the innermost field over all outer items, whose places in the path are -1. */
 	block?: boolean;
+	/** Shown inside a collapsed item, without results. */
+	empty?: boolean;
+	/** Listed although no record is left. */
+	bare?: boolean;
 }
 
 export interface PivotView {
@@ -382,7 +386,7 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 	const out = new ByteWriter();
 	const position = values > 1 ? axis.indexOf(VALUES) : -1;
 	let last: number[] = [];
-	for (const { type, path, value, block } of lines) {
+	for (const { type, path, value, block, bare } of lines) {
 		if (type === BLANK_LINE) {
 			out.u16(path.length - 1).u16(LINE_TYPES[type]!).u16(path.length).u16(0x2000);
 			for (let i = 0; i < axis.length; i++) out.u16(path[i] ?? 0);
@@ -395,7 +399,7 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 		if (!grand) while (same < shown - 1 && (last[same] ?? -1) === path[same]) same++;
 		const named = grand || block ? position >= 0 : type > 0 && position >= 0 && path.length <= position;
 		const flags =
-			(named ? 1 : 0) | (value << 1) | (block ? 0x400 : type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 ? 0x1000 : 0);
+			(named ? 1 : 0) | (value << 1) | (block ? 0x400 : type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 && !bare ? 0x1000 : 0);
 		out.u16(same).u16(LINE_TYPES[type]!).u16(shown).u16(flags);
 		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? (grand ? 0 : 0x7fff)));
 		last = grand ? [] : path;

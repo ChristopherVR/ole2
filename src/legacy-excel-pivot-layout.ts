@@ -8,9 +8,9 @@
 import { compareText, errorOf, generalText, round15, XlsCalcError, type Scalar } from './legacy-excel-calc-values.js';
 import { axisIndex, axisItems, recordValue, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { PivotFormula } from './legacy-excel-pivot-formula.js';
-import { byValue, labelPasses, valuePasses } from './legacy-excel-pivot-filters.js';
+import { byValue, labelPasses, quickSort, valuePasses } from './legacy-excel-pivot-filters.js';
 import { readNewer, type NewerView, type PivotFilter } from './legacy-excel-pivot-newer.js';
-import { mergeRuns, newerCells, newerHead, type PivotLook } from './legacy-excel-pivot-newer-cells.js';
+import { mergeRuns, middles, newerCells, newerHead, type PivotLook } from './legacy-excel-pivot-newer-cells.js';
 import { dateParts, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import {
 	ALL_ITEMS,
@@ -63,6 +63,9 @@ const MAX_LINES = 65536;
 const SUBTOTAL_NAMES = ['', 'Sum', 'Count', 'Average', 'Max', 'Min', 'Product', 'Count', 'StdDev', 'StdDevp', 'Var', 'Varp'];
 /** Averages, deviations and variances, which are an error without values. */
 const FAILING = [2, 7, 8, 9, 10];
+const COUNT_NUMBERS = 6;
+/** What each function is calculated from. Records are always counted. */
+const GATHERED = [['sum'], [], ['sum', 'count'], ['max'], ['min'], ['product'], ['count'], ...Array.from({ length: 4 }, () => ['sum', 'count', 'squares'])];
 /** Lists that sort by position, not by text. */
 const LISTS = [
 	'sun mon tue wed thu fri sat',
@@ -224,6 +227,7 @@ export class PivotLayout {
 				continue;
 			}
 			const passed = this.#passing(filter, placed, this.#records);
+			if (!passed.size && placed.length > 1) this.#emptied.add(axis);
 			const test = (record: Record): boolean => passed.has(key(record));
 			lines[at] = lines[at]!.filter(test);
 			this.#records = this.#records.filter(test);
@@ -235,7 +239,7 @@ export class PivotLayout {
 			const placed = axis.filter((field) => field !== VALUES);
 			return placed.slice(0, -1).some((field) => this.#view.fields[field]!.flags & FIELD_BITS.showAll);
 		});
-		if (!this.#records.length && whole) this.#shown.clear();
+		if (!this.#records.length && whole) for (const { field } of filters.filter(byValue)) this.#shown.delete(field);
 	}
 
 	/** Paths of the items that pass a filter by value, each beside those with the same outer items. */
@@ -256,6 +260,8 @@ export class PivotLayout {
 
 	/** Records for the lines of one value on an axis, where a filter bears on it alone. */
 	readonly #valueRecords: [Map<number, Record[]>, Map<number, Record[]>] = [new Map(), new Map()];
+	/** Axes on which a filter by value of an inner field left nothing: Excel shows no grand total there. */
+	readonly #emptied = new Set<readonly number[]>();
 	/** Records that give the items of the rows and of the columns, where filters by value tell them apart. */
 	#lineRecords: Record[][] | undefined;
 
@@ -484,7 +490,7 @@ export class PivotLayout {
 		const { flags, sortBy } = this.#view.fields[field]!;
 		if (!(flags & FIELD_BITS.autoSort) || sortBy < 0) return items;
 		const up = (flags & FIELD_BITS.ascending) !== 0;
-		// Errors go last in both directions, and nothing is less than any number.
+		// Errors go last in both directions, and nothing counts as zero.
 		const last = up ? Infinity : -Infinity;
 		const among = this.#lineRecords && new Set(this.#records);
 		const totals = new Map(
@@ -492,7 +498,7 @@ export class PivotLayout {
 				const group = groups.get(at) ?? [];
 				// Filters by value on the other axis bear on the totals as well.
 				const total = this.#summary(among ? group.filter((record) => among.has(record)) : group, sortBy);
-				return [at, typeof total === 'number' ? round15(total) : total ? last : -Infinity];
+				return [at, typeof total === 'number' ? round15(total) : total || this.#fails(sortBy) ? last : 0];
 			}),
 		);
 		quickSort(items, (at) => totals.get(at)!, up);
@@ -534,7 +540,7 @@ export class PivotLayout {
 		const blocks = (): void => {
 			// With the values inside, or a collapsed item outside, Excel leaves them out.
 			if (real.length < 2 || list > axis.indexOf(real.at(-1)!)) return;
-			if (!source.length || this.#newer?.filters.some((filter) => byValue(filter) && filter.field === real.at(-1)) || real.slice(0, -1).some((field) => fields[field]!.items!.some((item) => item.collapsed && !item.hidden))) return;
+			if (!source.length || this.#newer?.filters.some((filter) => byValue(filter) && real.includes(filter.field)) || real.slice(0, -1).some((field) => fields[field]!.items!.some((item) => item.collapsed && !item.hidden))) return;
 			const level = axis.indexOf(real.at(-1)!);
 			const { items, subtotals } = fields[axis[level]!]!;
 			if (subtotals < 2) return;
@@ -547,6 +553,9 @@ export class PivotLayout {
 				}
 			});
 		};
+		const folded = real.some((field) => fields[field]!.items!.some((item) => item.collapsed));
+		// Whether the items of a collapsed one are being listed: of those inside it only the next field opens.
+		let inside = false;
 		const walk = (level: number, records: readonly Record[], path: number[], index: number): void => {
 			const field = axis[level]!;
 			const last = level === axis.length - 1;
@@ -573,24 +582,36 @@ export class PivotLayout {
 			}
 			const inner = axis.slice(level + 1).some((item) => item !== VALUES);
 			// An item without data shows everything inside it.
-			// A filter by value takes an item without data for a zero, and never for one of the largest or smallest.
-			const chosen = source.length > 0 && this.#newer?.filters.some((filter) => filter.field === field && byValue(filter) && (filter.best || !valuePasses(filter, new Map([[0, 0]])).size)) === true;
+			// A filter by value takes an item without data for a zero.
+			const byTotal = records.length > 0 || !path.length ? this.#newer?.filters.find((filter) => filter.field === field && byValue(filter) && (source.length > 0 || !filter.best)) : undefined;
+			const ranking = byTotal && this.#ranking(field, byTotal.value, records);
+			const zeros = byTotal && (this.#fails(byTotal.value) ? new Set<number>() : valuePasses(byTotal, new Map(items!.flatMap((item, at): [number, number][] => (item.hidden && !groups.has(at) ? [] : [[at, ranking!.get(at) ?? 0]])))));
 			const free = !source.length || this.#newer?.filters.some((filter) => filter.field === field && byValue(filter)) === true;
-			const all = ((flags & FIELD_BITS.showAll) !== 0 && !chosen) || (path.length > 0 && !records.length);
+			const all = (flags & FIELD_BITS.showAll) !== 0 || (path.length > 0 && !records.length);
 			const present = items!.flatMap((item, at) =>
-				groups.has(at) || (all && !item.hidden && ((free && (path.length > 0 || source.length > 0)) || (this.#shown.get(field)?.has(at) ?? true))) ? [at] : [],
+				groups.has(at) || (all && !item.hidden && (!zeros || zeros.has(at)) && ((free && (path.length > 0 || source.length > 0)) || (this.#shown.get(field)?.has(at) ?? true))) ? [at] : [],
 			);
 			this.#ordered(field, present, groups).forEach((at) => {
 				const item = items![at]!;
 				const group = groups.get(at);
 				// Items without data in the source belong to no value.
-				const value = group || !index || !this.#newer || lines.at(-1)?.path[list] !== path[list] || this.#exists(axis, [...path, at]) ? index : 0;
+				const value = group || !index || !this.#newer || folded || lines.at(-1)?.path[list] !== path[list] || this.#exists(axis, [...path, at]) ? index : 0;
 				const next = [...path, at];
 				if (last) add({ type: 0, path: next, value });
 				else if (item.collapsed && inner) {
 					if (list <= level) add({ type: 0, path: next, value });
 					else {
 						if (onRows && flags & FIELD_BITS.outline) add({ type: 0, path: next, value });
+						// Every field inside that shows items without data does so here too, but without results.
+						for (let open = level + 1; open < (inside ? level + 2 : list); open++) {
+							if (!(fields[axis[open]!]!.flags & FIELD_BITS.showAll)) continue;
+							const from = lines.length;
+							const outer = inside;
+							inside = true;
+							walk(open, [], [...next, ...axis.slice(level + 1, open).map(() => -1)], value);
+							inside = outer;
+							for (const line of lines.slice(from)) line.empty = true;
+						}
 						const gap = axis.slice(level + 1, list).map(() => -1);
 						values.forEach((_, i) => add({ type: 0, path: [...next, ...gap, i], value: i }));
 					}
@@ -599,17 +620,20 @@ export class PivotLayout {
 					const outline = onRows && (flags & FIELD_BITS.outline) !== 0;
 					if (outline) add({ type: 0, path: next, value });
 					walk(level + 1, group ?? [], next, value);
-					if (inner && !(outline && totalsAtTop(this.#view, level)))
+					// With nothing left, the items above the list of values have totals too.
+					if ((inner || !source.length) && !(outline && totalsAtTop(this.#view, level)))
 						for (let bit = 0; bit < 12; bit++)
 							if (subtotals & (1 << bit)) total(bit + 1, next, value, list > level);
 				}
-				if (!last && onRows && flags & FIELD_BITS.blankRow) add({ type: BLANK_LINE, path: next, value });
+				// An item without totals has no blank line after that of its last item.
+				if (!last && onRows && flags & FIELD_BITS.blankRow && (subtotals || lines.at(-1)?.type !== BLANK_LINE)) add({ type: BLANK_LINE, path: next, value });
 			});
 		};
 		if (!axis.length) return [{ type: 0, path: [], value: 0 }];
 		walk(0, source, [], 0);
+		if (!source.length && real.length) for (const line of lines) line.bare = true;
 		blocks();
-		if (grand && real.length) total(13, [], 0, list >= 0);
+		if (grand && real.length && !this.#emptied.has(axis)) total(13, [], 0, list >= 0);
 		return lines;
 	}
 
@@ -646,13 +670,21 @@ export class PivotLayout {
 		const { rows, columns, firstData, firstDataCol } = this.#view;
 		const outline = rows.some((field) => this.#isOutline(field));
 		const top = firstData - columns.length;
+		const items: PivotCell[] = [];
 		for (const cell of cells) {
 			if (cell.row >= firstData && cell.col >= firstDataCol) continue;
 			cell.align = 'center';
 			const item = cell.row >= firstData ? rows.length > 0 && !outline : cell.col >= firstDataCol && columns.length > 0 && cell.row >= top;
-			cell.middle = item && cell.value !== null;
+			cell.middle = false;
+			if (item) items.push(cell);
 		}
 		mergeRuns(this.#view, cells, outline ? [] : rows.map((_, level) => level));
+		for (const [cell, middle] of middles(items)) cell.middle = middle;
+	}
+
+	/** Whether a value is an error where there is nothing to calculate it from. */
+	#fails(value: number): boolean {
+		return this.#empty.zero && this.#empty.errors && !this.#view.values[value]!.show && FAILING.includes(this.#view.values[value]!.fn);
 	}
 
 	/** A result as the table shows it, with its own texts for errors and nothing. */
@@ -660,9 +692,14 @@ export class PivotLayout {
 		const { zero, errors, text } = this.#empty;
 		const { show } = this.#view.values[value]!;
 		// Where filters by value leave nothing, nothing stands for the results.
-		if (!this.#records.length && this.#lineRecords?.some((records) => records.length)) return null;
-		let result = this.#cell(row, column, value);
-		if (result === null && zero) result = errors && !show && FAILING.includes(this.#function(row, column, value) ?? 0) ? { error: '#DIV/0!' } : 0;
+		if (!this.#records.length && (row.bare || column.bare || this.#lineRecords?.some((records) => records.length))) return null;
+		const empty = row.empty || column.empty;
+		let result = empty ? null : this.#cell(row, column, value);
+		if (result === null && zero) {
+			// With the values side by side, items without any data take the function of the first one.
+			const known = !this.#view.columns.includes(VALUES) || [this.#filter(this.#view.rows, row), this.#filter(this.#view.columns, column)].every((filter) => !filter.length || this.#group(filter).length > 0);
+			result = errors && !empty && !show && FAILING.includes(this.#function(row, column, known ? value : 0) ?? 0) ? { error: '#DIV/0!' } : 0;
+		}
 		return text !== undefined && typeof result === 'object' && result && 'error' in result ? text : result;
 	}
 
@@ -820,7 +857,11 @@ export class PivotLayout {
 			else if (!type && level < path.length && level >= same && path[level]! >= 0) {
 				const { value, date } = this.#label(columns[level]!, path[level]!);
 				cell(level + 1, firstDataCol + i, value, { left: inner ? left : 'line', ...(date ? { date } : {}), ...this.#format(columns[level]) });
-			} else if (level < (type ? ends : same)) cell(level + 1, firstDataCol + i, null, line.block && !block ? {} : { left: 'auto' });
+			} else if (level < (type ? ends : same)) cell(level + 1, firstDataCol + i, null, {
+				...(line.block && !block ? {} : { left: 'auto' }),
+				// Totals over all outer items have a line above them only in the first row.
+				...(line.block && level ? { top: block ? 'auto' : 'white' } : {}),
+			});
 			else cell(level + 1, firstDataCol + i, null, { top: 'white' });
 			last = type ? path.slice(0, -1) : path;
 			closed = type > 0;
@@ -847,17 +888,20 @@ export class PivotLayout {
 			const before = rowLines[i - 1];
 			const ruled =
 				!(block && before?.block) &&
-				(i === 0 || (type > 0 && !(block && outline)) || shut || (outline && this.#collapsed(rows, line)) || closed || (!outline && start < labels - 1));
-			const plain = outline ? 'auto' : 'none';
+				(i === 0 || (type > 0 && !(outline && (block || type === BLANK_LINE))) || shut || (outline && this.#collapsed(rows, line)) || closed || (!outline && start < labels - 1));
+			const plain = !outline ? 'none' : bottom ? 'white' : 'auto';
 			const afterShut = before !== undefined && isClosed(this.#view, rows, before);
 			const edges = (c: number): Pick<PivotCell, 'left' | 'top'> => {
 				const follows = c > start && (type > 0 || c >= path.length);
 				const gap = !type && path[c]! < 0;
 				const free = c > 0 && (outline || (block && c < start) || gap);
-				const left = (follows || (outline && c > 0)) && bottom ? 'white' : free || follows ? 'auto' : 'line';
-				if (c < start) return { left, top: ruled && (block || afterShut) ? 'line' : free ? 'auto' : 'white' };
-				if (outline && !c && i && rows[0] === VALUES && !type && !afterShut) return { left, top: 'white' };
-				return { left, top: ruled ? 'line' : !outline ? 'none' : c ? 'auto' : 'white' };
+				const left = (follows || (free && c > 0)) && bottom ? 'white' : free || follows ? 'auto' : 'line';
+				// In an outline a total of inner items has no line at the items outside of it.
+				const within = outline && before !== undefined && (before.type > 0 || afterShut) && c < before.path.length - 1;
+				if (c < start) return { left, top: (ruled && block && !within) || (type === BLANK_LINE && afterShut && rows[c] === VALUES) ? 'line' : !free ? 'white' : bottom ? 'white' : 'auto' };
+				if (outline && !c && i && rows[0] === VALUES && !type && !afterShut && !shut) return { left, top: 'white' };
+				if (within && !shut && (!type || type === BLANK_LINE)) return { left, top: c ? plain : 'white' };
+				return { left, top: ruled ? 'line' : c || !outline ? plain : 'white' };
 			};
 			for (let c = 0; c < labels; c++) {
 				let value: XlsCellValue = null;
@@ -879,7 +923,7 @@ export class PivotLayout {
 				});
 			}
 			columnLines.forEach((column, c) => {
-				const value = rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
+				const value = rows.includes(VALUES) ? (type === BLANK_LINE ? 0 : line.value) : columns.includes(VALUES) ? column.value : 0;
 				out.push({
 					row,
 					col: firstDataCol + c,
@@ -893,7 +937,8 @@ export class PivotLayout {
 				});
 			});
 			last = type ? path.slice(0, -1) : path;
-			closed = type === BLANK_LINE ? false : type > 0 || shut;
+			// Lines for the values of a collapsed item go on below it.
+			closed = type === BLANK_LINE ? false : type > 0 || (shut && rows.indexOf(VALUES) < path.length);
 		});
 		return out;
 	}
@@ -922,17 +967,22 @@ export class PivotLayout {
 		});
 	}
 
+	/** Whether an outline item shows a total of another function than that of the values. */
+	#above({ type, path }: PivotLine): boolean {
+		const { rows, fields } = this.#view;
+		const level = path.length - 1;
+		const field = fields[rows[level]!];
+		if (type || !field || level >= rows.length - 1 || field.subtotals < 2) return false;
+		return field.items?.[path[level]!]?.collapsed !== true && totalsAtTop(this.#view, level);
+	}
+
 	/** Function of a cell: that of its value unless a subtotal has its own. Undefined where two subtotals disagree. */
 	#function(row: PivotLine, column: PivotLine, value: number): number | undefined {
 		const { rows, fields, values } = this.#view;
 		const own = (type: number): number => (type > 1 && type < 13 ? type : 0);
-		const level = row.path.length - 1;
-		// An outline item can show a total of another function.
-		const bits = fields[rows[level]!]?.subtotals ?? 0;
-		const above = !row.type && level >= 0 && level < rows.length - 1 && bits > 1 && totalsAtTop(this.#view, level);
-		const [a, b] = [above ? Math.log2(bits) + 1 : own(row.type), own(column.type)];
-		// In tables of Excel 2003 and earlier such an item has no grand total.
-		if ((a && b && a !== b) || (above && column.type === 13 && !this.#newer)) return undefined;
+		const above = this.#above(row) && fields[rows[row.path.length - 1]!]!.subtotals;
+		const [a, b] = [above ? Math.log2(above) + 1 : own(row.type), own(column.type)];
+		if (a && b && a !== b) return undefined;
 		return a || b ? (a || b) - 2 : values[value]!.fn;
 	}
 
@@ -945,10 +995,20 @@ export class PivotLayout {
 		const key = `${value};${fn};${[...filter].sort((a, b) => a[0] - b[0]).join(';')}`;
 		const known = this.#totals.get(key);
 		if (known !== undefined) return known;
-		const records = this.#group(filter);
+		const own = this.#ownRecords(value);
+		const records = own ? this.#group(filter).filter((record) => own.has(record)) : this.#group(filter);
 		const total = this.#summary(records, value, fn);
 		this.#totals.set(key, total);
 		return total;
+	}
+
+	readonly #own = new Map<number, Set<Record>>();
+	/** A filter inside the list of values bears on all results of its value, totals included. */
+	#ownRecords(value: number): Set<Record> | undefined {
+		const list = this.#valueRecords[0].get(value) ?? this.#valueRecords[1].get(value);
+		// A value that no item passes for keeps its totals.
+		if (list?.length && !this.#own.has(value)) this.#own.set(value, new Set(list));
+		return this.#own.get(value);
 	}
 
 	readonly #groups = new Map<string, Record[]>();
@@ -969,6 +1029,30 @@ export class PivotLayout {
 		return this.#groups.get(`${key}:${sorted.map(([, at]) => at).join()}`) ?? [];
 	}
 
+	/**
+	 * Where a grand total meets a total of a middle field, Excel has only gathered what the values,
+	 * the fields outside and, without a list of values, the last field need. The rest is counted as nothing.
+	 */
+	#gathered(row: PivotLine, column: PivotLine, value: number, fn: number): Result | undefined {
+		const { rows, columns, fields, values } = this.#view;
+		const [line, axis] = row.type === 13 ? [column, columns] : column.type === 13 ? [row, rows] : [];
+		if (!line || !axis || line.type === 13 || line.block || (line.type < 2 && !(line === row && this.#above(line)))) return undefined;
+		const listed = axis.includes(VALUES);
+		const real = axis.filter((field) => field !== VALUES);
+		const level = real.indexOf(axis[line.path.length - 1]!);
+		if (level < 1 || level === real.length - 1) return undefined;
+		const helping = real.filter((_, i) => i < level || (i === real.length - 1 && !listed));
+		const functions = helping.flatMap((field) => Array.from({ length: 11 }, (_, i) => i).filter((i) => fields[field]!.subtotals & (2 << i)));
+		const kept = new Set([...values.map((one) => one.fn), ...functions].flatMap((one) => GATHERED[one]!));
+		if (GATHERED[fn]!.every((part) => kept.has(part))) return undefined;
+		const filter = [...this.#filter(rows, row), ...this.#filter(columns, column)];
+		const count = this.#total(filter, value, COUNT_NUMBERS);
+		if (typeof count !== 'number') return undefined;
+		const n = kept.has('count') ? count : 0;
+		const missing = fn === 2 || fn === 8 || fn === 10 ? n < 1 : fn === 7 || fn === 9 ? n < 2 : false;
+		return missing ? { error: '#DIV/0!' } : 0;
+	}
+
 	#cell(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
 		const { rows, columns, values } = this.#view;
 		const { show, baseField, baseItem } = values[value]!;
@@ -977,7 +1061,10 @@ export class PivotLayout {
 		const across = this.#filter(rows, row);
 		const down = this.#filter(columns, column);
 		const all = [...across, ...down];
-		const plain = this.#total(all, value, use);
+		// In tables of Excel 2003 and earlier such an item has nothing for the totals of columns to work with.
+		if (!this.#newer && !row.type && this.#above(row) && (column.type === 1 || column.type === 13))
+			return FAILING.includes(use) && this.#group(all).length ? { error: '#DIV/0!' } : null;
+		const plain = this.#gathered(row, column, value, use) ?? this.#total(all, value, use);
 		if (!show) return plain;
 		const ratio = (part: Result, whole: Result): XlsCellValue => {
 			if (typeof part === 'object' && part) return part;
@@ -1037,28 +1124,6 @@ export class PivotLayout {
 	#visible(field: number): number[] {
 		const present = new Set(this.#records.map((record) => this.#position(record, field)));
 		return this.#view.fields[field]!.items!.flatMap((_, i) => (present.has(i) ? [i] : []));
-	}
-}
-
-/** Excel's way to sort: a quicksort around the middle item, which gives equal items an order of its own. */
-function quickSort(list: number[], value: (item: number) => number, up: boolean, low = 0, high = list.length - 1): void {
-	while (low < high) {
-		const swap = (a: number, b: number): void => {
-			[list[a], list[b]] = [list[b]!, list[a]!];
-		};
-		swap(low, (low + high) >> 1);
-		const pivot = value(list[low]!);
-		let last = low;
-		for (let i = low + 1; i <= high; i++) if (up ? value(list[i]!) < pivot : value(list[i]!) >= pivot) swap(++last, i);
-		swap(low, last);
-		// The shorter part first, so that equal items do not nest calls.
-		if (last - low < high - last) {
-			quickSort(list, value, up, low, last - 1);
-			low = last + 1;
-		} else {
-			quickSort(list, value, up, last + 1, high);
-			high = last - 1;
-		}
 	}
 }
 
