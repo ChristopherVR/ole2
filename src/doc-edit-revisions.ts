@@ -95,8 +95,19 @@ export function addAuthor(src: EditSource, name: string): { index: number; table
 	if (src.ctx.pair(AUTHORS).lcb && !names.length) refuse('invalid-table-51');
 	if (!names.length) names.push('Unknown');
 	names.push(name);
+	return { index: names.length - 1, table: authorTable(names) };
+}
+
+/** The table of authors with these names, or undefined when it holds them already. */
+export function addAuthors(src: EditSource, names: readonly string[]): Uint8Array | undefined {
+	const present = revisionAuthors(src);
+	if (present.length >= names.length) return undefined;
+	return src.ctx.pair(AUTHORS).lcb && !present.length ? refuse('invalid-table-51') : authorTable(names);
+}
+
+function authorTable(names: readonly string[]): Uint8Array {
 	const word = (v: number) => [v & 255, v >>> 8];
-	return { index: names.length - 1, table: Uint8Array.from([255, 255, ...word(names.length), 0, 0, ...names.flatMap((n) => [...word(n.length), ...units(n)])]) };
+	return Uint8Array.from([255, 255, ...word(names.length), 0, 0, ...names.flatMap((n) => [...word(n.length), ...units(n)])]);
 }
 const units = (text: string) => Array.from({ length: text.length }, (_, i) => [text.charCodeAt(i) & 255, text.charCodeAt(i) >>> 8]).flat();
 

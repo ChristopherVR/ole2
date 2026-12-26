@@ -110,7 +110,7 @@ function rebuildLevel(lvl: Uint8Array, level: number, old: DocListLevel, change:
 }
 
 /** The list tables cut into records; everything not changed is copied. */
-interface RawLists {
+export interface RawLists {
 	lists: { head: Uint8Array; levels: Uint8Array[] }[];
 	instances: { head: Uint8Array; cp: Uint8Array; overrides: { head: Uint8Array; level?: Uint8Array | undefined }[] }[];
 }
@@ -122,7 +122,7 @@ const START = 0x10;
 const FORMATTING = 0x20;
 const MAX_INSTANCES = 2046;
 
-function readRaw(src: EditSource): RawLists {
+export function readRaw(src: EditSource): RawLists {
 	const { ctx } = src;
 	const { definitions, overrides } = src.formatting.lists;
 	const { table } = ctx;
@@ -166,14 +166,17 @@ function readRaw(src: EditSource): RawLists {
 /** The levels of every list, which follow the list table without counting in its size. */
 export const listLevelBytes = (src: EditSource): Uint8Array => concatBytes(readRaw(src).lists.flatMap((l) => l.levels));
 
-function writeRaw(src: EditSource, raw: RawLists, fonts: FontEditor, extra: ReadonlyMap<number, Uint8Array> = new Map()): EditOutcome {
+/** Write the list tables, the fonts and `extra` tables. `added` names the places of new lists, for the tables with one string per list. */
+export function writeRaw(src: EditSource, raw: RawLists, fonts: FontEditor, given: ReadonlyMap<number, Uint8Array> = new Map(), added: readonly number[] = []): EditOutcome {
+	const extra = added.length ? new Map([...given, ...perList(src, added)]) : given;
 	const font = fonts.table();
 	const { lists, instances } = raw;
 	for (const { head, overrides } of instances) head[12] = overrides.length;
 	return {
 		bytes: writeEdit(src, {
 			tables: new Map([
-				[PLF_LST, concatBytes([Uint8Array.of(lists.length & 255, lists.length >>> 8), ...lists.map((l) => l.head)])],
+				// Word does not open a file with an empty table of lists.
+				...(lists.length ? [[PLF_LST, concatBytes([Uint8Array.of(lists.length & 255, lists.length >>> 8), ...lists.map((l) => l.head)])] as const] : []),
 				...(instances.length ? [[PLF_LFO, concatBytes([
 					u32(instances.length), ...instances.map((x) => x.head),
 					...instances.flatMap((x) => [x.cp, ...x.overrides.flatMap((o) => (o.level ? [o.head, o.level] : [o.head]))]),
@@ -181,7 +184,7 @@ function writeRaw(src: EditSource, raw: RawLists, fonts: FontEditor, extra: Read
 				...(font ? [font] : []), ...extra,
 			]),
 			// Word rejects the file unless the list instances follow the levels.
-			trailing: new Map([[PLF_LST, concatBytes(lists.flatMap((l) => l.levels))], [PLF_LFO, new Uint8Array(0)]]),
+			...(lists.length && { trailing: new Map([[PLF_LST, concatBytes(lists.flatMap((l) => l.levels))], [PLF_LFO, new Uint8Array(0)]]) }),
 		}),
 		text: src.ctx.text, moves: [],
 	};
@@ -305,14 +308,27 @@ export function addList(src: EditSource, options: DocNewListOptions = {}): EditO
 		return rebuildLevel(level, k, { ...old, numberFormat: level[4]!, isBullet: level[4] === 23, text: bullets ? BULLETS[k % 3]! : `%${k + 1}.` }, change, fonts);
 	}) });
 	raw.instances.push(newInstance(lsid));
-	const extra = new Map<number, Uint8Array>();
+	return writeRaw(src, raw, fonts, undefined, [raw.lists.length - 1]);
+}
+
+/** The tables with one string per list, with an empty one for each new list. */
+function perList(src: EditSource, added: readonly number[]): Map<number, Uint8Array> {
+	const out = new Map<number, Uint8Array>();
 	for (const index of PER_LIST) {
 		const at = src.ctx.pair(index);
 		if (!at.lcb) continue;
-		const names = src.ctx.table.slice(at.fc, at.fc + at.lcb);
-		if (names.length < 6 || view(names).getUint16(0, true) !== 0xffff || view(names).getUint16(2, true) !== raw.lists.length - 1) refuse(`invalid-table-${index}`);
-		view(names).setUint16(2, raw.lists.length, true);
-		extra.set(index, concatBytes([names, new Uint8Array(2 + view(names).getUint16(4, true))]));
+		const names = src.ctx.table.slice(at.fc, at.fc + at.lcb), v = view(names);
+		if (names.length < 6 || v.getUint16(0, true) !== 0xffff || v.getUint16(2, true) !== src.formatting.lists.definitions.length) return refuse(`invalid-table-${index}`);
+		const extra = v.getUint16(4, true), strings: Uint8Array[] = [];
+		for (let pos = 6; pos < names.length;) {
+			const end = pos + 2 + (pos + 2 <= names.length ? v.getUint16(pos, true) * 2 : names.length) + extra;
+			if (end > names.length) return refuse(`invalid-table-${index}`);
+			strings.push(names.subarray(pos, end));
+			pos = end;
+		}
+		for (const place of added) strings.splice(place, 0, new Uint8Array(2 + extra));
+		v.setUint16(2, strings.length, true);
+		out.set(index, concatBytes([names.subarray(0, 6), ...strings]));
 	}
-	return writeRaw(src, raw, fonts, extra);
+	return out;
 }

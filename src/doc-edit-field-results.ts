@@ -19,11 +19,13 @@ import type { EditOutcome } from './doc-edit-ops.js';
 import { writeSplices } from './doc-edit-parts.js';
 import type { Splice } from './doc-edit-parts.js';
 import { inheritableChpx } from './doc-edit-prl.js';
-import { paragraphAt, readBlock } from './doc-edit-source.js';
+import { openEditSource, paragraphAt, readBlock } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain, setText } from './doc-edit-text.js';
 import { parseFieldCode } from './doc-field-code.js';
 import type { FieldWord, ParsedField } from './doc-field-code.js';
+import { rangeOf } from './doc-import-content.js';
+import type { ImportRequest } from './doc-import-content.js';
 import { firstDifference, listPlaces, referenceNumber } from './doc-list-numbers.js';
 import type { ListPlace } from './doc-list-numbers.js';
 import { decodeDttm } from './doc-notes.js';
@@ -72,8 +74,18 @@ export interface DocIncludeRequest {
 	readonly instruction: string;
 }
 
-/** Text, with `\n` or `\r` between paragraphs, or the bytes of a picture that `addPicture` takes. */
-export type DocIncludedContent = { readonly text: string } | DocIncludedPicture;
+/** Text, with `\n` or `\r` between paragraphs, a document, or the bytes of a picture that `addPicture` takes. */
+export type DocIncludedContent = { readonly text: string } | DocIncludedDocument | DocIncludedPicture;
+
+/**
+ * A document for INCLUDETEXT: its main text, or the bookmark the field names, comes with formatting, styles, lists,
+ * tables, pictures and fields. Text with notes, comments, drawings, embedded objects or section breaks is left out
+ * and the field skipped.
+ */
+export interface DocIncludedDocument {
+	/** A Word 97-2003 file. */
+	readonly document: Uint8Array;
+}
 
 export interface DocIncludedPicture {
 	readonly picture: Uint8Array;
@@ -145,7 +157,7 @@ export class Updater {
 	/** Values that SET and ASK fields gave to bookmarks, by their names in small letters. */
 	readonly assigned = new Map<string, { name: string; text: string; field: DocField }>();
 	/** Pictures the caller gave for a field. */
-	readonly pictures = new Map<number, DocIncludedPicture>();
+	readonly included = new Map<number, DocIncludedPicture | ImportRequest>();
 
 	constructor(src: EditSource, options: DocUpdateFieldOptions) {
 		this.#src = src;
@@ -349,11 +361,34 @@ export class Updater {
 		const [progId, source, item] = name === 'LINK' ? p.args.map((a) => a.text) : [undefined, p.args[0]?.text, p.args[1]?.text];
 		const content = this.#options.include?.({ field: name, source: source ?? skip('bad-instruction'), item, progId, instruction: f.instruction }) ?? skip('no-content');
 		if ('picture' in content) {
-			this.pictures.set(f.cpBegin, content);
+			this.included.set(f.cpBegin, content);
+			return LATER;
+		}
+		if ('document' in content) {
+			if (name !== 'INCLUDETEXT') return skip('invalid-content');
+			const looks = p.formats.map((x) => x.toUpperCase());
+			if (p.switches.has('#') || p.switches.has('@') || looks.length > 1 || looks.some((x) => x !== 'MERGEFORMAT' && x !== 'CHARFORMAT')) return skip('unsupported-format');
+			const request: ImportRequest = { other: this.#open(content.document), item: item || undefined, look: looks[0] as ImportRequest['look'] };
+			rangeOf(request);
+			this.included.set(f.cpBegin, request);
 			return LATER;
 		}
 		if (name === 'INCLUDEPICTURE' || typeof content.text !== 'string') return skip('invalid-content');
 		return { text: content.text, number: textValue(content.text) };
+	}
+
+	readonly #opened = new Map<Uint8Array, EditSource>();
+	#open(bytes: unknown): EditSource {
+		if (!(bytes instanceof Uint8Array)) return skip('invalid-content');
+		const known = this.#opened.get(bytes);
+		if (known) return known;
+		try {
+			const source = openEditSource(bytes);
+			this.#opened.set(bytes, source);
+			return source;
+		} catch {
+			return skip('invalid-content');
+		}
 	}
 
 	/** Paragraph number of `cp`: alone (`\n`), with all levels above it (`\w`) or with those that differ here (`\r`). */
@@ -566,7 +601,7 @@ export function updateFields(src: EditSource, options: DocUpdateFieldOptions, on
 	const names = [...updater.assigned.values()].filter((x) => updater.results.has(x.field.cpBegin)).map((x) => ({ name: x.name, cpBegin: moved(x.field.cpBegin) }));
 	if (!later.length && !names.length) return { outcome, updates: simple };
 	return buildStructures(src, outcome, simple, {
-		fields: later.map((f) => ({ cpBegin: moved(f.cpBegin), picture: updater.pictures.get(f.cpBegin) })), names, options,
+		fields: later.map((f) => ({ cpBegin: moved(f.cpBegin), included: updater.included.get(f.cpBegin) })), names, options,
 		create: (s) => new Updater(s, options),
 	});
 }

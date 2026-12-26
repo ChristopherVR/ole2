@@ -88,7 +88,7 @@ const STI_END = 0x178;
 const LATENT = Uint8Array.of(0x36, 6, 0, 0);
 
 /** The stylesheet with room for a built-in style of a later version of Word ([MS-DOC] Stshif, StshiLsd). */
-function withIdentifier(sheet: Uint8Array, sti: number): Uint8Array {
+export function withIdentifier(sheet: Uint8Array, sti: number): Uint8Array {
 	const v = new DataView(sheet.buffer, sheet.byteOffset, sheet.byteLength);
 	const end = v.getUint16(8, true), size = v.getUint16(0, true);
 	if (sti < end || sti >= STI_END) return sheet;

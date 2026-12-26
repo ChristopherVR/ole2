@@ -24,7 +24,7 @@ export type { DocControl, DocControlChange, DocControlPreviewOptions, DocControl
 export type { DocGraphChange, DocGraphData, DocGraphSeries, DocGraphType, DocNewGraph } from './doc-graph.js';
 export type { DocObjectFile, DocObjectSource } from './doc-ole-storage.js';
 export type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
-export type { DocFieldQuestion, DocFieldUpdate, DocIncludedContent, DocIncludedPicture, DocIncludeRequest, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+export type { DocFieldQuestion, DocFieldUpdate, DocIncludedContent, DocIncludedDocument, DocIncludedPicture, DocIncludeRequest, DocUpdateFieldOptions } from './doc-edit-field-results.js';
 export type { DocFieldLayout, DocMeasuredFont } from './doc-edit-field-entries.js';
 export type { DocControlState, DocControlStreams, DocOtherControlOptions } from './doc-edit-other-controls.js';
 export type { DocEntryField } from './doc-unlisted-fields.js';
