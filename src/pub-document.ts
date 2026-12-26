@@ -63,9 +63,9 @@ const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
 	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'html-fragments', 'mail-merge', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
 	limitations: Object.freeze([
 		'Shapes of type other are kept but not interpreted',
-		'Design Gallery objects are not drawn again when their options change',
+		'Design Gallery objects are drawn again in other designs only for logos, dots, boxes, barbells and coupons',
 		'Border art that comes with Publisher can be used only when the publication already stores it',
-		'Merging takes records from the caller; the data source is not opened',
+		'Merging takes records or a text file from the caller; the data source is not opened',
 	]),
 });
 /** Object kinds that are listed because this model does not interpret them. */

@@ -32,7 +32,7 @@ it('runs the examples of the Publisher guide', () => {
 		.replace(/^import .*$/gm, '');
 	const run = new Function(
 		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'replacePublisher98Text', 'UnsupportedOle2EditError', 'createPub', 'upgradePublisher98', 'pubBytes', 'pub98Bytes', 'pngBytes', 'fileBytes',
-		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed, after: publication.serialize(), createdBytes, upgradedBytes, lost, parts, embedded, shown, rowHeights, letters: letters.serialize(), goods: goods.serialize() };`,
+		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed, after: publication.serialize(), createdBytes, upgradedBytes, lost, parts, embedded, shown, rowHeights, site: site.serialize(), story: story.serialize(), letters: letters.serialize(), goods: goods.serialize() };`,
 	);
 	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, createPub, upgradePublisher98, pubBytes, pub98Bytes, pngBytes, fileBytes);
 	expect([out.width, out.height]).toEqual([500, 700]);
@@ -51,6 +51,11 @@ it('runs the examples of the Publisher guide', () => {
 	expect(saved.pages[3]!.shapes.map((shape) => shape.type)).toEqual(['textBox', 'shape', 'picture', 'table']);
 	expect(saved.pages[3]!.shapes[3]!.table!.rowCount).toBe(3);
 	expect(saved.documentProperties.builtIn.title).toBe('Summer sale');
+
+	expect(parsePub(out.site).navigationSets).toMatchObject([{ name: 'main', design: 9, horizontal: true }]);
+	const told = parsePub(out.story).pages[0]!.shapes[0]!;
+	expect(told.text!.fields).toMatchObject([{ kind: 'phonetic', guide: { base: '\u6771\u4eac' } }]);
+	expect(told.inlineShapes[0]).toMatchObject({ inline: { alignment: 'right' }, link: { url: 'https://example.com/map' } });
 
 	const after = parsePub(out.after);
 	expect(after.orientation).toBe('landscape');
