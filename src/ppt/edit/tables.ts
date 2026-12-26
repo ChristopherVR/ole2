@@ -51,6 +51,17 @@ export interface TableGrid {
 	down: Edge[][];
 }
 
+/** One change of the grid, which the OOXML copy of the table repeats. */
+export type TableStep =
+	| { readonly kind: 'insert' | 'delete'; readonly axis: 'row' | 'column'; readonly at: number }
+	| { readonly kind: 'merge' | 'unmerge'; readonly row: number; readonly column: number; readonly rowSpan: number; readonly columnSpan: number };
+
+export interface TableChanges {
+	readonly steps: readonly TableStep[];
+	/** Shape identifiers of new cells with those of the cells that they were copied from. */
+	readonly copies: ReadonlyMap<number, number>;
+}
+
 export const isTable = (shape: PptNode): boolean =>
 	(shapeFlags(shape) & FSP.group) !== 0 && ((getProp(shape, PROP.tableFlags) ?? 0) & 1) !== 0;
 /** Refuse an edit that would break the grid of the table around a cell. */
@@ -245,6 +256,7 @@ export function editTable(session: EditSession, sheetId: number, shapeId: number
 	for (const member of allShapes(found.unit))
 		if (member !== found.shape) session.releaseMirrors({ ...found, shape: member, groups: [found.shape] }, 'Table has an OOXML metroBlob mirror');
 	const edit = new GridEditor(session, sheet, grid);
+	session.tableChanges.set(shapeId, edit);
 	edit.fillGaps();
 	change(grid, edit);
 	writeGrid(session, sheetId, found, grid);
@@ -254,7 +266,7 @@ const size = (value: number, what: string): number => {
 	if (!Number.isInteger(value) || value < 1 || value > 0x7fff) refuse(`${what} must be a positive integer in master units`);
 	return value;
 };
-const bodyOf = (cell: PptNode): TextBody | undefined => {
+export const bodyOf = (cell: PptNode): TextBody | undefined => {
 	const box = childOf(cell, OA.ClientTextbox);
 	const headers = box?.children ? childrenOf(box, RT.TextHeaderAtom) : [];
 	if (!box || headers.length !== 1) return undefined;
@@ -271,6 +283,8 @@ function swap(grid: TableGrid): void {
 }
 
 export class GridEditor {
+	readonly steps: TableStep[] = [];
+	readonly copies = new Map<number, number>();
 	readonly #session: EditSession;
 	readonly #sheet: PptNode;
 	readonly #grid: TableGrid;
@@ -299,6 +313,7 @@ export class GridEditor {
 		const document = this.#session.editDocument();
 		const id = newShapeId(document, this.#sheet);
 		patched(fspOf(shape), (view) => view.setUint32(0, id, true));
+		this.copies.set(id, shapeIdOf(cell.shape));
 		const client = childOf(shape, OA.ClientData);
 		if (client?.children) client.children = client.children.filter((node) => node.type !== RT.InteractiveInfo);
 		const body = bodyOf(shape);
@@ -362,15 +377,19 @@ export class GridEditor {
 	}
 	insertRow(at: number, height?: number): void {
 		this.#insertLine(at, height);
+		this.steps.push({ kind: 'insert', axis: 'row', at });
 	}
 	insertColumn(at: number, width?: number): void {
 		this.#swapped(() => this.#insertLine(at, width));
+		this.steps.push({ kind: 'insert', axis: 'column', at });
 	}
 	deleteRow(at: number): void {
 		this.#deleteLine(at);
+		this.steps.push({ kind: 'delete', axis: 'row', at });
 	}
 	deleteColumn(at: number): void {
 		this.#swapped(() => this.#deleteLine(at));
+		this.steps.push({ kind: 'delete', axis: 'column', at });
 	}
 	resize(kind: 'rows' | 'columns', at: number, value: number): void {
 		const sizes = this.#grid[kind];
@@ -400,6 +419,7 @@ export class GridEditor {
 			body.commit();
 		}
 		Object.assign(first, { row, column, rowSpan: bottom - row, columnSpan: right - column });
+		this.steps.push({ kind: 'merge', row, column, rowSpan: bottom - row, columnSpan: right - column });
 		grid.cells = grid.cells.filter((cell) => cell === first || !joined.includes(cell));
 		this.#inside(first, (edges, at, index) => {
 			edges[at]![index] = undefined;
@@ -422,6 +442,7 @@ export class GridEditor {
 			edges[at]![index] = edge;
 		});
 		const { rowSpan, columnSpan } = cell;
+		if (rowSpan * columnSpan > 1) this.steps.push({ kind: 'unmerge', row: cell.row, column: cell.column, rowSpan, columnSpan });
 		cell.rowSpan = cell.columnSpan = 1;
 		for (let r = 0; r < rowSpan; r++)
 			for (let c = 0; c < columnSpan; c++)

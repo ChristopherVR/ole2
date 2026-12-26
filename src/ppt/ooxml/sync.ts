@@ -15,7 +15,7 @@ import { EditSession } from '../edit/session.js';
 import { readFill, readLine, type PptFillChange, type PptLineChange } from '../edit/shape-format.js';
 import { adjustmentProps, readAdjustments } from '../edit/shape-insert.js';
 import { presetName } from '../edit/shape-presets.js';
-import { getProp, getTextProp, hasMirror, PROP, propertyTexts, setProps } from '../edit/shape-props.js';
+import { getProp, getTextProp, hasMirror, PROP, propertyTexts, removeMirror, setProps } from '../edit/shape-props.js';
 import { isTable } from '../edit/tables.js';
 import { FSP, fspOf, isSideways, ownFrame, placementOf, rotationOf, shapeFlags, shapeIdOf, shapesOf, type FoundShape, type Rect } from '../edit/shape-tree.js';
 import { refuse, TextBody } from '../edit/text-body.js';
@@ -50,7 +50,10 @@ const isLine = (id: number): boolean => within(id, PROP.lineColor, PROP.lineFlag
 /** Bring the copies of every edited shape in step. `before` holds the records as they were. */
 export function syncCopies(session: EditSession, before: PptPackage, lineage: Lineage): void {
 	const past = new EditSession(before, false);
-	/** A table and all of its cells. PowerPoint shows the binary table once the text of a cell differs, so both stay complete. */
+	/**
+	 * A table and all of its cells. Each cell has a checksum of its own, and PowerPoint shows the
+	 * binary table when one is wrong or empty. It takes the copy where a cell has none at all.
+	 */
 	const syncWhole = (was: FoundShape, found: FoundShape, persistId: number): void => {
 		if (!same(was.shape, found.shape)) syncShape(session, before, was, found, (item) => lineage(item, persistId));
 		const content = ({ unit }: FoundShape): PptNode => ({ ...unit, children: unit.children!.slice(1) });
@@ -61,6 +64,8 @@ export function syncCopies(session: EditSession, before: PptPackage, lineage: Li
 			syncTable({ session: past, found: was }, { session, found }, persistId, copy, lineage);
 			copy.store(found.shape, true);
 		});
+		const old = new Map(was.unit.children!.filter((node) => node.type === OA.SpContainer).map((node) => [shapeIdOf(node), node]));
+		for (const member of found.unit.children!.slice(1)) if (hasMirror(member) && !same(member, old.get(shapeIdOf(member)))) removeMirror(member);
 	};
 	for (const [persistId, node] of session.changes) {
 		if (!before.directory.has(persistId) || !SHEETS.has(node.type) || !node.children) continue;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PptDocument, type PptShape } from '../src/ppt-document.js';
+import { PptDocument, type PptShape, type PptTable } from '../src/ppt-document.js';
 import { ZipPackage } from '../src/ppt/ooxml/zip.js';
 import { encodePng } from '../src/utils/png-encoder.js';
 import { expectRefusal, fixture } from './ppt-editing-helpers.js';
@@ -196,12 +196,52 @@ describe('tables with an OOXML copy', () => {
 		expect(part(shape)).toContain('<a:tableStyleId>');
 		expect(shape.table!.cell(0, 0).text).toBe('New head');
 	});
-	it('refuses new, removed and merged cells', () => {
+	/** [row][column] of the copy: text, or a mark for a square that a merged cell covers. */
+	const squares = (shape: PptShape): string[][] => part(shape).match(/<a:tr[ >].*?<\/a:tr>/gs)!.map((row) => row.match(/<a:tc[ >].*?<\/a:tc>/gs)!.map((cell) => (/^<a:tc[^>]*(hMerge|vMerge)="1"/.test(cell) ? '*' : [...cell.matchAll(/<a:p>(.*?)<\/a:p>/gs)].map((item) => [...item[1]!.matchAll(/<a:t>([^<]*)/g)].map((text) => text[1]).join('')).join('/'))));
+	it('adds, removes and merges cells in both', () => {
+		const changed = (change: (table: PptTable) => void): PptShape => {
+			const shape = edited('Table', (item) => change(item.table!));
+			// PowerPoint takes the copy of a table only when no cell has a checksum that is wrong.
+			const cell = shape.table!.cells.find((item) => item.text === 'New');
+			if (cell) expect(cell.shape!.mirrored).toBe(false);
+			return shape;
+		};
+		expect(squares(changed((table) => { table.insertRow(2); table.cell(2, 1)!.text = 'New'; }))).toEqual([['Head', '', ''], ['One', 'Two', ''], ['', 'New', ''], ['', '', '*']]);
+		expect(squares(changed((table) => { table.insertRow(3); table.cell(3, 1)!.text = 'New'; }))[3]).toEqual(['', 'New', '*']);
+		expect(squares(changed((table) => { table.insertColumn(2); table.cell(0, 2)!.text = 'New'; }))).toEqual([['Head', '', 'New', ''], ['One', 'Two', '', ''], ['', '', '*', '*']]);
+		expect(squares(changed((table) => table.deleteRow(0)))).toEqual([['One', 'Two', ''], ['', '', '*']]);
+		expect(squares(changed((table) => table.deleteColumn(1)))).toEqual([['Head', ''], ['One', ''], ['', '']]);
+		expect(squares(changed((table) => table.mergeCells(0, 0, 1, 1)))).toEqual([['Head/One/Two', '*', ''], ['*', '*', ''], ['', '', '*']]);
+		expect(squares(changed((table) => { table.unmergeCell(2, 1); table.cell(2, 2)!.text = 'New'; }))[2]).toEqual(['', '', 'New']);
+		expect(squares(changed((table) => { table.mergeCells(0, 0, 1, 0); table.deleteRow(0); }))[0]).toEqual(['Head/One', 'Two', '']);
+	});
+	it('gives moved cells the look of their new place', () => {
+		const looks = (shape: PptShape): Array<string | undefined> => Array.from({ length: shape.table!.rowCount }, (_, row) => { const { color, opacity } = shape.table!.cell(row, 0)!.shape!.fill; return `${color?.rgb}${opacity}`; });
+		const [head, one, two] = looks(find(deck(), 'Table'));
+		expect(new Set([head, one, two]).size).toBe(3);
+		expect(looks(edited('Table', (item) => item.table!.insertRow(1)))).toEqual([head, one, two, one]);
+		expect(looks(edited('Table', (item) => item.table!.insertRow(0)))).toEqual([head, one, two, one]);
+		const shape = edited('Table', (item) => item.table!.deleteRow(0));
+		expect(looks(shape)).toEqual([head, one]);
+		expect(shape.table!.cell(0, 0)!.shape!.texts[0]!.runs[0]!.effective).toEqual(find(deck(), 'Table').table!.cell(0, 0)!.shape!.texts[0]!.runs[0]!.effective);
+	});
+	it('stays regular through random changes', () => {
 		const document = deck();
-		expectRefusal(document, () => find(document, 'Table').table!.insertRow(1), /new, removed or merged cells/);
-		const dropped = deck('discard');
-		find(dropped, 'Table').table!.insertRow(1);
-		expect(find(dropped, 'Table').table!.rowCount).toBe(4);
+		let seed = 7;
+		const next = (limit: number): number => (seed = (seed * 48271) % 2147483647) % limit;
+		for (let i = 0; i < 60; i++) {
+			const table = find(document, 'Table').table!;
+			const [rows, columns] = [table.rowCount, table.columnCount];
+			const [row, column] = [next(rows), next(columns)];
+			const steps = [() => table.insertRow(row), () => table.insertColumn(column), () => rows > 2 && table.deleteRow(row), () => columns > 2 && table.deleteColumn(column), () => table.mergeCells(row, column, Math.min(rows - 1, row + next(2)), Math.min(columns - 1, column + next(3))), () => table.unmergeCell(row, column)];
+			try {
+				steps[next(steps.length)]!();
+			} catch (error) {
+				expect(String(error)).toMatch(/overlap another merged cell/);
+			}
+		}
+		const table = find(document, 'Table').table!;
+		expect(squares(find(document, 'Table')).map((row) => row.length)).toEqual(Array.from({ length: table.rowCount }, () => table.columnCount));
 	});
 });
 

@@ -1,7 +1,6 @@
 /**
- * Keeps the OOXML copy of a table in step: sizes of rows and columns, and text,
- * fill and borders of cells. The cells have to stay the same ones, because a new
- * row or column shifts the bands of the table style, which only the copy knows.
+ * Keeps the OOXML copy of a table in step: its rows, columns and merged cells,
+ * their sizes, and text, fill and borders of cells.
  *
  * @module ppt/ooxml/table-copy
  */
@@ -18,6 +17,8 @@ import type { PptCharacterChange, PptParagraphChange } from '../edit/text-format
 import { readTextLinks } from '../edit/links.js';
 import { drawing, writeFillXml, writeLineXml } from './drawing-xml.js';
 import type { ShapeCopy } from './shape-copy.js';
+import { checkCells, collapse, restructure } from './table-structure.js';
+import { restyleCells } from './table-bands.js';
 import { changedProps, fillChange, isFill, type Lineage } from './sync.js';
 import { writeCharacterXml, writeParagraphXml } from './text-xml.js';
 import { child, childrenNamed, cloneElement, element, elements, escapeXml, isElement, placeChild, removeChildren, setAttribute, type XmlElement } from './xml.js';
@@ -38,11 +39,24 @@ const lookOf = (line: PptNode): string => String(encodeNodes(line.children!.filt
 export function syncTable(past: { session: EditSession; found: FoundShape }, now: { session: EditSession; found: FoundShape }, persistId: number, copy: ShapeCopy, lineage: Lineage): void {
 	const [old, next]: [State, State] = [past, now].map((state) => ({ ...state, grid: readTable(state.found) })) as [State, State];
 	const table = child(child(child(copy.root, 'a:graphic'), 'a:graphicData'), 'a:tbl') ?? refuse('OOXML copy has no table');
-	const rows = childrenNamed(table, 'a:tr');
-	const columns = childrenNamed(child(table, 'a:tblGrid') ?? table, 'a:gridCol');
+	const lines = (): [XmlElement[], XmlElement[]] => [childrenNamed(table, 'a:tr'), childrenNamed(child(table, 'a:tblGrid') ?? table, 'a:gridCol')];
+	const fits = ([r, c]: [XmlElement[], XmlElement[]]): boolean => r.length === old.grid.rows.length && c.length === old.grid.columns.length;
+	if (!fits(lines())) collapse(table);
+	const [rows, columns] = lines();
 	const structure = ({ rows: r, columns: c, cells }: TableGrid): string => JSON.stringify([r.length, c.length, cells.map((cell) => [shapeIdOf(cell.shape), cell.row, cell.column, cell.rowSpan, cell.columnSpan])]);
-	if (structure(old.grid) !== structure(next.grid)) refuse('The OOXML copy of a table cannot follow new, removed or merged cells; discard it first');
-	if (rows.length !== old.grid.rows.length || columns.length !== old.grid.columns.length) refuse('The OOXML copy of the table has other rows or columns');
+	if (!fits([rows, columns])) refuse('The OOXML copy of the table has other rows or columns');
+	if (structure(old.grid) !== structure(next.grid)) {
+		const { steps, copies } = next.session.tableChanges.get(shapeIdOf(next.found.shape)) ?? refuse('The OOXML copy of a table cannot follow its new cells');
+		restructure(table, steps, next.grid.rows, next.grid.columns);
+		checkCells(table, next.grid);
+		const texts = new Map(old.grid.cells.map((cell) => [shapeIdOf(cell.shape), cell]));
+		for (const cell of next.grid.cells) {
+			const was = texts.get(shapeIdOf(cell.shape));
+			if (was && textOf(was) !== textOf(cell)) syncText(bodyAt(table, cell), [old, was], [next, cell], persistId);
+		}
+		restyleCells(table, old.grid, next.grid, copies);
+		return;
+	}
 	const resize = (nodes: readonly XmlElement[], name: string, before: readonly number[], after: readonly number[]): void =>
 		nodes.forEach((node, i) => {
 			if (before[i] !== after[i]) setAttribute(node, name, Math.round(after[i]! * EMU_PER_UNIT));
@@ -71,6 +85,8 @@ export function syncTable(past: { session: EditSession; found: FoundShape }, now
 		if (String(before) !== String(after)) syncText(child(node, 'a:txBody') ?? refuse('OOXML copy has no text body'), [old, was], [next, cell], persistId);
 	});
 }
+const textOf = ({ shape }: TableCell): string => String(encodeNodes([childOf(shape, OA.ClientTextbox)].filter((box) => box !== undefined)));
+const bodyAt = (table: XmlElement, { row, column }: TableCell): XmlElement => child(childrenNamed(childrenNamed(table, 'a:tr')[row]!, 'a:tc')[column], 'a:txBody') ?? refuse('OOXML copy has no text body');
 const cellShape = (table: FoundShape, { shape }: { shape: PptNode }): FoundShape => ({ shape, unit: shape, parent: table.unit, groups: [table.shape, ...table.groups] });
 
 function syncBorder(settings: () => XmlElement, side: PptTableSide, old: State, was: TableCell, next: State, cell: TableCell, lineage: (found: FoundShape) => ReturnType<Lineage>): void {
