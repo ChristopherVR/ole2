@@ -116,6 +116,6 @@ describe('text of a project', () => {
 	});
 
 	it('says when it does not know a page', () => {
-		expect(isVbaCodePageSupported(1361)).toBe(false);
+		expect(isVbaCodePageSupported(1047)).toBe(false);
 	});
 });

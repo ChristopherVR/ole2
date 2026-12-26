@@ -12,6 +12,7 @@
  */
 
 import { decodeCp1252, encodeCp1252 } from './ole-document-doc-cp1252.js';
+import { johabDecoder } from './vba-codepage-johab.js';
 import { CODE_PAGE_TABLES } from './vba-codepage-tables.js';
 import { VbaError } from './vba-limits.js';
 
@@ -49,7 +50,8 @@ const LABELS: Readonly<Record<number, string>> = {
 	54936: 'gb18030',
 	65001: 'utf-8',
 };
-const DOUBLE_BYTE = new Set([932, 936, 949, 950, 10001, 10002, 10003, 10008, 20932, 54936]);
+const JOHAB = 1361;
+const DOUBLE_BYTE = new Set([932, 936, 949, 950, JOHAB, 10001, 10002, 10003, 10008, 20932, 54936]);
 const GB18030 = 54936;
 
 interface PageDecoder {
@@ -65,7 +67,7 @@ const decoders = new Map<number, PageDecoder | null>();
 function decoderFor(codePage: number): PageDecoder | null {
 	if (decoders.has(codePage)) return decoders.get(codePage)!;
 	const table = CODE_PAGE_TABLES[codePage];
-	let decoder: PageDecoder | null = table ? tableDecoder(table) : null;
+	let decoder: PageDecoder | null = table ? tableDecoder(table) : codePage === JOHAB ? johabDecoder : null;
 	const label = LABELS[codePage];
 	if (label) {
 		try {
@@ -115,7 +117,7 @@ function encoderTable(codePage: number, decoder: PageDecoder): Map<string, numbe
 	for (let byte = 0; byte < 0x100; byte++) add(decoder.decode(Uint8Array.of(byte)), [byte]);
 	if (DOUBLE_BYTE.has(codePage)) {
 		for (let lead = 0x81; lead < 0xff; lead++) {
-			for (let trail = 0x40; trail < 0xff; trail++) add(decoder.decode(Uint8Array.of(lead, trail)), [lead, trail]);
+			for (let trail = codePage === JOHAB ? 0x31 : 0x40; trail < 0xff; trail++) add(decoder.decode(Uint8Array.of(lead, trail)), [lead, trail]);
 		}
 	}
 	if (codePage === GB18030) {
