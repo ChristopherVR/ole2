@@ -10,10 +10,15 @@ import { bitmapFile } from '../chart-picture/bitmap.js';
 import { EmfCanvas, type Point, type Stroke } from '../chart-picture/emf-canvas.js';
 import { chartSource } from '../chart-picture/source.js';
 import { paintChart } from '../chart-picture/index.js';
+import { readMetafile } from '../chart-picture/metafile.js';
 import type { Fill } from '../chart-picture/paint.js';
 import { SheetGrid } from '../legacy-excel-anchor.js';
 import { formatValue } from '../legacy-excel-calc-format.js';
 import type { XlsChart } from '../legacy-excel-chart-read.js';
+import { openDrawing } from '../legacy-excel-chart-grid.js';
+import { objectId } from '../legacy-excel-drawing.js';
+import type { XlsPicture } from '../legacy-excel-object-read.js';
+import { frameOf } from '../legacy-excel-shape-frame.js';
 import { viewOf } from '../legacy-excel-stream-model.js';
 import type { XlsBorderEdge, XlsBorderStyle, XlsCell, XlsColor, XlsFill, XlsFillPattern, XlsFont, XlsRange, XlsSheet, XlsWorkbook, XlsXf } from '../legacy-excel-workbook-types.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from '../xls-document.js';
@@ -174,6 +179,8 @@ class CellPicture {
 				const area = this.#area(range);
 				if (area.w > 0 && area.h > 0) blocks.push({ row: range.firstRow, col: range.firstCol, area, xf: this.#xf(range.firstRow, range.firstCol), range });
 			}
+		// Programs that turn the picture into pixels see black behind a see-through shape without this.
+		if (this.sheet.snapshot.shapes.some(({ fill, line }) => (fill?.visible && fill.opacity < 1) || (line?.visible && line.opacity < 1))) this.#canvas.rect(0, 0, this.#canvas.width, this.#canvas.height, 'FFFFFF');
 		for (const { area, xf } of blocks) {
 			const fill = xf && this.#fill(xf.fill);
 			if (fill !== undefined) this.#canvas.rect(area.x, area.y, area.w, area.h, fill);
@@ -326,31 +333,44 @@ class CellPicture {
 
 	// --- objects ----------------------------------------------------------------
 
+	/** What lies on the cells, from the back to the front. */
 	#objects(): void {
-		const { sheet } = this;
+		const { sheet, document } = this;
 		const [left, top] = [this.#offset(this.#range.firstCol, (i) => this.#grid.width(i)), this.#offset(this.#range.firstRow, (i) => this.#grid.height(i))];
-		const place = (bounds: { left: number; top: number; width: number; height: number } | undefined, draw: (width: number, height: number) => void): void => {
-			if (bounds && bounds.width + bounds.height > 1) this.#canvas.moved(bounds.left - left, bounds.top - top, () => draw(bounds.width, bounds.height));
-		};
-		for (const picture of sheet.pictures) {
-			const { hidden, format, rotation, crop } = picture.snapshot;
-			const data = hidden || rotation || (format !== 'png' && format !== 'bmp') ? undefined : picture.data;
-			const image = data && bitmapFile(data);
-			if (!image) continue;
-			const { left: l = 0, top: t = 0, right: r = 0, bottom: b = 0 } = crop ?? {};
-			const part = [image.width * Math.max(0, l), image.height * Math.max(0, t), image.width * (1 - Math.max(0, l) - Math.max(0, r)), image.height * (1 - Math.max(0, t) - Math.max(0, b))] as const;
-			place(picture.bounds, (width, height) => this.#canvas.image(image, part, 0, 0, width, height));
+		const { pictures, shapes, charts } = sheet.snapshot;
+		if (!pictures.length && !shapes.length && !charts.length) return;
+		const byId = <T extends { readonly id: number }>(list: readonly T[]): ReadonlyMap<number, T> => new Map(list.map((item) => [item.id, item]));
+		const [pictureOf, shapeOf, chartOf] = [byId(pictures), byId(shapes), byId(charts)];
+		const { drawing, grid } = openDrawing(streamOf(document), sheet.index);
+		for (const item of drawing.shapes()) {
+			if (!item.obj) continue;
+			const id = objectId(item.obj);
+			const [picture, shape, chart] = [pictureOf.get(id), shapeOf.get(id), chartOf.get(id)];
+			if ((picture ?? shape ?? chart)?.hidden !== false) continue;
+			const bounds = frameOf(item, grid);
+			if (!bounds || !(bounds.width + bounds.height > 1)) continue;
+			const { width, height } = bounds;
+			this.#canvas.moved(bounds.left - left, bounds.top - top, () => {
+				if (picture) this.#picture(picture, sheet.pictures.find((node) => node.id === id)?.data, width, height);
+				else if (shape) drawShape(this.#canvas, shape, { width, height }, (color, automatic) => this.#color(color, automatic), (font) => this.#look(this.#book.fonts[font]));
+				else paintChart(this.#canvas, chartSource(document, chart as XlsChart), width, height);
+			});
 		}
-		for (const shape of sheet.shapes) {
-			if (shape.snapshot.hidden) continue;
-			place(shape.bounds, (width, height) =>
-				drawShape(this.#canvas, shape.snapshot, { width, height }, (color, automatic) => this.#color(color, automatic), (font) => this.#look(this.#book.fonts[font])),
-			);
-		}
-		for (const chart of sheet.charts) {
-			if (chart.snapshot.hidden) continue;
-			place(chart.bounds, (width, height) => paintChart(this.#canvas, chartSource(this.document, chart.snapshot as XlsChart), width, height));
-		}
+	}
+	#picture({ rotation = 0, flipH, flipV, crop }: XlsReadonly<XlsPicture>, data: Uint8Array | undefined, width: number, height: number): void {
+		const image = data && bitmapFile(data);
+		const drawing = data && !image ? readMetafile(data) : undefined;
+		if (!image && !drawing) return;
+		const { left = 0, top = 0, right = 0, bottom = 0 } = crop ?? {};
+		const [w, h] = [Math.max(0.001, 1 - left - right), Math.max(0.001, 1 - top - bottom)];
+		this.#canvas.turned(rotation, width / 2, height / 2, () => {
+			// The whole picture is larger than its frame where it is cropped, and smaller where it has a margin.
+			const whole = { x: (-left / w) * width, y: (-top / h) * height, w: width / w, h: height / h };
+			this.#canvas.clipped(0, 0, width, height, () => {
+				if (drawing) drawing.draw(this.#canvas, whole);
+				else this.#canvas.image(image!, [0, 0, image!.width, image!.height], whole.x, whole.y, whole.w, whole.h);
+			});
+		}, flipH, flipV);
 	}
 	#offset(count: number, size: (i: number) => number): number {
 		let sum = 0;

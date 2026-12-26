@@ -26,6 +26,20 @@ export interface Stroke {
 	opacity?: number;
 	effects?: XlsChartEffects;
 }
+/** Characters with the axes of their em square, in points for one em. */
+export interface Letter {
+	text: string;
+	/** Start of the baseline. */
+	x: number;
+	y: number;
+	across: Point;
+	/** From the baseline downwards. */
+	down: Point;
+	face: string;
+	bold?: boolean;
+	italic?: boolean;
+}
+const LETTER = 1000;
 export interface TextStyle {
 	size: number;
 	bold?: boolean;
@@ -93,6 +107,11 @@ function lit(fill: PlainFill, color: (color: Rgb) => Rgb): PlainFill {
 	if (isPicture(fill)) return fill;
 	if (isPattern(fill)) return { ...fill, rgb: shine(fill.rgb), back: shine(fill.back) };
 	return { ...fill, stops: fill.stops.map((stop) => ({ ...stop, rgb: shine(stop.rgb) })) };
+}
+/** Outlines as one: going back to the first point between them adds no area. */
+export function joined(parts: readonly (readonly Point[])[]): Point[] {
+	const first = parts[0]![0]!;
+	return parts.flatMap((points, i) => (i ? [...points, points[0]!, first] : [...points, first]));
 }
 /** The parts of a line that its dashes show. */
 function dashes(points: readonly Point[], dash: readonly number[], draw: (part: readonly Point[]) => void): void {
@@ -449,6 +468,65 @@ export class EmfCanvas {
 		this.#pen(stroke?.dash ? undefined : stroke);
 		if (fill !== undefined || !stroke?.dash) this.#points(3, points);
 		if (stroke?.dash) this.polyline([...points, points[0]!], stroke);
+	}
+	/** Draw everything mirrored and then turned clockwise about a point. */
+	turned(degrees: number, x: number, y: number, draw: () => void, flipH = false, flipV = false): void {
+		if (!(degrees % 360) && !flipH && !flipV) return draw();
+		const [cos, sin] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)];
+		const [cx, cy] = [(x + this.#origin[0]) * UNIT, (y + this.#origin[1]) * UNIT];
+		this.#within(() => {
+			this.#add(98, new ByteWriter().u32(2));
+			const [h, v] = [flipH ? -1 : 1, flipV ? -1 : 1];
+			const [a, b, c, d] = [cos * h, sin * h, -sin * v, cos * v];
+			this.#add(35, new ByteWriter().f32(a).f32(b).f32(c).f32(d).f32(cx - cx * a - cy * c).f32(cy - cx * b - cy * d));
+		}, draw);
+	}
+	/** Fill several outlines as one area, with holes where they overlap. */
+	area(parts: readonly (readonly Point[])[], fill: Fill, frame?: Frame): void {
+		const known = parts.filter((part) => part.length > 2);
+		if (known.length) this.polygon(joined(known), fill, undefined, frame);
+	}
+	/** Draw letters that are turned, stretched and slanted one by one, filled and outlined as one shape. */
+	lettering(letters: readonly Letter[], fill: Fill | undefined, stroke: Stroke | undefined, frame: Frame): void {
+		if (this.#round === 'behind' || !letters.length) return;
+		const path = (): void => {
+			this.#add(59, new ByteWriter());
+			for (const letter of letters) this.#letter(letter);
+			this.#add(35, new ByteWriter().f32(1).f32(0).f32(0).f32(1).f32(0).f32(0));
+			this.#add(60, new ByteWriter());
+		};
+		const whole = (type: number): void => this.#add(type, new ByteWriter().i32(0).i32(0).i32(-1).i32(-1));
+		const box: Point[] = [[frame.x, frame.y], [frame.x + frame.w, frame.y], [frame.x + frame.w, frame.y + frame.h], [frame.x, frame.y + frame.h]];
+		const plainFill = fill === undefined || typeof fill === 'string';
+		const line = stroke && !stroke.effects && !((stroke.opacity ?? 1) < 0.5) ? { rgb: stroke.rgb, width: stroke.width } : undefined;
+		this.#within(() => {
+			this.#add(98, new ByteWriter().u32(2));
+			this.#add(19, new ByteWriter().u32(2)); // letters whose strokes overlap have no holes
+		}, () => {
+			if (plainFill && !line) {
+				// Without an outline these are texts for every program.
+				if (typeof fill === 'string') for (const letter of letters) this.#letter(letter, fill);
+				this.#add(35, new ByteWriter().f32(1).f32(0).f32(0).f32(1).f32(0).f32(0));
+				return;
+			}
+			if (!plainFill) this.#within(() => {
+				path();
+				this.#add(67, new ByteWriter().u32(1));
+			}, () => this.polygon(box, fill, undefined, frame));
+			path();
+			this.#pen(line);
+			this.#brush(typeof fill === 'string' ? fill : undefined);
+			if (line) whole(typeof fill === 'string' ? 63 : 64);
+		});
+	}
+	#letter({ text, x, y, across, down, face, bold = false, italic = false }: Letter, rgb = '000000'): void {
+		// The letter is set at a size of 1000 units and placed by a matrix.
+		const size = LETTER / UNIT;
+		this.#add(35, new ByteWriter().f32((across[0] * UNIT) / LETTER).f32((across[1] * UNIT) / LETTER).f32((down[0] * UNIT) / LETTER).f32((down[1] * UNIT) / LETTER).f32((x + this.#origin[0]) * UNIT).f32((y + this.#origin[1]) * UNIT));
+		const old = this.#origin;
+		this.#origin = [0, 0];
+		this.text(text, 0, 0, { size, bold, italic, face, rgb });
+		this.#origin = old;
 	}
 	#paint(points: readonly Point[], fill: Exclude<PlainFill, string>, frame: Frame): void {
 		this.#pen(undefined);

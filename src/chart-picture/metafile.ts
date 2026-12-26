@@ -11,7 +11,7 @@
 
 import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { averageColor } from './bitmap.js';
-import type { EmfCanvas, Point, Stroke, TextStyle } from './emf-canvas.js';
+import { joined, type EmfCanvas, type Point, type Stroke, type TextStyle } from './emf-canvas.js';
 import type { Fill, Frame, Pattern } from './paint.js';
 
 /** A metafile that can be drawn anywhere at any size. */
@@ -157,13 +157,11 @@ class Player {
 		const areas = fill && brush !== undefined ? parts.filter(({ points }) => points.length > 2) : [];
 		const outline = stroke ? this.#stroke() : undefined;
 		if (areas.length) {
-			// Going back to the first point between the parts adds no area.
-			const [first] = areas[0]!.points;
-			const joined = areas.flatMap(({ points }, i) => (i ? [...points, points[0]!, first!] : [...points, first!]));
-			const [xs, ys] = [joined.map(([x]) => x), joined.map(([, y]) => y)];
-			const size = joined.length < 50_000 ? (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)) : 0;
+			const whole = joined(areas.map(({ points }) => points));
+			const [xs, ys] = [whole.map(([x]) => x), whole.map(([, y]) => y)];
+			const size = whole.length < 50_000 ? (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)) : 0;
 			if (size > this.#largest) [this.#largest, this.rgb] = [size, typeof brush === 'string' ? brush : 'rgb' in brush! ? brush.rgb : this.rgb];
-			this.#step((canvas, to) => canvas.polygon(joined.map(to), brush));
+			this.#step((canvas, to) => canvas.polygon(whole.map(to), brush));
 		}
 		if (outline)
 			for (const { points, closed } of parts)

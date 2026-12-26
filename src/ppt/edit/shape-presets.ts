@@ -42,3 +42,8 @@ export function presetType(name: string): number | undefined {
 	return type < 0 || SPECIAL.has(name) || (type >= 32 && type <= 40) ? undefined : type;
 }
 export const presetNames = (): string[] => NAMES.filter((name) => presetType(name) !== undefined);
+/** Value of any shape with a name, also of those that need more than a frame. */
+export const typeOfPreset = (name: string): number | undefined => {
+	const type = NAMES.indexOf(name);
+	return type < 0 || name === '-' ? undefined : type;
+};
