@@ -1,8 +1,9 @@
 /** Evaluates ShapeSheet formulas the way Visio 16 does.
  *
  * The rules, including the odd ones, were taken from a few thousand formulas that Visio
- * calculated; `test/vsd-formula.test.ts` replays them. A formula whose result depends on fonts, a
- * theme, the computer's regional settings or an approximation of Visio's is refused. */
+ * calculated; `test/vsd-formula.test.ts` replays them. Results that depend on fonts or the settings
+ * of the system need `vsdFormulaSettings`; those that depend on a theme or on an approximation of
+ * Visio's are refused. */
 import { hslOf, rgbOf, scaleLightness, shiftHsl, type VsdRgb } from './vsd-formula-color.js';
 import {
 	datePartsOf,
