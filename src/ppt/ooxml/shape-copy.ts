@@ -20,7 +20,7 @@ import { drawing, RELATIONSHIPS, SHAPE_ORDER, writeFillXml, writeLineXml } from 
 import { placeGeometry } from './geometry-xml.js';
 import { readTextXml, writeTextXml } from './text-xml.js';
 import type { PptCrop } from '../edit/shape-insert.js';
-import { attribute, child, element, elements, parseXml, placeChild, setAttribute, writeXml, XmlError, type XmlDocument, type XmlElement } from './xml.js';
+import { attribute, child, element, elements, parseXml, placeChild, removeChildren, setAttribute, writeXml, XmlError, type XmlDocument, type XmlElement } from './xml.js';
 import { ZipError, ZipPackage } from './zip.js';
 
 /** What the OOXML copy of a shape holds. `checksum` belongs to a part of a larger shape that has the copy. */
@@ -132,6 +132,31 @@ export class ShapeCopy {
 			setAttribute(ext, size, Math.max(0, Math.round(Number(attribute(ext, size)) * scale)));
 		}
 	}
+	/** Unrotated frame in master units; undefined for a placeholder that takes it from the layout. */
+	get place(): Rect | undefined {
+		const frame = this.#frame();
+		const [off, ext] = [child(frame, 'a:off'), child(frame, 'a:ext')];
+		const value = (node: XmlElement, name: string): number => Number(attribute(node, name)) / EMU_PER_UNIT;
+		return off && ext && { x: value(off, 'x'), y: value(off, 'y'), width: value(ext, 'cx'), height: value(ext, 'cy') };
+	}
+	/**
+	 * State how far the frame of the picture that stands in lies from the shape itself, as shares
+	 * of its size. PowerPoint computes the place of the shape from the binary frame with them.
+	 */
+	setPictureFrame(frame: Rect): void {
+		const { place } = this;
+		if (!place || !this.#downRevision) return;
+		const revision = this.#read(this.#downRevision);
+		removeChildren(revision.root, ['a:preciseEffectOffsets']);
+		const side = (name: string, distance: number, size: number): XmlElement => element(name, { n: Math.round(distance * EMU_PER_UNIT), d: Math.max(1, Math.round(size * EMU_PER_UNIT)) });
+		revision.root.children.push(element('a:preciseEffectOffsets', {}, [
+			side('a:l', frame.x - place.x, place.width),
+			side('a:t', frame.y - place.y, place.height),
+			side('a:r', frame.x + frame.width - place.x - place.width, place.width),
+			side('a:b', frame.y + frame.height - place.y - place.height, place.height),
+		]));
+		this.#package.set(this.#downRevision, encode(writeXml(revision)));
+	}
 	#frame(): XmlElement | undefined {
 		return child(this.root, 'p:xfrm') ?? child(child(this.root, 'p:spPr'), 'a:xfrm');
 	}
@@ -220,6 +245,18 @@ export class ShapeCopy {
 		list.root.children.push(element('Relationship', { Id: `rId${id}`, Type: `${RELATIONSHIPS}/${type}`, Target: target, TargetMode: external ? 'External' : undefined }));
 		this.#package.set(name, encode(writeXml(list)));
 		return `rId${id}`;
+	}
+	/** Bytes of an image that the shape shows, by its relationship. */
+	image(id: string): Uint8Array | undefined {
+		const slash = this.part!.lastIndexOf('/');
+		const folder = this.part!.slice(0, slash + 1);
+		const list = this.#relationships(`${folder}_rels/${this.part!.slice(slash + 1)}.rels`);
+		const item = elements(list.root).find((entry) => attribute(entry, 'Id') === id && attribute(entry, 'TargetMode') !== 'External');
+		const target = item && attribute(item, 'Target');
+		if (!target) return undefined;
+		const steps = (target.startsWith('/') ? target : folder + target).split('/').filter(Boolean);
+		const path = steps.reduce<string[]>((done, step) => (step === '..' ? done.slice(0, -1) : [...done, step]), []);
+		return this.#package.read(path.join('/'));
 	}
 	/** Add an image and return its relationship. */
 	addPicture(data: Uint8Array): string {

@@ -125,6 +125,7 @@ export function parseXls(input:Ole2Input,options:Ole2OpenOptions&XlsReadOptions=
 export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2OpenOptions={}):PptDocument {
  const document=parseOle2(input,{...opening(options),expect:'ppt'});
  if(options.ooxmlMirror!==undefined)document.ooxmlMirror=options.ooxmlMirror;
+ if(options.fallbackPicture)document.fallbackPicture=options.fallbackPicture;
  return document;
 }
 export function parseVsd(input:Ole2Input,options:Pick<Ole2OpenOptions,'repair'>={}):VsdDocument {return parseOle2(input,{repair:options.repair,expect:'vsd'});}

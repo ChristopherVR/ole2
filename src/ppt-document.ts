@@ -28,6 +28,7 @@ import { editCopy, heldText, linkOwners, standIn, themeLines } from './ppt/ooxml
 import { copyFill, roundFill } from './ppt/ooxml/copy-writer.js';
 import { presetGeometry, presetOf, readPreset } from './ppt/ooxml/geometry-xml.js';
 import { syncCopies } from './ppt/ooxml/sync.js';
+import { redrawStandIns, type PptFallbackPicture } from './ppt/ooxml/redraw.js';
 import { syncTimings } from './ppt/ooxml/timing-copy.js';
 import { readShapeLink, readTextLinks, releaseLinks, writeShapeLink, writeTextLink, type PptLink, type PptLinkChange, type PptLinkTrigger, type PptTextLink } from './ppt/edit/links.js';
 import { readHeaderFooter, writeHeaderFooter, type PptHeaderFooter, type PptHeaderFooterChange } from './ppt/edit/header-footer.js';
@@ -89,7 +90,12 @@ export type { PptShapeBounds } from './legacy-ppt-shape-reader.js';
  * PowerPoint versions prefer: refuse the edit, make it in both copies, or drop the
  * OOXML copy of the shape. 'update' still refuses what a copy cannot follow. */
 export type PptOoxmlMirrorPolicy = 'refuse' | 'update' | 'discard';
-export interface PptDocumentOptions { readonly ooxmlMirror?: PptOoxmlMirrorPolicy }
+export interface PptDocumentOptions {
+	readonly ooxmlMirror?: PptOoxmlMirrorPolicy;
+	/** With 'update': draws the picture of a shape that this package cannot draw itself. */
+	readonly fallbackPicture?: PptFallbackPicture;
+}
+export type { PptFallbackPicture, PptFallbackRequest } from './ppt/ooxml/redraw.js';
 export interface PptReplaceTextOptions {
 	/** Allow removing fields, hyperlinks and bookmarks inside the replaced range. */
 	readonly removeAnchors?: boolean;
@@ -915,12 +921,15 @@ export class PptDocument extends Ole2DocumentBase {
 	/** The save this session started from; own later edits are folded into one. */
 	#baseline: { revision: number; value: PptBaseline } | undefined;
 	#mirrorPolicy: PptOoxmlMirrorPolicy = 'refuse';
+	/** Asked for the picture that programs without OOXML copies show, where this package cannot draw it. */
+	fallbackPicture: PptFallbackPicture | undefined;
 	readonly #handles = new Map<string, unknown>();
 
 	constructor(input: Uint8Array, options: PptDocumentOptions = {}) {
 		super(input);
 		this.#model = { revision: this.revision, value: readModel(this.getBytes()) };
 		if (options.ooxmlMirror !== undefined) this.ooxmlMirror = options.ooxmlMirror;
+		this.fallbackPicture = options.fallbackPicture;
 	}
 	/** Policy for edits of shapes that have an OOXML copy; 'refuse' by default. */
 	get ooxmlMirror(): PptOoxmlMirrorPolicy { return this.#mirrorPolicy; }
@@ -1079,7 +1088,10 @@ export class PptDocument extends Ole2DocumentBase {
 			const session = this.#newSession();
 			start = baseline ?? session.pkg.baseline;
 			result = change(session);
-			if (session.updateMirrors) syncCopies(session, new PptPackage(session.pkg.baseline.bytes), (found, persistId) => shapeLineage(session, persistId, found));
+			if (session.updateMirrors) {
+				syncCopies(session, new PptPackage(session.pkg.baseline.bytes), (found, persistId) => shapeLineage(session, persistId, found));
+				redrawStandIns(session, new PptPackage(session.pkg.baseline.bytes), persistId => sheetScheme(session, persistId), this.fallbackPicture);
+			}
 			if (!session.discardMirrors) syncTimings(session, () => new PptPackage(session.pkg.baseline.bytes));
 			bytes = settleProject(session, session.commit(start));
 			model = readModel(bytes);

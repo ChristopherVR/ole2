@@ -10,6 +10,8 @@ const find = (document: PptDocument, name: string): PptShape => document.slides.
 const part = (shape: PptShape, name = shape.ooxmlCopy!.part!): string => new TextDecoder().decode(new ZipPackage(shape.ooxmlCopy!.data).read(name));
 /** Shapes of which the binary records hold only a picture or a group. */
 const STAND_INS = ['Glow', 'Reflection', 'Turned', 'Picture', 'Rounded picture', 'Line', 'Member', 'Columns', 'Title 1'];
+/** Stand-ins with text in their picture, an EMF image or a solid body. */
+const NOT_DRAWN = ['Reflection', 'Picture', 'Rounded picture', 'Columns', 'Title 1'];
 const LOOKS = [...STAND_INS, 'Gradient', 'Star', 'Plain member'];
 
 /** Edit one shape, save, and return it from the saved file. */
@@ -55,8 +57,8 @@ describe('edits of both copies', () => {
 	it.each(LOOKS)('fill: %s', (name) => {
 		const shape = edited(name, (item) => item.setFill({ color: { rgb: '00FF00' }, opacity: 0.5 }));
 		expect(part(shape)).toMatch(/<a:solidFill[^>]*><a:srgbClr val="00FF00"><a:alpha val="50000"\/>/);
-		// The records of a stand-in stay as they are, and so do their checksums.
-		expect(released(shape)).toBe(!STAND_INS.includes(name));
+		// A stand-in keeps its records and checksums when its picture cannot be drawn again.
+		expect(released(shape)).toBe(!NOT_DRAWN.includes(name));
 	});
 	it.each(LOOKS)('gradient, pattern and picture fill: %s', (name) => {
 		const stops = [{ position: 0, color: { rgb: 'FF0000' } }, { position: 1, color: { rgb: '0000FF' } }];
