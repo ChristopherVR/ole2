@@ -19,6 +19,7 @@ import {
 	type VsdRouteSpacing,
 } from './vsd-route-boxes.js';
 
+import { vsdLanes, type VsdRouteObstacle } from './vsd-route-lanes.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -59,6 +60,7 @@ const TRANSFORM_ROW = 1;
 const OBJECT = 1;
 
 const RIGHT_ANGLE = new Set([0, 1, 9]);
+export const isRightAngledVsdStyle = (style: number): boolean => RIGHT_ANGLE.has(style);
 /** Styles whose lines run across other shapes. */
 const HEEDLESS = new Set([16, 17, 18, 19, 20]);
 const NETWORK = 9;
@@ -152,29 +154,20 @@ function isSymmetric({ outline }: VsdRouteTarget): boolean {
 	});
 }
 
-/** Where a line runs in the space `low` to `high`: through the middle, or beside a shape in it through
- * the middle of the wider part that is left. */
-function laneOf(low: number, high: number, taken: readonly (readonly [number, number])[]) {
-	if (!taken.length) return { at: mean(low, high), known: true };
-	const [[under, over]] = taken as [readonly [number, number]];
-	const [below, above] = [under - low, high - over];
-	const known = taken.length === 1 && Math.max(below, above) >= 0.025 && Math.abs(below - above) >= 0.01;
-	if (Math.max(below, above) <= 0) return { at: mean(low, high), known: false };
-	return { at: below > above ? mean(low, under) : mean(over, high), known };
-}
-
 /** Route between two shapes; undefined where they overlap and no rule is known. `obstacles` are the
- * boxes of the shapes that Visio leads connectors around. */
+ * boxes of the shapes that Visio leads connectors around, `lines` those of the lines of connectors
+ * that join other shapes. */
 export function vsdRoute(
 	from: VsdRouteTarget,
 	to: VsdRouteTarget,
 	style = 0,
-	obstacles: readonly VsdBox[] = [],
+	obstacles: readonly VsdRouteObstacle[] = [],
 	spacing: VsdRouteSpacing = VSD_USUAL_SPACING,
+	lines: readonly VsdBox[] = [],
 ): VsdRoute | undefined {
 	const [a, b] = [from.box, to.box];
 	// Other shapes are only known to matter this way with the spacing that pages have from the start.
-	const usual = isUsual(spacing);
+	const usual = isUsualVsdSpacing(spacing);
 	const gapX = Math.max(b.left - a.right, a.left - b.right);
 	const gapY = Math.max(b.bottom - a.top, a.bottom - b.top);
 	const [ca, cb] = [centreOf(from.box), centreOf(to.box)];
@@ -191,15 +184,7 @@ export function vsdRoute(
 	const shorter = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
 	const facing = 0.1 * (shorter(a) + shorter(b)) - EPSILON;
 	const reached = (gap: number, least: number): boolean => gap >= least - EPSILON;
-	/** Lane of an upright line between two heights, and of a level line between two sides. */
-	const laneX = (low: number, high: number, ends: readonly [number, number]) =>
-		laneOf(low, high, obstacles.filter((box) =>
-			box.right > low && box.left < high && box.top > Math.min(...ends) && box.bottom < Math.max(...ends),
-		).map((box) => [box.left, box.right]));
-	const laneY = (low: number, high: number, ends: readonly [number, number]) =>
-		laneOf(low, high, obstacles.filter((box) =>
-			box.top > low && box.bottom < high && box.right > Math.min(...ends) && box.left < Math.max(...ends),
-		).map((box) => [box.bottom, box.top]));
+	const { laneX, laneY } = vsdLanes(obstacles, lines);
 
 	const finish = (path: readonly Point[], known: boolean, clear = true): VsdRoute => {
 		let sure = known && from.exact && to.exact;
@@ -230,7 +215,7 @@ export function vsdRoute(
 		const rightmost = Math.max(a.right, b.right, ...xs) + ROOM;
 		const bottom = Math.min(a.bottom, b.bottom, ...ys) - ROOM;
 		const top = Math.max(a.top, b.top, ...ys) + ROOM;
-		return !obstacles.some((box) =>
+		return ![...obstacles, ...lines].some((box) =>
 			box.left < rightmost && box.right > left && box.bottom < top && box.top > bottom);
 	};
 	// These share a side, which connection points do not do.
@@ -334,7 +319,7 @@ export function vsdRoute(
 		: upright('end', known && facingX && turnsY);
 }
 
-function isUsual(spacing: VsdRouteSpacing): boolean {
+export function isUsualVsdSpacing(spacing: VsdRouteSpacing): boolean {
 	return (['lineToNode', 'blockSize', 'avenueSize'] as const).every((name) =>
 		(['x', 'y'] as const).every((axis) => Math.abs(spacing[name][axis] - VSD_USUAL_SPACING[name][axis]) < 1e-6),
 	);
