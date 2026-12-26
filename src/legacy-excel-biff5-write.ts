@@ -9,6 +9,11 @@ import { Biff5Losses, type XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
 import { Biff5TextEncoder } from './legacy-excel-biff5-text.js';
 import { Biff5Cells, CELL_RECORDS, type SharedText } from './legacy-excel-biff5-write-cells.js';
 import { biff5Font, biff5Format, biff5NumberFormat, biff5Settings, biff5Style } from './legacy-excel-biff5-write-settings.js';
+import { Biff5ChartWriter } from './legacy-excel-biff5-write-charts.js';
+import { Biff5ObjectWriter, type ObjectContext } from './legacy-excel-biff5-write-objects.js';
+import { Biff5Pivots } from './legacy-excel-biff5-write-pivots.js';
+import { openChart, sheetGrid, type ShapeGrid } from './legacy-excel-chart-grid.js';
+import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { workbookStream } from './legacy-excel-edit-container.js';
 import { readPreservedXlsSst } from './legacy-excel-preserved-sst.js';
 import {
@@ -19,7 +24,6 @@ import {
 	recordSpan,
 	refuse,
 	serializeXlsStream,
-	splitRecord,
 	viewOf,
 	XlsRefusal,
 	type XlsRec,
@@ -37,6 +41,9 @@ const EOF = 0x000a;
 const CONTINUE = 0x003c;
 const BOUNDSHEET = 0x0085;
 const NAME = 0x0018;
+/** Longest data of one record; the rest continues in further ones. */
+const MAX_RECORD = 2080;
+const CACHES = '_SX_DB_CUR';
 /** Longest part of a note in one record. */
 const NOTE_PART = 2048;
 
@@ -63,6 +70,7 @@ const SHEET_START = [
 	0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x004d, 0x00a1,
 ];
 const SHEET_MIDDLE = [0x0012, 0x00dd, 0x0063, 0x0013, 0x0055, 0x007d, 0x00ae, 0x00af, 0x0090, 0x009b, 0x009d, 0x009e, 0x0200];
+const CHART_START = [0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x004d, 0x00a1, 0x0033, 0x0012];
 const CONSOLIDATION = [0x0050, 0x0051, 0x0052];
 const SHEET_END = [0x023e, 0x00a0, 0x0041, 0x001d, 0x0099];
 
@@ -93,6 +101,12 @@ const words = (...values: number[]): Uint8Array => values.reduce((out, value) =>
 const bof = (kind: number): XlsRec => rec(BOF, words(0x0500, kind, 0x0dbb, 0x07cc));
 const emptySheet = (): XlsRec[] => [bof(0x10), rec(0x0200, new Uint8Array(10)), rec(0x023e, words(0x00b6, 0, 0, 0, 0)), rec(EOF, [])];
 
+const split = (records: readonly XlsRec[]): XlsRec[] =>
+	records.flatMap(({ op, data }) => {
+		if (data.length <= MAX_RECORD) return [rec(op, data)];
+		return Array.from({ length: Math.ceil(data.length / MAX_RECORD) }, (_, i) => rec(i ? CONTINUE : op, data.slice(i * MAX_RECORD, (i + 1) * MAX_RECORD)));
+	});
+
 /** Names with the characters of the code page only, each used once. */
 function fitNames(names: readonly string[], text: Biff5TextEncoder, onChange: () => void): string[] {
 	const used = new Set(names.filter((name) => text.has(name)).map((name) => name.toLowerCase()));
@@ -114,11 +128,17 @@ class Biff5Writer {
 	readonly #stream: XlsStreamModel;
 	readonly #palette: string[];
 	readonly #strings: readonly SharedText[];
+	readonly #pictures: XlsDrawingGroup;
+	readonly #pivots: Biff5Pivots;
+	/** Numbers of the storages of embedded files that are used. */
+	readonly storages = new Set<number>();
 
 	constructor(
 		stream: Uint8Array,
 		private readonly model: XlsWorkbook,
 		codePage: number,
+		cache: (name: string) => Uint8Array | undefined,
+		private readonly macros: boolean,
 	) {
 		this.#text = new Biff5TextEncoder(codePage);
 		this.#stream = parseXlsStream(stream);
@@ -132,6 +152,13 @@ class Biff5Writer {
 		const palette = globals.find(({ op }) => op === 0x0092);
 		this.#palette = palette ? parsePalette(palette.data) : [...DEFAULT_XLS_PALETTE];
 		this.#strings = readStrings(globals);
+		this.#pictures = new XlsDrawingGroup(globals);
+		this.#pivots = new Biff5Pivots(globals, cache, this.#text, this.losses);
+	}
+
+	/** Streams of the caches of pivot tables by their names. */
+	get caches(): ReadonlyMap<string, Uint8Array> {
+		return this.#pivots.streams;
 	}
 
 	/** Records of the given types, in the order of the types. */
@@ -141,7 +168,7 @@ class Biff5Writer {
 				if (record.op !== op) return [];
 				try {
 					const data = biff5Settings(op, joinRecord(records, at), this.#text, this.#palette);
-					if (data) return splitRecord(op, data);
+					if (data) return [rec(op, data)];
 				} catch (error) {
 					if (!SETTINGS[op] || !(error instanceof XlsRefusal)) throw error;
 				}
@@ -203,6 +230,7 @@ class Biff5Writer {
 			...kinds(0x00e0),
 			...kinds(0x0293),
 			rec(0x0092, palette.done()),
+			...this.#pivots.globals,
 		];
 	}
 
@@ -261,6 +289,42 @@ class Biff5Writer {
 		});
 	}
 
+	#objects(records: readonly XlsRec[], tab: number, links: Biff5Links, own: Pick<ObjectContext, 'shapes' | 'inChart'>, grid: () => ShapeGrid): Biff5ObjectWriter | undefined {
+		const drawing = new XlsDrawing([...records]);
+		if (!drawing.shapes().length) return undefined;
+		return new Biff5ObjectWriter({
+			links,
+			drawing,
+			tab,
+			losses: this.losses,
+			palette: this.#palette,
+			pictures: this.#pictures,
+			grid: grid(),
+			macros: this.macros,
+			chart: (chart, id) => this.#chart(chart, tab, id),
+			...own,
+		});
+	}
+
+	/** A chart on a sheet, or a chart sheet when `windows` is given. */
+	#chart(records: readonly XlsRec[], tab: number, id: number, windows?: readonly XlsRec[]): XlsRec[] {
+		const links = new Biff5Links(this.#source, this.#text, -1);
+		const chart = new Biff5ChartWriter(links, this.losses, tab).convert(records.filter(({ op }) => op !== BOF && op !== EOF));
+		const sheet = this.model.sheets[tab]!;
+		const model = windows ? sheet.charts[0] : sheet.charts.find((item) => item.id === id);
+		const shapes = model?.shapes ?? [];
+		const objects = this.#objects(records, tab, links, { shapes, inChart: true }, () => openChart(this.#stream, tab, id).grid)?.records() ?? [];
+		return [
+			bof(0x20),
+			...this.#pick(records, CHART_START, tab),
+			...links.records(),
+			...objects,
+			...chart,
+			...(windows ? [...windows, ...this.#pick(records, [0x023e, 0x00a0], tab)] : []),
+			rec(EOF, []),
+		];
+	}
+
 	#sheet({ kind, records: all }: XlsSubstream, tab: number, windows: readonly XlsRec[]): XlsRec[] {
 		const records = outerRecords(all);
 		const links = new Biff5Links(this.#source, this.#text, tab);
@@ -271,18 +335,33 @@ class Biff5Writer {
 			else if (op === 0x00e5 && data.length >= 2) this.losses.add('merged cells', viewOf(data).getUint16(0, true), tab);
 			else if (op === 0x0862 && (data[16] ?? 0x7f) !== 0x7f) this.losses.add('tab colours', 1, tab);
 		}
+		const { globals } = this.#stream;
+		const writer = this.#objects(all, tab, links, { shapes: sheet.shapes }, () => sheetGrid(globals, all));
+		const objects = writer?.records() ?? [];
+		for (const storage of writer?.storages ?? []) this.storages.add(storage);
 		return [
 			bof(kind),
 			...this.#pick(records, SHEET_START, tab),
 			...links.records(),
 			...this.#pick(records, SHEET_MIDDLE, tab),
 			...cells,
+			...objects,
 			...this.#notes(sheet.comments, tab),
+			...this.#pivots.tables(records, tab, writer?.numbers ?? new Map()),
 			...windows,
 			...this.#consolidation(records, tab),
 			...this.#pick(records, SHEET_END, tab),
 			rec(EOF, []),
 		];
+	}
+
+	#chartSheet(records: readonly XlsRec[], tab: number, windows: readonly XlsRec[]): XlsRec[] | undefined {
+		try {
+			return this.#chart(records, tab, 0, windows);
+		} catch (error) {
+			if (error instanceof XlsRefusal) return undefined;
+			throw error;
+		}
 	}
 
 	/** The settings of a consolidation with its sources, in their order. */
@@ -294,7 +373,7 @@ class Biff5Writer {
 
 	run(): { stream: Uint8Array } {
 		const { globals, bounds } = this.#stream;
-		const out: XlsStreamModel = { globals: this.#globals(), substreams: [], bounds: new Map(), padding: 0 };
+		const out: XlsStreamModel = { globals: split(this.#globals()), substreams: [], bounds: new Map(), padding: 0 };
 		const windows = this.#pick(globals, [0x003d]);
 		globals
 			.filter(({ op }) => op === BOUNDSHEET)
@@ -302,16 +381,17 @@ class Biff5Writer {
 				const sheet = bounds.get(bound)!;
 				const name = this.#text.encode(this.#source.sheets[tab]!, 31);
 				let kind = bound.data[5]!;
-				let records;
+				let records: XlsRec[] | undefined;
 				if ((sheet.kind === 0x10 && kind === 0) || (sheet.kind === 0x40 && kind === 1)) records = this.#sheet(sheet, tab, windows);
-				else {
+				else if (sheet.kind === 0x20 && kind === 2) records = this.#chartSheet(sheet.records, tab, windows);
+				if (!records) {
 					// An empty worksheet keeps the positions of the other tabs.
 					this.losses.add(kind === 2 ? 'charts' : 'contents of module sheets', 1, tab);
 					kind = 0;
 					records = emptySheet();
 				}
 				const next = rec(BOUNDSHEET, new ByteWriter().u32(0).u8(bound.data[4]!).u8(kind).u8(name.length).bytes(name).done());
-				const own: XlsSubstream = { kind: kind === 1 ? 0x40 : 0x10, records };
+				const own: XlsSubstream = { kind: kind === 1 ? 0x40 : kind === 2 ? 0x20 : 0x10, records: split(records) };
 				out.globals.push(next);
 				out.substreams.push(own);
 				out.bounds.set(next, own);
@@ -376,19 +456,25 @@ function readStrings(globals: readonly XlsRec[]): readonly SharedText[] {
 /** The workbook of a compound file as an Excel 5.0/95 file. The document properties are kept. */
 export function writeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, options: XlsBiff5Options = {}): XlsBiff5Result {
 	const { name, bytes } = workbookStream(input);
-	const writer = new Biff5Writer(bytes, model, options.codePage ?? 1252);
-	const { stream } = writer.run();
 	const { nodes, warnings } = listCompoundFile(input);
 	if (warnings.length) refuse('container-not-writable');
 	const top = nodes.filter((node) => node.path.length === 1);
-	const kept = top.filter((node) => node.path[0]!.startsWith('\u0005') && node.data);
-	for (const node of top) {
-		const own = node.path[0]!;
-		if (kept.includes(node) || own === name || own.startsWith('\u0001')) continue;
-		if (/VBA/i.test(own)) writer.losses.add('macros');
-	}
+	const macros = top.some((node) => /VBA/i.test(node.path[0]!));
+	const cache = (stream: string): Uint8Array | undefined =>
+		nodes.find(({ path, data }) => data && path.length === 2 && path[0] === CACHES && path[1]!.toUpperCase() === stream)?.data;
+	const writer = new Biff5Writer(bytes, model, options.codePage ?? 1252, cache, !macros);
+	const { stream } = writer.run();
+	if (macros) writer.losses.add('macros');
+	const embedded = new Set([...writer.storages].map((number) => `MBD${number.toString(16).toUpperCase().padStart(8, '0')}`));
+	const kept = nodes.filter(({ path, data }) => {
+		const own = path[0]!;
+		return own !== name && ((path.length === 1 && own.startsWith('\u0005') && data) || embedded.has(own) || own.startsWith('LNK'));
+	});
+	const caches = [...writer.caches].map(([own, data]) => ({ path: ['_SX_DB', own], data }));
 	return {
-		bytes: buildCompoundFile([{ path: ['Book'], data: stream }, ...kept], { rootClsid: Uint8Array.from(EXCEL5_CLSID) }),
+		bytes: buildCompoundFile([{ path: ['Book'], data: stream }, ...(caches.length ? [{ path: ['_SX_DB'] }, ...caches] : []), ...kept], {
+			rootClsid: Uint8Array.from(EXCEL5_CLSID),
+		}),
 		lost: writer.losses.list(),
 	};
 }
