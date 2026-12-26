@@ -5,7 +5,7 @@
  * @module legacy-excel-list-codec
  */
 import { AUTO_FILTER_12, readExtendedFilter, readFilterBody, type XlsFilter } from './legacy-excel-auto-filter.js';
-import { isListRecord, joinList, type XlsList } from './legacy-excel-list-record.js';
+import { isListRecord, joinList, serverFieldSize, serverTailSize, type XlsList } from './legacy-excel-list-record.js';
 import { ByteWriter, needsWide, rec, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsRange } from './legacy-excel-workbook-types.js';
 
@@ -13,14 +13,19 @@ const FEATURE11 = 0x0872;
 const FEATURE12 = 0x0878;
 export const LIST_STYLE = 0x0877;
 export const QUERY_LIST = 3;
-const SHAREPOINT = 1;
+export const SHAREPOINT = 1;
 const FIXED_SIZE = 64;
 const NO_STYLE = 0xffffffff;
 const AUTO_FILTER = 0x02;
 const PERSISTENT_FILTER = 0x04;
+const DELETED_ROWS = 0x20;
 const TOTAL_SHOWN = 0x40;
+const NEEDS_COMMIT = 0x100;
+const COMPRESSED = 0x2000;
+const CHANGED_ROWS = 0x8000;
+const REFUSED_CELLS = 0x200000;
 const SINGLE_CELL = 0x0200;
-const STYLE_NAME = 0x4000;
+const PROVIDER = 0x4000;
 const ENTRY = 0x100000;
 
 const HAS_BUTTON = 0x01;
@@ -79,6 +84,8 @@ export interface ListField {
 	formula?: Uint8Array;
 	totalFormula?: Uint8Array;
 	totalText?: string;
+	/** Settings of the column on a SharePoint server. */
+	server?: Uint8Array;
 	query?: number;
 	headerFormat: Uint8Array;
 	headerStyle?: string;
@@ -92,17 +99,20 @@ export interface ListData {
 	total: boolean;
 	/** Number of the next new column. */
 	nextField: number;
-	/** `lem` to the hash of a linked list, kept as it is. */
 	build: number;
+	/** `lPosStmCache` to the hash of a SharePoint list, kept as it is. */
 	link: Uint8Array;
+	/** Rows and cells of a SharePoint list that were changed, as they are. */
+	changes?: Uint8Array;
 	flags: number;
 	name: string;
-	styleName?: string;
+	/** Name of the cryptographic provider behind the hash of a SharePoint list. */
+	provider?: string;
 	entry?: string;
 	fields: ListField[];
 }
 
-/** Undefined for a list of a server and for anything that does not have the documented layout. */
+/** Undefined for anything that does not have the documented layout. */
 export function readList({ data }: XlsRec): ListData | undefined {
 	const view = viewOf(data);
 	let at = 0;
@@ -132,14 +142,14 @@ export function readList({ data }: XlsRec): ListData | undefined {
 		const header = u32() !== 0;
 		const total = u32() !== 0;
 		const nextField = u32();
-		if (u32() !== FIXED_SIZE || source === SHAREPOINT) return undefined;
+		if (u32() !== FIXED_SIZE) return undefined;
 		const build = u32();
 		const flags = u32();
 		const link = take(base + FIXED_SIZE - at);
 		const name = text();
 		const count = u16();
 		if (count !== range.lastCol - range.firstCol + 1 || flags & SINGLE_CELL) return undefined;
-		const styleName = flags & STYLE_NAME ? text() : undefined;
+		const provider = flags & PROVIDER ? text() : undefined;
 		const entry = flags & ENTRY ? text() : undefined;
 		const fields: ListField[] = [];
 		for (let i = 0; i < count; i++) {
@@ -168,6 +178,7 @@ export function readList({ data }: XlsRec): ListData | undefined {
 			const totalFormula = own & HAS_TOTAL_FORMULA ? take(u16()) : undefined;
 			if (own & HAS_TOTAL_ARRAY) return undefined;
 			const totalText = own & HAS_TOTAL_TEXT ? text() : undefined;
+			const server = source === SHAREPOINT ? take(serverFieldSize(data, at, head.type)) : undefined;
 			const query = source === QUERY_LIST ? u32() : undefined;
 			const headerFormat = header ? new Uint8Array() : take(u32());
 			const headerStyle = !header && own & HAS_STYLE ? text() : undefined;
@@ -176,14 +187,17 @@ export function readList({ data }: XlsRec): ListData | undefined {
 				...(formula ? { formula } : {}),
 				...(totalFormula ? { totalFormula } : {}),
 				...(totalText !== undefined ? { totalText } : {}),
+				...(server ? { server } : {}),
 				...(query !== undefined ? { query } : {}),
 				...(headerStyle !== undefined ? { headerStyle } : {}),
 			});
 		}
+		const changes = source === SHAREPOINT ? take(serverTailSize(data, at, flags)) : undefined;
 		if (at !== data.length) return undefined;
 		return {
 			range, source, id, header, total, nextField, build, link, flags, name, fields,
-			...(styleName !== undefined ? { styleName } : {}),
+			...(changes?.length ? { changes } : {}),
+			...(provider !== undefined ? { provider } : {}),
 			...(entry !== undefined ? { entry } : {}),
 		};
 	} catch (error) {
@@ -211,13 +225,13 @@ export function writeList(list: ListData): XlsRec {
 	const out = area(new ByteWriter().u16(op).u16(plain || source !== QUERY_LIST ? 1 : 0));
 	out.u16(5).u8(0).u32(0).u16(1).u32(0).u16(0);
 	area(out);
-	let flags = list.flags & ~(TOTAL_SHOWN | STYLE_NAME | ENTRY);
+	let flags = list.flags & ~(TOTAL_SHOWN | PROVIDER | ENTRY);
 	if (list.total) flags |= TOTAL_SHOWN;
-	if (list.styleName !== undefined) flags |= STYLE_NAME;
+	if (list.provider !== undefined) flags |= PROVIDER;
 	if (list.entry !== undefined) flags |= ENTRY;
 	out.u32(source).u32(list.id).u32(list.header ? 1 : 0).u32(list.total ? 1 : 0).u32(list.nextField);
 	out.u32(FIXED_SIZE).u32(list.build).u32(flags).bytes(list.link).bytes(stringOf(list.name)).u16(fields.length);
-	if (list.styleName !== undefined) out.bytes(stringOf(list.styleName));
+	if (list.provider !== undefined) out.bytes(stringOf(list.provider));
 	if (list.entry !== undefined) out.bytes(stringOf(list.entry));
 	for (const field of fields) {
 		out.u32(field.id).u32(field.type).u32(field.xmlType).u32(field.total).u32(field.totalFormat.length).u32(field.totalStyle);
@@ -231,12 +245,14 @@ export function writeList(list: ListData): XlsRec {
 		if (field.formula) out.u16(field.formula.length).bytes(field.formula);
 		if (field.totalFormula) out.u16(field.totalFormula.length).bytes(field.totalFormula);
 		if (label !== undefined) out.bytes(stringOf(label));
+		if (field.server) out.bytes(field.server);
 		if (field.query !== undefined) out.u32(field.query);
 		if (!list.header) {
 			out.u32(field.headerFormat.length).bytes(field.headerFormat);
 			if (field.headerStyle !== undefined) out.bytes(stringOf(field.headerStyle));
 		}
 	}
+	if (list.changes) out.bytes(list.changes);
 	return rec(op, out.done());
 }
 
@@ -253,6 +269,22 @@ export const newList = (id: number, name: string, range: XlsRange): ListData => 
 	range, source: 0, id, header: true, total: false, nextField: 1, build: 0x77a1, link: new Uint8Array(32),
 	flags: 0xdf0800 & ~ENTRY, name, entry: String(id), fields: [],
 });
+
+/** Fields of a list that no longer gets its data from a server or an XML map. */
+export function unlinkList(list: ListData): void {
+	list.source = 0;
+	list.link = new Uint8Array(32);
+	list.flags &= ~(DELETED_ROWS | NEEDS_COMMIT | COMPRESSED | CHANGED_ROWS | REFUSED_CELLS);
+	delete list.changes;
+	delete list.provider;
+	for (const field of list.fields) {
+		field.type = field.xmlType = 0;
+		field.flags &= ~(HAS_XML | HAS_FORMULA);
+		field.xml = new Uint8Array();
+		delete field.formula;
+		delete field.server;
+	}
+}
 
 export const hasFilterButtons = ({ flags }: ListData): boolean => (flags & AUTO_FILTER) !== 0;
 

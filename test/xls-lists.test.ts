@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createXls, parseXls, type XlsConditionalRuleInput, type XlsConditionValue, type XlsDocument, type XlsFilter, type XlsSheetNode } from '../src/index.js';
+import { readList } from '../src/legacy-excel-list-codec.js';
+import { isListRecord, joinList } from '../src/legacy-excel-list-record.js';
+import { parseXlsStream } from '../src/legacy-excel-stream-model.js';
+import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const load = (): XlsDocument => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-lists.xls', import.meta.url))));
@@ -305,6 +309,26 @@ describe('query tables', () => {
 			});
 			expect({ starts, above, rows }).toEqual({ starts, above, rows: shown });
 		}
+	});
+
+	it('changes the columns of a list of an XML map as Excel does', () => {
+		const tables = (): XlsDocument => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-tables.xls', import.meta.url))));
+		const range = { firstRow: 0, lastRow: 5, firstCol: 0, lastCol: 2 };
+		const stored = (document: XlsDocument) => {
+			const { records } = parseXlsStream(readCompoundFileStream(document.serialize(), ['Workbook'])!).substreams[document.sheets.findIndex(({ name }) => name === 'Mapped')]!;
+			const list = readList(joinList(records, records.findIndex(({ op }) => isListRecord(op))))!;
+			return { source: list.source, next: list.nextField, fields: list.fields.map(({ id, xmlType, flags, source, xml }) => [id, xmlType, flags, source, xml.length]) };
+		};
+		const wider = tables();
+		sheetOf(wider, 'Mapped').updateList('Rows', { range });
+		expect(stored(wider)).toEqual({ source: 2, next: 4, fields: [[1, 0x2125, 5, 'A', 24], [2, 0x210a, 5, 'B', 24], [3, 0, 1, '3', 0]] });
+		const narrower = tables();
+		sheetOf(narrower, 'Mapped').updateList('Rows', { range: { ...range, lastRow: 3, lastCol: 0 } });
+		expect(stored(narrower)).toEqual({ source: 2, next: 3, fields: [[1, 0x2125, 5, 'A', 24]] });
+		const plain = tables();
+		sheetOf(plain, 'Mapped').updateList('Rows', { source: 'range' });
+		expect(stored(plain)).toMatchObject({ source: 0, fields: [[1, 0, 1, 'A', 0], [2, 0, 1, 'B', 0]] });
+		reopened(plain);
 	});
 
 	it('keeps merged cells out of lists', () => {

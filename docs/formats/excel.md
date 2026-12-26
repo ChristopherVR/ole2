@@ -554,6 +554,8 @@ sheet.setAutoFilter(null); // shows all rows again
 
 - Header cells give the names of the columns, or `columnNames` sets them. Totals are `sum`, `average`, `count`, `countNumbers`, `max`, `min`, `stdDev`, `var`, `{ formula }` or `{ text }`; new columns are called `Column5` until they get a name. The total row gets the formula Excel would write.
 - Filters are `values`, `custom`, `top`, `dynamic` (such as `aboveAverage` or `lastMonth`), `color` and `icon` (`{ type: 'icon', icons: '3Arrows', icon: 0 }` for the first icon of the set). `values` also takes `dates`, such as `{ year: 2020, month: 2 }` for a whole month. The rows are hidden at once, from the values in the cells; `now` sets the day for filters by date.
+- A list can get its data from an XML map or a SharePoint server (`source`). New columns of a list of an XML map are not mapped. A server decides about the rows, the columns and the header of its lists, so only their name, looks, totals, filters and captions change. `updateList(name, { source: 'range' })` makes either an ordinary list.
+- Icons are worked out from the conditional formats of the column, also when they start at the result of a formula or a rule above them stops the others. The filter is refused with `filter-not-supported` when such a formula cannot be calculated.
 - A list cannot overlap another list, a pivot table, a merged range or an array formula. A new total row or a larger range needs empty cells. `Goods` cannot be the name of anything else in the workbook.
 
 ## Query tables

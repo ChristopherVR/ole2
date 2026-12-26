@@ -613,7 +613,9 @@ export class XlsDocument extends Ole2DocumentBase {
   const { changeHistory, externalValues } = options;
   if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
   const rebuild = (bytes: Uint8Array): Uint8Array => {
-   try { return compactCompoundFile(bytes, undefined, changeHistory ? name => HISTORY.has(name) : undefined); }
+   // The stream has what a SharePoint server sent for its lists.
+   const linked = this.#model.sheets.some(({ lists }) => lists?.some(({ source }) => source === 'sharePoint'));
+   try { return compactCompoundFile(bytes, undefined, name => (!!changeHistory && HISTORY.has(name)) || (!linked && name.toLowerCase() === 'list data')); }
    catch (error) { throw error instanceof Ole2CompactError ? new XlsRefusal(error.message) : error; }
   };
   if (this.#model.biffVersion === 8) return this.#edit({ externalCells: externalValues === true }, false, editor => { editor.sst.compact(); if (externalValues) dropExternalValues(editor.stream.globals); }, next => !externalValues || (next.externalBooks ?? []).every(({ sheets }) => sheets.every(({ cells }) => !cells)), rebuild);
