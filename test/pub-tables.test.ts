@@ -134,6 +134,22 @@ describe('borders and fills written here', () => {
 	});
 });
 
+describe('patterns, gradients and pictures in cells', () => {
+	it('are written, read and removed', () => {
+		const doc = createPub();
+		const { table } = doc.pages[0]!.addTable({ x: 20, y: 20, width: 200, height: 80, rows: 2, columns: 2 });
+		table!.cell(0, 0).setFill({ pattern: 'smallGrid', color: { rgb: 'FF0000' }, backColor: { rgb: 'FFFF00' } });
+		table!.cell(1, 1).setFill({ color: { rgb: '00FF00' } });
+		const saved = parsePub(doc.serialize());
+		const again = saved.pages[0]!.shapes[0]!.table!;
+		expect(again.cell(0, 0).fill).toMatchObject({ type: 'pattern', pattern: 'smallGrid', color: { rgb: 'FF0000' }, backColor: { rgb: 'FFFF00' } });
+		expect(again.cell(1, 1).fillColor).toEqual({ rgb: '00FF00' });
+		expect(again.cell(0, 1).fill).toBeUndefined();
+		again.cell(0, 0).setFill(null);
+		expect(parsePub(saved.serialize()).pages[0]!.shapes[0]!.table!.cell(0, 0).fillColor).toBeUndefined();
+	});
+});
+
 describe('rows and columns put into a table', () => {
 	// Publisher 16 gives the new line the fills of the line before it and carries the outer borders on.
 	it('look like the line before them', () => {

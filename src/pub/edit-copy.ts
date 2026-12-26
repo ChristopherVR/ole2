@@ -9,16 +9,16 @@ import { newShapeId } from '../ppt/edit/drawing-ids.js';
 import { retainPictures } from '../ppt/edit/pictures.js';
 import { cloneNode } from '../ppt/edit/record-node.js';
 import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
-import { childHandles, objectOwner, withChildren, type PubObject } from './contents.js';
+import { childHandles, objectOwner, objectType, PO, withChildren, type PubObject } from './contents.js';
 import { decorationFields, decorations, drawingSheet, nextHandle, numberFrames, ownedObjects, putObjects, setFields, tableOf } from './edit-shapes.js';
 import { copyStory } from './edit-text.js';
 import { ART, BACKGROUND_DRAWING, clientFields, clientRecord, PAGE_DRAWING, type ArtNode } from './escher.js';
 import { copyInlinePlaces, inlineShapesOf } from './inline-shapes.js';
 import { copyObjectStorage } from './ole-objects.js';
-import { FT, joinBytes, longField, numberOf, u32, viewOf, withField, type PubField } from './fields.js';
+import { childrenOf, FT, joinBytes, longField, numberOf, structField, u32, viewOf, withField, type PubField } from './fields.js';
 import type { PubSession } from './session.js';
 import { copyTextFit } from './text-fit.js';
-import { SHAPE } from './shape-fields.js';
+import { BAR_SET, SHAPE } from './shape-fields.js';
 
 type Twins = ReadonlyMap<number, number>;
 
@@ -98,6 +98,7 @@ function copyObjects(session: PubSession, roots: readonly number[], units: reado
 	for (const unit of [...units, ...inline.map((shape) => session.shape(shape).unit)]) session.canvas.children!.push(copyRecord(session, PAGE_DRAWING, unit, twins, stories));
 	for (const background of backgrounds) session.canvasOf(BACKGROUND_DRAWING).children!.push(copyRecord(session, BACKGROUND_DRAWING, background, twins, stories));
 	copyDecorations(session, twins);
+	joinBarSets(session, twins);
 	for (const twin of twins.values()) copyObjectStorage(session, twin);
 	session.shapesChanged();
 	if (inline.length) {
@@ -108,6 +109,19 @@ function copyObjects(session: PubSession, roots: readonly number[], units: reado
 	// A chain that went on to other pages is as long as its copied part.
 	for (const story of stories.values()) numberFrames(session, session.framesOf(story));
 	return twins;
+}
+/** The copy of a navigation bar belongs to the same set, so that Publisher changes both. */
+function joinBarSets(session: PubSession, twins: Twins): void {
+	for (const object of session.contents.objects.values()) {
+		if (objectType(object) !== PO.navigationSet) continue;
+		for (const { id, fields } of object.fields ?? []) {
+			const bars = childrenOf(fields, BAR_SET.bars);
+			const added = bars.flatMap((bar) => twins.get(numberOf([bar], bar.id)!) ?? []);
+			if (!added.length) continue;
+			const all = [...bars, ...added].map((bar, i) => longField(i, typeof bar === 'number' ? bar : numberOf([bar], bar.id)!, FT.link));
+			setFields(session, object.handle, (sets) => withField(sets, id, structField(id, withField(withField(fields!, BAR_SET.count, longField(BAR_SET.count, all.length)), BAR_SET.bars, structField(BAR_SET.bars, all)))));
+		}
+	}
 }
 /** Cell fills and borders are drawn by records of their own that name the table. */
 function copyDecorations(session: PubSession, twins: Twins): void {

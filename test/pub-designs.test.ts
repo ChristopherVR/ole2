@@ -176,9 +176,16 @@ describe('bars for web navigation', () => {
 		expect(bars[1]!.frame).toMatchObject({ x: 30, y: 40, height: 50.4 });
 		// The third button stands in the middle of its row.
 		expect(bars[1]!.children.find((shape) => shape.designPart!.tag === 1683 && shape.designPart!.instance === 1440)!.frame).toMatchObject({ x: 80, y: 65.2, width: 100 });
+		// A bar that is copied with its page belongs to the set, too: page, copy and second page, and the hidden first bar.
+		saved.pages[0]!.duplicate();
+		const copied = read(saved);
+		expect(copied.pages.map((page) => page.shapes[0]!.navigationBar)).toEqual(['main', 'main', 'main']);
+		copied.pages[1]!.delete();
+		copied.pages[0]!.shapes[0]!.delete();
+		expect(read(copied).pages.map((page) => page.shapes[0]?.navigationBar)).toEqual([undefined, 'main']);
 		bars[1]!.delete();
 		expect(read(saved).navigationSets).toHaveLength(1);
-		expect(read(saved).pages[1]!.shapes).toHaveLength(0);
+		expect(read(saved).pages[2]!.shapes).toHaveLength(0);
 	});
 	it('writes a bar of texts', () => {
 		const document = web();

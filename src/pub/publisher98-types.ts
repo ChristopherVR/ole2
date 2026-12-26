@@ -22,7 +22,7 @@ export interface Pub98Line {
 	readonly color?: Pub98Color;
 }
 export interface Pub98Arrow {
-	/** Undefined for an arrowhead without a name here. */
+	/** Undefined where the line ends without a head. */
 	readonly type?: 'triangle' | 'open' | 'stealth' | 'diamond';
 	readonly width?: 'small' | 'medium' | 'large';
 	readonly length?: 'small' | 'medium' | 'large';

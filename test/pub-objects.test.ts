@@ -133,6 +133,22 @@ describe('shape effects in publications', () => {
 		refuses(doc, () => shape.setShadow({ opacity: 2 }), /Opacity/);
 		refuses(doc, () => shape.setPictureFormat({ brightness: 0.5 }), /picture/);
 	});
+	it('gives the sides of a box lines of their own', () => {
+		const doc = createPub();
+		const page = doc.pages[0]!;
+		const box = page.addTextBox(at(20, 20), 'text');
+		const ellipse = page.addShape('ellipse', at(20, 200));
+		expect(box.sideLines).toBeUndefined();
+		const lines = { left: { widthPoints: 2, color: { rgb: 'FF0000' } }, top: null, right: { widthPoints: 0.5, color: { scheme: 2 } }, bottom: { widthPoints: 6, color: { rgb: '0000FF' } } };
+		box.setSideLines(lines);
+		const [saved] = reopened(doc);
+		expect(saved!.sideLines).toMatchObject({ left: lines.left, top: null, right: { widthPoints: 0.5, color: { scheme: 2 } }, bottom: lines.bottom });
+		expect(saved!.line.visible).toBe(false);
+		refuses(doc, () => ellipse.setSideLines(lines), /Only the sides/);
+		refuses(doc, () => box.setSideLines({ ...lines, top: { widthPoints: -1 } }), /width/);
+		box.setLine({ visible: true, widthPoints: 3 });
+		expect(reopened(doc)[0]!.sideLines).toBeUndefined();
+	});
 	it('draws border art from a metafile', () => {
 		const doc = createPub();
 		const page = doc.pages[0]!;
