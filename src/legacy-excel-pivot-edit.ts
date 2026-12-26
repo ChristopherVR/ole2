@@ -14,7 +14,7 @@ import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, typ
 import { detachPivotCharts, updatePivotCharts } from './legacy-excel-pivot-charts.js';
 import { isOutside, sourceSheet } from './legacy-excel-pivot-names.js';
 import { applyNewer, isNewer, newField, readNewer, type NewerView } from './legacy-excel-pivot-newer.js';
-import { CubeTable, isCube } from './legacy-excel-pivot-cube.js';
+import { CubeTable } from './legacy-excel-pivot-cube.js';
 import { conditionRanges, moveRule, sortRule, sorts, type PivotCondition } from './legacy-excel-pivot-rules.js';
 import { conditionGroups, moveConditionGroup, type ConditionGroup } from './legacy-excel-rules-edit.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
@@ -30,6 +30,7 @@ import {
 	NEXT,
 	pageLayout,
 	PREVIOUS,
+	isCube,
 	readPivotView,
 	VALUES,
 	viewRanges,
@@ -627,21 +628,23 @@ export class PivotEditor {
 	/** Number formats of measures: what the caller says, or else what their cells have now. */
 	#cubeFormats({ tab, view }: Table, table: CubeTable): (field: number) => number {
 		const cells = new Map(this.workbook.sheets[tab]!.cells.map((cell) => [`${cell.row},${cell.col}`, cell.xf]));
-		const known = new Map<number, number>();
+		// Fields can change their places before the formats are asked for.
+		const known = new Map<string, number>();
+		const { names } = table;
 		const listed = view.rows.includes(VALUES) || view.columns.includes(VALUES);
 		view.rowLines.forEach((row, r) =>
 			view.columnLines.forEach((column, c) => {
 				const field = view.values[listed ? (view.rows.includes(VALUES) ? row : column).value : 0]?.field;
-				if (field === undefined || known.get(field)) return;
+				if (field === undefined || known.has(names[field]!)) return;
 				const xf = this.workbook.xfs[cells.get(`${view.firstData + r},${view.firstDataCol + c}`) ?? -1];
-				if (xf && xf.numFmt !== 'General') known.set(field, this.editor.styles.numberFormat(xf.numFmt));
+				if (xf && xf.numFmt !== 'General') known.set(names[field]!, this.editor.styles.numberFormat(xf.numFmt));
 			}),
 		);
 		const given = Object.entries(this.#data.cube?.formats ?? {});
 		return (field) => {
 			const format = given.find(([name]) => same(name, table.names[field]!))?.[1];
 			if (format !== undefined && typeof format !== 'string') refuse('invalid-pivot-cube');
-			return format === undefined ? (known.get(field) ?? 0) : this.editor.styles.numberFormat(format);
+			return format === undefined ? (known.get(table.names[field]!) ?? 0) : this.editor.styles.numberFormat(format);
 		};
 	}
 

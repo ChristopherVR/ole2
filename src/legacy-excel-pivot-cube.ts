@@ -109,7 +109,6 @@ interface CubeView {
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 const bad = (): never => refuse('pivot-table-not-supported');
 
-export const isCube = ({ rest }: PivotView): boolean => rest.some(({ op }) => op === VIEW_EX);
 
 function text(r: ByteReader): string {
 	if (r.remaining < 3) return bad();

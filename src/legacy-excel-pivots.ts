@@ -15,7 +15,7 @@ import {
 import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { calculatedText } from './legacy-excel-pivot-formula.js';
 import type { FieldGroup } from './legacy-excel-pivot-groups.js';
-import { describeCube, isCube } from './legacy-excel-pivot-cube.js';
+import { describeCube } from './legacy-excel-pivot-cube.js';
 import { itemName, type PivotItem } from './legacy-excel-pivot-items.js';
 import { readNewer } from './legacy-excel-pivot-newer.js';
 import { sortValue, type PivotSort } from './legacy-excel-pivot-rules.js';
@@ -26,6 +26,7 @@ import {
 	NEXT,
 	PIVOT_OPS,
 	PREVIOUS,
+	isCube,
 	readPivotView,
 	viewRanges,
 	type PivotView,

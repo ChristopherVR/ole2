@@ -388,7 +388,10 @@ function string(out: ByteWriter, value: string | undefined): ByteWriter {
 	return out.u16(value.length).u8(wide ? 1 : 0).chars(value, wide);
 }
 
-function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values: number): XlsRec[] {
+/** Whether a table shows a cube of an OLAP database (`SXViewEx`). */
+export const isCube = ({ rest }: Pick<PivotView, 'rest'>): boolean => rest.some(({ op }) => op === 0x080c);
+
+function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values: number, cube: boolean): XlsRec[] {
 	if (!lines.length) return [];
 	const out = new ByteWriter();
 	const position = values > 1 ? axis.indexOf(VALUES) : -1;
@@ -409,7 +412,9 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 		const flags =
 			(named ? 1 : 0) | (value << 1) | (block ? 0x400 : type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 && !bare ? 0x1000 : 0);
 		out.u16(same).u16(LINE_TYPES[type]!).u16(shown).u16(flags);
-		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? (type && i === position ? value : grand && !i ? 0 : 0x7fff)));
+		// Totals over a cube name the value and leave the other levels open.
+		const open = (i: number): number => (cube && type && i === position ? value : grand && !(cube && i) ? 0 : 0x7fff);
+		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? open(i)));
 		last = grand ? [] : path;
 	}
 	return splitRecord(LINES, out.done());
@@ -467,8 +472,8 @@ export function writePivotView(view: PivotView): XlsRec[] {
 		out.push(rec(VALUE, string(data, name).done()));
 	}
 	if (view.rowLines.length || view.columnLines.length) {
-		out.push(...lineRecord(view.rowLines, rows, values.length));
-		out.push(...lineRecord(view.columnLines, columns, values.length));
+		out.push(...lineRecord(view.rowLines, rows, values.length, isCube(view)));
+		out.push(...lineRecord(view.columnLines, columns, values.length, isCube(view)));
 	}
 	out.push(rec(EXTRA, view.extra), ...view.rest);
 	return out;
