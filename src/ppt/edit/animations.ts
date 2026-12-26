@@ -489,9 +489,8 @@ export class Timeline {
 		checkDelay(delayMs);
 		const starter = typeof onClickOf === 'object' ? onClickOf.shapeId : onClickOf;
 		if (starter !== undefined) {
-			const by = shapes.find(({ shape }) => shapeIdOf(shape) === starter) ?? refuse('Shape that starts the effect is not on this slide');
-			// PowerPoint moves the effect to the main sequence when it saves.
-			if (by.groups.length) refuse('A shape inside a group cannot start an effect; use the group');
+			// PowerPoint 16 also keeps effects that a member of a group starts.
+			if (!shapes.find(({ shape }) => shapeIdOf(shape) === starter)) refuse('Shape that starts the effect is not on this slide');
 		}
 		let ranges: Array<readonly [number, number]> = [[-1, -1]];
 		if (byParagraph) {
