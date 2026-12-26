@@ -32,12 +32,11 @@ import { connectorRules, shapeReferences } from './shape-structure.js';
 import { addPlaceholders, isLayout, layoutBytes, type PptSlideLayout } from './slide-layouts.js';
 import { drawingOf, FSP, patriarchOf, shapesOf, writeAnchor, type Rect } from './shape-tree.js';
 import { encodeText, refuse } from './text-body.js';
+import { copyTiming } from '../ooxml/timing-copy.js';
 import { copySlideModule, removeSlideModule } from './vba.js';
 
 const RT_NAMED_SHOWS = 0x0410;
 const RT_NAMED_SHOW_SLIDES = 0x0412;
-const RT_ANIMATION_COPY = 0x2b0b;
-const RT_ANIMATION_COPY_HASH = 0x2b0d;
 const MASTER_ATOM = 12;
 const NOTES_REF = 16;
 const FIRST_SLIDE_ID = 256;
@@ -125,17 +124,9 @@ export function cloneSheet(session: EditSession, document: PptNode, source: PptN
 	const records = readTag(copy, PPT10);
 	if (records) {
 		for (const { node, at } of shapeReferences(records)) moved(node, at);
-		// The OOXML copy of the animations names the original shapes; without it
-		// PowerPoint uses the binary records.
-		writeTag(
-			copy,
-			PPT10,
-			rehashed(
-				copy,
-				records.filter((node) => node.type !== RT_ANIMATION_COPY && node.type !== RT_ANIMATION_COPY_HASH),
-			),
-		);
+		writeTag(copy, PPT10, rehashed(copy, records));
 	}
+	copyTiming(source, copy, ids);
 	retainPictures(document, allShapes(drawingOf(copy)));
 	return copy;
 }

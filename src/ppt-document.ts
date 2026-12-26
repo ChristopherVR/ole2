@@ -28,11 +28,12 @@ import { editCopy, heldText, linkOwners, standIn, themeLines } from './ppt/ooxml
 import { copyFill, roundFill } from './ppt/ooxml/copy-writer.js';
 import { presetGeometry, presetOf, readPreset } from './ppt/ooxml/geometry-xml.js';
 import { syncCopies } from './ppt/ooxml/sync.js';
+import { syncTimings } from './ppt/ooxml/timing-copy.js';
 import { readShapeLink, readTextLinks, releaseLinks, writeShapeLink, writeTextLink, type PptLink, type PptLinkChange, type PptLinkTrigger, type PptTextLink } from './ppt/edit/links.js';
 import { readHeaderFooter, writeHeaderFooter, type PptHeaderFooter, type PptHeaderFooterChange } from './ppt/edit/header-footer.js';
 import { addTable, borderOf, cellShapeId, editTable, isTable, keepTable, readTable } from './ppt/edit/tables.js';
 import { PptTable } from './ppt/table-model.js';
-import { clearAnimations, editAnimations, moveTextTargets, readAnimations, removeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
+import { addAnimation, clearAnimations, moveAnimation, moveTextTargets, readAnimations, removeAnimation, retimeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
 import { isHidden, readTransition, setHidden, transitionSound, writeTransition, type PptTransition, type PptTransitionChange, type PptTransitionSound } from './ppt/edit/transitions.js';
 import { addMedia, isMediaKind, readPlayback, writePlayback } from './ppt/edit/media.js';
 import { addFormControl, addOtherControl, editFormControl, readControlState, readFormControl, writeControlState, addObject, describeObject, kindOf, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
@@ -572,14 +573,14 @@ export class PptSlide {
 	get hidden(): boolean { return this.#live().view(session => isHidden(session.read(this.persistId))); }
 	set hidden(value: boolean) { if (value !== this.hidden) this.#live().edit('transition edit', session => setHidden(session.edit(this.persistId, 'Slide'), value)); }
 	/** Animation effects in playing order; effects started by clicking a shape come last. */
-	get animations(): readonly PptAnimation[] { return this.#live().view(session => Object.freeze(readAnimations(session.read(this.persistId)))); }
+	get animations(): readonly PptAnimation[] { return this.#live().view(session => Object.freeze(readAnimations(session.read(this.persistId), session.discardMirrors))); }
 	addAnimation(shape: PptShape, options: PptAnimationOptions): void {
 		if (shape.persistId !== this.persistId) throw new UnsupportedOle2EditError('Animated shape is not on this slide');
-		this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.add(shape.shapeId, { ...options })));
+		this.#live().edit('animation edit', session => addAnimation(session, this.persistId, shape.shapeId, { ...options }));
 	}
 	/** Change when an effect starts and how long it takes. `index` is its position in `animations`. */
-	setAnimationTiming(index: number, change: PptAnimationTiming): void { this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.retime(index, { ...change }))); }
-	moveAnimation(from: number, to: number): void { this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.move(from, to))); }
+	setAnimationTiming(index: number, change: PptAnimationTiming): void { this.#live().edit('animation edit', session => retimeAnimation(session, this.persistId, index, { ...change })); }
+	moveAnimation(from: number, to: number): void { this.#live().edit('animation edit', session => moveAnimation(session, this.persistId, from, to)); }
 	removeAnimation(index: number): void { this.#live().edit('animation edit', session => removeAnimation(session, this.persistId, index)); }
 	clearAnimations(): void { this.#live().edit('animation edit', session => clearAnimations(session, this.persistId)); }
 	createNotes(text = ''): PptNotes { return this.#live().createNotes(text); }
@@ -1079,6 +1080,7 @@ export class PptDocument extends Ole2DocumentBase {
 			start = baseline ?? session.pkg.baseline;
 			result = change(session);
 			if (session.updateMirrors) syncCopies(session, new PptPackage(session.pkg.baseline.bytes), (found, persistId) => shapeLineage(session, persistId, found));
+			if (!session.discardMirrors) syncTimings(session, () => new PptPackage(session.pkg.baseline.bytes));
 			bytes = settleProject(session, session.commit(start));
 			model = readModel(bytes);
 			const check = new PptPackage(bytes);

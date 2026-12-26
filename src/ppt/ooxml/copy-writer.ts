@@ -27,8 +27,8 @@ const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
 const RELATIONS = 'http://schemas.microsoft.com/office/2006/relationships/';
 const TYPES = `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/drs/shapexml.xml" ContentType="application/vnd.ms-office.DrsShape+xml"/><Override PartName="/drs/downrev.xml" ContentType="application/vnd.ms-office.DrsDownRev+xml"/></Types>`;
 const ROOTS = `${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="${RELATIONS}downRev" Target="drs/downrev.xml"/><Relationship Id="rId1" Type="${RELATIONS}shapeXml" Target="drs/shapexml.xml"/></Relationships>`;
-/** PowerPoint takes empty checksums for any records. */
-const CHECKS = `${HEAD}<a:downRevStg xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" shapeCheckSum="" textCheckSum="" shapeId="2" fHybridRaster="0" ver="1"/>`;
+/** PowerPoint takes empty checksums for any records. Animations and links name a shape by the number given here. */
+const checks = (id: number): string => `${HEAD}<a:downRevStg xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" shapeCheckSum="" textCheckSum="" shapeId="${id}" fHybridRaster="0" ver="1"/>`;
 
 const within = (id: number, first: number, last: number): boolean => id >= first && id <= last;
 /** Text box, outline, fill and line, and settings without a look: links between shapes, names, wrapping and flags. */
@@ -73,7 +73,7 @@ export function addCopy(session: EditSession, found: FoundShape, lineage: (found
 	const look = readLine(chain);
 	const body = element('p:txBody', {}, [frameXml(chain), drawing('a:lstStyle'), drawing('a:p')]);
 	const root = element('p:sp', { 'xmlns:p': PRESENTATION }, [
-		element('p:nvSpPr', {}, [element('p:cNvPr', { id: (shapeIdOf(shape) & 0x3ff) || 2, name: getTextProp(shape, PROP.name) ?? '', descr: getTextProp(shape, PROP.description) }), element('p:cNvSpPr'), element('p:nvPr')]),
+		element('p:nvSpPr', {}, [element('p:cNvPr', { id: shapeIdOf(shape), name: getTextProp(shape, PROP.name) ?? '', descr: getTextProp(shape, PROP.description) }), element('p:cNvSpPr'), element('p:nvPr')]),
 		element('p:spPr', {}, [drawing('a:xfrm', {}, [element('a:off', { x: emu(frame.x), y: emu(frame.y) }), element('a:ext', { cx: emu(frame.width), cy: emu(frame.height) })]), geometryXml(shape, frame)]),
 		body,
 	]);
@@ -81,7 +81,7 @@ export function addCopy(session: EditSession, found: FoundShape, lineage: (found
 	if (text && !/[\0-\x08\x0c\x0e-\x1f\ufffe\uffff]/.test(text)) writeTextXml(body, text);
 	const encode = (source: string): Uint8Array => new TextEncoder().encode(source);
 	const package_ = new ZipPackage();
-	for (const [name, source] of [['[Content_Types].xml', TYPES], ['_rels/.rels', ROOTS], ['drs/shapexml.xml', writeXml({ before: HEAD, root, after: '' })], ['drs/downrev.xml', CHECKS]] as const) package_.set(name, encode(source));
+	for (const [name, source] of [['[Content_Types].xml', TYPES], ['_rels/.rels', ROOTS], ['drs/shapexml.xml', writeXml({ before: HEAD, root, after: '' })], ['drs/downrev.xml', checks(shapeIdOf(shape))]] as const) package_.set(name, encode(source));
 	guarded(() => {
 		const copy = new ShapeCopy(package_.serialize());
 		copy.setOrientation(rotationOf(shape), (flags & FSP.flipH) !== 0, (flags & FSP.flipV) !== 0);
