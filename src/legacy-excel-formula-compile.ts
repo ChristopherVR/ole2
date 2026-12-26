@@ -38,6 +38,8 @@ export interface FormulaScope {
 	 * for `pivotField` a position in the list of fields beside the formula.
 	 */
 	name(name: string, sheet?: string, book?: string): { index: number; ixti?: number; pivotField?: boolean } | undefined;
+	/** The cells a reference to a list stands for at the moment, for a formula in row `row`. */
+	list?(node: FormulaNode & { type: 'list' }, row: number | undefined, col: number | undefined): FormulaNode & { type: 'ref' | 'refError' };
 	/** One-based `NAME` index of an existing macro function. */
 	macro(name: string): number | undefined;
 	/** One-based `NAME` index of the hidden name of a newer function. */
@@ -50,7 +52,7 @@ export interface CompileOptions {
 	/**
 	 * `cell` and `array` formulas and defined names keep absolute coordinates.
 	 * `condition` (conditional formats) and `list` (validation ranges) store
-	 * relative coordinates as offsets from `row`/`col` and cannot name sheets other than `sheet`, their own.
+	 * relative coordinates as offsets from `row`/`col`, which other kinds need only for `Table1[@Price]`, and cannot name sheets other than `sheet`, their own.
 	 */
 	kind: 'cell' | 'array' | 'name' | 'condition' | 'list';
 	row?: number;
@@ -195,8 +197,17 @@ class Compiler {
 						.u32(0);
 				else out.u8(this.#class(mode, reference) | 0x0a).u32(0);
 				return;
+			case 'list': {
+				if (this.#relative || !this.scope.list) throw new XlsFormulaError('formula-not-supported-here', 'structured reference');
+				this.#node(this.scope.list(node, this.options.row, this.options.col), mode, reference);
+				return;
+			}
 			case 'name': {
 				const name = this.scope.name(node.name, node.sheet, node.book);
+				if (!name && !this.#relative && this.scope.list && node.sheet === undefined && node.book === undefined) {
+					this.#node({ ws: node.ws, type: 'list', list: node.name, items: [] }, mode, reference);
+					return;
+				}
 				if (!name) throw new XlsFormulaError('formula-unknown-name', node.name);
 				this.#space(node.ws, 0);
 				if (name.pivotField) out.u8(0x18).u8(0x1d).u32(name.index);

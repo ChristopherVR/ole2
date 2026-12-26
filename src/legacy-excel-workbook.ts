@@ -17,7 +17,8 @@
  * @module legacy-excel-workbook
  */
 import { readCalculationSettings } from './legacy-excel-calc-settings.js';
-import { isBiff5, upgradeBiff5Records } from './legacy-excel-biff5-records.js';
+import { biff5Decoder, isBiff5, upgradeBiff5Records } from './legacy-excel-biff5-records.js';
+import { convertSettings } from './legacy-excel-biff5-settings.js';
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
 import { nameCommentPatterns } from './legacy-excel-comment-look.js';
@@ -51,6 +52,9 @@ export type {
 } from './legacy-excel-shape-read.js';
 export type { XlsControl, XlsControlKind } from './legacy-excel-control-read.js';
 export type { XlsList } from './legacy-excel-list-record.js';
+export type { XlsListColumn, XlsListStyle, XlsListTotal } from './legacy-excel-list-codec.js';
+export type { XlsDynamicFilter, XlsFilter, XlsFilterCriterion, XlsFilterOperator } from './legacy-excel-auto-filter.js';
+export type { XlsSheetFilter, XlsSheetFilterColumn } from './legacy-excel-sheet-filter.js';
 export type { XlsOleObject, XlsOleObjectKind } from './legacy-excel-ole-read.js';
 export type {
 	XlsAxisLabels,
@@ -154,6 +158,17 @@ function calculation(records: readonly XlsRecord[], starts: readonly (number | u
 	return readCalculationSettings(part(0), sheet === undefined ? [] : part(sheet));
 }
 
+const AUTO_FILTER = 0x009e;
+
+/** A filter of Excel 5.0/95 with its texts as BIFF8 stores them; one that is damaged stays as it is. */
+function wideFilter(record: XlsRecord, decoder: TextDecoder): XlsRecord {
+	try {
+		return { ...record, data: convertSettings(AUTO_FILTER, record.data, decoder) ?? record.data };
+	} catch {
+		return record;
+	}
+}
+
 /**
  * Read a BIFF8 or BIFF5/7 `.xls` workbook. Accepts the whole compound file or a bare
  * `Workbook` stream.
@@ -172,8 +187,10 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 	let records = readXlsRecords(stream);
 	const biff5 = isBiff5(records);
 	// An encrypted stream keeps its record headers; the globals parser reports it.
-	if (biff5 && !records.some((record) => record.opcode === 0x002f))
-		records = upgradeBiff5Records(records);
+	if (biff5 && !records.some((record) => record.opcode === 0x002f)) {
+		const decoder = biff5Decoder(records);
+		records = upgradeBiff5Records(records).map((record) => record.opcode === AUTO_FILTER ? wideFilter(record, decoder) : record);
+	}
 	if (records.length === 0) throw new XlsReadError('corrupt', 'The workbook stream is empty.');
 	const globals = parseGlobals(records);
 	globals.formulaBudget = formulaBudgetFor(stream.length);
@@ -198,7 +215,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 				empty.unsupported.push('sheet data (substream not found)');
 			return empty;
 		}
-		return parseSheet(bound, records, start, globals);
+		return parseSheet(bound, records, start, globals, position);
 	});
 	if (!biff5)
 		readDrawings(records, globals.sheets.map((bound) => byOffset.get(bound.offset)), sheets, {

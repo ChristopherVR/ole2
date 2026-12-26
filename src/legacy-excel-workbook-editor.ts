@@ -309,7 +309,7 @@ export class XlsWorkbookEditor {
 		if ('formula' in content) {
 			if (typeof content.formula !== 'string') refuse('invalid-edit');
 			this.references.scopeSheet = tab;
-			const compiled = compileFormula(content.formula, this.references, { kind: 'cell' });
+			const compiled = compileFormula(content.formula, this.references, { kind: 'cell', row, col });
 			return formulaRecords(row, col, xf, compiled, checkValue(content.value ?? 0));
 		}
 		if ('richText' in content) {
@@ -363,7 +363,7 @@ export class XlsWorkbookEditor {
 		if (this.merges(tab).some((merge) => overlaps(merge, range))) refuse('merged-cell');
 		this.clear(tab, range);
 		this.references.scopeSheet = tab;
-		const compiled = compileFormula(formula, this.references, { kind: 'array' });
+		const compiled = compileFormula(formula, this.references, { kind: 'array', row: firstRow, col: firstCol });
 		const link: CompiledFormula = {
 			rgce: new ByteWriter().u8(0x01).u16(firstRow).u16(firstCol).done(),
 			extra: new Uint8Array(),

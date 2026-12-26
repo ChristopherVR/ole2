@@ -27,6 +27,8 @@ import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settin
 import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
+import { ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
+import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
 import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
@@ -47,6 +49,8 @@ export type { XlsConsolidationInput, XlsPivotSourceCells } from './legacy-excel-
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
+export type { XlsListColumnInput, XlsListInput, XlsNewListInput } from './legacy-excel-list-edit.js';
+export type { XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
 export {
@@ -277,6 +281,18 @@ export class XlsSheetNode {
  }
  /** Removes a pivot table and its cells. */
  removePivotTable(name: string): void { this.document.editPivots((editor) => editor.remove(this.index, name)); }
+ /** Lists of the sheet, which Excel 2007 and later call tables. */
+ get lists() { return this.snapshot.lists ?? Object.freeze([]); }
+ /** Makes a list (table) of cells. Its header cells become unique texts. */
+ addList(input: XlsNewListInput): void { const copy = structuredClone(input); this.document.editLists(this.index, (lists) => lists.add(copy)); }
+ /** Renames or resizes a list, or changes its columns, total row, filters or looks. */
+ updateList(name: string, change: XlsListInput): void { const copy = structuredClone(change); this.document.editLists(this.index, (lists) => lists.update(name, copy)); }
+ /** Turns a list into plain cells; `clear` empties them too. */
+ removeList(name: string, options: { clear?: boolean } = {}): void { const clear = options.clear === true; this.document.editLists(this.index, (lists) => lists.remove(name, clear)); }
+ /** The filter of the sheet itself. Lists have their own. */
+ get autoFilter() { return this.snapshot.autoFilter; }
+ /** Puts filter buttons on the first row of a range and hides the rows that the filters exclude. `null` removes the filter. */
+ setAutoFilter(range: XlsRange | null, options: XlsSheetFilterInput = {}): void { this.document.setAutoFilter(this.index, range, options); }
 }
 
 /** Parts that one change of a drawing can touch: a member moves its group, a shape its connectors. */
@@ -483,6 +499,23 @@ export class XlsDocument extends Ole2DocumentBase {
     pivots = new PivotEditor(editor, this.#model, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream]), new Date());
     run(pivots);
    }, undefined, bytes => storeStreams(bytes, '_SX_DB_CUR', pivots!.changes.streams));
+  });
+ }
+ /** @internal */
+ editLists(sheetIndex: number, run: (lists: ListEditor) => void): void {
+  this.#exclusive(() => {
+   let lists: ListEditor | undefined;
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['lists', 'rows', 'unsupported'] }, cells: (s, r, c) => s === sheetIndex && (lists?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
+    lists = new ListEditor(editor, this.#model, sheetIndex);
+    run(lists);
+   });
+  });
+ }
+ /** @internal */
+ setAutoFilter(sheetIndex: number, range: XlsRange | null, options: XlsSheetFilterInput): void {
+  this.#exclusive(() => {
+   const area = range && { ...range }, input = structuredClone(options);
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['autoFilter', 'rows', 'unsupported'] }, names: true }, false, editor => setSheetFilter(editor, this.#model, sheetIndex, area, input));
   });
  }
  #checkWritable(): void {
