@@ -111,6 +111,8 @@ export interface PngPartOptions {
 	readonly compress?: (raw: Uint8Array) => Uint8Array;
 	/** Chunks between the palette and the pixels. */
 	readonly before?: readonly (readonly [type: string, data: Uint8Array])[];
+	/** Chunks between the pixels and the end. */
+	readonly after?: readonly (readonly [type: string, data: Uint8Array])[];
 }
 
 /** PNG file from its IHDR payload, optional palette and filtered scanlines. */
@@ -121,6 +123,7 @@ export function encodePngParts(ihdr: Uint8Array, palette: Uint8Array | undefined
 		...(palette ? [buildChunk('PLTE', palette)] : []),
 		...(options.before ?? []).map(([type, data]) => buildChunk(type, data)),
 		buildChunk('IDAT', (options.compress ?? zlibStore)(raw)),
+		...(options.after ?? []).map(([type, data]) => buildChunk(type, data)),
 		buildChunk('IEND', new Uint8Array(0)),
 	]);
 }

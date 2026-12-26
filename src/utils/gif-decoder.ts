@@ -55,6 +55,29 @@ function inflateLzw(data: Uint8Array, minimum: number, length: number): Uint8Arr
 	return out;
 }
 
+/** End of a chain of data blocks, or the end of the file. */
+function skipBlocks(file: Uint8Array, at: number): number {
+	while (at < file.length && file[at]) at += file[at]! + 1;
+	return at + 1;
+}
+
+/** What Office notes beside the first frame of an animation: how the frame ends, and its delay in hundredths of a second. */
+export function gifAnimation(file: Uint8Array): { readonly disposal: number; readonly waits: boolean; readonly delay: number } | undefined {
+	let at = 13 + (file[10]! & 0x80 ? 3 << ((file[10]! & 7) + 1) : 0), frames = 0;
+	let first = { disposal: 0, waits: false, delay: 0 };
+	while (at < file.length) {
+		if (file[at] === 0x21) {
+			if (!frames && file[at + 1] === 0xf9 && at + 6 < file.length) first = { disposal: (file[at + 3]! >> 2) & 7, waits: (file[at + 3]! & 2) !== 0, delay: file[at + 4]! | (file[at + 5]! << 8) };
+			at = skipBlocks(file, at + 2);
+		} else if (file[at] === 0x2c && at + 10 < file.length) {
+			if (++frames > 1) return first;
+			const flags = file[at + 9]!;
+			at = skipBlocks(file, at + 11 + (flags & 0x80 ? 3 << ((flags & 7) + 1) : 0));
+		} else break;
+	}
+	return undefined;
+}
+
 /** The first frame on the logical screen; undefined when the file is damaged or too large. */
 export function decodeGif(file: Uint8Array): RasterImage | undefined {
 	if (file.length < 13 || !/^GIF8[79]a$/.test(String.fromCharCode(...file.subarray(0, 6)))) return undefined;
@@ -70,9 +93,7 @@ export function decodeGif(file: Uint8Array): RasterImage | undefined {
 		const kind = file[at++];
 		if (kind === 0x21) {
 			if (file[at] === 0xf9 && file[at + 1] === 4 && at + 6 < file.length) transparent = file[at + 2]! & 1 ? file[at + 5] : undefined;
-			at++;
-			while (at < file.length && file[at]) at += file[at]! + 1;
-			at++;
+			at = skipBlocks(file, at + 1);
 			continue;
 		}
 		if (kind !== 0x2c || at + 10 > file.length) return undefined;
@@ -100,42 +121,26 @@ export function decodeGif(file: Uint8Array): RasterImage | undefined {
 		const codes = new Uint8Array(size);
 		parts.reduce((offset, part) => (codes.set(part, offset), offset + part.length), 0);
 		const pixels = inflateLzw(codes, minimum, w * h);
-		return pixels && place(pixels, { left, top, w, h, interlaced: (flags & 0x40) !== 0 }, width, height, palette, transparent);
+		return pixels && place(pixels, { left, top, w, h, interlaced: (flags & 0x40) !== 0 }, width, height, palette, { transparent, background: file[10]! & 0x80 ? file[11]! : 0 });
 	}
 	return undefined;
 }
 
 interface Frame { left: number; top: number; w: number; h: number; interlaced: boolean }
+interface Fill { transparent: number | undefined; background: number }
 
-function place(pixels: Uint8Array, frame: Frame, width: number, height: number, colors: Uint8Array, hidden: number | undefined): RasterImage | undefined {
+function place(pixels: Uint8Array, frame: Frame, width: number, height: number, colors: Uint8Array, { transparent, background }: Fill): RasterImage {
 	const { left, top, w, h } = frame;
 	const rows = frame.interlaced
 		? PASSES.flatMap(([first, step]) => Array.from({ length: Math.max(0, Math.ceil((h - first) / step)) }, (_, i) => first + i * step))
 		: Array.from({ length: h }, (_, i) => i);
+	// Office shows the background colour where the frame leaves the screen free, unless the picture has a transparent one.
+	const fill = transparent ?? background;
+	const samples = new Uint8Array(width * height).fill(fill);
 	// Every index needs a colour in a PNG.
-	const used = pixels.reduce((max, value) => Math.max(max, value), 0) + 1;
-	let count = Math.max(colors.length / 3, used, (hidden ?? 0) + 1);
-	let transparent = hidden;
-	if (w < width || h < height) {
-		if (transparent === undefined && count < 256) transparent = count++;
-		if (transparent === undefined) {
-			// All 256 colours are in use, so the uncovered part needs an alpha channel.
-			const samples = new Uint8Array(width * height * 4);
-			if (samples.length > MAX_SAMPLES) return undefined;
-			rows.forEach((y, row) => {
-				for (let x = 0; x < w; x++) {
-					const to = ((top + y) * width + left + x) * 4, from = pixels[row * w + x]! * 3;
-					samples.set(colors.subarray(from, from + 3), to);
-					samples[to + 3] = 255;
-				}
-			});
-			return { width, height, channels: 4, depth: 8, samples };
-		}
-	}
+	const count = Math.max(colors.length / 3, pixels.reduce((max, value) => Math.max(max, value), fill) + 1);
 	const palette = new Uint8Array(count * 3);
 	palette.set(colors);
-	const samples = new Uint8Array(width * height);
-	if (transparent) samples.fill(transparent);
 	rows.forEach((y, row) => samples.set(pixels.subarray(row * w, row * w + w), (top + y) * width + left));
 	const depth = count <= 2 ? 1 : count <= 4 ? 2 : count <= 16 ? 4 : 8;
 	return { width, height, channels: 1, depth, samples, palette, ...(transparent === undefined ? {} : { transparent }) };
