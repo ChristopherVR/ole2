@@ -750,7 +750,19 @@ export class ChartTypeEditor extends ChartEditor {
 
 	override removeSeries(index: number): void {
 		super.removeSeries(index);
-		if (chartGroups(this.body).length > 1) this.#relink(this.#members());
+		if (chartGroups(this.body).length < 2) return;
+		const members = this.#members();
+		const [first, second] = findAll(this.body, CH.axisParent);
+		const used = new Set(members.values());
+		const groups = findAll(second?.children, CH.chartFormat).filter((group) => used.has(group));
+		// As in Excel, the primary axes stay and take over the series of the other ones.
+		if (groups.length && !findAll(first!.children, CH.chartFormat).some((group) => used.has(group))) {
+			drop(second!.children!, (item) => groups.includes(item));
+			const list = first!.children!;
+			list.splice(list.findIndex((item) => item.rec.op === CH.chartFormat), 0, ...groups);
+			this.#relink(members);
+			this.#layoutAxes(first!, groups[0]!);
+		} else this.#relink(members);
 	}
 }
 
