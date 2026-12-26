@@ -148,6 +148,15 @@ describe('XLS charts', () => {
 		bars!.setAxis('category', { title: 'Upright' });
 		bars!.setAxis('value', { title: 'Level' });
 		expect([columns!.snapshot.axes.value, bars!.snapshot.axes.category, bars!.snapshot.axes.value].map((axis) => axis!.titleRotation)).toEqual([90, 90, 0]);
+		// A line alone can go, or the whole axis as in Excel.
+		columns!.setAxis('category', { line: false });
+		expect(columns!.snapshot.axes.category).toMatchObject({ line: false, labels: 'nextToAxis' });
+		expect(columns!.snapshot.axes.category).not.toHaveProperty('hidden');
+		columns!.setAxis('category', { hidden: true });
+		expect(columns!.snapshot.axes.category).toMatchObject({ line: false, hidden: true });
+		columns!.setAxis('category', { hidden: false });
+		expect(columns!.snapshot.axes.category).toMatchObject({ line: true });
+		expect(columns!.snapshot.axes.category).not.toHaveProperty('hidden');
 		columns!.setSeries(1, { values: 'Data!$B$2:$B$4', name: 'Renamed', fill: { rgb: '123456' } });
 		expect(columns!.addSeries({ values: 'Data!$C$2:$C$5' })).toBe(2);
 		expect(columns!.snapshot).toMatchObject({

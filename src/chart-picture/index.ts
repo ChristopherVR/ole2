@@ -1,7 +1,7 @@
 /**
  * Draws charts of Excel and Microsoft Graph as metafiles, for the picture an
- * embedded chart shows until someone opens it. The aim is a faithful picture
- * of the data, not a copy of what Excel would draw to the pixel.
+ * embedded chart shows until someone opens it. Its layout follows rules that
+ * were measured in pictures Excel 16 made.
  *
  * For the documents that hold such charts:
  *

@@ -152,6 +152,16 @@ describe('chart pictures', () => {
 		expect(texts(emf)).toEqual(expect.arrayContaining(['400%', 'Share', 'One', 'Two']));
 		expectInside(emf);
 	}, 30000);
+	it('lays out charts of our own as Excel 16 does', () => {
+		// Excel lists columns before lines, and keeps the axis of the secondary categories to itself.
+		const mixed = draw({ type: 'column', legend: 'right' }, 3, [{}, { type: 'line', secondary: true }, {}]);
+		expect(texts(mixed).slice(-3)).toEqual(['One', 'Three', 'Two']);
+		expect(texts(mixed).filter((text) => text === 'Aa')).toHaveLength(1);
+		const labels = (emf: Uint8Array) => new Map(read(emf).flatMap(({ text, at }) => (text && at ? [[text, at[1]] as const] : [])));
+		// A 3-D column chart whose height follows its plot area, and one of half its width.
+		const [free, low] = [undefined, 50].map((height) => labels(draw({ type: 'column', legend: null, options: { view3d: { rotation: 20, elevation: 15, ...(height ? { height } : {}) } } } as never, 1)));
+		expect(free!.get('0')! - free!.get('12')!).toBeGreaterThan(low!.get('0')! - low!.get('12')!);
+	});
 	it('names the colours of a surface by their range', () => {
 		expect(texts(draw({ type: 'surface', axes: { value: { min: 0, max: 15, majorUnit: 5 } } }, 4))).toEqual(expect.arrayContaining(['0-5', '5-10', '10-15']));
 	}, 30000);
