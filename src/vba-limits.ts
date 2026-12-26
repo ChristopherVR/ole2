@@ -18,6 +18,8 @@ export type VbaErrorCode =
 	| 'limit-exceeded'
 	| 'unencodable-text'
 	| 'wrong-password'
+	| 'malformed-form'
+	| 'invalid-form'
 	| 'invalid-model';
 
 /** Error thrown for malformed VBA data, exceeded limits or an invalid model. */

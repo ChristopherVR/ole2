@@ -7,6 +7,8 @@
 
 import { UnsupportedOle2EditError } from './ole2-document-error.js';
 import type { VbaDocumentPart, VbaModuleInfo, VbaModuleOwner, VbaStore } from './vba-document-types.js';
+import { createVbaForm, editVbaForm, readVbaForm, type VbaFormEditor } from './vba-form.js';
+import type { VbaForm, VbaNewForm } from './vba-form-types.js';
 import { VbaError } from './vba-limits.js';
 import type { VbaModule, VbaProject } from './vba-model.js';
 import { randomVbaProjectId, setVbaProtection, verifyVbaPassword, type VbaProtectionChange } from './vba-password.js';
@@ -224,6 +226,29 @@ export class VbaDocument {
 		this.#change((project) => {
 			if (this.#module(project, name).kind === 'document') refuse('vba-document-module');
 			removeVbaModule(project, name);
+		});
+	}
+
+	/** A form with its controls, as plain data; undefined when the project has no such form. */
+	form(name: string): VbaForm | undefined {
+		if (!this.exists) return undefined;
+		const project = this.#open();
+		return guarded(() => readVbaForm(project, name));
+	}
+
+	/** Add a form with its controls and code. */
+	addForm(form: VbaNewForm): void {
+		this.#change((project) => {
+			if (project.modules.some(({ name, streamName }) => same(name, form.name) || same(streamName, form.name))) refuse('vba-module-exists');
+			createVbaForm(project, { ...form, code: joinSource('', form.code ?? '') });
+		});
+	}
+
+	/** Change a form and the controls on it. Nothing is stored when `change` throws. */
+	editForm(name: string, change: (form: VbaFormEditor) => void): void {
+		this.#change((project) => {
+			if (this.#module(project, name).kind !== 'designer') refuse('vba-not-a-form');
+			editVbaForm(project, name, change);
 		});
 	}
 
