@@ -27,6 +27,7 @@ import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settin
 import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
+import { writeBiff5Workbook, type XlsBiff5Options, type XlsBiff5Result } from './legacy-excel-biff5-write.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
 import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
@@ -41,6 +42,8 @@ import {
 } from './xls-shapes.js';
 
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
+export type { XlsBiff5Options, XlsBiff5Result } from './legacy-excel-biff5-write.js';
+export type { XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
 export type { XlsConsolidationInput, XlsPivotSourceCells } from './legacy-excel-pivot-source.js';
@@ -443,6 +446,19 @@ export class XlsDocument extends Ole2DocumentBase {
    this.#model = model;
    this.#needsRecalculation = true;
    return lost;
+  } catch (error) {
+   if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
+   throw error;
+  }
+ }
+ /**
+  * The workbook as an Excel 5.0/95 file, with a list of what that format does not have. This
+  * document does not change. Excel does the same with "Excel 5.0/95 Workbook" as the file type.
+  */
+ toBiff5(options: XlsBiff5Options = {}): XlsBiff5Result {
+  if (this.#model.biffVersion !== 8) return { bytes: this.getBytes(), lost: [] };
+  try {
+   return writeBiff5Workbook(this.getBytes(), this.#model, options);
   } catch (error) {
    if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
    throw error;

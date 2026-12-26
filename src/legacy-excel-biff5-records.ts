@@ -39,7 +39,7 @@ const CODE_PAGES: Readonly<Record<number, string>> = {
 	0x8001: 'windows-1252',
 };
 
-function textDecoder(codePage: number): TextDecoder {
+export function biff5TextDecoder(codePage: number): TextDecoder {
 	const label =
 		CODE_PAGES[codePage] ??
 		(codePage >= 1250 && codePage <= 1258 ? `windows-${codePage}` : 'windows-1252');
@@ -53,7 +53,7 @@ function textDecoder(codePage: number): TextDecoder {
 /** Decoder for the texts of a BIFF5/7 workbook. */
 export function biff5Decoder(records: readonly XlsRecord[]): TextDecoder {
 	const page = records.find((record) => record.opcode === 0x0042);
-	return textDecoder(page ? new ByteReader(page.data).u16() : 1252);
+	return biff5TextDecoder(page ? new ByteReader(page.data).u16() : 1252);
 }
 
 type Link =
@@ -355,6 +355,14 @@ class Upgrade {
 		return out;
 	}
 
+	/** One-based tab a name belongs to: the sheet of an entry of the `EXTERNSHEET` list, which Excel goes by. */
+	#nameSheet(ixals: number, tab: number): number {
+		if (!ixals) return 0;
+		const link = this.#links.entries[ixals - 1];
+		const at = link?.kind === 'sheet' ? this.#sheets.indexOf(link.name) : -1;
+		return at < 0 ? tab : at + 1;
+	}
+
 	/** Converted payload, the original one, or undefined for a record that is dropped. */
 	#convert(record: XlsRecord): Uint8Array | undefined {
 		const { opcode } = record;
@@ -433,7 +441,7 @@ class Upgrade {
 					.u8(name.length)
 					.u16(body.size)
 					.u16(0)
-					.u16(new ByteReader(data, 8).u16())
+					.u16(this.#nameSheet(new ByteReader(data, 6).u16(), new ByteReader(data, 8).u16()))
 					.u32(0)
 					.u8(1)
 					.chars(name, true)
