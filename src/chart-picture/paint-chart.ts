@@ -19,12 +19,20 @@ export interface ChartBoxes {
 	outer: Box;
 }
 
+/** An axis that was deleted leaves its gridlines only. */
+function withoutHiddenAxes(source: ChartSource): ChartSource {
+	const all = Object.entries(source.chart.axes);
+	if (!all.some(([, axis]) => axis?.hidden)) return source;
+	const axes = Object.fromEntries(all.map(([name, axis]) => [name, axis?.hidden ? { ...axis, line: false, labels: 'none' as const, majorTicks: 'none' as const, minorTicks: 'none' as const } : axis]));
+	return { ...source, chart: { ...source.chart, axes } };
+}
+
 /** Draw a chart as a part of a picture, from the zero point on. */
 export function paintChart(target: EmfCanvas, source: ChartSource, width: number, height: number): ChartBoxes {
-	const p = new ChartPainter(source, Math.max(20, width), Math.max(20, height), target);
+	const p = new ChartPainter(withoutHiddenAxes(source), Math.max(20, width), Math.max(20, height), target);
 	const { canvas, chart, frame } = p;
 	const { chartArea, groups, legend } = chart;
-	canvas.rect(frame.x, frame.y, frame.w, frame.h, p.fill(chartArea.fill, 'FFFFFF'), p.stroke(chartArea.line, undefined));
+	canvas.rect(frame.x, frame.y, frame.w, frame.h, p.fill(chartArea.fill, 'FFFFFF'), p.border(chartArea));
 	const heading = chart.title?.text ?? (chart.automaticTitle && chart.series[0]?.name ? p.series[0]?.title : undefined);
 	const look = p.look(chart.titleFont, true);
 	if (!chart.titleFont) look.size *= 1.2;
@@ -34,7 +42,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	const side = legend && (legend.position === 'manual' ? legend.side : legend.position);
 	const legendLook = p.look(legend?.font);
 	if (reversesLegend(p) && side !== 'top' && side !== 'bottom') entries.reverse();
-	const layout = layOut(frame, lines.length ? { width: wide + 6, height: titleHeight(look, lines.length), place: chart.titlePlace } : undefined, legend && { entries, look: legendLook, side, place: legend.place });
+	const layout = layOut(frame, lines.length ? { width: wide + 6, height: titleHeight(look, lines.length), place: chart.titlePlace } : undefined, legend && { entries, look: legendLook, side, place: legend.place }, chart.earlierLayout);
 	const { title } = layout;
 	if (title) lines.forEach((line, i) => canvas.text(line, title.x + 3 + wide / 2, title.y + 1.5 + ascent(look) + i * heightOf(look), { ...look, align: 'center' }));
 	const box = layout.plot;
@@ -92,11 +100,12 @@ function legendEntries(p: ChartPainter): Entry[] {
 			},
 		})),
 	);
-	return [...p.series.map(entry), ...trends];
+	// Series of one type stand together, in the order in which their types are drawn.
+	return [...[...p.series].sort((a, b) => a.group - b.group).map(entry), ...trends];
 }
 function drawLegend(p: ChartPainter, { box, places, key, row, texts }: LegendLayout, entries: readonly Entry[], look: TextLook): void {
 	const { legend } = p.chart;
-	p.canvas.rect(box.x, box.y, box.w, box.h, p.fill(legend!.fill, undefined), p.stroke(legend!.line, undefined));
+	p.canvas.rect(box.x, box.y, box.w, box.h, p.fill(legend!.fill, undefined), p.border(legend!));
 	texts.forEach((text, i) => {
 		const [x, y] = [box.x + PAD + places[i]![0], box.y + places[i]![1] + row / 2];
 		entries[i]!.key(x, y, key);

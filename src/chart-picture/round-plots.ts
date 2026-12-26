@@ -10,7 +10,7 @@ import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Frame, Point, Stroke } from './emf-canvas.js';
 import { heightOf } from './layout.js';
 import { darker } from './paint.js';
-import { GRID, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
+import { HAIRLINE, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
 import { reachOf, sideOf } from './plot-area.js';
 
 const TURN = Math.PI * 2;
@@ -47,7 +47,7 @@ export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series:
 	const squash = view ? Math.max(0.1, Math.abs(Math.sin(tilt))) : 1;
 	const depth = view ? 0.25 * Math.cos(tilt) * Math.min(3, (view.height ?? 100) / 100) : 0;
 	const spread = 1 + furthest / 100;
-	const radius = Math.max(2, (Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth))) * labelShare(p, first));
+	const radius = Math.max(2, (Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth))) * (p.chart.earlierLayout ? EARLIER_PIE : labelShare(p, first)));
 	const disc: Disc = { x: box.x + box.w / 2, y: box.y + box.h / 2 - (radius * depth) / 2, outer: radius, inner: 0, squash, thick: radius * depth };
 	p.plot = { x: disc.x - radius, y: disc.y - radius * squash, w: radius * 2, h: radius * (2 * squash + depth) };
 	const hole = group.type === 'doughnut' ? Math.max(0.1, Math.min(0.9, (group.holeSize || 50) / 100)) : 0;
@@ -70,6 +70,8 @@ function slicesOf(numbers: readonly (number | undefined)[], start: number): Slic
 		return [slice];
 	});
 }
+/** Share of its room that a pie gets in a chart of the earlier layout. */
+const EARLIER_PIE = 0.873;
 /** With labels that may lie outside, Excel makes a pie so much smaller. */
 const LABELLED = 0.866;
 const labelShare = (p: ChartPainter, series: Drawn): number =>
@@ -253,25 +255,28 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	const size = heightOf(look);
 	const count = Math.max(3, series.reduce((most, item) => Math.max(most, item.numbers.length), 0));
 	const named = groups.some((group) => (group.type === 'radar' || group.type === 'filledRadar') && group.categoryLabels !== false);
-	const radius = Math.max(5, Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
+	const names = named && series[0] ? Array.from({ length: Math.min(count, 360) }, (_, i) => p.textWidth(p.category(series[0]!, i), look)) : [];
+	const radius = Math.max(5, p.chart.earlierLayout ? Math.min(box.w - Math.max(0, ...names) * 0.86, box.h) * 0.465 - 9 - size : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
 	const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2];
 	p.plot = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
+	canvas.rect(p.plot.x, p.plot.y, p.plot.w, p.plot.h, p.fill(p.chart.plotArea.fill, undefined), p.border(p.chart.plotArea));
 	const axis = axes.value;
 	const [low, high] = reachOf(series.flatMap((item) => item.numbers));
-	const scale = new Scale(niceScale(Math.min(low, 0), Math.max(high, 0), axis, { room: radius, spacing: heightOf(p.look(axis?.labelFont)) * 1.1 }), axis);
+	const scale = new Scale(niceScale(Math.min(low, 0), Math.max(high, 0), axis, { room: radius, spacing: heightOf(p.look(axis?.labelFont)) * 1.1, ...(p.chart.earlierLayout ? { exact: true } : {}) }), axis);
 	const at = (index: number, share: number): Point => {
 		const angle = (index / count) * TURN;
 		return [cx + Math.sin(angle) * share * radius, cy - Math.cos(angle) * share * radius];
 	};
 	const ring = (share: number): Point[] => Array.from({ length: count }, (_, i) => at(i, share));
-	const grid = p.stroke(axis?.majorGridlineFormat, GRID);
+	const grid = p.stroke(axis?.majorGridlineFormat, HAIRLINE);
 	if (axis?.majorGridlines !== false) for (const tick of scale.ticks()) canvas.polygon(ring(scale.at(tick)), undefined, grid);
-	const spokes = p.stroke(axis?.lineFormat, GRID);
+	const spokes = p.stroke(axis?.lineFormat, HAIRLINE);
 	for (let i = 0; i < count; i++) {
 		if (spokes && axis?.line !== false) canvas.polyline([[cx, cy], at(i, 1)], spokes);
 		if (!named || !series[0] || i >= 360) continue;
-		const [x, y] = at(i, 1 + (size * 0.6) / radius);
 		const side = Math.sin((i / count) * TURN);
+		const [ownX, ownY] = at(i, 1 + (size * 0.6) / radius);
+		const [x, y] = p.chart.earlierLayout ? [at(i, 1)[0], ownY - size * 0.8 * Math.cos((i / count) * TURN)] : [ownX, ownY];
 		canvas.text(p.clip(p.category(series[0], i), box.w / 3, look), x, y + look.size * 0.35, { ...look, align: side > 0.2 ? 'left' : side < -0.2 ? 'right' : 'center' });
 	}
 	for (const item of series) {

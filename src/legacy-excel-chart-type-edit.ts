@@ -564,7 +564,7 @@ export class ChartTypeEditor extends ChartEditor {
 		}
 		if (depth && made[2]) depth.children!.push(node(CH.catSerRange, words(0, type === 'surface' ? 3 : 1, 1, 0)));
 		if (made[1] && !secondary) this.axisLine(value.children, 1, true);
-		if (made[0] && secondary && !values) this.#hideAxis(category.children);
+		if (made[0] && secondary && !values) this.#hideSecondary(category.children);
 		if (layout === 'radar') this.axisLine(category.children, 1, true);
 		if (view) {
 			for (const item of [category, value]) this.#surface(item, item === category);
@@ -582,11 +582,11 @@ export class ChartTypeEditor extends ChartEditor {
 		list.splice(last + 1, 0, node(CH.plotArea), frame);
 	}
 
-	/** The category axis next to secondary values is there but not drawn. */
-	#hideAxis(list: ChartNode[]): void {
+	/** The category axis next to secondary values is there but not shown. */
+	#hideSecondary(list: ChartNode[]): void {
 		const tick = new ByteWriter().u8(0).u8(0).u8(0).u8(1).bytes(new Uint8Array(20)).u16(0x23).u16(0x4d).u16(0);
 		list.push(node(CH.tick, tick));
-		this.axisLine(list, 0, false);
+		this.hideAxis(list);
 	}
 
 	/** Records of the walls (category axis) or the floor (value axis) of a 3-D chart. */

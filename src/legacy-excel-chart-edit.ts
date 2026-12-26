@@ -134,6 +134,8 @@ export interface XlsChartAxisPatch {
 	majorGridlines?: boolean | XlsChartLineInput;
 	minorGridlines?: boolean | XlsChartLineInput;
 	line?: boolean | XlsChartLineInput;
+	/** Take the whole axis away, with its labels and marks, or bring it back. */
+	hidden?: boolean;
 	titleFont?: XlsChartFontPatch;
 	labelFont?: XlsChartFontPatch;
 }
@@ -235,6 +237,8 @@ export function drop(list: ChartNode[], test: (item: ChartNode) => boolean): voi
 }
 
 /** Shape formatting stored as XML. `part` is the element a shape format is for. */
+/** Whether the line of an axis says that the axis is not shown. */
+const isHidden = (item: ChartNode | undefined): boolean => item?.rec.op === CH.lineFormat && field(item, 4) === 5 && !(field(item, 8) & 5);
 const isXmlFormat =
 	(part: number) =>
 	(item: ChartNode): boolean =>
@@ -283,7 +287,7 @@ export class ChartEditor {
 		const automatic = !old || (field(old, 8) & 1) !== 0;
 		const style = input.style ?? (automatic || field(old, 4) === 5 ? 'solid' : undefined);
 		if (style === 'none')
-			return node(CH.lineFormat, out.u32(0).u16(5).u16(0xffff).u16(8).u16(0x4d));
+			return node(CH.lineFormat, out.u32(0).u16(5).u16(0xffff).u16(8 | more).u16(0x4d));
 		const pattern = style === undefined ? field(old, 4) : position(LINE_STYLES, style);
 		const weight =
 			input.weight === undefined
@@ -675,6 +679,11 @@ export class ChartEditor {
 			put(list, node(CH.tick, data), AXIS_ORDER);
 		}
 		if (patch.line !== undefined) this.axisLine(list, 0, patch.line);
+		if (patch.hidden !== undefined) {
+			check(typeof patch.hidden === 'boolean');
+			if (patch.hidden) this.hideAxis(list);
+			else if (list.some((item, i) => item.rec.op === CH.axisLine && field(item, 0) === 0 && isHidden(list[i + 1]))) this.axisLine(list, 0, patch.line ?? true);
+		}
 		if (patch.majorGridlines !== undefined) this.axisLine(list, 1, patch.majorGridlines);
 		if (patch.minorGridlines !== undefined) this.axisLine(list, 2, patch.minorGridlines);
 		if (patch.labelFont) this.axisFont(list, patch.labelFont);
@@ -683,6 +692,13 @@ export class ChartEditor {
 			check(!!title, 'title-not-found');
 			this.textFont(title, patch.titleFont);
 		}
+	}
+
+	/** Excel takes an axis whose line is neither drawn nor marked as shown for a deleted one. */
+	protected hideAxis(list: ChartNode[]): void {
+		this.axisLine(list, 0, false);
+		const at = list.findIndex((item) => item.rec.op === CH.axisLine && field(item, 0) === 0);
+		setField(list[at + 1]!, 8, 8);
 	}
 
 	/** The axis line (0) or gridlines (1 major, 2 minor): an `AxisLine` and the `LineFormat` after it. */
@@ -699,7 +715,7 @@ export class ChartEditor {
 		if (!shown && part) return;
 		const more = part ? 0 : 4;
 		const line = !shown
-			? this.lineRecord({ style: 'none' }, undefined)
+			? this.lineRecord({ style: 'none' }, undefined, more)
 			: this.lineRecord(own ?? null, own ? old : undefined, more);
 		let to = -1;
 		list.forEach((item, i) => {

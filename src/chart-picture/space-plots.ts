@@ -8,9 +8,9 @@
 import type { XlsChartAxis, XlsChartGroup, XlsChartView3d } from '../legacy-excel-chart-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Point, Stroke } from './emf-canvas.js';
-import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
+import { earlierRoom, heightOf, labelBase, labelGap, labelRoom, shrink, titleHeight, type TextLook } from './layout.js';
 import { darker, plain, shaded } from './paint.js';
-import { GRID, MAX_POINTS, THIN, type Box, type ChartPainter, type Side } from './painter.js';
+import { HAIRLINE, MAX_POINTS, THIN, type Box, type ChartPainter, type Side } from './painter.js';
 import { reachOf, stackSeries } from './plot-area.js';
 
 /** Shares of the width, height and depth of the scene, each from 0 to 1. */
@@ -205,6 +205,10 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 	box.x += left + sideRoom;
 	box.w -= left + right + sideRoom;
 	box.h -= bottom + (baseTitle ? titleHeight(baseTitle.look) : 0);
+	if (chart.earlierLayout) {
+		const room = earlierRoom(flat ? axes.category : axes.value, flat ? axes.value : axes.category, chart, flat);
+		shrink(box, { left: room.left - 3.5, top: room.top - 4, right: room.right, bottom: room.bottom - 1 });
+	}
 	const manual = chart.plotArea.place;
 	if (manual?.width && manual.height) Object.assign(box, { x: p.frame.x + manual.x * p.frame.w, y: p.frame.y + manual.y * p.frame.h, w: manual.width * p.frame.w, h: manual.height * p.frame.h });
 	if (box.w < 5 || box.h < 5) return;
@@ -225,7 +229,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 	const row = (r: number): number => (axes.series?.reversed ? rows - 1 - r : r);
 	const polygon = (places: readonly Place[], fill: Fill | undefined, edge = true): void =>
 		canvas.polygon(places.map((item) => scene.at(item)), fill, edge ? THIN : undefined);
-	const line = (from: Place, to: Place, stroke = GRID): void => canvas.polyline([scene.at(from), scene.at(to)], stroke);
+	const line = (from: Place, to: Place, stroke = HAIRLINE): void => canvas.polyline([scene.at(from), scene.at(to)], stroke);
 	const further = (a: Place, b: Place): number => (scene.depth(a) > scene.depth(b) ? 1 : 0);
 	const backX = further([1, 0.5, 0.5], [0, 0.5, 0.5]);
 	const backZ = further([0.5, 0.5, 1], [0.5, 0.5, 0]);
@@ -233,12 +237,12 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 
 	// --- walls, floor and grid lines ---
 	const wall = p.fill(chart.walls?.fill, undefined);
-	const border = p.stroke(chart.walls?.line, GRID);
+	const border = p.stroke(chart.walls?.line, HAIRLINE);
 	const quad = (places: readonly Place[], fill: Fill | undefined, stroke = border): void => canvas.polygon(places.map((item) => scene.at(item)), fill, stroke);
 	quad([[backX, 0, 0], [backX, 1, 0], [backX, 1, 1], [backX, 0, 1]], wall);
 	quad([[0, 0, backZ], [1, 0, backZ], [1, 1, backZ], [0, 1, backZ]], wall);
-	if (view.elevation >= 0) quad([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], p.fill(chart.floor?.fill, undefined), p.stroke(chart.floor?.line, GRID));
-	const values = p.stroke(axes.value?.majorGridlineFormat, GRID);
+	if (view.elevation >= 0) quad([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], p.fill(chart.floor?.fill, undefined), p.stroke(chart.floor?.line, HAIRLINE));
+	const values = p.stroke(axes.value?.majorGridlineFormat, HAIRLINE);
 	if (axes.value?.majorGridlines && values)
 		for (const tick of ticks) {
 			const at = scale.at(tick);
@@ -250,7 +254,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 				line([backX, at, 0], [backX, at, 1], values);
 			}
 		}
-	const categories = p.stroke(axes.category?.majorGridlineFormat, GRID);
+	const categories = p.stroke(axes.category?.majorGridlineFormat, HAIRLINE);
 	if (axes.category?.majorGridlines && categories)
 		for (let i = 0; i <= wide; i++) {
 			const at = i / wide;

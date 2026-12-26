@@ -5,7 +5,7 @@
  * @module chart-picture/layout
  */
 
-import type { XlsChartPlace } from '../legacy-excel-chart-read.js';
+import type { XlsChart, XlsChartAxis, XlsChartPlace } from '../legacy-excel-chart-read.js';
 import { lineHeight, textWidth } from './emf-canvas.js';
 
 export interface Box {
@@ -112,15 +112,17 @@ export function layOut(
 	frame: Box,
 	title: { width: number; height: number; place?: XlsChartPlace | undefined } | undefined,
 	legend: { entries: readonly LegendEntry[]; look: TextLook; side: LegendSide | undefined; place?: XlsChartPlace | undefined } | undefined,
+	earlier = false,
 ): ChartLayout {
 	const out: ChartLayout = { plot: { x: 0, y: 0, w: 0, h: 0 } };
 	let [left, top, right, bottom] = [frame.x + GAP, frame.y + GAP, frame.x + frame.w - GAP, frame.y + frame.h - GAP];
 	let under = frame.y + EDGE;
+	const more = title && earlier ? frame.h * 0.04 - 1.2 : 0;
 	if (title) {
 		const start = { x: frame.x + (frame.w - title.width) / 2, y: under };
 		out.title = placed(start, title.place, frame);
 		under += title.height;
-		top = under + GAP;
+		top = under + GAP + more;
 		under += EDGE;
 	}
 	if (legend?.entries.length) {
@@ -136,10 +138,10 @@ export function layOut(
 		} else box.x = frame.x + (frame.w - box.w) / 2;
 		if (side === 'top' || side === 'corner') {
 			box.y = under;
-			top = under + box.h + (side === 'top' ? GAP : GAP - EDGE);
+			top = under + more + box.h + (side === 'top' ? GAP : GAP - EDGE);
 		} else if (side === 'bottom') {
 			box.y = frame.y + frame.h - EDGE - box.h;
-			bottom = box.y - GAP;
+			bottom = box.y - GAP + (earlier ? 4 : 0);
 		} else box.y = (top + bottom - box.h) / 2;
 		Object.assign(box, placed(box, place, frame));
 		out.legend = own;
@@ -152,6 +154,29 @@ export function placed({ x, y }: { x: number; y: number }, place: XlsChartPlace 
 	if (!place) return { x, y };
 	const [dx, dy] = [place.x * frame.w, place.y * frame.h];
 	return place.from === 'chart' ? { x: frame.x + dx, y: frame.y + dy } : { x: x + dx, y: y + dy };
+}
+
+interface Room {
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+}
+/**
+ * How much smaller Excel 16 makes the plot area of a chart that no Excel from
+ * 2007 on saved, in points as measured over 60 charts.
+ */
+export function earlierRoom(upright: XlsChartAxis | undefined, level: XlsChartAxis | undefined, { legend, groups }: XlsChart, flat: boolean): Room {
+	const side = legend && (legend.position === 'manual' ? legend.side : legend.position);
+	return {
+		left: upright?.title ? 2 : side === 'left' ? 1.7 : 4.1,
+		top: side === 'top' || side === 'corner' ? 3.7 : flat ? -0.4 : 7.6,
+		right: (side === 'right' || side === 'corner' ? -1.5 : 1) - (groups[0]?.type === 'scatter' ? 17 : 0),
+		bottom: 11 - (level?.title ? 1.8 : 0),
+	};
+}
+export function shrink(box: Box, { left, top, right, bottom }: Room): void {
+	Object.assign(box, { x: box.x + left, y: box.y + top, w: box.w - left - right, h: box.h - top - bottom });
 }
 
 export function clip(text: string, room: number, look: TextLook): string {

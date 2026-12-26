@@ -6,6 +6,7 @@
 
 import type {
 	XlsChart,
+	XlsChartAreaFormat,
 	XlsChartAxis,
 	XlsChartFill,
 	XlsChartFont,
@@ -33,8 +34,10 @@ const DASHES: Partial<Record<XlsChartLine['style'], readonly number[]>> = {
 	dashDot: [6, 2.5, 1.5, 2.5],
 	dashDotDot: [6, 2.5, 1.5, 2.5, 1.5, 2.5],
 };
-export const GRID: Stroke = { rgb: '808080', width: 0.5 };
-export const AXIS: Stroke = { rgb: '404040', width: 0.75 };
+/** Automatic axes, gridlines and frames. */
+export const HAIRLINE: Stroke = { rgb: '000000', width: 0.25 };
+/** Automatic border of a series. */
+const BORDER: Stroke = { rgb: '000000', width: 1 };
 export const THIN: Stroke = { rgb: '000000', width: 0.5 };
 export type Drawn = XlsChartSeries & {
 	index: number;
@@ -139,12 +142,16 @@ export class ChartPainter {
 		const dash = DASHES[line.style];
 		return { rgb: line.rgb ?? gray ?? fallback?.rgb ?? '000000', width: line.width ?? LINE_WIDTH[line.weight], ...(dash ? { dash } : {}) };
 	}
+	/** Border of the chart, its plot area or its legend. */
+	border({ line, automaticLine }: XlsChartAreaFormat): Stroke | undefined {
+		return this.stroke(line, automaticLine && HAIRLINE);
+	}
 	isLine(series: Drawn): boolean {
 		const { type, view3d } = this.groupOf(series);
 		return (type === 'line' && !view3d) || type === 'scatter' || type === 'radar';
 	}
 	lineOf(series: Drawn): Stroke | undefined {
-		return this.stroke(series.line, { rgb: this.auto(series.index, true), width: 1.5 });
+		return this.stroke(series.line, { rgb: this.auto(series.index, true), width: this.chart.earlierLayout ? 1 : 1.5 });
 	}
 	/** Fill of a point; `vary` gives every point an automatic colour of its own. */
 	pointFill(series: Drawn, point: number, vary: boolean): Fill | undefined {
@@ -152,7 +159,7 @@ export class ChartPainter {
 		return this.fill(own ?? series.fill, this.auto(vary ? point : series.index, false));
 	}
 	edge(series: Drawn, point = -1): Stroke | undefined {
-		return this.stroke(series.formats.get(point)?.line ?? series.line, THIN);
+		return this.stroke(series.formats.get(point)?.line ?? series.line, BORDER);
 	}
 	marker(series: Drawn, marker: XlsChartMarker | undefined, x: number, y: number): void {
 		const automatic: XlsChartMarker = {

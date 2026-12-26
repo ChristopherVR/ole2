@@ -157,6 +157,8 @@ export interface XlsChartAxis {
 	minorGridlines: boolean;
 	/** Whether the axis line is drawn. */
 	line: boolean;
+	/** The axis is not shown at all, as one deleted in Excel: no line, labels or marks, whatever is said of them. */
+	hidden?: true;
 	/** Formats of the lines, where they are not automatic. */
 	lineFormat?: XlsChartLine;
 	majorGridlineFormat?: XlsChartLine;
@@ -189,6 +191,8 @@ export interface XlsChart {
 	titlePlace?: XlsChartPlace;
 	/** Set when the title is the name of the only series, which the file does not repeat. */
 	automaticTitle?: true;
+	/** No Excel from 2007 on saved the chart. Excel 16 gives such a chart another layout, with more room around the plot area. */
+	earlierLayout?: true;
 	/** Font of texts that name none. */
 	font?: XlsChartFont;
 	axes: { [K in XlsChartAxisName]?: XlsChartAxis };
@@ -323,6 +327,7 @@ function readAxis(item: ChartNode, context: ChartContext): XlsChartAxis {
 	const categories = find(list, CH.catSerRange);
 	const tick = find(list, CH.tick)?.rec.data;
 	let line = true;
+	let hidden = false;
 	let majorGridlines = false;
 	let minorGridlines = false;
 	list?.forEach((entry, at) => {
@@ -330,7 +335,10 @@ function readAxis(item: ChartNode, context: ChartContext): XlsChartAxis {
 		const part = field(entry, 0);
 		const format = list[at + 1];
 		const lineNone = format?.rec.op === CH.lineFormat && field(format, 4) === 5 && !(field(format, 8) & 1);
-		if (part === 0) line = !(lineNone && !(field(format, 8) & 4));
+		if (part === 0) {
+			line = !lineNone;
+			hidden = lineNone && !(field(format, 8) & 4);
+		}
 		if (part === 1) majorGridlines = !lineNone;
 		if (part === 2) minorGridlines = !lineNone;
 	});
@@ -355,6 +363,7 @@ function readAxis(item: ChartNode, context: ChartContext): XlsChartAxis {
 		majorGridlines,
 		minorGridlines,
 		line,
+		...(hidden ? { hidden } : {}),
 		...(lineFormat ? { lineFormat } : {}),
 		...(majorGridlineFormat ? { majorGridlineFormat } : {}),
 		...(minorGridlineFormat ? { minorGridlineFormat } : {}),
@@ -648,6 +657,7 @@ export function readChart(
 		...(titleFont ? { titleFont } : {}),
 		...(titlePlace ? { titlePlace } : {}),
 		...(automaticTitle ? { automaticTitle } : {}),
+		...(records.some(({ op }) => op === CH.plotLayout) ? {} : { earlierLayout: true }),
 		...(font ? { font } : {}),
 		axes,
 		...(legend

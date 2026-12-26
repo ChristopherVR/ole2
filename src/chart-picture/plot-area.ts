@@ -9,8 +9,8 @@ import type { XlsChartAxis, XlsChartGroup } from '../legacy-excel-chart-read.js'
 import type { XlsLabelPosition } from '../legacy-excel-chart-parts-read.js';
 import { niceScale, Scale, type ScaleRoom } from './axis-scale.js';
 import type { Point, Stroke } from './emf-canvas.js';
-import { ascent, heightOf, keyWidth, labelBase, labelGap, labelRise, labelRoom, titleHeight, wrap, type TextLook } from './layout.js';
-import { AXIS, GRID, isPie, MAX_POINTS, numberOf, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
+import { ascent, earlierRoom, heightOf, keyWidth, labelBase, labelGap, labelRise, labelRoom, shrink, titleHeight, wrap, type TextLook } from './layout.js';
+import { HAIRLINE, isPie, MAX_POINTS, numberOf, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
 import { errorRanges, fitTrend, type TrendCurve } from './trend.js';
 
 /** Start and end of every point of a series; stacked series start where the one below ends. */
@@ -321,11 +321,12 @@ class PlotArea {
 		if (upwards && upwards.labels !== 'none' && !main.flat) take('top', Math.max(0, labelRise(p.look(upwards.labelFont)) - (box.y - outer.y)));
 		const last = main.flat ? p.number(main.scale.max, main.values, main.percent, main.members[0]) : main.across ? this.#acrossText(main, main.across.max) : main.between ? '' : p.category(main.members[0]!, main.count - 1, main.category);
 		if (across && across.labels !== 'none' && !this.#names.get(main)?.angle) take('right', Math.max(0, p.textWidth(last, p.look(across.labelFont)) / 2 - (outer.x + outer.w - box.x - box.w)));
+		if (chart.earlierLayout) shrink(box, earlierRoom(main.flat ? main.category : main.values, main.flat ? main.values : main.category, chart, main.flat));
 		const place = chart.plotArea.place;
 		if (place?.inner && place.width && place.height) Object.assign(box, { x: whole.x + place.x * whole.w, y: whole.y + place.y * whole.h, w: place.width * whole.w, h: place.height * whole.h });
 		if (box.w < 5 || box.h < 5) return;
 		p.plot = { ...box };
-		canvas.rect(box.x, box.y, box.w, box.h, p.fill(chart.plotArea.fill, undefined), p.stroke(chart.plotArea.line, undefined));
+		canvas.rect(box.x, box.y, box.w, box.h, p.fill(chart.plotArea.fill, undefined), p.border(chart.plotArea));
 		for (const frame of this.#frames) this.#grid(frame);
 		for (const frame of this.#frames) for (const index of frame.groups) this.#group(frame, index);
 		for (const { frame, value, category } of frames) this.#axes(frame, value, category);
@@ -412,8 +413,8 @@ class PlotArea {
 	#grid(frame: Frame): void {
 		const { p } = this;
 		const { category, values, scale, across, count } = frame;
-		const major = (axis: XlsChartAxis): Stroke => p.stroke(axis.majorGridlineFormat, GRID) ?? GRID;
-		const minor = (axis: XlsChartAxis): Stroke => p.stroke(axis.minorGridlineFormat, { rgb: 'D0D0D0', width: 0.5 }) ?? GRID;
+		const major = (axis: XlsChartAxis): Stroke => p.stroke(axis.majorGridlineFormat, HAIRLINE) ?? HAIRLINE;
+		const minor = (axis: XlsChartAxis): Stroke => p.stroke(axis.minorGridlineFormat, HAIRLINE) ?? HAIRLINE;
 		const level = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, 0, at), this.#spot(frame, 1, at), stroke);
 		const upright = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, at, 0), this.#spot(frame, at, 1), stroke);
 		if (values?.minorGridlines) for (const tick of scale.ticks(this.#minorStep(scale))) level(scale.at(tick), minor(values));
@@ -440,7 +441,7 @@ class PlotArea {
 		const { flat, category, values, scale, across, count } = frame;
 		const size = p.size;
 		/** A tick mark across an axis; outside is towards the edge the axis is near. */
-		const lineOf = (axis: XlsChartAxis | undefined): Stroke | undefined => (axis?.line ? p.stroke(axis.lineFormat, AXIS) : undefined);
+		const lineOf = (axis: XlsChartAxis | undefined): Stroke | undefined => (axis?.line ? p.stroke(axis.lineFormat, HAIRLINE) : undefined);
 		let pen: Stroke | undefined;
 		const tick = (at: Point, upright: boolean, outward: number, style: XlsChartAxis['majorTicks'], length: number): void => {
 			if (style === 'none' || !pen) return;

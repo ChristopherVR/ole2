@@ -117,6 +117,8 @@ export interface XlsChartSeries {
 export interface XlsChartAreaFormat {
 	fill?: XlsChartFill;
 	line?: XlsChartLine;
+	/** There is a border of automatic look, which Excel draws thin and black. */
+	automaticLine?: true;
 }
 
 export const LINE_STYLES: readonly XlsChartLineStyle[] = [
@@ -229,7 +231,8 @@ export function readMarker(item: ChartNode | undefined): XlsChartMarker | undefi
 export const areaFormat = (frame: ChartNode | undefined): XlsChartAreaFormat => {
 	const fill = readFill(frame?.children);
 	const line = readLine(frame?.children);
-	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}) };
+	const automatic = !line && !!find(frame?.children, CH.lineFormat);
+	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(automatic ? { automaticLine: true } : {}) };
 };
 
 /** `BRAI` of one part of a series or label: 0 name, 1 values, 2 categories, 3 bubble sizes. */

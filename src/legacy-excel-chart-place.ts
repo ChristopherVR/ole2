@@ -32,7 +32,8 @@ const AXIS_UNITS = 1000;
 /** `CrtLayout12Mode`: 1 counts from the automatic place, or states a size; 2 names an edge. */
 const OFFSET = 1;
 const EDGE = 2;
-const MANUAL_PLOT = 0x08;
+/** Excel 16 takes the place for a chosen one only when both bits are set. */
+const MANUAL_PLOT = 0x18;
 /** Position of a label that was moved. */
 const CUSTOM = 10;
 
@@ -82,7 +83,7 @@ export function plotAreaPlace(body: readonly ChartNode[]): XlsPlotAreaPlace | un
 	const parent = find(body, CH.axisParent);
 	const data = parent?.rec.data;
 	const properties = find(body, CH.sheetProperties);
-	if (layout || !data || data.length < 18 || !properties || !(field(properties, 0) & MANUAL_PLOT)) return undefined;
+	if (layout || !data || data.length < 18 || !properties || (field(properties, 0) & MANUAL_PLOT) !== MANUAL_PLOT) return undefined;
 	const view = viewOf(data);
 	const [x, y, width, height] = [2, 6, 10, 14].map((at) => view.getInt32(at, true) / UNITS) as [number, number, number, number];
 	return width > 0 && height > 0 && width <= 1 && height <= 1 ? { from: 'chart', x, y, width, height, inner: true } : undefined;
