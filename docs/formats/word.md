@@ -107,7 +107,7 @@ const formBytes = form.serialize();
 
 ## Pictures, shapes and text boxes
 
-- `document.addPicture(cp, bytes, { widthTwips, heightTwips, alt })` adds a PNG, JPEG, GIF, TIFF, BMP, EMF or WMF picture in the text; GIF and TIFF are stored as PNG, as Word does. `picture.resize(size)`, `replace(bytes)` and `remove()` change it.
+- `document.addPicture(cp, bytes, { widthTwips, heightTwips, alt })` adds a PNG, JPEG, GIF, TIFF, BMP, EMF, WMF or SVG picture in the text; GIF and TIFF are stored as PNG, as Word does, and SVG as EMF. `picture.resize(size)`, `replace(bytes)` and `remove()` change it.
 - `document.addTextBox(cp, text, options)`, `addShape(cp, options)` and `addFloatingPicture(cp, bytes, options)` add floating objects anchored in the main text or in a header or footer. Options are position, size, `relativeX`, `relativeY`, wrapping, rotation, fill, line and name.
 - `shape.setFormat(change)` changes the same properties of an existing object, `shape.replacePicture(bytes)` its picture, and `shape.remove()` deletes it with its text. `shape.textBox` holds the text.
 - `document.groupShapes(shapes)` makes a group and `group.ungroup()` takes it apart. `group.members` lists the shapes in a group; each has `setFormat`, `replacePicture`, `textBox` and `remove()`, and `group.addMember(options)` adds one.

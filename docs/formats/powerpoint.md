@@ -113,7 +113,7 @@ flag.setPath(flag.path!.map((command) => (command.type === 'line' ? { ...command
 slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: { x: 1800, y: 2800, width: 2400, height: 800 } });
 ```
 
-- `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, BMP, EMF, placeable WMF) and `slide.addConnector`.
+- `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, GIF, TIFF, BMP, EMF, placeable WMF, SVG) and `slide.addConnector`.
 - `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, with arcs as curves, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. `shape.pathWithArcs` gives the arcs as `arc` commands instead: `{ type: 'arc', x, y, radiusX, radiusY, startAngle, sweepAngle }` with the centre, and degrees that grow clockwise from the right. `addFreeform` and `setPath` take the same command. A line joins an arc to the outline before it. PowerPoint draws stored arcs, and turns them into curves when it saves.
 - `slide.addWordArt` takes a style from `pptWordArtStyles()`; `shape.wordArt` and `shape.setWordArt(change)` cover text, style, font, size, bold, italic, alignment and letter spacing. WordArt of PowerPoint 2007 and later is ordinary text with effects and is not listed here.
 - `shape.connectionSites` lists where connectors can be attached, in the order of the `site` numbers. On most shapes they count counterclockwise from the top. They follow the adjustments of the shape, and the points of a freeform.

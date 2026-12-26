@@ -120,7 +120,7 @@ Checked with Word 16 unless another source is named.
 
 ### PPT export
 
-- **Picture formats** are `png`, `jpg`, `emf`, `wmf`, `dib`, `gif` and `tif`. As in PowerPoint, GIF and TIFF pictures are stored as PNG. SVG sources, and TIFF files with floating-point or Lab colours or with several JPEG strips, must be converted by the caller first.
+- **Picture formats** are `png`, `jpg`, `emf`, `wmf`, `dib`, `gif`, `tif` and `svg`. SVG files are stored as EMF. A metafile has no filters, blend modes or masks of several colours, so SVG files with these are refused, as are text along a path, vertical text, overlapping translucent parts in a translucent group, `foreignObject`, and the other cases in [SVG files](./ppt-export.md#svg-files). The error names the reason. Text keeps its letters and is drawn with the font of the reader, without kerning; animations and scripts are ignored.
 - **Media**: embedded sound is written as a playable WAV. The model has no video record, so video and non-WAV audio should be passed as their poster picture.
 - **Encryption** uses RC4 CryptoAPI, the only scheme the PPT format has.
 - **Modern-only content**: charts, SmartArt, ink and 3D models have no binary record of their own. Callers write a preview picture and can attach the element's OOXML as a `metroBlob` so PowerPoint 2007+ reopens it as the native object. Charts can also be added to the finished file as Excel objects with `slide.addChart`.
@@ -129,6 +129,7 @@ Checked with Word 16 unless another source is named.
 
 Checked with PowerPoint 16.
 
+- GIF and TIFF pictures are stored as PNG. TIFF files with 64-bit offsets (BigTIFF), with WebP inside or with a transparency mask instead of an image are not converted; PowerPoint does not show them either.
 - Microsoft Graph takes its series from whole rows or whole columns of one sheet, keeps a formula in a title as plain text, and has no custom lengths of error bars. The same holds for its charts in Word.
 - Embedded sound is WAV only, and movies can only be linked. When PowerPoint saves embedded MP3, M4A or MP4 media as PPT, only a picture is left.
 - Sections and comments of PowerPoint 365 are lost when it saves a PPT file. The older comments, which this package reads and writes, stay.

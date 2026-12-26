@@ -41,6 +41,10 @@ Supports existing NUMBER, RK and MULRK cells and returns `status: 'edited'` with
 
 `editXlsPreservedStringCell` is a compatibility editor for existing LABELSST/RK/NUMBER/MULRK cells. It retains original SST/CONTINUE data, neighboring cell records and selected XF, and updates supported workbook pointers. New application code can assign `parseXls(bytes).sheets[0].cell(row, col).value` and call `serialize()`. See [the preservation API guide](./xls-preserved-string-edits.md).
 
+## Pictures
+
+- `convertSvgToEmf(svg, { loadImage })` draws an SVG file as an enhanced metafile, and `isSvg(bytes)` recognises one. See [SVG files](./ppt-export.md#svg-files).
+
 ## Containers
 
 - `parseOle2(bytes, { repair: true })`, and the same option of `parseDoc`, `parseXls`, `parsePpt`, `parseVsd` and `parsePub`, rebuilds an irregular container before opening it. `document.repaired` has the report. `resizeCompoundFileStream`, `replaceCompoundFileStream` and `editOleDocumentProperties` take the option too.
