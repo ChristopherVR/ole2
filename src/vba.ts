@@ -35,6 +35,7 @@ export {
 export { VbaDocument, type VbaNewModule, type VbaNewProject, type VbaProjectProtection } from './vba-document.js';
 export type { VbaModuleInfo, VbaModuleOwner } from './vba-document-types.js';
 export { createVbaForm, editVbaForm, readVbaForm, VbaFormEditor } from './vba-form.js';
+export type { VbaLibraryClass, VbaLibrarySettings } from './vba-form-library.js';
 export type {
 	VbaForm, VbaFormChange, VbaFormColor, VbaFormControl, VbaFormControlChange, VbaFormControlType, VbaFormFont, VbaFormSurface, VbaFormTab, VbaNewForm, VbaNewFormControl,
 } from './vba-form-types.js';
