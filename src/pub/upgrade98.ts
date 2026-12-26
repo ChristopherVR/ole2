@@ -40,6 +40,13 @@ import type { PubHost } from './text-model.js';
 import { linkColors, paintFill, plain } from './upgrade98-look.js';
 import { hasTextTables, relinkPages, upgradeText } from './upgrade98-text.js';
 
+const MAX_MARGIN = 1440;
+const MAX_CROP = 100;
+const validMargins = (margins: NonNullable<Pub98Shape['margins']>): NonNullable<Pub98Shape['margins']> => {
+	const valid = (value: number): number => Math.min(Math.max(value, 0), MAX_MARGIN);
+	return { left: valid(margins.left), top: valid(margins.top), right: valid(margins.right), bottom: valid(margins.bottom) };
+};
+
 const PROPERTY_STREAMS = ['\u0005SummaryInformation', '\u0005DocumentSummaryInformation'];
 const FULL_TURN = 360;
 const turned = (degrees: number): number => ((degrees % FULL_TURN) + FULL_TURN) % FULL_TURN;
@@ -92,7 +99,7 @@ class Upgrade {
 			case 'textBox': {
 				const shape = new PubShape(this.#host, this.#textFrame(old, page, frame));
 				this.#look(old, shape);
-				if (old.margins) shape.setMargins(old.margins);
+				if (old.margins) shape.setMargins(validMargins(old.margins));
 				if (old.verticalAlignment && old.verticalAlignment !== 'top') shape.verticalAlignment = old.verticalAlignment;
 				if (old.columns)
 					setProps(this.session.shape(shape.id).shape, new Map([...(old.columns.count > 1 ? [[COLUMN_PROPS.count, old.columns.count] as const] : []), [COLUMN_PROPS.spacing, 2 * emu(old.columns.spacingPoints)]]));
@@ -115,7 +122,8 @@ class Upgrade {
 				if (!old.picture) this.lost.add('pictures of an unknown kind, now empty frames');
 				const shape = old.picture ? target.addPicture(old.picture.data, { ...frame, fileName: `picture.${old.picture.format}` }) : target.addShape('rectangle', frame);
 				if (!old.picture) shape.setFill({ visible: false });
-				if (old.crop) shape.setCrop(old.crop);
+				if (old.crop && Object.values(old.crop).every((part) => Math.abs(part) <= MAX_CROP)) shape.setCrop(old.crop);
+				else if (old.crop) this.lost.add('damaged crop of a picture');
 				return shape.id;
 			}
 			case 'rectangle':
