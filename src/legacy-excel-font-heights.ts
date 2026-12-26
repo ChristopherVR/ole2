@@ -51,6 +51,13 @@ export function fontHeights(name: string, pixels: number, bold: boolean, italic:
 	return { ascent, descent, externalLeading, exact: inside || !known.includes(':') };
 }
 
+/** Room Excel gives a line of text above and below its base line. */
+export function lineRoom({ ascent, descent, externalLeading }: XlsFontHeights, pixels: number): { up: number; down: number } {
+	const over = Math.max(0, ascent - pixels);
+	const gap = 2 * Math.floor((Math.max(1, externalLeading) - 1) / 2) + 1;
+	return { up: pixels + over, down: descent + over + gap };
+}
+
 function measure(part: string, pixels: number): number {
 	const [ratio, differences = ''] = part.split(':');
 	let value = Math.floor(Number(ratio) * pixels + 0.5);

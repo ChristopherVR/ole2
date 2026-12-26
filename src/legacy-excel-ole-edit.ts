@@ -5,7 +5,7 @@
  * @module legacy-excel-ole-edit
  */
 import { art, objectId, objectType, type DrawingShape, type XlsDrawing } from './legacy-excel-drawing.js';
-import { DrawingEdit, naturalSize, objectRecord, parseImage, type XlsObjectInput } from './legacy-excel-object-edit.js';
+import { DrawingEdit, naturalSize, objectRecord, officeImage, parseImage, type XlsObjectInput } from './legacy-excel-object-edit.js';
 import { pictureIndex, PICTURE_OBJECT } from './legacy-excel-object-read.js';
 import { ObjectParts, objectFormula, objectTokens } from './legacy-excel-object-parts.js';
 import { FT } from './legacy-excel-object-record.js';
@@ -58,7 +58,8 @@ const embeddedSource = (progId: string, number: number): Uint8Array =>
 	new ByteWriter().bytes(classFormula(progId)).u32(number).done();
 
 export function insertOleObject(editor: XlsWorkbookEditor, tab: number, input: XlsOleObjectInput & XlsObjectInput): number {
-	const { data, path, part, range, autoUpdate, fileName, preview, icon = false, ...place } = input;
+	const { data, path, part, range, autoUpdate, fileName, preview: image, icon = false, ...place } = input;
+	const preview = officeImage(image);
 	if (typeof icon !== 'boolean') refuse('invalid-embedded-file');
 	const linked = path !== undefined;
 	const camera = range !== undefined;
@@ -134,7 +135,7 @@ export function replaceOleObject(
 		parts.set(FT.pictureFormula, objectFormula(objectTokens(editor, tab, input.range, true)));
 		parts.write();
 	}
-	if (input.preview !== undefined) setPreview(edit, shape, input.preview);
+	if (input.preview !== undefined) setPreview(edit, shape, officeImage(input.preview));
 	edit.finish();
 }
 

@@ -90,8 +90,8 @@ export class XlsWorkbookEditor {
 	readonly #changed = new Set<XlsSubstream>();
 	#recalculate = false;
 
-	/** `container` is the file the stream belongs to; without it, embedded objects cannot be changed. */
-	constructor(workbook: Uint8Array, container?: Uint8Array) {
+	/** `container` is the file the stream belongs to; without it, embedded objects cannot be changed. `dpi` is the resolution sizes in points are meant for. */
+	constructor(workbook: Uint8Array, container?: Uint8Array, readonly dpi = 96) {
 		this.storages = new XlsStorages(container ?? new Uint8Array());
 		this.stream = parseXlsStream(workbook);
 		this.references = new XlsReferenceTables(this.stream);

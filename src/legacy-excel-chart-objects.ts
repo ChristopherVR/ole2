@@ -182,7 +182,7 @@ export function insertChart(
 	values: ChartValues,
 ): number {
 	const sheet = editor.sheet(tab);
-	const grid = new SheetGrid(editor.stream.globals, sheet.records);
+	const grid = new SheetGrid(editor.stream.globals, sheet.records, editor.dpi);
 	const anchor = grid.place(place, undefined, SIZE);
 	const records = buildChart(editor, input, values, grid.bounds(anchor), false);
 	const group = new XlsDrawingGroup(editor.stream.globals);
@@ -236,7 +236,7 @@ export function editChart(
 	values: ChartValues,
 	apply: (chart: ChartPartsEditor) => void,
 ): void {
-	const open = openChart(editor.stream, tab, id);
+	const open = openChart(editor.stream, tab, id, editor.dpi);
 	const chart = new ChartPartsEditor(editor, parseChart(open.records), values);
 	apply(chart);
 	open.commit(chartRecords(chart.finish()));

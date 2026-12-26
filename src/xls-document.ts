@@ -1,6 +1,6 @@
 /** Structured BIFF8 document adapter over the preservation-safe cell editors. */
 import { XlsStorages } from './legacy-excel-storages.js';
-import { addActiveXNode, addControlNode, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsActiveXType, type XlsNewActiveXInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
+import { addActiveXNode, addControlNode, addCustomActiveXNode, type XlsNewCustomActiveXInput, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsActiveXType, type XlsNewActiveXInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { compactCompoundFile, Ole2CompactError } from './ole2-compact.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
@@ -69,7 +69,7 @@ export {
 export { XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsObjectInput, type XlsPictureInput, type XlsPictureLooks } from './xls-objects.js';
 export {
  XlsControlNode, XlsOleObjectNode, type XlsControlInput, type XlsNewChartControlInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput,
- type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXType, type XlsNewActiveXInput,
+ type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXState, type XlsActiveXType, type XlsCustomActiveXInput, type XlsNewActiveXInput, type XlsNewCustomActiveXInput,
 } from './xls-controls.js';
 export {
  XlsShapeNode, xlsShapeTypes, type XlsChartConnectorEnd, type XlsChartPlacementInput, type XlsNewChartShapeInput, type XlsNewChartWordArtInput, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
@@ -284,6 +284,8 @@ export class XlsSheetNode {
  insertOleObject(input: XlsNewOleObjectInput): XlsOleObjectNode { return addOleObjectNode(this.document, this, input); }
  /** Adds an ActiveX control of Microsoft Forms, such as a `commandButton` or `comboBox`. */
  insertActiveX(type: XlsActiveXType, input: XlsNewActiveXInput): XlsOleObjectNode { return addActiveXNode(this.document, this, type, input); }
+ /** Adds an ActiveX control of another library from its class and the state it wrote. The library has to be installed where the file is used. */
+ insertCustomActiveX(input: XlsNewCustomActiveXInput): XlsOleObjectNode { return addCustomActiveXNode(this.document, this, input); }
  /** Charts on this worksheet, or the one chart of a chart sheet. */
  get charts(): readonly XlsChartNode[] { return Object.freeze(this.document.sheetObjects(this.index).charts.map(item => new XlsChartNode(this.document, this, item.id))); }
  /** Adds a chart. Its references name their sheet, as in `Data!$B$2:$B$9`. */
@@ -352,6 +354,7 @@ export class XlsDocument extends Ole2DocumentBase {
  get sheets(): readonly XlsSheetNode[] { return this.#sheetNodes; }
  #model: XlsWorkbook;
  #needsRecalculation = false;
+ #screenDpi = 96;
  #settingCellValue = false;
  constructor(input: Uint8Array) {
   super(input, true);
@@ -474,7 +477,7 @@ export class XlsDocument extends Ole2DocumentBase {
  #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes): void {
   try {
    const input = this.getBytes(), stream = workbookStream(input);
-   const editor = new XlsWorkbookEditor(stream.bytes, input);
+   const editor = new XlsWorkbookEditor(stream.bytes, input, this.#screenDpi);
    apply(editor);
    const bytes = finish(editor.storages.apply(storeWorkbookStream(input, stream.name, editor.finish())));
    const next = readXlsWorkbook(bytes);
@@ -489,6 +492,16 @@ export class XlsDocument extends Ole2DocumentBase {
    if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
    throw error;
   }
+ }
+ /**
+  * Resolution of the screen that sizes of pictures, shapes and charts in points are meant for: 96 at a
+  * scale of 100 %, 144 at 150 %. The file holds only the cells an object covers, and Excel makes
+  * columns a little wider or narrower at each scale. Affects only later changes; not stored in the file.
+  */
+ get screenDpi(): number { return this.#screenDpi; }
+ set screenDpi(dpi: number) {
+  if (typeof dpi !== 'number' || !(dpi >= 48 && dpi <= 960)) throw new RangeError('dpi');
+  this.#screenDpi = dpi;
  }
  /**
   * Rewrites a workbook of Excel 95 or earlier as an Excel 97-2003 one, so that it can be edited. Returns

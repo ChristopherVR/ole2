@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, listCompoundFile, parseXls, readCompoundFileStream, type XlsActiveXType, type XlsDocument } from '../src/index.js';
+import { buildCompoundFile, createXls, listCompoundFile, parseXls, readCompoundFileStream, type XlsActiveXType, type XlsDocument } from '../src/index.js';
 import { bmpImage } from './helpers/images.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
@@ -110,6 +110,55 @@ describe('ActiveX controls of Microsoft Forms in XLS', () => {
 		refuses(document, () => sheet.insertActiveX('label', { ...at, linkedCell: 'A1' }), 'control-has-no-linked-cell');
 		refuses(document, () => sheet.insertActiveX('checkBox', { ...at, listRange: 'A1:A2' }), 'control-has-no-list');
 		refuses(document, () => sheet.insertActiveX('checkBox', { ...at, min: 4 }), 'invalid-control-settings');
+	});
+});
+
+describe('ActiveX controls of other libraries in XLS', () => {
+	const at = { progId: 'Sample.Dial.1', classId: '{01234567-89AB-CDEF-0123-456789ABCDEF}', preview, row: 1, col: 1 };
+
+	it('stores the state the caller passes', () => {
+		const document = createXls({ sheets: ['One', 'Two'] });
+		const sheet = document.sheets[0]!;
+		const dial = sheet.insertCustomActiveX({ ...at, state: Uint8Array.of(1, 2, 3), licenceKey: 'key-ü', linkedCell: 'B2', width: 90, height: 60 });
+		expect(dial.snapshot).toMatchObject({ kind: 'activeX', progId: 'Sample.Dial.1', name: 'Dial1', linkedCell: '$B$2' });
+		expect(dial.activeXState).toEqual({ classId: at.classId, state: Uint8Array.of(1, 2, 3), kind: 'stream', licenceKey: 'key-ü' });
+		// The class identifier comes first, its numbers little-endian.
+		expect(Buffer.from(dial.file!.data!).toString('hex')).toBe('67452301ab89efcd0123456789abcdef010203');
+		const check = sheet.insertActiveX('checkBox', { row: 9, col: 1, checked: true });
+		dial.setActiveXState(Uint8Array.of(9));
+		expect(dial.activeXState!.state).toEqual(Uint8Array.of(9));
+		expect(check.control).toMatchObject({ checked: true });
+		sheet.copy();
+		dial.remove();
+		expect(document.sheets[1]!.oleObjects[0]!.activeXState).toMatchObject({ state: Uint8Array.of(9), licenceKey: 'key-ü' });
+		reopen(document);
+	});
+
+	it('keeps the state of a control of several streams in a storage', () => {
+		const document = createXls();
+		const file = (byte: number) => buildCompoundFile([{ path: ['f'], data: Uint8Array.of(byte) }, { path: ['i02'] }, { path: ['i02', 'o'], data: Uint8Array.of(byte, byte) }]);
+		const frame = document.sheets[0]!.insertCustomActiveX({ ...at, state: file(1), kind: 'storage' });
+		const contents = () => listCompoundFile(frame.activeXState!.state).nodes.filter(({ data }) => data).map(({ path, data }) => [path.join('/'), ...data!]);
+		expect(frame.snapshot.storage).toBe('MBD00010001');
+		expect(frame.activeXState).toMatchObject({ classId: at.classId, kind: 'storage' });
+		expect(contents()).toEqual([['f', 1], ['i02/o', 1, 1]]);
+		frame.setActiveXState(file(7));
+		expect(contents()).toEqual([['f', 7], ['i02/o', 7, 7]]);
+		reopen(document);
+		frame.remove();
+		expect(listCompoundFile(document.serialize()).nodes.some(({ path }) => path[0]!.startsWith('MBD'))).toBe(false);
+	});
+
+	it('refuses what cannot be a control', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		const state = Uint8Array.of(1);
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, classId: 'dial' }), 'invalid-class-id');
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, progId: 'no name' }), 'invalid-class-name');
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, progId: 'Forms.CheckBox.1' }), 'control-is-a-forms-control');
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, kind: 'storage' }), 'invalid-control-settings');
+		const file = sheet.insertOleObject({ data: state, fileName: 'a.bin', preview, row: 1, col: 1 });
+		refuses(document, () => file.setActiveXState(state), 'object-is-not-an-activex-control');
 	});
 });
 

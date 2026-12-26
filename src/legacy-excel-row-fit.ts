@@ -5,7 +5,7 @@
  *
  * @module legacy-excel-row-fit
  */
-import { fontHeights, type XlsFontHeights } from './legacy-excel-font-heights.js';
+import { fontHeights, lineRoom, type XlsFontHeights } from './legacy-excel-font-heights.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { viewOf } from './legacy-excel-stream-model.js';
 import type { XlsCell, XlsFont, XlsSheet, XlsWorkbook, XlsXf } from './legacy-excel-workbook-types.js';
@@ -148,9 +148,7 @@ class RowFit {
 				const own = this.options.fontHeights?.(font, pixels);
 				const heights = own ?? fontHeights(font.name, pixels, font.weight > 500, font.italic);
 				if (heights) {
-					const over = Math.max(0, heights.ascent - pixels);
-					const gap = 2 * Math.floor((Math.max(1, heights.externalLeading) - 1) / 2) + 1;
-					line = { up: pixels + over, down: heights.descent + over + gap, exact: font.size >= MIN_SIZE && (own !== undefined || fontHeights(font.name, pixels, false, false)!.exact) };
+					line = { ...lineRoom(heights, pixels), exact: font.size >= MIN_SIZE && (own !== undefined || fontHeights(font.name, pixels, false, false)!.exact) };
 				}
 			}
 			this.#lines.set(index, line);
