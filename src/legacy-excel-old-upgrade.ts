@@ -22,5 +22,7 @@ export function upgradeOldWorkbook(input: Uint8Array, model: XlsWorkbook): Retur
 	if (listed.warnings.length) refuse('container-not-writable');
 	const others = listed.nodes.filter(({ path }) => path.length > 1 || path[0]!.toLowerCase() !== stream.name.toLowerCase());
 	const upgraded = upgradeBiff5Workbook(buildCompoundFile([{ path: ['Book'], data }, ...others]), model);
+	// Excel 2 does not store them, so formulas show #REF! until the links are updated.
+	if (model.biffVersion === 2 && model.externalBooks?.length) lost.push('values of linked workbooks');
 	return { ...upgraded, lost: [...new Set([...lost, ...upgraded.lost])] };
 }

@@ -20,6 +20,7 @@ const FORMAT_ORDER: Readonly<Record<OldVersion, readonly number[]>> = {
 };
 /** Built-in dates follow the settings of the system, so files have them in different forms. */
 const SYSTEM_DATE = /^[dmy/. -]+(?:h+:mm)?$/i;
+const US_DATES: Readonly<Record<string, number>> = { 'm/d/yy': 14, 'm/d/yy h:mm': 22 };
 const FIRST_OWN_FORMAT = 164;
 /** `charset` of a font by code page. */
 const CHARSETS: Readonly<Record<number, number>> = {
@@ -251,8 +252,9 @@ export class OldStyles {
 		const known = Object.entries(XLS_BUILTIN_FORMATS).find(([, code]) => code.toLowerCase() === plain);
 		if (known) id = Number(known[0]);
 		else {
-			const date = (builtin === 14 || builtin === 22) && SYSTEM_DATE.test(plain);
-			id = date ? builtin : FIRST_OWN_FORMAT + this.#formats.length;
+			const date = (builtin === 14 || builtin === 22) && SYSTEM_DATE.test(plain) ? builtin : US_DATES[plain];
+			const free = date !== undefined && ![...this.#formatIds.values()].includes(date);
+			id = free ? date : FIRST_OWN_FORMAT + this.#formats.length;
 			this.#formats.push(new ByteWriter().u16(id).u8(bytes.length).bytes(bytes).done());
 		}
 		this.#formatIds.set(text, id);

@@ -68,7 +68,7 @@ interface Row {
 
 class Conversion {
 	readonly #lost = new Set<string>();
-	readonly #out = new ByteWriter();
+	#out = new ByteWriter();
 	readonly #styles: OldStyles;
 	readonly #version: OldVersion;
 	readonly #titles: Uint8Array[] = [];
@@ -100,7 +100,16 @@ class Conversion {
 		const styles = sheets.map((part) => this.#styles.add(part.records, globals?.records));
 		if (this.#styles.stylesLost) this.#lost.add('names of cell styles on later sheets');
 		this.#readNames();
-		const out = this.#out;
+		// Cells of Excel 2 can add formats, so the sheets are converted before the globals.
+		const bodies = sheets.map((part, i) => {
+			this.#out = new ByteWriter();
+			this.#record(0x0809, words(0x0500, part.kind, 0, 0));
+			if (part.kind === OLD_KIND.chart) this.#lost.add('charts');
+			else this.#sheet(part, styles[i]!, this.#scopes[i]!, i);
+			this.#record(0x000a, new Uint8Array());
+			return this.#out.done();
+		});
+		const out = (this.#out = new ByteWriter());
 		this.#record(0x0809, words(0x0500, 5, 0, 0));
 		this.#record(0x0042, words(this.#codePage()));
 		const about = [...(globals?.records ?? []), ...(globals ? [] : sheets[0]!.records)];
@@ -130,17 +139,10 @@ class Conversion {
 		for (const records of this.#linkLists) this.#links(records);
 		for (const data of this.#names) this.#record(0x0018, data);
 		this.#record(0x000a, new Uint8Array());
-		const starts = sheets.map((part, i) => {
-			const start = out.length;
-			this.#record(0x0809, words(0x0500, part.kind, 0, 0));
-			if (part.kind === OLD_KIND.chart) this.#lost.add('charts');
-			else this.#sheet(part, styles[i]!, this.#scopes[i]!, i);
-			this.#record(0x000a, new Uint8Array());
-			return start;
-		});
-		starts.forEach((start, i) => {
-			out.patch16(places[i]!, start & 0xffff);
-			out.patch16(places[i]! + 2, start >>> 16);
+		bodies.forEach((body, i) => {
+			out.patch16(places[i]!, out.length & 0xffff);
+			out.patch16(places[i]! + 2, out.length >>> 16);
+			out.bytes(body);
 		});
 		return {
 			version: this.#version,

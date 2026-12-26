@@ -50,7 +50,8 @@ function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguo
  * Office decoding falls back to CfbDocument with an explicit diagnostic.
  * Checked parsing requires a runtime expectation. `expect:'cfb'` explicitly
  * selects container inspection for any valid compound file, as stored: a
- * password is not used. A wrong password always throws Ole2PasswordError. */
+ * password is not used. A wrong password always throws Ole2PasswordError. A file of
+ * Excel 2 to 4 has no container, so it is a workbook or an error. */
 export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions):Ole2Document;
 export function parseOle2<K extends Ole2Format>(input:Ole2Input,options:Ole2ParseOptions<K>):Ole2DocumentsByKind[K];
 export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format}):Ole2Document {
