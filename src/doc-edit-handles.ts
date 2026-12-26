@@ -7,6 +7,7 @@
  * @module doc-edit-handles
  */
 import { editOleDocumentProperties, type OleDocumentPropertyEdit } from './ole-document-properties.js';
+import type { OlePropertyEditOptions } from './ole-property-types.js';
 import type { DocCharProps } from './doc-char-props.js';
 import { addBookmark, bookmarkIndex, removeBookmark, renameBookmark } from './doc-edit-bookmarks.js';
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
@@ -464,9 +465,17 @@ export class DocEditor {
 	}
 
 	/** Carry a committed property edit over to the bytes later edits are built from. */
-	propertiesCommitted(edits: readonly OleDocumentPropertyEdit[]): void {
-		const result = editOleDocumentProperties(this.#base, edits);
+	propertiesCommitted(edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions): void {
+		const result = editOleDocumentProperties(this.#base, edits, options);
 		this.#base = result.ok ? result.bytes : this.#host.getBytes();
+		this.#source = undefined;
+	}
+
+	/** Commit a change of storages that hold none of the text, for later edits as well. */
+	changeStorages(change: (file: Uint8Array) => Uint8Array): void {
+		const base = change(this.#base);
+		this.#host.commit(change(this.#host.getBytes()));
+		this.#base = base;
 		this.#source = undefined;
 	}
 

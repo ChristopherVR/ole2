@@ -9,15 +9,18 @@
 import { art, objectId, type DrawingShape } from './legacy-excel-drawing.js';
 import { writeControls } from './legacy-excel-control-data.js';
 import type { ControlCells } from './legacy-excel-control-edit.js';
-import { DrawingEdit, objectRecord, parseImage, type XlsObjectInput } from './legacy-excel-object-edit.js';
+import { DrawingEdit, naturalSize, objectRecord, officeImage, parseImage, type XlsObjectInput } from './legacy-excel-object-edit.js';
 import { ObjectParts, objectFormula, objectTokens } from './legacy-excel-object-parts.js';
 import { FT, objectParts, pictureSource } from './legacy-excel-object-record.js';
 import { pictureIndex, PICTURE_OBJECT, shapeName } from './legacy-excel-object-read.js';
 import { classFormula, isOleObject, OLE_FLAGS, oleData } from './legacy-excel-ole-read.js';
+import { objectStorageName } from './legacy-excel-storages.js';
+import { buildCompoundFile, listCompoundFile } from './ole2-tree-write.js';
 import { addShape } from './legacy-excel-shape-edit.js';
 import { frameOf } from './legacy-excel-shape-frame.js';
 import { ByteWriter, refuse, viewOf } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import { ByteReader } from './legacy-excel-workbook-records.js';
 import type { XlsCellValue } from './legacy-excel-workbook-types.js';
 import {
 	changeControl,
@@ -90,7 +93,9 @@ function keyData(edit: DrawingEdit, type: XlsActiveXType, cells: Cells, old: { l
 
 function setPicture(edit: DrawingEdit, shape: DrawingShape, control: XlsActiveXControl): void {
 	const frame = frameOf(shape, edit.grid) ?? { width: 96, height: 24 };
-	const picture = parseImage(forms(() => drawControl(control, Math.max(1, frame.width), Math.max(1, frame.height))));
+	showImage(edit, shape, parseImage(forms(() => drawControl(control, Math.max(1, frame.width), Math.max(1, frame.height)))));
+}
+function showImage(edit: DrawingEdit, shape: DrawingShape, picture: ReturnType<typeof parseImage>): void {
 	edit.drop(pictureIndex(shape.node));
 	const index = edit.group.addPicture(picture);
 	art(() => setProps(shape.node, new Map([[PROP.pictureIndex, index]])));
@@ -130,13 +135,144 @@ export function insertActiveX(
 	const edit = new DrawingEdit(editor, tab);
 	const { name: className, clsid } = controlClass(type);
 	const [usualWidth, usualHeight] = controlSize(type);
-	const formula = classFormula(`Forms.${className}.1`);
-	const key = keyData(edit, type, ranges);
-	const source = new ByteWriter().bytes(formula).u32(0).u32(0).u32(0).bytes(key).done();
-	const shape = addShape(edit, {
+	const source = new ByteWriter().bytes(classFormula(`Forms.${className}.1`)).u32(0).u32(0).u32(0).bytes(keyData(edit, type, ranges)).done();
+	const shape = placeControl(
+		edit,
+		className,
+		{ row, col, offsetX, offsetY, width, height, to, placement, name, description },
+		{ width: usualWidth, height: usualHeight },
+		source,
+	);
+	const frame = frameOf(shape, edit.grid)!;
+	// Excel groups the option buttons of a sheet by its name.
+	const groupName = GROUPED.includes(type) ? editor.references.sheetNames()[tab]! : undefined;
+	const data = forms(() => newControl(type, frame.width * UNITS, frame.height * UNITS, { ...(groupName ? { groupName } : {}), ...state }));
+	const control = forms(() => readControl(type, data));
+	setPicture(edit, shape, control);
+	writeCell(edit, shape, control, cells);
+	edit.finish();
+	writeControls(editor, new Map([[shape.obj!, new ByteWriter().bytes(hexBytes(clsid)).bytes(data).done()]]));
+	return objectId(shape.obj!);
+}
+
+/** A control of another library. Its state is in a form that only the control itself knows. */
+export interface XlsCustomActiveXInput {
+	/** Name of the class, such as `MSComctlLib.Slider.2`. */
+	progId: string;
+	/** Class identifier, such as `{F08DF954-8592-11D1-B16A-00C0F0283628}`. */
+	classId: string;
+	/** What the control writes in a stream (`IPersistStreamInit`), or as a compound file (`IPersistStorage`). */
+	state: Uint8Array;
+	/** `storage` for a compound file; `stream` unless given. */
+	kind?: 'stream' | 'storage';
+	/** Key of a control that needs a licence to run. */
+	licenceKey?: string;
+	/** Picture to show until Excel draws the control. */
+	preview: Uint8Array;
+	/** Cell that holds the value of the control. */
+	linkedCell?: string;
+	/** Cells with the items of a list. */
+	listRange?: string;
+}
+/** The stored state of an ActiveX control. */
+export interface XlsActiveXState {
+	classId: string;
+	state: Uint8Array;
+	/** Whether the control writes a stream of bytes or a compound file with several streams. */
+	kind: 'stream' | 'storage';
+	licenceKey?: string;
+}
+
+const CLASS_ID = /^\{?([\da-f]{8})-([\da-f]{4})-([\da-f]{4})-([\da-f]{4})-([\da-f]{12})\}?$/i;
+const MAX_STATE = 0x4000000;
+/** The first three groups of a class identifier are little-endian numbers. */
+function classBytes(classId: string): Uint8Array {
+	const groups = CLASS_ID.exec(typeof classId === 'string' ? classId : '')?.slice(1) ?? refuse('invalid-class-id');
+	const bytes = groups.map(hexBytes);
+	return new ByteWriter().bytes(bytes[0]!.reverse()).bytes(bytes[1]!.reverse()).bytes(bytes[2]!.reverse()).bytes(bytes[3]!).bytes(bytes[4]!).done();
+}
+function classText(bytes: Uint8Array): string {
+	const hex = (part: Uint8Array): string => Array.from(part, (byte) => byte.toString(16).padStart(2, '0')).join('').toUpperCase();
+	const back = (from: number, to: number): string => hex(bytes.slice(from, to).reverse());
+	return `{${back(0, 4)}-${back(4, 6)}-${back(6, 8)}-${hex(bytes.subarray(8, 10))}-${hex(bytes.subarray(10, 16))}}`;
+}
+function storageOf(file: Uint8Array, rootClsid: Uint8Array): Uint8Array {
+	try {
+		const { nodes, options } = listCompoundFile(file);
+		return buildCompoundFile(nodes, { ...options, rootClsid });
+	} catch {
+		return refuse('invalid-control-settings');
+	}
+}
+const checkedState = (state: unknown): Uint8Array =>
+	state instanceof Uint8Array && state.length <= MAX_STATE ? state : refuse('invalid-control-settings');
+
+/** The state behind an `OBJ`: a part of the controls stream with the class first, or a storage. */
+export function readActiveXState(shape: DrawingShape, part: Uint8Array): XlsActiveXState | undefined {
+	const { data } = shape.obj!;
+	const source = pictureSource(data);
+	const stream = source?.size !== undefined;
+	const classId = stream ? part.subarray(0, CLASS_SIZE) : listCompoundFile(part).options.rootClsid;
+	if (classId?.length !== CLASS_SIZE) return undefined;
+	const at = source?.size ?? source?.location;
+	const length = at === undefined || at + 8 > data.length ? 0 : viewOf(data).getUint32(at + 4, true);
+	const key = at === undefined || at + 8 + length > data.length ? new Uint8Array() : data.subarray(at + 8, at + 8 + length);
+	return {
+		classId: classText(classId),
+		state: stream ? part.slice(CLASS_SIZE) : part,
+		kind: stream ? 'stream' : 'storage',
+		...(key.length ? { licenceKey: new ByteReader(key).chars(key.length >> 1, true) } : {}),
+	};
+}
+
+export function insertCustomActiveX(editor: XlsWorkbookEditor, tab: number, input: XlsCustomActiveXInput & XlsObjectInput): number {
+	const { progId, classId, state, kind = 'stream', licenceKey = '', preview, linkedCell, listRange, ...place } = input;
+	if (typeof progId !== 'string' || !/^[a-z]\w*(\.\w+)+$/i.test(progId) || progId.length > 100) refuse('invalid-class-name');
+	// The settings of these are checked, and drawn, by `insertActiveX`.
+	if (controlType(progId)) refuse('control-is-a-forms-control');
+	if (typeof licenceKey !== 'string' || licenceKey.length > 1000) refuse('invalid-control-settings');
+	if (kind !== 'stream' && kind !== 'storage') refuse('invalid-control-settings');
+	const clsid = classBytes(classId);
+	checkedState(state);
+	let number = 0;
+	if (kind === 'storage') editor.storages.write(objectStorageName((number = editor.storages.newObject())), storageOf(state, clsid));
+	const edit = new DrawingEdit(editor, tab);
+	const formula = (text: string | undefined, area: boolean): Uint8Array => objectFormula(text === undefined ? undefined : objectTokens(editor, tab, text, area));
+	const source = new ByteWriter()
+		.bytes(classFormula(progId)).u32(number).bytes(new Uint8Array(kind === 'stream' ? 4 : 0))
+		.u32(licenceKey.length * 2).chars(licenceKey, true)
+		.bytes(formula(linkedCell, false)).bytes(formula(listRange, true))
+		.done();
+	const image = officeImage(preview);
+	const shape = placeControl(edit, progId.split('.')[1]!, place, naturalSize(parseImage(image), image), source, kind === 'stream');
+	showImage(edit, shape, parseImage(image));
+	edit.finish();
+	if (kind === 'stream') writeControls(editor, new Map([[shape.obj!, new ByteWriter().bytes(clsid).bytes(state).done()]]));
+	return objectId(shape.obj!);
+}
+
+/** Give a control another state of its own form. The class stays. */
+export function setActiveXState(editor: XlsWorkbookEditor, tab: number, id: number, state: Uint8Array): void {
+	const shape = new DrawingEdit(editor, tab).find(id, isOleObject);
+	const place = oleData(shape);
+	const own = pictureSource(shape.obj!.data);
+	if (!place || !own?.key) refuse('object-is-not-an-activex-control');
+	if ('number' in place) {
+		const name = objectStorageName(place.number);
+		const old = editor.storages.read(name) ?? refuse('control-data-is-missing');
+		return editor.storages.write(name, storageOf(checkedState(state), listCompoundFile(old).options.rootClsid ?? new Uint8Array(CLASS_SIZE)));
+	}
+	const controls = editor.storages.controls();
+	if (!controls || place.position + place.size > controls.length || place.size < CLASS_SIZE) refuse('control-data-is-missing');
+	const head = controls.slice(place.position, place.position + CLASS_SIZE);
+	writeControls(editor, new Map([[shape.obj!, new ByteWriter().bytes(head).bytes(checkedState(state)).done()]]));
+}
+
+function placeControl(edit: DrawingEdit, className: string, input: XlsObjectInput, natural: { width: number; height: number }, source: Uint8Array, stream = true): DrawingShape {
+	return addShape(edit, {
 		type: 201,
-		input: { row, col, offsetX, offsetY, width, height, to, placement, name: name ?? controlName(edit, className), description },
-		natural: { width: usualWidth, height: usualHeight },
+		input: { ...input, name: input.name ?? controlName(edit, className) },
+		natural,
 		label: className,
 		props: PROPS,
 		obj: (id) => {
@@ -149,7 +285,7 @@ export function insertActiveX(
 					.u16(2)
 					.u16(FT.pictureFlags)
 					.u16(2)
-					.u16(1 | OLE_FLAGS.control | OLE_FLAGS.stream)
+					.u16(1 | OLE_FLAGS.control | (stream ? OLE_FLAGS.stream : 0))
 					.u16(FT.pictureFormula)
 					.u16(source.length)
 					.bytes(source),
@@ -158,16 +294,6 @@ export function insertActiveX(
 			return record;
 		},
 	});
-	const frame = frameOf(shape, edit.grid)!;
-	// Excel groups the option buttons of a sheet by its name.
-	const groupName = GROUPED.includes(type) ? editor.references.sheetNames()[tab]! : undefined;
-	const data = forms(() => newControl(type, frame.width * UNITS, frame.height * UNITS, { ...(groupName ? { groupName } : {}), ...state }));
-	const control = forms(() => readControl(type, data));
-	setPicture(edit, shape, control);
-	writeCell(edit, shape, control, cells);
-	edit.finish();
-	writeControls(editor, new Map([[shape.obj!, new ByteWriter().bytes(hexBytes(clsid)).bytes(data).done()]]));
-	return objectId(shape.obj!);
 }
 /** As in native files: no rotation or grouping by text, automatic colours, and a line that is not drawn. */
 const PROPS: ReadonlyArray<readonly [number, number]> = [

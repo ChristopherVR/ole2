@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, listCompoundFile, parseXls, type XlsActiveXType, type XlsDocument } from '../src/index.js';
+import { buildCompoundFile, createXls, listCompoundFile, parseXls, readCompoundFileStream, type XlsActiveXType, type XlsDocument } from '../src/index.js';
 import { bmpImage } from './helpers/images.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
@@ -113,6 +113,55 @@ describe('ActiveX controls of Microsoft Forms in XLS', () => {
 	});
 });
 
+describe('ActiveX controls of other libraries in XLS', () => {
+	const at = { progId: 'Sample.Dial.1', classId: '{01234567-89AB-CDEF-0123-456789ABCDEF}', preview, row: 1, col: 1 };
+
+	it('stores the state the caller passes', () => {
+		const document = createXls({ sheets: ['One', 'Two'] });
+		const sheet = document.sheets[0]!;
+		const dial = sheet.insertCustomActiveX({ ...at, state: Uint8Array.of(1, 2, 3), licenceKey: 'key-ü', linkedCell: 'B2', width: 90, height: 60 });
+		expect(dial.snapshot).toMatchObject({ kind: 'activeX', progId: 'Sample.Dial.1', name: 'Dial1', linkedCell: '$B$2' });
+		expect(dial.activeXState).toEqual({ classId: at.classId, state: Uint8Array.of(1, 2, 3), kind: 'stream', licenceKey: 'key-ü' });
+		// The class identifier comes first, its numbers little-endian.
+		expect(Buffer.from(dial.file!.data!).toString('hex')).toBe('67452301ab89efcd0123456789abcdef010203');
+		const check = sheet.insertActiveX('checkBox', { row: 9, col: 1, checked: true });
+		dial.setActiveXState(Uint8Array.of(9));
+		expect(dial.activeXState!.state).toEqual(Uint8Array.of(9));
+		expect(check.control).toMatchObject({ checked: true });
+		sheet.copy();
+		dial.remove();
+		expect(document.sheets[1]!.oleObjects[0]!.activeXState).toMatchObject({ state: Uint8Array.of(9), licenceKey: 'key-ü' });
+		reopen(document);
+	});
+
+	it('keeps the state of a control of several streams in a storage', () => {
+		const document = createXls();
+		const file = (byte: number) => buildCompoundFile([{ path: ['f'], data: Uint8Array.of(byte) }, { path: ['i02'] }, { path: ['i02', 'o'], data: Uint8Array.of(byte, byte) }]);
+		const frame = document.sheets[0]!.insertCustomActiveX({ ...at, state: file(1), kind: 'storage' });
+		const contents = () => listCompoundFile(frame.activeXState!.state).nodes.filter(({ data }) => data).map(({ path, data }) => [path.join('/'), ...data!]);
+		expect(frame.snapshot.storage).toBe('MBD00010001');
+		expect(frame.activeXState).toMatchObject({ classId: at.classId, kind: 'storage' });
+		expect(contents()).toEqual([['f', 1], ['i02/o', 1, 1]]);
+		frame.setActiveXState(file(7));
+		expect(contents()).toEqual([['f', 7], ['i02/o', 7, 7]]);
+		reopen(document);
+		frame.remove();
+		expect(listCompoundFile(document.serialize()).nodes.some(({ path }) => path[0]!.startsWith('MBD'))).toBe(false);
+	});
+
+	it('refuses what cannot be a control', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		const state = Uint8Array.of(1);
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, classId: 'dial' }), 'invalid-class-id');
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, progId: 'no name' }), 'invalid-class-name');
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, progId: 'Forms.CheckBox.1' }), 'control-is-a-forms-control');
+		refuses(document, () => sheet.insertCustomActiveX({ ...at, state, kind: 'storage' }), 'invalid-control-settings');
+		const file = sheet.insertOleObject({ data: state, fileName: 'a.bin', preview, row: 1, col: 1 });
+		refuses(document, () => file.setActiveXState(state), 'object-is-not-an-activex-control');
+	});
+});
+
 describe('Linked objects in XLS', () => {
 	function linked() {
 		const document = createXls({ sheets: ['Links', 'Other'] });
@@ -150,6 +199,29 @@ describe('Linked objects in XLS', () => {
 		// Now that each has a link of its own, a change needs no other one.
 		book.replace({ path: 'C:\\data\\Final.docx' });
 		expect(parts(document)).toHaveLength(4);
+		reopen(document);
+	});
+
+	it('links to a part of a file', () => {
+		const { document, sheet, book } = linked();
+		const stream = (name: string) => readCompoundFileStream(document.serialize(), [name, '\u0001Ole'])!;
+		const range = sheet.insertOleObject({ path: 'C:\\data\\Prices.xls', part: 'List!R1C1:R5C3', preview, row: 20, col: 1 });
+		expect(range.snapshot).toMatchObject({ kind: 'linked', path: 'C:\\data\\Prices.xls', part: 'List!R1C1:R5C3' });
+		// The moniker Windows makes of this file and item.
+		const moniker = '0903000000000000c000000000000046020000000303000000000000c00000000000004600001300000043' +
+			'3a5c646174615c5072696365732e786c7300ffffadde' + '00'.repeat(20) + '00000000' +
+			'0403000000000000c0000000000000460200000021000f0000004c697374215231433' + '13a5235433300';
+		expect(Buffer.from(stream('LNK00010003')).toString('hex').replace(/ffffadde(00){20}.*?0403/, `ffffadde${'00'.repeat(20)}000000000403`)).toContain(moniker);
+		// The name of the part belongs to the old file.
+		refuses(document, () => range.replace({ path: 'C:\\data\\Other.xls' }), 'object-is-linked-to-a-part-of-a-file');
+		refuses(document, () => range.replace({ part: '' }), 'invalid-link-part');
+		range.replace({ path: 'C:\\data\\Report.docx', part: 'Größe' });
+		expect(range.snapshot).toMatchObject({ progId: 'Word.Document.12', path: 'C:\\data\\Report.docx', part: 'Größe' });
+		range.replace({ part: null });
+		expect(range.snapshot.part).toBeUndefined();
+		book.replace({ part: 'List!R1C1' });
+		expect(book.snapshot).toMatchObject({ path: 'C:\\data\\Prices.xlsx', part: 'List!R1C1' });
+		expect(parts(document)).toHaveLength(3);
 		reopen(document);
 	});
 

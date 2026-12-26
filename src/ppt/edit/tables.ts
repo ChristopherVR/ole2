@@ -454,6 +454,9 @@ function edgeSquares(grid: TableGrid, cell: TableCell, side: PptTableSide): Arra
 	}));
 }
 /** Border shape at the start of one side of a cell. */
+/** The line on each grid square along one side of a cell. */
+export const edgeLines = (grid: TableGrid, cell: TableCell, side: PptTableSide): Array<PptNode | undefined> =>
+	edgeSquares(grid, cell, side).map(({ edges, at, index }) => edges[at]![index]);
 export const borderOf = (grid: TableGrid, cell: TableCell, side: PptTableSide): PptNode | undefined => {
 	const { edges, at, index } = edgeSquares(grid, cell, side)[0]!;
 	return edges[at]![index];

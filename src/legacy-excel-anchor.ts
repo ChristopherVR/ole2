@@ -8,6 +8,7 @@
  *
  * @module legacy-excel-anchor
  */
+import { fontHeights, lineRoom } from './legacy-excel-font-heights.js';
 import { refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 
 /** A point inside a cell; `x` and `y` are fractions of its width and height. */
@@ -56,7 +57,6 @@ const ROWS = 65536;
 const COLS = 256;
 const X_UNITS = 1024;
 const Y_UNITS = 256;
-const PX = 0.75;
 const MAX_LENGTH = 1e6;
 /** Width of a digit, as a fraction of the font size. */
 const DIGIT_WIDTHS: Readonly<Record<string, number>> = {
@@ -114,9 +114,14 @@ export class SheetGrid {
 	readonly #rows = new Map<number, number>();
 	#defaultRow = 12.75;
 
-	constructor(globals: readonly XlsRec[], sheet: readonly XlsRec[]) {
+	/** Columns are whole pixels wide, so their width in points depends on the resolution of the screen. */
+	constructor(globals: readonly XlsRec[], sheet: readonly XlsRec[], dpi = 96) {
+		const px = 72 / dpi;
 		const font = globals.find((record) => record.op === 0x0031)?.data;
-		const digit = digitWidth(font);
+		const digit = digitWidth(font, dpi);
+		// Excel fits rows without a height of their own to the screen as well.
+		const fitted = dpi === 96 ? undefined : usualRow(font, dpi);
+		let stored: number | undefined;
 		let chars = 8;
 		let standard: number | undefined;
 		const spans: { first: number; last: number; width: number }[] = [];
@@ -129,23 +134,26 @@ export class SheetGrid {
 			if (op === 0x0055) chars = view.getUint16(0, true);
 			else if (op === 0x0099) standard = view.getUint16(0, true) / 256;
 			else if (op === 0x0225 && data.length >= 4) {
-				this.#defaultRow = view.getUint16(0, true) & 2 ? 0 : view.getUint16(2, true) / 20;
+				const flags = view.getUint16(0, true);
+				stored = view.getUint16(2, true);
+				this.#defaultRow = flags & 2 ? 0 : flags & 1 ? stored / 20 : (fitted ?? stored / 20);
 			} else if (op === 0x007d && data.length >= 10) {
 				const hidden = (view.getUint16(8, true) & 1) !== 0;
-				const width = hidden ? 0 : Math.round((view.getUint16(4, true) / 256) * digit) * PX;
+				const width = hidden ? 0 : Math.round((view.getUint16(4, true) / 256) * digit) * px;
 				spans.push({ first: view.getUint16(0, true), last: view.getUint16(2, true), width });
 			} else if (op === 0x0208 && data.length >= 14) {
-				const hidden = (view.getUint16(12, true) & 0x20) !== 0;
-				const height = (view.getUint16(6, true) & 0x7fff) / 20;
-				this.#rows.set(view.getUint16(0, true), hidden ? 0 : height);
+				const flags = view.getUint16(12, true);
+				const height = view.getUint16(6, true) & 0x7fff;
+				const usual = !(flags & 0x40) && height === stored ? fitted : undefined;
+				this.#rows.set(view.getUint16(0, true), flags & 0x20 ? 0 : (usual ?? height / 20));
 			}
 		}
 		// Excel rounds the default width up to a multiple of 8 pixels.
 		const usual =
 			standard === undefined
-				? Math.ceil((chars * digit + 5) / 8) * 8
+				? Math.ceil((chars * digit + 2 * Math.ceil(digit / 4) + 1) / 8) * 8
 				: Math.round(standard * digit);
-		for (let col = 0; col < COLS; col++) this.#cols.push(usual * PX);
+		for (let col = 0; col < COLS; col++) this.#cols.push(usual * px);
 		for (const { first, last, width } of spans)
 			for (let col = first; col <= Math.min(last, COLS - 1); col++) this.#cols[col] = width;
 	}
@@ -246,15 +254,30 @@ function cellIndex(value: number, limit: number): number {
 	return value;
 }
 
-/** Pixels of the widest digit of the default font at 96 dpi; column widths count in them. */
-function digitWidth(font: Uint8Array | undefined): number {
-	if (!font || font.length < 16) return 7;
+/** Pixels of the widest digit of the default font; column widths count in them. */
+function digitWidth(font: Uint8Array | undefined, dpi: number): number {
+	if (!font || font.length < 16) return Math.round((7 * dpi) / 96);
+	const { name, points } = fontName(font);
+	return Math.max(1, Math.round(((points * dpi) / 72) * (DIGIT_WIDTHS[name.toLowerCase()] ?? 0.51)));
+}
+
+/** Height of a row of the default font in points; undefined for a font that is not known. */
+function usualRow(font: Uint8Array | undefined, dpi: number): number | undefined {
+	if (!font || font.length < 16) return undefined;
+	const { name, points } = fontName(font);
+	const pixels = Math.round((points * dpi) / 72);
+	const heights = fontHeights(name, pixels, viewOf(font).getUint16(6, true) > 500, (font[2]! & 2) !== 0);
+	if (!heights) return undefined;
+	const { up, down } = lineRoom(heights, pixels);
+	return ((up + down) * 72) / dpi;
+}
+
+function fontName(font: Uint8Array): { name: string; points: number } {
 	const wide = (font[15]! & 1) !== 0;
 	let name = '';
 	for (let i = 0; i < font[14]!; i++)
 		name += String.fromCharCode(
 			wide ? (font[16 + i * 2] ?? 0) | ((font[17 + i * 2] ?? 0) << 8) : (font[16 + i] ?? 0),
 		);
-	const pixels = (viewOf(font).getUint16(0, true) / 20) * (96 / 72);
-	return Math.max(1, Math.round(pixels * (DIGIT_WIDTHS[name.toLowerCase()] ?? 0.51)));
+	return { name, points: viewOf(font).getUint16(0, true) / 20 };
 }

@@ -15,6 +15,7 @@ import { OA } from '../record-types.js';
 import { buildBlip, buildFbse, pictureUid } from './blip-writer.js';
 import { ByteWriter, record } from './byte-writer.js';
 import { buildFopt } from './fopt-writer.js';
+import { storedPicture } from './source-picture.js';
 import type { WPictureData } from './write-model.js';
 
 /**
@@ -143,7 +144,7 @@ export function buildPictureStore(
 
 	const picturesStream = new ByteWriter();
 	const fbseEntries = new ByteWriter();
-	for (const picture of pictures) {
+	for (const picture of pictures.map(storedPicture)) {
 		const foDelay = picturesStream.size;
 		const uid = pictureUid(picture);
 		const blip = buildBlip(picture, uid);

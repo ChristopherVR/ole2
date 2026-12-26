@@ -9,12 +9,15 @@ import { buildCompoundFile, listCompoundFile } from './ole2-tree-write.js';
 
 export class Ole2CompactError extends Error {}
 
-/** Copy the streams and storages into a new container, with other bytes for the root streams in `replaced`. */
-export function compactCompoundFile(input: Uint8Array, replaced: ReadonlyMap<string, Uint8Array> = new Map()): Uint8Array {
+/**
+ * Copy the streams and storages into a new container, with other bytes for the root streams in
+ * `replaced` and without the root streams that `dropped` names.
+ */
+export function compactCompoundFile(input: Uint8Array, replaced: ReadonlyMap<string, Uint8Array> = new Map(), dropped: (name: string) => boolean = () => false): Uint8Array {
 	const { nodes, options, warnings } = listCompoundFile(input);
 	// Readers ignore the high size bits that old writers left uninitialized.
 	if (warnings.some(({ code }) => code !== 'size-high-bits')) throw new Ole2CompactError('container-not-writable');
-	const next = nodes.map((node) => {
+	const next = nodes.filter(({ path }) => path.length !== 1 || !dropped(path[0]!)).map((node) => {
 		const data = node.path.length === 1 ? replaced.get(node.path[0]!) : undefined;
 		return data ? { ...node, data } : node;
 	});

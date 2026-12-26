@@ -37,9 +37,14 @@ import {
 	parseTxoText,
 } from './legacy-excel-workbook-sheet-extras.js';
 import { isListContinuation, joinList, listLayout } from './legacy-excel-list-record.js';
+import { detailLists } from './legacy-excel-list-codec.js';
+import { readSheetFilter } from './legacy-excel-sheet-filter.js';
+import { isQueryPart, QUERY, readQueries } from './legacy-excel-query-codec.js';
+import { PHONETIC_INFO, phoneticRanges } from './legacy-excel-phonetic.js';
 import { queryNames } from './legacy-excel-query-table.js';
 import { SHAPES } from './legacy-excel-object-read.js';
 import type { XlsRec } from './legacy-excel-stream-model.js';
+import { ProtectionReader } from './legacy-excel-protection.js';
 import { SheetRules } from './legacy-excel-workbook-rules.js';
 import { readTextRuns } from './legacy-excel-workbook-sst.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
@@ -67,6 +72,7 @@ export function parseSheet(
 	records: XlsRecord[],
 	start: number,
 	globals: XlsGlobals,
+	tab = -1,
 ): XlsSheet {
 	const sheet: XlsSheet = {
 		name: bound.name,
@@ -89,6 +95,7 @@ export function parseSheet(
 		unsupported: [],
 	};
 	const rules = new SheetRules(globals.context, globals.palette);
+	const protection = new ProtectionReader();
 	const formulas: PendingFormula[] = [];
 	const shared = new Map<string, FormulaDefinition>();
 	const arrays = new Map<string, FormulaDefinition>();
@@ -101,6 +108,7 @@ export function parseSheet(
 	let frozen = false;
 	let activePane = 3;
 	let hasAutoFilter = false;
+	const listRecords: XlsRec[] = [];
 	let depth = 0;
 	const cell = (r: ByteReader, value: XlsCell['value']): XlsCell => {
 		const result: XlsCell = { row: r.u16(), col: r.u16(), xf: r.u16(), value };
@@ -122,6 +130,7 @@ export function parseSheet(
 			continue;
 		}
 		if (depth !== 1) continue;
+		if (opcode === QUERY || (listRecords.some(({ op }) => op === QUERY) && isQueryPart(opcode))) listRecords.push({ op: opcode, data });
 		const r = new ByteReader(data);
 		switch (opcode) {
 			case 0x0203:
@@ -157,6 +166,8 @@ export function parseSheet(
 				target.value = globals.sst[index] ?? '';
 				const runs = globals.sstRuns.get(index);
 				if (runs) target.richText = runs;
+				const phonetic = globals.sstPhonetics.get(index);
+				if (phonetic) target.phonetic = phonetic;
 				break;
 			}
 			case 0x0204:
@@ -295,38 +306,47 @@ export function parseSheet(
 				if (data.length >= 20 && icv !== 0x7f) sheet.tabColor = paletteColor(icv, globals.palette);
 				break;
 			}
-			case 0x0012:
-				if (r.u16()) sheet.protection ??= {};
-				break;
-			case 0x0013: {
-				const hash = r.u16();
-				if (hash)
-					sheet.protection = { passwordHash: hash.toString(16).toUpperCase().padStart(4, '0') };
+			case PHONETIC_INFO: {
+				const shown = phoneticRanges(data);
+				if (shown.length) sheet.phoneticRanges = shown;
 				break;
 			}
 			case 0x01ad:
 				(sheet.queryTables ??= []).push(...queryNames([{ op: opcode, data }]));
+				break;
+			case 0x0877:
+			case 0x087e:
+			case 0x087f:
+				listRecords.push({ op: opcode, data });
 				break;
 			case 0x0872:
 			case 0x0878: {
 				const own: XlsRec[] = [{ op: opcode, data }];
 				for (let next = index + 1; records[next] && isListContinuation(records[next]!.opcode); next++)
 					own.push({ op: records[next]!.opcode, data: records[next]!.data });
+				listRecords.push(...own);
 				const layout = listLayout(joinList(own, 0));
 				if (layout) (sheet.lists ??= []).push(layout.list);
 				else addUnique(sheet.unsupported, 'lists');
 				break;
 			}
 			default: {
-				if (rules.add(record)) break;
+				if (rules.add(record) || protection.add(opcode, data)) break;
 				if (opcode === 0x009d) hasAutoFilter = true;
+				if (opcode === 0x009d || opcode === 0x009e) listRecords.push({ op: opcode, data });
 				const label = UNSUPPORTED[opcode];
 				if (label) addUnique(sheet.unsupported, label);
 			}
 		}
 	}
 
+	if (sheet.lists) detailLists(sheet.lists, listRecords);
+	if (sheet.queryTables) sheet.queries = readQueries(listRecords, globals.names, tab);
+	const filter = hasAutoFilter ? readSheetFilter(listRecords, globals.names, tab) : undefined;
+	if (filter) sheet.autoFilter = filter;
 	resolveFormulas(formulas, shared, arrays, globals);
+	const protectedBy = protection.finish();
+	if (protectedBy) sheet.protection = protectedBy;
 	const { validations, formats } = rules.finish();
 	sheet.dataValidations = validations;
 	sheet.conditionalFormats = formats;

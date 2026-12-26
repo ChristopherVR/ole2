@@ -13,13 +13,20 @@ For the per-format coverage table and the validation behind it, see [Format cove
 
 ## CFB containers
 
-- Resizing an existing stream works in place for every canonical v3 and v4 container, including mini streams and external DIFAT sectors. Files that reach 2 GiB are refused for v3.
-- Reading accepts only irregularities that cannot change stream bytes; see [CFB compatibility](./cfb-compatibility.md). In-place edits refuse irregular containers until they are rebuilt with `repairCompoundFile`.
-- `CfbStorage` and `CfbDocument` structural operations create, recursively delete, rename and move entries by rebuilding canonical allocation using the original v3/v4 version. They retain reachable stream contents and supported metadata, not physical layout, padding or slack. Irregular containers and incorrect v4 directory-sector counts are refused.
-- Creating new storage entries is not done in place; it uses the structural rebuild above. A single stream must fit in one `Uint8Array`, and `buildCompoundFile` refuses output above 2 GiB.
+- In-place edits, structural edits and property edits refuse a container that is not regular, unless you pass `repair: true` when you open or edit it. The container is then rebuilt first, and `repaired` lists what was wrong. A container with a stream that cannot be read also needs `repair: { dropUnreadable: true }`, which leaves that stream out. See [CFB compatibility](./cfb-compatibility.md).
+- `CfbStorage` and `CfbDocument` create, delete, rename and move entries by rebuilding the container in its own version (v3 or v4). Stream contents and metadata stay; physical layout, padding and slack do not.
+- Files are read and edited in memory, so an existing file and each of its streams must fit in one `Uint8Array`. Only writing has no such limit: `buildCompoundFileParts` takes streams in parts and produces a v4 file of any size in parts.
 - Allocations are appended and old ones released without erasing them, so shrinking a stream does not compact the file and its old bytes remain. `CfbDocument.compact()` rebuilds the container without them; it does not look inside streams.
-- Document properties: built-in and custom properties can be read, created, changed and deleted. Arrays and other undecoded types are kept as raw bytes. Irregular containers and malformed property streams are refused. Hosts may show some values from elsewhere: Word takes the creation date from the document body. See [Document properties](./document-properties.md).
-- Password-protected DOC, XLS and PPT files open, edit and save with the password you supply. Encrypted OOXML packages are not opened, a DOC with embedded objects cannot be saved with plain RC4, and an XLS with drawings cannot be saved with XOR obfuscation. Byte-level functions need `decryptOfficeDocument` first. See [Password-protected files](./password-protection.md).
+- Document properties: a damaged property stream is refused unless you pass `allowDamaged: true`, which reads what is left of it, or `dropDamaged: true`, which edits it and leaves out what cannot be read. Property sets that are a storage instead of a stream, which Office does not write for documents, are read and edited one stream at a time. See [Document properties](./document-properties.md).
+- Encrypted Office files, DOCX, XLSX and PPTX included, open and save with the password you supply. Files protected with a certificate or with rights management (IRM), and packages with extensible encryption, are refused: their keys come from a certificate or a server. Byte-level functions need `decryptOfficeDocument` first. See [Password-protected files](./password-protection.md).
+
+### Same as in Office and Windows
+
+- A v3 file is limited to 2 GiB, as [MS-CFB] 2.9 requires. Use v4 for larger ones.
+- Excel 16 can neither write nor open an XLS file with drawings or comments under XOR obfuscation, so that combination is refused. When Excel saves such a file it changes the scheme to RC4 CryptoAPI, and so does `serialize()`.
+- Under XOR obfuscation and 40-bit RC4 the embedded objects of a DOC stay readable, as [MS-DOC] 2.2.6 requires. RC4 CryptoAPI encrypts them.
+- A property set stream with custom properties holds no arrays, because [MS-OSHARED] 2.3.3.2.3 fixes its version at 0.
+- Hosts show some values from elsewhere: Word takes the creation date from the document body.
 
 See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused scenarios.
 
@@ -39,50 +46,71 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Excel (XLS)
 
-- Excel 5.0/95 (BIFF5/7) workbooks can be read. Edits throw `biff5-read-only` until `upgradeToBiff8()` has rewritten the workbook as an Excel 97-2003 one. Charts, shapes, controls, filters, pivot tables, scenarios, printer settings, dialog sheets and Excel 4 macro sheets are carried over. The method returns a list of what was left out: VBA projects, whose format differs, embedded objects, consolidation and query settings, list boxes with several selected lines, and objects that are damaged or of an unknown kind. The file cannot be saved as Excel 5.0/95 afterwards. Excel 4 and earlier files throw `unsupported-version`.
+- Excel 2 to 95 workbooks are read, with or without a compound file for Excel 2, 3 and 4, and become editable after `upgradeToBiff8()`, which returns a list of what it left out. For Excel 5.0/95 that is VBA macros, whose format is not documented, shapes inside charts, pivot tables with calculated fields or items, and damaged objects. For Excel 2, 3 and 4 it is charts, consolidation settings and macros assigned to drawings; workspaces that only list other files are refused.
+- `toBiff5()` saves as Excel 5.0/95, and its `lost` names what that format does not hold. JPEG and EMF pictures and the pictures of ActiveX controls need a `convertPicture` callback; without it they are left out. Nothing is written in the formats of Excel 2, 3 and 4.
 - Setting a formula does not calculate it. It stores the caller's cached value or 0, and `recalculationRequired` signals stale results until `recalculate()` has calculated every formula. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
 - `recalculate()` keeps the stored result of a formula it cannot calculate, and of every formula that depends on it, and lists them with a reason. Not calculated are references to other workbooks for which the file keeps no values, circular references unless the workbook allows them, and the `FORECAST.ETS` functions, for which Microsoft has not published how Excel chooses the smoothing parameters and the season; the `resolver` option can supply them. VBA and add-in functions, `CUBE...`, `RTD`, `WEBSERVICE`, `STOCKHISTORY` and parts of `INFO` and `CELL` need the `resolver` option.
 - `LET`, `LAMBDA` and the functions that take one cannot be written: a `.xls` file cannot hold them, and Excel replaces them with `#VALUE!` when it saves one. Formulas do not spill; functions that return arrays need an array formula of a fixed size.
 - `recalculate()` follows English (United States) regional settings: decimal point, comma, English month names and the ANSI code page 1252. Dates such as `"1/2/2020"` in text need the `dateOrder` option.
 - Calculated results agree with Excel 16 except for the last digits of a number. `RATE`, `IRR`, `XIRR`, `YIELD` and the inverse distributions are solved further than Excel does and can differ from its result by up to 1 part in 10 million. The Bessel functions are exact to about 13 digits, where Excel's have 3 to 9.
-- Formula text shows only the file name of another workbook; `workbook.externalBooks` has the path. A name of another workbook has to be in the file already or be added with `setExternalName`. Formulas cannot use structured references such as `Table1[Price]`, for which the format has no token, or go beyond 65,536 rows and 256 columns.
+- Formula text shows only the file name of another workbook; `workbook.externalBooks` has the path. A name of another workbook has to be in the file already or be added with `setExternalName`.
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
-- Row heights are not measured by this package, so `rows` shows the stored height until Excel has saved the file. Excel fits every row without a height of its own when it opens the file; `setRow(row, { height: null })` makes a row such a one. Sheet protection is not enforced.
+- `rows` shows the stored heights. Excel fits every row without a height of its own when it opens the file; `measureRows()` works those heights out before that, and `fitRows()` stores them. It knows the metrics of 18 common fonts from 6 points up; other fonts, wrapped and turned text need a callback, and rows that it cannot measure are returned with a reason. Of 3,784 rows with one line of text, all but 10 had the height of Excel. With the text widths of Excel's own screen, wrapped text agreed in 310 of 320 rows.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
-- Sheets with a list of a SharePoint server cannot be copied. Lists and query tables are read by name, range and columns; they cannot be created, resized or refreshed. Copying or removing a sheet of a workbook with a signed VBA project makes the signature invalid.
-- Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
-- Workbooks with record types outside MS-XLS refuse edits that move records.
-- Removed text and pictures can stay in the file until `document.compact()`. What the workbook still holds remains: stored pivot table data until the table is refreshed, the change history of a shared workbook, values kept for links to other workbooks, and the contents of embedded files. In an Excel 5.0/95 workbook only the container is cleaned.
-- Data validation and conditional format formulas refer to other sheets only through a defined name. MS-XLS does not allow direct references, and Excel removes such a rule without a message when it saves the file. Add-in and VBA functions, and reference operators such as unions, are refused in rules too. A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
+- Sheets with a list of a SharePoint server cannot be copied and such lists cannot be changed: there was no server to make a file with and to check the copy. Lists fed by an XML map cannot be changed either. A filter by icon is refused with `filter-not-supported` when the icons start at the result of a formula, or when a rule above them stops the others.
+- Query tables do not fetch rows: `refreshQueryTable` takes them from the caller. Excel moves the cells below when a query returns more rows; this package refuses with `query-overlaps-cells` or, with `overwrite`, writes over them.
+- Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides stay with a string that keeps its text and are dropped with another text; `setPhonetic` sets them.
+- A record type outside MS-XLS could hold a position in the file. Edits that move records are refused with `unsupported-pointer-record` when one of its values could be such a position; removing, moving and copying sheets are refused with any such record.
+- Removed text and pictures can stay in the file until `document.compact()`. What the workbook still holds remains: stored pivot table data until the table is refreshed, and the contents of embedded files. The change history of a shared workbook and the values kept for links to other workbooks go with the options `changeHistory` and `externalValues`. In an Excel 5.0/95 workbook only the container is cleaned.
 - Pivot tables can be created, changed, refreshed and removed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which gives those settings up. As in Excel, a table cannot have both groups and calculated items (`pivot-field-is-grouped`). A table with calculated items whose fields have subtotals of another function than the automatic one is preserved but not rebuilt.
 - Captions of date groups follow English (United States) settings, such as `1-Jan` and `1/1/2020 - 1/30/2020`. Excel renames them by its own date settings when it refreshes the table, and lists renamed items last. Excel 16 cannot open a `.xls` file again that it saved after refreshing a table with date groups; this also happens to tables made in Excel.
 - A pivot table on an external query or another workbook can be laid out again from the data stored with it, but not refreshed or created: this package opens no other files and makes no connections.
-- VBA is preserved but not part of the workbook model; `readVbaProject` and `createVbaProject` read and write it.
 - Charts: pictures and controls inside a chart are named in `chart.unsupported` and preserved. As in Excel, bubble, surface and 3-D charts cannot be combined with other types, and the names and data of the series of a pivot chart belong to its pivot table. The plot area of a chart that Excel has not saved yet is estimated, so Excel can move shapes drawn in such a chart by a few points.
-- As in Excel, connectors cannot be attached to groups, only to their members. Only ActiveX controls of Microsoft Forms can be added and changed; other controls only moved, copied and removed, because each writes its state in a form of its own. The path of a link to a part of a file cannot be changed, because the name of the part belongs to the old file. The preview of an embedded or linked object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. Picture and shape sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
+- ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. The preview of an embedded or linked object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
 - `createXls` starts from the standard palette.
+- Sheet protection only binds this package with `enforceProtection`. Sorting and filtering through `setCells` count as changes of cells.
+
+### Same as in Excel
+
+- Formulas are stored without structured references, because the format has no token for them. `setFormula` accepts `Table1[Price]` and stores the cells it means, as Excel does in a `.xls` file. Formulas do not go beyond 65,536 rows and 256 columns.
+- Data validation and conditional format formulas refer to other sheets only through a defined name. MS-XLS does not allow direct references, and Excel removes such a rule without a message when it saves the file. Excel also refuses unions, intersections, `A1:INDEX(…)` and array constants there.
+- A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
+- Lists have no merged cells, do not overlap and need a data row. A list for a query needs a database as its source.
+- Excel 16 does not open Excel 2, 3 and 4 files under its default File Block settings; it opens them after `upgradeToBiff8()`.
+- Connectors cannot be attached to groups, only to their members.
+- GIF and TIFF pictures are stored as PNG, because XLS has no type for GIF and Excel converts both.
+- An Excel 5.0/95 file has 16,384 rows, 255 characters in a cell, one code page and 56 colours, and no merged cells, conditional formats, data validation, hyperlinks or tables.
+- Many passwords open the same protected sheet: the file holds only a hash of 16 bits.
 
 ## PowerPoint (PPT)
 
-- Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused unless the caller opts in with `ooxmlMirror: 'discard'` or `shape.discardOoxmlMirror()`, which drops the copy and with it anything only OOXML can express.
+- Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused by default. `ooxmlMirror: 'update'` edits both copies, and `'discard'` drops the copy and with it anything only OOXML can express. With `'update'` these edits are still refused: another shape type or adjustment, ungrouping a group that is kept as a copy, new or merged table cells, a partly transparent pattern, and animations that have a copy. The fallback picture of such a shape stays as it was, so programs that ignore the copy show the old look.
+- Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. `shape.ooxmlCopy` says what they are and gives the package; the package is not modelled or drawn.
 - An edit is an incremental save, so replaced or deleted content, pictures included, stays in the file until `document.compact()`.
 - Replacing text that holds a field or a whole hyperlink or bookmark range needs `removeAnchors: true`.
-- New gradients are linear or rectangular. PowerPoint 16 draws binary pattern fills correctly but lists them as textures.
-- Connectors can be attached to every preset shape, but arcs, circular arrows, curved ribbons and a few other shapes with changed adjustments need a position, because their connection sites are not known then.
-- Embedded objects can be listed, extracted, replaced, added and duplicated, but only charts get a new preview picture. Only ActiveX controls of Microsoft Forms can be added and changed; other controls only moved and duplicated, because each writes its state in a form of its own. Embedded sound is WAV only, and movies can only be linked, because the format has no embedded form for them.
-- PPT has no slide sections, and PowerPoint 365 does not store its newer comments in it. Arcs in a freeform outline are read as curves; the connection sites of such an outline are not known.
-- Tables whose cells overlap in both directions are read as groups, as PowerPoint does. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
-- Shapes inside a group cannot be animated or start an effect: PowerPoint drops such effects. Named motion paths resemble PowerPoint's curves but are not identical to them.
-- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
+- Embedded objects can be listed, extracted, replaced, added and duplicated, but only charts get a new preview picture. Controls of other libraries than Microsoft Forms can be added and changed only with state bytes that such a control wrote, because each writes them in a form of its own.
+- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
-- `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
+- `salvagePptText` is read-only and best-effort. Its `record-scan` mode includes slides from superseded saves; `superseded` marks them where the file still tells.
 
 ### PPT export
 
-- **Picture formats** are `png`, `jpg`, `emf`, `wmf` and `dib`. GIF, TIFF and SVG sources must be converted by the caller first.
+- **Picture formats** are `png`, `jpg`, `emf`, `wmf`, `dib`, `gif` and `tif`. As in PowerPoint, GIF and TIFF pictures are stored as PNG. SVG sources, and TIFF files with floating-point or Lab colours or with several JPEG strips, must be converted by the caller first.
 - **Media**: embedded sound is written as a playable WAV. The model has no video record, so video and non-WAV audio should be passed as their poster picture.
 - **Encryption** uses RC4 CryptoAPI, the only scheme the PPT format has.
 - **Modern-only content**: charts, SmartArt, ink and 3D models have no binary record of their own. Callers write a preview picture and can attach the element's OOXML as a `metroBlob` so PowerPoint 2007+ reopens it as the native object. Charts can also be added to the finished file as Excel objects with `slide.addChart`.
+
+### Same as in PowerPoint
+
+Checked with PowerPoint 16.
+
+- Embedded sound is WAV only, and movies can only be linked. When PowerPoint saves embedded MP3, M4A or MP4 media as PPT, only a picture is left.
+- Sections and comments of PowerPoint 365 are lost when it saves a PPT file. The older comments, which this package reads and writes, stay.
+- A shape inside a group cannot be animated or start an effect. When PowerPoint saves a PPT file, it drops effects on such shapes, and effects that they start move to the main order.
+- A table whose cells overlap in both directions is an ordinary group. The name of a table style exists only in the OOXML copy.
+- Arcs in a freeform outline are drawn, but PowerPoint turns them into curves when it saves. `shape.path` gives curves and `shape.pathWithArcs` the arcs.
+- A gradient of the kind `title` is drawn as a rectangular one. Round gradients have no binary form.
+- Pattern fills are drawn correctly but listed as textures.
 
 ## Visio (VSD)
 
@@ -131,10 +159,24 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## VBA projects
 
-- Only module source is read and written. The performance cache before MODULEOFFSET and the `__SRP_*` streams are never decoded; a regenerated project uses a version-independent `_VBA_PROJECT` stream, so the host recompiles from source on open.
-- Designer storages (UserForms) and other unknown streams are preserved byte for byte, not modeled. Use `renameVbaModule` and `removeVbaModule` to rename or drop a designer together with its storage; editing `name` alone is refused on write.
-- Password-protected or locked projects are reported, not unlocked; their CMG, DPB and GC values are written back unchanged.
-- Text in code pages the runtime's `TextDecoder` lacks is decoded as Windows-1252 with a diagnostic. Source that the project code page cannot represent is refused when writing. GB18030 (54936) is written with its four-byte sequences, supplementary characters included.
-- A Description or HelpFile containing a double quote or line break cannot be written to the PROJECT stream; it is kept in the dir stream and left out of PROJECT.
-- `createVbaProject` defaults mirror projects saved by Excel, Word, PowerPoint and Visio 16 (Visio: a `ThisDocument` module on the Visio document base, stdole and Office references, no PROJECTCOMPATVERSION). Visio names a project it creates after the file; `createVbaProject` uses `VBAProject`, which Visio keeps.
-- Real-Office acceptance: Excel, Word and PowerPoint load a written project and run a macro through COM. Visio loads it (modules, code and references check out), but a file opened through automation shows Visio's macro security notice, which has no per-session override, so running a macro is checked only interactively (`scripts/vba-host-acceptance.ps1 -VisioRunMacro`).
+See [VBA projects](./formats/vba.md) for what can be read and changed.
+
+- Macros are text. This package does not compile, check or run them, and does not change code that mentions a renamed module or control.
+- Controls of other libraries on a form, such as RefEdit, keep their settings, but only their place, name and other settings that the form stores can be read and changed. They stay in the frame or page they are in, because each writes its state in a form of its own.
+- A new event procedure for a control on a sheet, slide or page has not been checked in Office. The hidden `Attribute VB_Control` line that Office writes for such controls is kept, but not added for new ones.
+- Digital signatures are read, not verified and not made. They are read where the specification puts them in Excel, PowerPoint and Word files; no signed sample from Office was available to compare with. No specification says where a Visio drawing keeps one, so its `signatures` is always empty.
+- Text in the Korean Johab code page (1361) is decoded as Windows-1252 with a diagnostic, and only text that fits Windows-1252 can be written in it.
+- The macros of Excel 5.0/95 workbooks, which have another format, and of Visio 5 and 6 drawings are not read.
+- `readVbaUserForm` keeps its original scope, single forms without frames, pages or pictures; `readVbaForm` reads all of them.
+- Office checks: Excel, Word, PowerPoint and Visio 16 opened projects and forms written here, and their object model reported the expected modules, references, controls and values. How a form looks on screen was not compared. Excel, Word and PowerPoint also ran a macro of a written project. Visio shows its macro security notice for a file opened through automation, so a macro was run there only by hand (`scripts/vba-host-acceptance.ps1 -VisioRunMacro`).
+
+### Same as in Office
+
+- The compiled code in front of the source and the `__SRP_*` streams are not decoded. They are undocumented, MS-OVBA requires readers to ignore them and writers to leave them out (2.2.6, 2.3.4.1, 2.3.4.3), and Office compiles the source again when it opens a project without them. A changed project is written that way.
+- A changed project loses its digital signature, because it fits only the code that was signed. Office removes it as well.
+- Without the password, a project that is locked for viewing cannot be read or changed through the `vba` property, and no function finds out, removes or gets around a password. The lower-level `readVbaProject` still returns the source, because the format does not encrypt it. Passwords have at most 31 characters: Excel cuts a longer one.
+- Source, module names, the description and the title of a form can only have characters of the project's code page; Office turns others into question marks, and this package refuses them. Texts of controls can have any character.
+- A description or help file name with a line break is written to the dir stream only. Office writes it to the PROJECT stream too, and Excel and Word then report an invalid key when they open the file.
+- PowerPoint names the module of a slide after the slide and gives a renamed one its old name back, so it cannot be renamed. Only slides with controls have one. Excel 4 macro sheets and dialog sheets have no module.
+- Office rounds the height of a list box to whole lines and lays out the pages of a MultiPage by the height of their tabs when it opens a form, so it can show other values than were written.
+- Visio names a project it creates after the file; `create` and `createVbaProject` use `VBAProject`, which Visio keeps.

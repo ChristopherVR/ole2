@@ -78,7 +78,7 @@ Each value is available as stored (`direct`) and with master and document defaul
 Coordinates are master units, 576 per inch (eight per point).
 
 - `bounds` uses the shape's own coordinate space; `absoluteBounds` and `absoluteRotation` are slide coordinates, also inside groups. Both bounds are writable, as are `rotation`, `flipHorizontal` and `flipVertical`.
-- `fill`, `line`, `setFill` and `setLine` cover visibility, colour, opacity, width, dash and arrowheads. `setFill` also takes a `gradient` (linear or rectangular, 2 to 100 stops), one of PowerPoint's 48 `pattern` names, or a `picture`, stretched or tiled.
+- `fill`, `line`, `setFill` and `setLine` cover visibility, colour, opacity, width, dash and arrowheads. `setFill` also takes a `gradient` (linear, rectangular, along the outline with `shape: 'shape'`, or `title`, which PowerPoint 16 draws as rectangular; 2 to 100 stops), one of PowerPoint's 48 `pattern` names, or a `picture`, stretched or tiled.
 - `name`, `description` (alternative text) and `adjustments` are writable.
 - `zOrder`, `bringToFront()` and `sendToBack()` restack a shape within its slide or group.
 - `shape.delete()` also removes connector rules and outline text that belong to the shape.
@@ -114,15 +114,30 @@ slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: {
 ```
 
 - `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, BMP, EMF, placeable WMF) and `slide.addConnector`.
-- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, with arcs as curves, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. Outlines with arcs or computed points read as undefined.
+- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, with arcs as curves, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. `shape.pathWithArcs` gives the arcs as `arc` commands instead: `{ type: 'arc', x, y, radiusX, radiusY, startAngle, sweepAngle }` with the centre, and degrees that grow clockwise from the right. `addFreeform` and `setPath` take the same command. A line joins an arc to the outline before it. PowerPoint draws stored arcs, and turns them into curves when it saves.
 - `slide.addWordArt` takes a style from `pptWordArtStyles()`; `shape.wordArt` and `shape.setWordArt(change)` cover text, style, font, size, bold, italic, alignment and letter spacing. WordArt of PowerPoint 2007 and later is ordinary text with effects and is not listed here.
-- `shape.connectionSites` lists where connectors can be attached, in the order of the `site` numbers. On most shapes they count counterclockwise from the top. They follow the adjustments of the shape; a few adjusted shapes, such as arcs, need a position instead.
+- `shape.connectionSites` lists where connectors can be attached, in the order of the `site` numbers. On most shapes they count counterclockwise from the top. They follow the adjustments of the shape, and the points of a freeform.
 - `slide.group(shapes, name)` and `group.ungroup()` keep every member where it is on the slide.
 - `shape.crop` and `shape.setCrop(change)` give the fraction of the image cut from each side.
 
 ### OOXML copies
 
-PowerPoint 2007 and later can store an OOXML copy next to a shape's binary records (`shape.mirrored`). PowerPoint 16 falls back to the binary records when the copy is gone. By default such shapes refuse edits. With `ooxmlMirror: 'discard'`, or after `shape.discardOoxmlMirror()`, the copy of the edited shape is removed; effects that only OOXML can express are lost with it.
+PowerPoint 2007 and later can store an OOXML copy next to a shape's binary records (`shape.mirrored`). PowerPoint 16 falls back to the binary records when the copy is gone. The `ooxmlMirror` option says what an edit of such a shape does:
+
+- `'refuse'`, the default, refuses it.
+- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, fill, line, links, picture and crop, the text styles of masters, and in tables also the text, fill, borders and sizes of cells. What the copy cannot follow is still refused: another shape type or adjustment, ungrouping, new or merged table cells, animations that have a copy, a pattern that is partly transparent.
+- `'discard'`, or `shape.discardOoxmlMirror()`, removes the copy of the edited shape. Effects that only OOXML can express are lost with it.
+
+```ts
+const deck = parsePpt(pptBytes, { ooxmlMirror: 'update' });
+const shape = deck.slides[0].shapes[0];
+shape.setFill({ color: { rgb: '00AA00' } }); // the glow stays
+shape.ooxmlCopy?.kind; // 'shape'
+```
+
+A shape with such effects is often only a picture, or a group of a picture and a text box, in its binary records. With `'update'`, `fill`, `line` and `text` of that shape are read from the copy, and edits change the copy; the picture stays as it was, so programs that ignore the copy show the old look. Inside a group, such a shape cannot be turned onto its side.
+
+`shape.ooxmlCopy` works under every policy. It gives the kind (`shape`, `connector`, `picture`, `group`, `table`, `smartArt`, `chart` and others), the names of the parts, and the bytes of the package, which is a ZIP file.
 
 ## Slides, masters and pictures
 
@@ -162,7 +177,7 @@ slide.moveAnimation(3, 2);
 
 - `slide.transition` and `slide.setTransition(change)` cover the 97-2003 transition effects with direction, speed and automatic advance; `slide.hidden` skips the slide in a show. Newer effects are stored by PowerPoint as their nearest old one.
 - `setTransition({ sound: { data, name, loop } })` adds a WAV sound, `sound: 'stop'` ends the one that is playing and `sound: null` removes either. `slide.transitionSound` returns the stored sound.
-- `slide.animations` lists effects in playing order. `pptAnimationEffects` names the effects that can be added: every entrance, exit, emphasis and motion path preset of PowerPoint, with their directions. Colour effects take `color`, and `customPath` takes a `path` of `M`, `L` and `C` commands in fractions of the slide, ended by `Z` or `E`. The named paths are drawn by this package; they resemble PowerPoint's own but are not the same curves.
+- `slide.animations` lists effects in playing order. `pptAnimationEffects` names the effects that can be added: every entrance, exit, emphasis and motion path preset of PowerPoint, with their directions. Colour effects take `color`, and `customPath` takes a `path` of `M`, `L` and `C` commands in fractions of the slide, ended by `Z` or `E`. The named paths are the ones that PowerPoint 16 writes.
 - `onClickOf` starts an effect by a click on that shape instead of in the main order. PowerPoint does not animate shapes inside a group, so neither the animated shape nor the one that starts it can be a group member; use the group.
 - `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
 
@@ -203,8 +218,8 @@ document.addSlide();
 - `object.replace(data, { name, preview })` needs a file of the same kind. PowerPoint shows the preview picture until someone opens the object, so pass a new `preview` when the look changes. `shape.replacePicture(data)` changes the preview alone.
 - `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
 - `slide.addObject({ path, preview, bounds })` links to a file instead. `object.path` reads and changes where a linked object, sound or movie points; a link to part of a file, such as a cell range, cannot be moved. With `autoUpdate: true` PowerPoint refreshes the picture when it opens the presentation, and may resize the shape.
-- `slide.addControl({ type: 'checkBox', caption: 'Done', checked: true, bounds })` adds an ActiveX control of Microsoft Forms; `pptControlTypes()` lists the types. `object.control` reads what a control holds (caption, text, state, limits, colours, `font`, `textAlign`, `picture`, `mouseIcon`) and `object.setControl(change)` changes it; `null` removes a font or picture. PNG files become bitmaps, as controls have no PNG pictures. Other kinds of control can only be moved, copied and deleted. When PowerPoint saves a file with new controls it adds a macro project and may add a digit to their names.
-- An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. It can be moved or deleted after dropping the copy, but its data is not exposed.
+- `slide.addControl({ type: 'checkBox', caption: 'Done', checked: true, bounds })` adds an ActiveX control of Microsoft Forms; `pptControlTypes()` lists the types. `object.control` reads what a control holds (caption, text, state, limits, colours, `font`, `textAlign`, `picture`, `mouseIcon`) and `object.setControl(change)` changes it; `null` removes a font or picture. PNG files become bitmaps, as controls have no PNG pictures. A control of another library is added with `classId`, `progId`, `state` and `preview`, where `state` holds the bytes that such a control wrote; `object.controlState` reads the class and streams of any control, and `object.setControlState(state)` replaces them. When PowerPoint saves a file with new controls it adds a macro project and may add a digit to their names.
+- An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. `shape.ooxmlCopy` says what it is and gives its package. With `ooxmlMirror: 'update'` it can be moved, resized, named and deleted; its content is not modelled or drawn.
 
 ## Charts
 
@@ -246,7 +261,7 @@ board.addChart({
 
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
-- Pictures of charts are simplified until the chart is opened. VBA is preserved but not modelled.
+- Pictures of charts are simplified until the chart is opened. Macros and their forms are in `presentation.vba`: see [VBA projects](./vba.md).
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 

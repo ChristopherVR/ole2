@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { createPpt, parsePpt } from '../src/index.js';
 import { salvagePptText } from '../src/legacy-ppt-text-salvage.js';
 import { readPptSlideTexts, PptTextError } from '../src/legacy-ppt-text.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from '../src/ole2-stream-edit.js';
@@ -49,6 +50,27 @@ describe('salvagePptText', () => {
 		expect(result.diagnostics.at(-1)).toMatch(/superseded/);
 		const flat = result.slides.flat();
 		for (const text of active(load()).flat()) expect(flat).toContain(text);
+	});
+
+	it('marks slides that a later save replaced or deleted', () => {
+		const hideHistory = (bytes: Uint8Array, types: readonly number[]) =>
+			editStream(bytes, 'PowerPoint Document', (stream, view) => {
+				for (const type of types) for (const at of topLevel(stream, type)) view.setUint16(at + 2, 0x6969, true);
+			});
+		const document = createPpt();
+		for (const text of ['First', 'Second', 'Third']) document.addSlide().addTextBox({ bounds: { x: 0, y: 0, width: 900, height: 300 }, text });
+		const saved = parsePpt((document.compact(), document.serialize()));
+		saved.slides[1]!.shapes[0]!.text = 'Changed';
+		const again = parsePpt(saved.serialize());
+		again.slides[2]!.delete();
+		const bytes = again.serialize();
+		const { mode, slides, superseded } = salvagePptText(hideHistory(bytes, [RT.UserEditAtom]));
+		expect(mode).toBe('record-scan');
+		expect(superseded).toHaveLength(slides.length);
+		expect(slides.map((texts, i) => [texts.join(), superseded![i]])).toEqual([['First', false], ['Second', true], ['Third', true], ['Changed', false]]);
+		const blind = salvagePptText(hideHistory(bytes, [RT.UserEditAtom, RT.PersistDirectoryAtom]));
+		expect(new Set(blind.superseded)).toEqual(new Set([undefined]));
+		expect(salvagePptText(bytes)).not.toHaveProperty('superseded');
 	});
 
 	it('refuses encrypted documents rather than emitting ciphertext', () => {

@@ -243,6 +243,42 @@ describe('PPT form controls', () => {
 		expect(contents()).toBe(disabled);
 		expect(disabled).toContain('0000000000000000ffffffff');
 	});
+	it('adds, reads and changes controls of other libraries from their state', () => {
+		const document = createPpt();
+		const slide = document.addSlide();
+		const preview = encodePng(2, 2, new Uint8Array(16));
+		const player = { classId: '{6BF52A52-394A-11D3-B153-00C04F79FAA6}', progId: 'WMPlayer.OCX.7', preview, bounds };
+		slide.addControl({ ...player, name: 'Player', typeName: 'Windows Media Player', state: Uint8Array.of(1, 2, 3) });
+		slide.addControl({ ...player, state: { f: Uint8Array.of(1), o: new Uint8Array() } });
+		const saved = reopen(document);
+		const [first, second] = saved.slides[0]!.objects;
+		expect(first).toMatchObject({ kind: 'control', progId: 'WMPlayer.OCX.7', typeName: 'Windows Media Player', control: undefined });
+		expect(first!.shape.name).toBe('Player');
+		expect(first!.controlState).toEqual({ classId: player.classId, streams: { Contents: Uint8Array.of(1, 2, 3) } });
+		expect(second!.typeName).toBe('WMPlayer.OCX.7');
+		first!.setControlState(Uint8Array.of(9));
+		second!.setControlState({ F: Uint8Array.of(7), extra: Uint8Array.of(8) }, { preview });
+		const again = reopen(saved).slides[0]!.objects;
+		expect(again.map((object) => object.controlState!.streams)).toEqual([{ Contents: Uint8Array.of(9) }, { f: Uint8Array.of(7), o: new Uint8Array(), extra: Uint8Array.of(8) }]);
+		const state = Uint8Array.of(1);
+		for (const [change, reason] of [
+			[{ classId: 'x' }, /Class identifier/],
+			[{ progId: '1 bad' }, /Program identifier/],
+			[{ progId: 'Forms.TextBox.1' }, /Use a control type/],
+			[{ classId: '{8BD21D10-EC42-11CE-9E0D-00AA006002F3}' }, /Use a control type/],
+			[{ typeName: '' }, /Type name/],
+			[{ preview: undefined as never }, /preview/],
+			[{ state: {} }, /1 to 64 streams/],
+			[{ state: { 'a/b': state } }, /Stream name/],
+			[{ state: { '\u0001CompObj': state } }, /written by the library/],
+			[{ state: { a: state, A: state } }, /given twice/],
+			[{ state: { a: 'x' as never } }, /must be bytes/],
+		] as const)
+			expectRefusal(document, () => slide.addControl({ ...player, state, ...change }), reason);
+		slide.addControl({ type: 'textBox', bounds });
+		expect(slide.objects[2]!.controlState!.classId).toBe('{8BD21D10-EC42-11CE-9E0D-00AA006002F3}');
+		expectRefusal(document, () => slide.objects[2]!.setControlState(state), /Use setControl/);
+	});
 	it('refuses what a control cannot hold', () => {
 		const document = native();
 		const slide = document.slides[0]!;

@@ -1,5 +1,5 @@
 /** Handles for the form controls and OLE objects of a worksheet. */
-import { insertActiveX, readActiveX, setActiveX, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXType } from './legacy-excel-activex.js';
+import { insertActiveX, insertCustomActiveX, readActiveX, readActiveXState, setActiveX, setActiveXState, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXState, type XlsActiveXType, type XlsCustomActiveXInput } from './legacy-excel-activex.js';
 import type { XlsAnchor, XlsBounds } from './legacy-excel-anchor.js';
 import {
 	insertControl,
@@ -26,7 +26,7 @@ import { boundsOf, detach, recordsOf, streamOf, type XlsNewObjectInput } from '.
 import type { ShapeTarget } from './legacy-excel-chart-grid.js';
 import { cellText, inChart, targetOf, type XlsChartPlacementInput } from './xls-shapes.js';
 
-export type { XlsActiveXControl, XlsActiveXInput, XlsActiveXType } from './legacy-excel-activex.js';
+export type { XlsActiveXControl, XlsActiveXInput, XlsActiveXState, XlsActiveXType, XlsCustomActiveXInput } from './legacy-excel-activex.js';
 export type { XlsControlInput, XlsNewControlKind } from './legacy-excel-control-edit.js';
 export type { XlsOleObjectInput } from './legacy-excel-ole-edit.js';
 export type XlsNewControlInput = XlsControlInput & XlsNewObjectInput;
@@ -34,8 +34,9 @@ export type XlsNewControlInput = XlsControlInput & XlsNewObjectInput;
 export type XlsNewChartControlInput = XlsControlInput & XlsChartPlacementInput & { left: number; top: number };
 export type XlsNewOleObjectInput = XlsOleObjectInput & XlsNewObjectInput;
 /** Another file, name, link or preview picture for an object. */
-export type XlsOleObjectPatch = Partial<Pick<XlsOleObjectInput, 'data' | 'fileName' | 'preview' | 'path' | 'autoUpdate' | 'range'>>;
+export type XlsOleObjectPatch = Partial<Pick<XlsOleObjectInput, 'data' | 'fileName' | 'preview' | 'path' | 'part' | 'autoUpdate' | 'range'>>;
 export type XlsNewActiveXInput = XlsActiveXInput & XlsNewObjectInput;
+export type XlsNewCustomActiveXInput = XlsCustomActiveXInput & XlsNewObjectInput;
 /** The file inside an embedded object: `zip` is an OOXML file, `compound` a binary Office file or another application's storage. */
 export type XlsOleObjectFile = PptObjectFile;
 
@@ -144,7 +145,15 @@ export class XlsOleObjectNode {
 		const data = kind === 'activeX' ? this.file?.data : undefined;
 		return data && readActiveX(progId, data);
 	}
-	/** Changes the settings of such a control, its linked cell or list range. The linked cell gets the new value. */
+	/** Class and state of an ActiveX control of any library, as the control wrote them; undefined when they are missing. */
+	get activeXState(): XlsActiveXState | undefined {
+		const { kind, storage } = this.snapshot;
+		const data = kind !== 'activeX' ? undefined : storage ? this.#document.storages().read(storage) : this.file?.data;
+		return data && readActiveXState(this.#shape().shape, data);
+	}
+	/** Replaces the state of such a control, in the form of its own library. The picture stays; `replace` with a `preview` changes it. */
+	setActiveXState(state: Uint8Array): void { const own = new Uint8Array(state); this.#edit((editor, tab) => setActiveXState(editor, tab, this.id, own)); }
+	/** Changes the settings of a control of Microsoft Forms, its linked cell or list range. The linked cell gets the new value. */
 	setControl(input: XlsActiveXInput): void {
 		void this.snapshot;
 		const own = structuredClone(input), tab = this.#sheet.index;
@@ -209,6 +218,13 @@ export function addActiveXNode(document: XlsDocument, sheet: XlsSheetNode, type:
 	const own = structuredClone(input), tab = sheet.index;
 	let id = 0;
 	editWithCells(document, tab, 'oleObjects', (editor, cells) => { id = insertActiveX(editor, tab, type, own, cells); }, undefined,
+		(next) => next.oleObjects.some((item) => item.id === id && item.kind === 'activeX'));
+	return new XlsOleObjectNode(document, sheet, id);
+}
+export function addCustomActiveXNode(document: XlsDocument, sheet: XlsSheetNode, input: XlsNewCustomActiveXInput): XlsOleObjectNode {
+	const own = structuredClone(input), tab = sheet.index;
+	let id = 0;
+	document.editRules(tab, 'oleObjects', (editor) => { id = insertCustomActiveX(editor, tab, own); },
 		(next) => next.oleObjects.some((item) => item.id === id && item.kind === 'activeX'));
 	return new XlsOleObjectNode(document, sheet, id);
 }

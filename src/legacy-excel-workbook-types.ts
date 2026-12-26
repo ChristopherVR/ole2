@@ -10,6 +10,7 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { XlsSheetProtection } from './legacy-excel-protection.js';
 import type { XlsShapeGradient } from './legacy-excel-shape-read.js';
 import type { PptPatternName } from './ppt/edit/fill-effects.js';
 import type { PptLineDash } from './ppt/edit/shape-format.js';
@@ -18,6 +19,9 @@ import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
 import type { XlsControl } from './legacy-excel-control-read.js';
 import type { XlsList } from './legacy-excel-list-record.js';
+import type { XlsPhonetic } from './legacy-excel-phonetic.js';
+import type { XlsQueryTable } from './legacy-excel-query-codec.js';
+import type { XlsSheetFilter } from './legacy-excel-sheet-filter.js';
 import type { XlsOleObject } from './legacy-excel-ole-read.js';
 import type { XlsShape } from './legacy-excel-shape-read.js';
 
@@ -39,6 +43,9 @@ export interface XlsError {
 
 /** A cell value: number (dates are serial numbers), text, boolean, error or empty. */
 export type XlsCellValue = number | string | boolean | XlsError | null;
+
+export type { XlsPhonetic, XlsPhoneticAlignment, XlsPhoneticRun, XlsPhoneticType } from './legacy-excel-phonetic.js';
+export type { XlsQuerySource, XlsQueryTable, XlsTextDelimiters } from './legacy-excel-query-codec.js';
 
 /** An inclusive cell range. */
 export interface XlsRange {
@@ -66,6 +73,8 @@ export interface XlsCell {
 	sharedFormula?: boolean;
 	/** Formatting runs of a rich string: `font` applies from character `start` on. */
 	richText?: XlsTextRun[];
+	/** Guides over the characters of the text. */
+	phonetic?: XlsPhonetic;
 }
 
 /** A formatting run; characters before the first run use the cell's font. */
@@ -503,13 +512,20 @@ export interface XlsSheet {
 	/** Embedded and linked objects and ActiveX controls, in drawing order. */
 	oleObjects: XlsOleObject[];
 	tabColor?: XlsColor;
-	protection?: { passwordHash?: string };
+	/** Protection of the sheet; absent when it is not protected. */
+	protection?: XlsSheetProtection;
 	/** Definitions of the sheet's pivot tables, when there are any. */
 	pivotTables?: XlsPivotTable[];
 	/** Lists of the sheet, when there are any. */
 	lists?: XlsList[];
+	/** Cells that show their phonetic guides. */
+	phoneticRanges?: XlsRange[];
+	/** The filter of the sheet itself; lists have their own. */
+	autoFilter?: XlsSheetFilter;
 	/** Names of the sheet's query tables, when there are any. */
 	queryTables?: string[];
+	/** The same query tables with their sources and cells. */
+	queries?: XlsQueryTable[];
 	/** Content this reader saw but does not model (charts, pictures, conditional formats, ...). */
 	unsupported: string[];
 }
@@ -722,8 +738,8 @@ export interface XlsCalculationSettings {
 }
 
 export interface XlsWorkbook {
-	/** 8 for Excel 97-2003, 5 for Excel 5.0/95. */
-	biffVersion: 8 | 5;
+	/** 8 for Excel 97-2003, 5 for Excel 5.0/95, and 4, 3 or 2 for the Excel of that number. */
+	biffVersion: 8 | 5 | 4 | 3 | 2;
 	/** Dates count from 1904-01-01 (`DATEMODE`). */
 	date1904: boolean;
 	sheets: XlsSheet[];
@@ -749,7 +765,7 @@ export interface XlsWorkbook {
 
 export type XlsReadErrorCode = 'encrypted' | 'unsupported-version' | 'corrupt';
 
-/** Thrown by `readXlsWorkbook` for encrypted, pre-BIFF8 or unreadable input. */
+/** Thrown by `readXlsWorkbook` for encrypted, unknown or unreadable input. */
 export class XlsReadError extends Error {
 	readonly code: XlsReadErrorCode;
 	constructor(code: XlsReadErrorCode, message: string) {
