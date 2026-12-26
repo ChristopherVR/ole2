@@ -377,6 +377,13 @@ describe('settings of VSD versions 5 and 6', () => {
 		expect(streams.some(({ path }) => path[0] === 'Other')).toBe(false);
 	});
 
+	it('names custom XML that the container writer refuses', () => {
+		const { nodes, options } = listCompoundFile(PLAN6);
+		const file = Buffer.from(buildCompoundFile([...nodes, { path: ['MsoDataStore'] }, { path: ['MsoDataStore', 'AAAA'] }], options));
+		file.write('\u00df', file.indexOf(Buffer.from('AAAA', 'utf16le')) + 6, 'utf16le');
+		expect(upgradeVsd(new Uint8Array(file)).lost).toEqual(['custom XML', 'the VBA project']);
+	});
+
 	it('takes over data of programs', () => {
 		const data = NATIVE.blocks.find(({ type }) => type === 0xd1)!.bytes.slice(4);
 		const place = readVsdDrawing(VERSION6, true).blocks.find(({ type }) => type === 0x43)!.index;

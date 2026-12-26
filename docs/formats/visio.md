@@ -107,13 +107,13 @@ Edits keep unknown records, block order and other CFB streams.
 
 ## Versions 5 and 6
 
-`doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is.
+`doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is. Only `compact()` works: it clears bytes that nothing uses.
 
-- Everything above can be read except `hyperlinks`, `comments` and containers, which throw `version-5` or `version-6`: no sample drawing holds a hyperlink or a comment, and containers came with Visio 2010.
+- Everything above can be read except `comments`, containers and, in version 5, `hyperlinks`, which throw `version-5` or `version-6`: no sample drawing holds a comment, none of version 5 a hyperlink, and containers came with Visio 2010.
 - A few rows of masters in version 5 hold a value without the formula behind it; such a row has no `formula`.
 - Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
 
-`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project` or `printer settings`. A picture that is a metafile or an object becomes an empty frame.
+`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project`. Pictures with their cropping, embedded objects, hyperlinks, printer settings, events of add-ons, open stencils and custom XML come across. Visio 16 opens the stencils that it finds, prints with the default printer when the stored one is missing, and drops custom XML when it saves. A picture or object that cannot be read becomes an empty frame.
 
 ```ts
 const upgrade = upgradeVsd(oldBytes);
