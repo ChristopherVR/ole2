@@ -38,6 +38,7 @@ import {
 } from './vsd-records.js';
 import { ownVsdRows } from './vsd-rows.js';
 import { editVsdSheets, refreshVsdCells, settleVsdCells, type VsdPageSheets } from './vsd-shape-edit.js';
+import { deleteVsdShapeOrGuide } from './vsd-shape-lifecycle.js';
 import { findVsdMaster, vsdInstanceRoot, type VsdSheet } from './vsd-sheet.js';
 import { VsdPageChunks, vsdRecordAddress, vsdShapeTree } from './vsd-structure.js';
 
@@ -402,9 +403,17 @@ export function refreshVsdInstances(
 	const deleted = new Set(old.shapes.map(({ id }) => id).filter((id) => !known.has(id)));
 	for (const { id: pageId } of start.drawing.pages) {
 		const previous = before.pages.find((page) => page.id === pageId)!;
-		const shapes = instancesOf(before, previous).filter((item) => item.masterId === masterId);
+		const all = instancesOf(before, previous).filter((item) => item.masterId === masterId);
+		const gone = all.filter(({ master }) => deleted.has(master.shape.id));
+		// Visio leaves an empty group where the whole instance goes; that is not made here.
+		if (gone.some(({ shape }) => vsdInstanceRoot(shape) === shape.id)) throw new VsdError('master-shape-in-use');
+		for (const { shape } of gone) {
+			const { shapes: left } = new VsdEdit(current).page(pageId);
+			// A group takes its members with it.
+			if (left.some(({ id }) => id === shape.id)) current = deleteVsdShapeOrGuide(current, pageId, shape.id);
+		}
+		const shapes = all.filter((item) => !gone.includes(item));
 		if (!shapes.length) continue;
-		if (shapes.some(({ master }) => deleted.has(master.shape.id))) throw new VsdError('master-shape-in-use');
 		current = dropCachedPaths(current, pageId, shapes);
 		current = editVsdSheets(current, pageId, (sheets) => {
 			const place = (id: number): string =>

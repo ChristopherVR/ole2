@@ -7,6 +7,7 @@
  *
  * @module doc-compact
  */
+import { unusedNames } from './doc-compact-names.js';
 import { fibSize, hasAutoText, swapDocuments } from './doc-autotext.js';
 import { assertKnownTables, isDiscardable } from './doc-edit-cp.js';
 import { DrawingEditor, DRAWINGS } from './doc-edit-drawing.js';
@@ -201,16 +202,28 @@ interface Part {
 	readonly block: EditBlock;
 }
 
+export interface DocCompactOptions {
+	/**
+	 * Also drop the styles and fonts that nothing uses, the names of authors who have no comment or tracked
+	 * change left, and the list of who saved the document where. Default false, because a style that no
+	 * text has yet may still be wanted.
+	 */
+	readonly dropUnused?: boolean;
+}
+
 /** The document rebuilt from what it uses. */
-export function compactDocument(src: EditSource): EditOutcome {
+export function compactDocument(src: EditSource, { dropUnused = false }: DocCompactOptions = {}): EditOutcome {
 	const sources = [src, ...(hasAutoText(src) ? [openEditSource(swapDocuments(src.bytes))] : [])];
 	const records = new DataRecords(src.ctx.data);
 	const storages = new Set<string>();
 	const size = fibSize(viewOf(src.ctx.word), 0);
 	const page = Math.ceil(size / PAGE) * PAGE;
-	const parts: Part[] = sources.map((own, i) => {
+	const read = sources.map((own) => {
 		assertKnownTables(own.ctx);
-		const { text, runs, paragraphs } = readAll(own);
+		return { src: own, block: readAll(own) };
+	});
+	const names = dropUnused ? unusedNames(read) : [];
+	const parts: Part[] = read.map(({ src: own, block: { text, runs, paragraphs } }, i) => {
 		let cp = 0;
 		return {
 			src: own, fib: i * page,
@@ -264,6 +277,8 @@ export function compactDocument(src: EditSource): EditOutcome {
 		v.setUint32(24, stored[n]!.pieces[0]!.piece.fc, true);
 		v.setUint32(28, stored[n]!.fcEnd, true);
 		const content = (index: number): Uint8Array => {
+			const cut = names[n]?.get(index);
+			if (cut) return cut;
 			if (index === CLX) {
 				let cp = 0;
 				return buildClxBytes(stored[n]!.pieces.map(({ piece, length }) => ({ ...piece, cpStart: cp, cpEnd: (cp += length) })), prcs[n]!.bytes);

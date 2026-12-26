@@ -56,7 +56,8 @@ describe('embedded and linked files in publications', () => {
 		expect(file!.object).toMatchObject({ kind: 'embedded', progId: 'Package', file: { type: 'file', name: 'hello.txt', data: text('hello') } });
 		expect(file!.picture!.data).toEqual(png);
 		expect(link!.object).toEqual({ kind: 'linked', path: 'C:\\Files\\list.txt' });
-		expect(link!.picture).toBeUndefined();
+		// Without a preview of its own the link is shown by an icon.
+		expect(link!.picture!.format).toBe('emf');
 
 		embedded.replaceObjectFile(text('changed'), { fileName: 'new.txt' });
 		page.shapes[1]!.setObjectPath('C:\\Files\\other.txt');

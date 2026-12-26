@@ -1,8 +1,9 @@
 /** Evaluates ShapeSheet formulas the way Visio 16 does.
  *
  * The rules, including the odd ones, were taken from a few thousand formulas that Visio
- * calculated; `test/vsd-formula.test.ts` replays them. A formula whose result depends on fonts, a
- * theme, the computer's regional settings or an approximation of Visio's is refused. */
+ * calculated; `test/vsd-formula.test.ts` replays them. Results that depend on fonts or the settings
+ * of the system need `vsdFormulaSettings`; those that depend on a theme or on an approximation of
+ * Visio's are refused. */
 import { hslOf, rgbOf, scaleLightness, shiftHsl, type VsdRgb } from './vsd-formula-color.js';
 import {
 	datePartsOf,
@@ -16,6 +17,10 @@ import {
 import { formatVsdEscape, formatVsdPicture, vsdFieldPicture } from './vsd-formula-picture.js';
 import { VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import type { VsdFormulaNode, VsdSheetReference } from './vsd-formula-text.js';
+import { isUnknownVsdCurrency } from './vsd-formula-currency.js';
+import { vsdFormulaSettings } from './vsd-formula-settings.js';
+import { VSD_OBJECT_SECTION, VSD_TEXT } from './vsd-formula.js';
+import type { VsdPath } from './vsd-path.js';
 import {
 	failValue,
 	fullTurn,
@@ -29,6 +34,7 @@ import {
 	UNIT_DEGREES,
 	UNIT_DRAWING,
 	UNIT_FEET_INCHES,
+	UNIT_INCH_FRACTION,
 	UNIT_NUMBER,
 	UNIT_PERCENT,
 	UNIT_RADIANS,
@@ -76,6 +82,24 @@ export interface VsdFormulaContext {
 	toParent?(x: number, y: number): readonly [number, number];
 	/** Days since 30 December 1899, for `NOW`. */
 	now?(): number;
+	/** The path that a `Path` cell stands for: null for a cell that is none, undefined for a path that
+	 * cannot be followed. */
+	path?(node: CellNode): VsdPath | null | undefined;
+	/** Size in inches of a sheet's text with its margins; undefined when nobody can measure it. */
+	measure?(sheet: VsdSheetReference | undefined, width: number | undefined): { width: number; height: number } | undefined;
+	/** Result of a sheet's text as a formula; undefined when it is none. */
+	evaluateText?(sheet: VsdSheetReference | undefined): VsdFormulaValue | undefined;
+	/** Upright box around the formula's own shape and its pin, in coordinates of the parent. */
+	bounds?(): VsdBounds | undefined;
+}
+
+export interface VsdBounds {
+	readonly left: number;
+	readonly right: number;
+	readonly bottom: number;
+	readonly top: number;
+	readonly pinX: number;
+	readonly pinY: number;
 }
 
 const TOLERANCE = 1e-9;
@@ -177,34 +201,36 @@ const plain = (value: number): VsdNumberValue => vsdNumber(value);
 const fail = (code: number): never => {
 	throw new VsdFormulaFailure(code);
 };
-/** Visio rounds acres and hectares by the side of a square of that size, which gives no useful area. */
-function refuseArea(value: VsdNumberValue): void {
-	if (VSD_AREA_UNITS.has(value.unit)) unsupported('unsupported-formula-unit');
-}
-/** For `-(1 p 6.5)` Visio's `INT` gives `-0 p 6`: it drops the whole picas. */
-function refuseNegativePair(value: VsdNumberValue): void {
-	if (value.value < 0 && VSD_UNIT_PAIRS.has(value.unit)) unsupported('unsupported-formula-unit');
+/** Round a number as it is shown, the way Visio does. It rounds acres and hectares right, and then
+ * multiplies by the side of a square of that size, which gives a value thousands of times too small.
+ * Of a pair of units it rounds only the smaller one, and adds that to the larger one even below zero:
+ * for `-(1 p 6.5)` `INT` gives `-0 p 6`. */
+function roundShown(value: VsdNumberValue, round: (shown: number) => number): VsdNumberValue {
+	const pair = VSD_UNIT_PAIRS.get(value.unit);
+	const amount = value.value;
+	if (pair) {
+		const [whole, part] = [VSD_UNITS.get(pair.whole)!.size, VSD_UNITS.get(pair.part)!.size];
+		const ratio = Math.abs(amount) / whole;
+		const count = Math.trunc(ratio);
+		// Every pair has twelve of the smaller unit.
+		return kept(value, Math.sign(amount) * count * whole + round((ratio - count) * 12) * part);
+	}
+	const area = VSD_AREA_UNITS.get(value.unit);
+	if (area) return kept(value, round(amount / area) * Math.sqrt(area));
+	const size = shownSize(value);
+	return kept(value, round(amount / size) * size);
 }
 /** Numbers without a unit keep none; true, false, colours and money become numbers. */
 const kept = (from: VsdNumberValue, value: number): VsdNumberValue => vsdNumber(value, from.unit, from.power);
 
 function rounded(value: VsdNumberValue, digits: VsdNumberValue, round: (value: number) => number): VsdNumberValue {
-	refuseArea(value);
-	refuseNegativePair(value);
-	const size = shownSize(value);
 	const scale = 10 ** Math.trunc(digits.value);
-	const shown = value.value / size;
-	// How Visio rounds a half depends on the last bits of its own conversion to the smaller unit.
-	if (value.unit !== UNIT_FEET_INCHES && VSD_UNIT_PAIRS.has(value.unit)) {
-		const rest = (Math.abs(shown) * scale) % 1;
-		if (Math.abs(rest - 0.5) < 1e-9) return unsupported('unsupported-formula-unit');
-	}
-	return kept(value, (Math.sign(shown) * round(Math.abs(shown) * scale) * size) / scale);
+	return roundShown(value, (shown) => (Math.sign(shown) * round(Math.abs(shown) * scale)) / scale);
 }
 
 function multiple(value: VsdNumberValue, step: VsdNumberValue | undefined, up: boolean): VsdNumberValue {
-	refuseArea(value);
-	const size = VSD_UNIT_PAIRS.has(value.unit) ? VSD_UNITS.get(value.unit)!.size : shownSize(value);
+	const area = VSD_AREA_UNITS.get(value.unit);
+	const size = area ?? (VSD_UNIT_PAIRS.has(value.unit) ? VSD_UNITS.get(value.unit)!.size : shownSize(value));
 	const shown = value.value / size;
 	const by = step?.value ?? (Math.sign(shown) || 1);
 	if (by === 0 || shown === 0) return kept(value, 0);
@@ -301,14 +327,11 @@ function choose(evaluator: Evaluator, items: readonly VsdFormulaNode[], most: bo
 
 const lengthOf = ({ x, y }: Extract<VsdFormulaValue, { kind: 'point' }>): VsdNumberValue =>
 	vsdNumber(Math.sqrt(x.value ** 2 + y.value ** 2), UNIT_DRAWING);
-const whole = (value: VsdNumberValue, round: (value: number) => number): VsdNumberValue => {
-	refuseArea(value);
-	refuseNegativePair(value);
-	const size = shownSize(value);
-	const shown = value.value / size;
-	const near = Math.round(shown);
-	return kept(value, (Math.abs(shown - near) < TOLERANCE ? near : round(shown)) * size);
-};
+const whole = (value: VsdNumberValue, round: (value: number) => number): VsdNumberValue =>
+	roundShown(value, (shown) => {
+		const near = Math.round(shown);
+		return Math.abs(shown - near) < TOLERANCE ? near : round(shown);
+	});
 
 function find(text: string, inside: string, from: number, ignoreCase: boolean): number {
 	return ignoreCase
@@ -344,10 +367,42 @@ function crossing(lines: readonly VsdNumberValue[]): { readonly x: number; reado
 	return { x: x1 + along * cos1, y: y1 + along * sin1 };
 }
 
+const isText = ({ address }: CellNode): boolean =>
+	address.section === VSD_OBJECT_SECTION && address.row === VSD_TEXT.row && address.cell === VSD_TEXT.cell;
+
+/** A function of a path and numbers, of which the one at `segment` names a part of the path. */
+const onPath =
+	(run: (path: VsdPath, values: readonly (number | undefined)[]) => VsdFormulaValue, segment?: number, counts = false): Call =>
+	(evaluator, [node, ...rest]) => {
+		const { context } = evaluator;
+		if (!context.path) return unsupported();
+		const values = evaluator.numbers(rest).map(({ value }) => value);
+		const path = node?.kind === 'cell' ? context.path(node) : null;
+		if (path === null) return fail(VSD_FORMULA_ERRORS.reference);
+		if (!path) return unsupported();
+		if (segment !== undefined) {
+			const number = Math.trunc(values[segment] ?? 0);
+			if (number && path.segmentLength(number) === undefined) return fail(VSD_FORMULA_ERRORS.reference);
+			values[segment] = number;
+		}
+		if (path.bent && !counts) return unsupported();
+		if (path.endless && !counts) return fail(VSD_FORMULA_ERRORS.notAvailable);
+		return run(path, values);
+	};
+
+/** A side of the box around the shape, or a distance in it; other numbers give 0. */
+const onBounds =
+	(run: (bounds: VsdBounds) => readonly number[]): Call =>
+	(evaluator, items) => {
+		const which = Math.trunc(numberOf(evaluator.values(items)[0]!).value);
+		return plain(run(evaluator.context.bounds?.() ?? unsupported())[which] ?? 0);
+	};
+
 const FUNCTIONS: Readonly<Record<string, Call>> = {
 	ABS: numeric((a) => kept(a!, Math.abs(a!.value))),
 	ACOS: unary((a) => (Math.abs(a) > 1 ? fail(VSD_FORMULA_ERRORS.number) : Math.acos(a)), UNIT_ANGLE),
 	ANG360: numeric((a) => vsdNumber(fullTurn(a!.value), kindOf(a!) === 'angle' ? a!.unit : UNIT_ANGLE)),
+	ANGLEALONGPATH: onPath((path, [travel, segment]) => angle(path.angle(travel ?? 0, segment)), 1),
 	ANGLETOLOC: (evaluator, items) => evaluator.moveAngle(items, true),
 	ANGLETOPAR: (evaluator, items) => evaluator.moveAngle(items, false),
 	ARG: (evaluator, items) => (items[1] ? evaluator.run(items[1]) : plain(0)),
@@ -382,6 +437,17 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		}
 		return kept(value, best ?? value.value);
 	},
+	BOUNDINGBOXDIST: onBounds(({ left, right, bottom, top, pinX, pinY }) => [
+		right - left,
+		top - bottom,
+		pinX - left,
+		right - pinX,
+		top - pinY,
+		pinY - bottom,
+		pinX - (left + right) / 2,
+		pinY - (bottom + top) / 2,
+	]),
+	BOUNDINGBOXRECT: onBounds(({ left, right, bottom, top }) => [left, right, top, bottom]),
 	CEILING: (evaluator, items) => evaluator.step(items, true),
 	CHAR: numeric((a) => {
 		const code = Math.trunc(a!.value);
@@ -394,11 +460,13 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	COSH: unary(Math.cosh),
 	CREATOR: property('author'),
 	CY: (evaluator, items) => {
+		const [amount, named] = evaluator.values(items);
 		// Without a code the currency is that of the computer.
-		if (items.length < 2) return unsupported('locale-dependent-formula');
-		const [amount, code] = evaluator.values(items);
+		const own = vsdFormulaSettings().locale?.currency?.code;
+		const code = named ? textOfValue(named).toUpperCase() : (own ?? unsupported('locale-dependent-formula'));
+		if (isUnknownVsdCurrency(code)) return failValue();
 		const value = Math.round(numberOf(amount!).value * 10_000 * (1 + Number.EPSILON)) / 10_000;
-		return { kind: 'currency', value, code: textOfValue(code!).toUpperCase() };
+		return { kind: 'currency', value, code };
 	},
 	DATE: numeric((y, m, d) => {
 		const year = fullYear(Math.trunc(y!.value));
@@ -536,6 +604,8 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	MSOTINT: (evaluator, items) => evaluator.lightness(items, true),
 	NA: () => fail(VSD_FORMULA_ERRORS.notAvailable),
 	NAME: fact(({ name }) => name),
+	NEARESTPOINTONPATH: onPath((path, [x = 0, y = 0]) =>
+		plain(path.nearest({ x, y }))),
 	NOT: (evaluator, items) => vsdBoolean(!truthOf(evaluator.run(items[0]!))),
 	NOW: (evaluator) => vsdNumber(evaluator.context.now?.() ?? unsupported(), UNIT_DATE),
 	PAGECOUNT: fact(({ pageCount }) => pageCount),
@@ -549,10 +619,16 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		const [x, y] = toParent(value.x.value, value.y.value);
 		return { kind: 'point', x: vsdNumber(x, value.x.unit), y: vsdNumber(y, value.y.unit) };
 	},
+	PATHLENGTH: onPath((path, [segment]) => plain(segment ? path.segmentLength(segment)! : path.length), 0),
+	PATHSEGMENT: onPath((path, [travel]) => plain(path.segmentAt(travel ?? 0))),
 	PI: () => plain(VSD_PI),
 	PNT: numeric((x, y) => ({ kind: 'point', x: x!, y: y! })),
 	PNTX: (evaluator, items) => evaluator.coordinate(items[0]!, 'x'),
 	PNTY: (evaluator, items) => evaluator.coordinate(items[0]!, 'y'),
+	POINTALONGPATH: onPath((path, [travel, offset, segment]) => {
+		const { x, y } = path.point(travel ?? 0, offset, segment);
+		return { kind: 'point', x: vsdNumber(x, UNIT_DRAWING), y: vsdNumber(y, UNIT_DRAWING) };
+	}, 2),
 	POW: numeric((a, b) => power(a!, b!)),
 	RAD: numeric((a) => {
 		const turned = kindOf(a!) === 'angle' ? a!.value : a!.value * (VSD_PI / 180);
@@ -596,17 +672,38 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	SAT: (evaluator, items) => plain(hslOf(evaluator.color(items[0]!))[1]),
 	SATDIFF: (evaluator, items) => evaluator.colorDifference(items, 1),
 	SECOND: datePart('second'),
+	SEGMENTCOUNT: onPath((path) => plain(path.count), undefined, true),
 	SETATREF: (evaluator, items) => (items.length === 1 && items[0]!.kind === 'cell' ? evaluator.run(items[0]!) : unsupported()),
 	SETATREFEVAL: (evaluator, items) => evaluator.run(items[0]!),
 	SETATREFEXPR: (evaluator, items) => (items[0] ? evaluator.run(items[0]) : plain(0)),
 	SHADE: (evaluator, items) => evaluator.shift(items, 0, -1),
+	/** Any pattern of the drawing's own has this number. */
+	USE: (evaluator, items) => {
+		evaluator.values(items);
+		return plain(254);
+	},
+	/** The caller's own value while the first argument is 1. */
+	USERUI: (evaluator, items) => {
+		const [state, standard, own] = evaluator.values(items);
+		return Math.trunc(numberOf(state!).value) === 1 ? own! : standard!;
+	},
+	TEXTHEIGHT: (evaluator, items) => evaluator.measure(items).height,
+	TEXTWIDTH: (evaluator, items) => evaluator.measure(items).width,
+	EVALTEXT: (evaluator, items) => {
+		const [node] = items;
+		if (node?.kind !== 'cell' || !isText(node)) {
+			evaluator.values(items);
+			return plain(0);
+		}
+		const run = evaluator.context.evaluateText ?? unsupported();
+		return run(node.sheet) ?? plain(0);
+	},
 	SHAPETEXT: (evaluator, items) => {
 		const [node] = items;
 		if (node?.kind !== 'cell' || items.length > 1) return unsupported();
 		return vsdText(evaluator.context.facts?.(node.sheet).text ?? unsupported());
 	},
 	SIGN: numeric((a, tolerance) => {
-		refuseArea(a!);
 		const near = tolerance?.value ?? TOLERANCE;
 		const value = Math.abs(a!.value) <= near ? 0 : Math.sign(a!.value);
 		return vsdNumber(value, tolerance ? mainUnit(a!, tolerance) : a!.unit);
@@ -710,13 +807,26 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 		}
 		return output;
 	}
+	const { locale } = vsdFormulaSettings();
 	const amount = numberOf(value);
 	const kind = kindOf(amount);
 	let output: string | undefined;
-	if (kind === 'date' && numbered) return unsupported('unsupported-formula-picture');
-	if (kind === 'date' || (!numbered && /^[dMyhHms]/.test(picture))) {
+	if ((kind === 'date' || value.kind === 'currency') && (numbered || /^@[+-]?$/.test(picture))) {
+		if (!locale) return unsupported('unsupported-formula-picture');
+		const text = textOfValue(value);
+		return picture === '@+' ? text.toUpperCase() : picture === '@-' ? text.toLowerCase() : text;
+	}
+	if (value.kind === 'currency') {
+		// The unit of an amount is its currency; a dollar sign in the picture is left out.
+		const own = locale?.currency;
+		if (/[uU]/.test(picture) && !own) return unsupported('locale-dependent-formula');
+		const unit = own && value.code === own.code ? own.symbol : value.code;
+		picture = picture.replace(/"[^"]*"|\$|[uU]/g, (part) =>
+			part === '$' ? '' : part[0] === '"' ? part : `"${part === 'u' ? unit.toLowerCase() : unit.toUpperCase()}"`);
+	}
+	if (kind === 'date' || (!numbered && /^[dMyhHmsCcT]/.test(picture))) {
 		if (amount.value < 0) return failValue();
-		output = formatDate(amount.value, picture);
+		output = formatDate(amount.value, picture, locale);
 	} else if (kind === 'duration') output = formatDuration(amount.value, picture);
 	else if (numbered) output = formatVsdEscape(amount, Number(numbered[1]));
 	else output = formatVsdPicture(amount, picture);
@@ -784,6 +894,15 @@ class Evaluator {
 		const magnitude = (value: VsdFormulaValue): VsdNumberValue =>
 			value.kind === 'point' && operator !== '^' ? lengthOf(value) : numberOf(value);
 		return arithmetic(operator, magnitude(a), magnitude(b));
+	}
+
+	/** Size of a sheet's text in lines that are as long as the second argument allows. */
+	measure([node, limit]: readonly VsdFormulaNode[]): Record<'width' | 'height', VsdNumberValue> {
+		const { measure } = this.context;
+		if (!measure || node?.kind !== 'cell' || !isText(node)) return unsupported();
+		const most = limit && numberOf(this.values([limit])[0]!).value;
+		const size = measure(node.sheet, most) ?? unsupported();
+		return { width: vsdNumber(size.width, UNIT_INCH_FRACTION), height: vsdNumber(size.height, UNIT_INCH_FRACTION) };
 	}
 
 	/** A value, or the error in its place. */

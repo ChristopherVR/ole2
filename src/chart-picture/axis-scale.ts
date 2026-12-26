@@ -6,8 +6,18 @@
 
 import type { XlsChartAxis } from '../legacy-excel-chart-read.js';
 
-/** Round limits and a step for a scale that covers `low` to `high`. */
-export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, room: number, percent = false): { min: number; max: number; step: number } {
+/** Most steps of an axis whose limits are automatic. */
+const MOST_STEPS = 10;
+export interface ScaleRoom {
+	/** Length of the axis, and the least distance between two of its labels. */
+	room: number;
+	spacing: number;
+	/** Shares of a whole end at 100%, and 3-D charts at a step that their data reach. */
+	exact?: boolean;
+}
+
+/** The limits and the step Excel chooses for data from `low` to `high`, with those that are set. */
+export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, { room, spacing, exact = false }: ScaleRoom): { min: number; max: number; step: number } {
 	let bottom = Math.min(low, high);
 	let top = Math.max(low, high);
 	if (!Number.isFinite(bottom) || !Number.isFinite(top)) [bottom, top] = [0, 1];
@@ -17,23 +27,24 @@ export function niceScale(low: number, high: number, axis: XlsChartAxis | undefi
 		const max = axis.max && axis.max > min ? axis.max : Math.max(min * 10, power(Math.max(top, 1), Math.ceil));
 		return { min, max, step: 10 };
 	}
-	// Bars start at zero unless all values are close together.
-	if (bottom > 0 && top - bottom > top / 6) bottom = 0;
-	if (top < 0 && top - bottom > -bottom / 6) top = 0;
-	if (bottom === top) {
-		if (top > 0) bottom = 0;
-		else if (top < 0) top = 0;
-		else top = 1;
-	}
-	const [first, last] = [axis?.min ?? bottom, axis?.max ?? top];
+	if (bottom === top && top === 0) top = 1;
+	// The axis starts at zero unless all values are close together, and then half their spread before them.
+	const close = top !== bottom && (top - bottom) / Math.max(Math.abs(top), Math.abs(bottom)) <= 1 / 6;
+	const spread = top - bottom;
+	const pad = exact ? 0 : 0.05;
+	let [first, last] = [bottom - spread * pad, top + spread * pad];
+	if (bottom >= 0) [first, last] = close ? [bottom - spread / 2, last] : [0, top + top * pad];
+	else if (top <= 0) [first, last] = close ? [first, top + spread / 2] : [bottom + bottom * pad, 0];
+	[first, last] = [axis?.min ?? first, axis?.max ?? last];
 	const span = Math.max(Math.abs(last - first), Number.MIN_VALUE * 1e10);
-	const raw = span / Math.max(2, Math.min(10, Math.floor(room / 24)));
-	const power = 10 ** Math.floor(Math.log10(raw));
-	const step = axis?.majorUnit ?? ([1, 2, 5, 10].find((factor) => factor * power >= raw * 0.999) ?? 10) * power;
-	// Shares of a whole end at 100%.
-	const pad = percent ? 0 : (last - first) * 0.05;
-	const min = axis?.min ?? (first === 0 ? 0 : Math.floor((first - (first < 0 ? pad : 0)) / step) * step);
-	const max = axis?.max ?? (last === 0 ? 0 : Math.ceil((last + pad) / step - 1e-9) * step);
+	const most = Math.max(first < 0 && last > 0 ? 2 : 1, Math.min(MOST_STEPS, Math.floor(room / spacing)));
+	const down = (step: number): number => axis?.min ?? Math.floor(first / step + 1e-9) * step;
+	const up = (step: number): number => axis?.max ?? Math.ceil(last / step - 1e-9) * step;
+	let step = axis?.majorUnit;
+	for (let power = Math.floor(Math.log10(span / most)), tries = 0; !step && tries < 6; power++, tries++)
+		step = [1, 2, 5].map((factor) => factor * 10 ** power).find((size) => (up(size) - down(size)) / size <= most + 1e-6);
+	step ??= span;
+	const [min, max] = [down(step), up(step)];
 	return { min, max: max > min ? max : min + step, step };
 }
 

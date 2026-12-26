@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, parseOle2, parseXls, UnsupportedOle2EditError, type XlsBounds, type XlsChartNode, type XlsDocument } from '../src/index.js';
+import { createXls, parseOle2, parseXls, UnsupportedOle2EditError, type XlsBounds, type XlsChartInput, type XlsChartNode, type XlsDocument } from '../src/index.js';
 import { XlsDrawing, XlsDrawingGroup } from '../src/legacy-excel-drawing.js';
 import { parseXlsStream } from '../src/legacy-excel-stream-model.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
@@ -121,6 +121,40 @@ describe('XLS shapes in charts', () => {
 		chart.setLegend(null);
 		expect(plot()[2]).toBeGreaterThan(width);
 		reopen(document);
+	});
+
+	it('places it where Excel 16 did in a chart of 420 by 260 points', () => {
+		// Left, top, width and height that Excel gave the plot area, without its labels, of files made by this code.
+		const measured: [string, Partial<XlsChartInput>, number, readonly number[]][] = [
+			['column', {}, 3, [26.5, 14.5, 347.5, 204]],
+			['titled', { title: 'A title' }, 3, [26.5, 46, 347.5, 172.5]],
+			['bar', { type: 'bar' }, 3, [39.5, 6.5, 327.5, 212]],
+			['line', { type: 'line', legend: 'bottom' }, 3, [26.5, 14.5, 379.5, 185]],
+			['top', { legend: 'top', title: 'A title' }, 3, [26.5, 65, 379.5, 153.5]],
+			['left', { legend: 'left' }, 3, [58.5, 14.5, 347.5, 204]],
+			['pie', { type: 'pie', title: 'A title' }, 1, [95, 50.5, 178, 178]],
+			['ring', { type: 'doughnut' }, 1, [81.5, 21, 205.5, 205.5]],
+			['radar', { type: 'radar' }, 3, [94.5, 35, 177.5, 177.5]],
+			// With its labels, at the box from which Excel counted the shapes.
+			['solid', { options: { view3d: { rotation: 20, elevation: 15 } } as never }, 3, [6.2, 4.9, 367.8, 233.3]],
+		];
+		for (const [name, input, count, expected] of measured) {
+			const document = createXls({ sheets: ['Data'] });
+			const sheet = document.sheets[0]!;
+			const rows = [['', 'S1', 'S2', 'S3'], ...[0, 1, 2, 3].map((i) => [`Cat ${i + 1}`, 8 + i * 9, 15 + i * 9, 22 + i * 9 - (i === 3 ? 31 : 0)])];
+			sheet.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+			const series = ['B', 'C', 'D'].slice(0, count).map((col) => ({ name: { formula: `Data!$${col}$1` }, values: `Data!$${col}$2:$${col}$5`, categories: 'Data!$A$2:$A$5' }));
+			const chart = sheet.insertChart({ type: 'column', legend: 'right', ...input, series }, { row: 32, col: 0, width: 420, height: 260 });
+			chart.insertShape('rectangle', { left: 60, top: 50, width: 60, height: 30 });
+			const stream = Buffer.from(parseOle2(document.serialize()).getStream('Workbook')!);
+			const at = stream.lastIndexOf(Buffer.from([0x41, 0x10, 0x12, 0]));
+			// Excel showed the rows of these files 2 % lower.
+			const found = [414, 249, 414, 249].map((size, i) => (stream.readInt32LE(at + 6 + i * 4) / 4000) * size);
+			found.forEach((value, i) => expect(Math.abs(value - expected[i]!), `${name} ${i}: ${found}`).toBeLessThan(3));
+			// Excel goes on placing it by itself.
+			const properties = stream.lastIndexOf(Buffer.from([0x44, 0x10, 4, 0]));
+			expect(stream[properties + 4]! & 0x18).toBe(0);
+		}
 	});
 
 	it('keeps them through sheet copies, chart edits and a protected save', () => {

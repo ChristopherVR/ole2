@@ -173,7 +173,14 @@ describe('DOC text edits in every story', () => {
 		expect(shifted(116, plc([30, 60], Array<number>(10).fill(1)))!.slice(0, 2)).toStrictEqual([34, 64]);
 		// Obsolete caches are dropped, not left pointing at old positions.
 		expect(shiftCpTables(openStoryContext(withTable('rich-runs', 64, new Uint8Array(8))), [edit]).get(64)).toBeNull();
-		for (const index of [7, 10, 14, 164]) expectRefused(withTable('rich-runs', index, new Uint8Array(8)), (d) => { d.paragraphs[0]!.text = 'Growing text that needs new positions'; }, `unknown-table-${index}`);
+		const grow = (d: DocDocument) => { d.paragraphs[0]!.text = 'Growing text that needs new positions'; };
+		expectRefused(withTable('rich-runs', 10, new Uint8Array(8)), grow, 'unknown-table-10');
+		// So are pairs whose size [MS-DOC] says must be 0 and must be ignored.
+		for (const index of [7, 14]) {
+			const doc = new DocDocument(withTable('rich-runs', index, new Uint8Array(8)));
+			grow(doc);
+			expect(openStoryContext(doc.serialize()).pair(index).lcb).toBe(0);
+		}
 	});
 
 	it('folds piece modifiers into the rewritten paragraph', () => {

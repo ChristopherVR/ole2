@@ -1,63 +1,51 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-
+import { bitmapFile } from '../src/chart-picture/bitmap.js';
 import { decodeJpeg } from '../src/utils/jpeg-decoder.js';
 
-/** Pictures of 24 by 20 pixels written by Pillow 12.3, and what Pillow reads at some places. */
-const PICTURES: Readonly<Record<string, { readonly file: string; readonly pixels: readonly (readonly [number, number, string])[] }>> = {
-	baseline: {
-		file: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAUABgDAREAAhEBAxEB/8QAFwABAQEBAAAAAAAAAAAAAAAACAcJBP/EACQQAAEBBAsAAAAAAAAAAAAAAAAFBiIjoQQWGDEyZGajpeLj/8QAGgEAAQUBAAAAAAAAAAAAAAAACAQFBgcJCv/EACURAAECAwcFAAAAAAAAAAAAAAADBQQXITFhZaKj4uMCFlFjZP/aAAwDAQACEQMRAD8AihRRpqWsbzn9DwksThhyCYWj7zWJtc7KnHXbJbvUlshMT0eUap94ZrcRpRY01hxnsD52l78u4BiXP15N4YElibochetH3hRtrnZUJxpSUcbzAFE1BokpVGdcKPWW6/IgbYhSlT//2Q==',
-		pixels: [[2, 2, 'FB140A'], [12, 3, '14C827'], [3, 16, '1E29DD'], [12, 17, 'F0F0F0'], [20, 10, '9F6559'], [23, 19, 'B7BD59']],
-	},
-	progressive: {
-		file: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wgARCAAUABgDAREAAhEBAxEB/8QAFwABAQEBAAAAAAAAAAAAAAAABwYDCP/EABkBAAMBAQEAAAAAAAAAAAAAAAQGBwUICf/dAAQAAv/aAAwDAQACEAMQAAABiUTpq2H8/v/QOyaVjri//9FKXUswIqX/0iG9YnecF2//07BHH//EABoQAAICAwAAAAAAAAAAAAAAAAADBBACFBb/2gAIAQEAAQUCr//QVCN0/9HjRUI//9Kv/9NSsT//xAAfEQACAQIHAAAAAAAAAAAAAAAABBACFgNjZKGi4eL/2gAIAQMBAT8Bj//QWZL903Pyf//RtzN27FmT/9KP/9NbEqP/xAAgEQACAQEJAAAAAAAAAAAAAAAAAgMQARUWYmShouHi/9oACAECAQE/Aaf/0HnMBanh6P/RunPt2POf/9Kn/9N3tP/EABsQAAIBBQAAAAAAAAAAAAAAAAAQMTI0oaPh/9oACAEBAAY/Al//0IKMn//RvNfSD//SX//TP//EABkQAAMAAwAAAAAAAAAAAAAAAAAQITHw8f/aAAgBAQABPyFf/9DGNuD/0Ve//9Jf/9OSH//aAAwDAQACAAMAAAAQ7//Q8//R4//S8//TP//EABcRAAMBAAAAAAAAAAAAAAAAAAAQITH/2gAIAQMBAT8QX//Qxq3/0R8af//SX//Tgp//xAAXEQADAQAAAAAAAAAAAAAAAAAAEGFR/9oACAECAQE/EF//0Krf/9Eyp//SX//T0n//xAAYEAACAwAAAAAAAAAAAAAAAAAAEDHB8f/aAAgBAQABPxBf/9DATf/RKgof/9Jf/9Mb/9k=',
-		pixels: [[2, 2, 'FB140A'], [12, 3, '14C827'], [3, 16, '1E29DD'], [12, 17, 'F0F0F0'], [20, 10, '9F6559'], [23, 19, 'B7BD59']],
-	},
-	halfColour: {
-		file: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAUABgDASIAAhEBAxEB/8QAFwABAAMAAAAAAAAAAAAAAAAAAAcICf/EACQQAQABAQUJAAAAAAAAAAAAAAAFBgQWIiOhGDEyZGajpeLj/8QAFwEAAwEAAAAAAAAAAAAAAAAABQYIB//EAC0RAAADBgQCCwAAAAAAAAAAAAACEQEFBhITMQMEISIHFBUWIzNCRFGBg8HC/9oADAMBAAIRAxEAPwCFE1q2X25Lu+rSjY06w8Z9iA+YDiJzU+ey0k6pvw2qiLYzfVlwwcf3nlI+6L6tnr0K0+jSSz0pe8YVVlNZUTVFYM44mieHL0E+xNE7svQNGK/t9xrbvibsGbhU5vMCkuKfkvk/Aml2+P2+xTSJirNhwAIOxTGnuDzvOagzUf/Z',
-		pixels: [[2, 2, 'F6160A'], [12, 3, '18C626'], [3, 16, '1D29DD'], [12, 17, 'F0F0F2'], [20, 10, 'A2635A'], [23, 19, 'BBB962']],
-	},
-	grey: {
-		file: '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/wAALCAAUABgBAREA/8QAFwABAQEBAAAAAAAAAAAAAAAACAcJBP/EACQQAAEBBAsAAAAAAAAAAAAAAAAFBiIjoQQWGDEyZGajpeLj/9oACAEBAAA/AIoWsPCSxOGHI467ZLd6mlFjTWHGewYElibocgnG8wNElKozrh//2Q==',
-		pixels: [[2, 2, '585858'], [12, 3, '808080'], [3, 16, '3A3A3A'], [12, 17, 'F0F0F0'], [20, 10, '757575'], [23, 19, 'B0B0B0']],
-	},
-	ink: {
-		file: '/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwADAgIDAgIDAwMDBAMDBAUIBQUEBAUKBwcGCAwKDAwLCgsLDQ4SEA0OEQ4LCxAWEBETFBUVFQwPFxgWFBgSFBUU/8AAFAgAFAAYBEMRAE0RAFkRAEsRAP/EABsAAAICAwEAAAAAAAAAAAAAAAAJBwgEBgoF/8QAJxABAAACCQMFAAAAAAAAAAAAABlnBxYXQ2OBoabkBFNkZaKj4eL/2gAOBEMATQBZAEsAAD8AaKW+WIam5mj4EoA2uja6yJHskwdFhg1SMfKLcvEYVW/J9n2kKEFNnbfLDxIOE3dtcs/qzb1H4P0kOErNXbvKCRqNrrIueyTB0V6BV6m5rQdGDoWbsFH6NrrJWWrXQdom8P/Z',
-		pixels: [[2, 2, 'FA140A'], [12, 3, '14C828'], [3, 16, '1E28DC'], [12, 17, 'F0F0F0'], [20, 10, 'A1645A'], [23, 19, 'B8BD5A']],
-	},
-};
-const bytes = (value: string): Uint8Array => new Uint8Array(Buffer.from(value, 'base64'));
+/** Pictures of 20 by 12 pixels made with libjpeg (Pillow), and its pixels at (0, 0), (10, 6), (19, 3) and (5, 11). */
+const samples: [string, string, number[][]][] = [
+	['sequential', '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAMABQDASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAABQYA/8QAHxAAAQMDBQAAAAAAAAAAAAAAAAMEIgURIQECEjEy/8QAFgEBAQEAAAAAAAAAAAAAAAAABAUG/8QAHBEAAgICAwAAAAAAAAAAAAAAAAIBAwURBBMx/9oADAMBAAIRAxEAPwCSb0nqIo3o97RH2rZLERdq1SxElpdNnobg5J40TOyjR8mLpNqjw0iYT1QaNco+j//Z', [[0, 6, 0], [116, 126, 63], [221, 62, 56], [76, 209, 58]]],
+	['progressive with restarts', '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wgARCAAMABQDASIAAhEBAxEB/8QAFwAAAwEAAAAAAAAAAAAAAAAAAAQFA//EABUBAQEAAAAAAAAAAAAAAAAAAAME/90ABAAB/9oADAMBAAIQAxAAAAGQ1QblL//QyLoNv//EABgQAAMBAQAAAAAAAAAAAAAAAAABAgMT/9oACAEBAAEFApyP/9CcT//R4n//0plH/9OZR//UUo//xAAXEQADAQAAAAAAAAAAAAAAAAAAAQQD/9oACAEDAQE/AcKWf//QVTP/xAAXEQADAQAAAAAAAAAAAAAAAAAAARIC/9oACAECAQE/AVuj/9CT/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//9B//9F//9J//9N//9R//8QAGhABAAIDAQAAAAAAAAAAAAAAADFRARFhIf/aAAgBAQABPyHi/9Dg/9HHiH//0qj/06z/1NOH/9oADAMBAAIAAwAAABDX/9D7/8QAFhEBAQEAAAAAAAAAAAAAAAAAABEB/9oACAEDAQE/EMMf/9CF/8QAFxEBAAMAAAAAAAAAAAAAAAAAAAERMf/aAAgBAgEBPxCbT//Qq//EABcQAQEBAQAAAAAAAAAAAAAAAAARITH/2gAIAQEAAT8Q4H//0KQ//9Fn/9LGf//Twn//1IJ//9k=', [[0, 6, 0], [116, 126, 63], [221, 62, 56], [76, 209, 58]]],
+	['four inks', '/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwAQCwwODAoQDg0OEhEQExgoGhgWFhgxIyUdKDozPTw5Mzg3QEhcTkBEV0U3OFBtUVdfYmdoZz5NcXlwZHhcZWdj/8AAFAgADAAUBEMRAE0RAFkRAEsRAP/EABgAAQEBAQEAAAAAAAAAAAAAAAAGBAcF/8QAIxAAAQMBCQEBAAAAAAAAAAAAAAEDBRECBBIUFTNBUmIiQv/aAA4EQwBNAFkASwAAPwCUi+DwtB8EKy1jOgFhF8DQfBuZjsf5BU3faQaD4NlmDrZrhByaL4OiZNnqYY6yi0qCwi+Bk2epUxzDa0qgKm77SDJs9SjYujKtJ8g//9k=', [[2, 1, 0], [119, 121, 58], [227, 62, 57], [61, 218, 54]]],
+	['grey', '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//wAALCAAMABQBAREA/8QAFgABAQEAAAAAAAAAAAAAAAAABQQG/8QAHxAAAQMDBQAAAAAAAAAAAAAABAADIgURIQECEjEy/9oACAEBAAA/AMkPSeopQej3tFIbKNHyrxRmsRS4orWIpRsVnhpFf//Z', [[0, 0, 0], [116, 116, 116], [109, 109, 109], [152, 152, 152]]],
+];
+const bytes = (text: string): Uint8Array => Uint8Array.from(Buffer.from(text, 'base64'));
 
-describe('JPEG pixels', () => {
-	it.each(Object.entries(PICTURES))('reads a %s file like Pillow', (name, { file, pixels }) => {
-		const image = decodeJpeg(bytes(file))!;
-		expect([image.width, image.height, image.rgba.length]).toEqual([24, 20, 24 * 20 * 4]);
-		// Pillow smooths colour that is stored at half the size; this decoder repeats it.
-		const near = name === 'halfColour' ? 8 : 4;
-		for (const [x, y, color] of pixels) {
-			const at = (y * 24 + x) * 4;
-			[...Buffer.from(color, 'hex')].forEach((value, i) => expect(Math.abs(image.rgba[at + i]! - value)).toBeLessThanOrEqual(near));
-			expect(image.rgba[at + 3]).toBe(255);
-		}
+describe('JPEG pictures', () => {
+	it.each(samples)('decodes a %s file as libjpeg does', (_name, text, expected) => {
+		const { width, height, rgba } = decodeJpeg(bytes(text))!;
+		expect([width, height]).toEqual([20, 12]);
+		[[0, 0], [10, 6], [19, 3], [5, 11]].forEach(([x, y], i) => {
+			const at = (y! * width + x!) * 4;
+			expect(rgba[at + 3]).toBe(255);
+			expected[i]!.forEach((value, c) => expect(Math.abs(rgba[at + c]! - value), `${x},${y}`).toBeLessThanOrEqual(3));
+		});
 	});
-	it('gives nothing for damaged files and other formats', () => {
-		const file = bytes(PICTURES.baseline!.file);
-		expect(decodeJpeg(new Uint8Array(0))).toBeUndefined();
-		expect(decodeJpeg(Uint8Array.of(0x89, 0x50, 0x4e, 0x47))).toBeUndefined();
-		expect(decodeJpeg(file.subarray(0, 100))).toBeUndefined();
-		const frame = file.findIndex((byte, i) => byte === 0xff && file[i + 1] === 0xc0);
-		const huge = file.slice();
-		huge.set([0xff, 0xff, 0xff, 0xff], frame + 5);
-		expect(decodeJpeg(huge)).toBeUndefined();
-		const arithmetic = file.slice();
-		arithmetic[frame + 1] = 0xc9;
-		expect(decodeJpeg(arithmetic)).toBeUndefined();
+
+	it('keeps what a cut file still holds and refuses others', () => {
+		const file = bytes(samples[1]![1]);
+		expect(decodeJpeg(file.slice(0, file.length - 40))).toMatchObject({ width: 20, height: 12 });
+		expect(decodeJpeg(file.slice(0, 200))).toBeUndefined();
+		expect(decodeJpeg(new Uint8Array([0xff, 0xd8, 0xff]))).toBeUndefined();
+		// Lossless and arithmetic-coded frames.
+		const frame = file.findIndex((byte, i) => byte === 0xff && file[i + 1] === 0xc2);
+		for (const kind of [0xc3, 0xc9]) expect(decodeJpeg(file.map((byte, i) => (i === frame + 1 ? kind : byte)))).toBeUndefined();
+		// A size that would need gigabytes.
+		expect(decodeJpeg(file.map((byte, i) => (i >= frame + 5 && i < frame + 9 ? 0xff : byte)))).toBeUndefined();
 	});
+
 	it('never throws for changed bytes', () => {
-		const file = bytes(PICTURES.progressive!.file);
+		const file = bytes(samples[1]![1]);
 		for (let i = 2; i < file.length; i++) {
 			const changed = file.slice();
 			changed[i]! ^= 0x5a;
 			expect(() => decodeJpeg(changed)).not.toThrow();
 		}
+	});
+
+	it('becomes a bitmap of a metafile', () => {
+		const file = new Uint8Array(readFileSync(new URL('./fixtures/doc/objects-input-b.jpg', import.meta.url)));
+		expect(bitmapFile(file)).toMatchObject({ width: 80, height: 40 });
 	});
 });

@@ -128,4 +128,64 @@ describe('VSD masters', () => {
 		expect(read.page(page.id).shape(connector.id).cell('Width')).toMatchObject({ formula: 'GUARD(EndX-BeginX)', value: 3 });
 		expect(read.styles.at(-1)?.name).toBe('Connector');
 	});
+
+	describe('with instances and layers', () => {
+		const open = (): VsdDocument =>
+			new VsdDocument(new Uint8Array(readFileSync(new URL('./fixtures/vsd/native-masters.vsd', import.meta.url))));
+		const named = (doc: VsdDocument, name: string): number => doc.masters.find((item) => item.name === name)!.id;
+
+		it('deletes a shape of a master in its instances too', () => {
+			const doc = open();
+			const master = doc.master(named(doc, 'Trio'));
+			const [root, ...members] = master.shapes;
+			expect(() => root!.delete()).toThrow('master-shape-in-use');
+			const page = doc.pages[0]!;
+			const reader = page.shapes.find(({ name }) => name === 'Reader')!;
+			expect(reader.cell('Width').formula).toContain('!Width*2');
+			const before = page.shapes.length;
+			// Visio does this also where an instance has a text and a colour of its own.
+			members[1]!.delete();
+			expect(master.shapes).toHaveLength(3);
+			const saved = new VsdDocument(doc.getBytes()).pages[0]!;
+			expect(saved.shapes).toHaveLength(before - 2);
+			expect(saved.shapes.some(({ text }) => text === 'Own\n')).toBe(false);
+			expect(saved.shape(reader.id).cell('Width')).toMatchObject({ formula: '2 in', value: 2 });
+			const roots = saved.shapes.filter(({ parentId, name }) => !parentId && !['Reader', 'Before', 'After'].includes(name ?? ''));
+			expect(roots.map((shape) => shape.cell('Width').value)).toEqual([5, 3]);
+		});
+
+		it('puts a field into a text with fields that comes from the master, as Visio does', () => {
+			const doc = open();
+			const page = doc.pages[0]!;
+			const [mine, visio] = ['Before', 'After'].map((name) => page.shapes.find((shape) => shape.name === name)!);
+			mine!.insertField(0, 'PinY', 2);
+			expect(mine!.text).toBe(visio!.text);
+			expect(mine!.fields).toEqual(visio!.fields);
+			const fresh = doc.addPage({ name: 'Fresh' }).addMasterInstance(named(doc, 'Fielded'), { x: 6, y: 1 });
+			fresh.insertField(0, 'PinY', 2);
+			expect(fresh.fields.map(({ position, formula, format }) => [position, formula, format]))
+				.toEqual(visio!.fields.map(({ position, formula, format }) => [position, formula, format]));
+			// The master keeps its own.
+			expect(doc.master(named(doc, 'Fielded')).shapes[0]!.fields).toHaveLength(2);
+		});
+
+		it('puts instances on the layers of their master, by name', () => {
+			const doc = open();
+			const page = doc.pages.find(({ name }) => name === 'Layers')!;
+			const placed = page.addMasterInstance(named(doc, 'Layered'), { x: 3, y: 3 });
+			expect(placed.cell('LayerMember').formula).toBe('"2;1"');
+			expect(page.layers.map(({ name }) => name)).toEqual(['Zero', 'BETA', 'Alpha']);
+			expect(page.layers[1]!.visible).toBe(true);
+			const bare = doc.addPage({ name: 'Bare' });
+			const trio = bare.addMasterInstance(named(doc, 'Trio'), { x: 3, y: 3 });
+			expect(bare.layers.map(({ name, visible }) => [name, visible])).toEqual([['Alpha', true], ['Beta', false]]);
+			expect(bare.shapes.filter(({ parentId }) => parentId === trio.id).map((shape) => shape.layerIndexes))
+				.toEqual([[0], [1], [0]]);
+			const other = bare.addShape({ kind: 'rectangle', pinX: 8, pinY: 3, width: 1, height: 1 });
+			const third = bare.addShape({ kind: 'rectangle', pinX: 8, pinY: 6, width: 1, height: 1 });
+			const connector = bare.addConnector(other.id, third.id);
+			expect(connector.layerIndexes).toEqual([2]);
+			expect(bare.layers[2]!.name).toBe('Connector');
+		});
+	});
 });

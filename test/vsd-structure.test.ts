@@ -193,6 +193,7 @@ describe('copying and deleting VSD shapes', () => {
 	it('copies a glued connector as a loose one and frees shapes when it goes', () => {
 		const doc = open();
 		const page = doc.page(4);
+		page.setFormula('RouteStyle', '6');
 		const copy = page.shape(4).duplicate({ x: 1, y: 1 });
 		expect(copy.endpoints!.beginX).toBe(page.shape(4).endpoints!.beginX + 1);
 		expectRefusal(

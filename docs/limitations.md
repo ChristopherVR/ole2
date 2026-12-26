@@ -32,17 +32,29 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Word (DOC)
 
-- Drawing objects can stand only in the main text, headers and footers, as the format has no place for them elsewhere. Pictures are PNG, JPEG, BMP, EMF or WMF.
-- Content controls do not exist in DOC: Word 16 turns them into plain text when it saves one. The custom XML tags of Word 2003 are kept but not listed, because current versions of Word no longer read or write them.
-- `updateFields` works out fields that need no page layout. PAGE, NUMPAGES, PAGEREF, TOC and INDEX entries, word counts, linked files and questions to the reader keep their stored result, as does a REF to a table, picture or note. Paragraph numbers in a number format other than Arabic, Roman, letters, ordinals, words or a leading zero have no text (`listNumber.text`), and REF fields to them keep their result.
-- Creating or editing a chart draws its picture, with the simplifications listed for PowerPoint charts below, until Graph draws it again. Other embedded objects keep the picture they have or show an empty frame; pass one with `setPreview`. Only ActiveX controls of Microsoft Forms can be added and changed; others can only be removed, because each writes its state in a form of its own. The number of series of a chart with trendlines or a second axis cannot change.
-- As in Word, only text, character and paragraph formatting and whole table rows are recorded as tracked changes. Columns, merged cells, drawings, comments, bookmarks, styles and page setup change at once. An edit that would touch an unsettled change in a way Word cannot track is refused.
-- Word 16 keeps the look of a table style when it saves a DOC, but drops the name of the style from the table.
-- A text edit that would remove a note or comment reference (use `remove()` on the note or comment), a drawing anchor, a custom XML mark, one half of a field, or a cell, row or section mark is refused with a specific `reason`. So is text in the empty paragraph that closes a story or text box.
-- Text changes are refused when the file uses a table that MS-DOC reserves. Obsolete layout and undo caches are dropped.
-- `createDoc({ builtInStyles: true })` writes the built-in paragraph and character styles and Table Grid, not the other built-in table and list styles.
-- Adding a comment to a file set to remove personal information keeps the author until Word saves it; Word then replaces the name.
-- Each edit appends the changed paragraphs to the document stream. Earlier versions of them, including deleted text, stay in the file as unreferenced bytes until `document.compact()`. It keeps lists the document still has, such as fonts, styles and names of authors, even where no text uses them, and refuses a file with a table it cannot read.
+- `updateFields` needs its options for what is not in the file: `layout` for page numbers, tables of contents and indexes, `include` for other files, `answer` for questions. Without them such fields keep their result and `reason` says why.
+- Tables of contents and indexes are built in the main text outside tables only. Index entries sort by the rules of the most common languages; for another language, or page numbers with a chapter number, the field is skipped. Entries in notes are not collected. Without `measureText` the tab stop after a number is an estimate.
+- An included file (INCLUDETEXT) comes in as plain text. Numbers in words cover most languages of Word; about 27 others are skipped (`unsupported-language`).
+- The picture of a chart or an embedded file is drawn by this package until its program draws it again; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files).
+- The state of an ActiveX control from another library than Microsoft Forms is bytes that only its library understands: `controlState` reads them and `setControlState` and `addControl({ classId, progId, state, preview })` write what you pass.
+- `shape.remove()` and `comment.remove()` act at once while `recordChanges` is set. Deleting the text around them with `removeAnchors` is tracked. Adding, removing and resizing columns is not tracked, although Word notes a change of the table format with it.
+- Attributes of a custom XML tag are read and kept, but new ones are refused (`xml-attributes`): Word 16 does not open files that store them as MS-DOC describes. Smart tags can have attributes, with characters whose order in Windows is known; East Asian ones are refused (`unsupported-tag-text`).
+- The fonts of parts of a table style, such as the first row, can only be the 44 that Word numbers itself, among them Calibri, Arial, Times New Roman and Verdana; others are refused (`unsupported-table-part-font`).
+- A text edit that would remove a note or comment reference, a drawing anchor, a custom XML mark or one half of a field is refused with a specific `reason`, unless `replaceRange(…, { removeAnchors: true })` asks for it. Cell, row and section marks go with their row, table or `removeBreak()`.
+- Obsolete layout and undo caches, and what a file stores in tables that MS-DOC reserves, are dropped by a text change.
+- Each edit appends the changed paragraphs to the document stream. Earlier versions of them, including deleted text, stay in the file as unreferenced bytes until `document.compact()`. It keeps unused styles, fonts and names of authors unless you pass `{ dropUnused: true }`. Damaged tables are refused.
+
+### Same as in Word
+
+Checked with Word 16 unless another source is named.
+
+- Drawing objects can stand only in the main text, headers and footers. The format has tables of anchors for these alone (MS-DOC 2.5.6, PlcSpaMom and PlcSpaHdr), and Word refuses an anchor in a note, comment or text box.
+- Tracked changes cover text, formatting of characters, paragraphs, rows, cells and pages, and new drawings by their anchor. Merged and split cells, table styles, comments, bookmarks, definitions of styles and moved shapes change without a track.
+- Word keeps the look of a table style when it saves a DOC, but drops its name: the table then has the style Table Normal. This package keeps the name.
+- For fonts of table style parts outside its own list, Word stores a number that changes with the documents it has open, so the style can show another font next time.
+- Content controls do not exist in DOC: Word turns them into plain text when it saves one. Word also removes the custom XML tags of Word 2003 when it opens a file.
+- The empty paragraph that closes a story or text box takes no text. Word does not let its user reach it either.
+- A file set to remove personal information keeps the author of a new comment until Word saves it; Word then replaces the name.
 
 ## Excel (XLS)
 
@@ -65,13 +77,16 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Pivot tables can be created, changed, refreshed and removed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which gives those settings up. As in Excel, a table cannot have both groups and calculated items (`pivot-field-is-grouped`). A table with calculated items whose fields have subtotals of another function than the automatic one is preserved but not rebuilt.
 - Captions of date groups follow English (United States) settings, such as `1-Jan` and `1/1/2020 - 1/30/2020`. Excel renames them by its own date settings when it refreshes the table, and lists renamed items last. Excel 16 cannot open a `.xls` file again that it saved after refreshing a table with date groups; this also happens to tables made in Excel.
 - A pivot table on an external query or another workbook can be laid out again from the data stored with it, but not refreshed or created: this package opens no other files and makes no connections.
-- Charts: pictures and controls inside a chart are named in `chart.unsupported` and preserved. As in Excel, bubble, surface and 3-D charts cannot be combined with other types, and the names and data of the series of a pivot chart belong to its pivot table. The plot area of a chart that Excel has not saved yet is estimated, so Excel can move shapes drawn in such a chart by a few points.
-- ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. The preview of an embedded or linked object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
+- Excel moves shapes in a chart that it has not saved yet by as much as its plot area differs from the place this package expects. Over 63 charts opened in Excel 16 that was about 1 point in most. It was up to 18 points where long names of bars were wrapped, 11 in a percentage chart with a legend in the corner, and 7 in a 3-D pie chart.
+- ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
 - `createXls` starts from the standard palette.
 - Sheet protection only binds this package with `enforceProtection`. Sorting and filtering through `setCells` count as changes of cells.
 
 ### Same as in Excel
 
+- Bubble, surface and 3-D charts cannot be combined with other types: when one series gets such a type, Excel gives it to all of them.
+- The data of the series of a pivot chart belongs to its pivot table. Excel refuses new series, other values and the scatter type.
+- Embedded objects and ActiveX controls cannot stand in a chart, and form controls only on chart sheets.
 - Formulas are stored without structured references, because the format has no token for them. `setFormula` accepts `Table1[Price]` and stores the cells it means, as Excel does in a `.xls` file. Formulas do not go beyond 65,536 rows and 256 columns.
 - Data validation and conditional format formulas refer to other sheets only through a defined name. MS-XLS does not allow direct references, and Excel removes such a rule without a message when it saves the file. Excel also refuses unions, intersections, `A1:INDEX(…)` and array constants there.
 - A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
@@ -88,8 +103,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. `shape.ooxmlCopy` says what they are and gives the package; the package is not modelled or drawn.
 - An edit is an incremental save, so replaced or deleted content, pictures included, stays in the file until `document.compact()`.
 - Replacing text that holds a field or a whole hyperlink or bookmark range needs `removeAnchors: true`.
-- Embedded objects can be listed, extracted, replaced, added and duplicated, but only charts get a new preview picture. Controls of other libraries than Microsoft Forms can be added and changed only with state bytes that such a control wrote, because each writes them in a form of its own.
-- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars.
+- `object.replace` keeps the preview picture unless a new one is passed. Controls of other libraries than Microsoft Forms can be added and changed only with state bytes that such a control wrote, because each writes them in a form of its own.
+- The picture of a chart or an embedded file is drawn by this package until someone opens it; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files).
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - `salvagePptText` is read-only and best-effort. Its `record-scan` mode includes slides from superseded saves; `superseded` marks them where the file still tells.
 
@@ -104,6 +119,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 Checked with PowerPoint 16.
 
+- Microsoft Graph takes its series from whole rows or whole columns of one sheet, keeps a formula in a title as plain text, and has no custom lengths of error bars. The same holds for its charts in Word.
 - Embedded sound is WAV only, and movies can only be linked. When PowerPoint saves embedded MP3, M4A or MP4 media as PPT, only a picture is left.
 - Sections and comments of PowerPoint 365 are lost when it saves a PPT file. The older comments, which this package reads and writes, stay.
 - A shape inside a group cannot be animated or start an effect. When PowerPoint saves a PPT file, it drops effects on such shapes, and effects that they start move to the main order.
@@ -112,19 +128,44 @@ Checked with PowerPoint 16.
 - A gradient of the kind `title` is drawn as a rectangular one. Round gradients have no binary form.
 - Pattern fills are drawn correctly but listed as textures.
 
+## Pictures of charts and embedded files
+
+This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview` put a picture of your own in its place.
+
+- An embedded workbook shows its chart or the cells of its window. WordArt, unusual preset shapes and the look of conditional formats are left out of the cells. Other Office files show the picture they carry of themselves. All other files, and linked ones, which are not opened, show a plain icon with their name; Office shows the icon of the program instead.
+- Pictures of charts follow the layout of Excel 16. In 64 charts, half of the 1,480 texts were within 0.6 points of their place in Excel's own picture and 90 % within 1.6, in a picture 690 points wide. Charts that Excel 2007 or later never saved have another layout there; it is followed less closely: in 12 such charts 90 % of the texts were within 5.3 points.
+- Microsoft Graph places the parts of a chart by rules of its own, which are followed only roughly: its plot area is taller, and it breaks long names in the legend.
+- 3-D charts are drawn in perspective with plain shading, without the lights, bevels and materials of Excel 2007 and later. Shadows, glows and transparency are not drawn.
+- Chart fills with pictures other than PNG, JPEG and BMP show one colour.
+
 ## Visio (VSD)
 
-- The names of deleted pages, masters, styles, shapes and rows, and released sectors, stay in the file until `document.compact()`. A drawing whose blocks share space refuses it (`shared-or-overlapping-allocation`), and so do versions 5 and 6.
-- Editing needs binary version 11. Versions 5 and 6 are read only: Visio 16 refuses to open them under its default File Block settings and cannot save them, so an edit could not be verified. `upgradeVsd` converts them to version 11 and lists the losses: VBA projects, printer settings, settings of add-ons, open stencils, metafile pictures and embedded objects (which become empty frames), and cropping of pictures. Hyperlinks and comments in these versions are refused when read, because no sample drawing shows how they are stored. A layer without a universal name keeps none, as in Visio's own conversion; Visio shows its local name. Versions 1 to 4 are not decoded: the sample collections of libvisio and Apache POI list no file of them.
-- Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles.
-- A shape of a master cannot be deleted while an instance uses it (`master-shape-in-use`). A new `Dynamic connector` master has a plain icon, fixed values where Visio's own follows the theme, and no `Connector` layer.
-- A field cannot be inserted into a text that comes from the master and already has fields there (`inherited-text-field`); setting the shape's own text first allows it.
-- Moving a container or changing its members neither resizes it nor moves what lies in it; Visio does that only while someone edits. New containers are plain rectangles, without the headings and styles of Visio's own.
-- Version 11 has no encryption, so there is no password support for drawings.
-- Some results in acres, hectares, picas with points and ciceros with didots are refused (`unsupported-formula-unit`): rounding an area, where Visio itself gives a value thousands of times too small; `INT`, `ROUND` and `TRUNC` of a negative pair, where it drops the whole units; and rounding a pair that lies exactly on a half, which it rounds either way.
-- Formulas that depend on Visio's screen, fonts, language or program state are not calculated: `TEXTWIDTH`, `TEXTHEIGHT`, `PATHLENGTH` and the other path functions, `EVALTEXT`, `USERUI`, `USE`, and dates and currency in the format of the system. Setting one needs the caller's result, and an edit that reaches one refuses, because Visio does not recalculate stored results when it opens a drawing. Cells that came after Visio 2010 have no place in version 11 and are refused.
-- Visio computes the route of a dynamic connector and publishes no rules for it. A route is written when it falls in a range where every sampled one matched Visio: roughly, shapes that face each other for a fifth of their size with a gap of at least 0.25 inch, or gaps from about 0.5 inch. Close or overlapping shapes, curved or concave outlines, turned groups, straight lines (style 16) to groups, changed page spacing, page scales, a detour around several shapes, crossing or neighbouring connectors, and connectors with a hand-made path are refused (`glued-connector`, `obstructed-connector`) unless `connectorRouting` is `'simple'`. Ends glued to a connection point always follow.
+- The names of deleted pages, masters, styles, shapes and rows, and released sectors, stay in the file until `document.compact()`. In versions 5 and 6 it clears unused bytes and released sectors but keeps every name. It refuses a drawing in which blocks share space and names are left over (`unused-names-in-shared-blocks`) or share a table of pointers in two ways (`shared-or-overlapping-allocation`), and one with a block of an unknown kind that points to the bytes it would clear (`unresolved-pointer`).
+- Editing needs binary version 11. Versions 5 and 6 are read only: Visio 16 refuses to open them under its default File Block settings and cannot save them, so an edit could not be verified. `upgradeVsd` converts them to version 11 and lists the losses: VBA projects; linked objects and damaged pictures, which become empty frames; a print setup with unequal margins, scales or sheet counts, because no sample shows which value is which; and drawing settings of an unknown kind. Comments in both versions and hyperlinks in version 5 are refused when read, because no sample drawing shows how they are stored. Versions 1 to 4 are not decoded: no documentation or sample with a clear licence was found, and the sample collections of libvisio and Apache POI list no file of them.
+- The outer shape of a master cannot be deleted while an instance uses it (`master-shape-in-use`); Visio leaves an empty group there. Shapes inside it can.
+- A new `Dynamic connector` master behaves like Visio's own and follows the theme, but it has an icon of this library and no help entry or prompt.
+- Containers are resized and moved only by the methods for it, not by moving a member. New headings are plain, without the styles of Visio's gallery. `fitContainer` refuses a turned group that holds members without an outline.
+- Some formulas are refused: a currency amount as the result of a cell; the currency code `XXX`; a few time pictures such as `ttttt` and `g`, and times that would round up to midnight; `TEXTWIDTH` and `TEXTHEIGHT` of vertical text; path functions other than `SEGMENTCOUNT` on a polyline row; and some sums and roundings of pairs of units (`unsupported-formula-unit`). `TEXTWIDTH`, `TEXTHEIGHT` and formats of the system need `doc.formulaSettings`. An edit that reaches such a cell refuses, because Visio does not recalculate stored results when it opens a drawing.
+- Visio computes the route of a dynamic connector and publishes no rules for it. A route is written where every sample matched Visio, those that were not used to find the rule too. Refused (`glued-connector`, `obstructed-connector`) unless `connectorRouting` is `'simple'`:
+  - shapes that overlap, in other styles than right-angled, or that only just overlap;
+  - shapes so placed that two routes are nearly as good;
+  - glue to connection points other than the middles of the sides and the centre, where the route turns;
+  - several shapes in the way that leave no single free lane;
+  - lines within 0.25 inch beside another connector, two connectors from one side of a shape where one changes the route of the other, crossings within 0.1 inch of a corner or 0.5 inch of each other, and other settings for line jumps than those of a new page;
+  - moves after which Visio may also change a connector that is glued to other shapes: about half of these it leaves alone, and no rule was found;
+  - connectors with a path made by hand.
+- Moving a shape that no connector is glued to does not change connectors near it. What Visio does then was not measured.
 - Child coordinates remain local. Rendering is not verified. See [Visio native validation](./visio-com-native-validation.md).
+
+### Same as in Visio
+
+- Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles.
+- Drawings have no passwords. Visio has none either: since Visio 2003 it ignores the password of its document protection.
+- Cells that came after Visio 2010, such as those for gradients, glow and themes, have no place in version 11. Visio 16 drops them when it saves this version.
+- `USERUI` depends on the program that shows the drawing, so it is not calculated.
+- Visio also leaves containers and their members where they are when a program, not a person, moves a shape. `FitToContents` does nothing to a turned container.
+- A layer of version 5 or 6 without a universal name keeps none in Visio's own conversion too; Visio shows its local name.
+- Rounded areas are thousands of times too small, and `INT`, `ROUND` and `TRUNC` of a negative pair of units lose its whole units. These are Visio's results.
 
 ## Publisher (PUB)
 

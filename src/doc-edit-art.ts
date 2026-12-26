@@ -13,6 +13,7 @@ import { buildBlip, buildFbse, pictureUid } from './ppt/writer/blip-writer.js';
 import { record } from './ppt/writer/byte-writer.js';
 import type { WPictureData } from './ppt/writer/write-model.js';
 import { imagePixelSize } from './doc-blip.js';
+import { convertPictureForOffice } from './utils/picture-convert.js';
 
 export { record };
 
@@ -75,9 +76,10 @@ export interface PictureFile {
 	readonly height: number;
 }
 
-/** Recognise a PNG, JPEG, BMP, EMF or placeable WMF file. */
-export function pictureFile(file: unknown): PictureFile {
+/** Recognise a PNG, JPEG, BMP, EMF or placeable WMF file, or a GIF or TIFF file, which becomes a PNG as in Word. */
+export function pictureFile(given: unknown): PictureFile {
 	let data: WPictureData;
+	const file = given instanceof Uint8Array ? convertPictureForOffice(given)?.bytes ?? given : given;
 	try {
 		data = encodePicture(file as Uint8Array);
 	} catch {

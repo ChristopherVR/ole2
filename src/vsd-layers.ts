@@ -2,6 +2,7 @@
 import { storeVsdFormulaText } from './vsd-cell-edit.js';
 import { vsdChunkData } from './vsd-cells.js';
 import {
+	readVsdChunks,
 	readVsdListIds,
 	replaceVsdChunkData,
 	replaceVsdListIds,
@@ -9,8 +10,8 @@ import {
 	type VsdSplice,
 } from './vsd-chunks.js';
 import { validateVsdName, VsdEdit } from './vsd-edit.js';
-import { firstVsdString } from './vsd-format.js';
-import { VsdError } from './vsd-reader.js';
+import { firstVsdString, VsdFormats } from './vsd-format.js';
+import { readVsdDrawing, VsdError } from './vsd-reader.js';
 import {
 	changeVsdRecordLinks,
 	joinBytes,
@@ -20,7 +21,8 @@ import {
 	vsdList,
 } from './vsd-records.js';
 import { editVsdSheets, insertVsdProperty, newVsdRecord } from './vsd-shape-edit.js';
-import { VsdPageChunks } from './vsd-structure.js';
+import { findVsdMaster } from './vsd-sheet.js';
+import { VsdPageChunks, vsdShapeTree } from './vsd-structure.js';
 
 const LAYERS = 0x6f;
 const LAYER = 0xa8;
@@ -79,11 +81,11 @@ export function addVsdLayer(
 	input: Uint8Array,
 	pageId: number,
 	name: string,
+	data: Uint8Array = layerData(name, false),
 ): { bytes: Uint8Array; id: number } {
 	const { edit, chunks, list, layers } = openLayers(input, pageId);
 	checkName(chunks, layers, name);
 	if (layers.length >= MAX_LAYERS) throw new VsdError('layer-budget');
-	const data = layerData(name, false);
 	const { sheet, bytes, block } = chunks;
 	const id = list?.list ?? 0;
 	if (list) {
@@ -185,7 +187,10 @@ export function setVsdShapeLayers(
 	shapeId: number,
 	indexes: readonly number[],
 ): Uint8Array {
-	const members = [...new Set(indexes)].sort((a, b) => a - b);
+	return storeMembers(input, pageId, shapeId, [...new Set(indexes)].sort((a, b) => a - b));
+}
+
+function storeMembers(input: Uint8Array, pageId: number, shapeId: number, members: readonly number[]): Uint8Array {
 	const { chunks, layers } = openLayers(input, pageId);
 	for (const index of members) findLayer(layers, chunks.bytes, index);
 	const data = memberData(members);
@@ -201,4 +206,40 @@ export function setVsdShapeLayers(
 				: insertVsdProperty(sheet, MEMBERSHIP, data),
 		);
 	});
+}
+
+/** Put the shapes of a new master instance on the layers of the page that have the names of their
+ * layers in the master. Layers that the page does not have yet are added, as in Visio. */
+export function joinVsdMasterLayers(
+	{ bytes: input, id }: { readonly bytes: Uint8Array; readonly id: number },
+	pageId: number,
+): { bytes: Uint8Array; id: number } {
+	const drawing = readVsdDrawing(input);
+	const page = drawing.pages.find((item) => item.id === pageId)!;
+	const formats = new VsdFormats(drawing);
+	let bytes = input;
+	for (const shape of vsdShapeTree(page, id)) {
+		const sheet = findVsdMaster(drawing, shape, page.shapes);
+		const indexes = sheet ? formats.layerIndexes(sheet) : [];
+		const master = drawing.masters.find((item) => item.shapes.some(({ headerRecord }) => headerRecord === sheet?.shape.headerRecord));
+		const record = master?.sheetRecord;
+		if (!indexes.length || !record) continue;
+		const known = formats.layers(record);
+		const chunks = readVsdChunks(record.block.bytes);
+		const members = indexes.flatMap((index) => {
+			const layer = known.find((item) => item.index === index);
+			const chunk = chunks.find((item) => item.type === LAYER && item.id === index);
+			if (!layer?.name || !chunk) return [];
+			const current = readVsdDrawing(bytes);
+			const present = new VsdFormats(current)
+				.layers(current.pages.find((item) => item.id === pageId)!.sheetRecord)
+				.find(({ name }) => name.toLowerCase() === layer.name.toLowerCase());
+			if (present) return [present.index];
+			const added = addVsdLayer(bytes, pageId, layer.name, vsdChunkData(record.block.bytes, chunk));
+			bytes = added.bytes;
+			return [added.id];
+		});
+		bytes = storeMembers(bytes, pageId, shape.id, [...new Set(members)]);
+	}
+	return { bytes, id };
 }

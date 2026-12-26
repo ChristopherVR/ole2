@@ -41,9 +41,9 @@ const CONTROL = 0x57;
 /** Data of a control that saves itself in a storage, and of one that saves itself in a stream. */
 const CONTENTS = 'contents';
 const OCX_DATA = '\u0003OCXDATA';
-const OCX_NAME = '\u0003OCXNAME';
+export const OCX_NAME = '\u0003OCXNAME';
 /** fOCX and fViewObject; the picture is an enhanced metafile. */
-const INFO = Uint8Array.of(0, 0x90, 3, 0, 0xd, 0);
+export const INFO = Uint8Array.of(0, 0x90, 3, 0, 0xd, 0);
 const CLASS_SIZE = 16;
 /** Units of the shared control code for each point. */
 const UNITS = 8;
@@ -68,7 +68,6 @@ interface StoredControl {
 	at: number;
 	prefix: Uint8Array;
 	data: Uint8Array;
-	name: string | undefined;
 }
 function storedControl(document: Uint8Array, object: DocOleObject): StoredControl | undefined {
 	if (object.linked) return undefined;
@@ -81,9 +80,7 @@ function storedControl(document: Uint8Array, object: DocOleObject): StoredContro
 	const stored = own[at]?.data;
 	if (!type || !stored) return undefined;
 	const before = hexOf(stored.subarray(0, CLASS_SIZE)) === controlClass(type).clsid ? CLASS_SIZE : 0;
-	const named = own[find(OCX_NAME)]?.data;
-	const name = named && Array.from({ length: named.length >> 1 }, (_, i) => String.fromCharCode(named[i * 2]! | (named[i * 2 + 1]! << 8))).join('').replace(/\0.*$/su, '');
-	return { type, storage: { clsid: clsid ?? new Uint8Array(CLASS_SIZE), nodes: own }, at, prefix: stored.subarray(0, before), data: stored.subarray(before), name: name || undefined };
+	return { type, storage: { clsid: clsid ?? new Uint8Array(CLASS_SIZE), nodes: own }, at, prefix: stored.subarray(0, before), data: stored.subarray(before) };
 }
 
 /** State of a control of Microsoft Forms; undefined for other objects and for data of an unknown form. */
@@ -96,12 +93,19 @@ export function readDocControl(document: Uint8Array, object: DocOleObject): DocC
 		throw error;
 	}
 }
-export const controlName = (document: Uint8Array, object: DocOleObject): string | undefined => storedControl(document, object)?.name;
+/** Name by which macros know a control of any library. */
+export function controlName(document: Uint8Array, object: DocOleObject): string | undefined {
+	if (object.linked) return undefined;
+	const data = poolNodes(listCompoundFile(document).nodes, object.storageName).find((n) => n.path.length === 1 && n.path[0]!.toUpperCase() === OCX_NAME)?.data;
+	let name = '';
+	for (let i = 0; data && i + 1 < data.length; i += 2) name += String.fromCharCode(data[i]! | (data[i + 1]! << 8));
+	return name.replace(/\0.*$/su, '') || undefined;
+}
 
-const checkName = (name: unknown): string =>
+export const checkName = (name: unknown): string =>
 	typeof name === 'string' && /^\p{L}[\p{L}\p{N}_]{0,39}$/u.test(name) ? name : refuse('invalid-control-name');
 /** `CheckBox1`, `CheckBox2`: the first name no other control has. */
-function freeName(src: EditSource, prefix: string): string {
+export function freeName(src: EditSource, prefix: string): string {
 	const used = new Set(src.objects.oleObjects.map((object) => controlName(src.base, object)?.toLowerCase()));
 	let number = 1;
 	while (used.has(`${prefix}${number}`.toLowerCase())) number++;

@@ -1,3 +1,4 @@
+import { upperCfbName } from './utils/cfb-name.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import type { Ole2DirectoryEntry } from './ole2-parser-types.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
@@ -6,12 +7,12 @@ import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from './ol
 import { CfbStorage, CfbStream, type CfbEntry, type CfbEntryAccess } from './cfb-storage.js';
 import type { Ole2ModelDiagnostic } from './ole2-document.js';
 
-const key = (path: readonly string[]) => JSON.stringify(path.map(name => name.toUpperCase()));
+const key = (path: readonly string[]) => JSON.stringify(path.map(upperCfbName));
 const within = (path: readonly string[], parent: readonly string[]) => path.length >= parent.length &&
-	parent.every((name, index) => name.toUpperCase() === path[index]!.toUpperCase());
+	parent.every((name, index) => upperCfbName(name) === upperCfbName(path[index]!));
 const fail = (reason: string): never => { throw new UnsupportedOle2EditError(reason); };
 function validateName(name: string): void {
-	if (typeof name !== 'string' || !name.length || name.length > 31 || /[\x00\\/:!]/.test(name) || name.toUpperCase().length !== name.length)
+	if (typeof name !== 'string' || !name.length || name.length > 31 || /[\x00\\/:!]/.test(name))
 		fail('invalid-entry-name');
 }
 function validatePath(path: readonly string[]): void {

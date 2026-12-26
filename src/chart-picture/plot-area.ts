@@ -7,9 +7,10 @@
 
 import type { XlsChartAxis, XlsChartGroup } from '../legacy-excel-chart-read.js';
 import type { XlsLabelPosition } from '../legacy-excel-chart-parts-read.js';
-import { niceScale, Scale } from './axis-scale.js';
+import { niceScale, Scale, type ScaleRoom } from './axis-scale.js';
 import type { Point, Stroke } from './emf-canvas.js';
-import { AXIS, GRID, isPie, MAX_POINTS, numberOf, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
+import { ascent, earlierRoom, heightOf, keyWidth, labelBase, labelGap, labelRise, labelRoom, shrink, titleHeight, wrap, type TextLook } from './layout.js';
+import { HAIRLINE, isPie, MAX_POINTS, numberOf, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
 import { errorRanges, fitTrend, type TrendCurve } from './trend.js';
 
 /** Start and end of every point of a series; stacked series start where the one below ends. */
@@ -67,6 +68,17 @@ interface Frame {
 	between: boolean;
 }
 type Edge = 'left' | 'right' | 'top' | 'bottom';
+/** Text of the labels below or above a horizontal axis. */
+interface Names {
+	/** Degrees counter-clockwise. */
+	angle: 0 | 45 | 90;
+	/** Every how many categories a label is shown. */
+	every: number;
+	lines: readonly (readonly string[])[];
+}
+
+/** Length of a tick mark in points. */
+const TICK = 3.5;
 
 interface Series {
 	xs: (number | undefined)[];
@@ -79,6 +91,9 @@ class PlotArea {
 	readonly #frames: Frame[] = [];
 	readonly #extras = new Map<Drawn, Series>();
 	#box: Box;
+	/** How far labels reach to the left of the plot area. */
+	#overhang = 0;
+	readonly #names = new Map<Frame, Names>();
 
 	constructor(
 		readonly p: ChartPainter,
@@ -157,7 +172,7 @@ class PlotArea {
 				shared && !values
 					? shared.scale
 					: new Scale(
-							niceScale(...reachOf(this.#reach(secondary || axes.secondaryValue ? own : groups.map((_, i) => i).filter((i) => own.includes(i) || this.#follows(i, flat, points)))), values, flat ? box.w / 2 : box.h, percent),
+							niceScale(...reachOf(this.#reach(secondary || axes.secondaryValue ? own : groups.map((_, i) => i).filter((i) => own.includes(i) || this.#follows(i, flat, points)))), values, this.#room(values, flat ? box.w : box.h, flat, percent)),
 							values,
 						);
 			let across: Scale | undefined;
@@ -167,7 +182,7 @@ class PlotArea {
 					const { xs, trends, across: bars } = this.#extras.get(item)!;
 					return [...xs, ...trends.flatMap(({ curve }) => [curve.from, curve.to]), ...(bars ?? []).flatMap((range) => range ?? [])];
 				});
-				across = new Scale(niceScale(...reachOf(reach), category, box.w / 1.6), category);
+				across = new Scale(niceScale(...reachOf(reach), category, this.#room(category, box.w, true)), category);
 			}
 			this.#frames.push({
 				secondary,
@@ -184,6 +199,10 @@ class PlotArea {
 				between,
 			});
 		}
+	}
+	#room(axis: XlsChartAxis | undefined, length: number, level: boolean, exact = false): ScaleRoom {
+		const height = heightOf(this.p.look(axis?.labelFont));
+		return { room: Math.max(1, length - (level ? 0 : height * 1.1)), spacing: height * (level ? 2.2 : 1.1), exact };
 	}
 	/** Whether a secondary group without axes of its own uses the primary ones; its values count for their scale. */
 	#follows(index: number, flat: boolean, points: boolean): boolean {
@@ -239,7 +258,7 @@ class PlotArea {
 
 	draw(): void {
 		const { p, outer } = this;
-		const { chart, canvas } = p;
+		const { chart, canvas, frame: whole } = p;
 		this.#prepare();
 		const [main] = this.#frames;
 		if (!main) return;
@@ -251,6 +270,7 @@ class PlotArea {
 			if (edge === 'left' || edge === 'right') box.w -= room;
 			else if (edge) box.h -= room;
 		};
+		const titled = new Set<Edge>();
 		const titles: { edge: Edge; axis: XlsChartAxis }[] = [];
 		for (const { flat, secondary, category, values } of this.#frames) {
 			const upright: Edge = secondary ? 'right' : 'left';
@@ -259,32 +279,54 @@ class PlotArea {
 			if (values?.title?.text) titles.push({ edge: flat ? level : upright, axis: values });
 		}
 		const drawTitles = titles.map(({ edge, axis }) => {
-			const look = p.look(axis.titleFont, 1, true);
+			const look = p.look(axis.titleFont, true);
 			const text = axis.title!.text.replace(/\s+/g, ' ');
 			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
-			take(edge, look.size * 1.5);
+			const turned = (edge === 'left' || edge === 'right') && axis.titleRotation !== 0;
+			const wide = p.textWidth(text, look);
+			const thick = (edge === 'left' || edge === 'right') && !turned ? Math.min(outer.w * 0.3, wide) + 3 : titleHeight(look);
+			take(edge, thick);
+			titled.add(edge);
 			return (): void => {
 				const vertical = edge === 'left' || edge === 'right';
-				if (vertical) canvas.text(p.clip(text, outer.h, look), edge === 'left' ? x + look.size : x + w - look.size * 0.3, this.#box.y + this.#box.h / 2, { ...look, align: 'center', vertical });
-				else canvas.text(p.clip(text, outer.w, look), this.#box.x + this.#box.w / 2, edge === 'top' ? y + look.size : y + h - look.size * 0.2, { ...look, align: 'center' });
+				const place = axis.titlePlace;
+				if (vertical && !turned && place?.from !== 'chart') {
+					const [dx, dy] = place ? [place.x * this.#box.w, place.y * this.#box.h] : [0, 0];
+					canvas.text(p.clip(text, outer.w * 0.3, look), (edge === 'left' ? x : x + w - thick) + 1.5 + dx, this.#box.y + this.#box.h / 2 - heightOf(look) / 2 + ascent(look) + dy, look);
+					return;
+				}
+				const base = 1.5 + ascent(look);
+				const [dx, dy] = place ? [place.x * (place.of ? this.#box.w : whole.w), place.y * (place.of ? this.#box.h : whole.h)] : [0, 0];
+				const fixed = place?.from === 'chart' ? { x: whole.x + dx, y: whole.y + dy } : undefined;
+				const long = p.textWidth(p.clip(text, vertical ? outer.h : outer.w, look), look);
+				const [left, top] = vertical ? [(fixed?.x ?? (edge === 'left' ? x : x + w - thick) + dx) + base, fixed ? fixed.y + long / 2 : this.#box.y + this.#box.h / 2 + dy] : [fixed ? fixed.x + long / 2 : this.#box.x + this.#box.w / 2 + dx, (fixed?.y ?? (edge === 'top' ? y : y + h - thick) + dy) + base];
+				canvas.text(p.clip(text, vertical ? outer.h : outer.w, look), left, top, { ...look, align: 'center', vertical });
 			};
 		});
 		// The data table takes the place of the category labels.
 		const table = chart.dataTable && this.#frames.every((frame) => !frame.points) ? p.series.slice(0, 40) : [];
-		const row = size * 1.4;
+		const tableLook = p.look(chart.axes.category?.labelFont);
+		const row = heightOf(tableLook) * 1.08;
 		if (table.length) take('bottom', row * (table.length + 1));
 		const tableTop = box.y + box.h;
 		const used = new Set<Edge>();
-		const frames = this.#frames.map((frame) => ({ frame, ...this.#labels(frame, table.length > 0, used) }));
+		const frames = this.#frames.map((frame) => ({ frame, ...this.#labels(frame, table.length > 0, used, titled) }));
 		if (table.length) {
-			const wide = Math.min(outer.w * 0.3, Math.max(...table.map((series) => p.textWidth(series.title, { size }))) + size * 2.4);
+			const wide = this.#tableHead(table);
 			if (box.x - outer.x < wide) take('left', wide - (box.x - outer.x));
 		}
-		if (box.y - outer.y < size * 0.4) take('top', size * 0.4);
-		// Half of the last label of a horizontal value axis.
-		if (outer.x + outer.w - box.x - box.w < size && (main.flat || main.points)) take('right', size);
+		take('left', Math.max(0, Math.min(this.#overhang, outer.w * 0.3) - (box.x - whole.x)));
+		// Half of the topmost label of a vertical axis, and of the last one of a horizontal axis.
+		const [across, upwards] = main.flat ? [main.values, main.category] : [main.category, main.values];
+		if (upwards && upwards.labels !== 'none' && !main.flat) take('top', Math.max(0, labelRise(p.look(upwards.labelFont)) - (box.y - outer.y)));
+		const last = main.flat ? p.number(main.scale.max, main.values, main.percent, main.members[0]) : main.across ? this.#acrossText(main, main.across.max) : main.between ? '' : p.category(main.members[0]!, main.count - 1, main.category);
+		if (across && across.labels !== 'none' && !this.#names.get(main)?.angle) take('right', Math.max(0, p.textWidth(last, p.look(across.labelFont)) / 2 - (outer.x + outer.w - box.x - box.w)));
+		if (chart.earlierLayout) shrink(box, earlierRoom(main.flat ? main.category : main.values, main.flat ? main.values : main.category, chart, main.flat));
+		const place = chart.plotArea.place;
+		if (place?.inner && place.width && place.height) Object.assign(box, { x: whole.x + place.x * whole.w, y: whole.y + place.y * whole.h, w: place.width * whole.w, h: place.height * whole.h });
 		if (box.w < 5 || box.h < 5) return;
-		canvas.rect(box.x, box.y, box.w, box.h, p.fill(chart.plotArea.fill, undefined), p.stroke(chart.plotArea.line, undefined));
+		p.plot = { ...box };
+		canvas.rect(box.x, box.y, box.w, box.h, p.fill(chart.plotArea.fill, undefined), p.border(chart.plotArea));
 		for (const frame of this.#frames) this.#grid(frame);
 		for (const frame of this.#frames) for (const index of frame.groups) this.#group(frame, index);
 		for (const { frame, value, category } of frames) this.#axes(frame, value, category);
@@ -292,20 +334,20 @@ class PlotArea {
 		for (const draw of drawTitles) draw();
 	}
 	/** Space for the labels of both axes, and the lines they stand on. */
-	#labels(frame: Frame, table: boolean, used: Set<Edge>): { value: number | undefined; category: number | undefined } {
+	#labels(frame: Frame, table: boolean, used: Set<Edge>, titled: ReadonlySet<Edge>): { value: number | undefined; category: number | undefined } {
 		const { p } = this;
 		const { flat, category, values, scale, across } = frame;
 		const box = this.#box;
-		const reserve = (edge: Edge | undefined, width: number, size: number): void => {
-			const room = edge === 'left' || edge === 'right' ? Math.min(width, this.outer.w * 0.4) + size * 0.6 : size * 1.5;
+		const reserve = (edge: Edge | undefined, extent: { width: number } | { lines: number }, look: TextLook): void => {
 			if (!edge) return;
+			const room = labelRoom(look, 'width' in extent ? { width: Math.min(extent.width, this.outer.w * 0.4) } : extent, titled.has(edge));
 			used.add(edge);
 			if (edge === 'left') box.x += room;
 			if (edge === 'top') box.y += room;
 			if (edge === 'left' || edge === 'right') box.w -= room;
 			else box.h -= room;
 		};
-		const widest = (texts: Iterable<string>, look: { size: number }): number => {
+		const widest = (texts: Iterable<string>, look: TextLook): number => {
 			let most = 0;
 			for (const text of texts) most = Math.max(most, p.textWidth(text, look));
 			return most;
@@ -316,7 +358,20 @@ class PlotArea {
 			// Two axes with labels on one edge would cover each other.
 			if (frame.secondary && this.#edge(turned, at) && used.has(this.#edge(turned, at)!)) at = 1 - at;
 			const look = p.look(axis.labelFont);
-			reserve(this.#edge(turned, at), widest(texts(), look), look.size);
+			const edge = this.#edge(turned, at);
+			if (!turned) reserve(edge, { width: widest(texts(), look) }, look);
+			else if (axis !== category || across) reserve(edge, { lines: 1 }, look);
+			else {
+				const names = this.#arrange(frame, category!, look);
+				this.#names.set(frame, names);
+				const long = Math.max(0, ...names.lines.map(([text = '']) => p.textWidth(text, look)));
+				const height = heightOf(look);
+				const tall = Math.min(this.outer.h * 0.4, names.angle === 45 ? (long + height) * Math.SQRT1_2 : names.angle ? long : height * Math.max(1, ...names.lines.map((lines) => lines.length)));
+				reserve(edge, { lines: tall / height }, look);
+				// The first of the turned labels starts within the chart.
+				const first = p.textWidth(names.lines[0]?.[0] ?? '', look);
+				if (names.angle === 45 && edge === 'bottom') this.#overhang = Math.max(this.#overhang, (first + height) * Math.SQRT1_2 + 3.7 - this.#slot(frame) / 2);
+			}
 			return at;
 		};
 		const value = place(values, this.#valueLine(frame), category, flat, () => [...scale.ticks()].map((tick) => p.number(tick, values, frame.percent, frame.members[0])));
@@ -324,6 +379,23 @@ class PlotArea {
 			across ? [...across.ticks()].map((tick) => this.#acrossText(frame, tick)) : Array.from({ length: Math.min(frame.count, MAX_POINTS) }, (_, i) => p.category(frame.members[0]!, i, category));
 		const hidden = table && !flat && !across;
 		return { value, category: hidden ? undefined : place(category, scale.at(scale.crossing), values, !flat, names) };
+	}
+	/** Labels of categories below their axis: on several lines, turned, or some left out, as far as they need it. */
+	#arrange(frame: Frame, axis: XlsChartAxis, look: TextLook): Names {
+		const { p } = this;
+		const slot = this.#slot(frame);
+		const [first] = frame.members;
+		const texts = Array.from({ length: Math.min(frame.count, MAX_POINTS) }, (_, i) => (i < first!.numbers.length || first!.categoryNames.length > i ? p.category(first!, i, axis) : ''));
+		const fixed = axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined;
+		const own = slot * (fixed ?? 1);
+		const lines = texts.map((text, i) => (i % (fixed ?? 1) ? [] : wrap(text, own, look)));
+		if (lines.every((item): item is string[] => item !== undefined)) return { angle: 0, every: fixed ?? 1, lines };
+		const height = heightOf(look);
+		const [leaning, upright] = [height * Math.SQRT2, height].map((need) => fixed ?? Math.max(1, Math.ceil(need / slot - 0.02))) as [number, number];
+		const angle = fixed ? (height * Math.SQRT2 > own ? 90 : 45) : leaning > upright ? 90 : 45;
+		const every = Math.min(leaning, upright);
+		const long = this.outer.h * 0.4 * (angle === 45 ? Math.SQRT2 : 1) - (angle === 45 ? height : 0);
+		return { angle, every, lines: texts.map((text) => [p.clip(text, long, look)]) };
 	}
 	#acrossText({ category, members }: Frame, tick: number): string {
 		const { format, formatOf } = this.p.source;
@@ -341,8 +413,8 @@ class PlotArea {
 	#grid(frame: Frame): void {
 		const { p } = this;
 		const { category, values, scale, across, count } = frame;
-		const major = (axis: XlsChartAxis): Stroke => p.stroke(axis.majorGridlineFormat, GRID) ?? GRID;
-		const minor = (axis: XlsChartAxis): Stroke => p.stroke(axis.minorGridlineFormat, { rgb: 'D0D0D0', width: 0.5 }) ?? GRID;
+		const major = (axis: XlsChartAxis): Stroke => p.stroke(axis.majorGridlineFormat, HAIRLINE) ?? HAIRLINE;
+		const minor = (axis: XlsChartAxis): Stroke => p.stroke(axis.minorGridlineFormat, HAIRLINE) ?? HAIRLINE;
 		const level = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, 0, at), this.#spot(frame, 1, at), stroke);
 		const upright = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, at, 0), this.#spot(frame, at, 1), stroke);
 		if (values?.minorGridlines) for (const tick of scale.ticks(this.#minorStep(scale))) level(scale.at(tick), minor(values));
@@ -369,34 +441,37 @@ class PlotArea {
 		const { flat, category, values, scale, across, count } = frame;
 		const size = p.size;
 		/** A tick mark across an axis; outside is towards the edge the axis is near. */
+		const lineOf = (axis: XlsChartAxis | undefined): Stroke | undefined => (axis?.line ? p.stroke(axis.lineFormat, HAIRLINE) : undefined);
+		let pen: Stroke | undefined;
 		const tick = (at: Point, upright: boolean, outward: number, style: XlsChartAxis['majorTicks'], length: number): void => {
-			if (style === 'none') return;
+			if (style === 'none' || !pen) return;
 			const out = style === 'inside' ? 0 : length * outward;
 			const back = style === 'outside' ? 0 : -length * outward;
-			this.#segment(upright ? [at[0], at[1] + back] : [at[0] + back, at[1]], upright ? [at[0], at[1] + out] : [at[0] + out, at[1]], AXIS);
+			this.#segment(upright ? [at[0], at[1] + back] : [at[0] + back, at[1]], upright ? [at[0], at[1] + out] : [at[0] + out, at[1]], pen);
 		};
 		const text = (value: string, axis: XlsChartAxis, at: Point, line: number, turned: boolean): void => {
 			const look = p.look(axis.labelFont);
 			// `turned`: the axis is horizontal, so its labels lie below or above it.
-			if (turned) canvas.text(value, at[0], line >= 0.999 ? at[1] - look.size * 0.5 : at[1] + look.size * 1.3, { ...look, align: 'center' });
-			else canvas.text(value, line >= 0.999 ? at[0] + look.size * 0.5 : at[0] - look.size * 0.5, at[1] + look.size * 0.35, { ...look, align: line >= 0.999 ? 'left' : 'right' });
+			if (turned) canvas.text(value, at[0], line >= 0.999 ? at[1] - heightOf(look) * 0.71 : at[1] + labelBase(look), { ...look, align: 'center' });
+			else canvas.text(value, line >= 0.999 ? at[0] + labelGap(look) : at[0] - labelGap(look), at[1] + look.size * 0.35, { ...look, align: line >= 0.999 ? 'left' : 'right' });
 		};
 		if (category) {
 			const line = scale.at(scale.crossing);
 			const out = (line >= 0.999 ? -1 : 1) * (flat ? -1 : 1);
-			if (category.line) this.#segment(this.#spot(frame, 0, line), this.#spot(frame, 1, line), p.stroke(category.lineFormat, AXIS) ?? AXIS);
+			pen = lineOf(category);
+			if (pen) this.#segment(this.#spot(frame, 0, line), this.#spot(frame, 1, line), pen);
 			if (across) {
-				if (category.minorTicks !== 'none') for (const step of across.ticks(this.#minorStep(across))) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, size * 0.18);
+				if (category.minorTicks !== 'none') for (const step of across.ticks(this.#minorStep(across))) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, 2);
 				for (const step of across.ticks()) {
-					tick(this.#spot(frame, across.at(step), line), true, out, category.majorTicks, size * 0.3);
+					tick(this.#spot(frame, across.at(step), line), true, out, category.majorTicks, TICK);
 					if (categoryLabels !== undefined) text(this.#acrossText(frame, step), category, this.#spot(frame, across.at(step), categoryLabels), categoryLabels, true);
 				}
 			} else {
 				const parts = Math.max(1, frame.between ? count : count - 1);
 				const marks = Math.max(1, category.tickInterval ?? 1, Math.floor(parts / 400));
 				for (let i = 0; i <= parts; i += marks) {
-					tick(this.#spot(frame, this.#fromStart(frame, i / parts), line), !flat, out, category.majorTicks, size * 0.3);
-					if (i < parts) tick(this.#spot(frame, this.#fromStart(frame, (i + marks / 2) / parts), line), !flat, out, category.minorTicks, size * 0.18);
+					tick(this.#spot(frame, this.#fromStart(frame, i / parts), line), !flat, out, category.majorTicks, TICK);
+					if (i < parts) tick(this.#spot(frame, this.#fromStart(frame, (i + marks / 2) / parts), line), !flat, out, category.minorTicks, 2);
 				}
 				if (categoryLabels !== undefined) this.#categoryLabels(frame, category, categoryLabels, text);
 			}
@@ -404,10 +479,11 @@ class PlotArea {
 		if (!values) return;
 		const line = this.#valueLine(frame);
 		const out = (line >= 0.999 ? 1 : -1) * (flat ? -1 : 1);
-		if (values.line) this.#segment(this.#spot(frame, line, 0), this.#spot(frame, line, 1), p.stroke(values.lineFormat, AXIS) ?? AXIS);
-		if (values.minorTicks !== 'none') for (const step of scale.ticks(this.#minorStep(scale))) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, size * 0.18);
+		pen = lineOf(values);
+		if (pen) this.#segment(this.#spot(frame, line, 0), this.#spot(frame, line, 1), pen);
+		if (values.minorTicks !== 'none') for (const step of scale.ticks(this.#minorStep(scale))) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, 2);
 		for (const step of scale.ticks()) {
-			tick(this.#spot(frame, line, scale.at(step)), flat, out, values.majorTicks, size * 0.3);
+			tick(this.#spot(frame, line, scale.at(step)), flat, out, values.majorTicks, TICK);
 			if (valueLabels !== undefined) text(p.number(step, values, frame.percent, frame.members[0]), values, this.#spot(frame, valueLabels, scale.at(step)), valueLabels, flat);
 		}
 	}
@@ -415,39 +491,57 @@ class PlotArea {
 		const { p } = this;
 		const { flat } = frame;
 		const look = p.look(axis.labelFont);
+		const height = heightOf(look);
+		if (!flat) {
+			const { angle, every, lines } = this.#names.get(frame) ?? this.#arrange(frame, axis, look);
+			lines.forEach((parts, i) => {
+				if (i % every) return;
+				const [x, y] = this.#spot(frame, this.#share(frame, i + 1), line);
+				const above = line >= 0.999;
+				if (!angle) parts.forEach((part, n) => text(part, axis, [x, above ? y - (parts.length - 1 - n) * height : y + n * height], line, true));
+				// Turned labels end at their category below the axis, and start there above it.
+				else p.canvas.text(parts[0]!, x + (angle === 90 ? look.size * 0.35 : look.size * 0.25), above ? y - height * 0.5 : y + height * (angle === 90 ? 0.5 : 0.75), { ...look, align: above ? 'left' : 'right', angle });
+			});
+			return;
+		}
 		const slot = this.#slot(frame);
-		const labels = Array.from({ length: Math.min(frame.count, MAX_POINTS) }, (_, i) => (i < frame.members[0]!.numbers.length || frame.members[0]!.categoryNames.length > i ? p.category(frame.members[0]!, i, axis) : ''));
-		const widest = labels.reduce((most, label) => Math.max(most, Math.min(p.textWidth(label, look), slot * 4)), look.size);
-		const need = flat ? look.size * 1.1 : Math.min(widest + look.size * 0.5, slot * 4);
-		const every = Math.max(axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : 1, Math.ceil(need / slot - 0.35));
-		labels.forEach((label, i) => {
-			if (i % every || !label) return;
-			text(p.clip(label, flat ? this.outer.w * 0.4 : slot * every, look), axis, this.#spot(frame, this.#share(frame, i + 1), line), line, !flat);
-		});
+		const every = Math.max(axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : 1, Math.ceil(height / slot - 0.02));
+		for (let i = 0; i < Math.min(frame.count, MAX_POINTS); i += every) {
+			const label = p.category(frame.members[0]!, i, axis);
+			if (label) text(p.clip(label, this.outer.w * 0.4, look), axis, this.#spot(frame, this.#share(frame, i + 1), line), line, false);
+		}
+	}
+	#tableHead(rows: readonly Drawn[]): number {
+		const look = this.p.look(this.p.chart.axes.category?.labelFont);
+		return Math.min(this.outer.w * 0.35, Math.max(...rows.map((series) => this.p.textWidth(series.title, look))) + heightOf(look) + 7.5);
 	}
 	/** Values of all series below the plot area, one column under each category. */
 	#table(frame: Frame, rows: readonly Drawn[], height: number, start: number): void {
 		const { p } = this;
-		const { canvas, size } = p;
+		const { canvas } = p;
+		const look = p.look(p.chart.axes.category?.labelFont);
+		const { size } = look;
 		const { horizontalBorders, verticalBorders, outline, legendKeys } = p.chart.dataTable!;
 		const box = this.#box;
 		const columns = Math.min(frame.count, 500);
 		const wide = box.w / columns;
-		const left = Math.max(this.outer.x, box.x - Math.min(this.outer.w * 0.3, Math.max(...rows.map((series) => p.textWidth(series.title, { size }))) + size * 2.4));
+		const left = Math.max(p.frame.x, box.x - this.#tableHead(rows));
 		const end = start + height * (rows.length + 1);
 		const line = (a: Point, b: Point): void => this.#segment(a, b, THIN);
 		const baseline = (row: number): number => start + height * (row + 0.5) + size * 0.35;
 		const columnOf = (i: number): number => box.x + (this.#turned(frame) && !frame.flat ? columns - 1 - i : i) * wide;
 		for (let i = 0; i < columns; i++)
-			canvas.text(p.clip(p.category(frame.members[0]!, i, frame.category), wide, { size }), columnOf(i) + wide / 2, baseline(0), { size, align: 'center' });
+			canvas.text(p.clip(p.category(frame.members[0]!, i, frame.category), wide, look), columnOf(i) + wide / 2, baseline(0), { ...look, align: 'center' });
 		rows.forEach((series, r) => {
-			const key = legendKeys ? size * 1.7 : 0;
-			if (legendKeys) p.key(series, left + size * 0.15, start + height * (r + 1.5), size * 1.4);
-			canvas.text(p.clip(series.title, box.x - left - key - size * 0.4, { size }), left + key + size * 0.2, baseline(r + 1), { size });
+			const line = p.isLine(series);
+			const sample = keyWidth(look, line);
+			const key = legendKeys ? Math.min(sample, size) + size * 0.3 : 0;
+			if (legendKeys) p.key(series, left + size * 0.2, start + height * (r + 1.5), Math.min(sample, size));
+			canvas.text(p.clip(series.title, box.x - left - key - size * 0.4, look), left + key + size * 0.3, baseline(r + 1), look);
 			series.numbers.slice(0, columns).forEach((value, i) => {
 				if (value === undefined) return;
 				const text = p.source.format(value, p.source.formatOf(series.values));
-				canvas.text(p.clip(text, wide, { size }), columnOf(i) + wide / 2, baseline(r + 1), { size, align: 'center' });
+				canvas.text(p.clip(text, wide, look), columnOf(i) + wide / 2, baseline(r + 1), { ...look, align: 'center' });
 			});
 		});
 		if (horizontalBorders) for (let r = 1; r <= rows.length; r++) line([left, start + height * r], [box.x + box.w, start + height * r]);
@@ -566,7 +660,7 @@ class PlotArea {
 			if (stroke) for (const part of parts) p.canvas.polyline(part, stroke);
 			const lines = [...(trend.showEquation && curve.equation ? [curve.equation] : []), ...(trend.showRSquared && curve.rSquared !== undefined ? [`R\u00b2 = ${Number(curve.rSquared.toFixed(4))}`] : [])];
 			const last = parts.filter((part) => part.length).at(-1)?.at(-1);
-			if (lines.length && last) p.note(lines, last, 'above', { size: p.size });
+			if (lines.length && last) p.note(lines, last, 'above', p.look(undefined));
 		}
 	}
 	/** Labels and error bars of points on a line. */

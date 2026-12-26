@@ -115,6 +115,24 @@ export function insertField(src: EditSource, at: number, instruction: unknown, r
 	return wrapField(src, at, at, fieldCode(instruction), editableText(result), options);
 }
 
+const ENTRY_FIELDS = new Set(['XE', 'TC', 'RD']);
+/** sprmCFFldVanish with the value Word gives the text of these fields. */
+const VANISH = prl(0x0802, 0x81);
+
+/** Add an entry for an index or a table of contents. Word lists these fields in no table. */
+export function insertEntryField(src: EditSource, at: number, instruction: unknown): EditOutcome {
+	const code = editableText(instruction).trim();
+	if (code.includes('\r')) refuse('invalid-text');
+	if (!ENTRY_FIELDS.has(parseFieldInstruction(code).name)) refuse('unsupported-field-type');
+	storyAt(src, at, at);
+	const p = paragraphAt(src, at);
+	if (tableRole(p) === 'row') refuse('table-row-mark');
+	const text = `\u0013 ${code} \u0015`;
+	const base = concatBytes([neighbourFormatting(readBlock(src, p.cpStart, p.cpEnd), at - p.cpStart, at - p.cpStart), VANISH]);
+	const mark = { length: 1, grpprl: concatBytes([base, prl(0x6a03, ...u32(0)), SPECIAL]) };
+	return writeSplices(src, [{ start: at, end: at, text, runs: [mark, { length: text.length - 2, grpprl: base }, mark] }]);
+}
+
 const quoted = (value: unknown): string => {
 	const text = editableText(value);
 	if (text === '' || /["\r]/u.test(text)) refuse('invalid-text');

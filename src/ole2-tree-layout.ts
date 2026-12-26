@@ -21,6 +21,7 @@ import {
 } from './ole2-parser-types.js';
 import { writeFileTime } from './ole2-filetime.js';
 import { compareDirEntryNames, encodeName } from './ole2-parser-write-helpers.js';
+import { upperCfbName } from './utils/cfb-name.js';
 import { difatSectorsFor, HEADER_DIFAT_ENTRIES, writeHeader } from './ole2-parser-write-serialize.js';
 import type { CompoundFileBuildOptions } from './ole2-tree-write.js';
 import type { CompoundFilePartsNode, CompoundFileStreamData, CompoundFileStreamSource } from './ole2-tree-parts.js';
@@ -51,9 +52,6 @@ interface Node {
 }
 
 function validateName(name: string): void {
-	if (name.toUpperCase().length !== name.length) {
-		throw new Error('CFB names with expanding uppercase mappings are unsupported');
-	}
 	if (!name.length || name.length > 31 || /[\x00\\/:!]/.test(name)) {
 		throw new Error(`CFB name "${name}" must be 1-31 UTF-16 code units without NUL, \\, /, :, or !`);
 	}
@@ -83,7 +81,7 @@ function buildTree(input: readonly CompoundFilePartsNode[], options: CompoundFil
 		modified: options.rootModified, modifiedFileTime: options.rootModifiedFileTime, children: [], id: 0, left: NOSTREAM, right: NOSTREAM, child: NOSTREAM, color: 1, start: ENDOFCHAIN,
 	};
 	const byKey = new Map<string, Node>([['', root]]);
-	const keyOf = (path: readonly string[]) => path.map((name) => name.toUpperCase()).join('/');
+	const keyOf = (path: readonly string[]) => path.map(upperCfbName).join('/');
 	const ensure = (path: readonly string[]): Node => {
 		const key = keyOf(path);
 		const found = byKey.get(key);

@@ -187,6 +187,75 @@ describe('recording changes', () => {
 		expect(d.serialize()).toEqual(bytes);
 	});
 
+	/** Layout without what only tells how it is stored. */
+	const layout = (d: DocDocument) => JSON.parse(JSON.stringify([
+		d.sections.map((x) => x.format), d.tables.map((t) => [t.styleId, t.styleOptions, t.rows.map((r) => [r.format, r.cells.map((c) => c.format)])]),
+		d.shapes.map((x) => [x.cp, x.text]), d.comments.map((c) => [c.author, c.text]),
+	], (key, value: unknown) => (key === 'sprms' ? undefined : value))) as unknown;
+	const line = { type: 1, widthPt: 1, color: 'FF0000' };
+
+	it.each<[string, string[], (d: DocDocument) => void]>([
+		['page setup', ['sectionFormat'], (d) => d.sections[0]!.setFormat({ marginLeftTwips: 2000, columnCount: 2, orientation: 'landscape', pageNumberStart: 4 })],
+		['row height and header', ['rowFormat'], (d) => d.tables[0]!.rows[1]!.setFormat({ heightTwips: 900, isHeader: true, alignment: 'center' })],
+		['cell borders and shading', ['rowFormat'], (d) => d.tables[0]!.rows[0]!.cells[1]!.setFormat({ shading: { pattern: 0, background: 'FFFF00' }, borders: { top: line }, verticalAlign: 'center' })],
+		['a shape', ['insert'], (d) => { d.addShape(2, { type: 'rectangle' }); }],
+		['a text box', ['insert', 'insert'], (d) => { d.addTextBox(2, 'boxed'); }],
+	])('records %s and settles it either way', (_, types, edit) => {
+		const bytes = sample(), plain = new DocDocument(bytes);
+		edit(plain);
+		const saved = expectRecorded(bytes, edit);
+		expect(saved.revisions.map((r) => r.type)).toEqual(types);
+		expect(new Set(saved.revisions.map((r) => r.author))).toEqual(new Set(['Reviewer']));
+		const accepted = new DocDocument(saved.serialize()), rejected = new DocDocument(saved.serialize());
+		accepted.acceptAllRevisions();
+		rejected.rejectAllRevisions();
+		expect(layout(new DocDocument(accepted.serialize()))).toEqual(layout(plain));
+		expect(layout(new DocDocument(rejected.serialize()))).toEqual(layout(new DocDocument(bytes)));
+	});
+
+	it('records layout that goes back, and a second change, against the first state', () => {
+		const start = new DocDocument(sample());
+		start.sections[0]!.setFormat({ columnCount: 2, pageNumberStart: 3 });
+		start.tables[0]!.rows[0]!.cells[0]!.setFormat({ shading: { pattern: 0, background: '00FF00' } });
+		const bytes = start.serialize(), first = layout(new DocDocument(bytes));
+		const d = new DocDocument(bytes);
+		d.recordChanges = who;
+		d.sections[0]!.setFormat({ columnCount: 1, pageNumberStart: null });
+		d.sections[0]!.setFormat({ marginTopTwips: 999 });
+		d.tables[0]!.rows[0]!.cells[0]!.setFormat({ shading: null });
+		const now = layout(d);
+		expect(d.revisions.map((r) => r.type)).toEqual(['sectionFormat', 'rowFormat']);
+		const accepted = new DocDocument(d.serialize()), rejected = new DocDocument(d.serialize());
+		accepted.acceptAllRevisions();
+		rejected.rejectAllRevisions();
+		expect(layout(accepted)).toEqual(now);
+		expect(layout(rejected)).toEqual(first);
+	});
+
+	it('changes table styles, merged cells and places of shapes at once, as Word does', () => {
+		const start = new DocDocument(sample());
+		const grid = start.addStyle({ name: 'Table Grid' }).istd;
+		start.addShape(3, { type: 'rectangle' });
+		const d = new DocDocument(start.serialize());
+		d.recordChanges = who;
+		d.tables[0]!.setStyle(grid);
+		d.shapes[0]!.setFormat({ leftTwips: 3000 });
+		d.tables[0]!.rows[0]!.cells[0]!.mergeRight();
+		expect(d.revisions).toEqual([]);
+	});
+
+	it('keeps comments and drawings in deleted text until the deletion is accepted, as Word does', () => {
+		const start = new DocDocument(sample());
+		start.addShape(3, { type: 'rectangle' });
+		start.addComment(4, 8, 'remark', { author: 'A' });
+		start.addTextBox(5, 'boxed');
+		const saved = expectRecorded(start.serialize(), (d) => d.replaceRange(1, 14, '', { removeAnchors: true }));
+		expect(saved.revisions.map((r) => [r.type, r.story])).toEqual([['delete', 'main']]);
+		expect([saved.shapes.length, saved.comments.length]).toEqual([2, 1]);
+		saved.acceptAllRevisions();
+		expect([saved.shapes.length, saved.comments.length]).toEqual([0, 0]);
+	});
+
 	it('survives a protected save, with the switch for Word', () => {
 		const d = new DocDocument(sample());
 		d.recordChanges = who;

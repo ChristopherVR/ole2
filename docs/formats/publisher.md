@@ -179,7 +179,7 @@ const roof = page.addFreeform([
 ```
 
 - `pptWordArtStyles()` lists the outlines WordArt can follow.
-- `addObject` embeds a file with `data` or links to one with `path`. `shape.object` gives its kind, program, path and file, `shape.setObjectPath(path)` changes a link, and `shape.replacePicture(bytes)` changes the preview. Publisher shows a security notice when it opens some files with embedded or linked objects.
+- `addObject` embeds a file with `data` or links to one with `path`. Without a `preview` its picture is drawn: the cells or chart of a workbook, the picture an Office file carries of itself, or an icon with its name. `shape.object` gives its kind, program, path and file, `shape.setObjectPath(path)` changes a link, and `shape.replacePicture(bytes)` changes the preview. Publisher shows a security notice when it opens some files with embedded or linked objects.
 - `shape.path` is the outline of a freeform, and `shape.setPath(commands)` replaces it.
 - `page.addFormControl(type, frame, settings)` adds a check box, option button, list box, text box, text area or button of a web form. `shape.formControl` reads the settings and `shape.setFormControl(change)` changes them.
 

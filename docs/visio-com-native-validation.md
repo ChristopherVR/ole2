@@ -304,3 +304,19 @@ The binary version is 11; COM Document.Version returns 983040 on reopen and
 writer refuses `missing-or-formula-transform`. Zero masters/layers provide no
 positive coverage for those features. No visual/render fidelity, evaluated
 styles/formulas/masters, arbitrary geometry editing, or full VSD parity is claimed.
+
+## Connectors, containers and masters
+
+All of these were compared with Visio 16.
+
+- **Crossing connectors.** Visio moved one shape on each of 300 pages. This package wrote 145 of the
+  pages, all equal to Visio's in corners and arcs, and refused the others. 150 of the pages, with 70 of
+  the written ones, were not used to find the rules. The fixture `native-crossings.vsd` holds 60 of them.
+  Visio opened the pages that this package had moved and read the same 142 connectors.
+- **Containers.** Fitted and grown containers on the 16 pages of `native-containers.vsd` are equal.
+- **Masters.** Deleting a shape of a master gives the formulas and values of Visio's own file, and a
+  field put into an inherited text gives Visio's text and fields (`native-masters.vsd`). The connector
+  tool of Visio uses a `Dynamic connector` master that this package made.
+- **Formulas.** Path functions, dates, times and currency of the system, `EVALTEXT`, `USE`, areas and
+  pairs of units have the results of Visio (`system-formulas.json`, `rounded-units.json`,
+  `native-paths.vsd`).

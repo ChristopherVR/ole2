@@ -17,11 +17,13 @@
  * @module ole2-parser-write.test
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 
 import { buildOle2 } from '../src/ole2-parser-write.js';
 import { parseOle2 } from '../src/ole2-parser-read.js';
 import { compareDirEntryNames } from '../src/ole2-parser-write-helpers.js';
+import { upperCfbName } from '../src/utils/cfb-name.js';
 
 const NOSTREAM = 0xffffffff;
 const DIR_ENTRY_SIZE = 128;
@@ -174,10 +176,19 @@ function inOrderNames(buffer: ArrayBuffer): string[] {
 }
 
 describe('buildOle2 directory ordering (CFB / PowerPoint compatibility)', () => {
-	it.each(['ß', 'ﬀ', 'ǰ'])('rejects unsupported expanding uppercase name %s', (name) => {
-		expect(() => buildOle2(new Map([[name, new Uint8Array([1])]]))).toThrow('expanding uppercase');
-		expect(() => buildOle2(new Map([[name, new Uint8Array([1])], ['s', new Uint8Array([2])]]))).toThrow('expanding uppercase');
-		expect(() => compareDirEntryNames(name, 's')).toThrow('expanding uppercase');
+	it.each(['ß', 'ﬀ', 'ǰ', 'µ', 'ı'])('keeps %s, which has no capital in a compound file', (name) => {
+		const buffer = buildOle2(new Map([[name, new Uint8Array([1])], ['s', new Uint8Array([2])], ['SS', new Uint8Array([3])]]));
+		expect([...parseOle2(buffer).getStream(name)!]).toEqual([1]);
+		expect(compareDirEntryNames(name, 's')).toBe(name.charCodeAt(0) - 'S'.charCodeAt(0));
+	});
+
+	it('compares letters as OLE in Windows does', () => {
+		const pairs = new Map(JSON.parse(readFileSync(new URL('./fixtures/names/ole-capitals.json', import.meta.url), 'utf8')) as [number, number][]);
+		expect(pairs.size).toBe(874);
+		const wrong = Array.from({ length: 0xffff }, (_, i) => i + 1).filter((unit) => upperCfbName(String.fromCharCode(unit)) !== String.fromCharCode(pairs.get(unit) ?? unit));
+		expect(wrong).toEqual([]);
+		expect(compareDirEntryNames('Größe', 'GRÖßE')).toBe(0);
+		expect(compareDirEntryNames('µ', 'Μ')).toBeLessThan(0);
 	});
 
 	it('preserves supplementary surrogate pairs and counts their UTF-16 code units', () => {

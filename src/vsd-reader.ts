@@ -38,6 +38,19 @@ export interface VsdPageData { topLevelShapeIds?: readonly number[]; shapeOrderI
 export interface VsdMasterData extends VsdPageData { issue?: string }
 export interface VsdBlock { offset: number; length: number; format: number; type: number; bytes: Uint8Array; parent?: VsdBlock; pointerOffset: number; /** Position in the pointer table that names this block. */ index: number }
 export interface VsdDrawingData { stream: Uint8Array; streamPath: string[]; version: 5 | 6 | 11; pages: VsdPageData[]; masters: VsdMasterData[]; blocks: VsdBlock[]; writable: boolean }
+const ROOT_BLOCK = 0x14;
+/** Kinds of blocks that hold pointers even when their format does not say so: embedded objects, lists
+ * of shape records, lists of used strings, and two whose content is not known. */
+const TABLE_KINDS: ReadonlySet<number> = new Set([0x0d, 0x2c, 0x3d, 0x40, 0xcb, ...Array.from({ length: 0x76 - 0x64 + 1 }, (_, i) => 0x64 + i)]);
+/** Whether the size of a block fits the pointers that it says to have. */
+function holdsPointers(bytes: Uint8Array, shift: number): boolean {
+ if (bytes.length < shift + 20) return false;
+ const table = view(bytes).getUint32(shift, true) + shift - 4;
+ if (table < shift + 8 || table > bytes.length - 12) return false;
+ return view(bytes).getUint32(table + 4, true) <= (bytes.length - table - 12) / 18;
+}
+/** Whether a block of version 6 or 11 is a table of pointers to other blocks. */
+export const isVsdTable = (type: number, format: number): boolean => format >>> 4 === 5 || type === ROOT_BLOCK || (format >>> 4 === 0 && TABLE_KINDS.has(type));
 export const VSD_MAX_BYTES = 64 * 1024 * 1024;
 const MAX_BYTES = VSD_MAX_BYTES;
 export function validateVsdInput(input: Uint8Array): Uint8Array {
@@ -98,7 +111,9 @@ export function readVsdDrawing(input: Uint8Array, legacy = false): VsdDrawingDat
    if (bytes.length - shift >= 54) { const sv=view(bytes);shape.parentId=sv.getUint32(shift+10,true);shape.masterPageId=sv.getUint32(shift+18,true);shape.masterShapeId=sv.getUint32(shift+26,true); }
   }
   const mode = format >>> 4;
-  if (mode === 5 || type === 0x14) {
+  if (isVsdTable(type, format)) {
+   // Edits would not reach what such a block points to.
+   if (format >>> 4 === 0 && type !== ROOT_BLOCK && !holdsPointers(bytes, shift)) { data.writable = false; active.delete(offset); return; }
    bounded(bytes, shift, 4); const table = view(bytes).getUint32(shift, true) + shift - 4;
    bounded(bytes, table, 12); const count = view(bytes).getInt32(table + 4, true), order = view(bytes).getUint32(table, true);
    if (count < 0 || count > 100000 || count > Math.floor((bytes.length - table - 12) / 18)) throw new VsdError('pointer-count');

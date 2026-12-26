@@ -6,7 +6,7 @@ export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme,
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
-	DocEditableAutoText, DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableRevision, DocEditableShape, DocEditableShapeMember,
+	DocEditableAutoText, DocEditableBookmark, DocEditableTag, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableRevision, DocEditableShape, DocEditableShapeMember,
 	DocEditableNote, DocEditableParagraph, DocEditableFormField, DocEditableObject, DocEditableList, DocEditableListInstance, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
 	DocNewParagraphOptions,
 } from './doc-edit-handles.js';
@@ -18,11 +18,18 @@ export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatCh
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 export type { DocFormField, DocFormFieldType, DocFormTextType } from './doc-form-fields.js';
 export type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+export { drawObjectPicture } from './object-picture/index.js';
+export type { ObjectPictureSource, PictureSize } from './object-picture/index.js';
 export type { DocControl, DocControlChange, DocControlPreviewOptions, DocControlType, DocNewControlOptions } from './doc-edit-controls.js';
 export type { DocGraphChange, DocGraphData, DocGraphSeries, DocGraphType, DocNewGraph } from './doc-graph.js';
 export type { DocObjectFile, DocObjectSource } from './doc-ole-storage.js';
 export type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
-export type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+export type { DocFieldQuestion, DocFieldUpdate, DocIncludedContent, DocIncludedPicture, DocIncludeRequest, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+export type { DocFieldLayout, DocMeasuredFont } from './doc-edit-field-entries.js';
+export type { DocControlState, DocControlStreams, DocOtherControlOptions } from './doc-edit-other-controls.js';
+export type { DocEntryField } from './doc-unlisted-fields.js';
+export type { DocTag, DocTagAttribute } from './doc-tags.js';
+export type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 export type { DocVariable } from './doc-variables.js';
 export type { DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
 export type { DocRevision, DocRevisionType } from './doc-edit-revisions.js';
@@ -31,6 +38,7 @@ export type { DocApplyTableStyleOptions, DocTablePartChange, DocTableStyleChange
 export type { DocTableStyleFormat, DocTableStyleOptions } from './doc-table-styles.js';
 export { createDoc } from './doc-create.js';
 export type { DocCreateOptions } from './doc-create.js';
+export type { DocCompactOptions } from './doc-compact.js';
 export type { DocNewStyleOptions } from './doc-edit-styles.js';
 export type { DocListLevelFormatChange, DocNewListOptions } from './doc-edit-lists.js';
 export type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
@@ -54,7 +62,8 @@ export type { VsdGeometryFlags, VsdNewGeometryRow } from './vsd-geometry-edit.js
 export type { VsdFont, VsdStyle, VsdStyleIds } from './vsd-styles.js';
 export type { VsdConnection } from './vsd-connections.js';
 export type { VsdComment, VsdCommentChanges, VsdNewComment } from './vsd-comments.js';
-export type { VsdNewContainer } from './vsd-containers.js';
+export type { VsdContainerResize, VsdNewContainer } from './vsd-containers.js';
+export type { VsdFormulaLocale, VsdFormulaSettings, VsdTextMeasure, VsdTextMeasureRequest } from './vsd-formula-settings.js';
 export type { VsdConnectorRouting, VsdSimpleRoute } from './vsd-routing.js';
 export type { VsdActionChanges, VsdActionRow, VsdConnectionPoint, VsdHyperlinkChanges, VsdHyperlinkRow, VsdPropertyChanges, VsdPropertyRow, VsdRowValue, VsdUserChanges, VsdUserRow } from './vsd-rows.js';
 export type { VsdNewPage, VsdPageUnit } from './vsd-pages.js';

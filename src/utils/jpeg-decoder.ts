@@ -1,395 +1,419 @@
 /**
- * Decodes a baseline or progressive JPEG file into RGBA pixels, for formats
- * that store only plain bitmaps.
+ * Decodes JPEG files, for pictures that have to become bitmaps of a metafile:
+ * Huffman-coded ones of 8 bits per sample, sequential or progressive, in grey,
+ * YCbCr, RGB, CMYK or YCCK. Lossless, arithmetic-coded and 12-bit files are
+ * not decoded, and a colour profile is not applied.
  *
  * @module utils/jpeg-decoder
  */
-import type { PngPixels } from './png-decoder.js';
 
-const MAX_PIXELS = 1 << 24;
-/** Scans of one file; more than any encoder writes. */
-const MAX_SCANS = 100;
-const ZIGZAG = Uint8Array.of(
+const MAX_PIXELS = 1 << 26;
+/** Blocks of 8 by 8 samples decoded over all scans; a hostile file repeats scans of a large picture. */
+const MAX_BLOCK_VISITS = 1 << 25;
+const MAX_SCANS = 1000;
+
+const ZIGZAG = Uint8Array.from([
 	0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
 	35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
-);
-/** Row k holds the cosines of frequency k, scaled for the inverse transform. */
-const COSINES = Float32Array.from({ length: 64 }, (_, i) => {
-	const frequency = i >> 3;
-	return (frequency ? 0.5 : Math.SQRT1_2 / 2) * Math.cos(((2 * (i & 7) + 1) * frequency * Math.PI) / 16);
+]);
+/** `COSINES[x * 8 + u]`: share of frequency `u` in sample `x`. */
+const COSINES = Float64Array.from({ length: 64 }, (_, i) => {
+	const [x, u] = [i >> 3, i & 7];
+	return (Math.cos(((2 * x + 1) * u * Math.PI) / 16) * (u ? 1 : Math.SQRT1_2)) / 2;
 });
 
-class JpegError extends Error {}
-const damaged = (): never => {
-	throw new JpegError();
-};
-
-interface Codes {
-	/** For each code length: first code, end of codes, and offset to the values. */
-	readonly first: Int32Array;
-	readonly end: Int32Array;
-	readonly offset: Int32Array;
-	readonly values: Uint8Array;
+/** Codes by length: the first code of each, the last one, and where their values start. */
+interface Huffman {
+	first: Int32Array;
+	last: Int32Array;
+	start: Int32Array;
+	values: Uint8Array;
 }
 interface Component {
-	readonly id: number;
-	readonly h: number;
-	readonly v: number;
-	readonly quantizer: number;
-	/** Blocks that the picture needs, and blocks that are stored for whole units. */
-	columns: number;
-	rows: number;
+	id: number;
+	/** Blocks across and down in one unit of an interleaved scan. */
+	h: number;
+	v: number;
+	quant: number;
+	/** Blocks that hold samples, and blocks that are stored in a row. */
+	wide: number;
+	high: number;
 	stride: number;
 	blocks: Int16Array;
-	table?: Uint16Array;
-	previous: number;
-}
-interface Frame {
-	readonly width: number;
-	readonly height: number;
-	readonly progressive: boolean;
-	readonly components: readonly Component[];
-	readonly unitsAcross: number;
-	readonly unitsDown: number;
-	readonly maxH: number;
-	readonly maxV: number;
+	dc?: Huffman | undefined;
+	ac?: Huffman | undefined;
+	predicted: number;
 }
 
-function readCodes(counts: Uint8Array, values: Uint8Array): Codes {
-	const first = new Int32Array(17), end = new Int32Array(17), offset = new Int32Array(17);
-	let code = 0, used = 0;
-	for (let length = 1; length <= 16; length++) {
-		first[length] = code;
-		offset[length] = used - code;
-		code += counts[length - 1]!;
-		used += counts[length - 1]!;
-		end[length] = code;
-		if (code > 1 << length) damaged();
-		code <<= 1;
-	}
-	return { first, end, offset, values };
-}
+class Damaged extends Error {}
+/** The data ended or a marker came; what was decoded so far is kept. */
+class Ended extends Error {}
 
-/** Bits of a scan. After the data ends it gives zeros, as other decoders do for a cut file. */
-class ScanBits {
-	at: number;
-	#bits = 0;
+class Bits {
+	#held = 0;
 	#count = 0;
 	constructor(
-		readonly file: Uint8Array,
-		start: number,
-	) {
-		this.at = start;
-	}
+		readonly data: Uint8Array,
+		public at: number,
+	) {}
 	bit(): number {
 		if (!this.#count) {
-			const { file } = this;
-			let byte = file[this.at];
+			const byte = this.data[this.at];
+			if (byte === undefined) throw new Ended();
 			if (byte === 0xff) {
-				if (file[this.at + 1] === 0) this.at += 2;
-				else byte = 0;
-			} else if (byte !== undefined) this.at++;
-			this.#bits = byte ?? 0;
+				if (this.data[this.at + 1] !== 0) throw new Ended();
+				this.at++;
+			}
+			this.at++;
+			this.#held = byte;
 			this.#count = 8;
 		}
-		return (this.#bits >> --this.#count) & 1;
+		return (this.#held >> --this.#count) & 1;
 	}
-	take(length: number): number {
+	bits(count: number): number {
 		let value = 0;
-		for (let i = 0; i < length; i++) value = (value << 1) | this.bit();
+		while (count-- > 0) value = (value << 1) | this.bit();
 		return value;
 	}
-	/** A number whose sign is in its first bit. */
-	signed(length: number): number {
-		if (!length) return 0;
-		const value = this.take(length);
-		return value < 1 << (length - 1) ? value - (1 << length) + 1 : value;
+	/** A number of `count` bits whose first bit tells its sign. */
+	signed(count: number): number {
+		if (!count) return 0;
+		const value = this.bits(count);
+		return value < 1 << (count - 1) ? value - (1 << count) + 1 : value;
 	}
-	symbol(codes: Codes): number {
+	symbol({ first, last, start, values }: Huffman): number {
 		let code = 0;
 		for (let length = 1; length <= 16; length++) {
 			code = (code << 1) | this.bit();
-			if (code < codes.end[length]!) return codes.values[code + codes.offset[length]!] ?? damaged();
+			if (code <= last[length]!) return values[start[length]! + code - first[length]!] ?? 0;
 		}
-		return damaged();
+		throw new Damaged();
 	}
-	/** Go on behind the next restart mark, if that is what follows. */
-	restart(): void {
+	/** Skip to a restart marker; false when there is none. */
+	restart(): boolean {
 		this.#count = 0;
-		const { file } = this;
-		while (this.at + 1 < file.length && !(file[this.at] === 0xff && file[this.at + 1]! !== 0 && file[this.at + 1]! !== 0xff)) this.at++;
-		const mark = file[this.at + 1];
-		if (mark !== undefined && mark >= 0xd0 && mark <= 0xd7) this.at += 2;
+		while (this.data[this.at] === 0xff && this.data[this.at + 1] === 0xff) this.at++;
+		const marker = this.data[this.at] === 0xff ? this.data[this.at + 1]! : 0;
+		if (marker < 0xd0 || marker > 0xd7) return false;
+		this.at += 2;
+		return true;
 	}
+}
+
+function huffman(data: Uint8Array): { table: Huffman; size: number } {
+	const [first, last, start] = [new Int32Array(17), new Int32Array(17).fill(-1), new Int32Array(17)];
+	let [code, total] = [0, 0];
+	for (let length = 1; length <= 16; length++) {
+		const count = data[length - 1]!;
+		first[length] = code;
+		start[length] = total;
+		if (count) last[length] = code + count - 1;
+		code = (code + count) << 1;
+		total += count;
+	}
+	if (total > 256 || data.length < 16 + total) throw new Damaged();
+	return { table: { first, last, start, values: data.slice(16, 16 + total) }, size: 16 + total };
 }
 
 interface Scan {
-	readonly parts: readonly { readonly component: Component; readonly dc?: Codes; readonly ac?: Codes }[];
-	readonly from: number;
-	readonly to: number;
-	readonly high: number;
-	readonly low: number;
+	from: number;
+	to: number;
+	/** Bit positions of the previous and of this pass of a progressive file. */
+	high: number;
+	low: number;
+	progressive: boolean;
 }
 
-function readScan(file: Uint8Array, start: number, frame: Frame, scan: Scan, interval: number): number {
-	const bits = new ScanBits(file, start);
-	const { from, to, high, low } = scan;
-	let run = 0;
-	const dc = (part: Scan['parts'][number], at: number): void => {
-		const { component } = part;
-		if (high) {
-			if (bits.bit()) component.blocks[at]! |= 1 << low;
+/** Decodes the coefficients of the blocks of one scan. */
+class ScanReader {
+	/** Blocks still to come without new coefficients. */
+	#skip = 0;
+	constructor(
+		readonly bits: Bits,
+		readonly scan: Scan,
+	) {}
+	reset(): void {
+		this.#skip = 0;
+	}
+	block(part: Component, at: number): void {
+		const { scan, bits } = this;
+		if (!scan.progressive) {
+			this.#dc(part, at);
+			this.#spectrum(part, at, 1, 63);
+		} else if (scan.from === 0) {
+			if (!scan.high) this.#dc(part, at);
+			else if (bits.bit()) part.blocks[at]! |= 1 << scan.low;
+		} else if (!scan.high) this.#spectrum(part, at, scan.from, scan.to);
+		else this.#refine(part, at);
+	}
+	#dc(part: Component, at: number): void {
+		if (!part.dc) throw new Damaged();
+		const size = this.bits.symbol(part.dc);
+		if (size > 15) throw new Damaged();
+		part.predicted += this.bits.signed(size);
+		part.blocks[at] = part.predicted * (1 << this.scan.low);
+	}
+	#spectrum(part: Component, at: number, from: number, to: number): void {
+		if (this.#skip) {
+			this.#skip--;
 			return;
 		}
-		component.previous += bits.signed(Math.min(16, bits.symbol(part.dc ?? damaged())));
-		component.blocks[at] = component.previous * (1 << low);
-	};
-	const first = (blocks: Int16Array, codes: Codes, at: number): void => {
-		if (run) {
-			run--;
-			return;
-		}
-		for (let k = Math.max(1, from); k <= to; k++) {
-			const symbol = bits.symbol(codes);
-			const size = symbol & 15, zeros = symbol >> 4;
-			if (!size) {
-				if (zeros < 15) {
-					run = (1 << zeros) - 1 + bits.take(zeros);
-					return;
-				}
-				k += 15;
-				continue;
+		if (!part.ac) throw new Damaged();
+		for (let k = from; k <= to; k++) {
+			const symbol = this.bits.symbol(part.ac);
+			const [zeros, size] = [symbol >> 4, symbol & 15];
+			if (size) {
+				k += zeros;
+				if (k > 63) throw new Damaged();
+				part.blocks[at + ZIGZAG[k]!] = this.bits.signed(size) * (1 << this.scan.low);
+			} else if (zeros === 15) k += 15;
+			else {
+				if (zeros) this.#skip = (1 << zeros) - 1 + this.bits.bits(zeros);
+				return;
 			}
-			k += zeros;
-			if (k > 63) damaged();
-			blocks[at + ZIGZAG[k]!] = bits.signed(size) * (1 << low);
 		}
-	};
-	const refine = (blocks: Int16Array, codes: Codes, at: number): void => {
-		const step = 1 << low;
-		const improve = (place: number): void => {
-			const value = blocks[place]!;
-			if (bits.bit() && !(Math.abs(value) & step)) blocks[place] = value + (value < 0 ? -step : step);
+	}
+	/** One more bit of the coefficients that are known, and new ones of one unit. */
+	#refine(part: Component, at: number): void {
+		const { bits, scan } = this;
+		const { blocks } = part;
+		if (!part.ac) throw new Damaged();
+		const unit = 1 << scan.low;
+		const more = (index: number): void => {
+			const value = blocks[index]!;
+			if (bits.bit() && !(Math.abs(value) & unit)) blocks[index] = value + (value > 0 ? unit : -unit);
 		};
-		let k = from;
-		if (!run)
-			for (; k <= to; k++) {
-				const symbol = bits.symbol(codes);
+		let k = scan.from;
+		if (!this.#skip)
+			for (; k <= scan.to; k++) {
+				const symbol = bits.symbol(part.ac);
 				let zeros = symbol >> 4;
-				let value = 0;
-				if (symbol & 15) value = bits.bit() ? step : -step;
-				else if (zeros < 15) {
-					run = (1 << zeros) + bits.take(zeros);
+				const size = symbol & 15;
+				if (size > 1) throw new Damaged();
+				if (!size && zeros < 15) {
+					this.#skip = (1 << zeros) + (zeros ? bits.bits(zeros) : 0);
 					break;
 				}
-				for (; k <= to; k++) {
-					const place = at + ZIGZAG[k]!;
-					if (blocks[place]) improve(place);
-					else if (!zeros--) {
-						if (value) blocks[place] = value;
+				const fresh = size ? (bits.bit() ? unit : -unit) : 0;
+				for (; k <= scan.to; k++) {
+					const index = at + ZIGZAG[k]!;
+					if (blocks[index]) more(index);
+					else if (zeros-- === 0) {
+						if (fresh) blocks[index] = fresh;
 						break;
 					}
 				}
 			}
-		if (run) {
-			for (; k <= to; k++) if (blocks[at + ZIGZAG[k]!]) improve(at + ZIGZAG[k]!);
-			run--;
+		if (!this.#skip) return;
+		for (; k <= scan.to; k++) {
+			const index = at + ZIGZAG[k]!;
+			if (blocks[index]) more(index);
 		}
-	};
-	const block = (part: Scan['parts'][number], column: number, row: number): void => {
-		const { component } = part;
-		const at = (row * component.stride + column) * 64;
-		if (!from) dc(part, at);
-		if (to) (high ? refine : first)(component.blocks, part.ac ?? damaged(), at);
-	};
-	const [single] = scan.parts;
-	const alone = scan.parts.length === 1;
-	const across = alone ? single!.component.columns : frame.unitsAcross;
-	const units = across * (alone ? single!.component.rows : frame.unitsDown);
-	for (let unit = 0; unit < units; unit++) {
-		if (interval && unit % interval === 0) {
-			if (unit) bits.restart();
-			run = 0;
-			for (const { component } of scan.parts) component.previous = 0;
-		}
-		// A cut file ends here; what was read so far is shown.
-		if (bits.at >= file.length) return file.length;
-		const x = unit % across, y = Math.floor(unit / across);
-		if (alone) block(single!, x, y);
-		else
-			for (const part of scan.parts)
-				for (let v = 0; v < part.component.v; v++) for (let h = 0; h < part.component.h; h++) block(part, x * part.component.h + h, y * part.component.v + v);
+		this.#skip--;
 	}
-	return bits.at;
 }
 
-function readFrame(data: Uint8Array, progressive: boolean): Frame {
-	const height = (data[1]! << 8) | data[2]!, width = (data[3]! << 8) | data[4]!, count = data[5]!;
-	if (data[0] !== 8 || !width || !height || width * height > MAX_PIXELS || ![1, 3, 4].includes(count) || data.length < 6 + 3 * count) damaged();
-	const read = Array.from({ length: count }, (_, i) => {
-		const [id, size, quantizer] = data.subarray(6 + 3 * i, 9 + 3 * i) as unknown as [number, number, number];
-		const h = size >> 4, v = size & 15;
-		if (h < 1 || h > 4 || v < 1 || v > 4 || quantizer > 3) damaged();
-		// The only component of a file is stored block by block, whatever its factors say.
-		return { id, h: count === 1 ? 1 : h, v: count === 1 ? 1 : v, quantizer };
-	});
-	const maxH = Math.max(...read.map((item) => item.h)), maxV = Math.max(...read.map((item) => item.v));
-	const unitsAcross = Math.ceil(width / (8 * maxH)), unitsDown = Math.ceil(height / (8 * maxV));
-	const components = read.map((item): Component => {
-		const stride = unitsAcross * item.h;
-		return {
-			...item,
-			columns: Math.ceil(Math.ceil((width * item.h) / maxH) / 8),
-			rows: Math.ceil(Math.ceil((height * item.v) / maxV) / 8),
-			stride,
-			blocks: new Int16Array(stride * unitsDown * item.v * 64),
-			previous: 0,
-		};
-	});
-	return { width, height, progressive, components, unitsAcross, unitsDown, maxH, maxV };
-}
-
-/** Samples of a component, `stride * 8` in a line. */
-function samplesOf({ blocks, stride, table }: Component): Uint8ClampedArray {
-	const quantizer = table ?? damaged();
-	const line = stride * 8;
-	const samples = new Uint8ClampedArray(blocks.length);
-	const middle = new Float32Array(64);
-	for (let at = 0; at < blocks.length; at += 64) {
-		const index = at / 64;
-		const to = Math.floor(index / stride) * line * 8 + (index % stride) * 8;
-		middle.fill(0);
-		for (let v = 0; v < 8; v++)
-			for (let u = 0; u < 8; u++) {
-				const value = blocks[at + v * 8 + u]!;
-				if (!value) continue;
-				const scaled = value * quantizer[v * 8 + u]!;
-				for (let x = 0; x < 8; x++) middle[v * 8 + x]! += scaled * COSINES[u * 8 + x]!;
+/** The samples of a component, `stride * 8` in a row. */
+function samplesOf({ blocks, stride, high }: Component, quant: Uint16Array): Uint8ClampedArray {
+	const row = stride * 8;
+	const out = new Uint8ClampedArray(row * high * 8);
+	const half = new Float64Array(64);
+	for (let y = 0; y < high; y++)
+		for (let x = 0; x < stride; x++) {
+			const at = (y * stride + x) * 64;
+			const to = y * 8 * row + x * 8;
+			let flat = true;
+			for (let i = 1; i < 64 && flat; i++) flat = !blocks[at + i];
+			if (flat) {
+				const value = (blocks[at]! * quant[0]!) / 8 + 128;
+				for (let i = 0; i < 8; i++) out.fill(value, to + i * row, to + i * row + 8);
+				continue;
 			}
-		for (let y = 0; y < 8; y++)
-			for (let x = 0; x < 8; x++) {
-				let sum = 128;
-				for (let v = 0; v < 8; v++) sum += middle[v * 8 + x]! * COSINES[v * 8 + y]!;
-				samples[to + y * line + x] = sum;
-			}
-	}
-	return samples;
-}
-
-function toPixels(frame: Frame, adobe: number | undefined): PngPixels {
-	const { width, height, components, maxH, maxV } = frame;
-	const planes = components.map(samplesOf);
-	const rgba = new Uint8ClampedArray(width * height * 4);
-	const named = components.map(({ id }) => String.fromCharCode(id)).join('');
-	const mixed = components.length === 4 ? adobe === 2 : components.length === 3 && adobe !== 0 && !(adobe === undefined && named === 'RGB');
-	const color = [0, 0, 0, 0];
-	for (let y = 0, to = 0; y < height; y++)
-		for (let x = 0; x < width; x++, to += 4) {
-			for (let i = 0; i < components.length; i++) {
-				const { h, v, stride } = components[i]!;
-				color[i] = planes[i]![Math.floor((y * v) / maxV) * stride * 8 + Math.floor((x * h) / maxH)]!;
-			}
-			let [red, green, blue] = color as [number, number, number, number];
-			if (components.length === 1) green = blue = red;
-			if (mixed) {
-				const light = red, cb = green - 128, cr = blue - 128;
-				red = light + 1.402 * cr;
-				green = light - 0.344136 * cb - 0.714136 * cr;
-				blue = light + 1.772 * cb;
-			}
-			if (components.length === 4) {
-				// Adobe stores ink the other way round: 255 is none.
-				const limit = (value: number): number => Math.min(255, Math.max(0, value));
-				const rest = (value: number): number => (adobe === undefined ? 255 - limit(value) : limit(value));
-				const black = rest(color[3]!) / 255;
-				red = rest(red) * black;
-				green = rest(green) * black;
-				blue = rest(blue) * black;
-			}
-			rgba[to] = red;
-			rgba[to + 1] = green;
-			rgba[to + 2] = blue;
-			rgba[to + 3] = 255;
+			for (let v = 0; v < 8; v++)
+				for (let i = 0; i < 8; i++) {
+					let sum = 0;
+					for (let u = 0; u < 8; u++) sum += blocks[at + v * 8 + u]! * quant[v * 8 + u]! * COSINES[i * 8 + u]!;
+					half[v * 8 + i] = sum;
+				}
+			for (let j = 0; j < 8; j++)
+				for (let i = 0; i < 8; i++) {
+					let sum = 128;
+					for (let v = 0; v < 8; v++) sum += half[v * 8 + i]! * COSINES[j * 8 + v]!;
+					out[to + j * row + i] = sum;
+				}
 		}
-	return { width, height, rgba: new Uint8Array(rgba.buffer) };
+	return out;
 }
 
-function decode(file: Uint8Array): PngPixels {
-	const quantizers: (Uint16Array | undefined)[] = [];
-	const codes = new Map<number, Codes>();
-	let frame: Frame | undefined;
-	let interval = 0, scans = 0;
-	let adobe: number | undefined;
-	for (let at = 2; at + 4 <= file.length; ) {
-		if (file[at] !== 0xff) {
+/** Pixels of four bytes, top row first. Undefined for damaged files and kinds that are not decoded. */
+export function decodeJpeg(data: Uint8Array): { width: number; height: number; rgba: Uint8Array } | undefined {
+	try {
+		return decode(data);
+	} catch (error) {
+		if (error instanceof Damaged || error instanceof RangeError) return undefined;
+		throw error;
+	}
+}
+
+function decode(data: Uint8Array): { width: number; height: number; rgba: Uint8Array } | undefined {
+	if (data[0] !== 0xff || data[1] !== 0xd8) return undefined;
+	const u16 = (at: number): number => ((data[at] ?? 0) << 8) | (data[at + 1] ?? 0);
+	const quants: (Uint16Array | undefined)[] = [];
+	const tables: { dc: Huffman[]; ac: Huffman[] } = { dc: [], ac: [] };
+	let parts: Component[] = [];
+	let [width, height, unitsWide, unitsHigh, interval, scans, visits] = [0, 0, 0, 0, 0, 0, 0];
+	let progressive = false;
+	let transform: number | undefined;
+	let at = 2;
+	while (at + 4 <= data.length) {
+		if (data[at] !== 0xff) {
 			at++;
 			continue;
 		}
-		const mark = file[at + 1]!;
-		if (mark === 0xff) {
+		const marker = data[at + 1]!;
+		if (marker === 0xff) {
 			at++;
 			continue;
 		}
-		if (mark === 0xd9) break;
-		if (mark < 0xc0 || (mark >= 0xd0 && mark <= 0xd8)) {
+		if (marker === 0xd9) break;
+		if (marker === 0 || marker === 1 || (marker >= 0xd0 && marker <= 0xd8)) {
 			at += 2;
 			continue;
 		}
-		const length = (file[at + 2]! << 8) | file[at + 3]!;
-		if (length < 2 || at + 2 + length > file.length) damaged();
-		const data = file.subarray(at + 4, at + 2 + length);
-		at += 2 + length;
-		if (mark === 0xdb)
-			for (let p = 0; p < data.length; ) {
-				const wide = data[p]! >> 4, place = data[p]! & 15;
-				const size = wide ? 128 : 64;
-				if (wide > 1 || place > 3 || p + 1 + size > data.length) damaged();
+		const end = at + 2 + u16(at + 2);
+		if (end < at + 4 || end > data.length) break;
+		const body = data.subarray(at + 4, end);
+		at = end;
+		if (marker === 0xdb)
+			for (let i = 0; i < body.length; ) {
+				const wide = body[i]! >> 4;
 				const table = new Uint16Array(64);
-				for (let k = 0; k < 64; k++) table[ZIGZAG[k]!] = wide ? (data[p + 1 + 2 * k]! << 8) | data[p + 2 + 2 * k]! : data[p + 1 + k]!;
-				quantizers[place] = table;
-				p += 1 + size;
+				if (body.length < i + 1 + 64 * (wide ? 2 : 1)) throw new Damaged();
+				for (let k = 0; k < 64; k++) table[ZIGZAG[k]!] = wide ? (body[i + 1 + k * 2]! << 8) | body[i + 2 + k * 2]! : body[i + 1 + k]!;
+				quants[body[i]! & 15] = table;
+				i += 1 + 64 * (wide ? 2 : 1);
 			}
-		else if (mark === 0xc4)
-			for (let p = 0; p < data.length; ) {
-				const counts = data.subarray(p + 1, p + 17);
-				const total = counts.reduce((sum, count) => sum + count, 0);
-				if (counts.length < 16 || total > 256 || p + 17 + total > data.length) damaged();
-				codes.set(data[p]!, readCodes(counts, data.subarray(p + 17, p + 17 + total)));
-				p += 17 + total;
+		else if (marker === 0xc4)
+			for (let i = 0; i + 17 <= body.length; ) {
+				const { table, size } = huffman(body.subarray(i + 1));
+				(body[i]! >> 4 ? tables.ac : tables.dc)[body[i]! & 15] = table;
+				i += 1 + size;
 			}
-		else if (mark >= 0xc0 && mark <= 0xc2) {
-			if (frame || data.length < 6) damaged();
-			frame = readFrame(data, mark === 0xc2);
-		} else if (mark >= 0xc3 && mark <= 0xcf) damaged();
-		else if (mark === 0xdd) interval = (data[0]! << 8) | data[1]!;
-		else if (mark === 0xee && String.fromCharCode(...data.subarray(0, 5)) === 'Adobe') adobe = data[11];
-		else if (mark === 0xda) {
-			const count = data[0]!;
-			if (!frame || count < 1 || count > 4 || data.length < 4 + 2 * count || ++scans > MAX_SCANS) return damaged();
-			const known = frame.components;
-			const parts = Array.from({ length: count }, (_, i) => {
-				const component = known.find((item) => item.id === data[1 + 2 * i]) ?? damaged();
-				component.table ??= quantizers[component.quantizer];
-				const tables = data[2 + 2 * i]!;
-				return { component, dc: codes.get(tables >> 4), ac: codes.get(16 | (tables & 15)) };
+		else if (marker === 0xdd) interval = body.length >= 2 ? (body[0]! << 8) | body[1]! : 0;
+		else if (marker === 0xee && String.fromCharCode(...body.subarray(0, 5)) === 'Adobe') transform = body[11];
+		else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc8 && marker !== 0xcc) {
+			// Only one frame of 8 bits, sequential or progressive, with Huffman codes.
+			if (marker > 0xc2 || parts.length || body.length < 6 || body[0] !== 8) return undefined;
+			progressive = marker === 0xc2;
+			[height, width] = [(body[1]! << 8) | body[2]!, (body[3]! << 8) | body[4]!];
+			const count = body[5]!;
+			if (!width || !height || width * height > MAX_PIXELS || ![1, 3, 4].includes(count) || body.length < 6 + count * 3) return undefined;
+			parts = Array.from({ length: count }, (_, i) => ({ id: body[6 + i * 3]!, h: body[7 + i * 3]! >> 4, v: body[7 + i * 3]! & 15, quant: body[8 + i * 3]!, wide: 0, high: 0, stride: 0, blocks: new Int16Array(), predicted: 0 }));
+			if (parts.some(({ h, v }) => h < 1 || h > 4 || v < 1 || v > 4)) throw new Damaged();
+			const [h, v] = [Math.max(...parts.map((part) => part.h)), Math.max(...parts.map((part) => part.v))];
+			[unitsWide, unitsHigh] = [Math.ceil(width / (8 * h)), Math.ceil(height / (8 * v))];
+			for (const part of parts) {
+				part.wide = Math.ceil((width * part.h) / (8 * h));
+				part.high = unitsHigh * part.v;
+				part.stride = unitsWide * part.h;
+				part.blocks = new Int16Array(part.stride * part.high * 64);
+			}
+		} else if (marker === 0xda) {
+			const count = body[0] ?? 0;
+			if (!parts.length || body.length < 4 + count * 2 || ++scans > MAX_SCANS) throw new Damaged();
+			const chosen = Array.from({ length: count }, (_, i) => {
+				const part = parts.find(({ id }) => id === body[1 + i * 2]);
+				if (!part) throw new Damaged();
+				part.dc = tables.dc[body[2 + i * 2]! >> 4];
+				part.ac = tables.ac[body[2 + i * 2]! & 15];
+				return part;
 			});
-			const [from, to, bits] = frame.progressive ? (data.subarray(1 + 2 * count) as unknown as [number, number, number]) : [0, 63, 0];
-			const high = bits >> 4, low = bits & 15;
-			if (from > to || to > 63 || low > 13 || (from && count > 1) || (frame.progressive && !from && to)) damaged();
-			at = readScan(file, at, frame, { parts, from, to, high, low }, interval);
+			const last = body.subarray(1 + count * 2);
+			const scan: Scan = progressive ? { from: last[0]!, to: last[1]!, high: last[2]! >> 4, low: last[2]! & 15, progressive } : { from: 0, to: 63, high: 0, low: 0, progressive };
+			if (!count || scan.to > 63 || scan.from > scan.to || scan.low > 13 || (progressive && scan.from > 0 && count > 1)) throw new Damaged();
+			// A scan of one component leaves out the blocks that only fill up units.
+			const [alone] = chosen;
+			const down = count === 1 ? Math.ceil((height * alone!.v) / (8 * Math.max(...parts.map(({ v }) => v)))) : unitsHigh;
+			const across = count === 1 ? alone!.wide : unitsWide;
+			visits += across * down * chosen.reduce((sum, { h, v }) => sum + (count === 1 ? 1 : h * v), 0);
+			if (visits > MAX_BLOCK_VISITS) throw new Damaged();
+			const bits = new Bits(data, end);
+			const reader = new ScanReader(bits, scan);
+			for (const part of chosen) part.predicted = 0;
+			try {
+				for (let unit = 0; unit < across * down; unit++) {
+					if (interval && unit && unit % interval === 0) {
+						if (!bits.restart()) break;
+						reader.reset();
+						for (const part of chosen) part.predicted = 0;
+					}
+					const [x, y] = [unit % across, Math.floor(unit / across)];
+					if (count === 1) reader.block(alone!, (y * alone!.stride + x) * 64);
+					else for (const part of chosen) for (let j = 0; j < part.v; j++) for (let i = 0; i < part.h; i++) reader.block(part, ((y * part.v + j) * part.stride + x * part.h + i) * 64);
+				}
+			} catch (error) {
+				if (!(error instanceof Ended)) throw error;
+			}
+			at = bits.at;
 		}
 	}
-	if (!frame || !scans) return damaged();
-	return toPixels(frame, adobe);
+	if (!scans) return undefined;
+	const planes = parts.map((part) => {
+		const quant = quants[part.quant];
+		if (!quant) throw new Damaged();
+		return samplesOf(part, quant);
+	});
+	return { width, height, rgba: pixelsOf(parts, planes, width, height, transform) };
 }
 
-/** Pixels of a JPEG file; undefined when it is damaged, too large or uses a rare variant such as arithmetic coding. */
-export function decodeJpeg(file: Uint8Array): PngPixels | undefined {
-	if (file[0] !== 0xff || file[1] !== 0xd8) return undefined;
-	try {
-		return decode(file);
-	} catch (error) {
-		if (error instanceof JpegError) return undefined;
-		throw error;
+function pixelsOf(parts: readonly Component[], planes: readonly Uint8ClampedArray[], width: number, height: number, transform: number | undefined): Uint8Array {
+	const out = new Uint8ClampedArray(width * height * 4);
+	const [h, v] = [Math.max(...parts.map((part) => part.h)), Math.max(...parts.map((part) => part.v))];
+	const rgbNames = parts.map(({ id }) => String.fromCharCode(id)).join('') === 'RGB';
+	const coded = parts.length === 3 ? (transform === undefined ? !rgbNames : transform !== 0) : parts.length === 4 && transform === 2;
+	// Adobe programs store CMYK upside down.
+	const inverted = parts.length === 4 && transform !== undefined;
+	const value = [0, 0, 0, 0];
+	/** For each pixel of a row, the two samples around it and the share of the second. */
+	const columns = parts.map((part) => positions(width, part.h / h, Math.ceil((width * part.h) / h)));
+	const rows = parts.map((part) => positions(height, part.v / v, Math.ceil((height * part.v) / v)));
+	for (let y = 0; y < height; y++)
+		for (let x = 0; x < width; x++) {
+			for (let c = 0; c < parts.length; c++) {
+				const plane = planes[c]!;
+				const row = parts[c]!.stride * 8;
+				const [column, line] = [columns[c]!, rows[c]!];
+				const [x0, x1, sx] = [column[x * 3]!, column[x * 3 + 1]!, column[x * 3 + 2]!];
+				const [y0, y1, sy] = [line[y * 3]! * row, line[y * 3 + 1]! * row, line[y * 3 + 2]!];
+				value[c] = sx || sy ? (plane[y0 + x0]! * (1 - sx) + plane[y0 + x1]! * sx) * (1 - sy) + (plane[y1 + x0]! * (1 - sx) + plane[y1 + x1]! * sx) * sy : plane[y0 + x0]!;
+			}
+			let [a, b, c] = value as [number, number, number];
+			if (parts.length === 1) b = c = a;
+			else if (coded) {
+				const [cb, cr] = [b - 128, c - 128];
+				[a, b, c] = [a + 1.402 * cr, a - 0.344136 * cb - 0.714136 * cr, a + 1.772 * cb];
+			}
+			if (parts.length === 4) {
+				// YCCK holds the complement of its colours, which is what is wanted here.
+				const light = (inverted ? value[3]! : 255 - value[3]!) / 255;
+				const ink = (part: number): number => Math.max(0, Math.min(255, inverted ? part : 255 - part)) * light;
+				[a, b, c] = [ink(a), ink(b), ink(c)];
+			}
+			const to = (y * width + x) * 4;
+			out[to] = a;
+			out[to + 1] = b;
+			out[to + 2] = c;
+			out[to + 3] = 255;
+		}
+	return new Uint8Array(out.buffer);
+}
+/** Samples of a component that has fewer of them than the picture lie in the middle of the pixels they cover. */
+function positions(length: number, scale: number, count: number): Float64Array {
+	const out = new Float64Array(length * 3);
+	for (let i = 0; i < length; i++) {
+		const at = Math.max(0, Math.min(count - 1, (i + 0.5) * scale - 0.5));
+		const low = Math.floor(at);
+		out.set([low, Math.min(count - 1, low + 1), at - low], i * 3);
 	}
+	return out;
 }
