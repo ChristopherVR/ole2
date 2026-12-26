@@ -29,7 +29,7 @@
 - Only the part that differs is replaced, so formatting and bookmarks in the unchanged part stay. New text takes the formatting of the text it replaces, or else of the character before it.
 - `text` contains placeholders for things that are not text: pictures (`\u0001`), automatic note numbers (`\u0002`), comment marks (`\u0005`), drawing anchors (`\u0008`) and field marks (`\u0013` to `\u0015`). Keep them in the new text in the same order, or leave all of them out to replace the whole paragraph. The mark at the start of a note or comment is kept if you leave it out.
 - `paragraph.insertBefore(text, options)`, `insertAfter(text, options)` and `remove()` work in every container. The last paragraph of a cell, note or section can be removed as long as another one remains.
-- `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection.
+- `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. Drawings anchored at the ends of the range stay, and so do comments on text before it. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection.
 - `document.addSmartTag(cpStart, cpEnd, { namespace, name, attributes })` marks text with a smart tag, and `addXmlTag(cpStart, cpEnd, { namespace, name, attributes, placeholder })` with a custom XML tag of Word 2003.
 - Setting `text` of an empty header or footer slot creates it.
 

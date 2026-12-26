@@ -28,7 +28,7 @@ import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fiel
 import { unlistedFields } from './doc-unlisted-fields.js';
 import type { DocEntryField } from './doc-unlisted-fields.js';
 import type { DocOtherControlOptions } from './doc-edit-other-controls.js';
-import { replaceWithAnchors } from './doc-edit-anchors.js';
+import { keepsAnchors, replaceWithAnchors } from './doc-edit-anchors.js';
 import { refuse } from './doc-edit-error.js';
 import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 import { changeAuthor } from './doc-edit-record.js';
@@ -381,11 +381,12 @@ export class DocDocument extends Ole2DocumentBase {
 
 	/**
 	 * Replace absolute CPs `[cpStart, cpEnd)`, inside one story, with text of any length. `\r` or `\n` starts a
-	 * paragraph. A range with a note, comment, drawing, half a field or an XML tag refuses, unless
-	 * `removeAnchors` asks to delete it as Word does.
+	 * paragraph. As in Word, drawings at the ends of the range stay, and so does a comment on text before it.
+	 * A range with another note, comment or drawing, half a field or an XML tag refuses, unless `removeAnchors`
+	 * asks to delete it as Word does.
 	 */
 	replaceRange(cpStart: number, cpEnd: number, text: string, options: DocReplaceOptions = {}): void {
-		if (!options.removeAnchors) return this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
+		if (!options.removeAnchors) return this.#edit((src) => (keepsAnchors(src, cpStart, cpEnd) ? replaceWithAnchors(src, cpStart, cpEnd, text, true) : replaceText(src, cpStart, cpEnd, text)));
 		this.#edit((src) => ({ ...replaceWithAnchors(src, cpStart, cpEnd, text), withText: true }));
 	}
 	/** Smart tags: names and attributes that Word put on text. Damaged tables throw. */

@@ -197,6 +197,41 @@ describe('replaceRange with removeAnchors', () => {
 		expect([across.shapes.length, across.textBoxes.length, texts(across)]).toEqual([0, 0, ['We meSecond paragraph.', 'Third one.']]);
 	});
 
+	it('keeps without being asked what Word keeps', () => {
+		// Results of typing over these selections in Word 16.
+		const show = (d: DocDocument) => texts(d).join('|').replaceAll('\b', '^');
+		const drawn = () => {
+			const d = createDoc();
+			d.replaceRange(0, 0, 'abcdef\rgh\rij');
+			for (const cp of [10, 8, 7, 4, 4, 2]) d.addShape(cp, { type: 'rectangle', leftTwips: 200, topTwips: 200, widthTwips: 300, heightTwips: 300 });
+			return d;
+		};
+		expect(show(drawn())).toBe('ab^cd^^ef|^g^h|^ij');
+		for (const [from, to, word] of [
+			[2, 4, 'ab^XYd^^ef|^g^h|^ij'], [3, 7, 'ab^XY^^ef|^g^h|^ij'], [1, 3, 'aXY^cd^^ef|^g^h|^ij'], [5, 8, 'ab^cd^^XYf|^g^h|^ij'], [6, 9, 'ab^cd^^XY|^g^h|^ij'], [8, 11, 'ab^cd^^eXY^g^h|^ij'],
+		] as const) {
+			const d = drawn();
+			d.replaceRange(from, to, 'XY');
+			expect([show(d), d.shapes.length], `${from} ${to}`).toEqual([word, 6]);
+		}
+		expect(() => drawn().replaceRange(1, 5, 'XY')).toThrow('drawing-anchor');
+		expect(() => drawn().replaceRange(2, 3, '')).toThrow('drawing-anchor');
+		const only = drawn();
+		only.replaceRange(2, 3, 'XY', rm);
+		expect([show(only), only.shapes.length]).toEqual(['abXYcd^^ef|^g^h|^ij', 5]);
+
+		// Two comments that overlap: the text of the second begins in the range, so it begins after the new text.
+		const d = source();
+		d.addComment(11, 20, 'one');
+		d.addComment(17, 38, 'two');
+		const comments = () => openEditSource(d.getBytes()).structure.comments;
+		const mark = comments()[0]!.refCp;
+		d.replaceRange(15, mark + 3, 'XY');
+		const [one, two] = comments();
+		expect(texts(d)[0]!.replaceAll('\u0005', '©')).toBe('We meet in Pari©XYthe river Seine© today.');
+		expect([one!.scope, two!.scope!.cpStart]).toEqual([{ cpStart: 11, cpEnd: 15 }, 18]);
+	});
+
 	it('takes whole fields, and XML tags that lie in the range', () => {
 		const d = source();
 		d.addField(8, 'QUOTE "x"', 'result');
