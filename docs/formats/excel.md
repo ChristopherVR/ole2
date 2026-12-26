@@ -518,7 +518,7 @@ sheet.updateList('Goods', {
   range: { ...area, lastRow: 9 }, // all its cells, with header and total rows
   columns: {
     Price: { filter: { type: 'custom', criteria: [{ operator: '>', value: 4 }] } },
-    Sum: { formula: '[@Price]*[@Quantity]', total: 'sum' },
+    Sum: { formula: '[@Price]*[@Pieces]', total: 'sum' }, // with the new names
     Quantity: { name: 'Pieces' },
   },
 });
