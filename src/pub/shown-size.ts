@@ -13,39 +13,76 @@ import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 import { SHAPE } from './shape-fields.js';
 import { readHyphenation, readTextFit, setSizeBefore, sizeBefore } from './text-fit.js';
+import { flowText, NEAR, plainArea, type TextArea, type TextFlow } from './text-flow.js';
 import { fitSize, layText, type PubMeasureOptions, type PubTextMeasure, type PubTextSize, type TextSource } from './text-measure.js';
 
 const EMU = 12700;
 const MARGIN = 36576;
+const VERTICAL = 2;
 const COLUMN_COUNT = 0x8c;
-const NEAR = 0.01;
+const COLUMN_GAP = 0x8d;
+/** Publisher keeps this much more between columns, as wide as its thinnest line. */
+const GAP_LINE = 0.75;
 const rounded = (value: number): number => Math.round(value * 1000) / 1000;
 
-/** Size of the text in a frame, and how each stored size changes to get there. */
-export function sizeInFrame(session: PubSession, handle: number, story: number, source: TextSource, measure: PubTextMeasure, options: PubMeasureOptions): { readonly size: PubTextSize; readonly resize: (size: number) => number } {
+/** Columns of a frame, without shapes that lie in front of it. */
+function areasOf(session: PubSession, handle: number): TextArea[] {
 	const found = session.shape(handle);
 	const frame = frameOf(session, found) ?? refusePub('The shape has no frame');
 	const prop = (id: number, fallback: number): number => getProp(found.shape, id) ?? fallback;
-	if (session.framesOf(story).length > 1) refusePub('Text in linked frames cannot be measured');
-	if (prop(COLUMN_COUNT, 1) > 1) refusePub('Text in columns cannot be measured');
-	if ((numberOf(session.fields(handle), SHAPE.orientation) ?? 0) === 2) refusePub('Vertical text cannot be measured');
-	const width = (frame.width - prop(PROP.marginLeft, MARGIN) - prop(PROP.marginRight, MARGIN)) / EMU;
-	const room = (frame.height - prop(PROP.marginTop, MARGIN) - prop(PROP.marginBottom, MARGIN)) / EMU;
+	const [left, right, top, bottom] = [PROP.marginLeft, PROP.marginRight, PROP.marginTop, PROP.marginBottom].map((id) => prop(id, MARGIN) / EMU) as [number, number, number, number];
+	const inner = [frame.width / EMU - left - right, frame.height / EMU - top - bottom] as const;
+	// Lines of vertical text run down the frame and follow each other from right to left.
+	const vertical = numberOf(session.fields(handle), SHAPE.orientation) === VERTICAL;
+	const [width, height] = vertical ? [inner[1], inner[0]] : inner;
+	const count = Math.max(1, prop(COLUMN_COUNT, 1));
+	const gap = prop(COLUMN_GAP, 0) / EMU + GAP_LINE;
+	return Array.from({ length: count }, () => plainArea((width - gap * (count - 1)) / count, height));
+}
+/** Lines of a text in all of its frames; `areas` are the columns of each frame. */
+export interface ShownText {
+	readonly frames: readonly { readonly handle: number; readonly first: number; readonly areas: readonly TextArea[] }[];
+	readonly lay: (to: number) => TextFlow;
+}
+export function shownText(session: PubSession, story: number, source: TextSource, measure: PubTextMeasure, options: PubMeasureOptions, change: (to: number) => (size: number) => number): ShownText {
+	let first = 0;
+	const frames = session.framesOf(story).map((handle) => {
+		const areas = areasOf(session, handle);
+		first += areas.length;
+		return { handle, first: first - areas.length, areas };
+	});
+	const all = frames.flatMap((frame) => frame.areas);
 	const hyphenate = readHyphenation(session, story) ? options.hyphenate : undefined;
+	return { frames, lay: (to) => flowText(source, all, measure, change(to), hyphenate) };
+}
+
+/** Size of the text in a frame, and how each stored size changes to get there. */
+export function sizeInFrame(session: PubSession, handle: number, story: number, source: TextSource, measure: PubTextMeasure, options: PubMeasureOptions): { readonly size: PubTextSize; readonly resize: (size: number) => number } {
 	const fit = readTextFit(session, story);
 	const stored = source.mark.fontSizePoints;
 	const change = (to: number) => (size: number): number => (fit === 'bestFit' || (fit === 'shrink' && size === stored) ? to : size);
-	const lay = (to: number) => layText(source, width, measure, change(to), hyphenate);
+	const { frames, lay } = shownText(session, story, source, measure, options, change);
+	const { first, areas } = frames.find((frame) => frame.handle === handle)!;
+	const last = frames.at(-1)!;
+	const end = last.first + last.areas.length - 1;
+	const lowest = last.areas.at(-1)!.height;
 	const start = (fit === 'shrink' ? sizeBefore(session, story) : undefined) ?? stored ?? source.runs[0]?.effective.fontSizePoints;
+	if (fit !== 'none' && last.areas.length > 1) refusePub('Text in columns that fits its frame cannot be measured');
 	if (fit !== 'none' && start === undefined) refusePub('The text has no size to change');
-	const shown = fit === 'none' ? (stored ?? 0) : fitSize(fit, start!, room, source.text.length, lay);
-	const laid = lay(shown);
+	const laidOut = (size: number): { height: number; lines: number; cut: boolean } => {
+		const { lines, heights, cut } = lay(size);
+		return { height: heights[end]!, lines: lines.length, cut };
+	};
+	const shown = fit === 'none' ? (stored ?? 0) : fitSize(fit, start!, lowest, source.text.length, laidOut);
+	const flow = lay(shown);
+	const own = areas.map((_, i) => ({ heightPoints: rounded(flow.heights[first + i]!), lineCount: flow.lines.filter((line) => line.area === first + i).length }));
 	return {
 		size: Object.freeze({
 			...(fit === 'none' ? {} : { fontSizePoints: shown }),
-			heightPoints: rounded(laid.height),
-			lineCount: laid.lines,
-			overflows: laid.lines > 1 && laid.height > room + NEAR,
+			heightPoints: Math.max(...own.map((column) => column.heightPoints)),
+			lineCount: own.reduce((sum, column) => sum + column.lineCount, 0),
+			overflows: flow.lines.length > 1 && flow.heights[end]! > lowest + NEAR,
+			...(own.length > 1 ? { columns: Object.freeze(own.map((column) => Object.freeze(column))) } : {}),
 		}),
 		resize: change(shown),
 	};

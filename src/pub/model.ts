@@ -523,6 +523,12 @@ export class PubShape {
 			Object.freeze({ count: getProp(shape, COLUMN_PROPS.count) ?? 1, spacingPoints: toPoints((getProp(shape, COLUMN_PROPS.spacing) ?? 0) / 2) }),
 		);
 	}
+	/** Text in 1 to 63 columns. `spacingPoints` is the number that Publisher shows; the gap between two columns is twice as wide. */
+	setColumns(count: number, spacingPoints: number = this.columns.spacingPoints): void {
+		if (!Number.isInteger(count) || count < 1 || count > 63) refusePub('Text has 1 to 63 columns');
+		if (!(spacingPoints >= 0 && spacingPoints <= 1440)) refusePub('The spacing of columns must be 0 to 1440 points');
+		this.#layout('columns', (_session, shape) => setProps(shape, new Map([[COLUMN_PROPS.count, count > 1 ? count : undefined], [COLUMN_PROPS.spacing, Math.round(2 * spacingPoints * EMU)]])));
+	}
 	get verticalAlignment(): PubVerticalAlignment {
 		return VERTICAL[this.#field(SHAPE.anchor) ?? 0] ?? 'top';
 	}
