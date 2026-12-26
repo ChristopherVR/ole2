@@ -22,8 +22,9 @@ describe('pictures for Office', () => {
 			// The colour of an invisible pixel does not matter.
 			if (expected[i + 3]) for (let c = 0; c < 3; c++) worst = Math.max(worst, Math.abs(image.rgba[i + c]! - expected[i + c]!));
 		}
-		// CMYK has no exact counterpart, and Pillow rounds down.
-		expect(worst, name).toBeLessThanOrEqual(name.includes('cmyk') ? 2 : 0);
+		// CMYK has no exact counterpart, and Pillow rounds down. Colour arithmetic and JPEG decoding differ by rounding.
+		const allowed = Object.entries({ cmyk: 2, lab: 1, 'kind-ycbcr': 2, jpeg: 3, float32: 1 }).find(([part]) => name.includes(part));
+		expect(worst, name).toBeLessThanOrEqual(allowed?.[1] ?? 0);
 	});
 
 	it('keeps an animated GIF inside the PNG, as Office does', () => {
@@ -57,6 +58,22 @@ describe('pictures for Office', () => {
 				convertPictureForOffice(damaged);
 			}
 		}
+	});
+
+	it('reads the old JPEG form of a TIFF that names a whole JPEG file', () => {
+		// The same strip, once as a file of its own behind the tag for it.
+		const { file: encoded } = (pictures as Record<string, Sample>)['tiff-kind-jpeg-tiles']!, bytes = Buffer.from(encoded, 'base64'), start = bytes.indexOf(Buffer.from([0xff, 0xd8, 0xff])), jpeg = bytes.subarray(start, bytes.indexOf(Buffer.from([0xff, 0xd9]), start) + 2);
+		const entries = [[256, 16], [257, 16], [258, 8], [259, 6], [262, 6], [277, 3], [278, 16], [273, 0], [279, 0], [513, 0], [514, jpeg.length]], head = 8 + 2 + entries.length * 12 + 4, tiff = Buffer.alloc(head + jpeg.length);
+		tiff.write('II*\0\x08\0\0\0', 'latin1');
+		tiff.writeUInt16LE(entries.length, 8);
+		[...entries].sort((a, b) => a[0]! - b[0]!).forEach(([tag, value], i) => {
+			tiff.writeUInt16LE(tag!, 10 + i * 12);
+			tiff.writeUInt16LE(4, 12 + i * 12);
+			tiff.writeUInt32LE(1, 14 + i * 12);
+			tiff.writeUInt32LE(tag === 273 || tag === 513 ? head : tag === 279 ? jpeg.length : value!, 18 + i * 12);
+		});
+		jpeg.copy(tiff, head);
+		expect(convertPictureForOffice(new Uint8Array(tiff))).toEqual({ format: 'jpg', bytes: new Uint8Array(jpeg) });
 	});
 
 	it('refuses dimensions beyond the budget before allocating', () => {

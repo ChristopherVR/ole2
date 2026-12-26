@@ -245,17 +245,21 @@ function samplesOf({ blocks, stride, high }: Component, quant: Uint16Array): Uin
 	return out;
 }
 
-/** Pixels of four bytes, top row first. Undefined for damaged files and kinds that are not decoded. */
-export function decodeJpeg(data: Uint8Array): { width: number; height: number; rgba: Uint8Array } | undefined {
+/**
+ * Pixels of four bytes, top row first. Undefined for damaged files and kinds
+ * that are not decoded. `color` says what the channels are where the file
+ * around the picture tells that, as in a TIFF.
+ */
+export function decodeJpeg(data: Uint8Array, color?: 'ycc' | 'rgb' | 'cmyk'): { width: number; height: number; rgba: Uint8Array } | undefined {
 	try {
-		return decode(data);
+		return decode(data, color);
 	} catch (error) {
 		if (error instanceof Damaged || error instanceof RangeError) return undefined;
 		throw error;
 	}
 }
 
-function decode(data: Uint8Array): { width: number; height: number; rgba: Uint8Array } | undefined {
+function decode(data: Uint8Array, color?: 'ycc' | 'rgb' | 'cmyk'): { width: number; height: number; rgba: Uint8Array } | undefined {
 	if (data[0] !== 0xff || data[1] !== 0xd8) return undefined;
 	const u16 = (at: number): number => ((data[at] ?? 0) << 8) | (data[at + 1] ?? 0);
 	const quants: (Uint16Array | undefined)[] = [];
@@ -363,7 +367,7 @@ function decode(data: Uint8Array): { width: number; height: number; rgba: Uint8A
 		if (!quant) throw new Damaged();
 		return samplesOf(part, quant);
 	});
-	return { width, height, rgba: pixelsOf(parts, planes, width, height, transform) };
+	return { width, height, rgba: pixelsOf(parts, planes, width, height, color ? { ycc: 1, rgb: 0, cmyk: undefined }[color] : transform) };
 }
 
 function pixelsOf(parts: readonly Component[], planes: readonly Uint8ClampedArray[], width: number, height: number, transform: number | undefined): Uint8Array {
