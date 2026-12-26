@@ -15,12 +15,13 @@ import type { MediaCollector } from './media-writer.js';
 import { buildExObjRefAtom } from './ole-writer.js';
 import type { OleCollector } from './ole-writer.js';
 import type { ShapeIdAllocator } from './shape-id-allocator.js';
-import { buildShapeFoptProps } from './shape-props-writer.js';
+import { buildShapeFoptProps, storedPlacement } from './shape-props-writer.js';
 import { buildTextAtoms } from './text-atom-writer.js';
-import type { WHyperlink, WMedia, WPicture, WRect, WShape } from './write-model.js';
+import type { PreparedChart, PreparedMedia } from './prepared-content.js';
+import type { WHyperlink, WMedia, WPicture, WRect, WShape, WShapeBase } from './write-model.js';
 
-const FSP_FLAG_FLIPH = 0x0040;
-const FSP_FLAG_FLIPV = 0x0080;
+export const FSP_FLAG_FLIPH = 0x0040;
+export const FSP_FLAG_FLIPV = 0x0080;
 /**
  * [MS-ODRAW] `OfficeArtFSP.grfPersistent` bit `fOleShape`: marks a shape as
  * carrying an attached OLE object (i.e. its `OfficeArtClientData` has an
@@ -83,6 +84,8 @@ export function buildClientData(
 	hyperlinks: HyperlinkCollector,
 	exObjId?: number,
 	position = -1,
+	/** Play the sound or movie of the shape when it is clicked. */
+	plays = false,
 ): Uint8Array {
 	const w = new ByteWriter();
 	if (placeholderId !== undefined) {
@@ -105,6 +108,11 @@ export function buildClientData(
 	}
 	if (exObjId !== undefined) {
 		w.bytes(buildExObjRefAtom(exObjId));
+	}
+	if (plays && !hyperlink) {
+		// InteractiveInfoAtom: no link, action 6 (media), as PowerPoint 16 writes it.
+		const action = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0xff, 0, 0, 0);
+		w.bytes(record(RT.InteractiveInfo, record(RT.InteractiveInfoAtom, action, 0, false, 0), 0, true));
 	}
 	return record(OA.ClientData, w.toBytes(), 0, true);
 }
@@ -135,7 +143,7 @@ export function buildShapeContainer(
 		fill: shape.fill,
 		line: shape.line,
 		name: shape.name,
-		rotationDeg: shape.rotationDeg,
+		rotationDeg: storedPlacement(shape).rotationDeg,
 	});
 
 	const parts: Uint8Array[] = [
@@ -145,7 +153,7 @@ export function buildShapeContainer(
 	if (shape.metroBlob) {
 		parts.push(buildMetroBlobTertiaryFopt(shape.metroBlob));
 	}
-	parts.push(buildShapeAnchor(shape.anchor, inGroup));
+	parts.push(buildShapeAnchor(storedPlacement(shape).anchor, inGroup));
 
 	if (placeholder || shape.placeholderType || shape.hyperlink) {
 		const placeholderId =
@@ -173,34 +181,78 @@ export function buildPictureContainer(
 	oleEmbeds: OleCollector,
 	inGroup = false,
 ): Uint8Array {
-	let flags = inGroup ? FSP_FLAG_CHILD : 0;
-	if (picture.flipH) {
-		flags |= FSP_FLAG_FLIPH;
-	}
-	if (picture.flipV) {
-		flags |= FSP_FLAG_FLIPV;
-	}
-	if (picture.ole) {
-		flags |= FSP_FLAG_OLE_SHAPE;
-	}
+	return pictureFrame(picture, picture.pictureIndex, {
+		allocator,
+		inGroup,
+		ole: picture.ole !== undefined,
+		clientData: () => {
+			const exObjId = picture.ole ? oleEmbeds.register(picture.ole) : undefined;
+			return picture.hyperlink || exObjId !== undefined
+				? buildClientData(undefined, picture.hyperlink, hyperlinks, exObjId)
+				: undefined;
+		},
+	});
+}
+
+/** Build a chart: the picture of an embedded Excel chart, with its OOXML copy when the deck has one. */
+export function buildChartContainer(
+	chart: PreparedChart,
+	allocator: ShapeIdAllocator,
+	hyperlinks: HyperlinkCollector,
+	oleEmbeds: OleCollector,
+	inGroup = false,
+): Uint8Array {
+	return pictureFrame(chart, chart.pictureIndex, {
+		allocator,
+		inGroup,
+		ole: true,
+		clientData: () => buildClientData(undefined, chart.hyperlink, hyperlinks, oleEmbeds.registerChart(chart.object)),
+	});
+}
+
+/** Build a movie or sound that stays outside the file, behind its poster picture. */
+export function buildLinkedMediaContainer(
+	media: PreparedMedia,
+	allocator: ShapeIdAllocator,
+	hyperlinks: HyperlinkCollector,
+	mediaEmbeds: MediaCollector,
+	inGroup = false,
+): Uint8Array {
+	return pictureFrame(media, media.pictureIndex, {
+		allocator,
+		inGroup,
+		ole: false,
+		clientData: () =>
+			buildClientData(undefined, media.hyperlink, hyperlinks, mediaEmbeds.registerLink(media.path, media.media === 'movie'), undefined, true),
+	});
+}
+
+function pictureFrame(
+	shape: WShapeBase,
+	pictureIndex: number,
+	options: { allocator: ShapeIdAllocator; inGroup: boolean; ole: boolean; clientData: () => Uint8Array | undefined },
+): Uint8Array {
+	const { allocator, inGroup, ole } = options;
+	const flags =
+		(inGroup ? FSP_FLAG_CHILD : 0) | (shape.flipH ? FSP_FLAG_FLIPH : 0) | (shape.flipV ? FSP_FLAG_FLIPV : 0) | (ole ? FSP_FLAG_OLE_SHAPE : 0);
 	// Pictures use MSOSPT "Picture Frame" (75) so PowerPoint treats FOPT's
 	// pib as a picture reference rather than an autoshape fill blip.
 	const props = buildShapeFoptProps({
-		name: picture.name,
-		rotationDeg: picture.rotationDeg,
-		pib: picture.pictureIndex + 1,
+		name: shape.name,
+		rotationDeg: storedPlacement(shape).rotationDeg,
+		pib: pictureIndex + 1,
 	});
 	const w = new ByteWriter()
 		.bytes(buildFsp(allocator.next(), 75, flags))
 		.bytes(buildFopt(props.simple, props.complex));
-	if (picture.metroBlob) {
+	if (shape.metroBlob) {
 		// PowerPoint's own record order: FSP, FOPT, TertiaryFOPT, ClientAnchor.
-		w.bytes(buildMetroBlobTertiaryFopt(picture.metroBlob));
+		w.bytes(buildMetroBlobTertiaryFopt(shape.metroBlob));
 	}
-	w.bytes(buildShapeAnchor(picture.anchor, inGroup));
-	const exObjId = picture.ole ? oleEmbeds.register(picture.ole) : undefined;
-	if (picture.hyperlink || exObjId !== undefined) {
-		w.bytes(buildClientData(undefined, picture.hyperlink, hyperlinks, exObjId));
+	w.bytes(buildShapeAnchor(storedPlacement(shape).anchor, inGroup));
+	const clientData = options.clientData();
+	if (clientData) {
+		w.bytes(clientData);
 	}
 	return record(OA.SpContainer, w.toBytes(), 0, true);
 }
@@ -209,9 +261,9 @@ export function buildPictureContainer(
  * Build a framed OfficeArtSpContainer for an embedded-audio shape. MSOSPT
  * 75 ("Picture Frame") is the same shape type real PowerPoint gives an
  * inserted audio object's shape (confirmed against the ground-truth
- * fixture), even with no `pib` picture property: unlike `buildPictureContainer`
- * this shape carries no blip, only the `ExObjRefAtom` linking it to its
- * `ExMediaAtom` (see `media-writer.ts`).
+ * fixture), even with no `pib` picture property: a shape without `pictureIndex`
+ * carries no blip, only the `ExObjRefAtom` linking it to its `ExMediaAtom`
+ * (see `media-writer.ts`).
  */
 export function buildMediaShapeContainer(
 	media: WMedia,
@@ -227,12 +279,16 @@ export function buildMediaShapeContainer(
 	if (media.flipV) {
 		flags |= FSP_FLAG_FLIPV;
 	}
-	const props = buildShapeFoptProps({ name: media.name, rotationDeg: media.rotationDeg });
+	const props = buildShapeFoptProps({
+		name: media.name,
+		rotationDeg: storedPlacement(media).rotationDeg,
+		pib: media.pictureIndex === undefined ? undefined : media.pictureIndex + 1,
+	});
 	const exObjId = mediaEmbeds.registerAudio(media.wavBytes, media.soundName);
 	const w = new ByteWriter()
 		.bytes(buildFsp(allocator.next(), 75, flags))
 		.bytes(buildFopt(props.simple, props.complex))
-		.bytes(buildShapeAnchor(media.anchor, inGroup))
+		.bytes(buildShapeAnchor(storedPlacement(media).anchor, inGroup))
 		.bytes(buildClientData(undefined, media.hyperlink, hyperlinks, exObjId));
 	return record(OA.SpContainer, w.toBytes(), 0, true);
 }

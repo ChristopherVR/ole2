@@ -307,13 +307,16 @@ export class ShapeCopy {
 	 * covers needs `release`, or PowerPoint drops the copy.
 	 */
 	store(shape: PptNode, release: boolean): void {
+		setComplexProp(shape, PROP.metroBlob, this.serialize(release));
+	}
+	serialize(release: boolean): Uint8Array {
 		if (this.#xml) this.#package.set(this.part!, encode(writeXml(this.#xml)));
 		if (release && this.#downRevision) {
 			const checks = this.#read(this.#downRevision);
 			for (const name of ['shapeCheckSum', 'textCheckSum']) setAttribute(checks.root, name, '');
 			this.#package.set(this.#downRevision, encode(writeXml(checks)));
 		}
-		setComplexProp(shape, PROP.metroBlob, this.#package.serialize());
+		return this.#package.serialize();
 	}
 }
 

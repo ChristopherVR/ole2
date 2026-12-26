@@ -33,7 +33,10 @@ const NONE: Theme = { colors: new Map(), fills: [], lines: [], effects: [], font
 export function readTheme(session: EditSession, sheetId: number, scheme: readonly string[] = []): Theme {
 	const named = new Map(['bg1', 'tx1', 'bg2', 'tx2', 'accent1', 'accent2', 'hlink', 'folHlink'].flatMap((name, i) => (scheme[i] ? [[name, scheme[i]] as const] : [])));
 	const master = masterOf(session, sheetId);
-	const data = master && childOf(master, RT_THEME)?.data;
+	return themeOf(master && childOf(master, RT_THEME)?.data, master && childOf(master, RT_COLOR_MAP)?.data, named);
+}
+/** The theme in a package, with the colour map that belongs to it. `named` has the colours to use without one. */
+export function themeOf(data: Uint8Array | undefined, mapping: Uint8Array | undefined, named: ReadonlyMap<string, string> = new Map()): Theme {
 	if (!data) return { ...NONE, colors: named };
 	try {
 		const pack = new ZipPackage(data);
@@ -46,7 +49,6 @@ export function readTheme(session: EditSession, sheetId: number, scheme: readonl
 			const value = own && attribute(own, own.name === 'a:sysClr' ? 'lastClr' : 'val');
 			if (value && /^[\da-f]{6}$/i.test(value)) colors.set(item.name.slice(2), value.toUpperCase());
 		}
-		const mapping = childOf(master, RT_COLOR_MAP)?.data;
 		const map = mapping && parseXml(new TextDecoder().decode(mapping)).root;
 		for (const [key, standard] of Object.entries(MAP)) {
 			const value = colors.get((map && attribute(map, key)) ?? standard) ?? named.get(key);

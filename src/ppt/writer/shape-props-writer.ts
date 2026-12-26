@@ -17,7 +17,7 @@
 import { encodeColorRef } from './colors.js';
 import type { FoptComplexEntry, FoptSimpleEntry } from './fopt-writer.js';
 import { FBID_FLAG, OPT, boolPropValue, encodeComplexString } from './fopt-writer.js';
-import type { WFill, WLine } from './write-model.js';
+import type { WFill, WLine, WRect, WShapeBase } from './write-model.js';
 
 const DASH_CODE: Record<string, number> = {
 	solid: 0,
@@ -67,6 +67,20 @@ function lineEntries(line: WLine | undefined): FoptSimpleEntry[] {
 		entries.push({ id: OPT.lineDashing, value: DASH_CODE[line.dash] });
 	}
 	return entries;
+}
+
+/**
+ * Rotation and anchor as the format stores them: the angle of a shape that is
+ * flipped once counts the other way, and the anchor of a shape turned onto
+ * its side is the upright one. Checked with PowerPoint 16.
+ */
+export function storedPlacement({ anchor, rotationDeg = 0, flipH, flipV }: WShapeBase): { anchor: WRect; rotationDeg: number } {
+	const turned = ((rotationDeg % 360) + 360) % 360;
+	const sideways = (turned >= 45 && turned < 135) || (turned >= 225 && turned < 315);
+	return {
+		anchor: sideways ? { x: anchor.x + (anchor.w - anchor.h) / 2, y: anchor.y + (anchor.h - anchor.w) / 2, w: anchor.h, h: anchor.w } : anchor,
+		rotationDeg: Boolean(flipH) === Boolean(flipV) ? turned : (360 - turned) % 360,
+	};
 }
 
 /** Result of assembling a shape's FOPT properties. */

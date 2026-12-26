@@ -9,6 +9,10 @@
  * @module ppt/writer/write-model
  */
 
+import type { PptChartInput } from '../edit/charts.js';
+
+export type { PptChartInput } from '../edit/charts.js';
+
 /** Rectangle in EMU. */
 export interface WRect {
 	x: number;
@@ -94,7 +98,9 @@ export type WLine =
 /** Fields shared by every drawable node. */
 export interface WShapeBase {
 	name?: string;
+	/** Frame of the shape before it is rotated. */
 	anchor: WRect;
+	/** Clockwise angle as it is seen, also for a flipped shape. */
 	rotationDeg?: number;
 	flipH?: boolean;
 	flipV?: boolean;
@@ -165,9 +171,47 @@ export interface WMedia extends WShapeBase {
 	wavBytes: Uint8Array;
 	/** Display name (`SoundNameAtom`); PowerPoint shows this in the sound picker. */
 	soundName: string;
+	/** Picture that shows the sound, by its place in the deck's picture list. Without it the sound cannot be seen on the slide. */
+	pictureIndex?: number;
 }
 
-export type WAnyShape = WShape | WPicture | WGroup | WMedia;
+/**
+ * A movie or sound that the presentation only links to, which is all the
+ * format offers for movies and for sounds other than WAV.
+ */
+export interface WLinkedMedia extends WShapeBase {
+	kind: 'linkedMedia';
+	media: 'movie' | 'sound';
+	/** Path of the file as PowerPoint opens it: absolute, relative to the presentation, or a web address. */
+	path: string;
+	/** Poster picture, by its place in the deck's picture list. A plain one is drawn when missing. */
+	pictureIndex?: number;
+}
+
+/**
+ * A chart that PowerPoint edits: an embedded Excel chart with its own
+ * workbook. With `metroBlob` newer versions show the OOXML chart in it instead.
+ */
+export interface WChart extends WShapeBase {
+	kind: 'chart';
+	/** The chart and its data, or a binary Excel workbook (`.xls`) whose active sheet shows a chart. */
+	chart: PptChartInput | Uint8Array;
+	/** Picture on the slide, by its place in the deck's picture list. It is drawn from the chart when missing. */
+	pictureIndex?: number;
+}
+
+/**
+ * SmartArt. Like PowerPoint, the writer stores it as a picture with the OOXML
+ * copy that newer versions show instead.
+ */
+export interface WSmartArt extends WShapeBase {
+	kind: 'smartArt';
+	metroBlob: Uint8Array;
+	/** Picture on the slide, by its place in the deck's picture list. It is drawn from the drawing part of the copy when missing. */
+	pictureIndex?: number;
+}
+
+export type WAnyShape = WShape | WPicture | WGroup | WMedia | WLinkedMedia | WChart | WSmartArt;
 
 /** A picture stored in the deck's Pictures stream / BStore. */
 export interface WPictureData {

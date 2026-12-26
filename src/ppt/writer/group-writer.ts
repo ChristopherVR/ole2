@@ -19,12 +19,19 @@ import type { OleCollector } from './ole-writer.js';
 import type { ShapeIdAllocator } from './shape-id-allocator.js';
 import {
 	buildClientData,
+	buildChartContainer,
+	buildLinkedMediaContainer,
 	buildMediaShapeContainer,
 	buildPictureContainer,
 	buildShapeAnchor,
 	buildShapeContainer,
 	FSP_FLAG_CHILD,
+	FSP_FLAG_FLIPH,
+	FSP_FLAG_FLIPV,
 } from './shape-writer.js';
+import { buildFopt } from './fopt-writer.js';
+import { buildShapeFoptProps, storedPlacement } from './shape-props-writer.js';
+import type { PreparedChart, PreparedMedia } from './prepared-content.js';
 import type { WAnyShape, WGroup, WRect } from './write-model.js';
 
 const FSP_FLAG_GROUP = 0x0001;
@@ -74,11 +81,16 @@ function buildNestedGroupPatriarch(
 	hyperlinks: HyperlinkCollector,
 	inGroup: boolean,
 ): Uint8Array {
-	const flags = FSP_FLAG_GROUP | FSP_FLAG_HAVE_ANCHOR | (inGroup ? FSP_FLAG_CHILD : 0);
+	const flags =
+		FSP_FLAG_GROUP | FSP_FLAG_HAVE_ANCHOR | (inGroup ? FSP_FLAG_CHILD : 0) | (group.flipH ? FSP_FLAG_FLIPH : 0) | (group.flipV ? FSP_FLAG_FLIPV : 0);
+	const props = buildShapeFoptProps({ name: group.name, rotationDeg: storedPlacement(group).rotationDeg });
 	const data = new ByteWriter()
 		.bytes(buildFspgr(group.childRect ?? group.anchor))
-		.bytes(buildGroupFsp(allocator.next(), flags))
-		.bytes(buildShapeAnchor(group.anchor, inGroup));
+		.bytes(buildGroupFsp(allocator.next(), flags));
+	if (props.simple.length || props.complex.length) {
+		data.bytes(buildFopt(props.simple, props.complex));
+	}
+	data.bytes(buildShapeAnchor(storedPlacement(group).anchor, inGroup));
 	if (group.hyperlink) {
 		data.bytes(buildClientData(undefined, group.hyperlink, hyperlinks));
 	}
@@ -103,6 +115,16 @@ export function buildAnyShapeContainer(
 	}
 	if (shape.kind === 'media') {
 		return buildMediaShapeContainer(shape, allocator, hyperlinks, mediaEmbeds, inGroup);
+	}
+	// `prepareContent` has given these their pictures and the chart its workbook.
+	if (shape.kind === 'linkedMedia') {
+		return buildLinkedMediaContainer(shape as PreparedMedia, allocator, hyperlinks, mediaEmbeds, inGroup);
+	}
+	if (shape.kind === 'chart') {
+		return buildChartContainer(shape as PreparedChart, allocator, hyperlinks, oleEmbeds, inGroup);
+	}
+	if (shape.kind === 'smartArt') {
+		throw new Error('SmartArt has no picture; prepareContent must run first');
 	}
 	return buildGroupContainer(shape, fonts, allocator, hyperlinks, oleEmbeds, mediaEmbeds, inGroup);
 }

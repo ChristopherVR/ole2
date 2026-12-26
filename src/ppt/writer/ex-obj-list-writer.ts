@@ -34,7 +34,7 @@ export function buildExObjList(
 	media: MediaCollector | undefined,
 ): Uint8Array | undefined {
 	const oleEntries = ole?.all ?? [];
-	const mediaEntries = media?.all ?? [];
+	const mediaEntries = [...(media?.all ?? []), ...(media?.linked ?? [])];
 	if (hyperlinks.isEmpty && oleEntries.length === 0 && mediaEntries.length === 0) {
 		return undefined;
 	}
@@ -55,7 +55,7 @@ export function buildExObjList(
 				`OLE embed exObjId=${entry.exObjId} has no persistIdRef; document-stream-layout.ts must assign one before calling buildExObjList`,
 			);
 		}
-		w.bytes(buildExOleEmbedContainer(entry.exObjId, entry.persistIdRef));
+		w.bytes(buildExOleEmbedContainer(entry.exObjId, entry.persistIdRef, entry.chart));
 	}
 	if (media) {
 		for (const entryBytes of buildMediaExObjEntries(media)) {
