@@ -1,13 +1,18 @@
 /**
- * Work out field results that need no page layout: references to bookmarks,
- * dates, sequence numbers, formulas, comparisons and document properties. All
- * other fields keep the result they have.
+ * Work out field results: references to bookmarks, dates, sequence numbers,
+ * formulas, comparisons and document properties, and with the help of the
+ * caller page numbers, included files and answers of a reader. Tables of
+ * contents, indexes and other results with formatting are built in
+ * `doc-edit-field-structures.ts`.
  *
  * @module doc-edit-field-results
  */
 import { defaultNumber, datePicture, FieldValueError, generalFormat, numberPicture, skip } from './doc-field-format.js';
 import { evaluateFormula, textValue } from './doc-field-formula.js';
 import type { FormulaScope } from './doc-field-formula.js';
+import { mainPosition, pageText } from './doc-edit-field-entries.js';
+import type { DocFieldLayout } from './doc-edit-field-entries.js';
+import { buildStructures, countDocument } from './doc-edit-field-structures.js';
 import { insertField } from './doc-edit-fields.js';
 import { replaceText, sliceRuns } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
@@ -17,11 +22,14 @@ import { inheritableChpx } from './doc-edit-prl.js';
 import { paragraphAt, readBlock } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain, setText } from './doc-edit-text.js';
+import { parseFieldCode } from './doc-field-code.js';
+import type { FieldWord, ParsedField } from './doc-field-code.js';
 import { firstDifference, listPlaces, referenceNumber } from './doc-list-numbers.js';
 import type { ListPlace } from './doc-list-numbers.js';
 import { decodeDttm } from './doc-notes.js';
 import type { DocField } from './doc-objects-types.js';
 import type { DocTable, DocTableRow } from './doc-tables.js';
+import { unlistedFields } from './doc-unlisted-fields.js';
 import { readVariables } from './doc-variables.js';
 import { readOleDocumentProperties } from './ole-document-properties.js';
 import type { OleBuiltInPropertyName, OleDocumentPropertyValues } from './ole-document-properties.js';
@@ -39,6 +47,49 @@ export interface DocUpdateFieldOptions {
 	fileName?: string;
 	/** Field names to update, such as `REF`; all that can be worked out when left out. */
 	kinds?: readonly string[];
+	/**
+	 * Page numbers for PAGE, NUMPAGES, SECTIONPAGES and PAGEREF fields, tables of contents and indexes.
+	 * Without it only those of them are built that show no page number.
+	 */
+	layout?: DocFieldLayout;
+	/** Content of the file an INCLUDETEXT, INCLUDEPICTURE or LINK field names. `undefined` keeps the result. */
+	include?(request: DocIncludeRequest): DocIncludedContent | undefined;
+	/** Answer to the question of an ASK or FILLIN field. `undefined` keeps the result. */
+	answer?(question: DocFieldQuestion): string | undefined;
+	/** Give REF results the formatting of the text they refer to, as Word does. Default false: they look like the old result. */
+	referenceFormatting?: boolean;
+}
+
+/** What an INCLUDETEXT, INCLUDEPICTURE or LINK field asks for. */
+export interface DocIncludeRequest {
+	readonly field: 'INCLUDETEXT' | 'INCLUDEPICTURE' | 'LINK';
+	/** File name or address, as the field gives it. */
+	readonly source: string;
+	/** Bookmark of an included text, or the range or item of a link. */
+	readonly item: string | undefined;
+	/** Class of a linked object, such as `Excel.Sheet.8`. */
+	readonly progId: string | undefined;
+	readonly instruction: string;
+}
+
+/** Text, with `\n` or `\r` between paragraphs, or the bytes of a picture that `addPicture` takes. */
+export type DocIncludedContent = { readonly text: string } | DocIncludedPicture;
+
+export interface DocIncludedPicture {
+	readonly picture: Uint8Array;
+	/** Size; that of the present picture, or of the file, when left out. */
+	readonly widthTwips?: number;
+	readonly heightTwips?: number;
+}
+
+export interface DocFieldQuestion {
+	readonly field: 'ASK' | 'FILLIN';
+	readonly prompt: string;
+	/** Answer the field suggests. */
+	readonly suggestion: string | undefined;
+	/** Bookmark an ASK field stores the answer in. */
+	readonly bookmark: string | undefined;
+	readonly current: string;
 }
 
 export interface DocFieldUpdate {
@@ -65,80 +116,19 @@ const NAMED: Readonly<Record<string, OleBuiltInPropertyName>> = {
 const LOCKED = 0x10;
 const MAX_RESULT = 65_536;
 
-interface Word {
-	text: string;
-	quoted: boolean;
-}
-
-/** Words of an instruction. A nested field counts as one operand, whatever its result holds. */
-function words(parts: readonly (string | { readonly value: string })[]): Word[] {
-	const out: Word[] = [];
-	let open: Word | undefined;
-	const push = (text: string) => { if (!open) out.push(open = { text: '', quoted: false }); open.text += text; };
-	let inQuotes = false;
-	for (const part of parts) {
-		if (typeof part !== 'string') {
-			push(part.value);
-			open!.quoted = true;
-			continue;
-		}
-		for (let i = 0; i < part.length; i++) {
-			const c = part[i]!;
-			if (inQuotes) {
-				if (c === '"' || c === '\u201d' || c === '\u201c') { inQuotes = false; open = undefined; }
-				else if (c === '\\' && /["\\]/u.test(part[i + 1] ?? '')) push(part[++i]!);
-				else push(c);
-			} else if (/\s/u.test(c)) open = undefined;
-			else if (c === '"' || c === '\u201c' || c === '\u201d') {
-				out.push(open = { text: '', quoted: true });
-				inQuotes = true;
-			} else push(c);
-		}
-	}
-	return out;
-}
-
-interface Parsed {
-	readonly name: string;
-	readonly args: readonly Word[];
-	readonly switches: ReadonlyMap<string, string>;
-	readonly formats: readonly string[];
-	/** The text of a formula, up to its switches. */
-	readonly formula: string;
-}
-
-/** Switches that take a value, beside the three every field has. */
-const VALUED: Readonly<Record<string, string>> = { SEQ: 'rs', REF: 'd', DOCPROPERTY: '', DATE: '', TIME: '' };
-
-function parse(parts: readonly (string | { readonly value: string })[]): Parsed {
-	const all = words(parts);
-	const first = all[0]?.text ?? '';
-	const formula = first.startsWith('=');
-	const name = formula ? '=' : first.toUpperCase();
-	const args: Word[] = [], formats: string[] = [], switches = new Map<string, string>();
-	const list = formula ? [...(first.length > 1 ? [{ text: first.slice(1), quoted: false }] : []), ...all.slice(1)] : all.slice(1);
-	for (let i = 0; i < list.length; i++) {
-		const w = list[i]!;
-		if (w.quoted || !/^\\./u.test(w.text)) { args.push(w); continue; }
-		const key = w.text[1]!.toLowerCase();
-		let value = w.text.slice(2);
-		const next = list[i + 1];
-		if (!value && next && ('*@#'.includes(key) || (VALUED[name] ?? '').includes(key)) && (next.quoted || !next.text.startsWith('\\'))) { value = next.text; i++; }
-		if (key === '*') formats.push(value);
-		else switches.set(key, value);
-	}
-	return { name, args, switches, formats, formula: args.map((a) => a.text).join(' ') };
-}
-
-interface Value {
+export interface FieldValue {
 	readonly text: string;
 	readonly number?: number;
+	/** The result is more than plain text, or depends on the other results: it is built once those are stored. */
+	readonly later?: true;
 }
+type Value = FieldValue;
+const LATER: Value = { text: '', later: true };
 
 const CELL = /^([a-z]{1,2})(\d{1,5})$/iu;
 const column = (name: string) => [...name.toUpperCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1;
 
-class Updater {
+export class Updater {
 	readonly #src: EditSource;
 	readonly #options: DocUpdateFieldOptions;
 	readonly #now: Date;
@@ -146,16 +136,23 @@ class Updater {
 	readonly results = new Map<number, string>();
 	/** Fields in order, with those in an instruction before the field that holds them. */
 	readonly #byStart: readonly DocField[];
+	/** With the index and table entries, which show nothing. */
+	readonly #shownFields: readonly Pick<DocField, 'cpBegin' | 'cpSeparator' | 'cpEnd'>[];
 	readonly #sequences = new Map<string, number>();
 	readonly #headings: { cp: number; level: number }[] = [];
 	#properties: OleDocumentPropertyValues | undefined;
 	readonly #references: readonly number[];
+	/** Values that SET and ASK fields gave to bookmarks, by their names in small letters. */
+	readonly assigned = new Map<string, { name: string; text: string; field: DocField }>();
+	/** Pictures the caller gave for a field. */
+	readonly pictures = new Map<number, DocIncludedPicture>();
 
 	constructor(src: EditSource, options: DocUpdateFieldOptions) {
 		this.#src = src;
 		this.#options = options;
 		this.#now = options.now ?? new Date();
 		this.#byStart = [...src.fields].sort((a, b) => a.cpBegin - b.cpBegin);
+		this.#shownFields = [...src.fields, ...unlistedFields(src)].sort((a, b) => a.cpBegin - b.cpBegin);
 		const { footnotes, endnotes, comments } = src.structure;
 		this.#references = [...footnotes, ...endnotes, ...comments].map((n) => n.refCp);
 		const { start, length } = src.ctx.extents.main;
@@ -173,7 +170,7 @@ class Updater {
 	/** Text of `[start, end)` with fields as their results show. */
 	#visible(start: number, end: number): string {
 		let out = '', at = start;
-		for (const f of this.#byStart) {
+		for (const f of this.#shownFields) {
 			if (f.cpBegin < at || f.cpBegin >= end || f.cpEnd >= end) continue;
 			out += this.#src.ctx.text.slice(at, f.cpBegin) + this.#shown(f);
 			at = f.cpEnd + 1;
@@ -182,11 +179,11 @@ class Updater {
 		return out + this.#src.ctx.text.slice(at, Math.max(at, end));
 	}
 
-	#shown(f: DocField): string {
+	#shown(f: Pick<DocField, 'cpBegin' | 'cpSeparator' | 'cpEnd'>): string {
 		return this.results.get(f.cpBegin) ?? (f.cpSeparator === undefined ? '' : this.#visible(f.cpSeparator + 1, f.cpEnd));
 	}
 
-	parse(f: DocField): Parsed {
+	parse(f: Pick<DocField, 'cpBegin' | 'cpSeparator' | 'cpEnd'>): ParsedField {
 		const parts: (string | { value: string })[] = [];
 		const end = f.cpSeparator ?? f.cpEnd;
 		let at = f.cpBegin + 1;
@@ -196,7 +193,7 @@ class Updater {
 			at = inner.cpEnd + 1;
 		}
 		parts.push(this.#src.ctx.text.slice(at, end));
-		return parse(parts);
+		return parseFieldCode(parts);
 	}
 
 	#bookmark(name: string) {
@@ -205,7 +202,7 @@ class Updater {
 
 	#bookmarkText(name: string): string | undefined {
 		const b = this.#bookmark(name);
-		return b && this.#visible(b.cpStart, b.cpEnd);
+		return this.assigned.get(name.toLowerCase())?.text ?? (b && withoutMarks(this.#visible(b.cpStart, b.cpEnd)));
 	}
 
 	/** Innermost table around a position, with the row and cell it is in. */
@@ -259,7 +256,7 @@ class Updater {
 		};
 	}
 
-	#sequence(f: DocField, p: Parsed): Value {
+	#sequence(f: DocField, p: ParsedField): Value {
 		const name = p.args[0]?.text.toLowerCase() ?? skip('bad-instruction');
 		if (f.story !== 'main') skip('outside-main-text');
 		if (p.args[1]) {
@@ -282,17 +279,31 @@ class Updater {
 		this.#counts.set(f.cpBegin, value);
 		return p.switches.has('h') && !p.formats.length ? { text: '' } : { text: String(value), number: value };
 	}
+	/** The number a sequence has reached before `cp`, leaving out the fields inside `own`. */
+	sequenceBefore(name: string, cp: number, own: DocField): number {
+		const wanted = name.toLowerCase();
+		this.#sequences.delete(wanted);
+		this.#restarts.delete(wanted);
+		for (const f of this.#byStart) {
+			if (f.cpBegin >= cp || f.story !== 'main' || (f.cpBegin >= own.cpBegin && f.cpEnd <= own.cpEnd)) continue;
+			const p = this.parse(f);
+			if (p.name === 'SEQ' && p.args[0]?.text.toLowerCase() === wanted && !p.args[1]) this.#sequence(f, p);
+		}
+		return this.#sequences.get(wanted) ?? 0;
+	}
 	readonly #counts = new Map<number, number>();
 	readonly #restarts = new Map<string, number>();
 
-	#date(p: Parsed, date: Date, fallback: string): Value {
+	#date(p: ParsedField, date: Date, fallback: string): Value {
 		for (const key of ['s', 'h', 'u']) if (p.switches.has(key)) skip('unsupported-calendar');
 		return { text: datePicture(date, p.switches.get('@') || fallback, this.#options.locale ?? 'en-US') };
 	}
 
-	#reference(f: DocField, name: string, p: Parsed): Value {
-		const b = this.#bookmark(name) ?? skip('missing-bookmark');
+	#reference(f: DocField, name: string, p: ParsedField): Value {
 		if (p.switches.has('f')) skip('unsupported-switch');
+		const assigned = this.assigned.get(name.toLowerCase());
+		if (assigned && ![...'nrwp'].some((key) => p.switches.has(key))) return { text: assigned.text, number: textValue(assigned.text) };
+		const b = this.#bookmark(name) ?? skip('missing-bookmark');
 		const side = b.cpStart < f.cpBegin ? 'above' : 'below';
 		if (['n', 'r', 'w'].some((key) => p.switches.has(key))) {
 			const text = this.#number(f, b.cpStart, p);
@@ -300,12 +311,66 @@ class Updater {
 		}
 		if (p.switches.has('p')) return { text: side };
 		if (b.cpStart <= f.cpBegin && b.cpEnd > f.cpBegin) skip('refers-to-itself');
-		const text = this.#visible(b.cpStart, b.cpEnd);
+		const text = withoutMarks(this.#visible(b.cpStart, b.cpEnd));
+		// Pictures and tables are copied with their formatting.
+		if ((this.#options.referenceFormatting && !p.formats.some((x) => x.toUpperCase() !== 'MERGEFORMAT')) || /[\u0001\u0007]/u.test(text)) return p.formats.some((x) => !/^(?:MERGE|CHAR)FORMAT$/iu.test(x)) || p.switches.has('#') ? skip('unsupported-format') : LATER;
 		return { text, number: textValue(text) };
 	}
 
+	/** Page a position is on, in the format of the section at `place`. */
+	#page(cp: number, place: number | undefined): Value {
+		const { layout } = this.#options;
+		if (!layout) return skip('no-layout');
+		return pageText(this.#src, layout, cp, place ?? -1) ?? skip('no-page-number');
+	}
+
+	/** Position in the main text that a field belongs to: headers count for the first character of their section. */
+	#place(f: DocField): number | undefined {
+		const { ctx, structure } = this.#src;
+		if (f.story === 'headers') {
+			const at = f.cpBegin - ctx.extents.headers.start;
+			const own = structure.headersFooters.find((h) => at >= h.range.start && at < h.range.end);
+			return own && structure.sections[own.section]?.start;
+		}
+		if (f.story !== 'footnotes' && f.story !== 'endnotes' && f.story !== 'comments') return mainPosition(this.#src, f.cpBegin);
+		const at = f.cpBegin - ctx.extents[f.story].start;
+		return structure[f.story].find((n) => at >= n.range.start && at < n.range.end)?.refCp;
+	}
+
+	#pageReference(f: DocField, p: ParsedField): Value {
+		const b = this.#bookmark(p.args[0]?.text ?? skip('bad-instruction')) ?? skip('missing-bookmark');
+		const page = this.#page(b.cpStart, mainPosition(this.#src, b.cpStart));
+		if (!p.switches.has('p')) return page;
+		const own = this.#page(f.cpBegin, this.#place(f));
+		return { text: own.text === page.text ? (b.cpStart < f.cpBegin ? 'above' : 'below') : `on page ${page.text}` };
+	}
+
+	#question(f: DocField, name: 'ASK' | 'FILLIN', p: ParsedField): Value {
+		const [bookmark, prompt] = name === 'ASK' ? [p.args[0]?.text ?? skip('bad-instruction'), p.args[1]?.text] : [undefined, p.args[0]?.text];
+		const text = this.#options.answer?.({ field: name, prompt: prompt ?? '', suggestion: p.switches.get('d'), bookmark, current: f.result }) ?? skip('no-answer');
+		if (typeof text !== 'string') return skip('invalid-answer');
+		return bookmark === undefined ? { text, number: textValue(text) } : this.#assign(f, bookmark, text);
+	}
+
+	#assign(f: DocField, name: string, text: string): Value {
+		if (!/^[\p{L}_][\p{L}\p{M}\p{N}_]{0,39}$/u.test(name)) skip('invalid-bookmark-name');
+		this.assigned.set(name.toLowerCase(), { name, text, field: f });
+		return { text };
+	}
+
+	#include(f: DocField, name: DocIncludeRequest['field'], p: ParsedField): Value {
+		const [progId, source, item] = name === 'LINK' ? p.args.map((a) => a.text) : [undefined, p.args[0]?.text, p.args[1]?.text];
+		const content = this.#options.include?.({ field: name, source: source ?? skip('bad-instruction'), item, progId, instruction: f.instruction }) ?? skip('no-content');
+		if ('picture' in content) {
+			this.pictures.set(f.cpBegin, content);
+			return LATER;
+		}
+		if (name === 'INCLUDEPICTURE' || typeof content.text !== 'string') return skip('invalid-content');
+		return { text: content.text, number: textValue(content.text) };
+	}
+
 	/** Paragraph number of `cp`: alone (`\n`), with all levels above it (`\w`) or with those that differ here (`\r`). */
-	#number(f: DocField, cp: number, p: Parsed): string {
+	#number(f: DocField, cp: number, p: ParsedField): string {
 		const places = listPlaces(this.#src.formatting);
 		const place = places.get(paragraphAt(this.#src, cp).cpStart);
 		if (!place) return '0';
@@ -319,7 +384,7 @@ class Updater {
 		return referenceNumber(place, from, p.switches.has('t')) ?? skip('unsupported-number-format');
 	}
 
-	#property(name: string, p: Parsed): Value {
+	#property(name: string, p: ParsedField): Value {
 		this.#properties ??= readOleDocumentProperties(this.#src.bytes);
 		const { builtIn, custom } = this.#properties;
 		const own = custom.find((c) => c.name.toLowerCase() === name.toLowerCase());
@@ -334,11 +399,11 @@ class Updater {
 		return { text: String(value), number: textValue(String(value)) };
 	}
 
-	#compare(args: readonly Word[]): { result: boolean; rest: readonly Word[] } {
+	#compare(args: readonly FieldWord[]): { result: boolean; rest: readonly FieldWord[] } {
 		const [left, op, right] = args;
 		if (!left || !op || !right || !/^(?:=|<>|<|>|<=|>=)$/u.test(op.text)) return skip('bad-instruction');
 		// A bare word can name a bookmark.
-		const operand = (w: Word) => (w.quoted ? undefined : this.#bookmarkText(w.text)) ?? w.text;
+		const operand = (w: FieldWord) => (w.quoted ? undefined : this.#bookmarkText(w.text)) ?? w.text;
 		const l = operand(left), r = operand(right);
 		const numeric = (t: string) => (/^\s*[-$(]*\.?\d/u.test(t) ? textValue(t) : undefined);
 		const a = numeric(l), b = numeric(r);
@@ -350,7 +415,7 @@ class Updater {
 		return { result, rest: args.slice(3) };
 	}
 
-	#value(f: DocField, p: Parsed): Value {
+	#value(f: DocField, p: ParsedField): Value {
 		const { name } = p, { args } = p;
 		if (name === '=') {
 			const { value, look } = evaluateFormula(p.formula, this.#scope(f));
@@ -390,11 +455,36 @@ class Updater {
 			}
 			case 'FILENAME': return p.switches.has('p') || !this.#options.fileName ? skip('file-name-not-known') : { text: this.#options.fileName };
 			case 'EDITTIME': return this.#property('edittime', p);
+			case 'TOC': case 'INDEX': return LATER;
+			case 'NUMWORDS': case 'NUMCHARS': {
+				// Inside another field the count is needed at once; elsewhere it includes the new results.
+				if (!this.#byStart.some((x) => x.cpBegin < f.cpBegin && x.cpEnd > f.cpEnd)) return LATER;
+				const count = countDocument(this.#src)[name === 'NUMWORDS' ? 'words' : 'characters'];
+				return { text: String(count), number: count };
+			}
+			case 'PAGE': return this.#page(f.cpBegin, this.#place(f));
+			case 'PAGEREF': return this.#pageReference(f, p);
+			case 'NUMPAGES': {
+				const count = this.#options.layout ? this.#options.layout.pageCount ?? skip('no-page-number') : skip('no-layout');
+				return Number.isSafeInteger(count) && count > 0 ? { text: String(count), number: count } : skip('invalid-page-number');
+			}
+			case 'SECTION': case 'SECTIONPAGES': {
+				const place = this.#place(f), index = place === undefined ? -1 : this.#src.structure.sections.findIndex((s) => place >= s.start && place < s.end);
+				// A header shows the section of the page it is on, which is not always the one it is stored with.
+				if (index < 0 || (f.story === 'headers' && this.#src.structure.sections.length > 1)) return skip('depends-on-the-page');
+				const { layout } = this.#options;
+				const n = name === 'SECTION' ? index + 1 : layout ? layout.sectionPageCount?.(index) ?? skip('no-page-number') : skip('no-layout');
+				return Number.isSafeInteger(n) && n > 0 ? { text: String(n), number: n } : skip('invalid-page-number');
+			}
+			case 'SET': return this.#assign(f, args[0]?.text ?? skip('bad-instruction'), args[1]?.text ?? '');
+			case 'ASK': case 'FILLIN': return this.#question(f, name, p);
+			case 'INCLUDETEXT': case 'INCLUDEPICTURE': case 'LINK': return this.#include(f, name, p);
 			default: return this.#bookmark(name) ? this.#reference(f, name, p) : skip('unsupported-field');
 		}
 	}
 
-	compute(f: DocField): string {
+	/** The text of a field, or undefined when it is built after the others. */
+	compute(f: DocField): string | undefined {
 		const p = this.parse(f);
 		const wanted = this.#options.kinds?.map((k) => k.toUpperCase());
 		// Counting goes on over sequence fields that are left alone.
@@ -403,10 +493,21 @@ class Updater {
 		const value = this.#value(f, p);
 		if (wanted && !wanted.includes(p.name)) skip('not-selected');
 		if (f.endFlags & LOCKED) skip('locked');
+		if (value.later) return this.#byStart.some((x) => x.cpBegin < f.cpBegin && x.cpEnd > f.cpEnd) ? skip('inside-a-field') : undefined;
+		return this.finish(f, p, value);
+	}
+
+	#language(f: DocField): number | undefined {
+		const at = f.cpBegin + 1;
+		return paragraphAt(this.#src, at).runs.find((r) => r.cpStart <= at && at < r.cpEnd)?.props.languageId;
+	}
+
+	/** Apply the formats of the field and check that the result can be stored. */
+	finish(f: DocField, p: ParsedField, value: Value): string {
 		const picture = p.switches.get('#');
 		let { text } = value;
 		if (picture) text = numberPicture(value.number ?? skip('unsupported-format'), picture);
-		text = generalFormat(text, value.number, p.formats).replaceAll(/\r\n?|\n/gu, '\r');
+		text = generalFormat(text, value.number, p.formats, this.#language(f)).replaceAll(/\r\n?|\n/gu, '\r');
 		// A picture, note mark or table cannot be copied as text.
 		if (/[\u0000-\u0008\u000c\u000e-\u001d]/u.test(text)) skip('unsupported-content');
 		// An empty result is stored without its separator; the field is written anew to hold one.
@@ -431,6 +532,9 @@ class Updater {
 	}
 }
 
+/** The marks of notes, comments and drawings do not come along with a text. */
+const withoutMarks = (text: string) => text.replaceAll(/[\u0002\u0005\u0008]/gu, '');
+
 const minutes = (ms: number): Value => ({ text: String(Math.floor(ms / 60_000)), number: Math.floor(ms / 60_000) });
 
 /** `?` for one character and `*` for any number, compared without backtracking over the whole pattern. */
@@ -450,11 +554,13 @@ function wildcard(text: string, pattern: string): boolean {
 export function updateFields(src: EditSource, options: DocUpdateFieldOptions, only?: number): { outcome: EditOutcome; updates: DocFieldUpdate[] } {
 	const updater = new Updater(src, options);
 	const updates: (DocFieldUpdate & { readonly field: DocField })[] = [];
+	const later: DocField[] = [];
 	for (const f of updater.order()) {
 		const about = { field: f, instruction: f.instruction, story: f.story, cpBegin: f.cpBegin };
 		try {
 			const result = updater.compute(f);
 			if (only !== undefined && f.cpBegin !== only) continue;
+			if (result === undefined) { later.push(f); continue; }
 			updater.results.set(f.cpBegin, result);
 			updates.push({ ...about, result, status: result === (f.cpSeparator === undefined ? '' : src.ctx.text.slice(f.cpSeparator + 1, f.cpEnd)) ? 'unchanged' : 'updated' });
 		} catch (error) {
@@ -469,11 +575,17 @@ export function updateFields(src: EditSource, options: DocUpdateFieldOptions, on
 	const kept = changed.filter((u) => !lost(u));
 	const outcome = store(src, kept);
 	const moved = (cp: number) => kept.reduce((n, u) => n + (u.field.cpEnd < cp ? u.result.length - (u.field.cpSeparator === undefined ? -1 : u.field.cpEnd - u.field.cpSeparator - 1) : 0), cp);
-	return { outcome, updates: updates.filter((u) => u.status !== 'updated' || kept.includes(u)).map(({ field: _, ...u }) => ({ ...u, cpBegin: moved(u.cpBegin) })) };
+	const simple = updates.filter((u) => u.status !== 'updated' || kept.includes(u)).map(({ field: _, ...u }) => ({ ...u, cpBegin: moved(u.cpBegin) }));
+	const names = [...updater.assigned.values()].filter((x) => updater.results.has(x.field.cpBegin)).map((x) => ({ name: x.name, cpBegin: moved(x.field.cpBegin) }));
+	if (!later.length && !names.length) return { outcome, updates: simple };
+	return buildStructures(src, outcome, simple, {
+		fields: later.map((f) => ({ cpBegin: moved(f.cpBegin), picture: updater.pictures.get(f.cpBegin) })), names, options,
+		create: (s) => new Updater(s, options),
+	});
 }
 
 /** Plain results of one story are written together, from the last to the first. */
-function store(src: EditSource, updates: readonly (DocFieldUpdate & { readonly field: DocField })[]): EditOutcome {
+export function store(src: EditSource, updates: readonly (DocFieldUpdate & { readonly field: DocField })[]): EditOutcome {
 	const steps: ((s: EditSource) => EditOutcome)[] = [];
 	let batch: { story: string; splices: Splice[] } | undefined;
 	// By the place of the result: that of a field inside an instruction comes before the one of the field around it.

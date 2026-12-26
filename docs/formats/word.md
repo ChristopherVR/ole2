@@ -18,17 +18,19 @@
 | `listInstances` | What paragraphs select with `ilfo`; `overrideLevel(level, change)` changes one instance only |
 | `pictures`, `shapes` | Inline pictures; floating shapes, pictures, text boxes, WordArt and groups |
 | `sections`, `facingPages` | Page setup per section with `properties` and `setFormat(change)`; separate odd and even headers |
-| `fields` | `instruction` and `result`, `update()`, `unlink()`, `remove()` |
+| `fields`, `entryFields` | `instruction` and `result`, `update()`, `unlink()`, `remove()`; entries for indexes and tables of contents (XE, TC, RD) |
 | `formFields`, `objects` | Form fields; embedded and linked OLE objects and charts |
 | `revisions`, `autoText`, `variables` | Tracked changes; AutoText entries of a template; document variables |
 | `bookmarks` | `name`, `text`, `remove()` |
+| `smartTags`, `xmlTags` | Smart tags and custom XML tags with `namespace`, `name`, `attributes`, position and `remove()` |
 
-- Edits append to the file, so replaced and deleted content stays in it as unused bytes. Call `document.compact()` to rewrite the document with only what it still uses, for example before sharing it after removing text.
+- Edits append to the file, so replaced and deleted content stays in it as unused bytes. Call `document.compact()` to rewrite the document with only what it still uses, for example before sharing it after removing text. `compact({ dropUnused: true })` also drops styles and fonts that nothing uses, names of authors who have no comment or tracked change left, and the list of who saved the file where.
 - Text can have any length. `\r` or `\n` in it starts a new paragraph with the formatting of the edited one.
 - Only the part that differs is replaced, so formatting and bookmarks in the unchanged part stay. New text takes the formatting of the text it replaces, or else of the character before it.
 - `text` contains placeholders for things that are not text: pictures (`\u0001`), automatic note numbers (`\u0002`), comment marks (`\u0005`), drawing anchors (`\u0008`) and field marks (`\u0013` to `\u0015`). Keep them in the new text in the same order, or leave all of them out to replace the whole paragraph. The mark at the start of a note or comment is kept if you leave it out.
 - `paragraph.insertBefore(text, options)`, `insertAfter(text, options)` and `remove()` work in every container. The last paragraph of a cell, note or section can be removed as long as another one remains.
-- `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story.
+- `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection.
+- `document.addSmartTag(cpStart, cpEnd, { namespace, name, attributes })` marks text with a smart tag, and `addXmlTag(cpStart, cpEnd, { namespace, name, placeholder })` with a custom XML tag of Word 2003.
 - Setting `text` of an empty header or footer slot creates it.
 
 Fields, sections, notes, comments, bookmarks, text boxes, drawing anchors, content controls and proofing ranges after an edit are moved with their text.
@@ -43,7 +45,7 @@ Fields, sections, notes, comments, bookmarks, text boxes, drawing anchors, conte
 
 `paragraph.setFormat(change)` and `document.formatParagraphs(cpStart, cpEnd, change)` accept alignment, indents, spacing, line spacing, keep and break rules, outline level, list instance and level, tab stops, borders, shading and a paragraph style (`styleId`). `null` removes the direct setting. `paragraph.format` is resolved, `paragraph.directFormat` is not.
 
-`document.styles` lists the stylesheet. `style.setFormat({ character, paragraph })` changes a paragraph, character or table style for all its uses. `document.addStyle({ name, type, basedOn, character, paragraph })` adds one; its `istd` is the `styleId`. With the name of a built-in style, such as `Title`, `List Bullet` or `Table Grid`, it becomes that style and has a look to start from. `document.addBuiltInStyles()`, or `createDoc({ builtInStyles: true })`, adds all of them.
+`document.styles` lists the stylesheet. `style.setFormat({ character, paragraph })` changes a paragraph, character or table style for all its uses. `document.addStyle({ name, type, basedOn, character, paragraph })` adds one; its `istd` is the `styleId`. With the name of a built-in style, such as `Title`, `List Bullet` or `Table Grid`, it becomes that style and has a look to start from. `document.addBuiltInStyles()`, or `createDoc({ builtInStyles: true })`, adds the usual ones. `addBuiltInStyles({ all: true })`, or `builtInStyles: 'all'`, also adds the other 245 table styles, from Table Classic 1 to List Table 7 Colorful - Accent 6, and the list styles `1 / a / i`, `1 / 1.1 / 1.1.1` and `Article / Section`, with the definitions Word writes. That takes about 120 KB, so naming the ones you need in `addStyle` is often better. `addStyle({ name, type: 'list', list })` makes a list style of your own.
 
 ## Tables
 
@@ -76,7 +78,19 @@ table.rows[2].cells[1].mergeRight(1);
 
 `document.addField(cp, instruction, result)` stores a field such as `PAGE`, `REF name` or `DATE` with the result you give. `document.updateFields(options)` or `field.update(options)` works results out. `document.addHyperlink(cpStart, cpEnd, { url, anchor, text })` links existing text, or adds `text` when the range is empty. `field.unlink()` keeps the result as text and `field.remove()` deletes both.
 
-`updateFields` handles REF, DATE, TIME, SEQ, IF, COMPARE, QUOTE, `=` formulas with bookmarks and table cells, document properties, DOCVARIABLE, and FILENAME when you give `fileName`, with the `\*`, `\#` and `\@` formats. REF also gives paragraph numbers (`\n`, `\r`, `\w`, with `\t` and `\p`). `now`, `datePicture`, `timePicture` and `locale` set what Word takes from the system, and `kinds` limits the update. It returns one entry per field with its `status`; a field that needs page layout, another file or a value that does not exist keeps its result, and `reason` says why. `document.setVariable(name, value)` changes the variables that DOCVARIABLE fields show.
+`updateFields` handles REF, DATE, TIME, SEQ, IF, COMPARE, QUOTE, `=` formulas with bookmarks and table cells, document properties, DOCVARIABLE, and FILENAME when you give `fileName`, with the `\*`, `\#` and `\@` formats. REF also gives paragraph numbers (`\n`, `\r`, `\w`, with `\t` and `\p`). `now`, `datePicture`, `timePicture` and `locale` set what Word takes from the system, and `kinds` limits the update. It returns one entry per field with its `status`; a field that needs something you did not give, or a value that does not exist, keeps its result, and `reason` says why. NUMWORDS, NUMCHARS and similar counts are counted as Word does.
+
+Page numbers come from your layout. `layout.pageNumber(cp)` returns the page of a character; PAGE, NUMPAGES, SECTIONPAGES and PAGEREF, tables of contents and of figures (TOC) and indexes (INDEX) are then built anew. `document.addEntryField(cp, 'XE "apple"')` adds an index entry. `include(request)` gives the text or picture for INCLUDETEXT, INCLUDEPICTURE and LINK, and `answer(question)` the answer for ASK and FILLIN. A REF to a table, picture or note takes a copy of it; `referenceFormatting: true` gives referenced text its own formatting too.
+
+```ts
+const book = createDoc({ builtInStyles: true });
+book.paragraphs[0].text = 'Contents\n\nFirst chapter\nSome text';
+book.paragraphs[2].setFormat({ styleId: book.styles.find((s) => s.name === 'Heading 1').istd });
+book.addField(book.paragraphs[1].cpStart, 'TOC \\o "1-3"');
+const updates = book.updateFields({ layout: { pageNumber: (cp) => (cp < 10 ? 1 : 2), pageCount: 2 } });
+```
+
+ `document.setVariable(name, value)` changes the variables that DOCVARIABLE fields show.
 
 `document.addFormField(cp, options)` adds a `text`, `checkbox` or `dropdown` form field with its bookmark. Its handle in `formFields` reads and changes the settings and the value, and `document.formsOnly` lets a reader fill in form fields only.
 
@@ -93,7 +107,7 @@ const formBytes = form.serialize();
 
 ## Pictures, shapes and text boxes
 
-- `document.addPicture(cp, bytes, { widthTwips, heightTwips, alt })` adds a PNG, JPEG, EMF or WMF picture in the text. `picture.resize(size)`, `replace(bytes)` and `remove()` change it.
+- `document.addPicture(cp, bytes, { widthTwips, heightTwips, alt })` adds a PNG, JPEG, GIF, TIFF, BMP, EMF or WMF picture in the text; GIF and TIFF are stored as PNG, as Word does. `picture.resize(size)`, `replace(bytes)` and `remove()` change it.
 - `document.addTextBox(cp, text, options)`, `addShape(cp, options)` and `addFloatingPicture(cp, bytes, options)` add floating objects anchored in the main text or in a header or footer. Options are position, size, `relativeX`, `relativeY`, wrapping, rotation, fill, line and name.
 - `shape.setFormat(change)` changes the same properties of an existing object, `shape.replacePicture(bytes)` its picture, and `shape.remove()` deletes it with its text. `shape.textBox` holds the text.
 - `document.groupShapes(shapes)` makes a group and `group.ungroup()` takes it apart. `group.members` lists the shapes in a group; each has `setFormat`, `replacePicture`, `textBox` and `remove()`, and `group.addMember(options)` adds one.
@@ -112,7 +126,7 @@ box.textBox.text = 'Final';
 
 `document.objects` lists embedded and linked OLE objects with `progId`, `linked`, `showAsIcon`, `preview` and `file`, the bytes of the object. `document.addObject(cp, options)` embeds a file. Without a `preview` its picture is drawn: the cells or chart of a workbook, the picture an Office file carries of itself, or an icon with its name. `object.replace(options)`, `setPreview(picture)` and `remove()` change it. `document.addChart(cp, options)` embeds a Microsoft Graph chart with its data sheet, and `object.setChart(change)` edits one. Series can be added and removed also in charts with trend lines, error bars or a second axis; each of them stays with its series, and the last series left moves to the primary axis. Both draw the picture of the chart that stands in the text, as a metafile; `preview` or `setPreview` puts your own in its place.
 
-`document.addControl(cp, { type: 'checkBox', caption: 'Agree', checked: true })` adds an ActiveX control of Microsoft Forms, with the size of `widthTwips` and `heightTwips`, `font`, `picture` and `mouseIcon` as in [Excel](./excel.md). `object.control` reads what a control holds, `object.controlName` its name, and `object.setControl(change)` changes it and draws its picture again.
+`document.addControl(cp, { type: 'checkBox', caption: 'Agree', checked: true })` adds an ActiveX control of Microsoft Forms, with the size of `widthTwips` and `heightTwips`, `font`, `picture` and `mouseIcon` as in [Excel](./excel.md). `object.control` reads what a control holds, `object.controlName` its name, and `object.setControl(change)` changes it and draws its picture again. For a control of another library pass `{ classId, progId, state, preview }`: the state is what that library saves, `object.controlState` reads it and `object.setControlState(state, { preview })` changes it.
 
 ## Lists and sections
 
@@ -130,7 +144,7 @@ const reportBytes = report.serialize();
 
 ## Tracked changes
 
-`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting and whole table rows are stored as tracked changes; as in Word, other edits are not tracked. `document.trackChanges` is the switch Word itself follows.
+`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting, whole table rows, row and cell formatting and page setup, and new drawings, are stored as tracked changes; as in Word, merged cells, comments, bookmarks and styles are not tracked. `document.trackChanges` is the switch Word itself follows.
 
 ```ts
 const draft = createDoc();

@@ -67,6 +67,8 @@ if (edited === fileBytes) console.log('Unchanged or unsupported edit.');
 
 `tryWriteOleDocParagraphEdit(bytes, paragraphIndex, text)` returns either `status: 'edited'` with its strategy or `status: 'rejected'` with the original bytes and a reason. Equal-length plain-text edits retain original runs and character-position tables, including untouched headers and fields elsewhere. Growing edits retain paragraph and first-run formatting.
 
+`DocDocument` also has `updateFields({ layout, include, answer, referenceFormatting })`, `entryFields` and `addEntryField`, `smartTags`, `addSmartTag`, `xmlTags` and `addXmlTag`, `replaceRange(from, to, text, { removeAnchors })`, `addBuiltInStyles({ all })`, `compact({ dropUnused })`, and `controlState` and `setControlState` on its objects. The [Word guide](./formats/word.md) shows how they are used.
+
 DOC readers and editors accept optional `OleDocProcessingLimits`. Defaults bound main text to 16,777,216 UTF-16 units and piece/field processing to 65,536 entries before allocation. The document model uses these defaults.
 
 ## PowerPoint

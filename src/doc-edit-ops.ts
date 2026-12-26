@@ -39,6 +39,8 @@ export interface EditOutcome {
 	readonly moves: readonly CharacterMove[];
 	/** Items the edit adds, or removes when negative. */
 	readonly items?: ItemCounts;
+	/** Comments and drawings went with the text around them, so Word tracks their removal. */
+	readonly withText?: boolean;
 	/** The container later edits start from, when the edit changed storages. */
 	readonly base?: Uint8Array;
 }

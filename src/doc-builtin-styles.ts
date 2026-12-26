@@ -7,12 +7,16 @@
  * @module doc-builtin-styles
  */
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
+import type { DocListLevelFormatChange } from './doc-edit-lists.js';
 import type { DocTableStyleChange } from './doc-edit-table-styles.js';
+import { decodeTableStyle } from './doc-table-style-codec.js';
+import type { TableStyleLists } from './doc-table-style-codec.js';
+import { TABLE_STYLE_FAMILIES, TABLE_STYLE_PARTS } from './doc-table-style-data.js';
 
 export interface BuiltInStyle {
 	readonly name: string;
 	readonly sti: number;
-	readonly type: 'paragraph' | 'character' | 'table';
+	readonly type: 'paragraph' | 'character' | 'table' | 'list';
 	/** Style it is based on. Normal, Default Paragraph Font or Table Normal when left out, none for `null`. */
 	readonly basedOn?: string | null;
 	/** Style of the paragraph after it. The style itself when left out. */
@@ -20,6 +24,12 @@ export interface BuiltInStyle {
 	readonly paragraph?: Omit<DocParagraphFormatChange, 'styleId'>;
 	readonly character?: DocCharacterFormatChange;
 	readonly table?: DocTableStyleChange;
+	/** Property lists of a table style as Word writes them. */
+	readonly stored?: TableStyleLists;
+	/** Levels of a list style. */
+	readonly levels?: readonly DocListLevelFormatChange[];
+	/** Hidden until it is used, although it has a place in the gallery. */
+	readonly hidden?: boolean;
 	/** The style numbers its paragraphs with a list of its own, indented by this many steps. */
 	readonly list?: { readonly bullets: boolean; readonly step: number };
 	/** Place in the style gallery; the others are hidden until they are used. */
@@ -127,5 +137,39 @@ export const BUILT_IN_STYLES: readonly BuiltInStyle[] = [
 
 const BY_NAME = new Map(BUILT_IN_STYLES.map((s) => [s.name.toLowerCase(), s]));
 
+type LevelRow = readonly [format: number, text: string, left: number, first: number, right?: 1];
+const outline = (sti: number, name: string, rows: readonly LevelRow[], legal = -1): BuiltInStyle => ({
+	sti, name, type: 'list', levels: rows.map(([numberFormat, text, indentLeftTwips, firstLineTwips, right], i) => ({
+		numberFormat, text, paragraph: { indentLeftTwips, firstLineTwips }, ...(right && { alignment: 'right' as const }), ...(i === legal && { legal: true }),
+	})),
+});
+const FORMATS = [0, 4, 2];
+/** The three numbered outlines of Word. */
+const LIST_STYLES: readonly BuiltInStyle[] = [
+	outline(108, '1 / a / i', Array.from({ length: 9 }, (_, i) => [FORMATS[i % 3]!, i < 3 ? `%${i + 1})` : i < 6 ? `(%${i + 1})` : `%${i + 1}.`, STEP * (i + 1), -STEP])),
+	outline(109, '1 / 1.1 / 1.1.1', [[360, 360], [792, 432], [1224, 504], [1728, 648], [2232, 792], [2736, 936], [3240, 1080], [3744, 1224], [4320, 1440]]
+		.map(([left, hanging], i) => [0, Array.from({ length: i + 1 }, (_, k) => `%${k + 1}.`).join(''), left!, -hanging!])),
+	outline(110, 'Article / Section', [
+		[1, 'Article %1.', 0, 0], [22, 'Section %1.%2', 0, 0], [4, '(%3)', 720, -432], [2, '(%4)', 864, -144, 1], [0, '%5)', 1008, -432], [4, '%6)', 1152, -432], [2, '%7)', 1296, -288, 1], [4, '%8.', 1440, -432], [2, '%9.', 1584, -144, 1],
+	], 1),
+];
+
+const TABLES = new Map(TABLE_STYLE_FAMILIES.flatMap((family) => family.ids.flatMap((sti, variant) =>
+	(sti ? [[(variant ? `${family.name} - Accent ${variant}` : family.name).toLowerCase(), { family, sti, variant }] as const] : []))));
+
+/** Names of the built-in table and list styles that are only added on demand. */
+export const FURTHER_STYLES: readonly string[] = [...TABLES.values()].map(({ family, variant }) => (variant ? `${family.name} - Accent ${variant}` : family.name)).concat(LIST_STYLES.map((s) => s.name));
+
 /** The built-in style of that name; names compare without case. */
-export const builtInStyle = (name: string): BuiltInStyle | undefined => BY_NAME.get(name.toLowerCase());
+export function builtInStyle(name: string): BuiltInStyle | undefined {
+	// Office Open XML and the gallery leave out the dash of the coloured table styles.
+	const key = name.toLowerCase().replace(/ (?:- )?accent (\d)$/u, ' - accent $1');
+	const own = BY_NAME.get(key) ?? LIST_STYLES.find((s) => s.name.toLowerCase() === key);
+	const found = own ? undefined : TABLES.get(key);
+	if (!found) return own;
+	const { family, sti, variant } = found;
+	return {
+		sti, name: variant ? `${family.name} - Accent ${variant}` : family.name, type: 'table', priority: family.priority, hidden: !family.shown,
+		stored: decodeTableStyle(family, family.ids.length > 1 ? variant : 0, TABLE_STYLE_PARTS),
+	};
+}

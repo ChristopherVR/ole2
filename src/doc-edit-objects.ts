@@ -27,7 +27,7 @@ import { buildCompoundFile, listCompoundFile } from './ole2-tree-write.js';
 import type { CompoundFileNode } from './ole2-tree-write.js';
 
 export interface DocNewObjectOptions extends DocObjectSource, DocNewPictureOptions {
-	/** Picture shown in the text: PNG, JPEG, BMP, EMF or placeable WMF. When left out it is drawn with `drawObjectPicture`: the cells or chart of a binary workbook, otherwise the picture an Office file carries or an icon with a caption. Word draws the content when the object is next opened. */
+	/** Picture shown in the text: PNG, JPEG, GIF, TIFF, BMP, EMF or placeable WMF. When left out it is drawn with `drawObjectPicture`: the cells or chart of a binary workbook, otherwise the picture an Office file carries or an icon with a caption. Word draws the content when the object is next opened. */
 	preview?: Uint8Array | undefined;
 }
 

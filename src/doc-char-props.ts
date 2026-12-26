@@ -71,6 +71,8 @@ export interface DocCharProps {
 	italicCs?: boolean;
 	rtl?: boolean;
 	noProof?: boolean;
+	/** Language of Latin text as a Windows language id, such as 0x409 for US English. */
+	languageId?: number;
 	/** Run is a special character (picture, footnote reference, field mark, ...). */
 	special?: boolean;
 	/** Field result is hidden. */
@@ -151,6 +153,7 @@ export function applyCharSprm(p: DocCharProps, s: DocRawSprm): void {
 		case 0x4a50: { const v = u16(o); if (v !== undefined) setFont(p, 'eastAsia', v); break; }
 		case 0x4a51: { const v = u16(o); if (v !== undefined) setFont(p, 'hAnsi', v); break; }
 		case 0x4a5e: { const v = u16(o); if (v !== undefined) setFont(p, 'cs', v); break; }
+		case 0x486d: case 0x4873: { const v = u16(o); if (v !== undefined) p.languageId = v; break; }
 		case 0x8840: p.spacingTwips = i16(o); break;
 		case 0x4845: { const v = i16(o); if (v !== undefined) p.positionPt = v / 2; break; }
 		case 0x4852: p.scalePercent = u16(o); break;

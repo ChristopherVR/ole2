@@ -6,7 +6,7 @@ export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme,
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
-	DocEditableAutoText, DocEditableBookmark, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableRevision, DocEditableShape, DocEditableShapeMember,
+	DocEditableAutoText, DocEditableBookmark, DocEditableTag, DocEditableCell, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableHeaderFooter, DocEditablePicture, DocEditableRevision, DocEditableShape, DocEditableShapeMember,
 	DocEditableNote, DocEditableParagraph, DocEditableFormField, DocEditableObject, DocEditableList, DocEditableListInstance, DocEditableListLevel, DocEditableRow, DocEditableRun, DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox,
 	DocNewParagraphOptions,
 } from './doc-edit-handles.js';
@@ -24,7 +24,12 @@ export type { DocControl, DocControlChange, DocControlPreviewOptions, DocControl
 export type { DocGraphChange, DocGraphData, DocGraphSeries, DocGraphType, DocNewGraph } from './doc-graph.js';
 export type { DocObjectFile, DocObjectSource } from './doc-ole-storage.js';
 export type { DocFormFieldChange, DocNewFormFieldOptions } from './doc-edit-forms.js';
-export type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+export type { DocFieldQuestion, DocFieldUpdate, DocIncludedContent, DocIncludedPicture, DocIncludeRequest, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+export type { DocFieldLayout, DocMeasuredFont } from './doc-edit-field-entries.js';
+export type { DocControlState, DocControlStreams, DocOtherControlOptions } from './doc-edit-other-controls.js';
+export type { DocEntryField } from './doc-unlisted-fields.js';
+export type { DocTag, DocTagAttribute } from './doc-tags.js';
+export type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 export type { DocVariable } from './doc-variables.js';
 export type { DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
 export type { DocRevision, DocRevisionType } from './doc-edit-revisions.js';
@@ -33,6 +38,7 @@ export type { DocApplyTableStyleOptions, DocTablePartChange, DocTableStyleChange
 export type { DocTableStyleFormat, DocTableStyleOptions } from './doc-table-styles.js';
 export { createDoc } from './doc-create.js';
 export type { DocCreateOptions } from './doc-create.js';
+export type { DocCompactOptions } from './doc-compact.js';
 export type { DocNewStyleOptions } from './doc-edit-styles.js';
 export type { DocListLevelFormatChange, DocNewListOptions } from './doc-edit-lists.js';
 export type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';

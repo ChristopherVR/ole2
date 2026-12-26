@@ -32,17 +32,29 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Word (DOC)
 
-- Drawing objects can stand only in the main text, headers and footers, as the format has no place for them elsewhere. Pictures are PNG, JPEG, BMP, EMF or WMF.
-- Content controls do not exist in DOC: Word 16 turns them into plain text when it saves one. The custom XML tags of Word 2003 are kept but not listed, because current versions of Word no longer read or write them.
-- `updateFields` works out fields that need no page layout. PAGE, NUMPAGES, PAGEREF, TOC and INDEX entries, word counts, linked files and questions to the reader keep their stored result, as does a REF to a table, picture or note. Paragraph numbers in a number format other than Arabic, Roman, letters, ordinals, words or a leading zero have no text (`listNumber.text`), and REF fields to them keep their result.
-- The picture of a chart or an embedded file is drawn by this package until its program draws it again; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files). Only ActiveX controls of Microsoft Forms can be added and changed; others can only be removed, because each writes its state in a form of its own.
-- As in Word, only text, character and paragraph formatting and whole table rows are recorded as tracked changes. Columns, merged cells, drawings, comments, bookmarks, styles and page setup change at once. An edit that would touch an unsettled change in a way Word cannot track is refused.
-- Word 16 keeps the look of a table style when it saves a DOC, but drops the name of the style from the table.
-- A text edit that would remove a note or comment reference (use `remove()` on the note or comment), a drawing anchor, a custom XML mark, one half of a field, or a cell, row or section mark is refused with a specific `reason`. So is text in the empty paragraph that closes a story or text box.
-- Text changes are refused when the file uses a table that MS-DOC reserves. Obsolete layout and undo caches are dropped.
-- `createDoc({ builtInStyles: true })` writes the built-in paragraph and character styles and Table Grid, not the other built-in table and list styles.
-- Adding a comment to a file set to remove personal information keeps the author until Word saves it; Word then replaces the name.
-- Each edit appends the changed paragraphs to the document stream. Earlier versions of them, including deleted text, stay in the file as unreferenced bytes until `document.compact()`. It keeps lists the document still has, such as fonts, styles and names of authors, even where no text uses them, and refuses a file with a table it cannot read.
+- `updateFields` needs its options for what is not in the file: `layout` for page numbers, tables of contents and indexes, `include` for other files, `answer` for questions. Without them such fields keep their result and `reason` says why.
+- Tables of contents and indexes are built in the main text outside tables only. Index entries sort by the rules of the most common languages; for another language, or page numbers with a chapter number, the field is skipped. Entries in notes are not collected. Without `measureText` the tab stop after a number is an estimate.
+- An included file (INCLUDETEXT) comes in as plain text. Numbers in words cover most languages of Word; about 27 others are skipped (`unsupported-language`).
+- The picture of a chart or an embedded file is drawn by this package until its program draws it again; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files).
+- The state of an ActiveX control from another library than Microsoft Forms is bytes that only its library understands: `controlState` reads them and `setControlState` and `addControl({ classId, progId, state, preview })` write what you pass.
+- `shape.remove()` and `comment.remove()` act at once while `recordChanges` is set. Deleting the text around them with `removeAnchors` is tracked. Adding, removing and resizing columns is not tracked, although Word notes a change of the table format with it.
+- Attributes of a custom XML tag are read and kept, but new ones are refused (`xml-attributes`): Word 16 does not open files that store them as MS-DOC describes. Smart tags can have attributes, with characters whose order in Windows is known; East Asian ones are refused (`unsupported-tag-text`).
+- The fonts of parts of a table style, such as the first row, can only be the 44 that Word numbers itself, among them Calibri, Arial, Times New Roman and Verdana; others are refused (`unsupported-table-part-font`).
+- A text edit that would remove a note or comment reference, a drawing anchor, a custom XML mark or one half of a field is refused with a specific `reason`, unless `replaceRange(…, { removeAnchors: true })` asks for it. Cell, row and section marks go with their row, table or `removeBreak()`.
+- Obsolete layout and undo caches, and what a file stores in tables that MS-DOC reserves, are dropped by a text change.
+- Each edit appends the changed paragraphs to the document stream. Earlier versions of them, including deleted text, stay in the file as unreferenced bytes until `document.compact()`. It keeps unused styles, fonts and names of authors unless you pass `{ dropUnused: true }`. Damaged tables are refused.
+
+### Same as in Word
+
+Checked with Word 16 unless another source is named.
+
+- Drawing objects can stand only in the main text, headers and footers. The format has tables of anchors for these alone (MS-DOC 2.5.6, PlcSpaMom and PlcSpaHdr), and Word refuses an anchor in a note, comment or text box.
+- Tracked changes cover text, formatting of characters, paragraphs, rows, cells and pages, and new drawings by their anchor. Merged and split cells, table styles, comments, bookmarks, definitions of styles and moved shapes change without a track.
+- Word keeps the look of a table style when it saves a DOC, but drops its name: the table then has the style Table Normal. This package keeps the name.
+- For fonts of table style parts outside its own list, Word stores a number that changes with the documents it has open, so the style can show another font next time.
+- Content controls do not exist in DOC: Word turns them into plain text when it saves one. Word also removes the custom XML tags of Word 2003 when it opens a file.
+- The empty paragraph that closes a story or text box takes no text. Word does not let its user reach it either.
+- A file set to remove personal information keeps the author of a new comment until Word saves it; Word then replaces the name.
 
 ## Excel (XLS)
 

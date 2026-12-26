@@ -4,6 +4,7 @@ import { DocDocument, openStoryContext, readDocModel, readDocObjects } from '../
 import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
 import { expectRefused } from './doc-edit-assert.js';
 import { emf, wmf } from './doc-metafiles.js';
+import pictures from './fixtures/pictures/pictures.json' with { type: 'json' };
 
 const file = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/doc/${name}`, import.meta.url)));
 const load = (name: string) => file(`${name}.doc`);
@@ -58,6 +59,13 @@ describe('DOC inline pictures', () => {
 		table.addPicture(table.tables[0]!.rows[0]!.cells[0]!.cpStart, png, { heightTwips: 300 });
 		expect(list(table)).toStrictEqual([['main', 'png', 400, 300, '']]);
 		expect(table.tables[0]!.rows[0]!.cells[0]!.text).toBe('\u0001R1C1');
+	});
+
+	it('stores GIF and TIFF files as PNG, as Word does', () => {
+		const doc = open('rich-runs');
+		for (const name of ['gif', 'tiff-group4', 'tiff-rgb-lzw'] as const) doc.addPicture(0, Uint8Array.from(Buffer.from(pictures[name].file, 'base64')));
+		doc.addFloatingPicture(0, Uint8Array.from(Buffer.from(pictures.gif.file, 'base64')));
+		expect(list(doc).slice(0, 3)).toStrictEqual(Array.from({ length: 3 }, () => ['main', 'png', 43 * 15, 29 * 15, '']));
 	});
 
 	it('refuses other files, impossible sizes and positions inside a field code', () => {
