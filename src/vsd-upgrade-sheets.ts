@@ -12,6 +12,7 @@ import { readVsdFormula } from './vsd-formula.js';
 import { NO_ROW } from './vsd-legacy.js';
 import { VsdError } from './vsd-reader.js';
 import { f64, joinBytes, u32, vsdCellBlock, vsdChunk, vsdFormula, vsdFormulaCode as code, vsdList } from './vsd-records.js';
+import { vsdInstanceRecord } from './vsd-instance-places.js';
 import { newVsdRecord } from './vsd-shape-edit.js';
 import { isVsdForeign, upgradeVsdSharedImage, upgradeVsdPicture, vsdObjectPieces, VSD_OBJECT_HEAD } from './vsd-upgrade-foreign.js';
 
@@ -427,17 +428,11 @@ export class VsdSheetUpgrade {
 		return { width: view.getFloat64(19, true), height: view.getFloat64(28, true) };
 	}
 
-	/** An instance keeps the size of its master and the ids of all its shapes, its own one last. */
-	#bounds(sheet: Item, { chunk, data }: Item, level: number): void {
-		const { id } = sheet.chunk;
-		const members: number[] = [];
-		for (const [other, item] of this.#shapes) {
-			if (other !== id && item.data.length >= LINKS.root + 4 && dataView(item.data).getUint32(LINKS.root, true) === id) members.push(other);
-		}
+	/** An instance keeps the size of its master. Its shapes get their places when all of them are known. */
+	#bounds({ chunk: { id } }: Item, { chunk, data }: Item, level: number): void {
 		const box = new Uint8Array(32);
 		if (data.length >= 36) box.set(data.subarray(4, 36));
-		const bytes = joinBytes([u32(id), box, u32(NONE, NONE, NONE, NONE, NONE, ...members, id)]);
-		this.#output.push(vsdChunk(BOUNDS, chunk.id, level, bytes));
+		this.#output.push(vsdChunk(BOUNDS, chunk.id, level, vsdInstanceRecord(id, box, new Map())));
 	}
 
 	/** The image record of a picture or an object, and the pieces of the object. */

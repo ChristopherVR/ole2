@@ -23,6 +23,7 @@ import {
 } from './vsd-edit.js';
 import { readVsdFormula } from './vsd-formula.js';
 import { convertVsdLegacyStream, type VsdLegacyNote } from './vsd-legacy.js';
+import { placeVsdInstances } from './vsd-instance-places.js';
 import { isVsdBareStream, isVsdTable, readVsdDrawing, VsdError, type VsdDrawingData, type VsdVersion } from './vsd-reader.js';
 import { VsdPointerTable } from './vsd-table.js';
 import { unshareVsdStream } from './vsd-unshare.js';
@@ -223,12 +224,27 @@ function unshare(input: Uint8Array, drawing: VsdDrawingData, reason: string): Ui
 	return result.bytes;
 }
 
+/** Write the wrong records of instances again that earlier versions of this package made. */
+function placeInstances(input: Uint8Array): Uint8Array {
+	const edit = new VsdEdit(input);
+	for (const block of new Set(edit.drawing.pages.map((page) => page.sheetRecord?.block))) {
+		if (!block) continue;
+		const placed = placeVsdInstances(block.bytes);
+		if (placed !== block.bytes) edit.splice(block, { offset: 0, remove: block.bytes.length, insert: placed });
+	}
+	return edit.splices.size ? edit.apply() : input;
+}
+
 export function compactVsdDrawing(source: Uint8Array, { keepUnknown = false }: VsdCompactOptions = {}): Uint8Array {
 	let input = source;
 	let drawing = readVsdDrawing(input, true);
 	const { version } = drawing;
 	let replaced: Map<string, Uint8Array>;
 	if (version === 11) {
+		if (drawing.writable) {
+			const placed = placeInstances(input);
+			if (placed !== input) drawing = readVsdDrawing((input = placed));
+		}
 		// A table that two pointers read in two ways hides blocks, and the names that they use.
 		if (!usedRanges(drawing)) {
 			input = unshare(input, drawing, SHARED);

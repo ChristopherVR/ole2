@@ -8,6 +8,7 @@ import { buildVsdStyles } from './vsd-create-styles.js';
 import { newVsdDocumentSheets, writeVsdDrawing, type VsdNewPart } from './vsd-create.js';
 import { dataView, readVsdChunks, type VsdChunk } from './vsd-chunks.js';
 import { readVsdNameEntries, vsdBlockData, type VsdNameEntry } from './vsd-edit.js';
+import { placeVsdInstances } from './vsd-instance-places.js';
 import { newVsdMasterHead } from './vsd-masters.js';
 import { vsdPageRoot } from './vsd-pages.js';
 import { isVsdBareStream, readVsdDrawing, VsdError, type VsdBlock, type VsdDrawingData } from './vsd-reader.js';
@@ -281,7 +282,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 		const first = vsdPageRoot(width, height, next);
 		const back = root && root.length >= 12 ? dataView(block.bytes).getUint32(root.start + 8, true) : NONE;
 		dataView(first).setUint32(BACK_PAGE, pageBlocks.some(({ index }) => index === back) ? back : NONE, true);
-		return { ...part(block, pageNames, [stream], 'Page-'), stream: joinBytes([first, stream.bytes]), background, width, height };
+		return { ...part(block, pageNames, [stream], 'Page-'), stream: joinBytes([first, placeVsdInstances(stream.bytes)]), background, width, height };
 	});
 	const foreground = new Set(pages.filter(({ background }) => !background).map(({ index }) => index));
 	const pageOrder = order(pageBlocks, pageTable).filter((index) => foreground.has(index));
@@ -299,7 +300,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 				if (SHAPES.has(type)) {
 					const stream = upgrade(child, block);
 					streams.push(stream);
-					return [{ index, type: headerType(stream.bytes), format: 0xd2, data: stream.bytes }];
+					return [{ index, type: headerType(stream.bytes), format: 0xd2, data: placeVsdInstances(stream.bytes) }];
 				}
 				const format = MASTER_BLOCKS.get(type);
 				if (format !== undefined) return [{ index, type, format, data: new Uint8Array(vsdBlockData(child)) }];

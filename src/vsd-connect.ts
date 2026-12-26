@@ -25,6 +25,7 @@ import {
 	vsdList,
 	type VsdDependentEntry,
 } from './vsd-records.js';
+import { vsdInstanceRecord } from './vsd-instance-places.js';
 import { newVsdInstanceRows } from './vsd-instance-rows.js';
 import { vsdPathList } from './vsd-line-jumps.js';
 import { vsdRouteRecords } from './vsd-route.js';
@@ -254,7 +255,7 @@ export function addVsdConnector(
 	const { transform, endpoints, points, label } = vsdRouteRecords(id, route.path);
 	const arcs = placeVsdRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to], glue }], lines).get(id)!;
 	const [start, first] = [route.path[0]!, points[0]!];
-	const jumps = arcs.map(({ x, y }) => ({ x: x - start.x + first.x, y: y - start.y + first.y }));
+	const jumps = arcs.map((jump) => ({ ...jump, x: jump.x - start.x + first.x, y: jump.y - start.y + first.y }));
 
 	const source = (type: number, chunk = master.first(type)!): Uint8Array =>
 		inheritedVsdRecord(type, vsdChunkData(master.block.bytes, chunk));
@@ -297,11 +298,7 @@ export function addVsdConnector(
 		[TEXT_TRANSFORM, place(source(TEXT_TRANSFORM), [0, 1])],
 	];
 	const size = master.shape.transform!;
-	const bounds = joinBytes([
-		u32(id),
-		f64(0, 0, size.width, size.height),
-		u32(NONE, NONE, NONE, NONE, NONE, id),
-	]);
+	const bounds = vsdInstanceRecord(id, f64(0, 0, size.width, size.height), new Map([[master.shape.id, id]]));
 	const { bytes } = master.block;
 	// The handle of the text: its place is the connector's own, and its record has the marker of a
 	// list item.

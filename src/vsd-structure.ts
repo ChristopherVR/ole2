@@ -55,6 +55,7 @@ import {
 	vsdList,
 	type VsdDependentEntry,
 } from './vsd-records.js';
+import { vsdInstanceRecord } from './vsd-instance-places.js';
 import { editVsdEndpoints, newVsdRecord } from './vsd-shape-edit.js';
 import { validateVsdText } from './vsd-text.js';
 import type { VsdFormats } from './vsd-format.js';
@@ -817,8 +818,8 @@ export function copyVsdShape(
 	return { id: copy.id, bytes: replaceVsdShapeTransform(copy.bytes, pageId, copy.id, moved, true) };
 }
 
-/** Bounds, then five unused ids, between the first and the other shape ids of an instance. */
-const INSTANCE_FIXED = 32 + 20;
+/** Bounds between the first and the other shape ids of an instance. */
+const INSTANCE_FIXED = 32;
 
 function objectRow(type: number): number | undefined {
 	for (const [row, record] of VSD_OBJECT_ROWS) if (record === type) return row;
@@ -1350,7 +1351,7 @@ export function addVsdEmptyInstance(
 	const chunks = new VsdPageChunks(edit.page(pageId));
 	const id = chunks.nextShapeId;
 	const parent = chunks.page.shapes.find((shape) => shape.id === parentId);
-	const bounds = joinBytes([u32(id), f64(0, 0, ...shrunk), u32(id, NONE, NONE, NONE, NONE, NONE)]);
+	const bounds = vsdInstanceRecord(id, f64(0, 0, ...shrunk), new Map([[0, id]]));
 	const parts = [
 		...properties([boxTransform(id, { pinX: pin.x, pinY: pin.y, width: 1, height: 1 })], [0]),
 		vsdList(SHAPE_LIST, 1, 2, []),
@@ -1411,12 +1412,7 @@ export function addVsdMasterInstance(
 		}
 		if (shape === root) {
 			const { width, height } = root.transform!;
-			const members = tree.slice(1).map((item) => ids.get(item.id)!);
-			const bounds = joinBytes([
-				u32(first),
-				f64(0, 0, width, height),
-				u32(NONE, NONE, NONE, NONE, NONE, ...members, first),
-			]);
+			const bounds = vsdInstanceRecord(first, f64(0, 0, width, height), ids);
 			parts.push(vsdChunk(INSTANCE_BOUNDS, next++, 2, bounds));
 		}
 		return {
