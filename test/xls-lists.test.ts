@@ -224,6 +224,14 @@ describe('query tables', () => {
 		reopened(again);
 	});
 
+	it('keeps merged cells out of lists', () => {
+		const sheet = createXls().sheets[0]!;
+		sheet.addList({ range: { firstRow: 0, lastRow: 3, firstCol: 0, lastCol: 1 } });
+		expect(() => sheet.mergeCells({ firstRow: 3, lastRow: 3, firstCol: 1, lastCol: 2 })).toThrow('list-overlap');
+		sheet.mergeCells({ firstRow: 6, lastRow: 6, firstCol: 0, lastCol: 1 });
+		expect(() => sheet.addList({ range: { firstRow: 6, lastRow: 8, firstCol: 0, lastCol: 1 } })).toThrow('merged-cell');
+	});
+
 	it('does not write over other cells unless told to', () => {
 		const document = createXls();
 		const sheet = document.sheets[0]!;

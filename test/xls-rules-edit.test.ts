@@ -378,15 +378,20 @@ describe('XLS conditional formats', () => {
 			{ type: 'expression', formula1: `IFERROR(${own}B41,0)>3`, style: {} },
 		]);
 		expect(reopen(document).conditionalFormats.at(-1)!.rules[0]!.formula1).toBe('IFERROR(B41,0)>3');
+		// Functions of the Analysis ToolPak, with the tokens Excel writes for them.
+		sheet.addConditionalFormat([area(60, 1, 61)], [{ type: 'expression', formula1: 'EDATE($A$1,1)>1', style: {} }]);
+		sheet.addDataValidation([area(60, 1, 61)], { type: 'custom', formula1: 'NETWORKDAYS($A$1,$B$1)>1' });
+		const next = reopen(document);
+		expect(next.conditionalFormats.at(-1)!.rules[0]!.formula1).toBe('EDATE($A$1,1)>1');
+		expect(next.dataValidations.at(-1)!.formula1).toBe('NETWORKDAYS($A$1,$B$1)>1');
 		const fresh = load();
-		refuses(
-			fresh,
-			() =>
-				fresh.sheets[EXTRAS]!.addConditionalFormat([area(40, 1)], [
-					{ type: 'expression', formula1: `'${other}'!A1>0`, style: {} },
-				]),
-			'formula-not-supported-here',
-		);
+		// Excel refuses the operators and drops a rule with a reference to another sheet when it saves.
+		for (const formula1 of [`'${other}'!A1>0`, 'SUM((A1,B1))>1', 'SUM(A1:B2 B1:C2)>1', 'SUM(A1:INDEX(A1:A9,3))>1'])
+			refuses(
+				fresh,
+				() => fresh.sheets[EXTRAS]!.addConditionalFormat([area(40, 1)], [{ type: 'expression', formula1, style: {} }]),
+				'formula-not-supported-here',
+			);
 	});
 
 	it('writes what it reads of them', () => {

@@ -450,8 +450,6 @@ class Compiler {
 		if (node.args.length > 29) throw new XlsFormulaError('formula-argument-count', name);
 		const out = this.#out;
 		const macro = this.scope.macro(node.name);
-		if (this.#relative && macro !== undefined)
-			throw new XlsFormulaError('formula-not-supported-here', name);
 		const signature = macro === undefined ? XLS_FUTURE_FUNCTIONS.get(name) : undefined;
 		if (macro !== undefined) out.u8(0x23).u32(macro);
 		else if (signature) {
@@ -460,7 +458,6 @@ class Compiler {
 			out.u8(0x23).u32(this.scope.future(name));
 		}
 		else if (XLS_ADDIN_FUNCTIONS.has(name)) {
-			if (this.#relative) throw new XlsFormulaError('formula-not-supported-here', name);
 			const { ixti, index } = this.scope.addin(name);
 			out.u8(0x39).u16(ixti).u16(index).u16(0);
 		} else throw new XlsFormulaError('formula-unknown-function', node.name);

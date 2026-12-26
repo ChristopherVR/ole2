@@ -755,6 +755,8 @@ export class XlsDocument extends Ole2DocumentBase {
  mergeCells(sheetIndex: number, range: XlsRange, discard: boolean): void {
   this.#exclusive(() => {
    const area = { ...range };
+   // As in Excel, a list has no merged cells.
+   if (this.#model.sheets[sheetIndex]?.lists?.some(({ range: { firstRow, lastRow, firstCol, lastCol } }) => firstRow <= area.lastRow && lastRow >= area.firstRow && firstCol <= area.lastCol && lastCol >= area.firstCol)) throw new UnsupportedOle2EditError('list-overlap');
    this.#edit({ cells: inside(sheetIndex, area), parts: { sheet: sheetIndex, keys: ['merges'] } }, discard, editor => mergeCells(editor, sheetIndex, area, discard));
   });
  }
