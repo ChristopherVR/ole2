@@ -55,7 +55,11 @@ function withGap(list: Uint8Array): Uint8Array {
 	return join(list.subarray(0, directory), new Uint8Array(12).fill(0xfe), list.subarray(directory));
 }
 
-export function asOldVersion(file: Uint8Array, version: 2 | 3 | 4, gaps = false): Uint8Array {
+/**
+ * `gaps` leaves old bytes in lists; `plainMasters` gives masters a format that does not say they are
+ * tables, as 29 of 156 public drawings of versions 3 and 4 have it.
+ */
+export function asOldVersion(file: Uint8Array, version: 2 | 3 | 4, gaps = false, plainMasters = false): Uint8Array {
 	const old = visioStream(file);
 	if (viewOf(old).getUint16(26, true) !== 5) throw new Error('needs a drawing of version 5');
 	const parts: Uint8Array[] = [];
@@ -111,7 +115,8 @@ export function asOldVersion(file: Uint8Array, version: 2 | 3 | 4, gaps = false)
 		const first = start(type);
 		const count = viewOf(data).getUint16(first - 2, true);
 		const pointers = Array.from({ length: count }, (_, i) => visit(data.slice(first + i * 16, first + i * 16 + 16), type));
-		return store(type, format, table(data, type, pointers, data.slice(first + count * 16)));
+		const own = plainMasters && type === 0x1e ? (format & 15) | 0x40 : format;
+		return store(type, own, table(data, type, pointers, data.slice(first + count * 16)));
 	};
 	/** A stream of styles with their names as version 3 has them. */
 	const renamed = (bytes: Uint8Array): Uint8Array => join(...readChunks(bytes).map(({ type, id, level, data }) => {

@@ -85,7 +85,8 @@ The paragraphs above record earlier releases and their then-current refusals.
 Since then the general editors for each format were compared with Office 16:
 edited files were opened, read back, saved and reopened in Word, Excel,
 PowerPoint and Visio. The format guides state what was and was not compared.
-Rendering, other Office versions and original files of versions 2 to 6 of Visio,
+The outlines of Visio shapes were also compared with Visio's own export. Other
+rendering, other Office versions and original files of versions 2 to 6 of Visio,
 which Visio 16 refuses to open by default, were not covered.
 
 ## Next engineering priorities

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseOle2, parseVsd, upgradeVsd, UnsupportedOle2EditError, VsdDocument } from '../src/index.js';
 import { asOldVersion } from './helpers/vsd-old-versions.js';
-import { visioStream } from './helpers/vsd-legacy.js';
+import { visioStream, withVisioStream } from './helpers/vsd-legacy.js';
 
 const NAMES = ['Visio5PlanWithDimensions', 'v5_Connection_Types'];
 const open = (name: string): Uint8Array => new Uint8Array(readFileSync(new URL(`./fixtures/vsd-legacy/${name}.vsd`, import.meta.url)));
@@ -40,6 +40,25 @@ function contentOf(doc: VsdDocument): unknown {
 			})),
 		})),
 	};
+}
+
+/** The first plain stream of shapes in a master of version 4. */
+function damagedPart(stream: Uint8Array): { offset: number } {
+	const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+	const under = (at: number, start: number, type: number): number[] => {
+		const from = view.getUint32(at + 8, true) + start;
+		const count = view.getUint16(from - 2, true);
+		return Array.from({ length: count }, (_, i) => from + i * 16).filter((pointer) => view.getUint16(pointer, true) === type);
+	};
+	for (const table of under(36, 0x84, 0x1d)) {
+		for (const master of under(table, 0x20, 0x1e)) {
+			for (const type of [0x46, 0x47, 0x48]) {
+				const [part] = under(master, 0x38, type).filter((at) => !(view.getUint16(at + 2, true) & 2));
+				if (part !== undefined) return { offset: view.getUint32(part + 8, true) };
+			}
+		}
+	}
+	throw new Error('no master with a plain stream');
 }
 
 describe('drawings of Visio 2 to 4', () => {
@@ -87,6 +106,38 @@ describe('drawings of Visio 2 to 4', () => {
 		const gaps = asOldVersion(open('Visio5PlanWithDimensions'), 2, true);
 		expect(gaps.length).toBeGreaterThan(plain.length + 1000);
 		expect(contentOf(new VsdDocument(gaps))).toEqual(contentOf(new VsdDocument(plain)));
+	});
+
+	it.each([3, 4] as const)('reads, upgrades and compacts masters of version %i whose format names no table', (version) => {
+		for (const name of NAMES) {
+			const usual = new VsdDocument(asOldVersion(open(name), version));
+			const file = asOldVersion(open(name), version, false, true);
+			const doc = new VsdDocument(file);
+			expect(doc.masters.some(({ id }) => doc.master(id).shapes.length)).toBe(true);
+			expect(contentOf(doc)).toEqual(contentOf(usual));
+			expect(contentOf(upgradeVsd(file).document)).toEqual(contentOf(upgradeVsd(asOldVersion(open(name), version)).document));
+			doc.compact();
+			expect(contentOf(new VsdDocument(doc.serialize()))).toEqual(contentOf(usual));
+		}
+	});
+
+	it('reads the pages beside a damaged master, and upgrades without that master', () => {
+		const damage = (bytes: Uint8Array): Uint8Array => {
+			const stream = visioStream(bytes).slice();
+			const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+			const { offset } = damagedPart(stream);
+			view.setUint32(offset + 8, 0x7fffffff, true);
+			return withVisioStream(bytes, stream);
+		};
+		const file = asOldVersion(open('Visio5PlanWithDimensions'), 4);
+		const whole = new VsdDocument(file);
+		const doc = new VsdDocument(damage(file));
+		expect(doc.pages.map(({ shapes }) => shapes.length)).toEqual(whole.pages.map(({ shapes }) => shapes.length));
+		expect(doc.masters).toHaveLength(whole.masters.length);
+		const { document, lost } = upgradeVsd(damage(file));
+		expect(lost).toContain('damaged masters');
+		expect(document.masters).toHaveLength(whole.masters.length - 1);
+		expect(document.pages.map(({ shapes }) => shapes.length)).toEqual(whole.pages.map(({ shapes }) => shapes.length));
 	});
 
 	it('fails cleanly on damaged drawings', () => {

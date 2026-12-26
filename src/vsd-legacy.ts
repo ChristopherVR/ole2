@@ -76,6 +76,9 @@ const HEADING_FACE = 136;
 const FACE_LENGTH = 32;
 /** Prompt and keywords of a master. */
 const MASTER_TEXTS = 0x0a;
+/** A master of versions 3 and 4 can be a table without saying so in its format. */
+const MASTER = 0x1e;
+const TABLE_FORMAT = 0x50;
 /** Text that a field shows. */
 const SHOWN_TEXT = 0x2d;
 const FIELD_RECORD = 0xa1;
@@ -105,7 +108,7 @@ const STREAMS = new Set([8, 12, 13]);
 const STREAM_FORMAT = 0xd0;
 const WITHOUT_TRAILER = new Set([0x1f, NAMES, 0x2d, 0xd1]);
 /** Offsets of the first pointer in version 5; the word before it counts them. */
-const TABLES: Readonly<Record<number, number>> = { [ROOT]: 0x84, 0x1d: 0x20, 0x1e: 0x38, 0x0d: 0x14 };
+const TABLES: Readonly<Record<number, number>> = { [ROOT]: 0x84, 0x1d: 0x20, [MASTER]: 0x38, 0x0d: 0x14 };
 /** Pages, styles and fonts, which are streams of chunks from version 3 on and tables in version 2. */
 const OLD_TABLES: Readonly<Record<number, number>> = { [PAGE]: 0x44, [STYLES]: 0x14, [FONTS]: 0x30 };
 /** The same for a shape or sheet whose parts are blocks of their own. */
@@ -222,6 +225,12 @@ function tableHead(count: number, ordered = 0): Uint8Array {
 /** Whether a block holds chunks. */
 const isStream = (format: number): boolean => STREAMS.has((format >>> 4) & 15);
 
+/** Whether the size of a master is that of a table with the number of pointers it names. */
+function holdsPointers5(bytes: Uint8Array): boolean {
+	const start = TABLES[MASTER]!;
+	return bytes.length > start && dataView(bytes).getUint16(start - 2, true) * 16 === bytes.length - start;
+}
+
 /** Place of the pointers of a table in version 6, and how many there are. */
 function tableOf(bytes: Uint8Array): { table: number; count: number } {
 	if (bytes.length < 4) throw new VsdError('record-bounds');
@@ -316,9 +325,11 @@ class Converter {
 		// Only plain blocks and tables start with their decoded size.
 		if (compressed && !isStream(format)) bytes = bytes.subarray(4);
 		this.note?.({ type, format, offset, length, data: bytes });
-		const result = use(bytes);
-		this.#active.delete(offset);
-		return result;
+		try {
+			return use(bytes);
+		} finally {
+			this.#active.delete(offset);
+		}
 	}
 
 	/** Copy a block and what it points to, children first; returns the new pointer. */
@@ -344,6 +355,7 @@ class Converter {
 			if (type === STRINGS && this.version === 5) return this.#strings5(bytes);
 			if (this.version === 5 && (type === WINDOWS || type === EVENTS)) return this.#parts5(type, bytes);
 			if (this.version === 5 && type === HEADINGS) return this.#headings5(bytes);
+			if (this.version === 5 && type === MASTER && holdsPointers5(bytes)) return this.#table(type, TABLE_FORMAT | (format & 15), bytes, depth);
 			// A few blocks of this mode are tables from version 6 on and hold their parts before.
 			if (this.version === 5 && type !== ROOT && !((format >>> 4) & 15)) return this.#store(type, 0x40 | (format & 15), this.#plain(type, bytes));
 			if (isVsdTable(type, format)) return this.#table(type, format, bytes, depth);
@@ -544,6 +556,16 @@ class Converter {
 		return this.#store(type, format, result);
 	}
 
+	/** A damaged part of a master is copied as it is; the reader then reports it as an issue of the master. */
+	#masterPart(pointer: Pointer, depth: number): Uint8Array {
+		try {
+			return this.#block(pointer, depth);
+		} catch (error) {
+			if (!(error instanceof VsdError)) throw error;
+			return this.#open(pointer, depth, (bytes) => this.#store(pointer.type, pointer.format, bytes));
+		}
+	}
+
 	/** Number of texts in the string table. */
 	#stringCount(pointers: readonly Pointer[]): number {
 		const strings = pointers.find(({ type }) => type === STRINGS);
@@ -590,7 +612,7 @@ class Converter {
 		const pointers = new Array<Uint8Array>(count);
 		for (const last of [false, true]) {
 			sources.forEach((source, i) => {
-				if ((source.type === STRINGS) === last) pointers[i] = this.#block(source, depth + 1);
+				if ((source.type === STRINGS) === last) pointers[i] = type === MASTER ? this.#masterPart(source, depth + 1) : this.#block(source, depth + 1);
 			});
 		}
 		const order = new Uint8Array(ordered * 4);

@@ -4,9 +4,10 @@
 
 156 drawings of Visio 2 to 2002 from public sample sets and old CD-ROMs were read and upgraded. None has
 a licence that lets it be stored here; the forms that only they had are repeated in tests with content
-of our own. Two of them are damaged and refused. The other 154 upgraded copies were opened in Visio 16:
+of our own. One of them is damaged and refused, and two more have a damaged master, which is left out. The 155
+upgraded copies were opened in Visio 16:
 
-- 152 opened with their windows, and all 154 without them. The two others list a stencil named
+- Of the 154 upgraded first, 152 opened with their windows, and all without them. The two others list a stencil named
   `connectors.vss`; Visio then opens a stencil of its own by that name and stops with an exception. A copy
   with another name in that place opens.
 - On 238 of 243 pages the sums of the widths and of the positions of all shapes equal those read here.
@@ -17,6 +18,25 @@ of our own. Two of them are damaged and refused. The other 154 upgraded copies w
 - Losses are the VBA project (55 drawings) and drawing settings of an unknown kind (one drawing).
 
 Before, a file of version 5 lost or garbled its tab stops, and Visio refused four upgraded copies because of it.
+
+In 29 of these drawings, of versions 3 and 4, some masters are tables whose format does not say so. They were
+read as empty until the comparison below showed it. Read as tables, none of the 1,606 masters is empty.
+
+## Outlines against Visio's export, 2026-12-26
+
+Visio exported pages as SVG, and every outline in them was compared with the geometry read here, moved
+to the page through its groups. The figure is the farthest point of one outline from the other.
+
+- **Drawings of Visio 16.** `outlines.json` holds the outlines of the `native-*.vsd` files, and
+  `vsd-outlines.test.ts` compares them. 393 are within 0.002 inch both ways; 11 with polylines are so in one
+  direction, because the test takes no points next to their corners. One NURBS curve is 0.011 inch beside the
+  export, but at the places that Visio itself calculates for it. Two shapes with endless lines were not compared.
+- **Upgraded public drawings.** On 187 pages 17,066 outlines are within 0.002 inch, and 1,054 more except for the
+  end of the line under an arrowhead, which Visio draws shorter. 218 are within 0.02 inch, 209 farther
+  away, and 12 have no size before their text is measured. Of those 221, 206 have a size that follows
+  `TEXTWIDTH` or `TEXTHEIGHT`, which Visio calculates again on opening, 14 have corners rounded by
+  the line format, and for one line the cause was not found.
+- Pictures, colours, patterns, shadows and the places of letters were not compared.
 
 ## Masters that lose their outer shape, 2026-12-26
 
@@ -263,8 +283,8 @@ building to reproduce candidates and record module/artifact hashes. Generation
 does not itself validate Visio. See the full
 [native evidence and limits](https://github.com/ChristopherVR/ole2/blob/main/test/fixtures/NATIVE-VALIDATION.md).
 
-Native transform editing, rendering, nonempty masters/layers and general
-ShapeSheet evaluation remain unverified or unsupported.
+That release did not check native transform editing, rendering, nonempty masters and layers, or general
+ShapeSheet evaluation; the sections above do, except for rendering.
 
 ## Historical bounded text writing in 0.10.0
 
@@ -361,4 +381,6 @@ All of these were compared with Visio 16.
   tool of Visio uses a `Dynamic connector` master that this package made.
 - **Formulas.** Path functions, dates, times and currency of the system, `EVALTEXT`, `USE`, areas and
   pairs of units have the results of Visio (`system-formulas.json`, `rounded-units.json`,
-  `native-paths.vsd`).
+  `native-paths.vsd`). `unit-results.json` adds 2,150 formulas with units, money, dates and pictures, and
+  `native-polylines.vsd` places along polylines. In samples held back from the search, 5,691 formulas with
+  units and money and 4,703 places along polylines were calculated without a wrong one; 9 and 127 were refused.

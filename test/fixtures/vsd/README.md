@@ -104,6 +104,9 @@ shape.
 `rounded-units.json` lists what Visio 16 made of acres, hectares and pairs of units when it rounded
 them.
 
+`outlines.json` holds the outlines of the shapes in the `native-*.vsd` files as Visio 16 exports them to SVG, in
+inches on the page. `export-outlines.ps1` makes the exports and `outlines-from-svg.mjs` collects the points.
+
 `unit-results.json` lists 2,150 formulas with units, money, dates and pictures, and what Visio 16 made of them.
 `measure-unit-results.ps1` calculates the list again.
 

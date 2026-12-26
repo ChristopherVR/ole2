@@ -99,6 +99,17 @@ function namesOf(blocks: readonly VsdBlock[]): Map<number, VsdNameEntry> {
 	return new Map((block ? readVsdNameEntries(vsdBlockData(block)) : []).map((entry) => [entry.owner, entry]));
 }
 
+/** Take masters out that cannot be read; shapes made from them keep the cells of their own. */
+function dropDamagedMasters(drawing: VsdDrawingData, lost: Set<string>): void {
+	const damaged = new Set(drawing.masters.filter(({ issue }) => issue).map(({ id }) => id));
+	if (!damaged.size) return;
+	lost.add('damaged masters');
+	const gone = (block: VsdBlock | undefined): boolean =>
+		!!block && ((block.type === MASTER && damaged.has(block.index)) || gone(block.parent));
+	drawing.blocks = drawing.blocks.filter((block) => !gone(block));
+	drawing.masters = drawing.masters.filter(({ id }) => !damaged.has(id));
+}
+
 /** Every string that names a row, a sheet or anything else. */
 function namedStrings(drawing: VsdDrawingData): Set<number> {
 	const named = new Set<number>();
@@ -203,6 +214,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 	const drawing = readVsdDrawing(input, true);
 	if (drawing.version === 11) throw new VsdError('current-version');
 	const lost = new Set<string>();
+	dropDamagedMasters(drawing, lost);
 	const others = noteLost(input, drawing, lost);
 	const formats = new VsdFormats(drawing);
 	const strings = new Strings();
