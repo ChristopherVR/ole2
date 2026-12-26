@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { createDoc, createPpt, createVsd, createXls } from '../src/index.js';
 import type { DocDocument } from '../src/doc-document.js';
 import { FMTID_DOCUMENT_SUMMARY_INFORMATION } from '../src/ole-property-types.js';
 import { parseOle2 } from '../src/ole2-document.js';
@@ -81,6 +82,14 @@ describe.each([
 		document.vba.edit((project) => void (project.info.docString = 'Says "hello"'));
 		expect(again(document).vba.read()!.info.docString).toBe('Says "hello"');
 	});
+});
+
+it.each([['doc', createDoc], ['xls', createXls], ['ppt', createPpt], ['vsd', createVsd]] as const)('creates a project in a new %s', (_, create) => {
+	const document = create() as AnyDocument;
+	expect(document.vba.exists).toBe(false);
+	document.vba.create();
+	document.vba.addModule({ name: 'Extra', code: CODE });
+	expect(again(document).vba.code('Extra')).toBe(CODE);
 });
 
 describe('modules in step with the document', () => {

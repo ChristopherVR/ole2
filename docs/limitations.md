@@ -49,7 +49,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Part of an array formula or data table cannot change on its own, and hidden cells of a merged range accept only `null`.
 - Row heights are not measured by this package, so `rows` shows the stored height until Excel has saved the file. Excel fits every row without a height of its own when it opens the file; `setRow(row, { height: null })` makes a row such a one. Sheet protection is not enforced.
 - Renaming a sheet does not change its name inside text, such as `INDIRECT` arguments and internal hyperlink locations.
-- Sheets with a list of a SharePoint server cannot be copied. Lists and query tables are read by name, range and columns; they cannot be created, resized or refreshed. Copying or removing a sheet of a workbook with a signed VBA project makes the signature invalid.
+- Sheets with a list of a SharePoint server cannot be copied. Lists and query tables are read by name, range and columns; they cannot be created, resized or refreshed.
 - Assigning a string to a rich text cell removes its runs; `setRichText` sets them. Phonetic guides of an edited string are dropped.
 - Workbooks with record types outside MS-XLS refuse edits that move records.
 - Removed text and pictures can stay in the file until `document.compact()`. What the workbook still holds remains: stored pivot table data until the table is refreshed, the change history of a shared workbook, values kept for links to other workbooks, and the contents of embedded files. In an Excel 5.0/95 workbook only the container is cleaned.
@@ -57,7 +57,6 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Pivot tables can be created, changed, refreshed and removed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which gives those settings up. As in Excel, a table cannot have both groups and calculated items (`pivot-field-is-grouped`). A table with calculated items whose fields have subtotals of another function than the automatic one is preserved but not rebuilt.
 - Captions of date groups follow English (United States) settings, such as `1-Jan` and `1/1/2020 - 1/30/2020`. Excel renames them by its own date settings when it refreshes the table, and lists renamed items last. Excel 16 cannot open a `.xls` file again that it saved after refreshing a table with date groups; this also happens to tables made in Excel.
 - A pivot table on an external query or another workbook can be laid out again from the data stored with it, but not refreshed or created: this package opens no other files and makes no connections.
-- VBA is preserved but not part of the workbook model; `readVbaProject` and `createVbaProject` read and write it.
 - Charts: pictures and controls inside a chart are named in `chart.unsupported` and preserved. As in Excel, bubble, surface and 3-D charts cannot be combined with other types, and the names and data of the series of a pivot chart belong to its pivot table. The plot area of a chart that Excel has not saved yet is estimated, so Excel can move shapes drawn in such a chart by a few points.
 - As in Excel, connectors cannot be attached to groups, only to their members. Only ActiveX controls of Microsoft Forms can be added and changed; other controls only moved, copied and removed, because each writes its state in a form of its own. The path of a link to a part of a file cannot be changed, because the name of the part belongs to the old file. The preview of an embedded or linked object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. Picture and shape sizes in points assume the column widths Excel has at 96 dpi, because XLS stores only the cells a picture reaches from and to.
 - `createXls` starts from the standard palette.
@@ -73,7 +72,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - PPT has no slide sections, and PowerPoint 365 does not store its newer comments in it. Arcs in a freeform outline are read as curves; the connection sites of such an outline are not known.
 - Tables whose cells overlap in both directions are read as groups, as PowerPoint does. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
 - Shapes inside a group cannot be animated or start an effect: PowerPoint drops such effects. Named motion paths resemble PowerPoint's curves but are not identical to them.
-- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
+- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
 
@@ -116,10 +115,24 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## VBA projects
 
-- Only module source is read and written. The performance cache before MODULEOFFSET and the `__SRP_*` streams are never decoded; a regenerated project uses a version-independent `_VBA_PROJECT` stream, so the host recompiles from source on open.
-- Designer storages (UserForms) and other unknown streams are preserved byte for byte, not modeled. Use `renameVbaModule` and `removeVbaModule` to rename or drop a designer together with its storage; editing `name` alone is refused on write.
-- Password-protected or locked projects are reported, not unlocked; their CMG, DPB and GC values are written back unchanged.
-- Text in code pages the runtime's `TextDecoder` lacks is decoded as Windows-1252 with a diagnostic. Source that the project code page cannot represent is refused when writing. GB18030 (54936) is written with its four-byte sequences, supplementary characters included.
-- A Description or HelpFile containing a double quote or line break cannot be written to the PROJECT stream; it is kept in the dir stream and left out of PROJECT.
-- `createVbaProject` defaults mirror projects saved by Excel, Word, PowerPoint and Visio 16 (Visio: a `ThisDocument` module on the Visio document base, stdole and Office references, no PROJECTCOMPATVERSION). Visio names a project it creates after the file; `createVbaProject` uses `VBAProject`, which Visio keeps.
-- Real-Office acceptance: Excel, Word and PowerPoint load a written project and run a macro through COM. Visio loads it (modules, code and references check out), but a file opened through automation shows Visio's macro security notice, which has no per-session override, so running a macro is checked only interactively (`scripts/vba-host-acceptance.ps1 -VisioRunMacro`).
+See [VBA projects](./formats/vba.md) for what can be read and changed.
+
+- Macros are text. This package does not compile, check or run them, and does not change code that mentions a renamed module or control.
+- Controls of other libraries on a form, such as RefEdit, keep their settings, but only their place, name and other settings that the form stores can be read and changed. They stay in the frame or page they are in, because each writes its state in a form of its own.
+- A new event procedure for a control on a sheet, slide or page has not been checked in Office. The hidden `Attribute VB_Control` line that Office writes for such controls is kept, but not added for new ones.
+- Digital signatures are read, not verified and not made. They are read where the specification puts them in Excel, PowerPoint and Word files; no signed sample from Office was available to compare with. No specification says where a Visio drawing keeps one, so its `signatures` is always empty.
+- Text in the Korean Johab code page (1361) is decoded as Windows-1252 with a diagnostic, and only text that fits Windows-1252 can be written in it.
+- The macros of Excel 5.0/95 workbooks, which have another format, and of Visio 5 and 6 drawings are not read.
+- `readVbaUserForm` keeps its original scope, single forms without frames, pages or pictures; `readVbaForm` reads all of them.
+- Office checks: Excel, Word, PowerPoint and Visio 16 opened projects and forms written here, and their object model reported the expected modules, references, controls and values. How a form looks on screen was not compared. Excel, Word and PowerPoint also ran a macro of a written project. Visio shows its macro security notice for a file opened through automation, so a macro was run there only by hand (`scripts/vba-host-acceptance.ps1 -VisioRunMacro`).
+
+### Same as in Office
+
+- The compiled code in front of the source and the `__SRP_*` streams are not decoded. They are undocumented, MS-OVBA requires readers to ignore them and writers to leave them out (2.2.6, 2.3.4.1, 2.3.4.3), and Office compiles the source again when it opens a project without them. A changed project is written that way.
+- A changed project loses its digital signature, because it fits only the code that was signed. Office removes it as well.
+- Without the password, a project that is locked for viewing cannot be read or changed through the `vba` property, and no function finds out, removes or gets around a password. The lower-level `readVbaProject` still returns the source, because the format does not encrypt it. Passwords have at most 31 characters: Excel cuts a longer one.
+- Source, module names, the description and the title of a form can only have characters of the project's code page; Office turns others into question marks, and this package refuses them. Texts of controls can have any character.
+- A description or help file name with a line break is written to the dir stream only. Office writes it to the PROJECT stream too, and Excel and Word then report an invalid key when they open the file.
+- PowerPoint names the module of a slide after the slide and gives a renamed one its old name back, so it cannot be renamed. Only slides with controls have one. Excel 4 macro sheets and dialog sheets have no module.
+- Office rounds the height of a list box to whole lines and lays out the pages of a MultiPage by the height of their tabs when it opens a form, so it can show other values than were written.
+- Visio names a project it creates after the file; `create` and `createVbaProject` use `VBAProject`, which Visio keeps.

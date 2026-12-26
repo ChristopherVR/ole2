@@ -32,6 +32,7 @@ export default defineConfig({
 					{ text: 'PowerPoint (PPT)', link: '/formats/powerpoint' },
 					{ text: 'Visio (VSD)', link: '/formats/visio' },
 					{ text: 'Publisher (PUB)', link: '/formats/publisher' },
+					{ text: 'VBA projects', link: '/formats/vba' },
 					{ text: 'OLE2 containers', link: '/formats/containers' },
 				],
 			},

@@ -17,7 +17,7 @@ import { RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { allShapes } from './drawing-ids.js';
 import { kindOf, objectOf, storedBytes } from './objects.js';
-import { listEntries, LIST_SLIDES } from './outline.js';
+import { listEntries, LIST_MASTERS, LIST_SLIDES } from './outline.js';
 import { atom, childOf, container, viewOf, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
 import { drawingOf } from './shape-tree.js';
@@ -72,12 +72,21 @@ export function writeProject(session: EditSession, project: VbaProject | undefin
 		}
 		dropInfo(document);
 		const info = atom(RT_VBA_INFO_ATOM, new ByteWriter().u32(session.create(atom(RT.ExternalOleObjectStg, data))).u32(1).u32(2).toBytes(), 0, 2);
-		const list = childOf(document, RT_LIST) ?? refuse('Presentation has no document information list');
+		const list = childOf(document, RT_LIST) ?? addList(document);
 		list.children = [container(RT_VBA_INFO, [info], 1), ...list.children!];
 	} else {
 		if (id !== undefined) session.remove(id);
 		dropInfo(document);
 	}
+}
+
+/** Add the list of document information, which follows that of the masters ([MS-PPT] 2.4.1). */
+function addList(document: PptNode): PptNode {
+	const at = document.children!.findIndex((node) => node.type === RT.SlideListWithText && node.instance === LIST_MASTERS);
+	if (at < 0) refuse('Presentation has no list of masters');
+	const list = container(RT_LIST, []);
+	document.children!.splice(at + 1, 0, list);
+	return list;
 }
 
 function dropInfo(document: PptNode): void {

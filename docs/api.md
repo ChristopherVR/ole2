@@ -95,6 +95,8 @@ Success returns `{ ok: true, bytes }`; refusal returns `{ ok: false, bytes: orig
 
 ## VBA projects
 
+Documents parsed with `parseDoc`, `parseXls`, `parsePpt` and `parseVsd` have a `vba` property (`VbaDocument`) for their macros and forms: see [VBA projects](./formats/vba.md). The functions below work on a project by itself.
+
 The [MS-OVBA] codec is exported from the root and from the `@christophervr/ole2/vba` subpath.
 
 ```ts
@@ -109,9 +111,12 @@ const bytes = writeVbaProject(project);
 - `renameVbaModule(project, name, newName)` and `removeVbaModule(project, name)` keep a module's name consistent everywhere it appears: `Attribute VB_Name`, the stream name, a designer's root storage and its `VBFrame` `Begin` line, the `[Workspace]` line and, when the last designer goes, the `Package=` lines.
 - `compressVbaContainer` and `decompressVbaContainer` implement [MS-OVBA] 2.4.1; the compressor reproduces the specification's examples byte for byte. Its match search stops at the longest possible match and after 256 candidates per position, so hostile input cannot make it quadratic; on rare inputs it can pick a shorter match than an unbounded search, which only changes the size of valid output.
 - Reading is bounded by `VbaLimits` (`maxStreamBytes`, `maxTotalBytes`, `maxModules`, `maxReferences`, `maxRecordBytes`, `maxEntries`, `maxDepth`; for PROJECT stream lines `maxRecordBytes` counts decoded characters); malformed input, exceeded limits and invalid models throw `VbaError` with a `code`.
-- `project.protection` reports whether the project has a password, is locked for viewing or has protection bits set, from the documented CMG, DPB and GC encoding. The password hash is kept opaque; nothing attempts to recover it.
+- `project.protection` reports whether the project has a password, is locked for viewing or has protection bits set, from the documented CMG, DPB and GC encoding. `verifyVbaPassword(project, password)` compares a password with the stored hash, and `setVbaProtection(project, { password?, lockForViewing?, currentPassword? })` sets, changes or removes one; a project with a password needs it as `currentPassword`. Nothing finds out or gets around a password that you do not know.
+- `readVbaForm(project, name)`, `editVbaForm(project, name, change)` and `createVbaForm(project, form)` read, change and add UserForms with all controls of Microsoft Forms, as `VbaDocument.form`, `editForm` and `addForm` do. `VbaFormEditor` has `set`, `add`, `change`, `move` and `remove`.
 
-### Inspecting a UserForm
+### Inspecting a simple UserForm
+
+This older reader covers forms without frames, pages and pictures. Use `readVbaForm` for all others.
 
 `readVbaUserForm(project, name)` reads the original [MS-OFORMS control data](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-oforms/9c79701a-8c3e-4429-a139-b60ac3a1d50a)
 and [MS-OVBA frame](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-ovba/76ecef26-5e1c-4729-8074-c76584e25b6b).
