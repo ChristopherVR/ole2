@@ -34,7 +34,7 @@ it('runs the examples of the Visio guide', () => {
 	expect(parseVsd(plan.getBytes()).page(0).shape(room.id).text).toBe('Room\n');
 	expect(plan.pages.map(({ name }: VsdPage) => name)).toEqual(['Plan', 'Back']);
 	expect(upgrade.document.pages.at(-1).name).toBe('Notes');
-	expect(upgrade.lost).toEqual(['printer settings']);
+	expect(upgrade.lost).toEqual([]);
 	expect(parseVsd(drawing.getBytes()).pages[0]!.shapes[0]!.text).toBe('World\n\n');
 	const page = parseVsd(flow.getBytes()).pages.find((item) => item.name === 'Flow')!;
 	expect(page.name).toBe('Flow');

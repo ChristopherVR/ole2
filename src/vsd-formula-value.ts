@@ -1,4 +1,7 @@
 /** Results of ShapeSheet formulas, and how they turn into numbers and text. */
+import { vsdCurrencyText } from './vsd-formula-currency.js';
+import { systemDate } from './vsd-formula-date.js';
+import { vsdFormulaSettings } from './vsd-formula-settings.js';
 import { splitVsdPair, VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import { formatVsdNumber } from './vsd-formula-text.js';
 import { VsdError } from './vsd-reader.js';
@@ -202,7 +205,7 @@ export function textOfValue(value: VsdFormulaValue): string {
 		case 'point':
 			return failValue();
 		case 'currency':
-			return unsupported('locale-dependent-formula');
+			return vsdCurrencyText(value.value, value.code, vsdFormulaSettings().locale) ?? unsupported('locale-dependent-formula');
 		case 'number':
 			break;
 	}
@@ -210,7 +213,11 @@ export function textOfValue(value: VsdFormulaValue): string {
 	const info = VSD_UNITS.get(unit);
 	if (!info) return unsupported('unsupported-formula-unit');
 	// Dates are written the way the computer is set up to show them.
-	if (unit === UNIT_DATE) return unsupported('locale-dependent-formula');
+	if (unit === UNIT_DATE) {
+		if (amount < 0) return formatVsdNumber(amount, 'E');
+		const { locale } = vsdFormulaSettings();
+		return (locale && systemDate(amount, locale)) ?? unsupported('locale-dependent-formula');
+	}
 	if (unit === 0x52) return unsupported('unsupported-formula-unit');
 	const area = VSD_AREA_UNITS.get(unit);
 	if (area) {

@@ -91,6 +91,10 @@ To create a new deck, use `createPpt` ([PowerPoint](./formats/powerpoint.md#new-
 
 For damaged decks that `readPptSlideTexts` refuses, `salvagePptText(bytes)` recovers read-only text, reports which recovery mode it used, and marks slides of superseded saves in `superseded`. See [CFB compatibility](./cfb-compatibility.md#powerpoint-text-recovery).
 
+## Visio
+
+The [Visio guide](./formats/visio.md) covers `VsdDocument`, its pages and its shapes. The options have types of their own: `VsdNewContainer` and `VsdContainerResize` for containers, `VsdFormulaSettings`, `VsdFormulaLocale`, `VsdTextMeasure` and `VsdTextMeasureRequest` for `doc.formulaSettings`.
+
 ## Compound files
 
 `parseCompoundFile(bytes, { strict? })` accepts the safe irregularities that real writers produce and reports them in `warnings`. It provides lookup by name, path (`getStreamByPath`) and directory ID (`getStreamById`). `buildCompoundFile`, `listCompoundFile` and `repairCompoundFile` write nested containers, support add, delete and move round trips, and rebuild damaged files canonically. See [CFB compatibility](./cfb-compatibility.md).

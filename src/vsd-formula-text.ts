@@ -842,6 +842,23 @@ export function vsdFormulaReferences(
 	return found;
 }
 
+/** Names of the functions that a formula calls. */
+export function vsdFormulaCalls(node: VsdFormulaNode): string[] {
+	if (node.kind === 'negate' || node.kind === 'group') return vsdFormulaCalls(node.operand);
+	if (node.kind === 'binary') return [...vsdFormulaCalls(node.left), ...vsdFormulaCalls(node.right)];
+	return node.kind === 'call' ? [node.name, ...node.arguments.flatMap(vsdFormulaCalls)] : [];
+}
+
+/** Whether a stored formula asks for the box around its shape. */
+export function vsdFormulaAsksBounds(formula: Uint8Array): boolean {
+	try {
+		return vsdFormulaCalls(parseVsdFormula(formula)).some((name) => name.startsWith('BOUNDINGBOX'));
+	} catch (error) {
+		if (error instanceof VsdError) return false;
+		throw error;
+	}
+}
+
 /** Ids of the shapes that a formula names as a whole. */
 export function vsdFormulaSheets(node: VsdFormulaNode): number[] {
 	if (node.kind === 'sheet') return [node.sheet];

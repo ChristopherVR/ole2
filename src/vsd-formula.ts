@@ -26,6 +26,8 @@ type Token =
 	| { readonly kind: 'opaque' };
 
 const END = 0xfe;
+const GUID = 0x5f;
+const FILLER = 0xf0;
 const NEGATE = 0x13;
 /** Token code of a negation; function numbers are never negative. */
 const NEGATION = -1;
@@ -37,6 +39,8 @@ const FUNCTION_GUARD = 0x41;
 export const VSD_OBJECT_SECTION = 1;
 export const VSD_ROW_TRANSFORM = 1;
 export const VSD_ROW_ENDPOINTS = 4;
+/** The cell that changes with a shape's text. */
+export const VSD_TEXT = { section: 1, row: 5, cell: 1 } as const;
 export const VSD_ROW_TEXT_TRANSFORM = 0x0c;
 export const VSD_FIRST_GEOMETRY_SECTION = 0x0a;
 export const VSD_LAST_GEOMETRY_SECTION = 0xee;
@@ -61,6 +65,10 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			if (!need(10)) return undefined;
 			tokens.push({ kind: 'opaque' });
 			cursor += 10;
+		} else if (code === GUID) {
+			if (!need(16)) return undefined;
+			tokens.push({ kind: 'opaque' });
+			cursor += 16;
 		} else if (code >= 0x20 && code < 0x60) {
 			if (!need(8)) return undefined;
 			tokens.push({ kind: 'number', value: view.getFloat64(cursor, true) });
@@ -102,8 +110,8 @@ export function readVsdFormula(formula: Uint8Array): VsdFormulaToken[] | undefin
 			if (!need(size)) return undefined;
 			tokens.push({ kind: 'opaque' });
 			cursor += size;
-		} else if (code === 0xe5) {
-			// A left out argument.
+		} else if (code === 0xe5 || code === FILLER) {
+			// A left out argument, or a place that a reference to a deleted cell leaves behind `REF`.
 			tokens.push({ kind: 'opaque' });
 		} else if (code === 0x76) {
 			// A cell of a style or of the document, or one that `GetRef` names on any sheet.
