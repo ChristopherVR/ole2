@@ -8,11 +8,17 @@ import { clearUnused, transact } from './cfb-access/edits.js';
 import { MemoryFile, runSync, type Step } from './cfb-access/io.js';
 import type { Transaction } from './cfb-access/transaction.js';
 
+/** A copy of a file for several edits in a row. `bytes` is the result; the input never changes. */
+export function openInPlace(input: Uint8Array, clear = false): { file: Container; edit(edit: (tx: Transaction) => Step<unknown>): void; bytes(): Uint8Array } {
+	const memory = new MemoryFile(input), file = runSync(openContainer(memory));
+	return { file, edit: (edit) => { runSync(transact(file, clear, edit)); }, bytes: () => memory.bytes() };
+}
+
 /** Edit a copy of the file in place: sectors, padding and metadata that the edit does not concern stay. */
 export function editInPlace(input: Uint8Array, clear: boolean, edit: (tx: Transaction, file: Container) => Step<unknown>): Uint8Array {
-	const memory = new MemoryFile(input), file = runSync(openContainer(memory));
-	runSync(transact(file, clear, (tx) => edit(tx, file)));
-	return memory.bytes();
+	const copy = openInPlace(input, clear);
+	copy.edit((tx) => edit(tx, copy.file));
+	return copy.bytes();
 }
 
 /**

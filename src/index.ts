@@ -114,6 +114,10 @@ export type {
 	OlePropertySetStream, OlePropertyTypeName, OlePropertyValue,
 } from './ole-property-types.js';
 export { createOlePropertySetStream, editOlePropertySets, readOlePropertySets } from './ole-property-sets.js';
+export {
+	createOlePropertySetStorage, editOlePropertySetStorage, listOlePropertySets, olePropertySetName, readOlePropertySetStorage, type OlePropertyElement, type OlePropertySetLocation, type OlePropertySetStorage,
+	type OlePropertyStorageCreateOptions, type OlePropertyStorageEdit, type OlePropertyStorageElement, type OlePropertyStorageFailure, type OlePropertyStorageResult,
+} from './ole-property-storage.js';
 export * from './ole-document-properties.js';
 export * from './legacy-office-metadata.js';
 export * from './legacy-visio-inspect.js';
