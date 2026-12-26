@@ -117,7 +117,7 @@ Edits keep unknown records, block order and other CFB streams.
 - A few rows of masters in version 5 hold a value without the formula behind it; such a row has no `formula`.
 - Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
 
-`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project`. Pictures with their cropping, embedded objects, hyperlinks, printer settings, events of add-ons, open stencils and custom XML come across. Visio 16 opens the stencils that it finds, prints with the default printer when the stored one is missing, and drops custom XML when it saves. A picture or object that cannot be read becomes an empty frame.
+`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project` when a damaged one could not be read. The VBA project, pictures with their cropping, embedded objects, hyperlinks, printer settings, events of add-ons, open stencils and custom XML come across. Visio 16 opens the stencils that it finds, prints with the default printer when the stored one is missing, and drops custom XML when it saves. A picture or object that cannot be read becomes an empty frame.
 
 ```ts
 const upgrade = upgradeVsd(oldBytes);
