@@ -1,6 +1,7 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
 import type { VbaDocument } from './vba-document.js';
 import { vsdVba } from './vba-store-vsd.js';
+import { leadAfterVsdDeletion, leadAroundVsdShape, leadBeforeVsdConnector } from './vsd-route-events.js';
 import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
 import { addVsdContainer, editVsdMember, isVsdContainer, moveVsdContainer, readVsdContainers, readVsdMembers, resizeVsdContainer, type VsdNewContainer } from './vsd-containers.js';
@@ -139,7 +140,7 @@ export class VsdShape {
  }
  /** Delete this shape, with everything in it and the comments on it. Connectors that were glued to it stay in
   * place, and formulas of other shapes that read it become constants with their last value. */
- delete(): void { this.#edit(bytes => deleteVsdShapeOrGuide(bytes, this.#pageId, this.id), 'edit-failed'); }
+ delete(): void { this.#edit(bytes => leadAfterVsdDeletion(bytes, this.#pageId, this.id, left => deleteVsdShapeOrGuide(left, this.#pageId, this.id)), 'edit-failed'); }
  /** Insert a row into `geometrySections[sectionIndex].rows`, in front of position `index` or at the end;
   * returns its id. Coordinates follow the size of the shape from then on, as for drawn shapes. */
  addGeometryRow(sectionIndex: number, row: VsdNewGeometryRow, index?: number): number { return this.#create(bytes => addVsdGeometryRow(bytes, this.#pageId, this.id, sectionIndex, row, index), 'invalid-geometry'); }
@@ -230,7 +231,7 @@ export class VsdPage {
   * from the lower left corner of the page, and the new shape has the drawing's default styles. */
  addShape(shape: VsdNewShape): VsdShape { return this.shape(this.#create(bytes=>addVsdShape(bytes,this.id,shape),'invalid-shape')); }
  /** Place an instance of one of the document's `masters` with its pin at a point. */
- addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdMasterInstance(bytes,this.id,masterId,pin),this.id),'invalid-shape')); }
+ addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>{const added=joinVsdMasterLayers(addVsdMasterInstance(bytes,this.id,masterId,pin),this.id);return{id:added.id,bytes:leadAroundVsdShape(added.bytes,this.id,added.id)};},'invalid-shape')); }
  /** Read a cell of the page itself, such as `PageWidth` or `User.Total`. */
  cell(name: string): VsdCell { return readVsdNamedCell(this.#sheets(), 0, name); }
  /** Give a cell of the page a formula; see `VsdShape.setFormula`. */
@@ -239,7 +240,7 @@ export class VsdPage {
  get connections(): readonly VsdConnection[] { return Object.freeze(this.shapes.flatMap(shape=>shape.connections)); }
  /** Draw a connector between two upright rectangles, which must be far enough apart for a straight
   * line or a single bend. The drawing needs Visio's `Dynamic connector` master. */
- addConnector(from: number, to: number): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdConnector(bytes,this.id,from,to),this.id),'invalid-connection')); }
+ addConnector(from: number, to: number): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdConnector(from===to?bytes:leadBeforeVsdConnector(bytes,this.id,[from,to]),this.id,from,to),this.id),'invalid-connection')); }
  /** Validated top-level drawing order. The existing shapes array remains flat. */
  get topLevelShapeIds():readonly number[]|undefined {const ids=this.#read().topLevelShapeIds;return ids&&Object.freeze([...ids]);}
  get shapeOrderIssue():string|undefined{return this.#read().shapeOrderIssue;}

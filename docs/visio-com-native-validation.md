@@ -371,6 +371,12 @@ styles/formulas/masters, arbitrary geometry editing, or full VSD parity is claim
 
 All of these were compared with Visio 16.
 
+- **Shapes that pass.** In about 2,900 drawings Visio moved, turned, resized, copied, added or deleted a shape near a
+  connector that joins two others. A connector changed when its path had been within 0.1875 inch of the old place of
+  the shape or was within 0.375 inch of the new one, and then got the path that a new connector would get; there was no
+  exception outside groups and beyond 0.0004 inch from these limits. Then 520 edits with a new seed were made by both: of 434
+  that this package could draw, 352 came out as in Visio, 43 of them with a new path, 82 were refused, and none
+  differed. `passing-shapes.json` holds 240 of them. A connector avoids a part of a group by the box of that part.
 - **Crossing connectors.** Visio moved one shape on each of 300 pages. This package wrote 145 of the
   pages, all equal to Visio's in corners and arcs, and refused the others. 150 of the pages, with 70 of
   the written ones, were not used to find the rules. The fixture `native-crossings.vsd` holds 60 of them.

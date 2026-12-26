@@ -68,6 +68,7 @@ const RIGHT_ANGLE = new Set([0, 1, 9]);
 export const isRightAngledVsdStyle = (style: number): boolean => RIGHT_ANGLE.has(style);
 /** Styles whose lines run across other shapes. */
 const HEEDLESS = new Set([16, 17, 18, 19, 20]);
+export const isHeedlessVsdStyle = (style: number): boolean => HEEDLESS.has(style);
 const NETWORK = 9;
 const STRAIGHT = 2;
 const CENTRE_TO_CENTRE = 16;

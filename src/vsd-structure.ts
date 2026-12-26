@@ -814,7 +814,7 @@ export function copyVsdShape(
 	}
 	if (!transform) throw new VsdError('missing-transform');
 	const moved = { ...transform, pinX: transform.pinX + x, pinY: transform.pinY + y };
-	return { id: copy.id, bytes: replaceVsdShapeTransform(copy.bytes, pageId, copy.id, moved) };
+	return { id: copy.id, bytes: replaceVsdShapeTransform(copy.bytes, pageId, copy.id, moved, true) };
 }
 
 /** Bounds, then five unused ids, between the first and the other shape ids of an instance. */

@@ -104,6 +104,9 @@ shape.
 `rounded-units.json` lists what Visio 16 made of acres, hectares and pairs of units when it rounded
 them.
 
+`passing-shapes.json` holds 240 edits of a shape near a connector that joins two others, and the path of the
+connector before and after in Visio 16. `measure-passing-shapes.ps1` repeats them.
+
 `outlines.json` holds the outlines of the shapes in the `native-*.vsd` files as Visio 16 exports them to SVG, in
 inches on the page. `export-outlines.ps1` makes the exports and `outlines-from-svg.mjs` collects the points.
 

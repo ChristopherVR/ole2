@@ -164,9 +164,8 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
   - glue to single connection points inside a shape or with a direction of their own, on shapes closer than 0.4 inch or with lines closer than 0.18 inch, from a point to a whole shape that is not ahead of it and beside it, and in other styles than right-angled;
   - several shapes in the way that leave no single free lane;
   - lines within 0.25 inch beside another connector, two connectors from one side of a shape where one changes the route of the other, crossings within 0.1 inch of a corner or 0.5 inch of each other, and other settings for line jumps than those of a new page;
-  - moves after which Visio may also change a connector that is glued to other shapes: about half of these it leaves alone, and no rule was found;
   - connectors with a path made by hand.
-- Moving a shape that no connector is glued to does not change connectors near it. What Visio does then was not measured.
+- When a shape that connectors avoid moves, changes its size, is deleted, is placed as an instance or gets its first connector, Visio leads other connectors anew whose path is within 0.375 inch of it, or was within 0.1875 inch. This library does the same, and refuses the edit (`obstructed-connector`) where the new path is one of those above, where the connector has a free end, and where the shape is part of a group or the page has other spacing. A change of the cell `ObjType`, which decides whether connectors avoid a shape, leads none anew.
 - This library does not draw. Child coordinates are local to their group. The outlines it reads were compared with Visio's own SVG export: of 405 in drawings of Visio 16, all but one were within 0.002 inch. In 152 upgraded public drawings with 18,559 outlines, 97.6 % were; nearly all others have a size that follows the measured text, which Visio measures again when it opens the file, or corners rounded by the line format, which are not part of the geometry. Colours, patterns, arrowheads and the places of letters were not compared. See [Visio native validation](./visio-com-native-validation.md).
 
 ### Same as in Visio

@@ -143,7 +143,8 @@ describe('VSD geometry structure', () => {
 
 	it('gives a master instance geometry of its own', () => {
 		const doc = open();
-		const instance = doc.page(4).shape(2).duplicate();
+		// Away from the connector on this page, which would have to go around it.
+		const instance = doc.page(4).shape(2).duplicate({ x: 0, y: -4 });
 		const master = instance.geometrySections;
 		expect(master).toEqual([]);
 		instance.addGeometryRow(0, { kind: 'lineTo', x: 1.5, y: 0.25 }, 2);

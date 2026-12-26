@@ -500,6 +500,7 @@ export function editVsdTransform(
 	pageId: number,
 	shapeId: number,
 	transform: Readonly<VsdTransform>,
+	isNew = false,
 ): Uint8Array {
 	return editVsdSheets(input, pageId, (sheets) => {
 		const sheet = sheets.get(shapeId);
@@ -512,7 +513,7 @@ export function editVsdTransform(
 			return [{ address, value: Number(transform[name]) }];
 		});
 		applyVsdCellEdits(sheets, shapeId, edits);
-		if (edits.length) followVsdGlue(sheets, shapeId);
+		if (edits.length) followVsdGlue(sheets, shapeId, isNew);
 	});
 }
 
