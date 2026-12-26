@@ -17,6 +17,10 @@ export interface VsdLane {
 /** More room that a shape takes on a side where a connector leaves it. */
 const STUB = 1 / 32;
 const EPSILON = 1e-6;
+/** Least room beside a shape for a line. */
+const LEAST = 0.025;
+/** The same beside a shape that lies over an end of the line. With less Visio may lead it through the shape. */
+const LEAST_COVERED = 0.2;
 
 const mean = (a: number, b: number): number => (a + b) / 2;
 const within = (value: number, low: number, high: number): boolean =>
@@ -24,19 +28,26 @@ const within = (value: number, low: number, high: number): boolean =>
 
 /** The space from `low` to `high`: its middle, or beside what stands in it the middle of the wider
  * part that is left. */
-function laneOf(low: number, high: number, taken: readonly (readonly [number, number])[]): VsdLane {
+function laneOf(low: number, high: number, taken: readonly (readonly [number, number])[], least: number): VsdLane {
 	if (!taken.length) return { at: mean(low, high), known: true };
 	const [[under, over]] = taken as [readonly [number, number]];
 	const [below, above] = [under - low, high - over];
 	// A line that runs through a shape takes no more room than the shape.
 	const single = taken.every(([from, to]) => from >= under && to <= over);
-	const known = single && Math.max(below, above) >= 0.025 && Math.abs(below - above) >= 0.01;
+	const known = single && Math.max(below, above) >= least && Math.abs(below - above) >= 0.01;
 	if (Math.max(below, above) <= 0) return { at: mean(low, high), known: false };
 	return { at: below > above ? mean(low, under) : mean(over, high), known };
 }
 
 /** Lanes among shapes and the lines of connectors that join other shapes. */
-export function vsdLanes(obstacles: readonly VsdRouteObstacle[], lines: readonly VsdBox[]) {
+export function vsdLanes(
+	obstacles: readonly VsdRouteObstacle[],
+	lines: readonly VsdBox[],
+	/** The two shapes that the connector joins. */
+	joined: readonly VsdBox[],
+) {
+	const covers = (box: VsdBox): boolean => joined.some((end) =>
+		box.left < end.right && box.right > end.left && box.bottom < end.top && box.top > end.bottom);
 	const lane = (low: number, high: number, ends: readonly [number, number], names: readonly [Side, Side, Side, Side]) => {
 		const [near, far, start, stop] = names;
 		const [first, last] = [Math.min(...ends), Math.max(...ends)];
@@ -48,7 +59,7 @@ export function vsdLanes(obstacles: readonly VsdRouteObstacle[], lines: readonly
 			const leaves = (side: Side): boolean =>
 				!!box.leaving?.some((item) => item.side === side && within(item.at, first, last));
 			return [box[near] - (leaves(near) ? STUB : 0), box[far] + (leaves(far) ? STUB : 0)];
-		}));
+		}), taken.some(covers) ? LEAST_COVERED : LEAST);
 	};
 	return {
 		/** Lane of an upright line between two heights. */

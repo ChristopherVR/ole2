@@ -6,7 +6,7 @@ import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shap
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
 import { addVsdContainer, editVsdMember, isVsdContainer, moveVsdContainer, readVsdContainers, readVsdMembers, resizeVsdContainer, type VsdNewContainer } from './vsd-containers.js';
 import { withVsdFormulaSettings, type VsdFormulaSettings } from './vsd-formula-settings.js';
-import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
+import { isMarkedNewVsdDrawing, withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { upgradeVsdDrawing } from './vsd-upgrade.js';
 import { compactVsdDrawing, type VsdCompactOptions } from './vsd-compact.js';
@@ -428,7 +428,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
  #edit(prepare:()=>Uint8Array,invalidReason:string,anyVersion=false):void {
-  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
+  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,isMarkedNewVsdDrawing(this),()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');

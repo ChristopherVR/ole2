@@ -1,5 +1,5 @@
-/** Paths of connectors that cross: Visio draws a small arc in the level line. Measured with Visio 16
- * (test/fixtures/vsd/native-crossings.vsd). */
+/** Paths of connectors that cross: Visio draws a small arc in the level line, or what the page asks for.
+ * Measured with Visio 16 (test/fixtures/vsd/native-crossings.vsd, line-jumps.json). */
 import { vsdChunkData } from './vsd-cells.js';
 import { dataView, readVsdListIds } from './vsd-chunks.js';
 import { f64, joinBytes, vsdList } from './vsd-records.js';
@@ -13,7 +13,7 @@ const FLAGS = 0x89;
 const MOVE_TO = 0x8a;
 const LINE_TO = 0x8b;
 const ARC_TO = 0x8c;
-/** Half the width of an arc, and its height. */
+/** Half the width of a usual arc, and its height. */
 const REACH = 1 / 24;
 const EPSILON = 1e-6;
 const SAME = 2e-6;
@@ -22,22 +22,70 @@ const CORNER_ROOM = 0.1;
 const JUMP_ROOM = 0.5;
 /** Parallel lines nearer than this may be drawn side by side. */
 const LINE_ROOM = 0.25;
+const MAX_JUMPS = 10_000;
 
 export interface VsdDrawnPath {
 	readonly path: readonly VsdRoutePoint[];
-	/** Middles of the arcs. */
-	readonly jumps: readonly VsdRoutePoint[];
+	readonly jumps: readonly VsdLineJump[];
+}
+
+/** An arc or a gap in a line, by its middle. */
+export interface VsdLineJump extends VsdRoutePoint {
+	/** Whether it is in an upright line. */
+	readonly upright: boolean;
+	/** Half its width. */
+	readonly reach: number;
+	/** Side to which the arc goes, to the left of a line that goes up or right for 1; 0 for a gap. */
+	readonly bow: -1 | 0 | 1;
+}
+
+/** Which lines of a page jump over others, and how. */
+export interface VsdJumpRule {
+	/** None, level lines, upright lines, or the line in front or behind. */
+	readonly over: 'none' | 'level' | 'upright' | 'front' | 'back';
+	readonly level: Pick<VsdLineJump, 'reach' | 'bow'>;
+	readonly upright: Pick<VsdLineJump, 'reach' | 'bow'>;
+}
+
+/** The rule in the cells of a page. The line that Visio led last is not known, and other forms than arcs
+ * and gaps are not drawn here. */
+export function readVsdJumpRule(cell: (name: string) => number): VsdJumpRule | undefined {
+	const over = ({ 0: 'none', 1: 'level', 2: 'upright', 4: 'front', 5: 'back', 6: 'none' } as const)[cell('LineJumpCode')];
+	const style = cell('LineJumpStyle');
+	if (!over || ![0, 1, 2].includes(style)) return undefined;
+	const form = (axis: 'X' | 'Y'): Pick<VsdLineJump, 'reach' | 'bow'> => ({
+		reach: (cell(`LineToLine${axis}`) * cell(`LineJumpFactor${axis}`)) / 2,
+		bow: style === 2 ? 0 : cell(`PageLineJumpDir${axis}`) === 2 ? -1 : 1,
+	});
+	const rule = { over, level: form('X'), upright: form('Y') };
+	return rule.level.reach > EPSILON && rule.upright.reach > EPSILON ? rule : undefined;
+}
+
+/** The arc or gap from one point to another; undefined where Visio's router would not draw it. */
+function jumpBetween(from: VsdRoutePoint, to: VsdRoutePoint, bow = 0): VsdLineJump | undefined {
+	const upright = Math.abs(to.x - from.x) < SAME;
+	if (!upright && Math.abs(to.y - from.y) >= SAME) return undefined;
+	const step = upright ? to.y - from.y : to.x - from.x;
+	const reach = Math.abs(step) / 2;
+	if (reach < SAME || (bow && Math.abs(Math.abs(bow) - reach) >= SAME)) return undefined;
+	return {
+		x: (from.x + to.x) / 2,
+		y: (from.y + to.y) / 2,
+		upright,
+		reach,
+		bow: bow ? (bow * step < 0 ? 1 : -1) : 0,
+	};
 }
 
 /** The path in the only geometry of a connector, in its own coordinates; undefined where it has other
- * rows than lines and arcs over other lines. */
+ * rows than lines, and arcs or gaps over other lines. */
 export function readVsdDrawnPath(sheet: VsdSheet): VsdDrawnPath | undefined {
 	const [list, ...others] = sheet.geometryLists();
 	if (!list || others.length) return undefined;
 	const { bytes } = sheet.block;
 	const rows = sheet.children(list);
 	const path: VsdRoutePoint[] = [];
-	const jumps: VsdRoutePoint[] = [];
+	const jumps: VsdLineJump[] = [];
 	let last: VsdRoutePoint | undefined;
 	for (const id of readVsdListIds(bytes, list).ids) {
 		const row = rows.find((chunk) => chunk.id === id && chunk.type !== FLAGS);
@@ -46,16 +94,16 @@ export function readVsdDrawnPath(sheet: VsdSheet): VsdDrawnPath | undefined {
 		const view = dataView(vsdChunkData(bytes, row));
 		const point = { x: view.getFloat64(1, true), y: view.getFloat64(10, true) };
 		if (row.type === ARC_TO) {
-			const step = last ? point.x - last.x : 0;
-			const bow = view.getFloat64(19, true);
-			const usual =
-				Math.abs(Math.abs(step) - 2 * REACH) < SAME &&
-				Math.abs(point.y - last!.y) < SAME &&
-				Math.abs(bow + Math.sign(step) * REACH) < SAME;
-			if (!usual) return undefined;
+			const jump = last && jumpBetween(last, point, view.getFloat64(19, true));
+			if (!jump || jumps.length > MAX_JUMPS) return undefined;
 			// The line up to the arc is no corner.
 			path.pop();
-			jumps.push({ x: point.x - step / 2, y: point.y });
+			jumps.push(jump);
+		} else if (row.type === MOVE_TO && last) {
+			const jump = jumpBetween(last, point);
+			if (!jump || path.length < 2) return undefined;
+			path.pop();
+			jumps.push(jump);
 		} else path.push(point);
 		last = point;
 	}
@@ -68,19 +116,25 @@ export function vsdPathList(
 	level: number,
 	flags: Uint8Array,
 	points: readonly VsdRoutePoint[],
-	jumps: readonly VsdRoutePoint[] = [],
+	jumps: readonly VsdLineJump[] = [],
 ): Uint8Array {
 	const cell = (value: number): Uint8Array => joinBytes([Uint8Array.of(0x40), f64(value)]);
 	const rows: [number, Uint8Array][] = [];
 	points.forEach(({ x, y }, i) => {
 		const before = points[i - 1];
-		if (before && Math.abs(before.y - y) < EPSILON) {
-			const way = Math.sign(x - before.x);
-			const on = jumps.filter((jump) =>
-				Math.abs(jump.y - y) < SAME && (jump.x - before.x) * way > 0 && (x - jump.x) * way > 0);
-			for (const jump of [...on].sort((a, b) => (a.x - b.x) * way)) {
-				rows.push([LINE_TO, joinBytes([cell(jump.x - way * REACH), cell(y), Uint8Array.of(1, 3)])]);
-				rows.push([ARC_TO, joinBytes([cell(jump.x + way * REACH), cell(y), cell(-way * REACH), Uint8Array.of(1, 7)])]);
+		for (const upright of before ? [false, true] : []) {
+			const [along, across] = upright ? (['y', 'x'] as const) : (['x', 'y'] as const);
+			const [from, to] = [before!, { x, y }];
+			if (Math.abs(from[across] - to[across]) >= EPSILON) continue;
+			const way = Math.sign(to[along] - from[along]);
+			const on = jumps.filter((jump) => jump.upright === upright &&
+				Math.abs(jump[across] - to[across]) < SAME && (jump[along] - from[along]) * way > 0 && (to[along] - jump[along]) * way > 0);
+			for (const { [along]: middle, reach, bow } of [...on].sort((a, b) => (a[along] - b[along]) * way)) {
+				const place = (at: number): Uint8Array[] => (upright ? [cell(x), cell(at)] : [cell(at), cell(y)]);
+				rows.push([LINE_TO, joinBytes([...place(middle - way * reach), Uint8Array.of(1, 3)])]);
+				rows.push(bow
+					? [ARC_TO, joinBytes([...place(middle + way * reach), cell(-way * reach * bow), Uint8Array.of(1, 7)])]
+					: [MOVE_TO, joinBytes([...place(middle + way * reach), Uint8Array.of(1, 3)])]);
 			}
 		}
 		rows.push([i ? LINE_TO : MOVE_TO, joinBytes([cell(x), cell(y), Uint8Array.of(1, 3)])]);
@@ -99,32 +153,73 @@ const isLevel = (box: VsdBox): boolean => box.top - box.bottom < EPSILON;
 export const isRightAngledVsdPath = (path: readonly VsdRoutePoint[]): boolean =>
 	path.length > 1 && vsdPathBoxes(path).every((box) => isUpright(box) || isLevel(box));
 
-/** Places where the level lines of a path cross the upright lines of others. */
-export function vsdJumps(
-	path: readonly VsdRoutePoint[],
-	others: readonly (readonly VsdRoutePoint[])[],
-): VsdRoutePoint[] {
-	const upright = others.flatMap((other) => vsdPathBoxes(other).filter(isUpright));
-	return vsdPathBoxes(path).filter((box) => isLevel(box) && !isUpright(box)).flatMap((box) =>
-		upright
-			.filter(({ left: x, bottom, top }) =>
-				x > box.left && x < box.right && box.bottom > bottom && box.bottom < top)
-			.map(({ left: x }) => ({ x, y: box.bottom })));
+/** A line that another one crosses, and whether it is in front of that. */
+export interface VsdCrossedLine {
+	readonly path: readonly VsdRoutePoint[];
+	readonly inFront: boolean;
 }
 
-/** Whether the arcs of a line are far enough apart for Visio to draw each of them. */
-export const hasJumpRoom = (jumps: readonly VsdRoutePoint[]): boolean =>
-	jumps.every((a, i) =>
-		jumps.every((b, k) => k <= i || Math.abs(a.y - b.y) > EPSILON || Math.abs(a.x - b.x) >= JUMP_ROOM));
+/** Places where a path jumps over others. */
+export function vsdJumps(
+	path: readonly VsdRoutePoint[],
+	others: readonly VsdCrossedLine[],
+	{ over, level, upright }: VsdJumpRule,
+): VsdLineJump[] {
+	if (over === 'none') return [];
+	const crossed = over === 'front' || over === 'back' ? others.filter(({ inFront }) => inFront === (over === 'back')) : others;
+	const lines = crossed.flatMap((other) => vsdPathBoxes(other.path));
+	return vsdPathBoxes(path).flatMap((box) => {
+		const [up, flat] = [isUpright(box), isLevel(box)];
+		if (up === flat || over === (up ? 'level' : 'upright')) return [];
+		return lines
+			.filter((line) => (up ? isLevel(line) : isUpright(line)) &&
+				(up
+					? line.bottom > box.bottom && line.bottom < box.top && box.left > line.left && box.left < line.right
+					: line.left > box.left && line.left < box.right && box.bottom > line.bottom && box.bottom < line.top))
+			.map((line) => (up
+				? { x: box.left, y: line.bottom, upright: true, ...upright }
+				: { x: line.left, y: box.bottom, upright: false, ...level }));
+	});
+}
 
-export const sameJumps = (a: readonly VsdRoutePoint[], b: readonly VsdRoutePoint[]): boolean =>
+/** Whether two paths cross at a right angle, away from their corners. */
+export const vsdPathsCross = (a: readonly VsdRoutePoint[], b: readonly VsdRoutePoint[]): boolean =>
+	(['level', 'upright'] as const).some((over) => {
+		const size = { reach: REACH, bow: 0 } as const;
+		return vsdJumps(a, [{ path: b, inFront: false }], { over, level: size, upright: size }).length > 0;
+	});
+
+/** How much more room a jump needs than a usual one. */
+const sizeOf = (reach: number): number => Math.max(1, reach / REACH);
+
+/** Whether the arcs of a line are far enough apart for Visio to draw each of them. */
+export const hasJumpRoom = (jumps: readonly VsdLineJump[]): boolean =>
+	jumps.every((a, i) =>
+		jumps.every((b, k) => {
+			if (k <= i || a.upright !== b.upright) return true;
+			const [along, across] = a.upright ? (['y', 'x'] as const) : (['x', 'y'] as const);
+			return Math.abs(a[across] - b[across]) > EPSILON || Math.abs(a[along] - b[along]) >= JUMP_ROOM * sizeOf(a.reach);
+		}));
+
+/** Whether all the arcs of a line are among others. */
+export const areJumpsAmong = (some: readonly VsdLineJump[], all: readonly VsdLineJump[]): boolean =>
+	some.every((item) => all.some((other) => sameJumps([item], [other])));
+
+export const sameJumps = (a: readonly VsdLineJump[], b: readonly VsdLineJump[]): boolean =>
 	a.length === b.length &&
-	a.every((item) => b.some(({ x, y }) => Math.abs(item.x - x) < SAME && Math.abs(item.y - y) < SAME));
+	a.every((item) => b.some(({ x, y, upright, reach, bow }) =>
+		Math.abs(item.x - x) < SAME && Math.abs(item.y - y) < SAME &&
+		item.upright === upright && item.bow === bow && Math.abs(item.reach - reach) < SAME));
 
 /** Whether two paths are so near each other, or cross so near a corner, that Visio may draw them in
  * another way. */
-export function vsdPathsConflict(a: readonly VsdRoutePoint[], b: readonly VsdRoutePoint[]): boolean {
+export function vsdPathsConflict(
+	a: readonly VsdRoutePoint[],
+	b: readonly VsdRoutePoint[],
+	{ level, upright }: VsdJumpRule,
+): boolean {
 	const lines = vsdPathBoxes(b);
+	const room = CORNER_ROOM * sizeOf(Math.max(level.reach, upright.reach));
 	return vsdPathBoxes(a).some((one) => lines.some((other) => {
 		const x = Math.max(one.left - other.right, other.left - one.right);
 		const y = Math.max(one.bottom - other.top, other.bottom - one.top);
@@ -133,6 +228,6 @@ export function vsdPathsConflict(a: readonly VsdRoutePoint[], b: readonly VsdRou
 		const inside = Math.min(
 			up.left - flat.left, flat.right - up.left, flat.bottom - up.bottom, up.top - flat.bottom,
 		);
-		return inside > -CORNER_ROOM && inside < CORNER_ROOM && x < CORNER_ROOM && y < CORNER_ROOM;
+		return inside > -room && inside < room && x < room && y < room;
 	}));
 }

@@ -1,6 +1,7 @@
 /** Edits of shapes after which Visio leads connectors anew that are glued to others. */
-import { avoidedVsdPlace, leadVsdConnectors, type VsdAvoidedPlace } from './vsd-connections.js';
+import { avoidedVsdPlace, clearVsdJumpsOver, leadVsdConnectors, type VsdAvoidedPlace } from './vsd-connections.js';
 import { editVsdSheets } from './vsd-shape-edit.js';
+import { vsdShapeTree } from './vsd-structure.js';
 
 /** Lead connectors as Visio does after a shape that they avoid was deleted. */
 export function leadAfterVsdDeletion(
@@ -10,10 +11,11 @@ export function leadAfterVsdDeletion(
 	remove: (input: Uint8Array) => Uint8Array,
 ): Uint8Array {
 	let before: VsdAvoidedPlace | undefined;
-	editVsdSheets(input, pageId, (sheets) => {
+	const ready = editVsdSheets(input, pageId, (sheets) => {
 		before = avoidedVsdPlace(sheets, shapeId, true);
+		clearVsdJumpsOver(sheets, new Set(vsdShapeTree(sheets.page, shapeId).map(({ id }) => id)));
 	});
-	const bytes = remove(input);
+	const bytes = remove(ready);
 	return before ? editVsdSheets(bytes, pageId, (sheets) => leadVsdConnectors(sheets, [], { before })) : bytes;
 }
 

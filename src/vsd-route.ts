@@ -228,7 +228,7 @@ export function vsdRoute(
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };
 		}
 	}
-	const { laneX, laneY } = vsdLanes(obstacles, lines);
+	const { laneX, laneY } = vsdLanes(obstacles, lines, [a, b]);
 
 	const finish = (path: readonly Point[], known: boolean, clear = true, exact = from.exact && to.exact): VsdRoute => {
 		let sure = known && exact;

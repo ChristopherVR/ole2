@@ -376,11 +376,21 @@ All of these were compared with Visio 16.
   the shape or was within 0.375 inch of the new one, and then got the path that a new connector would get; there was no
   exception outside groups and beyond 0.0004 inch from these limits. Then 520 edits with a new seed were made by both: of 434
   that this package could draw, 352 came out as in Visio, 43 of them with a new path, 82 were refused, and none
-  differed. `passing-shapes.json` holds 240 of them. A connector avoids a part of a group by the box of that part.
+  differed. In 420 more, the shape lay over
+  one of the two joined ones: 334 came out as in Visio, 86 were refused, none differed. `passing-shapes.json` holds
+  310 of all these. A connector avoids a part of a group by the box of that part.
 - **Crossing connectors.** Visio moved one shape on each of 300 pages. This package wrote 145 of the
   pages, all equal to Visio's in corners and arcs, and refused the others. 150 of the pages, with 70 of
   the written ones, were not used to find the rules. The fixture `native-crossings.vsd` holds 60 of them.
   Visio opened the pages that this package had moved and read the same 142 connectors.
+- **Line jumps.** With other page settings for jumps, 550 drawings that were not used to find the rules had the lines of
+  Visio, 457 of them with arcs or gaps, and so had 437 of them after one shape moved; none differed
+  (`line-jumps.json`). Visio treats lines otherwise once a drawing was saved. In 118 drawings that it opened, one shape
+  was moved or deleted, or a connector deleted or added: 109 results were the same, 9 were refused
+  (`opened-line-jumps.json`).
+- **Instances.** The record that finds the shapes of a master in an instance held a wrong place in files of earlier
+  versions of this package. Now 23 instances of upgraded drawings, and the connectors and instances of new ones, follow a
+  change of their size in Visio as Visio's own do; 8 of the 23 did before.
 - **Containers.** Fitted and grown containers on the 16 pages of `native-containers.vsd` are equal.
 - **Masters.** Deleting a shape of a master gives the formulas and values of Visio's own file, and a
   field put into an inherited text gives Visio's text and fields (`native-masters.vsd`). The connector
