@@ -486,10 +486,12 @@ export class PivotLayout {
 		const up = (flags & FIELD_BITS.ascending) !== 0;
 		// Errors go last in both directions, and nothing is less than any number.
 		const last = up ? Infinity : -Infinity;
+		const among = this.#lineRecords && new Set(this.#records);
 		const totals = new Map(
 			items.map((at) => {
-				const group = groups.get(at);
-				const total = this.#summary(group ?? [], sortBy);
+				const group = groups.get(at) ?? [];
+				// Filters by value on the other axis bear on the totals as well.
+				const total = this.#summary(among ? group.filter((record) => among.has(record)) : group, sortBy);
 				return [at, typeof total === 'number' ? round15(total) : total ? last : -Infinity];
 			}),
 		);

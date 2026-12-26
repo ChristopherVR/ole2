@@ -70,13 +70,11 @@ function holds(sign: number, order: number): boolean {
 function test({ sign, value, plain }: FilterTest, item: FilterItem): boolean {
 	if (typeof value === 'number') return typeof item.value === 'number' ? holds(sign, item.value - value) : sign === 5;
 	if (!plain) {
-		// With wildcards a text either matches, at its start for an order, or counts as greater.
-		if (sign === 2 || sign === 5) return pattern(value).test(item.text) === (sign === 2);
-		return holds(sign, pattern(`${value}*`).test(item.text) ? 0 : 1);
+		// With wildcards a text either matches or counts as greater.
+		return holds(sign, pattern(value).test(item.text) ? 0 : 1);
 	}
-	// Numbers and dates come before texts.
-	const before = typeof item.value === 'number' && compareText(item.text, value) !== 0;
-	return holds(sign, before ? -1 : compareText(item.text, value));
+	// Numbers are compared as text too: 12 comes before 5.
+	return holds(sign, compareText(item.text, value));
 }
 
 /** Whether the label of an item passes a filter by label or by date. */
