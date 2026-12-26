@@ -293,3 +293,19 @@ export function setPointer5(file: Uint8Array, parent: string, place: number, blo
 		return next;
 	});
 }
+
+/** Puts chunks in place of a shape at the top of the first page of a drawing of version 5. */
+export function replaceShape5(file: Uint8Array, shape: number, added: Uint8Array): Uint8Array {
+	return editLegacyBlocks(file, ({ path, data }) => {
+		if (!/\/27#\d+\/15#0$/.test(path)) return undefined;
+		const view = viewOf(data);
+		let [start, end] = [-1, 0];
+		while (end + 12 <= data.length && view.getUint16(end, true)) {
+			if (start >= 0 && data[end + 4]! <= 1) break;
+			if (SHAPES.includes(view.getUint16(end, true)) && view.getUint16(end + 2, true) === shape) start = end;
+			end += 12 + view.getUint32(end + 8, true);
+		}
+		if (start < 0) throw new Error('no such shape');
+		return join(data.subarray(0, start), added, data.subarray(end));
+	});
+}

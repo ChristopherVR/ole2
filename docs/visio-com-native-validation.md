@@ -1,5 +1,58 @@
 # Native Visio COM gate
 
+## Public drawings of versions 2 to 6, 2026-12-26
+
+156 drawings of Visio 2 to 2002 from public sample sets and old CD-ROMs were read and upgraded. None has
+a licence that lets it be stored here; the forms that only they had are repeated in tests with content
+of our own. One of them is damaged and refused, and two more have a damaged master, which is left out. The 155
+upgraded copies were opened in Visio 16:
+
+- Of the 154 upgraded first, 152 opened with their windows, and all without them. The two others list a stencil named
+  `connectors.vss`; Visio then opens a stencil of its own by that name and stops with an exception. A copy
+  with another name in that place opens.
+- On 238 of 243 pages the sums of the widths and of the positions of all shapes equal those read here.
+  On the other five they differ by less than 1 %; the cause was not looked for.
+- Headers, footers and their margins, page margins, centring, sheet counts, orientation, linked and
+  embedded objects, controls, 20 hyperlinks of version 5, connection points with a direction, and tab stops
+  were compared by eye or through cells in samples that hold them.
+- Losses are the VBA project (55 drawings) and drawing settings of an unknown kind (one drawing).
+
+Before, a file of version 5 lost or garbled its tab stops, and Visio refused four upgraded copies because of it.
+
+In 29 of these drawings, of versions 3 and 4, some masters are tables whose format does not say so. They were
+read as empty until the comparison below showed it. Read as tables, none of the 1,606 masters is empty.
+
+## Outlines against Visio's export, 2026-12-26
+
+Visio exported pages as SVG, and every outline in them was compared with the geometry read here, moved
+to the page through its groups. The figure is the farthest point of one outline from the other.
+
+- **Drawings of Visio 16.** `outlines.json` holds the outlines of the `native-*.vsd` files, and
+  `vsd-outlines.test.ts` compares them. 393 are within 0.002 inch both ways; 11 with polylines are so in one
+  direction, because the test takes no points next to their corners. One NURBS curve is 0.011 inch beside the
+  export, but at the places that Visio itself calculates for it. Two shapes with endless lines were not compared.
+- **Upgraded public drawings.** On 187 pages 17,066 outlines are within 0.002 inch, and 1,054 more except for the
+  end of the line under an arrowhead, which Visio draws shorter. 218 are within 0.02 inch, 209 farther
+  away, and 12 have no size before their text is measured. Of those 221, 206 have a size that follows
+  `TEXTWIDTH` or `TEXTHEIGHT`, which Visio calculates again on opening, 14 have corners rounded by
+  the line format, and for one line the cause was not found.
+- Pictures, colours, patterns, shadows and the places of letters were not compared.
+
+## Masters that lose their outer shape, 2026-12-26
+
+Visio deleted the outer shape of a master that is a shape, a group or a line, each with three or four
+instances, some with a size, angle, colour and text of their own, one inside a group and two with a
+connector. The same edit here gives the same ids, order, places, sizes, formulas, texts and
+connections. Visio opened and saved the three files, also after the master was deleted.
+
+## Connectors between connection points, 2026-12-26
+
+Visio drew about 10,000 connectors in 19 batches, most of them between single points in the middle of the
+sides of two shapes, others from one point to a whole shape. After the rules were found, 932 new ones with random sizes, places and sides
+were drawn: the package wrote all 932 as Visio did. In the batch before, 7 of 800 were refused and one
+differed, which led to the last change. In 16 pages that Visio saved, one for each pair of sides, a shape was moved here
+and in Visio with the same path. From a point to a whole shape, 773 held-back connectors matched.
+
 ## New and upgraded drawings, 2026-12-22
 
 Two starts of Visio 16 first opened generated files, read-only and with macros disabled, and saved each
@@ -119,6 +172,8 @@ path.
 
 ## Versions 5 and 6, 2026-12-22
 
+The first section tells what was opened in Visio since then.
+
 Visio 16 refused all six sample drawings of these versions with `-2032465725` (blocked by the File
 Block settings of the Trust Center). The settings were not changed, so **these versions have no COM
 evidence**. The reader was compared with two metafiles that libvisio publishes beside the same
@@ -145,6 +200,13 @@ version 5 with more than one run.
 An earlier attempt to convert the records in place was refused by Visio. It kept the ids of named rows
 in their lists, which no version 11 file that was compared does; whether that was the reason was
 not checked. The upgrade in the first section of this page replaced it.
+
+## Containers of the gallery and rows with names, 2026-12-26
+
+- The 14 container masters of Visio's gallery were taken from a drawing with `addMasterFrom` and put around the same two shapes by Visio and by `addContainer`. Of 456 places and sizes, 454 were within 0.002 inch; the other two follow the width of the heading, for which the test had an estimate.
+- With the heading styles 0, 2 and 3 on all 14 (42 containers, 7,263 cells), every difference was in the width of the text, or in a text that Visio shows as empty as well.
+- Visio opened 28 of these drawings, saw a container with its two members, and fitting it again changed none of 17,513 cells.
+- Up to version 0.18.0 an instance placed by `addMasterInstance` showed no user rows, properties, actions, controls, named connection points or hyperlinks in Visio, and rows added to a master did not appear in its instances. Both now follow Visio's own files.
 
 ## Variable-size blocks, 2026-12-22
 
@@ -221,8 +283,8 @@ building to reproduce candidates and record module/artifact hashes. Generation
 does not itself validate Visio. See the full
 [native evidence and limits](https://github.com/ChristopherVR/ole2/blob/main/test/fixtures/NATIVE-VALIDATION.md).
 
-Native transform editing, rendering, nonempty masters/layers and general
-ShapeSheet evaluation remain unverified or unsupported.
+That release did not check native transform editing, rendering, nonempty masters and layers, or general
+ShapeSheet evaluation; the sections above do, except for rendering.
 
 ## Historical bounded text writing in 0.10.0
 
@@ -309,14 +371,32 @@ styles/formulas/masters, arbitrary geometry editing, or full VSD parity is claim
 
 All of these were compared with Visio 16.
 
+- **Shapes that pass.** In about 2,900 drawings Visio moved, turned, resized, copied, added or deleted a shape near a
+  connector that joins two others. A connector changed when its path had been within 0.1875 inch of the old place of
+  the shape or was within 0.375 inch of the new one, and then got the path that a new connector would get; there was no
+  exception outside groups and beyond 0.0004 inch from these limits. Then 520 edits with a new seed were made by both: of 434
+  that this package could draw, 352 came out as in Visio, 43 of them with a new path, 82 were refused, and none
+  differed. In 420 more, the shape lay over
+  one of the two joined ones: 334 came out as in Visio, 86 were refused, none differed. `passing-shapes.json` holds
+  310 of all these. A connector avoids a part of a group by the box of that part.
 - **Crossing connectors.** Visio moved one shape on each of 300 pages. This package wrote 145 of the
   pages, all equal to Visio's in corners and arcs, and refused the others. 150 of the pages, with 70 of
   the written ones, were not used to find the rules. The fixture `native-crossings.vsd` holds 60 of them.
   Visio opened the pages that this package had moved and read the same 142 connectors.
+- **Line jumps.** With other page settings for jumps, 550 drawings that were not used to find the rules had the lines of
+  Visio, 457 of them with arcs or gaps, and so had 437 of them after one shape moved; none differed
+  (`line-jumps.json`). Visio treats lines otherwise once a drawing was saved. In 118 drawings that it opened, one shape
+  was moved or deleted, or a connector deleted or added: 109 results were the same, 9 were refused
+  (`opened-line-jumps.json`).
+- **Instances.** The record that finds the shapes of a master in an instance held a wrong place in files of earlier
+  versions of this package. Now 23 instances of upgraded drawings, and the connectors and instances of new ones, follow a
+  change of their size in Visio as Visio's own do; 8 of the 23 did before.
 - **Containers.** Fitted and grown containers on the 16 pages of `native-containers.vsd` are equal.
 - **Masters.** Deleting a shape of a master gives the formulas and values of Visio's own file, and a
   field put into an inherited text gives Visio's text and fields (`native-masters.vsd`). The connector
   tool of Visio uses a `Dynamic connector` master that this package made.
 - **Formulas.** Path functions, dates, times and currency of the system, `EVALTEXT`, `USE`, areas and
   pairs of units have the results of Visio (`system-formulas.json`, `rounded-units.json`,
-  `native-paths.vsd`).
+  `native-paths.vsd`). `unit-results.json` adds 2,150 formulas with units, money, dates and pictures, and
+  `native-polylines.vsd` places along polylines. In samples held back from the search, 5,691 formulas with
+  units and money and 4,703 places along polylines were calculated without a wrong one; 9 and 127 were refused.

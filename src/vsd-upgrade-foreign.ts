@@ -16,10 +16,12 @@ const FLAG = 59;
 const BITMAP = 1;
 const OBJECT = 2;
 const METAFILE = 4;
-/** Version 5 has a few metafiles of this kind, which version 11 does not know. */
+/** Versions up to 5 have metafiles of this kind too, which version 11 does not know. */
 const OLD_METAFILE = 0;
-/** An object of OLE 2 that is stored in the drawing, not linked. */
-const EMBEDDED = 0x8002;
+/** An object of OLE 2 has the first flag, and one of the others: a link, an object that is stored in
+ * the drawing, or a control. Visio 16 keeps all three in the same form. */
+const OLE2 = 0x8000;
+const OBJECT_KINDS = [1, 2, 8];
 const PERCENT = 0x21;
 const COMPOUND = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 const EMF_SIGNATURE = [0x20, 0x45, 0x4d, 0x46];
@@ -74,16 +76,25 @@ export function upgradeVsdPicture(record: Uint8Array, picture: Uint8Array): Uint
 	return result;
 }
 
-/** Whether a shape without data of its own shows the picture or object of its master. */
-export function isVsdForeign(record: Uint8Array): boolean {
-	return record.length > FLAG && [BITMAP, OBJECT, METAFILE].includes(dataView(record).getUint16(KIND, true));
+/** The image record of a shape that shows the picture of its master. */
+export function upgradeVsdSharedImage(record: Uint8Array): Uint8Array {
+	const result = new Uint8Array(record);
+	const view = dataView(result);
+	if (view.getUint16(KIND, true) === OLD_METAFILE) view.setUint16(KIND, METAFILE, true);
+	return result;
 }
 
-/** Pieces of an embedded object, or undefined unless they are a whole compound file. */
+/** Whether a shape without data of its own shows the picture or object of its master. */
+export function isVsdForeign(record: Uint8Array): boolean {
+	return record.length > FLAG && [OLD_METAFILE, BITMAP, OBJECT, METAFILE].includes(dataView(record).getUint16(KIND, true));
+}
+
+/** Pieces of an object, or undefined unless they are a whole compound file. */
 export function vsdObjectPieces(record: Uint8Array, head: Uint8Array, pieces: readonly Uint8Array[]): { size: number; pieces: readonly Uint8Array[] } | undefined {
 	if (record.length <= FLAG || head.length < VSD_OBJECT_HEAD.length) return undefined;
 	const view = dataView(record);
-	if (view.getUint16(KIND, true) !== OBJECT || (view.getUint16(OBJECT_FLAGS, true) & EMBEDDED) !== EMBEDDED) return undefined;
+	const flags = view.getUint16(OBJECT_FLAGS, true);
+	if (view.getUint16(KIND, true) !== OBJECT || !(flags & OLE2) || !OBJECT_KINDS.includes(flags & 0xff)) return undefined;
 	const size = dataView(head).getUint32(VSD_OBJECT_HEAD.size, true);
 	const count = Math.ceil(size / VSD_OBJECT_PIECE);
 	if (!size || pieces.length !== count || pieces.some((piece) => piece.length !== VSD_OBJECT_PIECE)) return undefined;

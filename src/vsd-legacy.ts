@@ -1,23 +1,27 @@
-/** Turns the drawing stream of Visio 5 or 2000 (versions 5 and 6) into an equal stream of
+/** Turns the drawing stream of Visio 2 to 5 or 2000 (versions 2 to 6) into an equal stream of
  * version 11, so that one reader serves all of them. Nothing is ever written back.
  *
  * Layout facts were read from sample drawings and checked against metafile
  * renderings that are published beside them. Both versions store text in a code page. Version 6
  * lacks some fields and the padding after chunks. Version 5 has 16-byte pointers, 12-byte chunk
  * headers, 16-bit ids, and keeps the records of a list inside the list, followed by a directory
- * of `{type, offset}` pairs in reverse order, their count, and the offset of the directory. */
+ * of `{type, offset}` pairs in reverse order, their count, and the end of the last record.
+ * Versions 3 and 4 have the layout of version 5. In version 2 there is no compound file around the
+ * stream, nothing is compressed, and what later versions keep in one stream of chunks is a table of
+ * blocks. */
 import { decodeCodePageText } from './ole-property-codec.js';
 import { readVsdRecordCells, vsdCellLayout } from './vsd-cells.js';
 import { growVsdRecord } from './vsd-legacy-records.js';
 import { widenVsdFormula } from './vsd-legacy-formula.js';
 import { readVsd5Strings, VSD_WINDOW_LENGTH, widenVsd5Names, widenVsd5Record, widenVsd5Window } from './vsd-legacy-v5.js';
 import { VSD_CHUNK_HEADER, vsdTrailerLength } from './vsd-chunks.js';
-import { decodeVsdBlock } from './vsd-compression.js';
-import { isVsdTable, VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
+import { decompressVsdBlock, isVsdTable, VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
 
-export type VsdLegacyVersion = 5 | 6;
+export type VsdLegacyVersion = 2 | 3 | 4 | 5 | 6;
 
 const HEADER = 54;
+/** The pointer in the header is shorter before version 6. */
+const OLD_HEADER = 52;
 const TRAILER = 36;
 const POINTER = 18;
 const MAX_RECORDS = 100_000;
@@ -34,6 +38,8 @@ const STRING = 0x33;
 const STRINGS = 0x32;
 const STRING_FORMAT = 0x45;
 const NAMES = 0xc9;
+/** The names of pages, masters and styles before version 4, without their number in front. */
+const OLD_NAMES = 0x34;
 /** Actions and controls; their sections in references. */
 const ACTION_SECTION = 0xf0;
 const CONTROL_SECTION = 9;
@@ -41,6 +47,12 @@ const NAMED_LISTS = new Map([
 	[0x6e, ACTION_SECTION],
 	[0x70, CONTROL_SECTION],
 ]);
+/** The one hyperlink that a shape of version 5 can have stands among its settings. Later versions
+ * have a list of named ones. */
+const HYPERLINK5 = 0xb8;
+const HYPERLINK = 0xc4;
+const HYPERLINKS = 0x73;
+const HYPERLINK_SECTION = 0xf4;
 /** Flag of a name that Visio made up. */
 const UNNAMED = 0x11;
 const MAX_NAMED_ROWS = 10_000;
@@ -53,14 +65,26 @@ const EVENTS = 0x2e;
 const EVENT = 0x2f;
 const EVENT_HEAD = 8;
 const WINDOWS_HEAD = 20;
+/** Headers and footers of printed sheets: their six texts, then margins and font. */
+const HEADINGS = 0xcb;
+const HEADING_TEXTS = 0xcc;
+const HEADING_LOOK = 0xcd;
+const HEADING_LOOK_LENGTH = 180;
+/** The name of the font. A name of the same length stands in front, which all samples leave empty. */
+const HEADING_FACE = 136;
+const FACE_LENGTH = 32;
 /** Prompt and keywords of a master. */
 const MASTER_TEXTS = 0x0a;
+/** A master of versions 3 and 4 can be a table without saying so in its format. */
+const MASTER = 0x1e;
+const TABLE_FORMAT = 0x50;
 /** Text that a field shows. */
 const SHOWN_TEXT = 0x2d;
 const FIELD_RECORD = 0xa1;
 const PAGE = 0x15;
 const PAGE_SHEET = 0x46;
 const STYLE_SHEET = 0x4a;
+const STYLES = 0x1a;
 const TEXT = 0x0e;
 /** The texts Data1, Data2 and Data3 of a shape; two bytes stand in front of them. */
 const DATA_FIELDS = new Set([0x10, 0x11, 0x12]);
@@ -68,10 +92,14 @@ const SHAPE_ID = 0x83;
 const CHARACTER = 0x94;
 const PARAGRAPH = 0x95;
 const SHAPES = new Set([0x47, 0x48, 0x4d, 0x4e]);
+const SHEETS = new Set([...SHAPES, PAGE_SHEET, STYLE_SHEET]);
 /** Lists that hold their records in version 5. */
 const PACKED = new Set([0x64, 0x65, 0x66, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6e, 0x6f, 0x70, 0x71]);
 const LISTS = new Set([0x71, 0x70, 0x6b, 0x6a, 0x69, 0x66, 0x65, 0x2c]);
+const PROPERTIES = 0x68;
 const OBJECT = 0x0d;
+/** Header of an object whose pieces follow it in the same stream. */
+const OBJECT_LENGTH = 20;
 /** Lists that a shape can keep as tables of blocks. */
 const BLOCK_LISTS = new Set([OBJECT, 0x2c, ...Array.from({ length: 0x76 - 0x64 + 1 }, (_, i) => 0x64 + i)]);
 const LIST_MARKER = 0x54;
@@ -79,7 +107,9 @@ const STREAMS = new Set([8, 12, 13]);
 const STREAM_FORMAT = 0xd0;
 const WITHOUT_TRAILER = new Set([0x1f, NAMES, 0x2d, 0xd1]);
 /** Offsets of the first pointer in version 5; the word before it counts them. */
-const TABLES: Readonly<Record<number, number>> = { [ROOT]: 0x84, 0x1d: 0x20, 0x1e: 0x38, 0x0d: 0x14 };
+const TABLES: Readonly<Record<number, number>> = { [ROOT]: 0x84, 0x1d: 0x20, [MASTER]: 0x38, 0x0d: 0x14 };
+/** Pages, styles and fonts, which are streams of chunks from version 3 on and tables in version 2. */
+const OLD_TABLES: Readonly<Record<number, number>> = { [PAGE]: 0x44, [STYLES]: 0x14, [FONTS]: 0x30 };
 /** The same for a shape or sheet whose parts are blocks of their own. */
 const SHEET_TABLE = 0x20;
 
@@ -194,6 +224,12 @@ function tableHead(count: number, ordered = 0): Uint8Array {
 /** Whether a block holds chunks. */
 const isStream = (format: number): boolean => STREAMS.has((format >>> 4) & 15);
 
+/** Whether the size of a master is that of a table with the number of pointers it names. */
+function holdsPointers5(bytes: Uint8Array): boolean {
+	const start = TABLES[MASTER]!;
+	return bytes.length > start && dataView(bytes).getUint16(start - 2, true) * 16 === bytes.length - start;
+}
+
 /** Place of the pointers of a table in version 6, and how many there are. */
 function tableOf(bytes: Uint8Array): { table: number; count: number } {
 	if (bytes.length < 4) throw new VsdError('record-bounds');
@@ -221,9 +257,12 @@ class Converter {
 
 	constructor(
 		readonly stream: Uint8Array,
-		readonly version: VsdLegacyVersion,
+		/** 5 stands for the versions before it as well. */
+		readonly version: 5 | 6,
 		codePage: number | undefined,
 		readonly note?: VsdLegacyNote,
+		/** Versions 2 and 3, whose names have a block type of their own. */
+		readonly oldNames = false,
 	) {
 		this.#codePage = codePage ?? 1252;
 		this.#budget = VSD_MAX_BYTES;
@@ -249,7 +288,8 @@ class Converter {
 			type: legacy ? view.getUint16(at, true) : view.getUint32(at, true),
 			offset: view.getUint32(at + 8, true),
 			length: view.getUint32(at + 12, true),
-			format: view.getUint16(legacy ? at + 2 : at + 16, true),
+			// Versions 2 to 4 keep something else in the upper byte.
+			format: view.getUint16(legacy ? at + 2 : at + 16, true) & (legacy ? 0xff : 0xffff),
 		};
 	}
 
@@ -271,22 +311,24 @@ class Converter {
 	#open<T>({ type, offset, length, format }: Pointer, depth: number, use: (bytes: Uint8Array) => T): T {
 		if (depth > MAX_DEPTH || ++this.#records > MAX_RECORDS) throw new VsdError('traversal-limit');
 		const size = dataView(this.stream).getUint32(28, true);
-		if (offset < HEADER || offset > size || length > size - offset) {
+		if (offset < (this.version === 5 ? OLD_HEADER : HEADER) || offset > size || length > size - offset) {
 			throw new VsdError('pointer-bounds');
 		}
 		if (this.#active.has(offset)) throw new VsdError('pointer-cycle');
 		this.#active.add(offset);
 		const source = this.stream.subarray(offset, offset + length);
 		const compressed = !!(format & 2);
-		let bytes = compressed ? decodeVsdBlock(source, this.#budget) : new Uint8Array(source);
+		let bytes = compressed ? decompressVsdBlock(source, this.#budget) : new Uint8Array(source);
 		this.#budget -= bytes.length;
 		if (this.#budget < 0) throw new VsdError('decoded-budget');
 		// Only plain blocks and tables start with their decoded size.
 		if (compressed && !isStream(format)) bytes = bytes.subarray(4);
 		this.note?.({ type, format, offset, length, data: bytes });
-		const result = use(bytes);
-		this.#active.delete(offset);
-		return result;
+		try {
+			return use(bytes);
+		} finally {
+			this.#active.delete(offset);
+		}
 	}
 
 	/** Copy a block and what it points to, children first; returns the new pointer. */
@@ -299,6 +341,8 @@ class Converter {
 				if (type === FONTS) return this.#storeFonts(records);
 				return this.#store(type, format, this.#chunks(records, type));
 			}
+			if (this.version === 5 && OLD_TABLES[type] !== undefined) return this.#oldTable(type, format, bytes, depth);
+			if (this.oldNames && type === OLD_NAMES) return this.#store(NAMES, format, this.#oldNames(bytes));
 			if (type === COLORS) {
 				this.#colors = bytes.subarray(4, 4 + (bytes[2] ?? 0) * 4);
 				return this.#store(type, 0x40, bytes);
@@ -309,17 +353,47 @@ class Converter {
 			}
 			if (type === STRINGS && this.version === 5) return this.#strings5(bytes);
 			if (this.version === 5 && (type === WINDOWS || type === EVENTS)) return this.#parts5(type, bytes);
+			if (this.version === 5 && type === HEADINGS) return this.#headings5(bytes);
+			if (this.version === 5 && type === MASTER && holdsPointers5(bytes)) return this.#table(type, TABLE_FORMAT | (format & 15), bytes, depth);
+			// A few blocks of this mode are tables from version 6 on and hold their parts before.
+			if (this.version === 5 && type !== ROOT && !((format >>> 4) & 15)) return this.#store(type, 0x40 | (format & 15), this.#plain(type, bytes));
 			if (isVsdTable(type, format)) return this.#table(type, format, bytes, depth);
 			return this.#store(type, format, this.#plain(type, bytes));
 		});
+	}
+
+	/** What later versions keep in one stream. The parts of its shapes and styles are blocks as well. */
+	#oldTable(type: number, format: number, bytes: Uint8Array, depth: number): Uint8Array {
+		const { head, pointers } = this.#pointers5(bytes, OLD_TABLES[type]!);
+		const children = this.#members(pointers, 0, depth);
+		if (type === FONTS) return this.#storeFonts(children);
+		const data = type === PAGE ? this.#data5(PAGE, head) : head;
+		const records = [{ type, id: NONE, level: 0, marker: 0x50, list: 0, data, trailer: 0 }, ...children];
+		return this.#store(type, STREAM_FORMAT | (format & 15), this.#chunks(records, type));
+	}
+
+	#oldNames(bytes: Uint8Array): Uint8Array {
+		const count = new Uint8Array(2);
+		dataView(count).setUint16(0, bytes.length >>> 2, true);
+		return widenVsd5Names(concat([count, bytes]), UNNAMED);
 	}
 
 	/** The records of a shape or a list that is kept as a table of blocks, as pictures of masters
 	 * are. They are the same records that a stream of chunks has. */
 	#sheetBlocks(type: number, id: number, bytes: Uint8Array, level: number, depth: number): LegacyRecord[] {
 		const { head, pointers } = this.version === 5 ? this.#sheetTable5(type, bytes) : this.#sheetTable6(bytes);
-		const record: LegacyRecord = { type, id, level, marker: level ? LIST_MARKER : 0, list: Math.max(pointers.length, 1), data: head, trailer: this.version === 5 ? 0 : 8 };
-		const children = pointers.flatMap((pointer, index) => {
+		const record: LegacyRecord = this.version === 5
+			? { type, id, level, marker: 0x50, list: 0, data: head, trailer: 0 }
+			: { type, id, level, marker: level ? LIST_MARKER : 0, list: Math.max(pointers.length, 1), data: head, trailer: 8 };
+		const children = this.#members(pointers, level, depth);
+		if (this.version === 5 && type === OBJECT) return [this.#object5(id, level, bytes, children.length), ...children];
+		if (this.version === 5 && !SHEETS.has(type)) return [this.#list(type, id, level, children.filter((child) => child.level === level + 1)), ...children];
+		return [record, ...children];
+	}
+
+	/** Records of the blocks that a table points to. */
+	#members(pointers: readonly Pointer[], level: number, depth: number): LegacyRecord[] {
+		return pointers.flatMap((pointer, index) => {
 			if (!pointer.type || !pointer.length) return [];
 			if (isStream(pointer.format)) throw new VsdError('unsupported-sheet-block');
 			return this.#open(pointer, depth + 1, (data) => {
@@ -328,14 +402,12 @@ class Converter {
 					const rows = this.#unpack(data, level + 2);
 					return [this.#list(kind, index, level + 1, rows), ...rows];
 				}
-				if (BLOCK_LISTS.has(kind)) return this.#sheetBlocks(kind, index, data, level + 1, depth + 1);
+				if (this.oldNames && kind === OLD_NAMES) return [{ type: NAMES, id: index, level: level + 1, marker: 0x50, list: 0, data: this.#oldNames(data), trailer: 0 }];
+				if (BLOCK_LISTS.has(kind) || SHEETS.has(kind)) return this.#sheetBlocks(kind, index, data, level + 1, depth + 1);
 				const row = this.version === 5 ? this.#data5(kind, data) : data;
 				return [{ type: kind, id: index, level: level + 1, marker: 0x50, list: 0, data: row, trailer: 0 }];
 			});
 		});
-		if (this.version === 5 && type === OBJECT) return [this.#object5(id, level, bytes, children.length), ...children];
-		if (this.version === 5 && !SHAPES.has(type) && type !== PAGE_SHEET) return [this.#list(type, id, level, children.filter((child) => child.level === level + 1)), ...children];
-		return [record, ...children];
 	}
 
 	/** Head and order of a table in version 6; a list in a stream of chunks starts with the same bytes. */
@@ -350,13 +422,17 @@ class Converter {
 	}
 
 	#sheetTable5(type: number, bytes: Uint8Array): { head: Uint8Array; pointers: Pointer[] } {
-		const sheet = SHAPES.has(type) || type === PAGE_SHEET;
-		const start = sheet ? SHEET_TABLE : (TABLES[type] ?? 12);
+		const sheet = SHEETS.has(type);
+		const { head, pointers } = this.#pointers5(bytes, sheet ? SHEET_TABLE : (TABLES[type] ?? 12));
+		return { head: sheet ? this.#data5(type, head) : new Uint8Array(0), pointers };
+	}
+
+	/** What stands in front of the pointers of a table, and the pointers. */
+	#pointers5(bytes: Uint8Array, start: number): { head: Uint8Array; pointers: Pointer[] } {
 		if (start > bytes.length) throw new VsdError('record-bounds');
 		const count = dataView(bytes).getUint16(start - 2, true);
 		if (count > (bytes.length - start) / 16) throw new VsdError('pointer-count');
-		const head = sheet ? this.#data5(type, bytes.subarray(0, start)) : new Uint8Array(0);
-		return { head, pointers: Array.from({ length: count }, (_, i) => this.#pointer(bytes, start + i * 16)) };
+		return { head: bytes.subarray(0, start), pointers: Array.from({ length: count }, (_, i) => this.#pointer(bytes, start + i * 16)) };
 	}
 
 	/** Header of an embedded object: its size and the number of its pieces. */
@@ -395,15 +471,49 @@ class Converter {
 		const kind = type === WINDOWS ? WINDOW : EVENT;
 		if (parts.some((part) => part.type !== kind)) throw new VsdError('list-bounds');
 		const pointers = parts.map(({ data }) => this.#store(kind, STRING_FORMAT, this.#plain(kind, type === WINDOWS ? widenVsd5Window(data) : data)));
+		// The size of the program's window comes first.
+		return this.#storeParts(type, pointers, type === WINDOWS ? bytes.subarray(0, 4) : new Uint8Array(0));
+	}
+
+	#storeParts(type: number, pointers: readonly Uint8Array[], first: Uint8Array): Uint8Array {
 		const head = new Uint8Array(40);
 		const view = dataView(head);
-		// The size of the program's window comes first.
 		view.setUint32(0, 32, true);
-		if (type === WINDOWS && bytes.length >= 4) head.set(bytes.subarray(0, 4), 8);
-		view.setUint32(28, parts.length, true);
-		view.setUint32(32, parts.length, true);
-		const order = new Uint8Array(new Uint32Array(parts.map((_, i) => i)).buffer);
+		head.set(first, 8);
+		view.setUint32(28, pointers.length, true);
+		view.setUint32(32, pointers.length, true);
+		const order = new Uint8Array(new Uint32Array(pointers.map((_, i) => i)).buffer);
 		return this.#store(type, 0x50, concat([head, ...pointers, order]));
+	}
+
+	/** Records of a block; none if it is no list. */
+	#partsOf(bytes: Uint8Array): LegacyRecord[] {
+		try {
+			return this.#unpack(bytes, 0);
+		} catch (error) {
+			if (!(error instanceof VsdError)) throw error;
+			return [];
+		}
+	}
+
+	/** Headers and footers, as later versions keep them if their form is the known one. */
+	#headings5(bytes: Uint8Array): Uint8Array {
+		const [texts, look, ...rest] = this.#partsOf(bytes);
+		const known = texts?.type === HEADING_TEXTS && look?.type === HEADING_LOOK && look.data.length === HEADING_LOOK_LENGTH && !rest.length;
+		if (!known || look.data.subarray(0, FACE_LENGTH).some(Boolean)) return this.#store(HEADINGS, 0x40, bytes);
+		const wide = (text: Uint8Array): Uint8Array => utf16(this.#decode(text, this.#codePage));
+		const face = new Uint8Array(FACE_LENGTH * 2);
+		face.set(wide(beforeZero(look.data.subarray(HEADING_FACE, HEADING_FACE + FACE_LENGTH))).subarray(0, face.length - 2));
+		const settings = concat([
+			new Uint8Array(FACE_LENGTH),
+			look.data.subarray(0, HEADING_FACE),
+			face,
+			look.data.subarray(HEADING_FACE + FACE_LENGTH),
+		]);
+		return this.#storeParts(HEADINGS, [
+			this.#store(HEADING_TEXTS, STRING_FORMAT, concat([texts.data.subarray(0, 2), wide(texts.data.subarray(2))])),
+			this.#store(HEADING_LOOK, STRING_FORMAT, settings),
+		], new Uint8Array(0));
 	}
 
 	#plain(type: number, bytes: Uint8Array): Uint8Array {
@@ -445,6 +555,16 @@ class Converter {
 		return this.#store(type, format, result);
 	}
 
+	/** A damaged part of a master is copied as it is; the reader then reports it as an issue of the master. */
+	#masterPart(pointer: Pointer, depth: number): Uint8Array {
+		try {
+			return this.#block(pointer, depth);
+		} catch (error) {
+			if (!(error instanceof VsdError)) throw error;
+			return this.#open(pointer, depth, (bytes) => this.#store(pointer.type, pointer.format, bytes));
+		}
+	}
+
 	/** Number of texts in the string table. */
 	#stringCount(pointers: readonly Pointer[]): number {
 		const strings = pointers.find(({ type }) => type === STRINGS);
@@ -452,7 +572,7 @@ class Converter {
 		const { offset, length, format } = strings;
 		if (offset + length > this.stream.length) throw new VsdError('pointer-bounds');
 		const stored = this.stream.subarray(offset, offset + length);
-		const bytes = format & 2 ? decodeVsdBlock(stored, this.#budget).subarray(4) : stored;
+		const bytes = format & 2 ? decompressVsdBlock(stored, this.#budget).subarray(4) : stored;
 		const view = dataView(bytes);
 		if (this.version === 5) return readVsd5Strings(bytes).length;
 		const table = bytes.length < 4 ? -1 : view.getUint32(0, true) - 4;
@@ -491,7 +611,7 @@ class Converter {
 		const pointers = new Array<Uint8Array>(count);
 		for (const last of [false, true]) {
 			sources.forEach((source, i) => {
-				if ((source.type === STRINGS) === last) pointers[i] = this.#block(source, depth + 1);
+				if ((source.type === STRINGS) === last) pointers[i] = type === MASTER ? this.#masterPart(source, depth + 1) : this.#block(source, depth + 1);
 			});
 		}
 		const order = new Uint8Array(ordered * 4);
@@ -546,9 +666,11 @@ class Converter {
 			if (PACKED.has(type)) {
 				const children = this.#unpack(data, level + 1);
 				records.push(this.#list(type, id, level, children), ...children);
+			} else if (type === OBJECT && data.length === OBJECT_LENGTH) {
+				records.push(this.#object5(id, level, data, view.getUint16(start + 4, true)));
 			} else {
 				records.push({
-					type,
+					type: this.oldNames && type === OLD_NAMES ? NAMES : type,
 					id,
 					level,
 					marker: 0x50,
@@ -567,8 +689,9 @@ class Converter {
 		const view = dataView(data);
 		const count = view.getUint16(data.length - 4, true);
 		const recordsEnd = view.getUint16(data.length - 2, true);
-		const directory = align(recordsEnd);
-		if (recordsEnd < 4 || directory + count * 4 + 4 !== data.length) throw new VsdError('list-bounds');
+		// Old bytes can stand in front of the directory, where a list became shorter.
+		const directory = data.length - 4 - count * 4;
+		if (recordsEnd < 4 || directory < align(recordsEnd)) throw new VsdError('list-bounds');
 		this.#records += count;
 		if (this.#records > MAX_RECORDS) throw new VsdError('record-count');
 		const entries = Array.from({ length: count }, (_, i) => {
@@ -641,6 +764,7 @@ class Converter {
 			view.setUint32(4, source.getUint16(2, true), true);
 			return result;
 		}
+		if (this.oldNames && type === OLD_NAMES) return this.#oldNames(data);
 		return type === NAMES ? widenVsd5Names(data, UNNAMED) : widenVsd5Record(type, data);
 	}
 
@@ -677,7 +801,10 @@ class Converter {
 
 	#chunks(records: LegacyRecord[], block: number): Uint8Array {
 		if (block !== 0x1a) this.#texts(records);
-		if (this.version === 5) this.#fieldFormats(records);
+		if (this.version === 5) {
+			this.#fieldFormats(records);
+			this.#listHyperlinks(records);
+		}
 		this.#nameRows(records);
 		for (const record of records) {
 			record.data = growVsdRecord(record.type, record.data);
@@ -723,9 +850,41 @@ class Converter {
 		}
 	}
 
+	/** Give the hyperlink of a shape a list of its own. */
+	#listHyperlinks(records: LegacyRecord[]): void {
+		for (let i = 0; i < records.length; i++) {
+			const link = records[i]!;
+			if (link.type !== HYPERLINK5) continue;
+			const { level } = link;
+			let start = i;
+			while (start >= 0 && records[start]!.level >= level) start--;
+			const list = records[start];
+			if (!list || list.type !== PROPERTIES || list.level !== level - 1) throw new VsdError('list-bounds');
+			const last = (from: number, depth: number): number => {
+				let end = from;
+				while (end < records.length && records[end]!.level > depth) end++;
+				return end;
+			};
+			const end = last(start + 1, list.level);
+			let first = start;
+			while (first > 0 && records[first - 1]!.level >= list.level) first--;
+			const ids = records.slice(first, last(end, list.level - 1)).filter((item) => item.level === list.level && item.id !== NONE).map(({ id }) => id);
+			const rest = records.slice(start + 1, end).filter((item) => item !== link);
+			const row: LegacyRecord = { ...link, type: HYPERLINK, id: 1 };
+			records.splice(
+				start,
+				end - start,
+				this.#list(PROPERTIES, list.id, list.level, rest),
+				...rest,
+				this.#list(HYPERLINKS, Math.max(-1, ...ids) + 1, list.level, [row]),
+				row,
+			);
+		}
+	}
+
 	/** Rows of actions and controls go by the number of their name in version 11. */
 	readonly #rowOf = (section: number, row: number): number => {
-		if ((section !== ACTION_SECTION && section !== CONTROL_SECTION) || row >= NO_ROW) return row;
+		if (![ACTION_SECTION, CONTROL_SECTION, HYPERLINK_SECTION].includes(section) || row >= NO_ROW) return row;
 		if (row >= MAX_NAMED_ROWS) throw new VsdError('row-budget');
 		this.#rowNames = Math.max(this.#rowNames, row + 1);
 		return this.#strings + row;
@@ -735,7 +894,7 @@ class Converter {
 	#nameRows(records: LegacyRecord[]): void {
 		for (let i = 0; i < records.length; i++) {
 			const list = records[i]!;
-			const section = NAMED_LISTS.get(list.type);
+			const section = this.version === 5 && list.type === HYPERLINKS ? HYPERLINK_SECTION : NAMED_LISTS.get(list.type);
 			if (section === undefined) continue;
 			let end = i + 1;
 			while (end < records.length && records[end]!.level > list.level) end++;
@@ -931,5 +1090,5 @@ export function convertVsdLegacyStream(
 	codePage: number | undefined,
 	note?: VsdLegacyNote,
 ): Uint8Array {
-	return new Converter(stream, version, codePage, note).convert();
+	return new Converter(stream, version === 6 ? 6 : 5, codePage, note, version < 4).convert();
 }

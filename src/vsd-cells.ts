@@ -116,6 +116,9 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0xb6: { cells: [[1, 8]], flag: 31, maskBytes: 4 },
 	// Connection points of an older kind.
 	0xb9: { cells: tagged(4), flag: 44, maskBytes: 3 },
+	// Connection points with four numbers for programs, without and with a name.
+	0xba: { cells: tagged(6), flag: 58, maskBytes: 1 },
+	0xbb: { cells: tagged(6), flag: 58, maskBytes: 1 },
 	// Settings of the document.
 	0xbc: { cells: [], flag: 38, maskBytes: 4 },
 	0xc1: { cells: tagged(2), flag: 27, maskBytes: 1 },

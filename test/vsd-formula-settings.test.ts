@@ -108,6 +108,38 @@ describe('VSD formulas that measure text', () => {
 		expect(() => box.setFormula('Height', 'TEXTWIDTH(TheText)')).toThrow('unsupported-formula-function');
 	});
 
+	// Results of Visio 16 for `Hello world this is some text` with margins of 0.1, 0.2, 0.3 and 0.45 inch.
+	it('takes the margins of vertical text as Visio does', () => {
+		const { doc, box } = setup();
+		const lines = new Map([
+			[undefined, [1.954411, 0.200056]],
+			[1.25, [1.243142, 0.400062]],
+			[0.25, [0.284558, 2.000111]],
+			[0, [0.133191, 5.800227]],
+		] as const);
+		doc.formulaSettings = {
+			measureText: ({ width, vertical }) => {
+				expect(vertical).toBe(true);
+				const [across, down] = lines.get(width as 0)!;
+				return { width: across, height: down };
+			},
+		};
+		box.text = 'Hello world this is some text\n';
+		box.setTextBlock({ vertical: true, leftMargin: 0.1, rightMargin: 0.2, topMargin: 0.3, bottomMargin: 0.45 });
+		for (const [formula, expected] of [
+			['TEXTWIDTH(TheText)', 2.2544109629140627],
+			['TEXTWIDTH(TheText,2)', 1.5431415842519534],
+			['TEXTWIDTH(TheText,1)', 0.5845577524648438],
+			['TEXTWIDTH(TheText,0.5)', 0.4331905649648438],
+			['TEXTHEIGHT(TheText,2)', 1.15006220703125],
+			['TEXTHEIGHT(TheText,1)', 2.7501110351562503],
+			['TEXTHEIGHT(TheText,0)', 6.550227001953119],
+		] as const) {
+			box.setFormula('User.T', formula);
+			expect(box.cell('User.T').value, formula).toBeCloseTo(expected, 5);
+		}
+	});
+
 	it('knows the answers of USE and USERUI', () => {
 		const { box } = setup();
 		for (const [formula, expected] of [

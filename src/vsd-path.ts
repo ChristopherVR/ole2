@@ -24,8 +24,8 @@ interface Measured extends Piece {
 interface Segment {
 	readonly pieces: readonly Measured[];
 	readonly length: number;
-	/** The row is a polyline, along which Visio measures in a way that is not known. */
-	readonly bent?: true;
+	/** Last line of a polyline. Visio leaves it out of the length, and has only its end. */
+	readonly last?: Measured;
 }
 
 /** Places and weights of Gauss-Legendre integration with eight points, for one half. */
@@ -216,6 +216,37 @@ interface Place {
 export interface VsdPathSize {
 	readonly width: number;
 	readonly height: number;
+	/** Whether the outline is filled, so that Visio closes it. */
+	readonly filled?: boolean;
+}
+
+/** Place on the last line of a polyline, or just before it, for the end of its share of the length.
+ *
+ * The length of a polyline is that of all its lines but the last. Visio reaches the last line only for the last
+ * part of that length, with the numbers of steps below, which were measured. */
+function beyondCorner({ pieces, last, length }: Segment, share: number): Place | undefined {
+	const end = size(last!.speed(0));
+	const lines = pieces.length + 1;
+	if (!end || share < 1 - end / (lines * end + 24 * length)) return undefined;
+	const t = 1 - (1 - share) * (lines + (25 * length) / end);
+	return t < 0 ? { piece: pieces.at(-1)!, t: 1 + t } : { piece: last!, t };
+}
+
+/** Whether Visio may name a wrong place for a length along a polyline. It looks for the place by going on from
+ * a guess with the speed of the line it is on. When that leaps over the line that is looked for, it often stops
+ * there. */
+function losesWay(lines: readonly Measured[], target: number): boolean {
+	let start = 0;
+	const starts = lines.map(({ length }) => (start += length) - length);
+	let right = lines.length - 1;
+	while (right > 0 && target < starts[right]!) right--;
+	for (let at = 0; at < right;) {
+		const { length } = lines[at]!;
+		const next = length ? at + (target - starts[at]!) / length : Infinity;
+		if (next >= right + 1) return true;
+		at = Math.max(at + 1, Math.floor(next));
+	}
+	return false;
 }
 
 /** The path of one geometry section. */
@@ -233,10 +264,11 @@ export class VsdPath {
 	}
 
 	/** Undefined for rows whose path is not known to this library. */
-	static from(rows: readonly VsdGeometryRow[], { width, height }: VsdPathSize): VsdPath | undefined {
+	static from(rows: readonly VsdGeometryRow[], { width, height, filled }: VsdPathSize): VsdPath | undefined {
 		const segments: Segment[] = [];
 		let last: Point | undefined;
-		const add = (pieces: readonly Piece[], bent?: true, jump = false): void => {
+		let first: Point | undefined;
+		const add = (pieces: readonly Piece[], jump = false, end?: Piece): void => {
 			const measured = pieces.map((piece): Measured => ({
 				at: piece.at,
 				speed: piece.speed,
@@ -244,7 +276,7 @@ export class VsdPath {
 				length: jump ? 0 : lengthBetween(piece, 0, 1),
 			}));
 			const length = measured.reduce((sum, item) => sum + item.length, 0);
-			segments.push({ pieces: measured, length, ...(bent ? { bent } : {}) });
+			segments.push({ pieces: measured, length, ...(end ? { last: { at: end.at, speed: end.speed, straight: true, length: 0 } } : {}) });
 		};
 		for (let i = 0; i < rows.length; i++) {
 			const row = rows[i]!;
@@ -260,8 +292,9 @@ export class VsdPath {
 			const to: Point = { x: row.x, y: row.y };
 			if (row.kind === 'moveTo') {
 				// A later start counts as a segment of its own without a length.
-				if (last) add([line(last, to)], undefined, true);
+				if (last) add([line(last, to)], true);
 				last = to;
+				first ??= to;
 				continue;
 			}
 			if (!last) return undefined;
@@ -287,7 +320,8 @@ export class VsdPath {
 						y: row.relativeY ? y * height : y,
 					}));
 					const all = [last, ...corners, to];
-					add(all.slice(1).map((corner, at) => line(all[at]!, corner)), true);
+					const lines = all.slice(1).map((corner, at) => line(all[at]!, corner));
+					add(lines.slice(0, -1), false, lines.at(-1));
 					break;
 				}
 				case 'nurbsTo': {
@@ -325,6 +359,8 @@ export class VsdPath {
 			}
 			last = to;
 		}
+		// The way back that closes a filled outline is a segment without a length.
+		if (filled && first && last && size(minus(first, last)) > EPSILON) add([line(last, first)], true);
 		return segments.length ? new VsdPath(segments) : undefined;
 	}
 
@@ -335,7 +371,7 @@ export class VsdPath {
 	/** Smallest and largest values of `x * a + y * b` along the path. */
 	range(a: number, b: number): readonly [number, number] {
 		let [low, high] = [Infinity, -Infinity];
-		for (const piece of this.#segments.flatMap(({ pieces }) => pieces)) {
+		for (const piece of this.#segments.flatMap(({ pieces, last }) => (last ? [...pieces, last] : pieces))) {
 			const add = (t: number): void => {
 				const { x, y } = piece.at(t);
 				low = Math.min(low, x * a + y * b);
@@ -369,14 +405,10 @@ export class VsdPath {
 		return this.#segments[number - 1]?.length;
 	}
 
-	/** Whether nothing but the number of segments is known. */
-	get bent(): boolean {
-		return this.#segments.some((item) => item.bent);
-	}
-
 	/** Segment that a share of the length ends in, counted from 1. */
 	segmentAt(share: number): number {
-		return this.#find(share * this.length).segment + 1;
+		if (share <= 0) return 1;
+		return share >= 1 ? this.count : this.#find(share * this.length).segment + 1;
 	}
 
 	#find(distance: number): { segment: number; rest: number } {
@@ -390,25 +422,38 @@ export class VsdPath {
 		return { segment: 0, rest: 0 };
 	}
 
-	#place(share: number, number?: number): Place {
+	#place(share: number, number?: number): Place | undefined {
 		const among = number ? this.#segments.slice(number - 1, number) : this.#segments;
 		const length = number ? among[0]!.length : this.length;
-		const pieces = among.flatMap((segment) => segment.pieces).filter((piece) => piece.length);
-		if (!pieces.length) return { piece: among[0]!.pieces[0]!, t: 0 };
-		let rest = Math.max(0, Math.min(1, share)) * length;
-		for (const piece of pieces) {
-			if (rest <= piece.length + EPSILON * Math.max(1, length)) {
-				return { piece, t: Math.min(1, parameterAt(piece, Math.min(rest, piece.length))) };
+		const end = among.at(-1)!;
+		if (share >= 1) return { piece: end.last ?? end.pieces.at(-1)!, t: 1 };
+		let rest = Math.max(0, share) * length;
+		const slack = EPSILON * Math.max(1, length);
+		const start = among[0]!;
+		if (!rest) return { piece: start.pieces[0] ?? start.last!, t: 0 };
+		for (const segment of among) {
+			if (!segment.length) continue;
+			if (segment.last && rest <= segment.length + slack) {
+				const beyond = beyondCorner(segment, rest / segment.length);
+				if (beyond) return beyond;
+				if (losesWay(segment.pieces, rest)) return undefined;
 			}
-			rest -= piece.length;
+			for (const piece of segment.pieces) {
+				if (!piece.length) continue;
+				if (rest <= piece.length + slack) return { piece, t: Math.min(1, parameterAt(piece, Math.min(rest, piece.length))) };
+				rest -= piece.length;
+			}
 		}
+		const pieces = among.flatMap((segment) => segment.pieces);
 		return { piece: pieces.at(-1)!, t: 1 };
 	}
 
 	/** Point at a share of the length of the path or of one segment, `offset` to the left of it. Beyond
 	 * the ends the path goes on straight, by an inch for each whole. */
-	point(share: number, offset = 0, number?: number): Point {
-		const { piece, t } = this.#place(share, number);
+	point(share: number, offset = 0, number?: number): Point | undefined {
+		const place = this.#place(share, number);
+		if (!place) return undefined;
+		const { piece, t } = place;
 		const at = piece.at(t);
 		const speed = piece.speed(t);
 		const length = size(speed);
@@ -419,22 +464,27 @@ export class VsdPath {
 	}
 
 	/** Direction at a share of the length. */
-	angle(share: number, number?: number): number {
-		const { piece, t } = this.#place(share, number);
-		const speed = piece.speed(t);
+	angle(share: number, number?: number): number | undefined {
+		const place = this.#place(share, number);
+		if (!place) return undefined;
+		const speed = place.piece.speed(place.t);
 		return Math.atan2(speed.y, speed.x);
 	}
 
-	/** Share of the length at which the path is nearest to a point. */
-	nearest(point: Point): number {
+	/** Share of the length at which the path is nearest to a point; `null` along a polyline, where Visio has
+	 * none except at the start of the path. Undefined where rounding decides between two places. */
+	nearest(point: Point): number | null | undefined {
 		let best = Infinity;
-		let share = 0;
+		let share: number | null = 0;
+		let unsure = false;
 		let passed = 0;
 		const distance = (piece: Piece, t: number): number => size(minus(piece.at(t), point));
-		for (const piece of this.#segments.flatMap((segment) => segment.pieces)) {
-			if (!piece.length) continue;
+		const pieces = this.#segments.flatMap(({ pieces, last }) =>
+			last ? [...pieces, last].map((piece) => ({ piece, known: false })) : pieces.map((piece) => ({ piece, known: true })));
+		for (const { piece, known } of pieces) {
 			let t = 0;
-			if (piece.straight) {
+			if (known && !piece.length) t = 1;
+			else if (piece.straight) {
 				const [from, way] = [piece.at(0), piece.speed(0)];
 				const square = way.x ** 2 + way.y ** 2;
 				const along = square ? ((point.x - from.x) * way.x + (point.y - from.y) * way.y) / square : 0;
@@ -457,12 +507,18 @@ export class VsdPath {
 				else if (slope(high) <= 0 && high === 1) t = 1;
 			}
 			const away = distance(piece, t);
-			if (away < best - EPSILON) {
-				best = away;
-				share = passed + lengthBetween(piece, 0, t);
+			const found: number | null = known ? passed + (piece.length && lengthBetween(piece, 0, t)) : passed || t ? null : 0;
+			if (away < best - EPSILON) [best, share, unsure] = [away, found, false];
+			else if (away < best + EPSILON && Math.abs((found ?? -1) - (share ?? -1)) > EPSILON) {
+				// Of two lines the first one counts, also where a closed path ends at its start.
+				const start = !!pieces[0]!.piece.straight && piece.straight;
+				unsure ||= found === null || share === null || (share ? away !== best : !start);
 			}
 			passed += piece.length;
 		}
-		return this.length ? share / this.length : 0;
+		// A path without a length has one place only.
+		if (!this.length) return 0;
+		if (unsure) return undefined;
+		return share && share / this.length;
 	}
 }

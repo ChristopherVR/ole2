@@ -32,8 +32,8 @@ function readParts(drawing: VsdDrawingData, table: VsdBlock): Uint8Array {
 	const parts = drawing.blocks.filter(({ parent, type }) => parent === table && type === PART).sort((a, b) => a.index - b.index);
 	const { bytes } = table;
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	// Version 5 does not store the size; its last part is filled up.
-	const size = drawing.version === 5 ? parts.length * PART_SIZE : bytes.length >= TABLE_HEAD ? view.getUint32(8, true) : 0;
+	// Version 5 and older ones do not store the size; the last part is filled up.
+	const size = drawing.version <= 5 ? parts.length * PART_SIZE : bytes.length >= TABLE_HEAD ? view.getUint32(8, true) : 0;
 	if (parts.length > MAX_PARTS || parts.some(({ index }, at) => index !== at) || size > parts.reduce((sum, part) => sum + vsdBlockData(part).length, 0)) {
 		throw new VbaError('malformed-storage', 'The parts of the macro project do not fit together');
 	}

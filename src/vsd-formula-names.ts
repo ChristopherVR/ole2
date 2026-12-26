@@ -340,9 +340,21 @@ export const VSD_UNITS: ReadonlyMap<number, VsdUnit> = new Map([
 /** Splits a value of a pair of units into its whole units and the rest in the smaller unit. */
 export function splitVsdPair(value: number, code: number): { sign: string; whole: number; part: number } {
 	const pair = VSD_UNIT_PAIRS.get(code)!;
-	const size = VSD_UNITS.get(pair.whole)!.size;
-	const amount = Math.abs(value);
-	const whole = Math.trunc(amount / size + 1e-12);
-	const rest = (amount - whole * size) / VSD_UNITS.get(pair.part)!.size;
+	const ratio = Math.abs(value) / VSD_UNITS.get(pair.whole)!.size;
+	const whole = Math.trunc(ratio + 1e-12);
+	// Every pair has twelve of the smaller unit.
+	const rest = (ratio - whole) * 12;
 	return { sign: value < 0 ? '-' : '', whole, part: rest < 1e-10 ? 0 : rest };
+}
+
+/** Splits an angle into degrees, minutes and seconds, with the seconds as exact as Visio writes them. */
+export function splitVsdAngle(value: number): { sign: string; degrees: number; minutes: number; seconds: number } {
+	const total = Number(((Math.abs(value) * 180 * 3600) / VSD_PI).toPrecision(14));
+	const whole = Math.trunc(total / 60);
+	return {
+		sign: value < 0 ? '-' : '',
+		degrees: Math.trunc(whole / 60),
+		minutes: whole % 60,
+		seconds: Number((total - whole * 60).toFixed(9)),
+	};
 }

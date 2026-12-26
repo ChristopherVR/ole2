@@ -25,6 +25,8 @@ import {
 	vsdList,
 	type VsdDependentEntry,
 } from './vsd-records.js';
+import { vsdInstanceRecord } from './vsd-instance-places.js';
+import { newVsdInstanceRows } from './vsd-instance-rows.js';
 import { vsdPathList } from './vsd-line-jumps.js';
 import { vsdRouteRecords } from './vsd-route.js';
 import {
@@ -253,7 +255,7 @@ export function addVsdConnector(
 	const { transform, endpoints, points, label } = vsdRouteRecords(id, route.path);
 	const arcs = placeVsdRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to], glue }], lines).get(id)!;
 	const [start, first] = [route.path[0]!, points[0]!];
-	const jumps = arcs.map(({ x, y }) => ({ x: x - start.x + first.x, y: y - start.y + first.y }));
+	const jumps = arcs.map((jump) => ({ ...jump, x: jump.x - start.x + first.x, y: jump.y - start.y + first.y }));
 
 	const source = (type: number, chunk = master.first(type)!): Uint8Array =>
 		inheritedVsdRecord(type, vsdChunkData(master.block.bytes, chunk));
@@ -296,11 +298,7 @@ export function addVsdConnector(
 		[TEXT_TRANSFORM, place(source(TEXT_TRANSFORM), [0, 1])],
 	];
 	const size = master.shape.transform!;
-	const bounds = joinBytes([
-		u32(id),
-		f64(0, 0, size.width, size.height),
-		u32(NONE, NONE, NONE, NONE, NONE, id),
-	]);
+	const bounds = vsdInstanceRecord(id, f64(0, 0, size.width, size.height), new Map([[master.shape.id, id]]));
 	const { bytes } = master.block;
 	// The handle of the text: its place is the connector's own, and its record has the marker of a
 	// list item.
@@ -310,6 +308,7 @@ export function addVsdConnector(
 		place(local(source(CONTROL, control[0]), [40, 0xfe], [44, 1], [45, 3]), [0, 1, 2, 3]),
 	);
 	handle[18] = 0x50;
+	const named = newVsdInstanceRows(master, 5, [CONTROLS]);
 	const parts = [
 		vsdList(0x68, 0, 2, records.map((_, i) => i)),
 		...records.map(([type, data], i) => newVsdRecord(type, i, data)),
@@ -318,7 +317,9 @@ export function addVsdConnector(
 		handle,
 		vsdChunk(INSTANCE_BOUNDS, 3, 2, bounds),
 		vsdPathList(4, 2, Uint8Array.of(1, 1, 0x2f), points, jumps),
+		...named.parts,
 	];
+	for (const name of named.names) edit.markUsed(chunks.page.id, 0, name);
 	[from, to].forEach((target, i) => {
 		const sheet = sheets.get(target);
 		const events = sheet.first(EVENTS)!;
@@ -330,7 +331,7 @@ export function addVsdConnector(
 		sheet.replace(events, data);
 	});
 	for (const sheet of sheets.all()) edit.splice(sheet.block, ...sheet.splices());
-	return insertVsdConnector(edit, chunks, parts, [4], 5, {
+	return insertVsdConnector(edit, chunks, parts, [4], 5 + named.parts.length, {
 		page: masterId,
 		shape: master.shape.id,
 	});

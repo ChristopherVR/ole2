@@ -12,6 +12,7 @@ import {
 import { VsdError, type VsdShapeData } from './vsd-reader.js';
 import { readVsdRecordLinks } from './vsd-records.js';
 import {
+	isHeedlessVsdStyle,
 	isRightAngledVsdStyle,
 	isUsualVsdSpacing,
 	vsdRoute,
@@ -24,19 +25,25 @@ import {
 } from './vsd-route.js';
 import type { VsdRouteSpacing } from './vsd-route-boxes.js';
 import { vsdObstacle, vsdPathBoxes } from './vsd-route-lanes.js';
+import { staysWithoutVsdShape, vsdWakeOf, type VsdWake } from './vsd-route-wake.js';
 import {
 	hasJumpRoom,
 	isRightAngledVsdPath,
 	readVsdDrawnPath,
+	readVsdJumpRule,
 	sameJumps,
+	areJumpsAmong,
+	vsdPathsCross,
 	vsdJumps,
 	vsdPathList,
 	vsdPathsConflict,
 	type VsdDrawnPath,
+	type VsdJumpRule,
+	type VsdLineJump,
 } from './vsd-line-jumps.js';
 import { vsdFormulaAsksBounds } from './vsd-formula-text.js';
 import { readVsdOutline } from './vsd-outline.js';
-import { allowsSimpleVsdRoutes, reportVsdRoute, type VsdSimpleRoute } from './vsd-routing.js';
+import { allowsSimpleVsdRoutes, isNewVsdDrawing, reportVsdRoute, type VsdSimpleRoute } from './vsd-routing.js';
 import { refreshVsdCells, type VsdPageSheets } from './vsd-shape-edit.js';
 import type { VsdSheet } from './vsd-sheet.js';
 
@@ -49,6 +56,8 @@ const LAYOUT = 0xbf;
 const CONTROL = 0xaa;
 const CONTROLS = 0x70;
 const FLAGS = 0x89;
+/** Codes of a connector that Visio may lead anew: usual, and as its connector tool stores it. */
+const FREE_CODES = new Set([0, 6]);
 /** Object row of the triggers, and its cells for the two ends. */
 const TRIGGER_ROW = 0x11;
 const BEGIN_TRIGGER = 0x0b;
@@ -194,8 +203,9 @@ function movedReaders(sheet: VsdSheet): VsdCellAddress[] {
 	return [...(links.dependents.get(MOVED) ?? [])];
 }
 
-/** After a shape moved or changed its size, bring the ends that are glued to it along. */
-export function followVsdGlue(sheets: VsdPageSheets, shapeId: number): void {
+/** After a shape moved or changed its size, bring the ends that are glued to it along, and the lines that
+ * avoid it. Visio leaves those alone when a copy comes to its place, which `isNew` says. */
+export function followVsdGlue(sheets: VsdPageSheets, shapeId: number, isNew = false): void {
 	const members = treeOf(sheets, shapeId);
 	const connectors = new Set<number>();
 	const stale: { sheet: VsdSheet; address: VsdCellAddress }[] = [];
@@ -207,11 +217,9 @@ export function followVsdGlue(sheets: VsdPageSheets, shapeId: number): void {
 			if (reader.section !== VSD_OBJECT_SECTION) throw new VsdError('glued-connector');
 			if (reader.row === TRIGGER_ROW) connectors.add(reader.sheet!);
 			else if (reader.row === VSD_ROW_ENDPOINTS) {
-				// The path of a routed connector is Visio's.
-				if (sheet.first(LAYOUT) || sheet.master?.first(LAYOUT)) {
-					if (!allowsSimpleVsdRoutes()) throw new VsdError('glued-connector');
-					connectors.add(reader.sheet!);
-				} else stale.push({ sheet, address: { ...reader, sheet: undefined } });
+				// A connector that Visio routes gets a new path, not only a new end.
+				if (sheet.first(LAYOUT) || sheet.master?.first(LAYOUT)) connectors.add(reader.sheet!);
+				else stale.push({ sheet, address: { ...reader, sheet: undefined } });
 			} else throw new VsdError('glued-connector');
 		}
 	}
@@ -225,26 +233,114 @@ export function followVsdGlue(sheets: VsdPageSheets, shapeId: number): void {
 		if (members.has(id) && glue.every((item) => members.has(item.shapeId))) return [];
 		return [{ sheet, glue }];
 	});
-	const moved = sheets.get(shapeId);
-	const isTop = !parentOf(sheets, moved) && !moved.isOneDimensional();
-	// What Visio does with lines near a shape that no connector is glued to was not measured.
-	if (!work.length) return;
-	const lines = vsdConnectorLines(sheets);
+	const change: VsdAvoidedChange = isNew ? {} : {
+		before: avoidedVsdPlace(sheets, shapeId, true),
+		after: avoidedVsdPlace(sheets, shapeId, false),
+	};
+	leadVsdConnectors(sheets, work, change, members);
+}
+
+/** Where a shape is that connectors avoid. */
+export interface VsdAvoidedPlace {
+	readonly box: VsdBox;
+	/** Whether it is a shape of the page, and not a part of a group. */
+	readonly alone: boolean;
+}
+
+/** Such a shape comes, goes or moves. */
+export interface VsdAvoidedChange {
+	readonly before?: VsdAvoidedPlace | undefined;
+	readonly after?: VsdAvoidedPlace | undefined;
+	/** Shapes that were not there when the drawing was read. */
+	readonly added?: ReadonlySet<number>;
+	/** Shapes that get their first connector now. */
+	readonly joined?: ReadonlySet<number>;
+}
+
+/** The place of a shape, if connectors avoid it or something in it. */
+export function avoidedVsdPlace(
+	sheets: VsdPageSheets,
+	shapeId: number,
+	stored = false,
+	joined?: ReadonlySet<number>,
+): VsdAvoidedPlace | undefined {
+	const sheet = sheets.get(shapeId);
+	if (sheet.shape.kind === 'guide' || sheet.isOneDimensional()) return undefined;
+	const glued = gluedShapes(sheets, joined);
+	const avoided = [...treeOf(sheets, shapeId)].filter((id) =>
+		!sheets.get(id).isOneDimensional() && isObstacle(sheets, sheets.get(id), glued));
+	if (!avoided.length) return undefined;
+	const alone = !parentOf(sheets, sheet) && avoided.every((id) => id === shapeId);
+	return { box: boxOf(sheets, sheet, stored), alone };
+}
+
+/** Lead connectors anew: those glued to a shape that moved, and those that Visio leads anew because a
+ * shape came near them or went away. */
+export function leadVsdConnectors(
+	sheets: VsdPageSheets,
+	work: readonly { readonly sheet: VsdSheet; readonly glue: readonly VsdConnection[] }[],
+	change: VsdAvoidedChange,
+	members: ReadonlySet<number> = new Set(),
+): void {
 	const moving = new Set(work.map(({ sheet }) => sheet.shape.id));
+	const near = nearConnectors(sheets, change, new Set([...members, ...moving]));
+	if (!work.length && !near.length) return;
+	const lines = vsdConnectorLines(sheets);
 	const still = lines.filter(({ id }) => !moving.has(id));
-	const routes = work.map(({ sheet, glue }) => reroute(sheets, sheet, glue, lines, still));
-	placeVsdRoutes(sheets, routes, lines);
+	const routes = work.map(({ sheet, glue }) => reroute(sheets, sheet, glue, lines, still, change));
 	const after: VsdConnectorLine[] = [
 		...still,
 		...routes.filter(({ path }) => isRightAngledVsdPath(path))
 			.map(({ connectorId: id, ends, path }) => ({ id, ends, path, jumps: [] })),
 	];
-	const touched = [
-		...(isTop ? [boxOf(sheets, moved, true), boxOf(sheets, moved, false)] : []),
-		...lines.filter(({ id }) => moving.has(id)).flatMap(({ path }) => vsdPathBoxes(path)),
-		...routes.flatMap(({ path }) => vsdPathBoxes(path)),
-	];
-	checkStillLines(sheets, still, lines, after, touched);
+	const now = change.joined ? { joined: change.joined } : {};
+	for (const { sheet, glue, path, wake } of near) {
+		const { id } = sheet.shape;
+		const plan = (among: readonly VsdConnectorLine[]): PlannedRoute => planVsdRoute(sheets, glue, id, false, among, now);
+		const next = glue.length === 2 && path ? plan(after) : undefined;
+		// Whether Visio leads it before or after the glued ones is not known, so both must give the same.
+		const settled = !work.length || !next || samePath(plan(lines).path, next.path);
+		// Led anew or not, such a connector keeps the path that it has.
+		if (next && settled && !next.reason && samePath(next.path, path)) continue;
+		if (wake === 'wakes' && next && settled) routes.push(reroute(sheets, sheet, glue, lines, after, change));
+		else acceptVsdRoute(sheets, id, 'obstructed-connector');
+	}
+	placeVsdRoutes(sheets, routes, lines);
+}
+
+interface NearConnector {
+	readonly sheet: VsdSheet;
+	readonly glue: readonly VsdConnection[];
+	/** Its path on the page, if it can be read. */
+	readonly path?: readonly VsdRoutePoint[];
+	readonly wake: Exclude<VsdWake, 'stays'>;
+}
+
+/** Connectors that Visio leads anew, or may lead anew, because of a shape that they avoid. */
+function nearConnectors(
+	sheets: VsdPageSheets,
+	{ before, after }: VsdAvoidedChange,
+	others: ReadonlySet<number>,
+): NearConnector[] {
+	if (!before && !after) return [];
+	// Which box counts for a part of a group showed no rule; none changed while the group was far away.
+	const alone = [before, after].every((place) => place?.alone !== false);
+	const spacing = spacingOf(sheets);
+	return sheets.shapes.flatMap(({ id, endpoints, kind }) => {
+		if (!endpoints || kind === 'guide' || others.has(id)) return [];
+		const sheet = sheets.get(id);
+		if (!sheet.first(LAYOUT) && !sheet.master?.first(LAYOUT)) return [];
+		const style = numberCell(sheets, id, 'ShapeRouteStyle') || numberCell(sheets, 0, 'RouteStyle');
+		if (isHeedlessVsdStyle(style)) return [];
+		const { toPage } = vsdPlaceOf(sheets, sheet, false);
+		const path = readVsdDrawnPath(sheet)?.path.map(({ x, y }) => toPage(x, y));
+		const wake = path ? vsdWakeOf(path, before?.box, after?.box, spacing) : 'unsure';
+		if (wake === 'stays') return [];
+		const glue = readVsdGlue(sheet);
+		if (glue.length < 2 && path && before && staysWithoutVsdShape(path, glue.length, before.box, after?.box, spacing)) return [];
+		const usual = alone && !parentOf(sheets, sheet) && FREE_CODES.has(numberCell(sheets, id, 'ConFixedCode'));
+		return [{ sheet, glue, ...(path ? { path } : {}), wake: usual ? wake : 'unsure' }];
+	});
 }
 
 /** Box around a shape on the page, now or as it was read. */
@@ -253,30 +349,6 @@ function boxOf(sheets: VsdPageSheets, sheet: VsdSheet, stored: boolean): VsdBox 
 	const corners = [toPage(0, 0), toPage(width, 0), toPage(0, height), toPage(width, height)];
 	const [xs, ys] = [corners.map(({ x }) => x), corners.map(({ y }) => y)];
 	return { left: Math.min(...xs), right: Math.max(...xs), bottom: Math.min(...ys), top: Math.max(...ys) };
-}
-
-/** Visio leads some connectors anew although their own shapes did not move, when a shape or a line
- * comes or goes near them. It leaves those alone that would get the path that they have. */
-function checkStillLines(
-	sheets: VsdPageSheets,
-	still: readonly VsdConnectorLine[],
-	before: readonly VsdConnectorLine[],
-	after: readonly VsdConnectorLine[],
-	touched: readonly VsdBox[],
-): void {
-	for (const { id, ends, path } of still) {
-		const zone = [...vsdPathBoxes(path), ...ends.map((end) => boxOf(sheets, sheets.get(end), false))];
-		const [left, right] = [Math.min(...zone.map((box) => box.left)), Math.max(...zone.map((box) => box.right))];
-		const [bottom, top] = [Math.min(...zone.map((box) => box.bottom)), Math.max(...zone.map((box) => box.top))];
-		const near = touched.some((box) =>
-			box.right > left - ROOM && box.left < right + ROOM && box.top > bottom - ROOM && box.bottom < top + ROOM);
-		if (!near) continue;
-		const glue = readVsdGlue(sheets.get(id));
-		const [old, next] = [planVsdRoute(sheets, glue, id, true, before), planVsdRoute(sheets, glue, id, false, after)];
-		if (old.reason || next.reason || !samePath(old.path, path) || !samePath(next.path, path)) {
-			acceptVsdRoute(sheets, id, 'obstructed-connector');
-		}
-	}
 }
 
 function sameValues(a: readonly number[], b: readonly number[]): boolean {
@@ -336,12 +408,22 @@ function targetOf(
 	});
 	const corners = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
 	const box = boxAround(corners);
+	const outline = readVsdOutline(sheet);
 	if (pointIndex !== undefined) {
 		const at = { section: POINT_SECTION, row: pointIndex };
 		const point = toPage(sheet.read({ ...at, cell: 0 }), sheet.read({ ...at, cell: 1 }));
-		return { box: boxAround([point]), outline: { corners: [] }, upright: true, group, exact: false };
+		const gaps = { B: point.y - box.bottom, R: box.right - point.x, T: box.top - point.y, L: point.x - box.left };
+		const sides = (Object.keys(gaps) as (keyof typeof gaps)[]).filter((side) => Math.abs(gaps[side]) < SAME);
+		const level = corners.every(({ x, y }) =>
+			(Math.abs(x - box.left) < SAME || Math.abs(x - box.right) < SAME) && (Math.abs(y - box.bottom) < SAME || Math.abs(y - box.top) < SAME));
+		// A point with a direction of its own is left another way.
+		const plain = [2, 3].every((cell) => !sheet.read({ ...at, cell }));
+		const side = !group && level && plain && outline && sides.length === 1 ? sides[0] : undefined;
+		return {
+			box: boxAround([point]), outline: { corners: [] }, upright: true, group, exact: false,
+			...(side ? { at: { box, point, side } } : {}),
+		};
 	}
-	const outline = readVsdOutline(sheet);
 	const [first, second] = corners as [VsdRoutePoint, VsdRoutePoint];
 	const turned = Math.abs(first.x - second.x) > EPSILON && Math.abs(first.y - second.y) > EPSILON;
 	const exact = !!outline && width > 0 && height > 0;
@@ -382,10 +464,23 @@ function numberCell(sheets: VsdPageSheets, shapeId: number, name: string): numbe
 	return Number(readVsdNamedCell(sheets, shapeId, name).value);
 }
 
-/** Whether Visio leads connectors around a shape: it does so once a connector is glued to it. */
-function isObstacle(sheets: VsdPageSheets, sheet: VsdSheet): boolean {
-	const type = numberCell(sheets, sheet.shape.id, 'ObjType');
-	return type === 0 ? sheet.hasGluedConnector() : !!(type & 1);
+/** Shapes that a connector is glued to. The trigger in a shape stays when the glue is taken off. */
+function gluedShapes(sheets: VsdPageSheets, joined: ReadonlySet<number> = new Set()): Set<number> {
+	const glued = sheets.shapes.flatMap(({ id, endpoints, kind }) =>
+		endpoints && kind !== 'guide' ? readVsdGlue(sheets.get(id)).map(({ shapeId }) => shapeId) : []);
+	return new Set([...joined, ...glued]);
+}
+
+/** Whether Visio leads connectors around a shape: it does so while a connector is glued to it. */
+function isObstacle(sheets: VsdPageSheets, sheet: VsdSheet, glued: ReadonlySet<number>): boolean {
+	let type = 0;
+	try {
+		type = numberCell(sheets, sheet.shape.id, 'ObjType');
+	} catch (error) {
+		// A drawing that was not made by Visio can lack the page that supplies the cell.
+		if (!(error instanceof VsdError) || error.reason !== 'missing-cell') throw error;
+	}
+	return type === 0 ? glued.has(sheet.shape.id) : !!(type & 1);
 }
 
 /** Shapes that a member of groups belongs to, from the inside out. */
@@ -413,6 +508,8 @@ export function planVsdRoute(
 	stored: boolean,
 	/** Connectors of the page whose lines are known. */
 	lines: readonly VsdConnectorLine[] = [],
+	/** What is or was different from the drawing. */
+	{ gone, added, joined }: Pick<VsdAvoidedChange, 'added' | 'joined'> & { readonly gone?: VsdBox } = {},
 ): PlannedRoute {
 	const begin = glue.find((item) => item.end === 'begin');
 	const end = glue.find((item) => item.end === 'end');
@@ -429,12 +526,16 @@ export function planVsdRoute(
 		: [];
 	const paths = others.map(({ path }) => path);
 	const taken = new Set([begin, end].flatMap(({ shapeId }) => [shapeId, ...ownersOf(sheets, shapeId)]));
+	const glued = gluedShapes(sheets, joined);
 	const obstacles = sheets.shapes.flatMap((shape) => {
-		if (taken.has(shape.id) || shape.kind === 'guide') return [];
+		if (taken.has(shape.id) || added?.has(shape.id) || shape.kind === 'guide') return [];
 		const sheet = sheets.get(shape.id);
-		if (parentOf(sheets, sheet) || sheet.isOneDimensional() || !isObstacle(sheets, sheet)) return [];
+		if (sheet.isOneDimensional() || !isObstacle(sheets, sheet, glued)) return [];
+		// A part of a group is avoided by itself; what the parts of a joined group do was not measured.
+		if (ownersOf(sheets, shape.id).some((id) => taken.has(id) || added?.has(id))) return [];
 		return [vsdObstacle(boxOf(sheets, sheet, stored), paths)];
 	});
+	if (gone) obstacles.push(vsdObstacle(gone, paths));
 	const among = (items: readonly VsdConnectorLine[]) =>
 		vsdRoute(from, to, style, obstacles, spacing, items.flatMap(({ path }) => vsdPathBoxes(path)));
 	const route = among(others);
@@ -458,15 +559,12 @@ export interface VsdConnectorLine extends VsdDrawnPath {
 
 /** Connectors whose lines take part in the rules for lanes and crossings. */
 export function vsdConnectorLines(sheets: VsdPageSheets): VsdConnectorLine[] {
-	const usual = [
-		['LineJumpCode', 1], ['LineJumpStyle', 0], ['PageLineJumpDirX', 0], ['LineToLineX', 0.125],
-		['LineJumpFactorX', 2 / 3], ['LineJumpFactorY', 2 / 3], ['LineToLineY', 0.125],
-	] as const;
+	const usual = [['LineToLineX', 0.125], ['LineToLineY', 0.125]] as const;
 	const has = (id: number, cells: readonly (readonly [string, number])[]): boolean =>
 		cells.every(([name, value]) => Math.abs(numberCell(sheets, id, name) - value) < 1e-4);
 	const candidates = sheets.shapes.filter(({ endpoints, kind, parentId }) =>
 		endpoints && kind !== 'guide' && !sheets.shapes.some(({ id }) => id === parentId));
-	if (!candidates.length || !has(0, usual)) return [];
+	if (!candidates.length || !has(0, usual) || !jumpRuleOf(sheets)) return [];
 	return candidates.flatMap(({ id }) => {
 		const sheet = sheets.get(id);
 		if (!sheet.first(LAYOUT) && !sheet.master?.first(LAYOUT)) return [];
@@ -479,8 +577,46 @@ export function vsdConnectorLines(sheets: VsdPageSheets): VsdConnectorLine[] {
 		const { toPage } = vsdPlaceOf(sheets, sheet, false);
 		const place = (points: readonly VsdRoutePoint[]) => points.map(({ x, y }) => toPage(x, y));
 		const path = place(drawn.path);
-		return isRightAngledVsdPath(path) ? [{ id, ends, path, jumps: place(drawn.jumps) }] : [];
+		return isRightAngledVsdPath(path) ? [{ id, ends, path, jumps: drawn.jumps.map((jump) => ({ ...jump, ...toPage(jump.x, jump.y) })) }] : [];
 	});
+}
+
+/** How lines of the page jump over each other, if that is known. */
+function jumpRuleOf(sheets: VsdPageSheets): VsdJumpRule | undefined {
+	const rule = readVsdJumpRule((name) => numberCell(sheets, 0, name));
+	const ordered = rule?.over !== 'front' && rule?.over !== 'back';
+	return ordered || sheets.page.topLevelShapeIds ? rule : undefined;
+}
+
+/** Places where a line jumps over others. A connector that is not on the page yet comes in front. */
+function jumpsOver(
+	sheets: VsdPageSheets,
+	{ id, path }: Pick<VsdConnectorLine, 'id' | 'path'>,
+	lines: readonly VsdConnectorLine[],
+): VsdLineJump[] {
+	const rule = jumpRuleOf(sheets);
+	const order = sheets.page.topLevelShapeIds ?? [];
+	const place = (shape: number): number => (order.includes(shape) ? order.indexOf(shape) : order.length);
+	const others = lines.filter((line) => line.id !== id)
+		.map((line) => ({ path: line.path, inFront: place(line.id) > place(id) }));
+	return rule ? vsdJumps(path, others, rule) : [];
+}
+
+/** Whether the arcs of a line are what Visio draws. By the order of lines it draws none again once the
+ * drawing was saved, so a line can have fewer. */
+function hasUsualJumps(
+	sheets: VsdPageSheets,
+	line: VsdConnectorLine,
+	lines: readonly VsdConnectorLine[],
+): boolean {
+	const all = jumpsOver(sheets, line, lines);
+	return losesJumps(sheets) ? areJumpsAmong(line.jumps, all) : sameJumps(line.jumps, all);
+}
+
+/** Whether Visio draws the lines of this page without arcs when it draws them again. */
+function losesJumps(sheets: VsdPageSheets): boolean {
+	const over = jumpRuleOf(sheets)?.over;
+	return (over === 'front' || over === 'back') && !isNewVsdDrawing();
 }
 
 /** Report a path that Visio may not choose, or refuse it. */
@@ -496,8 +632,11 @@ function reroute(
 	glue: readonly VsdConnection[],
 	lines: readonly VsdConnectorLine[],
 	still: readonly VsdConnectorLine[],
+	change: VsdAvoidedChange,
 ): PlacedRoute {
 	const { id } = sheet.shape;
+	const { before: left, after: entered, added, joined } = change;
+	const was = { ...(left && !entered ? { gone: left.box } : {}), ...(added ? { added } : {}) };
 	const simple = allowsSimpleVsdRoutes();
 	const { bytes } = sheet.block;
 	const own = (type: number) => sheet.first(type) ?? refuseRoute();
@@ -511,7 +650,6 @@ function reroute(
 	const shown = readVsdDrawnPath(sheet);
 	const drawn = shown ? shown.path.flatMap(({ x, y }) => [x, y]) : [NaN];
 	const line = lines.find((item) => item.id === id);
-	const crossed = lines.filter((item) => item !== line).map(({ path }) => path);
 	// Ends at a connection point keep the formula that holds them there.
 	const { formulas } = readVsdRecordLinks(ENDPOINTS, data(ENDPOINTS))!;
 	const glued = [0, 1, 2, 3].map((cell) => {
@@ -519,17 +657,17 @@ function reroute(
 		return formula && gluePoint(formula.bytes) ? formula.bytes : undefined;
 	});
 
-	const after = planVsdRoute(sheets, glue, id, false, still);
+	const after = planVsdRoute(sheets, glue, id, false, still, joined ? { joined } : {});
 	let { reason } = after;
 	let label: VsdRoutePoint | undefined;
 	try {
 		// The path is Visio's to choose only while it is the one that Visio chose before.
-		const before = planVsdRoute(sheets, glue, id, true, lines);
+		const before = planVsdRoute(sheets, glue, id, true, lines, was);
 		const old = vsdRouteRecords(id, before.path, glued);
 		const same =
 			!before.reason &&
 			!parentOf(sheets, sheet) &&
-			(line ? sameJumps(line.jumps, vsdJumps(line.path, crossed)) : !shown?.jumps.length) &&
+			(line ? hasUsualJumps(sheets, line, lines) : !shown?.jumps.length) &&
 			sameRecord(TRANSFORM, data(TRANSFORM), old.transform) &&
 			sameRecord(ENDPOINTS, data(ENDPOINTS), old.endpoints) &&
 			sameValues(drawn, old.points.flatMap(({ x, y }) => [x, y]));
@@ -582,7 +720,7 @@ function reroute(
 }
 
 /** Draw a connector's path anew. */
-function drawPath(sheet: VsdSheet, points: readonly VsdRoutePoint[], jumps: readonly VsdRoutePoint[]): void {
+function drawPath(sheet: VsdSheet, points: readonly VsdRoutePoint[], jumps: readonly VsdLineJump[]): void {
 	const { bytes } = sheet.block;
 	const [list] = sheet.geometryLists();
 	const rows = list ? sheet.children(list) : [];
@@ -646,7 +784,7 @@ export function placeVsdRoutes(
 	sheets: VsdPageSheets,
 	routes: readonly PlacedRoute[],
 	lines: readonly VsdConnectorLine[],
-): Map<number, readonly VsdRoutePoint[]> {
+): Map<number, readonly VsdLineJump[]> {
 	const routeOf = new Map(routes.map((route) => [route.connectorId, route]));
 	const style = (id: number): number =>
 		(sheets.shapes.some((shape) => shape.id === id) && numberCell(sheets, id, 'ShapeRouteStyle')) ||
@@ -662,23 +800,23 @@ export function placeVsdRoutes(
 			.map(({ connectorId: id, ends, path }) => ({ id, ends, path, jumps: [] })),
 	];
 	const drawn = new Set(after.map(({ id }) => id));
-	const jumpsOf = (line: VsdConnectorLine, among: readonly VsdConnectorLine[]) =>
-		vsdJumps(line.path, among.filter(({ id }) => id !== line.id).map(({ path }) => path));
-	const arcs = new Map<number, readonly VsdRoutePoint[]>();
+	const rule = jumpRuleOf(sheets);
+	const bare = losesJumps(sheets);
+	const arcs = new Map<number, readonly VsdLineJump[]>();
 	for (const route of routes) {
 		const { connectorId, ends, glue, path, points } = route;
 		const line = after.find(({ id }) => id === connectorId);
 		const near = sheets.shapes.some((shape) => {
 			if (shape.id === connectorId || ends.includes(shape.id)) return false;
 			const other = after.find(({ id }) => id === shape.id);
-			if (line && other) return vsdPathsConflict(path, other.path);
+			if (line && other && rule) return vsdPathsConflict(path, other.path, rule);
 			const sheet = sheets.get(shape.id);
 			if (parentOf(sheets, sheet) || shape.kind === 'guide' || !sheet.isOneDimensional()) return false;
 			const moved = routeOf.get(shape.id);
 			const boxes = moved ? vsdPathBoxes(moved.path) : [reach(sheet)];
 			return boxes.some((box) => vsdRouteTouches(route, box, ROOM));
 		});
-		const jumps = line ? jumpsOf(line, after) : [];
+		const jumps = line && !bare ? jumpsOver(sheets, line, after) : [];
 		// Lines that moved at the same time must not have wanted another path.
 		const settled = (): boolean =>
 			!drawn.size || routes.length < 2 ||
@@ -690,21 +828,52 @@ export function placeVsdRoutes(
 		if (!points) continue;
 		const [from, to] = [path[0]!, points[0]!];
 		drawPath(sheets.get(connectorId), points,
-			kept.map(({ x, y }) => ({ x: x - from.x + to.x, y: y - from.y + to.y })));
+			kept.map((jump) => ({ ...jump, x: jump.x - from.x + to.x, y: jump.y - from.y + to.y })));
 	}
-	// Lines that stay where they are get arcs over the new lines, and lose those over the old ones.
+	for (const id of redrawCrossedLines(sheets, lines, after, new Set(routeOf.keys()))) {
+		acceptVsdRoute(sheets, id, 'obstructed-connector');
+	}
+	return arcs;
+}
+
+/** Lines that stay where they are get arcs over new lines, and lose those over lines that moved or are gone.
+ * Lines that are `released` lose what held one of their ends, and Visio draws them again where they are.
+ * Returns those of which it is not known what Visio draws; they stay as they are. */
+function redrawCrossedLines(
+	sheets: VsdPageSheets,
+	lines: readonly VsdConnectorLine[],
+	after: readonly VsdConnectorLine[],
+	changed: ReadonlySet<number>,
+	released: ReadonlySet<number> = new Set(),
+): number[] {
+	const unknown: number[] = [];
+	const bare = losesJumps(sheets);
 	for (const line of lines) {
-		if (routeOf.has(line.id)) continue;
-		const [old, next] = [jumpsOf(line, lines), jumpsOf(line, after)];
+		if (changed.has(line.id)) continue;
+		// Visio draws a line again when one that it crosses, or crossed, is led anew.
+		const drawnAgain = (): boolean => released.has(line.id) || [lines, after].some((all) =>
+			all.some(({ id, path }) => (changed.has(id) || released.has(id)) && vsdPathsCross(line.path, path)));
+		const [old, next] = bare
+			? [line.jumps, drawnAgain() ? [] : line.jumps]
+			: [jumpsOver(sheets, line, lines), jumpsOver(sheets, line, after)];
 		if (sameJumps(old, next)) continue;
-		if (!sameJumps(old, line.jumps) || !hasJumpRoom(next)) {
-			acceptVsdRoute(sheets, line.id, 'obstructed-connector');
+		if (!hasUsualJumps(sheets, line, lines) || !hasJumpRoom(next)) {
+			unknown.push(line.id);
 			continue;
 		}
 		const sheet = sheets.get(line.id);
 		const { path } = readVsdDrawnPath(sheet)!;
 		const [from, to] = [line.path[0]!, path[0]!];
-		drawPath(sheet, path, next.map(({ x, y }) => ({ x: x - from.x + to.x, y: y - from.y + to.y })));
+		drawPath(sheet, path, next.map((jump) => ({ ...jump, x: jump.x - from.x + to.x, y: jump.y - from.y + to.y })));
 	}
-	return arcs;
+	return unknown;
+}
+
+/** Change the arcs of the lines that stay, before shapes and connectors are deleted. */
+export function clearVsdJumpsOver(sheets: VsdPageSheets, gone: ReadonlySet<number>): void {
+	const lines = vsdConnectorLines(sheets);
+	const released = lines.filter(({ id, ends }) => !gone.has(id) && ends.some((end) => gone.has(end)));
+	const left = lines.filter(({ id }) => !gone.has(id));
+	const unknown = redrawCrossedLines(sheets, lines, left, gone, new Set(released.map(({ id }) => id)));
+	for (const id of unknown) reportVsdRoute(sheets.page.id, id, 'obstructed-connector');
 }

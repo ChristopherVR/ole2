@@ -34,6 +34,8 @@ import {
 	VSD_ROW_TRANSFORM,
 	type VsdCellAddress,
 } from './vsd-formula.js';
+import { vsdCellForm } from './vsd-cell-values.js';
+import { VSD_UNITS } from './vsd-formula-names.js';
 import { joinBytes, vsdChunk, vsdList } from './vsd-records.js';
 import {
 	VsdError,
@@ -256,6 +258,10 @@ export class VsdSheet {
 		const data = change ? change.value : record.data;
 		const at = change ? 0 : offset;
 		if (data.length < at + size) throw new VsdError('cell-bounds');
+		// Texts, amounts of money and other values stand in the same nine bytes as numbers.
+		if (!change && vsdCellForm(record.chunk.type, address.cell)?.kind === 'any' && !VSD_UNITS.has(data[at - 1]!)) {
+			throw new VsdError('unsupported-dependent-cell');
+		}
 		return size === 1 ? data[at]! : dataView(data).getFloat64(at, true);
 	}
 
@@ -543,6 +549,9 @@ export function vsdInstancePeer(
 		siblings.find((item) => item.masterShapeId === id && vsdInstanceRoot(item) === root)?.id;
 }
 
+/** Whether a shape comes from a shape of a master. The number is zero where that shape was deleted. */
+export const hasVsdMasterShape = ({ masterShapeId }: VsdShapeData): boolean => !!masterShapeId && masterShapeId !== NONE;
+
 /** The master sheet behind a shape. A shape inside a group instance names only the master shape;
  * the group names the master. Unusual references leave the shape without a master. */
 export function findVsdMaster(
@@ -550,7 +559,7 @@ export function findVsdMaster(
 	shape: VsdShapeData,
 	siblings: readonly VsdShapeData[],
 ): VsdSheet | undefined {
-	if (shape.masterShapeId === undefined || shape.masterShapeId === NONE) return undefined;
+	if (!hasVsdMasterShape(shape)) return undefined;
 	let owner: VsdShapeData | undefined = shape;
 	for (let depth = 0; owner && owner.masterPageId === NONE && depth < 64; depth++) {
 		const parent: number | undefined = owner.parentId;

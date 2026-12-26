@@ -310,22 +310,28 @@ export interface VsdNewContainer {
 	readonly headingHeight?: number;
 	/** What the container does when Visio adds or deletes a member: nothing, grow, or fit. */
 	readonly resize?: VsdContainerResize;
+	/** Master of a container in this drawing, such as one of Visio's gallery that `addMasterFrom` took from
+	 * another drawing. The container is an instance of it, with the size and the settings of the master. */
+	readonly masterId?: number;
+	/** Style of the heading of such a master, as Visio numbers them in `User.msvSDHeadingStyle`. */
+	readonly headingStyle?: number;
 }
 
 export type VsdContainerResize = 'none' | 'expand' | 'fit';
 const [EXPAND, FIT] = [1, 2];
-const RESIZE: readonly VsdContainerResize[] = ['none', 'expand', 'fit'];
+/** What `User.msvSDContainerResize` counts. */
+export const VSD_CONTAINER_RESIZE: readonly VsdContainerResize[] = ['none', 'expand', 'fit'];
 
 /** Draw a frame around shapes, behind them, and make it their container. */
 export function addVsdContainer(
 	input: Uint8Array,
 	pageId: number,
 	shapeIds: readonly number[],
-	{ margin = MARGIN, text, heading, headingHeight = HEADING, resize = 'none' }: VsdNewContainer = {},
+	{ margin = MARGIN, text, heading, headingHeight = HEADING, headingStyle, resize = 'none' }: VsdNewContainer = {},
 ): { bytes: Uint8Array; id: number } {
 	const members = [...new Set(shapeIds)];
-	if (!members.length || !Number.isFinite(margin) || margin < 0) throw new VsdError('invalid-container');
-	const mode = RESIZE.indexOf(resize);
+	if (headingStyle !== undefined || !members.length || !Number.isFinite(margin) || margin < 0) throw new VsdError('invalid-container');
+	const mode = VSD_CONTAINER_RESIZE.indexOf(resize);
 	if (mode < 0 || !(headingHeight > 0 && Number.isFinite(headingHeight))) throw new VsdError('invalid-container');
 	let around: Edges | undefined;
 	editVsdSheets(input, pageId, (sheets) => {

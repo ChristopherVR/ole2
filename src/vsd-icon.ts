@@ -1,4 +1,5 @@
 /** Pictures of 32 by 32 points that stand for a master in a stencil. */
+import { VsdError } from './vsd-reader.js';
 import { joinBytes } from './vsd-records.js';
 
 const SIZE = 32;
@@ -25,12 +26,18 @@ function pack(data: Uint8Array): Uint8Array {
 	return joinBytes(parts);
 }
 
-/** An icon from a colour of the sixteen of Windows for each point, or undefined where nothing is drawn. */
-export function vsdIcon(colorAt: (x: number, y: number) => number | undefined): Uint8Array {
+/** Colour of a point of an icon, counted from its upper left corner: one of the sixteen of Windows
+ * (0 black, 1 to 6 dark red, green, yellow, blue, magenta and cyan, 7 light grey, 8 grey, 9 to 14 the
+ * bright ones in the same order, 15 white), or undefined where nothing is drawn. */
+export type VsdIconColor = (x: number, y: number) => number | undefined;
+
+export function vsdIcon(colorAt: VsdIconColor): Uint8Array {
 	const mask = new Uint8Array((SIZE * SIZE) / 8);
 	const colors = new Uint8Array((SIZE * SIZE) / 2);
 	for (let i = 0; i < SIZE * SIZE; i++) {
-		const color = colorAt(i % SIZE, Math.floor(i / SIZE));
+		// Rows are stored from the bottom up, as in a bitmap.
+		const color = colorAt(i % SIZE, SIZE - 1 - Math.floor(i / SIZE));
+		if (color !== undefined && !(Number.isInteger(color) && color >= 0 && color <= WHITE)) throw new VsdError('invalid-master-icon');
 		if (color === undefined) mask[i >> 3]! |= 0x80 >> (i & 7);
 		colors[i >> 1]! |= (color ?? WHITE) << (i & 1 ? 0 : 4);
 	}

@@ -1,13 +1,134 @@
 /** Number pictures of the ShapeSheet function `FORMAT`, such as `0.00 u` or `# #/8 u`. */
-import { VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
-import { UNIT_NUMBER, type VsdNumberValue } from './vsd-formula-value.js';
+import { splitVsdAngle, splitVsdPair, VSD_AREA_UNITS, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
+import { UNIT_DATE, UNIT_FEET_INCHES, UNIT_MINUTES, UNIT_NUMBER, UNIT_PERCENT, type VsdNumberValue } from './vsd-formula-value.js';
 
-const UNIT_WORDS: Readonly<Record<string, string>> = { '%': '%' };
+/** Names of the units that `uu` writes. */
+const LONG_NAMES: Readonly<Record<string, string>> = {
+	in: 'inches',
+	ft: 'feet',
+	yd: 'yards',
+	mi: 'miles',
+	mm: 'millimeters',
+	cm: 'centimeters',
+	m: 'meters',
+	km: 'kilometers',
+	pt: 'points',
+	p: 'picas',
+	c: 'ciceros',
+	d: 'didots',
+	deg: 'degrees',
+	rad: 'radians',
+	ha: 'hectares',
+	ew: 'eweek',
+	ed: 'eday',
+	eh: 'ehour',
+	em: 'eminute',
+	es: 'esecond',
+	date: 'date/time',
+};
 
-function unitText({ unit }: VsdNumberValue): string {
-	if (unit === UNIT_NUMBER) return '';
+/** A unit as `u`, `uu` or `uuu` writes it. */
+function unitText(unit: number, form = 1): string {
+	if (unit === UNIT_NUMBER || (unit === UNIT_DATE && form === 1)) return '';
 	const { name } = VSD_UNITS.get(unit)!;
-	return UNIT_WORDS[name] ?? `${name}.`;
+	if (name === '%' || (form === 3 && name !== 'acre')) return name;
+	if (form === 2 && LONG_NAMES[name]) return LONG_NAMES[name];
+	if (name === 'acre') return form === 3 ? 'acre' : 'acres';
+	return /^[pcd]$/.test(name) ? name : `${name}.`;
+}
+
+/** Units of length whose squares have a name. */
+const SQUARES = new Set([0x3f, 0x40, 0x41, 0x42, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4b]);
+
+/** A number in the unit that it is shown in, and that unit in the form of `u`, `uu` or `uuu`. */
+interface VsdShownNumber {
+	readonly size: number;
+	unit(form: number): string;
+}
+
+function shownNumber({ value, unit, power }: VsdNumberValue): VsdShownNumber | undefined {
+	const area = VSD_AREA_UNITS.get(unit);
+	if (area && power !== 2) return undefined;
+	const raise = power === 1 || area ? '' : `^${power}`;
+	const size = Math.abs(value) / (area ?? VSD_UNITS.get(unit)!.size ** power);
+	return {
+		size,
+		unit(form) {
+			const name = unitText(unit, form);
+			// The number of a day squared.
+			if (unit === UNIT_DATE && form === 1) return '';
+			if (form === 1 || power !== 2 || !raise || !SQUARES.has(unit)) return name + raise;
+			return form === 3 ? `sq ${name}` : `sq. ${unitText(unit)}`;
+		},
+	};
+}
+
+const ANGLE_MARKS = ['°', "'", '"'];
+const ANGLE_NAMES = ['degrees', 'minutes', 'seconds'];
+
+/** Text of a value in two units or of an angle with minutes: `2 ft. 7.5 in.`. The mask is for the last part. */
+function formatParts({ value, unit }: VsdNumberValue, picture: string): string | undefined {
+	const match = /^((?:"[^"]*")*)([0#][0#,]*(?:\.[0#]+)?|0\/\d+)(-(?=[uU])| *)([uU]{0,3})( [uU]{1,3})?$/.exec(picture);
+	if (!match) return undefined;
+	const [, quoted = '', mask = '', between = '', letters = '', again] = match;
+	const form = letters.length;
+	const space = between === '-' ? '' : between;
+	const pair = VSD_UNIT_PAIRS.get(unit);
+	if (new Set(letters).size > 1 || (space && !form)) return undefined;
+	const places = (mask.split('.')[1] ?? '').length;
+	const written = (size: number): string | undefined =>
+		mask.includes('/') ? eighths(size, Number(mask.slice(2))) : digits(size, mask);
+	const scale = 10 ** places;
+	const full = (size: number, most: number): boolean =>
+		!mask.includes('/') && Math.floor(size * scale + 0.5 + 1e-9) / scale >= most;
+	let negative = value < 0;
+	let sizes: readonly number[];
+	let names: readonly string[];
+	if (pair) {
+		let { whole, part } = splitVsdPair(value, unit);
+		if (full(part, 12)) {
+			// Below zero, Visio counts up instead of down.
+			if (value < 0 && !whole) return undefined;
+			whole += value < 0 ? -1 : 1;
+			negative &&= whole > 0;
+			part = 0;
+		}
+		sizes = [whole, part];
+		// The points of a pica and the didots of a cicero only have a name when it is written in full.
+		names = !form ? ['', ''] : [unitText(pair.whole, form), form === 1 && unit !== UNIT_FEET_INCHES ? '' : unitText(pair.part, form)];
+	} else {
+		let { degrees, minutes, seconds } = splitVsdAngle(value);
+		if (full(seconds, 60)) {
+			({ degrees, minutes } = splitVsdAngle(((degrees * 60 + minutes + 1.5) / 60) * VSD_UNITS.get(UNIT_MINUTES)!.size));
+			seconds = 0;
+		}
+		sizes = [degrees, minutes, seconds];
+		names = form === 2 ? ANGLE_NAMES : form ? ANGLE_MARKS : ['', '', ''];
+	}
+	if (!space && form > 1) return undefined;
+	const last = sizes.length - 1;
+	// Eighths that fill up a whole have been seen in two forms.
+	if (mask.includes('/') && sizes[last]! % 1 >= 1 - 0.5 / Number(mask.slice(2))) return undefined;
+	const parts = sizes.map((size, at) => (at < last ? `${size || (mask.startsWith('#') ? '' : 0)}` : written(size)));
+	if (parts[last] === undefined || (!form && !parts[last] && sizes[last])) return undefined;
+	const text = parts
+		.map((part, at) => {
+			const name = names[at]!;
+			return part + (name && space + (letters[0] === 'U' ? name.toUpperCase() : name));
+		})
+		// A mask that begins with `#` leaves out what is zero, but not all of it.
+		.filter((_, at) => sizes[at] || !mask.startsWith('#') || (!at && !sizes.some(Boolean)))
+		.join(pair && unit !== UNIT_FEET_INCHES && form ? space : space || ' ');
+	return `${quoted.replaceAll('"', '')}${negative ? '-' : ''}${text}${again ? ' ' : ''}`;
+}
+
+/** `0/8`: the whole number in eighths, which stay as they are when they are rounded up to a whole. */
+function eighths(size: number, by: number): string | undefined {
+	if (!by) return undefined;
+	const main = Math.floor(size + 1e-7);
+	const count = Math.floor(Math.max(0, size - main) * by + 0.5 + 1e-9);
+	if (count) return `${main * by + count}/${by}`;
+	return main ? `${main}/1` : '0';
 }
 
 /** Digits of a number for a mask of `0` and `#`, with `,` between thousands. */
@@ -59,31 +180,37 @@ function fraction(value: number, whole: string, top: string, bottom: string): st
 
 /** Text of a number; undefined for a picture whose result is not known for certain. */
 export function formatVsdPicture(value: VsdNumberValue, picture: string): string | undefined {
-	if (VSD_UNIT_PAIRS.has(value.unit) || value.power !== 1) return undefined;
-	const shown = value.value / VSD_UNITS.get(value.unit)!.size;
-	const size = Math.abs(shown);
 	if (/^@[+-]?$/.test(picture)) {
 		// A number in a format for text has four decimal places.
-		const text = (digits(size, '0.0000') ?? '') + unitSuffix(value);
-		if (picture === '@+') return `${shown < 0 ? '-' : ''}${text.toUpperCase()}`;
-		return `${shown < 0 ? '-' : ''}${text}`;
+		const text = formatVsdPicture(value, value.unit === UNIT_NUMBER || value.unit === UNIT_PERCENT ? '0.0000u' : '0.0000 u')?.trimEnd();
+		return picture === '@+' ? text?.toUpperCase() : picture === '@-' ? text?.toLowerCase() : text;
 	}
+	if (VSD_UNIT_PAIRS.has(value.unit) || value.unit === UNIT_MINUTES) {
+		return value.power === 1 ? formatParts(value, picture) : undefined;
+	}
+	const number = shownNumber(value);
+	if (!number) return undefined;
+	const { value: shown } = value;
+	const { size } = number;
 	let output = '';
 	let numbers = 0;
+	let units = 0;
 	let rest = picture;
 	while (rest) {
 		const quoted = /^"([^"]*)"/.exec(rest);
 		const parts = /^([0#,]+) (#+)\/(#+|\d+)/.exec(rest);
+		const over = /^0\/(\d+)/.exec(rest);
 		const power = /^(0(?:\.0+)?)E\+(0+)/.exec(rest);
 		const mask = /^[0#][0#,]*(?:\.[0#]+)?/.exec(rest);
 		let length = 1;
 		if (quoted) {
 			output += quoted[1];
 			({ length } = quoted[0]);
-		} else if (parts ?? power ?? mask) {
+		} else if (parts ?? over ?? power ?? mask) {
 			if (numbers++) return undefined;
 			let text: string | undefined;
 			if (parts) text = fraction(size, parts[1]!, parts[2]!, parts[3]!);
+			else if (over) text = eighths(size, Number(over[1]));
 			else if (power) {
 				const places = (power[1]!.split('.')[1] ?? '').length;
 				const [main = '', by = '0'] = size.toExponential(places).split('e');
@@ -93,9 +220,15 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 			if (text === undefined) return undefined;
 			// The sign goes in front of everything that is written.
 			output += (shown < 0 && /[1-9]/.test(text) ? '-' : '') + text;
-			({ length } = (parts ?? power ?? mask)![0]);
+			({ length } = (parts ?? over ?? power ?? mask)![0]);
+			// A dash after the number is left out.
+			if (/^-[uU"]/.test(rest.slice(length))) length++;
 		} else if (/^[uU]/.test(rest)) {
-			const unit = unitText(value);
+			const letters = /^(?:u+|U+)/.exec(rest)![0];
+			({ length } = letters);
+			if (length > 3 || /^[uU]/.test(rest.slice(length))) return undefined;
+			// Only the first place for the unit is filled.
+			const unit = units++ ? '' : number.unit(length);
 			output += rest[0] === 'U' ? unit.toUpperCase() : unit;
 		} else if (/^[ $]/.test(rest)) output += rest[0];
 		else return undefined;
@@ -183,7 +316,7 @@ export function vsdFieldPicture(number: number): string | undefined {
 /** Text of a number in one of the formats 0 to 18, which `FIELDPICTURE` calls `esc(n)`. */
 export function formatVsdEscape(value: VsdNumberValue, number: number): string | undefined {
 	const { value: amount, power } = value;
-	if (VSD_UNIT_PAIRS.has(value.unit) || power !== 1) return undefined;
+	if (VSD_UNIT_PAIRS.has(value.unit) || value.unit === UNIT_MINUTES || power !== 1) return undefined;
 	const sign = amount < 0 ? '-' : '';
 	const size = Math.abs(amount);
 	const plain = (count: number, mask: string): string | undefined => {
@@ -211,6 +344,6 @@ export function formatVsdEscape(value: VsdNumberValue, number: number): string |
 
 /** The unit behind a number; a percent sign follows it directly. */
 function unitSuffix(value: VsdNumberValue): string {
-	const unit = unitText(value);
+	const unit = unitText(value.unit);
 	return unit && (unit === '%' ? unit : ` ${unit}`);
 }

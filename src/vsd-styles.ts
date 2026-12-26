@@ -30,6 +30,7 @@ import {
 	vsdList,
 } from './vsd-records.js';
 import { newVsdRecord } from './vsd-shape-edit.js';
+import { hasVsdMasterShape } from './vsd-sheet.js';
 import { VsdPageChunks } from './vsd-structure.js';
 
 const NONE = 0xffffffff;
@@ -276,7 +277,7 @@ export function setVsdShapeStyles(
 	);
 	const header = chunks.header(shape);
 	// The master's own values come before those of a style.
-	if ((shape.masterShapeId ?? NONE) !== NONE) throw new VsdError('master-instance');
+	if (hasVsdMasterShape(shape)) throw new VsdError('master-instance');
 	const formats = new VsdFormats(edit.drawing);
 	const splices: VsdSplice[] = [];
 	const nested = chunks.below(header);

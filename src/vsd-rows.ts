@@ -233,6 +233,7 @@ function resultOf(kind: RowKind, row: NamedRow, cell: number): VsdRowValue | und
 	}
 	if (stored.inheritedText) return row.master ? resultOf(kind, row.master, cell) : '';
 	const { value } = stored;
+	if (value.kind === 'currency') return value.value;
 	if (value.kind === 'number') return Number.isFinite(value.value) ? value.value : undefined;
 	return value.kind === 'text' || value.kind === 'boolean' ? value.value : undefined;
 }

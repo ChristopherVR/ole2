@@ -20,6 +20,8 @@ export interface VsdTextMeasureRequest {
 	readonly paragraphRuns: readonly VsdTextRun<VsdParagraphFormat>[];
 	/** Inches that a line may take; undefined for text that wraps only at its own line ends. */
 	readonly width: number | undefined;
+	/** Set for text whose lines run down. The sizes asked for are along and across a line all the same. */
+	readonly vertical?: true;
 }
 
 /** Width of the longest line and height of all lines in inches, without the margins of the block. */

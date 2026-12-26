@@ -2,7 +2,7 @@
 
 *VSD · VISIO*
 
-`parseVsd` returns a `VsdDocument` for binary version 11 drawings (Visio 2003 to 2010), and a read-only one for versions 5 and 6 (Visio 5, 2000 and 2002). `createVsd` makes a new drawing, and `upgradeVsd` converts versions 5 and 6 to version 11. This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
+`parseVsd` returns a `VsdDocument` for binary version 11 drawings (Visio 2003 to 2010), and a read-only one for versions 2 to 6 (Visio 2 to 2002). `createVsd` makes a new drawing, and `upgradeVsd` converts versions 2 to 6 to version 11. This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
 
 ## Typed drawing model
 
@@ -73,6 +73,8 @@ Edits keep unknown records, block order and other CFB streams.
 
 - `doc.masters` lists the masters; `doc.master(id)` gives one with its `name`, `prompt`, `keywords`, size and `shapes`. Its shapes are edited like those of a page, and instances on the pages follow in everything that they inherit.
 - `doc.addMaster(name)` adds an empty master, and `doc.addMaster(name, {pageId, shapeId})` one made from a copy of a shape. `master.addShape` draws in it.
+- `master.setIcon((x, y) => color)` draws the icon of 32 by 32 points that a stencil shows, with the sixteen colours of Windows.
+- Deleting a shape of a master deletes it in every instance. Where the outer shape goes, Visio leaves an empty group, and so does this.
 - `master.duplicate(name)` copies a master. `doc.addMasterFrom(otherDoc, masterId, name?)` copies one from another version 11 drawing, with the styles, fonts, colours and names that it needs. A style or font that the drawing already has by that name is used as it is.
 - `master.delete()` removes a master. As in Visio, its instances stay and become shapes of their own.
 
@@ -81,8 +83,9 @@ Edits keep unknown records, block order and other CFB streams.
 `page.connections` and `shape.connections` list which end of a connector is glued to which shape, and to which connection point.
 
 - `page.addConnector(from, to)` draws a dynamic connector between two shapes. The first one also adds the `Dynamic connector` master and the style `Connector`. `line.connect(end, shapeId, pointIndex)` glues the end of a line to a connection point, and `disconnect` releases it.
-- Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
-- Routes follow the route style of the connector or its page, between rectangles, ellipses, convex polygons and groups, turned or not, and beside shapes that connectors are led around. Where right-angled connectors cross, the level line gets the small arc that Visio draws, and loses it when the other line goes away.
+- Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow, and a connector between two points on the sides of shapes is led again as Visio does. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
+- Routes follow the route style of the connector or its page, between rectangles, ellipses, convex polygons and groups, turned or not, and beside shapes that connectors are led around. Where right-angled connectors cross, one line gets the small arc or gap that the page asks for (`LineJumpCode`, `LineJumpStyle` and the factors and directions beside them), and loses it when the other line goes away.
+- Connectors that are glued to other shapes change too when a shape that they avoid comes near them or leaves, as in Visio. A shape is avoided while a connector is glued to it, or when its cell `ObjType` is 1. This holds for moving, resizing and deleting it, for `addMasterInstance` and for `addConnector`; copies made with `duplicate` change nothing.
 - `doc.connectorRouting = 'simple'` writes a plain path instead of refusing. `doc.simpleRoutes` then lists each such connector with the reason. The connector stays glued, and Visio may draw it differently once one of its shapes is moved there.
 
 ## Shape data and other rows
@@ -97,6 +100,7 @@ Edits keep unknown records, block order and other CFB streams.
 - `hyperlinks`, `setHyperlink(name, {address, subAddress, description, newWindow, ...})` and `deleteHyperlink(name)` exist on shapes and on pages.
 - `page.comments` lists text, author, date and the shape that a comment is about. `page.addComment({text, author, shapeId})` returns its index for `setComment` and `deleteComment`. Comments follow a shape that is moved.
 - `shape.isContainer`, `containerMembers` and `containers` tell which shapes lie in which container. `page.addContainer(shapeIds, {margin, text})` draws a plain frame behind the shapes; `addContainerMember` and `removeContainerMember` change what belongs to it. With `{heading, headingHeight}` the container gets a heading.
+- A container with the look of Visio's gallery is an instance of its master. Take the master from a drawing that has one with `document.addMasterFrom(source, masterId)` and call `page.addContainer(shapeIds, {masterId, heading, headingStyle})`. Sizes that follow the text of the heading need `document.formulaSettings.measureText`.
 - `shape.fitContainer()` sizes a container to its members, `shape.expandContainer(shapeIds)` makes room for shapes, and `shape.moveContainer(x, y)` takes the members along. `addContainer` and `addContainerMember` do the same with their `resize` option. Without these, the frame keeps its size and members stay where they are.
 
 ## Formulas
@@ -105,19 +109,21 @@ Edits keep unknown records, block order and other CFB streams.
 - `setFormula('Height', 'Width*0.5')` gives a cell another formula or a constant. The result is calculated and stored, the cell is entered in the reader lists of the cells it names, and every cell that reads it gets its new result.
 - Formulas are written in English with decimal points, as in Visio's `FormulaU`. References can name cells of the shape, other shapes of the page (`Box!Width`, `Sheet.4!Width`), `ThePage`, `TheDoc` and `Styles!name!`.
 - The path functions, such as `PATHLENGTH(Geometry1.Path)` and `POINTALONGPATH`, are calculated from the geometry.
-- `doc.formulaSettings = {locale, measureText}` tells what is not in the drawing. `locale` holds the date, time and currency formats of the system. `measureText` gets a text with its formats and a width and returns its size in inches, for `TEXTWIDTH` and `TEXTHEIGHT`.
+- An amount of money, such as `CY(12.5,"EUR")`, is stored with its currency; `value` gives the number with the four decimals that Visio keeps.
+- `doc.formulaSettings = {locale, measureText}` tells what is not in the drawing. `locale` holds the date, time and currency formats of the system. `measureText` gets a text with its formats and a width and returns its size in inches, for `TEXTWIDTH` and `TEXTHEIGHT`; `vertical` is set for text whose lines run down.
 - A formula that is not calculated here, such as `USERUI`, is refused with a reason. Pass its result as a third argument to store it anyway.
 - A formula that fails in Visio is stored with its error, and the cell keeps the value it had.
 
-## Versions 5 and 6
+## Versions 2 to 6
 
-`doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is. Only `compact()` works: it clears bytes that nothing uses.
+`doc.version` is 2, 3, 4, 5, 6 or 11; Visio 2000 and 2002 both write 6. The older ones are converted in memory and read with the same model; every edit throws `version-5` or the like and leaves the file as it is. Only `compact()` works: it clears bytes that nothing uses.
 
-- Everything above can be read except `comments`, containers and, in version 5, `hyperlinks`, which throw `version-5` or `version-6`: no sample drawing holds a comment, none of version 5 a hyperlink, and containers came with Visio 2010.
+- Everything above can be read except `comments` and containers, which throw `version-5` or the like: no drawing with a comment was found, and containers came with Visio 2010.
+- A file of version 2 is the drawing stream itself, not a compound file.
 - A few rows of masters in version 5 hold a value without the formula behind it; such a row has no `formula`.
-- Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
+- Text is stored in a code page: version 6 uses the character set of each font, older ones the code page in the document properties. The final zero is reported as a line feed, as in version 11.
 
-`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project` when a damaged one could not be read. The VBA project, pictures with their cropping, embedded objects, hyperlinks, printer settings, events of add-ons, open stencils and custom XML come across. Visio 16 opens the stencils that it finds, prints with the default printer when the stored one is missing, and drops custom XML when it saves. A picture or object that cannot be read becomes an empty frame.
+`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project` when a damaged one could not be read. The VBA project, pictures with their cropping, linked and embedded objects, controls, hyperlinks, tab stops, headers and footers, print setup, printer settings, events of add-ons, open stencils and custom XML come across. Visio 16 opens the stencils that it finds, prints with the default printer when the stored one is missing, and drops custom XML when it saves. A picture or object that cannot be read becomes an empty frame.
 
 ```ts
 const upgrade = upgradeVsd(oldBytes);
@@ -132,7 +138,7 @@ The edit refuses, without changing the document, when a dependent formula uses a
 
 Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and format edits listed in the [native gate](../visio-com-native-validation.md), and reports the same cells as when Visio makes the edit itself. The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
-- Versions 1 to 4 are not supported.
+- Version 1 is not supported.
 - A text run that gets its own row stores the values it had, so a cell that followed the Visio 2013 theme no longer does.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.
 

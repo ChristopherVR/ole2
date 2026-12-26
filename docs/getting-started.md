@@ -5,9 +5,9 @@
 | Format | Extensions | Document class |
 | --- | --- | --- |
 | Word 97-2003 | `.doc` | `DocDocument` |
-| Excel BIFF8 | `.xls` | `XlsDocument` |
+| Excel 97-2003, and Excel 2 to 95 to read and upgrade | `.xls` | `XlsDocument` |
 | PowerPoint 97-2003 | `.ppt` | `PptDocument` |
-| Visio (binary, version 11) | `.vsd` | `VsdDocument` |
+| Visio 2003-2010 (binary, version 11), and Visio 2 to 2002 to read and upgrade | `.vsd` | `VsdDocument` |
 | Publisher 2002 and later | `.pub` | `PubDocument` |
 | Any MS-CFB compound file | any | `CfbDocument` |
 

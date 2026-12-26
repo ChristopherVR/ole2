@@ -1,16 +1,18 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
 import type { VbaDocument } from './vba-document.js';
 import { vsdVba } from './vba-store-vsd.js';
+import { leadAfterVsdDeletion, leadAroundVsdShape, leadBeforeVsdConnector } from './vsd-route-events.js';
 import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
 import { addVsdContainer, editVsdMember, isVsdContainer, moveVsdContainer, readVsdContainers, readVsdMembers, resizeVsdContainer, type VsdNewContainer } from './vsd-containers.js';
 import { withVsdFormulaSettings, type VsdFormulaSettings } from './vsd-formula-settings.js';
-import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
+import { isMarkedNewVsdDrawing, withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { upgradeVsdDrawing } from './vsd-upgrade.js';
-import { compactVsdDrawing } from './vsd-compact.js';
+import { compactVsdDrawing, type VsdCompactOptions } from './vsd-compact.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
-import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
+import { isVsdBareStream, readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdVersion, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
+import { addVsdMasterContainer } from './vsd-gallery-containers.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
 import { editVsdEndpoints, editVsdGeometryRow, refreshVsdTextReaders, VsdPageSheets } from './vsd-shape-edit.js';
 import { readVsdNamedCell, setVsdFormula, type VsdCell, type VsdFormulaResult } from './vsd-cell-edit.js';
@@ -26,7 +28,8 @@ import { addVsdLayer, deleteVsdLayer, joinVsdMasterLayers, renameVsdLayer, setVs
 import { replaceVsdPicture } from './vsd-pictures.js';
 import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
-import { addVsdMaster, addVsdMasterFromShape, deleteVsdMaster, duplicateVsdMaster, editVsdMaster, openVsdMaster, readVsdMasterText, renameVsdMaster, setVsdMasterText } from './vsd-masters.js';
+import { addVsdMaster, addVsdMasterFromShape, deleteVsdMaster, duplicateVsdMaster, editVsdMaster, openVsdMaster, readVsdMasterText, renameVsdMaster, setVsdMasterIcon, setVsdMasterText } from './vsd-masters.js';
+import type { VsdIconColor } from './vsd-icon.js';
 import { addVsdMasterInstance, addVsdShape, reorderVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
 import type { VsdSheet } from './vsd-sheet.js';
 
@@ -53,7 +56,7 @@ export class VsdShape {
  #source:()=>VsdShapeSource; #read: () => VsdDrawingData['pages'][number]['shapes'][number]; #editText:(text:string)=>void; #editTransform:(value:VsdTransform)=>void; #pageAt:()=>number; #edit:VsdEdit;
  constructor(readonly id: number, pageId: () => number, edit: VsdEdit, read: () => VsdDrawingData['pages'][number]['shapes'][number], editText: (text:string)=>void, editTransform: (value:VsdTransform)=>void, source: ()=>VsdShapeSource) { this.#read=read;this.#source=source;this.#editText=editText;this.#editTransform=editTransform;this.#pageAt=pageId;this.#edit=edit;Object.freeze(this); }
  get #pageId(): number { return this.#pageAt(); }
- /** Versions 5 and 6 are read as far as their layout is known. */
+ /** Versions 2 to 6 are read as far as their layout is known. */
  #since(version: number): void { requireVersion(this.#source().formats, version); }
  get kind(): VsdShapeKind { return this.#read().kind; }
  /** Stored name; Visio shows a shape without one as `Sheet.<id>`. Names are unique within an owner. */
@@ -137,7 +140,7 @@ export class VsdShape {
  }
  /** Delete this shape, with everything in it and the comments on it. Connectors that were glued to it stay in
   * place, and formulas of other shapes that read it become constants with their last value. */
- delete(): void { this.#edit(bytes => deleteVsdShapeOrGuide(bytes, this.#pageId, this.id), 'edit-failed'); }
+ delete(): void { this.#edit(bytes => leadAfterVsdDeletion(bytes, this.#pageId, this.id, left => deleteVsdShapeOrGuide(left, this.#pageId, this.id)), 'edit-failed'); }
  /** Insert a row into `geometrySections[sectionIndex].rows`, in front of position `index` or at the end;
   * returns its id. Coordinates follow the size of the shape from then on, as for drawn shapes. */
  addGeometryRow(sectionIndex: number, row: VsdNewGeometryRow, index?: number): number { return this.#create(bytes => addVsdGeometryRow(bytes, this.#pageId, this.id, sectionIndex, row, index), 'invalid-geometry'); }
@@ -167,7 +170,7 @@ export class VsdShape {
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Fields in `effectiveText`, which holds U+FFFC in place of each. */
- get hyperlinks(): readonly VsdHyperlinkRow[] { this.#since(6); const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
  /** Change a hyperlink, or add one when the shape has none with this name. */
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
@@ -228,7 +231,7 @@ export class VsdPage {
   * from the lower left corner of the page, and the new shape has the drawing's default styles. */
  addShape(shape: VsdNewShape): VsdShape { return this.shape(this.#create(bytes=>addVsdShape(bytes,this.id,shape),'invalid-shape')); }
  /** Place an instance of one of the document's `masters` with its pin at a point. */
- addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdMasterInstance(bytes,this.id,masterId,pin),this.id),'invalid-shape')); }
+ addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>{const added=joinVsdMasterLayers(addVsdMasterInstance(bytes,this.id,masterId,pin),this.id);return{id:added.id,bytes:leadAroundVsdShape(added.bytes,this.id,added.id)};},'invalid-shape')); }
  /** Read a cell of the page itself, such as `PageWidth` or `User.Total`. */
  cell(name: string): VsdCell { return readVsdNamedCell(this.#sheets(), 0, name); }
  /** Give a cell of the page a formula; see `VsdShape.setFormula`. */
@@ -237,7 +240,7 @@ export class VsdPage {
  get connections(): readonly VsdConnection[] { return Object.freeze(this.shapes.flatMap(shape=>shape.connections)); }
  /** Draw a connector between two upright rectangles, which must be far enough apart for a straight
   * line or a single bend. The drawing needs Visio's `Dynamic connector` master. */
- addConnector(from: number, to: number): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdConnector(bytes,this.id,from,to),this.id),'invalid-connection')); }
+ addConnector(from: number, to: number): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdConnector(from===to?bytes:leadBeforeVsdConnector(bytes,this.id,[from,to]),this.id,from,to),this.id),'invalid-connection')); }
  /** Validated top-level drawing order. The existing shapes array remains flat. */
  get topLevelShapeIds():readonly number[]|undefined {const ids=this.#read().topLevelShapeIds;return ids&&Object.freeze([...ids]);}
  get shapeOrderIssue():string|undefined{return this.#read().shapeOrderIssue;}
@@ -262,11 +265,11 @@ export class VsdPage {
  /** Change a comment. Its date becomes the current one unless `date` is given. */
  setComment(index: number, changes: VsdCommentChanges): void { this.#edit(bytes => editVsdComment(bytes, this.id, index, changes), 'invalid-comment'); }
  deleteComment(index: number): void { this.#edit(bytes => deleteVsdComment(bytes, this.id, index), 'invalid-comment'); }
- get hyperlinks(): readonly VsdHyperlinkRow[] { requireVersion(this.#formats(), 6); const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.id, 0, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.id, 0, name), 'invalid-row-value'); }
  /** Draw a frame around shapes of the page, behind the others, as their container. */
- addContainer(shapeIds: readonly number[], options?: VsdNewContainer): VsdShape { return this.shape(this.#create(bytes=>addVsdContainer(bytes,this.id,shapeIds,options),'invalid-container')); }
+ addContainer(shapeIds: readonly number[], options?: VsdNewContainer): VsdShape { return this.shape(this.#create(bytes=>options?.masterId===undefined?addVsdContainer(bytes,this.id,shapeIds,options):addVsdMasterContainer(bytes,this.id,shapeIds,options.masterId,options),'invalid-container')); }
  get layers(): readonly VsdLayer[] { return this.#formats().layers(this.#read().sheetRecord); }
  setLayer(index: number, changes: VsdLayerChanges): void { this.#edit(bytes => editVsdLayer(bytes, this.id, index, changes), 'invalid-format-value'); }
  /** Add a visible, printable layer; returns its index. */
@@ -294,6 +297,8 @@ export class VsdMaster {
  /** Words that Visio's search finds, separated by commas. */
  get keywords(): string { return this.#view().text('keywords'); }
  set keywords(value: string) { this.#run(bytes=>setVsdMasterText(bytes,this.id,'keywords',value),'invalid-master-text'); }
+ /** Draw the icon of 32 by 32 points that a stencil shows. Visio then keeps it as it is. */
+ setIcon(colorAt: VsdIconColor): void { this.#run(bytes=>setVsdMasterIcon(bytes,this.id,colorAt),'invalid-master-icon'); }
  get shapes(): readonly VsdShape[] { return this.#shapes(this); }
  shape(id: number): VsdShape { const shape=this.shapes.find(item=>item.id===id); if(!shape)throw new VsdError('missing-shape'); return shape; }
  get topLevelShapeIds(): readonly number[] | undefined { const ids=this.#view().page.topLevelShapeIds; return ids&&Object.freeze([...ids]); }
@@ -313,12 +318,12 @@ export class VsdMaster {
 /** A master laid out as a page of a copy of the drawing. */
 interface VsdMasterView { readonly name: string | undefined; readonly page: VsdDrawingData['pages'][number]; readonly formats: VsdFormats; readonly sheets: VsdPageSheets; text(kind: 'prompt' | 'keywords'): string }
 
-const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-action-and-connection-point-rows','text-fields','formulas','masters']),limitations:Object.freeze(['Versions 5 and 6 are read only until `upgradeVsd` converts them; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits keep the final line feed, and edited blocks hold at most 8 MiB when decoded.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
+const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({read:Object.freeze(['v11-pages','validated-page-and-group-order','explicit-shape-transform','utf16-shape-text','move-to-line-to','stored-geometry-sections-and-arc-to','stored-ellipse-rows','stored-curve-rows','effective-line-fill-text-formats','page-names-and-layers','embedded-pictures','connections','user-property-action-and-connection-point-rows','v5-v6-drawings']),write:Object.freeze(['shape-text','literal-shape-transform','dependent-shape-transform','line-endpoints','geometry-row-values','line-fill-text-formats','layers','shapes','pages','geometry-rows','styles-and-fonts','pictures','connections','user-property-action-and-connection-point-rows','text-fields','formulas','masters']),limitations:Object.freeze(['Versions 2 to 6 are read only until `upgradeVsd` converts them; formulas are evaluated only when an edit changes a cell that they read.','Drawing order may be unresolved; flat shape arrays retain physical order and group coordinates stay local.','Text edits keep the final line feed, and edited blocks hold at most 8 MiB when decoded.','Connectors follow a moved shape only along routes that are known to equal those of Visio; other moves are refused.','Shared/overlapping VSD blocks cannot be edited; native evidence covers only declared fixture edits, not full Visio fidelity.'])});
 export class VsdDocument extends Ole2DocumentBase {
  #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit; readonly #sheets = new Map<number, VsdPageSheets>();
  #upgraded: Uint8Array | undefined; readonly #masters = new Map<number, VsdMaster>(); readonly #masterViews = new Map<number, VsdMasterView>(); readonly #masterHandles = new Map<number, Map<number, VsdShape>>();
  get kind(): 'vsd' {return 'vsd';}
- get version(): 5 | 6 | 11 {return this.#drawing.version;}
+ get version(): VsdVersion {return this.#drawing.version;}
  get pages(): readonly VsdPage[] {return this.#pages;}
  page(id: number): VsdPage {const page=this.#pages.find(item=>item.id===id);if(!page)throw new VsdError('missing-page');return page;}
  /** Ids of the foreground pages in the order in which Visio shows them; `pages` is in stored order. */
@@ -394,11 +399,11 @@ export class VsdDocument extends Ole2DocumentBase {
  #vba: VbaDocument | undefined;
  /** The macro project of the drawing. Its macros are text here and never run. */
  get vba(): VbaDocument {return this.#vba??=vsdVba({drawing:()=>this.#drawing,edit:change=>this.#run(change,'edit-failed')});}
- /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. It is the only change that versions 5 and 6 allow. */
- compact(): void {this.#edit(()=>compactVsdDrawing(this.getBytes()),'edit-failed',true);}
+ /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. It is the only change that versions 2 to 6 allow. */
+ compact(options?: VsdCompactOptions): void {this.#edit(()=>compactVsdDrawing(this.getBytes(),options),'edit-failed',true);}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
-  super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
+  super(validateVsdInput(input),isVsdBareStream); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
   this.#run=(prepare,reason)=>this.#edit(()=>prepare(this.getBytes()),reason);this.#syncHandles();
  }
  /** Match the handles to the drawing; pages and shapes that are still there keep theirs. */
@@ -423,7 +428,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
  #edit(prepare:()=>Uint8Array,invalidReason:string,anyVersion=false):void {
-  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
+  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,isMarkedNewVsdDrawing(this),()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');

@@ -17,7 +17,7 @@ import {
 import { formatVsdEscape, formatVsdPicture, vsdFieldPicture } from './vsd-formula-picture.js';
 import { VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import type { VsdFormulaNode, VsdSheetReference } from './vsd-formula-text.js';
-import { isUnknownVsdCurrency } from './vsd-formula-currency.js';
+import { isUnknownVsdCurrency, NO_CURRENCY, vsdCurrencyAmount } from './vsd-formula-currency.js';
 import { vsdFormulaSettings } from './vsd-formula-settings.js';
 import { VSD_OBJECT_SECTION, VSD_TEXT } from './vsd-formula.js';
 import type { VsdPath } from './vsd-path.js';
@@ -35,6 +35,7 @@ import {
 	UNIT_DRAWING,
 	UNIT_FEET_INCHES,
 	UNIT_INCH_FRACTION,
+	UNIT_MINUTES,
 	UNIT_NUMBER,
 	UNIT_PERCENT,
 	UNIT_RADIANS,
@@ -113,43 +114,51 @@ function mainUnit(a: VsdNumberValue, b: VsdNumberValue): number {
 	return a.unit;
 }
 const powerOf = (value: VsdNumberValue): number => (isPlain(value) ? 0 : value.power);
+/** A number with its unit, as it stands in the formula. */
+const isWritten = (node: VsdFormulaNode): boolean =>
+	node.kind === 'group' ? isWritten(node.operand) : node.kind === 'number' && node.value >= 0;
 const kindOf = (value: VsdNumberValue): string => VSD_UNITS.get(value.unit)?.kind ?? 'number';
 /** The number that is shown, without its unit. A pair of units counts in its smaller one here. */
 const shownSize = ({ unit, power }: VsdNumberValue): number =>
 	(VSD_UNITS.get(VSD_UNIT_PAIRS.get(unit)?.part ?? unit)?.size ?? 1) ** power;
 
 /** A product, quotient or root. A length or a volume made of acres is in the drawing's unit. */
-const raised = (value: number, unit: number, power: number): VsdNumberValue =>
-	vsdNumber(value, VSD_AREA_UNITS.has(unit) && power !== 2 && power !== 0 ? UNIT_DRAWING : unit, power);
+const raised = (value: number, unit: number, power: number): VsdNumberValue => {
+	if (power === 1 || power === 0) return vsdNumber(value, VSD_AREA_UNITS.has(unit) && power ? UNIT_DRAWING : unit, power);
+	const pair = VSD_UNIT_PAIRS.get(unit);
+	if (pair) return vsdNumber(value, pair.whole, power);
+	if (unit === UNIT_MINUTES) return vsdNumber(value, UNIT_DEGREES, power);
+	return vsdNumber(value, VSD_AREA_UNITS.has(unit) && power !== 2 ? UNIT_DRAWING : unit, power);
+};
 
-function arithmetic(operator: string, a: VsdNumberValue, b: VsdNumberValue): VsdNumberValue {
+/** `written` is set for a number over one with a unit that both stand in the formula, as in `5/8 in`. */
+function arithmetic(operator: string, a: VsdNumberValue, b: VsdNumberValue, written = false): VsdNumberValue {
 	const unit = mainUnit(a, b);
 	if (operator === '+' || operator === '-') {
 		const value = operator === '+' ? a.value + b.value : a.value - b.value;
 		if (a.unit === UNIT_DATE && b.unit === UNIT_DATE && operator === '-') return vsdNumber(value, UNIT_DAYS);
-		const date = kindOf(a) === 'duration' && b.unit === UNIT_DATE;
-		return raised(value, date ? UNIT_DATE : unit, isPlain(b) ? a.power : b.power);
+		if (b.unit === UNIT_DATE && b.power === 1 && operator === '+') return vsdNumber(value, UNIT_DATE);
+		const other = a.unit === unit ? b : a;
+		const main = a.unit === unit ? a : b;
+		// Two different powers, such as a length and an area, add up to a length.
+		const same = other.unit === UNIT_NUMBER || (!isPlain(other) && other.power === main.power);
+		if (same) return vsdNumber(value, unit, main.power);
+		return vsdNumber(value, VSD_AREA_UNITS.has(unit) ? UNIT_DRAWING : unit);
 	}
-	const pair = VSD_UNIT_PAIRS.get(a.unit);
-	if (operator === '*' && pair && !isPlain(b)) {
-		return vsdNumber(a.value * b.value, pair.whole, a.power + b.power);
-	}
-	if (operator === '*') return raised(a.value * b.value, unit, powerOf(a) + powerOf(b) || 1);
+	if (operator === '*') return raised(a.value * b.value, unit, isPlain(a) && isPlain(b) ? 1 : powerOf(a) + powerOf(b));
 	if (operator === '/') {
 		if (b.value === 0) throw new VsdFormulaFailure(VSD_FORMULA_ERRORS.divideByZero);
 		const value = a.value / b.value;
 		if (isPlain(b)) {
 			if (a.unit !== UNIT_NUMBER || b.unit === UNIT_NUMBER) return vsdNumber(value, a.unit, a.power);
-		} else if (!isPlain(a)) return raised(value, unit, a.power - b.power);
-		else if (b.unit === UNIT_DRAWING) return vsdNumber(value, unit, -b.power);
-		// A plain number over one with a unit is divided as shown and keeps the unit.
-		const area = VSD_AREA_UNITS.get(b.unit);
-		if (a.unit !== UNIT_NUMBER || (b.power !== 1 && !area)) {
-			return unsupported('unsupported-formula-unit');
-		}
-		const size = area ?? VSD_UNITS.get(b.unit)!.size;
-		if (area) return vsdNumber((a.value / (b.value / size)) * size, b.unit, b.power);
-		return vsdNumber((a.value / (b.value / size)) * size, b.unit);
+			if (!written) return vsdNumber(value, UNIT_PERCENT);
+		} else if (!isPlain(a)) {
+			return raised(value, a.unit === UNIT_DRAWING ? UNIT_DRAWING : unit, a.power - b.power);
+		} else if (a.unit === UNIT_PERCENT) return vsdNumber(value, UNIT_PERCENT);
+		else if (!written) return raised(value, unit, -b.power);
+		// `5/8 in` is a number of inches: divided as shown, it keeps the unit.
+		const size = VSD_AREA_UNITS.get(b.unit) ?? VSD_UNITS.get(b.unit)!.size ** b.power;
+		return vsdNumber((a.value / (b.value / size)) * size, b.unit, b.power);
 	}
 	return power(a, b);
 }
@@ -165,8 +174,6 @@ function power(a: VsdNumberValue, b: VsdNumberValue): VsdNumberValue {
 	}
 	const value = a.value ** exponent;
 	if (isPlain(a)) return vsdNumber(value, a.unit);
-	const pair = VSD_UNIT_PAIRS.get(a.unit);
-	if (pair) return vsdNumber(value, pair.whole, Math.round(next));
 	return raised(value, a.unit, Math.round(next));
 }
 
@@ -196,6 +203,11 @@ function word(value: number): number {
 	return Math.abs(whole) > 0x7fffffff ? 0 : whole & 0xffff;
 }
 
+const money = (value: number, code: string): VsdFormulaValue => ({
+	kind: 'currency',
+	value: vsdCurrencyAmount(value) ?? unsupported('unsupported-formula-number'),
+	code,
+});
 const angle = (value: number): VsdNumberValue => vsdNumber(value, UNIT_ANGLE);
 const plain = (value: number): VsdNumberValue => vsdNumber(value);
 const fail = (code: number): never => {
@@ -215,10 +227,20 @@ function roundShown(value: VsdNumberValue, round: (shown: number) => number): Vs
 		// Every pair has twelve of the smaller unit.
 		return kept(value, Math.sign(amount) * count * whole + round((ratio - count) * 12) * part);
 	}
+	if (value.unit === UNIT_MINUTES && value.power === 1) return roundMinutes(amount, round);
+	// Visio takes the rounded areas and volumes for lengths.
 	const area = VSD_AREA_UNITS.get(value.unit);
-	if (area) return kept(value, round(amount / area) * Math.sqrt(area));
-	const size = shownSize(value);
-	return kept(value, round(amount / size) * size);
+	return kept(value, round(amount / (area ?? shownSize(value))) * VSD_UNITS.get(value.unit)!.size);
+}
+
+/** An angle in degrees, minutes and seconds is rounded in its seconds. */
+function roundMinutes(value: number, round: (shown: number) => number): VsdNumberValue {
+	const { size } = VSD_UNITS.get(UNIT_MINUTES)!;
+	// Visio adds the minutes to the degrees even below zero.
+	const degrees = Math.trunc(value / size);
+	const rest = Math.abs(value / size - degrees) * 60;
+	const minutes = Math.trunc(rest);
+	return vsdNumber((degrees + (minutes * 60 + round((rest - minutes) * 60)) / 3600) * size, UNIT_MINUTES);
 }
 /** Numbers without a unit keep none; true, false, colours and money become numbers. */
 const kept = (from: VsdNumberValue, value: number): VsdNumberValue => vsdNumber(value, from.unit, from.power);
@@ -253,6 +275,14 @@ function dateOf(value: VsdFormulaValue): number {
 		return parsed ?? failValue();
 	}
 	return numberOf(value).value;
+}
+
+/** Whether a whole number is one that Visio counts with, which it shows without decimals, or the result of
+ * a calculation. Undefined where that is not known. */
+function isCount(node: VsdFormulaNode): boolean | undefined {
+	if (node.kind === 'group') return isCount(node.operand);
+	if (node.kind === 'number') return node.value >= 0 && node.value <= 0xffff;
+	return node.kind === 'binary' ? false : undefined;
 }
 
 type Call = (evaluator: Evaluator, items: readonly VsdFormulaNode[]) => VsdFormulaValue;
@@ -327,6 +357,9 @@ function choose(evaluator: Evaluator, items: readonly VsdFormulaNode[], most: bo
 
 const lengthOf = ({ x, y }: Extract<VsdFormulaValue, { kind: 'point' }>): VsdNumberValue =>
 	vsdNumber(Math.sqrt(x.value ** 2 + y.value ** 2), UNIT_DRAWING);
+/** The length of a point, or the number of anything else. */
+const sizeOf = (value: VsdFormulaValue): VsdNumberValue =>
+	value.kind === 'point' ? lengthOf(value) : numberOf(value);
 const whole = (value: VsdNumberValue, round: (value: number) => number): VsdNumberValue =>
 	roundShown(value, (shown) => {
 		const near = Math.round(shown);
@@ -385,7 +418,6 @@ const onPath =
 			if (number && path.segmentLength(number) === undefined) return fail(VSD_FORMULA_ERRORS.reference);
 			values[segment] = number;
 		}
-		if (path.bent && !counts) return unsupported();
 		if (path.endless && !counts) return fail(VSD_FORMULA_ERRORS.notAvailable);
 		return run(path, values);
 	};
@@ -402,7 +434,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	ABS: numeric((a) => kept(a!, Math.abs(a!.value))),
 	ACOS: unary((a) => (Math.abs(a) > 1 ? fail(VSD_FORMULA_ERRORS.number) : Math.acos(a)), UNIT_ANGLE),
 	ANG360: numeric((a) => vsdNumber(fullTurn(a!.value), kindOf(a!) === 'angle' ? a!.unit : UNIT_ANGLE)),
-	ANGLEALONGPATH: onPath((path, [travel, segment]) => angle(path.angle(travel ?? 0, segment)), 1),
+	ANGLEALONGPATH: onPath((path, [travel, segment]) => angle(path.angle(travel ?? 0, segment) ?? unsupported('unsupported-formula-path')), 1),
 	ANGLETOLOC: (evaluator, items) => evaluator.moveAngle(items, true),
 	ANGLETOPAR: (evaluator, items) => evaluator.moveAngle(items, false),
 	ARG: (evaluator, items) => (items[1] ? evaluator.run(items[1]) : plain(0)),
@@ -464,9 +496,10 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		// Without a code the currency is that of the computer.
 		const own = vsdFormulaSettings().locale?.currency?.code;
 		const code = named ? textOfValue(named).toUpperCase() : (own ?? unsupported('locale-dependent-formula'));
+		// The currency of whatever system shows the drawing.
+		if (code === 'SYS') return unsupported('locale-dependent-formula');
 		if (isUnknownVsdCurrency(code)) return failValue();
-		const value = Math.round(numberOf(amount!).value * 10_000 * (1 + Number.EPSILON)) / 10_000;
-		return { kind: 'currency', value, code };
+		return money(numberOf(amount!).value, code);
 	},
 	DATE: numeric((y, m, d) => {
 		const year = fullYear(Math.trunc(y!.value));
@@ -503,7 +536,13 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	FLOOR: (evaluator, items) => evaluator.step(items, false),
 	FORMAT: (evaluator, items) => {
 		const [value, picture] = evaluator.values(items);
-		return vsdText(formatVsdValue(value!, textOfValue(picture!)));
+		const shape = textOfValue(picture!);
+		if (value!.kind === 'number' && value.unit === UNIT_NUMBER && /^@[+-]?$/.test(shape) && Number.isInteger(value.value)) {
+			const whole = isCount(items[0]!);
+			if (whole === undefined) return unsupported('unsupported-formula-picture');
+			if (whole) return vsdText(`${value.value}`);
+		}
+		return vsdText(formatVsdValue(value!, shape));
 	},
 	FORMATEX: (evaluator, items) => {
 		const values = items.map((item) => (item.kind === 'missing' ? vsdText('') : evaluator.run(item)));
@@ -605,7 +644,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	NA: () => fail(VSD_FORMULA_ERRORS.notAvailable),
 	NAME: fact(({ name }) => name),
 	NEARESTPOINTONPATH: onPath((path, [x = 0, y = 0]) =>
-		plain(path.nearest({ x, y }))),
+		plain((path.nearest({ x, y }) ?? (path.nearest({ x, y }) === null ? fail(VSD_FORMULA_ERRORS.notAvailable) : unsupported('unsupported-formula-path'))))),
 	NOT: (evaluator, items) => vsdBoolean(!truthOf(evaluator.run(items[0]!))),
 	NOW: (evaluator) => vsdNumber(evaluator.context.now?.() ?? unsupported(), UNIT_DATE),
 	PAGECOUNT: fact(({ pageCount }) => pageCount),
@@ -626,7 +665,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	PNTX: (evaluator, items) => evaluator.coordinate(items[0]!, 'x'),
 	PNTY: (evaluator, items) => evaluator.coordinate(items[0]!, 'y'),
 	POINTALONGPATH: onPath((path, [travel, offset, segment]) => {
-		const { x, y } = path.point(travel ?? 0, offset, segment);
+		const { x, y } = path.point(travel ?? 0, offset, segment) ?? unsupported('unsupported-formula-path');
 		return { kind: 'point', x: vsdNumber(x, UNIT_DRAWING), y: vsdNumber(y, UNIT_DRAWING) };
 	}, 2),
 	POW: numeric((a, b) => power(a!, b!)),
@@ -668,7 +707,10 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		const text = textOfValue(values[0]!);
 		return vsdText(count < 0 ? text : text.slice(Math.max(0, text.length - count)));
 	},
-	ROUND: numeric((a, digits) => rounded(a!, digits!, (value) => Math.floor(value + 0.5))),
+	ROUND: (evaluator, items) => {
+		const [value, digits] = evaluator.values(items);
+		return rounded(sizeOf(value!), numberOf(digits!), (amount) => Math.floor(amount + 0.5));
+	},
 	SAT: (evaluator, items) => plain(hslOf(evaluator.color(items[0]!))[1]),
 	SATDIFF: (evaluator, items) => evaluator.colorDifference(items, 1),
 	SECOND: datePart('second'),
@@ -706,7 +748,11 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	SIGN: numeric((a, tolerance) => {
 		const near = tolerance?.value ?? TOLERANCE;
 		const value = Math.abs(a!.value) <= near ? 0 : Math.sign(a!.value);
-		return vsdNumber(value, tolerance ? mainUnit(a!, tolerance) : a!.unit);
+		// The sign of an area has no power, which Visio cannot compare with a length.
+		const like = !tolerance || isPlain(tolerance) || tolerance.power === a!.power;
+		if (!like && VSD_AREA_UNITS.has(a!.unit)) return failValue();
+		const unit = tolerance && a!.unit === UNIT_NUMBER ? tolerance.unit : a!.unit;
+		return vsdNumber(value, unit, like ? a!.power : 1);
 	}),
 	SIN: unary(Math.sin),
 	SINH: unary(Math.sinh),
@@ -750,7 +796,10 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	TITLE: property('title'),
 	TONE: (evaluator, items) => evaluator.shift(items, -1, 0),
 	TRIM: textual(([text]) => vsdText(text!.trim().replace(/ +/g, ' '))),
-	TRUNC: numeric((a, digits) => rounded(a!, digits!, Math.trunc)),
+	TRUNC: (evaluator, items) => {
+		const [value, digits] = evaluator.values(items);
+		return rounded(sizeOf(value!), numberOf(digits!), Math.trunc);
+	},
 	TYPE: fact(({ type }) => type),
 	TYPEDESC: fact(({ typeName }) => typeName),
 	UNICHAR: numeric((a) => {
@@ -798,6 +847,9 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 	const numbered = /^esc\((\d+)\)$/.exec(picture);
 	if (value.kind === 'text') {
 		if (numbered) return value.value;
+		// A text that is a number is written as one.
+		const number = /[0#]/.test(picture.replace(/"[^"]*"/g, '')) ? parseVsdNumberText(value.value) : undefined;
+		if (number) return formatVsdValue(number, picture);
 		let output = '';
 		for (const [part, quoted, mark] of picture.matchAll(/"([^"]*)"|@([+-]?)|./g)) {
 			if (quoted !== undefined) output += quoted;
@@ -808,8 +860,15 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 		return output;
 	}
 	const { locale } = vsdFormulaSettings();
+	if ((value.kind === 'boolean' || value.kind === 'color') && /^@[+-]?$/.test(picture)) {
+		return formatVsdValue(vsdText(textOfValue(value)), picture);
+	}
+	if (value.kind === 'point' && /^@[+-]?$/.test(picture)) {
+		const text = `PNT(${formatVsdValue(value.x, '@')},${formatVsdValue(value.y, '@')})`;
+		return picture === '@+' ? text.toUpperCase() : picture === '@-' ? text.toLowerCase() : text;
+	}
 	const amount = numberOf(value);
-	const kind = kindOf(amount);
+	const kind = amount.power === 1 ? kindOf(amount) : '';
 	let output: string | undefined;
 	if ((kind === 'date' || value.kind === 'currency') && (numbered || /^@[+-]?$/.test(picture))) {
 		if (!locale) return unsupported('unsupported-formula-picture');
@@ -820,14 +879,23 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 		// The unit of an amount is its currency; a dollar sign in the picture is left out.
 		const own = locale?.currency;
 		if (/[uU]/.test(picture) && !own) return unsupported('locale-dependent-formula');
-		const unit = own && value.code === own.code ? own.symbol : value.code;
-		picture = picture.replace(/"[^"]*"|\$|[uU]/g, (part) =>
-			part === '$' ? '' : part[0] === '"' ? part : `"${part === 'u' ? unit.toLowerCase() : unit.toUpperCase()}"`);
+		let units = 0;
+		picture = picture.replace(/"[^"]*"|\$|u+|U+/g, (part) => {
+			if (part[0] === '"') return part;
+			if (part === '$') return '';
+			if (units++) return '';
+			// `uu` writes the full name of the currency.
+			if (part.length !== 1 && part.length !== 3) return unsupported('unsupported-formula-picture');
+			const unit = own && value.code === own.code && part.length === 1 ? own.symbol : value.code;
+			return `"${part[0] === 'u' ? unit.toLowerCase() : unit.toUpperCase()}"`;
+		});
 	}
 	if (kind === 'date' || (!numbered && /^[dMyhHmsCcT]/.test(picture))) {
 		if (amount.value < 0) return failValue();
-		output = formatDate(amount.value, picture, locale);
-	} else if (kind === 'duration') output = formatDuration(amount.value, picture);
+		output = kind === 'date' && /^(?:"[^"]*"| )*(?:[#0][#0,]*(?:\.[#0]+)?|0\/\d+)-?(?: |u+|U+)*$/.test(picture)
+			? formatVsdPicture(amount, picture)
+			: formatDate(amount.value, picture, locale);
+	} else if (kind === 'duration') output = formatDuration(amount.value, picture) ?? formatVsdPicture(amount, picture);
 	else if (numbered) output = formatVsdEscape(amount, Number(numbered[1]));
 	else output = formatVsdPicture(amount, picture);
 	return output ?? unsupported('unsupported-formula-picture');
@@ -880,20 +948,44 @@ class Evaluator {
 		return call ? call(this, items) : unsupported();
 	}
 
+	/** Whether a value comes from constants and operators alone. Functions and cells give other numbers. */
+	#written(node: VsdFormulaNode): boolean {
+		switch (node.kind) {
+			case 'number':
+			case 'boolean':
+				return true;
+			case 'group':
+			case 'negate':
+				return this.#written(node.operand);
+			case 'binary':
+				return node.operator !== '&' && this.#written(node.left) && this.#written(node.right);
+			case 'call':
+				if (node.name === 'IF') return this.#written(node.arguments[truthOf(this.run(node.arguments[0]!)) ? 1 : 2]!);
+				return (node.name === 'AND' || node.name === 'OR') && node.arguments.every((item) => this.#written(item));
+			default:
+				return false;
+		}
+	}
+
 	#binary({ operator, left, right }: Extract<VsdFormulaNode, { kind: 'binary' }>): VsdFormulaValue {
 		const [a, b] = this.values([left, right]) as [VsdFormulaValue, VsdFormulaValue];
 		if (operator === '&') return vsdText(textOfValue(a) + textOfValue(b));
 		if (/[<=>]/.test(operator)) return vsdBoolean(compare(operator, a, b));
 		if ((a.kind === 'currency' || b.kind === 'currency') && operator !== '^') {
-			const codes = [a, b].flatMap((value) => (value.kind === 'currency' ? [value.code] : []));
-			if (codes.length > 1 && codes[0] !== codes[1]) return failValue();
-			const { value } = arithmetic(operator, vsdNumber(numberOf(a).value), vsdNumber(numberOf(b).value));
-			if (codes.length > 1 && (operator === '*' || operator === '/')) return plain(value);
-			return { kind: 'currency', value: Math.round(value * 10_000) / 10_000, code: codes[0]! };
+			// An amount without a currency takes that of the other one.
+			const codes = new Set([a, b].flatMap((value) => (value.kind === 'currency' && value.code !== NO_CURRENCY ? [value.code] : [])));
+			if (codes.size > 1) return failValue();
+			if (operator === '/' && b.kind === 'point') return fail(VSD_FORMULA_ERRORS.divideByZero);
+			// Both sides are made into money first.
+			const part = (item: VsdFormulaValue): VsdNumberValue =>
+				vsdNumber(vsdCurrencyAmount(numberOf(item).value) ?? unsupported('unsupported-formula-number'));
+			const { value } = arithmetic(operator, part(a), part(b));
+			const [code = NO_CURRENCY] = codes;
+			const share = operator === '/' && a.kind === 'currency' && b.kind === 'currency' && a.code === b.code;
+			return money(value, share ? NO_CURRENCY : code);
 		}
-		const magnitude = (value: VsdFormulaValue): VsdNumberValue =>
-			value.kind === 'point' && operator !== '^' ? lengthOf(value) : numberOf(value);
-		return arithmetic(operator, magnitude(a), magnitude(b));
+		const written = operator === '/' && isWritten(right) && this.#written(left);
+		return arithmetic(operator, sizeOf(a), sizeOf(b), written);
 	}
 
 	/** Size of a sheet's text in lines that are as long as the second argument allows. */
@@ -929,15 +1021,13 @@ class Evaluator {
 
 	whole(items: readonly VsdFormulaNode[], round: (value: number) => number): VsdFormulaValue {
 		const value = this.run(items[0]!);
-		return whole(value.kind === 'point' ? lengthOf(value) : numberOf(value), round);
+		return whole(sizeOf(value), round);
 	}
 
 	step(items: readonly VsdFormulaNode[], up: boolean): VsdFormulaValue {
 		const values = this.values(items);
 		if (values[1]?.kind === 'point') return failValue();
-		const [value, step] = values.map((item) =>
-			item.kind === 'point' ? lengthOf(item) : numberOf(item),
-		);
+		const [value, step] = values.map(sizeOf);
 		return multiple(value!, step, up);
 	}
 

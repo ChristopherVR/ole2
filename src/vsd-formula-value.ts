@@ -2,7 +2,7 @@
 import { vsdCurrencyText } from './vsd-formula-currency.js';
 import { systemDate } from './vsd-formula-date.js';
 import { vsdFormulaSettings } from './vsd-formula-settings.js';
-import { splitVsdPair, VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
+import { splitVsdAngle, splitVsdPair, VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import { formatVsdNumber } from './vsd-formula-text.js';
 import { VsdError } from './vsd-reader.js';
 
@@ -52,6 +52,8 @@ export const UNIT_FEET = 0x42;
 export const UNIT_FEET_INCHES = 0x43;
 export const UNIT_ANGLE = 0x50;
 export const UNIT_DEGREES = 0x51;
+/** Degrees, minutes and seconds. */
+export const UNIT_MINUTES = 0x52;
 export const UNIT_RADIANS = 0x53;
 
 export const vsdNumber = (value: number, unit = UNIT_NUMBER, power = 1): VsdNumberValue => ({
@@ -214,18 +216,26 @@ export function textOfValue(value: VsdFormulaValue): string {
 	if (!info) return unsupported('unsupported-formula-unit');
 	// Dates are written the way the computer is set up to show them.
 	if (unit === UNIT_DATE) {
+		if (power !== 1) return formatVsdNumber(amount, 'E');
 		if (amount < 0) return formatVsdNumber(amount, 'E');
 		const { locale } = vsdFormulaSettings();
 		return (locale && systemDate(amount, locale)) ?? unsupported('locale-dependent-formula');
 	}
-	if (unit === 0x52) return unsupported('unsupported-formula-unit');
 	const area = VSD_AREA_UNITS.get(unit);
 	if (area) {
 		if (power !== 2) return unsupported('unsupported-formula-unit');
 		return `${formatVsdNumber(amount / area, 'E')}${unit === 0x24 ? 'ACRES' : 'HA.'}`;
 	}
 	if (power !== 1) {
-		return `${formatVsdNumber(amount / info.size ** power, 'E')}${info.name.toUpperCase()}.^${power}`;
+		const shown = formatVsdNumber(amount / info.size ** power, 'E');
+		// Squares of inches and feet are spelled out, other powers are not.
+		const mark = /["']/.test(SHORT_SUFFIXES[unit] ?? '') && power === 2 ? undefined : SHORT_SUFFIXES[unit];
+		return `${shown}${mark ?? `${info.name.toUpperCase()}.`}^${power}`;
+	}
+	if (unit === UNIT_MINUTES) {
+		const { sign, degrees, minutes, seconds } = splitVsdAngle(amount);
+		const rest = formatVsdNumber(seconds);
+		return `${sign}${degrees}°${minutes || rest !== '0' ? `${minutes}'` : ''}${rest === '0' ? '' : `${rest}"`}`;
 	}
 	if (unit === UNIT_FEET_INCHES) {
 		const { sign, whole, part } = splitVsdPair(amount, unit);

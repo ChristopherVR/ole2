@@ -3,10 +3,12 @@ import {withoutOldCopy} from './legacy-excel-both-versions.js';
 import { Ole2DocumentError, Ole2PasswordError } from './ole2-document-base.js';
 import { openOfficeDocument } from './office-encryption.js';
 import { isBareOldWorkbook } from './legacy-excel-old-records.js';
+import { isVsdBareStream } from './vsd-reader.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { repairIrregularCompoundFile } from './ole2-stream-resize.js';
 import { CfbDocument } from './cfb-document.js';
 import type { Ole2Document, Ole2DocumentsByKind, Ole2Format, Ole2Input, Ole2OpenOptions, Ole2PasswordOptions } from './ole2-document.js';
+import type { VsdDocument } from './vsd-document.js';
 import type { XlsDocument } from './xls-document.js';
 
 type Office = Exclude<Ole2Format,'cfb'>;
@@ -48,6 +50,7 @@ export function openOle2(input:Ole2Input,options:Ole2OpenOptions&{readonly expec
 export function openOle2(input:Ole2Input,options:Ole2OpenOptions&{readonly expect?:Ole2Format}|undefined,models:Partial<Ole2Models>):Ole2Document {
  const bytes=bytesOf(input);
  if(options?.expect!=='cfb'&&isBareOldWorkbook(bytes))return openOldWorkbook(bytes,options,models);
+ if(options?.expect!=='cfb'&&isVsdBareStream(bytes))return openBareDrawing(bytes,options?.expect,models);
  if(!options?.repair)return openDocument(bytes,options,models);
  // The reader reports what is wrong with a file that is no compound file at all.
  const container=new CfbDocument(bytes);
@@ -99,4 +102,10 @@ function openOldWorkbook(bytes:Uint8Array,options:Expected|undefined,models:Part
   if(error instanceof Ole2PasswordError)throw error;
   throw new Ole2DocumentError('unsupported-model',`Cannot decode xls model: ${error instanceof Error?error.message:String(error)}`);
  }
+}
+/** The same holds for drawings of Visio 2. */
+function openBareDrawing(bytes:Uint8Array,expect:Ole2Format|undefined,models:Partial<Ole2Models>):VsdDocument {
+ if(expect!==undefined&&expect!=='vsd')throw new Ole2DocumentError('format-mismatch',`Expected ${expect}; detected vsd.`);
+ try {return modelOf(models,'vsd')(bytes);}
+ catch(error) {throw new Ole2DocumentError('unsupported-model',`Cannot decode vsd model: ${error instanceof Error?error.message:String(error)}`);}
 }

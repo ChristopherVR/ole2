@@ -166,6 +166,8 @@ export interface VsdDrawingSettings {
 	/** Windows in place of the one that shows the first page, and the size of the program's window. */
 	readonly windows?: readonly VsdNewWindow[];
 	readonly frame?: Uint8Array;
+	/** Texts of headers and footers, and their margins and font. */
+	readonly headings?: readonly Uint8Array[];
 	/** Data that programs keep in the drawing. */
 	readonly solution?: Uint8Array;
 }
@@ -209,7 +211,8 @@ function drawingTree(content: VsdDrawingContent): Node {
 	const parallel = (type: number, entries: readonly (readonly [number, Node])[]): Node => table(type, 0x50, 0x14, sparse(entries));
 	/** Pages or masters with their names and the two tables beside them, which take the first free places. */
 	const collection = (items: readonly VsdNewPart[], nodes: readonly (readonly [number, Node])[]): (Node | undefined)[] => {
-		const names = items.flatMap(({ name }) => name ?? []);
+		// Visio looks a name up by halving the list.
+		const names = items.flatMap(({ name }) => name ?? []).sort((a, b) => a.owner - b.owner);
 		const children = sparse(nodes);
 		const place = (node: Node): void => {
 			for (let i = 0; ; i++) if (!children[i] && !(i === 0 && items === pages)) return void (children[i] = node);
@@ -220,7 +223,7 @@ function drawingTree(content: VsdDrawingContent): Node {
 		return Array.from(children);
 	};
 	const windowHead = new Uint8Array(0x24);
-	const { printer, events, solution, frame = Uint8Array.of(0, 4, 0, 3), windows } = content.settings ?? {};
+	const { printer, events, headings, solution, frame = Uint8Array.of(0, 4, 0, 3), windows } = content.settings ?? {};
 	const shown = windows ?? [{ index: 0, data: drawingWindow(...view) }];
 	windowHead.set(frame, 8);
 	const slots: (Node | undefined)[] = [];
@@ -263,6 +266,7 @@ function drawingTree(content: VsdDrawingContent): Node {
 		slots[17] = table(0x2e, 0x50, 0x18, sparse(events.map(({ index, data }) => [index, leaf(0x2f, 0x43, data)])), indexes, eventHead);
 	}
 	if (solution) slots[20] = leaf(0xd1, 0x42, solution);
+	if (headings) slots[24] = table(0xcb, 0x50, 0x18, headings.map((data, i) => leaf(0xcc + i, i ? 0x43 : 0x41, data)), headings.map((_, i) => i));
 	slots[25] = table(0x32, 0x50, 0x18, strings.map(string), strings.map((_, i) => i));
 	const head = rootHead(defaults, order.length, pages.length - order.length);
 	head.set(u32(view[2]), ACTIVE_PAGE);

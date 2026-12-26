@@ -12,6 +12,10 @@ import { readVsdCurveRow, VSD_CURVE_ROWS, type VsdCurvePoint, type VsdNurbsPoint
 export class VsdError extends Error {
  constructor(readonly reason: string) { super(`Unsupported or invalid VSD: ${reason}`); this.name = 'VsdError'; }
 }
+/** The content of a compressed block, which can be damaged or larger than allowed. */
+export function decompressVsdBlock(input: Uint8Array, limit: number): Uint8Array {
+ try { return decodeVsdBlock(input, limit); } catch { throw new VsdError('compressed-block'); }
+}
 export interface VsdTransform { pinX: number; pinY: number; width: number; height: number; localPinX: number; localPinY: number; angle: number; flipX: boolean; flipY: boolean }
 /** Ends of a one-dimensional shape such as a line or connector, in parent coordinates. */
 export interface VsdEndpoints { beginX: number; beginY: number; endX: number; endY: number }
@@ -37,7 +41,9 @@ export interface VsdPageData { topLevelShapeIds?: readonly number[]; shapeOrderI
 /** A master drawing; `issue` reports content that could not be decoded. */
 export interface VsdMasterData extends VsdPageData { issue?: string }
 export interface VsdBlock { offset: number; length: number; format: number; type: number; bytes: Uint8Array; parent?: VsdBlock; pointerOffset: number; /** Position in the pointer table that names this block. */ index: number }
-export interface VsdDrawingData { stream: Uint8Array; streamPath: string[]; version: 5 | 6 | 11; pages: VsdPageData[]; masters: VsdMasterData[]; blocks: VsdBlock[]; writable: boolean }
+/** Version of the binary format: 2 to 5 are those of Visio 2 to 5, 6 of Visio 2000 and 2002, and 11 of 2003 to 2010. */
+export type VsdVersion = 2 | 3 | 4 | 5 | 6 | 11;
+export interface VsdDrawingData { stream: Uint8Array; streamPath: string[]; version: VsdVersion; pages: VsdPageData[]; masters: VsdMasterData[]; blocks: VsdBlock[]; writable: boolean }
 const ROOT_BLOCK = 0x14;
 /** Kinds of blocks that hold pointers even when their format does not say so: embedded objects, lists
  * of shape records, lists of used strings, and two whose content is not known. */
@@ -68,17 +74,23 @@ function numeric(bytes: Uint8Array, offset: number): number {
  bounded(bytes, offset, 8); const value = view(bytes).getFloat64(offset, true);
  if (!Number.isFinite(value)) throw new VsdError('non-finite-geometry'); return value;
 }
-/** Versions 5 and 6 are read only, so whatever edits a drawing leaves them out. */
+const isLegacyVersion = (version: number): version is Exclude<VsdVersion, 11> => version >= 2 && version <= 6;
+/** Whether bytes start as the drawing stream does. */
+const isDrawing = (stream: Uint8Array): boolean => new TextDecoder().decode(stream.subarray(0, 20)) === 'Visio (TM) Drawing\r\n';
+/** Whether a file is the drawing stream itself: up to version 2 nothing stands around it. */
+export const isVsdBareStream = (file: Uint8Array): boolean => isDrawing(file) && file.length > 27 && view(file).getUint16(26, true) <= 2;
+/** Versions 2 to 6 are read only, so whatever edits a drawing leaves them out. */
 export function readVsdDrawing(input: Uint8Array, legacy = false): VsdDrawingData {
  validateVsdInput(input);
- for (const name of ['EncryptedPackage', 'EncryptionInfo']) if (readCompoundFileStream(input, [name])) throw new VsdError('encrypted-container');
- const streamPath = ['VisioDocument'], candidateStream = readCompoundFileStream(input, streamPath);
+ const bare = isVsdBareStream(input);
+ if (!bare) for (const name of ['EncryptedPackage', 'EncryptionInfo']) if (readCompoundFileStream(input, [name])) throw new VsdError('encrypted-container');
+ const streamPath = ['VisioDocument'], candidateStream = bare ? input : readCompoundFileStream(input, streamPath);
  if (!candidateStream || candidateStream.length < 54 || candidateStream.length > MAX_BYTES) throw new VsdError('missing-or-oversized-visio-stream');
  let stream = candidateStream;
- if (new TextDecoder().decode(stream.subarray(0, 20)) !== 'Visio (TM) Drawing\r\n') throw new VsdError('signature');
+ if (!isDrawing(stream)) throw new VsdError('signature');
  let header = view(stream); const version = header.getUint16(26, true);
- if (version !== 11 && !(legacy && (version === 5 || version === 6))) throw new VsdError(`version-${version}`);
- if (version !== 11) { if (header.getUint32(28, true) > stream.length) throw new VsdError('document-size'); stream = convertVsdLegacyStream(stream, version, summaryCodePage(input)); header = view(stream); }
+ if (version !== 11 && !(legacy && isLegacyVersion(version))) throw new VsdError(`version-${version}`);
+ if (version !== 11) { if (header.getUint32(28, true) > stream.length) throw new VsdError('document-size'); stream = convertVsdLegacyStream(stream, version, bare ? undefined : summaryCodePage(input)); header = view(stream); }
  const size = header.getUint32(28, true);
  if (size < 54 || size > stream.length) throw new VsdError('document-size');
  const data: VsdDrawingData = { stream, streamPath, version, pages: [], masters: [], blocks: [], writable: version === 11 };
@@ -100,7 +112,7 @@ export function readVsdDrawing(input: Uint8Array, legacy = false): VsdDrawingDat
   if (active.has(offset)) throw new VsdError('pointer-cycle');
   if (seen.has(offset)) { data.writable = false; return; } seen.add(offset); active.add(offset);
   const compressed = (format & 2) !== 0, shift = compressed ? 4 : 0;
-  const bytes = compressed ? decodeVsdBlock(stream.subarray(offset, offset + length), decodedBudget) : stream.slice(offset, offset + length);
+  const bytes = compressed ? decompressVsdBlock(stream.subarray(offset, offset + length), decodedBudget) : stream.slice(offset, offset + length);
   decodedBudget -= bytes.length; if (decodedBudget < 0) throw new VsdError('decoded-budget');
   const block: VsdBlock = { offset, length, format, type, bytes, parent, pointerOffset, index: id }; data.blocks.push(block);
   if (type === 0x15) { page = { id, background: !(format & 1), shapes: [] }; data.pages.push(page); shape = undefined; }
