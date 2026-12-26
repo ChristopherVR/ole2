@@ -8,6 +8,7 @@
 import { VbaDocument } from './vba-document.js';
 import { VbaError } from './vba-limits.js';
 import { VBA_DOCUMENT_BASES } from './vba-project-create.js';
+import type { VbaProject } from './vba-model.js';
 import { readVbaProject } from './vba-project-read.js';
 import { writeVbaProject } from './vba-project-write.js';
 import { VsdEdit, vsdBlockData } from './vsd-edit.js';
@@ -30,13 +31,21 @@ const projectBlock = (drawing: VsdDrawingData): VsdBlock | undefined => drawing.
 function readParts(drawing: VsdDrawingData, table: VsdBlock): Uint8Array {
 	const parts = drawing.blocks.filter(({ parent, type }) => parent === table && type === PART).sort((a, b) => a.index - b.index);
 	const { bytes } = table;
-	const size = bytes.length >= TABLE_HEAD ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8, true) : 0;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	// Version 5 does not store the size; its last part is filled up.
+	const size = drawing.version === 5 ? parts.length * PART_SIZE : bytes.length >= TABLE_HEAD ? view.getUint32(8, true) : 0;
 	if (parts.length > MAX_PARTS || parts.some(({ index }, at) => index !== at) || size > parts.reduce((sum, part) => sum + vsdBlockData(part).length, 0)) {
 		throw new VbaError('malformed-storage', 'The parts of the macro project do not fit together');
 	}
 	const file = new Uint8Array(parts.length * PART_SIZE);
 	parts.forEach((part, at) => file.set(vsdBlockData(part).subarray(0, PART_SIZE), at * PART_SIZE));
 	return file.slice(0, size);
+}
+
+/** The macro project of a drawing of any version, if it has one. */
+export function readVsdProject(drawing: VsdDrawingData): VbaProject | undefined {
+	const table = projectBlock(drawing);
+	return table && drawing.blocks.some(({ parent }) => parent === table) ? readVbaProject(readParts(drawing, table)) : undefined;
 }
 
 /** An empty table for the parts; its counts and pointers are filled in when they are added. */
@@ -81,15 +90,11 @@ export interface VsdVbaHost {
 }
 
 export function vsdVba(host: VsdVbaHost): VbaDocument {
-	const block = (): VsdBlock | undefined => projectBlock(host.drawing());
 	return new VbaDocument({
 		host: 'visio',
 		renames: true,
-		exists: () => block() !== undefined,
-		read: () => {
-			const table = block();
-			return table && readVbaProject(readParts(host.drawing(), table));
-		},
+		exists: () => projectBlock(host.drawing()) !== undefined,
+		read: () => readVsdProject(host.drawing()),
 		parts: (project) => {
 			const module = project?.modules.find(({ kind }) => kind === 'document')?.name;
 			return [{ owner: { kind: 'document' }, base: VBA_DOCUMENT_BASES.visioDocument, stem: 'ThisDocument', expected: true, ...(module === undefined ? {} : { module }) }];
