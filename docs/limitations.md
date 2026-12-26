@@ -19,7 +19,8 @@ For the per-format coverage table and the validation behind it, see [Format cove
 - The models of DOC, XLS, PPT, VSD and PUB work in memory. Only the container functions of `openCompoundFile` and `buildCompoundFileParts` take files and streams of any size.
 - An edit through `openCompoundFile` goes straight to the file. A refused edit or a source that fails leaves the old content; a power failure while the allocation tables are being written can damage the file.
 - Document properties: a damaged property stream is refused unless you pass `allowDamaged: true`, which reads what is left of it, or `dropDamaged: true`, which edits it and leaves out what cannot be read. See [Document properties](./document-properties.md).
-- Encrypted Office files, DOCX, XLSX and PPTX included, open and save with the password you supply. Files protected with a certificate or with rights management (IRM), and packages with extensible encryption, are refused: their keys come from a certificate or a server. Byte-level functions need `decryptOfficeDocument` first. See [Password-protected files](./password-protection.md).
+- Encrypted Office files, DOCX, XLSX and PPTX included, open and save with the password you supply. Byte-level functions need `decryptOfficeDocument` first. See [Password-protected files](./password-protection.md).
+- Files protected with a certificate, with rights management (IRM) or by an extension open with a key, or a decryption function, that you supply; this package does not contact a rights management server and does not use the certificate store. The copy as a web page that Office 2003 to 2013 could add to a file under rights management is reported (`hasViewerCopy`) but not decrypted; the document itself is. The rights management form follows [MS-OFFCRYPTO] and its example streams; it was not checked against a server. See [Keys that are not a password](./password-protection.md#keys-that-are-not-a-password).
 
 ### Same as in Office and Windows
 

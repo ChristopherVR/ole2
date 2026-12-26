@@ -12,7 +12,7 @@ import { hmacSync } from '../utils/digests/hmac.js';
 import { sha1 } from '../utils/digests/sha1.js';
 import { sha256, sha384, sha512 } from '../utils/digests/sha2.js';
 import { concatArrays, encodePasswordUtf16LE, getCrypto, uint32LE } from '../utils/ooxml-crypto-primitives.js';
-import { dataSpaces, readAgileHeader, writeAgileHeader, type AgileHeader, type AgileSettings } from './ooxml-parts.js';
+import { dataSpaces, readAgileHeader, writeAgileHeader, type AgileHeader, type AgileSettings, type CertificateKey } from './ooxml-parts.js';
 
 export type OoxmlEncryptionScheme = 'standard' | 'agile';
 export type OoxmlEncryptionHash = 'sha1' | 'sha256' | 'sha384' | 'sha512';
@@ -154,15 +154,44 @@ function eachSegment(body: Uint8Array, salt: Uint8Array, digest: Digest, run: (s
 	return out;
 }
 
-function readAgile(info: Uint8Array, stream: Uint8Array): OoxmlProtection {
-	let header: AgileHeader;
-	try {
-		header = readAgileHeader(info.subarray(8));
-	} catch {
-		return unsupported('The encryption header is damaged.');
+function agileHeader(info: Uint8Array): AgileHeader {
+	try { return readAgileHeader(info.subarray(8)); } catch { return unsupported('The encryption header is damaged.'); }
+}
+
+/** Decrypt a package with its own key, once it is known to be the right one. */
+function openAgile({ data, integrity }: AgileHeader, dataDigest: Digest, secret: Uint8Array, stream: Uint8Array): Uint8Array {
+	if (integrity) {
+		const open = (block: Uint8Array, value: Uint8Array): Uint8Array => decryptWith(data, secret, ivOf(data.salt, block, dataDigest), value).subarray(0, dataDigest.size);
+		if (!sameBytes(hmacSync(dataDigest.run, dataDigest.block, open(HMAC_KEY, integrity.key), stream), open(HMAC_VALUE, integrity.value)))
+			throw new Ole2PasswordError('damaged-package', 'The encrypted package was changed after it was saved.');
 	}
-	const { data, integrity, password: entry } = header;
-	if (!entry) return unsupported('The package can only be opened with a certificate.');
+	const { size, body } = packageBody(stream), key = new AesKey(secret);
+	return eachSegment(body, data.salt, dataDigest, (segment, segmentIv) => (data.chaining === 'ChainingModeCFB' ? key.cfb8(segment, segmentIv, 'decrypt') : key.decryptCbc(segment, segmentIv))).subarray(0, size);
+}
+
+export interface AgileKeyAccess {
+	readonly keyBits: number;
+	readonly hash: OoxmlEncryptionHash;
+	/** Whether a password opens the package as well. */
+	readonly hasPassword: boolean;
+	readonly certificates: readonly CertificateKey[];
+	/** Undefined for a key that the certificate's verifier does not confirm. */
+	open(entry: CertificateKey, secret: Uint8Array): Uint8Array | undefined;
+}
+/** The certificates of an agile package; undefined for other encryption. */
+export function readAgileKeys(info: Uint8Array, stream: Uint8Array): AgileKeyAccess | undefined {
+	if (info.length < 8 || info.length > MAX_HEADER || viewOf(info).getUint32(0, true) !== 0x00040004) return undefined;
+	const header = agileHeader(info), { data, certificates = [], password } = header, [hash, digest] = digestOf(data);
+	return {
+		keyBits: data.keyBits, hash, hasPassword: password !== undefined, certificates,
+		open: ({ certificate, verifier }, secret) =>
+			secret.length === data.keyBits / 8 && sameBytes(hmacSync(digest.run, digest.block, secret, certificate), verifier) ? openAgile(header, digest, secret, stream) : undefined,
+	};
+}
+
+function readAgile(info: Uint8Array, stream: Uint8Array): OoxmlProtection {
+	const header = agileHeader(info), { data, password: entry } = header;
+	if (!entry) return unsupported('The package can only be opened with a certificate; see decryptOfficeDocumentWithKeys.');
 	const [, dataDigest] = digestOf(data), [hash, digest] = digestOf(entry);
 	if (entry.spinCount > MAX_SPINS) return unsupported('The encryption header asks for too many hash rounds.');
 	return {
@@ -174,19 +203,15 @@ function readAgile(info: Uint8Array, stream: Uint8Array): OoxmlProtection {
 			if (!sameBytes(digest.run(verifier), unwrap(VERIFIER_HASH, entry.verifierHash).subarray(0, digest.size))) throw new Ole2PasswordError('wrong-password', 'The password is incorrect.');
 			const secret = unwrap(KEY_VALUE, entry.key).slice(0, data.keyBits / 8);
 			if (secret.length !== data.keyBits / 8) return unsupported('The encryption header is damaged.');
-			if (integrity) {
-				const open = (block: Uint8Array, value: Uint8Array): Uint8Array => decryptWith(data, secret, ivOf(data.salt, block, dataDigest), value).subarray(0, dataDigest.size);
-				if (!sameBytes(hmacSync(dataDigest.run, dataDigest.block, open(HMAC_KEY, integrity.key), stream), open(HMAC_VALUE, integrity.value)))
-					throw new Ole2PasswordError('damaged-package', 'The encrypted package was changed after it was saved.');
-			}
-			const { size, body } = packageBody(stream);
-			const key = new AesKey(secret);
-			return eachSegment(body, data.salt, dataDigest, (segment, segmentIv) => (data.chaining === 'ChainingModeCFB' ? key.cfb8(segment, segmentIv, 'decrypt') : key.decryptCbc(segment, segmentIv))).subarray(0, size);
+			return openAgile(header, dataDigest, secret, stream);
 		},
 	};
 }
 
-function writeAgile(input: Uint8Array, password: string, { keyBits, hash, spinCount }: OoxmlParameters): { info: Uint8Array; stream: Uint8Array } {
+/** A certificate, and how its public key encrypts the key of a package. */
+export interface CertificateRecipient { readonly certificate: Uint8Array; wrap(key: Uint8Array): Uint8Array }
+
+function writeAgile(input: Uint8Array, password: string, { keyBits, hash, spinCount }: OoxmlParameters, recipients: readonly CertificateRecipient[]): { info: Uint8Array; stream: Uint8Array } {
 	const digest = DIGESTS[hash], secret = random(keyBits / 8);
 	const settings = (): AgileSettings => ({ keyBits, blockSize: BLOCK, hash: digest.name, hashSize: digest.size, cipher: 'AES', chaining: 'ChainingModeCBC', salt: random(BLOCK) });
 	const data = settings(), entry = settings(), spun = spinPassword(password, entry.salt, spinCount, digest), key = new AesKey(secret);
@@ -198,6 +223,7 @@ function writeAgile(input: Uint8Array, password: string, { keyBits, hash, spinCo
 		data,
 		integrity: { key: seal(HMAC_KEY, hmacKey), value: seal(HMAC_VALUE, hmacSync(digest.run, digest.block, hmacKey, stream)) },
 		password: { ...entry, spinCount, verifierInput: wrap(VERIFIER_INPUT, verifier), verifierHash: wrap(VERIFIER_HASH, digest.run(verifier)), key: wrap(KEY_VALUE, secret) },
+		certificates: recipients.map(({ certificate, wrap: encrypt }) => ({ certificate, encryptedKey: encrypt(new Uint8Array(secret)), verifier: hmacSync(digest.run, digest.block, secret, certificate) })),
 	});
 	return { info: concatArrays(Uint8Array.of(4, 0, 4, 0), uint32LE(FLAG_AGILE), xml), stream };
 }
@@ -206,7 +232,7 @@ function writeAgile(input: Uint8Array, password: string, { keyBits, hash, spinCo
 export function readOoxmlProtection(info: Uint8Array, stream: Uint8Array): OoxmlProtection {
 	if (info.length < 8 || info.length > MAX_HEADER) return unsupported('The encryption header is damaged.');
 	const view = viewOf(info), major = view.getUint16(0, true), minor = view.getUint16(2, true);
-	const found = major === 4 && minor === 4 ? readAgile(info, stream) : major >= 2 && major <= 4 && minor === 2 ? readStandard(info, stream) : unsupported(`Encryption version ${major}.${minor} is not supported.`);
+	const found = major === 4 && minor === 4 ? readAgile(info, stream) : major >= 2 && major <= 4 && minor === 2 ? readStandard(info, stream) : unsupported(minor === 3 ? 'The package is encrypted by an extension; see decryptOfficeDocumentWithKeys.' : `Encryption version ${major}.${minor} is not supported.`);
 	return {
 		parameters: found.parameters,
 		open(password) {
@@ -220,14 +246,15 @@ export function readOoxmlProtection(info: Uint8Array, stream: Uint8Array): Ooxml
 export const isZipPackage = (bytes: Uint8Array): boolean => bytes.length > 22 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4;
 
 /** Encrypt a package and put it into a compound file. */
-export function protectOoxmlPackage(input: Uint8Array, password: string, requested: Partial<OoxmlParameters>): Uint8Array {
+export function protectOoxmlPackage(input: Uint8Array, password: string, requested: Partial<OoxmlParameters>, recipients: readonly CertificateRecipient[] = []): Uint8Array {
 	const scheme = requested.scheme ?? 'agile', standard = scheme === 'standard';
 	const parameters: OoxmlParameters = { scheme, keyBits: requested.keyBits ?? (standard ? 128 : 256), hash: requested.hash ?? (standard ? 'sha1' : 'sha512'), spinCount: requested.spinCount ?? (standard ? STANDARD_SPINS : DEFAULT_SPINS) };
 	if (!password.length || password.length > MAX_PASSWORD) throw new Ole2PasswordError('invalid-password', `A password has 1 to ${MAX_PASSWORD} characters.`);
 	if (![128, 192, 256].includes(parameters.keyBits)) unsupported('AES key sizes are 128, 192 and 256 bits.');
 	if (!Object.hasOwn(DIGESTS, parameters.hash)) unsupported(`The hash ${parameters.hash} is not supported.`);
 	if (!Number.isInteger(parameters.spinCount) || parameters.spinCount < 0 || parameters.spinCount > MAX_SPINS) unsupported(`The number of hash rounds is 0 to ${MAX_SPINS}.`);
+	if (standard && recipients.length) unsupported('Only agile encryption has keys for certificates.');
 	if (standard && (parameters.hash !== 'sha1' || parameters.spinCount !== STANDARD_SPINS)) unsupported(`Standard encryption always uses SHA-1 and ${STANDARD_SPINS} hash rounds.`);
-	const { info, stream } = standard ? writeStandard(input, password, parameters.keyBits) : writeAgile(input, password, parameters);
+	const { info, stream } = standard ? writeStandard(input, password, parameters.keyBits) : writeAgile(input, password, parameters, recipients);
 	return buildCompoundFile([{ path: ['EncryptedPackage'], data: stream }, ...dataSpaces(), { path: ['EncryptionInfo'], data: info }]);
 }

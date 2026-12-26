@@ -16,11 +16,12 @@
  */
 
 import { createCipher, XorCipher, type CipherParameters, type OfficeCipher, type OfficeEncryptionScheme } from './encryption/ciphers.js';
+import { certificateBytes, rsaEncrypt, rsaPublicKey } from './encryption/certificates.js';
 import { decryptDoc, docTableName, encryptDoc, isEncryptedDoc, readDocProtection, type DocStreams } from './encryption/doc.js';
 import { packObjectPool, restoreObjectPool } from './encryption/doc-objects.js';
 import { decryptPpt, encryptPpt, readPptProtection, type PptStreams } from './encryption/ppt.js';
 import { readSummaryStream, restoreItem, takeItems, writeSummaryStream } from './encryption/summary-stream.js';
-import { isZipPackage, protectOoxmlPackage, readOoxmlProtection, type OoxmlEncryptionHash, type OoxmlEncryptionScheme, type OoxmlParameters, type OoxmlProtection } from './encryption/ooxml.js';
+import { isZipPackage, protectOoxmlPackage, readOoxmlProtection, type CertificateRecipient, type OoxmlEncryptionHash, type OoxmlEncryptionScheme, type OoxmlParameters, type OoxmlProtection } from './encryption/ooxml.js';
 import { decryptXls, encryptXls, EXCEL_DEFAULT_PASSWORD, hasDrawings, readFilePass, XLS_MOVED_ENTRY } from './encryption/xls.js';
 import { FMTID_DOCUMENT_SUMMARY_INFORMATION } from './ole-property-types.js';
 import { createOlePropertySetStream } from './ole-property-sets.js';
@@ -65,6 +66,16 @@ export interface OfficeEncryptionOptions {
 	readonly hash?: OoxmlEncryptionHash;
 	/** How often `agile` encryption hashes the password. Default 100,000, as in Office. */
 	readonly spinCount?: number;
+	/** `agile` only: people who can open the package without the password. */
+	readonly certificates?: readonly OfficeCertificateRecipient[];
+}
+
+/** Someone who can open a package with the private key of a certificate. */
+export interface OfficeCertificateRecipient {
+	/** X.509 certificate, DER or PEM. */
+	readonly certificate: Uint8Array | string;
+	/** Encrypts the key of the package with the certificate's public key. Not needed for an RSA key: that is done with PKCS #1 v1.5 padding, as Office does. */
+	readonly wrapKey?: (key: Uint8Array) => Uint8Array;
 }
 
 /** @internal What a document needs to protect itself again. */
@@ -243,9 +254,17 @@ export function protectOfficeDocument(input: Uint8Array, password: string, reque
 	return buildCompoundFile(kept, options);
 }
 
+function recipientOf({ certificate, wrapKey }: OfficeCertificateRecipient): CertificateRecipient {
+	const bytes = certificateBytes(certificate), key = rsaPublicKey(bytes);
+	if (!wrapKey && !key) return refuse('certificate-without-an-rsa-key-needs-wrapKey');
+	return { certificate: bytes, wrap: wrapKey ?? ((secret) => rsaEncrypt(key!, secret)) };
+}
+
 /** The two streams that make a compound file an encrypted Office Open XML package. */
 function detectOoxml(bytes: Uint8Array): OoxmlProtection | undefined {
 	const info = readCompoundFileStream(bytes, ['EncryptionInfo']), stream = readCompoundFileStream(bytes, ['EncryptedPackage']);
+	// Beside the content under rights management there can be a readable file that only says so.
+	if (readCompoundFileStream(bytes, ['\tDRMContent']) || (stream && !info)) throw new Ole2PasswordError('unsupported-encryption', 'The file is under rights management; see decryptOfficeDocumentWithKeys.');
 	return info && stream && readOoxmlProtection(info, stream);
 }
 const describeOoxml = (parameters: OoxmlParameters): OfficeEncryption => Object.freeze({ format: 'ooxml', ...parameters, encryptsProperties: true });
@@ -281,9 +300,9 @@ export function encryptOfficeDocument(input: Uint8Array | ArrayBuffer, password:
 	if (typeof password !== 'string') throw new TypeError('A password must be a string');
 	if (isZipPackage(bytes)) {
 		if (scheme !== undefined && scheme !== 'agile' && scheme !== 'standard') return refuse('office-open-xml-supports-agile-and-standard-encryption-only');
-		return protectOoxmlPackage(bytes, password, { scheme, keyBits: options.keyBits, hash: options.hash, spinCount: options.spinCount });
+		return protectOoxmlPackage(bytes, password, { scheme, keyBits: options.keyBits, hash: options.hash, spinCount: options.spinCount }, options.certificates?.map(recipientOf));
 	}
-	if (scheme === 'agile' || scheme === 'standard') return refuse('binary-files-do-not-support-agile-or-standard-encryption');
+	if (scheme === 'agile' || scheme === 'standard' || options.certificates?.length) return refuse('binary-files-do-not-support-agile-or-standard-encryption');
 	if (detectOoxml(bytes)) return refuse('already-encrypted');
 	return protectOfficeDocument(bytes, password, {
 		scheme, keyBits: options.keyBits, encryptsProperties: options.encryptProperties,

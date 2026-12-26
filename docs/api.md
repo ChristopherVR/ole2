@@ -48,6 +48,7 @@ Supports existing NUMBER, RK and MULRK cells and returns `status: 'edited'` with
 - `openCompoundFile(input, { clearReleased })` opens a compound file of any size from a `Blob`, a file handle or `{ size, read, write? }`, and returns a `CompoundFile` whose streams are read and edited in parts. See [CFB compatibility](./cfb-compatibility.md#large-files-in-parts).
 - `clearUnusedSectors(bytes)`, `serialize({ clearUnused: true })` and the option `clearReleased` overwrite released sectors with zeros. `CfbDocument.editOptions` also has `inPlace`.
 - `readOlePropertySetStorage`, `editOlePropertySetStorage`, `createOlePropertySetStorage`, `listOlePropertySets` and `olePropertySetName` handle property sets that are a storage. See [Document properties](./document-properties.md#property-sets-that-are-a-storage).
+- `readOfficeKeyProtection`, `decryptOfficeDocumentWithKeys`, `protectOfficeDocumentWithRights`, `protectOfficeDocumentWithExtension` and `readOfficeDataSpaces` handle files whose key is not a password. See [Password-protected files](./password-protection.md#keys-that-are-not-a-password).
 - `readOfficeEncryption`, `decryptOfficeDocument` and `encryptOfficeDocument` also work on encrypted DOCX, XLSX and PPTX files, and take or return the zip package as bytes. See [Password-protected files](./password-protection.md).
 
 ## Pictures of files

@@ -68,6 +68,58 @@ AES-256, SHA-512 and 100,000 hash rounds, which take about a third of a second.
 `keyBits`, `hash` and `spinCount` change that. A package that was changed after
 it was saved throws `Ole2PasswordError` with the code `damaged-package`.
 
+## Keys that are not a password
+
+A package can also hold its key for the owner of a certificate, a file can be
+under rights management (IRM), and an extension of Office can encrypt a package
+in its own way. The key then belongs to a private key, a server or the
+extension. `readOfficeKeyProtection` shows what the file says, and
+`decryptOfficeDocumentWithKeys` opens it with what you supply. There is no way
+around the key.
+
+```ts
+import { constants, privateDecrypt } from 'node:crypto';
+import { decryptOfficeDocumentWithKeys, readOfficeKeyProtection } from '@christophervr/ole2';
+
+const protection = readOfficeKeyProtection(bytes);
+// certificate: keys, each with its certificate and encryptedKey
+// rights-management: license and userLicenses (XrML)
+// extensible: provider, url and data of the extension
+
+const plain = await decryptOfficeDocumentWithKeys(bytes, {
+  unwrapKey: ({ encryptedKey }) => privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_PADDING }, encryptedKey),
+  contentKey: ({ license }) => rightsClient.keyFor(license), // 16 bytes
+  // or, when the client or extension does not hand out its key:
+  decryptContent: ({ encrypted, size }, protection) => client.decrypt(encrypted, size),
+});
+```
+
+Only the functions that the file needs are called. A missing key throws
+`Ole2PasswordError` with the code `key-required`, and one that does not fit
+`wrong-key`.
+
+To write such files:
+
+```ts
+// The password still opens the package, as the format requires.
+encryptOfficeDocument(zip, password, { certificates: [{ certificate: derOrPem }] });
+
+await protectOfficeDocumentWithRights(bytes, { license, userLicenses, contentKey });
+await protectOfficeDocumentWithExtension(zip, { provider, url, data, encryptContent });
+```
+
+A certificate with an RSA key needs nothing else; for another kind of key pass
+`wrapKey`. The licences and the content key come from your rights management
+client, because only the server can sign them. A DOC, XLS or PPT under rights
+management can carry a `placeholder`, a file that other programs show instead.
+`readOfficeDataSpaces` lists every transform of a file with its identifier.
+
+Excel, Word and PowerPoint 16 open packages with a password and two
+certificates that were written here, and Excel keeps both certificates in a
+copy that it saves. Opening them with a certificate in Office was not checked.
+`decryptOfficeDocument` and `readOfficeEncryption` throw `unsupported-encryption`
+for a file under rights management.
+
 ## Schemes
 
 | Scheme | Written by | DOC | XLS | PPT |
@@ -119,5 +171,5 @@ under `rc4-cryptoapi`. Excel also leaves a readable copy of embedded objects.
   files, however the drawing records are encoded, and Excel 16 cannot write one itself.
 - XOR passwords have at most 15 characters, and are matched by their low bytes
   or Windows-1252 bytes. Other system code pages are not tried.
-- Office Open XML packages that are protected with a certificate or with rights
-  management (IRM) instead of a password are refused, as is extensible encryption.
+- `parseOle2` and the other parsers take a password only. Open a file with
+  another kind of key through `decryptOfficeDocumentWithKeys` first.
