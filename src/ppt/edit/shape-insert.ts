@@ -8,7 +8,7 @@ import { OA, RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { connectionSites } from './connection-sites.js';
 import { newShapeId } from './drawing-ids.js';
-import { freeformSites, writePath, type PptPathCommand } from './geometry.js';
+import { freeformSites, writePath, type PptOutlineCommand } from './geometry.js';
 import { addStoredPicture } from './pictures.js';
 import { atom, childOf, container, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
@@ -87,8 +87,8 @@ export function addPreset(session: EditSession, sheetId: number, type: string | 
 	});
 }
 /** Add a shape with an outline of its own, filled when it is closed. */
-export function addFreeform(session: EditSession, sheetId: number, path: readonly PptPathCommand[], name: string | undefined): { id: number; shape: PptNode } {
-	const closed = Array.isArray(path) && path.some((command: PptPathCommand) => command.type === 'close');
+export function addFreeform(session: EditSession, sheetId: number, path: readonly PptOutlineCommand[], name: string | undefined): { id: number; shape: PptNode } {
+	const closed = Array.isArray(path) && path.some((command: PptOutlineCommand) => command.type === 'close');
 	const { id, shape } = insertShape(session, sheetId, {
 		type: 0,
 		bounds: { x: 0, y: 0, width: 0, height: 0 },
@@ -141,11 +141,14 @@ export function readCrop(shape: PptNode): PptCrop {
 }
 /** Sides that are left out keep their value. */
 export function writeCrop(shape: PptNode, change: Partial<PptCrop>): void {
-	const next = { ...readCrop(shape), ...change };
+	const next = checkCrop({ ...readCrop(shape), ...change });
+	setProps(shape, new Map(CROP.map(([side, id]) => [id, next[side] ? Math.round(next[side] * FIXED) : undefined])));
+}
+export function checkCrop(next: PptCrop): PptCrop {
 	for (const [side] of CROP)
 		if (!Number.isFinite(next[side]) || Math.abs(next[side]) > 100) refuse('Crop must be given as fractions of the image');
 	if (next.left + next.right >= 1 || next.top + next.bottom >= 1) refuse('Crop would leave nothing of the image');
-	setProps(shape, new Map(CROP.map(([side, id]) => [id, next[side] ? Math.round(next[side] * FIXED) : undefined])));
+	return next;
 }
 
 export function addPicture(session: EditSession, sheetId: number, data: Uint8Array, bounds: Rect, name: string | undefined, crop: Partial<PptCrop> | undefined): number {

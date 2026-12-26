@@ -62,7 +62,7 @@ export function deleteShape(session: EditSession, sheetId: number, shapeId: numb
 	const found = findShape(sheet, shapeId);
 	keepTable(found, 'deleted');
 	if (found.groups.length) {
-		session.releaseMirrors({ ...found, shape: found.groups[0]!, groups: found.groups.slice(1) }, 'Shape group has an OOXML metroBlob mirror');
+		session.dropMirrors({ ...found, shape: found.groups[0]!, groups: found.groups.slice(1) }, 'Shape group has an OOXML metroBlob mirror');
 		if (found.parent.children!.length <= 2) refuse('A group must keep a shape; delete the group instead');
 	}
 	const shapes = [...allShapes(found.unit)];

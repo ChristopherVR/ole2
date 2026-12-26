@@ -55,7 +55,7 @@ export function groupShapes(session: EditSession, sheetId: number, shapeIds: rea
 	const parent = members[0]!.parent;
 	if (members.some((found) => found.parent !== parent)) refuse('Only shapes of the same slide or group can be grouped');
 	const inner = members[0]!.groups;
-	if (inner.length) session.releaseMirrors({ ...members[0]!, shape: inner[0]! }, 'Shape group has an OOXML metroBlob mirror');
+	if (inner.length) session.dropMirrors({ ...members[0]!, shape: inner[0]! }, 'Shape group has an OOXML metroBlob mirror');
 	const boxes = members.map((found) => {
 		const client = childOf(found.shape, OA.ClientData);
 		if (client && childOf(client, RT.OEPlaceholderAtom)) refuse('Placeholders cannot be grouped');
@@ -100,7 +100,7 @@ export function ungroupShape(session: EditSession, sheetId: number, shapeId: num
 	const sheet = session.edit(sheetId, 'Slide');
 	const found = findShape(sheet, shapeId);
 	if (!(shapeFlags(found.shape) & FSP.group)) refuse('Shape is not a group');
-	session.releaseMirrors(found, 'Shape group has an OOXML metroBlob mirror');
+	session.dropMirrors(found, 'Shape group has an OOXML metroBlob mirror');
 	if (getProp(found.shape, PROP.tableFlags)) refuse('A table cannot be ungrouped');
 	if (childOf(found.shape, OA.ClientData)) refuse('Group has a link, placeholder or animation of its own; remove it first');
 	const units = found.unit.children!.slice(1);

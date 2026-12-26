@@ -175,7 +175,8 @@ function decode(file: TiffFile): RasterImage | { readonly jpeg: Uint8Array } {
 		return { jpeg: wholeJpeg(chunk(0), tags.get(TAG.jpegTables), photometric === 2) };
 	}
 	const step = planar ? 1 : samples, stride = Math.ceil((chunkWidth * step * depth) / 8);
-	if (stride * chunkHeight > MAX_SAMPLES * 2 || (predictor !== 1 && (predictor !== 2 || depth < 8))) fail();
+	// Tiles can be far larger than the picture and share their data, so the limit covers all of them together.
+	if (chunkWidth * step * Math.max(1, depth / 8) * chunkHeight * chunks > MAX_SAMPLES * 2 || (predictor !== 1 && (predictor !== 2 || depth < 8))) fail();
 	const pixels = new Uint8Array(width * height * samples);
 	for (let i = 0; i < chunks; i++) {
 		const plane = planar ? Math.floor(i / (across * down)) : 0, place = i % (across * down);

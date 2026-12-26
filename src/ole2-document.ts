@@ -2,6 +2,7 @@
 import { Ole2DocumentError, Ole2PasswordError } from './ole2-document-base.js';
 import { openOfficeDocument } from './office-encryption.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
+import { repairIrregularCompoundFile, type CompoundFileStreamResizeOptions } from './ole2-stream-resize.js';
 import { CfbDocument } from './cfb-document.js';
 import { DocDocument } from './doc-document.js';
 import { XlsDocument } from './xls-document.js';
@@ -15,7 +16,10 @@ export interface Ole2DocumentsByKind {cfb:CfbDocument;doc:DocDocument;xls:XlsDoc
 export type Ole2Format = keyof Ole2DocumentsByKind;
 /** `password` opens a protected DOC, XLS or PPT file. It is ignored for an unprotected one. */
 export interface Ole2PasswordOptions {readonly password?:string}
-export interface Ole2ParseOptions<K extends Ole2Format> extends Ole2PasswordOptions {readonly expect:K}
+/** `repair` rebuilds an irregular container before the file is opened, so that every edit works on
+ * it; `document.repaired` then tells what was wrong. Regular files are opened as they are. */
+export interface Ole2OpenOptions extends Ole2PasswordOptions, Pick<CompoundFileStreamResizeOptions,'repair'> {}
+export interface Ole2ParseOptions<K extends Ole2Format> extends Ole2OpenOptions {readonly expect:K}
 export interface Ole2ModelDiagnostic {readonly code:'ambiguous-format'|'unsupported-model';readonly message:string;
  /** Set when the file is protected and no password was given. */
  readonly passwordRequired?:true}
@@ -50,12 +54,21 @@ function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguo
  * Checked parsing requires a runtime expectation. `expect:'cfb'` explicitly
  * selects container inspection for any valid compound file, as stored: a
  * password is not used. A wrong password always throws Ole2PasswordError. */
-export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions):Ole2Document;
+export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions):Ole2Document;
 export function parseOle2<K extends Ole2Format>(input:Ole2Input,options:Ole2ParseOptions<K>):Ole2DocumentsByKind[K];
-export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format}):Ole2Document {
- const checked=options?.expect!==undefined;
+export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions&{readonly expect?:Ole2Format}):Ole2Document {
  const bytes=bytesOf(input);
+ if(!options?.repair)return openDocument(bytes,options);
+ // The reader reports what is wrong with a file that is no compound file at all.
  const container=new CfbDocument(bytes);
+ const repaired=repairIrregularCompoundFile(bytes,options.repair);
+ if(!repaired)return openDocument(bytes,options,container);
+ const document=openDocument(repaired.bytes,options);
+ document.keepRepairReport({warnings:repaired.warnings,dropped:repaired.dropped});
+ return document;
+}
+function openDocument(bytes:Uint8Array,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format},container=new CfbDocument(bytes)):Ole2Document {
+ const checked=options?.expect!==undefined;
  const detected=detect(bytes);
  if(options?.expect==='cfb')return new CfbDocument(bytes,detected.format,detected.ambiguous?[{code:'ambiguous-format',message:'Multiple root format identities; container inspection only.'}]:[]);
  if(detected.ambiguous) {
@@ -85,12 +98,13 @@ function createModel(format:'doc'|'xls'|'ppt'|'vsd'|'pub',bytes:Uint8Array):DocD
   case'pub':return new PubDocument(bytes);
  }
 }
-export function parseDoc(input:Ole2Input,options:Ole2PasswordOptions={}):DocDocument {return parseOle2(input,{password:options.password,expect:'doc'});}
-export function parseXls(input:Ole2Input,options:Ole2PasswordOptions={}):XlsDocument {return parseOle2(input,{password:options.password,expect:'xls'});}
-export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2PasswordOptions={}):PptDocument {
- const document=parseOle2(input,{password:options.password,expect:'ppt'});
+const opening=({password,repair}:Ole2OpenOptions)=>({password,repair});
+export function parseDoc(input:Ole2Input,options:Ole2OpenOptions={}):DocDocument {return parseOle2(input,{...opening(options),expect:'doc'});}
+export function parseXls(input:Ole2Input,options:Ole2OpenOptions={}):XlsDocument {return parseOle2(input,{...opening(options),expect:'xls'});}
+export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2OpenOptions={}):PptDocument {
+ const document=parseOle2(input,{...opening(options),expect:'ppt'});
  if(options.ooxmlMirror!==undefined)document.ooxmlMirror=options.ooxmlMirror;
  return document;
 }
-export function parseVsd(input:Ole2Input):VsdDocument {return parseOle2(input,{expect:'vsd'});}
-export function parsePub(input:Ole2Input):PubDocument {return parseOle2(input,{expect:'pub'});}
+export function parseVsd(input:Ole2Input,options:Pick<Ole2OpenOptions,'repair'>={}):VsdDocument {return parseOle2(input,{repair:options.repair,expect:'vsd'});}
+export function parsePub(input:Ole2Input,options:Pick<Ole2OpenOptions,'repair'>={}):PubDocument {return parseOle2(input,{repair:options.repair,expect:'pub'});}

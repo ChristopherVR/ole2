@@ -21,6 +21,9 @@ import { addConditionalFormat, addDataValidation, removeConditionalFormat, remov
 import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { copyName, copySheet } from './legacy-excel-sheet-copy.js';
+import { addSheetModule } from './legacy-excel-vba-modules.js';
+import { xlsVba } from './vba-store-xls.js';
+import type { VbaDocument } from './vba-document.js';
 import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { calculateWorkbook, type XlsCalculationOptions, XlsFunctionCall, type XlsCalculationResult } from './legacy-excel-calculate.js';
 import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settings.js';
@@ -410,6 +413,11 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#model = next;
   this.#needsRecalculation = true;
  }
+ #vba: VbaDocument | undefined;
+ /** The macro project of the workbook. Its macros are text here and never run. */
+ get vba(): VbaDocument {
+  return this.#vba ??= xlsVba({ bytes: () => this.getBytes(), current: () => this.#model.biffVersion === 8, edit: apply => this.#exclusive(() => this.#edit({}, false, apply)), properties: () => this.documentProperties });
+ }
  /** One transaction: edit a private copy, re-read it, verify it, then commit. */
  #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes): void {
   try {
@@ -610,7 +618,7 @@ export class XlsDocument extends Ole2DocumentBase {
   let node: XlsSheetNode | undefined;
   this.#exclusive(() => {
    const order = this.#model.sheets.map((_, i) => i >= at ? i + 1 : i);
-   this.#edit({ order, activeSheet: true, views: true }, false, apply,
+   this.#edit({ order, activeSheet: true, views: true }, false, editor => { apply(editor); addSheetModule(editor, at); },
     next => next.sheets.length === count + 1 && next.sheets[at]!.name === name && check(next.sheets[at]!));
    const nodes = [...this.#sheetNodes];
    nodes.splice(at, 0, node = new XlsSheetNode(this, at));

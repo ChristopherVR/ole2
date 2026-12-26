@@ -461,7 +461,7 @@ Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arg
 
 A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, shapes, controls, embedded files, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. In the copy, a reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range when the sheet lies between the two, and becomes `#REF!` when it is one of them. Lists get a new name, such as `Items4`. Query tables keep their connection, and pivot tables their source data. Custom views do not include the copy. Chart sheets can be copied too. Refused are sheets with a list of a SharePoint server (`sheet-has-sharepoint-list`).
 
-In a workbook with a VBA project, the copy gets a copy of the sheet's document module, named like `Sheet3`, and removing a sheet removes its module. Macros are not run or checked: code that names the removed module no longer compiles, and a digital signature of the project becomes invalid.
+In a workbook with a VBA project, the copy gets a copy of the sheet's document module, named like `Sheet3`, and removing a sheet removes its module. Macros are not run or checked: code that names the removed module no longer compiles, and a digital signature of the project is removed, because it no longer fits. See [VBA projects](./vba.md) for the macros themselves.
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet and a sheet whose local name another sheet uses.
 
@@ -596,7 +596,7 @@ Kept are cells, formulas, cached results, styles, layout, page and printer setti
 - Row heights are not measured here. Excel fits rows without a height of their own when it opens the file.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- VBA is preserved but not part of the workbook model. Pivot tables on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
+- Pivot tables on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
 
 ## Compatibility APIs
 
