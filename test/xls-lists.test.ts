@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, parseXls, type XlsDocument, type XlsSheetNode } from '../src/index.js';
+import { createXls, parseXls, type XlsDocument, type XlsFilter, type XlsSheetNode } from '../src/index.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const load = (): XlsDocument => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-lists.xls', import.meta.url))));
@@ -222,6 +222,41 @@ describe('query tables', () => {
 		});
 		expect(again.workbook.names).toEqual([]);
 		reopened(again);
+	});
+
+	it('filters by dates and icons as Excel does', () => {
+		const document = parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-filters.xls', import.meta.url))));
+		const filters = document.sheets.map((sheet) => sheet.autoFilter!.columns[0]!.filter!);
+		expect(filters).toEqual([
+			{ type: 'values', values: ['text'], dates: [{ year: 2021 }, { year: 2020, month: 1, day: 1, hour: 18 }, { year: 2020, month: 2 }] },
+			{ type: 'icon', icons: '3Arrows', icon: 1 },
+			{ type: 'icon', icons: '3Flags', icon: 0 },
+			{ type: 'icon', icons: '5Arrows', icon: 1 },
+			{ type: 'icon' },
+		]);
+		document.sheets.forEach((sheet, i) => {
+			const { range } = sheet.autoFilter!;
+			const before = hidden(sheet);
+			expect(before.length).toBeGreaterThan(0);
+			sheet.setAutoFilter(range, {});
+			expect(hidden(sheet)).toEqual([]);
+			sheet.setAutoFilter(range, { filters: { 0: filters[i]! } });
+			expect(hidden(sheet)).toEqual(before);
+		});
+		expect(reopened(document).sheets.map((sheet) => sheet.autoFilter!.columns[0]!.filter)).toEqual(filters);
+		const sheet = document.sheets[1]!;
+		const { range } = sheet.autoFilter!;
+		for (const filter of [
+			{ type: 'icon', icons: '3Arrows', icon: 3 }, { type: 'icon', icon: 1 },
+			{ type: 'values', values: [], dates: [{ year: 2020, day: 1 }] }, { type: 'values', values: [], dates: [{ year: 2020, month: 13 }] },
+		] as XlsFilter[])
+			expect(() => sheet.setAutoFilter(range, { filters: { 0: filter } })).toThrow('invalid-filter');
+		// A rule above the icons that stops the others would have to be calculated.
+		sheet.removeConditionalFormat(0);
+		sheet.addConditionalFormat([{ firstRow: 1, lastRow: 13, firstCol: 0, lastCol: 0 }], [
+			{ type: 'expression', formula1: '$A2>9', style: {}, stopIfTrue: true }, { type: 'iconSet', iconSet: { icons: '3Arrows' } },
+		]);
+		expect(() => sheet.setAutoFilter(range, { filters: { 0: filters[1]! } })).toThrow('filter-not-supported');
 	});
 
 	it('keeps merged cells out of lists', () => {

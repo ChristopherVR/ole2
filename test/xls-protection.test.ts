@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createXls, parseXls, type XlsDocument, type XlsProtectedAction, type XlsSheetNode } from '../src/index.js';
 import { bmpImage } from './helpers/images.js';
@@ -58,6 +59,20 @@ function possible(allow?: readonly XlsProtectedAction[]): string[] {
 }
 
 describe('XLS protection', () => {
+	it('reads what Excel stores', () => {
+		const document = parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-protection.xls', import.meta.url))));
+		expect(document.workbook.structureLocked).toBe(true);
+		const cell = { firstRow: 1, lastRow: 1, firstCol: 0, lastCol: 1 };
+		expect(document.sheets.map((sheet) => sheet.protection)).toEqual([
+			{ passwordHash: 'CC1A', allowed: ['formatCells', 'formatRows', 'insertHyperlinks', 'selectLockedCells', 'sort', 'filter', 'selectUnlockedCells'] },
+			{
+				allowed: ['selectUnlockedCells'],
+				ranges: [{ name: 'Open', ranges: [cell] }, { name: 'With password', ranges: [{ firstRow: 2, lastRow: 2, firstCol: 0, lastCol: 0 }], passwordHash: 'CF75' }],
+			},
+			{ allowed: ['editObjects', 'editScenarios', 'selectLockedCells', 'selectUnlockedCells'] },
+		]);
+	});
+
 	it.each<[XlsProtectedAction, string[]]>([
 		['selectLockedCells', []],
 		['editObjects', ['comment', 'picture', 'moveLocked']],

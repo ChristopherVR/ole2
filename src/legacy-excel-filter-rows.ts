@@ -4,6 +4,8 @@
  * @module legacy-excel-filter-rows
  */
 import { filterTest, type FilterCell, type FilterContext, type XlsFilter } from './legacy-excel-auto-filter.js';
+import { serialToDate, serialToTime } from './legacy-excel-calc-dates.js';
+import { iconFinder } from './legacy-excel-condition-icons.js';
 import { formatValue } from './legacy-excel-calc-format.js';
 import { generalText, XlsUncalculated } from './legacy-excel-calc-values.js';
 import { viewOf } from './legacy-excel-stream-model.js';
@@ -27,18 +29,35 @@ export function shownText(workbook: Pick<XlsWorkbook, 'xfs' | 'date1904'>, cell:
 	}
 }
 
-export function filterCells(workbook: XlsWorkbook, tab: number, range: XlsRange, col: number): FilterCell[] {
+/** Whether a number format shows a day, month or year. */
+const showsDate = (code: string): boolean =>
+	/[dy]|m(?!m?:)/i.test(code.replace(/"[^"]*"|\\.|_.|\*.|\[[^\]]*\]/g, '').replace(/general|e[+-]|:m+/gi, ''));
+
+function dateOf(serial: number, date1904: boolean): number[] | undefined {
+	const date = serialToDate(serial, date1904);
+	if (!date) return undefined;
+	const { hours, minutes, seconds } = serialToTime(serial);
+	return [date.year, date.month, date.day, hours, minutes, seconds];
+}
+
+/** Cells of a column of `range`; only a filter by icon needs their icons. */
+export function filterCells(workbook: XlsWorkbook, tab: number, range: XlsRange, col: number, filter?: XlsFilter): FilterCell[] {
+	const icon = filter?.type === 'icon' ? iconFinder(workbook.sheets[tab]!, { ...range, firstCol: col, lastCol: col }) : undefined;
 	const out: FilterCell[] = Array.from({ length: range.lastRow - range.firstRow + 1 }, () => EMPTY);
 	for (const cell of workbook.sheets[tab]!.cells) {
 		if (cell.col !== col || cell.row < range.firstRow || cell.row > range.lastRow) continue;
 		const xf = workbook.xfs[cell.xf];
 		const fill = xf?.fill.pattern === 'solid' ? xf.fill.fg?.rgb : undefined;
+		const date = typeof cell.value === 'number' && xf && showsDate(xf.numFmt) ? dateOf(cell.value, workbook.date1904) : undefined;
+		const shown = icon?.(cell.row, cell.col, cell.value);
 		const color = xf && (xf.fontColor ?? workbook.fonts[xf.font]?.color);
 		out[cell.row - range.firstRow] = {
 			value: cell.value,
 			text: shownText(workbook, cell),
 			...(fill ? { fill } : {}),
 			...(color?.rgb && !color.auto ? { font: color.rgb } : {}),
+			...(date ? { date } : {}),
+			...(shown ? { icon: shown } : {}),
 		};
 	}
 	return out;
@@ -59,7 +78,7 @@ export function applyFilters(
 ): void {
 	if (range.lastRow < range.firstRow) return;
 	const tests = [...filters].map(([col, filter]) => {
-		const cells = filterCells(workbook, tab, range, col);
+		const cells = filterCells(workbook, tab, range, col, filter);
 		return { cells, test: filterTest(filter, cells, context) };
 	});
 	const table = editor.table(tab);

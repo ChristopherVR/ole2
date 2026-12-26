@@ -55,7 +55,7 @@ export type {
 export type { XlsControl, XlsControlKind } from './legacy-excel-control-read.js';
 export type { XlsList } from './legacy-excel-list-record.js';
 export type { XlsListColumn, XlsListStyle, XlsListTotal } from './legacy-excel-list-codec.js';
-export type { XlsDynamicFilter, XlsFilter, XlsFilterCriterion, XlsFilterOperator } from './legacy-excel-auto-filter.js';
+export type { XlsDynamicFilter, XlsFilter, XlsFilterCriterion, XlsFilterDate, XlsFilterOperator } from './legacy-excel-auto-filter.js';
 export type { XlsSheetFilter, XlsSheetFilterColumn } from './legacy-excel-sheet-filter.js';
 export type { XlsOleObject, XlsOleObjectKind } from './legacy-excel-ole-read.js';
 export type {

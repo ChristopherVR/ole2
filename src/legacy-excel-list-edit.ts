@@ -344,7 +344,6 @@ export class ListEditor {
 	}
 
 	#filterRows(list: ListData, filters: ReadonlyMap<number, XlsFilter>, now: Date): void {
-		if ([...filters.values()].some(({ type }) => type === 'icon' || type === 'dates')) refuse('filter-not-supported');
 		const byColumn = new Map([...filters].map(([column, filter]) => [column + list.range.firstCol, filter]));
 		applyFilters(this.editor, this.workbook, this.tab, this.#dataRange(list), byColumn, filterContext(this.editor, this.workbook, now));
 	}

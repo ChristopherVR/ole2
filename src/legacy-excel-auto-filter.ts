@@ -8,8 +8,10 @@
  */
 import { Pattern } from './legacy-excel-calc-criteria.js';
 import { dateToSerial, serialToDate } from './legacy-excel-calc-dates.js';
+import type { ShownIcon } from './legacy-excel-condition-icons.js';
+import { XLS_ICON_SETS } from './legacy-excel-condition-visuals.js';
 import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
-import type { XlsRange } from './legacy-excel-workbook-types.js';
+import type { XlsIconSet, XlsRange } from './legacy-excel-workbook-types.js';
 
 export const AUTO_FILTER_12 = 0x087e;
 export const AUTO_FILTER_CRITERIA = 0x087f;
@@ -32,18 +34,28 @@ const DYNAMIC = [
 /** Conditions that depend on the other values or on the date. */
 export type XlsDynamicFilter = NonNullable<(typeof DYNAMIC)[number]>;
 
+/** A year, or a month, day, hour, minute or second in it. Only cells with a date format count. */
+export interface XlsFilterDate {
+	year: number;
+	month?: number;
+	day?: number;
+	hour?: number;
+	minute?: number;
+	second?: number;
+}
+
 /** What a column shows. */
 export type XlsFilter =
-	/** Cells that show one of these texts. */
-	| { type: 'values'; values: string[]; blanks?: boolean }
+	/** Cells that show one of these texts, or hold a date in one of `dates`. */
+	| { type: 'values'; values: string[]; blanks?: boolean; dates?: XlsFilterDate[] }
 	/** One or two conditions; `join` is `and` unless given. */
 	| { type: 'custom'; criteria: XlsFilterCriterion[]; join?: 'and' | 'or' }
 	| { type: 'top'; count: number; percent?: boolean; bottom?: boolean }
 	| { type: 'dynamic'; condition: XlsDynamicFilter }
 	/** Without `rgb`, cells without a fill or with the automatic text colour. */
 	| { type: 'color'; of: 'fill' | 'font'; rgb?: string }
-	/** Read only: an icon, or years, months and days chosen from a list of dates. */
-	| { type: 'icon' | 'dates' };
+	/** Cells with this icon of a conditional format, counted from 0; without `icons`, those that show none. */
+	| { type: 'icon'; icons?: XlsIconSet; icon?: number };
 
 /** A cell of the filtered column. */
 export interface FilterCell {
@@ -53,6 +65,9 @@ export interface FilterCell {
 	/** `RRGGBB` of the fill and of the text, when they have one. */
 	fill?: string;
 	font?: string;
+	/** Year to second, for a number with a date format. */
+	date?: readonly number[];
+	icon?: ShownIcon;
 }
 
 const NUMBER = 4;
@@ -112,12 +127,17 @@ function asConditions(filter: XlsFilter): { criteria: XlsFilterCriterion[]; or: 
 		return { criteria, or: join === 'or' };
 	}
 	if (filter.type !== 'values') return undefined;
-	const { values, blanks } = filter;
+	const { values, blanks, dates } = filter;
 	if (!Array.isArray(values) || values.length > MAX_VALUES || values.some((value) => typeof value !== 'string'))
 		refuse('invalid-filter');
 	const all: XlsFilterCriterion[] = [...values.filter(Boolean), ...(blanks || values.includes('') ? [''] : [])].map(
 		(value) => ({ operator: '=', value }),
 	);
+	if (dates?.length) {
+		if (!Array.isArray(dates) || dates.length > MAX_VALUES) refuse('invalid-filter');
+		dates.forEach(dateLevel);
+		return undefined;
+	}
 	if (!all.length) refuse('invalid-filter');
 	// A condition would take the wildcards of a text as such.
 	return all.length > 2 || all.some(({ value }) => isWild(value as string)) ? undefined : { criteria: all, or: all.length > 1 };
@@ -126,7 +146,7 @@ function asConditions(filter: XlsFilter): { criteria: XlsFilterCriterion[]; or: 
 /** What the filter writes: the body of `AUTOFILTER` after the column, and `AutoFilter12` with its criteria. */
 export interface EncodedFilter {
 	body: Uint8Array;
-	extended?: { group: number; dynamic: number; criteria: XlsFilterCriterion[]; format?: Uint8Array };
+	extended?: { group: number; dynamic: number; criteria: XlsFilterCriterion[]; dates?: readonly XlsFilterDate[]; format?: Uint8Array };
 }
 
 /** Encode a filter for a column with the given cells. `now` decides what `today` means. */
@@ -175,6 +195,7 @@ export function encodeFilter(
 						if (value.length > 255) refuse('invalid-filter');
 						return { operator: '=', value };
 					}),
+					...(filter.dates ? { dates: filter.dates } : {}),
 				},
 			};
 		case 'dynamic': {
@@ -187,9 +208,40 @@ export function encodeFilter(
 			if ((of !== 'fill' && of !== 'font') || (rgb !== undefined && !/^#?[0-9a-f]{6}$/i.test(rgb))) refuse('invalid-filter');
 			return { body: pair(0), extended: { group: of === 'fill' ? 1 : 2, dynamic: 0, criteria: [], format: colorFormat(rgb, context) } };
 		}
+		case 'icon': {
+			const { icons, icon } = filter;
+			const set = icons === undefined ? -1 : XLS_ICON_SETS.indexOf(icons);
+			if (icons === undefined ? icon !== undefined : set < 0 || !Number.isInteger(icon) || icon! < 0 || icon! >= Number(icons[0])) refuse('invalid-filter');
+			return { body: pair(0), extended: { group: 3, dynamic: 0, criteria: [], format: new ByteWriter().u32(set >>> 0).u32((icon ?? -1) >>> 0).done() } };
+		}
 		default:
 			return refuse('invalid-filter');
 	}
+}
+
+const DATE_PARTS = ['year', 'month', 'day', 'hour', 'minute', 'second'] as const;
+const DATE_LIMITS = [[1900, 9999], [1, 12], [1, 31], [0, 23], [0, 59], [0, 59]] as const;
+
+/** How exact a date is: 0 for a year, up to 5 for a second. */
+function dateLevel(date: XlsFilterDate): number {
+	const parts = DATE_PARTS.map((name) => date?.[name]);
+	const level = parts.map((part) => part !== undefined).lastIndexOf(true);
+	const valid = level >= 0 && DATE_LIMITS.every(([low, high], i) => i > level || (Number.isInteger(parts[i]) && parts[i]! >= low && parts[i]! <= high));
+	return valid ? level : refuse('invalid-filter');
+}
+
+/** `AF12DateInfo` (MS-XLS 2.5.5). A year or month has the first day of it. */
+const dateBytes = (date: XlsFilterDate): Uint8Array =>
+	new ByteWriter().u16(date.year).u16(date.month ?? 1).u32(date.day ?? 1).u16(date.hour ?? 0).u16(date.minute ?? 0).u16(date.second ?? 0)
+		.u16(0).u32(0).u32(dateLevel(date)).done();
+
+function readDate(data: Uint8Array): XlsFilterDate | undefined {
+	if (data.length < 36) return undefined;
+	const view = viewOf(data);
+	const level = view.getUint32(32, true);
+	if (level > 5) return undefined;
+	const parts = [view.getUint16(12, true), view.getUint16(14, true), view.getUint32(16, true), ...[20, 22, 24].map((at) => view.getUint16(at, true))];
+	return Object.fromEntries(DATE_PARTS.slice(0, level + 1).map((name, i) => [name, parts[i]])) as unknown as XlsFilterDate;
 }
 
 export interface FilterContext {
@@ -212,7 +264,7 @@ function colorFormat(rgb: string | undefined, context: FilterContext): Uint8Arra
 
 /** `AutoFilter12` and its criteria. `range` is the whole filtered range, and `list` the number of a list. */
 export function extendedRecords(
-	{ group, dynamic, criteria, format }: NonNullable<EncodedFilter['extended']>,
+	{ group, dynamic, criteria, dates = [], format }: NonNullable<EncodedFilter['extended']>,
 	column: number,
 	range: XlsRange,
 	list: number | undefined,
@@ -226,7 +278,7 @@ export function extendedRecords(
 		.u32(group)
 		.u32(dynamic)
 		.u32(criteria.length)
-		.u32(0)
+		.u32(dates.length)
 		.u16(list === undefined ? SHEET_FILTER : 0)
 		.u32(0)
 		.u32(list ?? NO_LIST)
@@ -235,6 +287,7 @@ export function extendedRecords(
 	return [
 		rec(AUTO_FILTER_12, main.done()),
 		...criteria.map((item) => rec(AUTO_FILTER_CRITERIA, head(AUTO_FILTER_CRITERIA).bytes(criterionBytes(item)).done())),
+		...dates.map((date) => rec(AUTO_FILTER_CRITERIA, head(AUTO_FILTER_CRITERIA).bytes(dateBytes(date)).done())),
 	];
 }
 
@@ -304,7 +357,9 @@ export function filterTest(filter: XlsFilter, cells: readonly FilterCell[], cont
 		case 'values': {
 			const wanted = new Set(filter.values.map((value) => value.toLowerCase()));
 			if (filter.blanks) wanted.add('');
-			return ({ text }) => wanted.has(text.toLowerCase());
+			const dates = (filter.dates ?? []).map((date) => DATE_PARTS.slice(0, dateLevel(date) + 1).map((name) => date[name]!));
+			return ({ text, date }) =>
+				wanted.has(text.toLowerCase()) || (date !== undefined && dates.some((parts) => parts.every((part, i) => part === date[i])));
 		}
 		case 'custom':
 			return filter.join === 'or'
@@ -332,6 +387,8 @@ export function filterTest(filter: XlsFilter, cells: readonly FilterCell[], cont
 			const wanted = filter.rgb?.replace('#', '').toUpperCase();
 			return (cell) => (filter.of === 'fill' ? cell.fill : cell.font) === wanted;
 		}
+		case 'icon':
+			return ({ icon }) => icon?.icons === filter.icons && icon?.icon === filter.icon;
 		default:
 			return refuse('invalid-filter');
 	}
@@ -386,7 +443,7 @@ export function readFilterBody(body: Uint8Array): XlsFilter | undefined {
 	return { type: 'custom', criteria, ...(criteria.length > 1 ? { join: or ? 'or' : 'and' } : {}) };
 }
 
-function valuesFilter(criteria: readonly XlsFilterCriterion[]): XlsFilter {
+function valuesFilter(criteria: readonly XlsFilterCriterion[]): XlsFilter & { type: 'values' } {
 	const values = criteria.flatMap(({ value }) => (value === '' ? [] : [String(value)]));
 	return { type: 'values', values, ...(values.length < criteria.length ? { blanks: true } : {}) };
 }
@@ -399,9 +456,10 @@ export function readExtendedFilter(
 	const { data } = records[index]!;
 	if (data.length < HEAD) return undefined;
 	const view = viewOf(data);
-	const count = view.getUint32(26, true);
-	// Excel can store -1 with a colour, which has no criteria.
-	const dates = view.getInt32(30, true) === -1 ? 0 : view.getUint32(30, true);
+	const group = view.getUint32(18, true);
+	// Excel leaves any number here with a colour or icon, which have no criteria.
+	const count = group ? 0 : view.getUint32(26, true);
+	const dates = group ? 0 : view.getUint32(30, true);
 	const own = view.getUint32(40, true);
 	const span = 1 + count + dates;
 	const list = own === NO_LIST ? undefined : own;
@@ -409,17 +467,20 @@ export function readExtendedFilter(
 	const parts = records.slice(index + 1, index + span);
 	if (count > MAX_VALUES * 2 || dates > MAX_VALUES * 2 || parts.length !== count + dates) return undefined;
 	if (parts.some(({ op, data: part }) => op !== AUTO_FILTER_CRITERIA || part.length < 22)) return undefined;
-	const group = view.getUint32(18, true);
 	const dynamic = DYNAMIC[view.getUint32(22, true) - 1];
 	if (dynamic) return { ...base, filter: { type: 'dynamic', condition: dynamic } };
-	if (dates) return { ...base, filter: { type: 'dates' } };
-	if (group === 3) return { ...base, filter: { type: 'icon' } };
+	if (group === 3) {
+		const icons = data.length >= HEAD + 8 ? XLS_ICON_SETS[view.getUint32(HEAD, true)] : undefined;
+		return { ...base, filter: { type: 'icon', ...(icons ? { icons, icon: view.getUint32(HEAD + 4, true) } : {}) } };
+	}
 	if (group === 1 || group === 2) {
 		const rgb = data.length >= HEAD + 30 && view.getUint16(HEAD + 22, true) === 2
 			? [26, 27, 28].map((at) => data[HEAD + at]!.toString(16).padStart(2, '0')).join('').toUpperCase()
 			: undefined;
 		return { ...base, filter: { type: 'color', of: group === 1 ? 'fill' : 'font', ...(rgb ? { rgb } : {}) } };
 	}
-	const criteria = parts.flatMap(({ data: part }) => readCondition(part, 12, textReader(part, 22), 2) ?? []);
-	return { ...base, ...(criteria.length ? { filter: valuesFilter(criteria) } : {}) };
+	const criteria = parts.slice(0, count).flatMap(({ data: part }) => readCondition(part, 12, textReader(part, 22), 2) ?? []);
+	const chosen = parts.slice(count).flatMap(({ data: part }) => readDate(part) ?? []);
+	if (!criteria.length && !chosen.length) return base;
+	return { ...base, filter: { ...valuesFilter(criteria), ...(chosen.length ? { dates: chosen } : {}) } };
 }
