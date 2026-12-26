@@ -114,9 +114,11 @@ function readName(data: Uint8Array, book: XlsExternalBook): XlsExternalName {
 	const out: XlsExternalName = { name: r.shortXlString() };
 	const owner = scope ? book.sheets[scope - 1]?.name : undefined;
 	if (owner !== undefined) out.sheet = owner;
-	if (r.remaining < 3) return out;
+	if (r.remaining < 4) return out;
 	r.skip(2);
 	const ptg = r.u8();
+	// `PtgErr` with `#REF!`.
+	if (ptg === 0x1c && r.remaining > 0 && r.u8() === 0x17) out.lost = true;
 	if ((ptg !== 0x3a || r.remaining < 8) && (ptg !== 0x3b || r.remaining < 12)) return out;
 	const [first, last] = [r.u16(), r.u16()];
 	const sheet = book.sheets[first]?.name;

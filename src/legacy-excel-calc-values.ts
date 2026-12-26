@@ -5,7 +5,7 @@
  * @module legacy-excel-calc-values
  */
 import { parseDateText } from './legacy-excel-calc-dates.js';
-import type { XlsErrorCode } from './legacy-excel-workbook-types.js';
+import type { XlsErrorCode, XlsRange } from './legacy-excel-workbook-types.js';
 
 /** An Excel error. Thrown to end a calculation, or held as a cell value. */
 export class XlsCalcError {
@@ -61,6 +61,22 @@ export class Matrix {
 	}
 	at(row: number, col: number): Scalar {
 		return this.data[row * this.cols + col]!;
+	}
+}
+
+/** Values of a range in another workbook, with its position. Blank cells are null. */
+export class LinkedMatrix extends Matrix {
+	constructor(
+		rows: number,
+		cols: number,
+		data: Scalar[],
+		readonly range: XlsRange,
+	) {
+		super(rows, cols, data);
+	}
+	static from(range: XlsRange, value: (row: number, col: number) => Scalar, rows: number, cols: number): LinkedMatrix {
+		const { data } = Matrix.of(rows, cols, (row, col) => value(range.firstRow + row, range.firstCol + col));
+		return new LinkedMatrix(rows, cols, data, range);
 	}
 }
 

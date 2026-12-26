@@ -32,7 +32,7 @@ import { externalRange } from './legacy-excel-reference-tables.js';
 import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
 import { storeStreams, storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
-import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
+import type { XlsExternalCell, XlsFont, XlsRange, XlsReadOptions, XlsSheetState } from './legacy-excel-workbook-types.js';
 import { addChartNode, chartSheetWriter, refreshCharts, XlsChartNode, type XlsChartInput } from './xls-charts.js';
 import { addPictureNode, XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsPictureInput } from './xls-objects.js';
 import {
@@ -40,6 +40,7 @@ import {
  type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
 } from './xls-shapes.js';
 
+export type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
@@ -296,14 +297,20 @@ export class XlsDocument extends Ole2DocumentBase {
  #model: XlsWorkbook;
  #needsRecalculation = false;
  #settingCellValue = false;
+ #options: XlsReadOptions = {};
  constructor(input: Uint8Array) {
   super(input);
   const bytes = this.getBytes();
   const streams = ['Workbook', 'Book'].filter(name => readCompoundFileStream(bytes, [name]) !== undefined);
   if (streams.length === 0) throw new Ole2DocumentError('format-mismatch', 'The compound file has no root Excel workbook stream.');
   if (streams.length !== 1) throw new Ole2DocumentError('ambiguous-format', 'The compound file has multiple Excel workbook streams.');
-  this.#model = readXlsWorkbook(bytes);
+  this.#model = readXlsWorkbook(bytes, this.#options);
   this.#sheetNodes = Object.freeze(this.#model.sheets.map((_, index) => new XlsSheetNode(this, index)));
+ }
+ /** @internal */
+ readAgain(options: XlsReadOptions): void {
+  this.#options = { externalPaths: options.externalPaths };
+  this.#model = readXlsWorkbook(this.getBytes(), this.#options);
  }
  get workbook(): XlsReadonly<XlsWorkbook> { return snapshot(this.#model); }
  get recalculationRequired(): boolean { return this.#needsRecalculation; }
@@ -365,7 +372,7 @@ export class XlsDocument extends Ole2DocumentBase {
      next => holds(next, sheetIndex, row, col, content, xf));
     return new XlsCellNode(this, sheetIndex, row, col);
    }
-   const next = readXlsWorkbook(result.bytes), selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
+   const next = readXlsWorkbook(result.bytes, this.#options), selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
    if (selected?.length !== 1 || !sameValue(selected[0]!.value, value) || selected[0]!.xf !== xf) throw new UnsupportedOle2EditError('edit-verification-failed');
    this.commitBytes(result.bytes); this.#model = next; this.#needsRecalculation = true;
    return new XlsCellNode(this, sheetIndex, row, col);
@@ -402,7 +409,7 @@ export class XlsDocument extends Ole2DocumentBase {
    : typeof value === 'string' ? editXlsPreservedStringCell(this.getBytes(), { ...edit, value })
    : editXlsBoolErrorCell(this.getBytes(), { ...edit, value });
   if (result.status !== 'edited') return general();
-  const next = readXlsWorkbook(result.bytes);
+  const next = readXlsWorkbook(result.bytes, this.#options);
   const selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
   if (selected?.length !== 1 || !sameValue(selected[0]!.value, value))
    throw new UnsupportedOle2EditError('edit-verification-failed');
@@ -417,7 +424,7 @@ export class XlsDocument extends Ole2DocumentBase {
    const editor = new XlsWorkbookEditor(stream.bytes, input);
    apply(editor);
    const bytes = finish(editor.storages.apply(storeWorkbookStream(input, stream.name, editor.finish())));
-   const next = readXlsWorkbook(bytes);
+   const next = readXlsWorkbook(bytes, this.#options);
    if (!check(next)) throw new XlsRefusal('edit-verification-failed');
    const unrelated = unrelatedChange(this.#model, next, change);
    if (unrelated !== undefined) throw new XlsRefusal(`edit-verification-failed: ${unrelated}`);
@@ -438,7 +445,7 @@ export class XlsDocument extends Ole2DocumentBase {
  upgradeToBiff8(): string[] {
   if (this.#model.biffVersion === 8) return [];
   try {
-   const { bytes, model, lost } = upgradeBiff5Workbook(this.getBytes(), this.#model);
+   const { bytes, model, lost } = upgradeBiff5Workbook(this.getBytes(), this.#model, this.#options);
    this.commitBytes(bytes);
    this.#model = model;
    this.#needsRecalculation = true;
@@ -702,7 +709,7 @@ export class XlsDocument extends Ole2DocumentBase {
   let result: XlsCalculationResult | undefined;
   this.#exclusive(() => {
    const touched = this.#model.sheets.map(() => new Set<number>()), before = this.#model;
-   this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c) }, true,
+   this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c), externalCells: options.externalWorkbook !== undefined }, true,
     editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream])); },
     next => next.sheets.every((sheet, i) => {
      const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));

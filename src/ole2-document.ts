@@ -5,6 +5,7 @@ import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { CfbDocument } from './cfb-document.js';
 import { DocDocument } from './doc-document.js';
 import { XlsDocument } from './xls-document.js';
+import type { XlsReadOptions } from './legacy-excel-workbook-types.js';
 import { PptDocument, type PptDocumentOptions } from './ppt-document.js';
 import { VsdDocument } from './vsd-document.js';
 import { PubDocument } from './pub-document.js';
@@ -86,7 +87,11 @@ function createModel(format:'doc'|'xls'|'ppt'|'vsd'|'pub',bytes:Uint8Array):DocD
  }
 }
 export function parseDoc(input:Ole2Input,options:Ole2PasswordOptions={}):DocDocument {return parseOle2(input,{password:options.password,expect:'doc'});}
-export function parseXls(input:Ole2Input,options:Ole2PasswordOptions={}):XlsDocument {return parseOle2(input,{password:options.password,expect:'xls'});}
+export function parseXls(input:Ole2Input,options:Ole2PasswordOptions&XlsReadOptions={}):XlsDocument {
+ const document=parseOle2(input,{password:options.password,expect:'xls'});
+ if(options.externalPaths)document.readAgain(options);
+ return document;
+}
 export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2PasswordOptions={}):PptDocument {
  const document=parseOle2(input,{password:options.password,expect:'ppt'});
  if(options.ooxmlMirror!==undefined)document.ooxmlMirror=options.ooxmlMirror;

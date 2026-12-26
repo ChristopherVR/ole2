@@ -7,7 +7,7 @@
  * @module legacy-excel-workbook-globals
  */
 import { decodeFormula, quoteSheetName, type PtgContext } from './legacy-excel-workbook-ptg.js';
-import { readExternalBooks } from './legacy-excel-external-books.js';
+import { bookName, decodeBookPath, readExternalBooks } from './legacy-excel-external-books.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { parseSharedStrings } from './legacy-excel-workbook-sst.js';
 import {
@@ -24,6 +24,7 @@ import {
 	type XlsExternalBook,
 	type XlsFont,
 	type XlsName,
+	type XlsReadOptions,
 	type XlsSheetKind,
 	type XlsSheetState,
 	type XlsTextRun,
@@ -65,6 +66,8 @@ export interface XlsBoundSheet {
 }
 
 interface SupBook {
+	/** What formulas show before the file name. */
+	folder: string;
 	kind: 'self' | 'addin' | 'external';
 	sheets: string[];
 	path: string;
@@ -147,19 +150,31 @@ function parseName(data: Uint8Array): RawName {
 	return { name, rgce, extra: data.subarray(r.pos + cce) };
 }
 
-function parseSupBook(data: Uint8Array): SupBook {
+function parseSupBook(data: Uint8Array, paths: XlsReadOptions['externalPaths']): SupBook {
 	const r = new ByteReader(data);
 	const count = r.u16();
 	const marker = r.u16();
-	if (marker === 0x0401) return { kind: 'self', sheets: [], path: '', externNames: [] };
-	if (marker === 0x3a01) return { kind: 'addin', sheets: [], path: '', externNames: [] };
+	if (marker === 0x0401) return { kind: 'self', sheets: [], path: '', folder: '', externNames: [] };
+	if (marker === 0x3a01) return { kind: 'addin', sheets: [], path: '', folder: '', externNames: [] };
 	r.pos = 2;
 	const rawPath = r.xlString();
 	const sheets: string[] = [];
 	for (let i = 0; i < count && r.remaining > 0; i++) sheets.push(r.xlString());
 	// VirtualPath encodes path separators as control characters; keep the file name.
 	const path = rawPath.split(/[\u0001-\u0008\\/]/).pop() ?? rawPath;
-	return { kind: 'external', sheets, path, externNames: [] };
+	const full = paths ? decodeBookPath(rawPath) : undefined;
+	return { kind: 'external', sheets, path, folder: full === undefined ? '' : folderOf(full, paths), externNames: [] };
+}
+
+/** Folder of another workbook, with the separator at its end, as Excel shows it while that workbook is closed. */
+function folderOf(path: string, own: XlsReadOptions['externalPaths']): string {
+	const folder = path.slice(0, path.length - bookName(path).length);
+	if (typeof own !== 'string' || !own || /^(?:[a-z][a-z\d+.-]*:|\\\\)/i.test(folder)) return folder;
+	const base = own.replace(/[\\/]$/, '');
+	const separator = base.includes('/') ? '/' : '\\';
+	// A path from the root is on the drive or share of this workbook.
+	if (folder.startsWith('\\')) return (/^(?:[a-z]:|\\\\[^\\]+\\[^\\]+)/i.exec(base)?.[0] ?? '') + folder;
+	return `${base}${separator}${separator === '/' ? folder.replaceAll('\\', '/') : folder}`;
 }
 
 function sheetRange(first: string, last: string): string {
@@ -175,7 +190,7 @@ function* externalRecords(records: readonly XlsRecord[]): Generator<{ op: number
 }
 
 /** Parse the globals substream records (from its `BOF` to its `EOF`). */
-export function parseGlobals(records: XlsRecord[]): XlsGlobals {
+export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {}): XlsGlobals {
 	const first = records[0];
 	if (!first || first.opcode !== RT.BOF) throw new XlsReadError('corrupt', 'Missing BOF record.');
 	const version = first.data[0]! | (first.data[1]! << 8);
@@ -255,7 +270,7 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 				out.sst = parseSharedStrings(record, out.sstRuns);
 				break;
 			case RT.SUPBOOK:
-				supbooks.push(parseSupBook(joinedData(record)));
+				supbooks.push(parseSupBook(joinedData(record), options.externalPaths));
 				break;
 			case RT.EXTERNNAME: {
 				const book = supbooks[supbooks.length - 1];
@@ -265,15 +280,15 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 				nr.skip(2);
 				const name = nr.shortXlString();
 				if (!book) break;
-				const { kind, path, sheets } = book;
+				const { kind, path, folder, sheets } = book;
 				// A name of a sheet carries that sheet; a DDE link has no sheets and stays bare.
 				const owner = scope ? sheets[scope - 1] : undefined;
 				const prefix =
 					kind !== 'external' || !sheets.length
 						? undefined
 						: owner === undefined
-							? quoteSheetName(path)
-							: quoteSheetName(`[${path}]${owner}`);
+							? quoteSheetName(folder + path)
+							: quoteSheetName(`${folder}[${path}]${owner}`);
 				book.externNames.push(prefix === undefined ? name : `${prefix}!${name}`);
 				break;
 			}
@@ -335,7 +350,7 @@ export function parseGlobals(records: XlsRecord[]): XlsGlobals {
 		}
 		if (book.kind === 'external') {
 			const sheet = book.sheets[xti.first] ?? '';
-			return `'[${book.path}]${sheet.replace(/'/g, "''")}'`;
+			return `'${book.folder.replace(/'/g, "''")}[${book.path}]${sheet.replace(/'/g, "''")}'`;
 		}
 		return undefined;
 	}

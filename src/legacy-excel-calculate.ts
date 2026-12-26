@@ -13,7 +13,7 @@ import { displayedValue } from './legacy-excel-calc-format.js';
 import { FORMULA, inRange, refU, type CellItem } from './legacy-excel-cell-table.js';
 import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
-import { externalBooks } from './legacy-excel-external-books.js';
+import { calcLinks, updateLinks, type XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 import { joinRecord, refuse, viewOf } from './legacy-excel-stream-model.js';
 import { pivotLookup } from './legacy-excel-pivot-lookup.js';
 import type { PivotStreams } from './legacy-excel-pivots.js';
@@ -39,6 +39,12 @@ export interface XlsCalculationOptions {
 	 * loaded by the calculation itself, and the result has to be there at once.
 	 */
 	resolver?: (call: XlsFunctionCall) => XlsCellValue | XlsCellValue[][] | undefined;
+	/**
+	 * Gives the workbooks that formulas refer to, such as `parseXls(bytes).workbook`, by the path in
+	 * `workbook.externalBooks`. The values the file keeps of them are updated first, as by Excel's
+	 * "Update values". For other workbooks, where it returns undefined, the kept values are used.
+	 */
+	externalWorkbook?: (path: string) => XlsLinkedWorkbook | undefined;
 }
 
 /** A function the caller is asked to calculate. */
@@ -99,11 +105,11 @@ export function calculateWorkbook(
 	const targets: Target[] = [];
 	const book: CalcWorkbook = {
 		sheets: [],
-		names: names(editor),
+		names: [],
 		units: [],
 		...(iterate ? { iteration: { count: Math.max(1, Math.min(maxIterations, 32767)), change: maxChange } } : {}),
 		...(xf ? { displayed: (value: number, tab: number, row: number, col: number) => displayedValue(value, xf(tab, row, col)) } : {}),
-		...links(editor),
+		xti: () => undefined,
 		pivot: pivotLookup(editor, streams),
 		rules: {
 			date1904: model.date1904,
@@ -155,6 +161,9 @@ export function calculateWorkbook(
 		for (const list of out.rows.values()) list.sort((a, b) => a.col - b.col);
 	});
 	book.units = [...new Set(targets.map((target) => target.unit))];
+	const { externalWorkbook } = options;
+	const fresh = externalWorkbook ? updateLinks(editor, book.units, names(editor), externalWorkbook) : undefined;
+	Object.assign(book, calcLinks(editor, fresh), { names: names(editor) });
 	new XlsCalculator(book, XLS_CALC_FUNCTIONS).run();
 
 	const result: XlsCalculationResult = { calculated: 0, changed: 0, uncalculated: [] };
@@ -202,7 +211,7 @@ export function calculatedNameRange(
 		}),
 		names: known,
 		units: [],
-		...links(editor),
+		...calcLinks(editor),
 		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', year: none },
 		now: none,
 		random: none,
@@ -319,55 +328,6 @@ function functionNames(editor: XlsWorkbookEditor): Resolver {
 		if (name === undefined) return undefined;
 		const match = /^_xlfn\.(?:_xlws\.)?(.+)$/i.exec(name);
 		return match ? { name: match[1]!.toUpperCase() } : { name, user: true };
-	};
-}
-
-/** Reads areas from the cached cells of other workbooks. */
-function externalCache(editor: XlsWorkbookEditor): (sheet: string) => ((area: XlsRange) => Matrix) | undefined {
-	const sheets = new Map<string, Map<number, XlsCellValue>>();
-	for (const { index, book } of externalBooks(editor.stream.globals))
-		book.sheets.forEach(({ cells }, sheet) => {
-			if (!cells) return;
-			const values = new Map(cells.map(({ row, col, value }) => [row * 256 + col, value]));
-			sheets.set(`${index}:${sheet}`, values);
-		});
-	return (sheet) => {
-		const values = sheets.get(sheet);
-		return (
-			values &&
-			(({ firstRow, lastRow, firstCol, lastCol }) =>
-				Matrix.of(lastRow - firstRow + 1, lastCol - firstCol + 1, (r, c) => {
-					const value = values.get((firstRow + r) * 256 + firstCol + c) ?? null;
-					return typeof value === 'object' && value ? errorOf(value.error) : value;
-				}))
-		);
-	};
-}
-
-function links(editor: XlsWorkbookEditor): Pick<CalcWorkbook, 'xti' | 'external' | 'externalName'> {
-	const xtis = editor.references.xtis();
-	const self = editor.references.selfXtis();
-	const cache = externalCache(editor);
-	const books = new Map(externalBooks(editor.stream.globals).map(({ index, book }) => [index, book]));
-	return {
-		xti: (index) => {
-			const item = xtis[index];
-			if (!item || !self.has(index)) return undefined;
-			if (item.first === 0xffff) return 'deleted';
-			return { first: Math.min(item.first, item.last), last: Math.max(item.first, item.last) };
-		},
-		external: (index, area) => {
-			const item = xtis[index];
-			// Excel has no 3-D references into other workbooks.
-			if (!item || item.first !== item.last) return undefined;
-			return cache(`${item.book}:${item.first}`)?.(area);
-		},
-		externalName: (index, name) => {
-			const book = xtis[index]?.book ?? -1;
-			const target = books.get(book)?.names?.[name - 1]?.refersTo;
-			const sheet = books.get(book)?.sheets.findIndex((item) => item.name === target?.sheet);
-			return target && cache(`${book}:${sheet}`)?.(target.range);
-		},
 	};
 }
 

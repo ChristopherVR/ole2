@@ -31,7 +31,7 @@ import { parseSheet } from './legacy-excel-workbook-sheet.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { parseOle2 } from './ole2-parser-read.js';
 import { OLE_MAGIC } from './ole2-parser-types.js';
-import { XlsReadError, type XlsSheet, type XlsWorkbook } from './legacy-excel-workbook-types.js';
+import { XlsReadError, type XlsReadOptions, type XlsSheet, type XlsWorkbook } from './legacy-excel-workbook-types.js';
 
 export * from './legacy-excel-workbook-types.js';
 export type { XlsPicture, XlsPictureFormat } from './legacy-excel-object-read.js';
@@ -158,7 +158,7 @@ function calculation(records: readonly XlsRecord[], starts: readonly (number | u
  * Read a BIFF8 or BIFF5/7 `.xls` workbook. Accepts the whole compound file or a bare
  * `Workbook` stream.
  */
-export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
+export function readXlsWorkbook(bytes: Uint8Array, options: XlsReadOptions = {}): XlsWorkbook {
 	const streams = compoundStreamNames(bytes);
 	if (streams.some((name) => name === 'EncryptedPackage'))
 		throw new XlsReadError('encrypted', 'The workbook is password protected (encrypted).');
@@ -175,7 +175,7 @@ export function readXlsWorkbook(bytes: Uint8Array): XlsWorkbook {
 	if (biff5 && !records.some((record) => record.opcode === 0x002f))
 		records = upgradeBiff5Records(records);
 	if (records.length === 0) throw new XlsReadError('corrupt', 'The workbook stream is empty.');
-	const globals = parseGlobals(records);
+	const globals = parseGlobals(records, options);
 	globals.formulaBudget = formulaBudgetFor(stream.length);
 
 	const unsupported = [...globals.unsupported];

@@ -32,7 +32,7 @@ import {
 	type XlsSubstream,
 } from './legacy-excel-stream-model.js';
 import { readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
-import type { XlsCellValue, XlsWorkbook } from './legacy-excel-workbook-types.js';
+import type { XlsCellValue, XlsReadOptions, XlsWorkbook } from './legacy-excel-workbook-types.js';
 import { DEFAULT_XLS_PALETTE, parsePalette } from './legacy-excel-workbook-styles.js';
 import { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { readXlsWorkbook } from './legacy-excel-workbook.js';
@@ -423,7 +423,7 @@ function attempt<T>(run: () => T): T | undefined {
 const ATTACHED = new Set([STRING, 0x04bc, 0x0221, 0x0236]);
 
 /** Convert the workbook of a compound file. The document properties are kept. */
-export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook): UpgradedWorkbook {
+export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, options: XlsReadOptions = {}): UpgradedWorkbook {
 	const stream = workbookStream(input);
 	const conversion = new Conversion(stream.bytes, (name) => readCompoundFileStream(input, ['_SX_DB', name]));
 	const workbook = conversion.run();
@@ -462,7 +462,7 @@ export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook): Upg
 		],
 		{ rootClsid: Uint8Array.from(EXCEL_CLSID) },
 	);
-	const next = readXlsWorkbook(bytes);
+	const next = readXlsWorkbook(bytes, options);
 	const changed = unrelatedChange(comparable(model, conversion, next), comparable(next, conversion), {
 		cells: (tab, row, col) => conversion.values.has(`${tab},${row},${col}`),
 	});

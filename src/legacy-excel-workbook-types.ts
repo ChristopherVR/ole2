@@ -708,6 +708,18 @@ export interface XlsExternalName {
 	sheet?: string;
 	/** The range the name stood for when Excel last read it, when the file keeps one. */
 	refersTo?: { sheet: string; range: XlsRange };
+	/** The name does not stand for a range, so that the file keeps `#REF!` in place of its value. */
+	lost?: true;
+}
+
+/** How a workbook is read. */
+export interface XlsReadOptions {
+	/**
+	 * Shows the folder of other workbooks in formula text, as Excel does while they are closed:
+	 * `'C:\\data\\[Prices.xls]List'!A1` and not `'[Prices.xls]List'!A1`. A string is the folder of this
+	 * workbook, for links that the file stores relative to it.
+	 */
+	externalPaths?: boolean | string;
 }
 
 /** How formulas of the workbook are calculated. */

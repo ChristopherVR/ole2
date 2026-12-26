@@ -24,6 +24,7 @@ import {
 	E,
 	finite,
 	isError,
+	LinkedMatrix,
 	Matrix,
 	MAX_ELEMENTS,
 	Reference,
@@ -656,7 +657,7 @@ export class XlsCalculator {
 						lastCol: b.col,
 					});
 					if (cached === undefined) throw new XlsUncalculated('external-workbook');
-					return cached;
+					return this.#linked(cached, node.cls, place);
 				}
 				return this.#classed(new Reference([area]), node.cls, place);
 			}
@@ -684,11 +685,21 @@ export class XlsCalculator {
 		return place.array ? this.read(value) : this.intersect(value, place);
 	}
 
+	/** Values of another workbook; one of them where the formula wants one. */
+	#linked(value: Operand, cls: 'R' | 'V' | 'A', place: CalcPlace): Operand {
+		if (!(value instanceof LinkedMatrix) || cls !== 'V' || place.array || value.data.length === 1) return value;
+		const { firstRow, firstCol } = value.range;
+		const row = value.rows === 1 ? 0 : place.row - firstRow;
+		const col = value.cols === 1 ? 0 : place.col - firstCol;
+		if ((value.rows > 1 && value.cols > 1) || row < 0 || row >= value.rows || col < 0 || col >= value.cols) throw E.VALUE;
+		return value.at(row, col);
+	}
+
 	#name(node: CalcNode & { type: 'name' }, place: CalcPlace): Operand {
 		if (node.ixti !== undefined && this.workbook.xti(node.ixti) === undefined) {
 			const cached = this.workbook.externalName?.(node.ixti, node.index);
 			if (cached === undefined) throw new XlsUncalculated('external-workbook');
-			return cached;
+			return this.#linked(cached, node.cls, place);
 		}
 		const name = this.workbook.names[node.index - 1];
 		if (!name) throw E.NAME;
@@ -721,12 +732,18 @@ export class XlsCalculator {
 	#binary(node: CalcNode & { type: 'binary' }, place: CalcPlace, top: boolean): Operand {
 		const { op } = node;
 		if (op === ':' || op === ',' || op === ' ') {
-			const reference = (side: CalcNode): Reference => {
-				const value = this.evaluate(side, place);
+			const [left, right] = [this.evaluate(node.left, place), this.evaluate(node.right, place)];
+			if (op === ',' && left instanceof LinkedMatrix && right instanceof LinkedMatrix) {
+				// Such a union only goes to functions that take every value of it.
+				const data = [...left.data, ...right.data];
+				if (data.length > MAX_ELEMENTS) throw new XlsUncalculated('array-too-large');
+				return new LinkedMatrix(data.length, 1, data, left.range);
+			}
+			const reference = (value: Operand): Reference => {
 				if (value instanceof Reference) return value;
 				throw isError(value) ? value : E.VALUE;
 			};
-			return combine(op, reference(node.left), reference(node.right));
+			return combine(op, reference(left), reference(right));
 		}
 		// Long chains of operators lean to the left; walk them without recursion.
 		const chain = [node];
@@ -817,8 +834,8 @@ export class XlsCalculator {
 				return list.at(0, 0);
 			};
 			if (node.cls !== 'V' && place.array && arg.type === 'array' && arg.cls === 'V' && !whole) value = cut(arg.value);
-			if (type === 'R') {
-				if (!(value instanceof Reference)) throw isError(value) ? value : E.VALUE;
+			if (type === 'R' || type === 'L') {
+				if (!(value instanceof Reference || (type === 'L' && value instanceof LinkedMatrix))) throw isError(value) ? value : E.VALUE;
 			} else if (type === 'm') value = context.matrix(value);
 			else if (single(type)) {
 				// Add-in functions take one cell, never a range of them.
