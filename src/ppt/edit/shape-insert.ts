@@ -141,11 +141,14 @@ export function readCrop(shape: PptNode): PptCrop {
 }
 /** Sides that are left out keep their value. */
 export function writeCrop(shape: PptNode, change: Partial<PptCrop>): void {
-	const next = { ...readCrop(shape), ...change };
+	const next = checkCrop({ ...readCrop(shape), ...change });
+	setProps(shape, new Map(CROP.map(([side, id]) => [id, next[side] ? Math.round(next[side] * FIXED) : undefined])));
+}
+export function checkCrop(next: PptCrop): PptCrop {
 	for (const [side] of CROP)
 		if (!Number.isFinite(next[side]) || Math.abs(next[side]) > 100) refuse('Crop must be given as fractions of the image');
 	if (next.left + next.right >= 1 || next.top + next.bottom >= 1) refuse('Crop would leave nothing of the image');
-	setProps(shape, new Map(CROP.map(([side, id]) => [id, next[side] ? Math.round(next[side] * FIXED) : undefined])));
+	return next;
 }
 
 export function addPicture(session: EditSession, sheetId: number, data: Uint8Array, bounds: Rect, name: string | undefined, crop: Partial<PptCrop> | undefined): number {

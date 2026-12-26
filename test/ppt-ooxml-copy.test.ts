@@ -1,0 +1,220 @@
+import { describe, expect, it } from 'vitest';
+import { PptDocument, type PptShape } from '../src/ppt-document.js';
+import { ZipPackage } from '../src/ppt/ooxml/zip.js';
+import { encodePng } from '../src/utils/png-encoder.js';
+import { expectRefusal, fixture } from './ppt-editing-helpers.js';
+
+const DECK = fixture('ppt/ooxml-copies.ppt');
+const deck = (policy: 'refuse' | 'update' | 'discard' = 'update'): PptDocument => new PptDocument(DECK, { ooxmlMirror: policy });
+const find = (document: PptDocument, name: string): PptShape => document.slides.flatMap((slide) => slide.shapes).find((shape) => shape.name === name)!;
+const part = (shape: PptShape, name = shape.ooxmlCopy!.part!): string => new TextDecoder().decode(new ZipPackage(shape.ooxmlCopy!.data).read(name));
+/** Shapes of which the binary records hold only a picture or a group. */
+const STAND_INS = ['Glow', 'Reflection', 'Turned', 'Picture', 'Rounded picture', 'Line', 'Member', 'Columns', 'Title 1'];
+const LOOKS = [...STAND_INS, 'Gradient', 'Star', 'Plain member'];
+
+/** Edit one shape, save, and return it from the saved file. */
+function edited(name: string, change: (shape: PptShape, document: PptDocument) => void): PptShape {
+	const document = deck();
+	change(find(document, name), document);
+	const saved = find(new PptDocument(document.getBytes(), { ooxmlMirror: 'update' }), name);
+	expect(saved.ooxmlCopy!.parts).toEqual(expect.arrayContaining([...find(deck(), name).ooxmlCopy!.parts]));
+	return saved;
+}
+/** PowerPoint uses the copy only when its checksums are right or empty. */
+const released = (shape: PptShape): boolean => /shapeCheckSum=""/.test(part(shape, 'drs/downrev.xml')) && /textCheckSum=""/.test(part(shape, 'drs/downrev.xml'));
+
+describe('what the OOXML copies are', () => {
+	it('names the content and gives the package', () => {
+		const document = deck('refuse');
+		const kinds = Object.fromEntries(document.slides.flatMap((slide) => slide.shapes).filter((shape) => shape.ooxmlCopy && shape.ooxmlCopy.kind !== 'checksum').map((shape) => [shape.name, shape.ooxmlCopy!.kind]));
+		expect(kinds).toMatchObject({ Glow: 'shape', Line: 'connector', Picture: 'picture', Table: 'table', Diagram: 'smartArt' });
+		const { part: main, contentUri, parts, data } = find(document, 'Diagram').ooxmlCopy!;
+		expect(contentUri).toBe('http://schemas.openxmlformats.org/drawingml/2006/diagram');
+		expect(parts).toContain(main);
+		expect(parts.some((name) => /diagrams\/data/.test(name))).toBe(true);
+		expect(new ZipPackage(data).names).toEqual(parts);
+	});
+	it('gives a copy of the bytes', () => {
+		const document = deck('refuse');
+		find(document, 'Glow').ooxmlCopy!.data.fill(0);
+		expect(find(document, 'Glow').ooxmlCopy!.kind).toBe('shape');
+	});
+});
+
+describe('edits of both copies', () => {
+	it('stay refused by default and drop the copy on request', () => {
+		const document = deck('refuse');
+		for (const name of ['Star', 'Picture']) expectRefusal(document, () => find(document, name).setFill({ color: { rgb: '00FF00' } }), /mirror/);
+		const dropped = deck('discard');
+		find(dropped, 'Star').setFill({ color: { rgb: '00FF00' } });
+		expect(find(dropped, 'Star').mirrored).toBe(false);
+	});
+	it('leave the file alone until something changes', () => {
+		expect(Buffer.compare(deck().serialize(), DECK)).toBe(0);
+	});
+	it.each(LOOKS)('fill: %s', (name) => {
+		const shape = edited(name, (item) => item.setFill({ color: { rgb: '00FF00' }, opacity: 0.5 }));
+		expect(part(shape)).toMatch(/<a:solidFill[^>]*><a:srgbClr val="00FF00"><a:alpha val="50000"\/>/);
+		// The records of a stand-in stay as they are, and so do their checksums.
+		expect(released(shape)).toBe(!STAND_INS.includes(name));
+	});
+	it.each(LOOKS)('gradient, pattern and picture fill: %s', (name) => {
+		const stops = [{ position: 0, color: { rgb: 'FF0000' } }, { position: 1, color: { rgb: '0000FF' } }];
+		const linear = part(edited(name, (item) => item.setFill({ gradient: { angle: 0, stops }, opacity: 0.4 })));
+		expect(linear).toMatch(/<a:gs pos="0"><a:srgbClr val="FF0000"\/><\/a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"><a:alpha val="40000"\/>/);
+		// PowerPoint shows the opacity of a rectangular gradient in its first stop.
+		const rectangular = part(edited(name, (item) => item.setFill({ gradient: { shape: 'rectangular', stops }, opacity: 0.4 })));
+		expect(rectangular.match(/<a:gradFill.*?<\/a:gradFill>/s)![0].match(/alpha/g)).toHaveLength(1);
+		expect(part(edited(name, (item) => item.setFill({ pattern: 'trellis', color: { rgb: 'FF0000' }, backColor: { rgb: 'FFFF00' }, opacity: 1 })))).toContain('prst="trellis"');
+		const data = encodePng(4, 4, new Uint8Array(4 * 4 * 4).fill(200));
+		const filled = edited(name, (item) => item.setFill({ picture: { data } }));
+		const id = /<a:blipFill[^>]*>.*?r:embed="([^"]+)"/s.exec(part(filled).slice(part(filled).search(/<(p:spPr|xdr:spPr|[a-z]+:spPr)/)))![1]!;
+		const added = filled.ooxmlCopy!.parts.filter((item) => !find(deck(), name).ooxmlCopy!.parts.includes(item));
+		expect(id).toBeTruthy();
+		expect(added.some((item) => Buffer.compare(new ZipPackage(filled.ooxmlCopy!.data).read(item)!, data) === 0)).toBe(true);
+	});
+	it.each(LOOKS)('line: %s', (name) => {
+		const shape = edited(name, (item) => item.setLine({ color: { rgb: 'FF0000' }, widthPoints: 4, dash: 'dash' }));
+		expect(part(shape)).toMatch(/<a:ln [^>]*w="50800"/);
+		expect(part(shape)).toContain('<a:prstDash');
+		expect(shape.line).toMatchObject({ visible: true, color: { rgb: 'FF0000' }, widthPoints: 4, dash: 'dash' });
+	});
+	it.each(LOOKS)('position, size, rotation, name and link: %s', (name) => {
+		const before = find(deck(), name);
+		const [x, width] = [before.x!, before.width!];
+		const document = deck();
+		const shape = find(document, name);
+		shape.x = x + 16;
+		shape.width = width * 2;
+		shape.rotation = 20;
+		shape.setLink({ type: 'url', url: 'https://example.com/new', tooltip: 'Go' });
+		shape.name = 'New name';
+		const saved = find(new PptDocument(document.getBytes()), 'New name');
+		expect([saved.width, saved.rotation]).toEqual([width * 2, 20]);
+		expect(saved.link).toMatchObject({ url: 'https://example.com/new' });
+		expect(part(saved)).toMatch(/name="New name"/);
+		// The picture of a turned shape is drawn turned, so its own angle counts from there.
+		const drawn = Number(/ rot="(\d+)"/.exec(part(before))?.[1] ?? 0);
+		expect(part(saved)).toContain(`rot="${drawn + 20 * 60000}"`);
+		const relations = saved.ooxmlCopy!.parts.filter((item) => item.endsWith('.rels')).map((item) => part(saved, item)).join('');
+		expect(relations).toContain('https://example.com/new');
+		expect(released(saved)).toBe(true);
+	});
+	it('writes the text and its format', () => {
+		// The text of a stand-in group lies in its text box.
+		const textOf = (document: PptDocument, name: string): PptShape => {
+			const shape = find(document, name);
+			return document.slides.flatMap((slide) => slide.shapes).find((item) => item.parentGroupId === shape.shapeId && item.text !== undefined) ?? shape;
+		};
+		for (const name of ['Glow', 'Reflection', 'Gradient', 'Title 1', 'Member', 'Columns']) {
+			const document = deck();
+			const shape = textOf(document, name);
+			shape.text = 'Changed\rtext';
+			shape.texts[0]?.formatCharacters(0, 3, { bold: true, color: { rgb: 'FF0000' } });
+			const saved = new PptDocument(document.getBytes(), { ooxmlMirror: 'update' });
+			expect(textOf(saved, name).text).toBe('Changed\rtext');
+			expect(part(find(saved, name)).match(/<a:t>[^<]*/g)).toEqual(['<a:t>Changed', '<a:t>text']);
+		}
+	});
+	it('replaces and crops a picture in the copy', () => {
+		const data = encodePng(6, 4, new Uint8Array(6 * 4 * 4).fill(90));
+		for (const name of ['Picture', 'Rounded picture']) {
+			const shape = edited(name, (item) => {
+				item.replacePicture(data);
+				item.setCrop({ left: 0.25 });
+			});
+			expect(part(shape)).toMatch(/<a:srcRect [^>]*l="25000"/);
+			const package_ = new ZipPackage(shape.ooxmlCopy!.data);
+			expect(package_.names.some((item) => Buffer.compare(package_.read(item)!, data) === 0)).toBe(true);
+			expect(shape.crop).toMatchObject({ left: 0.25 });
+		}
+	});
+	it('keeps the effects and unknown parts', () => {
+		const shape = edited('Glow', (item) => {
+			item.setFill({ color: { rgb: '00FF00' } });
+			item.rotation = 45;
+		});
+		const old = find(deck(), 'Glow');
+		const effects = (text: string): string => /<a:effectLst[ >].*<\/a:effectLst>/s.exec(text)![0];
+		expect(effects(part(shape))).toBe(effects(part(old)));
+		const [before, after] = [new ZipPackage(old.ooxmlCopy!.data), new ZipPackage(shape.ooxmlCopy!.data)];
+		for (const name of before.names.filter((item) => item !== old.ooxmlCopy!.part && item !== 'drs/downrev.xml')) expect(after.read(name)).toEqual(before.read(name));
+	});
+	it('follows a shape into and out of a group', () => {
+		const document = deck();
+		document.slides[0]!.group([find(document, 'Glow'), find(document, 'Line')], 'Made');
+		find(document, 'Glow').setFill({ color: { rgb: '00FF00' } });
+		find(document, 'Group').ungroup();
+		find(document, 'Member').setFill({ color: { rgb: '0000FF' } });
+		const saved = new PptDocument(document.getBytes(), { ooxmlMirror: 'update' });
+		expect(part(find(saved, 'Glow'))).toContain('val="00FF00"');
+		expect(find(saved, 'Glow').parentGroupId).toBe(find(saved, 'Made').shapeId);
+		expect(part(find(saved, 'Member'))).toContain('val="0000FF"');
+	});
+	it('refuses what a copy cannot follow and changes nothing', () => {
+		const document = deck();
+		const of = (name: string): PptShape => find(document, name);
+		expectRefusal(document, () => of('Star').setAdjustments([1000]), /cannot follow this change/);
+		expectRefusal(document, () => of('Glow').ungroup(), /mirror/);
+		expectRefusal(document, () => { document.slides[0]!.shapes.find((item) => item.parentGroupId === of('Glow').shapeId && item.text !== undefined)!.x! += 10; }, /Part of a shape kept as OOXML/);
+		expectRefusal(document, () => of('Diagram').setFill({ color: { rgb: '00FF00' } }), /smartArt kept as OOXML/);
+		expectRefusal(document, () => { of('Member').rotation = 90; }, /inside a group/);
+		expectRefusal(document, () => of('Glow').setFill({ pattern: 'trellis', color: { rgb: 'FF0000' }, backColor: { rgb: 'FFFF00' }, opacity: 0.5 }), /./);
+	});
+	it('moves, names and describes objects that only the copy holds', () => {
+		for (const name of ['Table', 'Diagram']) {
+			const document = deck();
+			const shape = find(document, name);
+			const x = shape.x!;
+			shape.x = x + 80;
+			shape.description = 'About it';
+			const saved = find(new PptDocument(document.getBytes()), name);
+			expect([saved.x, saved.description, saved.ooxmlCopy!.kind]).toEqual([x + 80, 'About it', name === 'Table' ? 'table' : 'smartArt']);
+			expect(part(saved)).toContain('descr="About it"');
+		}
+	});
+});
+
+describe('tables with an OOXML copy', () => {
+	const cells = (shape: PptShape): string[] => part(shape).match(/<a:tc[ >].*?<\/a:tc>/gs)!;
+	it('writes text, fill, borders and sizes in both', () => {
+		const shape = edited('Table', (item) => {
+			const table = item.table!;
+			table.cell(0, 0).text = 'New head';
+			table.cell(1, 1).text = 'A\rB';
+			table.cell(1, 1).texts[0]!.formatCharacters(0, 1, { bold: true, color: { rgb: 'FF0000' }, fontSizePoints: 12 });
+			table.cell(1, 0).shape!.setFill({ color: { rgb: '00FF00' } });
+			table.setBorder(1, 0, ['left', 'bottom'], { color: { rgb: 'FF00FF' }, widthPoints: 6 });
+			table.setColumnWidth(0, 1600);
+			table.setRowHeight(1, 800);
+		});
+		expect(cells(shape)[0]).toContain('<a:t>New head</a:t>');
+		expect(cells(shape)[4]).toMatch(/<a:rPr [^>]*sz="1200"[^>]*b="1"|<a:rPr [^>]*b="1"[^>]*sz="1200"/);
+		expect(cells(shape)[4]!.match(/<a:p>/g)).toHaveLength(2);
+		expect(cells(shape)[3]).toMatch(/<a:lnL [^>]*w="76200".*<a:lnB [^>]*w="76200".*<a:solidFill[^>]*><a:srgbClr val="00FF00"/s);
+		expect(part(shape)).toContain(`<a:gridCol w="${1600 * 1587.5}"`);
+		expect(part(shape)).toMatch(new RegExp(`<a:tr h="${800 * 1587.5}"`));
+		expect(part(shape)).toContain('<a:tableStyleId>');
+		expect(shape.table!.cell(0, 0).text).toBe('New head');
+	});
+	it('refuses new, removed and merged cells', () => {
+		const document = deck();
+		expectRefusal(document, () => find(document, 'Table').table!.insertRow(1), /new, removed or merged cells/);
+		const dropped = deck('discard');
+		find(dropped, 'Table').table!.insertRow(1);
+		expect(find(dropped, 'Table').table!.rowCount).toBe(4);
+	});
+});
+
+describe('text styles of a master with an OOXML copy', () => {
+	it('changes both', () => {
+		const document = deck();
+		const master = document.masters.find((item) => item.kind === 'main')!;
+		master.formatTextStyle('body', 0, { character: { fontSizePoints: 40, bold: true }, paragraph: { alignment: 'right' } });
+		const saved = new PptDocument(document.getBytes(), { ooxmlMirror: 'update' });
+		expect(saved.slides[1]!.shapes.find((item) => item.name === 'Text Placeholder 2')!.texts[0]!.paragraphs[0]!.effective).toMatchObject({ alignment: 'right' });
+		// The copy is still there: the default policy refuses to touch it.
+		const guard = new PptDocument(document.getBytes());
+		expect(() => guard.masters.find((item) => item.kind === 'main')!.formatTextStyle('body', 0, { character: { bold: false } })).toThrow(/OOXML|mirror/);
+	});
+});

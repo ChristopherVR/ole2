@@ -281,10 +281,10 @@ export function readShapeLink(document: PptNode, shape: PptNode, trigger: PptLin
 	const info = shapeInfo(shape, trigger);
 	return info && Object.freeze(readLink(document, info));
 }
-export function writeShapeLink(session: EditSession, shape: PptNode, change: PptLinkChange | undefined, trigger: PptLinkTrigger): void {
+export function writeShapeLink(session: EditSession, shape: PptNode, change: PptLinkChange | undefined, trigger: PptLinkTrigger, group = false): void {
 	const old = shapeInfo(shape, trigger);
 	if (!old && !change) return;
-	if (change && shapeFlags(shape) & FSP.group) refuse('A group cannot have a link; link its members instead');
+	if (change && !group && shapeFlags(shape) & FSP.group) refuse('A group cannot have a link; link its members instead');
 	const next = change && buildLink(session, change, trigger);
 	const client = clientData(shape);
 	const records = client.children!;

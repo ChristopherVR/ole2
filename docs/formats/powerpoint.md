@@ -122,7 +122,22 @@ slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: {
 
 ### OOXML copies
 
-PowerPoint 2007 and later can store an OOXML copy next to a shape's binary records (`shape.mirrored`). PowerPoint 16 falls back to the binary records when the copy is gone. By default such shapes refuse edits. With `ooxmlMirror: 'discard'`, or after `shape.discardOoxmlMirror()`, the copy of the edited shape is removed; effects that only OOXML can express are lost with it.
+PowerPoint 2007 and later can store an OOXML copy next to a shape's binary records (`shape.mirrored`). PowerPoint 16 falls back to the binary records when the copy is gone. The `ooxmlMirror` option says what an edit of such a shape does:
+
+- `'refuse'`, the default, refuses it.
+- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, fill, line, links, picture and crop, the text styles of masters, and in tables also the text, fill, borders and sizes of cells. What the copy cannot follow is still refused: another shape type or adjustment, ungrouping, new or merged table cells, animations that have a copy, a pattern that is partly transparent.
+- `'discard'`, or `shape.discardOoxmlMirror()`, removes the copy of the edited shape. Effects that only OOXML can express are lost with it.
+
+```ts
+const deck = parsePpt(pptBytes, { ooxmlMirror: 'update' });
+const shape = deck.slides[0].shapes[0];
+shape.setFill({ color: { rgb: '00AA00' } }); // the glow stays
+shape.ooxmlCopy?.kind; // 'shape'
+```
+
+A shape with such effects is often only a picture, or a group of a picture and a text box, in its binary records. With `'update'`, `fill`, `line` and `text` of that shape are read from the copy, and edits change the copy; the picture stays as it was, so programs that ignore the copy show the old look. Inside a group, such a shape cannot be turned onto its side.
+
+`shape.ooxmlCopy` works under every policy. It gives the kind (`shape`, `connector`, `picture`, `group`, `table`, `smartArt`, `chart` and others), the names of the parts, and the bytes of the package, which is a ZIP file.
 
 ## Slides, masters and pictures
 
@@ -204,7 +219,7 @@ document.addSlide();
 - `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
 - `slide.addObject({ path, preview, bounds })` links to a file instead. `object.path` reads and changes where a linked object, sound or movie points; a link to part of a file, such as a cell range, cannot be moved. With `autoUpdate: true` PowerPoint refreshes the picture when it opens the presentation, and may resize the shape.
 - `slide.addControl({ type: 'checkBox', caption: 'Done', checked: true, bounds })` adds an ActiveX control of Microsoft Forms; `pptControlTypes()` lists the types. `object.control` reads what a control holds (caption, text, state, limits, colours, `font`, `textAlign`, `picture`, `mouseIcon`) and `object.setControl(change)` changes it; `null` removes a font or picture. PNG files become bitmaps, as controls have no PNG pictures. Other kinds of control can only be moved, copied and deleted. When PowerPoint saves a file with new controls it adds a macro project and may add a digit to their names.
-- An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. It can be moved or deleted after dropping the copy, but its data is not exposed.
+- An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. `shape.ooxmlCopy` says what it is and gives its package. With `ooxmlMirror: 'update'` it can be moved, resized, named and deleted; its content is not modelled or drawn.
 
 ## Charts
 
