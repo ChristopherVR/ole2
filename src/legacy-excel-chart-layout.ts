@@ -73,13 +73,16 @@ function naturalPlot({ inner: { x, y, w, h }, outer, chart }: ChartBoxes & { cha
 	return { left: SOLID.left + (upright.title ? SOLID.title : 0), top: box.top - SOLID.top, right: outer.x + outer.w - INSET + (['right', 'corner'].includes(chart.legend?.position ?? '') ? 1.5 : -1), bottom: box.bottom + SOLID.bottom };
 }
 
+/** A plot area without a size was never laid out, as in charts of Excel 4 and earlier. */
+const isEmpty = ({ data }: XlsRec): boolean => data.length >= 18 && data.subarray(10, 18).every((value) => value === 0);
+
 /** Records of a chart with a place for its plot area, if it has shapes that depend on one. */
 export function settleLayout(records: readonly XlsRec[], globals: readonly XlsRec[], width: number, height: number, border: number, sheet: boolean): XlsRec[] {
 	const out = [...records];
 	const at = (op: number): number => out.findIndex((record) => record.op === op);
 	const parent = at(CH.axisParent);
 	const position = out.findIndex((record, i) => i > parent && record.op === CH.position);
-	const unseen = !out.some((record) => SEEN_BY_EXCEL.includes(record.op));
+	const unseen = !out.some((record) => SEEN_BY_EXCEL.includes(record.op)) || (parent >= 0 && isEmpty(out[parent]!));
 	if (!unseen || !out.some((record) => record.op === OBJ) || parent < 0 || position < 0) return out;
 	if (out[parent]!.data.length < 18 || out[position]!.data.length < 20) return out;
 	const found = measure(records, globals, width, height, sheet);

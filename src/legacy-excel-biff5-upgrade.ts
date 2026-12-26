@@ -12,7 +12,7 @@ import { convertPivotCache, convertPivotSource, convertPivotView } from './legac
 import { convertSettings } from './legacy-excel-biff5-settings.js';
 import { ChartEditor, type ChartValues } from './legacy-excel-chart-edit.js';
 import { chartRecords } from './legacy-excel-chart-records.js';
-import { chartGrid, sheetGrid } from './legacy-excel-chart-grid.js';
+import { chartGrid, settleChart, sheetGrid } from './legacy-excel-chart-grid.js';
 import type { XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { setComment } from './legacy-excel-comment-edit.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
@@ -333,7 +333,8 @@ class Conversion {
 			else own.push(record);
 		}
 		if (own.some((record) => this.#broken.has(record.offset))) return undefined;
-		return { records: own.map(({ opcode, data }) => rec(opcode, data)), objects: this.#objectsOf(objects) };
+		const converted = own.map(({ opcode, data }) => rec(opcode, HEADERS.has(opcode) ? convertSettings(opcode, data, this.#decoder)! : data));
+		return { records: converted, objects: this.#objectsOf(objects) };
 	}
 
 	#attach(records: readonly XlsRecord[], tab: number): void {
@@ -451,6 +452,8 @@ function attempt<T>(run: () => T): T | undefined {
 	}
 }
 
+/** Texts at the top and bottom of a printed chart. */
+const HEADERS = new Set([0x0014, 0x0015]);
 const ATTACHED = new Set([STRING, 0x04bc, 0x0221, 0x0236]);
 
 /** Convert the workbook of a compound file. The document properties are kept. */
@@ -528,8 +531,9 @@ function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Con
 		const next = new ChartEditor(editor, root, values);
 		next.refresh();
 		const out = chartRecords(next.finish());
-		if (objects.length) place(new Biff5Drawing(editor, out, chartGrid(out, !object), undefined, group), objects);
-		return out;
+		if (!objects.length) return out;
+		place(new Biff5Drawing(editor, out, chartGrid(out, !object), undefined, group), objects);
+		return settleChart(out, globals, !object);
 	};
 	for (const [tab, later] of conversion.later) {
 		const bound = editor.bounds()[tab]!;

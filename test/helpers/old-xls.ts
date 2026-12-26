@@ -273,3 +273,64 @@ export function oldWorkbook(sheets: readonly { name: string; stream: readonly nu
 		...EOF,
 	];
 }
+
+export interface OldChartParts {
+	/** An own sheet has no drawing around it. */
+	alone?: boolean;
+	/** Files only: a chart next to its data has references to that sheet. */
+	source?: string;
+}
+/**
+ * Two series over B1:C3 with categories in A1:A3, the second one as a line of an overlay, with a
+ * title, a legend, a text and an arrow. With an overlay
+ * Excel 2 keeps the values behind room for more points.
+ */
+export function chart(version: Version, { alone = false, source = '\x02' }: OldChartParts = {}): number[] {
+	const none = u16(0, 0);
+	const group = (parts: readonly number[][]): number[] => [...rec(0x1033), ...parts.flat(), ...rec(0x1034)];
+	const line = (color: number[], style = 0, automatic = 0): number[] => rec(0x1007, [...color, 0], u16(style, 0xffff, automatic));
+	const fill = (color: number[]): number[] => rec(0x100a, [...color, 0, 255, 255, 255, 0], u16(1, 0));
+	const no = rec(0x1004, [0, 1, 0, 0, 0, 0, 0, 0]);
+	const cells = (id: number, col: number, r1 = 0, r2 = 2): number[] => rec(0x1004, [id, 2, 0, 0, 0, 1, 0, 0], u16(r1, r2), [col, col]);
+	const literal = (text: string): number[] => rec(0x100d, [0, 0], text8(text));
+	const place = (x: number, y: number, w: number, h: number): number[] => u16(x, 0, y, 0, w, 0, h, 0);
+	const text = (flags: number, at: number[], color = [0, 0, 0]): number[] => rec(0x1025, [2, 2], u16(1), [...color, 0], at, u16(flags));
+	const series = (at: number, name: string): number[] => [
+		...rec(0x1003, u16(1, 1, 3, 3)),
+		...group([
+			no, literal(name), cells(1, at + 1), cells(2, 0), rec(0x1006, u16(0xffff, at)),
+			group([line([255, 0, 0]), fill(at ? [0, 0, 255] : [0, 128, 0]), rec(0x100b, u16(0)), rec(0x1009, [0, 0, 0, 0, 0, 0, 0, 0], u16(2, 1))]),
+		]),
+	];
+	const axis = (id: number, parts: number[][]): number[] => [...rec(0x101d, u16(id), id ? place(0, 300, 6000, 3000) : place(400, 0, 6000, 3000)), ...group(parts)];
+	const format = (type: number[], parts: number[][]): number[] => [
+		...rec(0x1014, place(0, 0, 8000, 5000), u16(0)), ...group([type, rec(0x1022, none, none, u16(0x0f)), ...parts]),
+	];
+	const row = version === 2 ? 6 : 3;
+	const number = (r: number, col: number, value: number): number[] =>
+		version === 2 ? rec(3, u16(r, col), [0, 0, 0], f64(value)) : rec(0x203, u16(r, col, 0), f64(value));
+	const points = [
+		...[0, 1, 2].flatMap((r) => number(r, 0, r + 1)), ...[0, 1, 2].flatMap((r) => number(r, 1, r + 1)),
+		...[0, 1, 2].flatMap((r) => number(r + row, 0, (r + 1) * 10)), ...[0, 1, 2].flatMap((r) => number(r + row, 1, (r + 1) * 5)),
+	];
+	const frame = group([line([0, 0, 0]), fill([255, 255, 0])]);
+	const body = [
+		...bof(version, 0x20), ...rec(0x14, text8('&f')), ...rec(0x26, f64(0.75)), ...rec(0x16, u16(1)), ...rec(0x17, text8(source)),
+		...rec(0x1001, u16(0)), ...rec(0x1002, place(0, 0, 8000, 5000)),
+		...group([
+			series(0, 'Tall'), series(1, 'Flat'),
+			format(rec(0x1017, u16(0, 50, 0)), [
+				rec(0x1015, place(6500, 300, 1200, 800), [3, 1], u16(3)), group([text(0xb1, place(0, 0, 0, 0)), group([no])]),
+				axis(0, [rec(0x1020, u16(1, 1, 1, 1))]), axis(1, [rec(0x1021, u16(1)), line([128, 128, 128], 1)]),
+			]),
+			format(rec(0x1018, u16(0)), [rec(0x1016, u16(1, 1)), axis(0, []), axis(1, [])]),
+			text(0x80, place(2000, 4500, 1500, 400)), group([no, literal('Heading'), rec(0x1027, u16(1, 0, 0))]),
+			text(0x80, place(1000, 3500, 1500, 400), [255, 0, 0]), group([no, literal('A remark'), rec(0x1032, u16(0, 0)), frame, rec(0x1037, u16(100, 1067, 0))]),
+			rec(0x102d, u16(1000, 0, 3000, 0, 2500, 0, 2000, 0), u16(0)), group([line([0, 0, 255]), rec(0x102f, [1, 1, 1, 0]), rec(0x1037, u16(100, 900, 0)), rec(0x1038, u16(350, 567, 0))]),
+		]),
+		...(version === 2 ? rec(0, u16(0, 12, 0, 2)) : rec(0x200, u16(0, 6, 0, 2, 0))), ...points, ...EOF,
+	];
+	if (alone) return body;
+	const common = [...u16(1, 0, 5, 1, 0x2616), ...u16(4, 0, 2, 0, 10, 0, 20, 0), ...u16(0, 0)];
+	return [...rec(0x5d, common, [0x18, 0x19, 1, 1], [0x18, 0, 0, 1], u16(0), new Array<number>(18).fill(0)), ...body];
+}

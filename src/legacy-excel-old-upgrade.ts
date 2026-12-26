@@ -15,9 +15,9 @@ import { buildCompoundFile, listCompoundFile } from './ole2-tree-write.js';
 export function upgradeOldWorkbook(input: Uint8Array, model: XlsWorkbook): ReturnType<typeof upgradeBiff5Workbook> {
 	const bare = isBareOldWorkbook(input);
 	const stream = bare ? { name: 'Book', bytes: input } : workbookStream(input);
-	const { stream: data, lost, chartOnly } = convertOldWorkbook(stream.bytes);
+	const { stream: data, lost, empty } = convertOldWorkbook(stream.bytes);
 	// The new file would have nothing but an empty sheet.
-	if (chartOnly) refuse('chart-not-convertible');
+	if (empty) refuse('chart-not-convertible');
 	const listed = bare ? { nodes: [], warnings: [] } : listCompoundFile(input);
 	if (listed.warnings.length) refuse('container-not-writable');
 	const others = listed.nodes.filter(({ path }) => path.length > 1 || path[0]!.toLowerCase() !== stream.name.toLowerCase());

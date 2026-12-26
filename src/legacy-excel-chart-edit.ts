@@ -52,7 +52,7 @@ import {
 import { lineXml, readLineXml } from './legacy-excel-chart-line-xml.js';
 import { compileFormula } from './legacy-excel-formula-compile.js';
 import { ptgTokens } from './legacy-excel-ptg-rewrite.js';
-import { ByteWriter, needsWide, refuse, viewOf } from './legacy-excel-stream-model.js';
+import { ByteWriter, needsWide, refuse, viewOf, XlsRefusal } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';
@@ -465,6 +465,7 @@ export class ChartEditor {
 	protected pointsOf(rgce: Uint8Array, followed = false): XlsCellValue[] {
 		const { references, stream } = this.editor;
 		const xtis = references.xtis();
+		const own = references.selfXtis();
 		const view = viewOf(rgce);
 		const out: XlsCellValue[] = [];
 		for (const { at, base } of ptgTokens(rgce)) {
@@ -486,7 +487,8 @@ export class ChartEditor {
 				base === 0x3a
 					? { firstRow: u16(3), lastRow: u16(3), firstCol: u16(5) & 0xff, lastCol: u16(5) & 0xff }
 					: { firstRow: u16(3), lastRow: u16(5), firstCol: u16(7) & 0xff, lastCol: u16(9) & 0xff };
-			if (!span || span.first !== span.last) refuse('invalid-chart-reference');
+			// Cells of another workbook have numbers of sheets too.
+			if (!span || span.first !== span.last || !own.has(u16(1)) || range.firstRow > range.lastRow || range.firstCol > range.lastCol) refuse('invalid-chart-reference');
 			const count =
 				(range.lastRow - range.firstRow + 1) * (range.lastCol - range.firstCol + 1) + out.length;
 			if (count > MAX_POINTS) refuse('chart-range-too-large');
@@ -1076,7 +1078,7 @@ export class ChartEditor {
 				return this.pointsOf(rgce);
 			} catch (error) {
 				// Cells of other workbooks, and references that broke, keep what is stored.
-				if (error instanceof UnsupportedOle2EditError) return undefined;
+				if (error instanceof UnsupportedOle2EditError || error instanceof XlsRefusal) return undefined;
 				throw error;
 			}
 		};

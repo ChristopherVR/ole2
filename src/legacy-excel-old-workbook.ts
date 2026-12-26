@@ -5,11 +5,12 @@
  *
  * @module legacy-excel-old-workbook
  */
+import { convertOldChart, type OldChartContext } from './legacy-excel-old-charts.js';
 import { convertOldFormula, type OldFormula, type OldLink, type OldName, type OldScope } from './legacy-excel-old-formulas.js';
 import { convertOldObject } from './legacy-excel-old-objects.js';
 import { OLD_KIND, readOldFile, type OldFile, type OldPart, type OldRecord, type OldVersion } from './legacy-excel-old-records.js';
 import { OldStyles, type OldStyleMap } from './legacy-excel-old-styles.js';
-import { ByteWriter } from './legacy-excel-stream-model.js';
+import { ByteWriter, XlsRefusal } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import { XlsReadError } from './legacy-excel-workbook-types.js';
 
@@ -19,8 +20,8 @@ export interface ConvertedWorkbook {
 	stream: Uint8Array;
 	/** What that stream does not have. */
 	lost: string[];
-	/** The file is nothing but a chart. */
-	chartOnly: boolean;
+	/** There are only charts, and none could be converted. */
+	empty: boolean;
 }
 
 const MAX_ROW = 16383;
@@ -57,6 +58,21 @@ const words = (...values: number[]): Uint8Array =>
 	values.reduce((out, value) => out.u16(value), new ByteWriter()).done();
 const u16 = (data: Uint8Array, at: number): number => (data[at] ?? 0) | ((data[at + 1] ?? 0) << 8);
 const textOf = (bytes: Uint8Array): string => Array.from(bytes, (value) => String.fromCharCode(value)).join('');
+/** `SETUP` with the margins and copies that Excel 5.0 has besides. */
+const pageSetup = (data: Uint8Array): Uint8Array => {
+	if (data.length >= 34) return data.subarray(0, 34);
+	const page = new ByteWriter().bytes(data.subarray(0, 16)).bytes(new Uint8Array(16 - Math.min(16, data.length)));
+	return page.f64(MARGIN).f64(MARGIN).u16(1).done();
+};
+/** `GUTS`, which some Excel 4.0 files keep without the levels of the outline. */
+const gutters = (data: Uint8Array, records: readonly OldRecord[]): Uint8Array => {
+	if (data.length >= 8) return data;
+	const levels = (op: number, from: number, shift: number): number =>
+		records.reduce((most, item) => (item.op === op ? Math.max(most, (u16(item.data, from) >>> shift) & 7) : most), 0);
+	const [rows, columns] = [levels(0x0208, 12, 0), levels(0x007d, 8, 8)].map((level) => level && level + 1);
+	const width = (count: number): number => count && count * 12 + 5;
+	return words(width(rows!), width(columns!), rows!, columns!);
+};
 const corrupt = (message: string): never => {
 	throw new XlsReadError('corrupt', message);
 };
@@ -68,6 +84,7 @@ interface Row {
 
 class Conversion {
 	readonly #lost = new Set<string>();
+	#filled = false;
 	#out = new ByteWriter();
 	readonly #styles: OldStyles;
 	readonly #version: OldVersion;
@@ -104,7 +121,7 @@ class Conversion {
 		const bodies = sheets.map((part, i) => {
 			this.#out = new ByteWriter();
 			this.#record(0x0809, words(0x0500, part.kind, 0, 0));
-			if (part.kind === OLD_KIND.chart) this.#lost.add('charts');
+			if (part.kind === OLD_KIND.chart) this.#chartSheet(part, i, styles[i]!);
 			else this.#sheet(part, styles[i]!, this.#scopes[i]!, i);
 			this.#record(0x000a, new Uint8Array());
 			return this.#out.done();
@@ -148,7 +165,7 @@ class Conversion {
 			version: this.#version,
 			stream: out.done(),
 			lost: [...this.#lost],
-			chartOnly: sheets.every(({ kind }) => kind === OLD_KIND.chart),
+			empty: !this.#filled,
 		};
 	}
 
@@ -308,11 +325,12 @@ class Conversion {
 	}
 
 	#sheet(part: OldPart, styles: OldStyleMap, scope: OldScope, tab: number): void {
+		this.#filled = true;
 		const { records } = part;
 		for (const { op } of records) if (LOST[op]) this.#lost.add(LOST[op]);
 		const find = (...ops: number[]): OldRecord | undefined => records.find(({ op }) => ops.includes(op));
 		for (const { op, data } of records) {
-			if (UNCHANGED.includes(op) && op !== 0x0055 && op !== 0x001d) this.#record(op, data);
+			if (UNCHANGED.includes(op) && op !== 0x0055 && op !== 0x001d) this.#record(op, op === 0x0080 ? gutters(data, records) : data);
 		}
 		const height = find(0x0025, 0x0225);
 		if (height) {
@@ -323,20 +341,14 @@ class Conversion {
 		// Three of the bits have a meaning only before Excel 5.0.
 		if (settings) this.#record(0x0081, words(u16(settings.data, 0) & ~0x3210));
 		const setup = find(0x00a1);
-		if (setup && setup.data.length >= 12) {
-			const page = new ByteWriter().bytes(setup.data.subarray(0, 34));
-			if (page.length < 34) {
-				page.bytes(new Uint8Array(16 - Math.min(16, page.length)));
-				this.#record(0x00a1, new ByteWriter().bytes(page.done().subarray(0, 16)).f64(MARGIN).f64(MARGIN).u16(1).done());
-			} else this.#record(0x00a1, page.done());
-		}
+		if (setup && setup.data.length >= 12) this.#record(0x00a1, pageSetup(setup.data));
 		if (this.file.globals && !find(0x0017)) this.#links(this.file.globals.records);
 		else this.#links(records);
 		const chars = find(0x0055);
 		if (chars) this.#record(0x0055, chars.data);
 		for (const data of this.#columns(records, styles, chars ? u16(chars.data, 0) : DEFAULT_WIDTH)) this.#record(0x007d, data);
 		this.#cells(records, styles, scope);
-		this.#objects(part, styles);
+		this.#objects(part, styles, tab);
 		for (const { op, data } of records) if (op === 0x001c) this.#record(op, data);
 		this.#view(records, tab);
 	}
@@ -510,7 +522,51 @@ class Conversion {
 		return out.u16(hidden ? DEFAULT_HEIGHT | 0x8000 : height).u32(0).u16(flags).u16(xf).done();
 	}
 
-	#objects({ records, charts }: OldPart, styles: OldStyleMap): void {
+	/** A chart with the records of Excel 5.0, or undefined for one that cannot be converted. */
+	#chart(own: readonly OldRecord[], tab: number, styles: OldStyleMap): OldRecord[] | undefined {
+		const links = own.filter(({ op }) => op === 0x0017);
+		const context: OldChartContext = {
+			font: styles.font,
+			colored: (font, rgb) => this.#styles.coloredFont(font, rgb),
+			index: (rgb) => this.#styles.colorIndex(rgb),
+			format: styles.format,
+			reference: (index, cells) => {
+				const record = links[index - 1];
+				const link = record && this.#link(record.data, tab);
+				if (!link || (link.kind !== 'tab' && link.kind !== 'external')) return undefined;
+				const single = cells[0] === cells[2] && cells[1] === cells[3] && cells[4] === cells[5];
+				const [place, sheet] = link.kind === 'tab' ? [-1, link.tab] : [index, 0];
+				const out = new ByteWriter().u8(single ? 0x3a : 0x3b).u16(place & 0xffff).bytes(new Uint8Array(8)).u16(sheet).u16(sheet);
+				return (single ? out.bytes(cells.subarray(0, 2)).u8(cells[4]!) : out.bytes(cells.subarray(0, 6))).done();
+			},
+		};
+		try {
+			return convertOldChart(own, context).flatMap(({ op, data }) => (op !== 0x00a1 ? [{ op, data }] : data.length < 12 ? [] : [{ op, data: pageSetup(data) }]));
+		} catch (error) {
+			if (!(error instanceof XlsRefusal)) throw error;
+			this.#lost.add('charts');
+			return undefined;
+		}
+	}
+
+	/** A chart has a list of links of its own, after its page settings. */
+	#chartRecords(converted: readonly OldRecord[], own: readonly OldRecord[]): void {
+		const at = converted.findIndex(({ op }) => op >= 0x1000 || op === 0x005d);
+		for (const { op, data } of converted.slice(0, at)) this.#record(op, data);
+		this.#links(own);
+		for (const { op, data } of converted.slice(at)) this.#record(op, data);
+	}
+
+	#chartSheet(part: OldPart, tab: number, styles: OldStyleMap): void {
+		const converted = this.#chart(part.records, tab, styles);
+		if (!converted) return;
+		this.#filled = true;
+		this.#chartRecords(converted, part.records);
+		this.#record(0x023e, words(0x00b6 | (tab === 0 ? 0x0600 : 0), 0, 0, 0, 0));
+	}
+
+	#objects(part: OldPart, styles: OldStyleMap, tab: number): void {
+		const { records, charts } = part;
 		let kept = false;
 		for (const record of records) {
 			const { op, data } = record;
@@ -520,11 +576,19 @@ class Conversion {
 				continue;
 			}
 			if (op !== 0x005d) continue;
-			const object = charts.has(record) ? undefined : convertOldObject(data, this.#version, styles.font);
+			const own = charts.get(record);
+			const isChart = own !== undefined || u16(data, 4) === 5;
+			const chart = own && this.#chart(own, tab, this.#styles.add(own, records));
+			const object = isChart && !chart ? undefined : convertOldObject(data, this.#version, styles.font);
 			kept = object !== undefined;
-			if (!object) this.#lost.add(charts.has(record) || u16(data, 4) === 5 ? 'charts' : 'drawings');
+			if (!object) this.#lost.add(isChart ? 'charts' : 'drawings');
 			else {
 				this.#record(op, object.data);
+				if (chart) {
+					this.#record(0x0809, words(0x0500, OLD_KIND.chart, 0, 0));
+					this.#chartRecords(chart, own!);
+					this.#record(0x000a, new Uint8Array());
+				}
 				if (object.macroLost) this.#lost.add('macros assigned to drawings');
 			}
 		}

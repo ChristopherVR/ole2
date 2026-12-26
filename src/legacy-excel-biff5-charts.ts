@@ -10,6 +10,7 @@ import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legac
 /** Automatic colours of `icv` fields: text and lines, and the background. */
 const FOREGROUND = 0x4d;
 const BACKGROUND = 0x4e;
+const [BLACK, WHITE] = [8, 9];
 /** Rotation codes of `TEXT` and `TICK`: none, stacked, up and down. */
 const ANGLES = [0, 0xff, 90, 180];
 
@@ -180,6 +181,11 @@ export function chartFromBiff5(records: readonly XlsRec[], bof: XlsRec, view: Ui
 		const { children } = parent;
 		if (!children) refuse('chart-layout-not-supported');
 		arrange(children!, [CH.position, CH.axis, CH.text, CH.plotArea, CH.frame, CH.chartFormat]);
+		// Without this record Excel 97 makes a time axis of categories that are dates.
+		for (const { children: list } of findAll(children!, CH.axis)) {
+			const at = list?.findIndex(({ rec: { op } }) => op === CH.catSerRange) ?? -1;
+			if (at >= 0 && !find(list!, CH.axisExtension)) list!.splice(at + 1, 0, node(CH.axisExtension, words(0, 0, 1, 0, 1, 0, 0, 0, 0x6f)));
+		}
 	}
 	const keep = [0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x00a1, 0x0033, 0x0012, CH.units];
 	// Excel 5.0 lists categories, values and bubble sizes below each other, each with as
@@ -218,24 +224,25 @@ export function frameChart(
 		return parseInt(text.slice(4, 6) + text.slice(2, 4) + text.slice(0, 2), 16);
 	};
 	own.rec = rec(CH.frame, words(frame & 0x02 ? 4 : 0, field(own, 2)).done());
-	const style = line[1] === 0xff ? 5 : line[1]! < 5 ? line[1]! : 0;
+	// What is automatic has some other colour in the object: it is a thin black line around white.
+	const [thin, plain] = [(line[3]! & 1) !== 0, (fill[3]! & 1) !== 0];
+	const style = thin ? 0 : line[1] === 0xff ? 5 : line[1]! < 5 ? line[1]! : 0;
 	const set = (op: number, data: ByteWriter): void => {
 		const item = find(own.children!, op);
 		if (item) item.rec = rec(op, data.done());
 	};
+	const color = thin ? BLACK : line[0]!;
 	set(
 		CH.lineFormat,
 		new ByteWriter()
-			.u32(rgb(line[0]!))
+			.u32(rgb(color))
 			.u16(style)
-			.u16(line[2]! - 1)
+			.u16((thin ? -1 : line[2]! - 1) & 0xffff)
 			.u16(0)
-			.u16(line[0]!),
+			.u16(color),
 	);
-	set(
-		CH.areaFormat,
-		new ByteWriter().u32(rgb(fill[1]!)).u32(rgb(fill[0]!)).u16(fill[2]!).u16(0).u16(fill[1]!).u16(fill[0]!),
-	);
+	const [front, back, pattern] = plain ? [WHITE, FOREGROUND, 1] : [fill[1]!, fill[0]!, fill[2]!];
+	set(CH.areaFormat, new ByteWriter().u32(rgb(front)).u32(rgb(back)).u16(pattern).u16(0).u16(front).u16(back));
 }
 
 /** `BOF` of a chart substream. */

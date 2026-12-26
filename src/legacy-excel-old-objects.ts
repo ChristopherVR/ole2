@@ -14,6 +14,7 @@ const BODIES: Readonly<Record<number, number>> = {
 	2: 10, // rectangle
 	3: 10, // oval
 	4: 10, // arc
+	5: 28, // chart
 	6: 32, // text
 	7: 32, // button
 	8: 22, // picture

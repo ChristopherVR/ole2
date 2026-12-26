@@ -3,17 +3,23 @@ import { describe, expect, it } from 'vitest';
 import { createCipher, XorCipher } from '../src/encryption/ciphers.js';
 import { decryptOfficeDocument, encryptOfficeDocument, readOfficeEncryption } from '../src/office-encryption.js';
 import { Ole2DocumentError, Ole2PasswordError } from '../src/ole2-document-error.js';
+import { readRecords } from '../src/legacy-excel-biff8.js';
+import { unwrapXlsBytes } from '../src/legacy-excel-cfb.js';
 import { UnsupportedOle2EditError } from '../src/ole2-document-base.js';
 import { parseDoc, parseOle2, parseXls } from '../src/ole2-document.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
 import { readXlsWorkbook, XlsReadError } from '../src/legacy-excel-workbook.js';
-import { bof, drawing, EOF, oldSheet, oldWorkbook, oldWorkbookOfAll, rec, records, RESULTS, tokens, u16, type Version } from './helpers/old-xls.js';
+import { bof, chart, drawing, EOF, oldSheet, oldWorkbook, oldWorkbookOfAll, rec, records, RESULTS, tokens, u16, type Version } from './helpers/old-xls.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const VERSIONS: readonly Version[] = [2, 3, 4];
 const bytes = (data: readonly number[]): Uint8Array => Uint8Array.from(data);
 const sample = (version: 3 | 4): Uint8Array =>
 	new Uint8Array(readFileSync(new URL(`./fixtures/xls/workbook-biff${version}-poi.xls`, import.meta.url)));
+const streamRecords = (file: Uint8Array): { op: number; data: Uint8Array }[] => {
+	const stream = unwrapXlsBytes(file).workbookBytes;
+	return readRecords(stream, 0, stream.length).map(({ opcode, dataOffset, length }) => ({ op: opcode, data: stream.subarray(dataOffset, dataOffset + length) }));
+};
 const code = (run: () => unknown): string => {
 	try {
 		run();
@@ -189,14 +195,14 @@ describe('Excel 4 workbooks', () => {
 		expect(workbook.names.filter(({ name }) => name === 'RATE' || name === 'LOCAL')).toMatchObject([
 			{ name: 'RATE', formula: '7' }, { name: 'LOCAL', formula: "'Second one'!$A$2", localSheet: 1 },
 		]);
-		expect(document.upgradeToBiff8()).toEqual(['charts']);
+		expect(document.upgradeToBiff8()).toEqual(['charts']); // Its chart has no records.
 		const [first] = parseXls(document.serialize()).workbook.sheets;
 		expect(first!.shapes.map(({ type, text }) => [type, text?.text])).toEqual([
 			['rectangle', undefined], ['textBox', 'Box text'], ['line', undefined],
 		]);
 	});
 
-	it('are refused when they only list files, or are only a chart', () => {
+	it('are refused when they only list files, or are a chart without records', () => {
 		expect(code(() => readXlsWorkbook(bytes([...bof(4, 0x100), ...EOF])))).toBe('unsupported-version');
 		expect(code(() => readXlsWorkbook(bytes([...bof(3, 0x100), ...EOF])))).toBe('unsupported-version');
 		const chart = parseXls(bytes([...bof(4, 0x20), ...EOF]));
@@ -216,6 +222,74 @@ it('keeps buttons and names of macros that it cannot keep', () => {
 	const document = parseXls(bytes(oldSheet(3, { end: drawing(3, 1, 7, 10, 0, 'Push', 2, macro) })));
 	expect(document.upgradeToBiff8()).toEqual(['macros assigned to drawings']);
 	expect(document.workbook.sheets[0]!.controls).toMatchObject([{ kind: 'button', text: { text: 'Push' } }]);
+});
+
+describe.each(VERSIONS)('charts of Excel %i', (version) => {
+	const r = records(version);
+	const content = [0, 1, 2].flatMap((row) => [...r.number(row, 0, row + 1), ...r.number(row, 1, (row + 1) * 10), ...r.number(row, 2, (row + 1) * 5)]);
+	const upgraded = (file: readonly number[]) => {
+		const document = parseXls(bytes(file));
+		expect(document.upgradeToBiff8()).toEqual([]);
+		return parseXls(document.serialize());
+	};
+	const cache = (values: { cache?: readonly unknown[] } | undefined): readonly unknown[] | undefined => values?.cache;
+
+	it('become charts on their sheet', () => {
+		const { workbook } = upgraded(oldSheet(version, { content, end: chart(version) }));
+		expect(workbook.unsupported).toEqual([]);
+		const [found] = workbook.sheets[0]!.charts;
+		expect(found).toMatchObject({
+			anchor: { from: { row: 2, col: 4 }, to: { row: 20, col: 10 } },
+			type: 'column',
+			groups: [{ type: 'column', gap: 50, secondary: false }, { type: 'line', secondary: true }],
+			title: { text: 'Heading' },
+			legend: { position: 'right' },
+			// The drawing has automatic colours: 24 and 25 in it would be others.
+			chartArea: { fill: { rgb: 'FFFFFF' }, line: { rgb: '000000' } },
+			axes: { value: { majorGridlines: true, majorGridlineFormat: { style: 'dash', rgb: '808080' } }, category: { majorGridlines: false } },
+			series: [
+				{ name: { text: 'Tall' }, group: 0, values: { formula: 'Sheet1!$B$1:$B$3', cache: [10, 20, 30] }, categories: { formula: 'Sheet1!$A$1:$A$3', cache: [1, 2, 3] }, fill: { rgb: '008000' }, line: { rgb: 'FF0000' } },
+				{ name: { text: 'Flat' }, group: 1, values: { formula: 'Sheet1!$C$1:$C$3', cache: [5, 10, 15] } },
+			],
+			shapes: [
+				{ type: 'textBox', text: { text: 'A remark' }, position: { left: 0.125, width: 0.1875 } },
+				{ type: 'line', line: { color: { rgb: '0000FF' }, end: { type: 'triangle' } } },
+			],
+		});
+	});
+
+	it('become a sheet of their own', () => {
+		const document = upgraded(chart(version, { alone: true, source: '\x01DATA.XLS' }));
+		const { workbook } = document;
+		expect(workbook.sheets.map(({ kind }) => kind)).toEqual(['chart']);
+		const [found] = workbook.sheets[0]!.charts;
+		// What the other file held is only in the chart. Excel 2 starts the values of a second group later.
+		expect(found!.series.map(({ group, values, categories }) => [group, cache(values), cache(categories)])).toEqual([
+			[0, [10, 20, 30], [1, 2, 3]], [1, [5, 10, 15], [1, 2, 3]],
+		]);
+		expect(workbook.externalBooks?.map(({ path }) => path)).toEqual(['DATA.XLS']);
+		// A header of Excel 2 to 95 is bytes: Excel 16 does not open a file that keeps it that way.
+		const headers = streamRecords(document.serialize()).filter(({ op }) => op === 0x14).map(({ data }) => [...data]);
+		expect(headers).toEqual([[2, 0, 1, 0x26, 0, 0x66, 0]]);
+		// Dates as categories do not make a time axis, as none of these versions has one.
+		expect(streamRecords(document.serialize()).filter(({ op }) => op === 0x1062).map(({ data }) => data[16])).toEqual([0x6f, 0x6f]);
+	});
+
+	it('are damaged without harm', () => {
+		const file = bytes(oldSheet(version, { content, end: chart(version) }));
+		const from = file.length - chart(version).length;
+		let seed = 11 + version;
+		const next = (limit: number): number => (seed = (seed * 48271) % 0x7fffffff) % limit;
+		for (let run = 0; run < 400; run++) {
+			const changed = new Uint8Array(file);
+			for (let i = 0; i <= run % 3; i++) changed[from + next(changed.length - from)] = next(256);
+			try {
+				parseXls(changed).upgradeToBiff8();
+			} catch (error) {
+				if (!(error instanceof Ole2DocumentError || error instanceof UnsupportedOle2EditError)) throw new Error(`run ${run}: ${error instanceof Error ? error.stack : String(error)}`);
+			}
+		}
+	});
 });
 
 describe('files of Apache POI', () => {

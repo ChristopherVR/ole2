@@ -162,6 +162,12 @@ export function openChart(stream: XlsStreamModel, tab: number, id: number, dpi =
 export const chartGrid = (records: readonly XlsRec[], ownSheet = true): ChartGrid =>
 	ownSheet ? inside(statedSize(records), BORDER.sheet, SHEET_ORIGIN) : inside(statedSize(records), BORDER.object);
 
+/** Records of a finished chart with a place for its plot area, when Excel never gave it one. */
+export function settleChart(records: readonly XlsRec[], globals: readonly XlsRec[], ownSheet: boolean): XlsRec[] {
+	const { width, height } = statedSize(records);
+	return settleLayout(records, globals, width, height, ownSheet ? BORDER.sheet : BORDER.object, ownSheet);
+}
+
 /** The drawing a target names, for reading. */
 export function openDrawing(stream: XlsStreamModel, target: ShapeTarget): { drawing: XlsDrawing; grid: ShapeGrid } {
 	if (typeof target !== 'number') {
