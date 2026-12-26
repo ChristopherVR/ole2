@@ -14,6 +14,7 @@ export {
 	decryptVbaData, encryptVbaData, readVbaProtection, unprotectedVbaProtection, vbaProjectKey,
 	type VbaEncryptedData, type VbaProtection,
 } from './vba-protection.js';
+export { setVbaProtection, verifyVbaPassword, type VbaProtectionChange } from './vba-password.js';
 export type {
 	VbaControlReference, VbaModule, VbaModuleKind, VbaOriginalReference, VbaOriginalSource, VbaPreservedEntry, VbaProject, VbaProjectInfo,
 	VbaProjectReference, VbaReadReport, VbaReference, VbaRegisteredReference,

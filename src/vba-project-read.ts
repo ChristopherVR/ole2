@@ -29,7 +29,7 @@ export interface VbaReadOptions {
 	storagePath?: readonly string[];
 }
 
-const SRP = /^__SRP_\d+$/i;
+const SRP = /^__SRP_[0-9A-F]+$/i;
 
 /** Read a VBA project from compound-file bytes or a `CfbStorage`. Malformed input throws `VbaError`. */
 export function readVbaProject(input: Uint8Array | ArrayBuffer | CfbStorage, options: VbaReadOptions = {}): VbaProject {
@@ -55,7 +55,7 @@ function readTree(tree: VbaStorageTree, budget: VbaBudget): VbaProject {
 	diagnostics.push(...dir.diagnostics);
 	const { codePage } = dir.info;
 	if (!isVbaCodePageSupported(codePage)) diagnostics.push(`Code page ${codePage} is not available; text decoded as Windows-1252`);
-	const projectText = readVbaProjectText(stream(['PROJECT']) ?? missing('PROJECT'), codePage, limits);
+	const projectText = readVbaProjectText(stream(['PROJECT']) ?? missing('PROJECT'), codePage, limits, dir.info);
 	const wm = stream(['PROJECTwm']);
 	if (wm) {
 		try {

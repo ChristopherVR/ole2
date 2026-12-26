@@ -17,6 +17,7 @@ export type VbaErrorCode =
 	| 'missing-stream'
 	| 'limit-exceeded'
 	| 'unencodable-text'
+	| 'wrong-password'
 	| 'invalid-model';
 
 /** Error thrown for malformed VBA data, exceeded limits or an invalid model. */
