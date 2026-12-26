@@ -30,6 +30,7 @@ import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { headerAt, ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
 import { QueryEditor, type XlsQueryRows, type XlsQueryTableInput } from './legacy-excel-query-edit.js';
 import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
+import { upgradeOldWorkbook } from './legacy-excel-old-upgrade.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
 import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
@@ -313,7 +314,7 @@ const XLS_CAPABILITIES = Object.freeze({
   write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'creating, changing, refreshing and removing pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
   limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms can be moved, copied and removed, not changed', 'Pivot tables with settings of Excel 2007 or later are rebuilt only without those settings']),
  });
-/** Excel document. BIFF8 files are editable, Excel 5.0/95 files only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
+/** Excel document. BIFF8 files are editable, files of Excel 95 and earlier only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
 export class XlsDocument extends Ole2DocumentBase {
  get kind(): 'xls' { return 'xls'; }
  get capabilities() { return XLS_CAPABILITIES; }
@@ -323,9 +324,9 @@ export class XlsDocument extends Ole2DocumentBase {
  #needsRecalculation = false;
  #settingCellValue = false;
  constructor(input: Uint8Array) {
-  super(input);
+  super(input, true);
   const bytes = this.getBytes();
-  const streams = ['Workbook', 'Book'].filter(name => readCompoundFileStream(bytes, [name]) !== undefined);
+  const streams = this.hasNoContainer ? ['Book'] : ['Workbook', 'Book'].filter(name => readCompoundFileStream(bytes, [name]) !== undefined);
   if (streams.length === 0) throw new Ole2DocumentError('format-mismatch', 'The compound file has no root Excel workbook stream.');
   if (streams.length !== 1) throw new Ole2DocumentError('ambiguous-format', 'The compound file has multiple Excel workbook streams.');
   this.#model = readXlsWorkbook(bytes);
@@ -459,14 +460,14 @@ export class XlsDocument extends Ole2DocumentBase {
   }
  }
  /**
-  * Rewrites an Excel 5.0/95 workbook as an Excel 97-2003 one, so that it can be edited. Returns
+  * Rewrites a workbook of Excel 95 or earlier as an Excel 97-2003 one, so that it can be edited. Returns
   * what the new file does not have, such as VBA macros and damaged objects; an empty list means
   * that everything this package reads was kept. A workbook that needs no upgrade is not changed.
   */
  upgradeToBiff8(): string[] {
   if (this.#model.biffVersion === 8) return [];
   try {
-   const { bytes, model, lost } = upgradeBiff5Workbook(this.getBytes(), this.#model);
+   const { bytes, model, lost } = (this.#model.biffVersion === 5 ? upgradeBiff5Workbook : upgradeOldWorkbook)(this.getBytes(), this.#model);
    this.commitBytes(bytes);
    this.#model = model;
    this.#needsRecalculation = true;
@@ -487,7 +488,8 @@ export class XlsDocument extends Ole2DocumentBase {
    catch (error) { throw error instanceof Ole2CompactError ? new XlsRefusal(error.message) : error; }
   };
   if (this.#model.biffVersion === 8) return this.#edit({}, false, editor => editor.sst.compact(), undefined, rebuild);
-  // No edit changes an Excel 5.0/95 stream, so only the container can hold old bytes.
+  if (this.hasNoContainer) return;
+  // No edit changes a stream of Excel 95 or earlier, so only the container can hold old bytes.
   try { this.commitBytes(rebuild(this.getBytes())); }
   catch (error) { throw error instanceof XlsRefusal ? new UnsupportedOle2EditError(error.reason) : error; }
  }
@@ -541,7 +543,7 @@ export class XlsDocument extends Ole2DocumentBase {
   });
  }
  #checkWritable(): void {
-  if (this.#model.biffVersion !== 8) throw new UnsupportedOle2EditError('biff5-read-only');
+  if (this.#model.biffVersion !== 8) throw new UnsupportedOle2EditError(`biff${this.#model.biffVersion}-read-only`);
   if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
  }
  /** Callers' objects can run code while they are read; keep those reads out of a running edit. */
