@@ -136,25 +136,28 @@ export function openChart(stream: XlsStreamModel, tab: number, id: number): Open
 		return {
 			records: [...sheet.records],
 			grid: chartGrid(sheet.records),
-			commit: (records) => void (sheet.records = settle(records, chartGrid(records))),
+			commit: (records) => {
+				const { width, height } = statedSize(records);
+				sheet.records = settleLayout(records, stream.globals, width, height, BORDER.sheet, true);
+			},
 		};
 	const drawing = new XlsDrawing(sheet.records);
 	const shape = drawing.find(id);
 	if (!shape || !isChart(shape)) refuse('chart-not-found');
 	const old = chartSubstream(shape.host);
 	const size = frameOf(shape, sheetGrid(stream.globals, sheet.records));
-	const grid = inside(size ?? statedSize(old), BORDER.object);
+	const whole = size ?? statedSize(old);
+	const grid = inside(whole, BORDER.object);
 	return {
 		records: [...old],
 		grid,
 		commit: (records) => {
 			const host = [...drawing.hosts.values()].find((list) => list.includes(old[0]!))!;
-			host.splice(host.indexOf(old[0]!), old.length, ...settle(records, grid));
+			host.splice(host.indexOf(old[0]!), old.length, ...settleLayout(records, stream.globals, whole.width, whole.height, BORDER.object, false));
 			drawing.write();
 		},
 	};
 }
-const settle = (records: readonly XlsRec[], { width, height }: ChartGrid): XlsRec[] => settleLayout(records, width, height);
 const chartGrid = (records: readonly XlsRec[]): ChartGrid => inside(statedSize(records), BORDER.sheet, SHEET_ORIGIN);
 
 /** The drawing a target names, for reading. */

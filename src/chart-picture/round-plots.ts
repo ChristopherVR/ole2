@@ -49,6 +49,7 @@ export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series:
 	const spread = 1 + furthest / 100;
 	const radius = Math.max(2, (Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth))) * labelShare(p, first));
 	const disc: Disc = { x: box.x + box.w / 2, y: box.y + box.h / 2 - (radius * depth) / 2, outer: radius, inner: 0, squash, thick: radius * depth };
+	p.plot = { x: disc.x - radius, y: disc.y - radius * squash, w: radius * 2, h: radius * (2 * squash + depth) };
 	const hole = group.type === 'doughnut' ? Math.max(0.1, Math.min(0.9, (group.holeSize || 50) / 100)) : 0;
 	const start = ((group.firstSliceAngle ?? view?.rotation ?? 0) * Math.PI) / 180;
 	rings.forEach((item, ring) => {
@@ -134,6 +135,11 @@ function drawSlices(p: ChartPainter, series: Drawn, group: XlsChartGroup, slices
 			p.label(series, slice.point, rim(disc, x, y, disc.outer * (1 + place.y) + heightOf(p.look(labels.font)) * 1.2, angle), 'center', facts);
 			continue;
 		}
+		if (place?.from === 'automatic' && !disc.inner) {
+			// Labels moved by hand count from a place outside the pie.
+			p.label(series, slice.point, rim(disc, x, y, disc.outer + heightOf(p.look(labels.font)) * 1.55, slice.from + slice.sweep / 2), 'center', facts);
+			continue;
+		}
 		const [at, side] = labelPlace(disc, slice, [x, y], position);
 		p.label(series, slice.point, at, side, facts);
 	}
@@ -195,6 +201,7 @@ function drawSplitPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: D
 	const radius = Math.max(2, Math.min(box.w / (2 + gap + wide), box.h / 2 / Math.max(1, size)) * labelShare(p, series));
 	const x = box.x + (box.w - radius * (2 + gap + wide)) / 2 + radius;
 	const y = box.y + box.h / 2;
+	p.plot = { x: x - radius, y: y - radius, w: radius * (2 + gap + wide), h: radius * 2 };
 	const total = series.numbers.reduce<number>((sum, value) => sum + Math.abs(value ?? 0), 0);
 	if (!total) return;
 	const own = (i: number): number => Math.abs(series.numbers[i] ?? 0);

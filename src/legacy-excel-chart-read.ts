@@ -163,6 +163,8 @@ export interface XlsChartAxis {
 	minorGridlineFormat?: XlsChartLine;
 	titleFont?: XlsChartFont;
 	titlePlace?: XlsChartPlace;
+	/** Degrees the title is turned upwards; from 91 it is `value - 90` degrees downwards, and 255 stacks its letters. */
+	titleRotation?: number;
 	labelFont?: XlsChartFont;
 }
 export type XlsChartAxisName = 'category' | 'value' | 'series' | 'secondaryCategory' | 'secondaryValue';
@@ -605,6 +607,8 @@ export function readChart(
 		if (titleFont) axis.titleFont = titleFont;
 		const place = title && textPlace(titleNode(parent.children, AXIS_TARGETS[type]!), 'plotArea');
 		if (place) axis.titlePlace = place;
+		const look = title && titleNode(parent.children, AXIS_TARGETS[type]!)?.rec.data;
+		if (look && look.length >= 32) axis.titleRotation = viewOf(look).getUint16(30, true);
 		axes[name] = axis;
 	}
 	for (const item of [...root, ...body]) {

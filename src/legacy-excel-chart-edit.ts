@@ -562,7 +562,7 @@ export class ChartEditor {
 			.u16(0x4d)
 			.u16(0)
 			// The title of a vertical axis reads upwards.
-			.u16(target === 2 && !this.#horizontal() ? 90 : 0);
+			.u16(target === (this.#horizontal() ? 3 : 2) ? 90 : 0);
 		return node(CH.text, data, [
 			positionNode(2, 2),
 			// Unlike `XF`, this record counts fonts from 1.

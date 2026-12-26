@@ -282,12 +282,19 @@ class PlotArea {
 			const look = p.look(axis.titleFont, true);
 			const text = axis.title!.text.replace(/\s+/g, ' ');
 			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
-			const thick = titleHeight(look);
+			const turned = (edge === 'left' || edge === 'right') && axis.titleRotation !== 0;
+			const wide = p.textWidth(text, look);
+			const thick = (edge === 'left' || edge === 'right') && !turned ? Math.min(outer.w * 0.3, wide) + 3 : titleHeight(look);
 			take(edge, thick);
 			titled.add(edge);
 			return (): void => {
 				const vertical = edge === 'left' || edge === 'right';
 				const place = axis.titlePlace;
+				if (vertical && !turned && place?.from !== 'chart') {
+					const [dx, dy] = place ? [place.x * this.#box.w, place.y * this.#box.h] : [0, 0];
+					canvas.text(p.clip(text, outer.w * 0.3, look), (edge === 'left' ? x : x + w - thick) + 1.5 + dx, this.#box.y + this.#box.h / 2 - heightOf(look) / 2 + ascent(look) + dy, look);
+					return;
+				}
 				const base = 1.5 + ascent(look);
 				const [dx, dy] = place ? [place.x * (place.of ? this.#box.w : whole.w), place.y * (place.of ? this.#box.h : whole.h)] : [0, 0];
 				const fixed = place?.from === 'chart' ? { x: whole.x + dx, y: whole.y + dy } : undefined;

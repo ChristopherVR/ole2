@@ -144,6 +144,10 @@ describe('XLS charts', () => {
 		columns!.setTitle('New title');
 		columns!.setLegend('left');
 		columns!.setAxis('value', { min: null, max: 30, title: 'Pieces', majorGridlines: false });
+		// Titles of upright axes read upwards, as those Excel adds.
+		bars!.setAxis('category', { title: 'Upright' });
+		bars!.setAxis('value', { title: 'Level' });
+		expect([columns!.snapshot.axes.value, bars!.snapshot.axes.category, bars!.snapshot.axes.value].map((axis) => axis!.titleRotation)).toEqual([90, 90, 0]);
 		columns!.setSeries(1, { values: 'Data!$B$2:$B$4', name: 'Renamed', fill: { rgb: '123456' } });
 		expect(columns!.addSeries({ values: 'Data!$C$2:$C$5' })).toBe(2);
 		expect(columns!.snapshot).toMatchObject({
