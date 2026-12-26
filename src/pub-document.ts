@@ -7,6 +7,7 @@ import { addStyle, type PubStyleChange } from './pub/edit-styles.js';
 import { colorSchemeName, setColorScheme } from './pub/edit-scheme.js';
 import { frameOf } from './pub/geometry.js';
 import { numberOf, PubFormatError } from './pub/fields.js';
+import { tidyInlineShapes } from './pub/inline-shapes.js';
 import { mergeRecords, type PubMergeOptions, type PubMergeRecord } from './pub/merge.js';
 import { selectRecords, type PubMergeSelectOptions } from './pub/merge-select.js';
 import { readMailMerge, setMailMerge, type PubMailMerge, type PubMailMergeChange } from './pub/merge-source.js';
@@ -26,7 +27,7 @@ export { PubTable, PubTableCell, type PubBorder, type PubCellSide } from './pub/
 export type { PubCellDiagonal, PubCellRange } from './pub/edit-table.js';
 export { PubText, type PubLink, type PubParagraph, type PubTextField, type PubTextRun } from './pub/text-model.js';
 export type { PubLinkTarget } from './pub/edit-text.js';
-export type { PubDatePattern, PubNewField, PubPageNumberOf } from './pub/edit-fields.js';
+export type { PubDatePattern, PubNewField, PubPageNumberOf, PubPhoneticGuide } from './pub/edit-fields.js';
 export { PubTextStyle } from './pub/style-model.js';
 export type { PubBorderArt, PubBorderArtChange, PubBorderArtPictures, PubPictureFormat, PubPictureFormatChange, PubRecolor, PubWrapDistances } from './pub/shape-effects.js';
 export type { PubShadow, PubShadowChange } from './pub/shape-shadow.js';
@@ -44,7 +45,9 @@ export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';
 export type { PubCalendarOptions } from './pub/calendar.js';
 export type { PubNavigationBarOptions, PubNavigationLink, PubNavigationSet } from './pub/navigation-bars.js';
-export type { PubPagePosition, PubShapeLink } from './pub/shape-link.js';
+export type { PubInlineAlignment, PubInlinePlace } from './pub/inline-shapes.js';
+export type { PubPagePosition } from './pub/edit-text.js';
+export type { PubShapeLink } from './pub/shape-link.js';
 export type { PubMailMerge, PubMailMergeChange, PubMergeColumn, PubMergeComparison, PubMergeFilter, PubMergeKind, PubMergeSort } from './pub/merge-source.js';
 export type { PubMergeOptions, PubMergeRecord } from './pub/merge.js';
 export type { PubMergeColumnType, PubMergeSelectOptions } from './pub/merge-select.js';
@@ -91,6 +94,7 @@ export class PubDocument extends Ole2DocumentBase {
 		try {
 			const session = new PubSession(this.getBytes());
 			const result = change(session);
+			tidyInlineShapes(session);
 			const bytes = session.encode();
 			const next = checked(new PubSession(bytes));
 			this.commitBytes(bytes);

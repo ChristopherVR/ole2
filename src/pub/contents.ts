@@ -58,6 +58,10 @@ export const PO = {
 	/** Lists the text frames by story and place in the chain. */
 	frameIndex: 0x61,
 	tableCells: 0x63,
+	/** Everything about the texts; owns the lists of frames, stories and shapes in texts. */
+	text: 0x5b,
+	/** Lists the shapes that stand in texts. */
+	inlineShapes: 0x70,
 	/** Lists the stories. */
 	storyIndex: 0x65,
 	picture: 0x66,

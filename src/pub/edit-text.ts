@@ -5,7 +5,7 @@
  * @module pub/edit-text
  */
 
-import { FT, longField, QUILL, u16, viewOf, joinBytes, wordField, type PubField } from './fields.js';
+import { FT, longField, QUILL, u16, viewOf, joinBytes, type PubField } from './fields.js';
 import type { PubQuill, QuillRun } from './quill.js';
 import { cut } from './edit-table-text.js';
 import { refusePub } from './refusal.js';
@@ -19,7 +19,8 @@ import {
 	type PubParagraphChange,
 } from './text-format.js';
 import { withoutLayout } from './layout.js';
-import { isLink, linkFields, readCellEnds, readTokens, writeCellEnds, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
+import { anchorRun, moveAnchors, readAnchors, specialRun, writeAnchors } from './inline-anchors.js';
+import { isLink, linkFields, readCellEnds, readTokens, TOKEN_KIND, tokenKind, writeCellEnds, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
 
 export interface TextRange {
 	readonly start: number;
@@ -51,8 +52,7 @@ export const plainRun = (fields: readonly PubField[]): readonly PubField[] =>
 	fields.some(isPlaceholder) ? fields.filter((field) => !isPlaceholder(field) && field.id !== CP.fieldMark) : fields;
 /** The look of a run as the placeholder of a field. */
 export const placeholderRun = (fields: readonly PubField[], mark: number): PubField[] => {
-	const [lead, ...rest] = applyChanges(plainRun(fields), new Map([[CP.fieldMark, longField(CP.fieldMark, mark, FT.long | QUILL)]]));
-	return [lead!, wordField(CP.special, SPECIAL, FT.short | QUILL), ...rest];
+	return specialRun(applyChanges(plainRun(fields), new Map([[CP.fieldMark, longField(CP.fieldMark, mark, FT.long | QUILL)]])), SPECIAL);
 };
 const SPECIAL = 5;
 
@@ -83,6 +83,14 @@ function moveToken(token: QuillToken, start: number, end: number, delta: number)
 	return [{ ...token, start: from, length: kept + added }];
 }
 
+/** Fields that have marks around their parts. */
+const FRAMED: ReadonlySet<number> = new Set([TOKEN_KIND.phonetic, TOKEN_KIND.horizontalInVertical]);
+/** A change replaces such a field as a whole or stays within one of its parts. */
+function checkFramed(text: string, at: number, start: number, end: number): void {
+	if (end <= at || start >= at + text.length || (start <= at && end >= at + text.length)) return;
+	if (start === at || /[\ufeff\ufffe\uffff]/u.test(text.slice(Math.max(0, start - at), end - at))) refusePub('The change covers a part of a text with a phonetic guide or of horizontal text in vertical text');
+}
+
 /** Replace [start, end) of a story. The final paragraph mark stays. */
 export function replaceStoryText(quill: PubQuill, story: number, range: TextRange, value: string): PubQuill {
 	const text = editableText(value);
@@ -93,6 +101,8 @@ export function replaceStoryText(quill: PubQuill, story: number, range: TextRang
 		const owner = cells.findIndex((cell) => cell >= start);
 		if (cells[owner]! < end) refusePub('A change must stay within one table cell');
 	}
+	const framed = (readTokens(quill, story)?.tokens ?? []).filter((token) => !isLink(token) && FRAMED.has(tokenKind(token)));
+	for (const token of framed) checkFramed(quill.text.slice(base + token.start, base + token.start + token.length), token.start, start, end);
 	const delta = text.length - (end - start);
 	const from = base + start;
 	const to = base + end;
@@ -100,16 +110,25 @@ export function replaceStoryText(quill: PubQuill, story: number, range: TextRang
 	const before = quill.text[from - 1];
 	const look = plainRun(runAt(quill.characters, end > start || !start || before === '\r' ? from : from - 1).fields);
 	const nextText = quill.text.slice(0, from) + text + quill.text.slice(to);
+	const anchors = readAnchors(quill, story);
+	const moved = moveAnchors(anchors, start, end, text);
+	const added: QuillRun[] = [];
+	for (const { at } of moved.filter((item) => item.at >= start && item.at < start + text.length)) {
+		if (at > start) added.push({ end: base + at, fields: look });
+		added.push({ end: base + at + 1, fields: anchorRun(look) });
+	}
+	if (text) added.push({ end: from + text.length, fields: look });
 	const next: PubQuill = {
 		...quill,
 		text: nextText,
 		stories: quill.stories.map((item, i) =>
 			i < story ? item : { ...item, start: item.start + (i > story ? delta : 0), end: item.end + delta },
 		),
-		characters: spliceRuns(quill.characters, from, to, text ? [{ end: from + text.length, fields: look }] : [], delta),
+		characters: spliceRuns(quill.characters, from, to, added, delta),
 		paragraphs: spliceParagraphs(quill, { base, limit, from, to }, text, nextText),
 	};
 	let result = withoutLayout(next);
+	if (anchors.length) result = writeAnchors(result, story, moved);
 	const tokens = readTokens(quill, story);
 	if (tokens) result = writeTokens(result, story, { ...tokens, tokens: tokens.tokens.flatMap((token) => moveToken(token, start, end, delta)) });
 	if (cells) result = writeCellEnds(result, story, cells.map((cell) => (cell >= end ? cell + delta : cell)));
@@ -191,8 +210,11 @@ export function formatStoryParagraphs(
 	});
 }
 
-export type PubLinkTarget = { readonly url: string } | { readonly pageId: number };
-export const LINK_KIND = { url: 1, page: 3 } as const;
+/** A page by its place among the others. */
+export type PubPagePosition = 'first' | 'last' | 'next' | 'previous';
+export type PubLinkTarget = { readonly url: string } | { readonly pageId: number } | { readonly page: PubPagePosition };
+export const LINK_KIND = { url: 1, position: 2, page: 3, mail: 4 } as const;
+export const PAGE_POSITION: Readonly<Record<PubPagePosition, number>> = { previous: 1, next: 2, first: 3, last: 4 };
 /** A string as the string lists hold it. */
 export const stored = (text: string): Uint8Array => {
 	const data = new Uint8Array(text.length * 2);
@@ -226,7 +248,11 @@ export function addStoryLink(
 	if ('url' in target) {
 		if (typeof target.url !== 'string' || !target.url || target.url.length > 2048 || /[\0-\x20]/u.test(target.url)) refusePub('Invalid link address');
 		value = stored(target.url);
-		kind = LINK_KIND.url;
+		kind = /^mailto:/iu.test(target.url) ? LINK_KIND.mail : LINK_KIND.url;
+	} else if ('page' in target) {
+		if (!Object.hasOwn(PAGE_POSITION, target.page)) refusePub('A link leads to the first, last, next or previous page');
+		value = stored(String.fromCharCode(PAGE_POSITION[target.page]));
+		kind = LINK_KIND.position;
 	} else {
 		value = stored(String.fromCharCode(target.pageId));
 		kind = LINK_KIND.page;
@@ -305,7 +331,7 @@ export function deleteStory(quill: PubQuill, index: number): PubQuill {
 		const fields = i === 1 && index === 0 && !item.fields.length ? story.fields : item.fields;
 		return [i < index ? item : { ...item, fields, start: item.start - size, end: item.end - size }];
 	});
-	const filed = new Set(['TCD', 'TOKN']);
+	const filed = new Set(['TCD', 'TOKN', 'EOBJ']);
 	const chunks = quill.chunks.flatMap((chunk) => {
 		if (!filed.has(chunk.name) || chunk.index < index) return [chunk];
 		return chunk.index === index ? [] : [{ ...chunk, index: chunk.index - 1 }];

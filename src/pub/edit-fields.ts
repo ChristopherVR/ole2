@@ -5,13 +5,14 @@
  * @module pub/edit-fields
  */
 
-import { checkRange, formatRuns, placeholderRun, plainRun, replaceStoryText, stored, type TextRange } from './edit-text.js';
+import { checkRange, formatRuns, formatStoryCharacters, placeholderRun, plainRun, replaceStoryText, stored, type TextRange } from './edit-text.js';
+import { specialRun } from './inline-anchors.js';
 import { withoutLayout } from './layout.js';
-import { CP } from './text-format.js';
+import { characterFormat, CP, type TextTables } from './text-format.js';
 import { signedOf, type PubField } from './fields.js';
 import type { PubQuill } from './quill.js';
 import { refusePub } from './refusal.js';
-import { fieldToken, isLink, readTokens, TOKEN_KIND, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
+import { fieldToken, isLink, readTokens, TOKEN_KIND, tokenKind, tokenText, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
 
 /** The page a page number stands for; the others are those of the next or previous linked frame. */
 export type PubPageNumberOf = 'current' | 'next' | 'previous';
@@ -28,7 +29,25 @@ const PATTERNS = {
 export type PubDatePattern = keyof typeof PATTERNS;
 const ENGLISH = 1033;
 
+/** Where the guide stands above its text; the names with numbers spread its letters. */
+export const GUIDE_ALIGNMENTS = ['default', 'zeroOneZero', 'oneTwoOne', 'center', 'left', 'right'] as const;
+export interface PubPhoneticGuide {
+	/** The small text. */
+	readonly text: string;
+	/** The text it explains. */
+	readonly base: string;
+	readonly alignment: (typeof GUIDE_ALIGNMENTS)[number];
+	/** Distance above the text, in points. */
+	readonly raisePoints: number;
+	readonly fontName?: string;
+	readonly fontSizePoints?: number;
+}
+
 export type PubNewField =
+	/** Small text above another, for how to read it. */
+	| { readonly kind: 'phonetic'; readonly guide: Partial<PubPhoneticGuide> & Pick<PubPhoneticGuide, 'text' | 'base'> }
+	/** Letters that stay side by side in vertical text. */
+	| { readonly kind: 'horizontalInVertical'; readonly text: string }
 	| { readonly kind: 'pageNumber'; readonly page?: PubPageNumberOf }
 	/** A column of the merge list, by its name. */
 	| { readonly kind: 'merge'; readonly name: string }
@@ -51,8 +70,32 @@ function dateText(pattern: string, date: Date): string {
 /** The pattern behind the numbers a date is filed under. */
 export const datePattern = (value: string): string => value.slice(4);
 
+/** Marks around the parts of a field, and what the first one is. */
+const MARK = { open: '\ufeff', between: '\ufffe', close: '\uffff' } as const;
+const SPECIAL = { phonetic: 7, horizontal: 8 } as const;
+const DIGIT = 0x30;
+function part(value: unknown): string {
+	if (typeof value !== 'string' || !value || value.length > 255 || /[\p{Cc}\ufeff\ufffc\ufffe\uffff]/u.test(value)) refusePub('Such a field needs a text of one line with at most 255 characters');
+	return value;
+}
+/** The parts of a text with a phonetic guide. `at` is its position in the whole text. */
+export function readGuide(quill: PubQuill, token: QuillToken, at: number, tables: TextTables): PubPhoneticGuide | undefined {
+	const found = /^\ufeff([^\ufffe]*)\ufffe([^\uffff]*)\uffff$/u.exec(quill.text.slice(at, at + token.length));
+	if (!found) return undefined;
+	const value = tokenText(token) ?? '';
+	const { fontName, fontSizePoints } = characterFormat(quill.characters.find((run) => run.end > at + 1)?.fields ?? [], tables);
+	return Object.freeze({
+		text: found[1]!,
+		base: found[2]!,
+		alignment: GUIDE_ALIGNMENTS[value.charCodeAt(0) - DIGIT] ?? 'default',
+		raisePoints: Math.max(0, (value.charCodeAt(1) || DIGIT) - DIGIT) / 10,
+		...(fontName === undefined ? {} : { fontName }),
+		...(fontSizePoints === undefined ? {} : { fontSizePoints: fontSizePoints / 2 }),
+	});
+}
+
 /** Put a field at a position of a story. It looks like the text around it. */
-export function insertStoryField(quill: PubQuill, story: number, at: number, field: Exclude<PubNewField, { kind: 'merge' }>): PubQuill {
+export function insertStoryField(quill: PubQuill, story: number, at: number, field: Exclude<PubNewField, { kind: 'merge' }>, scheme: readonly (string | undefined)[] = []): PubQuill {
 	const { start, end } = quill.stories[story]!;
 	checkRange({ start: at, end: at }, end - start - 1);
 	const known = (table: TokenTable | undefined): readonly QuillToken[] => table?.tokens ?? [];
@@ -74,12 +117,34 @@ export function insertStoryField(quill: PubQuill, story: number, at: number, fie
 		text = dateText(pattern, date);
 		kind = TOKEN_KIND.date;
 		value = stored(String.fromCharCode(...PATTERNS[pattern], ENGLISH, 0x20) + pattern);
+	} else if (field?.kind === 'phonetic') {
+		const { text: guide, base, alignment = 'default', raisePoints = 10 } = field.guide ?? {};
+		const place = GUIDE_ALIGNMENTS.indexOf(alignment);
+		if (place < 0) refusePub(`A phonetic guide has the alignment ${GUIDE_ALIGNMENTS.join(', ')}`);
+		if (!Number.isFinite(raisePoints) || raisePoints < 0 || raisePoints > 1584) refusePub('A phonetic guide is 0 to 1584 points above its text');
+		text = `${MARK.open}${part(guide)}${MARK.between}${part(base)}${MARK.close}`;
+		kind = TOKEN_KIND.phonetic;
+		// Numbers are stored from the digit 0 on.
+		value = stored(String.fromCharCode(DIGIT + place, DIGIT + Math.round(raisePoints * 10), 2));
+	} else if (field?.kind === 'horizontalInVertical') {
+		text = `${MARK.open}${part(field.text)}${MARK.close}`;
+		kind = TOKEN_KIND.horizontalInVertical;
 	} else refusePub('Unknown kind of field');
 	const range: TextRange = { start: at, end: at + text.length };
 	let next = replaceStoryText(quill, story, { start: at, end: at }, text);
 	if (mark !== undefined) {
 		const page = mark;
 		next = { ...next, characters: formatRuns(next.characters, start + range.start, start + range.end, (fields) => placeholderRun(fields, page)) };
+	}
+	if (text.startsWith(MARK.open)) {
+		const what = kind === TOKEN_KIND.phonetic ? SPECIAL.phonetic : SPECIAL.horizontal;
+		next = { ...next, characters: formatRuns(next.characters, start + at, start + at + 1, (fields) => specialRun(fields, what)) };
+	}
+	if (field.kind === 'phonetic') {
+		const { fontName, fontSizePoints, text: guide } = field.guide;
+		// Publisher stores the double of the size that it shows.
+		const look = { ...(fontName === undefined ? {} : { fontName }), ...(fontSizePoints === undefined ? {} : { fontSizePoints: fontSizePoints * 2 }) };
+		next = formatStoryCharacters(next, story, { start: at + 1, end: at + guide.length + 2 }, look, scheme);
 	}
 	const table = readTokens(next, story);
 	const token: QuillToken = { start: at, length: text.length, fields: fieldToken(kind, text.length), extra: [], ...(value ? { value } : {}) };
@@ -95,6 +160,13 @@ export function removeStoryField(quill: PubQuill, story: number, at: number, kee
 	if (!keepText) return replaceStoryText(quill, story, { start: at, end: at + token.length }, '');
 	const table = readTokens(quill, story)!;
 	const base = quill.stories[story]!.start + at;
+	if (tokenKind(token) === TOKEN_KIND.phonetic || tokenKind(token) === TOKEN_KIND.horizontalInVertical) {
+		// The marks go, and with them the guide.
+		const text = quill.text.slice(base, base + token.length);
+		const from = Math.max(text.indexOf(MARK.between), 0) + 1;
+		const plain = writeTokens(quill, story, { ...table, tokens: table.tokens.filter((item) => item.start !== at || isLink(item)) });
+		return replaceStoryText(replaceStoryText(plain, story, { start: at + token.length - 1, end: at + token.length }, ''), story, { start: at, end: at + from }, '');
+	}
 	const plain = { ...quill, characters: formatRuns(quill.characters, base, base + token.length, (fields) => [...plainRun(fields)]) };
 	return writeTokens(withoutLayout(plain), story, { ...table, tokens: table.tokens.filter((item) => item.start !== at || isLink(item)) });
 }

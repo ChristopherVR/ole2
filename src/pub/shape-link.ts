@@ -7,15 +7,15 @@
 
 import { getComplexProp, setComplexProp, setProps } from '../ppt/edit/shape-props.js';
 import type { ArtNode } from './escher.js';
+import type { PubLinkTarget } from './edit-text.js';
 import { joinBytes, u16, u32, utf16Of, viewOf } from './fields.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 
 const LINK = 0x382;
 const POSITIONS = { first: 'first', last: 'last', next: 'next', back: 'previous' } as const;
-export type PubPagePosition = (typeof POSITIONS)[keyof typeof POSITIONS];
 /** An address, a page, or a page by its place. */
-export type PubShapeLink = { readonly url: string } | { readonly pageId: number } | { readonly page: PubPagePosition };
+export type PubShapeLink = PubLinkTarget;
 
 const bytesOf = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../gu)!, (pair) => parseInt(pair, 16));
 const LINK_CLASS = bytesOf('d0c9ea79f9bace118c8200aa004ba90b');

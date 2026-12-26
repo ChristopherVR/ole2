@@ -47,6 +47,10 @@ function setIn(shape: ArtNode, type: number, changes: ReadonlyMap<number, number
 export const setPrimary = (shape: ArtNode, changes: ReadonlyMap<number, number | undefined>): void => setIn(shape, ART.properties, changes);
 export const setTertiary = (shape: ArtNode, changes: ReadonlyMap<number, number | undefined>): void => setIn(shape, ART.tertiary, changes);
 
+/** Value of a simple property in the last table, which can repeat one of the first. */
+export const readTertiary = (shape: ArtNode, id: number): number | undefined =>
+	getProp({ ...shape, children: shape.children!.filter((node) => node.type === ART.tertiary) }, id);
+
 /** Publisher does not look into the defaults of the drawing for what a shape leaves out, but takes the ones of [MS-ODRAW]. */
 export const propOf = (shape: ArtNode, id: number, fallback: number): number => getProp(shape, id) ?? fallback;
 /** A switch counts only where the bit beside it says that it is stated. */

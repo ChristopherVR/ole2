@@ -12,6 +12,7 @@ import type { PptPathCommand } from '../ppt/edit/geometry.js';
 import { readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from '../ppt/edit/word-art.js';
 import { readFill, readLine, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from '../ppt/edit/shape-format.js';
 import { setCalendarMonth, type PubCalendarOptions } from './calendar.js';
+import { inlineShapesOf, leaveText, moveOutOfText, readInlinePlace, setInlineAlignment, type PubInlineAlignment, type PubInlinePlace } from './inline-shapes.js';
 import { addNavigationBar, type PubNavigationBarOptions } from './navigation-bars.js';
 import { readShapeLink, setShapeLink, type PubShapeLink } from './shape-link.js';
 import { addDesign, designOf, redrawDesign } from './redraw-design.js';
@@ -697,9 +698,32 @@ export class PubShape {
 	ungroup(): readonly PubShape[] {
 		return Object.freeze(this.#edit((session) => ungroup(session, this.id)).map((id) => new PubShape(this.#host, id)));
 	}
+	/** Shapes that stand in the text of this one like a character. They are not in `page.shapes`. */
+	get inlineShapes(): readonly PubShape[] {
+		return Object.freeze(this.#read((_found, session) => inlineShapesOf(session, [this.id]).map((id) => new PubShape(this.#host, id))));
+	}
+	/** Where this shape stands in a text; `x` and `y` of its frame then say nothing. */
+	get inline(): PubInlinePlace | undefined {
+		return this.#read((_found, session) => readInlinePlace(session, this.id));
+	}
+	/** Let a shape in a text stand between the characters, or at a side with the text around it. */
+	setInlineAlignment(alignment: PubInlineAlignment): void {
+		this.#edit((session) => setInlineAlignment(session, this.id, alignment));
+	}
+	/** Put a shape out of the text it stands in, in front of the page; without a place at the corner of the text. */
+	moveOutOfText(place?: { readonly x: number; readonly y: number }): void {
+		this.#edit((session) => {
+			const { x, y } = emuRect({ x: 0, y: 0, ...place, width: 1, height: 1 });
+			moveOutOfText(session, this.id, place && { x, y });
+		});
+	}
 	/** Delete the shape, and its text when no other frame shows it. */
 	delete(): void {
-		this.#edit((session) => deleteShape(session, this.id));
+		this.#edit((session) => {
+			session.shape(this.id);
+			leaveText(session, this.id);
+			deleteShape(session, this.id);
+		});
 	}
 }
 /** Frame in EMU. */

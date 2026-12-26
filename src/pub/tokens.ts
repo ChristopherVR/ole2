@@ -10,6 +10,8 @@ import { chunkOf, readBlocks, readTable, withChunk, writeTable, type PubQuill } 
 import { itemText, readList, writeList } from './text-format.js';
 
 const LINK = 0x08c0;
+/** Links in the text of a bar for web navigation. */
+const BAR_LINK = 0x03f0;
 /** Fields of a token: what it is, its length and its kind. */
 const TOKEN = { family: 0, length: 1, kind: 2 } as const;
 
@@ -90,15 +92,15 @@ export function writeTokens(quill: PubQuill, story: number, table: TokenTable | 
 	return withChunk(quill, 'TOKN', story, data);
 }
 
-export type PubFieldKind = 'pageNumber' | 'date' | 'merge' | 'other';
-export const TOKEN_KIND = { pageNumber: -5, merge: 0, date: 6 } as const;
+export type PubFieldKind = 'pageNumber' | 'date' | 'merge' | 'phonetic' | 'horizontalInVertical' | 'other';
+export const TOKEN_KIND = { pageNumber: -5, phonetic: -4, horizontalInVertical: -3, merge: 0, date: 6 } as const;
 export const fieldToken = (kind: number, length: number): PubField[] => [
 	longField(TOKEN.family, 0, 0x22),
 	longField(TOKEN.length, length, 0x22),
 	longField(TOKEN.kind, kind, 0x22),
 ];
 export const tokenKind = (token: QuillToken): number => (numberOf(token.fields, TOKEN.kind) ?? 0) | 0;
-export const isLink = (token: QuillToken): boolean => numberOf(token.fields, TOKEN.family) === LINK;
+export const isLink = (token: QuillToken): boolean => [LINK, BAR_LINK].includes(numberOf(token.fields, TOKEN.family) ?? 0);
 export const linkFields = (kind: number, length: number): PubField[] => [
 	longField(TOKEN.family, LINK, 0x22),
 	longField(TOKEN.length, length, 0x22),

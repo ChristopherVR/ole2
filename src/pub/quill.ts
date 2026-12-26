@@ -254,7 +254,7 @@ const utf16Bytes = (text: string): Uint8Array => {
 };
 
 /** The order Publisher writes chunks in; unknown ones keep their place. */
-const ORDER = ['TEXT', 'STSH', 'FDPP', 'FDPC', 'SYID', 'SGP', 'INK', 'BTEP', 'BTEC', 'FONT', 'TCD', 'TOKN', 'STRS', 'MCLD', 'PL'];
+const ORDER = ['TEXT', 'STSH', 'FDPP', 'FDPC', 'SYID', 'SGP', 'INK', 'BTEP', 'BTEC', 'FONT', 'EOBJ', 'TCD', 'TOKN', 'STRS', 'MCLD', 'PL'];
 
 const EMPTY_LIST = 20;
 /**

@@ -64,7 +64,7 @@ const pair = (id: number, first = 0, second = 0): PubField => ({ id, type: FT.pa
 const size = (id: number, width: number, height: number, type: number = FT.struct): PubField => structField(id, [longField(1, width), longField(2, height)], type);
 
 /** Object types without a name in this library. */
-const OTHER = { settings: 0x46, lists: 0x4a, guides: 0x4c, output: 0x4f, wizard: 0x54, text: 0x5b, scheme: 0x5c, web: 0x60, views: 0x72, form: 0x77, viewer: 0x7f, theme: 0x8a } as const;
+const OTHER = { settings: 0x46, lists: 0x4a, guides: 0x4c, output: 0x4f, wizard: 0x54, scheme: 0x5c, web: 0x60, views: 0x72, form: 0x77, viewer: 0x7f, theme: 0x8a } as const;
 /** Colours besides the first one, which is black. */
 const SCHEME = ['5B9BD5', 'ED7D31', '9E9E9E', 'FFC000', '085296', '993366', 'FFFFFF'];
 /** Number of the built-in scheme with these colours. */
@@ -128,7 +128,7 @@ function contentsStream({ width, height, margin }: Setup): Uint8Array {
 	const viewer = add(OTHER.viewer, FIRST, []);
 	spare.push(page(plain, pair(PAGE.place)));
 
-	const text = add(OTHER.text, FIRST, [], 1);
+	const text = add(PO.text, FIRST, [], 1);
 	const frames = add(PO.frameIndex, text, []);
 	const stories = add(PO.storyIndex, text, []);
 	objects.set(text, { ...objects.get(text)!, fields: [own(1, frames), own(2, stories), structField(0x0a, [longField(1, 0x08000000)], FT.point)] });

@@ -1,7 +1,7 @@
 /** Text handles: a story, or the part of one that a table cell shows. */
 
-import { addStoryLink, checkRange, formatStoryCharacters, formatStoryParagraphs, LINK_KIND, removeStoryLink, replaceStoryText, type PubLinkTarget, type TextRange } from './edit-text.js';
-import { datePattern, insertStoryField, PAGE_MARK, relook, removeStoryField, type PubNewField, type PubPageNumberOf } from './edit-fields.js';
+import { addStoryLink, checkRange, formatStoryCharacters, formatStoryParagraphs, LINK_KIND, PAGE_POSITION, removeStoryLink, replaceStoryText, type PubLinkTarget, type PubPagePosition, type TextRange } from './edit-text.js';
+import { datePattern, insertStoryField, PAGE_MARK, readGuide, relook, removeStoryField, type PubNewField, type PubPageNumberOf, type PubPhoneticGuide } from './edit-fields.js';
 import { signedOf, type PubField } from './fields.js';
 import { insertMergeField, mergeColumns, tokenColumn } from './merge-source.js';
 import type { QuillRun } from './quill.js';
@@ -19,6 +19,7 @@ import {
 	type PubParagraphFormat,
 } from './text-format.js';
 import type { TextSource } from './text-measure.js';
+import { moveIntoText } from './inline-shapes.js';
 import { isLink, readTokens, tokenKind, tokenText, TOKEN_KIND, type PubFieldKind } from './tokens.js';
 
 /** Access to the document that owns a handle. */
@@ -46,6 +47,8 @@ export interface PubLink extends TextRange {
 	readonly url?: string;
 	/** Page the link leads to; see `PubPage.id`. */
 	readonly pageId?: number;
+	/** The link leads to a page by its place. */
+	readonly page?: PubPagePosition;
 }
 export interface PubTextField extends TextRange {
 	readonly kind: PubFieldKind;
@@ -55,6 +58,8 @@ export interface PubTextField extends TextRange {
 	readonly page?: PubPageNumberOf;
 	/** Column of the merge list that the field shows. */
 	readonly name?: string;
+	/** Small text above another, or beside vertical text. */
+	readonly guide?: PubPhoneticGuide;
 }
 
 const lookAt = (runs: readonly QuillRun[], position: number): readonly PubField[] =>
@@ -214,7 +219,9 @@ export class PubText {
 			if (!isLink(token)) return undefined;
 			const value = tokenText(token);
 			const target =
-				tokenKind(token) === LINK_KIND.url ? { url: value } : tokenKind(token) === LINK_KIND.page && value ? { pageId: value.charCodeAt(0) } : {};
+				tokenKind(token) === LINK_KIND.page && value ? { pageId: value.charCodeAt(0) }
+				: tokenKind(token) === LINK_KIND.position && value ? { page: (Object.keys(PAGE_POSITION) as PubPagePosition[]).find((name) => PAGE_POSITION[name] === value.charCodeAt(0)) }
+				: { url: value };
 			return Object.freeze({ start, end: start + token.length, text, ...target }) as PubLink;
 		});
 	}
@@ -225,20 +232,28 @@ export class PubText {
 		const columns = mergeColumns(session);
 		return this.#tokens((token, _text, start, at) => {
 			if (isLink(token)) return undefined;
-			const kind = tokenKind(token) === TOKEN_KIND.pageNumber ? 'pageNumber' : tokenKind(token) === TOKEN_KIND.date ? 'date' : tokenKind(token) === TOKEN_KIND.merge ? 'merge' : 'other';
+			const kind = (Object.keys(TOKEN_KIND) as (keyof typeof TOKEN_KIND)[]).find((name) => TOKEN_KIND[name] === tokenKind(token)) ?? 'other';
+			const guide = kind === 'phonetic' ? readGuide(quill, token, at, session.tables) : undefined;
 			const format = kind === 'date' ? datePattern(tokenText(token) ?? '') : undefined;
 			const mark = kind === 'pageNumber' ? signedOf(lookAt(quill.characters, at), CP.fieldMark) : undefined;
 			const page = (Object.keys(PAGE_MARK) as PubPageNumberOf[]).find((name) => PAGE_MARK[name] === mark);
 			const name = kind === 'merge' ? columns[tokenColumn(token)!]?.name : undefined;
-			return Object.freeze({ kind, start, end: start + token.length, ...(format ? { format } : {}), ...(page ? { page } : {}), ...(name === undefined ? {} : { name }) }) as PubTextField;
+			return Object.freeze({ kind, start, end: start + token.length, ...(format ? { format } : {}), ...(page ? { page } : {}), ...(name === undefined ? {} : { name }), ...(guide ? { guide } : {}) }) as PubTextField;
 		});
 	}
-	/** Insert a page number or date that Publisher keeps up to date, or a field of the merge list. */
+	/** Insert a page number or date that Publisher keeps up to date, a field of the merge list, or text that is set in a special way. */
 	insertField(position: number, field: PubNewField): void {
 		this.#change({ start: position, end: position }, (session, index, inner) => {
 			if (field?.kind === 'merge') return insertMergeField(session, index, inner.start, field.name);
-			session.quill = insertStoryField(session.quill, index, inner.start, field);
+			session.quill = insertStoryField(session.quill, index, inner.start, field, session.scheme);
 		});
+	}
+	/**
+	 * Take a shape off its page and let it stand at a position of this text like a character.
+	 * The text shows U+FFFC there; without that character the shape is deleted.
+	 */
+	insertShape(position: number, shape: { readonly id: number }): void {
+		this.#change({ start: position, end: position }, (session, _index, inner) => moveIntoText(session, shape.id, this.#story, inner.start));
 	}
 	/** Remove a field from `fields` with its text, or keep the text it shows as plain text. */
 	removeField(field: Pick<PubTextField, 'start'>, options: { readonly keepText?: boolean } = {}): void {
@@ -252,8 +267,9 @@ export class PubText {
 			const look = session.quill.characters.find((run) => run.end > session.quill.stories[index]!.start + inner.start)!.fields;
 			session.quill = removeStoryField(session.quill, index, inner.start, false);
 			if (field?.kind === 'merge') insertMergeField(session, index, inner.start, field.name);
-			else session.quill = insertStoryField(session.quill, index, inner.start, field);
-			session.quill = relook(session.quill, index, inner.start, look);
+			else session.quill = insertStoryField(session.quill, index, inner.start, field, session.scheme);
+			// Marks inside a field keep what they are.
+			if (field?.kind !== 'phonetic' && field?.kind !== 'horizontalInVertical') session.quill = relook(session.quill, index, inner.start, look);
 		});
 	}
 	addLink(range: TextRange, target: PubLinkTarget): void {

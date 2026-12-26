@@ -64,6 +64,7 @@ export const plainArea = (width: number, height = Number.POSITIVE_INFINITY): Tex
 };
 
 export function flowText(source: TextSource, areas: readonly TextArea[], measure: PubTextMeasure, resize: (size: number) => number = (size) => size, hyphenate?: PubMeasureOptions['hyphenate']): TextFlow {
+	if (/[\ufffc\ufeff]/u.test(source.text)) refusePub('A text with shapes, phonetic guides or horizontal text in vertical text in it is not measured');
 	const { text, paragraphs, runs, mark } = source;
 	const sized = (format: PubCharacterFormat): PubCharacterFormat => (format.fontSizePoints === undefined ? format : { ...format, fontSizePoints: resize(format.fontSizePoints) });
 	const looks = runs.map((run) => ({ ...run, effective: sized(run.effective) }));
