@@ -230,9 +230,12 @@ export class PivotLayout {
 			this.#shown.set(field, new Set(lines[at].map((record) => this.#position(record, field))));
 		}
 		this.#lineRecords = lines;
-		// Excel follows no clear rule for such a field when nothing passes.
-		if (!this.#records.length && filters.some((filter) => byValue(filter) && this.#view.fields[filter.field]!.flags & FIELD_BITS.showAll))
-			refuse('pivot-filter-not-supported');
+		// When nothing passes, an outer field that shows all its items does show them all, and so do those inside it.
+		const whole = axes.some((axis) => {
+			const placed = axis.filter((field) => field !== VALUES);
+			return placed.slice(0, -1).some((field) => this.#view.fields[field]!.flags & FIELD_BITS.showAll);
+		});
+		if (!this.#records.length && whole) this.#shown.clear();
 	}
 
 	/** Paths of the items that pass a filter by value, each beside those with the same outer items. */
@@ -302,8 +305,8 @@ export class PivotLayout {
 		if (pages.some(({ field }) => has(this.#cache.fields[field]!))) refuse('pivot-calculated-item-on-page');
 		if (!found.length) return [];
 		if (placed.some((field) => this.#cache.fields[field]!.group)) refuse('pivot-field-is-grouped');
-		// Not confirmed: subtotals of another function.
-		if (placed.some((field) => fields[field]!.subtotals > 1)) refuse('pivot-calculation-not-supported');
+		// "Calculated items do not work with custom subtotals", says Excel.
+		if (placed.some((field) => fields[field]!.subtotals > 1)) refuse('pivot-calculated-item-with-subtotal');
 		return found;
 	}
 
@@ -653,11 +656,11 @@ export class PivotLayout {
 	/** A result as the table shows it, with its own texts for errors and nothing. */
 	#shownCell(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
 		const { zero, errors, text } = this.#empty;
-		const { fn, show } = this.#view.values[value]!;
+		const { show } = this.#view.values[value]!;
 		// Where filters by value leave nothing, nothing stands for the results.
 		if (!this.#records.length && this.#lineRecords?.some((records) => records.length)) return null;
 		let result = this.#cell(row, column, value);
-		if (result === null && zero) result = errors && !show && FAILING.includes(fn) ? { error: '#DIV/0!' } : 0;
+		if (result === null && zero) result = errors && !show && FAILING.includes(this.#function(row, column, value) ?? 0) ? { error: '#DIV/0!' } : 0;
 		return text !== undefined && typeof result === 'object' && result && 'error' in result ? text : result;
 	}
 
@@ -917,6 +920,20 @@ export class PivotLayout {
 		});
 	}
 
+	/** Function of a cell: that of its value unless a subtotal has its own. Undefined where two subtotals disagree. */
+	#function(row: PivotLine, column: PivotLine, value: number): number | undefined {
+		const { rows, fields, values } = this.#view;
+		const own = (type: number): number => (type > 1 && type < 13 ? type : 0);
+		const level = row.path.length - 1;
+		// An outline item can show a total of another function.
+		const bits = fields[rows[level]!]?.subtotals ?? 0;
+		const above = !row.type && level >= 0 && level < rows.length - 1 && bits > 1 && totalsAtTop(this.#view, level);
+		const [a, b] = [above ? Math.log2(bits) + 1 : own(row.type), own(column.type)];
+		// In tables of Excel 2003 and earlier such an item has no grand total.
+		if ((a && b && a !== b) || (above && column.type === 13 && !this.#newer)) return undefined;
+		return a || b ? (a || b) - 2 : values[value]!.fn;
+	}
+
 	/** Items that a line stands for, by field. */
 	#filter(axis: readonly number[], { path }: PivotLine): [number, number][] {
 		return path.flatMap((at, i) => (axis[i] === VALUES || at < 0 ? [] : [[axis[i]!, at] as [number, number]]));
@@ -950,20 +967,11 @@ export class PivotLayout {
 		return this.#groups.get(`${key}:${sorted.map(([, at]) => at).join()}`) ?? [];
 	}
 
-	#cell(line: PivotLine, column: PivotLine, value: number): XlsCellValue {
-		let row = line;
-		const { rows, columns, values, fields } = this.#view;
-		const level = row.path.length - 1;
-		// An outline item can show a total of another function.
-		const bits = fields[rows[level]!]?.subtotals ?? 0;
-		if (!row.type && level >= 0 && level < rows.length - 1 && bits > 1 && totalsAtTop(this.#view, level))
-			row = { ...row, type: Math.log2(bits) + 1 };
-		const type = row.type > 1 && row.type < 13 ? row.type : column.type > 1 && column.type < 13 ? column.type : 0;
-		const { fn, show, baseField, baseItem } = values[value]!;
-		// Two different subtotal functions have no common value, and an item with a total of its own has no grand total.
-		if (row !== line && column.type === 13) return null;
-		if (row.type > 1 && row.type < 13 && column.type > 1 && column.type < 13 && row.type !== column.type) return null;
-		const use = type ? type - 2 : fn;
+	#cell(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
+		const { rows, columns, values } = this.#view;
+		const { show, baseField, baseItem } = values[value]!;
+		const use = this.#function(row, column, value);
+		if (use === undefined) return null;
 		const across = this.#filter(rows, row);
 		const down = this.#filter(columns, column);
 		const all = [...across, ...down];

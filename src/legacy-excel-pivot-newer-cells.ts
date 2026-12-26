@@ -55,10 +55,10 @@ export function newerHead(view: PivotView, newer: NewerView): { heads: number; l
 		return { heads: columns.length + line, labels, firstHead: line };
 	}
 	// Excel 2007 has a line for the caption of the list of values.
-	const plain = !columns.length && rows.length === 1 && rows[0] === VALUES;
+	const plain = !columns.length && (rows.includes(VALUES) || !rows.length);
 	const tall = (newer.classicGrid && !plain) || (columns.length > 0 && newer.version < 4 && newer.headers);
 	// Captions of the rows alone would stand in the only line.
-	if (!columns.length && !single && !newer.headers && !tall) return { heads: 0, labels, firstHead: 0 };
+	if (!columns.length && !single && !newer.headers && !newer.classicGrid) return { heads: 0, labels, firstHead: 0 };
 	return { heads: tall ? 2 : 1, labels, firstHead: columns.length ? (tall ? 1 : 0) : tall ? 2 : 1 };
 }
 
@@ -99,7 +99,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 	}
 	if (!columns.length) {
 		if (single !== undefined) add(row, newer.classicGrid ? col : firstDataCol, single, newer.classicGrid ? button : {});
-		if (newer.classicGrid && (single !== undefined || (rows.length === 1 && rows[0] === VALUES))) add(last, firstDataCol, 'Total');
+		if (newer.classicGrid && (single !== undefined || rows.includes(VALUES))) add(last, firstDataCol, 'Total');
 	}
 
 	// Labels of the columns.
