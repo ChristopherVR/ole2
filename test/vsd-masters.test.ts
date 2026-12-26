@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { VsdDocument, type VsdMaster } from '../src/index.js';
+import { vsdBlockData } from '../src/vsd-edit.js';
+import { readVsdDrawing } from '../src/vsd-reader.js';
 
 const open = (name: string): VsdDocument =>
 	new VsdDocument(new Uint8Array(readFileSync(new URL(`./fixtures/vsd/${name}`, import.meta.url))));
@@ -129,6 +131,28 @@ describe('VSD masters', () => {
 		expect(read.styles.at(-1)?.name).toBe('Connector');
 	});
 
+	it('draws the icon of a master', () => {
+		const doc = open('native-visio16-v11.vsd');
+		const { id } = doc.addMaster('Striped');
+		// Visio 16 shows this one with a stripe of each colour in its upper half.
+		doc.master(id).setIcon((x, y) => (y < 16 ? x >> 1 : undefined));
+		const icon = readVsdDrawing(doc.getBytes()).blocks.find((block) => block.type === 0x23)!;
+		const data = vsdBlockData(icon).subarray(14);
+		const plain: number[] = [];
+		for (let at = 0; at < data.length; ) {
+			const count = data[at]! & 0x7f;
+			const repeated = data[at]! > 0x7f;
+			for (let i = 1; i <= count; i++) plain.push(data[at + (repeated ? 1 : i)]!);
+			at += repeated ? 2 : count + 1;
+		}
+		// Rows from the bottom up: first the mask, which hides the lower half, then the colours.
+		const stripes = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+		const rows = <T>(row: readonly T[]): T[] => Array.from({ length: 16 }, () => row).flat();
+		expect(plain).toEqual([...new Array(64).fill(255), ...new Array(64).fill(0), ...new Array(256).fill(255), ...rows(stripes)]);
+		expect(() => doc.master(id).setIcon(() => 16)).toThrow('invalid-master-icon');
+		expect(() => doc.master(id).setIcon(undefined as any)).toThrow('invalid-master-icon');
+	});
+
 	describe('with instances and layers', () => {
 		const open = (): VsdDocument =>
 			new VsdDocument(new Uint8Array(readFileSync(new URL('./fixtures/vsd/native-masters.vsd', import.meta.url))));
@@ -137,8 +161,8 @@ describe('VSD masters', () => {
 		it('deletes a shape of a master in its instances too', () => {
 			const doc = open();
 			const master = doc.master(named(doc, 'Trio'));
-			const [root, ...members] = master.shapes;
-			expect(() => root!.delete()).toThrow('master-shape-in-use');
+			const [, ...members] = master.shapes;
+			expect(members.length).toBeGreaterThan(1);
 			const page = doc.pages[0]!;
 			const reader = page.shapes.find(({ name }) => name === 'Reader')!;
 			expect(reader.cell('Width').formula).toContain('!Width*2');
@@ -152,6 +176,37 @@ describe('VSD masters', () => {
 			expect(saved.shape(reader.id).cell('Width')).toMatchObject({ formula: '2 in', value: 2 });
 			const roots = saved.shapes.filter(({ parentId, name }) => !parentId && !['Reader', 'Before', 'After'].includes(name ?? ''));
 			expect(roots.map((shape) => shape.cell('Width').value)).toEqual([5, 3]);
+		});
+
+		it('leaves an empty group where the outer shape of a master goes, as Visio does', () => {
+			const read = (name: string): VsdDocument =>
+				new VsdDocument(new Uint8Array(readFileSync(new URL(`./fixtures/vsd/native-emptied-${name}.vsd`, import.meta.url))));
+			const cells = ['PinX', 'PinY', 'Width', 'Height', 'LocPinX', 'LocPinY', 'Angle', 'FlipX'];
+			const show = (doc: VsdDocument) =>
+				doc.pages.map((page) => ({
+					order: page.topLevelShapeIds,
+					shapes: page.shapes.map((shape) => ({
+						...{ id: shape.id, parent: shape.parentId, master: shape.masterPageId, source: shape.masterShapeId },
+						...{ kind: shape.kind, name: shape.name, text: shape.text, connections: shape.connections },
+						paths: shape.geometrySections.length,
+						cells: cells.map((name) => shape.cell(name)).map(({ formula, value }) => [formula, Number(value).toFixed(6)]),
+					})),
+				}));
+			const doc = read('before');
+			for (const id of ['Single', 'Group', 'Line'].map((name) => named(doc, name))) {
+				const { shapes } = doc.master(id);
+				const ids = new Set(shapes.map((shape) => shape.id));
+				shapes.find(({ parentId }) => !ids.has(parentId ?? 0))!.delete();
+				expect(doc.master(id).shapes).toEqual([]);
+			}
+			const saved = new VsdDocument(doc.getBytes());
+			expect(show(saved)).toEqual(show(read('after')));
+			// The groups forget a master that goes.
+			saved.master(named(saved, 'Group')).delete();
+			expect(saved.masters).toHaveLength(3);
+			expect(saved.pages[1]!.shapes.filter(({ masterShapeId }) => masterShapeId === 0)).toEqual([]);
+			expect(saved.pages[0]!.shapes.filter(({ masterShapeId }) => masterShapeId === 0)).toHaveLength(4);
+			saved.pages[1]!.shapes[0]!.setStyles({ fill: 0 });
 		});
 
 		it('puts a field into a text with fields that comes from the master, as Visio does', () => {

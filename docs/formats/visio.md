@@ -73,6 +73,8 @@ Edits keep unknown records, block order and other CFB streams.
 
 - `doc.masters` lists the masters; `doc.master(id)` gives one with its `name`, `prompt`, `keywords`, size and `shapes`. Its shapes are edited like those of a page, and instances on the pages follow in everything that they inherit.
 - `doc.addMaster(name)` adds an empty master, and `doc.addMaster(name, {pageId, shapeId})` one made from a copy of a shape. `master.addShape` draws in it.
+- `master.setIcon((x, y) => color)` draws the icon of 32 by 32 points that a stencil shows, with the sixteen colours of Windows.
+- Deleting a shape of a master deletes it in every instance. Where the outer shape goes, Visio leaves an empty group, and so does this.
 - `master.duplicate(name)` copies a master. `doc.addMasterFrom(otherDoc, masterId, name?)` copies one from another version 11 drawing, with the styles, fonts, colours and names that it needs. A style or font that the drawing already has by that name is used as it is.
 - `master.delete()` removes a master. As in Visio, its instances stay and become shapes of their own.
 

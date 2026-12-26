@@ -543,6 +543,9 @@ export function vsdInstancePeer(
 		siblings.find((item) => item.masterShapeId === id && vsdInstanceRoot(item) === root)?.id;
 }
 
+/** Whether a shape comes from a shape of a master. The number is zero where that shape was deleted. */
+export const hasVsdMasterShape = ({ masterShapeId }: VsdShapeData): boolean => !!masterShapeId && masterShapeId !== NONE;
+
 /** The master sheet behind a shape. A shape inside a group instance names only the master shape;
  * the group names the master. Unusual references leave the shape without a master. */
 export function findVsdMaster(
@@ -550,7 +553,7 @@ export function findVsdMaster(
 	shape: VsdShapeData,
 	siblings: readonly VsdShapeData[],
 ): VsdSheet | undefined {
-	if (shape.masterShapeId === undefined || shape.masterShapeId === NONE) return undefined;
+	if (!hasVsdMasterShape(shape)) return undefined;
 	let owner: VsdShapeData | undefined = shape;
 	for (let depth = 0; owner && owner.masterPageId === NONE && depth < 64; depth++) {
 		const parent: number | undefined = owner.parentId;

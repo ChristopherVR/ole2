@@ -14,7 +14,8 @@ import {
 	VsdEdit,
 	vsdBlockData,
 } from './vsd-edit.js';
-import { flattenVsdInstances, refreshVsdInstances } from './vsd-instances.js';
+import { vsdIcon, type VsdIconColor } from './vsd-icon.js';
+import { emptyVsdInstances, flattenVsdInstances, refreshVsdInstances } from './vsd-instances.js';
 import {
 	addVsdPageEntries,
 	editVsdPageSize,
@@ -48,7 +49,10 @@ const NAMES = 0xc9;
 const BACKGROUND_FORMAT = 0xd2;
 const MASTER_FORMAT = 0x53;
 const STREAM_FORMAT = 0xd2;
+const ICON_INDEX = 1;
 const PROMPT_INDEX = 2;
+/** Place of the settings in the head: whether the icon follows the shapes comes first. */
+const SETTINGS = 40;
 const KEYWORDS_INDEX = 3;
 /** Offsets in the header of a master's table. */
 const MASTER_SERIAL = 18;
@@ -193,6 +197,10 @@ export function editVsdMaster(
 	const { bytes, pageId } = openVsdMaster(input, masterId);
 	const next = apply(bytes, pageId);
 	if (next === bytes) return input;
+	const ids = (drawing: Uint8Array): number[] => new VsdEdit(drawing).page(pageId).shapes.map(({ id }) => id);
+	const left = new Set(ids(next));
+	const emptied = emptyVsdInstances(input, masterId, new Set(ids(bytes).filter((id) => !left.has(id))));
+	if (emptied !== input) return editVsdMaster(emptied, masterId, apply);
 	return refreshVsdInstances(closeMaster(next, masterId, pageId), masterId, readVsdDrawing(input));
 }
 
@@ -243,7 +251,7 @@ export function newVsdMasterHead(id: number, base: Uint8Array, settings: readonl
 	view.setUint32(26, NONE, true);
 	// The id that copies of a master share is stored in two halves, the last one first.
 	head.set(base.subarray(8, 16), 32);
-	settings.forEach((value, i) => view.setUint16(40 + i * 2, value, true));
+	settings.forEach((value, i) => view.setUint16(SETTINGS + i * 2, value, true));
 	head.set(base.subarray(4, 8), 52);
 	head.set(base.subarray(0, 4), 56);
 	return head;
@@ -311,7 +319,7 @@ export function addVsdMaster(
 	const chunks = newVsdPageSheet(1, 1);
 	const id = addMaster(edit, name, base, [
 		{ index: 0, type: SHEET, format: STREAM_FORMAT, data: relevel(chunks, readVsdChunks(chunks), NONE, -1) },
-		{ index: 1, type: ICON, format: 0x42, data: icon },
+		{ index: ICON_INDEX, type: ICON, format: 0x42, data: icon },
 		{ index: PROMPT_INDEX, type: TEXT, format: 0x40, data: textBlock('') },
 		{ index: KEYWORDS_INDEX, type: TEXT, format: 0x40, data: textBlock('') },
 	], [], [], (id) => newVsdMasterHead(id, base, settings, serial));
@@ -493,6 +501,22 @@ export function readVsdMasterText(
 	if (!block) return '';
 	const data = vsdBlockData(block);
 	return new TextDecoder('utf-16le').decode(data.subarray(0, data.length & ~1)).split('\0', 1)[0]!;
+}
+
+/** Draw the icon of a master. Visio then no longer makes one from its shapes. */
+export function setVsdMasterIcon(input: Uint8Array, masterId: number, colorAt: VsdIconColor): Uint8Array {
+	const edit = new VsdEdit(input);
+	const master = masterBlock(edit.drawing, masterId);
+	const block = parts(edit.drawing, master).find((item) => item.type === ICON);
+	const data = vsdIcon(colorAt);
+	const table = edit.table(master);
+	table.header.setUint16(SETTINGS, VSD_BUILT_IN_MASTER_SETTINGS[0]!, true);
+	if (block) edit.setData(block, data);
+	else {
+		if (ICON_INDEX < table.length) table.clear(ICON_INDEX);
+		edit.addBlock(master, ICON_INDEX, ICON, 0x42, data);
+	}
+	return edit.apply();
 }
 
 /** Set the tip that Visio shows for a master, or the words that its search finds. */

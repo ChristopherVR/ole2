@@ -26,7 +26,8 @@ import { addVsdLayer, deleteVsdLayer, joinVsdMasterLayers, renameVsdLayer, setVs
 import { replaceVsdPicture } from './vsd-pictures.js';
 import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
-import { addVsdMaster, addVsdMasterFromShape, deleteVsdMaster, duplicateVsdMaster, editVsdMaster, openVsdMaster, readVsdMasterText, renameVsdMaster, setVsdMasterText } from './vsd-masters.js';
+import { addVsdMaster, addVsdMasterFromShape, deleteVsdMaster, duplicateVsdMaster, editVsdMaster, openVsdMaster, readVsdMasterText, renameVsdMaster, setVsdMasterIcon, setVsdMasterText } from './vsd-masters.js';
+import type { VsdIconColor } from './vsd-icon.js';
 import { addVsdMasterInstance, addVsdShape, reorderVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
 import type { VsdSheet } from './vsd-sheet.js';
 
@@ -294,6 +295,8 @@ export class VsdMaster {
  /** Words that Visio's search finds, separated by commas. */
  get keywords(): string { return this.#view().text('keywords'); }
  set keywords(value: string) { this.#run(bytes=>setVsdMasterText(bytes,this.id,'keywords',value),'invalid-master-text'); }
+ /** Draw the icon of 32 by 32 points that a stencil shows. Visio then keeps it as it is. */
+ setIcon(colorAt: VsdIconColor): void { this.#run(bytes=>setVsdMasterIcon(bytes,this.id,colorAt),'invalid-master-icon'); }
  get shapes(): readonly VsdShape[] { return this.#shapes(this); }
  shape(id: number): VsdShape { const shape=this.shapes.find(item=>item.id===id); if(!shape)throw new VsdError('missing-shape'); return shape; }
  get topLevelShapeIds(): readonly number[] | undefined { const ids=this.#view().page.topLevelShapeIds; return ids&&Object.freeze([...ids]); }

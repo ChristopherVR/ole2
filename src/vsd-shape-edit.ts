@@ -42,7 +42,7 @@ import type { VsdRgb } from './vsd-formula-color.js';
 import { vsdFormulaSettings } from './vsd-formula-settings.js';
 import { vsdFormulaAsksBounds } from './vsd-formula-text.js';
 import { ownVsdRows } from './vsd-rows.js';
-import { findVsdMaster, VSD_OBJECT_ROWS, vsdInstancePeer, VsdInheritedRecordError, VsdSheet } from './vsd-sheet.js';
+import { findVsdMaster, hasVsdMasterShape, VSD_OBJECT_ROWS, vsdInstancePeer, VsdInheritedRecordError, VsdSheet } from './vsd-sheet.js';
 import { VSD_MOVED, VSD_PATH_CELL } from './vsd-sheet-path.js';
 import { readVsdShapeName } from './vsd-structure.js';
 
@@ -171,8 +171,7 @@ export class VsdPageSheets {
 
 	#master(shape: VsdShapeData): VsdSheet | undefined {
 		const master = findVsdMaster(this.drawing, shape, this.shapes);
-		const named = shape.masterShapeId !== undefined && shape.masterShapeId !== NONE;
-		if (named && !master) throw new VsdError('unresolved-master');
+		if (hasVsdMasterShape(shape) && !master) throw new VsdError('unresolved-master');
 		return master;
 	}
 }

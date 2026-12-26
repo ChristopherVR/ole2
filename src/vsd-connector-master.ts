@@ -118,6 +118,8 @@ const FORMULAS: readonly (readonly [cell: string, formula: string, result?: VsdF
 	['Controls.TextPosition.XCon', 'IF(OR(STRSAME(SHAPETEXT(TheText),""),HideText),5,0)'],
 	['TxtPinX', 'SETATREF(Controls.TextPosition)', 0],
 	['TxtPinY', 'SETATREF(Controls.TextPosition.Y)', -1],
+	// Page of Visio's help about connectors.
+	['HelpTopic', '"Vis_SE.chm!#20000"'],
 ];
 
 /** Values of the first style, on which all others rest, without its formulas. */

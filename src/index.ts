@@ -58,6 +58,7 @@ export * from './pub/publisher98.js';
 export { VsdError, type VsdTransform, type VsdEndpoints, type VsdGeometry, type VsdGeometryRow, type VsdEllipseGeometry, type VsdCurveGeometry, type VsdGeometrySection } from './vsd-reader.js';
 export type { VsdCell, VsdFormulaResult } from './vsd-cell-edit.js';
 export type { VsdFieldChanges, VsdTextField } from './vsd-fields.js';
+export type { VsdIconColor } from './vsd-icon.js';
 export type { VsdNewShape, VsdPoint } from './vsd-structure.js';
 export type { VsdGeometryFlags, VsdNewGeometryRow } from './vsd-geometry-edit.js';
 export type { VsdFont, VsdStyle, VsdStyleIds } from './vsd-styles.js';

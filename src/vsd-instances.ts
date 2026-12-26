@@ -5,7 +5,7 @@ import {
 	vsdCellLayout,
 	vsdChunkData,
 } from './vsd-cells.js';
-import { vsdFormulaIn, vsdValueTables } from './vsd-cell-edit.js';
+import { readVsdNamedCell, setVsdFormula, vsdFormulaIn, vsdValueTables } from './vsd-cell-edit.js';
 import {
 	readVsdStoredCell,
 	storeVsdCellValue,
@@ -37,10 +37,10 @@ import {
 	type VsdDependentEntry,
 } from './vsd-records.js';
 import { ownVsdRows } from './vsd-rows.js';
-import { editVsdSheets, refreshVsdCells, settleVsdCells, type VsdPageSheets } from './vsd-shape-edit.js';
+import { editVsdSheets, refreshVsdCells, settleVsdCells, VsdPageSheets } from './vsd-shape-edit.js';
 import { deleteVsdShapeOrGuide } from './vsd-shape-lifecycle.js';
 import { findVsdMaster, vsdInstanceRoot, type VsdSheet } from './vsd-sheet.js';
-import { VsdPageChunks, vsdRecordAddress, vsdShapeTree } from './vsd-structure.js';
+import { addVsdEmptyInstance, reorderVsdShape, VsdPageChunks, vsdRecordAddress, vsdShapeTree } from './vsd-structure.js';
 
 const NONE = 0xffffffff;
 /** From here on, a text's number says that the text is in the formula or in the master. */
@@ -375,7 +375,12 @@ export function flattenVsdInstances(
 	const page = edit.page(pageId);
 	const chunks = new VsdPageChunks(page);
 	const instances = chosen(edit, page);
-	if (!instances.length) return input;
+	// Empty groups of a master that lost its shape only forget it.
+	const emptied = page.shapes.filter(
+		(shape) => ('masterId' in choice ? shape.masterPageId === choice.masterId : shape.id === choice.shapeId) && shape.masterShapeId === 0,
+	);
+	if (!instances.length && !emptied.length) return input;
+	for (const shape of emptied) edit.splice(chunks.block, ...releaseEmptied(chunks, chunks.header(shape)));
 	const splices = instances.map(({ shape, master }) => {
 		const root = vsdInstanceRoot(shape);
 		const ids = new Map(
@@ -387,6 +392,17 @@ export function flattenVsdInstances(
 	});
 	edit.splice(chunks.block, ...splices);
 	return edit.apply();
+}
+
+/** The header without its links to the master, and no size of the master's shape. */
+function releaseEmptied(chunks: VsdPageChunks, header: VsdChunk): VsdSplice[] {
+	const { bytes } = chunks;
+	const insert = bytes.slice(header.offset, header.end);
+	for (const link of MASTER_LINKS) dataView(insert).setUint32(VSD_CHUNK_HEADER + link, NONE, true);
+	return [
+		{ offset: header.offset, remove: insert.length, insert },
+		...chunks.below(header).filter((chunk) => chunk.type === INSTANCE_BOUNDS).map(removeVsdChunk),
+	];
 }
 
 /** Bring the instances of a changed master up to date: values that they inherit, and what is
@@ -405,8 +421,6 @@ export function refreshVsdInstances(
 		const previous = before.pages.find((page) => page.id === pageId)!;
 		const all = instancesOf(before, previous).filter((item) => item.masterId === masterId);
 		const gone = all.filter(({ master }) => deleted.has(master.shape.id));
-		// Visio leaves an empty group where the whole instance goes; that is not made here.
-		if (gone.some(({ shape }) => vsdInstanceRoot(shape) === shape.id)) throw new VsdError('master-shape-in-use');
 		for (const { shape } of gone) {
 			const { shapes: left } = new VsdEdit(current).page(pageId);
 			// A group takes its members with it.
@@ -427,6 +441,49 @@ export function refreshVsdInstances(
 		});
 	}
 	return current;
+}
+
+/** Empty the instances whose outer shape a master is about to lose. */
+export function emptyVsdInstances(input: Uint8Array, masterId: number, deleted: ReadonlySet<number>): Uint8Array {
+	const { drawing } = new VsdEdit(input);
+	let current = input;
+	for (const page of drawing.pages) {
+		for (const { shape, master, masterId: owner } of instancesOf(drawing, page)) {
+			if (owner !== masterId || vsdInstanceRoot(shape) !== shape.id || !deleted.has(master.shape.id)) continue;
+			current = emptyInstance(current, page.id, masterId, shape.id);
+		}
+	}
+	return current;
+}
+
+/** Visio puts an empty group where the whole instance goes. It has a new id, and the place of the old
+ * shape on the page and in the drawing order. */
+function emptyInstance(input: Uint8Array, pageId: number, masterId: number, shapeId: number): Uint8Array {
+	const { drawing } = new VsdEdit(input);
+	const page = drawing.pages.find(({ id }) => id === pageId)!;
+	const sheets = new VsdPageSheets(drawing, page);
+	const sheet = sheets.get(shapeId);
+	const { shape } = sheet;
+	const master = sheet.master!;
+	const parent = page.shapes.find(({ id }) => id === shape.parentId);
+	const order = (parent ? parent.childShapeIds : page.topLevelShapeIds) ?? [];
+	const index = order.indexOf(shape.id);
+	const cell = (from: VsdSheet, at: number): number => Number(from.read({ section: VSD_OBJECT_SECTION, row: 1, cell: at }));
+	// The pins of a line follow its ends, which are gone. A member of a group keeps its place in it.
+	const formulas = (sheet.isOneDimensional() ? [] : ['PinX', 'PinY']).flatMap((name) => {
+		const { formula } = readVsdNamedCell(sheets, shape.id, name);
+		return formula?.includes('!') ? [[name, formula] as const] : [];
+	});
+	const shrunk = (whole: number, part: number): number => (whole ? part / whole : 1);
+	const deleted = deleteVsdShapeOrGuide(input, pageId, shape.id);
+	const { bytes, id } = addVsdEmptyInstance(deleted, pageId, {
+		masterId,
+		...(parent ? { parentId: parent.id } : {}),
+		pin: { x: cell(sheet, 0), y: cell(sheet, 1) },
+		shrunk: [shrunk(cell(sheet, 2), cell(master, 2)), shrunk(cell(sheet, 3), cell(master, 3))],
+	});
+	const placed = index < 0 ? bytes : reorderVsdShape(bytes, pageId, id, index);
+	return formulas.reduce((next, [name, formula]) => setVsdFormula(next, pageId, id, name, formula), placed);
 }
 
 /** Instances of another size keep the results of their master's paths; those are made again. */

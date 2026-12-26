@@ -18,6 +18,13 @@ of our own. Two of them are damaged and refused. The other 154 upgraded copies w
 
 Before, a file of version 5 lost or garbled its tab stops, and Visio refused four upgraded copies because of it.
 
+## Masters that lose their outer shape, 2026-12-26
+
+Visio deleted the outer shape of a master that is a shape, a group or a line, each with three or four
+instances, some with a size, angle, colour and text of their own, one inside a group and two with a
+connector. The same edit here gives the same ids, order, places, sizes, formulas, texts and
+connections. Visio opened and saved the three files, also after the master was deleted.
+
 ## Connectors between connection points, 2026-12-26
 
 Visio drew about 10,000 connectors in 19 batches, most of them between single points in the middle of the

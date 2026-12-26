@@ -849,6 +849,8 @@ interface NewShape {
 	readonly next: number;
 	readonly master?: { readonly root: number; readonly page: number; readonly shape: number };
 	readonly parent?: number;
+	/** Set for an instance whose master has no shape: it has styles of its own. */
+	readonly empty?: boolean;
 	/** Set for a routed connector. */
 	readonly connector?: boolean;
 	/** Fill, line and text style, where they are not the drawing's defaults. */
@@ -869,7 +871,9 @@ function shapeHeader(id: number, shape: NewShape, styles: readonly number[], she
 		at(14, inherited.root);
 		at(18, inherited.page);
 		at(26, inherited.shape);
-	} else {
+	}
+	if (shape.empty) for (const offset of [34, 42, 50]) at(offset, 0);
+	else if (!inherited) {
 		at(34, styles[0]!);
 		at(42, styles[1]!);
 		at(50, styles[2]!);
@@ -1255,6 +1259,7 @@ function insertShapes(
 	edit: VsdEdit,
 	chunks: VsdPageChunks,
 	shapes: readonly NewShape[],
+	owner = chunks.sheet,
 ): { bytes: Uint8Array; id: number } {
 	const id = chunks.nextShapeId;
 	if (id + shapes.length >= NONE || chunks.page.shapes.length + shapes.length > MAX_SHAPES) {
@@ -1270,7 +1275,7 @@ function insertShapes(
 	edit.splice(
 		chunks.block,
 		chunks.setNextShapeId(id + shapes.length),
-		...addToOwner(chunks, chunks.sheet, id, shapes[0]!.type),
+		...addToOwner(chunks, owner, id, shapes[0]!.type),
 		{ offset: chunks.end, remove: 0, insert },
 	);
 	return { bytes: edit.apply(), id };
@@ -1329,6 +1334,35 @@ export function insertVsdConnector(
 	return insertShapes(edit, chunks, [
 		{ type: SHAPE, parts, geometry, next, master: { root, ...master }, connector: true },
 	]);
+}
+
+/** What is left of an instance when its master loses the outer shape: an empty group of one inch that
+ * still belongs to the master. `shrunk` is the size of the master's shape in sizes of the instance. */
+export function addVsdEmptyInstance(
+	input: Uint8Array,
+	pageId: number,
+	{ masterId, parentId, pin, shrunk }: { readonly masterId: number; readonly parentId?: number; readonly pin: VsdPoint; readonly shrunk: readonly [number, number] },
+): { bytes: Uint8Array; id: number } {
+	const edit = new VsdEdit(input);
+	const chunks = new VsdPageChunks(edit.page(pageId));
+	const id = chunks.nextShapeId;
+	const parent = chunks.page.shapes.find((shape) => shape.id === parentId);
+	const bounds = joinBytes([u32(id), f64(0, 0, ...shrunk), u32(id, NONE, NONE, NONE, NONE, NONE)]);
+	const parts = [
+		...properties([boxTransform(id, { pinX: pin.x, pinY: pin.y, width: 1, height: 1 })], [0]),
+		vsdList(SHAPE_LIST, 1, 2, []),
+		vsdChunk(INSTANCE_BOUNDS, 2, 2, bounds),
+	];
+	const group: NewShape = {
+		type: GROUP,
+		parts,
+		geometry: [],
+		next: 3,
+		master: { root: id, page: masterId, shape: 0 },
+		empty: true,
+		parent: parent?.id,
+	};
+	return insertShapes(edit, chunks, [group], parent && chunks.header(parent));
 }
 
 /** Place an instance of a master that the drawing already holds. */
