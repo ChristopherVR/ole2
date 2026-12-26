@@ -1399,7 +1399,7 @@ export const docHandles = {
 	setFormsOnly(e: DocEditor, value: boolean): void { e.apply((src) => setFormsOnly(src, value)); },
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
-	addBuiltInStyles(e: DocEditor): void { e.apply(addBuiltInStyles); },
+	addBuiltInStyles(e: DocEditor, all: boolean): void { e.apply((src) => addBuiltInStyles(src, all)); },
 	addStyle(e: DocEditor, options: DocNewStyleOptions): DocEditableStyle {
 		let istd = 0;
 		e.apply((src) => {

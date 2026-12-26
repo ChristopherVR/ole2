@@ -425,7 +425,7 @@ export class DocDocument extends Ole2DocumentBase {
 	 */
 	addStyle(options: DocNewStyleOptions): DocEditableStyle { return docHandles.addStyle(this.#editor, options); }
 	/** Add every built-in style the document does not have, such as Title, Caption, TOC 1 to 9 and Table Grid. */
-	addBuiltInStyles(): void { docHandles.addBuiltInStyles(this.#editor); }
+	addBuiltInStyles(options: { readonly all?: boolean } = {}): void { docHandles.addBuiltInStyles(this.#editor, options.all === true); }
 	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
 	/** End a section at a main-story CP and return the section after it, which keeps the page setup unless changed. */
 	addSectionBreak(cp: number, change: DocSectionFormatChange = {}): DocEditableSection { return docHandles.addSectionBreak(this.#editor, cp, change); }

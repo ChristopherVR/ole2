@@ -12,6 +12,7 @@ import type { DocStyle } from './doc-styles.js';
 import type { DocTable, DocTableRow } from './doc-tables.js';
 import { COLUMN_BANDS, CONDITIONS, readTableLook, ROW_BANDS } from './doc-table-styles.js';
 import type { DocTableStyleOptions } from './doc-table-styles.js';
+import { markPartFont } from './doc-word-fonts.js';
 
 /** Where a cell stands in its table. */
 export interface CellPlace {
@@ -119,7 +120,7 @@ export function tableTextLayers(ctx: StoryContext, styles: readonly (DocStyle | 
 			const collect = (lists: readonly (readonly DocRawSprm[])[], opcode: number) => [
 				...lists.flatMap((sprms) => sprms.filter((s) => s.opcode !== opcode)),
 				...parts.flatMap((cnfc) => lists.flatMap((sprms) => sprms.flatMap((s) =>
-					(s.opcode === opcode && s.operand.length > 2 && (s.operand[0]! | (s.operand[1]! << 8)) === cnfc ? parseGrpprl(s.operand.subarray(2), ctx.budget) : [])))),
+					(s.opcode === opcode && s.operand.length > 2 && (s.operand[0]! | (s.operand[1]! << 8)) === cnfc ? parseGrpprl(s.operand.subarray(2), ctx.budget).map(markPartFont) : [])))),
 			];
 			hit = {
 				id: layers.size + 1,

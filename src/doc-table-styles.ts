@@ -8,12 +8,13 @@
 import { readBrc, readShd } from './doc-brc.js';
 import type { DocBorder, DocShading } from './doc-brc.js';
 import { applyCharSprms } from './doc-char-props.js';
-import type { DocCharProps } from './doc-char-props.js';
+import type { DocCharProps, DocFontNames, DocFontRefs } from './doc-char-props.js';
 import { applyParaSprms } from './doc-para-props.js';
 import type { DocParaProps } from './doc-para-props.js';
 import { findSprm, parseGrpprl, u16, u8 } from './doc-sprm.js';
 import type { DocRawSprm, SprmBudget } from './doc-sprm.js';
 import type { DocStyle } from './doc-styles.js';
+import { isPartFont, markPartFont, partFontName } from './doc-word-fonts.js';
 
 /** Parts of a table in the order their formatting is applied, with their CNFC values. Later ones win. */
 export const TABLE_PARTS = {
@@ -56,6 +57,24 @@ export interface DocTableStyleFormat {
 
 const ALIGN = ['top', 'center', 'bottom'] as const;
 
+/** Give the fonts of a property bag their names; numbers from the parts of a table style are no places in the font table. */
+export function nameFonts(props: DocCharProps, nameOf: (id: number) => string | undefined): DocCharProps {
+	const ids = props.fontIds;
+	if (!ids) return props;
+	const names: DocFontNames = {}, places: DocFontRefs = {};
+	for (const slot of ['ascii', 'eastAsia', 'hAnsi', 'cs'] as const) {
+		const id = ids[slot];
+		if (id === undefined) continue;
+		const name = isPartFont(id) ? partFontName(id) : nameOf(id);
+		if (!isPartFont(id)) places[slot] = id;
+		if (name) names[slot] = name;
+	}
+	if (Object.keys(places).length) props.fontIds = places;
+	else delete props.fontIds;
+	if (Object.keys(names).length) props.fonts = names;
+	return props;
+}
+
 /** The records of one part, or `undefined` when the style does not mention it. */
 function partSprms(sprms: readonly DocRawSprm[], opcode: number, cnfc: number, budget: SprmBudget): DocRawSprm[] {
 	return sprms.flatMap((s) => (s.opcode === opcode && u16(s.operand) === cnfc ? parseGrpprl(s.operand.subarray(2), budget) : []));
@@ -86,7 +105,8 @@ export function readTableStyle(style: DocStyle, budget: SprmBudget): DocTableSty
 			if (b) edges[edge] = readBrc(b.operand) ?? null;
 		});
 		const character: DocCharProps = {}, paragraph: DocParaProps = {};
-		applyCharSprms(character, c);
+		applyCharSprms(character, c.map(markPartFont));
+		nameFonts(character, () => undefined);
 		applyParaSprms(paragraph, p);
 		parts[name] = { borders: edges, ...look(t), character, paragraph };
 	}
