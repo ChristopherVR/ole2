@@ -21,7 +21,7 @@ import { packObjectPool, restoreObjectPool } from './encryption/doc-objects.js';
 import { decryptPpt, encryptPpt, readPptProtection, type PptStreams } from './encryption/ppt.js';
 import { readSummaryStream, restoreItem, takeItems, writeSummaryStream } from './encryption/summary-stream.js';
 import { isZipPackage, protectOoxmlPackage, readOoxmlProtection, type OoxmlEncryptionHash, type OoxmlEncryptionScheme, type OoxmlParameters, type OoxmlProtection } from './encryption/ooxml.js';
-import { decryptXls, encryptXls, EXCEL_DEFAULT_PASSWORD, readFilePass, XLS_MOVED_ENTRY } from './encryption/xls.js';
+import { decryptXls, encryptXls, EXCEL_DEFAULT_PASSWORD, hasDrawings, readFilePass, XLS_MOVED_ENTRY } from './encryption/xls.js';
 import { FMTID_DOCUMENT_SUMMARY_INFORMATION } from './ole-property-types.js';
 import { createOlePropertySetStream } from './ole-property-sets.js';
 import { Ole2PasswordError, UnsupportedOle2EditError } from './ole2-document-error.js';
@@ -187,8 +187,11 @@ export function openOfficeDocument(input: Uint8Array, password?: string): { byte
 	};
 }
 
-/** @internal Protect an unprotected DOC, XLS or PPT container. */
-export function protectOfficeDocument(input: Uint8Array, password: string, requested?: Partial<CipherParameters>): Uint8Array {
+/**
+ * @internal Protect an unprotected DOC, XLS or PPT container. `inherited` marks
+ * parameters the file came with rather than a choice of the caller.
+ */
+export function protectOfficeDocument(input: Uint8Array, password: string, requested?: Partial<CipherParameters>, inherited = false): Uint8Array {
 	if (typeof password !== 'string') throw new TypeError('A password must be a string');
 	if (detectProtection(input)) refuse('already-encrypted');
 	let { nodes, options } = listCompoundFile(input);
@@ -196,17 +199,19 @@ export function protectOfficeDocument(input: Uint8Array, password: string, reque
 	const workbook = workbookNode(nodes), presentation = rootStream(nodes, 'PowerPoint Document');
 	if ([word, workbook, presentation].filter(Boolean).length !== 1) refuse('password-protection-not-supported');
 	const legacyBook = workbook !== undefined && workbook.data!.length >= 6 && workbook.data![5] !== 6;
-	const scheme = requested?.scheme ?? (legacyBook ? 'xor' : 'rc4-cryptoapi');
+	let scheme = requested?.scheme ?? (legacyBook ? 'xor' : 'rc4-cryptoapi');
+	// Excel saves every old protected workbook with RC4 CryptoAPI, and cannot open one with obfuscated drawings.
+	if (inherited && scheme === 'xor' && workbook && !legacyBook && hasDrawings(workbook.data!)) scheme = 'rc4-cryptoapi';
 	if (!['xor', 'rc4', 'rc4-cryptoapi'].includes(scheme)) refuse('unknown-encryption-scheme');
 	const encryptsProperties = scheme === 'rc4-cryptoapi' && (requested?.encryptsProperties ?? false);
-	const cipher = createCipher(password, { ...requested, scheme, keyBits: requested?.keyBits ?? 128, encryptsProperties });
+	const cipher = createCipher(password, { ...requested, scheme, keyBits: scheme === requested?.scheme ? requested.keyBits ?? 128 : 128, encryptsProperties });
 	const summaryName = presentation ? 'EncryptedSummary' : 'encryption';
 	if (rootNode(nodes, summaryName)) refuse('already-encrypted');
 	const moved: string[] = [];
 	if (word) {
-		if (scheme !== 'xor' && rootNode(nodes, 'ObjectPool')) {
-			// Only RC4 CryptoAPI has another place for embedded objects ([MS-DOC] 2.2.6.3); elsewhere they would stay readable.
-			if (scheme !== 'rc4-cryptoapi') refuse('embedded-objects-would-stay-unencrypted');
+		// Only RC4 CryptoAPI has another place for embedded objects ([MS-DOC] 2.2.6.3). Under the older
+		// schemes the ObjectPool must stay as it is, readable (2.2.6.1, 2.2.6.2).
+		if (scheme === 'rc4-cryptoapi' && rootNode(nodes, 'ObjectPool')) {
 			({ nodes, options } = listCompoundFile(packObjectPool(input)));
 			word = rootStream(nodes, 'WordDocument')!;
 		}

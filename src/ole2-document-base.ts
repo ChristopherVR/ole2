@@ -89,7 +89,8 @@ export abstract class Ole2DocumentBase implements Ole2File {
  /** Serialization retains opaque bytes and returns an independent copy. It
  * does not reset dirty state or imply unsupported content can be reconstructed.
  * A document opened with a password is protected again with the same password and
- * scheme and a new salt; unchanged, it is returned as it was opened. Pass
+ * scheme and a new salt; an XOR-obfuscated workbook that has drawings changes to
+ * RC4 CryptoAPI, as in Excel. Unchanged, it is returned as it was opened. Pass
  * `{ password: null }` to save it unprotected. */
  serialize(options: Ole2SerializeOptions = {}): Uint8Array {
   const protection = this.#protection, { password, scheme } = options;
@@ -100,6 +101,6 @@ export abstract class Ole2DocumentBase implements Ole2File {
   if(this.kind === 'cfb' || this.kind === 'vsd' || this.kind === 'pub') throw new UnsupportedOle2EditError('password-protection-not-supported');
   if(password === undefined && scheme === undefined && !this.#dirty) return new Uint8Array(protection!.original);
   const same = scheme === undefined || scheme === protection?.parameters.scheme;
-  return protectOfficeDocument(this.#bytes, password ?? protection!.password, same ? protection?.parameters : { scheme });
+  return protectOfficeDocument(this.#bytes, password ?? protection!.password, same ? protection?.parameters : { scheme }, scheme === undefined);
  }
 }
