@@ -27,6 +27,7 @@ import { carryMacros, type UpgradedMacros } from './legacy-excel-biff5-macros.js
 import { xlsVba } from './vba-store-xls.js';
 import type { VbaDocument } from './vba-document.js';
 import { sameSheet, SHEET_PARTS, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
+import { FORMULA_TEXT } from './legacy-excel-workbook-globals.js';
 import { calculateWorkbook, type XlsCalculationOptions, XlsFunctionCall, type XlsCalculationResult } from './legacy-excel-calculate.js';
 import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settings.js';
 import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
@@ -58,6 +59,7 @@ import {
 
 export { XLS_LOCALES, xlsLocale } from './legacy-excel-locale.js';
 export type { XlsFormatLetters, XlsLocale, XlsLocaleInput } from './legacy-excel-locale.js';
+export type { XlsPivotCube, XlsPivotCubeCell } from './legacy-excel-pivot-cube.js';
 export type { XlsPivotData, XlsPivotQueryInput } from './legacy-excel-pivot-outside.js';
 export type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
@@ -372,7 +374,7 @@ const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'controls' | 'oleObj
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
   write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'creating, changing, refreshing and removing pivot tables', 'creating, changing, filtering and removing lists, sheet filters and query tables', 'phonetic guides, row heights and sheet protection', 'saving as Excel 5.0/95 through toBiff5()', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate() or after calculateAutomatically(); both list those they cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types that could hold a stream position refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms need state bytes from the caller', 'Query tables take their rows from the caller', 'Pivot tables on queries and other workbooks take their data from the caller']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate() or after calculateAutomatically(); both list those they cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types that could hold a stream position refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms need state bytes from the caller', 'Query tables take their rows from the caller', 'Pivot tables on queries, other workbooks and OLAP cubes take their data from the caller']),
  });
 export interface XlsCompactOptions {
  /** Also remove the change history of a shared workbook. The workbook is then no longer shared. */
@@ -666,7 +668,7 @@ export class XlsDocument extends Ole2DocumentBase {
  editPivots(run: (editor: PivotEditor) => void): void {
   this.#exclusive(() => {
    let pivots: PivotEditor | undefined;
-   this.#edit({ pivots: true, cells: (tab, row, col) => pivots?.changes.cells.has(`${tab},${row},${col}`) ?? false }, true, editor => {
+   this.#edit({ pivots: true, formats: sheet => pivots?.formats.get(sheet), cells: (tab, row, col) => pivots?.changes.cells.has(`${tab},${row},${col}`) ?? false }, true, editor => {
     pivots = new PivotEditor(editor, this.#model, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream]), new Date());
     run(pivots);
    }, undefined, bytes => storeStreams(bytes, '_SX_DB_CUR', pivots!.changes.streams));
@@ -1039,7 +1041,7 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#alone(() => {
    const touched = this.#model.sheets.map(() => new Set<number>()), before = this.#model;
    this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c), externalCells: options.externalWorkbook !== undefined }, true,
-    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream])); },
+    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream]), text => readXlsWorkbook(this.getBytes(), { [FORMULA_TEXT]: text } as XlsReadOptions)); },
     next => next.sheets.every((sheet, i) => {
      const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));
      return sheet.cells.every(c => { const o = old.get(c.row * 256 + c.col); return o !== undefined && o.xf === c.xf && o.formula === c.formula && o.formulaUndecoded === c.formulaUndecoded; });

@@ -6,6 +6,7 @@
  * @module legacy-excel-pivots
  */
 import {
+	rec,
 	refuse,
 	viewOf,
 	XlsRefusal,
@@ -14,13 +15,18 @@ import {
 import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { calculatedText } from './legacy-excel-pivot-formula.js';
 import type { FieldGroup } from './legacy-excel-pivot-groups.js';
+import { describeCube } from './legacy-excel-pivot-cube.js';
 import { itemName, type PivotItem } from './legacy-excel-pivot-items.js';
+import { readNewer } from './legacy-excel-pivot-newer.js';
+import { sortValue, type PivotSort } from './legacy-excel-pivot-rules.js';
 import {
+	ADDL,
 	ALL_ITEMS,
 	FIELD_BITS,
 	NEXT,
 	PIVOT_OPS,
 	PREVIOUS,
+	isCube,
 	readPivotView,
 	viewRanges,
 	type PivotView,
@@ -360,6 +366,12 @@ function describe(
 	};
 	const names = cache?.fields.map((field) => field.name) ?? [];
 	const { rows, columns, pages, values } = view;
+	const newer = attempt(() => readNewer(view));
+	const sortedAt = (sort: PivotSort): { by: string; at?: Record<string, XlsCellValue> } => {
+		const places = sort.rule.filters.filter(({ field, items }) => field >= 0 && items.length === 1);
+		const at = places.map(({ field, items }) => [names[field] ?? '', item(field, view.fields[field]!.items!.indexOf(items[0]!)) ?? null] as const);
+		return { by: values[sortValue(sort)]?.name ?? '', ...(cache ? { at: Object.fromEntries(at) } : {}) };
+	};
 	view.fields.forEach((field, index) => {
 		const out = table.fields[index]!;
 		const by = (at: number): string => values[at]?.name ?? '';
@@ -382,7 +394,9 @@ function describe(
 			}
 			if (field.flags & FIELD_BITS.blankRow) out.blankLines = true;
 		}
-		if (field.flags & FIELD_BITS.autoSort)
+		const sort = newer?.sorts.find((entry) => entry.field === index);
+		if (sort) out.sort = { order: sort.up ? 'ascending' : 'descending', ...sortedAt(sort) };
+		else if (field.flags & FIELD_BITS.autoSort)
 			out.sort = {
 				order: field.flags & FIELD_BITS.ascending ? 'ascending' : 'descending',
 				...(field.sortBy >= 0 ? { by: by(field.sortBy) } : {}),
@@ -427,6 +441,17 @@ function describe(
 	if ((view.flags & 3) !== 3) table.grandTotals = { rows: (view.flags & 2) !== 0, columns: (view.flags & 1) !== 0 };
 }
 
+/** Records of the workbook that describe the fields of a cache on a cube. */
+function cubeRecords(globals: readonly Item[], cache: number): XlsRec[] {
+	const starts = globals.flatMap(({ op }, at) => (op === STREAM_ID ? [at] : []));
+	let from = starts[cache] ?? globals.length;
+	const isAddl = (at: number): boolean => globals[at]?.op === ADDL;
+	while (from < globals.length && !isAddl(from) && !starts.includes(from, cache + 1)) from++;
+	let to = from;
+	while (isAddl(to)) to++;
+	return globals.slice(from, to).map(({ op, data }) => rec(op, data));
+}
+
 /** Pivot tables of every sheet, by the records of the globals and of each tab. */
 export function readPivotTables(
 	globals: readonly Item[],
@@ -449,6 +474,8 @@ export function readPivotTables(
 			const range = ranges.length === tables.length ? ranges[i] : undefined;
 			const view = range && attempt(() => readPivotView(records.slice(range.start, range.end)));
 			if (view && view.fields.length === table.fields.length) describe(table, view, cacheData(cache), formats);
+			if (view && isCube(view)) table.cube = attempt(() => describeCube(view, cubeRecords(globals, cache), caches[cache]?.bytes));
+			if (table.cube === undefined) delete table.cube;
 			return table;
 		});
 	});

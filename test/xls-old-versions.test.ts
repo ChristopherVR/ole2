@@ -229,7 +229,7 @@ describe('macros of drawings', () => {
 		const document = file(version, 'TOOLS.XLM!Go', 'TOOLS.XLM!go', 'Local', "'C:\\DIR\\MY TOOLS.XLM'!Go", 'TOOLS.XLM!R3C1', '[BOOK.XLW]Sheet!Go', 'TOOLS.XLM!R3C1:R4C2');
 		expect(document.upgradeToBiff8()).toEqual([]);
 		expect(macros(document)).toEqual([
-			'TOOLS.XLM!Go', 'TOOLS.XLM!Go', 'Local', "'MY TOOLS.XLM'!Go", "'[TOOLS.XLM]TOOLS'!$A$3", "'[BOOK.XLW]Sheet'!Go", "'[TOOLS.XLM]TOOLS'!$A$3:$B$4",
+			'TOOLS.XLM!Go', 'TOOLS.XLM!Go', 'Local', "'MY TOOLS.XLM'!Go", '[TOOLS.XLM]TOOLS!$A$3', '[BOOK.XLW]Sheet!Go', '[TOOLS.XLM]TOOLS!$A$3:$B$4',
 		]);
 		expect(document.workbook.externalBooks?.map(({ path, names }) => [path, names?.map(({ name, sheet }) => [name, sheet])])).toEqual([
 			['TOOLS.XLM', [['Go', undefined]]], ['C:\\DIR\\MY TOOLS.XLM', [['Go', undefined]]], ['BOOK.XLW', [['Go', 'Sheet']]],

@@ -22,13 +22,25 @@ import type { XlsCellValue, XlsExternalCell, XlsExternalName, XlsRange } from '.
 export interface XlsLinkedWorkbook {
 	readonly sheets: readonly {
 		readonly name: string;
-		/** `xf` is a position in `xfs`. */
-		readonly cells: readonly { readonly row: number; readonly col: number; readonly value: XlsCellValue; readonly xf?: number }[];
+		readonly cells: readonly {
+			readonly row: number;
+			readonly col: number;
+			readonly value: XlsCellValue;
+			/** A position in `xfs`. */
+			readonly xf?: number;
+			/** For `FORMULATEXT` and `ISFORMULA`. */
+			readonly formula?: string;
+			readonly arrayRange?: XlsRange;
+		}[];
+		/** What `CELL` tells of formats and columns; see `XlsSheet`. */
+		readonly rows?: readonly { readonly row: number; readonly xf?: number }[];
+		readonly columns?: readonly { readonly firstCol: number; readonly lastCol: number; readonly width: number; readonly hidden?: boolean; readonly customWidth?: boolean; readonly xf?: number }[];
+		readonly defaultColWidth?: number;
 	}[];
 	/** Defined names. Only those that stand for one range have values for other workbooks. */
 	readonly names?: readonly { readonly name: string; readonly localSheet?: number; readonly formula?: string }[];
 	/** Number formats, which tell a pivot table that a number is a date. */
-	readonly xfs?: readonly { readonly numFmt: string }[];
+	readonly xfs?: readonly { readonly numFmt: string; readonly locked?: boolean; readonly alignment?: { readonly horizontal?: string } }[];
 	readonly date1904?: boolean;
 }
 
@@ -207,7 +219,7 @@ export function calcLinks(
 		return LinkedMatrix.from(range, (row, col): Scalar => {
 			const value = rows.get(row)?.get(col) ?? null;
 			return typeof value === 'object' && value ? errorOf(value.error) : value;
-		}, lastRow - firstRow + 1, lastCol - firstCol + 1);
+		}, lastRow - firstRow + 1, lastCol - firstCol + 1, { book, sheet });
 	};
 	return {
 		xti: (index) => {

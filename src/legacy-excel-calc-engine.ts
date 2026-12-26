@@ -35,6 +35,7 @@ import {
 	toText,
 	XlsCalcError,
 	XlsUncalculated,
+	raise,
 	type Area,
 	type Operand,
 	type Scalar,
@@ -95,6 +96,36 @@ export interface CalcName {
 	tree: () => CalcNode;
 }
 
+/** Format, protection and column of a cell. */
+export interface CalcLook {
+	format: string;
+	locked: boolean;
+	align: string;
+	width: number;
+	customWidth: boolean;
+}
+
+export interface CalcView {
+	/** The selected cell of the sheet in front; `chart` for a sheet without cells, undefined when it is not known. */
+	active(): { tab: number; row: number; col: number } | 'chart' | undefined;
+	/** The first visible cell of a sheet. */
+	origin(tab: number): CalcCell | undefined;
+	/** The workbook shows references as `R1C1`. */
+	r1c1: boolean;
+	/** Folder of the file with the separator at its end, and its name. */
+	folder: string | undefined;
+	file: string | undefined;
+}
+
+/** First cell of a range in another workbook. */
+export interface CalcLinkedCell {
+	sheet: string;
+	folder: string | undefined;
+	file: string;
+	cell: { formula?: string; arrayRange?: XlsRange } | undefined;
+	look(): CalcLook | undefined;
+}
+
 export interface CalcWorkbook {
 	sheets: CalcSheet[];
 	names: CalcName[];
@@ -121,7 +152,13 @@ export interface CalcWorkbook {
 	now(): number;
 	random(): number;
 	/** Format, protection and column of a cell, for `CELL`. */
-	appearance?(tab: number, row: number, col: number): { format: string; locked: boolean; align: string; width: number; customWidth: boolean };
+	appearance?(tab: number, row: number, col: number): CalcLook;
+	/** What the window of the workbook shows, and where its file is. */
+	view?: CalcView;
+	/** Formula text as `FORMULATEXT` gives it; undefined when it cannot be written. Throws `XlsUncalculated`. */
+	formulaText?(tab: number, row: number, col: number): string | undefined;
+	/** The workbook that a value was read from, when the caller supplied it. */
+	linked?(value: LinkedMatrix): CalcLinkedCell | undefined;
 	/** The workbook is calculated only when the user asks for it. */
 	manual?: boolean;
 	/** Asks the caller for the result of a function that needs something outside the workbook. */
@@ -171,9 +208,9 @@ export class CalcContext {
 	get rules(): TextRules {
 		return this.calculator.workbook.rules;
 	}
-	/** Result the caller gives for a function, or `reason` for not calculating it. */
-	outside(name: string, args: readonly (Scalar | Matrix)[], reason: string): Scalar | Matrix {
-		const value = this.calculator.workbook.outside?.(name, args, this.place);
+	/** Result the caller gives for a function, or what the file says (`known`), or `reason` for not calculating it. */
+	outside(name: string, args: readonly (Scalar | Matrix)[], reason: string, known?: Scalar): Scalar | Matrix {
+		const value = this.calculator.workbook.outside?.(name, args, this.place) ?? known;
 		if (value === undefined) throw new XlsUncalculated(reason);
 		return value;
 	}
@@ -951,8 +988,8 @@ export function power(x: number, y: number): number {
 	if (x === 0 && y === 0) throw E.NUM;
 	if (x === 0 && y < 0) throw E.DIV;
 	// Odd roots of negative numbers.
-	if (x < 0 && !Number.isInteger(y) && Math.abs(round15(1 / y)) % 2 === 1) return -finite((-x) ** y);
-	return finite(x ** y);
+	if (x < 0 && !Number.isInteger(y) && Math.abs(round15(1 / y)) % 2 === 1) return -finite(raise(-x, y));
+	return finite(raise(x, y));
 }
 
 function combine(op: string, left: Reference, right: Reference): Reference {

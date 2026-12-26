@@ -48,6 +48,7 @@ describe('GETPIVOTDATA', () => {
 /** Results of Excel 16 for formulas whose last digits depend on its own methods. */
 const ITERATED = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-iterations.json', import.meta.url), 'utf8')) as {
 	formulas: [formula: string, value: number | string][];
+	restarts: [formula: string, value: number | string][];
 };
 describe('functions that approximate', () => {
 	it('follow the iterations and approximations of Excel', () => {
@@ -77,9 +78,22 @@ describe('functions that approximate', () => {
 	it('refuse arguments outside their range', () => {
 		expect(results(['BESSELY(0,1)', 'BESSELK(-1,1)', 'BESSELJ(1,-1)', 'BESSELJ(134217728,0)']).values).toEqual(Array(4).fill({ error: '#NUM!' }));
 	});
-	it('leave a rate alone that Excel finds in a way that is not known', () => {
-		const { uncalculated } = results(['IRR({-1766.3,31.76,-17.61,101.54,30.2,214.85,44.34,126.65,83.04,113.46,79.38,-106.51,-55.56})']);
-		expect(uncalculated.map(({ reason }) => reason)).toEqual(['no-convergence']);
+	it('start again as Excel does when the first steps lead to no rate', () => {
+		const { values, uncalculated } = results(ITERATED.restarts.map(([formula]) => formula));
+		const refused = new Set(uncalculated.map(({ row }) => row));
+		expect(new Set(uncalculated.map(({ reason }) => reason))).toEqual(new Set(['no-convergence']));
+		expect(refused.size).toBeLessThan(12);
+		const wrong = ITERATED.restarts.filter(([, expected], row) => {
+			if (refused.has(row)) return false;
+			const value = values[row];
+			if (typeof expected === 'string') return (value as { error?: string }).error !== expected;
+			return !(Math.abs((value as number) - expected) <= 1e-11 * Math.max(1, Math.abs(expected)));
+		});
+		expect(wrong).toEqual([]);
+	});
+	it('leave a rate alone when only rounding decides whether Excel finds it', () => {
+		const { uncalculated } = results(['IRR({-380.69,-58.28,-933.73,40.59,422.35,-38.53},0.1)', 'IRR({-1365.14,279.44,-1423.61,-952.45,-475.98,214.21},0.1)']);
+		expect(uncalculated.map(({ reason }) => reason)).toEqual(['no-convergence', 'no-convergence']);
 	});
 });
 
@@ -201,7 +215,7 @@ const SMOOTHED = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-smooth
 	formulas: [formula: string, value: number | string][];
 };
 describe('exponential smoothing', () => {
-	it('of short series equals Excel wherever it is calculated', () => {
+	it('equals Excel wherever it is calculated', () => {
 		const doc = createXls();
 		const sheet = doc.sheets[0]!;
 		sheet.setCells(SMOOTHED.formulas.map(([formula], row) => ({ row, col: 0, formula })));
@@ -223,20 +237,42 @@ describe('exponential smoothing', () => {
 		expect(wrong).toEqual([]);
 		expect(refused.size / SMOOTHED.formulas.length).toBeLessThan(0.1);
 	});
-	it('asks the caller about longer series, possible seasons and gaps in the timeline', () => {
+	it('asks the caller where the season or the step that Excel finds is not known', () => {
 		const doc = createXls();
 		const sheet = doc.sheets[0]!;
 		const values = '{3;5;4;8;7}';
+		const bent = '{10;14;9;15;12;13;18;12;19;17;15;22}';
 		const formulas = [
-			`FORECAST.ETS(6,${values},{1;2;3;4;5})`,
-			`FORECAST.ETS(7,${values},{1;2;3;4;6},0)`,
+			`FORECAST.ETS(7,${values},{1;2.2;3;4;5},0)`, // uneven
+			`FORECAST.ETS(9,${values},{1;4;9;16;25},0)`,
+			`FORECAST.ETS(400,${values},{43466;43497;43527;43555;43586},0)`, // a day beside the month, before the end
 			`FORECAST.ETS(6,${values},{1;2;3;4;5},0)`,
-			'FORECAST.ETS(12,{1;4;2;5;3;6;4;7;5;8;9},{1;2;3;4;5;6;7;8;9;10;11},0)',
-			`FORECAST.ETS.SEASONALITY(${values},{1;2;3;4;5})`,
+			`FORECAST.ETS(13,${bent},{1;2;3;4;5;6;7;8;9;10;11;12},3)`,
 		];
 		formulas.forEach((formula, row) => sheet.setFormula(row, 0, formula));
-		expect(doc.recalculate().uncalculated.map(({ row, reason }) => [row, reason])).toEqual([0, 1, 3, 4].map((row) => [row, 'undocumented-algorithm']));
+		const asked = doc.recalculate().uncalculated;
+		expect(asked.map(({ row, reason }) => [row, reason])).toEqual([0, 1, 2].map((row) => [row, 'undocumented-algorithm']));
 		expect(doc.recalculate({ resolver: ({ name }) => (name.startsWith('FORECAST') ? 42 : undefined) }).uncalculated).toEqual([]);
-		expect([0, 1, 3, 4].map((row) => sheet.cell(row, 0).value)).toEqual([42, 42, 42, 42]);
+		expect([0, 1, 2].map((row) => sheet.cell(row, 0).value)).toEqual([42, 42, 42]);
+	});
+});
+
+const DIGITS = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-digits.json', import.meta.url), 'utf8')) as [formula: string, value: number][];
+describe('last digits', () => {
+	it('follow the steps of Excel', () => {
+		const { values } = results(DIGITS.map(([formula]) => formula));
+		const exact = new Map<string, number>();
+		const off: unknown[] = [];
+		DIGITS.forEach(([formula, expected], i) => {
+			const name = formula.slice(0, formula.indexOf('('));
+			const value = values[i] as number;
+			if (value === expected) exact.set(name, (exact.get(name) ?? 0) + 1);
+			else if (!(Math.abs(value - expected) <= 1e-13 * Math.abs(expected))) off.push([formula, expected, value]);
+		});
+		expect(off).toEqual([]);
+		// `Math.exp` and `Math.log` differ between JavaScript engines in the last digit: Bun gets all 40, Node.js 24 gets 39.
+		expect(exact.get('POWER')).toBeGreaterThanOrEqual(39);
+		for (const name of ['FV', 'PV', 'VAR', 'VARP', 'STDEV', 'STDEVP', 'DEVSQ', 'PERCENTILE', 'DDB', 'FORECAST']) expect([name, exact.get(name)]).toEqual([name, 40]);
+		for (const name of ['DB', 'NORMDIST']) expect(exact.get(name)).toBeGreaterThan(35);
 	});
 });

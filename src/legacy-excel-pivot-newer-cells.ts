@@ -34,6 +34,8 @@ export interface PivotTexts {
 	label(field: number, item: number): { value: XlsCellValue; date?: boolean };
 	total(axis: readonly number[], line: PivotLine): string;
 	cell(row: PivotLine, column: PivotLine, value: number): XlsCellValue;
+	/** The table shows a cube, whose results bring their number formats. */
+	cube?: (row: PivotLine, column: PivotLine) => boolean;
 }
 
 /** Column of each level of the row labels; a compact field shares its column with the next one. */
@@ -124,7 +126,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 	});
 
 	// Labels of the rows, and the results.
-	const compact = newer.compact && rows.some((field) => (field === VALUES ? newer.outlineData : (fields[field]!.flags & FIELD_BITS.outline) !== 0));
+	const compact = isLeft(view, newer);
 	const left = (level: number): PivotLook => {
 		if (!compact) return {};
 		let depth = 0;
@@ -143,10 +145,16 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 			add(r, col + at[level]!, null, { ...format(rows[level]), ...left(level) });
 		} else if (type) {
 			const level = Math.max(1, path.length) - 1;
+			// The first total over all outer items has an empty label for them.
+			if (line.block && !rowLines[i - 1]?.block && compact && !newer.merged) for (let c = 0; c < at[level]!; c++) add(r, col + c, null, left(at.lastIndexOf(c)));
 			if (rows.length) add(r, col + at[level]!, texts.total(rows, line), { ...format(rows[level]), ...left(level) });
 		} else
 			for (let level = same; level < path.length; level++) {
-				if (path[level]! < 0) continue;
+				if (path[level]! < 0) {
+					const look = left(level);
+					if (look.align) add(r, col + at[level]!, null, look);
+					continue;
+				}
 				const { value, date } = texts.label(rows[level]!, path[level]!);
 				add(r, col + at[level]!, value, { ...format(rows[level], date), ...left(level) });
 			}
@@ -154,14 +162,17 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 		const bare = isBare(view, rows, line);
 		columnLines.forEach((column, c) => {
 			const index = type === BLANK_LINE && rows.includes(VALUES) ? 0 : rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
-			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), { numFmt: values[index]!.numFmt });
+			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), texts.cube && (bare || !texts.cube(line, column)) ? { numFmt: 0 } : { numFmt: values[index]!.numFmt });
 		});
 		before = type ? path.slice(0, -1) : path;
 	});
 	return newer.merged ? mergeLabels(view, newer, out) : out;
 }
 
-/** Runs of lines that share the item of a level; a total ends them. */
+/**
+ * Runs of lines that share the item of a level; a total ends them. Excel does not look at the outer
+ * items, so that a run goes on where the next group starts with the item that ended the last one.
+ */
 function runs(lines: readonly PivotLine[], level: number): [number, number][] {
 	const out: [number, number][] = [];
 	let start = -1;
@@ -170,40 +181,59 @@ function runs(lines: readonly PivotLine[], level: number): [number, number][] {
 		start = -1;
 	};
 	lines.forEach(({ type, path }, i) => {
-		const same = start >= 0 && path.length > (type ? level + 1 : level) && path.slice(0, level + 1).every((item, k) => item === lines[start]!.path[k]);
+		const same = start >= 0 && path.length > (type ? level + 1 : level) && (type !== 0 || path.length > level + 1) && path[level] === lines[start]!.path[level];
 		if (same) return;
 		end(i);
-		if (!type && path.length > level) start = i;
+		// The innermost items never merge.
+		if ((!type && path.length > level + 1) || path[level] === -1) start = i;
 	});
 	end(lines.length);
 	return out;
 }
+
+/** Whether the labels of the rows stand at the left, as in compact form. */
+const isLeft = ({ rows, fields }: PivotView, newer: NewerView): boolean =>
+	newer.compact && rows.some((field) => (field === VALUES ? newer.outlineData : (fields[field]!.flags & FIELD_BITS.outline) !== 0));
 
 /** Centers the captions and labels, and merges the cells that a label stands for. */
 function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCell[]): NewerCell[] {
 	const { row, col, rows, columns, firstData, firstDataCol, lastRow, lastCol, rowLines, columnLines } = view;
 	const known = new Map(cells.map((cell) => [`${cell.row},${cell.col}`, cell]));
 	const out: NewerCell[] = [];
+	const items: NewerCell[] = [];
 	const labels = firstDataCol - col;
 	const top = firstData - columns.length;
 	const at = labelColumns(view, newer);
 	const plain = (c: number): boolean => rows.every((field, level) => at[level] !== c || !isCompact(view, newer, field)) && at.filter((item) => item === c).length === 1;
 	const results = cells.filter((cell) => cell.row >= firstData && cell.col >= firstDataCol);
-	const outline = rows.some((field) => field !== VALUES && (view.fields[field]!.flags & FIELD_BITS.outline) !== 0);
+	const outline = rows.some((field) => (field === VALUES ? newer.outlineData : (view.fields[field]!.flags & FIELD_BITS.outline) !== 0));
+	const blocks = firstData + rowLines.findIndex(({ block }) => block);
 	for (let r = row; r <= lastRow; r++)
 		for (let c = col; c <= (r < firstData ? lastCol : firstDataCol - 1); c++) {
 			const own = known.get(`${r},${c}`);
-			const cell = own ?? { row: r, col: c, value: null, look: {} };
 			const label = r >= firstData;
+			// The first total over all outer items has an empty label for them.
+			const empty = r === blocks && label && isLeft(view, newer) && at.indexOf(c - col) < rows.length - 1;
+			const cell = own ?? { row: r, col: c, value: null, look: empty ? { align: 'left' as const } : {} };
 			if (label && rows.length && (cell.look.align || (labels === 1 && !plain(0)))) {
-				if (own) out.push(own);
+				if (own || empty) out.push(cell);
 				continue;
 			}
 			const item = label ? rows.length > 0 && !outline : c >= firstDataCol && r >= Math.max(top, row + 1);
 			out.push({ ...cell, look: { ...cell.look, align: 'center', middle: item && cell.value !== null } });
+			if (item) items.push(out.at(-1)!);
 		}
 	mergeRuns(view, out, outline ? [] : rows.map((_, level) => (plain(at[level]!) ? at[level]! : -1)));
+	for (const [cell, middle] of middles(items)) cell.look = { ...cell.look, middle };
 	return [...out, ...results];
+}
+
+/** Labels are centered from top to bottom as well: those that merge other cells, even without text, but not the merged ones. */
+export function middles<T extends Mergeable & { value: unknown }>(items: readonly T[]): [T, boolean][] {
+	const covered = new Set<string>();
+	for (const { row, col, to } of items)
+		if (to) for (let r = row; r <= to[0]; r++) for (let c = col; c <= to[1]; c++) if (r > row || c > col) covered.add(`${r},${c}`);
+	return items.map((cell) => [cell, cell.to ? true : cell.value !== null && !covered.has(`${cell.row},${cell.col}`)]);
 }
 
 /**

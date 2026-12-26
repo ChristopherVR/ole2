@@ -1,0 +1,849 @@
+/**
+ * Pivot tables on OLAP cubes. The workbook holds the names of the cube's hierarchies, the captions of
+ * the members that the table shows and its cells, but no data to calculate from: whoever refreshes or
+ * changes such a table supplies the results, as a query on the cube returns them
+ * (MS-XLS 2.1.7.20.5, `PIVOTVIEWEX`, and 2.1.7.20.3, `SXADDLCACHEFIELD`).
+ *
+ * @module legacy-excel-pivot-cube
+ */
+import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
+import { ByteReader } from './legacy-excel-workbook-records.js';
+import { readPivotCache, type CacheField, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { newField, type NewerView } from './legacy-excel-pivot-newer.js';
+import { ADDL, ALL_ITEMS, FIELD_BITS, VALUES, type PivotView, type ViewItem } from './legacy-excel-pivot-view.js';
+import type { XlsCellValue, XlsPivotCubeInfo, XlsPivotHierarchy, XlsPivotMember } from './legacy-excel-workbook-types.js';
+
+const [VIEW_EX, HIERARCHY, PAGE_EX, FIELD_EX] = [0x080c, 0x080d, 0x080e, 0x080f];
+/** Classes of `SXAddl` in the cache: a field and one of its items. */
+const [CACHE_FIELD, CACHE_ITEM] = [0x04, 0x09];
+/** Record of a level that lists the cache fields with its member properties. */
+const PROPERTY_FIELDS = 0x30;
+/** Class of `SXAddl` for a hierarchy of the table, and the record in it that lists its chosen members. */
+const [TABLE_HIERARCHY, CHOSEN, PROPERTY] = [0x02, 0x3f, 0x05];
+/** Class of `SXAddl` for the table, and the record in it with the data of a page. */
+const [VIEW, PAGE_DATA, VERSION] = [0x00, 0x36, 0x01];
+const END = 0xff;
+const [MEASURE, ATTRIBUTE] = [0x01, 0x80];
+const [ON_ROWS, ON_COLUMNS, ON_PAGE, ON_DATA] = [1, 2, 4, 8];
+/** Bits of `SXVDTEx`: every item is expanded, and stays so in an attribute hierarchy. */
+const [EXPANDED, BY_DEFAULT] = [0x02, 0x04];
+/** Bits of `SXVIFlags`. */
+const [OPEN, HAS_CHILDREN, CLOSED, ESTIMATED] = [0x01, 0x04, 0x08, 0x10];
+const MAX_MEMBERS = 32500;
+
+/** Results of a cube at one place of the table. */
+export interface XlsPivotCubeCell {
+	/**
+	 * The member of each hierarchy, by the unique name of the hierarchy, from the outermost level in:
+	 * `{ '[Place].[Geo]': ['North', 'Oslo'] }`. A text is the unique name or the caption of a member that
+	 * the table had before; others need both. A hierarchy that is left out, or an empty list, stands for
+	 * the total.
+	 */
+	at?: Readonly<Record<string, string | XlsPivotMember | readonly (string | XlsPivotMember)[]>>;
+	/** Results by the unique name or caption of the measure. */
+	values: Readonly<Record<string, XlsCellValue>>;
+}
+
+/** What a table on a cube is laid out from. */
+export interface XlsPivotCube {
+	/**
+	 * Every place of the table with a result, totals included: the package adds nothing up. Members come
+	 * in the order in which they appear here, and one with cells below it is shown expanded.
+	 */
+	cells: readonly XlsPivotCubeCell[];
+	/**
+	 * Levels of a hierarchy that the table did not use before, from the outside in. One level with the
+	 * name of the hierarchy, as attribute hierarchies have it, is assumed when this is left out.
+	 */
+	levels?: Readonly<Record<string, readonly XlsPivotMember[]>>;
+	/** Member that a hierarchy above the table filters by; `null` for all. */
+	pages?: Readonly<Record<string, XlsPivotMember | null>>;
+	/** Number formats of measures, by unique name; without one the format of the cells so far stays. */
+	formats?: Readonly<Record<string, string>>;
+}
+
+interface Hierarchy {
+	flags: number;
+	axis: number;
+	field: number;
+	/** The bits after the counts, and the five names as they are stored. */
+	middle: Uint8Array;
+	name: string;
+	caption: string;
+	/** Unique name of the member for all, or nothing. */
+	all: string;
+	levels: number[];
+	/** Hidden members. */
+	tail: Uint8Array;
+}
+
+interface FieldExtra {
+	flags: number;
+	hierarchy: number;
+	level: number;
+	items: number[];
+}
+
+interface CubeField {
+	name: string;
+	caption: string;
+	items?: XlsPivotMember[];
+	/** Describes the members of a level instead of listing them. */
+	property: boolean;
+	/** Its records but for the items and the end. */
+	records: XlsRec[];
+	/** Records between this field and the next one. */
+	after: XlsRec[];
+}
+
+interface CubeView {
+	hierarchies: Hierarchy[];
+	pages: { hierarchy: number; name: string; caption: string }[];
+	fields: FieldExtra[];
+	/** Position of `SXViewEx` in the rest of the view, and of what follows its parts. */
+	start: number;
+	end: number;
+	future: Uint8Array;
+}
+
+const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+const bad = (): never => refuse('pivot-table-not-supported');
+
+
+function text(r: ByteReader): string {
+	if (r.remaining < 3) return bad();
+	const length = r.u16();
+	const wide = (r.u8() & 1) !== 0;
+	return r.remaining < length * (wide ? 2 : 1) ? bad() : r.chars(length, wide);
+}
+
+function put(out: ByteWriter, value: string): ByteWriter {
+	if (value.length > 255) refuse('invalid-pivot-cube');
+	const wide = needsWide(value);
+	return out.u16(value.length).u8(wide ? 1 : 0).chars(value, wide);
+}
+
+/** Reads the records of a table on a cube. */
+function readCube(view: PivotView): CubeView {
+	const { rest } = view;
+	const start = rest.findIndex(({ op }) => op === VIEW_EX);
+	const head = rest[start];
+	if (!head || head.data.length < 20) return bad();
+	const counts = [4, 8, 12].map((at) => viewOf(head.data).getUint32(at, true)) as [number, number, number];
+	const [hierarchyCount, pageCount, fieldCount] = counts;
+	if (fieldCount !== view.fields.length || pageCount !== view.pages.length || start + hierarchyCount + pageCount + fieldCount >= rest.length) return bad();
+	let at = start + 1;
+	const take = (op: number, size: number): ByteReader => {
+		const record = rest[at++];
+		// A record that goes on in others is longer than any that a cube of usual size needs.
+		if (record?.op !== op || record.data.length < size || rest[at]?.op === 0x0812) return bad();
+		const r = new ByteReader(record.data);
+		r.skip(4);
+		return r;
+	};
+	const hierarchies = Array.from({ length: hierarchyCount }, (): Hierarchy => {
+		const r = take(HIERARCHY, 24);
+		const [flags, axis] = [r.u32(), r.u16()];
+		r.skip(2);
+		const field = r.u32() | 0;
+		r.skip(4);
+		const from = r.pos;
+		r.skip(2);
+		const [name, caption, , all] = Array.from({ length: 5 }, () => text(r)) as [string, string, string, string];
+		const data = rest[at - 1]!.data;
+		const middle = data.slice(from, r.pos);
+		const count = r.remaining < 4 ? bad() : r.u32();
+		if (count * 4 > r.remaining) return bad();
+		const levels = Array.from({ length: count }, () => r.u32() | 0);
+		if (levels.some((level) => level !== -1 && !view.fields[level])) bad();
+		return { flags, axis, field, middle, name, caption, all, levels, tail: data.slice(r.pos) };
+	});
+	const pages = Array.from({ length: pageCount }, () => {
+		const r = take(PAGE_EX, 8);
+		const hierarchy = r.u32();
+		if (!hierarchies[hierarchy]) bad();
+		return { hierarchy, name: text(r), caption: text(r) };
+	});
+	const fields = Array.from({ length: fieldCount }, (_, i): FieldExtra => {
+		const r = take(FIELD_EX, 16);
+		const [flags, hierarchy, level, count] = [r.u16(), r.i16(), r.u32() | 0, r.u32()];
+		const { items: own = [], subtotals } = view.fields[i]!;
+		if (count !== own.length + (own.length ? totals(subtotals) : 0) || count * 2 > r.remaining || hierarchy >= hierarchies.length) bad();
+		return { flags, hierarchy, level, items: Array.from({ length: own.length }, () => r.u16()) };
+	});
+	return { hierarchies, pages, fields, start, end: at, future: head.data.slice(16) };
+}
+
+/** Entries that a field has for its totals, behind those of its items. */
+function totals(subtotals: number): number {
+	let count = 0;
+	for (let bits = subtotals; bits; bits >>>= 1) count += bits & 1;
+	return count;
+}
+
+function cubeRecords(view: PivotView, { hierarchies, pages, fields, future }: CubeView): XlsRec[] {
+	return [
+		rec(VIEW_EX, new ByteWriter().u16(VIEW_EX).u16(0).u32(hierarchies.length).u32(pages.length).u32(fields.length).bytes(future).done()),
+		...hierarchies.map(({ flags, axis, field, middle, levels, tail }) => {
+			const shown = axis & (ON_PAGE | ON_DATA) ? 1 : levels.filter((level) => level >= 0).length;
+			const out = new ByteWriter().u16(HIERARCHY).u16(0).u32(flags).u16(axis).u16(0).u32(field >>> 0).u32(shown).bytes(middle).u32(levels.length);
+			for (const level of levels) out.u32(level >>> 0);
+			return rec(HIERARCHY, out.bytes(tail).done());
+		}),
+		...pages.map(({ hierarchy, name, caption }) => rec(PAGE_EX, put(put(new ByteWriter().u16(PAGE_EX).u16(0).u32(hierarchy), name), caption).done())),
+		...fields.map(({ flags, hierarchy, level, items: own }, i) => {
+			const items = [...own, ...(own.length ? new Array<number>(totals(view.fields[i]!.subtotals)).fill(0) : [])];
+			const out = new ByteWriter().u16(FIELD_EX).u16(0).u16(flags).u16(hierarchy & 0xffff).u32(level >>> 0).u32(items.length);
+			for (const item of items) out.u16(item);
+			return rec(FIELD_EX, out.done());
+		}),
+	];
+}
+
+const isPart = (record: XlsRec | undefined, part: number, kind?: number): record is XlsRec =>
+	record?.op === ADDL && record.data.length >= 12 && record.data[4] === part && (kind === undefined || record.data[5] === kind);
+
+/** The text of an `SXAddl` record with a string that fits into it. */
+function named({ data }: XlsRec): string {
+	const r = new ByteReader(data, 6);
+	const total = r.u32();
+	r.skip(2);
+	const length = r.remaining < 3 ? bad() : r.u16();
+	const wide = (r.u8() & 1) !== 0;
+	return length !== total || r.remaining < length * (wide ? 2 : 1) ? bad() : r.chars(length, wide);
+}
+
+function part(kind: number, sub: number, value: number | string = 0): XlsRec {
+	const out = new ByteWriter().u16(ADDL).u16(0).u8(kind).u8(sub);
+	if (typeof value === 'number') return rec(ADDL, out.u32(value).u16(0).done());
+	return rec(ADDL, put(out.u32(value.length).u16(0), value).done());
+}
+
+/** Fields of the cache of a cube, whose records stand among the globals from `from` to `to`. */
+function readFields(records: readonly XlsRec[], stream: Uint8Array): { before: XlsRec[]; fields: CubeField[] } {
+	// The stream of the cache has the unique names, the records of the workbook the captions.
+	const cache = readPivotCache(stream);
+	const first = records.findIndex((record) => isPart(record, CACHE_FIELD, 0));
+	if (first < 0) return bad();
+	const fields: CubeField[] = [];
+	let at = first;
+	while (isPart(records[at], CACHE_FIELD, 0)) {
+		const field: CubeField = { name: named(records[at]!), caption: '', property: false, records: [records[at]!], after: [] };
+		for (at++; at < records.length && !isPart(records[at], CACHE_FIELD, END); at++) {
+			const record = records[at]!;
+			if (record.op !== ADDL) return bad();
+			if (isPart(record, CACHE_ITEM)) {
+				field.items ??= [];
+				if (record.data[5] === 0) {
+					const name = cache.fields[fields.length]?.items?.[field.items.length];
+					field.items.push(typeof name === 'string' ? { name, caption: '' } : bad());
+				} else if (record.data[5] === 0x2e && field.items.length) field.items.at(-1)!.caption = named(record);
+				else if (record.data[5] !== END) return bad();
+				continue;
+			}
+			if (isPart(record, CACHE_FIELD, 0x2f)) field.caption = named(record);
+			if (isPart(record, CACHE_FIELD, 0x05)) field.property = true;
+			if (!isPart(record, CACHE_FIELD, 0x2d)) field.records.push(record);
+		}
+		if (at++ >= records.length) return bad();
+		field.caption ||= field.name;
+		if (!same(cache.fields[fields.length]?.name ?? '', field.name)) return bad();
+		fields.push(field);
+	}
+	fields.at(-1)!.after = records.slice(at);
+	if (cache.fields.length !== fields.length || cache.records.length) bad();
+	return { before: records.slice(0, first), fields };
+}
+
+function writeFields(fields: readonly CubeField[]): XlsRec[] {
+	return fields.flatMap(({ records, items, after }, i) => [
+		...records,
+		...(items
+			? [
+					part(CACHE_FIELD, 0x2d, items.length),
+					...items.flatMap(({ caption }, at) => [part(CACHE_ITEM, 0, at), ...(caption ? [part(CACHE_ITEM, 0x2e, caption)] : [])]),
+					...(items.length ? [part(CACHE_ITEM, END)] : []),
+				]
+			: []),
+		part(CACHE_FIELD, END, i),
+		...after,
+	]);
+}
+
+/** The stream of the cache: the names of its fields and members, without any records. */
+function cacheStream(old: Uint8Array, fields: readonly CubeField[], serial: number): Uint8Array {
+	const bytes = viewOf(old);
+	const size = 4 + bytes.getUint16(2, true);
+	if (old.length < size + 16 || size < 24 || bytes.getUint16(size, true) !== 0x0122) return bad();
+	const head = old.slice(0, size + 16);
+	const start = viewOf(head);
+	start.setUint16(14, fields.length, true);
+	start.setUint16(16, fields.length, true);
+	start.setFloat64(size + 4, serial, true);
+	const out = new ByteWriter().bytes(head);
+	fields.forEach(({ name, items = [] }, i) => {
+		const wide = needsWide(name);
+		out.u16(0x00c7).u16(17 + name.length * (wide ? 2 : 1));
+		out.u16((items.length ? 0x0485 : 0x0405) | (items.length > 255 ? 0x0200 : 0)).u16(0xffff).u16(i).u16(items.length).u32(0).u16(items.length);
+		put(out, name).u16(0x01bb).u16(2).u16(0);
+		for (const item of items) out.u16(0x00cd).u16(3 + item.name.length * (needsWide(item.name) ? 2 : 1)) && put(out, item.name);
+	});
+	return out.u16(0x000a).u16(0).done();
+}
+
+/** What a caller changes about the axes: unique names or captions of hierarchies and measures. */
+export interface CubeAxes {
+	rows?: readonly string[];
+	columns?: readonly string[];
+	pages?: readonly string[];
+	values?: readonly { field: string; name?: string }[];
+	/** Axis of the list of values, for several of them. */
+	valuesAxis?: 'rows' | 'columns';
+}
+
+/** A table on a cube between reading and writing. */
+export class CubeTable {
+	readonly #cube: CubeView;
+	readonly #fields: CubeField[];
+	readonly #before: XlsRec[];
+	readonly #view: PivotView;
+	readonly #newer: NewerView;
+	/** The members that the fields had before. */
+	readonly #members: Map<number, { items?: XlsPivotMember[] }>;
+
+	constructor(view: PivotView, newer: NewerView, records: readonly XlsRec[], private readonly stored: Uint8Array) {
+		this.#view = view;
+		this.#newer = newer;
+		this.#cube = readCube(view);
+		const { before, fields } = readFields(records, stored);
+		if (fields.length !== view.fields.length) bad();
+		this.#before = before;
+		this.#fields = fields;
+		this.#members = new Map(fields.map(({ items }, i) => [i, items ? { items } : {}]));
+	}
+
+	/** Unique names of all fields. */
+	get names(): string[] {
+		return this.#fields.map(({ name }) => name);
+	}
+
+	/** The records of the cache, to write back. */
+	get records(): XlsRec[] {
+		return [...this.#before, ...writeFields(this.#fields)];
+	}
+
+	/** The stream of the cache, to store. */
+	stream(serial: number): Uint8Array {
+		return cacheStream(this.stored, this.#fields, serial);
+	}
+
+	#hierarchy(name: unknown, measure: boolean): number {
+		const { hierarchies } = this.#cube;
+		const fits = ({ flags }: Hierarchy): boolean => ((flags & MEASURE) !== 0) === measure;
+		if (typeof name !== 'string') return refuse('pivot-field-not-found');
+		const found = hierarchies.findIndex((item) => fits(item) && same(item.name, name));
+		if (found >= 0) return found;
+		// Captions such as `Region` can stand for several hierarchies.
+		const named = hierarchies.flatMap((item, i) => (fits(item) && same(item.caption, name) ? [i] : []));
+		return named.length === 1 ? named[0]! : refuse('pivot-field-not-found');
+	}
+
+	#add(name: string, caption: string, extra: FieldExtra): number {
+		const at = this.#fields.length;
+		if (!name || !caption || name.length > 255 || caption.length > 255) refuse('invalid-pivot-cube');
+		if (this.#fields.some((field) => same(field.name, name))) refuse('invalid-pivot-cube');
+		const last = this.#fields.at(-1)!;
+		this.#fields.push({ name, caption, property: false, records: [part(CACHE_FIELD, 0, name), part(CACHE_FIELD, 0x2f, caption)], after: last.after });
+		last.after = [];
+		this.#cube.fields.push(extra);
+		const like = this.#view.fields.find((_, i) => this.#cube.fields[i]!.hierarchy >= 0) ?? this.#view.fields[0]!;
+		this.#view.fields.push({
+			subtotals: 0,
+			flags: ((like.flags & ~FIELD_BITS.autoSort) | FIELD_BITS.ascending) >>> 0,
+			sortBy: -1,
+			showBy: -1,
+			numFmt: 0,
+			tail: like.tail.slice(),
+		});
+		this.#newer.fields.push(newField(this.#newer));
+		return at;
+	}
+
+	/** Fields of the levels of a hierarchy, from the outside in; those it did not have yet are added. */
+	#levels(at: number, levels?: XlsPivotCube['levels']): number[] {
+		const hierarchy = this.#cube.hierarchies[at]!;
+		const own = this.#fields.flatMap(({ name, property }, i) => {
+			const { hierarchy: owner, level } = this.#cube.fields[i]!;
+			// A level that is not shown has no hierarchy of its own.
+			return !property && (owner === at || (owner < 0 && name.toLowerCase().startsWith(`${hierarchy.name.toLowerCase()}.[`))) ? [{ i, level }] : [];
+		});
+		if (own.length) return own.sort((a, b) => a.level - b.level).map(({ i }) => i);
+		const given = levels && Object.entries(levels).find(([name]) => same(name, hierarchy.name) || same(name, hierarchy.caption))?.[1];
+		if (!given && !(hierarchy.flags & ATTRIBUTE)) return refuse('pivot-cube-needs-levels');
+		const list = given ? Array.from(given) : [{ name: `${hierarchy.name}.[${hierarchy.caption.replaceAll(']', ']]')}]`, caption: hierarchy.caption }];
+		if (!list.length) refuse('invalid-pivot-cube');
+		return list.map(({ name, caption }, i) => this.#add(name, caption, { flags: 1, hierarchy: at, level: i + (hierarchy.all ? 1 : 0), items: [] }));
+	}
+
+	/** Moves hierarchies and measures between the axes, without their items. */
+	place({ rows, columns, pages, values, valuesAxis }: CubeAxes, cube: XlsPivotCube): void {
+		const view = this.#view;
+		const { hierarchies } = this.#cube;
+		const now = (axis: number): number[] => {
+			const list = axis === ON_ROWS ? view.rows : axis === ON_COLUMNS ? view.columns : view.pages.map((page) => page.field);
+			return [...new Set(list.flatMap((field) => (field === VALUES ? [] : [this.#cube.fields[field]!.hierarchy])))];
+		};
+		const wanted = [ON_ROWS, ON_COLUMNS, ON_PAGE].map((axis, i) => {
+			const names = [rows, columns, pages][i];
+			return { axis, list: names ? Array.from(names, (name) => this.#hierarchy(name, false)) : now(axis) };
+		});
+		const all = wanted.flatMap(({ list }) => list);
+		if (new Set(all).size !== all.length) refuse('pivot-field-used-twice');
+		hierarchies.forEach((hierarchy, at) => {
+			if (hierarchy.flags & MEASURE) return;
+			const axis = wanted.find(({ list }) => list.includes(at))?.axis ?? 0;
+			if (axis === hierarchy.axis) return;
+			hierarchy.axis = axis;
+			hierarchy.levels = [];
+			hierarchy.field = -1;
+		});
+		const old = this.#cube.pages;
+		const shownBefore = view.pages.length;
+		this.#cube.pages = wanted[2]!.list.map((at) => {
+			const hierarchy = hierarchies[at]!;
+			const given = Object.entries(cube.pages ?? {}).find(([name]) => same(name, hierarchy.name) || same(name, hierarchy.caption))?.[1];
+			if (given && (typeof given.name !== 'string' || typeof given.caption !== 'string')) refuse('invalid-pivot-cube');
+			if (given !== undefined && this.#chosen(at) > 1) refuse('pivot-cube-shows-several-pages');
+			if (given === undefined) {
+				const known = old.find((page) => page.hierarchy === at);
+				if (known) return known;
+			}
+			return given ? { hierarchy: at, name: given.name, caption: given.caption } : { hierarchy: at, name: hierarchy.all, caption: 'All' };
+		});
+		if (values) {
+			if (!values.length) refuse('pivot-needs-value');
+			for (const hierarchy of hierarchies) if (hierarchy.flags & MEASURE && hierarchy.axis) [hierarchy.axis, hierarchy.field] = [0, -1];
+			const before = view.values.map(({ field }) => this.#fields[field]!.name);
+			view.values = Array.from(values, ({ field: name, name: caption }) => {
+				const at = this.#hierarchy(name, true);
+				const hierarchy = hierarchies[at]!;
+				if (hierarchy.axis) refuse('pivot-field-used-twice');
+				let field = this.#fields.findIndex((item) => same(item.name, hierarchy.name));
+				if (field < 0) {
+					field = this.#add(hierarchy.name, hierarchy.caption, { flags: 0, hierarchy: at, level: 0, items: [] });
+				}
+				this.#cube.fields[field]!.hierarchy = at;
+				[hierarchy.axis, hierarchy.field] = [ON_DATA, field];
+				const known = view.values.find((value) => value.field === field);
+				return { fn: 0, show: 0, baseField: 0, baseItem: 0, numFmt: 0, name: hierarchy.caption, ...known, ...(caption === undefined ? {} : { name: caption }), field };
+			});
+			// Sorts by a measure follow it to its new position, or go with it.
+			const next = before.map((name) => view.values.findIndex(({ field }) => this.#fields[field]!.name === name));
+			for (const field of view.fields) {
+				if (field.sortBy >= 0) field.sortBy = next[field.sortBy] ?? -1;
+				else continue;
+				if (field.sortBy < 0) field.flags = ((field.flags & ~FIELD_BITS.autoSort) | FIELD_BITS.ascending) >>> 0;
+			}
+			if (view.fields.some(({ showBy }) => showBy >= 0)) refuse('pivot-version-not-supported');
+		}
+		view.pages = wanted[2]!.list.map((at) => {
+			const field = this.#levels(at, cube.levels)[0]!;
+			hierarchies[at]!.field = field;
+			return view.pages.find((page) => page.field === field) ?? { field, item: ALL_ITEMS, object: 0 };
+		});
+		if (valuesAxis !== undefined && valuesAxis !== 'rows' && valuesAxis !== 'columns') refuse('invalid-pivot-cube');
+		const listed = valuesAxis && (valuesAxis === 'rows' ? ON_ROWS : ON_COLUMNS);
+		const keep = (list: number[], axis: number, order: number[]): number[] => {
+			const next = order.flatMap((at) => (hierarchies[at]!.axis === axis ? this.#levels(at, cube.levels) : []));
+			const spot = list.indexOf(VALUES);
+			if (view.values.length < 2) return next;
+			if (listed === undefined ? spot < 0 && axis === ON_COLUMNS && !view.rows.includes(VALUES) : listed === axis && spot < 0) next.push(VALUES);
+			else if (spot >= 0 && (listed ?? axis) === axis) next.splice(spot === list.length - 1 ? next.length : Math.min(spot, next.length), 0, VALUES);
+			return next;
+		};
+		[view.rows, view.columns] = [keep(view.rows, ON_ROWS, wanted[0]!.list), keep(view.columns, ON_COLUMNS, wanted[1]!.list)];
+		if (view.values.length > 1) view.valuesAxis = view.rows.includes(VALUES) ? 1 : 2;
+		if (shownBefore) this.#pageData(old);
+		this.#dropProperties();
+		this.#drop();
+	}
+
+	/** Keeps what the file says about the members of pages where they stay as they are. */
+	#pageData(old: CubeView['pages']): void {
+		const { pages } = this.#cube;
+		const first = this.#view.rest.findIndex((record) => isPart(record, VIEW, PAGE_DATA));
+		this.#view.rest = this.#view.rest.flatMap((record) => {
+			if (!isPart(record, VIEW, PAGE_DATA) || record.data.length < 20) return [record];
+			const page = old[viewOf(record.data).getUint32(12, true)];
+			const at = pages.findIndex((item) => item.hierarchy === page?.hierarchy && item.name === page.name);
+			if (at < 0) return [];
+			const data = new Uint8Array(record.data);
+			viewOf(data).setUint32(12, at, true);
+			return [rec(ADDL, data)];
+		});
+		// The brackets around the data go with the last of it.
+		const { rest } = this.#view;
+		if (first > 0 && isPart(rest[first - 1], VIEW, VERSION) && isPart(rest[first], VIEW, VERSION)) rest.splice(first - 1, 2);
+		this.#moved();
+	}
+
+	/** The properties of members go with their hierarchy. */
+	#dropProperties(): void {
+		const gone = this.#cube.hierarchies.filter(({ axis, flags }) => !axis && !(flags & MEASURE)).map(({ name }) => name);
+		let owner = '';
+		this.#view.rest = this.#view.rest.filter((record) => {
+			if (isPart(record, TABLE_HIERARCHY, 0)) owner = named(record);
+			return !isPart(record, TABLE_HIERARCHY, PROPERTY) || !gone.some((name) => same(name, owner));
+		});
+		this.#moved();
+	}
+
+	/** Finds the parts of the cube again after records before them went. */
+	#moved(): void {
+		const { rest } = this.#view;
+		const start = rest.findIndex(({ op }) => op === VIEW_EX);
+		this.#cube.end += start - this.#cube.start;
+		this.#cube.start = start;
+	}
+
+	/** Removes the fields of hierarchies that the table no longer shows, as Excel does. */
+	#drop(): void {
+		const [view, cube, newer] = [this.#view, this.#cube, this.#newer];
+		const used = new Set([...view.rows, ...view.columns, ...view.pages.map(({ field }) => field), ...view.values.map(({ field }) => field)]);
+		const shown = new Set(cube.hierarchies.flatMap(({ axis, flags }, at) => (axis && !(flags & MEASURE) ? [at] : [])));
+		const kept = this.#fields.flatMap(({ property }, field) => {
+			if (used.has(field) || (property && shown.has(cube.fields[field]!.hierarchy))) return [field];
+			return !property && !this.#isMeasure(field) && this.#isSet(field) ? [field] : [];
+		});
+		if (kept.length === this.#fields.length) return;
+		const next = new Map(kept.map((field, at) => [field, at]));
+		const moved = (field: number): number => (field < 0 ? field : next.get(field)!);
+		// Records after a field that goes stay with the one before it.
+		this.#fields.forEach((field, at) => {
+			if (next.has(at) || !field.after.length) return;
+			const before = [...kept].reverse().find((other) => other < at);
+			if (before === undefined) this.#before.push(...field.after);
+			else this.#fields[before]!.after.push(...field.after);
+		});
+		const members = kept.map((field) => this.#members.get(field) ?? {});
+		this.#members.clear();
+		members.forEach((entry, at) => this.#members.set(at, entry));
+		const only = <T>(list: T[]): void => void list.splice(0, list.length, ...kept.map((field) => list[field]!));
+		only(this.#fields);
+		// A level names the fields that describe its members.
+		for (const field of this.#fields)
+			field.records = field.records.flatMap((record) => {
+				if (!isPart(record, CACHE_FIELD, PROPERTY_FIELDS)) return [record];
+				const data = new Uint8Array(record.data);
+				const places = viewOf(data);
+				for (let at = 12; at + 2 <= data.length; at += 2) places.setUint16(at, next.get(places.getUint16(at, true)) ?? bad(), true);
+				return [rec(ADDL, data)];
+			});
+		only(view.fields);
+		only(cube.fields);
+		only(newer.fields);
+		view.rows = view.rows.map(moved);
+		view.columns = view.columns.map(moved);
+		view.pages = view.pages.map((page) => ({ ...page, field: moved(page.field) }));
+		view.values = view.values.map((value) => ({ ...value, field: moved(value.field), baseField: next.get(value.baseField) ?? 0 }));
+		for (const hierarchy of cube.hierarchies) {
+			hierarchy.levels = hierarchy.levels.flatMap((field) => (field < 0 ? [field] : next.has(field) ? [next.get(field)!] : []));
+			if (hierarchy.field >= 0) hierarchy.field = next.get(hierarchy.field) ?? -1;
+		}
+	}
+
+	/** Takes the members and results that the caller gives, and drops the levels that nothing reaches. */
+	fill(cube: XlsPivotCube): PivotCacheData {
+		const view = this.#view;
+		if (!Array.isArray(cube.cells) || !cube.cells.length) refuse('invalid-pivot-cube');
+		const placed = [...view.rows, ...view.columns].filter((field) => field !== VALUES);
+		const owners = [...new Set(placed.map((field) => this.#cube.fields[field]!.hierarchy < 0 ? this.#owner(field) : this.#cube.fields[field]!.hierarchy))];
+		const levels = new Map(owners.map((at) => [at, this.#levels(at, cube.levels)]));
+		/** Members of a hierarchy as a tree, in order of appearance. */
+		interface Member extends XlsPivotMember {
+			inner: Map<string, Member>;
+			at: number;
+		}
+		const root = (): Member => ({ name: '', caption: '', inner: new Map(), at: -1 });
+		const trees = new Map(owners.map((at) => [at, root()]));
+		const names = new Map<string, number>();
+		const owner = (name: string): number => {
+			let at = names.get(name);
+			if (at === undefined) names.set(name, (at = this.#hierarchy(name, false)));
+			return at;
+		};
+		const cells = cube.cells.map(({ at = {}, values }) => {
+			const paths = new Map<number, Member[]>();
+			for (const [name, given] of Object.entries(at)) {
+				const path = Array.isArray(given) ? Array.from(given as readonly (string | XlsPivotMember)[]) : [given as string | XlsPivotMember];
+				const which = owner(name);
+				if (!path.length) continue;
+				const tree = trees.get(which) ?? refuse('pivot-field-not-on-axis');
+				if (path.length > levels.get(which)!.length) refuse('invalid-pivot-cube');
+				let member = tree;
+				paths.set(
+					which,
+					path.map((one, depth) => {
+						const { name, caption } = this.#member(levels.get(which)![depth]!, one);
+						let next = member.inner.get(name);
+						if (!next) {
+							next = { name, caption, inner: new Map(), at: -1 };
+							member.inner.set(name, next);
+						}
+						member = next;
+						return next;
+					}),
+				);
+			}
+			if (!values || typeof values !== 'object') refuse('invalid-pivot-cube');
+			return { paths, values };
+		});
+		const shown = new Set<number>();
+		for (const at of owners) {
+			const fields = levels.get(at)!;
+			let members = [...trees.get(at)!.inner.values()];
+			if (!members.length) refuse('pivot-cube-needs-members');
+			const { flags } = this.#cube.hierarchies[at]!;
+			// Excel applies a filter by several members on every axis.
+			const chosen = this.#chosenNames(at);
+			if (chosen.length && flags & ATTRIBUTE && members.some(({ name }) => !chosen.includes(name))) refuse('pivot-cube-filter-excludes-member');
+			let whole = true;
+			fields.forEach((field, depth) => {
+				const extra = this.#cube.fields[field]!;
+				const target = view.fields[field]!;
+				if (!members.length) {
+					delete target.items;
+					delete this.#fields[field]!.items;
+					Object.assign(extra, { flags: 1, hierarchy: -1, items: [] });
+					return;
+				}
+				if (members.length > MAX_MEMBERS) refuse('pivot-table-too-large');
+				shown.add(field);
+				const old = new Map((target.items ?? []).map((item, i) => [this.#fields[field]!.items?.[item.cache]?.name ?? '', { item, bits: extra.items[i]! }]));
+				const inner = members.some((member) => member.inner.size);
+				const open = members.every((member) => member.inner.size);
+				const last = depth === fields.length - 1;
+				members.forEach((member, i) => (member.at = i));
+				target.items = members.map((member, cache): ViewItem => {
+					const known = old.get(member.name)?.item;
+					return { hidden: false, collapsed: false, ...(known?.name === undefined ? {} : { name: known.name }), cache };
+				});
+				if (new Set(members.map(({ name }) => name)).size !== members.length) refuse('invalid-pivot-cube');
+				this.#fields[field]!.items = members.map(({ name, caption }) => ({ name, caption }));
+				if (flags & ATTRIBUTE) extra.flags = 1 | EXPANDED | BY_DEFAULT;
+				else extra.flags = 1 | (whole ? EXPANDED : 0);
+				extra.hierarchy = at;
+				extra.items = members.map((member) => {
+					if (flags & ATTRIBUTE) return 0;
+					const known = (old.get(member.name)?.bits ?? (last ? 0 : ESTIMATED)) & ~(OPEN | HAS_CHILDREN);
+					return known | (inner && !open && member.inner.size ? OPEN | HAS_CHILDREN : 0);
+				});
+				whole &&= open;
+				members = members.flatMap((member) => [...member.inner.values()]);
+			});
+		}
+		const hierarchies = this.#cube.hierarchies;
+		for (const at of owners) {
+			const hierarchy = hierarchies[at]!;
+			hierarchy.field = -1;
+			hierarchy.levels = [...(hierarchy.all ? [-1] : []), ...levels.get(at)!.filter((field) => shown.has(field))];
+		}
+		view.rows = view.rows.filter((field) => field === VALUES || shown.has(field));
+		view.columns = view.columns.filter((field) => field === VALUES || shown.has(field));
+		const paged = view.pages.map(({ field }) => field);
+		view.fields.forEach((field, i) => {
+			if (shown.has(i) || this.#fields[i]!.property) return;
+			if (!paged.includes(i) && !this.#isMeasure(i) && this.#isSet(i)) return;
+			delete field.items;
+			this.#cube.fields[i]!.items = [];
+			if (this.#cube.hierarchies[this.#cube.fields[i]!.hierarchy]?.flags! & MEASURE) return;
+			const page = paged.includes(i);
+			delete this.#fields[i]!.items;
+			if (page) {
+				const { hierarchy } = this.#cube.pages[paged.indexOf(i)]!;
+				Object.assign(this.#cube.fields[i]!, { hierarchy, flags: 1 | (this.#cube.hierarchies[hierarchy]!.flags & ATTRIBUTE ? EXPANDED | BY_DEFAULT : EXPANDED) });
+			}
+			else this.#cube.fields[i]!.hierarchy = -1;
+		});
+		return this.#cache(cells, levels);
+	}
+
+	/** A member as a caller names it. */
+	#member(field: number, given: string | XlsPivotMember): XlsPivotMember {
+		const { items = [] } = this.#members.get(field) ?? {};
+		if (typeof given === 'string') {
+			const found = items.filter((item) => item.name === given);
+			if (!found.length) found.push(...items.filter((item) => item.caption === given));
+			return found.length === 1 ? found[0]! : refuse('pivot-cube-needs-member-names');
+		}
+		const { name, caption } = given ?? {};
+		for (const text of [name, caption]) if (typeof text !== 'string' || !text || text.length > 255) refuse('invalid-pivot-cube');
+		return { name, caption };
+	}
+
+	#owner(field: number): number {
+		const { name } = this.#fields[field]!;
+		const at = this.#cube.hierarchies.findIndex((item) => !(item.flags & MEASURE) && name.toLowerCase().startsWith(`${item.name.toLowerCase()}.[`));
+		return at < 0 ? bad() : at;
+	}
+
+	#cache(
+		cells: readonly { paths: ReadonlyMap<number, readonly { at: number }[]>; values: Readonly<Record<string, XlsCellValue>> }[],
+		levels: ReadonlyMap<number, readonly number[]>,
+	): PivotCacheData {
+		const view = this.#view;
+		const key = (places: readonly (readonly [number, number])[], value: number): string =>
+			`${value};${places.map(([field, item]) => `${field},${item}`).sort().join(';')}`;
+		const results = new Map<string, XlsCellValue>();
+		const listed = cells.map(({ paths, values }) => {
+			const places = [...paths].flatMap(([at, path]) => path.map((member, depth) => [levels.get(at)![depth]!, member.at] as const));
+			for (const [name, result] of Object.entries(values)) {
+				const measure = this.#hierarchy(name, true);
+				view.values.forEach(({ field }, i) => {
+					if (this.#cube.hierarchies[measure]!.field === field) results.set(key(places, i), result);
+				});
+			}
+			return new Map(places);
+		});
+		// The places that no other one goes further into make up the lines of an axis.
+		const leaves = [view.rows, view.columns].map((axis) => {
+			const real = axis.filter((field) => field !== VALUES);
+			const owners = [...levels.values()].map((own) => own.filter((field) => real.includes(field))).filter((own) => own.length);
+			owners.sort((x, y) => real.indexOf(x[0]!) - real.indexOf(y[0]!));
+			const paths = listed.map((places) => {
+				const missing = owners.findIndex((own) => !places.has(own[0]!));
+				const used = missing < 0 ? owners : owners.slice(0, missing);
+				// Totals over an outer hierarchy have no line.
+				if (missing >= 0 && owners.slice(missing).some((own) => places.has(own[0]!))) return undefined;
+				if (owners.length && !used.length) return undefined;
+				return used.map((own) => own.flatMap((field) => (places.has(field) ? [places.get(field)!] : [])).join('.'));
+			});
+			// A member is no leaf where its hierarchy or the next one goes on below it.
+			const [open, outer] = [new Set<string>(), new Set<string>()];
+			for (const path of paths)
+				path?.forEach((step, i) => {
+					const before = path.slice(0, i);
+					const parts = step.split('.');
+					for (let depth = 1; depth < parts.length; depth++) open.add([...before, parts.slice(0, depth).join('.')].join('/'));
+					if (i) outer.add(before.join('/'));
+				});
+			return paths.map((path) => path !== undefined && !outer.has(path.join('/')) && path.every((_, i) => !open.has(path.slice(0, i + 1).join('/'))));
+		});
+		// Members of two hierarchies of one dimension that never come together have no place in the cube.
+		const pairs = new Set<string>();
+		for (const places of listed) for (const [a, x] of places) for (const [b, y] of places) if (a < b && this.#dimension(a) === this.#dimension(b)) pairs.add(`${a},${x},${b},${y}`);
+		const known = new Set<string>();
+		const records = listed.flatMap((places, i) => {
+			if (!leaves.every((axis) => axis[i])) return [];
+			const record = Array.from(view.fields, (_, field) => places.get(field) ?? -1);
+			return known.has(record.join()) ? [] : (known.add(record.join()), [record]);
+		});
+		if (!records.length) refuse('pivot-cube-needs-members');
+		// A member that is closed while the next hierarchy opens others.
+		for (const [at, own] of levels) {
+			if (!(this.#cube.hierarchies[at]!.flags & ATTRIBUTE)) continue;
+			const axis = view.rows.includes(own[0]!) ? view.rows : view.columns;
+			const next = axis.slice(axis.indexOf(own[0]!) + 1).filter((field) => field !== VALUES);
+			const extra = this.#cube.fields[own[0]!]!;
+			const open = new Set(records.filter((record) => next.some((field) => record[field]! >= 0)).map((record) => record[own[0]!]!));
+			extra.items = extra.items.map((_, item) => (next.length && !open.has(item) ? CLOSED : 0));
+			// Excel cannot close a member in front of a hierarchy with several levels, and opens it again.
+			if (extra.items.includes(CLOSED) && [...levels.values()].some((other) => other.length > 1 && next.includes(other[0]!))) refuse('pivot-cube-cannot-close-member');
+		}
+		const fields = this.#fields.map(({ caption, items }): CacheField => ({ name: caption, ...(items ? { items: items.map((item) => item.caption) } : {}) }));
+		return {
+			flags: 0,
+			source: 2,
+			fields,
+			own: fields.length,
+			records,
+			cube: {
+				exists: (places) => this.#meet(pairs, places),
+				result: (places, value) => {
+					const result = results.get(key(places, value));
+					return result === undefined || typeof result === 'string' ? (result ?? null) : result;
+				},
+				pages: this.#cube.pages.map(({ hierarchy, caption }) => {
+					const { caption: name } = this.#cube.hierarchies[hierarchy]!;
+					// Several chosen members leave the member for all in the record of the page.
+					return { name, caption: this.#chosen(hierarchy) > 1 ? '(Multiple Items)' : caption };
+				}),
+			},
+		};
+	}
+
+	/** Start of a unique name, such as `[Place]` of `[Place].[Geo]`. */
+	#dimension(field: number): string {
+		return /^\[(?:[^\]]|\]\])*\]/.exec(this.#fields[field]!.name)?.[0].toLowerCase() ?? '';
+	}
+
+	#meet(pairs: ReadonlySet<string>, places: readonly (readonly [number, number])[]): boolean {
+		return places.every(([a, x]) => places.every(([b, y]) => a >= b || this.#dimension(a) !== this.#dimension(b) || pairs.has(`${a},${x},${b},${y}`)));
+	}
+
+	/** Whether a field has settings that outlive its place in the table: a sort, or a filter by several members. */
+	#isSet(field: number): boolean {
+		const { flags, sortBy } = this.#view.fields[field]!;
+		return (flags & FIELD_BITS.autoSort) !== 0 && sortBy >= 0 ? true : this.#chosen(this.#owner(field)) > 1;
+	}
+
+	/** How many members of a hierarchy a filter lists. */
+	#chosen(at: number): number {
+		return this.#chosenNames(at).length;
+	}
+
+	/** Unique names of the members of a hierarchy that a filter lists. */
+	#chosenNames(at: number): string[] {
+		const { rest } = this.#view;
+		const { name } = this.#cube.hierarchies[at]!;
+		const start = rest.findIndex((record) => isPart(record, TABLE_HIERARCHY, 0) && same(named(record), name));
+		if (start < 0) return [];
+		for (let i = start; i < rest.length && !(isPart(rest[i], TABLE_HIERARCHY, END) && viewOf(rest[i]!.data).getUint32(6, true) === 0); i++) {
+			const record = rest[i]!;
+			if (isPart(record, TABLE_HIERARCHY, CHOSEN) && record.data.length >= 14) {
+				const r = new ByteReader(record.data, 12);
+				return Array.from({ length: Math.min(r.u16(), r.remaining) }, () => r.xlString());
+			}
+		}
+		return [];
+	}
+
+	/** Writes the parts of the view that only cubes have. */
+	finish(): void {
+		const { rest } = this.#view;
+		const { start, end } = this.#cube;
+		const { rows, columns, pages } = this.#view;
+		const placed = new Set([...rows, ...columns, ...pages.map(({ field }) => field)]);
+		this.#newer.hierarchies = this.#cube.fields.map((_, field) => (placed.has(field) || this.#fields[field]!.property || this.#isMeasure(field) ? undefined : this.#owner(field)));
+		this.#view.rest = [...rest.slice(0, start), ...cubeRecords(this.#view, this.#cube), ...rest.slice(end)];
+	}
+
+	#isMeasure(field: number): boolean {
+		return this.#cube.hierarchies.some(({ name, flags }) => flags & MEASURE && same(name, this.#fields[field]!.name));
+	}
+}
+
+/** Describes the cube behind a table, as far as the workbook knows it. */
+export function describeCube(view: PivotView, records: readonly XlsRec[], stream: Uint8Array | undefined): XlsPivotCubeInfo {
+	const { hierarchies, pages } = readCube(view);
+	const { fields } = stream ? readFields(records, stream) : { fields: [] };
+	const axes = new Map([[ON_ROWS, 'rows'], [ON_COLUMNS, 'columns'], [ON_PAGE, 'pages'], [ON_DATA, 'values']] as const);
+	return {
+		hierarchies: hierarchies.map(({ name, caption, flags, axis, levels }, at): XlsPivotHierarchy => {
+			const place = axes.get(axis as 1);
+			const shown = levels.flatMap((level) => {
+				const field = fields[level];
+				return field ? [{ name: field.name, caption: field.caption, members: (field.items ?? []).map((item) => ({ ...item })) }] : [];
+			});
+			const page = pages.find((item) => item.hierarchy === at)?.caption;
+			return {
+				name,
+				caption,
+				kind: flags & MEASURE ? 'measure' : flags & ATTRIBUTE ? 'attribute' : 'hierarchy',
+				...(place ? { axis: place } : {}),
+				...(shown.length ? { levels: shown } : {}),
+				...(page === undefined ? {} : { page }),
+			};
+		}),
+	};
+}

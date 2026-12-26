@@ -209,7 +209,9 @@ export function erfc(x: number): number {
 	return x >= 0 ? upper : 1 + lower;
 }
 
-export const normalDensity = (z: number): number => Math.exp((-z * z) / 2) / Math.sqrt(2 * Math.PI);
+/** `1 / √(2π)`. */
+export const NORMAL = 1 / Math.sqrt(2 * Math.PI);
+export const normalDensity = (z: number): number => Math.exp((-z * z) / 2) * NORMAL;
 export function normalCdf(z: number): number {
 	const { lower, upper } = gammaTails(0.5, (z * z) / 2);
 	return z < 0 ? upper / 2 : 0.5 + lower / 2;

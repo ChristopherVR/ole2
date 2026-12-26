@@ -103,13 +103,15 @@ export function valuePasses({ best, tests, either }: PivotFilter, totals: Readon
 	}
 	// Among the largest and smallest items those without a result count as zero.
 	const known = [...totals].map(([at, total]) => [at, Number.isFinite(total) ? total : 0] as const);
-	const up = best.top ? 1 : -1;
-	const sorted = [...known].sort((a, b) => (b[1] - a[1]) * up);
+	const sorted = known.map(([at]) => at).sort((a, b) => a - b);
+	const results = new Map(known);
+	quickSort(sorted, (at) => results.get(at)!, !best.top);
 	const sum = known.reduce((all, [, total]) => all + total, 0);
 	const goal = best.unit === 'percent' ? (sum * best.count) / 100 : best.count;
 	let [left, last] = [goal, undefined as number | undefined];
 	const chosen = new Set<number>();
-	for (const [at, total] of sorted) {
+	for (const at of sorted) {
+		const total = results.get(at)!;
 		// Items that tie with the last one stay as well when items are counted.
 		if (left <= 0 && !(best.unit === 'items' && total === last)) break;
 		chosen.add(at);
@@ -117,4 +119,26 @@ export function valuePasses({ best, tests, either }: PivotFilter, totals: Readon
 		left -= best.unit === 'items' ? 1 : total;
 	}
 	return chosen;
+}
+
+/** Excel's way to sort: a quicksort around the middle item, which gives equal items an order of its own. */
+export function quickSort(list: number[], value: (item: number) => number, up: boolean, low = 0, high = list.length - 1): void {
+	while (low < high) {
+		const swap = (a: number, b: number): void => {
+			[list[a], list[b]] = [list[b]!, list[a]!];
+		};
+		swap(low, (low + high) >> 1);
+		const pivot = value(list[low]!);
+		let last = low;
+		for (let i = low + 1; i <= high; i++) if (up ? value(list[i]!) < pivot : value(list[i]!) >= pivot) swap(++last, i);
+		swap(low, last);
+		// The shorter part first, so that equal items do not nest calls.
+		if (last - low < high - last) {
+			quickSort(list, value, up, low, last - 1);
+			low = last + 1;
+		} else {
+			quickSort(list, value, up, last + 1, high);
+			high = last - 1;
+		}
+	}
 }

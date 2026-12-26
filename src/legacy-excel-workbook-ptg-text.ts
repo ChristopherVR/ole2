@@ -9,6 +9,8 @@
 import type { ByteReader } from './legacy-excel-workbook-records.js';
 import type { XlsErrorCode } from './legacy-excel-workbook-types.js';
 
+export { quoteSheetName } from './legacy-excel-sheet-quote.js';
+
 export interface PtgContext {
 	/** The quoted sheet prefix (without `!`) an `XTI` index points at, `#REF` for deleted sheets. */
 	sheetPrefix(ixti: number): string | undefined;
@@ -18,12 +20,20 @@ export interface PtgContext {
 	externName(ixti: number, index: number): string | undefined;
 	/** The field a calculated field of a pivot table names. */
 	field?(index: number): string | undefined;
+	/** Whether a defined name at a one-based index can stand for several cells. */
+	nameSpans?(index: number): boolean;
+	/** The same for a name of another workbook. */
+	externNameSpans?(ixti: number, index: number): boolean;
+	/** Whether an `XTI` index points at several sheets. */
+	sheetSpans?(ixti: number): boolean;
 }
 
 export interface PtgOptions {
 	/** The cell the formula belongs to (base for relative `PtgRefN`/`PtgAreaN`). */
 	row: number;
 	col: number;
+	/** Writes `@` where Excel 365 does in the text of formulas that are no array formulas. */
+	marks?: boolean;
 	/** Shared formulas store `PtgRef3d`/`PtgArea3d` locations relative to the cell too. */
 	shared?: boolean;
 }
@@ -63,16 +73,6 @@ export function columnName(col: number): string {
 	for (let n = col + 1; n > 0; n = Math.floor((n - 1) / 26))
 		name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
 	return name;
-}
-
-/** Quote a sheet name for a formula when Excel would (spaces, punctuation, cell-like names). */
-export function quoteSheetName(name: string): string {
-	const plain =
-		/^[A-Za-z_][A-Za-z0-9_.]*$/.test(name) &&
-		!/^[A-Za-z]{1,3}[0-9]+$/.test(name) &&
-		!/^[Rr][0-9]*([Cc][0-9]*)?$/.test(name) &&
-		!/^(TRUE|FALSE)$/i.test(name);
-	return plain ? name : `'${name.replace(/'/g, "''")}'`;
 }
 
 export function formatNumber(value: number): string {

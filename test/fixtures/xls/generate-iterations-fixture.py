@@ -56,12 +56,32 @@ def formulas():
         )
 
 
+def restarts():
+    """Flows and payments with which the first steps lead nowhere, or to a rate that is none."""
+    random.seed(20261229)
+    pick, uniform, whole = random.choice, random.uniform, random.randint
+    yield "IRR({-1766.3,31.76,-17.61,101.54,30.2,214.85,44.34,126.65,83.04,113.46,79.38,-106.51,-55.56})"
+    for i in range(140):
+        flows = [round(uniform(-1500, 1500), 2) for _ in range(whole(3, 9))]
+        if i % 9 == 0:
+            flows = [0] + flows
+        yield f"IRR({array(flows)},{pick([0.1, 0.1, 0.05, 0.2, 0.5, -0.1, 1])})"
+    for _ in range(80):
+        n, pv = pick([10, 24, 60, 120, 360]), pick([250, 1000, 50000])
+        payment = round(pv * uniform(0.02, 0.25), 2)
+        yield f"RATE({n},{-payment},{pv},{pick([0, round(uniform(-0.6, 0.6) * pv, 2)])},{whole(0, 1)},{pick([0.1, 0.2, 0.5, 0.001])})"
+    for _ in range(40):
+        yield f"XIRR({{-1000,{pick([0.01, 0.1, 1, 12.28, 60])}}},{{40000,{40000 + whole(5, 300)}}},{pick([0.1, 0.3, -0.1, 0])})"
+
+
 def main():
     app = win32com.client.DispatchEx("Excel.Application")
     try:
         app.DisplayAlerts = False
         app.AutomationSecurity = 3
         asked = list(formulas())
+        first = len(asked)
+        asked += restarts()
         sheet = app.Workbooks.Add().Worksheets(1)
         cells = sheet.Range(sheet.Cells(1, 1), sheet.Cells(len(asked), 1))
         cells.Formula = [("=" + formula,) for formula in asked]
@@ -72,8 +92,9 @@ def main():
             book.Close(False)
         app.Quit()
     with open(OUT, "w", encoding="utf8", newline="\n") as file:
-        lines = ",\n".join("    " + json.dumps(pair) for pair in zip(asked, found))
-        file.write('{\n  "producer": ' + json.dumps(version) + ',\n  "formulas": [\n' + lines + "\n  ]\n}\n")
+        lines = ["    " + json.dumps(pair) for pair in zip(asked, found)]
+        file.write('{\n  "producer": ' + json.dumps(version) + ',\n  "formulas": [\n' + ",\n".join(lines[:first]))
+        file.write('\n  ],\n  "restarts": [\n' + ",\n".join(lines[first:]) + "\n  ]\n}\n")
 
 
 main()

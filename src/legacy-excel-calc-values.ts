@@ -72,12 +72,14 @@ export class LinkedMatrix extends Matrix {
 		cols: number,
 		data: Scalar[],
 		readonly range: XlsRange,
+		/** `SUPBOOK` and sheet it comes from. */
+		readonly link?: { book: number; sheet: number },
 	) {
 		super(rows, cols, data);
 	}
-	static from(range: XlsRange, value: (row: number, col: number) => Scalar, rows: number, cols: number): LinkedMatrix {
+	static from(range: XlsRange, value: (row: number, col: number) => Scalar, rows: number, cols: number, link?: { book: number; sheet: number }): LinkedMatrix {
 		const { data } = Matrix.of(rows, cols, (row, col) => value(range.firstRow + row, range.firstCol + col));
-		return new LinkedMatrix(rows, cols, data, range);
+		return new LinkedMatrix(rows, cols, data, range, link);
 	}
 }
 
@@ -228,6 +230,7 @@ function plainNumber(text: string, { decimalSeparator: point, thousandsSeparator
 	let out = '';
 	for (const char of text) {
 		if (char === point) out += '.';
+		else if (char === ' ' && group === ' ' && /^\D*\d+ +\d+\/\d+\D*$/.test(text)) out += char;
 		else if (group && (char === group || (spaced && /[\u00a0\u202f]/.test(char)))) out += ',';
 		else if (char === '.' || char === ',') return undefined;
 		else out += char;
@@ -292,4 +295,21 @@ export function roundTo(value: number, digits: number): number {
 export function shift(value: number, places: number): number {
 	const [mantissa = '0', exponent = '0'] = String(value).split('e');
 	return Number(`${mantissa}e${Number(exponent) + places}`);
+}
+
+/**
+ * `base^exponent` as the operator, `POWER` and most functions of interest work it out: whole exponents by
+ * repeated squaring, others by the logarithm, and negative ones from the positive power.
+ */
+export function raise(base: number, exponent: number): number {
+	const size = Math.abs(exponent);
+	let result = 1;
+	if (Number.isInteger(size)) {
+		let square = base;
+		for (let k = size; k > 0; k = Math.floor(k / 2)) {
+			if (k % 2 === 1) result *= square;
+			if (k > 1) square *= square;
+		}
+	} else result = Math.exp(size * Math.log(base));
+	return exponent < 0 ? 1 / result : result;
 }

@@ -5,7 +5,7 @@
  *
  * @module legacy-excel-calculate
  */
-import { CalcContext, XlsCalculator, type CalcEntry, type CalcSheet, type CalcUnit, type CalcWorkbook } from './legacy-excel-calc-engine.js';
+import { CalcContext, XlsCalculator, type CalcEntry, type CalcLook, type CalcSheet, type CalcUnit, type CalcView, type CalcWorkbook } from './legacy-excel-calc-engine.js';
 import { XLS_CALC_FUNCTIONS } from './legacy-excel-calc-functions.js';
 import { parseCalcTokens, type CalcNode } from './legacy-excel-calc-tokens.js';
 import { errorOf, isError, Matrix, Reference, XlsUncalculated, type Operand, type Scalar, type XlsCalcError } from './legacy-excel-calc-values.js';
@@ -17,6 +17,9 @@ import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
 import { ENGLISH, xlsLocale, type XlsLocaleInput } from './legacy-excel-locale.js';
 import { calcLinks, updateLinks, type XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
+import { bookName, externalBooks } from './legacy-excel-external-books.js';
+import { toR1C1 } from './legacy-excel-r1c1.js';
+import { folderOf, type FormulaTextOptions } from './legacy-excel-workbook-globals.js';
 import { joinRecord, refuse, viewOf, XlsRefusal } from './legacy-excel-stream-model.js';
 import { pivotLookup } from './legacy-excel-pivot-lookup.js';
 import type { PivotStreams } from './legacy-excel-pivots.js';
@@ -42,8 +45,15 @@ export interface XlsCalculationOptions {
 	 */
 	locale?: XlsLocaleInput;
 	/**
+	 * Where the workbook is, such as `C:\\data\\Book.xls` or a URL. `CELL("filename")`, `CELL("address")` of
+	 * another sheet and `FORMULATEXT` of a formula with links show it. A name without a folder is a
+	 * workbook that was not saved yet, so it has no `CELL("filename")`.
+	 */
+	path?: string;
+	/**
 	 * Gives the results of functions that need something outside the workbook: VBA and add-in
-	 * functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `INFO` and `CELL("filename")`. Without
+	 * functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, and what `INFO` and `CELL` tell of the
+	 * computer and the file. It goes before what `path` and the file itself say. Without
 	 * it, or where it returns undefined, such formulas keep their stored results. Nothing is ever
 	 * loaded by the calculation itself, and the result has to be there at once.
 	 */
@@ -105,11 +115,14 @@ export function calculateWorkbook(
 	touched: (tab: number, row: number, col: number) => void,
 	/** Streams of the pivot cache storage. */
 	streams: PivotStreams = () => undefined,
+	/** Reads the workbook again with other formula text, for `FORMULATEXT`. */
+	readText?: (text: FormulaTextOptions) => XlsWorkbook,
 ): XlsCalculationResult {
 	const { iterate, maxIterations, maxChange, precisionAsDisplayed } = model.calculation;
 	const xf = precisionAsDisplayed ? cellFormats(model) : undefined;
 	const clock = options.now ?? new Date();
 	if (!(clock instanceof Date) || Number.isNaN(clock.getTime())) refuse('invalid-calculation-options');
+	const file = fileOf(options.path);
 	const locale = options.locale === undefined ? ENGLISH : xlsLocale(options.locale);
 	const random = options.random ?? Math.random;
 	const targets: Target[] = [];
@@ -131,6 +144,7 @@ export function calculateWorkbook(
 		},
 		manual: manual(editor),
 		appearance: appearance(model),
+		view: viewOfWorkbook(editor, model, file),
 		...(options.resolver ? { outside: outside(options.resolver) } : {}),
 		now: () => serial(clock, model.date1904),
 		random: () => {
@@ -174,8 +188,17 @@ export function calculateWorkbook(
 	});
 	book.units = [...new Set(targets.map((target) => target.unit))];
 	const { externalWorkbook } = options;
-	const fresh = externalWorkbook ? updateLinks(editor, book.units, names(editor), externalWorkbook) : undefined;
+	/** Workbooks that count as open, by path. */
+	const opened = new Map<string, XlsLinkedWorkbook>();
+	const supply = externalWorkbook && ((path: string) => {
+		const source = externalWorkbook(path);
+		if (source !== undefined) opened.set(path, source);
+		return source;
+	});
+	const fresh = supply ? updateLinks(editor, book.units, names(editor), supply) : undefined;
 	Object.assign(book, calcLinks(editor, fresh), { names: names(editor) });
+	book.linked = linkedCells(editor, opened, file.folder);
+	if (readText) book.formulaText = formulaTexts(readText, opened, file.folder, book.view!.r1c1);
 	new XlsCalculator(book, XLS_CALC_FUNCTIONS).run();
 
 	const result: XlsCalculationResult = { calculated: 0, changed: 0, uncalculated: [] };
@@ -312,22 +335,96 @@ function cellFormats(model: XlsWorkbook): (tab: number, row: number, col: number
 	return (tab, row, col) => model.xfs[formats[tab]?.get(row * 256 + col) ?? -1]?.numFmt ?? 'General';
 }
 
-function appearance(model: XlsWorkbook): NonNullable<CalcWorkbook['appearance']> {
-	const cells = lazy(() => model.sheets.map((sheet) => new Map(sheet.cells.map((cell) => [cell.row * 256 + cell.col, cell.xf]))));
-	return (tab, row, col) => {
-		const { rows, columns, defaultColWidth = 8 } = model.sheets[tab]!;
-		const column = columns.find((item) => col >= item.firstCol && col <= item.lastCol);
-		const index = cells()[tab]!.get(row * 256 + col) ?? rows.find((item) => item.row === row)?.xf ?? column?.xf ?? 15;
-		const xf = model.xfs[index];
+interface FilePlace {
+	folder: string | undefined;
+	file: string | undefined;
+}
+function fileOf(path: string | undefined): FilePlace {
+	if (path === undefined) return { folder: undefined, file: undefined };
+	const file = typeof path === 'string' ? bookName(path) : '';
+	if (!file || /[\u0000-\u001f[\]]/.test(file)) refuse('invalid-calculation-options');
+	return { folder: path.slice(0, path.length - file.length) || undefined, file };
+}
+
+/** What `CELL` and `INFO` tell of the window. A workbook with several windows does not say which is in front. */
+function viewOfWorkbook(editor: XlsWorkbookEditor, model: XlsWorkbook, file: FilePlace): CalcView {
+	const windows = editor.stream.globals.filter(({ op }) => op === 0x003d).length;
+	const front = model.sheets[model.activeSheet];
+	return {
+		...file,
+		r1c1: front?.kind === 'worksheet' && editor.records(model.activeSheet, 0x000f)[0]?.data[0] === 0,
+		active: () => {
+			if (!front || windows > 1) return undefined;
+			if (front.kind === 'chart') return 'chart';
+			if (front.kind !== 'worksheet') return undefined;
+			return { tab: model.activeSheet, ...(front.view.activeCell ?? { row: 0, col: 0 }) };
+		},
+		origin: (tab) => (windows > 1 ? undefined : { row: model.sheets[tab]!.view.topRow, col: model.sheets[tab]!.view.leftCol }),
+	};
+}
+
+/** Cells of the workbooks that the caller supplied. */
+function linkedCells(editor: XlsWorkbookEditor, opened: ReadonlyMap<string, XlsLinkedWorkbook>, own: string | undefined): NonNullable<CalcWorkbook['linked']> {
+	const books = lazy(() => new Map(externalBooks(editor.stream.globals).map(({ index, book }) => [index, book])));
+	return ({ link, range }) => {
+		const book = link && books().get(link.book);
+		const source = book && opened.get(book.path);
+		const name = link && book?.sheets[link.sheet]?.name;
+		const sheet = source?.sheets.find((item) => item.name.toLowerCase() === name?.toLowerCase());
+		if (!sheet) return undefined;
+		const { firstRow: row, firstCol: col } = range;
+		const cell = sheet.cells.find((item) => item.row === row && item.col === col);
+		const file = bookName(book!.path);
+		const folder = folderOf(book!.path, own ?? false);
 		return {
-			format: xf?.numFmt ?? 'General',
-			locked: xf?.locked ?? true,
-			align: xf?.alignment.horizontal ?? 'general',
-			// The stored width includes the margins of a cell.
-			width: column ? (column.hidden ? 0 : Math.round(column.width < 1.71 ? column.width / 1.71 : column.width - 0.71)) : defaultColWidth,
-			customWidth: column?.customWidth ?? false,
+			sheet: sheet.name,
+			file,
+			folder: isWhole(folder) ? folder : undefined,
+			cell,
+			look: () => (source!.xfs && sheet.columns && sheet.rows ? lookOf(source!.xfs, { ...sheet, rows: sheet.rows, columns: sheet.columns }, cell?.xf, row, col) : undefined),
 		};
 	};
+}
+/** A folder from a drive, a server or a URL on. */
+const isWhole = (folder: string): boolean => /^(?:[a-z][a-z\d+.-]*:|\\\\)/i.test(folder);
+
+/** Formula text with the folders of workbooks that are not open, read when it is first asked for. */
+function formulaTexts(read: (text: FormulaTextOptions) => XlsWorkbook, opened: ReadonlyMap<string, unknown>, own: string | undefined, r1c1: boolean): NonNullable<CalcWorkbook['formulaText']> {
+	const UNKNOWN = '\u0001';
+	const sheets = lazy(() =>
+		read({
+			marks: true,
+			folder: (path) => {
+				if (opened.has(path)) return '';
+				const folder = folderOf(path, own ?? false);
+				return isWhole(folder) ? folder : UNKNOWN;
+			},
+		}).sheets.map(({ cells }) => new Map(cells.map(({ row, col, formula }) => [row * 256 + col, formula]))),
+	);
+	return (tab, row, col) => {
+		const text = sheets()[tab]?.get(row * 256 + col);
+		if (text?.includes(UNKNOWN)) throw new XlsUncalculated('folder-of-linked-workbook');
+		return text !== undefined && r1c1 ? toR1C1(text, row, col) : text;
+	};
+}
+
+type LookSheet = Pick<XlsLinkedWorkbook['sheets'][number], 'defaultColWidth'> & Required<Pick<XlsLinkedWorkbook['sheets'][number], 'rows' | 'columns'>>;
+function lookOf(xfs: NonNullable<XlsLinkedWorkbook['xfs']>, { rows, columns, defaultColWidth = 8 }: LookSheet, own: number | undefined, row: number, col: number): CalcLook {
+	const column = columns.find((item) => col >= item.firstCol && col <= item.lastCol);
+	const xf = xfs[own ?? rows.find((item) => item.row === row)?.xf ?? column?.xf ?? 15];
+	return {
+		format: xf?.numFmt ?? 'General',
+		locked: xf?.locked ?? true,
+		align: xf?.alignment?.horizontal ?? 'general',
+		// The stored width includes the margins of a cell.
+		width: column ? (column.hidden ? 0 : Math.round(column.width < 1.71 ? column.width / 1.71 : column.width - 0.71)) : defaultColWidth,
+		customWidth: column?.customWidth ?? false,
+	};
+}
+
+function appearance(model: XlsWorkbook): NonNullable<CalcWorkbook['appearance']> {
+	const cells = lazy(() => model.sheets.map((sheet) => new Map(sheet.cells.map((cell) => [cell.row * 256 + cell.col, cell.xf]))));
+	return (tab, row, col) => lookOf(model.xfs, model.sheets[tab]!, cells()[tab]!.get(row * 256 + col), row, col);
 }
 
 function stored(value: Scalar): XlsCellValue {

@@ -27,6 +27,7 @@ import {
 	type PtgContext,
 	type PtgOptions,
 } from './legacy-excel-workbook-ptg-text.js';
+import { XLS_ADDIN_FUNCTIONS, XLS_FUTURE_FUNCTIONS } from './legacy-excel-function-signatures.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 
 export {
@@ -91,6 +92,39 @@ export function decodeFormulaBounded(
 	}
 }
 
+/** Functions that Excel 365 takes to have several results whatever their arguments are. */
+const LISTS = new Set(
+	('LINEST TREND LOGEST GROWTH TRANSPOSE CELL INDIRECT MINVERSE MMULT FREQUENCY MODE.MULT FILTERXML MUNIT IFS SWITCH SORTBY UNIQUE SEQUENCE ' +
+		'RANDARRAY TEXTSPLIT VSTACK HSTACK TOCOL TOROW TAKE DROP WRAPROWS WRAPCOLS EXPAND CHOOSECOLS CHOOSEROWS STOCKHISTORY FILTER SORT').split(' '),
+);
+function givesSeveral(name: string, args: readonly string[], spread: readonly boolean[], outside: boolean): boolean {
+	if (LISTS.has(name)) return true;
+	switch (name) {
+		case 'IF':
+		case 'CHOOSE':
+		case 'IFERROR':
+		case 'IFNA':
+			return spread.includes(true);
+		case 'XLOOKUP':
+			// It depends on the shapes of both lists in a way that was not found out.
+			throw new Unsupported();
+		case 'ROW':
+		case 'COLUMN':
+		case 'FORMULATEXT':
+		case 'ISFORMULA':
+			return spread[0] === true;
+		case 'OFFSET':
+			return spread[0] === true || args.slice(3).some((arg) => arg !== '1' && arg !== '');
+		case 'INDEX':
+			// A row or column of 0 takes all of them.
+			return (spread[0] === true && args.slice(1, 3).some((arg) => !(Number(arg) > 0))) || spread.slice(1).includes(true);
+		case 'N':
+		case 'T':
+			return args[0]!.startsWith('{');
+	}
+	return outside && !XLS_FUTURE_FUNCTIONS.has(name) && !XLS_ADDIN_FUNCTIONS.has(name);
+}
+
 class Unsupported extends Error {}
 class Refused extends Error {}
 
@@ -104,6 +138,11 @@ function decode(
 ): string | undefined {
 	const reader = new ByteReader(rgce);
 	const stack: string[] = [];
+	// Which operands can have several values; only followed for `marks`.
+	const several: boolean[] = [];
+	const { marks = false } = options;
+	/** Ends of reference expressions that get a mark, with the depth of the stack before them. */
+	const spans: { end: number; depth: number }[] = [];
 	// Characters produced so far plus token bytes read; checked at every token and every result.
 	const note = (text: string): string => {
 		meter.used += text.length + 1;
@@ -118,27 +157,48 @@ function decode(
 	const pop = (): string => {
 		const value = stack.pop();
 		if (value === undefined) throw new Unsupported();
+		many = several.pop() ?? false;
 		return value;
 	};
-	const push = (text: string): void => {
-		stack.push(note(space + text));
+	/** Whether the operand taken last can have several values. */
+	let many = false;
+	let single = false;
+	const push = (text: string, spread = false): void => {
+		const mark = marks && spread && single;
+		stack.push(note(space + (mark ? '@' : '') + text));
+		several.push(spread && !mark);
 		space = '';
 	};
 	const call = (name: string, argc: number): void => {
 		const args: string[] = [];
-		for (let i = 0; i < argc; i++) args.unshift(pop());
+		const spread: boolean[] = [];
+		for (let i = 0; i < argc; i++) {
+			args.unshift(pop());
+			spread.unshift(many);
+		}
 		let fn = name;
 		if (name === '') {
 			const first = args.shift();
 			if (first === undefined) throw new Unsupported();
+			spread.shift();
 			fn = first.trim().replace(/^_xlfn\.(_xlws\.)?/, '');
+			if (marks && fn === 'SINGLE' && args.length === 1) {
+				push(`@${args[0]!}`);
+				return;
+			}
 			if (fn === 'ANCHORARRAY' && args.length === 1) {
 				push(`${args[0]!}#${closeSpace}`);
 				closeSpace = '';
 				return;
 			}
 		}
-		push(`${fn}(${args.join(',')}${closeSpace})`);
+		// The row or column to look in is a single value, whatever its token says.
+		if (marks && single && spread[2] && /^[HV]LOOKUP$/.test(fn)) {
+			const inner = /^[ \n]*\([^"{(]*\)$/.test(args[2]!) && !/[<>=&+\-*/^%]/.test(args[2]!);
+			args[2] = args[2]!.replace(inner ? /^[ \n(]*/ : /^[ \n]*/, '$&@');
+		}
+		if (marks && single && /^(IF|CHOOSE)$/.test(fn) && spread[0] && spread.slice(1).includes(true)) args[0] = `@${args[0]}`;
+		push(`${fn}(${args.join(',')}${closeSpace})`, marks && givesSeveral(fn, args, spread, name === ''));
 		closeSpace = '';
 	};
 	const prefix = (ixti: number): string => {
@@ -146,31 +206,54 @@ function decode(
 		if (sheet === undefined) throw new Unsupported();
 		return `${sheet}!`;
 	};
+	/** A reference expression over the next bytes. */
+	const span = (size: number): void => {
+		if (marks && single) spans.push({ end: reader.pos + size, depth: stack.length });
+	};
+	const closeSpans = (): void => {
+		while (spans.length && reader.pos >= spans.at(-1)!.end) {
+			const { depth } = spans.pop()!;
+			if (stack.length !== depth + 1) continue;
+			const text = stack[depth]!;
+			const lead = /^[ \n]*/.exec(text)![0];
+			stack[depth] = note(`${lead}@${text.slice(lead.length)}`);
+			several[depth] = false;
+		}
+	};
 	while (reader.remaining > 0) {
 		meter.read = reader.pos;
+		closeSpans();
 		if (meter.used + reader.pos > limit.work) throw new Refused();
 		const ptg = reader.u8();
 		if (ptg >= 0x03 && ptg <= 0x11) {
 			const right = pop();
+			const wide = many;
 			const left = pop();
 			const symbol = BINARY[ptg] ?? '';
 			stack.push(note(`${left}${space}${symbol}${right}`));
+			// How Excel marks what takes a list of references was not found out.
+			if (marks && ptg === 0x10) throw new Unsupported();
+			several.push(ptg >= 0x0f || wide || many);
 			space = '';
 			continue;
 		}
 		switch (ptg) {
 			case 0x12:
-				push(`+${pop()}`);
+				single = false;
+				push(`+${pop()}`, many);
 				continue;
 			case 0x13:
-				push(`-${pop()}`);
+				single = false;
+				push(`-${pop()}`, many);
 				continue;
 			case 0x14:
 				stack.push(note(`${pop()}${space}%`));
+				several.push(many);
 				space = '';
 				continue;
 			case 0x15:
-				push(`(${pop()}${closeSpace})`);
+				single = false;
+				push(`(${pop()}${closeSpace})`, many);
 				closeSpace = '';
 				continue;
 			case 0x16:
@@ -210,10 +293,11 @@ function decode(
 		}
 		if (ptg < 0x20 || ptg > 0x7f) return undefined;
 		const base = ptg & 0x1f;
+		single = (ptg & 0x60) === 0x40;
 		switch (base) {
 			case 0x00:
 				reader.skip(7);
-				push(readArrayConstant(extra));
+				push(readArrayConstant(extra), true);
 				break;
 			case 0x01: {
 				const info = XLS_FUNCTIONS.get(reader.u16());
@@ -234,9 +318,10 @@ function decode(
 				break;
 			}
 			case 0x03: {
-				const name = context.name(reader.u32());
+				const index = reader.u32();
+				const name = context.name(index);
 				if (name === undefined) return undefined;
-				push(name);
+				push(name, marks && context.nameSpans?.(index) === true);
 				break;
 			}
 			case 0x04:
@@ -250,24 +335,22 @@ function decode(
 				const rows = [reader.u16(), reader.u16()] as const;
 				const cols = [reader.u16(), reader.u16()] as const;
 				const relative = base === 0x0d;
-				push(
-					areaText(
-						readLoc(rows[0], cols[0], relative, options),
-						readLoc(rows[1], cols[1], relative, options),
-					),
-				);
+				const [first, last] = [readLoc(rows[0], cols[0], relative, options), readLoc(rows[1], cols[1], relative, options)];
+				push(areaText(first, last), true);
 				break;
 			}
 			case 0x06: // PtgMemArea: skip header and its cached reference list in the extra data
-				reader.skip(6);
+				reader.skip(4);
+				span(reader.u16());
 				extra.skip(extra.u16() * 8);
 				break;
 			case 0x07:
 			case 0x08:
-				reader.skip(6);
+				reader.skip(4);
+				span(reader.u16());
 				break;
 			case 0x09:
-				reader.skip(2);
+				span(reader.u16());
 				break;
 			case 0x0a:
 				reader.skip(4);
@@ -283,13 +366,14 @@ function decode(
 				reader.skip(2);
 				const name = context.externName(ixti, index);
 				if (name === undefined) return undefined;
-				push(name);
+				push(name, marks && context.externNameSpans?.(ixti, index) === true);
 				break;
 			}
 			case 0x1a: {
-				const sheet = prefix(reader.u16());
+				const ixti = reader.u16();
+				const sheet = prefix(ixti);
 				const row = reader.u16();
-				push(sheet + cellText(readLoc(row, reader.u16(), options.shared === true, options)));
+				push(sheet + cellText(readLoc(row, reader.u16(), options.shared === true, options)), context.sheetSpans?.(ixti));
 				break;
 			}
 			case 0x1b: {
@@ -297,13 +381,8 @@ function decode(
 				const rows = [reader.u16(), reader.u16()] as const;
 				const cols = [reader.u16(), reader.u16()] as const;
 				const relative = options.shared === true;
-				push(
-					sheet +
-						areaText(
-							readLoc(rows[0], cols[0], relative, options),
-							readLoc(rows[1], cols[1], relative, options),
-						),
-				);
+				const [first, last] = [readLoc(rows[0], cols[0], relative, options), readLoc(rows[1], cols[1], relative, options)];
+				push(sheet + areaText(first, last), true);
 				break;
 			}
 			case 0x1c:
@@ -319,6 +398,7 @@ function decode(
 		}
 	}
 	meter.read = reader.pos;
+	closeSpans();
 	return stack.length === 1 ? stack[0] : undefined;
 }
 

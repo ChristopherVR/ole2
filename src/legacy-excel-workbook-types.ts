@@ -580,8 +580,11 @@ export interface XlsPivotField {
 	caption?: string;
 	/** Whether the field is on an axis or summarized. */
 	used: boolean;
-	/** Automatic order of the items; absent when they were put in order by hand. */
-	sort?: { order: 'ascending' | 'descending'; by?: string };
+	/**
+	 * Automatic order of the items; absent when they were put in order by hand. `at` names the row or
+	 * column whose results count, by an item of each of its fields; without it the totals count.
+	 */
+	sort?: { order: 'ascending' | 'descending'; by?: string; at?: Record<string, XlsCellValue> };
 	/** Items that are left out. A date is a serial number of the 1900 system. */
 	hidden?: XlsCellValue[];
 	/** Filter that shows only the items with the highest or lowest result. */
@@ -668,8 +671,12 @@ export interface XlsPivotValueInput {
 export interface XlsPivotFieldInput {
 	/** Text shown instead of the name; `null` removes it. */
 	caption?: string | null;
-	/** Order of the items, by themselves or by the name of a summary. */
-	sort?: 'ascending' | 'descending' | 'manual' | { order: 'ascending' | 'descending'; by?: string };
+	/**
+	 * Order of the items, by themselves or by the name of a summary. With `at`, only the results in
+	 * one row or column count, given by an item of its fields: `{ Region: 'North' }`. This needs a
+	 * table of Excel 2007 or later.
+	 */
+	sort?: 'ascending' | 'descending' | 'manual' | { order: 'ascending' | 'descending'; by?: string; at?: Readonly<Record<string, XlsCellValue>> };
 	/** Items to list first, in this order. */
 	order?: readonly XlsCellValue[];
 	/** Items to leave out; all others are shown. */
@@ -692,6 +699,30 @@ export interface XlsPivotFieldInput {
 	blankLines?: boolean;
 }
 
+/** A member of a level: its unique name, such as `[Place].[Region].&[North]`, and its caption. */
+export interface XlsPivotMember {
+	name: string;
+	caption: string;
+}
+
+/** Hierarchy or measure of a cube, as `cube.hierarchies` lists them. */
+export interface XlsPivotHierarchy {
+	/** Unique name, such as `[Place].[Geo]`. */
+	name: string;
+	caption: string;
+	kind: 'hierarchy' | 'attribute' | 'measure';
+	axis?: 'rows' | 'columns' | 'pages' | 'values';
+	/** The levels that the table shows, with the members it had at its last refresh. */
+	levels?: { name: string; caption: string; members: XlsPivotMember[] }[];
+	/** Caption of the member that filters the table, for one above it. */
+	page?: string;
+}
+
+/** What the workbook knows of the cube behind a table. */
+export interface XlsPivotCubeInfo {
+	hierarchies: XlsPivotHierarchy[];
+}
+
 export interface XlsPivotTable {
 	name: string;
 	/** Cells of the table without its page fields. */
@@ -711,6 +742,8 @@ export interface XlsPivotTable {
 	grandTotals?: { rows: boolean; columns: boolean };
 	/** Axis along which several values are listed. */
 	valuesAxis?: 'rows' | 'columns';
+	/** For a table on an OLAP cube: what the workbook knows of the cube. */
+	cube?: XlsPivotCubeInfo;
 }
 
 /** Another workbook that formulas refer to. */

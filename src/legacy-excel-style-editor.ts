@@ -430,9 +430,10 @@ export class XlsStyleEditor {
 	/** Format of a cell in a pivot table of Excel 2007 or later. */
 	pivotLook(base: number, { align, middle, indent = 0, numFmt, button = false }: PivotLook): number {
 		if (!align && numFmt === undefined && !button) return base;
-		const xfs = this.#all(RT.XF);
 		const format = this.pivotFormat(base, numFmt, button);
 		if (!align) return format;
+		// Read after the new format was added.
+		const xfs = this.#all(RT.XF);
 		const data = xfs[format]?.data.slice() ?? refuse('cell-format-not-found');
 		this.#alignment(data, { horizontal: align, vertical: middle ? 'center' : 'bottom', wrap: middle === true, indent });
 		data[9] = data[9]! | 0x10;

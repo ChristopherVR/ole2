@@ -17,6 +17,7 @@ import {
 	round15,
 	roundTo,
 	XlsUncalculated,
+	raise,
 	type Operand,
 	type Scalar,
 } from './legacy-excel-calc-values.js';
@@ -40,29 +41,39 @@ const stuck = (): never => {
 const growth = (rate: number, n: number): number => {
 	if (rate === -1 && n === 0) throw E.NUM;
 	if (rate === -1 && n < 0) throw E.DIV;
-	return finite((1 + rate) ** n);
+	return finite(raise(1 + rate, n));
 };
+/** What a payment of 1 at the end of each period, or at the start, has grown to. */
+const grown = (rate: number, f: number, start: boolean): number => (start ? 1 + rate : 1) * ((f - 1) / rate);
+/** `1 - (1 + rate)^-n`, exact also for small rates. */
+const fallen = (rate: number, n: number): number => -Math.expm1(-n * Math.log1p(rate));
 function pmt(rate: number, n: number, pv: number, fv: number, start: boolean): number {
 	needs(n !== 0);
 	needs(rate !== -1);
 	if (rate === 0) return -(pv + fv) / n;
-	const f = growth(rate, n);
-	return finite((-rate * (pv * f + fv)) / ((start ? 1 + rate : 1) * (f - 1)));
+	if (rate < -1) {
+		const f = growth(rate, n);
+		return finite((-rate * (pv * f + fv)) / ((start ? 1 + rate : 1) * (f - 1)));
+	}
+	const share = 1 / (1 - Math.exp(-n * Math.log1p(rate)));
+	return finite((-rate / (start ? 1 + rate : 1)) * ((pv + fv) * share - fv));
 }
 function futureValue(rate: number, n: number, payment: number, pv: number, start: boolean): number {
 	if (rate === 0) return finite(-(pv + payment * n));
 	const f = growth(rate, n);
-	return finite(-(pv * f + (payment * (start ? 1 + rate : 1) * (f - 1)) / rate));
+	return finite(-(pv * f + payment * grown(rate, f, start)));
 }
 function presentValue(rate: number, n: number, payment: number, fv: number, start: boolean): number {
 	if (rate === 0) return finite(-(fv + payment * n));
 	const f = growth(rate, n);
-	return div(-(fv + (payment * (start ? 1 + rate : 1) * (f - 1)) / rate), f);
+	return div(-(fv + payment * grown(rate, f, start)), f);
 }
 function interest(rate: number, period: number, n: number, pv: number, fv: number, start: boolean): number {
 	needs(period >= 1 && period < n + 1 && n > 0);
 	const payment = pmt(rate, n, pv, fv, start);
 	if (start && period === 1) return 0;
+	if (rate > -1 && rate !== 0)
+		return finite((-rate * (((pv + fv) * fallen(rate, n - period + 1)) / fallen(rate, n) - fv)) / (start ? 1 + rate : 1));
 	const balance = start
 		? futureValue(rate, period - 2, payment, pv, true) - payment
 		: futureValue(rate, period - 1, payment, pv, false);
@@ -80,11 +91,13 @@ def('NPER', 'nnnn?n?', (_, rate, payment, pv, fv = 0, type = 0) => {
 	const due = (payment * (type ? 1 + rate : 1)) / rate;
 	const part = (due - fv) / (due + pv);
 	needs(part > 0);
-	return finite(Math.log(part) / Math.log1p(rate));
+	return finite(Math.log(part) / Math.log(1 + rate));
 });
 def('IPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => interest(rate, period, n, pv, fv, type !== 0));
 def('PPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => {
 	const paid = interest(rate, period, n, pv, fv, type !== 0);
+	if (type === 0 && rate > -1 && rate !== 0)
+		return finite(-(pv + fv) * (Math.exp(-(n - period + 1) * Math.log1p(rate)) / fallen(rate, n)) * rate);
 	return finite(pmt(rate, n, pv, fv, type !== 0) - paid);
 });
 def('ISPMT', 'nnnn', (_, rate, period, n, pv) => {
@@ -275,17 +288,16 @@ def('DB', 'nnnnn?', (_, cost, salvage, lifeArg, periodArg, monthArg = 12) => {
 	const rate = roundTo(1 - (salvage / cost) ** (1 / life), 3);
 	const first = (cost * rate * month) / 12;
 	if (period === 1) return finite(first);
-	let total = first;
-	for (let i = 2; i < Math.min(period, life + 1); i++) total += (cost - total) * rate;
-	if (period === life + 1) return finite(((cost - total) * rate * (12 - month)) / 12);
-	return finite((cost - total) * rate);
+	let left = cost - first;
+	for (let i = 2; i < Math.min(period, life + 1); i++) left -= left * rate;
+	if (period === life + 1) return finite((left * rate * (12 - month)) / 12);
+	return finite(left * rate);
 });
 /** Declining balance over one period. */
 function declining(cost: number, salvage: number, life: number, period: number, factor: number): number {
 	const rate = Math.min(1, factor / life);
-	const before = rate >= 1 ? (period === 1 ? cost : 0) : cost * (1 - rate) ** (period - 1);
-	const after = rate >= 1 ? 0 : cost * (1 - rate) ** period;
-	return Math.max(0, before - Math.max(after, salvage));
+	const before = rate >= 1 ? (period === 1 ? cost : 0) : cost * raise(1 - rate, period - 1);
+	return Math.max(0, Math.min(before * rate, before - salvage));
 }
 def('DDB', 'nnnnn?', (_, cost, salvage, life, period, factor = 2) => {
 	needs(cost >= 0 && salvage >= 0 && life > 0 && period > 0 && period <= life && factor > 0);

@@ -7,15 +7,20 @@
  */
 import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
+import { AUTO_SORT, conditionRecords, CONDITIONS, readConditions, readSort, sortRecords, type PivotCondition, type PivotSort } from './legacy-excel-pivot-rules.js';
 import { ADDL, FIELD_BITS, mergesLabels, VALUES, type PivotView } from './legacy-excel-pivot-view.js';
 
 /** Classes of `SXAddl`, its fifth byte. */
 const VIEW = 0x00;
+/** Settings of the hierarchies of a cube. */
+const HIERARCHY_CLASS = 0x02;
 const FIELD12 = 0x17;
 const FILTERS = 0x1c;
 const FILTER = 0x1d;
 /** What may stand between the settings of a table without a say in its cells. */
-const KNOWN = new Set([VIEW, FIELD12, FILTERS, FILTER]);
+const KNOWN = new Set([VIEW, HIERARCHY_CLASS, FIELD12, FILTERS, FILTER, AUTO_SORT, CONDITIONS]);
+/** Kind of the record that names the hierarchy of a level. */
+const HIERARCHY = 0x1c;
 const END = 0xff;
 
 /** A comparison of an advanced filter. */
@@ -62,7 +67,13 @@ export interface NewerView {
 	columnCaption: string;
 	/** Bits of each field, by position. */
 	fields: number[];
+	/** Hierarchy of a cube by field, for levels that the table does not show. */
+	hierarchies?: (number | undefined)[];
 	filters: PivotFilter[];
+	/** Fields sorted by the results in one row or column. */
+	sorts: PivotSort[];
+	/** Conditional formats that belong to the table. */
+	conditions: PivotCondition[];
 }
 
 /** Bits of `SXAddl_SXCField12_SXDVer12Info`. */
@@ -149,14 +160,24 @@ export function readNewer(view: PivotView): NewerView | undefined {
 		columnCaption: 'Column Labels',
 		fields: [],
 		filters: [],
+		sorts: [],
+		conditions: [],
 	};
+	view.fields.forEach(({ items }) => items?.forEach((item, at) => (item.id = at)));
 	for (let at = 0; at < view.rest.length; at++) {
 		const record = view.rest[at]!;
 		if (record.op !== ADDL) continue;
 		const { data } = record;
-		// Rules for conditional formats and for sorting by one column name cells by item.
 		if (data.length < 6 || !KNOWN.has(data[4]!)) bad();
-		if (isPart(record, VIEW, 0x19)) {
+		if (data[4] === AUTO_SORT) {
+			const { sort, next } = readSort(view, at, out.fields.length - 1);
+			out.sorts.push(sort);
+			at = next - 1;
+		} else if (data[4] === CONDITIONS) {
+			const { conditions, next } = readConditions(view, at);
+			out.conditions.push(...conditions);
+			at = next - 1;
+		} else if (isPart(record, VIEW, 0x19)) {
 			const bits = viewOf(data).getUint32(6, true);
 			out.compact = (bits & 1) !== 0;
 			out.outline = (bits & 2) !== 0;
@@ -171,6 +192,7 @@ export function readNewer(view: PivotView): NewerView | undefined {
 		else if (isPart(record, VIEW, 0x22)) out.columnCaption = text(record);
 		else if (isPart(record, FIELD12, 0x19)) out.fields.push(viewOf(data).getUint32(6, true));
 		else if (isPart(record, FIELD12, 0) || (data[4] === FIELD12 && [0x01, END].includes(data[5]!))) continue;
+		else if (isPart(record, FIELD12, HIERARCHY)) (out.hierarchies ??= [])[out.fields.length - 1] = viewOf(data).getUint32(6, true);
 		else if (data[4] === FIELD12) bad();
 		else if (isPart(record, FILTER, 0)) {
 			const end = view.rest.findIndex((item, i) => i > at && isPart(item, FILTER, END));
@@ -218,10 +240,13 @@ function filterRecords({ records, field, value, tests, custom }: PivotFilter): X
 
 /** Writes the fields and filters back among the records of the table. */
 export function applyNewer(view: PivotView, newer: NewerView, names: readonly string[]): void {
+	const { sorts, conditions } = newer;
 	const fields = names.flatMap((name, i) => [
 		textRecord(FIELD12, 0, name),
 		plain(FIELD12, 0x19, newer.fields[i]),
 		plain(FIELD12, 0x01, 2),
+		...sorts.filter(({ field }) => field === i).flatMap((sort) => sortRecords(view, sort)),
+		...(newer.hierarchies?.[i] === undefined ? [] : [plain(FIELD12, HIERARCHY, newer.hierarchies[i])]),
 		plain(FIELD12, 0x01, END),
 		plain(FIELD12, END),
 	]);
@@ -229,10 +254,20 @@ export function applyNewer(view: PivotView, newer: NewerView, names: readonly st
 	const chosen = filters.flatMap(filterRecords);
 	const last = [plain(FILTERS, 0, filters.length), ...chosen, plain(FILTERS, END)];
 	const rest: XlsRec[] = [];
-	let [placed, filtered] = [false, false];
+	let [placed, filtered, ruled] = [false, false, false];
+	let until: number | undefined;
 	for (const record of view.rest) {
 		const part = record.op === ADDL ? record.data[4] : undefined;
-		if (part === FIELD12) {
+		if (until !== undefined) {
+			// The rules of a field come with it, those for formats are written once.
+			if (part === until && record.data[5] === END) until = undefined;
+			continue;
+		}
+		if (part === AUTO_SORT || part === CONDITIONS) {
+			if (part === CONDITIONS && !ruled) rest.push(...conditionRecords(view, conditions));
+			ruled ||= part === CONDITIONS;
+			until = part;
+		} else if (part === FIELD12) {
 			if (!placed) rest.push(...fields);
 			placed = true;
 		} else if (part === FILTERS || part === FILTER) {

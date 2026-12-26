@@ -11,6 +11,7 @@ import {
 	E,
 	finite,
 	generalText,
+	parseNumber,
 	isError,
 	Matrix,
 	Reference,
@@ -86,36 +87,43 @@ interface Complex {
 	im: number;
 	unit?: string | undefined;
 }
-/** Complex numbers with a decimal comma were not compared with Excel. */
-function needsPoint(c: CalcContext): void {
-	if (c.rules.locale.decimalSeparator !== '.') throw new XlsUncalculated('number-text-depends-on-region');
-}
+/** Both parts are numbers as `VALUE` reads them, so that `1 1/2-$3i` is one too. */
 function complex(c: CalcContext, value: Scalar): Complex {
 	if (isError(value)) throw value;
 	if (typeof value === 'boolean') throw E.VALUE;
 	if (typeof value === 'number') return { re: value, im: 0 };
-	const text = value?.replace(/ /g, '') ?? '0';
-	if (/[.,]/.test(text)) needsPoint(c);
-	const real = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[Ee][+-]?\\d+)?';
-	const whole = new RegExp(`^${real}$`).exec(text);
-	if (whole) return { re: c.number(text), im: 0 };
-	const match = new RegExp(`^(${real}(?=[+-]|$))?([+-]?(?:(?:\\d+\\.?\\d*|\\.\\d+)(?:[Ee][+-]?\\d+)?)?)([ij])$`).exec(text);
-	if (!match) throw E.NUM;
-	const [, re, im = '', unit] = match;
-	return { re: re ? Number(re) : 0, im: im === '' || im === '+' ? 1 : im === '-' ? -1 : Number(im), unit };
+	if (value === null) return { re: 0, im: 0 };
+	const read = (text: string): number => {
+		const number = parseNumber(text, c.rules);
+		if (number === undefined) throw E.NUM;
+		return number;
+	};
+	const text = value.trim();
+	const unit = /[ij]$/.exec(text)?.[0];
+	const body = unit ? text.slice(0, -1) : text;
+	// The first sign that belongs neither to the start nor to an exponent parts them.
+	let at = 1;
+	while (at < body.length && !(/[+-]/.test(body[at]!) && !/[\d.]e$/i.test(body.slice(0, at)))) at++;
+	if (!unit) {
+		if (at < body.length) throw E.NUM;
+		return { re: read(body), im: 0 };
+	}
+	const imaginary = (part: string): number => (part === '' ? 1 : part === '-' ? -1 : read(part));
+	if (at >= body.length) return { re: 0, im: imaginary(body.replace(/^\+/, '')), unit };
+	return { re: read(body.slice(0, at)), im: (body[at] === '-' ? -1 : 1) * (at + 1 === body.length ? 1 : read(body.slice(at + 1))), unit };
 }
 /** Numbers in complex ones stay without an exponent up to 21 digits. */
-const numberText = (value: number): string => {
+const numberText = (value: number, decimal: string): string => {
 	const size = Math.abs(value);
-	return size >= 1e20 && size < 1e21 ? `${value < 0 ? '-' : ''}${BigInt(Number(size.toPrecision(15)))}` : generalText(value);
+	return size >= 1e20 && size < 1e21 ? `${value < 0 ? '-' : ''}${BigInt(Number(size.toPrecision(15)))}` : generalText(value, decimal);
 };
 function show(c: CalcContext, { re, im, unit = 'i' }: Complex): string {
 	const [a, b] = [finite(re), finite(im)];
-	if (!Number.isInteger(a) || !Number.isInteger(b)) needsPoint(c);
-	if (b === 0) return numberText(a);
-	const size = Math.abs(b) === 1 ? '' : numberText(Math.abs(b));
+	const point = c.rules.locale.decimalSeparator;
+	if (b === 0) return numberText(a, point);
+	const size = Math.abs(b) === 1 ? '' : numberText(Math.abs(b), point);
 	if (a === 0) return `${b < 0 ? '-' : ''}${size}${unit}`;
-	return `${numberText(a)}${b < 0 ? '-' : '+'}${size}${unit}`;
+	return `${numberText(a, point)}${b < 0 ? '-' : '+'}${size}${unit}`;
 }
 def('COMPLEX', 'aax?', (c, re, im, suffix: Scalar = 'i') => {
 	const unit = suffix === null ? 'i' : suffix;

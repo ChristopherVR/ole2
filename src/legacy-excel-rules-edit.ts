@@ -641,18 +641,88 @@ function highestPriority(editor: XlsWorkbookEditor, tab: number): number {
 		if (data.length >= 24 && view.getUint32(12, true) === 0)
 			highest = Math.max(highest, view.getUint16(22, true));
 	}
-	for (const { data } of editor.records(tab, CF12)) {
-		const view = viewOf(data);
-		if (data.length < 24) refuse('malformed-records');
-		// Header, type, sizes, style, formulas, active formula and flags precede the priority.
-		let at = 18 + 4 + (view.getUint32(18, true) || 2);
-		at += view.getUint16(14, true) + view.getUint16(16, true);
-		if (at + 2 > data.length) refuse('malformed-records');
-		at += 2 + view.getUint16(at, true) + 1;
-		if (at + 2 > data.length) refuse('malformed-records');
-		highest = Math.max(highest, view.getUint16(at, true));
-	}
+	for (const { data } of editor.records(tab, CF12)) highest = Math.max(highest, newerPriority(data));
 	return highest;
+}
+
+/** Priority of a `CF12`. */
+function newerPriority(data: Uint8Array): number {
+	const view = viewOf(data);
+	if (data.length < 24) refuse('malformed-records');
+	// Header, type, sizes, style, formulas, active formula and flags precede it.
+	let at = 18 + 4 + (view.getUint32(18, true) || 2);
+	at += view.getUint16(14, true) + view.getUint16(16, true);
+	if (at + 2 > data.length) refuse('malformed-records');
+	at += 2 + view.getUint16(at, true) + 1;
+	if (at + 2 > data.length) refuse('malformed-records');
+	return view.getUint16(at, true);
+}
+
+/** A group of rules as the records hold it. */
+export interface ConditionGroup {
+	header: XlsRec;
+	/** The header, its rules and what later versions add to them. */
+	records: XlsRec[];
+	ranges: XlsRange[];
+	priorities: number[];
+}
+
+const CONDITION_RECORDS = [CONDFMT, CF, CONDFMT12, CF12, CFEX];
+
+/** The groups of rules on a sheet, in the order of `sheet.conditionalFormats`. */
+export function conditionGroups(editor: XlsWorkbookEditor, tab: number): ConditionGroup[] {
+	const records = editor.sheet(tab).records.filter((record) => CONDITION_RECORDS.includes(record.op));
+	return records.flatMap((header, start) => {
+		if (header.op !== CONDFMT && header.op !== CONDFMT12) return [];
+		const group: ConditionGroup = { header, records: [header], ranges: [], priorities: [] };
+		const { data } = header;
+		const at = header.op === CONDFMT ? 12 : 24;
+		if (data.length < at + 2) refuse('malformed-records');
+		const count = viewOf(data).getUint16(at, true);
+		if (data.length < at + 2 + count * 8) refuse('malformed-records');
+		for (let i = 0; i < count; i++) {
+			const [firstRow, lastRow, firstCol, lastCol] = [0, 2, 4, 6].map((skip) => viewOf(data).getUint16(at + 2 + i * 8 + skip, true)) as [number, number, number, number];
+			group.ranges.push({ firstRow, lastRow, firstCol, lastCol });
+		}
+		for (let next = start + 1; [CF, CF12].includes(records[next]?.op ?? 0); next++) {
+			group.records.push(records[next]!);
+			if (records[next]!.op === CF12) group.priorities.push(newerPriority(records[next]!.data));
+		}
+		if (header.op === CONDFMT) {
+			const id = conditionId(header);
+			records.forEach((record, i) => {
+				if (record.op !== CFEX || record.data.length < 18 || viewOf(record.data).getUint16(16, true) !== id) return;
+				group.records.push(record);
+				// A CF12 right after such a CFEX holds one more rule of the group.
+				const more = records[i + 1];
+				if (viewOf(record.data).getUint32(12, true) !== 0) {
+					if (more?.op !== CF12) return;
+					group.records.push(more);
+					group.priorities.push(newerPriority(more.data));
+				} else if (record.data.length >= 24) group.priorities.push(viewOf(record.data).getUint16(22, true));
+			});
+		}
+		return [group];
+	});
+}
+
+/** Gives a group of rules other cells, or takes it away when there are none. */
+export function moveConditionGroup(editor: XlsWorkbookEditor, tab: number, { header, records }: ConditionGroup, ranges: readonly XlsRange[]): void {
+	if (!ranges.length) return removeRecords(editor, tab, records);
+	const bound: XlsRange = {
+		firstRow: Math.min(...ranges.map((range) => range.firstRow)),
+		lastRow: Math.max(...ranges.map((range) => range.lastRow)),
+		firstCol: Math.min(...ranges.map((range) => range.firstCol)),
+		lastCol: Math.max(...ranges.map((range) => range.lastCol)),
+	};
+	const later = (record: XlsRec): boolean => record.op === CONDFMT12 || record.op === CFEX;
+	for (const record of records) {
+		if (!later(record)) continue;
+		record.data = new Uint8Array(record.data);
+		record.data.set(refBytes(new ByteWriter(), bound).done(), 4);
+	}
+	const start = header.op === CONDFMT ? 0 : 12;
+	header.data = rec(header.op, sqref(refBytes(new ByteWriter().bytes(header.data.subarray(0, start + 4)), bound), ranges).done()).data;
 }
 
 /** Remove one group of rules by its position in `sheet.conditionalFormats`. */
@@ -661,25 +731,7 @@ export function removeConditionalFormat(
 	tab: number,
 	index: number,
 ): void {
-	const all = [CONDFMT, CF, CONDFMT12, CF12, CFEX];
-	const records = editor
-		.sheet(tab)
-		.records.filter((record) => all.includes(record.op));
-	const headers = records.filter((record) => record.op === CONDFMT || record.op === CONDFMT12);
-	const header = headers[index];
-	if (!header) refuse('rule-not-found');
-	const start = records.indexOf(header);
-	const removed = [header];
-	for (let at = start + 1; [CF, CF12].includes(records[at]?.op ?? 0); at++) removed.push(records[at]!);
-	if (header.op === CONDFMT) {
-		const id = conditionId(header);
-		records.forEach((record, at) => {
-			if (record.op !== CFEX || viewOf(record.data).getUint16(16, true) !== id) return;
-			removed.push(record);
-			// A CF12 right after such a CFEX holds one more rule of the group.
-			if (viewOf(record.data).getUint32(12, true) !== 0 && records[at + 1]?.op === CF12)
-				removed.push(records[at + 1]!);
-		});
-	}
-	removeRecords(editor, tab, removed);
+	const group = conditionGroups(editor, tab)[index];
+	if (!group) refuse('rule-not-found');
+	removeRecords(editor, tab, group.records);
 }
