@@ -47,7 +47,7 @@ describe('formulas that refer to other workbooks', () => {
 			"[Prices.xls]Second!A1&\"x\"",
 			"COUNTIF('[Prices.xls]Price list'!B1:B3,1)",
 		];
-		const text = (formula: string) => formula.replace('C:\\data\\', '');
+		const text = (formula: string) => formula.replace("'C:\\data\\[Rates.xls]One'", '[Rates.xls]One');
 		formulas.forEach((formula, i) => sheet.setFormula(40 + i, 5, formula));
 		expect(formulas.map((_, i) => sheet.cell(40 + i, 5).formula)).toEqual(formulas.map(text));
 		expect(document.workbook.externalBooks).toEqual([

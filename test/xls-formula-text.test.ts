@@ -68,15 +68,15 @@ describe('text of formulas and what is known about cells', () => {
 		made.sheets[0]!.setFormula(3, 2, 'SUM(A1:$B$2)');
 		made.sheets[0]!.setFormula(4, 2, 'FORMULATEXT(C4)&CELL("address",B1)&INFO("origin")&CELL("address")');
 		const bytes = Buffer.from(made.getBytes());
-		const at = bytes.indexOf(Buffer.from([0x0f, 0, 2, 0, 1, 0]));
-		expect(at).toBeGreaterThan(0);
+		const mode = Buffer.from([0x0f, 0, 2, 0, 1, 0]);
+		expect(bytes.indexOf(mode)).toBeGreaterThan(0);
 		const read = (): XlsCellValue => {
 			const document = parseXls(bytes);
 			expect(document.recalculate().uncalculated).toEqual([]);
 			return document.sheets[0]!.cell(4, 2).value;
 		};
 		expect(read()).toBe('=SUM(A1:$B$2)$B$1$A:$A$1$A$1');
-		bytes[at + 4] = 0;
+		for (let at = bytes.indexOf(mode); at >= 0; at = bytes.indexOf(mode)) bytes[at + 4] = 0;
 		expect(read()).toBe('=SUM(R[-3]C[-2]:R2C2)R1C2$A:R1C1R1C1');
 	});
 

@@ -354,6 +354,13 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions & { [
 		name(index) {
 			return rawNames[index - 1]?.name.name;
 		},
+		externNameSpans(ixti, index) {
+			const xti = xtis[ixti];
+			const book = xti ? supbooks[xti.book] : undefined;
+			if (book?.kind === 'self') return this.nameSpans!(index);
+			// Excel does not look at what a name of another workbook stands for, even while that is open.
+			return book?.kind === 'external' && book.sheets.length > 0;
+		},
 		externName(ixti, index) {
 			const xti = xtis[ixti];
 			const book = xti ? supbooks[xti.book] : undefined;

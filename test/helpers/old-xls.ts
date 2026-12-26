@@ -168,7 +168,7 @@ export const RESULTS: readonly (readonly [row: number, col: number, formula: str
 	[4, 2, '"x"&"y"', 'xy'],
 	[5, 2, 'SUM((A2:A3,A5))', 70],
 	[6, 2, 'ABOVE', 70],
-	[7, 2, "SUM('[OTHER.XLS]OTHER'!$A$1:$A$2)", 3],
+	[7, 2, "SUM([OTHER.XLS]OTHER!$A$1:$A$2)", 3],
 ];
 
 function body(version: Version): number[] {

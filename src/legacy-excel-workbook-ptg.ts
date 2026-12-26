@@ -366,7 +366,7 @@ function decode(
 				reader.skip(2);
 				const name = context.externName(ixti, index);
 				if (name === undefined) return undefined;
-				push(name);
+				push(name, marks && context.externNameSpans?.(ixti, index) === true);
 				break;
 			}
 			case 0x1a: {

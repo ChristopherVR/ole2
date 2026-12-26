@@ -22,6 +22,8 @@ export interface PtgContext {
 	field?(index: number): string | undefined;
 	/** Whether a defined name at a one-based index can stand for several cells. */
 	nameSpans?(index: number): boolean;
+	/** The same for a name of another workbook. */
+	externNameSpans?(ixti: number, index: number): boolean;
 	/** Whether an `XTI` index points at several sheets. */
 	sheetSpans?(ixti: number): boolean;
 }
