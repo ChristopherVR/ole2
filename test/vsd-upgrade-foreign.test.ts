@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { parseVsd, upgradeVsd } from '../src/index.js';
+import { buildCompoundFile, listCompoundFile, parseVsd, upgradeVsd } from '../src/index.js';
 import { readVsdRecordCells, vsdCellLayout } from '../src/vsd-cells.js';
 import { readVsdChunks, type VsdChunk } from '../src/vsd-chunks.js';
 import { readVsdDrawing, type VsdBlock } from '../src/vsd-reader.js';
@@ -177,22 +177,26 @@ describe('pictures and objects of VSD versions 5 and 6', () => {
 
 	it.each([0, 4])('takes over a metafile of kind %i of version 5', (kind) => {
 		const added = join(
-			chunk5(0x4e, 900, 1, head5()),
+			chunk5(0x4e, 15, 1, head5()),
 			chunk5(0x68, 0, 2, properties5(image5(kind, 8))),
 			chunk5(PICTURE, 1, 2, nativePicture),
 		);
 		const file = editLegacyBlocks(VERSION5, ({ path, data }) => {
 			if (!/\/27#\d+\/15#\d+$/.test(path)) return undefined;
-			// Zeros may fill the end of the stream.
-			let end = 0;
-			while (end + 12 <= data.length && viewOf(data).getUint16(end, true)) end += 12 + viewOf(data).getUint32(end + 8, true);
-			return join(data.subarray(0, end), added);
+			// In place of the last box, which has a place in the order of the page.
+			let [start, end] = [-1, 0];
+			while (end + 12 <= data.length && viewOf(data).getUint16(end, true)) {
+				if (start >= 0 && data[end + 4]! <= 1) break;
+				if (viewOf(data).getUint16(end, true) === 0x48 && viewOf(data).getUint16(end + 2, true) === 15) start = end;
+				end += 12 + viewOf(data).getUint32(end + 8, true);
+			}
+			return join(data.subarray(0, start), added, data.subarray(end));
 		});
 		expect(parseVsd(file).version).toBe(5);
 		const { document, lost } = upgradeVsd(file);
 		expect(lost).toEqual([]);
-		expect(document.page(0).shape(900)).toMatchObject({ kind: 'foreign', transform: { width: 2, height: 1 } });
-		const [image, picture] = records(pagesOf(readVsdDrawing(document.getBytes()).blocks)[0]!.bytes, [IMAGE, PICTURE]).get(900)!;
+		expect(document.page(0).shape(15)).toMatchObject({ kind: 'foreign', transform: { width: 2, height: 1 } });
+		const [image, picture] = records(pagesOf(readVsdDrawing(document.getBytes()).blocks)[0]!.bytes, [IMAGE, PICTURE]).get(15)!;
 		expect(image!.slice(3 + 72, 3 + 80)).toBe('04000800');
 		expect(picture).toBe(`c ${Buffer.from(nativePicture).toString('hex')}`);
 	});
@@ -359,6 +363,18 @@ describe('settings of VSD versions 5 and 6', () => {
 		const { document, lost } = upgradeVsd(odd);
 		expect(lost).toEqual(['events of add-ons', 'open stencils and other windows', 'the VBA project']);
 		expect(readVsdDrawing(document.getBytes()).blocks.filter(({ type }) => type === 0x2a).length).toBe(1);
+	});
+
+	it('takes over custom XML that stands beside the drawing', () => {
+		const { nodes, options } = listCompoundFile(PLAN6);
+		const item = ['MsoDataStore', 'AAAAAAAAAAAAAAAAAAAAAAAAAA=='];
+		const data = new TextEncoder().encode('<a/>');
+		const file = buildCompoundFile([...nodes, { path: item.slice(0, 1) }, { path: item }, { path: [...item, 'Item'], data }, { path: ['Other'], data }], options);
+		const { document, lost } = upgradeVsd(file);
+		expect(lost).toEqual(['other streams of the file', 'the VBA project']);
+		const streams = listCompoundFile(document.getBytes()).nodes;
+		expect(streams.find(({ path }) => path.join('/') === [...item, 'Item'].join('/'))!.data).toEqual(data);
+		expect(streams.some(({ path }) => path[0] === 'Other')).toBe(false);
 	});
 
 	it('takes over data of programs', () => {

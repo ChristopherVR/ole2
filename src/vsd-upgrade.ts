@@ -3,7 +3,7 @@
  * Tables, windows and settings are those of a new drawing. Pages, masters, styles and the sheets
  * of the drawing are built again from the records that the reader gives; the ids of pages,
  * masters, styles and shapes stay, while strings and fonts get new numbers. */
-import { listCompoundFile } from './ole2-tree-write.js';
+import { listCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 import { buildVsdStyles } from './vsd-create-styles.js';
 import { newVsdDocumentSheets, writeVsdDrawing, type VsdNewPart } from './vsd-create.js';
 import { dataView, readVsdChunks, type VsdChunk } from './vsd-chunks.js';
@@ -63,6 +63,8 @@ const TABLES: ReadonlyMap<number, string> = new Map([
 ]);
 const PROPERTY_STREAMS = ['\u0005SummaryInformation', '\u0005DocumentSummaryInformation'];
 /** The drawing itself, and what says which program saved it. */
+/** Custom XML, which version 11 keeps in the same form. */
+const CUSTOM_XML = 'MsoDataStore';
 const KNOWN_STREAMS = new Set(['VisioDocument', 'VisioInformation', '\u0001CompObj', '\u0001Ole', '\u0003ObjInfo']);
 const SETTINGS = 'drawing settings of an unknown kind';
 
@@ -164,7 +166,7 @@ function order(blocks: readonly VsdBlock[], table: VsdBlock | undefined): number
 }
 
 /** What stands beside the drawing in the file, and what the drawing has blocks of. */
-function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>): { path: readonly string[]; data: Uint8Array }[] {
+function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>): CompoundFileNode[] {
 	const filled = new Set(drawing.blocks.map(({ parent }) => parent));
 	for (const block of drawing.blocks) {
 		const { type, parent } = block;
@@ -172,13 +174,15 @@ function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>)
 		const table = TABLES.has(type) || EMPTY.has(type);
 		if (table ? filled.has(block) : block.bytes.some(Boolean)) lost.add(TABLES.get(type) ?? SETTINGS);
 	}
-	const properties = [];
-	for (const { path, data } of listCompoundFile(input).nodes) {
-		if (!data || (path.length === 1 && KNOWN_STREAMS.has(path[0]!))) continue;
-		if (path.length === 1 && PROPERTY_STREAMS.includes(path[0]!)) properties.push({ path, data: new Uint8Array(data) });
+	const others: CompoundFileNode[] = [];
+	for (const node of listCompoundFile(input).nodes) {
+		const { path, data } = node;
+		if (path[0] === CUSTOM_XML) others.push(node);
+		if (!data || path[0] === CUSTOM_XML || (path.length === 1 && KNOWN_STREAMS.has(path[0]!))) continue;
+		if (path.length === 1 && PROPERTY_STREAMS.includes(path[0]!)) others.push({ path, data: new Uint8Array(data) });
 		else lost.add('other streams of the file');
 	}
-	return properties;
+	return others;
 }
 
 const ownerOf = (block: VsdBlock): VsdSheetOwner => `${block.type === PAGE ? 'page' : 'master'} ${block.index}`;
@@ -192,7 +196,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 	const drawing = readVsdDrawing(input, true);
 	if (drawing.version === 11) throw new VsdError('current-version');
 	const lost = new Set<string>();
-	const properties = noteLost(input, drawing, lost);
+	const others = noteLost(input, drawing, lost);
 	const formats = new VsdFormats(drawing);
 	const strings = new Strings();
 	strings.add('');
@@ -313,7 +317,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 			...(times ? { times } : {}),
 			settings,
 		},
-		properties,
+		others,
 	);
 	return { bytes, lost: [...lost].sort() };
 }

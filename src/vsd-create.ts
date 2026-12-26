@@ -1,6 +1,6 @@
 /** A new binary Visio v11 drawing with one page, built from the same parts that Visio writes for a
  * blank drawing: colours, styles, fonts, a window, the page and the drawing's own sheet. */
-import { buildCompoundFile } from './ole2-tree-write.js';
+import { buildCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 import { createOlePropertySetStream } from './ole-property-sets.js';
 import { FMTID_DOCUMENT_SUMMARY_INFORMATION } from './ole-property-types.js';
 import { compressVsdBlock } from './vsd-compression.js';
@@ -306,8 +306,8 @@ function writeStream(root: Node): Uint8Array {
 	return joinBytes(parts);
 }
 
-/** A file with the given content. `properties` are streams that stand beside the drawing. */
-export function writeVsdDrawing(content: VsdDrawingContent, properties: readonly { readonly path: readonly string[]; readonly data: Uint8Array }[] = []): Uint8Array {
+/** A file with the given content. `others` are streams and storages that stand beside the drawing. */
+export function writeVsdDrawing(content: VsdDrawingContent, others: readonly CompoundFileNode[] = []): Uint8Array {
 	const streams = [
 		{ path: ['\u0005SummaryInformation'], data: createOlePropertySetStream() },
 		{ path: ['\u0005DocumentSummaryInformation'], data: createOlePropertySetStream(FMTID_DOCUMENT_SUMMARY_INFORMATION) },
@@ -315,7 +315,8 @@ export function writeVsdDrawing(content: VsdDrawingContent, properties: readonly
 	return buildCompoundFile(
 		[
 			{ path: ['VisioDocument'], data: writeStream(drawingTree(content)) },
-			...streams.map((stream) => properties.find(({ path }) => path[0] === stream.path[0]) ?? stream).map(({ path, data }) => ({ path: [...path], data })),
+			...streams.map((stream) => others.find(({ path }) => path[0] === stream.path[0]) ?? stream).map(({ path, data }) => ({ path: [...path], data })),
+			...others.filter(({ path }) => !streams.some((stream) => stream.path[0] === path[0])),
 		],
 		{ rootClsid: VISIO_CLSID },
 	);
