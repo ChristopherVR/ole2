@@ -23,6 +23,8 @@ const COLUMN_FLAGS = 0xc000;
 const MAX_LINKS = 0xffff;
 /** Longest `NOTE` text gathered from continuation records. */
 const MAX_NOTE = 32767;
+/** Between the class and the path of a file that an object shows. */
+const OBJECT_LINK = '\u0003';
 
 const CODE_PAGES: Readonly<Record<number, string>> = {
 	866: 'ibm866',
@@ -58,7 +60,9 @@ type Link =
 	| { kind: 'own' }
 	| { kind: 'sheet'; name: string }
 	| { kind: 'addin' }
-	| { kind: 'external'; path: string; sheet: string; cache: Uint8Array[] };
+	| { kind: 'external'; path: string; sheet: string; cache: Uint8Array[] }
+	/** A file that an object shows; `items` are its `EXTERNNAME` records. */
+	| { kind: 'object'; path: string; items: Uint8Array[] };
 
 /** `EXTERNSHEET` entries of one substream, with the add-in names that follow them. */
 interface Links {
@@ -96,7 +100,7 @@ class Upgrade {
 	readonly #decoder: TextDecoder;
 	readonly #sheets: string[] = [];
 	/** `SUPBOOK` entries after the workbook's own (0) and the add-in one (1). */
-	readonly #books: { path: string; sheets: { name: string; cache: Map<string, Uint8Array> }[] }[] = [];
+	readonly #books: { path: string; sheets: { name: string; cache: Map<string, Uint8Array> }[]; items?: Uint8Array[] }[] = [];
 	readonly #addins: string[] = [];
 	readonly #xtis: [number, number, number][] = [];
 	readonly #xtiIndex = new Map<string, number>();
@@ -177,6 +181,10 @@ class Upgrade {
 				else if (count === 1 && text[0] === 0x3a) links.entries.push({ kind: 'addin' });
 				else {
 					const name = body(0, count);
+					if (name.includes(OBJECT_LINK) && name.charCodeAt(0) > 8) {
+						links.entries.push({ kind: 'object', path: name, items: [] });
+						continue;
+					}
 					// An encoded path, with the file name in brackets and the sheet after it.
 					const parts = /^([^[]*)\[([^\]]*)\]([^]*)$/.exec(name);
 					links.entries.push({
@@ -192,6 +200,11 @@ class Upgrade {
 				if (link?.kind === 'external' && cells) link.cache.push(cells);
 			} else if (opcode === 0x0023) {
 				const at = links.entries.length;
+				const link = links.entries.at(-1);
+				if (link?.kind === 'object') {
+					link.items.push(short(new ByteWriter().bytes(data.subarray(0, 6)), this.#text(data.subarray(7, 7 + (data[6] ?? 0)))).done());
+					continue;
+				}
 				const names = links.names.get(at) ?? [];
 				names.push(this.#text(data.subarray(7, 7 + (data[6] ?? 0))));
 				links.names.set(at, names);
@@ -241,7 +254,7 @@ class Upgrade {
 		if (ixals < 0) return this.#xti(0, first, last);
 		const link = this.#links.entries[ixals - 1];
 		if (link?.kind === 'external') {
-			let book = this.#books.findIndex((item) => item.path === link.path);
+			let book = this.#books.findIndex((item) => !item.items && item.path === link.path);
 			if (book < 0) book = this.#books.push({ path: link.path, sheets: [] }) - 1;
 			const { sheets } = this.#books[book]!;
 			let sheet = sheets.findIndex((item) => item.name === link.sheet);
@@ -270,8 +283,9 @@ class Upgrade {
 				// A function has no value of its own: its definition is `#REF!`.
 				record(0x0023, short(new ByteWriter().bytes(new Uint8Array(6)), name).u16(2).u8(0x1c).u8(0x17).done()),
 			),
-			...this.#books.flatMap(({ path, sheets }) => {
+			...this.#books.flatMap(({ path, sheets, items }) => {
 				const book = long(new ByteWriter().u16(sheets.length), path);
+				if (items) return [record(0x01ae, book.done()), ...items.map((item) => record(0x0023, item))];
 				for (const { name } of sheets) long(book, name);
 				return [
 					record(0x01ae, book.done()),
@@ -531,7 +545,11 @@ class Upgrade {
 						let at = this.#addins.indexOf(name);
 						if (at < 0) at = this.#addins.push(name) - 1;
 						out.u16(this.#xti(1, 0xfffe, 0xfffe)).u16(at + 1).u16(0);
-					} else if (link?.kind === 'external') return undefined;
+					} else if (link?.kind === 'object' && index >= 1 && index <= link.items.length) {
+						let book = this.#books.findIndex(({ items }) => items === link.items);
+						if (book < 0) book = this.#books.push({ path: link.path, sheets: [], items: link.items }) - 1;
+						out.u16(this.#xti(book + 2, 0xfffe, 0xfffe)).u16(index).u16(0);
+					} else if (link?.kind === 'external' || link?.kind === 'object') return undefined;
 					else out.u16(this.#xti(0, 0xfffe, 0xfffe)).u16(index).u16(0);
 					break;
 				}

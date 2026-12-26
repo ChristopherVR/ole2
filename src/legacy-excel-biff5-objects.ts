@@ -7,6 +7,7 @@
 import { readAnchor, SheetGrid, writeAnchor, type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
 import { art, XlsDrawing, XlsDrawingGroup, type ArtNode } from './legacy-excel-drawing.js';
 import { setLabels } from './legacy-excel-object-edit.js';
+import { classFormula } from './legacy-excel-ole-read.js';
 import { ByteWriter, needsWide, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { encodePicture } from './ppt/edit/pictures.js';
@@ -63,6 +64,9 @@ const PATTERNS = [
 /** Line widths in EMU, as Excel converts them: hairline, thin, medium and thick. */
 const WIDTHS = [1, 9525, 17145, 24765];
 const NO_LINE = 0xff;
+/** Token for the data of an object, and what comes before the name of its class. */
+const EMBEDDED = 0x02;
+const CLASS_NAME = 3;
 const CHILD_ANCHOR = 0xf00f;
 const TXO = 0x01b6;
 const CONTINUE = 0x003c;
@@ -101,6 +105,8 @@ export interface Biff5Object {
 	parts?: ByteWriter;
 	/** Set when the assigned macro could not be converted. */
 	macroLost?: boolean;
+	/** What a picture shows besides itself: an embedded or linked file, or cells. */
+	source?: { flags: number; formula: Uint8Array; storage?: number };
 }
 
 class Reader {
@@ -246,11 +252,17 @@ export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => s
 			r.take(10);
 			name();
 			break;
-		case TYPE.picture:
+		case TYPE.picture: {
 			frame();
-			r.take(16);
+			r.take(6);
+			const size = r.u16();
+			r.take(2);
+			const flags = r.u16() & 0x0f;
+			r.take(4);
 			name();
+			if (size) out.source = { flags, ...pictureSource(r, size, reference) };
 			break;
+		}
 		case TYPE.text:
 		case TYPE.button:
 		case TYPE.label:
@@ -332,8 +344,10 @@ export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => s
 			// Lines, selection, style and for a combo box the lines it drops; what is absent makes an empty list.
 			const [lines, selected, style, , , shown] = Array.from({ length: 6 }, () => (rest.left >= 2 ? rest.u16() : 0)) as [number, number, number, number, number, number];
 			if (reference.length) control(0x0e, reference);
-			const several = (style >>> 4) & 3;
-			if (several) refuse('object-not-convertible');
+			// A list with several selected lines has a byte for each line; its size is not optional.
+			const several = type === TYPE.list ? style & 0x30 : 0;
+			const chosen = several ? rest.data.slice(8, 8 + lines) : undefined;
+			if (chosen && chosen.length < lines) refuse('malformed-records');
 			out.parts!
 				.u16(0x13)
 				.u16(0x1fee - input.length)
@@ -341,8 +355,9 @@ export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => s
 				.bytes(input)
 				.u16(lines)
 				.u16(selected)
-				.u16(style & 0x08)
+				.u16((style & 0x08) | several)
 				.u16(0);
+			if (chosen) out.parts!.bytes(chosen.map((value) => (value ? 1 : 0)));
 			// A combo box has no text of its own.
 			if (type === TYPE.dropDown) out.parts!.u16(0).u16(shown || 8).u16(0).u16(0).u16(0);
 			break;
@@ -351,6 +366,28 @@ export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => s
 			refuse('object-not-convertible');
 	}
 	return out;
+}
+
+/** `FtPictFmla` of an embedded file, with its storage, or of a link or cells. */
+function pictureSource(
+	r: Reader,
+	size: number,
+	reference: (size: number) => Uint8Array,
+): { formula: Uint8Array; storage?: number } {
+	const own = new Reader(r.data.subarray(r.at, r.at + size));
+	const count = own.u16();
+	own.take(4);
+	if (!count || own.take(1)[0] !== EMBEDDED) {
+		const formula = reference(size);
+		return formula.length ? { formula } : refuse('object-not-convertible');
+	}
+	own.take(count - 1);
+	if (own.u8() !== CLASS_NAME) refuse('object-not-convertible');
+	const length = own.u8();
+	own.take(1);
+	const progId = String.fromCharCode(...own.take(length));
+	r.take(size);
+	return { formula: classFormula(progId).subarray(2), storage: r.u16() + r.u16() * 0x10000 };
 }
 
 /** What belongs to an object besides its `OBJ` record. */
@@ -448,7 +485,7 @@ export class Biff5Drawing {
 				}
 			} catch (error) {
 				if (!(error instanceof XlsRefusal)) throw error;
-				this.lost.add(item.chart ? 'charts' : CONTROLS.has(item.object.type) ? 'controls' : 'drawings');
+				this.lost.add(item.chart ? 'charts' : item.object.source ? 'embedded objects' : CONTROLS.has(item.object.type) ? 'controls' : 'drawings');
 			}
 		}
 		if (!this.#drawing.root) return;
@@ -572,7 +609,7 @@ export class Biff5Drawing {
 		const flips = type === TYPE.line || type === TYPE.arc ? FLIPS[corner & 3]! : 0;
 		const data = atom(OA.ClientData, new Uint8Array());
 		const node = container(OA.SpContainer, [
-			atom(OA.FSP, new ByteWriter().u32(shape).u32(0x0a00 | flips | (child ? 2 : 0)).done(), type === TYPE.oval ? 3 : object.frame & 0x01 && kind === 1 ? 2 : kind, 2),
+			atom(OA.FSP, new ByteWriter().u32(shape).u32(0x0a00 | flips | (child ? 2 : 0) | (object.source?.flags ? 0x10 : 0)).done(), type === TYPE.oval ? 3 : object.frame & 0x01 && kind === 1 ? 2 : kind, 2),
 			atom(OA.FOPT, table.bytes(tail.done()).done(), sorted.length, 3),
 			this.#anchor(object, child),
 			data,
@@ -581,7 +618,7 @@ export class Biff5Drawing {
 		const host = new Map<ArtNode, XlsRec[]>();
 		let parts = object.parts ?? new ByteWriter();
 		const macro = parts.done();
-		if (type === TYPE.picture) parts = new ByteWriter().u16(7).u16(2).u16(0xffff).u16(8).u16(2).u16(0).bytes(macro);
+		if (type === TYPE.picture) parts = pictureParts(item, macro);
 		host.set(data, [objectRecord(object, parts), ...(item.chart ? this.chart(item.chart, object) : [])]);
 		if (text) {
 			const box = atom(OA.ClientTextbox, new Uint8Array());
@@ -590,6 +627,16 @@ export class Biff5Drawing {
 		}
 		return { node, host };
 	}
+}
+
+/** Format, kind, macro and source of a picture. */
+function pictureParts({ object: { source }, image }: Biff5ObjectData, macro: Uint8Array): ByteWriter {
+	const metafile = source?.flags && image && image[0] === 2;
+	const out = new ByteWriter().u16(7).u16(2).u16(metafile ? 2 : 0xffff).u16(8).u16(2).u16(source?.flags ?? 0).bytes(macro);
+	if (!source) return out;
+	const { formula, storage } = source;
+	out.u16(9).u16(formula.length + 2 + (storage === undefined ? 0 : 4)).u16(formula.length).bytes(formula);
+	return storage === undefined ? out : out.u32(storage);
 }
 
 /** Mirroring for lines and arcs that start top left, top right, bottom right and bottom left. */
