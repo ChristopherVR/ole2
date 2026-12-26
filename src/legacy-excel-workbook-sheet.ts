@@ -38,7 +38,7 @@ import {
 } from './legacy-excel-workbook-sheet-extras.js';
 import { isListContinuation, joinList, listLayout } from './legacy-excel-list-record.js';
 import { detailLists } from './legacy-excel-list-codec.js';
-import { readSheetFilter } from './legacy-excel-sheet-filter.js';
+import { readSheetFilter } from './legacy-excel-sheet-filter-read.js';
 import { isQueryPart, QUERY, readQueries } from './legacy-excel-query-codec.js';
 import { PHONETIC_INFO, phoneticRanges } from './legacy-excel-phonetic.js';
 import { queryNames } from './legacy-excel-query-table.js';

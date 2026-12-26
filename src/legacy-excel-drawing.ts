@@ -11,7 +11,7 @@
  *
  * @module legacy-excel-drawing
  */
-import { emptyGroup } from './legacy-excel-comment-edit.js';
+import { emptyGroup } from './legacy-excel-empty-group.js';
 import {
 	ByteWriter,
 	MAX_RECORD_DATA,

@@ -21,7 +21,7 @@ import type { XlsControl } from './legacy-excel-control-read.js';
 import type { XlsList } from './legacy-excel-list-record.js';
 import type { XlsPhonetic } from './legacy-excel-phonetic.js';
 import type { XlsQueryTable } from './legacy-excel-query-codec.js';
-import type { XlsSheetFilter } from './legacy-excel-sheet-filter.js';
+import type { XlsSheetFilter } from './legacy-excel-sheet-filter-read.js';
 import type { XlsOleObject } from './legacy-excel-ole-read.js';
 import type { XlsShape } from './legacy-excel-shape-read.js';
 

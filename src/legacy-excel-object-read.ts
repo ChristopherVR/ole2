@@ -9,7 +9,7 @@ import { readArtRecord, type ArtRecord } from './doc-officeart.js';
 import { readAnchor, type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
 import { describeControl, isControl, shareLinkedCells, type XlsControl } from './legacy-excel-control-read.js';
 import { describeOleObject, isOleObject, type XlsOleObject } from './legacy-excel-ole-read.js';
-import { ChartGrid } from './legacy-excel-chart-grid.js';
+import { ChartGrid } from './legacy-excel-chart-space.js';
 import { describeShape, isShape, ShapeIndex, type ShapeContext, type XlsShape } from './legacy-excel-shape-read.js';
 import { readChart, type ChartContext, type XlsChart } from './legacy-excel-chart-read.js';
 import {

@@ -6,7 +6,7 @@
  *
  * @module legacy-excel-workbook-sheet-extras
  */
-import { notePattern, readCommentFill, readCommentLook } from './legacy-excel-comment-look.js';
+import { notePattern, readCommentFill, readCommentLook } from './legacy-excel-comment-look-read.js';
 import { readAnchor } from './legacy-excel-anchor.js';
 import { ByteReader, SegmentReader, type XlsRecord } from './legacy-excel-workbook-records.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';

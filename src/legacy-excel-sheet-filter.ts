@@ -1,5 +1,5 @@
 /**
- * The `AutoFilter` of a sheet: `AUTOFILTERINFO`, one `AUTOFILTER` for each filtered column,
+ * Changes the `AutoFilter` of a sheet: `AUTOFILTERINFO`, one `AUTOFILTER` for each filtered column,
  * the arrows over the columns, and the hidden name that holds the range (MS-XLS 2.1.7.20.4).
  *
  * @module legacy-excel-sheet-filter
@@ -10,81 +10,22 @@ import {
 import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
 import { applyFilters, filterCells, filterContext } from './legacy-excel-filter-rows.js';
-import { parseFormula } from './legacy-excel-formula-parse.js';
+import { AUTO_FILTER, FILTER_INFO, FILTER_MODE, filterRange, NAME, SHEET_FILTER_OPS } from './legacy-excel-sheet-filter-read.js';
 import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { checkRange, overlaps, type XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsName, XlsRange, XlsWorkbook } from './legacy-excel-workbook-types.js';
 
-const FILTER_MODE = 0x009b;
-const FILTER_INFO = 0x009d;
-const AUTO_FILTER = 0x009e;
-export const SHEET_FILTER_OPS: ReadonlySet<number> = new Set([FILTER_MODE, FILTER_INFO, AUTO_FILTER, AUTO_FILTER_12, AUTO_FILTER_CRITERIA]);
+export { filterRange, readSheetFilter, SHEET_FILTER_OPS, type XlsSheetFilter, type XlsSheetFilterColumn } from './legacy-excel-sheet-filter-read.js';
+
 const DROP_DOWN = 0x14;
 const FILTER_KIND = 3;
-const NAME = '_FilterDatabase';
 
-export interface XlsSheetFilterColumn {
-	/** Column of the sheet, from 0. */
-	col: number;
-	/** False when the column has no button. */
-	filterButton: boolean;
-	filter?: XlsFilter;
-}
-
-/** The filter of a sheet, with one entry for every column of its range. */
-export interface XlsSheetFilter {
-	/** With the header row. */
-	range: XlsRange;
-	columns: XlsSheetFilterColumn[];
-}
 
 export interface XlsSheetFilterInput {
 	/** Filters by column of the sheet, counted from 0. */
 	filters?: Readonly<Record<number, XlsFilter>>;
 	/** The time that filters such as `today` work with; the present unless given. */
 	now?: Date;
-}
-
-/** The range of a sheet's filter, from its hidden name. */
-export function filterRange(names: readonly XlsName[], tab: number): XlsRange | undefined {
-	const known = names.find(({ localSheet, name }) => localSheet === tab && name.toLowerCase().endsWith(NAME.toLowerCase()));
-	if (!known?.formula) return undefined;
-	try {
-		const node = parseFormula(known.formula);
-		if (node.type !== 'ref') return undefined;
-		const { first, last = first } = node;
-		return { firstRow: first.row, lastRow: last.row, firstCol: first.col, lastCol: last.col };
-	} catch {
-		return undefined;
-	}
-}
-
-/** Read the filter from the records of a sheet outside its charts. */
-export function readSheetFilter(records: readonly XlsRec[], names: readonly XlsName[], tab: number): XlsSheetFilter | undefined {
-	const info = records.find(({ op }) => op === FILTER_INFO);
-	const range = info && filterRange(names, tab);
-	if (!range || info.data.length < 2) return undefined;
-	const count = Math.min(viewOf(info.data).getUint16(0, true), range.lastCol - range.firstCol + 1);
-	const columns = Array.from({ length: count }, (_, i): XlsSheetFilterColumn => ({ col: range.firstCol + i, filterButton: true }));
-	records.forEach(({ op, data }, index) => {
-		if (op === AUTO_FILTER && data.length >= 24) {
-			const column = columns[viewOf(data).getUint16(0, true)];
-			let filter: XlsFilter | undefined;
-			try {
-				filter = readFilterBody(data.subarray(2));
-			} catch (error) {
-				if (!(error instanceof RangeError)) throw error;
-			}
-			if (column && filter) column.filter = filter;
-		}
-		if (op !== AUTO_FILTER_12) return;
-		const found = readExtendedFilter(records, index);
-		const column = found && found.list === undefined ? columns[found.column] : undefined;
-		if (!column) return;
-		if (found!.filter) column.filter = found!.filter;
-		if (found!.hidden) column.filterButton = false;
-	});
-	return { range, columns };
 }
 
 /** Whether an object is the arrow of a filter. */

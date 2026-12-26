@@ -23,7 +23,7 @@ import { oldBiffHeader } from './legacy-excel-old-records.js';
 import { convertOldWorkbook } from './legacy-excel-old-workbook.js';
 import { unwrapXlsBytes } from './legacy-excel-cfb.js';
 import { parseGlobals } from './legacy-excel-workbook-globals.js';
-import { nameCommentPatterns } from './legacy-excel-comment-look.js';
+import { nameCommentPatterns } from './legacy-excel-comment-look-read.js';
 import { XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { physicalRecords, readDrawings } from './legacy-excel-object-read.js';
 import { joinedData, readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
@@ -56,7 +56,7 @@ export type { XlsControl, XlsControlKind } from './legacy-excel-control-read.js'
 export type { XlsList } from './legacy-excel-list-record.js';
 export type { XlsListColumn, XlsListStyle, XlsListTotal } from './legacy-excel-list-codec.js';
 export type { XlsDynamicFilter, XlsFilter, XlsFilterCriterion, XlsFilterDate, XlsFilterOperator } from './legacy-excel-auto-filter.js';
-export type { XlsSheetFilter, XlsSheetFilterColumn } from './legacy-excel-sheet-filter.js';
+export type { XlsSheetFilter, XlsSheetFilterColumn } from './legacy-excel-sheet-filter-read.js';
 export type { XlsOleObject, XlsOleObjectKind } from './legacy-excel-ole-read.js';
 export type {
 	XlsAxisLabels,
