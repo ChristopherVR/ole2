@@ -67,7 +67,7 @@ const turnedBack = (turn: Turn, point: Point): Point =>
 const middleOf = (rect: Rect): Point => ({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 });
 const around = (middle: Point, width: number, height: number): Rect => ({ x: middle.x - width / 2, y: middle.y - height / 2, width, height });
 /** A shape turned onto its side is stored with width and height exchanged. */
-const isSideways = (angle: number): boolean => (angle >= 45 && angle < 135) || (angle >= 225 && angle < 315);
+export const isSideways = (angle: number): boolean => (angle >= 45 && angle < 135) || (angle >= 225 && angle < 315);
 const exchanged = (rect: Rect): Rect => ({
 	x: rect.x + (rect.width - rect.height) / 2,
 	y: rect.y + (rect.height - rect.width) / 2,
@@ -184,6 +184,15 @@ export function setFrame(session: PubSession, found: ShapeRecord, frame: Rect): 
 	storeRect(found.shape, into(place, unturned(found.shape, frame)));
 	widenGroups(found);
 }
+/** Make a shape larger or smaller. The corner that is its top left one before turning and flipping stays. */
+export function resize(session: PubSession, found: ShapeRecord, scaleX: number, scaleY: number): void {
+	const old = frameOf(session, found);
+	if (!old) refusePub('The shape has no position');
+	const [width, height] = [old.width * scaleX, old.height * scaleY];
+	const { x, y } = middleOf(old);
+	const moved = turnedPoint(pageTurn(session, found), { x: (width - old.width) / 2, y: (height - old.height) / 2 });
+	setFrame(session, found, around({ x: x + moved.x, y: y + moved.y }, width, height));
+}
 /** A group is as large as its contents, which stay where they are. */
 export function widenGroups(found: ShapeRecord): void {
 	for (let depth = found.groups.length - 1; depth >= 0; depth--) {
@@ -207,14 +216,14 @@ export function widenGroups(found: ShapeRecord): void {
 		storeRect(holder, unturned(holder, outOf(space, next)));
 	}
 }
-/** Upright box around a turned frame. */
-export function turnedBox(rect: Rect, angle: number): Rect {
-	const radians = (angle * Math.PI) / 180;
-	const [sin, cos] = [Math.abs(Math.sin(radians)), Math.abs(Math.cos(radians))];
-	const width = rect.width * cos + rect.height * sin;
-	const height = rect.width * sin + rect.height * cos;
-	return { x: rect.x + (rect.width - width) / 2, y: rect.y + (rect.height - height) / 2, width, height };
+/** Box of a shape in the coordinates of its group. */
+export function storedBox({ shape }: ShapeRecord): Rect {
+	const rect = storedRect(shape);
+	if (!rect) refusePub('The shape has no position');
+	return turnedBox(unturned(shape, rect), rotationOf(shape));
 }
+/** Box that a turned shape takes up in its group: its frame, with the sides exchanged for one that lies on its side, as in Publisher. */
+export const turnedBox = (rect: Rect, angle: number): Rect => (isSideways(wrapped(angle)) ? exchanged(rect) : rect);
 /** Rotation and flips on the page, which those of the groups are part of. */
 export function pageTurn(session: PubSession, found: ShapeRecord): Turn {
 	return combined(placeOf(session, found)?.turn ?? UPRIGHT, turnOf(found.shape));

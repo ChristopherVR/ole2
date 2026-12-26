@@ -35,6 +35,15 @@ describe('JPEG pictures', () => {
 		expect(decodeJpeg(file.map((byte, i) => (i >= frame + 5 && i < frame + 9 ? 0xff : byte)))).toBeUndefined();
 	});
 
+	it('never throws for changed bytes', () => {
+		const file = bytes(samples[1]![1]);
+		for (let i = 2; i < file.length; i++) {
+			const changed = file.slice();
+			changed[i]! ^= 0x5a;
+			expect(() => decodeJpeg(changed)).not.toThrow();
+		}
+	});
+
 	it('becomes a bitmap of a metafile', () => {
 		const file = new Uint8Array(readFileSync(new URL('./fixtures/doc/objects-input-b.jpg', import.meta.url)));
 		expect(bitmapFile(file)).toMatchObject({ width: 80, height: 40 });

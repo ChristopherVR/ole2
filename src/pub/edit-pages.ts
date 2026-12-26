@@ -9,11 +9,13 @@ import { releasePictures } from '../ppt/edit/pictures.js';
 import { atom, container } from '../ppt/edit/record-node.js';
 import { setProps } from '../ppt/edit/shape-props.js';
 import { childHandles, objectType, PO, withChildren, type PubObject } from './contents.js';
-import { copyPage } from './edit-copy.js';
+import { copyPage, copyPages } from './edit-copy.js';
+import { areaToGroup } from './merge-area.js';
 import { deleteShape, drawingSheet, dropUnusedPictures, entryOf, nextHandle, ownedObjects, putObjects, removeObjects, reowned, setFields } from './edit-shapes.js';
 import { ART, BACKGROUND_DRAWING, clientRecord, type ArtNode } from './escher.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, textOf, u16, u32, withField, wordField, type PubField } from './fields.js';
 import { withoutLayout } from './layout.js';
+import { guidePlaces, GUIDES } from './layout-guides.js';
 import { refusePub } from './refusal.js';
 import { DOC, PAGE, PAGE_ROLE, type PageRecord, type PubSession } from './session.js';
 import { SHAPE } from './shape-fields.js';
@@ -35,7 +37,9 @@ function emptyCopy(session: PubSession, source: PageRecord, changes: readonly Pu
 	});
 	if (settings.length < (source.kind === 'master' ? 3 : 2)) refusePub('The page has no settings to copy');
 	const links = settings.map(({ id }, i) => longField(id, handle + 1 + i, FT.own));
-	const fields = without(source.fields, [PAGE.count, PAGE.shapes, PAGE.ignoreMaster, PAGE.background]);
+	// What else the page owns, such as the options of a wizard, belongs to it alone.
+	const owned = source.fields.filter((field) => field.type === FT.own).map((field) => field.id);
+	const fields = without(source.fields, [PAGE.count, PAGE.shapes, PAGE.ignoreMaster, PAGE.background, ...owned]);
 	putObjects(session, [
 		{ handle, entry: session.object(source.handle).entry, fields: applied(fields, [...links, ...changes]) },
 		...settings.map(({ id, own }, i): PubObject => {
@@ -67,19 +71,24 @@ export function addPage(session: PubSession, after: number, masterId: number | u
 	listPages(session, after, [handle], DOC.pageCount);
 	return handle;
 }
+/** Copy pages with everything on them, and put the copies behind another page. Text that runs over the pages runs over the copies too. */
+export function duplicatePages(session: PubSession, pages: readonly number[], after: number): number[] {
+	const count = numberOf(session.fields(session.document.handle), DOC.pageCount) ?? 0;
+	const copies = copyPages(session, pages);
+	for (const copy of copies) areaToGroup(session, copy);
+	copies.forEach((copy, i) => {
+		setFields(session, copy, (fields) => withField(fields, PAGE.place, placeField(2, count + i)));
+		const web = numberOf(session.fields(copy), PAGE.web);
+		if (web !== undefined) setFields(session, web, (fields) => withField(fields, PAGE_NAME, undefined));
+	});
+	listPages(session, after, copies, DOC.pageCount);
+	return copies;
+}
 /** Copy a page with everything on it and put the copy behind it. */
 export function duplicatePage(session: PubSession, handle: number): number {
 	const { kind } = session.page(handle);
 	if (kind === 'other') refusePub('The page cannot be copied');
-	if (kind === 'page') {
-		const count = numberOf(session.fields(session.document.handle), DOC.pageCount) ?? 0;
-		const copy = copyPage(session, handle);
-		setFields(session, copy, (fields) => withField(fields, PAGE.place, placeField(2, count)));
-		const web = numberOf(session.fields(copy), PAGE.web);
-		if (web !== undefined) setFields(session, web, (fields) => withField(fields, PAGE_NAME, undefined));
-		listPages(session, handle, [copy], DOC.pageCount);
-		return copy;
-	}
+	if (kind === 'page') return duplicatePages(session, [handle], handle)[0]!;
 	const halves = wholeMaster(session, handle);
 	const letter = freeLetter(session);
 	const copies = halves.map((half) => copyPage(session, half));
@@ -205,8 +214,6 @@ export function linkMaster(session: PubSession, page: number, master: number): v
 
 /** Smallest and largest side of a page Publisher sets up: 0.1 and 240 inches. */
 export const SIDE = { least: 91440, most: 240 * 914400 } as const;
-/** Fields of the layout guides of a master page. */
-const GUIDES = { list: 2, page: 3, columnGap: 4, rowGap: 5, columns: 6, position: 1 } as const;
 /** The middle of the area a page lies in, in the two coordinate systems of a page. */
 export const MIDDLES = [
 	{ field: PAGE.centre, value: 22860000 },
@@ -253,11 +260,8 @@ function movedGuides(fields: readonly PubField[], wider: number, higher: number,
 	const spaced = (guides: readonly PubField[], by: number, half: number): PubField[] => {
 		const first = numberOf(guides[0]?.fields, GUIDES.position) ?? 0;
 		const last = (numberOf(guides.at(-1)?.fields, GUIDES.position) ?? 0) + by;
-		const step = (last - first + 2 * half) / (guides.length - 1);
-		return guides.map((guide, i) => {
-			const at = i === 0 ? first : i === guides.length - 1 ? last : first + i * step - half;
-			return { ...guide, fields: withField(guide.fields ?? [], GUIDES.position, longField(GUIDES.position, Math.round(at))) };
-		});
+		const places = guidePlaces(first, last, guides.length - 1, half);
+		return guides.map((guide, i) => ({ ...guide, fields: withField(guide.fields ?? [], GUIDES.position, longField(GUIDES.position, places[i]!)) }));
 	};
 	const moved = [
 		...spaced(items.slice(0, columns), wider, numberOf(fields, GUIDES.columnGap) ?? 0),

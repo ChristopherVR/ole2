@@ -6,6 +6,8 @@ import { encodeNode } from '../src/ppt/edit/record-node.js';
 import { getProp, getTextProp, PROP } from '../src/ppt/edit/shape-props.js';
 import { holdsDrawing, storedDrawing } from '../src/pub/publisher98-drawing.js';
 import { PubSession } from '../src/pub/session.js';
+import { borderPicture } from '../src/pub/border-picture.js';
+import { encodePng } from '../src/utils/png-encoder.js';
 
 const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
 /** Header, one rectangle and the end record. */
@@ -142,9 +144,36 @@ describe('shape effects in publications', () => {
 		expect(reopened(doc)[0]!.borderArt).toEqual({ name: 'Squares', widthPoints: 20, color: { rgb: '0000FF' } });
 		refuses(doc, () => ellipse.setBorderArt({ name: 'Squares' }), /Only rectangles/);
 		refuses(doc, () => shape.setBorderArt({ name: 'Apples' }), /add it first/);
-		refuses(doc, () => doc.addBorderArt('Other', png), /WMF/);
+		refuses(doc, () => doc.addBorderArt('Other', text('picture')), /WMF/);
 		shape.setBorderArt(null);
 		expect(reopened(doc)[0]!.borderArt).toBeUndefined();
+	});
+	it('draws border art from bitmaps', () => {
+		// Publisher draws nothing for a bitmap file, so the pixels are in a metafile: 24 bits, bottom row first.
+		const art = (picture: Uint8Array): Uint8Array => borderPicture(picture);
+		const pixels = (picture: Uint8Array, size: number): number[] => [...art(picture).slice(-6 - size, -6)];
+		const half = encodePng(2, 1, Uint8Array.of(255, 0, 0, 255, 0, 0, 255, 0));
+		expect(pixels(half, 8)).toEqual([0, 0, 255, 255, 255, 255, 0, 0]);
+		const bmp = new Uint8Array(58);
+		const view = new DataView(bmp.buffer);
+		bmp.set([0x42, 0x4d]);
+		for (const [offset, value] of [[2, 58], [10, 54], [14, 40], [18, 1], [22, 1]] as const) view.setUint32(offset, value, true);
+		view.setUint16(26, 1, true);
+		view.setUint16(28, 24, true);
+		bmp.set([1, 2, 3], 54);
+		expect(pixels(bmp, 4)).toEqual([1, 2, 3, 0]);
+		const doc = createPub();
+		doc.addBorderArt('Dots', half);
+		doc.pages[0]!.addShape('rectangle', at(20, 20)).setBorderArt({ name: 'Dots' });
+		expect(reopened(doc)[0]!.borderArt?.name).toBe('Dots');
+		const metafile = art(half);
+		const words = new DataView(metafile.buffer, metafile.byteOffset);
+		expect(words.getUint32(6, true) * 2).toBe(metafile.length);
+		refuses(doc, () => doc.addBorderArt('Dots', half), /already/);
+		refuses(doc, () => doc.addBorderArt('A', bmp.subarray(0, 55)), /BMP/);
+		refuses(doc, () => doc.addBorderArt('A', half.subarray(0, 40)), /damaged/);
+		refuses(doc, () => doc.addBorderArt('A', Uint8Array.of(0xff, 0xd8, 0xff, 0xd9)), /JPEG picture is damaged/);
+		refuses(doc, () => doc.addBorderArt('A', new Uint8Array(100)), /WMF, PNG/);
 	});
 	it('stores patterns so that Publisher knows them', () => {
 		const doc = createPub();

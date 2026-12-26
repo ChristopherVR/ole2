@@ -1,0 +1,614 @@
+[
+  {
+    "name": "effect0",
+    "shadow": {
+      "visible": true,
+      "type": 1,
+      "x": -6.0,
+      "y": -6.0,
+      "blur": 0.0,
+      "transparency": 0.5,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect1",
+    "shadow": {
+      "visible": true,
+      "type": 4,
+      "x": 0.0,
+      "y": 0.0,
+      "blur": 0.0,
+      "transparency": 0.5,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect2",
+    "shadow": {
+      "visible": true,
+      "type": 7,
+      "x": 0.0,
+      "y": 0.0,
+      "blur": 0.0,
+      "transparency": 0.5,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect3",
+    "shadow": {
+      "visible": true,
+      "type": 12,
+      "x": 0.0,
+      "y": 0.0,
+      "blur": 0.0,
+      "transparency": 0.5,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect4",
+    "shadow": {
+      "visible": true,
+      "type": 17,
+      "x": 1.0,
+      "y": 1.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 278462961
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect5",
+    "shadow": {
+      "visible": true,
+      "type": 20,
+      "x": 0.0,
+      "y": 0.0,
+      "blur": 0.0,
+      "transparency": 0.5,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect6",
+    "shadow": {
+      "visible": true,
+      "type": 21,
+      "x": 2.1213386,
+      "y": 2.1213386,
+      "blur": 4.0,
+      "transparency": 0.6000061,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect7",
+    "shadow": {
+      "visible": true,
+      "type": 25,
+      "x": 0.0,
+      "y": 0.0,
+      "blur": 5.0,
+      "transparency": 0.6000061,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect8",
+    "shadow": {
+      "visible": true,
+      "type": 29,
+      "x": -2.12126,
+      "y": -2.12126,
+      "blur": 4.0,
+      "transparency": 0.6000061,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect9",
+    "shadow": {
+      "visible": false,
+      "type": 36,
+      "x": -2.8283465,
+      "y": 2.8284252,
+      "blur": 5.0,
+      "transparency": 0.5,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect10",
+    "shadow": {
+      "visible": true,
+      "type": 40,
+      "x": 0.0,
+      "y": 0.0,
+      "blur": 6.0,
+      "transparency": 0.80000305,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect11",
+    "shadow": {
+      "visible": true,
+      "type": 43,
+      "x": 0.7070866,
+      "y": 0.7070866,
+      "blur": 6.0,
+      "transparency": 0.80000305,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect12",
+    "shadow": {
+      "visible": true,
+      "type": -2,
+      "x": 6.0,
+      "y": -3.0,
+      "blur": 5.0,
+      "transparency": 0.25,
+      "color": 3174576
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect13",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": true,
+      "radius": 8.0,
+      "transparency": 0.3999939
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect14",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 5.0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    }
+  },
+  {
+    "name": "effect15",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": true,
+      "type": 1,
+      "blur": 0.5,
+      "offset": 0.0,
+      "size": 34.999084,
+      "transparency": 0.480011
+    }
+  },
+  {
+    "name": "effect16",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": true,
+      "type": 5,
+      "blur": 0.5,
+      "offset": 4.0,
+      "size": 55.499268,
+      "transparency": 0.5
+    }
+  },
+  {
+    "name": "effect17",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": true,
+      "type": 9,
+      "blur": 0.5,
+      "offset": 8.0,
+      "size": 91.99982,
+      "transparency": 0.5
+    }
+  },
+  {
+    "name": "effect18",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    },
+    "threeD": {
+      "depth": 40.0,
+      "material": 3,
+      "light": 7,
+      "rotationX": 0.0,
+      "rotationY": 0.0,
+      "contour": 0.0,
+      "top": [
+        1,
+        0.0,
+        0.0
+      ],
+      "bottom": [
+        1,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  {
+    "name": "effect19",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    },
+    "threeD": {
+      "depth": 0.0,
+      "material": 1,
+      "light": 6,
+      "rotationX": 20.0,
+      "rotationY": -30.0,
+      "contour": 2.0,
+      "top": [
+        3,
+        7.0,
+        9.0
+      ],
+      "bottom": [
+        6,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  {
+    "name": "effect20",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    },
+    "recolored": true,
+    "keepsBlack": false
+  },
+  {
+    "name": "effect21",
+    "shadow": {
+      "visible": false,
+      "type": -2,
+      "x": 2.0,
+      "y": 2.0,
+      "blur": 0.0,
+      "transparency": 0.0,
+      "color": 0
+    },
+    "glow": {
+      "visible": false,
+      "radius": 10.0,
+      "transparency": 0.0
+    },
+    "softEdge": 0,
+    "reflection": {
+      "visible": false,
+      "type": -2,
+      "blur": 0.0,
+      "offset": 0.0,
+      "size": 100.0,
+      "transparency": 0.0
+    },
+    "recolored": true,
+    "keepsBlack": true
+  }
+]

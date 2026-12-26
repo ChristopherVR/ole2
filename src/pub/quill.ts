@@ -23,6 +23,8 @@ const SIGNATURE = 'CHNKINK ';
 const PAGE = 512;
 const FIRST_DIRECTORY = 0x18;
 const DIRECTORY_ENTRIES = 20;
+/** The first directory shares its page with the header. Publisher cannot open a file with one entry more in it. */
+const FIRST_ENTRIES = 19;
 const ENTRY_SIZE = 24;
 const MAX_CHUNKS = 20_000;
 
@@ -254,6 +256,18 @@ const utf16Bytes = (text: string): Uint8Array => {
 /** The order Publisher writes chunks in; unknown ones keep their place. */
 const ORDER = ['TEXT', 'STSH', 'FDPP', 'FDPC', 'SYID', 'SGP', 'INK', 'BTEP', 'BTEC', 'FONT', 'TCD', 'TOKN', 'STRS', 'MCLD', 'PL'];
 
+const EMPTY_LIST = 20;
+/**
+ * A field table ends with a list of strings. When the list is empty, the size of the
+ * chunk leaves it out, but Publisher still reads it: it has to be there.
+ */
+function uncounted({ name, data }: QuillChunk): number {
+	if (name !== 'TOKN') return 0;
+	const { positions, rest } = readTable(data);
+	const first = readBlocks(rest, positions.length - 1);
+	const second = readBlocks(rest.subarray(first.end), positions.length - 1);
+	return first.end + second.end === rest.length ? EMPTY_LIST : 0;
+}
 export function encodeQuill(quill: PubQuill): Uint8Array {
 	const chunk = (name: string, format: string, data: Uint8Array, index = 0): QuillChunk => ({ name, index, tag: 1, format, data });
 	const rebuilt = new Set(['TEXT', 'SYID', 'STRS', 'FDPP', 'FDPC', 'BTEP', 'BTEC']);
@@ -297,10 +311,10 @@ export function encodeQuill(quill: PubQuill): Uint8Array {
 	const starts = list.map((item) => {
 		if (item.name === 'FDPP' || item.name === 'FDPC') at = aligned(at);
 		const start = at;
-		at += item.data.length;
+		at += item.data.length + uncounted(item);
 		return start;
 	});
-	const directories = Math.max(1, Math.ceil(list.length / DIRECTORY_ENTRIES));
+	const directories = 1 + Math.max(0, Math.ceil((list.length - FIRST_ENTRIES) / DIRECTORY_ENTRIES));
 	const extra = aligned(at);
 	const total = extra + (directories - 1) * PAGE;
 	const out = new Uint8Array(total);
@@ -310,12 +324,13 @@ export function encodeQuill(quill: PubQuill): Uint8Array {
 	view.setUint16(0x10, directories * PAGE, true);
 	view.setUint32(0x14, total, true);
 	list.forEach((item, i) => {
-		const directory = Math.floor(i / DIRECTORY_ENTRIES);
+		const directory = i < FIRST_ENTRIES ? 0 : 1 + Math.floor((i - FIRST_ENTRIES) / DIRECTORY_ENTRIES);
+		const first = directory && FIRST_ENTRIES + (directory - 1) * DIRECTORY_ENTRIES;
 		const base = directory ? extra + (directory - 1) * PAGE : FIRST_DIRECTORY;
-		const entry = base + 8 + (i % DIRECTORY_ENTRIES) * ENTRY_SIZE;
-		if (i % DIRECTORY_ENTRIES === 0) {
+		const entry = base + 8 + (i - first) * ENTRY_SIZE;
+		if (i === first) {
 			view.setUint16(base, PAGE - 8, true);
-			view.setUint16(base + 2, Math.min(DIRECTORY_ENTRIES, list.length - i), true);
+			view.setUint16(base + 2, Math.min(directory ? DIRECTORY_ENTRIES : FIRST_ENTRIES, list.length - i), true);
 			view.setUint32(base + 4, directory + 1 < directories ? extra + directory * PAGE : 0xffffffff, true);
 		}
 		view.setUint16(entry, ENTRY_SIZE, true);

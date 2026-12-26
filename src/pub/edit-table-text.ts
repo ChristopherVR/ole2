@@ -25,6 +25,8 @@ export interface CellText {
 	readonly from: readonly number[];
 	/** Old cell that an empty cell, and the end of joined ones, look like. */
 	readonly look: number;
+	/** What stands between joined texts; a space when missing. */
+	readonly between?: string;
 }
 /** Build the story of a table again from its cells. */
 export function setTableText(quill: PubQuill, story: number, cells: readonly CellText[]): PubQuill {
@@ -40,12 +42,12 @@ export function setTableText(quill: PubQuill, story: number, cells: readonly Cel
 	const parts: string[] = [];
 	let length = 0;
 	const push = (value: string): void => void (parts.push(value), (length += value.length));
-	for (const { from, look } of cells) {
+	for (const { from, look, between = ' ' } of cells) {
 		const filled = from.length > 1 ? from.filter((cell) => range(cell)[1] > range(cell)[0]) : from;
 		filled.forEach((cell, i) => {
 			const [start, end] = range(cell);
-			if (i) {
-				push(' ');
+			if (i && between) {
+				push(between);
 				characters.push({ end: base + length, fields: characters.at(-1)?.fields ?? lookAt(quill.characters, start) });
 			}
 			const at = base + length;

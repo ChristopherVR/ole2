@@ -1,5 +1,9 @@
 /** Page, shape and table handles of a publication. Positions are in points. */
 
+import { readDesignObject, readDesignPart, readNavigationBar, setDesignObject, setDesignPart, type PubDesignObject, type PubDesignObjectChange, type PubDesignPart } from './design-objects.js';
+import { addHtmlFragment, isHtmlFragment, readFormSettings, readHtml, setFormSettings, setHtml, type PubFormSettings, type PubFormSettingsChange } from './web-parts.js';
+import { addMergeArea, addMergePicture, addToArea, areaItems, areaRepeat, removeArea, setMergeColumn, takeFromArea } from './merge-area.js';
+import { mergeColumns } from './merge-source.js';
 import { readPicture } from '../ppt/edit/pictures.js';
 import { presetName } from '../ppt/edit/shape-presets.js';
 import { getProp, getTextProp, PROP, setProps, setTextProp } from '../ppt/edit/shape-props.js';
@@ -20,14 +24,20 @@ import { addFreeform, addWordArt, pathOf, setPath } from './drawn-shapes.js';
 import { addFormControl, readFormControl, setFormControl, type PubFormControl, type PubFormControlChange, type PubFormControlType } from './form-controls.js';
 import { addOleObject, readOleObject, replaceObjectFile, setObjectPath, type NewOleObject, type PubEmbeddedObject } from './ole-objects.js';
 import {
-	readBorderArt, readPictureFormat, readShadow, readWrapDistances, setBorderArt, setPictureFormat, setShadow, setWrapDistances,
-	type PubBorderArt, type PubBorderArtChange, type PubPictureFormat, type PubPictureFormatChange, type PubShadow, type PubShadowChange, type PubWrapDistances,
+	readBorderArt, readPictureFormat, readWrapDistances, setBorderArt, setPictureFormat, setWrapDistances,
+	type PubBorderArt, type PubBorderArtChange, type PubPictureFormat, type PubPictureFormatChange, type PubWrapDistances,
 } from './shape-effects.js';
+import { read3d, set3d, type Pub3d, type Pub3dChange } from './shape-3d.js';
+import { readGlow, readReflection, readSoftEdge, setGlow, setReflection, setSoftEdge, type PubGlow, type PubGlowChange, type PubReflection, type PubReflectionChange } from './shape-glow.js';
+import { readShadow, setShadow, type PubShadow, type PubShadowChange } from './shape-shadow.js';
 import { linkFrames, unlinkFrames } from './edit-frames.js';
 import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
 import { withoutLayout } from './layout.js';
+import { readLayoutGuides, setLayoutGuides, type PubLayoutGuides, type PubLayoutGuidesChange } from './layout-guides.js';
+import { sizeInFrame, storeSizes } from './shown-size.js';
+import { readHyphenation, readTextFit, setHyphenation, setTextFit, type PubTextFit } from './text-fit.js';
+import type { PubMeasureOptions, PubTextMeasure, PubTextSize } from './text-measure.js';
 import { PubText, type PubHost } from './text-model.js';
-import { tableSize } from './edit-table.js';
 import { PubTable } from './table-model.js';
 
 const EMU = 12700;
@@ -54,8 +64,8 @@ export type PubCrop = PptCrop;
 export type PubPathCommand = PptPathCommand;
 export type PubWordArt = PptWordArt;
 export type PubWordArtChange = PptWordArtChange;
-/** `object` is an embedded or linked file, `mergeArea` the part of a page that a catalogue merge repeats. */
-export type PubShapeType = 'textBox' | 'shape' | 'picture' | 'line' | 'group' | 'table' | 'wordArt' | 'object' | 'formControl' | 'mergeArea' | 'other';
+/** `object` is an embedded or linked file, `mergeArea` the part of a page that a catalogue merge repeats, `htmlFragment` code for a web page. */
+export type PubShapeType = 'textBox' | 'shape' | 'picture' | 'line' | 'group' | 'table' | 'wordArt' | 'object' | 'formControl' | 'mergeArea' | 'htmlFragment' | 'other';
 export type PubWrap = 'none' | 'square' | 'tight' | 'through' | 'topAndBottom';
 export type PubWrapSide = 'both' | 'left' | 'right' | 'largest';
 export type PubVerticalAlignment = 'top' | 'middle' | 'bottom';
@@ -117,6 +127,7 @@ export class PubShape {
 			if (object === PO.line) return type === ART_TYPE.line || (type >= ART_TYPE.connectorFirst && type <= ART_TYPE.connectorLast) ? 'line' : 'shape';
 			if (object !== PO.shape) return 'other';
 			if (fieldOf(session.fields(this.id), SHAPE.ole)) return 'object';
+			if (isHtmlFragment(found.shape)) return 'htmlFragment';
 			if (getProp(found.shape, PROP.pictureIndex)) return 'picture';
 			return type === ART_TYPE.textBox ? 'textBox' : 'shape';
 		});
@@ -188,7 +199,6 @@ export class PubShape {
 	}
 	set rotationDegrees(value: number) {
 		this.#edit((session, found) => {
-			if (this.type === 'table') refusePub('Publisher does not turn tables');
 			setRotation(session, found, value);
 		});
 	}
@@ -208,7 +218,6 @@ export class PubShape {
 	#flip(axis: 'horizontal' | 'vertical', value: boolean): void {
 		if (typeof value !== 'boolean') refusePub('Flip must be true or false');
 		this.#edit((session, found) => {
-			if (this.type === 'table') refusePub('Publisher does not flip tables');
 			setTurn(session, found, { ...pageTurn(session, found), [axis]: value });
 		});
 	}
@@ -307,9 +316,46 @@ export class PubShape {
 	}
 	/** Add or change a shadow; `null` removes it. */
 	setShadow(change: PubShadowChange | null): void {
+		this.#effect('shadow', (shape) => setShadow(shape, change));
+	}
+	#effect(what: string, change: (shape: ArtNode) => void): void {
 		this.#edit((_session, { shape }) => {
-			this.#styled('shadow');
-			setShadow(shape, change);
+			if (this.type !== 'table') this.#styled(what);
+			change(shape);
+		});
+	}
+	/** Undefined for a shape that does not glow. */
+	get glow(): PubGlow | undefined {
+		return this.#read(({ shape }, session) => readGlow(shape, schemeOf(session)));
+	}
+	/** Add or change a glow; `null` removes it. */
+	setGlow(change: PubGlowChange | null): void {
+		this.#effect('glow', (shape) => setGlow(shape, change));
+	}
+	/** Width in points of the edge that fades out; undefined for a sharp edge. */
+	get softEdgePoints(): number | undefined {
+		return this.#read(({ shape }) => readSoftEdge(shape));
+	}
+	set softEdgePoints(value: number | undefined) {
+		this.#effect('soft edge', (shape) => setSoftEdge(shape, value));
+	}
+	/** Undefined for a shape without a mirror image below it. */
+	get reflection(): PubReflection | undefined {
+		return this.#read(({ shape }) => readReflection(shape));
+	}
+	/** Add or change a reflection; `null` removes it. */
+	setReflection(change: PubReflectionChange | null): void {
+		this.#effect('reflection', (shape) => setReflection(shape, change));
+	}
+	/** Depth, light, bevels and contour; undefined for a flat shape. */
+	get threeD(): Pub3d | undefined {
+		return this.#read(({ shape }, session) => read3d(shape, schemeOf(session)));
+	}
+	/** Make the shape solid or change how it looks; `null` makes it flat. */
+	setThreeD(change: Pub3dChange | null): void {
+		this.#effect('depth', (shape) => {
+			if (this.type === 'table' || this.type === 'textBox') refusePub('Publisher does not give text boxes and tables depth');
+			set3d(shape, change);
 		});
 	}
 	/** Art drawn along the sides instead of a line. */
@@ -344,6 +390,47 @@ export class PubShape {
 	get text(): PubText | undefined {
 		const story = this.#field(SHAPE.story);
 		return story === undefined || this.type === 'table' ? undefined : new PubText(this.#host, story);
+	}
+	/**
+	 * How the text changes its size with the frame: `shrink` when it is too long, or
+	 * `bestFit` to fill the frame. Publisher sets the size when it opens the file;
+	 * `text` has the size of the last time.
+	 */
+	get textFit(): PubTextFit {
+		const story = this.#field(SHAPE.story);
+		return story === undefined || this.type === 'table' ? 'none' : this.#read((_found, session) => readTextFit(session, story));
+	}
+	set textFit(value: PubTextFit) {
+		this.#edit((session) => {
+			const story = this.text?.storyId ?? refusePub('A shape without text cannot fit it');
+			setTextFit(session, story, value);
+		});
+	}
+	/** Whether Publisher may divide words at the end of a line. Linked frames share the setting. */
+	get hyphenation(): boolean {
+		const story = this.#field(SHAPE.story);
+		return story !== undefined && this.#read((_found, session) => readHyphenation(session, story));
+	}
+	set hyphenation(value: boolean) {
+		this.#edit((session) => setHyphenation(session, this.#field(SHAPE.story) ?? refusePub('A shape without text has no hyphenation'), value));
+	}
+	/**
+	 * Work out the height of the text and, with `textFit`, the size that Publisher
+	 * shows. `measure` gives the width and line height of a piece of text, in the
+	 * font that the caller has. Text that runs around other shapes is measured as if
+	 * they were not there. For tables see `PubTable.measureRows()`.
+	 */
+	measureText(measure: PubTextMeasure, options: PubMeasureOptions = {}): PubTextSize {
+		const text = this.text ?? refusePub('The shape has no text to measure');
+		return this.#read((_found, session) => sizeInFrame(session, this.id, text.storyId, text.source, measure, options).size);
+	}
+	/** Like `measureText()`, and store the size, so that other readers show the text as Publisher does. */
+	fitText(measure: PubTextMeasure, options: PubMeasureOptions = {}): PubTextSize {
+		const text = this.text ?? refusePub('The shape has no text to measure');
+		const { source } = text;
+		const { size, resize } = this.#read((_found, session) => sizeInFrame(session, this.id, text.storyId, source, measure, options));
+		if (size.fontSizePoints !== undefined) this.#edit((session) => storeSizes(session, text.storyId, source, size, resize));
+		return size;
 	}
 	/** Every frame the text flows through, in reading order. */
 	get linkedShapeIds(): readonly number[] {
@@ -448,7 +535,7 @@ export class PubShape {
 		this.#edit((session, found) => replacePicture(session, found, data, fileNameOf(options.fileName)));
 	}
 	get pictureFormat(): PubPictureFormat | undefined {
-		return this.#read(({ shape }) => (getProp(shape, PROP.pictureIndex) ? readPictureFormat(shape) : undefined));
+		return this.#read(({ shape }, session) => (getProp(shape, PROP.pictureIndex) ? readPictureFormat(shape, schemeOf(session)) : undefined));
 	}
 	setPictureFormat(change: PubPictureFormatChange): void {
 		this.#edit((_session, { shape }) => {
@@ -469,6 +556,74 @@ export class PubShape {
 	get table(): PubTable | undefined {
 		return this.type === 'table' ? new PubTable(this.#host, this.id) : undefined;
 	}
+	/** Code of an HTML fragment, which is put into a page saved for the web; undefined for every other shape. */
+	get html(): string | undefined {
+		return this.#read(({ shape }) => readHtml(shape));
+	}
+	setHtml(html: string): void {
+		this.#edit((_session, { shape }) => setHtml(shape, html));
+	}
+	/** Column of the merge list that a picture shows; see `page.addMergePicture()`. */
+	get mergeColumn(): string | undefined {
+		return this.#read((_found, session) => {
+			const column = numberOf(session.fields(this.id), SHAPE.mergeColumn);
+			return column ? mergeColumns(session)[column - 1]?.name : undefined;
+		});
+	}
+	/** Let a picture show a picture column of the merge list, or keep what it shows with undefined. */
+	set mergeColumn(name: string | undefined) {
+		this.#edit((session) => {
+			if (this.type !== 'picture') refusePub('Only pictures can show a merge column; use text.insertField() for text');
+			setMergeColumn(session, this.id, name);
+		});
+	}
+	/** What a merge area repeats and how often it fits on the page; undefined for every other shape. */
+	get mergeArea(): PubMergeArea | undefined {
+		return this.#read((found, session) =>
+			isMergeArea(found)
+				? Object.freeze({ items: Object.freeze(areaItems(session, this.id).map((shape) => new PubShape(this.#host, shape.handle))), ...areaRepeat(session, this.id) })
+				: undefined,
+		);
+	}
+	#area(change: (session: PubSession) => void): void {
+		this.#edit((session, found) => {
+			if (!isMergeArea(found)) refusePub('The shape is not a merge area');
+			change(session);
+		});
+	}
+	/** Repeat a shape of the page with this merge area. It must lie inside the area. */
+	addToMergeArea(shape: PubShape): void {
+		this.#area((session) => addToArea(session, this.id, session.shape(shape.id).handle));
+	}
+	/** Take a shape out of this merge area; it stays on the page. */
+	removeFromMergeArea(shape: PubShape): void {
+		this.#area((session) => takeFromArea(session, this.id, shape.id));
+	}
+	/** Remove this merge area; its shapes stay on the page. */
+	removeMergeArea(): readonly PubShape[] {
+		let items: readonly number[] = [];
+		this.#area((session) => (items = removeArea(session, this.id)));
+		return Object.freeze(items.map((id) => new PubShape(this.#host, id)));
+	}
+	/** What Publisher remembers about a group from its Design Gallery; undefined for every other shape. */
+	get designObject(): PubDesignObject | undefined {
+		return this.#read((_found, session) => readDesignObject(session, this.id));
+	}
+	/** Let Publisher take a group for one of its design objects, or with null for a plain group. The shapes stay as they are. */
+	setDesignObject(value: PubDesignObjectChange | null): void {
+		this.#edit((session) => setDesignObject(session, this.id, value));
+	}
+	/** The part of a design that this shape is. */
+	get designPart(): PubDesignPart | undefined {
+		return this.#read((_found, session) => readDesignPart(session, this.id));
+	}
+	setDesignPart(part: { readonly tag: number; readonly instance?: number } | null): void {
+		this.#edit((session) => setDesignPart(session, this.id, part));
+	}
+	/** Name of the set when the group is a web navigation bar. */
+	get navigationBar(): string | undefined {
+		return this.#read((_found, session) => readNavigationBar(session, this.id));
+	}
 	/** Break up a group; its shapes stay on the page. */
 	ungroup(): readonly PubShape[] {
 		return Object.freeze(this.#edit((session) => ungroup(session, this.id)).map((id) => new PubShape(this.#host, id)));
@@ -482,7 +637,7 @@ export class PubShape {
 function boundsOf(session: PubSession, found: ShapeRecord): Rect {
 	const rect = frameOf(session, found);
 	if (!rect) refusePub('The shape has no position');
-	return objectType(session.object(found.handle)) === PO.table ? { ...rect, ...tableSize(session, found.handle) } : rect;
+	return rect;
 }
 const schemeOf = (session: PubSession): string[] => session.scheme.map((color) => color ?? '000000');
 function fileNameOf(value: string | undefined): string {
@@ -491,6 +646,14 @@ function fileNameOf(value: string | undefined): string {
 	return name;
 }
 
+export interface PubMergeArea {
+	/** Shapes that are repeated, back to front. */
+	readonly items: readonly PubShape[];
+	/** Places side by side, up to the right margin guide. */
+	readonly columns: number;
+	/** Places one below the other, up to the bottom margin guide. */
+	readonly rows: number;
+}
 export interface PubPictureOptions extends PubRect {
 	/** Name stored with the picture. */
 	readonly fileName?: string;
@@ -575,6 +738,14 @@ export class PubPage {
 			setFields(session, this.id, (fields) => withField(fields, PAGE.ignoreMaster, value ? { id: PAGE.ignoreMaster, type: FT.true, data: new Uint8Array() } : undefined));
 		});
 	}
+	/** Margins, columns and rows that a master page shows as guides; undefined for a page, which shows those of its master page. */
+	get layoutGuides(): PubLayoutGuides | undefined {
+		return readLayoutGuides(this.#host.view(), this.id);
+	}
+	/** Change the guides of a master page. What is on the pages stays where it is. */
+	setLayoutGuides(change: PubLayoutGuidesChange): void {
+		this.#host.edit((session) => setLayoutGuides(session, this.id, change));
+	}
 	/** Fill behind everything else; undefined when the page has none of its own. */
 	get background(): PubFill | undefined {
 		const session = this.#host.view();
@@ -621,6 +792,17 @@ export class PubPage {
 	addFormControl(type: PubFormControlType, frame: PubRect, change: PubFormControlChange = {}): PubShape {
 		return this.#add((session) => addFormControl(session, this.id, type, emuRect(frame), change));
 	}
+	/** Add HTML code to a publication that is saved as a web page. Publisher puts it into the page as it is. */
+	addHtmlFragment(html: string, frame: PubRect): PubShape {
+		return this.#add((session) => addHtmlFragment(session, this.id, html, emuRect(frame)));
+	}
+	/** Where the data of the form on this page goes. */
+	get formSettings(): PubFormSettings | undefined {
+		return readFormSettings(this.#host.view(), this.id);
+	}
+	setFormSettings(change: PubFormSettingsChange): void {
+		this.#host.edit((session) => setFormSettings(session, this.id, change));
+	}
 	addLine(from: Point, to: Point): PubShape {
 		const point = (value: Point): Point => ({ x: toEmu(value.x), y: toEmu(value.y) });
 		return this.#add((session) => addLine(session, this.id, point(from), point(to)));
@@ -628,6 +810,14 @@ export class PubPage {
 	/** PNG, JPEG, BMP, EMF or WMF file. */
 	addPicture(data: Uint8Array, options: PubPictureOptions): PubShape {
 		return this.#add((session) => addPicture(session, this.id, data, emuRect(options), fileNameOf(options.fileName)));
+	}
+	/** Add a frame that shows a picture column of the merge list. It is empty until the publication is merged. */
+	addMergePicture(column: string, frame: PubRect): PubShape {
+		return this.#add((session) => addMergePicture(session, this.id, column, emuRect(frame)));
+	}
+	/** Mark the part of a page that a catalogue merge repeats; put shapes in it with `addToMergeArea`. */
+	addMergeArea(frame: PubRect): PubShape {
+		return this.#add((session) => addMergeArea(session, this.id, emuRect(frame)));
 	}
 	addTable(options: PubTableOptions): PubShape {
 		const { rows, columns, texts = [] } = options;
@@ -645,10 +835,10 @@ export class PubPage {
 			}),
 		);
 	}
-	/** Put at least two shapes of this page into a group. */
+	/** Put at least two shapes of this page, or of one group on it, into a group. */
 	group(shapes: readonly PubShape[]): PubShape {
 		return this.#add((session) => {
-			if (shapes.some((shape) => objectOwner(session.object(shape.id)) !== this.id)) refusePub('The shapes are not on this page');
+			if (shapes.some((shape) => shape.pageId !== this.id)) refusePub('The shapes are not on this page');
 			return group(session, shapes.map((shape) => shape.id));
 		});
 	}

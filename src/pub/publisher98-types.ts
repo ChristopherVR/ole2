@@ -1,6 +1,7 @@
 /** What a Publisher 98 or 2000 file holds. */
 
 import type { PubFormControl } from './form-controls.js';
+import type { PubLayoutGuides } from './layout-guides.js';
 import type { PubMargins, PubVerticalAlignment } from './model.js';
 import type { PubCharacterFormat, PubColor, PubParagraphFormat } from './text-format.js';
 
@@ -56,6 +57,10 @@ export interface Pub98Shape {
 	readonly verticalAlignment?: PubVerticalAlignment;
 	/** Undefined for a picture in a form that is not known here. */
 	readonly picture?: { readonly format: string; readonly data: Uint8Array };
+	/** Parts of the picture that are cut off, as fractions of its size. */
+	readonly crop?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+	/** How text runs around the shape. The old formats only tell whether it follows the outline of a picture. */
+	readonly wrap: 'none' | 'square' | 'through';
 	/** Things the shape has that are not read: `shadow`, `border art` that is not one repeated picture, `adjusted form`, and `stored drawing` for a form saved as a picture. */
 	readonly notRead: readonly string[];
 	readonly table?: Pub98Table;
@@ -90,6 +95,8 @@ export interface Pub98Page {
 	readonly masterId?: number;
 	/** True when the page does not show its master page. */
 	readonly ignoreMaster: boolean;
+	/** Margins, columns and rows of a master page. */
+	readonly layoutGuides?: PubLayoutGuides;
 	readonly shapes: readonly Pub98Shape[];
 }
 export interface Pub98TextRun {

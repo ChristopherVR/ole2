@@ -7,6 +7,7 @@
 
 import { LINK_KIND, stored } from './edit-text.js';
 import { encodeBlock, FT, joinBytes, longField, numberOf, QUILL, structField, u32, viewOf, wordField, type PubField } from './fields.js';
+import type { OldPalette } from './publisher98-shapes.js';
 import { translate, translateTabs } from './publisher98-text.js';
 import { chunkOf, withChunk, type PubQuill, type QuillRun } from './quill.js';
 import { CP, PP, readStoredStyles, writeStoredStyles } from './text-format.js';
@@ -37,10 +38,10 @@ const DATE = { language: 2, pattern: 3, calendar: 0x1f } as const;
 const fullColor = (index: number): PubField =>
 	structField(CP.fill, [wordField(0, 1, FT.short | QUILL), longField(1, index, LONG), longField(2, 100000, LONG)], FT.struct | QUILL);
 
-function characterFields(fields: readonly PubField[], colors: number[], lost: Set<string>): PubField[] {
+function characterFields(fields: readonly PubField[], colors: number[], palette: OldPalette, lost: Set<string>): PubField[] {
 	const known = fields.filter((field) => CHARACTER.has(field.id) || field.id === 0x2e);
 	if (known.length !== fields.length) lost.add('unknown text formatting');
-	return translate(known, colors)
+	return translate(known, colors, palette)
 		.flatMap((field) => (field.id === CP.color ? [field, fullColor(numberOf(field.fields, 0) ?? 0)] : [field]))
 		.sort((a, b) => a.id - b.id);
 }
@@ -116,14 +117,14 @@ function colorList(colors: readonly number[]): Uint8Array {
 }
 
 /** `current` is the text stream of an empty publication. */
-export function upgradeText(old: PubQuill, current: PubQuill, lost: Set<string>): PubQuill {
+export function upgradeText(old: PubQuill, current: PubQuill, palette: OldPalette, lost: Set<string>): PubQuill {
 	const colors = [...FIRST_COLORS];
-	const characters = old.characters.map((run) => ({ end: run.end, fields: characterFields(run.fields, colors, lost) }));
+	const characters = old.characters.map((run) => ({ end: run.end, fields: characterFields(run.fields, colors, palette, lost) }));
 	const paragraphs = old.paragraphs.map((run) => ({ end: run.end, fields: paragraphFields(run.fields, lost) }));
 	const styles = readStoredStyles(old).map((style) => ({
 		...style,
-		character: characterFields(style.character, colors, lost),
-		ownCharacter: characterFields(style.ownCharacter, colors, lost),
+		character: characterFields(style.character, colors, palette, lost),
+		ownCharacter: characterFields(style.ownCharacter, colors, palette, lost),
 		paragraph: paragraphFields(style.paragraph, lost),
 		ownParagraph: paragraphFields(style.ownParagraph, lost),
 	}));

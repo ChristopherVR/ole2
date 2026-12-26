@@ -6,7 +6,7 @@
  */
 
 import { encodeFields, FT, longField, numberOf, parseFields, QUILL, structField, type PubField } from './fields.js';
-import { translateColor } from './publisher98-shapes.js';
+import { translateColor, type OldPalette } from './publisher98-shapes.js';
 import type { Pub98Paragraph, Pub98Story, Pub98TextRun } from './publisher98-types.js';
 import type { PubQuill, QuillRun } from './quill.js';
 import { characterFormat, CP, effectiveCharacters, effectiveParagraph, paragraphFormat, readTextTables, type PubParagraphFormat, type TextTables } from './text-format.js';
@@ -19,18 +19,22 @@ function grouped(fields: readonly PubField[]): Map<number, PubField[]> {
 	return groups;
 }
 const OLD_COLOR = 0x2e;
+/** Text marks the kinds of colours with other numbers than shapes do: fixed ones, RGB, mixed ones and those of the scheme. */
+const MARKS: Readonly<Record<number, number>> = { 0x80: 0, 0x90: 0x20, 0xc0: 0x80, 0xe0: 0xc0 };
 const TABS = 0x32;
 const TAB_ITEMS = 0x28;
 /** Restate fonts, colours and tabs the way the current format does. */
-export function translate(fields: readonly PubField[], colors: number[]): PubField[] {
+export function translate(fields: readonly PubField[], colors: number[], palette: OldPalette): PubField[] {
 	return fields.flatMap((field): PubField[] => {
 		if (field.id === CP.fonts && field.fields)
 			return [structField(CP.fonts, [...grouped(field.fields)].map(([script, items]) => structField(script, items)), field.type)];
-		return field.id === OLD_COLOR ? translatedColor(field, colors) : [field];
+		return field.id === OLD_COLOR ? translatedColor(field, colors, palette) : [field];
 	});
 }
-function translatedColor(field: PubField, colors: number[]): PubField[] {
-	const color = translateColor(numberOf([field], OLD_COLOR) ?? 0);
+function translatedColor(field: PubField, colors: number[], palette: OldPalette): PubField[] {
+	const value = numberOf([field], OLD_COLOR) ?? 0;
+	const mark = MARKS[value >>> 24];
+	const color = translateColor(mark === undefined ? value : (value & 0xffffff) + mark * 0x1000000, palette);
 	if (color === undefined) return [];
 	const known = colors.indexOf(color);
 	const index = known >= 0 ? known : colors.push(color) - 1;
@@ -46,14 +50,14 @@ export function translateTabs(fields: readonly PubField[]): PubField[] {
 	});
 }
 
-export function readStories(quill: PubQuill, scheme: readonly (string | undefined)[]): Pub98Story[] {
+export function readStories(quill: PubQuill, palette: OldPalette): Pub98Story[] {
 	const colors: number[] = [];
-	const characters: QuillRun[] = quill.characters.map((run) => ({ end: run.end, fields: translate(run.fields, colors) }));
+	const characters: QuillRun[] = quill.characters.map((run) => ({ end: run.end, fields: translate(run.fields, colors, palette) }));
 	const paragraphs: QuillRun[] = quill.paragraphs.map((run) => ({ end: run.end, fields: translateTabs(run.fields) }));
-	const stored = readTextTables(quill, scheme);
+	const stored = readTextTables(quill, palette.scheme);
 	const tables: TextTables = {
 		...stored,
-		styles: stored.styles.map((style) => ({ name: style.name, character: translate(style.character, colors), paragraph: translateTabs(style.paragraph) })),
+		styles: stored.styles.map((style) => ({ name: style.name, character: translate(style.character, colors, palette), paragraph: translateTabs(style.paragraph) })),
 		colors,
 	};
 	const paragraphLook = (fields: readonly PubField[]): Omit<PubParagraphFormat, 'list'> => {
