@@ -186,9 +186,9 @@ export function externalBooks(globals: readonly XlsRec[]): ExternalBookEntry[] {
 	);
 }
 
-function supBook({ path, sheets }: XlsExternalBook): XlsRec[] {
+function supBook({ path, sheets }: XlsExternalBook, open = false): XlsRec[] {
 	const out = new ByteWriter().u16(sheets.length);
-	for (const text of [encodeBookPath(path), ...sheets.map((sheet) => sheet.name)]) {
+	for (const text of [open ? path : encodeBookPath(path), ...sheets.map((sheet) => sheet.name)]) {
 		const wide = needsWide(text);
 		out
 			.u16(text.length)
@@ -203,18 +203,20 @@ const fold = (text: string): string => text.toLowerCase();
 /**
  * The table index of a book and the index of one of its sheets, both added when
  * the workbook has not referred to them yet. A path without a folder also means
- * a known book of that name in any folder.
+ * a known book of that name in any folder. `open` is for a file that is expected to be open
+ * rather than in the folder of this one; its path has no folder.
  */
 export function externalSheet(
 	globals: XlsRec[],
 	path: string,
 	sheet: string,
+	open = false,
 ): { book: number; sheet: number } {
 	if (typeof sheet !== 'string' || !sheet || sheet.length > 31 || /[\u0000-\u001f:\\/?*[\]]/.test(sheet))
 		refuse('invalid-sheet-name');
 	const entry = findBook(globals, path);
 	if (!entry) {
-		const records = supBook({ path, sheets: [{ name: sheet }] });
+		const records = supBook({ path, sheets: [{ name: sheet }] }, open);
 		const count = globals.filter((record) => record.op === SUPBOOK).length;
 		let at = globals.findIndex((record) => record.op === EXTERNSHEET);
 		if (at < 0) at = endOfBooks(globals);

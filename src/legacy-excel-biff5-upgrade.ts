@@ -16,6 +16,8 @@ import { chartGrid, settleChart, sheetGrid } from './legacy-excel-chart-grid.js'
 import type { XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { setComment } from './legacy-excel-comment-edit.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
+import { objectFormula } from './legacy-excel-object-parts.js';
+import { oldMacroTokens, type OldMacros } from './legacy-excel-old-macros.js';
 import { workbookStream } from './legacy-excel-edit-container.js';
 import { unrelatedChange } from './legacy-excel-edit-verify.js';
 import { usedStorages } from './legacy-excel-ole-read.js';
@@ -457,7 +459,7 @@ const HEADERS = new Set([0x0014, 0x0015]);
 const ATTACHED = new Set([STRING, 0x04bc, 0x0221, 0x0236]);
 
 /** Convert the workbook of a compound file. The document properties are kept. */
-export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, options: XlsReadOptions = {}): UpgradedWorkbook {
+export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, options: XlsReadOptions = {}, macros?: OldMacros): UpgradedWorkbook {
 	const stream = workbookStream(input);
 	const conversion = new Conversion(stream.bytes, (name) => readCompoundFileStream(input, ['_SX_DB', name]));
 	const workbook = conversion.run();
@@ -473,7 +475,7 @@ export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, opti
 		!node.path[0]!.startsWith('\u0001') &&
 		!/^_SX_DB$/i.test(node.path[0]!);
 	const editor = new XlsWorkbookEditor(workbook);
-	addLater(editor, model, conversion);
+	addLater(editor, model, conversion, macros);
 	const used = objectStorages(editor);
 	kept.push(...nodes.filter((node) => used.has(node.path[0]!.toUpperCase())));
 	for (const node of nodes.filter(other)) {
@@ -501,15 +503,26 @@ export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, opti
 		{ rootClsid: Uint8Array.from(EXCEL_CLSID) },
 	);
 	const next = readXlsWorkbook(bytes, options);
-	const changed = unrelatedChange(comparable(model, conversion, next), comparable(next, conversion), {
+	const changed = unrelatedChange(comparable(model, conversion, next), comparable(macros?.size ? withoutMacros(next, model) : next, conversion), {
 		cells: (tab, row, col) => conversion.values.has(`${tab},${row},${col}`),
 	});
 	if (changed !== undefined) refuse(`edit-verification-failed: ${changed}`);
 	return { bytes, model: next, lost: [...conversion.lost] };
 }
 
+/** What macros of drawings add comes after what there was: names, and other workbooks with their sheets and names. */
+function withoutMacros(next: XlsWorkbook, model: XlsWorkbook): XlsWorkbook {
+	const books = (model.externalBooks ?? []).map(({ sheets, names }, i) => {
+		const book = next.externalBooks?.[i];
+		const { names: all, ...rest } = book ?? { path: '', sheets: [] };
+		return { ...rest, sheets: rest.sheets.slice(0, sheets.length), ...(names ? { names: all?.slice(0, names.length) ?? [] } : {}) };
+	});
+	const { externalBooks: _, ...rest } = next;
+	return { ...rest, names: next.names.slice(0, model.names.length), ...(model.externalBooks ? { externalBooks: books } : {}) };
+}
+
 /** Charts, objects, arrows of filters and pivot tables, which need the finished cells. */
-function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Conversion): void {
+function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Conversion, macros?: OldMacros): void {
 	const { globals, bounds } = editor.stream;
 	const values: ChartValues = (tab, { firstRow, lastRow, firstCol, lastCol }) => {
 		const width = lastCol - firstCol + 1;
@@ -556,6 +569,12 @@ function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Con
 			continue;
 		}
 		if (later.objects.length) {
+			for (const { object } of later.objects) {
+				const text = macros?.get(tab)?.get(object.id);
+				const macro = text === undefined ? undefined : attempt(() => oldMacroTokens(editor, text));
+				if (macro) object.parts = new ByteWriter().u16(0x04).bytes(objectFormula(macro));
+				else if (text !== undefined) conversion.lost.add('macros assigned to drawings');
+			}
 			const { records } = editor.sheet(tab);
 			place(new Biff5Drawing(editor, records, sheetGrid(globals, records), (own, object, group) => chart(own, undefined, object, group)), later.objects);
 		}

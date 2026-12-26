@@ -233,10 +233,10 @@ export function drawing(version: Version, id: number, type: number, row: number,
 	const pad = (bytes: readonly number[]): number[] => [...bytes, ...new Array<number>(bytes.length & 1).fill(0)];
 	const look = [...[9, 13, 1, 0], ...[12, 0, 1, 0], ...u16(0)];
 	const runs = text === undefined ? [] : [...u16(0, 0, 0, 0), ...u16(bold, 1, 0, 0), ...u16(text.length, 0, 0, 0)];
-	const common = [...u16(id, 0, type, id, 0x6011), ...u16(col, 0, row, 0, col + 2, 0, row + 3, 0), ...u16(macro.length, 0)];
+	const common = [...u16(id, 0, type, id, 0x6011), ...u16(col, 0, row, 0, col + 2, 0, row + 3, 0), ...u16(macro.length, 0xff)];
 	const body = text === undefined ? (type === 1 ? [12, 0, 1, 0, 0, 0, 0, 0] : look)
 		: [...look, ...u16(text.length, 0, runs.length, 0, 0, 0x0212, 0), 0, 0, 0, 0, 0, 0, 0, 0];
-	return rec(0x5d, common, body, version === 3 ? pad(macro) : macro, text === undefined ? [] : [...pad(ascii(text)), ...runs]);
+	return rec(0x5d, common, body, pad(macro), text === undefined ? [] : [...pad(ascii(text)), ...runs]);
 }
 
 /** An Excel 4 workbook with a sheet, a macro sheet, a chart and references between them. */
@@ -267,8 +267,12 @@ export function oldWorkbookOfAll(): number[] {
 
 /** An Excel 4 workbook: global records and named sheets, each with a kind and its records. */
 export function oldWorkbook(sheets: readonly { name: string; stream: readonly number[] }[], globals: readonly number[] = []): number[] {
+	const about = [...rec(0x42, u16(0x04e4)), ...globals];
+	const list = sheets.flatMap(({ name }) => rec(0x85, text8(name)));
 	return [
-		...bof(4, 0x100), ...rec(0x42, u16(0x04e4)), ...globals,
+		...bof(4, 0x100), ...about,
+		// The place of the first sheet, and the names, without which Excel 16 finds none.
+		...rec(0x8e, u16(bof(4).length + about.length + 8 + list.length, 0)), ...list,
 		...sheets.flatMap(({ name, stream }) => [...rec(0x8f, u16(stream.length & 0xffff, stream.length >>> 16), text8(name)), ...stream]),
 		...EOF,
 	];

@@ -4,7 +4,6 @@
  *
  * @module legacy-excel-old-objects
  */
-import type { OldVersion } from './legacy-excel-old-records.js';
 import { ByteWriter } from './legacy-excel-stream-model.js';
 
 /** Bytes of a drawing between the common fields and the macro, by type. */
@@ -26,9 +25,8 @@ const RUN = 8;
 /** An `OBJ` record of Excel 5.0, or undefined for a drawing that is damaged or unknown. */
 export function convertOldObject(
 	data: Uint8Array,
-	version: OldVersion,
 	font: (index: number) => number,
-): { data: Uint8Array; macroLost: boolean } | undefined {
+): { data: Uint8Array; macro?: Uint8Array } | undefined {
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 	if (data.length < COMMON) return undefined;
 	const type = view.getUint16(4, true);
@@ -36,9 +34,9 @@ export function convertOldObject(
 	if (size === undefined || data.length < COMMON + size) return undefined;
 	const macro = view.getUint16(26, true);
 	const body = data.subarray(COMMON, COMMON + size);
-	// The size of a macro does not count the byte that makes it even, which only Excel 3 writes.
-	let at = COMMON + size + macro;
-	if (version === 3) at += at & 1;
+	// The size of a macro does not count the byte that makes it even.
+	const from = COMMON + size;
+	let at = from + macro + (macro & 1);
 	const out = new ByteWriter().bytes(data.subarray(0, 26)).u32(0).u32(0).bytes(body);
 	if (type === 8) out.u32(0);
 	if (type === 6 || type === 7) {
@@ -53,5 +51,7 @@ export function convertOldObject(
 		for (let i = 0; i < runs; i += RUN)
 			out.u16(view.getUint16(at + i, true)).u16(font(view.getUint16(at + i + 2, true))).u32(0);
 	}
-	return { data: out.done(), macroLost: macro > 0 };
+	// A text with its length before it.
+	const text = data.subarray(from + 1, from + macro);
+	return { data: out.done(), ...(macro ? { macro: text.length === data[from] ? text : new Uint8Array() } : {}) };
 }

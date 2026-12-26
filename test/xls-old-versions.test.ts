@@ -217,11 +217,38 @@ describe('Excel 4 workbooks', () => {
 	});
 });
 
-it('keeps buttons and names of macros that it cannot keep', () => {
-	const macro = tokens(3).name(1);
-	const document = parseXls(bytes(oldSheet(3, { end: drawing(3, 1, 7, 10, 0, 'Push', 2, macro) })));
-	expect(document.upgradeToBiff8()).toEqual(['macros assigned to drawings']);
-	expect(document.workbook.sheets[0]!.controls).toMatchObject([{ kind: 'button', text: { text: 'Push' } }]);
+describe('macros of drawings', () => {
+	const file = (version: 3 | 4, ...macros: string[]) =>
+		parseXls(bytes(oldSheet(version, { content: [], end: macros.flatMap((macro, i) => drawing(version, i + 1, 7, 10 + i * 4, 0, 'Push', 2, text8(macro))) })));
+	const macros = (document: ReturnType<typeof parseXls>) => parseXls(document.serialize()).workbook.sheets[0]!.controls.map(({ macro }) => macro);
+
+	it.each([3, 4] as const)('are names and cells of macro sheets in Excel %i', (version) => {
+		const document = file(version, 'TOOLS.XLM!Go', 'TOOLS.XLM!go', 'Local', "'C:\\DIR\\MY TOOLS.XLM'!Go", 'TOOLS.XLM!R3C1', '[BOOK.XLW]Sheet!Go', 'TOOLS.XLM!R3C1:R4C2');
+		expect(document.upgradeToBiff8()).toEqual([]);
+		expect(macros(document)).toEqual([
+			'TOOLS.XLM!Go', 'TOOLS.XLM!Go', 'Local', "'MY TOOLS.XLM'!Go", "'[TOOLS.XLM]TOOLS'!$A$3", "'[BOOK.XLW]Sheet'!Go", "'[TOOLS.XLM]TOOLS'!$A$3:$B$4",
+		]);
+		expect(document.workbook.externalBooks?.map(({ path, names }) => [path, names?.map(({ name, sheet }) => [name, sheet])])).toEqual([
+			['TOOLS.XLM', [['Go', undefined]]], ['C:\\DIR\\MY TOOLS.XLM', [['Go', undefined]]], ['BOOK.XLW', [['Go', 'Sheet']]],
+		]);
+	});
+
+	it('can belong to a group', () => {
+		const common = [...u16(1, 0, 0, 1, 0x6011), ...u16(0, 0, 10, 0, 2, 0, 13, 0), ...u16(8, 0xff)];
+		const group = rec(0x5d, common, u16(0, 0, 2), new Array<number>(16).fill(0), text8('X.XLM!G'));
+		const document = parseXls(bytes(oldSheet(3, { content: [], end: [...group, ...drawing(3, 2, 7, 10, 0, 'Push', 2)] })));
+		expect(document.upgradeToBiff8()).toEqual([]);
+		const [found] = streamRecords(document.serialize()).filter(({ op }) => op === 0x5d);
+		// After the parts of every object and of a group comes the macro: a name of another file.
+		expect([...found!.data.subarray(22, 46)]).toEqual([...u16(6, 2, 0), ...u16(4, 14, 7), 0, 0, 0, 0, 0x39, ...u16(0, 1, 0), 0]);
+	});
+
+	it('are lost where Excel 16 loses them', () => {
+		const document = file(4, 'TOOLS.XLM!$A$3', 'C:\\DIR\\X.XLM!Go', 'MY TOOLS.XLM!Go', '!Go', 'R3C1', 'A.XLM!R0C1', '');
+		expect(document.upgradeToBiff8()).toEqual(['macros assigned to drawings']);
+		expect(macros(document)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
+		expect(parseXls(document.serialize()).workbook.sheets[0]!.controls[0]).toMatchObject({ kind: 'button', text: { text: 'Push' } });
+	});
 });
 
 it.each(VERSIONS)('keeps the consolidation settings of Excel %i', (version) => {

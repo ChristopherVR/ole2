@@ -7,6 +7,8 @@
  */
 import { convertOldChart, type OldChartContext } from './legacy-excel-old-charts.js';
 import { convertOldFormula, type OldFormula, type OldLink, type OldName, type OldScope } from './legacy-excel-old-formulas.js';
+import { biff5TextDecoder } from './legacy-excel-biff5-records.js';
+import type { OldMacros } from './legacy-excel-old-macros.js';
 import { convertOldObject } from './legacy-excel-old-objects.js';
 import { OLD_KIND, readOldFile, type OldFile, type OldPart, type OldRecord, type OldVersion } from './legacy-excel-old-records.js';
 import { OldStyles, type OldStyleMap } from './legacy-excel-old-styles.js';
@@ -22,6 +24,8 @@ export interface ConvertedWorkbook {
 	lost: string[];
 	/** There are only charts, and none could be converted. */
 	empty: boolean;
+	/** Excel 5.0 has them as formulas, which need the finished workbook. */
+	macros: OldMacros;
 }
 
 const MAX_ROW = 16383;
@@ -84,6 +88,8 @@ interface Row {
 class Conversion {
 	readonly #lost = new Set<string>();
 	#filled = false;
+	readonly #macros = new Map<number, Map<number, string>>();
+	readonly #decoder: TextDecoder;
 	#out = new ByteWriter();
 	readonly #styles: OldStyles;
 	readonly #version: OldVersion;
@@ -98,6 +104,7 @@ class Conversion {
 		if (parts.some(({ records }) => records.some(({ op }) => op === 0x002f)))
 			throw new XlsReadError('encrypted', 'The workbook is password protected (encrypted).');
 		this.#styles = new OldStyles(file.version, this.#codePage());
+		this.#decoder = biff5TextDecoder(this.#codePage());
 	}
 
 	#codePage(): number {
@@ -165,6 +172,7 @@ class Conversion {
 			stream: out.done(),
 			lost: [...this.#lost],
 			empty: !this.#filled,
+			macros: this.#macros,
 		};
 	}
 
@@ -591,7 +599,7 @@ class Conversion {
 			const own = charts.get(record);
 			const isChart = own !== undefined || u16(data, 4) === 5;
 			const chart = own && this.#chart(own, tab, this.#styles.add(own, records));
-			const object = isChart && !chart ? undefined : convertOldObject(data, this.#version, styles.font);
+			const object = isChart && !chart ? undefined : convertOldObject(data, styles.font);
 			kept = object !== undefined;
 			if (!object) this.#lost.add(isChart ? 'charts' : 'drawings');
 			else {
@@ -601,7 +609,10 @@ class Conversion {
 					this.#chartRecords(chart, own!);
 					this.#record(0x000a, new Uint8Array());
 				}
-				if (object.macroLost) this.#lost.add('macros assigned to drawings');
+				if (object.macro) {
+					const macros = this.#macros.get(tab) ?? new Map<number, string>();
+					this.#macros.set(tab, macros.set(u16(data, 6), this.#decoder.decode(object.macro)));
+				}
 			}
 		}
 	}

@@ -553,6 +553,7 @@ export class Biff5Drawing {
 			count++;
 			last = shape;
 			const bounds = this.#bounds(group.object);
+			if (group.object.macroLost) this.lost.add('macros assigned to objects');
 			const lead = this.#lead(group.object, shape, child && bounds, bounds);
 			hosts.set(lead.children!.at(-1)!, [
 				objectRecord(group.object, new ByteWriter().u16(6).u16(2).u16(0).bytes(group.object.parts?.done() ?? new Uint8Array())),
@@ -622,7 +623,7 @@ export class Biff5Drawing {
 		const control = CONTROLS.has(type);
 		if (item.chart && !this.chart) refuse('object-not-convertible');
 		const kind = control ? HOST_CONTROL : (SHAPES[type] ?? refuse('object-not-convertible'));
-		if (object.macroLost) this.lost.add('macros assigned to objects');
+		if (object.macroLost ) this.lost.add('macros assigned to objects');
 		const properties = new Map<number, number | Uint8Array>();
 		properties.set(0x007f, type === TYPE.picture ? 0x00800080 : 0x01000100);
 		if (text) properties.set(0x0080, shape).set(0x0085, 1).set(0x008b, 2);
