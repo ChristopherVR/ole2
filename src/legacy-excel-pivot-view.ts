@@ -137,6 +137,7 @@ export function isBare(view: PivotView, axis: readonly number[], { type, path }:
 	if (type === BLANK_LINE) return true;
 	if (type || path.length >= axis.length || axis !== view.rows) return false;
 	const index = axis[path.length - 1]!;
+	if (index === VALUES) return true;
 	const field = view.fields[index];
 	if (!field || !(field.flags & FIELD_BITS.outline)) return false;
 	// The values of a collapsed item stand below it when the list of values lies further in.
@@ -162,12 +163,15 @@ export function grandCaption({ rest }: PivotView): string {
  * What stands for empty results: nothing, or a zero where the table has a text of its own for them.
  * A table that shows them as they are has errors for averages of nothing.
  */
-export function emptyResults({ extra }: PivotView): { zero: boolean; errors: boolean } {
+export function emptyResults({ extra }: PivotView): { zero: boolean; errors: boolean; text?: string } {
 	const view = viewOf(extra);
 	const bits = extra.length >= 18 ? view.getUint16(16, true) : 0x40;
 	const own = extra.length >= 6 ? view.getUint16(4, true) : 0xffff;
+	const length = extra.length >= 24 ? view.getUint16(2, true) : 0xffff;
+	const string = new ByteReader(extra, 24);
+	const text = length && length !== 0xffff ? string.chars(length, (string.u8() & 1) !== 0) : undefined;
 	const hidden = (bits & 0x40) !== 0;
-	return { zero: !hidden || (own !== 0xffff && own > 0), errors: !hidden };
+	return { zero: !hidden || (own !== 0xffff && own > 0), errors: !hidden, ...(bits & 0x20 && text !== undefined ? { text } : {}) };
 }
 
 /** Rows and columns of the page fields above the table, and the place of each one. */

@@ -52,6 +52,8 @@ const MAX_CELLS = 1_000_000;
 const MAX_LINES = 65536;
 /** Subtotal bit to summary function: sum, count, average, max, min, product, numbers, deviations, variances. */
 const SUBTOTAL_NAMES = ['', 'Sum', 'Count', 'Average', 'Max', 'Min', 'Product', 'Count', 'StdDev', 'StdDevp', 'Var', 'Varp'];
+/** Averages, deviations and variances, which are an error without values. */
+const FAILING = [2, 7, 8, 9, 10];
 /** Lists that sort by position, not by text. */
 const LISTS = [
 	'sun mon tue wed thu fri sat',
@@ -383,17 +385,34 @@ export class PivotLayout {
 		this.#index(index);
 	}
 
+	readonly #known = new Map<string, Set<string>>();
+	/** Whether the cache has a record for the items of a path, hidden ones included. */
+	#exists(axis: readonly number[], path: readonly number[]): boolean {
+		const placed = path.flatMap((at, i) => (axis[i] === VALUES ? [] : [[axis[i]!, at] as const]));
+		const key = placed.map(([field]) => field).join();
+		let known = this.#known.get(key);
+		if (!known) {
+			known = new Set(this.#cache.records.map((record) => placed.map(([field]) => this.#position(record, field)).join()));
+			this.#known.set(key, known);
+		}
+		return known.has(placed.map(([, at]) => at).join());
+	}
+
 	/** Items of a field in the order that the lines of one group have them. */
 	#ordered(field: number, items: number[], groups: ReadonlyMap<number, readonly Record[]>): number[] {
 		const { flags, sortBy } = this.#view.fields[field]!;
 		if (!(flags & FIELD_BITS.autoSort) || sortBy < 0) return items;
+		const up = (flags & FIELD_BITS.ascending) !== 0;
+		// Errors go last in both directions, and nothing is less than any number.
+		const last = up ? Infinity : -Infinity;
 		const totals = new Map(
 			items.map((at) => {
-				const total = this.#summary(groups.get(at) ?? [], sortBy);
-				return [at, typeof total === 'number' ? round15(total) : -Infinity];
+				const group = groups.get(at);
+				const total = this.#summary(group ?? [], sortBy);
+				return [at, typeof total === 'number' ? round15(total) : total ? last : -Infinity];
 			}),
 		);
-		quickSort(items, (at) => totals.get(at)!, (flags & FIELD_BITS.ascending) !== 0);
+		quickSort(items, (at) => totals.get(at)!, up);
 		return items;
 	}
 
@@ -415,6 +434,10 @@ export class PivotLayout {
 		const onRows = axis === this.#view.rows;
 		const lines: PivotLine[] = [];
 		const add = (line: PivotLine): void => {
+			const last = lines.at(-1);
+			// No line between groups that end and start with the same inner item.
+			const level = last?.type === BLANK_LINE ? last.path.length - 1 : 0;
+			if (level && !line.type && line.path.length > level && line.path[level] === last!.path[level]) lines.pop();
 			if (lines.push(line) > MAX_LINES) refuse('pivot-table-too-large');
 		};
 		/** One line, or one for every value when the list of values lies inside. */
@@ -424,28 +447,29 @@ export class PivotLayout {
 		};
 		/** Totals of the innermost items over everything outside of them. */
 		const blocks = (): void => {
-			// With the list of values on the same axis Excel leaves them out.
+			// With the values on the same axis, or a collapsed item outside, Excel leaves them out.
 			if (real.length < 2 || list >= 0) return;
+			if (real.slice(0, -1).some((field) => fields[field]!.items!.some((item) => item.collapsed && !item.hidden))) return;
 			const level = axis.indexOf(real.at(-1)!);
 			const { items, subtotals } = fields[axis[level]!]!;
 			if (subtotals < 2) return;
-			const present = new Set(this.#records.map((record) => this.#position(record, axis[level]!)));
 			const outer = axis.slice(0, level).map(() => -1);
-			items!.forEach((_, at) => {
-				if (!present.has(at)) return;
+			items!.forEach(({ hidden }, at) => {
+				if (hidden) return;
 				for (let bit = 0; bit < 12; bit++) {
 					if (!(subtotals & (1 << bit))) continue;
 					add({ type: bit + 1, path: [...outer, at], value: 0, block: true });
 				}
 			});
 		};
-		const walk = (level: number, records: readonly Record[], path: number[], value: number): void => {
+		const walk = (level: number, records: readonly Record[], path: number[], index: number): void => {
 			const field = axis[level]!;
 			const last = level === axis.length - 1;
 			if (field === VALUES) {
 				values.forEach((_, i) => {
-					if (last) add({ type: 0, path: [...path, i], value: i });
-					else walk(level + 1, records, [...path, i], i);
+					// In outline form each value has a line of its own above its items.
+					if (last || (onRows && this.#newer?.outlineData)) add({ type: 0, path: [...path, i], value: i });
+					if (!last) walk(level + 1, records, [...path, i], i);
 				});
 				return;
 			}
@@ -466,6 +490,8 @@ export class PivotLayout {
 			this.#ordered(field, present, groups).forEach((at) => {
 				const item = items![at]!;
 				const group = groups.get(at);
+				// Items without data in the source belong to no value.
+				const value = group || !index || lines.at(-1)?.path[list] !== path[list] || this.#exists(axis, [...path, at]) ? index : 0;
 				const next = [...path, at];
 				if (last) add({ type: 0, path: next, value });
 				else if (item.collapsed && inner) {
@@ -519,7 +545,9 @@ export class PivotLayout {
 	}
 
 	#newerCells(newer: NewerView): PivotCell[] {
-		const { zero, errors } = emptyResults(this.#view);
+		const { zero, errors, text } = emptyResults(this.#view);
+		const shown = (value: XlsCellValue): XlsCellValue =>
+			text !== undefined && typeof value === 'object' && value && 'error' in value ? text : value;
 		const edge = { left: 'none', top: 'none', right: false, bottom: false, button: false } as const;
 		return newerCells(this.#view, newer, {
 			caption: (field) => this.#caption(field),
@@ -527,11 +555,9 @@ export class PivotLayout {
 			total: (axis, line) => this.#totalLabel(axis, line),
 			cell: (row, column, value) => {
 				const result = this.#cell(row, column, value);
-				if (result !== null || !zero) return result;
+				if (result !== null || !zero) return shown(result);
 				const { fn, show } = this.#view.values[value]!;
-				const empty = errors && !show && ![0, 1, 3, 4, 5, 6].includes(fn);
-				const records = empty ? this.#group([...this.#filter(this.#view.rows, row), ...this.#filter(this.#view.columns, column)]) : [];
-				return records.length ? { error: '#DIV/0!' } : 0;
+				return errors && !show && FAILING.includes(fn) ? shown({ error: '#DIV/0!' }) : 0;
 			},
 		}).map((cell) => ({ ...edge, ...cell }));
 	}

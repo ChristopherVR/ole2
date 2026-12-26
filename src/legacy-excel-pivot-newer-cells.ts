@@ -46,14 +46,17 @@ export function newerHead(view: PivotView, newer: NewerView): { heads: number; l
 	const { rows, columns } = view;
 	const real = columns.some((field) => field !== VALUES);
 	const at = labelColumns(view, newer);
-	const labels = rows.length ? at.at(-1)! + 1 : real ? 1 : 0;
+	const single = view.values.length === 1;
+	const labels = rows.length ? at.at(-1)! + 1 : newer.classicGrid || (real && single) ? 1 : 0;
 	if (real) {
 		// The first line has the name of the only value and the captions of the columns.
-		const line = newer.headers || newer.classicGrid || (view.values.length === 1 && rows.length > 0) ? 1 : 0;
+		const line = newer.headers || newer.classicGrid || (single && rows.length > 0) ? 1 : 0;
 		return { heads: columns.length + line, labels, firstHead: line };
 	}
 	// Excel 2007 has a line for the caption of the list of values.
-	const tall = newer.classicGrid || (columns.length > 0 && newer.version < 4);
+	const tall = newer.classicGrid || (columns.length > 0 && newer.version < 4 && newer.headers);
+	// Captions of the rows alone would stand in the only line.
+	if (!columns.length && !single && !newer.headers && !tall) return { heads: 0, labels, firstHead: 0 };
 	return { heads: tall ? 2 : 1, labels, firstHead: columns.length ? (tall ? 1 : 0) : tall ? 2 : 1 };
 }
 
@@ -79,7 +82,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 		if (newer.headers) {
 			let c = firstDataCol;
 			columns.forEach((field, level) => {
-				if (level && isCompact(view, newer, columns[level - 1]!)) return;
+				if (level && newer.compact) return;
 				add(row, c++, newer.compact && !level ? newer.columnCaption : texts.caption(field), button);
 			});
 		}
@@ -145,7 +148,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 				const { value, date } = texts.label(rows[level]!, path[level]!);
 				add(r, col + at[level]!, value, { ...format(rows[level], date), ...left(level) });
 			}
-		if (!rows.length && real) add(r, col, newer.classicGrid ? 'Total' : (single ?? null));
+		if (!rows.length && firstDataCol > col) add(r, col, newer.classicGrid ? 'Total' : (single ?? null));
 		const bare = isBare(view, rows, line);
 		columnLines.forEach((column, c) => {
 			const index = type === BLANK_LINE && rows.includes(VALUES) ? 0 : rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
@@ -165,7 +168,7 @@ function runs(lines: readonly PivotLine[], level: number): [number, number][] {
 		start = -1;
 	};
 	lines.forEach(({ type, path }, i) => {
-		const same = start >= 0 && !type && path.length > level && path.slice(0, level + 1).every((item, k) => item === lines[start]!.path[k]);
+		const same = start >= 0 && path.length > (type ? level + 1 : level) && path.slice(0, level + 1).every((item, k) => item === lines[start]!.path[k]);
 		if (same) return;
 		end(i);
 		if (!type && path.length > level) start = i;
@@ -183,13 +186,19 @@ function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCel
 	const top = firstData - columns.length;
 	const at = labelColumns(view, newer);
 	const plain = (c: number): boolean => rows.every((field, level) => at[level] !== c || !isCompact(view, newer, field)) && at.filter((item) => item === c).length === 1;
+	const results = cells.filter((cell) => cell.row >= firstData && cell.col >= firstDataCol);
+	const outline = rows.some((field) => field !== VALUES && (view.fields[field]!.flags & FIELD_BITS.outline) !== 0);
 	for (let r = row; r <= lastRow; r++)
 		for (let c = col; c <= (r < firstData ? lastCol : firstDataCol - 1); c++) {
-			const cell = known.get(`${r},${c}`) ?? { row: r, col: c, value: null, look: {} };
-			const item = r < firstData ? c >= firstDataCol && r >= Math.max(top, row + 1) : rows.length > 0;
-			if (r >= firstData && rows.length && !plain(c - col)) {
-				if (known.has(`${r},${c}`)) out.push(cell);
-			} else out.push({ ...cell, look: { ...cell.look, align: 'center', middle: item && cell.value !== null } });
+			const own = known.get(`${r},${c}`);
+			const cell = own ?? { row: r, col: c, value: null, look: {} };
+			const label = r >= firstData;
+			if (label && rows.length && (cell.look.align || (labels === 1 && !plain(0)))) {
+				if (own) out.push(own);
+				continue;
+			}
+			const item = label ? rows.length > 0 && !outline : c >= firstDataCol && r >= Math.max(top, row + 1);
+			out.push({ ...cell, look: { ...cell.look, align: 'center', middle: item && cell.value !== null } });
 		}
 	const byPlace = new Map(out.map((cell) => [`${cell.row},${cell.col}`, cell]));
 	const merge = (r: number, c: number, r2: number, c2: number): void => {
@@ -203,6 +212,7 @@ function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCel
 		const level = Math.max(1, path.length) - 1;
 		if (type) merge(top + level, firstDataCol + i, firstData - 1, firstDataCol + i);
 	});
+	if (outline) return [...out, ...results];
 	rows.forEach((_, level) => {
 		if (!plain(at[level]!)) return;
 		for (const [from, to] of runs(rowLines, level)) merge(firstData + from, col + at[level]!, firstData + to, col + at[level]!);
@@ -211,5 +221,5 @@ function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCel
 		const level = Math.max(1, path.length) - 1;
 		if (type && rows.length && plain(at[level]!)) merge(firstData + i, col + at[level]!, firstData + i, col + labels - 1);
 	});
-	return [...out, ...cells.filter((cell) => cell.row >= firstData && cell.col >= firstDataCol)];
+	return [...out, ...results];
 }
