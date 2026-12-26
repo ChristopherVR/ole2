@@ -17,7 +17,7 @@ import { buildCompoundFile, listCompoundFile } from '../ole2-tree-write.js';
 import { PptEditRefusal } from '../ppt/edit/text-body.js';
 import { replaceStoryText } from './edit-text.js';
 import { fieldOf, FT, parseFields, PubFormatError, textOf, viewOf } from './fields.js';
-import { EMU, handles, need, Reader, readItems, readScheme, round, T } from './publisher98-shapes.js';
+import { EMU, handles, need, Reader, readItems, readPalette, round, T } from './publisher98-shapes.js';
 import { readStories } from './publisher98-text.js';
 import type { Pub98Page, Pub98Publication, Pub98Story } from './publisher98-types.js';
 import { encodeQuill, parseQuill, withChunk } from './quill.js';
@@ -27,7 +27,7 @@ export { PubFormatError } from './fields.js';
 export type * from './publisher98-types.js';
 
 const NOT_READ = Object.freeze([
-	'lists', 'text wrapping', 'cropping of pictures', 'shadows', 'some adjusted forms', 'margin guides', 'fields other than links',
+	'lists', 'fields other than links',
 ]);
 const TEXT_PATH = ['Quill', 'QuillSub', 'CONTENTS'] as const;
 const LAYOUT = 'MCLD';
@@ -57,9 +57,9 @@ export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined
 	need(document, 0x1c);
 	const size = { width: document.view.getUint32(0x14, true) / EMU, height: document.view.getUint32(0x18, true) / EMU };
 	if (!size.width || !size.height) throw new PubFormatError('Publisher page size is missing');
-	const scheme = readScheme(items);
+	const palette = readPalette(items);
 	const quill = parseQuill(text);
-	const reader = new Reader(items, scheme, version.shift, quill, size);
+	const reader = new Reader(items, palette, version.shift, quill, size);
 	const listed = handles(document).map((id) => reader.item(id));
 	if (listed.some((page) => page.type !== T.page)) throw new PubFormatError('Invalid Publisher page list');
 	const names = new Map<number, string>();
@@ -80,14 +80,15 @@ export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined
 		const master = kind === 'page' && masters.length <= 2 ? masters[turn] : undefined;
 		need(page, IGNORE_MASTER + 2);
 		const ignoreMaster = kind === 'page' && page.view.getUint16(IGNORE_MASTER, true) !== 0;
-		return Object.freeze({ id: page.id, kind, ignoreMaster, ...(name ? { name } : {}), ...(master ? { masterId: master } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id, middle))) });
+		const layoutGuides = kind === 'master' ? reader.guides(page.id) : undefined;
+		return Object.freeze({ id: page.id, kind, ignoreMaster, ...(layoutGuides ? { layoutGuides } : {}), ...(name ? { name } : {}), ...(master ? { masterId: master } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id, middle))) });
 	});
 	return Object.freeze({
 		version: version.name,
 		pageSize: Object.freeze({ width: round(size.width), height: round(size.height) }),
-		colorScheme: Object.freeze(scheme),
+		colorScheme: Object.freeze(palette.scheme),
 		pages: Object.freeze(pages),
-		stories: Object.freeze(readStories(quill, scheme)),
+		stories: Object.freeze(readStories(quill, palette)),
 		notRead: NOT_READ,
 	});
 }

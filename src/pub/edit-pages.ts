@@ -14,6 +14,7 @@ import { deleteShape, drawingSheet, dropUnusedPictures, entryOf, nextHandle, own
 import { ART, BACKGROUND_DRAWING, clientRecord, type ArtNode } from './escher.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, textOf, u16, u32, withField, wordField, type PubField } from './fields.js';
 import { withoutLayout } from './layout.js';
+import { guidePlaces, GUIDES } from './layout-guides.js';
 import { refusePub } from './refusal.js';
 import { DOC, PAGE, PAGE_ROLE, type PageRecord, type PubSession } from './session.js';
 import { SHAPE } from './shape-fields.js';
@@ -205,8 +206,6 @@ export function linkMaster(session: PubSession, page: number, master: number): v
 
 /** Smallest and largest side of a page Publisher sets up: 0.1 and 240 inches. */
 export const SIDE = { least: 91440, most: 240 * 914400 } as const;
-/** Fields of the layout guides of a master page. */
-const GUIDES = { list: 2, page: 3, columnGap: 4, rowGap: 5, columns: 6, position: 1 } as const;
 /** The middle of the area a page lies in, in the two coordinate systems of a page. */
 export const MIDDLES = [
 	{ field: PAGE.centre, value: 22860000 },
@@ -253,11 +252,8 @@ function movedGuides(fields: readonly PubField[], wider: number, higher: number,
 	const spaced = (guides: readonly PubField[], by: number, half: number): PubField[] => {
 		const first = numberOf(guides[0]?.fields, GUIDES.position) ?? 0;
 		const last = (numberOf(guides.at(-1)?.fields, GUIDES.position) ?? 0) + by;
-		const step = (last - first + 2 * half) / (guides.length - 1);
-		return guides.map((guide, i) => {
-			const at = i === 0 ? first : i === guides.length - 1 ? last : first + i * step - half;
-			return { ...guide, fields: withField(guide.fields ?? [], GUIDES.position, longField(GUIDES.position, Math.round(at))) };
-		});
+		const places = guidePlaces(first, last, guides.length - 1, half);
+		return guides.map((guide, i) => ({ ...guide, fields: withField(guide.fields ?? [], GUIDES.position, longField(GUIDES.position, places[i]!)) }));
 	};
 	const moved = [
 		...spaced(items.slice(0, columns), wider, numberOf(fields, GUIDES.columnGap) ?? 0),

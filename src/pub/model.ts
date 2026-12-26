@@ -29,6 +29,7 @@ import { readShadow, setShadow, type PubShadow, type PubShadowChange } from './s
 import { linkFrames, unlinkFrames } from './edit-frames.js';
 import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
 import { withoutLayout } from './layout.js';
+import { readLayoutGuides, setLayoutGuides, type PubLayoutGuides, type PubLayoutGuidesChange } from './layout-guides.js';
 import { PubText, type PubHost } from './text-model.js';
 import { tableSize } from './edit-table.js';
 import { PubTable } from './table-model.js';
@@ -614,6 +615,14 @@ export class PubPage {
 			session.publicationPage(this.id);
 			setFields(session, this.id, (fields) => withField(fields, PAGE.ignoreMaster, value ? { id: PAGE.ignoreMaster, type: FT.true, data: new Uint8Array() } : undefined));
 		});
+	}
+	/** Margins, columns and rows that a master page shows as guides; undefined for a page, which shows those of its master page. */
+	get layoutGuides(): PubLayoutGuides | undefined {
+		return readLayoutGuides(this.#host.view(), this.id);
+	}
+	/** Change the guides of a master page. What is on the pages stays where it is. */
+	setLayoutGuides(change: PubLayoutGuidesChange): void {
+		this.#host.edit((session) => setLayoutGuides(session, this.id, change));
 	}
 	/** Fill behind everything else; undefined when the page has none of its own. */
 	get background(): PubFill | undefined {

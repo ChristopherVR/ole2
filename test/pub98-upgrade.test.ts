@@ -61,7 +61,7 @@ describe.each([['98'], ['2000']] as const)('upgradePublisher98 with a Publisher 
 	});
 
 	it('names what is lost and leaves the old file alone', () => {
-		expect(lost).toContain('margin guides');
+		expect(lost).toEqual([]);
 		expect(lost).not.toContain('unknown text formatting');
 		expect(lost.join()).not.toMatch(/WordArt|border art|special objects|no shape shows/);
 		expect(bytes).toEqual(load(`publication-${version}.pub`));

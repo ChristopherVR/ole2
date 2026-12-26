@@ -75,7 +75,7 @@ it('runs the examples of the Publisher guide', () => {
 	expect(page.shapes.find((shape) => shape.pictureFormat?.colorMode === 'grayscale')!.crop.left).toBeCloseTo(0.1, 3);
 	expect(parsePub(out.createdBytes).pageSize).toEqual({ width: 500, height: 300 });
 	expect(parsePub(out.upgradedBytes).pages[0]!.shapes[0]!.text!.text).toBe('Edited');
-	expect(out.lost).toContain('margin guides');
+	expect(out.lost).toEqual([]);
 });
 
 it('names only members that exist', () => {
