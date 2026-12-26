@@ -7,6 +7,7 @@
  */
 import { decodeJpeg } from '../utils/jpeg-decoder.js';
 import { convertPictureForOffice } from '../utils/picture-convert.js';
+import { EmfConversionError, emfToWmf } from '../utils/emf-to-wmf.js';
 import { decodePng, type PngPixels } from '../utils/png-decoder.js';
 import { joinBytes, viewOf } from './fields.js';
 import { refusePub } from './refusal.js';
@@ -76,14 +77,24 @@ function fromBmp(file: Uint8Array): Uint8Array {
 	return metafile(width, height, joinBytes([file.subarray(BMP_HEADER, start), file.subarray(pixels)]));
 }
 
+function fromEmf(file: Uint8Array): Uint8Array {
+	try {
+		return emfToWmf(file);
+	} catch (error) {
+		if (error instanceof EmfConversionError || error instanceof RangeError) return refusePub(error.message);
+		throw error;
+	}
+}
+
 /** The metafile that Publisher repeats along the sides of a shape. */
 export function borderPicture(picture: Uint8Array): Uint8Array {
-	const known = 'Border art needs a WMF, PNG, JPEG, GIF, TIFF or BMP picture';
+	const known = 'Border art needs a WMF, EMF, PNG, JPEG, GIF, TIFF or BMP picture';
 	if (!(picture instanceof Uint8Array)) return refusePub(known);
 	if (isMetafile(picture)) return new Uint8Array(picture);
 	const converted = convertPictureForOffice(picture);
-	if (!converted || converted.format === 'emf') return refusePub(known);
+	if (!converted) return refusePub(known);
 	const { format, bytes } = converted;
+	if (format === 'emf') return fromEmf(bytes);
 	if (format === 'wmf') return isMetafile(bytes.subarray(PLACEABLE_SIZE)) ? bytes.slice(PLACEABLE_SIZE) : refusePub(known);
 	if (format === 'bmp') return fromBmp(bytes);
 	const image = format === 'png' ? decodePng(bytes) : decodeJpeg(bytes);

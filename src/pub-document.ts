@@ -13,7 +13,7 @@ import { PubPage, PubShape } from './pub/model.js';
 import { refusePub } from './pub/refusal.js';
 import { PubSession } from './pub/session.js';
 import { SHAPE } from './pub/shape-fields.js';
-import { addBorderArt, borderArtNames } from './pub/shape-effects.js';
+import { addBorderArt, borderArtNames, readBorderArtPictures, type PubBorderArtPictures } from './pub/shape-effects.js';
 import { PubTextStyle } from './pub/style-model.js';
 import { PubText, type PubHost } from './pub/text-model.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
@@ -26,7 +26,7 @@ export { PubText, type PubLink, type PubParagraph, type PubTextField, type PubTe
 export type { PubLinkTarget } from './pub/edit-text.js';
 export type { PubDatePattern, PubNewField, PubPageNumberOf } from './pub/edit-fields.js';
 export { PubTextStyle } from './pub/style-model.js';
-export type { PubBorderArt, PubBorderArtChange, PubPictureFormat, PubPictureFormatChange, PubRecolor, PubWrapDistances } from './pub/shape-effects.js';
+export type { PubBorderArt, PubBorderArtChange, PubBorderArtPictures, PubPictureFormat, PubPictureFormatChange, PubRecolor, PubWrapDistances } from './pub/shape-effects.js';
 export type { PubShadow, PubShadowChange } from './pub/shape-shadow.js';
 export type { PubSide, PubSideLine, PubSideLines } from './pub/side-lines.js';
 export type { PubGlow, PubGlowChange, PubReflection, PubReflectionChange } from './pub/shape-glow.js';
@@ -211,11 +211,15 @@ export class PubDocument extends Ole2DocumentBase {
 		return Object.freeze(borderArtNames(this.#session));
 	}
 	/**
-	 * Store border art that repeats a picture along the sides of a shape: a WMF, PNG,
-	 * JPEG, GIF, TIFF or BMP file. Publisher draws the picture as a square, on white.
+	 * Store border art that repeats a picture along the sides of a shape, or has one for each
+	 * corner and side: a WMF, EMF, PNG, JPEG, GIF, TIFF or BMP file. Publisher draws on white.
 	 */
-	addBorderArt(name: string, picture: Uint8Array): void {
+	addBorderArt(name: string, picture: Uint8Array | PubBorderArtPictures): void {
 		this.#edit((session) => addBorderArt(session, name, picture));
+	}
+	/** Pictures of stored border art, for example to add it to another publication. */
+	borderArtPictures(name: string): PubBorderArtPictures {
+		return readBorderArtPictures(this.#session, name);
 	}
 	/**
 	 * Records that are kept as they are because their fields cannot be read.

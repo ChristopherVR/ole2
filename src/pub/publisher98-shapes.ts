@@ -211,10 +211,13 @@ const TWIPS = 20;
 interface BorderArt {
 	readonly name: string;
 	readonly picture: Uint8Array;
+	readonly pictures: readonly Uint8Array[];
+	readonly parts: readonly number[];
+	readonly widthsPoints: readonly number[];
 }
-/** Eight equal parts and one metafile, as every art seen so far has them. */
-const ART_PARTS = [...Array.from({ length: 8 }, () => [0x6c, 0]).flat(), 1, 0, 9, 0];
-/** Border art by the number shapes use; undefined for one that is not a single repeated picture. */
+/** Name, three widths, then the places of the pictures: from the top left corner clockwise around the frame. */
+const ART = { name: 2, widths: 0x56, parts: 0x5c, partCount: 8, pictures: 0x6c } as const;
+/** Border art by the number shapes use; undefined for one that is damaged. */
 function readBorderArts(items: ReadonlyMap<number, Item>): (BorderArt | undefined)[] {
 	const item = [...items.values()].find((found) => found.type === T.borderArt);
 	if (!item || item.data.length < 0x16) return [];
@@ -224,13 +227,17 @@ function readBorderArts(items: ReadonlyMap<number, Item>): (BorderArt | undefine
 	if (count > 1000 || base + (count + 1) * 4 > data.length) return [];
 	return Array.from({ length: count }, (_, i) => {
 		const [start, end] = [view.getUint32(base + i * 4, true) + base, Math.min(data.length, view.getUint32(base + i * 4 + 4, true) + base)];
-		if (start + 4 > end) return undefined;
+		if (start + ART.pictures >= end) return undefined;
 		const art = data.subarray(start, end);
-		let stop = 2;
-		while (stop + 1 < art.length && (art[stop] || art[stop + 1])) stop += 2;
-		const at = art.findIndex((_byte, from) => ART_PARTS.every((byte, k) => art[from + k] === byte));
-		const name = utf16Of(art.subarray(2, stop));
-		return name && at >= 0 ? { name, picture: new Uint8Array(art.subarray(at + ART_PARTS.length - 4)) } : undefined;
+		let stop: number = ART.name;
+		while (stop < ART.widths && (art[stop] || art[stop + 1])) stop += 2;
+		const name = utf16Of(art.subarray(ART.name, stop));
+		const words = (at: number, length: number): number[] => Array.from({ length }, (_word, k) => view.getUint16(start + at + 2 * k, true));
+		const places = words(ART.parts, ART.partCount);
+		const starts = [...new Set(places)].sort((a, b) => a - b);
+		if (!name || starts[0] !== ART.pictures || starts.at(-1)! >= art.length) return undefined;
+		const pictures = starts.map((from, k) => new Uint8Array(art.subarray(from, starts[k + 1])));
+		return { name, picture: pictures[0]!, pictures, parts: places.map((place) => starts.indexOf(place)), widthsPoints: words(ART.widths, 3).map((width) => width / TWIPS) };
 	});
 }
 /** Size of a picture in pixels, the part of it that is shown in EMU, and its pixels per inch. */

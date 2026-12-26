@@ -56,8 +56,19 @@ export interface Pub98Shape {
 	readonly line?: Pub98Line | null;
 	/** The sides as they are stored, when they differ. */
 	readonly sideLines?: readonly (Pub98Line | null)[];
-	/** Art along the sides instead of a line. `picture` is the metafile that is repeated. */
-	readonly borderArt?: { readonly name: string; readonly widthPoints: number; readonly color?: Pub98Color; readonly picture: Uint8Array };
+	/**
+	 * Art along the sides instead of a line. `picture` is the metafile of the top left corner; `parts` names
+	 * one of `pictures` for each corner and side, clockwise from there. `widthsPoints` belong to the art itself.
+	 */
+	readonly borderArt?: {
+		readonly name: string;
+		readonly widthPoints: number;
+		readonly color?: Pub98Color;
+		readonly picture: Uint8Array;
+		readonly pictures: readonly Uint8Array[];
+		readonly parts: readonly number[];
+		readonly widthsPoints: readonly number[];
+	};
 	/** Handles of a drawn form that were moved, in the units of the current format. */
 	readonly adjustments?: readonly number[];
 	/** Storage of an embedded or linked file: `Objects/Object <number>` in the container. */

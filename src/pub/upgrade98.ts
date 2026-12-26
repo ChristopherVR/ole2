@@ -11,6 +11,7 @@ import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from '../o
 import type { PptPatternName } from '../ppt/edit/fill-effects.js';
 import { colorRef } from '../ppt/edit/shape-colors.js';
 import { PROP, setComplexProp, setProps } from '../ppt/edit/shape-props.js';
+import { borderPicture } from './border-picture.js';
 import { buildPublication } from './create.js';
 import { setColorScheme } from './edit-scheme.js';
 import { addMaster, addPage, deletePage, linkMaster, renameMaster } from './edit-pages.js';
@@ -32,7 +33,7 @@ import { EMU, pictureOf, readItems, readPalette } from './publisher98-shapes.js'
 import type { Pub98Arrow, Pub98Cell, Pub98Color, Pub98Line, Pub98Page, Pub98Publication, Pub98Shape } from './publisher98-types.js';
 import { parseQuill, type PubQuill } from './quill.js';
 import { PubSession } from './session.js';
-import { addBorderArt, borderArtNames, setBorderArt } from './shape-effects.js';
+import { borderArtNames, putArt, setBorderArt } from './shape-effects.js';
 import { setTertiary } from './shape-look.js';
 import { oldShadow, writeShadow } from './shape-shadow.js';
 import { PUB_SIDES, writeSideLines, type PubSideLines } from './side-lines.js';
@@ -193,7 +194,7 @@ class Upgrade {
 	}
 	#art(art: NonNullable<Pub98Shape['borderArt']>, handle: number): void {
 		const name = art.name.replace(/\p{Cc}/gu, ' ').slice(0, 64);
-		if (!borderArtNames(this.session).includes(name)) addBorderArt(this.session, name, art.picture);
+		if (!borderArtNames(this.session).includes(name)) putArt(this.session, { name, widths: art.widthsPoints.map(emu), pictures: art.pictures.map(borderPicture), parts: art.parts });
 		const widthPoints = Math.min(250, Math.max(1, art.widthPoints));
 		setBorderArt(this.session, this.session.shape(handle), { name, widthPoints, ...(art.color ? { color: plain(art.color) } : {}) });
 	}
@@ -351,7 +352,7 @@ function linkColors(shape: ArtNode, old: Pub98Shape): void {
 }
 /** What the reader notes about a shape, as an entry of the list of what is lost. */
 const NOT_READ: Readonly<Record<string, string>> = {
-	'border art': 'border art with more than one picture',
+	'border art': 'damaged border art',
 };
 /** Forms whose object is a drawing without text: freeforms, arcs, lines, connectors and WordArt. */
 const DRAWN = [[0, 0], [19, 20], [32, 40], [136, 175]] as const;
