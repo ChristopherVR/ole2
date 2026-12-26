@@ -142,7 +142,11 @@ interface Range {
 	begin: number;
 	end: number;
 }
-/** Position of an anchor after [start, end) became `inserted` characters. */
+/**
+ * Position of an anchor after [start, end) became `inserted` characters. As in PowerPoint,
+ * new text belongs to a link only when it lies inside it or replaces its beginning. A link
+ * whose own text is replaced keeps the new text, which PowerPoint would leave without one.
+ */
 function mapRange(range: Range, start: number, end: number, inserted: number): Range {
 	const delta = inserted - (end - start);
 	if (range.begin === start && range.end === end && end > start)
@@ -153,8 +157,37 @@ function mapRange(range: Range, start: number, end: number, inserted: number): R
 			: range.begin >= end
 				? range.begin + delta
 				: start + inserted;
-	const last = range.end <= start ? range.end : range.end >= end ? range.end + delta : start;
+	const last = range.end <= start ? range.end : range.end > end || (range.end === end && start === end) ? range.end + delta : start;
 	return { begin, end: Math.max(begin, last) };
+}
+
+const MAX_COMPARED = 4_000_000;
+/** The parts of a text that differ from another one, word by word, as replacements in the old text. */
+function sharedWords(old: string, next: string): Array<{ start: number; end: number; text: string }> {
+	const words = (text: string): string[] => text.match(/[\p{L}\p{N}]+|[^\p{L}\p{N}]/gu) ?? [];
+	const [a, b] = [words(old), words(next)];
+	if (a.length * b.length > MAX_COMPARED) return [{ start: 0, end: old.length, text: next }];
+	// Length of the longest common part of what follows each pair of positions.
+	const width = b.length + 1;
+	const common = new Uint16Array((a.length + 1) * width);
+	for (let i = a.length - 1; i >= 0; i--)
+		for (let j = b.length - 1; j >= 0; j--) common[i * width + j] = a[i] === b[j] ? common[(i + 1) * width + j + 1]! + 1 : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
+	const parts: Array<{ start: number; end: number; text: string }> = [];
+	let [i, j, at] = [0, 0, 0];
+	while (i < a.length || j < b.length) {
+		if (i < a.length && j < b.length && a[i] === b[j]) {
+			at += a[i++]!.length;
+			j++;
+			continue;
+		}
+		const part = { start: at, end: at, text: '' };
+		while ((i < a.length || j < b.length) && !(i < a.length && j < b.length && a[i] === b[j])) {
+			if (j >= b.length || (i < a.length && common[(i + 1) * width + j]! >= common[i * width + j + 1]!)) part.end = at += a[i++]!.length;
+			else part.text += b[j++];
+		}
+		parts.push(part);
+	}
+	return parts;
 }
 
 /** Index one past the last record of the text body that starts at `header`. */
@@ -283,8 +316,27 @@ export class TextBody {
 		this.replace(head, old.length - tail, text.slice(head, text.length - tail), options);
 	}
 
-	/** Replace [start, end). Inserted text takes the formatting it replaces. */
+	/**
+	 * Replace [start, end). Inserted text takes the formatting it replaces. Fields, links and
+	 * bookmarks stay with the words that the old and the new text share.
+	 */
 	replace(start: number, end: number, inserted: string, options: TextReplaceOptions = {}): void {
+		if (!options.removeAnchors && inserted && this.#holdsAnchor(start, end)) {
+			const parts = sharedWords(this.text.slice(start, end), inserted);
+			for (const part of parts.reverse()) this.#splice(start + part.start, start + part.end, part.text, options);
+		} else this.#splice(start, end, inserted, options);
+	}
+	#holdsAnchor(start: number, end: number): boolean {
+		return this.#group().some(({ type, data }) => {
+			const field = FIELD_ATOMS.has(type);
+			if ((!field && type !== RT.TextInteractiveInfoAtom && type !== RT_TEXT_BOOKMARK) || !data || data.length < (field ? 4 : 8)) return false;
+			const at = viewOf(data).getInt32(0, true);
+			const last = field ? at + 1 : viewOf(data).getInt32(4, true);
+			// The replacement of exactly one link keeps it.
+			return at >= start && last <= end && (field || at > start || last < end);
+		});
+	}
+	#splice(start: number, end: number, inserted: string, options: TextReplaceOptions): void {
 		if (
 			!Number.isSafeInteger(start) ||
 			!Number.isSafeInteger(end) ||
