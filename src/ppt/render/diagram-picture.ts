@@ -146,6 +146,12 @@ export function textFits(shape: XmlElement, theme: Theme): boolean {
 	return !cut && height <= box.height - (number(settings, 'tIns', 45720) + number(settings, 'bIns', 45720)) / POINT + 0.5;
 }
 
+/** Width in points of the outline of a drawn shape; 0 without one. */
+export const outlineWidth = (shape: XmlElement, theme: Theme): number => {
+	const properties = child(shape, 'dsp:spPr');
+	return (properties && strokeOf(properties, child(shape, 'dsp:style'), theme)?.width) || 0;
+};
+
 /**
  * The drawing as an EMF file. `area` is what the picture shows, in points from
  * the corner of the graphic. `exact` is false when something was left out.

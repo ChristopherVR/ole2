@@ -169,7 +169,7 @@ export class ShapeCopy {
 		this.#package.set(this.#downRevision, encode(writeXml(revision)));
 	}
 	#frame(): XmlElement | undefined {
-		return child(this.root, 'p:xfrm') ?? child(child(this.root, 'p:spPr'), 'a:xfrm');
+		return child(this.root, 'p:xfrm') ?? child(child(this.root, 'p:spPr') ?? child(this.root, 'p:grpSpPr'), 'a:xfrm');
 	}
 	get orientation(): { rotation: number; flipH: boolean; flipV: boolean } {
 		const frame = this.#frame();
@@ -268,6 +268,12 @@ export class ShapeCopy {
 		if (!target) return undefined;
 		const steps = (target.startsWith('/') ? target : folder + target).split('/').filter(Boolean);
 		return steps.reduce<string[]>((done, step) => (step === '..' ? done.slice(0, -1) : [...done, step]), []).join('/');
+	}
+	/** Address outside the package that the shape leads to. */
+	target(id: string): string | undefined {
+		const slash = this.part!.lastIndexOf('/');
+		const item = elements(this.#relationships(`${this.part!.slice(0, slash + 1)}_rels/${this.part!.slice(slash + 1)}.rels`).root).find((entry) => attribute(entry, 'Id') === id && attribute(entry, 'TargetMode') === 'External');
+		return item && attribute(item, 'Target');
 	}
 	/** Bytes of an image that a part shows, by its relationship. */
 	image(id: string, from = this.part!): Uint8Array | undefined {

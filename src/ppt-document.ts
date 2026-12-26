@@ -23,6 +23,7 @@ import { EditSession } from './ppt/edit/session.js';
 import { setBlip } from './ppt/edit/fill-effects.js';
 import { shapeLineage } from './ppt/edit/shape-lineage.js';
 import { readFillXml, readLineXml } from './ppt/ooxml/drawing-xml.js';
+import { ungroupCopy } from './ppt/ooxml/group-copy.js';
 import { readSmartArt, writeNodeText } from './ppt/ooxml/smart-art.js';
 import { textFits } from './ppt/render/diagram-picture.js';
 import { readTheme } from './ppt/render/theme.js';
@@ -47,7 +48,7 @@ import { PptObject, type PptControlChange, type PptControlStreams, type PptContr
 import { PptChart, type PptChartInput } from './ppt/chart-model.js';
 import { buildChart, chartProgram, drawChart, openChart, storeChart } from './ppt/edit/charts.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
-import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
+import { getComplexProp, getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
 import { groupShapes, restack, stackIndex, ungroupShape } from './ppt/edit/shape-arrange.js';
 import { addConnector, addFreeform, sitePositions, addPicture, addPreset, addTextBox, adjustmentProps, changePreset, isPreset, presetNumber, readAdjustments, checkCrop, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
@@ -1373,7 +1374,12 @@ export class PptDocument extends Ole2DocumentBase {
 			remove: () => { read(); this.#apply('shape edit', session => deleteShape(session, persistId, shapeId)); },
 			ungroup: () => {
 				read();
-				const ids = this.#apply('shape edit', session => ungroupShape(session, persistId, shapeId));
+				const ids = this.#apply('shape edit', session => {
+					const found = findShape(session.read(persistId), shapeId), copy = hasMirror(found.shape) ? copyOf(found.shape) : undefined;
+					if (copy?.kind !== 'group' || shapeFlags(found.shape) & FSP.group) return ungroupShape(session, persistId, shapeId);
+					if (!session.updateMirrors) refuse("Group exists only in an OOXML copy, which needs ooxmlMirror: 'update'");
+					return guarded(() => ungroupCopy(session, persistId, findShape(session.edit(persistId, 'Slide'), shapeId), copy, getComplexProp(found.shape, PROP.metroBlob)!, readTheme(session, persistId, sheetScheme(session, persistId)), this.fallbackPicture));
+				});
 				return Object.freeze(this.#shapes(this.#findSheet(id, persistId)).filter(shape => ids.includes(shape.shapeId)));
 			},
 			chain: (found, session) => shapeLineage(session, persistId, found),
