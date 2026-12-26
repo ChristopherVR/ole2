@@ -109,9 +109,10 @@ export function readVbaProjectText(bytes: Uint8Array, codePage: number, limits: 
 }
 
 const GUID = /^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$/;
-/** Office writes quotes and line breaks as they are. A line of the text that reads as a property or a
- * section of its own would change the project, so such a text stays in the dir stream alone. */
-const writable = (value: string) => value.split(/\r\n|\r|\n/).slice(1).every(line => !/[=[]/.test(line));
+/** Office writes quotes as they are, and line breaks too. It reads a project without a performance cache
+ * from this stream, though, and then takes the second line for a damaged property, so text with line
+ * breaks stays in the dir stream alone. */
+const writable = (value: string) => !/[\r\n]/.test(value);
 const single = (value: string, what: string, quoted: boolean) => {
 	if (/[\r\n]/.test(value) || (quoted && value.includes('"'))) {
 		throw new VbaError('invalid-model', `${what} cannot contain line breaks${quoted ? ' or double quotes' : ''}`);

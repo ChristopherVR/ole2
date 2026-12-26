@@ -2,6 +2,8 @@
  * by preserving stream edits. An edit that fits an existing fixed slot patches
  * those bytes; every other edit writes the changed persist objects as the
  * format's own incremental save. */
+import type { VbaDocument } from './vba-document.js';
+import { pptVba } from './vba-store-ppt.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { editPptSlideText, type PptTextAtom } from './legacy-ppt-text.js';
 import type { PptShapeRecord, PptShapeBounds } from './legacy-ppt-shape-reader.js';
@@ -953,6 +955,12 @@ export class PptDocument extends Ole2DocumentBase {
 		} catch (error) { throw new UnsupportedOle2EditError(message(error)); }
 		if (this.revision !== revision) throw new UnsupportedOle2EditError('Document changed during compaction');
 		this.commitBytes(bytes); this.#baseline = undefined;
+	}
+
+	#vba: VbaDocument | undefined;
+	/** The macro project of the presentation. Its macros are text here and never run. */
+	get vba(): VbaDocument {
+		return this.#vba ??= pptVba({ read: () => this.#readSession(), edit: change => this.#apply('macro edit', change) });
 	}
 
 	#unreachable(session: EditSession): Set<number> {

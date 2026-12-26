@@ -201,25 +201,22 @@ describe('10. smaller fidelity fixes', () => {
 		expect(project.modules[0]!.source).toBe('Attribute VB_Name = "Mod0"\r\n');
 	});
 
-	it.each(['say "hi"', 'one "two"\r\nthree', 'line\nline "end"'])('writes quotes and line breaks in PROJECT as Office does (%j)', (text) => {
+	it('writes double quotes in PROJECT as Office does', () => {
 		const project = readVbaProject(vbaFixture('powerpoint-vbaProject.bin'));
-		project.info.docString = text;
-		project.info.helpFile = text;
+		project.info.docString = 'say "hi"';
+		project.info.helpFile = 'C:\\a "b".chm';
 		const written = writeVbaProject(project);
-		const again = readVbaProject(written);
-		expect(again.info).toMatchObject({ docString: text, helpFile: text });
-		expect(again.extraProperties).toEqual(project.extraProperties);
-		expect(again.modules.map((module) => module.name)).toEqual(project.modules.map((module) => module.name));
+		expect(readVbaProject(written)).toMatchObject({ info: { docString: 'say "hi"', helpFile: 'C:\\a "b".chm' }, extraProperties: project.extraProperties });
 		const stream = new TextDecoder().decode(parseCompoundFile(written).getStreamByPath(['PROJECT'])!);
-		expect(stream).toContain(`\r\nDescription="${text}"\r\n`);
-		expect(stream).toContain(`\r\nHelpFile="${text}"\r\n`);
+		expect(stream).toContain('\r\nDescription="say "hi""\r\n');
+		expect(stream).toContain('\r\nHelpFile="C:\\a "b".chm"\r\n');
 	});
 
-	it('leaves a description that reads as another property out of PROJECT', () => {
+	it.each(['one\r\ntwo', 'text"\nModule=Other'])('leaves text with line breaks to the dir stream (%j)', (text) => {
 		const project = readVbaProject(vbaFixture('powerpoint-vbaProject.bin'));
-		project.info.docString = 'text"\r\nModule=Other';
+		project.info.docString = text;
 		const written = writeVbaProject(project);
-		expect(readVbaProject(written).info.docString).toBe(project.info.docString);
+		expect(readVbaProject(written).info.docString).toBe(text);
 		expect(new TextDecoder().decode(parseCompoundFile(written).getStreamByPath(['PROJECT'])!)).not.toContain('Description=');
 	});
 

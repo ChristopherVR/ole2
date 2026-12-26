@@ -92,7 +92,8 @@ function randomBytes(length: number): Uint8Array {
 	return globalThis.crypto.getRandomValues(new Uint8Array(length));
 }
 
-function randomProjectId(): string {
+/** A new project CLSID with braces. */
+export function randomVbaProjectId(): string {
 	const hex = [...randomBytes(16)].map(byte => byte.toString(16).toUpperCase().padStart(2, '0')).join('');
 	return `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-A${hex.slice(17, 20)}-${hex.slice(20)}}`;
 }
@@ -120,7 +121,7 @@ export function setVbaProtection(project: VbaProject, change: VbaProtectionChang
 	const next = password === undefined && protection.passwordProtected ? currentPassword! : (password ?? undefined);
 	const seed = (): number => randomBytes(1)[0]!;
 	if (next === undefined) {
-		const projectId = project.projectId === NIL && protection.passwordProtected ? randomProjectId() : project.projectId;
+		const projectId = project.projectId === NIL && protection.passwordProtected ? randomVbaProjectId() : project.projectId;
 		const open = unprotectedVbaProtection(projectId);
 		project.projectId = projectId;
 		project.protection = hidden ? readVbaProtection(open.cmg, open.dpb, encryptVbaData(Uint8Array.of(0), projectId, seed())) : open;

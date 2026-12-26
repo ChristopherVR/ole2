@@ -32,6 +32,7 @@ import { connectorRules, shapeReferences } from './shape-structure.js';
 import { addPlaceholders, isLayout, layoutBytes, type PptSlideLayout } from './slide-layouts.js';
 import { drawingOf, FSP, patriarchOf, shapesOf, writeAnchor, type Rect } from './shape-tree.js';
 import { encodeText, refuse } from './text-body.js';
+import { copySlideModule, removeSlideModule } from './vba.js';
 
 const RT_NAMED_SHOWS = 0x0410;
 const RT_NAMED_SHOW_SLIDES = 0x0412;
@@ -92,6 +93,7 @@ export function deleteSlide(session: EditSession, persistId: number): void {
 	const left = listEntries(document, LIST_SLIDES);
 	const last = viewOf(session.pkg.stream).getUint32(session.pkg.editOffset + 8, true);
 	if (last === entry.id) session.lastSlideId = left[0]?.id ?? 0;
+	removeSlideModule(session, entry.id);
 }
 export function dropSheet(session: EditSession, document: PptNode, entry: ListEntry): void {
 	const sheet = session.read(entry.persistId);
@@ -152,6 +154,7 @@ export function duplicateSlide(session: EditSession, persistId: number, index: n
 	});
 	insertEntry(document, LIST_SLIDES, records, source);
 	copyOutlineProps(document, source.id, id);
+	copySlideModule(session, source.id, id);
 	const notesId = notesIdOf(slide);
 	const notes = listEntries(document, LIST_NOTES).find((entry) => notesId && entry.id === notesId);
 	let newNotes = 0;

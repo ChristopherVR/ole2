@@ -160,8 +160,11 @@ function storageId(session: EditSession, object: PptNode): number | undefined {
 }
 export function readStorage(session: EditSession, object: PptNode): Uint8Array | undefined {
 	const id = storageId(session, object);
-	const node = id === undefined ? undefined : session.read(id);
-	if (!node?.data) return undefined;
+	return id === undefined ? undefined : storedBytes(session.read(id));
+}
+/** Compound file in a persist object, which can be compressed. */
+export function storedBytes(node: PptNode): Uint8Array | undefined {
+	if (!node.data) return undefined;
 	if (node.instance !== 1) return new Uint8Array(node.data);
 	if (node.data.length < 6) return undefined;
 	const size = viewOf(node.data).getUint32(0, true);
