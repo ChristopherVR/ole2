@@ -19,8 +19,8 @@ function Join-Shapes($a,$b){$c=$page.Drop($app.ConnectorToolDataObject,1,1);$c.C
 function Square($x,$y){$page.DrawRectangle($x-0.5,$y-0.5,$x+0.5,$y+0.5)}
 $folder=[IO.Path]::GetFullPath("$OutputPath.drawings");[void](New-Item -ItemType Directory -Force $folder)
 $script:app=$null
-function Start-Visio{$script:app=New-Object -ComObject Visio.InvisibleApp;$app.AlertResponse=7;$app.EventsEnabled=$false}
-function Stop-Visio{if($app){try{foreach($d in @($app.Documents)){$d.Saved=$true};$app.Quit()}catch{};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app);$script:app=$null}}
+function Start-Visio{$script:app=New-Object -ComObject Visio.InvisibleApp;$script:id=$app.ProcessID;$app.AlertResponse=7;$app.EventsEnabled=$false}
+function Stop-Visio{if($app){try{foreach($d in @($app.Documents)){$d.Saved=$true};$app.Quit()}catch{Stop-Process -Id $id -Force};[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($app);$script:app=$null}}
 $names='LineJumpCode','LineJumpStyle','LineJumpFactorX','LineJumpFactorY','PageLineJumpDirX','PageLineJumpDirY'
 $out=[object[]]::new($cases.Count)
 try{
