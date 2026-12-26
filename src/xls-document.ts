@@ -1,4 +1,5 @@
 /** Structured BIFF8 document adapter over the preservation-safe cell editors. */
+import { clearUserNames, compactOldStream } from './legacy-excel-compact.js';
 import { XlsStorages } from './legacy-excel-storages.js';
 import { addActiveXNode, addControlNode, addCustomActiveXNode, type XlsNewCustomActiveXInput, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsActiveXType, type XlsNewActiveXInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
@@ -610,7 +611,8 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /**
   * Rewrites the file with only what it still uses. Edits leave released sectors and unused
-  * shared strings behind, which can hold replaced and deleted text and pictures. The options
+  * shared strings behind, which can hold replaced and deleted text and pictures, and Excel the
+  * end of a longer user name behind the name of who saved the file last. The options
   * also remove what a workbook keeps on purpose.
   */
  compact(options: XlsCompactOptions = {}): void {
@@ -622,12 +624,22 @@ export class XlsDocument extends Ole2DocumentBase {
    try { return compactCompoundFile(bytes, undefined, name => (!!changeHistory && HISTORY.has(name)) || (!linked && name.toLowerCase() === 'list data')); }
    catch (error) { throw error instanceof Ole2CompactError ? new XlsRefusal(error.message) : error; }
   };
-  if (this.#model.biffVersion === 8) return this.#edit({ externalCells: externalValues === true }, false, editor => { editor.sst.compact(); if (externalValues) dropExternalValues(editor.stream.globals); }, next => !externalValues || (next.externalBooks ?? []).every(({ sheets }) => sheets.every(({ cells }) => !cells)), rebuild);
-  if (externalValues) throw new UnsupportedOle2EditError(`biff${this.#model.biffVersion}-read-only`);
-  if (this.hasNoContainer) return;
-  // No edit changes a stream of Excel 95 or earlier, so only the container can hold old bytes.
-  try { this.commitBytes(rebuild(this.getBytes())); }
-  catch (error) { throw error instanceof XlsRefusal ? new UnsupportedOle2EditError(error.reason) : error; }
+  const cleared = (next: XlsWorkbook): boolean => !externalValues || (next.externalBooks ?? []).every(({ sheets }) => sheets.every(({ cells }) => !cells));
+  if (this.#model.biffVersion === 8) return this.#edit({ externalCells: externalValues === true }, false, editor => { editor.sst.compact(); clearUserNames(editor.stream.globals); if (externalValues) dropExternalValues(editor.stream.globals); }, cleared, rebuild);
+  if (externalValues && this.#model.biffVersion !== 5) throw new UnsupportedOle2EditError(`biff${this.#model.biffVersion}-read-only`);
+  try {
+   const input = this.getBytes();
+   if (this.hasNoContainer) return this.commitBytes(compactOldStream(input));
+   const { name, bytes } = workbookStream(input), next = compactOldStream(bytes, externalValues);
+   const output = rebuild(storeWorkbookStream(input, name, next));
+   if (externalValues) {
+    const model = readXlsWorkbook(output, this.#options);
+    const unrelated = cleared(model) ? unrelatedChange(this.#model, model, { externalCells: true }) : 'external values';
+    if (unrelated !== undefined) throw new XlsRefusal(`edit-verification-failed: ${unrelated}`);
+    this.#model = model;
+   }
+   this.commitBytes(output);
+  } catch (error) { throw error instanceof XlsRefusal || error instanceof EditError ? new UnsupportedOle2EditError(error.reason) : error; }
  }
  /** @internal */
  updatePivotTable(sheetIndex: number, name: string, change: XlsPivotTableInput): void {

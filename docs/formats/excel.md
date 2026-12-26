@@ -55,7 +55,7 @@ const saved = document.serialize();
 
 Edits first try the smallest possible change to the stored bytes. Where that is not possible, the sheet's cell table is written again (`ROW`, cell records, `DBCELL`, `INDEX`, `DIMENSIONS`) and every absolute position in the workbook stream (`BOUNDSHEET`, `INDEX`, `EXTSST`) is updated. All other records are copied unchanged and in order. The result is read back and compared with the previous model before it is committed.
 
-Changed and deleted text and pictures can stay in the file as unused bytes. Call `document.compact()` to rewrite the workbook without them, for example before sharing it after removing text. `compact({ changeHistory: true })` also drops the change history of a shared workbook, which is then no longer shared, and `compact({ externalValues: true })` the values kept for links to other workbooks. Refresh pivot tables first: they store a copy of their source rows.
+Changed and deleted text and pictures can stay in the file as unused bytes. Call `document.compact()` to rewrite the workbook without them, for example before sharing it after removing text. `compact({ changeHistory: true })` also drops the change history of a shared workbook, which is then no longer shared, and `compact({ externalValues: true })` the values kept for links to other workbooks, also in a workbook of Excel 5.0/95. Excel writes the name of the last user over the one before, so the end of a longer name can stay in a file; `compact()` clears it in every version. Refresh pivot tables first: they store a copy of their source rows.
 
 ## Formulas
 

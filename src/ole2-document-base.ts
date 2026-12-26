@@ -92,7 +92,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
  /** Validate a candidate before changing any owned state. No-op stays clean. */
  protected commitBytes(candidate: Uint8Array): void {
   const next = new Uint8Array(candidate);
-  const container = parseContainer(next.buffer as ArrayBuffer);
+  const container = this.hasNoContainer && isBareOldWorkbook(next) ? NO_CONTAINER : parseContainer(next.buffer as ArrayBuffer);
   if(next.length === this.#bytes.length && next.every((value,index) => value === this.#bytes[index])) return;
   this.#bytes = next; this.#container = container; this.#dirty = true; this.#revision++;
  }
