@@ -207,11 +207,9 @@ export function followVsdGlue(sheets: VsdPageSheets, shapeId: number): void {
 			if (reader.section !== VSD_OBJECT_SECTION) throw new VsdError('glued-connector');
 			if (reader.row === TRIGGER_ROW) connectors.add(reader.sheet!);
 			else if (reader.row === VSD_ROW_ENDPOINTS) {
-				// The path of a routed connector is Visio's.
-				if (sheet.first(LAYOUT) || sheet.master?.first(LAYOUT)) {
-					if (!allowsSimpleVsdRoutes()) throw new VsdError('glued-connector');
-					connectors.add(reader.sheet!);
-				} else stale.push({ sheet, address: { ...reader, sheet: undefined } });
+				// A connector that Visio routes gets a new path, not only a new end.
+				if (sheet.first(LAYOUT) || sheet.master?.first(LAYOUT)) connectors.add(reader.sheet!);
+				else stale.push({ sheet, address: { ...reader, sheet: undefined } });
 			} else throw new VsdError('glued-connector');
 		}
 	}
@@ -336,12 +334,22 @@ function targetOf(
 	});
 	const corners = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
 	const box = boxAround(corners);
+	const outline = readVsdOutline(sheet);
 	if (pointIndex !== undefined) {
 		const at = { section: POINT_SECTION, row: pointIndex };
 		const point = toPage(sheet.read({ ...at, cell: 0 }), sheet.read({ ...at, cell: 1 }));
-		return { box: boxAround([point]), outline: { corners: [] }, upright: true, group, exact: false };
+		const gaps = { B: point.y - box.bottom, R: box.right - point.x, T: box.top - point.y, L: point.x - box.left };
+		const sides = (Object.keys(gaps) as (keyof typeof gaps)[]).filter((side) => Math.abs(gaps[side]) < SAME);
+		const level = corners.every(({ x, y }) =>
+			(Math.abs(x - box.left) < SAME || Math.abs(x - box.right) < SAME) && (Math.abs(y - box.bottom) < SAME || Math.abs(y - box.top) < SAME));
+		// A point with a direction of its own is left another way.
+		const plain = [2, 3].every((cell) => !sheet.read({ ...at, cell }));
+		const side = !group && level && plain && outline && sides.length === 1 ? sides[0] : undefined;
+		return {
+			box: boxAround([point]), outline: { corners: [] }, upright: true, group, exact: false,
+			...(side ? { at: { box, point, side } } : {}),
+		};
 	}
-	const outline = readVsdOutline(sheet);
 	const [first, second] = corners as [VsdRoutePoint, VsdRoutePoint];
 	const turned = Math.abs(first.x - second.x) > EPSILON && Math.abs(first.y - second.y) > EPSILON;
 	const exact = !!outline && width > 0 && height > 0;

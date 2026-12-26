@@ -20,6 +20,7 @@ import {
 } from './vsd-route-boxes.js';
 
 import { vsdLanes, type VsdRouteObstacle } from './vsd-route-lanes.js';
+import { vsdPointBend, vsdPointRoute, type VsdSidePoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -37,6 +38,8 @@ export interface VsdRouteTarget {
 	readonly group: boolean;
 	/** Lines end at the connection point in the middle of each side of the box. */
 	readonly pinned?: boolean;
+	/** The connector is glued to this point on a side of a shape; `box` is the point alone. */
+	readonly at?: VsdSidePoint;
 	/** False where the outline is only a stand-in for one that Visio computes otherwise. */
 	readonly exact: boolean;
 }
@@ -176,6 +179,17 @@ function isSymmetric({ outline }: VsdRouteTarget): boolean {
 	});
 }
 
+const boxesOf = (path: readonly Point[]): VsdBox[] => path.map(({ x, y }) => ({ left: x, right: x, bottom: y, top: y }));
+
+/** Whether one of the others reaches the box around all parts or the room around that. */
+function isNear(parts: readonly VsdBox[], others: readonly VsdBox[]): boolean {
+	const left = Math.min(...parts.map((box) => box.left)) - ROOM;
+	const right = Math.max(...parts.map((box) => box.right)) + ROOM;
+	const bottom = Math.min(...parts.map((box) => box.bottom)) - ROOM;
+	const top = Math.max(...parts.map((box) => box.top)) + ROOM;
+	return others.some((box) => box.left < right && box.right > left && box.bottom < top && box.top > bottom);
+}
+
 /** Route between two shapes; undefined where they overlap and no rule is known. `obstacles` are the
  * boxes of the shapes that Visio leads connectors around, `lines` those of the lines of connectors
  * that join other shapes. */
@@ -206,10 +220,17 @@ export function vsdRoute(
 	const shorter = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
 	const facing = 0.1 * (shorter(a) + shorter(b)) - EPSILON;
 	const reached = (gap: number, least: number): boolean => gap >= least - EPSILON;
+	if (from.at && to.at && isRightAngledVsdStyle(style) && usual) {
+		const path = vsdPointRoute(from.at, to.at);
+		if (path) {
+			const clear = !isNear([...boxesOf(path), from.at.box, to.at.box], [...obstacles, ...lines]);
+			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };
+		}
+	}
 	const { laneX, laneY } = vsdLanes(obstacles, lines);
 
-	const finish = (path: readonly Point[], known: boolean, clear = true): VsdRoute => {
-		let sure = known && from.exact && to.exact;
+	const finish = (path: readonly Point[], known: boolean, clear = true, exact = from.exact && to.exact): VsdRoute => {
+		let sure = known && exact;
 		const clip = (target: VsdRouteTarget, end: Point, next: Point): Point => {
 			const length = Math.hypot(next.x - end.x, next.y - end.y);
 			if (target.upright || target.pinned || !length) return end;
@@ -228,18 +249,20 @@ export function vsdRoute(
 		output[path.length - 1] = clip(to, path.at(-1)!, path.at(-2)!);
 		return { path: output, known: sure && clear, ...(clear ? {} : { obstructed: true }) };
 	};
+	if (!from.at !== !to.at && isRightAngledVsdStyle(style) && usual) {
+		const fixed = (from.at ?? to.at)!;
+		const whole = from.at ? to : from;
+		const bend = vsdPointBend(fixed, whole.box);
+		if (bend) {
+			const path = from.at ? bend : bend.reverse();
+			return finish(path, true, !isNear([...boxesOf(path), fixed.box, whole.box], [...obstacles, ...lines]), whole.exact);
+		}
+	}
 	const free = (path: readonly Point[]): boolean =>
 		HEEDLESS.has(style) || !obstacles.some((box) => vsdRouteTouches({ path }, box, ROOM));
 	/** Whether no other shape is near any path that Visio could think of. */
-	const alone = (path: readonly Point[]): boolean => {
-		const [xs, ys] = [path.map(({ x }) => x), path.map(({ y }) => y)];
-		const left = Math.min(a.left, b.left, ...xs) - ROOM;
-		const rightmost = Math.max(a.right, b.right, ...xs) + ROOM;
-		const bottom = Math.min(a.bottom, b.bottom, ...ys) - ROOM;
-		const top = Math.max(a.top, b.top, ...ys) + ROOM;
-		return ![...obstacles, ...lines].some((box) =>
-			box.left < rightmost && box.right > left && box.bottom < top && box.top > bottom);
-	};
+	const alone = (path: readonly Point[]): boolean =>
+		!isNear([a, b, ...boxesOf(path)], [...obstacles, ...lines]);
 	// These share a side, which connection points do not do.
 	const pinned = !!from.pinned || !!to.pinned;
 	const vertical = (known: boolean): VsdRoute => {
