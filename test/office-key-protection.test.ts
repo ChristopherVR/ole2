@@ -42,7 +42,9 @@ describe('packages with keys for certificates', () => {
 		expect(await code(() => decryptOfficeDocumentWithKeys(bytes, { unwrapKey: () => undefined }))).toBe('key-required');
 		expect(await code(() => decryptOfficeDocumentWithKeys(bytes, { unwrapKey: () => new Uint8Array(32) }))).toBe('wrong-key');
 		expect(await code(() => decryptOfficeDocumentWithKeys(bytes, { unwrapKey: () => new Uint8Array(5) }))).toBe('wrong-key');
-		expect(await code(() => decryptOfficeDocumentWithKeys(bytes, { unwrapKey: (key) => other.unwrap(key.encryptedKey) }))).toBe('wrong-key');
+		// With another private key, RSA gives other bytes, or refuses the value because its modulus is smaller.
+		const unrelated = (encrypted: Uint8Array): Uint8Array => { try { return other.unwrap(encrypted); } catch { return new Uint8Array(32).fill(1); } };
+		expect(await code(() => decryptOfficeDocumentWithKeys(bytes, { unwrapKey: (key) => unrelated(key.encryptedKey) }))).toBe('wrong-key');
 		const damaged = change(bytes, 'EncryptedPackage', (data) => { data[5000]! ^= 1; return data; });
 		expect(await code(() => decryptOfficeDocumentWithKeys(damaged, { unwrapKey: (key) => first.unwrap(key.encryptedKey) }))).toBe('damaged-package');
 	});
