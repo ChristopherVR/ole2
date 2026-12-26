@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 
 import { createPub, parsePub, UnsupportedOle2EditError, type PubDocument, type PubShape } from '../src/index.js';
 import { getProp, PROP } from '../src/ppt/edit/shape-props.js';
+import { objectType, PO } from '../src/pub/contents.js';
 import { decorations } from '../src/pub/edit-shapes.js';
+import { fieldOf } from '../src/pub/fields.js';
 import { PubSession } from '../src/pub/session.js';
 
 const load = (name: string): PubDocument => parsePub(new Uint8Array(readFileSync(new URL(`./fixtures/pub/${name}`, import.meta.url))));
@@ -55,6 +57,18 @@ describe('tables Publisher changed', () => {
 		text.addLink({ start: 2, end: 11 }, { url: 'http://a.example/' });
 		const saved = parsePub(made.serialize()).pages[0]!.shapes[0]!.text!;
 		expect([saved.text, saved.fields, saved.links]).toEqual(['page #\rnext line', [], [{ start: 2, end: 11, text: 'ge #\rnext', url: 'http://a.example/' }]]);
+	});
+});
+
+describe('copied tables', () => {
+	it('stay listed as tables, without which Publisher does not open the file', () => {
+		const document = createPub();
+		document.pages[0]!.addTable({ x: 50, y: 50, width: 200, height: 60, rows: 2, columns: 2 });
+		document.pages[0]!.duplicate();
+		const session = new PubSession(document.serialize());
+		const index = [...session.contents.objects.values()].find((object) => objectType(object) === PO.storyIndex)!;
+		const items = fieldOf(index.fields, 2)!.fields!;
+		expect(items.map((item) => item.fields!.map((field) => field.id))).toEqual([[1, 3, 7, 8, 9], [1, 3, 7, 8, 9]]);
 	});
 });
 

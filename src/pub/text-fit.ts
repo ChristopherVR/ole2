@@ -14,6 +14,8 @@ import type { PubSession } from './session.js';
 export type PubTextFit = 'none' | 'bestFit' | 'shrink';
 const ITEM = { story: 1, whole: 4, fit: 5, sizeBefore: 8 } as const;
 const STORED: Readonly<Record<PubTextFit, number>> = { none: 0, bestFit: 1, shrink: 3 };
+/** Frames that show the text, when there is more than one. */
+const FRAME_COUNT = 2;
 /** Number of the entry in the layout summary. */
 const LAYOUT_ID = 7;
 const FLOAT = 0x58;
@@ -56,7 +58,8 @@ export function copyTextFit(session: PubSession, story: number, copy: number): v
 	const item = itemOf(session, story);
 	const list = listOf(session);
 	if (!item?.fields || !list) return;
-	const kept = item.fields.filter((field) => field.id === ITEM.fit || field.id === ITEM.whole || field.id > LAYOUT_ID);
+	// The number of frames and the layout belong to the first text; the mark of a table has to stay.
+	const kept = item.fields.filter((field) => field.id > FRAME_COUNT && field.id !== LAYOUT_ID);
 	setFields(session, list.handle, (fields) =>
 		fields.map((field) => (field.id === 2 && field.fields ? { ...field, fields: [...field.fields, structField(0, [longField(ITEM.story, copy), ...kept])] } : field)),
 	);

@@ -10,6 +10,7 @@ import { atom, container } from '../ppt/edit/record-node.js';
 import { setProps } from '../ppt/edit/shape-props.js';
 import { childHandles, objectType, PO, withChildren, type PubObject } from './contents.js';
 import { copyPage, copyPages } from './edit-copy.js';
+import { areaToGroup } from './merge-area.js';
 import { deleteShape, drawingSheet, dropUnusedPictures, entryOf, nextHandle, ownedObjects, putObjects, removeObjects, reowned, setFields } from './edit-shapes.js';
 import { ART, BACKGROUND_DRAWING, clientRecord, type ArtNode } from './escher.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, textOf, u16, u32, withField, wordField, type PubField } from './fields.js';
@@ -74,6 +75,7 @@ export function addPage(session: PubSession, after: number, masterId: number | u
 export function duplicatePages(session: PubSession, pages: readonly number[], after: number): number[] {
 	const count = numberOf(session.fields(session.document.handle), DOC.pageCount) ?? 0;
 	const copies = copyPages(session, pages);
+	for (const copy of copies) areaToGroup(session, copy);
 	copies.forEach((copy, i) => {
 		setFields(session, copy, (fields) => withField(fields, PAGE.place, placeField(2, count + i)));
 		const web = numberOf(session.fields(copy), PAGE.web);

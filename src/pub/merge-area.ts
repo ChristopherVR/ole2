@@ -20,6 +20,7 @@ import { columnIndex, mergeColumns, readMailMerge } from './merge-source.js';
 import { PAGE, type PubSession, type ShapeRecord } from './session.js';
 import { refusePub } from './refusal.js';
 import { SHAPE } from './shape-fields.js';
+import { setTertiary } from './shape-look.js';
 
 const FSP_GROUP = 0x201;
 const FSP_CHILD = 0xa02;
@@ -70,6 +71,10 @@ export const mergeAreas = (session: PubSession): ShapeRecord[] => [...session.sh
 const backing = (session: PubSession, area: number): ShapeRecord | undefined => session.shapesOf(area)[0];
 export const areaItems = (session: PubSession, area: number): ShapeRecord[] => session.shapesOf(area).slice(1);
 
+/** A publication has one area, so on a copied page Publisher leaves a plain group. */
+export function areaToGroup(session: PubSession, page: number): void {
+	for (const found of session.shapesOf(page)) if (isMergeArea(found)) setTertiary(found.shape, new Map([[MERGE_AREA, undefined]]));
+}
 /** Mark a part of a page to be repeated. */
 export function addMergeArea(session: PubSession, page: number, frame: Rect): number {
 	if (readMailMerge(session)?.kind !== 'catalog') refusePub('Describe the merge list of a catalogue first');

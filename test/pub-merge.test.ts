@@ -121,6 +121,15 @@ describe('merging', () => {
 		expect(area.mergeArea!.items.map((item) => item.type)).toEqual(['textBox', 'shape']);
 		expect(reopened(document.merge(records)).pages.map(seen)).toEqual(load('catalog-merged.pub').pages.map(seen));
 	});
+	it('leaves a plain group for the area on a copied page, as Publisher does', () => {
+		const document = load('catalog.pub');
+		const copy = document.pages[1]!.duplicate();
+		const pages = reopened(document).pages;
+		expect(pages.map((page) => page.shapes.map((shape) => shape.type))).toEqual([['textBox'], ['mergeArea', 'textBox'], ['group', 'textBox']]);
+		expect(pages[2]!.shapes[0]!.children.map((shape) => shape.text?.fields.length ?? 0)).toEqual([0, 1, 0]);
+		expect(copy.shapes[0]!.ungroup()).toHaveLength(3);
+		expect(() => copy.addMergeArea({ x: 10, y: 10, width: 50, height: 50 })).toThrow(/already has a merge area/);
+	});
 	it('keeps blank lines when it is told to, and text that flows over pages', () => {
 		const document = createPub();
 		document.setMailMerge({ path: 'x', columns: ['A', 'B'], suppressBlankLines: false });
