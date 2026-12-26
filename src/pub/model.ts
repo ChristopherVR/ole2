@@ -1,5 +1,6 @@
 /** Page, shape and table handles of a publication. Positions are in points. */
 
+import { addHtmlFragment, isHtmlFragment, readFormSettings, readHtml, setFormSettings, setHtml, type PubFormSettings, type PubFormSettingsChange } from './web-parts.js';
 import { addMergeArea, addMergePicture, addToArea, areaItems, areaRepeat, removeArea, setMergeColumn, takeFromArea } from './merge-area.js';
 import { mergeColumns } from './merge-source.js';
 import { readPicture } from '../ppt/edit/pictures.js';
@@ -60,8 +61,8 @@ export type PubCrop = PptCrop;
 export type PubPathCommand = PptPathCommand;
 export type PubWordArt = PptWordArt;
 export type PubWordArtChange = PptWordArtChange;
-/** `object` is an embedded or linked file, `mergeArea` the part of a page that a catalogue merge repeats. */
-export type PubShapeType = 'textBox' | 'shape' | 'picture' | 'line' | 'group' | 'table' | 'wordArt' | 'object' | 'formControl' | 'mergeArea' | 'other';
+/** `object` is an embedded or linked file, `mergeArea` the part of a page that a catalogue merge repeats, `htmlFragment` code for a web page. */
+export type PubShapeType = 'textBox' | 'shape' | 'picture' | 'line' | 'group' | 'table' | 'wordArt' | 'object' | 'formControl' | 'mergeArea' | 'htmlFragment' | 'other';
 export type PubWrap = 'none' | 'square' | 'tight' | 'through' | 'topAndBottom';
 export type PubWrapSide = 'both' | 'left' | 'right' | 'largest';
 export type PubVerticalAlignment = 'top' | 'middle' | 'bottom';
@@ -123,6 +124,7 @@ export class PubShape {
 			if (object === PO.line) return type === ART_TYPE.line || (type >= ART_TYPE.connectorFirst && type <= ART_TYPE.connectorLast) ? 'line' : 'shape';
 			if (object !== PO.shape) return 'other';
 			if (fieldOf(session.fields(this.id), SHAPE.ole)) return 'object';
+			if (isHtmlFragment(found.shape)) return 'htmlFragment';
 			if (getProp(found.shape, PROP.pictureIndex)) return 'picture';
 			return type === ART_TYPE.textBox ? 'textBox' : 'shape';
 		});
@@ -512,6 +514,13 @@ export class PubShape {
 	get table(): PubTable | undefined {
 		return this.type === 'table' ? new PubTable(this.#host, this.id) : undefined;
 	}
+	/** Code of an HTML fragment, which is put into a page saved for the web; undefined for every other shape. */
+	get html(): string | undefined {
+		return this.#read(({ shape }) => readHtml(shape));
+	}
+	setHtml(html: string): void {
+		this.#edit((_session, { shape }) => setHtml(shape, html));
+	}
 	/** Column of the merge list that a picture shows; see `page.addMergePicture()`. */
 	get mergeColumn(): string | undefined {
 		return this.#read((_found, session) => {
@@ -721,6 +730,17 @@ export class PubPage {
 	/** Add a control for a publication that is saved as a web page. */
 	addFormControl(type: PubFormControlType, frame: PubRect, change: PubFormControlChange = {}): PubShape {
 		return this.#add((session) => addFormControl(session, this.id, type, emuRect(frame), change));
+	}
+	/** Add HTML code to a publication that is saved as a web page. Publisher puts it into the page as it is. */
+	addHtmlFragment(html: string, frame: PubRect): PubShape {
+		return this.#add((session) => addHtmlFragment(session, this.id, html, emuRect(frame)));
+	}
+	/** Where the data of the form on this page goes. */
+	get formSettings(): PubFormSettings | undefined {
+		return readFormSettings(this.#host.view(), this.id);
+	}
+	setFormSettings(change: PubFormSettingsChange): void {
+		this.#host.edit((session) => setFormSettings(session, this.id, change));
 	}
 	addLine(from: Point, to: Point): PubShape {
 		const point = (value: Point): Point => ({ x: toEmu(value.x), y: toEmu(value.y) });

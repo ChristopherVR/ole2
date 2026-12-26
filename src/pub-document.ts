@@ -33,6 +33,7 @@ export type { Pub3d, Pub3dChange, Pub3dDirection, Pub3dLight, Pub3dMaterial, Pub
 export type { NewOleObject, PubEmbeddedObject, PubObjectFile } from './pub/ole-objects.js';
 export type { PubFormControl, PubFormControlChange, PubFormControlItem, PubFormControlType } from './pub/form-controls.js';
 export type { PubLayoutGuides, PubLayoutGuidesChange } from './pub/layout-guides.js';
+export type { PubFormSettings, PubFormSettingsChange } from './pub/web-parts.js';
 export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';
 export type { PubMailMerge, PubMailMergeChange, PubMergeColumn, PubMergeComparison, PubMergeFilter, PubMergeKind, PubMergeSort } from './pub/merge-source.js';
@@ -44,10 +45,10 @@ export type {
 } from './pub/text-format.js';
 
 const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
-	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
-	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
+	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'html-fragments', 'mail-merge', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
+	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'html-fragments', 'mail-merge', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
 	limitations: Object.freeze([
-		'Shapes of type other, design object data and HTML fragments are kept but not interpreted',
+		'Shapes of type other and design object data are kept but not interpreted',
 		'Border art that comes with Publisher can be used only when the publication already stores it',
 		'Tables cannot be grouped, turned or flipped',
 	]),
