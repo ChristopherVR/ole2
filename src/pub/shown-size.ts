@@ -7,13 +7,14 @@
 import { getProp, PROP } from '../ppt/edit/shape-props.js';
 import { CELL, diagonalOf, gridOf, type CellPlace, type PubCellDiagonal } from './edit-table.js';
 import { formatStoryCharacters } from './edit-text.js';
-import { frameOf } from './geometry.js';
+import { frameOf, pageTurn } from './geometry.js';
 import { numberOf } from './fields.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 import { SHAPE } from './shape-fields.js';
 import { readHyphenation, readTextFit, setSizeBefore, sizeBefore } from './text-fit.js';
 import { flowText, NEAR, plainArea, type TextArea, type TextFlow } from './text-flow.js';
+import { areaAround, NARROWEST, obstaclesOf } from './text-wrap.js';
 import { fitSize, layText, type PubMeasureOptions, type PubTextMeasure, type PubTextSize, type TextSource } from './text-measure.js';
 
 const EMU = 12700;
@@ -23,13 +24,11 @@ const COLUMN_COUNT = 0x8c;
 const COLUMN_GAP = 0x8d;
 /** Publisher keeps this much more between columns, as wide as its thinnest line. */
 const GAP_LINE = 0.75;
-/** Publisher puts no text in a gap beside a line or a shape that is less wide than this. */
-const NARROWEST = 9;
 /** Rows higher than a page of 240 inches end the search. */
 const MOST = 17280;
 const rounded = (value: number): number => Math.round(value * 1000) / 1000;
 
-/** Columns of a frame, without shapes that lie in front of it. */
+/** Columns of a frame, less the room that shapes in front of it take. */
 function areasOf(session: PubSession, handle: number): TextArea[] {
 	const found = session.shape(handle);
 	const frame = frameOf(session, found) ?? refusePub('The shape has no frame');
@@ -41,7 +40,12 @@ function areasOf(session: PubSession, handle: number): TextArea[] {
 	const [width, height] = vertical ? [inner[1], inner[0]] : inner;
 	const count = Math.max(1, prop(COLUMN_COUNT, 1));
 	const gap = prop(COLUMN_GAP, 0) / EMU + GAP_LINE;
-	return Array.from({ length: count }, () => plainArea((width - gap * (count - 1)) / count, height));
+	const column = (width - gap * (count - 1)) / count;
+	const obstacles = obstaclesOf(session, handle, { x: frame.x / EMU + left, y: frame.y / EMU + top, width: inner[0], height: inner[1] });
+	if (!obstacles.length) return Array.from({ length: count }, () => plainArea(column, height));
+	if (vertical) refusePub('Vertical text around another shape cannot be measured');
+	if (pageTurn(session, found).angle) refusePub('Text around another shape cannot be measured in a turned frame');
+	return Array.from({ length: count }, (_, i) => areaAround(i * (column + gap), column, height, obstacles));
 }
 /** Lines of a text in all of its frames; `areas` are the columns of each frame. */
 export interface ShownText {

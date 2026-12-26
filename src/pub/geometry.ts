@@ -57,7 +57,7 @@ interface Point {
 	readonly x: number;
 	readonly y: number;
 }
-const turnedPoint = (turn: Turn, { x, y }: Point): Point => {
+export const turnedPoint = (turn: Turn, { x, y }: Point): Point => {
 	const radians = (turn.angle * Math.PI) / 180;
 	const [sin, cos] = [Math.sin(radians), Math.cos(radians)];
 	return { x: (x * cos - y * sin) * (turn.horizontal ? -1 : 1), y: (x * sin + y * cos) * (turn.vertical ? -1 : 1) };
