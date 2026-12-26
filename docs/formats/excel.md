@@ -732,6 +732,8 @@ document.sheets[0].setCell(0, 0, 'edited');
 
 Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets with the shapes in them, shapes, pictures, embedded and linked files with their previews, form controls with their linked cells, macros and selected lines, filters, sort and consolidation settings, scenarios, pivot tables with their groups, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros` for a VBA project, or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded. Pivot tables with calculated fields or items are listed as `pivot tables`.
 
+A file can hold the workbook twice, for Excel 97 and for Excel 5.0/95. The newer one is opened. The other one and its macros are dropped with the first edit, as Excel does when it saves; an unchanged document is returned as it was.
+
 ### Save as Excel 5.0/95
 
 `toBiff5` returns an Excel 97-2003 workbook in the older format, as "Microsoft Excel 5.0/95 Workbook" does in Excel. The document itself does not change:

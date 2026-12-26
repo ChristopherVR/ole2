@@ -47,6 +47,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
  #documentProperties: OleDocumentProperties | undefined;
  #protection: OfficeProtection | undefined;
  #repaired: CompoundFileRepairReport | undefined;
+ #untouched: Uint8Array | undefined;
  /** `bare` accepts a workbook stream of Excel 2 to 4 without a container. */
  constructor(input: Uint8Array, bare = false) {
   this.#bytes = new Uint8Array(input);
@@ -105,6 +106,8 @@ export abstract class Ole2DocumentBase implements Ole2File {
  get repaired(): CompoundFileRepairReport | undefined { return this.#repaired; }
  /** @internal Set once by the parser. */
  keepRepairReport(report: CompoundFileRepairReport): void { this.#repaired ??= Object.freeze(report); }
+ /** @internal The file as it was given, which an unchanged document returns, when the model works on a part of it. */
+ keepUntouched(original: Uint8Array): void { this.#untouched ??= original; }
  /** Serialization retains opaque bytes and returns an independent copy. It
  * does not reset dirty state or imply unsupported content can be reconstructed.
  * A document opened with a password is protected again with the same password and
@@ -115,7 +118,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
   const protection = this.#protection, { password, scheme } = options;
   if(password === null || (password === undefined && !protection)) {
    if(scheme !== undefined) throw new UnsupportedOle2EditError('encryption-scheme-needs-a-password');
-   return new Uint8Array(this.#bytes);
+   return new Uint8Array(this.#dirty ? this.#bytes : this.#untouched ?? this.#bytes);
   }
   if(this.kind === 'cfb' || this.kind === 'vsd' || this.kind === 'pub') throw new UnsupportedOle2EditError('password-protection-not-supported');
   if(password === undefined && scheme === undefined && !this.#dirty) return new Uint8Array(protection!.original);
