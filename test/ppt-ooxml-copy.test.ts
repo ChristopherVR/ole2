@@ -61,10 +61,11 @@ describe('edits of both copies', () => {
 	it.each(LOOKS)('gradient, pattern and picture fill: %s', (name) => {
 		const stops = [{ position: 0, color: { rgb: 'FF0000' } }, { position: 1, color: { rgb: '0000FF' } }];
 		const linear = part(edited(name, (item) => item.setFill({ gradient: { angle: 0, stops }, opacity: 0.4 })));
-		expect(linear).toMatch(/<a:gs pos="0"><a:srgbClr val="FF0000"\/><\/a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"><a:alpha val="40000"\/>/);
-		// PowerPoint shows the opacity of a rectangular gradient in its first stop.
-		const rectangular = part(edited(name, (item) => item.setFill({ gradient: { shape: 'rectangular', stops }, opacity: 0.4 })));
-		expect(rectangular.match(/<a:gradFill.*?<\/a:gradFill>/s)![0].match(/alpha/g)).toHaveLength(1);
+		// PowerPoint gives the opacity to the start of a plain gradient, and to the end of one with a list of stops.
+		expect(linear).toMatch(/<a:gs pos="0"><a:srgbClr val="FF0000"><a:alpha val="40000"\/><\/a:srgbClr><\/a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"\/>/);
+		const listed = part(edited(name, (item) => item.setFill({ gradient: { shape: 'shape', stops: [...stops, { position: 0.5, color: { rgb: '00FF00' } }] }, opacity: 0.4 })));
+		expect(listed).toMatch(/<a:srgbClr val="00FF00"><a:alpha val="70000"\/><\/a:srgbClr><\/a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"><a:alpha val="40000"\/>/);
+		expect(listed).toContain('<a:path path="shape">');
 		expect(part(edited(name, (item) => item.setFill({ pattern: 'trellis', color: { rgb: 'FF0000' }, backColor: { rgb: 'FFFF00' }, opacity: 1 })))).toContain('prst="trellis"');
 		const data = encodePng(4, 4, new Uint8Array(4 * 4 * 4).fill(200));
 		const filled = edited(name, (item) => item.setFill({ picture: { data } }));

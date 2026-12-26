@@ -78,7 +78,7 @@ Each value is available as stored (`direct`) and with master and document defaul
 Coordinates are master units, 576 per inch (eight per point).
 
 - `bounds` uses the shape's own coordinate space; `absoluteBounds` and `absoluteRotation` are slide coordinates, also inside groups. Both bounds are writable, as are `rotation`, `flipHorizontal` and `flipVertical`.
-- `fill`, `line`, `setFill` and `setLine` cover visibility, colour, opacity, width, dash and arrowheads. `setFill` also takes a `gradient` (linear or rectangular, 2 to 100 stops), one of PowerPoint's 48 `pattern` names, or a `picture`, stretched or tiled.
+- `fill`, `line`, `setFill` and `setLine` cover visibility, colour, opacity, width, dash and arrowheads. `setFill` also takes a `gradient` (linear, rectangular, along the outline with `shape: 'shape'`, or `title`, which PowerPoint 16 draws as rectangular; 2 to 100 stops), one of PowerPoint's 48 `pattern` names, or a `picture`, stretched or tiled.
 - `name`, `description` (alternative text) and `adjustments` are writable.
 - `zOrder`, `bringToFront()` and `sendToBack()` restack a shape within its slide or group.
 - `shape.delete()` also removes connector rules and outline text that belong to the shape.
@@ -114,7 +114,7 @@ slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: {
 ```
 
 - `slide.addTextBox`, `slide.addShape` (any name in `pptPresetShapes()` or an MSOSPT number), `slide.addPicture` (PNG, JPEG, BMP, EMF, placeable WMF) and `slide.addConnector`.
-- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, with arcs as curves, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. Outlines with arcs or computed points read as undefined.
+- `slide.addFreeform({ path })` draws lines and curves in slide coordinates. `shape.path` reads the outline of a freeform in the coordinates of `bounds`, with arcs as curves, and `shape.setPath(path)` replaces it or turns a preset shape into a freeform. `shape.pathWithArcs` gives the arcs as `arc` commands instead: `{ type: 'arc', x, y, radiusX, radiusY, startAngle, sweepAngle }` with the centre, and degrees that grow clockwise from the right. `addFreeform` and `setPath` take the same command. A line joins an arc to the outline before it. PowerPoint draws stored arcs, and turns them into curves when it saves.
 - `slide.addWordArt` takes a style from `pptWordArtStyles()`; `shape.wordArt` and `shape.setWordArt(change)` cover text, style, font, size, bold, italic, alignment and letter spacing. WordArt of PowerPoint 2007 and later is ordinary text with effects and is not listed here.
 - `shape.connectionSites` lists where connectors can be attached, in the order of the `site` numbers. On most shapes they count counterclockwise from the top. They follow the adjustments of the shape; a few adjusted shapes, such as arcs, need a position instead.
 - `slide.group(shapes, name)` and `group.ungroup()` keep every member where it is on the slide.

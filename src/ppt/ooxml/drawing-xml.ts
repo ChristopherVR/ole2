@@ -5,7 +5,7 @@
  * @module ppt/ooxml/drawing-xml
  */
 
-import type { PptGradientChange, PptPatternName } from '../edit/fill-effects.js';
+import { checkGradient, type PptGradientChange, type PptPatternName } from '../edit/fill-effects.js';
 import type { PptArrowhead, PptArrowSize, PptFillChange, PptFillFormat, PptLineChange, PptLineDash, PptLineEnd, PptLineEndChange, PptLineFormat } from '../edit/shape-format.js';
 import { refuse } from '../edit/text-body.js';
 import { checkColor, type PptColor } from '../edit/text-format.js';
@@ -65,18 +65,22 @@ export const PATTERN_NAMES: Readonly<Record<PptPatternName, string>> = {
 };
 
 /**
- * The binary format gives its one opacity to the last stop of a linear gradient
- * and to the first of a rectangular one; it fades along the others (measured in PowerPoint).
+ * The binary format gives its one opacity to the start colour of a plain gradient of
+ * two colours, and to the last stop of one with a list of stops. It fades along the
+ * others (measured in PowerPoint).
  */
-function gradientXml({ shape = 'linear', angle = 0, center, stops }: PptGradientChange, opacity: number): XmlElement {
+function gradientXml(gradient: PptGradientChange, opacity: number): XmlElement {
+	const stops = checkGradient(gradient);
+	const { shape = 'linear', angle = 0, scaled = true, center } = gradient;
 	const edge = (value: number): number => Math.round(value * 100000);
-	const strength = (at: number): number => 1 - (1 - opacity) * (shape === 'linear' ? at : 1 - at);
+	const plain = stops.length === 2 && stops.some(({ position }) => position === 0) && stops.some(({ position }) => position === 1);
+	const strength = (at: number): number => 1 - (1 - opacity) * (plain ? 1 - at : at);
 	const { x, y } = center ?? { x: 0, y: 0 };
 	return drawing('a:gradFill', { rotWithShape: 1 }, [
 		element('a:gsLst', {}, stops.map((stop) => element('a:gs', { pos: edge(stop.position) }, [colorXml(stop.color, strength(stop.position))]))),
 		shape === 'linear'
-			? element('a:lin', { ang: Math.round((((angle % 360) + 360) % 360) * 60000), scaled: 0 })
-			: element('a:path', { path: 'rect' }, [element('a:fillToRect', { l: edge(x), t: edge(y), r: edge(1 - x), b: edge(1 - y) })]),
+			? element('a:lin', { ang: Math.round((((angle % 360) + 360) % 360) * 60000), scaled: scaled ? 1 : 0 })
+			: element('a:path', { path: shape === 'shape' ? 'shape' : 'rect' }, [element('a:fillToRect', { l: edge(x), t: edge(y), r: edge(1 - x), b: edge(1 - y) })]),
 	]);
 }
 
@@ -142,9 +146,12 @@ export function readFillXml(owner: XmlElement, style: XmlElement | undefined, sc
 		const linear = child(fill, 'a:lin');
 		const target = child(child(fill, 'a:path'), 'a:fillToRect');
 		const complete = stops.every((stop) => stop.color);
-		const shape = linear ? ({ shape: 'linear', angle: Number(attribute(linear, 'ang') ?? 0) / 60000 } as const)
-			: target && attribute(child(fill, 'a:path')!, 'path') === 'rect' ? ({ shape: 'rectangular', center: { x: Number(attribute(target, 'l') ?? 0) / 100000, y: Number(attribute(target, 't') ?? 0) / 100000 } } as const) : ({ shape: 'shape' } as const);
-		return Object.freeze({ visible: true, type: 'gradient', opacity: 1, ...(complete && stops.length ? { gradient: Object.freeze({ ...shape, stops: stops.map(({ position, color }) => ({ position, color: color! })) }) } : {}) });
+		const path = attribute(child(fill, 'a:path') ?? fill, 'path');
+		const center = target && { center: { x: Number(attribute(target, 'l') ?? 0) / 100000, y: Number(attribute(target, 't') ?? 0) / 100000 } };
+		// The binary format has no name for a round gradient.
+		const shape = linear ? ({ shape: 'linear', angle: Number(attribute(linear, 'ang') ?? 0) / 60000, ...(attribute(linear, 'scaled') === '1' ? {} : { scaled: false }) } as const)
+			: path === 'rect' ? ({ shape: 'rectangular', ...center } as const) : path === 'shape' ? ({ shape: 'shape', ...center } as const) : undefined;
+		return Object.freeze({ visible: true, type: 'gradient', opacity: 1, ...(shape && complete && stops.length ? { gradient: Object.freeze({ ...shape, stops: stops.map(({ position, color }) => ({ position, color: color! })) }) } : {}) });
 	}
 	if (fill.name === 'a:pattFill') {
 		const name = (Object.keys(PATTERN_NAMES) as PptPatternName[]).find((key) => PATTERN_NAMES[key] === attribute(fill, 'prst'));

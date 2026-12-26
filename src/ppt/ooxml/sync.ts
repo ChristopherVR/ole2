@@ -186,11 +186,11 @@ export function fillChange(session: EditSession, found: FoundShape, lineage: (fo
 	if (!visible) return { visible };
 	const front = (): NonNullable<typeof color> => color ?? refuse('OOXML copy cannot follow a computed colour');
 	if (type === 'solid') return { type, color: front(), opacity };
-	if (type === 'gradient' && gradient && (gradient.shape === 'linear' || gradient.shape === 'rectangular')) {
+	if (type === 'gradient' && gradient) {
 		// The end colour takes the opacity and the start colour that of the background.
 		const start = (getProp(found.shape, PROP.fillBackOpacity) ?? 65536) / 65536;
 		if (start < 1) refuse('OOXML copy cannot follow a gradient that starts transparent');
-		return { gradient: { ...gradient, shape: gradient.shape }, opacity };
+		return { gradient, opacity };
 	}
 	if (type === 'pattern' && pattern) return { pattern, color: front(), ...(backColor ? { backColor } : {}), opacity };
 	if (type === 'picture' || type === 'texture') return { picture: { data: storedPicture(session, found.shape, PROP.fillPicture), tile: type === 'texture' }, opacity };

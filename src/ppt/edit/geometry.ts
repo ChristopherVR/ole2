@@ -231,13 +231,12 @@ function resolve(commands: readonly PptOutlineCommand[]): Outline {
 			const arc = arcOf(command);
 			if (points.length + 3 > MAX_POINTS) refuse('Path has too many points');
 			const passed = arcPoints(arc);
-			// A move to where the arc begins says no more than an arc that starts an outline.
-			if (last && segments[segments.length - 1] === 0x4000 && Math.hypot(last[0] - passed[0]![0], last[1] - passed[0]![1]) < 0.01) {
+			// The arc itself starts or continues an outline, so a step to its first point says no more.
+			const step = segments[segments.length - 1];
+			if (last && (step === 0x4000 || (step === 0x0001 && open)) && Math.hypot(last[0] - passed[0]![0], last[1] - passed[0]![1]) < 0.01) {
 				points.pop();
 				segments.pop();
-				xs.pop();
-				ys.pop();
-				open = false;
+				if (step === 0x4000) open = false;
 			}
 			points.push(arc.center, [arc.rx, arc.ry, 'size'], [-command.startAngle, -command.sweepAngle, 'angle']);
 			segments.push(open ? ARC_TO : ARC);
