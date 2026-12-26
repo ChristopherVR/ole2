@@ -6,7 +6,7 @@
  * @module doc-list-numbers
  */
 import type { DocFormatParagraph, DocFormatting } from './doc-formatting.js';
-import { levelNumber } from './doc-field-format.js';
+import { levelNumber } from './doc-number-formats.js';
 import type { DocListLevel, DocLists } from './doc-lists.js';
 
 /** What stands in front of a list paragraph. */
@@ -17,7 +17,7 @@ export interface DocListNumber {
 	readonly level: number;
 	/**
 	 * The number or bullet with the text around it, such as `2.1.` or `Article IV`, without the tab or space
-	 * after it. `undefined` when a level uses a number format this package does not write out.
+	 * after it. `undefined` for a number in words of a language other than English.
 	 */
 	readonly text: string | undefined;
 	/** Count of the paragraph in its level; `undefined` for a bullet or a level without a number. */
@@ -31,6 +31,8 @@ export interface ListPlace extends DocListNumber {
 	/** Counts of level 0 to its own. */
 	readonly counts: readonly number[];
 	readonly levels: readonly (DocListLevel | undefined)[];
+	/** Language of the paragraph mark, for ordinals and numbers in words. */
+	readonly language?: number | undefined;
 }
 
 /** Index of the list instance a paragraph property selects, or 0. Negative values keep the paragraph's own indents. */
@@ -43,7 +45,7 @@ const BULLET = 23, NONE = 255, PADDED = 22;
 export const hasNumber = (level: DocListLevel): boolean => level.numberFormat !== BULLET && level.numberFormat !== NONE;
 
 /** The text of a level with the numbers in place. */
-export function numberText(place: Pick<ListPlace, 'counts' | 'levels' | 'level'>): string | undefined {
+export function numberText(place: Pick<ListPlace, 'counts' | 'levels' | 'level' | 'language'>): string | undefined {
 	const own = place.levels[place.level];
 	if (!own) return undefined;
 	if (own.isBullet) {
@@ -56,7 +58,7 @@ export function numberText(place: Pick<ListPlace, 'counts' | 'levels' | 'level'>
 		const at = Number(digit) - 1, level = place.levels[at], count = place.counts[at];
 		if (!level || count === undefined || !hasNumber(level)) return '';
 		const format = own.legal && level.numberFormat !== PADDED ? 0 : level.numberFormat;
-		const number = levelNumber(count, format);
+		const number = levelNumber(count, format, place.language);
 		known &&= number !== undefined;
 		return number ?? '';
 	});
@@ -88,9 +90,10 @@ export function storyListNumbers(paragraphs: readonly DocFormatParagraph[], list
 		if (!instance || !definition || p.props.tableRowEnd || p.props.innerTableRowEnd) return undefined;
 		const level = Math.min(Math.max(p.props.ilvl ?? 0, 0), definition.levels.length - 1);
 		const levels = definition.levels.map((l, i) => instance.levels.find((o) => o.level === i)?.definition ?? l).slice(0, level + 1);
+		const language = p.markProps.languageId;
 		if (p.isDeleted) {
 			// Word leaves it out of the count and shows the first numbers of the list.
-			const place = { ilfo, level, lsid: definition.lsid, levels, counts: levels.map((l) => l.startAt) };
+			const place = { ilfo, level, lsid: definition.lsid, levels, language, counts: levels.map((l) => l.startAt) };
 			return { ...place, text: numberText(place), value: hasNumber(levels[level]!) ? levels[level]!.startAt : undefined, isBullet: levels[level]!.isBullet };
 		}
 		let state = states.get(definition.lsid);
@@ -128,7 +131,7 @@ export function storyListNumbers(paragraphs: readonly DocFormatParagraph[], list
 			for (const [key, at] of passed) if (at === i && counts[i] === undefined && passed.delete(key)) used.delete(key);
 			first[i] = starts[i] ?? instance.levels.find((o) => o.level === i)?.definition?.startAt;
 		});
-		const place = { ilfo, level, lsid: definition.lsid, levels, counts: counts.slice(0, level + 1).map((n, i) => implied[i] ?? n!) };
+		const place = { ilfo, level, lsid: definition.lsid, levels, language, counts: counts.slice(0, level + 1).map((n, i) => implied[i] ?? n!) };
 		return { ...place, text: numberText(place), value: hasNumber(own) ? counts[level] : undefined, isBullet: own.isBullet };
 	});
 }

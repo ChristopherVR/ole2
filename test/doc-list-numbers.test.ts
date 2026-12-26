@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createDoc, DocDocument, parseDoc, readDocModel } from '../src/index.js';
+import { levelNumber } from '../src/doc-number-formats.js';
 import type { DocListLevelFormatChange } from '../src/index.js';
 
 const LEVELS = [0, 1, 2, 3, 1, 2, 0, 1];
@@ -80,8 +81,29 @@ describe('DOC list numbers', () => {
 		}
 	});
 
-	it('gives no text for a number format it does not write', () => {
-		expect(outline([level(10, '%1.')]).paragraphs[0]!.listNumber).toMatchObject({ text: undefined, value: 1 });
+	it('writes every number format as Word does, in the language of the paragraph', () => {
+		// Keys are the format, the number and, for ordinals and words, the language of the paragraph mark.
+		const shown = JSON.parse(readFileSync(new URL('./fixtures/doc/list-formats.json', import.meta.url), 'utf8')) as Record<string, string>;
+		const doc = new DocDocument(new Uint8Array(readFileSync(new URL('./fixtures/doc/list-formats.doc', import.meta.url))));
+		const wrong: unknown[] = [];
+		const unknown = new Set<string>();
+		for (const { text, listNumber } of doc.paragraphs) {
+			if (!text) continue;
+			if (listNumber!.text === undefined) unknown.add(text.split(' ')[2]!);
+			else if (listNumber!.text !== shown[text]) wrong.push([text, listNumber!.text, shown[text]]);
+		}
+		expect(wrong).toStrictEqual([]);
+		expect(doc.paragraphs.length).toBeGreaterThan(2700);
+		// Word has words of its own for these languages; they are not known here.
+		expect([...unknown].join()).toBe('1026,1027,1029,1030,1031,1032,1035,1036,1038,1040,1043,1044,1045,1046,1048,1049,1050,1051,1053,1055,1058,1060,1061,1062,1063,1069,3082');
+	});
+
+	it('gives no text for a value that is not a number format', () => {
+		for (const format of [23, 60, 99, 255]) expect(levelNumber(1, format)).toBeUndefined();
+	});
+
+	it('gives REF fields the number in the format of the list', () => {
+		expect(references([level(30, '%1、'), level(18, '%2'), level(46, '(%3)'), level(56, '%4')], '\\n')).toBe('甲、 | ① | (أ\u200c) | mô\u0323t | ② | (أ\u200c) | 乙、 | ①');
 	});
 });
 

@@ -6,6 +6,9 @@
  * @module doc-field-format
  */
 
+import { roman } from './doc-number-formats.js';
+import { cardinal, ordinal, ordinalText } from './doc-number-words.js';
+
 /** A result this package does not work out; the message is the reason. */
 export class FieldValueError extends Error {}
 export const skip = (reason: string): never => { throw new FieldValueError(reason); };
@@ -162,51 +165,7 @@ export function datePicture(date: Date, picture: string, locale: string): string
 	return out;
 }
 
-const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen',
-	'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
-const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
-const ORDINALS: Readonly<Record<string, string>> = { one: 'first', two: 'second', three: 'third', five: 'fifth', eight: 'eighth', nine: 'ninth', twelve: 'twelfth' };
-
-function cardinal(n: number): string {
-	if (n < 20) return ONES[n]!;
-	if (n < 100) return `${TENS[Math.floor(n / 10)]}${n % 10 ? `-${ONES[n % 10]}` : ''}`;
-	const [unit, word] = n < 1000 ? [100, 'hundred'] : [1000, 'thousand'];
-	return `${cardinal(Math.floor(n / unit!))} ${word}${n % unit! ? ` ${cardinal(n % unit!)}` : ''}`;
-}
-
-const ordinalText = (n: number) => cardinal(n).replace(/[a-z]+$/u, (w) => ORDINALS[w] ?? (w.endsWith('y') ? `${w.slice(0, -1)}ieth` : `${w}th`));
-const ordinal = (n: number) => `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
-
-function roman(n: number): string {
-	let out = '', left = n;
-	for (const [value, text] of [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']] as const) {
-		while (left >= value) { out += text; left -= value; }
-	}
-	return out;
-}
-
 const letters = (n: number) => String.fromCharCode(65 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
-
-/** A list number in one of the formats of [MS-OSHARED] 2.2.1.3 MSONFC, or undefined for the others. */
-export function levelNumber(n: number, format: number): string | undefined {
-	// Word shows a space for a zero that the format cannot write.
-	if (n < 0) return '';
-	if (n === 0 && format >= 1 && format <= 4) return ' ';
-	switch (format) {
-		case 0: return String(n);
-		case 1: return roman(n);
-		case 2: return roman(n).toLowerCase();
-		case 3: return letters(n);
-		case 4: return letters(n).toLowerCase();
-		case 5: return ordinal(n);
-		case 6: case 7: {
-			const words = format === 6 ? cardinal(n) : ordinalText(n);
-			return words[0]!.toUpperCase() + words.slice(1);
-		}
-		case 22: return String(n).padStart(2, '0');
-		default: return undefined;
-	}
-}
 
 /** A number form, or undefined when `name` is not one. */
 function numberForm(value: number, name: string): string | undefined {
