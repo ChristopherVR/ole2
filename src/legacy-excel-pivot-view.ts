@@ -388,8 +388,9 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 	let last: number[] = [];
 	for (const { type, path, value, block, bare } of lines) {
 		if (type === BLANK_LINE) {
-			out.u16(path.length - 1).u16(LINE_TYPES[type]!).u16(path.length).u16(0x2000);
-			for (let i = 0; i < axis.length; i++) out.u16(path[i] ?? 0);
+			const gap = path.indexOf(-1);
+			out.u16(gap < 0 ? path.length - 1 : gap).u16(LINE_TYPES[type]!).u16(path.length).u16(0x2000);
+			for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? 0));
 			last = path;
 			continue;
 		}

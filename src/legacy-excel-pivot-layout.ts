@@ -553,7 +553,8 @@ export class PivotLayout {
 				}
 			});
 		};
-		const folded = real.some((field) => fields[field]!.items!.some((item) => item.collapsed));
+		// Items without data keep their value when an outer field shows them too, or an item is collapsed.
+		const kept = real.some((field, i) => fields[field]!.items!.some((item) => item.collapsed) || (i < real.length - 1 && fields[field]!.flags & FIELD_BITS.showAll));
 		// Whether the items of a collapsed one are being listed: of those inside it only the next field opens.
 		let inside = false;
 		const walk = (level: number, records: readonly Record[], path: number[], index: number): void => {
@@ -595,7 +596,7 @@ export class PivotLayout {
 				const item = items![at]!;
 				const group = groups.get(at);
 				// Items without data in the source belong to no value.
-				const value = group || !index || !this.#newer || folded || lines.at(-1)?.path[list] !== path[list] || this.#exists(axis, [...path, at]) ? index : 0;
+				const value = group || !index || !this.#newer || kept || lines.at(-1)?.path[list] !== path[list] || this.#exists(axis, [...path, at]) ? index : 0;
 				const next = [...path, at];
 				if (last) add({ type: 0, path: next, value });
 				else if (item.collapsed && inner) {
@@ -698,7 +699,7 @@ export class PivotLayout {
 		if (result === null && zero) {
 			// With the values side by side, items without any data take the function of the first one.
 			const known = !this.#view.columns.includes(VALUES) || [this.#filter(this.#view.rows, row), this.#filter(this.#view.columns, column)].every((filter) => !filter.length || this.#group(filter).length > 0);
-			result = errors && !empty && !show && FAILING.includes(this.#function(row, column, known ? value : 0) ?? 0) ? { error: '#DIV/0!' } : 0;
+			result = errors && !show && FAILING.includes(this.#function(row, column, known ? value : 0) ?? 0) ? { error: '#DIV/0!' } : 0;
 		}
 		return text !== undefined && typeof result === 'object' && result && 'error' in result ? text : result;
 	}
