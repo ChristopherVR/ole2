@@ -80,7 +80,7 @@ describe('the Word guide', () => {
 		expect([draft.paragraphs[0]!.text, draft.revisions.length]).toStrictEqual(['Delivery in June', 0]);
 		expect(entries).toStrictEqual(['Dear reader,']);
 		expect(updates.map((u) => u.status)).toStrictEqual(['updated']);
-		expect(book.fields[0]!.result).toBe('First chapter\t2');
+		expect(book.fields[0]!.result).toBe('First chapter\t2\r');
 		for (const bytes of [reportBytes, saved, formBytes, draft.serialize(), book.serialize()]) expect(readDocModel(bytes).warnings).toStrictEqual([]);
 	});
 });
