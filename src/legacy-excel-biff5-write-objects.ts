@@ -47,9 +47,11 @@ const CHART_UNITS = 4000;
 /** Frame bits: round corners with their diameter as Excel writes it, and a shadow. */
 const FRAME = { round: 0x51, shadow: 0x02 } as const;
 const RECTANGLES = new Set(['rectangle', 'textBox', 'flowchartProcess']);
-/** Office Art properties: `Shadow` booleans and the first adjustment of a shape, which counts in 21600ths. */
+/** Office Art properties: `Shadow`, `Fill` and `Line` booleans, and the first adjustment of a shape, which counts in 21600ths. */
 const SHADOW = 0x023f;
 const ADJUST = 0x0147;
+const FILL = 0x01bf;
+const LINE = 0x01ff;
 const ADJUST_UNITS = 21600;
 /** Text in the middle, locked. */
 const CENTERED = 0x0224;
@@ -382,11 +384,13 @@ export class Biff5ObjectWriter {
 			this.#lose('previews of embedded objects');
 		}
 		const macro = this.#macro(shape);
+		const on = (property: number, bit: number): boolean => ((getProp(shape.node, property) ?? bit) & bit) !== 0;
+		const style = on(FILL, 0x10) || on(LINE, 0x08) ? [SYSTEM_BACK, SYSTEM_BACK, on(FILL, 0x10) ? 1 : 0, 1, SYSTEM_TEXT, on(LINE, 0x08) ? 0 : NO_LINE, 1, 0] : undefined;
 		return {
 			type: TYPE.picture,
 			macro: macro.length,
 			more: [rec(0x007f, image)],
-			body: (name) => new ByteWriter().bytes(pictureBody(image, 1 | (flags & 0x0a), formula, name.bytes(macro))).bytes(tail.done()).done(),
+			body: (name) => new ByteWriter().bytes(pictureBody(image, flags & 0x0b, formula, name.bytes(macro), style)).bytes(tail.done()).done(),
 		};
 	}
 
@@ -418,9 +422,12 @@ export class Biff5ObjectWriter {
 		const macro = this.#macro(shape);
 		const text = this.#txo(shape);
 		const three = (style: number[]): ByteWriter => new ByteWriter().bytes(Uint8Array.from(style)).u16(0);
-		const flat = [SYSTEM_BACK, SYSTEM_TEXT, 0, 0, SYSTEM_BACK, NO_LINE, 0, 0];
-		const box = [SYSTEM_BACK, SYSTEM_BACK, 1, 1, 0, 0, 1, 1];
-		const automatic = [9, 9, 1, 0, 8, NO_LINE, 1, 0];
+		// Fills and lines as Excel writes them.
+		const framed = [SYSTEM_TEXT, 0, 1, 1];
+		const flat = [SYSTEM_BACK, SYSTEM_TEXT, 0, 0];
+		const mark = [...flat, SYSTEM_BACK, NO_LINE, 0, 0];
+		const box = [SYSTEM_BACK, SYSTEM_BACK, 1, 1, ...framed];
+		const bar = [9, 9, 1, 0, 8, 0, 1, 0];
 		/** The name and macro of a control, then its linked cell. */
 		const labels = (out: ByteWriter, name: ByteWriter, ...formulas: Uint8Array[]): ByteWriter => {
 			out.bytes(name.done()).u16(macro.length).bytes(macro);
@@ -439,14 +446,14 @@ export class Biff5ObjectWriter {
 			case TYPE.button:
 			case TYPE.label:
 			case TYPE.dialog:
-				return { type, macro: macro.length, body: (name) => this.#text(three(type === TYPE.button ? [0x43, 0x43, 1, 0, 8, NO_LINE, 1, 0] : flat), text, name.bytes(macro).done()) };
+				return { type, macro: macro.length, body: (name) => this.#text(three(type === TYPE.button ? [0x43, 0x43, 1, 0, 8, 0, 1, 0] : [...flat, ...framed]), text, name.bytes(macro).done()) };
 			case TYPE.checkBox:
 			case TYPE.option: {
 				const link = this.#formula(shape, FT.checkLink);
 				return {
 					type,
 					body: (name) => {
-						const out = settings(three(flat)).u16(0).bytes(part(FT.checkBox, 12));
+						const out = settings(three(mark)).u16(0).bytes(part(FT.checkBox, 12));
 						if (type === TYPE.option) out.bytes(part(FT.radioButton, 6)).bytes(new Uint8Array(6));
 						caption(labels(out, name, link)).bytes(part(FT.checkData, 8));
 						return (type === TYPE.option ? out.bytes(part(FT.radioData, 4)) : out).done();
@@ -456,16 +463,16 @@ export class Biff5ObjectWriter {
 			case TYPE.editBox:
 				return { type, body: (name) => caption(labels(settings(three(box)).bytes(new Uint8Array(8)), name)).bytes(part(FT.edit, 8)).done() };
 			case TYPE.groupBox:
-				return { type, body: (name) => caption(labels(settings(three(flat)).bytes(new Uint8Array(20)), name)).bytes(part(FT.groupBox, 6)).done() };
+				return { type, body: (name) => caption(labels(settings(three(box)).bytes(new Uint8Array(20)), name)).bytes(part(FT.groupBox, 6)).done() };
 			case TYPE.spinner:
 			case TYPE.scrollBar: {
 				const link = this.#formula(shape, FT.scrollLink);
-				return { type, body: (name) => labels(three(automatic).bytes(part(FT.scroll, 20)), name, link).done() };
+				return { type, body: (name) => labels(three(bar).bytes(part(FT.scroll, 20)), name, link).done() };
 			}
 			case TYPE.list:
 			case TYPE.dropDown:
 				return this.#list(shape, type, parts.find((item) => item.ft === FT.list)?.data ?? new Uint8Array(), (out, name, input) =>
-					labels(three(type === TYPE.list ? box : automatic).bytes(part(FT.scroll, 20)).bytes(out), name, this.#formula(shape, FT.scrollLink), input),
+					labels(three(type === TYPE.list ? box : [...flat, ...framed]).bytes(part(FT.scroll, 20)).bytes(out), name, this.#formula(shape, FT.scrollLink), input),
 				);
 			default:
 				return refuse('object-not-convertible');
@@ -516,8 +523,9 @@ export class Biff5ObjectWriter {
 	}
 }
 
-function pictureBody(image: Uint8Array, flags: number, formula: Uint8Array, name: ByteWriter): Uint8Array {
-	const out = new ByteWriter().bytes(Uint8Array.of(9, 9, 0, 0, 8, NO_LINE, 1, 0)).u16(0);
+/** `style` is the fill and line, by default none. */
+function pictureBody(image: Uint8Array, flags: number, formula: Uint8Array, name: ByteWriter, style: readonly number[] = [9, 9, 0, 0, 8, NO_LINE, 1, 0]): Uint8Array {
+	const out = new ByteWriter().bytes(Uint8Array.from(style)).u16(0);
 	out.u16(image[0]!).u32(0).u16(formula.length).u16(0).u16(flags).u32(0);
 	return out.bytes(name.done()).bytes(formula).done();
 }

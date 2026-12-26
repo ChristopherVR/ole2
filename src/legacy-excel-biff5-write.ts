@@ -41,6 +41,8 @@ const EOF = 0x000a;
 const CONTINUE = 0x003c;
 const BOUNDSHEET = 0x0085;
 const NAME = 0x0018;
+const VIEW_START = 0x01aa;
+const VIEW_END = 0x01ab;
 /** Longest data of one record; the rest continues in further ones. */
 const MAX_RECORD = 2080;
 const CACHES = '_SX_DB_CUR';
@@ -315,18 +317,18 @@ class Biff5Writer {
 	/** A chart on a sheet, or a chart sheet when `windows` is given. */
 	#chart(records: readonly XlsRec[], tab: number, id: number, windows?: readonly XlsRec[]): XlsRec[] {
 		const links = new Biff5Links(this.#source, this.#text, -1);
-		const chart = new Biff5ChartWriter(links, this.losses, tab).convert(records.filter(({ op }) => op !== BOF && op !== EOF));
+		const chart = new Biff5ChartWriter(links, this.losses, tab).convert(outerRecords(records).filter(({ op }) => op !== BOF && op !== EOF));
 		const sheet = this.model.sheets[tab]!;
 		const model = windows ? sheet.charts[0] : sheet.charts.find((item) => item.id === id);
 		const shapes = model?.shapes ?? [];
 		const objects = this.#objects(records, tab, links, { shapes, inChart: true }, () => openChart(this.#stream, tab, id).grid)?.records() ?? [];
 		return [
 			bof(0x20),
-			...this.#pick(records, CHART_START, tab),
+			...this.#pick(outerRecords(records), CHART_START, tab),
 			...links.records(),
 			...objects,
 			...chart,
-			...(windows ? [...windows, ...this.#pick(records, [0x023e, 0x00a0], tab)] : []),
+			...(windows ? [...windows, ...this.#pick(outerRecords(records), [0x023e, 0x00a0], tab)] : []),
 			rec(EOF, []),
 		];
 	}
@@ -436,12 +438,15 @@ function usedFormats(sheets: readonly XlsSubstream[]): Set<number> {
 	return used;
 }
 
-/** The records of a sheet without those of the charts on it. */
+/** The records of a sheet without those of the charts on it and of custom views, which repeat its settings. */
 function outerRecords(records: readonly XlsRec[]): XlsRec[] {
 	let depth = 0;
+	let view = false;
 	return records.filter(({ op }) => {
 		if (op === BOF) depth++;
-		const outer = depth === 1;
+		if (op === VIEW_START) view = true;
+		const outer = depth === 1 && !view;
+		if (op === VIEW_END) view = false;
 		if (op === EOF) depth--;
 		return outer;
 	});
