@@ -22,7 +22,7 @@ import { objectReference } from './object-reference.js';
 import { withObjectStorage } from './object-storage.js';
 import { refusePub } from './refusal.js';
 import { DOC, handleOf, isGroup, PAGE, type PubSession, type ShapeRecord } from './session.js';
-import { SHAPE } from './shape-fields.js';
+import { BAR_SET, SHAPE } from './shape-fields.js';
 
 const MARGIN = 36576;
 const DECORATIONS = 2;
@@ -363,8 +363,29 @@ function* weakReferences(fields: readonly PubField[]): Generator<number> {
 		else if (field.type === FT.link) yield viewOf(field.data!).getUint32(0, true);
 	}
 }
+/** Take shapes off the lists that name them without needing them: the shapes text runs around, and the copies of a navigation bar. */
+function unlist(session: PubSession, gone: ReadonlySet<number>): void {
+	const stays = (item: PubField): boolean => !gone.has(numberOf([item], item.id) ?? 0);
+	for (const object of [...session.contents.objects.values()]) {
+		const around = objectType(object) === PO.shape ? fieldOf(object.fields, SHAPE.wrapped) : undefined;
+		if (around?.fields?.some((item) => !stays(item))) {
+			const fields = around.fields.filter(stays);
+			setFields(session, object.handle, (all) => withField(all, SHAPE.wrapped, fields.length ? { ...around, fields } : undefined));
+		}
+		if (objectType(object) !== PO.navigationSet) continue;
+		for (const set of object.fields ?? []) {
+			const bars = fieldOf(set.fields, BAR_SET.bars);
+			if (!set.fields || !bars?.fields?.some((item) => !stays(item))) continue;
+			// The numbers of the entries are their places.
+			const fields = bars.fields.filter(stays).map((item, id) => ({ ...item, id }));
+			const next = withField(withField(set.fields, BAR_SET.bars, { ...bars, fields }), BAR_SET.count, longField(BAR_SET.count, fields.length));
+			setFields(session, object.handle, (all) => withField(all, set.id, { ...set, fields: next }));
+		}
+	}
+}
 export function removeObjects(session: PubSession, handles: readonly number[]): void {
 	const gone = new Set(handles);
+	unlist(session, gone);
 	for (const object of session.contents.objects.values()) {
 		if (gone.has(object.handle) || objectType(object) === PO.frameIndex) continue;
 		for (const handle of weakReferences(object.fields ?? []))
@@ -578,7 +599,7 @@ export const isMergeArea = (found: ShapeRecord): boolean => isGroup(found.unit) 
 export function ungroup(session: PubSession, handle: number, area = false): number[] {
 	const found = session.shape(handle);
 	if (!isGroup(found.unit) || !groupSpace(found.unit)) refusePub('The shape is not a group');
-	if (objectType(session.object(handle)) !== PO.group) refusePub('Publisher keeps this group for a design object; it cannot be broken up');
+	if (objectType(session.object(handle)) !== PO.group) refusePub('This version does not know this kind of group');
 	if (isMergeArea(found) !== area) refusePub('Use removeMergeArea() for the area of a catalogue merge');
 	const owner = objectOwner(session.object(handle))!;
 	const members = session.shapesOf(handle);
@@ -587,6 +608,10 @@ export function ungroup(session: PubSession, handle: number, area = false): numb
 	found.parent.children!.splice(at, 1, ...found.unit.children!.slice(1));
 	if (!found.groups.length) for (const shape of members) toTopLevel(shape.shape);
 	forgetShapes(session.store.document, drawingSheet(session), 1);
+	// What a wizard remembers of the group goes with it.
+	const shapes = new Set(members.flatMap((shape) => ownedObjects(session, shape.handle)));
+	removeObjects(session, ownedObjects(session, handle).filter((item) => item !== handle && !shapes.has(item)));
+	unlist(session, new Set([handle]));
 	session.contents = editObjects(session.contents, (map) => {
 		members.forEach((shape) => map.set(shape.handle, reowned(map.get(shape.handle)!, owner)));
 		map.delete(handle);

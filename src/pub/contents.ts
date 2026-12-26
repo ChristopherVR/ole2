@@ -48,6 +48,11 @@ export const PO = {
 	mergeSource: 0x54,
 	mergeColumns: 0x5d,
 	mergePictures: 0x84,
+	/** What a wizard remembers of its work, with the lists it owns. */
+	wizard: 0x58,
+	wizardOptions: 0x4d,
+	wizardMonths: 0x74,
+	navigationSet: 0x83,
 	/** Lists the text frames by story and place in the chain. */
 	frameIndex: 0x61,
 	tableCells: 0x63,

@@ -36,7 +36,9 @@ function emptyCopy(session: PubSession, source: PageRecord, changes: readonly Pu
 	});
 	if (settings.length < (source.kind === 'master' ? 3 : 2)) refusePub('The page has no settings to copy');
 	const links = settings.map(({ id }, i) => longField(id, handle + 1 + i, FT.own));
-	const fields = without(source.fields, [PAGE.count, PAGE.shapes, PAGE.ignoreMaster, PAGE.background]);
+	// What else the page owns, such as the options of a wizard, belongs to it alone.
+	const owned = source.fields.filter((field) => field.type === FT.own).map((field) => field.id);
+	const fields = without(source.fields, [PAGE.count, PAGE.shapes, PAGE.ignoreMaster, PAGE.background, ...owned]);
 	putObjects(session, [
 		{ handle, entry: session.object(source.handle).entry, fields: applied(fields, [...links, ...changes]) },
 		...settings.map(({ id, own }, i): PubObject => {

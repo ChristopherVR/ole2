@@ -1,5 +1,6 @@
 /** Page, shape and table handles of a publication. Positions are in points. */
 
+import { readDesignObject, readDesignPart, readNavigationBar, setDesignObject, setDesignPart, type PubDesignObject, type PubDesignObjectChange, type PubDesignPart } from './design-objects.js';
 import { addHtmlFragment, isHtmlFragment, readFormSettings, readHtml, setFormSettings, setHtml, type PubFormSettings, type PubFormSettingsChange } from './web-parts.js';
 import { addMergeArea, addMergePicture, addToArea, areaItems, areaRepeat, removeArea, setMergeColumn, takeFromArea } from './merge-area.js';
 import { mergeColumns } from './merge-source.js';
@@ -559,6 +560,25 @@ export class PubShape {
 		let items: readonly number[] = [];
 		this.#area((session) => (items = removeArea(session, this.id)));
 		return Object.freeze(items.map((id) => new PubShape(this.#host, id)));
+	}
+	/** What Publisher remembers about a group from its Design Gallery; undefined for every other shape. */
+	get designObject(): PubDesignObject | undefined {
+		return this.#read((_found, session) => readDesignObject(session, this.id));
+	}
+	/** Let Publisher take a group for one of its design objects, or with null for a plain group. The shapes stay as they are. */
+	setDesignObject(value: PubDesignObjectChange | null): void {
+		this.#edit((session) => setDesignObject(session, this.id, value));
+	}
+	/** The part of a design that this shape is. */
+	get designPart(): PubDesignPart | undefined {
+		return this.#read((_found, session) => readDesignPart(session, this.id));
+	}
+	setDesignPart(part: { readonly tag: number; readonly instance?: number } | null): void {
+		this.#edit((session) => setDesignPart(session, this.id, part));
+	}
+	/** Name of the set when the group is a web navigation bar. */
+	get navigationBar(): string | undefined {
+		return this.#read((_found, session) => readNavigationBar(session, this.id));
 	}
 	/** Break up a group; its shapes stay on the page. */
 	ungroup(): readonly PubShape[] {

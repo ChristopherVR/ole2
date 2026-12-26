@@ -11,12 +11,13 @@ database, and mail-merged.pub and catalog-merged.pub are what Publisher made of 
 part needs the Access database engine that comes with Office. tables.pub has tables, groups
 and links before Publisher merged, split, turned, flipped, grouped and linked them, and
 tables-changed.pub is the result. web.pub is the publication of build-web-source.mjs after
-Publisher opened and saved it, which needs the built library (dist). The rules of generate-pub-fixtures.ps1 hold here too:
+Publisher opened and saved it, which needs the built library (dist). design.pub has a
+calendar from the Design Gallery, for the month in which the script runs. The rules of generate-pub-fixtures.ps1 hold here too:
 Publisher must not be running, and files are saved in a neutral directory because
 Publisher stores their paths.
 #>
 param(
-	[string[]]$Only = @('effects', 'old-forms', 'merge', 'tables', 'web'),
+	[string[]]$Only = @('effects', 'old-forms', 'merge', 'tables', 'web', 'design'),
 	[string]$Library = (Join-Path $PSScriptRoot '../../../dist/index.js'),
 	[string]$OutputDirectory = $PSScriptRoot,
 	[string]$WorkDirectory = (Join-Path $env:PUBLIC 'ole2-pub-fixtures')
@@ -265,6 +266,14 @@ function New-Tables($app) {
 	$document.Close()
 	'tables.pub', 'tables-changed.pub'
 }
+function New-Design($app) {
+	$document = $app.NewDocument()
+	$group = $document.Pages(1).Shapes.AddGroupWizard(35, 50, 50)
+	$group.Name = 'calendar'
+	$document.SaveAs((Join-Work 'design.pub'), 1)
+	$document.Close()
+	'design.pub'
+}
 function New-Web($app) {
 	$source = Join-Work 'web-source.pub'
 	node (Join-Path $PSScriptRoot 'build-web-source.mjs') (Resolve-Path $Library).Path $source
@@ -283,6 +292,7 @@ try {
 	if ($Only -contains 'merge') { $names += New-Merge $app }
 	if ($Only -contains 'tables') { $names += New-Tables $app }
 	if ($Only -contains 'web') { $names += New-Web $app }
+	if ($Only -contains 'design') { $names += New-Design $app }
 } finally {
 	try { $app.ActiveDocument.Close() } catch { Write-Verbose 'Publisher already closed the publication.' }
 	try { $app.Quit() } catch { Write-Verbose 'Publisher already ended.' }
