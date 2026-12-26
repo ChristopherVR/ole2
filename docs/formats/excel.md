@@ -358,7 +358,7 @@ note.remove();
 - A `fill` is a `color`, a `gradient`, a `pattern` with `color` and `backColor`, or a `picture`; `opacity` and `visible` apply to each. Colours are `rgb`, or `index` for an entry of the workbook's palette.
 - `shape.connectionSites` lists where connectors can hold on; the index is the `site`. Rectangles, text boxes, pictures and diamonds have four, counterclockwise from the top, and every preset has its own. Presets with moved handles have their sites where the handles put them, freeforms one at every end of a line or curve, and WordArt four. Excel gives groups none (`group-has-no-connection-sites`): connect to a member. Connectors in a group, or turned ones, do not follow a moved shape.
 - Text that comes from a cell shows the value the cell has when the link is set, until Excel updates it. The link is a formula: it follows renamed sheets.
-- Excel 2007 and later store a second copy of a shape beside the records and prefer it. Formatting a shape here removes that copy, and with it effects that only those versions know, such as a glow.
+- Excel 2007 and later store a second copy of a shape beside the records and prefer it. It holds effects that only those versions know, such as a glow. Changes to the look, text, outline, place and group of a shape go into that copy too, so the effects stay. Where the copy cannot follow, or no longer fits the records, it is removed and Excel shows the records: a type that Excel draws as a freeform (heart, arc, trapezoid and others), WordArt of Excel 2003, a shape in a group that has its own copy, and a file that Excel 2003 or older saved last.
 - Excel 16 shows WordArt as a shape with a text effect of the same form.
 
 ## Form controls

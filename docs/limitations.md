@@ -76,7 +76,7 @@ Checked with Word 16 unless another source is named.
 - Captions of date groups follow English (United States) settings, such as `1-Jan` and `1/1/2020 - 1/30/2020`, unless `locale` is given.
 - A pivot table on an external query or another workbook is created and refreshed from rows (`data`) or a workbook (`externalWorkbook`) that the caller supplies: this package opens no other files and makes no connections. Without them only its layout can change. Tables on an OLAP cube were not examined, because there was no cube to test with.
 - Excel moves shapes in a chart that it has not saved yet by as much as its plot area differs from the place this package expects. Over 63 charts opened in Excel 16 that was about 1 point in most. It was up to 18 points where long names of bars were wrapped, 11 in a percentage chart with a legend in the corner, and 7 in a 3-D pie chart.
-- ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
+- ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Formatting a shape keeps effects such as a glow, which only Excel 2007 and later know, except when the shape becomes one that Excel draws as a freeform (heart, arc, trapezoid and others), for WordArt of Excel 2003, for a shape inside a group that has a copy of its own, and in a file that Excel 2003 or older saved last. A hidden fill or line then loses its details. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
 - Sheet protection only binds this package with `enforceProtection`.
 
 ### Same as in Excel
@@ -96,6 +96,7 @@ Checked with Word 16 unless another source is named.
 - Part of an array formula or data table cannot change on its own. Excel drops a value for one of its cells or shows an error; this package always reports it.
 - A value for a hidden cell of a merged range is dropped by Excel without a message. Here such a cell accepts only `null`.
 - Renaming a sheet changes formulas and names, but not the name inside text: `INDIRECT` arguments, `HYPERLINK` formulas and the locations of hyperlinks on cells and shapes keep the old one.
+- Another path for a link to a part of a file needs the name of the part in the new file, or `part: null`. Excel's own `ChangeLink` fails without one.
 - Locked cells of a protected sheet cannot be sorted, even with the permission `sort`.
 - GIF and TIFF pictures are stored as PNG, because XLS has no type for GIF and Excel converts both.
 - An Excel 5.0/95 file has 16,384 rows, 255 characters in a cell, one code page and 56 colours, and no merged cells, conditional formats, data validation, hyperlinks or tables.
