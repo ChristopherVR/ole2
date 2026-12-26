@@ -141,13 +141,13 @@ describe('PPT preset shapes and lines', () => {
 	it('refuses unknown presets, sites and line kinds atomically', () => {
 		const { document, slide } = canvas();
 		const shape = rect(slide, 'R', 0, 0);
-		const arc = slide.addShape({ type: 'arc', bounds: box(0, 0), adjustments: [65536] });
+		const group = slide.group([rect(slide, 'A', 0, 0), rect(slide, 'B', 0, 0)]);
 		const at = { x: 0, y: 0 };
 		expectRefusal(document, () => slide.addShape({ type: 'toString', bounds: box(0, 0) }), /Unknown preset/);
 		expectRefusal(document, () => slide.addShape({ type: 75, bounds: box(0, 0) }), /Unknown preset/);
 		expectRefusal(document, () => slide.addShape({ type: 'cube', bounds: box(0, 0), fill: { opacity: 7 } }), /Opacity/);
 		expectRefusal(document, () => slide.addConnector({ from: { shapeId: shape.shapeId, site: 4 }, to: at }), /no such connection site/);
-		expectRefusal(document, () => slide.addConnector({ from: { shapeId: arc.shapeId, site: 0 }, to: at }), /unknown; use a position/);
+		expectRefusal(document, () => slide.addConnector({ from: { shapeId: group.shapeId, site: 0 }, to: at }), /no known connection sites; use a position/);
 		expectRefusal(document, () => slide.addConnector({ kind: 'line', from: { shapeId: shape.shapeId, site: 0 }, to: at }), /Only a connector/);
 		expectRefusal(document, () => slide.addConnector({ kind: 'zigzag' as never, from: at, to: at }), /Unknown line kind/);
 	});
@@ -162,6 +162,14 @@ describe('PPT gradient, pattern and picture fills', () => {
 		rect(slide, 'Path', 500, 0).setFill({ gradient: { shape: 'rectangular', center: { x: 1, y: 0.5 }, stops: [stops[2]!, stops[0]!] } });
 		const saved = reopen(document);
 		expect(find(saved, 'Linear').fill).toMatchObject({ type: 'gradient', visible: true, opacity: 0.5, gradient: { shape: 'linear', angle: 30, stops: [...stops].reverse() } });
+		for (const shape of ['shape', 'title'] as const) {
+			const round = rect(slide, shape, 500, 0);
+			round.setFill({ gradient: { shape, center: { x: 0.5, y: 0.5 }, stops } });
+			expect(round.fill.gradient).toEqual({ shape, center: { x: 0.5, y: 0.5 }, stops: [...stops].reverse() });
+		}
+		const fixed = rect(slide, 'Fixed', 500, 0);
+		fixed.setFill({ gradient: { angle: 30, scaled: false, stops } });
+		expect(fixed.fill.gradient).toEqual({ shape: 'linear', angle: 30, scaled: false, stops: [...stops].reverse() });
 		expect(find(saved, 'Path').fill.gradient).toEqual({ shape: 'rectangular', center: { x: 1, y: 0.5 }, stops: [stops[2], stops[0]] });
 	});
 	it('names preset patterns and keeps their colours apart', () => {

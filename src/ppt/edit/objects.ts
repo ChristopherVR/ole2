@@ -704,3 +704,85 @@ export function addFormControl(session: EditSession, sheetId: number, type: stri
 	const preview = options.preview ?? drawControl(readControl(type, data), width / 8, height / 8);
 	return showObject(session, sheetId, { ...options, name: options.name ?? `${name} `, preview, icon: false }, storage, 'control', { menu: name, progId, name: label });
 }
+
+/** Streams of a control by name, as the control itself wrote them. Bytes alone are its stream `Contents`. */
+export type PptControlStreams = Uint8Array | Readonly<Record<string, Uint8Array>>;
+export interface PptControlState {
+	/** Class identifier with braces, such as `{6BF52A52-394A-11D3-B153-00C04F79FAA6}`. */
+	readonly classId: string;
+	readonly streams: Readonly<Record<string, Uint8Array>>;
+}
+const MAX_STREAMS = 64;
+const CLASS_ID = /^\{?([\da-f]{8})-([\da-f]{4})-([\da-f]{4})-([\da-f]{4})-([\da-f]{12})\}?$/i;
+const swap = (hex: string): string => hex.match(/../g)!.reverse().join('');
+function classBytes(classId: string): string {
+	const [, a, b, c, d, e] = (typeof classId === 'string' && CLASS_ID.exec(classId)) || refuse('Class identifier of a control must look like {6BF52A52-394A-11D3-B153-00C04F79FAA6}');
+	return `${swap(a!)}${swap(b!)}${swap(c!)}${d}${e}`.toLowerCase();
+}
+function classText(clsid: Uint8Array): string {
+	const hex = Array.from(clsid, (byte) => byte.toString(16).padStart(2, '0')).join('').toUpperCase();
+	return `{${swap(hex.slice(0, 8))}-${swap(hex.slice(8, 12))}-${swap(hex.slice(12, 16))}-${hex.slice(16, 20)}-${hex.slice(20)}}`;
+}
+/** Streams to store. Names follow the rules of compound files; the class information is not up to the caller. */
+function checkStreams(state: PptControlStreams): Map<string, Uint8Array> {
+	if (state === null || typeof state !== 'object') refuse('State of a control must be bytes or named streams');
+	const entries = state instanceof Uint8Array ? [['Contents', state] as const] : Object.entries(state);
+	if (!entries.length || entries.length > MAX_STREAMS) refuse(`A control needs 1 to ${MAX_STREAMS} streams`);
+	const names = new Set<string>();
+	let total = 0;
+	for (const [name, bytes] of entries) {
+		if (!name || name.length > 31 || /[/\\:!\0]/.test(name)) refuse('Stream name of a control must be 1 to 31 characters without / \\ : !');
+		if (!(bytes instanceof Uint8Array)) refuse(`Stream ${name} of a control must be bytes`);
+		if (names.has(name.toUpperCase()) || name.toUpperCase() === '\u0001COMPOBJ') refuse(`Stream ${name} of a control is given twice or written by the library`);
+		names.add(name.toUpperCase());
+		total += bytes.length;
+	}
+	if (total > MAX_STORAGE) refuse('State of a control exceeds the supported size');
+	return new Map(entries.map(([name, bytes]) => [name, new Uint8Array(bytes)]));
+}
+function controlFile(session: EditSession, object: PptNode): CfbDocument | undefined {
+	const storage = kindOf(object) === 'control' ? readStorage(session, object) : undefined;
+	return storage && open(storage);
+}
+/** What any control stores, whatever library it is from; undefined for other objects. */
+export function readControlState(session: EditSession, object: PptNode): PptControlState | undefined {
+	const file = controlFile(session, object);
+	if (!file) return undefined;
+	const streams = file.root.children.flatMap((item) => ('bytes' in item && item.name !== '\u0001CompObj' ? [[item.name, new Uint8Array(item.bytes)] as const] : []));
+	return Object.freeze({ classId: classText(file.root.entry.clsid), streams: Object.freeze(Object.fromEntries(streams)) });
+}
+/** Replace streams of a control of another library; streams that are not named stay. */
+export function writeControlState(session: EditSession, shape: PptNode, state: PptControlStreams): void {
+	const streams = checkStreams(state);
+	const object = objectOf(session.editDocument(), shape);
+	const file = (object && controlFile(session, object)) ?? refuse('Shape is not a control');
+	if (controlType(describeClass(object!).progId)) refuse('Use setControl for a control of Microsoft Forms');
+	for (const [name, bytes] of streams) {
+		const old = file.root.children.find((item) => item.name.toUpperCase() === name.toUpperCase());
+		if (old && !('bytes' in old)) refuse(`${name} is a storage of the control, not a stream`);
+		if (old) file.stream([old.name]).bytes = bytes;
+		else file.createStream([name], bytes);
+	}
+	writeStorage(session, object!, file.serialize());
+}
+export interface OtherControl {
+	classId: string;
+	progId: string;
+	typeName: string | undefined;
+	state: PptControlStreams;
+	bounds: Rect;
+	name: string | undefined;
+	preview: Uint8Array;
+}
+/** Add a control of any library from the state that the control wrote. */
+export function addOtherControl(session: EditSession, sheetId: number, control: OtherControl): number {
+	const { progId, typeName = progId, state, ...shown } = control;
+	const classHex = classBytes(control.classId);
+	if (typeof progId !== 'string' || !/^[A-Za-z][\w.]{0,38}$/.test(progId)) refuse('Program identifier of a control must be like WMPlayer.OCX.7, with at most 39 characters');
+	if (controlType(progId) || controlType(undefined, classHex)) refuse('Use a control type for a control of Microsoft Forms');
+	if (typeof typeName !== 'string' || !/^[ -~]{1,255}$/.test(typeName)) refuse('Type name of a control must be 1 to 255 ASCII characters');
+	if (!(shown.preview instanceof Uint8Array)) refuse('A control of another library needs a preview picture');
+	const clsid = guid(classHex);
+	const storage = new Uint8Array(buildOle2(new Map([...checkStreams(state), ['\u0001CompObj', compObj(clsid, typeName, progId)]]), clsid));
+	return showObject(session, sheetId, { ...shown, name: shown.name ?? 'Control ', icon: false }, storage, 'control', { menu: typeName, progId, name: typeName });
+}

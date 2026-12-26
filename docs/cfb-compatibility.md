@@ -82,11 +82,11 @@ Use `file.parts()` when every source is synchronous. A source must produce exact
 
 ## PowerPoint text recovery
 
-`salvagePptText(bytes)` returns `{ mode, slides, diagnostics }`, where `slides` is an array of text blocks per slide. It tries three modes in order:
+`salvagePptText(bytes)` returns `{ mode, slides, superseded, diagnostics }`, where `slides` is an array of text blocks per slide. It tries three modes in order:
 
 1. `active`: the exact `readPptSlideTexts` model.
 2. `persist-scan`: the newest UserEditAtom found by scanning the stream. This recovers files whose Current User offset is missing or wrong.
-3. `record-scan`: every top-level slide container in stream order. Superseded saves may appear in this mode.
+3. `record-scan`: every top-level slide container in stream order. Superseded saves may appear in this mode. `superseded` then holds one value per slide: true for a slide that a later save replaced or dropped, false for one of the last save, and undefined when no surviving record tells.
 
 Encrypted documents are refused. Salvaged text is for reading and indexing only; use `readPptSlideTexts` for edit targets.
 

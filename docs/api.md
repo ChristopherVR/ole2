@@ -85,7 +85,7 @@ The replacement must fit the existing encoding and keep its UTF-16 character cou
 
 To create a new deck, use `createPpt` ([PowerPoint](./formats/powerpoint.md#new-presentations)) or, from a neutral model, [PPT export](./ppt-export.md).
 
-For damaged decks that `readPptSlideTexts` refuses, `salvagePptText(bytes)` recovers read-only text and reports which recovery mode it used. See [CFB compatibility](./cfb-compatibility.md#powerpoint-text-recovery).
+For damaged decks that `readPptSlideTexts` refuses, `salvagePptText(bytes)` recovers read-only text, reports which recovery mode it used, and marks slides of superseded saves in `superseded`. See [CFB compatibility](./cfb-compatibility.md#powerpoint-text-recovery).
 
 ## Compound files
 

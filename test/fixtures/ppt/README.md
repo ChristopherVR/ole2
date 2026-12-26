@@ -46,6 +46,15 @@ records full source paths, so the script replaces them and saves again.
 new Microsoft Graph charts, one plotted by row and one by column, and a new Excel
 chart; a title and one value are changed, the rest is the applications' sample data.
 
+`ooxml-copies.ppt` is the fixture for shapes that PowerPoint also keeps as OOXML.
+`generate-ooxml-copies-fixture.ps1` authors shapes, pictures, a line and a title with
+effects the binary format lacks, a styled table, and a SmartArt with a small layout
+of its own. No layout, picture or theme art that ships with Office is used.
+
+`connection-sites.json` holds the connection sites that PowerPoint 16 gives preset
+shapes with changed adjustments. `measure-connection-sites.ps1` (needs a built
+`dist`) glues a connector to every site and records where it ends.
+
 `freeforms.ppt` holds three freeforms drawn by `generate-freeforms-fixture.ps1` in
 PowerPoint 16: a closed outline, an open one, and a single curve.
 
