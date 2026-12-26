@@ -69,14 +69,13 @@ const TABLES: Readonly<Record<string, readonly [string, string]>> = {
 		'gogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogogo',
 	],
 };
-const cache = new Map<string, readonly number[]>();
+const cache = [new Map<string, readonly number[]>(), new Map<string, readonly number[]>()] as const;
 /** Widths by position in the table as fractions of the size, or `undefined` for a typeface without a table. */
 function tableOf(face: string, bold: boolean): readonly number[] | undefined {
-	const tables = Object.hasOwn(TABLES, face) ? TABLES[face] : undefined;
-	if (!tables) return undefined;
-	const key = `${face} ${bold}`;
-	let own = cache.get(key);
-	if (!own) cache.set(key, (own = (tables[bold ? 1 : 0].match(/../g) ?? []).map((pair) => parseInt(pair, 36) / 1000)));
+	if (!Object.hasOwn(TABLES, face)) return undefined;
+	const known = cache[bold ? 1 : 0];
+	let own = known.get(face);
+	if (!own) known.set(face, (own = (TABLES[face]![bold ? 1 : 0].match(/../g) ?? []).map((pair) => parseInt(pair, 36) / 1000)));
 	return own;
 }
 /** Width of a character as a fraction of the size; `undefined` when the typeface or character has no entry. */

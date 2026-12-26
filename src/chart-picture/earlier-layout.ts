@@ -7,6 +7,7 @@
  * @module chart-picture/earlier-layout
  */
 
+import { fittingLength } from './fitting.js';
 import { heightOf, KEY_GAP, keyWidth, PAD, widthOf, wrap, type Box, type LegendEntry, type LegendLayout, type LegendSide, type TextLook } from './layout.js';
 
 /** Distances in points; Excel's pixels are half a point on the screen they were measured on. */
@@ -53,8 +54,8 @@ export function fold(text: string, room: number, look: TextLook, most = 20): str
 		// A long word goes on where the text before it ends only when it has a line of its own.
 		if (last) lines.push('');
 		while (rest) {
-			let end = rest.length;
-			while (end > 1 && widthOf(rest.slice(0, end), look) > room) end--;
+			const whole = rest;
+			const end = fittingLength(whole.length, (length) => widthOf(whole.slice(0, length), look) <= room);
 			lines[lines.length - 1] = rest.slice(0, end);
 			rest = rest.slice(end);
 			if (rest) lines.push('');

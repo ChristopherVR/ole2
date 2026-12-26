@@ -5,6 +5,7 @@
  */
 
 import { textWidth, type TextStyle } from '../chart-picture/emf-canvas.js';
+import { fittingLength } from '../chart-picture/fitting.js';
 import type { XlsFont } from '../legacy-excel-workbook-types.js';
 
 export type Look = Pick<XlsFont, 'name' | 'size' | 'bold' | 'italic' | 'underline' | 'strike' | 'script'> & { rgb: string };
@@ -38,9 +39,9 @@ export function linesOf(pieces: readonly Piece[], room: number | undefined): Pie
 					own = own.trimStart();
 				}
 				// A word wider than the room is cut.
-				while (!used && own.length > 1 && lines.length < MAX_LINES && widthOf(own, look) > room) {
-					let count = own.length - 1;
-					while (count > 1 && widthOf(own.slice(0, count), look) > room) count--;
+				while (!used && own.length > 1 && lines.length < MAX_LINES) {
+					const count = fittingLength(own.length, (length) => widthOf(own.slice(0, length), look) <= room);
+					if (count === own.length) break;
 					lines.at(-1)!.push({ text: own.slice(0, count), look });
 					own = own.slice(count);
 					next();
