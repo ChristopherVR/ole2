@@ -44,6 +44,10 @@ export const PO = {
 	/** Names the storage of an embedded or linked object. */
 	ole: 0x48,
 	printing: 0x4b,
+	/** The list that a mail merge takes its records from, with two lists it owns. */
+	mergeSource: 0x54,
+	mergeColumns: 0x5d,
+	mergePictures: 0x84,
 	/** Lists the text frames by story and place in the chain. */
 	frameIndex: 0x61,
 	tableCells: 0x63,

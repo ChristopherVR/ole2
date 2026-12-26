@@ -207,6 +207,12 @@ export function widenGroups(found: ShapeRecord): void {
 		storeRect(holder, unturned(holder, outOf(space, next)));
 	}
 }
+/** Box of a shape in the coordinates of its group. */
+export function storedBox({ shape }: ShapeRecord): Rect {
+	const rect = storedRect(shape);
+	if (!rect) refusePub('The shape has no position');
+	return turnedBox(unturned(shape, rect), rotationOf(shape));
+}
 /** Box that a turned shape takes up in its group: its frame, with the sides exchanged for one that lies on its side, as in Publisher. */
 export const turnedBox = (rect: Rect, angle: number): Rect => (isSideways(wrapped(angle)) ? exchanged(rect) : rect);
 /** Rotation and flips on the page, which those of the groups are part of. */

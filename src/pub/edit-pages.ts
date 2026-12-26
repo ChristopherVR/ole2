@@ -9,7 +9,7 @@ import { releasePictures } from '../ppt/edit/pictures.js';
 import { atom, container } from '../ppt/edit/record-node.js';
 import { setProps } from '../ppt/edit/shape-props.js';
 import { childHandles, objectType, PO, withChildren, type PubObject } from './contents.js';
-import { copyPage } from './edit-copy.js';
+import { copyPage, copyPages } from './edit-copy.js';
 import { deleteShape, drawingSheet, dropUnusedPictures, entryOf, nextHandle, ownedObjects, putObjects, removeObjects, reowned, setFields } from './edit-shapes.js';
 import { ART, BACKGROUND_DRAWING, clientRecord, type ArtNode } from './escher.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, textOf, u16, u32, withField, wordField, type PubField } from './fields.js';
@@ -68,19 +68,23 @@ export function addPage(session: PubSession, after: number, masterId: number | u
 	listPages(session, after, [handle], DOC.pageCount);
 	return handle;
 }
+/** Copy pages with everything on them, and put the copies behind another page. Text that runs over the pages runs over the copies too. */
+export function duplicatePages(session: PubSession, pages: readonly number[], after: number): number[] {
+	const count = numberOf(session.fields(session.document.handle), DOC.pageCount) ?? 0;
+	const copies = copyPages(session, pages);
+	copies.forEach((copy, i) => {
+		setFields(session, copy, (fields) => withField(fields, PAGE.place, placeField(2, count + i)));
+		const web = numberOf(session.fields(copy), PAGE.web);
+		if (web !== undefined) setFields(session, web, (fields) => withField(fields, PAGE_NAME, undefined));
+	});
+	listPages(session, after, copies, DOC.pageCount);
+	return copies;
+}
 /** Copy a page with everything on it and put the copy behind it. */
 export function duplicatePage(session: PubSession, handle: number): number {
 	const { kind } = session.page(handle);
 	if (kind === 'other') refusePub('The page cannot be copied');
-	if (kind === 'page') {
-		const count = numberOf(session.fields(session.document.handle), DOC.pageCount) ?? 0;
-		const copy = copyPage(session, handle);
-		setFields(session, copy, (fields) => withField(fields, PAGE.place, placeField(2, count)));
-		const web = numberOf(session.fields(copy), PAGE.web);
-		if (web !== undefined) setFields(session, web, (fields) => withField(fields, PAGE_NAME, undefined));
-		listPages(session, handle, [copy], DOC.pageCount);
-		return copy;
-	}
+	if (kind === 'page') return duplicatePages(session, [handle], handle)[0]!;
 	const halves = wholeMaster(session, handle);
 	const letter = freeLetter(session);
 	const copies = halves.map((half) => copyPage(session, half));

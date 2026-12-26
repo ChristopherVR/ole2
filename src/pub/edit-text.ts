@@ -47,7 +47,7 @@ const runAt = (runs: readonly QuillRun[], position: number): QuillRun => runs.fi
 /** The mark of a placeholder has the same number as the empty field every run starts with. */
 const isPlaceholder = (field: PubField): boolean => field.id === CP.special && (field.type & ~QUILL) === FT.short;
 /** Without the properties that belong to the placeholder of a field, not to its look. */
-const plainRun = (fields: readonly PubField[]): readonly PubField[] =>
+export const plainRun = (fields: readonly PubField[]): readonly PubField[] =>
 	fields.some(isPlaceholder) ? fields.filter((field) => !isPlaceholder(field) && field.id !== CP.fieldMark) : fields;
 /** The look of a run as the placeholder of a field. */
 export const placeholderRun = (fields: readonly PubField[], mark: number): PubField[] => {

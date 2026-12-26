@@ -9,8 +9,8 @@ import { newShapeId } from '../ppt/edit/drawing-ids.js';
 import { retainPictures } from '../ppt/edit/pictures.js';
 import { cloneNode } from '../ppt/edit/record-node.js';
 import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
-import type { PubObject } from './contents.js';
-import { decorationFields, decorations, drawingSheet, nextHandle, numberFrames, ownedObjects, putObjects, tableOf } from './edit-shapes.js';
+import { childHandles, withChildren, type PubObject } from './contents.js';
+import { decorationFields, decorations, drawingSheet, nextHandle, numberFrames, ownedObjects, putObjects, setFields, tableOf } from './edit-shapes.js';
 import { copyStory } from './edit-text.js';
 import { ART, BACKGROUND_DRAWING, clientFields, clientRecord, PAGE_DRAWING, type ArtNode } from './escher.js';
 import { copyObjectStorage } from './ole-objects.js';
@@ -52,10 +52,22 @@ function copyRecord(session: PubSession, drawing: number, unit: ArtNode, twins: 
 }
 
 /** Copy a page with its shapes, texts and background. The copy is not yet in the list of pages. */
-export function copyPage(session: PubSession, page: number): number {
-	const units = session.shapesOf(page).map((shape) => shape.unit);
-	const background = session.backgroundOf(page);
-	const handles = ownedObjects(session, page);
+export const copyPage = (session: PubSession, page: number): number => copyPages(session, [page])[0]!;
+/** Copy pages together, so that text that runs over them stays one text. */
+export function copyPages(session: PubSession, pages: readonly number[]): number[] {
+	const units = pages.flatMap((page) => session.shapesOf(page).map((shape) => shape.unit));
+	const twins = copyObjects(session, pages, units, pages.flatMap((page) => session.backgroundOf(page) ?? []));
+	return pages.map((page) => twins.get(page)!);
+}
+/** Copy shapes of a page in front of it. */
+export function copyShapes(session: PubSession, page: number, shapes: readonly number[]): number[] {
+	const twins = copyObjects(session, shapes, shapes.map((shape) => session.shape(shape).unit), []);
+	const copies = shapes.map((shape) => twins.get(shape)!);
+	setFields(session, page, (fields) => withChildren(fields, [...childHandles(fields), ...copies]));
+	return copies;
+}
+function copyObjects(session: PubSession, roots: readonly number[], units: readonly ArtNode[], backgrounds: readonly ArtNode[]): Twins {
+	const handles = roots.flatMap((root) => ownedObjects(session, root));
 	const twins = new Map(handles.map((handle, i) => [handle, nextHandle(session, i)]));
 	const stories = new Map<number, number>();
 	for (const handle of handles) {
@@ -79,13 +91,13 @@ export function copyPage(session: PubSession, page: number): number {
 		}),
 	);
 	for (const unit of units) session.canvas.children!.push(copyRecord(session, PAGE_DRAWING, unit, twins, stories));
-	if (background) session.canvasOf(BACKGROUND_DRAWING).children!.push(copyRecord(session, BACKGROUND_DRAWING, background, twins, stories));
+	for (const background of backgrounds) session.canvasOf(BACKGROUND_DRAWING).children!.push(copyRecord(session, BACKGROUND_DRAWING, background, twins, stories));
 	copyDecorations(session, twins);
 	for (const twin of twins.values()) copyObjectStorage(session, twin);
 	session.shapesChanged();
 	// A chain that went on to other pages is as long as its copied part.
 	for (const story of stories.values()) numberFrames(session, session.framesOf(story));
-	return twins.get(page)!;
+	return twins;
 }
 /** Cell fills and borders are drawn by records of their own that name the table. */
 function copyDecorations(session: PubSession, twins: Twins): void {

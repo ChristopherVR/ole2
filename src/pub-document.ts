@@ -7,6 +7,8 @@ import { addStyle, type PubStyleChange } from './pub/edit-styles.js';
 import { colorSchemeName, setColorScheme } from './pub/edit-scheme.js';
 import { frameOf } from './pub/geometry.js';
 import { numberOf, PubFormatError } from './pub/fields.js';
+import { mergeRecords, type PubMergeRecord } from './pub/merge.js';
+import { readMailMerge, setMailMerge, type PubMailMerge, type PubMailMergeChange } from './pub/merge-source.js';
 import { PubPage, PubShape } from './pub/model.js';
 import { refusePub } from './pub/refusal.js';
 import { PubSession } from './pub/session.js';
@@ -30,8 +32,11 @@ export type { PubGlow, PubGlowChange, PubReflection, PubReflectionChange } from 
 export type { Pub3d, Pub3dChange, Pub3dDirection, Pub3dLight, Pub3dMaterial, PubBevel, PubBevelType } from './pub/shape-3d.js';
 export type { NewOleObject, PubEmbeddedObject, PubObjectFile } from './pub/ole-objects.js';
 export type { PubFormControl, PubFormControlChange, PubFormControlItem, PubFormControlType } from './pub/form-controls.js';
+export type { PubLayoutGuides, PubLayoutGuidesChange } from './pub/layout-guides.js';
 export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';
+export type { PubMailMerge, PubMailMergeChange, PubMergeColumn, PubMergeComparison, PubMergeFilter, PubMergeKind, PubMergeSort } from './pub/merge-source.js';
+export type { PubMergeRecord } from './pub/merge.js';
 export type { PubPageKind } from './pub/session.js';
 export type {
 	PubAlignment, PubCharacterChange, PubCharacterFormat, PubColor, PubLineSpacing, PubList, PubListSeparator, PubListStyle,
@@ -42,8 +47,7 @@ const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
 	read: Object.freeze(['pages', 'master-pages', 'shapes', 'groups', 'text', 'character-formatting', 'paragraph-formatting', 'links', 'tables', 'pictures', 'fill', 'line', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
 	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
 	limitations: Object.freeze([
-		'Shapes of type other, design object data, mail merge fields and HTML fragments are kept but not interpreted',
-		'Reflection, glow, soft edges, 3-D and picture recolouring are kept but not read or changed',
+		'Shapes of type other, design object data and HTML fragments are kept but not interpreted',
 		'Border art that comes with Publisher can be used only when the publication already stores it',
 		'Tables cannot be grouped, turned or flipped',
 	]),
@@ -177,6 +181,24 @@ export class PubDocument extends Ole2DocumentBase {
 	 */
 	setColorScheme(colors: readonly (string | undefined)[], name = 'Custom'): void {
 		this.#edit((session) => setColorScheme(session, colors, name));
+	}
+	/** The list that the publication is merged with. It is described here, never opened. */
+	get mailMerge(): PubMailMerge | undefined {
+		return readMailMerge(this.#session);
+	}
+	/** Describe a merge list or change its description; `null` takes it away. Fields and pictures follow columns that move. */
+	setMailMerge(change: PubMailMergeChange | null): void {
+		this.#edit((session) => setMailMerge(session, change));
+	}
+	/**
+	 * A new publication with the records filled in: all pages for each record, or
+	 * the merge area of a catalogue as often as there are records. The records
+	 * come from the caller, who also filters and sorts them.
+	 */
+	merge(records: readonly PubMergeRecord[]): PubDocument {
+		const merged = new PubDocument(this.getBytes());
+		merged.#edit((session) => mergeRecords(session, records));
+		return merged;
 	}
 	/** Names of the border art stored in the publication, for `shape.setBorderArt()`. */
 	get borderArts(): readonly string[] {

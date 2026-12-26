@@ -5,11 +5,13 @@
  * @module pub/edit-fields
  */
 
-import { checkRange, formatRuns, placeholderRun, replaceStoryText, stored, type TextRange } from './edit-text.js';
+import { checkRange, formatRuns, placeholderRun, plainRun, replaceStoryText, stored, type TextRange } from './edit-text.js';
 import { withoutLayout } from './layout.js';
+import { CP } from './text-format.js';
+import { signedOf, type PubField } from './fields.js';
 import type { PubQuill } from './quill.js';
 import { refusePub } from './refusal.js';
-import { fieldToken, readTokens, TOKEN_KIND, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
+import { fieldToken, isLink, readTokens, TOKEN_KIND, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
 
 /** The page a page number stands for; the others are those of the next or previous linked frame. */
 export type PubPageNumberOf = 'current' | 'next' | 'previous';
@@ -28,6 +30,8 @@ const ENGLISH = 1033;
 
 export type PubNewField =
 	| { readonly kind: 'pageNumber'; readonly page?: PubPageNumberOf }
+	/** A column of the merge list, by its name. */
+	| { readonly kind: 'merge'; readonly name: string }
 	/** Publisher writes the current date when it opens the file; until then the text shows `date`. */
 	| { readonly kind: 'date'; readonly format?: PubDatePattern; readonly date?: Date };
 
@@ -48,7 +52,7 @@ function dateText(pattern: string, date: Date): string {
 export const datePattern = (value: string): string => value.slice(4);
 
 /** Put a field at a position of a story. It looks like the text around it. */
-export function insertStoryField(quill: PubQuill, story: number, at: number, field: PubNewField): PubQuill {
+export function insertStoryField(quill: PubQuill, story: number, at: number, field: Exclude<PubNewField, { kind: 'merge' }>): PubQuill {
 	const { start, end } = quill.stories[story]!;
 	checkRange({ start: at, end: at }, end - start - 1);
 	const known = (table: TokenTable | undefined): readonly QuillToken[] => table?.tokens ?? [];
@@ -81,4 +85,29 @@ export function insertStoryField(quill: PubQuill, story: number, at: number, fie
 	const token: QuillToken = { start: at, length: text.length, fields: fieldToken(kind, text.length), extra: [], ...(value ? { value } : {}) };
 	const tokens = [...known(table), token].sort((a, b) => a.start - b.start || a.length - b.length);
 	return writeTokens(withoutLayout(next), story, { flags: table?.flags ?? 0x1ffff, strings: table?.strings, tokens });
+}
+
+const fieldAt = (quill: PubQuill, story: number, at: number): QuillToken =>
+	readTokens(quill, story)?.tokens.find((token) => token.start === at && !isLink(token)) ?? refusePub('The field no longer exists');
+/** Take a field away with its text, or turn it into plain text. */
+export function removeStoryField(quill: PubQuill, story: number, at: number, keepText: boolean): PubQuill {
+	const token = fieldAt(quill, story, at);
+	if (!keepText) return replaceStoryText(quill, story, { start: at, end: at + token.length }, '');
+	const table = readTokens(quill, story)!;
+	const base = quill.stories[story]!.start + at;
+	const plain = { ...quill, characters: formatRuns(quill.characters, base, base + token.length, (fields) => [...plainRun(fields)]) };
+	return writeTokens(withoutLayout(plain), story, { ...table, tokens: table.tokens.filter((item) => item.start !== at || isLink(item)) });
+}
+/** Give a new field the look of the one it replaces. */
+export function relook(quill: PubQuill, story: number, at: number, look: readonly PubField[]): PubQuill {
+	const token = fieldAt(quill, story, at);
+	const base = quill.stories[story]!.start + at;
+	const mark = (fields: readonly PubField[]): number | undefined => signedOf(fields, CP.fieldMark);
+	return {
+		...quill,
+		characters: formatRuns(quill.characters, base, base + token.length, (fields) => {
+			const own = mark(fields);
+			return own === undefined ? [...plainRun(look)] : placeholderRun(look, own);
+		}),
+	};
 }

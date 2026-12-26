@@ -1,5 +1,7 @@
 /** Page, shape and table handles of a publication. Positions are in points. */
 
+import { addMergeArea, addMergePicture, addToArea, areaItems, areaRepeat, removeArea, setMergeColumn, takeFromArea } from './merge-area.js';
+import { mergeColumns } from './merge-source.js';
 import { readPicture } from '../ppt/edit/pictures.js';
 import { presetName } from '../ppt/edit/shape-presets.js';
 import { getProp, getTextProp, PROP, setProps, setTextProp } from '../ppt/edit/shape-props.js';
@@ -510,6 +512,48 @@ export class PubShape {
 	get table(): PubTable | undefined {
 		return this.type === 'table' ? new PubTable(this.#host, this.id) : undefined;
 	}
+	/** Column of the merge list that a picture shows; see `page.addMergePicture()`. */
+	get mergeColumn(): string | undefined {
+		return this.#read((_found, session) => {
+			const column = numberOf(session.fields(this.id), SHAPE.mergeColumn);
+			return column ? mergeColumns(session)[column - 1]?.name : undefined;
+		});
+	}
+	/** Let a picture show a picture column of the merge list, or keep what it shows with undefined. */
+	set mergeColumn(name: string | undefined) {
+		this.#edit((session) => {
+			if (this.type !== 'picture') refusePub('Only pictures can show a merge column; use text.insertField() for text');
+			setMergeColumn(session, this.id, name);
+		});
+	}
+	/** What a merge area repeats and how often it fits on the page; undefined for every other shape. */
+	get mergeArea(): PubMergeArea | undefined {
+		return this.#read((found, session) =>
+			isMergeArea(found)
+				? Object.freeze({ items: Object.freeze(areaItems(session, this.id).map((shape) => new PubShape(this.#host, shape.handle))), ...areaRepeat(session, this.id) })
+				: undefined,
+		);
+	}
+	#area(change: (session: PubSession) => void): void {
+		this.#edit((session, found) => {
+			if (!isMergeArea(found)) refusePub('The shape is not a merge area');
+			change(session);
+		});
+	}
+	/** Repeat a shape of the page with this merge area. It must lie inside the area. */
+	addToMergeArea(shape: PubShape): void {
+		this.#area((session) => addToArea(session, this.id, session.shape(shape.id).handle));
+	}
+	/** Take a shape out of this merge area; it stays on the page. */
+	removeFromMergeArea(shape: PubShape): void {
+		this.#area((session) => takeFromArea(session, this.id, shape.id));
+	}
+	/** Remove this merge area; its shapes stay on the page. */
+	removeMergeArea(): readonly PubShape[] {
+		let items: readonly number[] = [];
+		this.#area((session) => (items = removeArea(session, this.id)));
+		return Object.freeze(items.map((id) => new PubShape(this.#host, id)));
+	}
 	/** Break up a group; its shapes stay on the page. */
 	ungroup(): readonly PubShape[] {
 		return Object.freeze(this.#edit((session) => ungroup(session, this.id)).map((id) => new PubShape(this.#host, id)));
@@ -532,6 +576,14 @@ function fileNameOf(value: string | undefined): string {
 	return name;
 }
 
+export interface PubMergeArea {
+	/** Shapes that are repeated, back to front. */
+	readonly items: readonly PubShape[];
+	/** Places side by side, up to the right margin guide. */
+	readonly columns: number;
+	/** Places one below the other, up to the bottom margin guide. */
+	readonly rows: number;
+}
 export interface PubPictureOptions extends PubRect {
 	/** Name stored with the picture. */
 	readonly fileName?: string;
@@ -678,6 +730,14 @@ export class PubPage {
 	addPicture(data: Uint8Array, options: PubPictureOptions): PubShape {
 		return this.#add((session) => addPicture(session, this.id, data, emuRect(options), fileNameOf(options.fileName)));
 	}
+	/** Add a frame that shows a picture column of the merge list. It is empty until the publication is merged. */
+	addMergePicture(column: string, frame: PubRect): PubShape {
+		return this.#add((session) => addMergePicture(session, this.id, column, emuRect(frame)));
+	}
+	/** Mark the part of a page that a catalogue merge repeats; put shapes in it with `addToMergeArea`. */
+	addMergeArea(frame: PubRect): PubShape {
+		return this.#add((session) => addMergeArea(session, this.id, emuRect(frame)));
+	}
 	addTable(options: PubTableOptions): PubShape {
 		const { rows, columns, texts = [] } = options;
 		if (!Number.isInteger(rows) || !Number.isInteger(columns) || rows < 1 || columns < 1 || rows > 128 || columns > 128 || rows * columns > MAX_CELLS)
@@ -694,10 +754,10 @@ export class PubPage {
 			}),
 		);
 	}
-	/** Put at least two shapes of this page into a group. */
+	/** Put at least two shapes of this page, or of one group on it, into a group. */
 	group(shapes: readonly PubShape[]): PubShape {
 		return this.#add((session) => {
-			if (shapes.some((shape) => objectOwner(session.object(shape.id)) !== this.id)) refusePub('The shapes are not on this page');
+			if (shapes.some((shape) => shape.pageId !== this.id)) refusePub('The shapes are not on this page');
 			return group(session, shapes.map((shape) => shape.id));
 		});
 	}

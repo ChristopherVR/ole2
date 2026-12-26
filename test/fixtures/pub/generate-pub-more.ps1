@@ -6,12 +6,14 @@ Creates the fixtures for effects, and for what Publisher 98 and 2000 files keep 
 effects.pub has every effect once, with effects.expected.json as Publisher reports them.
 old-forms-98.pub and old-forms-2000.pub are one publication in the old formats, and
 old-forms.pub is the first of them after Publisher opened it and saved it again: what
-upgradePublisher98 has to match. The rules of generate-pub-fixtures.ps1 hold here too:
+upgradePublisher98 has to match. mail.pub and catalog.pub are set up for a merge with a small
+database, and mail-merged.pub and catalog-merged.pub are what Publisher made of them; that
+part needs the Access database engine that comes with Office. The rules of generate-pub-fixtures.ps1 hold here too:
 Publisher must not be running, and files are saved in a neutral directory because
 Publisher stores their paths.
 #>
 param(
-	[string[]]$Only = @('effects', 'old-forms'),
+	[string[]]$Only = @('effects', 'old-forms', 'merge'),
 	[string]$OutputDirectory = $PSScriptRoot,
 	[string]$WorkDirectory = (Join-Path $env:PUBLIC 'ole2-pub-fixtures')
 )
@@ -143,12 +145,81 @@ function New-OldForms($app) {
 	'old-forms-98.pub', 'old-forms-2000.pub', 'old-forms.pub'
 }
 
+function New-Goods([string]$path) {
+	Remove-Item $path -ErrorAction SilentlyContinue
+	$catalog = New-Object -ComObject ADOX.Catalog
+	$null = $catalog.Create("Provider=Microsoft.ACE.OLEDB.12.0;Data Source=$path;Jet OLEDB:Engine Type=5")
+	$connection = $catalog.ActiveConnection
+	$null = $connection.Execute('CREATE TABLE Goods ([Item] TEXT(40), [Price] TEXT(20), [Note] TEXT(80), [First] TEXT(40), [Photo] TEXT(250))')
+	foreach ($i in 1..5) { $null = $connection.Execute("INSERT INTO Goods VALUES ('Item $i', '$($i * 2)', $(if ($i % 2) { "'note $i'" } else { 'NULL' }), 'Name $i', '$picture')") }
+	$connection.Close()
+}
+function Save-Merged($document, [string]$name) {
+	$merged = $document.MailMerge.Execute($false, 2)
+	$own = $merged.Application
+	$merged.SaveAs((Join-Work $name), 1)
+	$merged.Close()
+	# Publisher opens the result in another process.
+	$own.Quit()
+}
+function New-Merge($app) {
+	$list = Join-Work 'goods.mdb'
+	New-Goods $list
+	$document = $app.NewDocument()
+	$document.MailMerge.OpenDataSource($list, '', 'Goods', 0, 1)
+	$source = $document.MailMerge.DataSource
+	$source.DataFields.Item(5).FieldType = 1
+	$box = $document.Pages(1).Shapes.AddTextbox(1, 50, 50, 300, 120)
+	$box.TextFrame.TextRange.Text = 'Dear '
+	$null = $box.TextFrame.TextRange.InsertAfter('').InsertMailMergeField(4)
+	$null = $box.TextFrame.TextRange.InsertAfter("`r").InsertMailMergeField(3)
+	$null = $box.TextFrame.TextRange.InsertAfter("`rprice ").InsertMailMergeField(2)
+	$null = $box.TextFrame.TextRange.InsertAfter(' for ').InsertMailMergeField(1)
+	$null = $box.TextFrame.TextRange.InsertAfter("`rend")
+	$frame = $document.Pages(1).Shapes.AddTextbox(1, 50, 450, 200, 40)
+	$frame.TextFrame.TextRange.Text = 'p'
+	$null = $source.DataFields.Item(5).Insert($frame.TextFrame.TextRange.InsertAfter(''))
+	$frame.TextFrame.TextRange.InlineShapes.Item(1).MoveOutOfTextFlow()
+	$shape = $document.Pages(1).Shapes(3)
+	$shape.LockAspectRatio = 0
+	$shape.Left = 100; $shape.Top = 250; $shape.Width = 60; $shape.Height = 60
+	$source.SetSortOrder('Price', $false, 'Item', $true, '', $true)
+	$source.Filters.Add('Item', 1, 0, 'Item 9', $false)
+	$source.Filters.Add('Price', 3, 1, '1', $false)
+	$document.SaveAs((Join-Work 'mail.pub'), 1)
+	$source.SetSortOrder('Item', $true, '', $true, '', $true)
+	Save-Merged $document 'mail-merged.pub'
+	$document.Close()
+
+	$document = $app.NewDocument()
+	$cover = $document.Pages(1).Shapes.AddTextbox(1, 50, 50, 200, 30)
+	$cover.TextFrame.TextRange.Text = 'Cover'
+	$document.MailMerge.Type = 3
+	$document.MailMerge.OpenDataSource($list, '', 'Goods', 0, 1)
+	$page = $document.Pages(2)
+	$area = $page.Shapes(1)
+	$area.Width = 200; $area.Height = 300; $area.Left = 80; $area.Top = 100
+	$box = $page.Shapes.AddTextbox(1, 90, 110, 100, 40)
+	$box.TextFrame.TextRange.Text = 'Item '
+	$box.AddToCatalogMergeArea()
+	$null = $area.CatalogMergeItems.Item(1).TextFrame.TextRange.InsertAfter('').InsertMailMergeField(1)
+	$shape = $page.Shapes.AddShape(1, 220, 160, 30, 30)
+	$shape.AddToCatalogMergeArea()
+	$every = $page.Shapes.AddTextbox(1, 90, 40, 100, 40)
+	$every.TextFrame.TextRange.Text = 'Every page'
+	$document.SaveAs((Join-Work 'catalog.pub'), 1)
+	Save-Merged $document 'catalog-merged.pub'
+	$document.Close()
+	'mail.pub', 'mail-merged.pub', 'catalog.pub', 'catalog-merged.pub'
+}
+
 $app = New-Object -ComObject Publisher.Application
 $app.AutomationSecurity = 3
 $names = @()
 try {
 	if ($Only -contains 'effects') { $names += New-Effects $app }
 	if ($Only -contains 'old-forms') { $names += New-OldForms $app }
+	if ($Only -contains 'merge') { $names += New-Merge $app }
 } finally {
 	try { $app.ActiveDocument.Close() } catch { Write-Verbose 'Publisher already closed the publication.' }
 	try { $app.Quit() } catch { Write-Verbose 'Publisher already ended.' }
