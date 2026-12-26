@@ -25,6 +25,7 @@ import {
 	viewRanges,
 	type PivotView,
 } from './legacy-excel-pivot-view.js';
+import { readQuery, type XlsPivotData, type XlsPivotQueryInput } from './legacy-excel-pivot-outside.js';
 import {
 	characters,
 	CONSOLIDATED,
@@ -101,9 +102,12 @@ export const PIVOT_SHOW: readonly (XlsPivotShow | undefined)[] = [
  * What to change in a pivot table. With only `source` and `refreshOnLoad`, the cells keep their
  * old results until Excel opens the file; any other setting rebuilds them from the source cells.
  */
-export interface XlsPivotTableInput {
-	/** Cells including the header row, a defined name, or several ranges to consolidate. */
-	source?: XlsPivotSourceCells | XlsConsolidationInput;
+export interface XlsPivotTableInput extends XlsPivotData {
+	/**
+	 * Cells including the header row, a defined name, several ranges to consolidate or an external query.
+	 * A table on another workbook or a query needs `data` or `externalWorkbook` to be built.
+	 */
+	source?: XlsPivotSourceCells | XlsConsolidationInput | XlsPivotQueryInput;
 	/** Rebuild the table when Excel opens the file. Default when `source` is given: true. */
 	refreshOnLoad?: boolean;
 	/** Names of the fields on an axis, from the outside in. They replace the fields that were there. */
@@ -122,8 +126,9 @@ export interface XlsPivotTableInput {
 	/** Formulas over the sums of other fields, by the name of the new field; `null` removes one. */
 	calculatedFields?: Readonly<Record<string, string | null>>;
 	/**
-	 * Rebuild a table that Excel 2007 or later made, at the cost of what only those versions
-	 * have: its style, compact layout and newer filters. Applies to all tables on the same data.
+	 * Turn a table that Excel 2007 or later made into one of Excel 97-2003, at the cost of what only
+	 * the later versions have: its style, compact layout and newer filters. Applies to all tables on
+	 * the same data. Without it these settings are kept.
 	 */
 	classic?: boolean;
 }
@@ -139,7 +144,7 @@ export interface XlsNewPivotTableInput extends XlsPivotTableInput {
 
 /** Whether an input needs the cells of the table to be written again. */
 export const rebuildsPivot = (input: XlsPivotTableInput): boolean =>
-	(input.source !== undefined && input.source !== null && 'ranges' in input.source) ||
+	(input.source !== undefined && input.source !== null && ('ranges' in input.source || 'query' in input.source)) ||
 	Object.entries(input).some(([key, value]) => key !== 'source' && key !== 'refreshOnLoad' && value !== undefined);
 
 interface PivotCache {
@@ -173,7 +178,7 @@ function readCache(items: readonly Item[], at: number, streams: PivotStreams): P
 		const next = items[at + 2];
 		const named = next && [RANGE, NAMED, BUILTIN].includes(next.op) ? next : undefined;
 		const type = new ByteReader(kind.data).u16();
-		cache.source = type === CONSOLIDATED ? describeConsolidation(items, at + 2) : readSource(type, named);
+		cache.source = type === CONSOLIDATED ? describeConsolidation(items, at + 2) : type === 2 ? { type: 'query', ...readQuery(items, at + 2) } : readSource(type, named);
 		if (named) cache.record = at + 2;
 	}
 	const bytes = streams(cache.stream);
@@ -300,7 +305,7 @@ function readViews(records: readonly Item[], caches: readonly PivotCache[]): Vie
 
 /** Whether a record is part of what `readPivotTables` decodes. */
 export const isPivotRecord = (op: number): boolean =>
-	op === STREAM_ID || op === SOURCE_KIND || SOURCE_OPS.has(op) || PIVOT_OPS.has(op);
+	op === STREAM_ID || op === SOURCE_KIND || op === 0x00dc || SOURCE_OPS.has(op) || PIVOT_OPS.has(op);
 
 function attempt<T>(run: () => T): T | undefined {
 	try {
@@ -481,9 +486,9 @@ export function editPivotTable(
 	if (!cache || !old || !cache.fields.length) refuse('pivot-cache-not-supported');
 	if (input.source) {
 		if (cache.record < 0) refuse('pivot-source-not-supported');
-		if ('ranges' in input.source) refuse('pivot-source-not-supported');
+		if ('ranges' in input.source || 'query' in input.source) refuse('pivot-source-not-supported');
 		const record = sourceRecord(workbook, input.source);
-		if ('range' in input.source) {
+		if ('range' in input.source && input.source.workbook === undefined) {
 			const titles = headers(workbook, input.source.sheet, input.source.range);
 			const missing = view.table.fields
 				.slice(0, cache.sourceFields)

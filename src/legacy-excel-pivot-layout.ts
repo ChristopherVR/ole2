@@ -8,13 +8,22 @@
 import { compareText, errorOf, generalText, round15, XlsCalcError, type Scalar } from './legacy-excel-calc-values.js';
 import { axisIndex, axisItems, recordValue, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { PivotFormula } from './legacy-excel-pivot-formula.js';
+import { byValue, labelPasses, valuePasses } from './legacy-excel-pivot-filters.js';
+import { readNewer, type NewerView, type PivotFilter } from './legacy-excel-pivot-newer.js';
+import { mergeRuns, newerCells, newerHead, type PivotLook } from './legacy-excel-pivot-newer-cells.js';
 import { dateParts, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import {
 	ALL_ITEMS,
 	BLANK_LINE,
 	FIELD_BITS,
+	isClosed,
+	mergesLabels,
+	ADDL,
+	emptyResults,
+	grandCaption,
 	isBare,
 	NEXT,
+	pageLayout,
 	PREVIOUS,
 	totalsAtTop,
 	VALUES,
@@ -32,19 +41,28 @@ export interface PivotCell {
 	value: XlsCellValue;
 	/** Edges drawn, as in Excel's classic format; `follow` cells continue a label. */
 	left: 'line' | 'none' | 'white' | 'auto';
-	top: 'line' | 'none' | 'white';
+	top: 'line' | 'none' | 'white' | 'auto';
 	right: boolean;
 	bottom: boolean;
 	/** A field caption, which gets a drop-down. */
 	button: boolean;
 	numFmt?: number;
 	date?: boolean;
+	align?: 'left' | 'center';
+	/** Centered between the edges above and below, with line breaks. */
+	middle?: boolean;
+	/** Last row and column of the merged cell that starts here. */
+	to?: [number, number];
+	/** Format in the layouts of Excel 2007 and later, which replaces the borders. */
+	look?: PivotLook;
 }
 
 const MAX_CELLS = 1_000_000;
 const MAX_LINES = 65536;
 /** Subtotal bit to summary function: sum, count, average, max, min, product, numbers, deviations, variances. */
 const SUBTOTAL_NAMES = ['', 'Sum', 'Count', 'Average', 'Max', 'Min', 'Product', 'Count', 'StdDev', 'StdDevp', 'Var', 'Varp'];
+/** Averages, deviations and variances, which are an error without values. */
+const FAILING = [2, 7, 8, 9, 10];
 /** Lists that sort by position, not by text. */
 const LISTS = [
 	'sun mon tue wed thu fri sat',
@@ -119,21 +137,26 @@ function evaluate(formula: PivotFormula, values: readonly Result[]): Result {
 type Record = PivotCacheData['records'][number];
 
 export class PivotLayout {
-	readonly #records: Record[];
+	#records: Record[];
 	readonly #cache: PivotCacheData;
 	readonly #view: PivotView;
 	/** Items of each placed field that the table shows, by position in the field. */
 	readonly #shown = new Map<number, Set<number>>();
 	readonly #positions = new Map<number, Map<number, number>>();
 	readonly #totals = new Map<string, Result>();
+	readonly #newer: NewerView | undefined;
+	readonly #empty: ReturnType<typeof emptyResults>;
 
 	constructor(
 		cache: PivotCacheData,
 		view: PivotView,
 		private readonly date1904 = false,
+		private readonly now = new Date(),
 	) {
 		this.#cache = cache;
 		this.#view = view;
+		this.#newer = readNewer(view);
+		this.#empty = emptyResults(view);
 		if (!view.values.length) refuse('pivot-needs-value');
 		for (const [index, field] of view.fields.entries()) {
 			if (!field.items) continue;
@@ -165,8 +188,77 @@ export class PivotLayout {
 			this.#records = this.#records.filter((record) =>
 				[...this.#shown].every(([field, items]) => items.has(this.#position(record, field))),
 			);
+		if (this.#newer?.filters.length) this.#applyFilters(this.#newer.filters);
 		this.#totals.clear();
 	}
+
+	/** Filters by label come first; those by value look at the items of a field beside each other. */
+	#applyFilters(filters: readonly PivotFilter[]): void {
+		const { rows, columns } = this.#view;
+		for (const filter of filters) {
+			if (byValue(filter)) continue;
+			const { field } = filter;
+			const items = this.#view.fields[field]!.items ?? refuse('pivot-filter-not-supported');
+			const passed = new Set(items.flatMap((_, at) => (labelPasses(filter, this.#label(field, at), this.now) ? [at] : [])));
+			this.#shown.set(field, passed);
+			this.#records = this.#records.filter((record) => passed.has(this.#position(record, field)));
+		}
+		// A filter by value leaves the items of the other axis alone, even those without data after it.
+		// Each filter does look at what the ones before it left, on either axis.
+		const axes = [rows, columns];
+		const lines = [this.#records, this.#records];
+		for (const filter of filters) {
+			// Without anything left there is nothing to choose from.
+			if (!byValue(filter) || !this.#records.length) continue;
+			const { field, value } = filter;
+			const at = axes.findIndex((axis) => axis.includes(field));
+			const axis = axes[at] ?? refuse('pivot-filter-not-supported');
+			const list = axis.indexOf(VALUES);
+			const placed = axis.slice(0, axis.indexOf(field) + 1).filter((other) => other !== VALUES);
+			const key = (record: Record): string => placed.map((other) => this.#position(record, other)).join();
+			// Inside the list of values it only bears on the lines of its own value.
+			if (list >= 0 && list < axis.indexOf(field)) {
+				const own = this.#valueRecords[at]!.get(value) ?? lines[at]!;
+				const passed = this.#passing(filter, placed, own);
+				this.#valueRecords[at]!.set(value, own.filter((record) => passed.has(key(record))));
+				continue;
+			}
+			const passed = this.#passing(filter, placed, this.#records);
+			const test = (record: Record): boolean => passed.has(key(record));
+			lines[at] = lines[at]!.filter(test);
+			this.#records = this.#records.filter(test);
+			this.#shown.set(field, new Set(lines[at].map((record) => this.#position(record, field))));
+		}
+		this.#lineRecords = lines;
+		// When nothing passes, an outer field that shows all its items does show them all, and so do those inside it.
+		const whole = axes.some((axis) => {
+			const placed = axis.filter((field) => field !== VALUES);
+			return placed.slice(0, -1).some((field) => this.#view.fields[field]!.flags & FIELD_BITS.showAll);
+		});
+		if (!this.#records.length && whole) this.#shown.clear();
+	}
+
+	/** Paths of the items that pass a filter by value, each beside those with the same outer items. */
+	#passing(filter: PivotFilter, placed: readonly number[], records: readonly Record[]): Set<string> {
+		const groups = new Map<string, Record[]>();
+		for (const record of records) {
+			const path = placed.slice(0, -1).map((other) => `${this.#position(record, other)},`).join('');
+			const group = groups.get(path);
+			if (group) group.push(record);
+			else groups.set(path, [record]);
+		}
+		return new Set(
+			[...groups].flatMap(([path, group]) =>
+				[...valuePasses(filter, this.#ranking(filter.field, filter.value, group))].map((at) => `${path}${at}`),
+			),
+		);
+	}
+
+	/** Records for the lines of one value on an axis, where a filter bears on it alone. */
+	readonly #valueRecords: [Map<number, Record[]>, Map<number, Record[]>] = [new Map(), new Map()];
+	/** Records that give the items of the rows and of the columns, where filters by value tell them apart. */
+	#lineRecords: Record[][] | undefined;
+
 
 	get records(): number {
 		return this.#records.length;
@@ -213,8 +305,8 @@ export class PivotLayout {
 		if (pages.some(({ field }) => has(this.#cache.fields[field]!))) refuse('pivot-calculated-item-on-page');
 		if (!found.length) return [];
 		if (placed.some((field) => this.#cache.fields[field]!.group)) refuse('pivot-field-is-grouped');
-		// Not confirmed: subtotals of another function.
-		if (placed.some((field) => fields[field]!.subtotals > 1)) refuse('pivot-calculation-not-supported');
+		// "Calculated items do not work with custom subtotals", says Excel.
+		if (placed.some((field) => fields[field]!.subtotals > 1)) refuse('pivot-calculated-item-with-subtotal');
 		return found;
 	}
 
@@ -336,9 +428,9 @@ export class PivotLayout {
 	}
 
 	/** Total of every item of a field, for sorting and filtering by a value. */
-	#ranking(field: number, value: number): Map<number, number> {
+	#ranking(field: number, value: number, all: readonly Record[] = this.#records): Map<number, number> {
 		const groups = new Map<number, Record[]>();
-		for (const record of this.#records) {
+		for (const record of all) {
 			const at = this.#position(record, field);
 			const list = groups.get(at);
 			if (list) list.push(record);
@@ -362,23 +454,49 @@ export class PivotLayout {
 		const byText = (a: { cache: number; name?: string }, b: { cache: number; name?: string }): number =>
 			// Periods and intervals keep their own order.
 			source.group?.range && !a.name && !b.name ? a.cache - b.cache : compareItems(text(a), text(b));
-		const items = field.items!.map((item, at) => ({ item, at }));
-		if (field.sortBy >= 0) {
-			const totals = this.#ranking(index, field.sortBy);
-			const total = (at: number): number => totals.get(at) ?? -Infinity;
-			items.sort((a, b) => {
-				const [x, y] = [total(a.at), total(b.at)];
-				return x === y ? byText(a.item, b.item) : x < y ? -up : up;
-			});
-		} else
-			items.sort((a, b) => byText(a.item, b.item) * up);
+		// Excel leaves the items in their own order when it sorts by a value.
+		if (field.sortBy >= 0) return;
+		const items = field.items!.map((item, at) => ({ item, at })).sort((a, b) => byText(a.item, b.item) * up);
 		const moved = new Map(items.map(({ at }, next) => [at, next]));
 		for (const page of this.#view.pages)
 			if (page.field === index && page.item !== ALL_ITEMS) page.item = moved.get(page.item)!;
 		for (const value of this.#view.values)
-			if (value.baseField === index && moved.has(value.baseItem)) value.baseItem = moved.get(value.baseItem)!;
+			if (value.show >= 1 && value.show <= 3 && value.baseField === index && moved.has(value.baseItem)) value.baseItem = moved.get(value.baseItem)!;
 		field.items = items.map(({ item }) => item);
 		this.#index(index);
+	}
+
+	readonly #known = new Map<string, Set<string>>();
+	/** Whether the cache has a record for the items of a path, hidden ones included. */
+	#exists(axis: readonly number[], path: readonly number[]): boolean {
+		const placed = path.flatMap((at, i) => (axis[i] === VALUES ? [] : [[axis[i]!, at] as const]));
+		const key = placed.map(([field]) => field).join();
+		let known = this.#known.get(key);
+		if (!known) {
+			known = new Set(this.#cache.records.map((record) => placed.map(([field]) => this.#position(record, field)).join()));
+			this.#known.set(key, known);
+		}
+		return known.has(placed.map(([, at]) => at).join());
+	}
+
+	/** Items of a field in the order that the lines of one group have them. */
+	#ordered(field: number, items: number[], groups: ReadonlyMap<number, readonly Record[]>): number[] {
+		const { flags, sortBy } = this.#view.fields[field]!;
+		if (!(flags & FIELD_BITS.autoSort) || sortBy < 0) return items;
+		const up = (flags & FIELD_BITS.ascending) !== 0;
+		// Errors go last in both directions, and nothing is less than any number.
+		const last = up ? Infinity : -Infinity;
+		const among = this.#lineRecords && new Set(this.#records);
+		const totals = new Map(
+			items.map((at) => {
+				const group = groups.get(at) ?? [];
+				// Filters by value on the other axis bear on the totals as well.
+				const total = this.#summary(among ? group.filter((record) => among.has(record)) : group, sortBy);
+				return [at, typeof total === 'number' ? round15(total) : total ? last : -Infinity];
+			}),
+		);
+		quickSort(items, (at) => totals.get(at)!, up);
+		return items;
 	}
 
 	#best(field: number): { field: number; items: Set<number> } | undefined {
@@ -397,22 +515,51 @@ export class PivotLayout {
 		const list = axis.indexOf(VALUES);
 		const real = axis.filter((field) => field !== VALUES);
 		const onRows = axis === this.#view.rows;
+		const source = this.#lineRecords?.[onRows ? 0 : 1] ?? this.#records;
 		const lines: PivotLine[] = [];
 		const add = (line: PivotLine): void => {
+			const last = lines.at(-1);
+			// No line between groups that end and start with the same inner item.
+			const level = last?.type === BLANK_LINE ? last.path.length - 1 : 0;
+			if (level && !line.type && line.path.length > level && line.path[level] === last!.path[level]) lines.pop();
 			if (lines.push(line) > MAX_LINES) refuse('pivot-table-too-large');
 		};
 		/** One line, or one for every value when the list of values lies inside. */
-		const total = (type: number, path: number[], value: number, each: boolean): void => {
-			if (each) values.forEach((_, i) => add({ type, path, value: i }));
-			else add({ type, path, value });
+		const total = (type: number, path: number[], value: number, each: boolean, block = false): void => {
+			const line = { type, path, ...(block ? { block } : {}) };
+			if (each) values.forEach((_, i) => add({ ...line, value: i }));
+			else add({ ...line, value });
 		};
-		const walk = (level: number, records: readonly Record[], path: number[], value: number): void => {
+		/** Totals of the innermost items over everything outside of them. */
+		const blocks = (): void => {
+			// With the values inside, or a collapsed item outside, Excel leaves them out.
+			if (real.length < 2 || list > axis.indexOf(real.at(-1)!)) return;
+			if (!source.length || this.#newer?.filters.some((filter) => byValue(filter) && filter.field === real.at(-1)) || real.slice(0, -1).some((field) => fields[field]!.items!.some((item) => item.collapsed && !item.hidden))) return;
+			const level = axis.indexOf(real.at(-1)!);
+			const { items, subtotals } = fields[axis[level]!]!;
+			if (subtotals < 2) return;
+			const outer = axis.slice(0, level).map(() => -1);
+			items!.forEach(({ hidden }, at) => {
+				if (hidden || !(this.#shown.get(axis[level]!)?.has(at) ?? true)) return;
+				for (let bit = 0; bit < 12; bit++) {
+					if (!(subtotals & (1 << bit))) continue;
+					total(bit + 1, [...outer, at], 0, list >= 0, true);
+				}
+			});
+		};
+		const walk = (level: number, records: readonly Record[], path: number[], index: number): void => {
 			const field = axis[level]!;
 			const last = level === axis.length - 1;
 			if (field === VALUES) {
 				values.forEach((_, i) => {
-					if (last) add({ type: 0, path: [...path, i], value: i });
-					else walk(level + 1, records, [...path, i], i);
+					const own = this.#valueRecords[onRows ? 0 : 1].get(i);
+					// A value without any items has no line but its total.
+					if (!last && !path.length && !(own ?? records).length) return;
+					// In outline form each value has a line of its own above its items.
+					if (last || (onRows && this.#newer?.outlineData)) add({ type: 0, path: [...path, i], value: i });
+					if (last) return;
+					const among = own && new Set(records);
+					walk(level + 1, own ? own.filter((record) => among!.has(record)) : records, [...path, i], i);
 				});
 				return;
 			}
@@ -425,13 +572,29 @@ export class PivotLayout {
 				else groups.set(at, [record]);
 			}
 			const inner = axis.slice(level + 1).some((item) => item !== VALUES);
-			items!.forEach((item, at) => {
+			// An item without data shows everything inside it.
+			// A filter by value takes an item without data for a zero, and never for one of the largest or smallest.
+			const chosen = source.length > 0 && this.#newer?.filters.some((filter) => filter.field === field && byValue(filter) && (filter.best || !valuePasses(filter, new Map([[0, 0]])).size)) === true;
+			const free = !source.length || this.#newer?.filters.some((filter) => filter.field === field && byValue(filter)) === true;
+			const all = ((flags & FIELD_BITS.showAll) !== 0 && !chosen) || (path.length > 0 && !records.length);
+			const present = items!.flatMap((item, at) =>
+				groups.has(at) || (all && !item.hidden && ((free && (path.length > 0 || source.length > 0)) || (this.#shown.get(field)?.has(at) ?? true))) ? [at] : [],
+			);
+			this.#ordered(field, present, groups).forEach((at) => {
+				const item = items![at]!;
 				const group = groups.get(at);
-				const all = flags & FIELD_BITS.showAll && !item.hidden && (this.#shown.get(field)?.has(at) ?? true);
-				if (!group && !all) return;
+				// Items without data in the source belong to no value.
+				const value = group || !index || !this.#newer || lines.at(-1)?.path[list] !== path[list] || this.#exists(axis, [...path, at]) ? index : 0;
 				const next = [...path, at];
 				if (last) add({ type: 0, path: next, value });
-				else if (item.collapsed && inner) total(0, next, value, list > level);
+				else if (item.collapsed && inner) {
+					if (list <= level) add({ type: 0, path: next, value });
+					else {
+						if (onRows && flags & FIELD_BITS.outline) add({ type: 0, path: next, value });
+						const gap = axis.slice(level + 1, list).map(() => -1);
+						values.forEach((_, i) => add({ type: 0, path: [...next, ...gap, i], value: i }));
+					}
+				}
 				else {
 					const outline = onRows && (flags & FIELD_BITS.outline) !== 0;
 					if (outline) add({ type: 0, path: next, value });
@@ -444,7 +607,8 @@ export class PivotLayout {
 			});
 		};
 		if (!axis.length) return [{ type: 0, path: [], value: 0 }];
-		walk(0, this.#records, [], 0);
+		walk(0, source, [], 0);
+		blocks();
 		if (grand && real.length) total(13, [], 0, list >= 0);
 		return lines;
 	}
@@ -459,16 +623,57 @@ export class PivotLayout {
 		view.columnLines = this.#lines(columns, (view.flags & 2) !== 0);
 		const [high, wide] = [view.rowLines.length, view.columnLines.length];
 		if (high * wide > MAX_CELLS) refuse('pivot-table-too-large');
-		const labels = Math.max(1, rows.length);
+		const newer = this.#newer && newerHead(view, this.#newer);
+		const labels = newer?.labels ?? Math.max(1, rows.length);
 		// Several values listed in the rows need no line above the captions.
-		const heads = columns.length || (several ? 0 : 1);
-		view.firstHead = view.row + 1 + (columns.length || several ? 0 : 1);
+		const heads = newer ? newer.heads - 1 : columns.length || (several || !rows.length ? 0 : 1);
+		view.firstHead = view.row + (newer?.firstHead ?? 1 + (columns.length || several || !rows.length ? 0 : 1));
 		view.firstData = view.row + 1 + heads;
 		view.firstDataCol = view.col + labels;
-		view.lastRow = view.firstData + high - 1;
-		view.lastCol = view.firstDataCol + wide - 1;
+		view.lastRow = view.firstData + (high || rows[0] !== VALUES ? high : 1) - 1;
+		// The captions of the columns may need more room than their items.
+		const captions = this.#newer && columns.some((field) => field !== VALUES) && (!this.#newer.compact || columns.indexOf(VALUES) > 0) ? columns.length : 1;
+		view.lastCol = view.firstDataCol + Math.max(captions, wide) - 1;
 		if (view.lastRow > 65535 || view.lastCol > 255) refuse('pivot-table-too-large');
-		return [...this.#pageCells(), ...this.#headCells(labels, heads), ...this.#bodyCells(labels)];
+		if (this.#newer) return [...this.#pageCells(), ...this.#newerCells(this.#newer)];
+		const cells = [...this.#headCells(labels, heads), ...this.#bodyCells(labels)];
+		if (mergesLabels(view)) this.#mergeLabels(cells);
+		return [...this.#pageCells(), ...cells];
+	}
+
+	/** Centers the captions and labels of a classic table, and merges the cells that a label stands for. */
+	#mergeLabels(cells: PivotCell[]): void {
+		const { rows, columns, firstData, firstDataCol } = this.#view;
+		const outline = rows.some((field) => this.#isOutline(field));
+		const top = firstData - columns.length;
+		for (const cell of cells) {
+			if (cell.row >= firstData && cell.col >= firstDataCol) continue;
+			cell.align = 'center';
+			const item = cell.row >= firstData ? rows.length > 0 && !outline : cell.col >= firstDataCol && columns.length > 0 && cell.row >= top;
+			cell.middle = item && cell.value !== null;
+		}
+		mergeRuns(this.#view, cells, outline ? [] : rows.map((_, level) => level));
+	}
+
+	/** A result as the table shows it, with its own texts for errors and nothing. */
+	#shownCell(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
+		const { zero, errors, text } = this.#empty;
+		const { show } = this.#view.values[value]!;
+		// Where filters by value leave nothing, nothing stands for the results.
+		if (!this.#records.length && this.#lineRecords?.some((records) => records.length)) return null;
+		let result = this.#cell(row, column, value);
+		if (result === null && zero) result = errors && !show && FAILING.includes(this.#function(row, column, value) ?? 0) ? { error: '#DIV/0!' } : 0;
+		return text !== undefined && typeof result === 'object' && result && 'error' in result ? text : result;
+	}
+
+	#newerCells(newer: NewerView): PivotCell[] {
+		const edge = { left: 'none', top: 'none', right: false, bottom: false, button: false } as const;
+		return newerCells(this.#view, newer, {
+			caption: (field) => this.#caption(field),
+			label: (field, item) => this.#label(field, item),
+			total: (axis, line) => this.#totalLabel(axis, line),
+			cell: (row, column, value) => this.#shownCell(row, column, value),
+		}).map((cell) => ({ ...edge, ...cell }));
 	}
 
 	/** What Excel stores in a pivot chart: the lines of both axes without totals, but with a point
@@ -481,7 +686,7 @@ export class PivotLayout {
 					!type && (path.length === axis.length || fields[axis[path.length - 1]!]?.items?.[path.at(-1)!]?.collapsed === true),
 			);
 		const label = (axis: readonly number[], line: PivotLine, joint: string): string =>
-			line.type ? this.#totalLabel(axis, line) : line.path.map((at, i) => this.#label(axis[i]!, at).text).join(joint);
+			line.type ? this.#totalLabel(axis, line) : line.path.flatMap((at, i) => (at < 0 ? [] : [this.#label(axis[i]!, at).text])).join(joint);
 		const totals = rowLines.filter(({ type }) => type === 13);
 		const [across, down] = [[...shown(rows, rowLines), ...totals], shown(columns, columnLines)];
 		// Only for one field is it known how Excel builds the name.
@@ -520,10 +725,11 @@ export class PivotLayout {
 		return { value, text: typeof value === 'boolean' ? (value ? 'TRUE' : 'FALSE') : value };
 	}
 
-	#totalLabel(axis: readonly number[], { type, path, value }: PivotLine): string {
-		const each = this.#view.values.length > 1 && axis.indexOf(VALUES) >= path.length;
+	#totalLabel(axis: readonly number[], { type, path, value, block }: PivotLine): string {
+		const list = axis.indexOf(VALUES);
+		const each = this.#view.values.length > 1 && (list >= path.length || (block === true && list >= 0));
 		const name = this.#view.values[value]!.name;
-		if (type === 13) return each ? `Total ${name}` : 'Grand Total';
+		if (type === 13) return each ? `Total ${name}` : grandCaption(this.#view);
 		const { text } = this.#label(axis[path.length - 1]!, path.at(-1)!);
 		if (type === 1) return each ? `${text} ${name}` : `${text} Total`;
 		const fn = SUBTOTAL_NAMES[type - 1]!;
@@ -532,18 +738,37 @@ export class PivotLayout {
 
 	#pageCells(): PivotCell[] {
 		const { pages, row, col } = this.#view;
+		const { high, places } = pageLayout(this.#view);
+		// Tables of Excel 2000 do not tell a choice of several items from all of them.
+		const several = this.#view.rest.some(({ op }) => op === ADDL);
 		return pages.flatMap(({ field, item }, i) => {
-			const at = { row: row - 1 - pages.length + i, left: 'line', top: 'line', right: true, bottom: true } as const;
+			const [down, across] = places[i]!;
+			const line = { left: 'line', top: 'line', right: true, bottom: true } as const;
+			const at = this.#newer ? { left: 'none', top: 'none', right: false, bottom: false } as const : line;
+			const place = { ...at, row: row - 1 - high + down };
 			const shown = this.#view.fields[field]!.items!;
 			const label =
 				item === ALL_ITEMS
-					? { value: shown.some((entry) => entry.hidden) ? '(Multiple Items)' : '(All)' }
+					? { value: several && shown.some((entry) => entry.hidden) ? '(Multiple Items)' : '(All)' }
 					: this.#label(field, item);
+			const start = col + across * 3;
+			const { numFmt } = this.#view.fields[field]!;
+			const look: PivotLook = 'date' in label ? { align: 'left', numFmt: numFmt || 14 } : {};
+			const plain = this.#newer ? { look } : 'date' in label ? { date: true, align: 'left' as const, ...this.#format(field) } : {};
 			return [
-				{ ...at, col, value: this.#caption(field), button: true },
-				{ ...at, col: col + 1, value: label.value, button: false, ...('date' in label ? { date: true } : {}) },
+				{ ...place, col: start, value: this.#caption(field), button: true, ...(this.#newer ? { look: { button: true } } : {}) },
+				{
+					...{ ...place, col: start + 1, value: label.value, button: false },
+					...plain,
+				},
 			];
 		});
+	}
+
+	/** Number format of the labels of a field. */
+	#format(field: number | undefined): { numFmt?: number } {
+		const numFmt = field === undefined || field === VALUES ? 0 : this.#view.fields[field]!.numFmt;
+		return numFmt ? { numFmt } : {};
 	}
 
 	#headCells(labels: number, heads: number): PivotCell[] {
@@ -558,16 +783,16 @@ export class PivotLayout {
 		const single = values.length > 1 ? null : values[0]!.name;
 		for (let r = 0; r <= heads; r++) {
 			for (let i = 0; i < labels; i++) {
-				const value = r === 0 && i === 0 && heads ? single : r === heads && rows.length ? this.#caption(rows[i]!) : null;
+				const value = r === 0 && i === 0 && (heads || !rows.length) ? single : r === heads && rows.length ? this.#caption(rows[i]!) : null;
 				const button = value !== null;
 				if (button || (r === 0 && i === 0)) cell(r, col + i, value, { button });
 				else if (r === 0) cell(r, col + i, null, { left: 'auto' });
-				else cell(r, col + i, null, i ? { left: 'none', top: 'none' } : { top: 'white' });
+				else cell(r, col + i, null, i ? { left: 'auto', top: 'auto' } : { top: 'white' });
 			}
 			if (r === 0 && heads)
 				columnLines.forEach((_, i) => {
 					const field = columns[i];
-					if (field !== undefined) cell(0, firstDataCol + i, this.#caption(field), { button: true });
+					if (field !== undefined) cell(0, firstDataCol + i, this.#caption(field), { button: true, ...(i ? { left: 'auto' } : {}) });
 					else cell(0, firstDataCol + i, null, i ? { left: 'auto' } : {});
 				});
 			else if (!columns.length)
@@ -583,19 +808,20 @@ export class PivotLayout {
 		let closed = true;
 		columnLines.forEach((line, i) => {
 			const { type, path } = line;
+			const block = line.block === true && columnLines[i - 1]?.block === true;
 			let same = 0;
 			while (same < path.length - 1 && last[same] === path[same]) same++;
 			const ends = Math.max(1, path.length) - 1;
 			const inner = level === columns.length - 1;
 			// Items of the innermost field stand side by side without a line between them.
-			const left = i === 0 || type || closed || same < columns.length - 1 ? 'line' : 'none';
+			const left = !block && (i === 0 || type || closed || same < columns.length - 1) ? 'line' : 'none';
 			if (type && level === (type === 13 ? 0 : ends))
-				cell(level + 1, firstDataCol + i, this.#totalLabel(columns, line));
-			else if (!type && level < path.length && level >= same) {
+				cell(level + 1, firstDataCol + i, this.#totalLabel(columns, line), { left, ...this.#format(columns[level]) });
+			else if (!type && level < path.length && level >= same && path[level]! >= 0) {
 				const { value, date } = this.#label(columns[level]!, path[level]!);
-				cell(level + 1, firstDataCol + i, value, { left: inner ? left : 'line', ...(date ? { date } : {}) });
-			} else if (level < (type ? ends : same)) cell(level + 1, firstDataCol + i, null, { left: 'auto' });
-			else cell(level + 1, firstDataCol + i, null, { top: 'none' });
+				cell(level + 1, firstDataCol + i, value, { left: inner ? left : 'line', ...(date ? { date } : {}), ...this.#format(columns[level]) });
+			} else if (level < (type ? ends : same)) cell(level + 1, firstDataCol + i, null, line.block && !block ? {} : { left: 'auto' });
+			else cell(level + 1, firstDataCol + i, null, { top: 'white' });
 			last = type ? path.slice(0, -1) : path;
 			closed = type > 0;
 		});
@@ -607,6 +833,8 @@ export class PivotLayout {
 		const lefts = this.#columnEdges();
 		let last: number[] = [];
 		let closed = true;
+		// An outline has lines around its totals only.
+		const outline = rows.some((field) => this.#isOutline(field));
 		rowLines.forEach((line, i) => {
 			const { type, path } = line;
 			const row = firstData + i;
@@ -614,25 +842,40 @@ export class PivotLayout {
 			let same = 0;
 			while (same < path.length - 1 && last[same] === path[same]) same++;
 			const start = type ? Math.max(0, path.length - 1) : same;
-			const ruled = i === 0 || type > 0 || closed || start < labels - 1;
+			const block = line.block === true;
+			const shut = isClosed(this.#view, rows, line);
+			const before = rowLines[i - 1];
+			const ruled =
+				!(block && before?.block) &&
+				(i === 0 || (type > 0 && !(block && outline)) || shut || (outline && this.#collapsed(rows, line)) || closed || (!outline && start < labels - 1));
+			const plain = outline ? 'auto' : 'none';
+			const afterShut = before !== undefined && isClosed(this.#view, rows, before);
+			const edges = (c: number): Pick<PivotCell, 'left' | 'top'> => {
+				const follows = c > start && (type > 0 || c >= path.length);
+				const gap = !type && path[c]! < 0;
+				const free = c > 0 && (outline || (block && c < start) || gap);
+				const left = (follows || (outline && c > 0)) && bottom ? 'white' : free || follows ? 'auto' : 'line';
+				if (c < start) return { left, top: ruled && (block || afterShut) ? 'line' : free ? 'auto' : 'white' };
+				if (outline && !c && i && rows[0] === VALUES && !type && !afterShut) return { left, top: 'white' };
+				return { left, top: ruled ? 'line' : !outline ? 'none' : c ? 'auto' : 'white' };
+			};
 			for (let c = 0; c < labels; c++) {
 				let value: XlsCellValue = null;
 				let date: boolean | undefined;
 				if (type === BLANK_LINE) value = null;
 				else if (type && c === start) value = this.#totalLabel(rows, line);
 				else if (!rows.length) value = 'Total';
-				else if (!type && c >= start && c < path.length) ({ value, date } = this.#label(rows[c]!, path[c]!));
-				const follows = c > start && (type > 0 || c >= path.length);
+				else if (!type && c >= start && c < path.length && path[c]! >= 0) ({ value, date } = this.#label(rows[c]!, path[c]!));
 				out.push({
 					row,
 					col: col + c,
 					value,
-					left: follows ? (bottom ? 'white' : 'auto') : 'line',
-					top: c < start ? 'white' : ruled ? 'line' : 'none',
+					...edges(c),
 					right: false,
 					bottom,
 					button: false,
 					...(date ? { date } : {}),
+					...(value !== null || (type === BLANK_LINE && c === start) ? this.#format(rows[c]) : {}),
 				});
 			}
 			columnLines.forEach((column, c) => {
@@ -640,9 +883,9 @@ export class PivotLayout {
 				out.push({
 					row,
 					col: firstDataCol + c,
-					value: isBare(this.#view, rows, line) ? null : this.#cell(line, column, value),
+					value: isBare(this.#view, rows, line) ? null : this.#shownCell(line, column, value),
 					left: lefts[c] ? 'line' : 'none',
-					top: ruled ? 'line' : 'none',
+					top: ruled ? 'line' : outline && (lefts[c] || c === columnLines.length - 1) ? 'white' : plain,
 					right: c === columnLines.length - 1,
 					bottom,
 					button: false,
@@ -650,9 +893,18 @@ export class PivotLayout {
 				});
 			});
 			last = type ? path.slice(0, -1) : path;
-			closed = type > 0;
+			closed = type === BLANK_LINE ? false : type > 0 || shut;
 		});
 		return out;
+	}
+
+	#collapsed(axis: readonly number[], { type, path }: PivotLine): boolean {
+		const field = axis[path.length - 1];
+		return !type && path.length < axis.length && field !== undefined && field !== VALUES && this.#view.fields[field]!.items![path.at(-1)!]?.collapsed === true;
+	}
+
+	#isOutline(field: number): boolean {
+		return field !== VALUES && (this.#view.fields[field]!.flags & FIELD_BITS.outline) !== 0;
 	}
 
 	/** Columns of the data that start with a line. */
@@ -660,19 +912,33 @@ export class PivotLayout {
 		const { columns, columnLines } = this.#view;
 		let last: number[] = [];
 		let closed = true;
-		return columnLines.map(({ type, path }, i) => {
+		return columnLines.map(({ type, path, block }, i) => {
 			let same = 0;
 			while (same < path.length - 1 && last[same] === path[same]) same++;
-			const line = i === 0 || type > 0 || closed || same < columns.length - 1;
+			const line = (i === 0 || type > 0 || closed || same < columns.length - 1) && !(block && columnLines[i - 1]?.block);
 			last = type ? [] : path;
 			closed = type > 0;
 			return line;
 		});
 	}
 
+	/** Function of a cell: that of its value unless a subtotal has its own. Undefined where two subtotals disagree. */
+	#function(row: PivotLine, column: PivotLine, value: number): number | undefined {
+		const { rows, fields, values } = this.#view;
+		const own = (type: number): number => (type > 1 && type < 13 ? type : 0);
+		const level = row.path.length - 1;
+		// An outline item can show a total of another function.
+		const bits = fields[rows[level]!]?.subtotals ?? 0;
+		const above = !row.type && level >= 0 && level < rows.length - 1 && bits > 1 && totalsAtTop(this.#view, level);
+		const [a, b] = [above ? Math.log2(bits) + 1 : own(row.type), own(column.type)];
+		// In tables of Excel 2003 and earlier such an item has no grand total.
+		if ((a && b && a !== b) || (above && column.type === 13 && !this.#newer)) return undefined;
+		return a || b ? (a || b) - 2 : values[value]!.fn;
+	}
+
 	/** Items that a line stands for, by field. */
 	#filter(axis: readonly number[], { path }: PivotLine): [number, number][] {
-		return path.flatMap((at, i) => (axis[i] === VALUES ? [] : [[axis[i]!, at] as [number, number]]));
+		return path.flatMap((at, i) => (axis[i] === VALUES || at < 0 ? [] : [[axis[i]!, at] as [number, number]]));
 	}
 
 	#total(filter: readonly [number, number][], value: number, fn: number): Result {
@@ -704,17 +970,10 @@ export class PivotLayout {
 	}
 
 	#cell(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
-		const { rows, columns, values, fields } = this.#view;
-		const level = row.path.length - 1;
-		// An outline item can show a total of another function.
-		const bits = fields[rows[level]!]?.subtotals ?? 0;
-		if (!row.type && level >= 0 && level < rows.length - 1 && bits > 1 && totalsAtTop(this.#view, level))
-			row = { ...row, type: Math.log2(bits) + 1 };
-		const type = row.type > 1 && row.type < 13 ? row.type : column.type > 1 && column.type < 13 ? column.type : 0;
-		const { fn, show, baseField, baseItem } = values[value]!;
-		// Two different subtotal functions have no common value.
-		if (row.type > 1 && row.type < 13 && column.type > 1 && column.type < 13 && row.type !== column.type) return null;
-		const use = type ? type - 2 : fn;
+		const { rows, columns, values } = this.#view;
+		const { show, baseField, baseItem } = values[value]!;
+		const use = this.#function(row, column, value);
+		if (use === undefined) return null;
 		const across = this.#filter(rows, row);
 		const down = this.#filter(columns, column);
 		const all = [...across, ...down];
@@ -755,9 +1014,9 @@ export class PivotLayout {
 			return sum;
 		}
 		// Only items that have a line with the same outer and inner items can be compared with.
-		const line = across.some(([field]) => field === baseField) ? across : down;
+		const beside = across.some(([field]) => field === baseField) ? across : down;
 		const visible = this.#visible(baseField).filter((item) =>
-			this.#group(line.map((entry) => (entry[0] === baseField ? [baseField, item] : entry))).length,
+			this.#group(beside.map((entry) => (entry[0] === baseField ? [baseField, item] : entry))).length,
 		);
 		const step = baseItem === PREVIOUS ? -1 : baseItem === NEXT ? 1 : 0;
 		const target = step ? visible[visible.indexOf(position) + step] : baseItem;
@@ -778,6 +1037,28 @@ export class PivotLayout {
 	#visible(field: number): number[] {
 		const present = new Set(this.#records.map((record) => this.#position(record, field)));
 		return this.#view.fields[field]!.items!.flatMap((_, i) => (present.has(i) ? [i] : []));
+	}
+}
+
+/** Excel's way to sort: a quicksort around the middle item, which gives equal items an order of its own. */
+function quickSort(list: number[], value: (item: number) => number, up: boolean, low = 0, high = list.length - 1): void {
+	while (low < high) {
+		const swap = (a: number, b: number): void => {
+			[list[a], list[b]] = [list[b]!, list[a]!];
+		};
+		swap(low, (low + high) >> 1);
+		const pivot = value(list[low]!);
+		let last = low;
+		for (let i = low + 1; i <= high; i++) if (up ? value(list[i]!) < pivot : value(list[i]!) >= pivot) swap(++last, i);
+		swap(low, last);
+		// The shorter part first, so that equal items do not nest calls.
+		if (last - low < high - last) {
+			quickSort(list, value, up, low, last - 1);
+			low = last + 1;
+		} else {
+			quickSort(list, value, up, last + 1, high);
+			high = last - 1;
+		}
 	}
 }
 

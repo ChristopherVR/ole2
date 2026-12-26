@@ -13,6 +13,7 @@ import {
 	E,
 	EMPTY_ARRAY,
 	isError,
+	LinkedMatrix,
 	Matrix,
 	MAX_ELEMENTS,
 	Reference,
@@ -187,7 +188,7 @@ check('ISNUMBER', (value) => typeof value === 'number');
 check('ISTEXT', (value) => typeof value === 'string');
 check('ISNONTEXT', (value) => typeof value !== 'string');
 check('ISLOGICAL', (value) => typeof value === 'boolean');
-def('ISREF', 'r', (_, operand: Operand) => operand instanceof Reference);
+def('ISREF', 'r', (_, operand: Operand) => operand instanceof Reference || operand instanceof LinkedMatrix);
 def('NA', '', () => E.NA);
 const ERROR_TYPES = [E.NULL, E.DIV, E.VALUE, E.REF, E.NAME, E.NUM, E.NA, E.DATA];
 def('ERROR.TYPE', 'x', (_, value: Scalar) => {
@@ -217,7 +218,8 @@ def('N', 'r', (c, operand: Operand) =>
 );
 def('T', 'r', (c, operand: Operand) => each(c, operand, (value) => (typeof value === 'string' ? value : '')));
 def('TYPE', 'r', (c, operand: Operand) => {
-	const value = operand instanceof Reference ? c.values(operand) : operand;
+	const single = operand instanceof LinkedMatrix && operand.data.length === 1;
+	const value = operand instanceof Reference ? c.values(operand) : single ? operand.at(0, 0) : operand;
 	if (value instanceof Matrix) return 64;
 	if (isError(value)) return 16;
 	return typeof value === 'string' ? 2 : typeof value === 'boolean' ? 4 : 1;
@@ -603,6 +605,10 @@ def('GETPIVOTDATA', 'rrx?*', (c, value: Operand, table: Operand, ...pairs: Scala
 const own = (c: CalcContext, operand: Operand | undefined): Area => {
 	const { tab, row, col } = c.place;
 	if (operand === undefined) return { first: tab, last: tab, r1: row, r2: row, c1: col, c2: col };
+	if (operand instanceof LinkedMatrix) {
+		const { firstRow: r1, lastRow: r2, firstCol: c1, lastCol: c2 } = operand.range;
+		return { first: tab, last: tab, r1, r2, c1, c2 };
+	}
 	if (!(operand instanceof Reference)) throw isError(operand) ? operand : E.VALUE;
 	return one(operand);
 };
@@ -625,7 +631,7 @@ const size = (name: string, rows: boolean): void =>
 	});
 size('ROWS', true);
 size('COLUMNS', false);
-def('AREAS', 'R', (_, reference: Reference) => reference.areas.length);
+def('AREAS', 'L', (_, reference: Reference | LinkedMatrix) => (reference instanceof Reference ? reference.areas.length : 1));
 def('ADDRESS', 'nnx?x?t?', (c, rowArg, colArg, kindArg?: Scalar, style?: Scalar, sheet?: string) => {
 	const [row, col] = [Math.trunc(rowArg), Math.trunc(colArg)];
 	const kind = Math.trunc(c.number(kindArg ?? 1));

@@ -7,6 +7,7 @@ import { repairIrregularCompoundFile, type CompoundFileStreamResizeOptions } fro
 import { CfbDocument } from './cfb-document.js';
 import { DocDocument } from './doc-document.js';
 import { XlsDocument } from './xls-document.js';
+import type { XlsReadOptions } from './legacy-excel-workbook-types.js';
 import { PptDocument, type PptDocumentOptions } from './ppt-document.js';
 import { VsdDocument } from './vsd-document.js';
 import { PubDocument } from './pub-document.js';
@@ -116,7 +117,11 @@ function createModel(format:'doc'|'xls'|'ppt'|'vsd'|'pub',bytes:Uint8Array):DocD
 }
 const opening=({password,repair}:Ole2OpenOptions)=>({password,repair});
 export function parseDoc(input:Ole2Input,options:Ole2OpenOptions={}):DocDocument {return parseOle2(input,{...opening(options),expect:'doc'});}
-export function parseXls(input:Ole2Input,options:Ole2OpenOptions={}):XlsDocument {return parseOle2(input,{...opening(options),expect:'xls'});}
+export function parseXls(input:Ole2Input,options:Ole2OpenOptions&XlsReadOptions={}):XlsDocument {
+  const document=parseOle2(input,{...opening(options),expect:'xls'});
+  if(options.externalPaths)document.readAgain(options);
+  return document;
+}
 export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2OpenOptions={}):PptDocument {
  const document=parseOle2(input,{...opening(options),expect:'ppt'});
  if(options.ooxmlMirror!==undefined)document.ooxmlMirror=options.ooxmlMirror;

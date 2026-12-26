@@ -8,18 +8,24 @@ import { calculatedNameRange } from './legacy-excel-calculate.js';
 import { XlsFormulaError, parseFormula } from './legacy-excel-formula-parse.js';
 import { XlsDrawing } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
+import { mergeRanges } from './legacy-excel-layout-edit.js';
 import { removeObject } from './legacy-excel-shape-edit.js';
 import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { detachPivotCharts, updatePivotCharts } from './legacy-excel-pivot-charts.js';
 import { isOutside, sourceSheet } from './legacy-excel-pivot-names.js';
+import { applyNewer, isNewer, newField, readNewer, type NewerView } from './legacy-excel-pivot-newer.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
 import { isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
 import {
 	ALL_ITEMS,
+	CONNECTION,
 	dropRules,
 	FIELD_BITS,
+	mergesLabels,
+	ADDL,
 	NEXT,
+	pageLayout,
 	PREVIOUS,
 	readPivotView,
 	VALUES,
@@ -28,10 +34,14 @@ import {
 	type PivotView,
 	type ViewField,
 } from './legacy-excel-pivot-view.js';
+import { xlsLocale } from './legacy-excel-locale.js';
+import type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
+import { dataRows, linkedName, type XlsPivotData } from './legacy-excel-pivot-outside.js';
 import {
 	CONSOLIDATED,
 	consolidatedFields,
 	readConsolidation,
+	readSource,
 	SOURCE_OPS,
 	sourceRecords,
 	type Consolidation,
@@ -53,7 +63,6 @@ const STREAM_ID = 0x00d5;
 const RANGE = 0x0051;
 const NAMED = 0x0052;
 const KIND = 0x00e3;
-const ADDITIONAL = 0x0864;
 /** Records between the source and `SXADDLCACHE`: a query and what does not fit into one record. */
 const isSource = ({ op }: XlsRec): boolean => op === KIND || op === 0x00dc || op === 0x003c || SOURCE_OPS.has(op);
 const REFRESH = 0x04;
@@ -67,6 +76,8 @@ const EDGES = {
 } as const;
 /** Fields allowed on every axis, subtotals above, ten items for a "top" filter. */
 const FIELD_FLAGS = 0x0a80141e;
+const within = (a: XlsRange, b: XlsRange): boolean =>
+	a.firstRow >= b.firstRow && a.lastRow <= b.lastRow && a.firstCol >= b.firstCol && a.lastCol <= b.lastCol;
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 const hex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g)!, (pair) => parseInt(pair, 16));
 
@@ -102,9 +113,23 @@ const streamName = (id: number): string => id.toString(16).toUpperCase().padStar
 const isDateFormat = (code: string): boolean =>
 	/[dmyhs]/i.test(code.replace(/"[^"]*"|\\.|_.|\*.|\[(?!h+\]|m+\]|s+\])[^\]]*\]/gi, '').replace(/general|e[+-]/gi, ''));
 
+/** The one range that a formula stands for. */
+function plainRange(formula: string): { sheet: string; range: XlsRange } | undefined {
+	try {
+		const node = parseFormula(formula);
+		if (node.type !== 'ref' || !node.sheets || node.sheets.book || node.sheets.first !== node.sheets.last) return undefined;
+		const { first, last = first } = node;
+		return { sheet: node.sheets.first, range: { firstRow: first.row, lastRow: last.row, firstCol: first.col, lastCol: last.col } };
+	} catch (error) {
+		if (error instanceof XlsFormulaError) return undefined;
+		throw error;
+	}
+}
+
 export class PivotEditor {
 	readonly changes: PivotChanges = { cells: new Set(), streams: new Map() };
 	readonly #formats = new Map<string, number>();
+	#data: XlsPivotData = {};
 
 	constructor(
 		private readonly editor: XlsWorkbookEditor,
@@ -146,8 +171,7 @@ export class PivotEditor {
 	}
 
 	/** Header texts and values of the source cells. */
-	#source(record: XlsRec): { names: string[]; rows: PivotItem[][] } {
-		const [head, ...rows] = this.#cells(record);
+	#source([head, ...rows]: PivotItem[][]): { names: string[]; rows: PivotItem[][] } {
 		const shift = this.workbook.date1904 ? 1462 : 0;
 		const names = head!.map((item) =>
 			item === null ? '' : typeof item !== 'object' ? String(item) : isDate(item) ? String(item.date - shift) : item.error,
@@ -179,8 +203,12 @@ export class PivotEditor {
 
 	/** Values of a source range by row, the first row included. */
 	#cells(record: Item, consolidated = false): PivotItem[][] {
-		const { sheet: name, range } = this.#sourceRange(record);
-		const sheet = this.workbook.sheets.find((item) => item.kind === 'worksheet' && same(item.name, name));
+		const outside = this.#outside(record);
+		const { sheet: name, range } = outside ?? this.#sourceRange(record);
+		const book: XlsLinkedWorkbook = outside?.book ?? this.workbook;
+		const sheet = outside
+			? book.sheets.find((item) => same(item.name, name))
+			: this.workbook.sheets.find((item) => item.kind === 'worksheet' && same(item.name, name));
 		if (!sheet) return refuse('sheet-not-found');
 		const { firstRow, lastRow, firstCol, lastCol } = range;
 		if (lastRow <= firstRow) refuse('invalid-range');
@@ -195,11 +223,11 @@ export class PivotEditor {
 		const whole = lastRow === 65535 || (consolidated && firstRow === 0 && lastRow === 16383);
 		const height = (whole ? Math.min(lastRow, end + 1) : lastRow) - firstRow + 1;
 		const rows = Array.from({ length: height }, blank);
-		const shift = this.workbook.date1904 ? 1462 : 0;
+		const shift = book.date1904 ? 1462 : 0;
 		const dated = new Map<number, boolean>();
-		for (const { row, col, xf, value } of cells) {
+		for (const { row, col, xf = -1, value } of cells) {
 			let date = dated.get(xf);
-			if (date === undefined) dated.set(xf, (date = isDateFormat(this.workbook.xfs[xf]?.numFmt ?? '')));
+			if (date === undefined) dated.set(xf, (date = isDateFormat(book.xfs?.[xf]?.numFmt ?? '')));
 			const line = rows[row - firstRow];
 			if (!line) continue;
 			if (typeof value === 'number' && date && value + shift >= 0 && value + shift < 2958466)
@@ -220,8 +248,13 @@ export class PivotEditor {
 				const own = names.map((name, i) => known[i]?.name ?? name);
 				return { names: new Set(own.map((name) => name.toLowerCase())).size < own.length ? names : own, rows };
 			}
+			const { data } = this.#data;
+			if (data !== undefined) {
+				const outside = kind === 2 || (kind === 1 && readSource(1, globals[source]).type === 'other');
+				return outside ? this.#source(dataRows(data)) : refuse('invalid-pivot-source');
+			}
 			if (kind !== 1) refuse('pivot-source-not-supported');
-			return this.#source(globals[source]!);
+			return this.#source(this.#cells(globals[source]!));
 		} catch (error) {
 			const outside = error instanceof XlsRefusal && error.reason === 'pivot-source-not-supported';
 			// Worksheets of other workbooks and external queries; not scenarios.
@@ -233,6 +266,17 @@ export class PivotEditor {
 				rows: old.records.map((record) => fields.map((_, field) => recordValue(old, record, field))),
 			};
 		}
+	}
+
+	/** Place of a source in another workbook, when the caller supplies that workbook. */
+	#outside(record: Item): { book: XlsLinkedWorkbook; sheet: string; range: XlsRange } | undefined {
+		const source = readSource(1, record);
+		if (source.type !== 'other' || !source.workbook) return undefined;
+		const book = this.#data.externalWorkbook?.(source.workbook);
+		if (!book) return refuse('pivot-source-not-supported');
+		if (!Array.isArray(book.sheets)) return refuse('invalid-pivot-source');
+		if (source.range) return { book, sheet: source.sheet ?? '', range: source.range };
+		return { book, ...linkedName(book, source.name ?? '', source.sheet, plainRange) };
 	}
 
 	#sourceRange(record: Item): { sheet: string; range: XlsRange } {
@@ -259,16 +303,8 @@ export class PivotEditor {
 		if (sheet === undefined && isOutside(record)) refuse('pivot-source-not-supported');
 		const known = this.workbook.names.find((item) => item.localSheet === tab && same(item.name, name));
 		if (!known?.formula) refuse('name-not-found');
-		try {
-			const node = parseFormula(known.formula);
-			if (node.type === 'ref' && node.sheets && !node.sheets.book && node.sheets.first === node.sheets.last) {
-				const { first, last = first } = node;
-				const range = { firstRow: first.row, lastRow: last.row, firstCol: first.col, lastCol: last.col };
-				return { sheet: node.sheets.first, range };
-			}
-		} catch (error) {
-			if (!(error instanceof XlsFormulaError)) throw error;
-		}
+		const plain = plainRange(known.formula);
+		if (plain) return plain;
 		// A name that is calculated, for example with OFFSET.
 		const found = calculatedNameRange(this.editor, this.workbook, name, tab);
 		if (!found) return refuse('pivot-source-not-supported');
@@ -276,17 +312,19 @@ export class PivotEditor {
 	}
 
 	/** Read the source of a cache again and rebuild all tables that use it. */
-	refresh(tab: number, name: string): void {
+	refresh(tab: number, name: string, data: XlsPivotData = {}): void {
+		this.#data = data;
 		const table = this.#find(tab, name);
 		this.#rebuild(table.view.cache, this.#tables(), {});
 	}
 
-	update(tab: number, name: string, input: XlsPivotTableInput): void {
+	update(tab: number, name: string, { data, externalWorkbook, locale, ...input }: XlsPivotTableInput): void {
+		this.#data = { data, externalWorkbook, locale };
 		const tables = this.#tables();
 		const table = tables.find((item) => item.tab === tab && same(item.view.name, name)) ?? refuse('pivot-table-not-found');
 		const cache = this.#caches()[table.view.cache] ?? refuse('pivot-cache-not-supported');
 		if (input.source) {
-			if (cache.kind !== 1 && cache.kind !== CONSOLIDATED) refuse('pivot-source-not-supported');
+			if (![1, 2, CONSOLIDATED].includes(cache.kind)) refuse('pivot-source-not-supported');
 			const { kind, records } = sourceRecords(this.workbook, input.source);
 			const { globals } = this.editor.stream;
 			globals.splice(cache.source, cache.sourceEnd - cache.source, ...records.map(({ op, data }) => rec(op, data)));
@@ -297,6 +335,7 @@ export class PivotEditor {
 
 	add(tab: number, input: XlsPivotTableInput & { name: string; source: NonNullable<XlsPivotTableInput['source']>; row: number; col: number }): void {
 		const { name, row, col } = input;
+		this.#data = input;
 		if (typeof name !== 'string' || !name || name.length > 255) refuse('invalid-pivot-table-name');
 		const records = this.editor.sheet(tab).records;
 		const tables = this.#tables();
@@ -310,7 +349,7 @@ export class PivotEditor {
 		let at = globals.findIndex((record) => [0x00b8, 0x01a9, 0x0160, 0x0085].includes(record.op));
 		if (caches.length) {
 			at = caches.at(-1)!.at + 1;
-			while (globals[at] && (isSource(globals[at]!) || globals[at]!.op === ADDITIONAL)) at++;
+			while (globals[at] && (isSource(globals[at]!) || globals[at]!.op === ADDL)) at++;
 		}
 		if (at < 0) refuse('malformed-records');
 		const id = new ByteWriter().u16(stream).done();
@@ -379,7 +418,7 @@ export class PivotEditor {
 		if (!cache) return;
 		const { globals } = this.editor.stream;
 		let to = cache.at + 1;
-		while (to < globals.length && (isSource(globals[to]!) || globals[to]!.op === ADDITIONAL)) to++;
+		while (to < globals.length && (isSource(globals[to]!) || globals[to]!.op === ADDL)) to++;
 		globals.splice(cache.at, to - cache.at);
 		this.changes.streams.set(streamName(cache.stream), undefined);
 		// Tables name their cache by position.
@@ -402,15 +441,15 @@ export class PivotEditor {
 		if (!cache) return refuse('pivot-cache-not-supported');
 		const stored = created ? undefined : this.streams(streamName(cache.stream));
 		if (!stored && !created) refuse('pivot-cache-not-supported');
-		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: 0x21, source: cache.kind, fields: [], own: 0, records: [] };
-		const { names, rows, kept } = this.#rows(cache, old, !created && !input.source && Object.keys(input).length > 0);
+		const old: PivotCacheData = stored ? readPivotCache(stored) : { flags: cache.kind === 2 ? 3 : 0x21, source: cache.kind, fields: [], own: 0, records: [] };
+		const { names, rows, kept } = this.#rows(cache, old, !created && !input.source && this.#data.data === undefined && Object.keys(input).length > 0);
 		if (!rows.length) refuse('invalid-range');
 		const users = tables.filter((item) => item.view.cache === index);
 		const olds = users.map(({ view }) => structuredClone(view.pages));
 		let classic = false;
 		for (const item of users) {
-			if (item.view.rest.some((record) => isNewer(record))) {
-				if (input.classic !== true) refuse('pivot-version-not-supported');
+			if (input.source) setConnection(item.view, cache.kind === 2);
+			if (input.classic === true && item.view.rest.some(isNewer)) {
 				item.view.rest = viewTail(item.view.name);
 				item.view.extra = emptyExtra();
 				classic = true;
@@ -418,9 +457,13 @@ export class PivotEditor {
 			if (!(item === target && created)) this.#clear(item);
 		}
 		if (!created && users.some(({ view }) => view.fields.length !== old.fields.length)) refuse('pivot-cache-not-supported');
-		const plan = planDerived(old, names, input);
+		const plan = planDerived(old, names, input, this.#data.locale === undefined ? undefined : xlsLocale(this.#data.locale));
 		const all = fieldNames(plan, names);
 		// Fields follow their header text to a new column.
+		const newer = new Map(users.flatMap((item) => {
+			const settings = readNewer(item.view);
+			return settings ? [[item, { settings, fields: [...item.view.fields], values: [...item.view.values] }] as const] : [];
+		}));
 		if (created) target!.view.fields = all.map((_, i) => emptyField(plan.isCalculated(i)));
 		else for (const item of users) moveFields(item.view, old, all, plan, item === target && input.values !== undefined);
 		const own = target && new Setup(target.view, all, plan);
@@ -444,6 +487,10 @@ export class PivotEditor {
 		if (classic) next.flags |= ENABLE_REFRESH;
 		for (const { view } of users) moveItems(view, old, next, all);
 		own?.items(input, next, (code) => this.editor.styles.numberFormat(code));
+		for (const [{ view }, { settings, fields, values }] of newer) {
+			moveNewer(view, settings, fields, values);
+			applyNewer(view, settings, all);
+		}
 		const now = this.now;
 		// The data is only as recent as its last refresh.
 		const age = kept && stored && stored.length > 4 ? viewOf(stored).getUint16(2, true) + 8 : 0;
@@ -451,14 +498,14 @@ export class PivotEditor {
 		const serial = last ?? (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
 		// Later tables are written first, so that positions in the records stay valid.
 		const drawn = users.map((item) => {
-			const layout = new PivotLayout(next, item.view, this.workbook.date1904);
+			const layout = new PivotLayout(next, item.view, this.workbook.date1904, this.now);
 			return { item, layout, cells: layout.run() };
 		});
 		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));
 		if (classic) {
 			const { globals } = this.editor.stream;
 			let to = cache.sourceEnd;
-			while (to < globals.length && [ADDITIONAL, 0x003c].includes(globals[to]!.op)) to++;
+			while (to < globals.length && [ADDL, 0x003c].includes(globals[to]!.op)) to++;
 			globals.splice(cache.sourceEnd, to - cache.sourceEnd, ...cacheTail(cache.stream, cache.kind));
 		}
 		for (let at = cache.at; at < this.editor.stream.globals.length; at++) {
@@ -474,8 +521,9 @@ export class PivotEditor {
 		drawn.sort((a, b) => b.item.start - a.item.start);
 		for (const { item, cells } of drawn) {
 			if (item === target || item.view.fields.some((field) => field.items)) dropRules(item.view);
-			viewOf(item.view.extra).setUint16(10, item.view.pages.length, true);
-			viewOf(item.view.extra).setUint16(12, item.view.pages.length ? 1 : 0, true);
+			const { high, wide } = pageLayout(item.view);
+			viewOf(item.view.extra).setUint16(10, high, true);
+			viewOf(item.view.extra).setUint16(12, wide, true);
 			this.#draw(item, cells);
 			const { records, start, end, view } = item;
 			for (const page of view.pages) page.object = 0;
@@ -490,16 +538,22 @@ export class PivotEditor {
 	}
 
 	/** Body and page fields of a table. */
-	#areas({ row, col, lastRow, lastCol, pages }: PivotView): XlsRange[] {
+	#areas(view: PivotView): XlsRange[] {
+		const { row, col, lastRow, lastCol, pages } = view;
 		const body = { firstRow: row, lastRow, firstCol: col, lastCol };
 		if (!pages.length) return [body];
-		const top = row - 1 - pages.length;
+		const { high, wide } = pageLayout(view);
+		const top = row - 1 - high;
 		if (top < 0) refuse('pivot-page-fields-need-rows');
-		return [body, { firstRow: top, lastRow: row - 2, firstCol: col, lastCol: col + 1 }];
+		return [body, { firstRow: top, lastRow: row - 2, firstCol: col, lastCol: col + wide * 3 - 2 }];
 	}
 
 	#clear({ tab, view }: Table): void {
 		const cells = this.editor.cells(tab);
+		if (mergesLabels(view)) {
+			const areas = this.#areas(view);
+			mergeRanges(this.editor, tab, (list) => list.filter((range) => !areas.some((area) => within(range, area))));
+		}
 		for (const { firstRow, lastRow, firstCol, lastCol } of this.#areas(view))
 			for (let row = firstRow; row <= lastRow; row++)
 				for (let col = firstCol; col <= lastCol; col++) {
@@ -516,7 +570,7 @@ export class PivotEditor {
 		const sheet = this.workbook.sheets[table.tab]!;
 		for (const area of this.#areas(table.view)) {
 			if (area.lastCol > 255) refuse('pivot-table-too-large');
-			if (sheet.merges.some((range) => meets(range, area))) refuse('merged-cell');
+			if (this.editor.merges(table.tab).some((range) => meets(range, area))) refuse('merged-cell');
 			for (const other of tables)
 				if (other !== table && other.tab === table.tab && this.#areas(other.view).some((range) => meets(range, area)))
 					refuse('pivot-table-overlap');
@@ -530,10 +584,13 @@ export class PivotEditor {
 
 	#draw({ tab }: Table, cells: readonly PivotCell[]): void {
 		const { styles } = this.editor;
-		for (const { row, col, value, left, top, right, bottom, button, numFmt, date } of cells) {
-			const key = [left, top, right, bottom, button, numFmt, date].join();
+		for (const { row, col, value, left, top, right, bottom, button, numFmt, date, align, middle, look } of cells) {
+			const key = look ? JSON.stringify(look) : [left, top, right, bottom, button, numFmt, date, align, middle].join();
 			let xf = this.#formats.get(key);
-			if (xf === undefined) {
+			if (xf === undefined && look) {
+				xf = styles.pivotLook(styles.defaultFormat(), look);
+				this.#formats.set(key, xf);
+			} else if (xf === undefined) {
 				const border = {
 					left: EDGES[left],
 					top: EDGES[top],
@@ -543,12 +600,17 @@ export class PivotEditor {
 				const plain = left === 'none' && top === 'none' && !right && !bottom;
 				xf = styles.defaultFormat();
 				if (!plain) xf = styles.format(xf, { border });
-				if (button || numFmt !== undefined || date) xf = styles.pivotFormat(xf, date ? 14 : numFmt, button);
+				if (button || numFmt !== undefined || date) xf = styles.pivotFormat(xf, numFmt || (date ? 14 : numFmt), button);
+				if (align) xf = styles.pivotLook(xf, { align, middle: middle === true });
 				this.#formats.set(key, xf);
 			}
 			this.changes.cells.add(`${tab},${row},${col}`);
 			this.editor.setCell(tab, row, col, { value }, xf);
 		}
+		const merged = cells.flatMap(({ row, col, to }) =>
+			to ? [{ firstRow: row, lastRow: to[0], firstCol: col, lastCol: to[1] }] : [],
+		);
+		if (merged.length) mergeRanges(this.editor, tab, (list) => [...list, ...merged]);
 	}
 
 	#removeObject(tab: number, id: number): void {
@@ -559,8 +621,10 @@ export class PivotEditor {
 
 	#addObjects({ tab, view }: Table): void {
 		const sheet = this.editor.sheet(tab);
+		const { high, places } = pageLayout(view);
 		view.pages.forEach((page, i) => {
-			page.object = addDropDown(this.editor, tab, view.row - 1 - view.pages.length + i, view.col + 1, { kind: 1 });
+			const [down, across] = places[i]!;
+			page.object = addDropDown(this.editor, tab, view.row - 1 - high + down, view.col + across * 3 + 1, { kind: 1 });
 		});
 		const { start, end } =
 			viewRanges(sheet.records).find((range) => {
@@ -569,11 +633,6 @@ export class PivotEditor {
 			}) ?? refuse('malformed-records');
 		sheet.records.splice(start, end - start, ...writePivotView(view));
 	}
-}
-
-/** Tables of Excel 2007 and later keep settings that the older records cannot express. */
-function isNewer({ op, data }: XlsRec): boolean {
-	return op === 0x0864 && data.length > 6 && data[4] === 0 && data[5] === 2 && data[6]! >= 3;
 }
 
 const emptyExtra = (): Uint8Array => hex('0000ffffffffffff00000000000000024f00ffffffffffff');
@@ -591,9 +650,15 @@ const emptyField = (calculated = false): ViewField => ({
 /** `SXADDLCACHE` for a cache of version 2000. */
 export function cacheTail(stream: number, kind = 1): XlsRec[] {
 	const id = [stream & 0xff, stream >>> 8].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-	return [`640800000300${id}00000000`, `640800000302000000000000ffffffff0400${'00'.repeat(8)}0000`, `6408000003180${kind === 1 ? 1 : 0}0000000000`, '6408000003ff000000000000'].map(
+	return [`640800000300${id}00000000`, `640800000302000000000000ffffffff0400${'00'.repeat(8)}0000`, `6408000003180${kind === CONSOLIDATED ? 0 : 1}0000000000`, '6408000003ff000000000000'].map(
 		(text) => rec(0x0864, hex(text)),
 	);
+}
+
+/** Give a table the record of an ODBC query, or take that of its old source away. */
+function setConnection(view: PivotView, query: boolean): void {
+	view.rest = view.rest.filter(({ op }) => !CONNECTION.includes(op));
+	if (query) view.rest.splice(view.rest.findIndex(({ op }) => op === 0x0802) + 1, 0, rec(CONNECTION[0]!, hex('03080000010000000000000000040000000000000000000000000000')));
 }
 
 /** `PIVOTFRT` for a table of version 2000. */
@@ -660,6 +725,22 @@ function moveFields(view: PivotView, old: PivotCacheData, names: readonly string
 		if (value.show >= 1 && value.show <= 4) value.baseField = to[value.baseField] ?? -1;
 		else value.baseField = 0;
 	}
+}
+
+/** Settings of Excel 2007 stay with their fields and values. */
+function moveNewer(view: PivotView, newer: NewerView, fields: readonly ViewField[], values: readonly PivotView['values'][number][]): void {
+	const bits = newer.fields;
+	newer.fields = view.fields.map((field) => {
+		const from = fields.indexOf(field);
+		if (from < 0 && newer.outline) field.flags |= FIELD_BITS.outline;
+		return from < 0 ? newField(newer) : bits[from]!;
+	});
+	newer.filters = newer.filters.flatMap((filter) => {
+		const field = view.fields.indexOf(fields[filter.field]!);
+		const summary = values[filter.value];
+		const value = summary ? view.values.findIndex(({ name }) => same(name, summary.name)) : filter.value;
+		return field < 0 || (summary && value < 0) ? [] : [{ ...filter, field, value }];
+	});
 }
 
 /** Combinations of the items on the axes that have a calculated one among them. */

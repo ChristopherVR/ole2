@@ -141,9 +141,12 @@ export function convertPivotSource(records: readonly XlsRec[], decode: (bytes: U
 	if (op === 0x0051 && data.length === 7 + data[6]!) {
 		const text = decode(data.subarray(7));
 		out.bytes(data.subarray(0, 6)).u16(text.length).u8(1).chars(text, true);
-	} else if (op === 0x0052 && data.length === 2 + data[0]! && data.at(-1) === 0) {
-		const text = decode(data.subarray(1, 1 + data[0]!));
-		out.u16(text.length).u8(1).chars(text, true).u16(0);
+	} else if (op === 0x0052 && data.length === 2 + data[0]! + (data[1 + data[0]!] ?? 0)) {
+		const name = 1 + data[0]!;
+		const [text, file] = [decode(data.subarray(1, name)), decode(data.subarray(name + 1))];
+		out.u16(text.length).u8(1).chars(text, true).u16(file.length);
+		// The name can be one of another workbook.
+		if (file) out.u8(1).chars(file, true);
 	} else refuse('pivot-source-not-supported');
 	return [
 		rec(stream.op, new Uint8Array(stream.data)),

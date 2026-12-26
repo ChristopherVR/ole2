@@ -15,8 +15,10 @@ import {
 	Matrix,
 	MAX_ELEMENTS,
 	Reference,
+	XlsUncalculated,
 	type Operand,
 	type Scalar,
+	type TextRules,
 } from './legacy-excel-calc-values.js';
 
 export const DYNAMIC: FunctionTable = new Map();
@@ -216,9 +218,9 @@ def('SINGLE', 'r', (c, operand: Operand) => {
 
 // Text.
 const quoted = (value: string): string => `"${value.replaceAll('"', '""')}"`;
-function plain(value: Scalar, strict: boolean): string {
+function plain(value: Scalar, strict: boolean, rules: TextRules): string {
 	if (value === null) return '';
-	if (typeof value === 'number') return generalText(value);
+	if (typeof value === 'number') return generalText(value, rules.locale.decimalSeparator);
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
 	if (isError(value)) return value.code;
 	return strict ? quoted(value) : value;
@@ -228,13 +230,16 @@ const style = (value: number): boolean => {
 	if (kind !== 0 && kind !== 1) throw E.VALUE;
 	return kind === 1;
 };
-def('VALUETOTEXT', 'xn?', (_, value: Scalar, format = 0) => plain(value, style(format)));
-def('ARRAYTOTEXT', 'mn?', (_, source: Matrix, format = 0) => {
+def('VALUETOTEXT', 'xn?', (c, value: Scalar, format = 0) => plain(value, style(format), c.rules));
+def('ARRAYTOTEXT', 'mn?', (c, source: Matrix, format = 0) => {
 	const strict = style(format);
 	const rows = Array.from({ length: source.rows }, (__, r) =>
-		Array.from({ length: source.cols }, (___, col) => plain(source.at(r, col), strict)),
+		Array.from({ length: source.cols }, (___, col) => plain(source.at(r, col), strict, c.rules)),
 	);
-	const text = strict ? `{${rows.map((row) => row.join(',')).join(';')}}` : rows.flat().join(', ');
+	const separator = c.rules.locale.listSeparator;
+	// The signs between the columns and rows of an array in other regions were not compared.
+	if (strict && separator !== ',') throw new XlsUncalculated('number-text-depends-on-region');
+	const text = strict ? `{${rows.map((row) => row.join(',')).join(';')}}` : rows.flat().join(`${separator} `);
 	if (text.length > 32767) throw E.VALUE;
 	return text;
 });

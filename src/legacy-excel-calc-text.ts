@@ -6,18 +6,21 @@
 import { Pattern } from './legacy-excel-calc-criteria.js';
 import { parseDateText } from './legacy-excel-calc-dates.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
+import { currencyText, ENGLISH, upperCharacters } from './legacy-excel-locale.js';
 import { formatValue } from './legacy-excel-calc-format.js';
 import {
 	E,
 	finite,
 	isError,
 	Matrix,
+	parseNumber,
 	Reference,
 	roundTo,
 	toText,
 	XlsUncalculated,
 	type Operand,
 	type Scalar,
+	type TextRules,
 } from './legacy-excel-calc-values.js';
 
 export const TEXT: FunctionTable = new Map();
@@ -70,12 +73,12 @@ function texts(c: Parameters<typeof toCell>[0], args: readonly Operand[]): strin
 	const out: string[] = [];
 	for (const arg of args) {
 		if (arg instanceof Reference || arg instanceof Matrix) {
-			for (const value of toCell(c, arg).data) out.push(toText(value));
-		} else out.push(toText(arg));
+			for (const value of toCell(c, arg).data) out.push(toText(value, c.rules));
+		} else out.push(toText(arg, c.rules));
 	}
 	return out;
 }
-function toCell(c: { matrix(operand: Operand): Matrix }, operand: Reference | Matrix): Matrix {
+function toCell(c: { rules: TextRules; matrix(operand: Operand): Matrix }, operand: Reference | Matrix): Matrix {
 	return c.matrix(operand);
 }
 def('CONCAT', 'r*', (c, ...args: Operand[]) => bounded(texts(c, args).join('')));
@@ -116,21 +119,25 @@ def('SEARCH SEARCHB', 'ttn?', (_, wanted: string, text: string, start = 1) => {
 	return at + 1;
 });
 
-/** Characters 128 to 159 of the Windows code page for Western languages. */
-const HIGH = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
-def('CHAR', 'n', (_, code) => {
+const unknownCharacter = (): never => {
+	throw new XlsUncalculated('character-outside-code-page');
+};
+def('CHAR', 'n', (c, code) => {
 	const at = Math.trunc(code);
+	if (at >= 1 && at < 128) return String.fromCharCode(at);
+	const upper = upperCharacters(c.rules.locale.codePage);
+	// East Asian code pages have characters of two bytes, which such a number can name.
+	if (!upper && at > 0) return unknownCharacter();
 	if (at < 1 || at > 255) throw E.VALUE;
-	return at >= 128 && at < 160 ? HIGH[at - 128]! : String.fromCharCode(at);
+	return upper![at - 128] ?? unknownCharacter();
 });
-def('CODE', 't', (_, text: string) => {
+def('CODE', 't', (c, text: string) => {
 	if (!text) throw E.VALUE;
 	const code = text.charCodeAt(0);
-	if (code < 128 || (code >= 160 && code < 256)) return code;
-	const at = HIGH.indexOf(text[0]!);
+	if (code < 128) return code;
+	const at = upperCharacters(c.rules.locale.codePage)?.indexOf(text[0]) ?? -1;
 	// Excel looks for a similar character of the system's code page.
-	if (at < 0) throw new XlsUncalculated('character-outside-code-page');
-	return at + 128;
+	return at < 0 ? unknownCharacter() : at + 128;
 });
 def('UNICHAR', 'n', (_, code) => {
 	const at = Math.trunc(code);
@@ -147,7 +154,10 @@ def('VALUE', 'x', (c, value: Scalar) => {
 	if (typeof value === 'boolean') throw E.VALUE;
 	return c.number(value);
 });
-def('NUMBERVALUE', 'tt?t?', (c, text: string, decimal = '.', group = ',') => {
+const invalid = (): never => {
+	throw E.VALUE;
+};
+def('NUMBERVALUE', 'tt?t?', (c, text: string, decimal = c.rules.locale.decimalSeparator, group = c.rules.locale.thousandsSeparator) => {
 	const [point, comma] = [decimal[0], group[0]];
 	if (!point || !comma || point === comma) throw E.VALUE;
 	let source = text.replace(/\s/g, '');
@@ -158,9 +168,8 @@ def('NUMBERVALUE', 'tt?t?', (c, text: string, decimal = '.', group = ',') => {
 	const [whole, part] = at < 0 ? [source, ''] : [source.slice(0, at), source.slice(at + 1)];
 	if (part.includes(point) || part.includes(comma)) throw E.VALUE;
 	const plain = whole.replaceAll(comma, '') + (at < 0 ? '' : `.${part}`);
-	return finite(c.number(plain) / 100 ** percent);
+	return finite((parseNumber(plain, { ...c.rules, locale: ENGLISH, regional: false }) ?? invalid()) / 100 ** percent);
 });
-const rulesOf = (c: { rules: { date1904: boolean } }): boolean => c.rules.date1904;
 def('DATEVALUE', 't', (c, text: string) => {
 	const value = /^[\d.\s]*$/.test(text) ? undefined : parseDateText(text, c.rules);
 	if (value === undefined) throw E.VALUE;
@@ -173,8 +182,8 @@ def('TIMEVALUE', 't', (c, text: string) => {
 });
 def('TEXT', 'xt', (c, value: Scalar, format: string) => {
 	if (isError(value)) throw value;
-	if (format === '') return typeof value === 'number' && value < 0 ? '-' : typeof value === 'number' || value === null ? '' : toText(value);
-	if (typeof value === 'boolean') return toText(value);
+	if (format === '') return typeof value === 'number' && value < 0 ? '-' : typeof value === 'number' || value === null ? '' : toText(value, c.rules);
+	if (typeof value === 'boolean') return toText(value, c.rules);
 	let shown: number | string = value ?? 0;
 	if (typeof shown === 'string') {
 		try {
@@ -183,21 +192,20 @@ def('TEXT', 'xt', (c, value: Scalar, format: string) => {
 			if (!isError(error)) throw error;
 		}
 	}
-	return bounded(formatValue(shown, format, rulesOf(c)));
+	return bounded(formatValue(shown, format, c.rules));
 });
 /** `FIXED` and `DOLLAR`: rounded, then with that many decimals. */
-const fixed = (value: number, digits: number, commas: boolean): string => {
+const fixed = (rules: TextRules, value: number, digits: number, commas: boolean): string => {
 	const places = Math.trunc(digits);
 	if (places > 127) throw E.VALUE;
 	const rounded = roundTo(value, places);
 	const zeros = places > 0 ? `.${'0'.repeat(places)}` : '';
-	return formatValue(rounded, `${commas ? '#,##0' : '0'}${zeros}`, false);
+	return formatValue(rounded, `${commas ? '#,##0' : '0'}${zeros}`, rules, true);
 };
-def('FIXED', 'nn?b?', (_, value, digits = 2, plain = false) => fixed(value, digits, !plain));
+def('FIXED', 'nn?b?', (c, value, digits = 2, plain = false) => fixed(c.rules, value, digits, !plain));
 def('DOLLAR USDOLLAR', 'nn?', (c, value, digits = 2) => {
-	const text = fixed(Math.abs(value), digits, true);
-	const { currency } = c.rules;
-	return value < 0 ? `(${currency}${text})` : `${currency}${text}`;
+	const { rules } = c;
+	return currencyText({ ...rules.locale, currency: rules.currency }, fixed(rules, Math.abs(value), digits, true), value < 0);
 });
 def('ENCODEURL', 't', (_, text: string) =>
 	encodeURIComponent(text).replace(/[!'()*~]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`),

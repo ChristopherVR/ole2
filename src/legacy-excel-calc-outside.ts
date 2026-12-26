@@ -33,13 +33,6 @@ def('INFO', 't', (c, text: string) => {
 	throw E.VALUE;
 });
 
-/** How Excel chooses the smoothing parameters and the season is not documented. */
-for (const name of ['', '.CONFINT', '.SEASONALITY', '.STAT'].map((end) => `FORECAST.ETS${end}`))
-	def(name, 'mm*', (c, ...args: Matrix[]) => {
-		const own = args.map((arg) => (arg.rows * arg.cols === 1 ? arg.at(0, 0) : arg));
-		return c.outside(name, own, 'undocumented-algorithm');
-	});
-
 const DIGITS = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
 const PLACES = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน'];
 /** A whole number in Thai words. Every six digits are followed by the word for a million. */

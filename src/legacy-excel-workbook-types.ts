@@ -556,10 +556,15 @@ export type XlsPivotSource =
 	| { type: 'name'; name: string; sheet?: string }
 	/** `ranges` is absent when they cannot be read. */
 	| { type: 'consolidation'; ranges?: XlsConsolidatedRange[] }
-	| { type: 'query' | 'other' };
+	/** `query` and `connection` are absent for a record set that a program supplied. */
+	| { type: 'query'; query?: string; connection?: string }
+	/** With `workbook`, the path of another workbook, a range or a name in it. */
+	| { type: 'other'; workbook?: string; sheet?: string; range?: XlsRange; name?: string };
 
-/** One of several ranges behind a pivot table; without a place, it lies in another workbook. */
+/** One of several ranges behind a pivot table; it can lie in another workbook. */
 export interface XlsConsolidatedRange {
+	/** Path of the other workbook. */
+	workbook?: string;
 	sheet?: string;
 	range?: XlsRange;
 	/** Defined name instead of a range. */
@@ -724,6 +729,18 @@ export interface XlsExternalName {
 	sheet?: string;
 	/** The range the name stood for when Excel last read it, when the file keeps one. */
 	refersTo?: { sheet: string; range: XlsRange };
+	/** The name does not stand for a range, so that the file keeps `#REF!` in place of its value. */
+	lost?: true;
+}
+
+/** How a workbook is read. */
+export interface XlsReadOptions {
+	/**
+	 * Shows the folder of other workbooks in formula text, as Excel does while they are closed:
+	 * `'C:\\data\\[Prices.xls]List'!A1` and not `'[Prices.xls]List'!A1`. A string is the folder of this
+	 * workbook, for links that the file stores relative to it.
+	 */
+	externalPaths?: boolean | string;
 }
 
 /** How formulas of the workbook are calculated. */

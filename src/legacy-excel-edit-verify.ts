@@ -164,6 +164,11 @@ export function unrelatedChange(
 			if (key === 'pivotTables' && (change.pivots || change.formulas === true)) continue;
 			// Page fields bring drop-downs, which are drawing objects.
 			if (key === 'unsupported' && change.pivots) continue;
+			// Labels of a table can stand in merged cells.
+			if (key === 'merges' && change.pivots) {
+				const others = (list: XlsSheet['merges']) => list.filter((range) => !change.cells?.(index, range.firstRow, range.firstCol));
+				if (JSON.stringify(others(a.merges)) === JSON.stringify(others(b.merges))) continue;
+			}
 			// Writing a cell in an unused row adds that row's record.
 			const known = new Set(key === 'rows' && change.cells ? a.rows.map((row) => row.row) : []);
 			const rows = (list: XlsSheet['rows']) => [...list].sort((x, y) => x.row - y.row);

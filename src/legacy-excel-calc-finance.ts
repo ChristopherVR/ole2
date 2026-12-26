@@ -7,6 +7,7 @@ import { addMonths, dateOf, days360, serialOf, yearFraction, yearLength } from '
 import { daysInMonth } from './legacy-excel-calc-dates.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
 import type { CalcContext } from './legacy-excel-calc-engine.js';
+import { irrRoot, rateRoot, xirrRoot, yieldRoot, type Root } from './legacy-excel-calc-iteration.js';
 import {
 	E,
 	finite,
@@ -150,16 +151,15 @@ function search(f: (x: number) => number, guess: number, low: number): number | 
 	}
 	return undefined;
 }
+/** What the iteration of Excel found; `other` answers where its rule is not known. */
+function settled(found: Root, other: () => number | undefined): number {
+	if (found === 'none') throw E.NUM;
+	const zero = found ?? other();
+	return zero === undefined ? stuck() : finite(zero);
+}
 def('RATE', 'nnnn?n?n?', (_, n, payment, pv, fv = 0, type = 0, guess = 0.1) => {
 	needs(n > 0 && guess > -1);
-	const f = (rate: number): number => {
-		if (Math.abs(rate) < 1e-9) return pv + payment * n + fv + rate * n * (pv + payment * (type ? 1 : 0) + (payment * (n - 1)) / 2);
-		const power = Math.exp(n * Math.log1p(rate));
-		return pv * power + (payment * (type ? 1 + rate : 1) * (power - 1)) / rate + fv;
-	};
-	const found = search(f, guess, -1);
-	if (found === undefined) return stuck();
-	return finite(Math.abs(found) < 1e-14 ? 0 : found);
+	return settled(rateRoot(n, payment, pv, fv, type !== 0, guess), () => undefined);
 });
 
 // Cash flows.
@@ -175,13 +175,7 @@ const mixed = (values: readonly number[]): boolean => values.some((v) => v > 0) 
 def('IRR', 'rn?', (c, flows: Operand, guess = 0.1) => {
 	const values = c.numbers([flows]);
 	needs(mixed(values) && guess > -1);
-	const f = (rate: number): number => {
-		let total = 0;
-		for (let i = values.length - 1; i >= 0; i--) total = total / (1 + rate) + values[i]!;
-		return total;
-	};
-	const found = search(f, guess, -1);
-	return found === undefined ? stuck() : finite(found);
+	return settled(irrRoot(values, guess), () => undefined);
 });
 def('MIRR', 'rnn', (c, flows: Operand, finance, reinvest) => {
 	const values = c.numbers([flows]);
@@ -222,8 +216,7 @@ def('XNPV', 'arr', (c, rate, flows: Operand, dates: Operand) => {
 def('XIRR', 'rra?', (c, flows: Operand, dates: Operand, guess = 0.1) => {
 	const { values, years } = dated(c, flows, dates);
 	needs(mixed(values) && guess > -1);
-	const found = search((rate) => present(values, years, rate), guess, -1);
-	return found === undefined ? stuck() : finite(found);
+	return settled(xirrRoot(values, years, guess), () => search((rate) => present(values, years, rate), guess, -1));
 });
 def('FVSCHEDULE', 'ar', (c, principal, rates: Operand) => {
 	let total = principal;
@@ -452,6 +445,25 @@ function price(found: Coupons, rate: number, yld: number, redemption: number, fr
 	for (let k = 0; k < count; k++) total += part / discount ** (k + ahead);
 	return total - (part * passed) / period;
 }
+/** Whole years from settlement and the days left, in years of the basis. */
+function yearsAhead(c: CalcContext, settle: number, maturity: number, basis: number): number {
+	const end = dateOf(c, maturity);
+	let years = end.year - dateOf(c, settle).year;
+	if (addMonths(c, settle, years * 12) > maturity) years--;
+	const leap = daysInMonth(end.year, 2) === 29;
+	const length = basis === 1 ? (leap ? 366 : 365) : basis === 3 ? 365 : 360;
+	return years + daysBetween(c, addMonths(c, settle, years * 12), maturity, basis) / length;
+}
+/** Change of the price with the yield, for more than one coupon. */
+function priceSlope(found: Coupons, rate: number, yld: number, redemption: number, frequency: number): number {
+	const { count, passed, period } = found;
+	const part = (100 * rate) / frequency;
+	const ahead = (period - passed) / period;
+	const discount = 1 + yld / frequency;
+	let total = (redemption * (count - 1 + ahead)) / discount ** (count + ahead);
+	for (let k = 0; k < count; k++) total += (part * (k + ahead)) / discount ** (k + ahead + 1);
+	return -total / frequency;
+}
 def('PRICE', 'aaaaaaa?', (c, settle, maturity, rate, yld, redemption, freq, basis = 0) => {
 	const frequency = frequencyOf(freq);
 	needs(rate >= 0 && yld >= 0 && redemption > 0);
@@ -470,8 +482,12 @@ def('YIELD', 'aaaaaaa?', (c, settle, maturity, rate, cost, redemption, freq, bas
 		const paid = cost + (part * found.passed) / found.period;
 		return finite((((redemption + part - paid) / paid) * frequency * found.period) / left);
 	}
-	const zero = search((yld) => price(found, rate, yld, redemption, frequency) - cost, Math.max(rate, 0.01), -frequency);
-	return zero === undefined ? stuck() : finite(zero);
+	const f = (yld: number): number => price(found, rate, yld, redemption, frequency) - cost;
+	const years = yearsAhead(c, found.settle, found.maturity, basisOf(basis));
+	return settled(
+		yieldRoot((yld) => [f(yld), priceSlope(found, rate, yld, redemption, frequency)], rate, cost, years),
+		() => search(f, Math.max(rate, 0.01), -frequency),
+	);
 });
 function duration(c: CalcContext, args: readonly number[]): { years: number; yld: number; frequency: number } {
 	const [settle, maturity, rate, yld, freq, basis = 0] = args as [number, number, number, number, number, number?];

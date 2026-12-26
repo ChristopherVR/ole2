@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createXls, parseXls, type XlsCellValue, type XlsFunctionCall } from '../src/index.js';
 
@@ -44,28 +45,41 @@ describe('GETPIVOTDATA', () => {
 	});
 });
 
-describe('Bessel functions', () => {
-	it('agree with published values and with Excel as far as it is exact', () => {
-		// Abramowitz and Stegun, tables 9.1, 9.2 and 9.8 to 9.11.
-		const cases: [string, number][] = [
-			['BESSELJ(2,0)', 0.223890779141236],
-			['BESSELJ(8,1)', 0.234636346853915],
-			['BESSELJ(-8,1)', -0.234636346853915],
-			['BESSELJ(10,10)', 0.207486106633359],
-			['BESSELJ(0,0)', 1],
-			['BESSELY(2,0)', 0.510375672649745],
-			['BESSELY(2,1)', -0.107032431540938],
-			['BESSELY(0.1,1)', -6.4589510947020265],
-			['BESSELI(1,0)', 1.26606587775201],
-			['BESSELI(1.5,1)', 0.981666428577908],
-			['BESSELI(-1.5,1)', -0.981666428577908],
-			['BESSELK(1,0)', 0.421024438240708],
-			['BESSELK(1.5,1)', 0.277387800456844],
-		];
-		const { values, uncalculated } = results(cases.map(([formula]) => formula));
-		expect(uncalculated).toEqual([]);
-		values.forEach((value, i) => expect([cases[i]![0], Math.abs((value as number) / cases[i]![1] - 1) < 1e-13]).toEqual([cases[i]![0], true]));
-		expect(results(['BESSELY(0,1)', 'BESSELK(-1,1)', 'BESSELJ(1,-1)']).values).toEqual(Array(3).fill({ error: '#NUM!' }));
+/** Results of Excel 16 for formulas whose last digits depend on its own methods. */
+const ITERATED = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-iterations.json', import.meta.url), 'utf8')) as {
+	formulas: [formula: string, value: number | string][];
+};
+describe('functions that approximate', () => {
+	it('follow the iterations and approximations of Excel', () => {
+		const formulas = ITERATED.formulas;
+		const { values } = results(formulas.map(([formula]) => formula));
+		const wrong: unknown[] = [];
+		const equal = new Map<string, [equal: number, all: number]>();
+		formulas.forEach(([formula, expected], i) => {
+			const value = values[i];
+			const name = formula.slice(0, formula.indexOf('('));
+			const count = equal.get(name) ?? [0, 0];
+			equal.set(name, count);
+			count[1]++;
+			if (typeof expected === 'string') {
+				if ((value as { error?: string }).error !== expected) wrong.push([formula, expected, value]);
+				else count[0]++;
+				return;
+			}
+			// The exponential and power functions of JavaScript engines differ in the last digits.
+			const allowed = name === 'YIELD' || name === 'RATE' ? 1e-12 : 1e-13;
+			if (!(Math.abs((value as number) - expected) <= allowed * Math.max(1e-3, Math.abs(expected)))) wrong.push([formula, expected, value]);
+			else if (Math.abs((value as number) - expected) <= 1e-14 * Math.abs(expected)) count[0]++;
+		});
+		expect(wrong).toEqual([]);
+		for (const [name, [same, all]] of equal) expect([name, same / all > 0.75]).toEqual([name, true]);
+	});
+	it('refuse arguments outside their range', () => {
+		expect(results(['BESSELY(0,1)', 'BESSELK(-1,1)', 'BESSELJ(1,-1)', 'BESSELJ(134217728,0)']).values).toEqual(Array(4).fill({ error: '#NUM!' }));
+	});
+	it('leave a rate alone that Excel finds in a way that is not known', () => {
+		const { uncalculated } = results(['IRR({-1766.3,31.76,-17.61,101.54,30.2,214.85,44.34,126.65,83.04,113.46,79.38,-106.51,-55.56})']);
+		expect(uncalculated.map(({ reason }) => reason)).toEqual(['no-convergence']);
 	});
 });
 
@@ -180,5 +194,49 @@ describe('results from outside the workbook', () => {
 		expect(document.recalculate().uncalculated.map((item) => item.reason)).toContain('function-not-supported: WEBSERVICE');
 		for (const bad of [Number.NaN, [[1], [1, 2]], [], { error: '#OTHER!' }, 'x'.repeat(40000), () => 1])
 			expect(() => document.recalculate({ resolver: () => bad as unknown as XlsCellValue })).toThrow('invalid-resolver-result');
+	});
+});
+
+const SMOOTHED = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-smoothing.json', import.meta.url), 'utf8')) as {
+	formulas: [formula: string, value: number | string][];
+};
+describe('exponential smoothing', () => {
+	it('of short series equals Excel wherever it is calculated', () => {
+		const doc = createXls();
+		const sheet = doc.sheets[0]!;
+		sheet.setCells(SMOOTHED.formulas.map(([formula], row) => ({ row, col: 0, formula })));
+		const refused = new Map(doc.recalculate().uncalculated.map(({ row, reason }) => [row, reason]));
+		expect(new Set(refused.values())).toEqual(new Set(['undocumented-algorithm']));
+		const wrong: unknown[] = [];
+		SMOOTHED.formulas.forEach(([formula, expected], row) => {
+			if (refused.has(row)) return;
+			const { value } = sheet.cell(row, 0);
+			if (typeof expected === 'string') {
+				if ((value as { error?: string }).error !== expected) wrong.push([formula, expected, value]);
+				return;
+			}
+			// A series of two values is met exactly; Excel then returns what its rounding leaves.
+			const scale = Math.max(...formula.slice(formula.indexOf('{') + 1, formula.indexOf('}')).split(';').map((item) => Math.abs(Number(item))));
+			const allowed = 1e-11 * Math.abs(expected) + 1e-14 * Math.max(1, scale);
+			if (!(Math.abs((value as number) - expected) <= allowed)) wrong.push([formula, expected, value]);
+		});
+		expect(wrong).toEqual([]);
+		expect(refused.size / SMOOTHED.formulas.length).toBeLessThan(0.1);
+	});
+	it('asks the caller about longer series, possible seasons and gaps in the timeline', () => {
+		const doc = createXls();
+		const sheet = doc.sheets[0]!;
+		const values = '{3;5;4;8;7}';
+		const formulas = [
+			`FORECAST.ETS(6,${values},{1;2;3;4;5})`,
+			`FORECAST.ETS(7,${values},{1;2;3;4;6},0)`,
+			`FORECAST.ETS(6,${values},{1;2;3;4;5},0)`,
+			'FORECAST.ETS(12,{1;4;2;5;3;6;4;7;5;8;9},{1;2;3;4;5;6;7;8;9;10;11},0)',
+			`FORECAST.ETS.SEASONALITY(${values},{1;2;3;4;5})`,
+		];
+		formulas.forEach((formula, row) => sheet.setFormula(row, 0, formula));
+		expect(doc.recalculate().uncalculated.map(({ row, reason }) => [row, reason])).toEqual([0, 1, 3, 4].map((row) => [row, 'undocumented-algorithm']));
+		expect(doc.recalculate({ resolver: ({ name }) => (name.startsWith('FORECAST') ? 42 : undefined) }).uncalculated).toEqual([]);
+		expect([0, 1, 3, 4].map((row) => sheet.cell(row, 0).value)).toEqual([42, 42, 42, 42]);
 	});
 });

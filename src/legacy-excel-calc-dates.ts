@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-calc-dates
  */
+import { ENGLISH } from './legacy-excel-locale.js';
 import type { TextRules } from './legacy-excel-calc-values.js';
 import { XlsUncalculated } from './legacy-excel-calc-values.js';
 
@@ -81,12 +82,18 @@ export function serialToTime(serial: number): TimeParts {
 	};
 }
 
-const MONTHS = 'january february march april may june july august september october november december'.split(' ');
-function monthNamed(text: string): number | undefined {
-	const name = text.toLowerCase();
-	if (name.length < 3) return undefined;
-	const at = MONTHS.findIndex((month) => month === name || (name.length === 3 && month.startsWith(name)));
-	return at < 0 ? undefined : at + 1;
+const region = (): never => {
+	throw new XlsUncalculated('date-text-depends-on-region');
+};
+const nameKey = (text: string): string => text.toLowerCase().replace(/\.$/, '');
+function monthNamed(text: string, { locale, regional }: TextRules): number | undefined {
+	const name = nameKey(text);
+	const find = (names: readonly string[]): number => names.findIndex((month) => nameKey(month) === name);
+	const at = Math.max(find(locale.months), find(locale.shortMonths));
+	if (at >= 0) return at + 1;
+	// Whether Excel also knows the English names there was not found out.
+	if (regional && (find(ENGLISH.months) >= 0 || find(ENGLISH.shortMonths) >= 0)) return region();
+	return undefined;
 }
 const fullYear = (text: string): number => {
 	const year = Number(text);
@@ -108,9 +115,30 @@ function parseTime(text: string): number | undefined {
 	return (hours * 3600 + minutes * 60 + seconds) / 86400;
 }
 
+/** Writes the separators and the words for morning and afternoon of the regional settings as in English. */
+function plainDate(source: string, { locale, regional }: TextRules): string {
+	if (!regional) return source;
+	let text = source;
+	const { am, pm, decimalSeparator: point } = locale;
+	const [date, time] = [locale.dateSeparator.trim(), locale.timeSeparator];
+	for (const [word, plain] of [[am, 'AM'], [pm, 'PM']] as const)
+		if (word && word !== plain && text.toLowerCase().endsWith(word.toLowerCase())) text = `${text.slice(0, -word.length).trim()} ${plain}`;
+	if (text === source && am !== 'AM' && /\d ?[ap]m?$/i.test(text)) return region();
+	// A number with this separator could be a date or a time.
+	if (time !== ':' && /^\d{1,2}\.\d{1,2}(\.\d{1,2})?$/.test(text)) return region();
+	if (date === '.') {
+		const pair = date === point ? /^(\d{1,4}) ?\. ?(\d{1,2}) ?\. ?(\d{1,4})\.?(?= |$)/ : /^(\d{1,4}) ?\. ?(\d{1,2})(?: ?\. ?(\d{1,4}))?\.?(?= |$)/;
+		text = text.replace(pair, (_, a: string, b: string, c?: string) => (c === undefined ? `${a}/${b}` : `${a}/${b}/${c}`));
+		// "5. Januar 2020"
+		text = text.replace(/^(\d{1,2})\. ?(?=\p{L})/u, '$1 ');
+	}
+	// Parts of a second.
+	return point === '.' ? text : text.replace(/(:\d{1,2}),(\d+)/, '$1.$2');
+}
+
 /** Date or time written as text. Undefined when the text is neither. */
 export function parseDateText(source: string, rules: TextRules): number | undefined {
-	const text = source.trim().replace(/ +/g, ' ');
+	const text = plainDate(source.trim().replace(/ +/g, ' '), rules);
 	const alone = parseTime(text);
 	if (alone !== undefined) return alone;
 	const timed = /^(.*?)[ T](\d{1,2}(?::\d{1,2}(?::\d{1,2}(?:\.\d*)?)?)?(?: ?[ap]m?)?)$/i.exec(text);
@@ -129,16 +157,16 @@ function parseDay(text: string, rules: TextRules): number | undefined {
 	const iso = /^(\d{4})([-/])(\d{1,2})(?:\2(\d{1,2}))?$/.exec(text);
 	if (iso) return make(Number(iso[1]), Number(iso[3]), Number(iso[4] ?? 1));
 	// "5 Jan 2020", "5-Jan-20", "5 January"
-	const dayFirst = /^(\d{1,2})[ -/]?([a-z]{3,9})(?:[ -/,]+(\d{2}|\d{4}))?$/i.exec(text);
+	const dayFirst = (rules.regional ? /^(\d{1,2})[ -/]?((?!\d)[\p{L}\p{M}]+\.?)(?:[ -/,]+(\d{2}|\d{4}))?$/iu : /^(\d{1,2})[ -/]?([a-z]{3,9})(?:[ -/,]+(\d{2}|\d{4}))?$/i).exec(text);
 	if (dayFirst) {
-		const month = monthNamed(dayFirst[2]!);
+		const month = monthNamed(dayFirst[2]!, rules);
 		if (!month) return undefined;
 		return make(dayFirst[3] ? fullYear(dayFirst[3]) : rules.year(), month, Number(dayFirst[1]));
 	}
 	// "Jan 5, 2020", "Jan 2020", "January 5"
-	const monthFirst = /^([a-z]{3,9})[ -/]?(\d{1,2}|\d{4})(?:(?:, ?| )(\d{2}|\d{4}))?$/i.exec(text);
+	const monthFirst = (rules.regional ? /^((?!\d)[\p{L}\p{M}]+\.?)[ -/]?(\d{1,2}|\d{4})(?:(?:, ?| )(\d{2}|\d{4}))?$/iu : /^([a-z]{3,9})[ -/]?(\d{1,2}|\d{4})(?:(?:, ?| )(\d{2}|\d{4}))?$/i).exec(text);
 	if (monthFirst) {
-		const month = monthNamed(monthFirst[1]!);
+		const month = monthNamed(monthFirst[1]!, rules);
 		if (!month) return undefined;
 		const [, , second = '', year] = monthFirst;
 		if (year) return second.length > 2 ? undefined : make(fullYear(year), month, Number(second));
@@ -149,7 +177,7 @@ function parseDay(text: string, rules: TextRules): number | undefined {
 	const digits = /^(\d{1,4})([-/])(\d{1,2})(?:\2(\d{1,4}))?$/.exec(text);
 	if (!digits) return undefined;
 	// Only the system's regional settings say which number is the month.
-	if (!rules.dateOrder) throw new XlsUncalculated('date-text-depends-on-region');
+	if (!rules.dateOrder) return region();
 	const parts = [digits[1]!, digits[3]!, digits[4]];
 	const [a, b, c] = parts as [string, string, string | undefined];
 	if (rules.dateOrder === 'ymd')

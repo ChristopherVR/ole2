@@ -15,6 +15,7 @@ import {
 	Matrix,
 	Reference,
 	toText,
+	XlsUncalculated,
 		type Operand,
 	type Scalar,
 } from './legacy-excel-calc-values.js';
@@ -85,11 +86,16 @@ interface Complex {
 	im: number;
 	unit?: string | undefined;
 }
+/** Complex numbers with a decimal comma were not compared with Excel. */
+function needsPoint(c: CalcContext): void {
+	if (c.rules.locale.decimalSeparator !== '.') throw new XlsUncalculated('number-text-depends-on-region');
+}
 function complex(c: CalcContext, value: Scalar): Complex {
 	if (isError(value)) throw value;
 	if (typeof value === 'boolean') throw E.VALUE;
 	if (typeof value === 'number') return { re: value, im: 0 };
 	const text = value?.replace(/ /g, '') ?? '0';
+	if (/[.,]/.test(text)) needsPoint(c);
 	const real = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[Ee][+-]?\\d+)?';
 	const whole = new RegExp(`^${real}$`).exec(text);
 	if (whole) return { re: c.number(text), im: 0 };
@@ -103,24 +109,25 @@ const numberText = (value: number): string => {
 	const size = Math.abs(value);
 	return size >= 1e20 && size < 1e21 ? `${value < 0 ? '-' : ''}${BigInt(Number(size.toPrecision(15)))}` : generalText(value);
 };
-function show({ re, im, unit = 'i' }: Complex): string {
+function show(c: CalcContext, { re, im, unit = 'i' }: Complex): string {
 	const [a, b] = [finite(re), finite(im)];
+	if (!Number.isInteger(a) || !Number.isInteger(b)) needsPoint(c);
 	if (b === 0) return numberText(a);
 	const size = Math.abs(b) === 1 ? '' : numberText(Math.abs(b));
 	if (a === 0) return `${b < 0 ? '-' : ''}${size}${unit}`;
 	return `${numberText(a)}${b < 0 ? '-' : '+'}${size}${unit}`;
 }
-def('COMPLEX', 'aax?', (_, re, im, suffix: Scalar = 'i') => {
+def('COMPLEX', 'aax?', (c, re, im, suffix: Scalar = 'i') => {
 	const unit = suffix === null ? 'i' : suffix;
 	if (unit !== 'i' && unit !== 'j') throw E.VALUE;
-	return show({ re, im, unit });
+	return show(c, { re, im, unit });
 });
 const part = (name: string, run: (z: Complex) => number): void =>
 	def(name, 'x', (c, value: Scalar) => finite(run(complex(c, value))));
 const map = (name: string, run: (z: Complex) => Complex): void =>
 	def(name, 'x', (c, value: Scalar) => {
 		const z = complex(c, value);
-		return show({ ...run(z), unit: z.unit });
+		return show(c, { ...run(z), unit: z.unit });
 	});
 const size = ({ re, im }: Complex): number => Math.hypot(re, im);
 const angle = ({ re, im }: Complex): number => {
@@ -176,7 +183,7 @@ def('IMPOWER', 'xx', (c, value: Scalar, power: Scalar) => {
 		return '0';
 	}
 	const scale = size(z) ** n;
-	return show({ re: scale * Math.cos(n * angle(z)), im: scale * Math.sin(n * angle(z)), unit: z.unit });
+	return show(c, { re: scale * Math.cos(n * angle(z)), im: scale * Math.sin(n * angle(z)), unit: z.unit });
 });
 const same = (a: Complex, b: Complex, mismatch = E.VALUE): string | undefined => {
 	if (a.unit && b.unit && a.unit !== b.unit) throw mismatch;
@@ -185,7 +192,7 @@ const same = (a: Complex, b: Complex, mismatch = E.VALUE): string | undefined =>
 const pair = (name: string, run: (a: Complex, b: Complex) => Complex): void =>
 	def(name, 'xx', (c, left: Scalar, right: Scalar) => {
 		const [a, b] = [complex(c, left), complex(c, right)];
-		return show({ ...run(a, b), unit: same(a, b, E.NUM) });
+		return show(c, { ...run(a, b), unit: same(a, b, E.NUM) });
 	});
 pair('IMDIV', divide);
 pair('IMSUB', (a, b) => ({ re: a.re - b.re, im: a.im - b.im }));
@@ -201,7 +208,7 @@ const folded = (name: string, start: Complex, run: (a: Complex, b: Complex) => C
 			if (arg instanceof Matrix || arg instanceof Reference) c.each(arg, add);
 			else add(arg);
 		}
-		return show(total);
+		return show(c, total);
 	});
 folded('IMSUM', { re: 0, im: 0 }, (a, b) => ({ re: a.re + b.re, im: a.im + b.im }));
 folded('IMPRODUCT', ONE, times);

@@ -19,7 +19,7 @@ const FIELD_EXTRA = 0x0100;
 const CONTINUE = 0x003c;
 const TAG = 0x0802;
 const EXTRA9 = 0x0810;
-const ADDL = 0x0864;
+export const ADDL = 0x0864;
 /** Selections and formats, which name parts of the table by item. */
 const RULES = [0x00f7, 0x00fb, 0x00f0, 0x00f2, 0x00f4, 0x00f5, 0x00f6, 0x00f8, 0x00f9];
 
@@ -31,7 +31,7 @@ export const PREVIOUS = 0x7ffb;
 export const NEXT = 0x7ffc;
 
 /** Subtotal types of lines, by the types of items: both lists hold the same functions in another order. */
-const LINE_TYPES = [0, 1, 2, 3, 5, 6, 7, 8, 4, 9, 10, 11, 12, 13, 14];
+const LINE_TYPES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
 /** Bits of `SXVDEx`. */
 export const FIELD_BITS = {
@@ -97,6 +97,8 @@ export interface PivotLine {
 	path: number[];
 	/** Index of the value of this line, when the axis lists the values. */
 	value: number;
+	/** Total of an item of the innermost field over all outer items, whose places in the path are -1. */
+	block?: boolean;
 }
 
 export interface PivotView {
@@ -135,8 +137,11 @@ export function isBare(view: PivotView, axis: readonly number[], { type, path }:
 	if (type === BLANK_LINE) return true;
 	if (type || path.length >= axis.length || axis !== view.rows) return false;
 	const index = axis[path.length - 1]!;
+	if (index === VALUES) return true;
 	const field = view.fields[index];
-	if (!field || !(field.flags & FIELD_BITS.outline) || field.items?.[path.at(-1)!]?.collapsed) return false;
+	if (!field || !(field.flags & FIELD_BITS.outline)) return false;
+	// The values of a collapsed item stand below it when the list of values lies further in.
+	if (field.items?.[path.at(-1)!]?.collapsed) return axis.indexOf(VALUES) >= path.length;
 	return !totalsAtTop(view, path.length - 1);
 }
 
@@ -146,6 +151,50 @@ export function totalsAtTop({ rows, fields }: PivotView, level: number): boolean
 	const list = rows.indexOf(VALUES);
 	// Several totals need lines of their own.
 	return (flags & FIELD_BITS.subtotalsAtTop) !== 0 && subtotals !== 0 && !(subtotals & (subtotals - 1)) && list <= level;
+}
+
+/** Whether a line stands for a collapsed item with fields inside it. */
+export function isClosed({ fields }: PivotView, axis: readonly number[], { type, path }: PivotLine): boolean {
+	const field = axis[path.length - 1];
+	if (type || field === undefined || field === VALUES || !axis.slice(path.length).some((inner) => inner !== VALUES)) return false;
+	return fields[field]!.items?.[path.at(-1)!]?.collapsed === true;
+}
+
+/** Whether labels are centered in merged cells (`SXEx.fMergeLabels`). */
+export const mergesLabels = ({ extra }: PivotView): boolean => (viewOf(extra).getUint16(16, true) & 0x10) !== 0;
+
+/** Caption of the grand totals: of its own (`SXViewEx9.chGrand`), or the usual one. */
+export function grandCaption({ rest }: PivotView): string {
+	const data = rest.find(({ op }) => op === EXTRA9)?.data;
+	return (data && data.length > 17 && new ByteReader(data, 14).xlString()) || 'Grand Total';
+}
+
+/**
+ * What stands for empty results: nothing, or a zero where the table has a text of its own for them.
+ * A table that shows them as they are has errors for averages of nothing.
+ */
+export function emptyResults({ extra }: PivotView): { zero: boolean; errors: boolean; text?: string } {
+	const view = viewOf(extra);
+	const bits = extra.length >= 18 ? view.getUint16(16, true) : 0x40;
+	const own = extra.length >= 6 ? view.getUint16(4, true) : 0xffff;
+	const length = extra.length >= 24 ? view.getUint16(2, true) : 0xffff;
+	const string = new ByteReader(extra, 24);
+	const text = length && length !== 0xffff ? string.chars(length, (string.u8() & 1) !== 0) : undefined;
+	const hidden = (bits & 0x40) !== 0;
+	return { zero: !hidden || (own !== 0xffff && own > 0), errors: !hidden, ...(bits & 0x20 && text !== undefined ? { text } : {}) };
+}
+
+/** Rows and columns of the page fields above the table, and the place of each one. */
+export function pageLayout({ extra, pages }: PivotView): { high: number; wide: number; places: [number, number][] } {
+	const bits = extra.length >= 16 ? viewOf(extra).getUint16(14, true) : 0;
+	const across = (bits & 1) !== 0;
+	const wrap = (bits >>> 1) & 0xff || pages.length;
+	const places = pages.map((_, i): [number, number] => {
+		const [far, near] = [Math.floor(i / wrap), i % wrap];
+		return across ? [far, near] : [near, far];
+	});
+	const most = (at: 0 | 1): number => places.reduce((max, place) => Math.max(max, place[at] + 1), 0);
+	return { high: most(0), wide: most(1), places };
 }
 
 const text = (r: ByteReader, length: number): string => {
@@ -158,8 +207,12 @@ const optional = (r: ByteReader): string | undefined => {
 };
 
 /** Records of a table; `SXViewEx` and what follows it belong to tables on external cubes. */
+/** `DBQUERYEXT`: more about the connection of an external query. */
+export const CONNECTION: readonly number[] = [0x0803, 0x0804, 0x0805, 0x080a];
+
 export const PIVOT_OPS: ReadonlySet<number> = new Set([
 	...[VIEW, FIELD, ITEM, AXIS, LINES, PAGES, VALUE, EXTRA, FIELD_EXTRA, CONTINUE, TAG, EXTRA9, ADDL, ...RULES],
+	...CONNECTION,
 	...[0x080c, 0x080d, 0x080e, 0x080f, 0x0812, 0x0858],
 ]);
 
@@ -186,7 +239,8 @@ function readLines(data: Uint8Array, count: number, width: number): PivotLine[] 
 		const shown = r.u16();
 		const flags = r.u16();
 		for (let k = 0; k < width; k++) items[k] = r.u16();
-		out.push({ type, path: items.slice(0, type === 13 ? 0 : Math.min(shown, width)), value: (flags >>> 1) & 0xff });
+		const path = items.slice(0, type === 13 ? 0 : Math.min(shown, width)).map((item) => (item === 0x7fff ? -1 : item));
+		out.push({ type, path, value: (flags >>> 1) & 0xff, ...(flags & 0x400 ? { block: true } : {}) });
 	}
 	return out;
 }
@@ -301,13 +355,15 @@ export function readPivotView(records: readonly XlsRec[]): PivotView {
 	const missing = (index: number): boolean => index !== VALUES && !view.fields[index];
 	if (placed.some(missing) || view.pages.some((page) => missing(page.field)) || view.values.some((v) => missing(v.field)))
 		bad();
-	if (rowLines || columnLines) {
-		const [first, second] = [joined[at], joined[at + 1]];
-		if (first?.op !== LINES || second?.op !== LINES) bad();
-		view.rowLines = readLines(first!.data, rowLines, rowCount);
-		view.columnLines = readLines(second!.data, columnLines, columnCount);
-		at += 2;
-	}
+	const lines = (total: number, width: number): PivotLine[] => {
+		// An axis that a filter leaves empty has no record.
+		if (!total) return [];
+		const record = joined[at++];
+		return record?.op === LINES ? readLines(record.data, total, width) : bad();
+	};
+	view.rowLines = lines(rowLines, rowCount);
+	view.columnLines = lines(columnLines, columnCount);
+	if (joined[at]?.op === LINES && !joined[at]!.data.length) at++;
 	const extra = joined[at++];
 	if (extra?.op !== EXTRA || extra.data.length < 24) return bad();
 	view.extra = extra.data;
@@ -322,10 +378,11 @@ function string(out: ByteWriter, value: string | undefined): ByteWriter {
 }
 
 function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values: number): XlsRec[] {
+	if (!lines.length) return [];
 	const out = new ByteWriter();
 	const position = values > 1 ? axis.indexOf(VALUES) : -1;
 	let last: number[] = [];
-	for (const { type, path, value } of lines) {
+	for (const { type, path, value, block } of lines) {
 		if (type === BLANK_LINE) {
 			out.u16(path.length - 1).u16(LINE_TYPES[type]!).u16(path.length).u16(0x2000);
 			for (let i = 0; i < axis.length; i++) out.u16(path[i] ?? 0);
@@ -335,12 +392,12 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 		const grand = type === 13;
 		const shown = grand ? 1 : path.length;
 		let same = 0;
-		if (!grand) while (same < shown - 1 && last[same] === path[same]) same++;
-		const named = grand ? position >= 0 : type > 0 && position >= 0 && path.length <= position;
+		if (!grand) while (same < shown - 1 && (last[same] ?? -1) === path[same]) same++;
+		const named = grand || block ? position >= 0 : type > 0 && position >= 0 && path.length <= position;
 		const flags =
-			(named ? 1 : 0) | (value << 1) | (type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 ? 0x1000 : 0);
+			(named ? 1 : 0) | (value << 1) | (block ? 0x400 : type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 ? 0x1000 : 0);
 		out.u16(same).u16(LINE_TYPES[type]!).u16(shown).u16(flags);
-		for (let i = 0; i < axis.length; i++) out.u16(path[i] ?? (grand ? 0 : 0x7fff));
+		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? (grand ? 0 : 0x7fff)));
 		last = grand ? [] : path;
 	}
 	return splitRecord(LINES, out.done());

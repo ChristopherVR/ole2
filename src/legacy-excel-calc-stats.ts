@@ -29,6 +29,7 @@ import {
 	E,
 	finite,
 	isError,
+	LinkedMatrix,
 	Matrix,
 	Reference,
 	round15,
@@ -127,13 +128,15 @@ def('COUNT', 'r*', (c, ...args) => {
 def('COUNTA', 'r*', (c, ...args) => {
 	let count = 0;
 	for (const arg of args) {
-		if (arg instanceof Matrix) count += arg.data.length;
+		if (arg instanceof LinkedMatrix) count += arg.data.filter((value) => value !== null).length;
+		else if (arg instanceof Matrix) count += arg.data.length;
 		else if (arg instanceof Reference) c.each(arg, () => count++);
 		else count++;
 	}
 	return count;
 });
-def('COUNTBLANK', 'R', (c, range: Reference) => {
+def('COUNTBLANK', 'L', (c, range: Reference | LinkedMatrix) => {
+	if (range instanceof LinkedMatrix) return range.data.filter((value) => value === null || value === '').length;
 	const [area] = range.areas;
 	if (!area || range.areas.length > 1 || area.first !== area.last) throw E.VALUE;
 	let filled = 0;
@@ -255,7 +258,7 @@ def('PERCENTRANK.EXC', 'rnn?', (c, data: Operand, x, digits = 3) =>
 	percentRank(c.numbers([data]), x, digits, true),
 );
 const rank = (names: string, average: boolean): void =>
-	def(names, 'nRn?', (c, x, data: Reference, order = 0) => {
+	def(names, 'nLn?', (c, x, data: Reference | LinkedMatrix, order = 0) => {
 		const list = c.numbers([data]);
 		const ties = list.filter((value) => value === x).length;
 		if (!ties) throw E.NA;
@@ -892,7 +895,8 @@ function visible(
 	for (const range of ranges) {
 		if (!(range instanceof Reference)) {
 			if (range instanceof Matrix) {
-				for (const value of range.data) if (!(options.errors && isError(value))) out.push(value);
+				const linked = range instanceof LinkedMatrix;
+				for (const value of range.data) if (!(linked && value === null) && !(options.errors && isError(value))) out.push(value);
 				continue;
 			}
 			throw isError(range) ? range : E.VALUE;
@@ -911,7 +915,7 @@ function visible(
 	}
 	return out;
 }
-def('SUBTOTAL', 'nR*', (c, code, ...ranges: Reference[]) => {
+def('SUBTOTAL', 'nL*', (c, code, ...ranges: (Reference | LinkedMatrix)[]) => {
 	const id = Math.trunc(code);
 	const kind = id > 100 ? id - 100 : id;
 	if (kind < 1 || kind > 11) throw E.VALUE;

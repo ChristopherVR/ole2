@@ -111,6 +111,33 @@ describe('grouped and calculated pivot fields of Excel', () => {
 });
 
 describe('new pivot groups', () => {
+	it('make a file usable again that Excel saved and cannot open', () => {
+		const document = load('unopenable');
+		const before = grid(document, 1);
+		expect(before.slice(3)).toEqual([['Months (Day)', 'Total'], ['Jan', 1], ['Feb', 2], ['Mar', 3], ['Apr', 4], ['Jun', 5], ['Jul', 6], ['Grand Total', 21]]);
+		document.sheets[1]!.refreshPivotTable('Table');
+		expect(grid(document, 1)).toEqual(before);
+		reopen(document);
+	});
+	it('take captions from the regional settings and keep those of the file', () => {
+		const document = create({
+			fields: { Day: { group: { periods: ['years', 'months'] } } },
+			rows: ['Years (Day)', 'Months (Day)'],
+			locale: 'pl-PL',
+		});
+		const months = (file: XlsDocument): XlsCellValue[] => grid(file, 1, 5).flatMap((line) => (line[1] ? [line[1]] : []));
+		const limits = (file: XlsDocument): string[] => [...new Set(new TextDecoder('windows-1252').decode(readCompoundFileStream(file.serialize(), ['_SX_DB_CUR', '0001'])!).match(/<[\d./]+/g))];
+		expect(months(document)).toEqual(['sty', 'lut', 'kwi', 'sty']);
+		expect(limits(document)).toEqual(['<1.01.2020']);
+		const next = reopen(document);
+		next.sheets[1]!.refreshPivotTable('P');
+		expect(months(next)).toEqual(['sty', 'lut', 'kwi', 'sty']);
+		expect(limits(next)).toEqual(['<1.01.2020']);
+		next.sheets[1]!.refreshPivotTable('P', { locale: 'en-US' });
+		expect(months(next)).toEqual(['Jan', 'Feb', 'Apr', 'Jan']);
+		expect(limits(next)).toEqual(['<1/1/2020']);
+	});
+
 	it('take dates by period', () => {
 		const document = create({
 			fields: { Day: { group: { periods: ['years', 'months'] } } },
