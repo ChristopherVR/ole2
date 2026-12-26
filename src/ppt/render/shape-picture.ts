@@ -20,7 +20,7 @@ import { colorOf, gamma, linear, type Color, type Theme } from './theme.js';
 
 const FILLS = ['a:noFill', 'a:solidFill', 'a:gradFill', 'a:blipFill', 'a:pattFill', 'a:grpFill'];
 /** Lengths of dashes and gaps as multiples of the line width. */
-const DASHES: Readonly<Record<string, readonly number[]>> = {
+export const DASHES: Readonly<Record<string, readonly number[]>> = {
 	dot: [1, 3], dash: [4, 3], lgDash: [8, 3], dashDot: [4, 3, 1, 3], lgDashDot: [8, 3, 1, 3], lgDashDotDot: [8, 3, 1, 3, 1, 3], sysDash: [3, 1], sysDot: [1, 1], sysDashDot: [3, 1, 1, 1], sysDashDotDot: [3, 1, 1, 1, 1, 1],
 };
 const MAX_PIXELS = 4_000_000;
@@ -59,14 +59,14 @@ const number = (node: XmlElement | undefined, name: string, standard = 0): numbe
 	return value === undefined || !Number.isFinite(Number(value)) ? standard : Number(value);
 };
 const on = (node: XmlElement | undefined, name: string): boolean => ['1', 'true'].includes((node && attribute(node, name)) ?? '');
-const fillIn = (owner: XmlElement | undefined): XmlElement | undefined => owner && elements(owner).find((item) => FILLS.includes(item.name));
+export const fillIn = (owner: XmlElement | undefined): XmlElement | undefined => owner && elements(owner).find((item) => FILLS.includes(item.name));
 
 /** A fill or line with the colour that a style reference passes on. */
-interface Styled {
+export interface Styled {
 	node: XmlElement | undefined;
 	own?: Color | undefined;
 }
-function styled(style: XmlElement | undefined, name: string, list: readonly XmlElement[], theme: Theme): Styled {
+export function styled(style: XmlElement | undefined, name: string, list: readonly XmlElement[], theme: Theme): Styled {
 	const reference = child(style, name);
 	const index = number(reference, 'idx');
 	return index ? { node: list[index - 1], own: colorOf(reference, theme) } : { node: undefined };

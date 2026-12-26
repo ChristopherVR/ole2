@@ -17,10 +17,12 @@ import { EditSession } from '../edit/session.js';
 import { getComplexProp, getProp, getTextProp, hasMirror, PROP } from '../edit/shape-props.js';
 import { anchorForFrame, FSP, fspOf, groupSpace, placementOf, readAnchor, rotationOf, shapeFlags, shapeIdOf, shapesOf, writeAnchor, type FoundShape, type Rect } from '../edit/shape-tree.js';
 import { OA } from '../record-types.js';
+import { drawDiagram } from '../render/diagram-picture.js';
 import { drawShape, pictureFrame, Undrawable, type PictureRequest, type PixelFrame } from '../render/shape-picture.js';
 import { readTheme, type Theme } from '../render/theme.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { copyOf, guarded, isStandIn, PICTURE_FRAME, type ShapeCopy } from './shape-copy.js';
+import { drawingPart, drawnShapes, readSmartArt } from './smart-art.js';
 import { child, writeXml } from './xml.js';
 
 /** Asks for the picture of a shape that is not drawn here. */
@@ -59,14 +61,17 @@ export function redrawStandIns(session: EditSession, before: PptPackage, schemeO
 			const was = old.get(shapeIdOf(found.shape));
 			if (!was || !hasMirror(was.shape) || sameBytes(getComplexProp(was.shape, PROP.metroBlob), getComplexProp(found.shape, PROP.metroBlob))) continue;
 			theme ??= readTheme(session, persistId, schemeOf(persistId));
-			stored = guarded(() => redraw(session, was, found, theme!, fallback)) || stored;
+			stored = guarded(() => (copyOf(found.shape)!.kind === 'smartArt' ? redrawDiagram : redraw)(session, was, found, theme!, fallback)) || stored;
 		}
 	}
 	if (stored) packPictures(session);
 }
 function drawn(sheet: PptNode): FoundShape[] {
 	try {
-		return [...shapesOf(sheet)].filter(({ shape }) => hasMirror(shape) && isStandIn(shape, copyOf(shape)));
+		return [...shapesOf(sheet)].filter(({ shape }) => {
+			const copy = hasMirror(shape) ? copyOf(shape) : undefined;
+			return copy?.kind === 'smartArt' || isStandIn(shape, copy);
+		});
 	} catch {
 		// Objects without a drawing.
 		return [];
@@ -114,6 +119,26 @@ function redraw(session: EditSession, was: FoundShape, found: FoundShape, theme:
 		if (image !== shape) copyOf(image)?.store(image, true);
 	}
 	return file !== undefined;
+}
+/** The picture of SmartArt whose texts changed. It covers the frame that the shape has already. */
+function redrawDiagram(session: EditSession, was: FoundShape, found: FoundShape, theme: Theme, fallback: PptFallbackPicture | undefined): boolean {
+	const { shape } = found;
+	const [past, copy] = [copyOf(was.shape), copyOf(shape)!];
+	if (past?.kind !== 'smartArt' || fspOf(shape).instance !== PICTURE_FRAME) return false;
+	const words = (source: ShapeCopy): string => JSON.stringify(readSmartArt(source).nodes);
+	if (words(past) === words(copy)) return false;
+	const [drawing, place, frame] = [drawingPart(copy), copy.place, placementOf(found)?.frame];
+	if (!frame) return false;
+	const sides = copy.pictureFrame ?? { left: 0, top: 0, right: 0, bottom: 0 };
+	const [width, height] = [(place?.width ?? frame.width) / 8, (place?.height ?? frame.height) / 8];
+	const area = { x: sides.left * width, y: sides.top * height, width: width * (1 + sides.right - sides.left), height: height * (1 + sides.bottom - sides.top) };
+	const drawn = drawing ? attempt(() => drawDiagram(drawnShapes(drawing.xml), theme, area)) : 'SmartArt has no drawing';
+	const ask = (reason: string): Uint8Array | undefined => fallback?.({ name: getTextProp(shape, PROP.name) ?? '', xml: writeXml({ before: '', root: copy.root, after: '' }), data: getComplexProp(shape, PROP.metroBlob)!.slice(), width: frame.width / 8, height: frame.height / 8, reason });
+	const file = typeof drawn === 'string' ? ask(drawn) : drawn.exact ? drawn.file : (ask('SmartArt has shadows, bevels or pictures') ?? drawn.file);
+	if (!file) return false;
+	storePicture(session, shape, file);
+	copy.store(shape, true);
+	return true;
 }
 /** The result, or why it cannot be had. */
 function attempt<T>(work: () => T): T | string {

@@ -296,7 +296,7 @@ const SHAPES: Readonly<Record<string, Shape>> = {
 	leftArrowCallout: turned(upCallout, 'down'),
 	circularArrow: circularArrow(1),
 	leftCircularArrow: circularArrow(-1),
-	pieWedge: (w, h) => new Pen().to(0, h).arc(w, h, 2 * Q, Q).to(w, h).all,
+	pieWedge: (w, h) => new Pen().to(0, h).arc(w, h, 2 * Q, Q).to(w, h).closed,
 	pie: (w, h, a) => {
 		const [start, end] = [clamp(0, a('adj1', 0), 21599999), clamp(0, a('adj2', 16200000), 21599999)];
 		const turn = (start / 10800000) * Math.PI;
@@ -360,7 +360,7 @@ const SHAPES: Readonly<Record<string, Shape>> = {
 	flowChartManualOperation: (w, h) => polygon([0, 0], [w, 0], [(w * 4) / 5, h], [w / 5, h]),
 	flowChartMerge: (w, h) => polygon([0, 0], [w, 0], [w / 2, h]),
 	flowChartOffpageConnector: (w, h) => polygon([0, 0], [w, 0], [w, (h * 4) / 5], [w / 2, h], [0, (h * 4) / 5]),
-	flowChartDelay: (w, h) => new Pen().to(0, 0).to(w / 2, 0).arc(w / 2, h / 2, 3 * Q, 2 * Q).to(0, h).all,
+	flowChartDelay: (w, h) => new Pen().to(0, 0).to(w / 2, 0).arc(w / 2, h / 2, 3 * Q, 2 * Q).to(0, h).closed,
 };
 const SAME: Readonly<Record<string, string>> = {
 	flowChartProcess: 'rect', flowChartConnector: 'ellipse', flowChartExtract: 'triangle', straightConnector1: 'line', textBox: 'rect', actionButtonBlank: 'rect',

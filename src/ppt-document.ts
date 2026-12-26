@@ -23,7 +23,11 @@ import { EditSession } from './ppt/edit/session.js';
 import { setBlip } from './ppt/edit/fill-effects.js';
 import { shapeLineage } from './ppt/edit/shape-lineage.js';
 import { readFillXml, readLineXml } from './ppt/ooxml/drawing-xml.js';
-import { describeCopy, type PptOoxmlCopy } from './ppt/ooxml/shape-copy.js';
+import { readSmartArt, writeNodeText } from './ppt/ooxml/smart-art.js';
+import { textFits } from './ppt/render/diagram-picture.js';
+import { readTheme } from './ppt/render/theme.js';
+import { PptSmartArt } from './ppt/smart-art-model.js';
+import { copyOf, describeCopy, guarded, type PptOoxmlCopy } from './ppt/ooxml/shape-copy.js';
 import { editCopy, heldText, linkOwners, standIn, themeLines } from './ppt/ooxml/stand-in.js';
 import { copyFill, roundFill } from './ppt/ooxml/copy-writer.js';
 import { presetGeometry, presetOf, readPreset } from './ppt/ooxml/geometry-xml.js';
@@ -73,6 +77,7 @@ export { pptWordArtStyles, type PptWordArt, type PptWordArtAlignment, type PptWo
 export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowAction, PptTextLink } from './ppt/edit/links.js';
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
 export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-footer.js';
+export { PptSmartArt, type PptSmartArtNode } from './ppt/smart-art-model.js';
 export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
 export { pptAnimationEffects } from './ppt/edit/animations.js';
 export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffect, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect, PptMotionPathEffect } from './ppt/edit/animations.js';
@@ -886,6 +891,23 @@ export class PptShape {
 	get object(): PptObject | undefined { return this.#live().object(this); }
 	/** The chart of an embedded Excel or Microsoft Graph chart; undefined for other shapes. */
 	get chart(): PptChart | undefined { return this.#live().chart(this); }
+	/** Nodes of SmartArt, which only the OOXML copy of the shape holds; undefined for other shapes. */
+	get smartArt(): PptSmartArt | undefined {
+		if (this.#live().view(found => { const copy = copyOf(found.shape); return copy?.kind !== 'smartArt' || !copy.related({ type: 'diagramData' }); })) return undefined;
+		return new PptSmartArt(this, {
+			read: () => this.#live().view(found => guarded(() => readSmartArt(copyOf(found.shape) ?? refuse('SmartArt has lost its OOXML copy')))),
+			write: (id, text) => this.#live().edit('Shape', (found, session) => {
+				if (!session.updateMirrors) refuse("SmartArt exists only in an OOXML copy, which needs ooxmlMirror: 'update'");
+				if (found.groups.some(group => hasMirror(group))) refuse('Shape is part of another OOXML copy');
+				const copy = copyOf(found.shape) ?? refuse('SmartArt has lost its OOXML copy'), theme = readTheme(session, this.persistId, sheetScheme(session, this.persistId));
+				checkText(text);
+				guarded(() => {
+					writeNodeText(copy, id, text, shape => textFits(shape, theme));
+					copy.store(found.shape, true);
+				});
+			}),
+		});
+	}
 	/** Rows, columns and cells of a table; undefined for other shapes. */
 	get table(): PptTable | undefined { return this.#live().table(); }
 	/** Click action of the whole shape. */

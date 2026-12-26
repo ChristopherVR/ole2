@@ -139,6 +139,17 @@ export class ShapeCopy {
 		const value = (node: XmlElement, name: string): number => Number(attribute(node, name)) / EMU_PER_UNIT;
 		return off && ext && { x: value(off, 'x'), y: value(off, 'y'), width: value(ext, 'cx'), height: value(ext, 'cy') };
 	}
+	/** Distances of the picture's sides from those of the shape, as shares of its size. */
+	get pictureFrame(): { left: number; top: number; right: number; bottom: number } | undefined {
+		const offsets = this.#downRevision && this.#package.has(this.#downRevision) ? child(this.#read(this.#downRevision).root, 'a:preciseEffectOffsets') : undefined;
+		if (!offsets) return undefined;
+		const side = (name: string): number => {
+			const node = child(offsets, name);
+			const value = node ? Number(attribute(node, 'n')) / Number(attribute(node, 'd')) : 0;
+			return Number.isFinite(value) ? value : 0;
+		};
+		return { left: side('a:l'), top: side('a:t'), right: side('a:r'), bottom: side('a:b') };
+	}
 	/**
 	 * State how far the frame of the picture that stands in lies from the shape itself, as shares
 	 * of its size. PowerPoint computes the place of the shape from the binary frame with them.
@@ -246,17 +257,30 @@ export class ShapeCopy {
 		this.#package.set(name, encode(writeXml(list)));
 		return `rId${id}`;
 	}
-	/** Bytes of an image that the shape shows, by its relationship. */
-	image(id: string): Uint8Array | undefined {
-		const slash = this.part!.lastIndexOf('/');
-		const folder = this.part!.slice(0, slash + 1);
-		const list = this.#relationships(`${folder}_rels/${this.part!.slice(slash + 1)}.rels`);
-		const item = elements(list.root).find((entry) => attribute(entry, 'Id') === id && attribute(entry, 'TargetMode') !== 'External');
+	/** Name of the part that another one leads to, by its relationship or the end of its type. */
+	related(wanted: { readonly id?: string; readonly type?: string }, from = this.part!): string | undefined {
+		const slash = from.lastIndexOf('/');
+		const folder = from.slice(0, slash + 1);
+		const item = elements(this.#relationships(`${folder}_rels/${from.slice(slash + 1)}.rels`).root).find(
+			(entry) => attribute(entry, 'TargetMode') !== 'External' && (wanted.id === undefined ? attribute(entry, 'Type')?.endsWith(`/${wanted.type}`) : attribute(entry, 'Id') === wanted.id),
+		);
 		const target = item && attribute(item, 'Target');
 		if (!target) return undefined;
 		const steps = (target.startsWith('/') ? target : folder + target).split('/').filter(Boolean);
-		const path = steps.reduce<string[]>((done, step) => (step === '..' ? done.slice(0, -1) : [...done, step]), []);
-		return this.#package.read(path.join('/'));
+		return steps.reduce<string[]>((done, step) => (step === '..' ? done.slice(0, -1) : [...done, step]), []).join('/');
+	}
+	/** Bytes of an image that a part shows, by its relationship. */
+	image(id: string, from = this.part!): Uint8Array | undefined {
+		const name = this.related({ id }, from);
+		return name === undefined ? undefined : this.#package.read(name);
+	}
+	/** Another part of the package as XML. */
+	open(name: string): XmlDocument {
+		return this.#read(name);
+	}
+	/** Put a changed part back into the package; {@link store} writes it to the shape. */
+	replace(name: string, xml: XmlDocument): void {
+		this.#package.set(name, encode(writeXml(xml)));
 	}
 	/** Add an image and return its relationship. */
 	addPicture(data: Uint8Array): string {

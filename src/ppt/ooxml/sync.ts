@@ -21,6 +21,7 @@ import { FSP, fspOf, isSideways, ownFrame, placementOf, rotationOf, shapeFlags, 
 import { refuse, TextBody } from '../edit/text-body.js';
 import { readFillXml } from './drawing-xml.js';
 import { geometryXml, presetOf, readPreset } from './geometry-xml.js';
+import { scaleDrawing } from './smart-art.js';
 import { syncTable } from './table-copy.js';
 import { copyOf, guarded, isStandIn, type ShapeCopy } from './shape-copy.js';
 import { setAttribute } from './xml.js';
@@ -133,7 +134,10 @@ function syncShape(session: EditSession, before: PptPackage, was: FoundShape, fo
 	};
 
 	const [from, to] = [placementOf(was)?.frame, placementOf(found)?.frame];
-	if (from && to && (from.x !== to.x || from.y !== to.y || from.width !== to.width || from.height !== to.height)) change(false, () => copy.moveFrame(from, to));
+	if (from && to && (from.x !== to.x || from.y !== to.y || from.width !== to.width || from.height !== to.height)) change(false, () => {
+		if (copy.kind === 'smartArt' && from.width && from.height) guarded(() => scaleDrawing(copy, to.width / from.width, to.height / from.height));
+		copy.moveFrame(from, to);
+	});
 
 	const flips = shapeFlags(was.shape) ^ shapeFlags(shape);
 	const props = changedProps(was.shape, shape);
