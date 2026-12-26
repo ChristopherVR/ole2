@@ -1,6 +1,6 @@
 /** Errors thrown while opening a document. */
 
-export type Ole2PasswordErrorCode = 'password-required' | 'wrong-password' | 'invalid-password' | 'unsupported-encryption' | 'damaged-package';
+export type Ole2PasswordErrorCode = 'password-required' | 'wrong-password' | 'invalid-password' | 'unsupported-encryption' | 'damaged-package' | 'key-required' | 'wrong-key';
 export type Ole2DocumentErrorCode = 'format-mismatch' | 'ambiguous-format' | 'invalid-format' | 'unsupported-model' | Ole2PasswordErrorCode;
 export class Ole2DocumentError extends Error {
 	constructor(readonly code: Ole2DocumentErrorCode, message: string) {

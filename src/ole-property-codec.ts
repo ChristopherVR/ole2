@@ -16,6 +16,7 @@ const NAMES = new Map<number, OlePropertyTypeName>(
 	Object.entries(OLE_PROPERTY_TYPES).map(([name, code]) => [code, name as OlePropertyTypeName]),
 );
 /** Types whose value is the name of another element of the storage ([MS-OLEPS] 2.10). */
+/** Types whose value is in an element of the storage around the property set. */
 const REFERENCES: ReadonlySet<string> = new Set<OlePropertyTypeName>(['stream', 'storage', 'streamed-object', 'stored-object', 'versioned-stream']);
 /** Element types of arrays ([MS-OLEPS] 2.2), and of the elements of a variant array (2.14.1). */
 const ARRAY_TYPES: ReadonlySet<string> = new Set<OlePropertyTypeName>(['i2', 'i4', 'r4', 'r8', 'currency', 'date', 'bstr', 'error', 'bool', 'decimal', 'i1', 'ui1', 'ui2', 'ui4', 'int', 'uint']);

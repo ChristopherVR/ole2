@@ -56,6 +56,31 @@ properties.editPropertySets('summary', [{
 An array needs a stream without custom properties. Types that point at another
 stream or storage are not allowed in the property streams of a document.
 
+## Property sets that are a storage
+
+A property whose value is a stream or a storage needs a set that is a storage
+itself ([MS-OLEPS] 2.22). Office does not write these for documents; other
+programs can, through the property set functions of Windows. The set is read
+and edited as one:
+
+```ts
+import { editOlePropertySetStorage, olePropertySetName, readOlePropertySetStorage } from '@christophervr/ole2';
+
+const path = [olePropertySetName(fmtid)]; // or a path from listOlePropertySets(bytes)
+const set = readOlePropertySetStorage(bytes, path);
+set?.elements.get('prop4'); // Uint8Array, or { entries } for a storage
+
+const result = editOlePropertySetStorage(bytes, path, [
+	{ fmtid, id: 4, value: { type: 'stream', value: '' }, element: drawingBytes },
+	{ fmtid, id: 5 }, // delete the property and the element it refers to
+]);
+```
+
+The name of an element follows from the property id. A reference without an
+element is refused with `missing-element`. `createOlePropertySetStorage` adds an
+empty set. If the summary information of a file is such a storage,
+`documentProperties` reads and edits it as usual.
+
 ## What an edit changes
 
 Properties that are not edited keep their stored bytes, including unknown types.
@@ -116,3 +141,6 @@ Office does not write arrays, decimals and most vector types. They were compared
 with the property set functions of Windows: `test/fixtures/properties/windows-types.ole`
 holds 59 types and values it stored. They read back as given, this package writes the
 same bytes for each, and Windows reads a file written here with the same result.
+A set with a property of each of the five types that refer to an element
+(`windows-storage.ole`) was also written by Windows. It reads back in full, and
+Windows reads the sets that were edited and created here.

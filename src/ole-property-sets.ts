@@ -38,6 +38,8 @@ import {
 
 /** [MS-OLEPS] 2.21: recommended limit for a whole property-set stream. */
 export const MAX_PROPERTY_SET_STREAM = 2_097_152;
+/** Stream of a property set that is a storage. */
+export const PROPERTY_SET_CONTENTS = 'CONTENTS';
 /** [MS-OSHARED] 2.3.3.2.3.3: a linked property's source is stored under its id combined with this bit. */
 export const LINKED_PROPERTY_BIT = 0x01000000;
 /** [MS-OLEPS] 2.18.3: the language of the set, as a ui4 language code. */
@@ -259,7 +261,10 @@ function newSection(fmtid: string, start: number): Section {
 /** Case-insensitive, as [MS-OLEPS] 2.18.1 requires without a case-sensitive Behavior property. */
 const sameName = (a: string, b: string) => a.toUpperCase() === b.toUpperCase();
 
-function applyEdit(section: Section, edit: OlePropertyEdit, version: (value: OlePropertyValue) => void): void {
+/** Where the values that a set in a storage refers to are kept: gives the reference its name, or throws. */
+export type ElementReference = (edit: OlePropertyEdit, id: number) => OlePropertyValue;
+
+function applyEdit(section: Section, edit: OlePropertyEdit, version: (value: OlePropertyValue) => void, refer?: ElementReference): void {
 	const user = section.fmtid === FMTID_USER_DEFINED_PROPERTIES;
 	let { id } = edit;
 	const locale = id === LOCALE && edit.name === undefined && (edit.value === undefined || edit.value.type === 'ui4');
@@ -294,9 +299,10 @@ function applyEdit(section: Section, edit: OlePropertyEdit, version: (value: Ole
 	if (user && !existing && !locale && edit.name === undefined) throw new OlePropertyError('invalid-property-name');
 	// [MS-OLEPS] 2.10; Office keeps its three property sets in a stream, where such types are not allowed (2.2).
 	const element = edit.value && referencedElement(edit.value);
-	if (element !== undefined && (element !== `prop${id}` || user || section.fmtid === FMTID_SUMMARY_INFORMATION || section.fmtid === FMTID_DOCUMENT_SUMMARY_INFORMATION))
+	const value = element !== undefined && refer && !user ? refer(edit, id) : edit.value;
+	if (element !== undefined && (!refer || user) && (element !== `prop${id}` || user || section.fmtid === FMTID_SUMMARY_INFORMATION || section.fmtid === FMTID_DOCUMENT_SUMMARY_INFORMATION))
 		throw new OlePropertyError('invalid-property-value');
-	const { value } = edit, codePage = codePageOf(section);
+	const codePage = codePageOf(section);
 	const before = existing && decodePropertySlot(existing.raw, codePage, { remaining: MAX_VECTOR_ELEMENTS });
 	// Strings of a vector are padded ([MS-OLEPS] 2.5), and Windows refuses a set in which they are not. Only the
 	// headings and parts of a document are stored without ([MS-OSHARED] 2.3.3.1.5).
@@ -379,6 +385,10 @@ function assemble(source: Uint8Array, { header, sections }: Parsed, storedSectio
  * A damaged stream is refused unless `dropDamaged` is set.
  */
 export function editOlePropertySets(bytes: Uint8Array, edits: readonly OlePropertyEdit[], options: OlePropertyEditOptions = {}): OlePropertyEditResult {
+	return editSets(bytes, edits, options);
+}
+/** `editOlePropertySets` for a set that is a storage, when `refer` is given. */
+export function editSets(bytes: Uint8Array, edits: readonly OlePropertyEdit[], options: OlePropertyEditOptions, refer?: ElementReference): OlePropertyEditResult {
 	const parsed = parse(bytes);
 	if (!parsed || (parsed.damage.length && !options.dropDamaged)) return { ok: false, bytes, reason: 'invalid-property-set' };
 	const stored = parsed.sections.length;
@@ -401,7 +411,7 @@ export function editOlePropertySets(bytes: Uint8Array, edits: readonly OleProper
 				// [MS-OSHARED] 2.3.3.2.3 fixes streams with user-defined properties at version 0.
 				if (parsed.sections.some((item) => item.fmtid === FMTID_USER_DEFINED_PROPERTIES)) throw new OlePropertyError('invalid-property-value');
 				version = 1;
-			});
+			}, refer);
 		}
 		if (parsed.sections.every((section) => !section.layout)) return { ok: true, bytes };
 		// Bytes outside the sets of a damaged stream are what is left of the damage.

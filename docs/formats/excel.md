@@ -304,7 +304,7 @@ for (const picture of sheet.pictures) {
 logo.remove();
 ```
 
-- PNG, JPEG, BMP, EMF and placeable WMF files can be stored. GIF and TIFF files are converted to PNG, as Excel does; of an animation only the first image is kept. The same image is stored once, and dropped when no picture uses it any more.
+- PNG, JPEG, BMP, EMF and placeable WMF files can be stored. SVG files are converted to EMF. GIF and TIFF files are converted to PNG, as Excel does; of an animation only the first image is kept. The same image is stored once, and dropped when no picture uses it any more.
 - XLS stores the cells an object reaches from and to, not its size. Points are converted with the column widths Excel has at 96 dpi; on other screens Excel rounds columns differently, so its size can deviate by a few percent. Set `document.screenDpi`, such as 144 for a display scale of 150%, to get exact sizes there. Changing column widths or row heights through the document stretches the pictures above them.
 - `insertPicture` also takes what `adjust` takes, with `flipH`, `flipV`, `contrast` and `transparentColor`. `replace` shows the whole new image, so it drops the cropping.
 - With `link`, Excel loads the image from a file or address when it opens the workbook. `data` stores a copy as well; without it the picture needs a size, and nothing shows where the link cannot be followed. This package never follows the link.

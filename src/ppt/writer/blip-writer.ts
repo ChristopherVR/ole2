@@ -37,7 +37,7 @@ interface BlipInfo {
 
 const MSOBLIP_PICT = 0x04;
 
-const BLIP_INFO: Record<Exclude<WPictureData['extension'], 'gif' | 'tif'>, BlipInfo> = {
+const BLIP_INFO: Record<Exclude<WPictureData['extension'], 'gif' | 'tif' | 'svg'>, BlipInfo> = {
 	emf: { recType: OA.BlipEmf, instance: 0x3d4, blipType: 0x02, macBlipType: MSOBLIP_PICT },
 	wmf: { recType: OA.BlipWmf, instance: 0x216, blipType: 0x03, macBlipType: MSOBLIP_PICT },
 	jpg: { recType: OA.BlipJpeg, instance: 0x46a, blipType: 0x05, macBlipType: 0x05 },
@@ -47,7 +47,7 @@ const BLIP_INFO: Record<Exclude<WPictureData['extension'], 'gif' | 'tif'>, BlipI
 
 /** GIF and TIFF have no BLIP of their own; `storedPicture` converts them first. */
 function infoOf({ extension }: WPictureData): BlipInfo {
-	if (extension === 'gif' || extension === 'tif') throw new UnsupportedOle2EditError('unsupported-picture');
+	if (extension === 'gif' || extension === 'tif' || extension === 'svg') throw new UnsupportedOle2EditError('unsupported-picture');
 	return BLIP_INFO[extension];
 }
 

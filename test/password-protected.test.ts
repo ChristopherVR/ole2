@@ -250,7 +250,8 @@ describe('the password guide', () => {
 	it('opens and saves a package', () => {
 		const saved = new Function('decryptOfficeDocument', 'encryptOfficeDocument', 'readOfficeEncryption', 'bytes', 'password', `${blocks[2]}; return saved;`)(decryptOfficeDocument, encryptOfficeDocument, readOfficeEncryption, load('protected/protected.docx'), PASSWORD);
 		expect(decryptOfficeDocument(saved, PASSWORD)).toEqual(decryptOfficeDocument(load('protected/protected.docx'), PASSWORD));
-		expect(blocks).toHaveLength(3);
+		// The last two are for other keys; `office-key-protection.test.ts` runs them.
+		expect(blocks).toHaveLength(5);
 	});
 });
 

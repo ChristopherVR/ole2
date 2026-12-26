@@ -43,11 +43,11 @@ const DESCRIPTION = 897;
 const EMU_PER_POINT = 12700;
 const PICTURES = [PROP.pictureIndex, PROP.fillPicture, PROP.linePicture];
 
-/** The image as Office stores it: GIF and TIFF files become PNG or JPEG, others stay as they are. */
+/** The image as Office stores it: GIF and TIFF files become PNG or JPEG, SVG files EMF, others stay as they are. */
 export function officeImage(data: Uint8Array): Uint8Array {
 	if (!(data instanceof Uint8Array)) refuse('invalid-picture');
 	const file = new Uint8Array(data);
-	return convertPictureForOffice(file)?.bytes ?? file;
+	return convertPictureForOffice(file, { explain: true })?.bytes ?? file;
 }
 
 /** An image file in one of the formats of a drawing. */

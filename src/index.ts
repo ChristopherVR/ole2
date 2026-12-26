@@ -2,7 +2,12 @@ export { parseOle2 as parseCompoundFile } from './ole2-parser-read.js';
 export * from './ole2-document.js';
 export * from './ole2-document-base.js';
 export { decryptOfficeDocument, encryptOfficeDocument, readOfficeEncryption } from './office-encryption.js';
-export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme, OoxmlEncryptionHash, OoxmlEncryptionScheme } from './office-encryption.js';
+export {
+	decryptOfficeDocumentWithKeys, protectOfficeDocumentWithExtension, protectOfficeDocumentWithRights, readOfficeDataSpaces, readOfficeKeyProtection, type OfficeCertificateKey, type OfficeCertificateProtection,
+	type OfficeDataSpace, type OfficeExtensibleProtection, type OfficeExtensionOptions, type OfficeKeyProtection, type OfficeKeySource, type OfficeProtectedContent, type OfficeRightsOptions, type OfficeRightsProtection,
+	type OfficeTransform, type OfficeUserLicense,
+} from './office-key-protection.js';
+export type { OfficeCertificateRecipient, OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme, OoxmlEncryptionHash, OoxmlEncryptionScheme } from './office-encryption.js';
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
@@ -76,6 +81,12 @@ export * from './ole2-tree-write.js';
 export {
 	buildCompoundFileParts, type CompoundFileParts, type CompoundFilePartsNode, type CompoundFileReadableStream, type CompoundFileStreamData, type CompoundFileStreamSource,
 } from './ole2-tree-parts.js';
+export {
+	CompoundFile, CompoundFileIoError, CompoundFileStreamReader, openCompoundFile, type CompoundFileBlob, type CompoundFileEntryMetadata, type CompoundFileHandle, type CompoundFileInput,
+	type CompoundFileOpenOptions, type CompoundFilePath, type CompoundFileSource, type CompoundFileSyncHandle, type CompoundFileTarget,
+} from './cfb-file.js';
+export { clearUnusedSectors } from './cfb-in-place.js';
+export { convertSvgToEmf, isSvg, type SvgConversionOptions } from './svg-to-emf.js';
 export * from './doc-sprm.js';
 export * from './doc-char-props.js';
 export * from './doc-para-props.js';
@@ -109,6 +120,10 @@ export type {
 	OlePropertySetStream, OlePropertyTypeName, OlePropertyValue,
 } from './ole-property-types.js';
 export { createOlePropertySetStream, editOlePropertySets, readOlePropertySets } from './ole-property-sets.js';
+export {
+	createOlePropertySetStorage, editOlePropertySetStorage, listOlePropertySets, olePropertySetName, readOlePropertySetStorage, type OlePropertyElement, type OlePropertySetLocation, type OlePropertySetStorage,
+	type OlePropertyStorageCreateOptions, type OlePropertyStorageEdit, type OlePropertyStorageElement, type OlePropertyStorageFailure, type OlePropertyStorageResult,
+} from './ole-property-storage.js';
 export * from './ole-document-properties.js';
 export * from './legacy-office-metadata.js';
 export * from './legacy-visio-inspect.js';

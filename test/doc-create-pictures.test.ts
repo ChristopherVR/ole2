@@ -68,6 +68,14 @@ describe('DOC inline pictures', () => {
 		expect(list(doc).slice(0, 3)).toStrictEqual(Array.from({ length: 3 }, () => ['main', 'png', 43 * 15, 29 * 15, '']));
 	});
 
+	it('stores SVG files as EMF of the same size, and says why it cannot', () => {
+		const svg = (body: string) => new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48">${body}</svg>`);
+		const doc = open('rich-runs');
+		doc.addPicture(0, svg('<circle cx="20" cy="20" r="15"/>'));
+		expect(list(doc)).toStrictEqual([['main', 'emf', 1440, 720, '']]);
+		expectRefused(load('rich-runs'), (d) => d.addPicture(0, svg('<g filter="url(#a)"/>')), 'unsupported-picture: the SVG file has a filter');
+	});
+
 	it('refuses other files, impossible sizes and positions inside a field code', () => {
 		const bytes = load('rich-runs');
 		expectRefused(bytes, (d) => d.addPicture(0, new Uint8Array([1, 2, 3])), 'unsupported-picture');

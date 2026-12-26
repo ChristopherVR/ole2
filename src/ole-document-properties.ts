@@ -1,9 +1,10 @@
 /** Document properties of a compound file: built-in, custom and raw property sets. */
+import { ENTRY_TYPE_STORAGE, type Ole2File } from './ole2-parser-types.js';
 import { parseOle2 } from './ole2-parser-read.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
 import { resizeCompoundFileStream, type CompoundFileStreamResizeOptions } from './ole2-stream-resize.js';
 import { buildCompoundFile, listCompoundFile, repairCompoundFile, type CompoundFileRepairReport } from './ole2-tree-write.js';
-import { createOlePropertySetStream, editOlePropertySets, LINKED_PROPERTY_BIT, readOlePropertySets } from './ole-property-sets.js';
+import { createOlePropertySetStream, PROPERTY_SET_CONTENTS, editOlePropertySets, LINKED_PROPERTY_BIT, readOlePropertySets } from './ole-property-sets.js';
 import {
 	FMTID_DOCUMENT_SUMMARY_INFORMATION,
 	FMTID_SUMMARY_INFORMATION,
@@ -21,6 +22,11 @@ const STREAMS: Record<OlePropertyStreamKind, { name: string; fmtid: string }> = 
 	summary: { name: '\u0005SummaryInformation', fmtid: FMTID_SUMMARY_INFORMATION },
 	'document-summary': { name: '\u0005DocumentSummaryInformation', fmtid: FMTID_DOCUMENT_SUMMARY_INFORMATION },
 };
+
+/** The stream of a property set, which is inside a storage of that name when values of the set need elements of their own ([MS-OLEPS] 2.22). */
+function streamPath(file: Ole2File, name: string): readonly string[] {
+	return file.findEntry([name])?.type === ENTRY_TYPE_STORAGE ? [name, PROPERTY_SET_CONTENTS] : [name];
+}
 
 /** Thumbnail bytes with their clipboard tag; see `OlePropertyScalar`. */
 export interface OleThumbnail { readonly format: number; readonly data: Uint8Array }
@@ -174,7 +180,7 @@ function customProperty(input: OleCustomPropertyInput | OlePropertyValue, curren
 
 /** Raw typed contents of one property-set stream; undefined when absent or malformed. */
 export function readOlePropertySetStream(bytes: Uint8Array, stream: OlePropertyStreamKind, options?: OlePropertyReadOptions): OlePropertySetStream | undefined {
-	const content = readCompoundFileStream(bytes, [STREAMS[stream].name]);
+	const { name } = STREAMS[stream], content = readCompoundFileStream(bytes, [name]) ?? readCompoundFileStream(bytes, [name, PROPERTY_SET_CONTENTS]);
 	return content && readOlePropertySets(content, options);
 }
 
@@ -207,9 +213,9 @@ export function readOleDocumentProperties(bytes: Uint8Array, options?: OleProper
 }
 
 /** Store a changed stream in place, or add a missing one with a canonical rebuild. */
-function storeStream(bytes: Uint8Array, name: string, content: Uint8Array, exists: boolean): OleDocumentPropertyResult {
+function storeStream(bytes: Uint8Array, path: readonly string[], content: Uint8Array, exists: boolean): OleDocumentPropertyResult {
 	if (exists) {
-		const result = resizeCompoundFileStream(bytes, [name], content);
+		const result = resizeCompoundFileStream(bytes, path, content);
 		return result.ok ? result : { ok: false, bytes, reason: 'container-edit-refused' };
 	}
 	try {
@@ -217,7 +223,7 @@ function storeStream(bytes: Uint8Array, name: string, content: Uint8Array, exist
 		// The in-place validator also recognizes encrypted and overlapping content.
 		const probe = nodes.find((node) => node.data?.length);
 		if (probe && replaceCompoundFileStream(bytes, probe.path, probe.data!) === bytes) return { ok: false, bytes, reason: 'container-edit-refused' };
-		const output = buildCompoundFile([...nodes, { path: [name], data: content }], options);
+		const output = buildCompoundFile([...nodes, { path: [...path], data: content }], options);
 		listCompoundFile(output, { strict: true });
 		return { ok: true, bytes: output };
 	} catch {
@@ -280,14 +286,14 @@ function editProperties(bytes: Uint8Array, edits: readonly OleDocumentPropertyEd
 		try { file = parseOle2(output); } catch { return refuse('container-edit-refused'); }
 		// Encrypted documents keep the real properties elsewhere ([MS-OFFCRYPTO] 2.3.5.4).
 		if (['EncryptedSummary', 'EncryptedPackage', 'EncryptionInfo'].some((item) => file.findEntry([item]))) return refuse('encrypted-document');
-		const exists = file.findEntry([name]) !== undefined, stored = readCompoundFileStream(output, [name]);
+		const path = streamPath(file, name), exists = file.findEntry(path) !== undefined, stored = readCompoundFileStream(output, path);
 		if (exists && !stored) return refuse('unreadable-property-stream');
 		// Some writers leave an empty stream behind.
 		const content = stored?.length ? stored : createOlePropertySetStream(fmtid);
 		const edited = editOlePropertySets(content, pending[stream], options);
 		if (!edited.ok) return refuse(edited.reason);
 		if (edited.bytes === content) continue;
-		const result = storeStream(output, name, edited.bytes, exists);
+		const result = storeStream(output, path, edited.bytes, exists);
 		if (!result.ok) return refuse(result.reason);
 		output = result.bytes;
 	}

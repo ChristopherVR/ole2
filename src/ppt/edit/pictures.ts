@@ -8,6 +8,7 @@
 import { decodeBlip } from '../../doc-blip.js';
 import { readArtRecord } from '../../doc-officeart.js';
 import type { DocBlip } from '../../doc-objects-types.js';
+import { convertPictureForOffice } from '../../utils/picture-convert.js';
 import { OA, RT } from '../record-types.js';
 import { buildBlip, buildFbse, pictureUid } from '../writer/blip-writer.js';
 import type { WPictureData } from '../writer/write-model.js';
@@ -64,6 +65,9 @@ export const pictureReferences = (document: PptNode, index: number): number => {
 	const entry = pictureEntries(document)[index - 1];
 	return isEntry(entry) ? viewOf(entry.data!).getUint32(24, true) : 0;
 };
+
+/** The file as the store can hold it: a GIF or TIFF file as PNG, an SVG file as EMF. */
+const officePicture = (file: Uint8Array): Uint8Array => convertPictureForOffice(file, { explain: true })?.bytes ?? file;
 
 /** Recognise an image file and describe it the way the store needs it. */
 export function encodePicture(file: Uint8Array): WPictureData {
@@ -134,14 +138,14 @@ function appendBlip(session: EditSession, picture: WPictureData, references: num
 }
 /** Replace a stored picture for every shape that shows it. */
 export function replaceStoredPicture(session: EditSession, index: number, file: Uint8Array): void {
-	const picture = encodePicture(file);
+	const picture = encodePicture(officePicture(file));
 	const store = storeOf(session.editDocument());
 	const old = store?.children?.[index - 1];
 	if (!store || !isEntry(old)) refuse('Picture is not in the picture store');
 	store.children![index - 1] = appendBlip(session, picture, viewOf(old.data!).getUint32(24, true));
 }
 export function addStoredPicture(session: EditSession, file: Uint8Array): number {
-	const picture = encodePicture(file);
+	const picture = encodePicture(officePicture(file));
 	const document = session.editDocument();
 	let store = storeOf(document);
 	if (!store) {

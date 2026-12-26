@@ -71,7 +71,7 @@ class PartWriter {
 }
 
 /** Checks that a source keeps to its size, which the layout depends on. */
-function counter(size: number): { add(part: Uint8Array): Uint8Array; end(): void } {
+export function counter(size: number): { add(part: Uint8Array): Uint8Array; end(): void } {
 	let seen = 0;
 	const fail = (): never => { throw new Error(`CFB stream source does not produce the ${size} bytes it states`); };
 	return {
@@ -112,7 +112,7 @@ async function* readAll(stream: CompoundFileReadableStream): AsyncGenerator<Uint
 		if (!done) await reader.cancel?.();
 	}
 }
-const iterate = (parts: ReturnType<CompoundFileStreamSource['parts']>) =>
+export const iterate = (parts: ReturnType<CompoundFileStreamSource['parts']>) =>
 	Symbol.iterator in parts || Symbol.asyncIterator in parts ? parts : readAll(parts);
 
 async function* writePartsAsync(plan: CompoundFilePlan): AsyncGenerator<Uint8Array, void, undefined> {

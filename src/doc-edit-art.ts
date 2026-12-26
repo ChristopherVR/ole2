@@ -76,10 +76,10 @@ export interface PictureFile {
 	readonly height: number;
 }
 
-/** Recognise a PNG, JPEG, BMP, EMF or placeable WMF file, or a GIF or TIFF file, which becomes a PNG as in Word. */
+/** Recognise a PNG, JPEG, BMP, EMF or placeable WMF file, a GIF or TIFF file, which becomes a PNG as in Word, or an SVG file, which becomes an EMF. */
 export function pictureFile(given: unknown): PictureFile {
 	let data: WPictureData;
-	const file = given instanceof Uint8Array ? convertPictureForOffice(given)?.bytes ?? given : given;
+	const file = given instanceof Uint8Array ? convertPictureForOffice(given, { explain: true })?.bytes ?? given : given;
 	try {
 		data = encodePicture(file as Uint8Array);
 	} catch {
