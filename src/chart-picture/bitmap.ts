@@ -7,6 +7,7 @@
 import { bitmapOf, type Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
 import { decodeJpeg } from '../utils/jpeg-decoder.js';
+import { convertPictureForOffice } from '../utils/picture-convert.js';
 import { decodePng } from '../utils/png-decoder.js';
 
 const MAX_PIXELS = 1 << 22;
@@ -28,8 +29,11 @@ export function bitmapFrom({ width, height, rgba }: { width: number; height: num
 	const header = new ByteWriter().u32(40).i32(w).i32(h).u16(1).u16(24).u32(0).u32(pixels.length).i32(3780).i32(3780).u32(0).u32(0).toBytes();
 	return { width: w, height: h, header, pixels };
 }
-/** A PNG, JPEG or uncompressed BMP file as a bitmap; undefined for others. */
-export function bitmapFile(data: Uint8Array): Bitmap | undefined {
+/** A PNG, JPEG, GIF, TIFF or uncompressed BMP file as a bitmap; undefined for others. */
+export function bitmapFile(file: Uint8Array): Bitmap | undefined {
+	const odd = (file[0] === 0x47 && file[1] === 0x49) || (file[0] === 0x49 && file[1] === 0x49) || (file[0] === 0x4d && file[1] === 0x4d);
+	const data = odd ? convertPictureForOffice(file)?.bytes : file;
+	if (!data) return undefined;
 	const jpeg = data[0] === 0xff && data[1] === 0xd8;
 	if (data[0] !== 0x89 && !jpeg) return bitmapOf(data);
 	const image = jpeg ? decodeJpeg(data) : decodePng(data);

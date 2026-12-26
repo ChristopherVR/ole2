@@ -14,10 +14,12 @@ export interface ScaleRoom {
 	spacing: number;
 	/** Shares of a whole end at 100%, and 3-D charts at a step that their data reach. */
 	exact?: boolean;
+	/** Bubbles take room beyond their middles. */
+	bubbles?: boolean;
 }
 
 /** The limits and the step Excel chooses for data from `low` to `high`, with those that are set. */
-export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, { room, spacing, exact = false }: ScaleRoom): { min: number; max: number; step: number } {
+export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, { room, spacing, exact = false, bubbles = false }: ScaleRoom): { min: number; max: number; step: number } {
 	let bottom = Math.min(low, high);
 	let top = Math.max(low, high);
 	if (!Number.isFinite(bottom) || !Number.isFinite(top)) [bottom, top] = [0, 1];
@@ -35,6 +37,10 @@ export function niceScale(low: number, high: number, axis: XlsChartAxis | undefi
 	let [first, last] = [bottom - spread * pad, top + spread * pad];
 	if (bottom >= 0) [first, last] = close ? [bottom - spread / 2, last] : [0, top + top * pad];
 	else if (top <= 0) [first, last] = close ? [first, top + spread / 2] : [bottom + bottom * pad, 0];
+	if (bubbles) {
+		if (top > 0 || first < 0) last = top + spread * 0.2;
+		if (bottom < 0 || bottom - spread * 0.2 < 0) first = bottom - spread * 0.2;
+	}
 	[first, last] = [axis?.min ?? first, axis?.max ?? last];
 	const span = Math.max(Math.abs(last - first), Number.MIN_VALUE * 1e10);
 	const most = Math.max(first < 0 && last > 0 ? 2 : 1, Math.min(MOST_STEPS, Math.floor(room / spacing)));

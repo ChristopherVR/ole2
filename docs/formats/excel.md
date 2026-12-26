@@ -414,7 +414,7 @@ done.setControl({ font: { name: 'Arial', size: 9, bold: true }, picture: pngByte
 ```
 
 - Word, Excel and PowerPoint files, binary or OOXML, open in their application. Other files need a `fileName` and become a package that opens like the file itself.
-- `preview` is optional. Without it the picture is drawn: the cells or chart of a workbook, the picture an Office file carries of itself, or an icon with the name of the file. `icon: true` always draws the icon. The picture does not follow the file; Excel draws a new one when the object is edited there.
+- `preview` is optional. Without it the picture is drawn: the cells or chart of a workbook, the picture an Office file carries of itself, or an icon with the name of the file and a sign for its kind. The cells are shown with their conditional formats, shapes, WordArt and pictures; rules such as "today" are decided on the day the picture is drawn. `icon: true` always draws the icon. The picture does not follow the file; Excel draws a new one when the object is edited there.
 - `replace` takes a file of the same kind.
 - `insertOleObject({ range: 'Data!$A$1:$B$3', preview, … })` adds a live picture of cells (the camera of Excel), and `replace({ range })` shows other cells. Excel draws it again when it opens the file.
 - Copying a sheet copies its embedded files. A linked object and its copy share a link until one of them gets another path.

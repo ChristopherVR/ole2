@@ -108,6 +108,15 @@ describe('pictures of embedded files', () => {
 		expect(long).toHaveLength(3);
 		expect(long.at(-1)).toMatch(/\.\.\.$/);
 	});
+	it('has a sign of its own for the common kinds of files', () => {
+		const icon = (name: string) => JSON.stringify(read(drawObjectPicture({ data: Uint8Array.of(1), fileName: name, caption: 'x' })));
+		const names = ['a.xlsx', 'a.docx', 'a.pptx', 'a.vsd', 'a.pdf', 'a.txt', 'a.png', 'a.zip', 'a.mp3', 'a.mp4', 'a.html', 'a.eml', 'a.json', 'a.accdb', 'a.exe', 'a.bin'];
+		expect(new Set(names.map(icon)).size).toBe(names.length);
+		expect(icon('B.JPEG')).toBe(icon('a.png'));
+		expect(icon('noextension')).toBe(icon('a.bin'));
+		// A folder with a dot in its name is not a file type.
+		expect(texts(drawObjectPicture({ path: 'C:\\a.zip\\file' }))).toEqual(['file']);
+	});
 	it('draws an icon for files that are damaged', () => {
 		const damaged = table.slice(0, 1200);
 		expect(isEmf(drawObjectPicture({ data: damaged }))).toBe(true);

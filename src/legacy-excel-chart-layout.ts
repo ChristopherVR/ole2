@@ -21,8 +21,8 @@ const SEEN_BY_EXCEL = [0x1024, 0x089c];
 const UNITS = 4000;
 /** Excel counts from this far inside the chart, in points. */
 const INSET = 4;
-/** Excel counts shapes in a 3-D chart from its labels on: how far those reach around the scene. */
-const SOLID = { left: 6.2, title: 1.7, top: 5.6, bottom: 18.7 };
+/** Excel counts shapes in a 3-D chart from the room for its labels on: how far that is inside of what title and legend leave. */
+const SOLID = { left: 6.2, right: 14, title: 1.7, top: 5.8, bottom: 16 };
 const BUDGET = { points: 65536, work: 65536 };
 
 const CONTINUE = 0x003c;
@@ -38,8 +38,8 @@ function joined(records: readonly XlsRec[]): XlsRecord[] {
 /** The plot area as Excel lays it out, from the values stored with the chart. */
 function measure(records: readonly XlsRec[], globals: readonly XlsRec[], width: number, height: number, sheet: boolean): (ChartBoxes & { chart: XlsChart }) | undefined {
 	try {
-		const { context, numberFormats, palette, fonts } = parseGlobals(joined(globals));
-		const read = readChart(records, { formulas: context, numberFormats, palette, fonts, budget: { ...BUDGET } });
+		const { context, numberFormats, palette, fonts, theme } = parseGlobals(joined(globals));
+		const read = readChart(records, { formulas: context, numberFormats, palette, fonts, ...(theme ? { theme } : {}), budget: { ...BUDGET } });
 		if (!read) return undefined;
 		const chart: XlsChart = { ...read, id: 0, hidden: false, grouped: false };
 		const format = (value: number | string, code: string | undefined): string => {
@@ -70,7 +70,7 @@ function naturalPlot({ inner: { x, y, w, h }, outer, chart }: ChartBoxes & { cha
 	const [group] = chart.groups;
 	if (!group?.view3d || !category || !value) return box;
 	const upright = group.type === 'bar' ? category : value;
-	return { left: SOLID.left + (upright.title ? SOLID.title : 0), top: box.top - SOLID.top, right: outer.x + outer.w - INSET + (['right', 'corner'].includes(chart.legend?.position ?? '') ? 1.5 : -1), bottom: box.bottom + SOLID.bottom };
+	return { left: outer.x + SOLID.left + (upright.title ? SOLID.title : 0), top: outer.y + SOLID.top, right: outer.x + outer.w - SOLID.right, bottom: outer.y + outer.h - SOLID.bottom };
 }
 
 /** Records of a chart with a place for its plot area, if it has shapes that depend on one. */

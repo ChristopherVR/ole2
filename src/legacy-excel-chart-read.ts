@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-chart-read
  */
+import { isAutomaticLook, isAutomaticMarker, nearColor, readEffects } from './legacy-excel-chart-effects.js';
 import type { XlsControl } from './legacy-excel-control-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
 import type { XlsAnchor } from './legacy-excel-anchor.js';
@@ -165,6 +166,8 @@ export interface XlsChartAxis {
 	minorGridlineFormat?: XlsChartLine;
 	titleFont?: XlsChartFont;
 	titlePlace?: XlsChartPlace;
+	/** Fill, border and effects of the frame around the title. */
+	titleFormat?: XlsChartAreaFormat;
 	/** Degrees the title is turned upwards; from 91 it is `value - 90` degrees downwards, and 255 stacks its letters. */
 	titleRotation?: number;
 	labelFont?: XlsChartFont;
@@ -189,6 +192,8 @@ export interface XlsChart {
 	title?: XlsChartText;
 	titleFont?: XlsChartFont;
 	titlePlace?: XlsChartPlace;
+	/** Fill, border and effects of the frame around the title. */
+	titleFormat?: XlsChartAreaFormat;
 	/** Set when the title is the name of the only series, which the file does not repeat. */
 	automaticTitle?: true;
 	/** No Excel from 2007 on saved the chart. Excel 16 gives such a chart another layout, with more room around the plot area. */
@@ -319,6 +324,13 @@ function readTitle(
 ): XlsChartText | undefined {
 	const item = titleNode(list, target);
 	return item && !isDeletedText(item) ? readText(item, context) : undefined;
+}
+
+/** Look of the frame around a title, if it has one. */
+function titleFormat(item: ChartNode | undefined, context: ChartContext): XlsChartAreaFormat | undefined {
+	const frame = item && !isDeletedText(item) ? find(item.children, CH.frame) : undefined;
+	const format = frame && areaFormat(frame, context.theme);
+	return format && ((format.fill && format.fill.type !== 'none') || (format.line && format.line.style !== 'none')) ? format : undefined;
 }
 
 function readAxis(item: ChartNode, context: ChartContext): XlsChartAxis {
@@ -562,7 +574,7 @@ export function readChart(
 		const points = [...pointFormats].sort(([a], [b]) => a - b).flatMap(([point, entry]) => {
 			const attached = find(entry?.children, CH.attachedLabel);
 			const labels = readLabels(texts.get(`${index},${point}`), attached, context, true, ROUND.has(type));
-			const format = { ...readFormat(entry, type, solid), ...(labels ? { labels } : {}) };
+			const format = { ...readFormat(entry, type, solid, context.theme), ...(labels ? { labels } : {}) };
 			return Object.keys(format).length ? [{ index: point, ...format }] : [];
 		});
 		const groupFormat = find(groupNodes[group]!.node.children, CH.dataFormat);
@@ -590,7 +602,8 @@ export function readChart(
 			values: data(1, 1) ?? { cache: [] },
 			...(categories ? { categories } : {}),
 			...(bubbleSizes ? { bubbleSizes } : {}),
-			...readFormat(own, type, solid),
+			...readFormat(groupFormat, type, solid, context.theme),
+			...readFormat(own, type, solid, context.theme, own && field(own, 4) < 6 ? context.theme?.[4 + field(own, 4)] : undefined),
 			smooth: (field(find(own?.children, CH.seriesFormat), 0) & 1) !== 0,
 			...(type === 'bubble'
 				? { bubble3d: (field(find(own?.children, CH.seriesFormat), 0) & 2) !== 0 }
@@ -616,6 +629,8 @@ export function readChart(
 		if (titleFont) axis.titleFont = titleFont;
 		const place = title && textPlace(titleNode(parent.children, AXIS_TARGETS[type]!), 'plotArea');
 		if (place) axis.titlePlace = place;
+		const format = title && titleFormat(titleNode(parent.children, AXIS_TARGETS[type]!), context);
+		if (format) axis.titleFormat = format;
 		const look = title && titleNode(parent.children, AXIS_TARGETS[type]!)?.rec.data;
 		if (look && look.length >= 32) axis.titleRotation = viewOf(look).getUint16(30, true);
 		axes[name] = axis;
@@ -634,6 +649,7 @@ export function readChart(
 	const font = textFont(defaults.at(-1), context);
 	const legend = legendNode(body);
 	const titlePlace = title && textPlace(titleNode(body, 1), 'chart');
+	const titleLook = titleFormat(titleItem, context);
 	const automaticTitle = !title && series.length === 1 && titleItem !== undefined && !isDeletedText(titleItem);
 	const area = find(root, CH.chart)?.rec.data;
 	const size = area && area.length >= 16 ? { width: viewOf(area).getInt32(8, true) / 65536, height: viewOf(area).getInt32(12, true) / 65536 } : undefined;
@@ -656,17 +672,18 @@ export function readChart(
 		...(title ? { title } : {}),
 		...(titleFont ? { titleFont } : {}),
 		...(titlePlace ? { titlePlace } : {}),
+		...(titleLook ? { titleFormat: titleLook } : {}),
 		...(automaticTitle ? { automaticTitle } : {}),
 		...(records.some(({ op }) => op === CH.plotLayout) ? {} : { earlierLayout: true }),
 		...(font ? { font } : {}),
 		axes,
 		...(legend
-			? { legend: { position: legendPosition(legend.node), ...(legendFont ? { font: legendFont } : {}), ...(moved ? { place: moved } : {}), ...(side && side !== 'manual' ? { side } : {}), ...areaFormat(find(legend.node.children, CH.frame)) } }
+			? { legend: { position: legendPosition(legend.node), ...(legendFont ? { font: legendFont } : {}), ...(moved ? { place: moved } : {}), ...(side && side !== 'manual' ? { side } : {}), ...areaFormat(find(legend.node.children, CH.frame), context.theme) } }
 			: {}),
 		...(dataTable ? { dataTable } : {}),
 		series,
-		chartArea: areaFormat(find(body, CH.frame)),
-		plotArea: { ...areaFormat(plot?.rec.op === CH.frame ? plot : undefined), ...(plotPlace ? { place: plotPlace } : {}) },
+		chartArea: areaFormat(find(body, CH.frame), context.theme),
+		plotArea: { ...areaFormat(plot?.rec.op === CH.frame ? plot : undefined, context.theme), ...(plotPlace ? { place: plotPlace } : {}) },
 		...(size && size.width > 0 && size.height > 0 ? { size } : {}),
 		...(walls ? { walls: surfaceFormat(walls.node) } : {}),
 		...(floor ? { floor: surfaceFormat(floor.node) } : {}),
@@ -687,7 +704,7 @@ function push<T>(map: Map<number, T[]>, key: number, item: T): void {
 }
 
 /** Formatting of a series or point that its chart type uses and that is not automatic. */
-function readFormat(item: ChartNode | undefined, type: XlsChartType, solid: boolean): Omit<XlsChartPoint, 'index'> {
+function readFormat(item: ChartNode | undefined, type: XlsChartType, solid: boolean, theme?: readonly string[], accent?: string): Omit<XlsChartPoint, 'index'> {
 	const list = item?.children;
 	const lines = !solid && (type === 'line' || type === 'scatter' || type === 'radar');
 	const fill = lines ? undefined : readFill(list);
@@ -696,17 +713,25 @@ function readFormat(item: ChartNode | undefined, type: XlsChartType, solid: bool
 	// Here the fill properties are those of the markers.
 	const gel = marker?.rgb && find(list, CH.gelFrame);
 	if (gel) marker.rgb = fillProperties(nodeData(gel))?.color ?? marker.rgb;
-	const theme = lines ? themeColor(list) : undefined;
-	if (theme) {
+	// At times Excel writes only the palette colour nearest to that of an automatic line or marker.
+	const legacy = line?.rgb ?? marker?.borderRgb;
+	if (gel && marker.rgb && marker.borderRgb && isAutomaticMarker(list) && nearColor(marker.rgb, marker.borderRgb)) marker.borderRgb = marker.rgb;
+	const exact = lines ? themeColor(list) : undefined;
+	const own = lines ? (exact ?? (accent && legacy && isAutomaticLook(list) && nearColor(accent, legacy) ? accent : undefined)) : undefined;
+	if (own) {
 		// The records hold palette colours close to those of the theme, which the fill has exactly.
-		if (line && line.style !== 'none') Object.assign(line, { rgb: theme, ...(line.weight === 'thick' ? { width: AUTOMATIC_WIDTH } : {}) });
-		if (marker?.borderRgb) marker.borderRgb = theme;
+		if (line && line.style !== 'none') Object.assign(line, { rgb: own, ...(exact && line.weight === 'thick' ? { width: AUTOMATIC_WIDTH } : {}) });
+		if (marker?.borderRgb) marker.borderRgb = own;
 	}
 	const explosion = field(find(list, CH.pieFormat), 0);
+	const effects = readEffects(list, theme);
+	const markerEffects = lines ? readEffects(list, theme, 1) : undefined;
 	return {
 		...(fill ? { fill } : {}),
 		...(line ? { line } : {}),
 		...(marker ? { marker } : {}),
+		...(effects ? { effects } : {}),
+		...(markerEffects ? { markerEffects } : {}),
 		...(explosion && (type === 'pie' || type === 'doughnut') ? { explosion } : {}),
 	};
 }

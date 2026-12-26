@@ -17,9 +17,12 @@ import type {
 	XlsChartPoint,
 	XlsChartSeries,
 } from '../legacy-excel-chart-read.js';
+import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsCellValue } from '../legacy-excel-workbook-types.js';
 import { averageColor, bitmapFile } from './bitmap.js';
+import { readMetafile } from './metafile.js';
 import type { EmfCanvas, Fill, Point, Stroke } from './emf-canvas.js';
+import { isGradient, styled, type PlainFill } from './paint.js';
 import { ascent, clip, heightOf, keyWidth, widthOf, type Box, type TextLook } from './layout.js';
 import type { ChartSource } from './source.js';
 
@@ -73,7 +76,7 @@ export class ChartPainter {
 	readonly frame: Box;
 	/** The plot area without the labels of its axes, once it is known. */
 	plot: Box;
-	readonly #images = new Map<XlsChartFill, Fill>();
+	readonly #images = new Map<XlsChartFill, PlainFill>();
 	readonly #late: (() => void)[] = [];
 
 	constructor(
@@ -104,7 +107,13 @@ export class ChartPainter {
 
 	/** Something to draw on top of all data, such as a label. */
 	later(draw: () => void): void {
-		this.#late.push(draw);
+		if (!this.canvas.behind) this.#late.push(draw);
+	}
+	/** Draw the data; shadows and glow of all series lie behind every one of them. */
+	data(draw: () => void, limits?: Box): void {
+		const some = this.series.some(({ effects, markerEffects, points }) => effects || markerEffects || points?.some((point) => point.effects || point.markerEffects));
+		if (some) this.canvas.layered(draw, limits);
+		else draw();
 	}
 	finish(): void {
 		for (const draw of this.#late) draw();
@@ -115,11 +124,17 @@ export class ChartPainter {
 	auto(index: number, line: boolean): string {
 		const { palette } = this.source;
 		const slot = index % 56;
-		// Automatic fills use entries 24-31, lines 32-39, and then the rest of the palette.
-		const at = slot < 8 ? (line ? 32 : 24) + slot : 8 + ((slot + (line ? 32 : 24)) % 56);
+		// Automatic fills use entries 24-31, lines 32-39, and then the rest of the palette; Graph's fills go on with the colours of lines.
+		const at = slot < 8 ? (line ? 32 : 24) + slot : 8 + ((slot + (line ? 32 : this.source.graph ? 16 : 24)) % 56);
 		return palette[at] ?? '808080';
 	}
-	fill(fill: XlsChartFill | undefined, fallback: string | undefined): Fill | undefined {
+	fill(fill: XlsChartFill | undefined, fallback: string | undefined, effects?: XlsChartEffects): Fill | undefined {
+		const base = this.#plainFill(fill, fallback);
+		if (base === undefined) return undefined;
+		const clear = isGradient(base) && base.stops.some(({ transparency }) => transparency);
+		return clear ? { base, opacity: 1, ...(effects ? { effects } : {}) } : styled(base, 1 - (fill?.transparency ?? 0), effects);
+	}
+	#plainFill(fill: XlsChartFill | undefined, fallback: string | undefined): PlainFill | undefined {
 		if (!fill) return fallback;
 		if (fill.type === 'none') return undefined;
 		const { gradient, pattern, picture, backRgb = 'FFFFFF' } = fill;
@@ -130,38 +145,55 @@ export class ChartPainter {
 		let found = this.#images.get(fill);
 		if (!found) {
 			const image = bitmapFile(picture.data);
-			found = image ? { image, tile: picture.tile, rgb: averageColor(image) } : rgb;
+			const drawing = image ? undefined : readMetafile(picture.data);
+			found = image ? { image, tile: picture.tile, rgb: averageColor(image) } : drawing ? { drawing, tile: picture.tile, rgb: drawing.rgb } : rgb;
 			this.#images.set(fill, found);
 		}
 		return found;
 	}
-	stroke(line: XlsChartLine | undefined, fallback: Stroke | undefined): Stroke | undefined {
-		if (!line) return fallback;
+	stroke(line: XlsChartLine | undefined, fallback: Stroke | undefined, effects?: XlsChartEffects): Stroke | undefined {
+		if (!line) return fallback && effects ? { ...fallback, effects } : fallback;
 		if (line.style === 'none') return undefined;
 		const gray = { darkGray: '404040', mediumGray: '808080', lightGray: 'C0C0C0' }[line.style as string];
 		const dash = DASHES[line.style];
-		return { rgb: line.rgb ?? gray ?? fallback?.rgb ?? '000000', width: line.width ?? LINE_WIDTH[line.weight], ...(dash ? { dash } : {}) };
+		return { rgb: line.rgb ?? gray ?? fallback?.rgb ?? '000000', width: line.width ?? LINE_WIDTH[line.weight], ...(dash ? { dash } : {}), ...(line.transparency ? { opacity: 1 - line.transparency } : {}), ...(effects ? { effects } : {}) };
+	}
+	/** The frame of an element: its fill, border and effects. */
+	area(format: XlsChartAreaFormat, { x, y, w, h }: Box, fallback?: string): void {
+		const fill = this.fill(format.fill, fallback, format.effects);
+		const draw = (): void => this.canvas.rect(x, y, w, h, fill, this.border(fill === undefined ? format : { ...format, effects: undefined }));
+		if (format.effects) this.canvas.layered(draw);
+		else draw();
 	}
 	/** Border of the chart, its plot area or its legend. */
-	border({ line, automaticLine }: XlsChartAreaFormat): Stroke | undefined {
-		return this.stroke(line, automaticLine && HAIRLINE);
+	border({ line, automaticLine, effects }: Omit<XlsChartAreaFormat, 'effects'> & { effects?: XlsChartEffects | undefined }): Stroke | undefined {
+		return this.stroke(line, automaticLine && HAIRLINE, effects);
 	}
 	isLine(series: Drawn): boolean {
 		const { type, view3d } = this.groupOf(series);
 		return (type === 'line' && !view3d) || type === 'scatter' || type === 'radar';
 	}
 	lineOf(series: Drawn): Stroke | undefined {
-		return this.stroke(series.line, { rgb: this.auto(series.index, true), width: this.chart.earlierLayout ? 1 : 1.5 });
+		return this.stroke(series.line, { rgb: this.auto(series.index, true), width: this.chart.earlierLayout ? 1 : 1.5 }, series.effects);
+	}
+	/** Effects of a point; 3-D charts have no glow and no soft edges, and their shadow falls on the floor. */
+	effectsOf(series: Drawn, point: number): XlsChartEffects | undefined {
+		return series.formats.get(point)?.effects ?? series.effects;
+	}
+	#flatEffects(series: Drawn, point: number): XlsChartEffects | undefined {
+		return this.groupOf(series).view3d ? undefined : this.effectsOf(series, point);
 	}
 	/** Fill of a point; `vary` gives every point an automatic colour of its own. */
 	pointFill(series: Drawn, point: number, vary: boolean): Fill | undefined {
-		const own = series.formats.get(point)?.fill;
-		return this.fill(own ?? series.fill, this.auto(vary ? point : series.index, false));
+		const own = series.formats.get(point);
+		return this.fill(own?.fill ?? series.fill, this.auto(vary ? point : series.index, false), this.#flatEffects(series, point));
 	}
 	edge(series: Drawn, point = -1): Stroke | undefined {
-		return this.stroke(series.formats.get(point)?.line ?? series.line, BORDER);
+		const own = series.formats.get(point);
+		const hollow = (own?.fill ?? series.fill)?.type === 'none';
+		return this.stroke(own?.line ?? series.line, BORDER, hollow ? this.#flatEffects(series, point) : undefined);
 	}
-	marker(series: Drawn, marker: XlsChartMarker | undefined, x: number, y: number): void {
+	marker(series: Drawn, marker: XlsChartMarker | undefined, x: number, y: number, effects: XlsChartEffects | undefined = series.markerEffects): void {
 		const automatic: XlsChartMarker = {
 			type: (['diamond', 'square', 'triangle', 'x', 'star', 'circle', 'plus', 'shortBar', 'longBar'] as const)[series.index % 9]!,
 			size: 5,
@@ -172,7 +204,9 @@ export class ChartPainter {
 		if (type === 'none') return;
 		const r = size / 2;
 		const rim = borderRgb ?? rgb ?? '000000';
-		const stroke: Stroke = { rgb: rim, width: 0.75 };
+		const open = rgb === undefined || ['x', 'star', 'plus', 'shortBar', 'longBar'].includes(type);
+		const stroke: Stroke = { rgb: rim, width: 0.75, ...(effects && open ? { effects } : {}) };
+		const inside = rgb === undefined ? undefined : styled(rgb, 1, effects);
 		const { canvas } = this;
 		const lines = (...parts: readonly (readonly [number, number, number, number])[]): void => {
 			for (const [a, b, c, d] of parts)
@@ -184,11 +218,11 @@ export class ChartPainter {
 					stroke,
 				);
 		};
-		const shape = (...points: readonly Point[]): void => canvas.polygon(points.map(([a, b]): Point => [x + a * r, y + b * r]), rgb, stroke);
+		const shape = (...points: readonly Point[]): void => canvas.polygon(points.map(([a, b]): Point => [x + a * r, y + b * r]), inside, stroke);
 		if (type === 'square') shape([-1, -1], [1, -1], [1, 1], [-1, 1]);
 		else if (type === 'diamond') shape([0, -1], [1, 0], [0, 1], [-1, 0]);
 		else if (type === 'triangle') shape([0, -1], [1, 1], [-1, 1]);
-		else if (type === 'circle') canvas.ellipse(x, y, r, r, rgb, stroke);
+		else if (type === 'circle') canvas.ellipse(x, y, r, r, inside, stroke);
 		else if (type === 'shortBar') lines([0, 0, 1, 0]);
 		else if (type === 'longBar') lines([-1, 0, 1, 0]);
 		else {
@@ -199,6 +233,9 @@ export class ChartPainter {
 	}
 	/** Sample of a series, as in the legend, `width` wide; that of an area is as high. */
 	key(series: Drawn, x: number, middle: number, width: number, point = -1): void {
+		this.canvas.unshaded(() => this.#key(series, x, middle, width, point));
+	}
+	#key(series: Drawn, x: number, middle: number, width: number, point: number): void {
 		if (this.isLine(series)) {
 			const stroke = this.lineOf(series);
 			if (stroke)
@@ -209,10 +246,17 @@ export class ChartPainter {
 					],
 					stroke,
 				);
-			this.marker(series, series.marker, x + width / 2, middle);
+			const { marker } = series;
+			const most = heightOf(this.look(this.chart.legend?.font)) * 0.6;
+			this.marker(series, marker && marker.size > most ? { ...marker, size: most } : marker, x + width / 2, middle);
 			return;
 		}
-		this.canvas.rect(x, middle - width / 2, width, width, this.pointFill(series, Math.max(0, point), point >= 0), this.edge(series));
+		const at = Math.max(0, point);
+		const own = series.formats.get(at);
+		// Samples of 3-D charts show what lights and bevels do to flat shapes.
+		const fill = this.fill(own?.fill ?? series.fill, this.auto(point >= 0 ? at : series.index, false), this.effectsOf(series, at));
+		if (this.groupOf(series).type === 'bubble') this.canvas.ellipse(x + width / 2, middle, width / 2, width / 2, fill, this.edge(series));
+		else this.canvas.rect(x, middle - width / 2, width, width, fill, this.edge(series));
 	}
 
 	// --- text -------------------------------------------------------------------
@@ -220,9 +264,10 @@ export class ChartPainter {
 	/** How a text looks: its own font, or else that of the chart. */
 	look(font: XlsChartFont | undefined, bold = false): TextLook {
 		const own = font ?? this.chart.font;
-		if (!own) return { size: 10, bold };
-		const { name, size, italic, rgb } = own;
-		return { size: Math.max(1, Math.min(200, size || 10)), bold: font ? font.bold : bold || own.bold, ...(italic ? { italic } : {}), ...(name ? { face: name } : {}), ...(rgb ? { rgb } : {}) };
+		const graph = this.source.graph && this.chart.earlierLayout ? { graph: true as const } : {};
+		if (!own) return { size: 10, bold, ...graph };
+		const { name, size, italic, rgb, effects } = own;
+		return { size: Math.max(1, Math.min(200, size || 10)), bold: font ? font.bold : bold || own.bold, ...(italic ? { italic } : {}), ...(name ? { face: name } : {}), ...(rgb ? { rgb } : {}), ...(effects ? { effects } : {}), ...graph };
 	}
 	textWidth(text: string, look: TextLook): number {
 		return widthOf(text, look);

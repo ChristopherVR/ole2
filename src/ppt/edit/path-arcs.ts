@@ -39,7 +39,8 @@ const LIMO = 339;
 const DEGREE = Math.PI / 180;
 const FIXED = 65536;
 
-function calculate(formula: number, a: number, b: number, c: number): number | undefined {
+/** The formulas of [MS-ODRAW] 2.4.30, by number; undefined for others. */
+export function calculate(formula: number, a: number, b: number, c: number): number | undefined {
 	switch (formula) {
 		case 0:
 			return a + b - c;
@@ -70,7 +71,7 @@ function calculate(formula: number, a: number, b: number, c: number): number | u
 		case 13:
 			return Math.sqrt(Math.max(0, a));
 		case 14:
-			return a + b * FIXED + c * FIXED;
+			return a + b * FIXED - c * FIXED;
 		case 15:
 			return b ? c * Math.sqrt(Math.max(0, 1 - (a / b) ** 2)) : 0;
 		case 16:

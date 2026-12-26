@@ -10,14 +10,22 @@ import { bitmapFile } from '../chart-picture/bitmap.js';
 import { EmfCanvas, type Point, type Stroke } from '../chart-picture/emf-canvas.js';
 import { chartSource } from '../chart-picture/source.js';
 import { paintChart } from '../chart-picture/index.js';
-import type { Fill } from '../chart-picture/paint.js';
+import { readMetafile } from '../chart-picture/metafile.js';
+import { mix, type Fill } from '../chart-picture/paint.js';
 import { SheetGrid } from '../legacy-excel-anchor.js';
 import { formatValue } from '../legacy-excel-calc-format.js';
+import { conditionLooks, type ConditionLook } from '../legacy-excel-condition-look.js';
 import type { XlsChart } from '../legacy-excel-chart-read.js';
+import { openDrawing } from '../legacy-excel-chart-grid.js';
+import { objectId } from '../legacy-excel-drawing.js';
+import type { XlsPicture } from '../legacy-excel-object-read.js';
+import { frameOf } from '../legacy-excel-shape-frame.js';
 import { viewOf } from '../legacy-excel-stream-model.js';
+import { XlsWorkbookEditor } from '../legacy-excel-workbook-editor.js';
 import type { XlsBorderEdge, XlsBorderStyle, XlsCell, XlsColor, XlsFill, XlsFillPattern, XlsFont, XlsRange, XlsSheet, XlsWorkbook, XlsXf } from '../legacy-excel-workbook-types.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from '../xls-document.js';
 import { recordsOf, streamOf } from '../xls-objects.js';
+import { drawConditionIcon } from './condition-icons.js';
 import type { PictureSize } from './icon.js';
 import { drawShape } from './shapes.js';
 import { linesOf, runs, style, widthOf, type Look, type Piece } from './text-lines.js';
@@ -84,6 +92,31 @@ interface Area {
 	h: number;
 }
 
+interface Shown {
+	text: string;
+	side: 'left' | 'right' | 'center';
+	number?: number;
+}
+/** Text of a cell with what decides about its place. */
+interface Writing {
+	cell: XlsReadonly<XlsCell>;
+	shown: Shown;
+	xf: XlsXf;
+	base: Look;
+	condition: ConditionLook | undefined;
+	side: 'left' | 'right' | 'center';
+	inset: number;
+	/** Width for the text. */
+	room: number;
+	area: Area;
+	range: XlsRange;
+	row: number;
+	wrap: boolean;
+}
+const FILL: XlsFill = { pattern: 'solid', fg: { auto: true }, bg: { auto: true } };
+/** The edges of a cell with that of the cell beside it. */
+const SIDES = [['left', 'right', 0, -1], ['right', 'left', 0, 1], ['top', 'bottom', -1, 0], ['bottom', 'top', 1, 0]] as const;
+
 class CellPicture {
 	readonly #book: XlsWorkbook;
 	readonly #own: XlsReadonly<XlsSheet>;
@@ -98,6 +131,8 @@ class CellPicture {
 	readonly #crossed = new Set<number>();
 	readonly #canvas: EmfCanvas;
 	readonly #grid: SheetGrid;
+	readonly #conditions: ReturnType<typeof conditionLooks> | undefined;
+	readonly #looks = new Map<number, ConditionLook | undefined>();
 
 	constructor(
 		readonly document: XlsDocument,
@@ -136,6 +171,11 @@ class CellPicture {
 		if (shape && shape.width > 0 && shape.height > 0) [width, height] = [Math.max(width, Math.min(MAX_SIDE, (height * shape.width) / shape.height)), Math.max(height, Math.min(MAX_SIDE, (width * shape.height) / shape.width))];
 		this.#canvas = new EmfCanvas(width, height);
 		this.#grid = grid;
+		if (own.conditionalFormats.length) {
+			const editor = new XlsWorkbookEditor(document.getStream('Workbook') ?? new Uint8Array());
+			const between = (from: XlsColor, to: XlsColor, share: number): XlsColor => ({ rgb: mix(this.#color(from, 'FFFFFF'), this.#color(to, 'FFFFFF'), share) });
+			this.#conditions = conditionLooks(editor, this.#book, sheet.index, between);
+		}
 	}
 
 	#color(color: XlsColor | undefined, automatic: string): string {
@@ -144,7 +184,20 @@ class CellPicture {
 		if (theme !== undefined) return tinted(THEME[theme] ?? automatic, tint);
 		return tinted(rgb ?? (index !== undefined && index < 64 ? (this.#book.palette[index] ?? automatic) : automatic), rgb ? tint : 0);
 	}
+	/** What conditional formats change in a cell. */
+	#condition(row: number, col: number): ConditionLook | undefined {
+		if (!this.#conditions) return undefined;
+		const key = row * 256 + col;
+		if (!this.#looks.has(key)) this.#looks.set(key, this.#conditions(row, col, this.#cells.get(key)?.value ?? null));
+		return this.#looks.get(key);
+	}
+	/** Format of a cell as it is shown. */
 	#xf(row: number, col: number): XlsXf | undefined {
+		const xf = this.#stored(row, col);
+		const look = xf && this.#condition(row, col);
+		return look ? { ...xf, ...(look.fill ? { fill: { ...FILL, ...look.fill } } : {}), ...(look.numFmt === undefined ? {} : { numFmt: look.numFmt }) } : xf;
+	}
+	#stored(row: number, col: number): XlsXf | undefined {
 		return this.#book.xfs[this.#cells.get(row * 256 + col)?.xf ?? this.#rowFormats.get(row) ?? this.#formats[col] ?? 15];
 	}
 	#fill({ pattern, fg, bg }: XlsFill): Fill | undefined {
@@ -174,9 +227,15 @@ class CellPicture {
 				const area = this.#area(range);
 				if (area.w > 0 && area.h > 0) blocks.push({ row: range.firstRow, col: range.firstCol, area, xf: this.#xf(range.firstRow, range.firstCol), range });
 			}
+		// Programs that turn the picture into pixels see black behind a see-through shape without this.
+		if (this.sheet.snapshot.shapes.some(({ fill, line }) => (fill?.visible && fill.opacity < 1) || (line?.visible && line.opacity < 1))) this.#canvas.rect(0, 0, this.#canvas.width, this.#canvas.height, 'FFFFFF');
 		for (const { area, xf } of blocks) {
 			const fill = xf && this.#fill(xf.fill);
 			if (fill !== undefined) this.#canvas.rect(area.x, area.y, area.w, area.h, fill);
+		}
+		for (const { row, col, area } of blocks) {
+			const bar = this.#condition(row, col)?.bar;
+			if (bar) this.#bar(bar, area);
 		}
 		const texts = blocks.map((block) => this.#text(block));
 		if (this.#own.view.showGridLines)
@@ -190,13 +249,24 @@ class CellPicture {
 			}
 		for (const draw of texts) draw?.();
 		for (let row = firstRow; row <= lastRow; row++)
-			for (let col = firstCol; col <= lastCol; col++) if (this.#cells.has(row * 256 + col) || this.#rowFormats.has(row) || this.#formats[col] !== undefined) this.#borders(row, col);
+			for (let col = firstCol; col <= lastCol; col++) if (this.#conditions || this.#cells.has(row * 256 + col) || this.#rowFormats.has(row) || this.#formats[col] !== undefined) this.#borders(row, col);
 		this.#objects();
 		return this.#canvas.toBytes();
 	}
 	#borders(row: number, col: number): void {
-		const border = this.#xf(row, col)?.border;
-		if (!border) return;
+		const own = this.#stored(row, col)?.border;
+		if (!own) return;
+		const border = { ...own };
+		if (this.#conditions)
+			for (const [edge, opposite, down, right] of SIDES) {
+				const set = this.#condition(row, col)?.border[edge];
+				const beside = row + down >= 0 && col + right >= 0 ? this.#condition(row + down, col + right)?.border[opposite] : undefined;
+				// An edge belongs to both cells beside it: a line of a rule comes first, then its removal.
+				if (set === undefined && beside === undefined) continue;
+				const line = set ?? beside;
+				if (line) border[edge] = line;
+				else delete border[edge];
+			}
 		const merge = this.#merged.get(row * 256 + col);
 		const { x, y, w, h } = this.#area({ firstRow: row, lastRow: row, firstCol: col, lastCol: col });
 		if (!w || !h) return;
@@ -216,14 +286,24 @@ class CellPicture {
 		if (border.diagonalUp) line(border.diagonal, [x, y + h], [x + w, y], [1, 0]);
 	}
 
+	/** A data bar: Excel leaves a point free beside and above it. */
+	#bar({ color, length }: NonNullable<ConditionLook['bar']>, { x, y, w, h }: Area): void {
+		const width = Math.max(0, w - 1.5) * length;
+		const rgb = this.#color(color, '638EC6');
+		const mirrored = this.#own.view.rightToLeft;
+		if (width < 0.25 || h <= 2) return;
+		const stops = [{ position: 0, rgb }, { position: 1, rgb: mix(rgb, 'FFFFFF', 0.85) }];
+		this.#canvas.rect(mirrored ? x + w - 1 - width : x + 1, y + 1, width, h - 2, { angle: mirrored ? 180 : 0, stops });
+	}
+
 	// --- text -------------------------------------------------------------------
 
-	#look(font: XlsFont | undefined, own?: XlsColor): Look {
-		const { name = 'Arial', size = 10, bold = false, italic = false, underline = 'none', strike = false, script = 'none' } = font ?? {};
-		return { name, size, bold, italic, underline, strike, script, rgb: this.#color(own ?? font?.color, '000000') };
+	#look(font: XlsFont | undefined, own?: XlsColor, over: ConditionLook['font'] = {}): Look {
+		const { name = 'Arial', size = 10, bold = false, italic = false, underline = 'none', strike = false, script = 'none' } = { ...font, ...over };
+		return { name, size, bold, italic, underline, strike, script, rgb: this.#color(over.color ?? own ?? font?.color, '000000') };
 	}
 	/** Text of a cell as shown, and how it is aligned without a setting of its own. */
-	#shown(cell: XlsReadonly<XlsCell>, format: string): { text: string; side: 'left' | 'right' | 'center'; number?: number } | undefined {
+	#shown(cell: XlsReadonly<XlsCell>, format: string): Shown | undefined {
 		const { value, formula } = cell;
 		const { showFormulas, showZeros } = this.#own.view;
 		if (showFormulas && formula !== undefined) return { text: `=${formula}`, side: 'left' };
@@ -242,22 +322,39 @@ class CellPicture {
 	/** Prepares the text of a cell; it is drawn after the grid lines, which it can run over. */
 	#text({ row, col, area, xf, range }: { row: number; col: number; area: Area; xf: XlsXf | undefined; range: XlsRange }): (() => void) | undefined {
 		const cell = this.#cells.get(row * 256 + col);
+		const condition = this.#condition(row, col);
 		const shown = cell && xf && this.#shown(cell, xf.numFmt);
 		if (!cell || !shown || !xf) return undefined;
 		const { alignment } = xf;
 		const font = this.#book.fonts[xf.font];
-		const base = this.#look(font, xf.fontColor);
+		const base = this.#look(font, xf.fontColor, condition?.font);
 		const wrap = alignment.wrap || ['justify', 'distributed'].includes(alignment.horizontal) || ['justify', 'distributed'].includes(alignment.vertical);
 		const side = { general: shown.side, left: 'left', fill: 'left', justify: 'left', center: 'center', centerContinuous: 'center', distributed: 'center', right: 'right' }[alignment.horizontal] as 'left' | 'right' | 'center';
-		const inset = PAD + alignment.indent * base.size * 0.9;
+		const { icon, hidden } = condition ?? {};
+		const mark = icon ? this.#icon(icon, hidden && alignment.horizontal !== 'general' ? side : 'left', alignment.vertical, base.size, area) : undefined;
+		if (hidden) return mark?.draw;
+		// Text at the side of an icon starts after it.
+		const inset = PAD + alignment.indent * base.size * 0.9 + (mark && side === 'left' ? mark.size : 0);
 		const room = Math.max(1, area.w - PAD - inset);
+		const draw = this.#lines({ cell, shown, xf, base, condition, side, inset, room, area, range, row, wrap });
+		return mark ? () => [mark.draw, draw].forEach((step) => step?.()) : draw;
+	}
+	#icon(icon: NonNullable<ConditionLook['icon']>, side: 'left' | 'right' | 'center', vertical: string, font: number, { x, y, w, h }: Area): { size: number; draw: () => void } {
+		const size = font * 1.05;
+		const gap = 0.5 + font * 0.1;
+		const left = side === 'left' ? x + gap : side === 'right' ? x + w - gap - size : x + (w - size) / 2;
+		const top = vertical === 'top' ? y + 1.5 : vertical === 'center' ? y + (h - size) / 2 : y + h - size - 0.5;
+		return { size, draw: () => this.#canvas.clipped(x, y, w, h, () => drawConditionIcon(this.#canvas, icon, left, top, size)) };
+	}
+	#lines({ cell, shown, xf, base, condition, side, inset, room, area, range, row, wrap }: Writing): (() => void) | undefined {
+		const { alignment } = xf;
 		let { text } = shown;
 		const turned = alignment.rotation === 255 ? 0 : alignment.rotation > 90 ? 90 - alignment.rotation : alignment.rotation;
 		if (shown.number !== undefined && !turned && !alignment.shrinkToFit) text = fitted(shown.number, text, xf.numFmt, (value) => widthOf(value, base) <= room + PAD, room / Math.max(1, widthOf('#', base)));
 		if (alignment.horizontal === 'fill' && text) text = text.repeat(Math.max(1, Math.min(200, Math.floor(room / Math.max(1, widthOf(text, base))))));
 		if (!text) return undefined;
 		const { richText } = cell;
-		const pieces: Piece[] = typeof cell.value === 'string' && richText?.length && text === cell.value ? runs(text, richText, (index) => (index === undefined ? base : this.#look(this.#book.fonts[index]))) : [{ text, look: base }];
+		const pieces: Piece[] = typeof cell.value === 'string' && richText?.length && text === cell.value ? runs(text, richText, (index) => (index === undefined ? base : this.#look(this.#book.fonts[index], undefined, condition?.font))) : [{ text, look: base }];
 		if (alignment.rotation === 255) {
 			const letters = [...text].slice(0, 100);
 			const height = letters.length * base.size * 1.15;
@@ -326,31 +423,44 @@ class CellPicture {
 
 	// --- objects ----------------------------------------------------------------
 
+	/** What lies on the cells, from the back to the front. */
 	#objects(): void {
-		const { sheet } = this;
+		const { sheet, document } = this;
 		const [left, top] = [this.#offset(this.#range.firstCol, (i) => this.#grid.width(i)), this.#offset(this.#range.firstRow, (i) => this.#grid.height(i))];
-		const place = (bounds: { left: number; top: number; width: number; height: number } | undefined, draw: (width: number, height: number) => void): void => {
-			if (bounds && bounds.width + bounds.height > 1) this.#canvas.moved(bounds.left - left, bounds.top - top, () => draw(bounds.width, bounds.height));
-		};
-		for (const picture of sheet.pictures) {
-			const { hidden, format, rotation, crop } = picture.snapshot;
-			const data = hidden || rotation || (format !== 'png' && format !== 'bmp') ? undefined : picture.data;
-			const image = data && bitmapFile(data);
-			if (!image) continue;
-			const { left: l = 0, top: t = 0, right: r = 0, bottom: b = 0 } = crop ?? {};
-			const part = [image.width * Math.max(0, l), image.height * Math.max(0, t), image.width * (1 - Math.max(0, l) - Math.max(0, r)), image.height * (1 - Math.max(0, t) - Math.max(0, b))] as const;
-			place(picture.bounds, (width, height) => this.#canvas.image(image, part, 0, 0, width, height));
+		const { pictures, shapes, charts } = sheet.snapshot;
+		if (!pictures.length && !shapes.length && !charts.length) return;
+		const byId = <T extends { readonly id: number }>(list: readonly T[]): ReadonlyMap<number, T> => new Map(list.map((item) => [item.id, item]));
+		const [pictureOf, shapeOf, chartOf] = [byId(pictures), byId(shapes), byId(charts)];
+		const { drawing, grid } = openDrawing(streamOf(document), sheet.index);
+		for (const item of drawing.shapes()) {
+			if (!item.obj) continue;
+			const id = objectId(item.obj);
+			const [picture, shape, chart] = [pictureOf.get(id), shapeOf.get(id), chartOf.get(id)];
+			if ((picture ?? shape ?? chart)?.hidden !== false) continue;
+			const bounds = frameOf(item, grid);
+			if (!bounds || !(bounds.width + bounds.height > 1)) continue;
+			const { width, height } = bounds;
+			this.#canvas.moved(bounds.left - left, bounds.top - top, () => {
+				if (picture) this.#picture(picture, sheet.pictures.find((node) => node.id === id)?.data, width, height);
+				else if (shape) drawShape(this.#canvas, shape, { width, height }, (color, automatic) => this.#color(color, automatic), (font) => this.#look(this.#book.fonts[font]));
+				else paintChart(this.#canvas, chartSource(document, chart as XlsChart), width, height);
+			});
 		}
-		for (const shape of sheet.shapes) {
-			if (shape.snapshot.hidden) continue;
-			place(shape.bounds, (width, height) =>
-				drawShape(this.#canvas, shape.snapshot, { width, height }, (color, automatic) => this.#color(color, automatic), (font) => this.#look(this.#book.fonts[font])),
-			);
-		}
-		for (const chart of sheet.charts) {
-			if (chart.snapshot.hidden) continue;
-			place(chart.bounds, (width, height) => paintChart(this.#canvas, chartSource(this.document, chart.snapshot as XlsChart), width, height));
-		}
+	}
+	#picture({ rotation = 0, flipH, flipV, crop }: XlsReadonly<XlsPicture>, data: Uint8Array | undefined, width: number, height: number): void {
+		const image = data && bitmapFile(data);
+		const drawing = data && !image ? readMetafile(data) : undefined;
+		if (!image && !drawing) return;
+		const { left = 0, top = 0, right = 0, bottom = 0 } = crop ?? {};
+		const [w, h] = [Math.max(0.001, 1 - left - right), Math.max(0.001, 1 - top - bottom)];
+		this.#canvas.turned(rotation, width / 2, height / 2, () => {
+			// The whole picture is larger than its frame where it is cropped, and smaller where it has a margin.
+			const whole = { x: (-left / w) * width, y: (-top / h) * height, w: width / w, h: height / h };
+			this.#canvas.clipped(0, 0, width, height, () => {
+				if (drawing) drawing.draw(this.#canvas, whole);
+				else this.#canvas.image(image!, [0, 0, image!.width, image!.height], whole.x, whole.y, whole.w, whole.h);
+			});
+		}, flipH, flipV);
 	}
 	#offset(count: number, size: (i: number) => number): number {
 		let sum = 0;

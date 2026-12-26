@@ -97,6 +97,7 @@ export type {
 	XlsChartType,
 	XlsLegendPosition,
 } from './legacy-excel-chart-read.js';
+export type { XlsChartBevel, XlsChartEffects, XlsChartGlow, XlsChartShadow, XlsChartTextEffects } from './legacy-excel-chart-effects.js';
 export type { XlsAnchor, XlsBounds, XlsCellPoint, XlsObjectPlacement, XlsPlacementInput } from './legacy-excel-anchor.js';
 export { XLS_BUILTIN_FORMATS, DEFAULT_XLS_PALETTE } from './legacy-excel-workbook-styles.js';
 
@@ -233,6 +234,7 @@ export function readXlsWorkbook(bytes: Uint8Array, options: XlsReadOptions = {})
 			numberFormats: globals.numberFormats,
 			palette: globals.palette,
 			fonts: globals.fonts,
+			...(globals.theme ? { theme: globals.theme } : {}),
 		});
 	nameCommentPatterns(
 		sheets.flatMap(({ comments }) => comments),

@@ -4,6 +4,7 @@
  * @module legacy-excel-chart-format-read
  */
 import { fillDetails, type XlsChartFillDetails } from './legacy-excel-chart-fill.js';
+import { hasEffectsOnly, fillTransparency, lineTransparency, readEffects, type XlsChartEffects } from './legacy-excel-chart-effects.js';
 import { readLineXml } from './legacy-excel-chart-line-xml.js';
 import type { XlsChartErrorBars, XlsChartLabels, XlsChartTrendline } from './legacy-excel-chart-parts-read.js';
 import { CH, field, find, findAll, nodeData, readSeriesText, type ChartNode } from './legacy-excel-chart-records.js';
@@ -30,6 +31,8 @@ export interface XlsChartFill extends XlsChartFillDetails {
 	type: 'none' | 'solid' | 'gradient' | 'pattern' | 'picture';
 	/** `RRGGBB` */
 	rgb?: string;
+	/** 0 (solid) to 1, for plain colours; missing when 0. */
+	transparency?: number;
 }
 export type XlsChartLineStyle =
 	| 'solid'
@@ -48,6 +51,8 @@ export interface XlsChartLine {
 	rgb?: string;
 	/** Points, where Excel draws another width than the weight stands for. */
 	width?: number;
+	/** 0 (solid) to 1; missing when 0. */
+	transparency?: number;
 }
 export type XlsChartMarkerType =
 	| 'none'
@@ -81,6 +86,10 @@ export interface XlsChartPoint {
 	marker?: XlsChartMarker;
 	explosion?: number;
 	labels?: XlsChartLabels;
+	/** Shadows and the like of Excel 2007 and later. */
+	effects?: XlsChartEffects;
+	/** Those of markers. */
+	markerEffects?: XlsChartEffects;
 }
 
 export interface XlsChartSeries {
@@ -99,6 +108,10 @@ export interface XlsChartSeries {
 	fill?: XlsChartFill;
 	line?: XlsChartLine;
 	marker?: XlsChartMarker;
+	/** Shadows and the like of Excel 2007 and later. */
+	effects?: XlsChartEffects;
+	/** Those of markers. */
+	markerEffects?: XlsChartEffects;
 	smooth: boolean;
 	/** Distance of pie slices from the centre, as a percentage. */
 	explosion?: number;
@@ -119,6 +132,8 @@ export interface XlsChartAreaFormat {
 	line?: XlsChartLine;
 	/** There is a border of automatic look, which Excel draws thin and black. */
 	automaticLine?: true;
+	/** Shadows and the like of Excel 2007 and later. */
+	effects?: XlsChartEffects;
 }
 
 export const LINE_STYLES: readonly XlsChartLineStyle[] = [
@@ -150,6 +165,8 @@ export interface ChartContext {
 	formulas: PtgContext;
 	numberFormats: ReadonlyMap<number, string>;
 	palette: readonly string[];
+	/** Colours of the workbook's theme, in the order of its scheme. */
+	theme?: readonly string[];
 	fonts: readonly XlsFont[];
 	/** Cached points that may still be read from the file; a tiny file can claim very many. */
 	budget: { points: number; work: number };
@@ -158,7 +175,17 @@ export interface ChartContext {
 const rgbAt = (data: Uint8Array, at: number): string =>
 	[0, 1, 2].map((i) => (data[at + i] ?? 0).toString(16).padStart(2, '0')).join('').toUpperCase();
 
-export function readFill(list: readonly ChartNode[] | undefined): XlsChartFill | undefined {
+/** The fill of an element, with the transparency that newer files keep apart from it. */
+export function readFill(list: readonly ChartNode[] | undefined, context = 0): XlsChartFill | undefined {
+	const fill = readPlainFill(list);
+	if (fill?.type !== 'solid' && fill?.type !== 'gradient') return fill;
+	const { all, stops } = fillTransparency(list, fill.rgb, context);
+	const { gradient } = fill;
+	if (gradient && stops?.length === gradient.stops.length)
+		return { ...fill, gradient: { ...gradient, stops: gradient.stops.map((stop, i) => ({ ...stop, ...(stops[i] ? { transparency: stops[i]! } : {}) })) } };
+	return all && fill.type === 'solid' ? { ...fill, transparency: all } : fill;
+}
+function readPlainFill(list: readonly ChartNode[] | undefined): XlsChartFill | undefined {
 	const area = find(list, CH.areaFormat);
 	if (!area || area.rec.data.length < 16 || field(area, 10) & 1) return undefined;
 	const pattern = field(area, 8);
@@ -200,7 +227,7 @@ export const AUTOMATIC_WIDTH = 2.25;
 export function themeColor(list: readonly ChartNode[] | undefined): string | undefined {
 	const streams = findAll(list, CH.shapeProperties);
 	const gel = find(list, CH.gelFrame);
-	if (!gel || !streams.length || streams.some(({ rec: { data } }) => data.length < 24 || viewOf(data).getUint32(20, true) !== 0)) return undefined;
+	if (!gel || !streams.length || streams.some(({ rec: { data } }) => data.length < 24 || viewOf(data).getUint32(20, true) !== 0) && !hasEffectsOnly(list)) return undefined;
 	const { type, color } = fillProperties(nodeData(gel)) ?? {};
 	return type === 0 ? color : undefined;
 }
@@ -211,7 +238,10 @@ export function readLine(list: readonly ChartNode[] | undefined, context = 0): X
 	if (!item || !data || data.length < 12 || field(item, 8) & 1) return undefined;
 	const style = LINE_STYLES[field(item, 4)] ?? 'solid';
 	const weight = LINE_WEIGHTS[(field(item, 6) + 1) & 0xffff] ?? 'thin';
-	return { style, weight, ...(style === 'none' ? {} : { rgb: readLineXml(list, context) ?? rgbAt(data, 0) }) };
+	if (style === 'none') return { style, weight };
+	const rgb = readLineXml(list, context) ?? rgbAt(data, 0);
+	const transparency = lineTransparency(list, rgb, context);
+	return { style, weight, rgb, ...(transparency ? { transparency } : {}) };
 }
 
 export function readMarker(item: ChartNode | undefined): XlsChartMarker | undefined {
@@ -228,11 +258,12 @@ export function readMarker(item: ChartNode | undefined): XlsChartMarker | undefi
 	};
 }
 
-export const areaFormat = (frame: ChartNode | undefined): XlsChartAreaFormat => {
+export const areaFormat = (frame: ChartNode | undefined, theme?: readonly string[]): XlsChartAreaFormat => {
 	const fill = readFill(frame?.children);
 	const line = readLine(frame?.children);
 	const automatic = !line && !!find(frame?.children, CH.lineFormat);
-	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(automatic ? { automaticLine: true } : {}) };
+	const effects = readEffects(frame?.children, theme);
+	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(automatic ? { automaticLine: true } : {}), ...(effects ? { effects } : {}) };
 };
 
 /** `BRAI` of one part of a series or label: 0 name, 1 values, 2 categories, 3 bubble sizes. */

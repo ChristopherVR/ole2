@@ -5,11 +5,14 @@
  * @module chart-picture/space-plots
  */
 
+import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsChartAxis, XlsChartGroup, XlsChartView3d } from '../legacy-excel-chart-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Point, Stroke } from './emf-canvas.js';
-import { earlierRoom, heightOf, labelBase, labelGap, labelRoom, shrink, titleHeight, type TextLook } from './layout.js';
-import { darker, plain, shaded } from './paint.js';
+import { axisTitleRoom, lastRoom, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
+import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
+import { bodyFill, drawBlock, drawFloorShadow, isWire, roundLight, type BlockFace, type Direction } from './bodies.js';
+import { darker, isStyled, plain, shaded } from './paint.js';
 import { HAIRLINE, MAX_POINTS, THIN, type Box, type ChartPainter, type Side } from './painter.js';
 import { reachOf, stackSeries } from './plot-area.js';
 
@@ -80,6 +83,19 @@ class View {
 	depth(place: Place): number {
 		return this.#turn(place)[2];
 	}
+	/** Where a face looks: to the right, up and towards the viewer. */
+	normal(face: readonly Place[]): Direction {
+		const sum = [0, 0, 0];
+		const turned = face.map((place) => this.#turn(place));
+		turned.forEach((a, i) => {
+			const b = turned[(i + 1) % turned.length]!;
+			sum[0]! += (a[1] - b[1]) * (a[2] + b[2]);
+			sum[1]! += (a[2] - b[2]) * (a[0] + b[0]);
+			sum[2]! += (a[0] - b[0]) * (a[1] + b[1]);
+		});
+		const length = (Math.hypot(...sum) || 1) * (sum[2]! > 0 ? -1 : 1);
+		return [sum[0]! / length, sum[1]! / length, -sum[2]! / length];
+	}
 	/** Brightness of a sheet that is seen from both sides, such as a part of a surface. */
 	light(face: readonly Place[]): number {
 		const [w, h, d] = this.#size;
@@ -114,6 +130,8 @@ class View {
 }
 /** Brightness of the faces of a body. */
 const SHADE = { side: 0.65, top: 0.76, front: 1 };
+/** Edges of the material that shows nothing else. */
+const WIRE: Stroke = { rgb: '000000', width: 0.75 };
 /** What Excel's surfaces look like, measured on faces of 15 directions: right to about a tenth. */
 const DARKEST = 0.4;
 const LIGHT = [0.565, 0.289, -0.586];
@@ -139,8 +157,8 @@ export const bandNames = (p: ChartPainter): string[] => {
 	return limits.slice(1).map((limit, i) => `${text(limits[i]!)}-${text(limit)}`);
 };
 
-/** Draw a 3-D chart or a surface into `box`. */
-export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): void {
+/** Draw a 3-D chart or a surface into `box`. `length` is that of its value axis, if it is known from a first try. */
+export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, length?: number): void {
 	const { canvas, chart, series, size } = p;
 	const { axes } = chart;
 	const view = group.view3d ?? DEFAULT_VIEW;
@@ -156,7 +174,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 	const percent = grouping === 'percent';
 	const bands = surface ? surfaceBands(p) : undefined;
 	const [low, high] = reachOf(stacked.flatMap(({ to }) => to));
-	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, { room: flat ? outer.w : outer.h * 0.7, spacing: heightOf(p.look(axes.value?.labelFont)) * (flat ? 2.2 : 1.1), exact: true }), axes.value);
+	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, { room: length ?? (flat ? outer.w : outer.h * 0.7), spacing: chart.earlierLayout ? valueSpacing(p.look(axes.value?.labelFont), flat, flat && !percent ? p.number(high, axes.value, false) : '') * (flat ? 0.95 : 1.3) : heightOf(p.look(axes.value?.labelFont)) * (flat ? 2.2 : 1.1), exact: true }), axes.value);
 
 	// Columns stand in the middle of their categories.
 	const between = !surface && !(axes.category?.betweenCategories === false || (type === 'area' && axes.category?.betweenCategories !== true));
@@ -205,9 +223,37 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 	box.x += left + sideRoom;
 	box.w -= left + right + sideRoom;
 	box.h -= bottom + (baseTitle ? titleHeight(baseTitle.look) : 0);
+	// Charts that Excel lays out with its earlier rules start at the edge of the chart, its title and its legend.
+	let beneath: EarlierNames | undefined;
+	let besides: SideNames | undefined;
+	/** Where the categories stand among the values: at zero, unless their labels belong to the edge. */
+	const foot = chart.earlierLayout && axes.category?.labels === 'nextToAxis' ? scale.at(scale.crossing) : 0;
 	if (chart.earlierLayout) {
-		const room = earlierRoom(flat ? axes.category : axes.value, flat ? axes.value : axes.category, chart, flat);
-		shrink(box, { left: room.left - 3.5, top: room.top - 4, right: room.right, bottom: room.bottom - 1 });
+		const titled = (title: typeof sideTitle): number => (title ? axisTitleRoom(title.look) : 0);
+		const room: Room = { left: plainRoom, right: plainRoom, top: plainRoom, bottom: plainRoom };
+		if (flat) {
+			if (shown(axes.category)) {
+				besides = sideNames(names, categoryLook, (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count, categoryLook.graph ? p.frame : outer, axes.category?.labelInterval);
+				if (!foot) room.left = besideRoom(besides.width) - 5;
+			}
+			if (shown(axes.value)) {
+				room.bottom = rowRoom(valueLook, 1) - 6;
+				room.right = Math.max(plainRoom + 1.5, shareWidth(p.textWidth(valueText(scale.max), valueLook), valueLook, percent) / 2 + 0.7);
+			}
+		} else {
+			if (shown(axes.value)) room[valuesLeft ? 'left' : 'right'] = besideRoom(shareWidth(widest(ticks.map(valueText), valueLook), valueLook, percent)) - 3.5;
+			if (aside === 'left' ? !valuesLeft : valuesLeft) room[aside] += sideWidth;
+			room.top += 4;
+			if (shown(axes.category)) {
+				// Excel seems to count on a front of about the height of the scene; its labels never lean.
+				const front = outer.h - room.top - rowRoom(categoryLook, 1) - titled(baseTitle);
+				beneath = levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, axes.category?.labelInterval, true);
+				if (!foot && front) room.bottom = beneath.room - 1;
+			}
+		}
+		room.left += titled(sideTitle);
+		room.bottom += baseTitle ? titled(baseTitle) - (flat ? 0 : 9.5) : 0;
+		Object.assign(box, without(outer, room));
 	}
 	const manual = chart.plotArea.place;
 	if (manual?.width && manual.height) Object.assign(box, { x: p.frame.x + manual.x * p.frame.w, y: p.frame.y + manual.y * p.frame.h, w: manual.width * p.frame.w, h: manual.height * p.frame.h });
@@ -220,6 +266,11 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 	// Bars lie: their categories take the place of the values, and their height is always that of the plot area.
 	const high3d = (box.h / box.w) * 0.963;
 	const scene = new View(view, flat ? [1, high3d, deep * high3d] : [1, tall, deep], box);
+	if (chart.earlierLayout && !surface && length === undefined) {
+		// The values are counted out along their axis as it stands in the scene.
+		const [foot, head] = [0, 1].map((up) => scene.at(flat ? [up, 0, 0] : [valueX, up, valueZ])) as [Point, Point];
+		return drawSpace(p, outer, group, Math.max(1, Math.hypot(head[0] - foot[0], head[1] - foot[1])));
+	}
 	/** A place from its position along the categories, the values and the depth. */
 	const place = (along: number, up: number, z: number): Place => {
 		const own = axes.category?.reversed ? 1 - along : along;
@@ -301,7 +352,14 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 	// Seen from above, the height of the scene is gone and its scale with it.
 	if (flat || room > ticks.length * size * 0.6) {
 		axisLine(level, upwards(0), upwards(1), flat ? steps : heights, valueSide);
-		if (flat && shown(axes.category)) {
+		if (besides) {
+			besides.lines.forEach((lines, i) => {
+				if (i % besides!.every) return;
+				const [x, y] = scene.at([foot || outside.x, axes.category!.reversed ? 1 - share(i) : share(i), outside.z]);
+				const half = Math.max(...lines.map((line) => p.textWidth(line, categoryLook))) / 2;
+				lines.forEach((line, n) => canvas.text(line, x - labelGap(categoryLook) - half, y + categoryLook.size * 0.35 + (n - (lines.length - 1) / 2) * heightOf(categoryLook), { ...categoryLook, align: 'center' }));
+			});
+		} else if (flat && shown(axes.category)) {
 			const every = Math.max(axes.category!.labelInterval || 1, Math.ceil((size * 1.1) / Math.max(0.1, room / wide) - 0.35));
 			names.forEach((name, i) => {
 				if (i % every === 0) beside(name, scene.at(upwards(axes.category!.reversed ? 1 - share(i) : share(i))), categoryLook, 'left');
@@ -316,6 +374,20 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 		const floorAxis = (axis: XlsChartAxis | undefined, to: (t: number) => Place, marks: readonly number[], labels: readonly { text: string; at: number }[], way: 'below' | 'left' | 'right', look: TextLook): void => {
 			axisLine(axis, to(0), to(1), marks, way);
 			if (!shown(axis) || !labels.length) return;
+			if (beneath && axis === axes.category && way === 'below') {
+				const { angle, every, lines } = beneath;
+				lines.forEach((parts, i) => {
+					if (i % every) return;
+					const place = to(labels[i]!.at);
+					const [x, y] = scene.at([place[0], foot, place[2]]);
+					const half = angle ? Math.max(...parts.map((part) => p.textWidth(part, look))) / 2 : 0;
+					parts.forEach((part, n) => {
+						const next = (n - (angle ? (parts.length - 1) / 2 : 0)) * heightOf(look);
+						canvas.text(part, angle ? x + look.size * 0.35 + next : x, y + (angle ? heightOf(look) * 0.5 + half + 4 : labelBase(look) + next + 1), { ...look, align: 'center', vertical: angle > 0 });
+					});
+				});
+				return;
+			}
 			const [a, b] = [scene.at(to(0)), scene.at(to(1))];
 			const slot = (way === 'below' ? Math.hypot(b[0] - a[0], b[1] - a[1]) : Math.abs(b[1] - a[1])) / Math.max(1, marks.length - 1);
 			const slope = Math.min(1, Math.abs(b[1] - a[1]) / Math.max(1, Math.abs(b[0] - a[0])));
@@ -333,14 +405,21 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 		floorAxis(axes.category, (t) => [t, 0, near], steps, names.map((text, i) => ({ text, at: turnedOver ? 1 - share(i) : share(i) })), front ? 'below' : aside, categoryLook);
 		if (behind) floorAxis(axes.series, (t) => [nearX, 0, t], spaced(surface ? Math.max(1, rows - 1) : rows), members.map(({ title: text }, r) => ({ text, at: surface && rows > 1 ? row(r) / (rows - 1) : (row(r) + 0.5) / rows })), front ? aside : 'below', seriesLook);
 	}
-	if (sideTitle) canvas.text(p.clip(sideTitle.text, outer.h, sideTitle.look), outer.x + sideTitle.look.size * 1.05, box.y + box.h / 2, { ...sideTitle.look, align: 'center', vertical: true });
-	if (baseTitle) canvas.text(p.clip(baseTitle.text, outer.w, baseTitle.look), box.x + box.w / 2, outer.y + outer.h - baseTitle.look.size * 0.2, { ...baseTitle.look, align: 'center' });
+	if (sideTitle) {
+		// Excel puts it beside a square scene, whatever room there is.
+		const labels = shown(axes.value) ? widest(ticks.map(valueText), valueLook) : 0;
+		const square = box.x + box.w / 2 - Math.min(box.w / 2, box.h / 2 + 6) - labels - sideTitle.look.size * 1.3;
+		const x = !chart.earlierLayout ? outer.x + sideTitle.look.size * 1.05 : Math.max(outer.x + plainRoom + 2.5, flat ? 0 : square) + sideTitle.look.size * 0.94;
+		canvas.text(p.clip(sideTitle.text, outer.h, sideTitle.look), x, box.y + box.h / 2, { ...sideTitle.look, align: 'center', vertical: true });
+	}
+	if (baseTitle) canvas.text(p.clip(baseTitle.text, outer.w, baseTitle.look), box.x + box.w / 2, outer.y + outer.h - (chart.earlierLayout ? plainRoom + 2.8 : 0) - baseTitle.look.size * (chart.earlierLayout ? 0.44 : 0.2), { ...baseTitle.look, align: 'center' });
 	if (depthTitle) {
 		const look = p.look(axes.series!.titleFont, true);
 		canvas.text(p.clip(depthTitle.replace(/\s+/g, ' '), outer.w * 0.4, look), outer.x + outer.w, outer.y + outer.h - look.size * 0.2, { ...look, align: 'right' });
 	}
 
 	function drawBars(): void {
+		const shadows: (() => void)[] = [];
 		const solids: { key: number; next: number; draw: () => void }[] = [];
 		const vary = group.varyColors && members.length === 1;
 		const top = Math.max(0, high);
@@ -364,24 +443,34 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 				const tip = shape.endsWith('ToMax') ? (end < 0 ? under : top) : shape === 'cone' || shape === 'pyramid' ? (pile ? (end < 0 ? least : most) : end) : undefined;
 				const radius = (value: number): number => (tip ? Math.max(0, 1 - value / tip) : 1);
 				const corners = round
-					? Array.from({ length: 16 }, (_, k): [number, number] => [Math.cos((k * Math.PI) / 8), Math.sin((k * Math.PI) / 8)])
+					? Array.from({ length: 32 }, (_, k): [number, number] => [Math.cos((k * Math.PI) / 16), Math.sin((k * Math.PI) / 16)])
 					: ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as [number, number][]);
 				const [v0, v1] = [scale.at(start), scale.at(end)];
 				const ring = (up: number, r: number): Place[] => corners.map(([a, b]) => place(cx + a * half * r, up, cz + b * halfZ * r));
 				const [lower, upper] = [ring(v0, radius(start)), ring(v1, radius(end))];
 				const centre = place(cx, (v0 + v1) / 2, cz);
 				const fill = p.pointFill(item, i, vary);
-				const edge = p.edge(item, i);
+				const effects = p.effectsOf(item, i);
+				const edge = isWire(effects) ? WIRE : p.edge(item, i);
 				const draw = (): void => {
 					const faces = [lower, upper, ...corners.map((_, k) => [lower[k]!, lower[(k + 1) % corners.length]!, upper[(k + 1) % corners.length]!, upper[k]!])];
+					if (fill && effects?.bevel && !round && !tip && v0 !== v1 && block(faces, centre, fill, effects)) return;
 					faces.forEach((face, k) => {
 						const shade = v0 === v1 ? (k === 1 ? 1 : undefined) : scene.shade(face, centre);
-						if (shade === undefined) return;
+						if (shade === undefined) {
+							if (isWire(effects)) canvas.polygon(face.map((place) => scene.at(place)), undefined, WIRE);
+							return;
+						}
 						// The sides of a round body have no edges between them.
-						const own = fill && darker(fill, shade);
-						canvas.polygon(face.map((item) => scene.at(item)), own, round && k > 1 ? (own ? { rgb: plain(own), width: 0.25 } : undefined) : edge);
+						const normal = scene.normal(face);
+						const own = fill && bodyFill(fill, effects, round && k > 1 ? roundLight(normal) : shade, normal[2]);
+						canvas.polygon(face.map((item) => scene.at(item)), own, round && k > 1 ? (own && !isStyled(own) ? { rgb: plain(own), width: 0.25 } : undefined) : edge);
 					});
 				};
+				if (effects?.shadow && start === 0) {
+					const [, up] = scene.normal([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]);
+					shadows.push(() => drawFloorShadow(canvas, lower.map((place) => scene.at(place)), effects, Math.sqrt(Math.max(0, 1 - up ** 2))));
+				}
 				solids.push({ key: Math.round(scene.depth(place(cx, 0.5, cz)) * 1e6), next: scene.depth(centre), draw });
 				const at = scene.at(place(cx, pile ? (v0 + v1) / 2 : v1, cz));
 				const way: Side = pile ? 'center' : flat ? (end < 0 ? 'left' : 'right') : end < 0 ? 'below' : 'above';
@@ -389,7 +478,18 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 			});
 		});
 		solids.sort((a, b) => b.key - a.key || b.next - a.next);
+		for (const draw of shadows) draw();
 		for (const { draw } of solids) draw();
+	}
+	/** A box with bevelled edges; its faces are the lower and the upper one and then the sides. */
+	function block(faces: readonly (readonly Place[])[], centre: Place, fill: Fill, effects: XlsChartEffects): boolean {
+		const away = faces.map((face): Direction => {
+			const normal = scene.normal(face);
+			return scene.shade(face, centre) === undefined ? [-normal[0], -normal[1], -normal[2]] : normal;
+		});
+		const beyond = (k: number): number[] => (k < 2 ? [2, 3, 4, 5] : [0, 2 + ((k - 1) % 4), 1, 2 + ((k + 1) % 4)]);
+		const seen = faces.flatMap((face, k): BlockFace[] => (scene.shade(face, centre) === undefined ? [] : [{ points: face.map((place) => scene.at(place)), normal: away[k]!, beyond: beyond(k).map((other) => away[other]!) }]));
+		return drawBlock(canvas, seen, fill, effects);
 	}
 	/** Ribbons and areas: one series behind the other, or stacked areas of the full depth. */
 	function drawRows(): void {
@@ -402,8 +502,9 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 			const [z0, z1] = [z - halfZ, z + halfZ];
 			const [front, back] = near ? [z1, z0] : [z0, z1];
 			const fill = p.pointFill(item, -1, false);
-			const edge = p.edge(item);
-			const dark = fill && darker(fill, SHADE.top);
+			const effects = p.effectsOf(item, -1);
+			const edge = isWire(effects) ? WIRE : p.edge(item);
+			const tinted = (places: readonly Place[], by: number): Fill | undefined => fill && bodyFill(fill, effects, by, scene.normal(places)[2]);
 			const at = (i: number, value: number, depth: number): Place => place(share(i), scale.at(value), depth);
 			const area = type === 'area';
 			const start = (i: number): number => (grouping === 'standard' ? scale.crossing : from[i]!);
@@ -413,16 +514,20 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup): vo
 			if (area && last > 0)
 				for (const i of [0, last]) {
 					const end = to[i] ?? start(i);
-					face([at(i, start(i), front), at(i, end, front), at(i, end, back), at(i, start(i), back)], fill && darker(fill, SHADE.side));
+					const cut = [at(i, start(i), front), at(i, end, front), at(i, end, back), at(i, start(i), back)];
+					face(cut, tinted(cut, SHADE.side));
 				}
 			const steps = Array.from({ length: Math.max(0, last) }, (_, i) => (forward ? i : last - 1 - i));
 			for (const i of steps) {
 				const [a, b] = [to[i] ?? (area ? start(i) : undefined), to[i + 1] ?? (area ? start(i + 1) : undefined)];
 				if (a === undefined || b === undefined) continue;
 				const strip = [at(i, a, front), at(i + 1, b, front), at(i + 1, b, back), at(i, a, back)];
-				face(strip, area ? dark : fill && darker(fill, scene.light(strip)));
+				face(strip, tinted(strip, area ? SHADE.top : scene.light(strip)));
 			}
-			if (area) face([...to.map((end, i) => at(i, end ?? start(i), front)), ...to.map((_, i) => at(i, start(i), front)).reverse()], fill);
+			if (area) {
+				const sheet = [...to.map((end, i) => at(i, end ?? start(i), front)), ...to.map((_, i) => at(i, start(i), front)).reverse()];
+				face(sheet, tinted(sheet, SHADE.front));
+			}
 			const drop = group.dropLines && p.stroke(group.dropLines.line, THIN);
 			to.forEach((end, i) => {
 				if (end === undefined) return;

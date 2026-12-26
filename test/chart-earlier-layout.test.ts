@@ -1,0 +1,69 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+import { createXls, type XlsChartInput } from '../src/index.js';
+import { EmfCanvas } from '../src/chart-picture/emf-canvas.js';
+import { paintChart } from '../src/chart-picture/index.js';
+import { chartSource } from '../src/chart-picture/source.js';
+
+interface Case {
+	type: string;
+	/** Rotation and elevation of a 3-D chart. */
+	view?: [number, number];
+	legend: 'left' | 'right' | 'top' | 'bottom' | 'corner' | null;
+	title?: string;
+	titles?: true;
+	grouping?: 'standard' | 'stacked' | 'percent';
+	names: string[];
+	cats: string[];
+	data: number[][];
+	/** Of the chart as it is on the screen of the Excel that measured it. */
+	size: [number, number];
+	/** Of the plot area without its labels. */
+	plot: [number, number, number, number];
+}
+/** Charts with random names, sizes and settings, made after the rules were found, and where Excel 16 put their plot areas. */
+const cases = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-chart-earlier.json', import.meta.url), 'utf8')) as Case[];
+
+/** Largest distance of a side of the plot area from its place in Excel. */
+function away({ type, view, legend, title, titles, grouping, names, cats, data, size: [width, height], plot }: Case): number {
+	const document = createXls({ sheets: ['Data'] });
+	const sheet = document.sheets[0]!;
+	sheet.setCells([['', ...names], ...cats.map((cat, i) => [cat, ...data[i]!])].flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
+	const series = names.map((_, i) => {
+		const col = String.fromCharCode(66 + i);
+		return { name: { formula: `Data!$${col}$1` }, values: `Data!$${col}$2:$${col}$${cats.length + 1}`, categories: `Data!$A$2:$A$${cats.length + 1}` };
+	});
+	const input = { type, legend, series, ...(title && { title }), ...(grouping && { grouping }), ...(view && { options: { view3d: { rotation: view[0], elevation: view[1] } } }) } as XlsChartInput;
+	const chart = sheet.insertChart(input, { row: 30, col: 0, width, height });
+	if (titles) {
+		chart.setAxis('value', { title: 'Value title' });
+		chart.setAxis('category', { title: 'Category title' });
+	}
+	const { inner } = paintChart(new EmfCanvas(width, height), chartSource(document, chart.snapshot), width, height);
+	const [x, y, w, h] = [plot[0] + 4, plot[1] + 4, plot[2], plot[3]];
+	return Math.max(Math.abs(inner.x - x), Math.abs(inner.y - y), Math.abs(inner.x + inner.w - x - w), Math.abs(inner.y + inner.h - y - h));
+}
+const share = (values: readonly number[], limit: number): number => values.filter((value) => value < limit).length / values.length;
+
+describe('charts that no newer Excel has saved', () => {
+	it('puts flat plot areas where Excel does, whatever stands around them', () => {
+		const found = cases.filter(({ type, view }) => !view && type !== 'radar').map(away);
+		expect(found.length).toBeGreaterThan(35);
+		expect(share(found, 1.5)).toBeGreaterThan(0.5);
+		expect(share(found, 4)).toBeGreaterThan(0.7);
+	});
+	it('puts pies, also in perspective, there', () => {
+		const found = cases.filter(({ type }) => type === 'pie' || type === 'doughnut').map(away);
+		expect(share(found, 2.5)).toBeGreaterThan(0.9);
+	});
+	it('comes near them with 3-D and radar charts', () => {
+		const found = cases.filter(({ type, view }) => (view !== undefined && type !== 'pie') || type === 'radar').map(away);
+		expect(share(found, 15)).toBeGreaterThan(0.6);
+	});
+	it('keeps every plot area inside its chart, however long its names are', () => {
+		for (const item of cases) {
+			const long = item.cats.map((cat) => `${cat} ${'Incomprehensibilities '.repeat(3)}`);
+			expect(away({ ...item, cats: long, plot: [0, 0, item.size[0] - 4, item.size[1] - 4] })).toBeLessThan(Math.max(...item.size));
+		}
+	});
+});

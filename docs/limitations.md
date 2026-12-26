@@ -83,7 +83,7 @@ Checked with Word 16 unless another source is named.
 - Pivot tables can be created, changed, refreshed and removed, also with the settings of Excel 2007 and later, which are kept. Rules for sorting by one column and conditional formats that belong to a table are not followed: such a table is refused with `pivot-version-not-supported`, or loses these settings with `classic: true`. Of 810 generated tables, 770 were exactly like those of Excel; 14 differed in a value or label, for example `#DIV/0!` where Excel shows 0, or the order of items that tie, and 26 only in borders, alignment, number formats or stored settings.
 - Captions of date groups follow English (United States) settings, such as `1-Jan` and `1/1/2020 - 1/30/2020`, unless `locale` is given.
 - A pivot table on an external query or another workbook is created and refreshed from rows (`data`) or a workbook (`externalWorkbook`) that the caller supplies: this package opens no other files and makes no connections. Without them only its layout can change. Tables on an OLAP cube were not examined, because there was no cube to test with.
-- Excel moves shapes in a chart that it has not saved yet by as much as its plot area differs from the place this package expects. Over 63 charts opened in Excel 16 that was about 1 point in most. It was up to 18 points where long names of bars were wrapped, 11 in a percentage chart with a legend in the corner, and 7 in a 3-D pie chart.
+- Excel moves shapes in a chart that it has not saved yet by as much as its plot area differs from the place this package expects. In 98 generated charts that were not used to find the rules, this was 1.2 points or less in half of them, 1.7 in three quarters and 4.5 in 90 %. It was 0.9 points at most in 3-D column and bar charts and 1.4 to 5 in 3-D pies. The largest shift was 57 points. Large shifts come from radar charts with long names and from area and bar charts with long names beside a legend.
 - ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
 - `createXls` starts from the standard palette.
 - Sheet protection only binds this package with `enforceProtection`. Sorting and filtering through `setCells` count as changes of cells.
@@ -148,11 +148,22 @@ Checked with PowerPoint 16.
 
 This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview` put a picture of your own in its place.
 
-- An embedded workbook shows its chart or the cells of its window. WordArt, unusual preset shapes and the look of conditional formats are left out of the cells. Other Office files show the picture they carry of themselves. All other files, and linked ones, which are not opened, show a plain icon with their name; Office shows the icon of the program instead.
-- Pictures of charts follow the layout of Excel 16. In 64 charts, half of the 1,480 texts were within 0.6 points of their place in Excel's own picture and 90 % within 1.6, in a picture 690 points wide. Charts that Excel 2007 or later never saved have another layout there; it is followed less closely: in 12 such charts 90 % of the texts were within 5.3 points.
-- Microsoft Graph places the parts of a chart by rules of its own, which are followed only roughly: its plot area is taller, and it breaks long names in the legend.
-- 3-D charts are drawn in perspective with plain shading, without the lights, bevels and materials of Excel 2007 and later. Shadows, glows and transparency are not drawn.
-- Chart fills with pictures other than PNG, JPEG and BMP show one colour.
+- An embedded workbook shows its chart or the cells of its window, with shapes, WordArt, pictures and conditional formats. The outlines of 136 preset shapes were compared with what Excel 16 prints: half were within 0.6 points at their farthest place, and 90 % within 1.4. The rules of conditional formats marked the same cells as Excel's sheets in about 70 generated columns. Not drawn are shadows, 3-D effects and picture or texture fills of shapes (they show one colour), and changed brightness, contrast or colour of pictures. Letters at the tight ends of ring-shaped WordArt are not bent. Curved arrows can look different when their adjustments lie outside what their handles allow. The icons of icon sets are drawn by this package and look different from those of Excel. A rule is left out when its formula cannot be calculated, for example because it uses `RAND` or a macro.
+- Other Office files show the picture they carry of themselves. All other files, and linked ones, which are not opened, show an icon with their name. It has a sign for the kind of file, by its extension; Office shows the icon of the installed program instead.
+- Pictures of charts follow the layout of Excel 16. In 64 charts, half of the 1,480 texts were within 0.6 points of their place in Excel's own picture and 90 % within 1.6, in a picture 690 points wide.
+- Charts that Excel 2007 or later never saved have another layout there. It was measured on generated charts, and checked on 90 others. Distances in points:
+
+  | Charts | Plot area: half, 90 % | Texts: half, 90 % |
+  | --- | --- | --- |
+  | 40 flat charts with axes | 1.2, 18.7 | 0.6, 6.7 |
+  | 22 pie and doughnut charts | 0.9, 2.0 | 0.7, 1.7 |
+  | 17 3-D charts with axes | 9.0, 59.6 | 3.3, 33.4 |
+  | 11 radar charts | 12.6, 36.3 | 1.1, 28.6 |
+
+  Still different are radar and 3-D charts with long names, area and bar charts with long names beside a legend, and when Excel turns or shortens the names of an axis.
+- The layout of Microsoft Graph was measured in the same way. In 36 charts kept for the check the worst edge of the plot area was 1.9 points off in half of them, 3.6 in 90 % and 19 at most. 3-D column charts were not checked, because Graph does not tell where their plot area is. Charts so small that Graph uses letters of 5 points can differ.
+- Shadows, glows, soft edges, bevels, materials, lights and transparency of Excel 2007 and later are drawn, close to Excel but not equal to it. Bevelled blocks of 3-D charts always have round edges without Excel's small highlights. Glow and blurred shadows of text are simplified. A see-through chart area is mixed with white. Reflections, bevels of the lower edge and the 3-D rotation of flat shapes are not drawn. Very large effects are left out, so that a picture never needs more than a million blended pixels.
+- Metafiles that fill a chart or lie on a sheet are drawn without raster operations other than copies, clip regions that are not rectangles, colour tables and EMF+ records.
 
 ## Visio (VSD)
 

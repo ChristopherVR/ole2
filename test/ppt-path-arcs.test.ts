@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createPpt, parsePpt, type PptOutlineCommand } from '../src/index.js';
+import { calculate } from '../src/ppt/edit/path-arcs.js';
 import { PptPackage } from '../src/ppt/edit/persist-package.js';
 import { walk } from '../src/ppt/edit/record-node.js';
 import { EditSession } from '../src/ppt/edit/session.js';
@@ -117,5 +118,9 @@ describe('PPT freeforms with arcs and formulas', () => {
 	it('leaves damaged outlines alone', () => {
 		expect(ends(outline([[0, 0], [1, 1]], [MOVE, escape(4, 4), END]))).toBeUndefined();
 		expect(ends(outline([[0, 0], [1, 1], [2, 2]], [MOVE, escape(1, 2), END]))).toBeUndefined();
+	});
+	it('takes the third value of an angle sum away', () => {
+		// Curved arrows of Office depend on it.
+		expect(calculate(14, 10, 270, 90)).toBe(10 + (270 - 90) * DEGREE);
 	});
 });
