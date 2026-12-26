@@ -1,6 +1,6 @@
 # Legacy Excel
 
-*XLS · BIFF8, reading BIFF5/7*
+*XLS · BIFF8, reading BIFF2 to BIFF7*
 
 `parseXls` returns an `XlsDocument` with tab-order sheets and stable cell handles. Read-only snapshots come from `document.workbook`; every edit goes through the document, its sheets or its cells, and commits one revision.
 
@@ -589,9 +589,27 @@ document.sheets[0].setCell(0, 0, 'edited');
 
 Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets, shapes, pictures, form controls with their linked cells and macros, filters, scenarios, pivot tables, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros` for a VBA project, or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded.
 
+## Workbooks of Excel 2, 3 and 4
+
+These files are usually a workbook stream without a compound file around it. `parseXls`, `parseOle2` and `readXlsWorkbook` accept them that way, and also inside a compound file. `biffVersion` is 2, 3 or 4. Edits throw `biff2-read-only`, `biff3-read-only` or `biff4-read-only` until `upgradeToBiff8` has rewritten the workbook:
+
+```ts
+if (document.workbook.biffVersion < 8) console.log(document.upgradeToBiff8());
+```
+
+A file is one sheet, named `Sheet1` or `Macro1` here because it does not store a name. Only Excel 4 can bind several sheets into a workbook (`.xlw`). Read and kept are cells, formulas with their results, array formulas, data tables, names, notes, fonts, number and cell formats, colours, row and column settings, frozen panes, page settings, protection, links to other files, macro sheets, and the drawings of Excel 3 and 4. A file with a password opens with `{ password }`.
+
+The list from `upgradeToBiff8` can have these entries besides those of an Excel 5.0/95 workbook:
+
+- `charts`: charts are not converted. A chart in a workbook becomes an empty sheet, and a file that is only a chart is refused with `chart-not-convertible`.
+- `macros assigned to drawings`, `drawings` for damaged or unknown ones, `consolidation settings`, `sounds in notes`, and `names of cell styles on later sheets`.
+- `values of linked workbooks`: Excel 2 does not store them, so such formulas show `#REF!` in Excel until the links are updated.
+
+Without a compound file there are no document properties, and no new password can be set before the upgrade: both throw `excel-4-and-earlier-need-an-upgrade`. A damaged file is refused with `unsupported-model` by `parseXls` and with `corrupt` by `readXlsWorkbook`. A workspace that only lists other files is refused too.
+
 ## Limits
 
-- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5. They have to be [upgraded](#excel-5-0-95-workbooks) before an edit. Text is decoded with the workbook's code page. Files of Excel 4 and earlier are not read.
+- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5. They have to be [upgraded](#excel-5-0-95-workbooks) before an edit. Text is decoded with the workbook's code page. The same holds for [Excel 2, 3 and 4](#workbooks-of-excel-2-3-and-4).
 - Password-protected workbooks need their password: see [Password-protected files](../password-protection.md).
 - Row heights are not measured here. Excel fits rows without a height of their own when it opens the file.
 - Sheet protection is not enforced. It restricts the user interface, not the file.
