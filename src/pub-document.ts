@@ -141,6 +141,11 @@ export class PubDocument extends Ole2DocumentBase {
 				.flatMap((page) => this.#session.shapesOf(page.handle).map((shape) => new PubShape(this.#host, shape.handle))),
 		);
 	}
+	/** Takes shapes that lie beside the pages, placed from the corner of a page. */
+	get scratchPage(): PubPage | undefined {
+		const page = this.#session.scratchPage;
+		return page && new PubPage(this.#host, page.handle);
+	}
 	/** Find a page, master page or scratch page by its id. */
 	page(id: number): PubPage | undefined {
 		return this.#session.pages.some((page) => page.handle === id) ? new PubPage(this.#host, id) : undefined;

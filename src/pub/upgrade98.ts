@@ -266,9 +266,7 @@ class Upgrade {
 	 * before they are grouped, and the group then turns them again.
 	 */
 	#group(old: Pub98Shape, page: number): PubShape | undefined {
-		const members = old.children.flatMap((child) => this.#add(child, page) ?? []);
-		const taken = members.filter((shape) => shape.type !== 'table');
-		if (taken.length !== members.length) this.lost.add('tables in groups, now beside them');
+		const taken = old.children.flatMap((child) => this.#add(child, page) ?? []);
 		if (taken.length < 2) return taken[0];
 		const angle = old.rotationDegrees;
 		const seen = taken[0]!.frame;
@@ -385,7 +383,10 @@ function addPages(upgrade: Upgrade, publication: Pub98Publication): void {
 	}
 	session.quill = relinkPages(session.quill, handles, lost);
 	if (masters.length > 2) lost.add('master pages of each page');
-	if (publication.pages.some((page) => page.kind === 'other' && page.shapes.length)) lost.add('shapes beside the pages');
+	const beside = session.scratchPage?.handle;
+	for (const page of publication.pages.filter((page) => page.kind === 'other' && page.shapes.length))
+		if (beside === undefined) lost.add('shapes beside the pages');
+		else upgrade.shapes(page, beside);
 }
 
 const withMembers = (shapes: readonly Pub98Shape[]): Pub98Shape[] => shapes.flatMap((shape) => [shape, ...withMembers(shape.children)]);

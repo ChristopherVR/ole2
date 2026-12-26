@@ -208,6 +208,7 @@ const BOX = { top: 0x46, bottom: 0x48, left: 0x4a, right: 0x4c, spacing: 0x4e, c
 /** Entry of the list with the looks of table cells. */
 const WHITE = 1;
 const LOOK = { size: 45, color: 2, pattern: 10, margins: 11, left: 20, top: 26, right: 32, bottom: 38 } as const;
+const FAR = { right: 0x40, bottom: 0x80 } as const;
 const VERTICAL = ['top', 'middle', 'bottom'] as const;
 const TWIPS = 20;
 
@@ -328,20 +329,22 @@ export class Reader {
 		const long = (at: number): number => view.getUint32(at, true);
 		return guidesFrom(places.slice(0, columns), places.slice(columns), { width: long(GUIDES.width), height: long(GUIDES.height) }, [long(GUIDES.columnGap), long(GUIDES.rowGap)]);
 	}
-	/** `centre` is the horizontal place on the page that positions count from. */
-	shape(id: number, centre: number, depth = 0): Pub98Shape {
+	/** Shapes on a page count from its middle, those beside the pages from the nearest corner. */
+	shape(id: number, beside: boolean, depth = 0): Pub98Shape {
 		// Every shape lies on one page, so a second visit means a damaged file.
 		if (depth > MAX_DEPTH || this.#seen.has(id)) throw new PubFormatError('Publisher shapes are nested in a loop');
 		this.#seen.add(id);
 		const item = this.item(id);
 		const { view } = item;
-		need(item, 0x16);
+		need(item, 0x18);
 		const [left, top, right, bottom] = [6, 10, 14, 18].map((at) => view.getInt32(at, true) / EMU);
+		const far = item.data[0x17]!;
+		const [originX, originY] = beside ? [far & FAR.right ? this.#size.width : 0, far & FAR.bottom ? this.#size.height : 0] : [this.#size.width / 2, this.#size.height / 2];
 		const type = SHAPES[item.type] ?? 'other';
 		const turned = view.getUint16(4, true) % 3600;
 		const shows = type === 'textBox' || type === 'table';
 		if (shows) need(item, 0x74);
-		const members = type === 'group' ? handles(item).map((child) => this.shape(child, centre, depth + 1)) : [];
+		const members = type === 'group' ? handles(item).map((child) => this.shape(child, beside, depth + 1)) : [];
 		if (type === 'shape') need(item, FORM.end);
 		const upward = type === 'shape' && UPWARD.includes(view.getUint16(FORM.number, true));
 		const flips = type === 'shape' || type === 'line' ? this.#flips(item, type) : 0;
@@ -364,8 +367,8 @@ export class Reader {
 			...(type === 'shape' ? { form: view.getUint16(FORM.number, true), presetType: PRESETS[view.getUint16(FORM.number, true)] } : {}),
 			...this.#description(id),
 			frame: rotation && members.length ? turnedFrame(members, rotation) : Object.freeze({
-				x: round(Math.min(left!, right!) + centre + swap),
-				y: round(Math.min(top!, bottom!) + this.#size.height / 2 - swap),
+				x: round(Math.min(left!, right!) + originX + swap),
+				y: round(Math.min(top!, bottom!) + originY - swap),
 				width: round(upward ? height : width),
 				height: round(upward ? width : height),
 			}),

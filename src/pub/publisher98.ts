@@ -72,7 +72,6 @@ export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined
 	const guides = listed.map((page) => page.view.getUint16(4, true) !== 0);
 	const firstMaster = guides.indexOf(true);
 	const masters = listed.filter((_, i) => guides[i]).map((page) => page.id);
-	const middle = size.width / 2;
 	const pages = listed.map((page, i): Pub98Page => {
 		const kind = guides[i] ? 'master' : i > firstMaster && i < listed.length - INTERNAL_PAGES ? 'page' : 'other';
 		const name = names.get(page.id);
@@ -81,7 +80,7 @@ export function readPublisher98(bytes: Uint8Array): Pub98Publication | undefined
 		need(page, IGNORE_MASTER + 2);
 		const ignoreMaster = kind === 'page' && page.view.getUint16(IGNORE_MASTER, true) !== 0;
 		const layoutGuides = kind === 'master' ? reader.guides(page.id) : undefined;
-		return Object.freeze({ id: page.id, kind, ignoreMaster, ...(layoutGuides ? { layoutGuides } : {}), ...(name ? { name } : {}), ...(master ? { masterId: master } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id, middle))) });
+		return Object.freeze({ id: page.id, kind, ignoreMaster, ...(layoutGuides ? { layoutGuides } : {}), ...(name ? { name } : {}), ...(master ? { masterId: master } : {}), shapes: Object.freeze(handles(page).map((id) => reader.shape(id, kind === 'other'))) });
 	});
 	return Object.freeze({
 		version: version.name,

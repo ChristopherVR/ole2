@@ -220,6 +220,10 @@ export class PubSession {
 	shapesChanged(): void {
 		this.#shapes = undefined;
 	}
+	/** The page for shapes beside the pages. Publisher keeps empty pages behind it. */
+	get scratchPage(): PageRecord | undefined {
+		return this.pages.find((page) => page.kind === 'other');
+	}
 	/** Shapes directly on a page or in a group, back to front. */
 	shapesOf(owner: number): ShapeRecord[] {
 		return [...this.shapes.values()].filter((shape) => objectOwner(this.object(shape.handle)) === owner);

@@ -10,7 +10,7 @@
 import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
 import { objectOwner, objectType, PO } from './contents.js';
 import { ART, clientFields, clientRecord, type ArtNode } from './escher.js';
-import { FT, joinBytes, longField, signedOf, u32, viewOf, withField, type PubField } from './fields.js';
+import { numberOf, FT, joinBytes, longField, signedOf, u32, viewOf, withField, type PubField } from './fields.js';
 import { refusePub } from './refusal.js';
 import { isGroup, type PubSession, type ShapeRecord } from './session.js';
 
@@ -145,13 +145,23 @@ const spaceOf = (group: Rect, frame: Rect, turn: Turn): Space => ({
 	turn,
 });
 
-/** Where the shapes of a page are stored from. Those beside the pages are stored from the corner of the page. */
+/** Field of an anchor of a shape beside the pages: whether it counts from the right and the bottom of the page. */
+const FAR = { field: 5, right: 1, bottom: 2 } as const;
+/** Where the shapes of a page are stored from. Those beside the pages are stored from the nearest corner of the page. */
 export function originOf(session: PubSession, handle: number): Point {
 	const { objects } = session.contents;
 	let object = objects.get(handle);
-	for (let depth = 0; object && objectType(object) !== PO.page && depth < MAX_DEPTH; depth++) object = objects.get(objectOwner(object) ?? 0);
-	if (session.pages.find((page) => page.handle === object?.handle)?.kind === 'other') return { x: 0, y: 0 };
+	let outer = handle;
+	for (let depth = 0; object && objectType(object) !== PO.page && depth < MAX_DEPTH; depth++) {
+		outer = object.handle;
+		object = objects.get(objectOwner(object) ?? 0);
+	}
 	const { width, height } = session.pageSize;
+	if (session.pages.find((page) => page.handle === object?.handle)?.kind === 'other') {
+		const shape = session.shapes.get(outer)?.shape;
+		const far = (shape && numberOf(clientFields(record(shape, ART.anchor)), FAR.field)) ?? 0;
+		return { x: far & FAR.right ? width : 0, y: far & FAR.bottom ? height : 0 };
+	}
 	return { x: width / 2, y: height / 2 };
 }
 function placeOf(session: PubSession, { handle, groups }: ShapeRecord): Space | undefined {
