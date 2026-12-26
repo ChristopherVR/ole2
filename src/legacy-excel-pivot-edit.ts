@@ -21,6 +21,8 @@ import {
 	ALL_ITEMS,
 	dropRules,
 	FIELD_BITS,
+	mergesLabels,
+	ADDL,
 	NEXT,
 	pageLayout,
 	PREVIOUS,
@@ -56,7 +58,6 @@ const STREAM_ID = 0x00d5;
 const RANGE = 0x0051;
 const NAMED = 0x0052;
 const KIND = 0x00e3;
-const ADDITIONAL = 0x0864;
 /** Records between the source and `SXADDLCACHE`: a query and what does not fit into one record. */
 const isSource = ({ op }: XlsRec): boolean => op === KIND || op === 0x00dc || op === 0x003c || SOURCE_OPS.has(op);
 const REFRESH = 0x04;
@@ -315,7 +316,7 @@ export class PivotEditor {
 		let at = globals.findIndex((record) => [0x00b8, 0x01a9, 0x0160, 0x0085].includes(record.op));
 		if (caches.length) {
 			at = caches.at(-1)!.at + 1;
-			while (globals[at] && (isSource(globals[at]!) || globals[at]!.op === ADDITIONAL)) at++;
+			while (globals[at] && (isSource(globals[at]!) || globals[at]!.op === ADDL)) at++;
 		}
 		if (at < 0) refuse('malformed-records');
 		const id = new ByteWriter().u16(stream).done();
@@ -384,7 +385,7 @@ export class PivotEditor {
 		if (!cache) return;
 		const { globals } = this.editor.stream;
 		let to = cache.at + 1;
-		while (to < globals.length && (isSource(globals[to]!) || globals[to]!.op === ADDITIONAL)) to++;
+		while (to < globals.length && (isSource(globals[to]!) || globals[to]!.op === ADDL)) to++;
 		globals.splice(cache.at, to - cache.at);
 		this.changes.streams.set(streamName(cache.stream), undefined);
 		// Tables name their cache by position.
@@ -463,14 +464,14 @@ export class PivotEditor {
 		const serial = last ?? (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
 		// Later tables are written first, so that positions in the records stay valid.
 		const drawn = users.map((item) => {
-			const layout = new PivotLayout(next, item.view, this.workbook.date1904);
+			const layout = new PivotLayout(next, item.view, this.workbook.date1904, this.now);
 			return { item, layout, cells: layout.run() };
 		});
 		this.changes.streams.set(streamName(cache.stream), writePivotCache(next, cache.stream, serial));
 		if (classic) {
 			const { globals } = this.editor.stream;
 			let to = cache.sourceEnd;
-			while (to < globals.length && [ADDITIONAL, 0x003c].includes(globals[to]!.op)) to++;
+			while (to < globals.length && [ADDL, 0x003c].includes(globals[to]!.op)) to++;
 			globals.splice(cache.sourceEnd, to - cache.sourceEnd, ...cacheTail(cache.stream, cache.kind));
 		}
 		for (let at = cache.at; at < this.editor.stream.globals.length; at++) {
@@ -515,7 +516,7 @@ export class PivotEditor {
 
 	#clear({ tab, view }: Table): void {
 		const cells = this.editor.cells(tab);
-		if (view.rest.some(isNewer)) {
+		if (mergesLabels(view)) {
 			const areas = this.#areas(view);
 			mergeRanges(this.editor, tab, (list) => list.filter((range) => !areas.some((area) => within(range, area))));
 		}
@@ -549,8 +550,8 @@ export class PivotEditor {
 
 	#draw({ tab }: Table, cells: readonly PivotCell[]): void {
 		const { styles } = this.editor;
-		for (const { row, col, value, left, top, right, bottom, button, numFmt, date, look } of cells) {
-			const key = look ? JSON.stringify({ ...look, to: undefined }) : [left, top, right, bottom, button, numFmt, date].join();
+		for (const { row, col, value, left, top, right, bottom, button, numFmt, date, align, middle, look } of cells) {
+			const key = look ? JSON.stringify(look) : [left, top, right, bottom, button, numFmt, date, align, middle].join();
 			let xf = this.#formats.get(key);
 			if (xf === undefined && look) {
 				xf = styles.pivotLook(styles.defaultFormat(), look);
@@ -565,14 +566,15 @@ export class PivotEditor {
 				const plain = left === 'none' && top === 'none' && !right && !bottom;
 				xf = styles.defaultFormat();
 				if (!plain) xf = styles.format(xf, { border });
-				if (button || numFmt !== undefined || date) xf = styles.pivotFormat(xf, date ? 14 : numFmt, button);
+				if (button || numFmt !== undefined || date) xf = styles.pivotFormat(xf, numFmt || (date ? 14 : numFmt), button);
+				if (align) xf = styles.pivotLook(xf, { align, middle: middle === true });
 				this.#formats.set(key, xf);
 			}
 			this.changes.cells.add(`${tab},${row},${col}`);
 			this.editor.setCell(tab, row, col, { value }, xf);
 		}
-		const merged = cells.flatMap(({ row, col, look }) =>
-			look?.to ? [{ firstRow: row, lastRow: look.to[0], firstCol: col, lastCol: look.to[1] }] : [],
+		const merged = cells.flatMap(({ row, col, to }) =>
+			to ? [{ firstRow: row, lastRow: to[0], firstCol: col, lastCol: to[1] }] : [],
 		);
 		if (merged.length) mergeRanges(this.editor, tab, (list) => [...list, ...merged]);
 	}

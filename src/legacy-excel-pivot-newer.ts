@@ -7,9 +7,8 @@
  */
 import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
-import { FIELD_BITS, VALUES, type PivotView } from './legacy-excel-pivot-view.js';
+import { ADDL, FIELD_BITS, mergesLabels, VALUES, type PivotView } from './legacy-excel-pivot-view.js';
 
-const ADDL = 0x0864;
 /** Classes of `SXAddl`, its fifth byte. */
 const VIEW = 0x00;
 const FIELD12 = 0x17;
@@ -144,7 +143,7 @@ export function readNewer(view: PivotView): NewerView | undefined {
 		classicGrid: false,
 		customLists: true,
 		headers: true,
-		merged: (viewOf(view.extra).getUint16(16, true) & 0x10) !== 0,
+		merged: mergesLabels(view),
 		indent: 1,
 		rowCaption: 'Row Labels',
 		columnCaption: 'Column Labels',
@@ -201,13 +200,12 @@ export function setCompact(newer: NewerView, field: number, on: boolean): void {
 const plain = (part: number, kind: number, value = 0): XlsRec =>
 	rec(ADDL, new ByteWriter().u16(ADDL).u16(0).u8(part).u8(kind).u32(value).u16(0).done());
 
-function filterRecords({ records, field, value, tests, custom }: PivotFilter, index: number): XlsRec[] {
+function filterRecords({ records, field, value, tests, custom }: PivotFilter): XlsRec[] {
 	return records.map((record) => {
-		if (![0, 0x38, 0x3c].includes(record.data[5]!)) return record;
+		if (![0x38, 0x3c].includes(record.data[5]!)) return record;
 		const data = new Uint8Array(record.data);
 		const view = viewOf(data);
-		if (data[5] === 0) view.setUint32(6, index, true);
-		else if (data[5] === 0x38) {
+		if (data[5] === 0x38) {
 			view.setUint32(12, field, true);
 			view.setInt32(28, value, true);
 		} else if (custom !== 3)

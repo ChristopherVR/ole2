@@ -5,7 +5,7 @@
  * @module legacy-excel-pivot-newer-cells
  */
 import { isCompact, type NewerView } from './legacy-excel-pivot-newer.js';
-import { BLANK_LINE, FIELD_BITS, isBare, VALUES, type PivotLine, type PivotView } from './legacy-excel-pivot-view.js';
+import { BLANK_LINE, FIELD_BITS, isBare, isClosed, VALUES, type PivotLine, type PivotView } from './legacy-excel-pivot-view.js';
 import type { XlsCellValue } from './legacy-excel-workbook-types.js';
 
 /** Format of a cell; borders and colors come from the style of the table. */
@@ -16,8 +16,6 @@ export interface PivotLook {
 	indent?: number;
 	numFmt?: number;
 	button?: boolean;
-	/** Last row and column of the merged cell that starts here. */
-	to?: [number, number];
 }
 
 export interface NewerCell {
@@ -25,7 +23,10 @@ export interface NewerCell {
 	col: number;
 	value: XlsCellValue;
 	look: PivotLook;
+	/** Last row and column of the merged cell that starts here. */
+	to?: [number, number];
 }
+type Mergeable = Pick<NewerCell, 'row' | 'col' | 'to'>;
 
 /** What the layout knows about its items and results. */
 export interface PivotTexts {
@@ -54,7 +55,8 @@ export function newerHead(view: PivotView, newer: NewerView): { heads: number; l
 		return { heads: columns.length + line, labels, firstHead: line };
 	}
 	// Excel 2007 has a line for the caption of the list of values.
-	const tall = newer.classicGrid || (columns.length > 0 && newer.version < 4 && newer.headers);
+	const plain = !columns.length && rows.length === 1 && rows[0] === VALUES;
+	const tall = (newer.classicGrid && !plain) || (columns.length > 0 && newer.version < 4 && newer.headers);
 	// Captions of the rows alone would stand in the only line.
 	if (!columns.length && !single && !newer.headers && !tall) return { heads: 0, labels, firstHead: 0 };
 	return { heads: tall ? 2 : 1, labels, firstHead: columns.length ? (tall ? 1 : 0) : tall ? 2 : 1 };
@@ -97,7 +99,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 	}
 	if (!columns.length) {
 		if (single !== undefined) add(row, newer.classicGrid ? col : firstDataCol, single, newer.classicGrid ? button : {});
-		if (newer.classicGrid && single !== undefined) add(last, firstDataCol, 'Total');
+		if (newer.classicGrid && (single !== undefined || (rows.length === 1 && rows[0] === VALUES))) add(last, firstDataCol, 'Total');
 	}
 
 	// Labels of the columns.
@@ -200,26 +202,35 @@ function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCel
 			const item = label ? rows.length > 0 && !outline : c >= firstDataCol && r >= Math.max(top, row + 1);
 			out.push({ ...cell, look: { ...cell.look, align: 'center', middle: item && cell.value !== null } });
 		}
-	const byPlace = new Map(out.map((cell) => [`${cell.row},${cell.col}`, cell]));
+	mergeRuns(view, out, outline ? [] : rows.map((_, level) => (plain(at[level]!) ? at[level]! : -1)));
+	return [...out, ...results];
+}
+
+/**
+ * Merges the cells that a label stands for: those of the columns, and those of each field of the
+ * rows that has a column of its own.
+ */
+export function mergeRuns(view: PivotView, cells: readonly Mergeable[], places: readonly number[]): void {
+	const { col, rows, columns, firstData, firstDataCol, rowLines, columnLines } = view;
+	const top = firstData - columns.length;
+	const byPlace = new Map(cells.map((cell) => [`${cell.row},${cell.col}`, cell]));
 	const merge = (r: number, c: number, r2: number, c2: number): void => {
 		const cell = byPlace.get(`${r},${c}`);
-		if (cell && (r2 > r || c2 > c)) cell.look = { ...cell.look, to: [r2, c2] };
+		if (cell && (r2 > r || c2 > c)) cell.to = [r2, c2];
 	};
 	columns.forEach((_, level) => {
 		for (const [from, to] of runs(columnLines, level)) merge(top + level, firstDataCol + from, top + level, firstDataCol + to);
 	});
-	columnLines.forEach(({ type, path }, i) => {
-		const level = Math.max(1, path.length) - 1;
-		if (type) merge(top + level, firstDataCol + i, firstData - 1, firstDataCol + i);
+	columnLines.forEach((line, i) => {
+		const level = Math.max(1, line.path.length) - 1;
+		if (line.type || isClosed(view, columns, line)) merge(top + level, firstDataCol + i, firstData - 1, firstDataCol + i);
 	});
-	if (outline) return [...out, ...results];
-	rows.forEach((_, level) => {
-		if (!plain(at[level]!)) return;
-		for (const [from, to] of runs(rowLines, level)) merge(firstData + from, col + at[level]!, firstData + to, col + at[level]!);
+	places.forEach((at, level) => {
+		if (at >= 0) for (const [from, to] of runs(rowLines, level)) merge(firstData + from, col + at, firstData + to, col + at);
 	});
-	rowLines.forEach(({ type, path }, i) => {
-		const level = Math.max(1, path.length) - 1;
-		if (type && rows.length && plain(at[level]!)) merge(firstData + i, col + at[level]!, firstData + i, col + labels - 1);
+	rowLines.forEach((line, i) => {
+		const level = Math.max(1, line.path.length) - 1;
+		const at = places[level] ?? -1;
+		if ((line.type || isClosed(view, rows, line)) && at >= 0) merge(firstData + i, col + at, firstData + i, firstDataCol - 1);
 	});
-	return [...out, ...results];
 }

@@ -19,7 +19,7 @@ const FIELD_EXTRA = 0x0100;
 const CONTINUE = 0x003c;
 const TAG = 0x0802;
 const EXTRA9 = 0x0810;
-const ADDL = 0x0864;
+export const ADDL = 0x0864;
 /** Selections and formats, which name parts of the table by item. */
 const RULES = [0x00f7, 0x00fb, 0x00f0, 0x00f2, 0x00f4, 0x00f5, 0x00f6, 0x00f8, 0x00f9];
 
@@ -152,6 +152,16 @@ export function totalsAtTop({ rows, fields }: PivotView, level: number): boolean
 	// Several totals need lines of their own.
 	return (flags & FIELD_BITS.subtotalsAtTop) !== 0 && subtotals !== 0 && !(subtotals & (subtotals - 1)) && list <= level;
 }
+
+/** Whether a line stands for a collapsed item with fields inside it. */
+export function isClosed({ fields }: PivotView, axis: readonly number[], { type, path }: PivotLine): boolean {
+	const field = axis[path.length - 1];
+	if (type || field === undefined || field === VALUES || !axis.slice(path.length).some((inner) => inner !== VALUES)) return false;
+	return fields[field]!.items?.[path.at(-1)!]?.collapsed === true;
+}
+
+/** Whether labels are centered in merged cells (`SXEx.fMergeLabels`). */
+export const mergesLabels = ({ extra }: PivotView): boolean => (viewOf(extra).getUint16(16, true) & 0x10) !== 0;
 
 /** Caption of the grand totals: of its own (`SXViewEx9.chGrand`), or the usual one. */
 export function grandCaption({ rest }: PivotView): string {
@@ -341,13 +351,15 @@ export function readPivotView(records: readonly XlsRec[]): PivotView {
 	const missing = (index: number): boolean => index !== VALUES && !view.fields[index];
 	if (placed.some(missing) || view.pages.some((page) => missing(page.field)) || view.values.some((v) => missing(v.field)))
 		bad();
-	if (rowLines || columnLines) {
-		const [first, second] = [joined[at], joined[at + 1]];
-		if (first?.op !== LINES || second?.op !== LINES) bad();
-		view.rowLines = readLines(first!.data, rowLines, rowCount);
-		view.columnLines = readLines(second!.data, columnLines, columnCount);
-		at += 2;
-	}
+	const lines = (total: number, width: number): PivotLine[] => {
+		// An axis that a filter leaves empty has no record.
+		if (!total) return [];
+		const record = joined[at++];
+		return record?.op === LINES ? readLines(record.data, total, width) : bad();
+	};
+	view.rowLines = lines(rowLines, rowCount);
+	view.columnLines = lines(columnLines, columnCount);
+	if (joined[at]?.op === LINES && !joined[at]!.data.length) at++;
 	const extra = joined[at++];
 	if (extra?.op !== EXTRA || extra.data.length < 24) return bad();
 	view.extra = extra.data;
@@ -362,6 +374,7 @@ function string(out: ByteWriter, value: string | undefined): ByteWriter {
 }
 
 function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values: number): XlsRec[] {
+	if (!lines.length) return [];
 	const out = new ByteWriter();
 	const position = values > 1 ? axis.indexOf(VALUES) : -1;
 	let last: number[] = [];
