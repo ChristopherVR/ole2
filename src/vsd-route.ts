@@ -55,6 +55,8 @@ const EPSILON = 1e-9;
 const ROOM = 0.25;
 /** Room that a connector has across its direction. */
 const THICKNESS = 0.25;
+/** Farthest that the middle of the narrower of two shapes lies outside the other. */
+const OPPOSITE = 0.24;
 const GUARD = 0x41;
 const TRANSFORM_ROW = 1;
 const OBJECT = 1;
@@ -134,6 +136,26 @@ function meet({ outline }: VsdRouteTarget, outside: Point, inside: Point) {
 		});
 	}
 	return best === undefined ? undefined : { corner, point: { x: outside.x + dx * best, y: outside.y + dy * best } };
+}
+
+/** Ends of the line through the centres of two shapes that overlap. It leaves the first shape, and ends at
+ * the near side of the other, or at its far side if it begins in the box around that. If the centre of the
+ * other lies in the box around the first shape, it begins at the back of the first. */
+function overlappingEnds(from: VsdRouteTarget, to: VsdRouteTarget, ca: Point, cb: Point): readonly [Point, Point] | undefined {
+	const [dx, dy] = [cb.x - ca.x, cb.y - ca.y];
+	const length = Math.hypot(dx, dy);
+	if (length < 1e-6) return undefined;
+	const far = 1 + [from.box, to.box].reduce((sum, box) => sum + box.right - box.left + box.top - box.bottom, 0) / length;
+	const at = (share: number): Point => ({ x: ca.x + dx * share, y: ca.y + dy * share });
+	const share = (hit: ReturnType<typeof meet>): number | undefined =>
+		hit && ((hit.point.x - ca.x) * dx + (hit.point.y - ca.y) * dy) / length ** 2;
+	const [enterA, leaveA] = [share(meet(from, at(-far), at(far))), share(meet(from, at(far), at(-far)))];
+	const [enterB, leaveB] = [share(meet(to, at(-far), at(far))), share(meet(to, at(far), at(-far)))];
+	if (enterA === undefined || leaveA === undefined || enterB === undefined || leaveB === undefined) return undefined;
+	const inside = ({ left, right, bottom, top }: VsdBox, { x, y }: Point): boolean =>
+		x > left + 1e-6 && x < right - 1e-6 && y > bottom + 1e-6 && y < top - 1e-6;
+	const begin = at(inside(from.box, cb) ? enterA : leaveA);
+	return [begin, at(inside(to.box, begin) ? leaveB : enterB)];
 }
 
 /** A shape that looks the same after half a turn, so that every side stands for the opposite one. */
@@ -241,10 +263,11 @@ export function vsdRoute(
 	};
 
 	if (style === CENTRE_TO_CENTRE) {
-		const begin = meet(from, cb, ca)?.point ?? ca;
-		const end = meet(to, ca, cb)?.point ?? cb;
 		const apart = gapX > EPSILON || gapY > EPSILON;
-		return apart ? { path: [begin, end], known: from.exact && to.exact } : undefined;
+		const ends = apart
+			? ([meet(from, cb, ca)?.point ?? ca, meet(to, ca, cb)?.point ?? cb] as const)
+			: overlappingEnds(from, to, ca, cb);
+		return ends && { path: ends, known: from.exact && to.exact };
 	}
 	if (RIGHT_ANGLE.has(style)) {
 		const apart = gapX >= -EPSILON && gapY >= -EPSILON;
@@ -268,10 +291,21 @@ export function vsdRoute(
 
 	const facingX = -gapX >= facing;
 	const facingY = -gapY >= facing;
-	// Room for a line to leave one shape, turn, and reach the other.
-	const jog = { x: spacing.avenueSize.x / 2, y: spacing.avenueSize.y / 2 };
-	const turnsX = reached(gapX, jog.x + spacing.lineToNode.x);
-	const turnsY = reached(gapY, jog.y + spacing.lineToNode.y);
+	// Room for a line to leave one shape, turn, and reach the other. Between closer shapes Visio halves it.
+	const shrink = (gap: number, room: number): number => {
+		let share = 1;
+		while (share > 1 / 64 && !reached(gap, share * room)) share /= 2;
+		return share;
+	};
+	const shareOfX = shrink(gapX, spacing.avenueSize.x / 2 + spacing.lineToNode.x);
+	const shareOfY = shrink(gapY, spacing.avenueSize.y / 2 + spacing.lineToNode.y);
+	const jog = { x: (shareOfX * spacing.avenueSize.x) / 2, y: (shareOfY * spacing.avenueSize.y) / 2 };
+	// Close shapes whose middles lie farther apart than this get other paths.
+	const beyond = (low: number, high: number, gap: number): number => Math.min(low, high) / 2 + gap;
+	const oppositeX = usual && beyond(a.right - a.left, b.right - b.left, gapX) <= shareOfY * OPPOSITE;
+	const oppositeY = usual && beyond(a.top - a.bottom, b.top - b.bottom, gapY) <= shareOfX * OPPOSITE;
+	const turnsX = shareOfX === 1 || (shareOfX >= 1 / 32 && oppositeY);
+	const turnsY = shareOfY === 1 || (shareOfY >= 1 / 32 && oppositeX);
 	const along = (path: readonly Point[], known: boolean): VsdRoute => finish(path, known, free(path));
 	/** Too little apart for two bends; how little Visio takes for nothing was not measured. */
 	const level = (from: number, to: number): boolean => Math.abs(from - to) < 0.004;
@@ -293,17 +327,17 @@ export function vsdRoute(
 		return along([sideA, { x, y: ca.y }, { x, y: cb.y }, sideB], known);
 	};
 	const straightens = (turn: Turn): boolean => turn === 'begin' || turn === 'end';
-	const roomy = (turn: Turn, gap: number, turns: boolean): boolean =>
-		turn === 'none' || (turn === 'middle' ? reached(gap, 0.125) : turns);
+	const roomy = (turn: Turn, gap: number, turns: boolean, opposite: boolean): boolean =>
+		turn === 'none' || (turn === 'middle' ? reached(gap, opposite ? 0.08 : 0.125) : turns);
 	const tall = UPRIGHT_STYLES[style];
 	if (tall) {
-		if (gapY > EPSILON) return upright(tall, roomy(tall, gapY, turnsY));
-		return straightens(tall) ? horizontal(facingY) : sideways(tall, facingY && roomy(tall, gapX, true));
+		if (gapY > EPSILON) return upright(tall, roomy(tall, gapY, turnsY, oppositeX));
+		return straightens(tall) ? horizontal(facingY) : sideways(tall, facingY && roomy(tall, gapX, true, oppositeY));
 	}
 	const flat = SIDEWAYS_STYLES[style];
 	if (flat) {
-		if (gapX > EPSILON) return sideways(flat, roomy(flat, gapX, turnsX));
-		return straightens(flat) ? vertical(facingX) : upright(flat, facingX && roomy(flat, gapY, true));
+		if (gapX > EPSILON) return sideways(flat, roomy(flat, gapX, turnsX, oppositeY));
+		return straightens(flat) ? vertical(facingX) : upright(flat, facingX && roomy(flat, gapY, true, oppositeX));
 	}
 	if (gapX > EPSILON && gapY > EPSILON) {
 		if (style === STRAIGHT) {
@@ -315,8 +349,8 @@ export function vsdRoute(
 	if (style === STRAIGHT) return gapX > 0 ? horizontal(facingY) : vertical(facingX);
 	const known = style === HORIZONTAL_FIRST || style === HORIZONTAL_FIRST + 1;
 	return gapX > 0
-		? sideways('begin', known && facingY && turnsX)
-		: upright('end', known && facingX && turnsY);
+		? sideways('begin', known && facingY && turnsX && shareOfX >= 0.25)
+		: upright('end', known && facingX && turnsY && shareOfY >= 0.25);
 }
 
 export function isUsualVsdSpacing(spacing: VsdRouteSpacing): boolean {
