@@ -471,6 +471,14 @@ export class DocEditor {
 		this.#source = undefined;
 	}
 
+	/** Commit a change of storages that hold none of the text, for later edits as well. */
+	changeStorages(change: (file: Uint8Array) => Uint8Array): void {
+		const base = change(this.#base);
+		this.#host.commit(change(this.#host.getBytes()));
+		this.#base = base;
+		this.#source = undefined;
+	}
+
 	source(): EditSource {
 		if (this.#source?.revision !== this.revision) this.#source = { revision: this.revision, source: guarded(() => openEditSource(this.#host.getBytes(), this.#base)) };
 		return this.#source.source;

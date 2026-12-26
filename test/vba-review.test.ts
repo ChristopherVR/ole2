@@ -201,11 +201,22 @@ describe('10. smaller fidelity fixes', () => {
 		expect(project.modules[0]!.source).toBe('Attribute VB_Name = "Mod0"\r\n');
 	});
 
-	it('keeps a description with double quotes in dir and leaves it out of PROJECT', () => {
+	it('writes double quotes in PROJECT as Office does', () => {
 		const project = readVbaProject(vbaFixture('powerpoint-vbaProject.bin'));
 		project.info.docString = 'say "hi"';
+		project.info.helpFile = 'C:\\a "b".chm';
 		const written = writeVbaProject(project);
-		expect(readVbaProject(written).info.docString).toBe('say "hi"');
+		expect(readVbaProject(written)).toMatchObject({ info: { docString: 'say "hi"', helpFile: 'C:\\a "b".chm' }, extraProperties: project.extraProperties });
+		const stream = new TextDecoder().decode(parseCompoundFile(written).getStreamByPath(['PROJECT'])!);
+		expect(stream).toContain('\r\nDescription="say "hi""\r\n');
+		expect(stream).toContain('\r\nHelpFile="C:\\a "b".chm"\r\n');
+	});
+
+	it.each(['one\r\ntwo', 'text"\nModule=Other'])('leaves text with line breaks to the dir stream (%j)', (text) => {
+		const project = readVbaProject(vbaFixture('powerpoint-vbaProject.bin'));
+		project.info.docString = text;
+		const written = writeVbaProject(project);
+		expect(readVbaProject(written).info.docString).toBe(text);
 		expect(new TextDecoder().decode(parseCompoundFile(written).getStreamByPath(['PROJECT'])!)).not.toContain('Description=');
 	});
 

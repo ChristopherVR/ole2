@@ -261,7 +261,7 @@ board.addChart({
 
 - PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
 - Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
-- Pictures of charts are simplified until the chart is opened. VBA is preserved but not modelled.
+- Pictures of charts are simplified until the chart is opened. Macros and their forms are in `presentation.vba`: see [VBA projects](./vba.md).
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
 - The separate `buildPptFile` exporter consumes a neutral WDeck model; source-to-WDeck conversion and rendering remain in the viewer.
 

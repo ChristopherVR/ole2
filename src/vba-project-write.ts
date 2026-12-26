@@ -31,7 +31,7 @@ export interface VbaWriteOptions {
 export const VERSION_INDEPENDENT_VBA_PROJECT = Object.freeze([0xcc, 0x61, 0xff, 0xff, 0x00, 0x00, 0x00]);
 
 const NAME = /^[\p{L}][\p{L}\p{N}_]*$/u;
-const RESERVED_STREAMS = /^(dir|_VBA_PROJECT|__SRP_\d+)$/i;
+const RESERVED_STREAMS = /^(dir|_VBA_PROJECT|__SRP_[0-9A-F]+)$/i;
 
 function validate(project: VbaProject): void {
 	const names = new Set<string>();

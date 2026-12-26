@@ -1,3 +1,5 @@
+import type { VbaDocument } from './vba-document.js';
+import { docVba } from './vba-store-doc.js';
 import type { OleDocumentPropertyEdit } from './ole-document-properties.js';
 import type { OlePropertyEditOptions } from './ole-property-types.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
@@ -176,6 +178,12 @@ export class DocDocument extends Ole2DocumentBase {
 
 	protected override propertiesCommitted(edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions): void {
 		this.#editor.propertiesCommitted(edits, options);
+	}
+
+	#vba: VbaDocument | undefined;
+	/** The macro project of the document. Its macros are text here and never run. */
+	get vba(): VbaDocument {
+		return (this.#vba ??= docVba({ bytes: () => this.getBytes(), edit: (change) => this.#editor.changeStorages(change), document: this }));
 	}
 
 	/** Commit engine output. The handles are matched afterwards, once the editor knows how text moved. */

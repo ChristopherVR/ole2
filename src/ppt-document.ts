@@ -2,6 +2,9 @@
  * by preserving stream edits. An edit that fits an existing fixed slot patches
  * those bytes; every other edit writes the changed persist objects as the
  * format's own incremental save. */
+import type { VbaDocument } from './vba-document.js';
+import { settleProject } from './ppt/edit/vba.js';
+import { pptVba } from './vba-store-ppt.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { editPptSlideText, type PptTextAtom } from './legacy-ppt-text.js';
 import type { PptShapeRecord, PptShapeBounds } from './legacy-ppt-shape-reader.js';
@@ -988,6 +991,12 @@ export class PptDocument extends Ole2DocumentBase {
 		this.commitBytes(bytes); this.#baseline = undefined;
 	}
 
+	#vba: VbaDocument | undefined;
+	/** The macro project of the presentation. Its macros are text here and never run. */
+	get vba(): VbaDocument {
+		return this.#vba ??= pptVba({ read: () => this.#readSession(), edit: change => this.#apply('macro edit', change), properties: () => this.documentProperties });
+	}
+
 	#unreachable(session: EditSession): Set<number> {
 		// Deleted slides keep their entry in the persist directory of earlier saves.
 		const live = new Set<number>([...this.#current().slides.map(slide => slide.persistId), ...[0, 1, 2].flatMap(kind => listEntries(session.document, kind).map(entry => entry.persistId))]);
@@ -1045,7 +1054,7 @@ export class PptDocument extends Ole2DocumentBase {
 			start = baseline ?? session.pkg.baseline;
 			result = change(session);
 			if (session.updateMirrors) syncCopies(session, new PptPackage(session.pkg.baseline.bytes), (found, persistId) => shapeLineage(session, persistId, found));
-			bytes = session.commit(start);
+			bytes = settleProject(session, session.commit(start));
 			model = readModel(bytes);
 			const check = new PptPackage(bytes);
 			for (const [id, node] of session.changes) {
