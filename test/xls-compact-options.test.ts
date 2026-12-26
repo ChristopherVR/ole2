@@ -52,11 +52,11 @@ describe('XLS compact options', () => {
 describe('XLS records of unknown types', () => {
 	it('moves them when they cannot hold an offset', () => {
 		const document = createXls({ sheets: ['One', 'Two'] });
-		const next = parseXls(withRecord(document, 0x0fee, [1, 0, 2, 0xff, 0xff]));
+		const next = parseXls(withRecord(document, 0x1fee, [1, 0, 2, 0xff, 0xff]));
 		next.sheets[0]!.setCells([{ row: 0, col: 0, value: 'text' }, { row: 1, col: 0, value: 'more' }]);
 		const bytes = next.serialize();
 		checkXlsPointers(bytes);
-		expect(text(readCompoundFileStream(bytes, ['Workbook'])!)).toContain(text(Uint8Array.of(0xee, 0x0f, 5, 0, 1, 0, 2, 0xff, 0xff)));
+		expect(text(readCompoundFileStream(bytes, ['Workbook'])!)).toContain(text(Uint8Array.of(0xee, 0x1f, 5, 0, 1, 0, 2, 0xff, 0xff)));
 		// It could still hold the number of a sheet or string.
 		expect(() => next.removeSheet(1)).toThrow('unsupported-pointer-record');
 		next.sheets[0]!.cell(1, 0).value = null;
@@ -68,8 +68,31 @@ describe('XLS records of unknown types', () => {
 		const stream = readCompoundFileStream(document.serialize(), ['Workbook'])!;
 		// A place inside the stream, unaligned; and the distance back to the first record.
 		for (const data of [[9, stream.length >> 1 & 255, stream.length >> 9, 0, 0], [20, 0, 0, 0]]) {
-			const next = parseXls(withRecord(document, 0x0fee, data));
+			const next = parseXls(withRecord(document, 0x1fee, data));
 			expect(() => next.sheets[0]!.setCells([{ row: 0, col: 0, value: 'text' }])).toThrow('unsupported-pointer-record');
 		}
+	});
+
+	it('moves, copies and removes sheets with those that Excel ignores or keeps as they are', () => {
+		const stream = readCompoundFileStream(createXls({ sheets: ['One', 'Two'] }).serialize(), ['Workbook'])!;
+		// The value could be a place in the stream, but Excel does not look at it.
+		const data = [stream.length >> 1 & 255, stream.length >> 9, 0, 0, 1, 0];
+		for (const type of [0x0034, 0x0094, 0x007f, 0x00c2, 0x08c8, 0x0fee]) {
+			const document = createXls({ sheets: ['One', 'Two'] });
+			document.sheets[0]!.setCell(0, 0, 'gone');
+			const next = parseXls(withRecord(document, type, data));
+			next.sheets[0]!.setCells([{ row: 0, col: 0, value: 'text' }]);
+			next.copySheet(0);
+			next.moveSheet(0, 2);
+			next.removeSheet(0);
+			next.compact();
+			const bytes = next.serialize();
+			checkXlsPointers(bytes);
+			expect(parseXls(bytes).sheets.map(({ name }) => name)).toHaveLength(2);
+			expect(text(readCompoundFileStream(bytes, ['Workbook'])!)).toContain(text(Uint8Array.of(type & 255, type >> 8, data.length, 0, ...data)));
+		}
+		// Types of versions before Excel 97 can make Excel refuse the file.
+		const old = parseXls(withRecord(createXls({ sheets: ['One', 'Two'] }), 0x0009, data));
+		expect(() => old.removeSheet(1)).toThrow('unsupported-pointer-record');
 	});
 });

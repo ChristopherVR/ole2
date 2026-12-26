@@ -6,7 +6,7 @@ import type { XlsError, XlsErrorCode } from './legacy-excel-workbook.js';
 import { model, findTarget, reject, EditError } from './legacy-excel-record-edit-model.js';
 import { replaceXlsNumericRecord, relocateXlsDbCells } from './legacy-excel-cell-record-splices.js';
 import { readRecords } from './legacy-excel-biff8.js';
-import { KNOWN_XLS_RECORDS, XLS_FRT_WRAPPER } from './legacy-excel-known-records.js';
+import { isMovableRecord, XLS_FRT_WRAPPER } from './legacy-excel-known-records.js';
 import { OLE_MAGIC } from './ole2-parser-types.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
 import { resizeCompoundFileStream } from './ole2-stream-resize.js';
@@ -69,7 +69,7 @@ export function editXlsBoolErrorWorkbookStream(input: Uint8Array, edit: Edit): X
    replacement = { ...numeric, bytes };
   }
   const delta = replacement.bytes.length - (replacement.end - replacement.start);
-  if (delta !== 0 && m.records.some(r => !KNOWN_XLS_RECORDS.has(r.opcode) || r.opcode === XLS_FRT_WRAPPER)) reject('unsupported-pointer-record');
+  if (delta !== 0 && m.records.some(r => !isMovableRecord(r.opcode) || r.opcode === XLS_FRT_WRAPPER)) reject('unsupported-pointer-record');
   const map = (address: number): number => {
    if (!Number.isSafeInteger(address) || address < 0 || address > input.length || (address > replacement.start && address < replacement.end)) reject('malformed-records');
    return address >= replacement.end ? address + delta : address;

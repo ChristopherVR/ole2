@@ -16,7 +16,7 @@
  *
  * @module legacy-excel-stream-model
  */
-import { KNOWN_XLS_RECORDS, XLS_FRT_WRAPPER } from './legacy-excel-known-records.js';
+import { isMovableRecord, KNOWN_XLS_RECORDS, XLS_FRT_WRAPPER } from './legacy-excel-known-records.js';
 import { readPreservedXlsSst } from './legacy-excel-preserved-sst.js';
 import { model, reject } from './legacy-excel-record-edit-model.js';
 
@@ -170,7 +170,7 @@ function relocatable(
 		const inner = bytes[at]! | (bytes[at + 1]! << 8);
 		return KNOWN_XLS_RECORDS.has(inner) && ![0x0085, 0x020b, 0x00ff, XLS_FRT_WRAPPER].includes(inner);
 	}
-	return record.opcode === RSTRING || KNOWN_XLS_RECORDS.has(record.opcode);
+	return isMovableRecord(record.opcode);
 }
 
 /**
@@ -210,8 +210,7 @@ function holdsNoOffset(
  * Moving such a record is a smaller step, which `parseXlsStream` has checked.
  */
 export function refuseUnknownRecords(stream: XlsStreamModel): void {
-	const known = ({ op }: XlsRec): boolean => op === RSTRING || KNOWN_XLS_RECORDS.has(op);
-	if (![stream.globals, ...stream.substreams.map(({ records }) => records)].every((records) => records.every(known)))
+	if (![stream.globals, ...stream.substreams.map(({ records }) => records)].every((records) => records.every(({ op }) => isMovableRecord(op))))
 		reject('unsupported-pointer-record');
 }
 

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, parseXls, type XlsDocument, type XlsFilter, type XlsSheetNode } from '../src/index.js';
+import { createXls, parseXls, type XlsConditionalRuleInput, type XlsConditionValue, type XlsDocument, type XlsFilter, type XlsSheetNode } from '../src/index.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const load = (): XlsDocument => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-lists.xls', import.meta.url))));
@@ -251,12 +251,60 @@ describe('query tables', () => {
 			{ type: 'values', values: [], dates: [{ year: 2020, day: 1 }] }, { type: 'values', values: [], dates: [{ year: 2020, month: 13 }] },
 		] as XlsFilter[])
 			expect(() => sheet.setAutoFilter(range, { filters: { 0: filter } })).toThrow('invalid-filter');
-		// A rule above the icons that stops the others would have to be calculated.
+		// A rule above the icons that stops the others has to be calculated, which this one cannot be.
 		sheet.removeConditionalFormat(0);
 		sheet.addConditionalFormat([{ firstRow: 1, lastRow: 13, firstCol: 0, lastCol: 0 }], [
-			{ type: 'expression', formula1: '$A2>9', style: {}, stopIfTrue: true }, { type: 'iconSet', iconSet: { icons: '3Arrows' } },
+			{ type: 'expression', formula1: 'INFO("directory")<>""', style: {}, stopIfTrue: true }, { type: 'iconSet', iconSet: { icons: '3Arrows' } },
 		]);
 		expect(() => sheet.setAutoFilter(range, { filters: { 0: filters[1]! } })).toThrow('filter-not-supported');
+	});
+
+	it('filters by icons that start at results or have rules above them that stop', () => {
+		const values = [3, 8, 1, 12, 5, 'text', 7, 2, null, 10, 6, true, 4, 11, 9];
+		const cells = [
+			{ row: 0, col: 0, value: 'Head' }, ...values.map((value, i) => ({ row: i + 1, col: 0, value })),
+			...[3, 4, 'word', 33, 67, 0.5, 9].map((value, i) => ({ row: i + 1, col: 2, value })),
+		];
+		const range = { firstRow: 0, lastRow: 15, firstCol: 0, lastCol: 0 };
+		// Where the icons start, the rules above, and the rows that Excel 16 leaves for each icon and for none.
+		const cases: [XlsConditionValue[] | undefined, Partial<XlsConditionalRuleInput>[], string[]][] = [
+			[[{ type: 'number', formula: '=$C$2+1' }, { type: 'number', formula: '=$C$3*2' }], [], ['2,4,9', '6,8,12,14', '3,5,11,15,16', '7,10,13']],
+			[[{ type: 'number', formula: '=$C$4' }, { type: 'number', value: 8 }], [], ['', '', '', '2,3,4,5,6,7,8,9,10,11,12,13,14,15,16']],
+			[[{ type: 'number', formula: '=$C$9' }, { type: 'number', value: 8 }], [], ['', '2,4,6,8,9,12,14', '3,5,11,15,16', '7,10,13']],
+			[[{ type: 'number', formula: '=1/0' }, { type: 'number', value: 8 }], [], ['', '', '', '2,3,4,5,6,7,8,9,10,11,12,13,14,15,16']],
+			[[{ type: 'formula', formula: '=AVERAGE($A$2:$A$16)' }, { type: 'formula', formula: '=MAX($A$2:$A$16)-1' }], [], ['2,4,6,9,12,14', '3,8,11,16', '5,15', '7,10,13']],
+			[[{ type: 'percent', formula: '=$C$2*10' }, { type: 'percent', formula: '=$C$3*20' }], [], ['2,4,9,14', '3,6,8,12,16', '5,11,15', '7,10,13']],
+			[[{ type: 'percentile', formula: '=33' }, { type: 'percentile', formula: '=67' }], [], ['', '', '2,3,4,5,6,8,9,11,12,14,15,16', '7,10,13']],
+			[[{ type: 'percentile', formula: '=$C$5' }, { type: 'percentile', formula: '=$C$6' }], [], ['2,4,9,14', '3,6,8,12', '5,11,15,16', '7,10,13']],
+			[[{ type: 'number', formula: '=$C$3*2' }, { type: 'number', formula: '=$C$2+1' }], [], ['2,4,9', '', '3,5,6,8,11,12,14,15,16', '7,10,13']],
+			[undefined, [{ type: 'expression', formula1: '$A2>9', stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '16', '5,7,10,11,13,15']],
+			[undefined, [{ type: 'expression', formula1: 'MOD($A2,2)=0', stopIfTrue: true }], ['2,4', '6,8', '15,16', '3,5,7,9,10,11,12,13,14']],
+			[undefined, [{ type: 'expression', formula1: '1/($A2-5)>0', stopIfTrue: true }], ['2,4,9,14', '6', '', '3,5,7,8,10,11,12,13,15,16']],
+			[undefined, [{ type: 'expression', formula1: 'IF($A2>6,"yes",0)', stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '5,11,15,16', '7,10,13']],
+			[undefined, [{ type: 'cellIs', formula1: '$C$3', stopIfTrue: true, operator: 'greaterThan' }], ['2,4,9,14', '', '', '3,5,6,7,8,10,11,12,13,15,16']],
+			[undefined, [{ type: 'cellIs', formula1: '8', stopIfTrue: true, operator: 'between', formula2: '$C$3' }], ['2,4,9', '', '5,11,15,16', '3,6,7,8,10,12,13,14']],
+			[undefined, [{ type: 'cellIs', formula1: '8', stopIfTrue: true, operator: 'notBetween', formula2: '$C$3' }], ['14', '3,6,8,12', '', '2,4,5,7,9,10,11,13,15,16']],
+			[undefined, [{ type: 'top10', top10: { rank: 3 }, stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '16', '5,7,10,11,13,15']],
+			[undefined, [{ type: 'top10', top10: { rank: 40, percent: true, bottom: true }, stopIfTrue: true }], ['', '3,6,8,12', '5,11,15,16', '2,4,7,9,10,13,14']],
+			[undefined, [{ type: 'top10', top10: { rank: 1, percent: true }, stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '11,15,16', '5,7,10,13']],
+			[undefined, [{ type: 'expression', preset: 'aboveAverage', stopIfTrue: true }], ['2,4,9,14', '6,12', '', '3,5,7,8,10,11,13,15,16']],
+			[undefined, [{ type: 'expression', formula1: '$A2>10', stopIfTrue: true }, { type: 'expression', formula1: '$A2<3', stopIfTrue: true }], ['2,14', '3,6,8,12', '11,16', '4,5,7,9,10,13,15']],
+			[undefined, [{ type: 'expression', formula1: '$A2>9', stopIfTrue: false }], ['2,4,9,14', '3,6,8,12', '5,11,15,16', '7,10,13']],
+		];
+		for (const [starts, above, shown] of cases) {
+			const sheet = createXls().sheets[0]!;
+			sheet.setCells(cells);
+			sheet.addConditionalFormat([{ ...range, firstRow: 1 }], [
+				...above.map((rule) => ({ style: {}, ...rule }) as XlsConditionalRuleInput),
+				{ type: 'iconSet', iconSet: { icons: '3Arrows', ...(starts ? { thresholds: starts.map((at) => ({ at })) } : {}) } },
+			]);
+			const rows = [0, 1, 2, undefined].map((icon) => {
+				sheet.setAutoFilter(range, { filters: { 0: icon === undefined ? { type: 'icon' } : { type: 'icon', icons: '3Arrows', icon } } });
+				const gone = new Set(hidden(sheet));
+				return values.flatMap((_, i) => (gone.has(i + 1) ? [] : [i + 2])).join(',');
+			});
+			expect({ starts, above, rows }).toEqual({ starts, above, rows: shown });
+		}
 	});
 
 	it('keeps merged cells out of lists', () => {
