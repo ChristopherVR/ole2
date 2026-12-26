@@ -165,6 +165,7 @@ function parse(format: string, locale: XlsLocale, canonical = false, regional = 
 			const symbol = /^\$([^-]*)(?:-(.+))?$/.exec(inner);
 			const elapsed = inner ? wordAt(inner, signs) : undefined;
 			if (test) {
+				if (signs.point !== '.' && test[2]!.includes('.')) return unsupported();
 				const value = Number(test[2]!.replace(signs.point, '.'));
 				if (Number.isNaN(value)) return unsupported();
 				condition = { op: test[1]!, value };
@@ -339,7 +340,7 @@ function fraction(tokens: readonly Token[], value: number): string {
 	if (!mixed && fixed && top > 99999) throw E.VALUE;
 	if (!mixed && value > 99999) return unsupported();
 	const zero = mixed && top === 0 && !above.some((token) => (token as DigitToken).char === '0');
-	const headText = place(head, mixed && (shown || top === 0) ? String(shown) : '');
+	const headText = place(head, mixed && (shown || top === 0) ? BigInt(shown).toString() : '');
 	const tail = tokens
 		.slice(slash + 1)
 		.map((token) => (token.type === 'text' ? token.text : token.type === 'digit' && fixed ? token.char : ''))
@@ -489,7 +490,8 @@ function date(section: Section, value: number, date1904: boolean, locale: XlsLoc
 	return parts
 		.map((part, i) => {
 			if (part.type === 'text') return part.colon ? locale.timeSeparator : part.text;
-			if (part.type === 'slash') return locale.dateSeparator;
+			// A United States region with another separator leaves the slash alone.
+			if (part.type === 'slash') return locale.name === ENGLISH.name ? '/' : locale.dateSeparator;
 			if (part.type === 'comma') return locale.thousandsSeparator;
 			if (part.type === 'point') return locale.decimalSeparator;
 			if (part.type === 'sub') return `${locale.decimalSeparator}${sub.slice(0, part.digits)}`;

@@ -167,7 +167,10 @@ def('NUMBERVALUE', 'tt?t?', (c, text: string, decimal = c.rules.locale.decimalSe
 	const at = source.indexOf(point);
 	const [whole, part] = at < 0 ? [source, ''] : [source.slice(0, at), source.slice(at + 1)];
 	if (part.includes(point) || part.includes(comma)) throw E.VALUE;
-	const plain = whole.replaceAll(comma, '') + (at < 0 ? '' : `.${part}`);
+	const bare = whole.replaceAll(comma, '');
+	// The separators of other regions stand for nothing here.
+	if (/[.,]/.test(bare)) throw E.VALUE;
+	const plain = bare + (at < 0 ? '' : `.${part}`);
 	return finite((parseNumber(plain, { ...c.rules, locale: ENGLISH, regional: false }) ?? invalid()) / 100 ** percent);
 });
 def('DATEVALUE', 't', (c, text: string) => {

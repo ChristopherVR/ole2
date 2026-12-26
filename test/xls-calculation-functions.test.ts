@@ -270,7 +270,9 @@ describe('last digits', () => {
 			else if (!(Math.abs(value - expected) <= 1e-13 * Math.abs(expected))) off.push([formula, expected, value]);
 		});
 		expect(off).toEqual([]);
-		for (const name of ['POWER', 'FV', 'PV', 'VAR', 'VARP', 'STDEV', 'STDEVP', 'DEVSQ', 'PERCENTILE', 'DDB', 'FORECAST']) expect([name, exact.get(name)]).toEqual([name, 40]);
+		// `Math.exp` and `Math.log` differ between JavaScript engines in the last digit: Bun gets all 40, Node.js 24 gets 39.
+		expect(exact.get('POWER')).toBeGreaterThanOrEqual(39);
+		for (const name of ['FV', 'PV', 'VAR', 'VARP', 'STDEV', 'STDEVP', 'DEVSQ', 'PERCENTILE', 'DDB', 'FORECAST']) expect([name, exact.get(name)]).toEqual([name, 40]);
 		for (const name of ['DB', 'NORMDIST']) expect(exact.get(name)).toBeGreaterThan(35);
 	});
 });

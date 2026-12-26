@@ -62,12 +62,43 @@ describe('regional settings', () => {
 		expect(german).toEqual([
 			'1,5x', 2469, 1.5, '1.234,57 €', '28,5 %', '1,22E+07', 'number-format',
 			'-1.234,50 €', '1.234,50 €', '1.234,5', 6, { error: '#VALUE!' }, 3.5, 1234.5, 1234.5, '02',
-			'1,5;2', 'number-text-depends-on-region', 5,
+			'1,5;2', 1.5, 5,
 		]);
 		expect(calculate({ locale: 'en-IN' }, 'TEXT(1234567.5,"#,##0.00")', 'DOLLAR(1234567)')).toEqual(['12,34,567.50', '\u20b9 12,34,567.00']);
 		expect(calculate({ locale: 'fr-FR' }, 'FIXED(1234567,0)', 'TEXT(1234567,"# ##0")', 'TEXT(1234567,"#\u00a0##0")', '"1 234"+0', '"1\u00a0234,5"+0')).toEqual([
 			'1\u202f234\u202f567', 'number-format', '1\u202f234\u202f567', 'number-text-depends-on-region', 1234.5,
 		]);
+	});
+
+	it('gives the results of Excel under other separators', () => {
+		const measured = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-separators.json', import.meta.url), 'utf8')) as { separators: Record<string, [string, XlsCellValue][]>; dates: [string, number | null][] };
+		// The settings of the computer that the results come from.
+		const windows = { dateOrder: 'ymd', dateSeparator: '-', shortDate: 'yyyy-MM-dd' } as const;
+		const now = new Date(2026, 11, 27);
+		let refused = 0;
+		let all = 0;
+		for (const [signs, pairs] of Object.entries(measured.separators)) {
+			const document = createXls();
+			const sheet = document.sheets[0]!;
+			sheet.setCells([1.5, 1234.5, 0, -2.5, 15, 1.23, 100, 43831].map((value, row) => ({ row, col: 0, value })));
+			sheet.setCells(['1.5', '1,5', '1.234'].map((text, row) => ({ row, col: 1, formula: `"${text}"` })));
+			sheet.setCells(pairs.map(([formula], row) => ({ row, col: 3, formula })));
+			const [decimalSeparator, thousandsSeparator] = [...signs] as [string, string];
+			const { uncalculated } = document.recalculate({ now, locale: { ...windows, decimalSeparator, thousandsSeparator, listSeparator: decimalSeparator === ',' ? ';' : ',' } });
+			const open = new Set(uncalculated.map(({ row }) => row));
+			pairs.forEach(([formula, expected], row) => {
+				all++;
+				if (open.has(row)) return refused++;
+				const { value } = sheet.cell(row, 3);
+				if (typeof expected === 'number' && typeof value === 'number') expect(Math.abs(value - expected), `${signs} ${formula}`).toBeLessThanOrEqual(1e-12 * Math.abs(expected));
+				// Written with a semicolon as the decimal sign, which no region has.
+				else if (!(decimalSeparator === ';' && /ARRAYTOTEXT|\[</.test(formula))) expect(value, `${signs} ${formula}`).toEqual(expected);
+			});
+		}
+		expect(all).toBeGreaterThan(1000);
+		expect(refused).toBeLessThan(10);
+		const dates = calculate({ now, locale: windows }, ...measured.dates.map(([text]) => `DATEVALUE("${text}")`));
+		measured.dates.forEach(([text, expected], i) => expect(dates[i], text).toEqual(expected ?? { error: '#VALUE!' }));
 	});
 
 	it('writes and reads dates', () => {
@@ -81,10 +112,12 @@ describe('regional settings', () => {
 		expect(calculate({ locale: 'sv-SE' }, 'TEXT(43862,"ÅÅÅÅ-MM-DD")')).toEqual(['2020-02-01']);
 		expect(calculate({ locale: 'fi-FI' }, 'TEXT(43862,"p.k.vvvv")')).toEqual(['1.2.2020']);
 		expect(calculate({ locale: 'ru-RU' }, 'TEXT(43862,"ДД.ММ.ГГГГ")', 'TEXT(43862,"dd.mm.yyyy")')).toEqual(['01.02.2020', 'number-format']);
-		// Not known for Norwegian, so the caller can give them.
-		const formatLetters = { year: 'å', month: 'm', day: 'd', hour: 't', minute: 'm', second: 's' };
-		expect(calculate({ locale: 'nb-NO' }, 'TEXT(43862,"dd.mm.åååå")')).toEqual(['number-format']);
-		expect(calculate({ locale: { name: 'nb-NO', formatLetters } }, 'TEXT(43862,"dd.mm.åååå")')).toEqual(['01.02.2020']);
+		for (const [locale, format] of Object.entries({ 'nb-NO': 'dd.mm.åååå tt:mm', 'cs-CZ': 'dd.mm.rrrr hh:mm', 'hu-HU': 'nn.hh.éééé óó:pp', 'el-GR': 'ηη.μμ.εεεε ωω:λλ' }))
+			expect(calculate({ locale }, `TEXT(43862.5,"${format}")`), locale).toEqual(['01.02.2020 12:00']);
+		// Not known for Turkish, so the caller can give them.
+		const formatLetters = { year: 'y', month: 'a', day: 'g', hour: 's', minute: 'd', second: 'n' };
+		expect(calculate({ locale: 'tr-TR' }, 'TEXT(43862,"gg.aa.yyyy")')).toEqual(['number-format']);
+		expect(calculate({ locale: { name: 'tr-TR', formatLetters } }, 'TEXT(43862,"gg.aa.yyyy")')).toEqual(['01.02.2020']);
 	});
 
 	it('uses the code page', () => {

@@ -85,6 +85,10 @@ const LETTERS: Readonly<Record<string, XlsFormatLetters>> = {
 	pl: letters('rmdgms'),
 	da: letters('åmdtms'),
 	fi: letters('vkptms'),
+	nb: letters('åmdtms'),
+	cs: letters('rmdhms'),
+	hu: letters('éhnópm'),
+	el: letters('εμηωλδ'),
 	ru: letters('гмдчмс'),
 };
 const WORLD = 'en-US';

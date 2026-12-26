@@ -101,6 +101,9 @@ const fullYear = (text: string): number => {
 };
 
 function parseTime(text: string): number | undefined {
+	// With parts of a second, two numbers are minutes and seconds.
+	const short = /^(\d{1,4}):(\d{1,4}\.\d*)$/.exec(text);
+	if (short) return parseTime(`0:${short[1]}:${short[2]}`);
 	const match = /^(\d{1,4})(?::(\d{1,4})(?::(\d{1,4}(?:\.\d*)?))?)?(?: ?([ap])m?)?$/i.exec(text);
 	if (!match || (match[2] === undefined && !match[4])) return undefined;
 	let hours = Number(match[1]);
@@ -133,7 +136,8 @@ function plainDate(source: string, { locale, regional }: TextRules): string {
 		text = text.replace(/^(\d{1,2})\. ?(?=\p{L})/u, '$1 ');
 	}
 	// Parts of a second.
-	return point === '.' ? text : text.replace(/(:\d{1,2}),(\d+)/, '$1.$2');
+	if (point === '.') return text;
+	return /:\d{1,4}\.\d/.test(text) ? '' : text.replace(/(:\d{1,4})([^\d:\s])(\d+)/, (all, before: string, sign: string, after: string) => (sign === point ? `${before}.${after}` : all));
 }
 
 /** Date or time written as text. Undefined when the text is neither. */
@@ -154,13 +158,15 @@ function parseDay(text: string, rules: TextRules): number | undefined {
 		}
 		return dateToSerial(year, month, day, rules.date1904);
 	};
-	const iso = /^(\d{4})([-/])(\d{1,2})(?:\2(\d{1,2}))?$/.exec(text);
+	const iso = /^(\d{4})([-/]) ?(\d{1,2})(?:[-/](\d{1,2}))?$/.exec(text);
 	if (iso) return make(Number(iso[1]), Number(iso[3]), Number(iso[4] ?? 1));
 	// "5 Jan 2020", "5-Jan-20", "5 January"
-	const dayFirst = (rules.regional ? /^(\d{1,2})[ -/]?((?!\d)[\p{L}\p{M}]+\.?)(?:[ -/,]+(\d{2}|\d{4}))?$/iu : /^(\d{1,2})[ -/]?([a-z]{3,9})(?:[ -/,]+(\d{2}|\d{4}))?$/i).exec(text);
+	const dayFirst = (rules.regional ? /^(\d{1,2})[ -/]?((?!\d)[\p{L}\p{M}]+\.?)(?:[ -/,]+(\d{1,2}|\d{4}))?$/iu : /^(\d{1,2})[ -/]?([a-z]{3,9})(?:[ -/,]+(\d{1,2}|\d{4}))?$/i).exec(text);
 	if (dayFirst) {
 		const month = monthNamed(dayFirst[2]!, rules);
 		if (!month) return undefined;
+		// Measured with the year first only.
+		if (dayFirst[3]?.length === 1 && rules.dateOrder !== 'ymd') return region();
 		return make(dayFirst[3] ? fullYear(dayFirst[3]) : rules.year(), month, Number(dayFirst[1]));
 	}
 	// "Jan 5, 2020", "Jan 2020", "January 5"
@@ -169,19 +175,24 @@ function parseDay(text: string, rules: TextRules): number | undefined {
 		const month = monthNamed(monthFirst[1]!, rules);
 		if (!month) return undefined;
 		const [, , second = '', year] = monthFirst;
+		// Without a comma, the order of the regional settings has to be this one.
+		if (year && !text.includes(',') && rules.dateOrder === 'ymd') return undefined;
+		if (year && !text.includes(',') && rules.dateOrder === 'dmy') return region();
 		if (year) return second.length > 2 ? undefined : make(fullYear(year), month, Number(second));
 		if (second.length === 4) return make(Number(second), month, 1);
 		const day = Number(second);
 		return make(rules.year(), month, day) ?? make(fullYear(second), month, 1);
 	}
-	const digits = /^(\d{1,4})([-/])(\d{1,2})(?:\2(\d{1,4}))?$/.exec(text);
+	const digits = /^(\d{1,4})([-/])(\d{1,2})(?:\2(\d{1,2}|\d{4}))?$/.exec(text);
 	if (!digits) return undefined;
 	// Only the system's regional settings say which number is the month.
 	if (!rules.dateOrder) return region();
 	const parts = [digits[1]!, digits[3]!, digits[4]];
 	const [a, b, c] = parts as [string, string, string | undefined];
 	if (rules.dateOrder === 'ymd')
-		return c === undefined ? make(rules.year(), Number(a), Number(b)) : make(fullYear(a), Number(b), Number(c));
+		return c === undefined ? (make(rules.year(), Number(a), Number(b)) ?? make(rules.year(), Number(b), Number(a)) ?? make(fullYear(a), Number(b), 1)) : make(fullYear(a), Number(b), Number(c));
 	const [month, day] = rules.dateOrder === 'mdy' ? [a, b] : [b, a];
-	return make(c === undefined ? rules.year() : fullYear(c), Number(month), Number(day));
+	// A day and a month that cannot be meant in this order change places.
+	if (c === undefined) return make(rules.year(), Number(month), Number(day)) ?? make(rules.year(), Number(day), Number(month));
+	return make(fullYear(c), Number(month), Number(day));
 }

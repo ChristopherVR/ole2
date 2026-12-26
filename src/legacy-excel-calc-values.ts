@@ -228,6 +228,7 @@ function plainNumber(text: string, { decimalSeparator: point, thousandsSeparator
 	let out = '';
 	for (const char of text) {
 		if (char === point) out += '.';
+		else if (char === ' ' && group === ' ' && /^\D*\d+ +\d+\/\d+\D*$/.test(text)) out += char;
 		else if (group && (char === group || (spaced && /[\u00a0\u202f]/.test(char)))) out += ',';
 		else if (char === '.' || char === ',') return undefined;
 		else out += char;
