@@ -15,6 +15,7 @@ const QUERY = 0x00dc;
 const TEXT = 0x00cd;
 /** Items of a field that Excel 5.0/95 can show. */
 const MAX_ITEMS = 256;
+const MAX_TEXT = 255;
 /** Records about a cache that follow its `SXStreamID`. */
 const SOURCE = new Set([0x00e3, 0x0051, 0x0052, 0x00cd, 0x00d0, 0x00d1, 0x00d2, QUERY, 0x01b5]);
 const VIEW = new Set([0x00b0, 0x00b1, 0x00b2, 0x00b4, 0x00b5, 0x00b6, 0x00c5]);
@@ -72,6 +73,15 @@ function cacheStream(stream: Uint8Array, text: Biff5TextEncoder): Uint8Array {
 	return out.done();
 }
 
+/** The connection of a query in parts that are as long as they can be: Excel shows the first one only. */
+function connection(parts: readonly XlsRec[], text: Biff5TextEncoder): XlsRec[] {
+	const bytes = parts.map(({ data }) => texts(TEXT, data, text).subarray(2)).reduce((out, part) => out.bytes(part), new ByteWriter()).done();
+	return Array.from({ length: Math.ceil(bytes.length / MAX_TEXT) }, (_, i) => {
+		const part = bytes.subarray(i * MAX_TEXT, (i + 1) * MAX_TEXT);
+		return rec(TEXT, new ByteWriter().u16(part.length).bytes(part).done());
+	});
+}
+
 /** An external query: the parts of its command, then the connection. */
 function query(records: readonly XlsRec[], text: Biff5TextEncoder): XlsRec[] {
 	const [head, ...parts] = records;
@@ -81,7 +91,8 @@ function query(records: readonly XlsRec[], text: Biff5TextEncoder): XlsRec[] {
 	if (flags !== 0x0019 || parameters || !connections || parts.length !== commands! + connections) return refuse('pivot-source-not-supported');
 	return [
 		rec(QUERY, new ByteWriter().u16(0xffff).u16(0).u16(commands!).done()),
-		...parts.map(({ data }) => rec(TEXT, texts(TEXT, data, text))),
+		...parts.slice(0, commands).map(({ data }) => rec(TEXT, texts(TEXT, data, text))),
+		...connection(parts.slice(commands), text),
 	];
 }
 

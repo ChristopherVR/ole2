@@ -99,6 +99,8 @@ export interface Biff5Object {
 	arrow?: number;
 	corner?: number;
 	points?: number;
+	/** Whether the last point of a polygon is joined to the first. */
+	closed?: boolean;
 	/** The object after the last one of a group. */
 	next?: number;
 	/** `OBJ` parts after the common one. */
@@ -247,9 +249,10 @@ export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => s
 			break;
 		case TYPE.polygon:
 			frame();
+			out.closed = (r.take(2)[1]! & 1) !== 0;
 			r.take(10);
 			out.points = r.u16();
-			r.take(10);
+			r.take(8);
 			name();
 			break;
 		case TYPE.picture: {
@@ -438,7 +441,10 @@ function patternFile(rows: string): Uint8Array {
 }
 
 /** `pVertices` and `pSegmentInfo` of a freeform; its points use a square of 0x4000 units. */
-function freeform(points: Uint8Array): { data: [number, Uint8Array][] } {
+function freeform(list: Uint8Array, join: boolean): { data: [number, Uint8Array][] } {
+	const last = list.length - (list.length % 4) - 4;
+	const open = join && last > 0 && list.subarray(0, 4).some((value, i) => value !== list[last + i]);
+	const points = open ? new ByteWriter().bytes(list.subarray(0, last + 4)).bytes(list.subarray(0, 4)).done() : list;
 	const count = points.length >> 2;
 	const view = viewOf(points);
 	const array = (size: number, element: number): ByteWriter => new ByteWriter().u16(size).u16(size).u16(element);
@@ -570,7 +576,7 @@ export class Biff5Drawing {
 		if (type === TYPE.polygon) {
 			if (!item.points || item.points.length < 8) refuse('object-not-convertible');
 			properties.set(0x0142, 0x4000).set(0x0143, 0x4000).set(0x0144, 4);
-			for (const [id, data] of freeform(item.points!).data) properties.set(id | 0x8000, data);
+			for (const [id, data] of freeform(item.points!, object.closed === true).data) properties.set(id | 0x8000, data);
 		}
 		if (fill && type !== TYPE.chart) {
 			properties.set(0x0181, 0x08000000 | fill[1]!).set(0x0183, 0x08000000 | fill[0]!);

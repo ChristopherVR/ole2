@@ -6,6 +6,7 @@
  */
 import { biff5Formula, BIFF5_ROWS, type Biff5Links } from './legacy-excel-biff5-formulas.js';
 import type { Biff5Losses } from './legacy-excel-biff5-losses.js';
+import { freeformOutline, presetOutline, type Biff5Outline } from './legacy-excel-biff5-write-outlines.js';
 import { biff5EmptyPreview, biff5Image, biff5Preview } from './legacy-excel-biff5-write-pictures.js';
 import { writeAnchor, type XlsAnchor } from './legacy-excel-anchor.js';
 import { chartFrame } from './legacy-excel-biff5-write-charts.js';
@@ -16,12 +17,12 @@ import { chartSubstream, describePicture, isChart, isPicture, pictureIndex, read
 import { FT, objectParts, pictureSource } from './legacy-excel-object-record.js';
 import { isOleObject } from './legacy-excel-ole-read.js';
 import { frameOf } from './legacy-excel-shape-frame.js';
-import type { XlsPathStep, XlsShapePath } from './legacy-excel-shape-path.js';
 import { textRecordsOf, type XlsShape, type XlsShapeFill, type XlsShapeLine } from './legacy-excel-shape-read.js';
 import { ByteWriter, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
 import { parseTxoText } from './legacy-excel-workbook-sheet-extras.js';
 import type { XlsColor } from './legacy-excel-workbook-types.js';
 import { childOf } from './ppt/edit/record-node.js';
+import { getProp } from './ppt/edit/shape-props.js';
 import { OA } from './ppt/record-types.js';
 
 const TYPE = {
@@ -32,7 +33,7 @@ const TYPE = {
 const FLAG = { size: 0x02, move: 0x04, locked: 0x10, grouped: 0x80, hidden: 0x100, own: 0x200, print: 0x400, arrow: 0x8000 } as const;
 /** `MSOLINEDASHING` names by the line styles of this version. */
 const DASHES: Readonly<Record<string, number>> = {
-	solid: 0, systemDash: 1, dash: 1, longDash: 1, systemDot: 2, dot: 2, systemDashDot: 3, dashDot: 3, longDashDot: 3, systemDashDotDot: 4, longDashDotDot: 4,
+	solid: 0, systemDash: 1, dash: 2, longDash: 1, systemDot: 2, dot: 2, systemDashDot: 3, dashDot: 3, longDashDot: 3, systemDashDotDot: 4, longDashDotDot: 4,
 };
 const NO_LINE = 0xff;
 const SYSTEM_TEXT = 0x40;
@@ -40,12 +41,28 @@ const SYSTEM_BACK = 0x41;
 const COMMENT = 0x19;
 /** `FtPioGrbit`: a control, and one with its own data. */
 const ACTIVEX = 0x30;
-/** Points of a freeform lie in a square of this size. */
-const SQUARE = 0x4000;
-const MAX_POINTS = 500;
 /** Parts of the size of a chart that positions in it count in. */
 const CHART_UNITS = 4000;
-const CURVE_PARTS = 8;
+
+/** Frame bits: round corners with their diameter as Excel writes it, and a shadow. */
+const FRAME = { round: 0x51, shadow: 0x02 } as const;
+const RECTANGLES = new Set(['rectangle', 'textBox', 'flowchartProcess']);
+/** Office Art properties: `Shadow` booleans and the first adjustment of a shape, which counts in 21600ths. */
+const SHADOW = 0x023f;
+const ADJUST = 0x0147;
+const ADJUST_UNITS = 21600;
+/** Text in the middle, locked. */
+const CENTERED = 0x0224;
+
+/** Text with its alignment, rotation, `TxORuns` data and, in a dialog, the kind of button. */
+interface ShapeText {
+	value: string;
+	flags: number;
+	rotation: number;
+	runs?: Uint8Array;
+	button?: number;
+}
+const NO_TEXT: ShapeText = { value: '', flags: 0x0212, rotation: 0 };
 
 interface Item {
 	type: number;
@@ -57,6 +74,8 @@ interface Item {
 	macro?: number;
 	more?: XlsRec[];
 }
+
+type Content = Omit<Item, 'flags' | 'anchor'>;
 
 export interface ObjectContext {
 	links: Biff5Links;
@@ -226,75 +245,95 @@ export class Biff5ObjectWriter {
 	}
 	#line(line: XlsShapeLine | undefined): number[] {
 		if (!line?.visible) return [8, NO_LINE, 1, 0];
-		const width = line.width < 0.375 ? 0 : line.width < 1.05 ? 1 : line.width < 1.65 ? 2 : 3;
+		const width = line.width < 0.1 ? 0 : line.width < 1.05 ? 1 : line.width < 1.65 ? 2 : 3;
 		return [paletteIndex(line.color, this.context.palette, SYSTEM_TEXT), DASHES[line.dash] ?? 0, width, 0];
 	}
 
-	#shape(shape: DrawingShape): Pick<Item, 'type' | 'body' | 'macro'> {
+	#shape(shape: DrawingShape): Content {
 		const { node, obj } = shape;
 		const model = this.context.shapes.find(({ id }) => id === objectId(obj!)) ?? refuse('object-not-convertible');
 		if (model.kind === 'group') return { type: TYPE.group, body: (name) => new ByteWriter().bytes(new Uint8Array(22)).bytes(name.done()).done() };
-		if (model.kind === 'wordArt') return refuse('object-not-convertible');
 		const macro = this.#macro(shape);
+		const { type, kind, flipH, flipV } = model;
 		if (model.rotation) this.#lose('rotation of shapes');
-		const fill = this.#fill(model.fill);
-		const line = this.#line(model.line);
+		const [fill, line] = [this.#fill(model.fill), this.#line(model.line)];
 		const named = (out: ByteWriter, name: ByteWriter): Uint8Array => out.bytes(name.done()).bytes(macro).done();
 		const head = (frame: number): ByteWriter => new ByteWriter().bytes(Uint8Array.from([...fill, ...line])).u16(frame);
 		const own = { macro: macro.length };
-		const start = model.flipH ? (model.flipV ? 2 : 1) : model.flipV ? 3 : 0;
-		if (model.kind === 'line' || model.kind === 'connector') {
-			if (model.type !== 'line' && model.type !== 'straightConnector1') this.#lose('bends of connectors');
-			return { ...own, type: TYPE.line, body: (name) => named(new ByteWriter().bytes(Uint8Array.from(line)).u16(arrows(model.line)).u8(start).u8(0), name) };
-		}
-		const shadow = 0;
-		const text = textRecordsOf(node, this.context.drawing);
-		if (text.length && viewOf(text[0]!.data).getUint16(10, true)) {
-			if (!['textBox', 'rectangle'].includes(model.type ?? model.kind) && model.kind !== 'textBox') this.#lose('outlines of shapes');
-			return { ...own, type: TYPE.text, body: (name) => this.#text(head(shadow), text, named(new ByteWriter(), name)) };
-		}
-		if (model.kind === 'freeform' && model.path) {
-			const points = polygon(model.path);
-			if (!points) return refuse('object-not-convertible');
-			const closed = model.path.steps.some((step) => 'close' in step);
+		const corner = flipH ? (flipV ? 2 : 1) : flipV ? 3 : 0;
+		const shadow = ((getProp(node, SHADOW) ?? 0) & 0x00020002) === 0x00020002 ? FRAME.shadow : 0;
+		const polygon = ({ points, count, closed, cut }: Biff5Outline): Content => {
+			if (cut) this.#lose('outlines of shapes');
 			return {
 				...own,
 				type: TYPE.polygon,
 				more: [rec(0x00a9, points)],
-				body: (name) => named(head(closed || model.fill?.visible ? 0x51 : 0x50).u16(1).bytes(new Uint8Array(8)).u16(points.length / 4).bytes(new Uint8Array(10)), name),
-			} as Pick<Item, 'type' | 'body' | 'macro'>;
+				body: (name) => named(head(shadow).u8(0).u8(closed ? 1 : 0).bytes(new Uint8Array(10)).u16(count).bytes(new Uint8Array(8)), name),
+			};
+		};
+		if (kind === 'wordArt') {
+			this.#lose('shapes of WordArt');
+			const text = { value: model.wordArt?.text ?? '', flags: CENTERED, rotation: 0 };
+			return { ...own, type: TYPE.text, body: (name) => this.#text(new ByteWriter().bytes(Uint8Array.of(9, 9, 0, 0, 8, NO_LINE, 1, 0)).u16(0), text, named(new ByteWriter(), name)) };
 		}
-		if (model.type === 'ellipse') return { ...own, type: TYPE.oval, body: (name) => named(head(shadow), name) };
-		if (model.type === 'arc') return { ...own, type: TYPE.arc, body: (name) => named(new ByteWriter().bytes(Uint8Array.from([...fill, ...line])).u8(start).u8(0), name) };
-		const round = model.type === 'roundRectangle' || model.type === 'roundedRectangle';
-		if (!round && model.type !== 'rectangle' && model.kind !== 'textBox') this.#lose('outlines of shapes');
-		return { ...own, type: TYPE.rectangle, body: (name) => named(head(shadow | (round ? 1 : 0)), name) };
+		const adjust = (getProp(node, ADJUST) ?? ADJUST_UNITS / 2) | 0;
+		const preset = presetOutline(type, adjust / ADJUST_UNITS, flipH, flipV);
+		if (kind === 'line' || kind === 'connector') {
+			if (preset) return polygon(preset);
+			if (type !== 'line' && type !== 'straightConnector') this.#lose('bends of connectors');
+			return { ...own, type: TYPE.line, body: (name) => named(new ByteWriter().bytes(Uint8Array.from(line)).u16(arrows(model.line)).u8(corner).u8(0), name) };
+		}
+		const rectangle = type === undefined || RECTANGLES.has(type);
+		const text = this.#txo(shape);
+		if (text?.value) {
+			if (!rectangle) this.#lose('outlines of shapes');
+			return { ...own, type: TYPE.text, body: (name) => this.#text(head(shadow), text, named(new ByteWriter(), name)) };
+		}
+		if (preset) return polygon(preset);
+		if (kind === 'freeform' && model.path) return polygon(freeformOutline(model.path, flipH, flipV) ?? refuse('object-not-convertible'));
+		if (type === 'ellipse' || type === 'flowchartConnector') return { ...own, type: TYPE.oval, body: (name) => named(head(shadow), name) };
+		if (type === 'arc') return { ...own, type: TYPE.arc, body: (name) => named(new ByteWriter().bytes(Uint8Array.from([...fill, ...line])).u8(corner).u8(0), name) };
+		const round = type === 'roundedRectangle' || type === 'flowchartAlternateProcess';
+		if (!round && !rectangle) this.#lose('outlines of shapes');
+		return { ...own, type: TYPE.rectangle, body: (name) => named(head(shadow | (round ? FRAME.round : 0)), name) };
 	}
 
-	/** Text of a text box, button or label from its `TXO`; `name` stands between its settings and characters. */
-	#text(out: ByteWriter, records: readonly XlsRec[], name: Uint8Array, button = 0): Uint8Array {
-		const [head, ...rest] = records;
-		const { text } = this.context.links;
-		const view = head && viewOf(head.data);
-		const value = head ? parseTxoText({ opcode: head.op, offset: 0, data: head.data, continues: rest.map(({ data }) => data) }).replace(/\r\n?/g, '\n') : '';
-		const bytes = text.encode(value, 0xffff);
-		const runs = new ByteWriter();
-		const formatting = view && view.getUint16(12, true) ? rest.at(-1)?.data : undefined;
-		if (bytes.length && formatting) {
-			const fields = viewOf(formatting);
-			for (let at = 0; at + 8 <= formatting.length; at += 8) {
+	/** The text of a shape from its `TXO`. */
+	#txo(shape: DrawingShape): ShapeText | undefined {
+		const [head, ...rest] = textRecordsOf(shape.node, this.context.drawing);
+		if (!head) return undefined;
+		const view = viewOf(head.data);
+		const value = parseTxoText({ opcode: head.op, offset: 0, data: head.data, continues: rest.map(({ data }) => data) }).replace(/\r\n?/g, '\n');
+		const runs = view.getUint16(12, true) ? rest.at(-1)?.data : undefined;
+		return {
+			value,
+			flags: view.getUint16(0, true) & 0x027e,
+			rotation: view.getUint16(2, true) & 3,
+			button: view.getUint16(4, true),
+			...(runs ? { runs } : {}),
+		};
+	}
+
+	/** Text of a text box, button or label; `name` stands between its settings and characters. */
+	#text(out: ByteWriter, text: ShapeText | undefined, name: Uint8Array): Uint8Array {
+		const { value, flags, rotation, runs, button } = text ?? NO_TEXT;
+		const encoder = this.context.links.text;
+		const bytes = encoder.encode(value, 0xffff);
+		const formats = new ByteWriter();
+		if (bytes.length && runs) {
+			const fields = viewOf(runs);
+			for (let at = 0; at + 8 <= runs.length; at += 8) {
 				const start = Math.min(fields.getUint16(at, true), value.length);
-				runs.u16(text.measure(value.slice(0, start))).u16(fields.getUint16(at + 2, true)).u32(0);
+				formats.u16(encoder.measure(value.slice(0, start))).u16(fields.getUint16(at + 2, true)).u32(0);
 			}
 		}
-		out.u16(bytes.length).u16(0).u16(runs.length).u32(0);
-		out.u16(view ? view.getUint16(0, true) & 0x027e : 0x0212).u16(view ? view.getUint16(2, true) & 3 : 0).u32(0);
-		out.u16(0).u16(button).u32(0).bytes(name).bytes(bytes);
+		out.u16(bytes.length).u16(0).u16(formats.length).u32(0);
+		out.u16(flags).u16(rotation).u32(0).u16(0).u16(button ?? 0).u32(0).bytes(name).bytes(bytes);
 		if (bytes.length % 2) out.u8(0);
-		return out.bytes(runs.done()).done();
+		return out.bytes(formats.done()).done();
 	}
 
-	#picture(shape: DrawingShape): Pick<Item, 'type' | 'body' | 'macro' | 'more'> {
+	#picture(shape: DrawingShape): Content {
 		const { pictures, losses, tab } = this.context;
 		const picture = describePicture(shape, pictures);
 		const image = this.#image(shape, (file) => biff5Image(file, picture.crop));
@@ -311,7 +350,7 @@ export class Biff5ObjectWriter {
 		return make(file) ?? (file && convertPicture ? make(convertPicture(file.slice())) : undefined);
 	}
 
-	#embedded(shape: DrawingShape): Pick<Item, 'type' | 'body' | 'macro' | 'more'> {
+	#embedded(shape: DrawingShape): Content {
 		const { data } = shape.obj!;
 		const source = pictureSource(data);
 		const flags = pictureFlags(data);
@@ -351,7 +390,7 @@ export class Biff5ObjectWriter {
 		};
 	}
 
-	#chart(shape: DrawingShape): Pick<Item, 'type' | 'body' | 'macro' | 'more'> {
+	#chart(shape: DrawingShape): Content {
 		const source = chartSubstream(shape.host);
 		const records = this.context.chart(source, objectId(shape.obj!));
 		const macro = this.#macro(shape);
@@ -369,7 +408,7 @@ export class Biff5ObjectWriter {
 		};
 	}
 
-	#control(shape: DrawingShape, type: number): Pick<Item, 'type' | 'body' | 'macro'> {
+	#control(shape: DrawingShape, type: number): Content {
 		const parts = objectParts(shape.obj!.data) ?? refuse('object-not-convertible');
 		const part = (ft: number, size: number): Uint8Array => {
 			const out = new Uint8Array(size);
@@ -377,7 +416,7 @@ export class Biff5ObjectWriter {
 			return out;
 		};
 		const macro = this.#macro(shape);
-		const text = textRecordsOf(shape.node, this.context.drawing);
+		const text = this.#txo(shape);
 		const three = (style: number[]): ByteWriter => new ByteWriter().bytes(Uint8Array.from(style)).u16(0);
 		const flat = [SYSTEM_BACK, SYSTEM_TEXT, 0, 0, SYSTEM_BACK, NO_LINE, 0, 0];
 		const box = [SYSTEM_BACK, SYSTEM_BACK, 1, 1, 0, 0, 1, 1];
@@ -389,28 +428,18 @@ export class Biff5ObjectWriter {
 			return out;
 		};
 		const caption = (out: ByteWriter): ByteWriter => {
-			const [head, ...rest] = text;
-			const value = head ? parseTxoText({ opcode: head.op, offset: 0, data: head.data, continues: rest.map(({ data }) => data) }) : '';
-			const bytes = this.context.links.text.encode(value, 0xffff);
+			const bytes = this.context.links.text.encode(text?.value ?? '', 0xffff);
 			out.u16(bytes.length).bytes(bytes);
 			return bytes.length % 2 ? out.u8(0) : out;
 		};
 		/** Alignment and rotation of a caption. */
-		const settings = (out: ByteWriter): ByteWriter => {
-			const view = text[0] && viewOf(text[0].data);
-			return out
-				.bytes(new Uint8Array(10))
-				.u16(view ? view.getUint16(0, true) & 0x027e : 0x0212)
-				.u16(view ? view.getUint16(2, true) & 3 : 0)
-				.u32(0);
-		};
+		const settings = (out: ByteWriter): ByteWriter =>
+			out.bytes(new Uint8Array(10)).u16((text ?? NO_TEXT).flags).u16((text ?? NO_TEXT).rotation).u32(0);
 		switch (type) {
 			case TYPE.button:
 			case TYPE.label:
-			case TYPE.dialog: {
-				const button = text[0] ? viewOf(text[0].data).getUint16(4, true) : 0;
-				return { type, macro: macro.length, body: (name) => this.#text(three(type === TYPE.button ? [0x43, 0x43, 1, 0, 8, NO_LINE, 1, 0] : flat), text, name.bytes(macro).done(), button) };
-			}
+			case TYPE.dialog:
+				return { type, macro: macro.length, body: (name) => this.#text(three(type === TYPE.button ? [0x43, 0x43, 1, 0, 8, NO_LINE, 1, 0] : flat), text, name.bytes(macro).done()) };
 			case TYPE.checkBox:
 			case TYPE.option: {
 				const link = this.#formula(shape, FT.checkLink);
@@ -504,36 +533,3 @@ function arrows(line: XlsShapeLine | undefined): number {
 	const at = (value: string): number => Math.max(0, SIZES.indexOf(value));
 	return style | (at(shown.width) << 4) | (at(shown.length) << 8);
 }
-
-/** Points of an outline in one piece, with curves as short lines. */
-function polygon({ width, height, steps }: XlsShapePath): Uint8Array | undefined {
-	const points: [number, number][] = [];
-	const push = (x: number, y: number): void => void points.push([x / width, y / height]);
-	let last: [number, number] = [0, 0];
-	for (const [at, step] of steps.entries() as IterableIterator<[number, XlsPathStep]>) {
-		if ('move' in step) {
-			if (at) return undefined;
-			last = [step.move[0], step.move[1]];
-			push(...last);
-		} else if ('line' in step) {
-			last = [step.line[0], step.line[1]];
-			push(...last);
-		} else if ('curve' in step) {
-			const [x1, y1, x2, y2, x, y] = step.curve;
-			for (let i = 1; i <= CURVE_PARTS; i++) {
-				const t = i / CURVE_PARTS;
-				const mix = (a: number, b: number, c: number, d: number): number =>
-					(1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t ** 2 * c + t ** 3 * d;
-				push(mix(last[0], x1, x2, x), mix(last[1], y1, y2, y));
-			}
-			last = [x, y];
-		} else if (points.length) points.push(points[0]!);
-		if (points.length > MAX_POINTS) return undefined;
-	}
-	if (points.length < 2) return undefined;
-	const out = new ByteWriter();
-	for (const point of points) for (const value of point) out.u16(Math.max(0, Math.min(SQUARE, Math.round(value * SQUARE))));
-	return out.done();
-}
-
-

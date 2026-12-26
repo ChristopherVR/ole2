@@ -178,7 +178,8 @@ function sort(data: Uint8Array, text: Biff5TextEncoder): Uint8Array {
 	const out = new ByteWriter().bytes(options);
 	for (const key of keys) out.u8(key.length);
 	for (const key of keys) out.bytes(key);
-	return out.done();
+	// Excel does not open the file without this unused byte.
+	return out.u8(0).done();
 }
 
 /** Page breaks without the columns or rows they span. */
