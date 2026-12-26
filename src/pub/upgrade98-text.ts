@@ -16,13 +16,12 @@ import { isLink, readTokens, TOKEN_KIND, tokenKind, tokenText, writeTokens, type
 const LONG = FT.long | QUILL;
 /** A list as one number: a bullet character or the kind of number, and the separator in the high half. */
 const OLD_LIST = 0x14;
-const OLD_NUMBERS: Readonly<Record<number, number>> = { 2: 0, 3: 4, 4: 3 };
+const OLD_NUMBERS: Readonly<Record<number, number>> = { 2: 0, 3: 4, 4: 3, 5: 2, 6: 1 };
+const DOT_CODE = 1;
+const DOT = 0x2022;
 const BULLET = 23;
 const NO_LIST = 255;
 const FIRST_BULLET = 0x20;
-/** Separators that old files were seen with: a parenthesis and a full stop. */
-const PERIOD = 2;
-const SEPARATORS = [0, PERIOD];
 /** Kind of a link to a mail address. */
 const MAIL = 4;
 const COMPLEX_SIZE = 0x39;
@@ -49,23 +48,19 @@ function paragraphFields(fields: readonly PubField[], lost: Set<string>): PubFie
 	const known = fields.filter((field) => field.id === OLD_LIST || PARAGRAPH.has(field.id));
 	if (known.length !== fields.length) lost.add('unknown text formatting');
 	return translateTabs(known)
-		.flatMap((field) => (field.id === OLD_LIST ? listFields(numberOf([field], OLD_LIST) ?? 0, lost) : [field]))
+		.flatMap((field) => (field.id === OLD_LIST ? listFields(numberOf([field], OLD_LIST) ?? 0) : [field]))
 		.sort((a, b) => a.id - b.id);
 }
-function listFields(value: number, lost: Set<string>): PubField[] {
+function listFields(value: number): PubField[] {
 	const [code, separator] = [value & 0xffff, value >>> 16];
 	const list = (style: number, bullet: number, mark: number): PubField[] => [
 		structField(PP.list, [longField(0, style, LONG), longField(1, bullet, LONG), longField(2, 0, LONG)], FT.struct | QUILL),
 		longField(PP.listSeparator, mark * 0x10000, LONG),
 	];
-	if (code >= FIRST_BULLET) return list(BULLET, code, 0);
+	if (code >= FIRST_BULLET || code === DOT_CODE) return list(BULLET, code === DOT_CODE ? DOT : code, 0);
+	// Publisher shows no list for other numbers. The separators are the same in both formats.
 	const style = OLD_NUMBERS[code];
-	if (style === undefined) {
-		if (code) lost.add('numbering of an unknown kind');
-		return list(NO_LIST, 0, 0);
-	}
-	if (!SEPARATORS.includes(separator)) lost.add('characters behind list numbers, now full stops');
-	return list(style, 0, SEPARATORS.includes(separator) ? separator : PERIOD);
+	return style === undefined ? list(NO_LIST, 0, 0) : list(style, 0, separator);
 }
 
 /** Links and fields that both formats have. */
