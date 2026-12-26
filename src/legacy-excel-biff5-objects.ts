@@ -140,8 +140,13 @@ class Reader {
 	}
 }
 
-/** Read one `OBJ` record. `formula` converts the references of controls. */
-export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => string, formula: TokenConverter): Biff5Object {
+/** Read one `OBJ` record. `formula` converts the references of controls; `more` has the rest of a long text. */
+export function readBiff5Object(
+	data: Uint8Array,
+	text: (bytes: Uint8Array) => string,
+	formula: TokenConverter,
+	more: readonly Uint8Array[] = [],
+): Biff5Object {
 	const r = new Reader(data);
 	r.take(4);
 	const [type, id, flags] = [r.u16(), r.u16(), r.u16()];
@@ -199,6 +204,14 @@ export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => s
 		head.rotation = turn <= 3 ? turn : 0;
 		r.take(4);
 		return head;
+	};
+	/** The fonts of a text end the first record, however long the text is. */
+	const longText = (count: number, runs: number): Uint8Array => {
+		const room = r.left - runs;
+		if (count <= room || room < 0) return r.even(count);
+		const out = new ByteWriter().bytes(r.take(room));
+		for (const part of more) out.bytes(part);
+		return out.length < count ? refuse('malformed-records') : out.done().slice(0, count);
 	};
 	/** A reference to cells after its size, which is 0 without one. */
 	const link = (): Uint8Array => {
@@ -277,7 +290,7 @@ export function readBiff5Object(data: Uint8Array, text: (bytes: Uint8Array) => s
 			r.take(4);
 			name();
 			if (macro && CONTROLS.has(type)) assign(macro);
-			const bytes = r.even(head.count);
+			const bytes = longText(head.count, head.runs);
 			const value = text(bytes);
 			const runs: Text['runs'] = [];
 			for (let i = 0; i + 8 <= head.runs; i += 8) {

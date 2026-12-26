@@ -5,7 +5,7 @@
  * @module legacy-excel-biff5-write-charts
  */
 import { biff5Formula, type Biff5Links } from './legacy-excel-biff5-formulas.js';
-import type { Biff5Losses } from './legacy-excel-biff5-losses.js';
+import { LOST_COLORS, type Biff5Losses } from './legacy-excel-biff5-losses.js';
 import { longestSeries } from './legacy-excel-biff5-charts.js';
 import { CH, chartBody, chartRecords, field, find, findAll, node, parseChart, type ChartNode } from './legacy-excel-chart-records.js';
 import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
@@ -21,6 +21,12 @@ const CUT: Readonly<Record<number, number>> = {
 	[CH.text]: 26,
 	[CH.tick]: 26,
 	[CH.scatter]: 0,
+};
+/** Where records have their flag for automatic colours, then the colours. */
+const COLORS: Readonly<Record<number, readonly number[]>> = {
+	[CH.lineFormat]: [8, 0],
+	[CH.areaFormat]: [10, 0, 4],
+	[CH.markerFormat]: [10, 0, 4],
 };
 /** Records with the same data. */
 const SAME = new Set<number>([
@@ -43,6 +49,7 @@ const BUBBLES = 0x01;
 const BUBBLE_SIZES = 3;
 const SECOND_PLOT_LINES = 3;
 
+const hex = (data: Uint8Array, at: number): string => [...data.subarray(at, at + 3)].map((value) => value.toString(16).padStart(2, '0')).join('').toUpperCase();
 const words = (...values: number[]): ByteWriter => values.reduce((out, value) => out.u16(value), new ByteWriter());
 
 /** Whether the fill of a `GelFrame` is one colour, which the area format has too. */
@@ -68,6 +75,8 @@ export class Biff5ChartWriter {
 		private readonly links: Biff5Links,
 		private readonly losses: Biff5Losses,
 		private readonly tab: number,
+		/** Colours of the palette, as `RRGGBB`. */
+		private readonly palette: ReadonlySet<string>,
 	) {}
 
 	#lose(part: string): void {
@@ -91,6 +100,7 @@ export class Biff5ChartWriter {
 		if (cut !== undefined) {
 			if (data.length < cut) return refuse('malformed-records');
 			if (op === CH.scatter && data.length >= 6 && data[4]! & BUBBLES) this.#lose('sizes of bubbles');
+			this.#colors(op, data);
 			return rec(op, data.slice(0, cut));
 		}
 		switch (op) {
@@ -124,6 +134,15 @@ export class Biff5ChartWriter {
 		if (SAME.has(op)) return rec(op, data.slice());
 		// Everything after that repeats settings for later versions.
 		return op >= 0x1000 && op < 0x1060 ? refuse('chart-record-not-convertible') : undefined;
+	}
+
+	/** Excel shows the nearest colours of the palette. */
+	#colors(op: number, data: Uint8Array): void {
+		const [flags, ...colors] = COLORS[op] ?? [];
+		if (flags === undefined || data[flags]! & 1) return;
+		// The second colour of an area belongs to its pattern.
+		const shown = op === CH.areaFormat && data[8]! < 2 ? colors.slice(0, data[8]) : colors;
+		if (shown.some((at) => !this.palette.has(hex(data, at)))) this.#lose(LOST_COLORS);
 	}
 
 	#reference(data: Uint8Array): XlsRec | undefined {
@@ -193,7 +212,6 @@ export class Biff5ChartWriter {
 export function chartFrame(records: readonly XlsRec[]): { fill?: { color: string; back: string; pattern: number }; line?: { color: string; style: number; width: number }; shadow: boolean } {
 	const frame = find(chartBody(parseChart(records)), CH.frame);
 	const [line, area] = [CH.lineFormat, CH.areaFormat].map((op) => frame?.children && find(frame.children, op)?.rec.data);
-	const hex = (data: Uint8Array, at: number): string => [...data.subarray(at, at + 3)].map((value) => value.toString(16).padStart(2, '0')).join('').toUpperCase();
 	return {
 		shadow: frame !== undefined && field(frame, 0) === 4,
 		...(area && area.length >= 12 && !(area[10]! & 1) ? { fill: { color: hex(area, 0), back: hex(area, 4), pattern: area[8]! } } : {}),

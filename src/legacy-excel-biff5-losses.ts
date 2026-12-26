@@ -13,6 +13,9 @@ export interface XlsBiff5Loss {
 	sheet?: number;
 }
 
+/** Colours that the 56 of the palette only come near to. */
+export const LOST_COLORS = 'colours outside the palette and gradients';
+
 export class Biff5Losses {
 	readonly #counts = new Map<string, XlsBiff5Loss>();
 

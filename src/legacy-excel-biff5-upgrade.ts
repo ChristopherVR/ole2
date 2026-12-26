@@ -156,8 +156,8 @@ class Conversion {
 		if (raw.some((record) => record.opcode === 0x002f)) refuse('encrypted');
 		this.#decoder = biff5Decoder(raw);
 		const records = upgradeBiff5Records(raw, {
-			object: (offset, data, text, formula) => {
-				const object = attempt(() => readBiff5Object(data, text, formula));
+			object: (offset, data, text, formula, more) => {
+				const object = attempt(() => readBiff5Object(data, text, formula, more));
 				this.#objects.set(offset, object);
 			},
 			unconverted: (offset) => this.#broken.add(offset),

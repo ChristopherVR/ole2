@@ -95,9 +95,14 @@ interface Book {
 	items?: Uint8Array[];
 }
 
+const FILTER_NAME = '_FilterDatabase';
+const FILTER_BUILTIN = '\x0d';
+/** Flag of a built-in name in `NAME`. */
+const BUILTIN = 0x20;
+
 /** Told about objects and charts while their references can be converted. */
 export interface Biff5Hooks {
-	object(offset: number, data: Uint8Array, text: (bytes: Uint8Array) => string, formula: TokenConverter): void;
+	object(offset: number, data: Uint8Array, text: (bytes: Uint8Array) => string, formula: TokenConverter, more: readonly Uint8Array[]): void;
 	/** A chart record that has no BIFF8 form. */
 	unconverted(offset: number): void;
 }
@@ -431,12 +436,15 @@ class Upgrade {
 			}
 			case 0x0018: {
 				const [length, size] = [data[3] ?? 0, new ByteReader(data, 4).u16()];
-				const name = this.#text(data.subarray(14, 14 + length));
+				let name = this.#text(data.subarray(14, 14 + length));
+				let flags = r.u16();
+				// The range of a filter has a built-in name in later versions.
+				if (name === FILTER_NAME) [name, flags] = [FILTER_BUILTIN, flags | BUILTIN];
 				const tokens = data.subarray(14 + length);
 				// Names are found by position, so an undecodable one keeps its place.
 				const body = this.#formula(tokens, size) ?? { bytes: Uint8Array.of(UNDECODED_TOKEN), size: 1 };
 				return out
-					.u16(r.u16())
+					.u16(flags)
 					.u8(0)
 					.u8(name.length)
 					.u16(body.size)
@@ -456,7 +464,7 @@ class Upgrade {
 				return this.#withFormula(data, 12);
 			case 0x005d:
 				if (this.hooks) {
-					this.hooks.object(record.offset, data, (bytes) => this.#text(bytes), this.#tokens);
+					this.hooks.object(record.offset, record.data, (bytes) => this.#text(bytes), this.#tokens, record.continues);
 					return data;
 				}
 				// Object type and id follow the object count.

@@ -5,12 +5,13 @@
  * @module legacy-excel-biff5-write
  */
 import { Biff5Links, biff5Formula, Biff8Links, UNAVAILABLE } from './legacy-excel-biff5-formulas.js';
-import { Biff5Losses, type XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
+import { Biff5Losses, LOST_COLORS, type XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
 import { Biff5TextEncoder } from './legacy-excel-biff5-text.js';
 import { Biff5Cells, CELL_RECORDS, type SharedText } from './legacy-excel-biff5-write-cells.js';
 import { biff5Font, biff5Format, biff5NumberFormat, biff5Settings, biff5Style } from './legacy-excel-biff5-write-settings.js';
 import { Biff5ChartWriter } from './legacy-excel-biff5-write-charts.js';
-import { Biff5ObjectWriter, type ObjectContext } from './legacy-excel-biff5-write-objects.js';
+import { BIFF5_RECORD, type ObjectContext } from './legacy-excel-biff5-write-controls.js';
+import { Biff5ObjectWriter } from './legacy-excel-biff5-write-objects.js';
 import { Biff5Pivots } from './legacy-excel-biff5-write-pivots.js';
 import { openChart, sheetGrid, type ShapeGrid } from './legacy-excel-chart-grid.js';
 import { XlsDrawing, XlsDrawingGroup } from './legacy-excel-drawing.js';
@@ -43,8 +44,6 @@ const BOUNDSHEET = 0x0085;
 const NAME = 0x0018;
 const VIEW_START = 0x01aa;
 const VIEW_END = 0x01ab;
-/** Longest data of one record; the rest continues in further ones. */
-const MAX_RECORD = 2080;
 const CACHES = '_SX_DB_CUR';
 /** Longest part of a note in one record. */
 const NOTE_PART = 2048;
@@ -110,8 +109,8 @@ const emptySheet = (): XlsRec[] => [bof(0x10), rec(0x0200, new Uint8Array(10)), 
 
 const split = (records: readonly XlsRec[]): XlsRec[] =>
 	records.flatMap(({ op, data }) => {
-		if (data.length <= MAX_RECORD) return [rec(op, data)];
-		return Array.from({ length: Math.ceil(data.length / MAX_RECORD) }, (_, i) => rec(i ? CONTINUE : op, data.slice(i * MAX_RECORD, (i + 1) * MAX_RECORD)));
+		if (data.length <= BIFF5_RECORD) return [rec(op, data)];
+		return Array.from({ length: Math.ceil(data.length / BIFF5_RECORD) }, (_, i) => rec(i ? CONTINUE : op, data.slice(i * BIFF5_RECORD, (i + 1) * BIFF5_RECORD)));
 	});
 
 /** Names with the characters of the code page only, each used once. */
@@ -193,7 +192,7 @@ class Biff5Writer {
 		let xf = 0;
 		for (const { op, data } of globals) {
 			if (LOST_GLOBALS[op]) this.losses.add(LOST_GLOBALS[op]);
-			if (op === 0x087d && used.has(viewOf(data).getUint16(14, true)) && exactColors(data)) this.losses.add('colours outside the palette and gradients');
+			if (op === 0x087d && used.has(viewOf(data).getUint16(14, true)) && exactColors(data)) this.losses.add(LOST_COLORS);
 		}
 		const styles = globals.flatMap(({ op, data }, at): XlsRec[] => {
 			switch (op) {
@@ -317,7 +316,7 @@ class Biff5Writer {
 	/** A chart on a sheet, or a chart sheet when `windows` is given. */
 	#chart(records: readonly XlsRec[], tab: number, id: number, windows?: readonly XlsRec[]): XlsRec[] {
 		const links = new Biff5Links(this.#source, this.#text, -1);
-		const chart = new Biff5ChartWriter(links, this.losses, tab).convert(outerRecords(records).filter(({ op }) => op !== BOF && op !== EOF));
+		const chart = new Biff5ChartWriter(links, this.losses, tab, new Set(this.#palette.slice(8, 64).map((color) => color.toUpperCase()))).convert(outerRecords(records).filter(({ op }) => op !== BOF && op !== EOF));
 		const sheet = this.model.sheets[tab]!;
 		const model = windows ? sheet.charts[0] : sheet.charts.find((item) => item.id === id);
 		const shapes = model?.shapes ?? [];
