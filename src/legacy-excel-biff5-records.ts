@@ -23,6 +23,8 @@ const COLUMN_FLAGS = 0xc000;
 const MAX_LINKS = 0xffff;
 /** Longest `NOTE` text gathered from continuation records. */
 const MAX_NOTE = 32767;
+/** Between the class and the path of a file that an object shows. */
+const OBJECT_LINK = '\u0003';
 
 const CODE_PAGES: Readonly<Record<number, string>> = {
 	866: 'ibm866',
@@ -37,7 +39,7 @@ const CODE_PAGES: Readonly<Record<number, string>> = {
 	0x8001: 'windows-1252',
 };
 
-function textDecoder(codePage: number): TextDecoder {
+export function biff5TextDecoder(codePage: number): TextDecoder {
 	const label =
 		CODE_PAGES[codePage] ??
 		(codePage >= 1250 && codePage <= 1258 ? `windows-${codePage}` : 'windows-1252');
@@ -51,14 +53,17 @@ function textDecoder(codePage: number): TextDecoder {
 /** Decoder for the texts of a BIFF5/7 workbook. */
 export function biff5Decoder(records: readonly XlsRecord[]): TextDecoder {
 	const page = records.find((record) => record.opcode === 0x0042);
-	return textDecoder(page ? new ByteReader(page.data).u16() : 1252);
+	return biff5TextDecoder(page ? new ByteReader(page.data).u16() : 1252);
 }
 
 type Link =
 	| { kind: 'own' }
 	| { kind: 'sheet'; name: string }
 	| { kind: 'addin' }
-	| { kind: 'external'; path: string; sheet: string; cache: Uint8Array[] };
+	/** `names` are its `EXTERNNAME` records. */
+	| { kind: 'external'; path: string; sheet: string; cache: Uint8Array[]; names: Uint8Array[] }
+	/** A file that an object shows; `items` are its `EXTERNNAME` records. */
+	| { kind: 'object'; path: string; items: Uint8Array[] };
 
 /** `EXTERNSHEET` entries of one substream, with the add-in names that follow them. */
 interface Links {
@@ -81,9 +86,23 @@ export function upgradeBiff5Records(records: readonly XlsRecord[], hooks?: Biff5
 	return new Upgrade(records, hooks).run();
 }
 
+interface Book {
+	path: string;
+	sheets: { name: string; cache: Map<string, Uint8Array> }[];
+	/** `EXTERNNAME` records by the ones they were made from. */
+	names: Map<string, Uint8Array>;
+	/** `EXTERNNAME` records of a file that an object shows. */
+	items?: Uint8Array[];
+}
+
+const FILTER_NAME = '_FilterDatabase';
+const FILTER_BUILTIN = '\x0d';
+/** Flag of a built-in name in `NAME`. */
+const BUILTIN = 0x20;
+
 /** Told about objects and charts while their references can be converted. */
 export interface Biff5Hooks {
-	object(offset: number, data: Uint8Array, text: (bytes: Uint8Array) => string, formula: TokenConverter): void;
+	object(offset: number, data: Uint8Array, text: (bytes: Uint8Array) => string, formula: TokenConverter, more: readonly Uint8Array[]): void;
 	/** A chart record that has no BIFF8 form. */
 	unconverted(offset: number): void;
 }
@@ -96,7 +115,7 @@ class Upgrade {
 	readonly #decoder: TextDecoder;
 	readonly #sheets: string[] = [];
 	/** `SUPBOOK` entries after the workbook's own (0) and the add-in one (1). */
-	readonly #books: { path: string; sheets: { name: string; cache: Map<string, Uint8Array> }[] }[] = [];
+	readonly #books: Book[] = [];
 	readonly #addins: string[] = [];
 	readonly #xtis: [number, number, number][] = [];
 	readonly #xtiIndex = new Map<string, number>();
@@ -177,6 +196,10 @@ class Upgrade {
 				else if (count === 1 && text[0] === 0x3a) links.entries.push({ kind: 'addin' });
 				else {
 					const name = body(0, count);
+					if (name.includes(OBJECT_LINK) && name.charCodeAt(0) > 8) {
+						links.entries.push({ kind: 'object', path: name, items: [] });
+						continue;
+					}
 					// An encoded path, with the file name in brackets and the sheet after it.
 					const parts = /^([^[]*)\[([^\]]*)\]([^]*)$/.exec(name);
 					links.entries.push({
@@ -184,6 +207,7 @@ class Upgrade {
 						path: parts ? parts[1]! + parts[2]! : name,
 						sheet: parts?.[3] ?? '',
 						cache: [],
+						names: [],
 					});
 				}
 			} else if (opcode === 0x005a) {
@@ -192,6 +216,12 @@ class Upgrade {
 				if (link?.kind === 'external' && cells) link.cache.push(cells);
 			} else if (opcode === 0x0023) {
 				const at = links.entries.length;
+				const link = links.entries.at(-1);
+				if (link?.kind === 'object') {
+					link.items.push(short(new ByteWriter().bytes(data.subarray(0, 6)), this.#text(data.subarray(7, 7 + (data[6] ?? 0)))).done());
+					continue;
+				}
+				if (link?.kind === 'external') link.names.push(data);
 				const names = links.names.get(at) ?? [];
 				names.push(this.#text(data.subarray(7, 7 + (data[6] ?? 0))));
 				links.names.set(at, names);
@@ -235,17 +265,57 @@ class Upgrade {
 		return index;
 	}
 
+	/** Positions of another workbook and of its sheet, or -1 for a link to the whole book. */
+	#bookSheet({ path, sheet }: { path: string; sheet: string }): [book: number, sheet: number] {
+		let book = this.#books.findIndex((item) => !item.items && item.path === path);
+		if (book < 0) book = this.#books.push({ path, sheets: [], names: new Map() }) - 1;
+		if (!sheet) return [book, -1];
+		const { sheets } = this.#books[book]!;
+		let at = sheets.findIndex((item) => item.name === sheet);
+		if (at < 0) at = sheets.push({ name: sheet, cache: new Map() }) - 1;
+		return [book, at];
+	}
+
+	/** Book and one-based position of a name of another workbook. */
+	#externalName(link: Link & { kind: 'external' }, index: number): [book: number, name: number] | undefined {
+		const data = link.names[index - 1];
+		if (!data || data.length < 7) return undefined;
+		const sheetOf = (ixals: number): [number, number] | undefined => {
+			const own = this.#links.entries[ixals - 1];
+			return own?.kind === 'external' && own.sheet ? this.#bookSheet(own) : undefined;
+		};
+		const [book] = this.#bookSheet(link);
+		const r = new ByteReader(data);
+		r.skip(2);
+		const local = sheetOf(r.u16());
+		r.skip(2);
+		const name = this.#text(r.bytes.subarray(7, 7 + r.u8()));
+		r.skip(data[6]!);
+		const size = r.remaining >= 2 ? r.u16() : 0;
+		const out = short(new ByteWriter().u16(data[0]! | (data[1]! << 8)).u16(local?.[0] === book ? local[1] + 1 : 0).u16(0), name);
+		const token = r.remaining >= size && size > 0 ? r.u8() : 0;
+		const target = (token === 0x3a && size === 18) || (token === 0x3b && size === 21) ? sheetOf(r.u16()) : undefined;
+		if (target?.[0] === book) {
+			r.skip(12);
+			const body = new ByteWriter().u8(token).u16(target[1]).u16(target[1]);
+			if (token === 0x3a) cellFields(body, r.u16(), r.u8(), false);
+			else areaFields(body, r.u16(), r.u16(), r.u8(), r.u8(), false);
+			out.u16(body.length).bytes(body.done());
+		} else out.u16(2).u8(0x1c).u8(0x17);
+		const { names } = this.#books[book]!;
+		const key = `${local?.[1] ?? -1} ${name.toLowerCase()}`;
+		if (!names.has(key)) names.set(key, out.done());
+		return [book, [...names.keys()].indexOf(key) + 1];
+	}
+
 	/** BIFF8 sheet table index of a 3-D token: `ixals`, 8 unused bytes, first and last tab. */
 	#sheetIndex(ixals: number, first: number, last: number): number {
 		// Negative entries belong to this workbook and use the tab positions.
 		if (ixals < 0) return this.#xti(0, first, last);
 		const link = this.#links.entries[ixals - 1];
 		if (link?.kind === 'external') {
-			let book = this.#books.findIndex((item) => item.path === link.path);
-			if (book < 0) book = this.#books.push({ path: link.path, sheets: [] }) - 1;
+			const [book, sheet] = this.#bookSheet(link);
 			const { sheets } = this.#books[book]!;
-			let sheet = sheets.findIndex((item) => item.name === link.sheet);
-			if (sheet < 0) sheet = sheets.push({ name: link.sheet, cache: new Map() }) - 1;
 			// Every sheet that refers to a book has its own copy of the cached cells.
 			for (const cells of link.cache)
 				sheets[sheet]!.cache.set(cells.subarray(0, 4).join(), cells);
@@ -270,11 +340,13 @@ class Upgrade {
 				// A function has no value of its own: its definition is `#REF!`.
 				record(0x0023, short(new ByteWriter().bytes(new Uint8Array(6)), name).u16(2).u8(0x1c).u8(0x17).done()),
 			),
-			...this.#books.flatMap(({ path, sheets }) => {
+			...this.#books.flatMap(({ path, sheets, names, items }) => {
 				const book = long(new ByteWriter().u16(sheets.length), path);
+				if (items) return [record(0x01ae, book.done()), ...items.map((item) => record(0x0023, item))];
 				for (const { name } of sheets) long(book, name);
 				return [
 					record(0x01ae, book.done()),
+					...[...names.values()].map((name) => record(0x0023, name)),
 					...sheets.flatMap(({ cache }, i) => [
 						...(cache.size ? [record(0x0059, new ByteWriter().u16(cache.size).u16(i).done())] : []),
 						...[...cache.values()].map((cells) => record(0x005a, cells)),
@@ -286,6 +358,14 @@ class Upgrade {
 		for (const [book, first, last] of this.#xtis) table.u16(book).u16(first).u16(last);
 		out.push(record(0x0017, table.done()));
 		return out;
+	}
+
+	/** One-based tab a name belongs to: the sheet of an entry of the `EXTERNSHEET` list, which Excel goes by. */
+	#nameSheet(ixals: number, tab: number): number {
+		if (!ixals) return 0;
+		const link = this.#links.entries[ixals - 1];
+		const at = link?.kind === 'sheet' ? this.#sheets.indexOf(link.name) : -1;
+		return at < 0 ? tab : at + 1;
 	}
 
 	/** Converted payload, the original one, or undefined for a record that is dropped. */
@@ -356,17 +436,20 @@ class Upgrade {
 			}
 			case 0x0018: {
 				const [length, size] = [data[3] ?? 0, new ByteReader(data, 4).u16()];
-				const name = this.#text(data.subarray(14, 14 + length));
+				let name = this.#text(data.subarray(14, 14 + length));
+				let flags = r.u16();
+				// The range of a filter has a built-in name in later versions.
+				if (name === FILTER_NAME) [name, flags] = [FILTER_BUILTIN, flags | BUILTIN];
 				const tokens = data.subarray(14 + length);
 				// Names are found by position, so an undecodable one keeps its place.
 				const body = this.#formula(tokens, size, true) ?? { bytes: Uint8Array.of(UNDECODED_TOKEN), size: 1 };
 				return out
-					.u16(r.u16())
+					.u16(flags)
 					.u8(0)
 					.u8(name.length)
 					.u16(body.size)
 					.u16(0)
-					.u16(new ByteReader(data, 8).u16())
+					.u16(this.#nameSheet(new ByteReader(data, 6).u16(), new ByteReader(data, 8).u16()))
 					.u32(0)
 					.u8(1)
 					.chars(name, true)
@@ -381,7 +464,7 @@ class Upgrade {
 				return this.#withFormula(data, 12);
 			case 0x005d:
 				if (this.hooks) {
-					this.hooks.object(record.offset, data, (bytes) => this.#text(bytes), this.#tokens);
+					this.hooks.object(record.offset, record.data, (bytes) => this.#text(bytes), this.#tokens, record.continues);
 					return data;
 				}
 				// Object type and id follow the object count.
@@ -531,7 +614,15 @@ class Upgrade {
 						let at = this.#addins.indexOf(name);
 						if (at < 0) at = this.#addins.push(name) - 1;
 						out.u16(this.#xti(1, 0xfffe, 0xfffe)).u16(at + 1).u16(0);
-					} else if (link?.kind === 'external') return undefined;
+					} else if (link?.kind === 'object' && index >= 1 && index <= link.items.length) {
+						let book = this.#books.findIndex(({ items }) => items === link.items);
+						if (book < 0) book = this.#books.push({ path: link.path, sheets: [], names: new Map(), items: link.items }) - 1;
+						out.u16(this.#xti(book + 2, 0xfffe, 0xfffe)).u16(index).u16(0);
+					} else if (link?.kind === 'external') {
+						const found = this.#externalName(link, index);
+						if (!found) return undefined;
+						out.u16(this.#xti(found[0] + 2, 0xfffe, 0xfffe)).u16(found[1]).u16(0);
+					} else if (link?.kind === 'object') return undefined;
 					else out.u16(this.#xti(0, 0xfffe, 0xfffe)).u16(index).u16(0);
 					break;
 				}

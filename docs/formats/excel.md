@@ -690,7 +690,33 @@ if (document.workbook.biffVersion === 5) {
 document.sheets[0].setCell(0, 0, 'edited');
 ```
 
-Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets, shapes, pictures, form controls with their linked cells and macros, filters, scenarios, pivot tables, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros` for a VBA project, or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded.
+Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets, shapes, pictures, embedded and linked files with their previews, form controls with their linked cells, macros and selected lines, filters, sort and consolidation settings, scenarios, pivot tables with their groups, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros` for a VBA project, or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded. Shapes inside charts are listed as `drawings`, and pivot tables with calculated fields or items as `pivot tables`.
+
+### Save as Excel 5.0/95
+
+`toBiff5` returns an Excel 97-2003 workbook in the older format, as "Microsoft Excel 5.0/95 Workbook" does in Excel. The document itself does not change:
+
+```ts
+const { bytes, lost } = document.toBiff5();
+for (const { part, count, sheet } of lost) console.warn(part, count, sheet ?? 'workbook');
+```
+
+Kept are cells with their formulas and cached results, styles, layout, page and printer settings, names, notes, protection, links to other workbooks, charts, shapes, pictures, embedded and linked files, form controls, filters, scenarios and pivot tables. The format has these limits:
+
+- Rows after 16,384 are left out, and references to them become `#REF!`.
+- A cell holds 255 characters. Longer text is cut.
+- Text is stored in one code page, by default 1252 (Western European). Other characters become `?`, or `_` in the names of sheets. Pass another one with `codePage`, for example `toBiff5({ codePage: 1251 })` for Russian text.
+- Colours become the nearest of the 56 in the palette.
+- A formula with a function that came later becomes `#N/A` and keeps its last value until it is calculated again.
+- Merged cells become separate cells again.
+- Conditional formats, data validation, hyperlinks, tables, custom views, VBA macros, and permissions and editable ranges of protected sheets do not exist in it. Filters by more than two values, by dates, colours or icons lose their condition; their rows stay hidden. Pivot tables with calculated fields or items are left out, but their cells stay.
+- Shapes that came later become polygons with the same outline, and WordArt becomes a text box.
+
+Pictures are stored as bitmaps. PNG and BMP pictures are converted here. For JPEG, EMF and other formats, and for the pictures of ActiveX controls, pass `convertPicture`, which gets the picture file and returns a PNG or BMP file. Without it these are left out and listed as `pictures` or `ActiveX controls`.
+
+```ts
+const { bytes, lost } = document.toBiff5({ convertPicture: (picture) => toPng(picture) });
+```
 
 ## Workbooks of Excel 2, 3 and 4
 

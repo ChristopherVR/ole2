@@ -37,6 +37,7 @@ import { fitRows, storeFittedRows, type XlsFittedRow, type XlsRowFitOptions } fr
 import { showPhonetic, type XlsPhonetic, type XlsPhoneticInput, type XlsPhoneticRun } from './legacy-excel-phonetic.js';
 import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 import { upgradeOldWorkbook } from './legacy-excel-old-upgrade.js';
+import { writeBiff5Workbook, type XlsBiff5Options, type XlsBiff5Result } from './legacy-excel-biff5-write.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
 import { dropExternalValues, setExternalCells, setExternalName } from './legacy-excel-external-books.js';
@@ -51,6 +52,8 @@ import {
 } from './xls-shapes.js';
 
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
+export type { XlsBiff5Options, XlsBiff5Result } from './legacy-excel-biff5-write.js';
+export type { XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
 export type { XlsConsolidationInput, XlsPivotSourceCells } from './legacy-excel-pivot-source.js';
@@ -346,7 +349,7 @@ const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'controls' | 'oleObj
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'creating, changing, refreshing and removing pivot tables', 'creating, changing, filtering and removing lists, sheet filters and query tables', 'phonetic guides, row heights and sheet protection', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'creating, changing, refreshing and removing pivot tables', 'creating, changing, filtering and removing lists, sheet filters and query tables', 'phonetic guides, row heights and sheet protection', 'saving as Excel 5.0/95 through toBiff5()', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
   limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types that could hold a stream position refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms need state bytes from the caller', 'Query tables take their rows from the caller', 'Pivot tables with settings of Excel 2007 or later are rebuilt only without those settings']),
  });
 /** Excel document. BIFF8 files are editable, files of Excel 95 and earlier only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
@@ -543,6 +546,19 @@ export class XlsDocument extends Ole2DocumentBase {
    this.#model = model;
    this.#needsRecalculation = true;
    return lost;
+  } catch (error) {
+   if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
+   throw error;
+  }
+ }
+ /**
+  * The workbook as an Excel 5.0/95 file, with a list of what that format does not have. This
+  * document does not change. Excel does the same with "Excel 5.0/95 Workbook" as the file type.
+  */
+ toBiff5(options: XlsBiff5Options = {}): XlsBiff5Result {
+  if (this.#model.biffVersion !== 8) return { bytes: this.getBytes(), lost: [] };
+  try {
+   return writeBiff5Workbook(this.getBytes(), this.#model, options);
   } catch (error) {
    if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
    throw error;

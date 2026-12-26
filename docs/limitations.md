@@ -46,7 +46,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## Excel (XLS)
 
-- Excel 5.0/95 (BIFF5/7) workbooks can be read. Edits throw `biff5-read-only` until `upgradeToBiff8()` has rewritten the workbook as an Excel 97-2003 one. Charts, shapes, controls, filters, pivot tables, scenarios, printer settings, dialog sheets and Excel 4 macro sheets are carried over. The method returns a list of what was left out: VBA projects, whose format differs, embedded objects, consolidation and query settings, list boxes with several selected lines, and objects that are damaged or of an unknown kind. The file cannot be saved as Excel 5.0/95 afterwards. Excel 2, 3 and 4 files, with or without a compound file, are read too and become editable after `upgradeToBiff8()`. Their charts are not converted, consolidation settings and macros assigned to drawings are left out, and workspaces that only list other files are refused.
+- Excel 2 to 95 workbooks are read, with or without a compound file for Excel 2, 3 and 4, and become editable after `upgradeToBiff8()`, which returns a list of what it left out. For Excel 5.0/95 that is VBA macros, whose format is not documented, shapes inside charts, pivot tables with calculated fields or items, and damaged objects. For Excel 2, 3 and 4 it is charts, consolidation settings and macros assigned to drawings; workspaces that only list other files are refused.
+- `toBiff5()` saves as Excel 5.0/95, and its `lost` names what that format does not hold. JPEG and EMF pictures and the pictures of ActiveX controls need a `convertPicture` callback; without it they are left out. Nothing is written in the formats of Excel 2, 3 and 4.
 - Setting a formula does not calculate it. It stores the caller's cached value or 0, and `recalculationRequired` signals stale results until `recalculate()` has calculated every formula. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
 - `recalculate()` keeps the stored result of a formula it cannot calculate, and of every formula that depends on it, and lists them with a reason. Not calculated are references to other workbooks for which the file keeps no values, circular references unless the workbook allows them, and the `FORECAST.ETS` functions, for which Microsoft has not published how Excel chooses the smoothing parameters and the season; the `resolver` option can supply them. VBA and add-in functions, `CUBE...`, `RTD`, `WEBSERVICE`, `STOCKHISTORY` and parts of `INFO` and `CELL` need the `resolver` option.
 - `LET`, `LAMBDA` and the functions that take one cannot be written: a `.xls` file cannot hold them, and Excel replaces them with `#VALUE!` when it saves one. Formulas do not spill; functions that return arrays need an array formula of a fixed size.
@@ -78,6 +79,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Excel 16 does not open Excel 2, 3 and 4 files under its default File Block settings; it opens them after `upgradeToBiff8()`.
 - Connectors cannot be attached to groups, only to their members.
 - GIF and TIFF pictures are stored as PNG, because XLS has no type for GIF and Excel converts both.
+- An Excel 5.0/95 file has 16,384 rows, 255 characters in a cell, one code page and 56 colours, and no merged cells, conditional formats, data validation, hyperlinks or tables.
 - Many passwords open the same protected sheet: the file holds only a hash of 16 bits.
 
 ## PowerPoint (PPT)
