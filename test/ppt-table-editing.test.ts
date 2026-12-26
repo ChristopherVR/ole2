@@ -171,9 +171,21 @@ describe('PPT tables with uneven grids', () => {
 		table().deleteColumn(1);
 		expect([table().columnWidths, layout(table())[1]]).toEqual([[1000, 800, 1000], '0,1:B']);
 	});
-	it('refuses cells that overlap in both directions', () => {
-		const { table } = uneven((cells, _lines, move) => move(cells[4]!, 200, 100, 0, 0));
-		expect(() => table()).not.toThrow();
-		expect(() => table().rowCount).toThrow(/regular grid/);
+	it('reads whole cells that lie on top of each other as PowerPoint does', () => {
+		// The front cell hides others; one of them keeps its first square. PowerPoint 16 gives the same tables.
+		const hidden = uneven((cells, _lines, move) => move(cells[8]!, -1000, -300, 1000, 300));
+		expect(layout(hidden.table())).toEqual(['0,0:A', '0,1:B', '0,2:C', '1,0:1', '1,1+2x2:6', '2,0:4']);
+		const behind = uneven((cells, _lines, move) => move(cells[0]!, 0, 0, 1000, 300));
+		expect(layout(behind.table())).toEqual(['0,0:A', '0,1:B', '0,2:C', '1,0:1', '1,1:2', '1,2:3', '2,0:4', '2,1:5', '2,2:6']);
+		hidden.table().setRowHeight(0, 400);
+		expect(layout(reopen(hidden.opened).slides.at(-1)!.shapes.find((item) => item.name === 'T')!.table!)).toHaveLength(6);
+	});
+	it('refuses overlaps that PowerPoint takes for a group or that follow no known rule', () => {
+		const off = uneven((cells, _lines, move) => move(cells[4]!, 200, 100, 0, 0));
+		expect(() => off.table()).not.toThrow();
+		expect(() => off.table().rowCount).toThrow(/regular grid/);
+		// An L is left of the middle cell.
+		const corner = uneven((cells, _lines, move) => move(cells[4]!, 0, -300, 1000, 300));
+		expect(() => corner.table().rowCount).toThrow(/regular grid/);
 	});
 });

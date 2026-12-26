@@ -111,6 +111,7 @@ Checked with Word 16 unless another source is named.
 - With `'update'` the picture that other programs show is drawn again. It differs from PowerPoint's own by 1 to 3 of 255 on average for most fills, lines and effects, by up to 5 for soft edges, and by up to 11 for dashes, patterns and round gradients that start in a corner. Shapes with bevels, a 3-D rotation, arrowheads, compound or custom dashed lines, a few presets, or text that only the picture shows keep the old picture unless the option `fallbackPicture` gives one. Members of an ungrouped 3-D group are shown flat there.
 - SmartArt has a model of its nodes, layout, style and colours, and node texts can be changed. Nodes cannot be added, moved or removed, nor the layout changed. PowerPoint lays the graphic out itself; the drawn picture for other programs keeps the old places, and leaves out shadows, bevels and pictures. Ink and 3-D models in a copy are seen as their picture; `shape.ooxmlCopy` gives the package.
 - An edit is an incremental save, so replaced or deleted content, pictures included, stays in the file until `document.compact()`.
+- Table cells that lie on top of each other are read as PowerPoint reads them when what is left of each cell is a rectangle with its first square (234 of 234 random tables). Others are refused, because no rule was found.
 - Replaced text keeps the fields, hyperlinks and bookmarks of the words it shares with the old text. If no word is left for one of them, the edit needs `removeAnchors: true`.
 - `object.replace` keeps the preview picture unless a new one is passed. Controls of other libraries than Microsoft Forms can be added and changed only with state bytes that such a control wrote, because each writes them in a form of its own.
 - The picture of a chart or an embedded file is drawn by this package until someone opens it; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files).
@@ -131,10 +132,10 @@ Checked with PowerPoint 16.
 - Embedded sound is WAV only, and movies can only be linked. When PowerPoint saves embedded MP3, M4A or MP4 media as PPT, only a picture is left. Its charts become Excel objects.
 - Sections and comments of PowerPoint 365 are lost when it saves a PPT file. The older comments, which this package reads and writes, stay.
 - A shape inside a group cannot be animated: PowerPoint drops such effects when it opens the file. When it groups shapes, it drops their effects and moves those they start to the main order; this package refuses to group them. A member can start an effect that is added later.
-- A table whose cells overlap in both directions is an ordinary group. The name of a table style exists only in the OOXML copy.
+- A table whose cells need more rows than it was saved with is an ordinary group. The name of a table style exists only in the OOXML copy.
 - Arcs in a freeform outline are drawn, but PowerPoint turns them into curves when it saves. `shape.path` gives curves and `shape.pathWithArcs` the arcs.
 - A gradient of the kind `title` is drawn as a rectangular one. Round gradients have no binary form and need an OOXML copy.
-- Pattern fills without an OOXML copy are drawn correctly but listed as textures, and drawn opaque when they are partly transparent.
+- Pattern fills without an OOXML copy are drawn correctly but listed as textures, and drawn opaque and darker when they are partly transparent.
 
 ## Pictures of charts and embedded files
 

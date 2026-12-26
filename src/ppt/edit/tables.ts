@@ -16,7 +16,7 @@ import { atom, childOf, childrenOf, cloneNode, container, encodeNodes, patched, 
 import type { EditSession } from './session.js';
 import { writeLine, type PptLineChange } from './shape-format.js';
 import { addTextRecords } from './shape-insert.js';
-import { getProp, PROP, setComplexProp, setProps, setTextProp } from './shape-props.js';
+import { getComplexProp, getProp, PROP, setComplexProp, setProps, setTextProp } from './shape-props.js';
 import { findShape, FSP, fspOf, groupSpace, patriarchOf, readAnchor, shapeFlags, shapeIdOf, writeAnchor, type FoundShape, type Rect } from './shape-tree.js';
 import { checkText, refuse, TextBody } from './text-body.js';
 
@@ -79,20 +79,24 @@ function edgesOf(values: number[]): number[] {
 const indexNear = (edges: readonly number[], value: number): number =>
 	edges.findIndex((edge) => Math.abs(edge - value) <= TOLERANCE);
 
-/** Shrink a cell to the part that another one leaves, if that is a rectangle. */
-function cutBack(cell: TableCell, front: TableCell): boolean {
-	const [bottom, right] = [cell.row + cell.rowSpan, cell.column + cell.columnSpan];
-	const [frontBottom, frontRight] = [front.row + front.rowSpan, front.column + front.columnSpan];
-	if (front.row <= cell.row && frontBottom >= bottom) {
-		if (front.column > cell.column && frontRight >= right) cell.columnSpan = front.column - cell.column;
-		else if (front.column <= cell.column && frontRight < right) [cell.column, cell.columnSpan] = [frontRight, right - frontRight];
-		else return false;
-	} else if (front.column <= cell.column && frontRight >= right) {
-		if (front.row > cell.row && frontBottom >= bottom) cell.rowSpan = front.row - cell.row;
-		else if (front.row <= cell.row && frontBottom < bottom) [cell.row, cell.rowSpan] = [frontBottom, bottom - frontBottom];
-		else return false;
-	} else return false;
-	return true;
+/**
+ * Cut a cell back to the squares that no cell in front of it hides. PowerPoint does so when they form
+ * a rectangle with the cell's own first square; its result for other shapes follows no known rule.
+ */
+function cutBack(cell: TableCell, taken: ReadonlyMap<number, TableCell>, columnCount: number): 'seen' | 'hidden' | undefined {
+	const seen = (row: number, column: number): boolean => taken.get(row * columnCount + column) === cell;
+	const { row, column, rowSpan, columnSpan } = cell;
+	let count = 0;
+	for (let r = row; r < row + rowSpan; r++) for (let c = column; c < column + columnSpan; c++) if (seen(r, c)) count++;
+	if (!count) return 'hidden';
+	if (!seen(row, column)) return undefined;
+	let [width, height] = [1, 1];
+	while (width < columnSpan && seen(row, column + width)) width++;
+	while (height < rowSpan && seen(row + height, column)) height++;
+	for (let r = row; r < row + height; r++) for (let c = column; c < column + width; c++) if (!seen(r, c)) return undefined;
+	if (width * height !== count) return undefined;
+	[cell.rowSpan, cell.columnSpan] = [height, width];
+	return 'seen';
 }
 
 /** Rows, columns and cells of a table. Grid squares without a cell shape are left out. */
@@ -117,6 +121,9 @@ export function readTable({ shape, unit }: FoundShape): TableGrid {
 	const rowCount = ys.length - 1;
 	const columnCount = xs.length - 1;
 	if (rowCount < 1 || columnCount < 1 || rowCount > 1000 || columnCount > 1000) return irregular();
+	// PowerPoint takes more columns than the table was saved with, but shows an ordinary group for more rows.
+	const heights = getComplexProp(shape, PROP.tableRowHeights);
+	if (heights && heights.length >= 2 && rowCount > viewOf(heights).getUint16(0, true)) return irregular();
 	const taken = new Map<number, TableCell>();
 	const placed: TableCell[] = [];
 	for (const { shape: cell, rect } of cells) {
@@ -124,17 +131,13 @@ export function readTable({ shape, unit }: FoundShape): TableGrid {
 		const [top, bottom] = [rect.y, rect.y + rect.height].map((value) => indexNear(ys, value));
 		if (left! < 0 || top! < 0 || right! <= left! || bottom! <= top!) return irregular();
 		const result: TableCell = { shape: cell, row: top!, column: left!, rowSpan: bottom! - top!, columnSpan: right! - left!, diagonals: [] };
-		const covered = new Set<TableCell>();
-		for (let r = top!; r < bottom!; r++)
-			for (let c = left!; c < right!; c++) {
-				const other = taken.get(r * columnCount + c);
-				if (other) covered.add(other);
-				taken.set(r * columnCount + c, result);
-			}
-		// The cell in front hides part of the one behind it.
-		for (const other of covered) if (!cutBack(other, result)) return irregular();
+		for (let r = top!; r < bottom!; r++) for (let c = left!; c < right!; c++) taken.set(r * columnCount + c, result);
 		placed.push(result);
 	}
+	const seen = placed.filter((cell) => {
+		const part = cutBack(cell, taken, columnCount);
+		return part === undefined ? irregular() : part === 'seen';
+	});
 	const across: Edge[][] = ys.map(() => new Array<Edge>(columnCount).fill(undefined));
 	const down: Edge[][] = xs.map(() => new Array<Edge>(rowCount).fill(undefined));
 	for (const { shape: line, rect } of lines) {
@@ -166,7 +169,7 @@ export function readTable({ shape, unit }: FoundShape): TableGrid {
 		y: frame.y,
 		columns: sizes(xs, xs[0]!, xs[columnCount]! - xs[0]!, frame.width),
 		rows: sizes(ys, ys[0]!, ys[rowCount]! - ys[0]!, frame.height),
-		cells: placed.sort((a, b) => a.row - b.row || a.column - b.column),
+		cells: seen.sort((a, b) => a.row - b.row || a.column - b.column),
 		across,
 		down,
 	};
