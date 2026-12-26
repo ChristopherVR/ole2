@@ -179,12 +179,16 @@ for (const { row, height, reason } of sheet.measureRows({ dpi: 96 })) {
   if (height === undefined) console.log(row, reason); // 'font', 'wrapped-text', 'turned-text' or 'text-effect'
 }
 sheet.fitRows({
-  measureText: (text, font, pixels) => measure(text, font.name, pixels), // width in pixels, for wrapped text
-  fontHeights: (font, pixels) => ({ ascent: 12, descent: 3 }), // for fonts that are not known here
+  measureText: (text, font, pixels) => measure(text, font.name, pixels), // width in pixels, for fonts whose widths are not known here
+  fontHeights: (font, pixels) => ({ ascent: 12, descent: 3, externalLeading: 0 }), // for fonts that are not known here
 });
 ```
 
-Known are the fonts Aptos, Aptos Narrow, Arial, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Georgia, Microsoft Sans Serif, Segoe UI, Tahoma, Times New Roman, Trebuchet MS and Verdana. Heights depend on the resolution of the screen, as in Excel.
+Heights depend on the resolution of the screen, as in Excel. They were compared with Excel at 96 and 144 dpi.
+
+- Single lines are known in 94 fonts: those that come with Windows and Office, and the bitmap fonts MS Sans Serif, MS Serif, Courier, System, Fixedsys and Small Fonts. Text of up to 7.5 points at 96 dpi, or 5.5 at 144 dpi, has the same height in every font, because Excel shows it in Small Fonts.
+- Wrapped and turned text needs the widths of the letters. They are known for the characters of code page 1252 in Aptos, Aptos Narrow, Arial, Arial Narrow, Calibri, Cambria, Courier New, Georgia, MS Sans Serif, MS Serif, Segoe UI, Tahoma, Times New Roman, Trebuchet MS and Verdana. For another font, or another character, pass `measureText`.
+- A `reason` beside a height says that it can differ a little. Without a height, something that is needed is not known.
 
 ### Phonetic guides
 

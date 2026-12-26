@@ -31,7 +31,7 @@ export function shownText(workbook: Pick<XlsWorkbook, 'xfs' | 'date1904'>, cell:
 }
 
 /** Whether a number format shows a day, month or year. */
-const showsDate = (code: string): boolean =>
+export const showsDate = (code: string): boolean =>
 	/[dy]|m(?!m?:)/i.test(code.replace(/"[^"]*"|\\.|_.|\*.|\[[^\]]*\]/g, '').replace(/general|e[+-]|:m+/gi, ''));
 
 function dateOf(serial: number, date1904: boolean): number[] | undefined {

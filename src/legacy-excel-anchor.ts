@@ -8,7 +8,7 @@
  *
  * @module legacy-excel-anchor
  */
-import { fontHeights, lineRoom } from './legacy-excel-font-heights.js';
+import { fontLine } from './legacy-excel-font-heights.js';
 import { refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 
 /** A point inside a cell; `x` and `y` are fractions of its width and height. */
@@ -272,10 +272,9 @@ function usualRow(font: Uint8Array | undefined, dpi: number): number | undefined
 	if (!font || font.length < 16) return undefined;
 	const { name, points } = fontName(font);
 	const pixels = Math.round((points * dpi) / 72);
-	const heights = fontHeights(name, pixels, viewOf(font).getUint16(6, true) > 500, (font[2]! & 2) !== 0);
-	if (!heights) return undefined;
-	const { up, down } = lineRoom(heights, pixels);
-	return ((up + down) * 72) / dpi;
+	const line = fontLine(name, pixels, viewOf(font).getUint16(6, true) > 500, (font[2]! & 2) !== 0);
+	if (!line) return undefined;
+	return ((line.up + line.down) * 72) / dpi;
 }
 
 function fontName(font: Uint8Array): { name: string; points: number } {
