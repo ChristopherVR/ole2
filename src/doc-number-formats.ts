@@ -6,7 +6,7 @@
  *
  * @module doc-number-formats
  */
-import { cardinal, hasEnglishWords, ordinal, ordinalText } from './doc-number-words.js';
+import { numberWords, ordinal } from './doc-number-words.js';
 
 export function roman(n: number): string {
 	let out = '', left = n;
@@ -142,6 +142,7 @@ function repeated(n: number, { letters, period }: Letters): string {
 /** What a format shows after the largest number it can write: it starts again at one. */
 const wrap = (n: number, period: number) => (n > 0 ? ((n - 1) % period) + 1 : n);
 
+const TURKISH = 0x1f;
 /** Formats without a zero show a space for it, the Hebrew and Arabic ones and the marks nothing. */
 const SPACE_FOR_ZERO = new Set([1, 2, 3, 4, 49, 50, 53, 58, 59]);
 const NOTHING_FOR_ZERO = new Set([9, 45, 46, 47, 48]);
@@ -165,9 +166,8 @@ export function levelNumber(n: number, format: number, language = 0x409): string
 		case 4: return repeated(n, LATIN).toLowerCase();
 		case 5: return ordinal(n, language);
 		case 6: case 7: {
-			if (!hasEnglishWords(language)) return undefined;
-			const words = format === 6 ? cardinal(n) : ordinalText(n);
-			return words[0]!.toUpperCase() + words.slice(1);
+			const words = numberWords(n, format === 7, language);
+			return ((language & 0x3ff) === TURKISH ? words[0]!.toLocaleUpperCase('tr') : words[0]!.toUpperCase()) + words.slice(1);
 		}
 		case 8: return n.toString(16).toUpperCase();
 		case 9: return repeated(n, DAGGERS);

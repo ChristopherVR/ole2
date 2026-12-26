@@ -7,7 +7,7 @@
  */
 
 import { roman } from './doc-number-formats.js';
-import { cardinal, hasEnglishWords, ordinal, ordinalText } from './doc-number-words.js';
+import { amountWords, numberWords, ordinal } from './doc-number-words.js';
 
 /** A result this package does not work out; the message is the reason. */
 export class FieldValueError extends Error {}
@@ -168,19 +168,19 @@ export function datePicture(date: Date, picture: string, locale: string): string
 const letters = (n: number) => String.fromCharCode(65 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
 
 /** A number form, or undefined when `name` is not one. */
-function numberForm(value: number, name: string): string | undefined {
+function numberForm(value: number, name: string, language?: number): string | undefined {
 	const n = roundTo(value, 0);
 	const within = (max: number, min = 0) => (n < min || n > max ? skip('number-out-of-range') : n);
 	switch (name.toLowerCase()) {
 		case 'arabic': return String(n);
 		case 'arabicdash': return `- ${n} -`;
 		case 'ordinal': return value < 1 ? skip('number-out-of-range') : ordinal(within(0x7fffffff));
-		case 'cardtext': return cardinal(within(999_999));
-		case 'ordtext': return ordinalText(within(999_999));
+		case 'cardtext': return numberWords(within(999_999), false, language);
+		case 'ordtext': return numberWords(within(999_999), true, language);
 		case 'dollartext': {
 			const whole = Math.floor(value);
 			if (whole < 0 || whole > 999_999) skip('number-out-of-range');
-			return `${cardinal(whole)} and ${String(roundTo((value - whole) * 100, 0) % 100).padStart(2, '0')}/100`;
+			return amountWords(whole, roundTo((value - whole) * 100, 0) % 100, language) ?? skip('unsupported-language');
 		}
 		case 'hex': return within(0x7fffffff).toString(16).toUpperCase();
 		case 'roman': { const r = roman(within(32_767, 1)); return name[0] === 'r' ? r.toLowerCase() : r; }
@@ -191,7 +191,7 @@ function numberForm(value: number, name: string): string | undefined {
 
 /**
  * `\* name`, applied one after the other. `value` is the number behind `text`, when there is one. Numbers in
- * words are in `language`, that of the field; those of languages other than English are not known here.
+ * words are in `language`, that of the field.
  */
 export function generalFormat(text: string, value: number | undefined, names: readonly string[], language?: number): string {
 	let out = text;
@@ -202,16 +202,13 @@ export function generalFormat(text: string, value: number | undefined, names: re
 			case 'lower': out = out.toLowerCase(); continue;
 			case 'firstcap': out = out.replace(/\p{L}/u, (c) => c.toUpperCase()); continue;
 			case 'caps': out = out.toLowerCase().replaceAll(/(?<![\p{L}\p{N}'’])\p{L}/gu, (c) => c.toUpperCase()); continue;
-			case 'cardtext': case 'ordtext': case 'dollartext':
-				if (language !== undefined && !hasEnglishWords(language)) skip('unsupported-language');
-				break;
 			case 'ordinal':
 				if (language === undefined || value === undefined) break;
 				out = ordinal(Number.parseInt(numberForm(value, name) ?? skip('unsupported-format'), 10), language);
 				continue;
 			default:
 		}
-		out = numberForm(value ?? skip('unsupported-format'), name) ?? skip('unsupported-format');
+		out = numberForm(value ?? skip('unsupported-format'), name, language) ?? skip('unsupported-format');
 	}
 	return out;
 }
