@@ -201,7 +201,7 @@ const SMOOTHED = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-smooth
 	formulas: [formula: string, value: number | string][];
 };
 describe('exponential smoothing', () => {
-	it('of short series equals Excel wherever it is calculated', () => {
+	it('equals Excel wherever it is calculated', () => {
 		const doc = createXls();
 		const sheet = doc.sheets[0]!;
 		sheet.setCells(SMOOTHED.formulas.map(([formula], row) => ({ row, col: 0, formula })));
@@ -223,20 +223,22 @@ describe('exponential smoothing', () => {
 		expect(wrong).toEqual([]);
 		expect(refused.size / SMOOTHED.formulas.length).toBeLessThan(0.1);
 	});
-	it('asks the caller about longer series, possible seasons and gaps in the timeline', () => {
+	it('asks the caller where the season or the step that Excel finds is not known', () => {
 		const doc = createXls();
 		const sheet = doc.sheets[0]!;
 		const values = '{3;5;4;8;7}';
+		const bent = '{10;14;9;15;12;13;18;12;19;17;15;22}';
 		const formulas = [
-			`FORECAST.ETS(6,${values},{1;2;3;4;5})`,
-			`FORECAST.ETS(7,${values},{1;2;3;4;6},0)`,
+			`FORECAST.ETS(7,${values},{1;2.2;3;4;5},0)`, // uneven
+			`FORECAST.ETS(9,${values},{1;4;9;16;25},0)`,
+			`FORECAST.ETS(400,${values},{43466;43497;43527;43555;43586},0)`, // a day beside the month, before the end
 			`FORECAST.ETS(6,${values},{1;2;3;4;5},0)`,
-			'FORECAST.ETS(12,{1;4;2;5;3;6;4;7;5;8;9},{1;2;3;4;5;6;7;8;9;10;11},0)',
-			`FORECAST.ETS.SEASONALITY(${values},{1;2;3;4;5})`,
+			`FORECAST.ETS(13,${bent},{1;2;3;4;5;6;7;8;9;10;11;12},3)`,
 		];
 		formulas.forEach((formula, row) => sheet.setFormula(row, 0, formula));
-		expect(doc.recalculate().uncalculated.map(({ row, reason }) => [row, reason])).toEqual([0, 1, 3, 4].map((row) => [row, 'undocumented-algorithm']));
+		const asked = doc.recalculate().uncalculated;
+		expect(asked.map(({ row, reason }) => [row, reason])).toEqual([0, 1, 2].map((row) => [row, 'undocumented-algorithm']));
 		expect(doc.recalculate({ resolver: ({ name }) => (name.startsWith('FORECAST') ? 42 : undefined) }).uncalculated).toEqual([]);
-		expect([0, 1, 3, 4].map((row) => sheet.cell(row, 0).value)).toEqual([42, 42, 42, 42]);
+		expect([0, 1, 2].map((row) => sheet.cell(row, 0).value)).toEqual([42, 42, 42]);
 	});
 });
