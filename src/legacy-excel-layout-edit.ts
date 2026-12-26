@@ -90,6 +90,13 @@ function writeMerges(editor: XlsWorkbookEditor, tab: number, merges: readonly Xl
 	editor.mergesChanged(tab);
 }
 
+/** Replace the merged ranges of a sheet; the caller looks after the cells. */
+export function mergeRanges(editor: XlsWorkbookEditor, tab: number, change: (merges: readonly XlsRange[]) => readonly XlsRange[]): void {
+	const old = editor.merges(tab);
+	const next = change(old);
+	if (next.length !== old.length) writeMerges(editor, tab, next);
+}
+
 /**
  * Merge a range. Only its top-left cell stays visible, so other cells with
  * content are refused unless `discard` blanks them (Excel always does).

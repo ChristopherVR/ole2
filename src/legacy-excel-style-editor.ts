@@ -10,6 +10,7 @@
  *
  * @module legacy-excel-style-editor
  */
+import type { PivotLook } from './legacy-excel-pivot-newer-cells.js';
 import { RT } from './legacy-excel-workbook-globals.js';
 import {
 	ByteWriter,
@@ -406,6 +407,18 @@ export class XlsStyleEditor {
 			data[9] = data[9]! | 0x04;
 		}
 		if (button) view.setUint16(18, view.getUint16(18, true) | 0x4000, true);
+		return this.#addFormat(xfs, data, this.#extensions(base));
+	}
+
+	/** Format of a cell in a pivot table of Excel 2007 or later. */
+	pivotLook(base: number, { align, middle, indent = 0, numFmt, button = false }: PivotLook): number {
+		if (!align && numFmt === undefined && !button) return base;
+		const xfs = this.#all(RT.XF);
+		const format = this.pivotFormat(base, numFmt, button);
+		if (!align) return format;
+		const data = xfs[format]?.data.slice() ?? refuse('cell-format-not-found');
+		this.#alignment(data, { horizontal: align, vertical: middle ? 'center' : 'bottom', wrap: middle === true, indent });
+		data[9] = data[9]! | 0x10;
 		return this.#addFormat(xfs, data, this.#extensions(base));
 	}
 

@@ -1,0 +1,215 @@
+/**
+ * The cells of a pivot table in the layouts of Excel 2007 and later: compact, outline
+ * and tabular form without the lines that a classic table draws around its cells.
+ *
+ * @module legacy-excel-pivot-newer-cells
+ */
+import { isCompact, type NewerView } from './legacy-excel-pivot-newer.js';
+import { BLANK_LINE, FIELD_BITS, isBare, VALUES, type PivotLine, type PivotView } from './legacy-excel-pivot-view.js';
+import type { XlsCellValue } from './legacy-excel-workbook-types.js';
+
+/** Format of a cell; borders and colors come from the style of the table. */
+export interface PivotLook {
+	align?: 'left' | 'center';
+	/** Centered between the edges above and below, with line breaks. */
+	middle?: boolean;
+	indent?: number;
+	numFmt?: number;
+	button?: boolean;
+	/** Last row and column of the merged cell that starts here. */
+	to?: [number, number];
+}
+
+export interface NewerCell {
+	row: number;
+	col: number;
+	value: XlsCellValue;
+	look: PivotLook;
+}
+
+/** What the layout knows about its items and results. */
+export interface PivotTexts {
+	caption(field: number): string;
+	label(field: number, item: number): { value: XlsCellValue; date?: boolean };
+	total(axis: readonly number[], line: PivotLine): string;
+	cell(row: PivotLine, column: PivotLine, value: number): XlsCellValue;
+}
+
+/** Column of each level of the row labels; a compact field shares its column with the next one. */
+export function labelColumns(view: PivotView, newer: NewerView): number[] {
+	let next = 0;
+	return view.rows.map((field) => (isCompact(view, newer, field) ? next : next++));
+}
+
+/** Sizes the table: rows of captions and columns of labels. */
+export function newerHead(view: PivotView, newer: NewerView): { heads: number; labels: number; firstHead: number } {
+	const { rows, columns } = view;
+	const real = columns.some((field) => field !== VALUES);
+	const at = labelColumns(view, newer);
+	const labels = rows.length ? at.at(-1)! + 1 : real ? 1 : 0;
+	if (real) {
+		// The first line has the name of the only value and the captions of the columns.
+		const line = newer.headers || newer.classicGrid || (view.values.length === 1 && rows.length > 0) ? 1 : 0;
+		return { heads: columns.length + line, labels, firstHead: line };
+	}
+	// Excel 2007 has a line for the caption of the list of values.
+	const tall = newer.classicGrid || (columns.length > 0 && newer.version < 4);
+	return { heads: tall ? 2 : 1, labels, firstHead: columns.length ? (tall ? 1 : 0) : tall ? 2 : 1 };
+}
+
+export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts): NewerCell[] {
+	const { row, col, rows, columns, values, firstData, firstDataCol, rowLines, columnLines, fields } = view;
+	const out: NewerCell[] = [];
+	const add = (r: number, c: number, value: XlsCellValue, look: PivotLook = {}): void => {
+		if (value !== null || Object.keys(look).length) out.push({ row: r, col: c, value, look });
+	};
+	const format = (field: number | undefined, date?: boolean): PivotLook => {
+		const numFmt = field === undefined || field === VALUES ? 0 : fields[field]!.numFmt;
+		return numFmt ? { numFmt } : date ? { numFmt: 14 } : {};
+	};
+	const at = labelColumns(view, newer);
+	const real = columns.some((field) => field !== VALUES);
+	const last = firstData - 1;
+	const button = { button: true };
+
+	// Captions.
+	const single = values.length > 1 ? undefined : values[0]!.name;
+	if (real) {
+		if (single !== undefined && (rows.length || newer.classicGrid)) add(row, col, single, button);
+		if (newer.headers) {
+			let c = firstDataCol;
+			columns.forEach((field, level) => {
+				if (level && isCompact(view, newer, columns[level - 1]!)) return;
+				add(row, c++, newer.compact && !level ? newer.columnCaption : texts.caption(field), button);
+			});
+		}
+	} else if (columns.length && last > row && newer.headers) add(row, firstDataCol, texts.caption(VALUES), button);
+	if (newer.headers && rows.length) {
+		if (rows.length === 1 && rows[0] === VALUES) add(last, col, texts.caption(VALUES), button);
+		else
+			rows.forEach((field, level) => {
+				if (level === 0 || at[level] !== at[level - 1])
+					add(last, col + at[level]!, newer.compact && !level ? newer.rowCaption : texts.caption(field), button);
+			});
+	}
+	if (!columns.length) {
+		if (single !== undefined) add(row, newer.classicGrid ? col : firstDataCol, single, newer.classicGrid ? button : {});
+		if (newer.classicGrid && single !== undefined) add(last, firstDataCol, 'Total');
+	}
+
+	// Labels of the columns.
+	let before: number[] = [];
+	columnLines.forEach((line, i) => {
+		const { type, path } = line;
+		if (!columns.length) return;
+		let same = 0;
+		while (same < path.length - 1 && before[same] === path[same]) same++;
+		const top = last - columns.length + 1;
+		const c = firstDataCol + i;
+		if (type) {
+			const level = type === 13 ? 0 : Math.max(1, path.length) - 1;
+			add(top + level, c, texts.total(columns, line), format(columns[level]));
+		} else
+			for (let level = same; level < path.length; level++) {
+				if (path[level]! < 0) continue;
+				const { value, date } = texts.label(columns[level]!, path[level]!);
+				add(top + level, c, value, format(columns[level], date));
+			}
+		before = type ? path.slice(0, -1) : path;
+	});
+
+	// Labels of the rows, and the results.
+	const compact = newer.compact && rows.some((field) => (field === VALUES ? newer.outlineData : (fields[field]!.flags & FIELD_BITS.outline) !== 0));
+	const left = (level: number): PivotLook => {
+		if (!compact) return {};
+		let depth = 0;
+		while (level - depth > 0 && at[level - depth - 1] === at[level]) depth++;
+		const indent = depth * newer.indent;
+		return { align: 'left', ...(indent ? { indent } : {}) };
+	};
+	before = [];
+	rowLines.forEach((line, i) => {
+		const { type, path } = line;
+		const r = firstData + i;
+		let same = 0;
+		while (same < path.length - 1 && before[same] === path[same]) same++;
+		if (type === BLANK_LINE) {
+			const level = path.length - 1;
+			add(r, col + at[level]!, null, { ...format(rows[level]), ...left(level) });
+		} else if (type) {
+			const level = Math.max(1, path.length) - 1;
+			if (rows.length) add(r, col + at[level]!, texts.total(rows, line), { ...format(rows[level]), ...left(level) });
+		} else
+			for (let level = same; level < path.length; level++) {
+				if (path[level]! < 0) continue;
+				const { value, date } = texts.label(rows[level]!, path[level]!);
+				add(r, col + at[level]!, value, { ...format(rows[level], date), ...left(level) });
+			}
+		if (!rows.length && real) add(r, col, newer.classicGrid ? 'Total' : (single ?? null));
+		const bare = isBare(view, rows, line);
+		columnLines.forEach((column, c) => {
+			const index = type === BLANK_LINE && rows.includes(VALUES) ? 0 : rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
+			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), { numFmt: values[index]!.numFmt });
+		});
+		before = type ? path.slice(0, -1) : path;
+	});
+	return newer.merged ? mergeLabels(view, newer, out) : out;
+}
+
+/** Runs of lines that share the item of a level; a total ends them. */
+function runs(lines: readonly PivotLine[], level: number): [number, number][] {
+	const out: [number, number][] = [];
+	let start = -1;
+	const end = (at: number): void => {
+		if (start >= 0 && at - start > 1) out.push([start, at - 1]);
+		start = -1;
+	};
+	lines.forEach(({ type, path }, i) => {
+		const same = start >= 0 && !type && path.length > level && path.slice(0, level + 1).every((item, k) => item === lines[start]!.path[k]);
+		if (same) return;
+		end(i);
+		if (!type && path.length > level) start = i;
+	});
+	end(lines.length);
+	return out;
+}
+
+/** Centers the captions and labels, and merges the cells that a label stands for. */
+function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCell[]): NewerCell[] {
+	const { row, col, rows, columns, firstData, firstDataCol, lastRow, lastCol, rowLines, columnLines } = view;
+	const known = new Map(cells.map((cell) => [`${cell.row},${cell.col}`, cell]));
+	const out: NewerCell[] = [];
+	const labels = firstDataCol - col;
+	const top = firstData - columns.length;
+	const at = labelColumns(view, newer);
+	const plain = (c: number): boolean => rows.every((field, level) => at[level] !== c || !isCompact(view, newer, field)) && at.filter((item) => item === c).length === 1;
+	for (let r = row; r <= lastRow; r++)
+		for (let c = col; c <= (r < firstData ? lastCol : firstDataCol - 1); c++) {
+			const cell = known.get(`${r},${c}`) ?? { row: r, col: c, value: null, look: {} };
+			const item = r < firstData ? c >= firstDataCol && r >= Math.max(top, row + 1) : rows.length > 0;
+			if (r >= firstData && rows.length && !plain(c - col)) {
+				if (known.has(`${r},${c}`)) out.push(cell);
+			} else out.push({ ...cell, look: { ...cell.look, align: 'center', middle: item && cell.value !== null } });
+		}
+	const byPlace = new Map(out.map((cell) => [`${cell.row},${cell.col}`, cell]));
+	const merge = (r: number, c: number, r2: number, c2: number): void => {
+		const cell = byPlace.get(`${r},${c}`);
+		if (cell && (r2 > r || c2 > c)) cell.look = { ...cell.look, to: [r2, c2] };
+	};
+	columns.forEach((_, level) => {
+		for (const [from, to] of runs(columnLines, level)) merge(top + level, firstDataCol + from, top + level, firstDataCol + to);
+	});
+	columnLines.forEach(({ type, path }, i) => {
+		const level = Math.max(1, path.length) - 1;
+		if (type) merge(top + level, firstDataCol + i, firstData - 1, firstDataCol + i);
+	});
+	rows.forEach((_, level) => {
+		if (!plain(at[level]!)) return;
+		for (const [from, to] of runs(rowLines, level)) merge(firstData + from, col + at[level]!, firstData + to, col + at[level]!);
+	});
+	rowLines.forEach(({ type, path }, i) => {
+		const level = Math.max(1, path.length) - 1;
+		if (type && rows.length && plain(at[level]!)) merge(firstData + i, col + at[level]!, firstData + i, col + labels - 1);
+	});
+	return [...out, ...cells.filter((cell) => cell.row >= firstData && cell.col >= firstDataCol)];
+}

@@ -8,10 +8,12 @@ import { calculatedNameRange } from './legacy-excel-calculate.js';
 import { XlsFormulaError, parseFormula } from './legacy-excel-formula-parse.js';
 import { XlsDrawing } from './legacy-excel-drawing.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
+import { mergeRanges } from './legacy-excel-layout-edit.js';
 import { removeObject } from './legacy-excel-shape-edit.js';
 import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { detachPivotCharts, updatePivotCharts } from './legacy-excel-pivot-charts.js';
 import { isOutside, sourceSheet } from './legacy-excel-pivot-names.js';
+import { applyNewer, isNewer, newField, readNewer, type NewerView } from './legacy-excel-pivot-newer.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
 import { isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { PivotLayout, sortedItems, type PivotCell } from './legacy-excel-pivot-layout.js';
@@ -20,6 +22,7 @@ import {
 	dropRules,
 	FIELD_BITS,
 	NEXT,
+	pageLayout,
 	PREVIOUS,
 	readPivotView,
 	VALUES,
@@ -67,6 +70,8 @@ const EDGES = {
 } as const;
 /** Fields allowed on every axis, subtotals above, ten items for a "top" filter. */
 const FIELD_FLAGS = 0x0a80141e;
+const within = (a: XlsRange, b: XlsRange): boolean =>
+	a.firstRow >= b.firstRow && a.lastRow <= b.lastRow && a.firstCol >= b.firstCol && a.lastCol <= b.lastCol;
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 const hex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g)!, (pair) => parseInt(pair, 16));
 
@@ -409,8 +414,7 @@ export class PivotEditor {
 		const olds = users.map(({ view }) => structuredClone(view.pages));
 		let classic = false;
 		for (const item of users) {
-			if (item.view.rest.some((record) => isNewer(record))) {
-				if (input.classic !== true) refuse('pivot-version-not-supported');
+			if (input.classic === true && item.view.rest.some(isNewer)) {
 				item.view.rest = viewTail(item.view.name);
 				item.view.extra = emptyExtra();
 				classic = true;
@@ -421,6 +425,10 @@ export class PivotEditor {
 		const plan = planDerived(old, names, input);
 		const all = fieldNames(plan, names);
 		// Fields follow their header text to a new column.
+		const newer = new Map(users.flatMap((item) => {
+			const settings = readNewer(item.view);
+			return settings ? [[item, { settings, fields: [...item.view.fields], values: [...item.view.values] }] as const] : [];
+		}));
 		if (created) target!.view.fields = all.map((_, i) => emptyField(plan.isCalculated(i)));
 		else for (const item of users) moveFields(item.view, old, all, plan, item === target && input.values !== undefined);
 		const own = target && new Setup(target.view, all, plan);
@@ -444,6 +452,10 @@ export class PivotEditor {
 		if (classic) next.flags |= ENABLE_REFRESH;
 		for (const { view } of users) moveItems(view, old, next, all);
 		own?.items(input, next, (code) => this.editor.styles.numberFormat(code));
+		for (const [{ view }, { settings, fields, values }] of newer) {
+			moveNewer(view, settings, fields, values);
+			applyNewer(view, settings, all);
+		}
 		const now = this.now;
 		// The data is only as recent as its last refresh.
 		const age = kept && stored && stored.length > 4 ? viewOf(stored).getUint16(2, true) + 8 : 0;
@@ -474,8 +486,9 @@ export class PivotEditor {
 		drawn.sort((a, b) => b.item.start - a.item.start);
 		for (const { item, cells } of drawn) {
 			if (item === target || item.view.fields.some((field) => field.items)) dropRules(item.view);
-			viewOf(item.view.extra).setUint16(10, item.view.pages.length, true);
-			viewOf(item.view.extra).setUint16(12, item.view.pages.length ? 1 : 0, true);
+			const { high, wide } = pageLayout(item.view);
+			viewOf(item.view.extra).setUint16(10, high, true);
+			viewOf(item.view.extra).setUint16(12, wide, true);
 			this.#draw(item, cells);
 			const { records, start, end, view } = item;
 			for (const page of view.pages) page.object = 0;
@@ -490,16 +503,22 @@ export class PivotEditor {
 	}
 
 	/** Body and page fields of a table. */
-	#areas({ row, col, lastRow, lastCol, pages }: PivotView): XlsRange[] {
+	#areas(view: PivotView): XlsRange[] {
+		const { row, col, lastRow, lastCol, pages } = view;
 		const body = { firstRow: row, lastRow, firstCol: col, lastCol };
 		if (!pages.length) return [body];
-		const top = row - 1 - pages.length;
+		const { high, wide } = pageLayout(view);
+		const top = row - 1 - high;
 		if (top < 0) refuse('pivot-page-fields-need-rows');
-		return [body, { firstRow: top, lastRow: row - 2, firstCol: col, lastCol: col + 1 }];
+		return [body, { firstRow: top, lastRow: row - 2, firstCol: col, lastCol: col + wide * 3 - 2 }];
 	}
 
 	#clear({ tab, view }: Table): void {
 		const cells = this.editor.cells(tab);
+		if (view.rest.some(isNewer)) {
+			const areas = this.#areas(view);
+			mergeRanges(this.editor, tab, (list) => list.filter((range) => !areas.some((area) => within(range, area))));
+		}
 		for (const { firstRow, lastRow, firstCol, lastCol } of this.#areas(view))
 			for (let row = firstRow; row <= lastRow; row++)
 				for (let col = firstCol; col <= lastCol; col++) {
@@ -516,7 +535,7 @@ export class PivotEditor {
 		const sheet = this.workbook.sheets[table.tab]!;
 		for (const area of this.#areas(table.view)) {
 			if (area.lastCol > 255) refuse('pivot-table-too-large');
-			if (sheet.merges.some((range) => meets(range, area))) refuse('merged-cell');
+			if (this.editor.merges(table.tab).some((range) => meets(range, area))) refuse('merged-cell');
 			for (const other of tables)
 				if (other !== table && other.tab === table.tab && this.#areas(other.view).some((range) => meets(range, area)))
 					refuse('pivot-table-overlap');
@@ -530,10 +549,13 @@ export class PivotEditor {
 
 	#draw({ tab }: Table, cells: readonly PivotCell[]): void {
 		const { styles } = this.editor;
-		for (const { row, col, value, left, top, right, bottom, button, numFmt, date } of cells) {
-			const key = [left, top, right, bottom, button, numFmt, date].join();
+		for (const { row, col, value, left, top, right, bottom, button, numFmt, date, look } of cells) {
+			const key = look ? JSON.stringify({ ...look, to: undefined }) : [left, top, right, bottom, button, numFmt, date].join();
 			let xf = this.#formats.get(key);
-			if (xf === undefined) {
+			if (xf === undefined && look) {
+				xf = styles.pivotLook(styles.defaultFormat(), look);
+				this.#formats.set(key, xf);
+			} else if (xf === undefined) {
 				const border = {
 					left: EDGES[left],
 					top: EDGES[top],
@@ -549,6 +571,10 @@ export class PivotEditor {
 			this.changes.cells.add(`${tab},${row},${col}`);
 			this.editor.setCell(tab, row, col, { value }, xf);
 		}
+		const merged = cells.flatMap(({ row, col, look }) =>
+			look?.to ? [{ firstRow: row, lastRow: look.to[0], firstCol: col, lastCol: look.to[1] }] : [],
+		);
+		if (merged.length) mergeRanges(this.editor, tab, (list) => [...list, ...merged]);
 	}
 
 	#removeObject(tab: number, id: number): void {
@@ -559,8 +585,10 @@ export class PivotEditor {
 
 	#addObjects({ tab, view }: Table): void {
 		const sheet = this.editor.sheet(tab);
+		const { high, places } = pageLayout(view);
 		view.pages.forEach((page, i) => {
-			page.object = addDropDown(this.editor, tab, view.row - 1 - view.pages.length + i, view.col + 1, { kind: 1 });
+			const [down, across] = places[i]!;
+			page.object = addDropDown(this.editor, tab, view.row - 1 - high + down, view.col + across * 3 + 1, { kind: 1 });
 		});
 		const { start, end } =
 			viewRanges(sheet.records).find((range) => {
@@ -569,11 +597,6 @@ export class PivotEditor {
 			}) ?? refuse('malformed-records');
 		sheet.records.splice(start, end - start, ...writePivotView(view));
 	}
-}
-
-/** Tables of Excel 2007 and later keep settings that the older records cannot express. */
-function isNewer({ op, data }: XlsRec): boolean {
-	return op === 0x0864 && data.length > 6 && data[4] === 0 && data[5] === 2 && data[6]! >= 3;
 }
 
 const emptyExtra = (): Uint8Array => hex('0000ffffffffffff00000000000000024f00ffffffffffff');
@@ -660,6 +683,22 @@ function moveFields(view: PivotView, old: PivotCacheData, names: readonly string
 		if (value.show >= 1 && value.show <= 4) value.baseField = to[value.baseField] ?? -1;
 		else value.baseField = 0;
 	}
+}
+
+/** Settings of Excel 2007 stay with their fields and values. */
+function moveNewer(view: PivotView, newer: NewerView, fields: readonly ViewField[], values: readonly PivotView['values'][number][]): void {
+	const bits = newer.fields;
+	newer.fields = view.fields.map((field) => {
+		const from = fields.indexOf(field);
+		if (from < 0 && newer.outline) field.flags |= FIELD_BITS.outline;
+		return from < 0 ? newField(newer) : bits[from]!;
+	});
+	newer.filters = newer.filters.flatMap((filter) => {
+		const field = view.fields.indexOf(fields[filter.field]!);
+		const summary = values[filter.value];
+		const value = summary ? view.values.findIndex(({ name }) => same(name, summary.name)) : filter.value;
+		return field < 0 || (summary && value < 0) ? [] : [{ ...filter, field, value }];
+	});
 }
 
 /** Combinations of the items on the axes that have a calculated one among them. */
