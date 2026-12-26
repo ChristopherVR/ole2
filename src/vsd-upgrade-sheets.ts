@@ -9,6 +9,7 @@ import { readVsdRecordCells, vsdCellLayout, vsdChunkData } from './vsd-cells.js'
 import { dataView, readVsdChunks, type VsdChunk } from './vsd-chunks.js';
 import { encodeVsdNameEntries, readVsdNameEntries } from './vsd-edit.js';
 import { readVsdFormula } from './vsd-formula.js';
+import { NO_ROW } from './vsd-legacy.js';
 import { vsdImageRecord, vsdPictureFormat } from './vsd-pictures.js';
 import { VsdError } from './vsd-reader.js';
 import { f64, joinBytes, u32, vsdCellBlock, vsdChunk, vsdFormula, vsdFormulaCode as code, vsdList } from './vsd-records.js';
@@ -464,7 +465,8 @@ export class VsdSheetUpgrade {
 			if (kind !== 2) continue;
 			const formula = new Uint8Array(source.subarray(offset + 6, offset + length));
 			const tokens = readVsdFormula(formula);
-			if (!tokens) {
+			const broken = tokens?.some(({ rowAt }) => rowAt !== undefined && dataView(formula).getUint32(rowAt, true) >= NO_ROW);
+			if (!tokens || broken) {
 				this.maps.lost.add('formulas that cannot be read, now their last values');
 				head[layout.flag] = 1;
 				if (cell >>> 3 < layout.maskBytes) head[layout.flag + 1 + (cell >>> 3)]! |= 1 << (cell & 7);

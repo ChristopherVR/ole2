@@ -23,6 +23,8 @@ const POINTER = 18;
 const MAX_RECORDS = 100_000;
 const MAX_DEPTH = 64;
 const NONE = 0xffffffff;
+/** From here on a number of a row says that there is none. */
+export const NO_ROW = 0xfffffff0;
 
 const ROOT = 0x14;
 const COLORS = 0x16;
@@ -59,9 +61,17 @@ const SHAPES = new Set([0x47, 0x48, 0x4d, 0x4e]);
 /** Lists that hold their records in version 5. */
 const PACKED = new Set([0x64, 0x65, 0x66, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6e, 0x6f, 0x70, 0x71]);
 const LISTS = new Set([0x71, 0x70, 0x6b, 0x6a, 0x69, 0x66, 0x65, 0x2c]);
+const OBJECT = 0x0d;
+/** Lists that a shape can keep as tables of blocks. */
+const BLOCK_LISTS = new Set([OBJECT, 0x2c, ...Array.from({ length: 0x76 - 0x64 + 1 }, (_, i) => 0x64 + i)]);
+const LIST_MARKER = 0x54;
+const STREAMS = new Set([8, 12, 13]);
+const STREAM_FORMAT = 0xd0;
 const WITHOUT_TRAILER = new Set([0x1f, NAMES, 0x2d, 0xd1]);
 /** Offsets of the first pointer in version 5; the word before it counts them. */
-const TABLES: Readonly<Record<number, number>> = { [ROOT]: 0x84, 0x1d: 0x20, 0x1e: 0x38 };
+const TABLES: Readonly<Record<number, number>> = { [ROOT]: 0x84, 0x1d: 0x20, 0x1e: 0x38, 0x0d: 0x14 };
+/** The same for a shape or sheet whose parts are blocks of their own. */
+const SHEET_TABLE = 0x20;
 
 /** Where records hold colours: a line, a fill, a text block, characters and a layer. A colour is
  * an index into the colour table, and version 11 keeps its red, green and blue as well. */
@@ -168,6 +178,20 @@ function tableHead(count: number, ordered = 0): Uint8Array {
 	return head;
 }
 
+/** Whether a block holds chunks. */
+const isStream = (format: number): boolean => STREAMS.has((format >>> 4) & 15);
+
+/** Place of the pointers of a table in version 6, and how many there are. */
+function tableOf(bytes: Uint8Array): { table: number; count: number } {
+	if (bytes.length < 4) throw new VsdError('record-bounds');
+	const view = dataView(bytes);
+	const table = view.getUint32(0, true) - 4;
+	if (table < 0 || table + 12 > bytes.length) throw new VsdError('record-bounds');
+	const count = view.getInt32(table + 4, true);
+	if (count < 0 || count > (bytes.length - table - 12) / POINTER) throw new VsdError('pointer-count');
+	return { table, count };
+}
+
 class Converter {
 	readonly #parts: Uint8Array[] = [];
 	readonly #fonts = new Map<number, number>();
@@ -229,11 +253,8 @@ class Converter {
 		return result;
 	}
 
-	/** Copy a block and what it points to, children first; returns the new pointer. */
-	#block(pointer: Pointer, depth: number): Uint8Array {
-		const { type, offset, length, format } = pointer;
-		const empty = new Uint8Array(POINTER);
-		if (!type || !length) return empty;
+	/** Decode a block and hand it to `use`, which may follow its pointers. */
+	#open<T>({ offset, length, format }: Pointer, depth: number, use: (bytes: Uint8Array) => T): T {
 		if (depth > MAX_DEPTH || ++this.#records > MAX_RECORDS) throw new VsdError('traversal-limit');
 		const size = dataView(this.stream).getUint32(28, true);
 		if (offset < HEADER || offset > size || length > size - offset) {
@@ -246,27 +267,79 @@ class Converter {
 		let bytes = compressed ? decodeVsdBlock(source, this.#budget) : new Uint8Array(source);
 		this.#budget -= bytes.length;
 		if (this.#budget < 0) throw new VsdError('decoded-budget');
-		const mode = (format >>> 4) & 15;
-		let result: Uint8Array;
-		if (mode === 8 || mode === 12 || mode === 13) {
-			const records = this.version === 5 ? this.#records5(bytes) : this.#records6(bytes);
-			result =
-				type === FONTS
-					? this.#storeFonts(records)
-					: this.#store(type, format, this.#chunks(records, type));
-		} else {
-			// Only plain blocks and tables start with their decoded size.
-			if (compressed) bytes = bytes.subarray(4);
-			if (type === COLORS) {
-				this.#colors = bytes.subarray(4, 4 + (bytes[2] ?? 0) * 4);
-				result = this.#store(type, 0x40, bytes);
-			}
-			else if (type === STRINGS && this.version === 5) result = this.#strings5(bytes);
-			else if (mode === 5 || type === ROOT) result = this.#table(type, format, bytes, depth);
-			else result = this.#store(type, format, this.#plain(type, bytes));
-		}
+		// Only plain blocks and tables start with their decoded size.
+		if (compressed && !isStream(format)) bytes = bytes.subarray(4);
+		const result = use(bytes);
 		this.#active.delete(offset);
 		return result;
+	}
+
+	/** Copy a block and what it points to, children first; returns the new pointer. */
+	#block(pointer: Pointer, depth: number): Uint8Array {
+		const { type, length, format } = pointer;
+		if (!type || !length) return new Uint8Array(POINTER);
+		return this.#open(pointer, depth, (bytes) => {
+			if (isStream(format)) {
+				const records = this.version === 5 ? this.#records5(bytes) : this.#records6(bytes);
+				if (type === FONTS) return this.#storeFonts(records);
+				return this.#store(type, format, this.#chunks(records, type));
+			}
+			if (type === COLORS) {
+				this.#colors = bytes.subarray(4, 4 + (bytes[2] ?? 0) * 4);
+				return this.#store(type, 0x40, bytes);
+			}
+			if (SHAPES.has(type) || type === PAGE_SHEET) {
+				const records = this.#sheetBlocks(type, NONE, bytes, 0, depth);
+				return this.#store(type, STREAM_FORMAT | (format & 15), this.#chunks(records, type));
+			}
+			if (type === STRINGS && this.version === 5) return this.#strings5(bytes);
+			if (format >>> 4 === 5 || type === ROOT) return this.#table(type, format, bytes, depth);
+			return this.#store(type, format, this.#plain(type, bytes));
+		});
+	}
+
+	/** The records of a shape or a list that is kept as a table of blocks, as pictures of masters
+	 * are. They are the same records that a stream of chunks has. */
+	#sheetBlocks(type: number, id: number, bytes: Uint8Array, level: number, depth: number): LegacyRecord[] {
+		const { head, pointers } = this.version === 5 ? this.#sheetTable5(type, bytes) : this.#sheetTable6(bytes);
+		const record: LegacyRecord = { type, id, level, marker: level ? LIST_MARKER : 0, list: Math.max(pointers.length, 1), data: head, trailer: this.version === 5 ? 0 : 8 };
+		const children = pointers.flatMap((pointer, index) => {
+			if (!pointer.type || !pointer.length) return [];
+			if (isStream(pointer.format)) throw new VsdError('unsupported-sheet-block');
+			return this.#open(pointer, depth + 1, (data) => {
+				const kind = pointer.type;
+				if (this.version === 5 && PACKED.has(kind)) {
+					const rows = this.#unpack(data, level + 2);
+					return [this.#list(kind, index, level + 1, rows), ...rows];
+				}
+				if (BLOCK_LISTS.has(kind)) return this.#sheetBlocks(kind, index, data, level + 1, depth + 1);
+				const row = this.version === 5 ? this.#data5(kind, data) : data;
+				return [{ type: kind, id: index, level: level + 1, marker: 0x50, list: 0, data: row, trailer: 0 }];
+			});
+		});
+		if (this.version === 5 && !SHAPES.has(type) && type !== PAGE_SHEET) return [this.#list(type, id, level, children.filter((child) => child.level === level + 1)), ...children];
+		return [record, ...children];
+	}
+
+	/** Head and order of a table in version 6; a list in a stream of chunks starts with the same bytes. */
+	#sheetTable6(bytes: Uint8Array): { head: Uint8Array; pointers: Pointer[] } {
+		const { table, count } = tableOf(bytes);
+		const ids = table + 12 + count * POINTER;
+		const ordered = dataView(bytes).getUint32(table, true);
+		if (ordered > (bytes.length - ids) / 4) throw new VsdError('pointer-order');
+		const head = concat([bytes.subarray(0, table + 12), bytes.subarray(ids, ids + ordered * 4)]);
+		dataView(head).setUint32(4, ordered * 4, true);
+		return { head, pointers: Array.from({ length: count }, (_, i) => this.#pointer(bytes, table + 12 + i * POINTER)) };
+	}
+
+	#sheetTable5(type: number, bytes: Uint8Array): { head: Uint8Array; pointers: Pointer[] } {
+		const sheet = SHAPES.has(type) || type === PAGE_SHEET;
+		const start = sheet ? SHEET_TABLE : (TABLES[type] ?? 12);
+		if (start > bytes.length) throw new VsdError('record-bounds');
+		const count = dataView(bytes).getUint16(start - 2, true);
+		if (count > (bytes.length - start) / 16) throw new VsdError('pointer-count');
+		const head = sheet ? this.#data5(type, bytes.subarray(0, start)) : new Uint8Array(0);
+		return { head, pointers: Array.from({ length: count }, (_, i) => this.#pointer(bytes, start + i * 16)) };
 	}
 
 	/** Version 5 keeps all texts in one block, where later versions have a table of blocks. */
@@ -306,15 +379,8 @@ class Converter {
 
 	#table(type: number, format: number, bytes: Uint8Array, depth: number): Uint8Array {
 		if (this.version === 5) return this.#table5(type, format, bytes, depth);
-		if (bytes.length < 4) throw new VsdError('record-bounds');
 		const result = new Uint8Array(bytes);
-		const view = dataView(result);
-		const table = view.getUint32(0, true) - 4;
-		if (table < 0 || table + 12 > bytes.length) throw new VsdError('record-bounds');
-		const count = view.getInt32(table + 4, true);
-		if (count < 0 || count > (bytes.length - table - 12) / POINTER) {
-			throw new VsdError('pointer-count');
-		}
+		const { table, count } = tableOf(bytes);
 		const pointers = Array.from({ length: count }, (_, i) => this.#pointer(bytes, table + 12 + i * POINTER));
 		if (type === ROOT) this.#strings = this.#stringCount(pointers);
 		// The names of rows are known when everything else has been read.
@@ -605,7 +671,7 @@ class Converter {
 
 	/** Rows of actions and controls go by the number of their name in version 11. */
 	readonly #rowOf = (section: number, row: number): number => {
-		if (section !== ACTION_SECTION && section !== CONTROL_SECTION) return row;
+		if ((section !== ACTION_SECTION && section !== CONTROL_SECTION) || row >= NO_ROW) return row;
 		if (row >= MAX_NAMED_ROWS) throw new VsdError('row-budget');
 		this.#rowNames = Math.max(this.#rowNames, row + 1);
 		return this.#strings + row;

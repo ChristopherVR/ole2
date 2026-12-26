@@ -104,7 +104,7 @@ describe('upgrading VSD versions 5 and 6', () => {
 			'the VBA project',
 		]);
 		expect(Object.isFrozen(lost)).toBe(true);
-		expect(upgradeVsd(file('Visio5PlanWithDimensions')).lost).toEqual([]);
+		expect(upgradeVsd(file('Visio5PlanWithDimensions')).lost).toEqual(['the VBA project']);
 	});
 
 	it('gives a drawing that can be edited', () => {

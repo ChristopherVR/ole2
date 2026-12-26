@@ -183,7 +183,7 @@ function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>)
 		if (type === PRINT_SETUP) {
 			if (!isDefaultSetup(data)) lost.add('print setup');
 		} else if (PRINTER.has(type)) lost.add('printer settings');
-		else if (filled.has(block)) lost.add(TABLES.get(type) ?? SETTINGS);
+		if (filled.has(block)) lost.add(TABLES.get(type) ?? SETTINGS);
 	}
 	if (childrenOf(drawing, WINDOWS).length > 1) lost.add('open stencils and other windows');
 	const properties = [];
