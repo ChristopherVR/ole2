@@ -16,6 +16,8 @@ import type { XlsCellValue, XlsPivotCubeInfo, XlsPivotHierarchy, XlsPivotMember 
 const [VIEW_EX, HIERARCHY, PAGE_EX, FIELD_EX] = [0x080c, 0x080d, 0x080e, 0x080f];
 /** Classes of `SXAddl` in the cache: a field and one of its items. */
 const [CACHE_FIELD, CACHE_ITEM] = [0x04, 0x09];
+/** Record of a level that lists the cache fields with its member properties. */
+const PROPERTY_FIELDS = 0x30;
 /** Class of `SXAddl` for a hierarchy of the table, and the record in it that lists its chosen members. */
 const [TABLE_HIERARCHY, CHOSEN, PROPERTY] = [0x02, 0x3f, 0x05];
 /** Class of `SXAddl` for the table, and the record in it with the data of a page. */
@@ -529,6 +531,15 @@ export class CubeTable {
 		members.forEach((entry, at) => this.#members.set(at, entry));
 		const only = <T>(list: T[]): void => void list.splice(0, list.length, ...kept.map((field) => list[field]!));
 		only(this.#fields);
+		// A level names the fields that describe its members.
+		for (const field of this.#fields)
+			field.records = field.records.flatMap((record) => {
+				if (!isPart(record, CACHE_FIELD, PROPERTY_FIELDS)) return [record];
+				const data = new Uint8Array(record.data);
+				const places = viewOf(data);
+				for (let at = 12; at + 2 <= data.length; at += 2) places.setUint16(at, next.get(places.getUint16(at, true)) ?? bad(), true);
+				return [rec(ADDL, data)];
+			});
 		only(view.fields);
 		only(cube.fields);
 		only(newer.fields);
