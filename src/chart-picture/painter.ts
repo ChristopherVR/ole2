@@ -20,6 +20,7 @@ import type {
 import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsCellValue } from '../legacy-excel-workbook-types.js';
 import { averageColor, bitmapFile } from './bitmap.js';
+import { readMetafile } from './metafile.js';
 import type { EmfCanvas, Fill, Point, Stroke } from './emf-canvas.js';
 import { isGradient, styled, type PlainFill } from './paint.js';
 import { ascent, clip, heightOf, keyWidth, widthOf, type Box, type TextLook } from './layout.js';
@@ -144,7 +145,8 @@ export class ChartPainter {
 		let found = this.#images.get(fill);
 		if (!found) {
 			const image = bitmapFile(picture.data);
-			found = image ? { image, tile: picture.tile, rgb: averageColor(image) } : rgb;
+			const drawing = image ? undefined : readMetafile(picture.data);
+			found = image ? { image, tile: picture.tile, rgb: averageColor(image) } : drawing ? { drawing, tile: picture.tile, rgb: drawing.rgb } : rgb;
 			this.#images.set(fill, found);
 		}
 		return found;

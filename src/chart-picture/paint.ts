@@ -4,6 +4,7 @@
  * @module chart-picture/paint
  */
 
+import type { Drawing } from './metafile.js';
 import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { Bitmap } from '../ppt/edit/control-picture.js';
 
@@ -29,7 +30,9 @@ export interface Gradient {
 	stops: readonly { position: number; rgb: string; transparency?: number }[];
 }
 export interface PictureFill {
-	image: Bitmap;
+	/** Pixels, or the shapes of a metafile. */
+	image?: Bitmap;
+	drawing?: Drawing;
 	tile: boolean;
 	/** Average colour, where the picture would be too small to draw. */
 	rgb: string;
@@ -46,7 +49,7 @@ export type Fill = PlainFill | StyledFill;
 
 export const isPattern = (fill: Fill): fill is Pattern => typeof fill === 'object' && 'rows' in fill;
 export const isStyled = (fill: Fill): fill is StyledFill => typeof fill === 'object' && 'base' in fill;
-export const isPicture = (fill: Fill): fill is PictureFill => typeof fill === 'object' && 'image' in fill;
+export const isPicture = (fill: Fill): fill is PictureFill => typeof fill === 'object' && 'tile' in fill;
 export const isGradient = (fill: Fill): fill is Gradient => typeof fill === 'object' && 'stops' in fill;
 
 /** A fill with effects, or the fill itself where there are none. */

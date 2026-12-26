@@ -254,6 +254,9 @@ export class EmfCanvas {
 		this.#round = old;
 	}
 	/** Draw only what lies in a polygon. */
+	within(points: readonly Point[], draw: () => void): void {
+		this.#inside(points, draw);
+	}
 	#inside(points: readonly Point[], draw: () => void): void {
 		this.#within(() => {
 			this.#add(59, new ByteWriter());
@@ -453,7 +456,15 @@ export class EmfCanvas {
 			this.#patternBrush(fill);
 			this.#points(3, points);
 		} else if (isPicture(fill)) {
-			const { image, tile } = fill;
+			const { image, tile, drawing } = fill;
+			if (drawing) {
+				const [w, h] = tile ? [drawing.width, drawing.height] : [frame.w, frame.h];
+				if (!(w * h * 400 > frame.w * frame.h)) return this.polygon(points, fill.rgb);
+				return this.#inside(points, () => {
+					for (let y = 0; y < frame.h - 0.01; y += h) for (let x = 0; x < frame.w - 0.01; x += w) drawing.draw(this, { x: frame.x + x, y: frame.y + y, w, h });
+				});
+			}
+			if (!image) return this.polygon(points, fill.rgb);
 			// 96 pixels to the inch, as Excel tiles textures.
 			const [w, h] = tile ? [image.width * 0.75, image.height * 0.75] : [frame.w, frame.h];
 			if (w * h * 2500 < frame.w * frame.h) return this.polygon(points, fill.rgb);
