@@ -375,8 +375,8 @@ export class VsdDocument extends Ole2DocumentBase {
  /** Connectors that edits of this document gave a path which Visio may draw otherwise once their shapes move. */
  get simpleRoutes(): readonly VsdSimpleRoute[] {return Object.freeze([...this.#simpleRoutes.values()].filter(({pageId,connectorId})=>this.#drawing.pages.some(page=>page.id===pageId&&page.shapes.some(shape=>shape.id===connectorId))));}
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
- /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. */
- compact(): void {this.#run(compactVsdDrawing,'edit-failed');}
+ /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. It is the only change that versions 5 and 6 allow. */
+ compact(): void {this.#edit(()=>compactVsdDrawing(this.getBytes()),'edit-failed',true);}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
   super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
@@ -403,15 +403,15 @@ export class VsdDocument extends Ole2DocumentBase {
  #editTransform(pageId:number,shapeId:number,value:VsdTransform):void {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
- #edit(prepare:()=>Uint8Array,invalidReason:string):void {
-  try {if(this.version!==11)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,prepare);if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
+ #edit(prepare:()=>Uint8Array,invalidReason:string,anyVersion=false):void {
+  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,prepare);if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');
   }
  }
  #commit(candidate:Uint8Array):void {
-  const drawing=readVsdDrawing(candidate);
+  const drawing=readVsdDrawing(candidate,this.version!==11);
   this.commitBytes(candidate);this.#sheets.clear();this.#masterViews.clear();this.#drawing=drawing;this.#formats=new VsdFormats(drawing);this.#syncHandles();
  }
 }

@@ -11,6 +11,7 @@ import { resizeCompoundFileStream } from './ole2-stream-resize.js';
 import { spliceVsdBytes, type VsdSplice } from './vsd-chunks.js';
 import { compressVsdBlock } from './vsd-compression.js';
 import {
+	isVsdTable,
 	readVsdDrawing,
 	VsdError,
 	VSD_MAX_BYTES,
@@ -24,7 +25,7 @@ const TABLE_SIZE_SLOT = 4;
 const MAX_LAYOUT_PASSES = 8;
 
 export function isVsdPointerTable(block: VsdBlock): boolean {
-	return block.format >>> 4 === 5 || block.type === 0x14;
+	return isVsdTable(block.type, block.format);
 }
 
 function viewOf(bytes: Uint8Array): DataView {

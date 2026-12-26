@@ -175,9 +175,13 @@ function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>)
 		if (table ? filled.has(block) : block.bytes.some(Boolean)) lost.add(TABLES.get(type) ?? SETTINGS);
 	}
 	const others: CompoundFileNode[] = [];
-	for (const node of listCompoundFile(input).nodes) {
+	const { nodes } = listCompoundFile(input);
+	// The container writer refuses names with letters such as the German sharp s.
+	const writable = nodes.every(({ path }) => path[0] !== CUSTOM_XML || path.every((name) => name.toUpperCase().length === name.length));
+	if (!writable) lost.add('custom XML');
+	for (const node of nodes) {
 		const { path, data } = node;
-		if (path[0] === CUSTOM_XML) others.push(node);
+		if (path[0] === CUSTOM_XML && writable) others.push(node);
 		if (!data || path[0] === CUSTOM_XML || (path.length === 1 && KNOWN_STREAMS.has(path[0]!))) continue;
 		if (path.length === 1 && PROPERTY_STREAMS.includes(path[0]!)) others.push({ path, data: new Uint8Array(data) });
 		else lost.add('other streams of the file');

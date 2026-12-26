@@ -80,8 +80,9 @@ export function editLegacyBlocks(file: Uint8Array, edit: (block: LegacyBlock) =>
 		viewOf(result).setUint32(8, size, true);
 		viewOf(result).setUint32(12, bytes.length, true);
 		viewOf(result).setUint16(formatAt, format & ~2, true);
-		added.push(bytes);
-		size += bytes.length;
+		// Uncompressed tables of version 11 have the size of a compressed one behind them.
+		added.push(bytes, new Uint8Array(4));
+		size += bytes.length + 4;
 		return result;
 	};
 	const root = visit(old.slice(TRAILER, TRAILER + pointerSize), '14');

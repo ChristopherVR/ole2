@@ -13,7 +13,7 @@ import { widenVsdFormula } from './vsd-legacy-formula.js';
 import { readVsd5Strings, VSD_WINDOW_LENGTH, widenVsd5Names, widenVsd5Record, widenVsd5Window } from './vsd-legacy-v5.js';
 import { VSD_CHUNK_HEADER, vsdTrailerLength } from './vsd-chunks.js';
 import { decodeVsdBlock } from './vsd-compression.js';
-import { VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
+import { isVsdTable, VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
 
 export type VsdLegacyVersion = 5 | 6;
 
@@ -116,6 +116,9 @@ const CODE_PAGES = new Map([
 	[222, 874],
 	[238, 1250],
 ]);
+
+/** Called with every block that is read, and its content before the conversion. */
+export type VsdLegacyNote = (block: { type: number; format: number; offset: number; length: number; data: Uint8Array }) => void;
 
 interface LegacyRecord {
 	readonly type: number;
@@ -220,6 +223,7 @@ class Converter {
 		readonly stream: Uint8Array,
 		readonly version: VsdLegacyVersion,
 		codePage: number | undefined,
+		readonly note?: VsdLegacyNote,
 	) {
 		this.#codePage = codePage ?? 1252;
 		this.#budget = VSD_MAX_BYTES;
@@ -264,7 +268,7 @@ class Converter {
 	}
 
 	/** Decode a block and hand it to `use`, which may follow its pointers. */
-	#open<T>({ offset, length, format }: Pointer, depth: number, use: (bytes: Uint8Array) => T): T {
+	#open<T>({ type, offset, length, format }: Pointer, depth: number, use: (bytes: Uint8Array) => T): T {
 		if (depth > MAX_DEPTH || ++this.#records > MAX_RECORDS) throw new VsdError('traversal-limit');
 		const size = dataView(this.stream).getUint32(28, true);
 		if (offset < HEADER || offset > size || length > size - offset) {
@@ -279,6 +283,7 @@ class Converter {
 		if (this.#budget < 0) throw new VsdError('decoded-budget');
 		// Only plain blocks and tables start with their decoded size.
 		if (compressed && !isStream(format)) bytes = bytes.subarray(4);
+		this.note?.({ type, format, offset, length, data: bytes });
 		const result = use(bytes);
 		this.#active.delete(offset);
 		return result;
@@ -304,7 +309,7 @@ class Converter {
 			}
 			if (type === STRINGS && this.version === 5) return this.#strings5(bytes);
 			if (this.version === 5 && (type === WINDOWS || type === EVENTS)) return this.#parts5(type, bytes);
-			if (format >>> 4 === 5 || type === ROOT) return this.#table(type, format, bytes, depth);
+			if (isVsdTable(type, format)) return this.#table(type, format, bytes, depth);
 			return this.#store(type, format, this.#plain(type, bytes));
 		});
 	}
@@ -924,6 +929,7 @@ export function convertVsdLegacyStream(
 	stream: Uint8Array,
 	version: VsdLegacyVersion,
 	codePage: number | undefined,
+	note?: VsdLegacyNote,
 ): Uint8Array {
-	return new Converter(stream, version, codePage).convert();
+	return new Converter(stream, version, codePage, note).convert();
 }
