@@ -38,8 +38,10 @@ import { vsdColorAt, vsdColorIndex } from './vsd-colors.js';
 import { VsdFormats } from './vsd-format.js';
 import { ownVsdRuns } from './vsd-format-edit.js';
 import type { VsdRgb } from './vsd-formula-color.js';
+import { vsdFormulaAsksBounds } from './vsd-formula-text.js';
 import { ownVsdRows } from './vsd-rows.js';
 import { findVsdMaster, VSD_OBJECT_ROWS, vsdInstancePeer, VsdInheritedRecordError, VsdSheet } from './vsd-sheet.js';
+import { VSD_MOVED, VSD_PATH_CELL } from './vsd-sheet-path.js';
 import { readVsdShapeName } from './vsd-structure.js';
 
 const NONE = 0xffffffff;
@@ -194,12 +196,41 @@ export function refreshVsdCells(sheets: VsdPageSheets, cells: readonly VsdSheetC
 	settleVsdCells(sheets, cells.filter(({ sheet, address }) => refresh(sheets, sheet, address)));
 }
 
+/** Formulas of a shape that ask for the box around it. */
+function boxReaders(source: VsdSheet): ReturnType<VsdSheet['listedDependents']>[number][] {
+	const size = [2, 3, 4, 5, 6, 7, 8].map((cell) => ({ section: VSD_OBJECT_SECTION, row: VSD_ROW_TRANSFORM, cell }));
+	const found = [VSD_MOVED, ...size].flatMap((address) => [...source.listedDependents(address)]);
+	return found.filter((item, i) => {
+		if (found.findIndex((other) => other.sheet === item.sheet && sameVsdAddress(other, item)) !== i) return false;
+		const formula = item.sheet === undefined || item.sheet === source.shape.id ? source.formula(item) : undefined;
+		return !!formula && vsdFormulaAsksBounds(formula.bytes);
+	});
+}
+
 export function settleVsdCells(sheets: VsdPageSheets, changed: readonly VsdSheetCell[]): void {
 	const work = [...changed];
+	// Whatever reads a whole path, or the box around it, waits until every row of it is in place.
+	const paths = new Map<string, VsdSheetCell>();
+	const following = (): VsdSheetCell | undefined => {
+		const next = work.shift();
+		if (next) return next;
+		const [entry] = paths;
+		if (entry) paths.delete(entry[0]);
+		return entry?.[1];
+	};
 	let evaluations = 0;
-	for (let next = work.shift(); next; next = work.shift()) {
+	for (let next = following(); next; next = following()) {
 		const { sheet: source, address } = next;
-		const dependents = [...source.listedDependents(address)];
+		if (address.section >= VSD_FIRST_GEOMETRY_SECTION && address.section <= VSD_LAST_GEOMETRY_SECTION && address.row) {
+			const path = { section: address.section, row: 0, cell: VSD_PATH_CELL };
+			paths.set(`${source.container}.${source.shape.id}.${address.section}`, { sheet: source, address: path });
+		}
+		const own = address.section === VSD_OBJECT_SECTION;
+		if (own && address.row === VSD_ROW_TRANSFORM) {
+			paths.set(`${source.container}.${source.shape.id}`, { sheet: source, address: VSD_MOVED });
+		}
+		const moved = own && address.row === VSD_MOVED.row && address.cell === VSD_MOVED.cell;
+		const dependents = moved ? boxReaders(source) : [...source.listedDependents(address)];
 		for (const item of source.geometryDependents(address)) {
 			if (!dependents.some((other) => !other.sheet && sameVsdAddress(other, item))) {
 				dependents.push(item);

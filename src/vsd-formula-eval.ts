@@ -16,6 +16,7 @@ import {
 import { formatVsdEscape, formatVsdPicture, vsdFieldPicture } from './vsd-formula-picture.js';
 import { VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import type { VsdFormulaNode, VsdSheetReference } from './vsd-formula-text.js';
+import type { VsdPath } from './vsd-path.js';
 import {
 	failValue,
 	fullTurn,
@@ -76,6 +77,20 @@ export interface VsdFormulaContext {
 	toParent?(x: number, y: number): readonly [number, number];
 	/** Days since 30 December 1899, for `NOW`. */
 	now?(): number;
+	/** The path that a `Path` cell stands for: null for a cell that is none, undefined for a path that
+	 * cannot be followed. */
+	path?(node: CellNode): VsdPath | null | undefined;
+	/** Upright box around the formula's own shape and its pin, in coordinates of the parent. */
+	bounds?(): VsdBounds | undefined;
+}
+
+export interface VsdBounds {
+	readonly left: number;
+	readonly right: number;
+	readonly bottom: number;
+	readonly top: number;
+	readonly pinX: number;
+	readonly pinY: number;
 }
 
 const TOLERANCE = 1e-9;
@@ -344,10 +359,39 @@ function crossing(lines: readonly VsdNumberValue[]): { readonly x: number; reado
 	return { x: x1 + along * cos1, y: y1 + along * sin1 };
 }
 
+/** A function of a path and numbers, of which the one at `segment` names a part of the path. */
+const onPath =
+	(run: (path: VsdPath, values: readonly (number | undefined)[]) => VsdFormulaValue, segment?: number, counts = false): Call =>
+	(evaluator, [node, ...rest]) => {
+		const { context } = evaluator;
+		if (!context.path) return unsupported();
+		const values = evaluator.numbers(rest).map(({ value }) => value);
+		const path = node?.kind === 'cell' ? context.path(node) : null;
+		if (path === null) return fail(VSD_FORMULA_ERRORS.reference);
+		if (!path) return unsupported();
+		if (segment !== undefined) {
+			const number = Math.trunc(values[segment] ?? 0);
+			if (number && path.segmentLength(number) === undefined) return fail(VSD_FORMULA_ERRORS.reference);
+			values[segment] = number;
+		}
+		if (path.bent && !counts) return unsupported();
+		if (path.endless && !counts) return fail(VSD_FORMULA_ERRORS.notAvailable);
+		return run(path, values);
+	};
+
+/** A side of the box around the shape, or a distance in it; other numbers give 0. */
+const onBounds =
+	(run: (bounds: VsdBounds) => readonly number[]): Call =>
+	(evaluator, items) => {
+		const which = Math.trunc(numberOf(evaluator.values(items)[0]!).value);
+		return plain(run(evaluator.context.bounds?.() ?? unsupported())[which] ?? 0);
+	};
+
 const FUNCTIONS: Readonly<Record<string, Call>> = {
 	ABS: numeric((a) => kept(a!, Math.abs(a!.value))),
 	ACOS: unary((a) => (Math.abs(a) > 1 ? fail(VSD_FORMULA_ERRORS.number) : Math.acos(a)), UNIT_ANGLE),
 	ANG360: numeric((a) => vsdNumber(fullTurn(a!.value), kindOf(a!) === 'angle' ? a!.unit : UNIT_ANGLE)),
+	ANGLEALONGPATH: onPath((path, [travel, segment]) => angle(path.angle(travel ?? 0, segment)), 1),
 	ANGLETOLOC: (evaluator, items) => evaluator.moveAngle(items, true),
 	ANGLETOPAR: (evaluator, items) => evaluator.moveAngle(items, false),
 	ARG: (evaluator, items) => (items[1] ? evaluator.run(items[1]) : plain(0)),
@@ -382,6 +426,17 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		}
 		return kept(value, best ?? value.value);
 	},
+	BOUNDINGBOXDIST: onBounds(({ left, right, bottom, top, pinX, pinY }) => [
+		right - left,
+		top - bottom,
+		pinX - left,
+		right - pinX,
+		top - pinY,
+		pinY - bottom,
+		pinX - (left + right) / 2,
+		pinY - (bottom + top) / 2,
+	]),
+	BOUNDINGBOXRECT: onBounds(({ left, right, bottom, top }) => [left, right, top, bottom]),
 	CEILING: (evaluator, items) => evaluator.step(items, true),
 	CHAR: numeric((a) => {
 		const code = Math.trunc(a!.value);
@@ -536,6 +591,8 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	MSOTINT: (evaluator, items) => evaluator.lightness(items, true),
 	NA: () => fail(VSD_FORMULA_ERRORS.notAvailable),
 	NAME: fact(({ name }) => name),
+	NEARESTPOINTONPATH: onPath((path, [x = 0, y = 0]) =>
+		plain(path.nearest({ x, y }))),
 	NOT: (evaluator, items) => vsdBoolean(!truthOf(evaluator.run(items[0]!))),
 	NOW: (evaluator) => vsdNumber(evaluator.context.now?.() ?? unsupported(), UNIT_DATE),
 	PAGECOUNT: fact(({ pageCount }) => pageCount),
@@ -549,10 +606,16 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		const [x, y] = toParent(value.x.value, value.y.value);
 		return { kind: 'point', x: vsdNumber(x, value.x.unit), y: vsdNumber(y, value.y.unit) };
 	},
+	PATHLENGTH: onPath((path, [segment]) => plain(segment ? path.segmentLength(segment)! : path.length), 0),
+	PATHSEGMENT: onPath((path, [travel]) => plain(path.segmentAt(travel ?? 0))),
 	PI: () => plain(VSD_PI),
 	PNT: numeric((x, y) => ({ kind: 'point', x: x!, y: y! })),
 	PNTX: (evaluator, items) => evaluator.coordinate(items[0]!, 'x'),
 	PNTY: (evaluator, items) => evaluator.coordinate(items[0]!, 'y'),
+	POINTALONGPATH: onPath((path, [travel, offset, segment]) => {
+		const { x, y } = path.point(travel ?? 0, offset, segment);
+		return { kind: 'point', x: vsdNumber(x, UNIT_DRAWING), y: vsdNumber(y, UNIT_DRAWING) };
+	}, 2),
 	POW: numeric((a, b) => power(a!, b!)),
 	RAD: numeric((a) => {
 		const turned = kindOf(a!) === 'angle' ? a!.value : a!.value * (VSD_PI / 180);
@@ -596,6 +659,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	SAT: (evaluator, items) => plain(hslOf(evaluator.color(items[0]!))[1]),
 	SATDIFF: (evaluator, items) => evaluator.colorDifference(items, 1),
 	SECOND: datePart('second'),
+	SEGMENTCOUNT: onPath((path) => plain(path.count), undefined, true),
 	SETATREF: (evaluator, items) => (items.length === 1 && items[0]!.kind === 'cell' ? evaluator.run(items[0]!) : unsupported()),
 	SETATREFEVAL: (evaluator, items) => evaluator.run(items[0]!),
 	SETATREFEXPR: (evaluator, items) => (items[0] ? evaluator.run(items[0]) : plain(0)),

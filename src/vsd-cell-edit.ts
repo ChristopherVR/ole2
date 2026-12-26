@@ -31,6 +31,7 @@ import {
 	readVsdFormulaText,
 	resolveVsdCell,
 	vsdCellName,
+	vsdFormulaCalls,
 	vsdFormulaReferences,
 	writeVsdFormula,
 	type VsdFormulaNames,
@@ -40,6 +41,7 @@ import {
 } from './vsd-formula-text.js';
 import { VSD_UNITS } from './vsd-formula-names.js';
 import {
+	numberOf,
 	textOfValue,
 	unsupported,
 	UNIT_ANGLE,
@@ -48,6 +50,7 @@ import {
 	vsdNumber,
 	type VsdFormulaValue,
 } from './vsd-formula-value.js';
+import { VSD_MOVED, VSD_PATH_CELL, vsdSheetBounds, vsdSheetPath } from './vsd-sheet-path.js';
 import { readVsdStyles } from './vsd-styles.js';
 import { VsdError, type VsdDrawingData } from './vsd-reader.js';
 import { joinBytes, u32, vsdCellBlock, vsdDependent } from './vsd-records.js';
@@ -342,6 +345,15 @@ export function vsdFormulaContext(
 			return !local && !!findRecord(sheets, source, node.address);
 		},
 		facts: (reference) => facts(sheets, at(reference)),
+		path: ({ sheet: reference, address }) => {
+			if (!isGeometry(address.section) || address.row !== 0 || address.cell !== VSD_PATH_CELL) return null;
+			const source = at(reference);
+			return vsdSheetPath(source, address.section, (formula) =>
+				numberOf(evaluate(sheets, source, parseVsdFormula(formula), depth + 1)).value);
+		},
+		bounds: () =>
+			vsdSheetBounds(sheet, (formula) =>
+				numberOf(evaluate(sheets, sheet, parseVsdFormula(formula), depth + 1)).value),
 		color: (index) => sheets.colorAt(index),
 		toParent: (x, y) => toParent(sheet, x, y),
 		toPage: (reference, x, y) => {
@@ -489,6 +501,19 @@ const keepsFormulaOnly = (type: number, cell: number): boolean =>
 	(type === 0xa0 && cell >= 20) ||
 	(type === 0xbf && cell === 3);
 
+/** Cells whose changes a formula follows: those that it names, and what the box around the shape
+ * depends on. */
+function readBy(node: VsdFormulaNode): ReturnType<typeof vsdFormulaReferences> {
+	const calls = new Set(vsdFormulaCalls(node));
+	const own = (row: number, cell: number) =>
+		({ kind: 'cell', address: { section: VSD_OBJECT_SECTION, row, cell } }) as const;
+	return [
+		...vsdFormulaReferences(node),
+		...(calls.has('BOUNDINGBOXDIST') ? [2, 3, 4, 5, 6, 7, 8].map((cell) => own(VSD_ROW_TRANSFORM, cell)) : []),
+		...(calls.has('BOUNDINGBOXRECT') ? [own(VSD_MOVED.row, VSD_MOVED.cell)] : []),
+	];
+}
+
 /** Give a cell another formula. The caller refreshes the cells that read it. */
 export function storeVsdFormula(
 	sheets: VsdPageSheets,
@@ -508,7 +533,7 @@ export function storeVsdFormula(
 	}
 	const pageId = sheets.page.id;
 	const old = vsdFormulaIn(type, sheet.data(record), address.cell);
-	const references = vsdFormulaReferences(node);
+	const references = readBy(node);
 	const at = (item: (typeof references)[number]): VsdSheet => vsdSheetOf(sheets, sheet, item.sheet);
 	if (references.some((item) => at(item) === sheet && sameVsdAddress(item.address, address))) {
 		throw new VsdError('circular-formula');
@@ -516,7 +541,7 @@ export function storeVsdFormula(
 	const constant = isConstant(type, address.cell, node);
 	const bytes = constant ? undefined : encodeVsdFormula(node, names);
 	// Everything that a formula names must exist, even when its value is not used.
-	for (const item of references) readVsdCell(sheets, at(item), item.address);
+	for (const item of vsdFormulaReferences(node)) readVsdCell(sheets, at(item), item.address);
 	for (const id of vsdFormulaSheets(node)) sheets.get(id);
 	const silent = type === 0x84 || (type === 0xa9 && address.cell === 3);
 	const value = silent
@@ -534,9 +559,9 @@ export function storeVsdFormula(
 	);
 	sheet.update(record, changeVsdStoredCell(type, address.cell, stored, bytes));
 	if (old) {
-		let before: ReturnType<typeof vsdFormulaReferences> = [];
+		let before: ReturnType<typeof readBy> = [];
 		try {
-			before = vsdFormulaReferences(parseVsdFormula(old));
+			before = readBy(parseVsdFormula(old));
 		} catch (error) {
 			// Glue and route formulas hold tokens of their own, which other parts keep in step.
 			if (!(error instanceof VsdError)) throw error;
@@ -723,7 +748,7 @@ function plainValue(value: VsdFormulaValue): number | string | boolean {
 		case 'error':
 			return 0;
 		case 'point':
-			return textOfValue(value);
+			return `PNT(${value.x.value},${value.y.value})`;
 	}
 }
 

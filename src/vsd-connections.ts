@@ -4,7 +4,6 @@ import { readVsdNamedCell } from './vsd-cell-edit.js';
 import { dataView, readVsdListIds } from './vsd-chunks.js';
 import {
 	readVsdFormula,
-	VSD_FIRST_GEOMETRY_SECTION,
 	VSD_OBJECT_SECTION,
 	VSD_ROW_ENDPOINTS,
 	VSD_ROW_TRANSFORM,
@@ -21,6 +20,9 @@ import {
 	type VsdRoutePoint,
 	type VsdRouteTarget,
 } from './vsd-route.js';
+import type { VsdRouteSpacing } from './vsd-route-boxes.js';
+import { vsdFormulaAsksBounds } from './vsd-formula-text.js';
+import { readVsdOutline } from './vsd-outline.js';
 import { allowsSimpleVsdRoutes, reportVsdRoute, type VsdSimpleRoute } from './vsd-routing.js';
 import { newVsdRecord, refreshVsdCells, type VsdPageSheets } from './vsd-shape-edit.js';
 import type { VsdSheet } from './vsd-sheet.js';
@@ -33,12 +35,10 @@ const EVENTS = 0x84;
 const LAYOUT = 0xbf;
 const CONTROL = 0xaa;
 const CONTROLS = 0x70;
-const POINTS = 0x71;
 const GEOMETRY = 0x6c;
 const FLAGS = 0x89;
 const MOVE_TO = 0x8a;
 const LINE_TO = 0x8b;
-const ELLIPSE = 0x8f;
 /** Object row of the triggers, and its cells for the two ends. */
 const TRIGGER_ROW = 0x11;
 const BEGIN_TRIGGER = 0x0b;
@@ -51,6 +51,8 @@ const PAR = 0x33;
 /** Distance to other shapes below which Visio may lead a connector around them. */
 const ROOM = 0.25;
 const EPSILON = 1e-6;
+/** Visio finds where a line meets a curve to about a millionth of an inch. */
+const SAME = 2e-6;
 const MAX_DEPTH = 64;
 
 export interface VsdConnection {
@@ -190,6 +192,8 @@ export function followVsdGlue(sheets: VsdPageSheets, shapeId: number): void {
 	for (const id of members) {
 		for (const reader of movedReaders(sheets.get(id))) {
 			const sheet = sheets.get(reader.sheet!);
+			const formula = sheet.formula({ ...reader, sheet: undefined } as VsdCellAddress);
+			if (reader.sheet === id && formula && vsdFormulaAsksBounds(formula.bytes)) continue;
 			if (reader.section !== VSD_OBJECT_SECTION) throw new VsdError('glued-connector');
 			if (reader.row === TRIGGER_ROW) connectors.add(reader.sheet!);
 			else if (reader.row === VSD_ROW_ENDPOINTS) {
@@ -216,7 +220,7 @@ export function followVsdGlue(sheets: VsdPageSheets, shapeId: number): void {
 }
 
 function sameValues(a: readonly number[], b: readonly number[]): boolean {
-	return a.length === b.length && a.every((value, i) => Math.abs(value - b[i]!) < EPSILON);
+	return a.length === b.length && a.every((value, i) => Math.abs(value - b[i]!) < SAME);
 }
 
 const refuseRoute = (): never => {
@@ -253,72 +257,6 @@ export function vsdPlaceOf(sheets: VsdPageSheets, sheet: VsdSheet, stored: boole
 	};
 }
 
-type Outline =
-	| { readonly kind: 'box' | 'ellipse' }
-	| { readonly kind: 'polygon'; readonly corners: readonly (readonly [number, number])[] };
-
-/** Outline of a shape in shares of its size; undefined for one that a connector's end cannot be
- * worked out for. */
-function outlineOf(sheet: VsdSheet): Outline | undefined {
-	const own = sheet.geometryLists();
-	const source = own.length || !sheet.master ? sheet : sheet.master;
-	const lists = source.geometryLists();
-	const [list] = lists;
-	const points = [sheet, sheet.master].some((item) => {
-		const chunk = item?.first(POINTS);
-		return chunk && item!.children(chunk).length;
-	});
-	const { transform } = source.shape;
-	if (points || !transform) return undefined;
-	// Glue to a group goes to its box.
-	if (!lists.length) return sheet.shape.kind === 'group' ? { kind: 'box' } : undefined;
-	if (lists.length !== 1 || !list || sheet.shape.kind === 'group') return undefined;
-	const { bytes } = source.block;
-	const rows = source.children(list);
-	const flags = rows.find((row) => row.type === FLAGS);
-	const { ids } = readVsdListIds(bytes, list);
-	const drawn = ids.flatMap((id) => rows.filter((row) => row.id === id && row !== flags));
-	if (!flags || drawn.length + 1 !== rows.length) return undefined;
-	if (vsdChunkData(bytes, flags)[0]! & 4) return undefined;
-	// Rows of a master follow the size of an instance only through formulas.
-	const scaled = (['width', 'height'] as const).every(
-		(name) => sheet.shape.transform?.[name] === transform[name],
-	);
-	const { width, height } = transform;
-	if (!width || !height) return undefined;
-	const share = (row: (typeof drawn)[number], cell: number): number => {
-		const value = dataView(vsdChunkData(bytes, row)).getFloat64(cell * 9 + 1, true);
-		const address = { section: VSD_FIRST_GEOMETRY_SECTION, row: ids.indexOf(row.id), cell };
-		if (source !== sheet && !scaled && value && !source.formula(address)) return NaN;
-		return Math.round((value / (cell % 2 ? height : width)) * 1e6) / 1e6 + 0;
-	};
-	const [first] = drawn;
-	if (drawn.length === 1 && first!.type === ELLIPSE) {
-		const at = [0, 1, 2, 3, 4, 5].map((cell) => share(first!, cell));
-		const [x, y, ax, ay, bx, by] = at as [number, number, number, number, number, number];
-		const half = (value: number): boolean => Math.abs(value) === 0.5;
-		const level = half(ax - x) && ay === y && bx === x && half(by - y);
-		return x === 0.5 && y === 0.5 && level ? { kind: 'ellipse' } : undefined;
-	}
-	if (drawn.length < 4 || drawn.some((row, i) => row.type !== (i ? LINE_TO : MOVE_TO))) return undefined;
-	const corners = drawn.map((row): [number, number] => [share(row, 0), share(row, 1)]);
-	const last = corners.pop()!;
-	if (corners[0]![0] !== last[0] || corners[0]![1] !== last[1]) return undefined;
-	// The outline has to fill the box and turn one way only.
-	for (const axis of [0, 1] as const) {
-		const values = corners.map((corner) => corner[axis]);
-		if (Math.min(...values) !== 0 || Math.max(...values) !== 1) return undefined;
-	}
-	const turns = corners.map(([x, y], i) => {
-		const [nextX, nextY] = corners[(i + 1) % corners.length]!;
-		const [afterX, afterY] = corners[(i + 2) % corners.length]!;
-		return (nextX - x) * (afterY - nextY) - (nextY - y) * (afterX - nextX);
-	});
-	if (!turns.every((turn) => turn > 1e-9) && !turns.every((turn) => turn < -1e-9)) return undefined;
-	const isBox = corners.length === 4 && corners.every(([x, y]) => (x === 0 || x === 1) && (y === 0 || y === 1));
-	return isBox ? { kind: 'box' } : { kind: 'polygon', corners };
-}
-
 /** What an end of a connector is glued to, as its router sees it. */
 function targetOf(
 	sheets: VsdPageSheets,
@@ -343,32 +281,42 @@ function targetOf(
 		const point = toPage(sheet.read({ ...at, cell: 0 }), sheet.read({ ...at, cell: 1 }));
 		return { box: boxAround([point]), outline: { corners: [] }, upright: true, group, exact: false };
 	}
-	const outline = outlineOf(sheet);
+	const outline = readVsdOutline(sheet);
 	const [first, second] = corners as [VsdRoutePoint, VsdRoutePoint];
 	const turned = Math.abs(first.x - second.x) > EPSILON && Math.abs(first.y - second.y) > EPSILON;
-	const exact = !!outline && width > 0 && height > 0 && !(group && turned);
-	const kind = outline?.kind ?? 'box';
-	if (kind === 'ellipse') {
-		const centre = corner(0.5, 0.5);
-		const axis = (x: number, y: number): VsdRoutePoint => {
-			const end = corner(x, y);
-			return { x: end.x - centre.x, y: end.y - centre.y };
-		};
-		return { box, outline: { centre, axes: [axis(1, 0.5), axis(0.5, 1)] }, upright: false, group, exact };
+	const exact = !!outline && width > 0 && height > 0;
+	if (outline?.kind === 'pinned') {
+		// Points that a turned shape carries along do not lie in the middle of the box around it.
+		return { box, outline: { corners }, upright: !turned, group, pinned: true, exact: exact && !turned };
+	}
+	const centre = corner(0, 0);
+	/** A step in shares of the size, as a step on the page. */
+	const step = ({ x, y }: VsdRoutePoint): VsdRoutePoint => {
+		const end = corner(x, y);
+		return { x: end.x - centre.x, y: end.y - centre.y };
+	};
+	if (outline?.kind === 'ellipse') {
+		const axes = [step({ x: 0.5, y: 0 }), step({ x: 0, y: 0.5 })] as const;
+		return { box, outline: { centre: corner(0.5, 0.5), axes }, upright: false, group, exact };
 	}
 	if (outline?.kind === 'polygon') {
 		const shape = outline.corners.map(([x, y]) => corner(x, y));
-		return { box, outline: { corners: shape }, upright: false, group, exact };
+		const arcs = outline.arcs.map(
+			(arc) => arc && { ...arc, centre: corner(arc.centre.x, arc.centre.y), u: step(arc.u), v: step(arc.v) },
+		);
+		return { box, outline: { corners: shape, arcs }, upright: false, group, exact };
 	}
 	return { box, outline: { corners }, upright: !turned, group, exact };
 }
 
-/** Spacing cells of the page with the values for which the routes were compared. */
-const PAGE_SPACING: readonly (readonly [string, number])[] = [
-	['LineToNodeX', 0.125], ['LineToNodeY', 0.125],
-	['BlockSizeX', 0.25], ['BlockSizeY', 0.25],
-	['AvenueSizeX', 0.375], ['AvenueSizeY', 0.375],
-];
+/** Room that the page wants around shapes and lines. The scale of the page does not change it. */
+function spacingOf(sheets: VsdPageSheets): VsdRouteSpacing {
+	const pair = (name: string): VsdRoutePoint => ({
+		x: numberCell(sheets, 0, `${name}X`),
+		y: numberCell(sheets, 0, `${name}Y`),
+	});
+	return { lineToNode: pair('LineToNode'), blockSize: pair('BlockSize'), avenueSize: pair('AvenueSize') };
+}
 
 function numberCell(sheets: VsdPageSheets, shapeId: number, name: string): number {
 	return Number(readVsdNamedCell(sheets, shapeId, name).value);
@@ -423,11 +371,8 @@ export function planVsdRoute(
 		const [xs, ys] = [corners.map(({ x }) => x), corners.map(({ y }) => y)];
 		return [{ left: Math.min(...xs), right: Math.max(...xs), bottom: Math.min(...ys), top: Math.max(...ys) }];
 	});
-	const route = vsdRoute(from, to, style, obstacles);
-	const usual =
-		(sheets.page.scale ?? 1) === 1 &&
-		PAGE_SPACING.every(([name, value]) => Math.abs(numberCell(sheets, 0, name) - value) < EPSILON);
-	if (route?.known && usual) return { path: route.path };
+	const route = vsdRoute(from, to, style, obstacles, spacingOf(sheets));
+	if (route?.known) return { path: route.path };
 	const reason: Reason = route?.obstructed ? 'obstructed-connector' : 'glued-connector';
 	return { path: (route ?? vsdSimpleRoute(from, to)).path, reason };
 }
