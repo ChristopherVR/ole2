@@ -111,6 +111,14 @@ describe('grouped and calculated pivot fields of Excel', () => {
 });
 
 describe('new pivot groups', () => {
+	it('make a file usable again that Excel saved and cannot open', () => {
+		const document = load('unopenable');
+		const before = grid(document, 1);
+		expect(before.slice(3)).toEqual([['Months (Day)', 'Total'], ['Jan', 1], ['Feb', 2], ['Mar', 3], ['Apr', 4], ['Jun', 5], ['Jul', 6], ['Grand Total', 21]]);
+		document.sheets[1]!.refreshPivotTable('Table');
+		expect(grid(document, 1)).toEqual(before);
+		reopen(document);
+	});
 	it('take captions from the regional settings and keep those of the file', () => {
 		const document = create({
 			fields: { Day: { group: { periods: ['years', 'months'] } } },
