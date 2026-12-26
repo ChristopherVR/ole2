@@ -85,9 +85,29 @@ export function vsdSheetPath(
 	return VsdPath.from(rows, { width: size(2), height: size(3) });
 }
 
-/** Box that Visio puts around a sheet: its width and height while it is not turned, and its outline
- * otherwise. Undefined for a turned group, whose members would count. */
-export function vsdSheetBounds(sheet: VsdSheet, calculate: (formula: Uint8Array) => number): VsdBounds | undefined {
+type Calculate = (formula: Uint8Array) => number;
+/** Reach of a sheet's outlines in a direction of its own coordinates. */
+type Reach = (a: number, b: number) => readonly [number, number];
+
+const MAX_DEPTH = 64;
+
+/** Outlines of a sheet itself; undefined when one cannot be calculated. */
+function ownReaches(sheet: VsdSheet, calculate: Calculate): Reach[] | undefined {
+	const count = (sheet.geometryLists().length ? sheet : (sheet.master ?? sheet)).geometryLists().length;
+	const paths = Array.from({ length: count }, (_, i) =>
+		vsdSheetPath(sheet, VSD_FIRST_GEOMETRY_SECTION + i, calculate));
+	if (paths.some((path) => !path || path.endless)) return undefined;
+	return paths.map((path) => (a, b) => path!.range(a, b));
+}
+
+/** What the outlines need from around a sheet. */
+export interface VsdBoundsSource {
+	readonly calculate: (sheet: VsdSheet) => Calculate;
+	readonly members: (sheet: VsdSheet) => readonly VsdSheet[];
+}
+
+/** Where a sheet lies in its owner. */
+function placeOf(sheet: VsdSheet) {
 	const at = (cell: number): number =>
 		sheet.read({ section: VSD_OBJECT_SECTION, row: VSD_ROW_TRANSFORM, cell });
 	const [pinX, pinY, width, height, localX, localY, angle] = [0, 1, 2, 3, 4, 5, 6].map(at) as [
@@ -95,32 +115,50 @@ export function vsdSheetBounds(sheet: VsdSheet, calculate: (formula: Uint8Array)
 	];
 	const [flipX, flipY] = [at(7) ? -1 : 1, at(8) ? -1 : 1];
 	const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-	const around = (range: (a: number, b: number) => readonly [number, number]): VsdBounds => {
-		const side = (a: number, b: number, pin: number): readonly [number, number] => {
-			const [low, high] = range(a, b);
-			const shift = pin - localX * a - localY * b;
-			return [low + shift, high + shift];
-		};
-		const [left, right] = side(cos * flipX, -sin * flipY, pinX);
-		const [bottom, top] = side(sin * flipX, cos * flipY, pinY);
+	/** Reach in a direction of the owner, for one that is known in directions of the sheet. */
+	const turn = (reach: Reach, x: number, y: number): readonly [number, number] => {
+		const [a, b] = [(cos * x + sin * y) * flipX, (cos * y - sin * x) * flipY];
+		const [low, high] = reach(a, b);
+		const shift = pinX * x + pinY * y - localX * a - localY * b;
+		return [low + shift, high + shift];
+	};
+	return { pinX, pinY, width, height, cos, sin, turn };
+}
+
+/** Outlines of a sheet and of everything in it. */
+function reaches(sheet: VsdSheet, source: VsdBoundsSource, depth = 0): Reach[] | undefined {
+	if (depth > MAX_DEPTH) return undefined;
+	const own = ownReaches(sheet, source.calculate(sheet));
+	if (!own) return undefined;
+	const all = [...own];
+	for (const member of source.members(sheet)) {
+		const inside = reaches(member, source, depth + 1);
+		// Members without an outline count in a way that is not known.
+		if (!inside?.length) return undefined;
+		const { turn } = placeOf(member);
+		all.push(...inside.map((reach): Reach => (x, y) => turn(reach, x, y)));
+	}
+	return all;
+}
+
+/** Box that Visio puts around a sheet: its width and height while its sides are upright, and its outline
+ * otherwise, with those of a group's members. */
+export function vsdSheetBounds(sheet: VsdSheet, source: VsdBoundsSource): VsdBounds | undefined {
+	const { pinX, pinY, width, height, cos, sin, turn } = placeOf(sheet);
+	const around = (reach: Reach): VsdBounds => {
+		const [left, right] = turn(reach, 1, 0);
+		const [bottom, top] = turn(reach, 0, 1);
 		return { left, right, bottom, top, pinX, pinY };
 	};
 	const box = around((a, b) => [
 		Math.min(0, a * width) + Math.min(0, b * height),
 		Math.max(0, a * width) + Math.max(0, b * height),
 	]);
-	if (Math.abs(sin) < 1e-12 && cos > 0) return box;
-	if (sheet.shape.kind === 'group') return undefined;
-	const count = (sheet.geometryLists().length ? sheet : (sheet.master ?? sheet)).geometryLists().length;
-	const paths = Array.from({ length: count }, (_, i) =>
-		vsdSheetPath(sheet, VSD_FIRST_GEOMETRY_SECTION + i, calculate));
-	if (!paths.length || paths.some((path) => !path || path.endless)) return undefined;
-	const outline = around((a, b) => {
-		const ranges = paths.map((path) => path!.range(a, b));
+	if (Math.abs(sin) < 1e-12 || Math.abs(cos) < 1e-12) return box;
+	const all = reaches(sheet, source);
+	if (!all?.length) return undefined;
+	return around((a, b) => {
+		const ranges = all.map((reach) => reach(a, b));
 		return [Math.min(...ranges.map(([low]) => low)), Math.max(...ranges.map(([, high]) => high))];
 	});
-	// Quarter turns were not measured for outlines that do not fill the shape.
-	const quarter = Math.abs(sin) < 1e-12 || Math.abs(cos) < 1e-12;
-	const same = (['left', 'right', 'bottom', 'top'] as const).every((key) => Math.abs(box[key] - outline[key]) < 1e-6);
-	return quarter && !same ? undefined : outline;
 }

@@ -54,7 +54,7 @@ export type { VsdGeometryFlags, VsdNewGeometryRow } from './vsd-geometry-edit.js
 export type { VsdFont, VsdStyle, VsdStyleIds } from './vsd-styles.js';
 export type { VsdConnection } from './vsd-connections.js';
 export type { VsdComment, VsdCommentChanges, VsdNewComment } from './vsd-comments.js';
-export type { VsdNewContainer } from './vsd-containers.js';
+export type { VsdContainerResize, VsdNewContainer } from './vsd-containers.js';
 export type { VsdFormulaLocale, VsdFormulaSettings, VsdTextMeasure, VsdTextMeasureRequest } from './vsd-formula-settings.js';
 export type { VsdConnectorRouting, VsdSimpleRoute } from './vsd-routing.js';
 export type { VsdActionChanges, VsdActionRow, VsdConnectionPoint, VsdHyperlinkChanges, VsdHyperlinkRow, VsdPropertyChanges, VsdPropertyRow, VsdRowValue, VsdUserChanges, VsdUserRow } from './vsd-rows.js';

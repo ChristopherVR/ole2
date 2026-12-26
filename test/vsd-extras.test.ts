@@ -186,4 +186,53 @@ describe('VSD containers', () => {
 		expect([...saved.shape(box.id).containerMembers].sort()).toEqual([1, 2]);
 		expectRefusal(doc, () => page.addContainer([]), 'invalid-container');
 	});
+
+	it('fits and grows containers as Visio 16 did', () => {
+		const doc = new VsdDocument(
+			new Uint8Array(readFileSync(new URL('./fixtures/vsd/native-containers.vsd', import.meta.url))),
+		);
+		const cells = ['PinX', 'PinY', 'Width', 'Height'];
+		expect(doc.pages).toHaveLength(16);
+		for (const page of doc.pages) {
+			const box = page.shapes.find(({ isContainer }) => isContainer)!;
+			const extra = page.shapes.find(({ name }) => name === 'Extra')!;
+			const old = ['Width', 'Height', 'PinX', 'PinY'].map((name) => [name, box.cell(name).value as number] as const);
+			const check = (result: string): void => {
+				for (const cell of cells) {
+					expect(box.cell(cell).value, `${page.name} ${result} ${cell}`).toBeCloseTo(
+						page.cell(`User.${result}${cell}`).value as number, 6);
+				}
+				for (const [name, value] of old) box.setFormula(name, `${value} in`);
+			};
+			box.fitContainer();
+			check('Fit');
+			box.addContainerMember(extra.id, { resize: 'expand' });
+			check('Grown');
+			box.removeContainerMember(extra.id);
+			box.addContainerMember(extra.id, { resize: 'setting' });
+			for (const [name, value] of old) expect(box.cell(name).value).toBeCloseTo(value, 9);
+		}
+	});
+
+	it('draws a container with a heading and moves it with its members', () => {
+		const doc = open();
+		const page = doc.page(REFERENCES);
+		const box = page.addContainer([1, 2], { margin: 0.25, heading: 'Team', resize: 'fit' });
+		const heading = page.shapes.find(({ parentId }) => parentId === box.id)!;
+		expect(heading.text).toBe('Team\n');
+		const size = (): number[] => ['PinX', 'PinY', 'Width', 'Height'].map((cell) => box.cell(cell).value as number);
+		const before = size();
+		// The heading already has its room.
+		box.fitContainer();
+		size().forEach((value, i) => expect(value).toBeCloseTo(before[i]!, 9));
+		const pins = [1, 2].map((id) => page.shape(id).cell('PinX').value as number);
+		box.moveContainer(0.5, -0.25);
+		expect(size()[0]).toBeCloseTo(before[0]! + 0.5, 9);
+		expect(size()[1]).toBeCloseTo(before[1]! - 0.25, 9);
+		[1, 2].forEach((id, i) => expect(page.shape(id).cell('PinX').value).toBeCloseTo(pins[i]! + 0.5, 9));
+		const added = page.addShape({ kind: 'rectangle', pinX: 9, pinY: 9, width: 1, height: 1 });
+		box.addContainerMember(added.id, { resize: 'setting' });
+		expect((box.cell('PinX').value as number) + (box.cell('Width').value as number) / 2).toBeCloseTo(9.75, 9);
+		expectRefusal(doc, () => page.addContainer([1], { heading: 'x', headingHeight: 0 }), 'invalid-container');
+	});
 });

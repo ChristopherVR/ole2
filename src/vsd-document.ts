@@ -1,7 +1,7 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
 import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
-import { addVsdContainer, editVsdMember, isVsdContainer, readVsdContainers, readVsdMembers, type VsdNewContainer } from './vsd-containers.js';
+import { addVsdContainer, editVsdMember, isVsdContainer, moveVsdContainer, readVsdContainers, readVsdMembers, resizeVsdContainer, type VsdNewContainer } from './vsd-containers.js';
 import { withVsdFormulaSettings, type VsdFormulaSettings } from './vsd-formula-settings.js';
 import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
@@ -176,7 +176,15 @@ export class VsdShape {
  /** Ids of the containers that this shape is in. */
  get containers(): readonly number[] { this.#since(11); return readVsdContainers(this.#source().sheet); }
  #requireContainer(): void { if (!this.isContainer) throw new UnsupportedOle2EditError('not-a-container'); }
- addContainerMember(shapeId: number): void { this.#requireContainer(); this.#edit(bytes => editVsdMember(bytes, this.#pageId, this.id, shapeId, true), 'invalid-container'); }
+ /** Put a shape into this container. The frame keeps its size unless `resize` is given: `'setting'` follows what
+  * the container is set to do, and `'expand'` makes room for the shape in any case. */
+ addContainerMember(shapeId: number, options: { readonly resize?: 'setting' | 'expand' } = {}): void { this.#requireContainer(); this.#edit(bytes => editVsdMember(bytes, this.#pageId, this.id, shapeId, true, options.resize), 'invalid-container'); }
+ /** Give this container the size that its members need, as Visio's "Fit to Contents". */
+ fitContainer(): void { this.#requireContainer(); this.#edit(bytes => resizeVsdContainer(bytes, this.#pageId, this.id, false), 'invalid-container'); }
+ /** Make this container larger where members, or only those named, need more room. */
+ expandContainer(shapeIds?: readonly number[]): void { this.#requireContainer(); this.#edit(bytes => resizeVsdContainer(bytes, this.#pageId, this.id, true, shapeIds), 'invalid-container'); }
+ /** Move this container with everything in it, as when someone drags it in Visio. */
+ moveContainer(x: number, y: number): void { this.#requireContainer(); this.#edit(bytes => moveVsdContainer(bytes, this.#pageId, this.id, x, y), 'invalid-container'); }
  removeContainerMember(shapeId: number): void { this.#requireContainer(); this.#edit(bytes => editVsdMember(bytes, this.#pageId, this.id, shapeId, false), 'invalid-container'); }
  /** Put this shape at a position among the shapes of its page or group; 0 is at the back. */
  reorder(index: number): void { this.#edit(bytes => reorderVsdShape(bytes, this.#pageId, this.id, index), 'invalid-shape-index'); }

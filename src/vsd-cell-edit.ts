@@ -52,6 +52,7 @@ import {
 	type VsdFormulaValue,
 } from './vsd-formula-value.js';
 import { vsdFormulaSettings } from './vsd-formula-settings.js';
+import type { VsdBounds } from './vsd-formula-eval.js';
 import { VSD_MOVED, VSD_PATH_CELL, vsdSheetBounds, vsdSheetPath } from './vsd-sheet-path.js';
 import { readVsdStyles } from './vsd-styles.js';
 import { VsdError, type VsdDrawingData } from './vsd-reader.js';
@@ -325,6 +326,18 @@ function facts(sheets: VsdPageSheets, sheet: VsdSheet): VsdSheetFacts {
 	};
 }
 
+/** Box around a sheet in the coordinates of its owner. */
+export function vsdBoundsIn(sheets: VsdPageSheets, sheet: VsdSheet, depth = 0): VsdBounds | undefined {
+	return vsdSheetBounds(sheet, {
+		calculate: (source) => (formula) =>
+			numberOf(evaluate(sheets, source, parseVsdFormula(formula), depth + 1)).value,
+		members: ({ shape }) =>
+			shape.kind === 'group'
+				? sheets.shapes.filter((item) => item.parentId === shape.id).map(({ id }) => sheets.get(id))
+				: [],
+	});
+}
+
 /** What the evaluator can see from one sheet. */
 export function vsdFormulaContext(
 	sheets: VsdPageSheets,
@@ -393,9 +406,7 @@ export function vsdFormulaContext(
 			}
 			return evaluate(sheets, source, node, depth + 1);
 		},
-		bounds: () =>
-			vsdSheetBounds(sheet, (formula) =>
-				numberOf(evaluate(sheets, sheet, parseVsdFormula(formula), depth + 1)).value),
+		bounds: () => vsdBoundsIn(sheets, sheet, depth),
 		color: (index) => sheets.colorAt(index),
 		toParent: (x, y) => toParent(sheet, x, y),
 		toPage: (reference, x, y) => {
