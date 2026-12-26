@@ -222,17 +222,20 @@ export function writeContent(src: EditSource, f: DocField, content: FieldContent
 	if (!closed) bracket('\u0014', 0xff);
 	const own = block.paragraphs[0]!, opening = own.expanded ?? own;
 	const paragraphs: EditParagraph[] = [];
+	// New paragraphs in a cell belong to its table too.
+	const member = filterPrls(opening.grpprl, (op) => op === 0x2416 || op === 0x6649);
+	const placed = (grpprl: Uint8Array) => (member.length ? concatBytes([grpprl, member]) : grpprl);
 	// A table cannot begin in the middle of a paragraph.
 	if (content.paragraphs[0] && isTableText(content.paragraphs[0].grpprl)) {
 		append(added, '\r', NO_FORMAT);
-		paragraphs.push({ length: from + added.text.length, istd: opening.istd, grpprl: opening.grpprl });
+		paragraphs.push({ length: from + added.text.length, istd: opening.istd, grpprl: inCell(opening.grpprl) });
 	}
 	for (const p of content.paragraphs) {
 		const before = added.text.length;
 		appendRich(added, p);
 		const lead = paragraphs.length ? 0 : from + before;
 		const ownText = !paragraphs.length && f.cpBegin > first.cpStart;
-		paragraphs.push({ length: lead + p.text.length, istd: ownText ? opening.istd : p.istd, grpprl: ownText ? opening.grpprl : p.grpprl });
+		paragraphs.push({ length: lead + p.text.length, istd: ownText ? opening.istd : p.istd, grpprl: ownText ? inCell(opening.grpprl) : placed(p.grpprl) });
 	}
 	const beforeTail = added.text.length;
 	appendRich(added, content.tail);
@@ -249,6 +252,8 @@ export function writeContent(src: EditSource, f: DocField, content: FieldContent
 	return pictures ? { ...outcome, items: { ...outcome.items, pictures } } : outcome;
 }
 
+/** Formatting for a paragraph of a cell that does not end it. */
+const inCell = (grpprl: Uint8Array) => filterPrls(grpprl, (op) => op !== 0x244b && op !== 0x244c);
 const isTableText = (grpprl: Uint8Array) => filterPrls(grpprl, (op) => op === 0x2416).at(-1) === 1;
 
 /** The field stands in a table cell. */

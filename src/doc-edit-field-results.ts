@@ -10,7 +10,7 @@
 import { defaultNumber, datePicture, FieldValueError, generalFormat, numberPicture, skip } from './doc-field-format.js';
 import { evaluateFormula, textValue } from './doc-field-formula.js';
 import type { FormulaScope } from './doc-field-formula.js';
-import { mainPosition, pageText } from './doc-edit-field-entries.js';
+import { documentPlace, mainPosition, pageText } from './doc-edit-field-entries.js';
 import type { DocFieldLayout } from './doc-edit-field-entries.js';
 import { buildStructures, countDocument } from './doc-edit-field-structures.js';
 import { insertField } from './doc-edit-fields.js';
@@ -324,24 +324,11 @@ export class Updater {
 		return pageText(this.#src, layout, cp, place ?? -1) ?? skip('no-page-number');
 	}
 
-	/** Position in the main text that a field belongs to: headers count for the first character of their section. */
-	#place(f: DocField): number | undefined {
-		const { ctx, structure } = this.#src;
-		if (f.story === 'headers') {
-			const at = f.cpBegin - ctx.extents.headers.start;
-			const own = structure.headersFooters.find((h) => at >= h.range.start && at < h.range.end);
-			return own && structure.sections[own.section]?.start;
-		}
-		if (f.story !== 'footnotes' && f.story !== 'endnotes' && f.story !== 'comments') return mainPosition(this.#src, f.cpBegin);
-		const at = f.cpBegin - ctx.extents[f.story].start;
-		return structure[f.story].find((n) => at >= n.range.start && at < n.range.end)?.refCp;
-	}
-
 	#pageReference(f: DocField, p: ParsedField): Value {
 		const b = this.#bookmark(p.args[0]?.text ?? skip('bad-instruction')) ?? skip('missing-bookmark');
 		const page = this.#page(b.cpStart, mainPosition(this.#src, b.cpStart));
 		if (!p.switches.has('p')) return page;
-		const own = this.#page(f.cpBegin, this.#place(f));
+		const own = this.#page(f.cpBegin, documentPlace(this.#src, f.cpBegin));
 		return { text: own.text === page.text ? (b.cpStart < f.cpBegin ? 'above' : 'below') : `on page ${page.text}` };
 	}
 
@@ -462,14 +449,14 @@ export class Updater {
 				const count = countDocument(this.#src)[name === 'NUMWORDS' ? 'words' : 'characters'];
 				return { text: String(count), number: count };
 			}
-			case 'PAGE': return this.#page(f.cpBegin, this.#place(f));
+			case 'PAGE': return this.#page(f.cpBegin, documentPlace(this.#src, f.cpBegin));
 			case 'PAGEREF': return this.#pageReference(f, p);
 			case 'NUMPAGES': {
 				const count = this.#options.layout ? this.#options.layout.pageCount ?? skip('no-page-number') : skip('no-layout');
 				return Number.isSafeInteger(count) && count > 0 ? { text: String(count), number: count } : skip('invalid-page-number');
 			}
 			case 'SECTION': case 'SECTIONPAGES': {
-				const place = this.#place(f), index = place === undefined ? -1 : this.#src.structure.sections.findIndex((s) => place >= s.start && place < s.end);
+				const place = documentPlace(this.#src, f.cpBegin), index = place === undefined ? -1 : this.#src.structure.sections.findIndex((s) => place >= s.start && place < s.end);
 				// A header shows the section of the page it is on, which is not always the one it is stored with.
 				if (index < 0 || (f.story === 'headers' && this.#src.structure.sections.length > 1)) return skip('depends-on-the-page');
 				const { layout } = this.#options;

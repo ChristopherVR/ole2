@@ -10,6 +10,8 @@ import { styleParagraphProps } from './doc-edit-ops.js';
 import { concatBytes, filterPrls, prl } from './doc-edit-prl.js';
 import type { EditSource } from './doc-edit-source.js';
 import { skip } from './doc-field-format.js';
+import { fontWidth } from './doc-font-widths.js';
+import { chapterText, listPlaces } from './doc-list-numbers.js';
 import { levelNumber } from './doc-number-formats.js';
 import type { DocField } from './doc-objects-types.js';
 import type { DocSection } from './doc-sections.js';
@@ -32,20 +34,27 @@ export interface DocFieldLayout {
 	/**
 	 * The number of the page a character is on, counted as the page shows it: a section can start again from
 	 * another number. The format of the section, such as Roman, is added. Give a string to show it as it is,
-	 * and `undefined` when the page is not known; the field then keeps its result.
+	 * and `undefined` when the page is not known; the field then keeps its result. An index also asks for the
+	 * pages of text in footnotes and endnotes; footnotes and text boxes without one count for the page of
+	 * their mark or anchor.
 	 */
 	pageNumber(cp: number): number | string | undefined;
 	/** Number of pages of the document, for NUMPAGES. */
 	readonly pageCount?: number;
 	/** Number of pages of a section, for SECTIONPAGES. */
 	sectionPageCount?(section: number): number | undefined;
-	/** Width of a text in twips. It places the tab stop after a number; an estimate is used without it. */
+	/**
+	 * Width of a text in twips. It places the tab stop after a number; the widths of 29 usual fonts are known
+	 * without it, and those of others are estimated.
+	 */
 	measureText?(text: string, font: DocMeasuredFont): number;
 }
 
-const FORMAT = 0x300e, CHAPTER = 0x3001;
+const FORMAT = 0x300e, CHAPTER = 0x3001, SEPARATOR = 0x3000;
+/** Between the number of a chapter and that of a page ([MS-OSHARED] CNS). */
+const SEPARATORS = ['-', '.', ':', '\u2014', '\u2013'];
 
-/** Text of the number a page shows, in the format of its section. */
+/** Text of the number a page shows, in the format of its section. `at` is the place in the main text it belongs to. */
 export function pageText(src: EditSource, layout: DocFieldLayout, cp: number, at: number): { text: string; number?: number } | undefined {
 	const page = layout.pageNumber(cp);
 	if (page === undefined) return undefined;
@@ -53,8 +62,36 @@ export function pageText(src: EditSource, layout: DocFieldLayout, cp: number, at
 	if (!Number.isSafeInteger(page) || page < 0) return skip('invalid-page-number');
 	const section = sectionAt(src, at);
 	const value = (op: number) => (section && findSprm(section.sprms, op)?.operand[0]) ?? 0;
-	if (value(CHAPTER)) return skip('chapter-page-number');
-	return { text: levelNumber(page, value(FORMAT)) ?? skip('unsupported-number-format'), number: page };
+	const text = levelNumber(page, value(FORMAT)) ?? skip('unsupported-number-format');
+	const chapter = value(CHAPTER) ? chapterNumber(src, value(CHAPTER), at) : undefined;
+	return { text: chapter === undefined ? text : `${chapter}${SEPARATORS[value(SEPARATOR)] ?? '-'}${text}`, number: page };
+}
+
+/** The page of an entry. Footnotes and boxes stand on the page of their mark or anchor when the layout does not say otherwise. */
+export function entryPage(src: EditSource, layout: DocFieldLayout, cp: number, at: number): ReturnType<typeof pageText> {
+	const story = src.ctx.storyOf(cp);
+	return pageText(src, layout, cp, at) ?? (story === 'footnotes' || story === 'textboxes' ? pageText(src, layout, at, at) : undefined);
+}
+
+const chapters = new WeakMap<EditSource, Map<number, { cp: number; text: string }[]>>();
+
+/** Number of the chapter at a place: that of the last heading of a level before it, or else of the first one. */
+function chapterNumber(src: EditSource, level: number, at: number): string | undefined {
+	let known = chapters.get(src);
+	if (!known) chapters.set(src, (known = new Map()));
+	let headings = known.get(level);
+	if (!headings) {
+		const places = listPlaces(src.formatting);
+		headings = src.paragraphs.flatMap((p) => {
+			if (src.ctx.storyOf(p.cpStart) !== 'main' || src.formatting.styles[p.style]?.sti !== level) return [];
+			const place = places.get(p.cpStart);
+			if (!place || place.isBullet) return [];
+			const text = chapterText(place) ?? skip('unsupported-number-format');
+			return text ? [{ cp: p.cpStart, text }] : [];
+		});
+		known.set(level, headings);
+	}
+	return (headings.filter((h) => h.cp <= at).at(-1) ?? headings[0])?.text;
 }
 
 /** Section of a position in the main text. */
@@ -68,6 +105,25 @@ export function mainPosition(src: EditSource, cp: number): number | undefined {
 	if (story !== 'textboxes') return undefined;
 	const { start } = src.ctx.extents.textboxes;
 	return src.structure.textboxes.find((b) => b.story === 'textboxes' && cp >= start + b.range.start && cp < start + b.range.end)?.anchorCp;
+}
+
+/** Place in the main text that any text belongs to: notes and boxes count for their marks, headers for the start of their section. */
+export function documentPlace(src: EditSource, cp: number): number | undefined {
+	const { ctx, structure } = src, story = ctx.storyOf(cp);
+	if (story === 'main' || story === 'textboxes') return mainPosition(src, cp);
+	if (story === 'headers') {
+		const at = cp - ctx.extents.headers.start;
+		const own = structure.headersFooters.find((h) => at >= h.range.start && at < h.range.end);
+		return own && structure.sections[own.section]?.start;
+	}
+	if (story === 'headerTextboxes') {
+		const { start } = ctx.extents.headerTextboxes;
+		const anchor = structure.textboxes.find((b) => b.story === story && cp >= start + b.range.start && cp < start + b.range.end)?.anchorCp;
+		return anchor === undefined ? undefined : documentPlace(src, anchor);
+	}
+	if (story !== 'footnotes' && story !== 'endnotes' && story !== 'comments') return undefined;
+	const at = cp - ctx.extents[story].start;
+	return structure[story].find((n) => at >= n.range.start && at < n.range.end)?.refCp;
 }
 
 /** Entries come from the main text and its text boxes. */
@@ -85,9 +141,9 @@ export function columnWidth(section: DocSection | undefined, columns?: number): 
 /** Word puts the right tab stop of entries this far from the edge of the text. */
 export const EDGE = 10;
 
-export function tabStops(stops: readonly { at: number; kind: 'left' | 'leader' }[]): Uint8Array {
+export function tabStops(stops: readonly { at: number; kind: 'left' | 'right' | 'leader' }[]): Uint8Array {
 	const n = stops.length;
-	return Uint8Array.from([0x0d, 0xc6, 2 + n * 3, 0, n, ...stops.flatMap((s) => [s.at & 255, s.at >>> 8]), ...stops.map((s) => (s.kind === 'leader' ? 0x0a : 0))]);
+	return Uint8Array.from([0x0d, 0xc6, 2 + n * 3, 0, n, ...stops.flatMap((s) => [s.at & 255, s.at >>> 8]), ...stops.map((s) => ({ leader: 0x0a, right: 2, left: 0 })[s.kind])]);
 }
 
 /** Tab stops of a style, which replace those of the entries. */
@@ -152,8 +208,10 @@ export function entryArgument(src: EditSource, f: Pick<DocField, 'cpBegin' | 'cp
 export const unescaped = <T extends { ch: string }>(characters: readonly T[]): T[] =>
 	characters.filter((c, i) => c.ch !== '\\' || (i > 0 && characters[i - 1]!.ch === '\\'));
 
-/** Rough widths in ems, for the tab stop after a number when the caller does not measure text. */
+/** Width of a text in twips, for the tab stop after a number when the caller does not measure text; rough for a font that is not known. */
 export function estimatedWidth(text: string, font: DocMeasuredFont): number {
+	const known = font.fontName && fontWidth(text, font.fontName, font.bold, font.italic);
+	if (known !== undefined && known !== '') return known * font.sizePt * 20;
 	const fixed = /courier|mono|consol/iu.test(font.fontName ?? '');
 	let ems = 0;
 	for (const c of text) {

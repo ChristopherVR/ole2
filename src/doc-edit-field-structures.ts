@@ -9,7 +9,6 @@
 import { placeBookmarks } from './doc-edit-bookmarks.js';
 import { append, copyContent, heldInResult, inTable, NO_FORMAT, richText, showsContent, visibleCharacters, writeContent } from './doc-edit-field-content.js';
 import type { FieldContent } from './doc-edit-field-content.js';
-import { inEntryStory } from './doc-edit-field-entries.js';
 import { store } from './doc-edit-field-results.js';
 import type { DocFieldUpdate, DocIncludedPicture, DocUpdateFieldOptions, Updater } from './doc-edit-field-results.js';
 import { indexContent } from './doc-edit-index.js';
@@ -237,7 +236,6 @@ function buildOne(src: EditSource, updater: Updater, field: DocField, picture: P
 			return name;
 		},
 	};
-	if (!inEntryStory(src, field.cpBegin) || src.ctx.storyOf(field.cpBegin) !== 'main') skip('outside-main-text');
 	if (p.name === 'TOC') return finish(tocContent(source, field, p), { table: true });
 	const { content, columns } = indexContent(source, field, p, languageCode(context.options.locale ?? 'en-US') ?? 0);
 	return finish(content, { columns, table: true });

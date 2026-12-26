@@ -7,9 +7,8 @@
  */
 import { append, isDeleted, appendField, appendRich, NO_FORMAT, richText, visibleCharacters } from './doc-edit-field-content.js';
 import type { FieldContent, RichText, VisibleCharacter } from './doc-edit-field-content.js';
-import { columnWidth, EDGE, entryArgument, entryText, estimatedWidth, hasTabs, inEntryStory, mainPosition, message, pageText, sectionAt, tabStops, unescaped } from './doc-edit-field-entries.js';
+import { columnWidth, documentPlace, EDGE, entryArgument, entryText, estimatedWidth, hasTabs, inEntryStory, mainPosition, message, entryPage, sectionAt, tabStops, unescaped } from './doc-edit-field-entries.js';
 import type { DocFieldLayout } from './doc-edit-field-entries.js';
-import { inTable } from './doc-edit-field-content.js';
 import { styleParagraphProps } from './doc-edit-ops.js';
 import { concatBytes, prl, prl16 } from './doc-edit-prl.js';
 import type { EditSource } from './doc-edit-source.js';
@@ -111,7 +110,9 @@ function collect(source: EntrySource, f: DocField, p: ParsedField): Entry[] {
 	const { src } = source;
 	const { switches } = p;
 	const limits = switches.has('b') ? src.bookmarks.find((b) => b.name.toLowerCase() === (switches.get('b') ?? '').toLowerCase()) ?? skip('missing-bookmark') : undefined;
-	const wanted = (cp: number) => !(cp >= f.cpBegin && cp <= f.cpEnd) && (!limits || (cp >= limits.cpStart && cp < limits.cpEnd));
+	// Headings inside other tables of contents and indexes do not count either.
+	const tables = [f, ...src.fields.filter((x) => /^\s*(?:TOC|INDEX|TOA)\b/iu.test(x.instruction))];
+	const wanted = (cp: number) => !tables.some((x) => cp >= x.cpBegin && cp <= x.cpEnd) && (!limits || (cp >= limits.cpStart && cp < limits.cpEnd));
 	const out: Entry[] = [];
 	const caption = (switches.get('c') ?? switches.get('a'))?.toLowerCase();
 	const names = switches.has('c') || switches.has('a');
@@ -168,8 +169,9 @@ export function tocContent(source: EntrySource, f: DocField, p: ParsedField): Fi
 	const { src, layout } = source;
 	const { switches } = p;
 	for (const key of switches.keys()) if (!KNOWN.has(key)) skip('unsupported-switch');
-	if (inTable(src, f.cpBegin)) skip('in-a-table');
-	const width = columnWidth(sectionAt(src, f.cpBegin));
+	const width = columnWidth(sectionAt(src, documentPlace(src, f.cpBegin) ?? skip('outside-main-text')));
+	// Headers have the page number at the right too, but no dots before it.
+	const last = f.story === 'headers' ? 'right' : 'leader';
 	const entries = collect(source, f, p);
 	const figures = switches.has('c') || switches.has('a');
 	if (!entries.length) return message(figures ? 'No table of figures entries found.' : 'No table of contents entries found.');
@@ -196,7 +198,7 @@ export function tocContent(source: EntrySource, f: DocField, p: ParsedField): Fi
 		const first = shown.text.indexOf('\t');
 		const inner = text.length > 0 && (e.number?.tab || text.some((c) => c.ch === '\t'));
 		const stops = hasTabs(src, istd) ? NO_FORMAT : tabStops([
-			...(inner && !switches.has('w') ? [{ at: innerTab(source, istd, shown.text.slice(0, first), width), kind: 'left' as const }] : []), { at: width - EDGE, kind: 'leader' },
+			...(inner && !switches.has('w') ? innerTab(source, istd, shown.text.slice(0, first), width).map((at) => ({ at, kind: 'left' as const })) : []), { at: width - EDGE, kind: last },
 		]);
 		return { ...line, istd, grpprl: stops };
 	});
@@ -205,7 +207,7 @@ export function tocContent(source: EntrySource, f: DocField, p: ParsedField): Fi
 	function appendPage(from: EntrySource, to: RichText, e: Entry, look: { quiet: Uint8Array; plain: Uint8Array; separator: string; sequence: string | undefined; divider: string }): void {
 		if (!layout) return skip('no-layout');
 		// The page is asked for where the entry stands, and shown in the format of that section.
-		const page = pageText(src, { pageNumber: (cp) => layout.pageNumber(from.origin(cp)) }, e.start, e.place) ?? skip('no-page-number');
+		const page = entryPage(src, { pageNumber: (cp) => layout.pageNumber(from.origin(cp)) }, e.start, e.place) ?? skip('no-page-number');
 		append(to, look.separator, look.quiet);
 		const name = from.bookmark(e.start, e.end);
 		if (look.sequence !== undefined) {
@@ -217,17 +219,27 @@ export function tocContent(source: EntrySource, f: DocField, p: ParsedField): Fi
 	}
 }
 
-/** Stop for the text after a number: the first whole em, and one more, behind it. */
-function innerTab(source: EntrySource, istd: number, text: string, width: number): number {
+/** Space Word leaves between a number and the text after it. */
+const GAP = 240;
+
+/**
+ * Stop for the text after a number: the left indent of the first table of contents style that lies behind the
+ * number and a gap, or else that place itself. None when the text goes on at the hanging indent of the style.
+ */
+function innerTab(source: EntrySource, istd: number, text: string, width: number): number[] {
 	const { src, layout } = source;
-	const style = styleProps(src, istd);
-	const font = { fontName: style.fontName, sizePt: style.sizePt, bold: style.bold, italic: style.italic };
-	const em = style.sizePt * 20;
-	const at = style.indent + (layout?.measureText?.(text, font) ?? estimatedWidth(text, font));
-	return Math.min(width - EDGE - 1, Math.round((Math.floor(at / em) + 2) * em));
+	const { left, first, ...font } = styleProps(src, istd);
+	const long = layout?.measureText?.(text, font) ?? estimatedWidth(text, font);
+	if (first < left && 2 * first + long <= left) return [];
+	const behind = first + long + GAP;
+	const indents = Array.from({ length: 9 }, (_, i) => {
+		const own = src.formatting.styles.find((s) => s?.sti === TOC_STYLE + i);
+		return own ? styleParagraphProps(src, own.istd).indentLeftTwips ?? 0 : i * GAP;
+	});
+	return [Math.min(width - EDGE - 1, Math.round(indents.find((x) => x > behind) ?? behind))];
 }
 
-function styleProps(src: EditSource, istd: number): { indent: number; sizePt: number; fontName: string | undefined; bold: boolean; italic: boolean } {
+function styleProps(src: EditSource, istd: number): { left: number; first: number; sizePt: number; fontName: string | undefined; bold: boolean; italic: boolean } {
 	let sizePt: number | undefined, fontId: number | undefined, bold: boolean | undefined, italic: boolean | undefined;
 	const seen = new Set<number>();
 	for (let at: number | undefined = istd; at !== undefined && !seen.has(at); at = src.formatting.styles[at]?.basedOn) {
@@ -239,5 +251,5 @@ function styleProps(src: EditSource, istd: number): { indent: number; sizePt: nu
 		italic ??= c?.italic;
 	}
 	const { indentLeftTwips = 0, firstLineTwips = 0 } = styleParagraphProps(src, istd);
-	return { indent: Math.max(0, indentLeftTwips + firstLineTwips), sizePt: sizePt ?? 10, fontName: fontId === undefined ? src.formatting.defaultFonts.ascii : src.formatting.fonts[fontId]?.name, bold: bold === true, italic: italic === true };
+	return { left: indentLeftTwips, first: Math.max(0, indentLeftTwips + firstLineTwips), sizePt: sizePt ?? 10, fontName: fontId === undefined ? src.formatting.defaultFonts.ascii : src.formatting.fonts[fontId]?.name, bold: bold === true, italic: italic === true };
 }
