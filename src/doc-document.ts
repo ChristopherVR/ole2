@@ -10,6 +10,7 @@ import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
 import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 import type { DocNewControlOptions } from './doc-edit-controls.js';
+import type { DocCompactOptions } from './doc-compact.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
@@ -451,7 +452,7 @@ export class DocDocument extends Ole2DocumentBase {
 	 * Rewrite the file with only what the document still uses. This drops the text, formatting, pictures and
 	 * objects that edits, by this library or by Word's fast saves, replaced or deleted.
 	 */
-	compact(): void { docHandles.compact(this.#editor); }
+	compact(options?: DocCompactOptions): void { docHandles.compact(this.#editor, options); }
 	/** Values the document keeps for macros and DOCVARIABLE fields. */
 	get variables(): readonly DocVariable[] { return docHandles.variables(this.#editor); }
 	/** Add or change a variable; `undefined` deletes it. */

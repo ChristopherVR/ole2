@@ -24,6 +24,7 @@ import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
 import { compactDocument } from './doc-compact.js';
+import type { DocCompactOptions } from './doc-compact.js';
 import { listNumber, listPlaces } from './doc-list-numbers.js';
 import type { DocListNumber } from './doc-list-numbers.js';
 import { dropStorages, insertGraph, insertObject, removeObject, replaceObject, setGraph, setPreview } from './doc-edit-objects.js';
@@ -1337,7 +1338,7 @@ function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision 
 }
 
 export const docHandles = {
-	compact(e: DocEditor): void { e.apply(compactDocument, {}, true); },
+	compact(e: DocEditor, options?: DocCompactOptions): void { e.apply((src) => compactDocument(src, options), {}, true); },
 	updateFields(e: DocEditor, options: DocUpdateFieldOptions, only?: (src: EditSource) => number): readonly DocFieldUpdate[] {
 		let updates: readonly DocFieldUpdate[] = [];
 		e.apply((src) => {

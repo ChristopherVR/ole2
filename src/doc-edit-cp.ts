@@ -87,10 +87,17 @@ const SELECTION = 30;
 const TABLE_CHARACTER_CACHE = 93;
 const TEXT_SERVICES = 110;
 
+/**
+ * Pairs that [MS-DOC] reserves: their size "MUST be 0, and MUST be ignored". A writer that sets one anyway leaves
+ * something no reader may use; Word 16 drops it on saving or does not open the file at all.
+ */
+const RESERVED = [7, 14, 20, 25, 26, 34, 35, 38, 39, 45, 49, 69, 108, 131, 145, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180];
+
 /** Deprecated layout, numbering, author-filter and undo caches ("SHOULD be ignored"): unlinked by a text change. */
 const CACHES = new Set([
 	8, 63, 64, 65, 66, 67, 68, 77, 78, 79, 80, 81, 82, 86, 88, 92, 102, 103, 104, 105, 106, 107, 119,
 	128, 129, 130, 133, 134, 135, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163,
+	...RESERVED,
 ]);
 
 /** Tables without character positions, tables handled by their owner (CLX, PlcBte), and pairs the format ignores. */
@@ -328,7 +335,7 @@ export function assertKnownTables(ctx: StoryContext): void {
 		if (ctx.pair(i).lcb === 0 || INDEPENDENT.has(i) || CACHES.has(i) || CHARACTER_PLCS.has(i) || PARTITION_PLCS.has(i) ||
 			bookmarks.has(i) || COOKIE_PLCS.has(i) || (PROOFING_PLCS as readonly number[]).includes(i) ||
 			i === SUMMARY_PLC || i === SELECTION || i === TABLE_CHARACTER_CACHE || i === TEXT_SERVICES) continue;
-		// The remaining indexes are reserved ("MUST be zero").
+		// Pairs of a later version than [MS-DOC] describes.
 		refuse(`unknown-table-${i}`);
 	}
 }
