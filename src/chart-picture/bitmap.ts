@@ -6,6 +6,7 @@
 
 import { bitmapOf, type Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
+import { decodeJpeg } from '../utils/jpeg-decoder.js';
 import { decodePng } from '../utils/png-decoder.js';
 
 const MAX_PIXELS = 1 << 22;
@@ -27,10 +28,11 @@ export function bitmapFrom({ width, height, rgba }: { width: number; height: num
 	const header = new ByteWriter().u32(40).i32(w).i32(h).u16(1).u16(24).u32(0).u32(pixels.length).i32(3780).i32(3780).u32(0).u32(0).toBytes();
 	return { width: w, height: h, header, pixels };
 }
-/** A PNG or uncompressed BMP file as a bitmap; undefined for others. */
+/** A PNG, JPEG or uncompressed BMP file as a bitmap; undefined for others. */
 export function bitmapFile(data: Uint8Array): Bitmap | undefined {
-	if (data[0] !== 0x89) return bitmapOf(data);
-	const image = decodePng(data);
+	const jpeg = data[0] === 0xff && data[1] === 0xd8;
+	if (data[0] !== 0x89 && !jpeg) return bitmapOf(data);
+	const image = jpeg ? decodeJpeg(data) : decodePng(data);
 	return image && bitmapFrom(image);
 }
 /** Average colour of a bitmap of 24 bits. */
