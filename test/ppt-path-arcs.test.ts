@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createPpt, parsePpt } from '../src/index.js';
+import { createPpt, parsePpt, type PptOutlineCommand } from '../src/index.js';
 import { PptPackage } from '../src/ppt/edit/persist-package.js';
 import { walk } from '../src/ppt/edit/record-node.js';
 import { EditSession } from '../src/ppt/edit/session.js';
 import { setComplexProp, setProps } from '../src/ppt/edit/shape-props.js';
 import { ByteWriter } from '../src/ppt/writer/byte-writer.js';
-import { reopen } from './ppt-editing-helpers.js';
+import { expectRefusal, reopen } from './ppt-editing-helpers.js';
 
 const DEGREE = 65536;
 const [MOVE, CLOSE, END] = [0x4000, 0x6001, 0x8000];
@@ -74,6 +74,45 @@ describe('PPT freeforms with arcs and formulas', () => {
 		// A formula may not use a later one, and screen sizes are unknown.
 		expect(ends(outline([[0, 0], [guide(0), 5]], [MOVE, 1, END], [[0x2000, 0x401, 0, 0], [0, 1, 0, 0]]))).toBeUndefined();
 		expect(ends(outline([[0, 0], [guide(0), 5]], [MOVE, 1, END], [[0x2000, 0x4f8, 0, 0]]))).toBeUndefined();
+	});
+	it('writes arcs and reads them as arcs again', () => {
+		const document = createPpt();
+		const slide = document.addSlide();
+		const pie = slide.addFreeform({ path: [{ type: 'move', x: 1000, y: 1000 }, { type: 'arc', x: 1000, y: 1000, radiusX: 800, radiusY: 500, startAngle: -30, sweepAngle: -250 }, { type: 'close' }] });
+		expect(pie.bounds).toEqual({ x: 200, y: 500, width: 1493, height: 1000 });
+		// PowerPoint 16 has a site at each end and where the arc crosses its axes.
+		expect(pie.connectionSites).toEqual([{ x: 1000, y: 1000 }, { x: 1693, y: 750 }, { x: 1000, y: 500 }, { x: 200, y: 1000 }, { x: 1000, y: 1500 }, { x: 1139, y: 1492 }]);
+		const ring: PptOutlineCommand[] = [
+			{ type: 'arc', x: 1000, y: 1000, radiusX: 700, radiusY: 400, startAngle: 0, sweepAngle: 360 },
+			{ type: 'close' },
+			{ type: 'arc', x: 1000, y: 1000, radiusX: 300, radiusY: 200, startAngle: 0, sweepAngle: -360 },
+			{ type: 'close' },
+		];
+		slide.addFreeform({ path: ring, name: 'Ring' });
+		const [first, second] = reopen(document).slides[0]!.shapes;
+		expect(first!.pathWithArcs!.map(({ type }) => type)).toEqual(['move', 'line', 'arc', 'close']);
+		expect(first!.pathWithArcs![2]).toMatchObject({ x: 1000, y: 1000, radiusX: 800, radiusY: 500, startAngle: -30, sweepAngle: -250 });
+		expect(first!.path!.map(({ type }) => type)).toEqual(['move', 'line', 'curve', 'curve', 'curve', 'close']);
+		const arcs = second!.pathWithArcs!;
+		expect(arcs.filter(({ type }) => type === 'arc')).toEqual(ring.filter(({ type }) => type === 'arc'));
+		expect(second!.connectionSites).toHaveLength(10);
+		// Writing back what was read changes nothing.
+		second!.setPath(arcs);
+		expect(second!.pathWithArcs).toEqual(arcs);
+		first!.setPath(first!.pathWithArcs!);
+		expect(first!.connectionSites).toHaveLength(6);
+	});
+	it('gives quadrants and boxed arcs as arcs', () => {
+		const arcs = (document: ReturnType<typeof outline>) => document.slides[0]!.shapes[0]!.pathWithArcs!.flatMap((command) => (command.type === 'arc' ? [[command.x, command.y, command.radiusX, command.radiusY, command.startAngle, command.sweepAngle].map(Math.round)] : []));
+		expect(arcs(outline([[0, 0], [20000, 8000], [4000, 20000]], [MOVE, escape(7, 2), CLOSE, END]))).toEqual([[0, 8000, 20000, 8000, -90, 90], [4000, 8000, 16000, 12000, 0, 90]]);
+		expect(arcs(outline([[2000, 3000], [20000, 18000], [20000, 10500], [11000, 3000]], [escape(6, 4), END]))).toEqual([[11000, 10500, 9000, 7500, 0, 270]]);
+	});
+	it('refuses arcs that cannot be drawn', () => {
+		const document = createPpt();
+		const slide = document.addSlide();
+		const arc = { type: 'arc', x: 0, y: 0, radiusX: 10, radiusY: 10, startAngle: 0, sweepAngle: 90 } as const;
+		for (const wrong of [{ radiusX: 0 }, { radiusY: -1 }, { sweepAngle: 0 }, { sweepAngle: 361 }, { startAngle: Number.NaN }, { x: 1e7 }])
+			expectRefusal(document, () => slide.addFreeform({ path: [{ ...arc, ...wrong }, { type: 'close' }] }), /arc/i);
 	});
 	it('leaves damaged outlines alone', () => {
 		expect(ends(outline([[0, 0], [1, 1]], [MOVE, escape(4, 4), END]))).toBeUndefined();

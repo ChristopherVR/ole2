@@ -40,7 +40,7 @@ import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextP
 import { deleteShape } from './ppt/edit/shape-structure.js';
 import { groupShapes, restack, stackIndex, ungroupShape } from './ppt/edit/shape-arrange.js';
 import { addConnector, addFreeform, sitePositions, addPicture, addPreset, addTextBox, adjustmentProps, readAdjustments, checkCrop, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
-import { isFreeform, readPath, writePath, type PptPathCommand } from './ppt/edit/geometry.js';
+import { isFreeform, readPath, writePath, type PptOutlineCommand, type PptPathCommand } from './ppt/edit/geometry.js';
 import { addWordArt, readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from './ppt/edit/word-art.js';
 import { presetName, presetType } from './ppt/edit/shape-presets.js';
 import { anchorForFrame, findShape, fspOf, ownFrame, shapeIdOf, storedFrame, FSP, placementOf, rotationOf, setRotation, setShapeFlags, shapeFlags, writeAnchor, type FoundShape } from './ppt/edit/shape-tree.js';
@@ -61,7 +61,7 @@ export type { PptConnectorEnd, PptConnectorKind, PptCrop } from './ppt/edit/shap
 export { presetNames as pptPresetShapes } from './ppt/edit/shape-presets.js';
 export { pptSlideLayouts, type PptSlideLayout } from './ppt/edit/slide-layouts.js';
 export type { PptComment, PptCommentOptions } from './ppt/edit/comments.js';
-export type { PptPathCommand } from './ppt/edit/geometry.js';
+export type { PptOutlineCommand, PptPathArc, PptPathCommand } from './ppt/edit/geometry.js';
 export { pptWordArtStyles, type PptWordArt, type PptWordArtAlignment, type PptWordArtChange } from './ppt/edit/word-art.js';
 export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowAction, PptTextLink } from './ppt/edit/links.js';
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
@@ -319,7 +319,7 @@ export interface PptShapeOptions extends PptNewShapeFormat {
 }
 export interface PptFreeformOptions extends PptNewShapeFormat {
 	/** Outline in slide master units; the shape is as large as its points and curves. */
-	readonly path: readonly PptPathCommand[];
+	readonly path: readonly PptOutlineCommand[];
 	/** Closed outlines are filled unless this says otherwise. */
 	readonly fill?: PptFillChange;
 }
@@ -808,10 +808,12 @@ export class PptShape {
 		return this.#live().view(found => { const sites = sitePositions(found); return sites && Object.freeze(sites.map(site => Object.freeze(site))); });
 	}
 	/** Outline of a freeform in the coordinates of `bounds`, before turning and flipping.
-	 * Undefined for other shapes and for outlines with arcs or computed points. */
+	 * Arcs are given as curves. Undefined for other shapes and for outlines that cannot be read. */
 	get path(): readonly PptPathCommand[] | undefined { return this.#live().view(found => { const frame = ownFrame(found.shape); return frame && readPath(found.shape, frame); }); }
+	/** The same outline with its arcs as `arc` commands. */
+	get pathWithArcs(): readonly PptOutlineCommand[] | undefined { return this.#live().view(found => { const frame = ownFrame(found.shape); return frame && readPath(found.shape, frame, 'arcs'); }); }
 	/** Replace the outline of a freeform, or turn a preset shape into one. The shape gets the size of the new outline. */
-	setPath(path: readonly PptPathCommand[]): void {
+	setPath(path: readonly PptOutlineCommand[]): void {
 		this.#live().edit('Shape', found => {
 			const fsp = fspOf(found.shape), preset = presetName(fsp.instance);
 			keepTable(found, 'reshaped');

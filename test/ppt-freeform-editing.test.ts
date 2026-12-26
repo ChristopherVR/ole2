@@ -60,7 +60,8 @@ describe('PPT freeforms', () => {
 			[[corner[0]!, corner[0]!], /line or a curve/],
 			[[corner[1]!, corner[0]!], /starts with a move/],
 			[[corner[0]!, { type: 'line', x: NaN, y: 1 }], /must be numbers/],
-			[[corner[0]!, { type: 'arc' } as never], /move, line, curve and close/],
+			[[corner[0]!, { type: 'spiral' } as never], /move, line, curve, arc and close/],
+			[[corner[0]!, { type: 'arc' } as never], /An arc needs/],
 		] as const) {
 			expectRefusal(document, () => slide.addFreeform({ path }), reason);
 			expectRefusal(document, () => free.setPath(path), reason);
@@ -123,7 +124,7 @@ describe('PPT connection sites', () => {
 		const link = slide.addConnector({ from: { shapeId: star.shapeId, site: 2 }, to: { x: 3000, y: 2400 } });
 		expect(link.absoluteBounds).toEqual({ x: 706, y: 1600, width: 2294, height: 800 });
 		const arc = slide.addShape({ type: 'blockArc', bounds: box, adjustments: [90 * 65536] });
-		expect(slide.addConnector({ from: { shapeId: arc.shapeId, site: 0 }, to: { x: 0, y: 0 } }).absoluteBounds).toEqual({ x: 0, y: 0, width: 1400, height: 1600 });
+		expect(slide.addConnector({ from: { shapeId: arc.shapeId, site: 0 }, to: { x: 0, y: 0 } }).absoluteBounds).toEqual({ x: 0, y: 0, width: 1200, height: 1600 });
 		expectRefusal(document, () => slide.addConnector({ from: { shapeId: arc.shapeId, site: 4 }, to: { x: 0, y: 0 } }), /no such connection site/);
 	});
 	it('puts them where PowerPoint 16 has them on adjusted shapes', () => {
