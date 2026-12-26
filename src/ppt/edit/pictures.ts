@@ -136,6 +136,48 @@ function appendBlip(session: EditSession, picture: WPictureData, references: num
 	patched(entry, (view) => view.setUint32(24, references, true));
 	return entry;
 }
+function openStore(session: EditSession): PptNode {
+	const document = session.editDocument();
+	let store = storeOf(document);
+	if (!store) {
+		const group = childOf(document, RT.DrawingGroup);
+		const dgg = group && childOf(group, OA.DggContainer);
+		if (!dgg) refuse('Presentation has no drawing group');
+		store = container(OA.BStoreContainer, []);
+		dgg.children!.splice(dgg.children!.findIndex((node) => node.type === OA.Dgg) + 1, 0, store);
+	}
+	return store;
+}
+/** Header of an entry, in front of the name and the picture that it may hold itself ([MS-ODRAW] 2.2.32). */
+const ENTRY = 36;
+/** Take over an entry of another store that holds its picture itself; undefined when it holds none. */
+export function copyStoredPicture(session: EditSession, entry: PptNode): number | undefined {
+	const data = entry.data;
+	const start = data && data.length > ENTRY ? ENTRY + data[33]! : 0;
+	if (!start || start + 8 > data!.length) return undefined;
+	const size = 8 + viewOf(data!).getUint32(start + 4, true);
+	if (start + size > data!.length) return undefined;
+	const store = openStore(session);
+	const known = store.children!.findIndex((other) => isEntry(other) && other.data!.subarray(2, 20).every((byte, i) => byte === data![2 + i]));
+	if (known >= 0) {
+		patched(store.children![known]!, (view) => view.setUint32(24, view.getUint32(24, true) + 1, true));
+		return known + 1;
+	}
+	const at = picturesEnd(session);
+	const next = new Uint8Array(Math.max(session.pictures.length, at + size));
+	next.set(session.pictures);
+	next.set(data!.subarray(start, start + size), at);
+	session.pictures = next;
+	const copy: PptNode = { ...entry, data: data!.slice(0, ENTRY) };
+	const view = viewOf(copy.data!);
+	copy.data![33] = 0;
+	view.setUint32(20, size, true);
+	view.setUint32(24, 1, true);
+	view.setUint32(28, at, true);
+	store.children!.push(copy);
+	store.instance = store.children!.length;
+	return store.instance;
+}
 /** Replace a stored picture for every shape that shows it. */
 export function replaceStoredPicture(session: EditSession, index: number, file: Uint8Array): void {
 	const picture = encodePicture(officePicture(file));
@@ -146,15 +188,7 @@ export function replaceStoredPicture(session: EditSession, index: number, file: 
 }
 export function addStoredPicture(session: EditSession, file: Uint8Array): number {
 	const picture = encodePicture(officePicture(file));
-	const document = session.editDocument();
-	let store = storeOf(document);
-	if (!store) {
-		const group = childOf(document, RT.DrawingGroup);
-		const dgg = group && childOf(group, OA.DggContainer);
-		if (!dgg) refuse('Presentation has no drawing group');
-		store = container(OA.BStoreContainer, []);
-		dgg.children!.splice(dgg.children!.findIndex((node) => node.type === OA.Dgg) + 1, 0, store);
-	}
+	const store = openStore(session);
 	store.children!.push(appendBlip(session, picture, 1));
 	store.instance = store.children!.length;
 	return store.children!.length;

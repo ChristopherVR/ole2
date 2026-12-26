@@ -2,6 +2,7 @@
 
 import { withoutLayout } from './layout.js';
 import type { PubField } from './fields.js';
+import { readAnchors, writeAnchors, type InlineAnchor } from './inline-anchors.js';
 import type { PubQuill, QuillRun } from './quill.js';
 import { readCellEnds, readTokens, writeCellEnds, writeTokens, type QuillToken } from './tokens.js';
 
@@ -36,6 +37,8 @@ export function setTableText(quill: PubQuill, story: number, cells: readonly Cel
 	const range = (cell: number): [number, number] => [base + (cell ? ends[cell - 1]! + 1 : 0), base + ends[cell]!];
 	const tokens = readTokens(quill, story);
 	const moved: QuillToken[] = [];
+	const anchors = readAnchors(quill, story);
+	const nextAnchors: InlineAnchor[] = [];
 	const nextEnds: number[] = [];
 	const characters: QuillRun[] = [];
 	const paragraphs: QuillRun[] = [];
@@ -53,6 +56,7 @@ export function setTableText(quill: PubQuill, story: number, cells: readonly Cel
 			const at = base + length;
 			for (const token of tokens?.tokens ?? [])
 				if (base + token.start >= start && base + token.start < end) moved.push({ ...token, start: base + token.start - start + at - base });
+			for (const { at: old, id } of anchors) if (base + old >= start && base + old < end) nextAnchors.push({ at: old - start + at, id });
 			characters.push(...cut(quill.characters, start, end, at));
 			paragraphs.push(...cut(quill.paragraphs, start, end, at).filter((run) => run.end < at + end - start || quill.text[end - 1] === '\r'));
 			push(quill.text.slice(start, end));
@@ -80,6 +84,6 @@ export function setTableText(quill: PubQuill, story: number, cells: readonly Cel
 		characters: splice(quill.characters, characters),
 		paragraphs: splice(quill.paragraphs, paragraphs),
 	});
-	next = writeCellEnds(next, story, nextEnds);
+	next = writeAnchors(writeCellEnds(next, story, nextEnds), story, nextAnchors);
 	return tokens ? writeTokens(next, story, { ...tokens, tokens: moved }) : next;
 }

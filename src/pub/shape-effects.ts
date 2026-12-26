@@ -12,7 +12,7 @@ import { borderPicture } from './border-picture.js';
 import { objectType, PO } from './contents.js';
 import { putObjects, setFields } from './edit-shapes.js';
 import type { ArtNode } from './escher.js';
-import { childrenOf, fieldOf, FT, longField, numberOf, structField, textField, textOf, trueField, withField, wordField, type PubField } from './fields.js';
+import { childrenOf, fieldOf, FT, longField, numberOf, structField, textField, textOf, trueField, viewOf, withField, wordField, type PubField } from './fields.js';
 import { shapeType } from './geometry.js';
 import { refusePub } from './refusal.js';
 import type { PubSession, ShapeRecord } from './session.js';
@@ -79,24 +79,55 @@ export function setBorderArt(session: PubSession, found: ShapeRecord, change: Pu
 	setProps(shape, props);
 	setTertiary(shape, new Map([[383, 0x2000000], [PROP.lineFlags, 0x600060]]));
 }
-/** Add border art that repeats one picture along the sides and in the corners. */
-export function addBorderArt(session: PubSession, name: string, picture: Uint8Array): void {
-	if (typeof name !== 'string' || !name || name.length > MAX_NAME || /\p{Cc}/u.test(name)) refusePub(`Border art needs a name of at most ${MAX_NAME} characters`);
-	if (borderArtNames(session).includes(name)) refusePub('The publication already has border art with this name');
-	const data = borderPicture(picture);
+/** Places of the pictures, in the order in which the parts are stored. */
+export const ART_PLACES = ['topLeft', 'top', 'topRight', 'right', 'bottomRight', 'bottom', 'bottomLeft', 'left'] as const;
+/** A picture for every corner and every side. */
+export type PubBorderArtPictures = Readonly<Record<(typeof ART_PLACES)[number], Uint8Array>>;
+/** Art as it is stored: pictures without repetition, and for each place the number of its picture. */
+export interface StoredArt {
+	readonly name: string;
+	/** Three widths in EMU: the one Publisher starts with, and two for the sides. */
+	readonly widths: readonly number[];
+	readonly pictures: readonly Uint8Array[];
+	readonly parts: readonly number[];
+}
+/** A part names its picture by the place where that began in the files of Publisher 98. */
+export function putArt(session: PubSession, { name, widths, pictures, parts }: StoredArt): void {
 	const list = artList(session);
 	if (!list?.fields) refusePub('The publication has no list of border art');
+	const starts = pictures.map((_, i) => pictures.slice(0, i).reduce((sum, picture) => sum + picture.length, PART_TYPE));
+	if (starts.at(-1)! > 0xffff) refusePub('The pictures of the border art are larger than 64 KB together');
 	const item = structField(0, [
 		textField(ART_ITEM.name, `${name}\0`),
-		...ART_ITEM.widths.map((id) => longField(id, DEFAULT_ART_WIDTH)),
+		...ART_ITEM.widths.map((id, i) => longField(id, widths[i]!)),
 		longField(ART_ITEM.parts, PARTS),
-		{ id: ART_ITEM.partTypes, type: FT.structs, fields: Array.from({ length: PARTS }, () => wordField(0, PART_TYPE)) },
-		wordField(ART_ITEM.pictureCount, 1),
-		{ id: ART_ITEM.pictures, type: FT.array, fields: [structField(0, [{ id: 1, type: FT.blob, data }])] },
+		{ id: ART_ITEM.partTypes, type: FT.structs, fields: parts.map((part) => wordField(0, starts[part]!)) },
+		wordField(ART_ITEM.pictureCount, pictures.length),
+		{ id: ART_ITEM.pictures, type: FT.array, fields: pictures.map((data) => structField(0, [{ id: 1, type: FT.blob, data }])) },
 	]);
 	const items = [...artItems(session), item];
 	const fields = withField(withField(list.fields, ART_LIST.count, longField(ART_LIST.count, items.length)), ART_LIST.items, { id: ART_LIST.items, type: FT.array, fields: items });
 	putObjects(session, [{ handle: list.handle, entry: list.entry, fields }]);
+}
+/** Add border art that repeats one picture along the sides and in the corners, or has one for each of them. */
+export function addBorderArt(session: PubSession, name: string, picture: Uint8Array | PubBorderArtPictures): void {
+	if (typeof name !== 'string' || !name || name.length > MAX_NAME || /\p{Cc}/u.test(name)) refusePub(`Border art needs a name of at most ${MAX_NAME} characters`);
+	if (borderArtNames(session).includes(name)) refusePub('The publication already has border art with this name');
+	const single = picture instanceof Uint8Array || typeof picture !== 'object' || picture === null;
+	const places = single ? [picture as Uint8Array] : ART_PLACES.map((place) => picture[place]);
+	const files = [...new Set(places)];
+	putArt(session, { name, widths: ART_ITEM.widths.map(() => DEFAULT_ART_WIDTH), pictures: files.map(borderPicture), parts: ART_PLACES.map((_, i) => files.indexOf(places[single ? 0 : i]!)) });
+}
+/** The metafiles of stored art; art from one publication can go into another this way. */
+export function readBorderArtPictures(session: PubSession, name: string): PubBorderArtPictures {
+	const item = artItems(session)[borderArtNames(session).indexOf(name)];
+	if (!item) return refusePub('The publication has no border art with this name');
+	const pictures = childrenOf(item.fields!, ART_ITEM.pictures).map((entry) => fieldOf(entry.fields, 1)?.data);
+	const parts = childrenOf(item.fields!, ART_ITEM.partTypes).map((entry) => (entry.data ? viewOf(entry.data).getUint16(0, true) : 0));
+	const starts = [...new Set(parts)].sort((a, b) => a - b);
+	const found = ART_PLACES.map((place, i) => [place, pictures[starts.indexOf(parts[i]!)]] as const);
+	if (found.some(([, data]) => !data)) return refusePub('The border art is damaged');
+	return Object.freeze(Object.fromEntries(found.map(([place, data]) => [place, new Uint8Array(data!)]))) as unknown as PubBorderArtPictures;
 }
 
 const PICTURE = { transparent: 0x107, contrast: 0x108, brightness: 0x109, recolor: 0x11a, base: 0x11b, change: 0x11d, flags: 0x13f } as const;

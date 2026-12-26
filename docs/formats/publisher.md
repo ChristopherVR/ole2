@@ -39,7 +39,19 @@ box.text.addLink({ start: 19, end: 25 }, { url: 'https://example.com/' });
 
 `text.runs` and `text.paragraphs` give `direct` formatting, stored in the text itself, and `effective` formatting, which includes the text style and defaults. Setting a property to `null` removes it, so that the style decides again.
 
-A text can have several links, which do not overlap: a link that covers others replaces them.
+A text can have several links, which do not overlap: a link that covers others replaces them. A link leads to a `url`, also with `mailto:`, to a page by its `pageId`, or to a `page` by its place: `first`, `last`, `next` or `previous`.
+
+```ts
+const story = createPub();
+const words = story.pages[0].addTextBox({ x: 72, y: 72, width: 300, height: 60 }, 'See the map: ');
+const map = story.pages[0].addShape('star5', { x: 400, y: 72, width: 20, height: 20 });
+words.text.insertShape(13, map);
+words.text.insertField(0, { kind: 'phonetic', guide: { text: 'dong jing', base: '\u6771\u4eac' } });
+map.setInlineAlignment('right');
+```
+
+- `text.insertShape(position, shape)` lets a shape stand in a text like a character. `text.text` has U+FFFC in its place; when that character goes, the shape goes too. `shape.inlineShapes` lists the shapes in a text or table, `shape.inline` says where a shape stands, and `shape.moveOutOfText()` puts it back on the page.
+- The fields `phonetic` and `horizontalInVertical` are a small guide above a text and letters that stay side by side in vertical text. Their characters are in `text.text` between the marks U+FEFF, U+FFFE and U+FFFF, and a change replaces such a field as a whole or stays within one part.
 
 ## Edit pages and shapes
 
@@ -138,6 +150,25 @@ const parts = pair.ungroup();
 - Ungrouping keeps what is seen: the members take over the rotation and flips of the group.
 - Tables can be grouped, turned and flipped, and `page.group` also takes shapes that are inside the same group.
 - `shape.designObject` tells which Design Gallery object a group is and which options it was made with, and `shape.designPart` which part of it a shape is. `shape.setDesignObject` and `shape.setDesignPart` write these records. Ungrouping such an object makes its parts plain shapes, and its parts can be deleted.
+- `page.addDesignObject(wizardId, frame, design)` draws a logo (4), dots (49), boxes (50), a barbell (52), a checkerboard (53) or a coupon (60), and `shape.setDesign(design)` draws such an object again in another design. `shape.setCalendarMonth({ year, month })` lets a calendar show another month.
+
+## Navigation bars
+
+```ts
+const site = createPub();
+site.publicationType = 'web';
+const contact = site.addPage();
+site.pages[0].addNavigationBar({
+  name: 'main', x: 20, y: 20, design: 9, horizontal: true, buttonsInRow: 3,
+  links: [{ text: 'Home', pageId: site.pages[0].id }, { text: 'Contact', pageId: contact.id }, { text: 'Shop', url: 'https://example.com/' }],
+});
+contact.addNavigationBar({ name: 'main', x: 20, y: 20 });
+map.setLink({ url: 'https://example.com/map' });
+```
+
+- There are 26 designs with `small` or `large` buttons, or a bar of `text`. A name without links shows a bar again on another page. Publisher takes all bars of a name for one set and changes them together.
+- `publication.navigationSets` lists the bars, and `shape.navigationBar` names the one that a group belongs to.
+- `shape.setLink(link)` makes a whole shape a link; `null` removes it.
 
 ## Text that fits its frame
 
@@ -154,7 +185,7 @@ const rowHeights = tables[0].table.measureRows(measure);
 ```
 
 - `shape.textFit` is `none`, `shrink` (smaller when the text runs over) or `bestFit` (smaller or larger).
-- `shape.measureText(measure)` returns `fontSizePoints`, `lineCount`, `heightPoints` and `overflows` without a change. `shape.fitText(measure)` also stores the size, as Publisher does.
+- `shape.measureText(measure)` returns `fontSizePoints`, `lineCount`, `heightPoints`, `overflows` and the `lines` in this frame without a change. It follows columns, linked frames, vertical text and shapes in front of the frame. `shape.fitText(measure)` also stores the size, as Publisher does.
 - `lineHeight` is ascender + descender + line gap of the font. Fonts that Publisher shows take these from the typographic values of the OS/2 table.
 - `table.measureRows(measure)` returns the height each row needs, at least its stored one. Pass them to `table.setRowHeight` to store them.
 - Pass `{ hyphenate: (word) => [3, 6] }` as a second argument to divide words after those characters where `shape.hyphenation` is on.
@@ -215,7 +246,9 @@ area.addToMergeArea(item);
 const goods = catalog.merge([{ Item: 'Tent' }, { Item: 'Stove' }, { Item: 'Lamp' }]);
 ```
 
-- `publication.mailMerge` describes the list a publication names: its `path`, `table`, `connection`, `columns`, `filters` and `sort`. This library never opens that list; `publication.merge(records)` takes the records from you, in the order you want them, and returns a new publication.
+- `publication.mailMerge` describes the list a publication names: its `path`, `table`, `connection`, `columns`, `filters` and `sort`. This library never opens that list; `publication.merge(records)` takes the records from you and returns a new publication.
+- `readMergeList(bytes)` reads such records from a text file with commas, semicolons, tabs or bars between the values.
+- `publication.merge(records, { applyFilters: true, types: { Age: 'number' } })` takes only the records that the stored filters let through, in the stored order, and `publication.selectMergeRecords(records)` returns them. `types` names the columns that hold numbers or dates; the publication does not say it. With `picture: (path) => bytes` the records can hold paths of pictures.
 - `text.removeField` and `text.replaceField` change fields. A field that the text shows keeps its column in the list, so remove it first.
 - `shape.mergeArea` gives the repeated shapes and how many fit on a page. `shape.removeFromMergeArea` and `shape.removeMergeArea` take them out again.
 - `publication.setMailMerge(null)` removes the description when no field uses it.
@@ -244,9 +277,10 @@ glowing.setThreeD({ depthPoints: 12, bevelTop: { type: 'circle', widthPoints: 6,
 
 - Fills can be solid, gradients, patterns or pictures, and fills and lines have an `opacity`.
 - `shape.wrap`, `shape.wrapSide` and `shape.wrapDistances` control the text around a shape.
-- `publication.addBorderArt(name, bytes)` stores art that repeats a WMF, PNG, JPEG, GIF, TIFF or BMP picture, and `shape.setBorderArt({ name, widthPoints })` draws it around a rectangle, text box or picture. `publication.borderArts` lists what the file has; the art that comes with Publisher is only there when a shape already uses it.
+- `publication.addBorderArt(name, bytes)` stores art that repeats a WMF, EMF, PNG, JPEG, GIF, TIFF or BMP picture, or has an own one for each corner and side when you pass `{ topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left }`, and `shape.setBorderArt({ name, widthPoints })` draws it around a rectangle, text box or picture. `publication.borderArts` lists what the file has; the art that comes with Publisher is only there when a shape already uses it.
 - `shape.setShadow` also makes inner, scaled, leaning, perspective, double and embossed shadows, with a `blurPoints`; `{ preset: 14 }` takes one from Publisher's menu.
 - `shape.setGlow`, `shape.setReflection` and `shape.setThreeD` change only what you name and start from Publisher's usual values. `shape.glow`, `shape.softEdgePoints`, `shape.reflection` and `shape.threeD` read the effects.
+- `shape.setSideLines({ left, top, right, bottom })` gives the sides of a rectangle or text box lines of their own, and `cell.setFill` fills a table cell with a pattern, gradient or picture.
 - `null` removes an effect: `shape.setShadow(null)`, `shape.setGlow(null)`, `shape.setBorderArt(null)`.
 
 ## Create a publication

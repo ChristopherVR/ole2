@@ -1,6 +1,6 @@
 /** Page, shape and table handles of a publication. Positions are in points. */
 
-import { readDesignObject, readDesignPart, readNavigationBar, setDesignObject, setDesignPart, type PubDesignObject, type PubDesignObjectChange, type PubDesignPart } from './design-objects.js';
+import { readDesignObject, readDesignPart, readNavigationBar, setDesignObject, setDesignPart, type PubDesignObject, type PubDesignObjectChange, type PubDesignPart, type PubMonth } from './design-objects.js';
 import { addHtmlFragment, isHtmlFragment, readFormSettings, readHtml, setFormSettings, setHtml, type PubFormSettings, type PubFormSettingsChange } from './web-parts.js';
 import { addMergeArea, addMergePicture, addToArea, areaItems, areaRepeat, removeArea, setMergeColumn, takeFromArea } from './merge-area.js';
 import { mergeColumns } from './merge-source.js';
@@ -11,13 +11,18 @@ import { adjustmentProps, readAdjustments, readCrop, writeCrop, type PptCrop } f
 import type { PptPathCommand } from '../ppt/edit/geometry.js';
 import { readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from '../ppt/edit/word-art.js';
 import { readFill, readLine, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from '../ppt/edit/shape-format.js';
+import { setCalendarMonth, type PubCalendarOptions } from './calendar.js';
+import { inlineShapesOf, leaveText, moveOutOfText, readInlinePlace, setInlineAlignment, type PubInlineAlignment, type PubInlinePlace } from './inline-shapes.js';
+import { addNavigationBar, type PubNavigationBarOptions } from './navigation-bars.js';
+import { readShapeLink, setShapeLink, type PubShapeLink } from './shape-link.js';
+import { addDesign, designOf, redrawDesign } from './redraw-design.js';
 import { isGroupObject, objectOwner, objectType, PO } from './contents.js';
 import type { ArtNode } from './escher.js';
 import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordField } from './fields.js';
 import { setFill } from './fill.js';
 import { frameOf, pageTurn, setFrame, setRotation, setTurn, shapeType, shownAngle, type Rect } from './geometry.js';
 import { refusePub } from './refusal.js';
-import { ignoresMaster, isGroup, PAGE, pageName, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
+import { ignoresMaster, isGroup, PAGE, pageName, schemeOf, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
 import { SHAPE } from './shape-fields.js';
 import { addLine, addPicture, addPresetShape, addTable, addTextBox, deleteShape, group, isMergeArea, replacePicture, restack, setFields, ungroup, type Point } from './edit-shapes.js';
 import { addFreeform, addWordArt, pathOf, setPath } from './drawn-shapes.js';
@@ -29,6 +34,7 @@ import {
 } from './shape-effects.js';
 import { read3d, set3d, type Pub3d, type Pub3dChange } from './shape-3d.js';
 import { readGlow, readReflection, readSoftEdge, setGlow, setReflection, setSoftEdge, type PubGlow, type PubGlowChange, type PubReflection, type PubReflectionChange } from './shape-glow.js';
+import { readSideLines, writeSideLines, type PubSideLines } from './side-lines.js';
 import { readShadow, setShadow, type PubShadow, type PubShadowChange } from './shape-shadow.js';
 import { linkFrames, unlinkFrames } from './edit-frames.js';
 import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
@@ -90,6 +96,9 @@ const DEFAULT_MARGINS = [91440, 45720, 91440, 45720];
 /** The stored spacing is twice what Publisher shows. */
 export const COLUMN_PROPS = { count: 0x8c, spacing: 0x8d } as const;
 const WRAPS: readonly PubWrap[] = ['none', 'square', 'tight', 'through'];
+/** Text turned by a quarter: field and property. */
+const DOWNWARD = 2;
+const TEXT_FLOW = 0x88;
 const SIDES: readonly PubWrapSide[] = ['both', 'left', 'right', 'largest'];
 const WRAP_NEITHER_SIDE = 4;
 const WRAP_SET = 0x100;
@@ -258,7 +267,19 @@ export class PubShape {
 	setLine(change: PubLineChange): void {
 		this.#edit((_session, { shape }) => {
 			this.#styled('line');
+			writeSideLines(shape, null);
 			writeLine(shape, change);
+		});
+	}
+	/** Lines of a rectangle or text box whose sides differ; undefined for a shape with one line, or none. */
+	get sideLines(): PubSideLines | undefined {
+		return this.#read(({ shape }, session) => readSideLines(shape, schemeOf(session)));
+	}
+	/** Give the sides of a rectangle or text box lines of their own. `setLine` makes them one line again. */
+	setSideLines(lines: PubSideLines): void {
+		this.#edit((_session, { shape }) => {
+			if (this.type !== 'textBox' && this.presetType !== 'rectangle') refusePub('Only the sides of rectangles and text boxes have lines of their own');
+			writeSideLines(shape, lines);
 		});
 	}
 	#styled(what: string): void {
@@ -414,11 +435,23 @@ export class PubShape {
 	set hyphenation(value: boolean) {
 		this.#edit((session) => setHyphenation(session, this.#field(SHAPE.story) ?? refusePub('A shape without text has no hyphenation'), value));
 	}
+	/** Whether the lines run down the frame and follow each other from right to left. */
+	get verticalText(): boolean {
+		return this.#field(SHAPE.orientation) === DOWNWARD;
+	}
+	set verticalText(value: boolean) {
+		this.#edit((session, { shape }) => {
+			if (!this.text) refusePub('Only a frame with text has a direction of text');
+			setFields(session, this.id, (fields) => withField(fields, SHAPE.orientation, value ? longField(SHAPE.orientation, DOWNWARD) : undefined));
+			setProps(shape, new Map([[TEXT_FLOW, value ? 1 : undefined]]));
+			session.quill = withoutLayout(session.quill);
+		});
+	}
 	/**
-	 * Work out the height of the text and, with `textFit`, the size that Publisher
-	 * shows. `measure` gives the width and line height of a piece of text, in the
-	 * font that the caller has. Text that runs around other shapes is measured as if
-	 * they were not there. For tables see `PubTable.measureRows()`.
+	 * Work out the lines and height of the text and, with `textFit`, the size that
+	 * Publisher shows. `measure` gives the width and line height of a piece of text, in
+	 * the font that the caller has. Text goes through columns and linked frames and runs
+	 * around the shapes in front of the frame. For tables see `PubTable.measureRows()`.
 	 */
 	measureText(measure: PubTextMeasure, options: PubMeasureOptions = {}): PubTextSize {
 		const text = this.text ?? refusePub('The shape has no text to measure');
@@ -509,6 +542,12 @@ export class PubShape {
 		return this.#read(({ shape }) =>
 			Object.freeze({ count: getProp(shape, COLUMN_PROPS.count) ?? 1, spacingPoints: toPoints((getProp(shape, COLUMN_PROPS.spacing) ?? 0) / 2) }),
 		);
+	}
+	/** Text in 1 to 63 columns. `spacingPoints` is the number that Publisher shows; the gap between two columns is twice as wide. */
+	setColumns(count: number, spacingPoints: number = this.columns.spacingPoints): void {
+		if (!Number.isInteger(count) || count < 1 || count > 63) refusePub('Text has 1 to 63 columns');
+		if (!(spacingPoints >= 0 && spacingPoints <= 1440)) refusePub('The spacing of columns must be 0 to 1440 points');
+		this.#layout('columns', (_session, shape) => setProps(shape, new Map([[COLUMN_PROPS.count, count > 1 ? count : undefined], [COLUMN_PROPS.spacing, Math.round(2 * spacingPoints * EMU)]])));
 	}
 	get verticalAlignment(): PubVerticalAlignment {
 		return VERTICAL[this.#field(SHAPE.anchor) ?? 0] ?? 'top';
@@ -613,12 +652,43 @@ export class PubShape {
 	setDesignObject(value: PubDesignObjectChange | null): void {
 		this.#edit((session) => setDesignObject(session, this.id, value));
 	}
+	/** Number of the design of a gallery object, from 1; undefined for wizards whose designs this library does not know. */
+	get design(): number | undefined {
+		return this.#read((_found, session) => designOf(session, this.id));
+	}
+	/**
+	 * Draw a gallery object again in another design: a logo (1 to 10), dots (1 to 4), boxes (1 to 3), a
+	 * barbell (1 to 3) or a coupon (1 to 3). Texts and pictures stay, and so do shapes that you added.
+	 * With `measure` the texts get the size that fits, as with `fitText`; otherwise a size in proportion.
+	 */
+	setDesign(design: number, measure?: PubTextMeasure): void {
+		this.#edit((session) => {
+			const host = { view: () => session, edit: <T>(change: (part: PubSession) => T): T => change(session) };
+			redrawDesign(session, new PubPage(host, this.pageId), new PubShape(host, this.id), design, measure);
+		});
+	}
+	/** Show another month in a calendar of the Design Gallery. Weeks are added or taken out; the table keeps its height. */
+	setCalendarMonth(month: PubMonth, options: PubCalendarOptions = {}): void {
+		this.#edit((session) => setCalendarMonth(session, new PubShape({ view: () => session, edit: (change) => change(session) }, this.id), month, options));
+	}
 	/** The part of a design that this shape is. */
 	get designPart(): PubDesignPart | undefined {
 		return this.#read((_found, session) => readDesignPart(session, this.id));
 	}
 	setDesignPart(part: { readonly tag: number; readonly instance?: number } | null): void {
 		this.#edit((session) => setDesignPart(session, this.id, part));
+	}
+	/** Address or page that a click on the shape leads to. Links in its text are in `text.links`. */
+	get link(): PubShapeLink | undefined {
+		return this.#read(({ shape }) => readShapeLink(shape));
+	}
+	/** Let the whole shape lead to an address or a page, or with null nowhere. */
+	setLink(link: PubShapeLink | null): void {
+		this.#edit((session) => {
+			const found = session.shape(this.id);
+			if (this.type === 'group') refusePub('A group has no link; give one to its shapes');
+			setShapeLink(session, found.shape, this.pageId, link);
+		});
 	}
 	/** Name of the set when the group is a web navigation bar. */
 	get navigationBar(): string | undefined {
@@ -628,9 +698,32 @@ export class PubShape {
 	ungroup(): readonly PubShape[] {
 		return Object.freeze(this.#edit((session) => ungroup(session, this.id)).map((id) => new PubShape(this.#host, id)));
 	}
+	/** Shapes that stand in the text of this one like a character. They are not in `page.shapes`. */
+	get inlineShapes(): readonly PubShape[] {
+		return Object.freeze(this.#read((_found, session) => inlineShapesOf(session, [this.id]).map((id) => new PubShape(this.#host, id))));
+	}
+	/** Where this shape stands in a text; `x` and `y` of its frame then say nothing. */
+	get inline(): PubInlinePlace | undefined {
+		return this.#read((_found, session) => readInlinePlace(session, this.id));
+	}
+	/** Let a shape in a text stand between the characters, or at a side with the text around it. */
+	setInlineAlignment(alignment: PubInlineAlignment): void {
+		this.#edit((session) => setInlineAlignment(session, this.id, alignment));
+	}
+	/** Put a shape out of the text it stands in, in front of the page; without a place at the corner of the text. */
+	moveOutOfText(place?: { readonly x: number; readonly y: number }): void {
+		this.#edit((session) => {
+			const { x, y } = emuRect({ x: 0, y: 0, ...place, width: 1, height: 1 });
+			moveOutOfText(session, this.id, place && { x, y });
+		});
+	}
 	/** Delete the shape, and its text when no other frame shows it. */
 	delete(): void {
-		this.#edit((session) => deleteShape(session, this.id));
+		this.#edit((session) => {
+			session.shape(this.id);
+			leaveText(session, this.id);
+			deleteShape(session, this.id);
+		});
 	}
 }
 /** Frame in EMU. */
@@ -639,7 +732,6 @@ function boundsOf(session: PubSession, found: ShapeRecord): Rect {
 	if (!rect) refusePub('The shape has no position');
 	return rect;
 }
-const schemeOf = (session: PubSession): string[] => session.scheme.map((color) => color ?? '000000');
 function fileNameOf(value: string | undefined): string {
 	const name = value ?? 'picture';
 	if (typeof name !== 'string' || !name || name.length > 260 || /\p{Cc}/u.test(name)) refusePub('Invalid picture file name');
@@ -770,7 +862,7 @@ export class PubPage {
 	addTextBox(frame: PubRect, text = ''): PubShape {
 		return this.#add((session) => addTextBox(session, this.id, emuRect(frame), text));
 	}
-	/** `preset` is a preset name such as `rect`, `ellipse` or `rightArrow`. */
+	/** `preset` is a preset name such as `rectangle`, `ellipse` or `rightArrow`. */
 	addShape(preset: string, frame: PubRect): PubShape {
 		return this.#add((session) => addPresetShape(session, this.id, preset, emuRect(frame)));
 	}
@@ -834,6 +926,23 @@ export class PubPage {
 				texts: Array.from({ length: rows * columns }, (_, i) => texts[Math.floor(i / columns)]?.[i % columns] ?? ''),
 			}),
 		);
+	}
+	/** Draw a gallery object: wizard 4 is a logo, 49 dots, 50 boxes, 52 a barbell, 53 a checkerboard and 60 a coupon. */
+	addDesignObject(wizardId: number, frame: PubRect, design = 1): PubShape {
+		return this.#add((session) => {
+			const host = { view: () => session, edit: <T>(change: (part: PubSession) => T): T => change(session) };
+			emuRect(frame);
+			return addDesign(session, new PubPage(host, this.id), wizardId, design, frame);
+		});
+	}
+	/** Draw a bar for web navigation with a button for each link. The button of this page looks chosen and leads nowhere. */
+	addNavigationBar(options: PubNavigationBarOptions): PubShape {
+		return this.#add((session) => {
+			const { x, y, width = 1 } = options;
+			emuRect({ x, y, width, height: 1 });
+			const host: PubHost = { view: () => session, edit: (change) => change(session) };
+			return addNavigationBar(session, this.id, options, (id) => new PubPage(host, id));
+		});
 	}
 	/** Put at least two shapes of this page, or of one group on it, into a group. */
 	group(shapes: readonly PubShape[]): PubShape {

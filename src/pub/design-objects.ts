@@ -18,9 +18,11 @@ const WIZARD = { version: 1, options: 4, months: 5, kind: 0x0b } as const;
 const VERSION = 0xb2;
 const OPTIONS = { used: 0, values: 1 } as const;
 const MONTHS = 6;
-const CALENDAR = 35;
+export const CALENDAR = 35;
 const MAX_ID = 0xffff;
 const MAX_OPTIONS = 100;
+/** The type of a field holds the ninth bit of its number. */
+const MAX_OPTION = 0x1ff;
 
 export interface PubMonth {
 	readonly year: number;
@@ -80,14 +82,14 @@ export function setDesignObject(session: PubSession, handle: number, value: PubD
 	if (value === null) return dropDesign(session, handle);
 	const { wizardId, options = [{ id: 0, value: 1 }], months } = value;
 	if (!isWhole(wizardId, 1, MAX_ID)) refusePub(`A wizard number is 1 to ${MAX_ID}`);
-	if (!Array.isArray(options) || options.length > MAX_OPTIONS || options.some((item) => !isWhole(item?.id, 0, 0xff) || !isWhole(item.value, 0, 0x7fffffff))) refusePub('Options of a design are pairs of numbers');
+	if (!Array.isArray(options) || options.length > MAX_OPTIONS || options.some((item) => !isWhole(item?.id, 0, MAX_OPTION) || !isWhole(item.value, 0, 0x7fffffff))) refusePub('Options of a design are pairs of numbers');
 	if (new Set(options.map((item) => item.id)).size !== options.length) refusePub('An option of a design can be given once');
 	if (months !== undefined && ![months?.first, months?.last].every((item) => isWhole(item?.year, 1900, 9999) && isWhole(item.month, 1, 12))) refusePub('Months of a calendar need a year and a month');
 	if (wizardId === CALENDAR && !months) refusePub('A calendar needs its first and last month');
 	dropDesign(session, handle);
 	const wizard = nextHandle(session);
 	const [list, span] = [wizard + 1, wizard + 2];
-	const values = [...options].sort((a, b) => a.id - b.id).map((item) => longField(item.id, item.value));
+	const values = [...options].sort((a, b) => a.id - b.id).map((item) => longField(item.id, item.value, FT.long | (item.id >> 8)));
 	putObjects(session, [
 		{
 			handle: wizard,

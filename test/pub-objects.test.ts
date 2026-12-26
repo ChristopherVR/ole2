@@ -133,6 +133,22 @@ describe('shape effects in publications', () => {
 		refuses(doc, () => shape.setShadow({ opacity: 2 }), /Opacity/);
 		refuses(doc, () => shape.setPictureFormat({ brightness: 0.5 }), /picture/);
 	});
+	it('gives the sides of a box lines of their own', () => {
+		const doc = createPub();
+		const page = doc.pages[0]!;
+		const box = page.addTextBox(at(20, 20), 'text');
+		const ellipse = page.addShape('ellipse', at(20, 200));
+		expect(box.sideLines).toBeUndefined();
+		const lines = { left: { widthPoints: 2, color: { rgb: 'FF0000' } }, top: null, right: { widthPoints: 0.5, color: { scheme: 2 } }, bottom: { widthPoints: 6, color: { rgb: '0000FF' } } };
+		box.setSideLines(lines);
+		const [saved] = reopened(doc);
+		expect(saved!.sideLines).toMatchObject({ left: lines.left, top: null, right: { widthPoints: 0.5, color: { scheme: 2 } }, bottom: lines.bottom });
+		expect(saved!.line.visible).toBe(false);
+		refuses(doc, () => ellipse.setSideLines(lines), /Only the sides/);
+		refuses(doc, () => box.setSideLines({ ...lines, top: { widthPoints: -1 } }), /width/);
+		box.setLine({ visible: true, widthPoints: 3 });
+		expect(reopened(doc)[0]!.sideLines).toBeUndefined();
+	});
 	it('draws border art from a metafile', () => {
 		const doc = createPub();
 		const page = doc.pages[0]!;
@@ -148,11 +164,14 @@ describe('shape effects in publications', () => {
 		shape.setBorderArt(null);
 		expect(reopened(doc)[0]!.borderArt).toBeUndefined();
 	});
-	it('stores an SVG picture as EMF, which border art cannot use', () => {
+	it('stores an SVG picture as EMF, and border art from one as WMF', () => {
 		const doc = createPub(), svg = text('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><circle cx="20" cy="20" r="15"/></svg>');
 		doc.pages[0]!.addPicture(svg, at(20, 20));
 		expect(reopened(doc)[0]!.picture?.format).toBe('emf');
-		refuses(doc, () => doc.addBorderArt('A', svg), /WMF, PNG/);
+		doc.addBorderArt('A', svg);
+		expect(doc.borderArts).toEqual(['A']);
+		const cut = text('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><clipPath id="c"><circle cx="20" cy="20" r="15"/></clipPath><rect width="96" height="48" clip-path="url(#c)"/></svg>');
+		refuses(doc, () => doc.addBorderArt('B', cut), /cut out by a form/);
 	});
 	it('draws border art from bitmaps', () => {
 		// Publisher draws nothing for a bitmap file, so the pixels are in a metafile: 24 bits, bottom row first.
@@ -179,7 +198,7 @@ describe('shape effects in publications', () => {
 		refuses(doc, () => doc.addBorderArt('A', bmp.subarray(0, 55)), /BMP/);
 		refuses(doc, () => doc.addBorderArt('A', half.subarray(0, 40)), /damaged/);
 		refuses(doc, () => doc.addBorderArt('A', Uint8Array.of(0xff, 0xd8, 0xff, 0xd9)), /JPEG picture is damaged/);
-		refuses(doc, () => doc.addBorderArt('A', new Uint8Array(100)), /WMF, PNG/);
+		refuses(doc, () => doc.addBorderArt('A', new Uint8Array(100)), /WMF, EMF, SVG, PNG/);
 	});
 	it('stores patterns so that Publisher knows them', () => {
 		const doc = createPub();
@@ -250,7 +269,7 @@ describe('drawings inside the pictures of Publisher 98 files', () => {
 		const art = doc.pages[0]!.addWordArt({ ...at(20, 20), text: 'Sale', style: 'wave1' });
 		const data = comment(doc, art.id);
 		expect(holdsDrawing(data)).toBe(true);
-		expect(storedDrawing(data)).toMatchObject({ type: 156, flips: 0, plainFill: false });
+		expect(storedDrawing(data)).toMatchObject({ type: 156, flips: 0, pictures: [] });
 	});
 	it('leaves damaged and plain pictures alone', () => {
 		const doc = createPub();

@@ -7,13 +7,16 @@ import { addStyle, type PubStyleChange } from './pub/edit-styles.js';
 import { colorSchemeName, setColorScheme } from './pub/edit-scheme.js';
 import { frameOf } from './pub/geometry.js';
 import { numberOf, PubFormatError } from './pub/fields.js';
-import { mergeRecords, type PubMergeRecord } from './pub/merge.js';
+import { tidyInlineShapes } from './pub/inline-shapes.js';
+import { mergeRecords, type PubMergeOptions, type PubMergeRecord } from './pub/merge.js';
+import { selectRecords, type PubMergeSelectOptions } from './pub/merge-select.js';
 import { readMailMerge, setMailMerge, type PubMailMerge, type PubMailMergeChange } from './pub/merge-source.js';
 import { PubPage, PubShape } from './pub/model.js';
+import { isWeb, readNavigationSets, setWeb, type PubNavigationSet } from './pub/navigation-bars.js';
 import { refusePub } from './pub/refusal.js';
 import { PubSession } from './pub/session.js';
 import { SHAPE } from './pub/shape-fields.js';
-import { addBorderArt, borderArtNames } from './pub/shape-effects.js';
+import { addBorderArt, borderArtNames, readBorderArtPictures, type PubBorderArtPictures } from './pub/shape-effects.js';
 import { PubTextStyle } from './pub/style-model.js';
 import { PubText, type PubHost } from './pub/text-model.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
@@ -24,10 +27,11 @@ export { PubTable, PubTableCell, type PubBorder, type PubCellSide } from './pub/
 export type { PubCellDiagonal, PubCellRange } from './pub/edit-table.js';
 export { PubText, type PubLink, type PubParagraph, type PubTextField, type PubTextRun } from './pub/text-model.js';
 export type { PubLinkTarget } from './pub/edit-text.js';
-export type { PubDatePattern, PubNewField, PubPageNumberOf } from './pub/edit-fields.js';
+export type { PubDatePattern, PubNewField, PubPageNumberOf, PubPhoneticGuide } from './pub/edit-fields.js';
 export { PubTextStyle } from './pub/style-model.js';
-export type { PubBorderArt, PubBorderArtChange, PubPictureFormat, PubPictureFormatChange, PubRecolor, PubWrapDistances } from './pub/shape-effects.js';
+export type { PubBorderArt, PubBorderArtChange, PubBorderArtPictures, PubPictureFormat, PubPictureFormatChange, PubRecolor, PubWrapDistances } from './pub/shape-effects.js';
 export type { PubShadow, PubShadowChange } from './pub/shape-shadow.js';
+export type { PubSide, PubSideLine, PubSideLines } from './pub/side-lines.js';
 export type { PubGlow, PubGlowChange, PubReflection, PubReflectionChange } from './pub/shape-glow.js';
 export type { Pub3d, Pub3dChange, Pub3dDirection, Pub3dLight, Pub3dMaterial, PubBevel, PubBevelType } from './pub/shape-3d.js';
 export type { NewOleObject, PubEmbeddedObject, PubObjectFile } from './pub/ole-objects.js';
@@ -35,12 +39,19 @@ export type { PubFormControl, PubFormControlChange, PubFormControlItem, PubFormC
 export type { PubLayoutGuides, PubLayoutGuidesChange } from './pub/layout-guides.js';
 export type { PubDesignObject, PubDesignObjectChange, PubDesignPart, PubMonth } from './pub/design-objects.js';
 export type { PubTextFit } from './pub/text-fit.js';
-export type { PubMeasureOptions, PubTextExtent, PubTextMeasure, PubTextSize } from './pub/text-measure.js';
+export type { PubMeasureOptions, PubTextExtent, PubTextLine, PubTextMeasure, PubTextSize } from './pub/text-measure.js';
 export type { PubFormSettings, PubFormSettingsChange } from './pub/web-parts.js';
 export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';
+export type { PubCalendarOptions } from './pub/calendar.js';
+export type { PubNavigationBarOptions, PubNavigationLink, PubNavigationSet } from './pub/navigation-bars.js';
+export type { PubInlineAlignment, PubInlinePlace } from './pub/inline-shapes.js';
+export type { PubPagePosition } from './pub/edit-text.js';
+export type { PubShapeLink } from './pub/shape-link.js';
 export type { PubMailMerge, PubMailMergeChange, PubMergeColumn, PubMergeComparison, PubMergeFilter, PubMergeKind, PubMergeSort } from './pub/merge-source.js';
-export type { PubMergeRecord } from './pub/merge.js';
+export type { PubMergeOptions, PubMergeRecord } from './pub/merge.js';
+export type { PubMergeColumnType, PubMergeSelectOptions } from './pub/merge-select.js';
+export { readMergeList, type PubMergeList, type PubMergeListOptions } from './pub/merge-list.js';
 export type { PubPageKind } from './pub/session.js';
 export type {
 	PubAlignment, PubCharacterChange, PubCharacterFormat, PubColor, PubLineSpacing, PubList, PubListSeparator, PubListStyle,
@@ -52,9 +63,9 @@ const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
 	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'html-fragments', 'mail-merge', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
 	limitations: Object.freeze([
 		'Shapes of type other are kept but not interpreted',
-		'Design Gallery objects are not drawn again when their options change',
+		'Design Gallery objects are drawn again in other designs only for logos, dots, boxes, barbells and coupons',
 		'Border art that comes with Publisher can be used only when the publication already stores it',
-		'Merging takes records from the caller; the data source is not opened',
+		'Merging takes records or a text file from the caller; the data source is not opened',
 	]),
 });
 /** Object kinds that are listed because this model does not interpret them. */
@@ -83,6 +94,7 @@ export class PubDocument extends Ole2DocumentBase {
 		try {
 			const session = new PubSession(this.getBytes());
 			const result = change(session);
+			tidyInlineShapes(session);
 			const bytes = session.encode();
 			const next = checked(new PubSession(bytes));
 			this.commitBytes(bytes);
@@ -123,6 +135,18 @@ export class PubDocument extends Ole2DocumentBase {
 		const { width, height } = this.pageSize;
 		if (value !== this.orientation) this.setPageSize({ width: height, height: width });
 	}
+	/** Whether the pages are meant for paper or for the web. Only a web publication has navigation bars. */
+	get publicationType(): 'print' | 'web' {
+		return isWeb(this.#session) ? 'web' : 'print';
+	}
+	set publicationType(value: 'print' | 'web') {
+		if (value !== 'print' && value !== 'web') refusePub('A publication is for print or web');
+		if (value !== this.publicationType) this.#edit((session) => setWeb(session, value === 'web'));
+	}
+	/** Bars for web navigation by name; `page.addNavigationBar` makes them and shows them on a page. */
+	get navigationSets(): readonly PubNavigationSet[] {
+		return readNavigationSets(this.#session);
+	}
 	#pages(kind: 'page' | 'master'): readonly PubPage[] {
 		return Object.freeze(this.#session.pages.filter((page) => page.kind === kind).map((page) => new PubPage(this.#host, page.handle)));
 	}
@@ -139,6 +163,11 @@ export class PubDocument extends Ole2DocumentBase {
 				.filter((page) => page.kind === 'other')
 				.flatMap((page) => this.#session.shapesOf(page.handle).map((shape) => new PubShape(this.#host, shape.handle))),
 		);
+	}
+	/** Takes shapes that lie beside the pages, placed from the corner of a page. */
+	get scratchPage(): PubPage | undefined {
+		const page = this.#session.scratchPage;
+		return page && new PubPage(this.#host, page.handle);
 	}
 	/** Find a page, master page or scratch page by its id. */
 	page(id: number): PubPage | undefined {
@@ -198,23 +227,33 @@ export class PubDocument extends Ole2DocumentBase {
 	/**
 	 * A new publication with the records filled in: all pages for each record, or
 	 * the merge area of a catalogue as often as there are records. The records
-	 * come from the caller, who also filters and sorts them.
+	 * come from the caller, for example from `readMergeList()`. With `applyFilters`
+	 * the filters and the sort order of the publication choose and order them.
 	 */
-	merge(records: readonly PubMergeRecord[]): PubDocument {
+	merge(records: readonly PubMergeRecord[], options: PubMergeOptions = {}): PubDocument {
 		const merged = new PubDocument(this.getBytes());
-		merged.#edit((session) => mergeRecords(session, records));
+		merged.#edit((session) => mergeRecords(session, records, options));
 		return merged;
+	}
+	/** Records that the filters of the publication let through, in its sort order. */
+	selectMergeRecords<T extends PubMergeRecord>(records: readonly T[], options: PubMergeSelectOptions = {}): T[] {
+		const source = readMailMerge(this.#session);
+		return source ? selectRecords(source, records, options) : refusePub('The publication has no merge list');
 	}
 	/** Names of the border art stored in the publication, for `shape.setBorderArt()`. */
 	get borderArts(): readonly string[] {
 		return Object.freeze(borderArtNames(this.#session));
 	}
 	/**
-	 * Store border art that repeats a picture along the sides of a shape: a WMF, PNG,
-	 * JPEG, GIF, TIFF or BMP file. Publisher draws the picture as a square, on white.
+	 * Store border art that repeats a picture along the sides of a shape, or has one for each
+	 * corner and side: a WMF, EMF, PNG, JPEG, GIF, TIFF or BMP file. Publisher draws on white.
 	 */
-	addBorderArt(name: string, picture: Uint8Array): void {
+	addBorderArt(name: string, picture: Uint8Array | PubBorderArtPictures): void {
 		this.#edit((session) => addBorderArt(session, name, picture));
+	}
+	/** Pictures of stored border art, for example to add it to another publication. */
+	borderArtPictures(name: string): PubBorderArtPictures {
+		return readBorderArtPictures(this.#session, name);
 	}
 	/**
 	 * Records that are kept as they are because their fields cannot be read.

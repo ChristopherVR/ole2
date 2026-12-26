@@ -61,7 +61,7 @@ function childList(session: PubSession, owner: number): { count: number; list: n
 		? { count: SHAPE.groupCount, list: SHAPE.group }
 		: { count: PAGE.count, list: PAGE.shapes };
 }
-function editChildren(session: PubSession, owner: number, change: (handles: number[]) => number[]): void {
+export function editChildren(session: PubSession, owner: number, change: (handles: number[]) => number[]): void {
 	const { count, list } = childList(session, owner);
 	setFields(session, owner, (fields) => withChildren(fields, change(childHandles(fields, list)), count, list));
 }
@@ -119,7 +119,7 @@ export const extent = (frame: Rect): PubField[] => [
 /** Create the two halves of a shape and put it in front of its page. */
 export function insertShape(session: PubSession, page: number, spec: NewShape): number {
 	const record = session.page(page);
-	if (record.kind === 'other') refusePub('The page cannot take shapes');
+	if (record.kind === 'other' && ![session.scratchPage, session.barPage].some((item) => item?.handle === page)) refusePub('The page cannot take shapes');
 	checkRect(spec.frame);
 	const handle = nextHandle(session);
 	const text = spec.storyId === undefined ? 258 : 259;
@@ -364,7 +364,7 @@ function* weakReferences(fields: readonly PubField[]): Generator<number> {
 	}
 }
 /** Take shapes off the lists that name them without needing them: the shapes text runs around, and the copies of a navigation bar. */
-function unlist(session: PubSession, gone: ReadonlySet<number>): void {
+export function unlist(session: PubSession, gone: ReadonlySet<number>): void {
 	const stays = (item: PubField): boolean => !gone.has(numberOf([item], item.id) ?? 0);
 	for (const object of [...session.contents.objects.values()]) {
 		const around = objectType(object) === PO.shape ? fieldOf(object.fields, SHAPE.wrapped) : undefined;

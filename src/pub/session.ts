@@ -27,7 +27,7 @@ const PATHS = {
 } as const;
 
 /** Fields of the objects in the Contents stream. */
-export const DOC = { pages: 2, size: 0x12, scheme: 0x22, printing: 3, pageCount: 0x23, masterCount: 0x2d } as const;
+export const DOC = { names: 0x18, web: 0x0c, bars: 0x3b, pages: 2, size: 0x12, scheme: 0x22, printing: 3, pageCount: 0x23, masterCount: 0x2d } as const;
 export const PAGE = {
 	count: 1, shapes: 2, guides: 3, centre: 5, place: 6, ignoreMaster: 7, web: 9, background: 0x0a, form: 0x0b, master: 0x0d,
 	abbreviation: 0x0e, description: 0x0f, role: 0x10, scratchCentre: 0x11,
@@ -220,6 +220,14 @@ export class PubSession {
 	shapesChanged(): void {
 		this.#shapes = undefined;
 	}
+	/** The page for shapes beside the pages. Publisher keeps empty pages behind it. */
+	get scratchPage(): PageRecord | undefined {
+		return this.pages.find((page) => page.kind === 'other');
+	}
+	/** The hidden page with one bar of every set for web navigation, which Publisher copies for new pages. */
+	get barPage(): PageRecord | undefined {
+		return this.pages.filter((page) => page.kind === 'other')[2];
+	}
 	/** Shapes directly on a page or in a group, back to front. */
 	shapesOf(owner: number): ShapeRecord[] {
 		return [...this.shapes.values()].filter((shape) => objectOwner(this.object(shape.handle)) === owner);
@@ -261,3 +269,5 @@ export class PubSession {
 }
 export const pageName = (fields: readonly PubField[]): string | undefined => textOf(fields, PAGE.description) || undefined;
 export const ignoresMaster = (fields: readonly PubField[]): boolean => isTrue(fields, PAGE.ignoreMaster);
+/** The colour scheme with black for colours that are missing. */
+export const schemeOf = (session: PubSession): string[] => session.scheme.map((color) => color ?? '000000');

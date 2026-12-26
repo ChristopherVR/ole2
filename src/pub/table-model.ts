@@ -1,6 +1,7 @@
 /** Tables: a grid of cells whose texts are parts of one story. */
 
 import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
+import { readFill, type PptFillChange, type PptFillFormat } from '../ppt/edit/shape-format.js';
 import type { ArtNode } from './escher.js';
 import { decorationFields, decorations, setFields, tableOf } from './edit-shapes.js';
 import {
@@ -8,8 +9,9 @@ import {
 	type Axis, type BorderPiece, type CellPlace, type Grid, type PubCellDiagonal, type PubCellRange,
 } from './edit-table.js';
 import { childrenOf, fieldOf, FT, longField, numberOf, PubFormatError, withField, wordField, type PubField } from './fields.js';
+import { setFill } from './fill.js';
 import { refusePub } from './refusal.js';
-import type { PubSession } from './session.js';
+import { schemeOf, type PubSession } from './session.js';
 import { decodeColor, encodeColor, type PubColor } from './text-format.js';
 import { shownRows } from './shown-size.js';
 import type { PubMeasureOptions, PubTextMeasure, TextSource } from './text-measure.js';
@@ -94,11 +96,37 @@ export class PubTableCell {
 			);
 		});
 	}
+	/** @internal The drawing that fills the cell. */
+	get fillShape(): ArtNode | undefined {
+		return this.#fillShape(this.#host.view());
+	}
 	#fillShape(session: PubSession): ArtNode | undefined {
 		const { index } = this.#locate(session);
 		return decorations(session).list.find((node) => {
 			const fields = decorationFields(node);
 			return tableOf(node) === this.#table && !fieldOf(fields, 1) && (numberOf(fields, 3) ?? 0) === index;
+		});
+	}
+	/** The fill with its pattern, gradient or picture; undefined when the cell is not filled. */
+	get fill(): PptFillFormat | undefined {
+		const session = this.#host.view();
+		const shape = this.#fillShape(session);
+		return shape && readFill([shape], schemeOf(session), { document: session.store.document, pictures: session.pictures });
+	}
+	/** Change the fill; `null` removes it. */
+	setFill(change: PptFillChange | null): void {
+		if (change === null) {
+			this.fillColor = undefined;
+			return;
+		}
+		this.#host.edit((session) => {
+			let shape = this.#fillShape(session);
+			if (!shape) {
+				shape = decoration([longField(2, this.#table, FT.link), ...cellNumber(this.#locate(session).index)]);
+				setProps(shape, new Map([[PROP.fillFlags, FILLED]]));
+				decorations(session).add(shape);
+			}
+			setFill(session, shape, change);
 		});
 	}
 	/** Fill colour; undefined when the cell is not filled. */
@@ -219,7 +247,11 @@ export class PubTable {
 	measureRows(measure: PubTextMeasure, options: PubMeasureOptions = {}): readonly number[] {
 		const session = this.#host.view();
 		const { cells } = this.#grid();
-		const source = (index: number): TextSource => this.cell(cells[index]!.row, cells[index]!.column).text.source;
+		const source = (index: number): TextSource => {
+			const { row, column, second } = cells[index]!;
+			const cell = this.cell(row, column);
+			return (second ? cell.secondText! : cell.text).source;
+		};
 		return Object.freeze(shownRows(session, this.#id, source, measure, options).map((height) => Math.round(height * 1000) / 1000));
 	}
 	#resize(widths: (old: readonly number[]) => readonly number[], heights: (old: readonly number[]) => readonly number[]): void {

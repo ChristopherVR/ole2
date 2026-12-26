@@ -69,6 +69,8 @@ export interface PubCharacterFormat {
 	readonly positionPoints?: number;
 	/** Points added between this character and the next. */
 	readonly kerningPoints?: number;
+	/** Text of this size and larger is kerned by the pairs of its font. */
+	readonly pairKerningFromPoints?: number;
 	/** Character spacing in percent; 100 is normal. */
 	readonly trackingPercent?: number;
 	/** Character width in percent; 100 is normal. */
@@ -134,6 +136,7 @@ export const CP = {
 	language: 0x12,
 	smallCaps: 0x13,
 	allCaps: 0x14,
+	pairKerning: 0x18,
 	position: 0x1a,
 	kerning: 0x1b,
 	underline: 0x1e,
@@ -442,6 +445,7 @@ export function characterFormat(fields: readonly PubField[], tables: TextTables)
 		color: stored === undefined ? undefined : decodeColor(stored, tables.scheme),
 		positionPoints: points(fields, CP.position),
 		kerningPoints: points(fields, CP.kerning),
+		pairKerningFromPoints: points(fields, CP.pairKerning),
 		trackingPercent: percent(CP.tracking),
 		scalingPercent: percent(CP.scaling),
 		languageId: numberOf(fields, CP.language),
@@ -464,6 +468,8 @@ function readTabs(fields: readonly PubField[]): readonly PubTab[] | undefined {
 		}),
 	);
 }
+/** Publisher leaves out the separator of a list whose numbers have none. */
+const PLAIN_SEPARATOR = 3 * 0x10000;
 function readListFormat(fields: readonly PubField[], tables: TextTables): PubList | undefined {
 	const list = fieldOf(fields, PP.list)?.fields;
 	const kind = numberOf(list, 0);
@@ -477,7 +483,7 @@ function readListFormat(fields: readonly PubField[], tables: TextTables): PubLis
 		bulletFontName: bullet && font !== undefined ? tables.fonts[font] : undefined,
 		bulletSizePoints: bullet ? points(fields, PP.bulletSize) : undefined,
 		start: bullet ? undefined : (numberOf(fields, PP.listStart) ?? 1),
-		separator: bullet ? undefined : SEPARATORS[(numberOf(fields, PP.listSeparator) ?? 0) >>> 16],
+		separator: bullet ? undefined : SEPARATORS[(numberOf(fields, PP.listSeparator) ?? PLAIN_SEPARATOR) >>> 16],
 		indentPoints: points(fields, PP.listIndent),
 	});
 }
@@ -620,7 +626,7 @@ const FONT_SCRIPTS = [0, 1, 2, 3, 4, 5, 0x2a, 0x2c];
 const CHARACTER_IDS: Readonly<Record<keyof PubCharacterFormat, readonly number[]>> = {
 	fontName: [CP.fonts], fontSizePoints: [CP.size], bold: [CP.bold], italic: [CP.italic], underline: [CP.underline],
 	strikethrough: [CP.strike], smallCaps: [CP.smallCaps], allCaps: [CP.allCaps], script: [CP.script],
-	color: [CP.color, CP.fill], positionPoints: [CP.position], kerningPoints: [CP.kerning],
+	color: [CP.color, CP.fill], positionPoints: [CP.position], kerningPoints: [CP.kerning], pairKerningFromPoints: [CP.pairKerning],
 	trackingPercent: [CP.tracking], scalingPercent: [CP.scaling], languageId: [CP.language],
 };
 /** Field changes for a character format: undefined removes a field. */
@@ -656,6 +662,7 @@ export function characterChanges(change: PubCharacterChange, editor: TextTableEd
 		},
 		positionPoints: (value) => pointsField(CP.position, value, 'Position', -1584, 1584),
 		kerningPoints: (value) => pointsField(CP.kerning, value, 'Kerning', -600, 600),
+		pairKerningFromPoints: (value) => pointsField(CP.pairKerning, value, 'Pair kerning', 0.5, 999.9),
 		trackingPercent: (value) => percent(CP.tracking, value, 'Tracking', 0.1, 600),
 		scalingPercent: (value) => percent(CP.scaling, value, 'Scaling', 0.1, 600),
 		languageId: (value) =>

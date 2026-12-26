@@ -32,6 +32,8 @@ export const PO = {
 	shape: 0x01,
 	table: 0x10,
 	line: 0x20,
+	/** Names of shapes that Publisher itself looks for. */
+	names: 0x73,
 	/** A form control of a web publication. */
 	control: 0x21,
 	group: 0x30,
@@ -56,6 +58,10 @@ export const PO = {
 	/** Lists the text frames by story and place in the chain. */
 	frameIndex: 0x61,
 	tableCells: 0x63,
+	/** Everything about the texts; owns the lists of frames, stories and shapes in texts. */
+	text: 0x5b,
+	/** Lists the shapes that stand in texts. */
+	inlineShapes: 0x70,
 	/** Lists the stories. */
 	storyIndex: 0x65,
 	picture: 0x66,

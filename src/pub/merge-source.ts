@@ -38,7 +38,7 @@ export interface PubMergeFilter {
 	readonly column: string;
 	readonly comparison: PubMergeComparison;
 	readonly value: string;
-	/** How the filter goes together with the one before it. */
+	/** How the filter goes together with the next one. `and` binds closer than `or`. */
 	readonly conjunction: 'and' | 'or';
 }
 export interface PubMergeSort {
