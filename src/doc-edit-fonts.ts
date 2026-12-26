@@ -43,8 +43,8 @@ export class FontEditor {
 		this.#fonts = readDocFonts(ctx.table, ctx.pair(FONT_TABLE));
 	}
 
-	/** Index of `name`, compared without case; appends a font when the table has none. */
-	index(name: unknown): number {
+	/** Index of `name`, compared without case; appends a font when the table has none, with the `record` of another document if given. */
+	index(name: unknown, record?: Uint8Array): number {
 		if (!isFontName(name)) return refuse('invalid-formatting');
 		const hit = this.#fonts.find((f) => f.name.toLowerCase() === name.toLowerCase());
 		if (hit) return hit.index;
@@ -52,7 +52,7 @@ export class FontEditor {
 		const declared = at.lcb >= 4 && at.fc <= this.#ctx.table.length - 4 ? this.#ctx.table[at.fc]! | (this.#ctx.table[at.fc + 1]! << 8) : -1;
 		// Appending is only right when every existing entry was understood.
 		if (declared !== this.#fonts.length - this.#added.length) return refuse('unreadable-font-table');
-		const entry = fontEntry(name);
+		const entry = record ?? fontEntry(name);
 		const ffid = entry[1]!;
 		const index = this.#fonts.length;
 		if (index >= 0x7ff0) return refuse('resource-limit');

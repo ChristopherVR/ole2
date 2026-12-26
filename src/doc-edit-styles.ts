@@ -88,7 +88,7 @@ const STI_END = 0x178;
 const LATENT = Uint8Array.of(0x36, 6, 0, 0);
 
 /** The stylesheet with room for a built-in style of a later version of Word ([MS-DOC] Stshif, StshiLsd). */
-function withIdentifier(sheet: Uint8Array, sti: number): Uint8Array {
+export function withIdentifier(sheet: Uint8Array, sti: number): Uint8Array {
 	const v = new DataView(sheet.buffer, sheet.byteOffset, sheet.byteLength);
 	const end = v.getUint16(8, true), size = v.getUint16(0, true);
 	if (sti < end || sti >= STI_END) return sheet;
@@ -164,7 +164,10 @@ export function addStyle(src: EditSource, options: DocNewStyleOptions): { istd: 
 /** Add the built-in style with a style identifier. */
 export function addBuiltInStyle(src: EditSource, sti: number): EditOutcome {
 	const own = BUILT_IN_STYLES.find((s) => s.sti === sti) ?? refuse('unknown-style');
-	return addStyle(src, { name: own.name }).outcome;
+	// Entries of indexes and tables of contents are indented by the size of the text for each level.
+	const step = (src.formatting.styles.find((s) => s?.sti === 0)?.character.sizePt ?? 10) * 20;
+	const paragraph = sti >= 10 && sti <= 18 ? { indentLeftTwips: step * (sti - 9), firstLineTwips: -step } : sti >= 19 && sti <= 27 ? { indentLeftTwips: step * (sti - 19), spaceAfterTwips: null } : undefined;
+	return addStyle(src, { name: own.name, ...(paragraph && { paragraph }) }).outcome;
 }
 
 /** Add table styles with the property lists that Word has for them, all in one go. */

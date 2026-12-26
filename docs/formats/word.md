@@ -24,13 +24,13 @@
 | `bookmarks` | `name`, `text`, `remove()` |
 | `smartTags`, `xmlTags` | Smart tags and custom XML tags with `namespace`, `name`, `attributes`, position and `remove()` |
 
-- Edits append to the file, so replaced and deleted content stays in it as unused bytes. Call `document.compact()` to rewrite the document with only what it still uses, for example before sharing it after removing text. `compact({ dropUnused: true })` also drops styles and fonts that nothing uses, names of authors who have no comment or tracked change left, and the list of who saved the file where.
+- Edits append to the file, so replaced and deleted content stays in it as unused bytes. Call `document.compact()` to rewrite the document with only what it still uses, for example before sharing it after removing text. `compact({ dropUnused: true })` also drops styles and fonts that nothing uses, names of authors who have no comment or tracked change left, and the list of who saved the file where. `serialize({ compact: true })` compacts each time you save. When a damaged file refuses, `compact({ dropDamaged: true })` leaves out the damaged tables and pictures that the text does not need and returns what they were.
 - Text can have any length. `\r` or `\n` in it starts a new paragraph with the formatting of the edited one.
 - Only the part that differs is replaced, so formatting and bookmarks in the unchanged part stay. New text takes the formatting of the text it replaces, or else of the character before it.
 - `text` contains placeholders for things that are not text: pictures (`\u0001`), automatic note numbers (`\u0002`), comment marks (`\u0005`), drawing anchors (`\u0008`) and field marks (`\u0013` to `\u0015`). Keep them in the new text in the same order, or leave all of them out to replace the whole paragraph. The mark at the start of a note or comment is kept if you leave it out.
 - `paragraph.insertBefore(text, options)`, `insertAfter(text, options)` and `remove()` work in every container. The last paragraph of a cell, note or section can be removed as long as another one remains.
-- `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection.
-- `document.addSmartTag(cpStart, cpEnd, { namespace, name, attributes })` marks text with a smart tag, and `addXmlTag(cpStart, cpEnd, { namespace, name, placeholder })` with a custom XML tag of Word 2003.
+- `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. Drawings anchored at the ends of the range stay, and so do comments on text before it. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection.
+- `document.addSmartTag(cpStart, cpEnd, { namespace, name, attributes })` marks text with a smart tag, and `addXmlTag(cpStart, cpEnd, { namespace, name, attributes, placeholder })` with a custom XML tag of Word 2003.
 - Setting `text` of an empty header or footer slot creates it.
 
 Fields, sections, notes, comments, bookmarks, text boxes, drawing anchors, content controls and proofing ranges after an edit are moved with their text.
@@ -80,7 +80,7 @@ table.rows[2].cells[1].mergeRight(1);
 
 `updateFields` handles REF, DATE, TIME, SEQ, IF, COMPARE, QUOTE, `=` formulas with bookmarks and table cells, document properties, DOCVARIABLE, and FILENAME when you give `fileName`, with the `\*`, `\#` and `\@` formats. REF also gives paragraph numbers (`\n`, `\r`, `\w`, with `\t` and `\p`). `now`, `datePicture`, `timePicture` and `locale` set what Word takes from the system, and `kinds` limits the update. It returns one entry per field with its `status`; a field that needs something you did not give, or a value that does not exist, keeps its result, and `reason` says why. NUMWORDS, NUMCHARS and similar counts are counted as Word does.
 
-Page numbers come from your layout. `layout.pageNumber(cp)` returns the page of a character; PAGE, NUMPAGES, SECTIONPAGES and PAGEREF, tables of contents and of figures (TOC) and indexes (INDEX) are then built anew. `document.addEntryField(cp, 'XE "apple"')` adds an index entry. `include(request)` gives the text or picture for INCLUDETEXT, INCLUDEPICTURE and LINK, and `answer(question)` the answer for ASK and FILLIN. A REF to a table, picture or note takes a copy of it; `referenceFormatting: true` gives referenced text its own formatting too.
+Page numbers come from your layout. `layout.pageNumber(cp)` returns the page of a character; PAGE, NUMPAGES, SECTIONPAGES and PAGEREF, tables of contents and of figures (TOC) and indexes (INDEX) are then built anew. `document.addEntryField(cp, 'XE "apple"')` adds an index entry. `include(request)` gives the text or picture for INCLUDETEXT, INCLUDEPICTURE and LINK, or `{ document }`, the bytes of a DOC whose content INCLUDETEXT takes in with its styles, lists, tables and pictures, and `answer(question)` the answer for ASK and FILLIN. A REF to a table, picture or note takes a copy of it; `referenceFormatting: true` gives referenced text its own formatting too.
 
 ```ts
 const book = createDoc({ builtInStyles: true });
@@ -144,7 +144,7 @@ const reportBytes = report.serialize();
 
 ## Tracked changes
 
-`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting, whole table rows, row and cell formatting and page setup, and new drawings, are stored as tracked changes; as in Word, merged cells, comments, bookmarks and styles are not tracked. `document.trackChanges` is the switch Word itself follows.
+`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting, whole table rows, row and cell formatting and page setup, and new and removed drawings, are stored as tracked changes; as in Word, merged cells, comments, bookmarks and styles are not tracked, and of a new or deleted column only the new width of the table is. `document.trackChanges` is the switch Word itself follows.
 
 ```ts
 const draft = createDoc();

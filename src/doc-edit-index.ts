@@ -6,8 +6,9 @@
  */
 import { append, appendRich, inTable, NO_FORMAT, richText } from './doc-edit-field-content.js';
 import type { FieldContent, RichText, VisibleCharacter } from './doc-edit-field-content.js';
-import { columnWidth, EDGE, entryArgument, entryText, hasTabs, inEntryStory, mainPosition, message, pageText, sectionAt, tabStops, unescaped } from './doc-edit-field-entries.js';
+import { columnWidth, EDGE, entryArgument, entryText, documentPlace, hasTabs, message, entryPage, pageText, sectionAt, tabStops, unescaped } from './doc-edit-field-entries.js';
 import { concatBytes, prl, prl16 } from './doc-edit-prl.js';
+import type { EditSource } from './doc-edit-source.js';
 import type { EntrySource } from './doc-edit-toc.js';
 import type { ParsedField } from './doc-field-code.js';
 import { skip } from './doc-field-format.js';
@@ -25,7 +26,7 @@ interface Node {
 	readonly text: string;
 	readonly key: string;
 	readonly look: RichText;
-	readonly pages: { readonly text: string; readonly look: Uint8Array }[];
+	readonly pages: RichText[];
 	readonly notes: RichText[];
 	readonly children: Map<string, Node>;
 }
@@ -62,12 +63,57 @@ function parts(argument: readonly VisibleCharacter[]): { characters: VisibleChar
 	});
 }
 
+/** An XE field. `shown` gives the page of the entry. */
+interface Mark {
+	readonly field: Pick<DocField, 'cpBegin' | 'cpSeparator' | 'cpEnd'>;
+	readonly place: number;
+	readonly shown: () => ReturnType<typeof pageText>;
+}
+
+const ENTRY_STORIES = new Set(['main', 'textboxes', 'footnotes', 'endnotes']);
+const DOP = 31;
+/** Endnotes stand at the end of the document, not of their section ([MS-DOC] DopBase.epc). */
+function endnotesLast(src: EditSource): boolean {
+	const { fc, lcb } = src.ctx.pair(DOP);
+	return lcb < 55 || (src.ctx.table[fc + 54]! & 3) === 3;
+}
+
+/** The entries of the main text, its boxes and its notes, by section and page. On one page the main text comes first. */
+function marksInOrder(source: EntrySource, limits: { readonly cpStart: number; readonly cpEnd: number } | undefined): Mark[] {
+	const { src, layout } = source;
+	const last = src.structure.sections.length - 1, atEnd = endnotesLast(src);
+	const pageAt = (cp: number, place: number) => layout && entryPage(src, { pageNumber: (x) => layout.pageNumber(source.origin(x)) }, cp, place);
+	const inside = (cp: number) => !limits || (cp >= limits.cpStart && cp < limits.cpEnd);
+	const marks = [...src.fields, ...unlistedFields(src)].flatMap((field) => {
+		const story = src.ctx.storyOf(field.cpBegin) ?? '';
+		if (!/^\s*XE\b/iu.test(field.instruction) || !ENTRY_STORIES.has(story)) return [];
+		const place = documentPlace(src, field.cpBegin);
+		if (place === undefined || !inside(place)) return [];
+		let known: ReturnType<typeof pageText> | null = null;
+		const shown = () => {
+			if (known === null) known = pageAt(field.cpBegin, place);
+			return known;
+		};
+		const own = src.structure.sections.findIndex((s) => place >= s.start && place < s.end);
+		return [{ field, place, shown, story, section: story === 'endnotes' && atEnd ? last : own < 0 ? last : own }];
+	});
+	// Only text that is not in the order of the pages needs them.
+	const mixed = marks.some((m) => m.story !== 'main') && layout !== undefined;
+	const found = mixed ? marks.map((m) => ({ ...m, number: m.shown()?.number })) : marks.map((m) => ({ ...m, number: undefined }));
+	// Notes count for a part of the document when they stand on its pages.
+	const ends = limits && mixed && [limits.cpStart, Math.max(limits.cpStart, limits.cpEnd - 1)].map((cp) => ({ section: src.structure.sections.findIndex((s) => cp >= s.start && cp < s.end), number: pageAt(cp, cp)?.number }));
+	type Found = (typeof found)[number];
+	const order = (a: Pick<Found, 'section' | 'number'>, b: Pick<Found, 'section' | 'number'>) => a.section - b.section || (a.number === undefined || b.number === undefined ? 0 : a.number - b.number);
+	return found.filter((m) => !ends || !m.story.endsWith('notes') || (order(m, ends[0]!) >= 0 && order(m, ends[1]!) <= 0))
+		.sort((a, b) => order(a, b) || Number(a.story !== 'main') - Number(b.story !== 'main') || a.place - b.place || a.field.cpBegin - b.field.cpBegin);
+}
+
 /** Sort and lay out the entries. `columns` is the count a `\c` switch asks for. */
 export function indexContent(source: EntrySource, f: DocField, p: ParsedField, language: number): { content: FieldContent; columns: number | undefined } {
 	const { src, layout } = source;
 	const { switches } = p;
 	for (const key of switches.keys()) if (!KNOWN.has(key)) skip('unsupported-switch');
-	if (inTable(src, f.cpBegin)) skip('in-a-table');
+	if (f.story !== 'main') return { content: message('Error! Index not allowed in footnote, endnote, header, footer, or comment.'), columns: undefined };
 	const order = indexOrder(switches.has('z') ? Number(switches.get('z')) : language) ?? skip('unsupported-language');
 	const limits = switches.has('b') ? src.bookmarks.find((b) => b.name.toLowerCase() === (switches.get('b') ?? '').toLowerCase()) ?? skip('missing-bookmark') : undefined;
 	const type = (switches.get('f') || '').toUpperCase();
@@ -76,18 +122,15 @@ export function indexContent(source: EntrySource, f: DocField, p: ParsedField, l
 
 	const root = node('', '', richText());
 	/** The page of `cp`, in the format of the section the entry is in. */
-	const page = (cp: number, place: number): string => {
+	const page = (cp: number, place: number) => {
 		if (!layout) return skip('no-layout');
-		return (pageText(src, { pageNumber: (x) => layout.pageNumber(source.origin(x)) }, cp, place) ?? skip('no-page-number')).text;
+		return (pageText(src, { pageNumber: (x) => layout.pageNumber(source.origin(x)) }, cp, place) ?? skip('no-page-number'));
 	};
 	const sequence = switches.get('s'), divider = switches.get('d') ?? '-';
-	/** The number of the chapter, or whatever a SEQ field counts, before the page. */
-	const chapter = (cp: number) => (sequence === undefined ? '' : `${source.sequence(sequence, cp)}${divider}`);
+	/** The number of the chapter, or whatever a SEQ field counts, before the page. It stays 0 in notes and boxes. */
+	const chapter = (cp: number) => (sequence === undefined ? '' : `${src.ctx.storyOf(cp) === 'main' ? source.sequence(sequence, cp) : 0}${divider}`);
 	const between = switches.get('g') ?? '\u2013';
-	const marks = [...src.fields, ...unlistedFields(src)].filter((x) => /^\s*XE\b/iu.test(x.instruction) && inEntryStory(src, x.cpBegin))
-		.map((field) => ({ field, place: mainPosition(src, field.cpBegin) ?? 0 })).sort((a, b) => a.place - b.place || a.field.cpBegin - b.field.cpBegin);
-	for (const { field, place } of marks) {
-		if (limits && (place < limits.cpStart || place >= limits.cpEnd)) continue;
+	for (const { field, place, shown } of marksInOrder(source, limits)) {
 		const entry = source.parse(field);
 		if ((entry.switches.get('f') || '').toUpperCase() !== type) continue;
 		const levels = parts(entryArgument(src, field));
@@ -108,27 +151,37 @@ export function indexContent(source: EntrySource, f: DocField, p: ParsedField, l
 			if (!at.notes.some((n) => n.text === text)) at.notes.push(append(richText(), text, plain));
 			continue;
 		}
-		let text = '';
+		const own = () => `${chapter(field.cpBegin)}${(shown() ?? skip('no-page-number')).text}`;
+		const look = concatBytes([plain, ...(entry.switches.has('b') ? [prl(0x0835, 1), prl(0x085c, 1)] : []), ...(entry.switches.has('i') ? [prl(0x0836, 1), prl(0x085d, 1)] : [])]);
+		const text = richText();
 		if (entry.switches.has('r')) {
 			const b = src.bookmarks.find((x) => x.name.toLowerCase() === (entry.switches.get('r') ?? '').toLowerCase()) ?? skip('missing-bookmark');
-			const from = page(b.cpStart, place), to = page(Math.max(b.cpStart, b.cpEnd - 1), place);
-			text = `${chapter(b.cpStart)}${from === to ? from : `${from}${between}${to}`}`;
-		} else text = `${chapter(place)}${page(field.cpBegin, place)}`;
-		const look = concatBytes([plain, ...(entry.switches.has('b') ? [prl(0x0835, 1), prl(0x085c, 1)] : []), ...(entry.switches.has('i') ? [prl(0x0836, 1), prl(0x085d, 1)] : [])]);
-		if (!at.pages.some((x) => x.text === text)) at.pages.push({ text, look });
+			if (src.ctx.storyOf(b.cpStart) !== 'main') {
+				append(text, 'Error! Not a valid bookmark in entry on page ', concatBytes([plain, prl(0x0835, 1), prl(0x085c, 1)]));
+				append(text, own(), plain);
+			} else {
+				const from = page(b.cpStart, b.cpStart).text, to = page(Math.max(b.cpStart, b.cpEnd - 1), Math.max(b.cpStart, b.cpEnd - 1)).text;
+				append(text, `${chapter(b.cpStart)}${from === to ? from : `${from}${between}${to}`}`, look);
+			}
+		} else append(text, own(), look);
+		// The same page counts once, unless another one stands between.
+		if (at.pages.at(-1)?.text !== text.text) at.pages.push(text);
 	}
 
+	const checked = (n: Node): void => { for (const x of n.children.values()) { if (!order.knows(x.key)) skip('unsupported-language'); checked(x); } };
+	checked(root);
 	const sorted = (n: Node) => [...n.children.values()].sort((a, b) => order.compare(a.key, b.key));
 	// The letters of `\p` compare without their case and accents.
 	const top = sorted(root).filter((n) => !letters || within(n.key, letters[1]!, letters[2]!));
 	const columns = switches.has('c') ? Number(switches.get('c')) : undefined;
-	if (columns !== undefined && (!Number.isInteger(columns) || columns < 1 || columns > 4)) skip('bad-instruction');
-	if (!top.length) return { content: message('No index entries found.'), columns: undefined };
+	if (columns !== undefined && (!Number.isInteger(columns) || columns < 1 || columns > 9)) skip('bad-instruction');
+	// Word makes no sections in a table, and says this instead.
+	if (!top.length || (columns !== undefined && inTable(src, f.cpBegin))) return { content: message('No index entries found.'), columns: undefined };
 
 	const first = switches.get('e'), between2 = switches.get('l') ?? ', ';
 	const describe = (n: Node): RichText => {
 		const out = appendRich(richText(), n.look);
-		n.pages.forEach((x, i) => { append(out, i ? between2 : first ?? ', ', plain); append(out, x.text, x.look); });
+		n.pages.forEach((x, i) => { append(out, i ? between2 : first ?? ', ', plain); appendRich(out, x); });
 		n.notes.forEach((x, i) => { append(out, n.pages.length || i ? between2 : first ?? switches.get('k') ?? '. ', plain); appendRich(out, x); });
 		return out;
 	};
@@ -145,8 +198,8 @@ export function indexContent(source: EntrySource, f: DocField, p: ParsedField, l
 	if (heading !== undefined && heading.replace(/a/iu, '').match(/\p{L}/u)) skip('unsupported-switch');
 	let letter: string | undefined;
 	for (const n of top) {
-		const own = order.letter(n.key);
-		if (heading !== undefined && own !== letter) add(HEADING_STYLE, append(richText(), heading.replace(/a/iu, () => own), plain), KEEP_WITH_NEXT);
+		const own = heading === undefined ? undefined : order.letter(n.key, letter) ?? skip('unsupported-language');
+		if (heading !== undefined && own !== undefined && own !== letter) add(HEADING_STYLE, append(richText(), heading.replace(/a/iu, () => own), plain), KEEP_WITH_NEXT);
 		letter = own;
 		if (switches.has('r')) {
 			const line = richText();

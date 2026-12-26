@@ -77,7 +77,7 @@ describe('field results', () => {
 			d.addField(0, '= 21 \\* Ordinal');
 			const [first, second] = d.updateFields();
 			expect(first!.result).toBe(ordinal);
-			expect(second).toMatchObject(languageId === 1033 ? { result: 'twenty-one' } : { status: 'skipped', reason: 'unsupported-language' });
+			expect(second).toMatchObject({ result: { 1031: 'Einundzwanzig', 1033: 'twenty-one', 1036: 'vingt et un' }[languageId] });
 		}
 	});
 

@@ -3,6 +3,7 @@ import { docVba } from './vba-store-doc.js';
 import type { OleDocumentPropertyEdit } from './ole-document-properties.js';
 import type { OlePropertyEditOptions } from './ole-property-types.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
+import type { Ole2SerializeOptions } from './ole2-document-base.js';
 import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-document-doc-editor.js';
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
 import type { DocSprm } from './ole-document-doc-runs.js';
@@ -11,6 +12,7 @@ import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 import type { DocNewControlOptions } from './doc-edit-controls.js';
 import type { DocCompactOptions } from './doc-compact.js';
+import type { DocCompactLoss } from './doc-compact-damage.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
@@ -28,7 +30,7 @@ import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fiel
 import { unlistedFields } from './doc-unlisted-fields.js';
 import type { DocEntryField } from './doc-unlisted-fields.js';
 import type { DocOtherControlOptions } from './doc-edit-other-controls.js';
-import { replaceWithAnchors } from './doc-edit-anchors.js';
+import { keepsAnchors, replaceWithAnchors } from './doc-edit-anchors.js';
 import { refuse } from './doc-edit-error.js';
 import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 import { changeAuthor } from './doc-edit-record.js';
@@ -129,7 +131,7 @@ const DOC_CAPABILITIES = Object.freeze({
 		'Fields are worked out only by updateFields. Page numbers, answers and other files come from its options; without them such fields keep their stored result.',
 		'Text changes discard deprecated layout and undo caches and tables that MS-DOC reserves, and mark the edited paragraphs for a new spelling check.',
 		'Drawing objects can stand in the main text, headers and footers only.',
-		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, formatting of characters, paragraphs, rows, cells and pages, whole rows and new drawings.',
+		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, formatting of characters, paragraphs, rows, cells and pages, whole rows, new and removed drawings, and the width of tables whose columns change.',
 		'Content controls are plain text in this format. Current versions of Word remove the custom XML tags of Word 2003.',
 		'Run handles expire after every edit. Other handles follow their item until it is deleted.',
 		'Unsupported edits and processing limits throw without changing the document.',
@@ -164,6 +166,11 @@ const unfit = (): never => { throw new Error('tracked'); };
 
 /** Processing limits must stop an edit, not send it to another writer. */
 const isLimit = (error: unknown) => error instanceof Error && /limit/iu.test(error.message);
+
+export interface DocSerializeOptions extends Ole2SerializeOptions {
+	/** Compact the document before it is saved: `true`, or the options of `compact()`. Default false. */
+	readonly compact?: boolean | DocCompactOptions;
+}
 
 /** Editable legacy Word document. Collections return live
  * handles; every edit is built on a copy, re-read, checked and then committed. */
@@ -381,11 +388,12 @@ export class DocDocument extends Ole2DocumentBase {
 
 	/**
 	 * Replace absolute CPs `[cpStart, cpEnd)`, inside one story, with text of any length. `\r` or `\n` starts a
-	 * paragraph. A range with a note, comment, drawing, half a field or an XML tag refuses, unless
-	 * `removeAnchors` asks to delete it as Word does.
+	 * paragraph. As in Word, drawings at the ends of the range stay, and so does a comment on text before it.
+	 * A range with another note, comment or drawing, half a field or an XML tag refuses, unless `removeAnchors`
+	 * asks to delete it as Word does.
 	 */
 	replaceRange(cpStart: number, cpEnd: number, text: string, options: DocReplaceOptions = {}): void {
-		if (!options.removeAnchors) return this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
+		if (!options.removeAnchors) return this.#edit((src) => (keepsAnchors(src, cpStart, cpEnd) ? replaceWithAnchors(src, cpStart, cpEnd, text, true) : replaceText(src, cpStart, cpEnd, text)));
 		this.#edit((src) => ({ ...replaceWithAnchors(src, cpStart, cpEnd, text), withText: true }));
 	}
 	/** Smart tags: names and attributes that Word put on text. Damaged tables throw. */
@@ -446,9 +454,19 @@ export class DocDocument extends Ole2DocumentBase {
 	/**
 	 * Rewrite the file with only what the document still uses. This drops the text, formatting, pictures and
 	 * objects that edits, by this library or by Word's fast saves, replaced or deleted. `dropUnused` also takes
-	 * out unused styles, fonts and names of authors.
+	 * out unused styles, fonts and names of authors, and `dropDamaged` leaves out damaged tables and pictures
+	 * the text can do without; they are returned.
 	 */
-	compact(options?: DocCompactOptions): void { docHandles.compact(this.#editor, options); }
+	compact(options?: DocCompactOptions): readonly DocCompactLoss[] { return docHandles.compact(this.#editor, options); }
+	/**
+	 * The file with all edits. `compact` runs {@link compact} first, so that no text an edit replaced or deleted
+	 * is in what you save; when that is not possible it throws and nothing is returned.
+	 */
+	override serialize(options: DocSerializeOptions = {}): Uint8Array {
+		const { compact, ...rest } = options;
+		if (compact) this.compact(compact === true ? {} : compact);
+		return super.serialize(rest);
+	}
 	/** Values the document keeps for macros and DOCVARIABLE fields. */
 	get variables(): readonly DocVariable[] { return docHandles.variables(this.#editor); }
 	/** Add or change a variable; `undefined` deletes it. */

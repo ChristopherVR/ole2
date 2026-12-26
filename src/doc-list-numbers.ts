@@ -17,7 +17,7 @@ export interface DocListNumber {
 	readonly level: number;
 	/**
 	 * The number or bullet with the text around it, such as `2.1.` or `Article IV`, without the tab or space
-	 * after it. `undefined` for a number in words of a language other than English.
+	 * after it. `undefined` for a number that its format cannot show.
 	 */
 	readonly text: string | undefined;
 	/** Count of the paragraph in its level; `undefined` for a bullet or a level without a number. */
@@ -176,6 +176,18 @@ export function referenceNumber(place: ListPlace, from: number, numbersOnly: boo
 		if (level < from) break;
 	}
 	return out.replace(/\.+$/u, '') || (numbersOnly ? '0' : '');
+}
+
+const WRITTEN = new Set([5, 6, 7]);
+/**
+ * The number of a heading as page numbers with a chapter show it: from the first to the last number of its
+ * text, with ordinals and words as digits. Empty for a text without numbers.
+ */
+export function chapterText(place: ListPlace): string | undefined {
+	const own = place.levels[place.level], text = own && /%[1-9](?:[^]*%[1-9])?/u.exec(own.text)?.[0];
+	if (!own || !text) return '';
+	const levels = place.levels.map((l, i) => l && { ...l, ...(i === place.level && { text }), ...(WRITTEN.has(l.numberFormat) && { numberFormat: 0 }) });
+	return numberText({ ...place, levels });
 }
 
 /** First level in which two numbers of a list differ, at most the last level of `place`. */

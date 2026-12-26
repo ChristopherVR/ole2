@@ -15,13 +15,14 @@ import type { EditBlock, EditSource } from './doc-edit-source.js';
 const [STSH, COMMENTS, FONTS, PROPERTIES, OWNERS, AUTHORS, FONT_FILES, SAVED_BY, LISTS] = [1, 4, 15, 31, 36, 51, 61, 71, 73];
 /** The first styles have fixed places ([MS-DOC] 2.9.272 cstd). */
 const FIXED_STYLES = 15;
-const FONT_SPRMS = new Set([0x4a3d, 0x4a4f, 0x4a50, 0x4a51, 0x4a5e, 0x6a09]);
+/** Properties that name a font. */
+export const FONT_SPRMS: ReadonlySet<number> = new Set([0x4a3d, 0x4a4f, 0x4a50, 0x4a51, 0x4a5e, 0x6a09]);
 const STYLE_SPRMS = new Set([0x4600, 0x4a30, 0x563a]);
 const LIST = 0x460b, TABLE_PROPERTIES = 0x646b;
 /** Old records with several styles, or with fonts inside. */
 const SEVERAL_STYLES = new Set([0xc601, 0xca31]), SEVERAL_FONTS = new Set([0xc63e, 0xca47]);
 /** Where a record keeps the number of an author. */
-const AUTHOR_SPRMS: ReadonlyMap<number, number> = new Map([
+export const AUTHOR_SPRMS: ReadonlyMap<number, number> = new Map([
 	[0x4804, 2], [0x4863, 2], [0xca57, 4], [0xca89, 4], [0xc63f, 4], [0xc66f, 4], [0xd667, 4], [0xd227, 4], [0xd243, 4], [0xca62, 4], [0xc645, 5],
 ]);
 

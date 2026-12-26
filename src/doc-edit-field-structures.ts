@@ -9,9 +9,9 @@
 import { placeBookmarks } from './doc-edit-bookmarks.js';
 import { append, copyContent, heldInResult, inTable, NO_FORMAT, richText, showsContent, visibleCharacters, writeContent } from './doc-edit-field-content.js';
 import type { FieldContent } from './doc-edit-field-content.js';
-import { inEntryStory } from './doc-edit-field-entries.js';
 import { store } from './doc-edit-field-results.js';
 import type { DocFieldUpdate, DocIncludedPicture, DocUpdateFieldOptions, Updater } from './doc-edit-field-results.js';
+import { DocEditRefusal } from './doc-edit-error.js';
 import { indexContent } from './doc-edit-index.js';
 import { formatSection } from './doc-edit-layout.js';
 import type { CharacterMove, EditOutcome } from './doc-edit-ops.js';
@@ -25,6 +25,8 @@ import { chain } from './doc-edit-text.js';
 import { tocContent } from './doc-edit-toc.js';
 import type { EntrySource } from './doc-edit-toc.js';
 import { FieldValueError, skip } from './doc-field-format.js';
+import { importedContent, writeImported } from './doc-import-content.js';
+import type { ImportRequest } from './doc-import-content.js';
 import { languageCode } from './doc-index-order.js';
 import { listPlaces } from './doc-list-numbers.js';
 import type { DocField } from './doc-objects-types.js';
@@ -33,7 +35,7 @@ import type { TextStatistics } from './doc-text-statistics.js';
 
 interface Plan {
 	/** Fields to build, by where they begin once the plain results are stored. */
-	readonly fields: readonly { readonly cpBegin: number; readonly picture: DocIncludedPicture | undefined }[];
+	readonly fields: readonly { readonly cpBegin: number; readonly included: DocIncludedPicture | ImportRequest | undefined }[];
 	/** Bookmarks over the results of SET and ASK fields. */
 	readonly names: readonly { readonly name: string; readonly cpBegin: number }[];
 	readonly options: DocUpdateFieldOptions;
@@ -105,7 +107,7 @@ export function buildStructures(src: EditSource, base: EditOutcome, simple: read
 		}
 	};
 
-	const wanted = plan.fields.map((x) => ({ picture: x.picture, field: current.fields.find((f) => f.cpBegin === x.cpBegin) })).filter((x): x is typeof x & { field: DocField } => x.field !== undefined);
+	const wanted = plan.fields.map((x) => ({ included: x.included, field: current.fields.find((f) => f.cpBegin === x.cpBegin) })).filter((x): x is typeof x & { field: DocField } => x.field !== undefined);
 	const nameOf = (f: DocField, u: Updater) => u.parse(f).name;
 	let updater = plan.create(current);
 	const structures = wanted.filter((x) => !COUNTS.has(nameOf(x.field, updater)));
@@ -114,9 +116,9 @@ export function buildStructures(src: EditSource, base: EditOutcome, simple: read
 		const origin = (cp: number) => backward(base.moves, cp);
 		const build = (note: (sti: number) => void) => {
 			const taken = new Set(current.bookmarks.map((b) => b.name.toLowerCase()));
-			return structures.map(({ field, picture }) => {
+			return structures.map(({ field, included }) => {
 				try {
-					return buildOne(current, updater, field, picture, { options: plan.options, origin, missing: note, taken });
+					return buildOne(current, updater, field, included, { options: plan.options, origin, missing: note, taken });
 				} catch (error) {
 					if (!(error instanceof FieldValueError)) throw error;
 					return { field, reason: error.message };
@@ -188,7 +190,7 @@ interface BuildContext {
 	readonly taken: Set<string>;
 }
 
-function buildOne(src: EditSource, updater: Updater, field: DocField, picture: Plan['fields'][number]['picture'], context: BuildContext): Built {
+function buildOne(src: EditSource, updater: Updater, field: DocField, included: Plan['fields'][number]['included'], context: BuildContext): Built {
 	const p = updater.parse(field);
 	const bookmarks: Bookmark[] = [];
 	const start = field.cpSeparator === undefined ? field.cpEnd : field.cpSeparator + 1;
@@ -208,7 +210,8 @@ function buildOne(src: EditSource, updater: Updater, field: DocField, picture: P
 		if (more.columns === undefined) return { field, steps: [(s) => writeContent(s, field, content)], bookmarks, result, unchanged: false };
 		return { field, steps: inSections(src, field, start, content, more.columns), bookmarks, result, unchanged: false };
 	};
-	if (picture) return { field, steps: pictureSteps(src, field, start, picture), bookmarks, result: '\u0001', unchanged: false };
+	if (included && 'other' in included) return importSteps(src, field, start, included);
+	if (included) return { field, steps: pictureSteps(src, field, start, included), bookmarks, result: '\u0001', unchanged: false };
 	if (p.name !== 'TOC' && p.name !== 'INDEX') {
 		const name = (p.name === 'REF' ? p.args[0]?.text : p.name) ?? '';
 		const b = src.bookmarks.find((x) => x.name.toLowerCase() === name.toLowerCase()) ?? skip('missing-bookmark');
@@ -237,13 +240,29 @@ function buildOne(src: EditSource, updater: Updater, field: DocField, picture: P
 			return name;
 		},
 	};
-	if (!inEntryStory(src, field.cpBegin) || src.ctx.storyOf(field.cpBegin) !== 'main') skip('outside-main-text');
 	if (p.name === 'TOC') return finish(tocContent(source, field, p), { table: true });
 	const { content, columns } = indexContent(source, field, p, languageCode(context.options.locale ?? 'en-US') ?? 0);
 	return finish(content, { columns, table: true });
 }
 
-function pictureSteps(src: EditSource, field: DocField, start: number, picture: NonNullable<Plan['fields'][number]['picture']>): Step[] {
+function importSteps(src: EditSource, field: DocField, start: number, request: ImportRequest): Built {
+	let content: FieldContent;
+	try {
+		content = importedContent(src, field, request);
+	} catch (error) {
+		if (error instanceof DocEditRefusal) return skip(error.message);
+		if (error instanceof RangeError || error instanceof TypeError) return skip('invalid-content');
+		throw error;
+	}
+	const text = [...content.paragraphs.map((x) => x.text), content.tail.text].join(''), result = text.replaceAll(/\u0013[^\u0014\u0015]*\u0014?|\u0015/gu, '');
+	const plain = !/[\u0001\u0007]/u.test(text) && content.paragraphs.every((x) => !x.nested);
+	if (plain && showsContent(src, field, content, (x) => x, true)) return { field, steps: [], bookmarks: [], result, unchanged: true };
+	const held = heldInResult(src, start, field.cpEnd);
+	if (held) skip(held);
+	return { field, steps: [(s) => writeImported(s, field, request)], bookmarks: [], result, unchanged: false };
+}
+
+function pictureSteps(src: EditSource, field: DocField, start: number, picture: DocIncludedPicture): Step[] {
 	const { widthTwips, heightTwips } = picture;
 	const size = { ...(widthTwips !== undefined && { widthTwips }), ...(heightTwips !== undefined && { heightTwips }) };
 	const own = (s: EditSource) => s.objects.inlinePictures.filter((x) => x.cp >= start && x.cp < field.cpEnd);

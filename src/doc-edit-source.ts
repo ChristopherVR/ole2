@@ -437,6 +437,9 @@ function shareWithGlossary(ctx: StoryContext, word: DataView): void {
 /** Limits and properties of smart tags. */
 const [TAG_LIMITS, TAG_STORE] = [117, 118];
 
+/** Uses of the lists, stored right after the levels of all lists. */
+const LIST_INSTANCES = 74;
+
 /** Store rewritten tables: in place when the size is unchanged and nothing else points there, else at the end. */
 function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView, trailing: ReadonlyMap<number, Uint8Array> = new Map()): Uint8Array {
 	const pairs = Array.from({ length: ctx.fib.fibRgFcLcbCount }, (_, i) => ctx.pair(i));
@@ -466,7 +469,8 @@ function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView, t
 			table.set(bytes, at.fc);
 			continue;
 		}
-		if (end & 1) {
+		// Word can refuse a file with a gap between the levels of the lists and the instances of lists.
+		if (end & 1 && !(index === LIST_INSTANCES && parts.length)) {
 			parts.push(new Uint8Array(1));
 			end++;
 		}

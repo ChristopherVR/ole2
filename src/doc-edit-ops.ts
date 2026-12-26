@@ -41,6 +41,8 @@ export interface EditOutcome {
 	readonly items?: ItemCounts;
 	/** Comments and drawings went with the text around them, so Word tracks their removal. */
 	readonly withText?: boolean;
+	/** Columns came or went: Word changes the cells at once and records what this does to the width of the table. */
+	readonly columns?: boolean;
 	/** The container later edits start from, when the edit changed storages. */
 	readonly base?: Uint8Array;
 }

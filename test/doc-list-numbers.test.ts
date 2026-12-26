@@ -86,16 +86,12 @@ describe('DOC list numbers', () => {
 		const shown = JSON.parse(readFileSync(new URL('./fixtures/doc/list-formats.json', import.meta.url), 'utf8')) as Record<string, string>;
 		const doc = new DocDocument(new Uint8Array(readFileSync(new URL('./fixtures/doc/list-formats.doc', import.meta.url))));
 		const wrong: unknown[] = [];
-		const unknown = new Set<string>();
 		for (const { text, listNumber } of doc.paragraphs) {
 			if (!text) continue;
-			if (listNumber!.text === undefined) unknown.add(text.split(' ')[2]!);
-			else if (listNumber!.text !== shown[text]) wrong.push([text, listNumber!.text, shown[text]]);
+			if (listNumber!.text !== shown[text]) wrong.push([text, listNumber!.text, shown[text]]);
 		}
 		expect(wrong).toStrictEqual([]);
 		expect(doc.paragraphs.length).toBeGreaterThan(2700);
-		// Word has words of its own for these languages; they are not known here.
-		expect([...unknown].join()).toBe('1026,1027,1029,1030,1031,1032,1035,1036,1038,1040,1043,1044,1045,1046,1048,1049,1050,1051,1053,1055,1058,1060,1061,1062,1063,1069,3082');
 	});
 
 	it('gives no text for a value that is not a number format', () => {

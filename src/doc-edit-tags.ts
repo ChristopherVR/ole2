@@ -25,7 +25,7 @@ export interface DocNewTag {
 	readonly attributes?: readonly DocTagAttribute[];
 }
 
-export interface DocNewXmlTag extends Omit<DocNewTag, 'attributes'> {
+export interface DocNewXmlTag extends DocNewTag {
 	/** Text Word 2003 shows while the tag is empty. */
 	readonly placeholder?: string;
 }
@@ -179,8 +179,6 @@ function saveXml(src: EditSource, items: ReturnType<typeof readXmlTags>['items']
  */
 export function addXmlTag(src: EditSource, start: number, end: number, tag: DocNewXmlTag): EditOutcome {
 	const { namespace, name, attributes } = checked(tag);
-	// How Word 2003 stores them is not settled: see readXmlTags.
-	if (attributes.length) refuse('xml-attributes');
 	const placeholder = plain(tag.placeholder ?? '', true);
 	storyAt(src, start, end);
 	const first = paragraphAt(src, start), last = paragraphAt(src, Math.max(start, end - 1));
@@ -210,10 +208,13 @@ export function addXmlTag(src: EditSource, start: number, end: number, tag: DocN
 		let schema = schemas.findIndex((x) => x.uri === namespace);
 		if (schema < 0) schema = schemas.push({ uri: namespace, manifest: '', elements: [], attributes: [] }) - 1;
 		const index = (list: string[], value: string) => (list.includes(value) ? list.indexOf(value) : list.push(value) - 1);
+		const list = attributes.map((a) => ({ schema, index: index(schemas[schema]!.attributes, a.name), value: a.value }));
 		const at = own.findIndex((x) => x.start > start);
 		own.splice(at < 0 ? own.length : at, 0, {
 			start, end: close + 2, id: Math.max(0, ...own.map((x) => x.id)) + 1, schema, element: index(schemas[schema]!.elements, name), level: whole ? 2 : 1, bkc: 0, placeholder,
-			attributes: [], raw: new Uint8Array(0),
+			attributes: list,
+			// Word 16 opens the file only when nothing follows the counted value, unlike what [MS-DOC] FSDAP says.
+			raw: concatBytes(list.map((a) => concatBytes([bytes(...u32(a.schema), ...u32(a.index), ...u16(a.value.length)), utf16(a.value)]))),
 		});
 		return save(s, saveXml(s, own, schemas));
 	}]);

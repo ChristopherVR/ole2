@@ -7,6 +7,7 @@
 import type { FieldMark } from './doc-edit-cp.js';
 import { checkRemoval, sliceRuns, tableRole } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
+import type { StreamChanges } from './doc-edit-parts.js';
 import { DocEditRefusal } from './doc-edit-error.js';
 import { writeParts } from './doc-edit-parts.js';
 import { concatBytes, filterPrls, inheritableChpx, prl } from './doc-edit-prl.js';
@@ -25,8 +26,16 @@ export interface RichText {
 
 /** A result: complete paragraphs, each with its mark at the end of its text, and the text after them. */
 export interface FieldContent {
-	paragraphs: (RichText & { istd: number; grpprl: Uint8Array })[];
+	paragraphs: (RichText & { istd: number; grpprl: Uint8Array; nested?: boolean })[];
 	tail: RichText;
+	/** The paragraphs say themselves which table they belong to. */
+	readonly placed?: boolean;
+	/** The first paragraph brings its formatting for the text before the field too. */
+	readonly opening?: boolean;
+	/** Look of the mark of an empty line before a table. */
+	readonly line?: Uint8Array;
+	/** Number of pictures, when not every `\u0001` stands for one. */
+	readonly pictures?: number;
 }
 
 export const NO_FORMAT = new Uint8Array(0);
@@ -83,7 +92,7 @@ const DELETED = 0x0800;
 
 /** Fields that show something else than text. */
 const SILENT_FIELD = /^\s*(?:SET|ASK)\b/iu;
-const OBJECT_FIELD = /^\s*(?:EMBED|LINK|CONTROL|SHAPE|DDE|DDEAUTO|FORMTEXT|FORMCHECKBOX|FORMDROPDOWN)\b/iu;
+export const OBJECT_FIELD = /^\s*(?:EMBED|LINK|CONTROL|SHAPE|DDE|DDEAUTO|FORMTEXT|FORMCHECKBOX|FORMDROPDOWN)\b/iu;
 
 /**
  * Characters `[start, end)` shows: results instead of fields, without hidden and deleted text and
@@ -206,8 +215,15 @@ export function showsContent(src: EditSource, f: DocField, content: FieldContent
 	});
 }
 
+/** A table stands on a line of its own; in a cell that is so for tables inside it only. */
+const needsLine = ({ paragraphs: [first], placed }: FieldContent): boolean =>
+	first !== undefined && isTableText(first.grpprl) && (!placed || first.nested === true);
+
+/** Where the content begins once {@link writeContent} has put it into the field. */
+export const contentStart = (f: DocField, content: FieldContent): number => (f.cpSeparator ?? f.cpEnd) + 1 + Number(needsLine(content));
+
 /** Put a result in place of the present one. Paragraphs of the result end in the text; the last one keeps the format it has. */
-export function writeContent(src: EditSource, f: DocField, content: FieldContent): EditOutcome {
+export function writeContent(src: EditSource, f: DocField, content: FieldContent, extra?: StreamChanges): EditOutcome {
 	const closed = f.cpSeparator !== undefined;
 	const start = closed ? f.cpSeparator + 1 : f.cpEnd, end = closed ? f.cpEnd : f.cpEnd + 1;
 	const first = paragraphAt(src, start), last = paragraphAt(src, f.cpEnd);
@@ -222,17 +238,20 @@ export function writeContent(src: EditSource, f: DocField, content: FieldContent
 	if (!closed) bracket('\u0014', 0xff);
 	const own = block.paragraphs[0]!, opening = own.expanded ?? own;
 	const paragraphs: EditParagraph[] = [];
+	// New paragraphs in a cell belong to its table too.
+	const member = filterPrls(opening.grpprl, (op) => op === 0x2416 || op === 0x6649);
+	const placed = (grpprl: Uint8Array) => (member.length && !content.placed ? concatBytes([grpprl, member]) : grpprl);
 	// A table cannot begin in the middle of a paragraph.
-	if (content.paragraphs[0] && isTableText(content.paragraphs[0].grpprl)) {
-		append(added, '\r', NO_FORMAT);
-		paragraphs.push({ length: from + added.text.length, istd: opening.istd, grpprl: opening.grpprl });
+	if (needsLine(content)) {
+		append(added, '\r', content.line);
+		paragraphs.push({ length: from + added.text.length, istd: opening.istd, grpprl: inCell(opening.grpprl) });
 	}
 	for (const p of content.paragraphs) {
 		const before = added.text.length;
 		appendRich(added, p);
 		const lead = paragraphs.length ? 0 : from + before;
-		const ownText = !paragraphs.length && f.cpBegin > first.cpStart;
-		paragraphs.push({ length: lead + p.text.length, istd: ownText ? opening.istd : p.istd, grpprl: ownText ? opening.grpprl : p.grpprl });
+		const ownText = !paragraphs.length && f.cpBegin > first.cpStart && !content.opening;
+		paragraphs.push({ length: lead + p.text.length, istd: ownText ? opening.istd : p.istd, grpprl: ownText ? inCell(opening.grpprl) : placed(p.grpprl) });
 	}
 	const beforeTail = added.text.length;
 	appendRich(added, content.tail);
@@ -244,12 +263,14 @@ export function writeContent(src: EditSource, f: DocField, content: FieldContent
 		runs: [...sliceRuns(block.runs, 0, from), ...added.runs, ...sliceRuns(block.runs, to, block.text.length)],
 		paragraphs,
 	};
-	const outcome = writeParts(src, [{ from: first.cpStart, to: last.cpEnd, block: next, change: { at: start, removed: end - start, inserted: added.text.length, before: false, fieldMarks: added.marks } }]);
-	const pictures = added.text.split('\u0001').length - 1 - src.objects.inlinePictures.filter((x) => x.cp >= start && x.cp < end).length;
+	const outcome = writeParts(src, [{ from: first.cpStart, to: last.cpEnd, block: next, change: { at: start, removed: end - start, inserted: added.text.length, before: false, fieldMarks: added.marks } }], undefined, extra);
+	const pictures = (content.pictures ?? added.text.split('\u0001').length - 1) - src.objects.inlinePictures.filter((x) => x.cp >= start && x.cp < end).length;
 	return pictures ? { ...outcome, items: { ...outcome.items, pictures } } : outcome;
 }
 
-const isTableText = (grpprl: Uint8Array) => filterPrls(grpprl, (op) => op === 0x2416).at(-1) === 1;
+/** Formatting for a paragraph of a cell that does not end it. */
+const inCell = (grpprl: Uint8Array) => filterPrls(grpprl, (op) => op !== 0x244b && op !== 0x244c);
+export const isTableText = (grpprl: Uint8Array) => filterPrls(grpprl, (op) => op === 0x2416).at(-1) === 1;
 
 /** The field stands in a table cell. */
 export const inTable = (src: EditSource, cp: number): boolean => tableRole(paragraphAt(src, cp)) !== 'none' || paragraphAt(src, cp).props.inTable === true;

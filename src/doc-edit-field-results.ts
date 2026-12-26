@@ -10,7 +10,7 @@
 import { defaultNumber, datePicture, FieldValueError, generalFormat, numberPicture, skip } from './doc-field-format.js';
 import { evaluateFormula, textValue } from './doc-field-formula.js';
 import type { FormulaScope } from './doc-field-formula.js';
-import { mainPosition, pageText } from './doc-edit-field-entries.js';
+import { documentPlace, mainPosition, pageText } from './doc-edit-field-entries.js';
 import type { DocFieldLayout } from './doc-edit-field-entries.js';
 import { buildStructures, countDocument } from './doc-edit-field-structures.js';
 import { insertField } from './doc-edit-fields.js';
@@ -19,11 +19,13 @@ import type { EditOutcome } from './doc-edit-ops.js';
 import { writeSplices } from './doc-edit-parts.js';
 import type { Splice } from './doc-edit-parts.js';
 import { inheritableChpx } from './doc-edit-prl.js';
-import { paragraphAt, readBlock } from './doc-edit-source.js';
+import { openEditSource, paragraphAt, readBlock } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain, setText } from './doc-edit-text.js';
 import { parseFieldCode } from './doc-field-code.js';
 import type { FieldWord, ParsedField } from './doc-field-code.js';
+import { rangeOf } from './doc-import-content.js';
+import type { ImportRequest } from './doc-import-content.js';
 import { firstDifference, listPlaces, referenceNumber } from './doc-list-numbers.js';
 import type { ListPlace } from './doc-list-numbers.js';
 import { decodeDttm } from './doc-notes.js';
@@ -72,8 +74,18 @@ export interface DocIncludeRequest {
 	readonly instruction: string;
 }
 
-/** Text, with `\n` or `\r` between paragraphs, or the bytes of a picture that `addPicture` takes. */
-export type DocIncludedContent = { readonly text: string } | DocIncludedPicture;
+/** Text, with `\n` or `\r` between paragraphs, a document, or the bytes of a picture that `addPicture` takes. */
+export type DocIncludedContent = { readonly text: string } | DocIncludedDocument | DocIncludedPicture;
+
+/**
+ * A document for INCLUDETEXT: its main text, or the bookmark the field names, comes with formatting, styles, lists,
+ * tables, pictures and fields. Text with notes, comments, drawings, embedded objects or section breaks is left out
+ * and the field skipped.
+ */
+export interface DocIncludedDocument {
+	/** A Word 97-2003 file. */
+	readonly document: Uint8Array;
+}
 
 export interface DocIncludedPicture {
 	readonly picture: Uint8Array;
@@ -145,7 +157,7 @@ export class Updater {
 	/** Values that SET and ASK fields gave to bookmarks, by their names in small letters. */
 	readonly assigned = new Map<string, { name: string; text: string; field: DocField }>();
 	/** Pictures the caller gave for a field. */
-	readonly pictures = new Map<number, DocIncludedPicture>();
+	readonly included = new Map<number, DocIncludedPicture | ImportRequest>();
 
 	constructor(src: EditSource, options: DocUpdateFieldOptions) {
 		this.#src = src;
@@ -324,24 +336,11 @@ export class Updater {
 		return pageText(this.#src, layout, cp, place ?? -1) ?? skip('no-page-number');
 	}
 
-	/** Position in the main text that a field belongs to: headers count for the first character of their section. */
-	#place(f: DocField): number | undefined {
-		const { ctx, structure } = this.#src;
-		if (f.story === 'headers') {
-			const at = f.cpBegin - ctx.extents.headers.start;
-			const own = structure.headersFooters.find((h) => at >= h.range.start && at < h.range.end);
-			return own && structure.sections[own.section]?.start;
-		}
-		if (f.story !== 'footnotes' && f.story !== 'endnotes' && f.story !== 'comments') return mainPosition(this.#src, f.cpBegin);
-		const at = f.cpBegin - ctx.extents[f.story].start;
-		return structure[f.story].find((n) => at >= n.range.start && at < n.range.end)?.refCp;
-	}
-
 	#pageReference(f: DocField, p: ParsedField): Value {
 		const b = this.#bookmark(p.args[0]?.text ?? skip('bad-instruction')) ?? skip('missing-bookmark');
 		const page = this.#page(b.cpStart, mainPosition(this.#src, b.cpStart));
 		if (!p.switches.has('p')) return page;
-		const own = this.#page(f.cpBegin, this.#place(f));
+		const own = this.#page(f.cpBegin, documentPlace(this.#src, f.cpBegin));
 		return { text: own.text === page.text ? (b.cpStart < f.cpBegin ? 'above' : 'below') : `on page ${page.text}` };
 	}
 
@@ -362,11 +361,34 @@ export class Updater {
 		const [progId, source, item] = name === 'LINK' ? p.args.map((a) => a.text) : [undefined, p.args[0]?.text, p.args[1]?.text];
 		const content = this.#options.include?.({ field: name, source: source ?? skip('bad-instruction'), item, progId, instruction: f.instruction }) ?? skip('no-content');
 		if ('picture' in content) {
-			this.pictures.set(f.cpBegin, content);
+			this.included.set(f.cpBegin, content);
+			return LATER;
+		}
+		if ('document' in content) {
+			if (name !== 'INCLUDETEXT') return skip('invalid-content');
+			const looks = p.formats.map((x) => x.toUpperCase());
+			if (p.switches.has('#') || p.switches.has('@') || looks.length > 1 || looks.some((x) => x !== 'MERGEFORMAT' && x !== 'CHARFORMAT')) return skip('unsupported-format');
+			const request: ImportRequest = { other: this.#open(content.document), item: item || undefined, look: looks[0] as ImportRequest['look'] };
+			rangeOf(request);
+			this.included.set(f.cpBegin, request);
 			return LATER;
 		}
 		if (name === 'INCLUDEPICTURE' || typeof content.text !== 'string') return skip('invalid-content');
 		return { text: content.text, number: textValue(content.text) };
+	}
+
+	readonly #opened = new Map<Uint8Array, EditSource>();
+	#open(bytes: unknown): EditSource {
+		if (!(bytes instanceof Uint8Array)) return skip('invalid-content');
+		const known = this.#opened.get(bytes);
+		if (known) return known;
+		try {
+			const source = openEditSource(bytes);
+			this.#opened.set(bytes, source);
+			return source;
+		} catch {
+			return skip('invalid-content');
+		}
 	}
 
 	/** Paragraph number of `cp`: alone (`\n`), with all levels above it (`\w`) or with those that differ here (`\r`). */
@@ -462,14 +484,14 @@ export class Updater {
 				const count = countDocument(this.#src)[name === 'NUMWORDS' ? 'words' : 'characters'];
 				return { text: String(count), number: count };
 			}
-			case 'PAGE': return this.#page(f.cpBegin, this.#place(f));
+			case 'PAGE': return this.#page(f.cpBegin, documentPlace(this.#src, f.cpBegin));
 			case 'PAGEREF': return this.#pageReference(f, p);
 			case 'NUMPAGES': {
 				const count = this.#options.layout ? this.#options.layout.pageCount ?? skip('no-page-number') : skip('no-layout');
 				return Number.isSafeInteger(count) && count > 0 ? { text: String(count), number: count } : skip('invalid-page-number');
 			}
 			case 'SECTION': case 'SECTIONPAGES': {
-				const place = this.#place(f), index = place === undefined ? -1 : this.#src.structure.sections.findIndex((s) => place >= s.start && place < s.end);
+				const place = documentPlace(this.#src, f.cpBegin), index = place === undefined ? -1 : this.#src.structure.sections.findIndex((s) => place >= s.start && place < s.end);
 				// A header shows the section of the page it is on, which is not always the one it is stored with.
 				if (index < 0 || (f.story === 'headers' && this.#src.structure.sections.length > 1)) return skip('depends-on-the-page');
 				const { layout } = this.#options;
@@ -579,7 +601,7 @@ export function updateFields(src: EditSource, options: DocUpdateFieldOptions, on
 	const names = [...updater.assigned.values()].filter((x) => updater.results.has(x.field.cpBegin)).map((x) => ({ name: x.name, cpBegin: moved(x.field.cpBegin) }));
 	if (!later.length && !names.length) return { outcome, updates: simple };
 	return buildStructures(src, outcome, simple, {
-		fields: later.map((f) => ({ cpBegin: moved(f.cpBegin), picture: updater.pictures.get(f.cpBegin) })), names, options,
+		fields: later.map((f) => ({ cpBegin: moved(f.cpBegin), included: updater.included.get(f.cpBegin) })), names, options,
 		create: (s) => new Updater(s, options),
 	});
 }

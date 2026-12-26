@@ -16,7 +16,7 @@ import type { RawPrl } from './doc-edit-prl.js';
 import {
 	AUTHORS, DELETE_MARKS, INSERT_MARKS, KEPT_CHARACTER, KEPT_PARAGRAPH, WALLS, addAuthor, isMarked, removeMarked, rewriteFormatting, splitWall, withoutMarks,
 } from './doc-edit-revisions.js';
-import { layoutSteps } from './doc-edit-record-layout.js';
+import { columnSteps, layoutSteps } from './doc-edit-record-layout.js';
 import { openEditSource, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditParagraph, EditRun, EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
@@ -112,7 +112,7 @@ const splitsRow = (all: ReturnType<typeof rows>, from: number, to: number) => fr
 
 const SPECIAL = /[\u0001-\u0008\u000c\u0013-\u0015]/u;
 /** Items whose removal on their own is not tracked. */
-const UNTRACKED = ['comments', 'shapes', 'textboxes'] as const;
+const UNTRACKED = ['comments'] as const;
 /** Stories of items: the text of one that goes stays until its removal is accepted. */
 const ITEM_STORIES = [['footnotes', 'footnotes'], ['endnotes', 'endnotes'], ['comments', 'comments'], ['textboxes', 'textboxes'], ['textboxes', 'headerTextboxes']] as const;
 
@@ -330,7 +330,7 @@ function recordFormats(src: EditSource, next: EditSource, hunks: readonly Hunk[]
 export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocChangeAuthor): { outcome: EditOutcome; rewritten: boolean } {
 	const plain = { outcome, rewritten: false };
 	const items = outcome.items ?? {};
-	// Word tracks a new drawing by its anchor, and one deleted with the text around it.
+	// Word tracks drawings by their anchor, but comments only when the text around their mark goes.
 	if (items.comments && !outcome.withText) return plain;
 	if (UNTRACKED.some((key) => (items[key] ?? 0) < 0) && !outcome.withText) return plain;
 	const next = openEditSource(outcome.bytes, outcome.base ?? src.base);
@@ -342,18 +342,10 @@ export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocCha
 	const wrapped = pure ? hunks.filter((h) => h.to > h.from) : [];
 	if (wrapped.some((h) => SPECIAL.test(src.ctx.text.slice(h.from, h.to)))) return plain;
 	const oldRows = rows(src), newRows = rows(next);
+	if (outcome.columns) return { outcome: recordColumns(src, next, outcome, all, who), rewritten: false };
 	if (hunks.some((h) => splitsRow(oldRows, h.from, h.to) || splitsRow(newRows, h.newFrom, h.newTo))) return plain;
 
-	const { index, table } = addAuthor(src, who.author);
-	const date = shortDate(who.date ?? now());
-	const stamp = [index & 255, index >>> 8, date & 255, (date >>> 8) & 255, (date >>> 16) & 255, date >>> 24];
-	const names = (s: EditSource): EditOutcome => (table ? { bytes: writeEdit(s, { tables: new Map([[AUTHORS, table]]) }), text: s.ctx.text, moves: [] } : { bytes: s.bytes, text: s.ctx.text, moves: [] });
-	const mark = (kind: 'insert' | 'delete') => {
-		const [on, author, time] = kind === 'insert' ? [0x0801, 0x4804, 0x6805] : [0x0800, 0x4863, 0x6864];
-		const added = concatBytes([prl(on!, 0x81), prl(author!, ...stamp.slice(0, 2)), prl(time!, ...stamp.slice(2))]);
-		const clean = withoutMarks(kind === 'insert' ? new Set([...INSERT_MARKS, ...DELETE_MARKS]) : DELETE_MARKS);
-		return (grpprl: Uint8Array) => concatBytes([added, clean(grpprl)]);
-	};
+	const { index, stamp, names, mark } = signature(src, who);
 	// Formatting only, or new text only: the edit stands and is marked.
 	if (pure) {
 		const formats = (s: EditSource) => recordFormats(src, next, hunks, stamp, 'new', s);
@@ -401,6 +393,40 @@ export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocCha
 		}
 	}
 	return { outcome: chain(src, steps), rewritten: true };
+}
+
+/** Who makes the change, and how text and properties say so. */
+function signature(src: EditSource, who: DocChangeAuthor) {
+	const { index, table } = addAuthor(src, who.author);
+	const date = shortDate(who.date ?? now());
+	const stamp = [index & 255, index >>> 8, date & 255, (date >>> 8) & 255, (date >>> 16) & 255, date >>> 24];
+	const names = (s: EditSource): EditOutcome => (table ? { bytes: writeEdit(s, { tables: new Map([[AUTHORS, table]]) }), text: s.ctx.text, moves: [] } : { bytes: s.bytes, text: s.ctx.text, moves: [] });
+	const mark = (kind: 'insert' | 'delete') => {
+		const [on, author, time] = kind === 'insert' ? [0x0801, 0x4804, 0x6805] : [0x0800, 0x4863, 0x6864];
+		const added = concatBytes([prl(on!, 0x81), prl(author!, ...stamp.slice(0, 2)), prl(time!, ...stamp.slice(2))]);
+		const clean = withoutMarks(kind === 'insert' ? new Set([...INSERT_MARKS, ...DELETE_MARKS]) : DELETE_MARKS);
+		return (grpprl: Uint8Array) => concatBytes([added, clean(grpprl)]);
+	};
+	return { index, stamp, names, mark };
+}
+
+/** Columns come and go at once, as in Word: tracked are the new width of the table and text put into new cells. */
+function recordColumns(src: EditSource, next: EditSource, outcome: EditOutcome, hunks: readonly Hunk[], who: DocChangeAuthor): EditOutcome {
+	const { stamp, names, mark } = signature(src, who);
+	const ends = (s: EditSource) => rows(s).map((r) => r.to - 1);
+	const before = ends(src), after = ends(next);
+	if (before.length !== after.length && hunks.every((h) => h.newFrom === h.newTo)) {
+		// Nested tables went with their cell.
+		const kept = before.filter((cp) => !hunks.some((h) => cp >= h.from && cp < h.to));
+		before.splice(0, before.length, ...kept);
+	}
+	if (before.length !== after.length) return outcome;
+	const steps = [
+		...columnSteps(src, next, after.map((cp, i) => [before[i]!, cp] as const), stamp),
+		...hunks.filter((h) => h.newTo - h.newFrom > 1).map((h) => (s: EditSource) => rewriteFormatting(s, h.newFrom, h.newTo - 1, mark('insert'))),
+	];
+	if (!steps.length) return outcome;
+	return { ...chain(next, [...steps, names]), moves: outcome.moves, ...(outcome.items ? { items: outcome.items } : {}), ...(outcome.base ? { base: outcome.base } : {}) };
 }
 
 /** Give the characters from `at` on the formatting of `runs`. */
