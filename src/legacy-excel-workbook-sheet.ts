@@ -44,6 +44,7 @@ import { PHONETIC_INFO, phoneticRanges } from './legacy-excel-phonetic.js';
 import { queryNames } from './legacy-excel-query-table.js';
 import { SHAPES } from './legacy-excel-object-read.js';
 import type { XlsRec } from './legacy-excel-stream-model.js';
+import { ProtectionReader } from './legacy-excel-protection.js';
 import { SheetRules } from './legacy-excel-workbook-rules.js';
 import { readTextRuns } from './legacy-excel-workbook-sst.js';
 import { paletteColor } from './legacy-excel-workbook-styles.js';
@@ -94,6 +95,7 @@ export function parseSheet(
 		unsupported: [],
 	};
 	const rules = new SheetRules(globals.context, globals.palette);
+	const protection = new ProtectionReader();
 	const formulas: PendingFormula[] = [];
 	const shared = new Map<string, FormulaDefinition>();
 	const arrays = new Map<string, FormulaDefinition>();
@@ -304,15 +306,6 @@ export function parseSheet(
 				if (data.length >= 20 && icv !== 0x7f) sheet.tabColor = paletteColor(icv, globals.palette);
 				break;
 			}
-			case 0x0012:
-				if (r.u16()) sheet.protection ??= {};
-				break;
-			case 0x0013: {
-				const hash = r.u16();
-				if (hash)
-					sheet.protection = { passwordHash: hash.toString(16).toUpperCase().padStart(4, '0') };
-				break;
-			}
 			case PHONETIC_INFO: {
 				const shown = phoneticRanges(data);
 				if (shown.length) sheet.phoneticRanges = shown;
@@ -338,7 +331,7 @@ export function parseSheet(
 				break;
 			}
 			default: {
-				if (rules.add(record)) break;
+				if (rules.add(record) || protection.add(opcode, data)) break;
 				if (opcode === 0x009d) hasAutoFilter = true;
 				if (opcode === 0x009d || opcode === 0x009e) listRecords.push({ op: opcode, data });
 				const label = UNSUPPORTED[opcode];
@@ -352,6 +345,8 @@ export function parseSheet(
 	const filter = hasAutoFilter ? readSheetFilter(listRecords, globals.names, tab) : undefined;
 	if (filter) sheet.autoFilter = filter;
 	resolveFormulas(formulas, shared, arrays, globals);
+	const protectedBy = protection.finish();
+	if (protectedBy) sheet.protection = protectedBy;
 	const { validations, formats } = rules.finish();
 	sheet.dataValidations = validations;
 	sheet.conditionalFormats = formats;

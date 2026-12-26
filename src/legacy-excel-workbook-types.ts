@@ -10,6 +10,7 @@
  * @module legacy-excel-workbook-types
  */
 
+import type { XlsSheetProtection } from './legacy-excel-protection.js';
 import type { XlsShapeGradient } from './legacy-excel-shape-read.js';
 import type { PptPatternName } from './ppt/edit/fill-effects.js';
 import type { PptLineDash } from './ppt/edit/shape-format.js';
@@ -511,7 +512,8 @@ export interface XlsSheet {
 	/** Embedded and linked objects and ActiveX controls, in drawing order. */
 	oleObjects: XlsOleObject[];
 	tabColor?: XlsColor;
-	protection?: { passwordHash?: string };
+	/** Protection of the sheet; absent when it is not protected. */
+	protection?: XlsSheetProtection;
 	/** Definitions of the sheet's pivot tables, when there are any. */
 	pivotTables?: XlsPivotTable[];
 	/** Lists of the sheet, when there are any. */

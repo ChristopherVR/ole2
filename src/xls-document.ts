@@ -13,7 +13,7 @@ import { editXlsBoolErrorScalarCell } from './legacy-excel-bool-error-conversion
 import { createXlsCell, type XlsCreatableCellValue } from './legacy-excel-create-cell.js';
 import { editXlsStringScalarCell } from './legacy-excel-string-scalar-conversion.js';
 import { EditError } from './legacy-excel-record-edit-model.js';
-import { XlsRefusal } from './legacy-excel-stream-model.js';
+import { parseXlsStream, XlsRefusal, type XlsStreamModel } from './legacy-excel-stream-model.js';
 import { XlsFormulaError } from './legacy-excel-formula-parse.js';
 import { XlsWorkbookEditor, type XlsCellContent, type XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type XlsRowPatch } from './legacy-excel-layout-edit.js';
@@ -29,6 +29,7 @@ import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { headerAt, ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
 import { QueryEditor, type XlsQueryRows, type XlsQueryTableInput } from './legacy-excel-query-edit.js';
+import { protectionBreach, protectionHash, protectSheet, protectStructure, structureHash, unlockedObjects, type XlsProtectInput, type XlsSheetProtection } from './legacy-excel-protection.js';
 import { fitRows, storeFittedRows, type XlsFittedRow, type XlsRowFitOptions } from './legacy-excel-row-fit.js';
 import { showPhonetic, type XlsPhonetic, type XlsPhoneticInput, type XlsPhoneticRun } from './legacy-excel-phonetic.js';
 import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
@@ -54,6 +55,7 @@ export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsListColumnInput, XlsListInput, XlsNewListInput } from './legacy-excel-list-edit.js';
+export type { XlsProtectedAction, XlsProtectInput, XlsProtectionRange, XlsSheetProtection } from './legacy-excel-protection.js';
 export type { XlsFittedRow, XlsRowFitOptions } from './legacy-excel-row-fit.js';
 export type { XlsFontHeights } from './legacy-excel-font-heights.js';
 export type { XlsPhoneticInput } from './legacy-excel-phonetic.js';
@@ -238,6 +240,14 @@ export class XlsSheetNode {
  unmergeCells(row: number, col: number): void { this.document.unmergeCells(this.index, row, col); }
  /** Changes a row's height, visibility, outline level or default format. */
  setRow(row: number, patch: XlsRowPatch): void { this.document.setRow(this.index, row, patch); }
+ /** Protects the sheet, or changes how it is protected. `password` in `current` is the present one, which only `enforceProtection` asks for. */
+ protect(input: XlsProtectInput = {}, current: { password?: string } = {}): void { this.document.protectSheet(this.index, input, current.password); }
+ /** Removes the protection. With `enforceProtection` this needs the password. */
+ unprotect(password?: string): void { this.document.protectSheet(this.index, null, password); }
+ /** How the sheet is protected; undefined when it is not. */
+ get protection(): XlsReadonly<XlsSheetProtection> | undefined { return this.document.workbook.sheets[this.index]!.protection; }
+ /** Gives the password of a range that stays editable with one, for later edits under `enforceProtection`. */
+ unlockRange(name: string, password: string): void { this.document.unlockRange(this.index, name, password); }
  /** Works out the heights of the rows without one of their own, as Excel does when it opens the file. */
  measureRows(options: XlsRowFitOptions = {}): XlsFittedRow[] { return this.document.measureRows(this.index, options); }
  /** Stores these heights, so that `rows` has them before Excel has opened the file. Excel still fits the rows itself. */
@@ -355,6 +365,12 @@ export class XlsDocument extends Ole2DocumentBase {
  #model: XlsWorkbook;
  #needsRecalculation = false;
  #screenDpi = 96;
+ readonly #opened = new WeakMap<XlsSheetNode, Set<string>>();
+ /**
+  * Refuse the changes that Excel would not let its user make on a protected sheet or to protected
+  * tabs (`sheet-is-protected`, `structure-is-protected`). Off by default: protection only guards against mistakes.
+  */
+ enforceProtection = false;
  #settingCellValue = false;
  constructor(input: Uint8Array) {
   super(input, true);
@@ -430,6 +446,7 @@ export class XlsDocument extends Ole2DocumentBase {
    }
    const next = readXlsWorkbook(result.bytes), selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
    if (selected?.length !== 1 || !sameValue(selected[0]!.value, value) || selected[0]!.xf !== xf) throw new UnsupportedOle2EditError('edit-verification-failed');
+   this.#enforce(next, { cells: () => true });
    this.commitBytes(result.bytes); this.#model = next; this.#needsRecalculation = true;
    return new XlsCellNode(this, sheetIndex, row, col);
   } finally { this.#settingCellValue = false; }
@@ -469,12 +486,13 @@ export class XlsDocument extends Ole2DocumentBase {
   const selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
   if (selected?.length !== 1 || !sameValue(selected[0]!.value, value))
    throw new UnsupportedOle2EditError('edit-verification-failed');
+  this.#enforce(next, { cells: () => true });
   this.commitBytes(result.bytes);
   this.#model = next;
   this.#needsRecalculation = true;
  }
  /** One transaction: edit a private copy, re-read it, verify it, then commit. */
- #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes): void {
+ #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes, guarded = true): void {
   try {
    const input = this.getBytes(), stream = workbookStream(input);
    const editor = new XlsWorkbookEditor(stream.bytes, input, this.#screenDpi);
@@ -484,6 +502,7 @@ export class XlsDocument extends Ole2DocumentBase {
    if (!check(next)) throw new XlsRefusal('edit-verification-failed');
    const unrelated = unrelatedChange(this.#model, next, change);
    if (unrelated !== undefined) throw new XlsRefusal(`edit-verification-failed: ${unrelated}`);
+   if (guarded) this.#enforce(next, change);
    this.commitBytes(bytes);
    this.#model = next;
    if (recalculate) this.#needsRecalculation = true;
@@ -594,6 +613,55 @@ export class XlsDocument extends Ole2DocumentBase {
   if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
  }
  /** Callers' objects can run code while they are read; keep those reads out of a running edit. */
+ #enforce(next: XlsWorkbook, change: DeclaredChange): void {
+  if (!this.enforceProtection) return;
+  let stream: XlsStreamModel | undefined;
+  const reason = protectionBreach(this.#model, next, change, {
+   objects: sheet => {
+    stream ??= parseXlsStream(workbookStream(this.getBytes()).bytes);
+    return unlockedObjects(stream.bounds.get(stream.globals.filter(({ op }) => op === 0x0085)[sheet]!)?.records ?? []);
+   },
+   opened: (sheet, range) => this.#opened.get(this.#sheetNodes[sheet]!)?.has(range.toLowerCase()) ?? false,
+  });
+  if (reason) throw new UnsupportedOle2EditError(reason);
+ }
+ /** @internal */
+ protectSheet(sheetIndex: number, input: XlsProtectInput | null, password?: string): void {
+  this.#exclusive(() => {
+   const own = structuredClone(input), sheet = this.#model.sheets[sheetIndex];
+   if (sheet?.kind !== 'worksheet') throw new UnsupportedOle2EditError('sheet-not-supported');
+   this.#checkPassword(sheet.protection?.passwordHash, password);
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['protection'] } }, false, editor => protectSheet(editor.sheet(sheetIndex), own),
+    next => (next.sheets[sheetIndex]!.protection === undefined) === (own === null), undefined, false);
+  });
+ }
+ /** @internal */
+ unlockRange(sheetIndex: number, name: string, password: string): void {
+  const range = this.#model.sheets[sheetIndex]?.protection?.ranges?.find(item => item.name.toLowerCase() === name.toLowerCase());
+  if (!range) throw new UnsupportedOle2EditError('protection-range-not-found');
+  try { if (range.passwordHash && protectionHash(password) !== range.passwordHash) throw new XlsRefusal('wrong-password'); }
+  catch (error) { throw error instanceof XlsRefusal ? new UnsupportedOle2EditError(error.reason) : error; }
+  const node = this.#sheetNodes[sheetIndex]!;
+  this.#opened.set(node, (this.#opened.get(node) ?? new Set()).add(name.toLowerCase()));
+ }
+ /** Protects the order, names and visibility of the sheets, as `Protect Workbook` does in Excel. */
+ protectStructure(password?: string): void { this.#setStructure(password); }
+ /** Removes that protection. With `enforceProtection` this needs the password. */
+ unprotectStructure(password?: string): void { this.#setStructure(null, password); }
+ #setStructure(wanted: string | null | undefined, password?: string): void {
+  this.#exclusive(() => {
+   const { globals } = parseXlsStream(workbookStream(this.getBytes()).bytes);
+   if (this.#model.structureLocked) this.#checkPassword(structureHash(globals), password);
+   this.#edit({}, false, editor => protectStructure(editor.stream.globals, wanted), next => next.structureLocked === (wanted !== null), undefined, false);
+  });
+ }
+ #checkPassword(hash: string | undefined, password: string | undefined): void {
+  if (!this.enforceProtection || !hash) return;
+  let given: string | undefined;
+  try { given = password === undefined ? undefined : protectionHash(password); }
+  catch (error) { if (!(error instanceof XlsRefusal)) throw error; }
+  if (given !== hash) throw new UnsupportedOle2EditError('wrong-password');
+ }
  #exclusive(run: () => void): void {
   this.#checkWritable();
   this.#settingCellValue = true;
@@ -841,7 +909,7 @@ export class XlsDocument extends Ole2DocumentBase {
     next => next.sheets.every((sheet, i) => {
      const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));
      return sheet.cells.every(c => { const o = old.get(c.row * 256 + c.col); return o !== undefined && o.xf === c.xf && o.formula === c.formula && o.formulaUndecoded === c.formulaUndecoded; });
-    }));
+    }), undefined, false);
    this.#needsRecalculation = result!.uncalculated.length > 0;
   });
   return result!;
