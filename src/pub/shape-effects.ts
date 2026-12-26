@@ -8,6 +8,7 @@
 import { colorRef, shapeColor } from '../ppt/edit/shape-colors.js';
 import type { PptColor } from '../ppt/edit/text-format.js';
 import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
+import { borderPicture } from './border-picture.js';
 import { objectType, PO } from './contents.js';
 import { putObjects, setFields } from './edit-shapes.js';
 import type { ArtNode } from './escher.js';
@@ -78,16 +79,11 @@ export function setBorderArt(session: PubSession, found: ShapeRecord, change: Pu
 	setProps(shape, props);
 	setTertiary(shape, new Map([[383, 0x2000000], [PROP.lineFlags, 0x600060]]));
 }
-const PLACEABLE = [0xd7, 0xcd, 0xc6, 0x9a];
-const PLACEABLE_SIZE = 22;
-const isMetafile = (data: Uint8Array): boolean => data.length > 18 && data[0] === 1 && data[1] === 0 && data[2] === 9 && data[3] === 0;
 /** Add border art that repeats one picture along the sides and in the corners. */
 export function addBorderArt(session: PubSession, name: string, picture: Uint8Array): void {
 	if (typeof name !== 'string' || !name || name.length > MAX_NAME || /\p{Cc}/u.test(name)) refusePub(`Border art needs a name of at most ${MAX_NAME} characters`);
 	if (borderArtNames(session).includes(name)) refusePub('The publication already has border art with this name');
-	if (!(picture instanceof Uint8Array)) refusePub('Border art needs a WMF picture');
-	const data = new Uint8Array(PLACEABLE.every((byte, i) => picture[i] === byte) ? picture.subarray(PLACEABLE_SIZE) : picture);
-	if (!isMetafile(data)) refusePub('Border art needs a WMF picture');
+	const data = borderPicture(picture);
 	const list = artList(session);
 	if (!list?.fields) refusePub('The publication has no list of border art');
 	const item = structField(0, [

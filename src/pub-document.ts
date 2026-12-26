@@ -206,7 +206,10 @@ export class PubDocument extends Ole2DocumentBase {
 	get borderArts(): readonly string[] {
 		return Object.freeze(borderArtNames(this.#session));
 	}
-	/** Store border art that repeats a WMF picture along the sides of a shape. */
+	/**
+	 * Store border art that repeats a picture along the sides of a shape: a WMF, PNG,
+	 * JPEG, GIF, TIFF or BMP file. Publisher draws the picture as a square, on white.
+	 */
 	addBorderArt(name: string, picture: Uint8Array): void {
 		this.#edit((session) => addBorderArt(session, name, picture));
 	}
