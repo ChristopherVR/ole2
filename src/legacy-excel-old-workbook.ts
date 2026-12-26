@@ -45,7 +45,6 @@ const UNCHANGED = [
 	0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x004d, 0x0012, 0x0063, 0x0013, 0x0055, 0x0099, 0x00a0, 0x001d,
 ];
 const LOST: Readonly<Record<number, string>> = {
-	0x0050: 'consolidation settings',
 	0x0096: 'sounds in notes',
 };
 
@@ -350,7 +349,20 @@ class Conversion {
 		this.#cells(records, styles, scope);
 		this.#objects(part, styles, tab);
 		for (const { op, data } of records) if (op === 0x001c) this.#record(op, data);
+		for (const { op, data } of records) {
+			if (op === 0x0050) this.#record(op, data);
+			else if (op === 0x0051 || op === 0x0052) this.#record(op, this.#consolidated(data, op === 0x0051 ? 6 : 1 + (data[0] ?? 0), tab));
+		}
 		this.#view(records, tab);
+	}
+
+	/** A source of consolidated data. One of this file names its sheet since Excel 5.0. */
+	#consolidated(data: Uint8Array, at: number, tab: number): Uint8Array {
+		if (at >= data.length || at + 1 + data[at]! > data.length) return corrupt('The consolidation settings are damaged.');
+		const link = this.#link(data.subarray(at), tab);
+		const title = link.kind === 'tab' ? this.#titles[link.tab] : undefined;
+		if (!title) return data;
+		return new ByteWriter().bytes(data.subarray(0, at)).u8(title.length + 1).u8(2).bytes(title).done();
 	}
 
 	#columns(records: readonly OldRecord[], styles: OldStyleMap, chars: number): Uint8Array[] {

@@ -9,7 +9,7 @@ import { UnsupportedOle2EditError } from '../src/ole2-document-base.js';
 import { parseDoc, parseOle2, parseXls } from '../src/ole2-document.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
 import { readXlsWorkbook, XlsReadError } from '../src/legacy-excel-workbook.js';
-import { bof, chart, drawing, EOF, oldSheet, oldWorkbook, oldWorkbookOfAll, rec, records, RESULTS, tokens, u16, type Version } from './helpers/old-xls.js';
+import { ascii, bof, chart, drawing, EOF, oldSheet, oldWorkbook, oldWorkbookOfAll, rec, records, RESULTS, text8, tokens, u16, type Version } from './helpers/old-xls.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const VERSIONS: readonly Version[] = [2, 3, 4];
@@ -222,6 +222,22 @@ it('keeps buttons and names of macros that it cannot keep', () => {
 	const document = parseXls(bytes(oldSheet(3, { end: drawing(3, 1, 7, 10, 0, 'Push', 2, macro) })));
 	expect(document.upgradeToBiff8()).toEqual(['macros assigned to drawings']);
 	expect(document.workbook.sheets[0]!.controls).toMatchObject([{ kind: 'button', text: { text: 'Push' } }]);
+});
+
+it.each(VERSIONS)('keeps the consolidation settings of Excel %i', (version) => {
+	const file = (...sources: number[][]): number[] => oldSheet(version, { content: [], end: [...rec(0x50, u16(4, 1, 1, 0)), ...sources.flat()] });
+	const document = parseXls(bytes(file(
+		rec(0x51, u16(1, 3), [1, 2], text8('\x01DATA.XLS')), rec(0x51, u16(4, 6), [0, 0], text8('\x02')), rec(0x52, text8('RANGE'), text8('\x01MORE.XLS')),
+	)));
+	expect(document.upgradeToBiff8()).toEqual([]);
+	const unicode = (text: string): number[] => [...u16(text.length), 1, ...u16(...ascii(text))];
+	expect(streamRecords(document.serialize()).filter(({ op }) => op >= 0x50 && op <= 0x52).map(({ op, data }) => [op, [...data]])).toEqual([
+		[0x50, u16(4, 1, 1, 0)],
+		[0x51, [...u16(1, 3), 1, 2, ...unicode('\x01DATA.XLS')]],
+		[0x51, [...u16(4, 6), 0, 0, ...unicode('\x02Sheet1')]],
+		[0x52, [...unicode('RANGE'), ...unicode('\x01MORE.XLS')]],
+	]);
+	expect(code(() => readXlsWorkbook(bytes(file(rec(0x51, u16(1, 3), [1, 2], [9, 65])))))).toBe('corrupt');
 });
 
 describe.each(VERSIONS)('charts of Excel %i', (version) => {
