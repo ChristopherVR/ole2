@@ -10,7 +10,7 @@ Use stream(path).bytes to inspect or replace an existing stream by full storage 
 
 - V3 and v4 regular/mini growth, shrink, emptying and transitions happen in place and preserve hierarchy, unknown streams and directory metadata. The FAT can grow into external DIFAT sectors.
 - Structural creation, deletion, renaming and movement are available for canonical v3 and v4 containers through storage and stream classes. These operations retain the original version and rebuild allocation; they preserve reachable stream contents and directory metadata, but not physical sectors, padding or slack bytes.
-- Irregular containers are refused for structural edits.
+- Irregular containers are refused for edits, unless you open them with `parseOle2(bytes, { expect: 'cfb', repair: true })`. The container is then rebuilt before it is opened, and `container.repaired` lists the irregularities and dropped streams.
 
 ### Storage hierarchy and structural edits
 
@@ -69,7 +69,9 @@ its `Date` and raw FILETIME fields. Invalid or out-of-range timestamps are refus
 4096-byte sectors, a complete directory-sector count and zero header padding.
 The default remains v3. `listCompoundFile` includes `majorVersion: 4` in the
 returned build options for a v4 source, so list/build roundtrips preserve its
-version. `repairCompoundFile` retains its existing canonical v3 output contract.
+version. `repairCompoundFile` writes v3 unless `keepVersion` is set.
+`buildCompoundFileParts` writes the same layout [in parts](../cfb-compatibility.md#large-files-in-parts),
+for files that do not fit in one array.
 Strict reading and structural edits reject incorrect v4 directory-sector counts.
 
 ## Example

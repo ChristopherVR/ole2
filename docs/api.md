@@ -41,6 +41,12 @@ Supports existing NUMBER, RK and MULRK cells and returns `status: 'edited'` with
 
 `editXlsPreservedStringCell` is a compatibility editor for existing LABELSST/RK/NUMBER/MULRK cells. It retains original SST/CONTINUE data, neighboring cell records and selected XF, and updates supported workbook pointers. New application code can assign `parseXls(bytes).sheets[0].cell(row, col).value` and call `serialize()`. See [the preservation API guide](./xls-preserved-string-edits.md).
 
+## Containers
+
+- `parseOle2(bytes, { repair: true })`, and the same option of `parseDoc`, `parseXls`, `parsePpt`, `parseVsd` and `parsePub`, rebuilds an irregular container before opening it. `document.repaired` has the report. `resizeCompoundFileStream`, `replaceCompoundFileStream` and `editOleDocumentProperties` take the option too.
+- `buildCompoundFileParts(nodes, options)` lays out a compound file and returns `{ size, parts(), partsAsync() }`. A stream is a `Uint8Array` or `{ size, parts() }`. See [CFB compatibility](./cfb-compatibility.md#large-files-in-parts).
+- `readOfficeEncryption`, `decryptOfficeDocument` and `encryptOfficeDocument` also work on encrypted DOCX, XLSX and PPTX files, and take or return the zip package as bytes. See [Password-protected files](./password-protection.md).
+
 ## Metadata
 
 ```js
