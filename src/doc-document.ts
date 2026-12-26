@@ -114,7 +114,7 @@ const DOC_CAPABILITIES = Object.freeze({
 	read: Object.freeze([
 		'paragraph-text', 'character-runs', 'direct-character-formatting', 'paragraph-style-index', 'direct-paragraph-alignment', 'compound-streams',
 		'resolved-formatting', 'stories', 'tables', 'headers-footers', 'notes', 'comments', 'text-boxes', 'fields', 'bookmarks', 'styles',
-		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables', 'list-numbers',
+		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables', 'list-numbers', 'smart-tags', 'xml-tags', 'entry-fields',
 	]),
 	write: Object.freeze([
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
@@ -122,16 +122,15 @@ const DOC_CAPABILITIES = Object.freeze({
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
 		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'inline-pictures', 'floating-shapes', 'text-boxes-insert-delete', 'cell-merge-split', 'comment-replies', 'note-marks', 'lists', 'styles-insert', 'fresh-document',
 		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'word-art', 'linked-text-boxes', 'table-styles', 'tracked-changes', 'record-changes', 'autotext',
-		'field-calculation', 'document-variables', 'built-in-styles', 'compaction',
+		'field-calculation', 'document-variables', 'built-in-styles', 'compaction', 'smart-tags', 'xml-tags', 'entry-fields', 'tables-of-contents',
 	]),
 	limitations: Object.freeze([
-		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
+		'Edits that would remove a note or comment reference, a drawing anchor, a custom XML mark or half a field refuse unless removeAnchors is set; those that would remove a cell, row or section mark always do.',
 		'Fields are worked out only by updateFields. Page numbers, answers and other files come from its options; without them such fields keep their stored result.',
-		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
-		'A populated position table that MS-DOC reserves refuses text changes.',
+		'Text changes discard deprecated layout and undo caches and tables that MS-DOC reserves, and mark the edited paragraphs for a new spelling check.',
 		'Drawing objects can stand in the main text, headers and footers only.',
-		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, character and paragraph formatting and whole rows.',
-		'Content controls are plain text in this format. The custom XML tags of Word 2003 are kept but not exposed.',
+		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, formatting of characters, paragraphs, rows, cells and pages, whole rows and new drawings.',
+		'Content controls are plain text in this format. Current versions of Word remove the custom XML tags of Word 2003.',
 		'Run handles expire after every edit. Other handles follow their item until it is deleted.',
 		'Unsupported edits and processing limits throw without changing the document.',
 		'Text uses the bounded DOC codec defaults: 16,777,216 characters and 65,536 pieces or field records.',
@@ -354,8 +353,8 @@ export class DocDocument extends Ole2DocumentBase {
 	set trackChanges(value: boolean) { docHandles.setTracksChanges(this.#editor, value); }
 	/**
 	 * Write edits made here as tracked changes of this author; `undefined` stops it. Removed text stays in
-	 * the document until its deletion is accepted. As in Word, changes to columns, merged cells, shapes,
-	 * comments, styles and page setup are made without a track.
+	 * the document until its deletion is accepted. As in Word, changes to merged cells, comments, bookmarks
+	 * and styles, and moved shapes, are made without a track; so are changes to columns here.
 	 */
 	get recordChanges(): DocChangeAuthor | undefined { return this.#editor.recording; }
 	set recordChanges(value: DocChangeAuthor | undefined) { this.#editor.recording = value === undefined ? undefined : changeAuthor(value); }
@@ -417,11 +416,11 @@ export class DocDocument extends Ole2DocumentBase {
 	/** Another instance of a list, to number or format some of its paragraphs differently. */
 	addListInstance(list: number): DocEditableListInstance { return docHandles.addListInstance(this.#editor, list); }
 	/**
-	 * Add a paragraph, character or table style; its `istd` is the `styleId` that text uses. With the name of a
+	 * Add a paragraph, character, table or list style; its `istd` is the `styleId` that text uses. With the name of a
 	 * built-in style, such as `Title` or `List Bullet`, it is that style and has a look to start from.
 	 */
 	addStyle(options: DocNewStyleOptions): DocEditableStyle { return docHandles.addStyle(this.#editor, options); }
-	/** Add every built-in style the document does not have, such as Title, Caption, TOC 1 to 9 and Table Grid. */
+	/** Add every built-in style the document does not have, such as Title, Caption, TOC 1 to 9 and Table Grid. `all` adds the 245 further table styles and three list styles too. */
 	addBuiltInStyles(options: { readonly all?: boolean } = {}): void { docHandles.addBuiltInStyles(this.#editor, options.all === true); }
 	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
 	/** End a section at a main-story CP and return the section after it, which keeps the page setup unless changed. */
@@ -446,7 +445,8 @@ export class DocDocument extends Ole2DocumentBase {
 	updateFields(options: DocUpdateFieldOptions = {}): readonly DocFieldUpdate[] { return docHandles.updateFields(this.#editor, options); }
 	/**
 	 * Rewrite the file with only what the document still uses. This drops the text, formatting, pictures and
-	 * objects that edits, by this library or by Word's fast saves, replaced or deleted.
+	 * objects that edits, by this library or by Word's fast saves, replaced or deleted. `dropUnused` also takes
+	 * out unused styles, fonts and names of authors.
 	 */
 	compact(options?: DocCompactOptions): void { docHandles.compact(this.#editor, options); }
 	/** Values the document keeps for macros and DOCVARIABLE fields. */
