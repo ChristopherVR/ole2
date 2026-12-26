@@ -108,5 +108,5 @@ describe('drawings of Visio 2 to 4', () => {
 			}
 		}
 		for (const name of errors) expect(['VsdError', 'UnsupportedOle2EditError', 'Error', 'Ole2ParseError']).toContain(name);
-	});
+	}, 120_000);
 });

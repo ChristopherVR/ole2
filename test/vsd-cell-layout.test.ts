@@ -22,7 +22,8 @@ describe('VSD cell records', () => {
 	it.each(native)('finds the flag of every record with formulas in %s', (name) => {
 		for (const { type, data } of records(read(`vsd/${name}`))) {
 			const { layout, blocks } = readVsdRecordCells(type, data);
-			if (blocks.some(({ kind }) => kind === 2)) expect([type, data[layout.flag]]).toEqual([type, 1]);
+			// Visio also sets bit 3 in rows of a master that was edited while in use.
+			if (blocks.some(({ kind }) => kind === 2)) expect([type, data[layout.flag]! & ~8]).toEqual([type, 1]);
 		}
 	});
 
