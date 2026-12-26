@@ -48,6 +48,7 @@ describe('GETPIVOTDATA', () => {
 /** Results of Excel 16 for formulas whose last digits depend on its own methods. */
 const ITERATED = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-iterations.json', import.meta.url), 'utf8')) as {
 	formulas: [formula: string, value: number | string][];
+	restarts: [formula: string, value: number | string][];
 };
 describe('functions that approximate', () => {
 	it('follow the iterations and approximations of Excel', () => {
@@ -77,9 +78,22 @@ describe('functions that approximate', () => {
 	it('refuse arguments outside their range', () => {
 		expect(results(['BESSELY(0,1)', 'BESSELK(-1,1)', 'BESSELJ(1,-1)', 'BESSELJ(134217728,0)']).values).toEqual(Array(4).fill({ error: '#NUM!' }));
 	});
-	it('leave a rate alone that Excel finds in a way that is not known', () => {
-		const { uncalculated } = results(['IRR({-1766.3,31.76,-17.61,101.54,30.2,214.85,44.34,126.65,83.04,113.46,79.38,-106.51,-55.56})']);
-		expect(uncalculated.map(({ reason }) => reason)).toEqual(['no-convergence']);
+	it('start again as Excel does when the first steps lead to no rate', () => {
+		const { values, uncalculated } = results(ITERATED.restarts.map(([formula]) => formula));
+		const refused = new Set(uncalculated.map(({ row }) => row));
+		expect(new Set(uncalculated.map(({ reason }) => reason))).toEqual(new Set(['no-convergence']));
+		expect(refused.size).toBeLessThan(12);
+		const wrong = ITERATED.restarts.filter(([, expected], row) => {
+			if (refused.has(row)) return false;
+			const value = values[row];
+			if (typeof expected === 'string') return (value as { error?: string }).error !== expected;
+			return !(Math.abs((value as number) - expected) <= 1e-11 * Math.max(1, Math.abs(expected)));
+		});
+		expect(wrong).toEqual([]);
+	});
+	it('leave a rate alone when only rounding decides whether Excel finds it', () => {
+		const { uncalculated } = results(['IRR({-380.69,-58.28,-933.73,40.59,422.35,-38.53},0.1)', 'IRR({-1365.14,279.44,-1423.61,-952.45,-475.98,214.21},0.1)']);
+		expect(uncalculated.map(({ reason }) => reason)).toEqual(['no-convergence', 'no-convergence']);
 	});
 });
 
