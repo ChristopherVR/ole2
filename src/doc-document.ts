@@ -129,7 +129,7 @@ const DOC_CAPABILITIES = Object.freeze({
 		'Fields are worked out only by updateFields. Page numbers, answers and other files come from its options; without them such fields keep their stored result.',
 		'Text changes discard deprecated layout and undo caches and tables that MS-DOC reserves, and mark the edited paragraphs for a new spelling check.',
 		'Drawing objects can stand in the main text, headers and footers only.',
-		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, formatting of characters, paragraphs, rows, cells and pages, whole rows and new drawings.',
+		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, formatting of characters, paragraphs, rows, cells and pages, whole rows, new and removed drawings, and the width of tables whose columns change.',
 		'Content controls are plain text in this format. Current versions of Word remove the custom XML tags of Word 2003.',
 		'Run handles expire after every edit. Other handles follow their item until it is deleted.',
 		'Unsupported edits and processing limits throw without changing the document.',

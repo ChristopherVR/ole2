@@ -20,13 +20,14 @@ type Step = (s: EditSource) => EditOutcome;
 
 /** Session numbers of edits, which are no formatting. */
 const NOISE: ReadonlySet<number> = new Set([0x7479, 0x703a]);
-const DEFINITION = 0xd608;
+const DEFINITION = 0xd608, CELL_WIDTH = 0xd635;
 /** Records that merge, split, add or remove cells. Word changes these without tracking them. */
 const STRUCTURE: ReadonlySet<number> = new Set([0x5622, 0x7621, 0x5624, 0x5625, 0xd62b]);
 const NO_LINES = Array.from({ length: 6 }, () => [0, 0, 0, 0xff, 0, 0, 0, 0]).flat();
 /** Operands for properties a change takes away. */
 const DEFAULTS: ReadonlyMap<number, readonly number[]> = new Map<number, readonly number[]>([
 	[0x5400, [0, 0]], [0x548a, [0, 0]], [0x3403, [0]], [0x3466, [0]], [0x3404, [0]], [0x9407, [0, 0]],
+	[0xf617, [3, 0, 0]], [0xf618, [3, 0, 0]], [0xf661, [3, 0, 0]],
 	[0xd605, new Array<number>(24).fill(0)], [0xd613, NO_LINES], [0x740a, [0, 0, 0, 0]],
 	[0x3011, [0]], [0x501c, [0, 0]], [0x7044, [0, 0, 0, 0]], [0x500b, [0, 0]], [0x3005, [1]], [0x3019, [0]], [0x301d, [0]], [0x300a, [0]],
 ]);
@@ -69,6 +70,8 @@ function record(kind: Kind, old: Uint8Array, next: Uint8Array, stamp: readonly n
 		// Records for single cells add up, so each needs one for the same cells and edges that wins over it.
 		if (RANGE_RECORDS.has(p.opcode) ? own.some((o) => scope(o) === scope(p)) : codes.has(p.opcode)) continue;
 		if (COLUMN_WIDTHS.has(p.opcode) && codes.has(0x3005)) continue;
+		// The new definition of the cells says how wide they are.
+		if (p.opcode === CELL_WIDTH && codes.has(DEFINITION)) continue;
 		const value = DEFAULTS.get(p.opcode) ?? perCellDefault(p.opcode, cells);
 		if (!value) return undefined;
 		gone.push(prl(p.opcode, ...(p.opcode >>> 13 === 6 ? [value.length] : []), ...value));
@@ -78,6 +81,32 @@ function record(kind: Kind, old: Uint8Array, next: Uint8Array, stamp: readonly n
 	const mark = prl(marks[0], 7, 1, ...stamp);
 	const kept = kind === 'row' ? before.filter(isRow) : before;
 	return concatBytes([joinPrls(others), joinPrls(kept), ...(gone.length || changed.length ? [mark, prl(wall, 1), ...gone, joinPrls(changed)] : [])]);
+}
+
+const TABLE_WIDTH = 0xf614;
+const widthOf = (prls: readonly RawPrl[]) => prls.filter((p) => p.opcode === TABLE_WIDTH).at(-1);
+
+/** A row that has lost or got cells: Word keeps only what this did to the width of the table as a change, and accepts an earlier one. */
+function recordCells(old: Uint8Array, next: Uint8Array, stamp: readonly number[]): Uint8Array {
+	const { wall, marks } = WALLS.row;
+	const isMark = (p: RawPrl) => p.opcode === wall || (marks as readonly number[]).includes(p.opcode);
+	const to = splitPrls(next).filter((p) => !isMark(p));
+	const before = widthOf(splitPrls(old)), after = widthOf(to);
+	// Of what an earlier change set again only the last counts.
+	const now = to.filter((p, i) => p.opcode !== TABLE_WIDTH && (RANGE_RECORDS.has(p.opcode) || !isRow(p) || !to.some((q, j) => j > i && q.opcode === p.opcode)));
+	if (!after || (before && equal(before.bytes, after.bytes))) return joinPrls([...now, ...(after ? [after] : [])]);
+	return concatBytes([joinPrls(now), ...(before ? [before.bytes] : []), prl(marks[0], 7, 1, ...stamp), prl(wall, 1), after.bytes]);
+}
+
+/** Steps that record the change of whole columns. `rows` holds the row marks before and after it. */
+export function columnSteps(src: EditSource, next: EditSource, rows: readonly (readonly [number, number])[], stamp: readonly number[]): Step[] {
+	return rows.flatMap(([was, cp]) => {
+		const old = rowLists(src, was), now = rowLists(next, cp);
+		if (now.every((g, i) => equal(g, old[i] ?? old.at(-1)!))) return [];
+		const lists = now.map((g, i) => recordCells(old[i] ?? old.at(-1)!, g, stamp));
+		let i = 0;
+		return [(s: EditSource) => editRowMark(s, cp, (g) => lists[i++] ?? g)];
+	});
 }
 
 /** The property lists of a row: that for old versions of Word and, when there is one, that for newer ones. */

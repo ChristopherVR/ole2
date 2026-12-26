@@ -270,7 +270,7 @@ export function membership(level: number, role: 'text' | 'cell' | 'row'): Uint8A
 }
 
 /** Preferred total width, from the cells. */
-export function tableWidthRecord(width: number): Uint8Array {
-	return prl(0xf614, 3, width, width >> 8);
+export function tableWidthRecord(width: number, unit: 2 | 3 = 3): Uint8Array {
+	return prl(0xf614, unit, width, width >> 8);
 }
 

@@ -22,6 +22,7 @@ import {
 } from './doc-edit-tap.js';
 import type { Tap, TapCell, VerticalMerge } from './doc-edit-tap.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
+import { columnWidth, sectionAt } from './doc-edit-field-entries.js';
 import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
 import type { Part } from './doc-edit-parts.js';
 import { chain } from './doc-edit-text.js';
@@ -61,6 +62,21 @@ export interface DocNewColumnOptions {
 
 const NO_BYTES = new Uint8Array(0);
 const GAP = 108;
+const widthOf = (tap: Tap) => tap.cells.reduce((n, c) => n + c.width, 0);
+/** Left and right margin of the cells of a row together. */
+function sideMargins(tap: Tap): number {
+	let left = GAP, right = GAP;
+	for (const b of tap.row.values()) {
+		const code = b[0]! | (b[1]! << 8);
+		if (code === 0x9602) left = right = b[2]! | (b[3]! << 8);
+		else if (code === 0xd634 && b[6] === 3) {
+			const value = b[7]! | (b[8]! << 8);
+			if (b[5]! & 2) left = value;
+			if (b[5]! & 8) right = value;
+		}
+	}
+	return left + right;
+}
 
 interface OpenRow {
 	readonly row: DocTableRow;
@@ -68,6 +84,8 @@ interface OpenRow {
 	readonly start: number;
 	readonly end: number;
 	readonly tap: Tap;
+	/** Sum of the cell widths before the edit. */
+	readonly width: number;
 	/** Formatting of the row-end mark without its row properties. */
 	readonly mark: EditBlock;
 }
@@ -88,16 +106,40 @@ export class TableEditor {
 		const end = this.#base + row.end;
 		const mark = readBlock(this.#src, end - 1, end);
 		const [paragraph] = mark.paragraphs;
-		return { row, start: this.#base + row.start, end, mark, tap: readTap(this.#src, (paragraph!.expanded ?? paragraph!).grpprl, row.cells.length) };
+		const tap = readTap(this.#src, (paragraph!.expanded ?? paragraph!).grpprl, row.cells.length);
+		return { row, start: this.#base + row.start, end, mark, tap, width: widthOf(tap) };
 	}
 
 	/** The row-end mark with new row properties. */
+	/** The same after a change of whole columns: like Word, a width in percent follows the cells, and a new column fixes an automatic one. */
+	#closeResized(open: OpenRow, added = false): Part {
+		const width = widthOf(open.tap);
+		let known = false;
+		for (const [seq, b] of open.tap.row) {
+			if (b[0] !== 0x14 || b[1] !== 0xf6) continue;
+			known = true;
+			if (b[2] === 2) open.tap.row.set(seq, tableWidthRecord(this.#percent(open, width, b[3]! | (b[4]! << 8)), 2));
+			else if (b[2] === 1 && added) open.tap.row.set(seq, tableWidthRecord(width));
+		}
+		if (!known && added) open.tap.row.set(Math.max(...open.tap.places.keys()) + 1, tableWidthRecord(width));
+		return this.#close(open);
+	}
+
+	/** Width in fiftieths of a percent of the text column with the margins of the cells, where Word takes up to 5 % more for 100 %. */
+	#percent(open: OpenRow, width: number, value: number): number {
+		const main = this.#table.story === 'main' && this.#table.level === 1;
+		const section = main ? sectionAt(this.#src, this.#base + this.#table.start) : undefined;
+		if (!section || (section.columnCount > 1 && !section.columnsEvenlySpaced)) return open.width > 0 ? Math.min(0x7fff, Math.round(value * width / open.width)) : value;
+		const share = Math.round(width / (columnWidth(section) + sideMargins(open.tap)) * 5000);
+		return share > 5000 && share <= 5250 ? 5000 : Math.min(0x7fff, share);
+	}
+
 	#close(open: OpenRow): Part {
 		return { from: open.end - 1, to: open.end, block: this.#markBlock(open.mark, open.tap) };
 	}
 
 	#markBlock(mark: EditBlock, tap: Tap): EditBlock {
-		const width = tap.cells.reduce((n, c) => n + c.width, 0);
+		const width = widthOf(tap);
 		for (const [seq, bytes] of tap.row) {
 			if (bytes[0] === 0x14 && bytes[1] === 0xf6 && bytes[2] === 3) tap.row.set(seq, tableWidthRecord(width));
 		}
@@ -173,9 +215,9 @@ export class TableEditor {
 				const block = this.#newCell(this.#cell(open, model).block, texts[r]);
 				parts.push({ from: position, to: position, block, change: { at: position, removed: 0, inserted: block.text.length } });
 			}
-			parts.push(this.#close(open));
+			parts.push(this.#closeResized(open, true));
 		});
-		return writeParts(this.#src, parts);
+		return { ...writeParts(this.#src, parts), columns: true };
 	}
 
 	#columnWidth(value: number | undefined, neighbour: TapCell): number {
@@ -201,9 +243,9 @@ export class TableEditor {
 				checkRemoval(this.#src, from, to, true);
 				parts.push({ from, to, block: EMPTY, change: { at: from, removed: to - from, inserted: 0 } });
 			}
-			parts.push(this.#close(open));
+			parts.push(this.#closeResized(open));
 		}
-		return writeParts(this.#src, parts);
+		return { ...writeParts(this.#src, parts), columns: true };
 	}
 
 	setColumnWidths(widths: readonly number[]): EditOutcome {
@@ -214,7 +256,7 @@ export class TableEditor {
 			row.cells.forEach((c, i) => setWidth(
 				open.tap.cells[i]!, widths.slice(c.gridColumn, c.gridColumn + c.columnSpan).reduce((n, w) => n + w, 0), open.tap.places,
 			));
-			return this.#close(open);
+			return this.#closeResized(open);
 		}));
 	}
 

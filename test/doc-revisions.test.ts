@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { splitPrls } from '../src/doc-edit-prl.js';
+import { openEditSource, readBlock } from '../src/doc-edit-source.js';
 import { DocDocument, UnsupportedOle2EditError, createDoc, parseDoc, readDocModel } from '../src/index.js';
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/doc/${name}.doc`, import.meta.url)));
@@ -169,13 +171,53 @@ describe('recording changes', () => {
 	it('makes changes Word does not track directly', () => {
 		const d = new DocDocument(sample());
 		d.recordChanges = who;
-		d.tables[0]!.deleteColumn(1);
 		d.addComment(0, 5, 'Why?', { author: 'X' });
+		d.addComment(0, 5, 'And?', { author: 'X' });
+		d.comments[0]!.remove();
 		d.addBookmark('here', 0, 5);
 		expect(d.revisions).toHaveLength(0);
 		d.recordChanges = undefined;
 		d.replaceRange(0, 0, 'x');
 		expect(d.revisions).toHaveLength(0);
+	});
+
+	it('records columns and removed shapes as Word 16 does', () => {
+		const d = open('tracked-columns'), word = open('tracked-columns-result');
+		d.recordChanges = who;
+		const [end, percent, auto, narrow, sized, last] = d.tables;
+		end!.insertColumn(3);
+		percent!.insertColumn(1);
+		auto!.insertColumn(3);
+		narrow!.deleteColumn(1);
+		sized!.setColumnWidths([sized!.columnWidths[0]!, 1200, sized!.columnWidths[2]!]);
+		last!.deleteColumn(1);
+		d.shapes[0]!.remove();
+		d.comments[0]!.remove();
+		// Width of the table and edges of its cells, before and after what was tracked.
+		const rows = (x: DocDocument) => {
+			const src = openEditSource(x.getBytes());
+			return src.paragraphs.map((p) => readBlock(src, p.cpStart, p.cpEnd).paragraphs[0]!).map((p) => splitPrls((p.expanded ?? p).grpprl)).filter((l) => l.some((p) => p.opcode === 0x2417)).map((l) => {
+				const wall = l.findIndex((p) => p.opcode === 0x3668), at = wall < 0 ? l.length : wall;
+				return [l.slice(0, at), l.slice(at)].map((half) => [0xf614, 0xd608].map((op) => half.filter((p) => p.opcode === op).at(-1)?.bytes)
+					.map((b, i) => b && (i ? b.slice(4, 7 + b[4]! * 2) : b).join()));
+			});
+		};
+		expect(rows(d)).toEqual(rows(word));
+		expect(d.revisions.map((r) => [r.type, r.cpStart])).toEqual(word.revisions.map((r) => [r.type, r.cpStart]));
+		expect([d.shapes.length, d.comments.length]).toEqual([word.shapes.length, word.comments.length]);
+		expect(d.stories.map((s) => s.text)).toEqual(word.stories.map((s) => s.text));
+		for (const x of [d, word]) x.acceptAllRevisions();
+		expect(rows(d)).toEqual(rows(word));
+		expect(d.shapes).toHaveLength(0);
+	});
+
+	it('tracks text put into a new column', () => {
+		const d = open('tracked-columns');
+		d.recordChanges = who;
+		d.tables[0]!.insertColumn(1, { texts: ['new', ''] });
+		expect(d.revisions.filter((r) => r.type === 'insert').map((r) => [r.text, r.author])).toEqual([['new', 'Reviewer']]);
+		d.rejectAllRevisions();
+		expect(d.tables[0]!.rows.map((r) => r.cells.map((c) => c.text))).toEqual([['11', '', '12', '13'], ['21', '', '22', '23']]);
 	});
 
 	it('refuses bad authors and leaves the document alone', () => {

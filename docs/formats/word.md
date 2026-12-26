@@ -80,7 +80,7 @@ table.rows[2].cells[1].mergeRight(1);
 
 `updateFields` handles REF, DATE, TIME, SEQ, IF, COMPARE, QUOTE, `=` formulas with bookmarks and table cells, document properties, DOCVARIABLE, and FILENAME when you give `fileName`, with the `\*`, `\#` and `\@` formats. REF also gives paragraph numbers (`\n`, `\r`, `\w`, with `\t` and `\p`). `now`, `datePicture`, `timePicture` and `locale` set what Word takes from the system, and `kinds` limits the update. It returns one entry per field with its `status`; a field that needs something you did not give, or a value that does not exist, keeps its result, and `reason` says why. NUMWORDS, NUMCHARS and similar counts are counted as Word does.
 
-Page numbers come from your layout. `layout.pageNumber(cp)` returns the page of a character; PAGE, NUMPAGES, SECTIONPAGES and PAGEREF, tables of contents and of figures (TOC) and indexes (INDEX) are then built anew. `document.addEntryField(cp, 'XE "apple"')` adds an index entry. `include(request)` gives the text or picture for INCLUDETEXT, INCLUDEPICTURE and LINK, and `answer(question)` the answer for ASK and FILLIN. A REF to a table, picture or note takes a copy of it; `referenceFormatting: true` gives referenced text its own formatting too.
+Page numbers come from your layout. `layout.pageNumber(cp)` returns the page of a character; PAGE, NUMPAGES, SECTIONPAGES and PAGEREF, tables of contents and of figures (TOC) and indexes (INDEX) are then built anew. `document.addEntryField(cp, 'XE "apple"')` adds an index entry. `include(request)` gives the text or picture for INCLUDETEXT, INCLUDEPICTURE and LINK, or `{ document }`, the bytes of a DOC whose content INCLUDETEXT takes in with its styles, lists, tables and pictures, and `answer(question)` the answer for ASK and FILLIN. A REF to a table, picture or note takes a copy of it; `referenceFormatting: true` gives referenced text its own formatting too.
 
 ```ts
 const book = createDoc({ builtInStyles: true });
@@ -144,7 +144,7 @@ const reportBytes = report.serialize();
 
 ## Tracked changes
 
-`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting, whole table rows, row and cell formatting and page setup, and new drawings, are stored as tracked changes; as in Word, merged cells, comments, bookmarks and styles are not tracked. `document.trackChanges` is the switch Word itself follows.
+`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting, whole table rows, row and cell formatting and page setup, and new and removed drawings, are stored as tracked changes; as in Word, merged cells, comments, bookmarks and styles are not tracked, and of a new or deleted column only the new width of the table is. `document.trackChanges` is the switch Word itself follows.
 
 ```ts
 const draft = createDoc();
