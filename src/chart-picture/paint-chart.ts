@@ -7,6 +7,7 @@
 import type { EmfCanvas } from './emf-canvas.js';
 import { earlierLegend, fold, keyAt, titleRoom, without } from './earlier-layout.js';
 import { ascent, heightOf, KEY_GAP, keyWidth, layOut, PAD, placed, titleHeight, wrap, type Box, type ChartLayout, type LegendEntry, type LegendLayout, type TextLook } from './layout.js';
+import { isStyled, plain } from './paint.js';
 import { ChartPainter, isPie, type Drawn } from './painter.js';
 import { drawPlotArea } from './plot-area.js';
 import { drawPie, drawRadar } from './round-plots.js';
@@ -33,7 +34,14 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	const p = new ChartPainter(withoutHiddenAxes(source), Math.max(20, width), Math.max(20, height), target);
 	const { canvas, chart, frame } = p;
 	const { chartArea, groups, legend } = chart;
-	canvas.rect(frame.x, frame.y, frame.w, frame.h, p.fill(chartArea.fill, 'FFFFFF'), p.border(chartArea));
+	// A shadow of the chart itself falls outside the picture.
+	const { shadow: _, glow: __, ...rest } = chartArea.effects ?? {};
+	const back = p.fill(chartArea.fill, 'FFFFFF', Object.keys(rest).length ? rest : undefined);
+	// What one could see through the chart is not known; it lies on white, like cells.
+	if (back !== undefined && isStyled(back)) canvas.rect(frame.x, frame.y, frame.w, frame.h, 'FFFFFF');
+	canvas.rect(frame.x, frame.y, frame.w, frame.h, back, p.border({ ...chartArea, effects: undefined }));
+	const old = canvas.ground;
+	if (back !== undefined) canvas.ground = plain(back);
 	const heading = chart.title?.text ?? (chart.automaticTitle && chart.series[0]?.name ? p.series[0]?.title : undefined);
 	const look = p.look(chart.titleFont, true);
 	if (!chart.titleFont) look.size *= 1.2;
@@ -47,6 +55,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	const sample = legend && { entries, look: legendLook, side, place: legend.place };
 	const layout = chart.earlierLayout ? layOutEarlier(frame, look, lines.length, heads, sample) : layOut(frame, heads, sample);
 	const { title } = layout;
+	if (title && chart.titleFormat) p.area(chart.titleFormat, { x: title.x, y: title.y, w: heads!.width, h: heads!.height });
 	if (title) lines.forEach((line, i) => canvas.text(line, title.x + 3 + wide / 2, title.y + 1.5 + ascent(look) + i * heightOf(look), { ...look, align: 'center' }));
 	const box = layout.plot;
 	// Graph draws the smallest plot areas too.
@@ -71,6 +80,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	}
 	if (legend && layout.legend) drawLegend(p, layout.legend, entries, legendLook);
 	p.finish();
+	canvas.ground = old;
 	return { inner: p.plot, outer: layout.plot };
 }
 
@@ -137,7 +147,7 @@ function legendEntries(p: ChartPainter): Entry[] {
 function drawLegend(p: ChartPainter, { box, places, key, row, texts, lines, pitch = 0, textAt, look: own }: LegendLayout, entries: readonly Entry[], font: TextLook): void {
 	const { legend } = p.chart;
 	const look = own ?? font;
-	p.canvas.rect(box.x, box.y, box.w, box.h, p.fill(legend!.fill, undefined), p.border(legend!));
+	p.area(legend!, box);
 	texts.forEach((text, i) => {
 		const [x, y] = [box.x + places[i]![0], box.y + places[i]![1] + row / 2];
 		const from = textAt === undefined ? PAD : keyAt(textAt, key, look);

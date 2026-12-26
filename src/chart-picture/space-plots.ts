@@ -5,12 +5,14 @@
  * @module chart-picture/space-plots
  */
 
+import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsChartAxis, XlsChartGroup, XlsChartView3d } from '../legacy-excel-chart-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Point, Stroke } from './emf-canvas.js';
 import { axisTitleRoom, lastRoom, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
 import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
-import { darker, plain, shaded } from './paint.js';
+import { bodyFill, drawBlock, drawFloorShadow, isWire, roundLight, type BlockFace, type Direction } from './bodies.js';
+import { darker, isStyled, plain, shaded } from './paint.js';
 import { HAIRLINE, MAX_POINTS, THIN, type Box, type ChartPainter, type Side } from './painter.js';
 import { reachOf, stackSeries } from './plot-area.js';
 
@@ -81,6 +83,19 @@ class View {
 	depth(place: Place): number {
 		return this.#turn(place)[2];
 	}
+	/** Where a face looks: to the right, up and towards the viewer. */
+	normal(face: readonly Place[]): Direction {
+		const sum = [0, 0, 0];
+		const turned = face.map((place) => this.#turn(place));
+		turned.forEach((a, i) => {
+			const b = turned[(i + 1) % turned.length]!;
+			sum[0]! += (a[1] - b[1]) * (a[2] + b[2]);
+			sum[1]! += (a[2] - b[2]) * (a[0] + b[0]);
+			sum[2]! += (a[0] - b[0]) * (a[1] + b[1]);
+		});
+		const length = (Math.hypot(...sum) || 1) * (sum[2]! > 0 ? -1 : 1);
+		return [sum[0]! / length, sum[1]! / length, -sum[2]! / length];
+	}
 	/** Brightness of a sheet that is seen from both sides, such as a part of a surface. */
 	light(face: readonly Place[]): number {
 		const [w, h, d] = this.#size;
@@ -115,6 +130,8 @@ class View {
 }
 /** Brightness of the faces of a body. */
 const SHADE = { side: 0.65, top: 0.76, front: 1 };
+/** Edges of the material that shows nothing else. */
+const WIRE: Stroke = { rgb: '000000', width: 0.75 };
 /** What Excel's surfaces look like, measured on faces of 15 directions: right to about a tenth. */
 const DARKEST = 0.4;
 const LIGHT = [0.565, 0.289, -0.586];
@@ -402,6 +419,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	}
 
 	function drawBars(): void {
+		const shadows: (() => void)[] = [];
 		const solids: { key: number; next: number; draw: () => void }[] = [];
 		const vary = group.varyColors && members.length === 1;
 		const top = Math.max(0, high);
@@ -425,24 +443,34 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 				const tip = shape.endsWith('ToMax') ? (end < 0 ? under : top) : shape === 'cone' || shape === 'pyramid' ? (pile ? (end < 0 ? least : most) : end) : undefined;
 				const radius = (value: number): number => (tip ? Math.max(0, 1 - value / tip) : 1);
 				const corners = round
-					? Array.from({ length: 16 }, (_, k): [number, number] => [Math.cos((k * Math.PI) / 8), Math.sin((k * Math.PI) / 8)])
+					? Array.from({ length: 32 }, (_, k): [number, number] => [Math.cos((k * Math.PI) / 16), Math.sin((k * Math.PI) / 16)])
 					: ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as [number, number][]);
 				const [v0, v1] = [scale.at(start), scale.at(end)];
 				const ring = (up: number, r: number): Place[] => corners.map(([a, b]) => place(cx + a * half * r, up, cz + b * halfZ * r));
 				const [lower, upper] = [ring(v0, radius(start)), ring(v1, radius(end))];
 				const centre = place(cx, (v0 + v1) / 2, cz);
 				const fill = p.pointFill(item, i, vary);
-				const edge = p.edge(item, i);
+				const effects = p.effectsOf(item, i);
+				const edge = isWire(effects) ? WIRE : p.edge(item, i);
 				const draw = (): void => {
 					const faces = [lower, upper, ...corners.map((_, k) => [lower[k]!, lower[(k + 1) % corners.length]!, upper[(k + 1) % corners.length]!, upper[k]!])];
+					if (fill && effects?.bevel && !round && !tip && v0 !== v1 && block(faces, centre, fill, effects)) return;
 					faces.forEach((face, k) => {
 						const shade = v0 === v1 ? (k === 1 ? 1 : undefined) : scene.shade(face, centre);
-						if (shade === undefined) return;
+						if (shade === undefined) {
+							if (isWire(effects)) canvas.polygon(face.map((place) => scene.at(place)), undefined, WIRE);
+							return;
+						}
 						// The sides of a round body have no edges between them.
-						const own = fill && darker(fill, shade);
-						canvas.polygon(face.map((item) => scene.at(item)), own, round && k > 1 ? (own ? { rgb: plain(own), width: 0.25 } : undefined) : edge);
+						const normal = scene.normal(face);
+						const own = fill && bodyFill(fill, effects, round && k > 1 ? roundLight(normal) : shade, normal[2]);
+						canvas.polygon(face.map((item) => scene.at(item)), own, round && k > 1 ? (own && !isStyled(own) ? { rgb: plain(own), width: 0.25 } : undefined) : edge);
 					});
 				};
+				if (effects?.shadow && start === 0) {
+					const [, up] = scene.normal([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]);
+					shadows.push(() => drawFloorShadow(canvas, lower.map((place) => scene.at(place)), effects, Math.sqrt(Math.max(0, 1 - up ** 2))));
+				}
 				solids.push({ key: Math.round(scene.depth(place(cx, 0.5, cz)) * 1e6), next: scene.depth(centre), draw });
 				const at = scene.at(place(cx, pile ? (v0 + v1) / 2 : v1, cz));
 				const way: Side = pile ? 'center' : flat ? (end < 0 ? 'left' : 'right') : end < 0 ? 'below' : 'above';
@@ -450,7 +478,18 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			});
 		});
 		solids.sort((a, b) => b.key - a.key || b.next - a.next);
+		for (const draw of shadows) draw();
 		for (const { draw } of solids) draw();
+	}
+	/** A box with bevelled edges; its faces are the lower and the upper one and then the sides. */
+	function block(faces: readonly (readonly Place[])[], centre: Place, fill: Fill, effects: XlsChartEffects): boolean {
+		const away = faces.map((face): Direction => {
+			const normal = scene.normal(face);
+			return scene.shade(face, centre) === undefined ? [-normal[0], -normal[1], -normal[2]] : normal;
+		});
+		const beyond = (k: number): number[] => (k < 2 ? [2, 3, 4, 5] : [0, 2 + ((k - 1) % 4), 1, 2 + ((k + 1) % 4)]);
+		const seen = faces.flatMap((face, k): BlockFace[] => (scene.shade(face, centre) === undefined ? [] : [{ points: face.map((place) => scene.at(place)), normal: away[k]!, beyond: beyond(k).map((other) => away[other]!) }]));
+		return drawBlock(canvas, seen, fill, effects);
 	}
 	/** Ribbons and areas: one series behind the other, or stacked areas of the full depth. */
 	function drawRows(): void {
@@ -463,8 +502,9 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			const [z0, z1] = [z - halfZ, z + halfZ];
 			const [front, back] = near ? [z1, z0] : [z0, z1];
 			const fill = p.pointFill(item, -1, false);
-			const edge = p.edge(item);
-			const dark = fill && darker(fill, SHADE.top);
+			const effects = p.effectsOf(item, -1);
+			const edge = isWire(effects) ? WIRE : p.edge(item);
+			const tinted = (places: readonly Place[], by: number): Fill | undefined => fill && bodyFill(fill, effects, by, scene.normal(places)[2]);
 			const at = (i: number, value: number, depth: number): Place => place(share(i), scale.at(value), depth);
 			const area = type === 'area';
 			const start = (i: number): number => (grouping === 'standard' ? scale.crossing : from[i]!);
@@ -474,16 +514,20 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			if (area && last > 0)
 				for (const i of [0, last]) {
 					const end = to[i] ?? start(i);
-					face([at(i, start(i), front), at(i, end, front), at(i, end, back), at(i, start(i), back)], fill && darker(fill, SHADE.side));
+					const cut = [at(i, start(i), front), at(i, end, front), at(i, end, back), at(i, start(i), back)];
+					face(cut, tinted(cut, SHADE.side));
 				}
 			const steps = Array.from({ length: Math.max(0, last) }, (_, i) => (forward ? i : last - 1 - i));
 			for (const i of steps) {
 				const [a, b] = [to[i] ?? (area ? start(i) : undefined), to[i + 1] ?? (area ? start(i + 1) : undefined)];
 				if (a === undefined || b === undefined) continue;
 				const strip = [at(i, a, front), at(i + 1, b, front), at(i + 1, b, back), at(i, a, back)];
-				face(strip, area ? dark : fill && darker(fill, scene.light(strip)));
+				face(strip, tinted(strip, area ? SHADE.top : scene.light(strip)));
 			}
-			if (area) face([...to.map((end, i) => at(i, end ?? start(i), front)), ...to.map((_, i) => at(i, start(i), front)).reverse()], fill);
+			if (area) {
+				const sheet = [...to.map((end, i) => at(i, end ?? start(i), front)), ...to.map((_, i) => at(i, start(i), front)).reverse()];
+				face(sheet, tinted(sheet, SHADE.front));
+			}
 			const drop = group.dropLines && p.stroke(group.dropLines.line, THIN);
 			to.forEach((end, i) => {
 				if (end === undefined) return;

@@ -17,7 +17,8 @@ export interface XlsChartGradient {
 	angle?: number;
 	/** Where the gradient starts, as fractions of the area. */
 	center?: { x: number; y: number };
-	stops: { position: number; rgb: string }[];
+	/** `transparency` is 0 (solid) to 1; missing when 0. */
+	stops: { position: number; rgb: string; transparency?: number }[];
 }
 export interface XlsChartFillPicture {
 	/** The picture as a file. */

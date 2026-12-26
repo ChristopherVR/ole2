@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-chart-parts-read
  */
+import { readTextEffects, type XlsChartTextEffects } from './legacy-excel-chart-effects.js';
 import { readViewExtension } from './legacy-excel-chart-view-extension.js';
 import {
 	areaFormat,
@@ -30,6 +31,8 @@ export interface XlsChartFont {
 	italic: boolean;
 	/** `RRGGBB`; missing when automatic. */
 	rgb?: string;
+	/** Shadows and the like of Excel 2007 and later. */
+	effects?: XlsChartTextEffects;
 }
 
 export type XlsTrendlineType =
@@ -191,7 +194,9 @@ export function textFont(item: ChartNode | undefined, context: ChartContext): Xl
 	const data = item?.rec.data;
 	if (!item || !data || data.length < 26) return undefined;
 	const rgb = data[24]! & 1 ? undefined : hexAt(data, 4);
-	return readFont(item.children, context, rgb);
+	const font = readFont(item.children, context, rgb);
+	const effects = readTextEffects(item.children, context.theme);
+	return font && effects ? { ...font, effects } : font;
 }
 const hexAt = (data: Uint8Array, at: number): string =>
 	[0, 1, 2].map((i) => (data[at + i] ?? 0).toString(16).padStart(2, '0')).join('').toUpperCase();

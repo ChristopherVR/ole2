@@ -38,8 +38,8 @@ function joined(records: readonly XlsRec[]): XlsRecord[] {
 /** The plot area as Excel lays it out, from the values stored with the chart. */
 function measure(records: readonly XlsRec[], globals: readonly XlsRec[], width: number, height: number, sheet: boolean): (ChartBoxes & { chart: XlsChart }) | undefined {
 	try {
-		const { context, numberFormats, palette, fonts } = parseGlobals(joined(globals));
-		const read = readChart(records, { formulas: context, numberFormats, palette, fonts, budget: { ...BUDGET } });
+		const { context, numberFormats, palette, fonts, theme } = parseGlobals(joined(globals));
+		const read = readChart(records, { formulas: context, numberFormats, palette, fonts, ...(theme ? { theme } : {}), budget: { ...BUDGET } });
 		if (!read) return undefined;
 		const chart: XlsChart = { ...read, id: 0, hidden: false, grouped: false };
 		const format = (value: number | string, code: string | undefined): string => {

@@ -157,6 +157,7 @@ class PlotArea {
 			const points = kinds.every((type) => type === 'scatter' || type === 'bubble');
 			for (const item of members) this.#extras.set(item, this.#measure(item, points));
 			const flat = kinds[0] === 'bar';
+			const bubbles = !this.p.source.graph && kinds.includes('bubble') ? { bubbles: true } : {};
 			const main = this.#frames[0];
 			const shared = main && main.flat === flat && main.points === points ? main : undefined;
 			const category = secondary ? axes.secondaryCategory : axes.category;
@@ -176,7 +177,7 @@ class PlotArea {
 				shared && !values
 					? shared.scale
 					: new Scale(
-							niceScale(...reach, values, this.#room(values, this.p.chart.earlierLayout ? this.#lengthOf(flat, false, flat ? category : values, flat ? values : category, { count, members, values }) : flat ? box.w : box.h, flat, percent, percent ? undefined : this.p.number(reach[1], values, false, members[0]))),
+							niceScale(...reach, values, { ...this.#room(values, this.p.chart.earlierLayout ? this.#lengthOf(flat, false, flat ? category : values, flat ? values : category, { count, members, values }) : flat ? box.w : box.h, flat, percent, percent ? undefined : this.p.number(reach[1], values, false, members[0])), ...bubbles }),
 							values,
 						);
 			let across: Scale | undefined;
@@ -186,7 +187,9 @@ class PlotArea {
 					const { xs, trends, across: bars } = this.#extras.get(item)!;
 					return [...xs, ...trends.flatMap(({ curve }) => [curve.from, curve.to]), ...(bars ?? []).flatMap((range) => range ?? [])];
 				});
-				across = new Scale(niceScale(...reachOf(ranges), category, this.#room(category, this.p.chart.earlierLayout ? this.#lengthOf(false, true, values, category, { count, members, values }) : box.w, true)), category);
+				const wide = reachOf(ranges);
+				const text = this.p.chart.earlierLayout || !Number.isFinite(wide[1]) ? undefined : this.p.number(wide[1], category, false, members[0]);
+				across = new Scale(niceScale(...wide, category, { ...this.#room(category, this.p.chart.earlierLayout ? this.#lengthOf(false, true, values, category, { count, members, values }) : box.w, true, false, text), ...bubbles }), category);
 			}
 			this.#frames.push({
 				secondary,
@@ -208,7 +211,9 @@ class PlotArea {
 		const look = this.p.look(axis?.labelFont);
 		const height = heightOf(look);
 		if (this.p.chart.earlierLayout) return { room: Math.max(1, length), spacing: valueSpacing(look, level, widest), exact };
-		return { room: Math.max(1, length - (level ? 0 : height * 1.1)), spacing: height * (level ? 2.2 : 1.1), exact };
+		// The values along the bottom of the chart leave some room at its sides.
+		if (level) return { room: Math.max(1, length - height * 1.5), spacing: Math.max(look.size * 3.5, widest ? this.p.textWidth(widest, look) * 1.15 : 0), exact };
+		return { room: Math.max(1, length - height * 1.1), spacing: height * 1.1, exact };
 	}
 	/** Whether a secondary group without axes of its own uses the primary ones; its values count for their scale. */
 	#follows(index: number, flat: boolean, points: boolean): boolean {
@@ -330,9 +335,11 @@ class PlotArea {
 		if (chart.earlierLayout && p.source.graph) Object.assign(box, { w: Math.max(5, box.w), h: Math.max(5, box.h) });
 		if (box.w < 5 || box.h < 5) return;
 		p.plot = { ...box };
-		canvas.rect(box.x, box.y, box.w, box.h, p.fill(chart.plotArea.fill, undefined), p.border(chart.plotArea));
+		p.area(chart.plotArea, box);
 		for (const frame of this.#frames) this.#grid(frame);
-		for (const frame of this.#frames) for (const index of frame.groups) this.#group(frame, index);
+		p.data(() => {
+			for (const frame of this.#frames) for (const index of frame.groups) this.#group(frame, index);
+		}, box);
 		for (const { frame, value, category } of frames) this.#axes(frame, value, category);
 		if (table.length) this.#table(main, table, row, tableTop);
 		for (const draw of drawTitles) draw();
@@ -852,7 +859,7 @@ class PlotArea {
 		}
 		if (stroke) for (const part of parts) p.canvas.polyline(series.smooth ? smoothed(part) : part, stroke);
 		points.forEach((point, i) => {
-			if (point) p.marker(series, series.formats.get(i)?.marker ?? series.marker, point[0], point[1]);
+			if (point) p.marker(series, series.formats.get(i)?.marker ?? series.marker, point[0], point[1], series.formats.get(i)?.markerEffects);
 		});
 	}
 	#positions(frame: Frame, series: Drawn): (Point | undefined)[] {

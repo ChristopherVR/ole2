@@ -7,6 +7,7 @@
  * @module legacy-excel-workbook-globals
  */
 import { decodeFormula, quoteSheetName, type PtgContext } from './legacy-excel-workbook-ptg.js';
+import { themeColors } from './legacy-excel-theme.js';
 import { bookName, decodeBookPath, readExternalBooks } from './legacy-excel-external-books.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
 import type { XlsPhonetic } from './legacy-excel-phonetic.js';
@@ -85,6 +86,8 @@ export interface XlsGlobals {
 	xfs: XlsXf[];
 	numberFormats: Map<number, string>;
 	palette: string[];
+	/** Colours of the theme; missing in files of Excel 2003 and before. */
+	theme?: readonly string[];
 	names: XlsName[];
 	externalBooks: XlsExternalBook[];
 	date1904: boolean;
@@ -95,6 +98,13 @@ export interface XlsGlobals {
 	context: PtgContext;
 	/** Decoded-formula characters left for the whole workbook (shared-formula fan-out guard). */
 	formulaBudget?: { remaining: number; retained?: number };
+}
+
+/** A long theme goes on in records with a header of their own. */
+function readTheme(records: readonly XlsRecord[], at: number): readonly string[] {
+	let end = at + 1;
+	while (records[end]?.opcode === 0x087f) end++;
+	return themeColors(records.slice(at, end).map((record) => joinedData(record).subarray(12)));
 }
 
 const STATES: readonly XlsSheetState[] = ['visible', 'hidden', 'veryHidden'];
@@ -214,6 +224,7 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 		const format = parseFormat(joinedData(record));
 		numberFormats.set(format.id, format.code);
 	}
+	const themeAt = globals.findIndex((record) => record.opcode === 0x0896);
 	const formatCode = (id: number): string =>
 		numberFormats.get(id) ?? XLS_BUILTIN_FORMATS[id] ?? 'General';
 
@@ -226,6 +237,7 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 		xfs: [],
 		numberFormats,
 		palette,
+		...(themeAt < 0 ? {} : { theme: readTheme(globals, themeAt) }),
 		names: [],
 		externalBooks: readExternalBooks(externalRecords(globals)).map(({ book }) => book),
 		date1904: false,

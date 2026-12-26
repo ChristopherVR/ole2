@@ -119,7 +119,8 @@ describe('chart pictures', () => {
 		// Four strokes for the caps and two for the bars of each point.
 		expect(shapes(scatter, 4)).toBeGreaterThan(30);
 		const bubble = draw({ type: 'bubble' }, 1, [{ categories, bubbleSizes: 'Sheet1!$D$2:$D$6', labels: { bubbleSize: true, value: false } }], 2);
-		expect(read(bubble).filter((item) => item.points?.length === 24)).toHaveLength(5);
+		// Five bubbles and the sample in the legend.
+		expect(read(bubble).filter((item) => item.points?.length === 24)).toHaveLength(6);
 		expect(texts(bubble)).toEqual(expect.arrayContaining(['2', '3', '5', '7', '9']));
 		expectInside(bubble);
 	}, 30000);

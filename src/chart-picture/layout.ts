@@ -5,6 +5,7 @@
  * @module chart-picture/layout
  */
 
+import type { XlsChartTextEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsChartPlace } from '../legacy-excel-chart-read.js';
 import { lineHeight, textWidth } from './emf-canvas.js';
 
@@ -20,6 +21,8 @@ export interface TextLook {
 	italic?: boolean;
 	face?: string;
 	rgb?: string;
+	/** Shadow, glow and transparency of the letters. */
+	effects?: XlsChartTextEffects;
 	/** Microsoft Graph keeps other distances to its texts than Excel. */
 	graph?: true;
 }
