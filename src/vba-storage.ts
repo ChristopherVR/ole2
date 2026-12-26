@@ -9,6 +9,7 @@
  * @module vba-storage
  */
 
+import { upperCfbName } from './utils/cfb-name.js';
 import type { CfbStorage } from './cfb-storage.js';
 import { parseOle2 } from './ole2-parser-read.js';
 import { ENTRY_TYPE_ROOT, ENTRY_TYPE_STORAGE, ENTRY_TYPE_STREAM, type Ole2DirectoryEntry } from './ole2-parser-types.js';
@@ -22,7 +23,7 @@ export interface VbaStorageTree {
 	original?: Uint8Array;
 }
 
-const upper = (path: readonly string[]) => path.map(name => name.toUpperCase()).join('/');
+const upper = (path: readonly string[]) => path.map(upperCfbName).join('/');
 const nonZero = (clsid: Uint8Array | undefined) => (clsid && clsid.some(byte => byte !== 0) ? new Uint8Array(clsid) : undefined);
 
 function entry(path: string[], data: Uint8Array | undefined, clsid: Uint8Array | undefined, stateBits: number | undefined): VbaPreservedEntry {

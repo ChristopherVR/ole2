@@ -352,6 +352,14 @@ describe('compact', () => {
 		if (document.kind !== 'pub') expect(streams(document.serialize())).toEqual(streams(before));
 	});
 
+	it('keeps a storage whose name has a letter without a capital', () => {
+		const document = new CfbDocument(buildCompoundFile([{ path: ['Größe', 'µ'], data: new Uint8Array([1]) }, { path: ['GROSSE'], data: new Uint8Array([2]) }]));
+		document.compact();
+		const saved = document.serialize();
+		expect([...readCompoundFileStream(saved, ['GRÖßE', 'µ'])!]).toEqual([1]);
+		expect([...readCompoundFileStream(saved, ['grosse'])!]).toEqual([2]);
+	});
+
 	it('leaves handles of a compound file usable', () => {
 		const document = new CfbDocument(createXls().serialize());
 		const stream = document.createStream(['Notes'], new Uint8Array(6000).fill(65));

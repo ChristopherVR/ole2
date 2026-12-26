@@ -377,11 +377,13 @@ describe('settings of VSD versions 5 and 6', () => {
 		expect(streams.some(({ path }) => path[0] === 'Other')).toBe(false);
 	});
 
-	it('names custom XML that the container writer refuses', () => {
+	it('takes over custom XML whose storage name has a letter without a capital', () => {
 		const { nodes, options } = listCompoundFile(PLAN6);
-		const file = Buffer.from(buildCompoundFile([...nodes, { path: ['MsoDataStore'] }, { path: ['MsoDataStore', 'AAAA'] }], options));
-		file.write('\u00df', file.indexOf(Buffer.from('AAAA', 'utf16le')) + 6, 'utf16le');
-		expect(upgradeVsd(new Uint8Array(file)).lost).toEqual(['custom XML', 'the VBA project']);
+		const path = ['MsoDataStore', 'AAA\u00df', 'Item'];
+		const data = new TextEncoder().encode('<a/>');
+		const { document, lost } = upgradeVsd(buildCompoundFile([...nodes, { path, data }], options));
+		expect(lost).toEqual(['the VBA project']);
+		expect(listCompoundFile(document.getBytes()).nodes.find((node) => node.path.join('/') === path.join('/'))!.data).toEqual(data);
 	});
 
 	it('takes over data of programs', () => {
