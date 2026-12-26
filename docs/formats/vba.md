@@ -40,7 +40,6 @@ Document modules follow the document. An added sheet gets an empty module, a cop
 A control on a sheet or slide can have event procedures in the module of that sheet or slide. Excel and PowerPoint only start it when the module names it in a hidden `Attribute VB_Control` line and the project has a reference to Microsoft Forms. Both are added, changed and removed together with the control, also when a sheet or slide is copied, and when `create()` makes a project for a document that has controls already.
 
 ```ts
-book.vba.create();
 book.sheets[0].insertActiveX('commandButton', { row: 1, col: 1, name: 'Go', caption: 'Go' });
 book.vba.setCode('Sheet1', 'Private Sub Go_Click()\n    Range("A1").Value = "Clicked"\nEnd Sub');
 ```
@@ -156,6 +155,6 @@ An Excel 5.0/95 workbook keeps its macros as module sheets, and without their so
 const lost = workbook.upgradeToBiff8({ macroPassword: 'secret' }); // The password only if the macros have one.
 ```
 
-Module sheets then become modules of the project and are no longer tabs. `lost` tells what did not come across exactly: `macros, which a password protects`, `macro lines, marked where they were`, `certainty about some macro lines`, `names of macro modules` when one had to change, and `references of macros to other workbooks`.
+Module sheets then become modules of the project and are no longer tabs. `lost` tells what did not come across exactly: `macros, which a password protects`, or `macros` when they are damaged, each with `contents of module sheets`; `macro lines, marked where they were` for lines that now say `<<line not read>>`; `certainty about some macro lines`; `names of macro modules` when one had to change; and `references of macros to other workbooks`.
 
 See [Limitations](../limitations.md#vba-projects) for what is not supported.
