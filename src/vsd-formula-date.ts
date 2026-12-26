@@ -38,9 +38,13 @@ export function dayNumber(year: number, month: number, day: number): number {
 	return Math.round((date.getTime() - EPOCH) / DAY);
 }
 
+/** Seconds since midnight of a date. */
+const secondsOf = (value: number): number => Math.round((value - Math.floor(value)) * 86_400);
+
+/** A time that rounds up to midnight is hour 24 of the same day, as in Visio. */
 export function datePartsOf(value: number): VsdDateParts {
-	const seconds = Math.round(value * 86_400);
-	const date = new Date(EPOCH + seconds * 1000);
+	const date = new Date(EPOCH + Math.floor(value) * DAY);
+	const seconds = secondsOf(value);
 	const year = date.getUTCFullYear();
 	const month = date.getUTCMonth() + 1;
 	const day = date.getUTCDate();
@@ -48,9 +52,9 @@ export function datePartsOf(value: number): VsdDateParts {
 		year,
 		month,
 		day,
-		hour: date.getUTCHours(),
-		minute: date.getUTCMinutes(),
-		second: date.getUTCSeconds(),
+		hour: Math.floor(seconds / 3600),
+		minute: Math.floor(seconds / 60) % 60,
+		second: seconds % 60,
 		weekday: date.getUTCDay() || 7,
 		dayOfYear: dayNumber(year, month, day) - dayNumber(year, 1, 1) + 1,
 	};
@@ -120,34 +124,48 @@ const literal = (picture: string): string => (picture.includes('/') ? `{{${pictu
 
 /** A date as the system writes it. A whole number is a date only, and a fraction a time only. */
 export function systemDate(value: number, locale: VsdFormulaLocale, long = false): string | undefined {
-	const [day, time] = [Math.floor(value), value - Math.floor(value)];
-	// Times that round up to midnight come out wrong in Visio.
-	if (Math.round(time * 86_400) === 86_400) return undefined;
-	const date = day || !time ? formatDate(value, literal(long ? locale.longDate : locale.shortDate), locale) : '';
-	const clock = time || !day ? formatDate(value, literal(locale.time), locale) : '';
+	const day = Math.floor(value);
+	// Visio takes less than a second after midnight for no time at all.
+	const exact = (value - day) * 86_400 < 1;
+	const date = day || exact ? formatDate(value, literal(long ? locale.longDate : locale.shortDate), locale) : '';
+	const clock = !exact || !day ? formatDate(value, literal(locale.time), locale) : '';
 	if (date === undefined || clock === undefined) return undefined;
 	return date && clock ? `${date} ${clock}` : date || clock;
 }
 
+/** Formats of the system in double braces know the fields of Windows only. */
+const PLAIN_FIELDS = new Set(['yyyy', 'yy', 'y', 'MMMM', 'MMM', 'MM', 'M', 'dddd', 'ddd', 'dd', 'd', 'HH', 'H', 'hh', 'h', 'mm', 'm', 'ss', 's', 'tt', 't']);
+/** How many of a letter make its longest field. A longer row of them is several fields. */
+const LONGEST: Readonly<Record<string, number>> = {
+	...{ t: 2, T: 1, h: 2, H: 2, m: 2, s: 2, M: 4, d: 6, D: 1, w: 2, c: 1, C: 1 },
+	...{ y: 4, Y: 4, g: 3, e: 2, E: 2, n: 2, N: 2, S: 1 },
+};
+
 /** Write a date with a picture such as `dddd, MMMM d, yyyy`; undefined for an unknown picture. */
 export function formatDate(value: number, picture: string, locale?: VsdFormulaLocale): string | undefined {
 	const parts = datePartsOf(value);
-	const inner = /^\{\{(.*)\}\}$/.exec(picture)?.[1] ?? picture;
+	const braces = /^\{\{(.*)\}\}$/.exec(picture)?.[1];
 	const hour = parts.hour % 12 || 12;
-	let output = '';
-	let rest = inner;
+	const year = (): string => pad(parts.year, 4);
+	const short = (): string => pad(parts.year % 100);
+	const weekday = WEEKDAYS[parts.weekday % 7]!;
+	const system = (write: (settings: VsdFormulaLocale) => string | undefined) => (): string | undefined => locale && write(locale);
 	const known: Readonly<Record<string, () => string | undefined>> = {
-		yyyy: () => pad(parts.year, 4),
-		yy: () => pad(parts.year % 100),
-		y: () => (parts.year % 100 < 10 ? undefined : `${parts.year % 100}`),
+		...{ yyyy: year, yyy: year, yy: short },
+		// Double braces leave the zero out of a short year, which Visio does not do.
+		y: () => (braces === undefined ? short() : parts.year % 100 < 10 ? undefined : `${parts.year % 100}`),
+		// Eras of Asian calendars show the plain year in other languages.
+		...{ g: year, gg: year, ggg: year, e: year, ee: year, n: year, nn: year },
 		MMMM: () => MONTHS[parts.month - 1]!,
 		MMM: () => MONTHS[parts.month - 1]!.slice(0, 3),
 		MM: () => pad(parts.month),
 		M: () => `${parts.month}`,
-		dddd: () => WEEKDAYS[parts.weekday % 7]!,
-		ddd: () => WEEKDAYS[parts.weekday % 7]!.slice(0, 3),
+		dddd: () => weekday,
+		ddd: () => weekday.slice(0, 3),
 		dd: () => pad(parts.day),
 		d: () => `${parts.day}`,
+		ww: () => weekday,
+		w: () => weekday.slice(0, 3),
 		HH: () => pad(parts.hour),
 		H: () => `${parts.hour}`,
 		hh: () => pad(hour),
@@ -158,33 +176,66 @@ export function formatDate(value: number, picture: string, locale?: VsdFormulaLo
 		s: () => `${parts.second}`,
 		tt: () => (parts.hour < 12 ? 'AM' : 'PM'),
 		t: () => (parts.hour < 12 ? 'A' : 'P'),
+		D: () => '',
+		// No fields, but they count as such.
+		S: () => 'S',
+		// Formats of the system.
+		ddddd: system((settings) => formatDate(value, literal(settings.shortDate), settings)),
+		dddddd: system((settings) => formatDate(value, literal(settings.longDate), settings)),
+		T: system((settings) => formatDate(value, literal(settings.time), settings)),
+		c: system((settings) => systemDate(value, settings)),
+		C: system((settings) => systemDate(value, settings, true)),
 	};
-	/** Pictures that stand for a format of the system. */
-	const system: Readonly<Record<string, () => string | undefined>> = locale && inner === picture ? {
-		ddddd: () => formatDate(value, literal(locale.shortDate), locale),
-		dddddd: () => formatDate(value, literal(locale.longDate), locale),
-		T: () => formatDate(value, literal(locale.time), locale),
-		c: () => systemDate(value, locale),
-		C: () => systemDate(value, locale, true),
-	} : {};
+	let output = '';
+	// What stays of a picture without a field.
+	let kept = '';
+	let fields = 0;
+	let last = '';
+	let rest = braces ?? picture;
+	// Outside of double braces a semicolon ends the picture; pictures of numbers and texts are others.
+	if (braces === undefined && /[@#0]/.test(rest.replace(/"[^"]*"|'[^']*'|\\./g, ''))) return undefined;
 	while (rest) {
 		const quoted = /^"([^"]*)"|^'([^']*)'/.exec(rest);
-		const field = /^([A-Za-z])\1*/.exec(rest)?.[0];
-		if (quoted) output += quoted[1] ?? quoted[2];
-		else if (field) {
-			const write = Object.hasOwn(known, field) ? known[field] : Object.hasOwn(system, field) ? system[field] : undefined;
-			const text = write?.();
+		const row = /^([A-Za-z])\1*/.exec(rest)?.[0] ?? '';
+		let length = quoted?.[0].length ?? 1;
+		if (quoted) {
+			output += quoted[1] ?? quoted[2];
+			kept += quoted[1] ?? quoted[2];
+		} else if (last === 't' && rest.startsWith('_e')) length = 2;
+		else if (braces !== undefined && row) {
+			const text = PLAIN_FIELDS.has(row) ? known[row]!() : undefined;
 			if (text === undefined) return undefined;
 			output += text;
-		} else if (rest[0] === '/' && inner === picture) {
-			// Outside of double braces this is the separator of the system.
+			({ length } = row);
+			fields++;
+		} else if (row && Object.hasOwn(LONGEST, row[0]!)) {
+			length = Math.min(row.length, LONGEST[row[0]!]!);
+			const field = row.slice(0, length);
+			const text = known[field] ? known[field]() : known[field.toLowerCase()]?.();
+			if (text === undefined) return undefined;
+			output += text;
+			fields++;
+		} else if (braces !== undefined) {
+			if (!/^[/:,.\- ]/.test(rest)) return undefined;
+			output += rest[0];
+		} else if (rest[0] === ';') break;
+		else if (rest[0] === '\\') {
+			output += rest[1] ?? '';
+			kept += rest[1] ?? '';
+			length = 2;
+		} else if (rest[0] === '/') {
+			// This is the separator of the system.
 			if (!locale) return undefined;
 			output += locale.dateSeparator ?? '/';
-		} else if (/^[/:,.\- ]/.test(rest)) output += rest[0];
-		else return undefined;
-		rest = rest.slice((quoted?.[0] ?? field ?? rest[0]!).length);
+		} else if ((/^_[cejks]/.test(rest) && /[DMegntw]/.test(last)) || /^(?:\[[hms]+\]|["'{}]{2}|[^\x20-\x7e])/.test(rest)) return undefined;
+		else {
+			output += rest[0];
+			if (rest[0] === ' ') kept += ' ';
+		}
+		last = row && !quoted ? row[0]! : '';
+		rest = rest.slice(length);
 	}
-	return output;
+	return fields || braces !== undefined ? output : kept;
 }
 
 /** Write a length of time with a picture such as `[h]:mm`. */

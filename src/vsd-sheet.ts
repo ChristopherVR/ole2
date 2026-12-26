@@ -34,6 +34,8 @@ import {
 	VSD_ROW_TRANSFORM,
 	type VsdCellAddress,
 } from './vsd-formula.js';
+import { vsdCellForm } from './vsd-cell-values.js';
+import { VSD_UNITS } from './vsd-formula-names.js';
 import { joinBytes, vsdChunk, vsdList } from './vsd-records.js';
 import {
 	VsdError,
@@ -256,6 +258,10 @@ export class VsdSheet {
 		const data = change ? change.value : record.data;
 		const at = change ? 0 : offset;
 		if (data.length < at + size) throw new VsdError('cell-bounds');
+		// Texts, amounts of money and other values stand in the same nine bytes as numbers.
+		if (!change && vsdCellForm(record.chunk.type, address.cell)?.kind === 'any' && !VSD_UNITS.has(data[at - 1]!)) {
+			throw new VsdError('unsupported-dependent-cell');
+		}
 		return size === 1 ? data[at]! : dataView(data).getFloat64(at, true);
 	}
 

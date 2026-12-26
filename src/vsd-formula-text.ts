@@ -609,14 +609,17 @@ class Parser {
 	/** `10 ° 30 ' 15 "`, or its last part or two. */
 	#angle(first: number): number | undefined {
 		const { size } = VSD_UNITS.get(UNIT_DEGREES_MINUTES)!;
-		const parts = /\s*(?:°\s*(?:(\d+)\s*'\s*)?(?:(\d+\.?\d*)\s*")?|'\s*(?:(\d+\.?\d*)\s*")?|")/y;
+		const parts = /\s*(?:(?:°|deg\.?(?=\s*\d+\.?\d*\s*['"]))\s*(?:(\d+)\s*'\s*)?(?:(\d+\.?\d*)\s*")?|'\s*(?:(\d+\.?\d*)\s*")?|")/iy;
 		const start = this.#at;
 		const match = this.#match(parts);
 		if (!match) return undefined;
 		const mark = this.text.slice(start).trimStart()[0];
 		const [minutes = 0, seconds = 0, last = 0] = match.slice(1).map((part) => Number(part ?? 0));
-		if (mark === '°') return ((first * 3600 + minutes * 60 + seconds) / 3600) * size;
-		return ((mark === "'" ? first * 60 + last : first) / 3600) * size;
+		// Added up part by part, which tells in the last digits.
+		const angle = (degrees: number, min: number, sec: number): number =>
+			degrees * size + min * (size / 60) + sec * (size / 3600);
+		if (mark === "'") return angle(0, first, last);
+		return mark === '"' ? angle(0, 0, first) : angle(first, minutes, seconds);
 	}
 
 	#sheet(): { sheet: VsdSheetReference | undefined } | undefined {

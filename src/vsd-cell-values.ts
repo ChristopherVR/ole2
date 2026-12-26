@@ -1,6 +1,7 @@
 /** How each ShapeSheet cell of a binary Visio v11 record stores its current value.
  *
  * The places were found by giving every cell two values in Visio 16 and comparing the records. */
+import { decodeVsdCurrency, encodeVsdCurrency, VSD_CURRENCY } from './vsd-formula-currency.js';
 import { readVsdRecordCells, vsdCellLayout, type VsdCellBlock } from './vsd-cells.js';
 import { dataView } from './vsd-chunks.js';
 import type { VsdRgb } from './vsd-formula-color.js';
@@ -361,6 +362,10 @@ export function readVsdStoredCell(
 			if (unit === 0x61) return { value: vsdBoolean(data[form.at + 1] !== 0) };
 			if (unit === 0xe8) return textAt(form.at + 1);
 			if (unit === 0xfb) return { value: colorAt(data, form.at + 1, 0) };
+			if (unit === VSD_CURRENCY) {
+				const amount = decodeVsdCurrency(data.subarray(form.at, form.at + 9));
+				return amount ? { value: { kind: 'currency', ...amount } } : unsupported('unsupported-cell-value');
+			}
 			if (unit === 0x2a) return plain(view.getInt32(form.at + 1, true), unit);
 			if (unit === 0xe9) {
 				const block = blocks.find((item) => item.kind === 4 && item.cell === cell);
@@ -539,8 +544,8 @@ function storeAny(
 			);
 		}
 		case 'currency':
-			// The last byte is a number that Visio has for each currency.
-			return unsupported('unsupported-formula-unit');
+			nine.set(encodeVsdCurrency(value.value, value.code) ?? unsupported('unsupported-formula-unit'));
+			return put();
 		case 'number':
 			break;
 	}
