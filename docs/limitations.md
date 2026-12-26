@@ -64,18 +64,14 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 ## PowerPoint (PPT)
 
-- Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused unless the caller opts in with `ooxmlMirror: 'discard'` or `shape.discardOoxmlMirror()`, which drops the copy and with it anything only OOXML can express.
+- Shapes saved by newer PowerPoint versions can carry an OOXML copy (`metroBlob`), and masters a copy of their text styles. Edits to them are refused by default. `ooxmlMirror: 'update'` edits both copies, and `'discard'` drops the copy and with it anything only OOXML can express. With `'update'` these edits are still refused: another shape type or adjustment, ungrouping a group that is kept as a copy, new or merged table cells, a partly transparent pattern, and animations that have a copy. The fallback picture of such a shape stays as it was, so programs that ignore the copy show the old look.
+- Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. `shape.ooxmlCopy` says what they are and gives the package; the package is not modelled or drawn.
 - An edit is an incremental save, so replaced or deleted content, pictures included, stays in the file until `document.compact()`.
 - Replacing text that holds a field or a whole hyperlink or bookmark range needs `removeAnchors: true`.
-- New gradients are linear or rectangular. PowerPoint 16 draws binary pattern fills correctly but lists them as textures.
-- Connectors can be attached to every preset shape, but arcs, circular arrows, curved ribbons and a few other shapes with changed adjustments need a position, because their connection sites are not known then.
-- Embedded objects can be listed, extracted, replaced, added and duplicated, but only charts get a new preview picture. Only ActiveX controls of Microsoft Forms can be added and changed; other controls only moved and duplicated, because each writes its state in a form of its own. Embedded sound is WAV only, and movies can only be linked, because the format has no embedded form for them.
-- PPT has no slide sections, and PowerPoint 365 does not store its newer comments in it. Arcs in a freeform outline are read as curves; the connection sites of such an outline are not known.
-- Tables whose cells overlap in both directions are read as groups, as PowerPoint does. A new row or cell takes the look of its neighbour; table styles are an OOXML feature and are not stored.
-- Shapes inside a group cannot be animated or start an effect: PowerPoint drops such effects. Named motion paths resemble PowerPoint's curves but are not identical to them.
-- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars. Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. VBA is preserved but not modelled.
+- Embedded objects can be listed, extracted, replaced, added and duplicated, but only charts get a new preview picture. Controls of other libraries than Microsoft Forms can be added and changed only with state bytes that such a control wrote, because each writes them in a form of its own.
+- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars. VBA is preserved but not modelled.
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
-- `salvagePptText` is read-only and best-effort; its `record-scan` mode can include text from superseded saves.
+- `salvagePptText` is read-only and best-effort. Its `record-scan` mode includes slides from superseded saves; `superseded` marks them where the file still tells.
 
 ### PPT export
 
@@ -83,6 +79,18 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - **Media**: embedded sound is written as a playable WAV. The model has no video record, so video and non-WAV audio should be passed as their poster picture.
 - **Encryption** uses RC4 CryptoAPI, the only scheme the PPT format has.
 - **Modern-only content**: charts, SmartArt, ink and 3D models have no binary record of their own. Callers write a preview picture and can attach the element's OOXML as a `metroBlob` so PowerPoint 2007+ reopens it as the native object. Charts can also be added to the finished file as Excel objects with `slide.addChart`.
+
+### Same as in PowerPoint
+
+Checked with PowerPoint 16.
+
+- Embedded sound is WAV only, and movies can only be linked. When PowerPoint saves embedded MP3, M4A or MP4 media as PPT, only a picture is left.
+- Sections and comments of PowerPoint 365 are lost when it saves a PPT file. The older comments, which this package reads and writes, stay.
+- A shape inside a group cannot be animated or start an effect. When PowerPoint saves a PPT file, it drops effects on such shapes, and effects that they start move to the main order.
+- A table whose cells overlap in both directions is an ordinary group. The name of a table style exists only in the OOXML copy.
+- Arcs in a freeform outline are drawn, but PowerPoint turns them into curves when it saves. `shape.path` gives curves and `shape.pathWithArcs` the arcs.
+- A gradient of the kind `title` is drawn as a rectangular one. Round gradients have no binary form.
+- Pattern fills are drawn correctly but listed as textures.
 
 ## Visio (VSD)
 

@@ -51,6 +51,10 @@ chart; a title and one value are changed, the rest is the applications' sample d
 effects the binary format lacks, a styled table, and a SmartArt with a small layout
 of its own. No layout, picture or theme art that ships with Office is used.
 
+`connection-sites.json` holds the connection sites that PowerPoint 16 gives preset
+shapes with changed adjustments. `measure-connection-sites.ps1` (needs a built
+`dist`) glues a connector to every site and records where it ends.
+
 `freeforms.ppt` holds three freeforms drawn by `generate-freeforms-fixture.ps1` in
 PowerPoint 16: a closed outline, an open one, and a single curve.
 
