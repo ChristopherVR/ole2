@@ -125,6 +125,11 @@ function placeOf(sheet: VsdSheet) {
 	return { pinX, pinY, width, height, cos, sin, turn };
 }
 
+const boxReach = ({ width, height }: { readonly width: number; readonly height: number }): Reach => (a, b) => [
+	Math.min(0, a * width) + Math.min(0, b * height),
+	Math.max(0, a * width) + Math.max(0, b * height),
+];
+
 /** Outlines of a sheet and of everything in it. */
 function reaches(sheet: VsdSheet, source: VsdBoundsSource, depth = 0): Reach[] | undefined {
 	if (depth > MAX_DEPTH) return undefined;
@@ -133,28 +138,25 @@ function reaches(sheet: VsdSheet, source: VsdBoundsSource, depth = 0): Reach[] |
 	const all = [...own];
 	for (const member of source.members(sheet)) {
 		const inside = reaches(member, source, depth + 1);
-		// Members without an outline count in a way that is not known.
-		if (!inside?.length) return undefined;
+		if (!inside) return undefined;
 		const { turn } = placeOf(member);
 		all.push(...inside.map((reach): Reach => (x, y) => turn(reach, x, y)));
 	}
-	return all;
+	// A shape that draws nothing counts with its width and height.
+	return all.length ? all : [boxReach(placeOf(sheet))];
 }
 
 /** Box that Visio puts around a sheet: its width and height while its sides are upright, and its outline
  * otherwise, with those of a group's members. */
 export function vsdSheetBounds(sheet: VsdSheet, source: VsdBoundsSource): VsdBounds | undefined {
-	const { pinX, pinY, width, height, cos, sin, turn } = placeOf(sheet);
+	const place = placeOf(sheet);
+	const { pinX, pinY, cos, sin, turn } = place;
 	const around = (reach: Reach): VsdBounds => {
 		const [left, right] = turn(reach, 1, 0);
 		const [bottom, top] = turn(reach, 0, 1);
 		return { left, right, bottom, top, pinX, pinY };
 	};
-	const box = around((a, b) => [
-		Math.min(0, a * width) + Math.min(0, b * height),
-		Math.max(0, a * width) + Math.max(0, b * height),
-	]);
-	if (Math.abs(sin) < 1e-12 || Math.abs(cos) < 1e-12) return box;
+	if (Math.abs(sin) < 1e-12 || Math.abs(cos) < 1e-12) return around(boxReach(place));
 	const all = reaches(sheet, source);
 	if (!all?.length) return undefined;
 	return around((a, b) => {

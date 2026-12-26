@@ -82,4 +82,39 @@ describe('VSD functions along a path', () => {
 		expect(box.cell('User.P2').value).toBeCloseTo(2 + 2 * Math.cos(Math.PI / 6) + 0.5 * Math.sin(Math.PI / 6), 9);
 		expect(box.cell('User.P3').value).toBeCloseTo(2 * Math.sin(Math.PI / 6) + 0.5 * Math.cos(Math.PI / 6), 9);
 	});
+
+	// Visio 16 gave these numbers: left, right, top and bottom of a group of two rectangles.
+	it.each([
+		['a member without an outline', 0, [2.767949, 5.732051, 6.732051, 1.267949]],
+		['a turned member without an outline', 20, [2.816516, 5.935043, 6.571284, 1.197398]],
+	])('puts the box of a turned group around %s', (_, degrees, box) => {
+		const doc = new VsdDocument(
+			new Uint8Array(readFileSync(new URL('./fixtures/vsd/native-hierarchy.vsd', import.meta.url))),
+		);
+		const page = doc.pages[0]!;
+		const place = (id: number, [pinX, pinY, width, height]: readonly number[], degree = 0): void => {
+			const shape = page.shape(id);
+			const [w, h] = [width!, height!];
+			const angle = (degree * Math.PI) / 180;
+			shape.transform = {
+				...shape.transform!,
+				pinX: pinX!,
+				pinY: pinY!,
+				width: w,
+				height: h,
+				localPinX: w / 2,
+				localPinY: h / 2,
+				angle,
+			};
+		};
+		page.shape(4).deleteGeometrySection(0);
+		const [width, height] = degrees ? [4.311866, 4.110703] : [4, 4];
+		place(5, [2 + width! / 2, 2 + height! / 2, width!, height!], 30);
+		place(3, [1, 0.5, 2, 1]);
+		place(4, [3.5, 3, 1, 2], degrees);
+		box.forEach((value, i) => {
+			page.shape(5).setUserRow('Side', { formula: `BOUNDINGBOXRECT(${i})` });
+			expect(page.shape(5).cell('User.Side').value).toBeCloseTo(value, 4);
+		});
+	});
 });
