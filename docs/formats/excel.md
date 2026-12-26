@@ -575,7 +575,7 @@ sheet.refreshQueryTable('Prices', { columns: ['Item', 'Price'], rows: newRows })
 sheet.removeQueryTable('Prices'); // the cells stay
 ```
 
-Cells below are not moved: more rows than before need empty cells or `overwrite: true`. With `list`, a query of a database shows its rows in a list.
+A refresh moves other cells as Excel 16 does with that query table. By default the cells below it, in its columns only, move down for more rows and up for fewer, and more columns push the cells beside it to the right. Formulas, names, merged ranges, rules, comments, links, shapes and charts follow. New rows get the usual format of the first rows, calculated columns of a list are filled, and links on the rows of the query are removed. `overwrite: true` leaves all other cells in place and writes over those in the way. What Excel refuses to divide is refused here too, and nothing changes then: a part of an array formula (`array-formula-range`), of a list (`list-overlap`) or of a filter (`filter-overlap`). With `list`, a query of a database shows its rows in a list.
 
 ## Protection
 

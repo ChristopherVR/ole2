@@ -24,13 +24,14 @@ import { copyName, copySheet } from './legacy-excel-sheet-copy.js';
 import { addSheetModule } from './legacy-excel-vba-modules.js';
 import { xlsVba } from './vba-store-xls.js';
 import type { VbaDocument } from './vba-document.js';
-import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
+import { sameSheet, SHEET_PARTS, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
 import { calculateWorkbook, type XlsCalculationOptions, XlsFunctionCall, type XlsCalculationResult } from './legacy-excel-calculate.js';
 import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settings.js';
 import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { headerAt, ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
+import { keptCells, shiftCells } from './legacy-excel-cell-shift.js';
 import { QueryEditor, type XlsQueryRows, type XlsQueryTableInput } from './legacy-excel-query-edit.js';
 import { protectionBreach, protectionHash, protectSheet, protectStructure, structureHash, unlockedObjects, type XlsProtectInput, type XlsSheetProtection } from './legacy-excel-protection.js';
 import { fitRows, storeFittedRows, type XlsFittedRow, type XlsRowFitOptions } from './legacy-excel-row-fit.js';
@@ -342,8 +343,11 @@ export class XlsSheetNode {
  get queryTables() { return this.snapshot.queries ?? Object.freeze([]); }
  /** Adds a query table with the rows it returned. Nothing is fetched; Excel can refresh it later. */
  addQueryTable(input: XlsQueryTableInput): void { const copy = structuredClone(input); this.document.editQueries(this.index, (queries) => queries.add(copy)); }
- /** Replaces the rows of a query table by new ones that the caller fetched. */
- refreshQueryTable(name: string, result: XlsQueryRows): void { const copy = structuredClone(result); this.document.editQueries(this.index, (queries) => queries.refresh(name, copy)); }
+ /**
+  * Replaces the rows of a query table by new ones that the caller fetched. As in Excel, the cells
+  * below move down for more rows and up for fewer, and formulas follow; `overwrite` leaves them.
+  */
+ refreshQueryTable(name: string, result: XlsQueryRows): void { const copy = structuredClone(result); this.document.refreshQuery(this.index, name, copy); }
  /** Removes a query table and keeps its cells; `clear` empties them too. */
  removeQueryTable(name: string, options: { clear?: boolean } = {}): void { const clear = options.clear === true; this.document.editQueries(this.index, (queries) => queries.remove(name, clear)); }
  /** The filter of the sheet itself. Lists have their own. */
@@ -658,14 +662,39 @@ export class XlsDocument extends Ole2DocumentBase {
   });
  }
  /** @internal */
- editQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void {
-  this.#exclusive(() => {
-   let queries: QueryEditor | undefined;
-   this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'lists', 'rows', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
-    queries = new QueryEditor(editor, this.#model, sheetIndex);
-    run(queries);
-   });
+ editQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void { this.#exclusive(() => this.#changeQueries(sheetIndex, run)); }
+ #changeQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void {
+  let queries: QueryEditor | undefined;
+  this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'hyperlinks', 'lists', 'rows', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
+   queries = new QueryEditor(editor, this.#model, sheetIndex);
+   run(queries);
   });
+ }
+ /** @internal */
+ refreshQuery(sheetIndex: number, name: string, result: XlsQueryRows): void {
+  this.#exclusive(() => {
+   const bytes = this.getBytes(), model = this.#model, needed = this.#needsRecalculation;
+   try {
+    const plan = this.#queryMoves(sheetIndex, name, result);
+    for (const step of plan.steps) {
+     const before = this.#model.sheets[sheetIndex]!;
+     this.#edit({ cells: s => s === sheetIndex, parts: { sheet: sheetIndex, keys: SHEET_PARTS }, formulas: true, names: true, pivots: true }, true,
+      editor => shiftCells(editor, this.#model, sheetIndex, step, plan), next => keptCells(before, next.sheets[sheetIndex]!, step));
+    }
+    this.#changeQueries(sheetIndex, queries => queries.refresh(name, result, plan));
+   } catch (error) {
+    if (this.#model !== model) { this.commitBytes(bytes); this.#model = model; this.#needsRecalculation = needed; }
+    throw error;
+   }
+  });
+ }
+ #queryMoves(sheetIndex: number, name: string, result: XlsQueryRows): ReturnType<QueryEditor['moves']> {
+  try {
+   const bytes = this.getBytes();
+   return new QueryEditor(new XlsWorkbookEditor(workbookStream(bytes).bytes, bytes, this.#screenDpi), this.#model, sheetIndex).moves(name, result);
+  } catch (error) {
+   throw error instanceof XlsRefusal || error instanceof EditError ? new UnsupportedOle2EditError(error.reason) : error;
+  }
  }
  /** @internal */
  setAutoFilter(sheetIndex: number, range: XlsRange | null, options: XlsSheetFilterInput): void {

@@ -10,8 +10,11 @@ import {
 	type QueryColumn, type XlsQuerySource,
 } from './legacy-excel-query-codec.js';
 import { followQueryTables } from './legacy-excel-query-table.js';
+import { clearHyperlinks } from './legacy-excel-rules-edit.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { refuse, type XlsRec } from './legacy-excel-stream-model.js';
+import { querySteps } from './legacy-excel-query-shift.js';
+import type { ShiftStep } from './legacy-excel-shift.js';
 import { checkCell, overlaps, type XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsCell, XlsCellValue, XlsQueryTable, XlsRange, XlsSheet, XlsWorkbook } from './legacy-excel-workbook-types.js';
 
@@ -20,7 +23,11 @@ export interface XlsQueryRows {
 	/** Names of the fields, one for each column. */
 	columns: readonly string[];
 	rows: readonly (readonly XlsCellValue[])[];
-	/** Replace cells outside the previous range. They are refused otherwise, unless the query overwrites. */
+	/**
+	 * Write over the cells around the previous range and leave all others where they are. Otherwise a
+	 * refresh moves the cells below and beside it as Excel does, unless the query table itself says
+	 * that it overwrites. A new query table needs empty cells or this.
+	 */
 	overwrite?: boolean;
 	/** The time that filters such as `today` work with; the present unless given. */
 	now?: Date;
@@ -40,9 +47,18 @@ export interface XlsQueryTableInput extends XlsQueryRows {
 }
 
 const MAX_NAME = 255;
+const USUAL_ROWS = 5;
 /** Records of a sheet that come after its query tables. */
 const AFTER: ReadonlySet<number> = new Set([0x00ef, 0x01b0, 0x0879, 0x01b8, 0x01b2, 0x0862, 0x0867, 0x0868, 0x0871, 0x0872, 0x0878, 0x0877]);
 const fold = (text: string): string => text.toLowerCase();
+
+/** What a refresh needs to know about the sheet before cells move. */
+export interface QueryMoves {
+	steps: ShiftStep[];
+	range: XlsRange;
+	calculated: Map<number, string>;
+	list?: string;
+}
 
 export class QueryEditor {
 	readonly touched = new Set<string>();
@@ -90,10 +106,44 @@ export class QueryEditor {
 		this.#setRange(name, range);
 	}
 
-	refresh(name: string, input: XlsQueryRows): void {
+	/** The moves of cells that a refresh starts with, and the list and last row of the query before them. */
+	moves(name: string, input: XlsQueryRows): QueryMoves {
+		this.#checkRows(input);
+		const { parts, table } = this.#find(name);
+		const range = table.range ?? refuse('query-range-missing');
+		const { headerRow, rowNumbers, overwrite, moveCells } = queryFlags(parts[0]!.data);
+		const added = readColumns(parts).filter((column) => column.added).length;
+		const list = this.#sheet.lists?.find((item) => item.name === table.list);
+		const lines = input.rows.length + (headerRow ? 1 : 0);
+		const steps = querySteps({
+			range, added, lines: Math.max(1, lines), columns: lines ? input.columns.length + (rowNumbers ? 1 : 0) : 1,
+			style: (input.overwrite ?? overwrite) ? 'overwrite' : moveCells ? 'cells' : 'rows',
+			...(list ? { list: { header: headerRow, total: list.totalRow } } : {}),
+		}, this.#sheet.cells);
+		return { steps, range, calculated: this.#calculated(range, headerRow, added), ...(table.list === undefined ? {} : { list: table.list }) };
+	}
+
+	/** The formulas of columns that have the same one in every row. */
+	#calculated(range: XlsRange, headerRow: boolean, added: number): Map<number, string> {
+		const out = new Map<number, string>();
+		const first = range.firstRow + (headerRow ? 1 : 0);
+		for (let col = range.lastCol + 1; col <= range.lastCol + added; col++) {
+			const cells = this.#sheet.cells.filter((cell) => cell.col === col && cell.row >= first && cell.row <= range.lastRow);
+			if (cells.length !== range.lastRow - first + 1 || cells.some(({ formula, arrayRange }) => formula === undefined || arrayRange)) continue;
+			const formulas = new Set(cells.map(({ row, formula }) => toR1C1(formula!, row, col)));
+			if (formulas.size === 1) out.set(col, [...formulas][0]!);
+		}
+		return out;
+	}
+
+
+	/** `filledTo` is the last row before cells were moved for this refresh. */
+	refresh(name: string, input: XlsQueryRows, before?: QueryMoves): void {
 		this.#checkRows(input);
 		const { at, parts, table } = this.#find(name);
-		const range = table.range ?? refuse('query-range-missing');
+		// Moving the cells can move the name of the range too.
+		const range = before?.range ?? table.range ?? refuse('query-range-missing');
+		const filledTo = before?.steps.some(({ cells }) => cells.count) ? before.range.lastRow : undefined;
 		const flags = queryFlags(parts[0]!.data);
 		const lead = flags.rowNumbers ? 1 : 0;
 		const listId = listOf(parts);
@@ -102,13 +152,15 @@ export class QueryEditor {
 		const lines = input.rows.length + (flags.headerRow ? 1 : 0);
 		if (listId && (!table.list || !input.rows.length)) refuse(table.list ? 'list-needs-data-row' : 'list-not-supported');
 		// Excel leaves one empty row of a query that returned nothing.
-		const own = this.#area(range.firstRow, range.firstCol, Math.max(lines, 1), input.columns.length + lead);
+		const own = this.#area(range.firstRow, range.firstCol, Math.max(lines, 1), lines ? input.columns.length + lead : 1);
 		const list = table.list === undefined ? undefined : this.#sheet.lists!.find((item) => item.name === table.list)!;
 		if (added.length && own.lastCol !== range.lastCol) refuse('query-columns-changed');
 		// The total row of a list and the columns that the user added are not part of the query.
-		const old = list ? list.range : range;
+		// Rows that were deleted are not there to be cleared; other cells took their place.
+		const gone = before?.steps.reduce((sum, { cells }) => sum + Math.min(0, cells.count), 0) ?? 0;
+		const old = list ? list.range : { ...range, lastRow: range.lastRow + gone };
 		const grown = { ...own, lastCol: own.lastCol + added.length, lastRow: own.lastRow + (list?.totalRow ? 1 : 0) };
-		const written = this.#write(own, old, input, flags.headerRow, lead, input.overwrite ?? flags.overwrite, grown, added.length, list?.totalRow);
+		const written = this.#write(own, old, input, flags.headerRow, lead, input.overwrite ?? flags.overwrite, grown, added.length, list?.totalRow, filledTo, before?.calculated, table.name, list !== undefined, before);
 		const next = this.#nextColumns(columns, input.columns, lead);
 		if (list) {
 			const lists = new ListEditor(this.editor, written, this.tab);
@@ -123,6 +175,8 @@ export class QueryEditor {
 			const now = this.#records.indexOf(parts[0]!, at);
 			this.#records.splice(now + first, count, ...columnRecords(own, next, flags.headerRow, listId));
 		}
+		// Links on the old rows would not fit the new ones, so Excel removes them.
+		clearHyperlinks(this.editor, this.tab, own);
 		this.#setRange(name, own);
 	}
 
@@ -210,7 +264,7 @@ export class QueryEditor {
 	 */
 	#write(
 		own: XlsRange, old: XlsRange | undefined, input: XlsQueryRows, headerRow: boolean, lead: number, overwrite: boolean,
-		whole = own, added = 0, totalRow = false,
+		whole = own, added = 0, totalRow = false, filledTo?: number, calculated?: ReadonlyMap<number, string>, self?: string, list = false, before?: QueryMoves,
 	): XlsWorkbook {
 		const sheet = this.#sheet;
 		const inside = ({ row, col }: XlsCell, range: XlsRange | undefined): boolean =>
@@ -220,17 +274,24 @@ export class QueryEditor {
 		const other = (range: XlsRange): boolean => overlaps(range, whole) && !(old && overlaps(range, old));
 		if (this.editor.merges(this.tab).some((merge) => overlaps(merge, whole))) refuse('merged-cell');
 		if (sheet.lists?.some(({ range }) => other(range))) refuse('list-overlap');
-		if (sheet.queries?.some(({ range }) => range && other(range))) refuse('query-overlap');
+		if (sheet.queries?.some(({ name, range }) => name !== self && range && other(range))) refuse('query-overlap');
 		if (sheet.pivotTables?.some(({ range }) => overlaps(range, whole))) refuse('pivot-table-overlap');
 		if (sheet.cells.some(({ arrayRange }) => arrayRange && overlaps(arrayRange, whole))) refuse('array-formula-range');
 
 		const known = new Map(sheet.cells.map((cell) => [`${cell.row},${cell.col}`, cell]));
 		const first = own.firstRow + (headerRow ? 1 : 0);
 		const cells: XlsCell[] = [];
+		const filled = old && Math.min(filledTo ?? Infinity, old.lastRow - (totalRow ? 1 : 0));
+		const usual = new Map<number, number | undefined>();
+		const usualFormat = (col: number): number | undefined => {
+			if (!usual.has(col)) usual.set(col, filled === undefined || !old || col > old.lastCol ? undefined : list ? this.#sameFormat(first, filled, col) : this.#usualFormat(old.firstRow, filled, col));
+			return usual.get(col);
+		};
 		const put = (row: number, col: number, content: { value: XlsCellValue } | { formula: string }): void => {
 			const key = `${row},${col}`;
-			// New rows look like the first one.
-			const xf = known.get(key)?.xf ?? (row > first ? known.get(`${first},${col}`)?.xf : undefined);
+			const xf = filled === undefined
+				? (known.get(key)?.xf ?? (row > first ? known.get(`${first},${col}`)?.xf : undefined))
+				: ((row > filled ? usualFormat(col) : undefined) ?? known.get(key)?.xf);
 			this.touched.add(key);
 			this.editor.setCell(this.tab, row, col, content, xf);
 			const value = 'value' in content ? content.value : null;
@@ -245,12 +306,18 @@ export class QueryEditor {
 			if (lead) put(first + i, own.firstCol, { value: i });
 			values.forEach((value, j) => put(first + i, own.firstCol + lead + j, { value }));
 		});
+		if (!headerRow && !input.rows.length) put(own.firstRow, own.firstCol, { value: null });
 		// Formulas next to the query go down with its rows.
 		for (let col = own.lastCol + 1; col <= own.lastCol + added; col++) {
 			const model = known.get(`${first},${col}`);
+			const same = calculated?.get(col);
+			if (same !== undefined) {
+				for (let row = first; row < first + input.rows.length; row++) put(row, col, { formula: fromR1C1(same, row, col) });
+				continue;
+			}
 			if (model?.formula === undefined || model.arrayRange) continue;
 			const formula = toR1C1(model.formula, first, col);
-			const last = (old?.lastRow ?? first) - (totalRow ? 1 : 0);
+			const last = filled ?? first;
 			for (let row = last + 1; row < first + input.rows.length; row++) put(row, col, { formula: fromR1C1(formula, row, col) });
 		}
 		if (old) {
@@ -258,12 +325,37 @@ export class QueryEditor {
 			const end = whole.lastRow - (totalRow ? 1 : 0);
 			if (old.lastRow > whole.lastRow || (totalRow && old.lastRow !== whole.lastRow))
 				this.#clearOld({ ...old, firstRow: Math.min(old.lastRow, end + 1) }, end);
-			if (old.lastCol > whole.lastCol) this.#clear({ ...old, firstCol: whole.lastCol + 1 });
+			// Cells of columns that are gone did not move with the others.
+			if (old.lastCol > whole.lastCol) this.#clear({ ...old, firstCol: whole.lastCol + 1, lastRow: before ? before.range.lastRow + (totalRow ? 1 : 0) : old.lastRow });
 		}
 		const sheets = this.workbook.sheets.slice();
 		const kept = sheet.cells.filter((cell) => !this.touched.has(`${cell.row},${cell.col}`));
 		sheets[this.tab] = { ...sheet, cells: [...kept, ...cells].sort((a, b) => a.row - b.row || a.col - b.col) };
 		return { ...this.workbook, sheets };
+	}
+
+	/**
+	 * The format of new rows: the one that most of the first five rows have, with the header. Two of
+	 * them have to share it, and of two that are as frequent the one that starts later counts. In
+	 * Excel 16 that held for 49 of 50 patterns; one of two formats in turns came out the other way.
+	 */
+	#usualFormat(firstRow: number, lastRow: number, col: number): number | undefined {
+		const counts = new Map<number, number>();
+		const end = Math.min(lastRow, firstRow + USUAL_ROWS - 1);
+		for (let row = firstRow; row <= end; row++) {
+			const xf = this.editor.cellFormat(this.tab, row, col);
+			counts.set(xf, (counts.get(xf) ?? 0) + 1);
+		}
+		let best: number | undefined;
+		for (const [xf, count] of counts) if (count >= Math.min(2, end - firstRow + 1) && count >= (counts.get(best ?? -1) ?? 0)) best = xf;
+		return best;
+	}
+
+	/** New rows of a list have the format of a column only when all its rows have it. */
+	#sameFormat(firstRow: number, lastRow: number, col: number): number | undefined {
+		const xf = this.editor.cellFormat(this.tab, firstRow, col);
+		for (let row = firstRow + 1; row <= lastRow; row++) if (this.editor.cellFormat(this.tab, row, col) !== xf) return undefined;
+		return xf;
 	}
 
 	/** Empty the rows of the old range below `end`. */

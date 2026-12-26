@@ -104,12 +104,12 @@ export function unshareTokens(rgce: Uint8Array, row: number, col: number): Uint8
 }
 
 /** Location of the token bytes in one formula-bearing record. */
-interface FormulaSpan {
+export interface FormulaSpan {
 	start: number;
 	length: number;
 }
 
-function spans(record: XlsRec): FormulaSpan[] {
+export function formulaSpans(record: XlsRec): FormulaSpan[] {
 	const { op, data } = record;
 	const view = viewOf(data);
 	const u16 = (at: number): number => {
@@ -229,7 +229,7 @@ export function visitFormulas(
 		const list = isListRecord(stored.op);
 		const record = list ? joinList(records, index) : stored;
 		if (OPAQUE_FORMULAS.has(record.op) && hasOpaqueFormula(record)) complete = false;
-		for (const span of spans(record)) {
+		for (const span of formulaSpans(record)) {
 			const rgce = record.data.subarray(span.start, span.start + span.length);
 			const view = viewOf(rgce);
 			for (const token of ptgTokens(rgce)) visit(token, view, stored);

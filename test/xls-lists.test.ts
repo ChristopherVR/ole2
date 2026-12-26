@@ -199,7 +199,7 @@ describe('query tables', () => {
 		expect(list.queryTables).toMatchObject([{ list: 'Fetched', source: { type: 'odbc', command: 'select * from items.csv' } }]);
 		list.refreshQueryTable('ExternalData_1', { columns: ['Item', 'Stock'], rows: [['Tea', 1]] });
 		expect(list.lists[0]).toMatchObject({ range: { lastRow: 2 }, columns: ['Item', 'Stock'], source: 'query' });
-		expect(list.cell(3, 1).value).toBeNull();
+		expect(() => list.cell(3, 1)).toThrow('cell-not-found');
 		expect(() => list.removeList('Fetched')).toThrow('list-is-query');
 		reopened(document);
 	});
@@ -339,14 +339,15 @@ describe('query tables', () => {
 		expect(() => sheet.addList({ range: { firstRow: 6, lastRow: 8, firstCol: 0, lastCol: 1 } })).toThrow('merged-cell');
 	});
 
-	it('does not write over other cells unless told to', () => {
+	it('writes over other cells only when told to', () => {
 		const document = createXls();
 		const sheet = document.sheets[0]!;
 		sheet.addQueryTable({ row: 0, col: 0, source: { type: 'web', url: 'https://example.com/' }, columns: ['A'], rows: [['x']] });
 		sheet.setCell(2, 0, 'below');
-		expect(() => sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y']] })).toThrow('query-overlaps-cells');
-		sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y']], overwrite: true });
-		expect(sheet.cell(2, 0).value).toBe('y');
+		sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y']] });
+		expect([sheet.cell(2, 0).value, sheet.cell(3, 0).value]).toEqual(['y', 'below']);
+		sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y'], ['z']], overwrite: true });
+		expect(sheet.cell(3, 0).value).toBe('z');
 		expect(() => sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x', 1]] })).toThrow('invalid-query-rows');
 		expect(() => sheet.addQueryTable({ row: 9, col: 0, source: { type: 'web', url: 'https://example.com/' }, columns: ['A'], rows: [['x']], list: true })).toThrow('query-list-needs-database');
 	});
