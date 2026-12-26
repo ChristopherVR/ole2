@@ -233,12 +233,13 @@ describe('PPT charts', () => {
 	}, 30000);
 
 	it('picks round axis limits and resolves references', () => {
-		expect(niceScale(3, 20, undefined, 200)).toEqual({ min: 0, max: 25, step: 5 });
-		expect(niceScale(95, 100, undefined, 200).min).toBeGreaterThan(80);
-		expect(niceScale(-3, 20, undefined, 200)).toMatchObject({ min: -5, max: 25 });
-		expect(niceScale(0, 0, undefined, 200)).toMatchObject({ min: 0 });
-		expect(niceScale(Infinity, -Infinity, undefined, 200)).toMatchObject({ min: 0 });
-		expect(niceScale(1, 5000, { logarithmic: true } as never, 200)).toEqual({ min: 1, max: 10000, step: 10 });
+		const room = { room: 200, spacing: 13 };
+		expect(niceScale(3, 20, undefined, room)).toEqual({ min: 0, max: 25, step: 5 });
+		expect(niceScale(95, 100, undefined, room).min).toBeGreaterThan(80);
+		expect(niceScale(-3, 20, undefined, room)).toMatchObject({ min: -5, max: 25 });
+		expect(niceScale(0, 0, undefined, room)).toMatchObject({ min: 0 });
+		expect(niceScale(Infinity, -Infinity, undefined, room)).toMatchObject({ min: 0 });
+		expect(niceScale(1, 5000, { logarithmic: true } as never, room)).toEqual({ min: 1, max: 10000, step: 10 });
 		expect(parseReference("('My ''A'''!$B$2:$C$9,Data!$AA$1)")).toEqual([
 			{ sheet: "My 'A'", firstRow: 1, lastRow: 8, firstCol: 1, lastCol: 2 },
 			{ sheet: 'Data', firstRow: 0, lastRow: 0, firstCol: 26, lastCol: 26 },

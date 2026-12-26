@@ -47,6 +47,10 @@ Supports existing NUMBER, RK and MULRK cells and returns `status: 'edited'` with
 - `buildCompoundFileParts(nodes, options)` lays out a compound file and returns `{ size, parts(), partsAsync() }`. A stream is a `Uint8Array` or `{ size, parts() }`. See [CFB compatibility](./cfb-compatibility.md#large-files-in-parts).
 - `readOfficeEncryption`, `decryptOfficeDocument` and `encryptOfficeDocument` also work on encrypted DOCX, XLSX and PPTX files, and take or return the zip package as bytes. See [Password-protected files](./password-protection.md).
 
+## Pictures of files
+
+`drawObjectPicture(source, size?)` draws the picture that stands for an embedded or linked file, as an enhanced metafile (EMF): the cells or the chart of a workbook, a Microsoft Graph chart, the picture an Office file carries of itself, or an icon with a caption. `source` holds `data`, `path`, `fileName`, `progId`, `chart`, `icon` and `caption`; `size` is in points. The documents call it for objects added without a `preview`.
+
 ## Metadata
 
 ```js

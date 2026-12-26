@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-chart-parts-read
  */
+import { readViewExtension } from './legacy-excel-chart-view-extension.js';
 import {
 	areaFormat,
 	formulaOf,
@@ -16,6 +17,7 @@ import {
 	type XlsChartLine,
 	type XlsChartText,
 } from './legacy-excel-chart-format-read.js';
+import { textPlace, type XlsChartPlace } from './legacy-excel-chart-place.js';
 import { CH, field, find, findAll, type ChartNode } from './legacy-excel-chart-records.js';
 import { viewOf } from './legacy-excel-stream-model.js';
 import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
@@ -93,6 +95,8 @@ export interface XlsChartLabels {
 	/** Between the parts above; missing when it is Excel's default. */
 	separator?: string;
 	position: XlsLabelPosition;
+	/** Where the label of a point was moved to by hand. */
+	place?: XlsChartPlace;
 	/** Missing when the format follows the cells. */
 	numFmt?: string;
 	/** Text typed into the label of a point, instead of the parts above. */
@@ -299,6 +303,7 @@ export function readLabels(
 	attached: ChartNode | undefined,
 	context: ChartContext,
 	point: boolean,
+	pie = false,
 ): XlsChartLabels | undefined {
 	const parts = labelContents(text, attached);
 	if (!text) return parts && { ...parts, legendKey: false, position: 'auto' };
@@ -324,6 +329,8 @@ export function readLabels(
 	const font = textFont(text, context);
 	if (font) label.font = font;
 	if (hidden) label.hidden = true;
+	const place = point ? textPlace(text, pie ? 'pie' : 'plotArea') : undefined;
+	if (place) label.place = place;
 	const shown = Object.values(parts!).includes(true);
 	return shown || typed || hidden ? label : undefined;
 }
@@ -373,17 +380,21 @@ export function readUpDownBars(group: ChartNode): XlsChartUpDownBars | undefined
 	return { gap: field(up, 0), up: areaFormat(up), down: areaFormat(down) };
 }
 
-export function readView3d(group: ChartNode, bars: boolean): XlsChartView3d | undefined {
+/** `modern`: whether Excel 2007 or later wrote the chart. */
+export function readView3d(group: ChartNode, bars: boolean, modern: boolean): XlsChartView3d | undefined {
 	const item = find(group.children, CH.chart3d);
 	const data = item?.rec.data;
 	if (!item || !data || data.length < 14) return undefined;
 	const flags = field(item, 12);
 	const pie = !(flags & 0x10);
+	const { automaticHeight, rightAnglesOff } = readViewExtension(group.children);
+	const free = rightAnglesOff ?? (flags & 1) !== 0;
+	const automatic = automaticHeight !== undefined || (!modern && (flags & 4) !== 0);
 	return {
 		rotation: field(item, 0),
 		elevation: viewOf(data).getInt16(2, true),
-		...(flags & 1 ? { perspective: field(item, 4) } : {}),
-		...(flags & 4 && !pie ? {} : { height: field(item, 6) }),
+		...(free ? { perspective: field(item, 4) } : {}),
+		...(automatic && !pie ? {} : { height: field(item, 6) }),
 		depth: field(item, 8),
 		gapDepth: field(item, 10),
 		...(bars ? { clustered: (flags & 2) !== 0 } : {}),

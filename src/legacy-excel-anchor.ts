@@ -158,6 +158,12 @@ export class SheetGrid {
 			for (let col = first; col <= Math.min(last, COLS - 1); col++) this.#cols[col] = width;
 	}
 
+	width(col: number): number {
+		return this.#width(col);
+	}
+	height(row: number): number {
+		return this.#height(row);
+	}
 	#width = (col: number): number => this.#cols[col] ?? 0;
 	#height = (row: number): number => this.#rows.get(row) ?? this.#defaultRow;
 

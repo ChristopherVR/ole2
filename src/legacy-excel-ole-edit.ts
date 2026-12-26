@@ -15,6 +15,7 @@ import { addShape } from './legacy-excel-shape-edit.js';
 import { objectStorageName } from './legacy-excel-storages.js';
 import { ByteWriter, refuse, viewOf } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import { drawObjectPicture } from './object-picture/index.js';
 import { newStorage, withFile } from './ppt/edit/objects.js';
 import { PROP, setProps } from './ppt/edit/shape-props.js';
 
@@ -37,8 +38,8 @@ export interface XlsOleObjectInput {
 	 * that opens like the file itself; with a name, Office files are embedded this way too.
 	 */
 	fileName?: string;
-	/** Picture that shows the object: PNG, JPEG, BMP, EMF or placeable WMF. */
-	preview: Uint8Array;
+	/** Picture that shows the object: PNG, JPEG, BMP, EMF or placeable WMF. Drawn with `drawObjectPicture` when left out; a camera picture then shows its cells. */
+	preview?: Uint8Array;
 	/** Say that the picture is an icon and not the contents. */
 	icon?: boolean;
 }
@@ -59,12 +60,14 @@ const embeddedSource = (progId: string, number: number): Uint8Array =>
 
 export function insertOleObject(editor: XlsWorkbookEditor, tab: number, input: XlsOleObjectInput & XlsObjectInput): number {
 	const { data, path, part, range, autoUpdate, fileName, preview: image, icon = false, ...place } = input;
-	const preview = officeImage(image);
 	if (typeof icon !== 'boolean') refuse('invalid-embedded-file');
 	const linked = path !== undefined;
 	const camera = range !== undefined;
 	if ([data, path, range].filter((item) => item !== undefined).length > 1) refuse('object-is-linked-or-embedded');
 	if ((!linked && (autoUpdate !== undefined || part != null)) || ((linked || camera) && fileName !== undefined) || (camera && icon)) refuse('object-is-linked-or-embedded');
+	const { width, height } = place;
+	if (camera && image === undefined) refuse('picture-format-not-supported');
+	const preview = image === undefined ? drawObjectPicture({ data, path, fileName, icon }, width && height ? { width, height } : undefined) : officeImage(image);
 	const metafile = parseImage(preview).metafile !== undefined;
 	const edit = new DrawingEdit(editor, tab);
 	let source: Uint8Array;
@@ -78,8 +81,8 @@ export function insertOleObject(editor: XlsWorkbookEditor, tab: number, input: X
 	}
 	const shape = addShape(edit, {
 		type: 75,
-		// The shape shows an OLE object.
-		flags: 0x10,
+		// The shape shows an OLE object. A camera picture is none, and Excel stops when it prints one that says so.
+		flags: camera ? 0 : 0x10,
 		input: place,
 		natural: naturalSize(parseImage(preview), preview),
 		label: 'Object',
@@ -103,7 +106,7 @@ export function insertOleObject(editor: XlsWorkbookEditor, tab: number, input: X
 					.u16(source.length)
 					.bytes(source),
 			);
-			if (camera) viewOf(record.data).setUint16(8, 0x6211, true);
+			if (camera) viewOf(record.data).setUint16(8, 0x6011, true);
 			return record;
 		},
 	});
