@@ -20,6 +20,8 @@ export interface TextLook {
 	italic?: boolean;
 	face?: string;
 	rgb?: string;
+	/** Microsoft Graph keeps other distances to its texts than Excel. */
+	graph?: true;
 }
 export type LegendSide = 'right' | 'left' | 'top' | 'bottom' | 'corner';
 export interface LegendEntry {

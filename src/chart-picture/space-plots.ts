@@ -216,7 +216,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		const room: Room = { left: plainRoom, right: plainRoom, top: plainRoom, bottom: plainRoom };
 		if (flat) {
 			if (shown(axes.category)) {
-				besides = sideNames(names, categoryLook, (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count, outer, axes.category?.labelInterval);
+				besides = sideNames(names, categoryLook, (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count, categoryLook.graph ? p.frame : outer, axes.category?.labelInterval);
 				if (!foot) room.left = besideRoom(besides.width) - 5;
 			}
 			if (shown(axes.value)) {

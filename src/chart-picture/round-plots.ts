@@ -34,6 +34,11 @@ interface Disc {
 }
 
 /** Draw a pie, doughnut, pie of pie or bar of pie. */
+/** The plot area of a round chart is the rectangle around it. */
+function drawBack(p: ChartPainter): void {
+	const { fill } = p.chart.plotArea;
+	p.canvas.rect(p.plot.x, p.plot.y, p.plot.w, p.plot.h, p.fill(fill, undefined), p.border(p.chart.plotArea));
+}
 export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: readonly Drawn[]): void {
 	const rings = group.type === 'doughnut' ? series : series.slice(0, 1);
 	const first = rings[0];
@@ -51,6 +56,7 @@ export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series:
 	const radius = Math.max(2, p.chart.earlierLayout ? pieSize(box, squash + depth / 2) / 2 / spread : Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth)) * labelShare(p, first));
 	const disc: Disc = { x: box.x + box.w / 2, y: box.y + box.h / 2 - (radius * depth) / 2, outer: radius, inner: 0, squash, thick: radius * depth };
 	p.plot = { x: disc.x - radius, y: disc.y - radius * squash, w: radius * 2, h: radius * (2 * squash + depth) };
+	drawBack(p);
 	const hole = group.type === 'doughnut' ? Math.max(0.1, Math.min(0.9, (group.holeSize || 50) / 100)) : 0;
 	const start = ((group.firstSliceAngle ?? view?.rotation ?? 0) * Math.PI) / 180;
 	rings.forEach((item, ring) => {
@@ -203,6 +209,7 @@ function drawSplitPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: D
 	const x = box.x + (box.w - radius * (2 + gap + wide)) / 2 + radius;
 	const y = box.y + box.h / 2;
 	p.plot = { x: x - radius, y: y - radius, w: radius * (2 + gap + wide), h: radius * 2 };
+	drawBack(p);
 	const total = series.numbers.reduce<number>((sum, value) => sum + Math.abs(value ?? 0), 0);
 	if (!total) return;
 	const own = (i: number): number => Math.abs(series.numbers[i] ?? 0);
@@ -258,7 +265,7 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	const radius = Math.max(5, p.chart.earlierLayout ? radarSize(box, look, names) / 2 : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
 	const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2];
 	p.plot = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
-	canvas.rect(p.plot.x, p.plot.y, p.plot.w, p.plot.h, p.fill(p.chart.plotArea.fill, undefined), p.border(p.chart.plotArea));
+	drawBack(p);
 	const axis = axes.value;
 	const [low, high] = reachOf(series.flatMap((item) => item.numbers));
 	const scale = new Scale(niceScale(Math.min(low, 0), Math.max(high, 0), axis, { room: radius, spacing: heightOf(p.look(axis?.labelFont)) * 1.1, ...(p.chart.earlierLayout ? { exact: true } : {}) }), axis);

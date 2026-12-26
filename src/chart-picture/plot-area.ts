@@ -327,6 +327,7 @@ class PlotArea {
 		if (!chart.earlierLayout) this.#overhangs(main, take);
 		const place = chart.plotArea.place;
 		if (place?.inner && place.width && place.height) Object.assign(box, { x: whole.x + place.x * whole.w, y: whole.y + place.y * whole.h, w: place.width * whole.w, h: place.height * whole.h });
+		if (chart.earlierLayout && p.source.graph) Object.assign(box, { w: Math.max(5, box.w), h: Math.max(5, box.h) });
 		if (box.w < 5 || box.h < 5) return;
 		p.plot = { ...box };
 		canvas.rect(box.x, box.y, box.w, box.h, p.fill(chart.plotArea.fill, undefined), p.border(chart.plotArea));
@@ -377,7 +378,7 @@ class PlotArea {
 						if (edge) reserve(edge, levelRoom(look, 1));
 						ends(texts[0] ?? '', texts.at(-1) ?? '', look, frame.percent);
 					} else {
-						if (edge) reserve(edge, sideRoom(shareWidth(Math.max(0, ...texts.map((text) => p.textWidth(text, look))), look, frame.percent)));
+						if (edge) reserve(edge, sideRoom(shareWidth(Math.max(0, ...texts.map((text) => p.textWidth(text, look))), look, frame.percent), look));
 						reserve('top', riseRoom(look));
 						reserve('bottom', riseRoom(look) - 0.5);
 					}
@@ -390,10 +391,10 @@ class PlotArea {
 						let names = arrange();
 						if (!between) {
 							// The labels at both ends count with the width of the widest one, as far as it fits between two of them.
-							const wide = Math.max(0, ...texts.map((text) => p.textWidth(text, look)));
+							const wide = Math.max(0, ...(look.graph ? names.lines.flat() : texts).map((text) => p.textWidth(text, look)));
 							const apart = (box.w - room.left - room.right) / Math.max(1, count - 1);
 							if (names.angle) reserve('right', plainRoom + 4);
-							else for (const end of ['left', 'right'] as const) reserve(end, lastRoom(Math.min(wide, apart)));
+							else for (const end of ['left', 'right'] as const) reserve(end, lastRoom(look.graph ? wide : Math.min(wide, apart)));
 							names = arrange();
 						}
 						for (let i = 0; i < 3 && names.angle === 45 && edge !== 'top'; i++) {
@@ -406,7 +407,7 @@ class PlotArea {
 				} else {
 					const names = this.#beside(frame, axis);
 					this.#sideNames.set(frame, names);
-					if (edge) reserve(edge, sideRoom(names.width));
+					if (edge) reserve(edge, sideRoom(names.width, p.look(axis.labelFont)));
 					// The lowest of the turned labels hangs below its bar.
 					if (names.turned) reserve('bottom', names.width + 13);
 				}
@@ -425,15 +426,16 @@ class PlotArea {
 	}
 	/** Labels of bars, which count on one line of values below them. */
 	#beside(frame: Pick<Frame, 'count' | 'members' | 'values'>, axis: XlsChartAxis): SideNames {
+		const look = this.p.look(axis.labelFont);
 		const tall = this.#box.h - plainRoom - 0.5 - levelRoom(this.p.look(frame.values?.labelFont), 1);
-		return sideNames(this.#texts(frame, axis), this.p.look(axis.labelFont), Math.max(1, tall) / Math.max(1, frame.count), this.#box, axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined);
+		return sideNames(this.#texts(frame, axis), look, Math.max(1, tall) / Math.max(1, frame.count), look.graph ? this.p.frame : this.#box, axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined);
 	}
 	/** Length of a value axis before its labels are known, by which Excel chooses its step. */
 	#lengthOf(flat: boolean, points: boolean, side: XlsChartAxis | undefined, bottom: XlsChartAxis | undefined, frame: Pick<Frame, 'count' | 'members' | 'values'>): number {
 		const { p, outer } = this;
 		const shown = (axis: XlsChartAxis | undefined): boolean => axis !== undefined && axis.labels !== 'none';
 		if (!flat && !points) return outer.h + this.spare - (shown(side) ? riseRoom(p.look(side!.labelFont)) : plainRoom) - (shown(bottom) ? levelRoom(p.look(bottom!.labelFont), 1) : plainRoom);
-		const beside = !shown(side) ? plainRoom : sideRoom(points ? p.look(side!.labelFont).size * 1.2 : this.#beside(frame, side!).width);
+		const beside = !shown(side) ? plainRoom : sideRoom(points ? p.look(side!.labelFont).size * 1.2 : this.#beside(frame, side!).width, p.look(side!.labelFont));
 		return outer.w - beside - plainRoom - 6.5;
 	}
 	/** Space for the labels of both axes, and the lines they stand on. */

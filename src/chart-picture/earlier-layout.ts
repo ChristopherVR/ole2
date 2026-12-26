@@ -31,7 +31,7 @@ export interface Room {
 export const without = ({ x, y, w, h }: Box, { left, top, right, bottom }: Room): Box => ({ x: x + left, y: y + top, w: Math.max(0, w - left - right), h: Math.max(0, h - top - bottom) });
 
 /** Height the plot area of a chart `tall` points high loses to a title. */
-export const titleRoom = (look: TextLook, lines: number, tall: number): number => look.size * 1.75 + tall * 0.04 + (lines - 1) * (heightOf(look) + 1.7);
+export const titleRoom = (look: TextLook, lines: number, tall: number): number => look.graph ? look.size * 2.25 + 2 + (lines - 1) * look.size * 1.2 : look.size * 1.75 + tall * 0.04 + (lines - 1) * (heightOf(look) + 1.7);
 
 // --- legend -------------------------------------------------------------------
 
@@ -63,8 +63,48 @@ export function fold(text: string, room: number, look: TextLook, most = 20): str
 	}
 	return lines.slice(0, most);
 }
+/** Microsoft Graph draws its legend with the old rules: all names in lines of one height, long ones in lines of up to a third of the chart. */
+function graphLegend(entries: readonly LegendEntry[], look: TextLook, side: LegendSide, frame: Box, top: number): EarlierLegend {
+	const { size } = look;
+	const line = entries.some((entry) => entry.line);
+	const flat = side === 'top' || side === 'bottom';
+	const rest = line ? 26.6 + size * 0.46 : 3.4 + size * 1.28;
+	const texts = entries.map(({ text }) => fold(text, Math.max(8, flat ? frame.w - 10 - rest : frame.w / 3 - rest + 0.3), look, 8));
+	const widths = texts.map((lines) => Math.max(...lines.map((part) => widthOf(part, look))));
+	const widest = Math.max(...widths);
+	const pitch = size * 1.2;
+	const row = 4.1 + pitch * Math.max(...texts.map((lines) => lines.length));
+	const key = line ? 20 : size * 0.6;
+	const base = { key, row, pitch, look, textAt: rest - size * 0.35 };
+	const takes: Room = { left: 0, top: 0, right: 0, bottom: 0 };
+	if (!flat) {
+		const [w, h] = [widest + rest, Math.min(frame.h - 7.5, texts.length * row)];
+		const own = h / texts.length;
+		const [x, y] = [side === 'left' ? frame.x + EDGE : frame.x + frame.w - EDGE - w, side === 'corner' ? top + EDGE : (top + frame.y + frame.h - h) / 2];
+		takes[side === 'left' ? 'left' : 'right'] = w + 4;
+		if (side === 'corner' && h < frame.h / 2) takes.top = h + 3.5;
+		return { ...base, row: own, box: { x, y: Math.max(frame.y + 2, Math.min(y, frame.y + frame.h - 5 - h)), w, h }, places: texts.map((_, i) => [0, i * own]), texts: texts.map((lines) => lines[0]!), lines: texts, takes };
+	}
+	const sum = widths.reduce((all, width) => all + width + rest * 0.93, 0);
+	const single = sum <= frame.w - 10;
+	const step = widest + rest * 0.93;
+	const rows = single ? 1 : Math.ceil(texts.length / Math.max(1, Math.floor((frame.w - 10) / step)));
+	const columns = Math.ceil(texts.length / rows);
+	const [w, h] = [single ? sum : columns * step, rows * row + 1.6];
+	let x = 0;
+	const places = texts.map((_, i): [number, number] => {
+		if (!single) return [(i % columns) * step, Math.floor(i / columns) * row];
+		const at = x;
+		x += widths[i]! + rest * 0.93;
+		return [at, 0];
+	});
+	takes[side as 'top' | 'bottom'] = h + (side === 'top' ? 3 : 4);
+	const y = side === 'top' ? top + EDGE : frame.y + frame.h - EDGE - h;
+	return { ...base, box: { x: frame.x + (frame.w - w) / 2, y, w, h }, places, texts: texts.map((lines) => lines[0]!), lines: texts, takes };
+}
 /** `top` is where the chart starts below its title. */
 export function earlierLegend(entries: readonly LegendEntry[], font: TextLook, side: LegendSide, frame: Box, top: number): EarlierLegend {
+	if (font.graph) return graphLegend(entries, font, side, frame, top);
 	const look = { ...font, size: font.size * LEGEND };
 	const line = entries.some((entry) => entry.line);
 	const flat = side === 'top' || side === 'bottom';
@@ -138,13 +178,13 @@ function oldLegendSize(entries: readonly LegendEntry[], font: TextLook, line: bo
 // --- axes ---------------------------------------------------------------------
 
 /** From the edge of the plot area to that of the chart, or its legend, for the labels of a vertical axis. */
-export const sideRoom = (width: number): number => MARGIN + 9.5 + width;
+export const sideRoom = (width: number, look?: TextLook): number => (look?.graph ? 13 + look.size * 0.85 : MARGIN + 9.5) + width;
 /** The same below, for lines of level text. */
-export const levelRoom = (look: TextLook, lines: number): number => MARGIN - 0.5 + heightOf(look) * 2 + (lines - 1) * (heightOf(look) + 1);
+export const levelRoom = (look: TextLook, lines: number): number => look.graph ? 10.7 + look.size * (2.5 + (lines - 1) * 1.33) : MARGIN - 0.5 + heightOf(look) * 2 + (lines - 1) * (heightOf(look) + 1);
 /** The title of an axis, on either side. */
 export const axisTitleRoom = (look: TextLook): number => heightOf(look) * 1.32 + 3.2;
 /** Labels of a vertical axis reach over its end by half a line. */
-export const riseRoom = (look: TextLook): number => MARGIN + 0.5 + heightOf(look) * 0.7;
+export const riseRoom = (look: TextLook): number => look.graph ? 11.5 + look.size * 0.93 : MARGIN + 0.5 + heightOf(look) * 0.7;
 /** The last label of a horizontal axis reaches over its end by half its width. */
 export const lastRoom = (width: number): number => Math.max(MARGIN, 11.5 + width / 2);
 export const plainRoom = MARGIN;
@@ -164,6 +204,13 @@ export function levelNames(texts: readonly string[], look: TextLook, slot: numbe
 	const height = heightOf(look);
 	const every = interval ?? 1;
 	const own = slot * every;
+	if (look.graph) {
+		// Graph never turns these labels: it leaves out as many as the longest word needs.
+		const word = Math.max(0, ...texts.flatMap((text) => text.split(/\s+/).map((part) => widthOf(part, look))));
+		const step = interval && interval > 1 ? interval : Math.max(1, Math.ceil(word / slot - 0.02));
+		const lines = texts.map((text, i) => (i % step ? [''] : fold(text, Math.max(slot * (interval ?? 1) - 2, word + 0.5), look, 6)));
+		return { angle: 0, every: step, lines, room: levelRoom(look, Math.max(1, ...lines.map((item) => item.length))), left: 0 };
+	}
 	const shown = texts.map((text, i) => (i % every ? '' : text));
 	const fit = (room: number): (string[] | undefined)[] => shown.map((text) => wrap(text, room, look));
 	const single = fit(own - 2.5);
@@ -210,6 +257,13 @@ export interface SideNames {
 export function sideNames(texts: readonly string[], look: TextLook, slot: number, box: Pick<Box, 'w'>, interval: number | undefined): SideNames {
 	const height = heightOf(look);
 	const own = slot * (interval ?? 1);
+	if (look.graph) {
+		const every = interval && interval > 1 ? interval : Math.max(1, Math.ceil((look.size * 1.2) / slot));
+		// Names get a quarter of the chart, given as `box`; lines without room above each other are left out.
+		const most = Math.max(1, Math.floor((slot * every) / (look.size * 1.2)));
+		const lines = texts.map((text, i) => (i % every ? [''] : fold(text, box.w * 0.25, look, 6).slice(0, most)));
+		return { every, lines, width: Math.max(0, ...lines.flat().map((text) => widthOf(text, look))) };
+	}
 	const widest = (lines: readonly (readonly string[])[]): number => Math.max(0, ...lines.flat().map((text) => widthOf(text, look)));
 	const [narrow, wide] = [box.w * 0.25 - 5.2, box.w * 0.46];
 	const least = (lines: readonly (readonly string[])[]): number => Math.max(1, ...lines.map((item) => item.length)) * height + 5;
@@ -226,7 +280,7 @@ export function sideNames(texts: readonly string[], look: TextLook, slot: number
 /** Shares of a whole get room for two more digits. */
 export const shareWidth = (width: number, look: TextLook, percent: boolean): number => width + (percent ? look.size * 1.11 : 0);
 /** Least distance of the values on an axis; those side by side must not touch. */
-export const valueSpacing = (look: TextLook, level: boolean, widest = ''): number => (level ? Math.max(heightOf(look) * 3.65, widthOf(widest, look)) : heightOf(look) * 0.9);
+export const valueSpacing = (look: TextLook, level: boolean, widest = ''): number => (look.graph ? (level ? widthOf(widest, look) * 2.7 : look.size * 1.2) : level ? Math.max(heightOf(look) * 3.65, widthOf(widest, look)) : heightOf(look) * 0.9);
 /** Where the key of a legend starts within an entry whose text starts at `textAt`. */
 export const keyAt = (textAt: number, key: number, look: TextLook): number => Math.min(PAD, textAt - key - heightOf(look) * KEY_GAP);
 

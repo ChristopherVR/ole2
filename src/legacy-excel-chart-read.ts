@@ -590,6 +590,7 @@ export function readChart(
 			values: data(1, 1) ?? { cache: [] },
 			...(categories ? { categories } : {}),
 			...(bubbleSizes ? { bubbleSizes } : {}),
+			...readFormat(groupFormat, type, solid),
 			...readFormat(own, type, solid),
 			smooth: (field(find(own?.children, CH.seriesFormat), 0) & 1) !== 0,
 			...(type === 'bubble'

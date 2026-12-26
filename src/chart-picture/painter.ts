@@ -115,8 +115,8 @@ export class ChartPainter {
 	auto(index: number, line: boolean): string {
 		const { palette } = this.source;
 		const slot = index % 56;
-		// Automatic fills use entries 24-31, lines 32-39, and then the rest of the palette.
-		const at = slot < 8 ? (line ? 32 : 24) + slot : 8 + ((slot + (line ? 32 : 24)) % 56);
+		// Automatic fills use entries 24-31, lines 32-39, and then the rest of the palette; Graph's fills go on with the colours of lines.
+		const at = slot < 8 ? (line ? 32 : 24) + slot : 8 + ((slot + (line ? 32 : this.source.graph ? 16 : 24)) % 56);
 		return palette[at] ?? '808080';
 	}
 	fill(fill: XlsChartFill | undefined, fallback: string | undefined): Fill | undefined {
@@ -220,9 +220,10 @@ export class ChartPainter {
 	/** How a text looks: its own font, or else that of the chart. */
 	look(font: XlsChartFont | undefined, bold = false): TextLook {
 		const own = font ?? this.chart.font;
-		if (!own) return { size: 10, bold };
+		const graph = this.source.graph && this.chart.earlierLayout ? { graph: true as const } : {};
+		if (!own) return { size: 10, bold, ...graph };
 		const { name, size, italic, rgb } = own;
-		return { size: Math.max(1, Math.min(200, size || 10)), bold: font ? font.bold : bold || own.bold, ...(italic ? { italic } : {}), ...(name ? { face: name } : {}), ...(rgb ? { rgb } : {}) };
+		return { size: Math.max(1, Math.min(200, size || 10)), bold: font ? font.bold : bold || own.bold, ...(italic ? { italic } : {}), ...(name ? { face: name } : {}), ...(rgb ? { rgb } : {}), ...graph };
 	}
 	textWidth(text: string, look: TextLook): number {
 		return widthOf(text, look);

@@ -49,7 +49,9 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	const { title } = layout;
 	if (title) lines.forEach((line, i) => canvas.text(line, title.x + 3 + wide / 2, title.y + 1.5 + ascent(look) + i * heightOf(look), { ...look, align: 'center' }));
 	const box = layout.plot;
-	if (box.w > 10 && box.h > 10) {
+	// Graph draws the smallest plot areas too.
+	const least = look.graph ? 2 : 10;
+	if (box.w > least && box.h > least) {
 		const [first] = groups;
 		if (first && groups.length === 1 && isSpatial(first)) drawSpace(p, box, first);
 		else {
@@ -60,6 +62,12 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 				if (isPie(group)) drawPie(p, box, group, p.series.filter((series) => series.group === index));
 			});
 		}
+	}
+	if (legendLook.graph && layout.legend && !legend?.place && p.plot !== frame) {
+		// Graph centres its legend on the axes.
+		const { box: own } = layout.legend;
+		if (side === 'top' || side === 'bottom') own.x = Math.max(frame.x, Math.min(p.plot.x + (p.plot.w - own.w) / 2, frame.x + frame.w - own.w));
+		else if (side !== 'corner') own.y = Math.max(frame.y + 2, Math.min(p.plot.y + (p.plot.h - own.h) / 2, frame.y + frame.h - 5 - own.h));
 	}
 	if (legend && layout.legend) drawLegend(p, layout.legend, entries, legendLook);
 	p.finish();
@@ -75,6 +83,7 @@ function layOutEarlier(frame: Box, look: TextLook, lines: number, title: Paramet
 		top += title.height + 1.3 + frame.h * 0.02;
 		out.plot = without(out.plot, { left: 0, top: titleRoom(look, lines, frame.h), right: 0, bottom: 0 });
 	}
+	if (look.graph) top = out.plot.y;
 	if (legend?.entries.length) {
 		const own = earlierLegend(legend.entries, legend.look, legend.side ?? 'right', frame, top);
 		Object.assign(own.box, placed(own.box, legend.place, frame));

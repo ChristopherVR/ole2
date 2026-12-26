@@ -7,6 +7,7 @@
 
 import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
+import { knownAdvance } from './font-widths.js';
 import { boundsOf, isPattern, isPicture, shades, type Fill, type Frame, type Pattern } from './paint.js';
 
 export type { Fill, Frame } from './paint.js';
@@ -60,9 +61,14 @@ const faceAdvance = (face: string): ((code: number) => number) => {
 };
 export function textWidth(text: string, size: number, bold = false, face = 'Arial'): number {
 	const own = faceAdvance(face);
+	const name = face.toLowerCase();
+	const heavy = bold && !FIXED_WIDTH.test(face) ? 1.06 : 1;
 	let width = 0;
-	for (let i = 0; i < text.length; i++) width += own(text.charCodeAt(i));
-	return width * size * (bold && !FIXED_WIDTH.test(face) ? 1.06 : 1);
+	for (let i = 0; i < text.length; i++) {
+		const code = text.charCodeAt(i);
+		width += knownAdvance(name, bold, code) ?? own(code) * heavy;
+	}
+	return width * size;
 }
 
 export class EmfCanvas {

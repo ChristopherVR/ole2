@@ -8,6 +8,7 @@ import { formatValue } from '../legacy-excel-calc-format.js';
 import type { XlsChart, XlsChartData } from '../legacy-excel-chart-read.js';
 import type { XlsCellValue } from '../legacy-excel-workbook-types.js';
 import type { XlsDocument } from '../xls-document.js';
+import { datasheetOf } from './graph-datasheet.js';
 import { parseReference, type SheetRange } from './references.js';
 
 const MAX_POINTS = 32000;
@@ -17,6 +18,8 @@ export interface ChartSource {
 	chart: XlsChart;
 	/** Whether the chart fills a sheet of its own, which Excel prints with a margin. */
 	sheet?: boolean;
+	/** Whether Microsoft Graph made the chart, which has a few rules of its own. */
+	graph?: boolean;
 	/** 64 colours, `RRGGBB`. */
 	palette: readonly string[];
 	/** Current values of a reference, or the ones stored with the chart. */
@@ -35,9 +38,19 @@ export function chartSource(workbook: XlsDocument, chart: XlsChart): ChartSource
 		const list = found?.map((range): [number | undefined, SheetRange] => [tabs.get(range.sheet.toLowerCase()), range]);
 		return list?.every((item): item is [number, SheetRange] => item[0] !== undefined) ? list : undefined;
 	};
+	const graph = datasheetOf(workbook);
+	const lineOf = (data: XlsChartData | undefined): number | undefined => {
+		const range = ranges(data)?.[0]?.[1];
+		return range && (graph?.inRows ? range.firstRow : range.firstCol);
+	};
+	const shown = graph && {
+		series: (index: number | undefined) => index === undefined || (graph.inRows ? graph.row : graph.col)(index),
+		point: (i: number) => (graph.inRows ? graph.col : graph.row)(i + 1),
+	};
 	return {
-		chart,
-		sheet: chart.id === 0 && chart.anchor === undefined,
+		chart: shown ? { ...chart, series: chart.series.filter(({ values }) => shown.series(lineOf(values))) } : chart,
+		sheet: !graph && chart.id === 0 && chart.anchor === undefined,
+		...(graph ? { graph: true } : {}),
 		palette,
 		values: (data) => {
 			const out: XlsCellValue[] = [];
@@ -47,7 +60,7 @@ export function chartSource(workbook: XlsDocument, chart: XlsChart): ChartSource
 				if ((range.lastRow - range.firstRow + 1) * (range.lastCol - range.firstCol + 1) > MAX_POINTS) return data?.cache ?? [];
 				out.push(...workbook.rangeValues(tab, range));
 			}
-			return out;
+			return shown ? out.filter((_, i) => shown.point(i)) : out;
 		},
 		format: (value, format) => {
 			try {

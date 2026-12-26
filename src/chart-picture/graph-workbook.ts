@@ -12,6 +12,7 @@ import { buildCompoundFile } from '../ole2-tree-write.js';
 import { createXls } from '../xls-create.js';
 import { XlsDocument, type XlsCellInput } from '../xls-document.js';
 import { readCompoundFileStream } from '../ole2-stream-edit.js';
+import { keepDatasheet, shownLines } from './graph-datasheet.js';
 import { cellName, parseReference, refuse } from './references.js';
 
 const OP = {
@@ -20,6 +21,7 @@ const OP = {
 	label: 0x0004,
 	number: 0x0003,
 	font: 0x0031,
+	fontX: 0x1026,
 	boundSheet: 0x0085,
 	palette: 0x0092,
 	dimensions: 0x0200,
@@ -194,6 +196,8 @@ export function graphToWorkbook(stream: Uint8Array): XlsDocument {
 		const copy = data.slice();
 		// Excel states the length of a formula where Graph names a row or column.
 		if (op === OP.reference && copy.length >= 8) copy.set([0, 0], 6);
+		// Graph counts its first four fonts from 0, Excel counts all from 1; both agree from the fifth on.
+		if (op === OP.fontX && copy.length >= 2 && viewOf(copy).getUint16(0, true) < 4) copy[0]!++;
 		return rec(op, copy);
 	});
 	// Points stored with the placeholder chart belong to its series.
@@ -244,7 +248,24 @@ export function graphToWorkbook(stream: Uint8Array): XlsDocument {
 			...(sizes === undefined ? {} : { bubbleSizes: line(sizes) }),
 		});
 	});
-	return new XlsDocument(workbook.serialize());
+	const document = new XlsDocument(workbook.serialize());
+	const { height, width } = extentOf(graph);
+	const data = (op: number): Uint8Array | undefined => graph.datasheet.find((item) => item.op === op)?.data;
+	keepDatasheet(document, { inRows: rows, row: shownLines(data(OP.excludeRows), height), col: shownLines(data(OP.excludeColumns), width) });
+	return document;
+}
+
+/** Rows and columns of the datasheet up to the last cell, or the last one with a series. */
+function extentOf(graph: GraphStream): { height: number; width: number } {
+	const cells = readCells(graph.datasheet);
+	const extent = { height: Math.max(0, ...cells.map((cell) => cell.row + 1)), width: Math.max(0, ...cells.map((cell) => cell.col + 1)) };
+	const across = inRows(graph.datasheet) ? 'height' : 'width';
+	for (const { parts } of seriesBlocks(graph.body))
+		for (const { index } of parts) {
+			const { data } = graph.body[index]!;
+			if (data[1]) extent[across] = Math.max(extent[across], viewOf(data).getUint16(6, true) + 1);
+		}
+	return extent;
 }
 
 const lastOf = (records: readonly XlsRec[], op: number): number => records.reduce((at, item, i) => (item.op === op ? i : at), -1);
@@ -267,7 +288,7 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 	const { records } = charts[0]!;
 	const units = records.findIndex((item) => item.op === OP.units);
 	const end = blockEnd(records, records.findIndex((item) => item.op === OP.chart));
-	const body = records.slice(units, end + 1).filter(({ op }) => op < 0x0850 || op > 0x08ff || op === OP.labelContents).map(wideText);
+	const body = records.slice(units, end + 1).filter(({ op }) => op < 0x0850 || op > 0x08ff || op === OP.labelContents).map(wideText).map(graphFont);
 
 	const old = new Map(readCells(graph.datasheet).map((cell) => [cell.row * 256 + cell.col, cell]));
 	const codes = new Map([...formatCodes(model.globals)].map(([id, code]) => [code, id]));
@@ -321,12 +342,15 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 	const sorted = [...cells.values()].sort((a, b) => a.row - b.row || a.col - b.col);
 	const width = sorted.reduce((most, cell) => Math.max(most, cell.col + 1), 1);
 	const height = sorted.reduce((most, cell) => Math.max(most, cell.row + 1), 1);
-	const include = (item: XlsRec, count: number): XlsRec => {
+	// Lines that were hidden stay so; new ones after the last line are shown.
+	const { height: oldHeight, width: oldWidth } = extentOf(graph);
+	const include = (item: XlsRec, count: number, known: number): XlsRec => {
 		const view = viewOf(item.data);
 		if (item.data.length < 4) return rec(item.op, new ByteWriter().u16(0).u16(count).done());
 		const copy = item.data.slice();
 		const before = view.getUint16(copy.length - 2, true);
-		if (copy.length === 4 || before < count) viewOf(copy).setUint16(copy.length - 2, copy.length === 4 ? count : Math.max(before, count), true);
+		if (count > known && before < known) return rec(item.op, new ByteWriter().bytes(copy).u16(known).u16(count).done());
+		if (count > known || (copy.length === 4 && count < before)) viewOf(copy).setUint16(copy.length - 2, count, true);
 		return rec(item.op, copy);
 	};
 	const datasheet: XlsRec[] = [];
@@ -334,8 +358,8 @@ export function workbookToGraph(stream: Uint8Array, workbook: XlsDocument): Uint
 	for (const item of graph.datasheet) {
 		const { op, data } = item;
 		if (op === OP.label || op === OP.number || op === 0x0001) continue;
-		if (op === OP.excludeRows) datasheet.push(include(item, height));
-		else if (op === OP.excludeColumns) datasheet.push(include(item, width));
+		if (op === OP.excludeRows) datasheet.push(include(item, height, oldHeight));
+		else if (op === OP.excludeColumns) datasheet.push(include(item, width, oldWidth));
 		else if (op === OP.orient) {
 			const copy = data.slice();
 			copy[0] = rows ? 1 : 0;
@@ -387,6 +411,10 @@ function wideText(record: XlsRec): XlsRec {
 	if (op !== OP.seriesText || data.length < 4 || data[3]! & 1) return record;
 	const text = Array.from(data.subarray(4, 4 + data[2]!), (code) => String.fromCharCode(code)).join('');
 	return rec(op, new ByteWriter().u16(0).u8(text.length).u8(1).chars(text, true).done());
+}
+function graphFont(record: XlsRec): XlsRec {
+	const index = record.op === OP.fontX && record.data.length >= 2 ? viewOf(record.data).getUint16(0, true) : 0;
+	return index > 0 && index < 5 ? rec(record.op, new ByteWriter().u16(index - 1).done()) : record;
 }
 /** Graph paints with palette entries only, so each colour of the chart needs an entry of its own. */
 function keepColors(body: XlsRec[], head: XlsRec[]): void {
