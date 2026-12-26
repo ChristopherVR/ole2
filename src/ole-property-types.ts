@@ -64,7 +64,7 @@ export interface OlePropertySetStream {
 	readonly systemIdentifier: number;
 	readonly clsid: string;
 	readonly propertySets: readonly OlePropertySet[];
-	/** What could not be read in a damaged stream; absent for a sound one. */
+	/** What is wrong with a damaged stream; absent for a sound one. */
 	readonly damage?: readonly OlePropertyDamage[];
 }
 
@@ -72,12 +72,18 @@ export interface OlePropertySetStream {
 export interface OlePropertyDamage {
 	/** Property set concerned. */
 	readonly fmtid: string;
-	/** Property concerned. It is not listed, except for a `duplicate-id`, of which the first is. */
+	/** Property concerned. It is not listed, except for a `duplicate-id`, of which the first is, and a `shared-value`. */
 	readonly id?: number;
 	/** `set-position`: the set starts outside the stream or inside another one and is not listed.
 	 * `set-size`: the set reaches past the end of the stream or has more properties than room for them.
-	 * `property-offset`: the value is not inside its set. */
-	readonly reason: 'set-position' | 'set-size' | 'property-offset' | 'duplicate-id';
+	 * `property-offset`: the value is not inside its set.
+	 * `shared-value`: the property points at the value of another one. */
+	readonly reason: 'set-position' | 'set-size' | 'property-offset' | 'duplicate-id' | 'shared-value';
+}
+
+export interface OlePropertyReadOptions {
+	/** Read what is left of a damaged stream and list its defects in `damage`, instead of nothing. */
+	readonly allowDamaged?: boolean;
 }
 
 export interface OlePropertyEditOptions {

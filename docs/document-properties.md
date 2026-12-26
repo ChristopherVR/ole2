@@ -73,11 +73,14 @@ a canonical container rebuild, which drops sector padding and slack; see
 
 ## Damaged streams
 
-A damaged stream is read as far as possible. `propertySets(stream).damage` lists
-each defect with its property set, id and reason. An edit is refused until you
-pass `dropDamaged`, which leaves out what cannot be read:
+A damaged stream reads as absent, and an edit of it is refused. With
+`allowDamaged` the sound part is read, and `damage` lists each defect with its
+property set, id and reason. `dropDamaged` edits the stream and leaves out what
+cannot be read:
 
 ```ts
+console.log(properties.read({ allowDamaged: true }).builtIn);
+console.log(properties.propertySets('summary', { allowDamaged: true })?.damage);
 properties.update([{ builtIn: 'title', value: 'Rescued' }], { dropDamaged: true });
 ```
 

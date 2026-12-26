@@ -96,7 +96,7 @@ export {
 	FMTID_DOCUMENT_SUMMARY_INFORMATION, FMTID_SUMMARY_INFORMATION, FMTID_USER_DEFINED_PROPERTIES, OLE_PROPERTY_TYPES,
 } from './ole-property-types.js';
 export type {
-	OleArrayDimension, OleProperty, OlePropertyDamage, OlePropertyEdit, OlePropertyEditFailure, OlePropertyEditOptions, OlePropertyEditResult, OlePropertyScalar, OlePropertySet,
+	OleArrayDimension, OleProperty, OlePropertyDamage, OlePropertyEdit, OlePropertyEditFailure, OlePropertyEditOptions, OlePropertyReadOptions, OlePropertyEditResult, OlePropertyScalar, OlePropertySet,
 	OlePropertySetStream, OlePropertyTypeName, OlePropertyValue,
 } from './ole-property-types.js';
 export { createOlePropertySetStream, editOlePropertySets, readOlePropertySets } from './ole-property-sets.js';

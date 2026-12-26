@@ -11,6 +11,7 @@ import {
 	type OlePropertyEdit,
 	type OlePropertyEditFailure,
 	type OlePropertyEditOptions,
+	type OlePropertyReadOptions,
 	type OlePropertySetStream,
 	type OlePropertyValue,
 } from './ole-property-types.js';
@@ -172,9 +173,9 @@ function customProperty(input: OleCustomPropertyInput | OlePropertyValue, curren
 }
 
 /** Raw typed contents of one property-set stream; undefined when absent or malformed. */
-export function readOlePropertySetStream(bytes: Uint8Array, stream: OlePropertyStreamKind): OlePropertySetStream | undefined {
+export function readOlePropertySetStream(bytes: Uint8Array, stream: OlePropertyStreamKind, options?: OlePropertyReadOptions): OlePropertySetStream | undefined {
 	const content = readCompoundFileStream(bytes, [STREAMS[stream].name]);
-	return content && readOlePropertySets(content);
+	return content && readOlePropertySets(content, options);
 }
 
 export interface OleDocumentPropertyValues {
@@ -183,10 +184,10 @@ export interface OleDocumentPropertyValues {
 }
 
 /** Read built-in and custom document properties of any compound file, including PUB. */
-export function readOleDocumentProperties(bytes: Uint8Array): OleDocumentPropertyValues {
+export function readOleDocumentProperties(bytes: Uint8Array, options?: OlePropertyReadOptions): OleDocumentPropertyValues {
 	const builtIn: Record<string, unknown> = {}, custom: OleCustomProperty[] = [];
 	for (const stream of ['summary', 'document-summary'] as const) {
-		const sets = readOlePropertySetStream(bytes, stream)?.propertySets ?? [];
+		const sets = readOlePropertySetStream(bytes, stream, options)?.propertySets ?? [];
 		const main = new Map(sets.find((set) => set.fmtid === STREAMS[stream].fmtid)?.properties.map((item) => [item.id, item.value]));
 		for (const [name, entry] of Object.entries(BUILT_IN)) {
 			const stored = entry.stream === stream ? main.get(entry.id) : undefined;
@@ -247,7 +248,7 @@ function editProperties(bytes: Uint8Array, edits: readonly OleDocumentPropertyEd
 	const refuse = (reason: OleDocumentPropertyFailure): OleDocumentPropertyResult => ({ ok: false, bytes, reason });
 	const pending: Record<OlePropertyStreamKind, OlePropertyEdit[]> = { summary: [], 'document-summary': [] };
 	const stored = (stream: OlePropertyStreamKind, fmtid: string) =>
-		(edits.length ? readOlePropertySetStream(bytes, stream) : undefined)?.propertySets.find((set) => set.fmtid === fmtid)?.properties ?? [];
+		(edits.length ? readOlePropertySetStream(bytes, stream, { allowDamaged: options.dropDamaged }) : undefined)?.propertySets.find((set) => set.fmtid === fmtid)?.properties ?? [];
 	const user = stored('document-summary', FMTID_USER_DEFINED_PROPERTIES);
 	const main = { summary: stored('summary', FMTID_SUMMARY_INFORMATION), 'document-summary': stored('document-summary', FMTID_DOCUMENT_SUMMARY_INFORMATION) };
 	for (const edit of edits) {
@@ -305,7 +306,9 @@ export class OleDocumentProperties {
 	get builtIn(): Partial<OleBuiltInPropertyValues> { return readOleDocumentProperties(this.#read()).builtIn; }
 	get custom(): readonly OleCustomProperty[] { return readOleDocumentProperties(this.#read()).custom; }
 	/** Every stored property of a stream with its exact type. */
-	propertySets(stream: OlePropertyStreamKind): OlePropertySetStream | undefined { return readOlePropertySetStream(this.#read(), stream); }
+	propertySets(stream: OlePropertyStreamKind, options?: OlePropertyReadOptions): OlePropertySetStream | undefined { return readOlePropertySetStream(this.#read(), stream, options); }
+	/** `builtIn` and `custom` together; `allowDamaged` also reads what is left of damaged streams. */
+	read(options?: OlePropertyReadOptions): OleDocumentPropertyValues { return readOleDocumentProperties(this.#read(), options); }
 	/** Create or change a built-in property; `undefined` deletes it. */
 	setBuiltIn<K extends OleEditableBuiltInPropertyName>(name: K, value: OleBuiltInPropertyValues[K] | undefined): void {
 		this.#apply([{ builtIn: name, value } as OleDocumentPropertyEdit]);

@@ -9,7 +9,7 @@ import { excelDocumentSummary } from './fixtures/ole-property-streams.js';
 
 const windows = readCompoundFileStream(new Uint8Array(readFileSync(new URL('./fixtures/properties/windows-types.ole', import.meta.url))), ['\u0005SummaryInformation'])!;
 const OTHER = '01234567-89AB-CDEF-0123-456789ABCDEF', CLSID = '12345678-9ABC-DEF0-0123-456789ABCDEF';
-const values = (bytes: Uint8Array, fmtid = SUMMARY) => new Map(readOlePropertySets(bytes)!.propertySets.find((set) => set.fmtid === fmtid)!.properties.map((item) => [item.id, item.value]));
+const values = (bytes: Uint8Array, fmtid = SUMMARY) => new Map(readOlePropertySets(bytes, { allowDamaged: true })!.propertySets.find((set) => set.fmtid === fmtid)!.properties.map((item) => [item.id, item.value]));
 const list = (type: OlePropertyTypeName, items: readonly unknown[]) => items.map((value) => ({ type, value })) as OlePropertyScalar[];
 const vector = (type: OlePropertyTypeName, ...items: unknown[]): OlePropertyValue => ({ type: 'vector', elementType: type, value: list(type, items) });
 const array = (type: OlePropertyTypeName, ...items: unknown[]): OlePropertyValue => ({ type: 'array', elementType: type, dimensions: [{ size: items.length, lowerBound: 0 }], value: list(type, items) });
@@ -128,32 +128,34 @@ describe('damaged property streams', () => {
 		['a repeated id', damaged([slot(3), 23]), [{ fmtid: DOCUMENT, id: 23, reason: 'duplicate-id' }], [11]],
 		['a size past the end', damaged([second, 0x7fffffff]), [{ fmtid: USER, reason: 'set-size' }], []],
 		['a set outside the stream', damaged([64, 0x7fffff00]), [{ fmtid: USER, reason: 'set-position' }], []],
+		['a shared value', damaged([slot(3) + 4, new DataView(excelDocumentSummary().buffer).getUint32(slot(1) + 4, true)]), [{ fmtid: DOCUMENT, id: 11, reason: 'shared-value' }], []],
 	])('reads what %s leaves', (_, bytes, damage, lost) => {
-		const stream = readOlePropertySets(bytes)!;
-		expect(stream.damage).toEqual(damage);
+		expect(readOlePropertySets(bytes)).toBeUndefined();
+		expect(readOlePropertySets(bytes, { allowDamaged: true })!.damage).toEqual(damage);
 		const read = values(bytes, DOCUMENT);
 		expect(read.get(15)).toEqual(company);
 		expect([...sound.keys()].filter((id) => !read.has(id))).toEqual(lost);
 		const file = buildCompoundFile([{ path: ['\u0005DocumentSummaryInformation'], data: bytes }]);
-		expect(readOleDocumentProperties(file).builtIn.company).toBe('Acme');
+		expect(readOleDocumentProperties(file)).toEqual({ builtIn: {}, custom: [] });
+		expect(readOleDocumentProperties(file, { allowDamaged: true }).builtIn.company).toBe('Acme');
 
 		const edit = { fmtid: DOCUMENT, id: 15, value: { type: 'lpstr', value: 'Changed' } } as const;
 		expect(editOlePropertySets(bytes, [edit])).toEqual({ ok: false, bytes, reason: 'invalid-property-set' });
 		const output = edited(bytes, [edit], { dropDamaged: true }), after = values(output, DOCUMENT);
-		expect(readOlePropertySets(output)!.damage).toBeUndefined();
+		expect(readOlePropertySets(output)).toBeDefined();
 		expect(after.get(15)).toEqual({ type: 'lpstr', value: 'Changed' });
 		for (const [id, value] of read) if (id !== 15) expect(after.get(id)).toEqual(value);
 
 		const document = parseOle2(file, { expect: 'cfb' });
 		expect(() => document.documentProperties.setBuiltIn('manager', 'M')).toThrow('invalid-property-set');
+		expect(document.documentProperties.read({ allowDamaged: true }).builtIn.company).toBe('Acme');
 		document.documentProperties.update([{ builtIn: 'manager', value: 'M' }], { dropDamaged: true });
 		expect(document.documentProperties.builtIn).toMatchObject({ manager: 'M', company: 'Acme' });
 	});
 	it('keeps two properties apart that share one value', () => {
 		const offset = new DataView(excelDocumentSummary().buffer).getUint32(slot(1) + 4, true), bytes = damaged([slot(3) + 4, offset]);
-		expect(readOlePropertySets(bytes)!.damage).toBeUndefined();
 		expect(values(bytes, DOCUMENT).get(11)).toEqual(company);
-		const output = values(edited(bytes, [{ fmtid: DOCUMENT, id: 11, value: { type: 'bool', value: true } }]), DOCUMENT);
+		const output = values(edited(bytes, [{ fmtid: DOCUMENT, id: 11, value: { type: 'bool', value: true } }], { dropDamaged: true }), DOCUMENT);
 		expect([output.get(11), output.get(15)]).toEqual([{ type: 'bool', value: true }, company]);
 	});
 });

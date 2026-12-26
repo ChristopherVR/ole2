@@ -30,6 +30,7 @@ import {
 	type OlePropertyDamage,
 	type OlePropertyEdit,
 	type OlePropertyEditOptions,
+	type OlePropertyReadOptions,
 	type OlePropertyEditResult,
 	type OlePropertySetStream,
 	type OlePropertyValue,
@@ -56,8 +57,6 @@ interface Section {
 	entries: Entry[];
 	/** Undefined while the stored section bytes are still current. */
 	layout?: 'patched' | 'moved';
-	/** Two properties point at the same value, so that a change must part them. */
-	shared?: boolean;
 }
 interface Parsed { header: Uint8Array; sections: Section[]; damage: OlePropertyDamage[] }
 
@@ -77,6 +76,7 @@ function parseSection(bytes: Uint8Array, fmtid: string, start: number, limit: nu
 		if (offset < table || offset + 4 > size) damage.push({ fmtid, id, reason: 'property-offset' });
 		else if (ids.has(id)) damage.push({ fmtid, id, reason: 'duplicate-id' });
 		else {
+			if (offsets.has(offset)) damage.push({ fmtid, id, reason: 'shared-value' });
 			ids.add(id);
 			offsets.add(offset);
 			entries.push({ id, offset, raw: section });
@@ -89,7 +89,7 @@ function parseSection(bytes: Uint8Array, fmtid: string, start: number, limit: nu
 		damage.push({ fmtid, id: entry.id, reason: 'property-offset' });
 		return false;
 	});
-	return { fmtid, start, end: start + size, lead: section.subarray(table, starts[0] ?? size), entries: readable, ...(offsets.size < entries.length ? { shared: true } : {}) };
+	return { fmtid, start, end: start + size, lead: section.subarray(table, starts[0] ?? size), entries: readable };
 }
 
 function parse(bytes: Uint8Array): Parsed | undefined {
@@ -160,11 +160,11 @@ function encodeDictionary(names: readonly Name[], codePage: number | undefined):
 	return raw;
 }
 
-/** Decode every property of a raw property-set stream. Defects are listed in `damage`, and the
- * properties they do not concern are still read. Undefined when it is not a property-set stream. */
-export function readOlePropertySets(bytes: Uint8Array): OlePropertySetStream | undefined {
+/** Decode every property of a raw property-set stream. Undefined when its structure is malformed.
+ * With `allowDamaged` the properties that a defect does not concern are still read. */
+export function readOlePropertySets(bytes: Uint8Array, options: OlePropertyReadOptions = {}): OlePropertySetStream | undefined {
 	const parsed = parse(bytes);
-	if (!parsed) return undefined;
+	if (!parsed || (parsed.damage.length && !options.allowDamaged)) return undefined;
 	const budget: VectorBudget = { remaining: MAX_VECTOR_ELEMENTS };
 	return {
 		version: parsed.header[2]!,
@@ -187,7 +187,7 @@ export function readOlePropertySets(bytes: Uint8Array): OlePropertySetStream | u
 
 /** A replacement that fits keeps the old slot size, so nothing else moves. */
 function replace(section: Section, entry: Entry, raw: Uint8Array): void {
-	if (raw.length > entry.raw.length || section.shared) {
+	if (raw.length > entry.raw.length) {
 		section.layout = 'moved';
 		entry.raw = raw;
 		return;
@@ -406,8 +406,7 @@ export function editOlePropertySets(bytes: Uint8Array, edits: readonly OleProper
 		if (parsed.sections.every((section) => !section.layout)) return { ok: true, bytes };
 		// Bytes outside the sets of a damaged stream are what is left of the damage.
 		const output = parsed.damage.length ? assemble(new Uint8Array(), parsed, 0, version) : assemble(bytes, parsed, stored, version);
-		const written = readOlePropertySets(output);
-		if (!written || written.damage) return { ok: false, bytes, reason: 'invalid-property-set' };
+		if (!readOlePropertySets(output)) return { ok: false, bytes, reason: 'invalid-property-set' };
 		return { ok: true, bytes: output };
 	} catch (error) {
 		if (error instanceof OlePropertyError) return { ok: false, bytes, reason: error.reason };
