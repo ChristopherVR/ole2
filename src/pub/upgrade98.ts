@@ -30,7 +30,8 @@ import { EMU, pictureOf } from './publisher98-shapes.js';
 import type { Pub98Arrow, Pub98Cell, Pub98Line, Pub98Page, Pub98Publication, Pub98Shape } from './publisher98-types.js';
 import { parseQuill, type PubQuill } from './quill.js';
 import { PubSession } from './session.js';
-import { addBorderArt, borderArtNames, oldShadow, setBorderArt, writeShadow } from './shape-effects.js';
+import { addBorderArt, borderArtNames, setBorderArt } from './shape-effects.js';
+import { oldShadow, writeShadow } from './shape-shadow.js';
 import type { PubHost } from './text-model.js';
 import { hasTextTables, relinkPages, upgradeText } from './upgrade98-text.js';
 

@@ -20,9 +20,12 @@ import { addFreeform, addWordArt, pathOf, setPath } from './drawn-shapes.js';
 import { addFormControl, readFormControl, setFormControl, type PubFormControl, type PubFormControlChange, type PubFormControlType } from './form-controls.js';
 import { addOleObject, readOleObject, replaceObjectFile, setObjectPath, type NewOleObject, type PubEmbeddedObject } from './ole-objects.js';
 import {
-	readBorderArt, readPictureFormat, readShadow, readWrapDistances, setBorderArt, setPictureFormat, setShadow, setWrapDistances,
-	type PubBorderArt, type PubBorderArtChange, type PubPictureFormat, type PubPictureFormatChange, type PubShadow, type PubShadowChange, type PubWrapDistances,
+	readBorderArt, readPictureFormat, readWrapDistances, setBorderArt, setPictureFormat, setWrapDistances,
+	type PubBorderArt, type PubBorderArtChange, type PubPictureFormat, type PubPictureFormatChange, type PubWrapDistances,
 } from './shape-effects.js';
+import { read3d, set3d, type Pub3d, type Pub3dChange } from './shape-3d.js';
+import { readGlow, readReflection, readSoftEdge, setGlow, setReflection, setSoftEdge, type PubGlow, type PubGlowChange, type PubReflection, type PubReflectionChange } from './shape-glow.js';
+import { readShadow, setShadow, type PubShadow, type PubShadowChange } from './shape-shadow.js';
 import { linkFrames, unlinkFrames } from './edit-frames.js';
 import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
 import { withoutLayout } from './layout.js';
@@ -307,9 +310,46 @@ export class PubShape {
 	}
 	/** Add or change a shadow; `null` removes it. */
 	setShadow(change: PubShadowChange | null): void {
+		this.#effect('shadow', (shape) => setShadow(shape, change));
+	}
+	#effect(what: string, change: (shape: ArtNode) => void): void {
 		this.#edit((_session, { shape }) => {
-			this.#styled('shadow');
-			setShadow(shape, change);
+			if (this.type !== 'table') this.#styled(what);
+			change(shape);
+		});
+	}
+	/** Undefined for a shape that does not glow. */
+	get glow(): PubGlow | undefined {
+		return this.#read(({ shape }, session) => readGlow(shape, schemeOf(session)));
+	}
+	/** Add or change a glow; `null` removes it. */
+	setGlow(change: PubGlowChange | null): void {
+		this.#effect('glow', (shape) => setGlow(shape, change));
+	}
+	/** Width in points of the edge that fades out; undefined for a sharp edge. */
+	get softEdgePoints(): number | undefined {
+		return this.#read(({ shape }) => readSoftEdge(shape));
+	}
+	set softEdgePoints(value: number | undefined) {
+		this.#effect('soft edge', (shape) => setSoftEdge(shape, value));
+	}
+	/** Undefined for a shape without a mirror image below it. */
+	get reflection(): PubReflection | undefined {
+		return this.#read(({ shape }) => readReflection(shape));
+	}
+	/** Add or change a reflection; `null` removes it. */
+	setReflection(change: PubReflectionChange | null): void {
+		this.#effect('reflection', (shape) => setReflection(shape, change));
+	}
+	/** Depth, light, bevels and contour; undefined for a flat shape. */
+	get threeD(): Pub3d | undefined {
+		return this.#read(({ shape }, session) => read3d(shape, schemeOf(session)));
+	}
+	/** Make the shape solid or change how it looks; `null` makes it flat. */
+	setThreeD(change: Pub3dChange | null): void {
+		this.#effect('depth', (shape) => {
+			if (this.type === 'table' || this.type === 'textBox') refusePub('Publisher does not give text boxes and tables depth');
+			set3d(shape, change);
 		});
 	}
 	/** Art drawn along the sides instead of a line. */
@@ -448,7 +488,7 @@ export class PubShape {
 		this.#edit((session, found) => replacePicture(session, found, data, fileNameOf(options.fileName)));
 	}
 	get pictureFormat(): PubPictureFormat | undefined {
-		return this.#read(({ shape }) => (getProp(shape, PROP.pictureIndex) ? readPictureFormat(shape) : undefined));
+		return this.#read(({ shape }, session) => (getProp(shape, PROP.pictureIndex) ? readPictureFormat(shape, schemeOf(session)) : undefined));
 	}
 	setPictureFormat(change: PubPictureFormatChange): void {
 		this.#edit((_session, { shape }) => {

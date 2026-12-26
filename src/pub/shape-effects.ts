@@ -1,102 +1,23 @@
 /**
- * Looks of a shape beside fill and line: shadow, border art, the look of a
- * picture and the distance of the text around it.
+ * Looks of a shape beside fill and line: border art, the look of a picture
+ * and the distance of the text around it.
  *
  * @module pub/shape-effects
  */
 
-import { atom } from '../ppt/edit/record-node.js';
 import { colorRef, shapeColor } from '../ppt/edit/shape-colors.js';
 import type { PptColor } from '../ppt/edit/text-format.js';
-import { getProp, getProps, PROP, setProps } from '../ppt/edit/shape-props.js';
+import { getProp, PROP, setProps } from '../ppt/edit/shape-props.js';
 import { objectType, PO } from './contents.js';
 import { putObjects, setFields } from './edit-shapes.js';
-import { ART, type ArtNode } from './escher.js';
-import { childrenOf, fieldOf, FT, joinBytes, longField, numberOf, structField, textField, textOf, trueField, u16, u32, viewOf, withField, wordField, type PubField } from './fields.js';
+import type { ArtNode } from './escher.js';
+import { childrenOf, fieldOf, FT, longField, numberOf, structField, textField, textOf, trueField, withField, wordField, type PubField } from './fields.js';
 import { shapeType } from './geometry.js';
 import { refusePub } from './refusal.js';
 import type { PubSession, ShapeRecord } from './session.js';
+import { EMU, flagOf, isNumber, points, setPrimary, setTertiary, withFlags } from './shape-look.js';
 import { SHAPE } from './shape-fields.js';
 
-const EMU = 12700;
-const points = (value: number): number => Math.round((value / EMU) * 1000) / 1000;
-const isNumber = (value: unknown, low: number, high: number): value is number => typeof value === 'number' && value >= low && value <= high;
-
-/** Set properties in the third table of a shape, where Publisher keeps some of its own. */
-export function setTertiary(shape: ArtNode, changes: ReadonlyMap<number, number | undefined>): void {
-	let table = shape.children!.find((node) => node.type === ART.tertiary);
-	if (!table) {
-		table = atom(ART.tertiary, new Uint8Array(), 0, 3);
-		shape.children!.splice(shape.children!.findIndex((node) => node.type === ART.properties) + 1, 0, table);
-	}
-	const data = table.data!;
-	const size = table.instance * 6;
-	if (size > data.length) refusePub('The shape has a damaged property table');
-	const view = viewOf(data);
-	const entries = Array.from({ length: table.instance }, (_, i) => ({ op: view.getUint16(i * 6, true), bytes: data.subarray(i * 6, i * 6 + 6) })).filter(({ op }) => !changes.has(op & 0x3fff));
-	for (const [id, value] of changes) if (value !== undefined) entries.push({ op: id, bytes: joinBytes([u16(id), u32(value >>> 0)]) });
-	entries.sort((a, b) => (a.op & 0x3fff) - (b.op & 0x3fff));
-	table.instance = entries.length;
-	table.data = joinBytes([...entries.map((entry) => entry.bytes), data.subarray(size)]);
-}
-
-const SHADOW = { type: 0x200, color: 0x201, opacity: 0x204, x: 0x205, y: 0x206, flags: 0x23f } as const;
-const SHADOW_ON = 2;
-const SHADOW_PROPS = Array.from({ length: 0x23f - 0x200 }, (_, i) => 0x200 + i);
-const DEFAULT_OFFSET = 25400;
-const SHADOWS = ['offset', 'double', 'skewed', 'skewed', 'skewed', 'embossed'] as const;
-export interface PubShadow {
-	/** Only an offset shadow can be created; others keep their form. */
-	readonly type: (typeof SHADOWS)[number];
-	/** Missing when Publisher derives it from another colour. */
-	readonly color?: PptColor;
-	readonly opacity: number;
-	readonly offsetX: number;
-	readonly offsetY: number;
-}
-export type PubShadowChange = Partial<Omit<PubShadow, 'type'>>;
-export function readShadow(shape: ArtNode, scheme: readonly string[]): PubShadow | undefined {
-	const flags = getProps(shape, SHADOW.flags).find((value) => value & (SHADOW_ON << 16)) ?? 0;
-	if (!(flags & SHADOW_ON)) return undefined;
-	const color = shapeColor(getProp(shape, SHADOW.color), '808080', scheme);
-	return Object.freeze({
-		type: SHADOWS[getProp(shape, SHADOW.type) ?? 0] ?? 'offset',
-		...(color ? { color: Object.freeze(color) } : {}),
-		opacity: Math.min(1, Math.round(((getProp(shape, SHADOW.opacity) ?? 65536) / 65536) * 10000) / 10000),
-		offsetX: points((getProp(shape, SHADOW.x) ?? DEFAULT_OFFSET) | 0),
-		offsetY: points((getProp(shape, SHADOW.y) ?? DEFAULT_OFFSET) | 0),
-	});
-}
-/** Turn on an offset shadow with raw values, as the upgrade of old files needs it. */
-export function writeShadow(shape: ArtNode, values: ReadonlyMap<number, number | undefined>): void {
-	setProps(shape, new Map([...values, [SHADOW.flags, 0x20002], [0x2bf, 0x80000]]));
-	setTertiary(shape, new Map([[SHADOW.flags, 0x40000]]));
-}
-export const oldShadow: ReadonlyMap<number, number> = new Map([[SHADOW.color, 0x107f02f2], [SHADOW.x, 0xc670], [SHADOW.y, 0xc670]]);
-export function setShadow(shape: ArtNode, change: PubShadowChange | null): void {
-	if (change === null) {
-		setProps(shape, new Map<number, number | undefined>([...SHADOW_PROPS.map((id) => [id, undefined] as const), [SHADOW.color, 0x08000000], [SHADOW.flags, 0x20000]]));
-		return;
-	}
-	if (typeof change !== 'object') refusePub('A shadow change must be an object or null');
-	const { color, opacity, offsetX, offsetY } = change;
-	const values = new Map<number, number | undefined>();
-	if (!readShadow(shape, [])) {
-		for (const id of SHADOW_PROPS) values.set(id, undefined);
-		values.set(SHADOW.color, 0x00808080);
-	}
-	if (color !== undefined) values.set(SHADOW.color, colorRef(color));
-	if (opacity !== undefined) {
-		if (!isNumber(opacity, 0, 1)) refusePub('Opacity must be 0 to 1');
-		values.set(SHADOW.opacity, Math.round(opacity * 65536));
-	}
-	for (const [id, offset] of [[SHADOW.x, offsetX], [SHADOW.y, offsetY]] as const) {
-		if (offset === undefined) continue;
-		if (!isNumber(offset, -1584, 1584)) refusePub('A shadow offset must be at most 1584 points');
-		values.set(id, Math.round(offset * EMU));
-	}
-	writeShadow(shape, values);
-}
 
 const ART_LIST = { count: 1, items: 2 } as const;
 const ART_ITEM = { name: 3, widths: [4, 5, 6], parts: 7, partTypes: 8, pictureCount: 9, pictures: 0x0a } as const;
@@ -182,7 +103,10 @@ export function addBorderArt(session: PubSession, name: string, picture: Uint8Ar
 	putObjects(session, [{ handle: list.handle, entry: list.entry, fields }]);
 }
 
-const PICTURE = { transparent: 0x107, contrast: 0x108, brightness: 0x109, flags: 0x13f } as const;
+const PICTURE = { transparent: 0x107, contrast: 0x108, brightness: 0x109, recolor: 0x11a, base: 0x11b, change: 0x11d, flags: 0x13f } as const;
+/** In the third table, as is the colour. */
+const KEEP_BLACK = 0x40;
+
 const MODES = { automatic: 0, grayscale: 4, blackAndWhite: 6 } as const;
 const MODE_BITS = 6;
 export interface PubPictureFormat {
@@ -192,26 +116,53 @@ export interface PubPictureFormat {
 	readonly colorMode: keyof typeof MODES;
 	/** Colour that is not painted. */
 	readonly transparentColor?: PptColor;
+	/** The picture in shades of one colour. */
+	readonly recolor?: PubRecolor;
 }
-export type PubPictureFormatChange = Partial<Omit<PubPictureFormat, 'transparentColor'>> & { readonly transparentColor?: PptColor | null };
+export interface PubRecolor {
+	readonly color: PptColor;
+	/** Black stays black instead of taking the colour. */
+	readonly keepBlack: boolean;
+}
+export type PubPictureFormatChange = Partial<Omit<PubPictureFormat, 'transparentColor' | 'recolor'>> & {
+	readonly transparentColor?: PptColor | null;
+	readonly recolor?: { readonly color?: PptColor; readonly keepBlack?: boolean } | null;
+};
+function readRecolor(shape: ArtNode, scheme: readonly string[]): PubRecolor | undefined {
+	const stored = getProp(shape, PICTURE.recolor);
+	if (stored === undefined || stored === OWN_COLORS) return undefined;
+	const color = shapeColor(stored, '000000', scheme);
+	return color && Object.freeze({ color: Object.freeze(color), keepBlack: flagOf(shape, PICTURE.flags, KEEP_BLACK) });
+}
+function setRecolor(shape: ArtNode, change: NonNullable<PubPictureFormatChange['recolor']> | null): void {
+	if (change === null) return setTertiary(shape, new Map([[PICTURE.recolor, undefined], [PICTURE.base, undefined], [PICTURE.change, undefined], [PICTURE.flags, withFlags(shape, 'third', PICTURE.flags, KEEP_BLACK, 0)]]));
+	if (typeof change !== 'object') refusePub('A recolouring must be an object or null');
+	const { color, keepBlack } = change;
+	if (color === undefined && getProp(shape, PICTURE.recolor) === undefined) refusePub('Recolouring needs a colour');
+	if (keepBlack !== undefined && typeof keepBlack !== 'boolean') refusePub('keepBlack must be true or false');
+	const props = new Map<number, number | undefined>();
+	if (color !== undefined) props.set(PICTURE.recolor, colorRef(color)).set(PICTURE.base, undefined).set(PICTURE.change, undefined);
+	props.set(PICTURE.flags, withFlags(shape, 'third', PICTURE.flags, KEEP_BLACK, (keepBlack ?? flagOf(shape, PICTURE.flags, KEEP_BLACK)) ? KEEP_BLACK : 0));
+	setTertiary(shape, props);
+}
 const share = (value: number): number => Math.min(1, Math.max(0, Math.round(value * 10000) / 10000));
-export function readPictureFormat(shape: ArtNode): PubPictureFormat {
+export function readPictureFormat(shape: ArtNode, scheme: readonly string[]): PubPictureFormat {
 	const contrast = (getProp(shape, PICTURE.contrast) ?? 65536) / 65536;
 	const brightness = ((getProp(shape, PICTURE.brightness) ?? 0) | 0) / 65536;
-	const flags = getProp(shape, PICTURE.flags) ?? 0;
-	const on = flags & (flags >>> 16) & MODE_BITS;
 	const transparent = getProp(shape, PICTURE.transparent);
 	const color = transparent === undefined || transparent === OWN_COLORS ? undefined : shapeColor(transparent, '000000', undefined);
+	const recolor = readRecolor(shape, scheme);
 	return Object.freeze({
 		brightness: share(brightness + 0.5),
 		contrast: share(contrast <= 1 ? contrast / 2 : 1 - 1 / (2 * contrast)),
-		colorMode: on & 2 ? 'blackAndWhite' : on & 4 ? 'grayscale' : 'automatic',
+		colorMode: flagOf(shape, PICTURE.flags, 2) ? 'blackAndWhite' : flagOf(shape, PICTURE.flags, 4) ? 'grayscale' : 'automatic',
 		...(color ? { transparentColor: Object.freeze(color) } : {}),
+		...(recolor ? { recolor } : {}),
 	});
 }
 export function setPictureFormat(shape: ArtNode, change: PubPictureFormatChange): void {
 	if (typeof change !== 'object' || change === null) refusePub('A picture format change must be an object');
-	const { brightness, contrast, colorMode, transparentColor } = change;
+	const { brightness, contrast, colorMode, transparentColor, recolor } = change;
 	const props = new Map<number, number | undefined>();
 	if (brightness !== undefined) {
 		if (!isNumber(brightness, 0, 1)) refusePub('Brightness must be 0 to 1');
@@ -225,13 +176,14 @@ export function setPictureFormat(shape: ArtNode, change: PubPictureFormatChange)
 	if (colorMode !== undefined) {
 		if (!Object.hasOwn(MODES, colorMode)) refusePub('Unknown colour mode');
 		const bits = MODES[colorMode];
-		props.set(PICTURE.flags, (((getProp(shape, PICTURE.flags) ?? 0) & ~MODE_BITS) | (MODE_BITS << 16) | bits) >>> 0);
+		setPrimary(shape, new Map([[PICTURE.flags, withFlags(shape, 'first', PICTURE.flags, MODE_BITS, bits)]]));
 	}
 	if (transparentColor !== undefined) {
 		if (transparentColor !== null && transparentColor.scheme !== undefined) refusePub('A transparent colour is part of the picture and cannot be a scheme colour');
 		props.set(PICTURE.transparent, transparentColor === null ? undefined : colorRef(transparentColor));
 	}
 	setProps(shape, props);
+	if (recolor !== undefined) setRecolor(shape, recolor);
 }
 
 const DISTANCE = { left: 900, top: 901, right: 902, bottom: 903 } as const;

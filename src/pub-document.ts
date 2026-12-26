@@ -24,7 +24,10 @@ export { PubText, type PubLink, type PubParagraph, type PubTextField, type PubTe
 export type { PubLinkTarget } from './pub/edit-text.js';
 export type { PubDatePattern, PubNewField, PubPageNumberOf } from './pub/edit-fields.js';
 export { PubTextStyle } from './pub/style-model.js';
-export type { PubBorderArt, PubBorderArtChange, PubPictureFormat, PubPictureFormatChange, PubShadow, PubShadowChange, PubWrapDistances } from './pub/shape-effects.js';
+export type { PubBorderArt, PubBorderArtChange, PubPictureFormat, PubPictureFormatChange, PubRecolor, PubWrapDistances } from './pub/shape-effects.js';
+export type { PubShadow, PubShadowChange } from './pub/shape-shadow.js';
+export type { PubGlow, PubGlowChange, PubReflection, PubReflectionChange } from './pub/shape-glow.js';
+export type { Pub3d, Pub3dChange, Pub3dDirection, Pub3dLight, Pub3dMaterial, PubBevel, PubBevelType } from './pub/shape-3d.js';
 export type { NewOleObject, PubEmbeddedObject, PubObjectFile } from './pub/ole-objects.js';
 export type { PubFormControl, PubFormControlChange, PubFormControlItem, PubFormControlType } from './pub/form-controls.js';
 export type { PubStyleChange } from './pub/edit-styles.js';
