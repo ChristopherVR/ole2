@@ -150,8 +150,23 @@ describe('VSD masters', () => {
 			expect(saved.shapes).toHaveLength(before - 2);
 			expect(saved.shapes.some(({ text }) => text === 'Own\n')).toBe(false);
 			expect(saved.shape(reader.id).cell('Width')).toMatchObject({ formula: '2 in', value: 2 });
-			const roots = saved.shapes.filter(({ parentId, id }) => !parentId && id !== reader.id);
+			const roots = saved.shapes.filter(({ parentId, name }) => !parentId && !['Reader', 'Before', 'After'].includes(name ?? ''));
 			expect(roots.map((shape) => shape.cell('Width').value)).toEqual([5, 3]);
+		});
+
+		it('puts a field into a text with fields that comes from the master, as Visio does', () => {
+			const doc = open();
+			const page = doc.pages[0]!;
+			const [mine, visio] = ['Before', 'After'].map((name) => page.shapes.find((shape) => shape.name === name)!);
+			mine!.insertField(0, 'PinY', 2);
+			expect(mine!.text).toBe(visio!.text);
+			expect(mine!.fields).toEqual(visio!.fields);
+			const fresh = doc.addPage({ name: 'Fresh' }).addMasterInstance(named(doc, 'Fielded'), { x: 6, y: 1 });
+			fresh.insertField(0, 'PinY', 2);
+			expect(fresh.fields.map(({ position, formula, format }) => [position, formula, format]))
+				.toEqual(visio!.fields.map(({ position, formula, format }) => [position, formula, format]));
+			// The master keeps its own.
+			expect(doc.master(named(doc, 'Fielded')).shapes[0]!.fields).toHaveLength(2);
 		});
 
 		it('puts instances on the layers of their master, by name', () => {
