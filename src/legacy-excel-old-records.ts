@@ -56,7 +56,7 @@ export function oldBiffHeader(bytes: Uint8Array): { version: OldVersion; kind: n
 	const version = BOFS[op] ?? (op === 0x0809 ? VERSIONS[u16(bytes, 4) >>> 8] : undefined);
 	if (!version || length < 4 || length > 16 || bytes.length < 4 + length) return undefined;
 	const kind = u16(bytes, 6);
-	const known = kind === OLD_KIND.workspace ? version > 2 : [0x10, 0x20, 0x40].includes(kind);
+	const known = [0x10, 0x20, 0x40, OLD_KIND.workspace].includes(kind);
 	return known ? { version, kind } : undefined;
 }
 
@@ -113,8 +113,8 @@ export function readOldFile(bytes: Uint8Array): OldFile {
 		} else part!.records.push((last = { op, data }));
 	} while (open.length);
 	if (!file.sheets.length) {
-		// Workspaces of Excel 3 only list the files that were open.
-		throw new XlsReadError('unsupported-version', 'The file is a workspace that only lists other files.');
+		// Such a workspace only lists the files that were open.
+		throw new XlsReadError('unsupported-version', 'The file is a workspace that only lists other files: readXlsWorkspace returns them.');
 	}
 	return file;
 }

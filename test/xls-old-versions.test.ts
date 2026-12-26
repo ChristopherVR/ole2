@@ -8,6 +8,7 @@ import { unwrapXlsBytes } from '../src/legacy-excel-cfb.js';
 import { UnsupportedOle2EditError } from '../src/ole2-document-base.js';
 import { parseDoc, parseOle2, parseXls } from '../src/ole2-document.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
+import { readXlsWorkspace } from '../src/legacy-excel-old-workspace.js';
 import { readXlsWorkbook, XlsReadError } from '../src/legacy-excel-workbook.js';
 import { ascii, bof, chart, drawing, EOF, oldSheet, oldWorkbook, oldWorkbookOfAll, rec, records, RESULTS, text8, tokens, u16, type Version } from './helpers/old-xls.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
@@ -249,6 +250,23 @@ describe('macros of drawings', () => {
 		expect(macros(document)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
 		expect(parseXls(document.serialize()).workbook.sheets[0]!.controls[0]).toMatchObject({ kind: 'button', text: { text: 'Push' } });
 	});
+});
+
+it.each(VERSIONS)('lists the files of a workspace of Excel %i', (version) => {
+	const file = bytes([
+		...bof(version, 0x100), ...rec(0x38, u16(1, 0x40)), ...rec(0x38, u16(0, 0x10)), ...rec(0x38, u16(2, 0x20)),
+		...rec(0x17, text8('\x01A.XLS')), ...rec(0x17, text8('\x01B.XLM')), ...rec(0x17, text8('\x01\x01CDIR\x03\xc9.XLC')), ...EOF,
+	]);
+	expect(readXlsWorkspace(file)).toEqual({
+		biffVersion: version,
+		files: [{ path: 'A.XLS', kind: 'worksheet' }, { path: 'B.XLM', kind: 'macro' }, { path: 'C:\\DIR\\\xc9.XLC', kind: 'chart' }],
+	});
+	// It has no cells to upgrade, and Excel 16 opens the files it lists.
+	expect(code(() => parseXls(file))).toBe('unsupported-model');
+	expect(code(() => readXlsWorkbook(file))).toBe('unsupported-version');
+	for (let length = 0; length < file.length; length++) expect(readXlsWorkspace(file.subarray(0, length))).toBeUndefined();
+	expect(readXlsWorkspace(bytes(oldSheet(version)))).toBeUndefined();
+	expect(readXlsWorkspace(bytes(oldWorkbookOfAll()))).toBeUndefined();
 });
 
 it.each(VERSIONS)('keeps the consolidation settings of Excel %i', (version) => {

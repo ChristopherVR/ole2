@@ -119,6 +119,7 @@ export {
 } from './ole2-stream-resize.js';
 export * from './legacy-ppt-writer.js';
 export * from './legacy-excel-workbook.js';
+export { readXlsWorkspace, type XlsWorkspace, type XlsWorkspaceFile } from './legacy-excel-old-workspace.js';
 export * from './legacy-ppt-text.js';
 export * from './legacy-ppt-text-salvage.js';
 export * from './legacy-excel-biff8-edit.js';
