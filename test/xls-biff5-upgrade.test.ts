@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { unwrapXlsBytes } from '../src/legacy-excel-cfb.js';
 import { biff5Decoder, upgradeBiff5Records } from '../src/legacy-excel-biff5-records.js';
+import { convertSettings } from '../src/legacy-excel-biff5-settings.js';
 import { parseXls } from '../src/ole2-document.js';
 import { readOlePropertySetStream } from '../src/index.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
@@ -117,6 +118,20 @@ describe('upgrading Excel 5.0/95 workbooks', () => {
 		expect(document.serialize()).toEqual(bytes);
 		expect(document.dirty).toBe(false);
 		expect(document.workbook.biffVersion).toBe(5);
+	});
+
+	it('writes no value that Excel refuses a file for', () => {
+		const record = (opcode: number, ...data: number[]) => ({ opcode, offset: -1, data: Uint8Array.from(data), continues: [] });
+		// The reserved byte of a shared formula, `=RC` for A1:A2.
+		const all = [record(0x0809, 0, 5, 5, 0, 0, 0, 0, 0), record(0x04bc, 0, 0, 1, 0, 0, 0, 3, 2, 4, 0, 0x4c, 0, 0xc0, 0), record(0x0014, 2, 0x26, 0x41), record(0x0015), record(0x000a)];
+		const next = upgradeBiff5Records(all);
+		expect([...next.find(({ opcode }) => opcode === 0x04bc)!.data.subarray(0, 10)]).toEqual([0, 0, 1, 0, 0, 0, 0, 2, 5, 0]);
+		// Headers of charts are converted like those of sheets.
+		expect([...next.find(({ opcode }) => opcode === 0x0014)!.data]).toEqual([2, 0, 1, 0x26, 0, 0x41, 0]);
+		expect(next.find(({ opcode }) => opcode === 0x0015)!.data).toHaveLength(0);
+		// Any number but 0 is protection.
+		expect([...convertSettings(0x0012, Uint8Array.of(0xff, 0xff), new TextDecoder())!]).toEqual([1, 0]);
+		expect([...convertSettings(0x0012, Uint8Array.of(0, 0), new TextDecoder())!]).toEqual([0, 0]);
 	});
 
 	it('converts texts and links outside formulas', () => {
