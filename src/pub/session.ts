@@ -260,3 +260,5 @@ export class PubSession {
 }
 export const pageName = (fields: readonly PubField[]): string | undefined => textOf(fields, PAGE.description) || undefined;
 export const ignoresMaster = (fields: readonly PubField[]): boolean => isTrue(fields, PAGE.ignoreMaster);
+/** The colour scheme with black for colours that are missing. */
+export const schemeOf = (session: PubSession): string[] => session.scheme.map((color) => color ?? '000000');

@@ -17,7 +17,7 @@ import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordFie
 import { setFill } from './fill.js';
 import { frameOf, pageTurn, setFrame, setRotation, setTurn, shapeType, shownAngle, type Rect } from './geometry.js';
 import { refusePub } from './refusal.js';
-import { ignoresMaster, isGroup, PAGE, pageName, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
+import { ignoresMaster, isGroup, PAGE, pageName, schemeOf, type PageRecord, type PubPageKind, type PubSession, type ShapeRecord } from './session.js';
 import { SHAPE } from './shape-fields.js';
 import { addLine, addPicture, addPresetShape, addTable, addTextBox, deleteShape, group, isMergeArea, replacePicture, restack, setFields, ungroup, type Point } from './edit-shapes.js';
 import { addFreeform, addWordArt, pathOf, setPath } from './drawn-shapes.js';
@@ -652,7 +652,6 @@ function boundsOf(session: PubSession, found: ShapeRecord): Rect {
 	if (!rect) refusePub('The shape has no position');
 	return rect;
 }
-const schemeOf = (session: PubSession): string[] => session.scheme.map((color) => color ?? '000000');
 function fileNameOf(value: string | undefined): string {
 	const name = value ?? 'picture';
 	if (typeof name !== 'string' || !name || name.length > 260 || /\p{Cc}/u.test(name)) refusePub('Invalid picture file name');

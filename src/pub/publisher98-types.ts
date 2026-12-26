@@ -27,7 +27,15 @@ export interface Pub98Arrow {
 	readonly width?: 'small' | 'medium' | 'large';
 	readonly length?: 'small' | 'medium' | 'large';
 }
-export interface Pub98Shape {
+export interface Pub98Fill {
+	/** Colour of a solid fill; `null` without a fill, undefined for a pattern. */
+	readonly fillColor?: Pub98Color | null;
+	/** Colours of a pattern or gradient, and the number Publisher has for it: from 128 on it is a gradient. */
+	readonly patternColor?: Pub98Color;
+	readonly patternBackColor?: Pub98Color;
+	readonly pattern?: number;
+}
+export interface Pub98Shape extends Pub98Fill {
 	readonly id: number;
 	readonly type: Pub98ShapeType;
 	/** Name of the drawn form, for `shape`; undefined for a form that only the old formats have. */
@@ -46,12 +54,6 @@ export interface Pub98Shape {
 	/** Story shown by a text box or table, and the place in the chain of linked frames. */
 	readonly storyId?: number;
 	readonly chainIndex?: number;
-	/** Colour of a solid fill; `null` without a fill, undefined for a pattern. */
-	readonly fillColor?: Pub98Color | null;
-	/** Colours of a pattern or gradient, and the number Publisher has for it: from 128 on it is a gradient. */
-	readonly patternColor?: Pub98Color;
-	readonly patternBackColor?: Pub98Color;
-	readonly pattern?: number;
 	/** `null` without a line, undefined when the sides differ. */
 	readonly line?: Pub98Line | null;
 	/** The sides as they are stored, when they differ. */
@@ -97,7 +99,7 @@ export interface Pub98Table {
 	readonly rowHeights: readonly number[];
 	readonly cells: readonly Pub98Cell[];
 }
-export interface Pub98Cell {
+export interface Pub98Cell extends Pub98Fill {
 	readonly row: number;
 	readonly column: number;
 	readonly rowSpan: number;
@@ -106,8 +108,6 @@ export interface Pub98Cell {
 	/** Place of the text in the story of the table. */
 	readonly start: number;
 	readonly end: number;
-	/** `null` without a fill, undefined for a pattern. */
-	readonly fillColor?: Pub98Color | null;
 	readonly margins: PubMargins;
 	readonly verticalAlignment: PubVerticalAlignment;
 	/** Lines on the left and top; the right and bottom ones belong to the next cell or end the table. */

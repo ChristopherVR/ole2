@@ -13,7 +13,7 @@ import { guidesFrom, type PubLayoutGuides } from './layout-guides.js';
 import { readReference } from './object-reference.js';
 import { holdsDrawing } from './publisher98-drawing.js';
 import { placesOf, PRESETS, proportionsOf, strandsOf, UPWARD } from './publisher98-forms.js';
-import type { Pub98Arrow, Pub98Cell, Pub98Color, Pub98Line, Pub98Shape, Pub98ShapeType, Pub98Table } from './publisher98-types.js';
+import type { Pub98Arrow, Pub98Cell, Pub98Color, Pub98Fill, Pub98Line, Pub98Shape, Pub98ShapeType, Pub98Table } from './publisher98-types.js';
 import type { PubQuill } from './quill.js';
 import { readCellEnds } from './tokens.js';
 
@@ -370,7 +370,7 @@ export class Reader {
 			flipHorizontal: (flips & FLIP.horizontal) !== 0,
 			flipVertical: (flips & FLIP.vertical) !== 0,
 			...(story ? { storyId: story, ...(chain ? { chainIndex: chain } : type === 'textBox' ? { chainIndex: 0 } : {}) } : {}),
-			...(plain && type !== 'line' ? this.#fill(item) : {}),
+			...(plain && type !== 'line' ? this.#fill(item, 0x20 + this.#shift) : {}),
 			...(plain ? (this.#borderArt(item, type).borderArt ? { line: null } : this.#line(item, type)) : {}),
 			...(type === 'line' ? this.#ends(item, flips !== 0) : {}),
 			...(type === 'textBox' ? this.#box(item) : {}),
@@ -499,14 +499,14 @@ export class Reader {
 			...(framed && item.view.getUint16(BORDER_ART, true) !== NO_ART && !this.#borderArt(item, type).borderArt ? ['border art'] : []),
 		];
 	}
-	#fill(item: Item): Pick<Pub98Shape, 'fillColor' | 'patternColor' | 'patternBackColor' | 'pattern'> {
-		const pattern = item.data[0x28 + this.#shift];
+	#fill({ data, view }: Item, at: number): Pub98Fill {
+		const pattern = data[at + 8]!;
 		if (pattern === 0) return { fillColor: null };
-		const [first, second] = [0x20, 0x24].map((at) => item.view.getUint32(at + this.#shift, true)) as [number, number];
-		const color = colorFrom(blend(pattern!, first, second, this.#palette), this.#palette);
+		const [first, second] = [view.getUint32(at, true), view.getUint32(at + 4, true)];
+		const color = colorFrom(blend(pattern, first, second, this.#palette), this.#palette);
 		if (pattern === 2) return color ? { fillColor: color } : {};
 		const back = colorOf(second, this.#palette);
-		return { ...(pattern === undefined ? {} : { pattern }), ...(color ? { patternColor: color } : {}), ...(back ? { patternBackColor: back } : {}) };
+		return { pattern, ...(color ? { patternColor: color } : {}), ...(back ? { patternBackColor: back } : {}) };
 	}
 	#lineOf({ width, color }: { width: number; color: number }): Pub98Line | null {
 		const found = colorOf(color, this.#palette);
@@ -524,11 +524,9 @@ export class Reader {
 		}
 		return { line: this.#lineOf(first) };
 	}
-	#cellLook(looks: Item | undefined, at: number | undefined): Pick<Pub98Cell, 'fillColor' | 'margins' | 'verticalAlignment' | 'borders'> {
+	#cellLook(looks: Item | undefined, at: number | undefined): Pub98Fill & Pick<Pub98Cell, 'margins' | 'verticalAlignment' | 'borders'> {
 		if (!looks || at === undefined) throw new PubFormatError('Publisher table formatting is missing');
 		const { data, view } = looks;
-		const color = colorOf(view.getUint32(at + LOOK.color, true), this.#palette);
-		const pattern = data[at + LOOK.pattern];
 		const [left, top, right, bottom] = [0, 2, 4, 6].map((i) => view.getUint16(at + LOOK.margins + i, true) / TWIPS);
 		const border = (side: 'left' | 'top' | 'right' | 'bottom'): { [K in typeof side]?: Pub98Line } => {
 			const line = this.#lineOf({ width: data[at + LOOK[side]]!, color: view.getUint32(at + LOOK[side] + 1, true) });
@@ -536,7 +534,7 @@ export class Reader {
 		};
 		return {
 			// Publisher writes cells without a fill as white ones, and reads them back as such.
-			...(pattern === 0 || view.getUint32(at + LOOK.color, true) === WHITE ? { fillColor: null } : pattern === 2 && color ? { fillColor: color } : {}),
+			...(data[at + LOOK.pattern] === 2 && view.getUint32(at + LOOK.color, true) === WHITE ? { fillColor: null } : this.#fill(looks, at + LOOK.color)),
 			margins: Object.freeze({ left: left!, top: top!, right: right!, bottom: bottom! }),
 			verticalAlignment: VERTICAL[(view.getUint16(at, true) >> 12) & 3] ?? 'top',
 			borders: Object.freeze({ ...border('left'), ...border('top'), ...border('right'), ...border('bottom') }),
