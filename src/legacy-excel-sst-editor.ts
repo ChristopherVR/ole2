@@ -14,6 +14,7 @@ import {
 	rec,
 	recordSpan,
 	refuse,
+	refuseUnknownRecords,
 	viewOf,
 	type XlsRec,
 	type XlsStreamModel,
@@ -100,6 +101,7 @@ export class XlsSstEditor {
 			used.add(index);
 		}
 		if (used.size === this.#count) return;
+		refuseUnknownRecords(this.stream);
 		const { entries } = readPreservedXlsSst(this.#bytes());
 		const { globals } = this.stream;
 		const [head, ...rest] = this.#records.splice(0);

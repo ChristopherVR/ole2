@@ -29,12 +29,13 @@ import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { headerAt, ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
 import { QueryEditor, type XlsQueryRows, type XlsQueryTableInput } from './legacy-excel-query-edit.js';
+import { fitRows, storeFittedRows, type XlsFittedRow, type XlsRowFitOptions } from './legacy-excel-row-fit.js';
 import { showPhonetic, type XlsPhonetic, type XlsPhoneticInput, type XlsPhoneticRun } from './legacy-excel-phonetic.js';
 import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 import { upgradeOldWorkbook } from './legacy-excel-old-upgrade.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
-import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
+import { dropExternalValues, setExternalCells, setExternalName } from './legacy-excel-external-books.js';
 import { storeStreams, storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
@@ -53,6 +54,8 @@ export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsListColumnInput, XlsListInput, XlsNewListInput } from './legacy-excel-list-edit.js';
+export type { XlsFittedRow, XlsRowFitOptions } from './legacy-excel-row-fit.js';
+export type { XlsFontHeights } from './legacy-excel-font-heights.js';
 export type { XlsPhoneticInput } from './legacy-excel-phonetic.js';
 export type { XlsQueryRows, XlsQueryTableInput } from './legacy-excel-query-edit.js';
 export type { XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
@@ -235,6 +238,10 @@ export class XlsSheetNode {
  unmergeCells(row: number, col: number): void { this.document.unmergeCells(this.index, row, col); }
  /** Changes a row's height, visibility, outline level or default format. */
  setRow(row: number, patch: XlsRowPatch): void { this.document.setRow(this.index, row, patch); }
+ /** Works out the heights of the rows without one of their own, as Excel does when it opens the file. */
+ measureRows(options: XlsRowFitOptions = {}): XlsFittedRow[] { return this.document.measureRows(this.index, options); }
+ /** Stores these heights, so that `rows` has them before Excel has opened the file. Excel still fits the rows itself. */
+ fitRows(options: XlsRowFitOptions = {}): XlsFittedRow[] { return this.document.fitRows(this.index, options); }
  /** Changes the width, visibility, outline level or default format of a span of columns. */
  setColumns(firstCol: number, lastCol: number, patch: XlsColumnPatch): void { this.document.setColumns(this.index, firstCol, lastCol, patch); }
  /** Links a range to a URL, file or workbook location, replacing a link on exactly this range. Cell text and style stay as they are. */
@@ -318,6 +325,8 @@ export class XlsSheetNode {
 }
 
 /** Parts that one change of a drawing can touch: a member moves its group, a shape its connectors. */
+/** Streams of a shared workbook: who has it open, and its change history. */
+const HISTORY: ReadonlySet<string> = new Set(['User Names', 'Revision Log']);
 const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'controls' | 'oleObjects' | 'unsupported')[] = ['pictures', 'charts', 'shapes', 'controls', 'oleObjects', 'unsupported'];
 
 const XLS_CAPABILITIES = Object.freeze({
@@ -326,6 +335,16 @@ const XLS_CAPABILITIES = Object.freeze({
   limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms can be moved, copied and removed, not changed', 'Pivot tables with settings of Excel 2007 or later are rebuilt only without those settings']),
  });
 /** Excel document. BIFF8 files are editable, files of Excel 95 and earlier only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
+export interface XlsCompactOptions {
+ /** Also remove the change history of a shared workbook. The workbook is then no longer shared. */
+ changeHistory?: boolean;
+ /**
+  * Also remove the values kept for links to other workbooks. Formulas keep their results until
+  * they are calculated, and Excel does not store such values again (its option "Save external link values").
+  */
+ externalValues?: boolean;
+}
+
 export class XlsDocument extends Ole2DocumentBase {
  get kind(): 'xls' { return 'xls'; }
  get capabilities() { return XLS_CAPABILITIES; }
@@ -491,15 +510,18 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /**
   * Rewrites the file with only what it still uses. Edits leave released sectors and unused
-  * shared strings behind, which can hold replaced and deleted text and pictures.
+  * shared strings behind, which can hold replaced and deleted text and pictures. The options
+  * also remove what a workbook keeps on purpose.
   */
- compact(): void {
+ compact(options: XlsCompactOptions = {}): void {
+  const { changeHistory, externalValues } = options;
   if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
   const rebuild = (bytes: Uint8Array): Uint8Array => {
-   try { return compactCompoundFile(bytes); }
+   try { return compactCompoundFile(bytes, undefined, changeHistory ? name => HISTORY.has(name) : undefined); }
    catch (error) { throw error instanceof Ole2CompactError ? new XlsRefusal(error.message) : error; }
   };
-  if (this.#model.biffVersion === 8) return this.#edit({}, false, editor => editor.sst.compact(), undefined, rebuild);
+  if (this.#model.biffVersion === 8) return this.#edit({ externalCells: externalValues === true }, false, editor => { editor.sst.compact(); if (externalValues) dropExternalValues(editor.stream.globals); }, next => !externalValues || (next.externalBooks ?? []).every(({ sheets }) => sheets.every(({ cells }) => !cells)), rebuild);
+  if (externalValues) throw new UnsupportedOle2EditError(`biff${this.#model.biffVersion}-read-only`);
   if (this.hasNoContainer) return;
   // No edit changes a stream of Excel 95 or earlier, so only the container can hold old bytes.
   try { this.commitBytes(rebuild(this.getBytes())); }
@@ -662,6 +684,18 @@ export class XlsDocument extends Ole2DocumentBase {
  /** @internal */
  setRow(sheetIndex: number, row: number, patch: XlsRowPatch): void {
   this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['rows'] } }, false, editor => setRow(editor, sheetIndex, row, copy)); });
+ }
+ /** @internal */
+ measureRows(sheetIndex: number, options: XlsRowFitOptions): XlsFittedRow[] {
+  const sheet = this.#model.sheets[sheetIndex];
+  if (sheet?.kind !== 'worksheet') throw new UnsupportedOle2EditError('sheet-not-supported');
+  return fitRows(this.#model, sheet, options);
+ }
+ /** @internal */
+ fitRows(sheetIndex: number, options: XlsRowFitOptions): XlsFittedRow[] {
+  const rows = this.measureRows(sheetIndex, options);
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: ['rows'] } }, false, editor => storeFittedRows(editor, sheetIndex, rows)));
+  return rows;
  }
  /** @internal */
  setColumns(sheetIndex: number, firstCol: number, lastCol: number, patch: XlsColumnPatch): void {

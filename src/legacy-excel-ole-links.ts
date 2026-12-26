@@ -44,6 +44,8 @@ export interface OleLink {
 	/** Class of the linked file. */
 	progId: string;
 	path: string;
+	/** Part of the file, as `Sheet1!R1C1:R2C2` or the name of a bookmark. */
+	part?: string;
 	/** Whether Excel updates the picture by itself. */
 	autoUpdate: boolean;
 	/** Number of the storage with the link. */
@@ -89,7 +91,7 @@ export class OleLinkTable {
 				const view = viewOf(data);
 				const flags = view.getUint16(0, true);
 				if (flags & OLE_LINK)
-					this.#links.set(`${book},${index}`, { ...source, autoUpdate: (flags & AUTOMATIC) !== 0, storage: view.getUint32(2, true), book, at });
+					this.#links.set(`${book},${index}`, { ...source, ...partOf(data), autoUpdate: (flags & AUTOMATIC) !== 0, storage: view.getUint32(2, true), book, at });
 			}
 		});
 	}
@@ -98,6 +100,18 @@ export class OleLinkTable {
 		const source = reference(data);
 		return source && this.#links.get(`${this.#books[source.ixti]},${source.index}`);
 	}
+}
+
+/** The item behind a link; its name starts with the mark that sets it off from the file. */
+function partOf(data: Uint8Array): { part?: string } {
+	const name = data.length > 7 ? new ByteReader(data, 6).shortXlString() : WHOLE;
+	return name === WHOLE ? {} : { part: name.replace(/^!/, '') };
+}
+function itemRecord(flags: number, storage: number, part: string | undefined): XlsRec {
+	const name = part === undefined ? WHOLE : `!${part}`;
+	if (name.length > 255 || part === '' || /[\u0000-\u001f]/.test(name)) refuse('invalid-link-part');
+	const wide = needsWide(name);
+	return rec(EXTERNNAME, new ByteWriter().u16(flags).u32(storage).u8(name.length).u8(wide ? 1 : 0).chars(name, wide).done());
 }
 
 export function checkLinkPath(path: string): string {
@@ -128,24 +142,25 @@ function bookRecords(path: string): XlsRec[] {
 	return splitRecord(SUPBOOK, new ByteWriter().u16(0).u16(text.length).u8(wide ? 1 : 0).chars(text, wide).done());
 }
 const classOf = (path: string): readonly [string, string] => CLASSES[/\.(\w+)$/.exec(path)?.[1]?.toLowerCase() ?? ''] ?? PACKAGE;
-const linkFile = (path: string, automatic: boolean): Uint8Array =>
-	new Uint8Array(buildOle2(new Map([[STREAM, writeLinkPath(path, { clsid: guid(classOf(path)[1]), automatic })]]), LINK_CLASS));
+const linkFile = (path: string, automatic: boolean, item: string | undefined): Uint8Array =>
+	new Uint8Array(buildOle2(new Map([[STREAM, writeLinkPath(path, { clsid: guid(classOf(path)[1]), automatic, item })]]), LINK_CLASS));
 
 export interface LinkOptions {
 	path: string;
+	part?: string;
 	autoUpdate: boolean;
 	icon: boolean;
 }
 
 /** Add a link to a file; returns the formula that refers to it. */
-export function addOleLink(editor: XlsWorkbookEditor, { path, autoUpdate, icon }: LinkOptions): Uint8Array {
+export function addOleLink(editor: XlsWorkbookEditor, { path, part, autoUpdate, icon }: LinkOptions): Uint8Array {
 	checkFlag(autoUpdate);
 	const file = checkLinkPath(path);
 	const { references, storages } = editor;
 	const number = storages.newNumber(storageName);
-	storages.write(storageName(number), linkFile(file, autoUpdate));
+	storages.write(storageName(number), linkFile(file, autoUpdate, part));
 	const flags = (autoUpdate ? AUTOMATIC : 0) | PICTURE | OLE_LINK | NO_FORMAT | (icon ? ICON : 0);
-	const item = rec(EXTERNNAME, new ByteWriter().u16(flags).u32(number).u8(WHOLE.length).u8(0).chars(WHOLE, false).done());
+	const item = itemRecord(flags, number, part);
 	const book = references.addBook([...bookRecords(file), item]);
 	return new ByteWriter().u8(NAME_X).u16(references.workbookXti(book)).u32(1).done();
 }
@@ -175,27 +190,26 @@ function withUpdating(file: Uint8Array, automatic: boolean): Uint8Array {
 }
 
 /** Change the file or the updating of a link; false when others use it, so that the object needs one of its own. */
-export function changeOleLink(editor: XlsWorkbookEditor, link: OleLink, change: { path?: string; autoUpdate?: boolean }): boolean {
+export function changeOleLink(editor: XlsWorkbookEditor, link: OleLink, change: { path?: string; part?: string | null; autoUpdate?: boolean }): boolean {
 	const autoUpdate = change.autoUpdate ?? link.autoUpdate;
 	checkFlag(autoUpdate);
 	const path = checkLinkPath(change.path ?? link.path);
-	const moved = change.path !== undefined && path !== link.path;
+	const part = change.part === undefined ? link.part : (change.part ?? undefined);
+	const elsewhere = path !== link.path;
+	const moved = elsewhere || part !== link.part;
 	const { globals } = editor.stream;
 	const item = globals[link.at]!;
 	// The item is text of its class: a range of a workbook, a bookmark of a document.
-	if (moved && !(item.data[6] === 1 && item.data[8] === WHOLE.charCodeAt(0))) refuse('object-is-linked-to-a-part-of-a-file');
+	if (elsewhere && link.part !== undefined && change.part === undefined) refuse('object-is-linked-to-a-part-of-a-file');
 	if (uses(editor, link.book) > 1) return false;
-	const name = storageName(link.storage);
-	const old = editor.storages.read(name);
+	const old = link.storage ? editor.storages.read(storageName(link.storage)) : undefined;
+	const flags = (viewOf(item.data).getUint16(0, true) & ~AUTOMATIC) | (autoUpdate ? AUTOMATIC : 0);
+	const number = link.storage || editor.storages.newNumber(storageName);
 	// The class follows the kind of file, so a moved link is written anew.
-	const file = !old || moved ? linkFile(path, autoUpdate) : withUpdating(old, autoUpdate);
-	const data = new Uint8Array(item.data);
-	const view = viewOf(data);
-	view.setUint16(0, (view.getUint16(0, true) & ~AUTOMATIC) | (autoUpdate ? AUTOMATIC : 0), true);
-	globals[link.at] = rec(EXTERNNAME, data);
+	editor.storages.write(storageName(number), !old || moved ? linkFile(path, autoUpdate, part) : withUpdating(old, autoUpdate));
+	globals[link.at] = itemRecord(flags, number, part);
 	const at = bookPosition(globals, link.book);
-	if (moved) globals.splice(at, recordSpan(globals, at), ...bookRecords(path));
-	editor.storages.write(name, file);
+	if (elsewhere) globals.splice(at, recordSpan(globals, at), ...bookRecords(path));
 	return true;
 }
 function bookPosition(globals: readonly XlsRec[], book: number): number {

@@ -34,7 +34,7 @@ export type XlsNewControlInput = XlsControlInput & XlsNewObjectInput;
 export type XlsNewChartControlInput = XlsControlInput & XlsChartPlacementInput & { left: number; top: number };
 export type XlsNewOleObjectInput = XlsOleObjectInput & XlsNewObjectInput;
 /** Another file, name, link or preview picture for an object. */
-export type XlsOleObjectPatch = Partial<Pick<XlsOleObjectInput, 'data' | 'fileName' | 'preview' | 'path' | 'autoUpdate' | 'range'>>;
+export type XlsOleObjectPatch = Partial<Pick<XlsOleObjectInput, 'data' | 'fileName' | 'preview' | 'path' | 'part' | 'autoUpdate' | 'range'>>;
 export type XlsNewActiveXInput = XlsActiveXInput & XlsNewObjectInput;
 /** The file inside an embedded object: `zip` is an OOXML file, `compound` a binary Office file or another application's storage. */
 export type XlsOleObjectFile = PptObjectFile;

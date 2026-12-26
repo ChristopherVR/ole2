@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, listCompoundFile, parseXls, type XlsActiveXType, type XlsDocument } from '../src/index.js';
+import { createXls, listCompoundFile, parseXls, readCompoundFileStream, type XlsActiveXType, type XlsDocument } from '../src/index.js';
 import { bmpImage } from './helpers/images.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
@@ -150,6 +150,29 @@ describe('Linked objects in XLS', () => {
 		// Now that each has a link of its own, a change needs no other one.
 		book.replace({ path: 'C:\\data\\Final.docx' });
 		expect(parts(document)).toHaveLength(4);
+		reopen(document);
+	});
+
+	it('links to a part of a file', () => {
+		const { document, sheet, book } = linked();
+		const stream = (name: string) => readCompoundFileStream(document.serialize(), [name, '\u0001Ole'])!;
+		const range = sheet.insertOleObject({ path: 'C:\\data\\Prices.xls', part: 'List!R1C1:R5C3', preview, row: 20, col: 1 });
+		expect(range.snapshot).toMatchObject({ kind: 'linked', path: 'C:\\data\\Prices.xls', part: 'List!R1C1:R5C3' });
+		// The moniker Windows makes of this file and item.
+		const moniker = '0903000000000000c000000000000046020000000303000000000000c00000000000004600001300000043' +
+			'3a5c646174615c5072696365732e786c7300ffffadde' + '00'.repeat(20) + '00000000' +
+			'0403000000000000c0000000000000460200000021000f0000004c697374215231433' + '13a5235433300';
+		expect(Buffer.from(stream('LNK00010003')).toString('hex').replace(/ffffadde(00){20}.*?0403/, `ffffadde${'00'.repeat(20)}000000000403`)).toContain(moniker);
+		// The name of the part belongs to the old file.
+		refuses(document, () => range.replace({ path: 'C:\\data\\Other.xls' }), 'object-is-linked-to-a-part-of-a-file');
+		refuses(document, () => range.replace({ part: '' }), 'invalid-link-part');
+		range.replace({ path: 'C:\\data\\Report.docx', part: 'Größe' });
+		expect(range.snapshot).toMatchObject({ progId: 'Word.Document.12', path: 'C:\\data\\Report.docx', part: 'Größe' });
+		range.replace({ part: null });
+		expect(range.snapshot.part).toBeUndefined();
+		book.replace({ part: 'List!R1C1' });
+		expect(book.snapshot).toMatchObject({ path: 'C:\\data\\Prices.xlsx', part: 'List!R1C1' });
+		expect(parts(document)).toHaveLength(3);
 		reopen(document);
 	});
 
