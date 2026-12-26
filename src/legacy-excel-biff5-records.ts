@@ -398,6 +398,10 @@ class Upgrade {
 					out.bytes(data.subarray(0, 2)),
 					this.#text(data.subarray(3, 3 + data[2]!)),
 				).done();
+			case 0x0014:
+			case 0x0015:
+				// Header and footer of a sheet or chart; without data there is none.
+				return data[0] ? long(out, this.#text(data.subarray(1, 1 + data[0]))).done() : new Uint8Array();
 			case 0x00e0:
 				return format(r);
 			case 0x0293:
@@ -458,8 +462,12 @@ class Upgrade {
 			}
 			case 0x0006:
 				return this.#withFormula(data, 20);
-			case 0x04bc:
-				return this.#withFormula(data, 8);
+			case 0x04bc: {
+				// Excel refuses a file in which the reserved byte is set, as it is here.
+				const shared = this.#withFormula(data, 8);
+				shared[6] = 0;
+				return shared;
+			}
 			case 0x0221:
 				return this.#withFormula(data, 12);
 			case 0x005d:

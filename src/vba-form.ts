@@ -6,6 +6,7 @@
  * @module vba-form
  */
 
+import { controlClass, needControlLibrary } from './vba-control-libraries.js';
 import type { FormPair, FormValues } from './vba-form-block.js';
 import {
 	changeSite, changeSurface, classOf, DEFAULT_SIZES, guardedForm, newState, pagesOf, parentEnabled, parentSize, readSite, readSurface, setParentEnabled,
@@ -14,6 +15,7 @@ import {
 import { changeFrame, countChange, FRAME_SETTINGS, frameEnabled, frameSettings, newFrame, readFrame, sizeFrame, writeFrame, type FormFrame } from './vba-form-frame.js';
 import { readTabState, setTabs, tabsOf, writeTabState } from './vba-form-tabs.js';
 import { FRAME_CLASS, MULTI_PAGE_CLASS, PAGE_CLASS, readFormTree, siteClass, siteId, SITE_DEFAULT, SITE_PROMOTES, TAB_STRIP_CLASS, writeFormTree, type FormParent, type FormSite } from './vba-form-tree.js';
+import { addRefEdit, libraryClass, moveClass } from './vba-form-library.js';
 import type { VbaForm, VbaFormChange, VbaFormControl, VbaFormControlChange, VbaFormFont, VbaNewForm, VbaNewFormControl } from './vba-form-types.js';
 import { checkPoints, invalid, toMetric, toPoints } from './vba-form-values.js';
 import { VbaError } from './vba-limits.js';
@@ -28,6 +30,8 @@ const MAX_CONTROLS = 4096;
 const MAX_NESTING = 20;
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
+/** Stands for a class of the table of the form until the control has its place there. */
+const REF_EDIT_CLASS = 0x7fff;
 const DRAW_BUFFER = 32000;
 const NO_CLASS_TABLE = 0x8004;
 /** Settings of the design view that the editor gives a MultiPage. */
@@ -36,7 +40,9 @@ const PAGES_DESIGN = Uint8Array.from([0x00, 0x02, 0x0c, 0x00, 0x19, 0x00, 0x00, 
 const PAGE_ROOM = { left: 53, top: 547, width: 106, height: 600 };
 const TAKES_COLORS: readonly string[] = ['label', 'checkBox', 'optionButton', 'tabStrip', 'frame', 'multiPage'];
 
-const newParent = (size: FormPair, values: Iterable<readonly [string, number]> = []): FormParent => ({
+const newParent = (size: FormPair, values: Iterable<readonly [string, number]> = [], owner?: FormParent): FormParent => ({
+	classes: owner?.classes ?? [],
+	...(owner ? { sharesClasses: true as const } : {}),
 	values: new Map<string, number | FormPair>([...values, ['size', size], ['logicalSize', [0, 0]], ['drawBuffer', DRAW_BUFFER]]) as FormValues,
 	sites: [],
 	extra: [],
@@ -144,7 +150,7 @@ export class VbaFormEditor {
 
 	#add(owner: FormParent, control: VbaNewFormControl): string {
 		const { type, name: given, controls, tabIndex, ...change } = control;
-		const cls = classOf(type);
+		const cls = type === 'refEdit' ? REF_EDIT_CLASS : classOf(type);
 		if ((cls === PAGE_CLASS) !== !!owner.pages) invalid(owner.pages ? 'A MultiPage holds pages only' : 'A page belongs to a MultiPage');
 		if ([...this.#all()].length >= MAX_CONTROLS || this.#depth(owner) >= MAX_NESTING) invalid('The form has too many controls');
 		const name = this.#checkName(given ?? this.#freeName(type));
@@ -157,10 +163,13 @@ export class VbaFormEditor {
 		const metric: FormPair = size ? [toMetric(size[0]), toMetric(size[1])] : [0, 0];
 		if (cls === PAGE_CLASS) this.#addPage(owner, site, name);
 		else if (cls === FRAME_CLASS) {
-			site.parent = newParent(metric, [['flags', NO_CLASS_TABLE], ['effect', 3]]);
+			site.parent = newParent(metric, [['flags', NO_CLASS_TABLE], ['effect', 3]], owner);
 			if (change.caption === undefined) site.parent.values.set('caption', name);
-		} else if (cls === MULTI_PAGE_CLASS) this.#addPages(site, metric);
-		else {
+		} else if (cls === MULTI_PAGE_CLASS) this.#addPages(owner, site, metric);
+		else if (type === 'refEdit') {
+			addRefEdit(owner, site);
+			site.state = newState('textBox', { dropButtonStyle: 3, dropButtonWhen: 2 });
+		} else {
 			site.state = newState(type as Parameters<typeof newState>[0]);
 			if (type === 'label') site.values.set('flags', SITE_DEFAULT & ~1);
 		}
@@ -197,8 +206,8 @@ export class VbaFormEditor {
 		if (TAKES_COLORS.includes(type)) changeSite(owner, site, { ...(textColor ? { textColor } : {}), ...(fillColor ? { fillColor } : {}) });
 	}
 
-	#addPages(site: FormSite, size: FormPair): void {
-		const parent = newParent(size, [['flags', NO_CLASS_TABLE | 0x4000]]);
+	#addPages(owner: FormParent, site: FormSite, size: FormPair): void {
+		const parent = newParent(size, [['flags', NO_CLASS_TABLE | 0x4000]], owner);
 		parent.design = PAGES_DESIGN;
 		site.parent = parent;
 		const id = this.#nextId(parent) + 1;
@@ -216,7 +225,7 @@ export class VbaFormEditor {
 
 	#addPage(owner: FormParent, site: FormSite, name: string): void {
 		const [width, height] = parentSize(owner);
-		site.parent = newParent([Math.max(0, width - PAGE_ROOM.width), Math.max(0, height - PAGE_ROOM.height)], [['flags', NO_CLASS_TABLE]]);
+		site.parent = newParent([Math.max(0, width - PAGE_ROOM.width), Math.max(0, height - PAGE_ROOM.height)], [['flags', NO_CLASS_TABLE]], owner);
 		site.values.set('position', [PAGE_ROOM.left, PAGE_ROOM.top]);
 		site.values.set('tabIndex', owner.pages!.ids.length + 1);
 		const strip = stripOf(owner)!;
@@ -309,12 +318,12 @@ export class VbaFormEditor {
 		const place = this.#find(name);
 		const target = parent === null ? this.#tree : (this.#find(parent).site.parent ?? invalid(`${parent} cannot hold controls`));
 		if (siteClass(place.site) === PAGE_CLASS || target.pages) invalid('A page stays in its MultiPage, which holds nothing else');
-		if (siteClass(place.site) >= 0x7fff && target !== place.owner) invalid(`${name} is not a control of Microsoft Forms, and stays where it is`);
 		if (place.site.parent && (target === place.site.parent || this.#depth(target, place.site.parent) >= 0)) invalid(`${name} cannot move into itself`);
 		if (target === place.owner) return;
 		this.#take(place);
 		const levels = (parent_?: FormParent): number => (parent_ ? 1 + Math.max(0, ...parent_.sites.map((site) => levels(site.parent))) : 0);
 		if (this.#depth(target) + levels(place.site.parent) >= MAX_NESTING) invalid('Frames are nested too deep');
+		if (siteClass(place.site) >= 0x8000) moveClass(place.owner, target, place.site);
 		place.site.values.set('tabIndex', target.sites.length);
 		target.sites.push(place.site);
 		this.#number(target);
@@ -338,6 +347,8 @@ function open(project: VbaProject, module: VbaModule): { editor: VbaFormEditor; 
 function save(project: VbaProject, module: VbaModule, tree: FormParent, frame: FormFrame): void {
 	countChange(frame);
 	tree.values.set('cookie', (((tree.values.get('cookie') as number | undefined) ?? 0) + 1) >>> 0);
+	const uses = (parent: FormParent): boolean => parent.sites.some((site) => (site.parent ? uses(site.parent) : siteClass(site) >= 0x8000 && libraryClass(parent, site) === 'RefEdit'));
+	if (uses(tree)) needControlLibrary(project, controlClass('RefEdit.Ctrl')!.library);
 	const { streamName } = module;
 	const root = project.preserved.find(({ path }) => path.length === 1 && same(path[0]!, streamName)) ?? { path: [streamName] };
 	const window = { path: [streamName, FRAME_STREAM], data: writeFrame(frame, project.info.codePage, module.name) };
@@ -359,23 +370,10 @@ export function editVbaForm(project: VbaProject, name: string, change: (form: Vb
 }
 
 const FORMS_PACKAGE = '{AC9F2F90-E877-11CE-9F68-00AA00574A4F}';
-const FORMS_LIBRARY = '{0D452EE1-E08F-101A-852E-02608C4D0BB4}';
-const FORMS_NAME = 'Microsoft Forms 2.0 Object Library';
 
 function needForms(project: VbaProject): void {
 	if (!project.packages.some((item) => same(item, FORMS_PACKAGE))) project.packages.push(FORMS_PACKAGE);
-	const libids = project.references.map((item) => (item.kind === 'control' ? `${item.libidOriginal ?? ''}${item.originalTypeLib}` : item.kind === 'project' ? '' : item.kind === 'original' ? item.libidOriginal : item.libid));
-	if (libids.some((item) => item.toUpperCase().includes(FORMS_LIBRARY))) return;
-	project.references.push({
-		kind: 'control',
-		name: 'MSForms',
-		libidOriginal: `*\\G${FORMS_LIBRARY}#2.0#0#C:\\Windows\\System32\\FM20.DLL#${FORMS_NAME}`,
-		libidTwiddled: '*\\G{00000000-0000-0000-0000-000000000000}#0.0#0##',
-		extendedName: 'MSForms',
-		libidExtended: `*\\G${randomVbaProjectId()}#2.0#0#MSForms.exd#${FORMS_NAME}`,
-		originalTypeLib: FORMS_LIBRARY,
-		cookie: 1,
-	});
+	needControlLibrary(project);
 }
 
 /** Add a form to a project, with the package and the reference that forms need. */

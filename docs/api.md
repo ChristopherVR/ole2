@@ -137,6 +137,7 @@ const bytes = writeVbaProject(project);
 - Reading is bounded by `VbaLimits` (`maxStreamBytes`, `maxTotalBytes`, `maxModules`, `maxReferences`, `maxRecordBytes`, `maxEntries`, `maxDepth`; for PROJECT stream lines `maxRecordBytes` counts decoded characters); malformed input, exceeded limits and invalid models throw `VbaError` with a `code`.
 - `project.protection` reports whether the project has a password, is locked for viewing or has protection bits set, from the documented CMG, DPB and GC encoding. `verifyVbaPassword(project, password)` compares a password with the stored hash, and `setVbaProtection(project, { password?, lockForViewing?, currentPassword? })` sets, changes or removes one; a project with a password needs it as `currentPassword`. Nothing finds out or gets around a password that you do not know.
 - `readVbaForm(project, name)`, `editVbaForm(project, name, change)` and `createVbaForm(project, form)` read, change and add UserForms with all controls of Microsoft Forms, as `VbaDocument.form`, `editForm` and `addForm` do. `VbaFormEditor` has `set`, `add`, `change`, `move` and `remove`.
+- `verifyVbaSignature(project, kind, part, options?)` checks a digital signature, such as `vbaProjectSignature.bin`, against a project, and `signVbaProject(project, kind, signer, options?)` makes that part. `kind` is `legacy`, `agile` or `v3`. Both return promises and use Web Crypto. `VbaDocument.verifySignatures` and `sign` do this for a document.
 
 ### Inspecting a simple UserForm
 

@@ -21,7 +21,8 @@ import { addConditionalFormat, addDataValidation, removeConditionalFormat, remov
 import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './legacy-excel-sheet-edit.js';
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { copyName, copySheet } from './legacy-excel-sheet-copy.js';
-import { addSheetModule } from './legacy-excel-vba-modules.js';
+import { addSheetModule, followControls, sheetControls } from './legacy-excel-vba-modules.js';
+import { carryMacros, type UpgradedMacros } from './legacy-excel-biff5-macros.js';
 import { xlsVba } from './vba-store-xls.js';
 import type { VbaDocument } from './vba-document.js';
 import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
@@ -519,7 +520,7 @@ export class XlsDocument extends Ole2DocumentBase {
  #vba: VbaDocument | undefined;
  /** The macro project of the workbook. Its macros are text here and never run. */
  get vba(): VbaDocument {
-  return this.#vba ??= xlsVba({ bytes: () => this.getBytes(), current: () => this.#model.biffVersion === 8, edit: apply => this.#exclusive(() => this.#edit({}, false, apply)), properties: () => this.documentProperties });
+  return this.#vba ??= xlsVba({ bytes: () => this.getBytes(), current: () => this.#model.biffVersion === 8, controls: () => sheetControls(this.#model), edit: apply => this.#exclusive(() => this.#edit({}, false, apply)), properties: () => this.documentProperties });
  }
  /** One transaction: edit a private copy, re-read it, verify it, then commit. */
  #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes, guarded = true): void {
@@ -527,8 +528,10 @@ export class XlsDocument extends Ole2DocumentBase {
    const input = this.getBytes(), stream = workbookStream(input);
    const editor = new XlsWorkbookEditor(stream.bytes, input, this.#screenDpi);
    apply(editor);
-   const bytes = finish(editor.storages.apply(storeWorkbookStream(input, stream.name, editor.finish())));
-   const next = readXlsWorkbook(bytes, this.#options);
+   let bytes = finish(editor.storages.apply(storeWorkbookStream(input, stream.name, editor.finish())));
+   let next = readXlsWorkbook(bytes, this.#options);
+   const followed = followControls(bytes, workbookStream(bytes).bytes, this.#model, next);
+   if (followed !== bytes) next = readXlsWorkbook(bytes = followed, this.#options);
    if (!check(next)) throw new XlsRefusal('edit-verification-failed');
    const unrelated = unrelatedChange(this.#model, next, change);
    if (unrelated !== undefined) throw new XlsRefusal(`edit-verification-failed: ${unrelated}`);
@@ -556,15 +559,21 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /**
   * Rewrites a workbook of Excel 95 or earlier as an Excel 97-2003 one, so that it can be edited. Returns
-  * what the new file does not have, such as VBA macros and damaged objects; an empty list means
+  * what the new file does not have, such as pivot tables with calculated fields and damaged objects; an empty list means
   * that everything this package reads was kept. A workbook that needs no upgrade is not changed.
+  * The tabs of macro modules go, because their code moves to the project of the workbook. Macros that a
+  * password protects are kept only with that password, which then protects the project.
   */
- upgradeToBiff8(): string[] {
+ upgradeToBiff8(options: { readonly macroPassword?: string } = {}): string[] {
   if (this.#model.biffVersion === 8) return [];
   try {
-   const { bytes, model, lost } = this.#model.biffVersion === 5 ? upgradeBiff5Workbook(this.getBytes(), this.#model, this.#options) : upgradeOldWorkbook(this.getBytes(), this.#model);
+   const input = this.getBytes();
+   const { bytes, model, lost, order }: UpgradedMacros = this.#model.biffVersion === 5
+    ? carryMacros(input, this.#model, upgradeBiff5Workbook(input, this.#model, this.#options), this.#options, options.macroPassword)
+    : upgradeOldWorkbook(input, this.#model);
    this.commitBytes(bytes);
    this.#model = model;
+   if (order) this.#sheetNodes = Object.freeze(this.#sheetNodes.filter((_, tab) => order[tab] !== undefined));
    this.#needsRecalculation = true;
    return lost;
   } catch (error) {

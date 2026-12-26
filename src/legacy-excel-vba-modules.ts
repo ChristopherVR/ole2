@@ -8,9 +8,12 @@
  */
 import type { XlsStorages } from './legacy-excel-storages.js';
 import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec, type XlsSubstream } from './legacy-excel-stream-model.js';
-import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import type { XlsWorkbook } from './legacy-excel-workbook-types.js';
+import { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
+import { hasVbaStorage } from './vba-container.js';
 import { freeName, takenNames } from './vba-document.js';
 import type { VbaDocumentPart } from './vba-document-types.js';
+import { syncControlLines, type VbaDocumentControl } from './vba-control-lines.js';
 import { VbaError } from './vba-limits.js';
 import type { VbaProject } from './vba-model.js';
 import { createVbaModule, VBA_DOCUMENT_BASES } from './vba-project-create.js';
@@ -158,6 +161,42 @@ export function workbookParts(editor: XlsWorkbookEditor, project: VbaProject | u
 		parts.push({ owner: { kind: 'sheet', index }, base: baseOf(sheet.kind), ...numbered, ...(name === undefined ? {} : { module: name }) });
 	});
 	return parts;
+}
+
+/** The ActiveX controls of the sheets, by tab. */
+export type SheetControls = readonly (readonly VbaDocumentControl[])[];
+
+/** The ActiveX controls of a workbook as it was read. */
+export const sheetControls = ({ sheets }: XlsWorkbook): SheetControls =>
+	sheets.map(({ oleObjects = [] }) => oleObjects.filter(({ kind }) => kind === 'activeX'));
+
+/** Name the controls of the sheets in their modules. Returns whether the project changed. */
+export function nameControls(project: VbaProject, parts: readonly VbaDocumentPart[], controls: SheetControls): boolean {
+	let changed = false;
+	for (const { owner, module: name } of parts) {
+		const module = owner.kind === 'sheet' && name !== undefined ? project.modules.find((item) => item.kind === 'document' && same(item.name, name)) : undefined;
+		if (module && syncControlLines(project, module, controls[(owner as { index: number }).index] ?? [])) changed = true;
+	}
+	return changed;
+}
+
+/** The file with a macro project that knows the controls which came and went with an edit. */
+export function followControls(bytes: Uint8Array, workbook: Uint8Array, before: XlsWorkbook, after: XlsWorkbook): Uint8Array {
+	const [old, controls] = [sheetControls(before), sheetControls(after)];
+	const numbers = (list: SheetControls): string => JSON.stringify(list.map((sheet) => sheet.map(({ id }) => id)));
+	if (numbers(old) === numbers(controls) || !hasVbaStorage(bytes, PROJECT)) return bytes;
+	const editor = new XlsWorkbookEditor(workbook, bytes);
+	const file = editor.storages.read(PROJECT);
+	if (!file) return bytes;
+	try {
+		const project = readVbaProject(file);
+		if (!nameControls(project, workbookParts(editor, project), controls)) return bytes;
+		storeProject(editor.storages, project);
+	} catch (error) {
+		if (error instanceof VbaError) refuse('vba-project-not-editable');
+		throw error;
+	}
+	return editor.storages.apply(bytes);
 }
 
 /** Store a project with the code names of its document modules, or remove it with all of them. */

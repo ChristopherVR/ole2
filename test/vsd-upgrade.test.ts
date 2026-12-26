@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createVsd, parseVsd, UnsupportedOle2EditError, upgradeVsd, type VsdDocument } from '../src/index.js';
+import { createVbaModule, createVsd, parseVsd, UnsupportedOle2EditError, upgradeVsd, writeVbaProject, type VsdDocument } from '../src/index.js';
 import { vsdChunkData } from '../src/vsd-cells.js';
 import { readVsdChunks } from '../src/vsd-chunks.js';
 import { firstVsdString } from '../src/vsd-format.js';
 import { readVsdDrawing, type VsdBlock } from '../src/vsd-reader.js';
+import { editLegacyBlocks } from './helpers/vsd-legacy.js';
 
 const file = (name: string): Uint8Array =>
 	new Uint8Array(readFileSync(new URL(`./fixtures/vsd-legacy/${name}.vsd`, import.meta.url)));
@@ -97,9 +98,38 @@ describe('upgrading VSD versions 5 and 6', () => {
 
 	it('names what does not come across', () => {
 		const { lost } = upgradeVsd(file('Visio6PlanWithDimensions'));
-		expect(lost).toEqual(['the VBA project']);
+		expect(lost).toEqual([]);
 		expect(Object.isFrozen(lost)).toBe(true);
-		expect(upgradeVsd(file('Visio5PlanWithDimensions')).lost).toEqual(['the VBA project']);
+		const damaged = editLegacyBlocks(file('Visio5PlanWithDimensions'), ({ type, data }) => (type === 0x1f ? new Uint8Array(data.length) : undefined));
+		expect(upgradeVsd(damaged).lost).toEqual(['the VBA project']);
+	});
+
+	it.each(['Visio5PlanWithDimensions', 'Visio6PlanWithDimensions'])('reads and keeps the macros of %s', (name) => {
+		const old = parseVsd(file(name));
+		expect(old.vba.modules).toMatchObject([{ name: 'ThisDocument', kind: 'document' }]);
+		expect(old.vba.read()!.info.name).toBe(name);
+		expect(() => old.vba.addModule({ kind: 'procedural', name: 'More' })).toThrow();
+		// The sample has no code of its own, so it gets some, in the same form.
+		const project = structuredClone(old.vba.read()!);
+		project.modules.push(createVbaModule({ kind: 'procedural', name: 'Work', code: 'Sub Go()\r\nEnd Sub\r\n' }));
+		const bytes = writeVbaProject(project);
+		expect(bytes.length).toBeLessThanOrEqual(8192);
+		const part = new Uint8Array(8192);
+		part.set(bytes);
+		const changed = editLegacyBlocks(file(name), ({ type, data, path }) => {
+			if (type === 0x1f) return part;
+			if (type !== 0x0d || path.split('/').length !== 2 || name.startsWith('Visio5')) return undefined;
+			const table = data.slice();
+			new DataView(table.buffer).setUint32(8, bytes.length, true);
+			return table;
+		});
+		expect(parseVsd(changed).vba.code('Work')).toBe('Sub Go()\r\nEnd Sub\r\n');
+		const { document, lost } = upgradeVsd(changed);
+		expect(lost).toEqual([]);
+		const next = parseVsd(document.serialize());
+		expect(next.vba.modules.map((module) => module.name)).toEqual(['ThisDocument', 'Work']);
+		expect(next.vba.code('Work')).toBe('Sub Go()\r\nEnd Sub\r\n');
+		next.vba.setCode('Work', '');
 	});
 
 	it('gives a drawing that can be edited', () => {

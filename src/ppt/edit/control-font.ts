@@ -33,6 +33,8 @@ const FIELDS = [
 type Name = (typeof FIELDS)[number][0];
 export type TextState = Partial<Record<Exclude<Name, 'name'>, number>> & { name?: string };
 const COMPRESSED = 0x80000000;
+/** fAutoColor. Office sets it with every style, and draws the text a little differently without it. */
+const AUTO_COLOR = 0x40000000;
 const EFFECTS = { bold: 1, italic: 2, underline: 4, strikethrough: 8 } as const;
 const ALIGN: Readonly<Record<PptControlTextAlign, number>> = { left: 1, right: 2, center: 3 };
 const DEFAULT_HEIGHT = 160;
@@ -122,7 +124,7 @@ export function changeFont(state: TextState, change: Partial<PptControlFont> | n
 		const on = change[effect as keyof typeof EFFECTS];
 		if (on === undefined) continue;
 		if (typeof on !== 'boolean') refuse(`Control font ${effect} must be true or false`);
-		next.effects = (on ? (next.effects ?? 0) | bit : (next.effects ?? 0) & ~bit) >>> 0;
+		next.effects = ((on ? (next.effects ?? 0) | bit : (next.effects ?? 0) & ~bit) | AUTO_COLOR) >>> 0;
 		if (effect === 'bold') next.weight = on ? 700 : 400;
 	}
 	return next;

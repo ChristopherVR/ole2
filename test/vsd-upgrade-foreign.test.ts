@@ -361,7 +361,7 @@ describe('settings of VSD versions 5 and 6', () => {
 			return next;
 		});
 		const { document, lost } = upgradeVsd(odd);
-		expect(lost).toEqual(['events of add-ons', 'open stencils and other windows', 'the VBA project']);
+		expect(lost).toEqual(['events of add-ons', 'open stencils and other windows']);
 		expect(readVsdDrawing(document.getBytes()).blocks.filter(({ type }) => type === 0x2a).length).toBe(1);
 	});
 
@@ -371,7 +371,7 @@ describe('settings of VSD versions 5 and 6', () => {
 		const data = new TextEncoder().encode('<a/>');
 		const file = buildCompoundFile([...nodes, { path: item.slice(0, 1) }, { path: item }, { path: [...item, 'Item'], data }, { path: ['Other'], data }], options);
 		const { document, lost } = upgradeVsd(file);
-		expect(lost).toEqual(['other streams of the file', 'the VBA project']);
+		expect(lost).toEqual(['other streams of the file']);
 		const streams = listCompoundFile(document.getBytes()).nodes;
 		expect(streams.find(({ path }) => path.join('/') === [...item, 'Item'].join('/'))!.data).toEqual(data);
 		expect(streams.some(({ path }) => path[0] === 'Other')).toBe(false);
@@ -382,7 +382,7 @@ describe('settings of VSD versions 5 and 6', () => {
 		const path = ['MsoDataStore', 'AAA\u00df', 'Item'];
 		const data = new TextEncoder().encode('<a/>');
 		const { document, lost } = upgradeVsd(buildCompoundFile([...nodes, { path, data }], options));
-		expect(lost).toEqual(['the VBA project']);
+		expect(lost).toEqual([]);
 		expect(listCompoundFile(document.getBytes()).nodes.find((node) => node.path.join('/') === path.join('/'))!.data).toEqual(data);
 	});
 

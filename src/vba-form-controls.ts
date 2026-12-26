@@ -11,6 +11,7 @@ import { ByteWriter } from './ppt/writer/byte-writer.js';
 import { FormReader, malformed, readBlock, writeBlock, type FormField, type FormPair, type FormValues } from './vba-form-block.js';
 import { newTabState, readTabState, setTabs, TAB_BITS, tabsOf, writeTabState } from './vba-form-tabs.js';
 import { FORM_ENABLED, FRAME_CLASS, MULTI_PAGE_CLASS, PAGE_CLASS, SITE_DEFAULT, siteClass, siteId, TAB_STRIP_CLASS, TEXT_FONT, type FormParent, type FormSite } from './vba-form-tree.js';
+import { changeLibraryState, libraryClass, libraryClassId, readLibraryState } from './vba-form-library.js';
 import type { VbaFormControl, VbaFormControlChange, VbaFormControlType } from './vba-form-types.js';
 import {
 	bit, BORDERS, character, checkPoints, checkText, color, CYCLES, DROP_STYLES, DROP_WHEN, EFFECTS, invalid, length, LIST_STYLES, marked, MATCH_ENTRIES,
@@ -106,6 +107,7 @@ function controlRules(type: PptControlType): Rules {
 		['listWidth', type === 'comboBox', length('listWidth')],
 		['matchRequired', type === 'comboBox', flag(12)],
 		['multiSelect', type === 'listBox', named('multiSelect', MULTI_SELECT, 0)],
+		['tripleState', type === 'checkBox' || type === 'optionButton' || type === 'toggleButton', bit('multiSelect', 1, 0)],
 		['showDropButton', type === 'comboBox', named('dropButtonWhen', DROP_WHEN, 0)],
 		['dropButton', type === 'comboBox', named('dropButtonStyle', DROP_STYLES, 1)],
 		['smallChange', true, whole('smallChange', 1)],
@@ -125,6 +127,11 @@ const readRules = (rules: Rules, values: Numbers): Record<string, unknown> => Ob
 /** Store the values that `rules` know; returns the names of the others. */
 function changeRules(rules: Rules, values: Numbers, change: Readonly<Record<string, unknown>>): string[] {
 	const rest: string[] = [];
+	// As in Office, a single border and an effect replace each other.
+	if (rules['borderStyle'] && rules['effect']) {
+		if (change['borderStyle'] === 'single' && change['effect'] === undefined) change = { ...change, effect: 'flat' };
+		else if (change['effect'] !== undefined && change['effect'] !== 'flat' && change['borderStyle'] === undefined) change = { ...change, borderStyle: 'none' };
+	}
 	for (const [name, value] of Object.entries(change)) {
 		if (value === undefined) continue;
 		if (!Object.hasOwn(rules, name)) {
@@ -276,24 +283,6 @@ export const stripOf = (parent: FormParent): FormSite | undefined => parent.page
 /** The pages of a MultiPage in the order of its tabs. */
 export const pagesOf = (parent: FormParent): FormSite[] => parent.pages!.ids.map((id) => parent.sites.find((site) => siteId(site) === id)!);
 
-const classId = (parent: FormParent, site: FormSite): string | undefined => {
-	let at = siteClass(site) - 0x8000;
-	const { classes } = parent;
-	if (!classes || at < 0 || at >= classes.count) return undefined;
-	const stream = new FormReader(classes.bytes);
-	for (;;) {
-		stream.take(2);
-		const body = stream.take(stream.number(2));
-		if (at--) continue;
-		const mask = body[0] ?? 0;
-		const guids = [1, 2, 8].filter((flag) => mask & flag).length;
-		if (!(mask & 1) || body.length < 4 + guids * 16) return undefined;
-		const hex = Array.from(body.subarray(body.length - guids * 16, body.length - guids * 16 + 16), (byte) => byte.toString(16).padStart(2, '0'));
-		const take = (from: number, to: number, back: boolean): string => (back ? hex.slice(from, to).reverse() : hex.slice(from, to)).join('');
-		return `{${take(0, 4, true)}-${take(4, 6, true)}-${take(6, 8, true)}-${take(8, 10, false)}-${take(10, 16, false)}}`.toUpperCase();
-	}
-};
-
 /** A control with those in it, as plain data. */
 export function readSite(owner: FormParent, site: FormSite): VbaFormControl {
 	const { values, parent, state } = site;
@@ -324,20 +313,26 @@ export function readSite(owner: FormParent, site: FormSite): VbaFormControl {
 		const tabs = readTabState(state!);
 		size(pair(tabs.values, 'size'));
 		Object.assign(result, readRules(TABS, tabs.values), { tabs: Object.freeze(tabsOf(tabs)), font: fontOf(tabs.text), ...(tabs.mouseIcon ? { mouseIcon: pictureOf(tabs.mouseIcon) } : {}) });
-	} else if (type === 'other') Object.assign(result, { classId: classId(owner, site) });
-	else {
-		const kind = type as PptControlType;
-		const control = guardedForm(() => ({ shared: readControl(kind, state!), state: decodeControlState(kind, state!) }));
-		const { textColor: _text, fillColor: _fill, ...shared } = control.shared;
-		const bytes = control.state.values.get('size');
-		if (bytes instanceof Uint8Array) {
-			const stream = new FormReader(bytes);
-			size([stream.number(4), stream.number(4)]);
-		}
-		Object.assign(result, shared, readRules(controlRules(kind), control.state.values), LISTS.includes(kind) ? { columnWidths: Object.freeze(columnWidths(kind, control.state)) } : {});
-		if (kind === 'comboBox') result['dropDownList'] = control.state.values.get('style') === 7;
-	}
+	} else if (type === 'other') {
+		const className = libraryClass(owner, site);
+		Object.assign(result, className === 'RefEdit' && state ? readForms('textBox', state) : readLibraryState(className, state), { classId: libraryClassId(owner, site), className });
+	} else Object.assign(result, readForms(type as PptControlType, state!));
 	return Object.freeze(Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined))) as unknown as VbaFormControl;
+}
+
+/** Settings of a control of Microsoft Forms. A RefEdit control has those of a text box. */
+function readForms(kind: PptControlType, data: Uint8Array): Record<string, unknown> {
+	const { shared: { type: _type, textColor: _text, fillColor: _fill, ...shared }, state } = guardedForm(() => ({ shared: readControl(kind, data), state: decodeControlState(kind, data) }));
+	const { values } = state;
+	const result: Record<string, unknown> = {};
+	const bytes = values.get('size');
+	if (bytes instanceof Uint8Array) {
+		const stream = new FormReader(bytes);
+		Object.assign(result, { width: toPoints(stream.number(4)), height: toPoints(stream.number(4)) });
+	}
+	Object.assign(result, shared, readRules(controlRules(kind), values), LISTS.includes(kind) ? { columnWidths: Object.freeze(columnWidths(kind, state)) } : {});
+	if (kind === 'comboBox') result['dropDownList'] = values.get('style') === 7;
+	return result;
 }
 
 /** Settings of a tab strip or MultiPage that its tabs hold. */
@@ -386,7 +381,11 @@ export function changeSite(owner: FormParent, site: FormSite, change: VbaFormCon
 	const measure = ([w, h]: FormPair): FormPair => [width === undefined ? w : checkPoints(width, 'width', 0), height === undefined ? h : checkPoints(height, 'height', 0)];
 	const resized = width !== undefined || height !== undefined;
 	if (type === 'other') {
-		if (resized) invalid(`${siteName(site)} is not a control of Microsoft Forms, so its size is unknown`);
+		const className = libraryClass(owner, site);
+		if (className === 'RefEdit' && site.state) {
+			changeForms(site, 'textBox', remaining(), resized ? measure : undefined);
+			rest = [];
+		} else rest = changeLibraryState(className, site, remaining(), resized ? measure : undefined);
 	} else if (parent) {
 		if (resized) resizeParent(parent, measure(parentSize(parent)));
 		if (type === 'multiPage') {
@@ -501,7 +500,7 @@ const text = (center: boolean): TextState => ({ name: 'Tahoma', charset: 0, pitc
 const BUTTON_COLORS = { fillColor: 0x8000000f, textColor: 0x80000012 };
 
 /** State of a new control that holds no others. */
-export function newState(type: PptControlType | 'tabStrip'): Uint8Array {
+export function newState(type: PptControlType | 'tabStrip', extra: Readonly<Record<string, number>> = {}): Uint8Array {
 	const [width, height] = DEFAULT_SIZES[type]!;
 	if (type === 'tabStrip') {
 		const tabs = newTabState(text(false));
@@ -510,6 +509,7 @@ export function newState(type: PptControlType | 'tabStrip'): Uint8Array {
 	}
 	const state = decodeControlState(type, newControl(type, width * 8, height * 8, {}));
 	const { values } = state;
+	for (const [name, value] of Object.entries(extra)) values.set(name, value);
 	if (type === 'label') for (const name of ['fillColor', 'textColor']) values.delete(name);
 	if (type === 'checkBox' || type === 'optionButton') for (const [name, value] of Object.entries(BUTTON_COLORS)) values.set(name, value);
 	if (type === 'listBox') values.set('matchEntry', 0);

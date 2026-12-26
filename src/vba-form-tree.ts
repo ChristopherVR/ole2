@@ -68,8 +68,10 @@ export interface FormParent {
 	mouseIcon?: Uint8Array;
 	picture?: Uint8Array;
 	font?: Uint8Array;
-	/** Table of the classes of other controls. */
-	classes?: { count: number; bytes: Uint8Array };
+	/** Classes of the controls of other libraries ([MS-OFORMS] 2.2.10.10). The frames and pages of a form
+	 * number them by the table of the form, and so share this list with it. */
+	classes: Uint8Array[];
+	sharesClasses?: true;
 	sites: FormSite[];
 	/** Settings of the design view. */
 	design?: Uint8Array;
@@ -104,7 +106,7 @@ function readPicture(stream: FormReader): Uint8Array {
 }
 
 /** Read the storage at `path` of the entries of a project. */
-export function readFormTree(entries: readonly VbaPreservedEntry[], path: readonly string[], budget = { controls: MAX_CONTROLS }, cls = PAGE_CLASS): FormParent {
+export function readFormTree(entries: readonly VbaPreservedEntry[], path: readonly string[], budget = { controls: MAX_CONTROLS }, cls = PAGE_CLASS, outer?: Uint8Array[]): FormParent {
 	if (path.length > MAX_DEPTH) malformed('too many nested frames');
 	const inside = entries.filter((item) => item.path.length > path.length && path.every((name, i) => same(name, item.path[i]!)));
 	const stream = (name: string): Uint8Array | undefined => inside.find((item) => item.data && item.path.length === path.length + 1 && same(item.path[path.length]!, name))?.data;
@@ -113,18 +115,21 @@ export function readFormTree(entries: readonly VbaPreservedEntry[], path: readon
 	const o = new FormReader(stream('o') ?? new Uint8Array(0));
 	const values = readBlock(f, FORM, 0x0400);
 	const flags = number(values, 'flags', FORM_ENABLED);
-	const result: FormParent = { values, sites: [], extra: [] };
+	const result: FormParent = { values, classes: outer ?? [], ...(outer ? { sharesClasses: true as const } : {}), sites: [], extra: [] };
 	if (values.has('mouseIcon')) result.mouseIcon = readPicture(f);
 	if (values.has('font')) result.font = readFont(f);
 	if (values.has('picture')) result.picture = readPicture(f);
 	if (!(flags & FORM_NO_CLASSES)) {
 		const count = f.number(2);
-		const start = f.at;
-		for (let i = 0; i < count; i++) {
-			f.take(2);
-			f.take(f.number(2));
+		if (count) {
+			result.classes = Array.from({ length: count }, () => {
+				const start = f.at;
+				f.take(2);
+				f.take(f.number(2));
+				return f.bytes.slice(start, f.at);
+			});
+			delete result.sharesClasses;
 		}
-		if (count) result.classes = { count, bytes: f.bytes.slice(start, f.at) };
 	}
 	const count = f.number(4);
 	if ((budget.controls -= count) < 0) throw new VbaError('limit-exceeded', `A form can have at most ${MAX_CONTROLS} controls`);
@@ -146,7 +151,7 @@ export function readFormTree(entries: readonly VbaPreservedEntry[], path: readon
 			const child = inside.find((item) => !item.data && item.path.length === path.length + 1 && same(item.path[path.length]!, name)) ?? malformed('a control without its storage');
 			if (used.has(name.toUpperCase())) malformed('two controls with one storage');
 			used.add(name.toUpperCase());
-			if (CONTAINERS[siteClass(site)]) site.parent = readFormTree(inside, child.path, budget, siteClass(site));
+			if (CONTAINERS[siteClass(site)]) site.parent = readFormTree(inside, child.path, budget, siteClass(site), result.classes);
 			else
 				site.other = {
 					...(child.clsid ? { clsid: child.clsid } : {}),
@@ -198,7 +203,7 @@ function compObj(cls?: number): Uint8Array {
 
 /** The entries of the storage at `path`, without the storage itself. */
 export function writeFormTree(tree: FormParent, path: readonly string[], cls?: number): VbaPreservedEntry[] {
-	const { values, sites, classes, pages } = tree;
+	const { values, sites, pages } = tree;
 	for (const name of ['mouseIcon', 'font', 'picture'] as const)
 		if (tree[name]) values.set(name, 0xffff);
 		else values.delete(name);
@@ -233,7 +238,11 @@ export function writeFormTree(tree: FormParent, path: readonly string[], cls?: n
 	const f = new ByteWriter().bytes(writeBlock(values, FORM, 0x0400));
 	for (const part of [tree.mouseIcon, tree.font, tree.picture]) if (part) f.bytes(part);
 	const flags = number(values, 'flags', FORM_ENABLED);
-	if (!(flags & FORM_NO_CLASSES)) f.u16(classes?.count ?? 0).bytes(classes?.bytes ?? new Uint8Array(0));
+	if (!(flags & FORM_NO_CLASSES)) {
+		const classes = tree.sharesClasses ? [] : tree.classes;
+		f.u16(classes.length);
+		for (const item of classes) f.bytes(item);
+	}
 	f.u32(sites.length).u32(sites.length ? kinds.size + places.size : 0).bytes(kinds.toBytes()).bytes(places.toBytes());
 	if (flags & FORM_HAS_DESIGN) f.bytes(tree.design!);
 	const stream = (name: string, data: Uint8Array): VbaPreservedEntry => ({ path: [...path, name], data });

@@ -7,6 +7,7 @@
 
 import type { PptControl, PptControlType } from './ppt/edit/form-controls.js';
 import type { PptControlFont } from './ppt/edit/control-font.js';
+import type { VbaLibraryClass, VbaLibrarySettings } from './vba-form-library.js';
 import type {
 	BORDERS, CYCLES, DROP_STYLES, DROP_WHEN, EFFECTS, LIST_STYLES, MATCH_ENTRIES, MOUSE_POINTERS, MULTI_SELECT, ORIENTATIONS, PICTURE_ALIGNS,
 	PICTURE_SIZE_MODES, SCROLL_BARS, TAB_ORIENTATIONS, TAB_STYLES, TRANSITIONS, VbaSystemColor,
@@ -116,6 +117,8 @@ interface Special {
 	readonly matchEntry?: keyof typeof MATCH_ENTRIES;
 	readonly matchRequired?: boolean;
 	readonly multiSelect?: keyof typeof MULTI_SELECT;
+	/** Whether clicks also lead to a third state, neither checked nor cleared. */
+	readonly tripleState?: boolean;
 	/** A combo box that only takes what is in its list. */
 	readonly dropDownList?: boolean;
 	readonly showDropButton?: keyof typeof DROP_WHEN;
@@ -147,11 +150,15 @@ export interface VbaFormControl extends Placed, Special, Shared, Omit<VbaFormSur
 	readonly enabled?: boolean;
 	/** Controls in a frame or on a page, and the pages of a MultiPage. */
 	readonly controls?: readonly VbaFormControl[];
-	/** Class of a control that is not one of Microsoft Forms. Its own settings cannot be read or changed. */
+	/** Class of a control that is not one of Microsoft Forms. */
 	readonly classId?: string;
+	/** Name of that class, for those whose state is known here: RefEdit, which has the settings of a text box,
+	 * and the common controls of Windows, whose own settings are in `settings`. */
+	readonly className?: VbaLibraryClass;
+	readonly settings?: VbaLibrarySettings;
 }
 
-type Changes = Omit<VbaFormControl, 'type' | 'controls' | 'classId' | 'font' | 'picture' | 'mouseIcon' | 'tabs'>;
+type Changes = Omit<VbaFormControl, 'type' | 'controls' | 'classId' | 'className' | 'font' | 'picture' | 'mouseIcon' | 'tabs'>;
 /** `null` removes a picture, and gives back the usual font. */
 export interface VbaFormControlChange extends Partial<Changes> {
 	readonly font?: Partial<VbaFormFont> | null;
@@ -161,7 +168,8 @@ export interface VbaFormControlChange extends Partial<Changes> {
 }
 /** A control to add, with those in it. Without a name it gets one such as `Label1`. */
 export interface VbaNewFormControl extends VbaFormControlChange {
-	readonly type: Exclude<VbaFormControlType, 'other'>;
+	/** A `refEdit` control reads as `other` with the class name `RefEdit`. */
+	readonly type: Exclude<VbaFormControlType, 'other'> | 'refEdit';
 	readonly controls?: readonly VbaNewFormControl[];
 }
 

@@ -444,7 +444,7 @@ export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, opti
 	const conversion = new Conversion(stream.bytes, (name) => readCompoundFileStream(input, ['_SX_DB', name]));
 	const workbook = conversion.run();
 	const { nodes, warnings } = listCompoundFile(input);
-	if (warnings.length) refuse('container-not-writable');
+	if (warnings.some(({ code }) => code !== 'size-high-bits')) refuse('container-not-writable');
 	const kept = nodes.filter((node) => node.path.length === 1 && node.path[0]!.startsWith('\u0005') && node.data);
 	const other = (node: (typeof nodes)[number]): boolean =>
 		node.path.length === 1 &&

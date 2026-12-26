@@ -35,6 +35,17 @@ Document modules follow the document. An added sheet gets an empty module, a cop
 - **PowerPoint**: only slides with controls have one. `addDocumentModule({ kind: 'slide', slideId })` adds it. PowerPoint derives the name from the slide, so it cannot be changed.
 - **Word and Visio**: one module for the document, by default `ThisDocument`.
 
+### Events of controls
+
+A control on a sheet or slide can have event procedures in the module of that sheet or slide. Excel and PowerPoint only start it when the module names it in a hidden `Attribute VB_Control` line and the project has a reference to Microsoft Forms. Both are added, changed and removed together with the control, also when a sheet or slide is copied, and when `create()` makes a project for a document that has controls already.
+
+```ts
+book.sheets[0].insertActiveX('commandButton', { row: 1, col: 1, name: 'Go', caption: 'Go' });
+book.vba.setCode('Sheet1', 'Private Sub Go_Click()\n    Range("A1").Value = "Clicked"\nEnd Sub');
+```
+
+In code a control has the name of its shape without spaces and signs: `CheckBox 1` is `CheckBox1`. Names that a file has already stay as they are. In a copy, the line keeps the name and gets the number of the new control.
+
 ## Forms
 
 ```ts
@@ -70,7 +81,24 @@ console.log(book.vba.form('Ask')?.controls.length);
 - Names are unique in the whole form. A new control without a name gets one such as `Label1`. Renaming a control does not change code that mentions it.
 - Tab order, the default button and the cancel button are kept consistent.
 
-A control of another library is listed as `other` with its `classId`. It can be placed, renamed and removed, but stays in the same frame or page. Its own settings are kept but not read.
+- Setting `borderStyle: 'single'` alone makes the `effect` flat, and an effect takes the border away, as in Office.
+
+### Controls of other libraries
+
+Such a control is listed as `other` with its `classId`. It can be placed, renamed, moved and removed like any other. For those that are known, `className` names the class:
+
+- `RefEdit`, the box for a range of cells, has the settings of a text box. `add({ type: 'refEdit' })` makes a new one, with the reference that it needs.
+- `ProgressBar`, `Slider`, `ListView`, `TreeView`, `StatusBar`, `TabStrip`, `Toolbar`, `ImageList` and `ImageCombo` have their own settings in `settings`. Colours, border, mouse pointer and `enabled` are where other controls have them, if the control has them at all.
+
+```ts
+book.vba.editForm('Ask', (form) => {
+	form.add({ type: 'refEdit', name: 'Range', text: 'Sheet1!$A$1:$B$2', left: 8, top: 88 });
+	for (const { name, className } of form.form.controls)
+		if (className === 'ProgressBar') form.change(name, { settings: { min: 0, max: 20, scrolling: 'smooth' } });
+});
+```
+
+A setting that the control does not have is refused, and so is a `value` outside of its limits.
 
 ## Passwords
 
@@ -90,6 +118,43 @@ The password is a lock of the editor, not encryption: the source stays readable 
 
 ## Signatures
 
-`signatures` lists the digital signatures of a project with the signed data, the certificate and the name in it. They are not checked, so do not take one as proof of who wrote the code. Every change of the project removes them, also a sheet or slide that is added, copied or removed with its module, because a signature fits only the code that was signed. Sign the project again in Office. Other edits of the document keep them.
+`signatures` lists the digital signatures of a project as they are stored. Office 16 writes three: `legacy`, `agile` and `v3`. `verifySignatures` checks them:
+
+```ts
+for (const check of await book.vba.verifySignatures()) {
+	check.contentMatches; // The project is the one that was signed.
+	check.signatureValid; // The key of the certificate made the signature; undefined when that cannot be checked here.
+	check.certificate?.commonName; // Also subject, issuer, notBefore, notAfter, codeSigning, selfIssued and the bytes.
+	check.timestamp; // When a time stamp service saw it, and whether that stamp is valid.
+}
+```
+
+This does not say that a certificate can be trusted. Anyone can make one with any name, so compare it with one you know, or pass its bytes to a library that checks chains and revocation.
+
+`sign` signs the project with your certificate, in all three forms or in those you name:
+
+```ts
+await book.vba.sign({ certificates: [certificateDer], key: privateKey });
+// Or with a key that stays in a token or on a server:
+await book.vba.sign({ certificates: [certificateDer], sign: (data, hash) => askServer(data, hash) }, ['agile', 'v3']);
+```
+
+- The key is a `CryptoKey` for `RSASSA-PKCS1-v1_5` or `ECDSA`. This package makes no keys or certificates and opens no `.pfx` files.
+- `timestamp` in the signer gets the signature and returns the answer of a time stamp server. The package itself contacts no server.
+- Sign last. Every change of the project removes the signatures, also a sheet, slide or control that is added, copied or removed with its module, because a signature fits only the code that was signed. Other edits of the document keep them.
+- `verifyVbaSignature` and `signVbaProject` do the same for a project outside a document, such as `vbaProject.bin` with its `vbaProjectSignature.bin`.
+- Excel, Word and PowerPoint 16 accepted documents signed here and kept the signatures when they saved. For Visio it is not known where a signature belongs, so `sign` refuses with `vba-signature-place-unknown`.
+
+## Macros of Excel 5.0/95 and Visio 5 and 6
+
+`vba` also reads the macros of these older files. They cannot be changed there, but they come along when `upgradeToBiff8()` or `upgradeVsd` makes a newer file.
+
+An Excel 5.0/95 workbook keeps its macros as module sheets, and without their source text. The text is written again from the instructions in the file:
+
+```ts
+const lost = workbook.upgradeToBiff8({ macroPassword: 'secret' }); // The password only if the macros have one.
+```
+
+Module sheets then become modules of the project and are no longer tabs. `lost` tells what did not come across exactly: `macros, which a password protects`, or `macros` when they are damaged, each with `contents of module sheets`; `macro lines, marked where they were` for lines that now say `<<line not read>>`; `certainty about some macro lines`; `names of macro modules` when one had to change; and `references of macros to other workbooks`.
 
 See [Limitations](../limitations.md#vba-projects) for what is not supported.

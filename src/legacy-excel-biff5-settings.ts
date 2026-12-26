@@ -126,12 +126,12 @@ function sort(data: Uint8Array, decoder: TextDecoder): Uint8Array {
 export function convertSettings(op: number, data: Uint8Array, decoder: TextDecoder): Uint8Array | undefined {
 	const view = viewOf(data);
 	switch (op) {
-		case 0x0014:
-		case 0x0015: {
-			// A header or footer: text in the file's code page after its length.
-			const value = data.length ? decoder.decode(data.subarray(1, 1 + data[0]!)) : '';
-			return value ? unicode(new ByteWriter(), value).done() : new Uint8Array();
-		}
+		case 0x0012:
+		case 0x0019:
+		case 0x0063:
+		case 0x00dd:
+			// Protection. Any other number than 1 makes Excel refuse the file.
+			return Uint8Array.of(data.some((byte) => byte !== 0) ? 1 : 0, 0);
 		case 0x001a:
 		case 0x001b: {
 			// Page breaks gain the columns or rows they span.

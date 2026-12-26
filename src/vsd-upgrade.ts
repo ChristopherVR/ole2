@@ -3,6 +3,9 @@
  * Tables, windows and settings are those of a new drawing. Pages, masters, styles and the sheets
  * of the drawing are built again from the records that the reader gives; the ids of pages,
  * masters, styles and shapes stay, while strings and fonts get new numbers. */
+import { VbaError } from './vba-limits.js';
+import { writeVbaProject } from './vba-project-write.js';
+import { readVsdProject, writeVsdProject } from './vba-store-vsd.js';
 import { listCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 import { buildVsdStyles } from './vsd-create-styles.js';
 import { newVsdDocumentSheets, writeVsdDrawing, type VsdNewPart } from './vsd-create.js';
@@ -57,8 +60,9 @@ const REBUILT = new Set([COLORS, 0x18, STYLES, MASTERS, PAGES, WINDOWS, DOCUMENT
 const SETTING_BLOCKS = new Set([0x26, 0x1b, 0x1c, 0x2e, 0xd1]);
 /** Blocks that hold nothing in any sample, unless they are tables with something in them. */
 const EMPTY = new Set([0x17, 0x20, 0x21, 0x24, 0x3d]);
+const PROJECT = 'the VBA project';
+const PROJECT_TABLE = 0x0d;
 const TABLES: ReadonlyMap<number, string> = new Map([
-	[0x0d, 'the VBA project'],
 	[0x17, 'embedded objects'],
 ]);
 const PROPERTY_STREAMS = ['\u0005SummaryInformation', '\u0005DocumentSummaryInformation'];
@@ -170,7 +174,7 @@ function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>)
 	const filled = new Set(drawing.blocks.map(({ parent }) => parent));
 	for (const block of drawing.blocks) {
 		const { type, parent } = block;
-		if (parent?.type !== ROOT || parent.parent || REBUILT.has(type) || SETTING_BLOCKS.has(type)) continue;
+		if (parent?.type !== ROOT || parent.parent || REBUILT.has(type) || SETTING_BLOCKS.has(type) || type === PROJECT_TABLE) continue;
 		const table = TABLES.has(type) || EMPTY.has(type);
 		if (table ? filled.has(block) : block.bytes.some(Boolean)) lost.add(TABLES.get(type) ?? SETTINGS);
 	}
@@ -301,7 +305,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 
 	const root = vsdBlockData(drawing.blocks.find(({ parent }) => !parent)!);
 	const times = root.length >= HEAD_SIZE && [0, 9, 18, 27, 36].every((at) => root[TIMES[0] + at] === DATE) ? root.slice(...TIMES) : undefined;
-	const bytes = writeVsdDrawing(
+	const built = writeVsdDrawing(
 		{
 			strings: strings.texts,
 			fonts: fonts.names,
@@ -320,7 +324,20 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 		},
 		others,
 	);
+	const bytes = withProject(drawing, built, lost);
 	return { bytes, lost: [...lost].sort() };
+}
+
+/** The new drawing with the macro project of the old one, which has the same form in every version. */
+function withProject(old: VsdDrawingData, drawing: Uint8Array, lost: Set<string>): Uint8Array {
+	try {
+		const project = readVsdProject(old);
+		return project ? writeVsdProject(drawing, writeVbaProject(project)) : drawing;
+	} catch (error) {
+		if (!(error instanceof VbaError)) throw error;
+		lost.add(PROJECT);
+		return drawing;
+	}
 }
 
 const headerType = (bytes: Uint8Array): number => dataView(bytes).getUint32(0, true);
