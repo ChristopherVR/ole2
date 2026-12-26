@@ -6,7 +6,7 @@
  * @module legacy-excel-pivot-cache
  */
 import { ByteWriter, needsWide, refuse, viewOf } from './legacy-excel-stream-model.js';
-import { readCalculated, writeCalculated, type CalculatedField } from './legacy-excel-pivot-formula.js';
+import { readCalculated, writeCalculated, type CalculatedField } from './legacy-excel-pivot-formula-codec.js';
 import { RANGE_KINDS, rangeIndex, type FieldGroup, type GroupRange } from './legacy-excel-pivot-groups.js';
 import { dateParts, dateSerial, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';

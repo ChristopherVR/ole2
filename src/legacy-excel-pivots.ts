@@ -13,7 +13,7 @@ import {
 	type XlsRec,
 } from './legacy-excel-stream-model.js';
 import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
-import { calculatedText } from './legacy-excel-pivot-formula.js';
+import { calculatedText } from './legacy-excel-pivot-formula-codec.js';
 import type { FieldGroup } from './legacy-excel-pivot-groups.js';
 import { describeCube } from './legacy-excel-pivot-cube.js';
 import { itemName, type PivotItem } from './legacy-excel-pivot-items.js';

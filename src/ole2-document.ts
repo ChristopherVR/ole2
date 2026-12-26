@@ -1,11 +1,7 @@
 /** Unified, checked format dispatch. Erased generics never substitute validation. */
-import {withoutOldCopy} from './legacy-excel-both-versions.js';
-import { Ole2DocumentError, Ole2PasswordError } from './ole2-document-base.js';
-import { openOfficeDocument } from './office-encryption.js';
-import { isBareOldWorkbook } from './legacy-excel-old-records.js';
-import { readCompoundFileStream } from './ole2-stream-edit.js';
-import { repairIrregularCompoundFile, type CompoundFileStreamResizeOptions } from './ole2-stream-resize.js';
-import { CfbDocument } from './cfb-document.js';
+import type { CompoundFileStreamResizeOptions } from './ole2-stream-resize.js';
+import { openOle2, type Ole2Models } from './ole2-open.js';
+import type { CfbDocument } from './cfb-document.js';
 import { DocDocument } from './doc-document.js';
 import { XlsDocument } from './xls-document.js';
 import type { XlsReadOptions } from './legacy-excel-workbook-types.js';
@@ -30,29 +26,12 @@ export interface Ole2ModelDiagnostic {readonly code:'ambiguous-format'|'unsuppor
 export { CfbStorage, CfbStream, type CfbEntry } from './cfb-storage.js';
 export { CfbDocument } from './cfb-document.js';
 
-function bytesOf(input:Ole2Input):Uint8Array {
- if(ArrayBuffer.isView(input))return new Uint8Array(new Uint8Array(input.buffer,input.byteOffset,input.byteLength));
- try {return new Uint8Array(ArrayBuffer.prototype.slice.call(input,0));}
- catch {throw new TypeError('OLE2 input must be an ArrayBuffer or Uint8Array');}
-}
-/** `Contents` is a common name, so the signature and the text stream decide. */
-function isPublication(bytes:Uint8Array):boolean {
- const contents=readCompoundFileStream(bytes,['Contents']);
- return contents!==undefined&&contents.length>4&&contents[0]===0xe8&&contents[1]===0xac&&contents[3]===0&&(contents[2]===0x2c||contents[2]===0x22)
-  &&readCompoundFileStream(bytes,['Quill','QuillSub','CONTENTS'])!==undefined;
-}
-function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguous:boolean;both?:boolean} {
- const root=(name:string)=>readCompoundFileStream(bytes,[name])!==undefined;
- const formats:Array<'doc'|'xls'|'ppt'|'vsd'|'pub'>=[];
- if(root('WordDocument'))formats.push('doc');
- const workbook=root('Workbook'),book=root('Book');
- if(workbook||book)formats.push('xls');
- if(root('PowerPoint Document'))formats.push('ppt');
- if(root('VisioDocument'))formats.push('vsd');
- if(isPublication(bytes))formats.push('pub');
- const both=formats.length===1&&workbook&&book;
- return {format:formats.length===1&&!both?formats[0]:undefined,ambiguous:formats.length>1||both,both};
-}
+// Each function below names only the model it needs, so that applications bundle only that one.
+const DOC:Pick<Ole2Models,'doc'>={doc:(bytes)=>new DocDocument(bytes)};
+const XLS:Pick<Ole2Models,'xls'>={xls:(bytes)=>new XlsDocument(bytes)};
+const PPT:Pick<Ole2Models,'ppt'>={ppt:(bytes)=>new PptDocument(bytes)};
+const VSD:Pick<Ole2Models,'vsd'>={vsd:(bytes)=>new VsdDocument(bytes)};
+const PUB:Pick<Ole2Models,'pub'>={pub:(bytes)=>new PubDocument(bytes)};
 /** Default parsing preserves the original CFB inspection surface. Unsupported
  * Office decoding falls back to CfbDocument with an explicit diagnostic.
  * Checked parsing requires a runtime expectation. `expect:'cfb'` explicitly
@@ -61,82 +40,19 @@ function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguo
  * Excel 2 to 4 has no container, so it is a workbook or an error. */
 export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions):Ole2Document;
 export function parseOle2<K extends Ole2Format>(input:Ole2Input,options:Ole2ParseOptions<K>):Ole2DocumentsByKind[K];
-export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions&{readonly expect?:Ole2Format}):Ole2Document {
- const bytes=bytesOf(input);
- if(options?.expect!=='cfb'&&isBareOldWorkbook(bytes))return openOldWorkbook(bytes,options);
- if(!options?.repair)return openDocument(bytes,options);
- // The reader reports what is wrong with a file that is no compound file at all.
- const container=new CfbDocument(bytes);
- const repaired=repairIrregularCompoundFile(bytes,options.repair);
- if(!repaired)return openDocument(bytes,options,container);
- const document=openDocument(repaired.bytes,options);
- document.keepRepairReport({warnings:repaired.warnings,dropped:repaired.dropped});
- return document;
-}
-function openDocument(bytes:Uint8Array,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format},container=new CfbDocument(bytes)):Ole2Document {
- const checked=options?.expect!==undefined;
- const detected=detect(bytes);
- if(options?.expect!=='cfb'&&!detected.format&&detected.both) {
-  const current=withoutOldCopy(bytes);
-  if(current) {
-   const document=openDocument(current,options);
-   document.keepUntouched(bytes);
-   return document;
-  }
- }
- if(options?.expect==='cfb')return new CfbDocument(bytes,detected.format,detected.ambiguous?[{code:'ambiguous-format',message:'Multiple root format identities; container inspection only.'}]:[]);
- if(detected.ambiguous) {
-  if(checked)throw new Ole2DocumentError('ambiguous-format','Multiple root format identities; no format model can be selected.');
-  return new CfbDocument(bytes,undefined,[{code:'ambiguous-format',message:'Multiple root format identities; container inspection only.'}]);
- }
- if(checked&&options.expect!==detected.format)throw new Ole2DocumentError('format-mismatch',`Expected ${options.expect}; detected ${detected.format??'cfb'}.`);
- if(!detected.format)return container;
- try {
-  const opened=openOfficeDocument(bytes,options?.password);
-  const document=createModel(detected.format,opened.bytes);
-  if(opened.protection)document.keepProtection(opened.protection);
-  return document;
- } catch(error) {
-  const passwordRequired=error instanceof Ole2PasswordError&&error.code==='password-required';
-  if(error instanceof Ole2PasswordError&&(checked||options?.password!==undefined))throw error;
-  if(checked)throw new Ole2DocumentError('unsupported-model',`Cannot decode ${detected.format} model: ${error instanceof Error?error.message:String(error)}`);
-  return new CfbDocument(bytes,detected.format,[{code:'unsupported-model',message:error instanceof Error?error.message:String(error),...(passwordRequired?{passwordRequired}:{})}]);
- }
-}
-/** Files of Excel 2 to 4 have no container that could be inspected instead of a workbook that is not readable. */
-function openOldWorkbook(bytes:Uint8Array,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format}):XlsDocument {
- if(options?.expect!==undefined&&options.expect!=='xls')throw new Ole2DocumentError('format-mismatch',`Expected ${options.expect}; detected xls.`);
- try {
-  const opened=openOfficeDocument(bytes,options?.password);
-  const document=new XlsDocument(opened.bytes);
-  if(opened.protection)document.keepProtection(opened.protection);
-  return document;
- } catch(error) {
-  if(error instanceof Ole2PasswordError)throw error;
-  throw new Ole2DocumentError('unsupported-model',`Cannot decode xls model: ${error instanceof Error?error.message:String(error)}`);
- }
-}
-function createModel(format:'doc'|'xls'|'ppt'|'vsd'|'pub',bytes:Uint8Array):DocDocument|XlsDocument|PptDocument|VsdDocument|PubDocument {
- switch(format) {
-  case'doc':return new DocDocument(bytes);
-  case'xls':return new XlsDocument(bytes);
-  case'ppt':return new PptDocument(bytes);
-  case'vsd':return new VsdDocument(bytes);
-  case'pub':return new PubDocument(bytes);
- }
-}
+export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions&{readonly expect?:Ole2Format}):Ole2Document {return openOle2(input,options,{...DOC,...XLS,...PPT,...VSD,...PUB});}
 const opening=({password,repair}:Ole2OpenOptions)=>({password,repair});
-export function parseDoc(input:Ole2Input,options:Ole2OpenOptions={}):DocDocument {return parseOle2(input,{...opening(options),expect:'doc'});}
+export function parseDoc(input:Ole2Input,options:Ole2OpenOptions={}):DocDocument {return openOle2(input,{...opening(options),expect:'doc'},DOC);}
 export function parseXls(input:Ole2Input,options:Ole2OpenOptions&XlsReadOptions={}):XlsDocument {
-  const document=parseOle2(input,{...opening(options),expect:'xls'});
+  const document=openOle2(input,{...opening(options),expect:'xls'},XLS);
   if(options.externalPaths)document.readAgain(options);
   return document;
 }
 export function parsePpt(input:Ole2Input,options:PptDocumentOptions&Ole2OpenOptions={}):PptDocument {
- const document=parseOle2(input,{...opening(options),expect:'ppt'});
+ const document=openOle2(input,{...opening(options),expect:'ppt'},PPT);
  if(options.ooxmlMirror!==undefined)document.ooxmlMirror=options.ooxmlMirror;
  if(options.fallbackPicture)document.fallbackPicture=options.fallbackPicture;
  return document;
 }
-export function parseVsd(input:Ole2Input,options:Pick<Ole2OpenOptions,'repair'>={}):VsdDocument {return parseOle2(input,{repair:options.repair,expect:'vsd'});}
-export function parsePub(input:Ole2Input,options:Pick<Ole2OpenOptions,'repair'>={}):PubDocument {return parseOle2(input,{repair:options.repair,expect:'pub'});}
+export function parseVsd(input:Ole2Input,options:Pick<Ole2OpenOptions,'repair'>={}):VsdDocument {return openOle2(input,{repair:options.repair,expect:'vsd'},VSD);}
+export function parsePub(input:Ole2Input,options:Pick<Ole2OpenOptions,'repair'>={}):PubDocument {return openOle2(input,{repair:options.repair,expect:'pub'},PUB);}

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { checkBundles } from './bundle-check.mjs';
 const directory = await mkdtemp(join(tmpdir(), 'ole2-package-'));
 const npm = process.platform === 'win32' ? process.execPath : 'npm';
 const npmArgs =
@@ -469,4 +470,6 @@ void parsedVersion;
 run(process.execPath, [join(process.cwd(), 'node_modules/typescript/bin/tsc'),
   '--noEmit', '--strict', '--target', 'ES2022', '--module', 'NodeNext',
   '--moduleResolution', 'NodeNext', join(directory, 'verify-types.ts')], directory);
+const fixture = (name) => new URL(`../test/fixtures/${name}`, import.meta.url);
+await checkBundles(directory, { workbook: fixture('xls/workbook-features.xls'), drawing: fixture('vsd/native-formulas.vsd') });
 console.log(`Verified ${packed.filename}; isolated consumer: ${directory}`);

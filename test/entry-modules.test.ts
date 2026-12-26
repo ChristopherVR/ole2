@@ -21,6 +21,8 @@ function loadedBy(entry: string): Set<string> {
 describe('modules that an entry loads', () => {
 	it.each([
 		['legacy-ppt-writer.ts', ['xls-document.ts', 'legacy-excel-biff8.ts', 'svg-to-emf.ts', 'chart-picture/emf-canvas.ts', 'ppt/edit/session.ts']],
+		['legacy-excel-workbook.ts', ['xls-document.ts', 'legacy-excel-calc-functions.ts', 'legacy-excel-comment-edit.ts', 'legacy-excel-filter-rows.ts', 'legacy-excel-chart-layout.ts', 'legacy-excel-shape-edit.ts']],
+		['ole2-open.ts', ['doc-document.ts', 'xls-document.ts', 'ppt-document.ts', 'vsd-document.ts', 'pub-document.ts']],
 		['doc-model.ts', ['doc-document.ts', 'xls-document.ts', 'svg-to-emf.ts', 'chart-picture/emf-canvas.ts']],
 	])('keeps %s free of code it does not need', (entry, unwanted) => {
 		const loaded = loadedBy(entry);

@@ -37,6 +37,10 @@ bun add @christophervr/ole2
 
 The package is ESM with TypeScript declarations, has no runtime dependencies and works in Node.js 22 or later and in browsers. Inputs are `Uint8Array` or `ArrayBuffer`.
 
+### Size in applications
+
+Bundlers leave out what an application does not use, so import by name. `parseVsd`, `parsePub`, `parseXls`, `parseDoc` and `parsePpt` each bring only their own document class, while `parseOle2` brings all of them. The document classes can edit everything the format holds and are large. To only read a file, use the readers: `@christophervr/ole2/doc-model` for Word and `readXlsWorkbook` from `@christophervr/ole2/legacy-excel-workbook` for Excel. Load a document class with `await import(…)` when the user starts to edit or save.
+
 ## Quick start
 
 `parseOle2` returns a typed editable document. `kind` narrows the default union; a generic format key requires a runtime expectation:
