@@ -22,8 +22,9 @@ const DOT = 0x2022;
 const BULLET = 23;
 const NO_LIST = 255;
 const FIRST_BULLET = 0x20;
-/** Kind of a link to a mail address. */
-const MAIL = 4;
+/** Kinds that Publisher takes over as they are; it drops or refuses the others. */
+const KEPT_LINKS: ReadonlySet<number> = new Set([LINK_KIND.url, 2, LINK_KIND.page, 4, 7, 8]);
+const KEPT_FIELDS: ReadonlySet<number> = new Set([-9, -8, -7, -6, TOKEN_KIND.pageNumber, -4, -3, -2, -1, 1, 2, 3, 4, 5]);
 const COMPLEX_SIZE = 0x39;
 /** Language of a date, stated once more on its text. */
 const DATE_LANGUAGE = 0x3e;
@@ -71,13 +72,12 @@ function upgradeTokens(quill: PubQuill, story: number, lost: Set<string>): { tok
 	for (const token of readTokens(quill, story)?.tokens ?? []) {
 		const kind = tokenKind(token);
 		const text = tokenText(token);
-		if (isLink(token) && (kind === LINK_KIND.url || kind === MAIL || kind === LINK_KIND.page) && text) tokens.push(token);
-		else if (!isLink(token) && kind === TOKEN_KIND.pageNumber) tokens.push(token);
+		if (isLink(token) ? KEPT_LINKS.has(kind) && text : KEPT_FIELDS.has(kind)) tokens.push(token);
 		else if (!isLink(token) && kind === TOKEN_KIND.date && text && text.length > DATE.pattern) {
 			const value = stored(text.slice(0, DATE.pattern) + String.fromCharCode(DATE.calendar) + text.slice(DATE.pattern));
 			tokens.push({ ...token, value });
 			dates.push({ start: base + token.start, end: base + token.start + token.length, language: text.charCodeAt(DATE.language) });
-		} else lost.add(isLink(token) ? 'links of an unknown kind' : 'fields other than page numbers and dates, kept as text');
+		} else lost.add(isLink(token) ? 'links of an unknown kind' : 'merge fields and fields of an unknown kind, kept as text');
 	}
 	return { tokens, dates };
 }
