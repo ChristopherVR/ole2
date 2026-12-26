@@ -418,7 +418,6 @@ const onPath =
 			if (number && path.segmentLength(number) === undefined) return fail(VSD_FORMULA_ERRORS.reference);
 			values[segment] = number;
 		}
-		if (path.bent && !counts) return unsupported();
 		if (path.endless && !counts) return fail(VSD_FORMULA_ERRORS.notAvailable);
 		return run(path, values);
 	};
@@ -435,7 +434,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	ABS: numeric((a) => kept(a!, Math.abs(a!.value))),
 	ACOS: unary((a) => (Math.abs(a) > 1 ? fail(VSD_FORMULA_ERRORS.number) : Math.acos(a)), UNIT_ANGLE),
 	ANG360: numeric((a) => vsdNumber(fullTurn(a!.value), kindOf(a!) === 'angle' ? a!.unit : UNIT_ANGLE)),
-	ANGLEALONGPATH: onPath((path, [travel, segment]) => angle(path.angle(travel ?? 0, segment)), 1),
+	ANGLEALONGPATH: onPath((path, [travel, segment]) => angle(path.angle(travel ?? 0, segment) ?? unsupported('unsupported-formula-path')), 1),
 	ANGLETOLOC: (evaluator, items) => evaluator.moveAngle(items, true),
 	ANGLETOPAR: (evaluator, items) => evaluator.moveAngle(items, false),
 	ARG: (evaluator, items) => (items[1] ? evaluator.run(items[1]) : plain(0)),
@@ -645,7 +644,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	NA: () => fail(VSD_FORMULA_ERRORS.notAvailable),
 	NAME: fact(({ name }) => name),
 	NEARESTPOINTONPATH: onPath((path, [x = 0, y = 0]) =>
-		plain(path.nearest({ x, y }))),
+		plain((path.nearest({ x, y }) ?? (path.nearest({ x, y }) === null ? fail(VSD_FORMULA_ERRORS.notAvailable) : unsupported('unsupported-formula-path'))))),
 	NOT: (evaluator, items) => vsdBoolean(!truthOf(evaluator.run(items[0]!))),
 	NOW: (evaluator) => vsdNumber(evaluator.context.now?.() ?? unsupported(), UNIT_DATE),
 	PAGECOUNT: fact(({ pageCount }) => pageCount),
@@ -666,7 +665,7 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	PNTX: (evaluator, items) => evaluator.coordinate(items[0]!, 'x'),
 	PNTY: (evaluator, items) => evaluator.coordinate(items[0]!, 'y'),
 	POINTALONGPATH: onPath((path, [travel, offset, segment]) => {
-		const { x, y } = path.point(travel ?? 0, offset, segment);
+		const { x, y } = path.point(travel ?? 0, offset, segment) ?? unsupported('unsupported-formula-path');
 		return { kind: 'point', x: vsdNumber(x, UNIT_DRAWING), y: vsdNumber(y, UNIT_DRAWING) };
 	}, 2),
 	POW: numeric((a, b) => power(a!, b!)),

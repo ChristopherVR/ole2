@@ -8,9 +8,9 @@ import { readVsdDrawing } from '../src/vsd-reader.js';
 import { VsdPageSheets } from '../src/vsd-shape-edit.js';
 import { VsdDocument } from '../src/index.js';
 
-const file = new Uint8Array(
-	readFileSync(new URL('./fixtures/vsd/native-paths.vsd', import.meta.url)),
-);
+const fixture = (name: string): Uint8Array =>
+	new Uint8Array(readFileSync(new URL(`./fixtures/vsd/${name}`, import.meta.url)));
+const file = fixture('native-paths.vsd');
 
 const numbers = (value: VsdFormulaValue): readonly number[] => {
 	if (value.kind === 'point') return [value.x.value, value.x.unit, value.y.value, value.y.unit];
@@ -19,10 +19,19 @@ const numbers = (value: VsdFormulaValue): readonly number[] => {
 };
 
 describe('VSD functions along a path', () => {
-	it('gives the results that Visio 16 stored', () => {
-		const drawing = readVsdDrawing(file);
+	it.each([
+		['of every kind of row', 'native-paths.vsd', 623, {}],
+		// Places where rounding decides, and lengths for which Visio often names a wrong place.
+		[
+			'of polylines',
+			'native-polylines.vsd',
+			517,
+			{ 'Between lines': 1, Closed: 1, 'No corner first': 1, 'Two parts': 1, 'Many corners': 3, 'Short start': 15 },
+		],
+	])('gives the results that Visio 16 stored for outlines %s', (_, name, count, unknown) => {
+		const drawing = readVsdDrawing(fixture(name));
 		const sheets = new VsdPageSheets(drawing, drawing.pages[0]!);
-		const refused = new Set<string>();
+		const refused: Record<string, number> = {};
 		let same = 0;
 		for (const shape of drawing.pages[0]!.shapes) {
 			const sheet = sheets.get(shape.id);
@@ -46,7 +55,8 @@ describe('VSD functions along a path', () => {
 					result = evaluateVsdFormulaNode(parseVsdFormula(formula.bytes), context);
 				} catch (error) {
 					expect((error as Error).message, label).toContain('unsupported-formula');
-					refused.add(sheets.shapeName(shape.id)!);
+					const shown = sheets.shapeName(shape.id)!;
+					refused[shown] = (refused[shown] ?? 0) + 1;
 					continue;
 				}
 				const expected = numbers(readVsdCell(sheets, sheet, address));
@@ -57,9 +67,8 @@ describe('VSD functions along a path', () => {
 				same++;
 			}
 		}
-		expect(same).toBeGreaterThan(550);
-		// Visio leaves out part of a polyline, in a way that follows no rule that was found.
-		expect([...refused]).toEqual(['Poly']);
+		expect(refused).toEqual(unknown);
+		expect(same).toBe(count);
 	});
 
 	it('follows the shape as it changes', () => {

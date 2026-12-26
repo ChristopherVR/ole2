@@ -108,7 +108,8 @@ Edits keep unknown records, block order and other CFB streams.
 - `setFormula('Height', 'Width*0.5')` gives a cell another formula or a constant. The result is calculated and stored, the cell is entered in the reader lists of the cells it names, and every cell that reads it gets its new result.
 - Formulas are written in English with decimal points, as in Visio's `FormulaU`. References can name cells of the shape, other shapes of the page (`Box!Width`, `Sheet.4!Width`), `ThePage`, `TheDoc` and `Styles!name!`.
 - The path functions, such as `PATHLENGTH(Geometry1.Path)` and `POINTALONGPATH`, are calculated from the geometry.
-- `doc.formulaSettings = {locale, measureText}` tells what is not in the drawing. `locale` holds the date, time and currency formats of the system. `measureText` gets a text with its formats and a width and returns its size in inches, for `TEXTWIDTH` and `TEXTHEIGHT`.
+- An amount of money, such as `CY(12.5,"EUR")`, is stored with its currency; `value` gives the number with the four decimals that Visio keeps.
+- `doc.formulaSettings = {locale, measureText}` tells what is not in the drawing. `locale` holds the date, time and currency formats of the system. `measureText` gets a text with its formats and a width and returns its size in inches, for `TEXTWIDTH` and `TEXTHEIGHT`; `vertical` is set for text whose lines run down.
 - A formula that is not calculated here, such as `USERUI`, is refused with a reason. Pass its result as a third argument to store it anyway.
 - A formula that fails in Visio is stored with its error, and the cell keeps the value it had.
 

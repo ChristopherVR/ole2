@@ -18,6 +18,8 @@ export const VSD_PATH_CELL = 4;
 /** The event of a shape that is moved, turned or resized. */
 export const VSD_MOVED = { section: VSD_OBJECT_SECTION, row: 5, cell: 3 } as const;
 const SHAPE_DATA = 0xd1;
+const FLAGS = 0x89;
+const NO_FILL = 1;
 const MOVE_TO = 0x8a;
 const LINE_TO = 0x8b;
 const ARC_TO = 0x8c;
@@ -82,7 +84,9 @@ export function vsdSheetPath(
 		const address: VsdCellAddress = { section: VSD_OBJECT_SECTION, row: VSD_ROW_TRANSFORM, cell };
 		return sheet.read(address);
 	};
-	return VsdPath.from(rows, { width: size(2), height: size(3) });
+	const flags = source.children(list).find(({ type }) => type === FLAGS);
+	const filled = !!flags && !(source.data(source.record(flags))[0]! & NO_FILL);
+	return VsdPath.from(rows, { width: size(2), height: size(3), filled });
 }
 
 type Calculate = (formula: Uint8Array) => number;

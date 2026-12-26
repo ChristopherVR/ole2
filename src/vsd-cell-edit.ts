@@ -375,15 +375,16 @@ export function vsdFormulaContext(
 			const source = at(reference);
 			const { formats } = sheets;
 			const block = formats.textBlock(source);
-			// Lines of vertical text were not measured.
-			if (!measureText || !block || block.vertical) return undefined;
+			if (!measureText || !block) return undefined;
 			const text = textOfSheet(source);
 			const [across, along] = [block.leftMargin + block.rightMargin, block.topMargin + block.bottomMargin];
 			const { width, height } = measureText({
 				text,
 				characterRuns: formats.characters(source, text.length),
 				paragraphRuns: formats.paragraphs(source, text.length),
-				width: most === undefined ? undefined : Math.max(0, most - across),
+				// Lines of vertical text run between the top and bottom margins, but Visio adds the others to the width.
+				width: most === undefined ? undefined : Math.max(0, most - (block.vertical ? along : across)),
+				...(block.vertical ? { vertical: true as const } : {}),
 			});
 			if (!(width >= 0 && height >= 0 && Number.isFinite(width + height))) {
 				throw new VsdError('invalid-text-measure');

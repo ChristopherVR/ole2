@@ -153,7 +153,11 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 - Version 1 of Visio is not decoded: no description and no sample was found in the lists of PRONOM and the Archive Team, in libvisio and Apache POI, in the sample sets of the PRONOM research week, of sembiance.com and WinWorld, or among 637 Visio files of discmaster.textfiles.com.
 - A new `Dynamic connector` master has an icon and a prompt of this library, not the ones of Visio; `master.setIcon` and `master.prompt` change them.
 - The containers of Visio's gallery are not part of this library, as they are Microsoft's drawings. `addContainer` uses such a master when a drawing of yours has it (`masterId`, `headingStyle`); without one, headings are plain.
-- Some formulas are refused: a currency amount as the result of a cell; the currency code `XXX`; a few time pictures such as `ttttt` and `g`, and times that would round up to midnight; `TEXTWIDTH` and `TEXTHEIGHT` of vertical text; path functions other than `SEGMENTCOUNT` on a polyline row; and some sums and roundings of pairs of units (`unsupported-formula-unit`). `TEXTWIDTH`, `TEXTHEIGHT` and formats of the system need `doc.formulaSettings`. An edit that reaches such a cell refuses, because Visio does not recalculate stored results when it opens a drawing.
+- Some formulas are refused, with a reason, because an edit that reaches such a cell must store its result: Visio does not recalculate a drawing when it opens it.
+  - `TEXTWIDTH`, `TEXTHEIGHT` and formats of the system need `doc.formulaSettings`; the system currency `SYS` and long names of currencies (`FORMAT` with `uu`) are not in it.
+  - Pictures for Asian calendars, `[h]` for a date, digits mixed with parts of a date, numbers from 10^15 on and powers of large areas in `FORMAT`; and `FORMAT(…,"@")` of a whole number that a function returned, of which Visio shows some with decimals and some without.
+  - Amounts of money from 1.8 × 10^12 on, which Visio damages when it saves.
+  - Places along a polyline with two or more corners where Visio's own search often stops at a wrong place, and the nearest point where rounding decides between two (`unsupported-formula-path`). In a test of 4,830 new samples 97.4 % were calculated and all of these were right.
 - Visio computes the route of a dynamic connector and publishes no rules for it. A route is written where every sample matched Visio, those that were not used to find the rule too. Refused (`glued-connector`, `obstructed-connector`) unless `connectorRouting` is `'simple'`:
   - shapes that overlap, in other styles than right-angled, or that only just overlap;
   - shapes so placed that two routes are nearly as good;
@@ -175,6 +179,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 - `USERUI` depends on the program that shows the drawing, so it is not calculated.
 - Visio also leaves containers and their members where they are when a program, not a person, moves a shape. `FitToContents` does nothing to a turned container.
 - A layer of version 5 or 6 without a universal name keeps none in Visio's own conversion too; Visio shows its local name.
+- Along a polyline Visio leaves the last line out of the length, reaches that line only for the last part of the length, and has no nearest point (`#N/A`) except at the start of the path.
 - Rounded areas are thousands of times too small, and `INT`, `ROUND` and `TRUNC` of a negative pair of units lose its whole units. These are Visio's results.
 
 ## Publisher (PUB)
