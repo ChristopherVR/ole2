@@ -2,7 +2,7 @@ export { parseOle2 as parseCompoundFile } from './ole2-parser-read.js';
 export * from './ole2-document.js';
 export * from './ole2-document-base.js';
 export { decryptOfficeDocument, encryptOfficeDocument, readOfficeEncryption } from './office-encryption.js';
-export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme } from './office-encryption.js';
+export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme, OoxmlEncryptionHash, OoxmlEncryptionScheme } from './office-encryption.js';
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
