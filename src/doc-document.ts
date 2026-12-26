@@ -427,7 +427,7 @@ export class DocDocument extends Ole2DocumentBase {
 		])));
 	}
 
-	/** Add an inline PNG, JPEG, BMP, EMF or placeable WMF picture at an absolute CP of any story. */
+	/** Add an inline PNG, JPEG, GIF, TIFF, BMP, EMF or placeable WMF picture at an absolute CP of any story. */
 	addPicture(cp: number, bytes: Uint8Array, options: DocNewPictureOptions = {}): DocEditablePicture {
 		return docHandles.addPicture(this.#editor, cp, bytes, options);
 	}

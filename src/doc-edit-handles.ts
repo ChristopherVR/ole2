@@ -405,7 +405,7 @@ export interface DocEditablePicture {
 	alt: string;
 	/** With one side given the other keeps the proportions. */
 	resize(size: { widthTwips?: number; heightTwips?: number }): void;
-	/** Show another PNG, JPEG, BMP, EMF or placeable WMF file. Size, crop and description stay unless given. */
+	/** Show another PNG, JPEG, GIF, TIFF, BMP, EMF or placeable WMF file. Size, crop and description stay unless given. */
 	replace(bytes: Uint8Array, options?: DocNewPictureOptions): void;
 	remove(): void;
 }

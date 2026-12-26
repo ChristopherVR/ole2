@@ -27,7 +27,7 @@ import type { CompoundFileNode } from './ole2-tree-write.js';
 import { encodePngParts } from './utils/png-encoder.js';
 
 export interface DocNewObjectOptions extends DocObjectSource, DocNewPictureOptions {
-	/** Picture shown in the text: PNG, JPEG, BMP, EMF or placeable WMF. An empty frame when left out; Word draws the content when the object is next opened. */
+	/** Picture shown in the text: PNG, JPEG, GIF, TIFF, BMP, EMF or placeable WMF. An empty frame when left out; Word draws the content when the object is next opened. */
 	preview?: Uint8Array | undefined;
 }
 
