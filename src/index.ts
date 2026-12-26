@@ -18,6 +18,8 @@ export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatCh
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 export type { DocFormField, DocFormFieldType, DocFormTextType } from './doc-form-fields.js';
 export type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+export { drawObjectPicture } from './object-picture/index.js';
+export type { ObjectPictureSource, PictureSize } from './object-picture/index.js';
 export type { DocControl, DocControlChange, DocControlPreviewOptions, DocControlType, DocNewControlOptions } from './doc-edit-controls.js';
 export type { DocGraphChange, DocGraphData, DocGraphSeries, DocGraphType, DocNewGraph } from './doc-graph.js';
 export type { DocObjectFile, DocObjectSource } from './doc-ole-storage.js';
@@ -60,7 +62,8 @@ export type { VsdGeometryFlags, VsdNewGeometryRow } from './vsd-geometry-edit.js
 export type { VsdFont, VsdStyle, VsdStyleIds } from './vsd-styles.js';
 export type { VsdConnection } from './vsd-connections.js';
 export type { VsdComment, VsdCommentChanges, VsdNewComment } from './vsd-comments.js';
-export type { VsdNewContainer } from './vsd-containers.js';
+export type { VsdContainerResize, VsdNewContainer } from './vsd-containers.js';
+export type { VsdFormulaLocale, VsdFormulaSettings, VsdTextMeasure, VsdTextMeasureRequest } from './vsd-formula-settings.js';
 export type { VsdConnectorRouting, VsdSimpleRoute } from './vsd-routing.js';
 export type { VsdActionChanges, VsdActionRow, VsdConnectionPoint, VsdHyperlinkChanges, VsdHyperlinkRow, VsdPropertyChanges, VsdPropertyRow, VsdRowValue, VsdUserChanges, VsdUserRow } from './vsd-rows.js';
 export type { VsdNewPage, VsdPageUnit } from './vsd-pages.js';

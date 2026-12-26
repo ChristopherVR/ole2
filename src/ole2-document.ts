@@ -1,6 +1,7 @@
 /** Unified, checked format dispatch. Erased generics never substitute validation. */
 import { Ole2DocumentError, Ole2PasswordError } from './ole2-document-base.js';
 import { openOfficeDocument } from './office-encryption.js';
+import { isBareOldWorkbook } from './legacy-excel-old-records.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { repairIrregularCompoundFile, type CompoundFileStreamResizeOptions } from './ole2-stream-resize.js';
 import { CfbDocument } from './cfb-document.js';
@@ -53,11 +54,13 @@ function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguo
  * Office decoding falls back to CfbDocument with an explicit diagnostic.
  * Checked parsing requires a runtime expectation. `expect:'cfb'` explicitly
  * selects container inspection for any valid compound file, as stored: a
- * password is not used. A wrong password always throws Ole2PasswordError. */
+ * password is not used. A wrong password always throws Ole2PasswordError. A file of
+ * Excel 2 to 4 has no container, so it is a workbook or an error. */
 export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions):Ole2Document;
 export function parseOle2<K extends Ole2Format>(input:Ole2Input,options:Ole2ParseOptions<K>):Ole2DocumentsByKind[K];
 export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions&{readonly expect?:Ole2Format}):Ole2Document {
  const bytes=bytesOf(input);
+ if(options?.expect!=='cfb'&&isBareOldWorkbook(bytes))return openOldWorkbook(bytes,options);
  if(!options?.repair)return openDocument(bytes,options);
  // The reader reports what is wrong with a file that is no compound file at all.
  const container=new CfbDocument(bytes);
@@ -87,6 +90,19 @@ function openDocument(bytes:Uint8Array,options?:Ole2PasswordOptions&{readonly ex
   if(error instanceof Ole2PasswordError&&(checked||options?.password!==undefined))throw error;
   if(checked)throw new Ole2DocumentError('unsupported-model',`Cannot decode ${detected.format} model: ${error instanceof Error?error.message:String(error)}`);
   return new CfbDocument(bytes,detected.format,[{code:'unsupported-model',message:error instanceof Error?error.message:String(error),...(passwordRequired?{passwordRequired}:{})}]);
+ }
+}
+/** Files of Excel 2 to 4 have no container that could be inspected instead of a workbook that is not readable. */
+function openOldWorkbook(bytes:Uint8Array,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format}):XlsDocument {
+ if(options?.expect!==undefined&&options.expect!=='xls')throw new Ole2DocumentError('format-mismatch',`Expected ${options.expect}; detected xls.`);
+ try {
+  const opened=openOfficeDocument(bytes,options?.password);
+  const document=new XlsDocument(opened.bytes);
+  if(opened.protection)document.keepProtection(opened.protection);
+  return document;
+ } catch(error) {
+  if(error instanceof Ole2PasswordError)throw error;
+  throw new Ole2DocumentError('unsupported-model',`Cannot decode xls model: ${error instanceof Error?error.message:String(error)}`);
  }
 }
 function createModel(format:'doc'|'xls'|'ppt'|'vsd'|'pub',bytes:Uint8Array):DocDocument|XlsDocument|PptDocument|VsdDocument|PubDocument {

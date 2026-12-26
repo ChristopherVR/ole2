@@ -31,6 +31,7 @@ import {
 	readVsdFormulaText,
 	resolveVsdCell,
 	vsdCellName,
+	vsdFormulaCalls,
 	vsdFormulaReferences,
 	writeVsdFormula,
 	type VsdFormulaNames,
@@ -40,6 +41,8 @@ import {
 } from './vsd-formula-text.js';
 import { VSD_UNITS } from './vsd-formula-names.js';
 import {
+	numberOf,
+	parseVsdNumberText,
 	textOfValue,
 	unsupported,
 	UNIT_ANGLE,
@@ -48,6 +51,9 @@ import {
 	vsdNumber,
 	type VsdFormulaValue,
 } from './vsd-formula-value.js';
+import { vsdFormulaSettings } from './vsd-formula-settings.js';
+import type { VsdBounds } from './vsd-formula-eval.js';
+import { VSD_MOVED, VSD_PATH_CELL, vsdSheetBounds, vsdSheetPath } from './vsd-sheet-path.js';
 import { readVsdStyles } from './vsd-styles.js';
 import { VsdError, type VsdDrawingData } from './vsd-reader.js';
 import { joinBytes, u32, vsdCellBlock, vsdDependent } from './vsd-records.js';
@@ -303,17 +309,33 @@ function owners(sheets: VsdPageSheets, sheet: VsdSheet): VsdSheet[] {
 	return chain;
 }
 
+/** Text of a shape without the mark at its end. */
+const textOfSheet = (sheet: VsdSheet): string =>
+	(sheet.shape.text ?? sheet.master?.shape.text ?? '').replace(/\n$/, '');
+
 function facts(sheets: VsdPageSheets, sheet: VsdSheet): VsdSheetFacts {
 	const { type } = sheet.header;
 	const isPage = type === PAGE_SHEET;
 	const pageName = sheets.formats.pageName(sheets.page.id);
-	const text = isPage ? undefined : (sheet.shape.text ?? sheet.master?.shape.text ?? '');
+	const text = isPage ? undefined : textOfSheet(sheet);
 	return {
 		...(TYPE_NAMES[type] ? { id: sheet.shape.id, name: isPage ? 'ThePage' : sheets.shapeName(sheet.shape.id), type, typeName: TYPE_NAMES[type] } : {}),
 		...(isPage ? {} : { oneDimensional: sheet.isOneDimensional() }),
 		...(pageName === undefined ? {} : { pageName }),
 		...(text === undefined ? {} : { text }),
 	};
+}
+
+/** Box around a sheet in the coordinates of its owner. */
+export function vsdBoundsIn(sheets: VsdPageSheets, sheet: VsdSheet, depth = 0): VsdBounds | undefined {
+	return vsdSheetBounds(sheet, {
+		calculate: (source) => (formula) =>
+			numberOf(evaluate(sheets, source, parseVsdFormula(formula), depth + 1)).value,
+		members: ({ shape }) =>
+			shape.kind === 'group'
+				? sheets.shapes.filter((item) => item.parentId === shape.id).map(({ id }) => sheets.get(id))
+				: [],
+	});
 }
 
 /** What the evaluator can see from one sheet. */
@@ -342,6 +364,49 @@ export function vsdFormulaContext(
 			return !local && !!findRecord(sheets, source, node.address);
 		},
 		facts: (reference) => facts(sheets, at(reference)),
+		path: ({ sheet: reference, address }) => {
+			if (!isGeometry(address.section) || address.row !== 0 || address.cell !== VSD_PATH_CELL) return null;
+			const source = at(reference);
+			return vsdSheetPath(source, address.section, (formula) =>
+				numberOf(evaluate(sheets, source, parseVsdFormula(formula), depth + 1)).value);
+		},
+		measure: (reference, most) => {
+			const { measureText } = vsdFormulaSettings();
+			const source = at(reference);
+			const { formats } = sheets;
+			const block = formats.textBlock(source);
+			// Lines of vertical text were not measured.
+			if (!measureText || !block || block.vertical) return undefined;
+			const text = textOfSheet(source);
+			const [across, along] = [block.leftMargin + block.rightMargin, block.topMargin + block.bottomMargin];
+			const { width, height } = measureText({
+				text,
+				characterRuns: formats.characters(source, text.length),
+				paragraphRuns: formats.paragraphs(source, text.length),
+				width: most === undefined ? undefined : Math.max(0, most - across),
+			});
+			if (!(width >= 0 && height >= 0 && Number.isFinite(width + height))) {
+				throw new VsdError('invalid-text-measure');
+			}
+			return { width: width + across, height: height + along };
+		},
+		evaluateText: (reference) => {
+			const source = at(reference);
+			const text = textOfSheet(source).trim();
+			// Visio takes `5"` for a length here, though it is an angle in a formula.
+			const number = /^(true|false)$/i.test(text) ? undefined : parseVsdNumberText(text);
+			if (number) return number;
+			let node: VsdFormulaNode;
+			try {
+				node = readVsdFormulaText(text, vsdFormulaNames(sheets, source));
+			} catch (error) {
+				if (!(error instanceof VsdError)) throw error;
+				// Numbers with units that are only known to Visio would come out as 0.
+				return /^[-+.\d]/.test(text) ? unsupported('unsupported-formula-number') : undefined;
+			}
+			return evaluate(sheets, source, node, depth + 1);
+		},
+		bounds: () => vsdBoundsIn(sheets, sheet, depth),
 		color: (index) => sheets.colorAt(index),
 		toParent: (x, y) => toParent(sheet, x, y),
 		toPage: (reference, x, y) => {
@@ -489,6 +554,19 @@ const keepsFormulaOnly = (type: number, cell: number): boolean =>
 	(type === 0xa0 && cell >= 20) ||
 	(type === 0xbf && cell === 3);
 
+/** Cells whose changes a formula follows: those that it names, and what the box around the shape
+ * depends on. */
+function readBy(node: VsdFormulaNode): ReturnType<typeof vsdFormulaReferences> {
+	const calls = new Set(vsdFormulaCalls(node));
+	const own = (row: number, cell: number) =>
+		({ kind: 'cell', address: { section: VSD_OBJECT_SECTION, row, cell } }) as const;
+	return [
+		...vsdFormulaReferences(node),
+		...(calls.has('BOUNDINGBOXDIST') ? [2, 3, 4, 5, 6, 7, 8].map((cell) => own(VSD_ROW_TRANSFORM, cell)) : []),
+		...(calls.has('BOUNDINGBOXRECT') ? [own(VSD_MOVED.row, VSD_MOVED.cell)] : []),
+	];
+}
+
 /** Give a cell another formula. The caller refreshes the cells that read it. */
 export function storeVsdFormula(
 	sheets: VsdPageSheets,
@@ -508,7 +586,7 @@ export function storeVsdFormula(
 	}
 	const pageId = sheets.page.id;
 	const old = vsdFormulaIn(type, sheet.data(record), address.cell);
-	const references = vsdFormulaReferences(node);
+	const references = readBy(node);
 	const at = (item: (typeof references)[number]): VsdSheet => vsdSheetOf(sheets, sheet, item.sheet);
 	if (references.some((item) => at(item) === sheet && sameVsdAddress(item.address, address))) {
 		throw new VsdError('circular-formula');
@@ -516,7 +594,7 @@ export function storeVsdFormula(
 	const constant = isConstant(type, address.cell, node);
 	const bytes = constant ? undefined : encodeVsdFormula(node, names);
 	// Everything that a formula names must exist, even when its value is not used.
-	for (const item of references) readVsdCell(sheets, at(item), item.address);
+	for (const item of vsdFormulaReferences(node)) readVsdCell(sheets, at(item), item.address);
 	for (const id of vsdFormulaSheets(node)) sheets.get(id);
 	const silent = type === 0x84 || (type === 0xa9 && address.cell === 3);
 	const value = silent
@@ -534,9 +612,9 @@ export function storeVsdFormula(
 	);
 	sheet.update(record, changeVsdStoredCell(type, address.cell, stored, bytes));
 	if (old) {
-		let before: ReturnType<typeof vsdFormulaReferences> = [];
+		let before: ReturnType<typeof readBy> = [];
 		try {
-			before = vsdFormulaReferences(parseVsdFormula(old));
+			before = readBy(parseVsdFormula(old));
 		} catch (error) {
 			// Glue and route formulas hold tokens of their own, which other parts keep in step.
 			if (!(error instanceof VsdError)) throw error;
@@ -723,7 +801,7 @@ function plainValue(value: VsdFormulaValue): number | string | boolean {
 		case 'error':
 			return 0;
 		case 'point':
-			return textOfValue(value);
+			return `PNT(${value.x.value},${value.y.value})`;
 	}
 }
 

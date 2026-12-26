@@ -5,10 +5,10 @@ import { addVsdConnectorMaster } from './vsd-connector-master.js';
 import { VsdEdit } from './vsd-edit.js';
 import { VSD_OBJECT_SECTION, VSD_ROW_ENDPOINTS, type VsdCellAddress } from './vsd-formula.js';
 import {
-	checkRoutes,
 	readVsdGlue,
-	vsdPathList,
+	placeVsdRoutes,
 	planVsdRoute,
+	vsdConnectorLines,
 	type VsdConnection,
 } from './vsd-connections.js';
 import { readVsdDrawing, VsdError, type VsdDrawingData } from './vsd-reader.js';
@@ -25,6 +25,7 @@ import {
 	vsdList,
 	type VsdDependentEntry,
 } from './vsd-records.js';
+import { vsdPathList } from './vsd-line-jumps.js';
 import { vsdRouteRecords } from './vsd-route.js';
 import {
 	editVsdSheets,
@@ -246,10 +247,13 @@ export function addVsdConnector(
 		{ connectorId: id, end: 'begin', shapeId: from },
 		{ connectorId: id, end: 'end', shapeId: to },
 	];
-	const route = planVsdRoute(sheets, glue, undefined, true);
+	const lines = vsdConnectorLines(sheets);
+	const route = planVsdRoute(sheets, glue, undefined, true, lines);
 	const { id: masterId, sheet: master } = findConnectorMaster(edit.drawing)!;
 	const { transform, endpoints, points, label } = vsdRouteRecords(id, route.path);
-	checkRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to] }]);
+	const arcs = placeVsdRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to], glue }], lines).get(id)!;
+	const [start, first] = [route.path[0]!, points[0]!];
+	const jumps = arcs.map(({ x, y }) => ({ x: x - start.x + first.x, y: y - start.y + first.y }));
 
 	const source = (type: number, chunk = master.first(type)!): Uint8Array =>
 		inheritedVsdRecord(type, vsdChunkData(master.block.bytes, chunk));
@@ -313,7 +317,7 @@ export function addVsdConnector(
 		vsdChunk(NAMES, names.id, 3, vsdChunkData(bytes, names)),
 		handle,
 		vsdChunk(INSTANCE_BOUNDS, 3, 2, bounds),
-		vsdPathList(4, 2, Uint8Array.of(1, 1, 0x2f), points),
+		vsdPathList(4, 2, Uint8Array.of(1, 1, 0x2f), points, jumps),
 	];
 	[from, to].forEach((target, i) => {
 		const sheet = sheets.get(target);

@@ -1,6 +1,6 @@
 /**
  * Sheet settings of Excel 5.0/95 whose records differ in BIFF8: page breaks, headers,
- * printer settings, filters and scenarios.
+ * printer settings, sorting, filters, scenarios and consolidation.
  *
  * @module legacy-excel-biff5-settings
  */
@@ -91,6 +91,37 @@ function scenarios(data: Uint8Array): Uint8Array {
 	return out.done();
 }
 
+/** `DCONREF` and `DCONNAME`: a range or name, then its sheet or file. */
+function consolidated(op: number, data: Uint8Array, decoder: TextDecoder): Uint8Array {
+	let at = op === 0x0051 ? 6 : 0;
+	const out = new ByteWriter().bytes(data.subarray(0, at));
+	for (let left = op === 0x0051 ? 1 : 2; left > 0; left--) {
+		const count = data[at++] ?? 0;
+		if (at + count > data.length) refuse('malformed-records');
+		const value = decoder.decode(data.subarray(at, at + count));
+		at += count;
+		if (value) unicode(out, value);
+		else out.u16(0);
+	}
+	return out.done();
+}
+
+/** `SORT`: the options are followed by the names of up to three keys. */
+function sort(data: Uint8Array, decoder: TextDecoder): Uint8Array {
+	const out = new ByteWriter().bytes(data.subarray(0, 2));
+	const texts: string[] = [];
+	let at = 5;
+	for (const count of data.subarray(2, 5)) {
+		if (at + count > data.length) refuse('malformed-records');
+		texts.push(decoder.decode(data.subarray(at, at + count)));
+		at += count;
+	}
+	if (data.length < 5) refuse('malformed-records');
+	for (const text of texts) out.u8(text.length);
+	for (const text of texts) if (text) unicode(out, text, false);
+	return out.u8(0).done();
+}
+
 /** A record in BIFF8 layout, or undefined when it holds nothing. */
 export function convertSettings(op: number, data: Uint8Array, decoder: TextDecoder): Uint8Array | undefined {
 	const view = viewOf(data);
@@ -116,6 +147,14 @@ export function convertSettings(op: number, data: Uint8Array, decoder: TextDecod
 		}
 		case 0x004d:
 			return printer(data, decoder);
+		case 0x0051:
+		case 0x0052:
+			return consolidated(op, data, decoder);
+		case 0x01b5:
+			// No sample of a built-in name in this form is known.
+			return refuse('consolidation-not-convertible');
+		case 0x0090:
+			return sort(data, decoder);
 		case 0x009e:
 			return filter(data, decoder);
 		case 0x00ae:

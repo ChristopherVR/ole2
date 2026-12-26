@@ -1,6 +1,6 @@
 /** A new binary Visio v11 drawing with one page, built from the same parts that Visio writes for a
  * blank drawing: colours, styles, fonts, a window, the page and the drawing's own sheet. */
-import { buildCompoundFile } from './ole2-tree-write.js';
+import { buildCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 import { createOlePropertySetStream } from './ole-property-sets.js';
 import { FMTID_DOCUMENT_SUMMARY_INFORMATION } from './ole-property-types.js';
 import { compressVsdBlock } from './vsd-compression.js';
@@ -150,6 +150,26 @@ export interface VsdNewPart {
 	readonly fonts: readonly number[];
 }
 
+/** A window: it shows a page, or belongs to a stencil. */
+export interface VsdNewWindow {
+	readonly index: number;
+	readonly data: Uint8Array;
+	readonly page?: number;
+}
+
+/** What a drawing has beside its pages, in the form of the file. */
+export interface VsdDrawingSettings {
+	/** Settings of the printer driver, and the names of driver, printer and port. */
+	readonly printer?: readonly [device: Uint8Array, names: Uint8Array];
+	/** What add-ons are called for. */
+	readonly events?: readonly { readonly index: number; readonly data: Uint8Array }[];
+	/** Windows in place of the one that shows the first page, and the size of the program's window. */
+	readonly windows?: readonly VsdNewWindow[];
+	readonly frame?: Uint8Array;
+	/** Data that programs keep in the drawing. */
+	readonly solution?: Uint8Array;
+}
+
 export interface VsdDrawingContent {
 	/** The first string is empty; none stands there twice. */
 	readonly strings: readonly string[];
@@ -175,6 +195,7 @@ export interface VsdDrawingContent {
 	readonly view: readonly [width: number, height: number, page: number];
 	/** Five times of the drawing, such as the one of its creation. */
 	readonly times?: Uint8Array;
+	readonly settings?: VsdDrawingSettings;
 }
 
 function drawingTree(content: VsdDrawingContent): Node {
@@ -199,7 +220,9 @@ function drawingTree(content: VsdDrawingContent): Node {
 		return Array.from(children);
 	};
 	const windowHead = new Uint8Array(0x24);
-	windowHead.set([0, 4, 0, 3], 8);
+	const { printer, events, solution, frame = Uint8Array.of(0, 4, 0, 3), windows } = content.settings ?? {};
+	const shown = windows ?? [{ index: 0, data: drawingWindow(...view) }];
+	windowHead.set(frame, 8);
 	const slots: (Node | undefined)[] = [];
 	slots[0] = leaf(0x16, 0x42, joinBytes([Uint8Array.of(0, 3, content.colors.length, 0), ...content.colors.map((c) => Uint8Array.of(c >>> 16, (c >>> 8) & 0xff, c & 0xff, 0))]));
 	slots[1] = empty(0x17, 0x18);
@@ -220,7 +243,7 @@ function drawingTree(content: VsdDrawingContent): Node {
 	);
 	slots[9] = empty(0x24, 0x14);
 	slots[11] = empty(0x21, 0x18);
-	slots[12] = table(0x29, 0x52, 0x28, [leaf(0x2a, 0x43, drawingWindow(...view))], [0], windowHead);
+	slots[12] = table(0x29, 0x52, 0x28, sparse(shown.map(({ index, data }) => [index, leaf(0x2a, 0x43, data)])), shown.map(({ index }) => index), windowHead);
 	slots[13] = table(
 		0x27,
 		0x50,
@@ -232,6 +255,14 @@ function drawingTree(content: VsdDrawingContent): Node {
 	slots[16] = table(0xd8, 0x50, 0x18, Array.from(content.fonts, (name) => (name === undefined ? undefined : font(name))));
 	slots[18] = parallel(0x3f, [[5, usedStrings(...styleUses)], [14, usedStrings(...sheetUses)]]);
 	slots[19] = parallel(0x44, [[5, pageData()], [14, pageData()]]);
+	if (printer) printer.forEach((data, i) => (slots[6 + i] = leaf(0x1b + i, 0x42, data)));
+	if (events) {
+		const indexes = events.map(({ index }) => index);
+		const eventHead = new Uint8Array(12);
+		eventHead.set(u32(Math.max(...indexes) + 1), 8);
+		slots[17] = table(0x2e, 0x50, 0x18, sparse(events.map(({ index, data }) => [index, leaf(0x2f, 0x43, data)])), indexes, eventHead);
+	}
+	if (solution) slots[20] = leaf(0xd1, 0x42, solution);
 	slots[25] = table(0x32, 0x50, 0x18, strings.map(string), strings.map((_, i) => i));
 	const head = rootHead(defaults, order.length, pages.length - order.length);
 	head.set(u32(view[2]), ACTIVE_PAGE);
@@ -275,8 +306,8 @@ function writeStream(root: Node): Uint8Array {
 	return joinBytes(parts);
 }
 
-/** A file with the given content. `properties` are streams that stand beside the drawing. */
-export function writeVsdDrawing(content: VsdDrawingContent, properties: readonly { readonly path: readonly string[]; readonly data: Uint8Array }[] = []): Uint8Array {
+/** A file with the given content. `others` are streams and storages that stand beside the drawing. */
+export function writeVsdDrawing(content: VsdDrawingContent, others: readonly CompoundFileNode[] = []): Uint8Array {
 	const streams = [
 		{ path: ['\u0005SummaryInformation'], data: createOlePropertySetStream() },
 		{ path: ['\u0005DocumentSummaryInformation'], data: createOlePropertySetStream(FMTID_DOCUMENT_SUMMARY_INFORMATION) },
@@ -284,7 +315,8 @@ export function writeVsdDrawing(content: VsdDrawingContent, properties: readonly
 	return buildCompoundFile(
 		[
 			{ path: ['VisioDocument'], data: writeStream(drawingTree(content)) },
-			...streams.map((stream) => properties.find(({ path }) => path[0] === stream.path[0]) ?? stream).map(({ path, data }) => ({ path: [...path], data })),
+			...streams.map((stream) => others.find(({ path }) => path[0] === stream.path[0]) ?? stream).map(({ path, data }) => ({ path: [...path], data })),
+			...others.filter(({ path }) => !streams.some((stream) => stream.path[0] === path[0])),
 		],
 		{ rootClsid: VISIO_CLSID },
 	);

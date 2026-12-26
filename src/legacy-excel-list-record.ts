@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-list-record
  */
+import type { XlsListColumn, XlsListStyle } from './legacy-excel-list-codec.js';
 import {
 	ByteWriter,
 	MAX_RECORD_DATA,
@@ -47,6 +48,12 @@ export interface XlsList {
 	source: 'range' | 'sharePoint' | 'xml' | 'query';
 	/** Empty for a SharePoint list, whose columns are not read. */
 	columns: string[];
+	/** Whether the header cells have filter buttons. */
+	filterButtons?: boolean;
+	/** The looks of the list in Excel 2007 and later. */
+	style?: XlsListStyle;
+	/** Total, filter and button of each column; absent when the list has parts that are not read. */
+	fields?: XlsListColumn[];
 }
 
 interface Span {
@@ -97,7 +104,7 @@ export function writeJoined(records: readonly XlsRec[], index: number, data: Uin
 	}
 }
 
-function splitList(op: number, data: Uint8Array): XlsRec[] {
+export function splitList(op: number, data: Uint8Array): XlsRec[] {
 	const out = [rec(op, data.slice(0, MAX_RECORD_DATA))];
 	const size = MAX_RECORD_DATA - CONTINUE_HEADER;
 	for (let at = MAX_RECORD_DATA; at < data.length; at += size) {

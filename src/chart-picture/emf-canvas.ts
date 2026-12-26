@@ -7,6 +7,9 @@
 
 import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
+import { boundsOf, isPattern, isPicture, shades, type Fill, type Frame, type Pattern } from './paint.js';
+
+export type { Fill, Frame } from './paint.js';
 
 export type Point = readonly [x: number, y: number];
 export interface Stroke {
@@ -28,6 +31,10 @@ export interface TextStyle {
 	align?: 'left' | 'center' | 'right';
 	/** Turned a quarter to the left. */
 	vertical?: boolean;
+	/** Turned by degrees, counter-clockwise. */
+	angle?: number;
+	/** Squeezes or stretches the text to a width, in points. */
+	width?: number;
 }
 
 const UNIT = 20;
@@ -39,10 +46,23 @@ const WIDTHS =
 		.split(' ')
 		.map(Number);
 const advance = (code: number): number => (WIDTHS[code - 32] ?? (code >= 0x2e80 ? 1000 : 556)) / 1000;
-export function textWidth(text: string, size: number, bold = false): number {
+/** Average width of other faces in relation to the substitute face. */
+const FACES: Readonly<Record<string, number>> = { calibri: 0.9, 'aptos narrow': 0.88, 'times new roman': 0.9, cambria: 0.97, garamond: 0.84, verdana: 1.15, georgia: 1.03, 'segoe ui': 1.01 };
+/** Distance between lines of text in relation to the size of the font. */
+const LINES: Readonly<Record<string, number>> = { calibri: 1.22, 'aptos narrow': 1.22, aptos: 1.22, cambria: 1.17, verdana: 1.215, tahoma: 1.207, georgia: 1.136, 'segoe ui': 1.33, 'courier new': 1.133, garamond: 1.125 };
+export const lineHeight = (face = 'Arial'): number => LINES[face.toLowerCase()] ?? 1.15;
+const FIXED_WIDTH = /^(courier|consolas|lucida console|fixedsys|terminal)/i;
+/** Width of a character of a face, as a fraction of its size. */
+const faceAdvance = (face: string): ((code: number) => number) => {
+	if (FIXED_WIDTH.test(face)) return (code) => (code >= 0x2e80 ? 1.2 : 0.6);
+	const factor = FACES[face.toLowerCase()] ?? 1;
+	return (code) => advance(code) * factor;
+};
+export function textWidth(text: string, size: number, bold = false, face = 'Arial'): number {
+	const own = faceAdvance(face);
 	let width = 0;
-	for (let i = 0; i < text.length; i++) width += advance(text.charCodeAt(i));
-	return width * size * (bold ? 1.06 : 1);
+	for (let i = 0; i < text.length; i++) width += own(text.charCodeAt(i));
+	return width * size * (bold && !FIXED_WIDTH.test(face) ? 1.06 : 1);
 }
 
 export class EmfCanvas {
@@ -50,6 +70,7 @@ export class EmfCanvas {
 	readonly #objects = new Map<string, number>();
 	#selected: Record<string, string> = {};
 	#color = '';
+	#origin: Point = [0, 0];
 
 	constructor(
 		readonly width: number,
@@ -113,8 +134,60 @@ export class EmfCanvas {
 			this.#add(39, this.#rgb(new ByteWriter().u32(handle).u32(0), rgb).u32(0)),
 		);
 	}
+	/** An 8 by 8 pattern of two colours. */
+	#patternBrush({ rows, rgb, back }: Pattern): void {
+		this.#select('brush', `${rows.join()} ${rgb} ${back}`, (handle) => {
+			const w = new ByteWriter().u32(handle).u32(0).u32(32).u32(48).u32(80).u32(32);
+			w.u32(40).i32(8).i32(8).u16(1).u16(1).u32(0).u32(32).i32(0).i32(0).u32(2).u32(2);
+			for (const color of [back, rgb]) {
+				const value = Number.parseInt(color, 16) || 0;
+				w.u8(value).u8(value >> 8).u8(value >> 16).u8(0);
+			}
+			// Rows of a bitmap start at the bottom and take four bytes each.
+			for (const row of [...rows].reverse()) w.u8(row).u8(0).u16(0);
+			this.#add(94, w);
+		});
+	}
+	/** Draw with a clip or another origin, and return to the old state. */
+	#within(prepare: () => void, draw: () => void): void {
+		const [selected, color, origin] = [{ ...this.#selected }, this.#color, this.#origin];
+		this.#add(33, new ByteWriter());
+		prepare();
+		draw();
+		this.#add(34, new ByteWriter().i32(-1));
+		[this.#selected, this.#color, this.#origin] = [selected, color, origin];
+	}
+	/** Draw only what lies in a rectangle. */
+	clipped(x: number, y: number, width: number, height: number, draw: () => void): void {
+		this.#within(() => {
+			const [left, top] = [this.#x(x), this.#y(y)];
+			this.#add(30, new ByteWriter().i32(left).i32(top).i32(this.#x(x + width)).i32(this.#y(y + height)));
+		}, draw);
+	}
+	/** Draw with the zero point somewhere else. */
+	moved(x: number, y: number, draw: () => void): void {
+		const old = this.#origin;
+		this.#origin = [old[0] + x, old[1] + y];
+		draw();
+		this.#origin = old;
+	}
+	/** Draw only what lies in a polygon. */
+	#inside(points: readonly Point[], draw: () => void): void {
+		this.#within(() => {
+			this.#add(59, new ByteWriter());
+			this.#points(3, points);
+			this.#add(60, new ByteWriter());
+			this.#add(67, new ByteWriter().u32(1));
+		}, draw);
+	}
+	#x(value: number): number {
+		return this.#at(value + this.#origin[0]);
+	}
+	#y(value: number): number {
+		return this.#at(value + this.#origin[1]);
+	}
 	#points(type: number, points: readonly Point[]): void {
-		const list = points.map(([x, y]) => [this.#at(x), this.#at(y)] as const);
+		const list = points.map(([x, y]) => [this.#x(x), this.#y(y)] as const);
 		const w = new ByteWriter();
 		this.#bounds(w, list).u32(list.length);
 		for (const [x, y] of list) w.i32(x).i32(y);
@@ -136,14 +209,39 @@ export class EmfCanvas {
 		return w;
 	}
 
-	polygon(points: readonly Point[], fill: string | undefined, stroke?: Stroke): void {
+	/** `frame` is the area a gradient or picture covers; that of the polygon when left out. */
+	polygon(points: readonly Point[], fill: Fill | undefined, stroke?: Stroke, frame?: Frame): void {
 		if (points.length < 2 || (fill === undefined && !stroke)) return;
+		if (typeof fill === 'object') {
+			this.#paint(points, fill, frame ?? boundsOf(points));
+			this.polygon(points, undefined, stroke);
+			return;
+		}
 		this.#brush(fill);
 		this.#pen(stroke?.dash ? undefined : stroke);
 		if (fill !== undefined || !stroke?.dash) this.#points(3, points);
 		if (stroke?.dash) this.polyline([...points, points[0]!], stroke);
 	}
-	rect(x: number, y: number, width: number, height: number, fill: string | undefined, stroke?: Stroke): void {
+	#paint(points: readonly Point[], fill: Exclude<Fill, string>, frame: Frame): void {
+		this.#pen(undefined);
+		if (isPattern(fill)) {
+			this.#patternBrush(fill);
+			this.#points(3, points);
+		} else if (isPicture(fill)) {
+			const { image, tile } = fill;
+			// 96 pixels to the inch, as Excel tiles textures.
+			const [w, h] = tile ? [image.width * 0.75, image.height * 0.75] : [frame.w, frame.h];
+			if (w * h * 2500 < frame.w * frame.h) return this.polygon(points, fill.rgb);
+			this.#inside(points, () => {
+				for (let y = 0; y < frame.h - 0.01; y += h) for (let x = 0; x < frame.w - 0.01; x += w) this.image(image, [0, 0, image.width, image.height], frame.x + x, frame.y + y, w, h);
+			});
+		} else
+			for (const [part, rgb] of shades(points, fill, frame)) {
+				this.#brush(rgb);
+				this.#points(3, part);
+			}
+	}
+	rect(x: number, y: number, width: number, height: number, fill: Fill | undefined, stroke?: Stroke): void {
 		this.polygon(
 			[
 				[x, y],
@@ -187,7 +285,7 @@ export class EmfCanvas {
 		if (index % 2 === 0 && part.length > 1) this.#points(4, part);
 	}
 	/** Ellipse with the given centre and radii. */
-	ellipse(x: number, y: number, rx: number, ry: number, fill: string | undefined, stroke?: Stroke): void {
+	ellipse(x: number, y: number, rx: number, ry: number, fill: Fill | undefined, stroke?: Stroke): void {
 		this.polygon(
 			Array.from({ length: 24 }, (_, i): Point => {
 				const angle = (i / 12) * Math.PI;
@@ -201,7 +299,7 @@ export class EmfCanvas {
 	image({ header, pixels, height: rows }: Bitmap, part: readonly [x: number, y: number, width: number, height: number], x: number, y: number, width: number, height: number): void {
 		const [sx, sy, sw, sh] = part.map(Math.round) as [number, number, number, number];
 		if (sw < 1 || sh < 1 || width <= 0 || height <= 0) return;
-		const [left, top, right, bottom] = [this.#at(x), this.#at(y), this.#at(x + width), this.#at(y + height)];
+		const [left, top, right, bottom] = [this.#x(x), this.#y(y), this.#x(x + width), this.#y(y + height)];
 		const at = 80 + header.length;
 		const w = new ByteWriter();
 		this.#bounds(w, [[left, top], [right, bottom]])
@@ -228,18 +326,21 @@ export class EmfCanvas {
 	/** One line of text whose baseline runs through `x`, `y`. */
 	text(value: string, x: number, y: number, style: TextStyle): void {
 		if (!value) return;
-		const { size, bold = false, italic = false, underline = false, strikethrough = false, face: typeface = 'Arial', rgb = '000000', align = 'left', vertical = false } = style;
+		const { size, bold = false, italic = false, underline = false, strikethrough = false, face: typeface = 'Arial', rgb = '000000', align = 'left', vertical = false, angle = vertical ? 90 : 0 } = style;
 		const text = value.slice(0, 1000);
-		const width = textWidth(text, size, bold);
+		const natural = textWidth(text, size, bold, typeface);
+		const width = style.width ?? natural;
 		const back = align === 'center' ? width / 2 : align === 'right' ? width : 0;
-		const at: Point = vertical ? [x, y + back] : [x - back, y];
-		this.#select('font', `${size} ${bold} ${vertical} ${italic} ${underline} ${strikethrough} ${typeface}`, (handle) => {
+		const [cos, sin] = [Math.cos((angle * Math.PI) / 180), Math.sin((angle * Math.PI) / 180)];
+		const at: Point = [x - back * cos, y + back * sin];
+		const tenths = Math.round(angle * 10);
+		this.#select('font', `${size} ${bold} ${tenths} ${italic} ${underline} ${strikethrough} ${typeface}`, (handle) => {
 			const w = new ByteWriter()
 				.u32(handle)
 				.i32(-Math.round(size * UNIT))
 				.i32(0)
-				.i32(vertical ? 900 : 0)
-				.i32(vertical ? 900 : 0)
+				.i32(tenths)
+				.i32(tenths)
 				.i32(bold ? 700 : 400)
 				.u8(italic ? 1 : 0)
 				.u8(underline ? 1 : 0)
@@ -258,8 +359,8 @@ export class EmfCanvas {
 		const padded = new Uint8Array((chars.length + 3) & ~3);
 		padded.set(chars);
 		const w = new ByteWriter();
-		const [px, py] = [this.#at(at[0]), this.#at(at[1])];
-		const end = vertical ? [px, py - width * UNIT] : [px + width * UNIT, py];
+		const [px, py] = [this.#x(at[0]), this.#y(at[1])];
+		const end = [px + width * cos * UNIT, py - width * sin * UNIT];
 		this.#bounds(w, [
 			[px - size * UNIT, py - size * UNIT],
 			[end[0]!, end[1]!],
@@ -278,7 +379,8 @@ export class EmfCanvas {
 			.i32(-1)
 			.u32(76 + padded.length)
 			.bytes(padded);
-		for (let i = 0; i < text.length; i++) w.u32(Math.round(advance(text.charCodeAt(i)) * size * UNIT * (bold ? 1.06 : 1)));
+		const factor = natural ? width / natural : 1;
+		for (let i = 0; i < text.length; i++) w.u32(Math.round(textWidth(text[i]!, size, bold, typeface) * UNIT * factor));
 		this.#add(84, w);
 	}
 

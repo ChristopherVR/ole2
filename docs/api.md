@@ -23,9 +23,9 @@ Unsupported edits return the exact input byte array; check that result before re
 
 ## Excel
 
-`readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks, data validation, conditional formats and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (Excel 4 and earlier) or `'corrupt'`. For a protected file, pass the result of `decryptOfficeDocument(bytes, password)`; see [Password-protected files](./password-protection.md).
+`readXlsWorkbook(xlsBytes)` returns a structured `XlsWorkbook`: sheets, cells, XF styles with fonts, fills, borders and number formats, merges, views, comments, hyperlinks, data validation, conditional formats and names. It throws `XlsReadError` with `code` `'encrypted'`, `'unsupported-version'` (unknown versions and workspaces that only list files) or `'corrupt'`. For a protected file, pass the result of `decryptOfficeDocument(bytes, password)`; see [Password-protected files](./password-protection.md).
 
-Reading calculates nothing: cells carry the cached result Excel saved, and the formula text when every token is understood. `XlsDocument.recalculate(options?)` calculates the formulas of a BIFF8 document and returns `{ calculated, changed, uncalculated }`; see the [Excel guide](formats/excel.md#calculation). What this reader does not decode is listed in `unsupported`; `XlsDocument` has the charts, pictures, shapes and controls.
+Reading calculates nothing: cells carry the cached result Excel saved, and the formula text when every token is understood. `XlsDocument.recalculate(options?)` calculates the formulas of a BIFF8 document and returns `{ calculated, changed, uncalculated }`; see the [Excel guide](formats/excel.md#calculation). `XlsDocument.toBiff5(options?)` returns the workbook as an Excel 5.0/95 file, with a list of what was lost; `codePage` (1252 unless given) sets the text encoding, and `convertPicture` turns pictures into PNG or BMP. What this reader does not decode is listed in `unsupported`; `XlsDocument` has the charts, pictures, shapes and controls.
 
 ### Numeric edits
 
@@ -46,6 +46,10 @@ Supports existing NUMBER, RK and MULRK cells and returns `status: 'edited'` with
 - `parseOle2(bytes, { repair: true })`, and the same option of `parseDoc`, `parseXls`, `parsePpt`, `parseVsd` and `parsePub`, rebuilds an irregular container before opening it. `document.repaired` has the report. `resizeCompoundFileStream`, `replaceCompoundFileStream` and `editOleDocumentProperties` take the option too.
 - `buildCompoundFileParts(nodes, options)` lays out a compound file and returns `{ size, parts(), partsAsync() }`. A stream is a `Uint8Array` or `{ size, parts() }`. See [CFB compatibility](./cfb-compatibility.md#large-files-in-parts).
 - `readOfficeEncryption`, `decryptOfficeDocument` and `encryptOfficeDocument` also work on encrypted DOCX, XLSX and PPTX files, and take or return the zip package as bytes. See [Password-protected files](./password-protection.md).
+
+## Pictures of files
+
+`drawObjectPicture(source, size?)` draws the picture that stands for an embedded or linked file, as an enhanced metafile (EMF): the cells or the chart of a workbook, a Microsoft Graph chart, the picture an Office file carries of itself, or an icon with a caption. `source` holds `data`, `path`, `fileName`, `progId`, `chart`, `icon` and `caption`; `size` is in points. The documents call it for objects added without a `preview`.
 
 ## Metadata
 
@@ -88,6 +92,10 @@ The replacement must fit the existing encoding and keep its UTF-16 character cou
 To create a new deck, use `createPpt` ([PowerPoint](./formats/powerpoint.md#new-presentations)) or, from a neutral model, [PPT export](./ppt-export.md).
 
 For damaged decks that `readPptSlideTexts` refuses, `salvagePptText(bytes)` recovers read-only text, reports which recovery mode it used, and marks slides of superseded saves in `superseded`. See [CFB compatibility](./cfb-compatibility.md#powerpoint-text-recovery).
+
+## Visio
+
+The [Visio guide](./formats/visio.md) covers `VsdDocument`, its pages and its shapes. The options have types of their own: `VsdNewContainer` and `VsdContainerResize` for containers, `VsdFormulaSettings`, `VsdFormulaLocale`, `VsdTextMeasure` and `VsdTextMeasureRequest` for `doc.formulaSettings`.
 
 ## Compound files
 

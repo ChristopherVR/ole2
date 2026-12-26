@@ -173,13 +173,55 @@ function relocatable(
 	return record.opcode === RSTRING || KNOWN_XLS_RECORDS.has(record.opcode);
 }
 
+/**
+ * Whether records of unknown types can be moved. An offset is a 4-byte position in the stream,
+ * or a 2- or 4-byte distance to another record. A record without a value that could be either
+ * holds nothing that a move makes wrong; any doubt counts as an offset.
+ */
+function holdsNoOffset(
+	bytes: Uint8Array,
+	records: readonly { opcode: number; headerOffset: number; dataOffset: number; length: number }[],
+	unknown: readonly { opcode: number; headerOffset: number; dataOffset: number; length: number }[],
+): boolean {
+	const view = viewOf(bytes);
+	const starts = new Set<number>();
+	for (const { headerOffset, dataOffset } of records) starts.add(headerOffset).add(dataOffset);
+	const first = records[0]!.length + 4;
+	const bases = records.filter(({ opcode }) => opcode === 0x0809).map(({ headerOffset }) => headerOffset);
+	return unknown.every(({ opcode, headerOffset, dataOffset, length }) => {
+		if (opcode === XLS_FRT_WRAPPER || length > 8224) return false;
+		const base = bases.filter((at) => at < headerOffset).at(-1) ?? 0;
+		const near = (distance: number): boolean =>
+			distance >= 4 && [headerOffset, dataOffset, dataOffset + length, base].some((at) => starts.has(at + distance) || starts.has(at - distance));
+		// Future records repeat their own type first, which is no distance.
+		const from = length >= 2 && view.getUint16(dataOffset, true) === opcode ? 2 : 0;
+		for (let at = dataOffset + from; at + 2 <= dataOffset + length; at++) {
+			if (near(view.getUint16(at, true))) return false;
+			if (at + 4 > dataOffset + length) continue;
+			const value = view.getUint32(at, true);
+			if ((value >= first && value < bytes.length) || near(value)) return false;
+		}
+		return true;
+	});
+}
+
+/**
+ * Refuse a change of string or sheet numbers when a record of an unknown type might use them.
+ * Moving such a record is a smaller step, which `parseXlsStream` has checked.
+ */
+export function refuseUnknownRecords(stream: XlsStreamModel): void {
+	const known = ({ op }: XlsRec): boolean => op === RSTRING || KNOWN_XLS_RECORDS.has(op);
+	if (![stream.globals, ...stream.substreams.map(({ records }) => records)].every((records) => records.every(known)))
+		reject('unsupported-pointer-record');
+}
+
 /** Parse and validate a whole workbook stream. Throws `EditError` for unsafe input. */
 export function parseXlsStream(bytes: Uint8Array): XlsStreamModel {
 	if (bytes.length > MAX_STREAM) reject('unsupported-workbook');
 	const checked = model(bytes);
 	if (checked.records.length > MAX_RECORDS) reject('unsupported-workbook');
-	if (checked.records.some((r) => !relocatable(bytes, r)))
-		reject('unsupported-pointer-record');
+	const unknown = checked.records.filter((r) => !relocatable(bytes, r));
+	if (unknown.length && !holdsNoOffset(bytes, checked.records, unknown)) reject('unsupported-pointer-record');
 	const view = viewOf(bytes);
 	const globals: XlsRec[] = [];
 	const substreams: XlsSubstream[] = [];

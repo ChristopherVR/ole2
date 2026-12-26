@@ -496,7 +496,7 @@ function placeBox(
 	{ fill, horizontal, vertical, autoSize, opacity, pattern, backColor, gradient, picture, line, shape, ...place }: XlsCommentBoxInput,
 	current: XlsAnchor,
 ): XlsAnchor {
-	const grid = new SheetGrid(editor.stream.globals, editor.sheet(tab).records);
+	const grid = new SheetGrid(editor.stream.globals, editor.sheet(tab).records, editor.dpi);
 	const anchor = grid.place(place, current, { width: 0, height: 0 });
 	const { width, height } = grid.bounds(anchor);
 	if (!(width > 0 && height > 0)) refuse('invalid-placement');

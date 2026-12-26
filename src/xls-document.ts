@@ -1,6 +1,6 @@
 /** Structured BIFF8 document adapter over the preservation-safe cell editors. */
 import { XlsStorages } from './legacy-excel-storages.js';
-import { addActiveXNode, addControlNode, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsActiveXType, type XlsNewActiveXInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
+import { addActiveXNode, addControlNode, addCustomActiveXNode, type XlsNewCustomActiveXInput, addOleObjectNode, XlsControlNode, XlsOleObjectNode, type XlsActiveXType, type XlsNewActiveXInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput } from './xls-controls.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { compactCompoundFile, Ole2CompactError } from './ole2-compact.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
@@ -13,7 +13,7 @@ import { editXlsBoolErrorScalarCell } from './legacy-excel-bool-error-conversion
 import { createXlsCell, type XlsCreatableCellValue } from './legacy-excel-create-cell.js';
 import { editXlsStringScalarCell } from './legacy-excel-string-scalar-conversion.js';
 import { EditError } from './legacy-excel-record-edit-model.js';
-import { XlsRefusal } from './legacy-excel-stream-model.js';
+import { parseXlsStream, XlsRefusal, type XlsStreamModel } from './legacy-excel-stream-model.js';
 import { XlsFormulaError } from './legacy-excel-formula-parse.js';
 import { XlsWorkbookEditor, type XlsCellContent, type XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 import { mergeCells, setColumns, setRow, unmergeCells, type XlsColumnPatch, type XlsRowPatch } from './legacy-excel-layout-edit.js';
@@ -30,9 +30,17 @@ import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settin
 import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
+import { headerAt, ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
+import { QueryEditor, type XlsQueryRows, type XlsQueryTableInput } from './legacy-excel-query-edit.js';
+import { protectionBreach, protectionHash, protectSheet, protectStructure, structureHash, unlockedObjects, type XlsProtectInput, type XlsSheetProtection } from './legacy-excel-protection.js';
+import { fitRows, storeFittedRows, type XlsFittedRow, type XlsRowFitOptions } from './legacy-excel-row-fit.js';
+import { showPhonetic, type XlsPhonetic, type XlsPhoneticInput, type XlsPhoneticRun } from './legacy-excel-phonetic.js';
+import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
+import { upgradeOldWorkbook } from './legacy-excel-old-upgrade.js';
+import { writeBiff5Workbook, type XlsBiff5Options, type XlsBiff5Result } from './legacy-excel-biff5-write.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
-import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
+import { dropExternalValues, setExternalCells, setExternalName } from './legacy-excel-external-books.js';
 import { storeStreams, storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
 import type { XlsExternalCell, XlsFont, XlsRange, XlsSheetState } from './legacy-excel-workbook-types.js';
@@ -44,12 +52,21 @@ import {
 } from './xls-shapes.js';
 
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
+export type { XlsBiff5Options, XlsBiff5Result } from './legacy-excel-biff5-write.js';
+export type { XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
 export type { XlsConsolidationInput, XlsPivotSourceCells } from './legacy-excel-pivot-source.js';
 export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
+export type { XlsListColumnInput, XlsListInput, XlsNewListInput } from './legacy-excel-list-edit.js';
+export type { XlsProtectedAction, XlsProtectInput, XlsProtectionRange, XlsSheetProtection } from './legacy-excel-protection.js';
+export type { XlsFittedRow, XlsRowFitOptions } from './legacy-excel-row-fit.js';
+export type { XlsFontHeights } from './legacy-excel-font-heights.js';
+export type { XlsPhoneticInput } from './legacy-excel-phonetic.js';
+export type { XlsQueryRows, XlsQueryTableInput } from './legacy-excel-query-edit.js';
+export type { XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
 export {
@@ -60,7 +77,7 @@ export {
 export { XlsPictureNode, type XlsImageSource, type XlsNewObjectInput, type XlsObjectInput, type XlsPictureInput, type XlsPictureLooks } from './xls-objects.js';
 export {
  XlsControlNode, XlsOleObjectNode, type XlsControlInput, type XlsNewChartControlInput, type XlsNewControlInput, type XlsNewControlKind, type XlsNewOleObjectInput,
- type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXType, type XlsNewActiveXInput,
+ type XlsOleObjectFile, type XlsOleObjectInput, type XlsOleObjectPatch, type XlsActiveXControl, type XlsActiveXInput, type XlsActiveXState, type XlsActiveXType, type XlsCustomActiveXInput, type XlsNewActiveXInput, type XlsNewCustomActiveXInput,
 } from './xls-controls.js';
 export {
  XlsShapeNode, xlsShapeTypes, type XlsChartConnectorEnd, type XlsChartPlacementInput, type XlsNewChartShapeInput, type XlsNewChartWordArtInput, xlsWordArtTypes, type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
@@ -90,7 +107,7 @@ export type XlsReadonly<T> = T extends Map<infer K, infer V> ? ReadonlyMap<K, Xl
 function snapshot<T>(value: T): XlsReadonly<T> {
  const copy = structuredClone(value);
  const freeze = (item: unknown): void => {
-  if (!item || typeof item !== 'object') return;
+  if (!item || typeof item !== 'object' || ArrayBuffer.isView(item)) return;
   if (item instanceof Map) for (const entry of item.values()) freeze(entry);
   else for (const entry of Object.values(item)) freeze(entry);
   Object.freeze(item);
@@ -148,6 +165,15 @@ export class XlsCellNode {
  }
  /** Stores a string with explicit formatting runs. */
  setRichText(runs: readonly XlsRichTextRun[]): void { this.document.setCellRichText(this.sheetIndex, this.row, this.col, runs); }
+ /** Phonetic guides over the characters of the text, with `visible` for whether the cell shows them. */
+ get phonetic(): XlsReadonly<XlsPhonetic & { visible: boolean }> | undefined {
+  const { phonetic } = this.snapshot;
+  if (!phonetic) return undefined;
+  const shown = this.document.workbook.sheets[this.sheetIndex]!.phoneticRanges?.some(area => this.row >= area.firstRow && this.row <= area.lastRow && this.col >= area.firstCol && this.col <= area.lastCol) ?? false;
+  return { ...phonetic, visible: shown };
+ }
+ /** Sets phonetic guides, shows or hides them, or removes them with `null`. */
+ setPhonetic(input: (Partial<XlsPhoneticInput> & { visible?: boolean }) | null): void { this.document.setCellPhonetic(this.sheetIndex, this.row, this.col, input); }
  /** Deletes the cell record, formatting included. The handle then refers to a missing cell. */
  remove(): void { this.document.removeCell(this.sheetIndex, this.row, this.col); }
 }
@@ -220,6 +246,18 @@ export class XlsSheetNode {
  unmergeCells(row: number, col: number): void { this.document.unmergeCells(this.index, row, col); }
  /** Changes a row's height, visibility, outline level or default format. */
  setRow(row: number, patch: XlsRowPatch): void { this.document.setRow(this.index, row, patch); }
+ /** Protects the sheet, or changes how it is protected. `password` in `current` is the present one, which only `enforceProtection` asks for. */
+ protect(input: XlsProtectInput = {}, current: { password?: string } = {}): void { this.document.protectSheet(this.index, input, current.password); }
+ /** Removes the protection. With `enforceProtection` this needs the password. */
+ unprotect(password?: string): void { this.document.protectSheet(this.index, null, password); }
+ /** How the sheet is protected; undefined when it is not. */
+ get protection(): XlsReadonly<XlsSheetProtection> | undefined { return this.document.workbook.sheets[this.index]!.protection; }
+ /** Gives the password of a range that stays editable with one, for later edits under `enforceProtection`. */
+ unlockRange(name: string, password: string): void { this.document.unlockRange(this.index, name, password); }
+ /** Works out the heights of the rows without one of their own, as Excel does when it opens the file. */
+ measureRows(options: XlsRowFitOptions = {}): XlsFittedRow[] { return this.document.measureRows(this.index, options); }
+ /** Stores these heights, so that `rows` has them before Excel has opened the file. Excel still fits the rows itself. */
+ fitRows(options: XlsRowFitOptions = {}): XlsFittedRow[] { return this.document.fitRows(this.index, options); }
  /** Changes the width, visibility, outline level or default format of a span of columns. */
  setColumns(firstCol: number, lastCol: number, patch: XlsColumnPatch): void { this.document.setColumns(this.index, firstCol, lastCol, patch); }
  /** Links a range to a URL, file or workbook location, replacing a link on exactly this range. Cell text and style stay as they are. */
@@ -262,6 +300,8 @@ export class XlsSheetNode {
  insertOleObject(input: XlsNewOleObjectInput): XlsOleObjectNode { return addOleObjectNode(this.document, this, input); }
  /** Adds an ActiveX control of Microsoft Forms, such as a `commandButton` or `comboBox`. */
  insertActiveX(type: XlsActiveXType, input: XlsNewActiveXInput): XlsOleObjectNode { return addActiveXNode(this.document, this, type, input); }
+ /** Adds an ActiveX control of another library from its class and the state it wrote. The library has to be installed where the file is used. */
+ insertCustomActiveX(input: XlsNewCustomActiveXInput): XlsOleObjectNode { return addCustomActiveXNode(this.document, this, input); }
  /** Charts on this worksheet, or the one chart of a chart sheet. */
  get charts(): readonly XlsChartNode[] { return Object.freeze(this.document.sheetObjects(this.index).charts.map(item => new XlsChartNode(this.document, this, item.id))); }
  /** Adds a chart. Its references name their sheet, as in `Data!$B$2:$B$9`. */
@@ -280,17 +320,49 @@ export class XlsSheetNode {
  }
  /** Removes a pivot table and its cells. */
  removePivotTable(name: string): void { this.document.editPivots((editor) => editor.remove(this.index, name)); }
+ /** Lists of the sheet, which Excel 2007 and later call tables. */
+ get lists() { return this.snapshot.lists ?? Object.freeze([]); }
+ /** Makes a list (table) of cells. Its header cells become unique texts. */
+ addList(input: XlsNewListInput): void { const copy = structuredClone(input); this.document.editLists(this.index, (lists) => lists.add(copy)); }
+ /** Renames or resizes a list, or changes its columns, total row, filters or looks. */
+ updateList(name: string, change: XlsListInput): void { const copy = structuredClone(change); this.document.editLists(this.index, (lists) => lists.update(name, copy)); }
+ /** Turns a list into plain cells; `clear` empties them too. */
+ removeList(name: string, options: { clear?: boolean } = {}): void { const clear = options.clear === true; this.document.editLists(this.index, (lists) => lists.remove(name, clear)); }
+ /** Query tables of the sheet, with their sources. */
+ get queryTables() { return this.snapshot.queries ?? Object.freeze([]); }
+ /** Adds a query table with the rows it returned. Nothing is fetched; Excel can refresh it later. */
+ addQueryTable(input: XlsQueryTableInput): void { const copy = structuredClone(input); this.document.editQueries(this.index, (queries) => queries.add(copy)); }
+ /** Replaces the rows of a query table by new ones that the caller fetched. */
+ refreshQueryTable(name: string, result: XlsQueryRows): void { const copy = structuredClone(result); this.document.editQueries(this.index, (queries) => queries.refresh(name, copy)); }
+ /** Removes a query table and keeps its cells; `clear` empties them too. */
+ removeQueryTable(name: string, options: { clear?: boolean } = {}): void { const clear = options.clear === true; this.document.editQueries(this.index, (queries) => queries.remove(name, clear)); }
+ /** The filter of the sheet itself. Lists have their own. */
+ get autoFilter() { return this.snapshot.autoFilter; }
+ /** Puts filter buttons on the first row of a range and hides the rows that the filters exclude. `null` removes the filter. */
+ setAutoFilter(range: XlsRange | null, options: XlsSheetFilterInput = {}): void { this.document.setAutoFilter(this.index, range, options); }
 }
 
 /** Parts that one change of a drawing can touch: a member moves its group, a shape its connectors. */
+/** Streams of a shared workbook: who has it open, and its change history. */
+const HISTORY: ReadonlySet<string> = new Set(['User Names', 'Revision Log']);
 const OBJECTS: readonly ('pictures' | 'charts' | 'shapes' | 'controls' | 'oleObjects' | 'unsupported')[] = ['pictures', 'charts', 'shapes', 'controls', 'oleObjects', 'unsupported'];
 
 const XLS_CAPABILITIES = Object.freeze({
   read: Object.freeze(['BIFF8 worksheets', 'cell values and cached formulas', 'styles and merges', 'opaque compound streams']),
-  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'creating, changing, refreshing and removing pivot tables', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
-  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms can be moved, copied and removed, not changed', 'Pivot tables with settings of Excel 2007 or later are rebuilt only without those settings']),
+  write: Object.freeze(['values, blanks and removal of any worksheet cell in any row', 'formula text, including array formulas', 'formula results through recalculate()', 'cell styles, rich text runs, merges, row and column layout', 'comments, hyperlinks, data validation and conditional formats', 'inserting, replacing, adjusting, moving, resizing and removing pictures', 'creating, formatting, moving, grouping and removing shapes, connectors, text boxes and WordArt, also inside charts', 'creating, changing, moving and removing charts', 'creating, changing, moving and removing form controls, ActiveX controls of Microsoft Forms, embedded and linked objects and camera pictures', 'creating, changing, refreshing and removing pivot tables', 'creating, changing, filtering and removing lists, sheet filters and query tables', 'phonetic guides, row heights and sheet protection', 'saving as Excel 5.0/95 through toBiff5()', 'adding, copying, removing, moving, renaming and hiding sheets, defined names', 'existing NUMBER/RK/MULRK numeric values', 'explicit absent scalar cells in verified existing row blocks', 'existing LABELSST/NUMBER/RK/MULRK plain string values', 'existing NUMBER/RK/MULRK/BOOLERR boolean and error values', 'existing BLANK/MULBLANK cells to number, plain string, boolean or error values', 'existing BOOLERR cells to finite number or plain string values', 'existing LABELSST strings to finite number, boolean or error values']),
+  limitations: Object.freeze(['Excel 5.0/95 workbooks are read-only until upgradeToBiff8()', 'Formulas are calculated only by recalculate(), which lists those it cannot calculate', 'Part of an array formula or data table cannot change on its own', 'Workbooks with unknown record types that could hold a stream position refuse edits that move records', 'Plain string replacement removes rich text runs; use setRichText to keep or set them', 'ActiveX controls of other libraries than Microsoft Forms need state bytes from the caller', 'Query tables take their rows from the caller', 'Pivot tables with settings of Excel 2007 or later are rebuilt only without those settings']),
  });
-/** Excel document. BIFF8 files are editable, Excel 5.0/95 files only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
+/** Excel document. BIFF8 files are editable, files of Excel 95 and earlier only after `upgradeToBiff8()`. Every edit is verified before it is committed; formulas are calculated by `recalculate()` only. */
+export interface XlsCompactOptions {
+ /** Also remove the change history of a shared workbook. The workbook is then no longer shared. */
+ changeHistory?: boolean;
+ /**
+  * Also remove the values kept for links to other workbooks. Formulas keep their results until
+  * they are calculated, and Excel does not store such values again (its option "Save external link values").
+  */
+ externalValues?: boolean;
+}
+
 export class XlsDocument extends Ole2DocumentBase {
  get kind(): 'xls' { return 'xls'; }
  get capabilities() { return XLS_CAPABILITIES; }
@@ -298,11 +370,18 @@ export class XlsDocument extends Ole2DocumentBase {
  get sheets(): readonly XlsSheetNode[] { return this.#sheetNodes; }
  #model: XlsWorkbook;
  #needsRecalculation = false;
+ #screenDpi = 96;
+ readonly #opened = new WeakMap<XlsSheetNode, Set<string>>();
+ /**
+  * Refuse the changes that Excel would not let its user make on a protected sheet or to protected
+  * tabs (`sheet-is-protected`, `structure-is-protected`). Off by default: protection only guards against mistakes.
+  */
+ enforceProtection = false;
  #settingCellValue = false;
  constructor(input: Uint8Array) {
-  super(input);
+  super(input, true);
   const bytes = this.getBytes();
-  const streams = ['Workbook', 'Book'].filter(name => readCompoundFileStream(bytes, [name]) !== undefined);
+  const streams = this.hasNoContainer ? ['Book'] : ['Workbook', 'Book'].filter(name => readCompoundFileStream(bytes, [name]) !== undefined);
   if (streams.length === 0) throw new Ole2DocumentError('format-mismatch', 'The compound file has no root Excel workbook stream.');
   if (streams.length !== 1) throw new Ole2DocumentError('ambiguous-format', 'The compound file has multiple Excel workbook streams.');
   this.#model = readXlsWorkbook(bytes);
@@ -337,6 +416,9 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** @internal All changes are validated and parsed before committing bytes. */
  setCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
+  const sheet = this.#model.sheets[sheetIndex];
+  const guided = typeof value === 'string' && sheet?.cells.find(cell => cell.row === row && cell.col === col)?.phonetic;
+  if (sheet && typeof value === 'string' && (guided || headerAt(sheet, row, col))) return this.setCells(sheetIndex, [{ row, col, value }]);
   this.#checkWritable();
   this.#settingCellValue = true;
   try { this.#applyCellValue(sheetIndex, row, col, value); }
@@ -370,6 +452,7 @@ export class XlsDocument extends Ole2DocumentBase {
    }
    const next = readXlsWorkbook(result.bytes), selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
    if (selected?.length !== 1 || !sameValue(selected[0]!.value, value) || selected[0]!.xf !== xf) throw new UnsupportedOle2EditError('edit-verification-failed');
+   this.#enforce(next, { cells: () => true });
    this.commitBytes(result.bytes); this.#model = next; this.#needsRecalculation = true;
    return new XlsCellNode(this, sheetIndex, row, col);
   } finally { this.#settingCellValue = false; }
@@ -409,6 +492,7 @@ export class XlsDocument extends Ole2DocumentBase {
   const selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
   if (selected?.length !== 1 || !sameValue(selected[0]!.value, value))
    throw new UnsupportedOle2EditError('edit-verification-failed');
+  this.#enforce(next, { cells: () => true });
   this.commitBytes(result.bytes);
   this.#model = next;
   this.#needsRecalculation = true;
@@ -419,16 +503,17 @@ export class XlsDocument extends Ole2DocumentBase {
   return this.#vba ??= xlsVba({ bytes: () => this.getBytes(), current: () => this.#model.biffVersion === 8, edit: apply => this.#exclusive(() => this.#edit({}, false, apply)), properties: () => this.documentProperties });
  }
  /** One transaction: edit a private copy, re-read it, verify it, then commit. */
- #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes): void {
+ #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes, guarded = true): void {
   try {
    const input = this.getBytes(), stream = workbookStream(input);
-   const editor = new XlsWorkbookEditor(stream.bytes, input);
+   const editor = new XlsWorkbookEditor(stream.bytes, input, this.#screenDpi);
    apply(editor);
    const bytes = finish(editor.storages.apply(storeWorkbookStream(input, stream.name, editor.finish())));
    const next = readXlsWorkbook(bytes);
    if (!check(next)) throw new XlsRefusal('edit-verification-failed');
    const unrelated = unrelatedChange(this.#model, next, change);
    if (unrelated !== undefined) throw new XlsRefusal(`edit-verification-failed: ${unrelated}`);
+   if (guarded) this.#enforce(next, change);
    this.commitBytes(bytes);
    this.#model = next;
    if (recalculate) this.#needsRecalculation = true;
@@ -439,14 +524,24 @@ export class XlsDocument extends Ole2DocumentBase {
   }
  }
  /**
-  * Rewrites an Excel 5.0/95 workbook as an Excel 97-2003 one, so that it can be edited. Returns
+  * Resolution of the screen that sizes of pictures, shapes and charts in points are meant for: 96 at a
+  * scale of 100 %, 144 at 150 %. The file holds only the cells an object covers, and Excel makes
+  * columns a little wider or narrower at each scale. Affects only later changes; not stored in the file.
+  */
+ get screenDpi(): number { return this.#screenDpi; }
+ set screenDpi(dpi: number) {
+  if (typeof dpi !== 'number' || !(dpi >= 48 && dpi <= 960)) throw new RangeError('dpi');
+  this.#screenDpi = dpi;
+ }
+ /**
+  * Rewrites a workbook of Excel 95 or earlier as an Excel 97-2003 one, so that it can be edited. Returns
   * what the new file does not have, such as VBA macros and damaged objects; an empty list means
   * that everything this package reads was kept. A workbook that needs no upgrade is not changed.
   */
  upgradeToBiff8(): string[] {
   if (this.#model.biffVersion === 8) return [];
   try {
-   const { bytes, model, lost } = upgradeBiff5Workbook(this.getBytes(), this.#model);
+   const { bytes, model, lost } = (this.#model.biffVersion === 5 ? upgradeBiff5Workbook : upgradeOldWorkbook)(this.getBytes(), this.#model);
    this.commitBytes(bytes);
    this.#model = model;
    this.#needsRecalculation = true;
@@ -457,17 +552,34 @@ export class XlsDocument extends Ole2DocumentBase {
   }
  }
  /**
-  * Rewrites the file with only what it still uses. Edits leave released sectors and unused
-  * shared strings behind, which can hold replaced and deleted text and pictures.
+  * The workbook as an Excel 5.0/95 file, with a list of what that format does not have. This
+  * document does not change. Excel does the same with "Excel 5.0/95 Workbook" as the file type.
   */
- compact(): void {
+ toBiff5(options: XlsBiff5Options = {}): XlsBiff5Result {
+  if (this.#model.biffVersion !== 8) return { bytes: this.getBytes(), lost: [] };
+  try {
+   return writeBiff5Workbook(this.getBytes(), this.#model, options);
+  } catch (error) {
+   if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
+   throw error;
+  }
+ }
+ /**
+  * Rewrites the file with only what it still uses. Edits leave released sectors and unused
+  * shared strings behind, which can hold replaced and deleted text and pictures. The options
+  * also remove what a workbook keeps on purpose.
+  */
+ compact(options: XlsCompactOptions = {}): void {
+  const { changeHistory, externalValues } = options;
   if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
   const rebuild = (bytes: Uint8Array): Uint8Array => {
-   try { return compactCompoundFile(bytes); }
+   try { return compactCompoundFile(bytes, undefined, changeHistory ? name => HISTORY.has(name) : undefined); }
    catch (error) { throw error instanceof Ole2CompactError ? new XlsRefusal(error.message) : error; }
   };
-  if (this.#model.biffVersion === 8) return this.#edit({}, false, editor => editor.sst.compact(), undefined, rebuild);
-  // No edit changes an Excel 5.0/95 stream, so only the container can hold old bytes.
+  if (this.#model.biffVersion === 8) return this.#edit({ externalCells: externalValues === true }, false, editor => { editor.sst.compact(); if (externalValues) dropExternalValues(editor.stream.globals); }, next => !externalValues || (next.externalBooks ?? []).every(({ sheets }) => sheets.every(({ cells }) => !cells)), rebuild);
+  if (externalValues) throw new UnsupportedOle2EditError(`biff${this.#model.biffVersion}-read-only`);
+  if (this.hasNoContainer) return;
+  // No edit changes a stream of Excel 95 or earlier, so only the container can hold old bytes.
   try { this.commitBytes(rebuild(this.getBytes())); }
   catch (error) { throw error instanceof XlsRefusal ? new UnsupportedOle2EditError(error.reason) : error; }
  }
@@ -493,11 +605,87 @@ export class XlsDocument extends Ole2DocumentBase {
    }, undefined, bytes => storeStreams(bytes, '_SX_DB_CUR', pivots!.changes.streams));
   });
  }
+ /** @internal */
+ editLists(sheetIndex: number, run: (lists: ListEditor) => void): void {
+  this.#exclusive(() => {
+   let lists: ListEditor | undefined;
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['lists', 'rows', 'unsupported'] }, cells: (s, r, c) => s === sheetIndex && (lists?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
+    lists = new ListEditor(editor, this.#model, sheetIndex);
+    run(lists);
+   });
+  });
+ }
+ /** @internal */
+ editQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void {
+  this.#exclusive(() => {
+   let queries: QueryEditor | undefined;
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'lists', 'rows', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
+    queries = new QueryEditor(editor, this.#model, sheetIndex);
+    run(queries);
+   });
+  });
+ }
+ /** @internal */
+ setAutoFilter(sheetIndex: number, range: XlsRange | null, options: XlsSheetFilterInput): void {
+  this.#exclusive(() => {
+   const area = range && { ...range }, input = structuredClone(options);
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['autoFilter', 'rows', 'unsupported'] }, names: true }, false, editor => setSheetFilter(editor, this.#model, sheetIndex, area, input));
+  });
+ }
  #checkWritable(): void {
-  if (this.#model.biffVersion !== 8) throw new UnsupportedOle2EditError('biff5-read-only');
+  if (this.#model.biffVersion !== 8) throw new UnsupportedOle2EditError(`biff${this.#model.biffVersion}-read-only`);
   if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
  }
  /** Callers' objects can run code while they are read; keep those reads out of a running edit. */
+ #enforce(next: XlsWorkbook, change: DeclaredChange): void {
+  if (!this.enforceProtection) return;
+  let stream: XlsStreamModel | undefined;
+  const reason = protectionBreach(this.#model, next, change, {
+   objects: sheet => {
+    stream ??= parseXlsStream(workbookStream(this.getBytes()).bytes);
+    return unlockedObjects(stream.bounds.get(stream.globals.filter(({ op }) => op === 0x0085)[sheet]!)?.records ?? []);
+   },
+   opened: (sheet, range) => this.#opened.get(this.#sheetNodes[sheet]!)?.has(range.toLowerCase()) ?? false,
+  });
+  if (reason) throw new UnsupportedOle2EditError(reason);
+ }
+ /** @internal */
+ protectSheet(sheetIndex: number, input: XlsProtectInput | null, password?: string): void {
+  this.#exclusive(() => {
+   const own = structuredClone(input), sheet = this.#model.sheets[sheetIndex];
+   if (sheet?.kind !== 'worksheet') throw new UnsupportedOle2EditError('sheet-not-supported');
+   this.#checkPassword(sheet.protection?.passwordHash, password);
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['protection'] } }, false, editor => protectSheet(editor.sheet(sheetIndex), own),
+    next => (next.sheets[sheetIndex]!.protection === undefined) === (own === null), undefined, false);
+  });
+ }
+ /** @internal */
+ unlockRange(sheetIndex: number, name: string, password: string): void {
+  const range = this.#model.sheets[sheetIndex]?.protection?.ranges?.find(item => item.name.toLowerCase() === name.toLowerCase());
+  if (!range) throw new UnsupportedOle2EditError('protection-range-not-found');
+  try { if (range.passwordHash && protectionHash(password) !== range.passwordHash) throw new XlsRefusal('wrong-password'); }
+  catch (error) { throw error instanceof XlsRefusal ? new UnsupportedOle2EditError(error.reason) : error; }
+  const node = this.#sheetNodes[sheetIndex]!;
+  this.#opened.set(node, (this.#opened.get(node) ?? new Set()).add(name.toLowerCase()));
+ }
+ /** Protects the order, names and visibility of the sheets, as `Protect Workbook` does in Excel. */
+ protectStructure(password?: string): void { this.#setStructure(password); }
+ /** Removes that protection. With `enforceProtection` this needs the password. */
+ unprotectStructure(password?: string): void { this.#setStructure(null, password); }
+ #setStructure(wanted: string | null | undefined, password?: string): void {
+  this.#exclusive(() => {
+   const { globals } = parseXlsStream(workbookStream(this.getBytes()).bytes);
+   if (this.#model.structureLocked) this.#checkPassword(structureHash(globals), password);
+   this.#edit({}, false, editor => protectStructure(editor.stream.globals, wanted), next => next.structureLocked === (wanted !== null), undefined, false);
+  });
+ }
+ #checkPassword(hash: string | undefined, password: string | undefined): void {
+  if (!this.enforceProtection || !hash) return;
+  let given: string | undefined;
+  try { given = password === undefined ? undefined : protectionHash(password); }
+  catch (error) { if (!(error instanceof XlsRefusal)) throw error; }
+  if (given !== hash) throw new UnsupportedOle2EditError('wrong-password');
+ }
  #exclusive(run: () => void): void {
   this.#checkWritable();
   this.#settingCellValue = true;
@@ -509,7 +697,11 @@ export class XlsDocument extends Ole2DocumentBase {
    const list = Array.from(cells, ({ row, col, xf, value, formula }) => ({ row, col, xf, value: value === undefined ? undefined : structuredClone(value), formula }));
    if (!list.length) return;
    const targets = new Map(list.map(item => [item.row * 256 + item.col, item]));
-   this.#edit({ cells: (s, r, c) => s === sheetIndex && targets.has(r * 256 + c) }, true, editor => {
+   const sheet = this.#model.sheets[sheetIndex];
+   const headers = sheet?.lists ? list.filter(({ row, col, value }) => typeof value === 'string' && headerAt(sheet, row, col)) : [];
+   this.#edit({ cells: (s, r, c) => s === sheetIndex && targets.has(r * 256 + c), ...(headers.length ? { parts: { sheet: sheetIndex, keys: ['lists'] } } : {}) }, true, editor => {
+    // The columns of a list are named by its header cells.
+    for (const { row, col, value } of headers) new ListEditor(editor, this.#model, sheetIndex).headerWritten(row, col, value as string);
     for (const { row, col, xf, value, formula } of list) {
      if (formula === undefined && value === undefined) throw new XlsRefusal('invalid-edit');
      const content: XlsCellContent = formula === undefined ? { value: value! } : { formula, value };
@@ -552,6 +744,20 @@ export class XlsDocument extends Ole2DocumentBase {
   });
  }
  /** @internal */
+ setCellPhonetic(sheetIndex: number, row: number, col: number, input: (Partial<XlsPhoneticInput> & { visible?: boolean }) | null): void {
+  this.#exclusive(() => {
+   const { visible, ...guides } = structuredClone(input) ?? {};
+   const { value, phonetic, xf } = this.cellModel(sheetIndex, row, col);
+   if (typeof value !== 'string') throw new UnsupportedOle2EditError('phonetic-needs-text');
+   const runs = guides.runs ?? phonetic?.runs;
+   if (input && !runs) throw new UnsupportedOle2EditError('invalid-phonetic');
+   this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col, parts: { sheet: sheetIndex, keys: ['phoneticRanges'] } }, false, editor => {
+    editor.setPhonetic(sheetIndex, row, col, input && { ...guides, runs: structuredClone(runs) as XlsPhoneticRun[] }, value);
+    if (visible !== undefined || !input) showPhonetic(editor, sheetIndex, row, col, visible === true, editor.styles.baseFont(editor.cellFormat(sheetIndex, row, col)));
+   }, next => holds(next, sheetIndex, row, col, value, xf));
+  });
+ }
+ /** @internal */
  setCellStyle(sheetIndex: number, row: number, col: number, patch: XlsStylePatch): void {
   this.#exclusive(() => {
    const copy = structuredClone(patch);
@@ -573,6 +779,8 @@ export class XlsDocument extends Ole2DocumentBase {
  mergeCells(sheetIndex: number, range: XlsRange, discard: boolean): void {
   this.#exclusive(() => {
    const area = { ...range };
+   // As in Excel, a list has no merged cells.
+   if (this.#model.sheets[sheetIndex]?.lists?.some(({ range: { firstRow, lastRow, firstCol, lastCol } }) => firstRow <= area.lastRow && lastRow >= area.firstRow && firstCol <= area.lastCol && lastCol >= area.firstCol)) throw new UnsupportedOle2EditError('list-overlap');
    this.#edit({ cells: inside(sheetIndex, area), parts: { sheet: sheetIndex, keys: ['merges'] } }, discard, editor => mergeCells(editor, sheetIndex, area, discard));
   });
  }
@@ -583,6 +791,18 @@ export class XlsDocument extends Ole2DocumentBase {
  /** @internal */
  setRow(sheetIndex: number, row: number, patch: XlsRowPatch): void {
   this.#exclusive(() => { const copy = { ...patch }; this.#edit({ parts: { sheet: sheetIndex, keys: ['rows'] } }, false, editor => setRow(editor, sheetIndex, row, copy)); });
+ }
+ /** @internal */
+ measureRows(sheetIndex: number, options: XlsRowFitOptions): XlsFittedRow[] {
+  const sheet = this.#model.sheets[sheetIndex];
+  if (sheet?.kind !== 'worksheet') throw new UnsupportedOle2EditError('sheet-not-supported');
+  return fitRows(this.#model, sheet, options);
+ }
+ /** @internal */
+ fitRows(sheetIndex: number, options: XlsRowFitOptions): XlsFittedRow[] {
+  const rows = this.measureRows(sheetIndex, options);
+  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: ['rows'] } }, false, editor => storeFittedRows(editor, sheetIndex, rows)));
+  return rows;
  }
  /** @internal */
  setColumns(sheetIndex: number, firstCol: number, lastCol: number, patch: XlsColumnPatch): void {
@@ -715,7 +935,7 @@ export class XlsDocument extends Ole2DocumentBase {
     next => next.sheets.every((sheet, i) => {
      const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));
      return sheet.cells.every(c => { const o = old.get(c.row * 256 + c.col); return o !== undefined && o.xf === c.xf && o.formula === c.formula && o.formulaUndecoded === c.formulaUndecoded; });
-    }));
+    }), undefined, false);
    this.#needsRecalculation = result!.uncalculated.length > 0;
   });
   return result!;

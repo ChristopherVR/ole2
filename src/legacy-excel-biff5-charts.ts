@@ -141,6 +141,10 @@ function arrange(list: ChartNode[], order: readonly number[]): void {
 
 const words = (...values: number[]): ByteWriter => values.reduce((out, value) => out.u16(value), new ByteWriter());
 
+/** Most points of a series. Trendlines and error bars state numbers that mean nothing. */
+export const longestSeries = (series: readonly ChartNode[]): number =>
+	Math.max(0, ...series.filter(({ children }) => !find(children ?? [], CH.seriesParent)).flatMap((item) => [field(item, 4), field(item, 6)]));
+
 /**
  * A chart substream with records from `convertChartRecord`, in the order of BIFF8
  * (MS-XLS 2.1.7.20.1). The file keeps typed values only; `ChartEditor.refresh` adds
@@ -176,7 +180,7 @@ export function chartFromBiff5(records: readonly XlsRec[], bof: XlsRec, view: Ui
 	const keep = [0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x00a1, 0x0033, 0x0012, CH.units];
 	// Excel 5.0 lists categories, values and bubble sizes below each other, each with as
 	// many rows as the longest series.
-	const rows = Math.max(0, ...findAll(body, CH.series).flatMap((item) => [field(item, 4), field(item, 6)]));
+	const rows = longestSeries(findAll(body, CH.series));
 	const cached = (part: number): ChartNode[] =>
 		root.flatMap(({ rec: { op, data } }) => {
 			if (![0x0203, 0x0204, 0x0205].includes(op) || data.length < 8 || !rows) return [];

@@ -100,9 +100,11 @@ describe('VSD dynamic connectors', () => {
 		const move = (values: object) => () => {
 			shape.transform = { ...shape.transform!, ...values };
 		};
-		// Too close for a straight line, and too little in common.
-		expectRefusal(doc, 'glued-connector', move({ pinX: 4.6 }));
-		expectRefusal(doc, 'glued-connector', move({ pinX: 7, pinY: 8.95 }));
+		// Drawn over each other, and too little in common for any path that was measured.
+		expectRefusal(doc, 'glued-connector', move({ pinX: 2, pinY: 8 }));
+		page.setFormula('RouteStyle', '6');
+		expectRefusal(doc, 'glued-connector', move({ pinX: 4, pinY: 8.5 }));
+		page.setFormula('RouteStyle', '0');
 		// A shape in the way counts only once connectors may be led around it.
 		const block = page.addShape({ kind: 'rectangle', pinX: 5, pinY: 10.5, width: 0.5, height: 3 });
 		move({ pinX: 9 })();
@@ -119,50 +121,82 @@ interface Sample {
 	readonly style: number;
 	readonly shapes: string;
 	readonly path: string | null;
+	/** Cells of the page, as `Name=value_unit`. */
+	readonly cells?: string;
 }
 
-/** Draw the shapes of a sample: `r` rectangle, `e` ellipse, `d` diamond, then x, y, width, height
- * and angle. The third is one that connectors are led around. */
-function drawSample({ style, shapes }: Sample) {
+const POLYGONS: Record<string, readonly (readonly [number, number])[]> = {
+	d: [[0, 0.5], [0.5, 1], [1, 0.5], [0.5, 0]],
+	t: [[0, 0], [0.5, 1], [1, 0]],
+	l: [[0, 0], [0, 1], [0.4, 1], [0.4, 0.4], [1, 0.4], [1, 0]],
+	u: [[0, 0], [0, 1], [0.3, 1], [0.3, 0.4], [0.7, 0.4], [0.7, 1], [1, 1], [1, 0]],
+	s: [[0, 0.5], [0.35, 0.65], [0.5, 1], [0.65, 0.65], [1, 0.5], [0.65, 0.35], [0.5, 0], [0.35, 0.35]],
+};
+const CENTRE = [0.5, 0.5] as const;
+const MIDDLES = [[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]] as const;
+
+/** Draw the shapes of a sample: `r` rectangle, `e` ellipse, `d` diamond, `t` triangle, `l`, `u` and
+ * `s` (star), then x, y, width, height and angle. `p`, `q`, `c` and a `+` stand for connection
+ * points. Those from the third on are shapes that connectors are led around. */
+function drawSample({ style, shapes, cells }: Sample) {
 	const doc = open();
 	const page = doc.addPage({ name: 'Sample' });
 	const ids = shapes.split(' ').map((item) => {
 		const [kind, ...values] = item.split(',');
 		const [x, y, width, height, angle = 0] = values.map(Number) as [number, number, number, number];
-		const corners = [
-			{ x: x - width / 2, y },
-			{ x, y: y + height / 2 },
-			{ x: x + width / 2, y },
-			{ x, y: y - height / 2 },
-		];
-		const shape =
-			kind === 'd'
-				? page.addShape({ kind: 'polyline', closed: true, points: corners })
-				: page.addShape({
-						kind: kind === 'e' ? 'ellipse' : 'rectangle',
-						pinX: x,
-						pinY: y,
-						width,
-						height,
-					});
+		const polygon = POLYGONS[kind![0]!];
+		const shape = polygon
+			? page.addShape({
+					kind: 'polyline',
+					closed: true,
+					points: polygon.map(([u, v]) => ({ x: x + (u - 0.5) * width, y: y + (v - 0.5) * height })),
+				})
+			: page.addShape({
+					kind: kind![0] === 'e' ? 'ellipse' : 'rectangle',
+					pinX: x,
+					pinY: y,
+					width,
+					height,
+				});
+		const sides = kind![1] || kind === 'p' || kind === 'q' ? MIDDLES : [];
+		for (const [u, v] of kind === 'q' || kind === 'c' ? [...sides, CENTRE] : sides) {
+			shape.addConnectionPoint({ x: u * width, y: v * height });
+		}
 		if (angle) shape.transform = { ...shape.transform!, angle };
 		return shape.id;
 	});
 	if (style) page.setFormula('RouteStyle', String(style));
-	if (ids[2] !== undefined) page.shape(ids[2]).setFormula('ObjType', '1');
+	for (const cell of cells?.split(' ') ?? []) {
+		const [name, value] = cell.split('=') as [string, string];
+		page.setFormula(name, value.replace('_', ' '));
+	}
+	for (const id of ids.slice(2)) page.shape(id).setFormula('ObjType', '1');
 	return { doc, page, from: ids[0]!, to: ids[1]! };
 }
 
 describe('VSD connector routes', () => {
-	const samples = (
-		JSON.parse(
-			readFileSync(new URL('./fixtures/vsd/routes.json', import.meta.url), 'utf8'),
-		) as [number, string, string | null][]
-	).map(([style, shapes, path]): Sample => ({ style, shapes, path }));
+	const read = (name: string): Sample[] =>
+		(
+			JSON.parse(
+				readFileSync(new URL(`./fixtures/vsd/${name}`, import.meta.url), 'utf8'),
+			) as [number, string, string | null, string?][]
+		).map(([style, shapes, path, cells]) => ({ style, shapes, path, cells }));
+	const samples = read('routes.json');
+	/** Angles are in degrees here. */
+	const close = read('close-routes.json').map((sample) => ({
+		...sample,
+		shapes: sample.shapes.replace(
+			/(^| )(([^, ]+,){5})([^, ]+)/g,
+			(_, space, rest, _last, angle) => `${space}${rest}${(Number(angle) * Math.PI) / 180}`,
+		),
+	}));
 
-	it('draws the paths that Visio 16 drew', { timeout: 30_000 }, () => {
-		const known = samples.filter((sample) => sample.path);
-		expect(new Set(known.map((sample) => sample.style)).size).toBeGreaterThan(15);
+	it.each([
+		['usual', samples],
+		['close, turned, curved, pinned or obstructed', close],
+	])('draws the paths that Visio 16 drew: %s', { timeout: 60_000 }, (_, list) => {
+		const known = list.filter((sample) => sample.path);
+		expect(new Set(known.map((sample) => sample.style)).size).toBeGreaterThan(10);
 		for (const sample of known) {
 			const { page, from, to } = drawSample(sample);
 			const { id } = page.addConnector(from, to);
@@ -176,6 +210,27 @@ describe('VSD connector routes', () => {
 			drawn.flat().forEach((value, i) => {
 				expect(value, `${sample.style} ${sample.shapes}`).toBeCloseTo(expected.flat()[i]!, 3);
 			});
+		}
+	});
+
+	it('finds the paths in a drawing of Visio 16 again', { timeout: 30_000 }, () => {
+		const file = readFileSync(new URL('./fixtures/vsd/native-routes.vsd', import.meta.url));
+		const doc = new VsdDocument(new Uint8Array(file));
+		expect(doc.pages).toHaveLength(43);
+		for (const page of doc.pages) {
+			const [{ connectorId }, { shapeId }] = page.connections as [any, any];
+			const drawn = (): number[] => {
+				const { pinX, pinY, localPinX, localPinY } = page.shape(connectorId).transform!;
+				return path(page, connectorId).flatMap(([x, y]) => [x! + pinX - localPinX, y! + pinY - localPinY]);
+			};
+			const before = drawn();
+			const shape = page.shape(shapeId);
+			const place = shape.transform!;
+			// Moving is refused unless the stored path is the one that the rules give.
+			shape.transform = { ...place, pinX: place.pinX + 0.01 };
+			expect(drawn()).not.toEqual(before);
+			shape.transform = place;
+			drawn().forEach((value, i) => expect(value, page.name).toBeCloseTo(before[i]!, 5));
 		}
 	});
 
@@ -198,9 +253,10 @@ describe('VSD connector routes', () => {
 		const page = doc.page(4);
 		const shape = page.shape(3);
 		const before = shape.transform!;
+		page.setFormula('RouteStyle', '6');
 		expect(doc.connectorRouting).toBe('exact');
 		doc.connectorRouting = 'simple';
-		shape.transform = { ...before, pinX: 4.6 };
+		shape.transform = { ...before, pinX: 4, pinY: 8.5 };
 		expect(doc.simpleRoutes).toEqual([
 			{ pageId: 4, connectorId: 4, reason: 'glued-connector' },
 		]);

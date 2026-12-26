@@ -115,10 +115,10 @@ describe('VSD versions 5 and 6', () => {
 		expect(page.shape(2).userRows[2]).toMatchObject({ value: 5, formula: 'GUARD(5)' });
 		expect(page.connections).toHaveLength(2);
 		expect(page.shapes.flatMap(({ actions }) => actions)).toHaveLength(14);
+		expect(page.shape(1).hyperlinks).toEqual([]);
 		// No sample drawing of version 6 holds any of these.
 		for (const read of [
 			() => page.comments,
-			() => page.shape(1).hyperlinks,
 			() => page.shape(1).containers,
 		]) {
 			expect(read).toThrow('version-6');

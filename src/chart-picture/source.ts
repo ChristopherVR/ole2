@@ -15,6 +15,8 @@ const MAX_POINTS = 32000;
 /** A chart with the cells it refers to. */
 export interface ChartSource {
 	chart: XlsChart;
+	/** Whether the chart fills a sheet of its own, which Excel prints with a margin. */
+	sheet?: boolean;
 	/** 64 colours, `RRGGBB`. */
 	palette: readonly string[];
 	/** Current values of a reference, or the ones stored with the chart. */
@@ -35,6 +37,7 @@ export function chartSource(workbook: XlsDocument, chart: XlsChart): ChartSource
 	};
 	return {
 		chart,
+		sheet: chart.id === 0 && chart.anchor === undefined,
 		palette,
 		values: (data) => {
 			const out: XlsCellValue[] = [];

@@ -1223,6 +1223,34 @@ export function addVsdShape(
 	return insertShapes(edit, chunks, [buildShape(id, spec, plainStyle(edit))]);
 }
 
+/** Add a group that is a rectangle itself, with one more rectangle in it that has the text. */
+export function addVsdHeadedBox(
+	input: Uint8Array,
+	pageId: number,
+	box: Box,
+	headingHeight: number,
+	text: string,
+): { bytes: Uint8Array; id: number } {
+	const edit = new VsdEdit(withVsdShapeList(input, pageId));
+	const chunks = new VsdPageChunks(edit.page(pageId));
+	const id = chunks.nextShapeId;
+	const plain = plainStyle(edit);
+	const group = buildShape(id, { kind: 'rectangle', ...box }, plain);
+	const heading = buildShape(
+		id + 1,
+		{ kind: 'rectangle', pinX: box.width / 2, pinY: box.height, width: box.width, height: headingHeight, text },
+		plain,
+	);
+	const list = [
+		vsdList(SHAPE_LIST, group.next, 2, [0]),
+		newVsdRecord(SHAPE_ID, 0, joinBytes([u32(id + 1, SHAPE), new Uint8Array(2)])),
+	];
+	return insertShapes(edit, chunks, [
+		{ ...group, type: GROUP, parts: [...group.parts, ...list], next: group.next + 1 },
+		{ ...heading, parent: id },
+	]);
+}
+
 function insertShapes(
 	edit: VsdEdit,
 	chunks: VsdPageChunks,
