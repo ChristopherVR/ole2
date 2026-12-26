@@ -32,6 +32,8 @@ const DISPLAY_NAME = 2;
 const TABLE_SORT = 1;
 const SHAREPOINT = 1;
 const EXTERNAL = 3;
+/** A copied list has to be refreshed from its server before it can be edited. */
+const REFRESH_COPY = 1;
 const NO_LIST = 0xffffffff;
 const SOURCES: readonly XlsList['source'][] = ['range', 'sharePoint', 'xml', 'query'];
 
@@ -46,7 +48,7 @@ export interface XlsList {
 	totalRow: boolean;
 	/** Where the data comes from: the sheet itself, a SharePoint server, an XML map or a query. */
 	source: 'range' | 'sharePoint' | 'xml' | 'query';
-	/** Empty for a SharePoint list, whose columns are not read. */
+	/** Names of the columns. */
 	columns: string[];
 	/** Whether the header cells have filter buttons. */
 	filterButtons?: boolean;
@@ -70,6 +72,8 @@ interface ListLayout {
 	/** The number of the list as text. */
 	entry?: Span;
 	formulas: Span[];
+	/** Where the state of the link to a server stands. */
+	modeAt: number;
 	list: XlsList;
 }
 
@@ -112,6 +116,31 @@ export function splitList(op: number, data: Uint8Array): XlsRec[] {
 		out.push(rec(CONTINUE_FRT, header.bytes(data.subarray(at, at + size)).done()));
 	}
 	return out;
+}
+
+/** Bytes of a text with its length at `at`. */
+function textSize(data: Uint8Array, at: number): number {
+	return 3 + viewOf(data).getUint16(at, true) * (viewOf(data).getUint8(at + 2) & 1 ? 2 : 1);
+}
+
+/** Bytes of the default value of a column by its type on the server; the others are texts. */
+const DEFAULT_SIZE: Readonly<Record<number, number>> = { 2: 8, 3: 4, 4: 8, 5: 0, 6: 8, 7: 0, 9: 0, 10: 0 };
+
+/** Bytes of the settings that a column of a SharePoint list has at `at` (MS-XLS 2.5.129). */
+export function serverFieldSize(data: Uint8Array, at: number, type: number): number {
+	const flags = viewOf(data).getUint8(at + 12);
+	let size = 16;
+	if (flags & 0x10) size += DEFAULT_SIZE[type] ?? textSize(data, at + size);
+	if (flags & 0x40) size += textSize(data, at + size);
+	return size + 4;
+}
+
+/** Bytes of the numbers of deleted and changed rows and refused cells behind the columns of a SharePoint list. */
+export function serverTailSize(data: Uint8Array, at: number, flags: number): number {
+	let size = 0;
+	for (const [flag, item] of [[0x20, 4], [0x8000, 4], [0x200000, 8]] as const)
+		if (flags & flag) size += 2 + viewOf(data).getUint16(at + size, true) * item;
+	return size;
 }
 
 /** Undefined when the record does not have the expected layout. */
@@ -176,11 +205,10 @@ export function listLayout({ data }: XlsRec): ListLayout | undefined {
 			source: SOURCES[source] ?? 'range',
 			columns: [],
 		};
-		const layout = { source, id, idAt, name, nameSpan, ...(entry ? { entry } : {}), formulas, list };
-		// The columns of a linked list also hold settings of its server.
-		if (source === SHAREPOINT) return layout;
+		const layout = { source, id, idAt, modeAt: base + 44, name, nameSpan, ...(entry ? { entry } : {}), formulas, list };
 		for (let column = 0; column < columns; column++) {
 			at += 16;
+			const type = view.getUint32(at - 12, true);
 			const total = u32();
 			at += 4;
 			const field = u32();
@@ -204,12 +232,14 @@ export function listLayout({ data }: XlsRec): ListLayout | undefined {
 			// Constants of an array formula follow it, and their length is not stored.
 			if (field & 0x100) return undefined;
 			if (field & 0x0400) text();
+			if (source === SHAREPOINT) skip(serverFieldSize(data, at, type));
 			if (source === EXTERNAL) skip(4);
 			if (!headers && !singleCell) {
 				skip(u32());
 				if (field & 0x0200) text();
 			}
 		}
+		if (source === SHAREPOINT) skip(serverTailSize(data, at, flags));
 		return at <= data.length ? layout : undefined;
 	} catch (error) {
 		if (error instanceof RangeError) return undefined;
@@ -219,9 +249,7 @@ export function listLayout({ data }: XlsRec): ListLayout | undefined {
 
 function layoutOf(records: readonly XlsRec[], index: number): ListLayout {
 	const record = joinList(records, index);
-	const layout = listLayout(record) ?? refuse('list-not-supported');
-	if (layout.source === SHAREPOINT) refuse('sheet-has-sharepoint-list');
-	return layout;
+	return listLayout(record) ?? refuse('list-not-supported');
 }
 
 const stringBytes = (value: string): Uint8Array => {
@@ -255,7 +283,7 @@ export function renumberLists(
 		const { op } = copy[index]!;
 		if (!isListRecord(op)) continue;
 		const { data } = joinList(copy, index);
-		const { id, idAt, name, nameSpan, entry } = layoutOf(copy, index);
+		const { id, idAt, modeAt, name, nameSpan, entry, source } = layoutOf(copy, index);
 		const next = ++highest;
 		if (next === NO_LIST) refuse('list-not-supported');
 		let number = next;
@@ -269,7 +297,9 @@ export function renumberLists(
 		const out = new ByteWriter()
 			.bytes(data.subarray(0, idAt))
 			.u32(next)
-			.bytes(data.subarray(idAt + 4, nameSpan.start))
+			.bytes(data.subarray(idAt + 4, modeAt))
+			.u32(source === SHAREPOINT ? viewOf(data).getUint32(modeAt, true) || REFRESH_COPY : viewOf(data).getUint32(modeAt, true))
+			.bytes(data.subarray(modeAt + 4, nameSpan.start))
 			.bytes(stringBytes(label));
 		let at = nameSpan.start + nameSpan.length;
 		if (entry) {

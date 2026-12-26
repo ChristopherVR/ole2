@@ -44,10 +44,13 @@ export interface OldScope {
 
 /**
  * Functions that got more arguments in a later version and are stored with their number of
- * arguments since then: `FIXED`, `WEEKDAY`, `HLOOKUP`, `VLOOKUP`, `TRUNC`, `DAYS360`,
- * `ADD.BAR`, `ADD.MENU` and `ADD.COMMAND`.
+ * arguments since then. Excel 16 reads the same ones, except for `FIXED`.
  */
-const GREW: Readonly<Record<number, number>> = { 14: 2, 70: 1, 101: 3, 102: 3, 197: 1, 220: 2, 151: 0, 152: 2, 153: 3 };
+const GREW: Readonly<Record<number, number>> = {
+	14: 2, 70: 1, 101: 3, 102: 3, 144: 4, 197: 1, 220: 2,
+	// `HALT`, `WINDOWS`, `DOCUMENTS`, `RESULT`, `GET.NAME`, `REGISTER` and those of menus and bars.
+	54: 0, 91: 0, 93: 0, 96: 1, 107: 1, 149: 3, 151: 0, 152: 2, 153: 3, 154: 4, 155: 4, 156: 4, 158: 2, 159: 3, 182: 0, 237: 0,
+};
 /** A jump that leads nowhere: the writer refuses such a formula. */
 const NOWHERE = 0xffff;
 const RELATIVE = 0xc000;
@@ -108,9 +111,10 @@ export function convertOldFormula(
 				if (flags === 0x02) {
 					out.u8(ptg).u8(flags);
 					jump(-1, out.length + 2);
-				} else if (flags === 0x08) {
+				} else if (flags === 0x08 || (flags === 0 && r.bytes.subarray(r.pos, r.pos + width).some(Boolean))) {
+					// Excel 2 also keeps jumps without the mark of one.
 					// A jump to the end of a function counts one byte less.
-					out.u8(ptg).u8(flags);
+					out.u8(ptg).u8(0x08);
 					jump(-1, out.length + 2, 1);
 				} else if (flags === 0x04) {
 					const count = number();

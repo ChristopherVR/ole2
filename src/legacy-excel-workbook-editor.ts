@@ -228,6 +228,16 @@ export class XlsWorkbookEditor {
 		this.#forget(tab, definition);
 	}
 
+	/** Give the cells of every shared formula of a sheet tokens of their own. */
+	unshareAll(tab: number): void {
+		for (const definition of [...this.#formulaDefinitions(tab)]) if (definition.record.op === SHRFMLA) this.#unshare(tab, definition);
+	}
+
+	/** Ranges of the array formulas and data tables of a sheet. */
+	arrays(tab: number): { range: XlsRange; table: boolean }[] {
+		return this.#formulaDefinitions(tab).flatMap(({ record, range }) => (record.op === SHRFMLA ? [] : [{ range, table: record.op === TABLE }]));
+	}
+
 	merges(tab: number): XlsRange[] {
 		return this.records(tab, 0x00e5).flatMap(({ data }) => {
 			const view = viewOf(data);

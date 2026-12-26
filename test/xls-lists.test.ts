@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, parseXls, type XlsDocument, type XlsFilter, type XlsSheetNode } from '../src/index.js';
+import { createXls, parseXls, type XlsConditionalRuleInput, type XlsConditionValue, type XlsDocument, type XlsFilter, type XlsSheetNode } from '../src/index.js';
+import { readList } from '../src/legacy-excel-list-codec.js';
+import { isListRecord, joinList } from '../src/legacy-excel-list-record.js';
+import { parseXlsStream } from '../src/legacy-excel-stream-model.js';
+import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const load = (): XlsDocument => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-lists.xls', import.meta.url))));
@@ -195,7 +199,7 @@ describe('query tables', () => {
 		expect(list.queryTables).toMatchObject([{ list: 'Fetched', source: { type: 'odbc', command: 'select * from items.csv' } }]);
 		list.refreshQueryTable('ExternalData_1', { columns: ['Item', 'Stock'], rows: [['Tea', 1]] });
 		expect(list.lists[0]).toMatchObject({ range: { lastRow: 2 }, columns: ['Item', 'Stock'], source: 'query' });
-		expect(list.cell(3, 1).value).toBeNull();
+		expect(() => list.cell(3, 1)).toThrow('cell-not-found');
 		expect(() => list.removeList('Fetched')).toThrow('list-is-query');
 		reopened(document);
 	});
@@ -251,12 +255,80 @@ describe('query tables', () => {
 			{ type: 'values', values: [], dates: [{ year: 2020, day: 1 }] }, { type: 'values', values: [], dates: [{ year: 2020, month: 13 }] },
 		] as XlsFilter[])
 			expect(() => sheet.setAutoFilter(range, { filters: { 0: filter } })).toThrow('invalid-filter');
-		// A rule above the icons that stops the others would have to be calculated.
+		// A rule above the icons that stops the others has to be calculated, which this one cannot be.
 		sheet.removeConditionalFormat(0);
 		sheet.addConditionalFormat([{ firstRow: 1, lastRow: 13, firstCol: 0, lastCol: 0 }], [
-			{ type: 'expression', formula1: '$A2>9', style: {}, stopIfTrue: true }, { type: 'iconSet', iconSet: { icons: '3Arrows' } },
+			{ type: 'expression', formula1: 'INFO("directory")<>""', style: {}, stopIfTrue: true }, { type: 'iconSet', iconSet: { icons: '3Arrows' } },
 		]);
 		expect(() => sheet.setAutoFilter(range, { filters: { 0: filters[1]! } })).toThrow('filter-not-supported');
+	});
+
+	it('filters by icons that start at results or have rules above them that stop', () => {
+		const values = [3, 8, 1, 12, 5, 'text', 7, 2, null, 10, 6, true, 4, 11, 9];
+		const cells = [
+			{ row: 0, col: 0, value: 'Head' }, ...values.map((value, i) => ({ row: i + 1, col: 0, value })),
+			...[3, 4, 'word', 33, 67, 0.5, 9].map((value, i) => ({ row: i + 1, col: 2, value })),
+		];
+		const range = { firstRow: 0, lastRow: 15, firstCol: 0, lastCol: 0 };
+		// Where the icons start, the rules above, and the rows that Excel 16 leaves for each icon and for none.
+		const cases: [XlsConditionValue[] | undefined, Partial<XlsConditionalRuleInput>[], string[]][] = [
+			[[{ type: 'number', formula: '=$C$2+1' }, { type: 'number', formula: '=$C$3*2' }], [], ['2,4,9', '6,8,12,14', '3,5,11,15,16', '7,10,13']],
+			[[{ type: 'number', formula: '=$C$4' }, { type: 'number', value: 8 }], [], ['', '', '', '2,3,4,5,6,7,8,9,10,11,12,13,14,15,16']],
+			[[{ type: 'number', formula: '=$C$9' }, { type: 'number', value: 8 }], [], ['', '2,4,6,8,9,12,14', '3,5,11,15,16', '7,10,13']],
+			[[{ type: 'number', formula: '=1/0' }, { type: 'number', value: 8 }], [], ['', '', '', '2,3,4,5,6,7,8,9,10,11,12,13,14,15,16']],
+			[[{ type: 'formula', formula: '=AVERAGE($A$2:$A$16)' }, { type: 'formula', formula: '=MAX($A$2:$A$16)-1' }], [], ['2,4,6,9,12,14', '3,8,11,16', '5,15', '7,10,13']],
+			[[{ type: 'percent', formula: '=$C$2*10' }, { type: 'percent', formula: '=$C$3*20' }], [], ['2,4,9,14', '3,6,8,12,16', '5,11,15', '7,10,13']],
+			[[{ type: 'percentile', formula: '=33' }, { type: 'percentile', formula: '=67' }], [], ['', '', '2,3,4,5,6,8,9,11,12,14,15,16', '7,10,13']],
+			[[{ type: 'percentile', formula: '=$C$5' }, { type: 'percentile', formula: '=$C$6' }], [], ['2,4,9,14', '3,6,8,12', '5,11,15,16', '7,10,13']],
+			[[{ type: 'number', formula: '=$C$3*2' }, { type: 'number', formula: '=$C$2+1' }], [], ['2,4,9', '', '3,5,6,8,11,12,14,15,16', '7,10,13']],
+			[undefined, [{ type: 'expression', formula1: '$A2>9', stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '16', '5,7,10,11,13,15']],
+			[undefined, [{ type: 'expression', formula1: 'MOD($A2,2)=0', stopIfTrue: true }], ['2,4', '6,8', '15,16', '3,5,7,9,10,11,12,13,14']],
+			[undefined, [{ type: 'expression', formula1: '1/($A2-5)>0', stopIfTrue: true }], ['2,4,9,14', '6', '', '3,5,7,8,10,11,12,13,15,16']],
+			[undefined, [{ type: 'expression', formula1: 'IF($A2>6,"yes",0)', stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '5,11,15,16', '7,10,13']],
+			[undefined, [{ type: 'cellIs', formula1: '$C$3', stopIfTrue: true, operator: 'greaterThan' }], ['2,4,9,14', '', '', '3,5,6,7,8,10,11,12,13,15,16']],
+			[undefined, [{ type: 'cellIs', formula1: '8', stopIfTrue: true, operator: 'between', formula2: '$C$3' }], ['2,4,9', '', '5,11,15,16', '3,6,7,8,10,12,13,14']],
+			[undefined, [{ type: 'cellIs', formula1: '8', stopIfTrue: true, operator: 'notBetween', formula2: '$C$3' }], ['14', '3,6,8,12', '', '2,4,5,7,9,10,11,13,15,16']],
+			[undefined, [{ type: 'top10', top10: { rank: 3 }, stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '16', '5,7,10,11,13,15']],
+			[undefined, [{ type: 'top10', top10: { rank: 40, percent: true, bottom: true }, stopIfTrue: true }], ['', '3,6,8,12', '5,11,15,16', '2,4,7,9,10,13,14']],
+			[undefined, [{ type: 'top10', top10: { rank: 1, percent: true }, stopIfTrue: true }], ['2,4,9,14', '3,6,8,12', '11,15,16', '5,7,10,13']],
+			[undefined, [{ type: 'expression', preset: 'aboveAverage', stopIfTrue: true }], ['2,4,9,14', '6,12', '', '3,5,7,8,10,11,13,15,16']],
+			[undefined, [{ type: 'expression', formula1: '$A2>10', stopIfTrue: true }, { type: 'expression', formula1: '$A2<3', stopIfTrue: true }], ['2,14', '3,6,8,12', '11,16', '4,5,7,9,10,13,15']],
+			[undefined, [{ type: 'expression', formula1: '$A2>9', stopIfTrue: false }], ['2,4,9,14', '3,6,8,12', '5,11,15,16', '7,10,13']],
+		];
+		for (const [starts, above, shown] of cases) {
+			const sheet = createXls().sheets[0]!;
+			sheet.setCells(cells);
+			sheet.addConditionalFormat([{ ...range, firstRow: 1 }], [
+				...above.map((rule) => ({ style: {}, ...rule }) as XlsConditionalRuleInput),
+				{ type: 'iconSet', iconSet: { icons: '3Arrows', ...(starts ? { thresholds: starts.map((at) => ({ at })) } : {}) } },
+			]);
+			const rows = [0, 1, 2, undefined].map((icon) => {
+				sheet.setAutoFilter(range, { filters: { 0: icon === undefined ? { type: 'icon' } : { type: 'icon', icons: '3Arrows', icon } } });
+				const gone = new Set(hidden(sheet));
+				return values.flatMap((_, i) => (gone.has(i + 1) ? [] : [i + 2])).join(',');
+			});
+			expect({ starts, above, rows }).toEqual({ starts, above, rows: shown });
+		}
+	});
+
+	it('changes the columns of a list of an XML map as Excel does', () => {
+		const tables = (): XlsDocument => parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-tables.xls', import.meta.url))));
+		const range = { firstRow: 0, lastRow: 5, firstCol: 0, lastCol: 2 };
+		const stored = (document: XlsDocument) => {
+			const { records } = parseXlsStream(readCompoundFileStream(document.serialize(), ['Workbook'])!).substreams[document.sheets.findIndex(({ name }) => name === 'Mapped')]!;
+			const list = readList(joinList(records, records.findIndex(({ op }) => isListRecord(op))))!;
+			return { source: list.source, next: list.nextField, fields: list.fields.map(({ id, xmlType, flags, source, xml }) => [id, xmlType, flags, source, xml.length]) };
+		};
+		const wider = tables();
+		sheetOf(wider, 'Mapped').updateList('Rows', { range });
+		expect(stored(wider)).toEqual({ source: 2, next: 4, fields: [[1, 0x2125, 5, 'A', 24], [2, 0x210a, 5, 'B', 24], [3, 0, 1, '3', 0]] });
+		const narrower = tables();
+		sheetOf(narrower, 'Mapped').updateList('Rows', { range: { ...range, lastRow: 3, lastCol: 0 } });
+		expect(stored(narrower)).toEqual({ source: 2, next: 3, fields: [[1, 0x2125, 5, 'A', 24]] });
+		const plain = tables();
+		sheetOf(plain, 'Mapped').updateList('Rows', { source: 'range' });
+		expect(stored(plain)).toMatchObject({ source: 0, fields: [[1, 0, 1, 'A', 0], [2, 0, 1, 'B', 0]] });
+		reopened(plain);
 	});
 
 	it('keeps merged cells out of lists', () => {
@@ -267,14 +339,15 @@ describe('query tables', () => {
 		expect(() => sheet.addList({ range: { firstRow: 6, lastRow: 8, firstCol: 0, lastCol: 1 } })).toThrow('merged-cell');
 	});
 
-	it('does not write over other cells unless told to', () => {
+	it('writes over other cells only when told to', () => {
 		const document = createXls();
 		const sheet = document.sheets[0]!;
 		sheet.addQueryTable({ row: 0, col: 0, source: { type: 'web', url: 'https://example.com/' }, columns: ['A'], rows: [['x']] });
 		sheet.setCell(2, 0, 'below');
-		expect(() => sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y']] })).toThrow('query-overlaps-cells');
-		sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y']], overwrite: true });
-		expect(sheet.cell(2, 0).value).toBe('y');
+		sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y']] });
+		expect([sheet.cell(2, 0).value, sheet.cell(3, 0).value]).toEqual(['y', 'below']);
+		sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x'], ['y'], ['z']], overwrite: true });
+		expect(sheet.cell(3, 0).value).toBe('z');
 		expect(() => sheet.refreshQueryTable('ExternalData_1', { columns: ['A'], rows: [['x', 1]] })).toThrow('invalid-query-rows');
 		expect(() => sheet.addQueryTable({ row: 9, col: 0, source: { type: 'web', url: 'https://example.com/' }, columns: ['A'], rows: [['x']], list: true })).toThrow('query-list-needs-database');
 	});

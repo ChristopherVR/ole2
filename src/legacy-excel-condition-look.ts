@@ -4,13 +4,13 @@
  *
  * @module legacy-excel-condition-look
  */
-import { formulaResults } from './legacy-excel-calculate.js';
+import { ruleCalculator, type RuleCalculator } from './legacy-excel-calculate.js';
 import { iconSteps, inside, limit, valuesOf, type ShownIcon } from './legacy-excel-condition-icons.js';
 import { errorOf, isError } from './legacy-excel-calc-values.js';
 import { XlsFormulaError } from './legacy-excel-formula-parse.js';
 import { XlsRefusal } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
-import type { XlsBorderEdge, XlsCell, XlsColor, XlsConditionalFormat, XlsConditionalRule, XlsConditionPreset, XlsDifferentialStyle, XlsWorkbook } from './legacy-excel-workbook-types.js';
+import type { XlsBorderEdge, XlsCell, XlsColor, XlsConditionalFormat, XlsConditionalRule, XlsConditionPreset, XlsConditionValue, XlsDifferentialStyle, XlsWorkbook } from './legacy-excel-workbook-types.js';
 
 /** What conditional formats change in one cell. */
 export interface ConditionLook {
@@ -52,7 +52,7 @@ function formulaOf({ type, operator, formula1, formula2 }: XlsConditionalRule, c
 }
 
 class Conditions {
-	readonly #results: ReturnType<typeof formulaResults>;
+	readonly #calculator: RuleCalculator;
 
 	constructor(
 		editor: XlsWorkbookEditor,
@@ -61,20 +61,13 @@ class Conditions {
 		clock: Date,
 		readonly mix: Mix,
 	) {
-		this.#results = formulaResults(editor, workbook, tab, clock);
+		this.#calculator = ruleCalculator(editor, workbook, tab, clock);
 	}
 
-	/** Position of a threshold, or undefined where its formula has no number as its result. */
-	#limit(at: Parameters<typeof limit>[1], values: readonly number[]): number | undefined {
-		const calculate = (formula: string): number => {
-			const value = this.#results(formula, { row: 0, col: 0 })(0, 0);
-			return typeof value === 'number' ? value : Number.NaN;
-		};
-		const found = limit(this.workbook.sheets[this.tab]!, at, values, calculate);
-		return Number.isFinite(found) ? found : undefined;
-	}
-	#limits(list: readonly Parameters<typeof limit>[1][], values: readonly number[]): number[] | undefined {
-		const found = list.map((at) => this.#limit(at, values));
+	/** Positions of thresholds, or undefined where a formula has no number as its result. */
+	#limits({ ranges }: XlsConditionalFormat, list: readonly XlsConditionValue[], values: readonly number[]): number[] | undefined {
+		const base = { row: ranges[0]!.firstRow, col: ranges[0]!.firstCol };
+		const found = list.map((at) => limit(at, values, this.#calculator, base));
 		return found.every((value) => value !== undefined) ? (found as number[]) : undefined;
 	}
 
@@ -82,9 +75,9 @@ class Conditions {
 	test(format: XlsConditionalFormat, rule: XlsConditionalRule): Test | undefined {
 		const sheet = this.workbook.sheets[this.tab]!;
 		const values = (): number[] => valuesOf(sheet, format);
-		if (rule.colorScale) return this.#scale(rule.colorScale, values());
-		if (rule.dataBar) return this.#bar(rule.dataBar, values());
-		if (rule.iconSet) return this.#icons(rule.iconSet, values());
+		if (rule.colorScale) return this.#scale(format, rule.colorScale, values());
+		if (rule.dataBar) return this.#bar(format, rule.dataBar, values());
+		if (rule.iconSet) return this.#icons(format, rule.iconSet, values());
 		const { style = {} } = rule;
 		const holds = this.#holds(format, rule, values);
 		return (
@@ -100,10 +93,10 @@ class Conditions {
 		);
 	}
 
-	#scale(points: NonNullable<XlsConditionalRule['colorScale']>, values: readonly number[]): Test | undefined {
+	#scale(format: XlsConditionalFormat, points: NonNullable<XlsConditionalRule['colorScale']>, values: readonly number[]): Test | undefined {
 		if (!values.length || points.length < 2) return undefined;
 		// Excel sorts the limits, but leaves the colours where they are.
-		const limits = this.#limits(points.map(({ at }) => at), values)?.sort((a, b) => a - b);
+		const limits = this.#limits(format, points.map(({ at }) => at), values)?.sort((a, b) => a - b);
 		if (!limits) return undefined;
 		return (_row, _col, value, look) => {
 			if (typeof value !== 'number') return false;
@@ -115,8 +108,8 @@ class Conditions {
 		};
 	}
 
-	#bar({ color, min = { type: 'min' }, max = { type: 'max' }, minLength = 0, maxLength = 100, showValue = true }: NonNullable<XlsConditionalRule['dataBar']>, values: readonly number[]): Test | undefined {
-		const limits = values.length ? this.#limits([min, max], values) : undefined;
+	#bar(format: XlsConditionalFormat, { color, min = { type: 'min' }, max = { type: 'max' }, minLength = 0, maxLength = 100, showValue = true }: NonNullable<XlsConditionalRule['dataBar']>, values: readonly number[]): Test | undefined {
+		const limits = values.length ? this.#limits(format, [min, max], values) : undefined;
 		if (!limits) return undefined;
 		const [low, high] = limits as [number, number];
 		return (_row, _col, value, look) => {
@@ -129,9 +122,9 @@ class Conditions {
 		};
 	}
 
-	#icons(set: NonNullable<XlsConditionalRule['iconSet']>, values: readonly number[]): Test | undefined {
+	#icons(format: XlsConditionalFormat, set: NonNullable<XlsConditionalRule['iconSet']>, values: readonly number[]): Test | undefined {
 		const steps = iconSteps(set);
-		const limits = values.length ? this.#limits(steps.map(({ at }) => at), values) : undefined;
+		const limits = values.length ? this.#limits(format, steps.map(({ at }) => at), values) : undefined;
 		if (!limits) return undefined;
 		return (_row, _col, value, look) => {
 			if (typeof value !== 'number') return false;
@@ -159,9 +152,8 @@ class Conditions {
 		const { firstRow: row, firstCol: col } = format.ranges[0]!;
 		const formula = formulaOf(rule, cellName(row, col));
 		if (formula === undefined) return undefined;
-		const result = this.#results(formula, { row, col });
 		return (at, column) => {
-			const value = result(at, column);
+			const value = this.#calculator.value(formula, { row, col }, { row: at, col: column });
 			return typeof value === 'number' ? value !== 0 : value === true;
 		};
 	}
@@ -193,7 +185,7 @@ class Conditions {
 
 /**
  * Looks of the cells of a sheet with conditional formats. A rule whose formula cannot be calculated is left out.
- * `editor` is a copy of the workbook made for this: it is changed. `mix` gives a colour between two others.
+ * `mix` gives a colour between two others.
  */
 export function conditionLooks(editor: XlsWorkbookEditor, workbook: XlsWorkbook, tab: number, mix: Mix, clock = new Date()): (row: number, col: number, value: Value) => ConditionLook | undefined {
 	const conditions = new Conditions(editor, workbook, tab, clock, mix);

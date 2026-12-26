@@ -549,7 +549,8 @@ class Upgrade {
 			starts.set(r.pos, out.length);
 			const ptg = r.u8();
 			const base = ptg >= 0x40 && ptg < 0x80 ? (ptg & 0x1f) | 0x20 : ptg;
-			out.u8(ptg);
+			// Computed references in names have a token of their own up to here. Excel 97 refuses it.
+			out.u8(base === 0x2e || base === 0x2f ? ptg - base + 0x29 : ptg);
 			if (base >= 0x03 && base <= 0x16) continue;
 			const copy = COPIED[base];
 			if (copy !== undefined) {

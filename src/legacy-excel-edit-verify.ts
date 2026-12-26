@@ -31,7 +31,7 @@ export interface DeclaredChange {
 	views?: boolean;
 }
 
-const PARTS: readonly SheetPart[] = [
+export const SHEET_PARTS: readonly SheetPart[] = [
 	'name',
 	'state',
 	'kind',
@@ -62,8 +62,8 @@ const PARTS: readonly SheetPart[] = [
 	'unsupported',
 ];
 
-/** Drawing objects that can show or change cells. */
-const LINKED: readonly SheetPart[] = ['charts', 'shapes', 'controls', 'oleObjects'];
+/** Drawing objects that can show or change cells, and lists with formulas. */
+const LINKED: readonly SheetPart[] = ['charts', 'shapes', 'controls', 'oleObjects', 'lists'];
 
 /** `JSON.stringify` filter for them, whose references may name another sheet after an edit. */
 const REFERENCES = ['formula', 'linkedCell', 'listRange'];
@@ -158,7 +158,7 @@ export function unrelatedChange(
 		if (target === undefined) continue;
 		const b = after.sheets[target]!;
 		const allowed = change.parts?.sheet === index ? change.parts.keys : [];
-		for (const key of PARTS) {
+		for (const key of SHEET_PARTS) {
 			if (allowed.includes(key) || (key === 'view' && change.views)) continue;
 			// A renamed sheet changes the source text too.
 			if (key === 'pivotTables' && (change.pivots || change.formulas === true)) continue;
@@ -210,7 +210,7 @@ export function sameSheet(source: XlsSheet, copy: XlsSheet): boolean {
 		source.lists?.length === copy.lists?.length &&
 		source.dataValidations.length === copy.dataValidations.length &&
 		source.conditionalFormats.length === copy.conditionalFormats.length &&
-		PARTS.every(
+		SHEET_PARTS.every(
 			(key) =>
 				own.includes(key) ||
 				JSON.stringify(source[key], ofCopy) === JSON.stringify(copy[key], ofCopy),

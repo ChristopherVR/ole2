@@ -8,7 +8,7 @@
  *
  * @module legacy-excel-anchor
  */
-import { fontHeights, lineRoom } from './legacy-excel-font-heights.js';
+import { fontLine } from './legacy-excel-font-heights.js';
 import { refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 
 /** A point inside a cell; `x` and `y` are fractions of its width and height. */
@@ -139,7 +139,7 @@ export class SheetGrid {
 				this.#defaultRow = flags & 2 ? 0 : flags & 1 ? stored / 20 : (fitted ?? stored / 20);
 			} else if (op === 0x007d && data.length >= 10) {
 				const hidden = (view.getUint16(8, true) & 1) !== 0;
-				const width = hidden ? 0 : Math.round((view.getUint16(4, true) / 256) * digit) * px;
+				const width = hidden ? 0 : columnPixels(view.getUint16(4, true), digit) * px;
 				spans.push({ first: view.getUint16(0, true), last: view.getUint16(2, true), width });
 			} else if (op === 0x0208 && data.length >= 14) {
 				const flags = view.getUint16(12, true);
@@ -152,7 +152,7 @@ export class SheetGrid {
 		const usual =
 			standard === undefined
 				? Math.ceil((chars * digit + 2 * Math.ceil(digit / 4) + 1) / 8) * 8
-				: Math.round(standard * digit);
+				: columnPixels(standard * 256, digit);
 		for (let col = 0; col < COLS; col++) this.#cols.push(usual * px);
 		for (const { first, last, width } of spans)
 			for (let col = first; col <= Math.min(last, COLS - 1); col++) this.#cols[col] = width;
@@ -267,15 +267,19 @@ function digitWidth(font: Uint8Array | undefined, dpi: number): number {
 	return Math.max(1, Math.round(((points * dpi) / 72) * (DIGIT_WIDTHS[name.toLowerCase()] ?? 0.51)));
 }
 
+/** Pixels of a column whose width is stored in parts of 256 of a digit, as Excel rounds them. */
+export function columnPixels(width: number, digit: number): number {
+	return Math.trunc(((width + Math.trunc(128 / digit)) / 256) * digit);
+}
+
 /** Height of a row of the default font in points; undefined for a font that is not known. */
 function usualRow(font: Uint8Array | undefined, dpi: number): number | undefined {
 	if (!font || font.length < 16) return undefined;
 	const { name, points } = fontName(font);
 	const pixels = Math.round((points * dpi) / 72);
-	const heights = fontHeights(name, pixels, viewOf(font).getUint16(6, true) > 500, (font[2]! & 2) !== 0);
-	if (!heights) return undefined;
-	const { up, down } = lineRoom(heights, pixels);
-	return ((up + down) * 72) / dpi;
+	const line = fontLine(name, pixels, viewOf(font).getUint16(6, true) > 500, (font[2]! & 2) !== 0);
+	if (!line) return undefined;
+	return ((line.up + line.down) * 72) / dpi;
 }
 
 function fontName(font: Uint8Array): { name: string; points: number } {

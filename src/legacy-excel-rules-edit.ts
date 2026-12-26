@@ -154,6 +154,15 @@ export function removeHyperlink(
 	if (!removed) refuse('hyperlink-not-found');
 }
 
+/** Remove the links whose cells are all in a range. */
+export function clearHyperlinks(editor: XlsWorkbookEditor, tab: number, range: XlsRange): void {
+	dropHyperlinks(editor, tab, (record, at) => {
+		const view = viewOf(record.data);
+		return view.getUint16(at, true) >= range.firstRow && view.getUint16(at + 2, true) <= range.lastRow
+			&& view.getUint16(at + 4, true) >= range.firstCol && view.getUint16(at + 6, true) <= range.lastCol;
+	});
+}
+
 function dropHyperlinks(
 	editor: XlsWorkbookEditor,
 	tab: number,

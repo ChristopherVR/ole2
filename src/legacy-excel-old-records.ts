@@ -35,8 +35,8 @@ export interface OldPart {
 	name?: Uint8Array;
 	/** Records between `BOF` and `EOF`, without those of charts on the sheet. */
 	records: OldRecord[];
-	/** Charts in the sheet follow these `OBJ` records. */
-	charts: Set<OldRecord>;
+	/** The records of charts on the sheet by the `OBJ` record they follow. */
+	charts: Map<OldRecord, OldRecord[]>;
 }
 
 export interface OldFile {
@@ -56,7 +56,7 @@ export function oldBiffHeader(bytes: Uint8Array): { version: OldVersion; kind: n
 	const version = BOFS[op] ?? (op === 0x0809 ? VERSIONS[u16(bytes, 4) >>> 8] : undefined);
 	if (!version || length < 4 || length > 16 || bytes.length < 4 + length) return undefined;
 	const kind = u16(bytes, 6);
-	const known = kind === OLD_KIND.workspace ? version > 2 : [0x10, 0x20, 0x40].includes(kind);
+	const known = [0x10, 0x20, 0x40, OLD_KIND.workspace].includes(kind);
 	return known ? { version, kind } : undefined;
 }
 
@@ -75,8 +75,6 @@ export function readOldFile(bytes: Uint8Array): OldFile {
 	if (!header) return corrupt('Not a workbook of Excel 2, 3 or 4.');
 	const file: OldFile = { version: header.version, sheets: [] };
 	const open: OldPart[] = [];
-	/** Records of a chart on a sheet are not kept. */
-	const skip: OldPart = { kind: OLD_KIND.chart, records: [], charts: new Set() };
 	let last: OldRecord | undefined;
 	let title: Uint8Array | undefined;
 	let at = 0;
@@ -89,7 +87,7 @@ export function readOldFile(bytes: Uint8Array): OldFile {
 		const part = open.at(-1);
 		if (isBof(op)) {
 			const kind = u16(data, 2);
-			const next: OldPart = { kind, records: [], charts: new Set() };
+			const next: OldPart = { kind, records: [], charts: new Map() };
 			if (!part && kind === OLD_KIND.workspace) file.globals = next;
 			else if (!part || (part === file.globals && title)) {
 				if (kind === OLD_KIND.workspace) return corrupt('A sheet of the workbook has an unknown type.');
@@ -97,19 +95,16 @@ export function readOldFile(bytes: Uint8Array): OldFile {
 				if (title) next.name = title;
 				title = undefined;
 			} else {
-				if (last?.op === 0x005d) part.charts.add(last);
-				open.push(skip);
+				// What is not a chart of an object is not kept.
+				if (last?.op === 0x005d) part.charts.set(last, next.records);
 				if (open.length > 8) return corrupt('Too many nested parts in the workbook.');
-				last = undefined;
-				continue;
 			}
 			open.push(next);
 			last = undefined;
 		} else if (op === EOF) {
 			open.pop();
 			last = undefined;
-		} else if (part === skip) continue;
-		else if (op === SHEETHDR && part === file.globals) title = data.subarray(5, 5 + (data[4] ?? 0));
+		} else if (op === SHEETHDR && part === file.globals) title = data.subarray(5, 5 + (data[4] ?? 0));
 		else if (op === CONTINUE && last) {
 			const joined = new Uint8Array(last.data.length + length);
 			joined.set(last.data);
@@ -118,8 +113,8 @@ export function readOldFile(bytes: Uint8Array): OldFile {
 		} else part!.records.push((last = { op, data }));
 	} while (open.length);
 	if (!file.sheets.length) {
-		// Workspaces of Excel 3 only list the files that were open.
-		throw new XlsReadError('unsupported-version', 'The file is a workspace that only lists other files.');
+		// Such a workspace only lists the files that were open.
+		throw new XlsReadError('unsupported-version', 'The file is a workspace that only lists other files: readXlsWorkspace returns them.');
 	}
 	return file;
 }

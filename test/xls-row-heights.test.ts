@@ -26,12 +26,40 @@ describe('XLS row heights', () => {
 		const heights = saved(document, 'Wrapped');
 		const measureText = (text: string): number => Array.from(text).reduce((sum, char) => sum + ARIAL[char.charCodeAt(0) - 32]!, 0);
 		const rows = sheet.measureRows({ dpi: 144, measureText });
-		// Excel measures some lines a little differently, which the reason says.
-		const same = rows.filter(({ row, height }) => Math.abs(height! - heights.get(row)!) < 0.01);
-		expect([same.length, rows.length]).toEqual([57, 60]);
-		expect(rows.filter((row) => !same.includes(row)).every(({ reason }) => reason === 'wrapped-text')).toBe(true);
-		// Without measures no height is given.
-		expect(sheet.measureRows({ dpi: 144 }).find(({ row }) => row === 5)).toEqual({ row: 5, reason: 'wrapped-text' });
+		expect(rows).toHaveLength(60);
+		for (const { row, height } of rows) expect(height, `row ${row}`).toBeCloseTo(heights.get(row)!, 2);
+		// The widths of common fonts are known without a callback.
+		expect(sheet.measureRows({ dpi: 144 })).toEqual(rows);
+	});
+
+	it.each([['Fonts', 0], ['Wrapped', 0], ['Turned', 0], ['Both', 1]] as const)('knows small, wrapped and turned text on sheet %s', (name, different) => {
+		const document = parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-row-heights-screen.xls', import.meta.url))));
+		const heights = saved(document, name);
+		const rows = document.sheets.find((s) => s.name === name)!.measureRows({ dpi: 96 });
+		expect(rows.length).toBeGreaterThanOrEqual(90);
+		const off = rows.filter(({ row, height }) => Math.abs(height! - heights.get(row)!) > 0.01);
+		// One text in the tiniest letters is a pixel higher in Excel; the reason says that it can be.
+		expect(off).toHaveLength(different);
+		expect(off.every(({ row, height, reason }) => reason === 'turned-text' && Math.abs(height! - heights.get(row)!) < 1)).toBe(true);
+	});
+
+	it('gives no height for texts that it cannot measure', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		const font = { name: 'No Such Font', size: 12 };
+		sheet.setCells([{ row: 0, col: 0, value: 'wraps here' }, { row: 1, col: 0, value: 'turned' }, { row: 2, col: 0, value: '\u4e2d\u6587 text' }, { row: 3, col: 0, value: 'two\nlines' }, { row: 4, col: 0, value: 5 }]);
+		sheet.cell(0, 0).setStyle({ font, alignment: { wrap: true } });
+		sheet.cell(1, 0).setStyle({ font, alignment: { rotation: 90 } });
+		sheet.cell(2, 0).setStyle({ alignment: { wrap: true } });
+		sheet.cell(3, 0).setStyle({ alignment: { rotation: 90 } });
+		sheet.cell(4, 0).setStyle({ numFmt: '_-* 0_-', alignment: { rotation: 45 } });
+		const fontHeights = ({ name }: { name: string }): XlsFontHeights | undefined => name === font.name ? { ascent: 14, descent: 5, externalLeading: 0 } : undefined;
+		expect(sheet.measureRows()).toEqual([
+			{ row: 0, reason: 'font' }, { row: 1, reason: 'font' }, { row: 2, reason: 'wrapped-text' }, { row: 3, reason: 'turned-text' }, { row: 4, reason: 'turned-text' },
+		]);
+		expect(sheet.measureRows({ fontHeights }).slice(0, 2)).toEqual([{ row: 0, reason: 'wrapped-text' }, { row: 1, reason: 'turned-text' }]);
+		const measureText = (text: string): number => text.length * 8;
+		expect(sheet.measureRows({ fontHeights, measureText })[0]).toMatchObject({ row: 0, height: 33 });
 	});
 
 	it('stores the heights without making them the choice of the user', () => {

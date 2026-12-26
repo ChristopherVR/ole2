@@ -6,6 +6,7 @@
 import { filterTest, type FilterCell, type FilterContext, type XlsFilter } from './legacy-excel-auto-filter.js';
 import { serialToDate, serialToTime } from './legacy-excel-calc-dates.js';
 import { iconFinder } from './legacy-excel-condition-icons.js';
+import { ruleCalculator } from './legacy-excel-calculate.js';
 import { formatValue } from './legacy-excel-calc-format.js';
 import { generalText, XlsUncalculated } from './legacy-excel-calc-values.js';
 import { viewOf } from './legacy-excel-stream-model.js';
@@ -30,7 +31,7 @@ export function shownText(workbook: Pick<XlsWorkbook, 'xfs' | 'date1904'>, cell:
 }
 
 /** Whether a number format shows a day, month or year. */
-const showsDate = (code: string): boolean =>
+export const showsDate = (code: string): boolean =>
 	/[dy]|m(?!m?:)/i.test(code.replace(/"[^"]*"|\\.|_.|\*.|\[[^\]]*\]/g, '').replace(/general|e[+-]|:m+/gi, ''));
 
 function dateOf(serial: number, date1904: boolean): number[] | undefined {
@@ -41,8 +42,17 @@ function dateOf(serial: number, date1904: boolean): number[] | undefined {
 }
 
 /** Cells of a column of `range`; only a filter by icon needs their icons. */
-export function filterCells(workbook: XlsWorkbook, tab: number, range: XlsRange, col: number, filter?: XlsFilter): FilterCell[] {
-	const icon = filter?.type === 'icon' ? iconFinder(workbook.sheets[tab]!, { ...range, firstCol: col, lastCol: col }) : undefined;
+export function filterCells(
+	workbook: XlsWorkbook,
+	tab: number,
+	range: XlsRange,
+	col: number,
+	/** With the filter and the means to calculate the rules that decide about icons. */
+	icons?: { filter: XlsFilter; editor: XlsWorkbookEditor; now: Date },
+): FilterCell[] {
+	const icon = icons?.filter.type === 'icon'
+		? iconFinder(workbook.sheets[tab]!, { ...range, firstCol: col, lastCol: col }, ruleCalculator(icons.editor, workbook, tab, icons.now))
+		: undefined;
 	const out: FilterCell[] = Array.from({ length: range.lastRow - range.firstRow + 1 }, () => EMPTY);
 	for (const cell of workbook.sheets[tab]!.cells) {
 		if (cell.col !== col || cell.row < range.firstRow || cell.row > range.lastRow) continue;
@@ -78,7 +88,7 @@ export function applyFilters(
 ): void {
 	if (range.lastRow < range.firstRow) return;
 	const tests = [...filters].map(([col, filter]) => {
-		const cells = filterCells(workbook, tab, range, col, filter);
+		const cells = filterCells(workbook, tab, range, col, { filter, editor, now: context.now });
 		return { cells, test: filterTest(filter, cells, context) };
 	});
 	const table = editor.table(tab);

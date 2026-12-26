@@ -16,7 +16,7 @@ book.sheets[0].setCell(0, 0, 'Item');
 const bytes = book.serialize();
 ```
 
-`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font unless `defaultFont` names another, and the standard palette. Everything below works on it as on an opened file.
+`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font unless `defaultFont` names another, and the standard palette unless `palette` lists colours such as `['1F4E79', undefined, 'C00000']` for entries 8 to 63. Everything below works on it as on an opened file.
 
 ## Reading
 
@@ -55,7 +55,7 @@ const saved = document.serialize();
 
 Edits first try the smallest possible change to the stored bytes. Where that is not possible, the sheet's cell table is written again (`ROW`, cell records, `DBCELL`, `INDEX`, `DIMENSIONS`) and every absolute position in the workbook stream (`BOUNDSHEET`, `INDEX`, `EXTSST`) is updated. All other records are copied unchanged and in order. The result is read back and compared with the previous model before it is committed.
 
-Changed and deleted text and pictures can stay in the file as unused bytes. Call `document.compact()` to rewrite the workbook without them, for example before sharing it after removing text. `compact({ changeHistory: true })` also drops the change history of a shared workbook, which is then no longer shared, and `compact({ externalValues: true })` the values kept for links to other workbooks. Refresh pivot tables first: they store a copy of their source rows.
+Changed and deleted text and pictures can stay in the file as unused bytes. Call `document.compact()` to rewrite the workbook without them, for example before sharing it after removing text. `compact({ changeHistory: true })` also drops the change history of a shared workbook, which is then no longer shared, and `compact({ externalValues: true })` the values kept for links to other workbooks, also in a workbook of Excel 5.0/95. Excel writes the name of the last user over the one before, so the end of a longer name can stay in a file; `compact()` clears it in every version. Refresh pivot tables first: they store a copy of their source rows.
 
 ## Formulas
 
@@ -179,12 +179,16 @@ for (const { row, height, reason } of sheet.measureRows({ dpi: 96 })) {
   if (height === undefined) console.log(row, reason); // 'font', 'wrapped-text', 'turned-text' or 'text-effect'
 }
 sheet.fitRows({
-  measureText: (text, font, pixels) => measure(text, font.name, pixels), // width in pixels, for wrapped text
-  fontHeights: (font, pixels) => ({ ascent: 12, descent: 3 }), // for fonts that are not known here
+  measureText: (text, font, pixels) => measure(text, font.name, pixels), // width in pixels, for fonts whose widths are not known here
+  fontHeights: (font, pixels) => ({ ascent: 12, descent: 3, externalLeading: 0 }), // for fonts that are not known here
 });
 ```
 
-Known are the fonts Aptos, Aptos Narrow, Arial, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Georgia, Microsoft Sans Serif, Segoe UI, Tahoma, Times New Roman, Trebuchet MS and Verdana. Heights depend on the resolution of the screen, as in Excel.
+Heights depend on the resolution of the screen, as in Excel. They were compared with Excel at 96 and 144 dpi.
+
+- Single lines are known in 94 fonts: those that come with Windows and Office, and the bitmap fonts MS Sans Serif, MS Serif, Courier, System, Fixedsys and Small Fonts. Text of up to 7.5 points at 96 dpi, or 5.5 at 144 dpi, has the same height in every font, because Excel shows it in Small Fonts.
+- Wrapped and turned text needs the widths of the letters. They are known for the characters of code page 1252 in Aptos, Aptos Narrow, Arial, Arial Narrow, Calibri, Cambria, Courier New, Georgia, MS Sans Serif, MS Serif, Segoe UI, Tahoma, Times New Roman, Trebuchet MS and Verdana. For another font, or another character, pass `measureText`.
+- A `reason` beside a height says that it can differ a little. Without a height, something that is needed is not known.
 
 ### Phonetic guides
 
@@ -354,7 +358,7 @@ note.remove();
 - A `fill` is a `color`, a `gradient`, a `pattern` with `color` and `backColor`, or a `picture`; `opacity` and `visible` apply to each. Colours are `rgb`, or `index` for an entry of the workbook's palette.
 - `shape.connectionSites` lists where connectors can hold on; the index is the `site`. Rectangles, text boxes, pictures and diamonds have four, counterclockwise from the top, and every preset has its own. Presets with moved handles have their sites where the handles put them, freeforms one at every end of a line or curve, and WordArt four. Excel gives groups none (`group-has-no-connection-sites`): connect to a member. Connectors in a group, or turned ones, do not follow a moved shape.
 - Text that comes from a cell shows the value the cell has when the link is set, until Excel updates it. The link is a formula: it follows renamed sheets.
-- Excel 2007 and later store a second copy of a shape beside the records and prefer it. Formatting a shape here removes that copy, and with it effects that only those versions know, such as a glow.
+- Excel 2007 and later store a second copy of a shape beside the records and prefer it. It holds effects that only those versions know, such as a glow. Changes to the look, text, outline, place and group of a shape go into that copy too, so the effects stay. Where the copy cannot follow, or no longer fits the records, it is removed and Excel shows the records: a type that Excel draws as a freeform (heart, arc, trapezoid and others), WordArt of Excel 2003, a shape in a group that has its own copy, and a file that Excel 2003 or older saved last.
 - Excel 16 shows WordArt as a shape with a text effect of the same form.
 
 ## Form controls
@@ -554,6 +558,8 @@ sheet.setAutoFilter(null); // shows all rows again
 
 - Header cells give the names of the columns, or `columnNames` sets them. Totals are `sum`, `average`, `count`, `countNumbers`, `max`, `min`, `stdDev`, `var`, `{ formula }` or `{ text }`; new columns are called `Column5` until they get a name. The total row gets the formula Excel would write.
 - Filters are `values`, `custom`, `top`, `dynamic` (such as `aboveAverage` or `lastMonth`), `color` and `icon` (`{ type: 'icon', icons: '3Arrows', icon: 0 }` for the first icon of the set). `values` also takes `dates`, such as `{ year: 2020, month: 2 }` for a whole month. The rows are hidden at once, from the values in the cells; `now` sets the day for filters by date.
+- A list can get its data from an XML map or a SharePoint server (`source`). New columns of a list of an XML map are not mapped. A server decides about the rows, the columns and the header of its lists, so only their name, looks, totals, filters and captions change. `updateList(name, { source: 'range' })` makes either an ordinary list.
+- Icons are worked out from the conditional formats of the column, also when they start at the result of a formula or a rule above them stops the others. The filter is refused with `filter-not-supported` when such a formula cannot be calculated.
 - A list cannot overlap another list, a pivot table, a merged range or an array formula. A new total row or a larger range needs empty cells. `Goods` cannot be the name of anything else in the workbook.
 
 ## Query tables
@@ -573,7 +579,7 @@ sheet.refreshQueryTable('Prices', { columns: ['Item', 'Price'], rows: newRows })
 sheet.removeQueryTable('Prices'); // the cells stay
 ```
 
-Cells below are not moved: more rows than before need empty cells or `overwrite: true`. With `list`, a query of a database shows its rows in a list.
+A refresh moves other cells as Excel 16 does with that query table. By default the cells below it, in its columns only, move down for more rows and up for fewer, and more columns push the cells beside it to the right. Formulas, names, merged ranges, rules, comments, links, shapes and charts follow. New rows get the usual format of the first rows, calculated columns of a list are filled, and links on the rows of the query are removed. `overwrite: true` leaves all other cells in place and writes over those in the way. What Excel refuses to divide is refused here too, and nothing changes then: a part of an array formula (`array-formula-range`), of a list (`list-overlap`) or of a filter (`filter-overlap`). With `list`, a query of a database shows its rows in a list.
 
 ## Protection
 
@@ -730,7 +736,9 @@ if (document.workbook.biffVersion === 5) {
 document.sheets[0].setCell(0, 0, 'edited');
 ```
 
-Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets, shapes, pictures, embedded and linked files with their previews, form controls with their linked cells, macros and selected lines, VBA macros, filters, sort and consolidation settings, scenarios, pivot tables with their groups, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros, which a password protects` or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes a module of the VBA project and is no longer a tab, so later sheets move up; see [VBA projects](./vba.md#macros-of-excel-5095-and-visio-5-and-6). A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded. Shapes inside charts are listed as `drawings`, and pivot tables with calculated fields or items as `pivot tables`.
+Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets with the shapes in them, shapes, pictures, embedded and linked files with their previews, form controls with their linked cells, macros and selected lines, VBA macros, filters, sort and consolidation settings, scenarios, pivot tables with their groups, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros, which a password protects` or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes a module of the VBA project and is no longer a tab, so later sheets move up; see [VBA projects](./vba.md#macros-of-excel-5095-and-visio-5-and-6). A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded. Pivot tables with calculated fields or items are listed as `pivot tables`.
+
+A file can hold the workbook twice, for Excel 97 and for Excel 5.0/95. The newer one is opened. The other one and its macros are dropped with the first edit, as Excel does when it saves; an unchanged document is returned as it was.
 
 ### Save as Excel 5.0/95
 
@@ -766,15 +774,35 @@ These files are usually a workbook stream without a compound file around it. `pa
 if (document.workbook.biffVersion < 8) console.log(document.upgradeToBiff8());
 ```
 
-A file is one sheet, named `Sheet1` or `Macro1` here because it does not store a name. Only Excel 4 can bind several sheets into a workbook (`.xlw`). Read and kept are cells, formulas with their results, array formulas, data tables, names, notes, fonts, number and cell formats, colours, row and column settings, frozen panes, page settings, protection, links to other files, macro sheets, and the drawings of Excel 3 and 4. A file with a password opens with `{ password }`.
+A file is one sheet, named `Sheet1` or `Macro1` here because it does not store a name. Only Excel 4 can bind several sheets into a workbook (`.xlw`). Read and kept are cells, formulas with their results, array formulas, data tables, names, notes, fonts, number and cell formats, colours, row and column settings, frozen panes, page settings, protection, links to other files, consolidation settings, macro sheets, charts, and the drawings of Excel 3 and 4 with their macros. A file with a password opens with `{ password }`.
 
 The list from `upgradeToBiff8` can have these entries besides those of an Excel 5.0/95 workbook:
 
-- `charts`: charts are not converted. A chart in a workbook becomes an empty sheet, and a file that is only a chart is refused with `chart-not-convertible`.
-- `macros assigned to drawings`, `drawings` for damaged or unknown ones, `consolidation settings`, `sounds in notes`, and `names of cell styles on later sheets`.
+- `charts`: a damaged chart. In a workbook it becomes an empty sheet, and a file that is only such a chart is refused with `chart-not-convertible`.
+- `macros assigned to drawings`, `drawings` for damaged or unknown ones, `sounds in notes`, and `names of cell styles on later sheets`.
 - `values of linked workbooks`: Excel 2 does not store them, so such formulas show `#REF!` in Excel until the links are updated.
 
-Without a compound file there are no document properties, and no new password can be set before the upgrade: both throw `excel-4-and-earlier-need-an-upgrade`. A damaged file is refused with `unsupported-model` by `parseXls` and with `corrupt` by `readXlsWorkbook`. A workspace that only lists other files is refused too.
+Without a compound file there are no document properties, and no new password can be set before the upgrade: both throw `excel-4-and-earlier-need-an-upgrade`. A damaged file is refused with `unsupported-model` by `parseXls` and with `corrupt` by `readXlsWorkbook`. A workspace (`.xlw`) that only lists other files is refused too; `readXlsWorkspace` returns the files:
+
+```ts
+readXlsWorkspace(bytes)?.files; // [{ path: 'ANNUAL.XLS', kind: 'worksheet' }, { path: 'TOTAL.XLC', kind: 'chart' }]
+```
+
+### Save as Excel 2, 3 or 4
+
+Excel itself no longer saves these formats. `toBiff` writes them, and Excel 16 opens the result when its File Block settings allow it:
+
+```ts
+const { bytes, lost } = document.toBiff(4); // a workbook (.xlw) with all worksheets
+const one = document.toBiff(3, { sheet: 1 }); // one worksheet (.xls)
+```
+
+Files of Excel 2 and 3 hold one worksheet, by default the active one. With `sheet`, Excel 4 gets a single worksheet too. The options of `toBiff5` apply as well, and so do its limits. Kept besides are cells, formulas, array formulas, data tables, names, notes, formats, row and column settings, page settings, frozen panes, protection, consolidation settings and links to other files. In these formats:
+
+- A formula becomes its last result when it needs a function or an argument of a later version, or cells of a sheet that is not in the file.
+- Names belong to the sheet whose cells they stand for. A name without cells is repeated on each sheet that uses it.
+- There are 16 colours instead of 56, and the standard ones in an Excel 4 workbook with several sheets. Excel 2 has eight colours for text, four fonts, one pattern and one kind of border, and no wrapped or turned text. Excel 3 has no vertical alignment.
+- Charts, drawings, pictures, controls, macro sheets, scenarios, filters, outlines of Excel 2, and rich text in cells are left out and listed in `lost`.
 
 ## Limits
 

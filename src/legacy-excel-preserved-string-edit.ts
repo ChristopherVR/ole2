@@ -5,7 +5,7 @@
  */
 import { appendXlsSstString, readPreservedXlsSst } from './legacy-excel-preserved-sst.js';
 import { replaceXlsNumericRecord, relocateXlsDbCells, type XlsCellRecordReplacement } from './legacy-excel-cell-record-splices.js';
-import { KNOWN_XLS_RECORDS, XLS_FRT_WRAPPER } from './legacy-excel-known-records.js';
+import { isMovableRecord, XLS_FRT_WRAPPER } from './legacy-excel-known-records.js';
 
 export type XlsPreservedStringFailure = 'invalid-edit' | 'unsupported-workbook' | 'malformed-records' | 'sheet-not-found' | 'cell-not-supported' | 'ambiguous-cell' | 'unsupported-pointer-record' | 'container-not-writable';
 export type XlsPreservedStringResult = {status:'edited';bytes:Uint8Array;recalculationRequired:true} | {status:'unchanged';bytes:Uint8Array;reason:XlsPreservedStringFailure};
@@ -46,7 +46,7 @@ export function editXlsStringWorkbookStream(input:Uint8Array,edit:{row:number;co
   const splices:Splice[]=[];
   let ext:PhysicalRecord|undefined;
   if(index<0) {
-   if(m.records.some(r=>!KNOWN_XLS_RECORDS.has(r.opcode)||r.opcode===XLS_FRT_WRAPPER)) reject('unsupported-pointer-record');
+   if(m.records.some(r=>!isMovableRecord(r.opcode)||r.opcode===XLS_FRT_WRAPPER)) reject('unsupported-pointer-record');
    index=sst.entries.length;
    if(index===0x7fffffff) reject('malformed-records');
    const appended=appendXlsSstString(edit.value);
@@ -71,7 +71,7 @@ export function editXlsStringWorkbookStream(input:Uint8Array,edit:{row:number;co
    cellReplacement=replaceXlsNumericRecord(input,target,edit.col,index);
    splices.push(cellReplacement);
   }
-  if(splices.length && m.records.some(r=>!KNOWN_XLS_RECORDS.has(r.opcode)||r.opcode===XLS_FRT_WRAPPER)) reject('unsupported-pointer-record');
+  if(splices.length && m.records.some(r=>!isMovableRecord(r.opcode)||r.opcode===XLS_FRT_WRAPPER)) reject('unsupported-pointer-record');
   splices.sort((a,b)=>a.start-b.start||a.end-b.end);
   const map=(offset:number):number=>{
    let moved=offset;

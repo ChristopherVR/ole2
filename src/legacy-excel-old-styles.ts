@@ -10,7 +10,7 @@ import { ByteReader } from './legacy-excel-workbook-records.js';
 import { DEFAULT_XLS_PALETTE, XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
 
 /** Built-in formats by position, for files without `FORMAT` records. */
-const FORMAT_ORDER: Readonly<Record<OldVersion, readonly number[]>> = {
+export const FORMAT_ORDER: Readonly<Record<OldVersion, readonly number[]>> = {
 	2: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 20, 21, 22],
 	3: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
 	4: [
@@ -57,6 +57,8 @@ interface Xf {
 /** Positions in the converted tables by those in the tables of one sheet. */
 export interface OldStyleMap {
 	font(index: number): number;
+	/** Position of a number format. */
+	format(index: number): number;
 	/** Position of a cell format. */
 	xf(index: number): number;
 	/** Cell format for the three attribute bytes of Excel 2. */
@@ -142,6 +144,7 @@ export class OldStyles {
 			parsed[index] && !(parsed[index]!.type & STYLE_XF) ? positions[index]! : DEFAULT_XF;
 		return {
 			font: (index) => fonts[index < 4 ? index : index - 1] ?? 0,
+			format: (index) => formats[index] ?? 0,
 			xf: cell,
 			attributes: (one, two, three, extended) => {
 				const index = one & 0x3f;
@@ -150,6 +153,24 @@ export class OldStyles {
 				return this.#find(convert(oldXf((two >>> 6) & 3, (one & 0xc0) | (two & 0x3f), three)));
 			},
 		};
+	}
+
+	/** Place in the palette of the colour next to one with red in its lowest byte. */
+	colorIndex(rgb: number): number {
+		const distance = (color: string): number =>
+			[0, 1, 2].reduce((sum, i) => sum + (parseInt(color.slice(i * 2, i * 2 + 2), 16) - ((rgb >>> (i * 8)) & 0xff)) ** 2, 0);
+		let best = 8;
+		for (let i = 9; i < 64; i++) if (distance(this.#palette[i]!) < distance(this.#palette[best]!)) best = i;
+		return best;
+	}
+
+	/** The same font in another colour. */
+	coloredFont(number: number, rgb: number): number {
+		const font = this.#fonts[number > 4 ? number - 1 : number]?.slice();
+		if (!font) return number;
+		new DataView(font.buffer).setUint16(4, this.colorIndex(rgb), true);
+		const known = this.#fonts.findIndex((item) => same(item, font));
+		return fontNumber(known < 0 ? this.#fonts.push(font) - 1 : known);
 	}
 
 	/** `FONT`, `FORMAT`, `XF`, `STYLE` and `PALETTE` records of Excel 5.0. */
@@ -197,10 +218,11 @@ export class OldStyles {
 			const r = new ByteReader(data);
 			const [height, flags] = [r.u16(), r.u16()];
 			const next = records[i + 1];
-			// Excel 2 has the colour in a record of its own.
-			const own = this.#version > 2 ? r.u16() : next?.op === 0x0045 ? new ByteReader(next.data).u16() : 0x7fff;
+			// Excel 2 has the colour in a record of its own, and counts without the eight of the system.
+			const old = op === 0x0031;
+			const own = !old ? r.u16() : next?.op === 0x0045 ? new ByteReader(next.data).u16() : 0x7fff;
 			const count = r.u8();
-			list.push(this.#font(height, flags, own === 0x7fff ? own : color(own), data.subarray(r.pos, r.pos + count)));
+			list.push(this.#font(height, flags, own === 0x7fff ? own : color(old ? own + 8 : own), data.subarray(r.pos, r.pos + count)));
 		});
 		if (!list.length) list.push(this.#font(200, 0, 0x7fff, bytesOf('Arial')));
 		return list.map((font) => {

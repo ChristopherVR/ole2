@@ -86,7 +86,7 @@ export function replaceTail(
 	else insertTail(sheet, ops[0]!, added);
 }
 
-function writeMerges(editor: XlsWorkbookEditor, tab: number, merges: readonly XlsRange[]): void {
+export function writeMerges(editor: XlsWorkbookEditor, tab: number, merges: readonly XlsRange[]): void {
 	const records: XlsRec[] = [];
 	for (let at = 0; at < merges.length; at += MERGES_PER_RECORD) {
 		const part = merges.slice(at, at + MERGES_PER_RECORD);

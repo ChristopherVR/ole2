@@ -193,7 +193,7 @@ class Biff5Writer {
 		let xf = 0;
 		for (const { op, data } of globals) {
 			if (LOST_GLOBALS[op]) this.losses.add(LOST_GLOBALS[op]);
-			if (op === 0x087d && used.has(viewOf(data).getUint16(14, true)) && exactColors(data)) this.losses.add(LOST_COLORS);
+			if (op === 0x087d && data.length >= 16 && used.has(viewOf(data).getUint16(14, true)) && exactColors(data)) this.losses.add(LOST_COLORS);
 		}
 		const styles = globals.flatMap(({ op, data }, at): XlsRec[] => {
 			switch (op) {

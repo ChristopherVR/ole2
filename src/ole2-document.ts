@@ -1,4 +1,5 @@
 /** Unified, checked format dispatch. Erased generics never substitute validation. */
+import {withoutOldCopy} from './legacy-excel-both-versions.js';
 import { Ole2DocumentError, Ole2PasswordError } from './ole2-document-base.js';
 import { openOfficeDocument } from './office-encryption.js';
 import { isBareOldWorkbook } from './legacy-excel-old-records.js';
@@ -40,7 +41,7 @@ function isPublication(bytes:Uint8Array):boolean {
  return contents!==undefined&&contents.length>4&&contents[0]===0xe8&&contents[1]===0xac&&contents[3]===0&&(contents[2]===0x2c||contents[2]===0x22)
   &&readCompoundFileStream(bytes,['Quill','QuillSub','CONTENTS'])!==undefined;
 }
-function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguous:boolean} {
+function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguous:boolean;both?:boolean} {
  const root=(name:string)=>readCompoundFileStream(bytes,[name])!==undefined;
  const formats:Array<'doc'|'xls'|'ppt'|'vsd'|'pub'>=[];
  if(root('WordDocument'))formats.push('doc');
@@ -49,7 +50,8 @@ function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguo
  if(root('PowerPoint Document'))formats.push('ppt');
  if(root('VisioDocument'))formats.push('vsd');
  if(isPublication(bytes))formats.push('pub');
- return {format:formats.length===1?formats[0]:undefined,ambiguous:formats.length>1||(workbook&&book)};
+ const both=formats.length===1&&workbook&&book;
+ return {format:formats.length===1&&!both?formats[0]:undefined,ambiguous:formats.length>1||both,both};
 }
 /** Default parsing preserves the original CFB inspection surface. Unsupported
  * Office decoding falls back to CfbDocument with an explicit diagnostic.
@@ -74,6 +76,14 @@ export function parseOle2(input:Ole2Input,options?:Ole2OpenOptions&{readonly exp
 function openDocument(bytes:Uint8Array,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format},container=new CfbDocument(bytes)):Ole2Document {
  const checked=options?.expect!==undefined;
  const detected=detect(bytes);
+ if(options?.expect!=='cfb'&&!detected.format&&detected.both) {
+  const current=withoutOldCopy(bytes);
+  if(current) {
+   const document=openDocument(current,options);
+   document.keepUntouched(bytes);
+   return document;
+  }
+ }
  if(options?.expect==='cfb')return new CfbDocument(bytes,detected.format,detected.ambiguous?[{code:'ambiguous-format',message:'Multiple root format identities; container inspection only.'}]:[]);
  if(detected.ambiguous) {
   if(checked)throw new Ole2DocumentError('ambiguous-format','Multiple root format identities; no format model can be selected.');

@@ -8,15 +8,16 @@
 import { CalcContext, XlsCalculator, type CalcEntry, type CalcSheet, type CalcUnit, type CalcWorkbook } from './legacy-excel-calc-engine.js';
 import { XLS_CALC_FUNCTIONS } from './legacy-excel-calc-functions.js';
 import { parseCalcTokens, type CalcNode } from './legacy-excel-calc-tokens.js';
-import { errorOf, isError, Matrix, Reference, XlsUncalculated, type Scalar } from './legacy-excel-calc-values.js';
+import { errorOf, isError, Matrix, Reference, XlsUncalculated, type Operand, type Scalar, type XlsCalcError } from './legacy-excel-calc-values.js';
 import { displayedValue } from './legacy-excel-calc-format.js';
-import { compileFormula } from './legacy-excel-formula-compile.js';
 import { FORMULA, inRange, refU, type CellItem } from './legacy-excel-cell-table.js';
+import { compileFormula } from './legacy-excel-formula-compile.js';
+import { XlsFormulaError } from './legacy-excel-formula-parse.js';
 import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
 import { ENGLISH, xlsLocale, type XlsLocaleInput } from './legacy-excel-locale.js';
 import { calcLinks, updateLinks, type XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
-import { joinRecord, refuse, viewOf } from './legacy-excel-stream-model.js';
+import { joinRecord, refuse, viewOf, XlsRefusal } from './legacy-excel-stream-model.js';
 import { pivotLookup } from './legacy-excel-pivot-lookup.js';
 import type { PivotStreams } from './legacy-excel-pivots.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
@@ -194,34 +195,10 @@ export function calculateWorkbook(
 	return result;
 }
 
-/** Cells that a defined name such as `OFFSET(Data!$A$1,0,0,COUNTA(Data!$A:$A),3)` stands for, by the stored values. */
-export function calculatedNameRange(
-	editor: XlsWorkbookEditor,
-	model: XlsWorkbook,
-	name: string,
-	sheet?: number,
-): { tab: number; range: XlsRange } | undefined {
-	const known = names(editor);
-	const found = known.find((item) => item.tab === sheet && item.name.toLowerCase() === name.toLowerCase());
-	if (!found) return undefined;
-	const book = storedValues(editor, model, known);
-	try {
-		const place = { tab: sheet ?? 0, row: 0, col: 0, array: true, many: true, depth: 0 };
-		const result = new XlsCalculator(book, XLS_CALC_FUNCTIONS).evaluate(found.tree(), place);
-		const [area] = result instanceof Reference ? result.areas : [];
-		if (!(result instanceof Reference) || result.areas.length !== 1 || !area || area.first !== area.last) return undefined;
-		const { first: tab, r1, r2, c1, c2 } = area;
-		return { tab, range: { firstRow: r1, lastRow: r2, firstCol: c1, lastCol: c2 } };
-	} catch (error) {
-		if (error instanceof XlsUncalculated || isError(error)) return undefined;
-		throw error;
-	}
-}
-
-/** The workbook with the results that are stored in it. Without `clock`, functions that need the time are refused. */
-function storedValues(editor: XlsWorkbookEditor, model: XlsWorkbook, known: CalcWorkbook['names'], clock?: Date): CalcWorkbook {
+/** The workbook as calculations on its stored values see it. */
+function storedBook(editor: XlsWorkbookEditor, model: XlsWorkbook, known: CalcWorkbook['names'], now?: Date): CalcWorkbook {
 	const none = (): never => {
-		throw new XlsUncalculated('not-a-range');
+		throw new XlsUncalculated('not-a-stored-value');
 	};
 	return {
 		sheets: model.sheets.map((sheet) => {
@@ -239,40 +216,94 @@ function storedValues(editor: XlsWorkbookEditor, model: XlsWorkbook, known: Calc
 		names: known,
 		units: [],
 		...calcLinks(editor),
-		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', locale: ENGLISH, year: clock ? () => clock.getFullYear() : none },
-		now: clock ? () => serial(clock, model.date1904) : none,
+		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', locale: ENGLISH, year: now ? () => now.getFullYear() : none },
+		now: now ? () => serial(now, model.date1904) : none,
 		random: none,
 		reference: (text, a1, tab, row, col) => parseReferenceText(text, a1, { tab, row, col }, editor.references),
 	};
 }
 
-/**
- * Results of formulas that belong to a cell without being stored in one, such as those of conditional formats. References
- * in a formula are relative to `from`; `undefined` stands for a formula that cannot be calculated. `editor` is changed.
- */
-export function formulaResults(
+/** Result of a rule formula or a comparison with it; undefined when it cannot be calculated. */
+export interface RuleCalculator {
+	/** `formula` counts its relative references from `base`; `at` is the cell it is asked for. */
+	value(formula: string, base: Place, at: Place): Scalar | undefined;
+	/** Whether the formula is a name that stands for cells. */
+	isNameOfCells(formula: string, base: Place): boolean;
+	/** Whether `left` stands to `right` as `op`, such as `>=`, says; an error never does. */
+	compare(left: Scalar, op: string, right: Scalar): boolean;
+}
+type Place = { row: number; col: number };
+
+/** Calculates the formulas of conditional formats of a sheet from the stored values. */
+export function ruleCalculator(editor: XlsWorkbookEditor, model: XlsWorkbook, tab: number, now: Date): RuleCalculator {
+	const calculator = lazy(() => new XlsCalculator(storedBook(editor, model, names(editor), now), XLS_CALC_FUNCTIONS));
+	const trees = new Map<string, CalcNode | undefined>();
+	const compiled = (formula: string, base: Place): CalcNode | undefined => {
+		const key = `${base.row},${base.col},${formula}`;
+		if (trees.has(key)) return trees.get(key);
+		const { references } = editor;
+		const scope = references.scopeSheet;
+		references.scopeSheet = tab;
+		let tree: CalcNode | undefined;
+		try {
+			const { rgce, extra } = compileFormula(formula, references, { kind: 'condition', ...base, sheet: model.sheets[tab]!.name });
+			tree = parseCalcTokens(rgce, extra, true, functionNames(editor));
+		} catch (error) {
+			if (!(error instanceof XlsUncalculated || error instanceof XlsRefusal || error instanceof XlsFormulaError)) throw error;
+		} finally {
+			references.scopeSheet = scope;
+		}
+		trees.set(key, tree);
+		return tree;
+	};
+	const run = <T>(node: CalcNode, { row, col }: Place, take: (operand: Operand, context: CalcContext) => T): T | XlsCalcError | undefined => {
+		try {
+			// Rules calculate like array formulas, but show one value.
+			const place = { tab, row, col, array: true, many: false, depth: 0 };
+			const from = calculator();
+			return take(from.evaluate(node, place, true), new CalcContext(from, place));
+		} catch (error) {
+			if (isError(error)) return error;
+			if (error instanceof XlsUncalculated || error instanceof RangeError) return undefined;
+			throw error;
+		}
+	};
+	const evaluate = (node: CalcNode, at: Place): Scalar | undefined => run<Scalar>(node, at, (operand, context) => context.scalar(operand) ?? 0);
+	return {
+		value(formula, base, at) {
+			const tree = compiled(formula, base);
+			return tree && evaluate(tree, at);
+		},
+		isNameOfCells(formula, base) {
+			const tree = compiled(formula, base);
+			return tree?.type === 'name' && run({ ...tree, cls: 'R' }, base, (operand) => operand instanceof Reference) === true;
+		},
+		compare: (left, op, right) =>
+			evaluate({ type: 'binary', op, left: { type: 'value', value: left }, right: { type: 'value', value: right } }, { row: 0, col: 0 }) === true,
+	};
+}
+
+/** Cells that a defined name such as `OFFSET(Data!$A$1,0,0,COUNTA(Data!$A:$A),3)` stands for, by the stored values. */
+export function calculatedNameRange(
 	editor: XlsWorkbookEditor,
 	model: XlsWorkbook,
-	tab: number,
-	clock: Date,
-): (formula: string, from: { row: number; col: number }) => (row: number, col: number) => Scalar | undefined {
-	const calculator = new XlsCalculator(storedValues(editor, model, names(editor), clock), XLS_CALC_FUNCTIONS);
-	const resolve = functionNames(editor);
-	return (formula, { row: fromRow, col: fromCol }) => {
-		editor.references.scopeSheet = tab;
-		const { rgce, extra } = compileFormula(formula, editor.references, { kind: 'condition', row: fromRow, col: fromCol, sheet: model.sheets[tab]!.name });
-		const node = parseCalcTokens(rgce, extra, true, resolve);
-		return (row, col) => {
-			const place = { tab, row, col, array: true, many: false, depth: 0 };
-			try {
-				return new CalcContext(calculator, place).scalar(calculator.evaluate(node, place));
-			} catch (error) {
-				if (isError(error)) return error;
-				if (error instanceof XlsUncalculated) return undefined;
-				throw error;
-			}
-		};
-	};
+	name: string,
+	sheet?: number,
+): { tab: number; range: XlsRange } | undefined {
+	const known = names(editor);
+	const found = known.find((item) => item.tab === sheet && item.name.toLowerCase() === name.toLowerCase());
+	if (!found) return undefined;
+	try {
+		const place = { tab: sheet ?? 0, row: 0, col: 0, array: true, many: true, depth: 0 };
+		const result = new XlsCalculator(storedBook(editor, model, known), XLS_CALC_FUNCTIONS).evaluate(found.tree(), place);
+		const [area] = result instanceof Reference ? result.areas : [];
+		if (!(result instanceof Reference) || result.areas.length !== 1 || !area || area.first !== area.last) return undefined;
+		const { first: tab, r1, r2, c1, c2 } = area;
+		return { tab, range: { firstRow: r1, lastRow: r2, firstCol: c1, lastCol: c2 } };
+	} catch (error) {
+		if (error instanceof XlsUncalculated || isError(error)) return undefined;
+		throw error;
+	}
 }
 
 /** Number format of a cell by its position. */

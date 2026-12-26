@@ -9,7 +9,7 @@ import { compileFormula } from './legacy-excel-formula-compile.js';
 import { applyFilters, filterCells, filterContext, shownText } from './legacy-excel-filter-rows.js';
 import {
 	describeFields, hasFilterButtons, LIST_STYLE, lookRecords, newField, newList, QUERY_LIST, readList, readListFilters, readLooks,
-	setFieldButton, setFieldTotal, setFilterButtons, SUBTOTALS, writeList,
+	setFieldButton, setFieldTotal, setFilterButtons, SHAREPOINT, SUBTOTALS, unlinkList, writeList,
 	type ListData, type ListField, type XlsListStyle, type XlsListTotal,
 } from './legacy-excel-list-codec.js';
 import { isListRecord, joinList, listSpan, splitList, type XlsList } from './legacy-excel-list-record.js';
@@ -47,6 +47,11 @@ export interface XlsListInput {
 	filterButtons?: boolean;
 	/** Name of a table style, or its settings; `null` for none. */
 	style?: string | Partial<XlsListStyle> | null;
+	/**
+	 * Ends the link to a SharePoint server or an XML map: the list keeps its cells and is an ordinary
+	 * one. The list of a query goes with `removeQueryTable`.
+	 */
+	source?: 'range';
 	/** Changes by the current name of the column. */
 	columns?: Readonly<Record<string, XlsListColumnInput>>;
 	/** The time that filters such as `today` work with; the present unless given. */
@@ -87,6 +92,7 @@ export class ListEditor {
 	/** Returns the name of the list. */
 	add(input: XlsNewListInput): string {
 		const { range, headerRow = true, totalRow = false, columnNames, ...rest } = input;
+		if (input.source !== undefined && input.source !== 'range') refuse('invalid-list-source');
 		const area = checkRange(range);
 		if (headerRow && area.lastRow === area.firstRow) refuse('list-needs-data-row');
 		const id = this.#nextId();
@@ -110,6 +116,14 @@ export class ListEditor {
 		const stored = this.#find(name);
 		const { list } = stored;
 		if (change.name !== undefined && change.name !== list.name) list.name = this.#freeName(change.name, list.id);
+		if (change.source !== undefined) {
+			if (change.source !== 'range') refuse('invalid-list-source');
+			if (list.source === QUERY_LIST) refuse('list-is-query');
+			if (list.source !== 0) unlinkList(list);
+		}
+		// The server decides about the rows and columns of its lists.
+		if (list.source === SHAREPOINT && (change.range || change.headerRow !== undefined || Object.values(change.columns ?? {}).some(({ formula }) => formula !== undefined)))
+			refuse('list-is-sharepoint');
 		if (change.range) this.#resize(stored, checkRange(change.range));
 		this.#change(stored, change);
 		this.#store(stored);
@@ -311,8 +325,6 @@ export class ListEditor {
 		if (JSON.stringify(old) === JSON.stringify(range)) return;
 		if (list.source === QUERY_LIST) refuse('list-is-query');
 		if (range.firstRow !== old.firstRow || !overlaps(old, range)) refuse('invalid-list-range');
-		const columns = range.firstCol !== old.firstCol || range.lastCol !== old.lastCol;
-		if (columns && list.source === XML_LIST) refuse('list-is-xml');
 		if (range.lastRow - range.firstRow + 1 <= (list.header ? 1 : 0) + (list.total ? 1 : 0)) refuse('list-needs-data-row');
 		this.#checkCells(range, list.id);
 		const totals = list.total && range.lastRow !== old.lastRow;
@@ -329,6 +341,8 @@ export class ListEditor {
 			if (at >= 0 && at < kept.length) stored.filters.set(at, filter);
 		}
 		this.#renewFields(list, kept);
+		// Without a column of the XML map the list is an ordinary one.
+		if (list.source === XML_LIST && !list.fields.some(({ xml }) => xml.length)) unlinkList(list);
 		// The cells to sort by can have left the list, so its order is no longer described.
 		stored.sorting = [];
 		if (stored.filters.size !== filters.length || range.lastRow !== old.lastRow) this.#showRows(old);

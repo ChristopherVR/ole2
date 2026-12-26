@@ -12,8 +12,12 @@ import { convertPivotCache, convertPivotSource, convertPivotView } from './legac
 import { convertSettings } from './legacy-excel-biff5-settings.js';
 import { ChartEditor, type ChartValues } from './legacy-excel-chart-edit.js';
 import { chartRecords } from './legacy-excel-chart-records.js';
+import { chartGrid, settleChart, sheetGrid } from './legacy-excel-chart-grid.js';
+import type { XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { setComment } from './legacy-excel-comment-edit.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
+import { objectFormula } from './legacy-excel-object-parts.js';
+import { oldMacroTokens, type OldMacros } from './legacy-excel-old-macros.js';
 import { workbookStream } from './legacy-excel-edit-container.js';
 import { unrelatedChange } from './legacy-excel-edit-verify.js';
 import { usedStorages } from './legacy-excel-ole-read.js';
@@ -33,7 +37,7 @@ import {
 	type XlsSubstream,
 } from './legacy-excel-stream-model.js';
 import { readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
-import type { XlsCellValue, XlsReadOptions, XlsWorkbook } from './legacy-excel-workbook-types.js';
+import type { XlsCell, XlsCellValue, XlsReadOptions, XlsWorkbook } from './legacy-excel-workbook-types.js';
 import { DEFAULT_XLS_PALETTE, parsePalette } from './legacy-excel-workbook-styles.js';
 import { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { readXlsWorkbook } from './legacy-excel-workbook.js';
@@ -120,7 +124,7 @@ function textCell(head: Uint8Array, body: Uint8Array, sst: XlsSstEditor, rich = 
 interface Later {
 	objects: Biff5ObjectData[];
 	views: XlsRec[][];
-	chart?: XlsRec[];
+	chart?: NonNullable<Biff5ObjectData['chart']>;
 	view?: Uint8Array;
 }
 
@@ -299,31 +303,45 @@ class Conversion {
 		return out ?? [];
 	}
 
-	#attach(records: readonly XlsRecord[], tab: number): void {
-		const later: Later = { objects: [], views: [], ...this.later.get(tab) };
-		for (const { opcode, offset } of records) {
-			if (opcode !== OBJ || offset < 0) continue;
+	/** Objects with the records that belong to each. */
+	#objectsOf(records: readonly (readonly [XlsRecord, readonly XlsRecord[]])[]): Biff5ObjectData[] {
+		return records.flatMap(([{ opcode, offset }, own]) => {
+			if (opcode !== OBJ || offset < 0) return [];
 			const object = this.#objects.get(offset);
-			const own = this.#attached.get(offset) ?? [];
 			// The arrows of filters and page fields are made anew.
-			if (object?.type === DROP_DOWN && object.flags & 0x8000) continue;
-			const chart = own.filter((record) => record.opcode !== IMDATA && record.opcode !== COORDLIST);
-			if (!object || (object.type === CHART) !== chart.length > 0 || chart.some((record) => this.#broken.has(record.offset))) {
-				this.lost.add(chart.length ? 'charts' : 'drawings');
-				continue;
+			if (object?.type === DROP_DOWN && object.flags & 0x8000) return [];
+			const at = own.findIndex((record) => record.opcode === BOF);
+			const chart = at < 0 ? undefined : this.#chart(own.slice(at));
+			if (!object || (object.type === CHART) !== (chart !== undefined)) {
+				this.lost.add(at < 0 ? 'drawings' : 'charts');
+				return [];
 			}
 			const data = (op: number): Uint8Array | undefined => {
-				const found = own.find((record) => record.opcode === op);
+				const found = own.find((record, i) => record.opcode === op && (at < 0 || i < at));
 				return found && joined(found);
 			};
 			const [image, points] = [data(IMDATA), data(COORDLIST)];
-			later.objects.push({
-				object,
-				...(image ? { image } : {}),
-				...(points ? { points } : {}),
-				...(chart.length ? { chart: chart.map(({ opcode, data: own }) => rec(opcode, own)) } : {}),
-			});
+			return [{ object, ...(image ? { image } : {}), ...(points ? { points } : {}), ...(chart ? { chart } : {}) }];
+		});
+	}
+
+	/** A chart with the objects in it, or undefined for one with records that cannot be converted. */
+	#chart(records: readonly XlsRecord[]): Biff5ObjectData['chart'] {
+		const own: XlsRecord[] = [];
+		const objects: [XlsRecord, XlsRecord[]][] = [];
+		for (const record of records) {
+			if (record.opcode === OBJ) objects.push([record, [...(this.#attached.get(record.offset) ?? [])]]);
+			else if (record.opcode === IMDATA || record.opcode === COORDLIST) objects.at(-1)?.[1].push(record);
+			else own.push(record);
 		}
+		if (own.some((record) => this.#broken.has(record.offset))) return undefined;
+		const converted = own.map(({ opcode, data }) => rec(opcode, HEADERS.has(opcode) ? (convertSettings(opcode, data, this.#decoder) ?? data) : data));
+		return { records: converted, objects: this.#objectsOf(objects) };
+	}
+
+	#attach(records: readonly XlsRecord[], tab: number): void {
+		const later: Later = { objects: [], views: [], ...this.later.get(tab) };
+		later.objects.push(...this.#objectsOf(records.map((record) => [record, this.#attached.get(record.offset) ?? []])));
 		for (let at = 0; at < records.length; at++) {
 			if (records[at]!.opcode !== 0x00b0) continue;
 			let end = at + 1;
@@ -368,18 +386,18 @@ class Conversion {
 				if (!group || group[0]!.data.length < 4) refuse('malformed-records');
 				const kind = viewOf(group[0]!.data).getUint16(2, true);
 				const dialog = group.some(({ opcode, data }) => opcode === 0x0081 && (data[0]! & 0x10) !== 0);
+				const chart = kind === 0x20 && bound.data[5] === 2 ? this.#chart(group) : undefined;
 				let sheet: XlsSubstream;
 				if (kind === 0x10 && bound.data[5] === 0) sheet = this.#sheet(group, tab);
 				else if (kind === 0x40 && bound.data[5] === 1) sheet = this.#sheet(group, tab, 0x40);
-				else if (kind === 0x20 && bound.data[5] === 2 && !group.some((record) => this.#broken.has(record.offset))) {
+				else if (chart) {
 					const view = group.find(({ opcode }) => opcode === 0x023e);
 					this.later.set(tab, {
 						objects: [],
 						views: [],
-						chart: group.map(({ opcode, data }) => rec(opcode, data)),
+						chart,
 						view: (view && convertSettings(0x023e, view.data, this.#decoder)?.subarray(0, 10)) ?? new Uint8Array(10),
 					});
-					if (group.some(({ opcode }) => opcode === OBJ)) this.lost.add('drawings');
 					// Replaced by the chart when the cells are there.
 					sheet = emptyWorksheet(globals[0]!, undefined);
 					bound.data[5] = 0;
@@ -436,10 +454,12 @@ function attempt<T>(run: () => T): T | undefined {
 	}
 }
 
+/** Texts at the top and bottom of a printed chart. */
+const HEADERS = new Set([0x0014, 0x0015]);
 const ATTACHED = new Set([STRING, 0x04bc, 0x0221, 0x0236]);
 
 /** Convert the workbook of a compound file. The document properties are kept. */
-export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, options: XlsReadOptions = {}): UpgradedWorkbook {
+export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, options: XlsReadOptions = {}, macros?: OldMacros): UpgradedWorkbook {
 	const stream = workbookStream(input);
 	const conversion = new Conversion(stream.bytes, (name) => readCompoundFileStream(input, ['_SX_DB', name]));
 	const workbook = conversion.run();
@@ -455,7 +475,7 @@ export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, opti
 		!node.path[0]!.startsWith('\u0001') &&
 		!/^_SX_DB$/i.test(node.path[0]!);
 	const editor = new XlsWorkbookEditor(workbook);
-	addLater(editor, model, conversion);
+	addLater(editor, model, conversion, macros);
 	const used = objectStorages(editor);
 	kept.push(...nodes.filter((node) => used.has(node.path[0]!.toUpperCase())));
 	for (const node of nodes.filter(other)) {
@@ -483,15 +503,26 @@ export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, opti
 		{ rootClsid: Uint8Array.from(EXCEL_CLSID) },
 	);
 	const next = readXlsWorkbook(bytes, options);
-	const changed = unrelatedChange(comparable(model, conversion, next), comparable(next, conversion), {
+	const changed = unrelatedChange(comparable(model, conversion, next), comparable(macros?.size ? withoutMacros(next, model) : next, conversion), {
 		cells: (tab, row, col) => conversion.values.has(`${tab},${row},${col}`),
 	});
 	if (changed !== undefined) refuse(`edit-verification-failed: ${changed}`);
 	return { bytes, model: next, lost: [...conversion.lost] };
 }
 
+/** What macros of drawings add comes after what there was: names, and other workbooks with their sheets and names. */
+function withoutMacros(next: XlsWorkbook, model: XlsWorkbook): XlsWorkbook {
+	const books = (model.externalBooks ?? []).map(({ sheets, names }, i) => {
+		const book = next.externalBooks?.[i];
+		const { names: all, ...rest } = book ?? { path: '', sheets: [] };
+		return { ...rest, sheets: rest.sheets.slice(0, sheets.length), ...(names ? { names: all?.slice(0, names.length) ?? [] } : {}) };
+	});
+	const { externalBooks: _, ...rest } = next;
+	return { ...rest, names: next.names.slice(0, model.names.length), ...(model.externalBooks ? { externalBooks: books } : {}) };
+}
+
 /** Charts, objects, arrows of filters and pivot tables, which need the finished cells. */
-function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Conversion): void {
+function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Conversion, macros?: OldMacros): void {
 	const { globals, bounds } = editor.stream;
 	const values: ChartValues = (tab, { firstRow, lastRow, firstCol, lastCol }) => {
 		const width = lastCol - firstCol + 1;
@@ -503,12 +534,19 @@ function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Con
 	};
 	const stored = globals.find(({ op }) => op === 0x0092);
 	const palette = stored ? parsePalette(stored.data) : DEFAULT_XLS_PALETTE;
-	const chart = (records: readonly XlsRec[], view?: Uint8Array, object?: Biff5Object): XlsRec[] => {
+	const place = (drawing: Biff5Drawing, objects: readonly Biff5ObjectData[]): void => {
+		drawing.add(objects);
+		for (const item of drawing.lost) conversion.lost.add(item);
+	};
+	const chart = ({ records, objects }: NonNullable<Later['chart']>, view?: Uint8Array, object?: Biff5Object, group?: XlsDrawingGroup): XlsRec[] => {
 		const root = chartFromBiff5(records, chartBof(globals[0]!), view);
 		if (object) frameChart(root, object, palette);
 		const next = new ChartEditor(editor, root, values);
 		next.refresh();
-		return chartRecords(next.finish());
+		const out = chartRecords(next.finish());
+		if (!objects.length) return out;
+		place(new Biff5Drawing(editor, out, chartGrid(out, !object), undefined, group), objects);
+		return settleChart(out, globals, !object);
 	};
 	for (const [tab, later] of conversion.later) {
 		const bound = editor.bounds()[tab]!;
@@ -531,9 +569,14 @@ function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Con
 			continue;
 		}
 		if (later.objects.length) {
-			const drawing = new Biff5Drawing(editor, tab, (records, object) => chart(records, undefined, object));
-			drawing.add(later.objects);
-			for (const item of drawing.lost) conversion.lost.add(item);
+			for (const { object } of later.objects) {
+				const text = macros?.get(tab)?.get(object.id);
+				const macro = text === undefined ? undefined : attempt(() => oldMacroTokens(editor, text));
+				if (macro) object.parts = new ByteWriter().u16(0x04).bytes(objectFormula(macro));
+				else if (text !== undefined) conversion.lost.add('macros assigned to drawings');
+			}
+			const { records } = editor.sheet(tab);
+			place(new Biff5Drawing(editor, records, sheetGrid(globals, records), (own, object, group) => chart(own, undefined, object, group)), later.objects);
 		}
 		const { records } = editor.sheet(tab);
 		addFilterArrows(editor, model, tab, conversion.lost);
@@ -568,6 +611,15 @@ function addFilterArrows(editor: XlsWorkbookEditor, model: XlsWorkbook, tab: num
 		addDropDown(editor, tab, range.first.row, range.first.col + i, { kind: 3, filtered: active.has(i) });
 }
 
+/** Fonts that start at or after the end of the text show nowhere, and the new file has none. */
+function withoutLateRuns(cell: XlsCell): XlsCell {
+	if (!cell.richText || typeof cell.value !== 'string') return cell;
+	const { length } = cell.value;
+	const { richText, ...rest } = cell;
+	const runs = richText.filter(({ start }) => start < length);
+	return runs.length ? { ...rest, richText: runs } : rest;
+}
+
 /** The parts of a workbook that a conversion must keep. Other tab kinds are taken from `next`. */
 function comparable(
 	workbook: XlsWorkbook,
@@ -581,6 +633,7 @@ function comparable(
 			const sheet = own.kind === 'worksheet' ? own : next.sheets[tab]!;
 			return {
 				...sheet,
+				cells: sheet.cells.map(withoutLateRuns),
 				comments: sheet.comments.map(({ row, col, text, visible }) => ({ row, col, author: '', text, visible })),
 				// The reader of the old format does not know these.
 				pictures: [],

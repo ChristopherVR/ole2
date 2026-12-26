@@ -41,6 +41,7 @@ import {
 	type XlsLineEnd,
 	type XlsPatternName,
 } from './legacy-excel-shape-read.js';
+import { dropCopies, holdCopy, type CopyEdit } from './legacy-excel-shape-copy.js';
 import { isClosedPath, shapePath, writeShapePath, type XlsShapePathInput } from './legacy-excel-shape-path.js';
 import { sitePosition, sitesOf } from './legacy-excel-connection-sites.js';
 import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
@@ -259,7 +260,7 @@ export function formatNode(edit: DrawingEdit, shape: DrawingShape, input: XlsSha
 	isFlag(hidden);
 	const kind = kindOf(node);
 	if (kind === 'group' && (fill || line || adjustments || type !== undefined)) refuse('shape-is-a-group');
-	dropMirrors(shape);
+	const copy = holdCopy(edit, shape);
 	if (type !== undefined) {
 		const next = outline(type);
 		const from = kindOf(node);
@@ -284,17 +285,12 @@ export function formatNode(edit: DrawingEdit, shape: DrawingShape, input: XlsSha
 	if (fill !== undefined) setFill(edit, node, fill);
 	if (line !== undefined) setLine(node, line);
 	turnShape(shape, { rotation, flipH, flipV }, edit.grid);
-}
-
-/**
- * Excel 2007 and later keep a copy of a shape in the format of `.xlsx` beside
- * the records and prefer it. A changed shape loses that copy, or the change
- * would not show.
- */
-function dropMirrors({ node, groups }: DrawingShape): void {
-	art(() => {
-		for (const owner of [node, ...groups.map((group) => group.node)])
-			if (getProp(owner, PROP.metroBlob) !== undefined) setProps(owner, new Map([[PROP.metroBlob, undefined]]));
+	copy((next) => {
+		if (type !== undefined || adjustments !== undefined) next.outline(type !== undefined);
+		if (hidden !== undefined) next.visibility();
+		if (fill !== undefined) next.fill(fill);
+		if (line !== undefined) next.line(line);
+		if (rotation !== undefined || flipH !== undefined || flipV !== undefined) next.orientation();
 	});
 }
 
@@ -394,8 +390,9 @@ export function setShapeText(editor: XlsWorkbookEditor, target: ShapeTarget, id:
 	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	if (!['shape', 'freeform', 'textBox'].includes(kindOf(shape.node))) refuse('shape-has-no-text');
-	dropMirrors(shape);
+	const copy = holdCopy(edit, shape);
 	art(() => setNodeText(edit, shape.node, input));
+	copy((next) => next.text());
 	edit.finish();
 }
 
@@ -426,7 +423,7 @@ export function setWordArt(editor: XlsWorkbookEditor, target: ShapeTarget, id: n
 	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	if (kindOf(shape.node) !== 'wordArt') refuse('shape-is-not-word-art');
-	dropMirrors(shape);
+	dropCopies(shape);
 	art(() => writeWordArt(shape.node, input));
 	edit.finish();
 }
@@ -528,8 +525,10 @@ export function setShapePath(editor: XlsWorkbookEditor, target: ShapeTarget, id:
 	const edit = new DrawingEdit(editor, target);
 	const shape = edit.find(id);
 	if (kindOf(shape.node) !== 'freeform') refuse('shape-is-not-a-freeform');
-	dropMirrors(shape);
-	writeShapePath(shape.node, shapePath(input));
+	const copy = holdCopy(edit, shape);
+	const path = shapePath(input);
+	writeShapePath(shape.node, path);
+	copy((next) => next.path(path));
 	reroute(edit, shape);
 	edit.finish();
 }
@@ -657,7 +656,6 @@ export function connectShape(
 	if (kind === 'line' && list.some((end) => end && 'shapeId' in end)) refuse('line-cannot-be-attached');
 	const frame = frameOf(shape, edit.grid);
 	if (!frame || frame.rotation || shape.grouped) refuse('connector-is-turned');
-	dropMirrors(shape);
 	const own = shapeId(shape.node);
 	const current = endsOf(frame);
 	const [a, b] = list.map((end, i) => (end ? pointOf(edit, end) : current[i]!)) as [Point, Point];
@@ -671,11 +669,15 @@ export function connectShape(
 	}
 	edit.finish();
 }
-function stretch(edit: DrawingEdit, { node }: DrawingShape, a: Point, b: Point): void {
-	setShapeFlags(node, (shapeFlags(node) & ~(FSP.flipH | FSP.flipV)) | flipsOf(a, b));
+function stretch(edit: DrawingEdit, shape: DrawingShape, a: Point, b: Point): void {
+	const { node } = shape;
+	const flips = flipsOf(a, b);
+	const copy = holdCopy(edit, shape, (shapeFlags(node) & (FSP.flipH | FSP.flipV)) === flips);
+	setShapeFlags(node, (shapeFlags(node) & ~(FSP.flipH | FSP.flipV)) | flips);
 	const anchor = childOf(node, OA.ClientAnchor) ?? refuse('drawing-layout-not-supported');
 	const { placement } = edit.grid.read(anchor.data) ?? refuse('drawing-layout-not-supported');
 	anchor.data = edit.grid.write(edit.grid.locate(between(a, b), placement));
+	copy((next) => next.orientation());
 }
 /** Connectors keep hold of shapes that moved, unless they are turned or in a group. */
 function reroute(edit: DrawingEdit, moved: DrawingShape): void {
@@ -710,7 +712,9 @@ export function moveObject(
 	const shape = edit.find(id, check);
 	const { name, description, ...place } = input;
 	art(() => setLabels(shape.node, { name, description }));
+	const copy = Object.values(place).some((value) => value !== undefined) ? holdCopy(edit, shape, true) : undefined;
 	placeShape(shape, place, edit.grid);
+	copy?.(() => {});
 	reroute(edit, shape);
 	edit.finish();
 }
@@ -796,8 +800,9 @@ export function groupShapes(editor: XlsWorkbookEditor, target: ShapeTarget, ids:
 	const list = parent.children!;
 	const units = shapes.map((shape) => shape.owner).sort((a, b) => list.indexOf(a) - list.indexOf(b));
 	const top = list.indexOf(units.at(-1)!) - (units.length - 1);
+	const copies: CopyEdit[] = [];
 	shapes.forEach((shape, i) => {
-		dropMirrors(shape);
+		copies.push(holdCopy(edit, shape));
 		art(() => reanchor(shape.node, { child: located[i]!.rect }));
 	});
 	parent.children = list.filter((node) => !units.includes(node));
@@ -806,6 +811,7 @@ export function groupShapes(editor: XlsWorkbookEditor, target: ShapeTarget, ids:
 		objectRecord(0, id, new ByteWriter().u16(6).u16(2).u16(0)),
 	]);
 	drawing.count(1, spid);
+	copies.forEach((copy) => copy((next) => next.holder(true)));
 	edit.finish();
 	return id;
 }
@@ -816,9 +822,11 @@ export function ungroupShape(editor: XlsWorkbookEditor, target: ShapeTarget, id:
 	const { drawing, grid } = edit;
 	const group = edit.find(id);
 	if (kindOf(group.node) !== 'group') refuse('shape-is-not-a-group');
-	dropMirrors(group);
+	dropCopies(group);
 	const { owner, parent } = group;
 	const members = membersOf(owner);
+	const freed = drawing.shapes().filter((item) => item.groups[0]?.owner === owner);
+	const copies = freed.map((item) => holdCopy(edit, item));
 	const ids = drawing.shapes().flatMap((item) => (item.groups[0]?.owner === owner && item.obj ? [objectId(item.obj)] : []));
 	const leader = onSheet(group.node, grid);
 	const nested = group.groups.length > 0;
@@ -838,6 +846,14 @@ export function ungroupShape(editor: XlsWorkbookEditor, target: ShapeTarget, id:
 	drawing.release(new Set([shapeId(group.node)]));
 	drawing.count(-1);
 	edit.group.forget(1);
+	const now = drawing.shapes();
+	copies.forEach((copy, i) => {
+		const item = now.find(({ node }) => node === freed[i]!.node);
+		copy((next) => {
+			next.orientation();
+			next.holder(nested);
+		}, item);
+	});
 	edit.finish();
 	return ids;
 }

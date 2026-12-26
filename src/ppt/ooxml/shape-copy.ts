@@ -58,11 +58,27 @@ export function guarded<T>(read: () => T): T {
 	}
 }
 
+/** Elements around the shape: Excel says in them where it stands. */
+const WRAPPERS = /:(?:anchor|object|twoCellAnchor|oneCellAnchor|absoluteAnchor|relSizeAnchor|absSizeAnchor)$/;
+const WRAPPED = /:(?:sp|cxnSp|pic|grpSp|graphicFrame)$/;
+/** The element of the shape itself. */
+function shapeElement(root: XmlElement): XmlElement {
+	let node = root;
+	for (let depth = 0; depth < 3 && WRAPPERS.test(node.name); depth++) {
+		const next = elements(node).find((item) => WRAPPED.test(item.name) || WRAPPERS.test(item.name));
+		if (!next) break;
+		node = next;
+	}
+	return node;
+}
+const prefixOf = ({ name }: XmlElement): string => name.slice(0, name.indexOf(':') + 1);
+
 function kindOf(root: XmlElement): { kind: PptOoxmlKind; uri?: string } {
-	if (child(root, 'p:nvSpPr')) return { kind: 'shape' };
-	if (child(root, 'p:nvCxnSpPr')) return { kind: 'connector' };
-	if (child(root, 'p:nvPicPr')) return { kind: 'picture' };
-	if (child(root, 'p:nvGrpSpPr')) return { kind: 'group' };
+	const prefix = prefixOf(root);
+	if (child(root, `${prefix}nvSpPr`)) return { kind: 'shape' };
+	if (child(root, `${prefix}nvCxnSpPr`)) return { kind: 'connector' };
+	if (child(root, `${prefix}nvPicPr`)) return { kind: 'picture' };
+	if (child(root, `${prefix}nvGrpSpPr`)) return { kind: 'group' };
 	const data = child(child(root, 'a:graphic'), 'a:graphicData');
 	const uri = data && attribute(data, 'uri');
 	if (!uri) return { kind: 'other' };
@@ -75,6 +91,9 @@ export class ShapeCopy {
 	readonly part: string | undefined;
 	readonly #package: ZipPackage;
 	readonly #xml: XmlDocument | undefined;
+	readonly #shape: XmlElement | undefined;
+	/** Prefix of the elements that stand for the shape: `p:` in a presentation. */
+	readonly #prefix: string = 'p:';
 	readonly #downRevision: string | undefined;
 
 	constructor(bytes: Uint8Array) {
@@ -87,7 +106,9 @@ export class ShapeCopy {
 			return;
 		}
 		this.#xml = this.#read(this.part);
-		const { kind, uri } = kindOf(this.#xml.root);
+		this.#shape = shapeElement(this.#xml.root);
+		this.#prefix = prefixOf(this.#shape);
+		const { kind, uri } = kindOf(this.#shape);
 		this.kind = kind;
 		this.uri = uri;
 	}
@@ -101,18 +122,26 @@ export class ShapeCopy {
 		return this.#package.names;
 	}
 	get root(): XmlElement {
-		return this.#xml?.root ?? refuse('OOXML copy holds no shape');
+		return this.#shape ?? refuse('OOXML copy holds no shape');
+	}
+	/** The whole part of the shape. */
+	get document(): XmlDocument {
+		return this.#xml ?? refuse('OOXML copy holds no shape');
+	}
+	/** A part of the shape by its local name. */
+	section(name: string): XmlElement | undefined {
+		return child(this.root, this.#prefix + name);
 	}
 	/** Non-visual properties: name, alternative text and links. */
 	get identity(): XmlElement {
-		const holder = elements(this.root).find((item) => item.name.startsWith('p:nv'));
-		return child(holder, 'p:cNvPr') ?? refuse('OOXML copy has no shape properties');
+		const holder = elements(this.root).find((item) => item.name.startsWith(`${this.#prefix}nv`));
+		return child(holder, `${this.#prefix}cNvPr`) ?? refuse('OOXML copy has no shape properties');
 	}
 	get properties(): XmlElement {
-		return child(this.root, 'p:spPr') ?? refuse('OOXML copy has no shape properties');
+		return this.section('spPr') ?? refuse('OOXML copy has no shape properties');
 	}
 	get style(): XmlElement | undefined {
-		return child(this.root, 'p:style');
+		return this.section('style');
 	}
 	get line(): XmlElement | undefined {
 		return child(this.properties, 'a:ln');
@@ -169,7 +198,7 @@ export class ShapeCopy {
 		this.#package.set(this.#downRevision, encode(writeXml(revision)));
 	}
 	#frame(): XmlElement | undefined {
-		return child(this.root, 'p:xfrm') ?? child(child(this.root, 'p:spPr') ?? child(this.root, 'p:grpSpPr'), 'a:xfrm');
+		return this.section('xfrm') ?? child(this.section('spPr') ?? this.section('grpSpPr'), 'a:xfrm');
 	}
 	get orientation(): { rotation: number; flipH: boolean; flipV: boolean } {
 		const frame = this.#frame();
@@ -206,7 +235,7 @@ export class ShapeCopy {
 	}
 	/** Show another image in the copy of a picture. */
 	setPicture(data: Uint8Array): void {
-		const image = child(child(this.root, 'p:blipFill'), 'a:blip') ?? refuse('OOXML copy is not a picture');
+		const image = child(this.section('blipFill'), 'a:blip') ?? refuse('OOXML copy is not a picture');
 		image.children = [];
 		setAttribute(image, 'r:link', undefined);
 		setAttribute(image, 'xmlns:r', RELATIONSHIPS);
@@ -214,24 +243,24 @@ export class ShapeCopy {
 	}
 	/** Fractions of the image cut from each side; undefined for other copies than pictures. */
 	get crop(): PptCrop | undefined {
-		const image = child(this.root, 'p:blipFill');
+		const image = this.section('blipFill');
 		if (!image) return undefined;
 		const area = child(image, 'a:srcRect');
 		const side = (name: string): number => Number((area && attribute(area, name)) ?? 0) / 100000;
 		return { left: side('l'), top: side('t'), right: side('r'), bottom: side('b') };
 	}
 	setCrop(crop: PptCrop): void {
-		const image = child(this.root, 'p:blipFill') ?? refuse('OOXML copy is not a picture');
+		const image = this.section('blipFill') ?? refuse('OOXML copy is not a picture');
 		const side = (value: number): number | undefined => Math.round(value * 100000) || undefined;
 		placeChild(image, drawing('a:srcRect', { l: side(crop.left), t: side(crop.top), r: side(crop.right), b: side(crop.bottom) }), ['a:blip', 'a:srcRect', 'a:tile', 'a:stretch']);
 	}
 	/** Text that only the copy holds; undefined for shapes without text. */
 	get text(): string | undefined {
-		const body = child(this.root, 'p:txBody');
+		const body = this.section('txBody');
 		return body && readTextXml(body);
 	}
 	setText(text: string): void {
-		writeTextXml(child(this.root, 'p:txBody') ?? refuse('OOXML copy has no text body'), text);
+		writeTextXml(this.section('txBody') ?? refuse('OOXML copy has no text body'), text);
 	}
 	setLink(link: PptLink | undefined, trigger: PptLinkTrigger): void {
 		const { identity } = this;
@@ -304,18 +333,19 @@ export class ShapeCopy {
 
 	/**
 	 * Write the copy back to its shape. An edit of records that the checksum
-	 * covers needs `release`, or PowerPoint drops the copy.
+	 * covers needs `release`, or PowerPoint drops the copy. `change` edits the part with the checksums, and may still change the shape.
 	 */
-	store(shape: PptNode, release: boolean): void {
-		setComplexProp(shape, PROP.metroBlob, this.serialize(release));
+	store(shape: PptNode, release: boolean, change?: (checks: XmlElement) => void): void {
+		setComplexProp(shape, PROP.metroBlob, this.serialize(release, change));
 	}
-	serialize(release: boolean): Uint8Array {
-		if (this.#xml) this.#package.set(this.part!, encode(writeXml(this.#xml)));
+	serialize(release: boolean, change?: (checks: XmlElement) => void): Uint8Array {
 		if (release && this.#downRevision) {
 			const checks = this.#read(this.#downRevision);
 			for (const name of ['shapeCheckSum', 'textCheckSum']) setAttribute(checks.root, name, '');
+			change?.(checks.root);
 			this.#package.set(this.#downRevision, encode(writeXml(checks)));
 		}
+		if (this.#xml) this.#package.set(this.part!, encode(writeXml(this.#xml)));
 		return this.#package.serialize();
 	}
 }

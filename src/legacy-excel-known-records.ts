@@ -35,3 +35,24 @@ export const KNOWN_XLS_RECORDS: ReadonlySet<number> = new Set([
 
 /** Wrapped BIFF records require a separate relocation model. */
 export const XLS_FRT_WRAPPER = 0x0851;
+
+/**
+ * Types up to 0x10ff that are in no list of MS-XLS and that Excel 16 reads or checks all the same,
+ * most of them from versions before Excel 97. It ignores all others of that range, or from 0x08a8 to
+ * 0x08ff writes them back as they are, whatever they hold and wherever they stand: 16 sets of random
+ * contents of 0 to 200 bytes in the globals and in a sheet changed nothing in what it saved. Eight
+ * more it reads hold no position: 0x0016, 0x007f, 0x0087, 0x0095, 0x00ab, 0x00bf, 0x00c0 and 0x00c2.
+ * It opened 18 public workbooks with them the same after everything had moved.
+ */
+const EXCEL_READS: ReadonlySet<number> = new Set([
+ 0x0001,0x0002,0x0003,0x0004,0x0005,0x0007,0x0008,0x0009,0x0020,0x0021,0x0024,
+ 0x0025,0x0036,0x003f,0x0043,0x0088,0x0089,0x0091,0x0096,0x00a2,
+ 0x00a3,0x00a7,0x00a9,0x00b7,0x00ba,0x00bc,0x00c3,0x00d4,
+ 0x00df,0x00e8,0x01bf,0x0206,0x0209,0x0218,0x0243,0x0406,0x0409,0x0443,0x0861,0x086d,
+ 0x0873,0x0881,0x08a0,
+]);
+const LAST_TESTED = 0x10ff;
+
+/** Whether a record of this type can stand at another place, with other sheets and strings around it. */
+export const isMovableRecord = (type: number): boolean =>
+ KNOWN_XLS_RECORDS.has(type) || type === 0x00d6 || (type > 0 && type <= LAST_TESTED && !EXCEL_READS.has(type));

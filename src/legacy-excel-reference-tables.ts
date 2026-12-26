@@ -182,6 +182,26 @@ export class XlsReferenceTables implements FormulaScope {
 		return { ixti: this.#xti(book, WORKBOOK_LEVEL, WORKBOOK_LEVEL), index: index + 1 };
 	}
 
+	/** A name of another workbook, or of a sheet of it from 1, which is added without what it stands for. */
+	bookName(book: number, name: string, sheet = 0): { ixti: number; index: number } {
+		const ixti = this.workbookXti(book);
+		let books = -1;
+		let index = 0;
+		let end = -1;
+		for (let at = 0; at < this.#globals.length && books <= book; at++) {
+			const { op, data } = this.#globals[at]!;
+			if (op === SUPBOOK && ++books === book) end = at + recordSpan(this.#globals, at);
+			else if (op === EXTERNNAME && books === book) {
+				index++;
+				end = at + recordSpan(this.#globals, at);
+				if (viewOf(data).getUint16(2, true) === sheet && fold(boundText(data, 6)) === fold(name)) return { ixti, index };
+			}
+		}
+		const wide = needsWide(name);
+		this.#globals.splice(end, 0, rec(EXTERNNAME, new ByteWriter().u16(0).u16(sheet).u16(0).u8(name.length).u8(wide ? 1 : 0).chars(name, wide).u16(0).done()));
+		return { ixti, index: index + 1 };
+	}
+
 	names(): NameEntry[] {
 		const out: NameEntry[] = [];
 		this.#globals.forEach(({ op, data }, at) => {

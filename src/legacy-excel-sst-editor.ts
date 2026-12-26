@@ -6,7 +6,7 @@
  *
  * @module legacy-excel-sst-editor
  */
-import { readPreservedXlsSst } from './legacy-excel-preserved-sst.js';
+import { readPreservedXlsSst, type PreservedXlsSst } from './legacy-excel-preserved-sst.js';
 import {
 	ByteWriter,
 	MAX_RECORD_DATA,
@@ -32,6 +32,15 @@ export interface RawRun {
 	font: number;
 }
 
+/** The table, or a refusal when it is damaged. */
+function readStrings(bytes: Uint8Array): PreservedXlsSst {
+	try {
+		return readPreservedXlsSst(bytes);
+	} catch {
+		return refuse('invalid-shared-string-table');
+	}
+}
+
 export class XlsSstEditor {
 	/** The table's own records: `SST` and its `CONTINUE` records. */
 	readonly #records: XlsRec[];
@@ -50,7 +59,7 @@ export class XlsSstEditor {
 			globals.splice(at, 0, rec(SST, new Uint8Array(8)), rec(0x00ff, [8, 0]));
 		}
 		this.#records = globals.slice(at, at + recordSpan(globals, at));
-		const { entries } = readPreservedXlsSst(this.#bytes());
+		const { entries } = readStrings(this.#bytes());
 		this.#count = entries.length;
 		this.#runs = entries.map((entry) => entry.runs);
 		entries.forEach((entry, index) => {
@@ -102,7 +111,7 @@ export class XlsSstEditor {
 		}
 		if (used.size === this.#count) return;
 		refuseUnknownRecords(this.stream);
-		const { entries } = readPreservedXlsSst(this.#bytes());
+		const { entries } = readStrings(this.#bytes());
 		const { globals } = this.stream;
 		const [head, ...rest] = this.#records.splice(0);
 		globals.splice(globals.indexOf(head!) + 1, rest.length);

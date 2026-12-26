@@ -336,10 +336,10 @@ export function queryRecords(source: XlsQuerySource, settings: QuerySettings): X
 }
 
 /** Settings of a stored query that matter for a refresh. */
-export function queryFlags(data: Uint8Array): { headerRow: boolean; rowNumbers: boolean; overwrite: boolean; fill: boolean; formatted: boolean } {
+export function queryFlags(data: Uint8Array): { headerRow: boolean; rowNumbers: boolean; overwrite: boolean; moveCells: boolean; fill: boolean; formatted: boolean } {
 	const flags = viewOf(data).getUint16(0, true);
 	return {
-		headerRow: (flags & HEADERS) !== 0, rowNumbers: (flags & ROW_NUMBERS) !== 0, overwrite: (flags & OVERWRITE) !== 0,
+		headerRow: (flags & HEADERS) !== 0, rowNumbers: (flags & ROW_NUMBERS) !== 0, overwrite: (flags & OVERWRITE) !== 0, moveCells: (flags & SHRINK) !== 0,
 		fill: (flags & FILL) !== 0, formatted: (flags & FORMATTED) !== 0,
 	};
 }

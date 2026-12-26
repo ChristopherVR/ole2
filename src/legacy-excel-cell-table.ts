@@ -181,6 +181,45 @@ export class XlsCellTable {
 		target.items.splice(at, existing ? 1 : 0, ...next);
 	}
 
+	/**
+	 * Move cells: `move` gives the new place of each one, or undefined for a cell that goes. No two
+	 * cells may get the same place. Records that name a cell or a range of an array follow with it.
+	 */
+	relocate(move: (row: number, col: number) => { row: number; col: number } | undefined): void {
+		const placed: CellItem[] = [];
+		for (const row of this.rows.values()) {
+			const kept = row.items.filter((item) => {
+				const places = Array.from({ length: item.last - item.first + 1 }, (_, i) => move(item.row, item.first + i));
+				if (places.every((place, i) => place?.row === item.row && place.col === item.first + i)) return true;
+				for (let from = 0; from < places.length; ) {
+					const start = places[from];
+					let to = from + 1;
+					while (to < places.length && (start ? places[to]?.row === start.row && places[to]!.col === start.col + to - from : !places[to])) to++;
+					if (start) {
+						const [part] = item.first === item.last ? [item] : split(item, item.first + from, item.first + to - 1);
+						placed.push(relocated(part!, start.row, start.col));
+					}
+					from = to;
+				}
+				return false;
+			});
+			if (kept.length === row.items.length) continue;
+			row.items = kept;
+			row.touched = true;
+		}
+		const changed = new Set<TableRow>();
+		for (const item of placed) {
+			const row = this.#row(item.row);
+			row.items.push(item);
+			row.touched = true;
+			changed.add(row);
+		}
+		for (const { items } of changed) {
+			items.sort((a, b) => a.first - b.first);
+			if (items.some((item, i) => i > 0 && item.first <= items[i - 1]!.last)) reject('ambiguous-cell');
+		}
+	}
+
 	/** The `ROW` record of a row, created with the sheet's default height when missing. */
 	rowRecord(index: number): XlsRec {
 		const row = this.#row(index);
@@ -289,6 +328,29 @@ export class XlsCellTable {
 		view.setUint16(10, endCol!, true);
 		record.data = data;
 	}
+}
+
+/** The same cells at another place. */
+function relocated(item: CellItem, row: number, col: number): CellItem {
+	const [down, right] = [row - item.row, col - item.first];
+	const records = item.records.map((record, i) => {
+		const own = i === 0;
+		if (!own && record.op !== 0x0221 && record.op !== 0x0236) return record;
+		const data = record.data.slice();
+		const view = viewOf(data);
+		if (own) {
+			view.setUint16(0, row, true);
+			view.setUint16(2, col, true);
+			if (record.op === MULRK || record.op === MULBLANK) view.setUint16(data.length - 2, item.last + right, true);
+		} else {
+			view.setUint16(0, view.getUint16(0, true) + down, true);
+			view.setUint16(2, view.getUint16(2, true) + down, true);
+			view.setUint8(4, data[4]! + right);
+			view.setUint8(5, data[5]! + right);
+		}
+		return rec(record.op, data);
+	});
+	return { row, first: col, last: item.last + right, records };
 }
 
 /** The cells `[from, to]` of a packed run as their own records. */

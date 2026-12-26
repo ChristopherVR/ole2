@@ -95,6 +95,20 @@ describe('createXls', () => {
 			expect(() => createXls({ defaultFont })).toThrow('invalid-default-font');
 	});
 
+	it('takes colours for the palette', () => {
+		const document = createXls({ palette: ['102030', undefined, 'abcdef'], sheets: ['A', 'B'] });
+		document.sheets[1]!.setCell(0, 0, 1);
+		document.sheets[1]!.cell(0, 0).setStyle({ fill: { pattern: 'solid', fg: { index: 8 } }, font: { color: { rgb: 'ABCDEF' } } });
+		const { palette, xfs, fonts, sheets } = parseXls(document.serialize()).workbook;
+		expect(palette).toHaveLength(64);
+		expect(palette.slice(8, 12)).toEqual(['102030', 'FFFFFF', 'ABCDEF', '00FF00']);
+		const xf = xfs[sheets[1]!.cells[0]!.xf]!;
+		expect(xf.fill.fg).toMatchObject({ index: 8, rgb: '102030' });
+		expect(fonts[xf.font]!.color).toMatchObject({ index: 10, rgb: 'ABCDEF' });
+		expect(createXls().workbook.palette.slice(8, 11)).toEqual(['000000', 'FFFFFF', 'FF0000']);
+		for (const palette of [['12345'], ['#102030'], new Array<string>(57).fill('000000'), 'FF0000' as never, [5 as never]]) expect(() => createXls({ palette })).toThrow('invalid-palette');
+	});
+
 	it('refuses sheet lists Excel cannot open', () => {
 		expect(() => createXls({ sheets: [] })).toThrow('sheet-required');
 		expect(() => createXls({ sheets: ['a/b'] })).toThrow('invalid-sheet-name');

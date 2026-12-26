@@ -24,6 +24,7 @@ import {
 } from './legacy-excel-stream-model.js';
 import {
 	DEFAULT_XLS_PALETTE,
+	parseFont,
 	parseFormat,
 	parsePalette,
 	XLS_BORDER_STYLES,
@@ -161,6 +162,12 @@ export class XlsStyleEditor {
 	/** The font of a cell format, as BIFF counts fonts. */
 	baseFont(xf: number): number {
 		return viewOf((this.#all(RT.XF)[xf] ?? refuse('cell-format-not-found')).data).getUint16(0, true);
+	}
+
+	/** A font by its place among those of the workbook. */
+	readFont(at: number): XlsFont | undefined {
+		const record = this.#all(RT.FONT)[at];
+		return record && parseFont(record.data, this.#palette);
 	}
 
 	/** Size of a font in points. */
