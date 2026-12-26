@@ -8,7 +8,7 @@ import { readMetafile } from '../src/chart-picture/metafile.js';
 import { chartSource } from '../src/chart-picture/source.js';
 import { read, texts, type Item } from './helpers/emf.js';
 
-const document = parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-chart-pictures.xls', import.meta.url))));
+const document = parseXls(new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-chart-fill-pictures.xls', import.meta.url))));
 const chartOf = (name: string) => document.sheets[0]!.charts.find(({ snapshot }) => snapshot.title?.text === name)!.snapshot;
 const pictureOf = (name: string): Uint8Array => chartOf(name).plotArea!.fill.picture!.data;
 function paint(name: string): Uint8Array {
