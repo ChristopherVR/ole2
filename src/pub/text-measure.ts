@@ -167,36 +167,39 @@ export function layText(source: TextSource, width: number, measure: PubTextMeasu
 }
 
 const FULL = 0.95;
-const tenth = (value: number): number => Math.round(value * 10 + 1e-7) / 10;
+const tenth = (value: number): number => Math.round(value * 10 - 1e-6) / 10;
 /** Publisher shrinks text to 40 percent of its size, and then lets it overflow. */
 const SMALLEST = 0.4;
 const LIMITS = [1, 999.9] as const;
 
+/** Shorter texts are expected to keep some of their lines when the size changes. */
+const MANY_LETTERS = 30;
+/** How far Publisher jumps when it can not tell from the height, before it knows a size that is too large. */
+const JUMP = 1.55;
 /**
  * The size that fits, by the steps that Publisher takes. It is content when the
  * text fills 95 percent of the frame, so the size is seldom the largest that fits.
- * The steps were worked out from its results: most sizes are the same as in
- * Publisher, the others differ by a few tenths of a point.
+ * It expects the height to grow with the square of the size, because larger letters
+ * also need more lines. With fewer than 30 letters it expects less than that.
  */
-export function fitSize(fit: Exclude<PubTextFit, 'none'>, size: number, room: number, lay: (size: number) => Laid): number {
+export function fitSize(fit: Exclude<PubTextFit, 'none'>, size: number, room: number, letters: number, lay: (size: number) => Laid): number {
 	const least = fit === 'shrink' ? tenth(size * SMALLEST) : LIMITS[0];
 	const most = fit === 'shrink' ? size : LIMITS[1];
-	const fits = ({ height, cut, lines }: Laid): boolean => !cut && (height <= room + NEAR || lines < 2);
-	const full = ({ height }: Laid): boolean => height >= room * FULL;
+	const share = Math.min(1, (letters + 1) / MANY_LETTERS);
 	let now = size;
 	let below = 0, above = Number.POSITIVE_INFINITY;
-	for (let i = 0; i < 40; i++) {
-		const laid = lay(now);
-		if (fits(laid)) {
-			if (full(laid) || now >= most) return now;
+	for (let i = 0; i < 60; i++) {
+		const { height, cut, lines } = lay(now);
+		if (!cut && (height <= room + NEAR || lines < 2)) {
+			if (height >= room * FULL || now >= most) return now;
 			below = Math.max(below, now);
 		} else {
 			if (now <= least) return least;
 			above = Math.min(above, now);
 		}
-		const limit = laid.height > 0 ? (now * room) / laid.height : now;
-		let next = tenth(fits(laid) ? limit * FULL : laid.cut && limit > now ? now * FULL : 0.9 * limit + 0.054 * now);
-		if (next <= below || next >= above) next = above === Number.POSITIVE_INFINITY ? tenth(now * 1.034) : tenth((below + above) / 2);
+		const filled = height / (room * FULL);
+		let next = filled > 0 ? tenth(now * ((1 - share) / filled + share / Math.sqrt(filled))) : 0;
+		if (!(next > below && next < above)) next = Math.ceil((above === Number.POSITIVE_INFINITY ? Math.min(JUMP * below, (below + most) / 2) : (below + above) / 2) * 10 - 1e-6) / 10;
 		next = Math.min(most, Math.max(least, next));
 		if (next === now || next === below || next === above) return below || least;
 		now = next;

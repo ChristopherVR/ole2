@@ -38,7 +38,7 @@ export function sizeInFrame(session: PubSession, handle: number, story: number, 
 	const lay = (to: number) => layText(source, width, measure, change(to), hyphenate);
 	const start = (fit === 'shrink' ? sizeBefore(session, story) : undefined) ?? stored ?? source.runs[0]?.effective.fontSizePoints;
 	if (fit !== 'none' && start === undefined) refusePub('The text has no size to change');
-	const shown = fit === 'none' ? (stored ?? 0) : fitSize(fit, start!, room, lay);
+	const shown = fit === 'none' ? (stored ?? 0) : fitSize(fit, start!, room, source.text.length, lay);
 	const laid = lay(shown);
 	return {
 		size: Object.freeze({

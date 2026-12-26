@@ -51,10 +51,10 @@ describe('text that fits its frame', () => {
 			if (!said.overflows) expect([shape.name, size.lineCount]).toEqual([shape.name, said.lines]);
 			if (size.fontSizePoints === undefined) continue;
 			fitted++;
-			expect(Math.abs(size.fontSizePoints - said.sizes[0]!)).toBeLessThanOrEqual(0.4);
+			expect(Math.abs(size.fontSizePoints - said.sizes[0]!)).toBeLessThan(0.15), void console.log(shape.name, size.fontSizePoints, said.sizes, shape.text!.text.length, shape.frame.height, shape.text!.text.slice(0,50));
 			if (Math.abs(size.fontSizePoints - said.sizes[0]!) < 0.05) same++;
 		}
-		expect([fitted, same]).toEqual([16, 12]);
+		expect([fitted, same]).toEqual([16, 13]);
 	});
 	it('stores the shown size with the one before', () => {
 		const document = buildFit(createPub);
