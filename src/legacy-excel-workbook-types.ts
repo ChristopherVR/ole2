@@ -540,10 +540,15 @@ export type XlsPivotSource =
 	| { type: 'name'; name: string; sheet?: string }
 	/** `ranges` is absent when they cannot be read. */
 	| { type: 'consolidation'; ranges?: XlsConsolidatedRange[] }
-	| { type: 'query' | 'other' };
+	/** `query` and `connection` are absent for a record set that a program supplied. */
+	| { type: 'query'; query?: string; connection?: string }
+	/** With `workbook`, the path of another workbook, a range or a name in it. */
+	| { type: 'other'; workbook?: string; sheet?: string; range?: XlsRange; name?: string };
 
-/** One of several ranges behind a pivot table; without a place, it lies in another workbook. */
+/** One of several ranges behind a pivot table; it can lie in another workbook. */
 export interface XlsConsolidatedRange {
+	/** Path of the other workbook. */
+	workbook?: string;
 	sheet?: string;
 	range?: XlsRange;
 	/** Defined name instead of a range. */

@@ -22,10 +22,14 @@ import type { XlsCellValue, XlsExternalCell, XlsExternalName, XlsRange } from '.
 export interface XlsLinkedWorkbook {
 	readonly sheets: readonly {
 		readonly name: string;
-		readonly cells: readonly { readonly row: number; readonly col: number; readonly value: XlsCellValue }[];
+		/** `xf` is a position in `xfs`. */
+		readonly cells: readonly { readonly row: number; readonly col: number; readonly value: XlsCellValue; readonly xf?: number }[];
 	}[];
 	/** Defined names. Only those that stand for one range have values for other workbooks. */
 	readonly names?: readonly { readonly name: string; readonly localSheet?: number; readonly formula?: string }[];
+	/** Number formats, which tell a pivot table that a number is a date. */
+	readonly xfs?: readonly { readonly numFmt: string }[];
+	readonly date1904?: boolean;
 }
 
 /** Text of a linked cell that the file keeps; Excel cuts the rest. */

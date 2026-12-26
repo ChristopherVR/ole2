@@ -29,6 +29,7 @@ import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
+import type { XlsPivotData } from './legacy-excel-pivot-outside.js';
 import { setExternalCells, setExternalName } from './legacy-excel-external-books.js';
 import { storeStreams, storeWorkbookStream, workbookStream } from './legacy-excel-edit-container.js';
 import type { XlsStylePatch } from './legacy-excel-style-editor.js';
@@ -40,6 +41,7 @@ import {
  type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
 } from './xls-shapes.js';
 
+export type { XlsPivotData, XlsPivotQueryInput } from './legacy-excel-pivot-outside.js';
 export type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
@@ -269,15 +271,24 @@ export class XlsSheetNode {
   * of the table keep their old results until then. Tables that share a cache change together.
   */
  updatePivotTable(name: string, change: XlsPivotTableInput): void { this.document.updatePivotTable(this.index, name, change); }
- /** Reads the source cells again and rebuilds the table, with all others that share its data. */
- refreshPivotTable(name: string): void { this.document.editPivots((editor) => editor.refresh(this.index, name)); }
+ /**
+  * Reads the source cells again and rebuilds the table, with all others that share its data. For a
+  * table on another workbook or an external query, `options` gives that workbook or the new rows.
+  */
+ refreshPivotTable(name: string, options: XlsPivotData = {}): void { const copy = copyPivotInput(options); this.document.editPivots((editor) => editor.refresh(this.index, name, copy)); }
  /** Creates a pivot table on cells with a header row. The cells it fills must be empty. */
  addPivotTable(input: XlsNewPivotTableInput): void {
-  const copy = structuredClone(input);
+  const copy = copyPivotInput(input);
   this.document.editPivots((editor) => editor.add(this.index, copy));
  }
  /** Removes a pivot table and its cells. */
  removePivotTable(name: string): void { this.document.editPivots((editor) => editor.remove(this.index, name)); }
+}
+
+/** A copy that later changes by the caller do not reach. */
+function copyPivotInput<T extends XlsPivotData>(input: T): T {
+ const { externalWorkbook, ...rest } = input;
+ return { ...structuredClone(rest), ...(externalWorkbook ? { externalWorkbook } : {}) } as T;
 }
 
 /** Parts that one change of a drawing can touch: a member moves its group, a shape its connectors. */
@@ -472,10 +483,10 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** @internal */
  updatePivotTable(sheetIndex: number, name: string, change: XlsPivotTableInput): void {
-  const wanted = structuredClone(change);
+  const wanted = copyPivotInput(change);
   if (rebuildsPivot(wanted)) return this.editPivots(editor => editor.update(sheetIndex, name, wanted));
   this.#exclusive(() => {
-   const input = structuredClone(change), path = (stream: string) => ['_SX_DB_CUR', stream];
+   const input = wanted, path = (stream: string) => ['_SX_DB_CUR', stream];
    let cache: { stream: string; bytes: Uint8Array } | undefined;
    this.#edit({ pivots: true }, false, editor => {
     cache = editPivotTable(this.#model, editor.stream.globals, editor.sheet(sheetIndex).records, name, input, stream => readCompoundFileStream(this.getBytes(), path(stream)));

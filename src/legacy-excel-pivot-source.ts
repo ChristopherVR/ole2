@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-pivot-source
  */
+import { outsideFile, outsidePlace, queryRecords, type OutsidePlace, type XlsPivotQueryInput } from './legacy-excel-pivot-outside.js';
 import { ByteWriter, needsWide, refuse, XlsRefusal } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import type { XlsConsolidatedRange, XlsPivotSource, XlsRange, XlsWorkbook } from './legacy-excel-workbook-types.js';
@@ -31,8 +32,11 @@ export interface Item {
 	data: Uint8Array;
 }
 
-/** Cells including the header row, or a defined name for them; `sheet` for a name that belongs to a sheet. */
-export type XlsPivotSourceCells = { range: XlsRange; sheet: string } | { name: string; sheet?: string };
+/**
+ * Cells including the header row, or a defined name for them; `sheet` for a name that belongs to a
+ * sheet. `workbook` is the path of another workbook that has them.
+ */
+export type XlsPivotSourceCells = { range: XlsRange; sheet: string; workbook?: string } | { name: string; sheet?: string; workbook?: string };
 
 /**
  * Ranges with labels in the first row and the first column. The table has the fields `Row`,
@@ -60,16 +64,19 @@ export function readSource(kind: number, item: Item | undefined): XlsPivotSource
 	if (item.op === RANGE) {
 		const [firstRow, lastRow, firstCol, lastCol] = [r.u16(), r.u16(), r.u8(), r.u8()];
 		const file = characters(r, r.u16());
-		if (file[0] !== INTERNAL) return { type: 'other' };
-		return { type: 'range', sheet: file.slice(1), range: { firstRow, lastRow, firstCol, lastCol } };
+		const range = { firstRow, lastRow, firstCol, lastCol };
+		if (file[0] !== INTERNAL) return { type: 'other', ...withPlace(outsidePlace(file), { range }) };
+		return { type: 'range', sheet: file.slice(1), range };
 	}
 	if (item.op !== NAMED) return { type: 'other' };
 	const name = characters(r, r.u16());
 	const length = r.u16();
 	if (!length) return { type: 'name', name };
 	const file = characters(r, length);
-	return file[0] === INTERNAL ? { type: 'name', name, sheet: file.slice(1) } : { type: 'other' };
+	return file[0] === INTERNAL ? { type: 'name', name, sheet: file.slice(1) } : { type: 'other', ...withPlace(outsidePlace(file), { name }) };
 }
+
+const withPlace = <T>(place: OutsidePlace | undefined, rest: T): (OutsidePlace & T) | undefined => place && { ...place, ...rest };
 
 export interface Consolidation {
 	/** Records that name the ranges. */
@@ -178,8 +185,9 @@ function consolidation(workbook: XlsWorkbook, { ranges }: XlsConsolidationInput)
 /** The records of a source and its `SXVS` type. */
 export function sourceRecords(
 	workbook: XlsWorkbook,
-	source: XlsPivotSourceCells | XlsConsolidationInput,
+	source: XlsPivotSourceCells | XlsConsolidationInput | XlsPivotQueryInput,
 ): { kind: number; records: Item[] } {
+	if ('query' in source) return { kind: 2, records: queryRecords(source) };
 	if ('ranges' in source) return { kind: CONSOLIDATED, records: consolidation(workbook, source) };
 	return { kind: 1, records: [sourceRecord(workbook, source)] };
 }
@@ -187,6 +195,7 @@ export function sourceRecords(
 const sameText = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 export function sourceRecord(workbook: XlsWorkbook, source: XlsPivotSourceCells): Item {
+	if (source.workbook !== undefined) return outsideRecord(source as XlsPivotSourceCells & { workbook: string });
 	if ('name' in source) {
 		const { sheet: owner } = source;
 		const local = owner === undefined ? undefined : workbook.sheets.findIndex((item) => sameText(item.name, owner));
@@ -203,15 +212,36 @@ export function sourceRecord(workbook: XlsWorkbook, source: XlsPivotSourceCells)
 		out.u16(place.length).u8(widePlace ? 1 : 0).chars(place, widePlace);
 		return { op: NAMED, data: out.done() };
 	}
-	const { firstRow, lastRow, firstCol, lastCol } = source.range;
+	checkRange(source.range);
+	const sheet = workbook.sheets.find((item) => sameText(item.name, source.sheet));
+	if (sheet?.kind !== 'worksheet') refuse('sheet-not-found');
+	const wide = needsWide(sheet.name);
+	const out = place(source.range).u16(sheet.name.length + 1).u8(wide ? 1 : 0).chars(INTERNAL + sheet.name, wide);
+	return { op: RANGE, data: out.done() };
+}
+
+const place = ({ firstRow, lastRow, firstCol, lastCol }: XlsRange): ByteWriter => new ByteWriter().u16(firstRow).u16(lastRow).u8(firstCol).u8(lastCol);
+
+function checkRange(range: XlsRange): void {
+	const { firstRow, lastRow, firstCol, lastCol } = range;
 	const whole = [firstRow, lastRow, firstCol, lastCol].every(Number.isInteger);
 	if (!whole || firstRow < 0 || firstCol < 0 || lastRow > 65535 || lastCol > 255) refuse('invalid-range');
 	// A header row and at least one row of data.
 	if (lastRow <= firstRow || lastCol < firstCol) refuse('invalid-range');
-	const sheet = workbook.sheets.find((item) => sameText(item.name, source.sheet));
-	if (sheet?.kind !== 'worksheet') refuse('sheet-not-found');
-	const wide = needsWide(sheet.name);
-	const out = new ByteWriter().u16(firstRow).u16(lastRow).u8(firstCol).u8(lastCol);
-	out.u16(sheet.name.length + 1).u8(wide ? 1 : 0).chars(INTERNAL + sheet.name, wide);
-	return { op: RANGE, data: out.done() };
 }
+
+/** `DConRef` or `DConName` for another workbook. */
+function outsideRecord(source: XlsPivotSourceCells & { workbook: string }): Item {
+	const ranged = 'range' in source;
+	if (ranged) checkRange(source.range);
+	else if (typeof source.name !== 'string' || !source.name || source.name.length > 255) refuse('invalid-external-name');
+	const file = outsideFile({ workbook: source.workbook, ...(ranged || source.sheet !== undefined ? { sheet: source.sheet! } : {}) });
+	const string = (out: ByteWriter, text: string): ByteWriter => {
+		const wide = needsWide(text);
+		return out.u16(text.length).u8(wide ? 1 : 0).chars(text, wide);
+	};
+	return ranged
+		? { op: RANGE, data: string(place(source.range), file).done() }
+		: { op: NAMED, data: string(string(new ByteWriter(), source.name), file).done() };
+}
+

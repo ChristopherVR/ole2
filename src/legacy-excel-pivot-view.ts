@@ -207,8 +207,12 @@ const optional = (r: ByteReader): string | undefined => {
 };
 
 /** Records of a table; `SXViewEx` and what follows it belong to tables on external cubes. */
+/** `DBQUERYEXT`: more about the connection of an external query. */
+export const CONNECTION: readonly number[] = [0x0803, 0x0804, 0x0805, 0x080a];
+
 export const PIVOT_OPS: ReadonlySet<number> = new Set([
 	...[VIEW, FIELD, ITEM, AXIS, LINES, PAGES, VALUE, EXTRA, FIELD_EXTRA, CONTINUE, TAG, EXTRA9, ADDL, ...RULES],
+	...CONNECTION,
 	...[0x080c, 0x080d, 0x080e, 0x080f, 0x0812, 0x0858],
 ]);
 
