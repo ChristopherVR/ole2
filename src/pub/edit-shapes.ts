@@ -321,7 +321,7 @@ export function addStoryTable(session: PubSession, page: number, { frame, storyI
 export function decorations(session: PubSession): { list: ArtNode[]; remove: (unit: ArtNode) => void; add: (shape: ArtNode) => void } {
 	const drawing = session.escher.drawings.find((item) => item.number === DECORATIONS);
 	const canvas = drawing?.node.children?.find((node) => node.type === ART.shapes);
-	if (!canvas) refusePub('The publication has no drawing for table formatting');
+	if (!canvas?.children) refusePub('The publication has no drawing for table formatting');
 	const sheet = drawingSheet(session, DECORATIONS);
 	const document = session.store.document;
 	return {

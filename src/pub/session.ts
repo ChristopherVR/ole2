@@ -174,7 +174,7 @@ export class PubSession {
 	canvasOf(number: number): ArtNode {
 		const drawing = this.escher.drawings.find((item) => item.number === number);
 		const canvas = drawing && childOf(drawing.node, ART.shapes);
-		if (!canvas) throw new PubFormatError('Publisher page drawing is missing');
+		if (!canvas?.children) throw new PubFormatError('Publisher page drawing is missing');
 		return canvas;
 	}
 	/** Shape records of the page backgrounds by object number. */
@@ -198,7 +198,7 @@ export class PubSession {
 		const visit = (parent: ArtNode, groups: readonly ArtNode[]): void => {
 			for (const unit of parent.children!.slice(1)) {
 				if (unit.type !== ART.shape && unit.type !== ART.shapes) continue;
-				const shape = isGroup(unit) ? unit.children![0] : unit;
+				const shape = isGroup(unit) ? unit.children?.[0] : unit;
 				if (shape?.type !== ART.shape || !shape.children) throw new PubFormatError('Invalid Publisher group');
 				const handle = handleOf(shape);
 				if (handle !== undefined && this.contents.objects.has(handle)) {
