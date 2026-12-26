@@ -179,7 +179,7 @@ export function storeRotation(shape: PptNode, angle: number): void {
 	if (value || getProp(shape, PROP.rotation) !== undefined) setProps(shape, new Map([[PROP.rotation, value]]));
 }
 /** The anchor of a shape turned onto its side is stored with swapped extents. */
-const isSideways = (angle: number): boolean =>
+export const isSideways = (angle: number): boolean =>
 	(angle >= 45 && angle < 135) || (angle >= 225 && angle < 315);
 const swapped = (rect: Rect): Rect => ({
 	x: rect.x + (rect.width - rect.height) / 2,

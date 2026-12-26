@@ -38,6 +38,8 @@ export interface FormulaScope {
 	 * for `pivotField` a position in the list of fields beside the formula.
 	 */
 	name(name: string, sheet?: string, book?: string): { index: number; ixti?: number; pivotField?: boolean } | undefined;
+	/** The cells a reference to a list stands for at the moment, for a formula in row `row`. */
+	list?(node: FormulaNode & { type: 'list' }, row: number | undefined, col: number | undefined): FormulaNode & { type: 'ref' | 'refError' };
 	/** One-based `NAME` index of an existing macro function. */
 	macro(name: string): number | undefined;
 	/** One-based `NAME` index of the hidden name of a newer function. */
@@ -50,7 +52,7 @@ export interface CompileOptions {
 	/**
 	 * `cell` and `array` formulas and defined names keep absolute coordinates.
 	 * `condition` (conditional formats) and `list` (validation ranges) store
-	 * relative coordinates as offsets from `row`/`col` and cannot name sheets other than `sheet`, their own.
+	 * relative coordinates as offsets from `row`/`col`, which other kinds need only for `Table1[@Price]`, and cannot name sheets other than `sheet`, their own.
 	 */
 	kind: 'cell' | 'array' | 'name' | 'condition' | 'list';
 	row?: number;
@@ -195,8 +197,17 @@ class Compiler {
 						.u32(0);
 				else out.u8(this.#class(mode, reference) | 0x0a).u32(0);
 				return;
+			case 'list': {
+				if (this.#relative || !this.scope.list) throw new XlsFormulaError('formula-not-supported-here', 'structured reference');
+				this.#node(this.scope.list(node, this.options.row, this.options.col), mode, reference);
+				return;
+			}
 			case 'name': {
 				const name = this.scope.name(node.name, node.sheet, node.book);
+				if (!name && !this.#relative && this.scope.list && node.sheet === undefined && node.book === undefined) {
+					this.#node({ ws: node.ws, type: 'list', list: node.name, items: [] }, mode, reference);
+					return;
+				}
 				if (!name) throw new XlsFormulaError('formula-unknown-name', node.name);
 				this.#space(node.ws, 0);
 				if (name.pivotField) out.u8(0x18).u8(0x1d).u32(name.index);
@@ -439,8 +450,6 @@ class Compiler {
 		if (node.args.length > 29) throw new XlsFormulaError('formula-argument-count', name);
 		const out = this.#out;
 		const macro = this.scope.macro(node.name);
-		if (this.#relative && macro !== undefined)
-			throw new XlsFormulaError('formula-not-supported-here', name);
 		const signature = macro === undefined ? XLS_FUTURE_FUNCTIONS.get(name) : undefined;
 		if (macro !== undefined) out.u8(0x23).u32(macro);
 		else if (signature) {
@@ -449,7 +458,6 @@ class Compiler {
 			out.u8(0x23).u32(this.scope.future(name));
 		}
 		else if (XLS_ADDIN_FUNCTIONS.has(name)) {
-			if (this.#relative) throw new XlsFormulaError('formula-not-supported-here', name);
 			const { ixti, index } = this.scope.addin(name);
 			out.u8(0x39).u16(ixti).u16(index).u16(0);
 		} else throw new XlsFormulaError('formula-unknown-function', node.name);

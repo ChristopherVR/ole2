@@ -11,6 +11,7 @@ import { refuse } from './text-body.js';
 
 const bytesOf = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g)!, (byte) => Number.parseInt(byte, 16));
 const FILE = '0303000000000000c000000000000046';
+const ITEM = '0403000000000000c000000000000046';
 const COMPOSITE = '0903000000000000c000000000000046';
 /** Class of a storage that is a link. */
 export const LINK_CLASS = bytesOf('0003000000000000c000000000000046');
@@ -77,9 +78,21 @@ function fileMoniker(path: string): Uint8Array {
 	w.u32(wide.length + 6).u32(wide.length).u16(3).bytes(wide);
 	return w.toBytes();
 }
+/** A file and an item in it, such as a range or a bookmark ([MS-OSHARED] 2.3.7.2 and 2.3.7.5). */
+function partMoniker(path: string, item: string): Uint8Array {
+	const plain = /^[\x20-\x7e]*$/.test(item);
+	const ansi = Uint8Array.from([...item].map((char) => (char >= ' ' && char <= '~' ? char.charCodeAt(0) : 0x3f)).concat(0));
+	// The UTF-16 text follows the ANSI one only where that cannot hold it.
+	const wide = plain ? new Uint8Array() : new ByteWriter().utf16(item).toBytes();
+	return new ByteWriter()
+		.bytes(bytesOf(COMPOSITE)).u32(2).bytes(fileMoniker(path))
+		.bytes(bytesOf(ITEM)).u32(2).u16(0x21).u32(ansi.length + wide.length).bytes(ansi).bytes(wide)
+		.toBytes();
+}
 /** A link stream for a file, keeping the settings of an existing one. */
-export function writeLinkPath(path: string, source: { clsid: Uint8Array; automatic: boolean } | { stream: Uint8Array }): Uint8Array {
-	const moniker = fileMoniker(path);
+export function writeLinkPath(path: string, source: { clsid: Uint8Array; automatic: boolean; item?: string } | { stream: Uint8Array }): Uint8Array {
+	const item = 'item' in source ? source.item : undefined;
+	const moniker = item === undefined ? fileMoniker(path) : partMoniker(path, item);
 	const w = new ByteWriter();
 	if ('stream' in source) {
 		const parts = readParts(source.stream) ?? refuse('Linked object has no readable link');

@@ -1,6 +1,6 @@
 # Legacy Excel
 
-*XLS · BIFF8, reading BIFF5/7*
+*XLS · BIFF8, reading BIFF2 to BIFF7*
 
 `parseXls` returns an `XlsDocument` with tab-order sheets and stable cell handles. Read-only snapshots come from `document.workbook`; every edit goes through the document, its sheets or its cells, and commits one revision.
 
@@ -20,7 +20,7 @@ const bytes = book.serialize();
 
 ## Reading
 
-`document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks, data validation, conditional formats, lists (tables), query table names, drawing objects and defined names. `cell.richText` splits a string at its formatting runs.
+`document.workbook` (also `readXlsWorkbook(bytes)`) holds sheets, cells, formula text, cached results, formats with fonts, fills and borders, merges, row and column layout, views, comments, hyperlinks, data validation, conditional formats, lists (tables), query tables, sheet filters, phonetic guides, protection, drawing objects and defined names. `cell.richText` splits a string at its formatting runs.
 
 ## Editing cells
 
@@ -55,7 +55,7 @@ const saved = document.serialize();
 
 Edits first try the smallest possible change to the stored bytes. Where that is not possible, the sheet's cell table is written again (`ROW`, cell records, `DBCELL`, `INDEX`, `DIMENSIONS`) and every absolute position in the workbook stream (`BOUNDSHEET`, `INDEX`, `EXTSST`) is updated. All other records are copied unchanged and in order. The result is read back and compared with the previous model before it is committed.
 
-Changed and deleted text and pictures can stay in the file as unused bytes. Call `document.compact()` to rewrite the workbook without them, for example before sharing it after removing text. Refresh pivot tables first: they store a copy of their source rows.
+Changed and deleted text and pictures can stay in the file as unused bytes. Call `document.compact()` to rewrite the workbook without them, for example before sharing it after removing text. `compact({ changeHistory: true })` also drops the change history of a shared workbook, which is then no longer shared, and `compact({ externalValues: true })` the values kept for links to other workbooks. Refresh pivot tables first: they store a copy of their source rows.
 
 ## Formulas
 
@@ -83,7 +83,9 @@ for (const col of [1, 2, 3]) sheet.setFormulaR1C1(9, col, 'SUM(R1C:R[-1]C)');
 sheet.cell(9, 1).formulaR1C1; // 'SUM(R1C:R[-1]C)', with formula 'SUM(B$1:B9)'
 ```
 
-Refused with a `formula` reason: unknown functions, names or sheets, structured references, rows or columns outside 65,536 × 256.
+References to a list, such as `SUM(Goods[Price])`, `Goods[[#Totals],[Price]]` or `[@Price]*2` in a row of the list, are accepted. As in Excel, a `.xls` file stores the cells they mean, so `formula` reads `SUM(Sheet1!$B$2:$B$6)` afterwards.
+
+Refused with a `formula` reason: unknown functions, names or sheets, rows or columns outside 65,536 × 256.
 
 ## Calculation
 
@@ -148,6 +150,33 @@ sheet.setColumns(1, 3, { width: 18, hidden: false }); // characters
 - Assigning a string removes rich text runs from that cell. Other cells that share the string keep theirs.
 - `mergeCells` refuses to hide values unless `discardValues` is set.
 
+### Row heights
+
+Excel fits rows without a height of their own when it opens the file. `measureRows` works out these heights, and `fitRows` stores them for programs that only read them; the rows still have no height of their own.
+
+```ts
+for (const { row, height, reason } of sheet.measureRows({ dpi: 96 })) {
+  if (height === undefined) console.log(row, reason); // 'font', 'wrapped-text', 'turned-text' or 'text-effect'
+}
+sheet.fitRows({
+  measureText: (text, font, pixels) => measure(text, font.name, pixels), // width in pixels, for wrapped text
+  fontHeights: (font, pixels) => ({ ascent: 12, descent: 3 }), // for fonts that are not known here
+});
+```
+
+Known are the fonts Aptos, Aptos Narrow, Arial, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Georgia, Microsoft Sans Serif, Segoe UI, Tahoma, Times New Roman, Trebuchet MS and Verdana. Heights depend on the resolution of the screen, as in Excel.
+
+### Phonetic guides
+
+```ts
+sheet.cell(0, 0).value = '東京都';
+sheet.cell(0, 0).setPhonetic({ runs: [{ text: 'トウキョウ', start: 0, length: 2 }], type: 'hiragana', visible: true });
+sheet.cell(0, 0).phonetic?.runs;
+sheet.cell(0, 0).setPhonetic(null);
+```
+
+What a call leaves out stays. The guide is dropped when the cell gets another text.
+
 ## Comments, links, validation and conditional formats
 
 ```ts
@@ -209,7 +238,7 @@ sheet.addConditionalFormat([{ firstRow: 0, lastRow: 9, firstCol: 3, lastCol: 3 }
 sheet.removeConditionalFormat(0); // position in sheet.conditionalFormats
 ```
 
-- Relative references in rule formulas read from the first cell of the first range. BIFF8 does not allow references to other sheets here: give the cells a name with `document.setName` and use the name.
+- Relative references in rule formulas read from the first cell of the first range. BIFF8 does not allow references to other sheets here: give the cells a name with `document.defineName` and use the name. Unions, intersections and array constants are refused, as in Excel; add-in and VBA functions work.
 - A cell has at most one validation rule. Overlapping rules are refused.
 - A conditional format group holds up to three rules. `cellIs`, `expression` and `top10` rules have a style with font style and colour, borders, fill and number format. `colorScale`, `dataBar` and `iconSet` rules take their settings in the property of the same name.
 - Colour scales, data bars, icon sets, top-10 rules and number formats exist in Excel 2007 and later. Excel 2003 ignores groups that hold them.
@@ -255,8 +284,8 @@ for (const picture of sheet.pictures) {
 logo.remove();
 ```
 
-- PNG, JPEG, BMP, EMF and placeable WMF files can be stored. The same image is stored once, and dropped when no picture uses it any more.
-- XLS stores the cells an object reaches from and to, not its size. Points are converted with the column widths Excel has at 96 dpi; on other screens Excel rounds columns differently, so its size can deviate by a few percent. Changing column widths or row heights through the document stretches the pictures above them.
+- PNG, JPEG, BMP, EMF and placeable WMF files can be stored. GIF and TIFF files are converted to PNG, as Excel does; of an animation only the first image is kept. The same image is stored once, and dropped when no picture uses it any more.
+- XLS stores the cells an object reaches from and to, not its size. Points are converted with the column widths Excel has at 96 dpi; on other screens Excel rounds columns differently, so its size can deviate by a few percent. Set `document.screenDpi`, such as 144 for a display scale of 150%, to get exact sizes there. Changing column widths or row heights through the document stretches the pictures above them.
 - `insertPicture` also takes what `adjust` takes, with `flipH`, `flipV`, `contrast` and `transparentColor`. `replace` shows the whole new image, so it drops the cropping.
 - With `link`, Excel loads the image from a file or address when it opens the workbook. `data` stores a copy as well; without it the picture needs a size, and nothing shows where the link cannot be followed. This package never follows the link.
 - A picture inside a group can be moved, resized and removed; the group then reaches around its other members. `groupId` in its snapshot names the group.
@@ -369,8 +398,21 @@ done.setControl({ font: { name: 'Arial', size: 9, bold: true }, picture: pngByte
 - `replace` takes a file of the same kind.
 - `insertOleObject({ range: 'Data!$A$1:$B$3', preview, … })` adds a live picture of cells (the camera of Excel), and `replace({ range })` shows other cells. Excel draws it again when it opens the file.
 - Copying a sheet copies its embedded files. A linked object and its copy share a link until one of them gets another path.
-- A linked file is not opened and need not exist. Excel draws a new preview when the link is updated, on request or with `autoUpdate`. New links cover whole files. A link to a part of a file, such as a range, keeps its path.
+- A linked file is not opened and need not exist. Excel draws a new preview when the link is updated, on request or with `autoUpdate`. `part` links to a part of the file, such as `Sheet1!R1C1:R3C2` of a workbook, or a bookmark of a document: `insertOleObject({ path, part, preview, … })`. To move such a link, name the part in the new file too: `replace({ path, part })`, or `part: null` for the whole file.
 - `insertActiveX` adds the controls of Microsoft Forms: `commandButton`, `label`, `textBox`, `checkBox`, `optionButton`, `toggleButton`, `comboBox`, `listBox`, `spinButton`, `scrollBar` and `image`. Lists take their items from `listRange`. `control` reads what a control holds and `setControl` changes it, with the preview and the linked cell. `font`, `textAlign`, `picture`, `picturePosition`, `mouseIcon` and, for images, `pictureSizeMode` set the looks; `null` removes a font or picture. The drawn preview shows bitmaps and PNG files, and only frames other pictures until Excel draws the control. Controls of other libraries keep their data as it is.
+- `insertCustomActiveX` adds a control of another library from its class id and the state that the control itself has saved. This package does not check the state. `activeXState` reads it, also of controls in the file, and `setActiveXState` replaces it:
+
+```ts
+const slider = sheet.insertCustomActiveX({
+  progId: 'MSComctlLib.Slider.2',
+  classId: '{F08DF954-8592-11D1-B16A-00C0F0283628}',
+  state, // what the control wrote; `kind: 'storage'` for controls that save a compound file
+  preview,
+  row: 24,
+  col: 1,
+});
+slider.setActiveXState(otherState);
+```
 
 ## Charts
 
@@ -461,9 +503,70 @@ Formulas, charts and names follow a renamed sheet. Text does not: `INDIRECT` arg
 
 A copy holds the cells, formats, layout, merges, comments, links, rules, pictures, shapes, controls, embedded files, charts and pivot tables of its sheet. References to the copied sheet, in formulas, rules, charts and names, point at the copy. As in Excel, names that belong to the sheet or refer to it get a copy that is local to the new sheet. In the copy, a reference over several sheets, such as `SUM(Jan:Mar!A1)`, keeps its range when the sheet lies between the two, and becomes `#REF!` when it is one of them. Lists get a new name, such as `Items4`. Query tables keep their connection, and pivot tables their source data. Custom views do not include the copy. Chart sheets can be copied too. Refused are sheets with a list of a SharePoint server (`sheet-has-sharepoint-list`).
 
-In a workbook with a VBA project, the copy gets a copy of the sheet's document module, named like `Sheet3`, and removing a sheet removes its module. Macros are not run or checked: code that names the removed module no longer compiles, and a digital signature of the project becomes invalid.
+In a workbook with a VBA project, the copy gets a copy of the sheet's document module, named like `Sheet3`, and removing a sheet removes its module. Macros are not run or checked: code that names the removed module no longer compiles, and a digital signature of the project is removed, because it no longer fits. See [VBA projects](./vba.md) for the macros themselves.
 
 Sheet handles stay on their sheet when tabs move. After `remove()`, a handle has index -1 and references to the sheet read as `#REF!A1`. Refused are removing the last visible sheet and a sheet whose local name another sheet uses.
+
+## Lists and filters
+
+```ts
+// Headers in the first row: Item, Price, Quantity, Sum
+const area = { firstRow: 0, lastRow: 5, firstCol: 0, lastCol: 3 };
+sheet.addList({ range: area, name: 'Goods', style: 'TableStyleMedium2', totalRow: true, columns: { Price: { total: 'average' } } });
+sheet.setFormula(0, 5, 'SUM(Goods[Price])');
+sheet.updateList('Goods', {
+  range: { ...area, lastRow: 9 }, // all its cells, with header and total rows
+  columns: {
+    Price: { filter: { type: 'custom', criteria: [{ operator: '>', value: 4 }] } },
+    Sum: { formula: '[@Price]*[@Pieces]', total: 'sum' }, // with the new names
+    Quantity: { name: 'Pieces' },
+  },
+});
+sheet.lists[0].fields; // columns with total, filter and button
+sheet.removeList('Goods'); // cells and formats stay; `{ clear: true }` empties them
+
+sheet.setAutoFilter(area, { filters: { 1: { type: 'top', count: 10 } } }); // by column of the sheet
+sheet.setAutoFilter(null); // shows all rows again
+```
+
+- Header cells give the names of the columns, or `columnNames` sets them. Totals are `sum`, `average`, `count`, `countNumbers`, `max`, `min`, `stdDev`, `var`, `{ formula }` or `{ text }`; new columns are called `Column5` until they get a name. The total row gets the formula Excel would write.
+- Filters are `values`, `custom`, `top`, `dynamic` (such as `aboveAverage` or `lastMonth`), `color` and `icon` (`{ type: 'icon', icons: '3Arrows', icon: 0 }` for the first icon of the set). `values` also takes `dates`, such as `{ year: 2020, month: 2 }` for a whole month. The rows are hidden at once, from the values in the cells; `now` sets the day for filters by date.
+- A list cannot overlap another list, a pivot table, a merged range or an array formula. A new total row or a larger range needs empty cells. `Goods` cannot be the name of anything else in the workbook.
+
+## Query tables
+
+A query table shows rows from a text file, a web page or a database. This package makes no connections: it takes the rows from you and stores the settings with which Excel refreshes them.
+
+```ts
+sheet.addQueryTable({
+  row: 0,
+  col: 0,
+  name: 'Prices',
+  source: { type: 'text', path: 'C:\\data\\prices.csv', delimiters: { comma: true } }, // or 'web', 'odbc', 'oledb'
+  columns: ['Item', 'Price'],
+  rows: [['Tea', 4], ['Milk', 5]],
+});
+sheet.refreshQueryTable('Prices', { columns: ['Item', 'Price'], rows: newRows });
+sheet.removeQueryTable('Prices'); // the cells stay
+```
+
+Cells below are not moved: more rows than before need empty cells or `overwrite: true`. With `list`, a query of a database shows its rows in a list.
+
+## Protection
+
+```ts
+sheet.protect({
+  password: 'secret',
+  allow: ['selectUnlockedCells', 'formatCells', 'filter'],
+  ranges: [{ name: 'Input', ranges: [{ firstRow: 1, lastRow: 9, firstCol: 1, lastCol: 1 }], password: 'input' }],
+});
+sheet.protection?.allowed;
+sheet.unprotect();
+document.protectStructure(); // order, names and visibility of the sheets
+document.unprotectStructure();
+```
+
+Protection is stored for Excel and does not bind this package. With `document.enforceProtection = true`, edits that Excel does not let its user make throw `sheet-is-protected` or `structure-is-protected`. Then `unprotect`, `unprotectStructure` and `protect(input, { password })` need the right password (`wrong-password`), and `unlockRange('Input', 'input')` opens a range. Cells are locked unless `setStyle({ locked: false })` says otherwise. The option belongs to the opened document and is not stored.
 
 ## Pivot tables
 
@@ -587,16 +690,59 @@ if (document.workbook.biffVersion === 5) {
 document.sheets[0].setCell(0, 0, 'edited');
 ```
 
-Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets, shapes, pictures, form controls with their linked cells and macros, filters, scenarios, pivot tables, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros` for a VBA project, or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded.
+Kept are cells, formulas, cached results, styles, layout, page and printer settings, names, notes, sheet protection, links to other workbooks and the document properties, as well as charts and chart sheets, shapes, pictures, embedded and linked files with their previews, form controls with their linked cells, macros and selected lines, filters, sort and consolidation settings, scenarios, pivot tables with their groups, dialog sheets and Excel 4 macro sheets. Pivot tables can be refreshed and changed afterwards. The result lists what the file had and the new one does not, for example `macros` for a VBA project, or `drawings`, `controls` or `charts` when one of them is damaged. A module sheet becomes an empty worksheet, so that the other tabs keep their positions. A formula that cannot be decoded becomes its last value, and a name `#REF!`. The upgrade is refused with `formula-not-convertible` when a shared or array formula cannot be decoded. Shapes inside charts are listed as `drawings`, and pivot tables with calculated fields or items as `pivot tables`.
+
+### Save as Excel 5.0/95
+
+`toBiff5` returns an Excel 97-2003 workbook in the older format, as "Microsoft Excel 5.0/95 Workbook" does in Excel. The document itself does not change:
+
+```ts
+const { bytes, lost } = document.toBiff5();
+for (const { part, count, sheet } of lost) console.warn(part, count, sheet ?? 'workbook');
+```
+
+Kept are cells with their formulas and cached results, styles, layout, page and printer settings, names, notes, protection, links to other workbooks, charts, shapes, pictures, embedded and linked files, form controls, filters, scenarios and pivot tables. The format has these limits:
+
+- Rows after 16,384 are left out, and references to them become `#REF!`.
+- A cell holds 255 characters. Longer text is cut.
+- Text is stored in one code page, by default 1252 (Western European). Other characters become `?`, or `_` in the names of sheets. Pass another one with `codePage`, for example `toBiff5({ codePage: 1251 })` for Russian text.
+- Colours become the nearest of the 56 in the palette.
+- A formula with a function that came later becomes `#N/A` and keeps its last value until it is calculated again.
+- Merged cells become separate cells again.
+- Conditional formats, data validation, hyperlinks, tables, custom views, VBA macros, and permissions and editable ranges of protected sheets do not exist in it. Filters by more than two values, by dates, colours or icons lose their condition; their rows stay hidden. Pivot tables with calculated fields or items are left out, but their cells stay.
+- Shapes that came later become polygons with the same outline, and WordArt becomes a text box.
+
+Pictures are stored as bitmaps. PNG and BMP pictures are converted here. For JPEG, EMF and other formats, and for the pictures of ActiveX controls, pass `convertPicture`, which gets the picture file and returns a PNG or BMP file. Without it these are left out and listed as `pictures` or `ActiveX controls`.
+
+```ts
+const { bytes, lost } = document.toBiff5({ convertPicture: (picture) => toPng(picture) });
+```
+
+## Workbooks of Excel 2, 3 and 4
+
+These files are usually a workbook stream without a compound file around it. `parseXls`, `parseOle2` and `readXlsWorkbook` accept them that way, and also inside a compound file. `biffVersion` is 2, 3 or 4. Edits throw `biff2-read-only`, `biff3-read-only` or `biff4-read-only` until `upgradeToBiff8` has rewritten the workbook:
+
+```ts
+if (document.workbook.biffVersion < 8) console.log(document.upgradeToBiff8());
+```
+
+A file is one sheet, named `Sheet1` or `Macro1` here because it does not store a name. Only Excel 4 can bind several sheets into a workbook (`.xlw`). Read and kept are cells, formulas with their results, array formulas, data tables, names, notes, fonts, number and cell formats, colours, row and column settings, frozen panes, page settings, protection, links to other files, macro sheets, and the drawings of Excel 3 and 4. A file with a password opens with `{ password }`.
+
+The list from `upgradeToBiff8` can have these entries besides those of an Excel 5.0/95 workbook:
+
+- `charts`: charts are not converted. A chart in a workbook becomes an empty sheet, and a file that is only a chart is refused with `chart-not-convertible`.
+- `macros assigned to drawings`, `drawings` for damaged or unknown ones, `consolidation settings`, `sounds in notes`, and `names of cell styles on later sheets`.
+- `values of linked workbooks`: Excel 2 does not store them, so such formulas show `#REF!` in Excel until the links are updated.
+
+Without a compound file there are no document properties, and no new password can be set before the upgrade: both throw `excel-4-and-earlier-need-an-upgrade`. A damaged file is refused with `unsupported-model` by `parseXls` and with `corrupt` by `readXlsWorkbook`. A workspace that only lists other files is refused too.
 
 ## Limits
 
-- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5. They have to be [upgraded](#excel-5-0-95-workbooks) before an edit. Text is decoded with the workbook's code page. Files of Excel 4 and earlier are not read.
+- Excel 5.0/95 (BIFF5/7) workbooks are read into the same model, with `biffVersion` 5. They have to be [upgraded](#excel-5-0-95-workbooks) before an edit. Text is decoded with the workbook's code page. The same holds for [Excel 2, 3 and 4](#workbooks-of-excel-2-3-and-4).
 - Password-protected workbooks need their password: see [Password-protected files](../password-protection.md).
-- Row heights are not measured here. Excel fits rows without a height of their own when it opens the file.
-- Sheet protection is not enforced. It restricts the user interface, not the file.
-- Workbooks with record types outside MS-XLS refuse edits that move records, because such a record could hold a stream position.
-- VBA is preserved but not part of the workbook model. Pivot tables on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
+- Sheet protection is not enforced unless `enforceProtection` is set. It guards against mistakes, not against readers of the file.
+- Workbooks with record types outside MS-XLS refuse edits that move records when such a record could hold a stream position.
+- Pivot tables on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
 
 ## Compatibility APIs
 

@@ -157,6 +157,16 @@ export class XlsStyleEditor {
 		return data?.length === 20 && (viewOf(data).getUint16(4, true) & 4) === 0;
 	}
 
+	/** The font of a cell format, as BIFF counts fonts. */
+	baseFont(xf: number): number {
+		return viewOf((this.#all(RT.XF)[xf] ?? refuse('cell-format-not-found')).data).getUint16(0, true);
+	}
+
+	/** Size of a font in points. */
+	fontSize(font: number): number {
+		return viewOf((this.#all(RT.FONT)[font > 4 ? font - 1 : font] ?? refuse('malformed-records')).data).getUint16(0, true) / 20;
+	}
+
 	/** The index new cells use when neither the row nor the column has a format. */
 	defaultFormat(): number {
 		if (this.isCellFormat(15)) return 15;

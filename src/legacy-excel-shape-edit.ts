@@ -14,7 +14,7 @@ import {
 	type ArtNode,
 	type DrawingShape,
 } from './legacy-excel-drawing.js';
-import { DrawingEdit, freeName, objectRecord, parseImage, setLabels, type XlsObjectInput } from './legacy-excel-object-edit.js';
+import { DrawingEdit, freeName, objectRecord, officeImage, parseImage, setLabels, type XlsObjectInput } from './legacy-excel-object-edit.js';
 import { objectFormula, ObjectParts, objectTokens, setMacro } from './legacy-excel-object-parts.js';
 import {
 	around,
@@ -217,7 +217,7 @@ export function setFill(edit: DrawingEdit, node: ArtNode, input: XlsShapeFillInp
 		});
 	const image = pattern === undefined ? picture?.data : (patternImage(pattern) ?? refuse('invalid-shape-format'));
 	if (image) {
-		props.set(PROP.fillPicture, edit.group.addPicture(parseImage(image)));
+		props.set(PROP.fillPicture, edit.group.addPicture(parseImage(officeImage(image))));
 		props.set(PROP.fillType, pattern !== undefined ? 1 : picture!.tile === true ? 2 : 3);
 	}
 	if (solid) props.set(PROP.fillType, 0);

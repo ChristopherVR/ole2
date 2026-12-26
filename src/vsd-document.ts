@@ -1,4 +1,6 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
+import type { VbaDocument } from './vba-document.js';
+import { vsdVba } from './vba-store-vsd.js';
 import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
 import { addVsdContainer, editVsdMember, isVsdContainer, readVsdContainers, readVsdMembers, type VsdNewContainer } from './vsd-containers.js';
@@ -375,6 +377,9 @@ export class VsdDocument extends Ole2DocumentBase {
  /** Connectors that edits of this document gave a path which Visio may draw otherwise once their shapes move. */
  get simpleRoutes(): readonly VsdSimpleRoute[] {return Object.freeze([...this.#simpleRoutes.values()].filter(({pageId,connectorId})=>this.#drawing.pages.some(page=>page.id===pageId&&page.shapes.some(shape=>shape.id===connectorId))));}
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
+ #vba: VbaDocument | undefined;
+ /** The macro project of the drawing. Its macros are text here and never run. */
+ get vba(): VbaDocument {return this.#vba??=vsdVba({drawing:()=>this.#drawing,edit:change=>this.#run(change,'edit-failed')});}
  /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. */
  compact(): void {this.#run(compactVsdDrawing,'edit-failed');}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}

@@ -1,7 +1,8 @@
 # Password-protected files
 
 DOC, XLS and PPT files that need a password to open can be read, edited and
-saved with the password you supply. Nothing here guesses or recovers one.
+saved with the password you supply. Encrypted DOCX, XLSX and PPTX files can be
+opened and saved as zip packages. Nothing here guesses or recovers a password.
 
 ```ts
 import { Ole2PasswordError, parseXls } from '@christophervr/ole2';
@@ -47,6 +48,26 @@ an unprotected file for any reader in this package,
 `encryptOfficeDocument(bytes, password, options)` protects one, and
 `readOfficeEncryption(bytes)` reports the scheme without a password.
 
+## Encrypted DOCX, XLSX and PPTX files
+
+Office stores an encrypted Office Open XML file as a compound file with the
+encrypted zip package inside. The same three functions open and write it:
+
+```ts
+import { decryptOfficeDocument, encryptOfficeDocument, readOfficeEncryption } from '@christophervr/ole2';
+
+const encryption = readOfficeEncryption(bytes); // format 'ooxml', scheme 'agile' or 'standard'
+const zip = decryptOfficeDocument(bytes, password); // the DOCX, XLSX or PPTX itself
+// Change the package with a library for that format, then:
+const saved = encryptOfficeDocument(zip, password, encryption);
+```
+
+This package does not read the zip file. Without options,
+`encryptOfficeDocument` writes what Office 16 does: agile encryption with
+AES-256, SHA-512 and 100,000 hash rounds, which take about a third of a second.
+`keyBits`, `hash` and `spinCount` change that. A package that was changed after
+it was saved throws `Ole2PasswordError` with the code `damaged-package`.
+
 ## Schemes
 
 | Scheme | Written by | DOC | XLS | PPT |
@@ -57,6 +78,16 @@ an unprotected file for any reader in this package,
 
 These schemes are all weak by current standards. They keep a file readable by
 old Office versions; they do not protect sensitive content.
+
+| Scheme of a package | Written by | Settings |
+| --- | --- | --- |
+| `agile` | Office 2010 and later | AES with 128, 192 or 256 bits; SHA-1, SHA-256, SHA-384 or SHA-512 |
+| `standard` | Office 2007 | AES with 128, 192 or 256 bits; SHA-1 |
+
+Excel 16 changes an old scheme to RC4 CryptoAPI whenever it saves. This package
+keeps the scheme, with one exception: `serialize()` changes an XOR-obfuscated
+workbook with drawings or comments to `rc4-cryptoapi`, because Excel 16 cannot
+open it otherwise.
 
 Excel opens workbooks that are only write-protected with a fixed, published
 password. Such files open here without a password too, and keep that protection.
@@ -69,6 +100,7 @@ The formats leave some parts unencrypted, and Office does the same:
   (`encryptProperties` in `encryptOfficeDocument`), which is kept when saving.
 - VBA projects, toolbars, signatures and custom XML.
 - In XLS files, record types and sizes.
+- Embedded objects of a DOC or XLS file under `rc4` and `xor`.
 
 Embedded objects and controls of a workbook are written only in encrypted form
 under `rc4-cryptoapi`. Excel also leaves a readable copy of embedded objects.
@@ -80,14 +112,12 @@ under `rc4-cryptoapi`. Excel also leaves a readable copy of embedded objects.
 - A protected PPT holds one save by definition, so saving drops the history of
   earlier edits.
 - Word keeps the embedded objects of an encrypted document in its Data stream.
-  `document.objects` lists them and they can be edited. Protecting a
-  document that has an `ObjectPool` with an RC4 scheme is refused, because the
-  objects would stay readable.
+  `document.objects` lists them and they can be edited. That is only so with
+  `rc4-cryptoapi`; choose it when the objects matter.
 - XOR obfuscation of an Excel 97-2003 workbook with drawings or comments is
-  refused: the file validation of Excel 16 rejects such files, however the drawing
-  records are encoded, and Excel 16 cannot write one itself. Choose another scheme. This includes a
-  protected Excel 95 workbook with notes after `upgradeToBiff8()`, because its
-  notes become comments; save it with `{ scheme: 'rc4-cryptoapi' }`.
+  refused when you ask for it: the file validation of Excel 16 rejects such
+  files, however the drawing records are encoded, and Excel 16 cannot write one itself.
 - XOR passwords have at most 15 characters, and are matched by their low bytes
   or Windows-1252 bytes. Other system code pages are not tried.
-- Encrypted Office Open XML packages (DOCX, XLSX, PPTX) are not opened.
+- Office Open XML packages that are protected with a certificate or with rights
+  management (IRM) instead of a password are refused, as is extensible encryption.

@@ -25,6 +25,7 @@ import { objectStorageName } from './legacy-excel-storages.js';
 import { ByteWriter, rec, refuse, viewOf, XlsRefusal, type XlsRec, type XlsSubstream } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { encodePicture } from './ppt/edit/pictures.js';
+import { convertPictureForOffice } from './utils/picture-convert.js';
 import { childOf, walk } from './ppt/edit/record-node.js';
 import { getProps, PROP, setComplexProp, setProps } from './ppt/edit/shape-props.js';
 import { OA } from './ppt/record-types.js';
@@ -42,7 +43,14 @@ const DESCRIPTION = 897;
 const EMU_PER_POINT = 12700;
 const PICTURES = [PROP.pictureIndex, PROP.fillPicture, PROP.linePicture];
 
-/** An image file in one of the supported formats. */
+/** The image as Office stores it: GIF and TIFF files become PNG or JPEG, others stay as they are. */
+export function officeImage(data: Uint8Array): Uint8Array {
+	if (!(data instanceof Uint8Array)) refuse('invalid-picture');
+	const file = new Uint8Array(data);
+	return convertPictureForOffice(file)?.bytes ?? file;
+}
+
+/** An image file in one of the formats of a drawing. */
 export function parseImage(data: Uint8Array): WPictureData {
 	if (!(data instanceof Uint8Array)) refuse('invalid-picture');
 	try {
@@ -153,12 +161,12 @@ export class DrawingEdit {
 		target: ShapeTarget,
 	) {
 		this.tab = typeof target === 'number' ? target : target.tab;
-		this.#chart = typeof target === 'number' ? undefined : openChart(editor.stream, target.tab, target.chart);
+		this.#chart = typeof target === 'number' ? undefined : openChart(editor.stream, target.tab, target.chart, editor.dpi);
 		this.drawing = new XlsDrawing(this.#chart?.records ?? editor.sheet(this.tab).records);
 		this.group = new XlsDrawingGroup(editor.stream.globals);
 	}
 	get grid(): ShapeGrid {
-		return (this.#grid ??= this.#chart?.grid ?? sheetGrid(this.editor.stream.globals, this.editor.sheet(this.tab).records));
+		return (this.#grid ??= this.#chart?.grid ?? sheetGrid(this.editor.stream.globals, this.editor.sheet(this.tab).records, this.editor.dpi));
 	}
 	find(id: number, check: (shape: DrawingShape) => boolean = isShape): DrawingShape {
 		const shape = this.drawing.find(id);

@@ -1,7 +1,8 @@
 /** Preservation-safe resizing of streams in v3 and v4 MS-CFB containers. */
-import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
+import { hasEditableAllocation, readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
 import { appendCompoundAllocations, followCompoundAllocation as follow, writeCompoundStreamSize } from './ole2-stream-resize-allocation.js';
 import { resizeMiniCompoundStream } from './ole2-stream-resize-mini.js';
+import { listCompoundFile, repairCompoundFile, type CompoundFileRepairReport, type CompoundFileRepairResult } from './ole2-tree-write.js';
 
 const END = 0xfffffffe, FREE = 0xffffffff, FAT = 0xfffffffd, DIFAT = 0xfffffffc;
 
@@ -16,8 +17,17 @@ export type CompoundFileStreamResizeFailure =
 	| 'allocation-limit';
 
 export type CompoundFileStreamResizeResult =
-	| { ok: true; bytes: Uint8Array }
+	/** `repaired` is set when the container was rebuilt before the edit. */
+	| { ok: true; bytes: Uint8Array; repaired?: CompoundFileRepairReport }
 	| { ok: false; bytes: Uint8Array; reason: CompoundFileStreamResizeFailure };
+
+export interface CompoundFileStreamResizeOptions {
+	/** Rebuild an irregular container before the edit instead of refusing it. This keeps every
+	 * storage and stream with its metadata, but not the physical layout. `dropUnreadable` also leaves
+	 * out streams that cannot be read; without it such a container is still refused. A regular
+	 * container is edited in place as always. */
+	readonly repair?: boolean | { readonly dropUnreadable?: boolean };
+}
 
 type Slot = { id: number; name: string; type: number; left: number; right: number; child: number; start: number; size: number; offset: number };
 
@@ -85,6 +95,8 @@ function validateHierarchy(slots: Map<number, Slot>): void {
  * Encrypted or overlapping allocations fail safely. Failure returns the exact
  * original input reference and a reason. No input buffer is mutated.
  *
+ * `repair` rebuilds an irregular container first; the edit itself is the same.
+ *
  * This edits the CFB container only. A format-specific caller must also repair
  * offsets and lengths inside its DOC/XLS/PPT stream payload.
  * Reference: [MS-CFB] sections 2.2, 2.3 and 2.6.
@@ -93,7 +105,40 @@ export function resizeCompoundFileStream(
 	input: Uint8Array,
 	path: readonly string[],
 	replacement: Uint8Array,
+	options: CompoundFileStreamResizeOptions = {},
 ): CompoundFileStreamResizeResult {
+	const result = resize(input, path, replacement);
+	if (result.ok || !options.repair || result.reason === 'allocation-limit') return result;
+	try {
+		const { bytes, warnings, dropped } = repairCompoundFile(input, { keepVersion: true, dropUnreadable: dropsUnreadable(options.repair) });
+		const repaired = resize(bytes, path, replacement);
+		return repaired.ok ? { ...repaired, repaired: { warnings, dropped } } : result;
+	} catch {
+		return result;
+	}
+}
+
+const dropsUnreadable = (repair: CompoundFileStreamResizeOptions['repair']) => typeof repair === 'object' && repair.dropUnreadable === true;
+
+/** Rebuild a container that in-place or structural edits would refuse. Undefined for a regular one.
+ * Throws when it cannot be read, or holds unreadable streams and `dropUnreadable` is not set. */
+export function repairIrregularCompoundFile(input: Uint8Array, repair: NonNullable<CompoundFileStreamResizeOptions['repair']>): CompoundFileRepairResult | undefined {
+	return isRegular(input) ? undefined : repairCompoundFile(input, { keepVersion: true, dropUnreadable: dropsUnreadable(repair) });
+}
+
+function isRegular(input: Uint8Array): boolean {
+	try {
+		const { nodes, warnings } = listCompoundFile(input, { strict: true });
+		if (warnings.some(({ code }) => code !== 'size-high-bits')) return false;
+		const probe = nodes.find((node) => node.data?.length) ?? nodes.find((node) => node.data);
+		return !probe || resize(input, probe.path, probe.data!, true).ok;
+	} catch {
+		return false;
+	}
+}
+
+/** `allowEncrypted` is for checking the container only: its result must not be used. */
+function resize(input: Uint8Array, path: readonly string[], replacement: Uint8Array, allowEncrypted = false): CompoundFileStreamResizeResult {
 	const fail = (reason: CompoundFileStreamResizeFailure): CompoundFileStreamResizeResult => ({ ok: false, bytes: input, reason });
 	try {
 		if (input.length < 512 || !path.length || path.some((part) => !part)) return fail('invalid-or-missing-stream');
@@ -107,8 +152,8 @@ export function resizeCompoundFileStream(
 		const original = readCompoundFileStream(input, path);
 		if (!original) return fail('invalid-or-missing-stream');
 		const name = path[path.length - 1]!.toLocaleLowerCase();
-		if (name === 'worddocument' && original.length >= 12 && ((original[10]! | (original[11]! << 8)) & 0x8100)) return fail('unsafe-edit');
-		if (name === 'book' || name === 'workbook') {
+		if (!allowEncrypted && name === 'worddocument' && original.length >= 12 && ((original[10]! | (original[11]! << 8)) & 0x8100)) return fail('unsafe-edit');
+		if (!allowEncrypted && (name === 'book' || name === 'workbook')) {
 			for (let offset = 0; offset + 4 <= original.length;) {
 				const record = original[offset]! | (original[offset + 1]! << 8);
 				const length = original[offset + 2]! | (original[offset + 3]! << 8);
@@ -118,8 +163,7 @@ export function resizeCompoundFileStream(
 			}
 		}
 		// Reuse the existing global allocation-alias and encryption safety gate.
-		const validated = replaceCompoundFileStream(input, path, original);
-		if (validated === input) return fail('unsafe-edit');
+		if (allowEncrypted ? !hasEditableAllocation(input, path, original) : replaceCompoundFileStream(input, path, original) === input) return fail('unsafe-edit');
 		const sameLength = replacement.length === original.length;
 
 		const sectorCount = input.length / SECTOR - 1, fatCount = read(0x2c);
@@ -159,6 +203,7 @@ export function resizeCompoundFileStream(
 		if ([...slots.values()].filter((slot) => slot.type === 5).length !== 1) return fail('unsafe-edit');
 		const target = findSlot(slots, path);
 		validateHierarchy(slots);
+		if (allowEncrypted) return { ok: true, bytes: input };
 		if (sameLength) {
 			const bytes = replaceCompoundFileStream(input, path, replacement);
 			return bytes === input ? fail('unsafe-edit') : { ok: true, bytes };

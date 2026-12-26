@@ -7,7 +7,8 @@
  * @module legacy-excel-reference-tables
  */
 import { compileFormula, type FormulaScope } from './legacy-excel-formula-compile.js';
-import { parseFormula, type SheetSpan } from './legacy-excel-formula-parse.js';
+import { parseFormula, type FormulaNode, type SheetSpan } from './legacy-excel-formula-parse.js';
+import { listsOf, resolveListReference, type ListOnSheet } from './legacy-excel-structured-refs.js';
 import { externalName, externalSheet } from './legacy-excel-external-books.js';
 import { isPivotSource } from './legacy-excel-pivot-names.js';
 import { visitFormulas } from './legacy-excel-ptg-rewrite.js';
@@ -216,6 +217,21 @@ export class XlsReferenceTables implements FormulaScope {
 	/** Sheet whose formulas are being compiled: its own names win over workbook names. */
 	scopeSheet: number | undefined;
 
+	#lists: ListOnSheet[] | undefined;
+	/** Every list of the workbook. */
+	lists(): readonly ListOnSheet[] {
+		return (this.#lists ??= listsOf(this.stream));
+	}
+	/** Read the lists again after a change. */
+	listsChanged(): void {
+		this.#lists = undefined;
+	}
+
+	list(node: FormulaNode & { type: 'list' }, row: number | undefined, col: number | undefined): FormulaNode & { type: 'ref' | 'refError' } {
+		const at = row === undefined || col === undefined || this.scopeSheet === undefined ? undefined : { tab: this.scopeSheet, row, col };
+		return resolveListReference(node, this.lists(), at, this.sheetNames());
+	}
+
 	#externalName(path: string, name: string, sheet?: string): { index: number; ixti: number } | undefined {
 		const found = externalName(this.#globals, path, name, sheet);
 		return found && { index: found.index, ixti: this.#xti(found.book, WORKBOOK_LEVEL, WORKBOOK_LEVEL) };
@@ -410,7 +426,7 @@ function nameRecord(
 }
 
 /** Excel's rules for a defined name: no spaces, not a cell reference or `R`/`C`. */
-function checkName(name: string): void {
+export function checkName(name: string): void {
 	const valid =
 		typeof name === 'string' &&
 		name.length <= 255 &&

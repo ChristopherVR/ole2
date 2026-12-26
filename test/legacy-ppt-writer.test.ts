@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseOle2 } from '../src/ole2-parser-read.js';
 import { buildPptFile } from '../src/legacy-ppt-writer.js';
@@ -28,6 +29,20 @@ describe('legacy binary PowerPoint writer package API', () => {
 		);
 		expect(cfb.getStream('Current User')?.length).toBeGreaterThan(0);
 		expect(cfb.getStream('PowerPoint Document')?.length).toBeGreaterThan(0);
+	});
+
+	it('stores GIF and TIFF pictures as PNG, and refuses damaged ones', async () => {
+		const samples = JSON.parse(readFileSync(new URL('./fixtures/pictures/pictures.json', import.meta.url), 'utf8')) as Record<string, { width: number; file: string }>;
+		const picture = (name: string, extension: 'gif' | 'tif') => ({ extension, bytes: new Uint8Array(Buffer.from(samples[name]!.file, 'base64')) });
+		const deck: WDeck = {
+			...emptyDeck,
+			pictures: [picture('gif-animated', 'gif'), picture('tiff-group4-strips', 'tif')],
+			slides: [{ shapes: [0, 1].map((pictureIndex) => ({ kind: 'picture', pictureIndex, anchor: { x: 0, y: pictureIndex * 2e6, w: 3e6, h: 2e6 } })) }],
+		};
+		const saved = parsePpt(await buildPptFile(deck));
+		expect(saved.pictures.map(({ image }) => [image?.format, image?.widthPx])).toEqual([['png', 43], ['png', 900]]);
+		deck.pictures[0]!.bytes = deck.pictures[0]!.bytes.slice(0, 200);
+		await expect(buildPptFile(deck)).rejects.toThrow('unsupported-picture');
 	});
 
 	it('links every slide to its master and its notes page', async () => {

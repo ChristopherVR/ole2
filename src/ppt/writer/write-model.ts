@@ -171,9 +171,9 @@ export type WAnyShape = WShape | WPicture | WGroup | WMedia;
 
 /** A picture stored in the deck's Pictures stream / BStore. */
 export interface WPictureData {
-	/** BLIP kind (see `picture-encode.ts` for which source formats map to which). */
-	extension: 'png' | 'jpg' | 'emf' | 'wmf' | 'dib';
-	/** Raw BLIP file data (a WMF without its placeable header, a BMP without its file header). */
+	/** BLIP kind, or `gif` and `tif`, which the writer stores as PNG the way PowerPoint does. */
+	extension: 'png' | 'jpg' | 'emf' | 'wmf' | 'dib' | 'gif' | 'tif';
+	/** File data (a WMF without its placeable header, a BMP without its file header). */
 	bytes: Uint8Array;
 	/** `OfficeArtMetafileHeader` geometry, present for `emf`/`wmf` only. */
 	metafile?: WMetafileGeometry;

@@ -39,6 +39,8 @@ export interface XlsOleObject {
 	formula?: string;
 	/** File a linked object shows. */
 	path?: string;
+	/** Part of that file, such as `Sheet1!R1C1:R2C2` or a bookmark; missing for a whole file. */
+	part?: string;
 	/** Whether Excel updates a linked object by itself. */
 	autoUpdate?: boolean;
 	/** Cell an ActiveX control is linked to. */
@@ -107,7 +109,7 @@ export function describeOleObject(shape: DrawingShape, index: ShapeIndex, contex
 		...(progId ? { progId } : {}),
 		icon: (flags & OLE_FLAGS.icon) !== 0,
 		...(data && 'number' in data ? { storage: objectStorageName(data.number) } : {}),
-		...(link ? { path: link.path, autoUpdate: link.autoUpdate } : {}),
+		...(link ? { path: link.path, ...(link.part === undefined ? {} : { part: link.part }), autoUpdate: link.autoUpdate } : {}),
 		...Object.fromEntries(Object.entries(texts).filter(([, value]) => value !== undefined)),
 	};
 }

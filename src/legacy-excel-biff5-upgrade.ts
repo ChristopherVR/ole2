@@ -16,6 +16,7 @@ import { setComment } from './legacy-excel-comment-edit.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
 import { workbookStream } from './legacy-excel-edit-container.js';
 import { unrelatedChange } from './legacy-excel-edit-verify.js';
+import { usedStorages } from './legacy-excel-ole-read.js';
 import { parseFormula } from './legacy-excel-formula-parse.js';
 import { readPivotView, writePivotView } from './legacy-excel-pivot-view.js';
 import { emptyWorksheet } from './legacy-excel-sheet-edit.js';
@@ -58,20 +59,13 @@ const GLOBALS = [
 const SHEET_START = [
 	0x000d, 0x000c, 0x000f, 0x0011, 0x0010, 0x005f, 0x002a, 0x002b, 0x0082, 0x0080, 0x0225, 0x0081,
 	0x001b, 0x001a, 0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x004d, 0x00a1, 0x0012,
-	0x00dd, 0x0063, 0x0013, 0x0055, 0x007d, 0x00ae, 0x00af, 0x009b, 0x009d, 0x009e, 0x0200,
+	0x00dd, 0x0063, 0x0013, 0x0055, 0x007d, 0x00ae, 0x00af, 0x0090, 0x009b, 0x009d, 0x009e, 0x0200,
 ];
 const CELLS = new Set([
 	0x0208, 0x0201, 0x0203, 0x0204, 0x0205, 0x0006, 0x0207, 0x0221, 0x04bc, 0x0236, 0x027e, 0x00bd,
 	0x00be, 0x00d6,
 ]);
 const SHEET_END = [0x023e, 0x00a0, 0x0041, 0x001d, 0x0099];
-
-/** Records whose loss is worth telling, by the name of what they hold. */
-const LOST: Readonly<Record<number, string>> = {
-	0x0050: 'consolidation settings',
-	0x0090: 'sort settings',
-	0x00dc: 'query settings',
-};
 
 export interface UpgradedWorkbook {
 	bytes: Uint8Array;
@@ -142,7 +136,8 @@ class Conversion {
 	readonly #attached = new Map<number, XlsRecord[]>();
 	/** New positions of the pivot caches that could be converted. */
 	readonly #cacheIndex = new Map<number, number>();
-	#sources: XlsRec[] = [];
+	/** Pivot caches with data of an external query. */
+	readonly #queries = new Set<number>();
 	readonly #decode = (bytes: Uint8Array): string => this.#decoder.decode(bytes);
 	/** Formula cells that became plain values, as `tab,row,col`. */
 	readonly values = new Set<string>();
@@ -161,8 +156,8 @@ class Conversion {
 		if (raw.some((record) => record.opcode === 0x002f)) refuse('encrypted');
 		this.#decoder = biff5Decoder(raw);
 		const records = upgradeBiff5Records(raw, {
-			object: (offset, data, text, formula) => {
-				const object = attempt(() => readBiff5Object(data, text, formula));
+			object: (offset, data, text, formula, more) => {
+				const object = attempt(() => readBiff5Object(data, text, formula, more));
 				this.#objects.set(offset, object);
 			},
 			unconverted: (offset) => this.#broken.add(offset),
@@ -183,10 +178,6 @@ class Conversion {
 		this.#sst = new XlsSstEditor(this.#model);
 	}
 
-	#report(records: readonly XlsRecord[]): void {
-		for (const { opcode } of records) if (LOST[opcode]) this.lost.add(LOST[opcode]);
-	}
-
 	#pick(records: readonly XlsRecord[], order: readonly number[]): XlsRec[] {
 		return order.flatMap((op) =>
 			records
@@ -202,7 +193,6 @@ class Conversion {
 
 	#globals(): XlsRec[] {
 		const records = this.#groups[0]!;
-		this.#report(records);
 		const links = records.filter(({ opcode }) => [0x01ae, 0x0023, 0x0059, 0x005a, 0x0017].includes(opcode));
 		const names = records.filter(({ opcode }) => opcode === NAME);
 		return [
@@ -285,7 +275,7 @@ class Conversion {
 		const starts = records.flatMap(({ opcode }, at) => (opcode === 0x00d5 ? [at] : []));
 		starts.forEach((start, index) => {
 			let end = start + 1;
-			while ([0x00e3, 0x0051, 0x0052, 0x0053, 0x01b5].includes(records[end]?.opcode ?? 0)) end++;
+			while ([0x00e3, 0x0051, 0x0052, 0x0053, 0x00cd, 0x00dc, 0x01b5].includes(records[end]?.opcode ?? 0)) end++;
 			const own = records.slice(start, end).map(({ opcode, data }) => rec(opcode, data));
 			attempt(() => {
 				const source = convertPivotSource(own, this.#decode);
@@ -293,11 +283,20 @@ class Conversion {
 				const name = id.toString(16).toUpperCase().padStart(4, '0');
 				const stream = this.pivots(name) ?? refuse('pivot-cache-not-supported');
 				this.caches.set(name, convertPivotCache(stream, id, this.#decode, 0));
+				if (source.some(({ op }) => op === 0x00dc)) this.#queries.add(index);
 				this.#cacheIndex.set(index, this.#cacheIndex.size);
 				out.push(...source);
 			});
 		});
 		return out;
+	}
+
+	/** The settings of a consolidation with its sources, in their order. */
+	#consolidation(records: readonly XlsRecord[]): XlsRec[] {
+		const own = records.filter(({ opcode }) => CONSOLIDATION.has(opcode));
+		const out = attempt(() => own.map(({ opcode, data }) => rec(opcode, convertSettings(opcode, data, this.#decoder)!)));
+		if (!out) this.lost.add('consolidation settings');
+		return out ?? [];
 	}
 
 	#attach(records: readonly XlsRecord[], tab: number): void {
@@ -330,7 +329,9 @@ class Conversion {
 			let end = at + 1;
 			while (PIVOT_VIEW.has(records[end]?.opcode ?? 0)) end++;
 			const view = attempt(() => {
-				const next = convertPivotView(records.slice(at, end).map(({ opcode, data }) => rec(opcode, data)), this.#decode);
+				const own = records.slice(at, end).map(({ opcode, data }) => rec(opcode, data));
+				const external = own[0]!.data.length >= 16 && this.#queries.has(viewOf(own[0]!.data).getUint16(14, true));
+				const next = convertPivotView(own, this.#decode, external);
 				const head = viewOf(next[0]!.data);
 				head.setUint16(14, this.#cacheIndex.get(head.getUint16(14, true)) ?? refuse('pivot-cache-not-supported'), true);
 				return next;
@@ -343,7 +344,6 @@ class Conversion {
 	}
 
 	#sheet(records: readonly XlsRecord[], tab: number, kind = 0x10): XlsSubstream {
-		this.#report(records.filter((record) => record.offset >= 0));
 		this.#attach(records, tab);
 		return {
 			kind,
@@ -351,6 +351,7 @@ class Conversion {
 				bof(kind),
 				...this.#pick(records, SHEET_START),
 				...this.#cells(records, tab),
+				...this.#consolidation(records),
 				...this.#pick(records, SHEET_END),
 				rec(EOF, []),
 			],
@@ -397,16 +398,31 @@ class Conversion {
 	}
 }
 
+/** Names of the storages that embedded files and links to files have. */
+const OBJECT_STORAGE = /^(MBD|LNK)[0-9A-F]{8}$/i;
+
+/** Storages that the objects of the new workbook use, in upper case. */
+function objectStorages({ stream }: XlsWorkbookEditor): Set<string> {
+	const name = (kind: string, number: number): string => kind + number.toString(16).toUpperCase().padStart(8, '0');
+	const links = stream.globals
+		.filter(({ op, data }) => op === 0x0023 && data.length >= 6 && viewOf(data).getUint16(0, true) & 0x10)
+		.map(({ data }) => name('LNK', viewOf(data).getUint32(2, true)));
+	return new Set([...[...usedStorages(stream.substreams)].map((number) => name('MBD', number)), ...links]);
+}
+
 const OBJ = 0x005d;
 const IMDATA = 0x007f;
 const COORDLIST = 0x00a9;
 const CHART = 5;
 const DROP_DOWN = 20;
 const PIVOT_VIEW = new Set([0x00b1, 0x00b2, 0x00b4, 0x00b5, 0x00b6, 0x00c5]);
+/** `DCON` and its sources: ranges, names and built-in names. */
+const CONSOLIDATION = new Set([0x0050, 0x0051, 0x0052, 0x01b5]);
 /** Settings that can be damaged, by the name of what they hold. */
 const SETTINGS: Readonly<Record<number, string>> = {
 	0x004d: 'printer settings',
 	0x009e: 'filters',
+	0x0090: 'sort settings',
 	0x00ae: 'scenarios',
 	0x00af: 'scenarios',
 };
@@ -433,21 +449,25 @@ export function upgradeBiff5Workbook(input: Uint8Array, model: XlsWorkbook): Upg
 	const other = (node: (typeof nodes)[number]): boolean =>
 		node.path.length === 1 &&
 		!kept.includes(node) &&
+		// Excel leaves the stream for ActiveX controls behind when it has none.
+		!(/^Ctls$/i.test(node.path[0]!) && !node.data?.length) &&
 		node.path[0]!.toLowerCase() !== stream.name.toLowerCase() &&
 		!node.path[0]!.startsWith('\u0001') &&
 		!/^_SX_DB$/i.test(node.path[0]!);
+	const editor = new XlsWorkbookEditor(workbook);
+	addLater(editor, model, conversion);
+	const used = objectStorages(editor);
+	kept.push(...nodes.filter((node) => used.has(node.path[0]!.toUpperCase())));
 	for (const node of nodes.filter(other)) {
 		const name = node.path[0]!;
 		conversion.lost.add(
 			/VBA/i.test(name)
 				? 'macros'
-				: /^MBD/i.test(name)
+				: OBJECT_STORAGE.test(name)
 					? 'embedded objects'
 					: `"${name}" in the compound file`,
 		);
 	}
-	const editor = new XlsWorkbookEditor(workbook);
-	addLater(editor, model, conversion);
 	model.sheets.forEach((sheet, tab) => {
 		if (sheet.kind !== 'worksheet') return;
 		for (const { row, col, text, visible } of sheet.comments)
