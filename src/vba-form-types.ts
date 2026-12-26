@@ -117,6 +117,8 @@ interface Special {
 	readonly matchEntry?: keyof typeof MATCH_ENTRIES;
 	readonly matchRequired?: boolean;
 	readonly multiSelect?: keyof typeof MULTI_SELECT;
+	/** Whether clicks also lead to a third state, neither checked nor cleared. */
+	readonly tripleState?: boolean;
 	/** A combo box that only takes what is in its list. */
 	readonly dropDownList?: boolean;
 	readonly showDropButton?: keyof typeof DROP_WHEN;

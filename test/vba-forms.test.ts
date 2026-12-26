@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseOle2 } from '../src/ole2-document.js';
 import { readFormTree, writeFormTree } from '../src/vba-form-tree.js';
-import { createVbaProject, readVbaForm, readVbaUserForm, VbaError, type VbaFormControl, type VbaNewFormControl } from '../src/vba.js';
+import { createVbaForm, createVbaProject, editVbaForm, readVbaForm, readVbaUserForm, VbaError, type VbaFormControl, type VbaNewFormControl } from '../src/vba.js';
 import type { XlsDocument } from '../src/xls-document.js';
 
 const FILE = new Uint8Array(readFileSync(new URL('./fixtures/vba/model-forms.xls', import.meta.url)));
@@ -177,5 +177,32 @@ describe('new forms', () => {
 
 	it('have no designer in a project without them', () => {
 		expect(readVbaForm(createVbaProject({ host: 'excel' }), 'UserForm1')).toBeUndefined();
+	});
+
+	it('selects the first tab of a new strip, and marks fonts with a style like Office', () => {
+		const project = createVbaProject({ host: 'excel' });
+		createVbaForm(project, { name: 'Look', controls: [
+			{ type: 'tabStrip', name: 'Strip', tabs: [{ caption: 'One' }, { caption: 'Two' }] }, { type: 'tabStrip', name: 'Empty', tabs: [] },
+			{ type: 'label', name: 'Slanted', caption: 'x', font: { italic: true } },
+		] });
+		const { controls } = readVbaForm(project, 'Look')!;
+		expect(controls.map(({ selected }) => selected)).toEqual([0, -1, undefined]);
+		// fAutoColor and fItalic: a form without the first is drawn a little differently by Excel 16.
+		const states = project.preserved.find(({ path }) => path.join('/') === 'Look/o')!.data!;
+		expect(Buffer.from(states).includes(Buffer.from([2, 0, 0, 0x40]))).toBe(true);
+	});
+
+	it('lets a single border and an effect replace each other, like Office', () => {
+		const project = createVbaProject({ host: 'excel' });
+		createVbaForm(project, { name: 'Look', controls: [
+			{ type: 'frame', name: 'Box', borderStyle: 'single' }, { type: 'textBox', name: 'Text', borderStyle: 'single' }, { type: 'image', name: 'Raised', effect: 'raised' },
+			{ type: 'label', name: 'Both', borderStyle: 'single', effect: 'etched' }, { type: 'checkBox', name: 'Third', tripleState: true },
+		] });
+		const look = () => Object.fromEntries(readVbaForm(project, 'Look')!.controls.map(({ name, borderStyle, effect }) => [name, [borderStyle, effect]]));
+		expect(look()).toEqual({ Box: ['single', 'flat'], Text: ['single', 'flat'], Raised: ['none', 'raised'], Both: ['single', 'etched'], Third: [undefined, 'sunken'] });
+		expect(readVbaForm(project, 'Look')!.controls.at(-1)!.tripleState).toBe(true);
+		editVbaForm(project, 'Look', (form) => { form.change('Text', { effect: 'sunken' }); form.change('Box', { fillColor: 'FFFFFF' }); form.change('Third', { tripleState: false }); });
+		expect(look()).toMatchObject({ Box: ['single', 'flat'], Text: ['none', 'sunken'] });
+		expect(readVbaForm(project, 'Look')!.controls.at(-1)!.tripleState).toBe(false);
 	});
 });

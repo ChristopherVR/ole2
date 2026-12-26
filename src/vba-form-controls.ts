@@ -107,6 +107,7 @@ function controlRules(type: PptControlType): Rules {
 		['listWidth', type === 'comboBox', length('listWidth')],
 		['matchRequired', type === 'comboBox', flag(12)],
 		['multiSelect', type === 'listBox', named('multiSelect', MULTI_SELECT, 0)],
+		['tripleState', type === 'checkBox' || type === 'optionButton' || type === 'toggleButton', bit('multiSelect', 1, 0)],
 		['showDropButton', type === 'comboBox', named('dropButtonWhen', DROP_WHEN, 0)],
 		['dropButton', type === 'comboBox', named('dropButtonStyle', DROP_STYLES, 1)],
 		['smallChange', true, whole('smallChange', 1)],
@@ -126,6 +127,11 @@ const readRules = (rules: Rules, values: Numbers): Record<string, unknown> => Ob
 /** Store the values that `rules` know; returns the names of the others. */
 function changeRules(rules: Rules, values: Numbers, change: Readonly<Record<string, unknown>>): string[] {
 	const rest: string[] = [];
+	// As in Office, a single border and an effect replace each other.
+	if (rules['borderStyle'] && rules['effect']) {
+		if (change['borderStyle'] === 'single' && change['effect'] === undefined) change = { ...change, effect: 'flat' };
+		else if (change['effect'] !== undefined && change['effect'] !== 'flat' && change['borderStyle'] === undefined) change = { ...change, borderStyle: 'none' };
+	}
 	for (const [name, value] of Object.entries(change)) {
 		if (value === undefined) continue;
 		if (!Object.hasOwn(rules, name)) {

@@ -90,7 +90,9 @@ export function setTabs(state: TabState, tabs: readonly Partial<VbaFormTab>[]): 
 	else values.delete('flags');
 	values.set('allocated', Math.max((values.get('allocated') as number | undefined) ?? 0, tabs.length));
 	const selected = ((values.get('selected') as number | undefined) ?? -1) | 0;
-	if (selected >= tabs.length || (selected < 0 && tabs.length)) values.set('selected', (tabs.length - 1) >>> 0);
+	if (selected >= tabs.length) values.set('selected', (tabs.length - 1) >>> 0);
+	// Office shows the first tab of a new strip.
+	else if (selected < 0 && tabs.length) values.set('selected', 0);
 }
 
 /** State of a new tab strip without tabs. */
