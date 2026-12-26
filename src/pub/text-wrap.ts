@@ -58,6 +58,10 @@ const WRAP = { none: 0, square: 1, tight: 2, through: 3 } as const;
 const SIDES = ['both', 'left', 'right', 'largest', 'none'] as const;
 const ROUND_STEPS = 360;
 const CURVE_STEPS = 32;
+/** Keeps the corner of a fold from reaching to infinity. */
+const LONGEST_CORNER = 32;
+/** Groups in groups; owners in a damaged file could form a circle. */
+const MAX_DEPTH = 64;
 type Point = readonly [x: number, y: number];
 type Outline = readonly Point[];
 
@@ -68,14 +72,15 @@ const FORMS: Readonly<Record<number, Outline>> = {
 	4: [[0.5, 0], [1, 0.5], [0.5, 1], [0, 0.5]],
 	6: [[0, 0], [1, 1], [0, 1]],
 	75: [[0, 0], [1, 0], [1, 1], [0, 1]],
+	201: [[0, 0], [1, 0], [1, 1], [0, 1]],
 	202: [[0, 0], [1, 0], [1, 1], [0, 1]],
 };
-const TRIANGLE = 5;
+const [RECTANGLE, TRIANGLE] = [1, 5];
 const TOP = 327;
 /** Outlines of a shape on the page, before it is turned. */
 function outlinesOf({ shape, unit }: ShapeRecord, frame: Rect): readonly Outline[] {
 	const at = ([x, y]: Point): Point => [frame.x + x * frame.width, frame.y + y * frame.height];
-	const type = isGroup(unit) ? 1 : shapeType(shape);
+	const type = isGroup(unit) ? RECTANGLE : shapeType(shape);
 	if (type === TRIANGLE) return [[at([(getProp(shape, TOP) ?? 10800) / 21600, 0]), at([1, 1]), at([0, 1])]];
 	if (FORMS[type]) return [FORMS[type].map(at)];
 	const path = pathOf(shape, frame);
@@ -95,6 +100,29 @@ function outlinesOf({ shape, unit }: ShapeRecord, frame: Rect): readonly Outline
 	}
 	return outlines;
 }
+/** The outer side of a line of twice this width along an outline, with pointed corners. */
+function widened(outline: Outline, by: number): Outline {
+	const points = outline.filter(([x, y], i) => {
+		const [nextX, nextY] = outline[(i + 1) % outline.length]!;
+		return Math.hypot(nextX - x, nextY - y) > 1e-6;
+	});
+	if (!by || points.length < 3) return outline;
+	const area = points.reduce((sum, [x, y], i) => {
+		const [nextX, nextY] = points[(i + 1) % points.length]!;
+		return sum + x * nextY - nextX * y;
+	}, 0);
+	const out = area < 0 ? -by : by;
+	const across = ([x, y]: Point, [nextX, nextY]: Point): Point => {
+		const length = Math.hypot(nextX - x, nextY - y);
+		return [(nextY - y) / length, (x - nextX) / length];
+	};
+	return points.map((point, i): Point => {
+		const [a, b] = across(points[(i + points.length - 1) % points.length]!, point);
+		const [c, d] = across(point, points[(i + 1) % points.length]!);
+		const reach = out / Math.max(1 / LONGEST_CORNER, 1 + a * c + b * d);
+		return [point[0] + (a + c) * reach, point[1] + (b + d) * reach];
+	});
+}
 /** Widest part of the outlines between two heights. */
 function widest(outlines: readonly Outline[], top: number, bottom: number): Span | undefined {
 	let [left, right] = [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
@@ -111,14 +139,31 @@ function widest(outlines: readonly Outline[], top: number, bottom: number): Span
 	const all = outlines.flatMap((outline) => outline.map(([, y]) => y));
 	return right < left || top >= Math.max(...all) || bottom <= Math.min(...all) ? undefined : { left, right };
 }
+const wrapOf = (session: PubSession, { handle }: ShapeRecord): number => (numberOf(session.fields(handle), SHAPE.wrap) ?? WRAP.square) & 255;
+/** Text runs around the shapes of a group one by one. */
+const parts = (session: PubSession, record: ShapeRecord): ShapeRecord[] =>
+	isGroup(record.unit) ? session.shapesOf(record.handle).flatMap((shape) => parts(session, shape)) : [record];
+/** Shapes in front of a frame, in its group and in front of that. */
+function inFrontOf(session: PubSession, handle: number): ShapeRecord[] {
+	const found: ShapeRecord[] = [];
+	for (let at = handle, depth = 0; depth < MAX_DEPTH; depth++) {
+		const owner = objectOwner(session.object(at));
+		if (owner === undefined || !session.contents.objects.has(owner)) break;
+		const all = session.shapesOf(owner);
+		found.push(...all.slice(all.findIndex((shape) => shape.handle === at) + 1).flatMap((shape) => parts(session, shape)));
+		if (objectType(session.object(owner)) === PO.page) break;
+		at = owner;
+	}
+	return found;
+}
 /** Shapes in front of a frame that its text runs around. Heights and widths count from (x, y) on the page, in points. */
-export function obstaclesOf(session: PubSession, handle: number, inner: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): Obstacle[] {
-	const owner = objectOwner(session.object(handle));
-	const all = owner === undefined || objectType(session.object(owner)) !== PO.page ? [] : session.shapesOf(owner);
+export function obstaclesOf(session: PubSession, handle: number, inner: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }, vertical: boolean): Obstacle[] {
+	// Lines of vertical text run down the frame, the first one on its right side.
+	const [across, down] = vertical ? [inner.height, inner.width] : [inner.width, inner.height];
 	const found: Obstacle[] = [];
-	for (const record of all.slice(all.findIndex((shape) => shape.handle === handle) + 1)) {
+	for (const record of inFrontOf(session, handle)) {
 		const fields = session.fields(record.handle);
-		const kind = (numberOf(fields, SHAPE.wrap) ?? WRAP.square) & 255;
+		const kind = wrapOf(session, record);
 		const side = SIDES[(numberOf(fields, SHAPE.wrapSide) ?? 0) & 255] ?? 'both';
 		const frame = frameOf(session, record);
 		if (kind === WRAP.none || !frame) continue;
@@ -126,27 +171,29 @@ export function obstaclesOf(session: PubSession, handle: number, inner: { readon
 		const line = drawn?.visible ? (drawn.widthPoints ?? 0) / 2 : 0;
 		const own = readWrapDistances(session, record);
 		const follows = (kind === WRAP.tight || kind === WRAP.through) && side !== 'none';
+		// In vertical text these sides, too, go with the direction of the lines.
 		const room = follows || own === 'automatic' ? { left: AUTOMATIC, top: follows ? 0 : AUTOMATIC, right: AUTOMATIC, bottom: follows ? 0 : AUTOMATIC } : own;
 		const turn = pageTurn(session, record);
 		const middle = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 };
 		const place = ([x, y]: Point): Point => {
 			const moved = turnedPoint(turn, { x: x - middle.x, y: y - middle.y });
-			return [(middle.x + moved.x) / EMU - inner.x, (middle.y + moved.y) / EMU - inner.y];
+			const [atX, atY] = [(middle.x + moved.x) / EMU - inner.x, (middle.y + moved.y) / EMU - inner.y];
+			return vertical ? [atY, inner.width - atX] : [atX, atY];
 		};
 		const box = [[frame.x, frame.y], [frame.x + frame.width, frame.y], [frame.x + frame.width, frame.y + frame.height], [frame.x, frame.y + frame.height]].map((corner) => place(corner as unknown as Point));
 		const edge = (axis: 0 | 1, pick: (...values: number[]) => number): number => pick(...box.map((corner) => corner[axis]));
 		const [left, right, top, bottom] = [edge(0, Math.min) - room.left - line, edge(0, Math.max) + room.right + line, edge(1, Math.min) - room.top - line, edge(1, Math.max) + room.bottom + line];
-		if (left >= inner.width || right <= 0 || top >= inner.height || bottom <= 0) continue;
+		if (left >= across || right <= 0 || top >= down || bottom <= 0) continue;
 		if (!follows) {
 			found.push({ side, cover: (from, to) => (from < bottom && to > top ? { left, right } : undefined) });
 			continue;
 		}
-		const outlines = outlinesOf(record, frame).map((outline) => outline.map(place));
+		const outlines = outlinesOf(record, frame).map((outline) => widened(outline.map(place), line));
 		found.push({
 			side,
 			cover: (from, to) => {
 				const part = widest(outlines, from, to);
-				return part && { left: part.left - AUTOMATIC - line, right: part.right + AUTOMATIC + line };
+				return part && { left: part.left - AUTOMATIC, right: part.right + AUTOMATIC };
 			},
 		});
 	}

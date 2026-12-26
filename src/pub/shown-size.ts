@@ -41,9 +41,8 @@ function areasOf(session: PubSession, handle: number): TextArea[] {
 	const count = Math.max(1, prop(COLUMN_COUNT, 1));
 	const gap = prop(COLUMN_GAP, 0) / EMU + GAP_LINE;
 	const column = (width - gap * (count - 1)) / count;
-	const obstacles = obstaclesOf(session, handle, { x: frame.x / EMU + left, y: frame.y / EMU + top, width: inner[0], height: inner[1] });
+	const obstacles = obstaclesOf(session, handle, { x: frame.x / EMU + left, y: frame.y / EMU + top, width: inner[0], height: inner[1] }, vertical);
 	if (!obstacles.length) return Array.from({ length: count }, () => plainArea(column, height));
-	if (vertical) refusePub('Vertical text around another shape cannot be measured');
 	if (pageTurn(session, found).angle) refusePub('Text around another shape cannot be measured in a turned frame');
 	return Array.from({ length: count }, (_, i) => areaAround(i * (column + gap), column, height, obstacles));
 }
