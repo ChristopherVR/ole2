@@ -63,6 +63,13 @@ export class XlsStorages {
 		);
 		this.#changed = true;
 	}
+	/** Change a stream of the file itself, if it is there. */
+	changeStream(name: string, change: (data: Uint8Array) => Uint8Array): void {
+		const node = this.#list().find(({ path, data }) => path.length === 1 && fold(path[0]!) === fold(name) && data);
+		if (!node) return;
+		node.data = change(node.data!);
+		this.#changed = true;
+	}
 	/** Number for the storage of a new object. */
 	newObject(): number {
 		return this.newNumber(objectStorageName);

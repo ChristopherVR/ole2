@@ -2,14 +2,17 @@
  * Code page text for VBA projects. [MS-OVBA] stores module source, the
  * PROJECT stream and the MBCS halves of dir records in the project code
  * page (PROJECTCODEPAGE). Decoding uses `TextDecoder` with a Windows-1252
- * fallback when the runtime lacks the encoding; encoding inverts the same
+ * fallback for unknown pages; encoding inverts the same
  * decoder (single-byte pages directly, double-byte pages from a lazily built
- * table), so a decoded string encodes back to the same bytes.
+ * table), so a decoded string encodes back to the same bytes. Single-byte
+ * pages that `TextDecoder` lacks, such as 850 and those of old Macs, come
+ * from tables; Mac pages for East Asian text use their Windows relatives.
  *
  * @module vba-codepage
  */
 
 import { decodeCp1252, encodeCp1252 } from './ole-document-doc-cp1252.js';
+import { CODE_PAGE_TABLES } from './vba-codepage-tables.js';
 import { VbaError } from './vba-limits.js';
 
 const LABELS: Readonly<Record<number, string>> = {
@@ -29,9 +32,14 @@ const LABELS: Readonly<Record<number, string>> = {
 	1257: 'windows-1257',
 	1258: 'windows-1258',
 	10000: 'macintosh',
+	10001: 'shift_jis',
+	10002: 'big5',
+	10003: 'euc-kr',
 	10007: 'x-mac-cyrillic',
+	10008: 'gbk',
 	20127: 'windows-1252',
 	20866: 'koi8-r',
+	20932: 'euc-jp',
 	21866: 'koi8-u',
 	28591: 'windows-1252',
 	28592: 'iso-8859-2',
@@ -41,13 +49,23 @@ const LABELS: Readonly<Record<number, string>> = {
 	54936: 'gb18030',
 	65001: 'utf-8',
 };
-const DOUBLE_BYTE = new Set([932, 936, 949, 950, 54936]);
+const DOUBLE_BYTE = new Set([932, 936, 949, 950, 10001, 10002, 10003, 10008, 20932, 54936]);
 const GB18030 = 54936;
 
-const decoders = new Map<number, TextDecoder | null>();
-function decoderFor(codePage: number): TextDecoder | null {
+interface PageDecoder {
+	decode(bytes: Uint8Array): string;
+}
+
+/** A single-byte page whose upper half is a string of 128 characters. */
+const tableDecoder = (upper: string): PageDecoder => ({
+	decode: bytes => Array.from(bytes, byte => (byte < 0x80 ? String.fromCharCode(byte) : upper[byte - 0x80])).join(''),
+});
+
+const decoders = new Map<number, PageDecoder | null>();
+function decoderFor(codePage: number): PageDecoder | null {
 	if (decoders.has(codePage)) return decoders.get(codePage)!;
-	let decoder: TextDecoder | null = null;
+	const table = CODE_PAGE_TABLES[codePage];
+	let decoder: PageDecoder | null = table ? tableDecoder(table) : null;
 	const label = LABELS[codePage];
 	if (label) {
 		try {
@@ -61,7 +79,7 @@ function decoderFor(codePage: number): TextDecoder | null {
 	return decoder;
 }
 
-/** True when `codePage` decodes through the runtime rather than the Windows-1252 fallback. */
+/** True when `codePage` is known rather than read as Windows-1252. */
 export function isVbaCodePageSupported(codePage: number): boolean {
 	return codePage === 1252 || decoderFor(codePage) !== null;
 }
@@ -87,7 +105,7 @@ function gb18030Supplementary(char: string): number[] | undefined {
 
 const encoders = new Map<number, Map<string, number[]>>();
 /** Character -> bytes for a code page, built by inverting its decoder. */
-function encoderTable(codePage: number, decoder: TextDecoder): Map<string, number[]> {
+function encoderTable(codePage: number, decoder: PageDecoder): Map<string, number[]> {
 	const cached = encoders.get(codePage);
 	if (cached) return cached;
 	const table = new Map<string, number[]>();

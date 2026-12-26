@@ -142,6 +142,13 @@ export function getProps(shape: PptNode, id: number): number[] {
 	}
 	return values;
 }
+/** Every stated property as comparable text, by identifier. */
+export function propertyTexts(shape: PptNode): Map<number, string> {
+	const texts = new Map<number, string>();
+	for (const table of tablesOf(shape))
+		for (const { op, value, complex } of readTable(table)) texts.set(op & 0x3fff, `${texts.get(op & 0x3fff) ?? ''}${op}:${value}:${complex?.join() ?? ''};`);
+	return texts;
+}
 /** Value of a simple property, or undefined when the shape does not set it. */
 export const getProp = (shape: PptNode, id: number): number | undefined => getProps(shape, id)[0];
 export function getComplexProp(shape: PptNode, id: number): Uint8Array | undefined {

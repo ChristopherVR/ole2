@@ -1,8 +1,8 @@
 /** Document properties of a compound file: built-in, custom and raw property sets. */
 import { parseOle2 } from './ole2-parser-read.js';
 import { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
-import { resizeCompoundFileStream } from './ole2-stream-resize.js';
-import { buildCompoundFile, listCompoundFile } from './ole2-tree-write.js';
+import { resizeCompoundFileStream, type CompoundFileStreamResizeOptions } from './ole2-stream-resize.js';
+import { buildCompoundFile, listCompoundFile, repairCompoundFile, type CompoundFileRepairReport } from './ole2-tree-write.js';
 import { createOlePropertySetStream, editOlePropertySets, LINKED_PROPERTY_BIT, readOlePropertySets } from './ole-property-sets.js';
 import {
 	FMTID_DOCUMENT_SUMMARY_INFORMATION,
@@ -10,6 +10,8 @@ import {
 	FMTID_USER_DEFINED_PROPERTIES,
 	type OlePropertyEdit,
 	type OlePropertyEditFailure,
+	type OlePropertyEditOptions,
+	type OlePropertyReadOptions,
 	type OlePropertySetStream,
 	type OlePropertyValue,
 } from './ole-property-types.js';
@@ -78,8 +80,11 @@ export type OleDocumentPropertyEdit =
 
 export type OleDocumentPropertyFailure = OlePropertyEditFailure | 'encrypted-document' | 'unreadable-property-stream' | 'container-edit-refused';
 export type OleDocumentPropertyResult =
-	| { ok: true; bytes: Uint8Array }
+	/** `repaired` is set when the container was rebuilt before the edit. */
+	| { ok: true; bytes: Uint8Array; repaired?: CompoundFileRepairReport }
 	| { ok: false; bytes: Uint8Array; reason: OleDocumentPropertyFailure };
+/** `repair` rebuilds an irregular container first, as in `resizeCompoundFileStream`. */
+export type OleDocumentPropertyEditOptions = OlePropertyEditOptions & CompoundFileStreamResizeOptions;
 
 const EPOCH_MS = 11_644_473_600_000n, TICKS = 10_000n, MAX_TICKS = 0xffffffffffffffffn;
 function dateOf(ticks: bigint): Date | undefined {
@@ -168,9 +173,9 @@ function customProperty(input: OleCustomPropertyInput | OlePropertyValue, curren
 }
 
 /** Raw typed contents of one property-set stream; undefined when absent or malformed. */
-export function readOlePropertySetStream(bytes: Uint8Array, stream: OlePropertyStreamKind): OlePropertySetStream | undefined {
+export function readOlePropertySetStream(bytes: Uint8Array, stream: OlePropertyStreamKind, options?: OlePropertyReadOptions): OlePropertySetStream | undefined {
 	const content = readCompoundFileStream(bytes, [STREAMS[stream].name]);
-	return content && readOlePropertySets(content);
+	return content && readOlePropertySets(content, options);
 }
 
 export interface OleDocumentPropertyValues {
@@ -179,10 +184,10 @@ export interface OleDocumentPropertyValues {
 }
 
 /** Read built-in and custom document properties of any compound file, including PUB. */
-export function readOleDocumentProperties(bytes: Uint8Array): OleDocumentPropertyValues {
+export function readOleDocumentProperties(bytes: Uint8Array, options?: OlePropertyReadOptions): OleDocumentPropertyValues {
 	const builtIn: Record<string, unknown> = {}, custom: OleCustomProperty[] = [];
 	for (const stream of ['summary', 'document-summary'] as const) {
-		const sets = readOlePropertySetStream(bytes, stream)?.propertySets ?? [];
+		const sets = readOlePropertySetStream(bytes, stream, options)?.propertySets ?? [];
 		const main = new Map(sets.find((set) => set.fmtid === STREAMS[stream].fmtid)?.properties.map((item) => [item.id, item.value]));
 		for (const [name, entry] of Object.entries(BUILT_IN)) {
 			const stored = entry.stream === stream ? main.get(entry.id) : undefined;
@@ -226,11 +231,24 @@ function storeStream(bytes: Uint8Array, name: string, content: Uint8Array, exist
  * version-preserving canonical rebuild, which drops sector padding and slack.
  * Refusal returns the original bytes and a reason. Works on any compound file.
  */
-export function editOleDocumentProperties(bytes: Uint8Array, edits: readonly OleDocumentPropertyEdit[]): OleDocumentPropertyResult {
+export function editOleDocumentProperties(bytes: Uint8Array, edits: readonly OleDocumentPropertyEdit[], options: OleDocumentPropertyEditOptions = {}): OleDocumentPropertyResult {
+	const result = editProperties(bytes, edits, options);
+	if (result.ok || !options.repair || (result.reason !== 'container-edit-refused' && result.reason !== 'unreadable-property-stream')) return result;
+	try {
+		const dropUnreadable = typeof options.repair === 'object' && options.repair.dropUnreadable === true;
+		const { bytes: rebuilt, warnings, dropped } = repairCompoundFile(bytes, { keepVersion: true, dropUnreadable });
+		const repaired = editProperties(rebuilt, edits, options);
+		return repaired.ok ? { ...repaired, repaired: { warnings, dropped } } : { ok: false, bytes, reason: repaired.reason };
+	} catch {
+		return result;
+	}
+}
+
+function editProperties(bytes: Uint8Array, edits: readonly OleDocumentPropertyEdit[], options: OlePropertyEditOptions): OleDocumentPropertyResult {
 	const refuse = (reason: OleDocumentPropertyFailure): OleDocumentPropertyResult => ({ ok: false, bytes, reason });
 	const pending: Record<OlePropertyStreamKind, OlePropertyEdit[]> = { summary: [], 'document-summary': [] };
 	const stored = (stream: OlePropertyStreamKind, fmtid: string) =>
-		(edits.length ? readOlePropertySetStream(bytes, stream) : undefined)?.propertySets.find((set) => set.fmtid === fmtid)?.properties ?? [];
+		(edits.length ? readOlePropertySetStream(bytes, stream, { allowDamaged: options.dropDamaged }) : undefined)?.propertySets.find((set) => set.fmtid === fmtid)?.properties ?? [];
 	const user = stored('document-summary', FMTID_USER_DEFINED_PROPERTIES);
 	const main = { summary: stored('summary', FMTID_SUMMARY_INFORMATION), 'document-summary': stored('document-summary', FMTID_DOCUMENT_SUMMARY_INFORMATION) };
 	for (const edit of edits) {
@@ -266,7 +284,7 @@ export function editOleDocumentProperties(bytes: Uint8Array, edits: readonly Ole
 		if (exists && !stored) return refuse('unreadable-property-stream');
 		// Some writers leave an empty stream behind.
 		const content = stored?.length ? stored : createOlePropertySetStream(fmtid);
-		const edited = editOlePropertySets(content, pending[stream]);
+		const edited = editOlePropertySets(content, pending[stream], options);
 		if (!edited.ok) return refuse(edited.reason);
 		if (edited.bytes === content) continue;
 		const result = storeStream(output, name, edited.bytes, exists);
@@ -280,15 +298,17 @@ export function editOleDocumentProperties(bytes: Uint8Array, edits: readonly Ole
  * edit is one transaction and one document revision. */
 export class OleDocumentProperties {
 	readonly #read: () => Uint8Array;
-	readonly #apply: (edits: readonly OleDocumentPropertyEdit[]) => void;
-	constructor(read: () => Uint8Array, apply: (edits: readonly OleDocumentPropertyEdit[]) => void) {
+	readonly #apply: (edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions) => void;
+	constructor(read: () => Uint8Array, apply: (edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions) => void) {
 		this.#read = read; this.#apply = apply; Object.freeze(this);
 	}
 	/** Built-in properties that are present and hold their documented type. */
 	get builtIn(): Partial<OleBuiltInPropertyValues> { return readOleDocumentProperties(this.#read()).builtIn; }
 	get custom(): readonly OleCustomProperty[] { return readOleDocumentProperties(this.#read()).custom; }
 	/** Every stored property of a stream with its exact type. */
-	propertySets(stream: OlePropertyStreamKind): OlePropertySetStream | undefined { return readOlePropertySetStream(this.#read(), stream); }
+	propertySets(stream: OlePropertyStreamKind, options?: OlePropertyReadOptions): OlePropertySetStream | undefined { return readOlePropertySetStream(this.#read(), stream, options); }
+	/** `builtIn` and `custom` together; `allowDamaged` also reads what is left of damaged streams. */
+	read(options?: OlePropertyReadOptions): OleDocumentPropertyValues { return readOleDocumentProperties(this.#read(), options); }
 	/** Create or change a built-in property; `undefined` deletes it. */
 	setBuiltIn<K extends OleEditableBuiltInPropertyName>(name: K, value: OleBuiltInPropertyValues[K] | undefined): void {
 		this.#apply([{ builtIn: name, value } as OleDocumentPropertyEdit]);
@@ -296,7 +316,7 @@ export class OleDocumentProperties {
 	/** Create or change a custom property; `undefined` deletes it. Names compare without case. */
 	setCustom(name: string, value: OleCustomPropertyInput | OlePropertyValue | undefined): void { this.#apply([{ custom: name, value }]); }
 	/** Exact-type access by FMTID and property id or name. */
-	editPropertySets(stream: OlePropertyStreamKind, edits: readonly OlePropertyEdit[]): void { this.#apply(edits.map((edit) => ({ stream, edit }))); }
+	editPropertySets(stream: OlePropertyStreamKind, edits: readonly OlePropertyEdit[], options?: OlePropertyEditOptions): void { this.#apply(edits.map((edit) => ({ stream, edit })), options); }
 	/** Apply several edits as one transaction. */
-	update(edits: readonly OleDocumentPropertyEdit[]): void { this.#apply(edits); }
+	update(edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions): void { this.#apply(edits, options); }
 }

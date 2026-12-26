@@ -1,11 +1,13 @@
 /**
- * Opening and writing password-protected DOC, XLS and PPT files.
+ * Opening and writing password-protected DOC, XLS and PPT files, and encrypted
+ * Office Open XML packages (DOCX, XLSX, PPTX).
  *
  * `decryptOfficeDocument` turns a protected compound file into an ordinary one
  * that every reader and editor in this package accepts; `encryptOfficeDocument`
  * is the reverse. Both need the password from the caller. The document classes
  * use them through `parseDoc/parseXls/parsePpt/parseOle2(bytes, { password })`
- * and `serialize()`.
+ * and `serialize()`. An Office Open XML package is returned and taken as the
+ * bytes of its zip file.
  *
  * The container is rebuilt canonically in both directions, as described in
  * docs/cfb-v4-preservation.md.
@@ -18,7 +20,8 @@ import { decryptDoc, docTableName, encryptDoc, isEncryptedDoc, readDocProtection
 import { packObjectPool, restoreObjectPool } from './encryption/doc-objects.js';
 import { decryptPpt, encryptPpt, readPptProtection, type PptStreams } from './encryption/ppt.js';
 import { readSummaryStream, restoreItem, takeItems, writeSummaryStream } from './encryption/summary-stream.js';
-import { decryptXls, encryptXls, EXCEL_DEFAULT_PASSWORD, readFilePass, XLS_MOVED_ENTRY } from './encryption/xls.js';
+import { isZipPackage, protectOoxmlPackage, readOoxmlProtection, type OoxmlEncryptionHash, type OoxmlEncryptionScheme, type OoxmlParameters, type OoxmlProtection } from './encryption/ooxml.js';
+import { decryptXls, encryptXls, EXCEL_DEFAULT_PASSWORD, hasDrawings, readFilePass, XLS_MOVED_ENTRY } from './encryption/xls.js';
 import { FMTID_DOCUMENT_SUMMARY_INFORMATION } from './ole-property-types.js';
 import { createOlePropertySetStream } from './ole-property-sets.js';
 import { Ole2PasswordError, UnsupportedOle2EditError } from './ole2-document-error.js';
@@ -27,28 +30,41 @@ import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 
 export type { OfficeEncryptionScheme } from './encryption/ciphers.js';
+export type { OoxmlEncryptionHash, OoxmlEncryptionScheme } from './encryption/ooxml.js';
 
 const SUMMARY = '\x05SummaryInformation';
 const DOCUMENT_SUMMARY = '\x05DocumentSummaryInformation';
 
 /** How a protected file is encrypted. */
 export interface OfficeEncryption {
-	readonly format: 'doc' | 'xls' | 'ppt';
-	/** `rc4-cryptoapi` is what Office 2003 and later write; the others are older and weaker. */
-	readonly scheme: OfficeEncryptionScheme;
-	/** Key size in bits. All of these schemes are weak by current standards. */
+	/** `ooxml` is an encrypted DOCX, XLSX or PPTX; which one it is shows only after decryption. */
+	readonly format: 'doc' | 'xls' | 'ppt' | 'ooxml';
+	/**
+	 * `rc4-cryptoapi` is what Office 2003 and later write to binary files; `rc4` and `xor` are older and weaker.
+	 * Office Open XML packages use `agile`, or `standard` when Office 2007 wrote them.
+	 */
+	readonly scheme: OfficeEncryptionScheme | OoxmlEncryptionScheme;
+	/** Key size in bits. The schemes of binary files are all weak by current standards. */
 	readonly keyBits: number;
 	/** Whether the built-in and custom properties are encrypted as well. */
 	readonly encryptsProperties: boolean;
+	/** Hash of an Office Open XML package. */
+	readonly hash?: OoxmlEncryptionHash;
+	/** How often an Office Open XML package hashes the password. */
+	readonly spinCount?: number;
 }
 
 export interface OfficeEncryptionOptions {
-	/** Defaults to `rc4-cryptoapi`, or `xor` for Excel 5.0/95. PPT supports only `rc4-cryptoapi`. */
-	readonly scheme?: OfficeEncryptionScheme;
-	/** RC4 CryptoAPI key size, 40 to 128 in steps of 8. Default 128. */
+	/** Defaults to `rc4-cryptoapi`, to `xor` for Excel 5.0/95 and to `agile` for a zip package. PPT supports only `rc4-cryptoapi`. */
+	readonly scheme?: OfficeEncryptionScheme | OoxmlEncryptionScheme;
+	/** RC4 CryptoAPI key size, 40 to 128 in steps of 8; default 128. AES key size, 128, 192 or 256; default 256, or 128 for `standard`. */
 	readonly keyBits?: number;
 	/** Encrypt the document properties too (RC4 CryptoAPI only). Default false, as Office 16 does. */
 	readonly encryptProperties?: boolean;
+	/** Hash of `agile` encryption. Default `sha512`. */
+	readonly hash?: OoxmlEncryptionHash;
+	/** How often `agile` encryption hashes the password. Default 100,000, as in Office. */
+	readonly spinCount?: number;
 }
 
 /** @internal What a document needs to protect itself again. */
@@ -182,8 +198,11 @@ export function openOfficeDocument(input: Uint8Array, password?: string): { byte
 	};
 }
 
-/** @internal Protect an unprotected DOC, XLS or PPT container. */
-export function protectOfficeDocument(input: Uint8Array, password: string, requested?: Partial<CipherParameters>): Uint8Array {
+/**
+ * @internal Protect an unprotected DOC, XLS or PPT container. `inherited` marks
+ * parameters the file came with rather than a choice of the caller.
+ */
+export function protectOfficeDocument(input: Uint8Array, password: string, requested?: Partial<CipherParameters>, inherited = false): Uint8Array {
 	if (typeof password !== 'string') throw new TypeError('A password must be a string');
 	if (detectProtection(input)) refuse('already-encrypted');
 	if (isBareOldWorkbook(input)) refuse('excel-4-and-earlier-need-an-upgrade');
@@ -192,17 +211,19 @@ export function protectOfficeDocument(input: Uint8Array, password: string, reque
 	const workbook = workbookNode(nodes), presentation = rootStream(nodes, 'PowerPoint Document');
 	if ([word, workbook, presentation].filter(Boolean).length !== 1) refuse('password-protection-not-supported');
 	const legacyBook = workbook !== undefined && workbook.data!.length >= 6 && workbook.data![5] !== 6;
-	const scheme = requested?.scheme ?? (legacyBook ? 'xor' : 'rc4-cryptoapi');
+	let scheme = requested?.scheme ?? (legacyBook ? 'xor' : 'rc4-cryptoapi');
+	// Excel saves every old protected workbook with RC4 CryptoAPI, and cannot open one with obfuscated drawings.
+	if (inherited && scheme === 'xor' && workbook && !legacyBook && hasDrawings(workbook.data!)) scheme = 'rc4-cryptoapi';
 	if (!['xor', 'rc4', 'rc4-cryptoapi'].includes(scheme)) refuse('unknown-encryption-scheme');
 	const encryptsProperties = scheme === 'rc4-cryptoapi' && (requested?.encryptsProperties ?? false);
-	const cipher = createCipher(password, { ...requested, scheme, keyBits: requested?.keyBits ?? 128, encryptsProperties });
+	const cipher = createCipher(password, { ...requested, scheme, keyBits: scheme === requested?.scheme ? requested.keyBits ?? 128 : 128, encryptsProperties });
 	const summaryName = presentation ? 'EncryptedSummary' : 'encryption';
 	if (rootNode(nodes, summaryName)) refuse('already-encrypted');
 	const moved: string[] = [];
 	if (word) {
-		if (scheme !== 'xor' && rootNode(nodes, 'ObjectPool')) {
-			// Only RC4 CryptoAPI has another place for embedded objects ([MS-DOC] 2.2.6.3); elsewhere they would stay readable.
-			if (scheme !== 'rc4-cryptoapi') refuse('embedded-objects-would-stay-unencrypted');
+		// Only RC4 CryptoAPI has another place for embedded objects ([MS-DOC] 2.2.6.3). Under the older
+		// schemes the ObjectPool must stay as it is, readable (2.2.6.1, 2.2.6.2).
+		if (scheme === 'rc4-cryptoapi' && rootNode(nodes, 'ObjectPool')) {
 			({ nodes, options } = listCompoundFile(packObjectPool(input)));
 			word = rootStream(nodes, 'WordDocument')!;
 		}
@@ -222,25 +243,49 @@ export function protectOfficeDocument(input: Uint8Array, password: string, reque
 	return buildCompoundFile(kept, options);
 }
 
+/** The two streams that make a compound file an encrypted Office Open XML package. */
+function detectOoxml(bytes: Uint8Array): OoxmlProtection | undefined {
+	const info = readCompoundFileStream(bytes, ['EncryptionInfo']), stream = readCompoundFileStream(bytes, ['EncryptedPackage']);
+	return info && stream && readOoxmlProtection(info, stream);
+}
+const describeOoxml = (parameters: OoxmlParameters): OfficeEncryption => Object.freeze({ format: 'ooxml', ...parameters, encryptsProperties: true });
+
 const copyOf = (input: Uint8Array | ArrayBuffer): Uint8Array => new Uint8Array(ArrayBuffer.isView(input) ? input : new Uint8Array(input));
 
-/** How a DOC, XLS or PPT file is protected, or undefined when it is not. Needs no password. */
+/** How a file is protected, or undefined when it is not. Needs no password. */
 export function readOfficeEncryption(input: Uint8Array | ArrayBuffer): OfficeEncryption | undefined {
-	return detectProtection(copyOf(input))?.encryption;
+	const bytes = copyOf(input), found = detectOoxml(bytes);
+	return found ? describeOoxml(found.parameters) : detectProtection(bytes)?.encryption;
 }
 
 /**
- * Return an unprotected copy of a DOC, XLS or PPT file. Throws
+ * Return an unprotected copy of a DOC, XLS or PPT file, or the zip package of an
+ * encrypted DOCX, XLSX or PPTX file. Throws
  * `Ole2PasswordError` when the password is missing or wrong. A file that is not
  * protected is returned as a copy.
  */
 export function decryptOfficeDocument(input: Uint8Array | ArrayBuffer, password?: string): Uint8Array {
-	return openOfficeDocument(copyOf(input), password).bytes;
+	const bytes = copyOf(input), found = detectOoxml(bytes);
+	if (!found) return openOfficeDocument(bytes, password).bytes;
+	if (password === undefined) throw new Ole2PasswordError('password-required', 'The document is password protected; pass its password.');
+	return new Uint8Array(found.open(password));
 }
 
-/** Return a password-protected copy of an unprotected DOC, XLS or PPT file. */
+/**
+ * Return a password-protected copy of an unprotected DOC, XLS or PPT file, or
+ * of the zip package of a DOCX, XLSX or PPTX file. The result of
+ * `readOfficeEncryption` can be passed as options to keep a scheme.
+ */
 export function encryptOfficeDocument(input: Uint8Array | ArrayBuffer, password: string, options: OfficeEncryptionOptions = {}): Uint8Array {
-	return protectOfficeDocument(copyOf(input), password, {
-		scheme: options.scheme, keyBits: options.keyBits, encryptsProperties: options.encryptProperties,
+	const bytes = copyOf(input), { scheme } = options;
+	if (typeof password !== 'string') throw new TypeError('A password must be a string');
+	if (isZipPackage(bytes)) {
+		if (scheme !== undefined && scheme !== 'agile' && scheme !== 'standard') return refuse('office-open-xml-supports-agile-and-standard-encryption-only');
+		return protectOoxmlPackage(bytes, password, { scheme, keyBits: options.keyBits, hash: options.hash, spinCount: options.spinCount });
+	}
+	if (scheme === 'agile' || scheme === 'standard') return refuse('binary-files-do-not-support-agile-or-standard-encryption');
+	if (detectOoxml(bytes)) return refuse('already-encrypted');
+	return protectOfficeDocument(bytes, password, {
+		scheme, keyBits: options.keyBits, encryptsProperties: options.encryptProperties,
 	});
 }

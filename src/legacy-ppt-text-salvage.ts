@@ -11,7 +11,9 @@
  *    directory, tolerating malformed records slide by slide.
  * 3. `record-scan`: every top-level slide container in stream order, the
  *    approach of SheetJS `ppt`/`ppt-to-text`. Incremental saves can leave
- *    superseded slides in the stream, so this may repeat or resurrect text.
+ *    superseded slides in the stream, so this may repeat or resurrect text;
+ *    `superseded` says which slides a later save replaced, where the persist
+ *    directories in the stream still tell.
  *
  * Results are never valid edit targets. Encrypted documents are refused.
  *
@@ -28,6 +30,11 @@ export interface PptSalvagedText {
 	mode: PptSalvageMode;
 	/** One array of text blocks per slide; `\r` and vertical-tab breaks become `\n`. */
 	slides: string[][];
+	/**
+	 * Only in `record-scan`, one value per slide: true for a slide that a later save replaced or no
+	 * longer lists, false for one of the last save, undefined when no surviving record names it.
+	 */
+	superseded?: (boolean | undefined)[];
 	/** Why stricter modes were skipped, and caveats for the mode used. */
 	diagnostics: string[];
 }
@@ -147,6 +154,39 @@ function persistScan(view: DataView, currentUserOffset: number | undefined, diag
 	return undefined;
 }
 
+/**
+ * State of the slides at `offsets`, from the persist directories and slide list
+ * that can be found without the save history. Each save lists only what it wrote,
+ * so the last directory that names an object says where it is now.
+ */
+function supersededSlides(view: DataView, top: readonly Rec[], offsets: readonly number[]): (boolean | undefined)[] {
+	const latest = new Map<number, number>();
+	const named = new Set<number>();
+	for (const rec of top) {
+		if (rec.type !== RT.PersistDirectoryAtom) continue;
+		for (let at = rec.data; at + 4 <= rec.end;) {
+			const word = view.getUint32(at, true);
+			const count = word >>> 20;
+			at += 4;
+			if (!count || count * 4 > rec.end - at) break;
+			for (let i = 0; i < count; i++, at += 4) {
+				const offset = view.getUint32(at, true);
+				latest.set((word & 0xfffff) + i, offset);
+				named.add(offset);
+			}
+		}
+	}
+	const documentAt = latest.get(1);
+	const document = documentAt === undefined ? undefined : recordAt(view, documentAt, view.byteLength);
+	const lists = document?.type === RT.Document
+		? records(view, document.data, document.end).filter((rec) => rec.type === RT.SlideListWithText && (view.getUint16(rec.data - 8, true) >> 4) === 0) : [];
+	const listed = new Set<number>();
+	for (const list of lists) for (const rec of records(view, list.data, list.end)) if (rec.type === RT.SlidePersistAtom && rec.end - rec.data >= 4) listed.add(view.getUint32(rec.data, true));
+	const current = new Set<number>();
+	for (const [id, offset] of latest) if (!lists.length || listed.has(id)) current.add(offset);
+	return offsets.map((offset) => (named.has(offset) ? !current.has(offset) : undefined));
+}
+
 /** Recover as much slide text as the file allows, preferring exact models. */
 export function salvagePptText(input: Uint8Array): PptSalvagedText {
 	const diagnostics: string[] = [];
@@ -180,9 +220,10 @@ export function salvagePptText(input: Uint8Array): PptSalvagedText {
 	if (scanned?.length) return { mode: 'persist-scan', slides: scanned, diagnostics };
 
 	const budget = scanBudget(view.byteLength);
-	const slides = records(view, 0, view.byteLength)
-		.filter((rec) => rec.type === RT.Slide)
-		.map((rec) => containerText(view, rec, budget));
+	const top = records(view, 0, view.byteLength);
+	const found = top.filter((rec) => rec.type === RT.Slide);
+	const slides = found.map((rec) => containerText(view, rec, budget));
+	const superseded = supersededSlides(view, top, found.map((rec) => rec.data - 8));
 	diagnostics.push('record-scan: slides are in stream order and may include superseded saves');
-	return { mode: 'record-scan', slides, diagnostics };
+	return { mode: 'record-scan', slides, superseded, diagnostics };
 }

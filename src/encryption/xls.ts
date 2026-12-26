@@ -139,6 +139,9 @@ function hasRecord(stream: Uint8Array, ops: readonly number[]): boolean {
 	return false;
 }
 
+/** Whether a BIFF8 workbook has shapes, pictures, charts, controls or comments. */
+export const hasDrawings = (stream: Uint8Array): boolean => hasRecord(stream, [MSODRAWINGGROUP, MSODRAWING]);
+
 function filePassRecord(cipher: OfficeCipher, biff8: boolean): Uint8Array {
 	let data: Uint8Array;
 	if (cipher instanceof BlockCipher) {
@@ -194,7 +197,7 @@ export function encryptXls(
 	if (!biff8 && cipher instanceof BlockCipher)
 		throw new UnsupportedOle2EditError('excel-95-supports-xor-obfuscation-only');
 	// Excel 16 reports every tested XOR-obfuscated workbook with drawings or comments as damaged.
-	if (biff8 && !(cipher instanceof BlockCipher) && hasRecord(stream, [MSODRAWINGGROUP, MSODRAWING]))
+	if (biff8 && !(cipher instanceof BlockCipher) && hasDrawings(stream))
 		throw new UnsupportedOle2EditError('excel-rejects-xor-obfuscated-drawings; use another encryption scheme');
 	let at = 4 + view.getUint16(2, true);
 	if (at + 4 <= stream.length && view.getUint16(at, true) === WRITEPROTECT) at += 4 + view.getUint16(at + 2, true);

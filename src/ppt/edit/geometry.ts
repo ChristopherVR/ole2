@@ -6,7 +6,7 @@
  */
 
 import { ByteWriter } from '../writer/byte-writer.js';
-import { escapeParts, QUADRATIC, readGuides, type PathPart, type Point, type Space } from './path-arcs.js';
+import { arcPoints, escapeParts, QUADRATIC, readGuides, type Arc, type ArcStyle, type PathPart, type Point, type Space } from './path-arcs.js';
 import { fspOf, type Rect } from './shape-tree.js';
 import { getComplexProp, getProp, setComplexProp, setProps } from './shape-props.js';
 import { viewOf, type PptNode } from './record-node.js';
@@ -20,11 +20,29 @@ const UNIT = 21600;
 /** Stored steps in a master unit; PowerPoint uses EMU as well. */
 const EMU = 1587.5;
 const MAX_POINTS = 16000;
+/** Escapes for an arc that is joined to the outline, and for one that starts a new outline. */
+const [ARC_TO, ARC] = [0xa103, 0xa203];
 
 export type PptPathCommand =
 	| { readonly type: 'move' | 'line'; readonly x: number; readonly y: number }
 	| { readonly type: 'curve'; readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number; readonly x: number; readonly y: number }
 	| { readonly type: 'close' };
+/**
+ * Part of an ellipse around (x, y). Degrees grow clockwise from the right, and a
+ * negative `sweepAngle` turns the other way. A line joins the arc to the outline so
+ * far; at the start of an outline or after `close` the arc begins a new one.
+ */
+export interface PptPathArc {
+	readonly type: 'arc';
+	readonly x: number;
+	readonly y: number;
+	readonly radiusX: number;
+	readonly radiusY: number;
+	readonly startAngle: number;
+	readonly sweepAngle: number;
+}
+/** What an outline can be written with. */
+export type PptOutlineCommand = PptPathCommand | PptPathArc;
 
 export const isFreeform = (shape: PptNode): boolean => fspOf(shape).instance === 0 && getComplexProp(shape, GEO.vertices) !== undefined;
 
@@ -57,13 +75,13 @@ function readPoints(shape: PptNode, id: number = GEO.vertices): Point[] | undefi
 	return points;
 }
 /** Path commands with their vertices still in the stored space, and whether some of them stand for arcs. */
-function readCommands(shape: PptNode): { commands: PathPart[]; arcs: boolean } | undefined {
+const near = ([ax, ay]: Point, [bx, by]: Point): boolean => Math.abs(ax - bx) < 2 && Math.abs(ay - by) < 2;
+function readCommands(shape: PptNode, style: ArcStyle = 'curves'): { commands: PathPart[] } | undefined {
 	const points = readPoints(shape);
 	if (!points?.length) return undefined;
 	const data = getComplexProp(shape, GEO.segments);
 	const kind = getProp(shape, GEO.kind) ?? 1;
 	const commands: PathPart[] = [];
-	let arcs = false;
 	let last: Point | undefined;
 	let first: Point | undefined;
 	let next = 0;
@@ -80,7 +98,7 @@ function readCommands(shape: PptNode): { commands: PathPart[]; arcs: boolean } |
 		const curved = kind === 2 || kind === 3;
 		while (take(curved ? 'curve' : 'line', curved ? 3 : 1));
 		if (kind === 1 || kind === 3) commands.push({ type: 'close', points: [] });
-		return { commands, arcs };
+		return { commands };
 	}
 	const view = viewOf(data);
 	const count = Math.min(data.length >= 6 ? view.getUint16(0, true) : 0, (data.length - 6) >> 1);
@@ -106,23 +124,26 @@ function readCommands(shape: PptNode): { commands: PathPart[]; arcs: boolean } |
 			const following = segmentAt(i + 1) >> 13;
 			reached = code === QUADRATIC && following === 0;
 			const end = following === 0 ? points[next + size] : following === 3 ? first : undefined;
-			const parts = escapeParts(code, points.slice(next, next + size), last, end);
+			const parts = escapeParts(code, points.slice(next, next + size), last, end, style);
 			if (!parts) return undefined;
 			next += size + (reached ? 1 : 0);
-			arcs = true;
-			commands.push(...parts);
+			// PowerPoint joins an arc even where it already begins at the current point.
+			const joined = style === 'arcs' && parts[0]!.type === 'line' && last && near(parts[0]!.points[0]!, last);
+			commands.push(...(joined ? parts.slice(1) : parts));
 			last = parts[parts.length - 1]!.points.slice(-1)[0];
 			const moved = parts.find((part) => part.type === 'move');
 			if (moved) first = moved.points[0];
 		}
 	}
-	return { commands, arcs };
+	return { commands };
 }
 
-const tidy = (value: number): number => Math.round(value * 1000) / 1000;
-/** Outline in the units and coordinate space of `frame`. */
-export function readPath(shape: PptNode, frame: Rect): readonly PptPathCommand[] | undefined {
-	const read = isFreeform(shape) ? readCommands(shape) : undefined;
+const tidy = (value: number): number => Math.round(value * 1000) / 1000 || 0;
+/** Outline in the units and coordinate space of `frame`, with arcs as curves or as they are. */
+export function readPath(shape: PptNode, frame: Rect, style: 'arcs'): readonly PptOutlineCommand[] | undefined;
+export function readPath(shape: PptNode, frame: Rect): readonly PptPathCommand[] | undefined;
+export function readPath(shape: PptNode, frame: Rect, style: ArcStyle = 'curves'): readonly PptOutlineCommand[] | undefined {
+	const read = isFreeform(shape) ? readCommands(shape, style) : undefined;
 	if (!read) return undefined;
 	const { left, top, width, height } = spaceOf(shape);
 	const place = ([x, y]: Point): { x: number; y: number } => ({
@@ -130,7 +151,12 @@ export function readPath(shape: PptNode, frame: Rect): readonly PptPathCommand[]
 		y: tidy(frame.y + (height ? ((y - top) / height) * frame.height : 0)),
 	});
 	return Object.freeze(
-		read.commands.map(({ type, points }): PptPathCommand => {
+		read.commands.map(({ type, points, arc }): PptOutlineCommand => {
+			if (type === 'arc') {
+				const { center, rx, ry, from, sweep } = arc!;
+				const degrees = (value: number): number => tidy((value * 180) / Math.PI);
+				return Object.freeze({ type, ...place(center), radiusX: tidy(width ? (rx / width) * frame.width : 0), radiusY: tidy(height ? (ry / height) * frame.height : 0), startAngle: degrees(from), sweepAngle: degrees(sweep) });
+			}
 			if (type === 'close') return Object.freeze({ type });
 			if (type !== 'curve') return Object.freeze({ type, ...place(points[0]!) });
 			const [a, b, end] = points.map(place);
@@ -139,11 +165,8 @@ export function readPath(shape: PptNode, frame: Rect): readonly PptPathCommand[]
 	);
 }
 
-/** End points of an outline without arcs, whose own ends are not known to be sites. */
-function endPoints(shape: PptNode): Point[] | undefined {
-	const read = readCommands(shape);
-	return read && !read.arcs ? read.commands.flatMap(({ points }) => points.slice(-1)) : undefined;
-}
+/** End points of an outline. An arc also ends where it crosses its axes. */
+const endPoints = (shape: PptNode): Point[] | undefined => readCommands(shape, 'quadrants')?.commands.flatMap(({ points }) => points.slice(-1));
 /** Connection sites of a freeform, as fractions of its frame. */
 export function freeformSites(shape: PptNode): Point[] | undefined {
 	if (!isFreeform(shape)) return undefined;
@@ -164,34 +187,64 @@ function curveRange(a: number, b: number, c: number, d: number): number[] {
 	for (const t of roots) if (t > 0 && t < 1) values.push((1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t * t * c + t ** 3 * d);
 	return values;
 }
+/** Arc of a command, checked. */
+function arcOf({ x, y, radiusX, radiusY, startAngle, sweepAngle }: PptPathArc): Arc {
+	if (![x, y, radiusX, radiusY].every((value) => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e6) || radiusX <= 0 || radiusY <= 0) refuse('An arc needs a centre and radii above 0 within 1000000 master units');
+	if (![startAngle, sweepAngle].every((value) => typeof value === 'number' && Math.abs(value) <= 360) || !sweepAngle) refuse('Arc angles must be -360 to 360 degrees, and the sweep not 0');
+	const turn = (degrees: number): number => (degrees * Math.PI) / 180;
+	return { center: [x, y], rx: radiusX, ry: radiusY, from: turn(startAngle), sweep: turn(sweepAngle) };
+}
+/** A stored point; the radii and angles of an arc do not move with the outline. */
+type Vertex = readonly [x: number, y: number, kind?: 'size' | 'angle'];
 interface Outline {
 	bounds: Rect;
-	points: Point[];
+	points: Vertex[];
 	segments: number[];
 }
-function resolve(commands: readonly PptPathCommand[]): Outline {
+function resolve(commands: readonly PptOutlineCommand[]): Outline {
 	if (!Array.isArray(commands) || commands.length < 2) refuse('A freeform needs at least two path commands');
-	const points: Point[] = [];
+	const points: Vertex[] = [];
 	const segments: number[] = [];
 	const [xs, ys]: [number[], number[]] = [[], []];
 	let last: Point | undefined;
 	let drawn = false;
+	let open = false;
 	const add = (x: number, y: number): Point => {
 		if (![x, y].every((value) => typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e6)) refuse('Path points must be numbers within 1000000 master units');
 		if (points.length >= MAX_POINTS) refuse('Path has too many points');
 		points.push([x, y]);
 		return [x, y];
 	};
-	for (const command of commands as readonly PptPathCommand[]) {
+	for (const command of commands as readonly PptOutlineCommand[]) {
 		const { type } = command;
 		if (type === 'close') {
 			if (!last) refuse('A path starts with a move command');
 			segments.push(0x6001);
+			open = false;
 			continue;
 		}
 		if (type === 'move') {
 			last = add(command.x, command.y);
 			segments.push(0x4000);
+			open = true;
+		} else if (type === 'arc') {
+			const arc = arcOf(command);
+			if (points.length + 3 > MAX_POINTS) refuse('Path has too many points');
+			const passed = arcPoints(arc);
+			// The arc itself starts or continues an outline, so a step to its first point says no more.
+			const step = segments[segments.length - 1];
+			if (last && (step === 0x4000 || (step === 0x0001 && open)) && Math.hypot(last[0] - passed[0]![0], last[1] - passed[0]![1]) < 0.01) {
+				points.pop();
+				segments.pop();
+				if (step === 0x4000) open = false;
+			}
+			points.push(arc.center, [arc.rx, arc.ry, 'size'], [-command.startAngle, -command.sweepAngle, 'angle']);
+			segments.push(open ? ARC_TO : ARC);
+			xs.push(...passed.map((point) => point[0]));
+			ys.push(...passed.map((point) => point[1]));
+			last = passed[passed.length - 1]!;
+			drawn = open = true;
+			continue;
 		} else if (type === 'line' || type === 'curve') {
 			const from = last ?? refuse('A path starts with a move command');
 			if (type === 'curve') {
@@ -207,7 +260,7 @@ function resolve(commands: readonly PptPathCommand[]): Outline {
 			xs.push(from[0]);
 			ys.push(from[1]);
 			drawn = true;
-		} else refuse('Path commands are move, line, curve and close');
+		} else refuse('Path commands are move, line, curve, arc and close');
 		xs.push(last[0]);
 		ys.push(last[1]);
 	}
@@ -224,7 +277,7 @@ const array = (count: number, size: number, write: (w: ByteWriter) => void): Uin
 	return w.toBytes();
 };
 /** Store an outline and give the frame that shows it in place. */
-export function writePath(shape: PptNode, commands: readonly PptPathCommand[]): Rect {
+export function writePath(shape: PptNode, commands: readonly PptOutlineCommand[]): Rect {
 	const { bounds, points, segments } = resolve(commands);
 	const scaled = (value: number, from: number): number => Math.round((value - from) * EMU);
 	setProps(
@@ -238,7 +291,8 @@ export function writePath(shape: PptNode, commands: readonly PptPathCommand[]): 
 			[GEO.kind, COMPLEX_PATH],
 		]),
 	);
-	setComplexProp(shape, GEO.vertices, array(points.length, 8, (w) => points.forEach(([x, y]) => w.i32(scaled(x, bounds.x)).i32(scaled(y, bounds.y)))));
+	const stored = ([x, y, kind]: Vertex): [number, number] => (kind === 'angle' ? [Math.round(x * 65536), Math.round(y * 65536)] : kind ? [scaled(x, 0), scaled(y, 0)] : [scaled(x, bounds.x), scaled(y, bounds.y)]);
+	setComplexProp(shape, GEO.vertices, array(points.length, 8, (w) => points.map(stored).forEach(([x, y]) => w.i32(x).i32(y))));
 	setComplexProp(shape, GEO.segments, array(segments.length, 2, (w) => segments.forEach((segment) => w.u16(segment))));
 	return bounds;
 }

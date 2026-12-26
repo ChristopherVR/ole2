@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createXls, encryptOfficeDocument, parseXls, UnsupportedOle2EditError, type XlsSheetNode } from '../src/index.js';
+import { createXls, encryptOfficeDocument, readOfficeEncryption, parseXls, UnsupportedOle2EditError, type XlsSheetNode } from '../src/index.js';
 
 const load = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
 const png = load('doc/objects-input-a.png');
@@ -116,9 +116,11 @@ describe('XLS features used together', () => {
 		const document = parseXls(encryptOfficeDocument(load('xls/workbook-biff5.xls'), password, { scheme: 'xor' }), { password });
 		document.upgradeToBiff8();
 		document.sheets[0]!.setCell(50, 0, 'edited');
-		// Notes became comments, which are drawings; Excel rejects those under the old scheme.
-		expect(() => document.serialize()).toThrow(UnsupportedOle2EditError);
-		const saved = document.serialize({ scheme: 'rc4-cryptoapi' });
+		// Notes became comments, which are drawings; Excel rejects those under the old scheme and
+		// changes the scheme when it saves.
+		expect(() => document.serialize({ scheme: 'xor' })).toThrow(UnsupportedOle2EditError);
+		const saved = document.serialize();
+		expect(readOfficeEncryption(saved)).toMatchObject({ scheme: 'rc4-cryptoapi', keyBits: 128 });
 		expect(() => parseXls(saved)).toThrow('password');
 		const again = parseXls(saved, { password });
 		expect([again.workbook.biffVersion, again.sheets[0]!.cell(50, 0).value]).toStrictEqual([8, 'edited']);

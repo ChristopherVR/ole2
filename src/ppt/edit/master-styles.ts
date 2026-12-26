@@ -9,6 +9,7 @@ import { RT, TEXT_TYPE } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { fontIndex, readFonts } from './fonts.js';
 import { atom, childrenOf, type PptNode } from './record-node.js';
+import { editStylesCopy } from '../ooxml/styles-copy.js';
 import type { EditSession } from './session.js';
 import { refuse } from './text-body.js';
 import {
@@ -70,9 +71,11 @@ export function writeTextStyle(
 	if (!Number.isInteger(level) || level < 0 || level > 4) refuse('Paragraph level must be 0 to 4');
 	const master = session.edit(persistId, 'Master');
 	if (master.type !== RT.MainMaster) refuse('Only main masters hold text styles');
-	if (master.children!.some((node) => node.type === RT_ROUND_TRIP_STYLES)) {
-		if (!session.discardMirrors) refuse('Master text styles have an OOXML mirror');
-		master.children = master.children!.filter((node) => node.type !== RT_ROUND_TRIP_STYLES);
+	const copies = childrenOf(master, RT_ROUND_TRIP_STYLES);
+	if (copies.length) {
+		if (session.updateMirrors) for (const copy of copies) editStylesCopy(copy, kind, level, change);
+		else if (session.discardMirrors) master.children = master.children!.filter((node) => node.type !== RT_ROUND_TRIP_STYLES);
+		else refuse('Master text styles have an OOXML mirror');
 	}
 	const context = {
 		fonts: readFonts(session.document),

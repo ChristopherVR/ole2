@@ -1,11 +1,15 @@
+/** A file read through functions, for one that is too large for an array. */
+export interface AuditedFile { readonly length: number; u8(at: number): number; u32(at: number): number }
+
 /** Independent allocation audit for canonical containers. Throws on the first
  * violated [MS-CFB] rule: DIFAT order and marks, FAT marks, chain ownership
  * and lengths, directory counts and free sectors. */
-export function auditCfb(bytes: Uint8Array): { fatSectors: number; difatSectors: number; streams: number } {
+export function auditCfb(bytes: Uint8Array | AuditedFile): { fatSectors: number; difatSectors: number; streams: number } {
 	const END = 0xfffffffe, FREE = 0xffffffff, FAT = 0xfffffffd, DIFAT = 0xfffffffc;
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), u32 = (at: number) => view.getUint32(at, true);
+	const view = bytes instanceof Uint8Array ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) : undefined;
+	const u32 = (at: number) => view ? view.getUint32(at, true) : (bytes as AuditedFile).u32(at), u8 = (at: number) => view ? view.getUint8(at) : (bytes as AuditedFile).u8(at);
 	const check = (condition: boolean, message: string) => { if (!condition) throw new Error(`CFB audit: ${message}`); };
-	const major = view.getUint16(0x1a, true), sector = major === 4 ? 4096 : 512, entries = sector / 4;
+	const major = u32(0x1a) & 0xffff, sector = major === 4 ? 4096 : 512, entries = sector / 4;
 	check(bytes.length % sector === 0, 'aligned length');
 	const count = bytes.length / sector - 1, at = (id: number) => (id + 1) * sector;
 	const fatCount = u32(0x2c), difatCount = u32(0x48), listed: number[] = [], difats: number[] = [];
@@ -34,6 +38,9 @@ export function auditCfb(bytes: Uint8Array): { fatSectors: number; difatSectors:
 		for (let id = start; id !== END; id = table[id]!) { own(id); length++; }
 		return length;
 	};
+	// [MS-CFB] 2.8: the sector at 2 GiB belongs to nobody, and is marked as the end of a chain.
+	const lock = (0x7fffff00 - 0x7fffff00 % sector) / sector - 1;
+	if (major === 4 && count > lock) { own(lock, 'range lock'); check(fat[lock] === END, 'range lock mark'); }
 	for (const id of fats) { own(id, 'FAT'); check(fat[id] === FAT, 'FAT mark'); }
 	for (const id of difats) { own(id, 'DIFAT'); check(fat[id] === DIFAT, 'DIFAT mark'); }
 	const directory: number[] = [], miniFats: number[] = [];
@@ -43,7 +50,7 @@ export function auditCfb(bytes: Uint8Array): { fatSectors: number; difatSectors:
 	check(miniFats.length === u32(0x40), 'mini FAT count');
 	const slots = directory.flatMap(id => Array.from({ length: sector / 128 }, (_, i) => at(id) + i * 128));
 	const size = (slot: number) => u32(slot + 120) + (major === 4 ? u32(slot + 124) * 2 ** 32 : 0);
-	const root = slots.find(slot => bytes[slot + 66] === 5)!, rootSize = size(root);
+	const root = slots.find(slot => u8(slot + 66) === 5)!, rootSize = size(root);
 	check((rootSize ? chain(fat, u32(root + 116), id => own(id, 'root')) : 0) === Math.ceil(rootSize / sector), 'root length');
 	const minis = Math.floor(rootSize / 64), miniFat = new Uint32Array(minis), miniOwner = new Uint8Array(minis);
 	for (let id = 0; id < miniFats.length * entries; id++) {
@@ -53,7 +60,7 @@ export function auditCfb(bytes: Uint8Array): { fatSectors: number; difatSectors:
 	const cutoff = u32(0x38);
 	let streams = 0;
 	for (const slot of slots) {
-		if (bytes[slot + 66] !== 2) continue;
+		if (u8(slot + 66) !== 2) continue;
 		streams++;
 		const bytesHeld = size(slot), small = bytesHeld < cutoff;
 		if (!bytesHeld) continue;

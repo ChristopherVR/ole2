@@ -1,6 +1,6 @@
 /** Errors thrown while opening a document. */
 
-export type Ole2PasswordErrorCode = 'password-required' | 'wrong-password' | 'invalid-password' | 'unsupported-encryption';
+export type Ole2PasswordErrorCode = 'password-required' | 'wrong-password' | 'invalid-password' | 'unsupported-encryption' | 'damaged-package';
 export type Ole2DocumentErrorCode = 'format-mismatch' | 'ambiguous-format' | 'invalid-format' | 'unsupported-model' | Ole2PasswordErrorCode;
 export class Ole2DocumentError extends Error {
 	constructor(readonly code: Ole2DocumentErrorCode, message: string) {
@@ -13,6 +13,8 @@ export class Ole2DocumentError extends Error {
  * protect one. `password-required`: no password was given. `wrong-password`:
  * the given one does not match. `invalid-password`: it cannot be used with the
  * file's scheme. `unsupported-encryption`: the scheme itself is not supported.
+ * `damaged-package`: the password is right, but an encrypted Office Open XML
+ * package fails its integrity check.
  */
 export class Ole2PasswordError extends Ole2DocumentError {
 	declare readonly code: Ole2PasswordErrorCode;

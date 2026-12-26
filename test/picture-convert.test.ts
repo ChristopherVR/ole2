@@ -1,4 +1,4 @@
-import { inflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { convertPictureForOffice } from '../src/utils/picture-convert.js';
 import { decodePng } from '../src/utils/png-decoder.js';
@@ -63,6 +63,30 @@ describe('pictures for Office', () => {
 		const gif = fileOf('gif');
 		new DataView(gif.buffer).setUint32(6, 0xffffffff, true);
 		expect(convertPictureForOffice(gif)).toBeUndefined();
+	});
+
+	it('counts the size of all tiles of a TIFF, also when they share their data', () => {
+		const tiles = 64, tall = 1 << 24, data = deflateSync(Buffer.alloc(tall));
+		const lists = 8 + 2 + 10 * 12 + 4, file = new Uint8Array(lists + tiles * 8 + data.length), view = new DataView(file.buffer);
+		file.set([0x49, 0x49, 42, 0]);
+		view.setUint32(4, 8, true);
+		const entries = [[256, tiles], [257, 1], [258, 8], [259, 8], [262, 1], [277, 1], [322, 1], [323, tall], [324, lists], [325, lists + tiles * 4]];
+		view.setUint16(8, entries.length, true);
+		entries.forEach(([tag, value], i) => {
+			view.setUint16(10 + i * 12, tag!, true);
+			view.setUint16(12 + i * 12, 4, true);
+			view.setUint32(14 + i * 12, tag! >= 324 ? tiles : 1, true);
+			view.setUint32(18 + i * 12, value!, true);
+		});
+		for (let i = 0; i < tiles; i++) {
+			view.setUint32(lists + i * 4, lists + tiles * 8, true);
+			view.setUint32(lists + (tiles + i) * 4, data.length, true);
+		}
+		file.set(data, lists + tiles * 8);
+		expect(convertPictureForOffice(file)).toBeUndefined();
+		// A picture that needs only two of these tiles stays within the budget.
+		view.setUint32(18, 2, true);
+		expect(convertPictureForOffice(file)?.format).toBe('png');
 	});
 
 	it('hands on a JPEG that is the whole TIFF', () => {

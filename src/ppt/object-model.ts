@@ -7,12 +7,12 @@
 import type { PptShape } from '../ppt-document.js';
 import type { PptControl, PptControlChange } from './edit/form-controls.js';
 import type { PptPlayback, PptPlaybackChange } from './edit/media.js';
-import type { ObjectInfo, PptObjectFile, PptObjectKind } from './edit/objects.js';
+import type { ObjectInfo, PptObjectFile, PptObjectKind, PptControlState, PptControlStreams } from './edit/objects.js';
 
 export type { PptMediaStart, PptPlayback, PptPlaybackChange } from './edit/media.js';
 export type { PptControlFont, PptControlTextAlign } from './edit/control-font.js';
 export type { PptControl, PptControlChange, PptControlPictureAlign, PptControlPicturePosition, PptControlPictureSizeMode, PptControlType } from './edit/form-controls.js';
-export type { PptObjectFile, PptObjectKind } from './edit/objects.js';
+export type { PptControlState, PptControlStreams, PptObjectFile, PptObjectKind } from './edit/objects.js';
 
 export interface ObjectHost {
 	info: () => ObjectInfo;
@@ -23,6 +23,8 @@ export interface ObjectHost {
 	setPlayback: (change: PptPlaybackChange) => void;
 	control: () => PptControl | undefined;
 	setControl: (change: PptControlChange, preview: Uint8Array | undefined) => void;
+	controlState: () => PptControlState | undefined;
+	setControlState: (state: PptControlStreams, preview: Uint8Array | undefined) => void;
 }
 export interface PptObjectReplaceOptions {
 	/** New file name, for a packaged file or a sound. */
@@ -84,6 +86,14 @@ export class PptObject {
 	/** Change a control of Microsoft Forms. Values that are left out stay; the picture is drawn again unless one is given. */
 	setControl(change: PptControlChange, options: { readonly preview?: Uint8Array } = {}): void {
 		this.#host.setControl({ ...change }, options.preview);
+	}
+	/** Class and streams of any control, whatever library it is from; undefined for other objects. */
+	get controlState(): PptControlState | undefined {
+		return this.#host.controlState();
+	}
+	/** Replace the state of a control of another library with bytes that such a control wrote. Streams that are not named stay. */
+	setControlState(state: PptControlStreams, options: { readonly preview?: Uint8Array } = {}): void {
+		this.#host.setControlState(state, options.preview);
 	}
 	/** Replace the embedded file with one of the same kind. */
 	replace(data: Uint8Array, options: PptObjectReplaceOptions = {}): void {

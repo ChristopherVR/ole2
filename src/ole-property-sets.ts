@@ -15,6 +15,7 @@ import {
 	encodePropertySlot,
 	MAX_VECTOR_ELEMENTS,
 	needsVersion1,
+	referencedElement,
 	usesCodePage,
 	type VectorBudget,
 } from './ole-property-codec.js';
@@ -26,7 +27,10 @@ import {
 	OlePropertyError,
 	parseGuid,
 	type OleProperty,
+	type OlePropertyDamage,
 	type OlePropertyEdit,
+	type OlePropertyEditOptions,
+	type OlePropertyReadOptions,
 	type OlePropertyEditResult,
 	type OlePropertySetStream,
 	type OlePropertyValue,
@@ -36,6 +40,8 @@ import {
 export const MAX_PROPERTY_SET_STREAM = 2_097_152;
 /** [MS-OSHARED] 2.3.3.2.3.3: a linked property's source is stored under its id combined with this bit. */
 export const LINKED_PROPERTY_BIT = 0x01000000;
+/** [MS-OLEPS] 2.18.3: the language of the set, as a ui4 language code. */
+const LOCALE = 0x80000000;
 const DICTIONARY = 0, CODE_PAGE = 1, UTF16 = 1200, UTF8 = 65001;
 const HEADER = 28, SECTION_HEADER = 20;
 
@@ -52,29 +58,38 @@ interface Section {
 	/** Undefined while the stored section bytes are still current. */
 	layout?: 'patched' | 'moved';
 }
-interface Parsed { header: Uint8Array; sections: Section[] }
+interface Parsed { header: Uint8Array; sections: Section[]; damage: OlePropertyDamage[] }
 
 const align = (value: number) => (value + 3) & ~3;
 const u32At = (bytes: Uint8Array, at: number) => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(at, true);
 
-function parseSection(bytes: Uint8Array, fmtid: string, start: number, minimum: number): Section | undefined {
-	if (start < minimum || start + 8 > bytes.length) return undefined;
-	const size = u32At(bytes, start), count = u32At(bytes, start + 4);
-	if (size < 8 || start + size > bytes.length || count > (size - 8) / 8) return undefined;
-	const section = bytes.subarray(start, start + size), table = 8 + count * 8;
+/** Damage stays with the property or set it is in: what can be told apart is still read. */
+function parseSection(bytes: Uint8Array, fmtid: string, start: number, limit: number, damage: OlePropertyDamage[]): Section {
+	const stored = u32At(bytes, start), sound = stored >= 8 && start + stored <= limit, size = sound ? stored : limit - start;
+	const count = u32At(bytes, start + 4), section = bytes.subarray(start, start + size);
+	if (!sound || count > (size - 8) / 8) damage.push({ fmtid, reason: 'set-size' });
+	const listed = count > (size - 8) / 8 ? 0 : count, table = 8 + listed * 8;
 	const ids = new Set<number>(), offsets = new Set<number>(), entries: Entry[] = [];
-	for (let i = 0; i < count; i++) {
+	for (let i = 0; i < listed; i++) {
 		const id = u32At(section, 8 + i * 8), offset = u32At(section, 12 + i * 8);
 		// Office stores unaligned offsets after vectors of unpadded strings.
-		if (ids.has(id) || offsets.has(offset) || offset < table || offset + 4 > size) return undefined;
-		ids.add(id);
-		offsets.add(offset);
-		entries.push({ id, offset, raw: section });
+		if (offset < table || offset + 4 > size) damage.push({ fmtid, id, reason: 'property-offset' });
+		else if (ids.has(id)) damage.push({ fmtid, id, reason: 'duplicate-id' });
+		else {
+			if (offsets.has(offset)) damage.push({ fmtid, id, reason: 'shared-value' });
+			ids.add(id);
+			offsets.add(offset);
+			entries.push({ id, offset, raw: section });
+		}
 	}
-	const ordered = [...entries].sort((a, b) => a.offset - b.offset);
-	ordered.forEach((entry, index) => { entry.raw = section.subarray(entry.offset, ordered[index + 1]?.offset ?? size); });
-	if (ordered.some((entry) => entry.raw.length < 4)) return undefined;
-	return { fmtid, start, end: start + size, lead: section.subarray(table, ordered[0]?.offset ?? size), entries };
+	const starts = [...offsets].sort((a, b) => a - b), ends = new Map(starts.map((offset, index) => [offset, starts[index + 1] ?? size]));
+	const readable = entries.filter((entry) => {
+		entry.raw = section.subarray(entry.offset, ends.get(entry.offset));
+		if (entry.raw.length >= 4) return true;
+		damage.push({ fmtid, id: entry.id, reason: 'property-offset' });
+		return false;
+	});
+	return { fmtid, start, end: start + size, lead: section.subarray(table, starts[0] ?? size), entries: readable };
 }
 
 function parse(bytes: Uint8Array): Parsed | undefined {
@@ -82,14 +97,23 @@ function parse(bytes: Uint8Array): Parsed | undefined {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const count = view.getUint32(24, true), headerEnd = HEADER + count * SECTION_HEADER;
 	if (view.getUint16(0, true) !== 0xfffe || view.getUint16(2, true) > 1 || count < 1 || count > 2 || headerEnd > bytes.length) return undefined;
-	const sections: Section[] = [];
-	for (let i = 0; i < count; i++) {
+	const listed = Array.from({ length: count }, (_, i) => {
 		const at = HEADER + i * SECTION_HEADER;
-		const section = parseSection(bytes, formatGuid(bytes.subarray(at, at + 16)), view.getUint32(at + 16, true), headerEnd);
-		if (!section || sections.some((other) => other.fmtid === section.fmtid || (section.start < other.end && other.start < section.end))) return undefined;
-		sections.push(section);
+		return { fmtid: formatGuid(bytes.subarray(at, at + 16)), start: view.getUint32(at + 16, true) };
+	});
+	const sections: Section[] = [], damage: OlePropertyDamage[] = [];
+	for (const { fmtid, start } of listed) {
+		if (start >= headerEnd && start + 8 <= bytes.length && !sections.some((other) => other.fmtid === fmtid || (start >= other.start && start < other.end))) {
+			// A set whose size is wrong ends at the next one at the latest.
+			const limit = listed.reduce((end, other) => other.start > start ? Math.min(end, other.start) : end, bytes.length);
+			if (limit - start >= 8) {
+				sections.push(parseSection(bytes, fmtid, start, limit, damage));
+				continue;
+			}
+		}
+		damage.push({ fmtid, reason: 'set-position' });
 	}
-	return { header: bytes.subarray(0, HEADER), sections };
+	return sections.length ? { header: bytes.subarray(0, HEADER), sections, damage } : undefined;
 }
 
 const find = (section: Section, id: number) => section.entries.find((entry) => entry.id === id);
@@ -136,10 +160,11 @@ function encodeDictionary(names: readonly Name[], codePage: number | undefined):
 	return raw;
 }
 
-/** Decode every property of a raw property-set stream. Undefined when its structure is malformed. */
-export function readOlePropertySets(bytes: Uint8Array): OlePropertySetStream | undefined {
+/** Decode every property of a raw property-set stream. Undefined when its structure is malformed.
+ * With `allowDamaged` the properties that a defect does not concern are still read. */
+export function readOlePropertySets(bytes: Uint8Array, options: OlePropertyReadOptions = {}): OlePropertySetStream | undefined {
 	const parsed = parse(bytes);
-	if (!parsed) return undefined;
+	if (!parsed || (parsed.damage.length && !options.allowDamaged)) return undefined;
 	const budget: VectorBudget = { remaining: MAX_VECTOR_ELEMENTS };
 	return {
 		version: parsed.header[2]!,
@@ -156,6 +181,7 @@ export function readOlePropertySets(bytes: Uint8Array): OlePropertySetStream | u
 			}
 			return { fmtid: section.fmtid, ...(codePage === undefined ? {} : { codePage }), properties };
 		}),
+		...(parsed.damage.length ? { damage: parsed.damage } : {}),
 	};
 }
 
@@ -236,7 +262,8 @@ const sameName = (a: string, b: string) => a.toUpperCase() === b.toUpperCase();
 function applyEdit(section: Section, edit: OlePropertyEdit, version: (value: OlePropertyValue) => void): void {
 	const user = section.fmtid === FMTID_USER_DEFINED_PROPERTIES;
 	let { id } = edit;
-	if (id !== undefined && (!Number.isInteger(id) || id < 2 || id > (user ? 0xffffff : 0x7fffffff))) throw new OlePropertyError('invalid-property-id');
+	const locale = id === LOCALE && edit.name === undefined && (edit.value === undefined || edit.value.type === 'ui4');
+	if (id !== undefined && !locale && (!Number.isInteger(id) || id < 2 || id > (user ? 0xffffff : 0x7fffffff))) throw new OlePropertyError('invalid-property-id');
 	let names: Name[] | undefined;
 	if (edit.name !== undefined) {
 		const { name } = edit;
@@ -264,10 +291,16 @@ function applyEdit(section: Section, edit: OlePropertyEdit, version: (value: Ole
 		return;
 	}
 	// A user-defined property without a name would be unreachable for Office.
-	if (user && !existing && edit.name === undefined) throw new OlePropertyError('invalid-property-name');
+	if (user && !existing && !locale && edit.name === undefined) throw new OlePropertyError('invalid-property-name');
+	// [MS-OLEPS] 2.10; Office keeps its three property sets in a stream, where such types are not allowed (2.2).
+	const element = edit.value && referencedElement(edit.value);
+	if (element !== undefined && (element !== `prop${id}` || user || section.fmtid === FMTID_SUMMARY_INFORMATION || section.fmtid === FMTID_DOCUMENT_SUMMARY_INFORMATION))
+		throw new OlePropertyError('invalid-property-value');
 	const { value } = edit, codePage = codePageOf(section);
 	const before = existing && decodePropertySlot(existing.raw, codePage, { remaining: MAX_VECTOR_ELEMENTS });
-	const packed = before?.packed ?? true;
+	// Strings of a vector are padded ([MS-OLEPS] 2.5), and Windows refuses a set in which they are not. Only the
+	// headings and parts of a document are stored without ([MS-OSHARED] 2.3.3.1.5).
+	const packed = before?.packed ?? section.fmtid === FMTID_DOCUMENT_SUMMARY_INFORMATION;
 	if (names && !names.some((item) => item.id === id)) {
 		const next = [...names, { id, name: edit.name! }];
 		store(section, DICTIONARY, encodeIn(section, (page) => encodeDictionary(next, page)), true);
@@ -343,11 +376,13 @@ function assemble(source: Uint8Array, { header, sections }: Parsed, storedSectio
  * bytes. Text the property set's code page cannot represent converts that set
  * to UTF-8. A missing user-defined section is added to a
  * DocumentSummaryInformation stream. Unchanged input is returned by reference.
+ * A damaged stream is refused unless `dropDamaged` is set.
  */
-export function editOlePropertySets(bytes: Uint8Array, edits: readonly OlePropertyEdit[]): OlePropertyEditResult {
+export function editOlePropertySets(bytes: Uint8Array, edits: readonly OlePropertyEdit[], options: OlePropertyEditOptions = {}): OlePropertyEditResult {
 	const parsed = parse(bytes);
-	if (!parsed) return { ok: false, bytes, reason: 'invalid-property-set' };
+	if (!parsed || (parsed.damage.length && !options.dropDamaged)) return { ok: false, bytes, reason: 'invalid-property-set' };
 	const stored = parsed.sections.length;
+	if (parsed.damage.length && edits.length) for (const section of parsed.sections) section.layout = 'moved';
 	try {
 		let version = parsed.header[2]!;
 		for (const edit of edits) {
@@ -369,7 +404,8 @@ export function editOlePropertySets(bytes: Uint8Array, edits: readonly OleProper
 			});
 		}
 		if (parsed.sections.every((section) => !section.layout)) return { ok: true, bytes };
-		const output = assemble(bytes, parsed, stored, version);
+		// Bytes outside the sets of a damaged stream are what is left of the damage.
+		const output = parsed.damage.length ? assemble(new Uint8Array(), parsed, 0, version) : assemble(bytes, parsed, stored, version);
 		if (!readOlePropertySets(output)) return { ok: false, bytes, reason: 'invalid-property-set' };
 		return { ok: true, bytes: output };
 	} catch (error) {
@@ -387,5 +423,5 @@ export function createOlePropertySetStream(fmtid: string = FMTID_SUMMARY_INFORMA
 	// PropertySetSystemIdentifier ([MS-OSHARED] 2.3.3.1.1): Windows, version 10.0, as Office 16 writes it.
 	view.setUint32(4, 0x0002000a, true);
 	const start = HEADER + SECTION_HEADER;
-	return assemble(new Uint8Array(start), { header, sections: [newSection(formatGuid(guid), start)] }, 1, 0);
+	return assemble(new Uint8Array(start), { header, sections: [newSection(formatGuid(guid), start)], damage: [] }, 1, 0);
 }
