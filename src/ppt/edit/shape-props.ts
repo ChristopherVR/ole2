@@ -128,7 +128,8 @@ function writeTable(node: PptNode, properties: readonly Property[]): void {
 	node.instance = properties.length;
 }
 const tablesOf = (shape: PptNode): PptNode[] =>
-	shape.children!.filter((child) => TABLES.includes(child.type));
+	// In a damaged file a shape, or the record with the defaults of all shapes, can say that it holds no others.
+	(shape.children ?? refuse('Drawing record is damaged')).filter((child) => TABLES.includes(child.type));
 
 /** Values of a property in every table that states it. */
 export function getProps(shape: PptNode, id: number): number[] {

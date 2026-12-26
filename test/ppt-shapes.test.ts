@@ -19,6 +19,19 @@ function modified(mutate: (view: DataView, shape: ReturnType<typeof readPptSlide
 }
 
 describe('active preserved OfficeArt shape model', () => {
+	it('names damage when the record with the defaults of all shapes says that it holds no others', () => {
+		const input = new Uint8Array(readFileSync(new URL('./fixtures/ppt/classic-rectangle.ppt', import.meta.url))), stream = readCompoundFileStream(input, ['PowerPoint Document'])!;
+		const errors: unknown[] = [];
+		for (let at = 0; at + 8 <= stream.length; at++) {
+			if (stream[at] !== 0x0f || stream[at + 1] || stream[at + 2] !== 0x00 || stream[at + 3] !== 0xf0) continue;
+			const damaged = stream.slice();
+			damaged[at] = 0;
+			try { for (const slide of new PptDocument(replaceCompoundFileStream(input, ['PowerPoint Document'], damaged)).slides) for (const shape of slide.shapes) void [shape.fill, shape.line, shape.adjustments]; }
+			catch (error) { errors.push(error); }
+		}
+		expect(errors.length).toBeGreaterThan(0);
+		for (const error of errors) expect(error).toBeInstanceOf(UnsupportedOle2EditError);
+	});
 	it('decodes native visible shape identities, flags, primitive kind, names and exact master-unit anchors', () => {
 		const doc = new PptDocument(load());
 		expect(doc.slides.map(slide => slide.shapes.map(shape => [shape.shapeId, shape.flags, shape.kind, shape.name]))).toEqual([
