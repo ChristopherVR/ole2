@@ -39,6 +39,7 @@ import {
 import { isListContinuation, joinList, listLayout } from './legacy-excel-list-record.js';
 import { detailLists } from './legacy-excel-list-codec.js';
 import { readSheetFilter } from './legacy-excel-sheet-filter.js';
+import { isQueryPart, QUERY, readQueries } from './legacy-excel-query-codec.js';
 import { queryNames } from './legacy-excel-query-table.js';
 import { SHAPES } from './legacy-excel-object-read.js';
 import type { XlsRec } from './legacy-excel-stream-model.js';
@@ -126,6 +127,7 @@ export function parseSheet(
 			continue;
 		}
 		if (depth !== 1) continue;
+		if (opcode === QUERY || (listRecords.some(({ op }) => op === QUERY) && isQueryPart(opcode))) listRecords.push({ op: opcode, data });
 		const r = new ByteReader(data);
 		switch (opcode) {
 			case 0x0203:
@@ -338,6 +340,7 @@ export function parseSheet(
 	}
 
 	if (sheet.lists) detailLists(sheet.lists, listRecords);
+	if (sheet.queryTables) sheet.queries = readQueries(listRecords, globals.names, tab);
 	const filter = hasAutoFilter ? readSheetFilter(listRecords, globals.names, tab) : undefined;
 	if (filter) sheet.autoFilter = filter;
 	resolveFormulas(formulas, shared, arrays, globals);

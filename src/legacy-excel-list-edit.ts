@@ -12,11 +12,11 @@ import {
 	setFieldButton, setFieldTotal, setFilterButtons, SUBTOTALS, writeList,
 	type ListData, type ListField, type XlsListStyle, type XlsListTotal,
 } from './legacy-excel-list-codec.js';
-import { isListRecord, joinList, listSpan, splitList } from './legacy-excel-list-record.js';
+import { isListRecord, joinList, listSpan, splitList, type XlsList } from './legacy-excel-list-record.js';
 import { checkName } from './legacy-excel-reference-tables.js';
 import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { checkRange, overlaps, type XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
-import type { XlsRange, XlsWorkbook } from './legacy-excel-workbook-types.js';
+import type { XlsRange, XlsSheet, XlsWorkbook } from './legacy-excel-workbook-types.js';
 
 const FEATURE_HEADER = 0x0871;
 const SORT = 0x0895;
@@ -84,7 +84,8 @@ export class ListEditor {
 		private readonly tab: number,
 	) {}
 
-	add(input: XlsNewListInput): void {
+	/** Returns the name of the list. */
+	add(input: XlsNewListInput): string {
 		const { range, headerRow = true, totalRow = false, columnNames, ...rest } = input;
 		const area = checkRange(range);
 		if (headerRow && area.lastRow === area.firstRow) refuse('list-needs-data-row');
@@ -102,6 +103,7 @@ export class ListEditor {
 		delete rest.name;
 		this.#change(stored, { ...rest, totalRow });
 		this.#store(stored);
+		return list.name;
 	}
 
 	update(name: string, change: XlsListInput): void {
@@ -125,11 +127,66 @@ export class ListEditor {
 		this.editor.references.listsChanged();
 	}
 
-	/** Give a list of a query the rows that a refresh has written. */
-	refreshed(name: string, range: XlsRange): void {
+	/** Add a list over cells that a query has written; returns its number and those of its fields. */
+	addForQuery(input: XlsNewListInput): { id: number; fields: number[] } {
+		const stored = this.#find(this.add(input));
+		const { list } = stored;
+		list.source = QUERY_LIST;
+		list.fields.forEach((field, i) => (field.query = i + 1));
+		this.#store(stored);
+		return { id: list.id, fields: list.fields.map(({ id }) => id) };
+	}
+
+	/** Give a list of a query its new cells and columns; returns the numbers of the fields. */
+	refreshed(name: string, range: XlsRange, columns: readonly { id: number; caption: string; extra: boolean }[], now: Date): number[] {
 		const stored = this.#find(name);
-		stored.list.range = range;
-		this.#filterRows(stored.list, stored.filters, new Date());
+		const { list, filters } = stored;
+		const old = list.fields;
+		const moved = list.total && list.range.lastRow !== range.lastRow;
+		// Totals first: they still name the columns that a formula can belong to.
+		if (moved && old.some(({ totalFormula }) => totalFormula)) refuse('list-total-formula');
+		if (filters.size) this.#showRows(list.range);
+		const used = new Set<string>();
+		const kept = new Map<number, XlsFilter>();
+		list.fields = columns.map(({ id, caption, extra }, i) => {
+			const at = old.findIndex((field) => field.query === id);
+			const text = extra && at >= 0 ? old[at]!.caption : caption;
+			if (!text || used.has(fold(text))) refuse('invalid-list-column');
+			used.add(fold(text));
+			const filter = filters.get(at);
+			if (filter) kept.set(i, filter);
+			if (filter && extra) refuse('filter-not-supported');
+			const field = at < 0 ? newField(list.nextField++, text, hasFilterButtons(list)) : { ...old[at]!, caption: text };
+			return { ...field, query: id };
+		});
+		list.range = range;
+		stored.filters = kept;
+		if (old.length !== columns.length) stored.sorting = [];
+		if (list.total) this.#writeTotals(list);
+		if (filters.size) {
+			this.#filterRows(list, kept, now);
+			this.#encodeFilters(stored, now);
+		}
+		this.#store(stored);
+		return list.fields.map(({ id }) => id);
+	}
+
+	/** Take over a new text of a header cell; one that is no name for a column leaves the list as it is. */
+	headerWritten(row: number, col: number, text: string): void {
+		const item = headerAt(this.workbook.sheets[this.tab]!, row, col);
+		if (!item || !text || text.length > MAX_CAPTION) return;
+		const stored = this.#find(item.name);
+		const at = col - stored.list.range.firstCol;
+		if (stored.list.fields.some((field, i) => i !== at && fold(field.caption) === fold(text))) return;
+		stored.list.fields[at]!.caption = text;
+		this.#store(stored);
+	}
+
+	/** Make the list of a query an ordinary one. */
+	detach(name: string): void {
+		const stored = this.#find(name);
+		stored.list.source = 0;
+		for (const field of stored.list.fields) delete field.query;
 		this.#store(stored);
 	}
 
@@ -332,6 +389,8 @@ export class ListEditor {
 				if (!hasFilterButtons(list)) refuse('list-has-no-filter');
 				setFieldButton(field, input.filterButton);
 			}
+			// The results of new formulas are not known yet.
+			if (input.formula !== undefined && (input.filter || filters.has(at))) refuse('filter-not-supported');
 			if (input.filter === undefined) continue;
 			if (input.filter && !hasFilterButtons(list)) refuse('list-has-no-filter');
 			filtered = true;
@@ -502,6 +561,11 @@ export class ListEditor {
 		const at = records.findIndex(({ op }) => op === FEATURE_HEADER);
 		if (at >= 0) records.splice(at, 1);
 	}
+}
+
+/** The list whose header has this cell. */
+export function headerAt({ lists }: XlsSheet, row: number, col: number): XlsList | undefined {
+	return lists?.find(({ range, headerRow, fields }) => fields && headerRow && row === range.firstRow && col >= range.firstCol && col <= range.lastCol);
 }
 
 const NO_LIST = 0xffffffff;

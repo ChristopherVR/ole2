@@ -27,7 +27,8 @@ import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settin
 import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
-import { ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
+import { headerAt, ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
+import { QueryEditor, type XlsQueryRows, type XlsQueryTableInput } from './legacy-excel-query-edit.js';
 import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
@@ -50,6 +51,7 @@ export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsListColumnInput, XlsListInput, XlsNewListInput } from './legacy-excel-list-edit.js';
+export type { XlsQueryRows, XlsQueryTableInput } from './legacy-excel-query-edit.js';
 export type { XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
 export type { XlsBorderEdgeInput, XlsColorInput, XlsFillInput, XlsFontPatch, XlsStylePatch } from './legacy-excel-style-editor.js';
@@ -289,6 +291,14 @@ export class XlsSheetNode {
  updateList(name: string, change: XlsListInput): void { const copy = structuredClone(change); this.document.editLists(this.index, (lists) => lists.update(name, copy)); }
  /** Turns a list into plain cells; `clear` empties them too. */
  removeList(name: string, options: { clear?: boolean } = {}): void { const clear = options.clear === true; this.document.editLists(this.index, (lists) => lists.remove(name, clear)); }
+ /** Query tables of the sheet, with their sources. */
+ get queryTables() { return this.snapshot.queries ?? Object.freeze([]); }
+ /** Adds a query table with the rows it returned. Nothing is fetched; Excel can refresh it later. */
+ addQueryTable(input: XlsQueryTableInput): void { const copy = structuredClone(input); this.document.editQueries(this.index, (queries) => queries.add(copy)); }
+ /** Replaces the rows of a query table by new ones that the caller fetched. */
+ refreshQueryTable(name: string, result: XlsQueryRows): void { const copy = structuredClone(result); this.document.editQueries(this.index, (queries) => queries.refresh(name, copy)); }
+ /** Removes a query table and keeps its cells; `clear` empties them too. */
+ removeQueryTable(name: string, options: { clear?: boolean } = {}): void { const clear = options.clear === true; this.document.editQueries(this.index, (queries) => queries.remove(name, clear)); }
  /** The filter of the sheet itself. Lists have their own. */
  get autoFilter() { return this.snapshot.autoFilter; }
  /** Puts filter buttons on the first row of a range and hides the rows that the filters exclude. `null` removes the filter. */
@@ -350,6 +360,8 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** @internal All changes are validated and parsed before committing bytes. */
  setCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
+  const sheet = this.#model.sheets[sheetIndex];
+  if (sheet && typeof value === 'string' && headerAt(sheet, row, col)) return this.setCells(sheetIndex, [{ row, col, value }]);
   this.#checkWritable();
   this.#settingCellValue = true;
   try { this.#applyCellValue(sheetIndex, row, col, value); }
@@ -512,6 +524,16 @@ export class XlsDocument extends Ole2DocumentBase {
   });
  }
  /** @internal */
+ editQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void {
+  this.#exclusive(() => {
+   let queries: QueryEditor | undefined;
+   this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'lists', 'rows', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
+    queries = new QueryEditor(editor, this.#model, sheetIndex);
+    run(queries);
+   });
+  });
+ }
+ /** @internal */
  setAutoFilter(sheetIndex: number, range: XlsRange | null, options: XlsSheetFilterInput): void {
   this.#exclusive(() => {
    const area = range && { ...range }, input = structuredClone(options);
@@ -534,7 +556,11 @@ export class XlsDocument extends Ole2DocumentBase {
    const list = Array.from(cells, ({ row, col, xf, value, formula }) => ({ row, col, xf, value: value === undefined ? undefined : structuredClone(value), formula }));
    if (!list.length) return;
    const targets = new Map(list.map(item => [item.row * 256 + item.col, item]));
-   this.#edit({ cells: (s, r, c) => s === sheetIndex && targets.has(r * 256 + c) }, true, editor => {
+   const sheet = this.#model.sheets[sheetIndex];
+   const headers = sheet?.lists ? list.filter(({ row, col, value }) => typeof value === 'string' && headerAt(sheet, row, col)) : [];
+   this.#edit({ cells: (s, r, c) => s === sheetIndex && targets.has(r * 256 + c), ...(headers.length ? { parts: { sheet: sheetIndex, keys: ['lists'] } } : {}) }, true, editor => {
+    // The columns of a list are named by its header cells.
+    for (const { row, col, value } of headers) new ListEditor(editor, this.#model, sheetIndex).headerWritten(row, col, value as string);
     for (const { row, col, xf, value, formula } of list) {
      if (formula === undefined && value === undefined) throw new XlsRefusal('invalid-edit');
      const content: XlsCellContent = formula === undefined ? { value: value! } : { formula, value };

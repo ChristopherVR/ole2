@@ -400,7 +400,8 @@ export function readExtendedFilter(
 	if (data.length < HEAD) return undefined;
 	const view = viewOf(data);
 	const count = view.getUint32(26, true);
-	const dates = view.getUint32(30, true);
+	// Excel can store -1 with a colour, which has no criteria.
+	const dates = view.getInt32(30, true) === -1 ? 0 : view.getUint32(30, true);
 	const own = view.getUint32(40, true);
 	const span = 1 + count + dates;
 	const list = own === NO_LIST ? undefined : own;

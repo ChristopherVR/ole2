@@ -18,6 +18,7 @@ import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
 import type { XlsControl } from './legacy-excel-control-read.js';
 import type { XlsList } from './legacy-excel-list-record.js';
+import type { XlsQueryTable } from './legacy-excel-query-codec.js';
 import type { XlsSheetFilter } from './legacy-excel-sheet-filter.js';
 import type { XlsOleObject } from './legacy-excel-ole-read.js';
 import type { XlsShape } from './legacy-excel-shape-read.js';
@@ -40,6 +41,8 @@ export interface XlsError {
 
 /** A cell value: number (dates are serial numbers), text, boolean, error or empty. */
 export type XlsCellValue = number | string | boolean | XlsError | null;
+
+export type { XlsQuerySource, XlsQueryTable, XlsTextDelimiters } from './legacy-excel-query-codec.js';
 
 /** An inclusive cell range. */
 export interface XlsRange {
@@ -513,6 +516,8 @@ export interface XlsSheet {
 	autoFilter?: XlsSheetFilter;
 	/** Names of the sheet's query tables, when there are any. */
 	queryTables?: string[];
+	/** The same query tables with their sources and cells. */
+	queries?: XlsQueryTable[];
 	/** Content this reader saw but does not model (charts, pictures, conditional formats, ...). */
 	unsupported: string[];
 }

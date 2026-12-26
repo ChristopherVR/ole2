@@ -39,6 +39,8 @@ const TAIL_ORDER: readonly (readonly number[])[] = [
 	[0x01b2, 0x01be],
 ];
 
+const LISTS: ReadonlySet<number> = new Set([0x0871, 0x0872, 0x0878]);
+
 /** Insert records where the worksheet grammar expects a record of type `op`. */
 export function insertTail(sheet: XlsSubstream, op: number, added: readonly XlsRec[]): void {
 	const rank = TAIL_ORDER.findIndex((group) => group.includes(op));
@@ -49,6 +51,8 @@ export function insertTail(sheet: XlsSubstream, op: number, added: readonly XlsR
 	for (let i = 0; i < records.length; i++) {
 		if (records[i]!.op === 0x0809) depth++;
 		if (records[i]!.op === 0x000a) depth--;
+		// A list has its own SORTDATA after it.
+		if (depth === 1 && LISTS.has(records[i]!.op)) break;
 		if (depth === 1 && before.has(records[i]!.op)) at = i + recordSpan(records, i);
 	}
 	if (at < 0) refuse('malformed-records');

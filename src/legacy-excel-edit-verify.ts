@@ -55,6 +55,7 @@ const PARTS: readonly SheetPart[] = [
 	'protection',
 	'pivotTables',
 	'queryTables',
+	'queries',
 	'lists',
 	'autoFilter',
 	'unsupported',
