@@ -9,7 +9,8 @@ import type { XlsChartAxis, XlsChartGroup } from '../legacy-excel-chart-read.js'
 import type { XlsLabelPosition } from '../legacy-excel-chart-parts-read.js';
 import { niceScale, Scale, type ScaleRoom } from './axis-scale.js';
 import type { Point, Stroke } from './emf-canvas.js';
-import { ascent, earlierRoom, heightOf, keyWidth, labelBase, labelGap, labelRise, labelRoom, shrink, titleHeight, wrap, type TextLook } from './layout.js';
+import { axisTitleRoom, lastRoom, shareWidth, levelNames, levelRoom, plainRoom, riseRoom, sideNames, sideRoom, valueSpacing, type SideNames } from './earlier-layout.js';
+import { ascent, heightOf, keyWidth, labelBase, labelGap, labelRise, labelRoom, titleHeight, wrap, type TextLook } from './layout.js';
 import { HAIRLINE, isPie, MAX_POINTS, numberOf, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
 import { errorRanges, fitTrend, type TrendCurve } from './trend.js';
 
@@ -94,10 +95,12 @@ class PlotArea {
 	/** How far labels reach to the left of the plot area. */
 	#overhang = 0;
 	readonly #names = new Map<Frame, Names>();
+	readonly #sideNames = new Map<Frame, SideNames>();
 
 	constructor(
 		readonly p: ChartPainter,
 		readonly outer: Box,
+		readonly spare = 0,
 	) {
 		this.#box = { ...outer };
 	}
@@ -168,21 +171,22 @@ class PlotArea {
 			const count = Math.max(longest + Math.max(0, extra), shared && !points ? shared.count : 1);
 			if (shared && !points) shared.count = count;
 			const percent = !points && own.every((i) => groups[i]!.grouping === 'percent');
+			const reach = shared && !values ? ([0, 1] as [number, number]) : reachOf(this.#reach(secondary || axes.secondaryValue ? own : groups.map((_, i) => i).filter((i) => own.includes(i) || this.#follows(i, flat, points))));
 			const scale =
 				shared && !values
 					? shared.scale
 					: new Scale(
-							niceScale(...reachOf(this.#reach(secondary || axes.secondaryValue ? own : groups.map((_, i) => i).filter((i) => own.includes(i) || this.#follows(i, flat, points)))), values, this.#room(values, flat ? box.w : box.h, flat, percent)),
+							niceScale(...reach, values, this.#room(values, this.p.chart.earlierLayout ? this.#lengthOf(flat, false, flat ? category : values, flat ? values : category, { count, members, values }) : flat ? box.w : box.h, flat, percent, percent ? undefined : this.p.number(reach[1], values, false, members[0]))),
 							values,
 						);
 			let across: Scale | undefined;
 			if (points && shared && !category) across = shared.across;
 			else if (points) {
-				const reach = members.flatMap((item) => {
+				const ranges = members.flatMap((item) => {
 					const { xs, trends, across: bars } = this.#extras.get(item)!;
 					return [...xs, ...trends.flatMap(({ curve }) => [curve.from, curve.to]), ...(bars ?? []).flatMap((range) => range ?? [])];
 				});
-				across = new Scale(niceScale(...reachOf(reach), category, this.#room(category, box.w, true)), category);
+				across = new Scale(niceScale(...reachOf(ranges), category, this.#room(category, this.p.chart.earlierLayout ? this.#lengthOf(false, true, values, category, { count, members, values }) : box.w, true)), category);
 			}
 			this.#frames.push({
 				secondary,
@@ -200,8 +204,10 @@ class PlotArea {
 			});
 		}
 	}
-	#room(axis: XlsChartAxis | undefined, length: number, level: boolean, exact = false): ScaleRoom {
-		const height = heightOf(this.p.look(axis?.labelFont));
+	#room(axis: XlsChartAxis | undefined, length: number, level: boolean, exact = false, widest?: string): ScaleRoom {
+		const look = this.p.look(axis?.labelFont);
+		const height = heightOf(look);
+		if (this.p.chart.earlierLayout) return { room: Math.max(1, length), spacing: valueSpacing(look, level, widest), exact };
 		return { room: Math.max(1, length - (level ? 0 : height * 1.1)), spacing: height * (level ? 2.2 : 1.1), exact };
 	}
 	/** Whether a secondary group without axes of its own uses the primary ones; its values count for their scale. */
@@ -284,7 +290,7 @@ class PlotArea {
 			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
 			const turned = (edge === 'left' || edge === 'right') && axis.titleRotation !== 0;
 			const wide = p.textWidth(text, look);
-			const thick = (edge === 'left' || edge === 'right') && !turned ? Math.min(outer.w * 0.3, wide) + 3 : titleHeight(look);
+			const thick = (edge === 'left' || edge === 'right') && !turned ? Math.min(outer.w * 0.3, wide) + 3 : chart.earlierLayout ? axisTitleRoom(look) : titleHeight(look);
 			take(edge, thick);
 			titled.add(edge);
 			return (): void => {
@@ -295,12 +301,15 @@ class PlotArea {
 					canvas.text(p.clip(text, outer.w * 0.3, look), (edge === 'left' ? x : x + w - thick) + 1.5 + dx, this.#box.y + this.#box.h / 2 - heightOf(look) / 2 + ascent(look) + dy, look);
 					return;
 				}
-				const base = 1.5 + ascent(look);
+				const outwards = edge === 'left' || edge === 'top';
+				const base = !chart.earlierLayout ? 1.5 + ascent(look) : outwards ? plainRoom + 2.5 + look.size * 0.94 : thick - plainRoom - 2.8 - look.size * 0.44;
 				const [dx, dy] = place ? [place.x * (place.of ? this.#box.w : whole.w), place.y * (place.of ? this.#box.h : whole.h)] : [0, 0];
 				const fixed = place?.from === 'chart' ? { x: whole.x + dx, y: whole.y + dy } : undefined;
 				const long = p.textWidth(p.clip(text, vertical ? outer.h : outer.w, look), look);
 				const [left, top] = vertical ? [(fixed?.x ?? (edge === 'left' ? x : x + w - thick) + dx) + base, fixed ? fixed.y + long / 2 : this.#box.y + this.#box.h / 2 + dy] : [fixed ? fixed.x + long / 2 : this.#box.x + this.#box.w / 2 + dx, (fixed?.y ?? (edge === 'top' ? y : y + h - thick) + dy) + base];
-				canvas.text(p.clip(text, vertical ? outer.h : outer.w, look), left, top, { ...look, align: 'center', vertical });
+				// The earlier rules centre a text by its width in whole pixels.
+				const [offX, offY] = !chart.earlierLayout ? [0, 0] : vertical ? [0, long * 0.09] : [1.7, 0];
+				canvas.text(p.clip(text, vertical ? outer.h : outer.w, look), left + offX, top + offY, { ...look, align: 'center', vertical });
 			};
 		});
 		// The data table takes the place of the category labels.
@@ -310,18 +319,12 @@ class PlotArea {
 		if (table.length) take('bottom', row * (table.length + 1));
 		const tableTop = box.y + box.h;
 		const used = new Set<Edge>();
-		const frames = this.#frames.map((frame) => ({ frame, ...this.#labels(frame, table.length > 0, used, titled) }));
+		const frames = chart.earlierLayout ? this.#earlierLabels(table.length > 0, take) : this.#frames.map((frame) => ({ frame, ...this.#labels(frame, table.length > 0, used, titled) }));
 		if (table.length) {
 			const wide = this.#tableHead(table);
 			if (box.x - outer.x < wide) take('left', wide - (box.x - outer.x));
 		}
-		take('left', Math.max(0, Math.min(this.#overhang, outer.w * 0.3) - (box.x - whole.x)));
-		// Half of the topmost label of a vertical axis, and of the last one of a horizontal axis.
-		const [across, upwards] = main.flat ? [main.values, main.category] : [main.category, main.values];
-		if (upwards && upwards.labels !== 'none' && !main.flat) take('top', Math.max(0, labelRise(p.look(upwards.labelFont)) - (box.y - outer.y)));
-		const last = main.flat ? p.number(main.scale.max, main.values, main.percent, main.members[0]) : main.across ? this.#acrossText(main, main.across.max) : main.between ? '' : p.category(main.members[0]!, main.count - 1, main.category);
-		if (across && across.labels !== 'none' && !this.#names.get(main)?.angle) take('right', Math.max(0, p.textWidth(last, p.look(across.labelFont)) / 2 - (outer.x + outer.w - box.x - box.w)));
-		if (chart.earlierLayout) shrink(box, earlierRoom(main.flat ? main.category : main.values, main.flat ? main.values : main.category, chart, main.flat));
+		if (!chart.earlierLayout) this.#overhangs(main, take);
 		const place = chart.plotArea.place;
 		if (place?.inner && place.width && place.height) Object.assign(box, { x: whole.x + place.x * whole.w, y: whole.y + place.y * whole.h, w: place.width * whole.w, h: place.height * whole.h });
 		if (box.w < 5 || box.h < 5) return;
@@ -332,6 +335,106 @@ class PlotArea {
 		for (const { frame, value, category } of frames) this.#axes(frame, value, category);
 		if (table.length) this.#table(main, table, row, tableTop);
 		for (const draw of drawTitles) draw();
+	}
+	/** Room for labels that reach over the ends of their axes. */
+	#overhangs(main: Frame, take: (edge: Edge | undefined, room: number) => void): void {
+		const { p, outer } = this;
+		const box = this.#box;
+		take('left', Math.max(0, Math.min(this.#overhang, outer.w * 0.3) - (box.x - p.frame.x)));
+		// Half of the topmost label of a vertical axis, and of the last one of a horizontal axis.
+		const [across, upwards] = main.flat ? [main.values, main.category] : [main.category, main.values];
+		if (upwards && upwards.labels !== 'none' && !main.flat) take('top', Math.max(0, labelRise(p.look(upwards.labelFont)) - (box.y - outer.y)));
+		const last = main.flat ? p.number(main.scale.max, main.values, main.percent, main.members[0]) : main.across ? this.#acrossText(main, main.across.max) : main.between ? '' : p.category(main.members[0]!, main.count - 1, main.category);
+		if (across && across.labels !== 'none' && !this.#names.get(main)?.angle) take('right', Math.max(0, p.textWidth(last, p.look(across.labelFont)) / 2 - (outer.x + outer.w - box.x - box.w)));
+	}
+	/** The same for charts that Excel lays out with its earlier rules, which start at the edge of the chart, its title and its legend. */
+	#earlierLabels(table: boolean, take: (edge: Edge | undefined, room: number) => void): { frame: Frame; value: number | undefined; category: number | undefined }[] {
+		const { p } = this;
+		const box = this.#box;
+		const room: Record<Edge, number> = { left: plainRoom, right: plainRoom, top: plainRoom + 0.5, bottom: plainRoom };
+		const used = new Set<Edge>();
+		const later: (() => void)[] = [];
+		const reserve = (edge: Edge | undefined, size: number): void => {
+			if (edge) room[edge] = Math.max(room[edge], size);
+		};
+		/** Both ends of a horizontal axis. */
+		const ends = (first: string, last: string, look: TextLook, percent = false): void => {
+			reserve('left', lastRoom(shareWidth(p.textWidth(first, look), look, percent)));
+			reserve('right', lastRoom(shareWidth(p.textWidth(last, look), look, percent)));
+		};
+		const frames = this.#frames.map((frame) => {
+			const { flat, category, values, scale, across, members, count, between } = frame;
+			const place = (axis: XlsChartAxis | undefined, line: number, other: XlsChartAxis | undefined, level: boolean, numbers: (() => string[]) | undefined): number | undefined => {
+				if (!axis || axis.labels === 'none') return undefined;
+				let at = this.#labelLine(axis, line, other);
+				if (frame.secondary && this.#edge(level, at) && used.has(this.#edge(level, at)!)) at = 1 - at;
+				const edge = this.#edge(level, at);
+				if (edge) used.add(edge);
+				const look = p.look(axis.labelFont);
+				if (numbers) {
+					const texts = numbers();
+					if (level) {
+						if (edge) reserve(edge, levelRoom(look, 1));
+						ends(texts[0] ?? '', texts.at(-1) ?? '', look, frame.percent);
+					} else {
+						if (edge) reserve(edge, sideRoom(shareWidth(Math.max(0, ...texts.map((text) => p.textWidth(text, look))), look, frame.percent)));
+						reserve('top', riseRoom(look));
+						reserve('bottom', riseRoom(look) - 0.5);
+					}
+				} else if (level) {
+					// The labels depend on the length of the axis, and so on what stands at its ends.
+					later.push(() => {
+						const texts = this.#texts(frame, axis);
+						const interval = axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined;
+						const arrange = () => levelNames(texts, look, (box.w - room.left - room.right) / Math.max(1, between ? count : count - 1), between, box, interval, !p.chart.title && !p.chart.legend, (names) => p.frame.h * 0.31 <= box.h + this.spare - room.top - names.room && p.frame.w * 0.51 <= box.w - Math.max(room.left, names.left) - room.right);
+						let names = arrange();
+						if (!between) {
+							// The labels at both ends count with the width of the widest one, as far as it fits between two of them.
+							const wide = Math.max(0, ...texts.map((text) => p.textWidth(text, look)));
+							const apart = (box.w - room.left - room.right) / Math.max(1, count - 1);
+							if (names.angle) reserve('right', plainRoom + 4);
+							else for (const end of ['left', 'right'] as const) reserve(end, lastRoom(Math.min(wide, apart)));
+							names = arrange();
+						}
+						for (let i = 0; i < 3 && names.angle === 45 && edge !== 'top'; i++) {
+							reserve('left', names.left);
+							names = arrange();
+						}
+						this.#names.set(frame, names);
+						if (edge) reserve(edge, names.room);
+					});
+				} else {
+					const names = this.#beside(frame, axis);
+					this.#sideNames.set(frame, names);
+					if (edge) reserve(edge, sideRoom(names.width));
+					// The lowest of the turned labels hangs below its bar.
+					if (names.turned) reserve('bottom', names.width + 13);
+				}
+				return at;
+			};
+			const value = place(values, this.#valueLine(frame), category, flat, () => [...scale.ticks()].map((tick) => p.number(tick, values, frame.percent, members[0])));
+			const hidden = table && !flat && !across;
+			return { frame, value, category: hidden ? undefined : place(category, scale.at(scale.crossing), values, !flat, across && (() => [...across.ticks()].map((tick) => this.#acrossText(frame, tick)))) };
+		});
+		for (const settle of later) settle();
+		for (const [edge, size] of Object.entries(room)) take(edge as Edge, size);
+		return frames;
+	}
+	#texts({ count, members: [first] }: Pick<Frame, 'count' | 'members'>, axis: XlsChartAxis | undefined): string[] {
+		return Array.from({ length: Math.min(count, MAX_POINTS) }, (_, i) => (i < first!.numbers.length || first!.categoryNames.length > i ? this.p.category(first!, i, axis) : ''));
+	}
+	/** Labels of bars, which count on one line of values below them. */
+	#beside(frame: Pick<Frame, 'count' | 'members' | 'values'>, axis: XlsChartAxis): SideNames {
+		const tall = this.#box.h - plainRoom - 0.5 - levelRoom(this.p.look(frame.values?.labelFont), 1);
+		return sideNames(this.#texts(frame, axis), this.p.look(axis.labelFont), Math.max(1, tall) / Math.max(1, frame.count), this.#box, axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined);
+	}
+	/** Length of a value axis before its labels are known, by which Excel chooses its step. */
+	#lengthOf(flat: boolean, points: boolean, side: XlsChartAxis | undefined, bottom: XlsChartAxis | undefined, frame: Pick<Frame, 'count' | 'members' | 'values'>): number {
+		const { p, outer } = this;
+		const shown = (axis: XlsChartAxis | undefined): boolean => axis !== undefined && axis.labels !== 'none';
+		if (!flat && !points) return outer.h + this.spare - (shown(side) ? riseRoom(p.look(side!.labelFont)) : plainRoom) - (shown(bottom) ? levelRoom(p.look(bottom!.labelFont), 1) : plainRoom);
+		const beside = !shown(side) ? plainRoom : sideRoom(points ? p.look(side!.labelFont).size * 1.2 : this.#beside(frame, side!).width);
+		return outer.w - beside - plainRoom - 6.5;
 	}
 	/** Space for the labels of both axes, and the lines they stand on. */
 	#labels(frame: Frame, table: boolean, used: Set<Edge>, titled: ReadonlySet<Edge>): { value: number | undefined; category: number | undefined } {
@@ -384,8 +487,7 @@ class PlotArea {
 	#arrange(frame: Frame, axis: XlsChartAxis, look: TextLook): Names {
 		const { p } = this;
 		const slot = this.#slot(frame);
-		const [first] = frame.members;
-		const texts = Array.from({ length: Math.min(frame.count, MAX_POINTS) }, (_, i) => (i < first!.numbers.length || first!.categoryNames.length > i ? p.category(first!, i, axis) : ''));
+		const texts = this.#texts(frame, axis);
 		const fixed = axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined;
 		const own = slot * (fixed ?? 1);
 		const lines = texts.map((text, i) => (i % (fixed ?? 1) ? [] : wrap(text, own, look)));
@@ -500,8 +602,19 @@ class PlotArea {
 				const above = line >= 0.999;
 				if (!angle) parts.forEach((part, n) => text(part, axis, [x, above ? y - (parts.length - 1 - n) * height : y + n * height], line, true));
 				// Turned labels end at their category below the axis, and start there above it.
-				else p.canvas.text(parts[0]!, x + (angle === 90 ? look.size * 0.35 : look.size * 0.25), above ? y - height * 0.5 : y + height * (angle === 90 ? 0.5 : 0.75), { ...look, align: above ? 'left' : 'right', angle });
+				else if (parts.length > 1) parts.forEach((part, n) => p.canvas.text(part, x + look.size * 0.35 + (n - (parts.length - 1) / 2) * height, above ? y - height * 0.5 - this.#half(parts, part, look) : y + height * 0.5 + this.#half(parts, part, look), { ...look, align: above ? 'left' : 'right', angle }));
+				else p.canvas.text(parts[0] ?? '', x + (angle === 90 ? look.size * 0.35 : look.size * 0.25), above ? y - height * 0.5 : y + height * (angle === 90 ? 0.5 : 0.75), { ...look, align: above ? 'left' : 'right', angle });
 			});
+			return;
+		}
+		const own = this.#sideNames.get(frame);
+		if (own) {
+			for (let i = 0; i < own.lines.length; i += own.every) {
+				const [parts, at] = [own.lines[i]!, this.#spot(frame, this.#share(frame, i + 1), line)];
+				// Lines of one label stand under each other's middle.
+				if (own.turned && parts[0]) p.canvas.text(parts[0], at[0] - height * 0.75, at[1] + height * 0.3, { ...look, align: 'right', angle: 45 });
+				else parts.forEach((part, n) => part && text(part, axis, [at[0] + (line >= 0.999 ? 1 : -1) * this.#half(parts, part, look), at[1] + (n - (parts.length - 1) / 2) * height], line, false));
+			}
 			return;
 		}
 		const slot = this.#slot(frame);
@@ -510,6 +623,10 @@ class PlotArea {
 			const label = p.category(frame.members[0]!, i, axis);
 			if (label) text(p.clip(label, this.outer.w * 0.4, look), axis, this.#spot(frame, this.#share(frame, i + 1), line), line, false);
 		}
+	}
+	/** How far a line lies in from the edge of the widest one. */
+	#half(parts: readonly string[], part: string, look: TextLook): number {
+		return (Math.max(...parts.map((item) => this.p.textWidth(item, look))) - this.p.textWidth(part, look)) / 2;
 	}
 	#tableHead(rows: readonly Drawn[]): number {
 		const look = this.p.look(this.p.chart.axes.category?.labelFont);
@@ -771,9 +888,9 @@ class PlotArea {
 export const sideOf = (position: XlsLabelPosition | undefined): Side =>
 	position === 'above' || position === 'below' || position === 'left' || position === 'center' ? position : 'right';
 
-/** Draw the axes and all groups that use them into `box`. */
-export function drawPlotArea(painter: ChartPainter, box: Box): void {
-	new PlotArea(painter, box).draw();
+/** Draw the axes and all groups that use them into `box`; `spare` is the height a legend took from it. */
+export function drawPlotArea(painter: ChartPainter, box: Box, spare?: number): void {
+	new PlotArea(painter, box, spare).draw();
 }
 
 /** A curve through the points (Catmull-Rom), cut into short lines. */

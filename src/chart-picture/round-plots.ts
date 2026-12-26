@@ -8,6 +8,7 @@ import type { XlsChartGroup } from '../legacy-excel-chart-read.js';
 import type { XlsLabelPosition } from '../legacy-excel-chart-parts-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Frame, Point, Stroke } from './emf-canvas.js';
+import { pieSize, radarSize, webLabel } from './earlier-layout.js';
 import { heightOf } from './layout.js';
 import { darker } from './paint.js';
 import { HAIRLINE, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
@@ -45,9 +46,9 @@ export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series:
 	const view = group.type === 'pie' ? group.view3d : undefined;
 	const tilt = ((view?.elevation ?? 90) * Math.PI) / 180;
 	const squash = view ? Math.max(0.1, Math.abs(Math.sin(tilt))) : 1;
-	const depth = view ? 0.25 * Math.cos(tilt) * Math.min(3, (view.height ?? 100) / 100) : 0;
+	const depth = view ? (p.chart.earlierLayout ? 0.2875 : 0.25) * Math.cos(tilt) * Math.min(3, (view.height ?? 100) / 100) : 0;
 	const spread = 1 + furthest / 100;
-	const radius = Math.max(2, (Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth))) * (p.chart.earlierLayout ? EARLIER_PIE : labelShare(p, first)));
+	const radius = Math.max(2, p.chart.earlierLayout ? pieSize(box, squash + depth / 2) / 2 / spread : Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth)) * labelShare(p, first));
 	const disc: Disc = { x: box.x + box.w / 2, y: box.y + box.h / 2 - (radius * depth) / 2, outer: radius, inner: 0, squash, thick: radius * depth };
 	p.plot = { x: disc.x - radius, y: disc.y - radius * squash, w: radius * 2, h: radius * (2 * squash + depth) };
 	const hole = group.type === 'doughnut' ? Math.max(0.1, Math.min(0.9, (group.holeSize || 50) / 100)) : 0;
@@ -70,8 +71,6 @@ function slicesOf(numbers: readonly (number | undefined)[], start: number): Slic
 		return [slice];
 	});
 }
-/** Share of its room that a pie gets in a chart of the earlier layout. */
-const EARLIER_PIE = 0.873;
 /** With labels that may lie outside, Excel makes a pie so much smaller. */
 const LABELLED = 0.866;
 const labelShare = (p: ChartPainter, series: Drawn): number =>
@@ -255,8 +254,8 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	const size = heightOf(look);
 	const count = Math.max(3, series.reduce((most, item) => Math.max(most, item.numbers.length), 0));
 	const named = groups.some((group) => (group.type === 'radar' || group.type === 'filledRadar') && group.categoryLabels !== false);
-	const names = named && series[0] ? Array.from({ length: Math.min(count, 360) }, (_, i) => p.textWidth(p.category(series[0]!, i), look)) : [];
-	const radius = Math.max(5, p.chart.earlierLayout ? Math.min(box.w - Math.max(0, ...names) * 0.86, box.h) * 0.465 - 9 - size : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
+	const names = named && series[0] ? Array.from({ length: Math.min(count, 360) }, (_, i) => p.category(series[0]!, i)) : [];
+	const radius = Math.max(5, p.chart.earlierLayout ? radarSize(box, look, names) / 2 : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
 	const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2];
 	p.plot = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
 	canvas.rect(p.plot.x, p.plot.y, p.plot.w, p.plot.h, p.fill(p.chart.plotArea.fill, undefined), p.border(p.chart.plotArea));
@@ -276,8 +275,18 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 		if (!named || !series[0] || i >= 360) continue;
 		const side = Math.sin((i / count) * TURN);
 		const [ownX, ownY] = at(i, 1 + (size * 0.6) / radius);
-		const [x, y] = p.chart.earlierLayout ? [at(i, 1)[0], ownY - size * 0.8 * Math.cos((i / count) * TURN)] : [ownX, ownY];
-		canvas.text(p.clip(p.category(series[0], i), box.w / 3, look), x, y + look.size * 0.35, { ...look, align: side > 0.2 ? 'left' : side < -0.2 ? 'right' : 'center' });
+		// The earlier layout puts the names next to the web, above and below it by their height.
+		const [rimX, rimY] = at(i, 1 + 2 / radius);
+		const [x, y] = p.chart.earlierLayout ? [rimX, rimY - (Math.abs(side) < 0.2 ? Math.sign(Math.cos((i / count) * TURN)) * size * 0.61 : 0)] : [ownX, ownY];
+		const align = side > 0.2 ? 'left' : side < -0.2 ? 'right' : 'center';
+		if (!p.chart.earlierLayout) {
+			canvas.text(p.clip(p.category(series[0], i), box.w / 3, look), x, y + look.size * 0.35, { ...look, align });
+			continue;
+		}
+		const lines = webLabel(p.category(series[0], i), box.w, look);
+		const half = Math.max(...lines.map((line) => p.textWidth(line, look))) / 2;
+		const rise = (lines.length - 1) / 2;
+		lines.forEach((line, n) => canvas.text(line, x + (align === 'left' ? half : align === 'right' ? -half : 0), y + look.size * 0.35 + (n - rise - (align === 'center' ? Math.sign(Math.cos((i / count) * TURN)) * rise : 0)) * size, { ...look, align: 'center' }));
 	}
 	for (const item of series) {
 		// Lines run over missing points only when the chart bridges them.
@@ -306,6 +315,6 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	}
 	if (axis && axis.labels !== 'none') {
 		const own = p.look(axis.labelFont);
-		for (const tick of scale.ticks()) canvas.text(p.number(tick, axis, false, series[0]), cx - 3, cy - scale.at(tick) * radius + own.size * 0.35, { ...own, align: 'right' });
+		for (const tick of scale.ticks()) canvas.text(p.number(tick, axis, false, series[0]), cx - (p.chart.earlierLayout ? 11 : 3), cy - scale.at(tick) * radius + own.size * 0.35, { ...own, align: 'right' });
 	}
 }

@@ -1,0 +1,246 @@
+/**
+ * How Excel 16 lays out charts that no Excel from 2007 on saved. Their plot
+ * area comes from the code of Excel 2003, which counts in pixels of the screen
+ * and measures texts in whole pixels; legend and title come from the new code.
+ * All distances were measured over several hundred charts in Excel 16.
+ *
+ * @module chart-picture/earlier-layout
+ */
+
+import { heightOf, KEY_GAP, keyWidth, PAD, widthOf, wrap, type Box, type LegendEntry, type LegendLayout, type LegendSide, type TextLook } from './layout.js';
+
+/** Distances in points; Excel's pixels are half a point on the screen they were measured on. */
+const EDGE = 6;
+/** Between the edge of the chart and its plot area with its labels. */
+const MARGIN = 10;
+/** A legend is drawn at this share of the size of its font. */
+const LEGEND = 0.92;
+const SPACING = 0.99;
+/** Texts in whole pixels are a little wider than their outlines. */
+const HINTED = 1.03;
+/** Height of a line with accents but without the distance Excel adds between lines. */
+const TRUE_HEIGHTS: Readonly<Record<string, number>> = { arial: 1.117, 'times new roman': 1.107 };
+const tight = (look: TextLook): number => (TRUE_HEIGHTS[(look.face ?? 'Arial').toLowerCase()] ?? heightOf({ ...look, size: 1 })) * look.size * SPACING;
+
+export interface Room {
+	left: number;
+	top: number;
+	right: number;
+	bottom: number;
+}
+export const without = ({ x, y, w, h }: Box, { left, top, right, bottom }: Room): Box => ({ x: x + left, y: y + top, w: Math.max(0, w - left - right), h: Math.max(0, h - top - bottom) });
+
+/** Height the plot area of a chart `tall` points high loses to a title. */
+export const titleRoom = (look: TextLook, lines: number, tall: number): number => look.size * 1.75 + tall * 0.04 + (lines - 1) * (heightOf(look) + 1.7);
+
+// --- legend -------------------------------------------------------------------
+
+export interface EarlierLegend extends LegendLayout {
+	/** What the plot area loses to the legend. */
+	takes: Room;
+}
+/** Break a text into lines of a width, inside words that are too long. */
+export function fold(text: string, room: number, look: TextLook, most = 20): string[] {
+	const lines: string[] = [''];
+	for (const word of text.slice(0, 400).split(/\s+/)) {
+		const last = lines.at(-1)!;
+		const joined = last ? `${last} ${word}` : word;
+		if (widthOf(joined, look) <= room) {
+			lines[lines.length - 1] = joined;
+			continue;
+		}
+		let rest = word;
+		// A long word goes on where the text before it ends only when it has a line of its own.
+		if (last) lines.push('');
+		while (rest) {
+			let end = rest.length;
+			while (end > 1 && widthOf(rest.slice(0, end), look) > room) end--;
+			lines[lines.length - 1] = rest.slice(0, end);
+			rest = rest.slice(end);
+			if (rest) lines.push('');
+			if (lines.length > most) return lines.slice(0, most);
+		}
+	}
+	return lines.slice(0, most);
+}
+/** `top` is where the chart starts below its title. */
+export function earlierLegend(entries: readonly LegendEntry[], font: TextLook, side: LegendSide, frame: Box, top: number): EarlierLegend {
+	const look = { ...font, size: font.size * LEGEND };
+	const line = entries.some((entry) => entry.line);
+	const flat = side === 'top' || side === 'bottom';
+	const key = keyWidth(look, line);
+	/** From the edge of an entry to its text, and what an entry needs beside its text. */
+	const [start, rest] = line ? [2.61 * look.size, 3.26 * look.size] : [1.05 * look.size, 1.66 * look.size];
+	const limit = flat ? frame.w * 0.9 : frame.w / 3 + 3;
+	const texts = entries.map(({ text }) => fold(text, Math.max(8, limit - rest), look, 6));
+	const widths = texts.map((lines) => Math.max(...lines.map((part) => widthOf(part, look))));
+	const widest = Math.max(...widths);
+	const pitch = tight(look);
+	const row = EDGE + pitch * Math.max(...texts.map((lines) => lines.length));
+	const old = oldLegendSize(entries, font, line, flat, frame.w);
+	const takes: Room = { left: 0, top: 0, right: 0, bottom: 0 };
+	const base = { key, row, pitch, look };
+	if (!flat) {
+		const shown = texts.slice(0, Math.max(1, Math.floor((frame.y + frame.h - top - (top > frame.y ? 0 : EDGE)) / row)));
+		const w = widest + rest + (line ? 0 : 0);
+		const h = shown.length * row;
+		if (side === 'corner') {
+			const tall = entries.length * old.row + 3.5;
+			// A legend that takes half of the chart stands beside the plot area only.
+			if (tall < frame.h / 2) takes.top = tall;
+		}
+		takes[side === 'left' ? 'left' : 'right'] = old.width;
+		const x = side === 'left' ? frame.x + EDGE : frame.x + frame.w - EDGE - w;
+		const y = side === 'corner' ? top + (h > frame.h / 3 ? EDGE * 2 : EDGE) : (top + frame.y + frame.h - h) / 2;
+		return { ...base, box: { x, y, w, h }, places: shown.map((_, i) => [0, i * row]), textAt: start + (line ? 1.9 : 1.5), texts: shown.map((lines) => lines[0]!), lines: shown, takes };
+	}
+	const all = widths.reduce((sum, width) => sum + width, 0);
+	const [own, beside] = line ? [2.61 * look.size, 3.13 * look.size] : [1.005 * look.size, 1.207 * look.size];
+	const wide = Math.min(limit, all * 1.2 + texts.length * beside);
+	const gap = (wide - all - texts.length * own) / (texts.length + 1);
+	const put = (box: Omit<Box, 'x' | 'y'>, places: [number, number][], shown: string[][]): EarlierLegend => {
+		takes[side as 'top' | 'bottom'] = old.first + (old.rows - 1) * old.row;
+		const y = side === 'top' ? top + EDGE : frame.y + frame.h - EDGE - box.h;
+		return { ...base, box: { x: frame.x + (frame.w - box.w) / 2, y, ...box }, places, textAt: line ? 2.65 * look.size : 1.05 * look.size, texts: shown.map((lines) => lines[0]!), lines: shown, takes };
+	};
+	if (gap >= 0) {
+		let x = 0;
+		const places = widths.map((width): [number, number] => {
+			x += gap;
+			const at = x;
+			x += own + width;
+			return [at, 0];
+		});
+		return put({ w: wide, h: row }, places, texts);
+	}
+	const step = widest + own;
+	const most = Math.max(1, Math.min(texts.length, Math.floor(limit / step)));
+	const rows = Math.ceil(texts.length / most);
+	const columns = Math.ceil(texts.length / rows);
+	const shown = texts.slice(0, columns * Math.max(1, Math.floor((frame.h * 0.5) / row)));
+	const lines = Math.ceil(shown.length / columns);
+	return put({ w: columns * step, h: row * lines - 1.5 }, shown.map((_, i): [number, number] => [(i % columns) * step, Math.floor(i / columns) * row]), shown);
+}
+/** What the code of Excel 2003 reserves for a legend. */
+function oldLegendSize(entries: readonly LegendEntry[], font: TextLook, line: boolean, flat: boolean, wide: number): { width: number; first: number; row: number; rows: number } {
+	const size = Math.round(font.size * LEGEND * 2 + 0.2) / 2;
+	const look = { ...font, size: size * HINTED };
+	const beside = 9 + size * 1.23 + (line ? size * 1.42 : 0);
+	const names = flat ? entries.map(({ text }) => [text]) : entries.map(({ text }) => fold(text, Math.max(8, wide / 3 + 4 - beside), look, 8));
+	const widths = names.map((lines) => Math.max(...lines.map((part) => widthOf(part, look))));
+	const own = size * 1.37 + (line ? size * 1.42 : 0);
+	const total = widths.reduce((sum, width) => sum + width + own, 0);
+	const columns = Math.max(1, Math.floor((wide * 0.9) / (Math.max(0, ...widths) + own)));
+	const most = Math.max(...names.map((lines) => lines.length));
+	return { width: Math.max(...widths) + beside, first: 7.25 + size * 1.24, row: size * 1.526 + (most - 1) * size * 1.21, rows: flat && total > wide * 0.95 ? Math.ceil(entries.length / columns) : 1 };
+}
+
+// --- axes ---------------------------------------------------------------------
+
+/** From the edge of the plot area to that of the chart, or its legend, for the labels of a vertical axis. */
+export const sideRoom = (width: number): number => MARGIN + 9.5 + width;
+/** The same below, for lines of level text. */
+export const levelRoom = (look: TextLook, lines: number): number => MARGIN - 0.5 + heightOf(look) * 2 + (lines - 1) * (heightOf(look) + 1);
+/** The title of an axis, on either side. */
+export const axisTitleRoom = (look: TextLook): number => heightOf(look) * 1.32 + 3.2;
+/** Labels of a vertical axis reach over its end by half a line. */
+export const riseRoom = (look: TextLook): number => MARGIN + 0.5 + heightOf(look) * 0.7;
+/** The last label of a horizontal axis reaches over its end by half its width. */
+export const lastRoom = (width: number): number => Math.max(MARGIN, 11.5 + width / 2);
+export const plainRoom = MARGIN;
+
+export interface EarlierNames {
+	angle: 0 | 45 | 90;
+	every: number;
+	lines: readonly (readonly string[])[];
+	/** Room between the plot area and the edge. */
+	room: number;
+	/** Least distance of the axis from the left edge. */
+	left: number;
+}
+const LEAN = Math.SQRT1_2;
+/** Labels of a horizontal category axis: level if they fit, turned by 45 degrees if that leaves enough of the plot area, or upright.  */
+export function levelNames(texts: readonly string[], look: TextLook, slot: number, between: boolean, box: Pick<Box, 'w' | 'h'>, interval: number | undefined, bare: boolean, leaves?: (names: { room: number; left: number }) => boolean): EarlierNames {
+	const height = heightOf(look);
+	const every = interval ?? 1;
+	const own = slot * every;
+	const shown = texts.map((text, i) => (i % every ? '' : text));
+	const fit = (room: number): (string[] | undefined)[] => shown.map((text) => wrap(text, room, look));
+	const single = fit(own - 2.5);
+	const level = single.every((lines) => lines?.length === 1) ? single : fit(own - 3.4);
+	const most = Math.max(1, ...level.map((lines) => lines?.length ?? 1));
+	if (level.every((lines) => lines !== undefined) && (most <= 1 || most * height <= box.h * (most > 3 ? 0.31 : 0.27))) return { angle: 0, every, lines: level as string[][], room: levelRoom(look, most), left: 0 };
+	const long = Math.max(0, ...shown.map((text) => widthOf(text, look)));
+	const room = MARGIN - 0.5 + height * 1.65 + long * LEAN;
+	// No turned label may start outside the chart; an axis that starts with a point is moved by the longest one.
+	const left = 21.7 + (between ? Math.max(...shown.slice(0, 60).map((text, i) => widthOf(text, look) * LEAN - slot * (i + 0.5))) : long * LEAN);
+	const need = height * Math.SQRT2;
+	const apart = (size: number): number => interval ?? Math.max(1, Math.ceil(size / slot - 0.02));
+	if (leaves?.({ room, left })) return { angle: 45, every: apart(need), lines: shown.map((text) => [text]), room, left };
+	const fits = Math.max(1, Math.min(3, Math.floor((own - 2.5) / height)));
+	const each = apart(height + 5);
+	const limit = Math.max(10, (box.h - 19) * 0.45);
+	const upright = (most: number): string[][] => shown.map((text, i) => (i % each ? [''] : fitLines(text, most, look, fits)));
+	const tall = (lines: readonly (readonly string[])[]): number => Math.max(...lines.flat().map((text) => widthOf(text, look)));
+	const isCut = (lines: readonly (readonly string[])[]): boolean => lines.some((item) => item.some((line) => line.endsWith('…')));
+	const lines = upright(limit);
+	// Below a title or beside a legend, labels that have to be cut get no more than this, or their longest word.
+	const word = Math.max(...shown.flatMap((text, i) => (i % each ? [] : text.split(/\s+/).map((part) => widthOf(part, look)))));
+	const low = Math.min(limit, Math.max(height * (fits > 1 ? 3.05 : 2.65), word));
+	if (bare || !isCut(lines)) return { angle: 90, every: each, lines, room: 19 + Math.min(limit, tall(lines)), left: 0 };
+	return { angle: 90, every: each, lines: upright(Math.max(low, Math.min(limit, height * 4.8))), room: 19 + low, left: 0 };
+}
+/** At most `most` lines of a text; what does not fit is left out with "...". */
+export function fitLines(text: string, room: number, look: TextLook, most: number): string[] {
+	const lines = fold(text, room, look);
+	if (lines.length <= most) return lines;
+	let last = lines[most - 1]!;
+	while (last.length > 1 && widthOf(`${last}…`, look) > room + 4.5) last = last.slice(0, -1);
+	return [...lines.slice(0, most - 1), `${last}…`];
+}
+
+export interface SideNames {
+	every: number;
+	lines: readonly (readonly string[])[];
+	/** Width of the widest line, or of all labels when they are turned by 45 degrees. */
+	width: number;
+	turned?: boolean;
+}
+/** Labels of a vertical category axis: narrow if the bars leave room for several lines, and wider if not. */
+export function sideNames(texts: readonly string[], look: TextLook, slot: number, box: Pick<Box, 'w'>, interval: number | undefined): SideNames {
+	const height = heightOf(look);
+	const own = slot * (interval ?? 1);
+	const widest = (lines: readonly (readonly string[])[]): number => Math.max(0, ...lines.flat().map((text) => widthOf(text, look)));
+	const [narrow, wide] = [box.w * 0.25 - 5.2, box.w * 0.46];
+	const least = (lines: readonly (readonly string[])[]): number => Math.max(1, ...lines.map((item) => item.length)) * height + 5;
+	const tight = texts.map((text) => wrap(text, narrow, look));
+	if (tight.every((lines) => lines !== undefined) && least(tight as string[][]) <= own) return { every: interval ?? 1, lines: tight as string[][], width: widest(tight as string[][]) };
+	// A word that is too long for that is turned, together with all other labels.
+	const [longest, words] = [widest(texts.map((text) => [text])), texts.flatMap((text) => text.split(/\s+/))];
+	if (words.some((word) => widthOf(word, look) > narrow) && slot > height * 2.8 && longest * LEAN < box.w * 0.4) return { every: 1, lines: texts.map((text) => [text]), width: longest * LEAN + 9, turned: true };
+	const lines = texts.map((text) => fitLines(text, wide, look, 2));
+	const every = interval ?? Math.max(1, Math.ceil(least(lines) / slot - 0.02));
+	return { every, lines, width: widest(lines.filter((_, i) => i % every === 0)) };
+}
+
+/** Shares of a whole get room for two more digits. */
+export const shareWidth = (width: number, look: TextLook, percent: boolean): number => width + (percent ? look.size * 1.11 : 0);
+/** Least distance of the values on an axis; those side by side must not touch. */
+export const valueSpacing = (look: TextLook, level: boolean, widest = ''): number => (level ? Math.max(heightOf(look) * 3.65, widthOf(widest, look)) : heightOf(look) * 0.9);
+/** Where the key of a legend starts within an entry whose text starts at `textAt`. */
+export const keyAt = (textAt: number, key: number, look: TextLook): number => Math.min(PAD, textAt - key - heightOf(look) * KEY_GAP);
+
+// --- plots without axes ---------------------------------------------------------
+
+/** Diameter of a pie or doughnut. */
+export const pieSize = ({ w, h }: Pick<Box, 'w' | 'h'>, squash = 1): number => Math.min(w * 0.88 - 18.5, (h * 0.8667 - 15) / squash);
+/** Diameter of the web of a radar chart with labels around it. */
+export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels: readonly string[]): number {
+	const widest = Math.max(0, ...labels.map((text) => Math.max(...webLabel(text, w, look).map((line) => widthOf(line, look)))));
+	return Math.min(w * 0.94 - 45.5 - widest * 1.58, h * 0.9365 - 37.5 - heightOf(look) * 2);
+}
+/** Lines of such a label: long ones are broken between their words. */
+export function webLabel(text: string, wide: number, look: TextLook): string[] {
+	const longest = Math.max(...text.split(/\s+/).map((word) => widthOf(word, look)));
+	return wrap(text, Math.max(longest, wide * 0.25), look) ?? [text];
+}

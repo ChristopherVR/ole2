@@ -123,7 +123,8 @@ describe('XLS shapes in charts', () => {
 		reopen(document);
 	});
 
-	it('places it where Excel 16 did in a chart of 420 by 260 points', () => {
+	// The rows of a chart meant to be 260 points high were 255 high on the screen of that Excel.
+	it('places it where Excel 16 did in a chart of 420 by 255 points', () => {
 		// Left, top, width and height that Excel gave the plot area, without its labels, of files made by this code.
 		const measured: [string, Partial<XlsChartInput>, number, readonly number[]][] = [
 			['column', {}, 3, [26.5, 14.5, 347.5, 204]],
@@ -144,13 +145,12 @@ describe('XLS shapes in charts', () => {
 			const rows = [['', 'S1', 'S2', 'S3'], ...[0, 1, 2, 3].map((i) => [`Cat ${i + 1}`, 8 + i * 9, 15 + i * 9, 22 + i * 9 - (i === 3 ? 31 : 0)])];
 			sheet.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
 			const series = ['B', 'C', 'D'].slice(0, count).map((col) => ({ name: { formula: `Data!$${col}$1` }, values: `Data!$${col}$2:$${col}$5`, categories: 'Data!$A$2:$A$5' }));
-			const chart = sheet.insertChart({ type: 'column', legend: 'right', ...input, series }, { row: 32, col: 0, width: 420, height: 260 });
+			const chart = sheet.insertChart({ type: 'column', legend: 'right', ...input, series }, { row: 32, col: 0, width: 420, height: 255 });
 			chart.insertShape('rectangle', { left: 60, top: 50, width: 60, height: 30 });
 			const stream = Buffer.from(parseOle2(document.serialize()).getStream('Workbook')!);
 			const at = stream.lastIndexOf(Buffer.from([0x41, 0x10, 0x12, 0]));
-			// Excel showed the rows of these files 2 % lower.
 			const found = [414, 249, 414, 249].map((size, i) => (stream.readInt32LE(at + 6 + i * 4) / 4000) * size);
-			found.forEach((value, i) => expect(Math.abs(value - expected[i]!), `${name} ${i}: ${found}`).toBeLessThan(3));
+			found.forEach((value, i) => expect(Math.abs(value - expected[i]!), `${name} ${i}: ${found}`).toBeLessThan(1.5));
 			// Excel goes on placing it by itself.
 			const properties = stream.lastIndexOf(Buffer.from([0x44, 0x10, 4, 0]));
 			expect(stream[properties + 4]! & 0x18).toBe(0);
