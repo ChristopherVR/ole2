@@ -29,6 +29,7 @@ import {
 } from './shape-effects.js';
 import { read3d, set3d, type Pub3d, type Pub3dChange } from './shape-3d.js';
 import { readGlow, readReflection, readSoftEdge, setGlow, setReflection, setSoftEdge, type PubGlow, type PubGlowChange, type PubReflection, type PubReflectionChange } from './shape-glow.js';
+import { readSideLines, writeSideLines, type PubSideLines } from './side-lines.js';
 import { readShadow, setShadow, type PubShadow, type PubShadowChange } from './shape-shadow.js';
 import { linkFrames, unlinkFrames } from './edit-frames.js';
 import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
@@ -258,7 +259,19 @@ export class PubShape {
 	setLine(change: PubLineChange): void {
 		this.#edit((_session, { shape }) => {
 			this.#styled('line');
+			writeSideLines(shape, null);
 			writeLine(shape, change);
+		});
+	}
+	/** Lines of a rectangle or text box whose sides differ; undefined for a shape with one line, or none. */
+	get sideLines(): PubSideLines | undefined {
+		return this.#read(({ shape }, session) => readSideLines(shape, schemeOf(session)));
+	}
+	/** Give the sides of a rectangle or text box lines of their own. `setLine` makes them one line again. */
+	setSideLines(lines: PubSideLines): void {
+		this.#edit((_session, { shape }) => {
+			if (this.type !== 'textBox' && this.presetType !== 'rectangle') refusePub('Only the sides of rectangles and text boxes have lines of their own');
+			writeSideLines(shape, lines);
 		});
 	}
 	#styled(what: string): void {

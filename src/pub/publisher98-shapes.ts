@@ -12,9 +12,9 @@ import { isSideways } from './geometry.js';
 import { guidesFrom, type PubLayoutGuides } from './layout-guides.js';
 import { readReference } from './object-reference.js';
 import { holdsDrawing } from './publisher98-drawing.js';
-import type { Pub98Arrow, Pub98Cell, Pub98Line, Pub98Shape, Pub98ShapeType, Pub98Table } from './publisher98-types.js';
+import { placesOf, PRESETS, proportionsOf, strandsOf, UPWARD } from './publisher98-forms.js';
+import type { Pub98Arrow, Pub98Cell, Pub98Color, Pub98Line, Pub98Shape, Pub98ShapeType, Pub98Table } from './publisher98-types.js';
 import type { PubQuill } from './quill.js';
-import type { PubColor } from './text-format.js';
 import { readCellEnds } from './tokens.js';
 
 export const EMU = 12700;
@@ -100,76 +100,105 @@ export function readPalette(items: ReadonlyMap<number, Item>): OldPalette {
 const SCHEME = 0x08000000;
 const rgbOf = (color: number): string => [0, 8, 16].map((shift) => ((color >>> shift) & 255).toString(16).padStart(2, '0')).join('').toUpperCase();
 const storedOf = (rgb: number): number => ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >>> 16);
-/** Fixed colours by the numbers that are stored for them; one number was never seen. */
+/** Fixed colours by the numbers that are stored for them. Publisher shows higher numbers in black. */
+const BLACK = '000000';
 const PALETTE = (
 	'000000 FFFFFF FF0000 00FF00 0000FF FFFF00 00FFFF FF00FF 808080 C0C0C0 800000 008000 000080 808000 ' +
 	'008080 800080 FF9933 330033 000099 009900 999900 CC6600 990000 CC99CC 6666FF 66FF66 FFFF66 FFCC99 ' +
-	'FF6666 FF9900 0066FF FFCC00 990033 663300 - FF9966 993300 FF6600 333300 99CC00 FFFF99 003300 ' +
-	'339966 CCFFCC 003366 33CCCC CCFFFF 3366FF 00CCFF 99CCFF 333399 666699 993366 CC99FF 333333'
+	'FF6666 FF9900 0066FF FFCC00 990033 663300 424242 FF9966 993300 FF6600 333300 99CC00 FFFF99 003300 ' +
+	'339966 CCFFCC 003366 33CCCC CCFFFF 3366FF 00CCFF 99CCFF 333399 666699 993366 CC99FF 333333 969696'
 ).split(' ');
 /** Per cent of the colour: from 128 on the rest is white, below it is black. */
 const FULL = 100;
 const TINT = 0x80;
-function mixed(color: number, level: number): number {
-	const share = Math.min(FULL, level & 0x7f) / FULL;
-	const rest = level >= TINT ? 255 * (1 - share) : 0;
-	return [0, 8, 16].reduce((sum, shift) => sum | (Math.round(((color >>> shift) & 255) * share + rest) << shift), 0);
+const [OLD_BLACK, OLD_WHITE] = [0, 1];
+/** Share of the first colour in patterns 3 to 8, where the other one is the black or the white of the palette. */
+const SHARES: Readonly<Record<number, number>> = { 3: 0.8, 4: 0.5, 5: 0.4, 6: 0.3, 7: 0.2, 8: 0.1 };
+interface Mixed {
+	/** RGB as the current format stores it, or a number of the scheme. */
+	readonly base: number;
+	/** Undefined for the colour as it is. */
+	readonly mix?: { readonly amount: number; readonly toward: 'black' | 'white' };
+}
+const mixOf = (share: number, white: boolean): NonNullable<Mixed['mix']> => ({ amount: Math.min(255, Math.ceil(share * 255 - 1e-9)) / 255, toward: white ? 'white' : 'black' });
+function decode(value: number, palette?: OldPalette): Mixed | undefined {
+	const [low, high, level] = [value & 0xffffff, value >>> 24, (value >>> 16) & 255];
+	const slot = value & 0xffff;
+	const mix = mixOf((level & 0x7f) / FULL, level >= TINT);
+	if (high === 0xc0 || high === 0xe0) return (level & 0x7f) === FULL ? { base: SCHEME + slot } : { base: SCHEME + slot, mix };
+	const base = high === 0x80 ? palette?.mixed[slot] : undefined;
+	if (base !== undefined) return { base, mix };
+	if (high < 0x20) return { base: storedOf(parseInt(PALETTE[slot] ?? BLACK, 16)) };
+	if (high < 0x40) return { base: low };
+	// Publisher opens no file with a mark from 0x40 to 0x7f, and shows the others in black.
+	return high < 0x80 ? undefined : { base: 0 };
+}
+/** The colour of the fill in patterns 3 to 8, which are a pattern no longer but one mixed colour. */
+function blend(pattern: number, first: number, back: number, palette: OldPalette): Mixed | undefined {
+	const share = SHARES[pattern];
+	const [front, behind] = [first, back].map((value) => decode(value, palette));
+	if (share === undefined || !front || !behind) return front;
+	const plain = (value: number): boolean => value === OLD_BLACK || value === OLD_WHITE;
+	if (plain(first)) return { base: behind.base, mix: mixOf(1 - share, first === OLD_WHITE) };
+	if (!plain(back)) return front;
+	const listed = first >>> 24 === 0x80;
+	if (listed && back === OLD_BLACK) return front;
+	return { base: front.base, mix: mixOf(share * (listed ? (front.mix?.amount ?? 1) : 1), back === OLD_WHITE) };
+}
+function shownAs({ base, mix }: Mixed, palette?: OldPalette): number {
+	if (!mix) return base;
+	const own = base >= SCHEME ? storedOf(parseInt(palette?.scheme[base - SCHEME] ?? BLACK, 16)) : base;
+	const part = (value: number): number => (mix.toward === 'white' ? 255 - Math.round((255 - value) * mix.amount) : Math.round(value * mix.amount));
+	return [0, 8, 16].reduce((sum, shift) => sum | (part((own >>> shift) & 255) << shift), 0);
 }
 /** As the current format stores colours: RGB, or a number of the scheme. */
 export function translateColor(value: number, palette?: OldPalette): number | undefined {
-	const [low, high, level] = [value & 0xffffff, value >>> 24, (value >>> 16) & 255];
-	const slot = value & 0xffff;
-	if (high === 0xc0 || high === 0xe0) {
-		if (slot >= 8) return undefined;
-		if ((level & 0x7f) === FULL) return SCHEME + slot;
-		const base = palette?.scheme[slot];
-		return base === undefined ? undefined : mixed(storedOf(parseInt(base, 16)), level);
-	}
-	const base = high === 0x80 ? palette?.mixed[slot] : undefined;
-	if (base !== undefined) return mixed(base, level);
-	if (!high) {
-		const rgb = parseInt(PALETTE[value] ?? '', 16);
-		return Number.isNaN(rgb) ? undefined : storedOf(rgb);
-	}
-	return high === 0x20 || high === 0x90 ? low : undefined;
+	const color = decode(value, palette);
+	return color && shownAs(color, palette);
 }
-function colorOf(value: number, palette: OldPalette): PubColor | undefined {
-	const color = translateColor(value, palette);
-	if (color === undefined) return undefined;
-	if (color >= SCHEME) {
-		const slot = color & 0xff;
-		const rgb = palette.scheme[slot];
-		return Object.freeze(rgb ? { scheme: slot, rgb } : { scheme: slot });
-	}
-	return Object.freeze({ rgb: rgbOf(color) });
+function colorFrom(color: Mixed | undefined, palette: OldPalette): Pub98Color | undefined {
+	if (!color) return undefined;
+	const { base, mix } = color;
+	const shown = shownAs(color, palette);
+	if (shown < SCHEME) return Object.freeze({ rgb: rgbOf(shown), ...(mix ? { mix: Object.freeze({ ...(base >= SCHEME ? { scheme: base - SCHEME } : { rgb: rgbOf(base) }), ...mix }) } : {}) });
+	const slot = shown - SCHEME;
+	const rgb = palette.scheme[slot];
+	return Object.freeze(rgb ? { scheme: slot, rgb } : { scheme: slot });
 }
+const colorOf = (value: number, palette: OldPalette): Pub98Color | undefined => colorFrom(decode(value, palette), palette);
 /** Whole points; with the high bit set, 1 to 3 stand for the quarters up to 0.75, 4 to 6 for those up to 1.75 and so on. */
 const widthOf = (value: number): number => {
 	const step = (value & 0x7f) - 1;
 	return value & 0x80 && step >= 0 ? Math.floor(step / 3) + ((step % 3) + 1) / 4 : value & 0x7f;
 };
 
-/** Forms of the `shape` type by their stored number. */
-const FORMS: Readonly<Record<number, string>> = {
-	0: 'roundedRectangle', 1: 'rightTriangle', 3: 'upArrow', 4: 'star5', 5: 'heart', 6: 'triangle', 7: 'parallelogram', 9: 'upDownArrow',
-	10: 'star16', 11: 'wave', 12: 'diamond', 13: 'trapezoid', 14: 'chevron', 15: 'bentArrow', 16: 'star24', 18: 'pentagon',
-	19: 'pentagonArrow', 21: 'uTurnArrow', 22: 'explosion1', 24: 'hexagon', 27: 'notchedCircularArrow', 28: 'explosion2', 29: 'blockArc',
-	30: 'octagon', 32: 'cube', 33: 'notchedCircularArrow', 34: 'lightningBolt',
-};
-/** Forms that point up in the file and to the right in the current format. */
-const UPWARD = [14, 19];
 const FORM = { number: 0x31, flips: 0x33, adjustments: 0x35, end: 0x3d } as const;
 const FLIP = { vertical: 1, horizontal: 2 } as const;
+/**
+ * How a form is mirrored once its quarter turns, in the next two bits, are
+ * taken in. Publisher turns a form with an odd number of them the other way,
+ * but shows it in the same frame.
+ */
+const isOdd = (flips: number): boolean => (flips & 4) !== 0;
+function shownFlips(flips: number): number {
+	const own = flips & 3;
+	return (isOdd(flips) ? ((own & 1) << 1) | (own >> 1) : own) ^ [0, 1, 3, 2][(flips >> 2) & 3]!;
+}
+const isMirrored = (flips: number): boolean => (flips & 3) === FLIP.vertical || (flips & 3) === FLIP.horizontal;
 const LINE_ENDS = 0x41;
 const LINE_END = { right: 2, left: 4 } as const;
-const arrow = (type: NonNullable<Pub98Arrow['type']>, length: NonNullable<Pub98Arrow['length']>): Pub98Arrow =>
-	Object.freeze({ type, width: type === 'open' ? 'large' : type === 'diamond' ? 'small' : 'medium', length });
-/** Arrowheads by their stored number. */
-const ARROWS: Readonly<Record<number, Pub98Arrow>> = {
-	2: arrow('triangle', 'large'), 4: arrow('triangle', 'medium'), 6: arrow('triangle', 'small'), 10: arrow('open', 'large'), 14: arrow('open', 'medium'),
-	16: Object.freeze({ type: 'diamond', width: 'large', length: 'medium' }), 18: arrow('triangle', 'medium'), 20: arrow('diamond', 'small'), 22: arrow('stealth', 'medium'), 26: arrow('stealth', 'small'),
+const arrow = (type: Pub98Arrow['type'], width: Pub98Arrow['width'], length: Pub98Arrow['length']): Pub98Arrow => Object.freeze({ type, width, length });
+/**
+ * Line ends by their stored number, as Publisher shows them: arrowheads, and
+ * tails for the other end. The other even numbers, up to 26 for heads and 46
+ * for tails, show nothing; Publisher opens no file with any other number.
+ */
+const HEADS: Readonly<Record<number, Pub98Arrow>> = {
+	2: arrow('triangle', 'medium', 'large'), 4: arrow('triangle', 'medium', 'medium'), 6: arrow('triangle', 'medium', 'small'), 10: arrow('open', 'large', 'large'), 14: arrow('open', 'large', 'medium'),
+	16: arrow('triangle', 'medium', 'large'), 18: arrow('triangle', 'medium', 'medium'), 20: arrow('diamond', 'small', 'small'), 22: arrow('stealth', 'medium', 'medium'), 26: arrow('stealth', 'medium', 'small'),
 };
-const UNKNOWN_ARROW: Pub98Arrow = Object.freeze({});
+const [DIAMOND, WIDE] = [arrow('diamond', 'medium', 'medium'), arrow('diamond', 'large', 'medium')];
+const TAILS: Readonly<Record<number, Pub98Arrow>> = { 2: DIAMOND, 10: DIAMOND, 14: arrow('diamond', 'large', 'small'), 20: arrow('diamond', 'small', 'small'), 22: DIAMOND, 26: DIAMOND, 30: WIDE, 32: WIDE, 34: WIDE, 40: DIAMOND };
 const BORDER_ART = 0x31;
 const NO_ART = 0xfffe;
 const BOX = { top: 0x46, bottom: 0x48, left: 0x4a, right: 0x4c, spacing: 0x4e, columns: 0x56, vertical: 0x66 } as const;
@@ -217,40 +246,6 @@ const CONTROL = { kind: 0x31, settings: 0x3d } as const;
 /** The settings are fields as in the current format, counted from 0 and with texts as plain bytes. */
 const currentFields = (fields: readonly PubField[], shift: number): PubField[] =>
 	fields.map((field) => ({ ...field, id: field.id + shift, ...(field.type === FT.blob ? { type: FT.text } : {}), ...(field.fields ? { fields: currentFields(field.fields, 0) } : {}) }));
-
-const UNIT = 21600;
-const ROUNDED = 0;
-interface Handles {
-	readonly first: number;
-	readonly second: number;
-	readonly width: number;
-	readonly height: number;
-}
-const fromRight = ({ first, width }: Handles): number[] => [1 - first / width];
-const fromBottom = ({ first, width, height }: Handles): number[] => [(height - first) / Math.min(width, height)];
-const alongWidth = ({ first, width }: Handles): number[] => [first / width];
-const alongHeight = ({ first, height }: Handles): number[] => [first / height];
-/**
- * The old file keeps the place of a handle in the box of the form; the current
- * one has a proportion. These rules are the ones Publisher itself uses.
- */
-const PROPORTIONS: Readonly<Record<number, (handles: Handles) => number[]>> = {
-	[ROUNDED]: fromBottom, 30: fromBottom, 32: fromBottom,
-	6: alongWidth, 7: alongWidth, 24: alongWidth, 13: fromRight, 27: fromRight, 33: fromRight, 14: alongHeight, 19: alongHeight,
-	3: ({ first, second, width, height }) => [1 - first / height, 1 - second / width],
-	9: ({ first, second, width, height }) => [1 - second / width, 1 - first / height],
-	// An angle in 65536ths of a degree and the radius of the hole.
-	29: ({ first, second, width, height }) => [((90 + (180 * second) / height) * 65536) / UNIT, first / width - 0.5],
-};
-/** Forms whose first handle moves along the height. */
-const ALONG_HEIGHT = [ROUNDED, 3, 9, 14, 19, 30, 32];
-/** Values a new form has; where they differ, the old form always needs its own. */
-const NEW_FORM: Readonly<Record<number, readonly number[]>> = {
-	[ROUNDED]: [3600], 3: [5400, 5400], 6: [10800], 7: [5400], 9: [5400, 4320], 13: [5400], 14: [16200], 19: [16200], 24: [5400], 29: [11796480, 5400], 32: [5400],
-};
-/** Forms without handles in the old format whose proportions differ from a new form. */
-const FIXED_FORM: Readonly<Record<number, readonly number[]>> = { 15: [12960, 2700], 16: [1200] };
-const near = (value: number, wanted: number | undefined): boolean => wanted !== undefined && Math.abs(value - wanted) <= Math.max(16, Math.abs(wanted) / 1000);
 
 /** A metafile as a file: records from Publisher lack the header that states the size. */
 export function pictureOf(data: Uint8Array, frame: { width: number; height: number }): { format: string; data: Uint8Array } | undefined {
@@ -341,8 +336,9 @@ export class Reader {
 		const upward = type === 'shape' && UPWARD.includes(view.getUint16(FORM.number, true));
 		const flips = type === 'shape' || type === 'line' ? this.#flips(item, type) : 0;
 		// A form that is mirrored once ends up on its other side when it is laid down.
-		const laid = flips === FLIP.vertical || flips === FLIP.horizontal ? 90 : 270;
-		const rotation = (((3600 - turned) / 10) + (upward ? laid : 0)) % 360;
+		const laid = isMirrored(flips) ? 90 : 270;
+		const odd = type === 'shape' && isOdd(view.getUint16(FORM.flips, true));
+		const rotation = (((odd ? turned : 3600 - turned) / 10) + (upward ? laid : 0)) % 360;
 		// Counted up from 1; 0 stands for no text.
 		const story = type === 'textBox' ? view.getUint16(0x58, true) : type === 'table' ? view.getUint16(0x66, true) : 0;
 		const chain = type === 'textBox' ? view.getUint16(0x5c, true) : 0;
@@ -355,7 +351,7 @@ export class Reader {
 		return Object.freeze({
 			id,
 			type,
-			...(type === 'shape' ? { presetType: FORMS[view.getUint16(FORM.number, true)] } : {}),
+			...(type === 'shape' ? { form: view.getUint16(FORM.number, true), presetType: PRESETS[view.getUint16(FORM.number, true)] } : {}),
 			...this.#description(id),
 			frame: rotation && members.length ? turnedFrame(members, rotation) : Object.freeze({
 				x: round(Math.min(left!, right!) + centre + swap),
@@ -389,7 +385,7 @@ export class Reader {
 			return item.data[LINE_ENDS]! & 1 ? 0 : FLIP.horizontal;
 		}
 		need(item, FORM.end);
-		return item.view.getUint16(FORM.flips, true);
+		return shownFlips(item.view.getUint16(FORM.flips, true));
 	}
 	#description(id: number): { alternativeText?: string } {
 		const item = this.#owned.get(`${id}/${T.description}`);
@@ -403,11 +399,10 @@ export class Reader {
 	}
 	#ends(item: Item, mirrored: boolean): { start?: Pub98Arrow; end?: Pub98Arrow } {
 		const value = item.view.getUint16(LINE_ENDS, true);
-		// One bit each for an arrowhead on the right and on the left. With a tail, the second number is the head.
+		// One bit each for an arrowhead on the right and on the left. The number of a tail counts only beside one head.
 		const [atRight, atLeft] = [(value & LINE_END.right) !== 0, (value & LINE_END.left) !== 0];
-		const [first, second] = [(value >> 3) & 31, (value >> 8) & 31].map((code) => (code ? (ARROWS[code] ?? UNKNOWN_ARROW) : undefined));
-		const [head, tail] = atRight !== atLeft && second ? [second, first] : [first, second];
-		const [left, right] = atRight ? [tail, head] : atLeft ? [head, tail] : [undefined, undefined];
+		const [head, tail] = [HEADS[(value >> 3) & 31], TAILS[value >> 8]];
+		const [left, right] = [atLeft ? head : atRight ? tail : undefined, atRight ? head : atLeft ? tail : undefined];
 		const [start, end] = mirrored ? [right, left] : [left, right];
 		return { ...(start ? { start } : {}), ...(end ? { end } : {}) };
 	}
@@ -475,30 +470,17 @@ export class Reader {
 		const own = color && translateColor(color) !== 0x08000000 ? colorOf(color, this.#palette) : undefined;
 		return { borderArt: Object.freeze({ ...art, widthPoints: widthOf(width), ...(own ? { color: own } : {}) }) };
 	}
-	/** Undefined adjustments stand for a new form; `null` for handles that cannot be translated. */
-	#handles(item: Item): readonly number[] | null | undefined {
+	#adjustments(item: Item): Pick<Pub98Shape, 'adjustments' | 'strands'> {
 		const { view } = item;
-		const form = view.getUint16(FORM.number, true);
 		const at = (place: number): number => view.getInt32(place, true);
-		const [first, second] = [at(FORM.adjustments), at(FORM.adjustments + 4)];
-		const rule = PROPORTIONS[form];
-		if (!rule) return !first && !second ? FIXED_FORM[form] : null;
-		if (!first && !second && form !== ROUNDED) return undefined;
-		const [width, height] = [Math.abs(at(14) - at(6)), Math.abs(at(18) - at(10))];
-		if (!width || !height) return undefined;
-		// The place is that of the handle as it is seen, so mirroring the form once moves it to the other side.
-		const flips = view.getUint16(FORM.flips, true) & (FLIP.vertical | FLIP.horizontal);
-		const mirrored = flips === FLIP.vertical || flips === FLIP.horizontal;
-		const across = ALONG_HEIGHT.includes(form) ? height : width;
-		const down = across === height ? width : height;
-		const places = mirrored ? { first: across - first, second: down - second } : { first, second };
-		const values = rule({ ...places, width, height }).map((value) => Math.round(value * UNIT));
-		if (values.some((value) => Math.abs(value) > 0x7fffffff)) return null;
-		return values.every((value, i) => near(value, NEW_FORM[form]?.[i])) ? undefined : values;
-	}
-	#adjustments(item: Item): Pick<Pub98Shape, 'adjustments'> {
-		const values = this.#handles(item);
-		return values ? { adjustments: Object.freeze([...values]) } : {};
+		const flips = view.getUint16(FORM.flips, true);
+		const form = view.getUint16(FORM.number, true);
+		const sides = [Math.abs(at(14) - at(6)), Math.abs(at(18) - at(10))];
+		const [width, height] = (isOdd(flips) ? sides.reverse() : sides) as [number, number];
+		const handles = placesOf(form, { first: at(FORM.adjustments), second: at(FORM.adjustments + 4), width, height }, isMirrored(flips));
+		const values = proportionsOf(form, handles);
+		const strands = strandsOf(form, handles);
+		return { ...(values ? { adjustments: Object.freeze([...values]) } : {}), ...(strands ? { strands } : {}) };
 	}
 	#rest(item: Item, type: Pub98ShapeType): string[] {
 		const picture = type === 'picture' ? this.#owned.get(`${item.id}/${T.pictureData}`) : undefined;
@@ -508,15 +490,15 @@ export class Reader {
 			...(item.data.length > 0x16 && item.data[0x16]! & 1 ? ['shadow'] : []),
 			...(picture && holdsDrawing(picture.data) ? ['stored drawing'] : []),
 			...(framed && item.view.getUint16(BORDER_ART, true) !== NO_ART && !this.#borderArt(item, type).borderArt ? ['border art'] : []),
-			...(type === 'shape' && this.#handles(item) === null ? ['adjusted form'] : []),
 		];
 	}
 	#fill(item: Item): Pick<Pub98Shape, 'fillColor' | 'patternColor' | 'patternBackColor' | 'pattern'> {
 		const pattern = item.data[0x28 + this.#shift];
 		if (pattern === 0) return { fillColor: null };
-		const color = colorOf(item.view.getUint32(0x20 + this.#shift, true), this.#palette);
+		const [first, second] = [0x20, 0x24].map((at) => item.view.getUint32(at + this.#shift, true)) as [number, number];
+		const color = colorFrom(blend(pattern!, first, second, this.#palette), this.#palette);
 		if (pattern === 2) return color ? { fillColor: color } : {};
-		const back = colorOf(item.view.getUint32(0x24 + this.#shift, true), this.#palette);
+		const back = colorOf(second, this.#palette);
 		return { ...(pattern === undefined ? {} : { pattern }), ...(color ? { patternColor: color } : {}), ...(back ? { patternBackColor: back } : {}) };
 	}
 	#lineOf({ width, color }: { width: number; color: number }): Pub98Line | null {

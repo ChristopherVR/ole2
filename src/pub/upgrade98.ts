@@ -10,12 +10,12 @@ import { readCompoundFileStream } from '../ole2-stream-edit.js';
 import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from '../ole2-tree-write.js';
 import type { PptPatternName } from '../ppt/edit/fill-effects.js';
 import { colorRef } from '../ppt/edit/shape-colors.js';
-import { PROP, setProps } from '../ppt/edit/shape-props.js';
+import { PROP, setComplexProp, setProps } from '../ppt/edit/shape-props.js';
 import { buildPublication } from './create.js';
 import { setColorScheme } from './edit-scheme.js';
 import { addMaster, addPage, deletePage, linkMaster, renameMaster } from './edit-pages.js';
 import { insertDrawn } from './drawn-shapes.js';
-import { ART } from './escher.js';
+import { ART, type ArtNode } from './escher.js';
 import { addForm, addFrame, addStoryTable, cellField, group, numberFrames } from './edit-shapes.js';
 import { CELL } from './edit-table.js';
 import { deleteStory } from './edit-text.js';
@@ -27,12 +27,16 @@ import { COLUMN_PROPS, PubPage, PubShape, type PubRect } from './model.js';
 import { readObjectStorage, storageNumbers } from './object-storage.js';
 import { addStorage } from './ole-objects.js';
 import { storedDrawing, type StoredDrawing } from './publisher98-drawing.js';
+import { OUTLINED, outlineOf } from './publisher98-forms.js';
 import { EMU, pictureOf, readItems, readPalette } from './publisher98-shapes.js';
-import type { Pub98Arrow, Pub98Cell, Pub98Line, Pub98Page, Pub98Publication, Pub98Shape } from './publisher98-types.js';
+import type { Pub98Arrow, Pub98Cell, Pub98Color, Pub98Line, Pub98Page, Pub98Publication, Pub98Shape } from './publisher98-types.js';
 import { parseQuill, type PubQuill } from './quill.js';
 import { PubSession } from './session.js';
 import { addBorderArt, borderArtNames, setBorderArt } from './shape-effects.js';
+import { setTertiary } from './shape-look.js';
 import { oldShadow, writeShadow } from './shape-shadow.js';
+import { PUB_SIDES, writeSideLines, type PubSideLines } from './side-lines.js';
+import type { PubColor } from './text-format.js';
 import type { PubHost } from './text-model.js';
 import { hasTextTables, relinkPages, upgradeText } from './upgrade98-text.js';
 
@@ -79,6 +83,7 @@ class Upgrade {
 		if (old.rotationDegrees) shape.rotationDegrees = turned(shape.rotationDegrees + old.rotationDegrees);
 		if (old.notRead.includes('shadow')) writeShadow(this.session.shape(handle).shape, oldShadow);
 		if (old.borderArt) this.#art(old.borderArt, handle);
+		linkColors(this.session.shape(handle).shape, old);
 		return shape;
 	}
 	#make(old: Pub98Shape, page: number, frame: PubRect): number | undefined {
@@ -117,11 +122,10 @@ class Upgrade {
 			case 'ellipse':
 			case 'shape': {
 				const preset = old.type === 'shape' ? old.presetType : old.type;
-				if (!preset) this.lost.add('forms of an unknown kind, now rectangles');
-				const shape = target.addShape(preset ?? 'rectangle', frame);
+				const shape = preset ? target.addShape(preset, frame) : new PubShape(this.#host, this.#outlined(old, page, frame));
 				if (old.flipHorizontal) shape.flipHorizontal = true;
 				if (old.flipVertical) shape.flipVertical = true;
-				if (old.adjustments) shape.setAdjustments(old.adjustments);
+				if (old.adjustments) setProps(this.session.shape(shape.id).shape, new Map(old.adjustments.map((value, i) => [PROP.adjustment + i, value])));
 				this.#look(old, shape);
 				return shape.id;
 			}
@@ -140,6 +144,18 @@ class Upgrade {
 	#unknown(): undefined {
 		this.lost.add('special objects of an unknown kind');
 		return undefined;
+	}
+	/** A form that only the old versions have, with the outline that Publisher gives it. */
+	#outlined({ form, strands }: Pub98Shape, page: number, frame: PubRect): number {
+		const outline = form === undefined ? undefined : outlineOf(form, strands);
+		if (!outline) this.lost.add('forms of an unknown kind, now rectangles');
+		const handle = addForm(this.session, page, outline ? OUTLINED : 1, emuRect(frame));
+		const { shape } = this.session.shape(handle);
+		for (const [id, value] of outline ?? []) {
+			if (typeof value === 'number') setProps(shape, new Map([[id, value]]));
+			else setComplexProp(shape, id, Uint8Array.from(value.match(/../g) ?? [], (byte) => parseInt(byte, 16)));
+		}
+		return handle;
 	}
 	/** A form that the old file only holds as a picture, drawn again from the original inside that picture. */
 	#drawing({ type, flips, properties, size, middle, extent, plainFill }: StoredDrawing, page: number, box: PubRect): number {
@@ -179,13 +195,14 @@ class Upgrade {
 		const name = art.name.replace(/\p{Cc}/gu, ' ').slice(0, 64);
 		if (!borderArtNames(this.session).includes(name)) addBorderArt(this.session, name, art.picture);
 		const widthPoints = Math.min(250, Math.max(1, art.widthPoints));
-		setBorderArt(this.session, this.session.shape(handle), { name, widthPoints, ...(art.color ? { color: art.color } : {}) });
+		setBorderArt(this.session, this.session.shape(handle), { name, widthPoints, ...(art.color ? { color: plain(art.color) } : {}) });
 	}
 	/** True when the pattern or gradient has a counterpart. */
 	#pattern(old: Pub98Shape, shape: PubShape): boolean {
-		const { pattern = 0, patternColor: color, patternBackColor: backColor } = old;
-		if (!color || !backColor) return false;
-		const gradient = GRADIENTS[pattern];
+		const { pattern = 0, patternColor, patternBackColor } = old;
+		if (!patternColor || !patternBackColor) return false;
+		const [color, backColor] = [plain(patternColor), plain(patternBackColor)];
+		const gradient = pattern < FIRST_GRADIENT ? undefined : (GRADIENTS[pattern] ?? GRADIENTS[FIRST_GRADIENT]);
 		if (gradient) {
 			const [type, angle, focus, ...to] = gradient;
 			const values: [number, number | undefined][] = [
@@ -204,24 +221,22 @@ class Upgrade {
 		if (old.type !== 'line' && (old.fillColor !== undefined || !this.#pattern(old, shape))) {
 			// Publisher shows other patterns in one colour, the first of them in the one behind it.
 			const color = old.fillColor ?? (old.pattern === 1 ? old.patternBackColor : old.patternColor);
-			if (old.fillColor === undefined && (!color || (old.pattern ?? 128) >= 128)) this.lost.add('patterns and gradients of an unknown kind, now one colour');
+			if (old.fillColor === undefined && !color) this.lost.add('colours of an unknown kind');
 			if (old.fillColor === null) shape.setFill({ visible: false });
-			else if (color) shape.setFill({ type: 'solid', color });
+			else if (color) shape.setFill({ type: 'solid', color: plain(color) });
 		}
-		let line = old.line;
+		const { line } = old;
 		if (old.sideLines) {
-			this.lost.add('different lines on the sides of a shape, now one line');
-			line = old.sideLines.find((side) => side) ?? null;
-		}
-		if (!line) shape.setLine({ visible: false });
+			const sides = old.sideLines.map((side) => side && { widthPoints: side.widthPoints, color: this.#lineColor(side) });
+			writeSideLines(this.session.shape(shape.id).shape, Object.fromEntries(PUB_SIDES.map((side, i) => [side, sides[i] ?? null])) as PubSideLines);
+		} else if (!line) shape.setLine({ visible: false });
 		else shape.setLine({ visible: true, widthPoints: line.widthPoints, color: this.#lineColor(line) });
 	}
-	#lineColor(line: Pub98Line): NonNullable<Pub98Line['color']> {
+	#lineColor(line: Pub98Line): PubColor {
 		if (!line.color) this.lost.add('colours of an unknown kind');
-		return line.color ?? { rgb: '000000' };
+		return line.color ? plain(line.color) : { rgb: '000000' };
 	}
 	#arrow(end: Pub98Arrow): Required<Pub98Arrow> {
-		if (!end.type) this.lost.add('arrowheads of an unknown kind, now triangles');
 		return { type: end.type ?? 'triangle', width: end.width ?? 'medium', length: end.length ?? 'medium' };
 	}
 	#textFrame(old: Pub98Shape, page: number, frame: PubRect): number {
@@ -252,7 +267,7 @@ class Upgrade {
 		const made = new PubShape(this.#host, handle).table!;
 		for (const cell of cells) {
 			const target = made.cell(cell.row, cell.column);
-			if (cell.fillColor) target.fillColor = cell.fillColor;
+			if (cell.fillColor) target.fillColor = plain(cell.fillColor);
 			else if (cell.fillColor === undefined) this.lost.add('patterns in table cells');
 			for (const side of ['left', 'top', 'right', 'bottom'] as const) {
 				const line = cell.borders[side];
@@ -313,18 +328,39 @@ class Upgrade {
 		}
 	}
 }
+const plain = ({ scheme, rgb }: Pub98Color): PubColor => (scheme === undefined ? { rgb } : { scheme });
+/** Properties that tell which colour is mixed, each before the one that tells how ([MS-ODRAW] 2.3.7.13 and following). */
+const MIXED = { fill: 414, back: 418, line: 473, sides: [1369, 1433, 1497, 1561] } as const;
+const [TO_BLACK, TO_WHITE] = [0x01f4, 0x02f4];
+/** Mixed colours of the scheme change with it when Publisher knows what they are made of. */
+function linkColors(shape: ArtNode, old: Pub98Shape): void {
+	const changes = new Map<number, number>();
+	const link = (id: number, color: Pub98Color | null | undefined): void => {
+		if (!color?.mix) return;
+		const { scheme, rgb, amount, toward } = color.mix;
+		changes.set(id, colorRef(scheme === undefined ? { rgb } : { scheme }));
+		changes.set(id + 2, 0x10000000 | (Math.round(amount * 255) << 16) | (toward === 'black' ? TO_BLACK : TO_WHITE));
+	};
+	if (old.type !== 'line') {
+		link(MIXED.fill, old.fillColor ?? (old.pattern === 1 ? old.patternBackColor : old.patternColor));
+		if (old.fillColor === undefined) link(MIXED.back, old.pattern === 1 ? old.patternColor : old.patternBackColor);
+	}
+	link(MIXED.line, old.line?.color);
+	old.sideLines?.forEach((side, i) => link(MIXED.sides[i]!, side?.color));
+	if (changes.size) setTertiary(shape, changes);
+}
 /** What the reader notes about a shape, as an entry of the list of what is lost. */
 const NOT_READ: Readonly<Record<string, string>> = {
 	'border art': 'border art with more than one picture',
-	'adjusted form': 'proportions of some adjusted forms, now those of a new shape',
 };
 /** Forms whose object is a drawing without text: freeforms, arcs, lines, connectors and WordArt. */
 const DRAWN = [[0, 0], [19, 20], [32, 40], [136, 175]] as const;
-/** Fill type, angle, focus and the four sides of the middle, by the number of the gradient. */
+const FIRST_GRADIENT = 128;
+/** Fill type, angle, focus and the four sides of the middle, by the number of the gradient. Publisher takes other numbers for the first one. */
 const GRADIENTS: Readonly<Record<number, readonly [number, number, number, ...number[]]>> = {
 	128: [6, 0, 100, 0x8000, 0x8000, 0x8000, 0x8000], 129: [5, 0, 100], 130: [5, 0, 100, 0x10000, 0, 0x10000, 0], 131: [5, 0, 100, 0x10000, 0x10000, 0x10000, 0x10000],
 	132: [5, 0, 100, 0, 0x10000, 0, 0x10000], 134: [7, 0xff790000, 100], 135: [7, 0xffd30000, 0], 136: [7, 0xff790000, 0], 137: [7, 0xffd30000, 100],
-	138: [7, 0, 100], 139: [7, 0, 0], 140: [7, 0xffa60000, 100], 141: [7, 0xffa60000, 0], 142: [7, 0, -50], 143: [7, 0xffa60000, 50], 144: [7, 0xffd30000, -50], 145: [7, 0xff790000, -50],
+	138: [7, 0, 100], 139: [7, 0, 0], 140: [7, 0xffa60000, 100], 141: [7, 0xffa60000, 0], 142: [7, 0, -50], 143: [7, 0xffa60000, 50], 144: [7, 0xffd30000, -50], 145: [7, 0xff790000, -50], 146: [7, 0xffd30000, 0], 147: [7, 0xff790000, 100],
 };
 /** The patterns of the old formats as Publisher opens them. It saves several of its own under one old number. */
 const PATTERNS: Readonly<Record<number, PptPatternName>> = {

@@ -6,9 +6,20 @@ import type { PubMargins, PubVerticalAlignment } from './model.js';
 import type { PubCharacterFormat, PubColor, PubParagraphFormat } from './text-format.js';
 
 export type Pub98ShapeType = 'textBox' | 'rectangle' | 'ellipse' | 'shape' | 'line' | 'picture' | 'table' | 'group' | 'object' | 'formControl' | 'other';
+/** `rgb` is the colour that is seen. */
+export interface Pub98Color extends PubColor {
+	/** A colour, of the scheme or by itself, that is mixed with black or white. */
+	readonly mix?: {
+		readonly scheme?: number;
+		readonly rgb?: string;
+		/** Share of the colour, 0 to 1. */
+		readonly amount: number;
+		readonly toward: 'black' | 'white';
+	};
+}
 export interface Pub98Line {
 	readonly widthPoints: number;
-	readonly color?: PubColor;
+	readonly color?: Pub98Color;
 }
 export interface Pub98Arrow {
 	/** Undefined for an arrowhead without a name here. */
@@ -19,8 +30,12 @@ export interface Pub98Arrow {
 export interface Pub98Shape {
 	readonly id: number;
 	readonly type: Pub98ShapeType;
-	/** Name of the drawn form, for `shape`; undefined for a form without a name here. */
+	/** Name of the drawn form, for `shape`; undefined for a form that only the old formats have. */
 	readonly presetType?: string;
+	/** Number of the drawn form in the file, for `shape`. */
+	readonly form?: number;
+	/** Equal parts into which lines divide form 26. */
+	readonly strands?: number;
 	readonly alternativeText?: string;
 	/** Points from the top left corner of the page, before rotation. */
 	readonly frame: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
@@ -32,17 +47,17 @@ export interface Pub98Shape {
 	readonly storyId?: number;
 	readonly chainIndex?: number;
 	/** Colour of a solid fill; `null` without a fill, undefined for a pattern. */
-	readonly fillColor?: PubColor | null;
+	readonly fillColor?: Pub98Color | null;
 	/** Colours of a pattern or gradient, and the number Publisher has for it: from 128 on it is a gradient. */
-	readonly patternColor?: PubColor;
-	readonly patternBackColor?: PubColor;
+	readonly patternColor?: Pub98Color;
+	readonly patternBackColor?: Pub98Color;
 	readonly pattern?: number;
 	/** `null` without a line, undefined when the sides differ. */
 	readonly line?: Pub98Line | null;
 	/** The sides as they are stored, when they differ. */
 	readonly sideLines?: readonly (Pub98Line | null)[];
 	/** Art along the sides instead of a line. `picture` is the metafile that is repeated. */
-	readonly borderArt?: { readonly name: string; readonly widthPoints: number; readonly color?: PubColor; readonly picture: Uint8Array };
+	readonly borderArt?: { readonly name: string; readonly widthPoints: number; readonly color?: Pub98Color; readonly picture: Uint8Array };
 	/** Handles of a drawn form that were moved, in the units of the current format. */
 	readonly adjustments?: readonly number[];
 	/** Storage of an embedded or linked file: `Objects/Object <number>` in the container. */
@@ -61,7 +76,7 @@ export interface Pub98Shape {
 	readonly crop?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
 	/** How text runs around the shape. The old formats only tell whether it follows the outline of a picture. */
 	readonly wrap: 'none' | 'square' | 'through';
-	/** Things the shape has that are not read: `shadow`, `border art` that is not one repeated picture, `adjusted form`, and `stored drawing` for a form saved as a picture. */
+	/** Things the shape has that are not read: `shadow`, `border art` that is not one repeated picture, and `stored drawing` for a form saved as a picture. */
 	readonly notRead: readonly string[];
 	readonly table?: Pub98Table;
 	readonly children: readonly Pub98Shape[];
@@ -81,7 +96,7 @@ export interface Pub98Cell {
 	readonly start: number;
 	readonly end: number;
 	/** `null` without a fill, undefined for a pattern. */
-	readonly fillColor?: PubColor | null;
+	readonly fillColor?: Pub98Color | null;
 	readonly margins: PubMargins;
 	readonly verticalAlignment: PubVerticalAlignment;
 	/** Lines on the left and top; the right and bottom ones belong to the next cell or end the table. */
