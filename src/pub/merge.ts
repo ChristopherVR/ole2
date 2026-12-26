@@ -19,6 +19,7 @@ import { editableText, formatRuns, replaceStoryText } from './edit-text.js';
 import { numberOf, withField } from './fields.js';
 import { frameOf, setFrame } from './geometry.js';
 import { areaRepeat, mergeAreas, removeArea } from './merge-area.js';
+import { selectRecords, type PubMergeSelectOptions } from './merge-select.js';
 import { dropSource, mergeColumns, readMailMerge, tokenColumn, type PubMergeColumn } from './merge-source.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
@@ -27,16 +28,23 @@ import { readCellEnds, readTokens } from './tokens.js';
 
 /** Values by the name of their column: text, or the bytes of a picture. Missing values leave the field empty. */
 export type PubMergeRecord = Readonly<Record<string, string | Uint8Array | null | undefined>>;
+export interface PubMergeOptions extends PubMergeSelectOptions {
+	/** Take only the records that the filters of the publication let through, in its sort order. */
+	readonly applyFilters?: boolean;
+	/** Gives the bytes of a picture when the list holds its path, as in Publisher; undefined leaves it empty. */
+	readonly picture?: (path: string) => Uint8Array | undefined;
+}
 const MAX_RECORDS = 10_000;
 /** Shapes that a merged publication may have, to keep it one that Publisher can open. */
 const MAX_COPIES = 50_000;
 
 /** Values in the order of the columns. */
-function valuesOf(record: PubMergeRecord, columns: readonly PubMergeColumn[]): (string | Uint8Array | undefined)[] {
+function valuesOf(record: PubMergeRecord, columns: readonly PubMergeColumn[], picture?: PubMergeOptions['picture']): (string | Uint8Array | undefined)[] {
 	if (typeof record !== 'object' || record === null) refusePub('A merge record must be an object');
 	const given = new Map(Object.entries(record).map(([name, value]) => [name.toLowerCase(), value]));
 	return columns.map(({ name, type }) => {
-		const value = given.get(name.toLowerCase()) ?? undefined;
+		const stored = given.get(name.toLowerCase()) ?? undefined;
+		const value = type === 'picture' && typeof stored === 'string' && stored && picture ? picture(stored) : stored;
 		if (value === undefined || value === '') return undefined;
 		if (type === 'picture' ? !(value instanceof Uint8Array) : typeof value !== 'string') refusePub(`The merge column ${name} needs ${type === 'picture' ? 'the bytes of a picture' : 'text'}`);
 		return typeof value === 'string' ? editableText(value) : value;
@@ -112,12 +120,14 @@ function fill(session: PubSession, roots: readonly number[], values: readonly (s
 
 const pageHandles = (session: PubSession): number[] => session.pages.filter((page) => page.kind === 'page').map((page) => page.handle);
 
-export function mergeRecords(session: PubSession, records: readonly PubMergeRecord[]): void {
+export function mergeRecords(session: PubSession, given: readonly PubMergeRecord[], options: PubMergeOptions = {}): void {
 	const source = readMailMerge(session);
 	if (!source) refusePub('The publication has no merge list');
+	const records = options.applyFilters ? selectRecords(source, given, options) : given;
+	if (options.applyFilters && !records.length) refusePub('The filters of the publication let no record through');
 	if (!Array.isArray(records) || !records.length || records.length > MAX_RECORDS) refusePub(`Merging needs 1 to ${MAX_RECORDS} records`);
 	const columns = mergeColumns(session);
-	const rows = records.map((record) => valuesOf(record, columns));
+	const rows = records.map((record) => valuesOf(record, columns, options.picture));
 	const { suppressBlankLines } = source;
 	const [area] = mergeAreas(session);
 	const budget = (shapes: number): void => {

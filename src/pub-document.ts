@@ -7,7 +7,8 @@ import { addStyle, type PubStyleChange } from './pub/edit-styles.js';
 import { colorSchemeName, setColorScheme } from './pub/edit-scheme.js';
 import { frameOf } from './pub/geometry.js';
 import { numberOf, PubFormatError } from './pub/fields.js';
-import { mergeRecords, type PubMergeRecord } from './pub/merge.js';
+import { mergeRecords, type PubMergeOptions, type PubMergeRecord } from './pub/merge.js';
+import { selectRecords, type PubMergeSelectOptions } from './pub/merge-select.js';
 import { readMailMerge, setMailMerge, type PubMailMerge, type PubMailMergeChange } from './pub/merge-source.js';
 import { PubPage, PubShape } from './pub/model.js';
 import { refusePub } from './pub/refusal.js';
@@ -41,7 +42,9 @@ export type { PubFormSettings, PubFormSettingsChange } from './pub/web-parts.js'
 export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';
 export type { PubMailMerge, PubMailMergeChange, PubMergeColumn, PubMergeComparison, PubMergeFilter, PubMergeKind, PubMergeSort } from './pub/merge-source.js';
-export type { PubMergeRecord } from './pub/merge.js';
+export type { PubMergeOptions, PubMergeRecord } from './pub/merge.js';
+export type { PubMergeColumnType, PubMergeSelectOptions } from './pub/merge-select.js';
+export { readMergeList, type PubMergeList, type PubMergeListOptions } from './pub/merge-list.js';
 export type { PubPageKind } from './pub/session.js';
 export type {
 	PubAlignment, PubCharacterChange, PubCharacterFormat, PubColor, PubLineSpacing, PubList, PubListSeparator, PubListStyle,
@@ -204,12 +207,18 @@ export class PubDocument extends Ole2DocumentBase {
 	/**
 	 * A new publication with the records filled in: all pages for each record, or
 	 * the merge area of a catalogue as often as there are records. The records
-	 * come from the caller, who also filters and sorts them.
+	 * come from the caller, for example from `readMergeList()`. With `applyFilters`
+	 * the filters and the sort order of the publication choose and order them.
 	 */
-	merge(records: readonly PubMergeRecord[]): PubDocument {
+	merge(records: readonly PubMergeRecord[], options: PubMergeOptions = {}): PubDocument {
 		const merged = new PubDocument(this.getBytes());
-		merged.#edit((session) => mergeRecords(session, records));
+		merged.#edit((session) => mergeRecords(session, records, options));
 		return merged;
+	}
+	/** Records that the filters of the publication let through, in its sort order. */
+	selectMergeRecords<T extends PubMergeRecord>(records: readonly T[], options: PubMergeSelectOptions = {}): T[] {
+		const source = readMailMerge(this.#session);
+		return source ? selectRecords(source, records, options) : refusePub('The publication has no merge list');
 	}
 	/** Names of the border art stored in the publication, for `shape.setBorderArt()`. */
 	get borderArts(): readonly string[] {
