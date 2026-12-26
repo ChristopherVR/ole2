@@ -36,6 +36,7 @@ import {
 	vsdDependent,
 	type VsdDependentEntry,
 } from './vsd-records.js';
+import { refreshVsdInstanceRows } from './vsd-instance-rows.js';
 import { ownVsdRows } from './vsd-rows.js';
 import { editVsdSheets, refreshVsdCells, settleVsdCells, VsdPageSheets } from './vsd-shape-edit.js';
 import { deleteVsdShapeOrGuide } from './vsd-shape-lifecycle.js';
@@ -428,7 +429,7 @@ export function refreshVsdInstances(
 		}
 		const shapes = all.filter((item) => !gone.includes(item));
 		if (!shapes.length) continue;
-		current = dropCachedPaths(current, pageId, shapes);
+		current = dropCachedPaths(renameRows(current, pageId, masterId), pageId, shapes);
 		current = editVsdSheets(current, pageId, (sheets) => {
 			const place = (id: number): string =>
 				PLACE_CELLS.map((cell) => sheets.get(id).read({ section: VSD_OBJECT_SECTION, row: 1, cell })).join();
@@ -484,6 +485,18 @@ function emptyInstance(input: Uint8Array, pageId: number, masterId: number, shap
 	});
 	const placed = index < 0 ? bytes : reorderVsdShape(bytes, pageId, id, index);
 	return formulas.reduce((next, [name, formula]) => setVsdFormula(next, pageId, id, name, formula), placed);
+}
+
+/** Names of rows follow the master. */
+function renameRows(input: Uint8Array, pageId: number, masterId: number): Uint8Array {
+	const edit = new VsdEdit(input);
+	const chunks = new VsdPageChunks(edit.page(pageId));
+	const splices = instancesOf(edit.drawing, chunks.page)
+		.filter((item) => item.masterId === masterId)
+		.flatMap(({ shape, master }) => refreshVsdInstanceRows(chunks, chunks.header(shape), master));
+	if (!splices.length) return input;
+	edit.splice(chunks.block, ...splices);
+	return edit.apply();
 }
 
 /** Instances of another size keep the results of their master's paths; those are made again. */

@@ -99,6 +99,7 @@ Edits keep unknown records, block order and other CFB streams.
 - `hyperlinks`, `setHyperlink(name, {address, subAddress, description, newWindow, ...})` and `deleteHyperlink(name)` exist on shapes and on pages.
 - `page.comments` lists text, author, date and the shape that a comment is about. `page.addComment({text, author, shapeId})` returns its index for `setComment` and `deleteComment`. Comments follow a shape that is moved.
 - `shape.isContainer`, `containerMembers` and `containers` tell which shapes lie in which container. `page.addContainer(shapeIds, {margin, text})` draws a plain frame behind the shapes; `addContainerMember` and `removeContainerMember` change what belongs to it. With `{heading, headingHeight}` the container gets a heading.
+- A container with the look of Visio's gallery is an instance of its master. Take the master from a drawing that has one with `document.addMasterFrom(source, masterId)` and call `page.addContainer(shapeIds, {masterId, heading, headingStyle})`. Sizes that follow the text of the heading need `document.formulaSettings.measureText`.
 - `shape.fitContainer()` sizes a container to its members, `shape.expandContainer(shapeIds)` makes room for shapes, and `shape.moveContainer(x, y)` takes the members along. `addContainer` and `addContainerMember` do the same with their `resize` option. Without these, the frame keeps its size and members stay where they are.
 
 ## Formulas

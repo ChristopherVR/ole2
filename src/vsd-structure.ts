@@ -59,7 +59,8 @@ import { editVsdEndpoints, newVsdRecord } from './vsd-shape-edit.js';
 import { validateVsdText } from './vsd-text.js';
 import type { VsdFormats } from './vsd-format.js';
 import { dropVsdRelations } from './vsd-containers.js';
-import { VSD_OBJECT_ROWS, VSD_ROW_ALIGN, VSD_SECTION_RECORDS } from './vsd-sheet.js';
+import { newVsdInstanceRows } from './vsd-instance-rows.js';
+import { VSD_OBJECT_ROWS, VSD_ROW_ALIGN, VSD_SECTION_RECORDS, VsdSheet } from './vsd-sheet.js';
 import { replaceVsdShapeTransform } from './vsd-writer.js';
 
 const NONE = 0xffffffff;
@@ -1260,6 +1261,7 @@ function insertShapes(
 	chunks: VsdPageChunks,
 	shapes: readonly NewShape[],
 	owner = chunks.sheet,
+	masterId?: number,
 ): { bytes: Uint8Array; id: number } {
 	const id = chunks.nextShapeId;
 	if (id + shapes.length >= NONE || chunks.page.shapes.length + shapes.length > MAX_SHAPES) {
@@ -1278,6 +1280,8 @@ function insertShapes(
 		...addToOwner(chunks, owner, id, shapes[0]!.type),
 		{ offset: chunks.end, remove: 0, insert },
 	);
+	// A new list of names comes behind the entry of the shape.
+	if (masterId !== undefined) nameInstance(edit, chunks, masterId);
 	return { bytes: edit.apply(), id };
 }
 
@@ -1330,10 +1334,9 @@ export function insertVsdConnector(
 	master: { readonly page: number; readonly shape: number },
 ): { bytes: Uint8Array; id: number } {
 	const root = chunks.nextShapeId;
-	nameInstance(edit, chunks, master.page);
 	return insertShapes(edit, chunks, [
 		{ type: SHAPE, parts, geometry, next, master: { root, ...master }, connector: true },
-	]);
+	], undefined, master.page);
 }
 
 /** What is left of an instance when its master loses the outer shape: an empty group of one inch that
@@ -1394,6 +1397,10 @@ export function addVsdMasterInstance(
 		const order = shape.childShapeIds ?? children.map((item) => item.id);
 		const parts = properties([instanceTransform(shape, shape === root ? { x, y } : undefined)], [0]);
 		let next = 1;
+		const rows = newVsdInstanceRows(new VsdSheet(shape), next);
+		parts.push(...rows.parts);
+		next += rows.parts.length;
+		for (const name of rows.names) edit.markUsed(pageId, 0, name);
 		if (shape.kind === 'group') {
 			parts.push(vsdList(SHAPE_LIST, next++, 2, order.map((_, i) => i)));
 			order.forEach((child, i) => {
@@ -1421,6 +1428,5 @@ export function addVsdMasterInstance(
 			parent: shape === root ? undefined : ids.get(shape.parentId!),
 		};
 	});
-	nameInstance(edit, chunks, masterId);
-	return insertShapes(edit, chunks, shapes);
+	return insertShapes(edit, chunks, shapes, undefined, masterId);
 }

@@ -181,6 +181,13 @@ An earlier attempt to convert the records in place was refused by Visio. It kept
 in their lists, which no version 11 file that was compared does; whether that was the reason was
 not checked. The upgrade in the first section of this page replaced it.
 
+## Containers of the gallery and rows with names, 2026-12-26
+
+- The 14 container masters of Visio's gallery were taken from a drawing with `addMasterFrom` and put around the same two shapes by Visio and by `addContainer`. Of 456 places and sizes, 454 were within 0.002 inch; the other two follow the width of the heading, for which the test had an estimate.
+- With the heading styles 0, 2 and 3 on all 14 (42 containers, 7,263 cells), every difference was in the width of the text, or in a text that Visio shows as empty as well.
+- Visio opened 28 of these drawings, saw a container with its two members, and fitting it again changed none of 17,513 cells.
+- Up to version 0.18.0 an instance placed by `addMasterInstance` showed no user rows, properties, actions, controls, named connection points or hyperlinks in Visio, and rows added to a master did not appear in its instances. Both now follow Visio's own files.
+
 ## Variable-size blocks, 2026-12-22
 
 Earlier versions refused to move a page block because Visio rejected the result as corrupt. The

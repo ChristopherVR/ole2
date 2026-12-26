@@ -34,6 +34,8 @@ import {
 	type VsdShapeData,
 	type VsdTransform,
 } from './vsd-reader.js';
+import { eachVsdText } from './vsd-cell-values.js';
+import { joinBytes, vsdList } from './vsd-records.js';
 import { emptyVsdTextBlock, refreshVsdCell } from './vsd-cell-edit.js';
 import { vsdColorAt, vsdColorIndex } from './vsd-colors.js';
 import { VsdFormats } from './vsd-format.js';
@@ -51,6 +53,13 @@ const PROPERTY_LIST = 0x68;
 const TEXT_TRANSFORM = 0x9c;
 /** Rows that a shape copies as a whole when it changes one of its master's. */
 const NAMED_SECTIONS = new Set([0xf0, 0xf2, 0xf3]);
+const POINT_SECTION = 7;
+const POINT_LIST = 0x71;
+const POINT = 0x99;
+const NAMES = 0xc9;
+const INHERITED_TEXT = 0xfffffffe;
+/** Place of the number of lists in the header of a shape. */
+const LIST_COUNT = 8;
 const STYLE_TABLE = 0x1a;
 const STYLE = 0x4a;
 const DOCUMENT_BLOCK = 0x31;
@@ -252,6 +261,8 @@ function refresh(sheets: VsdPageSheets, target: VsdSheet, address: VsdCellAddres
 	if (!formula) {
 		// The list can outlive a formula that was replaced by a constant.
 		if (target.own(address)) return false;
+		// Lists of Visio's own masters also name connection points that are gone: there is nothing to calculate.
+		if (address.section === POINT_SECTION && !target.master?.own(address)) return false;
 		throw new VsdError('missing-dependent-cell');
 	}
 	try {
@@ -365,6 +376,34 @@ function insertGeometry(sheet: VsdSheet): VsdSplice[] {
 	return [replaceVsdListIds(bytes, sheet.header, ids, next), ...inserts];
 }
 
+/** Give an instance its own copy of the master's connection points, with every cell still inherited. */
+function insertPoints(sheet: VsdSheet): VsdSplice[] {
+	const { master, header } = sheet;
+	const list = master?.first(POINT_LIST);
+	// Points with names of their own are found by name, which an instance does not repeat.
+	if (!master || !list || sheet.first(POINT_LIST) || master.children(list).some(({ type }) => type !== POINT && type !== NAMES)) {
+		throw new VsdError('unsupported-dependent-cell');
+	}
+	const bytes = master.block.bytes;
+	const nesting = header.level - master.header.level;
+	const rows = master.children(list).filter(({ type }) => type === POINT);
+	const { ids } = readVsdListIds(bytes, list);
+	const own = ids.filter((id) => rows.some((row) => row.id === id));
+	const insert = [
+		vsdList(POINT_LIST, header.list, list.level + nesting, own, list.list),
+		...rows.map((row) => {
+			const copy = inheritedVsdRecord(POINT, vsdChunkData(bytes, row));
+			eachVsdText(POINT, copy, (at) => dataView(copy).setUint32(at, INHERITED_TEXT, true));
+			return newVsdRecord(POINT, row.id, copy, row.level + nesting);
+		}),
+	];
+	const next = replaceVsdListIds(sheet.block.bytes, header, readVsdListIds(sheet.block.bytes, header).ids, header.list + 1);
+	const head = new Uint8Array(next.insert);
+	const count = VSD_CHUNK_HEADER + LIST_COUNT;
+	dataView(head).setUint16(count, dataView(head).getUint16(count, true) + 1, true);
+	return [{ ...next, insert: head }, { offset: sheet.chunks.at(-1)?.end ?? header.end, remove: 0, insert: joinBytes(insert) }];
+}
+
 function insertInherited(
 	sheets: VsdPageSheets,
 	sheet: VsdSheet,
@@ -375,6 +414,7 @@ function insertInherited(
 		if (sheet.geometryLists().length) throw new VsdError('geometry-section-order');
 		return insertGeometry(sheet);
 	}
+	if (section === POINT_SECTION) return insertPoints(sheet);
 	const type = section === VSD_OBJECT_SECTION ? VSD_OBJECT_ROWS.get(row) : undefined;
 	if ((section === 3 || section === 4) && row === 0) return ownVsdRuns(sheets, sheet, section);
 	if (type === undefined) throw new VsdError('unsupported-dependent-cell');

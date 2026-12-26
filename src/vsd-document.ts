@@ -11,6 +11,7 @@ import { upgradeVsdDrawing } from './vsd-upgrade.js';
 import { compactVsdDrawing, type VsdCompactOptions } from './vsd-compact.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { isVsdBareStream, readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdVersion, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
+import { addVsdMasterContainer } from './vsd-gallery-containers.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
 import { editVsdEndpoints, editVsdGeometryRow, refreshVsdTextReaders, VsdPageSheets } from './vsd-shape-edit.js';
 import { readVsdNamedCell, setVsdFormula, type VsdCell, type VsdFormulaResult } from './vsd-cell-edit.js';
@@ -267,7 +268,7 @@ export class VsdPage {
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.id, 0, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.id, 0, name), 'invalid-row-value'); }
  /** Draw a frame around shapes of the page, behind the others, as their container. */
- addContainer(shapeIds: readonly number[], options?: VsdNewContainer): VsdShape { return this.shape(this.#create(bytes=>addVsdContainer(bytes,this.id,shapeIds,options),'invalid-container')); }
+ addContainer(shapeIds: readonly number[], options?: VsdNewContainer): VsdShape { return this.shape(this.#create(bytes=>options?.masterId===undefined?addVsdContainer(bytes,this.id,shapeIds,options):addVsdMasterContainer(bytes,this.id,shapeIds,options.masterId,options),'invalid-container')); }
  get layers(): readonly VsdLayer[] { return this.#formats().layers(this.#read().sheetRecord); }
  setLayer(index: number, changes: VsdLayerChanges): void { this.#edit(bytes => editVsdLayer(bytes, this.id, index, changes), 'invalid-format-value'); }
  /** Add a visible, printable layer; returns its index. */
