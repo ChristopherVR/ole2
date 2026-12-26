@@ -15,22 +15,9 @@ const def = definer(OUTSIDE);
 /** Only Excel for Chinese, Japanese and Korean systems changes the width of characters. */
 def('ASC DBCS', 't', (_, text: string) => text);
 
-/** `#N/A` unless the cell has a phonetic guide, which only East Asian versions of Excel create. */
+/** Only East Asian versions of Excel give the phonetic guide of a cell; the others `#N/A`, whether it has one or not. */
 def('PHONETIC', 'R', () => {
 	throw E.NA;
-});
-
-const INFORMATION: Record<string, Scalar> = { release: '16.0', system: 'pcdos', memavail: E.NA, memused: E.NA, totmem: E.NA };
-def('INFO', 't', (c, text: string) => {
-	const kind = text.toLowerCase();
-	if (kind === 'recalc') return c.calculator.workbook.manual ? 'Manual' : 'Automatic';
-	if (Object.hasOwn(INFORMATION, kind)) {
-		const value = INFORMATION[kind]!;
-		if (isError(value)) throw value;
-		return value;
-	}
-	if (/^(directory|numfile|origin|osversion)$/.test(kind)) return c.outside('INFO', [text], 'computer-information');
-	throw E.VALUE;
 });
 
 const DIGITS = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];

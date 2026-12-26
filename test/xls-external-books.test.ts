@@ -44,7 +44,7 @@ describe('formulas that refer to other workbooks', () => {
 			"'[Prices.xls]Price list'!B2*2",
 			"SUM('[Prices.xls]Price list'!B1:B3)",
 			"'C:\\data\\[Rates.xls]One'!$A$1",
-			"'[Prices.xls]Second'!A1&\"x\"",
+			"[Prices.xls]Second!A1&\"x\"",
 			"COUNTIF('[Prices.xls]Price list'!B1:B3,1)",
 		];
 		const text = (formula: string) => formula.replace('C:\\data\\', '');
@@ -110,7 +110,7 @@ describe('formulas that refer to other workbooks', () => {
 		const formulas: [string, string, number][] = [
 			['SUM(Prices.xls!Total)', 'SUM(Prices.xls!Total)', 7],
 			["SUM('C:\\data\\Prices.xls'!total)*2", 'SUM(Prices.xls!Total)*2', 14],
-			['[Prices.xls]List!Rate+1', "'[Prices.xls]List'!Rate+1", 1.5],
+			['[Prices.xls]List!Rate+1', '[Prices.xls]List!Rate+1', 1.5],
 		];
 		formulas.forEach(([formula], i) => sheet.setFormula(40 + i, 5, formula));
 		const check = (item: XlsDocument): void => {

@@ -6,6 +6,7 @@
  *
  * @module legacy-excel-workbook-globals
  */
+import { quoteBookSheet } from './legacy-excel-sheet-quote.js';
 import { decodeFormula, quoteSheetName, type PtgContext } from './legacy-excel-workbook-ptg.js';
 import { bookName, decodeBookPath, readExternalBooks } from './legacy-excel-external-books.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
@@ -66,6 +67,16 @@ export interface XlsBoundSheet {
 	offset: number;
 }
 
+/** Read option for the calculator, with `FormulaTextOptions`. */
+export const FORMULA_TEXT = Symbol('formula text');
+
+/** How formula text is written for `FORMULATEXT`. */
+export interface FormulaTextOptions {
+	/** Folder that a path of another workbook shows, with the separator at its end. */
+	folder: (path: string) => string;
+	marks: true;
+}
+
 interface SupBook {
 	/** What formulas show before the file name. */
 	folder: string;
@@ -93,6 +104,8 @@ export interface XlsGlobals {
 	structureLocked: boolean;
 	unsupported: string[];
 	context: PtgContext;
+	/** Formula text gets the marks of Excel 365. */
+	marks?: boolean;
 	/** Decoded-formula characters left for the whole workbook (shared-formula fan-out guard). */
 	formulaBudget?: { remaining: number; retained?: number };
 }
@@ -152,7 +165,7 @@ function parseName(data: Uint8Array): RawName {
 	return { name, rgce, extra: data.subarray(r.pos + cce) };
 }
 
-function parseSupBook(data: Uint8Array, paths: XlsReadOptions['externalPaths']): SupBook {
+function parseSupBook(data: Uint8Array, paths: XlsReadOptions['externalPaths'], text?: FormulaTextOptions): SupBook {
 	const r = new ByteReader(data);
 	const count = r.u16();
 	const marker = r.u16();
@@ -164,12 +177,13 @@ function parseSupBook(data: Uint8Array, paths: XlsReadOptions['externalPaths']):
 	for (let i = 0; i < count && r.remaining > 0; i++) sheets.push(r.xlString());
 	// VirtualPath encodes path separators as control characters; keep the file name.
 	const path = rawPath.split(/[\u0001-\u0008\\/]/).pop() ?? rawPath;
-	const full = paths ? decodeBookPath(rawPath) : undefined;
-	return { kind: 'external', sheets, path, folder: full === undefined ? '' : folderOf(full, paths), externNames: [] };
+	const full = paths || text ? decodeBookPath(rawPath) : undefined;
+	const folder = full === undefined ? '' : text ? text.folder(full) : folderOf(full, paths);
+	return { kind: 'external', sheets, path, folder, externNames: [] };
 }
 
 /** Folder of another workbook, with the separator at its end, as Excel shows it while that workbook is closed. */
-function folderOf(path: string, own: XlsReadOptions['externalPaths']): string {
+export function folderOf(path: string, own: XlsReadOptions['externalPaths']): string {
 	const folder = path.slice(0, path.length - bookName(path).length);
 	if (typeof own !== 'string' || !own || /^(?:[a-z][a-z\d+.-]*:|\\\\)/i.test(folder)) return folder;
 	const base = own.replace(/[\\/]$/, '');
@@ -192,7 +206,8 @@ function* externalRecords(records: readonly XlsRecord[]): Generator<{ op: number
 }
 
 /** Parse the globals substream records (from its `BOF` to its `EOF`). */
-export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {}): XlsGlobals {
+export function parseGlobals(records: XlsRecord[], options: XlsReadOptions & { [FORMULA_TEXT]?: FormulaTextOptions } = {}): XlsGlobals {
+	const text = options[FORMULA_TEXT];
 	const first = records[0];
 	if (!first || first.opcode !== RT.BOF) throw new XlsReadError('corrupt', 'Missing BOF record.');
 	const version = first.data[0]! | (first.data[1]! << 8);
@@ -273,7 +288,7 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 				out.sst = parseSharedStrings(record, out.sstRuns, out.sstPhonetics);
 				break;
 			case RT.SUPBOOK:
-				supbooks.push(parseSupBook(joinedData(record), options.externalPaths));
+				supbooks.push(parseSupBook(joinedData(record), options.externalPaths, text));
 				break;
 			case RT.EXTERNNAME: {
 				const book = supbooks[supbooks.length - 1];
@@ -291,7 +306,7 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 						? undefined
 						: owner === undefined
 							? quoteSheetName(folder + path)
-							: quoteSheetName(`${folder}[${path}]${owner}`);
+							: quoteBookSheet(folder, path, owner);
 				book.externNames.push(prefix === undefined ? name : `${prefix}!${name}`);
 				break;
 			}
@@ -324,6 +339,18 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 			prefixes.set(ixti, prefix);
 			return prefix;
 		},
+		sheetSpans(ixti) {
+			const xti = xtis[ixti];
+			return xti !== undefined && xti.first !== xti.last;
+		},
+		nameSpans(index) {
+			const raw = rawNames[index - 1];
+			if (!raw?.rgce.length) return false;
+			// One cell, here or on another sheet, or one constant.
+			const [first] = raw.rgce as unknown as [number];
+			const size = first === 0x17 ? 3 + raw.rgce[1]! * (raw.rgce[2]! & 1 ? 2 : 1) : (({ 0x1c: 2, 0x1d: 2, 0x1e: 3, 0x1f: 9 } as Record<number, number>)[first] ?? ({ 0x04: 5, 0x1a: 7 } as Record<number, number>)[first >= 0x20 ? first & 0x1f : 0]);
+			return raw.rgce.length !== size;
+		},
 		name(index) {
 			return rawNames[index - 1]?.name.name;
 		},
@@ -353,10 +380,11 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 		}
 		if (book.kind === 'external') {
 			const sheet = book.sheets[xti.first] ?? '';
-			return `'${book.folder.replace(/'/g, "''")}[${book.path}]${sheet.replace(/'/g, "''")}'`;
+			return quoteBookSheet(book.folder, book.path, sheet);
 		}
 		return undefined;
 	}
+	if (text) out.marks = true;
 	for (const raw of rawNames) {
 		const formula = decodeFormula(raw.rgce, raw.extra, out.context, { row: 0, col: 0 });
 		if (formula !== undefined) raw.name.formula = formula;

@@ -7,7 +7,7 @@
  * @module legacy-excel-workbook-formulas
  */
 import type { XlsGlobals } from './legacy-excel-workbook-globals.js';
-import { BIFF_ERRORS, decodeFormulaBounded } from './legacy-excel-workbook-ptg.js';
+import { BIFF_ERRORS, decodeFormulaBounded, type PtgOptions } from './legacy-excel-workbook-ptg.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import type { XlsCell, XlsRange } from './legacy-excel-workbook-types.js';
 
@@ -96,7 +96,7 @@ export function resolveFormulas(
 		}
 		let tokens: Uint8Array = rgce;
 		let trailing: Uint8Array = extra;
-		let options: XlsCell | { row: number; col: number; shared: true } = cell;
+		let options: PtgOptions = cell;
 		if (rgce.length === 5 && rgce[0] === 0x01) {
 			const anchor = new ByteReader(rgce, 1);
 			const key = `${anchor.u16()},${anchor.u16()}`;
@@ -115,6 +115,7 @@ export function resolveFormulas(
 				continue;
 			}
 		}
+		if (globals.marks && !cell.arrayRange) options = { row: cell.row, col: cell.col, marks: true, ...(options === cell ? {} : { shared: true }) };
 		const result = decodeFormulaBounded(tokens, trailing, globals.context, options, {
 			maxChars: MAX_FORMULA_CHARS,
 			work: budget.remaining,

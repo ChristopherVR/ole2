@@ -83,7 +83,7 @@ const LIST_ITEMS: Readonly<Record<string, ListItem>> = {
 	'#this row': 'row',
 };
 /** `[Book.xls]Sheet!`, unlike the brackets of a list. */
-const OTHER_BOOK = /^\[[^[\]]+\][^\s'!()[\]{}"#,;+\-*/^&=<>%]+!/;
+const OTHER_BOOK = /^\[[^[\]]+\][^ \t-\r\u00a0'!()[\]{}"#,;+\-*/^&=<>%]+!/;
 const NAME_START = /[\p{L}_\\]/u;
 const NAME_PART = /[\p{L}\p{N}\p{M}_.\\?]/u;
 const PRECEDENCE: Readonly<Record<string, number>> = {
@@ -493,11 +493,11 @@ class Parser {
 		if (this.text[this.#at] === '[') {
 			const end = this.text.indexOf('!', this.#at);
 			const name = this.text.slice(this.#at, end);
-			if (end < 0 || /['"\s(){},;]/.test(name)) this.#fail();
+			if (end < 0 || /['" \t-\r\u00a0(){},;]/.test(name)) this.#fail();
 			this.#at = end + 1;
 			return this.#external(name);
 		}
-		const match = /^([^\s'!:()[\]{}"#,;+\-*/^&=<>%]+)(?::([^\s'!:()[\]{}"#,;+\-*/^&=<>%]+))?!/.exec(
+		const match = /^([^ \t-\r\u00a0'!:()[\]{}"#,;+\-*/^&=<>%]+)(?::([^ \t-\r\u00a0'!:()[\]{}"#,;+\-*/^&=<>%]+))?!/.exec(
 			this.text.slice(this.#at, this.#at + 80),
 		);
 		if (!match) {

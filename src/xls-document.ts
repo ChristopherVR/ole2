@@ -25,6 +25,7 @@ import { addSheetModule } from './legacy-excel-vba-modules.js';
 import { xlsVba } from './vba-store-xls.js';
 import type { VbaDocument } from './vba-document.js';
 import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
+import { FORMULA_TEXT } from './legacy-excel-workbook-globals.js';
 import { calculateWorkbook, type XlsCalculationOptions, XlsFunctionCall, type XlsCalculationResult } from './legacy-excel-calculate.js';
 import { setIteration, type XlsIterationInput } from './legacy-excel-calc-settings.js';
 import { editPivotTable, rebuildsPivot, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
@@ -969,7 +970,7 @@ export class XlsDocument extends Ole2DocumentBase {
   this.#alone(() => {
    const touched = this.#model.sheets.map(() => new Set<number>()), before = this.#model;
    this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c), externalCells: options.externalWorkbook !== undefined }, true,
-    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream])); },
+    editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream]), text => readXlsWorkbook(this.getBytes(), { [FORMULA_TEXT]: text } as XlsReadOptions)); },
     next => next.sheets.every((sheet, i) => {
      const old = new Map(before.sheets[i]!.cells.map(c => [c.row * 256 + c.col, c]));
      return sheet.cells.every(c => { const o = old.get(c.row * 256 + c.col); return o !== undefined && o.xf === c.xf && o.formula === c.formula && o.formulaUndecoded === c.formulaUndecoded; });

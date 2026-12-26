@@ -72,12 +72,14 @@ export class LinkedMatrix extends Matrix {
 		cols: number,
 		data: Scalar[],
 		readonly range: XlsRange,
+		/** `SUPBOOK` and sheet it comes from. */
+		readonly link?: { book: number; sheet: number },
 	) {
 		super(rows, cols, data);
 	}
-	static from(range: XlsRange, value: (row: number, col: number) => Scalar, rows: number, cols: number): LinkedMatrix {
+	static from(range: XlsRange, value: (row: number, col: number) => Scalar, rows: number, cols: number, link?: { book: number; sheet: number }): LinkedMatrix {
 		const { data } = Matrix.of(rows, cols, (row, col) => value(range.firstRow + row, range.firstCol + col));
-		return new LinkedMatrix(rows, cols, data, range);
+		return new LinkedMatrix(rows, cols, data, range, link);
 	}
 }
 

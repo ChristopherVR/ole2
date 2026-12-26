@@ -1,0 +1,309 @@
+{
+ "folder": "C:\\Users\\Public\\ole2-data\\",
+ "opened": [
+  [
+   "=B1*2",
+   "=FORMULATEXT([TextSource.xls]Q!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=FORMULATEXT([TextSource.xls]Q!B1)"
+  ],
+  [
+   "{=B1*3}",
+   "=FORMULATEXT([TextSource.xls]Q!A3)"
+  ],
+  [
+   "=IF(Q!B1>2,\"a\",ROUND(B1,1))&SUM(B1:B2,4)",
+   "=FORMULATEXT([TextSource.xls]Q!A7)"
+  ],
+  [
+   "='My sheet'!A1",
+   "=FORMULATEXT([TextSource.xls]Q!A8)"
+  ],
+  [
+   true,
+   "=ISFORMULA([TextSource.xls]Q!A1)"
+  ],
+  [
+   false,
+   "=ISFORMULA([TextSource.xls]Q!B1)"
+  ],
+  [
+   "[TextSource.xls]Q!$A$1",
+   "=@CELL(\"address\",[TextSource.xls]Q!A1)"
+  ],
+  [
+   6.0,
+   "=@CELL(\"contents\",[TextSource.xls]Q!A1)"
+  ],
+  [
+   0.0,
+   "=@CELL(\"contents\",[TextSource.xls]Q!A6)"
+  ],
+  [
+   "C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q",
+   "=@CELL(\"filename\",[TextSource.xls]Q!A1)"
+  ],
+  [
+   "F2",
+   "=@CELL(\"format\",[TextSource.xls]Q!B1)"
+  ],
+  [
+   4.0,
+   "=@CELL(\"row\",[TextSource.xls]Q!B4)"
+  ],
+  [
+   2.0,
+   "=@CELL(\"col\",[TextSource.xls]Q!B4)"
+  ],
+  [
+   "l",
+   "=@CELL(\"type\",[TextSource.xls]Q!A2)"
+  ],
+  [
+   8.0,
+   "=@CELL(\"width\",[TextSource.xls]Q!A2)"
+  ],
+  [
+   14.0,
+   "=@CELL(\"width\",[TextSource.xls]Q!D2)"
+  ],
+  [
+   "^",
+   "=@CELL(\"prefix\",[TextSource.xls]Q!A2)"
+  ],
+  [
+   1.0,
+   "=@CELL(\"protect\",[TextSource.xls]Q!A2)"
+  ],
+  [
+   0.0,
+   "=@CELL(\"protect\",[TextSource.xls]Q!B1)"
+  ],
+  [
+   1.0,
+   "=@CELL(\"color\",[TextSource.xls]Q!B2)"
+  ],
+  [
+   0.0,
+   "=@CELL(\"parentheses\",[TextSource.xls]Q!B2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=SHEET([TextSource.xls]Q!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=SHEETS([TextSource.xls]Q!A1)"
+  ],
+  [
+   6.0,
+   "=[TextSource.xls]Q!A1"
+  ],
+  [
+   5.0,
+   "=SUM([TextSource.xls]Q!A1:B2)"
+  ],
+  [
+   4.0,
+   "=ROW([TextSource.xls]Q!B4)"
+  ],
+  [
+   1.0,
+   "=AREAS([TextSource.xls]Q!B4)"
+  ],
+  [
+   3.0,
+   "=@TextSource.xls!Rate"
+  ],
+  [
+   5.0,
+   "='[TextSource.xls]My sheet'!A1"
+  ],
+  [
+   6.0,
+   "=[TextSource.xls]名前!A1"
+  ]
+ ],
+ "closed": [
+  [
+   {
+    "error": "#N/A"
+   },
+   "=FORMULATEXT('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=FORMULATEXT('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=FORMULATEXT('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A3)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=FORMULATEXT('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A7)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=FORMULATEXT('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A8)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=ISFORMULA('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=ISFORMULA('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"address\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"contents\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"contents\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A6)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"filename\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"format\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"row\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B4)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"col\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B4)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"type\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"width\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"width\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!D2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"prefix\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"protect\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"protect\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"color\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=@CELL(\"parentheses\",'C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B2)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=SHEET('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1)"
+  ],
+  [
+   {
+    "error": "#N/A"
+   },
+   "=SHEETS('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1)"
+  ],
+  [
+   6.0,
+   "='C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1"
+  ],
+  [
+   5.0,
+   "=SUM('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!A1:B2)"
+  ],
+  [
+   4.0,
+   "=ROW('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B4)"
+  ],
+  [
+   1.0,
+   "=AREAS('C:\\Users\\Public\\ole2-data\\[TextSource.xls]Q'!B4)"
+  ],
+  [
+   3.0,
+   "=@'C:\\Users\\Public\\ole2-data\\TextSource.xls'!Rate"
+  ],
+  [
+   5.0,
+   "='C:\\Users\\Public\\ole2-data\\[TextSource.xls]My sheet'!A1"
+  ],
+  [
+   6.0,
+   "='C:\\Users\\Public\\ole2-data\\[TextSource.xls]名前'!A1"
+  ]
+ ]
+}
