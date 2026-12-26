@@ -16,7 +16,7 @@
 import type { XlsChart } from '../legacy-excel-chart-read.js';
 import type { XlsChartNode } from '../xls-charts.js';
 import type { XlsDocument, XlsSheetNode } from '../xls-document.js';
-import type { Point } from './emf-canvas.js';
+import { EmfCanvas, type Point } from './emf-canvas.js';
 import { graphToWorkbook } from './graph-workbook.js';
 import { ChartPainter, isPie, type Box, type Drawn } from './painter.js';
 import { drawPlotArea } from './plot-area.js';
@@ -68,7 +68,15 @@ export function drawGraphChart(stream: Uint8Array, size: ChartPictureSize): Uint
 
 /** Draw a chart whose values come from `source`. `scale` enlarges the picture without changing its layout. */
 export function renderChart(source: ChartSource, width: number, height: number, scale = 1): Uint8Array {
-	const p = new ChartPainter(source, Math.max(20, width), Math.max(20, height), scale);
+	const [w, h] = [Math.max(20, width), Math.max(20, height)];
+	const canvas = new EmfCanvas(w, h, scale);
+	paintChart(canvas, source, w, h);
+	return canvas.toBytes();
+}
+
+/** Draw a chart as a part of a picture, from the zero point on. */
+export function paintChart(target: EmfCanvas, source: ChartSource, width: number, height: number): void {
+	const p = new ChartPainter(source, Math.max(20, width), Math.max(20, height), target);
 	const { canvas, chart, size } = p;
 	const { chartArea, title, groups } = chart;
 	canvas.rect(0, 0, p.width, p.height, p.fill(chartArea.fill, 'FFFFFF'), p.stroke(chartArea.line, undefined));
@@ -95,7 +103,7 @@ export function renderChart(source: ChartSource, width: number, height: number, 
 			});
 		}
 	}
-	return p.finish();
+	p.finish();
 }
 
 interface Entry {

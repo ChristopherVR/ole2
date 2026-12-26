@@ -79,7 +79,6 @@ export const shaded = (rgb: string, by: number): string =>
 		.toUpperCase();
 
 export class ChartPainter {
-	readonly canvas: EmfCanvas;
 	readonly chart: XlsChart;
 	readonly series: Drawn[];
 	/** Automatic text size in points. */
@@ -91,9 +90,8 @@ export class ChartPainter {
 		readonly source: ChartSource,
 		readonly width: number,
 		readonly height: number,
-		scale: number,
+		readonly canvas: EmfCanvas,
 	) {
-		this.canvas = new EmfCanvas(width, height, scale);
 		const { chart } = source;
 		this.chart = chart;
 		this.size = Math.max(6, Math.min(12, Math.min(width / 36, height / 22)));
@@ -117,9 +115,8 @@ export class ChartPainter {
 	later(draw: () => void): void {
 		this.#late.push(draw);
 	}
-	finish(): Uint8Array {
+	finish(): void {
 		for (const draw of this.#late) draw();
-		return this.canvas.toBytes();
 	}
 
 	// --- formatting -------------------------------------------------------------
