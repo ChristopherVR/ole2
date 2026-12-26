@@ -16,13 +16,16 @@ import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-res
 import type { DocVariable } from './doc-variables.js';
 import type { DocNewAutoTextOptions } from './doc-autotext.js';
 import type {
-	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
+	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableTag, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
 import { insertEntryField, insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
 import { unlistedFields } from './doc-unlisted-fields.js';
 import type { DocEntryField } from './doc-unlisted-fields.js';
+import { replaceWithAnchors } from './doc-edit-anchors.js';
+import { refuse } from './doc-edit-error.js';
+import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 import { changeAuthor } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
 import { chain } from './doc-edit-text.js';
@@ -132,6 +135,16 @@ const DOC_CAPABILITIES = Object.freeze({
 		'Paragraph alignment inspection is bounded to 262,144 SPRM records before allocation, including shared or stale formatting runs.',
 	]),
 });
+
+/** Options of `replaceRange`. */
+export interface DocReplaceOptions {
+	/**
+	 * Delete what the range anchors, as Word does with a selection: notes, drawings, comments whose whole text is
+	 * in the range, XML tags, and fields as a whole, also those the range cuts. Other comments and XML tags stay
+	 * and only the text around their marks goes; so does a drawing anchored at the very start, within a paragraph.
+	 */
+	readonly removeAnchors?: boolean;
+}
 
 const ALIGNMENTS = { start: 'left', center: 'center', end: 'right', justify: 'justify' } as const;
 
@@ -353,10 +366,30 @@ export class DocDocument extends Ole2DocumentBase {
 	get bookmarks(): readonly DocEditableBookmark[] { return docHandles.bookmarks(this.#editor); }
 	get styles(): readonly DocEditableStyle[] { return docHandles.styles(this.#editor); }
 
-	/** Replace absolute CPs `[cpStart, cpEnd)`, inside one story, with text of any length. `\r` or `\n` starts a paragraph. */
-	replaceRange(cpStart: number, cpEnd: number, text: string): void {
-		this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
+	/**
+	 * Replace absolute CPs `[cpStart, cpEnd)`, inside one story, with text of any length. `\r` or `\n` starts a
+	 * paragraph. A range with a note, comment, drawing, half a field or an XML tag refuses, unless
+	 * `removeAnchors` asks to delete it as Word does.
+	 */
+	replaceRange(cpStart: number, cpEnd: number, text: string, options: DocReplaceOptions = {}): void {
+		if (!options.removeAnchors) return this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
+		this.#edit((src) => {
+			const outcome = replaceWithAnchors(src, cpStart, cpEnd, text);
+			// Word does not track the end of comments and drawings, but the text around them.
+			return this.#editor.recording && (outcome.items?.comments || outcome.items?.shapes) ? refuse('change-cannot-be-recorded') : outcome;
+		});
 	}
+	/** Smart tags: names and attributes that Word put on text. Damaged tables throw. */
+	get smartTags(): readonly DocEditableTag[] { return docHandles.tags(this.#editor, 'smart'); }
+	/** Put absolute CPs `[cpStart, cpEnd)` of one story in a smart tag. */
+	addSmartTag(cpStart: number, cpEnd: number, tag: DocNewTag): DocEditableTag { return docHandles.addTag(this.#editor, 'smart', cpStart, cpEnd, tag); }
+	/** Custom XML tags of Word 2003. */
+	get xmlTags(): readonly DocEditableTag[] { return docHandles.tags(this.#editor, 'xml'); }
+	/**
+	 * Put text of one paragraph, or whole paragraphs, in a custom XML tag. The tag adds a mark at either end.
+	 * Word 2003 shows these tags; later versions remove them when they open the file.
+	 */
+	addXmlTag(cpStart: number, cpEnd: number, tag: DocNewXmlTag): DocEditableTag { return docHandles.addTag(this.#editor, 'xml', cpStart, cpEnd, tag); }
 	/** Set or remove direct character formatting on absolute CPs `[cpStart, cpEnd)` of one story. */
 	formatRange(cpStart: number, cpEnd: number, change: DocCharacterFormatChange): void {
 		this.#edit((src) => formatCharacters(src, cpStart, cpEnd, change));

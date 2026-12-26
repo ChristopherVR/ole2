@@ -57,6 +57,10 @@ import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry
 import type { DocAutoText, DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
 import { updateFields } from './doc-edit-field-results.js';
 import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+import { addSmartTag, addXmlTag, removeSmartTag, removeXmlTag } from './doc-edit-tags.js';
+import type { DocNewXmlTag } from './doc-edit-tags.js';
+import { readTags, tagIds } from './doc-tags.js';
+import type { DocTag, TagKind } from './doc-tags.js';
 import { unlistedFields } from './doc-unlisted-fields.js';
 import { readVariables, setVariable } from './doc-variables.js';
 import type { DocVariable } from './doc-variables.js';
@@ -339,6 +343,14 @@ export interface DocEditableBookmark {
 	/** Bookmarked text; the bookmark covers the new text after setting it. */
 	text: string;
 	/** Delete the bookmark and keep its text. */
+	remove(): void;
+}
+
+/** A smart tag or a custom XML tag of Word 2003. */
+export interface DocEditableTag extends DocTag {
+	/** Text in the tag, without the marks of an XML tag. */
+	readonly text: string;
+	/** Remove the tag and keep its text. */
 	remove(): void;
 }
 
@@ -1105,6 +1117,27 @@ function bookmarkHandle(editor: DocEditor, initial: string): DocEditableBookmark
 	});
 }
 
+function tagHandle(editor: DocEditor, kind: TagKind, id: number): DocEditableTag {
+	const find = (src: EditSource): number => {
+		const at = tagIds(src.ctx, kind).indexOf(id);
+		return at < 0 ? refuse('stale-tag') : at;
+	};
+	const get = <T>(read: (tag: DocTag, src: EditSource) => T): T => editor.read((src) => read(readTags(src.ctx, kind)[find(src)]!, src));
+	const mark = kind === 'xml' ? 1 : 0;
+	return Object.freeze({
+		get namespace() { return get((t) => t.namespace); },
+		get name() { return get((t) => t.name); },
+		get attributes() { return get((t) => t.attributes); },
+		get story() { return get((t) => t.story); },
+		get cpStart() { return get((t) => t.cpStart); },
+		get cpEnd() { return get((t) => t.cpEnd); },
+		get level() { return get((t) => t.level); },
+		get placeholder() { return get((t) => t.placeholder); },
+		get text() { return get((t, src) => src.ctx.text.slice(t.cpStart + mark, t.cpEnd - mark)); },
+		remove() { editor.apply((src) => (kind === 'xml' ? removeXmlTag : removeSmartTag)(src, find(src))); },
+	});
+}
+
 function styleHandle(editor: DocEditor, istd: number): DocEditableStyle {
 	const style = (): DocStyle => editor.read((src) => src.formatting.styles[istd] ?? refuse('unknown-style'));
 	return Object.freeze({
@@ -1446,6 +1479,12 @@ export const docHandles = {
 			return added.outcome;
 		}, { comments: 1 });
 		return docHandles.comments(e)[index]!;
+	},
+	tags: (e: DocEditor, kind: TagKind): readonly DocEditableTag[] => e.read((src) => Object.freeze(tagIds(src.ctx, kind).map((id) => tagHandle(e, kind, id)))),
+	addTag(e: DocEditor, kind: TagKind, start: number, end: number, tag: DocNewXmlTag): DocEditableTag {
+		const before = new Set(e.read((src) => tagIds(src.ctx, kind)));
+		e.apply((src) => (kind === 'xml' ? addXmlTag : addSmartTag)(src, start, end, tag));
+		return tagHandle(e, kind, e.read((src) => tagIds(src.ctx, kind).find((id) => !before.has(id)) ?? refuse('stale-tag')));
 	},
 	addBookmark(e: DocEditor, name: string, start: number, end: number): DocEditableBookmark {
 		e.apply((src) => addBookmark(src, name, start, end), { bookmarks: 1 });
