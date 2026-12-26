@@ -33,9 +33,13 @@ describe('compound files in parts', () => {
 	});
 	it('accepts the stream of a Blob', async () => {
 		const blob = new Blob([pattern(200_000, 4)]), parts: Uint8Array[] = [];
-		const data = { size: blob.size, parts: () => blob.stream() as unknown as AsyncIterable<Uint8Array> };
-		for await (const part of buildCompoundFileParts([{ path: ['Blob'], data }]).partsAsync()) parts.push(part);
+		const nodes = [{ path: ['Blob'], data: { size: blob.size, parts: () => blob.stream() } }];
+		for await (const part of buildCompoundFileParts(nodes).partsAsync()) parts.push(part);
 		expect(readCompoundFileStream(join(parts), ['Blob'])).toEqual(pattern(200_000, 4));
+		// Some browsers cannot iterate a ReadableStream.
+		const plain: Uint8Array[] = [], reader = () => { const stream = blob.stream(); return { getReader: () => stream.getReader() }; };
+		for await (const part of buildCompoundFileParts([{ path: ['Blob'], data: { size: blob.size, parts: reader } }]).partsAsync()) plain.push(part);
+		expect(join(plain)).toEqual(join(parts));
 	});
 	it.each([[9999], [10_001]])('refuse a source of 10000 bytes that produces %i', (length) => {
 		const file = buildCompoundFileParts([{ path: ['A'], data: { size: 10_000, parts: () => split(pattern(length, 1)) } }]);

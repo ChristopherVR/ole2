@@ -7,11 +7,15 @@
 import { planCompoundFile, type CompoundFilePlan } from './ole2-tree-layout.js';
 import type { CompoundFileBuildOptions, CompoundFileNode } from './ole2-tree-write.js';
 
+/** The part of a web `ReadableStream` that is needed. Not every browser can iterate one. */
+export interface CompoundFileReadableStream {
+	getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel?(): Promise<unknown> };
+}
 /** Content of a stream whose size is known before its bytes. */
 export interface CompoundFileStreamSource {
 	readonly size: number;
 	/** Produces exactly `size` bytes, in parts of any length. Called once for each time the file is written. */
-	parts(): Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
+	parts(): Iterable<Uint8Array> | AsyncIterable<Uint8Array> | CompoundFileReadableStream;
 }
 export type CompoundFileStreamData = Uint8Array | CompoundFileStreamSource;
 /** As `CompoundFileNode`, with streams that can also be given in parts. */
@@ -95,6 +99,22 @@ export function* writeParts(plan: CompoundFilePlan): Generator<Uint8Array, void,
 	yield* writer.finish();
 }
 
+async function* readAll(stream: CompoundFileReadableStream): AsyncGenerator<Uint8Array, void, undefined> {
+	const reader = stream.getReader();
+	let done = false;
+	try {
+		for (;;) {
+			const next = await reader.read();
+			if (next.done) { done = true; return; }
+			yield next.value!;
+		}
+	} finally {
+		if (!done) await reader.cancel?.();
+	}
+}
+const iterate = (parts: ReturnType<CompoundFileStreamSource['parts']>) =>
+	Symbol.iterator in parts || Symbol.asyncIterator in parts ? parts : readAll(parts);
+
 async function* writePartsAsync(plan: CompoundFilePlan): AsyncGenerator<Uint8Array, void, undefined> {
 	const writer = new PartWriter(plan);
 	for (const piece of plan.pieces()) {
@@ -102,7 +122,7 @@ async function* writePartsAsync(plan: CompoundFilePlan): AsyncGenerator<Uint8Arr
 		else if (piece instanceof Uint8Array) yield* writer.write(piece);
 		else {
 			const count = counter(piece.size);
-			for await (const part of piece.parts()) yield* writer.write(count.add(part));
+			for await (const part of iterate(piece.parts())) yield* writer.write(count.add(part));
 			count.end();
 		}
 	}

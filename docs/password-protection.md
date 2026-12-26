@@ -120,4 +120,4 @@ under `rc4-cryptoapi`. Excel also leaves a readable copy of embedded objects.
 - XOR passwords have at most 15 characters, and are matched by their low bytes
   or Windows-1252 bytes. Other system code pages are not tried.
 - Office Open XML packages that are protected with a certificate or with rights
-  management (IRM) instead of a password are refused.
+  management (IRM) instead of a password are refused, as is extensible encryption.
