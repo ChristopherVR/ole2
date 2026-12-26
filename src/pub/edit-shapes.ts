@@ -450,7 +450,7 @@ export function group(session: PubSession, handles: readonly number[]): number {
 	const page = originOf(session, handles[0]!);
 	const boxes = members.map((shape) => {
 		const frame = frameOf(session, shape);
-		if (!frame || objectType(session.object(shape.handle)) === PO.table) refusePub('A table cannot be grouped');
+		if (!frame) refusePub('The shape has no position');
 		return turnedBox(frame, pageTurn(session, shape).angle);
 	});
 	const left = Math.min(...boxes.map((box) => box.x));

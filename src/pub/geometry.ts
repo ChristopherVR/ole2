@@ -184,6 +184,15 @@ export function setFrame(session: PubSession, found: ShapeRecord, frame: Rect): 
 	storeRect(found.shape, into(place, unturned(found.shape, frame)));
 	widenGroups(found);
 }
+/** Make a shape larger or smaller. The corner that is its top left one before turning and flipping stays. */
+export function resize(session: PubSession, found: ShapeRecord, scaleX: number, scaleY: number): void {
+	const old = frameOf(session, found);
+	if (!old) refusePub('The shape has no position');
+	const [width, height] = [old.width * scaleX, old.height * scaleY];
+	const { x, y } = middleOf(old);
+	const moved = turnedPoint(pageTurn(session, found), { x: (width - old.width) / 2, y: (height - old.height) / 2 });
+	setFrame(session, found, around({ x: x + moved.x, y: y + moved.y }, width, height));
+}
 /** A group is as large as its contents, which stay where they are. */
 export function widenGroups(found: ShapeRecord): void {
 	for (let depth = found.groups.length - 1; depth >= 0; depth--) {

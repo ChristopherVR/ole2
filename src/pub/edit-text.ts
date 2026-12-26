@@ -19,7 +19,7 @@ import {
 	type PubParagraphChange,
 } from './text-format.js';
 import { withoutLayout } from './layout.js';
-import { linkFields, readCellEnds, readTokens, writeCellEnds, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
+import { isLink, linkFields, readCellEnds, readTokens, writeCellEnds, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
 
 export interface TextRange {
 	readonly start: number;
@@ -201,16 +201,21 @@ export const stored = (text: string): Uint8Array => {
 };
 const LINK_COLOR = 5;
 
-/** Turn text into a hyperlink with the look Publisher gives one. */
+/**
+ * Turn text into a hyperlink with the look Publisher gives one. As in Publisher, it
+ * takes the place of the links it covers, and links never overlap in part.
+ */
 export function addStoryLink(
-	quill: PubQuill,
+	from: PubQuill,
 	story: number,
 	range: TextRange,
 	target: PubLinkTarget,
 	scheme: readonly (string | undefined)[],
 ): PubQuill {
-	const { start: base, end: limit } = quill.stories[story]!;
+	const { start: base, end: limit } = from.stories[story]!;
 	const { start, end } = checkRange(range, limit - base - 1);
+	const covered = (readTokens(from, story)?.tokens ?? []).filter((token) => isLink(token) && token.start >= start && token.start + token.length <= end);
+	const quill = covered.reduce((next, token) => removeStoryLink(next, story, token.start), from);
 	if (start === end || quill.text.slice(base + start, base + end).includes('\r')) refusePub('A link needs text within one paragraph');
 	const table: TokenTable = readTokens(quill, story) ?? { tokens: [], flags: 0x1ffff };
 	if (table.tokens.some((token) => token.start < end && token.start + token.length > start)) refusePub('The text already has a link or field');

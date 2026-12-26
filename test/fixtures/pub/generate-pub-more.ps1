@@ -8,12 +8,16 @@ old-forms-98.pub and old-forms-2000.pub are one publication in the old formats, 
 old-forms.pub is the first of them after Publisher opened it and saved it again: what
 upgradePublisher98 has to match. mail.pub and catalog.pub are set up for a merge with a small
 database, and mail-merged.pub and catalog-merged.pub are what Publisher made of them; that
-part needs the Access database engine that comes with Office. The rules of generate-pub-fixtures.ps1 hold here too:
+part needs the Access database engine that comes with Office. tables.pub has tables, groups
+and links before Publisher merged, split, turned, flipped, grouped and linked them, and
+tables-changed.pub is the result. web.pub is the publication of build-web-source.mjs after
+Publisher opened and saved it, which needs the built library (dist). The rules of generate-pub-fixtures.ps1 hold here too:
 Publisher must not be running, and files are saved in a neutral directory because
 Publisher stores their paths.
 #>
 param(
-	[string[]]$Only = @('effects', 'old-forms', 'merge'),
+	[string[]]$Only = @('effects', 'old-forms', 'merge', 'tables', 'web'),
+	[string]$Library = (Join-Path $PSScriptRoot '../../../dist/index.js'),
 	[string]$OutputDirectory = $PSScriptRoot,
 	[string]$WorkDirectory = (Join-Path $env:PUBLIC 'ole2-pub-fixtures')
 )
@@ -213,6 +217,63 @@ function New-Merge($app) {
 	'mail.pub', 'mail-merged.pub', 'catalog.pub', 'catalog-merged.pub'
 }
 
+function Get-Half($table, [int]$row, [int]$column) { @($table.Cells() | Where-Object { $_.Row -eq $row -and $_.Column -eq $column })[1] }
+function New-Tables($app) {
+	$document = $app.NewDocument()
+	$shapes = $document.Pages(1).Shapes
+	$number = 0
+	foreach ($name in 'joined', 'divided', 'turned', 'flipped', 'member', 'stretched') {
+		$shape = $shapes.AddTable(3, 3, 30 + 280 * ($number % 2), 30 + 130 * [int][math]::Floor($number / 2), 210, 90)
+		$shape.Name = $name
+		foreach ($row in 1..3) { foreach ($column in 1..3) { $shape.Table.Rows($row).Cells($column).TextRange.Text = "r${row}c$column" } }
+		$shape.Table.Rows(1).Cells(1).Fill.ForeColor.RGB = 0x80E0FF
+		$shape.Table.Rows(1).Cells(2).BorderBottom.Weight = 2
+		$shape.Table.Rows(1).Cells(2).BorderBottom.Color.RGB = 0xFF0000
+		$number++
+	}
+	$joined = $shapes.Item('joined').Table
+	foreach ($place in @(1, 1, 1), @(1, 2, 2)) {
+		$joined.Rows($place[0]).Cells($place[1]).Diagonal = $place[2]
+		(Get-Half $joined $place[0] $place[1]).TextRange.Text = "half$($place[1])"
+	}
+	$divided = $shapes.Item('divided').Table
+	$divided.Cells(1, 1, 2, 2).Merge()
+	$whole = $divided.Cells() | Where-Object { $_.Width -eq 2 }
+	$whole.Diagonal = 1
+	(Get-Half $divided 1 1).TextRange.Text = 'half'
+	foreach ($name in 'member', 'stretched') {
+		$shape = $shapes.AddShape(1, $shapes.Item($name).Left + 220, $shapes.Item($name).Top + 20, 40, 40)
+		$shape.Name = "$name-box"
+	}
+	$box = $shapes.AddTextbox(1, 30, 450, 300, 30)
+	$box.Name = 'links'
+	$box.TextFrame.TextRange.Text = 'abcdefghijklmnopqrstuvwxyz'
+	foreach ($link in @(3, 3, 'a'), @(9, 2, 'b'), @(14, 5, 'c')) { $null = $box.TextFrame.TextRange.Hyperlinks.Add($box.TextFrame.TextRange.Characters($link[0], $link[1]), "http://$($link[2]).example/") }
+	$document.SaveAs((Join-Work 'tables.pub'), 1)
+
+	$joined.Cells(1, 1, 1, 2).Merge()
+	$null = ($divided.Cells() | Where-Object { $_.Width -eq 2 } | Select-Object -First 1).Split()
+	$shapes.Item('turned').Rotation = 30
+	$null = $shapes.Item('turned').Table.Rows.Add()
+	$shapes.Item('flipped').Flip(0)
+	$shapes.Range(@('member', 'member-box')).Group().Rotation = 90
+	$group = $shapes.Range(@('stretched', 'stretched-box')).Group()
+	$group.Width = 208; $group.Height = 180
+	$null = $group.Ungroup()
+	$null = $box.TextFrame.TextRange.Hyperlinks.Add($box.TextFrame.TextRange.Characters(8, 5), 'http://d.example/')
+	$document.SaveAs((Join-Work 'tables-changed.pub'), 1)
+	$document.Close()
+	'tables.pub', 'tables-changed.pub'
+}
+function New-Web($app) {
+	$source = Join-Work 'web-source.pub'
+	node (Join-Path $PSScriptRoot 'build-web-source.mjs') (Resolve-Path $Library).Path $source
+	$document = $app.Open($source, $false, $false)
+	$document.SaveAs((Join-Work 'web.pub'), 1)
+	$document.Close()
+	'web.pub'
+}
+
 $app = New-Object -ComObject Publisher.Application
 $app.AutomationSecurity = 3
 $names = @()
@@ -220,6 +281,8 @@ try {
 	if ($Only -contains 'effects') { $names += New-Effects $app }
 	if ($Only -contains 'old-forms') { $names += New-OldForms $app }
 	if ($Only -contains 'merge') { $names += New-Merge $app }
+	if ($Only -contains 'tables') { $names += New-Tables $app }
+	if ($Only -contains 'web') { $names += New-Web $app }
 } finally {
 	try { $app.ActiveDocument.Close() } catch { Write-Verbose 'Publisher already closed the publication.' }
 	try { $app.Quit() } catch { Write-Verbose 'Publisher already ended.' }

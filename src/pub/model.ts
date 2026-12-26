@@ -34,7 +34,6 @@ import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMaster
 import { withoutLayout } from './layout.js';
 import { readLayoutGuides, setLayoutGuides, type PubLayoutGuides, type PubLayoutGuidesChange } from './layout-guides.js';
 import { PubText, type PubHost } from './text-model.js';
-import { tableSize } from './edit-table.js';
 import { PubTable } from './table-model.js';
 
 const EMU = 12700;
@@ -196,7 +195,6 @@ export class PubShape {
 	}
 	set rotationDegrees(value: number) {
 		this.#edit((session, found) => {
-			if (this.type === 'table') refusePub('Publisher does not turn tables');
 			setRotation(session, found, value);
 		});
 	}
@@ -216,7 +214,6 @@ export class PubShape {
 	#flip(axis: 'horizontal' | 'vertical', value: boolean): void {
 		if (typeof value !== 'boolean') refusePub('Flip must be true or false');
 		this.#edit((session, found) => {
-			if (this.type === 'table') refusePub('Publisher does not flip tables');
 			setTurn(session, found, { ...pageTurn(session, found), [axis]: value });
 		});
 	}
@@ -576,7 +573,7 @@ export class PubShape {
 function boundsOf(session: PubSession, found: ShapeRecord): Rect {
 	const rect = frameOf(session, found);
 	if (!rect) refusePub('The shape has no position');
-	return objectType(session.object(found.handle)) === PO.table ? { ...rect, ...tableSize(session, found.handle) } : rect;
+	return rect;
 }
 const schemeOf = (session: PubSession): string[] => session.scheme.map((color) => color ?? '000000');
 function fileNameOf(value: string | undefined): string {

@@ -116,7 +116,6 @@ export function addToArea(session: PubSession, area: number, handle: number): vo
 	const page = objectOwner(session.object(area))!;
 	const found = session.shape(handle);
 	if (handle === area || objectOwner(session.object(handle)) !== page) refusePub('The shape is not on the page of the merge area');
-	if (objectType(session.object(handle)) === PO.table) refusePub('A table cannot be in a merge area');
 	const frame = frameOf(session, found)!;
 	const box = turnedBox(frame, pageTurn(session, found).angle);
 	const room = frameOf(session, session.shape(area))!;
