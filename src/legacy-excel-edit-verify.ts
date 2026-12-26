@@ -55,7 +55,10 @@ const PARTS: readonly SheetPart[] = [
 	'protection',
 	'pivotTables',
 	'queryTables',
+	'queries',
 	'lists',
+	'autoFilter',
+	'phoneticRanges',
 	'unsupported',
 ];
 
@@ -87,7 +90,8 @@ function sameCell(a: XlsCell, b: XlsCell, formulas: boolean | 'references'): boo
 		a.formulaUndecoded === b.formulaUndecoded &&
 		(a.arrayRange === b.arrayRange ||
 			JSON.stringify(a.arrayRange) === JSON.stringify(b.arrayRange)) &&
-		(a.richText === b.richText || JSON.stringify(a.richText) === JSON.stringify(b.richText))
+		(a.richText === b.richText || JSON.stringify(a.richText) === JSON.stringify(b.richText)) &&
+		(a.phonetic === b.phonetic || JSON.stringify(a.phonetic) === JSON.stringify(b.phonetic))
 	);
 }
 

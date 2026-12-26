@@ -12,6 +12,11 @@ import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-str
 const FIELD = Uint8Array.of(0x1e, 0x14, 0x80, 0x0a, 0xff, 0xff, 0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0);
 const EXTRA = Uint8Array.from([0, 0, ...new Array<number>(6).fill(0xff), 0, 0, 0, 0, 0, 0, 0, 2, 0x4f, 0, ...new Array<number>(6).fill(0xff)]);
 
+const QUERY = 0x00dc;
+const TEXT = 0x00cd;
+/** An SQL command on an ODBC connection. */
+const ODBC_QUERY = 0x0019;
+
 /** Texts after `size` fixed bytes, whose lengths are 16-bit fields at the end of those. */
 function texts(data: Uint8Array, size: number, count: number, decode: (bytes: Uint8Array) => string): Uint8Array {
 	if (data.length < size) return refuse('malformed-records');
@@ -33,8 +38,20 @@ function texts(data: Uint8Array, size: number, count: number, decode: (bytes: Ui
 	return new ByteWriter().bytes(head).bytes(out.done()).done();
 }
 
-/** The records of one table on a sheet, from its `SXVIEW` on. */
-export function convertPivotView(records: readonly XlsRec[], decode: (bytes: Uint8Array) => string): XlsRec[] {
+/** What follows a table on an external query: Excel does not open the file without it. */
+function queryTail(name: string): XlsRec[] {
+	const [tag, ...more] = viewTail(name);
+	const data = new Uint8Array(tag!.data);
+	const view = viewOf(data);
+	view.setUint16(6, 0, true);
+	view.setUint16(data.length - 2, 0xffff, true);
+	const extra = new Uint8Array(28);
+	extra.set([0x03, 0x08, 0, 0, 0x01]);
+	return [rec(tag!.op, data), rec(0x0803, extra), ...more];
+}
+
+/** The records of one table on a sheet, from its `SXVIEW` on. `external` tells that its data is a query. */
+export function convertPivotView(records: readonly XlsRec[], decode: (bytes: Uint8Array) => string, external = false): XlsRec[] {
 	const out: XlsRec[] = [];
 	let fields = false;
 	const close = (): void => {
@@ -60,7 +77,7 @@ export function convertPivotView(records: readonly XlsRec[], decode: (bytes: Uin
 	viewOf(view.extra).setUint16(12, view.pages.length ? 1 : 0, true);
 	// The arrows of page fields are added as objects of their own.
 	for (const page of view.pages) page.object = 0;
-	view.rest = viewTail(view.name);
+	view.rest = external ? queryTail(view.name) : viewTail(view.name);
 	return writePivotView(view);
 }
 
@@ -87,14 +104,37 @@ export function convertPivotCache(stream: Uint8Array, id: number, decode: (bytes
 		if (op === 0x000a) break;
 	}
 	const cache = readPivotCache(out.done());
-	// How Excel 5.0/95 stores groups and formulas is not confirmed.
-	if (cache.fields.some(({ group, calculated, formulas }) => group || calculated || formulas)) refuse('pivot-grouping-not-supported');
+	// Calculated fields and items came later.
+	if (cache.fields.some(({ calculated, formulas }) => calculated || formulas)) refuse('pivot-calculation-not-supported');
 	return writePivotCache(cache, id, now);
+}
+
+/** `DBQUERY` with its texts: the parts of a command, then those of an ODBC connection. */
+function queryRecords(query: Uint8Array, strings: readonly XlsRec[], decode: (bytes: Uint8Array) => string): XlsRec[] {
+	if (query.length < 6 || viewOf(query).getUint16(2, true) || strings.some(({ op, data }) => op !== TEXT || data.length < 2 || data.length !== 2 + data[0]!))
+		return refuse('pivot-source-not-supported');
+	const count = viewOf(query).getUint16(4, true);
+	const pieces = (from: number, to?: number): XlsRec[] => {
+		const text = strings.slice(from, to).map(({ data }) => decode(data.subarray(2))).join('');
+		return (text.match(/[^]{1,127}/g) ?? []).map((part) =>
+			rec(TEXT, new ByteWriter().u16(part.length).u8(1).chars(part, true).done()),
+		);
+	};
+	const [command, connection] = [pieces(0, count), pieces(count)];
+	if (!connection.length) refuse('pivot-source-not-supported');
+	const head = [ODBC_QUERY, 0, command.length, 0, 0, connection.length];
+	return [rec(QUERY, head.reduce((out, value) => out.u16(value), new ByteWriter()).done()), ...command, ...connection];
 }
 
 /** Records of the globals about a cache: its stream, kind and source. */
 export function convertPivotSource(records: readonly XlsRec[], decode: (bytes: Uint8Array) => string): XlsRec[] {
 	const [stream, kind, source, more] = records;
+	if (stream?.op === 0x00d5 && kind?.op === 0x00e3 && source?.op === QUERY)
+		return [
+			...[stream, kind].map(({ op, data }) => rec(op, new Uint8Array(data))),
+			...queryRecords(source.data, records.slice(3), decode),
+			...cacheTail(viewOf(stream.data).getUint16(0, true)),
+		];
 	if (stream?.op !== 0x00d5 || kind?.op !== 0x00e3 || !source || more) return refuse('pivot-source-not-supported');
 	const { op, data } = source;
 	const out = new ByteWriter();

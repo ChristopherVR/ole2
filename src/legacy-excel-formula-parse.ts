@@ -47,6 +47,9 @@ export interface SheetSpan {
 	deleted?: boolean;
 }
 
+/** Rows of a list; `row` is the one of the formula. */
+export type ListItem = 'all' | 'data' | 'headers' | 'totals' | 'row';
+
 export type ArrayValue = number | string | boolean | { error: number };
 
 export type FormulaNode = { ws: string } & (
@@ -60,6 +63,8 @@ export type FormulaNode = { ws: string } & (
 	| { type: 'refError'; sheets?: SheetSpan }
 	/** `book` is the path of another workbook; without it, `sheet` can also be the file name of one. */
 	| { type: 'name'; name: string; sheet?: string; book?: string }
+	/** `Table1[[#Totals],[Price]]`. Without `list` it is the one around the formula; without `from` it is every column. */
+	| { type: 'list'; list?: string; items: ListItem[]; from?: string; to?: string }
 	| { type: 'call'; name: string; args: FormulaNode[]; closeWs: string }
 	| { type: 'group'; inner: FormulaNode; closeWs: string }
 	| { type: 'unary'; op: '+' | '-' | '%'; arg: FormulaNode }
@@ -70,6 +75,15 @@ const MAX_TEXT = 8192;
 /** Recursion bound; one parenthesis or call uses two levels. */
 const MAX_DEPTH = 160;
 const ERRORS = new Map(Object.entries(BIFF_ERRORS).map(([code, text]) => [text, Number(code)]));
+const LIST_ITEMS: Readonly<Record<string, ListItem>> = {
+	'#all': 'all',
+	'#data': 'data',
+	'#headers': 'headers',
+	'#totals': 'totals',
+	'#this row': 'row',
+};
+/** `[Book.xls]Sheet!`, unlike the brackets of a list. */
+const OTHER_BOOK = /^\[[^[\]]+\][^\s'!()[\]{}"#,;+\-*/^&=<>%]+!/;
 const NAME_START = /[\p{L}_\\]/u;
 const NAME_PART = /[\p{L}\p{N}\p{M}_.\\?]/u;
 const PRECEDENCE: Readonly<Record<string, number>> = {
@@ -263,6 +277,7 @@ class Parser {
 		if (rows) return { ws, type: 'ref', ...rows };
 		if (/[0-9.]/.test(char)) return { ws, type: 'number', value: this.#number() };
 		if (char === '#') return { ws, ...this.#errorOrDeleted() };
+		if (char === '[' && !OTHER_BOOK.test(this.text.slice(this.#at, this.#at + 300))) return { ws, type: 'list', ...this.#listPart() };
 		const sheets = this.#sheets();
 		if (sheets) {
 			if (this.#take('#REF!')) return { ws, type: 'refError', sheets };
@@ -279,9 +294,61 @@ class Parser {
 		const name = this.#identifier();
 		if (!name) this.#fail();
 		if (this.#take('(')) return { ws, type: 'call', name, ...this.#args() };
+		if (this.text[this.#at] === '[') return { ws, type: 'list', list: name, ...this.#listPart() };
 		if (/^(TRUE|FALSE)$/i.test(name))
 			return { ws, type: 'boolean', value: name.toUpperCase() === 'TRUE' };
 		return { ws, type: 'name', name };
+	}
+
+	/** The brackets after the name of a list: `[Price]`, `[#Totals]`, `[@Price]` or `[[#All],[Price]:[Sum]]`. */
+	#listPart(): { items: ListItem[]; from?: string; to?: string } {
+		this.#at++;
+		this.#ws();
+		if (this.#take(']')) return { items: [] };
+		const items: ListItem[] = [];
+		if (this.#take('@')) items.push('row');
+		if (items.length && this.#take(']')) return { items };
+		if (this.text[this.#at] !== '[') {
+			const { text, item } = this.#listName();
+			return item ? { items: [...items, item] } : { items, from: text };
+		}
+		let columns: { from?: string; to?: string } = {};
+		for (;;) {
+			this.#ws();
+			if (!this.#take('[')) this.#fail();
+			const { text, item } = this.#listName();
+			if (item) items.push(item);
+			else if (columns.from !== undefined) this.#fail();
+			else {
+				columns = { from: text };
+				this.#ws();
+				if (this.#take(':')) {
+					this.#ws();
+					if (!this.#take('[')) this.#fail();
+					const last = this.#listName();
+					if (last.item) this.#fail();
+					columns.to = last.text;
+				}
+			}
+			this.#ws();
+			if (this.#take(']')) return { items, ...columns };
+			if (!this.#take(',')) this.#fail();
+		}
+	}
+
+	/** Text up to the closing bracket; `'` stands before a special character. */
+	#listName(): { text: string; item?: ListItem } {
+		const start = this.#at;
+		let text = '';
+		for (;;) {
+			const char = this.text[this.#at++];
+			if (char === undefined || char === '[') this.#fail();
+			if (char === ']') break;
+			text += char === "'" ? (this.text[this.#at++] ?? this.#fail()) : char;
+		}
+		if (this.text[start] !== '#') return { text: text.replace(/\r\n?/g, '\n') };
+		const item = LIST_ITEMS[text.trim().toLowerCase()];
+		return item ? { text, item } : this.#fail();
 	}
 
 	/** `A1#`, the whole array that starts in a cell. */
@@ -544,6 +611,7 @@ export function isReference(node: FormulaNode): boolean {
 		case 'ref':
 		case 'refError':
 		case 'name':
+		case 'list':
 			return true;
 		case 'group':
 			return isReference(node.inner);

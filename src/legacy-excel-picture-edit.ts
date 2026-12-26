@@ -10,6 +10,7 @@ import { art, objectId, type ArtNode, type DrawingShape } from './legacy-excel-d
 import {
 	DrawingEdit,
 	naturalSize,
+	officeImage,
 	objectRecord,
 	parseImage,
 	type XlsObjectInput,
@@ -77,7 +78,7 @@ function setImage(edit: DrawingEdit, node: ArtNode, source: XlsImageSource): voi
 	if (link !== undefined && (typeof link !== 'string' || !link || link.length > 2083 || link.includes('\u0000')))
 		refuse('invalid-picture-link');
 	if (!file && link === undefined) refuse('invalid-picture');
-	const index = file && edit.group.addPicture(parseImage(file));
+	const index = file && edit.group.addPicture(parseImage(officeImage(file)));
 	art(() => {
 		edit.drop(pictureIndex(node));
 		const { index: at, link: name, linkFlags } = PICTURE_PROPS;
@@ -132,7 +133,8 @@ function setLooks(edit: DrawingEdit, shape: DrawingShape, looks: XlsPictureLooks
 export function insertPicture(editor: XlsWorkbookEditor, target: ShapeTarget, source: XlsImageSource, input: XlsPictureInput): number {
 	const edit = new DrawingEdit(editor, target);
 	const { looks, place } = split(input);
-	const file = source instanceof Uint8Array ? source : source?.data;
+	const image = source instanceof Uint8Array ? source : source?.data;
+	const file = image && officeImage(image);
 	if (!file && !(place.to || (place.width && place.height)) && !(source instanceof Uint8Array)) {
 		if (typeof source?.link !== 'string') refuse('invalid-picture');
 		refuse('linked-picture-needs-size');
@@ -150,7 +152,7 @@ export function insertPicture(editor: XlsWorkbookEditor, target: ShapeTarget, so
 		],
 		obj: (id) => objectRecord(PICTURE_OBJECT, id, new ByteWriter().u16(7).u16(2).u16(0xffff).u16(8).u16(2).u16(0)),
 	});
-	setImage(edit, shape.node, source);
+	setImage(edit, shape.node, !file ? source : source instanceof Uint8Array ? file : { ...source, data: file });
 	art(() => setLooks(edit, shape, looks));
 	edit.finish();
 	return objectId(shape.obj!);

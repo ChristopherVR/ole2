@@ -5,6 +5,7 @@ import type { OlePropertyEditOptions } from './ole-property-types.js';
 import type { CompoundFileRepairReport } from './ole2-tree-write.js';
 import { protectOfficeDocument, type OfficeEncryption, type OfficeEncryptionScheme, type OfficeProtection } from './office-encryption.js';
 import { UnsupportedOle2EditError } from './ole2-document-error.js';
+import { isBareOldWorkbook } from './legacy-excel-old-records.js';
 import type { Ole2DirectoryEntry, Ole2File, Ole2ParseWarning } from './ole2-parser-types.js';
 
 const copyOf = (bytes: Uint8Array | undefined) => bytes === undefined ? undefined : new Uint8Array(bytes);
@@ -15,6 +16,12 @@ const detachEntry = (entry: Ole2DirectoryEntry): Ole2DirectoryEntry => ({
  created: entry.created && new Date(entry.created),
  modified: entry.modified && new Date(entry.modified),
 });
+
+/** Files of Excel 2 to 4 are a workbook stream without a compound file around it. */
+const NO_CONTAINER: Ole2File = {
+ entries: [], warnings: [],
+ getStream: () => undefined, getStreamByPath: () => undefined, getStreamById: () => undefined, findEntry: () => undefined,
+};
 
 export type Ole2DocumentKind = 'cfb' | 'doc' | 'xls' | 'ppt' | 'vsd' | 'pub';
 export interface Ole2DocumentCapabilities {
@@ -40,10 +47,13 @@ export abstract class Ole2DocumentBase implements Ole2File {
  #documentProperties: OleDocumentProperties | undefined;
  #protection: OfficeProtection | undefined;
  #repaired: CompoundFileRepairReport | undefined;
- constructor(input: Uint8Array) {
+ /** `bare` accepts a workbook stream of Excel 2 to 4 without a container. */
+ constructor(input: Uint8Array, bare = false) {
   this.#bytes = new Uint8Array(input);
-  this.#container = parseContainer(this.#bytes.buffer as ArrayBuffer);
+  this.#container = bare && isBareOldWorkbook(this.#bytes) ? NO_CONTAINER : parseContainer(this.#bytes.buffer as ArrayBuffer);
  }
+ /** Whether the file is a bare workbook stream of Excel 2 to 4. */
+ protected get hasNoContainer(): boolean { return this.#container === NO_CONTAINER; }
  get dirty(): boolean { return this.#dirty; }
  get revision(): number { return this.#revision; }
  get entries(): Ole2DirectoryEntry[] {
@@ -65,6 +75,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
  /** Built-in and custom document properties ([MS-OLEPS]), shared by every format. */
  get documentProperties(): OleDocumentProperties {
   return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, (edits, options) => {
+   if(this.hasNoContainer) throw new UnsupportedOle2EditError('excel-4-and-earlier-need-an-upgrade');
    const result = editOleDocumentProperties(this.#bytes, edits, options);
    if(!result.ok) throw new UnsupportedOle2EditError(result.reason);
    if(result.bytes === this.#bytes) return;
