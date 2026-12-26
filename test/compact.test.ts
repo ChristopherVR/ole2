@@ -246,15 +246,33 @@ describe('compact', () => {
 		expect(document.pages[1]!.shapes.map(({ text }) => text)).toEqual(['Kept\n']);
 	});
 
-	it('refuses blocks that share a table in two ways, and names that it cannot drop', () => {
-		const table = redirected(({ parent }) => ({ offset: parent!.offset, length: parent!.length - 1, type: 0x40, format: 0x52 }));
-		const document = parseVsd(table);
-		expect(() => document.compact()).toThrow('shared-or-overlapping-allocation');
-		expect(document.serialize()).toEqual(table);
+	it('copies what blocks share where one of them has to change', () => {
+		const table = redirected(({ parent }) => ({ offset: parent!.offset, length: parent!.length, type: 0x40, format: parent!.format }));
+		// Two pointers that do not agree on what they lead to.
+		const lists = redirected(({ parent }) => ({ offset: parent!.offset, length: parent!.length, type: 0x3d, format: parent!.format | 1 }));
 		const shared = redirected(({ offset, length }) => ({ offset, length }));
 		const page = pagesTable(shared);
 		const nameless = editLegacyBlocks(shared, ({ path, data }) => (path === page ? data.slice(0, 4).fill(0) : undefined));
-		expect(() => parseVsd(nameless).compact()).toThrow('unused-names-in-shared-blocks');
+		const names = (bytes: Uint8Array) => readVsdDrawing(bytes).blocks.filter(({ type, parent }) => type === 0x33 && parent?.type === 0x32).map((block) => new TextDecoder('utf-16le').decode(vsdBlockData(block).subarray(4)));
+		expect(names(nameless)).toContain('Two\0');
+		for (const [name, file] of Object.entries({ table, lists, nameless })) {
+			expect(readVsdDrawing(file).writable, name).toBe(false);
+			const document = parseVsd(file);
+			document.compact();
+			const clean = document.serialize();
+			expect(holds(visioStream(clean), 'SecretBlock'), name).toBe(false);
+			expect(document.pages[1]!.shapes.map(({ text }) => text), name).toEqual(['Kept\n']);
+			if (name === 'lists') expect(readVsdDrawing(clean).writable).toBe(true);
+			if (name !== 'nameless') continue;
+			expect(readVsdDrawing(clean).writable).toBe(true);
+			expect(names(clean)).not.toContain('Two\0');
+			// Each page has its own list now, with what both had before.
+			const used = (bytes: Uint8Array) => readVsdDrawing(bytes).blocks.filter(({ type, parent }) => type === 0x0b && parent?.parent?.parent?.type === 0x27).map((block) => [block.offset, Buffer.from(vsdBlockData(block)).toString('hex')] as const);
+			expect(used(clean).length).toBe(used(shared).length + 1);
+			document.pages[1]!.shapes[0]!.text = `${'x'.repeat(50)}\n`;
+			document.compact();
+			expect(parseVsd(document.serialize()).pages.map(({ shapes }) => shapes.map(({ text }) => text))).toEqual([[], [`${'x'.repeat(50)}\n`]]);
+		}
 	});
 	const pagesTable = (bytes: Uint8Array): string => pathOf(readVsdDrawing(bytes).blocks.find(({ type, parent }) => type === 0xc9 && parent?.type === 0x27)!);
 
@@ -267,6 +285,13 @@ describe('compact', () => {
 			const path = pathOf(readVsdDrawing(first.file, true).blocks.find(({ type }) => type === 0x16)!);
 			const file = editLegacyBlocks(first.file, (block) => (block.path === path ? Uint8Array.from([...block.data, ...pointer]) : undefined));
 			expect(() => parseVsd(file).compact(), name).toThrow('unresolved-pointer');
+			// On request the bytes stay, and everything else goes.
+			const more = appendBytes(file, new TextEncoder().encode('OtherSecret')).file;
+			const document = parseVsd(more);
+			document.compact({ keepUnknown: true });
+			const kept = visioStream(document.serialize());
+			expect([holds(kept, 'SecretBlock'), holds(kept, 'OtherSecret')], name).toEqual([true, false]);
+			expect(isDeepStrictEqual(content(document.serialize()), content(more)), name).toBe(true);
 		}
 	});
 

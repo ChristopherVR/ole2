@@ -148,7 +148,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 
 ## Visio (VSD)
 
-- The names of deleted pages, masters, styles, shapes and rows, and released sectors, stay in the file until `document.compact()`. In versions 5 and 6 it clears unused bytes and released sectors but keeps every name. It refuses a drawing in which blocks share space and names are left over (`unused-names-in-shared-blocks`) or share a table of pointers in two ways (`shared-or-overlapping-allocation`), and one with a block of an unknown kind that points to the bytes it would clear (`unresolved-pointer`).
+- The names of deleted pages, masters, styles, shapes and rows, and released sectors, stay in the file until `document.compact()`. It refuses a drawing with a block of an unknown kind that seems to point to the bytes it would clear (`unresolved-pointer`); `compact({keepUnknown: true})` keeps those bytes and clears the rest.
 - Editing needs binary version 11. Versions 5 and 6 are read only: Visio 16 refuses to open them under its default File Block settings and cannot save them, so an edit could not be verified. `upgradeVsd` converts them to version 11 and lists the losses: VBA projects; linked objects and damaged pictures, which become empty frames; a print setup with unequal margins, scales or sheet counts, because no sample shows which value is which; and drawing settings of an unknown kind. Comments in both versions and hyperlinks in version 5 are refused when read, because no sample drawing shows how they are stored. Versions 1 to 4 are not decoded: no documentation or sample with a clear licence was found, and the sample collections of libvisio and Apache POI list no file of them.
 - The outer shape of a master cannot be deleted while an instance uses it (`master-shape-in-use`); Visio leaves an empty group there. Shapes inside it can.
 - A new `Dynamic connector` master behaves like Visio's own and follows the theme, but it has an icon of this library and no help entry or prompt.
@@ -170,6 +170,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 - Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles.
 - Drawings have no passwords. Visio has none either: since Visio 2003 it ignores the password of its document protection.
 - Cells that came after Visio 2010, such as those for gradients, glow and themes, have no place in version 11. Visio 16 drops them when it saves this version.
+- Versions 5 and 6 count the uses of each name, and Visio empties a name that is no longer used, so `compact()` has none to drop there. In six drawings of these versions, 704 of 708 names were in use, and the other four had a count of 1.
 - `USERUI` depends on the program that shows the drawing, so it is not calculated.
 - Visio also leaves containers and their members where they are when a program, not a person, moves a shape. `FitToContents` does nothing to a turned container.
 - A layer of version 5 or 6 without a universal name keeps none in Visio's own conversion too; Visio shows its local name.

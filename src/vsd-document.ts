@@ -8,7 +8,7 @@ import { withVsdFormulaSettings, type VsdFormulaSettings } from './vsd-formula-s
 import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { upgradeVsdDrawing } from './vsd-upgrade.js';
-import { compactVsdDrawing } from './vsd-compact.js';
+import { compactVsdDrawing, type VsdCompactOptions } from './vsd-compact.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
@@ -395,7 +395,7 @@ export class VsdDocument extends Ole2DocumentBase {
  /** The macro project of the drawing. Its macros are text here and never run. */
  get vba(): VbaDocument {return this.#vba??=vsdVba({drawing:()=>this.#drawing,edit:change=>this.#run(change,'edit-failed')});}
  /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. It is the only change that versions 5 and 6 allow. */
- compact(): void {this.#edit(()=>compactVsdDrawing(this.getBytes()),'edit-failed',true);}
+ compact(options?: VsdCompactOptions): void {this.#edit(()=>compactVsdDrawing(this.getBytes(),options),'edit-failed',true);}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
   super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
