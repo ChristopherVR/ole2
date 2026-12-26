@@ -176,7 +176,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 - Merging takes records from the caller. This library does not open the list a publication names, and it does not apply its filters and sort order to your records.
 - The parts and options of a Design Gallery object can be read and written, but this library does not draw the object again for other options. Bars for web navigation can be moved, ungrouped and deleted, not created.
 - Border art takes WMF, PNG, JPEG, GIF, TIFF and BMP pictures; EMF is refused. The art that comes with Publisher can be used only when the publication already stores it, because its pictures are not part of this library.
-- Embedded and linked files get the preview picture that is passed in.
+- The picture of an embedded or linked file is drawn by this package unless you pass one, until someone opens the file; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files).
 - Text is limited to what a paragraph can hold: tabs, line breaks, paragraphs, page numbers, dates and merge fields.
 - Layout guides make at most 256 columns and rows. Whether Publisher takes more has not been checked.
 
