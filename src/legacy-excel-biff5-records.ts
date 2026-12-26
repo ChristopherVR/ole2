@@ -359,7 +359,7 @@ class Upgrade {
 				const name = this.#text(data.subarray(14, 14 + length));
 				const tokens = data.subarray(14 + length);
 				// Names are found by position, so an undecodable one keeps its place.
-				const body = this.#formula(tokens, size) ?? { bytes: Uint8Array.of(UNDECODED_TOKEN), size: 1 };
+				const body = this.#formula(tokens, size, true) ?? { bytes: Uint8Array.of(UNDECODED_TOKEN), size: 1 };
 				return out
 					.u16(r.u16())
 					.u8(0)
@@ -439,8 +439,8 @@ class Upgrade {
 			: out.u16(1).u8(UNDECODED_TOKEN).done();
 	}
 
-	/** Tokens and their extra data in BIFF8 layout. */
-	#formula(data: Uint8Array, size: number): { bytes: Uint8Array; size: number } | undefined {
+	/** Tokens and their extra data in BIFF8 layout. Relative references of names are offsets, also those to sheets. */
+	#formula(data: Uint8Array, size: number, inName = false): { bytes: Uint8Array; size: number } | undefined {
 		if (size > data.length) return undefined;
 		const r = new ByteReader(data.subarray(0, size));
 		const extra = new ByteReader(data, size);
@@ -544,8 +544,8 @@ class Upgrade {
 					const link = ixals > 0 ? this.#links.entries[ixals - 1] : undefined;
 					if (this.strict && link?.kind === 'external' && !link.sheet) return undefined;
 					out.u16(this.#sheetIndex(ixals, r.u16(), r.u16()));
-					if (base === 0x3a || base === 0x3c) cellFields(out, r.u16(), r.u8(), false);
-					else areaFields(out, r.u16(), r.u16(), r.u8(), r.u8(), false);
+					if (base === 0x3a || base === 0x3c) cellFields(out, r.u16(), r.u8(), inName);
+					else areaFields(out, r.u16(), r.u16(), r.u8(), r.u8(), inName);
 					break;
 				}
 				default:
@@ -659,7 +659,7 @@ function areaFields(
 	offset: boolean,
 ): void {
 	// A whole column ends at the last BIFF5 row.
-	const whole = !offset && (first & 0x3fff) === 0 && (last & 0x3fff) === 0x3fff;
+	const whole = (!offset || !((first | last) & 0x8000)) && (first & 0x3fff) === 0 && (last & 0x3fff) === 0x3fff;
 	out
 		.u16(rowField(first, offset))
 		.u16(whole ? 0xffff : rowField(last, offset))
@@ -667,7 +667,7 @@ function areaFields(
 		.u16(right | columnFlags(last));
 }
 
-/** Relative rows of shared formulas are signed 14-bit offsets. */
+/** Relative rows of shared formulas and names are signed 14-bit offsets. */
 function rowField(row: number, offset: boolean): number {
 	const value = row & 0x3fff;
 	return offset && row & 0x8000 && value & 0x2000 ? value | 0xc000 : value;
