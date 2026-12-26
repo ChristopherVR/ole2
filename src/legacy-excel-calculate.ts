@@ -5,11 +5,12 @@
  *
  * @module legacy-excel-calculate
  */
-import { XlsCalculator, type CalcEntry, type CalcSheet, type CalcUnit, type CalcWorkbook } from './legacy-excel-calc-engine.js';
+import { CalcContext, XlsCalculator, type CalcEntry, type CalcSheet, type CalcUnit, type CalcWorkbook } from './legacy-excel-calc-engine.js';
 import { XLS_CALC_FUNCTIONS } from './legacy-excel-calc-functions.js';
 import { parseCalcTokens, type CalcNode } from './legacy-excel-calc-tokens.js';
 import { errorOf, isError, Matrix, Reference, XlsUncalculated, type Scalar } from './legacy-excel-calc-values.js';
 import { displayedValue } from './legacy-excel-calc-format.js';
+import { compileFormula } from './legacy-excel-formula-compile.js';
 import { FORMULA, inRange, refU, type CellItem } from './legacy-excel-cell-table.js';
 import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
@@ -200,13 +201,29 @@ export function calculatedNameRange(
 	name: string,
 	sheet?: number,
 ): { tab: number; range: XlsRange } | undefined {
-	const none = (): never => {
-		throw new XlsUncalculated('not-a-range');
-	};
 	const known = names(editor);
 	const found = known.find((item) => item.tab === sheet && item.name.toLowerCase() === name.toLowerCase());
 	if (!found) return undefined;
-	const book: CalcWorkbook = {
+	const book = storedValues(editor, model, known);
+	try {
+		const place = { tab: sheet ?? 0, row: 0, col: 0, array: true, many: true, depth: 0 };
+		const result = new XlsCalculator(book, XLS_CALC_FUNCTIONS).evaluate(found.tree(), place);
+		const [area] = result instanceof Reference ? result.areas : [];
+		if (!(result instanceof Reference) || result.areas.length !== 1 || !area || area.first !== area.last) return undefined;
+		const { first: tab, r1, r2, c1, c2 } = area;
+		return { tab, range: { firstRow: r1, lastRow: r2, firstCol: c1, lastCol: c2 } };
+	} catch (error) {
+		if (error instanceof XlsUncalculated || isError(error)) return undefined;
+		throw error;
+	}
+}
+
+/** The workbook with the results that are stored in it. Without `clock`, functions that need the time are refused. */
+function storedValues(editor: XlsWorkbookEditor, model: XlsWorkbook, known: CalcWorkbook['names'], clock?: Date): CalcWorkbook {
+	const none = (): never => {
+		throw new XlsUncalculated('not-a-range');
+	};
+	return {
 		sheets: model.sheets.map((sheet) => {
 			const rows = new Map<number, CalcEntry[]>();
 			for (const { row, col, value } of sheet.cells) {
@@ -222,22 +239,40 @@ export function calculatedNameRange(
 		names: known,
 		units: [],
 		...calcLinks(editor),
-		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', locale: ENGLISH, year: none },
-		now: none,
+		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', locale: ENGLISH, year: clock ? () => clock.getFullYear() : none },
+		now: clock ? () => serial(clock, model.date1904) : none,
 		random: none,
 		reference: (text, a1, tab, row, col) => parseReferenceText(text, a1, { tab, row, col }, editor.references),
 	};
-	try {
-		const place = { tab: sheet ?? 0, row: 0, col: 0, array: true, many: true, depth: 0 };
-		const result = new XlsCalculator(book, XLS_CALC_FUNCTIONS).evaluate(found.tree(), place);
-		const [area] = result instanceof Reference ? result.areas : [];
-		if (!(result instanceof Reference) || result.areas.length !== 1 || !area || area.first !== area.last) return undefined;
-		const { first: tab, r1, r2, c1, c2 } = area;
-		return { tab, range: { firstRow: r1, lastRow: r2, firstCol: c1, lastCol: c2 } };
-	} catch (error) {
-		if (error instanceof XlsUncalculated || isError(error)) return undefined;
-		throw error;
-	}
+}
+
+/**
+ * Results of formulas that belong to a cell without being stored in one, such as those of conditional formats. References
+ * in a formula are relative to `from`; `undefined` stands for a formula that cannot be calculated. `editor` is changed.
+ */
+export function formulaResults(
+	editor: XlsWorkbookEditor,
+	model: XlsWorkbook,
+	tab: number,
+	clock: Date,
+): (formula: string, from: { row: number; col: number }) => (row: number, col: number) => Scalar | undefined {
+	const calculator = new XlsCalculator(storedValues(editor, model, names(editor), clock), XLS_CALC_FUNCTIONS);
+	const resolve = functionNames(editor);
+	return (formula, { row: fromRow, col: fromCol }) => {
+		editor.references.scopeSheet = tab;
+		const { rgce, extra } = compileFormula(formula, editor.references, { kind: 'condition', row: fromRow, col: fromCol, sheet: model.sheets[tab]!.name });
+		const node = parseCalcTokens(rgce, extra, true, resolve);
+		return (row, col) => {
+			const place = { tab, row, col, array: true, many: false, depth: 0 };
+			try {
+				return new CalcContext(calculator, place).scalar(calculator.evaluate(node, place));
+			} catch (error) {
+				if (isError(error)) return error;
+				if (error instanceof XlsUncalculated) return undefined;
+				throw error;
+			}
+		};
+	};
 }
 
 /** Number format of a cell by its position. */

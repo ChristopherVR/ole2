@@ -219,5 +219,3 @@ export function presetOutline(type: number, width: number, height: number, adjus
 	const [a, b] = edges.length === 4 ? [place([edges[0]!, edges[1]!]), place([edges[2]!, edges[3]!])] : [];
 	return { parts, text: a && b && b[0] > a[0] && b[1] > a[1] ? [a[0], a[1], b[0], b[1]] : undefined };
 }
-/** First adjustments of a shape type. */
-export const firstAdjustments = (type: number): number[] => (PRESETS[type]?.split('|')[0] || '').split(',').filter(Boolean).map(Number);

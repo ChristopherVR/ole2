@@ -14,19 +14,23 @@ export interface ShownIcon {
 	icon: number;
 }
 
-const inside = ({ firstRow, lastRow, firstCol, lastCol }: XlsRange, row: number, col: number): boolean =>
+export const inside = ({ firstRow, lastRow, firstCol, lastCol }: XlsRange, row: number, col: number): boolean =>
 	row >= firstRow && row <= lastRow && col >= firstCol && col <= lastCol;
 
 /** Values of the cells that the rule covers, smallest first. */
-function valuesOf(sheet: XlsSheet, { ranges }: XlsConditionalFormat): number[] {
+export function valuesOf(sheet: XlsSheet, { ranges }: XlsConditionalFormat): number[] {
 	return sheet.cells
 		.flatMap(({ row, col, value }) => (typeof value === 'number' && ranges.some((range) => inside(range, row, col)) ? [value] : []))
 		.sort((a, b) => a - b);
 }
 
-function limit(sheet: XlsSheet, { type, value, formula }: XlsConditionValue, values: readonly number[]): number {
+/** Position of a threshold among sorted values. `calculate` gives the result of formulas other than constants and single cells. */
+export function limit(sheet: XlsSheet, { type, value, formula }: XlsConditionValue, values: readonly number[], calculate?: (formula: string) => number | undefined): number {
+	if (type === 'min') return values[0]!;
+	if (type === 'max') return values.at(-1)!;
 	let given = value;
-	if (formula !== undefined) {
+	if (formula !== undefined && calculate && type !== 'percentile') given = calculate(formula);
+	else if (formula !== undefined) {
 		// Excel does not follow its own rule for percentiles that are given as a formula.
 		if (type === 'percentile') refuse('filter-not-supported');
 		const node = parseFormula(formula);
@@ -45,6 +49,10 @@ function limit(sheet: XlsSheet, { type, value, formula }: XlsConditionValue, val
 	return base + (values[Math.ceil(at)]! - base) * (at - Math.floor(at));
 }
 
+/** Where the second and later icons of a set start. */
+export const iconSteps = ({ icons, thresholds }: NonNullable<XlsConditionalRule['iconSet']>): NonNullable<NonNullable<XlsConditionalRule['iconSet']>['thresholds']> =>
+	thresholds ?? Array.from({ length: Number(icons[0]) - 1 }, (_, i) => ({ at: { type: 'percent' as const, value: Math.round((100 * (i + 1)) / Number(icons[0])) }, orEqual: true }));
+
 /** A function that gives the icon of the cells of a column, for the rows from `firstRow` to `lastRow`. */
 export function iconFinder(sheet: XlsSheet, area: XlsRange): (row: number, col: number, value: unknown) => ShownIcon | undefined {
 	const rules = sheet.conditionalFormats
@@ -58,7 +66,7 @@ export function iconFinder(sheet: XlsSheet, area: XlsRange): (row: number, col: 
 		if (!iconSet) return [];
 		const values = valuesOf(sheet, format);
 		const count = Number(iconSet.icons[0]);
-		const steps = iconSet.thresholds ?? Array.from({ length: count - 1 }, (_, i) => ({ at: { type: 'percent' as const, value: Math.round((100 * (i + 1)) / count) }, orEqual: true }));
+		const steps = iconSteps(iconSet);
 		const limits = values.length ? steps.map(({ at, orEqual = true }) => ({ at: limit(sheet, at, values), orEqual })) : [];
 		return [{ format, icons: iconSet.icons, reverse: iconSet.reverse === true, limits, count }];
 	});
