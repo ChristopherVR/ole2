@@ -86,8 +86,8 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 	/** The text of a paragraph is cut in tokens once for each size. */
 	const tokensOf = (start: number, stop: number): { from: number; to: number }[] => [...text.slice(start, stop).matchAll(TOKENS)].map((match) => ({ from: start + match.index, to: start + match.index + match[0].length }));
 
-	/** Fill one line from `from`; a token can be begun in the line before. */
-	const fill = (tokens: readonly { from: number; to: number }[], from: number, stop: number, spans: readonly Span[], first: boolean, format: PubParagraphFormat): Filled => {
+	/** Fill one line from `from`; a token can be begun in the line before. `whole` words are not cut. */
+	const fill = (tokens: readonly { from: number; to: number }[], from: number, stop: number, spans: readonly Span[], first: boolean, format: PubParagraphFormat, whole: boolean): Filled => {
 		const { leftIndentPoints: left = 0, rightIndentPoints: right = 0, firstLineIndentPoints: indent = 0, tabs = [] } = format;
 		let tall = 0, span = 0, filled = false;
 		const begin = (index: number): number => (spans[index]?.left ?? 0) + left + (first && !index ? indent : 0);
@@ -127,7 +127,7 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 					if (place) return { end: word + place, tall: Math.max(tall, between(start, word + place).lineHeight), cut: false, empty: false };
 				}
 				if (next()) continue;
-				if (filled || span > 0 || spans.length > 1) return { end: start, tall, cut: false, empty: start === from };
+				if (filled || whole) return { end: start, tall, cut: false, empty: start === from };
 				// A word that is wider than the line goes on in the next one.
 				let letters = start;
 				for (; letters < to; letters++) {
@@ -166,7 +166,7 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 			let tall = between(from, Math.min(from + 1, stop)).lineHeight || extent(measure, '', formatAt(from)).lineHeight;
 			let line: Filled;
 			for (let tries = 0; ; tries++) {
-				line = fill(tokens, from, stop, areas[area]!.spans(top, tall), first, effective);
+				line = fill(tokens, from, stop, areas[area]!.spans(top, tall), first, effective, areas[area]!.below !== undefined);
 				if (line.empty) {
 					const lower = areas[area]!.below?.(top, tall);
 					if (lower !== undefined && lower > top && tries < 1000) {
@@ -176,7 +176,7 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 					if (nextArea()) continue;
 					// Nothing takes this word, so it is cut in the full width.
 					const all = areas[area]!.spans(Number.POSITIVE_INFINITY, tall);
-					line = fill(tokens, from, stop, all.slice(0, 1), first, effective);
+					line = fill(tokens, from, stop, all.slice(0, 1), first, effective, false);
 				}
 				if (line.tall <= tall + NEAR || tries > 8) break;
 				tall = line.tall;

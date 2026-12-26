@@ -247,7 +247,11 @@ export class PubTable {
 	measureRows(measure: PubTextMeasure, options: PubMeasureOptions = {}): readonly number[] {
 		const session = this.#host.view();
 		const { cells } = this.#grid();
-		const source = (index: number): TextSource => this.cell(cells[index]!.row, cells[index]!.column).text.source;
+		const source = (index: number): TextSource => {
+			const { row, column, second } = cells[index]!;
+			const cell = this.cell(row, column);
+			return (second ? cell.secondText! : cell.text).source;
+		};
 		return Object.freeze(shownRows(session, this.#id, source, measure, options).map((height) => Math.round(height * 1000) / 1000));
 	}
 	#resize(widths: (old: readonly number[]) => readonly number[], heights: (old: readonly number[]) => readonly number[]): void {

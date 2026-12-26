@@ -5,7 +5,7 @@
  * @module pub/shown-size
  */
 import { getProp, PROP } from '../ppt/edit/shape-props.js';
-import { CELL, gridOf } from './edit-table.js';
+import { CELL, diagonalOf, gridOf, type CellPlace, type PubCellDiagonal } from './edit-table.js';
 import { formatStoryCharacters } from './edit-text.js';
 import { frameOf } from './geometry.js';
 import { numberOf } from './fields.js';
@@ -23,6 +23,10 @@ const COLUMN_COUNT = 0x8c;
 const COLUMN_GAP = 0x8d;
 /** Publisher keeps this much more between columns, as wide as its thinnest line. */
 const GAP_LINE = 0.75;
+/** Publisher puts no text in a gap beside a line or a shape that is less wide than this. */
+const NARROWEST = 9;
+/** Rows higher than a page of 240 inches end the search. */
+const MOST = 17280;
 const rounded = (value: number): number => Math.round(value * 1000) / 1000;
 
 /** Columns of a frame, without shapes that lie in front of it. */
@@ -114,20 +118,65 @@ export function unshrink(session: PubSession, story: number, source: TextSource)
 	setSizeBefore(session, story, undefined);
 }
 
+type Sides = readonly [left: number, top: number, right: number, bottom: number];
+/** Half of a cell that a diagonal line divides. The first text is on the left of the line. */
+export function halfOf(width: number, height: number, [left, top, right]: Sides, direction: PubCellDiagonal, second: boolean): TextArea {
+	/** Place of the line at a height of the cell. */
+	const across = (at: number): number => width * (direction === 'down' ? at / height : 1 - at / height);
+	const most = width - left - right;
+	const inside = (from: number): boolean => top + from < height;
+	return {
+		height: Number.POSITIVE_INFINITY,
+		spans: (from, tall) => {
+			// Text that finds no place goes on under the cell, in its full width.
+			if (!inside(from)) return [{ left: 0, right: most }];
+			// The line is nearest to the text at the top or at the bottom of the letters.
+			const near = across(top + from + ((direction === 'down') === second ? tall : 0));
+			const span = second ? { left: Math.max(0, near), right: most } : { left: 0, right: Math.min(most, near - left - right) };
+			return span.right - span.left < NARROWEST ? [] : [span];
+		},
+		// Publisher tries again half a line lower.
+		below: (from, tall) => (inside(from) ? from + tall / 2 : undefined),
+	};
+}
+/** Smallest height, from `own`, at which both halves of a cell hold their texts. A higher cell also has a steeper line, so it is searched. */
+function heightOfHalves(own: number, needs: (height: number) => number): number {
+	if (needs(own) <= own + NEAR) return own;
+	let [low, high] = [own, own * 2];
+	while (needs(high) > high && high < MOST) [low, high] = [high, high * 2];
+	for (let i = 0; i < 40 && high - low > 0.001; i++) {
+		const middle = (low + high) / 2;
+		if (needs(middle) > middle) low = middle;
+		else high = middle;
+	}
+	return high;
+}
+
 /** Heights of table rows with their text; `sourceOf` gives the text of a cell by its place in the list. */
 export function shownRows(session: PubSession, handle: number, sourceOf: (index: number) => TextSource, measure: PubTextMeasure, options: PubMeasureOptions): number[] {
 	const grid = gridOf(session, handle);
-	if (grid.cells.some((cell) => cell.second)) refusePub('A table with divided cells cannot be measured');
 	const hyphenate = readHyphenation(session, grid.story) ? options.hyphenate : undefined;
 	const heights = grid.heights.map((height) => height / EMU);
 	const total = (values: readonly number[]): number => values.reduce((sum, value) => sum + value, 0);
 	// What a merged cell needs beyond its rows goes to the last one of them.
 	const cells = grid.cells.map((cell, index) => ({ cell, index })).sort((a, b) => a.cell.rowEnd - b.cell.rowEnd);
+	const sides = (cell: CellPlace): Sides => [0, 1, 2, 3].map((side) => (numberOf(cell.fields, CELL.margins + side) ?? 0) / EMU) as [number, number, number, number];
 	for (const { cell, index } of cells) {
-		const [left, top, right, bottom] = [0, 1, 2, 3].map((side) => (numberOf(cell.fields, CELL.margins + side) ?? 0) / EMU) as [number, number, number, number];
-		const width = total(grid.widths.slice(cell.column, cell.columnEnd + 1)) / EMU - left - right;
-		const need = layText(sourceOf(index), width, measure, undefined, hyphenate).height + top + bottom;
+		if (cell.second) continue;
+		const [left, top, right, bottom] = sides(cell);
+		const width = total(grid.widths.slice(cell.column, cell.columnEnd + 1)) / EMU;
 		const own = total(heights.slice(cell.row, cell.rowEnd + 1));
+		const direction = diagonalOf(cell);
+		const halves = direction ? cells.filter((other) => other.cell.row === cell.row && other.cell.column === cell.column) : [];
+		const need = direction
+			? heightOfHalves(own, (height) =>
+					Math.max(...halves.map((half) => {
+						const { cell: { second }, index: at } = half;
+						const [, above, , under] = sides(half.cell);
+						return flowText(sourceOf(at), [halfOf(width, height, sides(half.cell), direction, second)], measure, undefined, hyphenate).heights[0]! + above + under;
+					})),
+				)
+			: layText(sourceOf(index), width - left - right, measure, undefined, hyphenate).height + top + bottom;
 		if (need > own + NEAR) heights[cell.rowEnd]! += need - own;
 	}
 	return heights;
