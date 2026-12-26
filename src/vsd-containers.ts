@@ -348,6 +348,8 @@ export function addVsdContainer(
 	if (heading === undefined) next = setVsdFormula(next, pageId, id, 'VerticalAlign', '0');
 	else {
 		const title = id + 1;
+		// The frame lies behind the heading.
+		next = setVsdFormula(next, pageId, id, 'DisplayMode', '1');
 		for (const [cell, formula] of Object.entries({
 			Width: `GUARD(Sheet.${id}!Width)`,
 			Height: `GUARD(${headingHeight} in)`,

@@ -20,7 +20,7 @@ import { addVsdConnector, connectVsdPoint, disconnectVsdShape } from './vsd-conn
 import { readVsdGlue, type VsdConnection } from './vsd-connections.js';
 import { addVsdConnectionPoint, deleteVsdAction, deleteVsdConnectionPoint, deleteVsdProperty, deleteVsdUserRow, editVsdConnectionPoint, readVsdActions, readVsdConnectionPoints, readVsdProperties, readVsdUserRows, setVsdAction, setVsdProperty, setVsdUserRow, type VsdActionChanges, type VsdActionRow, type VsdConnectionPoint, type VsdPropertyChanges, type VsdPropertyRow, type VsdUserChanges, type VsdUserRow, deleteVsdHyperlink, readVsdHyperlinks, setVsdHyperlink, type VsdHyperlinkChanges, type VsdHyperlinkRow } from './vsd-rows.js';
 import { deleteVsdField, editVsdField, insertVsdField, readVsdFields, type VsdFieldChanges, type VsdTextField } from './vsd-fields.js';
-import { addVsdLayer, deleteVsdLayer, renameVsdLayer, setVsdShapeLayers } from './vsd-layers.js';
+import { addVsdLayer, deleteVsdLayer, joinVsdMasterLayers, renameVsdLayer, setVsdShapeLayers } from './vsd-layers.js';
 import { replaceVsdPicture } from './vsd-pictures.js';
 import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, readVsdFonts, readVsdStyleIds, readVsdStyles, setVsdShapeStyles, type VsdFont, type VsdStyle, type VsdStyleIds } from './vsd-styles.js';
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
@@ -226,7 +226,7 @@ export class VsdPage {
   * from the lower left corner of the page, and the new shape has the drawing's default styles. */
  addShape(shape: VsdNewShape): VsdShape { return this.shape(this.#create(bytes=>addVsdShape(bytes,this.id,shape),'invalid-shape')); }
  /** Place an instance of one of the document's `masters` with its pin at a point. */
- addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>addVsdMasterInstance(bytes,this.id,masterId,pin),'invalid-shape')); }
+ addMasterInstance(masterId: number, pin: VsdPoint): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdMasterInstance(bytes,this.id,masterId,pin),this.id),'invalid-shape')); }
  /** Read a cell of the page itself, such as `PageWidth` or `User.Total`. */
  cell(name: string): VsdCell { return readVsdNamedCell(this.#sheets(), 0, name); }
  /** Give a cell of the page a formula; see `VsdShape.setFormula`. */
@@ -235,7 +235,7 @@ export class VsdPage {
  get connections(): readonly VsdConnection[] { return Object.freeze(this.shapes.flatMap(shape=>shape.connections)); }
  /** Draw a connector between two upright rectangles, which must be far enough apart for a straight
   * line or a single bend. The drawing needs Visio's `Dynamic connector` master. */
- addConnector(from: number, to: number): VsdShape { return this.shape(this.#create(bytes=>addVsdConnector(bytes,this.id,from,to),'invalid-connection')); }
+ addConnector(from: number, to: number): VsdShape { return this.shape(this.#create(bytes=>joinVsdMasterLayers(addVsdConnector(bytes,this.id,from,to),this.id),'invalid-connection')); }
  /** Validated top-level drawing order. The existing shapes array remains flat. */
  get topLevelShapeIds():readonly number[]|undefined {const ids=this.#read().topLevelShapeIds;return ids&&Object.freeze([...ids]);}
  get shapeOrderIssue():string|undefined{return this.#read().shapeOrderIssue;}
