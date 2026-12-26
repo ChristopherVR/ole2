@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-pivot-formula
  */
+import { ENGLISH } from './legacy-excel-locale.js';
 import { XlsCalculator, type CalcWorkbook } from './legacy-excel-calc-engine.js';
 import { XLS_CALC_FUNCTIONS } from './legacy-excel-calc-functions.js';
 import { parseCalcTokens, type CalcNode } from './legacy-excel-calc-tokens.js';
@@ -175,7 +176,7 @@ export class PivotFormula {
 			reference: () => undefined,
 			now: unsupported,
 			random: unsupported,
-			rules: { date1904, dateOrder: undefined, currency: '$', year: unsupported },
+			rules: { date1904, dateOrder: undefined, currency: '$', locale: ENGLISH, year: unsupported },
 			names: source.fields.map((field, i) => ({
 				name: String(field),
 				tree: () => ({ type: 'value', value: this.#values[i] ?? 0 }),

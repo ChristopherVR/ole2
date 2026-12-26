@@ -6,6 +6,8 @@
  * @module legacy-excel-pivot-groups
  */
 import { generalText } from './legacy-excel-calc-values.js';
+import { REGIONS } from './legacy-excel-locale-data.js';
+import { ENGLISH, type XlsLocale } from './legacy-excel-locale.js';
 import { dateParts, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import { refuse } from './legacy-excel-stream-model.js';
 
@@ -34,22 +36,29 @@ export interface FieldGroup {
 }
 
 const MAX_GROUPS = 32000;
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /** Days before each month in a leap year, whose days all years share. */
 const LEAP = [0, 31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335];
-const DAY_NAMES = Array.from({ length: 366 }, (_, day) => {
-	const month = LEAP.filter((start) => start <= day).length - 1;
-	return `${day - LEAP[month]! + 1}-${MONTHS[month]!}`;
-});
 const two = (value: number): string => String(value).padStart(2, '0');
 
-const dateText = (serial: number): string => {
+/** A date as in the short dates of the regional settings. */
+function dateText(serial: number, picture: string): string {
 	const [year, month, day] = dateParts(serial);
-	return `${month}/${day}/${year}`;
-};
+	return picture.replace(/'([^']*)'|y+|M+|d+/g, (part, literal?: string) => {
+		if (literal !== undefined) return literal;
+		const value = part[0] === 'y' ? (part.length > 2 ? year! : year! % 100) : part[0] === 'M' ? month! : day!;
+		return String(value).padStart(Math.min(part.length, 4), '0');
+	});
+}
+
+/** Picture that a stored caption such as `<01.02.2020` follows, when its date is known. */
+function pictureOf(caption: PivotItem | undefined, serial: number): string | undefined {
+	if (typeof caption !== 'string') return undefined;
+	const pictures = ['M/d/yyyy', ...REGIONS.map((region) => region[15])];
+	return pictures.find((picture) => caption.slice(1) === dateText(serial, picture));
+}
 
 /** Captions between the ones for values below and above the limits. */
-function innerItems({ kind, start, end, step }: GroupRange, whole: boolean): string[] {
+function innerItems({ kind, start, end, step }: GroupRange, whole: boolean, locale: XlsLocale, picture: string): string[] {
 	switch (kind) {
 		case 'seconds':
 		case 'minutes':
@@ -57,10 +66,14 @@ function innerItems({ kind, start, end, step }: GroupRange, whole: boolean): str
 		case 'hours':
 			return Array.from({ length: 24 }, (_, i) => `${i % 12 || 12} ${i < 12 ? 'AM' : 'PM'}`);
 		case 'days':
-			if (step === 1) return DAY_NAMES;
+			if (step === 1)
+				return Array.from({ length: 366 }, (_, day) => {
+					const month = LEAP.filter((first) => first <= day).length - 1;
+					return `${day - LEAP[month]! + 1}-${locale.shortMonths[month]!}`;
+				});
 			break;
 		case 'months':
-			return MONTHS;
+			return [...locale.shortMonths];
 		case 'quarters':
 			return [1, 2, 3, 4].map((i) => `Qtr${i}`);
 		case 'years': {
@@ -74,9 +87,9 @@ function innerItems({ kind, start, end, step }: GroupRange, whole: boolean): str
 	return Array.from({ length: count }, (_, i) => {
 		const from = start + i * step;
 		const next = from + step;
-		if (kind === 'days') return `${dateText(from)} - ${dateText(Math.min(next, end) - 1)}`;
+		if (kind === 'days') return `${dateText(from, picture)} - ${dateText(Math.min(next, end) - 1, picture)}`;
 		const to = i === count - 1 && next >= end ? (next === end || !whole ? next : next - 1) : whole ? next - 1 : next;
-		return `${generalText(from)}-${generalText(to)}`;
+		return `${generalText(from, locale.decimalSeparator)}-${generalText(to, locale.decimalSeparator)}`;
 	});
 }
 
@@ -86,12 +99,12 @@ function groupCount(start: number, end: number, step: number): number {
 }
 
 /** Items of a grouped field: one below the limits, the groups, one above. */
-export function rangeItems(range: GroupRange, values: readonly PivotItem[]): string[] {
-	const text = range.kind === 'numbers' ? generalText : dateText;
+export function rangeItems(range: GroupRange, values: readonly PivotItem[], locale = ENGLISH, picture = locale.shortDate): string[] {
+	const text = (value: number): string => (range.kind === 'numbers' ? generalText(value, locale.decimalSeparator) : dateText(value, picture));
 	const whole =
 		[range.start, range.end, range.step].every(Number.isInteger) &&
 		values.every((value) => typeof value !== 'number' || Number.isInteger(value));
-	const inner = innerItems(range, whole);
+	const inner = innerItems(range, whole, locale, picture);
 	// The last interval has its full length, and the item above starts behind it.
 	const end = range.kind === 'numbers' ? range.start + inner.length * range.step : range.end;
 	return [`<${text(range.start)}`, ...inner, `>${text(end)}`];
@@ -143,11 +156,21 @@ export function fitRange(range: GroupRange, values: readonly PivotItem[]): Group
 	return { ...range, start, end };
 }
 
-/** Rebuild a group for new items of its base field. */
-export function refreshGroup(group: FieldGroup, before: readonly PivotItem[], items: readonly PivotItem[]): FieldGroup {
+const FIXED: ReadonlySet<RangeKind> = new Set(['seconds', 'minutes', 'hours', 'months', 'quarters']);
+
+/**
+ * Rebuild a group for new items of its base field. Without a locale the captions stay in the
+ * language of the Excel that wrote them.
+ */
+export function refreshGroup(group: FieldGroup, before: readonly PivotItem[], items: readonly PivotItem[], locale?: XlsLocale): FieldGroup {
 	if (group.range) {
 		const range = fitRange(group.range, items);
-		const captions = rangeItems(range, items);
+		const old = group.items;
+		const picture = locale || range.kind === 'numbers' ? undefined : (pictureOf(old[0], group.range.start) ?? pictureOf(old.at(-1), group.range.end));
+		let captions = rangeItems(range, items, locale, picture);
+		const fixed = FIXED.has(range.kind) || (range.kind === 'days' && range.step === 1);
+		if (!locale && fixed && old.length === captions.length && old.every((item) => typeof item === 'string'))
+			captions = captions.map((text, i) => (i && i < captions.length - 1 ? (old[i] as string) : text));
 		return { base: group.base, range, items: captions, map: items.map((item) => rangeIndex(range, captions.length, item)) };
 	}
 	const known = new Map(before.map((item, i) => [itemKey(item), group.items[group.map[i]!]!]));

@@ -34,6 +34,7 @@ import {
 	type PivotView,
 	type ViewField,
 } from './legacy-excel-pivot-view.js';
+import { xlsLocale } from './legacy-excel-locale.js';
 import type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 import { dataRows, linkedName, type XlsPivotData } from './legacy-excel-pivot-outside.js';
 import {
@@ -317,8 +318,8 @@ export class PivotEditor {
 		this.#rebuild(table.view.cache, this.#tables(), {});
 	}
 
-	update(tab: number, name: string, { data, externalWorkbook, ...input }: XlsPivotTableInput): void {
-		this.#data = { data, externalWorkbook };
+	update(tab: number, name: string, { data, externalWorkbook, locale, ...input }: XlsPivotTableInput): void {
+		this.#data = { data, externalWorkbook, locale };
 		const tables = this.#tables();
 		const table = tables.find((item) => item.tab === tab && same(item.view.name, name)) ?? refuse('pivot-table-not-found');
 		const cache = this.#caches()[table.view.cache] ?? refuse('pivot-cache-not-supported');
@@ -456,7 +457,7 @@ export class PivotEditor {
 			if (!(item === target && created)) this.#clear(item);
 		}
 		if (!created && users.some(({ view }) => view.fields.length !== old.fields.length)) refuse('pivot-cache-not-supported');
-		const plan = planDerived(old, names, input);
+		const plan = planDerived(old, names, input, this.#data.locale === undefined ? undefined : xlsLocale(this.#data.locale));
 		const all = fieldNames(plan, names);
 		// Fields follow their header text to a new column.
 		const newer = new Map(users.flatMap((item) => {

@@ -13,6 +13,7 @@ import { displayedValue } from './legacy-excel-calc-format.js';
 import { FORMULA, inRange, refU, type CellItem } from './legacy-excel-cell-table.js';
 import { parseReferenceText } from './legacy-excel-calc-reference.js';
 import { XLS_ADDIN_FUNCTIONS } from './legacy-excel-function-signatures.js';
+import { ENGLISH, xlsLocale, type XlsLocaleInput } from './legacy-excel-locale.js';
 import { calcLinks, updateLinks, type XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 import { joinRecord, refuse, viewOf } from './legacy-excel-stream-model.js';
 import { pivotLookup } from './legacy-excel-pivot-lookup.js';
@@ -30,8 +31,14 @@ export interface XlsCalculationOptions {
 	 * system's regional settings; without it such formulas are not calculated.
 	 */
 	dateOrder?: 'mdy' | 'dmy' | 'ymd';
-	/** Currency symbol of the regional settings (default `$`). */
+	/** Currency symbol of the regional settings (default that of `locale`, or `$`). */
 	currency?: string;
+	/**
+	 * Regional settings of Windows for the calculation: a region such as `de-DE`, or settings. They
+	 * decide how numbers and dates are written in and read from text, and how `TEXT` reads a format.
+	 * Without them English names and separators are used and dates such as `1/2/2020` are not read.
+	 */
+	locale?: XlsLocaleInput;
 	/**
 	 * Gives the results of functions that need something outside the workbook: VBA and add-in
 	 * functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `INFO` and `CELL("filename")`. Without
@@ -101,6 +108,7 @@ export function calculateWorkbook(
 	const xf = precisionAsDisplayed ? cellFormats(model) : undefined;
 	const clock = options.now ?? new Date();
 	if (!(clock instanceof Date) || Number.isNaN(clock.getTime())) refuse('invalid-calculation-options');
+	const locale = options.locale === undefined ? ENGLISH : xlsLocale(options.locale);
 	const random = options.random ?? Math.random;
 	const targets: Target[] = [];
 	const book: CalcWorkbook = {
@@ -113,8 +121,10 @@ export function calculateWorkbook(
 		pivot: pivotLookup(editor, streams),
 		rules: {
 			date1904: model.date1904,
-			dateOrder: options.dateOrder,
-			currency: options.currency ?? '$',
+			dateOrder: options.dateOrder ?? (options.locale === undefined ? undefined : locale.dateOrder),
+			currency: options.currency ?? locale.currency,
+			locale,
+			regional: options.locale !== undefined,
 			year: () => clock.getFullYear(),
 		},
 		manual: manual(editor),
@@ -212,7 +222,7 @@ export function calculatedNameRange(
 		names: known,
 		units: [],
 		...calcLinks(editor),
-		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', year: none },
+		rules: { date1904: model.date1904, dateOrder: undefined, currency: '$', locale: ENGLISH, year: none },
 		now: none,
 		random: none,
 		reference: (text, a1, tab, row, col) => parseReferenceText(text, a1, { tab, row, col }, editor.references),

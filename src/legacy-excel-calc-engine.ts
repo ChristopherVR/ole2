@@ -181,7 +181,7 @@ export class CalcContext {
 		return toNumber(value, this.rules);
 	}
 	text(value: Scalar): string {
-		return toText(value);
+		return toText(value, this.rules);
 	}
 	evaluate(node: CalcNode): Operand {
 		return this.calculator.evaluate(node, this.place);
@@ -764,7 +764,7 @@ export class XlsCalculator {
 		const { rules } = this.workbook;
 		switch (op) {
 			case '&': {
-				const text = toText(a) + toText(b);
+				const text = toText(a, rules) + toText(b, rules);
 				if (text.length > 32767) throw E.VALUE;
 				return text;
 			}
@@ -864,7 +864,7 @@ export class XlsCalculator {
 						throw new XlsUncalculated('date-text-in-1904-system');
 					return toNumber(value as Scalar, rules);
 				}
-				if (type === 't') return toText(value as Scalar);
+				if (type === 't') return toText(value as Scalar, rules);
 				if (type === 'b') return toBoolean(value as Scalar, rules);
 				return value;
 			});

@@ -7,6 +7,7 @@
  */
 import type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 import { bookName, decodeBookPath, encodeBookPath } from './legacy-excel-external-books.js';
+import type { XlsLocaleInput } from './legacy-excel-locale.js';
 import type { PivotItem } from './legacy-excel-pivot-items.js';
 import type { Item } from './legacy-excel-pivot-source.js';
 import { ByteWriter, needsWide, refuse } from './legacy-excel-stream-model.js';
@@ -30,6 +31,11 @@ export interface XlsPivotData {
 	data?: readonly (readonly (XlsCellValue | Date)[])[];
 	/** Gives the workbook that a source or a consolidated range lies in, by its path. */
 	externalWorkbook?: (path: string) => XlsLinkedWorkbook | undefined;
+	/**
+	 * Regional settings for the captions of groups: names of months, short dates and decimals. Without
+	 * them new groups have English captions and groups of the file keep theirs.
+	 */
+	locale?: XlsLocaleInput;
 }
 
 /** A query on a database through ODBC. This package never runs it; the rows come with `data`. */

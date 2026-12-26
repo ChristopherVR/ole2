@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-calc-values
  */
+import type { XlsLocale } from './legacy-excel-locale.js';
 import { parseDateText } from './legacy-excel-calc-dates.js';
 import type { XlsErrorCode, XlsRange } from './legacy-excel-workbook-types.js';
 
@@ -108,6 +109,10 @@ export interface TextRules {
 	date1904: boolean;
 	dateOrder: 'mdy' | 'dmy' | 'ymd' | undefined;
 	currency: string;
+	/** Regional settings; `dateOrder` and `currency` take precedence. */
+	locale: XlsLocale;
+	/** The caller named the settings. */
+	regional?: boolean;
 	/** Year used for a date without one. */
 	year(): number;
 }
@@ -132,16 +137,16 @@ export function toBoolean(value: Scalar, rules: TextRules): boolean {
 	return toNumber(value, rules) !== 0;
 }
 
-export function toText(value: Scalar): string {
+export function toText(value: Scalar, rules?: TextRules): string {
 	if (typeof value === 'string') return value;
 	if (value === null) return '';
 	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
 	if (isError(value)) throw value;
-	return generalText(value);
+	return generalText(value, rules?.locale.decimalSeparator);
 }
 
 /** Number as text with at most 15 significant digits, as `&` and `General` write it. */
-export function generalText(value: number): string {
+export function generalText(value: number, decimal = '.'): string {
 	if (value === 0) return '0';
 	const [mantissa = '', exponentText = '0'] = Math.abs(value).toExponential(14).split('e');
 	const digits = mantissa.replace('.', '').replace(/0+$/, '');
@@ -151,17 +156,22 @@ export function generalText(value: number): string {
 	if (exponent < 0) fixed = `0.${'0'.repeat(-exponent - 1)}${digits}`;
 	else if (digits.length <= exponent + 1) fixed = digits.padEnd(exponent + 1, '0');
 	else fixed = `${digits.slice(0, exponent + 1)}.${digits.slice(exponent + 1)}`;
-	if (fixed.length <= 20) return sign + fixed;
+	if (fixed.length <= 20) return sign + fixed.replace('.', decimal);
 	const power = String(Math.abs(exponent)).padStart(2, '0');
-	return `${sign}${digits[0]}${digits.length > 1 ? `.${digits.slice(1)}` : ''}E${exponent < 0 ? '-' : '+'}${power}`;
+	return `${sign}${digits[0]}${digits.length > 1 ? `${decimal}${digits.slice(1)}` : ''}E${exponent < 0 ? '-' : '+'}${power}`;
 }
 
 /** Number written in a text, including percentages, currency, fractions, dates and times. */
 export function parseNumber(source: string, rules: TextRules): number | undefined {
 	let text = source.trim();
 	if (!text || text.length > 255) return undefined;
-	const date = /[:/-]|[a-z]{3}|\d ?[ap]m?$/i.test(text) ? parseDateText(text, rules) : undefined;
+	const date = mayBeDate(text, rules) ? parseDateText(text, rules) : undefined;
 	if (date !== undefined) return date;
+	if (rules.regional) {
+		const plain = plainNumber(text, rules.locale);
+		if (plain === undefined) return undefined;
+		text = plain;
+	}
 	let sign = 1;
 	let percent = false;
 	const enclosed = /^\((.*)\)$/.exec(text);
@@ -180,6 +190,7 @@ export function parseNumber(source: string, rules: TextRules): number | undefine
 		text = text.replace(/^%|%$/, '').trim();
 	}
 	if (rules.currency && text.startsWith(rules.currency)) text = text.slice(rules.currency.length).trim();
+	else if (rules.regional && rules.currency && rules.locale.positiveCurrency % 2 && text.endsWith(rules.currency)) text = text.slice(0, -rules.currency.length).trim();
 	const inner = /^([+-])(.*)$/.exec(text);
 	if (inner && !signed && !enclosed) {
 		if (inner[1] === '-') sign = -sign;
@@ -198,6 +209,30 @@ export function parseNumber(source: string, rules: TextRules): number | undefine
 	if (!/^(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text)) return undefined;
 	const value = sign * Number(text) * (percent ? 0.01 : 1);
 	return Number.isFinite(value) ? value + 0 : undefined;
+}
+
+const mayBeDate = (text: string, { regional, locale }: TextRules): boolean =>
+	/[:/-]|[a-z]{3}|\d ?[ap]m?$/i.test(text) || (regional === true && (text.includes(locale.dateSeparator.trim()) || /\p{L}{2}/u.test(text)));
+
+/** Rewrites the separators of a number to those of a file. Undefined when a separator is out of place. */
+function plainNumber(text: string, { decimalSeparator: point, thousandsSeparator: group, currency }: XlsLocale): string | undefined {
+	// A currency such as "kr." has characters of its own.
+	const at = currency ? text.indexOf(currency) : -1;
+	if (at >= 0) {
+		const parts = [text.slice(0, at), text.slice(at + currency.length)].map((part) => plainNumber(part, { decimalSeparator: point, thousandsSeparator: group, currency: '' } as XlsLocale));
+		return parts.includes(undefined) ? undefined : parts.join(currency);
+	}
+	const spaced = /[\u00a0\u202f]/.test(group);
+	// Whether Excel takes a plain space for the one of the regional settings was not found out.
+	if (spaced && /\d \d{3}/.test(text) && !text.includes('/')) throw new XlsUncalculated('number-text-depends-on-region');
+	let out = '';
+	for (const char of text) {
+		if (char === point) out += '.';
+		else if (group && (char === group || (spaced && /[\u00a0\u202f]/.test(char)))) out += ',';
+		else if (char === '.' || char === ',') return undefined;
+		else out += char;
+	}
+	return out;
 }
 
 /** Significant digits Excel compares and rounds with. */

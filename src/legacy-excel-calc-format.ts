@@ -1,11 +1,12 @@
 /**
- * Number formats as `TEXT` applies them, with English names and separators.
- * Formats that need another locale are reported as not calculated.
+ * Number formats as `TEXT` applies them, with the names and separators of the
+ * regional settings or of a language code in the format.
  *
  * @module legacy-excel-calc-format
  */
 import { lastSerial, serialToDate } from './legacy-excel-calc-dates.js';
-import { E, generalText, round15, roundTo, XlsUncalculated } from './legacy-excel-calc-values.js';
+import { E, generalText, round15, roundTo, XlsUncalculated, type TextRules } from './legacy-excel-calc-values.js';
+import { ENGLISH, languageOf, type LanguageNames, type XlsFormatLetters, type XlsLocale } from './legacy-excel-locale.js';
 
 type Token =
 	| { type: 'digit'; char: '0' | '#' | '?' }
@@ -13,34 +14,96 @@ type Token =
 	| { type: 'text'; text: string; colon?: boolean }
 	| { type: 'point' | 'comma' | 'percent' | 'slash' | 'at' | 'general' }
 	| { type: 'exponent'; plus: boolean }
-	| { type: 'date'; unit: string; elapsed: boolean };
+	| { type: 'date'; unit: string; elapsed: boolean; month?: boolean };
 
 interface Section {
 	tokens: Token[];
 	condition?: { op: string; value: number };
 	kind: 'number' | 'date' | 'text' | 'general';
+	/** Names of a language code. */
+	language?: LanguageNames;
 }
 
-const MONTHS = 'January February March April May June July August September October November December'.split(' ');
-const DAYS = 'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'.split(' ');
-const cache = new Map<string, Section[]>();
+const cache = new WeakMap<XlsLocale, Map<string, Section[]>>();
 
 const unsupported = (): never => {
 	throw new XlsUncalculated('number-format');
 };
 
-function parse(format: string): Section[] {
-	const known = cache.get(format);
+/** Characters with a meaning in a format, as the regional settings have them. */
+interface Signs {
+	point: string;
+	comma: string;
+	slash: string;
+	colon: string;
+	letters?: XlsFormatLetters | undefined;
+}
+const FILE: Signs = { point: '.', comma: ',', slash: '/', colon: ':', letters: ENGLISH.formatLetters };
+const signsOf = (locale: XlsLocale): Signs => ({
+	point: locale.decimalSeparator,
+	comma: locale.thousandsSeparator,
+	slash: locale.dateSeparator.trim(),
+	colon: locale.timeSeparator,
+	letters: locale.formatLetters,
+});
+
+/** Next word of a format, with its letters replaced by those of files. */
+function wordAt(rest: string, { letters }: Signs): { word: string; length: number; unit?: string; month?: boolean } | undefined {
+	const half = /^(am\/pm|a\/p)/i.exec(rest)?.[0];
+	if (half) return { word: half, length: half.length };
+	const start = rest[0]!.toLowerCase();
+	if (!letters) return /\p{L}/u.test(start) && start !== 'e' ? unsupported() : undefined;
+	const { general } = letters;
+	if (general && rest.slice(0, general.length).toLowerCase() === general.toLowerCase()) return { word: 'general', length: general.length };
+	const names = ['year', 'month', 'day', 'hour', 'minute', 'second'] as const;
+	const found = names.filter((name) => letters[name].toLowerCase() === start);
+	if (!found.length) return undefined;
+	let length = 1;
+	while (rest[length]?.toLowerCase() === start) length++;
+	const unit = found[0] === 'minute' ? 'm' : found[0]![0]!;
+	// Months and minutes share a letter in most languages; elsewhere the letter tells them apart.
+	const month = found.length === 1 && (found[0] === 'month' || found[0] === 'minute') ? { month: found[0] === 'month' } : {};
+	return { word: unit.repeat(length), length, unit, ...month };
+}
+
+/** Whether a separator is a space that does not break. */
+const blank = (char: string): boolean => char === '\u00a0' || char === '\u202f';
+
+/**
+ * `canonical` formats are written as in a file, whatever the regional settings are; `regional`
+ * tells that the caller named these settings.
+ */
+function parse(format: string, locale: XlsLocale, canonical = false, regional = true): Section[] {
+	let formats = cache.get(locale);
+	if (!formats) cache.set(locale, (formats = new Map()));
+	const signs = canonical ? FILE : signsOf(locale);
+	const key = `${canonical ? '=' : ':'}${regional ? 'r' : ''}|${format}`;
+	const known = formats.get(key);
 	if (known) return known;
 	const sections: Section[] = [];
 	let tokens: Token[] = [];
 	let condition: Section['condition'];
+	let language: Section['language'];
+	let coded = false;
+	let system: 'date' | 'time' | undefined;
+	const foreign = signs.letters?.general !== 'General';
 	const text = (value: string): void => {
 		const last = tokens.at(-1);
 		if (last?.type === 'text' && !last.colon) last.text += value;
 		else tokens.push({ type: 'text', text: value });
 	};
 	const close = (): void => {
+		if (system) {
+			// The rest of the format has no effect.
+			const picture = system === 'date' ? locale.longDate : locale.longTime;
+			sections.push({ ...parse(picture.replace(/tt/g, 'AM/PM').replace(/'([^']*)'/g, '"$1"'), locale, true)[0]!, ...(condition ? { condition } : {}) });
+			tokens = [];
+			condition = undefined;
+			language = undefined;
+			coded = false;
+			system = undefined;
+			return;
+		}
 		const has = (type: Token['type']): boolean => tokens.some((token) => token.type === type);
 		const kind = has('date') ? 'date' : has('at') ? 'text' : has('general') ? 'general' : 'number';
 		if (kind === 'date' && (has('percent') || has('exponent') || has('at'))) unsupported();
@@ -53,9 +116,11 @@ function parse(format: string): Section[] {
 		if (kind === 'number' && has('digit') && tokens.some((token) => token.type === 'text' && token.colon)) throw E.VALUE;
 		if (tokens.filter((token) => token.type === 'date' && token.elapsed).length > 1) throw E.VALUE;
 		if (kind === 'general' && has('digit')) throw E.VALUE;
-		sections.push({ tokens, kind, ...(condition ? { condition } : {}) });
+		sections.push({ tokens, kind, ...(condition ? { condition } : {}), ...(language ? { language } : {}) });
 		tokens = [];
 		condition = undefined;
+		language = undefined;
+		coded = false;
 	};
 	let i = 0;
 	while (i < format.length) {
@@ -96,22 +161,33 @@ function parse(format: string): Section[] {
 			const end = format.indexOf(']', i);
 			if (end < 0) throw E.VALUE;
 			const inner = format.slice(i + 1, end);
-			const test = /^(<=|>=|<>|<|>|=)\s*(-?[\d.]+(?:e[+-]?\d+)?)$/i.exec(inner);
-			const symbol = /^\$([^-]*)(?:-([0-9a-f]+))?$/i.exec(inner);
-			if (test) condition = { op: test[1]!, value: Number(test[2]) };
-			else if (/^(h+|m+|s+)$/i.test(inner)) tokens.push({ type: 'date', unit: inner.toLowerCase(), elapsed: true });
+			const test = /^(<=|>=|<>|<|>|=)\s*(-?[\d.,]+(?:e[+-]?\d+)?)$/i.exec(inner);
+			const symbol = /^\$([^-]*)(?:-(.+))?$/.exec(inner);
+			const elapsed = inner ? wordAt(inner, signs) : undefined;
+			if (test) {
+				const value = Number(test[2]!.replace(signs.point, '.'));
+				if (Number.isNaN(value)) return unsupported();
+				condition = { op: test[1]!, value };
+			} else if (elapsed && elapsed.length === inner.length && /^(h+|m+|s+)$/i.test(elapsed.word) && elapsed.month !== true)
+				tokens.push({ type: 'date', unit: elapsed.word, elapsed: true });
 			else if (symbol) {
-				if (symbol[2] && !['409', '0409', '1009', '809', '0809', '2'].includes(symbol[2])) unsupported();
+				if (symbol[2]) {
+					if (coded) throw E.VALUE;
+					coded = true;
+					const names = languageOf(symbol[2]);
+					if (!names) return unsupported();
+					if (names === 'date' || names === 'time') {
+						// Only the regional settings say what these look like.
+						if (!regional) return unsupported();
+						system = names;
+					} else if (names !== 'own') language = names;
+				}
 				if (symbol[1]) text(symbol[1]);
-			} else if (!/^(black|blue|cyan|green|magenta|red|white|yellow|color ?\d{1,2})$/i.test(inner)) throw E.VALUE;
+			} else if (!/^(black|blue|cyan|green|magenta|red|white|yellow|color ?\d{1,2})$/i.test(inner)) {
+				if (foreign) return unsupported();
+				throw E.VALUE;
+			}
 			i = end + 1;
-			continue;
-		}
-		const word = /^(general|am\/pm|a\/p|y+|m+|d+|h+|s+)/i.exec(rest)?.[0];
-		if (word) {
-			if (/^g/i.test(word)) tokens.push({ type: 'general' });
-			else tokens.push({ type: 'date', unit: /p/i.test(word) ? word : word.toLowerCase(), elapsed: false });
-			i += word.length;
 			continue;
 		}
 		const exponent = /^e([+-])/i.exec(rest);
@@ -120,20 +196,35 @@ function parse(format: string): Section[] {
 			i += 2;
 			continue;
 		}
+		const found = wordAt(rest, signs);
+		if (found) {
+			const { word, length, month } = found;
+			if (word === 'general') tokens.push({ type: 'general' });
+			else tokens.push({ type: 'date', unit: word, elapsed: false, ...(month === undefined ? {} : { month }) });
+			i += length;
+			continue;
+		}
+		const era = !foreign && !coded ? /^(e+|a{3,4}|b+)/i.exec(rest)?.[0] : undefined;
+		if (era) {
+			const unit = /^e/i.test(era) ? 'yyyy' : /^a/i.test(era) ? 'd'.repeat(era.length) : era.toLowerCase();
+			tokens.push({ type: 'date', unit, elapsed: false });
+			i += era.length;
+			continue;
+		}
 		if (char === '0' || char === '#' || char === '?') tokens.push({ type: 'digit', char });
-		else if (char === '.') tokens.push({ type: 'point' });
-		else if (char === ',') tokens.push({ type: 'comma' });
+		else if (char === signs.point) tokens.push({ type: 'point' });
+		else if (char === signs.comma || (blank(signs.comma) && blank(char))) tokens.push({ type: 'comma' });
 		else if (char === '%') tokens.push({ type: 'percent' });
 		else if (char === '/') tokens.push({ type: 'slash' });
 		else if (char === '@') tokens.push({ type: 'at' });
-		else if (/[a-z[\]]/i.test(char)) return unsupported();
+		else if (/[\p{L}[\]]/u.test(char)) return unsupported();
 		else if (char === ':') tokens.push({ type: 'text', text: ':', colon: true });
 		else text(char);
 		i++;
 	}
 	close();
-	if (cache.size > 500) cache.clear();
-	cache.set(format, sections);
+	if (formats.size > 500) formats.clear();
+	formats.set(key, sections);
 	return sections;
 }
 
@@ -158,16 +249,31 @@ function decimals(value: number, places: number): { whole: string; part: string 
 	return { whole: whole.replace(/^0+/, ''), part: part.slice(0, places) };
 }
 
+/** Separator between groups of digits and the sizes of the groups from the right. */
+interface Groups {
+	separator: string;
+	sizes: readonly number[];
+}
+function breaks({ sizes }: Groups, count: number): boolean {
+	let at = 0;
+	for (let i = 0; at < count; i++) {
+		const size = sizes[Math.min(i, sizes.length - 1)]!;
+		if (!size) return false;
+		at += size;
+	}
+	return count > 0 && at === count;
+}
+
 type DigitToken = Token & { type: 'digit' };
 /** Digits set into placeholders from the right; the first one takes what is left over. */
-function place(tokens: readonly Token[], digits: string, thousands: boolean): string {
+function place(tokens: readonly Token[], digits: string, groups?: Groups): string {
 	const slots = tokens.filter((token) => token.type === 'digit').length;
 	let left = digits;
 	let index = slots;
 	let count = 0;
 	const out: string[] = [];
 	const put = (char: string): void => {
-		if (thousands && count > 0 && count % 3 === 0) out.push(char === ' ' ? ' ' : ',');
+		if (groups && breaks(groups, count)) out.push(char === ' ' ? ' ' : groups.separator);
 		out.push(char);
 		count++;
 	};
@@ -233,14 +339,14 @@ function fraction(tokens: readonly Token[], value: number): string {
 	if (!mixed && fixed && top > 99999) throw E.VALUE;
 	if (!mixed && value > 99999) return unsupported();
 	const zero = mixed && top === 0 && !above.some((token) => (token as DigitToken).char === '0');
-	const headText = place(head, mixed && (shown || top === 0) ? String(shown) : '', false);
+	const headText = place(head, mixed && (shown || top === 0) ? String(shown) : '');
 	const tail = tokens
 		.slice(slash + 1)
 		.map((token) => (token.type === 'text' ? token.text : token.type === 'digit' && fixed ? token.char : ''))
 		.join('')
 		.slice(fixed?.length ?? 0);
 	const denominator = fixed ?? left(below as DigitToken[], String(bottom));
-	const middle = `${place(above, String(top), false)}/${denominator}`;
+	const middle = `${place(above, String(top))}/${denominator}`;
 	if (zero) return `${headText}${' '.repeat(middle.length)}${tail}`;
 	return `${headText}${middle}${tail}`;
 }
@@ -269,7 +375,7 @@ function approximate(value: number, limit: number): [number, number] {
 	return [c, d];
 }
 
-function scientific(tokens: readonly Token[], value: number): string {
+function scientific(tokens: readonly Token[], value: number, decimal: string): string {
 	const at = tokens.findIndex((token) => token.type === 'exponent');
 	const { plus } = tokens[at] as Token & { type: 'exponent' };
 	const before = tokens.slice(0, at);
@@ -288,15 +394,15 @@ function scientific(tokens: readonly Token[], value: number): string {
 		digits = lead === 1 ? { whole: '1', part: digits.part } : scaled();
 	}
 	if (value === 0 && lead > 1) digits.whole = '0'.repeat(lead);
-	const mantissa = compose(before, digits);
+	const mantissa = compose(before, digits, decimal);
 	const tail = tokens.slice(at + 1);
-	return `${mantissa}E${power < 0 ? '-' : plus ? '+' : ''}${place(tail, String(Math.abs(power)), false)}`;
+	return `${mantissa}E${power < 0 ? '-' : plus ? '+' : ''}${place(tail, String(Math.abs(power)))}`;
 }
 
 /** Integer and decimal digits set into a section's placeholders. */
-function compose(tokens: readonly Token[], { whole, part }: { whole: string; part: string }, thousands = false): string {
+function compose(tokens: readonly Token[], { whole, part }: { whole: string; part: string }, decimal: string, groups?: Groups): string {
 	const point = tokens.findIndex((token) => token.type === 'point');
-	const head = place(point < 0 ? tokens : tokens.slice(0, point), whole, thousands);
+	const head = place(point < 0 ? tokens : tokens.slice(0, point), whole, groups);
 	if (point < 0) return head;
 	let out = '';
 	let at = 0;
@@ -309,10 +415,10 @@ function compose(tokens: readonly Token[], { whole, part }: { whole: string; par
 		else if (token.char === '?') out += ' ';
 		at++;
 	}
-	return `${head}.${out}`;
+	return `${head}${decimal}${out}`;
 }
 
-function number(section: Section, value: number): string {
+function number(section: Section, value: number, locale: XlsLocale): string {
 	let tokens = section.tokens.map((token): Token => (token.type === 'percent' ? { type: 'text', text: '%' } : token));
 	const percent = section.tokens.filter((token) => token.type === 'percent').length;
 	if (tokens.some((token) => token.type === 'slash')) {
@@ -320,10 +426,12 @@ function number(section: Section, value: number): string {
 		if (digits) return fraction(tokens, value * 100 ** percent);
 		tokens = tokens.map((token) => (token.type === 'slash' ? { type: 'text', text: '/' } : token));
 	}
-	if (tokens.some((token) => token.type === 'exponent')) return scientific(tokens, value * 100 ** percent);
+	if (tokens.some((token) => token.type === 'exponent')) return scientific(tokens, value * 100 ** percent, locale.decimalSeparator);
 	const digitAt = tokens.flatMap((token, i) => (token.type === 'digit' ? [i] : []));
+	// Whether Excel takes a plain space for the one of the regional settings was not found out.
+	if (blank(locale.thousandsSeparator) && tokens.some((token, i) => token.type === 'text' && /^ +$/.test(token.text) && i > digitAt[0]! && i < digitAt.at(-1)!)) return unsupported();
 	if (!digitAt.length && !tokens.some((token) => token.type === 'point'))
-		return tokens.map((token) => (token.type === 'text' ? token.text : token.type === 'comma' ? ',' : '')).join('');
+		return tokens.map((token) => (token.type === 'text' ? token.text : token.type === 'comma' ? locale.thousandsSeparator : '')).join('');
 	const point = tokens.findIndex((token) => token.type === 'point');
 	const lastWhole = digitAt.filter((i) => point < 0 || i < point).at(-1) ?? -1;
 	const firstDigit = digitAt[0] ?? 0;
@@ -339,13 +447,14 @@ function number(section: Section, value: number): string {
 	const places = point < 0 ? 0 : digitAt.filter((i) => i > point).length;
 	if (places > 127) throw E.VALUE;
 	const shifted = Number(`${value.toExponential(14).split('e')[0]}e${Number(value.toExponential(14).split('e')[1]) + 2 * percent - 3 * scale}`);
-	return compose(tokens, decimals(shifted, places), thousands);
+	return compose(tokens, decimals(shifted, places), locale.decimalSeparator, thousands ? { separator: locale.thousandsSeparator, sizes: locale.digitGroups } : undefined);
 }
 
-function date(section: Section, value: number, date1904: boolean): string {
+function date(section: Section, value: number, date1904: boolean, locale: XlsLocale): string {
+	const names = section.language ?? locale;
 	const { tokens } = section;
 	const spans = tokens.every((token) => token.type === 'text' || (token.type === 'date' && token.elapsed));
-	if (value < 0 && (spans || date1904)) return `-${date(section, -value, date1904)}`;
+	if (value < 0 && (spans || date1904)) return `-${date(section, -value, date1904, locale)}`;
 	if (value < 0 || (!spans && value >= lastSerial(date1904) + 1)) throw E.VALUE;
 	// Digits after a point that follows seconds are parts of a second.
 	let places = 0;
@@ -379,11 +488,11 @@ function date(section: Section, value: number, date1904: boolean): string {
 	const pad = (n: number, width: number): string => String(n).padStart(width, '0');
 	return parts
 		.map((part, i) => {
-			if (part.type === 'text') return part.text;
-			if (part.type === 'slash') return '/';
-			if (part.type === 'comma') return ',';
-			if (part.type === 'point') return '.';
-			if (part.type === 'sub') return `.${sub.slice(0, part.digits)}`;
+			if (part.type === 'text') return part.colon ? locale.timeSeparator : part.text;
+			if (part.type === 'slash') return locale.dateSeparator;
+			if (part.type === 'comma') return locale.thousandsSeparator;
+			if (part.type === 'point') return locale.decimalSeparator;
+			if (part.type === 'sub') return `${locale.decimalSeparator}${sub.slice(0, part.digits)}`;
 			if (part.type !== 'date') return '';
 			const { unit: name } = part;
 			const width = name.length;
@@ -391,17 +500,20 @@ function date(section: Section, value: number, date1904: boolean): string {
 				return pad(name[0] === 'h' ? Math.floor(elapsed / 3600) : name[0] === 'm' ? Math.floor(elapsed / 60) : elapsed, width);
 			if (/p/i.test(name)) {
 				const late = seconds >= 43200;
-				if (width === 3) return late ? name[2]! : name[0]!;
-				return late ? 'PM' : 'AM';
+				// The short form is one of the letters written, unless the language has words of its own.
+				if (width === 3 && !section.language) return late ? name[2]! : name[0]!;
+				return late ? names.pm : names.am;
 			}
 			const hour = Math.floor(seconds / 3600);
 			switch (name[0]) {
+				case 'b':
+					return width > 2 ? pad(year + 543, 4) : pad((year + 543) % 100, 2);
 				case 'y':
 					return width > 2 ? pad(year, 4) : pad(year % 100, 2);
 				case 'd': {
 					if (width < 3) return pad(dayOfMonth, width);
-					const weekday = DAYS[(day + (date1904 ? 5 : 6)) % 7]!;
-					return width === 3 ? weekday.slice(0, 3) : weekday;
+					const weekday = (day + (date1904 ? 5 : 6)) % 7;
+					return (width === 3 ? names.shortDays : names.days)[weekday]!;
 				}
 				case 'h':
 					return pad(half ? hour % 12 || 12 : hour, Math.min(width, 2));
@@ -410,9 +522,9 @@ function date(section: Section, value: number, date1904: boolean): string {
 				default: {
 					const at = units.indexOf(i);
 					const near = (step: number): string => (parts[units[at + step] ?? -1] as { unit?: string } | undefined)?.unit?.[0] ?? '';
-					if (width < 3 && (near(-1) === 'h' || near(-1) === 's' || near(1) === 's')) return pad(Math.floor(seconds / 60) % 60, width);
-					const text = MONTHS[month - 1]!;
-					return width < 3 ? pad(month, width) : width === 3 ? text.slice(0, 3) : width === 5 ? text[0]! : text;
+					if (part.month === false || (part.month === undefined && width < 3 && (near(-1) === 'h' || near(-1) === 's' || near(1) === 's'))) return pad(Math.floor(seconds / 60) % 60, Math.min(width, 2));
+					const text = names.months[month - 1]!;
+					return width < 3 ? pad(month, width) : width === 3 ? names.shortMonths[month - 1]! : width === 5 ? text[0]! : text;
 				}
 			}
 		})
@@ -420,9 +532,12 @@ function date(section: Section, value: number, date1904: boolean): string {
 }
 
 /** `General` in the eleven characters that a cell and `TEXT` allow it. */
-function shortGeneral(value: number): string {
+function shortGeneral(value: number, decimal = '.'): string {
+	return plainGeneral(value).replace('.', decimal);
+}
+function plainGeneral(value: number): string {
 	if (value === 0) return '0';
-	if (value < 0) return `-${shortGeneral(-value)}`;
+	if (value < 0) return `-${plainGeneral(-value)}`;
 	const exponent = Number(value.toExponential(14).split('e')[1]);
 	if (exponent < 11) {
 		const places = Math.max(0, exponent < 0 ? 9 : 9 - exponent);
@@ -438,24 +553,28 @@ function shortGeneral(value: number): string {
 	return `${mantissa.includes('.') ? mantissa.replace(/\.?0+$/, '') : mantissa}E${Number(power) < 0 ? '-' : '+'}${String(size).padStart(2, '0')}`;
 }
 
-function general(section: Section, value: number): string {
+function general(section: Section, value: number, decimal: string): string {
 	return section.tokens
 		.map((token) =>
-			token.type === 'general' ? shortGeneral(value) : token.type === 'text' ? token.text : token.type === 'percent' ? '%' : '',
+			token.type === 'general' ? shortGeneral(value, decimal) : token.type === 'text' ? token.text : token.type === 'percent' ? '%' : '',
 		)
 		.join('');
 }
 
-/** A value in a number format. */
-export function formatValue(value: number | string, format: string, date1904: boolean): string {
-	const sections = parse(format);
+type FormatRules = Pick<TextRules, 'date1904' | 'locale' | 'regional'>;
+
+/** A value in a number format; with only the date system, by the settings of the United States. */
+export function formatValue(value: number | string, format: string, settings: FormatRules | boolean, canonical = false): string {
+	const { date1904, locale, regional } = typeof settings === 'boolean' ? { date1904: settings, locale: ENGLISH, regional: false } : settings;
+	const decimal = locale.decimalSeparator;
+	const sections = parse(format, locale, canonical, regional === true);
 	if (typeof value === 'string') {
 		const section = sections.length > 3 ? sections[3]! : sections.find((item) => item.kind === 'text');
 		if (!section) return value;
 		return section.tokens.map((token) => (token.type === 'at' ? value : token.type === 'text' ? token.text : '')).join('');
 	}
 	const numeric = sections.length > 3 ? sections.slice(0, 3) : sections.filter((item) => item.kind !== 'text' || sections.length === 1);
-	if (!numeric.length) return `${value < 0 ? '-' : ''}${shortGeneral(Math.abs(value))}`;
+	if (!numeric.length) return `${value < 0 ? '-' : ''}${shortGeneral(Math.abs(value), decimal)}`;
 	let section: Section;
 	let signed = false;
 	if (numeric.some((item) => item.condition)) {
@@ -468,7 +587,7 @@ export function formatValue(value: number | string, format: string, date1904: bo
 		const at = tested.indexOf(true);
 		if (at < 0) {
 			if (numeric.length > 1) return unsupported();
-			return shortGeneral(value);
+			return shortGeneral(value, decimal);
 		}
 		section = numeric[at]!;
 		signed = value < 0 && (at === 0 || !!numeric[0]!.condition);
@@ -478,25 +597,25 @@ export function formatValue(value: number | string, format: string, date1904: bo
 		section = numeric[at]!;
 		signed = value < 0 && at === 0;
 	}
-	if (section.kind === 'date') return date(section, value, date1904);
+	if (section.kind === 'date') return date(section, value, date1904, locale);
 	const size = Math.abs(value);
 	if (section.kind === 'text')
-		return section.tokens.map((token) => (token.type === 'at' ? shortGeneral(value) : token.type === 'text' ? token.text : '')).join('');
-	const text = section.kind === 'general' ? general(section, size) : number(section, size);
+		return section.tokens.map((token) => (token.type === 'at' ? shortGeneral(value, decimal) : token.type === 'text' ? token.text : '')).join('');
+	const text = section.kind === 'general' ? general(section, size, decimal) : number(section, size, locale);
 	if (!signed) return text;
 	if (section.kind === 'number' && section.tokens.some((token) => token.type === 'slash')) {
 		const slash = section.tokens.findIndex((token) => token.type === 'slash');
 		const mixed = section.tokens.slice(0, slash).some((token, i, list) => token.type === 'digit' && list.slice(i).some((next) => next.type === 'text'));
 		return mixed || !/^\D*0+\//.test(text) ? `-${text}` : text;
 	}
-	return section.kind === 'number' && !/[1-9]/.test(numberOnly(section, size)) ? text : `-${text}`;
+	return section.kind === 'number' && !/[1-9]/.test(numberOnly(section, size, locale)) ? text : `-${text}`;
 }
 /**
  * A value rounded to what its number format shows, for workbooks that calculate with
  * "precision as displayed". Excel picks the section by the sign and ignores conditions.
  */
 export function displayedValue(value: number, format: string): number {
-	const sections = parse(format).filter((item, i) => i < 3 && item.kind !== 'text');
+	const sections = parse(format, ENGLISH, true, false).filter((item, i) => i < 3 && item.kind !== 'text');
 	const section = sections[value < 0 && sections.length > 1 ? 1 : 0];
 	if (!section || section.kind !== 'number' || value === 0) return value;
 	const { tokens } = section;
@@ -526,7 +645,7 @@ function significant(value: number, digits: number): number {
 }
 
 /** Digits a section shows, without its literal text. */
-function numberOnly(section: Section, value: number): string {
+function numberOnly(section: Section, value: number, locale: XlsLocale): string {
 	if (!section.tokens.some((token) => token.type === 'digit')) return '1';
-	return number({ ...section, tokens: section.tokens.map((token) => (token.type === 'text' ? { type: 'text', text: ' ' } : token)) }, value);
+	return number({ ...section, tokens: section.tokens.map((token) => (token.type === 'text' ? { type: 'text', text: ' ' } : token)) }, value, locale);
 }

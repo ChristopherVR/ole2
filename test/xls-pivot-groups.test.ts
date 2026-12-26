@@ -111,6 +111,25 @@ describe('grouped and calculated pivot fields of Excel', () => {
 });
 
 describe('new pivot groups', () => {
+	it('take captions from the regional settings and keep those of the file', () => {
+		const document = create({
+			fields: { Day: { group: { periods: ['years', 'months'] } } },
+			rows: ['Years (Day)', 'Months (Day)'],
+			locale: 'pl-PL',
+		});
+		const months = (file: XlsDocument): XlsCellValue[] => grid(file, 1, 5).flatMap((line) => (line[1] ? [line[1]] : []));
+		const limits = (file: XlsDocument): string[] => [...new Set(new TextDecoder('windows-1252').decode(readCompoundFileStream(file.serialize(), ['_SX_DB_CUR', '0001'])!).match(/<[\d./]+/g))];
+		expect(months(document)).toEqual(['sty', 'lut', 'kwi', 'sty']);
+		expect(limits(document)).toEqual(['<1.01.2020']);
+		const next = reopen(document);
+		next.sheets[1]!.refreshPivotTable('P');
+		expect(months(next)).toEqual(['sty', 'lut', 'kwi', 'sty']);
+		expect(limits(next)).toEqual(['<1.01.2020']);
+		next.sheets[1]!.refreshPivotTable('P', { locale: 'en-US' });
+		expect(months(next)).toEqual(['Jan', 'Feb', 'Apr', 'Jan']);
+		expect(limits(next)).toEqual(['<1/1/2020']);
+	});
+
 	it('take dates by period', () => {
 		const document = create({
 			fields: { Day: { group: { periods: ['years', 'months'] } } },

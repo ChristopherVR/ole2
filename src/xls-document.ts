@@ -41,6 +41,8 @@ import {
  type XlsConnectorEnd, type XlsConnectorKind, type XlsNewConnectorInput, type XlsNewFreeformInput, type XlsNewShapeInput, type XlsNewWordArtInput, type XlsPathStep, type XlsShapePath, type XlsShapePathInput,
 } from './xls-shapes.js';
 
+export { XLS_LOCALES, xlsLocale } from './legacy-excel-locale.js';
+export type { XlsFormatLetters, XlsLocale, XlsLocaleInput } from './legacy-excel-locale.js';
 export type { XlsPivotData, XlsPivotQueryInput } from './legacy-excel-pivot-outside.js';
 export type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';

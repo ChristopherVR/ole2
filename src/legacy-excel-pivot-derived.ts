@@ -16,6 +16,7 @@ import {
 	type GroupRange,
 	type RangeKind,
 } from './legacy-excel-pivot-groups.js';
+import type { XlsLocale } from './legacy-excel-locale.js';
 import { itemKey, itemName, type PivotItem } from './legacy-excel-pivot-items.js';
 import type { XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { refuse } from './legacy-excel-stream-model.js';
@@ -71,7 +72,7 @@ function limit(value: number | undefined, dates: boolean): number | undefined {
 	return valid ? value : refuse('invalid-pivot-group');
 }
 
-function ranged(kind: RangeKind, step: number, input: { start?: number; end?: number }): Group {
+function ranged(kind: RangeKind, step: number, input: { start?: number; end?: number }, locale?: XlsLocale): Group {
 	const dates = kind !== 'numbers';
 	const [start, end] = [limit(input.start, dates), limit(input.end, dates)];
 	const range: GroupRange = {
@@ -84,7 +85,7 @@ function ranged(kind: RangeKind, step: number, input: { start?: number; end?: nu
 	};
 	return (base, items) => {
 		const fitted = fitRange(range, items);
-		const captions = rangeItems(fitted, items);
+		const captions = rangeItems(fitted, items, locale);
 		return { base, range: fitted, items: captions, map: items.map((item) => rangeIndex(fitted, captions.length, item)) };
 	};
 }
@@ -138,6 +139,7 @@ export function planDerived(
 	old: PivotCacheData,
 	names: readonly string[],
 	input: XlsPivotTableInput,
+	locale?: XlsLocale,
 ): DerivedPlan {
 	const find = (list: readonly { name: string }[], name: string): number =>
 		list.findIndex((field) => same(field.name, name));
@@ -149,7 +151,7 @@ export function planDerived(
 		const { group, calculated, name } = field;
 		if (group) {
 			const base = old.fields[group.base]!;
-			const again: Group = (at, items) => ({ ...refreshGroup(group, base.items!, items), base: at });
+			const again: Group = (at, items) => ({ ...refreshGroup(group, base.items!, items, locale), base: at });
 			if (index < old.own) inside.set(name.toLowerCase(), again);
 			else added.push({ name, base: base.name, group: again, old: index });
 		} else if (calculated) added.push({ name, calculated, old: index });
@@ -179,7 +181,7 @@ export function planDerived(
 			for (const period of PERIODS.filter((item) => periods.includes(item))) {
 				const title = `${period[0]!.toUpperCase()}${period.slice(1)} (${base})`;
 				if (title.length > 255 || taken(title)) refuse('pivot-field-name-in-use');
-				added.push({ name: title, base, group: ranged(period, every, group) });
+				added.push({ name: title, base, group: ranged(period, every, group, locale) });
 			}
 		} else if ('groups' in group) {
 			let title = group.name;
@@ -189,7 +191,7 @@ export function planDerived(
 		} else {
 			const { every } = group;
 			if (typeof every !== 'number' || !(every > 0) || !Number.isFinite(every)) refuse('invalid-pivot-group');
-			inside.set(base.toLowerCase(), ranged('numbers', every, group));
+			inside.set(base.toLowerCase(), ranged('numbers', every, group, locale));
 		}
 	}
 	for (const [name, formula] of Object.entries(input.calculatedFields ?? {})) {
