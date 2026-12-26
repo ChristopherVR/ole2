@@ -40,6 +40,7 @@ import { isListContinuation, joinList, listLayout } from './legacy-excel-list-re
 import { detailLists } from './legacy-excel-list-codec.js';
 import { readSheetFilter } from './legacy-excel-sheet-filter.js';
 import { isQueryPart, QUERY, readQueries } from './legacy-excel-query-codec.js';
+import { PHONETIC_INFO, phoneticRanges } from './legacy-excel-phonetic.js';
 import { queryNames } from './legacy-excel-query-table.js';
 import { SHAPES } from './legacy-excel-object-read.js';
 import type { XlsRec } from './legacy-excel-stream-model.js';
@@ -163,6 +164,8 @@ export function parseSheet(
 				target.value = globals.sst[index] ?? '';
 				const runs = globals.sstRuns.get(index);
 				if (runs) target.richText = runs;
+				const phonetic = globals.sstPhonetics.get(index);
+				if (phonetic) target.phonetic = phonetic;
 				break;
 			}
 			case 0x0204:
@@ -308,6 +311,11 @@ export function parseSheet(
 				const hash = r.u16();
 				if (hash)
 					sheet.protection = { passwordHash: hash.toString(16).toUpperCase().padStart(4, '0') };
+				break;
+			}
+			case PHONETIC_INFO: {
+				const shown = phoneticRanges(data);
+				if (shown.length) sheet.phoneticRanges = shown;
 				break;
 			}
 			case 0x01ad:

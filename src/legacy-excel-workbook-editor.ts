@@ -9,6 +9,7 @@
  *
  * @module legacy-excel-workbook-editor
  */
+import { checkPhoneticRuns, encodePhonetic, keptPhonetic, readPhonetic, type XlsPhoneticInput } from './legacy-excel-phonetic.js';
 import { encodeRkExact } from './legacy-excel-biff8-edit.js';
 import { normalizeXlsErrorValue } from './legacy-excel-bool-error-edit.js';
 import {
@@ -314,11 +315,11 @@ export class XlsWorkbookEditor {
 		}
 		if ('richText' in content) {
 			const { text, runs } = this.#richText(xf, content.richText);
-			return [rec(0x00fd, head().u32(this.sst.add(text, runs)).done())];
+			return [rec(0x00fd, head().u32(this.sst.add(text, runs, this.#phonetic(tab, row, col, text))).done())];
 		}
 		const value = checkValue(content.value);
 		if (value === null) return [rec(0x0201, head().done())];
-		if (typeof value === 'string') return [rec(0x00fd, head().u32(this.sst.add(value)).done())];
+		if (typeof value === 'string') return [rec(0x00fd, head().u32(this.sst.add(value, [], this.#phonetic(tab, row, col, value))).done())];
 		if (typeof value === 'number') {
 			const rk = encodeRkExact(value);
 			if (rk !== undefined) return [rec(0x027e, head().u32(rk).done())];
@@ -326,6 +327,43 @@ export class XlsWorkbookEditor {
 		}
 		if (typeof value === 'boolean') return [rec(0x0205, head().u8(value ? 1 : 0).u8(0).done())];
 		return [rec(0x0205, head().u8(errorCode(value.error)).u8(1).done())];
+	}
+
+	/** Index of the shared string in a cell. */
+	#stringAt(tab: number, row: number, col: number): number | undefined {
+		const record = this.table(tab).find(row, col)?.records[0];
+		return record?.op === 0x00fd && record.data.length >= 10 ? viewOf(record.data).getUint32(6, true) : undefined;
+	}
+
+	/** Guides that still fit when a cell gets another text. */
+	#phonetic(tab: number, row: number, col: number, text: string): Uint8Array | undefined {
+		const index = this.#stringAt(tab, row, col);
+		const old = index === undefined ? undefined : this.sst.extended(index);
+		return old && keptPhonetic(old.data, old.text, text);
+	}
+
+	/** Set the phonetic guides of a cell with text; `null` removes them. */
+	setPhonetic(tab: number, row: number, col: number, input: XlsPhoneticInput | null, text: string): void {
+		const index = this.#stringAt(tab, row, col);
+		if (index === undefined) refuse('phonetic-needs-text');
+		const known = this.sst.extended(index);
+		const old = known && readPhonetic(known.data, known.text.length);
+		let data: Uint8Array | undefined;
+		if (input) {
+			const runs = checkPhoneticRuns(input.runs, text);
+			let font = known && old ? viewOf(known.data).getUint16(4, true) : undefined;
+			if (font === undefined || input.font) {
+				const base = this.styles.baseFont(this.cellFormat(tab, row, col));
+				font = font === undefined
+					? this.styles.font(base, { size: Math.max(1, Math.round(this.styles.fontSize(base) / 2)), ...input.font }).index
+					: this.styles.font(font, input.font!).index;
+			}
+			data = encodePhonetic(runs, text.length, input.type ?? old?.type ?? 'fullwidthKatakana', input.alignment ?? old?.alignment ?? 'left', font);
+		}
+		const record = this.table(tab).find(row, col)!.records[0]!;
+		const next = record.data.slice();
+		viewOf(next).setUint32(6, this.sst.add(text, this.sst.runs(index), data), true);
+		this.#put(tab, row, col, [rec(0x00fd, next)]);
 	}
 
 	/** Formatting runs of a rich string; the first run without a font needs no entry. */

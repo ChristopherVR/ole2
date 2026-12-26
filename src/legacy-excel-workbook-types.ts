@@ -18,6 +18,7 @@ import type { XlsChart } from './legacy-excel-chart-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
 import type { XlsControl } from './legacy-excel-control-read.js';
 import type { XlsList } from './legacy-excel-list-record.js';
+import type { XlsPhonetic } from './legacy-excel-phonetic.js';
 import type { XlsQueryTable } from './legacy-excel-query-codec.js';
 import type { XlsSheetFilter } from './legacy-excel-sheet-filter.js';
 import type { XlsOleObject } from './legacy-excel-ole-read.js';
@@ -42,6 +43,7 @@ export interface XlsError {
 /** A cell value: number (dates are serial numbers), text, boolean, error or empty. */
 export type XlsCellValue = number | string | boolean | XlsError | null;
 
+export type { XlsPhonetic, XlsPhoneticAlignment, XlsPhoneticRun, XlsPhoneticType } from './legacy-excel-phonetic.js';
 export type { XlsQuerySource, XlsQueryTable, XlsTextDelimiters } from './legacy-excel-query-codec.js';
 
 /** An inclusive cell range. */
@@ -70,6 +72,8 @@ export interface XlsCell {
 	sharedFormula?: boolean;
 	/** Formatting runs of a rich string: `font` applies from character `start` on. */
 	richText?: XlsTextRun[];
+	/** Guides over the characters of the text. */
+	phonetic?: XlsPhonetic;
 }
 
 /** A formatting run; characters before the first run use the cell's font. */
@@ -512,6 +516,8 @@ export interface XlsSheet {
 	pivotTables?: XlsPivotTable[];
 	/** Lists of the sheet, when there are any. */
 	lists?: XlsList[];
+	/** Cells that show their phonetic guides. */
+	phoneticRanges?: XlsRange[];
 	/** The filter of the sheet itself; lists have their own. */
 	autoFilter?: XlsSheetFilter;
 	/** Names of the sheet's query tables, when there are any. */

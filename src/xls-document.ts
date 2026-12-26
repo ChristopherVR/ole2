@@ -29,6 +29,7 @@ import { PivotEditor } from './legacy-excel-pivot-edit.js';
 import { upgradeBiff5Workbook } from './legacy-excel-biff5-upgrade.js';
 import { headerAt, ListEditor, type XlsListInput, type XlsNewListInput } from './legacy-excel-list-edit.js';
 import { QueryEditor, type XlsQueryRows, type XlsQueryTableInput } from './legacy-excel-query-edit.js';
+import { showPhonetic, type XlsPhonetic, type XlsPhoneticInput, type XlsPhoneticRun } from './legacy-excel-phonetic.js';
 import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 import { upgradeOldWorkbook } from './legacy-excel-old-upgrade.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
@@ -52,6 +53,7 @@ export type { XlsRichTextRun } from './legacy-excel-workbook-editor.js';
 export type { XlsConditionalRuleInput, XlsDataValidationInput, XlsHyperlinkInput } from './legacy-excel-rules-edit.js';
 export type { XlsCommentBoxInput, XlsCommentInput } from './legacy-excel-comment-edit.js';
 export type { XlsListColumnInput, XlsListInput, XlsNewListInput } from './legacy-excel-list-edit.js';
+export type { XlsPhoneticInput } from './legacy-excel-phonetic.js';
 export type { XlsQueryRows, XlsQueryTableInput } from './legacy-excel-query-edit.js';
 export type { XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 export type { XlsColumnPatch, XlsRowPatch } from './legacy-excel-layout-edit.js';
@@ -152,6 +154,15 @@ export class XlsCellNode {
  }
  /** Stores a string with explicit formatting runs. */
  setRichText(runs: readonly XlsRichTextRun[]): void { this.document.setCellRichText(this.sheetIndex, this.row, this.col, runs); }
+ /** Phonetic guides over the characters of the text, with `visible` for whether the cell shows them. */
+ get phonetic(): XlsReadonly<XlsPhonetic & { visible: boolean }> | undefined {
+  const { phonetic } = this.snapshot;
+  if (!phonetic) return undefined;
+  const shown = this.document.workbook.sheets[this.sheetIndex]!.phoneticRanges?.some(area => this.row >= area.firstRow && this.row <= area.lastRow && this.col >= area.firstCol && this.col <= area.lastCol) ?? false;
+  return { ...phonetic, visible: shown };
+ }
+ /** Sets phonetic guides, shows or hides them, or removes them with `null`. */
+ setPhonetic(input: (Partial<XlsPhoneticInput> & { visible?: boolean }) | null): void { this.document.setCellPhonetic(this.sheetIndex, this.row, this.col, input); }
  /** Deletes the cell record, formatting included. The handle then refers to a missing cell. */
  remove(): void { this.document.removeCell(this.sheetIndex, this.row, this.col); }
 }
@@ -362,7 +373,8 @@ export class XlsDocument extends Ole2DocumentBase {
  /** @internal All changes are validated and parsed before committing bytes. */
  setCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
   const sheet = this.#model.sheets[sheetIndex];
-  if (sheet && typeof value === 'string' && headerAt(sheet, row, col)) return this.setCells(sheetIndex, [{ row, col, value }]);
+  const guided = typeof value === 'string' && sheet?.cells.find(cell => cell.row === row && cell.col === col)?.phonetic;
+  if (sheet && typeof value === 'string' && (guided || headerAt(sheet, row, col))) return this.setCells(sheetIndex, [{ row, col, value }]);
   this.#checkWritable();
   this.#settingCellValue = true;
   try { this.#applyCellValue(sheetIndex, row, col, value); }
@@ -602,6 +614,20 @@ export class XlsDocument extends Ole2DocumentBase {
    const parts = structuredClone(runs) as XlsRichTextRun[];
    this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col }, true, editor => editor.setCell(sheetIndex, row, col, { richText: parts }),
     next => next.sheets[sheetIndex]!.cells.some(c => c.row === row && c.col === col && c.value === parts.map(part => part.text).join('')));
+  });
+ }
+ /** @internal */
+ setCellPhonetic(sheetIndex: number, row: number, col: number, input: (Partial<XlsPhoneticInput> & { visible?: boolean }) | null): void {
+  this.#exclusive(() => {
+   const { visible, ...guides } = structuredClone(input) ?? {};
+   const { value, phonetic, xf } = this.cellModel(sheetIndex, row, col);
+   if (typeof value !== 'string') throw new UnsupportedOle2EditError('phonetic-needs-text');
+   const runs = guides.runs ?? phonetic?.runs;
+   if (input && !runs) throw new UnsupportedOle2EditError('invalid-phonetic');
+   this.#edit({ cells: (s, r, c) => s === sheetIndex && r === row && c === col, parts: { sheet: sheetIndex, keys: ['phoneticRanges'] } }, false, editor => {
+    editor.setPhonetic(sheetIndex, row, col, input && { ...guides, runs: structuredClone(runs) as XlsPhoneticRun[] }, value);
+    if (visible !== undefined || !input) showPhonetic(editor, sheetIndex, row, col, visible === true, editor.styles.baseFont(editor.cellFormat(sheetIndex, row, col)));
+   }, next => holds(next, sheetIndex, row, col, value, xf));
   });
  }
  /** @internal */
