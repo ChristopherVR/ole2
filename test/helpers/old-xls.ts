@@ -98,7 +98,7 @@ export function styles(version: Version): number[] {
 			[...rec(0x31, u16(height, flags), text8(name)), ...rec(0x45, u16(color))];
 		const xf = (index: number, format: number, look: number) => rec(0x43, [index, 0, format | 0x40, look]);
 		return [
-			...font(200, 0, 'Arial', 0x7fff), ...font(200, 1, 'Arial', 10), ...font(200, 0, 'Arial', 0x7fff), ...font(200, 0, 'Arial', 0x7fff),
+			...font(200, 0, 'Arial', 0x7fff), ...font(200, 1, 'Arial', 2), ...font(200, 0, 'Arial', 0x7fff), ...font(200, 0, 'Arial', 0x7fff),
 			...rec(0x1f, u16(formats.length)), ...formats.flatMap((format) => rec(0x1e, text8(format))),
 			...xf(0, 0, 0), ...xf(1, 2, 0), ...xf(0, 6, 0), ...xf(0, 0, 0x80 | 0x78 | 2), ...xf(0, 5, 0),
 		];

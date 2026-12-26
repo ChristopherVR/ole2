@@ -10,7 +10,7 @@ import { ByteReader } from './legacy-excel-workbook-records.js';
 import { DEFAULT_XLS_PALETTE, XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
 
 /** Built-in formats by position, for files without `FORMAT` records. */
-const FORMAT_ORDER: Readonly<Record<OldVersion, readonly number[]>> = {
+export const FORMAT_ORDER: Readonly<Record<OldVersion, readonly number[]>> = {
 	2: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 20, 21, 22],
 	3: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
 	4: [
@@ -218,10 +218,11 @@ export class OldStyles {
 			const r = new ByteReader(data);
 			const [height, flags] = [r.u16(), r.u16()];
 			const next = records[i + 1];
-			// Excel 2 has the colour in a record of its own.
-			const own = op !== 0x0031 ? r.u16() : next?.op === 0x0045 ? new ByteReader(next.data).u16() : 0x7fff;
+			// Excel 2 has the colour in a record of its own, and counts without the eight of the system.
+			const old = op === 0x0031;
+			const own = !old ? r.u16() : next?.op === 0x0045 ? new ByteReader(next.data).u16() : 0x7fff;
 			const count = r.u8();
-			list.push(this.#font(height, flags, own === 0x7fff ? own : color(own), data.subarray(r.pos, r.pos + count)));
+			list.push(this.#font(height, flags, own === 0x7fff ? own : color(old ? own + 8 : own), data.subarray(r.pos, r.pos + count)));
 		});
 		if (!list.length) list.push(this.#font(200, 0, 0x7fff, bytesOf('Arial')));
 		return list.map((font) => {

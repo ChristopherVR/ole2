@@ -38,6 +38,7 @@ import { showPhonetic, type XlsPhonetic, type XlsPhoneticInput, type XlsPhonetic
 import { setSheetFilter, type XlsSheetFilterInput } from './legacy-excel-sheet-filter.js';
 import { upgradeOldWorkbook } from './legacy-excel-old-upgrade.js';
 import { writeBiff5Workbook, type XlsBiff5Options, type XlsBiff5Result } from './legacy-excel-biff5-write.js';
+import { joinLosses, writeOldWorkbook, type XlsOldBiffOptions } from './legacy-excel-old-write.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { externalRange } from './legacy-excel-reference-tables.js';
 import type { XlsPivotData } from './legacy-excel-pivot-outside.js';
@@ -58,6 +59,7 @@ export type { XlsPivotData, XlsPivotQueryInput } from './legacy-excel-pivot-outs
 export type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
 export type { XlsBiff5Options, XlsBiff5Result } from './legacy-excel-biff5-write.js';
+export type { XlsOldBiffOptions } from './legacy-excel-old-write.js';
 export type { XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
 export type { XlsIterationInput } from './legacy-excel-calc-settings.js';
 export type { XlsNewPivotTableInput, XlsPivotTableInput } from './legacy-excel-pivots.js';
@@ -580,6 +582,23 @@ export class XlsDocument extends Ole2DocumentBase {
   if (this.#model.biffVersion !== 8) return { bytes: this.getBytes(), lost: [] };
   try {
    return writeBiff5Workbook(this.getBytes(), this.#model, options);
+  } catch (error) {
+   if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
+   throw error;
+  }
+ }
+ /**
+  * The workbook as a file of Excel 2, 3 or 4, with a list of what that format does not have. This
+  * document does not change. Files of Excel 2 and 3 have one worksheet: that of `sheet`, or the
+  * active one. Excel 4 gets a workbook of all worksheets, or one worksheet when `sheet` is given.
+  */
+ toBiff(version: 2 | 3 | 4, options: XlsOldBiffOptions = {}): XlsBiff5Result {
+  if (![2, 3, 4].includes(version)) throw new RangeError('The version must be 2, 3 or 4');
+  const { sheet, ...rest } = options;
+  try {
+   const newer = this.#model.biffVersion === 8 ? writeBiff5Workbook(this.getBytes(), this.#model, rest) : { bytes: this.getBytes(), lost: [] };
+   const { bytes, lost } = writeOldWorkbook(workbookStream(newer.bytes).bytes, version, sheet);
+   return { bytes, lost: joinLosses(newer.lost, lost) };
   } catch (error) {
    if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
    throw error;
