@@ -26,6 +26,16 @@ describe('pictures for Office', () => {
 		expect(worst, name).toBeLessThanOrEqual(name.includes('cmyk') ? 2 : 0);
 	});
 
+	it('keeps an animated GIF inside the PNG, as Office does', () => {
+		const gif = fileOf('gif-animated'), png = Buffer.from(convertPictureForOffice(gif)!.bytes);
+		const at = png.indexOf('msOG');
+		expect(png.readUInt32BE(at - 4)).toBe(11 + gif.length);
+		expect(png.subarray(at + 4, at + 15).toString('latin1')).toBe('MSOFFICE9.0');
+		expect(new Uint8Array(png.subarray(at + 15, at + 15 + gif.length))).toEqual(gif);
+		expect([...png.subarray(png.indexOf('gIFg') + 4).subarray(0, 4)]).toEqual([0, 0, 0, 20]);
+		expect(Buffer.from(convertPictureForOffice(fileOf('gif'))!.bytes).indexOf('msOG')).toBe(-1);
+	});
+
 	it('returns supported formats unchanged', () => {
 		const files = { bmp: bmpImage(3, 2), wmf: wmfImage(), png: convertPictureForOffice(fileOf('gif'))!.bytes, jpg: Uint8Array.of(0xff, 0xd8, 0xff, 0xe0) };
 		for (const [format, bytes] of Object.entries(files)) {

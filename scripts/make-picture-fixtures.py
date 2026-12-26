@@ -108,7 +108,8 @@ for name, data in files.items():
         if name == 'tiff-grey16-big-endian':
             pixels = drawing('L').convert('RGBA')
         elif name == 'gif-offset':
-            pixels = Image.new('RGBA', (30, 24))
+            # Office fills the rest with the background colour, which is the first one here.
+            pixels = Image.new('RGBA', (30, 24), (*small.getpalette()[:3], 255))
             pixels.paste(small.convert('RGBA'), (5, 7))
         else:
             pixels = image.convert('RGBA')
