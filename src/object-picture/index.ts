@@ -34,10 +34,21 @@ export interface ObjectPictureSource {
 }
 
 const EXTENSIONS: readonly [ObjectIcon, RegExp][] = [
-	['workbook', /\.(xl\w*|csv|ods)$/i],
-	['document', /\.(do[ct]\w*|rtf|txt|pdf|odt|htm\w?|xml|md)$/i],
-	['presentation', /\.(pp[ts]\w*|pot\w*|odp)$/i],
-	['drawing', /\.(vsd\w*|pub|png|jpe?g|gif|bmp|emf|wmf|svg|tiff?)$/i],
+	['workbook', /\.(xl[abmst]\w?|xlsb|xlw|csv|tsv|ods|fods|numbers|slk|dif|wk[1-4s])$/i],
+	['document', /\.(do[ct][xm]?|rtf|odt|ott|fodt|wp[ds]|pages|wri)$/i],
+	['presentation', /\.(pp[tsa][xm]?|pot[xm]?|odp|fodp|key)$/i],
+	['drawing', /\.(vs[dst][xm]?|vdx|pub|odg|svgz?|emf|wmf|dwg|dxf|ai|eps|cdr)$/i],
+	['pdf', /\.(pdf|xps|oxps)$/i],
+	['text', /\.(txt|text|log|md|markdown|ini|cfg|conf|tex|srt)$/i],
+	['image', /\.(png|jpe?g|jfif|gif|bmp|dib|tiff?|webp|hei[cf]|avif|ico|psd|tga|pcx|raw)$/i],
+	['archive', /\.(zip|rar|7z|tar|gz|tgz|bz2|xz|zst|cab|iso|jar)$/i],
+	['audio', /\.(mp3|wav|wma|m4a|aac|flac|og[ga]|opus|midi?|aiff?)$/i],
+	['video', /\.(mp4|m4v|avi|mov|wmv|mkv|webm|mpe?g|flv|3gp)$/i],
+	['web', /\.(html?|xhtml|mht(ml)?|url|webloc)$/i],
+	['mail', /\.(eml|msg|oft|mbox|ics|vcf)$/i],
+	['code', /\.(xml|json|ya?ml|js|mjs|cjs|jsx|tsx?|css|py|java|c|cc|cpp|h|hpp|cs|vb|vbs|bas|go|rs|rb|php|sh|ps1|sql|r|swift|kt|lua|pl)$/i],
+	['database', /\.(mdb|accdb|db|sqlite3?|dbf|odb)$/i],
+	['program', /\.(exe|com|msi|bat|cmd|dll|scr|app|apk)$/i],
 ];
 const kindOfName = (name: string): ObjectIcon => EXTENSIONS.find(([, pattern]) => pattern.test(name))?.[0] ?? 'file';
 const baseName = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;

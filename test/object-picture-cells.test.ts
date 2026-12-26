@@ -197,7 +197,7 @@ describe('shapes in pictures of cells', () => {
 		const text = { text: 'Bend it' };
 		const plain = wordArtLetters(136, text, 200, 80);
 		expect(plain).toHaveLength(6); // without the space
-		for (const { x, y } of plain) expect(x > -1 && x < 201 && y > 40 && y < 81).toBe(true);
+		for (const { x, y } of plain) expect(x > -5 && x < 200 && y > 70 && y < 81).toBe(true);
 		expect(Math.max(...plain.map(({ y }) => y)) - Math.min(...plain.map(({ y }) => y))).toBeLessThan(1);
 		const arch = wordArtLetters(144, text, 200, 200);
 		expect(arch[3]!.y).toBeLessThan(arch[0]!.y - 40);
