@@ -54,6 +54,8 @@ export interface VbaStore {
 	parts(project: VbaProject | undefined): readonly VbaDocumentPart[];
 	/** Store the project without its signatures, which no longer fit, or remove it. `parts` have the names that their modules have now. */
 	write(project: VbaProject | undefined, parts: readonly VbaDocumentPart[]): void;
+	/** Whether a password is right, where the format keeps it in another way than a project does. */
+	unlocks?(password: string): boolean;
 	/** Signatures of the project, where the format has a place for them. */
 	signatures?(): readonly VbaStoredSignature[];
 }

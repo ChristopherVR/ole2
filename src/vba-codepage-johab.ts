@@ -24,7 +24,7 @@ function hangul(code: number): string {
 	const [initial, vowel, final] = [INITIAL((code >> 10) & 31), VOWEL((code >> 5) & 31), FINAL(code & 31)];
 	if (initial < 0 || vowel < 0 || final < 0) return INVALID;
 	if (initial && vowel) return String.fromCharCode(0xac00 + ((initial - 1) * 21 + vowel - 1) * 28 + final);
-	if (!!initial + +!!vowel + +!!final !== 1) return INVALID;
+	if ([initial, vowel, final].filter(Boolean).length !== 1) return INVALID;
 	return String.fromCharCode(initial ? 0x10ff + initial : vowel ? 0x1160 + vowel : 0x11a7 + final);
 }
 

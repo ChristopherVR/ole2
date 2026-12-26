@@ -11,8 +11,11 @@ import { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { VbaDocument } from './vba-document.js';
 import { hasVbaStorage } from './vba-container.js';
 import { readVbaProject } from './vba-project-read.js';
+import { biff5MacroLock, biff5Project } from './legacy-excel-biff5-macros.js';
 import type { OleDocumentProperties } from './ole-document-properties.js';
+import type { VbaProject } from './vba-model.js';
 import { propertySignature } from './vba-signature.js';
+import { VBA3_STORAGE } from './vba3.js';
 
 /** What the workbook model lends to its macro project. */
 export interface XlsVbaHost {
@@ -24,14 +27,22 @@ export interface XlsVbaHost {
 }
 
 export function xlsVba(host: XlsVbaHost): VbaDocument {
-	const exists = (): boolean => host.current() && hasVbaStorage(host.bytes(), XLS_VBA_STORAGE);
+	const exists = (): boolean => hasVbaStorage(host.bytes(), host.current() ? XLS_VBA_STORAGE : VBA3_STORAGE);
+	const read = (): VbaProject | undefined => {
+		if (!exists()) return undefined;
+		return host.current() ? readVbaProject(host.bytes(), { storagePath: [XLS_VBA_STORAGE] }) : biff5Project(host.bytes());
+	};
 	return new VbaDocument({
 		host: 'excel',
 		renames: true,
 		exists,
-		read: () => (exists() ? readVbaProject(host.bytes(), { storagePath: [XLS_VBA_STORAGE] }) : undefined),
+		read,
 		parts: (project) => (host.current() ? workbookParts(new XlsWorkbookEditor(workbookStream(host.bytes()).bytes), project) : []),
 		write: (project, parts) => host.edit((editor) => writeWorkbookProject(editor, project, parts)),
 		signatures: propertySignature(host.properties),
+		get unlocks() {
+			const lock = host.current() ? undefined : biff5MacroLock(workbookStream(host.bytes()).bytes);
+			return lock && ((password: string) => lock.opens(password));
+		},
 	});
 }

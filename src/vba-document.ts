@@ -85,10 +85,14 @@ export class VbaDocument {
 		return guarded(() => this.#store.read()) ?? refuse('vba-project-missing');
 	}
 
+	#verify(project: VbaProject, password: string): boolean {
+		return guarded(() => (this.#store.unlocks ? this.#store.unlocks(password) : verifyVbaPassword(project, password)) === true);
+	}
+
 	#isUnlocked(project: VbaProject): boolean {
 		const { cmg, dpb, gc, passwordProtected } = project.protection;
 		if (passwordProtected === undefined) return !cmg && !dpb && !gc;
-		return !passwordProtected || (this.#password !== undefined && verifyVbaPassword(project, this.#password) === true);
+		return !passwordProtected || (this.#password !== undefined && this.#verify(project, this.#password));
 	}
 
 	/** The project, when its code may be seen: always, or after `unlock`. */
@@ -285,7 +289,7 @@ export class VbaDocument {
 	/** Give the password of the project, which code that is locked for viewing and changes of project
 	 * settings need. Returns whether it is right. */
 	unlock(password: string): boolean {
-		const right = guarded(() => verifyVbaPassword(this.#read(), password)) === true;
+		const right = this.#verify(this.#read(), password);
 		if (right) this.#password = password;
 		return right;
 	}

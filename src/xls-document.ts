@@ -22,6 +22,7 @@ import { addSheet, moveSheet, removeSheet, renameSheet, setSheetState } from './
 import { removeComment, setComment, type XlsCommentInput } from './legacy-excel-comment-edit.js';
 import { copyName, copySheet } from './legacy-excel-sheet-copy.js';
 import { addSheetModule } from './legacy-excel-vba-modules.js';
+import { carryMacros, type UpgradedMacros } from './legacy-excel-biff5-macros.js';
 import { xlsVba } from './vba-store-xls.js';
 import type { VbaDocument } from './vba-document.js';
 import { sameSheet, unrelatedChange, type DeclaredChange } from './legacy-excel-edit-verify.js';
@@ -556,15 +557,21 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /**
   * Rewrites a workbook of Excel 95 or earlier as an Excel 97-2003 one, so that it can be edited. Returns
-  * what the new file does not have, such as VBA macros and damaged objects; an empty list means
+  * what the new file does not have, such as pivot tables with calculated fields and damaged objects; an empty list means
   * that everything this package reads was kept. A workbook that needs no upgrade is not changed.
+  * The tabs of macro modules go, because their code moves to the project of the workbook. Macros that a
+  * password protects are kept only with that password, which then protects the project.
   */
- upgradeToBiff8(): string[] {
+ upgradeToBiff8(options: { readonly macroPassword?: string } = {}): string[] {
   if (this.#model.biffVersion === 8) return [];
   try {
-   const { bytes, model, lost } = this.#model.biffVersion === 5 ? upgradeBiff5Workbook(this.getBytes(), this.#model, this.#options) : upgradeOldWorkbook(this.getBytes(), this.#model);
+   const input = this.getBytes();
+   const { bytes, model, lost, order }: UpgradedMacros = this.#model.biffVersion === 5
+    ? carryMacros(input, this.#model, upgradeBiff5Workbook(input, this.#model, this.#options), this.#options, options.macroPassword)
+    : upgradeOldWorkbook(input, this.#model);
    this.commitBytes(bytes);
    this.#model = model;
+   if (order) this.#sheetNodes = Object.freeze(this.#sheetNodes.filter((_, tab) => order[tab] !== undefined));
    this.#needsRecalculation = true;
    return lost;
   } catch (error) {

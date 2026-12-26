@@ -37,3 +37,4 @@ export type {
 export type { VbaSystemColor } from './vba-form-values.js';
 export { readVbaUserForm } from './vba-designer.js';
 export type { VbaUserFormDesign, VbaUserFormControlDesign } from './vba-designer-types.js';
+export { readXlsMacros, type XlsMacroIssue, type XlsMacroModule, type XlsMacroProject } from './vba3.js';
