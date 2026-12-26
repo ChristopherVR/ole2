@@ -158,7 +158,9 @@ export function openChart(stream: XlsStreamModel, tab: number, id: number, dpi =
 		},
 	};
 }
-const chartGrid = (records: readonly XlsRec[]): ChartGrid => inside(statedSize(records), BORDER.sheet, SHEET_ORIGIN);
+/** Positions in a chart whose records state its size. */
+export const chartGrid = (records: readonly XlsRec[], ownSheet = true): ChartGrid =>
+	ownSheet ? inside(statedSize(records), BORDER.sheet, SHEET_ORIGIN) : inside(statedSize(records), BORDER.object);
 
 /** The drawing a target names, for reading. */
 export function openDrawing(stream: XlsStreamModel, target: ShapeTarget): { drawing: XlsDrawing; grid: ShapeGrid } {

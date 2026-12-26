@@ -12,6 +12,8 @@ import { convertPivotCache, convertPivotSource, convertPivotView } from './legac
 import { convertSettings } from './legacy-excel-biff5-settings.js';
 import { ChartEditor, type ChartValues } from './legacy-excel-chart-edit.js';
 import { chartRecords } from './legacy-excel-chart-records.js';
+import { chartGrid, sheetGrid } from './legacy-excel-chart-grid.js';
+import type { XlsDrawingGroup } from './legacy-excel-drawing.js';
 import { setComment } from './legacy-excel-comment-edit.js';
 import { addDropDown } from './legacy-excel-drop-down.js';
 import { workbookStream } from './legacy-excel-edit-container.js';
@@ -120,7 +122,7 @@ function textCell(head: Uint8Array, body: Uint8Array, sst: XlsSstEditor, rich = 
 interface Later {
 	objects: Biff5ObjectData[];
 	views: XlsRec[][];
-	chart?: XlsRec[];
+	chart?: NonNullable<Biff5ObjectData['chart']>;
 	view?: Uint8Array;
 }
 
@@ -299,31 +301,44 @@ class Conversion {
 		return out ?? [];
 	}
 
-	#attach(records: readonly XlsRecord[], tab: number): void {
-		const later: Later = { objects: [], views: [], ...this.later.get(tab) };
-		for (const { opcode, offset } of records) {
-			if (opcode !== OBJ || offset < 0) continue;
+	/** Objects with the records that belong to each. */
+	#objectsOf(records: readonly (readonly [XlsRecord, readonly XlsRecord[]])[]): Biff5ObjectData[] {
+		return records.flatMap(([{ opcode, offset }, own]) => {
+			if (opcode !== OBJ || offset < 0) return [];
 			const object = this.#objects.get(offset);
-			const own = this.#attached.get(offset) ?? [];
 			// The arrows of filters and page fields are made anew.
-			if (object?.type === DROP_DOWN && object.flags & 0x8000) continue;
-			const chart = own.filter((record) => record.opcode !== IMDATA && record.opcode !== COORDLIST);
-			if (!object || (object.type === CHART) !== chart.length > 0 || chart.some((record) => this.#broken.has(record.offset))) {
-				this.lost.add(chart.length ? 'charts' : 'drawings');
-				continue;
+			if (object?.type === DROP_DOWN && object.flags & 0x8000) return [];
+			const at = own.findIndex((record) => record.opcode === BOF);
+			const chart = at < 0 ? undefined : this.#chart(own.slice(at));
+			if (!object || (object.type === CHART) !== (chart !== undefined)) {
+				this.lost.add(at < 0 ? 'drawings' : 'charts');
+				return [];
 			}
 			const data = (op: number): Uint8Array | undefined => {
-				const found = own.find((record) => record.opcode === op);
+				const found = own.find((record, i) => record.opcode === op && (at < 0 || i < at));
 				return found && joined(found);
 			};
 			const [image, points] = [data(IMDATA), data(COORDLIST)];
-			later.objects.push({
-				object,
-				...(image ? { image } : {}),
-				...(points ? { points } : {}),
-				...(chart.length ? { chart: chart.map(({ opcode, data: own }) => rec(opcode, own)) } : {}),
-			});
+			return [{ object, ...(image ? { image } : {}), ...(points ? { points } : {}), ...(chart ? { chart } : {}) }];
+		});
+	}
+
+	/** A chart with the objects in it, or undefined for one with records that cannot be converted. */
+	#chart(records: readonly XlsRecord[]): Biff5ObjectData['chart'] {
+		const own: XlsRecord[] = [];
+		const objects: [XlsRecord, XlsRecord[]][] = [];
+		for (const record of records) {
+			if (record.opcode === OBJ) objects.push([record, [...(this.#attached.get(record.offset) ?? [])]]);
+			else if (record.opcode === IMDATA || record.opcode === COORDLIST) objects.at(-1)?.[1].push(record);
+			else own.push(record);
 		}
+		if (own.some((record) => this.#broken.has(record.offset))) return undefined;
+		return { records: own.map(({ opcode, data }) => rec(opcode, data)), objects: this.#objectsOf(objects) };
+	}
+
+	#attach(records: readonly XlsRecord[], tab: number): void {
+		const later: Later = { objects: [], views: [], ...this.later.get(tab) };
+		later.objects.push(...this.#objectsOf(records.map((record) => [record, this.#attached.get(record.offset) ?? []])));
 		for (let at = 0; at < records.length; at++) {
 			if (records[at]!.opcode !== 0x00b0) continue;
 			let end = at + 1;
@@ -368,18 +383,18 @@ class Conversion {
 				if (!group || group[0]!.data.length < 4) refuse('malformed-records');
 				const kind = viewOf(group[0]!.data).getUint16(2, true);
 				const dialog = group.some(({ opcode, data }) => opcode === 0x0081 && (data[0]! & 0x10) !== 0);
+				const chart = kind === 0x20 && bound.data[5] === 2 ? this.#chart(group) : undefined;
 				let sheet: XlsSubstream;
 				if (kind === 0x10 && bound.data[5] === 0) sheet = this.#sheet(group, tab);
 				else if (kind === 0x40 && bound.data[5] === 1) sheet = this.#sheet(group, tab, 0x40);
-				else if (kind === 0x20 && bound.data[5] === 2 && !group.some((record) => this.#broken.has(record.offset))) {
+				else if (chart) {
 					const view = group.find(({ opcode }) => opcode === 0x023e);
 					this.later.set(tab, {
 						objects: [],
 						views: [],
-						chart: group.map(({ opcode, data }) => rec(opcode, data)),
+						chart,
 						view: (view && convertSettings(0x023e, view.data, this.#decoder)?.subarray(0, 10)) ?? new Uint8Array(10),
 					});
-					if (group.some(({ opcode }) => opcode === OBJ)) this.lost.add('drawings');
 					// Replaced by the chart when the cells are there.
 					sheet = emptyWorksheet(globals[0]!, undefined);
 					bound.data[5] = 0;
@@ -503,12 +518,18 @@ function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Con
 	};
 	const stored = globals.find(({ op }) => op === 0x0092);
 	const palette = stored ? parsePalette(stored.data) : DEFAULT_XLS_PALETTE;
-	const chart = (records: readonly XlsRec[], view?: Uint8Array, object?: Biff5Object): XlsRec[] => {
+	const place = (drawing: Biff5Drawing, objects: readonly Biff5ObjectData[]): void => {
+		drawing.add(objects);
+		for (const item of drawing.lost) conversion.lost.add(item);
+	};
+	const chart = ({ records, objects }: NonNullable<Later['chart']>, view?: Uint8Array, object?: Biff5Object, group?: XlsDrawingGroup): XlsRec[] => {
 		const root = chartFromBiff5(records, chartBof(globals[0]!), view);
 		if (object) frameChart(root, object, palette);
 		const next = new ChartEditor(editor, root, values);
 		next.refresh();
-		return chartRecords(next.finish());
+		const out = chartRecords(next.finish());
+		if (objects.length) place(new Biff5Drawing(editor, out, chartGrid(out, !object), undefined, group), objects);
+		return out;
 	};
 	for (const [tab, later] of conversion.later) {
 		const bound = editor.bounds()[tab]!;
@@ -531,9 +552,8 @@ function addLater(editor: XlsWorkbookEditor, model: XlsWorkbook, conversion: Con
 			continue;
 		}
 		if (later.objects.length) {
-			const drawing = new Biff5Drawing(editor, tab, (records, object) => chart(records, undefined, object));
-			drawing.add(later.objects);
-			for (const item of drawing.lost) conversion.lost.add(item);
+			const { records } = editor.sheet(tab);
+			place(new Biff5Drawing(editor, records, sheetGrid(globals, records), (own, object, group) => chart(own, undefined, object, group)), later.objects);
 		}
 		const { records } = editor.sheet(tab);
 		addFilterArrows(editor, model, tab, conversion.lost);

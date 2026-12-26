@@ -140,3 +140,24 @@ describe('embedded files and settings of Excel 5.0/95 workbooks', () => {
 		expect(convertPivotView(own, decode).map(({ op }) => op)).not.toContain(0x0803);
 	});
 });
+
+describe('shapes in charts of Excel 5.0/95', () => {
+	it('keeps their kind, place, text and pictures, on a sheet and in a chart sheet', () => {
+		const document = parseXls(fixture('chart-shapes'));
+		expect(document.upgradeToBiff8()).toEqual([]);
+		checkXlsPointers(document.serialize());
+		// The points at which Excel 16 shows the shapes of the BIFF5 file, less what its screen rounds.
+		const places: Record<string, number[]> = { Pair: [40, 30, 220, 60], Arrow: [100, 150, 200, 100], Note: [250, 200, 100, 40], Dots: [300, 100, 9, 9], Corner: [150, 60, 30, 30] };
+		for (const kind of ['chart', 'worksheet']) {
+			const chart = document.sheets.find((sheet) => sheet.kind === kind)!.charts[0]!;
+			expect(chart.unsupported).toEqual([]);
+			expect(chart.shapes.map(({ name }) => name)).toEqual(['Pair', 'Box', 'Oval', 'Arrow', 'Note', 'Corner']);
+			expect(chart.shapes.find(({ name }) => name === 'Note')).toMatchObject({ kind: 'textBox', text: 'Text in a chart' });
+			expect(chart.pictures).toMatchObject([{ name: 'Dots', format: 'bmp' }]);
+			for (const [name, values] of Object.entries(places)) {
+				const { bounds } = [...chart.shapes, ...chart.pictures].find((shape) => shape.name === name)!;
+				[bounds!.left, bounds!.top, bounds!.width, bounds!.height].forEach((value, i) => expect(Math.abs(value - values[i]!), `${kind} ${name}`).toBeLessThan(2.2));
+			}
+		}
+	});
+});

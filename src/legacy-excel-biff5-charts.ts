@@ -55,7 +55,6 @@ const SAME: Readonly<Record<number, number>> = {
 	[CH.surface]: 2,
 	[CH.radarArea]: 4,
 	[CH.axisParent]: 18,
-	[CH.sheetProperties]: 4,
 	[CH.seriesToGroup]: 2,
 	[CH.axesUsed]: 2,
 	[CH.seriesParent]: 2,
@@ -97,6 +96,11 @@ export function convertChartRecord(op: number, data: Uint8Array, context: Biff5C
 			for (const at of [0, 4]) out.u16(automatic ? FOREGROUND : context.index(view.getUint32(at, true)));
 			// Markers had one size, 5 points.
 			return out.u32(100).done();
+		}
+		case CH.sheetProperties: {
+			// Without the last flag, which is new, Excel takes the place of the plot area for one that someone chose, and moves the shapes in the chart.
+			const flags = data[0] ?? 0;
+			return new ByteWriter().u16(flags & 0x08 ? flags | 0x10 : flags).u16(data[2] ?? 0).done();
 		}
 		case CH.scatter:
 			return data.length >= 6 ? data : new ByteWriter().u16(100).u16(1).u16(0).done();

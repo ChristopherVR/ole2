@@ -4,7 +4,8 @@
  *
  * @module legacy-excel-biff5-objects
  */
-import { readAnchor, SheetGrid, writeAnchor, type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
+import { readAnchor, type XlsAnchor, type XlsBounds } from './legacy-excel-anchor.js';
+import type { ShapeGrid } from './legacy-excel-chart-grid.js';
 import { art, XlsDrawing, XlsDrawingGroup, type ArtNode } from './legacy-excel-drawing.js';
 import { setLabels } from './legacy-excel-object-edit.js';
 import { classFormula } from './legacy-excel-ole-read.js';
@@ -88,6 +89,8 @@ export interface Biff5Object {
 	id: number;
 	flags: number;
 	anchor: XlsAnchor;
+	/** The same corners in a chart, in fractions of its size. */
+	inChart: XlsAnchor;
 	name: string;
 	/** Back colour, pattern colour, pattern, automatic. */
 	fill?: Uint8Array;
@@ -158,7 +161,7 @@ export function readBiff5Object(
 	const anchor =
 		readAnchor(new ByteWriter().u16(0).bytes(cells).done()) ?? refuse('malformed-records');
 	anchor.placement = flags & GRBIT.size ? 'moveAndSize' : flags & GRBIT.move ? 'move' : 'free';
-	const out: Biff5Object = { type, id, flags, anchor, name: '', frame: 0 };
+	const out: Biff5Object = { type, id, flags, anchor, inChart: chartAnchor(cells, anchor), name: '', frame: 0 };
 	const control = (part: number, body: Uint8Array): void => {
 		out.parts ??= new ByteWriter();
 		out.parts.u16(part).u16(body.length).bytes(body);
@@ -384,6 +387,14 @@ export function readBiff5Object(
 	return out;
 }
 
+/** Corners in a chart are 16.16 numbers that count 4,000 parts of its width and height. */
+function chartAnchor(cells: Uint8Array, { placement }: XlsAnchor): XlsAnchor {
+	const view = viewOf(cells);
+	const part = (at: number): number => view.getInt32(at, true) / 65536 / 4000;
+	const point = (at: number) => ({ row: 0, col: 0, x: part(at), y: part(at + 4) });
+	return { from: point(0), to: point(8), placement: placement === 'free' ? 'free' : 'move' };
+}
+
 /** `FtPictFmla` of an embedded file, with its storage, or of a link or cells. */
 function pictureSource(
 	r: Reader,
@@ -412,8 +423,8 @@ export interface Biff5ObjectData {
 	/** `IMDATA` and `COORDLIST` payloads. */
 	image?: Uint8Array;
 	points?: Uint8Array;
-	/** Records of the chart, from `BOF` to `EOF`. */
-	chart?: XlsRec[];
+	/** Records of the chart, from `BOF` to `EOF`, and the objects in it. */
+	chart?: { records: XlsRec[]; objects: Biff5ObjectData[] };
 }
 
 /** A picture file from `IMDATA`: a bitmap or a Windows metafile. */
@@ -471,22 +482,30 @@ function freeform(list: Uint8Array, join: boolean): { data: [number, Uint8Array]
 	return { data: [[0x0145, vertices.done()], [0x0146, segments.done()]] };
 }
 
-/** Puts converted objects on a sheet. Returns the names of what could not be converted. */
+/** Puts converted objects on a sheet or in a chart. Collects the names of what could not be converted. */
 export class Biff5Drawing {
 	readonly lost = new Set<string>();
 	readonly #group: XlsDrawingGroup;
 	readonly #drawing: XlsDrawing;
-	readonly #grid: SheetGrid;
 
 	constructor(
-		private readonly editor: XlsWorkbookEditor,
-		tab: number,
-		private readonly chart: (records: XlsRec[], object: Biff5Object) => XlsRec[],
+		editor: XlsWorkbookEditor,
+		records: XlsRec[],
+		private readonly grid: ShapeGrid,
+		/** The records of a chart on the sheet; without it the objects are in a chart themselves. */
+		private readonly chart?: (chart: NonNullable<Biff5ObjectData['chart']>, object: Biff5Object, group: XlsDrawingGroup) => XlsRec[],
+		/** The drawings of a workbook that are open together share their pictures and numbers. */
+		group = new XlsDrawingGroup(editor.stream.globals),
 	) {
-		const { records } = editor.sheet(tab);
-		this.#group = new XlsDrawingGroup(editor.stream.globals);
+		this.#group = group;
 		this.#drawing = new XlsDrawing(records);
-		this.#grid = new SheetGrid(editor.stream.globals, records);
+	}
+
+	#corners(object: Biff5Object): XlsAnchor {
+		return this.chart ? object.anchor : object.inChart;
+	}
+	#bounds(object: Biff5Object): XlsBounds {
+		return this.grid.bounds(this.#corners(object));
 	}
 
 	add(items: readonly Biff5ObjectData[]): void {
@@ -528,7 +547,7 @@ export class Biff5Drawing {
 			const shape = this.#group.reserve(this.#drawing);
 			count++;
 			last = shape;
-			const bounds = this.#grid.bounds(group.object.anchor);
+			const bounds = this.#bounds(group.object);
 			const lead = this.#lead(group.object, shape, child && bounds, bounds);
 			hosts.set(lead.children!.at(-1)!, [
 				objectRecord(group.object, new ByteWriter().u16(6).u16(2).u16(0).bytes(group.object.parts?.done() ?? new Uint8Array())),
@@ -543,16 +562,33 @@ export class Biff5Drawing {
 				const id = this.#group.reserve(this.#drawing);
 				count++;
 				last = id;
-				const made = this.#shape(next, id, this.#grid.bounds(next.object.anchor));
+				const made = this.#shape(next, id, this.#bounds(next.object));
 				for (const [at, records] of made.host) hosts.set(at, records);
 				children.push(made.node);
 			}
 			return container(OA.SpgrContainer, children);
 		};
+		if (!this.chart) this.#fitGroups([item, ...members]);
 		const node = build(item, [...members], undefined);
 		this.#drawing.add(node, last, []);
 		this.#drawing.count(count - 1, last);
 		for (const [at, records] of hosts) this.#drawing.hosts.set(at, records);
+	}
+
+	/** Excel 16 writes groups in charts some points off. They are where their members are. */
+	#fitGroups(items: readonly Biff5ObjectData[]): void {
+		items.forEach(({ object }, at) => {
+			if (object.type !== TYPE.group) return;
+			const [, ...inner] = this.#take(items.slice(at));
+			const own = inner.filter(({ object: { type } }) => type !== TYPE.group).map((member) => member.object.inChart);
+			if (!own.length) return;
+			const edge = (pick: (...values: number[]) => number, side: 'from' | 'to', axis: 'x' | 'y'): number => pick(...own.map((anchor) => anchor[side][axis]));
+			object.inChart = {
+				...object.inChart,
+				from: { row: 0, col: 0, x: edge(Math.min, 'from', 'x'), y: edge(Math.min, 'from', 'y') },
+				to: { row: 0, col: 0, x: edge(Math.max, 'to', 'x'), y: edge(Math.max, 'to', 'y') },
+			};
+		});
 	}
 
 	/** The first shape of a group, which stands for the group itself. */
@@ -569,7 +605,7 @@ export class Biff5Drawing {
 	}
 
 	#anchor(object: Biff5Object, child: XlsBounds | undefined): ArtNode {
-		return child ? atom(CHILD_ANCHOR, corners(child)) : atom(OA.ClientAnchor, writeAnchor(object.anchor));
+		return child ? atom(CHILD_ANCHOR, corners(child)) : atom(OA.ClientAnchor, this.grid.write(this.#corners(object)));
 	}
 
 	#shape(item: Biff5ObjectData, shape: number, child: XlsBounds | undefined): { node: ArtNode; host: Map<ArtNode, XlsRec[]> } {
@@ -579,6 +615,7 @@ export class Biff5Drawing {
 		const fill = type === TYPE.groupBox ? Uint8Array.of(0x41, 0x41, 0, 0) : type === TYPE.button ? Uint8Array.of(0x41, 0x41, 1, 0) : object.fill;
 		const line = type === TYPE.button ? Uint8Array.of(0x40, NO_LINE, 1, 0) : object.line;
 		const control = CONTROLS.has(type);
+		if (item.chart && !this.chart) refuse('object-not-convertible');
 		const kind = control ? HOST_CONTROL : (SHAPES[type] ?? refuse('object-not-convertible'));
 		if (object.macroLost) this.lost.add('macros assigned to objects');
 		const properties = new Map<number, number | Uint8Array>();
@@ -638,7 +675,7 @@ export class Biff5Drawing {
 		let parts = object.parts ?? new ByteWriter();
 		const macro = parts.done();
 		if (type === TYPE.picture) parts = pictureParts(item, macro);
-		host.set(data, [objectRecord(object, parts), ...(item.chart ? this.chart(item.chart, object) : [])]);
+		host.set(data, [objectRecord(object, parts), ...(item.chart ? this.chart!(item.chart, object, this.#group) : [])]);
 		if (text) {
 			const box = atom(OA.ClientTextbox, new Uint8Array());
 			node.children!.push(box);
