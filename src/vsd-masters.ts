@@ -229,13 +229,17 @@ function random(length: number): Uint8Array {
 }
 
 /** Head of a new master's table: its size, id, the two parts of its unique ids and settings. */
-export function newVsdMasterHead(id: number, base: Uint8Array, settings: readonly number[] = MASTER_SETTINGS): Uint8Array {
+export function newVsdMasterHead(id: number, base: Uint8Array, settings: readonly number[] = MASTER_SETTINGS, serial?: number): Uint8Array {
 	const head = new Uint8Array(HEAD);
 	const view = dataView(head);
 	view.setUint32(0, HEAD + 4, true);
 	view.setUint16(12, 2, true);
 	head.set(random(4), MASTER_SERIAL);
 	view.setUint32(MASTER_ID, id, true);
+	if (serial !== undefined) {
+		view.setUint32(MASTER_SERIAL, serial, true);
+		view.setUint32(MASTER_ID, 0, true);
+	}
 	view.setUint32(26, NONE, true);
 	// The id that copies of a master share is stored in two halves, the last one first.
 	head.set(base.subarray(8, 16), 32);
@@ -252,7 +256,7 @@ export const VSD_BUILT_IN_MASTER_SETTINGS = [0, 1, 0, 1];
 
 /** An empty icon of 32 by 32 points, as Visio gives an empty master. */
 const EMPTY_ICON = Uint8Array.from([
-	0, 0, 0, 0, 0x20, 0, 0x20, 0, 0, 0, 0x0e, 0, 0, 0, 0, 0, 0xff, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0, 0, 0x20, 0, 0x20, 0, 0, 0, 0x0e, 0, 0, 0, 0, 0, 0xff, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
 	0xff, 0x84, 0xff,
 ]);
 
@@ -300,15 +304,17 @@ export function addVsdMaster(
 	{ width = 1, height = 1 }: { readonly width?: number; readonly height?: number } = {},
 	base: Uint8Array = random(16),
 	settings: readonly number[] = MASTER_SETTINGS,
+	icon: Uint8Array = EMPTY_ICON,
+	serial?: number,
 ): { bytes: Uint8Array; id: number } {
 	const edit = new VsdEdit(input);
 	const chunks = newVsdPageSheet(1, 1);
 	const id = addMaster(edit, name, base, [
 		{ index: 0, type: SHEET, format: STREAM_FORMAT, data: relevel(chunks, readVsdChunks(chunks), NONE, -1) },
-		{ index: 1, type: ICON, format: 0x42, data: EMPTY_ICON },
+		{ index: 1, type: ICON, format: 0x42, data: icon },
 		{ index: PROMPT_INDEX, type: TEXT, format: 0x40, data: textBlock('') },
 		{ index: KEYWORDS_INDEX, type: TEXT, format: 0x40, data: textBlock('') },
-	]);
+	], [], [], (id) => newVsdMasterHead(id, base, settings, serial));
 	const bytes = editVsdMaster(edit.apply(), id, (next, pageId) => editVsdPageSize(next, pageId, width, height));
 	return { bytes, id };
 }

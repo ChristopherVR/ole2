@@ -164,6 +164,54 @@ describe('compact', () => {
 
 	it('refuses what it cannot move and leaves the document as it is', () => {
 		expectRefused(withTable(61, () => fontTable(0x7ffffff0)), (d) => d.compact(), 'invalid-table-61');
-		expectRefused(withTable(25, () => new Uint8Array(4)), (d) => d.compact(), 'unknown-table-25');
+		expectRefused(withTable(10, () => new Uint8Array(4)), (d) => d.compact(), 'unknown-table-10');
+	});
+
+	it('leaves out what is stored where [MS-DOC] reserves a table', () => {
+		const plain = new DocDocument(load('rich-runs.doc')), document = new DocDocument(withTable(25, () => new Uint8Array(4)));
+		plain.compact();
+		document.compact();
+		expect(document.serialize()).toStrictEqual(plain.serialize());
+	});
+
+	it('drops unused styles, fonts and names on request', () => {
+		const document = createDoc({ builtInStyles: true });
+		const base = document.addStyle({ name: 'Base of used', character: { font: 'Georgia' } });
+		const used = document.addStyle({ name: 'Used', basedOn: base.istd });
+		document.addStyle({ name: 'Secret project', character: { font: 'Verdana' } });
+		const last = document.addStyle({ name: 'Letters', type: 'character', character: { font: 'Consolas' } });
+		document.replaceRange(0, 0, 'one two three');
+		document.paragraphs[0]!.setFormat({ styleId: used.istd });
+		document.formatRange(0, 3, { styleId: last.istd });
+		for (const author of ['First Author', 'Former Author', 'Last Author', 'Second Former Author']) {
+			document.recordChanges = { author };
+			document.replaceRange(4, 4, `${author} `);
+			document.addComment(0, 3, 'note', { author: `${author} C` });
+		}
+		document.recordChanges = undefined;
+		for (const r of [...document.revisions]) if (r.author?.includes('Former')) r.accept();
+		for (const c of [...document.comments]) if (c.author?.includes('Former')) c.remove();
+		const people = (d: DocDocument) => [d.revisions.map((r) => r.author), d.comments.map((c) => c.author)];
+		const before = people(document);
+		const names = (d: DocDocument) => d.styles.map((s) => s.name);
+		const kept = new DocDocument(document.serialize());
+		kept.compact();
+		expect(names(kept)).toContain('Secret project');
+		const look = kept.paragraphs.map((p) => p.runs.map((r) => [r.text, r.format]));
+		kept.compact({ dropUnused: true });
+		const small = new DocDocument(kept.serialize());
+		expect(names(small)).toEqual(expect.arrayContaining(['Normal', 'Base of used', 'Used', 'Letters']));
+		expect(names(small).some((n) => ['Secret project', 'Title', 'Table Grid'].includes(n))).toBe(false);
+		expect(small.paragraphs.map((p) => p.runs.map((r) => [r.text, r.format]))).toEqual(look);
+		const { fonts } = readDocModel(small.serialize())!;
+		expect(fonts.map((f) => f.name)).toEqual(expect.arrayContaining(['Calibri', 'Georgia', 'Consolas']));
+		expect(fonts.map((f) => f.name)).not.toContain('Verdana');
+		expect(people(small)).toEqual(before);
+		expect(before).toEqual([['Last Author', 'First Author'], ['Last Author C', 'First Author C']]);
+		expect(holds(kept.serialize(), 'Former Author C')).toBe(false);
+		// The text itself still says so once.
+		expect(Buffer.from(kept.serialize()).toString('latin1').split('Former Author').length - 1).toBe(2);
+		// A place that became free takes a new style again.
+		expect(small.addStyle({ name: 'Title' }).name).toBe('Title');
 	});
 });

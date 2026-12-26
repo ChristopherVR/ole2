@@ -7,6 +7,7 @@
  * @module ole2-parser-write-helpers
  */
 
+import { upperCfbName } from './utils/cfb-name.js';
 import { ENDOFCHAIN } from './ole2-parser-types.js';
 
 /** Internal type for a directory entry before serialization. */
@@ -56,15 +57,10 @@ export interface SectorChain {
  * @param a - First name.
  * @param b - Second name.
  * @returns Negative if `a < b`, positive if `a > b`, zero if equal.
- * @throws When JavaScript uppercasing expands a name's UTF-16 length. This
- * implementation does not supply MS-CFB's complete simple-uppercase table.
  */
 export function compareDirEntryNames(a: string, b: string): number {
-	const ua = a.toUpperCase();
-	const ub = b.toUpperCase();
-	if (ua.length !== a.length || ub.length !== b.length) {
-		throw new Error('CFB stream names with expanding uppercase mappings are unsupported');
-	}
+	const ua = upperCfbName(a);
+	const ub = upperCfbName(b);
 	if (a.length !== b.length) {
 		return a.length - b.length;
 	}

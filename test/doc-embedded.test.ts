@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
+import { graphToWorkbook } from '../src/chart-picture/graph-workbook.js';
+import { shownChart } from '../src/chart-picture/index.js';
+import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
 import { describe, expect, it } from 'vitest';
 import {
 	createDoc, createPpt, createXls, decryptOfficeDocument, DocDocument, encryptOfficeDocument, listCompoundFile, parseDoc, parseXls, readDocModel,
@@ -90,6 +93,24 @@ describe('DOC embedded objects', () => {
 });
 
 describe('DOC Microsoft Graph charts', () => {
+	it('adds and removes series of charts with trend lines, error bars and a second axis', () => {
+		const parts = load('doc/objects-graph-parts.doc');
+		const data = (count: number) => Array.from({ length: count }, (_, i) => ({ name: `Row ${i}`, values: [i + 1, i + 3, i + 2, i + 5] }));
+		const chartOf = (bytes: Uint8Array, index: number) => shownChart(graphToWorkbook(readCompoundFileStream(new DocDocument(bytes).objects[index]!.file!.data, ['Workbook'])!))!.chart;
+		for (const count of [5, 3, 2, 1]) {
+			const doc = new DocDocument(parts);
+			for (const object of doc.objects) object.setChart({ series: data(count) });
+			const saved = doc.serialize();
+			for (const { chart } of new DocDocument(saved).objects) {
+				expect(chart!.series).toEqual(data(count));
+				expect(chart!.categories).toHaveLength(4);
+			}
+			const [first, second] = [chartOf(saved, 0), chartOf(saved, 1)];
+			// The line and the bars stay with the first two series, the second axis with the third.
+			expect(first.series.map(({ trendlines, errorBars }) => [trendlines?.length ?? 0, errorBars?.y !== undefined])).toEqual([[1, false], [0, true], [0, false], [0, false], [0, false]].slice(0, count));
+			expect(second.series.map(({ group, trendlines }) => [second.groups[group]!.secondary, trendlines?.length ?? 0])).toEqual([[false, 0], [false, 0], [true, 1], [false, 0], [false, 0]].slice(0, count));
+		}
+	});
 	it('reads and changes the data of a chart Word inserted', () => {
 		const doc = new DocDocument(graph), [object] = doc.objects;
 		expect(object!.chart).toStrictEqual({

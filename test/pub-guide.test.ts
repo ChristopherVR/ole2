@@ -32,7 +32,7 @@ it('runs the examples of the Publisher guide', () => {
 		.replace(/^import .*$/gm, '');
 	const run = new Function(
 		'inspectLegacyPublisher', 'parsePub', 'readPublisher98', 'replacePublisher98Text', 'UnsupportedOle2EditError', 'createPub', 'upgradePublisher98', 'pubBytes', 'pub98Bytes', 'pngBytes', 'fileBytes',
-		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed, after: publication.serialize(), createdBytes, upgradedBytes, lost, parts, embedded };`,
+		`${code}\nreturn { width, height, outline, firstCell, result, reason, inspection, olderText, olderFrames, changed, after: publication.serialize(), createdBytes, upgradedBytes, lost, parts, embedded, shown, rowHeights, letters: letters.serialize(), goods: goods.serialize() };`,
 	);
 	const out = run(inspectLegacyPublisher, parsePub, readPublisher98, replacePublisher98Text, UnsupportedOle2EditError, createPub, upgradePublisher98, pubBytes, pub98Bytes, pngBytes, fileBytes);
 	expect([out.width, out.height]).toEqual([500, 700]);
@@ -72,10 +72,21 @@ it('runs the examples of the Publisher guide', () => {
 	expect(page.shapes.find((shape) => shape.presetType === 'freeform')!.path).toHaveLength(4);
 	const badge = page.shapes.find((shape) => shape.shadow)!;
 	expect(badge).toMatchObject({ adjustments: [8000], wrapDistances: { left: 6, top: 6, right: 6, bottom: 6 }, fill: { type: 'gradient' } });
-	expect(page.shapes.find((shape) => shape.pictureFormat?.colorMode === 'grayscale')!.crop.left).toBeCloseTo(0.1, 3);
+	const photo = page.shapes.find((shape) => shape.pictureFormat?.colorMode === 'grayscale')!;
+	expect(photo.crop.left).toBeCloseTo(0.1, 3);
+	expect(photo.pictureFormat!.recolor!.color).toEqual({ rgb: '1F4E79' });
+	expect(page.shapes.find((shape) => shape.glow)).toMatchObject({ glow: { radiusPoints: 8 }, softEdgePoints: 2, reflection: { distancePoints: 3 }, threeD: { depthPoints: 12 } });
+	const flyer = page.shapes.find((shape) => shape.textFit === 'shrink')!;
+	expect(flyer.text!.runs[0]!.effective.fontSizePoints).toBe(out.shown.fontSizePoints);
+	expect(out.shown.fontSizePoints).toBeLessThan(24);
+	expect(out.rowHeights).not.toHaveLength(0);
+	expect(page.shapes.find((shape) => shape.html)!.html).toBe('<b>Closed today</b>');
+	expect(page.formSettings).toMatchObject({ delivery: 'email', subject: 'Order' });
+	expect(parsePub(out.letters).pages.map((item) => item.shapes.map((shape) => shape.text?.text ?? shape.type))).toEqual([['Dear Ann,', 'picture'], ['Dear Bo,', 'picture']]);
+	expect(parsePub(out.goods).stories.map((story) => story.text)).toEqual(['Tent', 'Stove', 'Lamp']);
 	expect(parsePub(out.createdBytes).pageSize).toEqual({ width: 500, height: 300 });
 	expect(parsePub(out.upgradedBytes).pages[0]!.shapes[0]!.text!.text).toBe('Edited');
-	expect(out.lost).toContain('margin guides');
+	expect(out.lost).toEqual([]);
 });
 
 it('names only members that exist', () => {

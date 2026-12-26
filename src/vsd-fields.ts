@@ -21,6 +21,8 @@ const FORMAT_NUMBER = 0;
 const FORMAT_TEXT = 37;
 /** A custom formula, among the categories of Visio's Field dialog. */
 const CUSTOM = 0xff;
+/** Place in a record of what the Field dialog shows: category, code and format. */
+const [KIND, KIND_END] = [28, 31];
 
 export interface VsdTextField {
 	/** Place of the field's U+FFFC in the shape's text. */
@@ -97,6 +99,60 @@ function store(
 	sheet.update(record, data);
 }
 
+/** Give a shape the text and the fields that it shows from its master; undefined when there are no
+ * fields. As in Visio, they follow the master no longer. */
+function ownFields(input: Uint8Array, pageId: number, shapeId: number): Uint8Array | undefined {
+	let text = '';
+	let fields: (VsdTextField & { readonly kind: Uint8Array })[] = [];
+	editVsdSheets(input, pageId, (sheets) => {
+		const { master } = sheets.get(shapeId);
+		text = master?.shape.text ?? '';
+		if (!text.includes(VSD_FIELD_CHARACTER)) return;
+		fields = readVsdFields(sheets, shapeId).map((field, row) => {
+			const record = master!.own({ section: SECTION, row, cell: 0 });
+			if (!record) throw new VsdError('missing-field');
+			return { ...field, kind: new Uint8Array(master!.data(record).subarray(KIND, KIND_END)) };
+		});
+	});
+	if (!fields.length) return undefined;
+	const edit = new VsdEdit(input);
+	const page = edit.page(pageId);
+	const shape = page.shapes.find(({ id }) => id === shapeId)!;
+	const chunks = new VsdPageChunks(page);
+	const list = chunks.own(chunks.header(shape)).find(({ type }) => type === LIST);
+	// An instance of another size keeps results of the master's fields in records of its own.
+	const cached = !!list && readVsdListIds(chunks.bytes, list).ids.length === fields.length;
+	if (list && !cached) throw new VsdError('text-field-count');
+	const bare = text.replaceAll(VSD_FIELD_CHARACTER, '') || '\n';
+	edit.splice(chunks.block, ...editVsdText(shape, cached ? text : bare, { fields: true }));
+	let bytes = edit.apply();
+	const formats = fields.map(({ format }) => {
+		const known = /^FIELDPICTURE\((\d+)\)$/.exec(format);
+		if (known) return Number(known[1]);
+		if (!/^"(?:[^"]|"")*"$/.test(format)) throw new VsdError('inherited-text-field');
+		return format.slice(1, -1).replaceAll('""', '"');
+	});
+	if (cached) {
+		bytes = editVsdSheets(bytes, pageId, (sheets) => {
+			const sheet = sheets.get(shapeId);
+			fields.forEach(({ formula }, row) => store(sheets, sheet, row, { formula, format: formats[row]! }));
+		});
+	} else {
+		fields.forEach(({ position, formula }, row) => {
+			({ bytes } = insertVsdField(bytes, pageId, shapeId, position, formula, formats[row]));
+		});
+	}
+	return editVsdSheets(bytes, pageId, (sheets) => {
+		const sheet = sheets.get(shapeId);
+		fields.forEach(({ kind }, row) => {
+			const record = sheet.own({ section: SECTION, row, cell: 0 })!;
+			const data = new Uint8Array(sheet.data(record));
+			data.set(kind, KIND);
+			sheet.update(record, data);
+		});
+	});
+}
+
 /** Put a new field into a shape's text and return its place among the fields. */
 export function insertVsdField(
 	input: Uint8Array,
@@ -110,13 +166,16 @@ export function insertVsdField(
 	const page = edit.page(pageId);
 	const shape = page.shapes.find(({ id }) => id === shapeId);
 	if (!shape) throw new VsdError('missing-shape');
+	if (shape.text === undefined) {
+		const owned = ownFields(input, pageId, shapeId);
+		if (owned) return insertVsdField(owned, pageId, shapeId, position, formula, format);
+	}
 	// A shape without a text of its own shows its master's, which it keeps around the field.
 	let inherited = '';
 	if (shape.text === undefined) {
 		editVsdSheets(input, pageId, (sheets) => {
 			inherited = sheets.get(shapeId).master?.shape.text ?? '';
 		});
-		if (inherited.includes(VSD_FIELD_CHARACTER)) throw new VsdError('inherited-text-field');
 	}
 	const from = (shape.text ?? inherited) || '\n';
 	if (!Number.isInteger(position) || position < 0 || position >= from.length) {

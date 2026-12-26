@@ -108,7 +108,7 @@ const onCells = (grid: SheetGrid): ShapeGrid => ({
 	read: readAnchor,
 	write: writeAnchor,
 });
-export const sheetGrid = (globals: readonly XlsRec[], records: readonly XlsRec[]): ShapeGrid => onCells(new SheetGrid(globals, records));
+export const sheetGrid = (globals: readonly XlsRec[], records: readonly XlsRec[], dpi = 96): ShapeGrid => onCells(new SheetGrid(globals, records, dpi));
 
 /** The records of one chart, with the way to put changed ones back. */
 export interface OpenChart {
@@ -129,32 +129,35 @@ const inside = ({ width, height }: { width: number; height: number }, border: nu
 	new ChartGrid(Math.max(1, width - border), Math.max(1, height - border), origin);
 
 /** Open the chart `id` of a tab; 0 is that of a chart sheet. */
-export function openChart(stream: XlsStreamModel, tab: number, id: number): OpenChart {
+export function openChart(stream: XlsStreamModel, tab: number, id: number, dpi = 96): OpenChart {
 	const bound = stream.globals.filter((record) => record.op === 0x0085)[tab];
 	const sheet = (bound && stream.bounds.get(bound)) ?? refuse('sheet-not-found');
 	if (sheet.kind === CHART_SHEET)
 		return {
 			records: [...sheet.records],
 			grid: chartGrid(sheet.records),
-			commit: (records) => void (sheet.records = settle(records, chartGrid(records))),
+			commit: (records) => {
+				const { width, height } = statedSize(records);
+				sheet.records = settleLayout(records, stream.globals, width, height, BORDER.sheet, true);
+			},
 		};
 	const drawing = new XlsDrawing(sheet.records);
 	const shape = drawing.find(id);
 	if (!shape || !isChart(shape)) refuse('chart-not-found');
 	const old = chartSubstream(shape.host);
-	const size = frameOf(shape, sheetGrid(stream.globals, sheet.records));
-	const grid = inside(size ?? statedSize(old), BORDER.object);
+	const size = frameOf(shape, sheetGrid(stream.globals, sheet.records, dpi));
+	const whole = size ?? statedSize(old);
+	const grid = inside(whole, BORDER.object);
 	return {
 		records: [...old],
 		grid,
 		commit: (records) => {
 			const host = [...drawing.hosts.values()].find((list) => list.includes(old[0]!))!;
-			host.splice(host.indexOf(old[0]!), old.length, ...settle(records, grid));
+			host.splice(host.indexOf(old[0]!), old.length, ...settleLayout(records, stream.globals, whole.width, whole.height, BORDER.object, false));
 			drawing.write();
 		},
 	};
 }
-const settle = (records: readonly XlsRec[], { width, height }: ChartGrid): XlsRec[] => settleLayout(records, width, height);
 const chartGrid = (records: readonly XlsRec[]): ChartGrid => inside(statedSize(records), BORDER.sheet, SHEET_ORIGIN);
 
 /** The drawing a target names, for reading. */

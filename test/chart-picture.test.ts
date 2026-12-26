@@ -4,6 +4,7 @@ import { drawWorkbookChart } from '../src/chart-picture/index.js';
 import { secondPlot } from '../src/chart-picture/round-plots.js';
 import { errorRanges, fitTrend, trendName } from '../src/chart-picture/trend.js';
 import type { XlsChartInput } from '../src/xls-charts.js';
+import { read, shapes, texts, type Item } from './helpers/emf.js';
 
 type Series = Partial<XlsChartInput['series'][number]>;
 const line = { forward: 0, backward: 0, showEquation: true, showRSquared: true };
@@ -27,34 +28,6 @@ function draw(input: Omit<XlsChartInput, 'series'>, count = 2, formats: readonly
 	workbook.addChartSheet('Picture', { ...input, series }, 0);
 	return drawWorkbookChart(workbook, size);
 }
-interface Item {
-	type: number;
-	text?: string;
-	points?: [number, number][];
-}
-/** Records of a metafile; coordinates are points. Also checks its structure. */
-function read(emf: Uint8Array): Item[] {
-	const view = new DataView(emf.buffer, emf.byteOffset, emf.byteLength);
-	expect([view.getUint32(0, true), view.getUint32(48, true)]).toEqual([1, emf.length]);
-	const out: Item[] = [];
-	let at = 0;
-	for (; at + 8 <= emf.length; at += view.getUint32(at + 4, true)) {
-		const type = view.getUint32(at, true);
-		const item: Item = { type };
-		if (type === 84) {
-			const [count, offset] = [view.getUint32(at + 44, true), view.getUint32(at + 48, true)];
-			item.text = Array.from({ length: count }, (_, i) => String.fromCharCode(view.getUint16(at + offset + i * 2, true))).join('');
-		}
-		if (type === 3 || type === 4)
-			item.points = Array.from({ length: view.getUint32(at + 24, true) }, (_, i) => [view.getInt32(at + 28 + i * 8, true) / 20, view.getInt32(at + 32 + i * 8, true) / 20]);
-		out.push(item);
-	}
-	expect(at).toBe(emf.length);
-	expect(out.length).toBe(view.getUint32(52, true));
-	return out;
-}
-const texts = (emf: Uint8Array) => read(emf).flatMap((item) => item.text ?? []);
-const shapes = (emf: Uint8Array, type: 3 | 4) => read(emf).filter((item) => item.type === type).length;
 /** Nothing may be drawn far outside the picture. */
 function expectInside(emf: Uint8Array): void {
 	for (const { points = [] } of read(emf))
@@ -179,6 +152,16 @@ describe('chart pictures', () => {
 		expect(texts(emf)).toEqual(expect.arrayContaining(['400%', 'Share', 'One', 'Two']));
 		expectInside(emf);
 	}, 30000);
+	it('lays out charts of our own as Excel 16 does', () => {
+		// Excel lists columns before lines, and keeps the axis of the secondary categories to itself.
+		const mixed = draw({ type: 'column', legend: 'right' }, 3, [{}, { type: 'line', secondary: true }, {}]);
+		expect(texts(mixed).slice(-3)).toEqual(['One', 'Three', 'Two']);
+		expect(texts(mixed).filter((text) => text === 'Aa')).toHaveLength(1);
+		const labels = (emf: Uint8Array) => new Map(read(emf).flatMap(({ text, at }) => (text && at ? [[text, at[1]] as const] : [])));
+		// A 3-D column chart whose height follows its plot area, and one of half its width.
+		const [free, low] = [undefined, 50].map((height) => labels(draw({ type: 'column', legend: null, options: { view3d: { rotation: 20, elevation: 15, ...(height ? { height } : {}) } } } as never, 1)));
+		expect(free!.get('0')! - free!.get('12')!).toBeGreaterThan(low!.get('0')! - low!.get('12')!);
+	});
 	it('names the colours of a surface by their range', () => {
 		expect(texts(draw({ type: 'surface', axes: { value: { min: 0, max: 15, majorUnit: 5 } } }, 4))).toEqual(expect.arrayContaining(['0-5', '5-10', '10-15']));
 	}, 30000);

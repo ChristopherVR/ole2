@@ -3,7 +3,7 @@
  * Tables, windows and settings are those of a new drawing. Pages, masters, styles and the sheets
  * of the drawing are built again from the records that the reader gives; the ids of pages,
  * masters, styles and shapes stay, while strings and fonts get new numbers. */
-import { listCompoundFile } from './ole2-tree-write.js';
+import { listCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 import { buildVsdStyles } from './vsd-create-styles.js';
 import { newVsdDocumentSheets, writeVsdDrawing, type VsdNewPart } from './vsd-create.js';
 import { dataView, readVsdChunks, type VsdChunk } from './vsd-chunks.js';
@@ -15,7 +15,8 @@ import { joinBytes } from './vsd-records.js';
 import { readVsdFonts } from './vsd-styles.js';
 import { VsdFormats } from './vsd-format.js';
 import { VsdPointerTable } from './vsd-table.js';
-import { VsdSheetUpgrade, type VsdUpgradedStream, type VsdUpgradeMaps } from './vsd-upgrade-sheets.js';
+import { upgradeVsdSettings } from './vsd-upgrade-settings.js';
+import { noteVsdPointNames, VsdSheetUpgrade, type VsdSheetOwner, type VsdUpgradedStream, type VsdUpgradeMaps } from './vsd-upgrade-sheets.js';
 
 const ROOT = 0x14;
 const PAGES = 0x27;
@@ -52,16 +53,18 @@ const MASTER_BLOCKS: ReadonlyMap<number, number> = new Map([
 ]);
 /** Blocks that a new drawing has its own version of, or that only say how the others are stored. */
 const REBUILT = new Set([COLORS, 0x18, STYLES, MASTERS, PAGES, WINDOWS, DOCUMENT, 0x32, 0x3f, 0x44, COUNTS]);
-/** Margins, scale and number of sheets of paper. */
-const PRINT_SETUP = 0x26;
-const PRINTER = new Set([0x1b, 0x1c]);
+/** Blocks that are taken over: print setup, printer, events and data of programs. */
+const SETTING_BLOCKS = new Set([0x26, 0x1b, 0x1c, 0x2e, 0xd1]);
+/** Blocks that hold nothing in any sample, unless they are tables with something in them. */
+const EMPTY = new Set([0x17, 0x20, 0x21, 0x24, 0x3d]);
 const TABLES: ReadonlyMap<number, string> = new Map([
 	[0x0d, 'the VBA project'],
 	[0x17, 'embedded objects'],
-	[0x2e, 'events of add-ons'],
 ]);
 const PROPERTY_STREAMS = ['\u0005SummaryInformation', '\u0005DocumentSummaryInformation'];
 /** The drawing itself, and what says which program saved it. */
+/** Custom XML, which version 11 keeps in the same form. */
+const CUSTOM_XML = 'MsoDataStore';
 const KNOWN_STREAMS = new Set(['VisioDocument', 'VisioInformation', '\u0001CompObj', '\u0001Ole', '\u0003ObjInfo']);
 const SETTINGS = 'drawing settings of an unknown kind';
 
@@ -162,38 +165,28 @@ function order(blocks: readonly VsdBlock[], table: VsdBlock | undefined): number
 	return [...new Set([...stored, ...known])];
 }
 
-/** Margins of a quarter of an inch, all of the size, on one sheet: what new drawings have too. */
-function isDefaultSetup(data: Uint8Array): boolean {
-	if (data.length < 64) return false;
-	const view = dataView(data);
-	return (
-		[1, 10, 19, 28].every((at) => view.getFloat64(at, true) === 0.25) &&
-		[41, 50].every((at) => view.getFloat64(at, true) === 100) &&
-		[60, 62].every((at) => view.getUint16(at, true) === 1)
-	);
-}
-
 /** What stands beside the drawing in the file, and what the drawing has blocks of. */
-function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>): { path: readonly string[]; data: Uint8Array }[] {
+function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>): CompoundFileNode[] {
 	const filled = new Set(drawing.blocks.map(({ parent }) => parent));
 	for (const block of drawing.blocks) {
 		const { type, parent } = block;
-		if (parent?.type !== ROOT || REBUILT.has(type)) continue;
-		const data = vsdBlockData(block);
-		if (type === PRINT_SETUP) {
-			if (!isDefaultSetup(data)) lost.add('print setup');
-		} else if (PRINTER.has(type)) lost.add('printer settings');
-		else if (filled.has(block)) lost.add(TABLES.get(type) ?? SETTINGS);
+		if (parent?.type !== ROOT || parent.parent || REBUILT.has(type) || SETTING_BLOCKS.has(type)) continue;
+		const table = TABLES.has(type) || EMPTY.has(type);
+		if (table ? filled.has(block) : block.bytes.some(Boolean)) lost.add(TABLES.get(type) ?? SETTINGS);
 	}
-	if (childrenOf(drawing, WINDOWS).length > 1) lost.add('open stencils and other windows');
-	const properties = [];
-	for (const { path, data } of listCompoundFile(input).nodes) {
-		if (!data || (path.length === 1 && KNOWN_STREAMS.has(path[0]!))) continue;
-		if (path.length === 1 && PROPERTY_STREAMS.includes(path[0]!)) properties.push({ path, data: new Uint8Array(data) });
+	const others: CompoundFileNode[] = [];
+	const { nodes } = listCompoundFile(input);
+	for (const node of nodes) {
+		const { path, data } = node;
+		if (path[0] === CUSTOM_XML) others.push(node);
+		if (!data || path[0] === CUSTOM_XML || (path.length === 1 && KNOWN_STREAMS.has(path[0]!))) continue;
+		if (path.length === 1 && PROPERTY_STREAMS.includes(path[0]!)) others.push({ path, data: new Uint8Array(data) });
 		else lost.add('other streams of the file');
 	}
-	return properties;
+	return others;
 }
+
+const ownerOf = (block: VsdBlock): VsdSheetOwner => `${block.type === PAGE ? 'page' : 'master'} ${block.index}`;
 
 function headers(block: VsdBlock): VsdChunk[] {
 	return readVsdChunks(block.bytes);
@@ -204,7 +197,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 	const drawing = readVsdDrawing(input, true);
 	if (drawing.version === 11) throw new VsdError('current-version');
 	const lost = new Set<string>();
-	const properties = noteLost(input, drawing, lost);
+	const others = noteLost(input, drawing, lost);
 	const formats = new VsdFormats(drawing);
 	const strings = new Strings();
 	strings.add('');
@@ -218,6 +211,11 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 	const masterParts = childrenOf(drawing, MASTERS);
 	const masters = masterParts.filter(({ type }) => type === MASTER);
 	const legacy5 = drawing.version === 5;
+	const pageParts = childrenOf(drawing, PAGES);
+	const pageBlocks = pageParts.filter(({ type }) => type === PAGE);
+	const pointNames = new Map<string, boolean>();
+	for (const block of pageBlocks) noteVsdPointNames(block.bytes, ownerOf(block), pointNames);
+	for (const block of drawing.blocks) if (block.parent?.type === MASTER && SHAPES.has(block.type)) noteVsdPointNames(block.bytes, ownerOf(block.parent), pointNames);
 	const maps: VsdUpgradeMaps = {
 		string: (index) => {
 			const text = texts.get(index);
@@ -229,9 +227,10 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 		masters: new Set(masters.map(({ index }) => index)),
 		lost,
 		plainNames: legacy5,
+		pointNames,
 		rowName: (index) => /^Row_\d+$/.test(texts.get(index) ?? ''),
 	};
-	const upgrade = (block: VsdBlock): VsdUpgradedStream => new VsdSheetUpgrade(maps).sheets(block.bytes);
+	const upgrade = (block: VsdBlock, owner: VsdBlock): VsdUpgradedStream => new VsdSheetUpgrade(maps, ownerOf(owner)).sheets(block.bytes);
 	const part = (block: VsdBlock, names: ReadonlyMap<number, VsdNameEntry>, streams: readonly VsdUpgradedStream[], title: string): VsdNewPart => {
 		const entry = names.get(block.index);
 		const name = (entry && maps.string(entry.name)) ?? strings.add(uniqueName(names, texts, title, block.index));
@@ -252,13 +251,12 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 	const upgradedStyles = new VsdSheetUpgrade(maps).styles(styleBlock.bytes, preset);
 
 	const pageTable = topBlock(drawing, PAGES);
-	const pageParts = childrenOf(drawing, PAGES);
-	const pageBlocks = pageParts.filter(({ type }) => type === PAGE);
 	const pageNames = namesOf(pageParts);
+	const { print, ...settings } = upgradeVsdSettings(drawing, new Set(pageBlocks.map(({ index }) => index)), lost);
 	const pages = pageBlocks.map((block) => {
 		const data = drawing.pages.find(({ id }) => id === block.index);
 		if (!data) throw new VsdError('missing-page');
-		const stream = upgrade(block);
+		const stream = new VsdSheetUpgrade(maps, ownerOf(block), print).sheets(block.bytes);
 		const { width = 8.5, height = 11, background } = data;
 		const root = headers(block).find(({ type }) => type === PAGE);
 		const next = Math.max(root?.list ?? 1, 1, ...data.shapes.map(({ id }) => id + 1));
@@ -269,7 +267,8 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 	});
 	const foreground = new Set(pages.filter(({ background }) => !background).map(({ index }) => index));
 	const pageOrder = order(pageBlocks, pageTable).filter((index) => foreground.has(index));
-	const shown = pages.find(({ index }) => index === pageOrder[0]);
+	const window = settings.windows?.find(({ page }) => page !== undefined);
+	const shown = pages.find(({ index }) => index === (window?.page ?? pageOrder[0]));
 	if (!shown) throw new VsdError('last-page');
 
 	const masterNames = namesOf(masterParts);
@@ -280,7 +279,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 			.flatMap((child) => {
 				const { index, type } = child;
 				if (SHAPES.has(type)) {
-					const stream = upgrade(child);
+					const stream = upgrade(child, block);
 					streams.push(stream);
 					return [{ index, type: headerType(stream.bytes), format: 0xd2, data: stream.bytes }];
 				}
@@ -317,8 +316,9 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 			order: pageOrder,
 			view: [shown.width, shown.height, shown.index],
 			...(times ? { times } : {}),
+			settings,
 		},
-		properties,
+		others,
 	);
 	return { bytes, lost: [...lost].sort() };
 }

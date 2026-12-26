@@ -9,6 +9,7 @@
 import { decodeFormula, quoteSheetName, type PtgContext } from './legacy-excel-workbook-ptg.js';
 import { bookName, decodeBookPath, readExternalBooks } from './legacy-excel-external-books.js';
 import { ByteReader, joinedData, type XlsRecord } from './legacy-excel-workbook-records.js';
+import type { XlsPhonetic } from './legacy-excel-phonetic.js';
 import { parseSharedStrings } from './legacy-excel-workbook-sst.js';
 import {
 	applyXfExt,
@@ -79,6 +80,7 @@ export interface XlsGlobals {
 	sst: string[];
 	/** Formatting runs of rich shared strings, by string index. */
 	sstRuns: Map<number, XlsTextRun[]>;
+	sstPhonetics: Map<number, XlsPhonetic>;
 	fonts: XlsFont[];
 	xfs: XlsXf[];
 	numberFormats: Map<number, string>;
@@ -219,6 +221,7 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 		sheets: [],
 		sst: [],
 		sstRuns: new Map(),
+		sstPhonetics: new Map(),
 		fonts: [],
 		xfs: [],
 		numberFormats,
@@ -267,7 +270,7 @@ export function parseGlobals(records: XlsRecord[], options: XlsReadOptions = {})
 				break;
 			}
 			case RT.SST:
-				out.sst = parseSharedStrings(record, out.sstRuns);
+				out.sst = parseSharedStrings(record, out.sstRuns, out.sstPhonetics);
 				break;
 			case RT.SUPBOOK:
 				supbooks.push(parseSupBook(joinedData(record), options.externalPaths));

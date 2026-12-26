@@ -46,12 +46,37 @@ const QUOTED: ReadonlyMap<string, QuotedField> = new Map([
 	['description', 'description'], ['versioncompatible32', 'versionCompatible32'], ['cmg', 'cmg'], ['dpb', 'dpb'], ['gc', 'gc'],
 ]);
 
+const LINE_END = /\r\n|\r|\n/g;
+
+/**
+ * The lines of a PROJECT stream. Office writes the description and the help file as they are, so
+ * quotes and line breaks in them are told from the end of the value by the copy in the dir stream.
+ */
+function projectLines(text: string, known: VbaKnownTexts): string[] {
+	const lines: string[] = [];
+	const values = [`Description="${known.docString}"`, `HelpFile="${known.helpFile}"`];
+	for (let at = 0; at < text.length; ) {
+		const value = values.find(item => text.startsWith(item, at) && /^(\r|\n|$)/.test(text.slice(at + item.length, at + item.length + 1)));
+		LINE_END.lastIndex = at + (value?.length ?? 0);
+		const end = LINE_END.exec(text);
+		lines.push(text.slice(at, end?.index ?? text.length));
+		at = end ? end.index + end[0].length : text.length;
+	}
+	return lines;
+}
+
+/** Texts that the dir stream holds as well. */
+export interface VbaKnownTexts {
+	docString: string;
+	helpFile: string;
+}
+
 /** Parse PROJECT stream bytes in the project code page. `maxRecordBytes` bounds each line in characters. */
-export function readVbaProjectText(bytes: Uint8Array, codePage: number, limits: VbaLimits): VbaProjectText {
+export function readVbaProjectText(bytes: Uint8Array, codePage: number, limits: VbaLimits, known: VbaKnownTexts = { docString: '', helpFile: '' }): VbaProjectText {
 	const text = decodeVbaText(bytes, codePage);
 	const out: VbaProjectText = { id: '', items: [], packages: [], extraProperties: [], hostExtenders: [], workspace: [], extraSections: [] };
 	let section: 'properties' | 'host' | 'workspace' | 'other' = 'properties';
-	for (const line of text.split(/\r\n|\r|\n/)) {
+	for (const line of projectLines(text, known)) {
 		if (line.length > limits.maxRecordBytes) throw new VbaError('limit-exceeded', 'PROJECT line exceeds maxRecordBytes characters');
 		const header = /^\s*\[(.*)\]\s*$/.exec(line);
 		if (header) {
@@ -84,7 +109,10 @@ export function readVbaProjectText(bytes: Uint8Array, codePage: number, limits: 
 }
 
 const GUID = /^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$/;
-const quotable = (value: string) => !/["\r\n]/.test(value);
+/** Office writes quotes as they are, and line breaks too. It reads a project without a performance cache
+ * from this stream, though, and then takes the second line for a damaged property, so text with line
+ * breaks stays in the dir stream alone. */
+const writable = (value: string) => !/[\r\n]/.test(value);
 const single = (value: string, what: string, quoted: boolean) => {
 	if (/[\r\n]/.test(value) || (quoted && value.includes('"'))) {
 		throw new VbaError('invalid-model', `${what} cannot contain line breaks${quoted ? ' or double quotes' : ''}`);
@@ -103,12 +131,11 @@ export function writeVbaProjectText(project: VbaProject): Uint8Array {
 	for (const item of project.packages) lines.push(`Package=${single(item, 'Package', false)}`);
 	for (const module of named('designer')) lines.push(`BaseClass=${module.name}`);
 	const { info } = project;
-	// HelpFile and Description are optional copies of dir values; text the quoted form cannot hold is left to the dir stream.
-	if (info.helpFile && quotable(info.helpFile)) lines.push(`HelpFile="${info.helpFile}"`);
+	if (info.helpFile && writable(info.helpFile)) lines.push(`HelpFile="${info.helpFile}"`);
 	if (project.exeName32 !== undefined) lines.push(`ExeName32="${single(project.exeName32, 'ExeName32', true)}"`);
 	lines.push(`Name="${single(info.name, 'Project name', true)}"`);
 	lines.push(`HelpContextID="${info.helpContext}"`);
-	if (info.docString && quotable(info.docString)) lines.push(`Description="${info.docString}"`);
+	if (info.docString && writable(info.docString)) lines.push(`Description="${info.docString}"`);
 	if (project.versionCompatible32 !== undefined) lines.push(`VersionCompatible32="${single(project.versionCompatible32, 'VersionCompatible32', true)}"`);
 	for (const line of project.extraProperties) lines.push(single(line, 'PROJECT property', false));
 	const { cmg, dpb, gc } = project.protection;

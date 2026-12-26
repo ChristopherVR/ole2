@@ -59,15 +59,15 @@ describe('new DOC documents', () => {
 describe('the Word guide', () => {
 	it('runs as written', () => {
 		const code = [...guide.matchAll(/```ts\n([\s\S]*?)```/gu)].map((m) => m[1]!.replace(/^import .*$/gmu, ''));
-		expect(code).toHaveLength(7);
+		expect(code).toHaveLength(8);
 		const input = createDoc();
 		input.paragraphs[0]!.text = 'Title\nCustomer\nMore';
 		input.addBookmark('Customer', 6, 14);
 		input.addFootnote(18, 'Source');
 		input.paragraphs[1]!.insertTableAfter({ rows: 2, columns: 1 });
-		const run = new Function('api', 'docBytes', 'pngBytes', `const { createDoc, parseDoc } = api;\n${code.join('\n')}\nreturn { reportBytes, saved, formBytes, changes, draft, entries };`) as
-			(...args: unknown[]) => { reportBytes: Uint8Array; saved: Uint8Array; formBytes: Uint8Array; changes: unknown; draft: DocDocument; entries: unknown };
-		const { reportBytes, saved, formBytes, changes, draft, entries } = run(api, input.serialize(), png);
+		const run = new Function('api', 'docBytes', 'pngBytes', `const { createDoc, parseDoc } = api;\n${code.join('\n')}\nreturn { reportBytes, saved, formBytes, changes, draft, entries, book, updates };`) as
+			(...args: unknown[]) => { reportBytes: Uint8Array; saved: Uint8Array; formBytes: Uint8Array; changes: unknown; draft: DocDocument; entries: unknown; book: DocDocument; updates: readonly { status: string }[] };
+		const { reportBytes, saved, formBytes, changes, draft, entries, book, updates } = run(api, input.serialize(), png);
 		const report = parseDoc(reportBytes), edited = parseDoc(saved);
 		expect(report.tables[0]!.rows.map((r) => r.cells.map((c) => c.text))).toStrictEqual([['Region', 'Sales', 'Change'], ['North', '120', '+4%'], ['South', '95\r-1%']]);
 		expect([report.sections.length, report.pictures.length, report.shapes[0]!.textBox!.text, report.fields[0]!.result]).toStrictEqual([2, 1, 'Final', 'Quarterly']);
@@ -79,6 +79,8 @@ describe('the Word guide', () => {
 		expect(changes).toStrictEqual([['insert', 'June'], ['delete', 'May']]);
 		expect([draft.paragraphs[0]!.text, draft.revisions.length]).toStrictEqual(['Delivery in June', 0]);
 		expect(entries).toStrictEqual(['Dear reader,']);
-		for (const bytes of [reportBytes, saved, formBytes, draft.serialize()]) expect(readDocModel(bytes).warnings).toStrictEqual([]);
+		expect(updates.map((u) => u.status)).toStrictEqual(['updated']);
+		expect(book.fields[0]!.result).toBe('First chapter\t2\r');
+		for (const bytes of [reportBytes, saved, formBytes, draft.serialize(), book.serialize()]) expect(readDocModel(bytes).warnings).toStrictEqual([]);
 	});
 });

@@ -70,11 +70,29 @@ export function insertSectionBreak(src: EditSource, at: number): EditOutcome {
 		runs: [...sliceRuns(block.runs, 0, from), { length: 1, grpprl: neighbourFormatting(block, from, from) }, ...sliceRuns(block.runs, from, block.text.length)],
 		paragraphs: [{ length: from + 1, istd: full.istd, grpprl: inheritablePapx(full.grpprl) }, { ...own!, length: block.text.length - from }],
 	};
+	const tables = splitSection(src, at, at + 1, 1);
+	const outcome = writeParts(src, [{ from: p.cpStart, to: p.cpEnd, block: next, change: { at, removed: 0, inserted: 1 } }], tables);
+	return { ...outcome, items: { sections: 1, headersFooters: tables.has(HEADERS) ? SLOTS : 0 } };
+}
+
+/** Turn the paragraph mark at `mark` into a section break. The index of columns inside a field needs one at either end. */
+export function markSectionBreak(src: EditSource, mark: number): EditOutcome {
+	const p = paragraphAt(src, mark);
+	if (src.ctx.text[mark] !== '\r' || p.cpEnd - 1 !== mark || p.props.inTable || storyAt(src, mark, mark + 1) !== 'main') return refuse('invalid-range');
+	const block = readBlock(src, p.cpStart, p.cpEnd);
+	const tables = splitSection(src, mark, mark + 1, 0);
+	const next = { ...block, text: `${block.text.slice(0, -1)}\u000c` };
+	const outcome = writeParts(src, [{ from: p.cpStart, to: p.cpEnd, block: next, change: { at: mark, removed: 1, inserted: 1, before: false } }], tables);
+	return { ...outcome, items: { sections: 1, headersFooters: tables.has(HEADERS) ? SLOTS : 0 } };
+}
+
+/** Tables with a second section that begins at `start`, in the section `at` is in; what follows moves by `moved`. */
+function splitSection(src: EditSource, at: number, start: number, moved: number): Map<number, Uint8Array> {
 	const table = sectionTable(src);
 	const index = src.structure.sections.findIndex((s) => at >= s.start && at < s.end);
 	if (index < 0) refuse('no-sections');
-	const tables: TableUpdates = new Map([[SECTIONS, plcBytes(
-		[...table.cps.slice(0, index + 1), at + 1, ...table.cps.slice(index + 1).map((cp) => cp + 1)],
+	const tables = new Map([[SECTIONS, plcBytes(
+		[...table.cps.slice(0, index + 1), start, ...table.cps.slice(index + 1).map((cp) => cp + moved)],
 		[...table.data.slice(0, index + 1), ...table.data.slice(index)],
 	)]]);
 	const headers = headerStarts(src);
@@ -83,8 +101,7 @@ export function insertSectionBreak(src: EditSource, at: number): EditOutcome {
 		const end = SEPARATORS + SLOTS * (index + 1);
 		tables.set(HEADERS, headerTable([...headers.slice(0, end), ...Array.from({ length: SLOTS }, () => headers[end]!), ...headers.slice(end)]));
 	}
-	const outcome = writeParts(src, [{ from: p.cpStart, to: p.cpEnd, block: next, change: { at, removed: 0, inserted: 1 } }], tables);
-	return { ...outcome, items: { sections: 1, headersFooters: headers ? SLOTS : 0 } };
+	return tables;
 }
 
 /**

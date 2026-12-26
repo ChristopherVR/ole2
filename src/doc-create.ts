@@ -30,8 +30,11 @@ export interface DocCreateOptions {
 	marginTwips?: number;
 	/** Language of the text as a Windows LCID. Default 0x0409, English (United States). */
 	languageId?: number;
-	/** Write all built-in styles, not only Normal and Heading 1 to 9. Default false. */
-	builtInStyles?: boolean;
+	/**
+	 * Write the built-in styles, not only Normal and Heading 1 to 9. `'all'` also writes the 245 further table
+	 * styles and the three list styles, about 120 KB. Default false.
+	 */
+	builtInStyles?: boolean | 'all';
 }
 
 const FC_TEXT = 0x800;
@@ -94,7 +97,7 @@ export function createDoc(options: DocCreateOptions = {}): DocDocument {
 	try {
 		const created = new DocDocument(build(options));
 		if (!options.builtInStyles) return created;
-		created.addBuiltInStyles();
+		created.addBuiltInStyles({ all: options.builtInStyles === 'all' });
 		return new DocDocument(created.serialize());
 	} catch (error) {
 		if (error instanceof DocEditRefusal) throw new UnsupportedOle2EditError(error.reason);

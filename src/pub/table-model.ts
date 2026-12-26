@@ -11,6 +11,8 @@ import { childrenOf, fieldOf, FT, longField, numberOf, PubFormatError, withField
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 import { decodeColor, encodeColor, type PubColor } from './text-format.js';
+import { shownRows } from './shown-size.js';
+import type { PubMeasureOptions, PubTextMeasure, TextSource } from './text-measure.js';
 import { PubText, type PubHost } from './text-model.js';
 import { readCellEnds } from './tokens.js';
 
@@ -208,6 +210,17 @@ export class PubTable {
 	/** Smallest height of a row; Publisher makes it higher when the text needs it. */
 	setRowHeight(row: number, points: number): void {
 		this.#resize((widths) => widths, (heights) => replaced(heights, row, points));
+	}
+	/**
+	 * Heights of the rows with their text, as Publisher shows them. The stored
+	 * heights stay as they were; `setRowHeight()` takes these. See
+	 * `PubShape.measureText()` for `measure`.
+	 */
+	measureRows(measure: PubTextMeasure, options: PubMeasureOptions = {}): readonly number[] {
+		const session = this.#host.view();
+		const { cells } = this.#grid();
+		const source = (index: number): TextSource => this.cell(cells[index]!.row, cells[index]!.column).text.source;
+		return Object.freeze(shownRows(session, this.#id, source, measure, options).map((height) => Math.round(height * 1000) / 1000));
 	}
 	#resize(widths: (old: readonly number[]) => readonly number[], heights: (old: readonly number[]) => readonly number[]): void {
 		this.#host.edit((session) => {

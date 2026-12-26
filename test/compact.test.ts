@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
 	buildCompoundFile, CfbDocument, createPpt, createPub, createVsd, createXls, decryptOfficeDocument, listCompoundFile, parsePpt, parsePub, parseVsd, parseXls,
@@ -9,7 +10,9 @@ import { XlsSstEditor } from '../src/legacy-excel-sst-editor.js';
 import { ByteWriter, parseXlsStream, rec, serializeXlsStream } from '../src/legacy-excel-stream-model.js';
 import { resizeCompoundFileStream } from '../src/ole2-stream-resize.js';
 import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
-import { readVsdDrawing } from '../src/vsd-reader.js';
+import { vsdBlockData } from '../src/vsd-edit.js';
+import { isVsdTable, readVsdDrawing, type VsdBlock } from '../src/vsd-reader.js';
+import { appendBytes, editLegacyBlocks, pointerTo, setPointer, visioStream, words } from './helpers/vsd-legacy.js';
 import { checkXlsPointers } from './helpers/xls-pointers.js';
 
 const load = (path: string): Uint8Array => new Uint8Array(readFileSync(new URL(`./fixtures/${path}`, import.meta.url)));
@@ -183,6 +186,112 @@ describe('compact', () => {
 		expect(readCompoundFileStream(document.serialize(), ['VisioDocument'])).toEqual(node.data);
 	});
 
+	/** Everything that a drawing says, whatever the places of its blocks are. */
+	const content = (bytes: Uint8Array) => {
+		const drawing = readVsdDrawing(bytes, true);
+		return {
+			blocks: drawing.blocks.map((block) => ({ type: block.type, index: block.index, data: isVsdTable(block.type, block.format) ? undefined : Buffer.from(block.bytes).toString('base64') })),
+			pages: drawing.pages,
+			masters: drawing.masters,
+		};
+	};
+	/** A drawing with old bytes behind its last block. */
+	const withOldBlock = (bytes: Uint8Array): Uint8Array => appendBytes(bytes, new TextEncoder().encode('SecretBlock')).file;
+
+	it.each([
+		'vsd-legacy/v5_Connection_Types', 'vsd-legacy/Visio5PlanWithDimensions', 'vsd-legacy/v6-non-utf16le', 'vsd-legacy/Visio6PlanWithDimensions', 'vsd/native-foreign',
+	])('drops old bytes of %s and nothing else', (name) => {
+		const dirty = withLeftovers(withOldBlock(load(`${name}.vsd`)));
+		expect(holds(visioStream(dirty), 'SecretBlock')).toBe(true);
+		const document = parseVsd(dirty);
+		document.compact();
+		const clean = document.serialize();
+		expectClean(clean);
+		expect(holds(visioStream(clean), 'SecretBlock')).toBe(false);
+		expect(isDeepStrictEqual(content(clean), content(dirty))).toBe(true);
+		expect(document.version).toBe(readVsdDrawing(dirty, true).version);
+		document.compact();
+		expect(Buffer.compare(document.serialize(), clean)).toBe(0);
+	});
+
+	/** Path of a block as the helpers name it. */
+	const pathOf = (block: VsdBlock): string => (block.parent ? `${pathOf(block.parent)}/${block.type.toString(16)}#${block.index}` : '14');
+	/** A drawing with two lists of used strings, whose second pointer leads somewhere else. */
+	const redirected = (change: (first: VsdBlock, size: number) => { offset: number; length: number; type?: number; format?: number }): Uint8Array => {
+		const source = createVsd({ pages: [{ name: 'One' }, { name: 'Two' }] });
+		source.pages[1]!.addShape({ kind: 'rectangle', pinX: 1, pinY: 1, width: 1, height: 1, text: 'Kept' });
+		const bytes = withOldBlock(source.serialize());
+		const lists = readVsdDrawing(bytes).blocks.filter(({ type, parent }) => type === 0x0b && parent?.parent?.parent?.type === 0x27);
+		const [first, second] = [lists[0]!, lists.at(-2)!];
+		const { type = first.type, format = first.format, offset, length } = change(first, visioStream(bytes).length);
+		return setPointer(bytes, pathOf(second.parent!), second.index, pointerTo(type, offset, length, format));
+	};
+
+	it.each([
+		['the same place', ({ offset, length }: VsdBlock) => ({ offset, length }), false],
+		['a part of another block', ({ offset, length }: VsdBlock) => ({ offset: offset + 4, length: length - 4 }), false],
+		['more bytes at the same place', ({ offset, length }: VsdBlock) => ({ offset, length: length + 4 }), false],
+		['old bytes too', (_: VsdBlock, size: number) => ({ offset: size - 11, length: 11 }), true],
+	] as const)('keeps what blocks share when one of them has %s', (_, change, secret) => {
+		const shared = redirected(change);
+		expect(readVsdDrawing(shared).writable).toBe(secret);
+		const document = parseVsd(shared);
+		if (!secret) expect(() => { document.pages[1]!.shapes[0]!.text = `${'x'.repeat(50)}\n`; }).toThrow('shared-or-overlapping-allocation');
+		document.compact();
+		const clean = document.serialize();
+		expect(holds(visioStream(clean), 'SecretBlock')).toBe(secret);
+		expect(content(clean)).toEqual(content(shared));
+		const at = readVsdDrawing(shared).stream.length;
+		expect(readVsdDrawing(clean).stream.length).toBe(at);
+		expect(document.pages[1]!.shapes.map(({ text }) => text)).toEqual(['Kept\n']);
+	});
+
+	it('refuses blocks that share a table in two ways, and names that it cannot drop', () => {
+		const table = redirected(({ parent }) => ({ offset: parent!.offset, length: parent!.length - 1, type: 0x40, format: 0x52 }));
+		const document = parseVsd(table);
+		expect(() => document.compact()).toThrow('shared-or-overlapping-allocation');
+		expect(document.serialize()).toEqual(table);
+		const shared = redirected(({ offset, length }) => ({ offset, length }));
+		const page = pagesTable(shared);
+		const nameless = editLegacyBlocks(shared, ({ path, data }) => (path === page ? data.slice(0, 4).fill(0) : undefined));
+		expect(() => parseVsd(nameless).compact()).toThrow('unused-names-in-shared-blocks');
+	});
+	const pagesTable = (bytes: Uint8Array): string => pathOf(readVsdDrawing(bytes).blocks.find(({ type, parent }) => type === 0xc9 && parent?.type === 0x27)!);
+
+	it('refuses to clear what a block of an unknown kind points to', () => {
+		for (const name of ['vsd/native-foreign', 'vsd-legacy/v6-non-utf16le', 'vsd-legacy/v5_Connection_Types']) {
+			const first = appendBytes(load(`${name}.vsd`), new TextEncoder().encode('SecretBlock'));
+			const narrow = name.includes('v5');
+			const pointer = narrow ? Uint8Array.from([0x3e, 0, 0x40, 0, 0, 0, 0, 0, ...words(first.offset, 11)]) : pointerTo(0x3e, first.offset, 11, 0x40);
+			// The colours end with bytes that nothing reads.
+			const path = pathOf(readVsdDrawing(first.file, true).blocks.find(({ type }) => type === 0x16)!);
+			const file = editLegacyBlocks(first.file, (block) => (block.path === path ? Uint8Array.from([...block.data, ...pointer]) : undefined));
+			expect(() => parseVsd(file).compact(), name).toThrow('unresolved-pointer');
+		}
+	});
+
+	it.each(['native-rich', 'native-foreign'])('follows tables in %s whose format does not say that they are tables', (name) => {
+		const source = load(`vsd/${name}.vsd`);
+		// Visio itself stores some lists of used strings this way.
+		const plain = readVsdDrawing(source).blocks.filter(({ type }) => type === 0x40).reduce((bytes, block) => {
+			const now = readVsdDrawing(bytes).blocks.find((item) => item.type === 0x40 && pathOf(item) === pathOf(block))!;
+			return setPointer(bytes, pathOf(now.parent!), now.index, pointerTo(0x40, now.offset, now.length, 2));
+		}, source);
+		const lists = (bytes: Uint8Array) => readVsdDrawing(bytes).blocks.filter(({ type }) => type === 0x0b).map((block) => [pathOf(block), Buffer.from(vsdBlockData(block)).toString('hex')]);
+		expect(lists(plain)).toEqual(lists(source));
+		const document = parseVsd(plain);
+		document.compact();
+		expect(lists(document.serialize())).toEqual(lists(source));
+		// An edit moves the blocks, and the pointers to the lists with them.
+		const shape = document.pages[0]!.shapes.find(({ kind }) => kind === 'foreign' || kind === 'shape')!;
+		shape.setUserRow('Longer', { value: 1 });
+		document.addPage({ name: 'More' });
+		const { blocks } = readVsdDrawing(document.serialize());
+		const kept = readVsdDrawing(source).blocks.filter(({ type, parent }) => type === 0x40 && parent?.type === 0x3f).length;
+		expect(blocks.filter(({ type, format }) => type === 0x40 && format === 2).length).toBe(kept);
+		expect(blocks.filter(({ type, parent }) => type === 0x0b && parent?.format === 2).length).toBe(kept * 2);
+	});
+
 	it('drops replaced and deleted content of a publication', () => {
 		const document = createPub();
 		const page = document.pages[0]!;
@@ -241,6 +350,14 @@ describe('compact', () => {
 		expectClean(document.serialize());
 		expect(document.dirty).toBe(true);
 		if (document.kind !== 'pub') expect(streams(document.serialize())).toEqual(streams(before));
+	});
+
+	it('keeps a storage whose name has a letter without a capital', () => {
+		const document = new CfbDocument(buildCompoundFile([{ path: ['Größe', 'µ'], data: new Uint8Array([1]) }, { path: ['GROSSE'], data: new Uint8Array([2]) }]));
+		document.compact();
+		const saved = document.serialize();
+		expect([...readCompoundFileStream(saved, ['GRÖßE', 'µ'])!]).toEqual([1]);
+		expect([...readCompoundFileStream(saved, ['grosse'])!]).toEqual([2]);
 	});
 
 	it('leaves handles of a compound file usable', () => {

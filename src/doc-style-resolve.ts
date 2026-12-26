@@ -6,13 +6,14 @@
  * @module doc-style-resolve
  */
 import { applyCharSprms, cloneCharProps } from './doc-char-props.js';
-import type { DocCharProps, DocFontNames } from './doc-char-props.js';
+import type { DocCharProps } from './doc-char-props.js';
 import { applyParaSprms, cloneParaProps } from './doc-para-props.js';
 import type { DocParaProps } from './doc-para-props.js';
 import type { DocFont } from './doc-fonts.js';
 import type { DocStyle, DocStylesheet } from './doc-styles.js';
 import type { TableTextLayer } from './doc-table-style-text.js';
 import type { DocRawSprm } from './doc-sprm.js';
+import { nameFonts } from './doc-table-styles.js';
 
 const MAX_DEPTH = 64;
 /** sprmCHps. */
@@ -101,15 +102,6 @@ export class DocStyleResolver {
 
 	/** Fill `fonts` names from `fontIds`. */
 	withFontNames(props: DocCharProps): DocCharProps {
-		const ids = props.fontIds;
-		if (!ids || this.fonts.length === 0) return props;
-		const names: DocFontNames = {};
-		for (const slot of ['ascii', 'eastAsia', 'hAnsi', 'cs'] as const) {
-			const id = ids[slot];
-			const name = id === undefined ? undefined : this.fonts[id]?.name;
-			if (name) names[slot] = name;
-		}
-		if (Object.keys(names).length) props.fonts = names;
-		return props;
+		return nameFonts(props, (id) => this.fonts[id]?.name);
 	}
 }

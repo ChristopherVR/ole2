@@ -7,6 +7,7 @@
  * @module doc-edit-handles
  */
 import { editOleDocumentProperties, type OleDocumentPropertyEdit } from './ole-document-properties.js';
+import type { OlePropertyEditOptions } from './ole-property-types.js';
 import type { DocCharProps } from './doc-char-props.js';
 import { addBookmark, bookmarkIndex, removeBookmark, renameBookmark } from './doc-edit-bookmarks.js';
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
@@ -23,10 +24,13 @@ import type { DocNewStyleOptions, StyleChange } from './doc-edit-styles.js';
 import { formatCell, formatRow, formatSection, setFacingPages } from './doc-edit-layout.js';
 import type { DocCellFormatChange, DocRowFormatChange, DocSectionFormatChange } from './doc-edit-layout.js';
 import { compactDocument } from './doc-compact.js';
+import type { DocCompactOptions } from './doc-compact.js';
 import { listNumber, listPlaces } from './doc-list-numbers.js';
 import type { DocListNumber } from './doc-list-numbers.js';
 import { dropStorages, insertGraph, insertObject, removeObject, replaceObject, setGraph, setPreview } from './doc-edit-objects.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+import { insertOtherControl, readControlState, writeControlState } from './doc-edit-other-controls.js';
+import type { DocControlState, DocControlStreams, DocOtherControlOptions } from './doc-edit-other-controls.js';
 import { changeDocControl, controlName, insertControl, readDocControl } from './doc-edit-controls.js';
 import type { DocControl, DocControlChange, DocControlPreviewOptions, DocNewControlOptions } from './doc-edit-controls.js';
 import { readGraph } from './doc-graph.js';
@@ -57,6 +61,11 @@ import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry
 import type { DocAutoText, DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
 import { updateFields } from './doc-edit-field-results.js';
 import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+import { addSmartTag, addXmlTag, removeSmartTag, removeXmlTag } from './doc-edit-tags.js';
+import type { DocNewXmlTag } from './doc-edit-tags.js';
+import { readTags, tagIds } from './doc-tags.js';
+import type { DocTag, TagKind } from './doc-tags.js';
+import { unlistedFields } from './doc-unlisted-fields.js';
 import { readVariables, setVariable } from './doc-variables.js';
 import type { DocVariable } from './doc-variables.js';
 import { recordOutcome } from './doc-edit-record.js';
@@ -323,6 +332,10 @@ export interface DocEditableObject {
 	readonly controlName: string | undefined;
 	/** Change such a control and draw its picture again, unless `preview` gives one. */
 	setControl(change: DocControlChange, options?: DocControlPreviewOptions): void;
+	/** Class and streams of an ActiveX control of any library. */
+	readonly controlState: DocControlState | undefined;
+	/** Replace streams of a control of another library with what such a control wrote. Streams that are not named stay. */
+	setControlState(state: DocControlStreams, options?: DocControlPreviewOptions): void;
 	/** Embed another file. The preview and its size stay unless given. */
 	replace(options: DocNewObjectOptions): void;
 	/** Show another picture, or resize the current one when `picture` is left out. */
@@ -338,6 +351,14 @@ export interface DocEditableBookmark {
 	/** Bookmarked text; the bookmark covers the new text after setting it. */
 	text: string;
 	/** Delete the bookmark and keep its text. */
+	remove(): void;
+}
+
+/** A smart tag or a custom XML tag of Word 2003. */
+export interface DocEditableTag extends DocTag {
+	/** Text in the tag, without the marks of an XML tag. */
+	readonly text: string;
+	/** Remove the tag and keep its text. */
 	remove(): void;
 }
 
@@ -404,7 +425,7 @@ export interface DocEditablePicture {
 	alt: string;
 	/** With one side given the other keeps the proportions. */
 	resize(size: { widthTwips?: number; heightTwips?: number }): void;
-	/** Show another PNG, JPEG, BMP, EMF or placeable WMF file. Size, crop and description stay unless given. */
+	/** Show another PNG, JPEG, GIF, TIFF, BMP, EMF or placeable WMF file. Size, crop and description stay unless given. */
 	replace(bytes: Uint8Array, options?: DocNewPictureOptions): void;
 	remove(): void;
 }
@@ -464,9 +485,17 @@ export class DocEditor {
 	}
 
 	/** Carry a committed property edit over to the bytes later edits are built from. */
-	propertiesCommitted(edits: readonly OleDocumentPropertyEdit[]): void {
-		const result = editOleDocumentProperties(this.#base, edits);
+	propertiesCommitted(edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions): void {
+		const result = editOleDocumentProperties(this.#base, edits, options);
 		this.#base = result.ok ? result.bytes : this.#host.getBytes();
+		this.#source = undefined;
+	}
+
+	/** Commit a change of storages that hold none of the text, for later edits as well. */
+	changeStorages(change: (file: Uint8Array) => Uint8Array): void {
+		const base = change(this.#base);
+		this.#host.commit(change(this.#host.getBytes()));
+		this.#base = base;
 		this.#source = undefined;
 	}
 
@@ -552,7 +581,8 @@ function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expecte
 	const known = new Set(src.warnings);
 	if (next.ctx.text !== outcome.text) refuse('verification-text');
 	if (next.warnings.some((w) => !known.has(w))) refuse('verification-structure');
-	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
+	const fields = (s: EditSource) => s.fields.length + unlistedFields(s).length;
+	if (fields(next) - fields(src) !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
 	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
 	if (expected.pictures && next.objects.inlinePictures.length - src.objects.inlinePictures.length !== expected.pictures) refuse('verification-pictures');
 	if (expected.oleObjects && next.objects.oleObjects.length - src.objects.oleObjects.length !== expected.oleObjects) refuse('verification-objects');
@@ -1011,6 +1041,8 @@ function objectHandle(editor: DocEditor, object: DocOleObject): DocEditableObjec
 		setChart(change: DocGraphChange) { editor.apply((src) => setGraph(src, find(src), change)); },
 		get control() { return editor.read((src) => readDocControl(src.bytes, find(src))); },
 		get controlName() { return editor.read((src) => controlName(src.bytes, find(src))); },
+		get controlState() { return editor.read((src) => readControlState(src.bytes, find(src))); },
+		setControlState(state: DocControlStreams, options: DocControlPreviewOptions = {}) { editor.apply((src) => writeControlState(src, find(src), state, options.preview)); },
 		setControl(change: DocControlChange, options: DocControlPreviewOptions = {}) { editor.apply((src) => changeDocControl(src, find(src), change, options)); },
 		replace(options: DocNewObjectOptions) { editor.apply((src) => replaceObject(src, find(src), options)); },
 		setPreview(picture: Uint8Array | undefined, options: DocNewPictureOptions = {}) { editor.apply((src) => setPreview(src, find(src), picture, options)); },
@@ -1100,6 +1132,27 @@ function bookmarkHandle(editor: DocEditor, initial: string): DocEditableBookmark
 			});
 		},
 		remove() { editor.apply((src) => removeBookmark(src, find(src).name), { bookmarks: -1 }); },
+	});
+}
+
+function tagHandle(editor: DocEditor, kind: TagKind, id: number): DocEditableTag {
+	const find = (src: EditSource): number => {
+		const at = tagIds(src.ctx, kind).indexOf(id);
+		return at < 0 ? refuse('stale-tag') : at;
+	};
+	const get = <T>(read: (tag: DocTag, src: EditSource) => T): T => editor.read((src) => read(readTags(src.ctx, kind)[find(src)]!, src));
+	const mark = kind === 'xml' ? 1 : 0;
+	return Object.freeze({
+		get namespace() { return get((t) => t.namespace); },
+		get name() { return get((t) => t.name); },
+		get attributes() { return get((t) => t.attributes); },
+		get story() { return get((t) => t.story); },
+		get cpStart() { return get((t) => t.cpStart); },
+		get cpEnd() { return get((t) => t.cpEnd); },
+		get level() { return get((t) => t.level); },
+		get placeholder() { return get((t) => t.placeholder); },
+		get text() { return get((t, src) => src.ctx.text.slice(t.cpStart + mark, t.cpEnd - mark)); },
+		remove() { editor.apply((src) => (kind === 'xml' ? removeXmlTag : removeSmartTag)(src, find(src))); },
 	});
 }
 
@@ -1285,7 +1338,7 @@ function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision 
 }
 
 export const docHandles = {
-	compact(e: DocEditor): void { e.apply(compactDocument, {}, true); },
+	compact(e: DocEditor, options?: DocCompactOptions): void { e.apply((src) => compactDocument(src, options), {}, true); },
 	updateFields(e: DocEditor, options: DocUpdateFieldOptions, only?: (src: EditSource) => number): readonly DocFieldUpdate[] {
 		let updates: readonly DocFieldUpdate[] = [];
 		e.apply((src) => {
@@ -1335,8 +1388,8 @@ export const docHandles = {
 		e.apply((src) => insertObject(src, at, options));
 		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
 	},
-	addControl(e: DocEditor, at: number, options: DocNewControlOptions): DocEditableObject {
-		e.apply((src) => insertControl(src, at, options));
+	addControl(e: DocEditor, at: number, options: DocNewControlOptions | DocOtherControlOptions): DocEditableObject {
+		e.apply((src) => ('classId' in options ? insertOtherControl(src, at, options) : insertControl(src, at, options)));
 		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
 	},
 	addGraph(e: DocEditor, at: number, options: DocNewGraphOptions): DocEditableObject {
@@ -1347,7 +1400,7 @@ export const docHandles = {
 	setFormsOnly(e: DocEditor, value: boolean): void { e.apply((src) => setFormsOnly(src, value)); },
 	bookmarks: (e: DocEditor): readonly DocEditableBookmark[] => e.read((src) => Object.freeze(src.bookmarks.map((b) => bookmarkHandle(e, b.name)))),
 	styles: (e: DocEditor): readonly DocEditableStyle[] => e.read((src) => Object.freeze(src.formatting.styles.flatMap((s) => (s ? [styleHandle(e, s.istd)] : [])))),
-	addBuiltInStyles(e: DocEditor): void { e.apply(addBuiltInStyles); },
+	addBuiltInStyles(e: DocEditor, all: boolean): void { e.apply((src) => addBuiltInStyles(src, all)); },
 	addStyle(e: DocEditor, options: DocNewStyleOptions): DocEditableStyle {
 		let istd = 0;
 		e.apply((src) => {
@@ -1444,6 +1497,12 @@ export const docHandles = {
 			return added.outcome;
 		}, { comments: 1 });
 		return docHandles.comments(e)[index]!;
+	},
+	tags: (e: DocEditor, kind: TagKind): readonly DocEditableTag[] => e.read((src) => Object.freeze(tagIds(src.ctx, kind).map((id) => tagHandle(e, kind, id)))),
+	addTag(e: DocEditor, kind: TagKind, start: number, end: number, tag: DocNewXmlTag): DocEditableTag {
+		const before = new Set(e.read((src) => tagIds(src.ctx, kind)));
+		e.apply((src) => (kind === 'xml' ? addXmlTag : addSmartTag)(src, start, end, tag));
+		return tagHandle(e, kind, e.read((src) => tagIds(src.ctx, kind).find((id) => !before.has(id)) ?? refuse('stale-tag')));
 	},
 	addBookmark(e: DocEditor, name: string, start: number, end: number): DocEditableBookmark {
 		e.apply((src) => addBookmark(src, name, start, end), { bookmarks: 1 });

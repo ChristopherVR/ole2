@@ -102,6 +102,7 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0x9e: { cells: tagged(6), flag: 54, maskBytes: 1 },
 	0x9f: { cells: tagged(6), flag: 54, maskBytes: 1 },
 	0xa1: { cells: [[8, 8]], flag: 51, maskBytes: 2 },
+	0xa2: { cells: tagged(4), flag: 38, maskBytes: 2 },
 	0xa5: { cells: [...tagged(2), ...doubles(3, 18), [42, 2]], flag: 44, maskBytes: 1 },
 	0xa6: { cells: [...tagged(2), ...doubles(1, 18)], flag: 26, maskBytes: 1 },
 	// Layer: name, unused, colour, status, visible, print, active, lock, snap, glue.
@@ -113,6 +114,8 @@ const LAYOUTS: Readonly<Record<number, VsdCellLayout>> = {
 	0xaa: { cells: tagged(4), flag: 44, maskBytes: 2 },
 	0xb4: { cells: [[1, 8]], flag: 13, maskBytes: 1 },
 	0xb6: { cells: [[1, 8]], flag: 31, maskBytes: 4 },
+	// Connection points of an older kind.
+	0xb9: { cells: tagged(4), flag: 44, maskBytes: 3 },
 	// Settings of the document.
 	0xbc: { cells: [], flag: 38, maskBytes: 4 },
 	0xc1: { cells: tagged(2), flag: 27, maskBytes: 1 },

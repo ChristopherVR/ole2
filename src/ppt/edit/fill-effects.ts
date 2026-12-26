@@ -25,14 +25,22 @@ export interface PptGradient {
 	readonly shape: PptGradientShape;
 	/** Direction of a linear gradient in clockwise degrees; 0 runs from left to right. */
 	readonly angle?: number;
+	/** False when the angle of a linear gradient does not stretch with the shape. */
+	readonly scaled?: boolean;
 	/** Where a rectangular gradient starts, as fractions of the shape. */
 	readonly center?: { readonly x: number; readonly y: number };
 	readonly stops: readonly PptGradientStop[];
 }
 /** A gradient to write; it needs two or more stops. */
 export interface PptGradientChange {
-	readonly shape?: 'linear' | 'rectangular';
+	/**
+	 * `shape` follows the outline of the shape. `title` spreads from the title of a slide,
+	 * but PowerPoint 2007 and later draw it as `rectangular`.
+	 */
+	readonly shape?: PptGradientShape;
 	readonly angle?: number;
+	/** Whether the angle of a linear gradient stretches with the shape; true by default. */
+	readonly scaled?: boolean;
 	readonly center?: { readonly x: number; readonly y: number };
 	readonly stops: readonly PptGradientStop[];
 }
@@ -100,12 +108,16 @@ function patternFile(rows: readonly number[]): Uint8Array {
 	const header = new Uint8Array([0, 0, 0, 8, 0, 0, 0, 8, 1, 3, 0, 0, 0]);
 	return encodePngParts(header, Uint8Array.of(0, 0, 0, 255, 255, 255), Uint8Array.from(rows.flatMap((row) => [0, row])));
 }
+/** Rows of a preset pattern, one byte each; set bits show the foreground. */
+export const patternRows = (name: PptPatternName): number[] => rowsOf(PATTERNS[name]);
 /** Image file of a preset pattern, or undefined for an unknown name. */
 export const patternImage = (name: string): Uint8Array | undefined =>
 	Object.hasOwn(PATTERNS, name) ? patternFile(rowsOf(PATTERNS[name as PptPatternName])) : undefined;
+/** Rows of the two colour image of a pattern, as for `patternRows`; undefined for other images. */
+export const patternBits = (data: Uint8Array): number[] | undefined => (data[0] === 0x89 ? pngRows(data) : bitmapRows(data));
 /** Name of the preset pattern an image shows, or undefined for a custom one. */
 export function patternOf(data: Uint8Array): PptPatternName | undefined {
-	const rows = data[0] === 0x89 ? pngRows(data) : bitmapRows(data);
+	const rows = patternBits(data);
 	const hex = rows && hexOf(rows);
 	return (Object.keys(PATTERNS) as PptPatternName[]).find((name) => PATTERNS[name] === hex);
 }
@@ -212,8 +224,8 @@ export function readGradient(chain: readonly PptNode[], type: number, scheme?: r
 	}
 	return {
 		shape,
-		...(shape === 'linear' ? { angle: round(turned(value(PROP.fillAngle, 0) / FIXED), 2) } : {}),
-		...(shape === 'rectangular'
+		...(shape === 'linear' ? { angle: round(turned(value(PROP.fillAngle, 0) / FIXED), 2), ...(type === 4 ? { scaled: false } : {}) } : {}),
+		...(shape === 'rectangular' || (shape !== 'linear' && (value(PROP.fillToLeft, 0) || value(PROP.fillToTop, 0)))
 			? {
 					center: {
 						x: round(value(PROP.fillToLeft, 0) / FIXED, 4),
@@ -243,28 +255,27 @@ function focusStops(front: PptColor, back: PptColor, focus: number): PptGradient
 /** Properties that only one kind of fill uses: 387 to 421 except the opacity of the front colour. */
 export const FILL_KIND_PROPS: readonly number[] = Array.from({ length: 421 - 387 + 1 }, (_, i) => 387 + i);
 
+const GRADIENT_TYPES: Readonly<Record<PptGradientShape, number>> = { linear: 7, rectangular: 5, shape: 6, title: 8 };
+/** Refuse a gradient that cannot be stored, and give its stops in order. */
+export function checkGradient({ shape = 'linear', angle, scaled, center, stops }: PptGradientChange): PptGradientStop[] {
+	if (!Object.hasOwn(GRADIENT_TYPES, shape)) refuse('A gradient must be linear, rectangular, shape or title');
+	if (!Array.isArray(stops) || stops.length < 2 || stops.length > 100) refuse('A gradient needs 2 to 100 stops');
+	for (const { position } of stops as readonly PptGradientStop[])
+		if (typeof position !== 'number' || !(position >= 0 && position <= 1)) refuse('Gradient stop positions must be 0 to 1');
+	if (angle !== undefined && (shape !== 'linear' || !Number.isFinite(angle))) refuse('Only a linear gradient has an angle, in degrees');
+	if (scaled !== undefined && (shape !== 'linear' || typeof scaled !== 'boolean')) refuse('Only the angle of a linear gradient is scaled or not');
+	if (center !== undefined && (shape === 'linear' || ![center.x, center.y].every((v) => v >= 0 && v <= 1)))
+		refuse('A linear gradient has no center; others have one as fractions of the shape');
+	return [...(stops as readonly PptGradientStop[])].sort((a, b) => a.position - b.position);
+}
 export function writeGradient(shape: PptNode, gradient: PptGradientChange): void {
-	const kind = gradient.shape ?? 'linear';
-	if (kind !== 'linear' && kind !== 'rectangular') refuse('A new gradient must be linear or rectangular');
-	const { angle, center } = gradient;
-	if (!Array.isArray(gradient.stops) || gradient.stops.length < 2 || gradient.stops.length > 100)
-		refuse('A gradient needs 2 to 100 stops');
-	const stops = [...(gradient.stops as readonly PptGradientStop[])]
-		.map(({ position, color }) => {
-			if (typeof position !== 'number' || !(position >= 0 && position <= 1))
-				refuse('Gradient stop positions must be 0 to 1');
-			return { position, color: colorRef(color) };
-		})
-		.sort((a, b) => a.position - b.position);
-	if (angle !== undefined && (kind !== 'linear' || !Number.isFinite(angle)))
-		refuse('Only a linear gradient has an angle, in degrees');
-	if (center !== undefined && (kind !== 'rectangular' || ![center.x, center.y].every((v) => v >= 0 && v <= 1)))
-		refuse('Only a rectangular gradient has a center, as fractions of the shape');
+	const stops = checkGradient(gradient).map(({ position, color }) => ({ position, color: colorRef(color) }));
+	const { shape: kind = 'linear', angle, scaled, center } = gradient;
 	const fraction = (v: number): number | undefined => (v ? Math.round(v * FIXED) : undefined);
 	setProps(
 		shape,
 		new Map<number, number | undefined>([
-			[PROP.fillType, kind === 'linear' ? 7 : 5],
+			[PROP.fillType, scaled === false ? 4 : GRADIENT_TYPES[kind]],
 			[PROP.fillColor, stops[0]!.color],
 			[PROP.fillBackColor, stops[stops.length - 1]!.color],
 			[PROP.fillFocus, 100],

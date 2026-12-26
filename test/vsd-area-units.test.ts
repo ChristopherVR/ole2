@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createVsd, parseVsd, UnsupportedOle2EditError } from '../src/index.js';
 import { writeVsdFormula, type VsdFormulaNames } from '../src/vsd-formula-text.js';
@@ -50,12 +51,22 @@ describe('VSD units of area and pairs of units in a cell', () => {
 		expect(read.cell('Height').formula).toBe('9 c 6*2');
 	});
 
-	// Visio has a result for these, but by rules that are not known or that give no useful value.
+	it('rounds them in the odd ways of Visio 16', { timeout: 30_000 }, () => {
+		const { shape } = box();
+		shape.setUserRow('Row', {});
+		const samples = JSON.parse(
+			readFileSync(new URL('./fixtures/vsd/rounded-units.json', import.meta.url), 'utf8'),
+		) as [string, number | string][];
+		for (const [formula, expected] of samples) {
+			shape.setFormula('User.Row', formula);
+			const { error, value } = shape.cell('User.Row');
+			if (typeof expected === 'string') expect(error, formula).toBe(expected);
+			else expect(Math.abs((value as number) - expected), formula).toBeLessThanOrEqual(1e-9 * Math.max(1, Math.abs(expected)));
+		}
+	});
+
+	// Visio refuses these too, or has a result by a rule that is not known.
 	it.each([
-		'INT(2.7 acre)',
-		'ROUND(2.55 ha,1)',
-		'ROUND(1 p 6.55,1)',
-		'INT(-(1 p 6.5))',
 		'"1p-6"+0 in',
 		'1 ac',
 		'1 acres',

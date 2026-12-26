@@ -7,6 +7,7 @@
  * @module doc-edit-table-styles
  */
 import { refuse } from './doc-edit-error.js';
+import { partFontNumber } from './doc-word-fonts.js';
 import { borderOperand, characterEdits, colorRef, integer, paragraphEdits } from './doc-edit-format.js';
 import type { CharacterFormatContext, ParagraphFormatContext } from './doc-edit-format.js';
 import type { DocBorderInput, DocCharacterFormatChange, DocParagraphFormatChange, DocShadingInput } from './doc-edit-format-types.js';
@@ -130,7 +131,7 @@ export function editTableStyle(kind: keyof typeof CONDITIONS, grpprl: Uint8Array
 		if (part) keys(part, [...LOOK, 'character', 'paragraph']);
 		const edits = part === null ? null
 			: kind === 'table' ? [...partBorders(part), ...lookEdits(part)]
-				: kind === 'character' ? characterEdits(part.character ?? {}, character) : paragraphEdits(part.paragraph ?? {}, paragraph);
+				: kind === 'character' ? characterEdits(part.character ?? {}, { ...character, fontIndex: partFontNumber }) : paragraphEdits(part.paragraph ?? {}, paragraph);
 		if (!edits || edits.length) out = editPart(out, CONDITIONS[kind], TABLE_PARTS[name], edits && ((inner) => editGrpprl(inner, edits)));
 	}
 	// Word shows bands only for a style that says how many rows or columns one has.

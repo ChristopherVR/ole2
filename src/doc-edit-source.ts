@@ -434,6 +434,9 @@ function shareWithGlossary(ctx: StoryContext, word: DataView): void {
 	for (const offset of [cbMacOffset, ...[12, 12.5, 13, 13.5].map((i) => fibRgFcLcbOffset + i * 8)]) word.setUint32(at + offset, word.getUint32(offset, true), true);
 }
 
+/** Limits and properties of smart tags. */
+const [TAG_LIMITS, TAG_STORE] = [117, 118];
+
 /** Store rewritten tables: in place when the size is unchanged and nothing else points there, else at the end. */
 function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView, trailing: ReadonlyMap<number, Uint8Array> = new Map()): Uint8Array {
 	const pairs = Array.from({ length: ctx.fib.fibRgFcLcbCount }, (_, i) => ctx.pair(i));
@@ -443,7 +446,15 @@ function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView, t
 	const parts: Uint8Array[] = [];
 	const table = ctx.table.slice();
 	let end = table.length;
-	for (const [index, bytes] of updates) {
+	// Word reads the properties of smart tags right after their limits, whatever the block says.
+	const limits = updates.get(TAG_LIMITS), store = pairs[TAG_STORE];
+	const tagsMove = !!limits && !!store && (limits.length !== pairs[TAG_LIMITS]!.lcb || (updates.get(TAG_STORE)?.length ?? store.lcb) !== store.lcb || shared(TAG_LIMITS) || shared(TAG_STORE));
+	const order = new Map(updates);
+	if (tagsMove) for (const [index, bytes] of [[TAG_LIMITS, limits], [TAG_STORE, updates.get(TAG_STORE) ?? ctx.table.slice(store.fc, store.fc + store.lcb)]] as const) {
+		order.delete(index);
+		order.set(index, bytes);
+	}
+	for (const [index, bytes] of order) {
 		const at = pairs[index]!;
 		const slot = ctx.fib.fibRgFcLcbOffset + index * 8;
 		if (bytes === null) {
@@ -451,7 +462,7 @@ function writeTables(ctx: StoryContext, updates: TableUpdates, word: DataView, t
 			continue;
 		}
 		const extra = trailing.get(index);
-		if (!extra && bytes.length === at.lcb && !shared(index)) {
+		if (!extra && bytes.length === at.lcb && !shared(index) && !(tagsMove && (index === TAG_LIMITS || index === TAG_STORE))) {
 			table.set(bytes, at.fc);
 			continue;
 		}

@@ -248,6 +248,26 @@ describe('XLS chart parts', () => {
 		reopen(document);
 	});
 
+	it('adds and removes series beside trend lines, error bars and a second axis', () => {
+		const document = data();
+		const chart = insert(document, {
+			type: 'column',
+			series: [S('B', { trendlines: [{}] }), S('C', { errorBars: { y: {} } }), S('D', { type: 'line', secondary: true, trendlines: [{}] })],
+		});
+		chart.addSeries(S('E'));
+		const shown = () => chart.series.map(({ name, group, trendlines, errorBars }) => [name!.text, chart.groups[group]!.secondary, trendlines?.length ?? 0, errorBars !== undefined]);
+		expect(shown()).toEqual([['North', false, 1, false], ['South', false, 0, true], ['West', true, 1, false], ['Size', false, 0, false]]);
+		chart.removeSeries(0);
+		chart.removeSeries(2);
+		chart.removeSeries(0);
+		// The last series moves to the primary axes, which stay.
+		expect(shown()).toEqual([['West', false, 1, false]]);
+		expect(chart.groups).toMatchObject([{ type: 'line', secondary: false }]);
+		expect(chart.axes.value).toBeDefined();
+		expect(chart.axes.secondaryValue).toBeUndefined();
+		reopen(document);
+	});
+
 	it('survives a protected save, and copying its sheet', () => {
 		const document = data();
 		insert(document, {

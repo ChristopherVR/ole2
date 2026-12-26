@@ -1,4 +1,7 @@
+import type { VbaDocument } from './vba-document.js';
+import { docVba } from './vba-store-doc.js';
 import type { OleDocumentPropertyEdit } from './ole-document-properties.js';
+import type { OlePropertyEditOptions } from './ole-property-types.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-document-doc-editor.js';
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
@@ -7,6 +10,7 @@ import type { ParsedDocCharacterRun } from './ole-document-doc-runs.js';
 import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 import type { DocNewControlOptions } from './doc-edit-controls.js';
+import type { DocCompactOptions } from './doc-compact.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
@@ -16,11 +20,17 @@ import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-res
 import type { DocVariable } from './doc-variables.js';
 import type { DocNewAutoTextOptions } from './doc-autotext.js';
 import type {
-	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
+	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableTag, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
-import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
+import { insertEntryField, insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
+import { unlistedFields } from './doc-unlisted-fields.js';
+import type { DocEntryField } from './doc-unlisted-fields.js';
+import type { DocOtherControlOptions } from './doc-edit-other-controls.js';
+import { replaceWithAnchors } from './doc-edit-anchors.js';
+import { refuse } from './doc-edit-error.js';
+import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 import { changeAuthor } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
 import { chain } from './doc-edit-text.js';
@@ -104,7 +114,7 @@ const DOC_CAPABILITIES = Object.freeze({
 	read: Object.freeze([
 		'paragraph-text', 'character-runs', 'direct-character-formatting', 'paragraph-style-index', 'direct-paragraph-alignment', 'compound-streams',
 		'resolved-formatting', 'stories', 'tables', 'headers-footers', 'notes', 'comments', 'text-boxes', 'fields', 'bookmarks', 'styles',
-		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables', 'list-numbers',
+		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'table-styles', 'tracked-changes', 'autotext', 'document-variables', 'list-numbers', 'smart-tags', 'xml-tags', 'entry-fields',
 	]),
 	write: Object.freeze([
 		'paragraph-text', 'existing-direct-bold-italic', 'existing-direct-font-size', 'existing-direct-underline', 'existing-direct-paragraph-alignment',
@@ -112,16 +122,15 @@ const DOC_CAPABILITIES = Object.freeze({
 		'headers-footers', 'notes', 'comments', 'text-boxes', 'field-results', 'field-instructions', 'bookmarks', 'style-formatting',
 		'notes-insert-delete', 'comments-insert-delete', 'section-page-setup', 'list-levels', 'row-cell-formatting', 'tables-insert-delete', 'table-columns', 'fields-insert-delete', 'hyperlinks', 'sections-insert-delete', 'inline-pictures', 'floating-shapes', 'text-boxes-insert-delete', 'cell-merge-split', 'comment-replies', 'note-marks', 'lists', 'styles-insert', 'fresh-document',
 		'form-fields', 'embedded-objects', 'activex-controls', 'charts', 'shape-groups', 'word-art', 'linked-text-boxes', 'table-styles', 'tracked-changes', 'record-changes', 'autotext',
-		'field-calculation', 'document-variables', 'built-in-styles', 'compaction',
+		'field-calculation', 'document-variables', 'built-in-styles', 'compaction', 'smart-tags', 'xml-tags', 'entry-fields', 'tables-of-contents',
 	]),
 	limitations: Object.freeze([
-		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Fields are worked out only by updateFields. Those that need page layout or other files keep their stored result.',
-		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
-		'A populated position table that MS-DOC reserves refuses text changes.',
+		'Edits that would remove a note or comment reference, a drawing anchor, a custom XML mark or half a field refuse unless removeAnchors is set; those that would remove a cell, row or section mark always do.',
+		'Fields are worked out only by updateFields. Page numbers, answers and other files come from its options; without them such fields keep their stored result.',
+		'Text changes discard deprecated layout and undo caches and tables that MS-DOC reserves, and mark the edited paragraphs for a new spelling check.',
 		'Drawing objects can stand in the main text, headers and footers only.',
-		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, character and paragraph formatting and whole rows.',
-		'Content controls are plain text in this format. The custom XML tags of Word 2003 are kept but not exposed.',
+		'Edits are recorded as tracked changes only while recordChanges is set, and only those Word tracks: text, formatting of characters, paragraphs, rows, cells and pages, whole rows and new drawings.',
+		'Content controls are plain text in this format. Current versions of Word remove the custom XML tags of Word 2003.',
 		'Run handles expire after every edit. Other handles follow their item until it is deleted.',
 		'Unsupported edits and processing limits throw without changing the document.',
 		'Text uses the bounded DOC codec defaults: 16,777,216 characters and 65,536 pieces or field records.',
@@ -130,6 +139,16 @@ const DOC_CAPABILITIES = Object.freeze({
 		'Paragraph alignment inspection is bounded to 262,144 SPRM records before allocation, including shared or stale formatting runs.',
 	]),
 });
+
+/** Options of `replaceRange`. */
+export interface DocReplaceOptions {
+	/**
+	 * Delete what the range anchors, as Word does with a selection: notes, drawings, comments whose whole text is
+	 * in the range, XML tags, and fields as a whole, also those the range cuts. Other comments and XML tags stay
+	 * and only the text around their marks goes; so does a drawing anchored at the very start, within a paragraph.
+	 */
+	readonly removeAnchors?: boolean;
+}
 
 const ALIGNMENTS = { start: 'left', center: 'center', end: 'right', justify: 'justify' } as const;
 
@@ -173,8 +192,14 @@ export class DocDocument extends Ole2DocumentBase {
 		this.#index(text, () => undefined);
 	}
 
-	protected override propertiesCommitted(edits: readonly OleDocumentPropertyEdit[]): void {
-		this.#editor.propertiesCommitted(edits);
+	protected override propertiesCommitted(edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions): void {
+		this.#editor.propertiesCommitted(edits, options);
+	}
+
+	#vba: VbaDocument | undefined;
+	/** The macro project of the document. Its macros are text here and never run. */
+	get vba(): VbaDocument {
+		return (this.#vba ??= docVba({ bytes: () => this.getBytes(), edit: (change) => this.#editor.changeStorages(change), document: this }));
 	}
 
 	/** Commit engine output. The handles are matched afterwards, once the editor knows how text moved. */
@@ -305,8 +330,11 @@ export class DocDocument extends Ole2DocumentBase {
 	get objects(): readonly DocEditableObject[] { return docHandles.objects(this.#editor); }
 	/** Embed a file at a position, shown by a preview picture. Office files keep their application; other files need `fileName`. */
 	addObject(cp: number, options: DocNewObjectOptions): DocEditableObject { return docHandles.addObject(this.#editor, cp, options); }
-	/** Add an ActiveX control of Microsoft Forms, such as a `checkBox` or `textBox`, at a position. */
-	addControl(cp: number, options: DocNewControlOptions): DocEditableObject { return docHandles.addControl(this.#editor, cp, options); }
+	/**
+	 * Add an ActiveX control of Microsoft Forms, such as a `checkBox` or `textBox`, at a position. A control of
+	 * another library needs its `classId`, `progId`, a `preview` and the `state` that such a control wrote.
+	 */
+	addControl(cp: number, options: DocNewControlOptions | DocOtherControlOptions): DocEditableObject { return docHandles.addControl(this.#editor, cp, options); }
 	/** Embed a Microsoft Graph chart with its data. Its picture is drawn from the data unless `preview` gives one. */
 	addChart(cp: number, options: DocNewGraphOptions): DocEditableObject { return docHandles.addGraph(this.#editor, cp, options); }
 	/** Only form fields can be filled in. Setting it uses no password; clearing it drops one. */
@@ -325,8 +353,8 @@ export class DocDocument extends Ole2DocumentBase {
 	set trackChanges(value: boolean) { docHandles.setTracksChanges(this.#editor, value); }
 	/**
 	 * Write edits made here as tracked changes of this author; `undefined` stops it. Removed text stays in
-	 * the document until its deletion is accepted. As in Word, changes to columns, merged cells, shapes,
-	 * comments, styles and page setup are made without a track.
+	 * the document until its deletion is accepted. As in Word, changes to merged cells, comments, bookmarks
+	 * and styles, and moved shapes, are made without a track; so are changes to columns here.
 	 */
 	get recordChanges(): DocChangeAuthor | undefined { return this.#editor.recording; }
 	set recordChanges(value: DocChangeAuthor | undefined) { this.#editor.recording = value === undefined ? undefined : changeAuthor(value); }
@@ -351,10 +379,26 @@ export class DocDocument extends Ole2DocumentBase {
 	get bookmarks(): readonly DocEditableBookmark[] { return docHandles.bookmarks(this.#editor); }
 	get styles(): readonly DocEditableStyle[] { return docHandles.styles(this.#editor); }
 
-	/** Replace absolute CPs `[cpStart, cpEnd)`, inside one story, with text of any length. `\r` or `\n` starts a paragraph. */
-	replaceRange(cpStart: number, cpEnd: number, text: string): void {
-		this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
+	/**
+	 * Replace absolute CPs `[cpStart, cpEnd)`, inside one story, with text of any length. `\r` or `\n` starts a
+	 * paragraph. A range with a note, comment, drawing, half a field or an XML tag refuses, unless
+	 * `removeAnchors` asks to delete it as Word does.
+	 */
+	replaceRange(cpStart: number, cpEnd: number, text: string, options: DocReplaceOptions = {}): void {
+		if (!options.removeAnchors) return this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
+		this.#edit((src) => ({ ...replaceWithAnchors(src, cpStart, cpEnd, text), withText: true }));
 	}
+	/** Smart tags: names and attributes that Word put on text. Damaged tables throw. */
+	get smartTags(): readonly DocEditableTag[] { return docHandles.tags(this.#editor, 'smart'); }
+	/** Put absolute CPs `[cpStart, cpEnd)` of one story in a smart tag. */
+	addSmartTag(cpStart: number, cpEnd: number, tag: DocNewTag): DocEditableTag { return docHandles.addTag(this.#editor, 'smart', cpStart, cpEnd, tag); }
+	/** Custom XML tags of Word 2003. */
+	get xmlTags(): readonly DocEditableTag[] { return docHandles.tags(this.#editor, 'xml'); }
+	/**
+	 * Put text of one paragraph, or whole paragraphs, in a custom XML tag. The tag adds a mark at either end.
+	 * Word 2003 shows these tags; later versions remove them when they open the file.
+	 */
+	addXmlTag(cpStart: number, cpEnd: number, tag: DocNewXmlTag): DocEditableTag { return docHandles.addTag(this.#editor, 'xml', cpStart, cpEnd, tag); }
 	/** Set or remove direct character formatting on absolute CPs `[cpStart, cpEnd)` of one story. */
 	formatRange(cpStart: number, cpEnd: number, change: DocCharacterFormatChange): void {
 		this.#edit((src) => formatCharacters(src, cpStart, cpEnd, change));
@@ -372,12 +416,12 @@ export class DocDocument extends Ole2DocumentBase {
 	/** Another instance of a list, to number or format some of its paragraphs differently. */
 	addListInstance(list: number): DocEditableListInstance { return docHandles.addListInstance(this.#editor, list); }
 	/**
-	 * Add a paragraph, character or table style; its `istd` is the `styleId` that text uses. With the name of a
+	 * Add a paragraph, character, table or list style; its `istd` is the `styleId` that text uses. With the name of a
 	 * built-in style, such as `Title` or `List Bullet`, it is that style and has a look to start from.
 	 */
 	addStyle(options: DocNewStyleOptions): DocEditableStyle { return docHandles.addStyle(this.#editor, options); }
-	/** Add every built-in style the document does not have, such as Title, Caption, TOC 1 to 9 and Table Grid. */
-	addBuiltInStyles(): void { docHandles.addBuiltInStyles(this.#editor); }
+	/** Add every built-in style the document does not have, such as Title, Caption, TOC 1 to 9 and Table Grid. `all` adds the 245 further table styles and three list styles too. */
+	addBuiltInStyles(options: { readonly all?: boolean } = {}): void { docHandles.addBuiltInStyles(this.#editor, options.all === true); }
 	get sections(): readonly DocEditableSection[] { return docHandles.sections(this.#editor); }
 	/** End a section at a main-story CP and return the section after it, which keeps the page setup unless changed. */
 	addSectionBreak(cp: number, change: DocSectionFormatChange = {}): DocEditableSection { return docHandles.addSectionBreak(this.#editor, cp, change); }
@@ -395,14 +439,16 @@ export class DocDocument extends Ole2DocumentBase {
 
 	/**
 	 * Work out the results of REF, DATE, TIME, SEQ, IF, formula, document property and similar fields, in the
-	 * order Word does. Fields that need page layout or other files keep their result.
+	 * order Word does. Page numbers and tables of contents need `layout`, included files `include` and
+	 * questions `answer`; without them such fields keep their result.
 	 */
 	updateFields(options: DocUpdateFieldOptions = {}): readonly DocFieldUpdate[] { return docHandles.updateFields(this.#editor, options); }
 	/**
 	 * Rewrite the file with only what the document still uses. This drops the text, formatting, pictures and
-	 * objects that edits, by this library or by Word's fast saves, replaced or deleted.
+	 * objects that edits, by this library or by Word's fast saves, replaced or deleted. `dropUnused` also takes
+	 * out unused styles, fonts and names of authors.
 	 */
-	compact(): void { docHandles.compact(this.#editor); }
+	compact(options?: DocCompactOptions): void { docHandles.compact(this.#editor, options); }
 	/** Values the document keeps for macros and DOCVARIABLE fields. */
 	get variables(): readonly DocVariable[] { return docHandles.variables(this.#editor); }
 	/** Add or change a variable; `undefined` deletes it. */
@@ -412,6 +458,10 @@ export class DocDocument extends Ole2DocumentBase {
 	addField(cp: number, instruction: string, result = '', options: DocNewFieldOptions = {}): DocEditableField {
 		return docHandles.addField(this.#editor, cp, (src) => insertField(src, cp, instruction, result, options));
 	}
+	/** Entries for indexes and tables of contents: XE, TC and RD fields, which Word stores without a result. */
+	get entryFields(): readonly DocEntryField[] { return this.#editor.read(unlistedFields); }
+	/** Add such an entry, `XE "apple:pie"` for example, at an absolute CP. `replaceRange(cpBegin, cpEnd + 1, '')` removes one. */
+	addEntryField(cp: number, instruction: string): void { this.#edit((src) => insertEntryField(src, cp, instruction)); }
 	/** Make `[cpStart, cpEnd)` of one paragraph a link; equal positions add a link with `options.text`. */
 	addHyperlink(cpStart: number, cpEnd: number, options: DocNewHyperlinkOptions): DocEditableField {
 		return docHandles.addField(this.#editor, cpStart, (src) => (cpStart === cpEnd ? insertHyperlink(src, cpStart, cpEnd, options) : chain(src, [
@@ -420,7 +470,7 @@ export class DocDocument extends Ole2DocumentBase {
 		])));
 	}
 
-	/** Add an inline PNG, JPEG, BMP, EMF or placeable WMF picture at an absolute CP of any story. */
+	/** Add an inline PNG, JPEG, GIF, TIFF, BMP, EMF or placeable WMF picture at an absolute CP of any story. */
 	addPicture(cp: number, bytes: Uint8Array, options: DocNewPictureOptions = {}): DocEditablePicture {
 		return docHandles.addPicture(this.#editor, cp, bytes, options);
 	}

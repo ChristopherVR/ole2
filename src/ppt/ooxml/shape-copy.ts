@@ -1,0 +1,260 @@
+/**
+ * The OOXML copy of a shape (the metroBlob property): a package with the shape
+ * as DrawingML and a checksum of the binary records it belongs to.
+ *
+ * PowerPoint 16 takes position, size, name, alternative text, text and most
+ * links from the binary records and everything else from the copy, as long as
+ * the checksum still fits. It accepts an empty checksum for any records.
+ *
+ * @module ppt/ooxml/shape-copy
+ */
+
+import { encodePicture } from '../edit/pictures.js';
+import type { PptNode } from '../edit/record-node.js';
+import type { PptFillChange, PptLineChange } from '../edit/shape-format.js';
+import { getComplexProp, PROP, setComplexProp } from '../edit/shape-props.js';
+import { FSP, fspOf, shapeFlags, type Rect } from '../edit/shape-tree.js';
+import { refuse } from '../edit/text-body.js';
+import type { PptLink, PptLinkTrigger, PptShowAction } from '../edit/links.js';
+import { drawing, RELATIONSHIPS, SHAPE_ORDER, writeFillXml, writeLineXml } from './drawing-xml.js';
+import { readTextXml, writeTextXml } from './text-xml.js';
+import type { PptCrop } from '../edit/shape-insert.js';
+import { attribute, child, element, elements, parseXml, placeChild, setAttribute, writeXml, XmlError, type XmlDocument, type XmlElement } from './xml.js';
+import { ZipError, ZipPackage } from './zip.js';
+
+/** What the OOXML copy of a shape holds. `checksum` belongs to a part of a larger shape that has the copy. */
+export type PptOoxmlKind = 'shape' | 'connector' | 'picture' | 'group' | 'table' | 'smartArt' | 'chart' | 'graphicFrame' | 'checksum' | 'other';
+export interface PptOoxmlCopy {
+	readonly kind: PptOoxmlKind;
+	/** Name of the part with the shape, such as 'drs/shapexml.xml'. */
+	readonly part?: string;
+	/** Namespace of what a graphic frame holds. */
+	readonly contentUri?: string;
+	readonly parts: readonly string[];
+	/** The whole package: a ZIP file. */
+	readonly data: Uint8Array;
+}
+
+/** Shape type of a picture. */
+export const PICTURE_FRAME = 75;
+const DOWN_REVISION = '/relationships/downRev';
+const PACKAGE_RELATIONSHIPS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const EMU_PER_UNIT = 1587.5;
+const JUMPS: Readonly<Record<PptShowAction, string>> = { nextSlide: 'nextslide', previousSlide: 'previousslide', firstSlide: 'firstslide', lastSlide: 'lastslide', lastSlideViewed: 'lastslideviewed', endShow: 'endshow' };
+const CONTENT: Readonly<Record<string, PptOoxmlKind>> = { table: 'table', diagram: 'smartArt', chart: 'chart' };
+const MIME: Readonly<Record<string, string>> = { png: 'image/png', jpg: 'image/jpeg', bmp: 'image/bmp', emf: 'image/x-emf', wmf: 'image/x-wmf' };
+
+const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+/** Refusals of the edit model instead of package errors. */
+export function guarded<T>(read: () => T): T {
+	try {
+		return read();
+	} catch (error) {
+		if (error instanceof ZipError || error instanceof XmlError) refuse(`OOXML copy cannot be read: ${error.message}`);
+		throw error;
+	}
+}
+
+function kindOf(root: XmlElement): { kind: PptOoxmlKind; uri?: string } {
+	if (child(root, 'p:nvSpPr')) return { kind: 'shape' };
+	if (child(root, 'p:nvCxnSpPr')) return { kind: 'connector' };
+	if (child(root, 'p:nvPicPr')) return { kind: 'picture' };
+	if (child(root, 'p:nvGrpSpPr')) return { kind: 'group' };
+	const data = child(child(root, 'a:graphic'), 'a:graphicData');
+	const uri = data && attribute(data, 'uri');
+	if (!uri) return { kind: 'other' };
+	return { kind: CONTENT[uri.slice(uri.lastIndexOf('/') + 1)] ?? 'graphicFrame', uri };
+}
+
+export class ShapeCopy {
+	readonly kind: PptOoxmlKind;
+	readonly uri: string | undefined;
+	readonly part: string | undefined;
+	readonly #package: ZipPackage;
+	readonly #xml: XmlDocument | undefined;
+	readonly #downRevision: string | undefined;
+
+	constructor(bytes: Uint8Array) {
+		this.#package = new ZipPackage(bytes);
+		const targets = elements(this.#relationships('_rels/.rels').root).map((item) => ({ type: attribute(item, 'Type') ?? '', target: (attribute(item, 'Target') ?? '').replace(/^\//, '') }));
+		this.#downRevision = targets.find((item) => item.type.endsWith(DOWN_REVISION))?.target;
+		this.part = targets.find((item) => !item.type.endsWith(DOWN_REVISION))?.target;
+		if (!this.part) {
+			this.kind = 'checksum';
+			return;
+		}
+		this.#xml = this.#read(this.part);
+		const { kind, uri } = kindOf(this.#xml.root);
+		this.kind = kind;
+		this.uri = uri;
+	}
+	#read(name: string): XmlDocument {
+		return parseXml(decode(this.#package.read(name) ?? refuse(`OOXML copy has no part ${name}`)));
+	}
+	#relationships(name: string): XmlDocument {
+		return this.#package.has(name) ? this.#read(name) : { before: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n', root: element('Relationships', { xmlns: PACKAGE_RELATIONSHIPS }), after: '' };
+	}
+	get parts(): string[] {
+		return this.#package.names;
+	}
+	get root(): XmlElement {
+		return this.#xml?.root ?? refuse('OOXML copy holds no shape');
+	}
+	/** Non-visual properties: name, alternative text and links. */
+	get identity(): XmlElement {
+		const holder = elements(this.root).find((item) => item.name.startsWith('p:nv'));
+		return child(holder, 'p:cNvPr') ?? refuse('OOXML copy has no shape properties');
+	}
+	get properties(): XmlElement {
+		return child(this.root, 'p:spPr') ?? refuse('OOXML copy has no shape properties');
+	}
+	get style(): XmlElement | undefined {
+		return child(this.root, 'p:style');
+	}
+	get line(): XmlElement | undefined {
+		return child(this.properties, 'a:ln');
+	}
+
+	/** Move and scale the frame like the binary anchor, whose units are 1/576 inch. */
+	moveFrame(from: Rect, to: Rect): void {
+		const frame = this.#frame();
+		const off = child(frame, 'a:off');
+		const ext = child(frame, 'a:ext');
+		// A placeholder can take its place from the layout; the anchor alone decides then.
+		if (!off || !ext) return;
+		for (const [at, size, start, extent] of [['x', 'cx', 'x', 'width'], ['y', 'cy', 'y', 'height']] as const) {
+			const scale = from[extent] ? to[extent] / from[extent] : 1;
+			const position = to[start] * EMU_PER_UNIT + (Number(attribute(off, at)) - from[start] * EMU_PER_UNIT) * scale;
+			setAttribute(off, at, Math.round(position));
+			setAttribute(ext, size, Math.max(0, Math.round(Number(attribute(ext, size)) * scale)));
+		}
+	}
+	#frame(): XmlElement | undefined {
+		return child(this.root, 'p:xfrm') ?? child(child(this.root, 'p:spPr'), 'a:xfrm');
+	}
+	get orientation(): { rotation: number; flipH: boolean; flipV: boolean } {
+		const frame = this.#frame();
+		const on = (name: string): boolean => ['1', 'true'].includes((frame && attribute(frame, name)) ?? '');
+		return { rotation: Number((frame && attribute(frame, 'rot')) ?? 0) / 60000, flipH: on('flipH'), flipV: on('flipV') };
+	}
+	/** `angle` in clockwise degrees. */
+	setOrientation(angle: number, flipHorizontal: boolean, flipVertical: boolean): void {
+		let frame = this.#frame();
+		if (!frame) {
+			frame = drawing('a:xfrm');
+			placeChild(this.properties, frame, SHAPE_ORDER);
+		}
+		setAttribute(frame, 'rot', Math.round(angle * 60000) || undefined);
+		setAttribute(frame, 'flipH', flipHorizontal ? 1 : undefined);
+		setAttribute(frame, 'flipV', flipVertical ? 1 : undefined);
+	}
+	setFill(change: PptFillChange): void {
+		const picture = change.picture ? this.addPicture(change.picture.data) : undefined;
+		writeFillXml(this.properties, this.style, change, picture);
+	}
+	setLine(change: PptLineChange): void {
+		const line = this.line ?? drawing('a:ln');
+		writeLineXml(line, this.style, change);
+		placeChild(this.properties, line, SHAPE_ORDER);
+	}
+	/** Show another image in the copy of a picture. */
+	setPicture(data: Uint8Array): void {
+		const image = child(child(this.root, 'p:blipFill'), 'a:blip') ?? refuse('OOXML copy is not a picture');
+		image.children = [];
+		setAttribute(image, 'r:link', undefined);
+		setAttribute(image, 'xmlns:r', RELATIONSHIPS);
+		setAttribute(image, 'r:embed', this.addPicture(data));
+	}
+	/** Fractions of the image cut from each side; undefined for other copies than pictures. */
+	get crop(): PptCrop | undefined {
+		const image = child(this.root, 'p:blipFill');
+		if (!image) return undefined;
+		const area = child(image, 'a:srcRect');
+		const side = (name: string): number => Number((area && attribute(area, name)) ?? 0) / 100000;
+		return { left: side('l'), top: side('t'), right: side('r'), bottom: side('b') };
+	}
+	setCrop(crop: PptCrop): void {
+		const image = child(this.root, 'p:blipFill') ?? refuse('OOXML copy is not a picture');
+		const side = (value: number): number | undefined => Math.round(value * 100000) || undefined;
+		placeChild(image, drawing('a:srcRect', { l: side(crop.left), t: side(crop.top), r: side(crop.right), b: side(crop.bottom) }), ['a:blip', 'a:srcRect', 'a:tile', 'a:stretch']);
+	}
+	/** Text that only the copy holds; undefined for shapes without text. */
+	get text(): string | undefined {
+		const body = child(this.root, 'p:txBody');
+		return body && readTextXml(body);
+	}
+	setText(text: string): void {
+		writeTextXml(child(this.root, 'p:txBody') ?? refuse('OOXML copy has no text body'), text);
+	}
+	setLink(link: PptLink | undefined, trigger: PptLinkTrigger): void {
+		const { identity } = this;
+		const name = trigger === 'click' ? 'a:hlinkClick' : 'a:hlinkHover';
+		identity.children = identity.children.filter((item) => typeof item === 'string' || item.name !== name);
+		if (!link) return;
+		const common = { 'xmlns:r': RELATIONSHIPS, tooltip: link.tooltip };
+		let node: XmlElement;
+		if (link.type === 'url') node = drawing(name, { ...common, 'r:id': this.#relate('hyperlink', link.url, true) });
+		else if (link.type === 'action') node = drawing(name, { ...common, 'r:id': '', action: `ppaction://hlinkshowjump?jump=${JUMPS[link.action]}` });
+		else return refuse('An OOXML copy can take only links to web addresses and show actions');
+		placeChild(identity, node, ['a:hlinkClick', 'a:hlinkHover', 'a:extLst']);
+	}
+
+	#relate(type: string, target: string, external: boolean): string {
+		const slash = this.part!.lastIndexOf('/');
+		const name = `${this.part!.slice(0, slash + 1)}_rels/${this.part!.slice(slash + 1)}.rels`;
+		const list = this.#relationships(name);
+		const used = new Set(elements(list.root).map((item) => attribute(item, 'Id')));
+		let id = 1;
+		while (used.has(`rId${id}`)) id++;
+		list.root.children.push(element('Relationship', { Id: `rId${id}`, Type: `${RELATIONSHIPS}/${type}`, Target: target, TargetMode: external ? 'External' : undefined }));
+		this.#package.set(name, encode(writeXml(list)));
+		return `rId${id}`;
+	}
+	/** Add an image and return its relationship. */
+	addPicture(data: Uint8Array): string {
+		const { extension: format } = encodePicture(data);
+		const extension = format === 'dib' ? 'bmp' : format;
+		let index = 1;
+		while (this.#package.names.some((name) => name.startsWith(`drs/media/image${index}.`))) index++;
+		this.#package.set(`drs/media/image${index}.${extension}`, new Uint8Array(data));
+		const types = this.#read('[Content_Types].xml');
+		if (!elements(types.root).some((item) => item.name === 'Default' && attribute(item, 'Extension')?.toLowerCase() === extension))
+			types.root.children.unshift(element('Default', { Extension: extension, ContentType: MIME[extension] ?? refuse('OOXML copy cannot hold this picture') }));
+		this.#package.set('[Content_Types].xml', encode(writeXml(types)));
+		return this.#relate('image', `${this.part!.startsWith('drs/') ? '' : '/drs/'}media/image${index}.${extension}`, false);
+	}
+
+	/**
+	 * Write the copy back to its shape. An edit of records that the checksum
+	 * covers needs `release`, or PowerPoint drops the copy.
+	 */
+	store(shape: PptNode, release: boolean): void {
+		if (this.#xml) this.#package.set(this.part!, encode(writeXml(this.#xml)));
+		if (release && this.#downRevision) {
+			const checks = this.#read(this.#downRevision);
+			for (const name of ['shapeCheckSum', 'textCheckSum']) setAttribute(checks.root, name, '');
+			this.#package.set(this.#downRevision, encode(writeXml(checks)));
+		}
+		setComplexProp(shape, PROP.metroBlob, this.#package.serialize());
+	}
+}
+
+/** The copy of a shape, or undefined when it has none. */
+export function copyOf(shape: PptNode): ShapeCopy | undefined {
+	const bytes = getComplexProp(shape, PROP.metroBlob);
+	return bytes && guarded(() => new ShapeCopy(bytes));
+}
+/**
+ * Whether the binary shape is only a stand-in: a picture of the shape, or a
+ * group of a picture and a text box. Its look is in the copy alone.
+ */
+export const isStandIn = (shape: PptNode, copy: ShapeCopy | undefined): boolean =>
+	copy !== undefined && ['shape', 'connector', 'picture'].includes(copy.kind) && ((shapeFlags(shape) & FSP.group) !== 0 || fspOf(shape).instance === PICTURE_FRAME);
+export function describeCopy(shape: PptNode): PptOoxmlCopy | undefined {
+	const bytes = getComplexProp(shape, PROP.metroBlob);
+	if (!bytes) return undefined;
+	const { kind, part, uri, parts } = guarded(() => new ShapeCopy(bytes));
+	return Object.freeze({ kind, ...(part ? { part } : {}), ...(uri ? { contentUri: uri } : {}), parts: Object.freeze(parts), data: bytes.slice() });
+}

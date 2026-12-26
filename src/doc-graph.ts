@@ -5,11 +5,13 @@
  *
  * @module doc-graph
  */
+import { graphToWorkbook, workbookToGraph } from './chart-picture/graph-workbook.js';
 import { refuse } from './doc-edit-error.js';
 import { CH, chartRecords, field, find, findAll, node, parseChart, readSeriesText, seriesText, textTarget } from './legacy-excel-chart-records.js';
 import type { ChartNode } from './legacy-excel-chart-records.js';
 import { ByteWriter, needsWide, rec, viewOf } from './legacy-excel-stream-model.js';
 import type { XlsRec } from './legacy-excel-stream-model.js';
+import { setChartData } from './ppt/edit/charts.js';
 
 export type DocGraphType = 'column' | 'bar' | 'line' | 'area' | 'pie';
 
@@ -212,6 +214,20 @@ function titleNode(text: string): ChartNode {
 	]);
 }
 
+/** Whether other records of a chart count its series: trend lines, error bars, or groups on a second axis. */
+const hasParts = ({ body }: Graph): boolean => findAll(body, CH.series).some((s) => find(s.children, CH.seriesParent)) || findAll(body, CH.axisParent).length > 1;
+
+/** Add or remove series of a chart with such records, by way of a workbook. Lines and bars go with their series. */
+function resizeGraph(bytes: Uint8Array, categories: readonly string[], series: readonly DocGraphSeries[]): Uint8Array {
+	try {
+		const workbook = graphToWorkbook(bytes);
+		setChartData(workbook, { categories: [...categories], series: series.map(({ name, values }) => ({ name, values: categories.map((_, i) => values[i] ?? null) })) });
+		return workbookToGraph(bytes, workbook);
+	} catch {
+		return refuse('unsupported-chart');
+	}
+}
+
 /** Bring a chart's data sheet, series and title in line with new data. */
 function applyData(graph: Graph, categories: readonly string[], series: readonly DocGraphSeries[], title: string | null | undefined): void {
 	const { sheet, body } = graph;
@@ -238,9 +254,9 @@ function applyData(graph: Graph, categories: readonly string[], series: readonly
 	if (size) replace(graph.root, GR.dimensions, new ByteWriter().u32(0).u32(inRows ? columns : rows).u16(0).u16(inRows ? rows : columns).u16(0));
 
 	const items = findAll(body, CH.series);
-	const extra = items.some((s) => find(s.children, CH.seriesParent));
-	if (series.length !== items.length && (extra || findAll(body, CH.axisParent).length > 1)) refuse('chart-has-trendline-or-second-axis');
-	items.filter((s) => !find(s.children, CH.seriesParent)).slice(0, series.length).forEach((item, i) => {
+	const main = items.filter((s) => !find(s.children, CH.seriesParent));
+	if (series.length !== main.length && hasParts(graph)) refuse('unsupported-chart');
+	main.slice(0, series.length).forEach((item, i) => {
 		const data = new Uint8Array(item.rec.data);
 		viewOf(data).setUint16(4, categories.length, true);
 		viewOf(data).setUint16(6, categories.length, true);
@@ -250,13 +266,13 @@ function applyData(graph: Graph, categories: readonly string[], series: readonly
 	});
 	const last = items.length ? body.indexOf(items.at(-1)!) + 1 : body.findIndex((n) => n.rec.op === CH.sheetProperties);
 	if (last < 0) refuse('unsupported-chart');
-	const added = series.slice(items.length).map((item, i) => {
-		const made = seriesNode(items.length + i, categories.length);
+	const added = series.slice(main.length).map((item, i) => {
+		const made = seriesNode(main.length + i, categories.length);
 		made.children![made.children!.findIndex((n) => n.rec.op === CH.seriesText)] = seriesText(item.name);
 		return made;
 	});
 	body.splice(last, 0, ...added);
-	for (const gone of items.slice(series.length)) body.splice(body.indexOf(gone), 1);
+	for (const gone of main.slice(series.length)) body.splice(body.indexOf(gone), 1);
 
 	if (title === undefined) return;
 	if (title !== null) checkText(title);
@@ -288,9 +304,14 @@ const save = (graph: Graph): Uint8Array => {
 };
 
 export function changeGraph(bytes: Uint8Array, change: DocGraphChange): Uint8Array {
-	const graph = openGraph(bytes);
+	let graph = openGraph(bytes);
 	const old = readData(graph);
-	applyData(graph, change.categories ?? old.categories, change.series ?? old.series, change.title);
+	const { categories = old.categories, series = old.series, title } = change;
+	if (series.length !== old.series.length && hasParts(graph)) {
+		checkData(categories, series);
+		graph = openGraph(resizeGraph(bytes, categories, series));
+	}
+	applyData(graph, categories, series, title);
 	return save(graph);
 }
 

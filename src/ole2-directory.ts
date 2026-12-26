@@ -7,6 +7,7 @@
  * @module ole2-directory
  */
 
+import { upperCfbName } from './utils/cfb-name.js';
 import type { Ole2DirectoryEntry, Ole2ParseWarning } from './ole2-parser-types.js';
 import { fileTimeDate } from './ole2-filetime.js';
 import {
@@ -145,7 +146,7 @@ export function readDirectory(
 
 /** [MS-CFB] 2.6.4 name equality: uppercase UTF-16 code-unit comparison. */
 function sameName(a: string, b: string): boolean {
-	return a.length === b.length && a.toUpperCase() === b.toUpperCase();
+	return a.length === b.length && upperCfbName(a) === upperCfbName(b);
 }
 
 /** Strip the leading property-set/OLE control prefix (\u0001-\u0006). */

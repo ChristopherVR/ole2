@@ -11,6 +11,7 @@ import { addStory } from './edit-text.js';
 import { ART, clientRecord } from './escher.js';
 import { longField, numberOf, withField } from './fields.js';
 import { withoutLayout } from './layout.js';
+import { setTextFit } from './text-fit.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 import { SHAPE } from './shape-fields.js';
@@ -40,6 +41,7 @@ export function linkFrames(session: PubSession, handle: number, next: number): v
 	if (added[0] !== next) refusePub('Another frame already continues in this one');
 	const { start, end } = session.quill.stories[session.storyIndex(other)]!;
 	if (end - start > 1) refusePub('Only an empty frame can continue the text of another one');
+	setTextFit(session, story, 'none');
 	added.forEach((frame) => showStory(session, frame, story));
 	leaveStory(session, other);
 	numberFrames(session, [...frames, ...added]);

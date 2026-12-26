@@ -44,6 +44,7 @@ import {
 	type ChartNode,
 } from './legacy-excel-chart-records.js';
 import { ByteWriter, refuse, viewOf } from './legacy-excel-stream-model.js';
+import { isViewExtension, putViewExtension, readViewExtension } from './legacy-excel-chart-view-extension.js';
 
 /** Chart types that can be created. `stock` is a line chart with high-low lines and is read as one. */
 export type XlsNewChartType = XlsChartType | 'stock';
@@ -357,7 +358,14 @@ export class ChartTypeEditor extends ChartEditor {
 		}
 		view.setUint16(12, flags, true);
 		put(list, node(CH.chart3d, data), GROUP_ORDER);
-		drop(list, isViewExtension);
+		// Excel 2007 and later go by a record of their own for these two.
+		const before = readViewExtension(list);
+		const height = patch?.height === null || (patch?.height === undefined && (flags & 4) !== 0 && (!old || before.automaticHeight !== undefined || !find(this.body, CH.plotLayout)));
+		const free = patch?.perspective === undefined ? (before.rightAnglesOff ?? (flags & 1) !== 0) : patch.perspective !== null;
+		putViewExtension(list, {
+			...(height && !pie ? { automaticHeight: before.automaticHeight ?? 100 } : {}),
+			...(type === 'bar' && free ? { rightAnglesOff: true } : {}),
+		});
 	}
 
 	/** Settings of a group that do not touch its axes. */
@@ -556,7 +564,7 @@ export class ChartTypeEditor extends ChartEditor {
 		}
 		if (depth && made[2]) depth.children!.push(node(CH.catSerRange, words(0, type === 'surface' ? 3 : 1, 1, 0)));
 		if (made[1] && !secondary) this.axisLine(value.children, 1, true);
-		if (made[0] && secondary && !values) this.#hideAxis(category.children);
+		if (made[0] && secondary && !values) this.#hideSecondary(category.children);
 		if (layout === 'radar') this.axisLine(category.children, 1, true);
 		if (view) {
 			for (const item of [category, value]) this.#surface(item, item === category);
@@ -574,11 +582,11 @@ export class ChartTypeEditor extends ChartEditor {
 		list.splice(last + 1, 0, node(CH.plotArea), frame);
 	}
 
-	/** The category axis next to secondary values is there but not drawn. */
-	#hideAxis(list: ChartNode[]): void {
+	/** The category axis next to secondary values is there but not shown. */
+	#hideSecondary(list: ChartNode[]): void {
 		const tick = new ByteWriter().u8(0).u8(0).u8(0).u8(1).bytes(new Uint8Array(20)).u16(0x23).u16(0x4d).u16(0);
 		list.push(node(CH.tick, tick));
-		this.axisLine(list, 0, false);
+		this.hideAxis(list);
 	}
 
 	/** Records of the walls (category axis) or the floor (value axis) of a 3-D chart. */
@@ -750,12 +758,21 @@ export class ChartTypeEditor extends ChartEditor {
 
 	override removeSeries(index: number): void {
 		super.removeSeries(index);
-		if (chartGroups(this.body).length > 1) this.#relink(this.#members());
+		if (chartGroups(this.body).length < 2) return;
+		const members = this.#members();
+		const [first, second] = findAll(this.body, CH.axisParent);
+		const used = new Set(members.values());
+		const groups = findAll(second?.children, CH.chartFormat).filter((group) => used.has(group));
+		// As in Excel, the primary axes stay and take over the series of the other ones.
+		if (groups.length && !findAll(first!.children, CH.chartFormat).some((group) => used.has(group))) {
+			drop(second!.children!, (item) => groups.includes(item));
+			const list = first!.children!;
+			list.splice(list.findIndex((item) => item.rec.op === CH.chartFormat), 0, ...groups);
+			this.#relink(members);
+			this.#layoutAxes(first!, groups[0]!);
+		} else this.#relink(members);
 	}
 }
 
 const CATEGORY_RECORDS: readonly number[] = [CH.valueRange, CH.catSerRange, CH.axisExtension, 0x0856, CH.extension];
 
-/** The 3-D view as Excel 2007 and later repeat it. */
-const isViewExtension = (item: ChartNode): boolean =>
-	item.rec.op === CH.extension && item.rec.data.length > 20 && field(item, 18) === 0x37;

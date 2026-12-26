@@ -3,6 +3,7 @@
  *
  * @module legacy-excel-chart-format-read
  */
+import { fillDetails, type XlsChartFillDetails } from './legacy-excel-chart-fill.js';
 import { readLineXml } from './legacy-excel-chart-line-xml.js';
 import type { XlsChartErrorBars, XlsChartLabels, XlsChartTrendline } from './legacy-excel-chart-parts-read.js';
 import { CH, field, find, findAll, nodeData, readSeriesText, type ChartNode } from './legacy-excel-chart-records.js';
@@ -24,7 +25,8 @@ export interface XlsChartData {
 	cache: XlsCellValue[];
 }
 
-export interface XlsChartFill {
+/** Details are missing where the file keeps them in a form that is not read. */
+export interface XlsChartFill extends XlsChartFillDetails {
 	type: 'none' | 'solid' | 'gradient' | 'pattern' | 'picture';
 	/** `RRGGBB` */
 	rgb?: string;
@@ -44,6 +46,8 @@ export interface XlsChartLine {
 	style: XlsChartLineStyle;
 	weight: XlsChartLineWeight;
 	rgb?: string;
+	/** Points, where Excel draws another width than the weight stands for. */
+	width?: number;
 }
 export type XlsChartMarkerType =
 	| 'none'
@@ -113,6 +117,8 @@ export interface XlsChartSeries {
 export interface XlsChartAreaFormat {
 	fill?: XlsChartFill;
 	line?: XlsChartLine;
+	/** There is a border of automatic look, which Excel draws thin and black. */
+	automaticLine?: true;
 }
 
 export const LINE_STYLES: readonly XlsChartLineStyle[] = [
@@ -158,13 +164,16 @@ export function readFill(list: readonly ChartNode[] | undefined): XlsChartFill |
 	const pattern = field(area, 8);
 	if (pattern === 0) return { type: 'none' };
 	const gel = find(list, CH.gelFrame);
-	const properties = gel && fillProperties(nodeData(gel));
+	const bytes = gel && nodeData(gel);
+	const properties = bytes && fillProperties(bytes);
 	if (properties) {
 		const { type: kind, color } = properties;
+		const more = kind ? fillDetails(bytes, kind) : {};
+		const rgb = color ?? rgbAt(area.rec.data, 0);
 		// msofillSolid, msofillPattern, msofillTexture, msofillPicture, then the shaded kinds.
-		if (kind === 1) return { type: 'pattern', rgb: rgbAt(area.rec.data, 0) };
-		if (kind === 2 || kind === 3) return { type: 'picture' };
-		if (kind >= 4) return { type: 'gradient', rgb: rgbAt(area.rec.data, 0) };
+		if (kind === 1) return { type: 'pattern', rgb, ...more };
+		if (kind === 2 || kind === 3) return { type: 'picture', ...more };
+		if (kind >= 4) return { type: 'gradient', rgb, ...more };
 		if (color !== undefined) return { type: 'solid', rgb: color };
 	}
 	return { type: pattern === 1 ? 'solid' : 'pattern', rgb: rgbAt(area.rec.data, 0) };
@@ -183,6 +192,17 @@ export function fillProperties(data: Uint8Array): { type: number; color?: string
 		if (id === 0x0181 && (data[at + 5]! & ~0x02) === 0) out.color = rgbAt(data, at + 2);
 	}
 	return out;
+}
+
+/** Points: how wide Excel draws automatic lines, which it files as thick ones. */
+export const AUTOMATIC_WIDTH = 2.25;
+/** Colour of a series with the automatic format of Excel 2007 and later: its properties are there, but empty. */
+export function themeColor(list: readonly ChartNode[] | undefined): string | undefined {
+	const streams = findAll(list, CH.shapeProperties);
+	const gel = find(list, CH.gelFrame);
+	if (!gel || !streams.length || streams.some(({ rec: { data } }) => data.length < 24 || viewOf(data).getUint32(20, true) !== 0)) return undefined;
+	const { type, color } = fillProperties(nodeData(gel)) ?? {};
+	return type === 0 ? color : undefined;
 }
 
 export function readLine(list: readonly ChartNode[] | undefined, context = 0): XlsChartLine | undefined {
@@ -211,7 +231,8 @@ export function readMarker(item: ChartNode | undefined): XlsChartMarker | undefi
 export const areaFormat = (frame: ChartNode | undefined): XlsChartAreaFormat => {
 	const fill = readFill(frame?.children);
 	const line = readLine(frame?.children);
-	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}) };
+	const automatic = !line && !!find(frame?.children, CH.lineFormat);
+	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(automatic ? { automaticLine: true } : {}) };
 };
 
 /** `BRAI` of one part of a series or label: 0 name, 1 values, 2 categories, 3 bubble sizes. */

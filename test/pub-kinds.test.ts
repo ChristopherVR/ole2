@@ -78,9 +78,9 @@ describe('special shapes in a file that Publisher saved', () => {
 		expect(old.pages.flatMap((page) => page.shapes).map((shape) => shape.type)).toEqual(expect.arrayContaining(['formControl', 'object']));
 		const { document, lost } = upgradePublisher98(load(`kinds-${version}.pub`));
 		const again = parsePub(document.serialize());
-		expectReported(again, 4);
+		expectReported(again, 0.1);
 		expectSettings(again);
-		expect(lost).toContain('exact position of forms that are stored as pictures');
+		expect(lost).toEqual(['preview pictures of embedded files, which Publisher draws again when they are opened']);
 		expect(lost.join()).not.toMatch(/special objects|border art|one colour/);
 	});
 });

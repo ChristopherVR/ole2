@@ -18,6 +18,7 @@
  * @module ppt/writer/blip-writer
  */
 
+import { UnsupportedOle2EditError } from '../../ole2-document-error.js';
 import { md4 } from '../../utils/digests/md4.js';
 import { zlibStore } from '../../utils/png-encoder.js';
 import { OA } from '../record-types.js';
@@ -36,13 +37,19 @@ interface BlipInfo {
 
 const MSOBLIP_PICT = 0x04;
 
-const BLIP_INFO: Record<WPictureData['extension'], BlipInfo> = {
+const BLIP_INFO: Record<Exclude<WPictureData['extension'], 'gif' | 'tif'>, BlipInfo> = {
 	emf: { recType: OA.BlipEmf, instance: 0x3d4, blipType: 0x02, macBlipType: MSOBLIP_PICT },
 	wmf: { recType: OA.BlipWmf, instance: 0x216, blipType: 0x03, macBlipType: MSOBLIP_PICT },
 	jpg: { recType: OA.BlipJpeg, instance: 0x46a, blipType: 0x05, macBlipType: 0x05 },
 	png: { recType: OA.BlipPng, instance: 0x6e0, blipType: 0x06, macBlipType: 0x06 },
 	dib: { recType: OA.BlipDib, instance: 0x7a8, blipType: 0x07, macBlipType: 0x07 },
 };
+
+/** GIF and TIFF have no BLIP of their own; `storedPicture` converts them first. */
+function infoOf({ extension }: WPictureData): BlipInfo {
+	if (extension === 'gif' || extension === 'tif') throw new UnsupportedOle2EditError('unsupported-picture');
+	return BLIP_INFO[extension];
+}
 
 /**
  * A picture's `rgbUid`: the MD4 digest of its (uncompressed) file data, as
@@ -58,7 +65,7 @@ export function pictureUid(picture: WPictureData): Uint8Array {
 
 /** Build one BLIP record for the `Pictures` stream. */
 export function buildBlip(picture: WPictureData, uid: Uint8Array): Uint8Array {
-	const info = BLIP_INFO[picture.extension];
+	const info = infoOf(picture);
 	const w = new ByteWriter().bytes(uid); // rgbUid
 	if (picture.metafile) {
 		const compressed = zlibStore(picture.bytes);
@@ -87,7 +94,7 @@ export function buildFbse(
 	foDelay: number,
 	size: number,
 ): Uint8Array {
-	const info = BLIP_INFO[picture.extension];
+	const info = infoOf(picture);
 	const data = new ByteWriter()
 		.u8(info.blipType)
 		.u8(info.macBlipType)

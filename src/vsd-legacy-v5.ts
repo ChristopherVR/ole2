@@ -42,25 +42,31 @@ const LAYOUTS: Readonly<Record<number, Layout>> = {
 	0x8a: same(2),
 	0x8b: same(2),
 	0x8c: same(3),
+	0x90: same(6),
 	0x92: { steps: [98, ZERO(26)], mask: [4, 6] },
 	0x93: { steps: [3, '00'], mask: [1, 2] },
 	0x94: { steps: ['u', 3, ZERO(4), 15, ZERO(4)], mask: [2, 4] },
 	0x95: { steps: ['u', 55, '00feffffff', ZERO(4)], mask: [1, 4] },
+	0x98: { steps: [59], mask: [2, 2] },
 	0x99: { steps: [18, ZERO(20), 'feffffff', '0000'], mask: [1, 3] },
 	0x9b: { steps: [66], mask: [2, 2] },
 	0x9c: { steps: [66], mask: [2, 2] },
 	0x9d: same(4),
 	0x9e: same(6),
 	0xa0: { steps: [20], mask: [3, 3] },
+	0xa2: { steps: [38], mask: [2, 2] },
 	0xa1: { steps: ['u', 1, '0000', 'v', '00e8feffffff', ZERO(4), ZERO(7)], mask: [1, 2] },
 	0xa3: { steps: ['s', 's', 's', 's', 12], mask: [1, 1] },
 	0xa4: { steps: [8, 'u', 'feffffff', 2], mask: [4, 4] },
+	0xa5: { steps: [44], mask: [1, 1] },
+	0xa6: { steps: [26], mask: [1, 1] },
 	0xa7: { steps: ['s'], mask: [1, 1] },
 	0xa8: { steps: ['s', 's', 1, ZERO(4), 7, 'fdffffff', 4], mask: [2, 4] },
 	0xa9: { steps: ['s', 's', 's', 13], mask: [1, 2] },
 	0xaa: { steps: [40, 's'], mask: [2, 2] },
 	0xb4: { steps: ['v', 's'], mask: [1, 1] },
 	0xb6: { steps: ['v', 's', 's', 's', 'u', 6], mask: [2, 4] },
+	0xb9: { steps: [18, ZERO(20), 'feffffff', '0000'], mask: [1, 3] },
 	0xb7: { steps: [76], mask: [2, 2] },
 };
 
@@ -316,4 +322,40 @@ export function readVsd5Strings(data: Uint8Array): { uses: number; text: Uint8Ar
 			text: entry.subarray(2, stop < 0 ? entry.length : stop),
 		};
 	});
+}
+
+/** Length of a window from version 6 on, without the path of a stencil. */
+export const VSD_WINDOW_LENGTH = 227;
+const OLD_WINDOW = 122;
+const PAGE_WINDOW = 0x15;
+/** Parts of a window that only moved: from, to and length. */
+const WINDOW_PARTS: readonly (readonly [from: number, to: number, length: number])[] = [
+	[0, 0, 4],
+	// The page, position and size, and how it is docked.
+	[4, 6, 2],
+	[8, 14, 10],
+	[18, 24, 2],
+	[20, 28, 2],
+	// Zoom, the centre of the view, rulers, grid and what shapes snap to.
+	[22, 30, 24],
+	[46, 54, 30],
+	[76, 86, 2],
+	[102, 203, 2],
+	[110, 213, 1],
+];
+
+/** A window with the layout of version 6; the path of a stencil follows in both. */
+export function widenVsd5Window(data: Uint8Array): Uint8Array {
+	if (data.length < OLD_WINDOW) throw new VsdError('record-bounds');
+	const result = new Uint8Array(VSD_WINDOW_LENGTH + data.length - OLD_WINDOW);
+	for (const [from, to, length] of WINDOW_PARTS) result.set(data.subarray(from, from + length), to);
+	// The number of a window that is not there.
+	if (data[18] === 0xff && data[19] === 0xff) result.fill(0xff, 24, 28);
+	if (data[2] === PAGE_WINDOW) {
+		// Settings that are new since, as a new window has them.
+		result[90] = 0x22;
+		result.set([0xff, 0x3f, 1], 175);
+	}
+	result.set(data.subarray(OLD_WINDOW), VSD_WINDOW_LENGTH);
+	return result;
 }

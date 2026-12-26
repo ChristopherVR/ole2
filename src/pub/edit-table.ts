@@ -12,7 +12,7 @@ import { ART, clientRecord, type ArtNode } from './escher.js';
 import { cellField, decorationFields, decorations, gridField, setFields, tableOf } from './edit-shapes.js';
 import { setTableText, type CellText } from './edit-table-text.js';
 import { childrenOf, fieldOf, FT, joinBytes, longField, numberOf, PubFormatError, structField, u32, withField, wordField, type PubField } from './fields.js';
-import { frameOf, setFrame } from './geometry.js';
+import { resize } from './geometry.js';
 import { withoutLayout } from './layout.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
@@ -63,12 +63,6 @@ function broken(): never {
 	throw new PubFormatError('Invalid Publisher table');
 }
 
-/** A table is as large as its rows and columns, whatever its frame says. */
-export function tableSize(session: PubSession, handle: number): { width: number; height: number } {
-	const { widths, heights } = gridOf(session, handle);
-	return { width: sum(widths), height: sum(heights) };
-}
-
 export const sum = (values: readonly number[]): number => values.reduce((total, value) => total + value, 0);
 export const isMerged = (cell: CellPlace): boolean => cell.rowEnd > cell.row || cell.columnEnd > cell.column;
 
@@ -85,23 +79,29 @@ export function writeGrid(session: PubSession, handle: number, widths: readonly 
 		longField(SHAPE.tableHeight, sum(heights)),
 		gridField(widths, heights),
 	];
-	const found = session.shape(handle);
-	const frame = frameOf(session, found)!;
+	const before = session.fields(handle);
+	const old = childrenOf(before, SHAPE.grid).map((step) => numberOf(step.fields, 2) ?? 0);
+	const columns = numberOf(before, SHAPE.columns)!;
 	setFields(session, handle, (fields) => values.reduce<readonly PubField[]>((list, field) => withField(list, field.id, field), fields));
-	setFrame(session, found, { ...frame, width: sum(widths), height: sum(heights) });
+	// A table in a stretched group keeps its own sizes; only its frame is stretched.
+	resize(session, session.shape(handle), sum(widths) / sum(old.slice(0, columns)), sum(heights) / sum(old.slice(columns)));
 	session.quill = withoutLayout(session.quill);
 }
 /** The first cell is the one no field names. */
 export const cellNumber = (index: number): PubField[] => (index ? [longField(3, index)] : []);
 export const FILLED = 0x100010;
 const RECTANGLE = { type: 1, flags: 0xa00 } as const;
+/** The switch for an outline, stated as off: a shape that says nothing gets a black one. */
+const NO_OUTLINE = 0x80000;
 /** A shape without an object of its own, placed by table coordinates. */
 export function decoration(fields: readonly PubField[], look: { readonly type: number; readonly flags: number } = RECTANGLE): ArtNode {
-	return container(ART.shape, [
+	const shape = container(ART.shape, [
 		{ version: 2, instance: look.type, type: ART.info, data: joinBytes([u32(0), u32(look.flags)]) },
 		atom(ART.properties, new Uint8Array(), 0, 3),
 		clientRecord(ART.anchor, fields),
 	]);
+	setProps(shape, new Map([[PROP.lineFlags, NO_OUTLINE]]));
+	return shape;
 }
 export function borderShape(table: number, piece: BorderPiece, color: number, width: number): ArtNode {
 	const place = [...piece.from, ...piece.to].flatMap((value, i) => (value ? [longField(4 + i, value)] : []));
@@ -167,14 +167,20 @@ interface NewCell {
 	readonly fill?: number;
 }
 function rebuild(session: PubSession, table: number, grid: Grid, cells: readonly NewCell[]): void {
-	const { remove } = decorations(session);
-	const numbers = new Map(cells.flatMap((cell, i) => (cell.fill === undefined ? [] : [[cell.fill, i] as const])));
+	const { remove, add } = decorations(session);
+	const numbers = new Map<number, number[]>();
+	cells.forEach(({ fill }, i) => fill !== undefined && numbers.set(fill, [...(numbers.get(fill) ?? []), i]));
 	for (const node of ownDecorations(session, table)) {
 		const fields = decorationFields(node);
 		if (isBorder(fields)) continue;
-		const next = numbers.get(numberOf(fields, 3) ?? 0);
+		const [next, ...others] = numbers.get(numberOf(fields, 3) ?? 0) ?? [];
 		if (next === undefined) remove(node);
 		else setAnchor(node, withField(fields, 3, cellNumber(next)[0]));
+		for (const other of others) {
+			const copy = cloneNode(node);
+			setAnchor(copy, withField(fields, 3, cellNumber(other)[0]));
+			add(copy);
+		}
 	}
 	session.quill = setTableText(session.quill, session.storyIndex(grid.story), cells.map((cell) => cell.text));
 	setFields(session, grid.cellsObject, (fields) => {
@@ -186,6 +192,7 @@ function rebuild(session: PubSession, table: number, grid: Grid, cells: readonly
 	});
 }
 const kept = (cell: CellPlace, index: number): NewCell => ({ place: cell, text: { from: [index], look: index }, fill: index });
+const secondHalf = (grid: Grid, cell: CellPlace): number => grid.cells.findIndex((other) => other.second && other.row === cell.row && other.column === cell.column);
 /** Fields of a cell that is not divided. */
 const undivided = (fields: readonly PubField[]): PubField[] => fields.filter((field) => field.id !== CELL.diagonal);
 const spans = (cell: CellPlace, axis: Axis): readonly [number, number] => (axis === 'row' ? [cell.row, cell.rowEnd] : [cell.column, cell.columnEnd]);
@@ -194,7 +201,7 @@ const spanning = (cell: CellPlace, axis: Axis, first: number, last: number): Cel
 const cellAt = (grid: Grid, row: number, column: number): number =>
 	grid.cells.findIndex((cell) => cell.row <= row && cell.rowEnd >= row && cell.column <= column && cell.columnEnd >= column);
 
-/** Insert an empty row or column. Cells merged across the place grow. */
+/** Insert an empty row or column that looks like the one before it, as in Publisher. Cells merged across the place grow. */
 export function insertLine(session: PubSession, table: number, axis: Axis, at: number): void {
 	const grid = gridOf(session, table);
 	const count = axis === 'row' ? grid.rows : grid.columns;
@@ -212,7 +219,7 @@ export function insertLine(session: PubSession, table: number, axis: Axis, at: n
 		if (first < at && last >= at) continue;
 		const [row, column] = axis === 'row' ? [at, other] : [other, at];
 		const place = { row, column, rowEnd: row, columnEnd: column, fields: undivided(grid.cells[look]!.fields) };
-		cells.push({ place, text: { from: [], look } });
+		cells.push({ place, text: { from: [], look }, fill: look });
 	}
 	rebuild(session, table, grid, inOrder(cells, grid));
 	const line = axis === 'row' ? 0 : 1;
@@ -227,8 +234,21 @@ export function insertLine(session: PubSession, table: number, axis: Axis, at: n
 		setAnchor(node, placeFields(fields, { ...place, from: shifted(place.from, line, from), to: shifted(place.to, line, across ? from : to) }));
 	}
 	growBorders(session, table, axis, at, grid.cells);
+	growEdges(session, table, axis, at, others);
 	const add = (sizes: readonly number[]): number[] => [...sizes.slice(0, at), sizes[like]!, ...sizes.slice(at)];
 	writeGrid(session, table, axis === 'column' ? add(grid.widths) : grid.widths, axis === 'row' ? add(grid.heights) : grid.heights);
+}
+/** The outer borders of the line before the new one go on along it. */
+function growEdges(session: PubSession, table: number, axis: Axis, at: number, sides: number): void {
+	const step = (line: number, side: number): BorderPiece =>
+		axis === 'row' ? { direction: 2, from: [line, side], to: [line + 1, side] } : { direction: 1, from: [side, line], to: [side, line + 1] };
+	for (const side of [0, sides]) {
+		const old = borderAt(session, table, step(at ? at - 1 : 1, side));
+		if (!old || borderAt(session, table, step(at, side))) continue;
+		const copy = cloneNode(old);
+		setAnchor(copy, placeFields(decorationFields(old), step(at, side)));
+		decorations(session).add(copy);
+	}
 }
 /** Where a merged cell grew, the borders along its sides grow with it. */
 function growBorders(session: PubSession, table: number, axis: Axis, at: number, before: readonly CellPlace[]): void {
@@ -296,7 +316,10 @@ export interface PubCellRange {
 	readonly rowSpan: number;
 	readonly columnSpan: number;
 }
-/** Make one cell of a rectangle of cells. Their texts are joined with a space, as Publisher does it. */
+/**
+ * Make one cell of a rectangle of cells. Their texts are joined with a space, as
+ * Publisher does it. A divided cell gives the text of both halves and loses its line.
+ */
 export function mergeCells(session: PubSession, table: number, range: PubCellRange): void {
 	const grid = gridOf(session, table);
 	const { row, column, rowSpan, columnSpan } = range;
@@ -307,12 +330,12 @@ export function mergeCells(session: PubSession, table: number, range: PubCellRan
 	const taken = grid.cells.map((cell, index) => ({ cell, index })).filter(({ cell }) => inside(cell));
 	if (taken.some(({ cell }) => cell.row < row || cell.rowEnd > rowEnd || cell.column < column || cell.columnEnd > columnEnd))
 		refusePub('The cells to merge cut through a merged cell');
-	if (taken.some(({ cell }) => fieldOf(cell.fields, CELL.diagonal))) refusePub('A cell that a diagonal line divides cannot be merged');
 	if (taken.length < 2) refusePub('Merging needs at least two cells');
-	taken.sort((a, b) => a.cell.row - b.cell.row || a.cell.column - b.cell.column);
+	taken.sort((a, b) => a.cell.row - b.cell.row || a.cell.column - b.cell.column || Number(a.cell.second) - Number(b.cell.second));
+	for (const { cell } of taken) if (!cell.second) setDiagonalLine(session, table, cell);
 	const first = taken[0]!;
 	const merged: NewCell = {
-		place: { row, column, rowEnd, columnEnd, fields: first.cell.fields },
+		place: { row, column, rowEnd, columnEnd, fields: undivided(first.cell.fields) },
 		text: { from: taken.map(({ index }) => index), look: first.index },
 		fill: first.index,
 	};
@@ -324,19 +347,20 @@ export function mergeCells(session: PubSession, table: number, range: PubCellRan
 		}
 	session.quill = withoutLayout(session.quill);
 }
-/** Take a merged cell apart. The first cell keeps the text. */
+/** Take a merged cell apart. All parts keep the fill, the first one the text; Publisher puts the text of the second half of a divided cell right behind it. */
 export function splitCell(session: PubSession, table: number, index: number): void {
 	const grid = gridOf(session, table);
 	const cell = grid.cells[index]!;
 	if (!isMerged(cell)) refusePub('Only a merged cell can be split');
-	if (fieldOf(cell.fields, CELL.diagonal)) refusePub('A cell that a diagonal line divides cannot be split');
+	const second = secondHalf(grid, cell);
+	setDiagonalLine(session, table, cell);
 	const parts: NewCell[] = [];
 	for (let row = cell.row; row <= cell.rowEnd; row++)
 		for (let column = cell.column; column <= cell.columnEnd; column++) {
-			const place = { row, column, rowEnd: row, columnEnd: column, fields: cell.fields };
-			parts.push(parts.length ? { place, text: { from: [], look: index } } : { place, text: { from: [index], look: index }, fill: index });
+			const place = { row, column, rowEnd: row, columnEnd: column, fields: undivided(cell.fields) };
+			parts.push(parts.length ? { place, text: { from: [], look: index }, fill: index } : { place, text: { from: second < 0 ? [index] : [index, second], look: index, between: '' }, fill: index });
 		}
-	rebuild(session, table, grid, inOrder(grid.cells.flatMap((other, i) => (i === index ? parts : [kept(other, i)])), grid));
+	rebuild(session, table, grid, inOrder(grid.cells.flatMap((other, i) => (i === index ? parts : i === second ? [] : [kept(other, i)])), grid));
 	session.quill = withoutLayout(session.quill);
 }
 export type PubCellDiagonal = 'up' | 'down';
@@ -371,7 +395,7 @@ export function divideCell(session: PubSession, table: number, index: number, di
 	const cell = grid.cells[index]!;
 	const old = diagonalOf(cell);
 	if (old === diagonal) return;
-	const second = grid.cells.findIndex((other) => other.second && other.row === cell.row && other.column === cell.column);
+	const second = secondHalf(grid, cell);
 	const half = (bits: number): PubField[] => withField(cell.fields, CELL.diagonal, wordField(CELL.diagonal, HALF.divided | (diagonal === 'down' ? HALF.down : 0) | bits, FT.short));
 	const first: NewCell = {
 		place: { ...cell, fields: diagonal ? half(HALF.first) : undivided(cell.fields) },

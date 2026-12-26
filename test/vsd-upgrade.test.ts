@@ -97,14 +97,9 @@ describe('upgrading VSD versions 5 and 6', () => {
 
 	it('names what does not come across', () => {
 		const { lost } = upgradeVsd(file('Visio6PlanWithDimensions'));
-		expect(lost).toEqual([
-			'events of add-ons',
-			'open stencils and other windows',
-			'printer settings',
-			'the VBA project',
-		]);
+		expect(lost).toEqual(['the VBA project']);
 		expect(Object.isFrozen(lost)).toBe(true);
-		expect(upgradeVsd(file('Visio5PlanWithDimensions')).lost).toEqual([]);
+		expect(upgradeVsd(file('Visio5PlanWithDimensions')).lost).toEqual(['the VBA project']);
 	});
 
 	it('gives a drawing that can be edited', () => {
@@ -149,7 +144,8 @@ describe('upgrading VSD versions 5 and 6', () => {
 		expect(() => {
 			wall.name = 'no';
 		}).toThrow(`version-${doc.version}`);
-		expect(() => wall.shapes[0]!.hyperlinks).toThrow(`version-${doc.version}`);
+		if (doc.version === 6) expect(wall.shapes[0]!.hyperlinks).toEqual([]);
+		else expect(() => wall.shapes[0]!.hyperlinks).toThrow('version-5');
 		expect([doc.dirty, doc.revision]).toEqual([false, 0]);
 	}, 30_000);
 });

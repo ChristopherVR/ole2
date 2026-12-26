@@ -90,8 +90,8 @@ export function writeTokens(quill: PubQuill, story: number, table: TokenTable | 
 	return withChunk(quill, 'TOKN', story, data);
 }
 
-export type PubFieldKind = 'pageNumber' | 'date' | 'other';
-export const TOKEN_KIND = { pageNumber: -5, date: 6 } as const;
+export type PubFieldKind = 'pageNumber' | 'date' | 'merge' | 'other';
+export const TOKEN_KIND = { pageNumber: -5, merge: 0, date: 6 } as const;
 export const fieldToken = (kind: number, length: number): PubField[] => [
 	longField(TOKEN.family, 0, 0x22),
 	longField(TOKEN.length, length, 0x22),

@@ -127,6 +127,15 @@ describe('Publisher reader', () => {
 		expect(to!.text!.text).toBe(from!.text!.text);
 	});
 
+	it('names a drawing whose container is stored as a plain record', () => {
+		// Header of a container of shapes, F003: version 15 in the low bits makes it a container.
+		const damaged = new Uint8Array(bytes);
+		let found = 0;
+		for (let i = 0; i + 4 < damaged.length; i++) if (damaged[i] === 0x0f && damaged[i + 1] === 0 && damaged[i + 2] === 0x03 && damaged[i + 3] === 0xf0) { damaged[i] = 0; found++; }
+		expect(found).toBeGreaterThan(0);
+		expect(() => parsePub(damaged)).toThrow(/Publisher page drawing is missing|Invalid Publisher group/);
+	});
+
 	it('falls back to container inspection when the Publisher streams are damaged', () => {
 		for (const at of [0x3000, 0x6000, 0x9000, 0xc000]) {
 			const damaged = new Uint8Array(bytes);

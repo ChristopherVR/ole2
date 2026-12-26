@@ -21,7 +21,7 @@ const tables = publication.pages.flatMap((page) => page.shapes).filter((shape) =
 const firstCell = tables[0].table.cell(0, 0).text.text;
 ```
 
-- `shape.type` is `textBox`, `shape`, `picture`, `line`, `group`, `table`, `wordArt`, `object` (an embedded or linked file), `formControl`, `mergeArea` (the part of a page that a catalogue merge repeats) or `other`, for objects this library keeps but does not interpret. A group lists its members in `shape.children`.
+- `shape.type` is `textBox`, `shape`, `picture`, `line`, `group`, `table`, `wordArt`, `object` (an embedded or linked file), `formControl`, `mergeArea` (the part of a page that a catalogue merge repeats), `htmlFragment` (code for a web page) or `other`, for objects this library keeps but does not interpret. A group lists its members in `shape.children`.
 - `publication.masterPages` are the master pages. `page.masterId` names the one a page uses, and `page.ignoreMaster` hides it.
 - `publication.stories` lists every text once. Frames that continue one another share a story, and `shape.linkedShapeIds` lists them in order. The text of a table is one story.
 - Paragraphs are separated by `\r` when read. Text you write may use `\n`.
@@ -38,6 +38,8 @@ box.text.addLink({ start: 19, end: 25 }, { url: 'https://example.com/' });
 ```
 
 `text.runs` and `text.paragraphs` give `direct` formatting, stored in the text itself, and `effective` formatting, which includes the text style and defaults. Setting a property to `null` removes it, so that the style decides again.
+
+A text can have several links, which do not overlap: a link that covers others replaces them.
 
 ## Edit pages and shapes
 
@@ -94,6 +96,7 @@ copy.move(0);
 - Changing the page size keeps the distance of every shape from the centre of the page, as Publisher does.
 - `insertField` adds a page number (of the current, next or previous page) or a date. Publisher writes the current date when it opens the file. `text.fields` lists the fields.
 - A master page made with `twoPages: true` has a left and a right half. Deleting a master page gives its pages another one.
+- `master.setLayoutGuides({ margins: { left: 36 }, columns: 3, columnGapPoints: 12 })` sets the margin, column and row guides of a master page, and `page.layoutGuides` reads them.
 - `page.removeBackground()` and `page.ignoreMaster` undo what a page or its master shows.
 
 ## Linked frames, styles and colours
@@ -130,9 +133,31 @@ pair.rotationDegrees = 30;
 const parts = pair.ungroup();
 ```
 
-- Merging joins the texts with a space. `cell.unmerge()` divides a merged cell again. A cell with a diagonal has a second text in `cell.secondText`.
+- Merging joins the texts with a space. `cell.unmerge()` divides a merged cell again. A cell with a diagonal has a second text in `cell.secondText`, and can be merged and divided like any other.
 - Rows and columns can be added and deleted anywhere, also through merged cells.
 - Ungrouping keeps what is seen: the members take over the rotation and flips of the group.
+- Tables can be grouped, turned and flipped, and `page.group` also takes shapes that are inside the same group.
+- `shape.designObject` tells which Design Gallery object a group is and which options it was made with, and `shape.designPart` which part of it a shape is. `shape.setDesignObject` and `shape.setDesignPart` write these records. Ungrouping such an object makes its parts plain shapes, and its parts can be deleted.
+
+## Text that fits its frame
+
+A frame can shrink its text, or fill itself with it. Publisher works out the size when it opens the file. To know it here, pass a function that returns the width of a piece of text and the height of a line in points:
+
+```ts
+const flyer = page.addTextBox({ x: 40, y: 560, width: 120, height: 40 }, 'Everything for a weekend outdoors');
+flyer.text.format({ fontSizePoints: 24 });
+flyer.textFit = 'shrink';
+flyer.hyphenation = false;
+const measure = (text, format) => ({ width: text.length * format.fontSizePoints * 0.5, lineHeight: format.fontSizePoints * 1.15 });
+const shown = flyer.fitText(measure);
+const rowHeights = tables[0].table.measureRows(measure);
+```
+
+- `shape.textFit` is `none`, `shrink` (smaller when the text runs over) or `bestFit` (smaller or larger).
+- `shape.measureText(measure)` returns `fontSizePoints`, `lineCount`, `heightPoints` and `overflows` without a change. `shape.fitText(measure)` also stores the size, as Publisher does.
+- `lineHeight` is ascender + descender + line gap of the font. Fonts that Publisher shows take these from the typographic values of the OS/2 table.
+- `table.measureRows(measure)` returns the height each row needs, at least its stored one. Pass them to `table.setRowHeight` to store them.
+- Pass `{ hyphenate: (word) => [3, 6] }` as a second argument to divide words after those characters where `shape.hyphenation` is on.
 
 ## WordArt, embedded files and freeforms
 
@@ -154,9 +179,46 @@ const roof = page.addFreeform([
 ```
 
 - `pptWordArtStyles()` lists the outlines WordArt can follow.
-- `addObject` embeds a file with `data` or links to one with `path`. `shape.object` gives its kind, program, path and file, `shape.setObjectPath(path)` changes a link, and `shape.replacePicture(bytes)` changes the preview. Publisher shows a security notice when it opens some files with embedded or linked objects.
+- `addObject` embeds a file with `data` or links to one with `path`. Without a `preview` its picture is drawn: the cells or chart of a workbook, the picture an Office file carries of itself, or an icon with its name. `shape.object` gives its kind, program, path and file, `shape.setObjectPath(path)` changes a link, and `shape.replacePicture(bytes)` changes the preview. Publisher shows a security notice when it opens some files with embedded or linked objects.
 - `shape.path` is the outline of a freeform, and `shape.setPath(commands)` replaces it.
 - `page.addFormControl(type, frame, settings)` adds a check box, option button, list box, text box, text area or button of a web form. `shape.formControl` reads the settings and `shape.setFormControl(change)` changes them.
+
+## HTML fragments and form settings
+
+```ts
+const fragment = page.addHtmlFragment('<b>Open today</b>', { x: 300, y: 540, width: 120, height: 40 });
+fragment.setHtml('<b>Closed today</b>');
+
+page.addFormControl('button', { x: 300, y: 600, width: 80, height: 24 });
+page.setFormSettings({ delivery: 'email', email: 'orders@example.com', subject: 'Order' });
+```
+
+- `shape.html` is the code of a fragment.
+- `page.formSettings` says where the data of a web form goes: `delivery` is a file on the server, an e-mail or a program at a web `address`. The buttons of a page share these settings.
+
+## Mail merge and catalogues
+
+```ts
+const letter = createPub();
+letter.setMailMerge({ path: 'C:\\lists\\guests.csv', columns: ['Name', 'City', { name: 'Photo', type: 'picture' }] });
+const greeting = letter.pages[0].addTextBox({ x: 72, y: 72, width: 300, height: 40 }, 'Dear ,');
+greeting.text.insertField(5, { kind: 'merge', name: 'Name' });
+letter.pages[0].addMergePicture('Photo', { x: 72, y: 130, width: 80, height: 80 });
+const letters = letter.merge([{ Name: 'Ann', Photo: pngBytes }, { Name: 'Bo', Photo: pngBytes }]);
+
+const catalog = createPub();
+catalog.setMailMerge({ kind: 'catalog', path: 'C:\\lists\\goods.csv', columns: ['Item'] });
+const area = catalog.pages[0].addMergeArea({ x: 72, y: 72, width: 200, height: 100 });
+const item = catalog.pages[0].addTextBox({ x: 80, y: 80, width: 150, height: 30 });
+item.text.insertField(0, { kind: 'merge', name: 'Item' });
+area.addToMergeArea(item);
+const goods = catalog.merge([{ Item: 'Tent' }, { Item: 'Stove' }, { Item: 'Lamp' }]);
+```
+
+- `publication.mailMerge` describes the list a publication names: its `path`, `table`, `connection`, `columns`, `filters` and `sort`. This library never opens that list; `publication.merge(records)` takes the records from you, in the order you want them, and returns a new publication.
+- `text.removeField` and `text.replaceField` change fields. A field that the text shows keeps its column in the list, so remove it first.
+- `shape.mergeArea` gives the repeated shapes and how many fit on a page. `shape.removeFromMergeArea` and `shape.removeMergeArea` take them out again.
+- `publication.setMailMerge(null)` removes the description when no field uses it.
 
 ## Shape effects
 
@@ -171,12 +233,21 @@ badge.wrapDistances = { left: 6, top: 6, right: 6, bottom: 6 };
 const photo = page.addPicture(pngBytes, { x: 160, y: 470, width: 60, height: 60 });
 photo.setPictureFormat({ brightness: 0.6, colorMode: 'grayscale' });
 photo.setCrop({ left: 0.1 });
+photo.setPictureFormat({ recolor: { color: { rgb: '1F4E79' } } });
+
+const glowing = page.addShape('ellipse', { x: 240, y: 470, width: 60, height: 60 });
+glowing.setGlow({ color: { rgb: 'FFC000' }, radiusPoints: 8 });
+glowing.softEdgePoints = 2;
+glowing.setReflection({ distancePoints: 3 });
+glowing.setThreeD({ depthPoints: 12, bevelTop: { type: 'circle', widthPoints: 6, heightPoints: 6 } });
 ```
 
 - Fills can be solid, gradients, patterns or pictures, and fills and lines have an `opacity`.
 - `shape.wrap`, `shape.wrapSide` and `shape.wrapDistances` control the text around a shape.
-- `publication.addBorderArt(name, wmfBytes)` stores art that repeats a WMF picture, and `shape.setBorderArt({ name, widthPoints })` draws it around a rectangle, text box or picture. `publication.borderArts` lists what the file has; the art that comes with Publisher is only there when a shape already uses it.
-- `shape.setShadow(null)` and `shape.setBorderArt(null)` remove an effect.
+- `publication.addBorderArt(name, bytes)` stores art that repeats a WMF, PNG, JPEG, GIF, TIFF or BMP picture, and `shape.setBorderArt({ name, widthPoints })` draws it around a rectangle, text box or picture. `publication.borderArts` lists what the file has; the art that comes with Publisher is only there when a shape already uses it.
+- `shape.setShadow` also makes inner, scaled, leaning, perspective, double and embossed shadows, with a `blurPoints`; `{ preset: 14 }` takes one from Publisher's menu.
+- `shape.setGlow`, `shape.setReflection` and `shape.setThreeD` change only what you name and start from Publisher's usual values. `shape.glow`, `shape.softEdgePoints`, `shape.reflection` and `shape.threeD` read the effects.
+- `null` removes an effect: `shape.setShadow(null)`, `shape.setGlow(null)`, `shape.setBorderArt(null)`.
 
 ## Create a publication
 

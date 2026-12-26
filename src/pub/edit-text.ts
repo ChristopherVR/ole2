@@ -19,7 +19,7 @@ import {
 	type PubParagraphChange,
 } from './text-format.js';
 import { withoutLayout } from './layout.js';
-import { linkFields, readCellEnds, readTokens, writeCellEnds, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
+import { isLink, linkFields, readCellEnds, readTokens, writeCellEnds, writeTokens, type QuillToken, type TokenTable } from './tokens.js';
 
 export interface TextRange {
 	readonly start: number;
@@ -47,7 +47,7 @@ const runAt = (runs: readonly QuillRun[], position: number): QuillRun => runs.fi
 /** The mark of a placeholder has the same number as the empty field every run starts with. */
 const isPlaceholder = (field: PubField): boolean => field.id === CP.special && (field.type & ~QUILL) === FT.short;
 /** Without the properties that belong to the placeholder of a field, not to its look. */
-const plainRun = (fields: readonly PubField[]): readonly PubField[] =>
+export const plainRun = (fields: readonly PubField[]): readonly PubField[] =>
 	fields.some(isPlaceholder) ? fields.filter((field) => !isPlaceholder(field) && field.id !== CP.fieldMark) : fields;
 /** The look of a run as the placeholder of a field. */
 export const placeholderRun = (fields: readonly PubField[], mark: number): PubField[] => {
@@ -201,18 +201,25 @@ export const stored = (text: string): Uint8Array => {
 };
 const LINK_COLOR = 5;
 
-/** Turn text into a hyperlink with the look Publisher gives one. */
+/**
+ * Turn text into a hyperlink with the look Publisher gives one. As in Publisher, it
+ * takes the place of the links it covers, and links never overlap in part.
+ */
 export function addStoryLink(
-	quill: PubQuill,
+	from: PubQuill,
 	story: number,
 	range: TextRange,
 	target: PubLinkTarget,
 	scheme: readonly (string | undefined)[],
 ): PubQuill {
-	const { start: base, end: limit } = quill.stories[story]!;
+	const { start: base, end: limit } = from.stories[story]!;
 	const { start, end } = checkRange(range, limit - base - 1);
-	if (start === end || quill.text.slice(base + start, base + end).includes('\r')) refusePub('A link needs text within one paragraph');
-	const table: TokenTable = readTokens(quill, story) ?? { tokens: [], flags: 0x1ffff };
+	const covered = (readTokens(from, story)?.tokens ?? []).filter((token) => isLink(token) && token.start >= start && token.start + token.length <= end);
+	const quill = covered.reduce((next, token) => removeStoryLink(next, story, token.start), from);
+	if (start === end || !/[^\r]/u.test(quill.text.slice(base + start, base + end))) refusePub('A link needs text');
+	const read: TokenTable = readTokens(quill, story) ?? { tokens: [], flags: 0x1ffff };
+	// A field inside a link becomes plain text, as in Publisher.
+	const table: TokenTable = { ...read, tokens: read.tokens.filter((token) => token.start < start || token.start + token.length > end) };
 	if (table.tokens.some((token) => token.start < end && token.start + token.length > start)) refusePub('The text already has a link or field');
 	let value: Uint8Array;
 	let kind: number;

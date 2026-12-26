@@ -20,14 +20,14 @@ import { changeGraph, createGraph } from './doc-graph.js';
 import type { DocGraphChange, DocNewGraph } from './doc-graph.js';
 import { graphPreview } from './doc-graph-preview.js';
 import type { DocField, DocOleObject } from './doc-objects-types.js';
+import { drawObjectPicture } from './object-picture/index.js';
 import { graphFile, graphStream, isPool, objectStorage } from './doc-ole-storage.js';
 import type { DocObjectSource, ObjectStorage } from './doc-ole-storage.js';
 import { buildCompoundFile, listCompoundFile } from './ole2-tree-write.js';
 import type { CompoundFileNode } from './ole2-tree-write.js';
-import { encodePngParts } from './utils/png-encoder.js';
 
 export interface DocNewObjectOptions extends DocObjectSource, DocNewPictureOptions {
-	/** Picture shown in the text: PNG, JPEG, BMP, EMF or placeable WMF. An empty frame when left out; Word draws the content when the object is next opened. */
+	/** Picture shown in the text: PNG, JPEG, GIF, TIFF, BMP, EMF or placeable WMF. When left out it is drawn with `drawObjectPicture`: the cells or chart of a binary workbook, otherwise the picture an Office file carries or an icon with a caption. Word draws the content when the object is next opened. */
 	preview?: Uint8Array | undefined;
 }
 
@@ -66,26 +66,13 @@ export function dropStorages(bytes: Uint8Array, base: Uint8Array, names: Readonl
 	return { bytes: strip(bytes), base: strip(base) };
 }
 
-/** A white box with a grey edge, 1.5 by 1 inch. */
-function emptyFrame(): Uint8Array {
-	const [w, h] = [144, 96];
-	const row = w / 8;
-	// One bit per pixel, 0 for grey; each row starts with its filter byte.
-	const pixels = new Uint8Array((row + 1) * h).fill(255);
-	for (let y = 0; y < h; y++) {
-		const at = y * (row + 1);
-		pixels[at] = 0;
-		if (!y || y === h - 1) pixels.fill(0, at, at + row + 1);
-		pixels[at + 1]! &= 0x7f;
-		pixels[at + row]! &= 0xfe;
-	}
-	return encodePngParts(Uint8Array.of(0, 0, 0, w, 0, 0, 0, h, 1, 3, 0, 0, 0), Uint8Array.of(128, 128, 128, 255, 255, 255), pixels);
-}
-
 /** Embed a file at a position. */
 export function insertObject(src: EditSource, at: number, options: DocNewObjectOptions): EditOutcome {
 	const storage = objectStorage(options);
-	return embedStorage(src, at, storage, { text: ` EMBED ${storage.progId} `, type: EMBED }, options.preview ?? emptyFrame(), options);
+	const { data, fileName, progId, chart, showAsIcon, widthTwips, heightTwips } = options;
+	const shape = widthTwips && heightTwips ? { width: widthTwips / 20, height: heightTwips / 20 } : undefined;
+	const preview = options.preview ?? drawObjectPicture({ data, fileName, progId, chart, icon: showAsIcon }, shape);
+	return embedStorage(src, at, storage, { text: ` EMBED ${storage.progId} `, type: EMBED }, preview, options);
 }
 
 /** Put a storage in the pool and its field, shown by a picture, at a position. */

@@ -1,4 +1,6 @@
 /** Safe, same-length mutation of a single stream in an MS-CFB container. */
+import { repairCompoundFile } from './ole2-tree-write.js';
+
 const END = 0xfffffffe;
 const MAX = 0xfffffffa;
 const NIL = 0xffffffff;
@@ -122,6 +124,7 @@ function processCompoundFileStream(
 	input: Uint8Array,
 	path: readonly string[],
 	replacement?: Uint8Array,
+	allowEncrypted = false,
 ): Uint8Array | undefined {
 	const reject = () => (replacement ? input : undefined);
 	try {
@@ -253,9 +256,9 @@ function processCompoundFileStream(
 		if (!target) return reject();
 		if (!replacement) return readTarget(input, target, root, fat, sector, sectorCount, sectorSize, miniSize, read32);
 		const names = entries.map((e) => e.name.toLowerCase());
-		if (replacement && (names.includes('encryptioninfo') || names.includes('encryptedpackage')))
+		if (replacement && !allowEncrypted && (names.includes('encryptioninfo') || names.includes('encryptedpackage')))
 			return reject();
-		for (const name of replacement ? ['book', 'workbook'] : []) {
+		for (const name of replacement && !allowEncrypted ? ['book', 'workbook'] : []) {
 			if (!names.includes(name)) continue;
 			const workbook = readCompoundFileStream(input, [name]);
 			if (!workbook) continue;
@@ -267,7 +270,7 @@ function processCompoundFileStream(
 				p += 4 + length;
 			}
 		}
-		if (replacement && names.includes('worddocument')) {
+		if (replacement && !allowEncrypted && names.includes('worddocument')) {
 			const word = readCompoundFileStream(input, ['WordDocument']);
 			if (word && word.length >= 12 && ((word[10]! | (word[11]! << 8)) & 0x0100) !== 0)
 				return reject();
@@ -380,11 +383,26 @@ export function readCompoundFileStream(
 
 /** Replace a stream payload without reallocating sectors. The path is relative
  * to the root storage and includes every storage name followed by the stream.
- * Returns the original input reference when validation fails. */
+ * Returns the original input reference when validation fails. `repair` rebuilds
+ * an irregular container first, as `resizeCompoundFileStream` does. */
 export function replaceCompoundFileStream(
 	input: Uint8Array,
 	path: readonly string[],
 	replacement: Uint8Array,
+	options: { readonly repair?: boolean } = {},
 ): Uint8Array {
-	return processCompoundFileStream(input, path, replacement) ?? input;
+	const output = processCompoundFileStream(input, path, replacement) ?? input;
+	if (output !== input || !options.repair) return output;
+	try {
+		const { bytes } = repairCompoundFile(input, { keepVersion: true });
+		const repaired = processCompoundFileStream(bytes, path, replacement);
+		return repaired && repaired !== bytes ? repaired : input;
+	} catch {
+		return input;
+	}
+}
+
+/** Whether the allocation of every stream allows edits in place. Encryption does not matter here. */
+export function hasEditableAllocation(input: Uint8Array, path: readonly string[], data: Uint8Array): boolean {
+	return processCompoundFileStream(input, path, data, true) !== input;
 }

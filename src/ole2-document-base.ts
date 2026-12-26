@@ -1,8 +1,11 @@
 /** Shared ownership and transactional serialization for editable legacy models. */
 import { parseOle2 as parseContainer } from './ole2-parser-read.js';
 import { editOleDocumentProperties, OleDocumentProperties, type OleDocumentPropertyEdit } from './ole-document-properties.js';
+import type { OlePropertyEditOptions } from './ole-property-types.js';
+import type { CompoundFileRepairReport } from './ole2-tree-write.js';
 import { protectOfficeDocument, type OfficeEncryption, type OfficeEncryptionScheme, type OfficeProtection } from './office-encryption.js';
 import { UnsupportedOle2EditError } from './ole2-document-error.js';
+import { isBareOldWorkbook } from './legacy-excel-old-records.js';
 import type { Ole2DirectoryEntry, Ole2File, Ole2ParseWarning } from './ole2-parser-types.js';
 
 const copyOf = (bytes: Uint8Array | undefined) => bytes === undefined ? undefined : new Uint8Array(bytes);
@@ -13,6 +16,12 @@ const detachEntry = (entry: Ole2DirectoryEntry): Ole2DirectoryEntry => ({
  created: entry.created && new Date(entry.created),
  modified: entry.modified && new Date(entry.modified),
 });
+
+/** Files of Excel 2 to 4 are a workbook stream without a compound file around it. */
+const NO_CONTAINER: Ole2File = {
+ entries: [], warnings: [],
+ getStream: () => undefined, getStreamByPath: () => undefined, getStreamById: () => undefined, findEntry: () => undefined,
+};
 
 export type Ole2DocumentKind = 'cfb' | 'doc' | 'xls' | 'ppt' | 'vsd' | 'pub';
 export interface Ole2DocumentCapabilities {
@@ -37,10 +46,14 @@ export abstract class Ole2DocumentBase implements Ole2File {
  #revision = 0;
  #documentProperties: OleDocumentProperties | undefined;
  #protection: OfficeProtection | undefined;
- constructor(input: Uint8Array) {
+ #repaired: CompoundFileRepairReport | undefined;
+ /** `bare` accepts a workbook stream of Excel 2 to 4 without a container. */
+ constructor(input: Uint8Array, bare = false) {
   this.#bytes = new Uint8Array(input);
-  this.#container = parseContainer(this.#bytes.buffer as ArrayBuffer);
+  this.#container = bare && isBareOldWorkbook(this.#bytes) ? NO_CONTAINER : parseContainer(this.#bytes.buffer as ArrayBuffer);
  }
+ /** Whether the file is a bare workbook stream of Excel 2 to 4. */
+ protected get hasNoContainer(): boolean { return this.#container === NO_CONTAINER; }
  get dirty(): boolean { return this.#dirty; }
  get revision(): number { return this.#revision; }
  get entries(): Ole2DirectoryEntry[] {
@@ -61,17 +74,18 @@ export abstract class Ole2DocumentBase implements Ole2File {
  get findEntry(): Ole2File['findEntry'] { return this.#findEntry; }
  /** Built-in and custom document properties ([MS-OLEPS]), shared by every format. */
  get documentProperties(): OleDocumentProperties {
-  return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, edits => {
-   const result = editOleDocumentProperties(this.#bytes, edits);
+  return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, (edits, options) => {
+   if(this.hasNoContainer) throw new UnsupportedOle2EditError('excel-4-and-earlier-need-an-upgrade');
+   const result = editOleDocumentProperties(this.#bytes, edits, options);
    if(!result.ok) throw new UnsupportedOle2EditError(result.reason);
    if(result.bytes === this.#bytes) return;
    this.commitBytes(result.bytes);
-   this.propertiesCommitted(edits);
+   this.propertiesCommitted(edits, options);
   });
  }
  /** Called after a property edit is committed. A model that builds later edits from
   * an earlier copy of the file must carry the change over to that copy. */
- protected propertiesCommitted(_edits: readonly OleDocumentPropertyEdit[]): void {}
+ protected propertiesCommitted(_edits: readonly OleDocumentPropertyEdit[], _options?: OlePropertyEditOptions): void {}
  /** Isolated working input: codecs cannot accidentally mutate current state. */
  protected getBytes(): Uint8Array { return new Uint8Array(this.#bytes); }
  /** Validate a candidate before changing any owned state. No-op stays clean. */
@@ -86,10 +100,16 @@ export abstract class Ole2DocumentBase implements Ole2File {
  get encryption(): OfficeEncryption | undefined { return this.#protection?.encryption; }
  /** @internal Set once by the parser, so that saving protects the document again. */
  keepProtection(protection: OfficeProtection): void { this.#protection ??= protection; }
+ /** Set when the `repair` option rebuilt the container on opening: its irregularities and the
+  * streams that were left out. `serialize()` then returns the rebuilt file even without an edit. */
+ get repaired(): CompoundFileRepairReport | undefined { return this.#repaired; }
+ /** @internal Set once by the parser. */
+ keepRepairReport(report: CompoundFileRepairReport): void { this.#repaired ??= Object.freeze(report); }
  /** Serialization retains opaque bytes and returns an independent copy. It
  * does not reset dirty state or imply unsupported content can be reconstructed.
  * A document opened with a password is protected again with the same password and
- * scheme and a new salt; unchanged, it is returned as it was opened. Pass
+ * scheme and a new salt; an XOR-obfuscated workbook that has drawings changes to
+ * RC4 CryptoAPI, as in Excel. Unchanged, it is returned as it was opened. Pass
  * `{ password: null }` to save it unprotected. */
  serialize(options: Ole2SerializeOptions = {}): Uint8Array {
   const protection = this.#protection, { password, scheme } = options;
@@ -100,6 +120,6 @@ export abstract class Ole2DocumentBase implements Ole2File {
   if(this.kind === 'cfb' || this.kind === 'vsd' || this.kind === 'pub') throw new UnsupportedOle2EditError('password-protection-not-supported');
   if(password === undefined && scheme === undefined && !this.#dirty) return new Uint8Array(protection!.original);
   const same = scheme === undefined || scheme === protection?.parameters.scheme;
-  return protectOfficeDocument(this.#bytes, password ?? protection!.password, same ? protection?.parameters : { scheme });
+  return protectOfficeDocument(this.#bytes, password ?? protection!.password, same ? protection?.parameters : { scheme }, scheme === undefined);
  }
 }

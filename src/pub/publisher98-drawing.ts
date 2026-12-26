@@ -15,6 +15,8 @@ const MARK = [...'msOAMSOFFICE9.0'].map((letter) => letter.charCodeAt(0));
 const ANCHOR = 0xf00e;
 /** The anchor counts in hundred thousandths of an inch. */
 const UNITS_PER_POINT = 100000 / 72;
+/** Middle of the area that a page lies in, 25 inches from its edges. */
+const MIDDLE = 1800;
 /** References to pictures and texts of the old publication, with the names that belong to them. */
 const FOREIGN = [128, 138, 260, 261, 262, 390, 391, 453, 454];
 const PICTURE_FILLS = [1, 2, 3];
@@ -26,6 +28,10 @@ export interface StoredDrawing {
 	/** Bits of the shape record that mirror it. */
 	readonly flips: number;
 	readonly properties: PptNode;
+	/** Middle of the drawing, in points from the middle of the page it was saved on. */
+	readonly middle?: { readonly x: number; readonly y: number };
+	/** Points that the whole picture measures when it is not scaled. */
+	readonly extent?: { readonly width: number; readonly height: number };
 	/** Points, before rotation; undefined when the drawing does not say. */
 	readonly size?: { readonly width: number; readonly height: number };
 	/** The fill needs a picture that is not carried over. */
@@ -51,12 +57,25 @@ export function storedDrawing(data: Uint8Array): StoredDrawing | undefined {
 			const node = parseNode(data, record, budget);
 			if (node.type !== ART.drawing) continue;
 			const shapes = childOf(node, ART.shapes)?.children?.slice(1) ?? [];
-			return shapes.length === 1 && shapes[0]!.type === ART.shape ? readShape(shapes[0]!) : undefined;
+			const found = shapes.length === 1 && shapes[0]!.type === ART.shape ? readShape(shapes[0]!) : undefined;
+			return found && { ...found, ...extentOf(data) };
 		}
 	} catch {
 		// Damaged drawings stay the pictures they are.
 	}
 	return undefined;
+}
+const WINDOW = [5, 0, 0, 0, 0x0c, 2];
+/** Units of the picture in a point. */
+const PICTURE_UNITS = 8;
+/** Size of the window that the metafile draws in, which Publisher writes in front of the drawing. */
+function extentOf(data: Uint8Array): Pick<StoredDrawing, 'extent'> {
+	for (let at = 18; at + 10 <= Math.min(data.length, 60); at += 2) {
+		if (!WINDOW.every((byte, i) => data[at + i] === byte)) continue;
+		const [height, width] = [6, 8].map((side) => viewOf(data).getInt16(at + side, true) / PICTURE_UNITS);
+		return width! > 0 && height! > 0 ? { extent: { width: width!, height: height! } } : {};
+	}
+	return {};
 }
 function readShape(shape: PptNode): StoredDrawing | undefined {
 	const info = childOf(shape, ART.info);
@@ -66,13 +85,15 @@ function readShape(shape: PptNode): StoredDrawing | undefined {
 	setProps(shape, new Map<number, number | undefined>([...FOREIGN.map((id) => [id, undefined] as const), ...(plainFill ? [[PROP.fillType, undefined] as const] : [])]));
 	const anchor = childOf(shape, ANCHOR)?.data;
 	let size: StoredDrawing['size'];
+	let middle: StoredDrawing['middle'];
 	if (anchor && anchor.length >= 16) {
 		const view = viewOf(anchor);
 		const [left, top, right, bottom] = [0, 4, 8, 12].map((side) => view.getInt32(side, true) / UNITS_PER_POINT);
 		const [width, height] = [Math.abs(right! - left!), Math.abs(bottom! - top!)];
+		middle = { x: (left! + right!) / 2 - MIDDLE, y: (top! + bottom!) / 2 - MIDDLE };
 		// Shapes that lie on their side have the box of the upright shape around the same middle.
 		const angle = Math.abs(((getProp(shape, PROP.rotation) ?? 0) | 0) / 65536) % 180;
 		size = angle >= 45 && angle < 135 ? { width: height, height: width } : { width, height };
 	}
-	return { type: info.instance, flips: viewOf(info.data).getUint32(4, true) & FLIPS, properties: childOf(shape, ART.properties)!, ...(size ? { size } : {}), plainFill };
+	return { type: info.instance, flips: viewOf(info.data).getUint32(4, true) & FLIPS, properties: childOf(shape, ART.properties)!, ...(size ? { size } : {}), ...(middle ? { middle } : {}), plainFill };
 }

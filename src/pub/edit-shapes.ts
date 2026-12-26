@@ -16,13 +16,13 @@ import { editObjects, childHandles, isGroupObject, objectOwner, objectType, PO, 
 import { ART, clientFields, clientRecord, PAGE_DRAWING, type ArtNode } from './escher.js';
 import { addStory, deleteStory } from './edit-text.js';
 import { fieldOf, FT, joinBytes, longField, numberOf, structField, textField, trueField, u32, viewOf, withField, wordField, type PubField } from './fields.js';
-import { checkRect, frameOf, groupSpace, originOf, pageTurn, setFrame, setTurn, turnedBox, widenGroups, type Rect } from './geometry.js';
+import { checkRect, frameOf, groupSpace, originOf, pageTurn, setFrame, setTurn, turnedBox, storedBox, widenGroups, type Rect } from './geometry.js';
 import { withoutLayout } from './layout.js';
 import { objectReference } from './object-reference.js';
 import { withObjectStorage } from './object-storage.js';
 import { refusePub } from './refusal.js';
 import { DOC, handleOf, isGroup, PAGE, type PubSession, type ShapeRecord } from './session.js';
-import { SHAPE } from './shape-fields.js';
+import { BAR_SET, SHAPE } from './shape-fields.js';
 
 const MARGIN = 36576;
 const DECORATIONS = 2;
@@ -96,7 +96,8 @@ export const filled: readonly ArtProperty[] = [
 	[PROP.fillFlags, 0x100010],
 	[PROP.lineFlags, 0x80008],
 ];
-const bare: readonly ArtProperty[] = [
+/** Neither fill nor line. */
+export const bare: readonly ArtProperty[] = [
 	[PROP.fillColor, 0x08000001],
 	[PROP.fillBackColor, 0x08000007],
 	[PROP.fillFlags, 0x100000],
@@ -320,7 +321,7 @@ export function addStoryTable(session: PubSession, page: number, { frame, storyI
 export function decorations(session: PubSession): { list: ArtNode[]; remove: (unit: ArtNode) => void; add: (shape: ArtNode) => void } {
 	const drawing = session.escher.drawings.find((item) => item.number === DECORATIONS);
 	const canvas = drawing?.node.children?.find((node) => node.type === ART.shapes);
-	if (!canvas) refusePub('The publication has no drawing for table formatting');
+	if (!canvas?.children) refusePub('The publication has no drawing for table formatting');
 	const sheet = drawingSheet(session, DECORATIONS);
 	const document = session.store.document;
 	return {
@@ -362,8 +363,29 @@ function* weakReferences(fields: readonly PubField[]): Generator<number> {
 		else if (field.type === FT.link) yield viewOf(field.data!).getUint32(0, true);
 	}
 }
+/** Take shapes off the lists that name them without needing them: the shapes text runs around, and the copies of a navigation bar. */
+function unlist(session: PubSession, gone: ReadonlySet<number>): void {
+	const stays = (item: PubField): boolean => !gone.has(numberOf([item], item.id) ?? 0);
+	for (const object of [...session.contents.objects.values()]) {
+		const around = objectType(object) === PO.shape ? fieldOf(object.fields, SHAPE.wrapped) : undefined;
+		if (around?.fields?.some((item) => !stays(item))) {
+			const fields = around.fields.filter(stays);
+			setFields(session, object.handle, (all) => withField(all, SHAPE.wrapped, fields.length ? { ...around, fields } : undefined));
+		}
+		if (objectType(object) !== PO.navigationSet) continue;
+		for (const set of object.fields ?? []) {
+			const bars = fieldOf(set.fields, BAR_SET.bars);
+			if (!set.fields || !bars?.fields?.some((item) => !stays(item))) continue;
+			// The numbers of the entries are their places.
+			const fields = bars.fields.filter(stays).map((item, id) => ({ ...item, id }));
+			const next = withField(withField(set.fields, BAR_SET.bars, { ...bars, fields }), BAR_SET.count, longField(BAR_SET.count, fields.length));
+			setFields(session, object.handle, (all) => withField(all, set.id, { ...set, fields: next }));
+		}
+	}
+}
 export function removeObjects(session: PubSession, handles: readonly number[]): void {
 	const gone = new Set(handles);
+	unlist(session, gone);
 	for (const object of session.contents.objects.values()) {
 		if (gone.has(object.handle) || objectType(object) === PO.frameIndex) continue;
 		for (const handle of weakReferences(object.fields ?? []))
@@ -413,7 +435,7 @@ export function deleteShape(session: PubSession, handle: number): void {
 	dropUnusedPictures(session);
 	if (!isGroupObject(session.object(owner))) return;
 	const rest = session.shapesOf(owner);
-	if (rest.length > 1) widenGroups(rest[0]!);
+	if (rest.length > 1 || (rest.length && isMergeArea(session.shape(owner)))) widenGroups(rest[0]!);
 	else if (rest.length) ungroup(session, owner);
 	else deleteShape(session, owner);
 }
@@ -445,11 +467,11 @@ export function group(session: PubSession, handles: readonly number[]): number {
 	const owner = objectOwner(session.object(handles[0]!))!;
 	const members = session.shapesOf(owner).filter((shape) => handles.includes(shape.handle));
 	if (members.length !== handles.length) refusePub('The shapes of a group must be on the same page');
-	if (objectType(session.object(owner)) !== PO.page) refusePub('Shapes inside a group cannot be grouped again');
+	if (objectType(session.object(owner)) !== PO.page) return groupInside(session, owner, members);
 	const page = originOf(session, handles[0]!);
 	const boxes = members.map((shape) => {
 		const frame = frameOf(session, shape);
-		if (!frame || objectType(session.object(shape.handle)) === PO.table) refusePub('A table cannot be grouped');
+		if (!frame) refusePub('The shape has no position');
 		return turnedBox(frame, pageTurn(session, shape).angle);
 	});
 	const left = Math.min(...boxes.map((box) => box.x));
@@ -494,6 +516,60 @@ export function group(session: PubSession, handles: readonly number[]): number {
 	members.forEach((shape, i) => setFrame(session, session.shape(shape.handle), frames[i]!));
 	return handle;
 }
+/** A group made of shapes of a group. It uses the coordinates of the group around it, so nothing in it moves. */
+function groupInside(session: PubSession, owner: number, members: readonly ShapeRecord[]): number {
+	const parent = members[0]!.parent;
+	if (objectType(session.object(owner)) !== PO.group) refusePub('Publisher keeps this group for a design object; its shapes cannot be grouped');
+	if (members.length === session.shapesOf(owner).length) refusePub('These shapes already are a group');
+	const [handle, id] = [nextHandle(session), newShapeId(session.store.document, drawingSheet(session))];
+	const boxes = members.map((shape) => storedBox(shape));
+	const sides = [
+		Math.min(...boxes.map((box) => box.x)), Math.min(...boxes.map((box) => box.y)),
+		Math.max(...boxes.map((box) => box.x + box.width)), Math.max(...boxes.map((box) => box.y + box.height)),
+	];
+	const bounds = joinBytes(sides.map((side) => u32(Math.round(side))));
+	const holder = container(ART.shape, [
+		{ version: 1, instance: 0, type: ART.bounds, data: bounds },
+		{ version: 2, instance: 0, type: ART.info, data: joinBytes([u32(id), u32(FSP.group | FSP.child | FSP.anchored)]) },
+		atom(ART.childAnchor, bounds),
+		clientRecord(ART.data, [longField(1, handle, FT.link)]),
+	]);
+	const taken = new Set(members.map((shape) => shape.unit));
+	const unit = container(ART.shapes, [holder, ...taken]);
+	const last = members.at(-1)!.unit;
+	parent.children = parent.children!.flatMap((node) => (node === last ? [unit] : taken.has(node) ? [] : [node]));
+	putObjects(session, [
+		...members.map((shape) => reowned(session.object(shape.handle), handle)),
+		{
+			handle,
+			entry: entryOf(PO.group, owner, 258, 22),
+			fields: withChildren([...baseFields(256), longField(0xb7, 0)], members.map((shape) => shape.handle), SHAPE.groupCount, SHAPE.group),
+		},
+	]);
+	session.shapesChanged();
+	editChildren(session, owner, () => session.shapesOf(owner).map((shape) => shape.handle));
+	return handle;
+}
+/** Move a shape from its page into a group on that page, or with undefined back out of its group. The caller sets the frame. */
+export function moveToGroup(session: PubSession, handle: number, group: number | undefined): void {
+	const found = session.shape(handle);
+	const owner = objectOwner(session.object(handle))!;
+	const next = group ?? objectOwner(session.object(owner))!;
+	const place = { frame: frameOf(session, found)!, turn: pageTurn(session, found) };
+	found.parent.children = found.parent.children!.filter((unit) => unit !== found.unit);
+	if (group === undefined) {
+		const around = session.shape(owner);
+		around.parent.children!.splice(around.parent.children!.indexOf(around.unit) + 1, 0, found.unit);
+		if (!around.groups.length) toTopLevel(found.shape);
+	} else {
+		session.shape(group).unit.children!.push(found.unit);
+		if (!found.groups.length) toChild(found.shape);
+	}
+	putObjects(session, [reowned(session.object(handle), next)]);
+	session.shapesChanged();
+	for (const list of [owner, next]) editChildren(session, list, () => session.shapesOf(list).map((shape) => shape.handle));
+	setTurn(session, session.shape(handle), place.turn, place.frame);
+}
 export const reowned = (object: PubObject, owner: number): PubObject => ({ ...object, entry: withField(object.entry, 5, longField(5, owner, FT.link)) });
 /** Where the page centre lies in the coordinates of its groups. */
 function groupOrigin(session: PubSession, page: number): Point {
@@ -520,11 +596,11 @@ function toTopLevel(shape: ArtNode): void {
 const MERGE_AREA = 0x500;
 /** The part of a page that a catalogue merge repeats is stored as a group with a mark. */
 export const isMergeArea = (found: ShapeRecord): boolean => isGroup(found.unit) && getProp(found.shape, MERGE_AREA) !== undefined;
-export function ungroup(session: PubSession, handle: number): number[] {
+export function ungroup(session: PubSession, handle: number, area = false): number[] {
 	const found = session.shape(handle);
 	if (!isGroup(found.unit) || !groupSpace(found.unit)) refusePub('The shape is not a group');
-	if (objectType(session.object(handle)) !== PO.group) refusePub('Publisher keeps this group for a design object; it cannot be broken up');
-	if (isMergeArea(found)) refusePub('The area of a catalogue merge cannot be broken up');
+	if (objectType(session.object(handle)) !== PO.group) refusePub('This version does not know this kind of group');
+	if (isMergeArea(found) !== area) refusePub('Use removeMergeArea() for the area of a catalogue merge');
 	const owner = objectOwner(session.object(handle))!;
 	const members = session.shapesOf(handle);
 	const looks = members.map((shape) => ({ frame: frameOf(session, shape)!, turn: pageTurn(session, shape) }));
@@ -532,6 +608,10 @@ export function ungroup(session: PubSession, handle: number): number[] {
 	found.parent.children!.splice(at, 1, ...found.unit.children!.slice(1));
 	if (!found.groups.length) for (const shape of members) toTopLevel(shape.shape);
 	forgetShapes(session.store.document, drawingSheet(session), 1);
+	// What a wizard remembers of the group goes with it.
+	const shapes = new Set(members.flatMap((shape) => ownedObjects(session, shape.handle)));
+	removeObjects(session, ownedObjects(session, handle).filter((item) => item !== handle && !shapes.has(item)));
+	unlist(session, new Set([handle]));
 	session.contents = editObjects(session.contents, (map) => {
 		members.forEach((shape) => map.set(shape.handle, reowned(map.get(shape.handle)!, owner)));
 		map.delete(handle);

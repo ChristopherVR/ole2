@@ -16,6 +16,7 @@ import type { RawPrl } from './doc-edit-prl.js';
 import {
 	AUTHORS, DELETE_MARKS, INSERT_MARKS, KEPT_CHARACTER, KEPT_PARAGRAPH, WALLS, addAuthor, isMarked, removeMarked, rewriteFormatting, splitWall, withoutMarks,
 } from './doc-edit-revisions.js';
+import { layoutSteps } from './doc-edit-record-layout.js';
 import { openEditSource, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditParagraph, EditRun, EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
@@ -110,8 +111,10 @@ const splitsRow = (all: ReturnType<typeof rows>, from: number, to: number) => fr
 	r.from < to && r.to > from && !(from <= r.from && to >= r.to) && r.marks.some((cp) => cp >= from && cp < to));
 
 const SPECIAL = /[\u0001-\u0008\u000c\u0013-\u0015]/u;
-/** Items Word itself adds and removes without tracking them. */
+/** Items whose removal on their own is not tracked. */
 const UNTRACKED = ['comments', 'shapes', 'textboxes'] as const;
+/** Stories of items: the text of one that goes stays until its removal is accepted. */
+const ITEM_STORIES = [['footnotes', 'footnotes'], ['endnotes', 'endnotes'], ['comments', 'comments'], ['textboxes', 'textboxes'], ['textboxes', 'headerTextboxes']] as const;
 
 const auto = colorRef('auto');
 const NO_BORDER = [8, ...auto, 0, 0, 0, 0];
@@ -321,13 +324,15 @@ function recordFormats(src: EditSource, next: EditSource, hunks: readonly Hunk[]
 
 /**
  * Turn the outcome of an edit into tracked changes by `who`. Changes Word does
- * not track (columns, comments, shapes, styles, page setup) come back as they
- * are. `rewritten` says that removed text stayed, so counted items did too.
+ * not track (merged and split cells, comments, moved shapes, styles) come back
+ * as they are. `rewritten` says that removed text stayed, so counted items did too.
  */
 export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocChangeAuthor): { outcome: EditOutcome; rewritten: boolean } {
 	const plain = { outcome, rewritten: false };
 	const items = outcome.items ?? {};
-	if (UNTRACKED.some((key) => items[key])) return plain;
+	// Word tracks a new drawing by its anchor, and one deleted with the text around it.
+	if (items.comments && !outcome.withText) return plain;
+	if (UNTRACKED.some((key) => (items[key] ?? 0) < 0) && !outcome.withText) return plain;
 	const next = openEditSource(outcome.bytes, outcome.base ?? src.base);
 	const all = hunksOf(outcome.moves);
 	const trimmed = all.map((h) => trim(h, src.ctx.text, next.ctx.text)).filter((h) => h.to > h.from || h.newTo > h.newFrom);
@@ -353,8 +358,9 @@ export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocCha
 	if (pure) {
 		const formats = (s: EditSource) => recordFormats(src, next, hunks, stamp, 'new', s);
 		if (!hunks.length) {
-			const recorded = formats(next);
-			return recorded.bytes === next.bytes ? plain : { outcome: { ...chain(next, [formats, names]), moves: outcome.moves, items, ...(outcome.base ? { base: outcome.base } : {}) }, rewritten: false };
+			const layout = layoutSteps(src, next, newRows.map((r) => r.to - 1), stamp);
+			const recorded = chain(next, [formats, ...layout]);
+			return recorded.bytes === next.bytes ? plain : { outcome: { ...chain(next, [() => recorded, names]), moves: outcome.moves, items, ...(outcome.base ? { base: outcome.base } : {}) }, rewritten: false };
 		}
 		return { outcome: chain(src, [() => outcome, formats, ...hunks.map((h) => (s: EditSource) => rewriteFormatting(s, h.newFrom, textEnd(next, h), mark('insert'))), ...[...wrapped].reverse().flatMap((h) => {
 			const { runs } = readBlock(src, h.from, h.to);
@@ -365,7 +371,7 @@ export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocCha
 		}), names]), rewritten: false };
 	}
 
-	const gone = (['footnotes', 'endnotes'] as const).filter((key) => (items[key] ?? 0) < 0);
+	const gone = ITEM_STORIES.filter(([key]) => (items[key] ?? 0) < 0).map(([, story]) => story);
 	const steps: ((s: EditSource) => EditOutcome)[] = [(s) => recordFormats(src, next, all, stamp, 'old', s), names];
 	for (const h of [...hunks].reverse()) {
 		// The last note also takes the closing marks after its story along.

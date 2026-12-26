@@ -16,6 +16,7 @@ import {
 	needsWide,
 	rec,
 	refuse,
+	refuseUnknownRecords,
 	viewOf,
 	XlsRefusal,
 	type XlsRec,
@@ -141,6 +142,7 @@ export function renumberTabs(
 	next: (tab: number) => number | undefined,
 ): void {
 	const { stream, references } = editor;
+	refuseUnknownRecords(stream);
 	const { globals } = stream;
 	const count = editor.bounds().length;
 	const self = references.selfXtis();

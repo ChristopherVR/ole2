@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { createPpt, parsePpt, pptPresetShapes, pptWordArtStyles, type PptPathCommand, type PptWordArtOptions } from '../src/index.js';
-import { editing, expectRefusal, reopen } from './ppt-editing-helpers.js';
+import { createPpt, parsePpt, pptPresetShapes, pptWordArtStyles, type PptPathCommand, type PptPresetShape, type PptWordArtOptions } from '../src/index.js';
+import { editing, expectRefusal, fixture, reopen } from './ppt-editing-helpers.js';
 
 const box = { x: 400, y: 800, width: 1600, height: 800 };
 const heart: PptPathCommand[] = [
@@ -60,7 +60,8 @@ describe('PPT freeforms', () => {
 			[[corner[0]!, corner[0]!], /line or a curve/],
 			[[corner[1]!, corner[0]!], /starts with a move/],
 			[[corner[0]!, { type: 'line', x: NaN, y: 1 }], /must be numbers/],
-			[[corner[0]!, { type: 'arc' } as never], /move, line, curve and close/],
+			[[corner[0]!, { type: 'spiral' } as never], /move, line, curve, arc and close/],
+			[[corner[0]!, { type: 'arc' } as never], /An arc needs/],
 		] as const) {
 			expectRefusal(document, () => slide.addFreeform({ path }), reason);
 			expectRefusal(document, () => free.setPath(path), reason);
@@ -123,6 +124,20 @@ describe('PPT connection sites', () => {
 		const link = slide.addConnector({ from: { shapeId: star.shapeId, site: 2 }, to: { x: 3000, y: 2400 } });
 		expect(link.absoluteBounds).toEqual({ x: 706, y: 1600, width: 2294, height: 800 });
 		const arc = slide.addShape({ type: 'blockArc', bounds: box, adjustments: [90 * 65536] });
-		expectRefusal(document, () => slide.addConnector({ from: { shapeId: arc.shapeId, site: 0 }, to: { x: 0, y: 0 } }), /adjusted shape are unknown/);
+		expect(slide.addConnector({ from: { shapeId: arc.shapeId, site: 0 }, to: { x: 0, y: 0 } }).absoluteBounds).toEqual({ x: 0, y: 0, width: 1200, height: 1600 });
+		expectRefusal(document, () => slide.addConnector({ from: { shapeId: arc.shapeId, site: 4 }, to: { x: 0, y: 0 } }), /no such connection site/);
 	});
+	it('puts them where PowerPoint 16 has them on adjusted shapes', () => {
+		type Case = [type: PptPresetShape, adjustments: (number | null)[], width: number, height: number, sites: [number, number][]];
+		const cases = JSON.parse(new TextDecoder().decode(fixture('ppt/connection-sites.json'))) as Case[];
+		expect(cases.length).toBeGreaterThan(200);
+		const slides = createPpt();
+		let slide = slides.addSlide();
+		cases.forEach(([type, adjustments, width, height, sites], index) => {
+			if (index % 40 === 39) slide = slides.addSlide();
+			const shape = slide.addShape({ type, bounds: { x: 0, y: 0, width, height }, adjustments: adjustments.map((value) => value ?? undefined) });
+			const off = shape.connectionSites!.map(({ x, y }, i) => Math.max(Math.abs(x - sites[i]![0] * width), Math.abs(y - sites[i]![1] * height)));
+			expect([shape.connectionSites!.length, Math.max(...off) < 1.5], `${type} ${adjustments}`).toEqual([sites.length, true]);
+		});
+	}, 60_000);
 });

@@ -1,0 +1,2 @@
+# Hashes of fixtures are pinned in provenance.json, so their line endings must not change.
+test/fixtures/**/*.json text eol=lf
