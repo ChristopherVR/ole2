@@ -1,6 +1,6 @@
 /**
- * The digital signature of a macro project ([MS-OSHARED] 2.3.2). It is read
- * here, and not checked: nobody should trust a project because it has one.
+ * Where documents keep the digital signatures of a macro project
+ * ([MS-OSHARED] 2.3.2). `vba-signature-check` checks and makes them.
  *
  * @module vba-signature
  */
@@ -13,10 +13,12 @@ import { resizeCompoundFileStream } from './ole2-stream-resize.js';
 import { FormReader } from './vba-form-block.js';
 import { VbaError } from './vba-limits.js';
 
+/** The form of a signature: that of all versions, that of Office 2010, and the one that updates added in 2020. */
+export type VbaSignatureKind = 'legacy' | 'agile' | 'v3';
+
 /** How a project is signed. */
 export interface VbaSignature {
-	/** `agile` is the form that Office 2010 added in Word files. */
-	readonly kind: 'legacy' | 'agile';
+	readonly kind: VbaSignatureKind;
 	/** Signed data in the form of PKCS #7. */
 	readonly signature: Uint8Array;
 	/** Certificate of who signed, in the form of X.509. */
@@ -105,25 +107,37 @@ export function readVbaSignature({ kind, blob }: VbaStoredSignature): VbaSignatu
 	return Object.freeze({ kind, signature, ...(certificate ? { certificate } : {}), ...(signer ? { signer } : {}) });
 }
 
-/** GKPIDDSI_DIGSIG, where Excel and PowerPoint keep the signature ([MS-OSHARED] 2.3.3.2.2.1). */
-const PROPERTY = 0x18;
-const REMOVAL = { fmtid: FMTID_DOCUMENT_SUMMARY_INFORMATION, id: PROPERTY };
+/** Properties in which Excel and PowerPoint keep the signatures. [MS-OSHARED] 2.3.3.2.2.1 names the first, GKPIDDSI_DIGSIG; Office 16 writes the others. */
+const PROPERTIES: Readonly<Record<VbaSignatureKind, number>> = { legacy: 0x18, agile: 0x19, v3: 0x1e };
+const KINDS = Object.keys(PROPERTIES) as readonly VbaSignatureKind[];
+const place = (kind: VbaSignatureKind): { fmtid: string; id: number } => ({ fmtid: FMTID_DOCUMENT_SUMMARY_INFORMATION, id: PROPERTIES[kind] });
 function storedIn(sets: OlePropertySetStream | undefined): readonly VbaStoredSignature[] {
-	const value = sets?.propertySets.find(({ fmtid }) => fmtid === FMTID_DOCUMENT_SUMMARY_INFORMATION)?.properties.find(({ id }) => id === PROPERTY)?.value;
-	return value?.type === 'blob' ? [{ kind: 'legacy', blob: value.value }] : [];
+	const properties = sets?.propertySets.find(({ fmtid }) => fmtid === FMTID_DOCUMENT_SUMMARY_INFORMATION)?.properties;
+	return KINDS.flatMap((kind) => {
+		const value = properties?.find(({ id }) => id === PROPERTIES[kind])?.value;
+		return value?.type === 'blob' ? [{ kind, blob: value.value }] : [];
+	});
 }
 
-/** Where Excel and PowerPoint keep it, for a store of theirs. */
-export const propertySignature = (properties: () => OleDocumentProperties) => (): readonly VbaStoredSignature[] =>
-	storedIn(properties().propertySets('document-summary'));
+/** Where Excel and PowerPoint keep them, for a store of theirs. */
+export const propertySignatures = (properties: () => OleDocumentProperties): { signatures(): readonly VbaStoredSignature[]; sign(signatures: readonly VbaStoredSignature[]): void } => ({
+	signatures: () => storedIn(properties().propertySets('document-summary')),
+	sign: (signatures) => {
+		properties().editPropertySets('document-summary', KINDS.map((kind) => {
+			const blob = signatures.find((item) => item.kind === kind)?.blob;
+			return { ...place(kind), ...(blob ? { value: { type: 'blob', value: blob } } : {}) };
+		}));
+	},
+});
 
-/** The stream that has the property. */
+/** The stream that has the properties. */
 export const SIGNATURE_STREAM = '\u0005DocumentSummaryInformation';
 
-/** That stream without the signature. */
+/** That stream without the signatures. */
 export function withoutSignature(stream: Uint8Array): Uint8Array {
-	if (!storedIn(readOlePropertySets(stream)).length) return stream;
-	const result = editOlePropertySets(stream, [{ fmtid: FMTID_DOCUMENT_SUMMARY_INFORMATION, id: PROPERTY }]);
+	const stored = storedIn(readOlePropertySets(stream));
+	if (!stored.length) return stream;
+	const result = editOlePropertySets(stream, stored.map(({ kind }) => place(kind)));
 	if (!result.ok) throw new VbaError('malformed-signature', `The signature of the macro project cannot be removed: ${result.reason}`);
 	return result.bytes;
 }
@@ -138,7 +152,8 @@ export function dropPropertySignature(file: Uint8Array): Uint8Array {
 	return result.bytes;
 }
 
-const WORD_NAMES: Readonly<Record<string, VbaSignature['kind']>> = { sign: 'legacy', sigagile: 'agile' };
+const WORD_NAMES: Readonly<Record<string, VbaSignature['kind']>> = { sign: 'legacy', sigagile: 'agile', sigv3: 'v3' };
+const VARIABLES: Readonly<Record<VbaSignatureKind, string>> = { legacy: 'Sign', agile: 'SigAgile', v3: 'SigV3' };
 /** What Word's model lends: the string variables of the document, which also hold the signatures. */
 export interface VbaVariables {
 	readonly variables: readonly { readonly name: string; readonly value: string }[];
@@ -152,6 +167,17 @@ export function variableSignatures(document: VbaVariables): readonly VbaStoredSi
 		kind: WORD_NAMES[name.toLowerCase()]!,
 		blob: Uint8Array.from({ length: value.length * 2 }, (_, i) => (i % 2 ? value.charCodeAt(i >> 1) >> 8 : value.charCodeAt(i >> 1) & 255)),
 	}));
+}
+
+/** Store signatures in such variables, in place of those that are there. */
+export function setVariableSignatures(document: VbaVariables, signatures: readonly VbaStoredSignature[]): void {
+	withoutVariableSignatures(document, () => {
+		for (const { kind, blob } of signatures) {
+			let value = '';
+			for (let at = 0; at < blob.length; at += 2) value += String.fromCharCode(blob[at]! | ((blob[at + 1] ?? 0) << 8));
+			document.setVariable(VARIABLES[kind], value);
+		}
+	});
 }
 
 /** Run a change of the project and drop its signatures, or keep both when the change fails. */

@@ -9,12 +9,14 @@ import { UnsupportedOle2EditError } from './ole2-document-error.js';
 import type { VbaDocumentPart, VbaModuleInfo, VbaModuleOwner, VbaStore } from './vba-document-types.js';
 import { createVbaForm, editVbaForm, readVbaForm, type VbaFormEditor } from './vba-form.js';
 import type { VbaForm, VbaNewForm } from './vba-form-types.js';
-import { VbaError } from './vba-limits.js';
+import { resolveVbaLimits, VbaBudget, VbaError } from './vba-limits.js';
 import type { VbaModule, VbaProject } from './vba-model.js';
 import { randomVbaProjectId, setVbaProtection, verifyVbaPassword, type VbaProtectionChange } from './vba-password.js';
 import { createVbaModule, createVbaProject, type VbaCreateOptions } from './vba-project-create.js';
 import { removeVbaModule, renameVbaModule } from './vba-project-edit.js';
-import { readVbaSignature, type VbaSignature } from './vba-signature.js';
+import { originalVbaProjectEntries } from './vba-project-state.js';
+import { readVbaSignature, type VbaSignature, type VbaSignatureKind } from './vba-signature.js';
+import { checkVbaSignature, makeVbaSignature, signatureBlob, type VbaSignatureCheck, type VbaSigner } from './vba-signature-check.js';
 
 /** A module to add. */
 export interface VbaNewModule {
@@ -47,10 +49,10 @@ function guarded<T>(run: () => T): T {
 	try {
 		return run();
 	} catch (error) {
-		if (!(error instanceof VbaError)) throw error;
-		throw Object.assign(new UnsupportedOle2EditError(`vba-${error.code}`), { cause: error });
+		throw documentError(error);
 	}
 }
+const documentError = (error: unknown): unknown => (error instanceof VbaError ? Object.assign(new UnsupportedOle2EditError(`vba-${error.code}`), { cause: error }) : error);
 
 const ATTRIBUTE = /^\ufeff?Attribute VB_[^\r\n]*(?:\r\n|\r|\n|$)/i;
 
@@ -280,10 +282,48 @@ export class VbaDocument {
 		});
 	}
 
-	/** Digital signatures of the project, as they are stored; they are not checked. Every change of the
-	 * project removes them, because they fit only the project that was signed. */
+	/** Digital signatures of the project, as they are stored; `verifySignatures` checks them. Every change of
+	 * the project removes them, because they fit only the project that was signed. */
 	get signatures(): readonly VbaSignature[] {
 		return Object.freeze((this.#store.signatures?.() ?? []).map((item) => guarded(() => readVbaSignature(item))));
+	}
+
+	/** The stored bytes of the project, which signatures are about. */
+	#stored(): { entries: NonNullable<ReturnType<typeof originalVbaProjectEntries>>; budget: VbaBudget } {
+		const entries = originalVbaProjectEntries(this.#read()) ?? refuse('vba-project-missing');
+		return { entries, budget: new VbaBudget(resolveVbaLimits()) };
+	}
+
+	/** Check every signature: whether it is right, and whether it is about the project as it is now. Whether
+	 * to trust the certificate is not checked: anyone can make a signature with a certificate of their own. */
+	async verifySignatures(): Promise<readonly VbaSignatureCheck[]> {
+		const checks: VbaSignatureCheck[] = [];
+		try {
+			for (const { kind, signature } of this.signatures) {
+				const { entries, budget } = this.#stored();
+				checks.push(await checkVbaSignature(kind, signature, entries, budget));
+			}
+		} catch (error) {
+			throw documentError(error);
+		}
+		return Object.freeze(checks);
+	}
+
+	/** Sign the project, in place of the signatures that it has: in all three forms, like Office 16, or in
+	 * those named by `kinds`. Do it last, because every later change of the project removes them. */
+	async sign(signer: VbaSigner, kinds: readonly VbaSignatureKind[] = ['legacy', 'agile', 'v3']): Promise<void> {
+		if (!this.#store.sign) refuse('vba-signature-place-unknown');
+		const { entries } = this.#stored();
+		const same = (): boolean => JSON.stringify(entries.map(({ path, data }) => [path, data && [...data]])) === JSON.stringify(this.#stored().entries.map(({ path, data }) => [path, data && [...data]]));
+		try {
+			const signatures = [];
+			for (const kind of new Set(kinds)) signatures.push({ kind, blob: signatureBlob(await makeVbaSignature(kind, signer, entries, new VbaBudget(resolveVbaLimits())), signer.certificates[0]!) });
+			// The signer may take its time, and the project may have changed since.
+			if (!same()) refuse('vba-project-changed');
+			this.#store.sign!(signatures);
+		} catch (error) {
+			throw documentError(error);
+		}
 	}
 
 	/** Give the password of the project, which code that is locked for viewing and changes of project

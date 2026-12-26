@@ -27,7 +27,11 @@ export {
 	type VbaCreateOptions, type VbaDocumentModuleSpec, type VbaHost, type VbaModuleSpec,
 } from './vba-project-create.js';
 export { removeVbaModule, renameVbaModule } from './vba-project-edit.js';
-export type { VbaSignature } from './vba-signature.js';
+export type { VbaSignature, VbaSignatureKind } from './vba-signature.js';
+export {
+	signVbaProject, verifyVbaSignature,
+	type DigestName, type VbaSignatureCheck, type VbaSignatureOptions, type VbaSignatureTimestamp, type VbaSigner, type X509Certificate,
+} from './vba-signature-check.js';
 export { VbaDocument, type VbaNewModule, type VbaNewProject, type VbaProjectProtection } from './vba-document.js';
 export type { VbaModuleInfo, VbaModuleOwner } from './vba-document-types.js';
 export { createVbaForm, editVbaForm, readVbaForm, VbaFormEditor } from './vba-form.js';

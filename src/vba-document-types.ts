@@ -58,4 +58,6 @@ export interface VbaStore {
 	unlocks?(password: string): boolean;
 	/** Signatures of the project, where the format has a place for them. */
 	signatures?(): readonly VbaStoredSignature[];
+	/** Store signatures in place of those that are there. */
+	sign?(signatures: readonly VbaStoredSignature[]): void;
 }

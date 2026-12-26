@@ -8,7 +8,7 @@ import { hasVbaStorage, withVbaStorage } from './vba-container.js';
 import { VbaDocument } from './vba-document.js';
 import { VBA_DOCUMENT_BASES } from './vba-project-create.js';
 import { readVbaProject } from './vba-project-read.js';
-import { variableSignatures, withoutVariableSignatures, type VbaVariables } from './vba-signature.js';
+import { setVariableSignatures, variableSignatures, withoutVariableSignatures, type VbaVariables } from './vba-signature.js';
 
 const STORAGE = 'Macros';
 
@@ -33,5 +33,6 @@ export function docVba(host: DocVbaHost): VbaDocument {
 		},
 		write: (project) => withoutVariableSignatures(host.document, () => host.edit((file) => withVbaStorage(file, STORAGE, project))),
 		signatures: () => variableSignatures(host.document),
+		sign: (signatures) => setVariableSignatures(host.document, signatures),
 	});
 }
