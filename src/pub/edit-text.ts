@@ -216,8 +216,10 @@ export function addStoryLink(
 	const { start, end } = checkRange(range, limit - base - 1);
 	const covered = (readTokens(from, story)?.tokens ?? []).filter((token) => isLink(token) && token.start >= start && token.start + token.length <= end);
 	const quill = covered.reduce((next, token) => removeStoryLink(next, story, token.start), from);
-	if (start === end || quill.text.slice(base + start, base + end).includes('\r')) refusePub('A link needs text within one paragraph');
-	const table: TokenTable = readTokens(quill, story) ?? { tokens: [], flags: 0x1ffff };
+	if (start === end || !/[^\r]/u.test(quill.text.slice(base + start, base + end))) refusePub('A link needs text');
+	const read: TokenTable = readTokens(quill, story) ?? { tokens: [], flags: 0x1ffff };
+	// A field inside a link becomes plain text, as in Publisher.
+	const table: TokenTable = { ...read, tokens: read.tokens.filter((token) => token.start < start || token.start + token.length > end) };
 	if (table.tokens.some((token) => token.start < end && token.start + token.length > start)) refusePub('The text already has a link or field');
 	let value: Uint8Array;
 	let kind: number;

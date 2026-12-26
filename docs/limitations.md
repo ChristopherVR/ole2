@@ -129,18 +129,30 @@ Checked with PowerPoint 16.
 ## Publisher (PUB)
 
 - Edits write the publication again without removed text and pictures. `document.compact()` does the same without another edit, for leftovers of the program that saved the file.
-- In Publisher 98 and 2000 files only text and document properties can be edited in place. `upgradePublisher98` converts them to an editable publication and lists the losses: margin guides, text wrapping, picture cropping, the exact pattern (the closest one is used), and changed proportions of some adjustable forms. These versions store only that a shape has a shadow, so it becomes Publisher's usual one. Forms that these versions stored as pictures are drawn again when the picture holds the original drawing, and their position can then be off by the width of the line; other pictures stay pictures. Publisher removes a link without a preview when it saves in these formats, so it cannot be brought back. The box of a turned group can come out a few points larger; its shapes are in place.
-- Tables cannot be grouped, turned or flipped, as in Publisher. A cell divided by a diagonal cannot be merged or split, and a group cannot be made from shapes inside a group.
-- Mail merge fields, catalogue merge areas and Design Gallery objects are kept. Merge areas and Design Gallery groups can be recognised and moved but not created or ungrouped, and a part of a Design Gallery object that Publisher's wizard data names cannot be deleted. Mail merge fields need a data source and are not interpreted.
-- HTML fragments read as plain rectangles; their code is kept but not found. Email, web address and data file settings of form buttons are not available.
-- Picture recolouring, 3-D, glow, reflection and soft edges are kept but not read or changed. Shadows other than plain offset ones can be read but not made.
-- Border art that comes with Publisher can be used only when the publication already stores it, because its pictures are not part of this library. Own art needs a WMF picture.
-- Embedded and linked files get the preview picture that is passed in; this library does not draw one. Publisher shows a security notice ("Some active content has been disabled") when it opens a publication with such files, so files with objects written here have not been checked in Publisher, only read back by this library.
-- Names of text styles have at most 31 characters, as Publisher refuses longer ones. When Publisher itself saves a style that is based on another style, it can drop the RGB font colour of that style, also from styles it made.
-- `frame` counts from the corner of the page, also on both halves of a two-page master. Publisher's automation interface reports shapes on those halves from another origin, half a page away.
-- Pages of a new publication get neutral printer settings.
-- Text is limited to what a paragraph can hold: tabs, line breaks, paragraphs, page numbers and dates. Only one hyperlink can cover a piece of text.
-- `frame` and `fontSizePoints` are stored values. Publisher shrinks text on opening where a frame asks for text to fit, so it can show another size. It also makes a table row taller when longer text needs it; the stored height stays as it was.
+- In Publisher 98 and 2000 files only text and document properties can be edited in place. `upgradePublisher98` converts them to an editable publication and lists what is lost: kinds of patterns, forms, lines and colours that this library does not know, border art of more than one picture, and proportions of a few adjusted forms. A form that these versions stored as a picture is drawn again from the original inside it. If the picture was moved or scaled after it was saved, its position can be off by the width of the line, and pictures and patterns inside such a drawing are lost. A picture without an original stays a picture.
+- `measureText`, `fitText` and `measureRows` work out what Publisher shows from text widths that you supply. In 260 boxes with one font, 220 sizes were the same as in Publisher and the others at most 0.4 points off. Lines are the same only where Publisher divides no words, or where your `hyphenate` function divides them like its dictionaries. Linked frames, columns, vertical text and tables with diagonal cells are refused. Text that runs around another shape is measured as if the shape were not there.
+- `frame`, row heights and `fontSizePoints` are stored values until you call these methods; Publisher fits the text again when it opens the file.
+- Merging takes records from the caller. This library does not open the list a publication names, and it does not apply its filters and sort order to your records.
+- The parts and options of a Design Gallery object can be read and written, but this library does not draw the object again for other options. Bars for web navigation can be moved, ungrouped and deleted, not created.
+- Border art takes WMF, PNG, JPEG, GIF, TIFF and BMP pictures; EMF is refused. The art that comes with Publisher can be used only when the publication already stores it, because its pictures are not part of this library.
+- Embedded and linked files get the preview picture that is passed in.
+- Text is limited to what a paragraph can hold: tabs, line breaks, paragraphs, page numbers, dates and merge fields.
+- Layout guides make at most 256 columns and rows. Whether Publisher takes more has not been checked.
+
+### Same as in Publisher
+
+Checked with Publisher 16.
+
+- Links in a text never overlap. A link that covers another one replaces it, and Publisher refuses one that covers part of another. A page number, date or merge field inside a link becomes plain text.
+- Only a merged cell can be split. Merging cells with a diagonal joins their texts, and splitting gives every part the fill.
+- A publication has one merge list and one merge area; on a copied page the area becomes a plain group. All submit buttons of a page share the form settings.
+- Publisher draws border art only from WMF pictures: any other picture that is stored as it is gives an empty border. This library therefore wraps pictures in a WMF. Border art is drawn square and on white, also where the picture is transparent.
+- Text that shrinks on overflow stops at 40 percent of its size and then runs out of the frame. A table row grows with its text, and the stored height stays as it was.
+- Publisher shows a security notice ("Some active content has been disabled") when it opens a publication with embedded or linked files. This also happens with files it made. With macros disabled it opens a publication with a file embedded here, and keeps that file when it saves.
+- Names of text styles have at most 31 characters. When Publisher saves a style that is based on another style, it can drop the RGB font colour of that style, also from styles it made.
+- `frame` counts from the corner of the page, also on both halves of a two-page master. Publisher's automation interface reports shapes there from another origin, half a page away: to the left on the left half and to the right on the right half.
+- Publisher 98 and 2000 store only that a shape has a shadow, so an upgraded shape gets Publisher's usual one. Publisher removes a link without a preview when it saves in these formats, so it cannot be brought back.
+- Printer settings belong to a printer on the computer. A new publication gets neutral ones, and those of an opened file stay.
 
 ## VBA projects
 

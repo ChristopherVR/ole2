@@ -47,6 +47,15 @@ describe('tables Publisher changed', () => {
 		expect(named(ours, 'links').text!.links).toEqual(named(expected, 'links').text!.links);
 		expect(() => named(ours, 'links').text!.addLink({ start: 10, end: 15 }, { url: 'http://e.example/' })).toThrow(UnsupportedOle2EditError);
 	});
+	it('take in whole paragraphs, and the fields between them as plain text', () => {
+		const made = createPub();
+		const text = made.pages[0]!.addTextBox({ x: 20, y: 20, width: 200, height: 100 }, 'page \rnext line').text!;
+		text.insertField(5, { kind: 'pageNumber' });
+		expect(() => text.addLink({ start: 6, end: 7 }, { url: 'http://a.example/' })).toThrow(/needs text/);
+		text.addLink({ start: 2, end: 11 }, { url: 'http://a.example/' });
+		const saved = parsePub(made.serialize()).pages[0]!.shapes[0]!.text!;
+		expect([saved.text, saved.fields, saved.links]).toEqual(['page #\rnext line', [], [{ start: 2, end: 11, text: 'ge #\rnext', url: 'http://a.example/' }]]);
+	});
 });
 
 describe('tables in groups', () => {
