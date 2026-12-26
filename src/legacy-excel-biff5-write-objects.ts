@@ -38,6 +38,8 @@ const NO_LINE = 0xff;
 const SYSTEM_TEXT = 0x40;
 const SYSTEM_BACK = 0x41;
 const COMMENT = 0x19;
+/** `FtPioGrbit`: a control, and one with its own data. */
+const ACTIVEX = 0x30;
 /** Points of a freeform lie in a square of this size. */
 const SQUARE = 0x4000;
 const MAX_POINTS = 500;
@@ -71,6 +73,8 @@ export interface ObjectContext {
 	chart(records: readonly XlsRec[], id: number): XlsRec[];
 	/** Whether macros of the workbook are kept, as those of macro sheets are. */
 	macros: boolean;
+	/** Turns a picture of another format into a PNG or BMP file. */
+	convertPicture?: (picture: Uint8Array) => Uint8Array | undefined;
 }
 
 /** `RRGGBB` or a palette entry as an entry of the palette. */
@@ -91,6 +95,9 @@ export function paletteIndex(color: XlsColor | undefined, palette: readonly stri
 	});
 	return best;
 }
+
+const pictureFlags = (data: Uint8Array): number => objectParts(data)?.find(({ ft }) => ft === FT.pictureFlags)?.data[0] ?? 0;
+const isActiveX = (shape: DrawingShape): boolean => shape.obj !== undefined && isOleObject(shape) && (pictureFlags(shape.obj.data) & ACTIVEX) !== 0;
 
 export class Biff5ObjectWriter {
 	/** New object numbers by the old ones. */
@@ -148,13 +155,13 @@ export class Biff5ObjectWriter {
 
 	#convert(shape: DrawingShape): Item | undefined {
 		const type = objectType(shape.obj);
-		const part = isChart(shape) ? 'charts' : isOleObject(shape) ? 'embedded objects' : isPicture(shape) ? 'pictures' : isControl(shape) ? 'controls' : 'drawings';
+		const part = isChart(shape) ? 'charts' : isActiveX(shape) ? 'ActiveX controls' : isOleObject(shape) ? 'embedded objects' : isPicture(shape) ? 'pictures' : isControl(shape) ? 'controls' : 'drawings';
 		try {
 			if (type === undefined) return refuse('object-not-convertible');
 			const anchor = this.#anchor(shape);
 			const base = { flags: this.#flags(shape, anchor), anchor };
 			if (part === 'charts') return { ...base, ...this.#chart(shape) };
-			if (part === 'embedded objects') return { ...base, ...this.#embedded(shape) };
+			if (part === 'embedded objects' || part === 'ActiveX controls') return { ...base, ...this.#embedded(shape) };
 			if (part === 'pictures') return { ...base, ...this.#picture(shape) };
 			if (part === 'controls') return { ...base, ...this.#control(shape, type) };
 			return { ...base, ...this.#shape(shape) };
@@ -290,23 +297,33 @@ export class Biff5ObjectWriter {
 	#picture(shape: DrawingShape): Pick<Item, 'type' | 'body' | 'macro' | 'more'> {
 		const { pictures, losses, tab } = this.context;
 		const picture = describePicture(shape, pictures);
-		const image = biff5Image(readStoredPicture(pictures.entries()[pictureIndex(shape.node) - 1]), picture.crop);
+		const image = this.#image(shape, (file) => biff5Image(file, picture.crop));
 		if (!image) return refuse('picture-format-not-supported');
 		if (picture.rotation || picture.flipH || picture.flipV || picture.brightness || picture.contrast || picture.colorMode) losses.add('rotation and colour changes of pictures', 1, tab);
 		const macro = this.#macro(shape);
 		return { type: TYPE.picture, macro: macro.length, more: [rec(0x007f, image)], body: (name) => pictureBody(image, 1, new Uint8Array(), name.bytes(macro)) };
 	}
 
+	/** The picture of a shape in the form that `make` gives it, by way of the caller's converter if need be. */
+	#image(shape: DrawingShape, make: (file: Uint8Array | undefined) => Uint8Array | undefined): Uint8Array | undefined {
+		const { pictures, convertPicture } = this.context;
+		const file = readStoredPicture(pictures.entries()[pictureIndex(shape.node) - 1]);
+		return make(file) ?? (file && convertPicture ? make(convertPicture(file.slice())) : undefined);
+	}
+
 	#embedded(shape: DrawingShape): Pick<Item, 'type' | 'body' | 'macro' | 'more'> {
 		const { data } = shape.obj!;
 		const source = pictureSource(data);
-		const flags = objectParts(data)?.find(({ ft }) => ft === FT.pictureFlags)?.data[0] ?? 0;
-		// Controls of other programs were not possible yet.
-		if (flags & 0x30 || !source?.formula) return refuse('object-not-convertible');
-		const { pictures } = this.context;
-		const file = readStoredPicture(pictures.entries()[pictureIndex(shape.node) - 1]);
+		const flags = pictureFlags(data);
+		// Controls of other programs came later. Excel keeps a picture of them.
+		if (flags & ACTIVEX) {
+			const picture = this.#picture(shape);
+			this.#lose('ActiveX controls');
+			return picture;
+		}
+		if (!source?.formula) return refuse('object-not-convertible');
 		const frame = frameOf(shape, this.context.grid);
-		let image = biff5Preview(file);
+		let image = this.#image(shape, biff5Preview);
 		const tail = new ByteWriter();
 		let formula: Uint8Array;
 		if (source.location !== undefined) {

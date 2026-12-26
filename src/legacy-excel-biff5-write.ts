@@ -50,6 +50,11 @@ const NOTE_PART = 2048;
 export interface XlsBiff5Options {
 	/** Windows code page of all texts: 1250 to 1258, 866, 874, 932, 936, 949 or 950. Default 1252, Western European. */
 	codePage?: number;
+	/**
+	 * Turns a JPEG or EMF picture into a PNG or BMP file, for example with a canvas:
+	 * this version knows bitmaps and Windows metafiles only. Without it they are lost.
+	 */
+	convertPicture?: (picture: Uint8Array) => Uint8Array | undefined;
 }
 
 export interface XlsBiff5Result {
@@ -136,11 +141,11 @@ class Biff5Writer {
 	constructor(
 		stream: Uint8Array,
 		private readonly model: XlsWorkbook,
-		codePage: number,
+		private readonly options: XlsBiff5Options,
 		cache: (name: string) => Uint8Array | undefined,
 		private readonly macros: boolean,
 	) {
-		this.#text = new Biff5TextEncoder(codePage);
+		this.#text = new Biff5TextEncoder(options.codePage ?? 1252);
 		this.#stream = parseXlsStream(stream);
 		const { globals } = this.#stream;
 		if (globals.some(({ op }) => op === 0x002f)) refuse('encrypted');
@@ -301,6 +306,7 @@ class Biff5Writer {
 			pictures: this.#pictures,
 			grid: grid(),
 			macros: this.macros,
+			...(this.options.convertPicture ? { convertPicture: this.options.convertPicture } : {}),
 			chart: (chart, id) => this.#chart(chart, tab, id),
 			...own,
 		});
@@ -462,7 +468,7 @@ export function writeBiff5Workbook(input: Uint8Array, model: XlsWorkbook, option
 	const macros = top.some((node) => /VBA/i.test(node.path[0]!));
 	const cache = (stream: string): Uint8Array | undefined =>
 		nodes.find(({ path, data }) => data && path.length === 2 && path[0] === CACHES && path[1]!.toUpperCase() === stream)?.data;
-	const writer = new Biff5Writer(bytes, model, options.codePage ?? 1252, cache, !macros);
+	const writer = new Biff5Writer(bytes, model, options, cache, !macros);
 	const { stream } = writer.run();
 	if (macros) writer.losses.add('macros');
 	const embedded = new Set([...writer.storages].map((number) => `MBD${number.toString(16).toUpperCase().padStart(8, '0')}`));
