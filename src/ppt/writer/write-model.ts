@@ -177,7 +177,7 @@ export interface WMedia extends WShapeBase {
 
 /**
  * A movie or sound that the presentation only links to, which is all the
- * format offers for movies and for sounds other than WAV.
+ * format offers for movies and for sounds other than WAV. Needs `preparePptDeck`.
  */
 export interface WLinkedMedia extends WShapeBase {
 	kind: 'linkedMedia';
@@ -191,6 +191,7 @@ export interface WLinkedMedia extends WShapeBase {
 /**
  * A chart that PowerPoint edits: an embedded Excel chart with its own
  * workbook. With `metroBlob` newer versions show the OOXML chart in it instead.
+ * Needs `preparePptDeck`.
  */
 export interface WChart extends WShapeBase {
 	kind: 'chart';
@@ -202,7 +203,7 @@ export interface WChart extends WShapeBase {
 
 /**
  * SmartArt. Like PowerPoint, the writer stores it as a picture with the OOXML
- * copy that newer versions show instead.
+ * copy that newer versions show instead. Needs `preparePptDeck`.
  */
 export interface WSmartArt extends WShapeBase {
 	kind: 'smartArt';
@@ -215,7 +216,7 @@ export type WAnyShape = WShape | WPicture | WGroup | WMedia | WLinkedMedia | WCh
 
 /** A picture stored in the deck's Pictures stream / BStore. */
 export interface WPictureData {
-	/** BLIP kind, or `gif` and `tif`, which the writer stores as PNG the way PowerPoint does, or `svg`, which it stores as EMF. */
+	/** BLIP kind, or `gif` and `tif`, which `preparePptDeck` turns into PNG the way PowerPoint does, or `svg`, which it turns into EMF. */
 	extension: 'png' | 'jpg' | 'emf' | 'wmf' | 'dib' | 'gif' | 'tif' | 'svg';
 	/** File data (a WMF without its placeable header, a BMP without its file header). */
 	bytes: Uint8Array;

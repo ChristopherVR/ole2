@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { parsePpt } from '../src/index.js';
-import { buildPptFile, type WAnyShape, type WDeck } from '../src/legacy-ppt-writer.js';
+import { buildPptFile as writePptFile, type WAnyShape, type WDeck } from '../src/legacy-ppt-writer.js';
+import { preparePptDeck } from '../src/ppt-deck.js';
 import type { PptDocument, PptShape } from '../src/ppt-document.js';
 import { fixture } from './ppt-editing-helpers.js';
 
 const at = (x: number, y: number, w: number, h: number) => ({ x: x * 12700, y: y * 12700, w: w * 12700, h: h * 12700 });
 const units = (x: number, y: number, width: number, height: number) => ({ x: x * 8, y: y * 8, width: width * 8, height: height * 8 });
 const CHART = { type: 'column', title: 'Sales', categories: ['Q1', 'Q2', 'Q3'], series: [{ name: 'North', values: [3, 5, 2] }, { name: 'South', values: [4, 1, 6] }] } as const;
+const buildPptFile = async (deck: WDeck, options?: Parameters<typeof writePptFile>[1]): Promise<Uint8Array> => writePptFile(preparePptDeck(deck), options);
 const deck = (...shapes: WAnyShape[]): WDeck => ({ widthEmu: 9144000, heightEmu: 6858000, pictures: [], slides: [{ shapes }] });
 const shapesOf = (document: PptDocument): readonly PptShape[] => document.slides[0]!.shapes;
 
@@ -56,6 +58,12 @@ describe('charts, linked media and SmartArt of a new presentation', () => {
 		expect(shape!.bounds).toEqual(units(30, 40, 300, 200));
 		expect(document.pictures[0]!.image?.format).toBe('emf');
 		await expect(buildPptFile(deck({ kind: 'smartArt', anchor: at(0, 0, 10, 10), metroBlob: new Uint8Array(40) }))).rejects.toThrow('OOXML copy cannot be read');
+	});
+	it('asks for the step that prepares such a deck', async () => {
+		const metroBlob = new Uint8Array(40), anchor = at(0, 0, 10, 10);
+		await expect(writePptFile(deck({ kind: 'chart', anchor, chart: CHART, pictureIndex: 0 }))).rejects.toThrow('A deck with charts needs preparePptDeck');
+		await expect(writePptFile(deck({ kind: 'linkedMedia', media: 'movie', anchor, path: 'a.mp4', pictureIndex: 0 }))).rejects.toThrow('A deck with linked media needs preparePptDeck');
+		await expect(writePptFile(deck({ kind: 'smartArt', anchor, metroBlob }))).rejects.toThrow('A deck with SmartArt needs preparePptDeck');
 	});
 	it('keeps the names, angles and flips of shapes and groups', async () => {
 		const box = (name: string, extra = {}): WAnyShape => ({ kind: 'shape', name, spt: 1, isConnector: false, anchor: at(20, 100, 200, 50), ...extra });

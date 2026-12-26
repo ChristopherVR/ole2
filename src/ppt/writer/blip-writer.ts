@@ -47,7 +47,7 @@ const BLIP_INFO: Record<Exclude<WPictureData['extension'], 'gif' | 'tif' | 'svg'
 
 /** GIF and TIFF have no BLIP of their own; `storedPicture` converts them first. */
 function infoOf({ extension }: WPictureData): BlipInfo {
-	if (extension === 'gif' || extension === 'tif' || extension === 'svg') throw new UnsupportedOle2EditError('unsupported-picture');
+	if (extension === 'gif' || extension === 'tif' || extension === 'svg') throw new UnsupportedOle2EditError(`unsupported-picture: preparePptDeck converts ${extension.toUpperCase()} pictures; call it before buildPptFile`);
 	return BLIP_INFO[extension];
 }
 

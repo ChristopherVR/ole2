@@ -1,6 +1,8 @@
 /**
  * Turns the charts and linked media of a deck into what the format stores:
  * an embedded workbook, a link, and for both the picture that a slide shows.
+ * Only `ppt-deck.ts` uses it: the writer itself must not load the code of Excel
+ * workbooks and drawings.
  *
  * @module ppt/writer/prepared-content
  */
@@ -11,6 +13,7 @@ import { buildChart, drawChart } from '../edit/charts.js';
 import { movieIcon, soundIcon } from '../edit/media.js';
 import { checkMediaPath, newStorage } from '../edit/objects.js';
 import { encodePicture } from '../edit/pictures.js';
+import { storedPicture } from './source-picture.js';
 import { guarded, ShapeCopy } from '../ooxml/shape-copy.js';
 import { drawingPart, drawnShapes } from '../ooxml/smart-art.js';
 import { drawDiagram } from '../render/diagram-picture.js';
@@ -21,13 +24,13 @@ import type { WAnyShape, WChart, WDeck, WLinkedMedia, WPictureData, WSlide, WSma
 
 /** A chart whose workbook and picture exist. */
 export type PreparedChart = WChart & { pictureIndex: number; object: ChartObject };
-export type PreparedMedia = WLinkedMedia & { pictureIndex: number };
+export type PreparedMedia = WLinkedMedia & { pictureIndex: number; prepared: true };
 
 const EMU_PER_POINT = 12700;
 
 /** The deck with a workbook for every chart and a picture for every chart and linked file. */
 export function prepareContent(deck: WDeck): WDeck {
-	const pictures: WPictureData[] = [...deck.pictures];
+	const pictures: WPictureData[] = deck.pictures.map(storedPicture);
 	const add = (file: Uint8Array): number => pictures.push(encodePicture(file)) - 1;
 	const known = (index: number): number => {
 		if (!Number.isInteger(index) || !deck.pictures[index]) throw new UnsupportedOle2EditError(`Deck has no picture ${index}`);
@@ -45,7 +48,7 @@ export function prepareContent(deck: WDeck): WDeck {
 		}
 		if (shape.kind === 'linkedMedia') {
 			const draw = shape.media === 'movie' ? movieIcon : soundIcon;
-			const prepared: PreparedMedia = { ...shape, path: checkMediaPath(shape.path), pictureIndex: shape.pictureIndex === undefined ? add(draw(width, height)) : known(shape.pictureIndex) };
+			const prepared: PreparedMedia = { ...shape, prepared: true, path: checkMediaPath(shape.path), pictureIndex: shape.pictureIndex === undefined ? add(draw(width, height)) : known(shape.pictureIndex) };
 			return prepared;
 		}
 		if (shape.kind === 'smartArt') {

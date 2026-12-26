@@ -10,6 +10,7 @@
  * @module ppt/writer/group-writer
  */
 
+import { UnsupportedOle2EditError } from '../../ole2-document-error.js';
 import { OA } from '../record-types.js';
 import { buildChildAnchorData } from './anchor-writer.js';
 import { ByteWriter, record } from './byte-writer.js';
@@ -44,6 +45,10 @@ const FSP_FLAG_PATRIARCH = 0x0004;
 const FSP_FLAG_HAVE_ANCHOR = 0x0200;
 
 const ZERO_RECT: WRect = { x: 0, y: 0, w: 0, h: 0 };
+
+function unprepared(what: string): never {
+	throw new UnsupportedOle2EditError(`A deck with ${what} needs preparePptDeck before buildPptFile`);
+}
 
 function buildFspgr(childRect: WRect): Uint8Array {
 	return record(OA.FSPGR, buildChildAnchorData(childRect), 0, false, 1);
@@ -116,15 +121,17 @@ export function buildAnyShapeContainer(
 	if (shape.kind === 'media') {
 		return buildMediaShapeContainer(shape, allocator, hyperlinks, mediaEmbeds, inGroup);
 	}
-	// `prepareContent` has given these their pictures and the chart its workbook.
+	// `preparePptDeck` has given these their pictures and the chart its workbook.
 	if (shape.kind === 'linkedMedia') {
+		if (!('prepared' in shape)) unprepared('linked media');
 		return buildLinkedMediaContainer(shape as PreparedMedia, allocator, hyperlinks, mediaEmbeds, inGroup);
 	}
 	if (shape.kind === 'chart') {
+		if (!('object' in shape)) unprepared('charts');
 		return buildChartContainer(shape as PreparedChart, allocator, hyperlinks, oleEmbeds, inGroup);
 	}
 	if (shape.kind === 'smartArt') {
-		throw new Error('SmartArt has no picture; prepareContent must run first');
+		unprepared('SmartArt');
 	}
 	return buildGroupContainer(shape, fonts, allocator, hyperlinks, oleEmbeds, mediaEmbeds, inGroup);
 }

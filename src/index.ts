@@ -53,6 +53,7 @@ export * from './xls-document.js';
 export { createXls, type XlsCreateOptions } from './xls-create.js';
 export * from './ppt-document.js';
 export { createPpt, type CreatePptOptions } from './create-ppt.js';
+export { preparePptDeck } from './ppt-deck.js';
 export * from './vsd-document.js';
 export * from './pub-document.js';
 export { createPub, type CreatePubOptions } from './create-pub.js';
