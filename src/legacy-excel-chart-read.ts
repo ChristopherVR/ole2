@@ -10,12 +10,14 @@ import type { XlsAnchor } from './legacy-excel-anchor.js';
 import {
 	areaFormat,
 	BAR_SHAPES,
+	AUTOMATIC_WIDTH,
 	fillProperties,
 	formulaOf,
 	pointList,
 	readFill,
 	readLine,
 	readMarker,
+	themeColor,
 	readText,
 	referenceNode,
 	type ChartContext,
@@ -499,7 +501,7 @@ export function readChart(
 		});
 		const bars = readUpDownBars(item);
 		if (bars) group.upDownBars = bars;
-		const view = readView3d(item, kind.type === 'column' || kind.type === 'bar');
+		const view = readView3d(item, kind.type === 'column' || kind.type === 'bar', find(body, CH.plotLayout) !== undefined);
 		if (view) group.view3d = view;
 		groups.push(group);
 	}
@@ -540,7 +542,8 @@ export function readChart(
 		const name = readText(item, context);
 		const link = find(item.children, CH.seriesToGroup);
 		const group = Math.min(field(link, 0), groups.length - 1);
-		const { type } = groups[group]!;
+		const { type, view3d } = groups[group]!;
+		const solid = view3d !== undefined || type === 'surface';
 		const pointFormats = new Map<number, ChartNode | undefined>();
 		for (const entry of formats) if (entry !== own) pointFormats.set(field(entry, 0), entry);
 		for (const key of labelled.get(index) ?? [])
@@ -548,7 +551,7 @@ export function readChart(
 		const points = [...pointFormats].sort(([a], [b]) => a - b).flatMap(([point, entry]) => {
 			const attached = find(entry?.children, CH.attachedLabel);
 			const labels = readLabels(texts.get(`${index},${point}`), attached, context, true, ROUND.has(type));
-			const format = { ...readFormat(entry, type), ...(labels ? { labels } : {}) };
+			const format = { ...readFormat(entry, type, solid), ...(labels ? { labels } : {}) };
 			return Object.keys(format).length ? [{ index: point, ...format }] : [];
 		});
 		const groupFormat = find(groupNodes[group]!.node.children, CH.dataFormat);
@@ -576,7 +579,7 @@ export function readChart(
 			values: data(1, 1) ?? { cache: [] },
 			...(categories ? { categories } : {}),
 			...(bubbleSizes ? { bubbleSizes } : {}),
-			...readFormat(own, type),
+			...readFormat(own, type, solid),
 			smooth: (field(find(own?.children, CH.seriesFormat), 0) & 1) !== 0,
 			...(type === 'bubble'
 				? { bubble3d: (field(find(own?.children, CH.seriesFormat), 0) & 2) !== 0 }
@@ -670,15 +673,21 @@ function push<T>(map: Map<number, T[]>, key: number, item: T): void {
 }
 
 /** Formatting of a series or point that its chart type uses and that is not automatic. */
-function readFormat(item: ChartNode | undefined, type: XlsChartType): Omit<XlsChartPoint, 'index'> {
+function readFormat(item: ChartNode | undefined, type: XlsChartType, solid: boolean): Omit<XlsChartPoint, 'index'> {
 	const list = item?.children;
-	const lines = type === 'line' || type === 'scatter' || type === 'radar';
+	const lines = !solid && (type === 'line' || type === 'scatter' || type === 'radar');
 	const fill = lines ? undefined : readFill(list);
 	const line = readLine(list);
 	const marker = lines ? readMarker(find(list, CH.markerFormat)) : undefined;
 	// Here the fill properties are those of the markers.
 	const gel = marker?.rgb && find(list, CH.gelFrame);
 	if (gel) marker.rgb = fillProperties(nodeData(gel))?.color ?? marker.rgb;
+	const theme = lines ? themeColor(list) : undefined;
+	if (theme) {
+		// The records hold palette colours close to those of the theme, which the fill has exactly.
+		if (line && line.style !== 'none') Object.assign(line, { rgb: theme, ...(line.weight === 'thick' ? { width: AUTOMATIC_WIDTH } : {}) });
+		if (marker?.borderRgb) marker.borderRgb = theme;
+	}
 	const explosion = field(find(list, CH.pieFormat), 0);
 	return {
 		...(fill ? { fill } : {}),

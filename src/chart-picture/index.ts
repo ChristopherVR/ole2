@@ -18,7 +18,7 @@ import type { XlsChartNode } from '../xls-charts.js';
 import type { XlsDocument, XlsSheetNode } from '../xls-document.js';
 import { EmfCanvas } from './emf-canvas.js';
 import { graphToWorkbook } from './graph-workbook.js';
-import { ascent, heightOf, keyWidth, layOut, titleHeight, wrap, type LegendEntry, type LegendLayout, type TextLook } from './layout.js';
+import { ascent, heightOf, KEY_GAP, keyWidth, layOut, PAD, titleHeight, wrap, type LegendEntry, type LegendLayout, type TextLook } from './layout.js';
 import { ChartPainter, isPie, type Drawn } from './painter.js';
 import { drawPlotArea } from './plot-area.js';
 import { refuse } from './references.js';
@@ -155,10 +155,9 @@ function legendEntries(p: ChartPainter): Entry[] {
 function drawLegend(p: ChartPainter, { box, places, key, row, texts }: LegendLayout, entries: readonly Entry[], look: TextLook): void {
 	const { legend } = p.chart;
 	p.canvas.rect(box.x, box.y, box.w, box.h, p.fill(legend!.fill, undefined), p.stroke(legend!.line, undefined));
-	const pad = 4.6;
 	texts.forEach((text, i) => {
-		const [x, y] = [box.x + pad + places[i]![0], box.y + places[i]![1] + row / 2];
+		const [x, y] = [box.x + PAD + places[i]![0], box.y + places[i]![1] + row / 2];
 		entries[i]!.key(x, y, key);
-		p.canvas.text(text, x + key + heightOf(look) * 0.21, y - heightOf(look) / 2 + ascent(look), look);
+		p.canvas.text(text, x + key + heightOf(look) * KEY_GAP, y - heightOf(look) / 2 + ascent(look), look);
 	});
 }

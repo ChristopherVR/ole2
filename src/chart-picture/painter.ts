@@ -26,7 +26,7 @@ export { shaded } from './paint.js';
 export type { Box, TextLook } from './layout.js';
 
 export const MAX_POINTS = 4000;
-const LINE_WIDTH = { hairline: 0.5, thin: 0.75, medium: 1.5, thick: 2.25 } as const;
+const LINE_WIDTH = { hairline: 0.25, thin: 0.75, medium: 2, thick: 3 } as const;
 const DASHES: Partial<Record<XlsChartLine['style'], readonly number[]>> = {
 	dash: [6, 3],
 	dot: [1.5, 2],
@@ -137,7 +137,7 @@ export class ChartPainter {
 		if (line.style === 'none') return undefined;
 		const gray = { darkGray: '404040', mediumGray: '808080', lightGray: 'C0C0C0' }[line.style as string];
 		const dash = DASHES[line.style];
-		return { rgb: line.rgb ?? gray ?? fallback?.rgb ?? '000000', width: LINE_WIDTH[line.weight], ...(dash ? { dash } : {}) };
+		return { rgb: line.rgb ?? gray ?? fallback?.rgb ?? '000000', width: line.width ?? LINE_WIDTH[line.weight], ...(dash ? { dash } : {}) };
 	}
 	isLine(series: Drawn): boolean {
 		const { type, view3d } = this.groupOf(series);

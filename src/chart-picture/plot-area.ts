@@ -91,6 +91,8 @@ class PlotArea {
 	readonly #frames: Frame[] = [];
 	readonly #extras = new Map<Drawn, Series>();
 	#box: Box;
+	/** How far labels reach to the left of the plot area. */
+	#overhang = 0;
 	readonly #names = new Map<Frame, Names>();
 
 	constructor(
@@ -306,6 +308,7 @@ class PlotArea {
 			const wide = this.#tableHead(table);
 			if (box.x - outer.x < wide) take('left', wide - (box.x - outer.x));
 		}
+		take('left', Math.max(0, Math.min(this.#overhang, outer.w * 0.3) - (box.x - whole.x)));
 		// Half of the topmost label of a vertical axis, and of the last one of a horizontal axis.
 		const [across, upwards] = main.flat ? [main.values, main.category] : [main.category, main.values];
 		if (upwards && upwards.labels !== 'none' && !main.flat) take('top', Math.max(0, labelRise(p.look(upwards.labelFont)) - (box.y - outer.y)));
@@ -357,6 +360,9 @@ class PlotArea {
 				const height = heightOf(look);
 				const tall = Math.min(this.outer.h * 0.4, names.angle === 45 ? (long + height) * Math.SQRT1_2 : names.angle ? long : height * Math.max(1, ...names.lines.map((lines) => lines.length)));
 				reserve(edge, { lines: tall / height }, look);
+				// The first of the turned labels starts within the chart.
+				const first = p.textWidth(names.lines[0]?.[0] ?? '', look);
+				if (names.angle === 45 && edge === 'bottom') this.#overhang = Math.max(this.#overhang, (first + height) * Math.SQRT1_2 + 3.7 - this.#slot(frame) / 2);
 			}
 			return at;
 		};
@@ -378,7 +384,7 @@ class PlotArea {
 		if (lines.every((item): item is string[] => item !== undefined)) return { angle: 0, every: fixed ?? 1, lines };
 		const height = heightOf(look);
 		const [leaning, upright] = [height * Math.SQRT2, height].map((need) => fixed ?? Math.max(1, Math.ceil(need / slot - 0.02))) as [number, number];
-		const angle = leaning > upright ? 90 : 45;
+		const angle = fixed ? (height * Math.SQRT2 > own ? 90 : 45) : leaning > upright ? 90 : 45;
 		const every = Math.min(leaning, upright);
 		const long = this.outer.h * 0.4 * (angle === 45 ? Math.SQRT2 : 1) - (angle === 45 ? height : 0);
 		return { angle, every, lines: texts.map((text) => [p.clip(text, long, look)]) };
@@ -427,11 +433,13 @@ class PlotArea {
 		const { flat, category, values, scale, across, count } = frame;
 		const size = p.size;
 		/** A tick mark across an axis; outside is towards the edge the axis is near. */
+		const lineOf = (axis: XlsChartAxis | undefined): Stroke | undefined => (axis?.line ? p.stroke(axis.lineFormat, AXIS) : undefined);
+		let pen: Stroke | undefined;
 		const tick = (at: Point, upright: boolean, outward: number, style: XlsChartAxis['majorTicks'], length: number): void => {
-			if (style === 'none') return;
+			if (style === 'none' || !pen) return;
 			const out = style === 'inside' ? 0 : length * outward;
 			const back = style === 'outside' ? 0 : -length * outward;
-			this.#segment(upright ? [at[0], at[1] + back] : [at[0] + back, at[1]], upright ? [at[0], at[1] + out] : [at[0] + out, at[1]], AXIS);
+			this.#segment(upright ? [at[0], at[1] + back] : [at[0] + back, at[1]], upright ? [at[0], at[1] + out] : [at[0] + out, at[1]], pen);
 		};
 		const text = (value: string, axis: XlsChartAxis, at: Point, line: number, turned: boolean): void => {
 			const look = p.look(axis.labelFont);
@@ -442,7 +450,8 @@ class PlotArea {
 		if (category) {
 			const line = scale.at(scale.crossing);
 			const out = (line >= 0.999 ? -1 : 1) * (flat ? -1 : 1);
-			if (category.line) this.#segment(this.#spot(frame, 0, line), this.#spot(frame, 1, line), p.stroke(category.lineFormat, AXIS) ?? AXIS);
+			pen = lineOf(category);
+			if (pen) this.#segment(this.#spot(frame, 0, line), this.#spot(frame, 1, line), pen);
 			if (across) {
 				if (category.minorTicks !== 'none') for (const step of across.ticks(this.#minorStep(across))) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, 2);
 				for (const step of across.ticks()) {
@@ -462,7 +471,8 @@ class PlotArea {
 		if (!values) return;
 		const line = this.#valueLine(frame);
 		const out = (line >= 0.999 ? 1 : -1) * (flat ? -1 : 1);
-		if (values.line) this.#segment(this.#spot(frame, line, 0), this.#spot(frame, line, 1), p.stroke(values.lineFormat, AXIS) ?? AXIS);
+		pen = lineOf(values);
+		if (pen) this.#segment(this.#spot(frame, line, 0), this.#spot(frame, line, 1), pen);
 		if (values.minorTicks !== 'none') for (const step of scale.ticks(this.#minorStep(scale))) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, 2);
 		for (const step of scale.ticks()) {
 			tick(this.#spot(frame, line, scale.at(step)), flat, out, values.majorTicks, TICK);

@@ -44,8 +44,8 @@ const joined = (values: readonly number[]): string =>
 		.map((value) => Math.round(Math.max(0, Math.min(255, value))).toString(16).padStart(2, '0'))
 		.join('')
 		.toUpperCase();
-/** A colour made darker, from 0 (black) to 1 (as it is). */
-export const shaded = (rgb: string, by: number): string => joined(parts(rgb).map((value) => value * Math.max(0, Math.min(1, by))));
+/** A colour made darker or brighter, from 0 (black) over 1 (as it is). */
+export const shaded = (rgb: string, by: number): string => joined(parts(rgb).map((value) => value * Math.max(0, by)));
 export function darker(fill: Fill, by: number): Fill {
 	if (typeof fill === 'string') return shaded(fill, by);
 	if (isPattern(fill)) return { ...fill, rgb: shaded(fill.rgb, by), back: shaded(fill.back, by) };

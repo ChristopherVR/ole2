@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-chart-parts-read
  */
+import { readViewExtension } from './legacy-excel-chart-view-extension.js';
 import {
 	areaFormat,
 	formulaOf,
@@ -379,17 +380,21 @@ export function readUpDownBars(group: ChartNode): XlsChartUpDownBars | undefined
 	return { gap: field(up, 0), up: areaFormat(up), down: areaFormat(down) };
 }
 
-export function readView3d(group: ChartNode, bars: boolean): XlsChartView3d | undefined {
+/** `modern`: whether Excel 2007 or later wrote the chart. */
+export function readView3d(group: ChartNode, bars: boolean, modern: boolean): XlsChartView3d | undefined {
 	const item = find(group.children, CH.chart3d);
 	const data = item?.rec.data;
 	if (!item || !data || data.length < 14) return undefined;
 	const flags = field(item, 12);
 	const pie = !(flags & 0x10);
+	const { automaticHeight, rightAnglesOff } = readViewExtension(group.children);
+	const free = rightAnglesOff ?? (flags & 1) !== 0;
+	const automatic = automaticHeight !== undefined || (!modern && (flags & 4) !== 0);
 	return {
 		rotation: field(item, 0),
 		elevation: viewOf(data).getInt16(2, true),
-		...(flags & 1 ? { perspective: field(item, 4) } : {}),
-		...(flags & 4 && !pie ? {} : { height: field(item, 6) }),
+		...(free ? { perspective: field(item, 4) } : {}),
+		...(automatic && !pie ? {} : { height: field(item, 6) }),
 		depth: field(item, 8),
 		gapDepth: field(item, 10),
 		...(bars ? { clustered: (flags & 2) !== 0 } : {}),

@@ -50,7 +50,12 @@ export const ascent = (look: TextLook): number => heightOf(look) * 0.79;
 export const labelRise = (look: TextLook): number => Math.max(0, heightOf(look) / 2 - 6.3);
 export const titleHeight = (look: TextLook, lines = 1): number => heightOf(look) * lines + 3;
 
-export const keyWidth = (look: TextLook, line: boolean): number => heightOf(look) * (line ? 1.6 : 0.45);
+export const keyWidth = (look: TextLook, line: boolean): number => heightOf(look) * (line ? 1.66 : 0.45);
+/** Points between the edge of a legend and its first sample, and between a sample and its text in heights of the text. */
+export const PAD = 4.6;
+export const KEY_GAP = 0.21;
+/** Least distance of entries in one row, in heights of the text. */
+const TIGHTEST = 0.45;
 export interface LegendLayout {
 	box: Box;
 	/** Top left corner of each entry, in relation to the box. */
@@ -63,22 +68,37 @@ export interface LegendLayout {
 /** Size and inner layout of a legend. */
 export function legendLayout(entries: readonly LegendEntry[], look: TextLook, side: LegendSide, room: Box): LegendLayout {
 	const height = heightOf(look);
-	const key = keyWidth(look, entries.some(({ line }) => line));
+	const line = entries.some((entry) => entry.line);
+	const key = keyWidth(look, line);
 	const row = height + 5.7;
 	const flat = side === 'top' || side === 'bottom';
 	const rest = key + height * 0.43 + 6;
-	const most = flat ? Math.max(20, room.w - 30) : room.w * 0.45;
+	const most = room.w * (flat ? 0.9 : 0.45);
 	const texts = entries.map(({ text }) => clip(text, most - rest, look));
 	const widest = Math.max(...texts.map((text) => widthOf(text, look)));
 	if (!flat) {
 		const shown = texts.slice(0, Math.max(1, Math.floor((room.h + 1) / row)));
 		return { box: { x: 0, y: 0, w: widest + rest, h: shown.length * row }, places: shown.map((_, i) => [0, i * row]), key, row, texts: shown };
 	}
-	const step = widest + key + 2.1 + height * 0.9;
-	const columns = Math.max(1, Math.min(texts.length, Math.floor((most - 5) / step) || 1));
+	// One row: all entries are the same distance apart, which follows from the width of the legend.
+	const all = texts.reduce((sum, text) => sum + widthOf(text, look), 0);
+	const wide = Math.min(most, all * 1.2 + texts.length * (key + height * (line ? 0.865 : 0.615)));
+	const gap = (wide - all - texts.length * key + height * 0.43) / (texts.length + 1);
+	if (gap >= height * TIGHTEST) {
+		let x = -PAD - height * KEY_GAP;
+		const places = texts.map((text): [number, number] => {
+			x += gap;
+			const at = x;
+			x += key + widthOf(text, look);
+			return [at, 0];
+		});
+		return { box: { x: 0, y: 0, w: wide, h: row }, places, key, row, texts };
+	}
+	const step = widest * 1.2 + key + height * (line ? 0.865 : 0.615);
+	const columns = Math.max(1, Math.min(texts.length, Math.floor(most / step) || 1));
 	const rows = Math.min(Math.ceil(texts.length / columns), Math.max(1, Math.floor(room.h / 2 / row)));
 	const shown = texts.slice(0, rows * columns);
-	return { box: { x: 0, y: 0, w: columns * step + 5, h: rows * row }, places: shown.map((_, i) => [(i % columns) * step, Math.floor(i / columns) * row]), key, row, texts: shown };
+	return { box: { x: 0, y: 0, w: columns * step, h: rows * row }, places: shown.map((_, i) => [(i % columns) * step + (step - widest - key - height * KEY_GAP) / 2 - PAD, Math.floor(i / columns) * row]), key, row, texts: shown };
 }
 
 export interface ChartLayout {

@@ -46,6 +46,8 @@ export interface XlsChartLine {
 	style: XlsChartLineStyle;
 	weight: XlsChartLineWeight;
 	rgb?: string;
+	/** Points, where Excel draws another width than the weight stands for. */
+	width?: number;
 }
 export type XlsChartMarkerType =
 	| 'none'
@@ -188,6 +190,17 @@ export function fillProperties(data: Uint8Array): { type: number; color?: string
 		if (id === 0x0181 && (data[at + 5]! & ~0x02) === 0) out.color = rgbAt(data, at + 2);
 	}
 	return out;
+}
+
+/** Points: how wide Excel draws automatic lines, which it files as thick ones. */
+export const AUTOMATIC_WIDTH = 2.25;
+/** Colour of a series with the automatic format of Excel 2007 and later: its properties are there, but empty. */
+export function themeColor(list: readonly ChartNode[] | undefined): string | undefined {
+	const streams = findAll(list, CH.shapeProperties);
+	const gel = find(list, CH.gelFrame);
+	if (!gel || !streams.length || streams.some(({ rec: { data } }) => data.length < 24 || viewOf(data).getUint32(20, true) !== 0)) return undefined;
+	const { type, color } = fillProperties(nodeData(gel)) ?? {};
+	return type === 0 ? color : undefined;
 }
 
 export function readLine(list: readonly ChartNode[] | undefined, context = 0): XlsChartLine | undefined {

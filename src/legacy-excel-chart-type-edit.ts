@@ -44,6 +44,7 @@ import {
 	type ChartNode,
 } from './legacy-excel-chart-records.js';
 import { ByteWriter, refuse, viewOf } from './legacy-excel-stream-model.js';
+import { isViewExtension, putViewExtension, readViewExtension } from './legacy-excel-chart-view-extension.js';
 
 /** Chart types that can be created. `stock` is a line chart with high-low lines and is read as one. */
 export type XlsNewChartType = XlsChartType | 'stock';
@@ -357,7 +358,14 @@ export class ChartTypeEditor extends ChartEditor {
 		}
 		view.setUint16(12, flags, true);
 		put(list, node(CH.chart3d, data), GROUP_ORDER);
-		drop(list, isViewExtension);
+		// Excel 2007 and later go by a record of their own for these two.
+		const before = readViewExtension(list);
+		const height = patch?.height === null || (patch?.height === undefined && (flags & 4) !== 0 && (!old || before.automaticHeight !== undefined || !find(this.body, CH.plotLayout)));
+		const free = patch?.perspective === undefined ? (before.rightAnglesOff ?? (flags & 1) !== 0) : patch.perspective !== null;
+		putViewExtension(list, {
+			...(height && !pie ? { automaticHeight: before.automaticHeight ?? 100 } : {}),
+			...(type === 'bar' && free ? { rightAnglesOff: true } : {}),
+		});
 	}
 
 	/** Settings of a group that do not touch its axes. */
@@ -768,6 +776,3 @@ export class ChartTypeEditor extends ChartEditor {
 
 const CATEGORY_RECORDS: readonly number[] = [CH.valueRange, CH.catSerRange, CH.axisExtension, 0x0856, CH.extension];
 
-/** The 3-D view as Excel 2007 and later repeat it. */
-const isViewExtension = (item: ChartNode): boolean =>
-	item.rec.op === CH.extension && item.rec.data.length > 20 && field(item, 18) === 0x37;
