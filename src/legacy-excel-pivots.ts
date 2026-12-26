@@ -15,6 +15,8 @@ import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-p
 import { calculatedText } from './legacy-excel-pivot-formula.js';
 import type { FieldGroup } from './legacy-excel-pivot-groups.js';
 import { itemName, type PivotItem } from './legacy-excel-pivot-items.js';
+import { readNewer } from './legacy-excel-pivot-newer.js';
+import { sortValue, type PivotSort } from './legacy-excel-pivot-rules.js';
 import {
 	ALL_ITEMS,
 	FIELD_BITS,
@@ -360,6 +362,12 @@ function describe(
 	};
 	const names = cache?.fields.map((field) => field.name) ?? [];
 	const { rows, columns, pages, values } = view;
+	const newer = attempt(() => readNewer(view));
+	const sortedAt = (sort: PivotSort): { by: string; at?: Record<string, XlsCellValue> } => {
+		const places = sort.rule.filters.filter(({ field, items }) => field >= 0 && items.length === 1);
+		const at = places.map(({ field, items }) => [names[field] ?? '', item(field, view.fields[field]!.items!.indexOf(items[0]!)) ?? null] as const);
+		return { by: values[sortValue(sort)]?.name ?? '', ...(cache ? { at: Object.fromEntries(at) } : {}) };
+	};
 	view.fields.forEach((field, index) => {
 		const out = table.fields[index]!;
 		const by = (at: number): string => values[at]?.name ?? '';
@@ -382,7 +390,9 @@ function describe(
 			}
 			if (field.flags & FIELD_BITS.blankRow) out.blankLines = true;
 		}
-		if (field.flags & FIELD_BITS.autoSort)
+		const sort = newer?.sorts.find((entry) => entry.field === index);
+		if (sort) out.sort = { order: sort.up ? 'ascending' : 'descending', ...sortedAt(sort) };
+		else if (field.flags & FIELD_BITS.autoSort)
 			out.sort = {
 				order: field.flags & FIELD_BITS.ascending ? 'ascending' : 'descending',
 				...(field.sortBy >= 0 ? { by: by(field.sortBy) } : {}),

@@ -24,6 +24,8 @@ export interface DeclaredChange {
 	externalCells?: boolean;
 	/** Pivot tables may differ, and drop-downs of their page fields. */
 	pivots?: boolean;
+	/** Positions of conditional formats on a sheet that follow a pivot table. */
+	formats?: (sheet: number) => ReadonlySet<number> | undefined;
 	/** Calculation settings may differ. */
 	calculation?: boolean;
 	activeSheet?: boolean;
@@ -162,6 +164,14 @@ export function unrelatedChange(
 			if (allowed.includes(key) || (key === 'view' && change.views)) continue;
 			// A renamed sheet changes the source text too.
 			if (key === 'pivotTables' && (change.pivots || change.formulas === true)) continue;
+			// Conditional formats of a table follow its cells; all others stay.
+			if (key === 'conditionalFormats' && change.formats?.(index)) {
+				const moved = change.formats(index)!;
+				const rest = b.conditionalFormats.map((group) => JSON.stringify(group));
+				let at = -1;
+				const kept = a.conditionalFormats.every((group, i) => moved.has(i) || (at = rest.indexOf(JSON.stringify(group), at + 1)) >= 0);
+				if (kept && rest.length <= a.conditionalFormats.length) continue;
+			}
 			// Page fields bring drop-downs, which are drawing objects.
 			if (key === 'unsupported' && change.pivots) continue;
 			// Labels of a table can stand in merged cells.

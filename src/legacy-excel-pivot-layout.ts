@@ -9,6 +9,7 @@ import { compareText, errorOf, generalText, round15, XlsCalcError, type Scalar }
 import { axisIndex, axisItems, recordValue, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { PivotFormula } from './legacy-excel-pivot-formula.js';
 import { byValue, labelPasses, quickSort, valuePasses } from './legacy-excel-pivot-filters.js';
+import { sortFunction, sortValue } from './legacy-excel-pivot-rules.js';
 import { readNewer, type NewerView, type PivotFilter } from './legacy-excel-pivot-newer.js';
 import { mergeRuns, middles, newerCells, newerHead, type PivotLook } from './legacy-excel-pivot-newer-cells.js';
 import { dateParts, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
@@ -266,6 +267,11 @@ export class PivotLayout {
 	#lineRecords: Record[][] | undefined;
 
 
+	/** The settings of Excel 2007 and later that the layout followed. */
+	get settings(): NewerView | undefined {
+		return this.#newer;
+	}
+
 	get records(): number {
 		return this.#records.length;
 	}
@@ -452,7 +458,7 @@ export class PivotLayout {
 
 	#sort(index: number): void {
 		const field = this.#view.fields[index]!;
-		if (!(field.flags & FIELD_BITS.autoSort)) return;
+		if (!(field.flags & FIELD_BITS.autoSort) || this.#newer?.sorts.some((sort) => sort.field === index)) return;
 		const up = field.flags & FIELD_BITS.ascending ? 1 : -1;
 		const source = this.#cache.fields[index]!;
 		const values = axisItems(source);
@@ -487,17 +493,23 @@ export class PivotLayout {
 
 	/** Items of a field in the order that the lines of one group have them. */
 	#ordered(field: number, items: number[], groups: ReadonlyMap<number, readonly Record[]>): number[] {
-		const { flags, sortBy } = this.#view.fields[field]!;
-		if (!(flags & FIELD_BITS.autoSort) || sortBy < 0) return items;
-		const up = (flags & FIELD_BITS.ascending) !== 0;
+		const { flags, sortBy: whole } = this.#view.fields[field]!;
+		const rule = this.#newer?.sorts.find((sort) => sort.field === field);
+		const sortBy = rule ? sortValue(rule) : whole;
+		if ((!rule && !(flags & FIELD_BITS.autoSort)) || sortBy < 0) return items;
+		const up = rule ? rule.up : (flags & FIELD_BITS.ascending) !== 0;
 		// Errors go last in both directions, and nothing counts as zero.
 		const last = up ? Infinity : -Infinity;
 		const among = this.#lineRecords && new Set(this.#records);
+		// Sorted by one row or column, only the records there count.
+		const filters = rule?.rule.filters.filter((filter) => filter.field >= 0 && filter.items.length);
+		const places = filters?.map((filter) => ({ field: filter.field, items: new Set(filter.items.map((item) => this.#view.fields[filter.field]!.items!.indexOf(item))) }));
+		const counts = (record: Record): boolean => (!among || among.has(record)) && (!places || places.every((place) => place.items.has(this.#position(record, place.field))));
 		const totals = new Map(
 			items.map((at) => {
 				const group = groups.get(at) ?? [];
 				// Filters by value on the other axis bear on the totals as well.
-				const total = this.#summary(among ? group.filter((record) => among.has(record)) : group, sortBy);
+				const total = this.#summary(among || places ? group.filter(counts) : group, sortBy, rule && sortFunction(rule));
 				return [at, typeof total === 'number' ? round15(total) : total || this.#fails(sortBy) ? last : 0];
 			}),
 		);

@@ -58,6 +58,8 @@ export interface ViewItem {
 	calculated?: boolean;
 	/** Caption that replaces the value. */
 	name?: string;
+	/** Tells the item apart while a table changes; not stored. */
+	id?: number;
 }
 
 export interface ViewField {
@@ -72,6 +74,8 @@ export interface ViewField {
 	/** Index of the value that decides which items are shown, or -1. */
 	showBy: number;
 	numFmt: number;
+	/** Set by a caller: the one row or column to sort by, as fields and their items, or none. Not stored. */
+	sortAt?: { field: number; item: ViewItem }[];
 	/** The rest of `SXVDEx`: the caption of subtotals. */
 	tail: Uint8Array;
 }

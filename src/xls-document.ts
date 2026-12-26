@@ -620,7 +620,7 @@ export class XlsDocument extends Ole2DocumentBase {
  editPivots(run: (editor: PivotEditor) => void): void {
   this.#exclusive(() => {
    let pivots: PivotEditor | undefined;
-   this.#edit({ pivots: true, cells: (tab, row, col) => pivots?.changes.cells.has(`${tab},${row},${col}`) ?? false }, true, editor => {
+   this.#edit({ pivots: true, formats: sheet => pivots?.formats.get(sheet), cells: (tab, row, col) => pivots?.changes.cells.has(`${tab},${row},${col}`) ?? false }, true, editor => {
     pivots = new PivotEditor(editor, this.#model, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream]), new Date());
     run(pivots);
    }, undefined, bytes => storeStreams(bytes, '_SX_DB_CUR', pivots!.changes.streams));
