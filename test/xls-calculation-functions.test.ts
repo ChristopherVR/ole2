@@ -196,3 +196,47 @@ describe('results from outside the workbook', () => {
 			expect(() => document.recalculate({ resolver: () => bad as unknown as XlsCellValue })).toThrow('invalid-resolver-result');
 	});
 });
+
+const SMOOTHED = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-smoothing.json', import.meta.url), 'utf8')) as {
+	formulas: [formula: string, value: number | string][];
+};
+describe('exponential smoothing', () => {
+	it('of short series equals Excel wherever it is calculated', () => {
+		const doc = createXls();
+		const sheet = doc.sheets[0]!;
+		sheet.setCells(SMOOTHED.formulas.map(([formula], row) => ({ row, col: 0, formula })));
+		const refused = new Map(doc.recalculate().uncalculated.map(({ row, reason }) => [row, reason]));
+		expect(new Set(refused.values())).toEqual(new Set(['undocumented-algorithm']));
+		const wrong: unknown[] = [];
+		SMOOTHED.formulas.forEach(([formula, expected], row) => {
+			if (refused.has(row)) return;
+			const { value } = sheet.cell(row, 0);
+			if (typeof expected === 'string') {
+				if ((value as { error?: string }).error !== expected) wrong.push([formula, expected, value]);
+				return;
+			}
+			// A series of two values is met exactly; Excel then returns what its rounding leaves.
+			const scale = Math.max(...formula.slice(formula.indexOf('{') + 1, formula.indexOf('}')).split(';').map((item) => Math.abs(Number(item))));
+			const allowed = 1e-11 * Math.abs(expected) + 1e-14 * Math.max(1, scale);
+			if (!(Math.abs((value as number) - expected) <= allowed)) wrong.push([formula, expected, value]);
+		});
+		expect(wrong).toEqual([]);
+		expect(refused.size / SMOOTHED.formulas.length).toBeLessThan(0.1);
+	});
+	it('asks the caller about longer series, possible seasons and gaps in the timeline', () => {
+		const doc = createXls();
+		const sheet = doc.sheets[0]!;
+		const values = '{3;5;4;8;7}';
+		const formulas = [
+			`FORECAST.ETS(6,${values},{1;2;3;4;5})`,
+			`FORECAST.ETS(7,${values},{1;2;3;4;6},0)`,
+			`FORECAST.ETS(6,${values},{1;2;3;4;5},0)`,
+			'FORECAST.ETS(12,{1;4;2;5;3;6;4;7;5;8;9},{1;2;3;4;5;6;7;8;9;10;11},0)',
+			`FORECAST.ETS.SEASONALITY(${values},{1;2;3;4;5})`,
+		];
+		formulas.forEach((formula, row) => sheet.setFormula(row, 0, formula));
+		expect(doc.recalculate().uncalculated.map(({ row, reason }) => [row, reason])).toEqual([0, 1, 3, 4].map((row) => [row, 'undocumented-algorithm']));
+		expect(doc.recalculate({ resolver: ({ name }) => (name.startsWith('FORECAST') ? 42 : undefined) }).uncalculated).toEqual([]);
+		expect([0, 1, 3, 4].map((row) => sheet.cell(row, 0).value)).toEqual([42, 42, 42, 42]);
+	});
+});
