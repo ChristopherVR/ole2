@@ -4,6 +4,11 @@ import type { Ole2DirectoryEntry } from './ole2-parser-types.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { resizeCompoundFileStream } from './ole2-stream-resize.js';
 import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
+import { clearUnusedSectors, editInPlace } from './cfb-in-place.js';
+import type { Container } from './cfb-access/container.js';
+import { createEntry, deleteEntry, moveEntry } from './cfb-access/edits.js';
+import type { Step } from './cfb-access/io.js';
+import type { Transaction } from './cfb-access/transaction.js';
 import { CfbStorage, CfbStream, type CfbEntry, type CfbEntryAccess } from './cfb-storage.js';
 import type { Ole2ModelDiagnostic } from './ole2-document.js';
 
@@ -19,14 +24,28 @@ function validatePath(path: readonly string[]): void {
 	if (!Array.isArray(path)) fail('invalid-entry-path');
 	for (const name of path) validateName(name);
 }
+/** How a `CfbDocument` changes its container. */
+export interface CfbEditOptions {
+	/** Create, delete, rename and move entries where they are. Sectors, padding and slack that the edit does
+	 * not concern stay. Without it such an edit rebuilds the container, which also drops what is not in use. */
+	readonly inPlace?: boolean;
+	/** Overwrite with zeros the sectors that an edit releases. */
+	readonly clearReleased?: boolean;
+}
+const at = (file: Container, id: number): number => file.entries.findIndex(entry => entry.id === id);
 interface EntryReference { path: readonly string[]; live: boolean }
 
 /** CFB edits do not repair Office records. Structural edits rebuild canonical
  * allocation using the original version, preserving reachable stream bytes
- * and supported metadata, rather than physical sectors or padding. */
+ * and supported metadata, rather than physical sectors or padding. With
+ * `editOptions.inPlace` they keep those too. */
 export class CfbDocument extends Ole2DocumentBase {
 	#references = new Map<string, EntryReference>();
 	#editingStructure = false;
+	#editOptions: CfbEditOptions = Object.freeze({});
+	/** Applies to the edits that follow. */
+	get editOptions(): CfbEditOptions { return this.#editOptions; }
+	set editOptions(options: CfbEditOptions) { this.#editOptions = Object.freeze({ inPlace: options.inPlace === true, clearReleased: options.clearReleased === true }); }
 	get kind(): 'cfb' { return 'cfb'; }
 	get capabilities(): Ole2DocumentCapabilities { return CFB_CAPABILITIES; }
 	declare readonly detectedFormat: 'doc' | 'xls' | 'ppt' | 'vsd' | 'pub' | undefined;
@@ -63,7 +82,7 @@ export class CfbDocument extends Ole2DocumentBase {
 		}, bytes => {
 			if (this.#editingStructure) fail('reentrant-cfb-edit');
 			this.#entry(reference);
-			const result = resizeCompoundFileStream(this.getBytes(), reference.path, bytes);
+			const result = resizeCompoundFileStream(this.getBytes(), reference.path, bytes, { clearReleased: this.#editOptions.clearReleased });
 			if (!result.ok) fail(result.reason);
 			this.commitBytes(result.bytes);
 		}, this.#access(reference));
@@ -84,6 +103,10 @@ export class CfbDocument extends Ole2DocumentBase {
 	compact(): void {
 		this.#structure(() => this.#rebuild(nodes => nodes));
 	}
+	/** Overwrite with zeros what no stream uses, without moving anything. `compact()` leaves it out instead. */
+	clearUnused(): void {
+		this.#structure(() => this.commitBytes(clearUnusedSectors(this.getBytes())));
+	}
 	/** Recursively deletes a storage, or deletes a single stream. */
 	delete(path: readonly string[]): void {
 		this.#structure(() => this.#delete(path));
@@ -92,7 +115,7 @@ export class CfbDocument extends Ole2DocumentBase {
 		const source = this.#requireEntry(path);
 		if (!source.path!.length) fail('root-edit-not-supported');
 		const removed = source.path!;
-		this.#rebuild(nodes => nodes.filter(node => !within(node.path, removed)));
+		this.#change(nodes => nodes.filter(node => !within(node.path, removed)), (tx, file) => deleteEntry(tx, file.entries[at(file, source.id)]!));
 		for (const [id, reference] of this.#references) if (within(reference.path, removed)) {
 			reference.live = false; this.#references.delete(id);
 		}
@@ -119,7 +142,8 @@ export class CfbDocument extends Ole2DocumentBase {
 		if (source.type === 1 && within(parent.path!, from)) fail('move-into-descendant');
 		const occupied = this.findEntry(to);
 		if (occupied && occupied.id !== source.id) fail('entry-already-exists');
-		this.#rebuild(nodes => nodes.map(node => within(node.path, from) ? { ...node, path: [...to, ...node.path.slice(from.length)] } : node));
+		this.#change(nodes => nodes.map(node => within(node.path, from) ? { ...node, path: [...to, ...node.path.slice(from.length)] } : node),
+			(tx, file) => moveEntry(tx, file.entries[at(file, source.id)]!, file.entries[at(file, parent.id)], to.at(-1)!));
 		const moved = [...this.#references.values()].filter(reference => within(reference.path, from));
 		for (const reference of moved) this.#references.delete(key(reference.path));
 		for (const reference of moved) {
@@ -134,7 +158,7 @@ export class CfbDocument extends Ole2DocumentBase {
 		const parent = this.#requireStorage(path.slice(0, -1));
 		const canonical = [...parent.path!, path.at(-1)!];
 		if (this.findEntry(canonical)) fail('entry-already-exists');
-		this.#rebuild(nodes => [...nodes, { path: canonical, data }]);
+		this.#change(nodes => [...nodes, { path: canonical, data }], (tx, file) => createEntry(tx, file.entries[at(file, parent.id)], canonical.at(-1)!, data));
 		return canonical;
 	}
 	#requireEntry(path: readonly string[]): Ole2DirectoryEntry {
@@ -178,6 +202,12 @@ export class CfbDocument extends Ole2DocumentBase {
 			},
 		};
 	}
+	#change(edit: (nodes: CompoundFileNode[]) => CompoundFileNode[], inPlace: (tx: Transaction, file: Container) => Step<void>): void {
+		const { inPlace: keep, clearReleased } = this.#editOptions;
+		if (!keep) return this.#rebuild(edit);
+		if (this.warnings.some(warning => warning.code !== 'size-high-bits')) fail('structural-irregular-container');
+		this.commitBytes(editInPlace(this.getBytes(), clearReleased === true, inPlace));
+	}
 	#rebuild(edit: (nodes: CompoundFileNode[]) => CompoundFileNode[]): void {
 		const bytes = this.getBytes();
 		// Refuse repair implicitly: unreachable entries/padding cannot be retained
@@ -206,8 +236,8 @@ const CFB_CAPABILITIES = Object.freeze({
 	write: Object.freeze(['existing-stream-bytes', 'v3-create-delete-rename-move', 'v4-create-delete-rename-move']),
 	limitations: Object.freeze([
 		'Container editing does not update Office format records.',
-		'Structural edits rebuild allocation using the original v3/v4 version; physical layout and padding are not preserved.',
+		'Structural edits rebuild allocation using the original v3/v4 version, unless editOptions.inPlace is set; physical layout and padding are then not preserved.',
 		'Irregular containers are refused for edits unless opened with the repair option.',
-		'Preserving resize appends allocations; shrinking a stream does not compact the file.',
+		'Preserving resize appends allocations; shrinking a stream does not compact the file, and its old bytes stay unless editOptions.clearReleased is set.',
 	]),
 });

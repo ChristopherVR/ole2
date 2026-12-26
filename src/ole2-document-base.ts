@@ -6,6 +6,7 @@ import type { CompoundFileRepairReport } from './ole2-tree-write.js';
 import { protectOfficeDocument, type OfficeEncryption, type OfficeEncryptionScheme, type OfficeProtection } from './office-encryption.js';
 import { UnsupportedOle2EditError } from './ole2-document-error.js';
 import { isBareOldWorkbook } from './legacy-excel-old-records.js';
+import { clearUnusedSectors } from './cfb-in-place.js';
 import type { Ole2DirectoryEntry, Ole2File, Ole2ParseWarning } from './ole2-parser-types.js';
 
 const copyOf = (bytes: Uint8Array | undefined) => bytes === undefined ? undefined : new Uint8Array(bytes);
@@ -32,8 +33,10 @@ export interface Ole2DocumentCapabilities {
 export * from './ole2-document-error.js';
 /** How to save: `password` sets a new one, and null saves without protection.
  * Omitted, a protected document keeps its password and scheme. `scheme` replaces
- * the encryption scheme and needs a password, given here or used to open the file. */
-export interface Ole2SerializeOptions { readonly password?: string | null; readonly scheme?: OfficeEncryptionScheme }
+ * the encryption scheme and needs a password, given here or used to open the file.
+ * `clearUnused` overwrites with zeros the parts of the container that no stream uses, where
+ * content that was deleted or replaced can still stand; bytes inside a stream stay. */
+export interface Ole2SerializeOptions { readonly password?: string | null; readonly scheme?: OfficeEncryptionScheme; readonly clearUnused?: boolean }
 
 /** Models own their bytes. Inspection arrays and returned streams are detached
  * snapshots; supported model setters are the only document mutation path. */
@@ -113,6 +116,9 @@ export abstract class Ole2DocumentBase implements Ole2File {
  * `{ password: null }` to save it unprotected. */
  serialize(options: Ole2SerializeOptions = {}): Uint8Array {
   const protection = this.#protection, { password, scheme } = options;
+  // Protecting a document rebuilds its container, which leaves out what is not in use.
+  if(options.clearUnused && !this.hasNoContainer && (password === null || (password === undefined && (!protection || (scheme === undefined && !this.#dirty)))))
+   return clearUnusedSectors(this.serialize({ ...options, clearUnused: false }));
   if(password === null || (password === undefined && !protection)) {
    if(scheme !== undefined) throw new UnsupportedOle2EditError('encryption-scheme-needs-a-password');
    return new Uint8Array(this.#bytes);

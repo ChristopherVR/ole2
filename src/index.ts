@@ -76,6 +76,11 @@ export * from './ole2-tree-write.js';
 export {
 	buildCompoundFileParts, type CompoundFileParts, type CompoundFilePartsNode, type CompoundFileReadableStream, type CompoundFileStreamData, type CompoundFileStreamSource,
 } from './ole2-tree-parts.js';
+export {
+	CompoundFile, CompoundFileIoError, CompoundFileStreamReader, openCompoundFile, type CompoundFileBlob, type CompoundFileEntryMetadata, type CompoundFileHandle, type CompoundFileInput,
+	type CompoundFileOpenOptions, type CompoundFilePath, type CompoundFileSource, type CompoundFileSyncHandle, type CompoundFileTarget,
+} from './cfb-file.js';
+export { clearUnusedSectors } from './cfb-in-place.js';
 export * from './doc-sprm.js';
 export * from './doc-char-props.js';
 export * from './doc-para-props.js';

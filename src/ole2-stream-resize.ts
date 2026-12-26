@@ -27,6 +27,9 @@ export interface CompoundFileStreamResizeOptions {
 	 * out streams that cannot be read; without it such a container is still refused. A regular
 	 * container is edited in place as always. */
 	readonly repair?: boolean | { readonly dropUnreadable?: boolean };
+	/** Overwrite the sectors this edit releases with zeros. Without it the old content stays in the
+	 * file, where no stream refers to it. */
+	readonly clearReleased?: boolean;
 }
 
 type Slot = { id: number; name: string; type: number; left: number; right: number; child: number; start: number; size: number; offset: number };
@@ -82,7 +85,8 @@ function validateHierarchy(slots: Map<number, Slot>): void {
  * opaque bytes are retained. Changes are limited to target/root allocation
  * start/size, affected FAT/MiniFAT links and header allocation counts/pointers.
  * New payload or mini-container sectors are appended; released sectors become
- * free without erasing their bytes. Emptying a stream needs no new allocation.
+ * free without erasing their bytes, unless `clearReleased` is set. Emptying a
+ * stream needs no new allocation.
  *
  * Scope: canonical v3 (512-byte sectors) and v4 (4096-byte sectors) files,
  * cutoff 4096 or the existing cutoff-0 compatibility layout. When the FAT
@@ -107,11 +111,11 @@ export function resizeCompoundFileStream(
 	replacement: Uint8Array,
 	options: CompoundFileStreamResizeOptions = {},
 ): CompoundFileStreamResizeResult {
-	const result = resize(input, path, replacement);
+	const clear = options.clearReleased === true, result = resize(input, path, replacement, false, clear);
 	if (result.ok || !options.repair || result.reason === 'allocation-limit') return result;
 	try {
 		const { bytes, warnings, dropped } = repairCompoundFile(input, { keepVersion: true, dropUnreadable: dropsUnreadable(options.repair) });
-		const repaired = resize(bytes, path, replacement);
+		const repaired = resize(bytes, path, replacement, false, clear);
 		return repaired.ok ? { ...repaired, repaired: { warnings, dropped } } : result;
 	} catch {
 		return result;
@@ -138,7 +142,7 @@ function isRegular(input: Uint8Array): boolean {
 }
 
 /** `allowEncrypted` is for checking the container only: its result must not be used. */
-function resize(input: Uint8Array, path: readonly string[], replacement: Uint8Array, allowEncrypted = false): CompoundFileStreamResizeResult {
+function resize(input: Uint8Array, path: readonly string[], replacement: Uint8Array, allowEncrypted = false, clear = false): CompoundFileStreamResizeResult {
 	const fail = (reason: CompoundFileStreamResizeFailure): CompoundFileStreamResizeResult => ({ ok: false, bytes: input, reason });
 	try {
 		if (input.length < 512 || !path.length || path.some((part) => !part)) return fail('invalid-or-missing-stream');
@@ -209,14 +213,17 @@ function resize(input: Uint8Array, path: readonly string[], replacement: Uint8Ar
 			return bytes === input ? fail('unsafe-edit') : { ok: true, bytes };
 		}
 		if (original.length < cutoff || replacement.length < cutoff) {
-			const bytes = resizeMiniCompoundStream(input, fat, { fatIds, difatIds, sectorSize: SECTOR }, slots.get(0)!, target, replacement, cutoff);
+			const bytes = resizeMiniCompoundStream(input, fat, { fatIds, difatIds, sectorSize: SECTOR }, slots.get(0)!, target, replacement, cutoff, clear);
 			return bytes ? { ok: true, bytes } : fail('allocation-limit');
 		}
 		const oldChain = target.size ? follow(fat, target.start) : [];
 		if (target.size !== original.length || oldChain.length !== Math.ceil(target.size / SECTOR)) return fail('unsafe-edit');
 		const output = appendCompoundAllocations(input, { fatIds, difatIds, sectorSize: SECTOR }, [replacement]);
 		if (!output) return fail('allocation-limit');
-		for (const id of oldChain) output.writeFat(id, FREE);
+		for (const id of oldChain) {
+			output.writeFat(id, FREE);
+			if (clear) output.bytes.fill(0, (id + 1) * SECTOR, (id + 2) * SECTOR);
+		}
 		output.view.setUint32(target.offset + 116, output.chains[0]![0] ?? END, true);
 		writeCompoundStreamSize(output.view, target.offset, replacement.length);
 		return { ok: true, bytes: output.bytes };

@@ -51,14 +51,14 @@ interface Node {
 	start: number;
 }
 
-function validateName(name: string): void {
+export function validateName(name: string): void {
 	if (!name.length || name.length > 31 || /[\x00\\/:!]/.test(name)) {
 		throw new Error(`CFB name "${name}" must be 1-31 UTF-16 code units without NUL, \\, /, :, or !`);
 	}
 }
 
 /** Balanced red-black sibling tree over name-sorted nodes (same shape as `buildDirectoryTree`). */
-function linkSiblings(nodes: Node[]): number {
+export function linkSiblings(nodes: readonly { readonly id: number; left: number; right: number; color: number }[]): number {
 	if (!nodes.length) return NOSTREAM;
 	let redLevel = 0;
 	for (let remaining = nodes.length - 1; remaining >= 0; remaining = Math.floor(remaining / 2) - 1) redLevel++;

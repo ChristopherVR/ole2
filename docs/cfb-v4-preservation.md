@@ -14,6 +14,8 @@ and header allocation fields. A mini-stream resize appends a new copy of the
 root mini stream and MiniFAT; existing mini-sector numbers do not change. The
 file never shrinks: use `CfbDocument.compact()` or
 `buildCompoundFile(listCompoundFile(bytes).nodes, ...)` to compact it, which drops padding and slack.
+With the option `clearReleased` the released sectors are overwritten with zeros;
+see [In-place edits](./cfb-compatibility.md#in-place-edits-and-released-bytes).
 
 When the FAT outgrows the sectors listed for it, new FAT sectors are appended.
 The first 109 are listed in the header and later ones in external DIFAT sectors,

@@ -80,6 +80,39 @@ for await (const part of file.partsAsync()) await writer.write(part);
 
 Use `file.parts()` when every source is synchronous. A source must produce exactly the size it states. A part can be a view of your data, so write it before you change the data. Version 3 files are limited to 2 GiB. In a version 4 file past 2 GiB the range lock sector stays empty ([MS-CFB] 2.8). The storage functions of Windows read a stream across it correctly from a file of 2.4 GB.
 
+To read or change a file that is there already, open it where it is:
+
+```ts
+import { open } from 'node:fs/promises';
+import { openCompoundFile } from '@christophervr/ole2';
+
+const handle = await open('archive.ole', 'r+');
+const file = await openCompoundFile(handle);
+for await (const part of file.stream(['Media', 'Video'])!.parts()) await upload(part);
+await file.write(['Media', 'Video'], 5_000_000_000, correction);
+await file.replace(['Info'], infoBytes);
+await file.createStream(['Media', 'Second'], { size: blob.size, parts: () => blob.stream() });
+await handle.close();
+```
+
+`openCompoundFile` takes a `Blob` or `File`, a file handle of Node.js, a `FileSystemSyncAccessHandle` of a browser, a `Uint8Array`, or your own `{ size, read(offset, length) }`. An object that also has `write(offset, bytes)`, and preferably `truncate` and `flush`, can be edited. Besides the methods above there are `resize`, `createStorage`, `delete`, `rename`, `move`, `setMetadata` and `clearUnused`. Edits run one after the other and refuse an irregular container. `write` inside a stream changes only those bytes. Other edits write new content behind the end of the file and the allocation tables last; so the file grows, and a source that fails leaves the old content in place.
+
+Memory holds the directory and up to 4 MiB of allocation tables, plus the table pages that an edit changes: 1 MiB for each GiB that is added or released in version 4, and 8 MiB in version 3. A file of 4.8 GiB with a stream of 4.5 GiB was changed in five ways, with 300 MiB added, in 2.5 seconds, while the process grew from 89 to 203 MiB. The storage functions of Windows read the result correctly.
+
+`file.nodes()` gives the content as input for `buildCompoundFileParts`, to write a compact copy in parts or to change the version.
+
+## In-place edits and released bytes
+
+`resizeCompoundFileStream` and `CfbStream.bytes` change a stream in place. To create, delete, rename and move entries, `CfbDocument` rebuilds the container by default. With `inPlace` it changes only the directory and the allocation, so sectors, padding and slack of all other content stay:
+
+```ts
+const document = new CfbDocument(bytes);
+document.editOptions = { inPlace: true, clearReleased: true };
+document.delete(['Obsolete']);
+```
+
+An in-place edit marks old sectors as free and leaves their bytes. `clearReleased`, also an option of `resizeCompoundFileStream` and `openCompoundFile`, overwrites them with zeros. For what earlier edits, or other programs, have left behind use `document.serialize({ clearUnused: true })` on any document, `clearUnusedSectors(bytes)`, or `clearUnused()` on a `CfbDocument` or an open file. They clear free sectors, free mini sectors and the end of each last sector, and move nothing. Unused bytes inside a stream, such as deleted text in a Word document, are not found this way; use [`compact()`](./document-model.md) of the document for those.
+
 ## PowerPoint text recovery
 
 `salvagePptText(bytes)` returns `{ mode, slides, superseded, diagnostics }`, where `slides` is an array of text blocks per slide. It tries three modes in order:
