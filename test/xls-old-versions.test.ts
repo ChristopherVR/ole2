@@ -8,6 +8,8 @@ import { unwrapXlsBytes } from '../src/legacy-excel-cfb.js';
 import { UnsupportedOle2EditError } from '../src/ole2-document-base.js';
 import { parseDoc, parseOle2, parseXls } from '../src/ole2-document.js';
 import { buildOle2 } from '../src/ole2-parser-write.js';
+import { readCompoundFileStream } from '../src/ole2-stream-edit.js';
+import { parseXlsStream } from '../src/legacy-excel-stream-model.js';
 import { readXlsWorkspace } from '../src/legacy-excel-old-workspace.js';
 import { readXlsWorkbook, XlsReadError } from '../src/legacy-excel-workbook.js';
 import { ascii, bof, chart, drawing, EOF, oldSheet, oldWorkbook, oldWorkbookOfAll, rec, records, RESULTS, text8, tokens, u16, type Version } from './helpers/old-xls.js';
@@ -250,6 +252,46 @@ describe('macros of drawings', () => {
 		expect(macros(document)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined, undefined]);
 		expect(parseXls(document.serialize()).workbook.sheets[0]!.controls[0]).toMatchObject({ kind: 'button', text: { text: 'Push' } });
 	});
+});
+
+it('gives functions of Excel 2 the number of arguments that they are stored with later', () => {
+	const r = records(2), t = tokens(2);
+	// `WINDOWS`, `GET.NAME`, `ENABLE.COMMAND`, `DDB` and `TRUNC`, which Excel 16 reads in the same way.
+	const list = [[91, 0], [107, 1], [154, 4], [144, 4], [197, 1]] as const;
+	const document = parseXls(bytes(oldSheet(2, {
+		kind: 0x40,
+		content: list.flatMap(([id, count], row) => r.formula(row, 0, 1, [...Array.from({ length: count }, () => t.int(1)).flat(), ...t.func(id)])),
+	})));
+	document.upgradeToBiff8();
+	const stream = readCompoundFileStream(document.serialize(), ['Workbook'])!;
+	const found = parseXlsStream(stream).substreams[0]!.records.filter(({ op }) => op === 0x0006).map(({ data }) => [...data.slice(-4)]);
+	expect(found).toEqual(list.map(([id, count]) => [0x42, count, id, 0]));
+});
+
+it('keeps the jumps of Excel 2 that have no mark', () => {
+	const t = tokens(2), r = records(2);
+	const [yes, no, end] = [t.int(1), t.int(2), t.funcVar(3, 1)];
+	const jump = (distance: number) => [0x19, 0, distance];
+	const code = [
+		...t.ref(1, 0), ...t.jumpIfFalse(yes.length + 3), ...yes, ...jump(no.length + 3 + end.length - 1), ...no, ...jump(end.length - 1), ...end,
+	];
+	const document = parseXls(bytes(oldSheet(2, { content: [...r.formula(0, 0, 2, code), ...r.number(1, 0, 0)] })));
+	document.upgradeToBiff8();
+	const { substreams } = parseXlsStream(readCompoundFileStream(document.serialize(), ['Workbook'])!);
+	const data = substreams[0]!.records.find(({ op }) => op === 0x0006)!.data;
+	// `IF` with the distances of the longer tokens; Excel 16 refuses an array formula without its jumps.
+	expect([...data.slice(22 + 5)]).toEqual([0x19, 2, 7, 0, 0x1e, 1, 0, 0x19, 8, 10, 0, 0x1e, 2, 0, 0x19, 8, 3, 0, 0x42, 3, 1, 0]);
+});
+
+it('keeps names for several ranges of Excel 2 as Excel stores them', () => {
+	const t = tokens(2), r = records(2);
+	const areas = [...t.area(1, 2, 0, 0, false), ...t.area(4, 4, 0, 0, false), 0x10];
+	const document = parseXls(bytes(oldSheet(2, { content: [...r.name('PARTS', [0x2e, areas.length, ...areas]), ...r.number(1, 0, 5)] })));
+	expect(document.workbook.names.map(({ name, formula }) => [name, formula])).toEqual([['PARTS', 'Sheet1!$A$2:$A$3,Sheet1!$A$5:$A$5']]);
+	document.upgradeToBiff8();
+	const { globals } = parseXlsStream(readCompoundFileStream(document.serialize(), ['Workbook'])!);
+	// Excel 16 refuses the whole file with 0x2e in it.
+	expect(globals.find(({ op }) => op === 0x0018)!.data[14 + 1 + 5 * 2]).toBe(0x29);
 });
 
 it.each(VERSIONS)('lists the files of a workspace of Excel %i', (version) => {

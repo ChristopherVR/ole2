@@ -46,7 +46,7 @@ const KNOWN: Readonly<Record<OldVersion, ReadonlySet<number>>> = {
 };
 /** Functions with a fixed number of arguments up to a version, which can have more later. */
 const FIXED: Readonly<Record<number, readonly [count: number, until: OldVersion]>> = {
-	14: [2, 3], 70: [1, 4], 101: [3, 4], 102: [3, 4], 197: [1, 2], 220: [2, 4],
+	14: [2, 3], 70: [1, 4], 101: [3, 4], 102: [3, 4], 144: [4, 2], 197: [1, 2], 220: [2, 4],
 };
 /** `LINEST`, `TREND`, `LOGEST` and `GROWTH` have two arguments in Excel 2. */
 const STATISTICS = new Set([49, 50, 51, 52]);

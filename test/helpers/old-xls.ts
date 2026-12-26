@@ -267,7 +267,9 @@ export function oldWorkbookOfAll(): number[] {
 
 /** An Excel 4 workbook: global records and named sheets, each with a kind and its records. */
 export function oldWorkbook(sheets: readonly { name: string; stream: readonly number[] }[], globals: readonly number[] = []): number[] {
-	const about = [...rec(0x42, u16(0x04e4)), ...globals];
+	// Excel 16 finds a sheet through the window that shows it. They count from 1.
+	const windows = sheets.flatMap((_, i) => [...rec(0x38, u16(i + 1, 0x10)), ...rec(0x3d, u16(300, 200, 9000, 6000), [0, 0])]);
+	const about = [...rec(0x42, u16(0x04e4)), ...windows, ...rec(0x38, u16(0, 0x100)), ...rec(0x3d, u16(300, 200, 9000, 6000), [0, 0]), ...globals];
 	const list = sheets.flatMap(({ name }) => rec(0x85, text8(name)));
 	return [
 		...bof(4, 0x100), ...about,

@@ -68,6 +68,8 @@ export class OldStyleWriter {
 		private readonly source: readonly XlsRec[],
 		used: ReadonlySet<number>,
 		private readonly losses: Biff5Losses,
+		/** Excel 16 takes no palette from an Excel 4 workbook: its sheets have the standard colours. */
+		private readonly standard = false,
 	) {
 		for (const { op, data } of source) {
 			if (op === 0x00e0 && data.length >= 16) this.#formats.push(parseFormat(data));
@@ -104,7 +106,7 @@ export class OldStyleWriter {
 		}
 		const list = [...new Set([...used].map((index) => colors[index]!))];
 		const places = DEFAULT_XLS_PALETTE.slice(FIRST_COLOR, FIRST_COLOR + (old ? OLD_COLORS : COLORS));
-		const palette: (string | undefined)[] = places.map((color) => (old || list.includes(color) ? color : undefined));
+		const palette: (string | undefined)[] = places.map((color) => (old || this.standard || list.includes(color) ? color : undefined));
 		for (const color of list) {
 			const free = palette.indexOf(undefined);
 			if (!palette.includes(color) && free >= 0) palette[free] = color;
@@ -223,7 +225,7 @@ export class OldStyleWriter {
 		return [
 			...fonts, count, ...codes, ...this.#formats.map((item) => this.#format(item)),
 			...this.source.filter(({ op }) => op === 0x0293),
-			rec(0x0092, palette.done()),
+			...(this.standard ? [] : [rec(0x0092, palette.done())]),
 		];
 	}
 

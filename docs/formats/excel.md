@@ -766,15 +766,35 @@ These files are usually a workbook stream without a compound file around it. `pa
 if (document.workbook.biffVersion < 8) console.log(document.upgradeToBiff8());
 ```
 
-A file is one sheet, named `Sheet1` or `Macro1` here because it does not store a name. Only Excel 4 can bind several sheets into a workbook (`.xlw`). Read and kept are cells, formulas with their results, array formulas, data tables, names, notes, fonts, number and cell formats, colours, row and column settings, frozen panes, page settings, protection, links to other files, macro sheets, and the drawings of Excel 3 and 4. A file with a password opens with `{ password }`.
+A file is one sheet, named `Sheet1` or `Macro1` here because it does not store a name. Only Excel 4 can bind several sheets into a workbook (`.xlw`). Read and kept are cells, formulas with their results, array formulas, data tables, names, notes, fonts, number and cell formats, colours, row and column settings, frozen panes, page settings, protection, links to other files, consolidation settings, macro sheets, charts, and the drawings of Excel 3 and 4 with their macros. A file with a password opens with `{ password }`.
 
 The list from `upgradeToBiff8` can have these entries besides those of an Excel 5.0/95 workbook:
 
-- `charts`: charts are not converted. A chart in a workbook becomes an empty sheet, and a file that is only a chart is refused with `chart-not-convertible`.
-- `macros assigned to drawings`, `drawings` for damaged or unknown ones, `consolidation settings`, `sounds in notes`, and `names of cell styles on later sheets`.
+- `charts`: a damaged chart. In a workbook it becomes an empty sheet, and a file that is only such a chart is refused with `chart-not-convertible`.
+- `macros assigned to drawings`, `drawings` for damaged or unknown ones, `sounds in notes`, and `names of cell styles on later sheets`.
 - `values of linked workbooks`: Excel 2 does not store them, so such formulas show `#REF!` in Excel until the links are updated.
 
-Without a compound file there are no document properties, and no new password can be set before the upgrade: both throw `excel-4-and-earlier-need-an-upgrade`. A damaged file is refused with `unsupported-model` by `parseXls` and with `corrupt` by `readXlsWorkbook`. A workspace that only lists other files is refused too.
+Without a compound file there are no document properties, and no new password can be set before the upgrade: both throw `excel-4-and-earlier-need-an-upgrade`. A damaged file is refused with `unsupported-model` by `parseXls` and with `corrupt` by `readXlsWorkbook`. A workspace (`.xlw`) that only lists other files is refused too; `readXlsWorkspace` returns the files:
+
+```ts
+readXlsWorkspace(bytes)?.files; // [{ path: 'ANNUAL.XLS', kind: 'worksheet' }, { path: 'TOTAL.XLC', kind: 'chart' }]
+```
+
+### Save as Excel 2, 3 or 4
+
+Excel itself no longer saves these formats. `toBiff` writes them, and Excel 16 opens the result when its File Block settings allow it:
+
+```ts
+const { bytes, lost } = document.toBiff(4); // a workbook (.xlw) with all worksheets
+const one = document.toBiff(3, { sheet: 1 }); // one worksheet (.xls)
+```
+
+Files of Excel 2 and 3 hold one worksheet, by default the active one. With `sheet`, Excel 4 gets a single worksheet too. The options of `toBiff5` apply as well, and so do its limits. Kept besides are cells, formulas, array formulas, data tables, names, notes, formats, row and column settings, page settings, frozen panes, protection, consolidation settings and links to other files. In these formats:
+
+- A formula becomes its last result when it needs a function or an argument of a later version, or cells of a sheet that is not in the file.
+- Names belong to the sheet whose cells they stand for. A name without cells is repeated on each sheet that uses it.
+- There are 16 colours instead of 56, and the standard ones in an Excel 4 workbook with several sheets. Excel 2 has eight colours for text, four fonts, one pattern and one kind of border, and no wrapped or turned text. Excel 3 has no vertical alignment.
+- Charts, drawings, pictures, controls, macro sheets, scenarios, filters, outlines of Excel 2, and rich text in cells are left out and listed in `lost`.
 
 ## Limits
 

@@ -46,7 +46,8 @@ describe('XlsDocument.toBiff', () => {
 		for (const at of ['0,10', '1,10', '3,10']) expect(format(next, at).numFmt).toBe(format(source.workbook, at).numFmt);
 		expect(font(next, '0,10')).toMatchObject({ bold: true, color: { rgb: 'FF0000' } });
 		expect(font(next, '1,10')).toMatchObject({ italic: true, size: 14 });
-		if (version > 2) expect(format(next, '2,10').fill.fg).toMatchObject({ rgb: 'FFCC99' });
+		// Excel 16 takes no colours from an Excel 4 workbook, so that the next standard one is used.
+		if (version > 2) expect(format(next, '2,10').fill.fg).toMatchObject({ rgb: version === 3 ? 'FFCC99' : 'C0C0C0' });
 		expect(next.sheets[0]!.comments).toMatchObject([{ row: 1, col: 0, text: 'A note here' }]);
 		expect(next.names.find(({ name }) => name === 'Print_Area')).toMatchObject({ localSheet: 0 });
 	});

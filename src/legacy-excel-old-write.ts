@@ -276,7 +276,7 @@ class OldWorkbookWriter {
 
 	run(): Uint8Array {
 		for (const tab of this.#tabs) this.#links.set(tab, new SheetLinks(this, tab, this.#parts[tab]!.records));
-		const shared = this.version > 2 ? new OldStyleWriter(this.version, this.#globals, new Set(this.#tabs.flatMap((tab) => [...usedFormats(this.#parts[tab]!.records)])), this.losses) : undefined;
+		const shared = this.version > 2 ? new OldStyleWriter(this.version, this.#globals, new Set(this.#tabs.flatMap((tab) => [...usedFormats(this.#parts[tab]!.records)])), this.losses, this.#tabs.length > 1) : undefined;
 		// Names that no formula uses are on the sheet that they belong to.
 		this.names.forEach((name, index) => {
 			const links = this.#links.get(name.owner ?? this.#tabs[0]!)!;
@@ -287,11 +287,11 @@ class OldWorkbookWriter {
 		// The cells come first, so that the lists of links and names are complete.
 		const bodies = sheets.map((sheet) => sheet.cells());
 		const streams = sheets.map((sheet, i) => serialize([rec(BOFS[this.version], bof(this.version, OLD_KIND.sheet)), ...sheet.records(bodies[i]!), rec(EOF, [])]));
-		return streams.length > 1 ? this.#workbook(streams, shared!.records().filter(({ op }) => op === 0x0092)) : streams[0]!;
+		return streams.length > 1 ? this.#workbook(streams) : streams[0]!;
 	}
 
 	/** Excel 4 finds the sheets through their names, their places and the windows that show them, which count from 1. */
-	#workbook(streams: readonly Uint8Array[], palette: readonly XlsRec[]): Uint8Array {
+	#workbook(streams: readonly Uint8Array[]): Uint8Array {
 		const parts = this.#tabs.map((tab) => this.#parts[tab]!);
 		const pick = (...ops: number[]): XlsRec[] => ops.flatMap((op) => this.#globals.filter((record) => record.op === op).slice(0, 1));
 		const window = pick(0x003d)[0]?.data ?? new Uint8Array();
@@ -302,7 +302,7 @@ class OldWorkbookWriter {
 		const codePage = pick(0x0042);
 		const list = parts.map(({ name }) => rec(0x0085, short(name)));
 		const windows = [...order.flatMap((i) => [rec(0x0038, words(i + 1, OLD_KIND.sheet)), frame(parts[i]!.hidden)]), rec(0x0038, words(0, OLD_KIND.workspace)), frame(false)];
-		const about = [...windows, ...pick(0x0012, 0x0019, 0x0013), ...palette];
+		const about = [...windows, ...pick(0x0012, 0x0019, 0x0013)];
 		const start = serialize([rec(BOFS[4], bof(4, OLD_KIND.workspace)), ...codePage]);
 		const middle = serialize([...about, ...list]);
 		const out = new ByteWriter().bytes(start).u16(0x008e).u16(4).u32(start.length + 8 + middle.length).bytes(middle);
@@ -637,7 +637,10 @@ class OldSheetWriter {
 /** The losses of both steps. Those of sheets that are not written say nothing more than that. */
 export function joinLosses(first: readonly XlsBiff5Loss[], second: readonly XlsBiff5Loss[]): XlsBiff5Loss[] {
 	const gone = new Set(second.filter(({ part }) => ABSENT.includes(part)).map(({ sheet }) => sheet));
-	return [...first.filter(({ sheet }) => sheet === undefined || !gone.has(sheet)), ...second].sort((a, b) => (a.sheet ?? -1) - (b.sheet ?? -1));
+	const all = new Biff5Losses();
+	for (const { part, count, sheet } of first) if (sheet === undefined || !gone.has(sheet)) all.add(part, count, sheet);
+	for (const { part, count, sheet } of second) all.add(part, count, sheet);
+	return all.list();
 }
 
 /** `stream` is the `Book` stream of an Excel 5.0/95 workbook. */
