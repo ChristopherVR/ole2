@@ -57,6 +57,7 @@ import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry
 import type { DocAutoText, DocAutoTextType, DocNewAutoTextOptions } from './doc-autotext.js';
 import { updateFields } from './doc-edit-field-results.js';
 import type { DocFieldUpdate, DocUpdateFieldOptions } from './doc-edit-field-results.js';
+import { unlistedFields } from './doc-unlisted-fields.js';
 import { readVariables, setVariable } from './doc-variables.js';
 import type { DocVariable } from './doc-variables.js';
 import { recordOutcome } from './doc-edit-record.js';
@@ -552,7 +553,8 @@ function verify(src: EditSource, next: EditSource, outcome: EditOutcome, expecte
 	const known = new Set(src.warnings);
 	if (next.ctx.text !== outcome.text) refuse('verification-text');
 	if (next.warnings.some((w) => !known.has(w))) refuse('verification-structure');
-	if (next.fields.length - src.fields.length !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
+	const fields = (s: EditSource) => s.fields.length + unlistedFields(s).length;
+	if (fields(next) - fields(src) !== ends(next.ctx.text) - ends(src.ctx.text)) refuse('verification-fields');
 	if (next.bookmarks.length - src.bookmarks.length !== (expected.bookmarks ?? 0)) refuse('verification-bookmarks');
 	if (expected.pictures && next.objects.inlinePictures.length - src.objects.inlinePictures.length !== expected.pictures) refuse('verification-pictures');
 	if (expected.oleObjects && next.objects.oleObjects.length - src.objects.oleObjects.length !== expected.oleObjects) refuse('verification-objects');

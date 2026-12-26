@@ -25,7 +25,7 @@ function withFields(intro: string, codes: readonly string[]): DocDocument {
 describe('field results', () => {
 	// Every result in these files was worked out by Word 16; what differs was not known yet when it did.
 	it.each([
-		['results', '12:52:00', 120, ['LASTSAVEDBY'], 9],
+		['results', '12:52:00', 120, ['LASTSAVEDBY', 'NUMWORDS', 'NUMCHARS'], 9],
 		['formats', '12:55:25', 212, ['SAVEDATE \\@ "yyyy"'], 15],
 		['tables', '12:57:00', 51, [], 9],
 	] as const)('agrees with Word on field-%s.doc', (name, time, count, updated, skipped) => {
@@ -37,6 +37,14 @@ describe('field results', () => {
 		expect(updates.filter((u) => u.status === 'skipped').every((u) => u.reason)).toBe(true);
 	}, 30_000);
 
+	it('counts the words and characters Word counts', () => {
+		const d = word('results');
+		const kinds = ['NUMWORDS', 'NUMCHARS'];
+		d.updateFields({ kinds });
+		// The numbers of Word 16 for this file, taken after the first update.
+		expect(d.updateFields({ kinds }).filter((u) => u.reason !== 'not-selected').map((u) => [u.status, u.result])).toEqual([['unchanged', '304'], ['unchanged', '957']]);
+	});
+
 	it('works values out again when the document changes', () => {
 		const d = word('results');
 		d.replaceRange(0, 2, '25');
@@ -47,7 +55,7 @@ describe('field results', () => {
 		const updates = d.updateFields(settings('12:52:00'));
 		const result = (code: string) => d.fields.find((f) => f.instruction === code)!.result;
 		// Word 16 got the same results when it updated this file itself.
-		expect(updates.filter((u) => u.status === 'updated')).toHaveLength(25);
+		expect(updates.filter((u) => u.status === 'updated')).toHaveLength(27);
 		expect(result('REF num1 \\* OrdText')).toBe('twenty-fifth');
 		expect(result('REF word1 \\* Caps')).toBe('Goodbye Big World');
 		expect(result('= num1 * 2')).toBe('50');
@@ -56,6 +64,8 @@ describe('field results', () => {
 		expect(result('=AVERAGE(A2:B3)')).toBe('278.88');
 		expect(d.variables).toEqual([{ name: 'v1', value: 'other' }]);
 		expect(readDocModel(d.serialize()).warnings).toEqual([]);
+		// The counts include the results, their own too, so they can change once more.
+		expect(d.updateFields(settings('12:52:00')).filter((u) => u.status === 'updated').every((u) => /^NUM/u.test(u.instruction))).toBe(true);
 		expect(d.updateFields(settings('12:52:00')).every((u) => u.status !== 'updated')).toBe(true);
 	}, 30_000);
 
@@ -66,7 +76,7 @@ describe('field results', () => {
 		d.formatRange(last.cpBegin, last.cpEnd + 1, { bold: true });
 		const updates = d.updateFields({ ...settings('09:00:00'), locale: 'de-DE' });
 		expect(updates.map((u) => u.result)).toEqual(['1', '2', '1,200', '171.43', '22 Dezember 2026', '']);
-		expect(updates[5]).toMatchObject({ status: 'skipped', reason: 'unsupported-field' });
+		expect(updates[5]).toMatchObject({ status: 'skipped', reason: 'no-layout' });
 		const back = parseDoc(d.serialize({ password: 'p' }), { password: 'p' });
 		expect(back.fields.map((f) => f.result)).toEqual(['1', '2', '1,200', '171.43', '22 Dezember 2026', '']);
 		expect(back.paragraphs[4]!.runs.at(-1)!.format).toMatchObject({ bold: true });

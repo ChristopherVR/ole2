@@ -19,8 +19,10 @@ import type {
 	DocEditableAutoText, DocEditableBookmark, DocEditableComment, DocEditableContainer, DocEditableField, DocEditableFormField, DocEditableList, DocEditableListInstance, DocEditableHeaderFooter, DocEditableNote, DocEditableObject, DocEditablePicture, DocEditableRevision, DocEditableShape,
 	DocEditableSection, DocEditableStyle, DocEditableTable, DocEditableTextBox, DocNewParagraphOptions,
 } from './doc-edit-handles.js';
-import { insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
+import { insertEntryField, insertField, insertHyperlink, linkFormat } from './doc-edit-fields.js';
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
+import { unlistedFields } from './doc-unlisted-fields.js';
+import type { DocEntryField } from './doc-unlisted-fields.js';
 import { changeAuthor } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
 import { chain } from './doc-edit-text.js';
@@ -116,7 +118,7 @@ const DOC_CAPABILITIES = Object.freeze({
 	]),
 	limitations: Object.freeze([
 		'Edits that would remove a note or comment reference, a drawing anchor, a content control mark, half a field, or a cell, row or section mark refuse.',
-		'Fields are worked out only by updateFields. Those that need page layout or other files keep their stored result.',
+		'Fields are worked out only by updateFields. Page numbers, answers and other files come from its options; without them such fields keep their stored result.',
 		'Text changes discard deprecated layout and undo caches, and mark the edited paragraphs for a new spelling check.',
 		'A populated position table that MS-DOC reserves refuses text changes.',
 		'Drawing objects can stand in the main text, headers and footers only.',
@@ -395,7 +397,8 @@ export class DocDocument extends Ole2DocumentBase {
 
 	/**
 	 * Work out the results of REF, DATE, TIME, SEQ, IF, formula, document property and similar fields, in the
-	 * order Word does. Fields that need page layout or other files keep their result.
+	 * order Word does. Page numbers and tables of contents need `layout`, included files `include` and
+	 * questions `answer`; without them such fields keep their result.
 	 */
 	updateFields(options: DocUpdateFieldOptions = {}): readonly DocFieldUpdate[] { return docHandles.updateFields(this.#editor, options); }
 	/**
@@ -412,6 +415,10 @@ export class DocDocument extends Ole2DocumentBase {
 	addField(cp: number, instruction: string, result = '', options: DocNewFieldOptions = {}): DocEditableField {
 		return docHandles.addField(this.#editor, cp, (src) => insertField(src, cp, instruction, result, options));
 	}
+	/** Entries for indexes and tables of contents: XE, TC and RD fields, which Word stores without a result. */
+	get entryFields(): readonly DocEntryField[] { return this.#editor.read(unlistedFields); }
+	/** Add such an entry, `XE "apple:pie"` for example, at an absolute CP. `replaceRange(cpBegin, cpEnd + 1, '')` removes one. */
+	addEntryField(cp: number, instruction: string): void { this.#edit((src) => insertEntryField(src, cp, instruction)); }
 	/** Make `[cpStart, cpEnd)` of one paragraph a link; equal positions add a link with `options.text`. */
 	addHyperlink(cpStart: number, cpEnd: number, options: DocNewHyperlinkOptions): DocEditableField {
 		return docHandles.addField(this.#editor, cpStart, (src) => (cpStart === cpEnd ? insertHyperlink(src, cpStart, cpEnd, options) : chain(src, [

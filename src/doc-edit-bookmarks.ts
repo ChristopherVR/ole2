@@ -106,6 +106,21 @@ export function addBookmark(src: EditSource, name: unknown, start: number, end: 
 	return writeItems(src, [...items, { name: checkName(name, items), start, limit: end, bkc: 0 }], last);
 }
 
+/** Put several bookmarks where they belong: those of the same name move. */
+export function placeBookmarks(src: EditSource, wanted: ReadonlyArray<{ readonly name: string; readonly start: number; readonly end: number }>): EditOutcome {
+	const { items, end } = readItems(src);
+	const before = items.length;
+	for (const w of wanted) {
+		storyAt(src, w.start, w.end);
+		const at = items.findIndex((x) => x.name.toLowerCase() === w.name.toLowerCase());
+		const name = at < 0 ? checkName(w.name, items) : items[at]!.name;
+		if (at >= 0) items.splice(at, 1);
+		items.push({ name, start: w.start, limit: w.end, bkc: 0 });
+	}
+	if (items.length > 0x3ffb) refuse('resource-limit');
+	return { ...writeItems(src, items, end), items: { bookmarks: items.length - before } };
+}
+
 /** Remove a bookmark; its text stays. Fields that refer to it are not changed. */
 export function removeBookmark(src: EditSource, name: string): EditOutcome {
 	const { items, end } = readItems(src);

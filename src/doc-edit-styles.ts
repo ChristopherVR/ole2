@@ -132,6 +132,12 @@ export function addStyle(src: EditSource, options: DocNewStyleOptions): { istd: 
 	return { istd, outcome: chain(src, steps) };
 }
 
+/** Add the built-in style with a style identifier. */
+export function addBuiltInStyle(src: EditSource, sti: number): EditOutcome {
+	const own = BUILT_IN_STYLES.find((s) => s.sti === sti) ?? refuse('unknown-style');
+	return addStyle(src, { name: own.name }).outcome;
+}
+
 /** Add the built-in styles the document does not have yet. */
 export function addBuiltInStyles(src: EditSource): EditOutcome {
 	const done = chain(src, BUILT_IN_STYLES.map(({ name }) => (s: EditSource) =>
