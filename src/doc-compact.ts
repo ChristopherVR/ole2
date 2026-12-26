@@ -7,6 +7,8 @@
  *
  * @module doc-compact
  */
+import { damagedTables } from './doc-compact-damage.js';
+import type { DocCompactLoss } from './doc-compact-damage.js';
 import { unusedNames } from './doc-compact-names.js';
 import { fibSize, hasAutoText, swapDocuments } from './doc-autotext.js';
 import { assertKnownTables, isDiscardable } from './doc-edit-cp.js';
@@ -34,7 +36,10 @@ const MAX_WORD = 0x3fffff * PAGE;
 const [STYLES, SECTIONS, CHARACTER_PAGES, PARAGRAPH_PAGES, CLX, FONT_FILES, LISTS] = [1, 6, 12, 13, 33, 61, 73];
 /** The place of the original style sheet and another pair without a meaning. */
 const IGNORED = new Set([0, 95]);
-const PICTURE = 0x6a03, OLE = 0x080a, OBJECT = 0x680e, TABLE_PROPERTIES = 0x646b, STYLE = 0x4600;
+/** Pairs without a meaning in [MS-DOC], where Word keeps the theme. */
+const THEME = new Set([181, 182]);
+const COMMENTS = 4, BOOKMARKS = 22, COMMENT_STARTS = 42;
+const PICTURE = 0x6a03, FORM_DATA = 0x0806, OLE = 0x080a, OBJECT = 0x680e, TABLE_PROPERTIES = 0x646b, STYLE = 0x4600;
 
 const viewOf = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
 const u32 = (v: number) => [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, v >>> 24];
@@ -65,12 +70,16 @@ class DataRecords {
 	}
 }
 
+/** How many damaged records were left out. */
+type Lost = Record<'picture' | 'form-data', number>;
+
 /** Character formatting with its picture moved; a location that no character uses becomes 0, as Word writes it for field marks. */
-function moveCharacter(run: EditRun, text: string, records: DataRecords, storages: Set<string>): Uint8Array {
+function moveCharacter(run: EditRun, text: string, records: DataRecords, storages: Set<string>, lost?: Lost): Uint8Array {
 	const prls = splitPrls(run.grpprl);
 	if (!prls.some((p) => p.opcode === PICTURE || p.opcode === OBJECT)) return run.grpprl;
 	const ole = prls.filter((p) => p.opcode === OLE).at(-1)?.bytes[2] === 1;
 	const picture = text.includes('\u0001');
+	const form = prls.filter((p) => p.opcode === FORM_DATA).at(-1)?.bytes[2] === 1;
 	const last = prls.filter((p) => p.opcode === PICTURE).at(-1);
 	return joinPrls(prls.flatMap((p) => {
 		if (p.opcode === OBJECT) storages.add(`_${operand(p)}`);
@@ -81,6 +90,10 @@ function moveCharacter(run: EditRun, text: string, records: DataRecords, storage
 		if (ole) storages.add(`_${operand(p)}`);
 		if (!picture) return [ole ? p : none];
 		const at = records.move(operand(p), 'picture');
+		if (at === undefined && !ole && lost) {
+			lost[form ? 'form-data' : 'picture']++;
+			return [];
+		}
 		if (at === undefined) return ole ? [p] : refuse('invalid-picture');
 		return [{ opcode: PICTURE, bytes: prl(PICTURE, ...u32(at)) }];
 	}));
@@ -149,6 +162,15 @@ class Tail {
 	bytes(): Uint8Array { return concatBytes(this.#parts); }
 }
 
+const outside = ({ pair, table }: EditSource['ctx'], index: number): boolean => pair(index).fc > table.length || pair(index).lcb > table.length - pair(index).fc;
+
+/** Comments (ATRDPre10, [MS-DOC] 2.9.7) that name no range. */
+function withoutRanges(comments: Uint8Array): Uint8Array {
+	const out = comments.slice(), count = Math.floor((out.length - 4) / 34);
+	for (let i = 0; i < count; i++) out.fill(255, (count + 1) * 4 + i * 30 + 26, (count + 1) * 4 + i * 30 + 30);
+	return out;
+}
+
 function moveSections(ctx: EditSource['ctx'], tail: Tail): Uint8Array {
 	const { fc, lcb } = ctx.pair(SECTIONS);
 	const out = new Uint8Array(ctx.table.subarray(fc, fc + lcb)), count = (lcb - 4) / 16;
@@ -165,7 +187,7 @@ function moveSections(ctx: EditSource['ctx'], tail: Tail): Uint8Array {
 	return out;
 }
 
-function movePictures(src: EditSource, tail: Tail): Uint8Array {
+function movePictures(src: EditSource, tail: Tail, lost?: Lost): Uint8Array {
 	const { word } = src.ctx;
 	const drawings = new DrawingEditor(src);
 	drawings.packStore((entry: ArtNode) => {
@@ -173,7 +195,13 @@ function movePictures(src: EditSource, tail: Tail): Uint8Array {
 		const data = viewOf(entry.data), at = data.getUint32(28, true);
 		if (at === 0xffffffff || data.getUint32(20, true) === 0) return;
 		const record = readArtRecord(word, at, word.length);
-		if (!record) return refuse('invalid-picture');
+		if (!record || record.end > word.length) {
+			if (!lost) return refuse('invalid-picture');
+			lost.picture++;
+			data.setUint32(28, 0xffffffff, true);
+			data.setUint32(20, 0, true);
+			return;
+		}
 		data.setUint32(28, tail.move(at, record.end - at, 'invalid-picture'), true);
 	});
 	return drawings.bytes();
@@ -209,19 +237,28 @@ export interface DocCompactOptions {
 	 * text has yet may still be wanted.
 	 */
 	readonly dropUnused?: boolean;
+	/**
+	 * Leave out what is damaged instead of refusing, as far as the text does not depend on it: bookmarks, ranges
+	 * of comments, smart tags, pictures, spelling states, printer settings and the like. `compact()` returns the
+	 * list. Damaged text, formatting, notes, fields and lists still refuse. Default false.
+	 */
+	readonly dropDamaged?: boolean;
 }
 
 /** The document rebuilt from what it uses. */
-export function compactDocument(src: EditSource, { dropUnused = false }: DocCompactOptions = {}): EditOutcome {
+export function compactDocument(src: EditSource, { dropUnused = false, dropDamaged = false }: DocCompactOptions = {}): EditOutcome & { losses: readonly DocCompactLoss[] } {
 	const sources = [src, ...(hasAutoText(src) ? [openEditSource(swapDocuments(src.bytes))] : [])];
 	const records = new DataRecords(src.ctx.data);
 	const storages = new Set<string>();
 	const size = fibSize(viewOf(src.ctx.word), 0);
 	const page = Math.ceil(size / PAGE) * PAGE;
 	const read = sources.map((own) => {
-		assertKnownTables(own.ctx);
+		if (!dropDamaged) assertKnownTables(own.ctx);
 		return { src: own, block: readAll(own) };
 	});
+	const losses = dropDamaged ? sources.map((own) => damagedTables(own)) : [];
+	const lost = losses.map((list) => new Set(list.flatMap((x) => x.tables)));
+	const pictures = dropDamaged ? { picture: 0, 'form-data': 0 } : undefined;
 	const names = dropUnused ? unusedNames(read) : [];
 	const parts: Part[] = read.map(({ src: own, block: { text, runs, paragraphs } }, i) => {
 		let cp = 0;
@@ -229,7 +266,7 @@ export function compactDocument(src: EditSource, { dropUnused = false }: DocComp
 			src: own, fib: i * page,
 			block: {
 				text, paragraphs: paragraphs.map((p) => moveParagraph(p, records)),
-				runs: runs.map((r) => ({ length: r.length, grpprl: moveCharacter(r, text.slice(cp, (cp += r.length)), records, storages) })),
+				runs: runs.map((r) => ({ length: r.length, grpprl: moveCharacter(r, text.slice(cp, (cp += r.length)), records, storages, pictures) })),
 			},
 		};
 	});
@@ -284,17 +321,19 @@ export function compactDocument(src: EditSource, { dropUnused = false }: DocComp
 				return buildClxBytes(stored[n]!.pieces.map(({ piece, length }) => ({ ...piece, cpStart: cp, cpEnd: (cp += length) })), prcs[n]!.bytes);
 			}
 			if (index === SECTIONS) return moveSections(ctx, tail);
-			if (index === DRAWINGS) return movePictures(own, tail);
+			if (index === DRAWINGS) return movePictures(own, tail, pictures);
 			if (index === FONT_FILES) return moveFonts(ctx, tail);
 			const { fc, lcb } = ctx.pair(index);
 			if (fc > ctx.table.length || lcb > ctx.table.length - fc) return refuse(`invalid-table-${index}`);
 			const bytes = ctx.table.subarray(fc, fc + lcb);
+			// The ranges that comments name are gone.
+			if (index === COMMENTS && lost[n]?.has(COMMENT_STARTS)) return withoutRanges(bytes);
 			return index === LISTS ? concatBytes([bytes, listLevelBytes(own)]) : bytes;
 		};
 		for (let i = 0; i < ctx.fib.fibRgFcLcbCount; i++) {
 			const slot = PAIRS + i * 8;
 			const { lcb } = ctx.pair(i);
-			if (IGNORED.has(i) || isDiscardable(i)) {
+			if (IGNORED.has(i) || isDiscardable(i) || lost[n]?.has(i) || (THEME.has(i) && outside(ctx, i))) {
 				v.setUint32(slot, 0, true);
 				v.setUint32(slot + 4, 0, true);
 				continue;
@@ -333,7 +372,10 @@ export function compactDocument(src: EditSource, { dropUnused = false }: DocComp
 	const bytes = rebuildContainer(src, word, concatBytes(tables), records.store.data, storages);
 	const next = openEditSource(bytes);
 	assertSame(src, next);
-	return { bytes, base: bytes, text: next.ctx.text, moves: [] };
+	return {
+		bytes, base: bytes, text: next.ctx.text, moves: [], items: { bookmarks: next.bookmarks.length - (lost[0]?.has(BOOKMARKS) ? src.bookmarks.length : next.bookmarks.length) },
+		losses: Object.freeze([...losses.flat(), ...Object.entries(pictures ?? {}).flatMap(([what, count]) => (count ? [{ what, tables: [], count }] : []))]),
+	};
 }
 
 /** A new compound file with the new streams, without the unused table stream and the storages of deleted objects. */

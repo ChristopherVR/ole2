@@ -39,6 +39,7 @@ export type { DocTableStyleFormat, DocTableStyleOptions } from './doc-table-styl
 export { createDoc } from './doc-create.js';
 export type { DocCreateOptions } from './doc-create.js';
 export type { DocCompactOptions } from './doc-compact.js';
+export type { DocCompactLoss } from './doc-compact-damage.js';
 export type { DocNewStyleOptions } from './doc-edit-styles.js';
 export type { DocListLevelFormatChange, DocNewListOptions } from './doc-edit-lists.js';
 export type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';

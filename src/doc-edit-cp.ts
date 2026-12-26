@@ -68,7 +68,7 @@ const PARTITION_PLCS: ReadonlyMap<number, readonly [Frame, number, boolean]> = n
 ] as const);
 
 /** Bookmark pairs: start index, limit index, start data size, limit data size. */
-const BOOKMARK_PLCS: ReadonlyArray<readonly [number, number, number, number]> = [
+export const BOOKMARK_PLCS: ReadonlyArray<readonly [number, number, number, number]> = [
 	[22, 23, 4, 0], [42, 43, 4, 0], [115, 117, 6, 4], [121, 122, 6, 4], [124, 125, 4, 0], [138, 139, 10, 8], [142, 143, 6, 0],
 ];
 
@@ -76,11 +76,11 @@ const BOOKMARK_PLCS: ReadonlyArray<readonly [number, number, number, number]> = 
 const COMMENT_RANGES = 42;
 
 /** Proofing state per text range (spelling, grammar, language detection, smart tags): SPLS values. */
-const PROOFING_PLCS = [55, 90, 98, 132] as const;
+export const PROOFING_PLCS = [55, 90, 98, 132] as const;
 const SPLF_DIRTY = 3;
 
 /** Grammar cookies: positions only, duplicates allowed. */
-const COOKIE_PLCS: ReadonlyMap<number, number> = new Map([[101, 16], [116, 10]]);
+export const COOKIE_PLCS: ReadonlyMap<number, number> = new Map([[101, 16], [116, 10]]);
 
 const SUMMARY_PLC = 89;
 const SELECTION = 30;
@@ -329,15 +329,21 @@ export type TableUpdates = Map<number, Uint8Array | null>;
 
 /** Refuse when a populated table is of a kind the edit engine does not know. */
 export function assertKnownTables(ctx: StoryContext): void {
+	for (const index of unknownTables(ctx)) refuse(`unknown-table-${index}`);
+}
+
+/** Pairs of a later version than [MS-DOC] describes, and AutoText entries of a file that has none. */
+export function unknownTables(ctx: StoryContext): number[] {
+	const out: number[] = [];
 	const bookmarks = new Set(BOOKMARK_PLCS.flatMap((b) => [b[0], b[1]]));
 	for (let i = 0; i < ctx.fib.fibRgFcLcbCount; i++) {
-		if (i === AUTOTEXT && ctx.pair(i).lcb && !(ctx.fib.flags1 & 2)) refuse(`unknown-table-${i}`); // only for fGlsy
+		if (i === AUTOTEXT && ctx.pair(i).lcb && !(ctx.fib.flags1 & 2)) { out.push(i); continue; } // only for fGlsy
 		if (ctx.pair(i).lcb === 0 || INDEPENDENT.has(i) || CACHES.has(i) || CHARACTER_PLCS.has(i) || PARTITION_PLCS.has(i) ||
 			bookmarks.has(i) || COOKIE_PLCS.has(i) || (PROOFING_PLCS as readonly number[]).includes(i) ||
 			i === SUMMARY_PLC || i === SELECTION || i === TABLE_CHARACTER_CACHE || i === TEXT_SERVICES) continue;
-		// Pairs of a later version than [MS-DOC] describes.
-		refuse(`unknown-table-${i}`);
+		out.push(i);
 	}
+	return out;
 }
 
 /** Rewrite every position table for text changes that apply one after the other. */

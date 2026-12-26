@@ -3,6 +3,7 @@ import { docVba } from './vba-store-doc.js';
 import type { OleDocumentPropertyEdit } from './ole-document-properties.js';
 import type { OlePropertyEditOptions } from './ole-property-types.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
+import type { Ole2SerializeOptions } from './ole2-document-base.js';
 import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-document-doc-editor.js';
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
 import type { DocSprm } from './ole-document-doc-runs.js';
@@ -11,6 +12,7 @@ import type { DocNewFormFieldOptions } from './doc-edit-forms.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 import type { DocNewControlOptions } from './doc-edit-controls.js';
 import type { DocCompactOptions } from './doc-compact.js';
+import type { DocCompactLoss } from './doc-compact-damage.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
@@ -164,6 +166,11 @@ const unfit = (): never => { throw new Error('tracked'); };
 
 /** Processing limits must stop an edit, not send it to another writer. */
 const isLimit = (error: unknown) => error instanceof Error && /limit/iu.test(error.message);
+
+export interface DocSerializeOptions extends Ole2SerializeOptions {
+	/** Compact the document before it is saved: `true`, or the options of `compact()`. Default false. */
+	readonly compact?: boolean | DocCompactOptions;
+}
 
 /** Editable legacy Word document. Collections return live
  * handles; every edit is built on a copy, re-read, checked and then committed. */
@@ -447,9 +454,19 @@ export class DocDocument extends Ole2DocumentBase {
 	/**
 	 * Rewrite the file with only what the document still uses. This drops the text, formatting, pictures and
 	 * objects that edits, by this library or by Word's fast saves, replaced or deleted. `dropUnused` also takes
-	 * out unused styles, fonts and names of authors.
+	 * out unused styles, fonts and names of authors, and `dropDamaged` leaves out damaged tables and pictures
+	 * the text can do without; they are returned.
 	 */
-	compact(options?: DocCompactOptions): void { docHandles.compact(this.#editor, options); }
+	compact(options?: DocCompactOptions): readonly DocCompactLoss[] { return docHandles.compact(this.#editor, options); }
+	/**
+	 * The file with all edits. `compact` runs {@link compact} first, so that no text an edit replaced or deleted
+	 * is in what you save; when that is not possible it throws and nothing is returned.
+	 */
+	override serialize(options: DocSerializeOptions = {}): Uint8Array {
+		const { compact, ...rest } = options;
+		if (compact) this.compact(compact === true ? {} : compact);
+		return super.serialize(rest);
+	}
 	/** Values the document keeps for macros and DOCVARIABLE fields. */
 	get variables(): readonly DocVariable[] { return docHandles.variables(this.#editor); }
 	/** Add or change a variable; `undefined` deletes it. */

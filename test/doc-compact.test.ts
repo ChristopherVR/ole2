@@ -174,6 +174,102 @@ describe('compact', () => {
 		expect(document.serialize()).toStrictEqual(plain.serialize());
 	});
 
+	/** A document in which the table for FIB pair `pair` lies outside the stream or holds other bytes. */
+	const withDamage = (input: Uint8Array, pair: number, kind: 'outside' | 'cut' | 'filled' | 'random') => {
+		const ctx = openStoryContext(input), { fc, lcb } = ctx.pair(pair), word = ctx.word.slice(), table = ctx.table.slice();
+		const view = new DataView(word.buffer);
+		if (kind === 'outside') view.setUint32(154 + pair * 8, 0x7fffff00, true);
+		if (kind === 'cut') view.setUint32(158 + pair * 8, lcb - 1, true);
+		if (kind === 'filled') table.fill(255, fc, fc + lcb);
+		for (let i = 0, seed = pair; kind === 'random' && i < lcb; i++) table[fc + i] = (seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 16;
+		const { nodes, options } = listCompoundFile(input);
+		return buildCompoundFile(nodes.map((n) => (n.path.length > 1 ? n : n.path[0] === 'WordDocument' ? { ...n, data: word } : n.path[0] === ctx.fib.tableStreamName ? { ...n, data: table } : n)), options);
+	};
+
+	it('leaves out damaged tables on request that the text does not need', () => {
+		// Word 16 opened every such file with the same text; see docs/limitations.md.
+		const lines = (d: DocDocument) => d.stories.map((s) => s.paragraphs.map((p) => [p.text, p.format, p.runs.map((r) => [r.text, r.format])]));
+		const tagged = new DocDocument(load('structure-notes.doc'));
+		tagged.addSmartTag(0, 3, { namespace: 'urn:x', name: 'city', attributes: [{ name: 'a', value: 'b' }] });
+		tagged.addComment(0, 5, 'range');
+		tagged.setVariable('one', '1');
+		const input = tagged.serialize();
+		tagged.compact();
+		const groups: Record<string, number[]> = {
+			'comment-ranges': [37, 42, 43], 'smart-tags': [114, 115, 117, 118], commands: [24], variables: [60], 'associated-strings': [32], 'comment-dates': [112], 'revision-ids': [113],
+		};
+		const { pair } = openStoryContext(input);
+		for (const [what, tables] of Object.entries(groups)) {
+			for (const table of tables) {
+				expect(pair(table).lcb, `${table}`).toBeGreaterThan(0);
+				for (const kind of ['outside', 'cut', 'filled', 'random'] as const) {
+					// Any bytes between its first and last are a table of commands.
+					if (what === 'commands' && kind === 'random') continue;
+					const document = new DocDocument(withDamage(input, table, kind));
+					expect(document.compact({ dropDamaged: true }), `${table} ${kind}`).toEqual([{ what, tables }]);
+					expect(lines(document)).toStrictEqual(lines(tagged));
+					expect(document.comments).toHaveLength(tagged.comments.length);
+					const after = openStoryContext(document.serialize());
+					expect(tables.map((i) => after.pair(i).lcb)).toStrictEqual(tables.map(() => 0));
+					expect(new DocDocument(document.serialize()).compact({ dropDamaged: true })).toStrictEqual([]);
+				}
+				expectRefused(withDamage(input, table, 'outside'), (d) => d.compact(), `invalid-table-${table}`);
+			}
+		}
+		const marked = new DocDocument(load('field-results.doc'));
+		const one = new DocDocument(withDamage(marked.serialize(), 22, 'cut'));
+		expect([marked.bookmarks.length > 0, one.compact({ dropDamaged: true }), one.bookmarks.length]).toEqual([true, [{ what: 'bookmarks', tables: [21, 22, 23] }], 0]);
+		const checked = new DocDocument(withDamage(load('field-chapters.doc'), 55, 'random'));
+		expect(checked.compact({ dropDamaged: true })).toEqual([{ what: 'spelling', tables: [55] }]);
+		const other = new DocDocument(withTable(10, () => new Uint8Array(4)));
+		expect(other.compact({ dropDamaged: true })).toEqual([{ what: 'unknown', tables: [10] }]);
+		// Styles, fonts, notes, fields and the like still refuse.
+		for (const table of [1, 2, 3, 4, 6, 15, 31]) expectRefused(withDamage(input, table, 'outside'), (d) => d.compact({ dropDamaged: true }), `invalid-table-${table}`);
+	});
+
+	it('finds nothing damaged in the fixtures', { timeout: 30_000 }, () => {
+		for (const name of readdirSync(folder).filter((f) => /\.do[ct]$/u.test(f))) {
+			const plain = new DocDocument(load(name)), document = new DocDocument(load(name));
+			plain.compact();
+			expect(document.compact({ dropDamaged: true }), name).toStrictEqual([]);
+			expect(Buffer.compare(document.serialize(), plain.serialize()), name).toBe(0);
+		}
+	});
+
+	it('leaves out damaged pictures on request', () => {
+		const input = new DocDocument(load('objects.doc'));
+		const pictures = input.pictures.length;
+		const noData = (bytes: Uint8Array) => {
+			const { nodes, options } = listCompoundFile(bytes);
+			return buildCompoundFile(nodes.map((n) => (n.path[0] === 'Data' ? { ...n, data: n.data!.subarray(0, 100) } : n)), options);
+		};
+		const cut = noData(input.serialize());
+		const text = new DocDocument(cut).paragraphs.map((p) => p.text);
+		expectRefused(cut, (d) => d.compact(), 'invalid-picture');
+		const document = new DocDocument(cut);
+		const [loss] = document.compact({ dropDamaged: true });
+		expect([loss!.what, loss!.tables, loss!.count! > 0, pictures > 0]).toEqual(['picture', [], true, true]);
+		expect(document.paragraphs.map((p) => p.text)).toStrictEqual(text);
+		expect(document.compact()).toStrictEqual([]);
+		const form = new DocDocument(noData(load('form-fields.doc')));
+		expect(form.compact({ dropDamaged: true })).toEqual([{ what: 'form-data', tables: [], count: 3 }]);
+	});
+
+	it('compacts when it saves, on request', () => {
+		const document = createDoc();
+		document.paragraphs[0]!.text = 'SecretText';
+		const paragraph = document.paragraphs[0]!;
+		paragraph.text = 'Public';
+		expect(holds(document.serialize(), 'SecretText')).toBe(true);
+		const saved = document.serialize({ compact: true });
+		expect([holds(saved, 'SecretText'), holds(saved, 'Public')]).toEqual([false, true]);
+		paragraph.text = 'Public again';
+		expect(new DocDocument(document.serialize({ compact: { dropUnused: true } })).paragraphs[0]!.text).toBe('Public again');
+		const locked = document.serialize({ compact: true, password: 'pw' });
+		expect(parseDoc(locked, { password: 'pw' }).paragraphs[0]!.text).toBe('Public again');
+		expect(() => new DocDocument(withTable(10, () => new Uint8Array(4))).serialize({ compact: true })).toThrow('unknown-table-10');
+	});
+
 	it('drops unused styles, fonts and names on request', () => {
 		const document = createDoc({ builtInStyles: true });
 		const base = document.addStyle({ name: 'Base of used', character: { font: 'Georgia' } });
