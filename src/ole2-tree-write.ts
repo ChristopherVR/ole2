@@ -297,6 +297,11 @@ function collect(file: ParsedFile, dropUnreadable: boolean) {
 	return { nodes, options, dropped };
 }
 
+function isVersion4(input: Uint8Array | ArrayBuffer): boolean {
+	const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+	return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(0x1a, true) === 4;
+}
+
 /**
  * Every reachable storage and stream with its bytes. Edit the array (push to
  * add, filter to delete, change `path` to move or rename) and pass it with
@@ -309,8 +314,7 @@ export function listCompoundFile(input: Uint8Array | ArrayBuffer, readOptions: O
 } {
 	const file = parseOle2(input, readOptions);
 	const { nodes, options } = collect(file, false);
-	const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-	if (new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint16(0x1a, true) === 4) options.majorVersion = 4;
+	if (isVersion4(input)) options.majorVersion = 4;
 	return { nodes, options, warnings: file.warnings };
 }
 
@@ -322,15 +326,27 @@ export interface CompoundFileRepairResult {
 	dropped: string[][];
 }
 
+export interface CompoundFileRepairOptions {
+	/** Leave out streams that cannot be read, instead of throwing. */
+	dropUnreadable?: boolean;
+	/** Write a v4 file for a v4 input. Without it the result is always v3. */
+	keepVersion?: boolean;
+}
+
+/** What a repair before an edit found; see `CompoundFileRepairResult`. */
+export type CompoundFileRepairReport = Pick<CompoundFileRepairResult, 'warnings' | 'dropped'>;
+
 /**
- * Rewrite a leniently readable container as a canonical v3 file: one root,
+ * Rewrite a leniently readable container as a canonical file, v3 unless
+ * `keepVersion` is set: one root,
  * contiguous chains, balanced directory trees and exact header counts, with
  * names, CLSIDs, state bits and timestamps kept. Stale unreachable slots are
  * discarded. A stream whose bytes cannot be read throws unless
  * `dropUnreadable` is set, in which case it is omitted and listed in `dropped`.
  */
-export function repairCompoundFile(input: Uint8Array | ArrayBuffer, options: { dropUnreadable?: boolean } = {}): CompoundFileRepairResult {
+export function repairCompoundFile(input: Uint8Array | ArrayBuffer, options: CompoundFileRepairOptions = {}): CompoundFileRepairResult {
 	const file = parseOle2(input);
 	const { nodes, options: build, dropped } = collect(file, options.dropUnreadable === true);
+	if (options.keepVersion && isVersion4(input)) build.majorVersion = 4;
 	return { bytes: buildCompoundFile(nodes, build), warnings: file.warnings, dropped };
 }

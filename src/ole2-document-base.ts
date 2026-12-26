@@ -1,6 +1,8 @@
 /** Shared ownership and transactional serialization for editable legacy models. */
 import { parseOle2 as parseContainer } from './ole2-parser-read.js';
 import { editOleDocumentProperties, OleDocumentProperties, type OleDocumentPropertyEdit } from './ole-document-properties.js';
+import type { OlePropertyEditOptions } from './ole-property-types.js';
+import type { CompoundFileRepairReport } from './ole2-tree-write.js';
 import { protectOfficeDocument, type OfficeEncryption, type OfficeEncryptionScheme, type OfficeProtection } from './office-encryption.js';
 import { UnsupportedOle2EditError } from './ole2-document-error.js';
 import type { Ole2DirectoryEntry, Ole2File, Ole2ParseWarning } from './ole2-parser-types.js';
@@ -37,6 +39,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
  #revision = 0;
  #documentProperties: OleDocumentProperties | undefined;
  #protection: OfficeProtection | undefined;
+ #repaired: CompoundFileRepairReport | undefined;
  constructor(input: Uint8Array) {
   this.#bytes = new Uint8Array(input);
   this.#container = parseContainer(this.#bytes.buffer as ArrayBuffer);
@@ -61,17 +64,17 @@ export abstract class Ole2DocumentBase implements Ole2File {
  get findEntry(): Ole2File['findEntry'] { return this.#findEntry; }
  /** Built-in and custom document properties ([MS-OLEPS]), shared by every format. */
  get documentProperties(): OleDocumentProperties {
-  return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, edits => {
-   const result = editOleDocumentProperties(this.#bytes, edits);
+  return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, (edits, options) => {
+   const result = editOleDocumentProperties(this.#bytes, edits, options);
    if(!result.ok) throw new UnsupportedOle2EditError(result.reason);
    if(result.bytes === this.#bytes) return;
    this.commitBytes(result.bytes);
-   this.propertiesCommitted(edits);
+   this.propertiesCommitted(edits, options);
   });
  }
  /** Called after a property edit is committed. A model that builds later edits from
   * an earlier copy of the file must carry the change over to that copy. */
- protected propertiesCommitted(_edits: readonly OleDocumentPropertyEdit[]): void {}
+ protected propertiesCommitted(_edits: readonly OleDocumentPropertyEdit[], _options?: OlePropertyEditOptions): void {}
  /** Isolated working input: codecs cannot accidentally mutate current state. */
  protected getBytes(): Uint8Array { return new Uint8Array(this.#bytes); }
  /** Validate a candidate before changing any owned state. No-op stays clean. */
@@ -86,6 +89,11 @@ export abstract class Ole2DocumentBase implements Ole2File {
  get encryption(): OfficeEncryption | undefined { return this.#protection?.encryption; }
  /** @internal Set once by the parser, so that saving protects the document again. */
  keepProtection(protection: OfficeProtection): void { this.#protection ??= protection; }
+ /** Set when the `repair` option rebuilt the container on opening: its irregularities and the
+  * streams that were left out. `serialize()` then returns the rebuilt file even without an edit. */
+ get repaired(): CompoundFileRepairReport | undefined { return this.#repaired; }
+ /** @internal Set once by the parser. */
+ keepRepairReport(report: CompoundFileRepairReport): void { this.#repaired ??= Object.freeze(report); }
  /** Serialization retains opaque bytes and returns an independent copy. It
  * does not reset dirty state or imply unsupported content can be reconstructed.
  * A document opened with a password is protected again with the same password and

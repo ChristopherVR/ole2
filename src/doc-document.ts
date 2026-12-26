@@ -1,4 +1,5 @@
 import type { OleDocumentPropertyEdit } from './ole-document-properties.js';
+import type { OlePropertyEditOptions } from './ole-property-types.js';
 import { Ole2DocumentBase, Ole2DocumentError, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { readOleDocParagraphs, tryWriteOleDocParagraphEdit } from './ole-document-doc-editor.js';
 import { readDocCharacterRuns, readDocParagraphStyleIndices, writeDocCharacterRunFlag, writeDocCharacterRunFontSize, writeDocCharacterRunUnderline } from './ole-document-doc-runs.js';
@@ -173,8 +174,8 @@ export class DocDocument extends Ole2DocumentBase {
 		this.#index(text, () => undefined);
 	}
 
-	protected override propertiesCommitted(edits: readonly OleDocumentPropertyEdit[]): void {
-		this.#editor.propertiesCommitted(edits);
+	protected override propertiesCommitted(edits: readonly OleDocumentPropertyEdit[], options?: OlePropertyEditOptions): void {
+		this.#editor.propertiesCommitted(edits, options);
 	}
 
 	/** Commit engine output. The handles are matched afterwards, once the editor knows how text moved. */

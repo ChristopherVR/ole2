@@ -93,7 +93,7 @@ export {
 	FMTID_DOCUMENT_SUMMARY_INFORMATION, FMTID_SUMMARY_INFORMATION, FMTID_USER_DEFINED_PROPERTIES, OLE_PROPERTY_TYPES,
 } from './ole-property-types.js';
 export type {
-	OleProperty, OlePropertyEdit, OlePropertyEditFailure, OlePropertyEditResult, OlePropertyScalar, OlePropertySet,
+	OleArrayDimension, OleProperty, OlePropertyDamage, OlePropertyEdit, OlePropertyEditFailure, OlePropertyEditOptions, OlePropertyEditResult, OlePropertyScalar, OlePropertySet,
 	OlePropertySetStream, OlePropertyTypeName, OlePropertyValue,
 } from './ole-property-types.js';
 export { createOlePropertySetStream, editOlePropertySets, readOlePropertySets } from './ole-property-sets.js';
@@ -101,8 +101,10 @@ export * from './ole-document-properties.js';
 export * from './legacy-office-metadata.js';
 export * from './legacy-visio-inspect.js';
 export * from './legacy-publisher-inspect.js';
-export * from './ole2-stream-edit.js';
-export * from './ole2-stream-resize.js';
+export { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
+export {
+	resizeCompoundFileStream, type CompoundFileStreamResizeFailure, type CompoundFileStreamResizeOptions, type CompoundFileStreamResizeResult,
+} from './ole2-stream-resize.js';
 export * from './legacy-ppt-writer.js';
 export * from './legacy-excel-workbook.js';
 export * from './legacy-ppt-text.js';

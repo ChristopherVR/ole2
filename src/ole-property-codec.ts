@@ -5,16 +5,22 @@ import {
 	OLE_PROPERTY_TYPES,
 	OlePropertyError,
 	parseGuid,
+	type OleArrayDimension,
 	type OlePropertyScalar,
 	type OlePropertyTypeName,
 	type OlePropertyValue,
 } from './ole-property-types.js';
 
-const VECTOR = 0x1000, VARIANT = 0x0c, UTF16 = 1200;
+const VECTOR = 0x1000, ARRAY = 0x2000, VARIANT = 0x0c, UTF16 = 1200;
 const NAMES = new Map<number, OlePropertyTypeName>(
 	Object.entries(OLE_PROPERTY_TYPES).map(([name, code]) => [code, name as OlePropertyTypeName]),
 );
-/** Decoded vector elements allowed in one stream; larger vectors stay raw. */
+/** Types whose value is the name of another element of the storage ([MS-OLEPS] 2.10). */
+const REFERENCES: ReadonlySet<string> = new Set<OlePropertyTypeName>(['stream', 'storage', 'streamed-object', 'stored-object', 'versioned-stream']);
+/** Element types of arrays ([MS-OLEPS] 2.2), and of the elements of a variant array (2.14.1). */
+const ARRAY_TYPES: ReadonlySet<string> = new Set<OlePropertyTypeName>(['i2', 'i4', 'r4', 'r8', 'currency', 'date', 'bstr', 'error', 'bool', 'decimal', 'i1', 'ui1', 'ui2', 'ui4', 'int', 'uint']);
+const MAX_DIMENSIONS = 31;
+/** Decoded vector and array elements allowed in one stream; larger ones stay raw. */
 export const MAX_VECTOR_ELEMENTS = 65_536;
 export interface VectorBudget { remaining: number }
 
@@ -91,8 +97,19 @@ function readScalar(reader: Reader, type: OlePropertyTypeName, codePage: number 
 		case 'r8': case 'date': return { type, value: view.getFloat64(reader.at(8), true) };
 		case 'i8': case 'currency': return { type, value: view.getBigInt64(reader.at(8), true) };
 		case 'ui8': case 'filetime': return { type, value: view.getBigUint64(reader.at(8), true) };
+		case 'decimal': {
+			// [MS-OAUT] 2.2.26: reserved word, scale, sign, high 32 bits, low 64 bits.
+			const at = reader.at(16), scale = view.getUint8(at + 2), sign = view.getUint8(at + 3);
+			if (scale > 28 || (sign & 0x7f)) throw new Malformed();
+			const digits = (BigInt(view.getUint32(at + 4, true)) << 64n) | view.getBigUint64(at + 8, true);
+			return { type, value: sign ? -digits : digits, scale };
+		}
 		case 'clsid': return { type, value: formatGuid(reader.take(16)) };
-		case 'lpstr': case 'bstr': {
+		case 'versioned-stream': {
+			const version = formatGuid(reader.take(16)), name = readScalar(reader, 'stream', codePage, padded, false);
+			return { type, version, value: (name as { value: string }).value };
+		}
+		case 'lpstr': case 'bstr': case 'stream': case 'storage': case 'streamed-object': case 'stored-object': {
 			const size = reader.u32(), text = terminated(decodeCodePageText(reader.take(size), codePage), size);
 			if (!packedStrings) reader.pad(size);
 			return { type, value: text };
@@ -117,17 +134,42 @@ function readScalar(reader: Reader, type: OlePropertyTypeName, codePage: number 
 	}
 }
 
+function readElements(reader: Reader, elementType: OlePropertyTypeName | 'variant', count: number, codePage: number | undefined, packed: boolean): OlePropertyScalar[] {
+	const value: OlePropertyScalar[] = [], variant = elementType === 'variant';
+	for (let i = 0; i < count; i++) {
+		const type = variant ? NAMES.get(reader.u32()) : elementType;
+		if (!type || REFERENCES.has(type)) throw new Malformed();
+		value.push(readScalar(reader, type, codePage, variant, packed));
+	}
+	return value;
+}
+
+function readArray(raw: Uint8Array, elementCode: number, codePage: number | undefined, budget: VectorBudget): OlePropertyValue {
+	const reader = new Reader(raw);
+	reader.pos = 4;
+	const elementType = elementCode === VARIANT ? 'variant' : NAMES.get(elementCode);
+	if (!elementType || (elementType !== 'variant' && !ARRAY_TYPES.has(elementType)) || reader.u32() !== elementCode) throw new Malformed();
+	const rank = reader.u32(), dimensions: OleArrayDimension[] = [];
+	if (rank < 1 || rank > MAX_DIMENSIONS) throw new Malformed();
+	let count = 1;
+	for (let i = 0; i < rank; i++) {
+		const size = reader.u32();
+		dimensions.push({ size, lowerBound: reader.u32() | 0 });
+		count *= size;
+	}
+	// Sizes such as 0 and 2^32 - 1 together would otherwise give a harmless count.
+	if (dimensions.some(({ size }) => size > raw.length) || count > raw.length - reader.pos || count > budget.remaining) throw new Malformed();
+	const value = readElements(reader, elementType, count, codePage, false);
+	budget.remaining -= count;
+	return { type: 'array', elementType, dimensions, value };
+}
+
 function readVector(raw: Uint8Array, elementCode: number, codePage: number | undefined, packed: boolean, budget: VectorBudget): OlePropertyValue {
 	const reader = new Reader(raw);
 	reader.pos = 4;
 	const count = reader.u32(), elementType = elementCode === VARIANT ? 'variant' : NAMES.get(elementCode);
-	if (!elementType || elementType === 'empty' || elementType === 'null' || count > raw.length - reader.pos || count > budget.remaining) throw new Malformed();
-	const value: OlePropertyScalar[] = [];
-	for (let i = 0; i < count; i++) {
-		const type = elementType === 'variant' ? NAMES.get(reader.u32()) : elementType;
-		if (!type) throw new Malformed();
-		value.push(readScalar(reader, type, codePage, elementType === 'variant', packed));
-	}
+	if (!elementType || elementType === 'empty' || elementType === 'null' || REFERENCES.has(elementType) || count > raw.length - reader.pos || count > budget.remaining) throw new Malformed();
+	const value = readElements(reader, elementType, count, codePage, packed);
 	// Reading aligned strings as packed ones (or the reverse) leaves stray bytes.
 	const rest = raw.subarray(reader.pos);
 	if (packed && rest.length > 3 && rest.some((byte) => byte !== 0)) throw new Malformed();
@@ -158,6 +200,7 @@ export function decodePropertySlot(raw: Uint8Array, codePage: number | undefined
 		for (const packed of [true, false])
 			decoded ??= attempt(() => ({ value: readVector(raw, typeCode - VECTOR, codePage, packed, budget), packed }));
 	}
+	else if (typeCode > ARRAY && typeCode < ARRAY + VECTOR) decoded = attempt(() => ({ value: readArray(raw, typeCode - ARRAY, codePage, budget) }));
 	return decoded ?? { value: { type: 'unknown', typeCode, data: new Uint8Array(raw.subarray(4)) } };
 }
 
@@ -210,8 +253,22 @@ function writeScalar(value: OlePropertyScalar, codePage: number | undefined, pad
 		case 'ui8': case 'filetime':
 			if (typeof value.value !== 'bigint' || BigInt.asUintN(64, value.value) !== value.value) invalid();
 			return fixed(8, (view) => view.setBigUint64(0, value.value, true));
+		case 'decimal': {
+			const { scale } = value;
+			if (typeof value.value !== 'bigint' || !Number.isInteger(scale) || scale < 0 || scale > 28) invalid();
+			const digits = value.value < 0n ? -value.value : value.value;
+			if (digits >> 96n) invalid();
+			return fixed(16, (view) => {
+				view.setUint8(2, scale);
+				view.setUint8(3, value.value < 0n ? 0x80 : 0);
+				view.setUint32(4, Number(digits >> 64n), true);
+				view.setBigUint64(8, digits & 0xffffffffffffffffn, true);
+			});
+		}
 		case 'clsid': return parseGuid(String(value.value)) ?? invalid();
-		case 'lpstr': case 'bstr': {
+		case 'versioned-stream':
+			return concat([parseGuid(String(value.version)) ?? invalid(), writeScalar({ type: 'stream', value: value.value }, codePage, padded, false)]);
+		case 'lpstr': case 'bstr': case 'stream': case 'storage': case 'streamed-object': case 'stored-object': {
 			const content = text(value.value) + '\0';
 			if (codePage === undefined) throw new OlePropertyError('missing-code-page');
 			const bytes = encodeCodePageText(content, codePage);
@@ -231,6 +288,20 @@ function writeScalar(value: OlePropertyScalar, codePage: number | undefined, pad
 	}
 }
 
+function writeElements(elements: readonly OlePropertyScalar[], elementType: OlePropertyTypeName | 'variant', codePage: number | undefined, packed: boolean): Uint8Array[] {
+	const variant = elementType === 'variant';
+	return elements.flatMap((element) => {
+		if (variant ? REFERENCES.has(element?.type) : element?.type !== elementType) invalid();
+		const bytes = writeScalar(element, codePage, variant, packed);
+		return variant ? [u32(OLE_PROPERTY_TYPES[element.type]), bytes] : [bytes];
+	});
+}
+
+/** The element of the storage a value refers to; undefined for a value that is stored in the stream. */
+export function referencedElement(value: OlePropertyValue): string | undefined {
+	return REFERENCES.has(value?.type) ? String((value as { value: unknown }).value) : undefined;
+}
+
 /** Encode a type field and value, padded to four bytes. Throws `OlePropertyError`. */
 export function encodePropertySlot(value: OlePropertyValue, codePage: number | undefined, packed: boolean): Uint8Array {
 	let body: Uint8Array, typeCode: number;
@@ -241,14 +312,24 @@ export function encodePropertySlot(value: OlePropertyValue, codePage: number | u
 	} else if (value?.type === 'vector') {
 		const { elementType } = value;
 		const variant = elementType === 'variant';
-		if (!Array.isArray(value.value) || value.value.length > MAX_VECTOR_ELEMENTS || elementType === 'empty' || elementType === 'null' ||
-			(!variant && !(elementType in OLE_PROPERTY_TYPES))) invalid();
+		if (!Array.isArray(value.value) || value.value.length > MAX_VECTOR_ELEMENTS || elementType === 'empty' || elementType === 'null' || elementType === 'decimal' ||
+			(!variant && (!Object.hasOwn(OLE_PROPERTY_TYPES, elementType) || REFERENCES.has(elementType)))) invalid();
 		typeCode = VECTOR + (variant ? VARIANT : OLE_PROPERTY_TYPES[elementType as OlePropertyTypeName]);
-		body = concat([u32(value.value.length), ...value.value.flatMap((element) => {
-			if (!variant && element?.type !== elementType) invalid();
-			const bytes = writeScalar(element, codePage, variant, packed);
-			return variant ? [u32(OLE_PROPERTY_TYPES[element.type]), bytes] : [bytes];
-		})]);
+		if (value.value.some((element) => element?.type === 'decimal')) invalid();
+		body = concat([u32(value.value.length), ...writeElements(value.value, elementType, codePage, packed)]);
+	} else if (value?.type === 'array') {
+		const { elementType, dimensions } = value;
+		if (!Array.isArray(value.value) || !Array.isArray(dimensions) || dimensions.length < 1 || dimensions.length > MAX_DIMENSIONS || value.value.length > MAX_VECTOR_ELEMENTS ||
+			(elementType !== 'variant' && !ARRAY_TYPES.has(elementType))) invalid();
+		let count = 1;
+		for (const { size, lowerBound } of dimensions) {
+			if (!Number.isInteger(size) || size < 0 || size > MAX_VECTOR_ELEMENTS || !Number.isInteger(lowerBound) || lowerBound !== (lowerBound | 0)) invalid();
+			count *= size;
+		}
+		if (count !== value.value.length || value.value.some((element) => !ARRAY_TYPES.has(element?.type))) invalid();
+		const code = elementType === 'variant' ? VARIANT : OLE_PROPERTY_TYPES[elementType];
+		typeCode = ARRAY + code;
+		body = concat([u32(code, dimensions.length), ...dimensions.map(({ size, lowerBound }) => u32(size, lowerBound)), ...writeElements(value.value, elementType, codePage, false)]);
 	} else {
 		body = writeScalar(value, codePage, true, false);
 		typeCode = OLE_PROPERTY_TYPES[value.type];
@@ -258,18 +339,19 @@ export function encodePropertySlot(value: OlePropertyValue, codePage: number | u
 
 /** Whether changing the code page changes this value's bytes. Undefined: cannot tell. */
 export function usesCodePage(value: OlePropertyValue): boolean | undefined {
-	if (value.type === 'lpstr' || value.type === 'bstr') return true;
-	if (value.type === 'vector') return value.value.some((element) => element.type === 'lpstr' || element.type === 'bstr');
+	if (value.type === 'lpstr' || value.type === 'bstr' || REFERENCES.has(value.type)) return true;
+	if (value.type === 'vector' || value.type === 'array') return value.value.some((element) => element.type === 'lpstr' || element.type === 'bstr');
 	if (value.type !== 'unknown') return false;
 	const base = value.typeCode & 0x0fff;
-	// DECIMAL plus every decoded type without code page text; anything else may hold some.
+	// Any decoded type without code page text; anything else may hold some.
 	const name = NAMES.get(base);
-	return base === 0x0e || (name !== undefined && name !== 'lpstr' && name !== 'bstr') ? false : undefined;
+	return name !== undefined && name !== 'lpstr' && name !== 'bstr' && !REFERENCES.has(name) ? false : undefined;
 }
 
 /** Types [MS-OLEPS] 2.2 allows only in version 1 property sets. */
 export function needsVersion1(value: OlePropertyValue): boolean {
 	const newer = (type: string) => type === 'i1' || type === 'int' || type === 'uint';
+	if (value.type === 'array') return true;
 	if (value.type === 'vector') return newer(value.elementType) || value.value.some((element) => newer(element.type));
 	return value.type === 'unknown' ? (value.typeCode & 0x2000) !== 0 : newer(value.type);
 }
