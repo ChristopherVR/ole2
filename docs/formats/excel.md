@@ -114,8 +114,28 @@ Options, all optional:
 - `now`: the time that `NOW` and `TODAY` return.
 - `random`: the source of `RAND` and `RANDBETWEEN`.
 - `dateOrder`: `'mdy'`, `'dmy'` or `'ymd'`, for dates written as text, such as `"1/2/2020"`. Excel takes the order from the system's regional settings. Without the option, formulas that need it are not calculated.
-- `currency`: the currency symbol in text and `DOLLAR` (default `$`).
-- `resolver`: returns results of functions that need something outside the workbook: VBA and add-in functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `FORECAST.ETS`, `INFO` and `CELL("filename")`. It gets `{ name, args, sheet, row, col }` and returns a value, rows of values, or `undefined` to leave the stored result. The calculation never loads anything itself, so get the data first.
+- `currency`: the currency symbol in text and `DOLLAR` (default `$`, or that of `locale`).
+- `locale`: the regional settings to calculate with, as a region such as `'de-DE'` or as an object with the settings that differ from English (United States). It decides the separators, month and day names, date order, currency, code page and the letters of formats in `TEXT`. `XLS_LOCALES` lists the regions, and `xlsLocale(region)` returns the settings of one.
+- `externalWorkbook`: a function that gets the path of a link and returns that workbook, such as `parseXls(bytes).workbook`, or `undefined`. The values the file keeps of it are updated first, as by "Update Values" in Excel.
+- `resolver`: returns results of functions that need something outside the workbook: VBA and add-in functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `STOCKHISTORY`, `INFO` and `CELL("filename")`. It gets `{ name, args, sheet, row, col }` and returns a value, rows of values, or `undefined` to leave the stored result. The calculation never loads anything itself, so get the data first. It is also asked for `FORECAST.ETS` where Excel's choice of parameters is not known.
+
+```ts
+const prices = parseXls(await load('Prices.xls')).workbook;
+document.recalculate({
+	locale: 'de-DE', // TEXT(1234.5,"#.##0,00") gives 1.234,50
+	externalWorkbook: (path) => (path.endsWith('Prices.xls') ? prices : undefined),
+});
+```
+
+`calculateAutomatically(options)` calculates at once and then after every edit that can change a result, always with the same options. `lastCalculation` holds the latest result, and `calculateAutomatically(false)` turns it off. When a calculation throws, for example in the `resolver`, its edit is undone too. Every edit takes the time of a whole calculation, so write many cells with one `setCells`. Values stored in charts still need `refreshCharts()`.
+
+```ts
+document.calculateAutomatically();
+sheet.setCell(0, 0, 1500);
+sheet.cell(0, 1).value; // 1815
+```
+
+Formula text names another workbook without its folder: `[Prices.xls]List!A1`. `parseXls(bytes, { externalPaths: true })` shows the folder as Excel does while that workbook is closed, `'C:\data\[Prices.xls]List'!A1`; a string instead of `true` is the folder of this workbook, for links that are stored relative to it.
 
 Circular references are errors until the workbook allows them, as in Excel. `setIteration` changes that, and `workbook.calculation` shows the settings:
 
@@ -620,7 +640,9 @@ report.removePivotTable('Units');
 | `grandTotals` | `rows` for the last column, `columns` for the last row. |
 | `fields` | Per field: `caption`, `sort`, `order`, `hidden`, `collapsed`, `top`, `subtotals`, `showAll`, `group`, `layout` (`tabular` or `outline`), `subtotalsAtTop`, `blankLines` and `calculatedItems`. |
 | `calculatedFields` | Formulas over the sums of other fields, by the name of the new field. |
-| `classic` | `true` rebuilds a table of Excel 2007 or later without its style, compact layout and newer filters. |
+| `classic` | `true` turns a table of Excel 2007 or later into one of Excel 97-2003, without its style, compact layout and newer filters. Without it they are kept. |
+| `locale` | Region for the captions of date groups, such as `'pl-PL'`. |
+| `data`, `externalWorkbook` | Rows, or the other workbook, for a table whose data is outside this one; see below. |
 
 `group` puts the values of a source field together:
 
@@ -678,6 +700,21 @@ report.addPivotTable({
 ```
 
 A range can be a defined name instead (`{ name: 'Sales' }`). Without `items`, `Page1` numbers the ranges as `Item1`, `Item2` and so on. An `updatePivotTable` with other `ranges` rebuilds the table at once.
+
+The data of a table can also be in another workbook or come from a query. This package opens no files and makes no connections, so supply the data:
+
+```ts
+const database = { query: 'SELECT Item, Units FROM Sales', connection: 'ODBC;DSN=Shop;' };
+const data = [['Item', 'Units'], ['Tea', 4], ['Milk', 9]]; // the first row has the names
+report.addPivotTable({ name: 'Shop', row: 3, col: 0, source: database, data, rows: ['Item'], values: [{ field: 'Units' }] });
+report.refreshPivotTable('Shop', { data: [['Item', 'Units'], ['Tea', 5]] });
+
+const range = { firstRow: 0, lastRow: 9, firstCol: 0, lastCol: 2 };
+const source = { workbook: 'C:\\data\\Prices.xls', sheet: 'List', range }; // or `name` for a defined name
+report.addPivotTable({ name: 'Prices', row: 20, col: 0, source, externalWorkbook: () => prices, rows: ['Item'], values: [{ field: 'Price' }] });
+```
+
+The file keeps the query or the path, and Excel uses it for its own refresh.
 
 A refresh reads calculated cells as they are, so call `recalculate()` first when the source has formulas. It rebuilds every pivot table that shares the data. The cells the tables need must be free, otherwise the edit throws `pivot-overlaps-cells`, `pivot-table-overlap` or `merged-cell`. Formatting that was applied by hand to cells of the table is replaced.
 
@@ -745,7 +782,7 @@ Without a compound file there are no document properties, and no new password ca
 - Password-protected workbooks need their password: see [Password-protected files](../password-protection.md).
 - Sheet protection is not enforced unless `enforceProtection` is set. It guards against mistakes, not against readers of the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records when such a record could hold a stream position.
-- Pivot tables on external queries or other workbooks can change their layout from the stored data but cannot be refreshed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which drops those settings.
+- Pivot tables on external queries or other workbooks are refreshed with data that the caller supplies.
 
 ## Compatibility APIs
 
