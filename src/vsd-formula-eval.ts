@@ -200,34 +200,36 @@ const plain = (value: number): VsdNumberValue => vsdNumber(value);
 const fail = (code: number): never => {
 	throw new VsdFormulaFailure(code);
 };
-/** Visio rounds acres and hectares by the side of a square of that size, which gives no useful area. */
-function refuseArea(value: VsdNumberValue): void {
-	if (VSD_AREA_UNITS.has(value.unit)) unsupported('unsupported-formula-unit');
-}
-/** For `-(1 p 6.5)` Visio's `INT` gives `-0 p 6`: it drops the whole picas. */
-function refuseNegativePair(value: VsdNumberValue): void {
-	if (value.value < 0 && VSD_UNIT_PAIRS.has(value.unit)) unsupported('unsupported-formula-unit');
+/** Round a number as it is shown, the way Visio does. It rounds acres and hectares right, and then
+ * multiplies by the side of a square of that size, which gives a value thousands of times too small.
+ * Of a pair of units it rounds only the smaller one, and adds that to the larger one even below zero:
+ * for `-(1 p 6.5)` `INT` gives `-0 p 6`. */
+function roundShown(value: VsdNumberValue, round: (shown: number) => number): VsdNumberValue {
+	const pair = VSD_UNIT_PAIRS.get(value.unit);
+	const amount = value.value;
+	if (pair) {
+		const [whole, part] = [VSD_UNITS.get(pair.whole)!.size, VSD_UNITS.get(pair.part)!.size];
+		const ratio = Math.abs(amount) / whole;
+		const count = Math.trunc(ratio);
+		// Every pair has twelve of the smaller unit.
+		return kept(value, Math.sign(amount) * count * whole + round((ratio - count) * 12) * part);
+	}
+	const area = VSD_AREA_UNITS.get(value.unit);
+	if (area) return kept(value, round(amount / area) * Math.sqrt(area));
+	const size = shownSize(value);
+	return kept(value, round(amount / size) * size);
 }
 /** Numbers without a unit keep none; true, false, colours and money become numbers. */
 const kept = (from: VsdNumberValue, value: number): VsdNumberValue => vsdNumber(value, from.unit, from.power);
 
 function rounded(value: VsdNumberValue, digits: VsdNumberValue, round: (value: number) => number): VsdNumberValue {
-	refuseArea(value);
-	refuseNegativePair(value);
-	const size = shownSize(value);
 	const scale = 10 ** Math.trunc(digits.value);
-	const shown = value.value / size;
-	// How Visio rounds a half depends on the last bits of its own conversion to the smaller unit.
-	if (value.unit !== UNIT_FEET_INCHES && VSD_UNIT_PAIRS.has(value.unit)) {
-		const rest = (Math.abs(shown) * scale) % 1;
-		if (Math.abs(rest - 0.5) < 1e-9) return unsupported('unsupported-formula-unit');
-	}
-	return kept(value, (Math.sign(shown) * round(Math.abs(shown) * scale) * size) / scale);
+	return roundShown(value, (shown) => (Math.sign(shown) * round(Math.abs(shown) * scale)) / scale);
 }
 
 function multiple(value: VsdNumberValue, step: VsdNumberValue | undefined, up: boolean): VsdNumberValue {
-	refuseArea(value);
-	const size = VSD_UNIT_PAIRS.has(value.unit) ? VSD_UNITS.get(value.unit)!.size : shownSize(value);
+	const area = VSD_AREA_UNITS.get(value.unit);
+	const size = area ?? (VSD_UNIT_PAIRS.has(value.unit) ? VSD_UNITS.get(value.unit)!.size : shownSize(value));
 	const shown = value.value / size;
 	const by = step?.value ?? (Math.sign(shown) || 1);
 	if (by === 0 || shown === 0) return kept(value, 0);
@@ -324,14 +326,11 @@ function choose(evaluator: Evaluator, items: readonly VsdFormulaNode[], most: bo
 
 const lengthOf = ({ x, y }: Extract<VsdFormulaValue, { kind: 'point' }>): VsdNumberValue =>
 	vsdNumber(Math.sqrt(x.value ** 2 + y.value ** 2), UNIT_DRAWING);
-const whole = (value: VsdNumberValue, round: (value: number) => number): VsdNumberValue => {
-	refuseArea(value);
-	refuseNegativePair(value);
-	const size = shownSize(value);
-	const shown = value.value / size;
-	const near = Math.round(shown);
-	return kept(value, (Math.abs(shown - near) < TOLERANCE ? near : round(shown)) * size);
-};
+const whole = (value: VsdNumberValue, round: (value: number) => number): VsdNumberValue =>
+	roundShown(value, (shown) => {
+		const near = Math.round(shown);
+		return Math.abs(shown - near) < TOLERANCE ? near : round(shown);
+	});
 
 function find(text: string, inside: string, from: number, ignoreCase: boolean): number {
 	return ignoreCase
@@ -704,7 +703,6 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		return vsdText(evaluator.context.facts?.(node.sheet).text ?? unsupported());
 	},
 	SIGN: numeric((a, tolerance) => {
-		refuseArea(a!);
 		const near = tolerance?.value ?? TOLERANCE;
 		const value = Math.abs(a!.value) <= near ? 0 : Math.sign(a!.value);
 		return vsdNumber(value, tolerance ? mainUnit(a!, tolerance) : a!.unit);

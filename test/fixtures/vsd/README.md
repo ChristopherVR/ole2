@@ -83,3 +83,6 @@ comments, and a drawn rectangle that Visio treats as a container of two others.
 `system-formulas.json` lists results of Visio 16 that follow the settings of the system (US English
 with `yyyy-MM-dd` as the short date), and what `EVALTEXT(TheText)` made of the text of a 3 inch wide
 shape.
+
+`rounded-units.json` lists what Visio 16 made of acres, hectares and pairs of units when it rounded
+them.
