@@ -68,6 +68,26 @@ describe('upgrading Excel 5.0/95 workbooks', () => {
 		expect(parseXls(document.serialize()).sheets[0]!.cell(0, 0).value).toBe('edited');
 	});
 
+	it('leaves out fonts that start after the text of a cell', () => {
+		// As in two public workbooks, whose last font starts where the text ends.
+		let texts = 0;
+		const document = patched((op, data) => {
+			if (op !== 0x00d6) return;
+			const length = data[6]!;
+			const runs = 8 + length;
+			data[runs + 1 + (data[runs]! - 1) * 2] = length;
+			texts++;
+		});
+		expect(texts).toBeGreaterThan(0);
+		const before = document.workbook.sheets.flatMap(({ cells }) => cells).filter(({ richText }) => richText);
+		expect(document.upgradeToBiff8()).toEqual([]);
+		const after = parseXls(document.serialize()).workbook.sheets.flatMap(({ cells }) => cells);
+		for (const { row, col, value, richText } of before) {
+			const cell = after.find((item) => item.row === row && item.col === col && item.value === value)!;
+			expect(cell.richText ?? []).toEqual(richText!.filter(({ start }) => start < String(value).length));
+		}
+	});
+
 	it('allows every edit afterwards', () => {
 		const document = parseXls(fixture());
 		document.upgradeToBiff8();

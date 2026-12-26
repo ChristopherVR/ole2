@@ -37,7 +37,7 @@ import {
 	type XlsSubstream,
 } from './legacy-excel-stream-model.js';
 import { readXlsRecords, type XlsRecord } from './legacy-excel-workbook-records.js';
-import type { XlsCellValue, XlsReadOptions, XlsWorkbook } from './legacy-excel-workbook-types.js';
+import type { XlsCell, XlsCellValue, XlsReadOptions, XlsWorkbook } from './legacy-excel-workbook-types.js';
 import { DEFAULT_XLS_PALETTE, parsePalette } from './legacy-excel-workbook-styles.js';
 import { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { readXlsWorkbook } from './legacy-excel-workbook.js';
@@ -335,7 +335,7 @@ class Conversion {
 			else own.push(record);
 		}
 		if (own.some((record) => this.#broken.has(record.offset))) return undefined;
-		const converted = own.map(({ opcode, data }) => rec(opcode, HEADERS.has(opcode) ? convertSettings(opcode, data, this.#decoder)! : data));
+		const converted = own.map(({ opcode, data }) => rec(opcode, HEADERS.has(opcode) ? (convertSettings(opcode, data, this.#decoder) ?? data) : data));
 		return { records: converted, objects: this.#objectsOf(objects) };
 	}
 
@@ -611,6 +611,15 @@ function addFilterArrows(editor: XlsWorkbookEditor, model: XlsWorkbook, tab: num
 		addDropDown(editor, tab, range.first.row, range.first.col + i, { kind: 3, filtered: active.has(i) });
 }
 
+/** Fonts that start at or after the end of the text show nowhere, and the new file has none. */
+function withoutLateRuns(cell: XlsCell): XlsCell {
+	if (!cell.richText || typeof cell.value !== 'string') return cell;
+	const { length } = cell.value;
+	const { richText, ...rest } = cell;
+	const runs = richText.filter(({ start }) => start < length);
+	return runs.length ? { ...rest, richText: runs } : rest;
+}
+
 /** The parts of a workbook that a conversion must keep. Other tab kinds are taken from `next`. */
 function comparable(
 	workbook: XlsWorkbook,
@@ -624,6 +633,7 @@ function comparable(
 			const sheet = own.kind === 'worksheet' ? own : next.sheets[tab]!;
 			return {
 				...sheet,
+				cells: sheet.cells.map(withoutLateRuns),
 				comments: sheet.comments.map(({ row, col, text, visible }) => ({ row, col, author: '', text, visible })),
 				// The reader of the old format does not know these.
 				pictures: [],
