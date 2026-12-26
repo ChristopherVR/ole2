@@ -117,7 +117,8 @@ Options, all optional:
 - `currency`: the currency symbol in text and `DOLLAR` (default `$`, or that of `locale`).
 - `locale`: the regional settings to calculate with, as a region such as `'de-DE'` or as an object with the settings that differ from English (United States). It decides the separators, month and day names, date order, currency, code page and the letters of formats in `TEXT`. `XLS_LOCALES` lists the regions, and `xlsLocale(region)` returns the settings of one.
 - `externalWorkbook`: a function that gets the path of a link and returns that workbook, such as `parseXls(bytes).workbook`, or `undefined`. The values the file keeps of it are updated first, as by "Update Values" in Excel.
-- `resolver`: returns results of functions that need something outside the workbook: VBA and add-in functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `STOCKHISTORY`, `INFO` and `CELL("filename")`. It gets `{ name, args, sheet, row, col }` and returns a value, rows of values, or `undefined` to leave the stored result. The calculation never loads anything itself, so get the data first. It is also asked for `FORECAST.ETS` and its relatives where the season that Excel finds, or its view of an uneven timeline, is not known.
+- `path`: where the workbook is, such as `'C:\\data\\Book.xls'` or a URL, for `CELL("filename")`, `CELL("address")` of another sheet and links that are stored relative to this workbook. A name without a folder stands for a workbook that was not saved yet.
+- `resolver`: returns results of functions that need something outside the workbook: VBA and add-in functions, `WEBSERVICE`, `RTD`, `CUBEVALUE` and the like, `STOCKHISTORY`, and what `INFO` and `CELL` tell of the computer and the file. It gets `{ name, args, sheet, row, col }` and returns a value, rows of values, or `undefined` to leave the result to the file or, where that does not say, as stored. The calculation never loads anything itself, so get the data first. It is also asked for `FORECAST.ETS` and its relatives where the season that Excel finds, or its view of an uneven timeline, is not known.
 
 ```ts
 const prices = parseXls(await load('Prices.xls')).workbook;
@@ -135,7 +136,9 @@ sheet.setCell(0, 0, 1500);
 sheet.cell(0, 1).value; // 1815
 ```
 
-Formula text names another workbook without its folder: `[Prices.xls]List!A1`. `parseXls(bytes, { externalPaths: true })` shows the folder as Excel does while that workbook is closed, `'C:\data\[Prices.xls]List'!A1`; a string instead of `true` is the folder of this workbook, for links that are stored relative to it.
+Formula text names another workbook without its folder: `[Prices.xls]List!A1`. `parseXls(bytes, { externalPaths: true })` shows the folder as Excel does while that workbook is closed, `'C:\data\[Prices.xls]List'!A1`; a string instead of `true` is the folder of this workbook, for links that are stored relative to it. Names stand in quotes only where Excel needs them, so `Über!A1` has none.
+
+To `CELL`, `ISFORMULA` and `FORMULATEXT` a workbook that `externalWorkbook` returns is open, and any other one is closed, which gives `#N/A` as in Excel. `CELL` without a reference tells about the selected cell of the sheet in front.
 
 Circular references are errors until the workbook allows them, as in Excel. `setIteration` changes that, and `workbook.calculation` shows the settings:
 
@@ -638,11 +641,12 @@ report.removePivotTable('Units');
 | `rows`, `columns`, `pages` | Field names from the outside in. Page fields go above the table and can name the one `item` to show. |
 | `values`, `valuesAxis` | Summaries with `function`, `name`, `numFmt` and `showAs` (difference, share, running total, index), and the axis that lists them. |
 | `grandTotals` | `rows` for the last column, `columns` for the last row. |
-| `fields` | Per field: `caption`, `sort`, `order`, `hidden`, `collapsed`, `top`, `subtotals`, `showAll`, `group`, `layout` (`tabular` or `outline`), `subtotalsAtTop`, `blankLines` and `calculatedItems`. |
+| `fields` | Per field: `caption`, `sort`, `order`, `hidden`, `collapsed`, `top`, `subtotals`, `showAll`, `group`, `layout` (`tabular` or `outline`), `subtotalsAtTop`, `blankLines` and `calculatedItems`. `sort` is a direction, or `{ order, by, at }` to sort by the value `by`, in the row or column of the items in `at`: `{ order: 'descending', by: 'Units', at: { Year: 2020 } }`. |
 | `calculatedFields` | Formulas over the sums of other fields, by the name of the new field. |
 | `classic` | `true` turns a table of Excel 2007 or later into one of Excel 97-2003, without its style, compact layout and newer filters. Without it they are kept. |
 | `locale` | Region for the captions of date groups, such as `'pl-PL'`. |
 | `data`, `externalWorkbook` | Rows, or the other workbook, for a table whose data is outside this one; see below. |
+| `cube` | Results for a table on an OLAP cube; see below. |
 
 `group` puts the values of a source field together:
 
@@ -716,6 +720,26 @@ report.addPivotTable({ name: 'Prices', row: 20, col: 0, source, externalWorkbook
 
 The file keeps the query or the path, and Excel uses it for its own refresh.
 
+A table on an OLAP cube has `cube` in its model, with the hierarchies and measures of the cube and the members it showed last. The workbook holds no data for it. A refresh, or an update that moves hierarchies, takes the results of a query on the cube, with a cell for every total that the table shows:
+
+```ts
+report.updatePivotTable('Sales', {
+	rows: ['[Place].[Geo]'], // unique names, or captions
+	columns: ['[Time].[Yr]'],
+	values: [{ field: '[Measures].[Units]' }],
+	cube: {
+		cells: [
+			{ values: { '[Measures].[Units]': 30 } }, // the grand total
+			{ at: { '[Time].[Yr]': '2020' }, values: { '[Measures].[Units]': 30 } },
+			{ at: { '[Place].[Geo]': 'North' }, values: { '[Measures].[Units]': 30 } },
+			{ at: { '[Place].[Geo]': 'North', '[Time].[Yr]': '2020' }, values: { '[Measures].[Units]': 30 } },
+		],
+	},
+});
+```
+
+A member that the table did not have before needs its unique name and caption, `{ name: '[Time].[Yr].&[2021]', caption: '2021' }`, and one inside another level is a list from the outside in: `['North', 'Oslo']`. Members appear in the order of the cells. `levels` names the levels of a hierarchy that was not in use, `pages` the member a hierarchy above the table filters by, and `formats` the number formats of measures.
+
 A refresh reads calculated cells as they are, so call `recalculate()` first when the source has formulas. It rebuilds every pivot table that shares the data. The cells the tables need must be free, otherwise the edit throws `pivot-overlaps-cells`, `pivot-table-overlap` or `merged-cell`. Formatting that was applied by hand to cells of the table is replaced.
 
 ## Excel 5.0/95 workbooks
@@ -782,7 +806,7 @@ Without a compound file there are no document properties, and no new password ca
 - Password-protected workbooks need their password: see [Password-protected files](../password-protection.md).
 - Sheet protection is not enforced unless `enforceProtection` is set. It guards against mistakes, not against readers of the file.
 - Workbooks with record types outside MS-XLS refuse edits that move records when such a record could hold a stream position.
-- Pivot tables on external queries or other workbooks are refreshed with data that the caller supplies.
+- Pivot tables on external queries, other workbooks or OLAP cubes are refreshed with data that the caller supplies.
 
 ## Compatibility APIs
 
