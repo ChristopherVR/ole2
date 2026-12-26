@@ -8,6 +8,7 @@
 
 import { readCompoundFileStream } from '../ole2-stream-edit.js';
 import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from '../ole2-tree-write.js';
+import { copyStoredPicture } from '../ppt/edit/pictures.js';
 import { PROP, setComplexProp, setProps } from '../ppt/edit/shape-props.js';
 import { borderPicture } from './border-picture.js';
 import { buildPublication } from './create.js';
@@ -157,8 +158,7 @@ class Upgrade {
 		return handle;
 	}
 	/** A form that the old file only holds as a picture, drawn again from the original inside that picture. */
-	#drawing({ type, flips, properties, size, middle, extent, plainFill }: StoredDrawing, page: number, box: PubRect): number {
-		if (plainFill) this.lost.add('pictures and patterns inside drawings that are stored as pictures');
+	#drawing({ type, flips, properties, size, middle, extent, pictures }: StoredDrawing, page: number, box: PubRect): number {
 		// A picture that was scaled in the old version scales the form with it.
 		const [across, down] = extent ? [box.width / extent.width, box.height / extent.height].map((scale) => (Math.abs(scale - 1) < 0.02 ? 1 : scale)) as [number, number] : [1, 1];
 		const [width, height] = size ? [size.width * across, size.height * down] : [box.width, box.height];
@@ -170,6 +170,11 @@ class Upgrade {
 		const info = shape.children!.find((node) => node.type === ART.info)!;
 		viewOf((info.data = new Uint8Array(info.data!))).setUint32(4, viewOf(info.data).getUint32(4, true) | flips, true);
 		shape.children = shape.children!.map((node) => (node.type === ART.properties ? properties : node));
+		for (const { property, entry } of pictures) {
+			const index = copyStoredPicture(this.session.store, entry);
+			if (index === undefined) this.lost.add('pictures inside drawings that hold only a reference to them');
+			else setProps(shape, new Map([[property, index]]));
+		}
 		// The anchor depends on the rotation that has just come in.
 		setFrame(this.session, this.session.shape(handle), frame);
 		// The old picture is the box around what is seen, which an outline can overhang on one side.

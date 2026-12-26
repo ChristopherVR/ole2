@@ -125,11 +125,12 @@ function decode(value: number, palette?: OldPalette): Mixed | undefined {
 	const [low, high, level] = [value & 0xffffff, value >>> 24, (value >>> 16) & 255];
 	const slot = value & 0xffff;
 	const mix = mixOf((level & 0x7f) / FULL, level >= TINT);
-	if (high === 0xc0 || high === 0xe0) return (level & 0x7f) === FULL ? { base: SCHEME + slot } : { base: SCHEME + slot, mix };
-	const base = high === 0x80 ? palette?.mixed[slot] : undefined;
-	if (base !== undefined) return { base, mix };
-	if (high < 0x20) return { base: storedOf(parseInt(PALETTE[slot] ?? BLACK, 16)) };
-	if (high < 0x40) return { base: low };
+	const fixed = (): number => storedOf(parseInt(PALETTE[slot] ?? BLACK, 16));
+	const kind = high & 0xe0;
+	if (kind === 0xc0) return (level & 0x7f) === FULL ? { base: SCHEME + slot } : { base: SCHEME + slot, mix };
+	if (kind === 0x80) return { base: high & 1 ? fixed() : (palette?.mixed[slot] ?? 0), mix };
+	if (kind === 0) return { base: fixed() };
+	if (kind === 0x20) return { base: low };
 	// Publisher opens no file with a mark from 0x40 to 0x7f, and shows the others in black.
 	return high < 0x80 ? undefined : { base: 0 };
 }
@@ -141,7 +142,7 @@ function blend(pattern: number, first: number, back: number, palette: OldPalette
 	const plain = (value: number): boolean => value === OLD_BLACK || value === OLD_WHITE;
 	if (plain(first)) return { base: behind.base, mix: mixOf(1 - share, first === OLD_WHITE) };
 	if (!plain(back)) return front;
-	const listed = first >>> 24 === 0x80;
+	const listed = first >>> 29 === 4;
 	if (listed && back === OLD_BLACK) return front;
 	return { base: front.base, mix: mixOf(share * (listed ? (front.mix?.amount ?? 1) : 1), back === OLD_WHITE) };
 }

@@ -173,7 +173,7 @@ describe('shape effects in publications', () => {
 		refuses(doc, () => doc.addBorderArt('A', bmp.subarray(0, 55)), /BMP/);
 		refuses(doc, () => doc.addBorderArt('A', half.subarray(0, 40)), /damaged/);
 		refuses(doc, () => doc.addBorderArt('A', Uint8Array.of(0xff, 0xd8, 0xff, 0xd9)), /JPEG picture is damaged/);
-		refuses(doc, () => doc.addBorderArt('A', new Uint8Array(100)), /WMF, PNG/);
+		refuses(doc, () => doc.addBorderArt('A', new Uint8Array(100)), /WMF, EMF, PNG/);
 	});
 	it('stores patterns so that Publisher knows them', () => {
 		const doc = createPub();

@@ -17,9 +17,10 @@ const ANCHOR = 0xf00e;
 const UNITS_PER_POINT = 100000 / 72;
 /** Middle of the area that a page lies in, 25 inches from its edges. */
 const MIDDLE = 1800;
-/** References to pictures and texts of the old publication, with the names that belong to them. */
-const FOREIGN = [128, 138, 260, 261, 262, 390, 391, 453, 454];
-const PICTURE_FILLS = [1, 2, 3];
+/** References to texts of the old publication. */
+const FOREIGN = [128, 138];
+/** Properties that show a picture: the picture itself, the fill and the line. The name of each follows it. */
+const PICTURES = [260, 390, 453] as const;
 const FLIPS = 0xc0;
 
 export interface StoredDrawing {
@@ -34,8 +35,8 @@ export interface StoredDrawing {
 	readonly extent?: { readonly width: number; readonly height: number };
 	/** Points, before rotation; undefined when the drawing does not say. */
 	readonly size?: { readonly width: number; readonly height: number };
-	/** The fill needs a picture that is not carried over. */
-	readonly plainFill: boolean;
+	/** Store of pictures by the properties that show them; each entry holds its picture itself. */
+	readonly pictures: readonly { readonly property: number; readonly entry: PptNode }[];
 }
 function markAt(data: Uint8Array): number {
 	for (let at = data.indexOf(MARK[0]!); at >= 0; at = data.indexOf(MARK[0]!, at + 1)) if (MARK.every((code, i) => data[at + i] === code)) return at;
@@ -52,12 +53,14 @@ export function storedDrawing(data: Uint8Array): StoredDrawing | undefined {
 	const end = Math.min(data.length, at + 4 + view.getUint32(at - 4));
 	const budget = { records: 10_000 };
 	try {
+		let store: readonly PptNode[] = [];
 		for (let record = at + MARK.length; record + 8 <= end; record += 8 + view.getUint32(record + 4, true)) {
 			if (record + 8 + view.getUint32(record + 4, true) > end) return undefined;
 			const node = parseNode(data, record, budget);
+			if (node.type === ART.group) store = childOf(node, ART.store)?.children ?? [];
 			if (node.type !== ART.drawing) continue;
 			const shapes = childOf(node, ART.shapes)?.children?.slice(1) ?? [];
-			const found = shapes.length === 1 && shapes[0]!.type === ART.shape ? readShape(shapes[0]!) : undefined;
+			const found = shapes.length === 1 && shapes[0]!.type === ART.shape ? readShape(shapes[0]!, store) : undefined;
 			return found && { ...found, ...extentOf(data) };
 		}
 	} catch {
@@ -77,12 +80,15 @@ function extentOf(data: Uint8Array): Pick<StoredDrawing, 'extent'> {
 	}
 	return {};
 }
-function readShape(shape: PptNode): StoredDrawing | undefined {
+function readShape(shape: PptNode, store: readonly PptNode[]): StoredDrawing | undefined {
 	const info = childOf(shape, ART.info);
 	const properties = childOf(shape, ART.properties);
 	if (!info?.data || info.data.length < 8 || !properties?.data) return undefined;
-	const plainFill = PICTURE_FILLS.includes(getProp(shape, PROP.fillType) ?? 0);
-	setProps(shape, new Map<number, number | undefined>([...FOREIGN.map((id) => [id, undefined] as const), ...(plainFill ? [[PROP.fillType, undefined] as const] : [])]));
+	const pictures = PICTURES.flatMap((property) => {
+		const entry = store[(getProp(shape, property) ?? 0) - 1];
+		return entry ? [{ property, entry }] : [];
+	});
+	setProps(shape, new Map([...FOREIGN, ...PICTURES].map((id) => [id, undefined])));
 	const anchor = childOf(shape, ANCHOR)?.data;
 	let size: StoredDrawing['size'];
 	let middle: StoredDrawing['middle'];
@@ -95,5 +101,5 @@ function readShape(shape: PptNode): StoredDrawing | undefined {
 		const angle = Math.abs(((getProp(shape, PROP.rotation) ?? 0) | 0) / 65536) % 180;
 		size = angle >= 45 && angle < 135 ? { width: height, height: width } : { width, height };
 	}
-	return { type: info.instance, flips: viewOf(info.data).getUint32(4, true) & FLIPS, properties: childOf(shape, ART.properties)!, ...(size ? { size } : {}), ...(middle ? { middle } : {}), plainFill };
+	return { type: info.instance, flips: viewOf(info.data).getUint32(4, true) & FLIPS, properties: childOf(shape, ART.properties)!, ...(size ? { size } : {}), ...(middle ? { middle } : {}), pictures };
 }
