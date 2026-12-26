@@ -12,6 +12,7 @@ import type { VbaProject } from '../../vba-model.js';
 import { removeVbaModule, renameVbaModule } from '../../vba-project-edit.js';
 import { readVbaProject } from '../../vba-project-read.js';
 import { writeVbaProject } from '../../vba-project-write.js';
+import { dropPropertySignature } from '../../vba-signature.js';
 import { RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { allShapes } from './drawing-ids.js';
@@ -52,7 +53,13 @@ export function readProject(session: EditSession): VbaProject | undefined {
 	return file && readVbaProject(file);
 }
 
+const changed = new WeakSet<EditSession>();
+
+/** The committed file without the signature of a project that the session changed. */
+export const settleProject = (session: EditSession, file: Uint8Array): Uint8Array => (changed.has(session) ? dropPropertySignature(file) : file);
+
 export function writeProject(session: EditSession, project: VbaProject | undefined): void {
+	changed.add(session);
 	const id = projectId(session);
 	const document = session.editDocument();
 	if (project) {

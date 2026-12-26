@@ -14,6 +14,7 @@ import type { VbaModule, VbaProject } from './vba-model.js';
 import { randomVbaProjectId, setVbaProtection, verifyVbaPassword, type VbaProtectionChange } from './vba-password.js';
 import { createVbaModule, createVbaProject, type VbaCreateOptions } from './vba-project-create.js';
 import { removeVbaModule, renameVbaModule } from './vba-project-edit.js';
+import { readVbaSignature, type VbaSignature } from './vba-signature.js';
 
 /** A module to add. */
 export interface VbaNewModule {
@@ -137,7 +138,7 @@ export class VbaDocument {
 		return project.modules.find((item) => same(item.name, name)) ?? refuse('vba-module-not-found');
 	}
 
-	#write(project: VbaProject, parts: readonly VbaDocumentPart[]): void {
+	#write(project: VbaProject | undefined, parts: readonly VbaDocumentPart[]): void {
 		guarded(() => this.#store.write(project, parts));
 	}
 
@@ -174,7 +175,7 @@ export class VbaDocument {
 	remove(): void {
 		if (!this.exists) return;
 		const parts = this.#store.parts(undefined).map(({ module: _module, ...part }) => part);
-		guarded(() => this.#store.write(undefined, parts));
+		this.#write(undefined, parts);
 		this.#password = undefined;
 	}
 
@@ -273,6 +274,12 @@ export class VbaDocument {
 			lockedForViewing: visible === false,
 			unlocked: this.#isUnlocked(project),
 		});
+	}
+
+	/** Digital signatures of the project, as they are stored; they are not checked. Every change of the
+	 * project removes them, because they fit only the project that was signed. */
+	get signatures(): readonly VbaSignature[] {
+		return Object.freeze((this.#store.signatures?.() ?? []).map((item) => guarded(() => readVbaSignature(item))));
 	}
 
 	/** Give the password of the project, which code that is locked for viewing and changes of project

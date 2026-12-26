@@ -182,7 +182,7 @@ export class DocDocument extends Ole2DocumentBase {
 	#vba: VbaDocument | undefined;
 	/** The macro project of the document. Its macros are text here and never run. */
 	get vba(): VbaDocument {
-		return (this.#vba ??= docVba({ bytes: () => this.getBytes(), edit: (change) => this.#editor.changeStorages(change) }));
+		return (this.#vba ??= docVba({ bytes: () => this.getBytes(), edit: (change) => this.#editor.changeStorages(change), document: this }));
 	}
 
 	/** Commit engine output. The handles are matched afterwards, once the editor knows how text moved. */

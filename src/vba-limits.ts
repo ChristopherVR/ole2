@@ -19,6 +19,7 @@ export type VbaErrorCode =
 	| 'unencodable-text'
 	| 'wrong-password'
 	| 'malformed-form'
+	| 'malformed-signature'
 	| 'invalid-form'
 	| 'invalid-model';
 

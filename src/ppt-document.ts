@@ -3,6 +3,7 @@
  * those bytes; every other edit writes the changed persist objects as the
  * format's own incremental save. */
 import type { VbaDocument } from './vba-document.js';
+import { settleProject } from './ppt/edit/vba.js';
 import { pptVba } from './vba-store-ppt.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { editPptSlideText, type PptTextAtom } from './legacy-ppt-text.js';
@@ -960,7 +961,7 @@ export class PptDocument extends Ole2DocumentBase {
 	#vba: VbaDocument | undefined;
 	/** The macro project of the presentation. Its macros are text here and never run. */
 	get vba(): VbaDocument {
-		return this.#vba ??= pptVba({ read: () => this.#readSession(), edit: change => this.#apply('macro edit', change) });
+		return this.#vba ??= pptVba({ read: () => this.#readSession(), edit: change => this.#apply('macro edit', change), properties: () => this.documentProperties });
 	}
 
 	#unreachable(session: EditSession): Set<number> {
@@ -1019,7 +1020,7 @@ export class PptDocument extends Ole2DocumentBase {
 			const session = this.#newSession();
 			start = baseline ?? session.pkg.baseline;
 			result = change(session);
-			bytes = session.commit(start);
+			bytes = settleProject(session, session.commit(start));
 			model = readModel(bytes);
 			const check = new PptPackage(bytes);
 			for (const [id, node] of session.changes) {

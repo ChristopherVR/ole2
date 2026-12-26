@@ -16,8 +16,8 @@ import { decryptVbaData, encryptVbaData, readVbaProtection, unprotectedVbaProtec
 const NIL = '{00000000-0000-0000-0000-000000000000}';
 const HASH_BYTES = 29;
 const KEY_BYTES = 4;
-/** The editor takes at most this many characters. */
-const MAX_PASSWORD = 24;
+/** The editor cuts a longer one, so nobody could type it there. */
+const MAX_PASSWORD = 31;
 /** ProjectProtectionState with fVBEProtected, which the editor sets together with a password. */
 const PROTECTED_BY_EDITOR = Uint8Array.of(4, 0, 0, 0);
 
@@ -114,8 +114,8 @@ export function setVbaProtection(project: VbaProject, change: VbaProtectionChang
 	if (protection.passwordProtected && verifyVbaPassword(project, currentPassword ?? '') !== true) {
 		throw new VbaError('wrong-password', 'The current password of this project is missing or wrong');
 	}
-	if (password !== undefined && password !== null && (typeof password !== 'string' || !password || password.length > MAX_PASSWORD || /[\0-\x1f]/.test(password))) {
-		throw new VbaError('invalid-model', `A project password has 1 to ${MAX_PASSWORD} characters`);
+	if (password !== undefined && password !== null && (typeof password !== 'string' || !password || /[\0-\x1f]/.test(password) || encodeVbaText(password, project.info.codePage).length > MAX_PASSWORD)) {
+		throw new VbaError('invalid-model', `A project password has 1 to ${MAX_PASSWORD} bytes in the code page of the project`);
 	}
 	const hidden = change.lockForViewing ?? protection.visible === false;
 	const next = password === undefined && protection.passwordProtected ? currentPassword! : (password ?? undefined);

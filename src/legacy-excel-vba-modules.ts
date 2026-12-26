@@ -17,6 +17,7 @@ import { createVbaModule, VBA_DOCUMENT_BASES } from './vba-project-create.js';
 import { removeVbaModule, renameVbaModule } from './vba-project-edit.js';
 import { readVbaProject } from './vba-project-read.js';
 import { writeVbaProject } from './vba-project-write.js';
+import { SIGNATURE_STREAM, withoutSignature } from './vba-signature.js';
 
 export const XLS_VBA_STORAGE = '_VBA_PROJECT_CUR';
 const PROJECT = XLS_VBA_STORAGE;
@@ -49,6 +50,13 @@ function codeNameRecord(name: string): XlsRec {
 	return rec(CODENAME, new ByteWriter().u16(name.length).u8(wide ? 1 : 0).chars(name, wide).done());
 }
 
+/** Store the project, or remove it. Its signature goes, because it fits only what was signed. */
+function storeProject(storages: XlsStorages, project: VbaProject | undefined): void {
+	if (project) storages.write(PROJECT, writeVbaProject(project));
+	else storages.remove(PROJECT);
+	storages.changeStream(SIGNATURE_STREAM, withoutSignature);
+}
+
 /** Change the project of the workbook; without one there is nothing to change. */
 function editProject(storages: XlsStorages, change: (project: VbaProject) => void): void {
 	const file = storages.read(PROJECT);
@@ -56,7 +64,7 @@ function editProject(storages: XlsStorages, change: (project: VbaProject) => voi
 	try {
 		const project = readVbaProject(file);
 		change(project);
-		storages.write(PROJECT, writeVbaProject(project));
+		storeProject(storages, project);
 	} catch (error) {
 		if (error instanceof VbaError) refuse('vba-project-not-editable');
 		throw error;
@@ -169,8 +177,7 @@ export function writeWorkbookProject(editor: XlsWorkbookEditor, project: VbaProj
 		const sheet = owner.kind === 'sheet' ? bounds.get(tabs[owner.index]!) : undefined;
 		if (owner.kind === 'document' || sheet) setCodeName(sheet?.records ?? globals, module, !sheet);
 	}
-	if (project) editor.storages.write(PROJECT, writeVbaProject(project));
-	else editor.storages.remove(PROJECT);
+	storeProject(editor.storages, project);
 }
 
 /** Give a new sheet of a workbook with macros its empty module. */

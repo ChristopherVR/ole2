@@ -27,6 +27,7 @@ export {
 	type VbaCreateOptions, type VbaDocumentModuleSpec, type VbaHost, type VbaModuleSpec,
 } from './vba-project-create.js';
 export { removeVbaModule, renameVbaModule } from './vba-project-edit.js';
+export type { VbaSignature } from './vba-signature.js';
 export { VbaDocument, type VbaNewModule, type VbaNewProject, type VbaProjectProtection } from './vba-document.js';
 export type { VbaModuleInfo, VbaModuleOwner } from './vba-document-types.js';
 export { createVbaForm, editVbaForm, readVbaForm, VbaFormEditor } from './vba-form.js';

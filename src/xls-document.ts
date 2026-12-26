@@ -416,7 +416,7 @@ export class XlsDocument extends Ole2DocumentBase {
  #vba: VbaDocument | undefined;
  /** The macro project of the workbook. Its macros are text here and never run. */
  get vba(): VbaDocument {
-  return this.#vba ??= xlsVba({ bytes: () => this.getBytes(), current: () => this.#model.biffVersion === 8, edit: apply => this.#exclusive(() => this.#edit({}, false, apply)) });
+  return this.#vba ??= xlsVba({ bytes: () => this.getBytes(), current: () => this.#model.biffVersion === 8, edit: apply => this.#exclusive(() => this.#edit({}, false, apply)), properties: () => this.documentProperties });
  }
  /** One transaction: edit a private copy, re-read it, verify it, then commit. */
  #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes): void {

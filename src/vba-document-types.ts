@@ -7,6 +7,7 @@
 
 import type { VbaModuleKind, VbaProject } from './vba-model.js';
 import type { VbaHost } from './vba-project-create.js';
+import type { VbaStoredSignature } from './vba-signature.js';
 
 /** The part of a document whose events a document module handles. */
 export type VbaModuleOwner =
@@ -51,6 +52,8 @@ export interface VbaStore {
 	read(): VbaProject | undefined;
 	/** Document parts, matched to the modules of the project. */
 	parts(project: VbaProject | undefined): readonly VbaDocumentPart[];
-	/** Store the project, or remove it. `parts` have the names that their modules have now. */
+	/** Store the project without its signatures, which no longer fit, or remove it. `parts` have the names that their modules have now. */
 	write(project: VbaProject | undefined, parts: readonly VbaDocumentPart[]): void;
+	/** Signatures of the project, where the format has a place for them. */
+	signatures?(): readonly VbaStoredSignature[];
 }
