@@ -4,7 +4,7 @@
  * @module utils/raster-image
  */
 import { zlibCompress } from './deflate.js';
-import { encodePngParts } from './png-encoder.js';
+import { encodePngParts, type PngPartOptions } from './png-encoder.js';
 
 /** Largest number of samples (pixels times channels) a picture is decoded to. */
 export const MAX_SAMPLES = 1 << 27;
@@ -26,8 +26,8 @@ export interface RasterImage {
 	readonly density?: readonly [number, number];
 }
 
-/** Write decoded pixels as a PNG file. */
-export function encodeRasterPng(image: RasterImage): Uint8Array {
+/** Write decoded pixels as a PNG file, with `after` between the pixels and the end. */
+export function encodeRasterPng(image: RasterImage, after: PngPartOptions['after'] = []): Uint8Array {
 	const { width, height, channels, depth, samples, palette } = image;
 	const header = new Uint8Array(13);
 	const view = new DataView(header.buffer);
@@ -65,5 +65,6 @@ export function encodeRasterPng(image: RasterImage): Uint8Array {
 			...(alpha ? [['tRNS', alpha] as const] : []),
 			...(physical ? [['pHYs', physical] as const] : []),
 		],
+		after,
 	});
 }
