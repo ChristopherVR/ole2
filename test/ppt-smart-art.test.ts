@@ -95,6 +95,17 @@ describe('SmartArt of an OOXML copy', () => {
 		expectRefusal(open, () => art.setText('{nobody}', 'x'), /no such node/);
 		expectRefusal(open, () => art.setText(art.nodes[0]!.id, 'a\rb'), /one paragraph/);
 	});
+	it('reads damaged relationships with a clear error', () => {
+		const source = diagram(deck());
+		const zip = new ZipPackage(source.ooxmlCopy!.data);
+		const name = zip.names.find((item) => /_rels\/e2oDoc\.xml\.rels$/.test(item))!;
+		zip.set(name, zip.read(name)!.slice(0, 200));
+		const session = new EditSession(new PptPackage(DECK), true);
+		setComplexProp(findShape(session.edit(source.persistId), source.shapeId).shape, PROP.metroBlob, zip.serialize());
+		const document = new PptDocument(session.commit(session.pkg.baseline));
+		const shape = document.slides.flatMap((slide) => slide.shapes).find((item) => item.shapeId === source.shapeId && item.persistId === source.persistId)!;
+		expect(() => shape.smartArt).toThrow(/OOXML copy cannot be read/);
+	});
 	it('reads damaged data with a clear error', () => {
 		let seed = 7;
 		const random = (limit: number): number => (seed = (seed * 48271) % 2147483647) % limit;

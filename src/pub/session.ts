@@ -248,6 +248,7 @@ export class PubSession {
 		const session = {
 			document,
 			editDocument: () => document,
+			gradients: new WeakMap(),
 			get pictures(): Uint8Array {
 				return owner.pictures;
 			},

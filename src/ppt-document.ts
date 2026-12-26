@@ -894,7 +894,7 @@ export class PptShape {
 	get chart(): PptChart | undefined { return this.#live().chart(this); }
 	/** Nodes of SmartArt, which only the OOXML copy of the shape holds; undefined for other shapes. */
 	get smartArt(): PptSmartArt | undefined {
-		if (this.#live().view(found => { const copy = copyOf(found.shape); return copy?.kind !== 'smartArt' || !copy.related({ type: 'diagramData' }); })) return undefined;
+		if (this.#live().view(found => guarded(() => { const copy = copyOf(found.shape); return copy?.kind !== 'smartArt' || !copy.related({ type: 'diagramData' }); }))) return undefined;
 		return new PptSmartArt(this, {
 			read: () => this.#live().view(found => guarded(() => readSmartArt(copyOf(found.shape) ?? refuse('SmartArt has lost its OOXML copy')))),
 			write: (id, text) => this.#live().edit('Shape', (found, session) => {
