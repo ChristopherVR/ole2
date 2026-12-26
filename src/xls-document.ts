@@ -310,6 +310,10 @@ export class XlsDocument extends Ole2DocumentBase {
  #model: XlsWorkbook;
  #needsRecalculation = false;
  #settingCellValue = false;
+ #automatic: XlsCalculationOptions | undefined;
+ /** Whether the running call changed something that formulas can depend on. */
+ #changed = false;
+ #lastCalculation: XlsCalculationResult | undefined;
  #options: XlsReadOptions = {};
  constructor(input: Uint8Array) {
   super(input);
@@ -354,10 +358,7 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** @internal All changes are validated and parsed before committing bytes. */
  setCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
-  this.#checkWritable();
-  this.#settingCellValue = true;
-  try { this.#applyCellValue(sheetIndex, row, col, value); }
-  finally { this.#settingCellValue = false; }
+  this.#exclusive(() => this.#applyCellValue(sheetIndex, row, col, value));
  }
  /** @internal Explicit bounded creation; existing handles remain current. */
  createNumericCell(sheetIndex: number, row: number, col: number, value: number, xf: number): XlsCellNode {
@@ -366,9 +367,7 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** Explicit scalar creation is staged and committed as one document revision. */
  createCell(sheetIndex: number, row: number, col: number, value: XlsCreatableCellValue, xf: number): XlsCellNode {
-  this.#checkWritable();
-  this.#settingCellValue = true;
-  try {
+  return this.#exclusive(() => {
    if (typeof value === 'object') {
     const normalized = normalizeXlsErrorValue(value);
     if (!normalized) throw new UnsupportedOle2EditError('invalid-edit');
@@ -387,9 +386,9 @@ export class XlsDocument extends Ole2DocumentBase {
    }
    const next = readXlsWorkbook(result.bytes, this.#options), selected = next.sheets[sheetIndex]?.cells.filter(c => c.row === row && c.col === col);
    if (selected?.length !== 1 || !sameValue(selected[0]!.value, value) || selected[0]!.xf !== xf) throw new UnsupportedOle2EditError('edit-verification-failed');
-   this.commitBytes(result.bytes); this.#model = next; this.#needsRecalculation = true;
+   this.commitBytes(result.bytes); this.#model = next; this.#needsRecalculation = this.#changed = true;
    return new XlsCellNode(this, sheetIndex, row, col);
-  } finally { this.#settingCellValue = false; }
+  });
  }
  #applyCellValue(sheetIndex: number, row: number, col: number, value: XlsCellValue): void {
   if (value !== null && typeof value === 'object') {
@@ -428,7 +427,7 @@ export class XlsDocument extends Ole2DocumentBase {
    throw new UnsupportedOle2EditError('edit-verification-failed');
   this.commitBytes(result.bytes);
   this.#model = next;
-  this.#needsRecalculation = true;
+  this.#needsRecalculation = this.#changed = true;
  }
  /** One transaction: edit a private copy, re-read it, verify it, then commit. */
  #edit(change: DeclaredChange, recalculate: boolean, apply: (editor: XlsWorkbookEditor) => void, check: (next: XlsWorkbook) => boolean = () => true, finish: (bytes: Uint8Array) => Uint8Array = bytes => bytes): void {
@@ -444,6 +443,8 @@ export class XlsDocument extends Ole2DocumentBase {
    this.commitBytes(bytes);
    this.#model = next;
    if (recalculate) this.#needsRecalculation = true;
+   // Three-dimensional references, SHEET, INDIRECT and SUBTOTAL depend on tabs and hidden rows too.
+   if (recalculate || change.order || change.parts?.keys.some(key => key === 'name' || key === 'rows')) this.#changed = true;
   } catch (error) {
    if (error instanceof XlsFormulaError) throw new UnsupportedOle2EditError(error.message);
    if (error instanceof XlsRefusal || error instanceof EditError) throw new UnsupportedOle2EditError(error.reason);
@@ -510,10 +511,24 @@ export class XlsDocument extends Ole2DocumentBase {
   if (this.#settingCellValue) throw new UnsupportedOle2EditError('reentrant-cell-edit');
  }
  /** Callers' objects can run code while they are read; keep those reads out of a running edit. */
- #exclusive(run: () => void): void {
+ #alone<T>(run: () => T): T {
   this.#checkWritable();
   this.#settingCellValue = true;
-  try { run(); } finally { this.#settingCellValue = false; }
+  try { return run(); } finally { this.#settingCellValue = false; }
+ }
+ /** One edit, and the calculation after it when that is automatic. Both happen or neither. */
+ #exclusive<T>(run: () => T): T {
+  if (!this.#automatic) return this.#alone(run);
+  const bytes = this.getBytes(), model = this.#model, nodes = this.#sheetNodes, needed = this.#needsRecalculation;
+  this.#changed = false;
+  const result = this.#alone(run);
+  if (!this.#changed) return result;
+  try { this.#lastCalculation = this.recalculate(this.#automatic); } catch (error) {
+   this.commitBytes(bytes);
+   this.#model = model; this.#sheetNodes = nodes; this.#needsRecalculation = needed;
+   throw error;
+  }
+  return result;
  }
  /** @internal */
  setCells(sheetIndex: number, cells: readonly XlsCellInput[]): void {
@@ -602,8 +617,10 @@ export class XlsDocument extends Ole2DocumentBase {
  }
  /** @internal */
  editRules(sheetIndex: number, part: 'hyperlinks' | 'comments' | 'dataValidations' | 'conditionalFormats' | 'pictures' | 'charts' | 'shapes' | 'controls' | 'oleObjects', apply: (editor: XlsWorkbookEditor) => void, check: (sheet: XlsSheet) => boolean = () => true, written?: ReadonlySet<string>): void {
-  this.#exclusive(() => this.#edit({ parts: { sheet: sheetIndex, keys: (OBJECTS as readonly string[]).includes(part) ? OBJECTS : [part, 'unsupported'] }, cells: written && ((s, r, c) => written.has(`${s},${r},${c}`)), names: 'added' }, false, apply, next => check(next.sheets[sheetIndex]!)));
-  if (written?.size) this.#needsRecalculation = true;
+  this.#exclusive(() => {
+   this.#edit({ parts: { sheet: sheetIndex, keys: (OBJECTS as readonly string[]).includes(part) ? OBJECTS : [part, 'unsupported'] }, cells: written && ((s, r, c) => written.has(`${s},${r},${c}`)), names: 'added' }, false, apply, next => check(next.sheets[sheetIndex]!));
+   if (written?.size) this.#needsRecalculation = this.#changed = true;
+  });
  }
  /** @internal */
  renameSheet(sheetIndex: number, name: string): void {
@@ -720,7 +737,7 @@ export class XlsDocument extends Ole2DocumentBase {
   */
  recalculate(options: XlsCalculationOptions = {}): XlsCalculationResult {
   let result: XlsCalculationResult | undefined;
-  this.#exclusive(() => {
+  this.#alone(() => {
    const touched = this.#model.sheets.map(() => new Set<number>()), before = this.#model;
    this.#edit({ cells: (s, r, c) => touched[s]!.has(r * 256 + c), externalCells: options.externalWorkbook !== undefined }, true,
     editor => { result = calculateWorkbook(editor, before, { ...options }, (s, r, c) => { touched[s]!.add(r * 256 + c); }, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream])); },
@@ -732,9 +749,24 @@ export class XlsDocument extends Ole2DocumentBase {
   });
   return result!;
  }
+ /**
+  * Calculates now and after every later edit that can change a result, as Excel does with automatic
+  * calculation. The options are used each time; `false` turns it off. When a calculation fails, for
+  * example in a `resolver`, its edit is undone as well. Each edit then takes the time of a whole
+  * calculation, so write many cells with one `setCells`. Values in charts change with `refreshCharts()`.
+  */
+ calculateAutomatically(options: XlsCalculationOptions | false = {}): XlsCalculationResult | undefined {
+  if (options === false) return this.#automatic = this.#lastCalculation = undefined;
+  const kept = { ...options };
+  this.#lastCalculation = this.recalculate(kept);
+  this.#automatic = kept;
+  return this.#lastCalculation;
+ }
+ /** Result of the latest automatic calculation: which formulas it could not calculate. */
+ get lastCalculation(): XlsCalculationResult | undefined { return this.#lastCalculation; }
  /** Marks the saved file so that Excel recalculates every formula when it opens it. */
  requestRecalculation(): void {
-  this.#exclusive(() => this.#edit({}, true, editor => editor.recalculate()));
+  this.#alone(() => this.#edit({}, true, editor => editor.recalculate()));
  }
 }
 
