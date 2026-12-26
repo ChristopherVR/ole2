@@ -231,6 +231,10 @@ describe('PPT animations', () => {
 		const group = slide.group([a, b]);
 		expectRefusal(document, () => slide.addAnimation(a, { effect: 'fade' }), /animate the group/);
 		expectRefusal(document, () => slide.addAnimation(group, { effect: 'fade', byParagraph: true }), /no text/);
+		// PowerPoint 16 opens and saves an effect that a member of a group starts.
+		slide.addAnimation(text, { effect: 'appear', onClickOf: a });
+		expect(reopen(document).slides.at(-1)!.animations).toMatchObject([{ shapeId: text.shapeId, onClickOf: a.shapeId }]);
+		slide.removeAnimation(0);
 		slide.addAnimation(text, { effect: 'fade' });
 		expectRefusal(document, () => slide.moveAnimation(0, 1), /out of range/);
 	});

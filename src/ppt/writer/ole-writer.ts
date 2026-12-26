@@ -184,16 +184,18 @@ function buildExOleEmbedAtom(): Uint8Array {
 const EX_OLE_EMBEDDED = 0;
 /** [MS-PPT] DataViewAspectEnum (MS-OSHARED): DVASPECT_ICON. */
 const DV_ASPECT_ICON = 4;
+const DV_ASPECT_CONTENT = 1;
 /** [MS-PPT] ExOleObjSubTypeEnum.ExOleSub_Default. */
 const EX_OLE_SUB_DEFAULT = 0;
+const EX_OLE_SUB_EXCEL_CHART = 14;
 
 /** Build the 24-byte `ExOleObjAtom` (recVer=1) referencing `exObjId`/`persistIdRef`. */
-function buildExOleObjAtom(exObjId: number, persistIdRef: number): Uint8Array {
+function buildExOleObjAtom(exObjId: number, persistIdRef: number, chart: boolean): Uint8Array {
 	const data = new ByteWriter()
-		.u32(DV_ASPECT_ICON)
+		.u32(chart ? DV_ASPECT_CONTENT : DV_ASPECT_ICON)
 		.u32(EX_OLE_EMBEDDED)
 		.u32(exObjId)
-		.u32(EX_OLE_SUB_DEFAULT)
+		.u32(chart ? EX_OLE_SUB_EXCEL_CHART : EX_OLE_SUB_DEFAULT)
 		.u32(persistIdRef)
 		.u32(0) // unused
 		.toBytes();
@@ -224,13 +226,13 @@ const PACKAGER_MENU_NAME = 'Packager Shell Object';
  * too, and the shape's own picture-frame preview (see
  * the caller already supplies the icon.
  */
-export function buildExOleEmbedContainer(exObjId: number, persistIdRef: number): Uint8Array {
+export function buildExOleEmbedContainer(exObjId: number, persistIdRef: number, chart?: ChartObject): Uint8Array {
 	const w = new ByteWriter()
 		.bytes(buildExOleEmbedAtom())
-		.bytes(buildExOleObjAtom(exObjId, persistIdRef))
-		.bytes(buildCString(PACKAGER_MENU_NAME, 1))
-		.bytes(buildCString('Package', 2))
-		.bytes(buildCString('Package', 3));
+		.bytes(buildExOleObjAtom(exObjId, persistIdRef, chart !== undefined))
+		.bytes(buildCString(chart?.menu ?? PACKAGER_MENU_NAME, 1))
+		.bytes(buildCString(chart?.progId ?? 'Package', 2))
+		.bytes(buildCString(chart?.name ?? 'Package', 3));
 	return record(RT.ExternalOleEmbed, w.toBytes(), 0, true);
 }
 
@@ -239,12 +241,22 @@ export function buildExObjRefAtom(exObjId: number): Uint8Array {
 	return record(RT.ExternalObjectRefAtom, new ByteWriter().u32(exObjId).toBytes(), 0, false, 0);
 }
 
+/** The storage and names of an Excel chart object. */
+export interface ChartObject {
+	storage: Uint8Array;
+	menu: string;
+	progId: string;
+	name: string;
+}
+
 /** One registered OLE embed, keyed by its allocated `exObjId`. */
 export interface OleEntry {
 	exObjId: number;
 	label: string;
 	/** The nested OLE2 compound file bytes (`buildPackageStorage`'s output). */
 	storage: Uint8Array;
+	/** Set for a chart, which is an object of Excel instead of a package. */
+	chart?: ChartObject;
 	/**
 	 * The persist id this embed's `ExOleObjStg` was laid out at. Unset until
 	 * `document-stream-layout.ts` has assigned one (shape/text building runs
@@ -280,6 +292,13 @@ export class OleCollector {
 			label: embed.label,
 			storage: buildPackageStorage(embed.label, embed.label, embed.data),
 		});
+		return exObjId;
+	}
+
+	/** Register a chart, returning its `exObjId`. */
+	public registerChart(chart: ChartObject): number {
+		const exObjId = this.hyperlinks.allocateId();
+		this.entries.push({ exObjId, label: chart.name, storage: chart.storage, chart });
 		return exObjId;
 	}
 

@@ -453,14 +453,15 @@ export function setPath(effect: PptNode, path: string): void {
 	owner.children![owner.children!.indexOf(node)] = text(checkPath(path), 1);
 }
 export function nameEffect(node: PptNode): EffectName {
-	const effectId = nodeVariant(node, VAR.effectId) ?? 0;
-	const kind = nodeVariant(node, VAR.effectClass) ?? 0;
-	const way = nodeVariant(node, VAR.direction) ?? 0;
+	const found = nodeVariant(node, VAR.effectClass) === MOTION_PATH ? pathNode(node) : undefined;
+	return nameOf(nodeVariant(node, VAR.effectId) ?? 0, nodeVariant(node, VAR.effectClass) ?? 0, nodeVariant(node, VAR.direction) ?? 0, found && wideText(found.node.data!));
+}
+/** Name of an effect by PowerPoint's numbers. */
+export function nameOf(effectId: number, kind: number, way: number, path?: string): EffectName {
 	const effectClass = (EFFECT_CLASSES as ReadonlyArray<PptEffectClass | undefined>)[kind - 1] ?? (kind === MOTION_PATH ? 'motionPath' : kind === 5 || kind === 6 ? 'media' : 'other');
 	if (effectClass === 'motionPath') {
 		const effect = motionPathName(effectId);
-		const found = pathNode(node);
-		return { effectClass, ...(effect ? { effect } : {}), ...(found ? { path: wideText(found.node.data!) } : {}), effectId };
+		return { effectClass, ...(effect ? { effect } : {}), ...(path === undefined ? {} : { path }), effectId };
 	}
 	if (effectClass === 'emphasis') {
 		const effect = (Object.keys(EMPHASES) as PptEmphasisEffect[]).find((name) => EMPHASES[name].id === effectId);

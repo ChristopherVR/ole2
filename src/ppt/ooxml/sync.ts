@@ -13,10 +13,15 @@ import { readPicture } from '../edit/pictures.js';
 import { childOf, childrenOf, encodeNode, type PptNode } from '../edit/record-node.js';
 import { EditSession } from '../edit/session.js';
 import { readFill, readLine, type PptFillChange, type PptLineChange } from '../edit/shape-format.js';
-import { getProp, getTextProp, hasMirror, PROP, propertyTexts } from '../edit/shape-props.js';
+import { adjustmentProps, readAdjustments } from '../edit/shape-insert.js';
+import { presetName } from '../edit/shape-presets.js';
+import { getProp, getTextProp, hasMirror, PROP, propertyTexts, removeMirror, setProps } from '../edit/shape-props.js';
 import { isTable } from '../edit/tables.js';
-import { FSP, fspOf, isSideways, placementOf, rotationOf, shapeFlags, shapeIdOf, shapesOf, type FoundShape } from '../edit/shape-tree.js';
+import { FSP, fspOf, isSideways, ownFrame, placementOf, rotationOf, shapeFlags, shapeIdOf, shapesOf, type FoundShape, type Rect } from '../edit/shape-tree.js';
 import { refuse, TextBody } from '../edit/text-body.js';
+import { readFillXml } from './drawing-xml.js';
+import { geometryXml, presetOf, readPreset } from './geometry-xml.js';
+import { scaleDrawing } from './smart-art.js';
 import { syncTable } from './table-copy.js';
 import { copyOf, guarded, isStandIn, type ShapeCopy } from './shape-copy.js';
 import { setAttribute } from './xml.js';
@@ -39,12 +44,17 @@ export function changedProps(before: PptNode, after: PptNode): number[] {
 }
 const within = (id: number, first: number, last: number): boolean => id >= first && id <= last;
 export const isFill = (id: number): boolean => within(id, PROP.fillType, PROP.fillFlags);
+/** Outline and adjustments of a shape. */
+const isGeometry = (id: number): boolean => within(id, 320, 382);
 const isLine = (id: number): boolean => within(id, PROP.lineColor, PROP.lineFlags);
 
 /** Bring the copies of every edited shape in step. `before` holds the records as they were. */
 export function syncCopies(session: EditSession, before: PptPackage, lineage: Lineage): void {
 	const past = new EditSession(before, false);
-	/** A table and all of its cells. PowerPoint shows the binary table once the text of a cell differs, so both stay complete. */
+	/**
+	 * A table and all of its cells. Each cell has a checksum of its own, and PowerPoint shows the
+	 * binary table when one is wrong or empty. It takes the copy where a cell has none at all.
+	 */
 	const syncWhole = (was: FoundShape, found: FoundShape, persistId: number): void => {
 		if (!same(was.shape, found.shape)) syncShape(session, before, was, found, (item) => lineage(item, persistId));
 		const content = ({ unit }: FoundShape): PptNode => ({ ...unit, children: unit.children!.slice(1) });
@@ -55,6 +65,8 @@ export function syncCopies(session: EditSession, before: PptPackage, lineage: Li
 			syncTable({ session: past, found: was }, { session, found }, persistId, copy, lineage);
 			copy.store(found.shape, true);
 		});
+		const old = new Map(was.unit.children!.filter((node) => node.type === OA.SpContainer).map((node) => [shapeIdOf(node), node]));
+		for (const member of found.unit.children!.slice(1)) if (hasMirror(member) && !same(member, old.get(shapeIdOf(member)))) removeMirror(member);
 	};
 	for (const [persistId, node] of session.changes) {
 		if (!before.directory.has(persistId) || !SHEETS.has(node.type) || !node.children) continue;
@@ -67,7 +79,8 @@ export function syncCopies(session: EditSession, before: PptPackage, lineage: Li
 				if (!same(was.unit, found.unit)) syncWhole(was, found, persistId);
 				continue;
 			}
-			if (was && same(was.shape, found.shape)) continue;
+			// A round gradient and a rectangular one have the same records.
+			if (was && same(was.shape, found.shape) && !session.gradients.has(found.shape)) continue;
 			const owner = found.groups.find((group) => hasMirror(group));
 			// The table has taken the changes of its cells already.
 			if (owner && isTable(owner)) continue;
@@ -120,12 +133,18 @@ function syncShape(session: EditSession, before: PptPackage, was: FoundShape, fo
 		release ||= covered;
 	};
 
-	if (fspOf(was.shape).instance !== fspOf(shape).instance) refuse('OOXML copy cannot follow another shape type');
 	const [from, to] = [placementOf(was)?.frame, placementOf(found)?.frame];
-	if (from && to && (from.x !== to.x || from.y !== to.y || from.width !== to.width || from.height !== to.height)) change(false, () => copy.moveFrame(from, to));
+	if (from && to && (from.x !== to.x || from.y !== to.y || from.width !== to.width || from.height !== to.height)) change(false, () => {
+		if (copy.kind === 'smartArt' && from.width && from.height) guarded(() => scaleDrawing(copy, to.width / from.width, to.height / from.height));
+		copy.moveFrame(from, to);
+	});
 
 	const flips = shapeFlags(was.shape) ^ shapeFlags(shape);
 	const props = changedProps(was.shape, shape);
+	if (fspOf(was.shape).instance !== fspOf(shape).instance || props.some(isGeometry)) {
+		if (standIn || copy.kind !== 'shape') refuse(`The OOXML copy of a ${copy.kind} cannot take another outline`);
+		change(true, () => copy.setGeometry(geometryXml(shape, ownFrame(shape) ?? refuse('PPT shape has no decoded anchor'), readPreset(copy.properties))));
+	} else if (!standIn && copy.kind === 'shape' && from && to && (from.width !== to.width || from.height !== to.height)) keepOutline(shape, copy, to);
 	if (props.includes(PROP.rotation) || flips & (FSP.flipH | FSP.flipV)) {
 		if (!standIn && !['shape', 'connector', 'picture'].includes(copy.kind)) refuse(`A ${copy.kind} kept as OOXML cannot be turned`);
 		if (standIn && found.groups.length && isSideways(rotationOf(shape))) refuse('A shape kept as OOXML inside a group cannot be turned to its side');
@@ -135,11 +154,14 @@ function syncShape(session: EditSession, before: PptPackage, was: FoundShape, fo
 		if (id === PROP.name || id === PROP.description) change(false, () => setAttribute(copy.identity, id === PROP.name ? 'name' : 'descr', getTextProp(shape, id) ?? (id === PROP.name ? '' : undefined)));
 		else if (id === PROP.pictureIndex && copy.kind === 'picture') change(true, () => copy.setPicture(storedPicture(session, shape, id)));
 		else if (id === PROP.tableRowHeights && copy.kind === 'table') continue;
-		else if (id !== PROP.rotation && !isFill(id) && !isLine(id)) refuse(`OOXML copy cannot follow this change (property ${id})`);
+		else if (id !== PROP.rotation && !isFill(id) && !isLine(id) && !isGeometry(id)) refuse(`OOXML copy cannot follow this change (property ${id})`);
 	}
-	if (props.some(isFill)) {
+	if (props.some(isFill) || session.gradients.has(shape)) {
 		plain(copy, standIn);
-		change(true, () => copy.setFill(fillChange(session, found, lineage)));
+		change(true, () => {
+			const next = fillChange(session, found, lineage);
+			copy.setFill(next.gradient && !session.gradients.has(shape) && isRound(copy) ? { ...next, gradient: { ...next.gradient, shape: 'circle' } } : next);
+		});
 	}
 	if (props.some(isLine)) {
 		plain(copy, standIn);
@@ -155,6 +177,20 @@ function syncShape(session: EditSession, before: PptPackage, was: FoundShape, fo
 	if (copyText(was.shape, shape, copy)) edited = true;
 	if (edited) guarded(() => copy.store(shape, release));
 }
+/**
+ * OOXML measures most adjustments against the shorter side and the binary format against
+ * each side, so that a shape of other proportions needs other stored values.
+ */
+function keepOutline(shape: PptNode, copy: ShapeCopy, { width, height }: Rect): void {
+	const preset = presetOf(copy.properties, width, height);
+	if (!preset || presetName(fspOf(shape).instance) !== preset.type) return;
+	const stored = readAdjustments(shape);
+	// A stored default says no more than a missing value.
+	const next = preset.adjustments.map((value, i) => (value === undefined && stored[i] === undefined ? undefined : value));
+	if (next.some((value, i) => value !== stored[i])) setProps(shape, new Map(adjustmentProps(next)));
+}
+/** Whether the copy has a round gradient, which the records show as a rectangular one. */
+export const isRound = (copy: ShapeCopy): boolean => readFillXml(copy.properties, undefined).gradient?.shape === 'circle';
 function plain(copy: ShapeCopy, standIn: boolean): void {
 	if (standIn || !['shape', 'connector', 'picture'].includes(copy.kind)) refuse(`A ${copy.kind} kept as OOXML has no fill or line in its binary records`);
 }
@@ -190,7 +226,7 @@ export function fillChange(session: EditSession, found: FoundShape, lineage: (fo
 		// The end colour takes the opacity and the start colour that of the background.
 		const start = (getProp(found.shape, PROP.fillBackOpacity) ?? 65536) / 65536;
 		if (start < 1) refuse('OOXML copy cannot follow a gradient that starts transparent');
-		return { gradient, opacity };
+		return { gradient: session.gradients.get(found.shape) === 'circle' ? { ...gradient, shape: 'circle' } : gradient, opacity };
 	}
 	if (type === 'pattern' && pattern) return { pattern, color: front(), ...(backColor ? { backColor } : {}), opacity };
 	if (type === 'picture' || type === 'texture') return { picture: { data: storedPicture(session, found.shape, PROP.fillPicture), tile: type === 'texture' }, opacity };

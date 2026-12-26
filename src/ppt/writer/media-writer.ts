@@ -40,6 +40,10 @@ import { RT } from '../record-types.js';
 import { ByteWriter, record } from './byte-writer.js';
 import type { HyperlinkCollector } from './hyperlink-writer.js';
 
+const RT_VIDEO = 0x1005;
+const RT_AVI_MOVIE = 0x1006;
+const RT_WAV_AUDIO_LINK = 0x1010;
+
 /** One registered embedded audio entry. */
 export interface MediaEntry {
 	/** Shared id space with hyperlinks/OLE embeds (see `HyperlinkCollector.allocateId`). */
@@ -63,6 +67,7 @@ export interface MediaEntry {
  */
 export class MediaCollector {
 	private entries: MediaEntry[] = [];
+	private readonly links: { exObjId: number; path: string; movie: boolean }[] = [];
 	private nextSoundId = 1;
 
 	/** @param hyperlinks - See `OleCollector`'s constructor doc for why `exObjId` is allocated here. */
@@ -79,6 +84,16 @@ export class MediaCollector {
 			wavBytes,
 		});
 		return exObjId;
+	}
+
+	/** Register a movie or sound that stays outside the file, returning its `exObjId`. */
+	public registerLink(path: string, movie: boolean): number {
+		const exObjId = this.hyperlinks.allocateId();
+		this.links.push({ exObjId, path, movie });
+		return exObjId;
+	}
+	public get linked(): readonly { exObjId: number; path: string; movie: boolean }[] {
+		return this.links;
 	}
 
 	/** Every registered entry, in registration order. */
@@ -160,10 +175,16 @@ function buildExWavAudioEmbeddedAtom(soundId: number): Uint8Array {
  * `ExObjListSubContainer` children alongside hyperlinks and OLE embeds.
  */
 export function buildMediaExObjEntries(media: MediaCollector): Uint8Array[] {
-	return media.all.map((entry) => {
+	const embedded = media.all.map((entry) => {
 		const w = new ByteWriter()
 			.bytes(buildExMediaAtom(entry.exObjId))
 			.bytes(buildExWavAudioEmbeddedAtom(entry.soundId));
 		return record(RT.ExternalWavAudioEmbedded, w.toBytes(), 0, true);
 	});
+	// PowerPoint 16 stores linked movies of every format as ExAviMovieContainer.
+	const linked = media.linked.map(({ exObjId, path, movie }) => {
+		const link = new ByteWriter().bytes(buildExMediaAtom(exObjId)).bytes(buildCString(path, 0)).toBytes();
+		return movie ? record(RT_AVI_MOVIE, record(RT_VIDEO, link, 0, true), 0, true) : record(RT_WAV_AUDIO_LINK, link, 0, true);
+	});
+	return [...embedded, ...linked];
 }

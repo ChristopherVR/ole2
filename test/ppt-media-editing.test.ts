@@ -182,6 +182,8 @@ describe('PPT animation presets', () => {
 		slide.group([a, b]);
 		refuse({ effect: 'fade' }, /animate the group/);
 		const other = slide.addShape({ type: 'rectangle', bounds: at(2800) });
-		expectRefusal(document, () => slide.addAnimation(other, { effect: 'fade', onClickOf: a }), /use the group/);
+		// Measured in PowerPoint 16: a member of a group can start an effect.
+		slide.addAnimation(other, { effect: 'fade', onClickOf: a });
+		expect(slide.animations.at(-1)!.onClickOf).toBe(a.shapeId);
 	});
 });

@@ -16,7 +16,7 @@ export const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 export const RELATIONSHIPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
 /** Children of p:spPr in schema order. */
-const FILLS = ['a:noFill', 'a:solidFill', 'a:gradFill', 'a:blipFill', 'a:pattFill', 'a:grpFill'];
+export const FILLS = ['a:noFill', 'a:solidFill', 'a:gradFill', 'a:blipFill', 'a:pattFill', 'a:grpFill'];
 export const SHAPE_ORDER = ['a:xfrm', 'a:custGeom', 'a:prstGeom', ...FILLS, 'a:ln', 'a:effectLst', 'a:effectDag', 'a:scene3d', 'a:sp3d', 'a:extLst'];
 const LINE_ORDER = [...FILLS, 'a:prstDash', 'a:custDash', 'a:round', 'a:bevel', 'a:miter', 'a:headEnd', 'a:tailEnd', 'a:extLst'];
 
@@ -80,7 +80,7 @@ function gradientXml(gradient: PptGradientChange, opacity: number): XmlElement {
 		element('a:gsLst', {}, stops.map((stop) => element('a:gs', { pos: edge(stop.position) }, [colorXml(stop.color, strength(stop.position))]))),
 		shape === 'linear'
 			? element('a:lin', { ang: Math.round((((angle % 360) + 360) % 360) * 60000), scaled: scaled ? 1 : 0 })
-			: element('a:path', { path: shape === 'shape' ? 'shape' : 'rect' }, [element('a:fillToRect', { l: edge(x), t: edge(y), r: edge(1 - x), b: edge(1 - y) })]),
+			: element('a:path', { path: shape === 'shape' || shape === 'circle' ? shape : 'rect' }, [element('a:fillToRect', { l: edge(x), t: edge(y), r: edge(1 - x), b: edge(1 - y) })]),
 	]);
 }
 
@@ -106,6 +106,15 @@ function fade(owner: XmlElement, style: XmlElement | undefined, opacity: number,
 	if (opacity < 1) next.children.push(element('a:alpha', { val: Math.round(opacity * 100000) }));
 	placeFill(owner, drawing('a:solidFill', {}, [next]), order);
 }
+/** PowerPoint fades both colours of a pattern alike. */
+function fadePattern(pattern: XmlElement, opacity: number): void {
+	for (const color of elements(pattern).flatMap(elements)) {
+		removeChildren(color, ['a:alpha']);
+		if (opacity < 1) color.children.push(element('a:alpha', { val: Math.round(opacity * 100000) }));
+		color.empty = false;
+	}
+}
+const opacityOf = (owner: XmlElement | undefined): number => readColor(owner).opacity;
 const checkOpacity = (value: number): number => (typeof value === 'number' && value >= 0 && value <= 1 ? value : refuse('Opacity must be 0 to 1'));
 
 /** Apply a fill change to p:spPr or a:tcPr. A picture needs its relationship identifier. */
@@ -116,12 +125,13 @@ export function writeFillXml(owner: XmlElement, style: XmlElement | undefined, c
 	if (gradient) placeFill(owner, gradientXml(gradient, opacity ?? 1), order);
 	else if (pattern || backColor || (color && old?.name === 'a:pattFill' && type === undefined)) {
 		if (!pattern && old?.name !== 'a:pattFill') refuse('Only a pattern has a background colour');
-		if (opacity !== undefined && opacity < 1) refuse('An OOXML copy takes no opacity for a pattern');
 		const name = pattern ? PATTERN_NAMES[pattern] : attribute(old!, 'prst');
 		if (!name) refuse('Unknown pattern');
 		const colorOf = (key: string, value: PptColor | undefined, fallback: string): XmlElement =>
-			element(key, {}, value ? [colorXml(value)] : (old && child(old, key)?.children) || [colorXml({ rgb: fallback })]);
-		placeFill(owner, drawing('a:pattFill', { prst: name }, [colorOf('a:fgClr', color, '000000'), colorOf('a:bgClr', backColor, 'FFFFFF')]), order);
+			element(key, {}, value ? [colorXml(value, opacity ?? opacityOf(old && child(old, key)))] : (old && child(old, key)?.children) || [colorXml({ rgb: fallback }, opacity)]);
+		const next = drawing('a:pattFill', { prst: name }, [colorOf('a:fgClr', color, '000000'), colorOf('a:bgClr', backColor, 'FFFFFF')]);
+		if (opacity !== undefined) fadePattern(next, opacity);
+		placeFill(owner, next, order);
 	} else if (picture) {
 		const image = element('a:blip', { 'xmlns:r': RELATIONSHIPS, 'r:embed': picture }, opacity !== undefined && opacity < 1 ? [element('a:alphaModFix', { amt: Math.round(opacity * 100000) })] : []);
 		placeFill(owner, drawing('a:blipFill', { dpi: 0, rotWithShape: 1 }, [image, element('a:srcRect'), change.picture?.tile ? element('a:tile', { tx: 0, ty: 0, sx: 100000, sy: 100000, flip: 'none', algn: 'tl' }) : element('a:stretch', {}, [element('a:fillRect')])]), order);
@@ -132,7 +142,9 @@ export function writeFillXml(owner: XmlElement, style: XmlElement | undefined, c
 		owner.children = owner.children.filter((item) => item !== old);
 		if (!styleColor(style, 'a:fillRef')) placeFill(owner, solidXml({ rgb: 'FFFFFF' }), order);
 	}
-	if (opacity !== undefined && !color && !picture && !pattern && !gradient && type === undefined) fade(owner, styleColor(style, 'a:fillRef'), opacity, order);
+	const faded = fillOf(owner);
+	if (opacity !== undefined && !color && !backColor && !picture && !pattern && !gradient && type === undefined && faded?.name === 'a:pattFill') fadePattern(faded, opacity);
+	else if (opacity !== undefined && !color && !backColor && !picture && !pattern && !gradient && type === undefined) fade(owner, styleColor(style, 'a:fillRef'), opacity, order);
 	if (visible === false) placeFill(owner, drawing('a:noFill'), order);
 }
 export function readFillXml(owner: XmlElement, style: XmlElement | undefined, scheme?: readonly string[]): PptFillFormat {
@@ -148,16 +160,15 @@ export function readFillXml(owner: XmlElement, style: XmlElement | undefined, sc
 		const complete = stops.every((stop) => stop.color);
 		const path = attribute(child(fill, 'a:path') ?? fill, 'path');
 		const center = target && { center: { x: Number(attribute(target, 'l') ?? 0) / 100000, y: Number(attribute(target, 't') ?? 0) / 100000 } };
-		// The binary format has no name for a round gradient.
 		const shape = linear ? ({ shape: 'linear', angle: Number(attribute(linear, 'ang') ?? 0) / 60000, ...(attribute(linear, 'scaled') === '1' ? {} : { scaled: false }) } as const)
-			: path === 'rect' ? ({ shape: 'rectangular', ...center } as const) : path === 'shape' ? ({ shape: 'shape', ...center } as const) : undefined;
+			: path === 'rect' ? ({ shape: 'rectangular', ...center } as const) : path === 'shape' || path === 'circle' ? ({ shape: path, ...center } as const) : undefined;
 		return Object.freeze({ visible: true, type: 'gradient', opacity: 1, ...(shape && complete && stops.length ? { gradient: Object.freeze({ ...shape, stops: stops.map(({ position, color }) => ({ position, color: color! })) }) } : {}) });
 	}
 	if (fill.name === 'a:pattFill') {
 		const name = (Object.keys(PATTERN_NAMES) as PptPatternName[]).find((key) => PATTERN_NAMES[key] === attribute(fill, 'prst'));
-		const { color } = readColor(child(fill, 'a:fgClr'), scheme);
+		const { color, opacity } = readColor(child(fill, 'a:fgClr'), scheme);
 		const back = readColor(child(fill, 'a:bgClr'), scheme).color;
-		return Object.freeze({ visible: true, type: 'pattern', opacity: 1, ...(color ? { color } : {}), ...(back ? { backColor: back } : {}), ...(name ? { pattern: name } : {}) });
+		return Object.freeze({ visible: true, type: 'pattern', opacity, ...(color ? { color } : {}), ...(back ? { backColor: back } : {}), ...(name ? { pattern: name } : {}) });
 	}
 	if (fill.name === 'a:blipFill') return Object.freeze({ visible: true, type: child(fill, 'a:tile') ? 'texture' : 'picture', opacity: 1 });
 	return Object.freeze({ visible: fill.name === 'a:solidFill', type: 'solid', ...readColor(fill.name === 'a:solidFill' ? fill : undefined, scheme) });

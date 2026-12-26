@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PptLinkChange } from '../src/ppt-document.js';
+import type { PptLinkChange, PptText } from '../src/ppt-document.js';
 import { PptPackage } from '../src/ppt/edit/persist-package.js';
 import { childOf, childrenOf } from '../src/ppt/edit/record-node.js';
 import { readTag } from '../src/ppt/edit/prog-tags.js';
@@ -159,5 +159,48 @@ describe('PPT slide header and footer', () => {
 		const document = editing();
 		expectRefusal(document, () => document.slides[0]!.setHeaderFooter({ footer: 'a\rb' }), /Footer must be/);
 		expectRefusal(document, () => document.slides[0]!.setHeaderFooter({ date: { format: 99 } }), /0 to 13/);
+	});
+});
+
+describe('text edits over links and fields', () => {
+	/** Links as <...>, fields as {}. The text starts as 'one <LINK> two {} three'. */
+	const after = (change: (text: PptText) => void): string => {
+		const { document, text } = textBox();
+		text.replaceText(0, text.text.length, 'one LINK two  three');
+		text.setLink(4, 8, { type: 'url', url: 'https://example.com/' });
+		text.insertField(13, { kind: 'slideNumber' });
+		change(text);
+		const saved = savedText(document);
+		return [...saved.text].map((letter, i) => (saved.links.some((link) => link.start === i) ? '<' : '') + (saved.fields.some((field) => field.position === i) ? '{}' : letter) + (saved.links.some((link) => link.end === i + 1) ? '>' : '')).join('');
+	};
+	it('do what PowerPoint does where a part stays', () => {
+		// TextRange.Characters(start + 1, length).Text in PowerPoint 16.
+		for (const [start, end, text, expected] of [
+			[4, 6, 'XYZ', 'one <XYZNK> two {} three'],
+			[6, 8, 'XYZ', 'one <LI>XYZ two {} three'],
+			[5, 7, 'XYZ', 'one <LXYZK> two {} three'],
+			[2, 6, 'XYZ', 'onXYZ<NK> two {} three'],
+			[6, 10, 'XYZ', 'one <LI>XYZwo {} three'],
+			[4, 6, '', 'one <NK> two {} three'],
+			[4, 4, 'AA', 'one AA<LINK> two {} three'],
+			[8, 8, 'BB', 'one <LINK>BB two {} three'],
+			[6, 6, 'EE', 'one <LIEENK> two {} three'],
+			[13, 13, 'AA', 'one <LINK> two AA{} three'],
+			[14, 14, 'AA', 'one <LINK> two {}AA three'],
+		] as const) expect(after((item) => item.replaceText(start, end, text)), `${start}-${end}`).toBe(expected);
+		for (const [start, end, text, expected] of [
+			[3, 9, 'XYZ', 'oneXYZtwo {} three'],
+			[11, 15, 'XYZ', 'one <LINK> twXYZthree'],
+			[4, 8, '', 'one  two {} three'],
+		] as const) {
+			expect(() => after((item) => item.replaceText(start, end, text))).toThrow(/removeAnchors/);
+			expect(after((item) => item.replaceText(start, end, text, { removeAnchors: true })), `${start}-${end}`).toBe(expected);
+		}
+	});
+	it('keep the anchors of the words that stay', () => {
+		expect(after((item) => { item.text = 'Now one new LINK, then two and * at last'; })).toBe('Now one new <LINK>, then two and {} at last');
+		expect(after((item) => { item.text = 'LINK * end'; })).toBe('<LINK> {} end');
+		expect(after((item) => item.replaceText(4, 8, 'OTHER'))).toBe('one <OTHER> two {} three');
+		expect(() => after((item) => { item.text = 'Nothing of it'; })).toThrow(/removeAnchors/);
 	});
 });

@@ -17,9 +17,10 @@ import { FSP, fspOf, shapeFlags, type Rect } from '../edit/shape-tree.js';
 import { refuse } from '../edit/text-body.js';
 import type { PptLink, PptLinkTrigger, PptShowAction } from '../edit/links.js';
 import { drawing, RELATIONSHIPS, SHAPE_ORDER, writeFillXml, writeLineXml } from './drawing-xml.js';
+import { placeGeometry } from './geometry-xml.js';
 import { readTextXml, writeTextXml } from './text-xml.js';
 import type { PptCrop } from '../edit/shape-insert.js';
-import { attribute, child, element, elements, parseXml, placeChild, setAttribute, writeXml, XmlError, type XmlDocument, type XmlElement } from './xml.js';
+import { attribute, child, element, elements, parseXml, placeChild, removeChildren, setAttribute, writeXml, XmlError, type XmlDocument, type XmlElement } from './xml.js';
 import { ZipError, ZipPackage } from './zip.js';
 
 /** What the OOXML copy of a shape holds. `checksum` belongs to a part of a larger shape that has the copy. */
@@ -131,8 +132,44 @@ export class ShapeCopy {
 			setAttribute(ext, size, Math.max(0, Math.round(Number(attribute(ext, size)) * scale)));
 		}
 	}
+	/** Unrotated frame in master units; undefined for a placeholder that takes it from the layout. */
+	get place(): Rect | undefined {
+		const frame = this.#frame();
+		const [off, ext] = [child(frame, 'a:off'), child(frame, 'a:ext')];
+		const value = (node: XmlElement, name: string): number => Number(attribute(node, name)) / EMU_PER_UNIT;
+		return off && ext && { x: value(off, 'x'), y: value(off, 'y'), width: value(ext, 'cx'), height: value(ext, 'cy') };
+	}
+	/** Distances of the picture's sides from those of the shape, as shares of its size. */
+	get pictureFrame(): { left: number; top: number; right: number; bottom: number } | undefined {
+		const offsets = this.#downRevision && this.#package.has(this.#downRevision) ? child(this.#read(this.#downRevision).root, 'a:preciseEffectOffsets') : undefined;
+		if (!offsets) return undefined;
+		const side = (name: string): number => {
+			const node = child(offsets, name);
+			const value = node ? Number(attribute(node, 'n')) / Number(attribute(node, 'd')) : 0;
+			return Number.isFinite(value) ? value : 0;
+		};
+		return { left: side('a:l'), top: side('a:t'), right: side('a:r'), bottom: side('a:b') };
+	}
+	/**
+	 * State how far the frame of the picture that stands in lies from the shape itself, as shares
+	 * of its size. PowerPoint computes the place of the shape from the binary frame with them.
+	 */
+	setPictureFrame(frame: Rect): void {
+		const { place } = this;
+		if (!place || !this.#downRevision) return;
+		const revision = this.#read(this.#downRevision);
+		removeChildren(revision.root, ['a:preciseEffectOffsets']);
+		const side = (name: string, distance: number, size: number): XmlElement => element(name, { n: Math.round(distance * EMU_PER_UNIT), d: Math.max(1, Math.round(size * EMU_PER_UNIT)) });
+		revision.root.children.push(element('a:preciseEffectOffsets', {}, [
+			side('a:l', frame.x - place.x, place.width),
+			side('a:t', frame.y - place.y, place.height),
+			side('a:r', frame.x + frame.width - place.x - place.width, place.width),
+			side('a:b', frame.y + frame.height - place.y - place.height, place.height),
+		]));
+		this.#package.set(this.#downRevision, encode(writeXml(revision)));
+	}
 	#frame(): XmlElement | undefined {
-		return child(this.root, 'p:xfrm') ?? child(child(this.root, 'p:spPr'), 'a:xfrm');
+		return child(this.root, 'p:xfrm') ?? child(child(this.root, 'p:spPr') ?? child(this.root, 'p:grpSpPr'), 'a:xfrm');
 	}
 	get orientation(): { rotation: number; flipH: boolean; flipV: boolean } {
 		const frame = this.#frame();
@@ -149,6 +186,14 @@ export class ShapeCopy {
 		setAttribute(frame, 'rot', Math.round(angle * 60000) || undefined);
 		setAttribute(frame, 'flipH', flipHorizontal ? 1 : undefined);
 		setAttribute(frame, 'flipV', flipVertical ? 1 : undefined);
+	}
+	/** Width and height in EMU; undefined for a placeholder that takes them from the layout. */
+	get size(): { width: number; height: number } | undefined {
+		const extent = child(this.#frame(), 'a:ext');
+		return extent && { width: Number(attribute(extent, 'cx')), height: Number(attribute(extent, 'cy')) };
+	}
+	setGeometry(geometry: XmlElement): void {
+		placeGeometry(this.properties, geometry);
 	}
 	setFill(change: PptFillChange): void {
 		const picture = change.picture ? this.addPicture(change.picture.data) : undefined;
@@ -212,6 +257,37 @@ export class ShapeCopy {
 		this.#package.set(name, encode(writeXml(list)));
 		return `rId${id}`;
 	}
+	/** Name of the part that another one leads to, by its relationship or the end of its type. */
+	related(wanted: { readonly id?: string; readonly type?: string }, from = this.part!): string | undefined {
+		const slash = from.lastIndexOf('/');
+		const folder = from.slice(0, slash + 1);
+		const item = elements(this.#relationships(`${folder}_rels/${from.slice(slash + 1)}.rels`).root).find(
+			(entry) => attribute(entry, 'TargetMode') !== 'External' && (wanted.id === undefined ? attribute(entry, 'Type')?.endsWith(`/${wanted.type}`) : attribute(entry, 'Id') === wanted.id),
+		);
+		const target = item && attribute(item, 'Target');
+		if (!target) return undefined;
+		const steps = (target.startsWith('/') ? target : folder + target).split('/').filter(Boolean);
+		return steps.reduce<string[]>((done, step) => (step === '..' ? done.slice(0, -1) : [...done, step]), []).join('/');
+	}
+	/** Address outside the package that the shape leads to. */
+	target(id: string): string | undefined {
+		const slash = this.part!.lastIndexOf('/');
+		const item = elements(this.#relationships(`${this.part!.slice(0, slash + 1)}_rels/${this.part!.slice(slash + 1)}.rels`).root).find((entry) => attribute(entry, 'Id') === id && attribute(entry, 'TargetMode') === 'External');
+		return item && attribute(item, 'Target');
+	}
+	/** Bytes of an image that a part shows, by its relationship. */
+	image(id: string, from = this.part!): Uint8Array | undefined {
+		const name = this.related({ id }, from);
+		return name === undefined ? undefined : this.#package.read(name);
+	}
+	/** Another part of the package as XML. */
+	open(name: string): XmlDocument {
+		return this.#read(name);
+	}
+	/** Put a changed part back into the package; {@link store} writes it to the shape. */
+	replace(name: string, xml: XmlDocument): void {
+		this.#package.set(name, encode(writeXml(xml)));
+	}
 	/** Add an image and return its relationship. */
 	addPicture(data: Uint8Array): string {
 		const { extension: format } = encodePicture(data);
@@ -231,13 +307,16 @@ export class ShapeCopy {
 	 * covers needs `release`, or PowerPoint drops the copy.
 	 */
 	store(shape: PptNode, release: boolean): void {
+		setComplexProp(shape, PROP.metroBlob, this.serialize(release));
+	}
+	serialize(release: boolean): Uint8Array {
 		if (this.#xml) this.#package.set(this.part!, encode(writeXml(this.#xml)));
 		if (release && this.#downRevision) {
 			const checks = this.#read(this.#downRevision);
 			for (const name of ['shapeCheckSum', 'textCheckSum']) setAttribute(checks.root, name, '');
 			this.#package.set(this.#downRevision, encode(writeXml(checks)));
 		}
-		setComplexProp(shape, PROP.metroBlob, this.#package.serialize());
+		return this.#package.serialize();
 	}
 }
 

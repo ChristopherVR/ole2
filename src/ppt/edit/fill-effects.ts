@@ -15,7 +15,8 @@ import { refuse } from './text-body.js';
 import type { PptColor } from './text-format.js';
 import { colorRef, inheritedProp, shapeColor } from './shape-colors.js';
 
-export type PptGradientShape = 'linear' | 'rectangular' | 'shape' | 'title';
+/** `circle` is a round gradient. Only an OOXML copy can hold one; the binary records show a rectangular one. */
+export type PptGradientShape = 'linear' | 'rectangular' | 'shape' | 'title' | 'circle';
 export interface PptGradientStop {
 	/** 0 (start) to 1 (end). */
 	readonly position: number;
@@ -27,7 +28,7 @@ export interface PptGradient {
 	readonly angle?: number;
 	/** False when the angle of a linear gradient does not stretch with the shape. */
 	readonly scaled?: boolean;
-	/** Where a rectangular gradient starts, as fractions of the shape. */
+	/** Where a rectangular or round gradient starts, as fractions of the shape. */
 	readonly center?: { readonly x: number; readonly y: number };
 	readonly stops: readonly PptGradientStop[];
 }
@@ -35,7 +36,7 @@ export interface PptGradient {
 export interface PptGradientChange {
 	/**
 	 * `shape` follows the outline of the shape. `title` spreads from the title of a slide,
-	 * but PowerPoint 2007 and later draw it as `rectangular`.
+	 * but PowerPoint 2007 and later draw it as `rectangular`. `circle` needs `ooxmlMirror: 'update'`.
 	 */
 	readonly shape?: PptGradientShape;
 	readonly angle?: number;
@@ -255,10 +256,10 @@ function focusStops(front: PptColor, back: PptColor, focus: number): PptGradient
 /** Properties that only one kind of fill uses: 387 to 421 except the opacity of the front colour. */
 export const FILL_KIND_PROPS: readonly number[] = Array.from({ length: 421 - 387 + 1 }, (_, i) => 387 + i);
 
-const GRADIENT_TYPES: Readonly<Record<PptGradientShape, number>> = { linear: 7, rectangular: 5, shape: 6, title: 8 };
+const GRADIENT_TYPES: Readonly<Record<PptGradientShape, number>> = { linear: 7, rectangular: 5, shape: 6, title: 8, circle: 5 };
 /** Refuse a gradient that cannot be stored, and give its stops in order. */
 export function checkGradient({ shape = 'linear', angle, scaled, center, stops }: PptGradientChange): PptGradientStop[] {
-	if (!Object.hasOwn(GRADIENT_TYPES, shape)) refuse('A gradient must be linear, rectangular, shape or title');
+	if (!Object.hasOwn(GRADIENT_TYPES, shape)) refuse('A gradient must be linear, rectangular, circle, shape or title');
 	if (!Array.isArray(stops) || stops.length < 2 || stops.length > 100) refuse('A gradient needs 2 to 100 stops');
 	for (const { position } of stops as readonly PptGradientStop[])
 		if (typeof position !== 'number' || !(position >= 0 && position <= 1)) refuse('Gradient stop positions must be 0 to 1');

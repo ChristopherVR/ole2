@@ -19,7 +19,7 @@ describe('PPT guide examples', () => {
 				...api,
 				document,
 				slide: document.slides[0]!,
-				pptBytes: code.includes('ooxmlCopy') ? fixture('ppt/ooxml-copies.ppt') : editing().serialize(),
+				pptBytes: /ooxmlCopy|smartArt/.test(code) ? fixture('ppt/ooxml-copies.ppt') : editing().serialize(),
 				pngBytes: encodePng(2, 2, new Uint8Array(16).fill(200)),
 			};
 			// Imported names come from the scope; the last document in use is checked.

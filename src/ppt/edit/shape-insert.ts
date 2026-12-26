@@ -66,11 +66,18 @@ export function addTextBox(session: EditSession, sheetId: number, bounds: Rect, 
 	return id;
 }
 
+/** MSOSPT value of a preset that can be drawn from its frame. */
+export function presetNumber(type: string | number): number {
+	const value = typeof type === 'number' ? type : presetType(type);
+	return value === undefined || !Number.isInteger(value) || value < 1 || value > 201 || value === PICTURE_FRAME ? refuse('Unknown preset shape') : value;
+}
+
+/** Whether a shape of this stored type can become another preset. */
+export const isPreset = (type: number): boolean => type >= 1 && type <= TEXT_BOX && type !== PICTURE_FRAME;
+
 /** Add a preset shape filled with the scheme's fill colour and outlined with its text colour. */
 export function addPreset(session: EditSession, sheetId: number, type: string | number, bounds: Rect, name: string | undefined, adjustments: readonly (number | undefined)[]): { id: number; shape: PptNode } {
-	const value = typeof type === 'number' ? type : presetType(type);
-	if (value === undefined || !Number.isInteger(value) || value < 1 || value > 201 || value === PICTURE_FRAME)
-		refuse('Unknown preset shape');
+	const value = presetNumber(type);
 	return insertShape(session, sheetId, {
 		type: value,
 		bounds,
@@ -103,6 +110,14 @@ export function addFreeform(session: EditSession, sheetId: number, path: readonl
 	});
 	writeAnchor(shape, writePath(shape, path), false);
 	return { id, shape };
+}
+/** Properties that describe an outline: 320 to 382, with the adjustments among them. */
+const OUTLINE = Array.from({ length: 382 - 320 + 1 }, (_, i) => 320 + i);
+/** Show a shape as another preset, with its place, look and text as they are. */
+export function changePreset(shape: PptNode, type: string | number, adjustments: readonly (number | undefined)[]): void {
+	const value = presetNumber(type);
+	setProps(shape, new Map([...OUTLINE.map((id) => [id, undefined] as const), ...adjustmentProps(adjustments)]));
+	fspOf(shape).instance = value;
 }
 /** Adjustment handles in the preset's own units; most use a 21600 unit square. */
 export function adjustmentProps(values: readonly (number | undefined)[]): Array<[number, number | undefined]> {

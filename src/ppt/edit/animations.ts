@@ -18,6 +18,8 @@ import type { EditSession } from './session.js';
 import { shapeIdOf, shapesOf } from './shape-tree.js';
 import { locateText, shapeTextRef } from './text-access.js';
 import { refuse, type TextMove } from './text-body.js';
+import { copiedAnimations, editTimingCopy, reserveTiming } from '../ooxml/timing-copy.js';
+import { effectsOf, isLater, orderedEffects, retimeEffect, setEffects, starterOf as starterInCopy } from '../ooxml/timing-steps.js';
 import {
 	condition,
 	defaultClass,
@@ -60,6 +62,13 @@ const RT_PARAGRAPH_BUILD_ATOM = 0x2b09;
 /** OOXML copy of the animations and its checksum. */
 const COPIES: readonly number[] = [0x2b0b, 0x2b0d];
 const MAX_DELAY = 86400000;
+const FIRST_BY_CLICK = 'The first effect that a shape starts must wait for the click';
+function checkDelay(delay: number): void {
+	if (!Number.isInteger(delay) || delay < 0 || delay > MAX_DELAY) refuse('Animation delay must be 0 to 86400000 milliseconds');
+}
+function checkDuration(duration: number): void {
+	if (!Number.isInteger(duration) || duration < 10 || duration > MAX_DELAY) refuse('Animation duration must be 10 to 86400000 milliseconds');
+}
 
 export type PptAnimationTrigger = 'click' | 'withPrevious' | 'afterPrevious';
 const TRIGGERS: Readonly<Record<PptAnimationTrigger, number>> = {
@@ -87,6 +96,8 @@ export interface PptAnimation {
 	readonly durationMs?: number;
 	/** Shape whose click starts the effect, outside the main sequence. */
 	readonly onClickOf?: number;
+	/** Part of a graphic, such as a point of a SmartArt graphic. Only the OOXML copy of a slide names one. */
+	readonly part?: string;
 }
 export interface PptAnimationTiming {
 	readonly trigger?: PptAnimationTrigger;
@@ -203,7 +214,15 @@ function oldEffects(sheet: PptNode): OldEffect[] {
 		});
 }
 
-export function readAnimations(sheet: PptNode): PptAnimation[] {
+/** Effects as PowerPoint plays them; without the ones that only an OOXML copy has if that copy is to go. */
+export function readAnimations(sheet: PptNode, discard = false): PptAnimation[] {
+	const own = readTree(sheet);
+	const copied = discard ? undefined : copiedAnimations(sheet);
+	if (!copied || copied.total !== own.length + copied.effects.length) return own;
+	for (const { index, ...effect } of copied.effects) own.splice(index, 0, Object.freeze(effect));
+	return own;
+}
+function readTree(sheet: PptNode): PptAnimation[] {
 	const root = readTag(sheet, PPT10)?.find((node) => node.type === TN.node);
 	if (!root)
 		return oldEffects(sheet).map(({ shape, spec, trigger, delay }) =>
@@ -399,7 +418,7 @@ export class Timeline {
 			return;
 		}
 		const [first] = items;
-		if (first && nodeVariant(first.effect, VAR.nodeType) !== NODE_TYPE.click) refuse('The first effect that a shape starts must wait for the click');
+		if (first && nodeVariant(first.effect, VAR.nodeType) !== NODE_TYPE.click) refuse(FIRST_BY_CLICK);
 		arrange(node, items, true);
 	}
 
@@ -467,12 +486,11 @@ export class Timeline {
 			...(durationMs === undefined ? {} : { durationMs }),
 		});
 		const nodeType = this.#trigger(trigger);
-		this.#checkDelay(delayMs);
+		checkDelay(delayMs);
 		const starter = typeof onClickOf === 'object' ? onClickOf.shapeId : onClickOf;
 		if (starter !== undefined) {
-			const by = shapes.find(({ shape }) => shapeIdOf(shape) === starter) ?? refuse('Shape that starts the effect is not on this slide');
-			// PowerPoint moves the effect to the main sequence when it saves.
-			if (by.groups.length) refuse('A shape inside a group cannot start an effect; use the group');
+			// PowerPoint 16 also keeps effects that a member of a group starts.
+			if (!shapes.find(({ shape }) => shapeIdOf(shape) === starter)) refuse('Shape that starts the effect is not on this slide');
 		}
 		let ranges: Array<readonly [number, number]> = [[-1, -1]];
 		if (byParagraph) {
@@ -491,6 +509,11 @@ export class Timeline {
 			options.index,
 			starter === undefined ? undefined : this.interactive(starter),
 		);
+		// PowerPoint can leave the entry of an effect that is gone.
+		this.#builds = this.#builds.filter((node) => {
+			const data = childOf(node, RT_BUILD_ATOM)?.data;
+			return !data || data.length < 12 || viewOf(data).getUint32(8, true) !== shapeId || viewOf(data).getUint32(4, true) !== build;
+		});
 		const background = byParagraph || spec.effect === 'boldFlash' ? 0 : 1;
 		this.#builds.push(
 			container(RT_PARAGRAPH_BUILD, [
@@ -502,18 +525,15 @@ export class Timeline {
 	#trigger(trigger: PptAnimationTrigger): number {
 		return Object.hasOwn(TRIGGERS, trigger) ? TRIGGERS[trigger] : refuse('Unknown animation trigger');
 	}
-	#checkDelay(delay: number): void {
-		if (!Number.isInteger(delay) || delay < 0 || delay > MAX_DELAY) refuse('Animation delay must be 0 to 86400000 milliseconds');
-	}
 	retime(index: number, { trigger, delayMs, durationMs, path }: PptAnimationTiming): void {
 		const { node, items, item } = this.#effectAt(index);
 		if (trigger !== undefined) setVariant(item.effect, VAR.nodeType, this.#trigger(trigger));
 		if (delayMs !== undefined) {
-			this.#checkDelay(delayMs);
+			checkDelay(delayMs);
 			setDelay(item.effect, delayMs);
 		}
 		if (durationMs !== undefined) {
-			if (!Number.isInteger(durationMs) || durationMs < 10 || durationMs > MAX_DELAY) refuse('Animation duration must be 10 to 86400000 milliseconds');
+			checkDuration(durationMs);
 			setDuration(item.effect, durationMs);
 		}
 		if (path !== undefined) setPath(item.effect, path);
@@ -639,19 +659,90 @@ function write(session: EditSession, sheetId: number, records: PptNode[]): void 
 		sheet.children!.splice(last + 1, 0, tags);
 	});
 }
+const COPY_REFUSAL = 'Slide has an OOXML copy of its animations';
+/** Whether the slide has effects that only its OOXML copy can hold; decides what happens to the copy. */
+function keepsCopy(session: EditSession, sheet: PptNode): boolean {
+	if (!session.discardMirrors) {
+		// PowerPoint never puts one inside the tag, so its meaning there is not known.
+		if (readTag(sheet, PPT10)?.some((node) => COPIES.includes(node.type))) refuse(COPY_REFUSAL);
+		if (!copiedAnimations(sheet)) return false;
+		return session.updateMirrors || refuse(COPY_REFUSAL);
+	}
+	sheet.children = sheet.children!.filter((node) => !COPIES.includes(node.type));
+	return false;
+}
 export function editAnimations(session: EditSession, sheetId: number, change: (timeline: Timeline) => void): void {
+	keepsCopy(session, session.edit(sheetId, 'Slide'));
+	editTree(session, sheetId, change);
+}
+function editTree(session: EditSession, sheetId: number, change: (timeline: Timeline) => void): void {
 	const sheet = session.edit(sheetId, 'Slide');
 	const records = readTag(sheet, PPT10) ?? [];
-	if (!session.discardMirrors && records.some((node) => COPIES.includes(node.type))) refuse('Slide has an OOXML copy of its animations');
 	const timeline = new Timeline(session, sheetId, records);
 	change(timeline);
 	write(session, sheetId, timeline.save(records));
+}
+/** Effect of the whole list: one of the OOXML copy, or its position in the time tree. */
+function locate(sheet: PptNode, index: number): { copied: true } | { own: number } {
+	const { effects, total } = copiedAnimations(sheet)!;
+	if (!Number.isInteger(index) || index < 0 || index >= total) refuse('Slide has no such animation');
+	return effects.some((effect) => effect.index === index) ? { copied: true } : { own: index - effects.filter((effect) => effect.index < index).length };
+}
+export function addAnimation(session: EditSession, sheetId: number, shapeId: number, options: PptAnimationOptions): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	const { index, onClickOf } = options;
+	const kept = keepsCopy(session, sheet);
+	const place = kept && index !== undefined ? reserveTiming(sheet, typeof onClickOf === 'object' ? onClickOf.shapeId : onClickOf, index) : index;
+	editTree(session, sheetId, (timeline) => timeline.add(shapeId, place === undefined ? options : { ...options, index: place }));
+}
+export function retimeAnimation(session: EditSession, sheetId: number, index: number, change: PptAnimationTiming): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	const found = keepsCopy(session, sheet) ? locate(sheet, index) : { own: index };
+	if ('own' in found) {
+		editTree(session, sheetId, (timeline) => timeline.retime(found.own, change));
+		return;
+	}
+	const { trigger, delayMs, durationMs, path } = change;
+	if (path !== undefined) refuse('Only a motion path effect has a path');
+	if (delayMs !== undefined) checkDelay(delayMs);
+	if (durationMs !== undefined) checkDuration(durationMs);
+	editTimingCopy(sheet, (timing) => {
+		const { effect, sequence } = orderedEffects(timing)[index]!;
+		if (trigger !== undefined && trigger !== 'click' && starterInCopy(sequence) && effectsOf(sequence)[0] === effect) refuse(FIRST_BY_CLICK);
+		retimeEffect(effect, { ...(trigger === undefined ? {} : { trigger }), ...(delayMs === undefined ? {} : { delayMs }), ...(durationMs === undefined ? {} : { durationMs }) });
+	});
+}
+export function moveAnimation(session: EditSession, sheetId: number, from: number, to: number): void {
+	const sheet = session.edit(sheetId, 'Slide');
+	if (!keepsCopy(session, sheet)) {
+		editTree(session, sheetId, (timeline) => timeline.move(from, to));
+		return;
+	}
+	const [moved] = [locate(sheet, from), locate(sheet, to)];
+	const { effects } = copiedAnimations(sheet)!;
+	const copied = new Set(effects.map((effect) => effect.index));
+	// Order of the effects of the time tree once the whole list has changed.
+	const order = Array.from({ length: copiedAnimations(sheet)!.total }, (_, i) => i).filter((i) => i !== from);
+	order.splice(to, 0, from);
+	const target = order.filter((i) => !copied.has(i)).indexOf(from);
+	editTimingCopy(sheet, (timing) => {
+		const list = orderedEffects(timing);
+		const { effect, sequence } = list[from]!;
+		if (list[to]!.sequence !== sequence) refuse('An effect that starts by clicking a shape has no place in the main sequence');
+		const start = list.findIndex((item) => item.sequence === sequence);
+		const own = effectsOf(sequence).filter((item) => item !== effect);
+		own.splice(to - start, 0, effect);
+		if (starterInCopy(sequence) && copied.has(from) && isLater(own[0]!)) refuse(FIRST_BY_CLICK);
+		setEffects(sequence, own);
+	});
+	if ('own' in moved && target !== moved.own) editTree(session, sheetId, (timeline) => timeline.move(moved.own, target));
 }
 /** Remove every effect of a slide, whatever its form. */
 export function clearAnimations(session: EditSession, sheetId: number): void {
 	const sheet = session.edit(sheetId, 'Slide');
 	const records = readTag(sheet, PPT10);
 	const own: readonly number[] = [TN.node, RT_BUILDS, RT_HASH, ...COPIES];
+	sheet.children = sheet.children!.filter((node) => !COPIES.includes(node.type));
 	for (const { shape } of shapesOf(sheet)) dropInfo(shape);
 	if (!records?.some((node) => own.includes(node.type))) return;
 	const root = records.find((node) => node.type === TN.node);
@@ -675,6 +766,18 @@ function dropInfo(shape: PptNode): void {
 /** Take one effect out. A slide with only older records does not need converting for that. */
 export function removeAnimation(session: EditSession, sheetId: number, index: number): void {
 	const sheet = session.edit(sheetId, 'Slide');
+	if (keepsCopy(session, sheet)) {
+		const found = locate(sheet, index);
+		if ('own' in found) editTree(session, sheetId, (timeline) => timeline.remove(found.own));
+		else
+			editTimingCopy(sheet, (timing) => {
+				const { effect, sequence } = orderedEffects(timing)[index]!;
+				const left = effectsOf(sequence).filter((item) => item !== effect);
+				if (starterInCopy(sequence) && left[0] && isLater(left[0])) refuse(FIRST_BY_CLICK);
+				setEffects(sequence, left);
+			});
+		return;
+	}
 	if (readTag(sheet, PPT10)?.some((node) => node.type === TN.node)) {
 		editAnimations(session, sheetId, (timeline) => timeline.remove(index));
 		return;
@@ -687,8 +790,19 @@ export function releaseAnimations(session: EditSession, sheetId: number, ids: Re
 	const sheet = session.edit(sheetId, 'Slide');
 	const records = readTag(sheet, PPT10);
 	const root = records?.find((node) => node.type === TN.node);
-	if (!root) return;
-	if (![...visuals(root)].some(({ shapeId }) => ids.has(shapeId))) return;
+	if (!records || !root) return;
+	if (![...visuals(root)].some(({ shapeId }) => ids.has(shapeId))) {
+		// PowerPoint can leave the build entry of an effect that is gone.
+		const builds = records.find((node) => node.type === RT_BUILDS);
+		const left = builds?.children?.filter((build) => {
+			const data = childOf(build, RT_BUILD_ATOM)?.data;
+			return !data || data.length < 12 || !ids.has(viewOf(data).getUint32(8, true));
+		});
+		if (!builds || !left || left.length === builds.children!.length) return;
+		builds.children = left;
+		write(session, sheetId, left.length ? records : records.filter((node) => node !== builds));
+		return;
+	}
 	editAnimations(session, sheetId, (timeline) =>
 		timeline.drop(
 			(effect) => effectTargets(effect).some(({ shapeId }) => ids.has(shapeId)),

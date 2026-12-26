@@ -24,6 +24,7 @@ import {
 	buildPersistDirectoryAtom,
 	buildUserEditAtom,
 } from './persist-writer.js';
+import { prepareContent } from './prepared-content.js';
 import { PPT_STORAGE_CLSID } from './ppt-clsid.js';
 import type { WDeck } from './write-model.js';
 
@@ -99,7 +100,7 @@ export async function buildPptFile(
 	deck: WDeck,
 	options: BuildPptOptions = {},
 ): Promise<Uint8Array> {
-	const layout = layoutDocumentStream(withMasterRelativeRunStyles(deck));
+	const layout = layoutDocumentStream(withMasterRelativeRunStyles(prepareContent(deck)));
 	const lastSlideId = 256 + Math.max(0, deck.slides.length - 1);
 	const encrypted = Boolean(options.password);
 
@@ -112,7 +113,7 @@ export async function buildPptFile(
 
 /** Build an unencrypted presentation without waiting. */
 export function buildPlainPpt(deck: WDeck): Uint8Array {
-	const layout = layoutDocumentStream(withMasterRelativeRunStyles(deck));
+	const layout = layoutDocumentStream(withMasterRelativeRunStyles(prepareContent(deck)));
 	return assemble(finishUnencrypted(layout, 256 + Math.max(0, deck.slides.length - 1)), false);
 }
 

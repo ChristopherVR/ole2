@@ -16,7 +16,7 @@ import { atom, childOf, childrenOf, cloneNode, container, encodeNodes, patched, 
 import type { EditSession } from './session.js';
 import { writeLine, type PptLineChange } from './shape-format.js';
 import { addTextRecords } from './shape-insert.js';
-import { getProp, PROP, setComplexProp, setProps, setTextProp } from './shape-props.js';
+import { getComplexProp, getProp, PROP, setComplexProp, setProps, setTextProp } from './shape-props.js';
 import { findShape, FSP, fspOf, groupSpace, patriarchOf, readAnchor, shapeFlags, shapeIdOf, writeAnchor, type FoundShape, type Rect } from './shape-tree.js';
 import { checkText, refuse, TextBody } from './text-body.js';
 
@@ -51,6 +51,17 @@ export interface TableGrid {
 	down: Edge[][];
 }
 
+/** One change of the grid, which the OOXML copy of the table repeats. */
+export type TableStep =
+	| { readonly kind: 'insert' | 'delete'; readonly axis: 'row' | 'column'; readonly at: number }
+	| { readonly kind: 'merge' | 'unmerge'; readonly row: number; readonly column: number; readonly rowSpan: number; readonly columnSpan: number };
+
+export interface TableChanges {
+	readonly steps: readonly TableStep[];
+	/** Shape identifiers of new cells with those of the cells that they were copied from. */
+	readonly copies: ReadonlyMap<number, number>;
+}
+
 export const isTable = (shape: PptNode): boolean =>
 	(shapeFlags(shape) & FSP.group) !== 0 && ((getProp(shape, PROP.tableFlags) ?? 0) & 1) !== 0;
 /** Refuse an edit that would break the grid of the table around a cell. */
@@ -68,20 +79,24 @@ function edgesOf(values: number[]): number[] {
 const indexNear = (edges: readonly number[], value: number): number =>
 	edges.findIndex((edge) => Math.abs(edge - value) <= TOLERANCE);
 
-/** Shrink a cell to the part that another one leaves, if that is a rectangle. */
-function cutBack(cell: TableCell, front: TableCell): boolean {
-	const [bottom, right] = [cell.row + cell.rowSpan, cell.column + cell.columnSpan];
-	const [frontBottom, frontRight] = [front.row + front.rowSpan, front.column + front.columnSpan];
-	if (front.row <= cell.row && frontBottom >= bottom) {
-		if (front.column > cell.column && frontRight >= right) cell.columnSpan = front.column - cell.column;
-		else if (front.column <= cell.column && frontRight < right) [cell.column, cell.columnSpan] = [frontRight, right - frontRight];
-		else return false;
-	} else if (front.column <= cell.column && frontRight >= right) {
-		if (front.row > cell.row && frontBottom >= bottom) cell.rowSpan = front.row - cell.row;
-		else if (front.row <= cell.row && frontBottom < bottom) [cell.row, cell.rowSpan] = [frontBottom, bottom - frontBottom];
-		else return false;
-	} else return false;
-	return true;
+/**
+ * Cut a cell back to the squares that no cell in front of it hides. PowerPoint does so when they form
+ * a rectangle with the cell's own first square; its result for other shapes follows no known rule.
+ */
+function cutBack(cell: TableCell, taken: ReadonlyMap<number, TableCell>, columnCount: number): 'seen' | 'hidden' | undefined {
+	const seen = (row: number, column: number): boolean => taken.get(row * columnCount + column) === cell;
+	const { row, column, rowSpan, columnSpan } = cell;
+	let count = 0;
+	for (let r = row; r < row + rowSpan; r++) for (let c = column; c < column + columnSpan; c++) if (seen(r, c)) count++;
+	if (!count) return 'hidden';
+	if (!seen(row, column)) return undefined;
+	let [width, height] = [1, 1];
+	while (width < columnSpan && seen(row, column + width)) width++;
+	while (height < rowSpan && seen(row + height, column)) height++;
+	for (let r = row; r < row + height; r++) for (let c = column; c < column + width; c++) if (!seen(r, c)) return undefined;
+	if (width * height !== count) return undefined;
+	[cell.rowSpan, cell.columnSpan] = [height, width];
+	return 'seen';
 }
 
 /** Rows, columns and cells of a table. Grid squares without a cell shape are left out. */
@@ -106,6 +121,9 @@ export function readTable({ shape, unit }: FoundShape): TableGrid {
 	const rowCount = ys.length - 1;
 	const columnCount = xs.length - 1;
 	if (rowCount < 1 || columnCount < 1 || rowCount > 1000 || columnCount > 1000) return irregular();
+	// PowerPoint takes more columns than the table was saved with, but shows an ordinary group for more rows.
+	const heights = getComplexProp(shape, PROP.tableRowHeights);
+	if (heights && heights.length >= 2 && rowCount > viewOf(heights).getUint16(0, true)) return irregular();
 	const taken = new Map<number, TableCell>();
 	const placed: TableCell[] = [];
 	for (const { shape: cell, rect } of cells) {
@@ -113,17 +131,13 @@ export function readTable({ shape, unit }: FoundShape): TableGrid {
 		const [top, bottom] = [rect.y, rect.y + rect.height].map((value) => indexNear(ys, value));
 		if (left! < 0 || top! < 0 || right! <= left! || bottom! <= top!) return irregular();
 		const result: TableCell = { shape: cell, row: top!, column: left!, rowSpan: bottom! - top!, columnSpan: right! - left!, diagonals: [] };
-		const covered = new Set<TableCell>();
-		for (let r = top!; r < bottom!; r++)
-			for (let c = left!; c < right!; c++) {
-				const other = taken.get(r * columnCount + c);
-				if (other) covered.add(other);
-				taken.set(r * columnCount + c, result);
-			}
-		// The cell in front hides part of the one behind it.
-		for (const other of covered) if (!cutBack(other, result)) return irregular();
+		for (let r = top!; r < bottom!; r++) for (let c = left!; c < right!; c++) taken.set(r * columnCount + c, result);
 		placed.push(result);
 	}
+	const seen = placed.filter((cell) => {
+		const part = cutBack(cell, taken, columnCount);
+		return part === undefined ? irregular() : part === 'seen';
+	});
 	const across: Edge[][] = ys.map(() => new Array<Edge>(columnCount).fill(undefined));
 	const down: Edge[][] = xs.map(() => new Array<Edge>(rowCount).fill(undefined));
 	for (const { shape: line, rect } of lines) {
@@ -155,7 +169,7 @@ export function readTable({ shape, unit }: FoundShape): TableGrid {
 		y: frame.y,
 		columns: sizes(xs, xs[0]!, xs[columnCount]! - xs[0]!, frame.width),
 		rows: sizes(ys, ys[0]!, ys[rowCount]! - ys[0]!, frame.height),
-		cells: placed.sort((a, b) => a.row - b.row || a.column - b.column),
+		cells: seen.sort((a, b) => a.row - b.row || a.column - b.column),
 		across,
 		down,
 	};
@@ -245,6 +259,7 @@ export function editTable(session: EditSession, sheetId: number, shapeId: number
 	for (const member of allShapes(found.unit))
 		if (member !== found.shape) session.releaseMirrors({ ...found, shape: member, groups: [found.shape] }, 'Table has an OOXML metroBlob mirror');
 	const edit = new GridEditor(session, sheet, grid);
+	session.tableChanges.set(shapeId, edit);
 	edit.fillGaps();
 	change(grid, edit);
 	writeGrid(session, sheetId, found, grid);
@@ -254,7 +269,7 @@ const size = (value: number, what: string): number => {
 	if (!Number.isInteger(value) || value < 1 || value > 0x7fff) refuse(`${what} must be a positive integer in master units`);
 	return value;
 };
-const bodyOf = (cell: PptNode): TextBody | undefined => {
+export const bodyOf = (cell: PptNode): TextBody | undefined => {
 	const box = childOf(cell, OA.ClientTextbox);
 	const headers = box?.children ? childrenOf(box, RT.TextHeaderAtom) : [];
 	if (!box || headers.length !== 1) return undefined;
@@ -271,6 +286,8 @@ function swap(grid: TableGrid): void {
 }
 
 export class GridEditor {
+	readonly steps: TableStep[] = [];
+	readonly copies = new Map<number, number>();
 	readonly #session: EditSession;
 	readonly #sheet: PptNode;
 	readonly #grid: TableGrid;
@@ -299,6 +316,7 @@ export class GridEditor {
 		const document = this.#session.editDocument();
 		const id = newShapeId(document, this.#sheet);
 		patched(fspOf(shape), (view) => view.setUint32(0, id, true));
+		this.copies.set(id, shapeIdOf(cell.shape));
 		const client = childOf(shape, OA.ClientData);
 		if (client?.children) client.children = client.children.filter((node) => node.type !== RT.InteractiveInfo);
 		const body = bodyOf(shape);
@@ -362,15 +380,19 @@ export class GridEditor {
 	}
 	insertRow(at: number, height?: number): void {
 		this.#insertLine(at, height);
+		this.steps.push({ kind: 'insert', axis: 'row', at });
 	}
 	insertColumn(at: number, width?: number): void {
 		this.#swapped(() => this.#insertLine(at, width));
+		this.steps.push({ kind: 'insert', axis: 'column', at });
 	}
 	deleteRow(at: number): void {
 		this.#deleteLine(at);
+		this.steps.push({ kind: 'delete', axis: 'row', at });
 	}
 	deleteColumn(at: number): void {
 		this.#swapped(() => this.#deleteLine(at));
+		this.steps.push({ kind: 'delete', axis: 'column', at });
 	}
 	resize(kind: 'rows' | 'columns', at: number, value: number): void {
 		const sizes = this.#grid[kind];
@@ -400,6 +422,7 @@ export class GridEditor {
 			body.commit();
 		}
 		Object.assign(first, { row, column, rowSpan: bottom - row, columnSpan: right - column });
+		this.steps.push({ kind: 'merge', row, column, rowSpan: bottom - row, columnSpan: right - column });
 		grid.cells = grid.cells.filter((cell) => cell === first || !joined.includes(cell));
 		this.#inside(first, (edges, at, index) => {
 			edges[at]![index] = undefined;
@@ -422,6 +445,7 @@ export class GridEditor {
 			edges[at]![index] = edge;
 		});
 		const { rowSpan, columnSpan } = cell;
+		if (rowSpan * columnSpan > 1) this.steps.push({ kind: 'unmerge', row: cell.row, column: cell.column, rowSpan, columnSpan });
 		cell.rowSpan = cell.columnSpan = 1;
 		for (let r = 0; r < rowSpan; r++)
 			for (let c = 0; c < columnSpan; c++)

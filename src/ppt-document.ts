@@ -23,14 +23,23 @@ import { EditSession } from './ppt/edit/session.js';
 import { setBlip } from './ppt/edit/fill-effects.js';
 import { shapeLineage } from './ppt/edit/shape-lineage.js';
 import { readFillXml, readLineXml } from './ppt/ooxml/drawing-xml.js';
-import { describeCopy, type PptOoxmlCopy } from './ppt/ooxml/shape-copy.js';
+import { ungroupCopy } from './ppt/ooxml/group-copy.js';
+import { readSmartArt, writeNodeText } from './ppt/ooxml/smart-art.js';
+import { textFits } from './ppt/render/diagram-picture.js';
+import { readTheme } from './ppt/render/theme.js';
+import { PptSmartArt } from './ppt/smart-art-model.js';
+import { copyOf, describeCopy, guarded, type PptOoxmlCopy } from './ppt/ooxml/shape-copy.js';
 import { editCopy, heldText, linkOwners, standIn, themeLines } from './ppt/ooxml/stand-in.js';
+import { copyFill, roundFill } from './ppt/ooxml/copy-writer.js';
+import { presetGeometry, presetOf, readPreset } from './ppt/ooxml/geometry-xml.js';
 import { syncCopies } from './ppt/ooxml/sync.js';
+import { redrawStandIns, type PptFallbackPicture } from './ppt/ooxml/redraw.js';
+import { syncTimings } from './ppt/ooxml/timing-copy.js';
 import { readShapeLink, readTextLinks, releaseLinks, writeShapeLink, writeTextLink, type PptLink, type PptLinkChange, type PptLinkTrigger, type PptTextLink } from './ppt/edit/links.js';
 import { readHeaderFooter, writeHeaderFooter, type PptHeaderFooter, type PptHeaderFooterChange } from './ppt/edit/header-footer.js';
 import { addTable, borderOf, cellShapeId, editTable, isTable, keepTable, readTable } from './ppt/edit/tables.js';
 import { PptTable } from './ppt/table-model.js';
-import { clearAnimations, editAnimations, moveTextTargets, readAnimations, removeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
+import { addAnimation, clearAnimations, moveAnimation, moveTextTargets, readAnimations, removeAnimation, retimeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
 import { isHidden, readTransition, setHidden, transitionSound, writeTransition, type PptTransition, type PptTransitionChange, type PptTransitionSound } from './ppt/edit/transitions.js';
 import { addMedia, isMediaKind, readPlayback, writePlayback } from './ppt/edit/media.js';
 import { addFormControl, addOtherControl, editFormControl, readControlState, readFormControl, writeControlState, addObject, describeObject, kindOf, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
@@ -39,10 +48,10 @@ import { PptObject, type PptControlChange, type PptControlStreams, type PptContr
 import { PptChart, type PptChartInput } from './ppt/chart-model.js';
 import { buildChart, chartProgram, drawChart, openChart, storeChart } from './ppt/edit/charts.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
-import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
+import { getComplexProp, getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
 import { groupShapes, restack, stackIndex, ungroupShape } from './ppt/edit/shape-arrange.js';
-import { addConnector, addFreeform, sitePositions, addPicture, addPreset, addTextBox, adjustmentProps, readAdjustments, checkCrop, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
+import { addConnector, addFreeform, sitePositions, addPicture, addPreset, addTextBox, adjustmentProps, changePreset, isPreset, presetNumber, readAdjustments, checkCrop, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
 import { isFreeform, readPath, writePath, type PptOutlineCommand, type PptPathCommand } from './ppt/edit/geometry.js';
 import { addWordArt, readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from './ppt/edit/word-art.js';
 import { presetName, presetType } from './ppt/edit/shape-presets.js';
@@ -69,6 +78,7 @@ export { pptWordArtStyles, type PptWordArt, type PptWordArtAlignment, type PptWo
 export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowAction, PptTextLink } from './ppt/edit/links.js';
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
 export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-footer.js';
+export { PptSmartArt, type PptSmartArtNode } from './ppt/smart-art-model.js';
 export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
 export { pptAnimationEffects } from './ppt/edit/animations.js';
 export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffect, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect, PptMotionPathEffect } from './ppt/edit/animations.js';
@@ -86,7 +96,12 @@ export type { PptShapeBounds } from './legacy-ppt-shape-reader.js';
  * PowerPoint versions prefer: refuse the edit, make it in both copies, or drop the
  * OOXML copy of the shape. 'update' still refuses what a copy cannot follow. */
 export type PptOoxmlMirrorPolicy = 'refuse' | 'update' | 'discard';
-export interface PptDocumentOptions { readonly ooxmlMirror?: PptOoxmlMirrorPolicy }
+export interface PptDocumentOptions {
+	readonly ooxmlMirror?: PptOoxmlMirrorPolicy;
+	/** With 'update': draws the picture of a shape that this package cannot draw itself. */
+	readonly fallbackPicture?: PptFallbackPicture;
+}
+export type { PptFallbackPicture, PptFallbackRequest } from './ppt/ooxml/redraw.js';
 export interface PptReplaceTextOptions {
 	/** Allow removing fields, hyperlinks and bookmarks inside the replaced range. */
 	readonly removeAnchors?: boolean;
@@ -570,14 +585,14 @@ export class PptSlide {
 	get hidden(): boolean { return this.#live().view(session => isHidden(session.read(this.persistId))); }
 	set hidden(value: boolean) { if (value !== this.hidden) this.#live().edit('transition edit', session => setHidden(session.edit(this.persistId, 'Slide'), value)); }
 	/** Animation effects in playing order; effects started by clicking a shape come last. */
-	get animations(): readonly PptAnimation[] { return this.#live().view(session => Object.freeze(readAnimations(session.read(this.persistId)))); }
+	get animations(): readonly PptAnimation[] { return this.#live().view(session => Object.freeze(readAnimations(session.read(this.persistId), session.discardMirrors))); }
 	addAnimation(shape: PptShape, options: PptAnimationOptions): void {
 		if (shape.persistId !== this.persistId) throw new UnsupportedOle2EditError('Animated shape is not on this slide');
-		this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.add(shape.shapeId, { ...options })));
+		this.#live().edit('animation edit', session => addAnimation(session, this.persistId, shape.shapeId, { ...options }));
 	}
 	/** Change when an effect starts and how long it takes. `index` is its position in `animations`. */
-	setAnimationTiming(index: number, change: PptAnimationTiming): void { this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.retime(index, { ...change }))); }
-	moveAnimation(from: number, to: number): void { this.#live().edit('animation edit', session => editAnimations(session, this.persistId, timeline => timeline.move(from, to))); }
+	setAnimationTiming(index: number, change: PptAnimationTiming): void { this.#live().edit('animation edit', session => retimeAnimation(session, this.persistId, index, { ...change })); }
+	moveAnimation(from: number, to: number): void { this.#live().edit('animation edit', session => moveAnimation(session, this.persistId, from, to)); }
 	removeAnimation(index: number): void { this.#live().edit('animation edit', session => removeAnimation(session, this.persistId, index)); }
 	clearAnimations(): void { this.#live().edit('animation edit', session => clearAnimations(session, this.persistId)); }
 	createNotes(text = ''): PptNotes { return this.#live().createNotes(text); }
@@ -795,8 +810,8 @@ export class PptShape {
 	get flipVertical(): boolean { return (this.flags & FSP.flipV) !== 0; }
 	set flipVertical(value: boolean) { this.#flip(FSP.flipV, value); }
 	/** Fill after master and presentation defaults. */
-	get fill(): PptFillFormat { return this.#live().view((found, session) => { const copy = standIn(session, found.shape); if (copy) return readFillXml(copy.properties, copy.style, this.#live().chain(found, session).scheme); const { chain, scheme } = this.#live().chain(found, session); return readFill(chain, scheme, { document: session.document, pictures: session.pkg.pictures }); }); }
-	setFill(change: PptFillChange): void { this.#live().edit('Shape', (found, session) => { if (editCopy(session, found.shape, copy => copy.setFill({ ...change }))) return; if (shapeFlags(found.shape) & FSP.group) refuse('A group has no fill of its own'); writeFill(session, found.shape, change); }); }
+	get fill(): PptFillFormat { return this.#live().view((found, session) => { const copy = standIn(session, found.shape); if (copy) return readFillXml(copy.properties, copy.style, this.#live().chain(found, session).scheme); const { chain, scheme } = this.#live().chain(found, session); return roundFill(session, found.shape, readFill(chain, scheme, { document: session.document, pictures: session.pkg.pictures })); }); }
+	setFill(change: PptFillChange): void { this.#live().edit('Shape', (found, session) => { if (editCopy(session, found.shape, copy => copy.setFill({ ...change }))) return; if (shapeFlags(found.shape) & FSP.group) refuse('A group has no fill of its own'); writeFill(session, found.shape, change); copyFill(session, found, change, item => this.#live().chain(item, session)); }); }
 	/** Outline after master and presentation defaults. */
 	get line(): PptLineFormat { return this.#live().view((found, session) => { const copy = standIn(session, found.shape); if (copy) return readLineXml(copy.line, copy.style, this.#live().chain(found, session).scheme, themeLines(session, this.persistId)); const { chain, scheme } = this.#live().chain(found, session); return readLine(chain, scheme); }); }
 	setLine(change: PptLineChange): void { this.#live().edit('Shape', (found, session) => { if (editCopy(session, found.shape, copy => copy.setLine({ ...change }))) return; if (shapeFlags(found.shape) & FSP.group) refuse('A group has no line of its own'); writeLine(found.shape, change); }); }
@@ -818,11 +833,34 @@ export class PptShape {
 	/** Sides that are left out keep their crop. The frame of the shape does not change. */
 	setCrop(crop: Partial<PptCrop>): void { this.#live().edit('Shape', (found, session) => { if (!getProp(found.shape, PROP.pictureIndex)) refuse('Shape is not a picture'); if (!editCopy(session, found.shape, copy => copy.setCrop(checkCrop({ ...copy.crop!, ...crop })))) writeCrop(found.shape, crop); }); }
 	/** Stored adjustment handles, in the units of the preset; undefined entries use its default. */
-	get adjustments(): readonly (number | undefined)[] { return this.#live().view(found => Object.freeze(readAdjustments(found.shape))); }
+	get adjustments(): readonly (number | undefined)[] { return this.#live().view((found, session) => { const copy = standIn(session, found.shape), size = copy?.size; return Object.freeze(copy ? size && presetOf(copy.properties, size.width, size.height)?.adjustments.slice() || [] : readAdjustments(found.shape)); }); }
 	setAdjustments(values: readonly (number | undefined)[]): void {
-		this.#live().edit('Shape', found => {
+		this.#live().edit('Shape', (found, session) => {
+			const copy = standIn(session, found.shape);
+			if (copy) {
+				const { size } = copy, preset = size && presetOf(copy.properties, size.width, size.height) || refuse('The OOXML copy has no preset outline that the binary format knows');
+				adjustmentProps(values);
+				editCopy(session, found.shape, target => target.setGeometry(presetGeometry(presetNumber(preset.type), values, size!, readPreset(target.properties))));
+				return;
+			}
 			if (shapeFlags(found.shape) & FSP.group) refuse('A group has no adjustments');
 			setProps(found.shape, new Map([...Array.from({ length: 10 }, (_, i) => [PROP.adjustment + i, undefined] as const), ...adjustmentProps(values)]));
+		});
+	}
+	/** Show the shape as another preset, by its name or MSOSPT number. Place, size, fill, line and text stay. */
+	setPresetType(type: string | number, adjustments: readonly (number | undefined)[] = []): void {
+		this.#live().edit('Shape', (found, session) => {
+			keepTable(found, 'reshaped');
+			const value = presetNumber(type), copy = standIn(session, found.shape);
+			if (copy) {
+				if (copy.kind === 'connector') refuse('A connector cannot take another preset');
+				adjustmentProps(adjustments);
+				const size = copy.size ?? refuse('The OOXML copy states no size');
+				editCopy(session, found.shape, target => target.setGeometry(presetGeometry(value, adjustments, size)));
+				return;
+			}
+			if (shapeFlags(found.shape) & (FSP.group | FSP.connector | FSP.ole) || (!isFreeform(found.shape) && fspOf(found.shape).instance !== 0 && !isPreset(fspOf(found.shape).instance))) refuse('Only freeforms and preset shapes can take another preset');
+			changePreset(found.shape, value, adjustments);
 		});
 	}
 	/** Slide positions of the connection sites, in the order that `addConnector` numbers them; undefined when they are not known. */
@@ -854,6 +892,23 @@ export class PptShape {
 	get object(): PptObject | undefined { return this.#live().object(this); }
 	/** The chart of an embedded Excel or Microsoft Graph chart; undefined for other shapes. */
 	get chart(): PptChart | undefined { return this.#live().chart(this); }
+	/** Nodes of SmartArt, which only the OOXML copy of the shape holds; undefined for other shapes. */
+	get smartArt(): PptSmartArt | undefined {
+		if (this.#live().view(found => guarded(() => { const copy = copyOf(found.shape); return copy?.kind !== 'smartArt' || !copy.related({ type: 'diagramData' }); }))) return undefined;
+		return new PptSmartArt(this, {
+			read: () => this.#live().view(found => guarded(() => readSmartArt(copyOf(found.shape) ?? refuse('SmartArt has lost its OOXML copy')))),
+			write: (id, text) => this.#live().edit('Shape', (found, session) => {
+				if (!session.updateMirrors) refuse("SmartArt exists only in an OOXML copy, which needs ooxmlMirror: 'update'");
+				if (found.groups.some(group => hasMirror(group))) refuse('Shape is part of another OOXML copy');
+				const copy = copyOf(found.shape) ?? refuse('SmartArt has lost its OOXML copy'), theme = readTheme(session, this.persistId, sheetScheme(session, this.persistId));
+				checkText(text);
+				guarded(() => {
+					writeNodeText(copy, id, text, shape => textFits(shape, theme));
+					copy.store(found.shape, true);
+				});
+			}),
+		});
+	}
 	/** Rows, columns and cells of a table; undefined for other shapes. */
 	get table(): PptTable | undefined { return this.#live().table(); }
 	/** Click action of the whole shape. */
@@ -889,12 +944,15 @@ export class PptDocument extends Ole2DocumentBase {
 	/** The save this session started from; own later edits are folded into one. */
 	#baseline: { revision: number; value: PptBaseline } | undefined;
 	#mirrorPolicy: PptOoxmlMirrorPolicy = 'refuse';
+	/** Asked for the picture that programs without OOXML copies show, where this package cannot draw it. */
+	fallbackPicture: PptFallbackPicture | undefined;
 	readonly #handles = new Map<string, unknown>();
 
 	constructor(input: Uint8Array, options: PptDocumentOptions = {}) {
 		super(input);
 		this.#model = { revision: this.revision, value: readModel(this.getBytes()) };
 		if (options.ooxmlMirror !== undefined) this.ooxmlMirror = options.ooxmlMirror;
+		this.fallbackPicture = options.fallbackPicture;
 	}
 	/** Policy for edits of shapes that have an OOXML copy; 'refuse' by default. */
 	get ooxmlMirror(): PptOoxmlMirrorPolicy { return this.#mirrorPolicy; }
@@ -1053,7 +1111,11 @@ export class PptDocument extends Ole2DocumentBase {
 			const session = this.#newSession();
 			start = baseline ?? session.pkg.baseline;
 			result = change(session);
-			if (session.updateMirrors) syncCopies(session, new PptPackage(session.pkg.baseline.bytes), (found, persistId) => shapeLineage(session, persistId, found));
+			if (session.updateMirrors) {
+				syncCopies(session, new PptPackage(session.pkg.baseline.bytes), (found, persistId) => shapeLineage(session, persistId, found));
+				redrawStandIns(session, new PptPackage(session.pkg.baseline.bytes), persistId => sheetScheme(session, persistId), this.fallbackPicture);
+			}
+			if (!session.discardMirrors) syncTimings(session, () => new PptPackage(session.pkg.baseline.bytes));
 			bytes = settleProject(session, session.commit(start));
 			model = readModel(bytes);
 			const check = new PptPackage(bytes);
@@ -1312,7 +1374,12 @@ export class PptDocument extends Ole2DocumentBase {
 			remove: () => { read(); this.#apply('shape edit', session => deleteShape(session, persistId, shapeId)); },
 			ungroup: () => {
 				read();
-				const ids = this.#apply('shape edit', session => ungroupShape(session, persistId, shapeId));
+				const ids = this.#apply('shape edit', session => {
+					const found = findShape(session.read(persistId), shapeId), copy = hasMirror(found.shape) ? copyOf(found.shape) : undefined;
+					if (copy?.kind !== 'group' || shapeFlags(found.shape) & FSP.group) return ungroupShape(session, persistId, shapeId);
+					if (!session.updateMirrors) refuse("Group exists only in an OOXML copy, which needs ooxmlMirror: 'update'");
+					return guarded(() => ungroupCopy(session, persistId, findShape(session.edit(persistId, 'Slide'), shapeId), copy, getComplexProp(found.shape, PROP.metroBlob)!, readTheme(session, persistId, sheetScheme(session, persistId)), this.fallbackPicture));
+				});
 				return Object.freeze(this.#shapes(this.#findSheet(id, persistId)).filter(shape => ids.includes(shape.shapeId)));
 			},
 			chain: (found, session) => shapeLineage(session, persistId, found),
