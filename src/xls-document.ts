@@ -87,7 +87,7 @@ export type XlsReadonly<T> = T extends Map<infer K, infer V> ? ReadonlyMap<K, Xl
 function snapshot<T>(value: T): XlsReadonly<T> {
  const copy = structuredClone(value);
  const freeze = (item: unknown): void => {
-  if (!item || typeof item !== 'object') return;
+  if (!item || typeof item !== 'object' || ArrayBuffer.isView(item)) return;
   if (item instanceof Map) for (const entry of item.values()) freeze(entry);
   else for (const entry of Object.values(item)) freeze(entry);
   Object.freeze(item);

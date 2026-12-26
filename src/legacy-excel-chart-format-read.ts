@@ -3,6 +3,7 @@
  *
  * @module legacy-excel-chart-format-read
  */
+import { fillDetails, type XlsChartFillDetails } from './legacy-excel-chart-fill.js';
 import { readLineXml } from './legacy-excel-chart-line-xml.js';
 import type { XlsChartErrorBars, XlsChartLabels, XlsChartTrendline } from './legacy-excel-chart-parts-read.js';
 import { CH, field, find, findAll, nodeData, readSeriesText, type ChartNode } from './legacy-excel-chart-records.js';
@@ -24,7 +25,8 @@ export interface XlsChartData {
 	cache: XlsCellValue[];
 }
 
-export interface XlsChartFill {
+/** Details are missing where the file keeps them in a form that is not read. */
+export interface XlsChartFill extends XlsChartFillDetails {
 	type: 'none' | 'solid' | 'gradient' | 'pattern' | 'picture';
 	/** `RRGGBB` */
 	rgb?: string;
@@ -158,13 +160,16 @@ export function readFill(list: readonly ChartNode[] | undefined): XlsChartFill |
 	const pattern = field(area, 8);
 	if (pattern === 0) return { type: 'none' };
 	const gel = find(list, CH.gelFrame);
-	const properties = gel && fillProperties(nodeData(gel));
+	const bytes = gel && nodeData(gel);
+	const properties = bytes && fillProperties(bytes);
 	if (properties) {
 		const { type: kind, color } = properties;
+		const more = kind ? fillDetails(bytes, kind) : {};
+		const rgb = color ?? rgbAt(area.rec.data, 0);
 		// msofillSolid, msofillPattern, msofillTexture, msofillPicture, then the shaded kinds.
-		if (kind === 1) return { type: 'pattern', rgb: rgbAt(area.rec.data, 0) };
-		if (kind === 2 || kind === 3) return { type: 'picture' };
-		if (kind >= 4) return { type: 'gradient', rgb: rgbAt(area.rec.data, 0) };
+		if (kind === 1) return { type: 'pattern', rgb, ...more };
+		if (kind === 2 || kind === 3) return { type: 'picture', ...more };
+		if (kind >= 4) return { type: 'gradient', rgb, ...more };
 		if (color !== undefined) return { type: 'solid', rgb: color };
 	}
 	return { type: pattern === 1 ? 'solid' : 'pattern', rgb: rgbAt(area.rec.data, 0) };

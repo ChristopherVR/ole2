@@ -57,6 +57,7 @@ import {
 	textTarget,
 	type ChartNode,
 } from './legacy-excel-chart-records.js';
+import { legendPlace, plotAreaPlace, textPlace, type XlsChartPlace, type XlsPlotAreaPlace } from './legacy-excel-chart-place.js';
 import type { XlsShape } from './legacy-excel-shape-read.js';
 import { viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
@@ -65,6 +66,11 @@ import type { XlsCellValue } from './legacy-excel-workbook-types.js';
 
 export * from './legacy-excel-chart-format-read.js';
 export * from './legacy-excel-chart-parts-read.js';
+export type { XlsChartFillDetails, XlsChartFillPicture, XlsChartGradient } from './legacy-excel-chart-fill.js';
+export type { XlsChartPlace, XlsPlotAreaPlace } from './legacy-excel-chart-place.js';
+
+/** Charts whose labels move around a centre. */
+const ROUND: ReadonlySet<string> = new Set(['pie', 'doughnut', 'pieOfPie', 'barOfPie']);
 
 export type XlsChartType =
 	| 'column'
@@ -154,6 +160,7 @@ export interface XlsChartAxis {
 	majorGridlineFormat?: XlsChartLine;
 	minorGridlineFormat?: XlsChartLine;
 	titleFont?: XlsChartFont;
+	titlePlace?: XlsChartPlace;
 	labelFont?: XlsChartFont;
 }
 export type XlsChartAxisName = 'category' | 'value' | 'series' | 'secondaryCategory' | 'secondaryValue';
@@ -175,14 +182,25 @@ export interface XlsChart {
 	groups: XlsChartGroup[];
 	title?: XlsChartText;
 	titleFont?: XlsChartFont;
+	titlePlace?: XlsChartPlace;
+	/** Set when the title is the name of the only series, which the file does not repeat. */
+	automaticTitle?: true;
 	/** Font of texts that name none. */
 	font?: XlsChartFont;
 	axes: { [K in XlsChartAxisName]?: XlsChartAxis };
-	legend?: { position: XlsLegendPosition; font?: XlsChartFont };
+	legend?: {
+		position: XlsLegendPosition;
+		font?: XlsChartFont;
+		/** Where it was dragged to, and the side for which the plot area still leaves room. */
+		place?: XlsChartPlace;
+		side?: Exclude<XlsLegendPosition, 'manual'>;
+	} & XlsChartAreaFormat;
 	dataTable?: XlsChartDataTable;
 	series: XlsChartSeries[];
 	chartArea: XlsChartAreaFormat;
-	plotArea: XlsChartAreaFormat;
+	plotArea: XlsChartAreaFormat & { place?: XlsPlotAreaPlace };
+	/** Size in points when the chart was last saved. */
+	size?: { width: number; height: number };
 	/** Of a 3-D chart. */
 	walls?: XlsChartAreaFormat;
 	floor?: XlsChartAreaFormat;
@@ -529,7 +547,7 @@ export function readChart(
 			if (key !== 0xffff && !pointFormats.has(key)) pointFormats.set(key, undefined);
 		const points = [...pointFormats].sort(([a], [b]) => a - b).flatMap(([point, entry]) => {
 			const attached = find(entry?.children, CH.attachedLabel);
-			const labels = readLabels(texts.get(`${index},${point}`), attached, context, true);
+			const labels = readLabels(texts.get(`${index},${point}`), attached, context, true, ROUND.has(type));
 			const format = { ...readFormat(entry, type), ...(labels ? { labels } : {}) };
 			return Object.keys(format).length ? [{ index: point, ...format }] : [];
 		});
@@ -582,6 +600,8 @@ export function readChart(
 		if (title) axis.title = title;
 		const titleFont = title && textFont(titleNode(parent.children, AXIS_TARGETS[type]!), context);
 		if (titleFont) axis.titleFont = titleFont;
+		const place = title && textPlace(titleNode(parent.children, AXIS_TARGETS[type]!), 'plotArea');
+		if (place) axis.titlePlace = place;
 		axes[name] = axis;
 	}
 	for (const item of [...root, ...body]) {
@@ -592,10 +612,19 @@ export function readChart(
 	if (root.some((item) => item.rec.op === 0x005d)) unsupported.add('drawings');
 
 	const title = readTitle(body, 1, context);
-	const titleFont = title && textFont(titleNode(body, 1), context);
+	const titleItem = titleNode(body, 1);
+	const titleFont = titleItem && !isDeletedText(titleItem) ? textFont(titleItem, context) : undefined;
 	const defaults = findAll(body, CH.defaultText).map((item) => body[body.indexOf(item) + 1]);
 	const font = textFont(defaults.at(-1), context);
 	const legend = legendNode(body);
+	const titlePlace = title && textPlace(titleNode(body, 1), 'chart');
+	const automaticTitle = !title && series.length === 1 && titleItem !== undefined && !isDeletedText(titleItem);
+	const area = find(root, CH.chart)?.rec.data;
+	const size = area && area.length >= 16 ? { width: viewOf(area).getInt32(8, true) / 65536, height: viewOf(area).getInt32(12, true) / 65536 } : undefined;
+	const plotPlace = plotAreaPlace(body);
+	const moved = legend && legendPlace(legend.node);
+	const legendLayout = moved && find(legend.node.children, CH.layout)?.rec.data;
+	const side = legendLayout && LEGEND_POSITIONS[(legendLayout[16]! >> 1) & 0x0f];
 	const legendFont = legend && textFont(find(legend.node.children, CH.text), context);
 	const dataTable = readDataTable(body);
 	const surfaces = groups.some((group) => group.view3d) ? axisNodes(body) : [];
@@ -610,15 +639,18 @@ export function readChart(
 		groups,
 		...(title ? { title } : {}),
 		...(titleFont ? { titleFont } : {}),
+		...(titlePlace ? { titlePlace } : {}),
+		...(automaticTitle ? { automaticTitle } : {}),
 		...(font ? { font } : {}),
 		axes,
 		...(legend
-			? { legend: { position: legendPosition(legend.node), ...(legendFont ? { font: legendFont } : {}) } }
+			? { legend: { position: legendPosition(legend.node), ...(legendFont ? { font: legendFont } : {}), ...(moved ? { place: moved } : {}), ...(side && side !== 'manual' ? { side } : {}), ...areaFormat(find(legend.node.children, CH.frame)) } }
 			: {}),
 		...(dataTable ? { dataTable } : {}),
 		series,
 		chartArea: areaFormat(find(body, CH.frame)),
-		plotArea: areaFormat(plot?.rec.op === CH.frame ? plot : undefined),
+		plotArea: { ...areaFormat(plot?.rec.op === CH.frame ? plot : undefined), ...(plotPlace ? { place: plotPlace } : {}) },
+		...(size && size.width > 0 && size.height > 0 ? { size } : {}),
 		...(walls ? { walls: surfaceFormat(walls.node) } : {}),
 		...(floor ? { floor: surfaceFormat(floor.node) } : {}),
 		emptyCells: EMPTY_CELLS[properties?.[2] ?? 0] ?? 'gap',

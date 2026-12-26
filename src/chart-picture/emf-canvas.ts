@@ -48,6 +48,9 @@ const WIDTHS =
 const advance = (code: number): number => (WIDTHS[code - 32] ?? (code >= 0x2e80 ? 1000 : 556)) / 1000;
 /** Average width of other faces in relation to the substitute face. */
 const FACES: Readonly<Record<string, number>> = { calibri: 0.9, 'aptos narrow': 0.88, 'times new roman': 0.9, cambria: 0.97, garamond: 0.84, verdana: 1.15, georgia: 1.03, 'segoe ui': 1.01 };
+/** Distance between lines of text in relation to the size of the font. */
+const LINES: Readonly<Record<string, number>> = { calibri: 1.22, 'aptos narrow': 1.22, aptos: 1.22, cambria: 1.17, verdana: 1.215, tahoma: 1.207, georgia: 1.136, 'segoe ui': 1.33, 'courier new': 1.133, garamond: 1.125 };
+export const lineHeight = (face = 'Arial'): number => LINES[face.toLowerCase()] ?? 1.15;
 const FIXED_WIDTH = /^(courier|consolas|lucida console|fixedsys|terminal)/i;
 /** Width of a character of a face, as a fraction of its size. */
 const faceAdvance = (face: string): ((code: number) => number) => {

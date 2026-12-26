@@ -16,6 +16,7 @@ import {
 	type XlsChartLine,
 	type XlsChartText,
 } from './legacy-excel-chart-format-read.js';
+import { textPlace, type XlsChartPlace } from './legacy-excel-chart-place.js';
 import { CH, field, find, findAll, type ChartNode } from './legacy-excel-chart-records.js';
 import { viewOf } from './legacy-excel-stream-model.js';
 import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
@@ -93,6 +94,8 @@ export interface XlsChartLabels {
 	/** Between the parts above; missing when it is Excel's default. */
 	separator?: string;
 	position: XlsLabelPosition;
+	/** Where the label of a point was moved to by hand. */
+	place?: XlsChartPlace;
 	/** Missing when the format follows the cells. */
 	numFmt?: string;
 	/** Text typed into the label of a point, instead of the parts above. */
@@ -299,6 +302,7 @@ export function readLabels(
 	attached: ChartNode | undefined,
 	context: ChartContext,
 	point: boolean,
+	pie = false,
 ): XlsChartLabels | undefined {
 	const parts = labelContents(text, attached);
 	if (!text) return parts && { ...parts, legendKey: false, position: 'auto' };
@@ -324,6 +328,8 @@ export function readLabels(
 	const font = textFont(text, context);
 	if (font) label.font = font;
 	if (hidden) label.hidden = true;
+	const place = point ? textPlace(text, pie ? 'pie' : 'plotArea') : undefined;
+	if (place) label.place = place;
 	const shown = Object.values(parts!).includes(true);
 	return shown || typed || hidden ? label : undefined;
 }

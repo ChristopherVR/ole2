@@ -17,8 +17,13 @@ import type {
 	XlsChartSeries,
 } from '../legacy-excel-chart-read.js';
 import type { XlsCellValue } from '../legacy-excel-workbook-types.js';
-import { EmfCanvas, textWidth, type Point, type Stroke } from './emf-canvas.js';
+import { averageColor, bitmapFile } from './bitmap.js';
+import type { EmfCanvas, Fill, Point, Stroke } from './emf-canvas.js';
+import { ascent, clip, heightOf, keyWidth, widthOf, type Box, type TextLook } from './layout.js';
 import type { ChartSource } from './source.js';
+
+export { shaded } from './paint.js';
+export type { Box, TextLook } from './layout.js';
 
 export const MAX_POINTS = 4000;
 const LINE_WIDTH = { hairline: 0.5, thin: 0.75, medium: 1.5, thick: 2.25 } as const;
@@ -31,12 +36,6 @@ const DASHES: Partial<Record<XlsChartLine['style'], readonly number[]>> = {
 export const GRID: Stroke = { rgb: '808080', width: 0.5 };
 export const AXIS: Stroke = { rgb: '404040', width: 0.75 };
 export const THIN: Stroke = { rgb: '000000', width: 0.5 };
-export interface Box {
-	x: number;
-	y: number;
-	w: number;
-	h: number;
-}
 export type Drawn = XlsChartSeries & {
 	index: number;
 	numbers: (number | undefined)[];
@@ -44,11 +43,6 @@ export type Drawn = XlsChartSeries & {
 	title: string;
 	formats: ReadonlyMap<number, XlsChartPoint>;
 };
-export interface TextLook {
-	size: number;
-	bold?: boolean;
-	rgb?: string;
-}
 /** Where a text lies in relation to its point. */
 export type Side = 'center' | 'above' | 'below' | 'left' | 'right';
 /** What a label can show besides the value of its point. */
@@ -67,23 +61,16 @@ const textOf = (value: XlsCellValue | undefined): string =>
 	value === null || value === undefined ? '' : typeof value === 'object' ? value.error : String(value);
 export const isPie = ({ type }: Pick<XlsChartGroup, 'type'>): boolean =>
 	type === 'pie' || type === 'doughnut' || type === 'pieOfPie' || type === 'barOfPie';
-/** A colour made darker, from 0 (black) to 1 (as it is). */
-export const shaded = (rgb: string, by: number): string =>
-	[0, 2, 4]
-		.map((at) =>
-			Math.round(Math.max(0, Math.min(1, by)) * (Number.parseInt(rgb.slice(at, at + 2), 16) || 0))
-				.toString(16)
-				.padStart(2, '0'),
-		)
-		.join('')
-		.toUpperCase();
-
 export class ChartPainter {
 	readonly chart: XlsChart;
 	readonly series: Drawn[];
-	/** Automatic text size in points. */
+	/** Text size of the axes in points. */
 	readonly size: number;
-	readonly #baseFont: number;
+	/** The chart area. A chart sheet leaves a small margin around it. */
+	readonly frame: Box;
+	/** The plot area without the labels of its axes, once it is known. */
+	plot: Box;
+	readonly #images = new Map<XlsChartFill, Fill>();
 	readonly #late: (() => void)[] = [];
 
 	constructor(
@@ -94,9 +81,10 @@ export class ChartPainter {
 	) {
 		const { chart } = source;
 		this.chart = chart;
-		this.size = Math.max(6, Math.min(12, Math.min(width / 36, height / 22)));
-		const axis = chart.axes.value ?? chart.axes.category;
-		this.#baseFont = axis?.labelFont?.size ?? (axis ? chart.font?.size : undefined) ?? chart.legend?.font?.size ?? chart.font?.size ?? 10;
+		this.size = this.look((chart.axes.value ?? chart.axes.category)?.labelFont).size;
+		const margin = source.sheet ? 4 : 0;
+		this.frame = { x: margin, y: margin, w: width - margin * 2, h: height - margin * 2 };
+		this.plot = this.frame;
 		this.series = chart.series.map((series, index) => ({
 			...series,
 			index,
@@ -128,9 +116,21 @@ export class ChartPainter {
 		const at = slot < 8 ? (line ? 32 : 24) + slot : 8 + ((slot + (line ? 32 : 24)) % 56);
 		return palette[at] ?? '808080';
 	}
-	fill(fill: XlsChartFill | undefined, fallback: string | undefined): string | undefined {
+	fill(fill: XlsChartFill | undefined, fallback: string | undefined): Fill | undefined {
 		if (!fill) return fallback;
-		return fill.type === 'none' ? undefined : (fill.rgb ?? fallback ?? 'C0C0C0');
+		if (fill.type === 'none') return undefined;
+		const { gradient, pattern, picture, backRgb = 'FFFFFF' } = fill;
+		const rgb = fill.rgb ?? fallback ?? 'C0C0C0';
+		if (gradient) return gradient;
+		if (pattern) return { rows: pattern, rgb, back: backRgb };
+		if (!picture) return rgb;
+		let found = this.#images.get(fill);
+		if (!found) {
+			const image = bitmapFile(picture.data);
+			found = image ? { image, tile: picture.tile, rgb: averageColor(image) } : rgb;
+			this.#images.set(fill, found);
+		}
+		return found;
 	}
 	stroke(line: XlsChartLine | undefined, fallback: Stroke | undefined): Stroke | undefined {
 		if (!line) return fallback;
@@ -147,7 +147,7 @@ export class ChartPainter {
 		return this.stroke(series.line, { rgb: this.auto(series.index, true), width: 1.5 });
 	}
 	/** Fill of a point; `vary` gives every point an automatic colour of its own. */
-	pointFill(series: Drawn, point: number, vary: boolean): string | undefined {
+	pointFill(series: Drawn, point: number, vary: boolean): Fill | undefined {
 		const own = series.formats.get(point)?.fill;
 		return this.fill(own ?? series.fill, this.auto(vary ? point : series.index, false));
 	}
@@ -190,7 +190,7 @@ export class ChartPainter {
 			if (type === 'plus') lines([-1, 0, 1, 0]);
 		}
 	}
-	/** Sample of a series, as in the legend, `width` wide. */
+	/** Sample of a series, as in the legend, `width` wide; that of an area is as high. */
 	key(series: Drawn, x: number, middle: number, width: number, point = -1): void {
 		if (this.isLine(series)) {
 			const stroke = this.lineOf(series);
@@ -205,26 +205,23 @@ export class ChartPainter {
 			this.marker(series, series.marker, x + width / 2, middle);
 			return;
 		}
-		const half = width * 0.19;
-		this.canvas.rect(x + width / 2 - half, middle - half, half * 2, half * 2, this.pointFill(series, Math.max(0, point), point >= 0), this.edge(series));
+		this.canvas.rect(x, middle - width / 2, width, width, this.pointFill(series, Math.max(0, point), point >= 0), this.edge(series));
 	}
 
 	// --- text -------------------------------------------------------------------
 
-	/** Font sizes are kept relative to those of the axes, because objects scale with their shape. */
-	look(font: XlsChartFont | undefined, factor = 1, bold = false): TextLook {
-		if (!font) return { size: this.size * factor, bold };
-		const ratio = Math.max(0.6, Math.min(2.5, font.size / (this.#baseFont || 10) || 1));
-		return { size: this.size * ratio, bold: font.bold, ...(font.rgb ? { rgb: font.rgb } : {}) };
+	/** How a text looks: its own font, or else that of the chart. */
+	look(font: XlsChartFont | undefined, bold = false): TextLook {
+		const own = font ?? this.chart.font;
+		if (!own) return { size: 10, bold };
+		const { name, size, italic, rgb } = own;
+		return { size: Math.max(1, Math.min(200, size || 10)), bold: font ? font.bold : bold || own.bold, ...(italic ? { italic } : {}), ...(name ? { face: name } : {}), ...(rgb ? { rgb } : {}) };
 	}
 	textWidth(text: string, look: TextLook): number {
-		return textWidth(text, look.size, look.bold);
+		return widthOf(text, look);
 	}
 	clip(text: string, room: number, look: TextLook): string {
-		if (this.textWidth(text, look) <= room) return text;
-		let end = Math.min(text.length, 400);
-		while (end > 1 && this.textWidth(`${text.slice(0, end)}...`, look) > room) end--;
-		return `${text.slice(0, end)}...`;
+		return clip(text, room, look);
 	}
 	category(series: Drawn, index: number, axis: XlsChartAxis | undefined = this.chart.axes.category): string {
 		const value = series.categoryNames[index];
@@ -265,24 +262,27 @@ export class ChartPainter {
 		if (!labels) return;
 		const lines = this.labelLines(series, point, labels, facts).map((line) => line.slice(0, 200));
 		if (!lines.some(Boolean)) return;
-		this.note(lines, at, side, this.look(labels.font), labels.legendKey ? { series, point } : undefined);
+		const { place } = labels;
+		const moved: Point = place?.of === 'plotArea' ? [place.x * this.plot.w, place.y * this.plot.h] : place && !place.of ? [place.x * this.frame.w, place.y * this.frame.h] : [0, 0];
+		this.note(lines, at, side, this.look(labels.font), labels.legendKey ? { series, point } : undefined, moved);
 	}
 	/** Lines of text on one side of a point, above everything else and inside the picture. */
-	note(lines: readonly string[], [x, y]: Point, side: Side, look: TextLook, key?: { series: Drawn; point: number }): void {
-		const { size } = look;
-		const mark = key ? size * 1.6 : 0;
+	note(lines: readonly string[], [x, y]: Point, side: Side, look: TextLook, key?: { series: Drawn; point: number }, moved: Point = [0, 0]): void {
+		const height = heightOf(look);
+		const sample = key ? keyWidth(look, this.isLine(key.series)) : 0;
+		const mark = key ? sample + height * 0.2 : 0;
 		const w = Math.max(...lines.map((line) => this.textWidth(line, look))) + mark;
-		const h = lines.length * size * 1.15;
-		const gap = size * 0.35;
+		const h = lines.length * height;
+		const gap = height * 0.39;
 		const keep = (value: number, half: number, room: number): number => (half * 2 > room ? room / 2 : Math.max(half, Math.min(room - half, value)));
-		const cx = keep(side === 'left' ? x - gap - w / 2 : side === 'right' ? x + gap + w / 2 : x, w / 2, this.width);
-		const cy = keep(side === 'above' ? y - gap - h / 2 : side === 'below' ? y + gap + h / 2 : y, h / 2, this.height);
+		const cx = keep((side === 'left' ? x - gap - w / 2 : side === 'right' ? x + gap + w / 2 : x) + moved[0], w / 2, this.width);
+		const cy = keep((side === 'above' ? y - gap - h / 2 : side === 'below' ? y + gap + h / 2 : y) + moved[1], h / 2, this.height);
 		this.later(() => {
 			if (key) {
 				const vary = this.groupOf(key.series).varyColors && !this.isLine(key.series);
-				this.key(key.series, cx - w / 2, cy, size * 1.3, vary ? key.point : -1);
+				this.key(key.series, cx - w / 2, cy, sample, vary ? key.point : -1);
 			}
-			lines.forEach((line, i) => this.canvas.text(line, cx + mark / 2, cy - h / 2 + size * (0.92 + i * 1.15), { ...look, align: 'center' }));
+			lines.forEach((line, i) => this.canvas.text(line, cx + mark / 2, cy - h / 2 + ascent(look) + i * height, { ...look, align: 'center' }));
 		});
 	}
 }
