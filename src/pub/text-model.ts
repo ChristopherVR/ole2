@@ -6,6 +6,7 @@ import { signedOf, type PubField } from './fields.js';
 import { insertMergeField, mergeColumns, tokenColumn } from './merge-source.js';
 import type { QuillRun } from './quill.js';
 import type { PubSession } from './session.js';
+import { unshrink } from './shown-size.js';
 import {
 	characterFormat,
 	CP,
@@ -17,6 +18,7 @@ import {
 	type PubParagraphChange,
 	type PubParagraphFormat,
 } from './text-format.js';
+import type { TextSource } from './text-measure.js';
 import { isLink, readTokens, tokenKind, tokenText, TOKEN_KIND, type PubFieldKind } from './tokens.js';
 
 /** Access to the document that owns a handle. */
@@ -147,6 +149,14 @@ export class PubText {
 			return Object.freeze(runs);
 		});
 	}
+	/** @internal */
+	get source(): TextSource {
+		const mark = this.#read(({ quill, tables }, { base, part }) => {
+			const at = base + part.end;
+			return characterFormat(effectiveCharacters(lookAt(quill.characters, at), lookAt(quill.paragraphs, at), tables), tables);
+		});
+		return { text: this.text, paragraphs: this.paragraphs, runs: this.runs, mark };
+	}
 	get paragraphs(): readonly PubParagraph[] {
 		return this.#read(({ quill, tables }, { base, part }) => {
 			const [from, to] = [base + part.start, base + part.end];
@@ -171,9 +181,12 @@ export class PubText {
 	}
 	/** Change character formatting; leave the range out for the whole text. */
 	format(change: PubCharacterChange, range?: TextRange): void {
+		const source = change?.fontSizePoints === undefined ? undefined : this.source;
 		this.#change(range, (session, index, inner) => {
 			// The paragraph mark follows when the whole text is formatted.
 			const whole = range === undefined ? { start: inner.start, end: inner.end + 1 } : inner;
+			// Publisher works from the size before it shrank the text, and ignores a new one next to it.
+			if (source) unshrink(session, this.#story, source);
 			session.quill = formatStoryCharacters(session.quill, index, whole, change, session.scheme);
 		});
 	}

@@ -34,6 +34,9 @@ import { linkFrames, unlinkFrames } from './edit-frames.js';
 import { deleteBackground, deletePage, duplicatePage, ensureBackground, isMasterHalf, movePage, PAGE_NAME, renameMaster, setMaster } from './edit-pages.js';
 import { withoutLayout } from './layout.js';
 import { readLayoutGuides, setLayoutGuides, type PubLayoutGuides, type PubLayoutGuidesChange } from './layout-guides.js';
+import { sizeInFrame, storeSizes } from './shown-size.js';
+import { readHyphenation, readTextFit, setHyphenation, setTextFit, type PubTextFit } from './text-fit.js';
+import type { PubMeasureOptions, PubTextMeasure, PubTextSize } from './text-measure.js';
 import { PubText, type PubHost } from './text-model.js';
 import { PubTable } from './table-model.js';
 
@@ -387,6 +390,47 @@ export class PubShape {
 	get text(): PubText | undefined {
 		const story = this.#field(SHAPE.story);
 		return story === undefined || this.type === 'table' ? undefined : new PubText(this.#host, story);
+	}
+	/**
+	 * How the text changes its size with the frame: `shrink` when it is too long, or
+	 * `bestFit` to fill the frame. Publisher sets the size when it opens the file;
+	 * `text` has the size of the last time.
+	 */
+	get textFit(): PubTextFit {
+		const story = this.#field(SHAPE.story);
+		return story === undefined || this.type === 'table' ? 'none' : this.#read((_found, session) => readTextFit(session, story));
+	}
+	set textFit(value: PubTextFit) {
+		this.#edit((session) => {
+			const story = this.text?.storyId ?? refusePub('A shape without text cannot fit it');
+			setTextFit(session, story, value);
+		});
+	}
+	/** Whether Publisher may divide words at the end of a line. Linked frames share the setting. */
+	get hyphenation(): boolean {
+		const story = this.#field(SHAPE.story);
+		return story !== undefined && this.#read((_found, session) => readHyphenation(session, story));
+	}
+	set hyphenation(value: boolean) {
+		this.#edit((session) => setHyphenation(session, this.#field(SHAPE.story) ?? refusePub('A shape without text has no hyphenation'), value));
+	}
+	/**
+	 * Work out the height of the text and, with `textFit`, the size that Publisher
+	 * shows. `measure` gives the width and line height of a piece of text, in the
+	 * font that the caller has. Text that runs around other shapes is measured as if
+	 * they were not there. For tables see `PubTable.measureRows()`.
+	 */
+	measureText(measure: PubTextMeasure, options: PubMeasureOptions = {}): PubTextSize {
+		const text = this.text ?? refusePub('The shape has no text to measure');
+		return this.#read((_found, session) => sizeInFrame(session, this.id, text.storyId, text.source, measure, options).size);
+	}
+	/** Like `measureText()`, and store the size, so that other readers show the text as Publisher does. */
+	fitText(measure: PubTextMeasure, options: PubMeasureOptions = {}): PubTextSize {
+		const text = this.text ?? refusePub('The shape has no text to measure');
+		const { source } = text;
+		const { size, resize } = this.#read((_found, session) => sizeInFrame(session, this.id, text.storyId, source, measure, options));
+		if (size.fontSizePoints !== undefined) this.#edit((session) => storeSizes(session, text.storyId, source, size, resize));
+		return size;
 	}
 	/** Every frame the text flows through, in reading order. */
 	get linkedShapeIds(): readonly number[] {

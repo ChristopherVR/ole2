@@ -12,12 +12,14 @@ part needs the Access database engine that comes with Office. tables.pub has tab
 and links before Publisher merged, split, turned, flipped, grouped and linked them, and
 tables-changed.pub is the result. web.pub is the publication of build-web-source.mjs after
 Publisher opened and saved it, which needs the built library (dist). design.pub has a
-calendar from the Design Gallery, for the month in which the script runs. The rules of generate-pub-fixtures.ps1 hold here too:
+calendar from the Design Gallery, for the month in which the script runs. fitted.pub is the
+publication of build-fit-source.mjs after Publisher opened and saved it, with
+fitted.expected.json as the sizes it shows; Arial must be installed. The rules of generate-pub-fixtures.ps1 hold here too:
 Publisher must not be running, and files are saved in a neutral directory because
 Publisher stores their paths.
 #>
 param(
-	[string[]]$Only = @('effects', 'old-forms', 'merge', 'tables', 'web', 'design'),
+	[string[]]$Only = @('effects', 'old-forms', 'merge', 'tables', 'web', 'design', 'fit'),
 	[string]$Library = (Join-Path $PSScriptRoot '../../../dist/index.js'),
 	[string]$OutputDirectory = $PSScriptRoot,
 	[string]$WorkDirectory = (Join-Path $env:PUBLIC 'ole2-pub-fixtures')
@@ -282,6 +284,25 @@ function New-Web($app) {
 	$document.Close()
 	'web.pub'
 }
+function New-Fit($app) {
+	$source = Join-Work 'fit-source.pub'
+	node (Join-Path $PSScriptRoot 'build-fit-source.mjs') (Resolve-Path $Library).Path $source
+	$document = $app.Open($source, $false, $false)
+	$said = [ordered]@{}
+	foreach ($shape in $document.Pages(1).Shapes) {
+		if ($shape.HasTable) {
+			$said[$shape.Name] = [ordered]@{ rows = @($shape.Table.Rows | ForEach-Object { [math]::Round($_.Height, 2) }) }
+		} else {
+			$range = $shape.TextFrame.TextRange
+			$sizes = foreach ($at in 1..$range.Length) { [math]::Round($range.Characters($at, 1).Font.Size, 1) }
+			$said[$shape.Name] = [ordered]@{ fit = $shape.TextFrame.AutoFitText; sizes = @($sizes | Select-Object -Unique); lines = $range.LinesCount; overflows = [bool]$shape.TextFrame.Overflowing }
+		}
+	}
+	[IO.File]::WriteAllText((Join-Work 'fitted.expected.json'), (($said | ConvertTo-Json -Depth 4) -replace "`r`n", "`n") + "`n", $utf8)
+	$document.SaveAs((Join-Work 'fitted.pub'), 1)
+	$document.Close()
+	'fitted.pub', 'fitted.expected.json'
+}
 
 $app = New-Object -ComObject Publisher.Application
 $app.AutomationSecurity = 3
@@ -293,6 +314,7 @@ try {
 	if ($Only -contains 'tables') { $names += New-Tables $app }
 	if ($Only -contains 'web') { $names += New-Web $app }
 	if ($Only -contains 'design') { $names += New-Design $app }
+	if ($Only -contains 'fit') { $names += New-Fit $app }
 } finally {
 	try { $app.ActiveDocument.Close() } catch { Write-Verbose 'Publisher already closed the publication.' }
 	try { $app.Quit() } catch { Write-Verbose 'Publisher already ended.' }

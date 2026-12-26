@@ -34,6 +34,8 @@ export type { NewOleObject, PubEmbeddedObject, PubObjectFile } from './pub/ole-o
 export type { PubFormControl, PubFormControlChange, PubFormControlItem, PubFormControlType } from './pub/form-controls.js';
 export type { PubLayoutGuides, PubLayoutGuidesChange } from './pub/layout-guides.js';
 export type { PubDesignObject, PubDesignObjectChange, PubDesignPart, PubMonth } from './pub/design-objects.js';
+export type { PubTextFit } from './pub/text-fit.js';
+export type { PubMeasureOptions, PubTextExtent, PubTextMeasure, PubTextSize } from './pub/text-measure.js';
 export type { PubFormSettings, PubFormSettingsChange } from './pub/web-parts.js';
 export type { PubStyleChange } from './pub/edit-styles.js';
 export type { PubMasterOptions } from './pub/edit-pages.js';

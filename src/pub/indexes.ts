@@ -89,7 +89,9 @@ function indexStories(contents: PubContents, stories: readonly number[], lastLay
 					{ id: 9, type: 0x58, data: UNFITTED },
 				]);
 			const count = counts.get(id) ?? 1;
-			return { ...item, fields: withField(item.fields ?? [], FRAME_COUNT, count > 1 ? wordField(FRAME_COUNT, count) : undefined) };
+			const fields = withField(item.fields ?? [], FRAME_COUNT, count > 1 ? wordField(FRAME_COUNT, count) : undefined);
+			// A copied text comes with its settings but without a layout.
+			return { ...item, fields: numberOf(fields, LAYOUT_ID) === undefined ? withField(fields, LAYOUT_ID, longField(LAYOUT_ID, ++last)) : fields };
 		}),
 	);
 }

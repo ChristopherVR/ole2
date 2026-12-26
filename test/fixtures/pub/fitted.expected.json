@@ -1,0 +1,199 @@
+{
+  "bestFit-10-3": {
+    "fit": 2,
+    "sizes": [
+      16.4
+    ],
+    "lines": 3,
+    "overflows": false
+  },
+  "bestFit-24-3": {
+    "fit": 2,
+    "sizes": [
+      16.5
+    ],
+    "lines": 3,
+    "overflows": false
+  },
+  "shrink-24-3": {
+    "fit": 1,
+    "sizes": [
+      16.5
+    ],
+    "lines": 3,
+    "overflows": false
+  },
+  "none-12-3": {
+    "fit": 0,
+    "sizes": [
+      12.0
+    ],
+    "lines": 2,
+    "overflows": false
+  },
+  "bestFit-10-8": {
+    "fit": 2,
+    "sizes": [
+      12.2
+    ],
+    "lines": 4,
+    "overflows": false
+  },
+  "bestFit-24-8": {
+    "fit": 2,
+    "sizes": [
+      11.9
+    ],
+    "lines": 4,
+    "overflows": false
+  },
+  "shrink-24-8": {
+    "fit": 1,
+    "sizes": [
+      11.9
+    ],
+    "lines": 4,
+    "overflows": false
+  },
+  "none-12-8": {
+    "fit": 0,
+    "sizes": [
+      12.0
+    ],
+    "lines": 4,
+    "overflows": false
+  },
+  "bestFit-10-14": {
+    "fit": 2,
+    "sizes": [
+      9.4
+    ],
+    "lines": 5,
+    "overflows": false
+  },
+  "bestFit-24-14": {
+    "fit": 2,
+    "sizes": [
+      9.4
+    ],
+    "lines": 5,
+    "overflows": false
+  },
+  "shrink-24-14": {
+    "fit": 1,
+    "sizes": [
+      9.6
+    ],
+    "lines": 5,
+    "overflows": true
+  },
+  "none-12-14": {
+    "fit": 0,
+    "sizes": [
+      12.0
+    ],
+    "lines": 4,
+    "overflows": true
+  },
+  "bestFit-10-26": {
+    "fit": 2,
+    "sizes": [
+      7.0
+    ],
+    "lines": 7,
+    "overflows": false
+  },
+  "bestFit-24-26": {
+    "fit": 2,
+    "sizes": [
+      7.0
+    ],
+    "lines": 7,
+    "overflows": false
+  },
+  "shrink-24-26": {
+    "fit": 1,
+    "sizes": [
+      9.6
+    ],
+    "lines": 5,
+    "overflows": true
+  },
+  "none-12-26": {
+    "fit": 0,
+    "sizes": [
+      12.0
+    ],
+    "lines": 4,
+    "overflows": true
+  },
+  "one-line": {
+    "fit": 0,
+    "sizes": [
+      40.0
+    ],
+    "lines": 1,
+    "overflows": true
+  },
+  "least": {
+    "fit": 1,
+    "sizes": [
+      16.0
+    ],
+    "lines": 1,
+    "overflows": true
+  },
+  "spaced": {
+    "fit": 1,
+    "sizes": [
+      10.1
+    ],
+    "lines": 3,
+    "overflows": false
+  },
+  "tight": {
+    "fit": 2,
+    "sizes": [
+      20.1
+    ],
+    "lines": 3,
+    "overflows": false
+  },
+  "exact": {
+    "fit": 0,
+    "sizes": [
+      24.0
+    ],
+    "lines": 2,
+    "overflows": true
+  },
+  "mixed": {
+    "fit": 1,
+    "sizes": [
+      8.3,
+      24.0
+    ],
+    "lines": 4,
+    "overflows": false
+  },
+  "indents": {
+    "fit": 0,
+    "sizes": [
+      12.0
+    ],
+    "lines": 4,
+    "overflows": true
+  },
+  "rows": {
+    "rows": [
+      58.0,
+      97.18
+    ]
+  },
+  "merged": {
+    "rows": [
+      30.0,
+      119.43
+    ]
+  }
+}

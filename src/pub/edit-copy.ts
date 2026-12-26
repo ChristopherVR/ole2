@@ -16,6 +16,7 @@ import { ART, BACKGROUND_DRAWING, clientFields, clientRecord, PAGE_DRAWING, type
 import { copyObjectStorage } from './ole-objects.js';
 import { FT, joinBytes, longField, numberOf, u32, viewOf, withField, type PubField } from './fields.js';
 import type { PubSession } from './session.js';
+import { copyTextFit } from './text-fit.js';
 import { SHAPE } from './shape-fields.js';
 
 type Twins = ReadonlyMap<number, number>;
@@ -76,6 +77,7 @@ function copyObjects(session: PubSession, roots: readonly number[], units: reado
 		const copy = copyStory(session.quill, session.storyIndex(story));
 		session.quill = copy.quill;
 		stories.set(story, copy.id);
+		copyTextFit(session, story, copy.id);
 	}
 	putObjects(
 		session,
