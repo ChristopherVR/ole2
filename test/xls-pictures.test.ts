@@ -212,6 +212,14 @@ describe('XLS pictures', () => {
 		reopen(document);
 	});
 
+	it('stores SVG files as EMF of the same size, and says why it cannot', () => {
+		const svg = (body: string) => new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48">${body}</svg>`);
+		const document = createXls(), sheet = document.sheets[0]!, picture = sheet.insertPicture(svg('<circle cx="20" cy="20" r="15"/>'), { row: 1, col: 1 });
+		expect([picture.snapshot.format, Math.round(picture.bounds!.width), Math.round(picture.bounds!.height)]).toEqual(['emf', 72, 36]);
+		reopen(document);
+		refuses(document, () => sheet.insertPicture(svg('<g filter="url(#a)"/>'), { row: 1, col: 1 }), 'unsupported-picture: the SVG file has a filter');
+	});
+
 	it('converts GIF and TIFF files and sizes them for the screen that is asked for', () => {
 		const file = (name: 'gif' | 'tiff-rgb-none'): Uint8Array => new Uint8Array(Buffer.from(samples[name].file, 'base64'));
 		const document = createXls();

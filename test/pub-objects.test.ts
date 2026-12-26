@@ -148,6 +148,12 @@ describe('shape effects in publications', () => {
 		shape.setBorderArt(null);
 		expect(reopened(doc)[0]!.borderArt).toBeUndefined();
 	});
+	it('stores an SVG picture as EMF, which border art cannot use', () => {
+		const doc = createPub(), svg = text('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><circle cx="20" cy="20" r="15"/></svg>');
+		doc.pages[0]!.addPicture(svg, at(20, 20));
+		expect(reopened(doc)[0]!.picture?.format).toBe('emf');
+		refuses(doc, () => doc.addBorderArt('A', svg), /WMF, PNG/);
+	});
 	it('draws border art from bitmaps', () => {
 		// Publisher draws nothing for a bitmap file, so the pixels are in a metafile: 24 bits, bottom row first.
 		const art = (picture: Uint8Array): Uint8Array => borderPicture(picture);

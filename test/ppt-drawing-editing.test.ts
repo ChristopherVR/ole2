@@ -8,6 +8,7 @@ import { getComplexProp, setComplexProp } from '../src/ppt/edit/shape-props.js';
 import { findShape } from '../src/ppt/edit/shape-tree.js';
 import { connectorRules } from '../src/ppt/edit/shape-structure.js';
 import { PptDocument as Deck } from '../src/ppt-document.js';
+import samples from './fixtures/pictures/pictures.json' with { type: 'json' };
 import { describeSlide, editing, expectRefusal, reopen } from './ppt-editing-helpers.js';
 
 const PNG = Uint8Array.from(
@@ -60,6 +61,21 @@ describe('PPT picture insertion', () => {
 		expect([stored.image?.format, stored.references]).toEqual([format, 1]);
 		if (format !== 'wmf') expect(stored.image!.data).toEqual(data);
 		expect(saved.slides.slice(0, 4).map(describeSlide)).toEqual(before);
+	});
+	it.each([
+		['gif', 'png', new Uint8Array(Buffer.from(samples.gif.file, 'base64'))],
+		['tiff', 'png', new Uint8Array(Buffer.from(samples['tiff-rgb-lzw'].file, 'base64'))],
+		['svg', 'emf', new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><circle cx="20" cy="20" r="15"/></svg>')],
+	])('stores a %s as %s when it is added and when it replaces another', (_, format, data) => {
+		const { document, slide } = canvas(), picture = slide.addPicture({ data: PNG, bounds: box(0, 0), name: 'Old' });
+		slide.addPicture({ data, bounds: box(0, 0), name: 'New' });
+		picture.replacePicture(data);
+		const saved = reopen(document), formatOf = (name: string) => saved.pictures[find(saved, name).pictureIndex! - 1]!.image?.format;
+		expect([formatOf('New'), formatOf('Old')]).toEqual([format, format]);
+	});
+	it('says why an SVG file cannot be stored', () => {
+		const { document, slide } = canvas(), data = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><g filter="url(#a)"/></svg>');
+		expectRefusal(document, () => slide.addPicture({ data, bounds: box(0, 0) }), /the SVG file has a filter/);
 	});
 	it('changes and clears one side of a crop', () => {
 		const { document, slide } = canvas();

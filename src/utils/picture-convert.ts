@@ -1,10 +1,13 @@
 /**
  * Pictures in the formats that binary Office files hold. Office stores a GIF
  * or TIFF file as PNG when it saves such a document, and so does this module.
+ * An SVG file becomes an enhanced metafile.
  *
  * @module utils/picture-convert
  */
+import { convertSvgToEmf, isSvg } from '../svg-to-emf.js';
 import { decodeGif, gifAnimation } from './gif-decoder.js';
+import { UnsupportedOle2EditError } from '../ole2-document-error.js';
 import type { PngPartOptions } from './png-encoder.js';
 import { encodeRasterPng } from './raster-image.js';
 import { decodeTiff, isTiff } from './tiff-decoder.js';
@@ -45,13 +48,23 @@ function animationChunks(gif: Uint8Array): PngPartOptions['after'] {
  * A picture file that DOC, XLS, PPT, VSD and PUB can store. PNG, JPEG, BMP, EMF
  * and placeable WMF files are returned as they are. The first frame of a GIF
  * and the first page of a TIFF become PNG; an animated GIF stays complete in a
- * chunk of the PNG, where Office looks for it. Undefined for other formats, and
- * for files that are damaged, too large or use an unsupported variant.
+ * chunk of the PNG, where Office looks for it. An SVG file becomes EMF.
+ * Undefined for other formats, and for files that are damaged, too large or use
+ * an unsupported variant; with `explain`, an SVG file that cannot be converted
+ * throws the reason instead.
  */
-export function convertPictureForOffice(bytes: Uint8Array): OfficePicture | undefined {
+export function convertPictureForOffice(bytes: Uint8Array, { explain = false }: { readonly explain?: boolean } = {}): OfficePicture | undefined {
 	if (!(bytes instanceof Uint8Array) || bytes.length > MAX_FILE) return undefined;
 	const format = formatOf(bytes);
 	if (format) return { format, bytes };
+	if (isSvg(bytes)) {
+		try {
+			return { format: 'emf', bytes: convertSvgToEmf(bytes) };
+		} catch (error) {
+			if (explain || !(error instanceof UnsupportedOle2EditError)) throw error;
+			return undefined;
+		}
+	}
 	const image = isTiff(bytes) ? decodeTiff(bytes) : decodeGif(bytes);
 	if (!image) return undefined;
 	return 'jpeg' in image ? { format: 'jpg', bytes: image.jpeg } : { format: 'png', bytes: encodeRasterPng(image, isTiff(bytes) ? [] : animationChunks(bytes)) };

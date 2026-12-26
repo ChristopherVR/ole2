@@ -86,6 +86,7 @@ export {
 	type CompoundFileOpenOptions, type CompoundFilePath, type CompoundFileSource, type CompoundFileSyncHandle, type CompoundFileTarget,
 } from './cfb-file.js';
 export { clearUnusedSectors } from './cfb-in-place.js';
+export { convertSvgToEmf, isSvg, type SvgConversionOptions } from './svg-to-emf.js';
 export * from './doc-sprm.js';
 export * from './doc-char-props.js';
 export * from './doc-para-props.js';
