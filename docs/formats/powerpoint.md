@@ -30,7 +30,7 @@ Replaced and deleted content stays in the earlier save. Call `document.compact()
 `slide.texts`, `shape.texts`, `notes.texts` and `master.texts` hold text wherever the file stores it: in the shape, or in the outline with the shape pointing at it.
 
 - `text.text = value` and `text.replaceText(start, end, value)` accept any length. Paragraphs are separated by `\r`, line breaks are `\v`. Text is widened to UTF-16 when needed, and formatting, language runs, field positions and link ranges move along.
-- Replacing text that holds a field, or a whole hyperlink or bookmark range, needs `{ removeAnchors: true }`.
+- Links, bookmarks and fields stay with the words that the old and the new text share. A link whose own text is replaced keeps the new text; text put at its beginning or inside it belongs to it, text at its end does not. Only a text that has no word left for one of them is refused, unless `replaceText` gets `{ removeAnchors: true }`.
 - `shape.text` also works on a shape that has no text yet.
 
 ### Links and fields
@@ -79,7 +79,7 @@ Coordinates are master units, 576 per inch (eight per point).
 
 - `bounds` uses the shape's own coordinate space; `absoluteBounds` and `absoluteRotation` are slide coordinates, also inside groups. Both bounds are writable, as are `rotation`, `flipHorizontal` and `flipVertical`.
 - `fill`, `line`, `setFill` and `setLine` cover visibility, colour, opacity, width, dash and arrowheads. `setFill` also takes a `gradient` (linear, rectangular, along the outline with `shape: 'shape'`, or `title`, which PowerPoint 16 draws as rectangular; 2 to 100 stops), one of PowerPoint's 48 `pattern` names, or a `picture`, stretched or tiled.
-- `name`, `description` (alternative text) and `adjustments` are writable.
+- `name`, `description` (alternative text) and `adjustments` are writable, and `shape.setPresetType(type)` turns a preset into another one.
 - `zOrder`, `bringToFront()` and `sendToBack()` restack a shape within its slide or group.
 - `shape.delete()` also removes connector rules and outline text that belong to the shape.
 
@@ -125,7 +125,7 @@ slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: {
 PowerPoint 2007 and later can store an OOXML copy next to a shape's binary records (`shape.mirrored`). PowerPoint 16 falls back to the binary records when the copy is gone. The `ooxmlMirror` option says what an edit of such a shape does:
 
 - `'refuse'`, the default, refuses it.
-- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, fill, line, links, picture and crop, the text styles of masters, and in tables also the text, fill, borders and sizes of cells. What the copy cannot follow is still refused: another shape type or adjustment, ungrouping, new or merged table cells, animations that have a copy, a pattern that is partly transparent.
+- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, shape type and adjustments, fill, line, links, picture and crop, the text styles of masters, animations, the texts of SmartArt, and in tables also the text, fill, borders, sizes, merging, adding and removing of cells. New round gradients (`shape: 'circle'`), and patterns that PowerPoint lists as patterns or that are partly transparent, get a copy, because only OOXML can hold them.
 - `'discard'`, or `shape.discardOoxmlMirror()`, removes the copy of the edited shape. Effects that only OOXML can express are lost with it.
 
 ```ts
@@ -135,7 +135,34 @@ shape.setFill({ color: { rgb: '00AA00' } }); // the glow stays
 shape.ooxmlCopy?.kind; // 'shape'
 ```
 
-A shape with such effects is often only a picture, or a group of a picture and a text box, in its binary records. With `'update'`, `fill`, `line` and `text` of that shape are read from the copy, and edits change the copy; the picture stays as it was, so programs that ignore the copy show the old look. Inside a group, such a shape cannot be turned onto its side.
+A shape with such effects is often only a picture, or a group of a picture and a text box, in its binary records. With `'update'`, `fill`, `line`, `adjustments` and `text` of that shape are read from the copy, and edits change the copy. The picture is drawn again after an edit, so that programs that ignore the copy show the new look, and the frame follows line width and effects as in PowerPoint. Resizing keeps the size of the soft effects. Inside a group, such a shape cannot be turned onto its side.
+
+Some shapes are not drawn here: those with bevels or a 3-D rotation, arrowheads, compound or custom dashed lines, or text that is only in the picture. They keep the old picture unless you give one:
+
+```ts
+const deck = parsePpt(pptBytes, {
+  ooxmlMirror: 'update',
+  // `xml` is the shape as DrawingML and `reason` says why it is not drawn. Undefined keeps the old picture.
+  fallbackPicture: ({ name, xml, width, height, reason }) => pngBytes,
+});
+for (const shape of deck.slides[0]!.shapes) if (shape.ooxmlCopy?.kind === 'shape') shape.setLine({ widthPoints: 3 });
+```
+
+A group with a 3-D rotation is one picture with a copy of the whole group. With `'update'`, `shape.ungroup()` puts its members in its place, each with the rotation of the group, as PowerPoint does. Other programs then see the members flat.
+
+### SmartArt
+
+```ts
+const deck = parsePpt(pptBytes, { ooxmlMirror: 'update' });
+for (const { smartArt: art } of deck.slides.flatMap((slide) => slide.shapes)) {
+  if (!art) continue;
+  console.log(art.layout, art.style, art.colors); // identifiers such as 'urn:microsoft.com/office/officeart/2005/8/layout/cycle4'
+  for (const node of art.nodes) console.log(' '.repeat(node.level), node.text);
+  art.setText(art.nodes[0]!.id, 'Start here');
+}
+```
+
+SmartArt is only in the copy. `shape.smartArt` lists its nodes with `id`, `text`, `level`, `parentId`, `assistant` and `placeholder`. `setText` needs `'update'`. PowerPoint lays the graphic out again when it opens the file. For other programs the picture is drawn from the drawing part of the copy as a metafile: the changed text gets smaller until it fits, and shadows, bevels and pictures in the graphic are left out, unless `fallbackPicture` gives a better one. Nodes cannot be added, moved or removed.
 
 `shape.ooxmlCopy` works under every policy. It gives the kind (`shape`, `connector`, `picture`, `group`, `table`, `smartArt`, `chart` and others), the names of the parts, and the bytes of the package, which is a ZIP file.
 
@@ -178,7 +205,8 @@ slide.moveAnimation(3, 2);
 - `slide.transition` and `slide.setTransition(change)` cover the 97-2003 transition effects with direction, speed and automatic advance; `slide.hidden` skips the slide in a show. Newer effects are stored by PowerPoint as their nearest old one.
 - `setTransition({ sound: { data, name, loop } })` adds a WAV sound, `sound: 'stop'` ends the one that is playing and `sound: null` removes either. `slide.transitionSound` returns the stored sound.
 - `slide.animations` lists effects in playing order. `pptAnimationEffects` names the effects that can be added: every entrance, exit, emphasis and motion path preset of PowerPoint, with their directions. Colour effects take `color`, and `customPath` takes a `path` of `M`, `L` and `C` commands in fractions of the slide, ended by `Z` or `E`. The named paths are the ones that PowerPoint 16 writes.
-- `onClickOf` starts an effect by a click on that shape instead of in the main order. PowerPoint does not animate shapes inside a group, so neither the animated shape nor the one that starts it can be a group member; use the group.
+- `onClickOf` starts an effect by a click on that shape instead of in the main order. The shape can be a member of a group. The animated shape cannot: PowerPoint drops effects on members, so use the group.
+- Slides with newer effects carry an OOXML copy of their animations. `animations` then also lists the effects that only the copy has. Edits of these slides are refused by default; `ooxmlMirror: 'update'` makes them in both.
 - `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
 
 ## Sounds and movies
@@ -219,7 +247,7 @@ document.addSlide();
 - `slide.addObject(...)` embeds Excel, Word and PowerPoint files for their own application and anything else (or any file given a `fileName`) as a package. `shape.delete()` removes an object with its data once the file is compacted.
 - `slide.addObject({ path, preview, bounds })` links to a file instead. `object.path` reads and changes where a linked object, sound or movie points; a link to part of a file, such as a cell range, cannot be moved. With `autoUpdate: true` PowerPoint refreshes the picture when it opens the presentation, and may resize the shape.
 - `slide.addControl({ type: 'checkBox', caption: 'Done', checked: true, bounds })` adds an ActiveX control of Microsoft Forms; `pptControlTypes()` lists the types. `object.control` reads what a control holds (caption, text, state, limits, colours, `font`, `textAlign`, `picture`, `mouseIcon`) and `object.setControl(change)` changes it; `null` removes a font or picture. PNG files become bitmaps, as controls have no PNG pictures. A control of another library is added with `classId`, `progId`, `state` and `preview`, where `state` holds the bytes that such a control wrote; `object.controlState` reads the class and streams of any control, and `object.setControlState(state)` replaces them. When PowerPoint saves a file with new controls it adds a macro project and may add a digit to their names.
-- An object kept only in a shape's OOXML copy, such as SmartArt, appears as its fallback picture or group. `shape.ooxmlCopy` says what it is and gives its package. With `ooxmlMirror: 'update'` it can be moved, resized, named and deleted; its content is not modelled or drawn.
+- An object kept only in a shape's OOXML copy appears as its fallback picture or group. `shape.ooxmlCopy` says what it is and gives its package. With `ooxmlMirror: 'update'` it can be moved, resized, named and deleted. [SmartArt](#smartart) has a model of its own.
 
 ## Charts
 
@@ -259,7 +287,7 @@ board.addChart({
 
 ## Limits
 
-- PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy.
+- PowerPoint 16 shows a pattern fill correctly but lists it as a texture unless the shape has an OOXML copy. This is also true of its own files without the copy. `ooxmlMirror: 'update'` adds the copy.
 - Shapes inside a group cannot be animated; PowerPoint drops such effects. Movies can only be linked.
 - Pictures of charts are simplified until the chart is opened. Macros and their forms are in `presentation.vba`: see [VBA projects](./vba.md).
 - Password-protected presentations need their password: see [Password-protected files](../password-protection.md). Saving one drops its save history.
@@ -267,4 +295,6 @@ board.addChart({
 
 ## Lower-level functions
 
-`readPptSlideTexts(bytes, limits)`, `editPptSlideText` and the record utilities remain available. Limits are the positive integers `maxRecords`, `maxTextBytes` and `maxSlides`, defaulting to 100,000 records, 16 MiB of text and 10,000 slides. `editPptSlideText` keeps its same-length contract; use the document model for anything else.
+`readPptSlideTexts(bytes, limits)`, `editPptSlideText` and the record utilities remain available. Limits are the positive integers `maxRecords`, `maxTextBytes` and `maxSlides`, defaulting to 100,000 records, 16 MiB of text and 10,000 slides. `editPptSlideText` keeps its same-length contract. `replacePptSlideText(bytes, { slideIndex, textIndex, expectedText, text }, options)` takes a text of any length; it saves like the document model and has the same options.
+
+`recoverPpt(bytes)` repairs a presentation that neither `parsePpt` nor PowerPoint opens because its save history is damaged: see [PowerPoint recovery](../cfb-compatibility.md#powerpoint-text-recovery).

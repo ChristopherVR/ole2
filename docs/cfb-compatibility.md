@@ -90,6 +90,8 @@ Use `file.parts()` when every source is synchronous. A source must produce exact
 
 Encrypted documents are refused. Salvaged text is for reading and indexing only; use `readPptSlideTexts` for edit targets.
 
+`recoverPpt(bytes)` goes further and returns `{ mode, data, skippedSaves, diagnostics }`, where `data` is a file that `parsePpt` and PowerPoint open. The slides and other objects stay as they are; only what leads to them is repaired. `mode` is `intact` when nothing was wrong, `save` when a complete save was found (`skippedSaves` counts later ones that are lost), and `directories` when a new save was made from the lists of objects that earlier saves left. Without such lists it throws `PptTextError`, and only `salvagePptText` helps. Encrypted files are refused.
+
 ## Out of scope
 
 The SheetJS `cfb` package also reads and writes ZIP archives and MIME "single file web page" (MHT) containers. They are not compound files, so this package does not handle them.
