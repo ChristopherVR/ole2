@@ -30,9 +30,9 @@ import { PptTable } from './ppt/table-model.js';
 import { clearAnimations, editAnimations, moveTextTargets, readAnimations, removeAnimation, type PptAnimation, type PptAnimationOptions, type PptAnimationTiming } from './ppt/edit/animations.js';
 import { isHidden, readTransition, setHidden, transitionSound, writeTransition, type PptTransition, type PptTransitionChange, type PptTransitionSound } from './ppt/edit/transitions.js';
 import { addMedia, isMediaKind, readPlayback, writePlayback } from './ppt/edit/media.js';
-import { addFormControl, editFormControl, readFormControl, addObject, describeObject, kindOf, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
+import { addFormControl, addOtherControl, editFormControl, readControlState, readFormControl, writeControlState, addObject, describeObject, kindOf, objectOf, readObjectFile, replaceObjectFile, setObjectPath, unusedStorages } from './ppt/edit/objects.js';
 import { drawControl } from './ppt/edit/form-controls.js';
-import { PptObject, type PptControlChange, type PptControlType, type PptPlaybackChange } from './ppt/object-model.js';
+import { PptObject, type PptControlChange, type PptControlStreams, type PptControlType, type PptPlaybackChange } from './ppt/object-model.js';
 import { PptChart, type PptChartInput } from './ppt/chart-model.js';
 import { buildChart, chartProgram, drawChart, openChart, storeChart } from './ppt/edit/charts.js';
 import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillChange, type PptFillFormat, type PptLineChange, type PptLineFormat } from './ppt/edit/shape-format.js';
@@ -72,7 +72,7 @@ export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimatio
 export type { PptTransition, PptTransitionChange, PptTransitionDirection, PptTransitionEffect, PptTransitionSound } from './ppt/edit/transitions.js';
 export { PptChart, type PptChartData, type PptChartEditOptions, type PptChartInput } from './ppt/chart-model.js';
 export { pptControlTypes } from './ppt/edit/form-controls.js';
-export { PptObject, type PptControl, type PptControlChange, type PptControlFont, type PptControlPictureAlign, type PptControlPicturePosition, type PptControlPictureSizeMode, type PptControlTextAlign, type PptControlType, type PptMediaStart, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions, type PptPlayback, type PptPlaybackChange } from './ppt/object-model.js';
+export { PptObject, type PptControl, type PptControlChange, type PptControlFont, type PptControlPictureAlign, type PptControlPicturePosition, type PptControlPictureSizeMode, type PptControlState, type PptControlStreams, type PptControlTextAlign, type PptControlType, type PptMediaStart, type PptObjectFile, type PptObjectKind, type PptObjectReplaceOptions, type PptPlayback, type PptPlaybackChange } from './ppt/object-model.js';
 export type { PptOoxmlCopy, PptOoxmlKind } from './ppt/ooxml/shape-copy.js';
 export type { PptMasterKind } from './ppt/edit/model.js';
 export type { PptMasterLevelStyle, PptMasterTextKind } from './ppt/edit/master-styles.js';
@@ -361,6 +361,21 @@ export interface PptControlOptions extends PptControlChange {
 	/** Picture shown on the slide instead of the drawn one. */
 	readonly preview?: Uint8Array;
 }
+/** A control of another library, from the state that such a control wrote. */
+export interface PptOtherControlOptions {
+	/** Class identifier, such as `{6BF52A52-394A-11D3-B153-00C04F79FAA6}`. */
+	readonly classId: string;
+	/** Program identifier, such as `WMPlayer.OCX.7`. */
+	readonly progId: string;
+	/** The library's own name for the control; the program identifier without one. */
+	readonly typeName?: string;
+	/** Bytes of the stream `Contents`, or all streams by name. */
+	readonly state: PptControlStreams;
+	/** Picture shown on the slide until the control draws itself. */
+	readonly preview: Uint8Array;
+	readonly bounds: PptShapeBounds;
+	readonly name?: string;
+}
 interface PptMediaOptions {
 	/** Picture shown on the slide; a simple icon without one. */
 	readonly preview?: Uint8Array;
@@ -494,8 +509,12 @@ export class PptSlide {
 		const { data, path, autoUpdate = false, fileName, chart = false, preview, showAsIcon = false, name } = options, bounds = { ...options.bounds };
 		return this.#live().add(session => addObject(session, this.persistId, { data, path, autoUpdate, fileName, chart, preview, icon: showAsIcon, bounds, name }), { bounds, ...(name === undefined ? {} : { name }) });
 	}
-	/** Add an ActiveX control of Microsoft Forms, such as a button or a text box. */
-	addControl(options: PptControlOptions): PptShape {
+	/** Add an ActiveX control: one of Microsoft Forms by its type, or one of another library from its class and state. */
+	addControl(options: PptControlOptions | PptOtherControlOptions): PptShape {
+		if ('classId' in options) {
+			const { classId, progId, typeName, state, preview, name } = options, bounds = { ...options.bounds };
+			return this.#live().add(session => addOtherControl(session, this.persistId, { classId, progId, typeName, state, preview, bounds, name }), { bounds, ...(name === undefined ? {} : { name }) });
+		}
 		const { type, name, preview, bounds: { x, y, width, height }, ...change } = options, bounds = { x, y, width, height };
 		return this.#live().add(session => addFormControl(session, this.persistId, type, change, { bounds, name, preview }), { bounds, ...(name === undefined ? {} : { name }) });
 	}
@@ -1297,6 +1316,11 @@ export class PptDocument extends Ole2DocumentBase {
 					playback: () => host.view((found, session) => isMediaKind(kindOf(node(found, session))) ? readPlayback(session, persistId, found.shape) : undefined),
 					setPlayback: change => edit('Playback', (found, session) => writePlayback(session, persistId, found.shape, change)),
 					control: () => host.view((found, session) => readFormControl(session, node(found, session))),
+					controlState: () => host.view((found, session) => readControlState(session, node(found, session))),
+					setControlState: (state, preview) => edit('Control', (found, session) => {
+						writeControlState(session, found.shape, state);
+						if (preview) setBlip(session, found.shape, PROP.pictureIndex, addStoredPicture(session, new Uint8Array(preview)));
+					}),
 					setControl: (change, preview) => {
 						const { width, height } = shape.absoluteBounds ?? shape.bounds ?? refuse('PPT shape has no decoded anchor');
 						edit('Control', (found, session) => {
