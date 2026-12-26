@@ -158,13 +158,13 @@ class Upgrade {
 		return handle;
 	}
 	/** A form that the old file only holds as a picture, drawn again from the original inside that picture. */
-	#drawing({ type, flips, properties, size, middle, extent, pictures }: StoredDrawing, page: number, box: PubRect): number {
+	#drawing({ type, flips, properties, size, sideways, middle, extent, pictures }: StoredDrawing, page: number, box: PubRect): number {
 		// A picture that was scaled in the old version scales the form with it.
-		const [across, down] = extent ? [box.width / extent.width, box.height / extent.height].map((scale) => (Math.abs(scale - 1) < 0.02 ? 1 : scale)) as [number, number] : [1, 1];
-		const [width, height] = size ? [size.width * across, size.height * down] : [box.width, box.height];
+		const [across, down] = extent ? [box.width / extent.width, box.height / extent.height].map((scale) => (Math.abs(scale - 1) < 0.002 ? 1 : scale)) as [number, number] : [1, 1];
+		const [width, height] = size ? [size.width * (sideways ? down : across), size.height * (sideways ? across : down)] : [box.width, box.height];
 		const drawn = DRAWN.some(([from, to]) => type >= from && type <= to);
-		const place = middle && size && across === 1 && down === 1 ? this.#place(middle, size, box) : undefined;
-		const frame = emuRect({ ...(place ?? { x: box.x + (box.width - width) / 2, y: box.y + (box.height - height) / 2 }), width, height });
+		const [x, y] = middle ? [box.x + middle.x * across, box.y + middle.y * down] : [box.x + box.width / 2, box.y + box.height / 2];
+		const frame = emuRect({ x: x - width / 2, y: y - height / 2, width, height });
 		const handle = drawn ? insertDrawn(this.session, page, type, frame) : addForm(this.session, page, type, frame);
 		const { shape } = this.session.shape(handle);
 		const info = shape.children!.find((node) => node.type === ART.info)!;
@@ -178,15 +178,8 @@ class Upgrade {
 		// The anchor depends on the rotation that has just come in.
 		setFrame(this.session, this.session.shape(handle), frame);
 		// The old picture is the box around what is seen, which an outline can overhang on one side.
-		if (!place && (Math.abs(width - box.width) > 4 || Math.abs(height - box.height) > 4)) this.lost.add('exact position of forms that are stored as pictures');
+		if (!middle && (Math.abs(width - box.width) > 4 || Math.abs(height - box.height) > 4)) this.lost.add('exact position of forms that are stored as pictures');
 		return handle;
-	}
-	/** Corner of a stored drawing on its page, unless the picture was moved or scaled after it was saved. */
-	#place(middle: { x: number; y: number }, { width, height }: { width: number; height: number }, box: PubRect): { x: number; y: number } | undefined {
-		const page = this.session.pageSize;
-		const [x, y] = [page.width / EMU / 2 + middle.x, page.height / EMU / 2 + middle.y];
-		const inside = x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height;
-		return inside ? { x: x - width / 2, y: y - height / 2 } : undefined;
 	}
 	#object(old: Pub98Shape, page: number, frame: PubRect): number | undefined {
 		const storage = old.object && readObjectStorage(this.nodes, old.object.number);

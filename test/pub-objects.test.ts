@@ -244,7 +244,7 @@ describe('drawings inside the pictures of Publisher 98 files', () => {
 		const art = doc.pages[0]!.addWordArt({ ...at(20, 20), text: 'Sale', style: 'wave1' });
 		const data = comment(doc, art.id);
 		expect(holdsDrawing(data)).toBe(true);
-		expect(storedDrawing(data)).toMatchObject({ type: 156, flips: 0, plainFill: false });
+		expect(storedDrawing(data)).toMatchObject({ type: 156, flips: 0, pictures: [] });
 	});
 	it('leaves damaged and plain pictures alone', () => {
 		const doc = createPub();
