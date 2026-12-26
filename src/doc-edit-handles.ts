@@ -28,6 +28,8 @@ import { listNumber, listPlaces } from './doc-list-numbers.js';
 import type { DocListNumber } from './doc-list-numbers.js';
 import { dropStorages, insertGraph, insertObject, removeObject, replaceObject, setGraph, setPreview } from './doc-edit-objects.js';
 import type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
+import { insertOtherControl, readControlState, writeControlState } from './doc-edit-other-controls.js';
+import type { DocControlState, DocControlStreams, DocOtherControlOptions } from './doc-edit-other-controls.js';
 import { changeDocControl, controlName, insertControl, readDocControl } from './doc-edit-controls.js';
 import type { DocControl, DocControlChange, DocControlPreviewOptions, DocNewControlOptions } from './doc-edit-controls.js';
 import { readGraph } from './doc-graph.js';
@@ -329,6 +331,10 @@ export interface DocEditableObject {
 	readonly controlName: string | undefined;
 	/** Change such a control and draw its picture again, unless `preview` gives one. */
 	setControl(change: DocControlChange, options?: DocControlPreviewOptions): void;
+	/** Class and streams of an ActiveX control of any library. */
+	readonly controlState: DocControlState | undefined;
+	/** Replace streams of a control of another library with what such a control wrote. Streams that are not named stay. */
+	setControlState(state: DocControlStreams, options?: DocControlPreviewOptions): void;
 	/** Embed another file. The preview and its size stay unless given. */
 	replace(options: DocNewObjectOptions): void;
 	/** Show another picture, or resize the current one when `picture` is left out. */
@@ -1034,6 +1040,8 @@ function objectHandle(editor: DocEditor, object: DocOleObject): DocEditableObjec
 		setChart(change: DocGraphChange) { editor.apply((src) => setGraph(src, find(src), change)); },
 		get control() { return editor.read((src) => readDocControl(src.bytes, find(src))); },
 		get controlName() { return editor.read((src) => controlName(src.bytes, find(src))); },
+		get controlState() { return editor.read((src) => readControlState(src.bytes, find(src))); },
+		setControlState(state: DocControlStreams, options: DocControlPreviewOptions = {}) { editor.apply((src) => writeControlState(src, find(src), state, options.preview)); },
 		setControl(change: DocControlChange, options: DocControlPreviewOptions = {}) { editor.apply((src) => changeDocControl(src, find(src), change, options)); },
 		replace(options: DocNewObjectOptions) { editor.apply((src) => replaceObject(src, find(src), options)); },
 		setPreview(picture: Uint8Array | undefined, options: DocNewPictureOptions = {}) { editor.apply((src) => setPreview(src, find(src), picture, options)); },
@@ -1379,8 +1387,8 @@ export const docHandles = {
 		e.apply((src) => insertObject(src, at, options));
 		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
 	},
-	addControl(e: DocEditor, at: number, options: DocNewControlOptions): DocEditableObject {
-		e.apply((src) => insertControl(src, at, options));
+	addControl(e: DocEditor, at: number, options: DocNewControlOptions | DocOtherControlOptions): DocEditableObject {
+		e.apply((src) => ('classId' in options ? insertOtherControl(src, at, options) : insertControl(src, at, options)));
 		return e.read((src) => objectHandle(e, src.objects.oleObjects.find((o) => o.cp > at) ?? refuse('stale-object')));
 	},
 	addGraph(e: DocEditor, at: number, options: DocNewGraphOptions): DocEditableObject {

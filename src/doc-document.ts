@@ -26,6 +26,7 @@ import { insertEntryField, insertField, insertHyperlink, linkFormat } from './do
 import type { DocNewFieldOptions, DocNewHyperlinkOptions } from './doc-edit-fields.js';
 import { unlistedFields } from './doc-unlisted-fields.js';
 import type { DocEntryField } from './doc-unlisted-fields.js';
+import type { DocOtherControlOptions } from './doc-edit-other-controls.js';
 import { replaceWithAnchors } from './doc-edit-anchors.js';
 import { refuse } from './doc-edit-error.js';
 import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
@@ -329,8 +330,11 @@ export class DocDocument extends Ole2DocumentBase {
 	get objects(): readonly DocEditableObject[] { return docHandles.objects(this.#editor); }
 	/** Embed a file at a position, shown by a preview picture. Office files keep their application; other files need `fileName`. */
 	addObject(cp: number, options: DocNewObjectOptions): DocEditableObject { return docHandles.addObject(this.#editor, cp, options); }
-	/** Add an ActiveX control of Microsoft Forms, such as a `checkBox` or `textBox`, at a position. */
-	addControl(cp: number, options: DocNewControlOptions): DocEditableObject { return docHandles.addControl(this.#editor, cp, options); }
+	/**
+	 * Add an ActiveX control of Microsoft Forms, such as a `checkBox` or `textBox`, at a position. A control of
+	 * another library needs its `classId`, `progId`, a `preview` and the `state` that such a control wrote.
+	 */
+	addControl(cp: number, options: DocNewControlOptions | DocOtherControlOptions): DocEditableObject { return docHandles.addControl(this.#editor, cp, options); }
 	/** Embed a Microsoft Graph chart with its data. Its picture is drawn from the data unless `preview` gives one. */
 	addChart(cp: number, options: DocNewGraphOptions): DocEditableObject { return docHandles.addGraph(this.#editor, cp, options); }
 	/** Only form fields can be filled in. Setting it uses no password; clearing it drops one. */
