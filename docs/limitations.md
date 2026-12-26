@@ -58,7 +58,7 @@ Checked with Word 16 unless another source is named.
 
 ## Excel (XLS)
 
-- Excel 2 to 95 workbooks are read, with or without a compound file for Excel 2, 3 and 4, and become editable after `upgradeToBiff8()`, which returns a list of what it left out. For Excel 5.0/95 that is VBA macros, whose format is not documented, shapes inside charts, pivot tables with calculated fields or items, and damaged objects. For Excel 2, 3 and 4 it is charts, consolidation settings and macros assigned to drawings; workspaces that only list other files are refused.
+- Excel 2 to 95 workbooks are read, with or without a compound file for Excel 2, 3 and 4, and become editable after `upgradeToBiff8()`, which returns a list of what it left out. For Excel 5.0/95 that is VBA macros, whose format is not documented, and pivot tables with calculated fields or items. For Excel 2, 3 and 4 it is charts, consolidation settings and macros assigned to drawings; workspaces that only list other files are refused.
 - `toBiff5()` saves as Excel 5.0/95, and its `lost` names what that format does not hold. JPEG and EMF pictures and the pictures of ActiveX controls need a `convertPicture` callback; without it they are left out. Nothing is written in the formats of Excel 2, 3 and 4.
 - Setting a formula does not calculate it. It stores the caller's cached value or 0, and `recalculationRequired` signals stale results until `recalculate()` has calculated every formula. `calculateAutomatically()` does that after every edit that can change a result; each edit then takes the time of a whole calculation. `requestRecalculation()` marks the file so that Excel recalculates it on opening; edits through the general path set this mark themselves.
 - `recalculate()` keeps the stored result of a formula it cannot calculate, and of every formula that depends on it, and lists them with a reason. Values that are not in the workbook have to come from the caller: VBA and add-in functions, `CUBE...`, `RTD`, `WEBSERVICE`, `STOCKHISTORY` and parts of `INFO` and `CELL` through `resolver`, and current values of other workbooks through `externalWorkbook`. Without the latter the values that the file keeps are used.
@@ -92,6 +92,7 @@ Checked with Word 16 unless another source is named.
 - A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
 - Lists have no merged cells, do not overlap and need a data row. A list for a query needs a database as its source.
 - Excel 16 does not open Excel 2, 3 and 4 files under its default File Block settings; it opens them after `upgradeToBiff8()`.
+- Excel 16 refuses an Excel 5.0/95 file with a damaged object as a whole. `upgradeToBiff8()` leaves the object out, names it and keeps the rest. A shape whose name alone is damaged is kept without it, as in Excel.
 - Connectors cannot be attached to groups, only to their members.
 - GIF and TIFF pictures are stored as PNG, because XLS has no type for GIF and Excel converts both.
 - An Excel 5.0/95 file has 16,384 rows, 255 characters in a cell, one code page and 56 colours, and no merged cells, conditional formats, data validation, hyperlinks or tables.

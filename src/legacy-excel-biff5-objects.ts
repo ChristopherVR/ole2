@@ -114,6 +114,8 @@ export interface Biff5Object {
 	source?: { flags: number; formula: Uint8Array; storage?: number };
 }
 
+const NAMED_LAST = new Set<number>([TYPE.group, TYPE.line, TYPE.rectangle, TYPE.oval, TYPE.arc, TYPE.polygon]);
+
 class Reader {
 	at = 0;
 	readonly #view: DataView;
@@ -183,9 +185,12 @@ export function readBiff5Object(
 	};
 	const name = (): void => {
 		if (nameSize) {
+			// Where only the name follows, Excel shows the shape without a name that has a wrong size.
+			const drawn = NAMED_LAST.has(type);
+			if (drawn && 1 + nameSize > r.left) return;
 			const bytes = r.even(1 + nameSize);
-			if (bytes[0] !== nameSize) refuse('malformed-records');
-			out.name = text(bytes.subarray(1));
+			if (bytes[0] === nameSize) out.name = text(bytes.subarray(1));
+			else if (!drawn) refuse('malformed-records');
 		}
 		if (macro && !CONTROLS.has(type)) assign(macro);
 	};

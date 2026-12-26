@@ -160,4 +160,26 @@ describe('shapes in charts of Excel 5.0/95', () => {
 			}
 		}
 	});
+
+	it('keeps a shape whose name has a wrong size without the name, as Excel does, and leaves out other damaged objects', () => {
+		const damage = (type: number, change: (data: Uint8Array) => void): string[] => {
+			const { nodes, options } = listCompoundFile(fixture('objects'));
+			const book = nodes.find(({ path }) => path[0] === 'Book')!;
+			const all = records(book.data!);
+			const hit = all.find(({ op, data }) => op === 0x005d && viewOf(data).getUint16(4, true) === type)!;
+			change(hit.data);
+			const out = new ByteWriter();
+			for (const { op, data } of all) out.u16(op).u16(data.length).bytes(data);
+			book.data = out.done();
+			const document = parseXls(buildCompoundFile(nodes, options));
+			const before = document.upgradeToBiff8();
+			checkXlsPointers(document.serialize());
+			return [String(document.sheets.flatMap(({ shapes }) => shapes).length), ...before];
+		};
+		const [count, ...lost] = damage(2, () => {});
+		// Field with the size of the name, and the size before the name itself.
+		for (const at of [30, 44]) expect(damage(2, (data) => (data[at] = 0xff))).toEqual([count, ...lost]);
+		// Excel 16 does not open a file with an unknown type of object.
+		expect(damage(2, (data) => (data[4] = 99))).toEqual([String(Number(count) - 1), ...lost, 'drawings']);
+	});
 });
