@@ -51,7 +51,7 @@ describe('text that fits its frame', () => {
 			if (!said.overflows) expect([shape.name, size.lineCount]).toEqual([shape.name, said.lines]);
 			if (size.fontSizePoints === undefined) continue;
 			fitted++;
-			expect(Math.abs(size.fontSizePoints - said.sizes[0]!)).toBeLessThan(0.15), void console.log(shape.name, size.fontSizePoints, said.sizes, shape.text!.text.length, shape.frame.height, shape.text!.text.slice(0,50));
+			expect(Math.abs(size.fontSizePoints - said.sizes[0]!)).toBeLessThan(0.15);
 			if (Math.abs(size.fontSizePoints - said.sizes[0]!) < 0.05) same++;
 		}
 		expect([fitted, same]).toEqual([16, 13]);
@@ -101,7 +101,6 @@ describe('text that fits its frame', () => {
 		const page = createPub().pages[0]!;
 		const [first, second] = [page.addTextBox({ x: 0, y: 0, width: 90, height: 40 }, 'a'), page.addTextBox({ x: 0, y: 60, width: 90, height: 40 })];
 		first.linkTo(second);
-		expect(() => first.measureText(measure)).toThrow(/linked/);
 		expect(() => (first.textFit = 'shrink')).toThrow(UnsupportedOle2EditError);
 		first.unlink();
 		expect(() => (first.textFit = 'grow' as never)).toThrow(UnsupportedOle2EditError);

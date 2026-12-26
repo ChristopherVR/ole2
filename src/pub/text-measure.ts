@@ -39,6 +39,18 @@ export interface PubTextSize {
 	readonly overflows: boolean;
 	/** The columns of a frame that has more than one. */
 	readonly columns?: readonly { readonly heightPoints: number; readonly lineCount: number }[];
+	/** The lines in this frame, also those that find no room in the last one. */
+	readonly lines: readonly PubTextLine[];
+}
+export interface PubTextLine {
+	/** First character in `text`, and the one behind the last. A line around a shape can lie on both sides of it. */
+	readonly start: number;
+	readonly end: number;
+	/** Counted from 0. */
+	readonly column: number;
+	/** From the margin at the top of the frame; for vertical text from the one at the right. */
+	readonly topPoints: number;
+	readonly heightPoints: number;
 }
 
 export interface TextSource {

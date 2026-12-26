@@ -16,6 +16,8 @@ export interface Span {
 }
 export interface TextArea {
 	readonly height: number;
+	/** Width without the parts that are taken. */
+	readonly width?: number;
 	/** Free parts of a line, from left to right. */
 	readonly spans: (top: number, height: number) => readonly Span[];
 	/** Where a line that finds no room can be tried again; undefined below everything that is in the way. */

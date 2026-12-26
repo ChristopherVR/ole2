@@ -91,6 +91,9 @@ const DEFAULT_MARGINS = [91440, 45720, 91440, 45720];
 /** The stored spacing is twice what Publisher shows. */
 export const COLUMN_PROPS = { count: 0x8c, spacing: 0x8d } as const;
 const WRAPS: readonly PubWrap[] = ['none', 'square', 'tight', 'through'];
+/** Text turned by a quarter: field and property. */
+const DOWNWARD = 2;
+const TEXT_FLOW = 0x88;
 const SIDES: readonly PubWrapSide[] = ['both', 'left', 'right', 'largest'];
 const WRAP_NEITHER_SIDE = 4;
 const WRAP_SET = 0x100;
@@ -427,11 +430,23 @@ export class PubShape {
 	set hyphenation(value: boolean) {
 		this.#edit((session) => setHyphenation(session, this.#field(SHAPE.story) ?? refusePub('A shape without text has no hyphenation'), value));
 	}
+	/** Whether the lines run down the frame and follow each other from right to left. */
+	get verticalText(): boolean {
+		return this.#field(SHAPE.orientation) === DOWNWARD;
+	}
+	set verticalText(value: boolean) {
+		this.#edit((session, { shape }) => {
+			if (!this.text) refusePub('Only a frame with text has a direction of text');
+			setFields(session, this.id, (fields) => withField(fields, SHAPE.orientation, value ? longField(SHAPE.orientation, DOWNWARD) : undefined));
+			setProps(shape, new Map([[TEXT_FLOW, value ? 1 : undefined]]));
+			session.quill = withoutLayout(session.quill);
+		});
+	}
 	/**
-	 * Work out the height of the text and, with `textFit`, the size that Publisher
-	 * shows. `measure` gives the width and line height of a piece of text, in the
-	 * font that the caller has. Text that runs around other shapes is measured as if
-	 * they were not there. For tables see `PubTable.measureRows()`.
+	 * Work out the lines and height of the text and, with `textFit`, the size that
+	 * Publisher shows. `measure` gives the width and line height of a piece of text, in
+	 * the font that the caller has. Text goes through columns and linked frames and runs
+	 * around the shapes in front of the frame. For tables see `PubTable.measureRows()`.
 	 */
 	measureText(measure: PubTextMeasure, options: PubMeasureOptions = {}): PubTextSize {
 		const text = this.text ?? refusePub('The shape has no text to measure');

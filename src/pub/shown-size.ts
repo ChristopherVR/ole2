@@ -50,6 +50,8 @@ function areasOf(session: PubSession, handle: number): TextArea[] {
 export interface ShownText {
 	readonly frames: readonly { readonly handle: number; readonly first: number; readonly areas: readonly TextArea[] }[];
 	readonly lay: (to: number) => TextFlow;
+	/** The same without the shapes that the text runs around. */
+	readonly layFree: (to: number) => TextFlow;
 }
 export function shownText(session: PubSession, story: number, source: TextSource, measure: PubTextMeasure, options: PubMeasureOptions, change: (to: number) => (size: number) => number): ShownText {
 	let first = 0;
@@ -60,7 +62,9 @@ export function shownText(session: PubSession, story: number, source: TextSource
 	});
 	const all = frames.flatMap((frame) => frame.areas);
 	const hyphenate = readHyphenation(session, story) ? options.hyphenate : undefined;
-	return { frames, lay: (to) => flowText(source, all, measure, change(to), hyphenate) };
+	const free = all.map((area) => (area.width === undefined ? area : plainArea(area.width, area.height)));
+	const layIn = (areas: readonly TextArea[]) => (to: number): TextFlow => flowText(source, areas, measure, change(to), hyphenate);
+	return { frames, lay: layIn(all), layFree: layIn(free) };
 }
 
 /** Size of the text in a frame, and how each stored size changes to get there. */
@@ -68,7 +72,7 @@ export function sizeInFrame(session: PubSession, handle: number, story: number, 
 	const fit = readTextFit(session, story);
 	const stored = source.mark.fontSizePoints;
 	const change = (to: number) => (size: number): number => (fit === 'bestFit' || (fit === 'shrink' && size === stored) ? to : size);
-	const { frames, lay } = shownText(session, story, source, measure, options, change);
+	const { frames, lay, layFree } = shownText(session, story, source, measure, options, change);
 	const { first, areas } = frames.find((frame) => frame.handle === handle)!;
 	const last = frames.at(-1)!;
 	const end = last.first + last.areas.length - 1;
@@ -77,11 +81,13 @@ export function sizeInFrame(session: PubSession, handle: number, story: number, 
 	if (fit !== 'none' && last.areas.length > 1) refusePub('Text in columns that fits its frame cannot be measured');
 	if (fit !== 'none' && start === undefined) refusePub('The text has no size to change');
 	const laidOut = (size: number): { height: number; lines: number; cut: boolean } => {
-		const { lines, heights, cut } = lay(size);
+		// Publisher looks for the size as if nothing were in the way of the text.
+		const { lines, heights, cut } = layFree(size);
 		return { height: heights[end]!, lines: lines.length, cut };
 	};
 	const shown = fit === 'none' ? (stored ?? 0) : fitSize(fit, start!, lowest, source.text.length, laidOut);
 	const flow = lay(shown);
+	const inside = flow.lines.filter((line) => line.area >= first && line.area < first + areas.length);
 	const own = areas.map((_, i) => ({ heightPoints: rounded(flow.heights[first + i]!), lineCount: flow.lines.filter((line) => line.area === first + i).length }));
 	return {
 		size: Object.freeze({
@@ -90,6 +96,7 @@ export function sizeInFrame(session: PubSession, handle: number, story: number, 
 			lineCount: own.reduce((sum, column) => sum + column.lineCount, 0),
 			overflows: flow.lines.length > 1 && flow.heights[end]! > lowest + NEAR,
 			...(own.length > 1 ? { columns: Object.freeze(own.map((column) => Object.freeze(column))) } : {}),
+			lines: Object.freeze(inside.map(({ start: from, end: to, area, top, height }) => Object.freeze({ start: from, end: to, column: area - first, topPoints: rounded(top), heightPoints: rounded(height) }))),
 		}),
 		resize: change(shown),
 	};

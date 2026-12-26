@@ -45,6 +45,7 @@ export function areaAround(across: number, width: number, height: number, obstac
 	const parts = (top: number, tall: number): Span[] => freeParts(across, across + width, top, top + tall, obstacles);
 	return {
 		height,
+		width,
 		spans: (top, tall) => (Number.isFinite(top) ? parts(top, tall).filter((part) => wide(part) || part.right - part.left === width).map(({ left, right }) => ({ left: left - across, right: right - across })) : [{ left: 0, right: width }]),
 		// A line without room is left empty.
 		below: (top, tall) => (top < height ? top + tall : undefined),
