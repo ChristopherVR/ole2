@@ -177,7 +177,7 @@ slide.moveAnimation(3, 2);
 
 - `slide.transition` and `slide.setTransition(change)` cover the 97-2003 transition effects with direction, speed and automatic advance; `slide.hidden` skips the slide in a show. Newer effects are stored by PowerPoint as their nearest old one.
 - `setTransition({ sound: { data, name, loop } })` adds a WAV sound, `sound: 'stop'` ends the one that is playing and `sound: null` removes either. `slide.transitionSound` returns the stored sound.
-- `slide.animations` lists effects in playing order. `pptAnimationEffects` names the effects that can be added: every entrance, exit, emphasis and motion path preset of PowerPoint, with their directions. Colour effects take `color`, and `customPath` takes a `path` of `M`, `L` and `C` commands in fractions of the slide, ended by `Z` or `E`. The named paths are drawn by this package; they resemble PowerPoint's own but are not the same curves.
+- `slide.animations` lists effects in playing order. `pptAnimationEffects` names the effects that can be added: every entrance, exit, emphasis and motion path preset of PowerPoint, with their directions. Colour effects take `color`, and `customPath` takes a `path` of `M`, `L` and `C` commands in fractions of the slide, ended by `Z` or `E`. The named paths are the ones that PowerPoint 16 writes.
 - `onClickOf` starts an effect by a click on that shape instead of in the main order. PowerPoint does not animate shapes inside a group, so neither the animated shape nor the one that starts it can be a group member; use the group.
 - `removeAnimation(index)`, `clearAnimations()`, and deleting a shape removes its effects. Paragraph effects follow text edits.
 
