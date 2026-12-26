@@ -64,6 +64,9 @@ export type { VsdCharacterChanges, VsdFillChanges, VsdLayerChanges, VsdLineChang
 export * from './ole2-parser-types.js';
 export * from './ole2-parser-write.js';
 export * from './ole2-tree-write.js';
+export {
+	buildCompoundFileParts, type CompoundFileParts, type CompoundFilePartsNode, type CompoundFileStreamData, type CompoundFileStreamSource,
+} from './ole2-tree-parts.js';
 export * from './doc-sprm.js';
 export * from './doc-char-props.js';
 export * from './doc-para-props.js';
