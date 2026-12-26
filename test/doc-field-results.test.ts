@@ -69,6 +69,18 @@ describe('field results', () => {
 		expect(d.updateFields(settings('12:52:00')).every((u) => u.status !== 'updated')).toBe(true);
 	}, 30_000);
 
+	it('writes ordinals in the language of the field', () => {
+		// 1031 is German and 1036 French; Word 16 writes the same.
+		for (const [languageId, ordinal] of [[1031, '21.'], [1036, '21e'], [1033, '21st']] as const) {
+			const d = createDoc({ languageId });
+			d.addField(0, '= 21 \\* CardText');
+			d.addField(0, '= 21 \\* Ordinal');
+			const [first, second] = d.updateFields();
+			expect(first!.result).toBe(ordinal);
+			expect(second).toMatchObject(languageId === 1033 ? { result: 'twenty-one' } : { status: 'skipped', reason: 'unsupported-language' });
+		}
+	});
+
 	it('fills in new fields, also under a password, and keeps their formatting', () => {
 		const d = withFields('Total 1200 units', ['SEQ Figure', 'SEQ Figure', 'REF n \\# "#,##0"', '= n / 7', 'DATE \\@ "d MMMM yyyy"', 'PAGE']);
 		d.addBookmark('n', 6, 10);

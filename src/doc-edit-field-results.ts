@@ -497,12 +497,17 @@ export class Updater {
 		return this.finish(f, p, value);
 	}
 
+	#language(f: DocField): number | undefined {
+		const at = f.cpBegin + 1;
+		return paragraphAt(this.#src, at).runs.find((r) => r.cpStart <= at && at < r.cpEnd)?.props.languageId;
+	}
+
 	/** Apply the formats of the field and check that the result can be stored. */
 	finish(f: DocField, p: ParsedField, value: Value): string {
 		const picture = p.switches.get('#');
 		let { text } = value;
 		if (picture) text = numberPicture(value.number ?? skip('unsupported-format'), picture);
-		text = generalFormat(text, value.number, p.formats).replaceAll(/\r\n?|\n/gu, '\r');
+		text = generalFormat(text, value.number, p.formats, this.#language(f)).replaceAll(/\r\n?|\n/gu, '\r');
 		// A picture, note mark or table cannot be copied as text.
 		if (/[\u0000-\u0008\u000c\u000e-\u001d]/u.test(text)) skip('unsupported-content');
 		// An empty result is stored without its separator; the field is written anew to hold one.

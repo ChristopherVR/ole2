@@ -7,7 +7,7 @@
  */
 
 import { roman } from './doc-number-formats.js';
-import { cardinal, ordinal, ordinalText } from './doc-number-words.js';
+import { cardinal, hasEnglishWords, ordinal, ordinalText } from './doc-number-words.js';
 
 /** A result this package does not work out; the message is the reason. */
 export class FieldValueError extends Error {}
@@ -189,8 +189,11 @@ function numberForm(value: number, name: string): string | undefined {
 	}
 }
 
-/** `\* name`, applied one after the other. `value` is the number behind `text`, when there is one. */
-export function generalFormat(text: string, value: number | undefined, names: readonly string[]): string {
+/**
+ * `\* name`, applied one after the other. `value` is the number behind `text`, when there is one. Numbers in
+ * words are in `language`, that of the field; those of languages other than English are not known here.
+ */
+export function generalFormat(text: string, value: number | undefined, names: readonly string[], language?: number): string {
 	let out = text;
 	for (const name of names) {
 		switch (name.toLowerCase()) {
@@ -199,8 +202,16 @@ export function generalFormat(text: string, value: number | undefined, names: re
 			case 'lower': out = out.toLowerCase(); continue;
 			case 'firstcap': out = out.replace(/\p{L}/u, (c) => c.toUpperCase()); continue;
 			case 'caps': out = out.toLowerCase().replaceAll(/(?<![\p{L}\p{N}'’])\p{L}/gu, (c) => c.toUpperCase()); continue;
-			default: out = numberForm(value ?? skip('unsupported-format'), name) ?? skip('unsupported-format');
+			case 'cardtext': case 'ordtext': case 'dollartext':
+				if (language !== undefined && !hasEnglishWords(language)) skip('unsupported-language');
+				break;
+			case 'ordinal':
+				if (language === undefined || value === undefined) break;
+				out = ordinal(Number.parseInt(numberForm(value, name) ?? skip('unsupported-format'), 10), language);
+				continue;
+			default:
 		}
+		out = numberForm(value ?? skip('unsupported-format'), name) ?? skip('unsupported-format');
 	}
 	return out;
 }
