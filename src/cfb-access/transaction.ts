@@ -9,7 +9,7 @@ import { UnsupportedOle2EditError } from '../ole2-document-error.js';
 import { DIFSECT, DIR_ENTRY_SIZE, ENDOFCHAIN, FATSECT, FREESECT, MAXREGSECT, NOSTREAM } from '../ole2-parser-types.js';
 import { counter, iterate, type CompoundFileStreamData } from '../ole2-tree-parts.js';
 import { loadEntries, MINI_SECTOR, offsetOf, placesOf, type Container } from './container.js';
-import { readAt, writeAt, type Step } from './io.js';
+import { CompoundFileIoError, readAt, writeAt, type Step } from './io.js';
 import { Runs, type SectorTable } from './tables.js';
 
 /** [MS-CFB] 2.9: v3 files stay below 2 GiB. The same offset starts the v4 range lock sector (2.8). */
@@ -32,6 +32,8 @@ export class Transaction {
 	readonly #loose: (readonly [offset: number, length: number])[] = [];
 	readonly #restore: () => void;
 	#writing = false;
+	/** The tables are written: the edit is in the file, whatever happens after. */
+	#stored = false;
 
 	constructor(readonly file: Container) {
 		this.#next = file.sectorCount;
@@ -266,14 +268,20 @@ export class Transaction {
 		file.unused = undefined;
 		yield* loadEntries(file);
 		this.#writing = false;
+		this.#stored = true;
 		if (!clear) return;
-		yield* this.zero(this.#released, 0, this.#released.length * sectorSize, false);
-		for (const place of this.#loose) yield* this.#zeroPlace(place);
-		if (source.flush) yield () => source.flush!();
+		try {
+			yield* this.zero(this.#released, 0, this.#released.length * sectorSize, false);
+			for (const place of this.#loose) yield* this.#zeroPlace(place);
+			if (source.flush) yield () => source.flush!();
+		} catch (error) {
+			throw new CompoundFileIoError(`The edit is stored, but what it released could not all be cleared: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+		}
 	}
 	/** Forget the edit. Nothing in the old part of the file refers to what was added, so that can go. */
 	*rollback(): Step<void> {
 		const { file } = this, { source, sectorSize } = file;
+		if (this.#stored) return;
 		if (this.#writing) { file.interrupted = true; return; }
 		this.#restore();
 		if (source.size === this.#oldSize) return;

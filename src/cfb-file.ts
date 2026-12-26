@@ -60,6 +60,8 @@ export class CompoundFileStreamReader implements CompoundFileStreamSource {
  * keeps its place. New content is written first and the tables last, so an edit
  * that is refused or whose content fails leaves the file as it was; an
  * interruption while the tables are written, such as a power failure, does not.
+ * With `clearReleased` an edit can be stored although clearing its old bytes
+ * fails; the `CompoundFileIoError` says so, and `clearUnused()` clears them later.
  */
 export class CompoundFile {
 	readonly #file: Container;

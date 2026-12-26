@@ -45,7 +45,7 @@ export interface CompoundFileSyncHandle {
 export type CompoundFileInput = Uint8Array | ArrayBuffer | CompoundFileBlob | CompoundFileHandle | CompoundFileSyncHandle | CompoundFileSource | CompoundFileTarget;
 
 export class CompoundFileIoError extends Error {
-	constructor(message: string) { super(message); this.name = 'CompoundFileIoError'; }
+	constructor(message: string, options?: { readonly cause?: unknown }) { super(message, options as ErrorOptions); this.name = 'CompoundFileIoError'; }
 }
 
 /** A file in memory that grows by itself. */

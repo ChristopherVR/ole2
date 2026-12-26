@@ -153,6 +153,26 @@ describe.each([3, 4] as const)('random access to a version %i file', (version) =
 			expect(await readAll(file, 'Large')).toEqual(Buffer.from(payload(30_000)));
 		}
 	});
+	it.each([false, true])('has the old or the new content, or says that it was interrupted, when any one write fails (clearReleased %s)', async (clearReleased) => {
+		const before = contents(sample(version)), after = new Map(before).set('Large', Buffer.from(payload(30_000)).toString('base64')), seen = { old: 0, stored: 0, interrupted: 0 };
+		for (const truncate of [true, false]) for (let failing = 0; ; failing++) {
+			const target = memory(sample(version), truncate), { write } = target.file;
+			let left = failing;
+			const file = await openCompoundFile({ ...target.file, get size() { return target.bytes.length; }, write: async (offset, part) => { if (!left--) throw new Error('disk error'); await write(offset, part); } }, { clearReleased });
+			const error = await file.replace('Large', payload(30_000)).then(() => undefined, (reason: Error) => reason);
+			if (!error) break;
+			expect(error.message).toContain('disk error');
+			const probe = await file.createStorage(['Probe']).then(() => 'edited', (reason: Error) => reason.message);
+			if (probe !== 'edited') { expect(probe).toContain('interrupted-edit'); seen.interrupted++; continue; }
+			const stored = error.message.includes('The edit is stored');
+			seen[stored ? 'stored' : 'old']++;
+			auditCfb(target.bytes);
+			expect(contents(target.bytes)).toEqual(new Map(stored ? after : before).set('Probe', 'storage'));
+		}
+		expect(seen.old).toBeGreaterThan(0);
+		expect(seen.interrupted).toBeGreaterThan(0);
+		expect(seen.stored > 0).toBe(clearReleased);
+	});
 	it('copies streams within a file and between files, and keeps reads and edits in order', async () => {
 		const target = memory(sample(version)), file = await openCompoundFile(target.file), other = await openCompoundFile(sample(version === 3 ? 4 : 3));
 		await Promise.all([file.createStream(['Copy'], file.stream('Large')!), file.replace('Small', other.stream('Box/Inner')!), file.write('Copy', 0, payload(10, 99))]);
