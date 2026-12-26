@@ -722,8 +722,8 @@ export interface XlsCalculationSettings {
 }
 
 export interface XlsWorkbook {
-	/** 8 for Excel 97-2003, 5 for Excel 5.0/95. */
-	biffVersion: 8 | 5;
+	/** 8 for Excel 97-2003, 5 for Excel 5.0/95, and 4, 3 or 2 for the Excel of that number. */
+	biffVersion: 8 | 5 | 4 | 3 | 2;
 	/** Dates count from 1904-01-01 (`DATEMODE`). */
 	date1904: boolean;
 	sheets: XlsSheet[];
@@ -749,7 +749,7 @@ export interface XlsWorkbook {
 
 export type XlsReadErrorCode = 'encrypted' | 'unsupported-version' | 'corrupt';
 
-/** Thrown by `readXlsWorkbook` for encrypted, pre-BIFF8 or unreadable input. */
+/** Thrown by `readXlsWorkbook` for encrypted, unknown or unreadable input. */
 export class XlsReadError extends Error {
 	readonly code: XlsReadErrorCode;
 	constructor(code: XlsReadErrorCode, message: string) {

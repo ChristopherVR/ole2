@@ -22,6 +22,7 @@ import { decryptXls, encryptXls, EXCEL_DEFAULT_PASSWORD, readFilePass, XLS_MOVED
 import { FMTID_DOCUMENT_SUMMARY_INFORMATION } from './ole-property-types.js';
 import { createOlePropertySetStream } from './ole-property-sets.js';
 import { Ole2PasswordError, UnsupportedOle2EditError } from './ole2-document-error.js';
+import { isBareOldWorkbook } from './legacy-excel-old-records.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { buildCompoundFile, listCompoundFile, type CompoundFileNode } from './ole2-tree-write.js';
 
@@ -96,6 +97,10 @@ function detectProtection(bytes: Uint8Array): Protected | undefined {
 			format, scheme: parameters.scheme, keyBits: parameters.keyBits, encryptsProperties: parameters.encryptsProperties,
 		}),
 	});
+	if (isBareOldWorkbook(bytes)) {
+		const pass = readFilePass(bytes);
+		return pass && { ...describe('xls', pass.parameters), open: pass.open, decrypt: (nodes, cipher) => decryptXls(nodes, nodes[0]!, pass, cipher) };
+	}
 	const word = readCompoundFileStream(bytes, ['WordDocument']);
 	if (word && isEncryptedDoc(word)) {
 		const found = readDocProtection(word, readCompoundFileStream(bytes, [docTableName(word)]));
@@ -145,6 +150,12 @@ export function openOfficeDocument(input: Uint8Array, password?: string): { byte
 	const found = detectProtection(input);
 	if (!found) return { bytes: input };
 	const opened = openCipher(found, password);
+	const protection = { encryption: found.encryption, parameters: found.parameters, password: opened.password, original: new Uint8Array(input) };
+	if (isBareOldWorkbook(input)) {
+		const node = { path: ['Book'], data: input };
+		found.decrypt([node], opened.cipher);
+		return { bytes: node.data, protection };
+	}
 	let listed: ReturnType<typeof listCompoundFile>;
 	try {
 		listed = listCompoundFile(input);
@@ -167,7 +178,7 @@ export function openOfficeDocument(input: Uint8Array, password?: string): { byte
 	const bytes = buildCompoundFile(plain, options);
 	return {
 		bytes: found.encryption.format === 'doc' && found.encryption.scheme === 'rc4-cryptoapi' ? restoreObjectPool(bytes) : bytes,
-		protection: { encryption: found.encryption, parameters: found.parameters, password: opened.password, original: new Uint8Array(input) },
+		protection,
 	};
 }
 
@@ -175,6 +186,7 @@ export function openOfficeDocument(input: Uint8Array, password?: string): { byte
 export function protectOfficeDocument(input: Uint8Array, password: string, requested?: Partial<CipherParameters>): Uint8Array {
 	if (typeof password !== 'string') throw new TypeError('A password must be a string');
 	if (detectProtection(input)) refuse('already-encrypted');
+	if (isBareOldWorkbook(input)) refuse('excel-4-and-earlier-need-an-upgrade');
 	let { nodes, options } = listCompoundFile(input);
 	let word = rootStream(nodes, 'WordDocument');
 	const workbook = workbookNode(nodes), presentation = rootStream(nodes, 'PowerPoint Document');

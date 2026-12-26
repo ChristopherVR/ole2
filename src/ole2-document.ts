@@ -1,6 +1,7 @@
 /** Unified, checked format dispatch. Erased generics never substitute validation. */
 import { Ole2DocumentError, Ole2PasswordError } from './ole2-document-base.js';
 import { openOfficeDocument } from './office-encryption.js';
+import { isBareOldWorkbook } from './legacy-excel-old-records.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { CfbDocument } from './cfb-document.js';
 import { DocDocument } from './doc-document.js';
@@ -55,6 +56,7 @@ export function parseOle2<K extends Ole2Format>(input:Ole2Input,options:Ole2Pars
 export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format}):Ole2Document {
  const checked=options?.expect!==undefined;
  const bytes=bytesOf(input);
+ if(options?.expect!=='cfb'&&isBareOldWorkbook(bytes))return openOldWorkbook(bytes,options);
  const container=new CfbDocument(bytes);
  const detected=detect(bytes);
  if(options?.expect==='cfb')return new CfbDocument(bytes,detected.format,detected.ambiguous?[{code:'ambiguous-format',message:'Multiple root format identities; container inspection only.'}]:[]);
@@ -74,6 +76,19 @@ export function parseOle2(input:Ole2Input,options?:Ole2PasswordOptions&{readonly
   if(error instanceof Ole2PasswordError&&(checked||options?.password!==undefined))throw error;
   if(checked)throw new Ole2DocumentError('unsupported-model',`Cannot decode ${detected.format} model: ${error instanceof Error?error.message:String(error)}`);
   return new CfbDocument(bytes,detected.format,[{code:'unsupported-model',message:error instanceof Error?error.message:String(error),...(passwordRequired?{passwordRequired}:{})}]);
+ }
+}
+/** Files of Excel 2 to 4 have no container that could be inspected instead of a workbook that is not readable. */
+function openOldWorkbook(bytes:Uint8Array,options?:Ole2PasswordOptions&{readonly expect?:Ole2Format}):XlsDocument {
+ if(options?.expect!==undefined&&options.expect!=='xls')throw new Ole2DocumentError('format-mismatch',`Expected ${options.expect}; detected xls.`);
+ try {
+  const opened=openOfficeDocument(bytes,options?.password);
+  const document=new XlsDocument(opened.bytes);
+  if(opened.protection)document.keepProtection(opened.protection);
+  return document;
+ } catch(error) {
+  if(error instanceof Ole2PasswordError)throw error;
+  throw new Ole2DocumentError('unsupported-model',`Cannot decode xls model: ${error instanceof Error?error.message:String(error)}`);
  }
 }
 function createModel(format:'doc'|'xls'|'ppt'|'vsd'|'pub',bytes:Uint8Array):DocDocument|XlsDocument|PptDocument|VsdDocument|PubDocument {
