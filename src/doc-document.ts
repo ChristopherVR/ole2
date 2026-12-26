@@ -387,11 +387,7 @@ export class DocDocument extends Ole2DocumentBase {
 	 */
 	replaceRange(cpStart: number, cpEnd: number, text: string, options: DocReplaceOptions = {}): void {
 		if (!options.removeAnchors) return this.#edit((src) => replaceText(src, cpStart, cpEnd, text));
-		this.#edit((src) => {
-			const outcome = replaceWithAnchors(src, cpStart, cpEnd, text);
-			// Word does not track the end of comments and drawings, but the text around them.
-			return this.#editor.recording && (outcome.items?.comments || outcome.items?.shapes) ? refuse('change-cannot-be-recorded') : outcome;
-		});
+		this.#edit((src) => ({ ...replaceWithAnchors(src, cpStart, cpEnd, text), withText: true }));
 	}
 	/** Smart tags: names and attributes that Word put on text. Damaged tables throw. */
 	get smartTags(): readonly DocEditableTag[] { return docHandles.tags(this.#editor, 'smart'); }

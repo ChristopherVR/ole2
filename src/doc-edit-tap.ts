@@ -52,6 +52,17 @@ const RANGES: ReadonlyMap<number, number> = new Map([
 	...[0xd620, 0xd62c, 0xd62d, 0xd62e, 0xd62f, 0xd632, 0xd635, 0xd639, 0xd642].map((op) => [op, 3] as const),
 	...[0x7627, 0x7629, 0xf636].map((op) => [op, 2] as const),
 ]);
+/** Records for single cells or a range of them. */
+export const RANGE_RECORDS: ReadonlySet<number> = new Set(RANGES.keys());
+
+/** The list with one value per cell that says nothing about any of `cells` cells. */
+export function perCellDefault(opcode: number, cells: number): number[] | undefined {
+	const list = LISTS.find((l) => l.opcodes.includes(opcode));
+	if (!list) return undefined;
+	const count = Math.max(0, Math.min(LIST_CELLS, cells - list.opcodes.indexOf(opcode) * LIST_CELLS));
+	return Array.from({ length: count }, () => list.empty).flat();
+}
+
 const CELL_WIDTH = 0xd635;
 const DEFINITION = 0xd608;
 
