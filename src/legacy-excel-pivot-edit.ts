@@ -14,6 +14,7 @@ import { axisItems, cacheFrom, readPivotCache, recordValue, writePivotCache, typ
 import { detachPivotCharts, updatePivotCharts } from './legacy-excel-pivot-charts.js';
 import { isOutside, sourceSheet } from './legacy-excel-pivot-names.js';
 import { applyNewer, isNewer, newField, readNewer, type NewerView } from './legacy-excel-pivot-newer.js';
+import { CubeTable, isCube } from './legacy-excel-pivot-cube.js';
 import { conditionRanges, moveRule, sortRule, sorts, type PivotCondition } from './legacy-excel-pivot-rules.js';
 import { conditionGroups, moveConditionGroup, type ConditionGroup } from './legacy-excel-rules-edit.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
@@ -126,6 +127,14 @@ function plainRange(formula: string): { sheet: string; range: XlsRange } | undef
 		if (error instanceof XlsFormulaError) return undefined;
 		throw error;
 	}
+}
+
+/** `SXAddl_SXCCache_SXDVer10Info` repeats the time of the refresh; other records stay as they are. */
+function refreshed(record: XlsRec, serial: number): XlsRec {
+	if (record.op !== ADDL || record.data.length < 28 || record.data[4] !== 3 || record.data[5] !== 2) return record;
+	const data = new Uint8Array(record.data);
+	viewOf(data).setFloat64(18, serial, true);
+	return rec(ADDL, data);
 }
 
 export class PivotEditor {
@@ -317,13 +326,15 @@ export class PivotEditor {
 	refresh(tab: number, name: string, data: XlsPivotData = {}): void {
 		this.#data = data;
 		const table = this.#find(tab, name);
+		if (isCube(table.view)) return this.#rebuildCube(tab, name, {});
 		this.#rebuild(table.view.cache, this.#tables(), {});
 	}
 
-	update(tab: number, name: string, { data, externalWorkbook, locale, ...input }: XlsPivotTableInput): void {
-		this.#data = { data, externalWorkbook, locale };
+	update(tab: number, name: string, { data, externalWorkbook, locale, cube, ...input }: XlsPivotTableInput): void {
+		this.#data = { data, externalWorkbook, locale, cube };
 		const tables = this.#tables();
 		const table = tables.find((item) => item.tab === tab && same(item.view.name, name)) ?? refuse('pivot-table-not-found');
+		if (isCube(table.view)) return this.#rebuildCube(tab, name, input);
 		const cache = this.#caches()[table.view.cache] ?? refuse('pivot-cache-not-supported');
 		if (input.source) {
 			if (![1, 2, CONSOLIDATED].includes(cache.kind)) refuse('pivot-source-not-supported');
@@ -523,11 +534,7 @@ export class PivotEditor {
 		for (let at = cache.at; at < this.editor.stream.globals.length; at++) {
 			const record = this.editor.stream.globals[at]!;
 			if (at > cache.at && record.op === STREAM_ID) break;
-			// `SXAddl_SXCCache_SXDVer10Info` repeats the time.
-			if (record.op !== 0x0864 || record.data.length < 28 || record.data[4] !== 3 || record.data[5] !== 2) continue;
-			const data = new Uint8Array(record.data);
-			viewOf(data).setFloat64(18, serial, true);
-			this.editor.stream.globals[at] = rec(0x0864, data);
+			this.editor.stream.globals[at] = refreshed(record, serial);
 		}
 		for (const { item } of drawn) this.#checkArea(item, tables);
 		drawn.sort((a, b) => b.item.start - a.item.start);
@@ -552,6 +559,90 @@ export class PivotEditor {
 			if (item.view.pages.length) this.#addObjects(item);
 		});
 		if (!created) for (const { item, layout } of drawn) updatePivotCharts(this.editor, item.tab, item.view.name, () => layout.chartData());
+	}
+
+	/** Lays out a table on a cube from the results that the caller has. */
+	#rebuildCube(tab: number, name: string, input: XlsPivotTableInput): void {
+		const { cube } = this.#data;
+		if (!cube || typeof cube !== 'object') return refuse('pivot-cube-needs-cells');
+		for (const key of ['source', 'classic', 'calculatedFields', 'refreshOnLoad'] as const) if (input[key] !== undefined) refuse('invalid-pivot-cube');
+		const tables = this.#tables();
+		const item = tables.find((table) => table.tab === tab && same(table.view.name, name)) ?? refuse('pivot-table-not-found');
+		const { view, records, start, end } = item;
+		const newer = readNewer(view) ?? refuse('pivot-version-not-supported');
+		// Their rules and filters name members in ways that only the cube can follow.
+		if (newer.sorts.length || newer.conditions.length || newer.filters.length) refuse('pivot-version-not-supported');
+		if (tables.some((other) => other !== item && other.view.cache === view.cache)) refuse('pivot-cache-not-supported');
+		const cache = this.#caches()[view.cache] ?? refuse('pivot-cache-not-supported');
+		const { globals } = this.editor.stream;
+		let to = cache.sourceEnd;
+		while (to < globals.length && globals[to]!.op === ADDL) to++;
+		const table = new CubeTable(view, newer, globals.slice(cache.sourceEnd, to), this.streams(streamName(cache.stream)) ?? refuse('pivot-cache-not-supported'));
+		const formats = this.#cubeFormats(item, table);
+		this.#clear(item);
+		const olds = structuredClone(view.pages);
+		table.place(
+			{
+				rows: input.rows,
+				columns: input.columns,
+				valuesAxis: input.valuesAxis,
+				...(input.pages ? { pages: Array.from(input.pages, (page) => (typeof page === 'string' ? page : page?.field)) } : {}),
+				...(input.values ? { values: Array.from(input.values, ({ field, name: caption }) => ({ field, name: caption })) } : {}),
+			},
+			cube,
+		);
+		const data = table.fill(cube);
+		const plan: DerivedPlan = { added: [], bases: [], removed: new Map(), isGroup: () => false, isCalculated: () => false, hasFormulas: () => false, apply: () => undefined };
+		const setup = new Setup(view, table.names, plan);
+		const { rows: _, columns: __, pages: ___, values: ____, valuesAxis: _____, ...rest } = input;
+		if (Object.values(rest.fields ?? {}).some((field) => field.group !== undefined || field.hidden || field.calculatedItems)) refuse('invalid-pivot-cube');
+		setup.place(rest);
+		setup.items(rest, data, (code) => this.editor.styles.numberFormat(code));
+		table.finish();
+		applyNewer(view, newer, table.names);
+		// The formats of the results come from the cube, not from the settings of the table.
+		const own = view.values.map(({ numFmt }) => numFmt);
+		view.values.forEach((value) => (value.numFmt ||= formats(value.field)));
+		const cells = new PivotLayout(data, view, this.workbook.date1904, this.now).run();
+		view.values.forEach((value, i) => (value.numFmt = own[i]!));
+		this.#checkArea(item, tables);
+		dropRules(view);
+		const { high, wide } = pageLayout(view);
+		viewOf(view.extra).setUint16(10, high, true);
+		viewOf(view.extra).setUint16(12, wide, true);
+		this.#draw(item, cells);
+		for (const page of view.pages) page.object = 0;
+		records.splice(start, end - start, ...writePivotView(view));
+		const { now } = this;
+		const serial = (Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()) - Date.UTC(1899, 11, 30)) / 86400000;
+		// Excel ignores the newer records of a cache whose two times differ.
+		this.changes.streams.set(streamName(cache.stream), table.stream(serial));
+		// New formats have moved the records of the cache.
+		const from = this.#caches()[view.cache]!.sourceEnd;
+		globals.splice(from, to - cache.sourceEnd, ...table.records.map((record) => refreshed(record, serial)));
+		for (const { object } of olds) this.#removeObject(tab, object);
+		if (view.pages.length) this.#addObjects(item);
+	}
+
+	/** Number formats of measures: what the caller says, or else what their cells have now. */
+	#cubeFormats({ tab, view }: Table, table: CubeTable): (field: number) => number {
+		const cells = new Map(this.workbook.sheets[tab]!.cells.map((cell) => [`${cell.row},${cell.col}`, cell.xf]));
+		const known = new Map<number, number>();
+		const listed = view.rows.includes(VALUES) || view.columns.includes(VALUES);
+		view.rowLines.forEach((row, r) =>
+			view.columnLines.forEach((column, c) => {
+				const field = view.values[listed ? (view.rows.includes(VALUES) ? row : column).value : 0]?.field;
+				if (field === undefined || known.get(field)) return;
+				const xf = this.workbook.xfs[cells.get(`${view.firstData + r},${view.firstDataCol + c}`) ?? -1];
+				if (xf && xf.numFmt !== 'General') known.set(field, this.editor.styles.numberFormat(xf.numFmt));
+			}),
+		);
+		const given = Object.entries(this.#data.cube?.formats ?? {});
+		return (field) => {
+			const format = given.find(([name]) => same(name, table.names[field]!))?.[1];
+			if (format !== undefined && typeof format !== 'string') refuse('invalid-pivot-cube');
+			return format === undefined ? (known.get(field) ?? 0) : this.editor.styles.numberFormat(format);
+		};
 	}
 
 	/** The conditional formats of a table by their group on the sheet; a group with others among them is refused. */

@@ -34,6 +34,8 @@ export interface PivotTexts {
 	label(field: number, item: number): { value: XlsCellValue; date?: boolean };
 	total(axis: readonly number[], line: PivotLine): string;
 	cell(row: PivotLine, column: PivotLine, value: number): XlsCellValue;
+	/** The table shows a cube, whose results bring their number formats. */
+	cube?: (row: PivotLine, column: PivotLine) => boolean;
 }
 
 /** Column of each level of the row labels; a compact field shares its column with the next one. */
@@ -160,7 +162,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 		const bare = isBare(view, rows, line);
 		columnLines.forEach((column, c) => {
 			const index = type === BLANK_LINE && rows.includes(VALUES) ? 0 : rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
-			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), { numFmt: values[index]!.numFmt });
+			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), texts.cube && (bare || !texts.cube(line, column)) ? { numFmt: 0 } : { numFmt: values[index]!.numFmt });
 		});
 		before = type ? path.slice(0, -1) : path;
 	});

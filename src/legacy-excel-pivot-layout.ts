@@ -174,7 +174,7 @@ export class PivotLayout {
 			for (const [field] of this.#positions) {
 				// Formulas work with hidden items as well.
 				if (formulas.includes(field) || pages.some((page) => page.field === field && page.item !== undefined)) continue;
-				if (view.fields[field]!.items![this.#position(record, field)]!.hidden) return false;
+				if (view.fields[field]!.items![this.#position(record, field)]?.hidden) return false;
 			}
 			return true;
 		});
@@ -278,6 +278,7 @@ export class PivotLayout {
 
 	#index(field: number): void {
 		this.#positions.set(field, new Map(this.#view.fields[field]!.items!.map((item, i) => [item.cache, i])));
+		if (this.#cache.cube) this.#positions.get(field)!.set(-1, -1);
 	}
 
 	#position(record: Record, field: number): number {
@@ -509,12 +510,24 @@ export class PivotLayout {
 			items.map((at) => {
 				const group = groups.get(at) ?? [];
 				// Filters by value on the other axis bear on the totals as well.
-				const total = this.#summary(among || places ? group.filter(counts) : group, sortBy, rule && sortFunction(rule));
+				const total = this.#cache.cube ? this.#ofCube(field, group[0], at, places, sortBy) : this.#summary(among || places ? group.filter(counts) : group, sortBy, rule && sortFunction(rule));
 				return [at, typeof total === 'number' ? round15(total) : total || this.#fails(sortBy) ? last : 0];
 			}),
 		);
 		quickSort(items, (at) => totals.get(at)!, up);
 		return items;
+	}
+
+	/** Result of a cube for an item beside its outer ones, in the row or column that sorts it or over all. */
+	#ofCube(field: number, record: Record | undefined, at: number, places: readonly { field: number; items: ReadonlySet<number> }[] | undefined, value: number): Result {
+		if (!record) return null;
+		const { rows, columns } = this.#view;
+		const axis = rows.includes(field) ? rows : columns;
+		const outer = axis.slice(0, axis.indexOf(field)).flatMap((other): [number, number][] => {
+			const item = other === VALUES ? -1 : this.#position(record, other);
+			return item < 0 ? [] : [[other, item]];
+		});
+		return this.#total([...outer, [field, at], ...(places ?? []).map((place): [number, number] => [place.field, [...place.items][0]!])], value, 0);
 	}
 
 	#best(field: number): { field: number; items: Set<number> } | undefined {
@@ -551,7 +564,7 @@ export class PivotLayout {
 		/** Totals of the innermost items over everything outside of them. */
 		const blocks = (): void => {
 			// With the values inside, or a collapsed item outside, Excel leaves them out.
-			if (real.length < 2 || list > axis.indexOf(real.at(-1)!)) return;
+			if (this.#cache.cube || real.length < 2 || list > axis.indexOf(real.at(-1)!)) return;
 			if (!source.length || this.#newer?.filters.some((filter) => byValue(filter) && real.includes(filter.field)) || real.slice(0, -1).some((field) => fields[field]!.items!.some((item) => item.collapsed && !item.hidden))) return;
 			const level = axis.indexOf(real.at(-1)!);
 			const { items, subtotals } = fields[axis[level]!]!;
@@ -586,6 +599,11 @@ export class PivotLayout {
 				return;
 			}
 			const { items, flags, subtotals } = fields[field]!;
+			// The members of a cube that are not open have nothing at the levels below them.
+			if (this.#cache.cube && records.every((record) => this.#position(record, field) < 0)) {
+				walk(level + 1, records, [...path, -1], index);
+				return;
+			}
 			const groups = new Map<number, Record[]>();
 			for (const record of records) {
 				const at = this.#position(record, field);
@@ -593,7 +611,8 @@ export class PivotLayout {
 				if (group) group.push(record);
 				else groups.set(at, [record]);
 			}
-			const inner = axis.slice(level + 1).some((item) => item !== VALUES);
+			const deeper = axis.slice(level + 1).filter((item) => item !== VALUES);
+			const inner = deeper.length > 0;
 			// An item without data shows everything inside it.
 			// A filter by value takes an item without data for a zero.
 			const byTotal = records.length > 0 || !path.length ? this.#newer?.filters.find((filter) => filter.field === field && byValue(filter) && (source.length > 0 || !filter.best)) : undefined;
@@ -610,11 +629,12 @@ export class PivotLayout {
 				// Items without data in the source belong to no value.
 				const value = group || !index || !this.#newer || kept || lines.at(-1)?.path[list] !== path[list] || this.#exists(axis, [...path, at]) ? index : 0;
 				const next = [...path, at];
+				const closed = this.#cache.cube !== undefined && inner && deeper.every((other) => group!.every((record) => this.#position(record, other) < 0));
 				if (last) add({ type: 0, path: next, value });
-				else if (item.collapsed && inner) {
-					if (list <= level) add({ type: 0, path: next, value });
+				else if ((item.collapsed || closed) && inner) {
+					if (list <= level) add({ type: 0, path: next, value, ...(closed ? { closed } : {}) });
 					else {
-						if (onRows && flags & FIELD_BITS.outline) add({ type: 0, path: next, value });
+						if (onRows && flags & FIELD_BITS.outline) add({ type: 0, path: next, value, ...(closed ? { closed } : {}) });
 						// Every field inside that shows items without data does so here too, but without results.
 						for (let open = level + 1; open < (inside ? level + 2 : list); open++) {
 							if (!(fields[axis[open]!]!.flags & FIELD_BITS.showAll)) continue;
@@ -721,6 +741,7 @@ export class PivotLayout {
 		return newerCells(this.#view, newer, {
 			caption: (field) => this.#caption(field),
 			label: (field, item) => this.#label(field, item),
+			...(this.#cache.cube ? { cube: (row, column) => this.#cache.cube!.exists([...this.#filter(this.#view.rows, row), ...this.#filter(this.#view.columns, column)]) } : {}),
 			total: (axis, line) => this.#totalLabel(axis, line),
 			cell: (row, column, value) => this.#shownCell(row, column, value),
 		}).map((cell) => ({ ...edge, ...cell }));
@@ -796,9 +817,11 @@ export class PivotLayout {
 			const line = { left: 'line', top: 'line', right: true, bottom: true } as const;
 			const at = this.#newer ? { left: 'none', top: 'none', right: false, bottom: false } as const : line;
 			const place = { ...at, row: row - 1 - high + down };
-			const shown = this.#view.fields[field]!.items!;
-			const label =
-				item === ALL_ITEMS
+			const shown = this.#view.fields[field]!.items ?? [];
+			const cube = this.#cache.cube?.pages[i];
+			const label = cube
+				? { value: cube.caption }
+				: item === ALL_ITEMS
 					? { value: several && shown.some((entry) => entry.hidden) ? '(Multiple Items)' : '(All)' }
 					: this.#label(field, item);
 			const start = col + across * 3;
@@ -806,7 +829,7 @@ export class PivotLayout {
 			const look: PivotLook = 'date' in label ? { align: 'left', numFmt: numFmt || 14 } : {};
 			const plain = this.#newer ? { look } : 'date' in label ? { date: true, align: 'left' as const, ...this.#format(field) } : {};
 			return [
-				{ ...place, col: start, value: this.#caption(field), button: true, ...(this.#newer ? { look: { button: true } } : {}) },
+				{ ...place, col: start, value: cube?.name ?? this.#caption(field), button: true, ...(this.#newer ? { look: { button: true } } : {}) },
 				{
 					...{ ...place, col: start + 1, value: label.value, button: false },
 					...plain,
@@ -1005,6 +1028,7 @@ export class PivotLayout {
 	}
 
 	#total(filter: readonly [number, number][], value: number, fn: number): Result {
+		if (this.#cache.cube) return this.#cache.cube.result(filter, value) as Result;
 		const key = `${value};${fn};${[...filter].sort((a, b) => a[0] - b[0]).join(';')}`;
 		const known = this.#totals.get(key);
 		if (known !== undefined) return known;
@@ -1047,6 +1071,7 @@ export class PivotLayout {
 	 * the fields outside and, without a list of values, the last field need. The rest is counted as nothing.
 	 */
 	#gathered(row: PivotLine, column: PivotLine, value: number, fn: number): Result | undefined {
+		if (this.#cache.cube) return undefined;
 		const { rows, columns, fields, values } = this.#view;
 		const [line, axis] = row.type === 13 ? [column, columns] : column.type === 13 ? [row, rows] : [];
 		if (!line || !axis || line.type === 13 || line.block || (line.type < 2 && !(line === row && this.#above(line)))) return undefined;

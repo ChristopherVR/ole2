@@ -75,6 +75,17 @@ export interface PivotCacheData {
 	extra?: number;
 	/** Name of whoever refreshed the cache, kept as it is. */
 	who?: string;
+	/**
+	 * Results of a cube, which nothing can add up. Its records only tell which members meet; -1 stands
+	 * for a level that is not open.
+	 */
+	cube?: {
+		result(places: readonly (readonly [number, number])[], value: number): PivotItem;
+		/** Whether the cube has a place for these members together, with or without a result. */
+		exists(places: readonly (readonly [number, number])[]): boolean;
+		/** Captions of the page fields and what they show. */
+		pages: readonly { name: string; caption: string }[];
+	};
 }
 
 function readItem(op: number, data: Uint8Array): PivotItem | undefined {

@@ -699,6 +699,30 @@ export interface XlsPivotFieldInput {
 	blankLines?: boolean;
 }
 
+/** A member of a level: its unique name, such as `[Place].[Region].&[North]`, and its caption. */
+export interface XlsPivotMember {
+	name: string;
+	caption: string;
+}
+
+/** Hierarchy or measure of a cube, as `cube.hierarchies` lists them. */
+export interface XlsPivotHierarchy {
+	/** Unique name, such as `[Place].[Geo]`. */
+	name: string;
+	caption: string;
+	kind: 'hierarchy' | 'attribute' | 'measure';
+	axis?: 'rows' | 'columns' | 'pages' | 'values';
+	/** The levels that the table shows, with the members it had at its last refresh. */
+	levels?: { name: string; caption: string; members: XlsPivotMember[] }[];
+	/** Caption of the member that filters the table, for one above it. */
+	page?: string;
+}
+
+/** What the workbook knows of the cube behind a table. */
+export interface XlsPivotCubeInfo {
+	hierarchies: XlsPivotHierarchy[];
+}
+
 export interface XlsPivotTable {
 	name: string;
 	/** Cells of the table without its page fields. */
@@ -718,6 +742,8 @@ export interface XlsPivotTable {
 	grandTotals?: { rows: boolean; columns: boolean };
 	/** Axis along which several values are listed. */
 	valuesAxis?: 'rows' | 'columns';
+	/** For a table on an OLAP cube: what the workbook knows of the cube. */
+	cube?: XlsPivotCubeInfo;
 }
 
 /** Another workbook that formulas refer to. */

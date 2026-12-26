@@ -6,6 +6,7 @@
  * @module legacy-excel-pivots
  */
 import {
+	rec,
 	refuse,
 	viewOf,
 	XlsRefusal,
@@ -14,10 +15,12 @@ import {
 import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { calculatedText } from './legacy-excel-pivot-formula.js';
 import type { FieldGroup } from './legacy-excel-pivot-groups.js';
+import { describeCube, isCube } from './legacy-excel-pivot-cube.js';
 import { itemName, type PivotItem } from './legacy-excel-pivot-items.js';
 import { readNewer } from './legacy-excel-pivot-newer.js';
 import { sortValue, type PivotSort } from './legacy-excel-pivot-rules.js';
 import {
+	ADDL,
 	ALL_ITEMS,
 	FIELD_BITS,
 	NEXT,
@@ -437,6 +440,17 @@ function describe(
 	if ((view.flags & 3) !== 3) table.grandTotals = { rows: (view.flags & 2) !== 0, columns: (view.flags & 1) !== 0 };
 }
 
+/** Records of the workbook that describe the fields of a cache on a cube. */
+function cubeRecords(globals: readonly Item[], cache: number): XlsRec[] {
+	const starts = globals.flatMap(({ op }, at) => (op === STREAM_ID ? [at] : []));
+	let from = starts[cache] ?? globals.length;
+	const isAddl = (at: number): boolean => globals[at]?.op === ADDL;
+	while (from < globals.length && !isAddl(from) && !starts.includes(from, cache + 1)) from++;
+	let to = from;
+	while (isAddl(to)) to++;
+	return globals.slice(from, to).map(({ op, data }) => rec(op, data));
+}
+
 /** Pivot tables of every sheet, by the records of the globals and of each tab. */
 export function readPivotTables(
 	globals: readonly Item[],
@@ -459,6 +473,8 @@ export function readPivotTables(
 			const range = ranges.length === tables.length ? ranges[i] : undefined;
 			const view = range && attempt(() => readPivotView(records.slice(range.start, range.end)));
 			if (view && view.fields.length === table.fields.length) describe(table, view, cacheData(cache), formats);
+			if (view && isCube(view)) table.cube = attempt(() => describeCube(view, cubeRecords(globals, cache), caches[cache]?.bytes));
+			if (table.cube === undefined) delete table.cube;
 			return table;
 		});
 	});

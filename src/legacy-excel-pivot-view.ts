@@ -103,6 +103,8 @@ export interface PivotLine {
 	value: number;
 	/** Total of an item of the innermost field over all outer items, whose places in the path are -1. */
 	block?: boolean;
+	/** Of a member of a cube that is not open. */
+	closed?: boolean;
 	/** Shown inside a collapsed item, without results. */
 	empty?: boolean;
 	/** Listed although no record is left. */
@@ -141,9 +143,10 @@ export interface PivotView {
 }
 
 /** Whether a line of row labels has no results: an empty one, or an outline item with its total below. */
-export function isBare(view: PivotView, axis: readonly number[], { type, path }: PivotLine): boolean {
+export function isBare(view: PivotView, axis: readonly number[], { type, path, closed }: PivotLine): boolean {
 	if (type === BLANK_LINE) return true;
 	if (type || path.length >= axis.length || axis !== view.rows) return false;
+	if (closed) return axis.indexOf(VALUES) >= path.length;
 	const index = axis[path.length - 1]!;
 	if (index === VALUES) return true;
 	const field = view.fields[index];
@@ -406,7 +409,7 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 		const flags =
 			(named ? 1 : 0) | (value << 1) | (block ? 0x400 : type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 && !bare ? 0x1000 : 0);
 		out.u16(same).u16(LINE_TYPES[type]!).u16(shown).u16(flags);
-		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? (grand ? 0 : 0x7fff)));
+		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? (type && i === position ? value : grand && !i ? 0 : 0x7fff)));
 		last = grand ? [] : path;
 	}
 	return splitRecord(LINES, out.done());

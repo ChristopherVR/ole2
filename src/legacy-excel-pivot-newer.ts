@@ -12,11 +12,15 @@ import { ADDL, FIELD_BITS, mergesLabels, VALUES, type PivotView } from './legacy
 
 /** Classes of `SXAddl`, its fifth byte. */
 const VIEW = 0x00;
+/** Settings of the hierarchies of a cube. */
+const HIERARCHY_CLASS = 0x02;
 const FIELD12 = 0x17;
 const FILTERS = 0x1c;
 const FILTER = 0x1d;
 /** What may stand between the settings of a table without a say in its cells. */
-const KNOWN = new Set([VIEW, FIELD12, FILTERS, FILTER, AUTO_SORT, CONDITIONS]);
+const KNOWN = new Set([VIEW, HIERARCHY_CLASS, FIELD12, FILTERS, FILTER, AUTO_SORT, CONDITIONS]);
+/** Kind of the record that names the hierarchy of a level. */
+const HIERARCHY = 0x1c;
 const END = 0xff;
 
 /** A comparison of an advanced filter. */
@@ -63,6 +67,8 @@ export interface NewerView {
 	columnCaption: string;
 	/** Bits of each field, by position. */
 	fields: number[];
+	/** Hierarchy of a cube by field, for levels that the table does not show. */
+	hierarchies?: (number | undefined)[];
 	filters: PivotFilter[];
 	/** Fields sorted by the results in one row or column. */
 	sorts: PivotSort[];
@@ -186,6 +192,7 @@ export function readNewer(view: PivotView): NewerView | undefined {
 		else if (isPart(record, VIEW, 0x22)) out.columnCaption = text(record);
 		else if (isPart(record, FIELD12, 0x19)) out.fields.push(viewOf(data).getUint32(6, true));
 		else if (isPart(record, FIELD12, 0) || (data[4] === FIELD12 && [0x01, END].includes(data[5]!))) continue;
+		else if (isPart(record, FIELD12, HIERARCHY)) (out.hierarchies ??= [])[out.fields.length - 1] = viewOf(data).getUint32(6, true);
 		else if (data[4] === FIELD12) bad();
 		else if (isPart(record, FILTER, 0)) {
 			const end = view.rest.findIndex((item, i) => i > at && isPart(item, FILTER, END));
@@ -239,6 +246,7 @@ export function applyNewer(view: PivotView, newer: NewerView, names: readonly st
 		plain(FIELD12, 0x19, newer.fields[i]),
 		plain(FIELD12, 0x01, 2),
 		...sorts.filter(({ field }) => field === i).flatMap((sort) => sortRecords(view, sort)),
+		...(newer.hierarchies?.[i] === undefined ? [] : [plain(FIELD12, HIERARCHY, newer.hierarchies[i])]),
 		plain(FIELD12, 0x01, END),
 		plain(FIELD12, END),
 	]);

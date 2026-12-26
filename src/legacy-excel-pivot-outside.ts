@@ -8,6 +8,7 @@
 import type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 import { bookName, decodeBookPath, encodeBookPath } from './legacy-excel-external-books.js';
 import type { XlsLocaleInput } from './legacy-excel-locale.js';
+import type { XlsPivotCube } from './legacy-excel-pivot-cube.js';
 import type { PivotItem } from './legacy-excel-pivot-items.js';
 import type { Item } from './legacy-excel-pivot-source.js';
 import { ByteWriter, needsWide, refuse } from './legacy-excel-stream-model.js';
@@ -29,6 +30,11 @@ export interface XlsPivotData {
 	 * one row for each record. A `Date` is taken by its local date and time.
 	 */
 	data?: readonly (readonly (XlsCellValue | Date)[])[];
+	/**
+	 * Results for a table on an OLAP cube, which this package neither queries nor adds up. Without them
+	 * such a table is refused with `pivot-cube-needs-cells`.
+	 */
+	cube?: XlsPivotCube;
 	/** Gives the workbook that a source or a consolidated range lies in, by its path. */
 	externalWorkbook?: (path: string) => XlsLinkedWorkbook | undefined;
 	/**
