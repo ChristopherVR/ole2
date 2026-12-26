@@ -121,6 +121,8 @@ export * from './legacy-ppt-writer.js';
 export * from './legacy-excel-workbook.js';
 export * from './legacy-ppt-text.js';
 export * from './legacy-ppt-text-salvage.js';
+export * from './legacy-ppt-recover.js';
+export * from './legacy-ppt-text-replace.js';
 export * from './legacy-excel-biff8-edit.js';
 export { createXlsNumericCell } from './legacy-excel-create-numeric-cell.js';
 export type { XlsCreateNumericCell, XlsCreateNumericCellFailure, XlsCreateNumericCellResult } from './legacy-excel-create-numeric-cell.js';
