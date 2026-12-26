@@ -165,7 +165,7 @@ export class VsdShape {
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Fields in `effectiveText`, which holds U+FFFC in place of each. */
- get hyperlinks(): readonly VsdHyperlinkRow[] { this.#since(11); const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { this.#since(6); const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
  /** Change a hyperlink, or add one when the shape has none with this name. */
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
@@ -260,7 +260,7 @@ export class VsdPage {
  /** Change a comment. Its date becomes the current one unless `date` is given. */
  setComment(index: number, changes: VsdCommentChanges): void { this.#edit(bytes => editVsdComment(bytes, this.id, index, changes), 'invalid-comment'); }
  deleteComment(index: number): void { this.#edit(bytes => deleteVsdComment(bytes, this.id, index), 'invalid-comment'); }
- get hyperlinks(): readonly VsdHyperlinkRow[] { requireVersion(this.#formats(), 11); const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { requireVersion(this.#formats(), 6); const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.id, 0, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.id, 0, name), 'invalid-row-value'); }
  /** Draw a frame around shapes of the page, behind the others, as their container. */
@@ -389,8 +389,8 @@ export class VsdDocument extends Ole2DocumentBase {
  /** Connectors that edits of this document gave a path which Visio may draw otherwise once their shapes move. */
  get simpleRoutes(): readonly VsdSimpleRoute[] {return Object.freeze([...this.#simpleRoutes.values()].filter(({pageId,connectorId})=>this.#drawing.pages.some(page=>page.id===pageId&&page.shapes.some(shape=>shape.id===connectorId))));}
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
- /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. */
- compact(): void {this.#run(compactVsdDrawing,'edit-failed');}
+ /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. It is the only change that versions 5 and 6 allow. */
+ compact(): void {this.#edit(()=>compactVsdDrawing(this.getBytes()),'edit-failed',true);}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
   super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
@@ -417,15 +417,15 @@ export class VsdDocument extends Ole2DocumentBase {
  #editTransform(pageId:number,shapeId:number,value:VsdTransform):void {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
- #edit(prepare:()=>Uint8Array,invalidReason:string):void {
-  try {if(this.version!==11)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
+ #edit(prepare:()=>Uint8Array,invalidReason:string,anyVersion=false):void {
+  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');
   }
  }
  #commit(candidate:Uint8Array):void {
-  const drawing=readVsdDrawing(candidate);
+  const drawing=readVsdDrawing(candidate,this.version!==11);
   this.commitBytes(candidate);this.#sheets.clear();this.#masterViews.clear();this.#drawing=drawing;this.#formats=new VsdFormats(drawing);this.#syncHandles();
  }
 }

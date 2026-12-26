@@ -48,6 +48,11 @@ const GROWTH: Readonly<Record<number, Growth>> = {
 	// Action: button face, tag and sort key.
 	0xa9: { flag: 25, mask: 2, nextMask: 4, kept: 24, added: `${'feffffff'.repeat(3)}${ZERO(16)}` },
 };
+/** A hyperlink got a sort key, a number of a text; zero stood there. */
+const HYPERLINK = 0xc4;
+const SORT_KEY = 34;
+const HYPERLINK_FLAG = 42;
+const EMPTY_TEXT = 0xfffffffd;
 /** On a page this record got one more byte in front of its last switches. */
 const PAGE_CELLS = 0x92;
 const PAGE_SWITCHES = 124;
@@ -63,6 +68,11 @@ export function growVsdRecord(type: number, data: Uint8Array): Uint8Array {
 		const result = new Uint8Array(data.length + 1);
 		result.set(data.subarray(0, PAGE_SWITCHES));
 		result.set(data.subarray(PAGE_SWITCHES), PAGE_SWITCHES + 1);
+		return result;
+	}
+	if (type === HYPERLINK && data.length > HYPERLINK_FLAG && !new DataView(data.buffer, data.byteOffset).getUint32(SORT_KEY, true)) {
+		const result = new Uint8Array(data);
+		new DataView(result.buffer).setUint32(SORT_KEY, EMPTY_TEXT, true);
 		return result;
 	}
 	const growth = GROWTH[type];
