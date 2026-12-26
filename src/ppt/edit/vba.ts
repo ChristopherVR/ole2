@@ -6,9 +6,11 @@
  * @module ppt/edit/vba
  */
 
+import { renumberControlLines, syncControlLines, type VbaDocumentControl } from '../../vba-control-lines.js';
 import { VbaError } from '../../vba-limits.js';
 import type { VbaDocumentPart } from '../../vba-document-types.js';
 import type { VbaProject } from '../../vba-model.js';
+import { createVbaModule } from '../../vba-project-create.js';
 import { removeVbaModule, renameVbaModule } from '../../vba-project-edit.js';
 import { readVbaProject } from '../../vba-project-read.js';
 import { writeVbaProject } from '../../vba-project-write.js';
@@ -16,10 +18,11 @@ import { dropPropertySignature } from '../../vba-signature.js';
 import { RT } from '../record-types.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { allShapes } from './drawing-ids.js';
-import { kindOf, objectOf, storedBytes } from './objects.js';
+import { describeClass, kindOf, objectOf, refId, storedBytes } from './objects.js';
 import { listEntries, LIST_MASTERS, LIST_SLIDES } from './outline.js';
-import { atom, childOf, container, viewOf, type PptNode } from './record-node.js';
+import { atom, childOf, container, viewOf, walk, type PptNode } from './record-node.js';
 import type { EditSession } from './session.js';
+import { getTextProp, PROP } from './shape-props.js';
 import { drawingOf } from './shape-tree.js';
 import { refuse } from './text-body.js';
 
@@ -58,7 +61,57 @@ const changed = new WeakSet<EditSession>();
 /** The committed file without the signature of a project that the session changed. */
 export const settleProject = (session: EditSession, file: Uint8Array): Uint8Array => (changed.has(session) ? dropPropertySignature(file) : file);
 
+/** The controls of a slide, by the numbers of their objects. */
+function slideControls(session: EditSession, persistId: number): VbaDocumentControl[] {
+	return [...allShapes(drawingOf(session.read(persistId)))].flatMap((shape) => {
+		const object = objectOf(session.document, shape);
+		return object && kindOf(object) === 'control' ? [{ id: refId(shape)!, progId: describeClass(object).progId, name: getTextProp(shape, PROP.name) }] : [];
+	});
+}
+
+/** Name the controls of the slides in their modules; a slide that has none yet gets one. */
+function nameControls(session: EditSession, project: VbaProject): boolean {
+	let changed = false;
+	for (const { id, persistId } of listEntries(session.document, LIST_SLIDES)) {
+		const controls = slideControls(session, persistId);
+		const name = slideModule(id);
+		let module = project.modules.find((item) => item.kind === 'document' && same(item.name, name));
+		if (!module && controls.length && !project.modules.some((item) => same(item.name, name) || same(item.streamName, name)) && !same(project.info.name, name)) {
+			module = createVbaModule({ kind: 'document', name, base: SLIDE_BASE });
+			project.modules.push(module);
+			changed = true;
+		}
+		if (module && syncControlLines(project, module, controls)) changed = true;
+	}
+	return changed;
+}
+
+/** Call before an edit; the result tells the macro project about controls that came and went with it. */
+export function followControls(session: EditSession): () => void {
+	const numbers = (): string => {
+		const list = childOf(session.document, RT.ExternalObjectList);
+		return JSON.stringify((list?.children ?? []).flatMap((node) => (kindOf(node) === 'control' ? [[...walk(node)].flatMap(({ node: { type, data } }) => (type === RT.ExternalOleObjectAtom && data ? [...data.subarray(8, 12)] : []))] : [])));
+	};
+	// Edits change the tree itself, so the numbers are taken now.
+	const before = hasProject(session) ? numbers() : undefined;
+	return () => {
+		if (before === undefined || !hasProject(session) || before === numbers()) return;
+		try {
+			const project = readProject(session);
+			if (project && nameControls(session, project)) storeProject(session, project);
+		} catch (error) {
+			if (error instanceof VbaError) refuse(`Macro project cannot follow the controls: ${error.message}`);
+			throw error;
+		}
+	};
+}
+
 export function writeProject(session: EditSession, project: VbaProject | undefined): void {
+	if (project) nameControls(session, project);
+	storeProject(session, project);
+}
+
+function storeProject(session: EditSession, project: VbaProject | undefined): void {
 	changed.add(session);
 	const id = projectId(session);
 	const document = session.editDocument();
@@ -135,6 +188,12 @@ export function copySlideModule(session: EditSession, slideId: number, copyId: n
 		delete module.originalSource;
 		renameVbaModule({ ...project, modules: [module], workspace: [], preserved: [] }, module.name, next);
 		module.streamName = next;
+		const [from, to] = [slideId, copyId].map((id) => {
+			const entry = listEntries(session.document, LIST_SLIDES).find((item) => item.id === id);
+			return entry ? slideControls(session, entry.persistId) : [];
+		});
+		// The copy has the same shapes in the same order.
+		renumberControlLines(module, new Map(from!.flatMap(({ id }, at) => (to![at] ? [[id, to![at]!.id] as const] : []))));
 		project.modules.push(module);
 	});
 }

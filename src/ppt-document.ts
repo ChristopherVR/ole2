@@ -3,7 +3,7 @@
  * those bytes; every other edit writes the changed persist objects as the
  * format's own incremental save. */
 import type { VbaDocument } from './vba-document.js';
-import { settleProject } from './ppt/edit/vba.js';
+import { followControls, settleProject } from './ppt/edit/vba.js';
 import { pptVba } from './vba-store-ppt.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError } from './ole2-document-base.js';
 import { editPptSlideText, type PptTextAtom } from './legacy-ppt-text.js';
@@ -1052,7 +1052,9 @@ export class PptDocument extends Ole2DocumentBase {
 		try {
 			const session = this.#newSession();
 			start = baseline ?? session.pkg.baseline;
+			const follow = followControls(session);
 			result = change(session);
+			follow();
 			if (session.updateMirrors) syncCopies(session, new PptPackage(session.pkg.baseline.bytes), (found, persistId) => shapeLineage(session, persistId, found));
 			bytes = settleProject(session, session.commit(start));
 			model = readModel(bytes);

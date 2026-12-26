@@ -6,6 +6,7 @@
  * @module vba-form
  */
 
+import { needControlLibrary } from './vba-control-libraries.js';
 import type { FormPair, FormValues } from './vba-form-block.js';
 import {
 	changeSite, changeSurface, classOf, DEFAULT_SIZES, guardedForm, newState, pagesOf, parentEnabled, parentSize, readSite, readSurface, setParentEnabled,
@@ -359,23 +360,10 @@ export function editVbaForm(project: VbaProject, name: string, change: (form: Vb
 }
 
 const FORMS_PACKAGE = '{AC9F2F90-E877-11CE-9F68-00AA00574A4F}';
-const FORMS_LIBRARY = '{0D452EE1-E08F-101A-852E-02608C4D0BB4}';
-const FORMS_NAME = 'Microsoft Forms 2.0 Object Library';
 
 function needForms(project: VbaProject): void {
 	if (!project.packages.some((item) => same(item, FORMS_PACKAGE))) project.packages.push(FORMS_PACKAGE);
-	const libids = project.references.map((item) => (item.kind === 'control' ? `${item.libidOriginal ?? ''}${item.originalTypeLib}` : item.kind === 'project' ? '' : item.kind === 'original' ? item.libidOriginal : item.libid));
-	if (libids.some((item) => item.toUpperCase().includes(FORMS_LIBRARY))) return;
-	project.references.push({
-		kind: 'control',
-		name: 'MSForms',
-		libidOriginal: `*\\G${FORMS_LIBRARY}#2.0#0#C:\\Windows\\System32\\FM20.DLL#${FORMS_NAME}`,
-		libidTwiddled: '*\\G{00000000-0000-0000-0000-000000000000}#0.0#0##',
-		extendedName: 'MSForms',
-		libidExtended: `*\\G${randomVbaProjectId()}#2.0#0#MSForms.exd#${FORMS_NAME}`,
-		originalTypeLib: FORMS_LIBRARY,
-		cookie: 1,
-	});
+	needControlLibrary(project);
 }
 
 /** Add a form to a project, with the package and the reference that forms need. */

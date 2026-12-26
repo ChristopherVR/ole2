@@ -6,7 +6,7 @@
  */
 
 import { workbookStream } from './legacy-excel-edit-container.js';
-import { workbookParts, writeWorkbookProject, XLS_VBA_STORAGE } from './legacy-excel-vba-modules.js';
+import { nameControls, workbookParts, writeWorkbookProject, XLS_VBA_STORAGE, type SheetControls } from './legacy-excel-vba-modules.js';
 import { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import { VbaDocument } from './vba-document.js';
 import { hasVbaStorage } from './vba-container.js';
@@ -22,6 +22,8 @@ export interface XlsVbaHost {
 	bytes(): Uint8Array;
 	/** Excel 97-2003 rather than 5.0/95, whose macros have another form. */
 	current(): boolean;
+	/** ActiveX controls of each sheet. */
+	controls(): SheetControls;
 	edit(apply: (editor: XlsWorkbookEditor) => void): void;
 	properties(): OleDocumentProperties;
 }
@@ -39,7 +41,10 @@ export function xlsVba(host: XlsVbaHost): VbaDocument {
 		exists,
 		read,
 		parts: (project) => (host.current() ? workbookParts(new XlsWorkbookEditor(workbookStream(host.bytes()).bytes), project) : []),
-		write: (project, parts) => host.edit((editor) => writeWorkbookProject(editor, project, parts)),
+		write: (project, parts) => {
+			if (project) nameControls(project, parts, host.controls());
+			host.edit((editor) => writeWorkbookProject(editor, project, parts));
+		},
 		signatures: signatures.signatures,
 		get sign() {
 			return host.current() ? signatures.sign : undefined;
