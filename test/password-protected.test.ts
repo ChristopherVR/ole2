@@ -197,8 +197,27 @@ describe('protecting files', () => {
 		expect(streamsOf(decryptOfficeDocument(saved, PASSWORD))).toEqual(streamsOf(book));
 		expect(reason(() => encryptOfficeDocument(book, PASSWORD, { scheme: 'rc4' }))).toBe('excel-95-supports-xor-obfuscation-only');
 	});
-	it('refuses what would stay readable or could not be opened', () => {
-		expect(reason(() => encryptOfficeDocument(load('doc/objects.doc'), PASSWORD, { scheme: 'rc4' }))).toBe('embedded-objects-would-stay-unencrypted');
+	it.each(['rc4', 'xor'] as const)('leaves the embedded objects of a document in place under %s, as the format requires', (scheme) => {
+		const plain = load('doc/objects.doc'), saved = encryptOfficeDocument(plain, PASSWORD, { scheme }), before = streamsOf(plain), after = streamsOf(saved);
+		const pool = [...before.keys()].filter((path) => path.startsWith('ObjectPool/'));
+		expect(pool.length).toBeGreaterThan(3);
+		for (const path of pool) expect(after.get(path)).toBe(before.get(path));
+		const document = parseDoc(saved, { password: PASSWORD });
+		expect(document.objects.map((item) => item.progId)).toEqual(parseDoc(plain).objects.map((item) => item.progId));
+		document.documentProperties.setBuiltIn('title', 'Changed');
+		expect(readOfficeEncryption(document.serialize())).toMatchObject({ scheme });
+	});
+	it('changes an XOR-obfuscated workbook to RC4 CryptoAPI when it gets a drawing, as Excel does', () => {
+		const book = parseXls(encryptOfficeDocument(load('xls/workbook-cell-types.xls'), PASSWORD, { scheme: 'xor' }), { password: PASSWORD });
+		book.sheets[0]!.setCell(40, 3, 'Added');
+		expect(readOfficeEncryption(book.serialize())).toMatchObject({ scheme: 'xor' });
+		book.sheets[0]!.setComment(2, 2, { text: 'A note' });
+		const saved = book.serialize();
+		expect(readOfficeEncryption(saved)).toEqual({ format: 'xls', scheme: 'rc4-cryptoapi', keyBits: 128, encryptsProperties: false });
+		expect(parseXls(saved, { password: PASSWORD }).sheets[0]!.comments).toHaveLength(1);
+		expect(reason(() => book.serialize({ scheme: 'xor' }))).toContain('xor-obfuscated-drawings');
+	});
+	it('refuses what could not be opened', () => {
 		expect(reason(() => encryptOfficeDocument(load('xls/workbook-styles.xls'), PASSWORD, { scheme: 'xor' }))).toContain('xor-obfuscated-drawings');
 		expect(reason(() => encryptOfficeDocument(load('ppt/editing.ppt'), PASSWORD, { scheme: 'rc4' }))).toBe('presentations-support-rc4-cryptoapi-only');
 		expect(reason(() => encryptOfficeDocument(load('protected/protected.xls'), PASSWORD))).toBe('already-encrypted');
@@ -227,7 +246,11 @@ describe('the password guide', () => {
 	});
 	it('saves', () => {
 		new Function('parseOle2', 'bytes', 'password', blocks[1]!)(parseOle2, load('protected/protected.doc'), PASSWORD);
-		expect(blocks).toHaveLength(2);
+	});
+	it('opens and saves a package', () => {
+		const saved = new Function('decryptOfficeDocument', 'encryptOfficeDocument', 'readOfficeEncryption', 'bytes', 'password', `${blocks[2]}; return saved;`)(decryptOfficeDocument, encryptOfficeDocument, readOfficeEncryption, load('protected/protected.docx'), PASSWORD);
+		expect(decryptOfficeDocument(saved, PASSWORD)).toEqual(decryptOfficeDocument(load('protected/protected.docx'), PASSWORD));
+		expect(blocks).toHaveLength(3);
 	});
 });
 

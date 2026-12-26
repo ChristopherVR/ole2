@@ -104,6 +104,17 @@ describe('PPT sounds and movies', () => {
 
 describe('PPT animation presets', () => {
 	const extras = (effect: string): Partial<PptAnimationOptions> => (effect === 'font' ? { fontName: 'Verdana' } : effect === 'customPath' ? { path: 'M 0 0 L 0.1 0.2 E' } : {});
+	it('uses the motion paths that PowerPoint 16 writes', () => {
+		const slide = createPpt().addSlide();
+		const box = slide.addShape({ type: 'rectangle', bounds: at(400) });
+		const path = (effect: PptAnimationOptions['effect']) => {
+			slide.addAnimation(box, { effect, effectClass: 'motionPath' } as PptAnimationOptions);
+			return slide.animations.at(-1)!.path;
+		};
+		expect(path('pathSCurve2' as never)).toBe('M 0 0 C 0 0.035 0.028 0.062 0.062 0.062 C 0.097 0.062 0.125 0.035 0.125 0 C 0.125 -0.035 0.153 -0.062 0.188 -0.062 C 0.222 -0.062 0.25 -0.035 0.25 0 E');
+		expect(path('pathRightTriangle' as never)).toBe('M 0 0 L 0 -0.147 L 0.25 0 L 0 0 Z');
+		expect(path('pathBounceRight' as never)).toMatch(/^M 0 0 c 0\.004 -0\.008 0\.018 -0\.016 0\.023 -0\.016 /);
+	});
 	it.each(['entrance', 'exit', 'emphasis', 'motionPath'] as const)('adds and names every %s effect', (effectClass) => {
 		const document = createPpt();
 		const slide = document.addSlide();

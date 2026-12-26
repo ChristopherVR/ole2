@@ -33,6 +33,7 @@ const EXTERNNAME = 0x0023;
 const XCT = 0x0059;
 const CRN = 0x005a;
 const CONTINUE = 0x003c;
+const BOOKBOOL = 0x00da;
 const EXTERNSHEET = 0x0017;
 /** Cells kept in the model for each workbook; a cached sheet is far smaller. */
 const MAX_CELLS = 1_000_000;
@@ -300,6 +301,18 @@ export function setExternalName(
 	if (single) body.u16(firstRow).u16(firstCol);
 	else body.u16(firstRow).u16(lastRow).u16(firstCol).u16(lastCol);
 	globals.splice(at, known < 0 ? 0 : recordSpan(globals, at), ...splitRecord(EXTERNNAME, body.done()));
+}
+
+/** Remove the cached cells of all other workbooks, and tell Excel not to store them again. */
+export function dropExternalValues(globals: XlsRec[]): void {
+	for (let i = 0; i < globals.length; ) {
+		if (globals[i]!.op === XCT || globals[i]!.op === CRN) globals.splice(i, recordSpan(globals, i));
+		else i++;
+	}
+	const settings = globals.find(({ op, data }) => op === BOOKBOOL && data.length >= 2);
+	if (!settings) return;
+	settings.data = settings.data.slice();
+	settings.data[0]! |= 1;
 }
 
 /** Replace the cached cells of one sheet of another workbook. */

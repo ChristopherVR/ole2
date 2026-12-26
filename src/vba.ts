@@ -14,6 +14,7 @@ export {
 	decryptVbaData, encryptVbaData, readVbaProtection, unprotectedVbaProtection, vbaProjectKey,
 	type VbaEncryptedData, type VbaProtection,
 } from './vba-protection.js';
+export { setVbaProtection, verifyVbaPassword, type VbaProtectionChange } from './vba-password.js';
 export type {
 	VbaControlReference, VbaModule, VbaModuleKind, VbaOriginalReference, VbaOriginalSource, VbaPreservedEntry, VbaProject, VbaProjectInfo,
 	VbaProjectReference, VbaReadReport, VbaReference, VbaRegisteredReference,
@@ -26,5 +27,13 @@ export {
 	type VbaCreateOptions, type VbaDocumentModuleSpec, type VbaHost, type VbaModuleSpec,
 } from './vba-project-create.js';
 export { removeVbaModule, renameVbaModule } from './vba-project-edit.js';
+export type { VbaSignature } from './vba-signature.js';
+export { VbaDocument, type VbaNewModule, type VbaNewProject, type VbaProjectProtection } from './vba-document.js';
+export type { VbaModuleInfo, VbaModuleOwner } from './vba-document-types.js';
+export { createVbaForm, editVbaForm, readVbaForm, VbaFormEditor } from './vba-form.js';
+export type {
+	VbaForm, VbaFormChange, VbaFormColor, VbaFormControl, VbaFormControlChange, VbaFormControlType, VbaFormFont, VbaFormSurface, VbaFormTab, VbaNewForm, VbaNewFormControl,
+} from './vba-form-types.js';
+export type { VbaSystemColor } from './vba-form-values.js';
 export { readVbaUserForm } from './vba-designer.js';
 export type { VbaUserFormDesign, VbaUserFormControlDesign } from './vba-designer-types.js';

@@ -206,7 +206,7 @@ const CFB_CAPABILITIES = Object.freeze({
 	limitations: Object.freeze([
 		'Container editing does not update Office format records.',
 		'Structural edits rebuild allocation using the original v3/v4 version; physical layout and padding are not preserved.',
-		'Irregular containers are refused for structural edits.',
+		'Irregular containers are refused for edits unless opened with the repair option.',
 		'Preserving resize appends allocations; shrinking a stream does not compact the file.',
 	]),
 });

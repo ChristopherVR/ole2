@@ -17,6 +17,8 @@ import { BlockCipher, openRc4, openXor, readRc4Header, type CipherParameters, ty
 const FILEPASS = 0x002f;
 const BOUNDSHEET = 0x0085;
 const BOF = 0x0809;
+/** The first record of a workbook; Excel 2, 3 and 4 have numbers of their own. */
+const FIRST = [BOF, 0x0009, 0x0209, 0x0409];
 const EOF = 0x000a;
 const WRITEPROTECT = 0x0086;
 const MSODRAWINGGROUP = 0x00eb;
@@ -55,14 +57,14 @@ export function readFilePass(stream: Uint8Array): FilePass | undefined {
 	const view = viewOf(stream);
 	for (let at = 0; at + 4 <= stream.length; ) {
 		const op = view.getUint16(at, true), length = view.getUint16(at + 2, true);
-		if (at === 0 && op !== BOF) return undefined;
+		if (at === 0 && !FIRST.includes(op)) return undefined;
 		if (at + 4 + length > stream.length || op === EOF) return undefined;
 		if (op !== FILEPASS) {
 			at += 4 + length;
 			continue;
 		}
 		const data = stream.subarray(at + 4, at + 4 + length), dv = viewOf(data);
-		// Excel 5.0/95 has XOR obfuscation only and no type field.
+		// Excel 5.0/95 and earlier have XOR obfuscation only and no type field.
 		if (length === 4 || (length === 6 && dv.getUint16(0, true) === 0)) {
 			const key = dv.getUint16(length - 4, true), verifier = dv.getUint16(length - 2, true);
 			return {
@@ -137,6 +139,9 @@ function hasRecord(stream: Uint8Array, ops: readonly number[]): boolean {
 	return false;
 }
 
+/** Whether a BIFF8 workbook has shapes, pictures, charts, controls or comments. */
+export const hasDrawings = (stream: Uint8Array): boolean => hasRecord(stream, [MSODRAWINGGROUP, MSODRAWING]);
+
 function filePassRecord(cipher: OfficeCipher, biff8: boolean): Uint8Array {
 	let data: Uint8Array;
 	if (cipher instanceof BlockCipher) {
@@ -192,7 +197,7 @@ export function encryptXls(
 	if (!biff8 && cipher instanceof BlockCipher)
 		throw new UnsupportedOle2EditError('excel-95-supports-xor-obfuscation-only');
 	// Excel 16 reports every tested XOR-obfuscated workbook with drawings or comments as damaged.
-	if (biff8 && !(cipher instanceof BlockCipher) && hasRecord(stream, [MSODRAWINGGROUP, MSODRAWING]))
+	if (biff8 && !(cipher instanceof BlockCipher) && hasDrawings(stream))
 		throw new UnsupportedOle2EditError('excel-rejects-xor-obfuscated-drawings; use another encryption scheme');
 	let at = 4 + view.getUint16(2, true);
 	if (at + 4 <= stream.length && view.getUint16(at, true) === WRITEPROTECT) at += 4 + view.getUint16(at + 2, true);

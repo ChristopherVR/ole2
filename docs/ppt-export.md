@@ -23,7 +23,7 @@ Converting a PowerPoint viewer document into `WDeck` is the job of `pptx-viewer-
 
 ## Pictures
 
-BLIPs are `png`, `jpg`, `emf`, `wmf` and `dib`, matching PowerPoint's own 97-2003 save. Convert other sources first.
+BLIPs are `png`, `jpg`, `emf`, `wmf` and `dib`. Pictures given as `gif` or `tif` are stored as PNG, as PowerPoint's own 97-2003 save does. An animated GIF is kept inside the PNG, where PowerPoint finds it again. Convert other sources, such as SVG, first.
 
 ## Constraints
 

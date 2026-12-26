@@ -245,7 +245,8 @@ export interface PptControlChange extends Partial<Omit<PptControl, 'type' | 'fon
 	readonly mouseIcon?: Uint8Array | null;
 }
 
-interface State {
+/** Stored values of a control, for a codec that knows more of them than `PptControl` shows. */
+export interface PptControlState {
 	values: Map<string, number | string | Uint8Array>;
 	/** Pictures and the font. */
 	rest: Uint8Array;
@@ -253,7 +254,7 @@ interface State {
 const maskSize = (type: PptControlType): number => (CLASSES[type].fields === MORPH ? 8 : 4);
 const align = (at: number, size: number): number => Math.ceil(at / size) * size;
 
-function decode(type: PptControlType, data: Uint8Array): State {
+export function decodeControlState(type: PptControlType, data: Uint8Array): PptControlState {
 	const view = viewOf(data);
 	const fields = CLASSES[type].fields;
 	const start = 4 + maskSize(type);
@@ -272,7 +273,7 @@ function decode(type: PptControlType, data: Uint8Array): State {
 		at = from + size;
 		return from;
 	};
-	const values: State['values'] = new Map();
+	const values: PptControlState['values'] = new Map();
 	for (const [name, , kind] of present) {
 		if (kind === 'flag' || kind === 'size') continue;
 		const size = kind === 'text' ? 4 : kind;
@@ -300,7 +301,7 @@ function decode(type: PptControlType, data: Uint8Array): State {
 	}
 	return { values, rest: new Uint8Array(data.subarray(end)) };
 }
-function encode(type: PptControlType, { values, rest }: State): Uint8Array {
+export function encodeControlState(type: PptControlType, { values, rest }: PptControlState): Uint8Array {
 	const masks = [0, 0];
 	const short = new ByteWriter();
 	const long = new ByteWriter();
@@ -344,7 +345,7 @@ interface Rest {
 	tail: Uint8Array;
 }
 /** The parts behind the values; undefined when they are of another form. */
-function splitRest(type: PptControlType, { values, rest }: State): Rest | undefined {
+function splitRest(type: PptControlType, { values, rest }: PptControlState): Rest | undefined {
 	const pictures: Rest['pictures'] = new Map();
 	let at = 0;
 	// Pictures stand in the order of their values.
@@ -408,7 +409,7 @@ function properties(type: PptControlType): ReadonlySet<keyof PptControlChange> {
 }
 
 export function readControl(type: PptControlType, data: Uint8Array): PptControl {
-	const state = decode(type, data);
+	const state = decodeControlState(type, data);
 	const { values } = state;
 	const rest = splitRest(type, state);
 	const file = (name: PictureName): Uint8Array | undefined => {
@@ -459,7 +460,7 @@ const checkNumber = (value: unknown, name: string): number =>
 
 export function changeControl(type: PptControlType, data: Uint8Array, change: PptControlChange): Uint8Array {
 	if (Object.values(change).every((value) => value === undefined)) return new Uint8Array(data);
-	const state = decode(type, data);
+	const state = decodeControlState(type, data);
 	const { values } = state;
 	const own = properties(type);
 	const old = readControl(type, data);
@@ -561,7 +562,7 @@ export function changeControl(type: PptControlType, data: Uint8Array, change: Pp
 	if (next.maxLength && next.text !== undefined && next.text.length > next.maxLength) refuse('Control text is longer than maxLength');
 	if (bits !== CLASSES[type].bits || values.has('bits')) values.set('bits', bits);
 	if (parts) state.rest = joinRest(type, parts);
-	return encode(type, state);
+	return encodeControlState(type, state);
 }
 const colorOf = (value: unknown): string | undefined => (typeof value === 'string' && /^[0-9a-f]{6}$/i.test(value) ? value : undefined);
 
@@ -572,11 +573,11 @@ const HAS_FONT = (type: PptControlType): boolean => ![...RANGE_TYPES, 'image'].i
 export function newControl(type: PptControlType, width: number, height: number, change: PptControlChange): Uint8Array {
 	const metric = (value: number): number => Math.round((value * 2540) / 576);
 	const { fields, initial } = CLASSES[type] as ControlClass;
-	const values: State['values'] = new Map(Object.entries(initial));
+	const values: PptControlState['values'] = new Map(Object.entries(initial));
 	values.set('size', new ByteWriter().u32(metric(width)).u32(metric(height)).toBytes());
 	if (fields === MORPH) values.set('reserved', 1);
 	const rest = HAS_FONT(type) ? font(type === 'commandButton' || type === 'toggleButton') : new Uint8Array(0);
-	return changeControl(type, encode(type, { values, rest }), change);
+	return changeControl(type, encodeControlState(type, { values, rest }), change);
 }
 
 /** Colour of a control that has none of its own. */

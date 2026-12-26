@@ -36,7 +36,8 @@ and lengths, and it does not establish native Office document fidelity.
   edited stream gets a zero high part and other entries keep their bytes.
 - A resize that would take a v3 file to 2 GiB returns `allocation-limit`. A v4
   file may pass 2 GiB; the range lock sector is then reserved as the
-  specification requires. `buildCompoundFile` refuses output above 2 GiB.
+  specification requires. `buildCompoundFile` refuses v3 output above 2 GiB, and
+  `buildCompoundFileParts` writes larger v4 files in parts.
 
 `test/fixtures/v4-cfb.ts` generates neutral repository-owned fixtures from code,
 with valid red-black storage trees and no Office application payloads. Tests

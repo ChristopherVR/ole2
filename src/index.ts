@@ -2,7 +2,7 @@ export { parseOle2 as parseCompoundFile } from './ole2-parser-read.js';
 export * from './ole2-document.js';
 export * from './ole2-document-base.js';
 export { decryptOfficeDocument, encryptOfficeDocument, readOfficeEncryption } from './office-encryption.js';
-export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme } from './office-encryption.js';
+export type { OfficeEncryption, OfficeEncryptionOptions, OfficeEncryptionScheme, OoxmlEncryptionHash, OoxmlEncryptionScheme } from './office-encryption.js';
 export * from './doc-document.js';
 export type * from './doc-edit-format-types.js';
 export type {
@@ -66,6 +66,9 @@ export type { VsdCharacterChanges, VsdFillChanges, VsdLayerChanges, VsdLineChang
 export * from './ole2-parser-types.js';
 export * from './ole2-parser-write.js';
 export * from './ole2-tree-write.js';
+export {
+	buildCompoundFileParts, type CompoundFileParts, type CompoundFilePartsNode, type CompoundFileReadableStream, type CompoundFileStreamData, type CompoundFileStreamSource,
+} from './ole2-tree-parts.js';
 export * from './doc-sprm.js';
 export * from './doc-char-props.js';
 export * from './doc-para-props.js';
@@ -95,7 +98,7 @@ export {
 	FMTID_DOCUMENT_SUMMARY_INFORMATION, FMTID_SUMMARY_INFORMATION, FMTID_USER_DEFINED_PROPERTIES, OLE_PROPERTY_TYPES,
 } from './ole-property-types.js';
 export type {
-	OleProperty, OlePropertyEdit, OlePropertyEditFailure, OlePropertyEditResult, OlePropertyScalar, OlePropertySet,
+	OleArrayDimension, OleProperty, OlePropertyDamage, OlePropertyEdit, OlePropertyEditFailure, OlePropertyEditOptions, OlePropertyReadOptions, OlePropertyEditResult, OlePropertyScalar, OlePropertySet,
 	OlePropertySetStream, OlePropertyTypeName, OlePropertyValue,
 } from './ole-property-types.js';
 export { createOlePropertySetStream, editOlePropertySets, readOlePropertySets } from './ole-property-sets.js';
@@ -103,8 +106,10 @@ export * from './ole-document-properties.js';
 export * from './legacy-office-metadata.js';
 export * from './legacy-visio-inspect.js';
 export * from './legacy-publisher-inspect.js';
-export * from './ole2-stream-edit.js';
-export * from './ole2-stream-resize.js';
+export { readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
+export {
+	resizeCompoundFileStream, type CompoundFileStreamResizeFailure, type CompoundFileStreamResizeOptions, type CompoundFileStreamResizeResult,
+} from './ole2-stream-resize.js';
 export * from './legacy-ppt-writer.js';
 export * from './legacy-excel-workbook.js';
 export * from './legacy-ppt-text.js';

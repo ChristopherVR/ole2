@@ -14,6 +14,7 @@ import {
 	rec,
 	recordSpan,
 	refuse,
+	refuseUnknownRecords,
 	viewOf,
 	type XlsRec,
 	type XlsStreamModel,
@@ -35,6 +36,8 @@ export class XlsSstEditor {
 	/** The table's own records: `SST` and its `CONTINUE` records. */
 	readonly #records: XlsRec[];
 	readonly #runs: (readonly RawRun[])[];
+	/** Text and phonetic data of the entries that have such data. */
+	readonly #extended = new Map<number, { text: string; data: Uint8Array }>();
 	readonly #plain = new Map<string, number>();
 	#count: number;
 
@@ -51,6 +54,7 @@ export class XlsSstEditor {
 		this.#count = entries.length;
 		this.#runs = entries.map((entry) => entry.runs);
 		entries.forEach((entry, index) => {
+			if (entry.extended) this.#extended.set(index, { text: entry.text, data: entry.extended });
 			if (entry.richRuns === 0 && entry.extendedBytes === 0 && !this.#plain.has(entry.text))
 				this.#plain.set(entry.text, index);
 		});
@@ -67,17 +71,23 @@ export class XlsSstEditor {
 		return this.#runs[index] ?? [];
 	}
 
+	/** The phonetic data of an entry with its text. */
+	extended(index: number): { text: string; data: Uint8Array } | undefined {
+		return this.#extended.get(index);
+	}
+
 	/** Index of a string, appended unless an identical plain entry exists. */
-	add(text: string, runs: readonly RawRun[] = []): number {
+	add(text: string, runs: readonly RawRun[] = [], extended?: Uint8Array): number {
 		if (text.length > 32767) refuse('string-too-long');
 		if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text))
 			refuse('invalid-string');
-		const known = runs.length === 0 ? this.#plain.get(text) : undefined;
+		const known = runs.length === 0 && !extended ? this.#plain.get(text) : undefined;
 		if (known !== undefined) return known;
-		this.#append(text, runs);
+		this.#append(text, runs, extended);
 		const index = this.#count++;
 		this.#runs.push(runs);
-		if (runs.length === 0) this.#plain.set(text, index);
+		if (extended) this.#extended.set(index, { text, data: extended });
+		else if (runs.length === 0) this.#plain.set(text, index);
 		return index;
 	}
 
@@ -91,6 +101,7 @@ export class XlsSstEditor {
 			used.add(index);
 		}
 		if (used.size === this.#count) return;
+		refuseUnknownRecords(this.stream);
 		const { entries } = readPreservedXlsSst(this.#bytes());
 		const { globals } = this.stream;
 		const [head, ...rest] = this.#records.splice(0);
@@ -99,12 +110,14 @@ export class XlsSstEditor {
 		this.#records.push(head!);
 		this.#runs.length = 0;
 		this.#plain.clear();
+		this.#extended.clear();
 		const places = new Map<number, number>();
 		for (const [index, { text, runs, extended }] of entries.entries()) {
 			if (!used.has(index)) continue;
 			places.set(index, places.size);
 			this.#append(text, runs, extended);
 			this.#runs.push(runs);
+			if (extended) this.#extended.set(places.size - 1, { text, data: extended });
 			if (!runs.length && !extended && !this.#plain.has(text)) this.#plain.set(text, places.size - 1);
 		}
 		this.#count = places.size;

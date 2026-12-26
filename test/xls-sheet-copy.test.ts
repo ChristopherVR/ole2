@@ -153,9 +153,15 @@ describe('XLS sheet copy', () => {
 	it('copies lists, query tables and XML mappings', () => {
 		const document = load('xls/workbook-tables.xls');
 		const lists = (index: number) => document.workbook.sheets[index]!.lists;
+		const looks = { filterButtons: true, style: { name: 'TableStyleMedium2', firstColumn: false, lastColumn: false, rowStripes: true, columnStripes: false } };
 		expect(lists(0)).toEqual([
-			{ id: 1, name: 'Items', range: { firstRow: 0, lastRow: 4, firstCol: 0, lastCol: 3 }, headerRow: true, totalRow: true, source: 'range', columns: ['Name', 'Quantity', 'Price', 'Sum'] },
-			{ id: 2, name: 'Second', range: expect.anything(), headerRow: true, totalRow: false, source: 'range', columns: ['Column1', 'Column2'] },
+			{ id: 1, name: 'Items', range: { firstRow: 0, lastRow: 4, firstCol: 0, lastCol: 3 }, headerRow: true, totalRow: true, source: 'range', columns: ['Name', 'Quantity', 'Price', 'Sum'], ...looks, fields: [
+				{ name: 'Name', total: 'none', filterButton: true },
+				{ name: 'Quantity', total: 'none', filterButton: true, filter: { type: 'custom', criteria: [{ operator: '>', value: 1 }] } },
+				{ name: 'Price', total: 'custom', filterButton: true },
+				{ name: 'Sum', total: 'count', filterButton: true },
+			] },
+			{ id: 2, name: 'Second', range: expect.anything(), headerRow: true, totalRow: false, source: 'range', columns: ['Column1', 'Column2'], ...looks, fields: ['Column1', 'Column2'].map((name) => ({ name, total: 'none', filterButton: true })) },
 		]);
 		const copy = document.sheets[0]!.copy('Copy', 1);
 		expect(lists(1)!.map((item) => [item.id, item.name, item.columns])).toEqual([

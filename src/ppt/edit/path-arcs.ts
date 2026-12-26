@@ -10,10 +10,21 @@ import { getComplexProp, getProp } from './shape-props.js';
 import { viewOf, type PptNode } from './record-node.js';
 
 export type Point = readonly [number, number];
-export interface PathPart {
-	type: 'move' | 'line' | 'curve' | 'close';
-	points: readonly Point[];
+/** Part of an ellipse whose axes lie along those of the shape. Angles grow clockwise from the right. */
+export interface Arc {
+	center: Point;
+	rx: number;
+	ry: number;
+	from: number;
+	sweep: number;
 }
+export interface PathPart {
+	type: 'move' | 'line' | 'curve' | 'arc' | 'close';
+	points: readonly Point[];
+	arc?: Arc;
+}
+/** Arcs as curves of equal length, as curves that end at each quadrant (as PowerPoint draws them), or whole. */
+export type ArcStyle = 'curves' | 'quadrants' | 'arcs';
 /** Coordinate space of an outline. */
 export interface Space {
 	left: number;
@@ -106,14 +117,29 @@ export function readGuides(shape: PptNode, space: Space): readonly (number | und
 	return values;
 }
 
-/** Curves along an ellipse between two angles of its parameter, at most a quarter each. */
-function ellipse([x, y]: Point, rx: number, ry: number, from: number, sweep: number): PathPart[] {
-	const steps = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9));
-	const step = sweep / steps;
-	const handle = (4 / 3) * Math.tan(step / 4);
+const QUARTER = Math.PI / 2;
+/** Angles where an arc is cut into curves of at most a quarter each. */
+function cuts(from: number, sweep: number, style: ArcStyle): number[] {
+	if (style === 'curves') {
+		const steps = Math.max(1, Math.ceil(Math.abs(sweep) / QUARTER - 1e-9));
+		return Array.from({ length: steps + 1 }, (_, i) => from + (i * sweep) / steps);
+	}
+	const angles = [from];
+	const way = Math.sign(sweep) || 1;
+	for (let next = way * (Math.floor((way * from) / QUARTER + 1e-6) + 1) * QUARTER; way * (from + sweep - next) > 1e-6; next += way * QUARTER) angles.push(next);
+	return [...angles, from + sweep];
+}
+/** Points where an arc begins, crosses its axes and ends. */
+export const arcPoints = ({ center: [x, y], rx, ry, from, sweep }: Arc): Point[] => cuts(from, sweep, 'quadrants').map((angle): Point => [x + rx * Math.cos(angle), y + ry * Math.sin(angle)]);
+/** Curves along an ellipse between two angles of its parameter. */
+function ellipse(center: Point, rx: number, ry: number, from: number, sweep: number, style: ArcStyle): PathPart[] {
+	const [x, y] = center;
 	const at = (angle: number): Point => [x + rx * Math.cos(angle), y + ry * Math.sin(angle)];
-	return Array.from({ length: steps }, (_, i): PathPart => {
-		const [a, b] = [from + i * step, from + (i + 1) * step];
+	if (style === 'arcs') return [{ type: 'arc', points: [at(from + sweep)], arc: { center, rx, ry, from, sweep } }];
+	const angles = cuts(from, sweep, style);
+	return angles.slice(1).map((b, i): PathPart => {
+		const a = angles[i]!;
+		const handle = (4 / 3) * Math.tan((b - a) / 4);
 		const [p, q] = [at(a), at(b)];
 		return {
 			type: 'curve',
@@ -133,7 +159,7 @@ export const QUADRATIC = 9;
  * The parts an escape draws, or undefined when its points do not fit it.
  * `last` is the current point and `end` the target of a quadratic curve.
  */
-export function escapeParts(code: number, points: readonly Point[], last: Point | undefined, end?: Point): PathPart[] | undefined {
+export function escapeParts(code: number, points: readonly Point[], last: Point | undefined, end?: Point, style: ArcStyle = 'curves'): PathPart[] | undefined {
 	const parts: PathPart[] = [];
 	const groups = (size: number): Point[][] | undefined =>
 		points.length % size || !points.length ? undefined : Array.from({ length: points.length / size }, (_, i) => points.slice(i * size, (i + 1) * size));
@@ -144,7 +170,7 @@ export function escapeParts(code: number, points: readonly Point[], last: Point 
 			// Angles are fixed point numbers and grow counterclockwise; the second one is the length of the arc.
 			const [from, sweep] = [(-angles![0] / FIXED) * DEGREE, Math.max(-2 * Math.PI, Math.min(2 * Math.PI, (-angles![1] / FIXED) * DEGREE))];
 			const [rx, ry] = radius!;
-			parts.push(start([center![0] + rx * Math.cos(from), center![1] + ry * Math.sin(from)], (code === 1 && last !== undefined) || i > 0), ...ellipse(center!, rx, ry, from, sweep));
+			parts.push(start([center![0] + rx * Math.cos(from), center![1] + ry * Math.sin(from)], (code === 1 && last !== undefined) || i > 0), ...ellipse(center!, rx, ry, from, sweep, style));
 		});
 		return parts;
 	}
@@ -161,7 +187,7 @@ export function escapeParts(code: number, points: readonly Point[], last: Point 
 			let sweep = angle(to!) - first;
 			if (clockwise) while (sweep <= 1e-9) sweep += 2 * Math.PI;
 			else while (sweep >= -1e-9) sweep -= 2 * Math.PI;
-			parts.push(start([center[0] + rx * Math.cos(first), center[1] + ry * Math.sin(first)], ((code === 3 || code === 5) && last !== undefined) || i > 0), ...ellipse(center, rx, ry, first, sweep));
+			parts.push(start([center[0] + rx * Math.cos(first), center[1] + ry * Math.sin(first)], ((code === 3 || code === 5) && last !== undefined) || i > 0), ...ellipse(center, rx, ry, first, sweep, style));
 		});
 		return parts;
 	}
@@ -174,7 +200,13 @@ export function escapeParts(code: number, points: readonly Point[], last: Point 
 			const alongX = (code === 7) === (i % 2 === 0);
 			const corner: Point = alongX ? [to[0], from[1]] : [from[0], to[1]];
 			const toward = ([x, y]: Point): Point => [x + (corner[0] - x) * k, y + (corner[1] - y) * k];
-			parts.push({ type: 'curve', points: [toward(from), toward(to), to] });
+			if (style === 'arcs') {
+				const center: Point = alongX ? [from[0], to[1]] : [to[0], from[1]];
+				const [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+				const first = alongX ? (dy > 0 ? -QUARTER : QUARTER) : dx > 0 ? Math.PI : 0;
+				const way = alongX === dx * dy > 0 ? 1 : -1;
+				parts.push(...ellipse(center, Math.abs(dx), Math.abs(dy), first, way * QUARTER, style));
+			} else parts.push({ type: 'curve', points: [toward(from), toward(to), to] });
 			from = to;
 		});
 		return points.length ? parts : undefined;

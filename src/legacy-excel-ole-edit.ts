@@ -5,7 +5,7 @@
  * @module legacy-excel-ole-edit
  */
 import { art, objectId, objectType, type DrawingShape, type XlsDrawing } from './legacy-excel-drawing.js';
-import { DrawingEdit, naturalSize, objectRecord, parseImage, type XlsObjectInput } from './legacy-excel-object-edit.js';
+import { DrawingEdit, naturalSize, objectRecord, officeImage, parseImage, type XlsObjectInput } from './legacy-excel-object-edit.js';
 import { pictureIndex, PICTURE_OBJECT } from './legacy-excel-object-read.js';
 import { ObjectParts, objectFormula, objectTokens } from './legacy-excel-object-parts.js';
 import { FT } from './legacy-excel-object-record.js';
@@ -24,6 +24,11 @@ export interface XlsOleObjectInput {
 	data?: Uint8Array;
 	/** File to link to instead of embedding one. It is not opened, and need not exist. */
 	path?: string;
+	/**
+	 * Part of the linked file to show, in the words of its application: `Sheet1!R1C1:R5C3` in a
+	 * workbook, a bookmark in a document. `null` goes back to the whole file.
+	 */
+	part?: string | null;
 	/** Cells to show a live picture of, such as `Data!$A$1:$B$3`, instead of a file. */
 	range?: string;
 	/** Let Excel update a linked object by itself; otherwise only on request. */
@@ -54,18 +59,19 @@ const embeddedSource = (progId: string, number: number): Uint8Array =>
 	new ByteWriter().bytes(classFormula(progId)).u32(number).done();
 
 export function insertOleObject(editor: XlsWorkbookEditor, tab: number, input: XlsOleObjectInput & XlsObjectInput): number {
-	const { data, path, range, autoUpdate, fileName, icon = false, ...place } = input;
+	const { data, path, part, range, autoUpdate, fileName, preview: image, icon = false, ...place } = input;
 	if (typeof icon !== 'boolean') refuse('invalid-embedded-file');
 	const linked = path !== undefined;
 	const camera = range !== undefined;
 	if ([data, path, range].filter((item) => item !== undefined).length > 1) refuse('object-is-linked-or-embedded');
-	if ((!linked && autoUpdate !== undefined) || ((linked || camera) && fileName !== undefined) || (camera && icon)) refuse('object-is-linked-or-embedded');
+	if ((!linked && (autoUpdate !== undefined || part != null)) || ((linked || camera) && fileName !== undefined) || (camera && icon)) refuse('object-is-linked-or-embedded');
 	const { width, height } = place;
-	const preview = input.preview ?? (camera ? refuse('picture-format-not-supported') : drawObjectPicture({ data, path, fileName, icon }, width && height ? { width, height } : undefined));
+	if (camera && image === undefined) refuse('picture-format-not-supported');
+	const preview = image === undefined ? drawObjectPicture({ data, path, fileName, icon }, width && height ? { width, height } : undefined) : officeImage(image);
 	const metafile = parseImage(preview).metafile !== undefined;
 	const edit = new DrawingEdit(editor, tab);
 	let source: Uint8Array;
-	if (linked) source = objectFormula(addOleLink(editor, { path, autoUpdate: autoUpdate ?? false, icon }));
+	if (linked) source = objectFormula(addOleLink(editor, { path, part: part ?? undefined, autoUpdate: autoUpdate ?? false, icon }));
 	else if (camera) source = objectFormula(objectTokens(editor, tab, range, true));
 	else {
 		const { storage, progId } = newStorage(bytesOf(data), { fileName });
@@ -114,7 +120,7 @@ export function replaceOleObject(
 	editor: XlsWorkbookEditor,
 	tab: number,
 	id: number,
-	input: { data?: Uint8Array; fileName?: string; preview?: Uint8Array; path?: string; autoUpdate?: boolean; range?: string },
+	input: { data?: Uint8Array; fileName?: string; preview?: Uint8Array; path?: string; part?: string | null; autoUpdate?: boolean; range?: string },
 ): void {
 	const edit = new DrawingEdit(editor, tab);
 	const shape = edit.find(id, isOleObject);
@@ -125,25 +131,26 @@ export function replaceOleObject(
 		const old = editor.storages.read(name) ?? refuse('object-has-no-embedded-file');
 		editor.storages.write(name, withFile(old, bytesOf(input.data), input.fileName));
 	} else if (input.fileName !== undefined) refuse('invalid-embedded-file');
-	if (input.path !== undefined || input.autoUpdate !== undefined) relink(edit, shape, input);
+	if (input.path !== undefined || input.part !== undefined || input.autoUpdate !== undefined) relink(edit, shape, input);
 	if (input.range !== undefined) {
 		if (oleData(shape) || !(viewOf(new ObjectParts(shape).get(FT.pictureFlags)!).getUint16(0, true) & OLE_FLAGS.camera)) refuse('object-is-not-a-camera-picture');
 		const parts = new ObjectParts(shape);
 		parts.set(FT.pictureFormula, objectFormula(objectTokens(editor, tab, input.range, true)));
 		parts.write();
 	}
-	if (input.preview !== undefined) setPreview(edit, shape, input.preview);
+	if (input.preview !== undefined) setPreview(edit, shape, officeImage(input.preview));
 	edit.finish();
 }
 
-function relink({ editor }: DrawingEdit, shape: DrawingShape, change: { path?: string; autoUpdate?: boolean }): void {
+function relink({ editor }: DrawingEdit, shape: DrawingShape, change: { path?: string; part?: string | null; autoUpdate?: boolean }): void {
 	const link = new OleLinkTable(editor.stream.globals).find(shape.obj!.data) ?? refuse('object-is-not-linked');
 	if (changeOleLink(editor, link, change)) return;
 	// A copy of the object keeps the old file.
 	const parts = new ObjectParts(shape);
 	const flags = viewOf(parts.get(FT.pictureFlags)!).getUint16(0, true);
 	const { path = link.path, autoUpdate = link.autoUpdate } = change;
-	const formula = addOleLink(editor, { path, autoUpdate, icon: (flags & OLE_FLAGS.icon) !== 0 });
+	const part = change.part === undefined ? link.part : (change.part ?? undefined);
+	const formula = addOleLink(editor, { path, part, autoUpdate, icon: (flags & OLE_FLAGS.icon) !== 0 });
 	parts.set(FT.pictureFormula, objectFormula(formula));
 	parts.write();
 }

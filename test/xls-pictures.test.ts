@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import samples from './fixtures/pictures/pictures.json' with { type: 'json' };
 import { describe, expect, it } from 'vitest';
 import { createXls, parseXls, type XlsDocument } from '../src/index.js';
 import { bmpImage, emfImage, wmfImage } from './helpers/images.js';
@@ -209,5 +210,22 @@ describe('XLS pictures', () => {
 		expect(linked.snapshot.link).toBeUndefined();
 		expect(linked.data).toEqual(png);
 		reopen(document);
+	});
+
+	it('converts GIF and TIFF files and sizes them for the screen that is asked for', () => {
+		const file = (name: 'gif' | 'tiff-rgb-none'): Uint8Array => new Uint8Array(Buffer.from(samples[name].file, 'base64'));
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		const natural = sheet.insertPicture(file('gif'), { row: 1, col: 1 });
+		expect(natural.snapshot.format).toBe('png');
+		expect(natural.bounds!.width).toBeCloseTo((samples.gif.width * 72) / 96, 0);
+		expect(() => { document.screenDpi = 0; }).toThrow(RangeError);
+		document.screenDpi = 144;
+		sheet.setColumns(3, 3, { width: 30 });
+		// Excel at 150 % shows both exactly 300 by 90 and 500 by 200 points large.
+		const wide = sheet.insertPicture(file('tiff-rgb-none'), { row: 1, col: 2, offsetX: 10, width: 300, height: 90 });
+		const large = sheet.insertPicture(file('tiff-rgb-none'), { row: 12, col: 0, width: 500, height: 200 });
+		expect(wide.snapshot.anchor!.to).toMatchObject({ row: 8, col: 6 });
+		expect(large.snapshot.anchor!.to).toMatchObject({ row: 28, col: 7 });
 	});
 });

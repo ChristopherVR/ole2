@@ -17,6 +17,8 @@ import { refuse } from './text-body.js';
 export class EditSession {
 	readonly pkg: PptPackage;
 	readonly discardMirrors: boolean;
+	/** Edits also change the OOXML copies, once they are complete; see ooxml/sync. */
+	readonly updateMirrors: boolean;
 	readonly #changes = new Map<number, PptNode>();
 	readonly #removed = new Set<number>();
 	#nextId: number;
@@ -24,9 +26,10 @@ export class EditSession {
 	/** Slide shown when the presentation opens; set when the old one is deleted. */
 	lastSlideId: number | undefined;
 
-	constructor(pkg: PptPackage, discardMirrors: boolean) {
+	constructor(pkg: PptPackage, discardMirrors: boolean, updateMirrors = false) {
 		this.pkg = pkg;
 		this.discardMirrors = discardMirrors;
+		this.updateMirrors = updateMirrors;
 		this.#nextId = pkg.persistIdSeed + 1;
 	}
 
@@ -73,6 +76,10 @@ export class EditSession {
 	 * of its binary records, so changing only the latter could be ignored.
 	 */
 	releaseMirrors(found: FoundShape, reason: string): void {
+		if (!this.updateMirrors) this.dropMirrors(found, reason);
+	}
+	/** The same for edits that a copy cannot follow, so that updating does not help. */
+	dropMirrors(found: FoundShape, reason: string): void {
 		for (const shape of [found.shape, ...found.groups]) {
 			if (!hasMirror(shape)) continue;
 			if (!this.discardMirrors) refuse(reason);
