@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { parsePpt } from '../src/index.js';
 import { buildPptFile as writePptFile, type WAnyShape, type WDeck } from '../src/legacy-ppt-writer.js';
 import { preparePptDeck } from '../src/ppt-deck.js';
+import { buildGroupContainer } from '../src/ppt/writer/group-writer.js';
+import { HyperlinkCollector } from '../src/ppt/writer/hyperlink-writer.js';
+import { MediaCollector } from '../src/ppt/writer/media-writer.js';
+import { OleCollector } from '../src/ppt/writer/ole-writer.js';
+import { ShapeIdAllocator } from '../src/ppt/writer/shape-id-allocator.js';
 import type { PptDocument, PptShape } from '../src/ppt-document.js';
 import { fixture } from './ppt-editing-helpers.js';
 
@@ -75,5 +80,15 @@ describe('charts, linked media and SmartArt of a new presentation', () => {
 			expect([shape.name, shape.rotation, shape.flipHorizontal, shape.flipVertical, shape.bounds]).toEqual([`Box ${i}`, rotationDeg, flipH, flipV, rotationDeg === 90 || rotationDeg === 300 ? units(95, 25, 50, 200) : units(20, 100, 200, 50)]);
 		});
 		expect(shapes[5]).toMatchObject({ name: 'Turned', rotation: 90, flipHorizontal: true, bounds: units(370, -50, 60, 200) });
+	});
+	it.each([[{}, [0xf009, 0xf00a, 0xf010]], [{ name: 'Named' }, [0xf009, 0xf00a, 0xf00b, 0xf010]], [{ rotationDeg: 30 }, [0xf009, 0xf00a, 0xf00b, 0xf010]]])('gives a group shape properties only for a name or a turn (%j)', (extra, expected) => {
+		const links = new HyperlinkCollector();
+		const child: WAnyShape = { kind: 'shape', spt: 1, isConnector: false, anchor: at(0, 0, 50, 50) };
+		const bytes = buildGroupContainer({ kind: 'group', anchor: at(0, 0, 100, 50), children: [child], ...extra }, [], new ShapeIdAllocator(1, 1024), links, new OleCollector(links), new MediaCollector(links));
+		const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+		const types: number[] = [];
+		// The group's own record is the first one in the container.
+		for (let offset = 16; offset < 16 + view.getUint32(12, true); offset += 8 + view.getUint32(offset + 4, true)) types.push(view.getUint16(offset + 2, true));
+		expect(types).toEqual(expected);
 	});
 });

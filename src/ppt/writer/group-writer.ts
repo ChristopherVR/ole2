@@ -76,8 +76,8 @@ export function buildCanvasPatriarch(allocator: ShapeIdAllocator): Uint8Array {
 }
 
 /**
- * Build a nested group's own patriarch: `FSPGR` (child rect) + `FSP` + its
- * anchor (`ClientAnchor` at the top level, `ChildAnchor` inside another
+ * Build a nested group's own patriarch: `FSPGR` (child rect) + `FSP` [+ `FOPT` with
+ * its name and turn] + its anchor (`ClientAnchor` at the top level, `ChildAnchor` inside another
  * group) [+ `ClientData`].
  */
 function buildNestedGroupPatriarch(
@@ -88,14 +88,15 @@ function buildNestedGroupPatriarch(
 ): Uint8Array {
 	const flags =
 		FSP_FLAG_GROUP | FSP_FLAG_HAVE_ANCHOR | (inGroup ? FSP_FLAG_CHILD : 0) | (group.flipH ? FSP_FLAG_FLIPH : 0) | (group.flipV ? FSP_FLAG_FLIPV : 0);
-	const props = buildShapeFoptProps({ name: group.name, rotationDeg: storedPlacement(group).rotationDeg });
+	const { anchor, rotationDeg } = storedPlacement(group);
 	const data = new ByteWriter()
 		.bytes(buildFspgr(group.childRect ?? group.anchor))
 		.bytes(buildGroupFsp(allocator.next(), flags));
-	if (props.simple.length || props.complex.length) {
+	if (group.name || rotationDeg) {
+		const props = buildShapeFoptProps({ name: group.name, rotationDeg });
 		data.bytes(buildFopt(props.simple, props.complex));
 	}
-	data.bytes(buildShapeAnchor(storedPlacement(group).anchor, inGroup));
+	data.bytes(buildShapeAnchor(anchor, inGroup));
 	if (group.hyperlink) {
 		data.bytes(buildClientData(undefined, group.hyperlink, hyperlinks));
 	}
