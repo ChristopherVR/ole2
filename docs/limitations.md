@@ -35,7 +35,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Drawing objects can stand only in the main text, headers and footers, as the format has no place for them elsewhere. Pictures are PNG, JPEG, BMP, EMF or WMF.
 - Content controls do not exist in DOC: Word 16 turns them into plain text when it saves one. The custom XML tags of Word 2003 are kept but not listed, because current versions of Word no longer read or write them.
 - `updateFields` works out fields that need no page layout. PAGE, NUMPAGES, PAGEREF, TOC and INDEX entries, word counts, linked files and questions to the reader keep their stored result, as does a REF to a table, picture or note. Paragraph numbers in a number format other than Arabic, Roman, letters, ordinals, words or a leading zero have no text (`listNumber.text`), and REF fields to them keep their result.
-- Creating or editing a chart draws its picture, with the simplifications listed for PowerPoint charts below, until Graph draws it again. Other embedded objects keep the picture they have or show an empty frame; pass one with `setPreview`. Only ActiveX controls of Microsoft Forms can be added and changed; others can only be removed, because each writes its state in a form of its own. The number of series of a chart with trendlines or a second axis cannot change.
+- The picture of a chart or an embedded file is drawn by this package until its program draws it again; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files). Only ActiveX controls of Microsoft Forms can be added and changed; others can only be removed, because each writes its state in a form of its own.
 - As in Word, only text, character and paragraph formatting and whole table rows are recorded as tracked changes. Columns, merged cells, drawings, comments, bookmarks, styles and page setup change at once. An edit that would touch an unsettled change in a way Word cannot track is refused.
 - Word 16 keeps the look of a table style when it saves a DOC, but drops the name of the style from the table.
 - A text edit that would remove a note or comment reference (use `remove()` on the note or comment), a drawing anchor, a custom XML mark, one half of a field, or a cell, row or section mark is refused with a specific `reason`. So is text in the empty paragraph that closes a story or text box.
@@ -65,13 +65,16 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Pivot tables can be created, changed, refreshed and removed. Tables with settings of Excel 2007 or later are rebuilt only with `classic: true`, which gives those settings up. As in Excel, a table cannot have both groups and calculated items (`pivot-field-is-grouped`). A table with calculated items whose fields have subtotals of another function than the automatic one is preserved but not rebuilt.
 - Captions of date groups follow English (United States) settings, such as `1-Jan` and `1/1/2020 - 1/30/2020`. Excel renames them by its own date settings when it refreshes the table, and lists renamed items last. Excel 16 cannot open a `.xls` file again that it saved after refreshing a table with date groups; this also happens to tables made in Excel.
 - A pivot table on an external query or another workbook can be laid out again from the data stored with it, but not refreshed or created: this package opens no other files and makes no connections.
-- Charts: pictures and controls inside a chart are named in `chart.unsupported` and preserved. As in Excel, bubble, surface and 3-D charts cannot be combined with other types, and the names and data of the series of a pivot chart belong to its pivot table. The plot area of a chart that Excel has not saved yet is estimated, so Excel can move shapes drawn in such a chart by a few points.
-- ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. The preview of an embedded or linked object has to be supplied. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
+- Excel moves shapes in a chart that it has not saved yet by as much as its plot area differs from the place this package expects. Over 63 charts opened in Excel 16 that was about 1 point in most. It was up to 18 points where long names of bars were wrapped, 11 in a percentage chart with a legend in the corner, and 7 in a 3-D pie chart.
+- ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
 - `createXls` starts from the standard palette.
 - Sheet protection only binds this package with `enforceProtection`. Sorting and filtering through `setCells` count as changes of cells.
 
 ### Same as in Excel
 
+- Bubble, surface and 3-D charts cannot be combined with other types: when one series gets such a type, Excel gives it to all of them.
+- The data of the series of a pivot chart belongs to its pivot table. Excel refuses new series, other values and the scatter type.
+- Embedded objects and ActiveX controls cannot stand in a chart, and form controls only on chart sheets.
 - Formulas are stored without structured references, because the format has no token for them. `setFormula` accepts `Table1[Price]` and stores the cells it means, as Excel does in a `.xls` file. Formulas do not go beyond 65,536 rows and 256 columns.
 - Data validation and conditional format formulas refer to other sheets only through a defined name. MS-XLS does not allow direct references, and Excel removes such a rule without a message when it saves the file. Excel also refuses unions, intersections, `A1:INDEX(…)` and array constants there.
 - A `.xls` file does not hold the gradient, border and axis settings of data bars that Excel 2010 added.
@@ -88,8 +91,8 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 - Objects kept only in an OOXML copy, such as SmartArt, are seen as their fallback picture or group. `shape.ooxmlCopy` says what they are and gives the package; the package is not modelled or drawn.
 - An edit is an incremental save, so replaced or deleted content, pictures included, stays in the file until `document.compact()`.
 - Replacing text that holds a field or a whole hyperlink or bookmark range needs `removeAnchors: true`.
-- Embedded objects can be listed, extracted, replaced, added and duplicated, but only charts get a new preview picture. Controls of other libraries than Microsoft Forms can be added and changed only with state bytes that such a control wrote, because each writes them in a form of its own.
-- The picture of an edited chart is drawn by this package until the chart is opened: 3-D charts have no perspective, gradients become one colour, and labels that were moved by hand return to their usual place. Microsoft Graph stores series as whole rows or columns of one sheet, and holds no titles linked to cells or custom lengths of error bars.
+- `object.replace` keeps the preview picture unless a new one is passed. Controls of other libraries than Microsoft Forms can be added and changed only with state bytes that such a control wrote, because each writes them in a form of its own.
+- The picture of a chart or an embedded file is drawn by this package until someone opens it; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files).
 - `editPptSlideText` keeps its original same-length contract; use the document model for other lengths.
 - `salvagePptText` is read-only and best-effort. Its `record-scan` mode includes slides from superseded saves; `superseded` marks them where the file still tells.
 
@@ -104,6 +107,7 @@ See [CFB v4 preservation](./cfb-v4-preservation.md) for the tested and refused s
 
 Checked with PowerPoint 16.
 
+- Microsoft Graph takes its series from whole rows or whole columns of one sheet, keeps a formula in a title as plain text, and has no custom lengths of error bars. The same holds for its charts in Word.
 - Embedded sound is WAV only, and movies can only be linked. When PowerPoint saves embedded MP3, M4A or MP4 media as PPT, only a picture is left.
 - Sections and comments of PowerPoint 365 are lost when it saves a PPT file. The older comments, which this package reads and writes, stay.
 - A shape inside a group cannot be animated or start an effect. When PowerPoint saves a PPT file, it drops effects on such shapes, and effects that they start move to the main order.
@@ -111,6 +115,16 @@ Checked with PowerPoint 16.
 - Arcs in a freeform outline are drawn, but PowerPoint turns them into curves when it saves. `shape.path` gives curves and `shape.pathWithArcs` the arcs.
 - A gradient of the kind `title` is drawn as a rectangular one. Round gradients have no binary form.
 - Pattern fills are drawn correctly but listed as textures.
+
+## Pictures of charts and embedded files
+
+This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview` put a picture of your own in its place.
+
+- An embedded workbook shows its chart or the cells of its window. WordArt, unusual preset shapes and the look of conditional formats are left out of the cells. Other Office files show the picture they carry of themselves. All other files, and linked ones, which are not opened, show a plain icon with their name; Office shows the icon of the program instead.
+- Pictures of charts follow the layout of Excel 16. In 64 charts, half of the 1,480 texts were within 0.6 points of their place in Excel's own picture and 90 % within 1.6, in a picture 690 points wide. Charts that Excel 2007 or later never saved have another layout there; it is followed less closely: in 12 such charts 90 % of the texts were within 5.3 points.
+- Microsoft Graph places the parts of a chart by rules of its own, which are followed only roughly: its plot area is taller, and it breaks long names in the legend.
+- 3-D charts are drawn in perspective with plain shading, without the lights, bevels and materials of Excel 2007 and later. Shadows, glows and transparency are not drawn.
+- Chart fills with pictures other than PNG, JPEG and BMP show one colour.
 
 ## Visio (VSD)
 
@@ -135,7 +149,7 @@ Checked with PowerPoint 16.
 - HTML fragments read as plain rectangles; their code is kept but not found. Email, web address and data file settings of form buttons are not available.
 - Picture recolouring, 3-D, glow, reflection and soft edges are kept but not read or changed. Shadows other than plain offset ones can be read but not made.
 - Border art that comes with Publisher can be used only when the publication already stores it, because its pictures are not part of this library. Own art needs a WMF picture.
-- Embedded and linked files get the preview picture that is passed in; this library does not draw one. Publisher shows a security notice ("Some active content has been disabled") when it opens a publication with such files, so files with objects written here have not been checked in Publisher, only read back by this library.
+- Publisher shows a security notice ("Some active content has been disabled") when it opens a publication with such files, so files with objects written here have not been checked in Publisher, only read back by this library.
 - Names of text styles have at most 31 characters, as Publisher refuses longer ones. When Publisher itself saves a style that is based on another style, it can drop the RGB font colour of that style, also from styles it made.
 - `frame` counts from the corner of the page, also on both halves of a two-page master. Publisher's automation interface reports shapes on those halves from another origin, half a page away.
 - Pages of a new publication get neutral printer settings.
