@@ -256,3 +256,21 @@ describe('exponential smoothing', () => {
 		expect([0, 1, 2].map((row) => sheet.cell(row, 0).value)).toEqual([42, 42, 42]);
 	});
 });
+
+const DIGITS = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-digits.json', import.meta.url), 'utf8')) as [formula: string, value: number][];
+describe('last digits', () => {
+	it('follow the steps of Excel', () => {
+		const { values } = results(DIGITS.map(([formula]) => formula));
+		const exact = new Map<string, number>();
+		const off: unknown[] = [];
+		DIGITS.forEach(([formula, expected], i) => {
+			const name = formula.slice(0, formula.indexOf('('));
+			const value = values[i] as number;
+			if (value === expected) exact.set(name, (exact.get(name) ?? 0) + 1);
+			else if (!(Math.abs(value - expected) <= 1e-13 * Math.abs(expected))) off.push([formula, expected, value]);
+		});
+		expect(off).toEqual([]);
+		for (const name of ['POWER', 'FV', 'PV', 'VAR', 'VARP', 'STDEV', 'STDEVP', 'DEVSQ', 'PERCENTILE', 'DDB', 'FORECAST']) expect([name, exact.get(name)]).toEqual([name, 40]);
+		for (const name of ['DB', 'NORMDIST']) expect(exact.get(name)).toBeGreaterThan(35);
+	});
+});

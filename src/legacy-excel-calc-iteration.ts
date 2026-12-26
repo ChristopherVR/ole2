@@ -6,16 +6,7 @@
  * @module legacy-excel-calc-iteration
  */
 
-/** `base^n` by repeated squaring, or by the logarithm for a fraction. */
-function power(base: number, n: number): number {
-	if (!Number.isInteger(n)) return Math.exp(n * Math.log(base));
-	let [result, square] = [1, base];
-	for (let k = n; k > 0; k = Math.floor(k / 2)) {
-		if (k % 2 === 1) result *= square;
-		square *= square;
-	}
-	return result;
-}
+import { raise } from './legacy-excel-calc-values.js';
 
 /** Outcome of an iteration: a root, `none` where Excel reports an error, or no answer from this rule. */
 export type Root = number | 'none' | undefined;
@@ -56,7 +47,7 @@ function secant(f: (x: number) => number, first: number, step: (value: number) =
 export function rateRoot(n: number, payment: number, pv: number, fv: number, early: boolean, guess: number): Root {
 	const f = (rate: number): number => {
 		if (rate === 0) return pv + payment * n + fv;
-		const grown = power(1 + rate, n);
+		const grown = raise(1 + rate, n);
 		return pv * grown + payment * ((1 + (early ? rate : 0)) * ((grown - 1) / rate)) + fv;
 	};
 	if (Math.abs(f(guess)) < NEAR) return guess;

@@ -15,6 +15,7 @@ import {
 	gammaTails,
 	logGamma,
 	normalCdf,
+	NORMAL,
 	normalDensity,
 	normalInverse,
 	poissonDensity,
@@ -56,9 +57,21 @@ function squares(values: readonly number[], center = mean(values)): number {
 	for (const value of values) total += (value - center) ** 2;
 	return total;
 }
+/**
+ * From the sums of the values and of their squares; when these are nearly equal, so that digits are
+ * lost, from the distances from the mean.
+ */
 export function variance(values: readonly number[], sample: boolean): number {
-	const count = values.length - (sample ? 1 : 0);
+	const n = values.length;
+	const count = n - (sample ? 1 : 0);
 	if (count < 1) throw E.DIV;
+	let [total, square] = [0, 0];
+	for (const value of values) {
+		total += value;
+		square += value * value;
+	}
+	if (1 - (total * total) / (n * square) >= 0.01)
+		return finite(sample ? (square - (total * total) / n) / count : (n * square - total * total) / (n * n));
 	return finite(squares(values) / count);
 }
 
@@ -205,22 +218,23 @@ const nth = (names: string, whole: (k: number) => number, pick: (list: number[],
 	});
 nth('LARGE', Math.ceil, (list, k) => list[list.length - k]!);
 nth('SMALL', Math.trunc, (list, k) => list[k - 1]!);
+/** The value at a position that counts from 1; Excel takes the fraction from such a position. */
 function between(list: readonly number[], position: number): number {
 	const low = Math.floor(round15(position));
 	const rest = position - low;
-	const a = list[low]!;
-	const b = list[low + 1];
+	const a = list[low - 1]!;
+	const b = list[low];
 	return b === undefined || rest <= 0 ? a : a + rest * (b - a);
 }
 function percentile(values: readonly number[], p: number): number {
 	needs(values.length > 0 && p >= 0 && p <= 1);
-	return finite(between(ascending(values), p * (values.length - 1)));
+	return finite(between(ascending(values), p * (values.length - 1) + 1));
 }
 function percentileExclusive(values: readonly number[], p: number): number {
 	const n = values.length;
 	const at = p * (n + 1);
 	needs(n > 0 && p > 0 && p < 1 && round15(at) >= 1 && round15(at) <= n);
-	return finite(between(ascending(values), at - 1));
+	return finite(between(ascending(values), at));
 }
 def('PERCENTILE PERCENTILE.INC', 'rn', (c, data: Operand, p) => percentile(c.numbers([data]), p));
 def('PERCENTILE.EXC', 'rn', (c, data: Operand, p) => percentileExclusive(c.numbers([data]), p));
@@ -385,7 +399,8 @@ twoSamples('STEYX', 3, ({ sxx, syy, sxy, n }) => {
 def('FORECAST FORECAST.LINEAR', 'nmm', (_, at, known: Matrix, base: Matrix) => {
 	const { x, y } = paired(known, base);
 	const { sxy, syy, mx, my } = fit(x, y);
-	return finite(mx + ratio(sxy, syy) * (at - my));
+	const slope = ratio(sxy, syy);
+	return finite(mx - slope * my + slope * at);
 });
 const zTest = (c: CalcContext, data: Operand, mu: number, sigma?: number): number => {
 	const list = c.numbers([data]);
@@ -614,7 +629,7 @@ def('NORMSINV NORM.S.INV', 'n', (_, p) => normalInverse(p));
 def('NORMDIST NORM.DIST', 'nnnb', (_, x, mu, sigma, cumulative) => {
 	needs(sigma > 0);
 	const z = (x - mu) / sigma;
-	return finite(cumulative ? normalCdf(z) : normalDensity(z) / sigma);
+	return finite(cumulative ? normalCdf(z) : (Math.exp((-z * z) / 2) / sigma) * NORMAL);
 });
 def('NORMINV NORM.INV', 'nnn', (_, p, mu, sigma) => {
 	needs(sigma > 0);

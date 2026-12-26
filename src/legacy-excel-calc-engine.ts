@@ -35,6 +35,7 @@ import {
 	toText,
 	XlsCalcError,
 	XlsUncalculated,
+	raise,
 	type Area,
 	type Operand,
 	type Scalar,
@@ -951,8 +952,8 @@ export function power(x: number, y: number): number {
 	if (x === 0 && y === 0) throw E.NUM;
 	if (x === 0 && y < 0) throw E.DIV;
 	// Odd roots of negative numbers.
-	if (x < 0 && !Number.isInteger(y) && Math.abs(round15(1 / y)) % 2 === 1) return -finite((-x) ** y);
-	return finite(x ** y);
+	if (x < 0 && !Number.isInteger(y) && Math.abs(round15(1 / y)) % 2 === 1) return -finite(raise(-x, y));
+	return finite(raise(x, y));
 }
 
 function combine(op: string, left: Reference, right: Reference): Reference {
