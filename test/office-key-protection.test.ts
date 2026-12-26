@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, publicEncrypt, constants, X509Certificate } from 'node:crypto';
+import { createCipheriv, createDecipheriv, privateDecrypt, publicEncrypt, constants, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
@@ -167,6 +167,26 @@ describe('packages encrypted by an extension', () => {
 	});
 });
 const payload = (size: number) => Uint8Array.from({ length: size }, (_, i) => (i * 17 + 3) & 255);
+
+describe('the guide to other keys', () => {
+	const guide = readFileSync(new URL('../docs/password-protection.md', import.meta.url), 'utf8');
+	const [opens, writes] = [...guide.matchAll(/```ts\r?\n([\s\S]*?)```/g)].slice(-2).map((match) => match[1]!.replace(/^import .*$/gm, ''));
+	const run = (code: string, values: Record<string, unknown>): Promise<unknown> => {
+		const AsyncFunction = (async () => {}).constructor as new (...parts: string[]) => (...given: unknown[]) => Promise<unknown>;
+		return new AsyncFunction(...Object.keys(values), code)(...Object.values(values));
+	};
+	it('opens a file with each kind of key', async () => {
+		const owner = selfSigned('Owner'), client = { decrypt: (content: Uint8Array) => content.map((byte) => byte ^ 0xa5) };
+		const values = { constants, privateDecrypt, decryptOfficeDocumentWithKeys, readOfficeKeyProtection, privateKey: owner.privateKey, client, rightsClient: { keyFor: () => KEY } };
+		const open = (bytes: Uint8Array) => run(`${opens}; return [protection.kind, plain];`, { ...values, bytes });
+		expect(await open(encryptOfficeDocument(zip, PASSWORD, { spinCount: 1000, certificates: [{ certificate: owner.certificate }] }))).toEqual(['certificate', zip]);
+		expect(await open(await protectOfficeDocumentWithExtension(zip, { provider: '{12345678-9ABC-DEF0-1234-56789ABCDEF0}', url: '', encryptContent: client.decrypt }))).toEqual(['extensible', zip]);
+	});
+	it('writes each kind of file', async () => {
+		const values = { encryptOfficeDocument, protectOfficeDocumentWithRights, protectOfficeDocumentWithExtension, zip, bytes: doc, password: PASSWORD, derOrPem: selfSigned('Owner').pem, license: LICENSE, userLicenses: USERS, contentKey: KEY, provider: '{12345678-9ABC-DEF0-1234-56789ABCDEF0}', url: '', data: payload(9), encryptContent: (content: Uint8Array) => content.map((byte) => byte ^ 1) };
+		await expect(run(writes!, values)).resolves.toBeUndefined();
+	});
+});
 
 describe('protection of other files', () => {
 	it('says nothing about a file without it', async () => {
