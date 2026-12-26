@@ -42,6 +42,7 @@ import {
 import { VSD_UNITS } from './vsd-formula-names.js';
 import {
 	numberOf,
+	parseVsdNumberText,
 	textOfValue,
 	unsupported,
 	UNIT_ANGLE,
@@ -50,6 +51,7 @@ import {
 	vsdNumber,
 	type VsdFormulaValue,
 } from './vsd-formula-value.js';
+import { vsdFormulaSettings } from './vsd-formula-settings.js';
 import { VSD_MOVED, VSD_PATH_CELL, vsdSheetBounds, vsdSheetPath } from './vsd-sheet-path.js';
 import { readVsdStyles } from './vsd-styles.js';
 import { VsdError, type VsdDrawingData } from './vsd-reader.js';
@@ -306,11 +308,15 @@ function owners(sheets: VsdPageSheets, sheet: VsdSheet): VsdSheet[] {
 	return chain;
 }
 
+/** Text of a shape without the mark at its end. */
+const textOfSheet = (sheet: VsdSheet): string =>
+	(sheet.shape.text ?? sheet.master?.shape.text ?? '').replace(/\n$/, '');
+
 function facts(sheets: VsdPageSheets, sheet: VsdSheet): VsdSheetFacts {
 	const { type } = sheet.header;
 	const isPage = type === PAGE_SHEET;
 	const pageName = sheets.formats.pageName(sheets.page.id);
-	const text = isPage ? undefined : (sheet.shape.text ?? sheet.master?.shape.text ?? '');
+	const text = isPage ? undefined : textOfSheet(sheet);
 	return {
 		...(TYPE_NAMES[type] ? { id: sheet.shape.id, name: isPage ? 'ThePage' : sheets.shapeName(sheet.shape.id), type, typeName: TYPE_NAMES[type] } : {}),
 		...(isPage ? {} : { oneDimensional: sheet.isOneDimensional() }),
@@ -350,6 +356,42 @@ export function vsdFormulaContext(
 			const source = at(reference);
 			return vsdSheetPath(source, address.section, (formula) =>
 				numberOf(evaluate(sheets, source, parseVsdFormula(formula), depth + 1)).value);
+		},
+		measure: (reference, most) => {
+			const { measureText } = vsdFormulaSettings();
+			const source = at(reference);
+			const { formats } = sheets;
+			const block = formats.textBlock(source);
+			// Lines of vertical text were not measured.
+			if (!measureText || !block || block.vertical) return undefined;
+			const text = textOfSheet(source);
+			const [across, along] = [block.leftMargin + block.rightMargin, block.topMargin + block.bottomMargin];
+			const { width, height } = measureText({
+				text,
+				characterRuns: formats.characters(source, text.length),
+				paragraphRuns: formats.paragraphs(source, text.length),
+				width: most === undefined ? undefined : Math.max(0, most - across),
+			});
+			if (!(width >= 0 && height >= 0 && Number.isFinite(width + height))) {
+				throw new VsdError('invalid-text-measure');
+			}
+			return { width: width + across, height: height + along };
+		},
+		evaluateText: (reference) => {
+			const source = at(reference);
+			const text = textOfSheet(source).trim();
+			// Visio takes `5"` for a length here, though it is an angle in a formula.
+			const number = /^(true|false)$/i.test(text) ? undefined : parseVsdNumberText(text);
+			if (number) return number;
+			let node: VsdFormulaNode;
+			try {
+				node = readVsdFormulaText(text, vsdFormulaNames(sheets, source));
+			} catch (error) {
+				if (!(error instanceof VsdError)) throw error;
+				// Numbers with units that are only known to Visio would come out as 0.
+				return /^[-+.\d]/.test(text) ? unsupported('unsupported-formula-number') : undefined;
+			}
+			return evaluate(sheets, source, node, depth + 1);
 		},
 		bounds: () =>
 			vsdSheetBounds(sheet, (formula) =>

@@ -16,6 +16,9 @@ import {
 import { formatVsdEscape, formatVsdPicture, vsdFieldPicture } from './vsd-formula-picture.js';
 import { VSD_AREA_UNITS, VSD_PI, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
 import type { VsdFormulaNode, VsdSheetReference } from './vsd-formula-text.js';
+import { isUnknownVsdCurrency } from './vsd-formula-currency.js';
+import { vsdFormulaSettings } from './vsd-formula-settings.js';
+import { VSD_OBJECT_SECTION, VSD_TEXT } from './vsd-formula.js';
 import type { VsdPath } from './vsd-path.js';
 import {
 	failValue,
@@ -30,6 +33,7 @@ import {
 	UNIT_DEGREES,
 	UNIT_DRAWING,
 	UNIT_FEET_INCHES,
+	UNIT_INCH_FRACTION,
 	UNIT_NUMBER,
 	UNIT_PERCENT,
 	UNIT_RADIANS,
@@ -80,6 +84,10 @@ export interface VsdFormulaContext {
 	/** The path that a `Path` cell stands for: null for a cell that is none, undefined for a path that
 	 * cannot be followed. */
 	path?(node: CellNode): VsdPath | null | undefined;
+	/** Size in inches of a sheet's text with its margins; undefined when nobody can measure it. */
+	measure?(sheet: VsdSheetReference | undefined, width: number | undefined): { width: number; height: number } | undefined;
+	/** Result of a sheet's text as a formula; undefined when it is none. */
+	evaluateText?(sheet: VsdSheetReference | undefined): VsdFormulaValue | undefined;
 	/** Upright box around the formula's own shape and its pin, in coordinates of the parent. */
 	bounds?(): VsdBounds | undefined;
 }
@@ -359,6 +367,9 @@ function crossing(lines: readonly VsdNumberValue[]): { readonly x: number; reado
 	return { x: x1 + along * cos1, y: y1 + along * sin1 };
 }
 
+const isText = ({ address }: CellNode): boolean =>
+	address.section === VSD_OBJECT_SECTION && address.row === VSD_TEXT.row && address.cell === VSD_TEXT.cell;
+
 /** A function of a path and numbers, of which the one at `segment` names a part of the path. */
 const onPath =
 	(run: (path: VsdPath, values: readonly (number | undefined)[]) => VsdFormulaValue, segment?: number, counts = false): Call =>
@@ -449,11 +460,13 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	COSH: unary(Math.cosh),
 	CREATOR: property('author'),
 	CY: (evaluator, items) => {
+		const [amount, named] = evaluator.values(items);
 		// Without a code the currency is that of the computer.
-		if (items.length < 2) return unsupported('locale-dependent-formula');
-		const [amount, code] = evaluator.values(items);
+		const own = vsdFormulaSettings().locale?.currency?.code;
+		const code = named ? textOfValue(named).toUpperCase() : (own ?? unsupported('locale-dependent-formula'));
+		if (isUnknownVsdCurrency(code)) return failValue();
 		const value = Math.round(numberOf(amount!).value * 10_000 * (1 + Number.EPSILON)) / 10_000;
-		return { kind: 'currency', value, code: textOfValue(code!).toUpperCase() };
+		return { kind: 'currency', value, code };
 	},
 	DATE: numeric((y, m, d) => {
 		const year = fullYear(Math.trunc(y!.value));
@@ -664,6 +677,27 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 	SETATREFEVAL: (evaluator, items) => evaluator.run(items[0]!),
 	SETATREFEXPR: (evaluator, items) => (items[0] ? evaluator.run(items[0]) : plain(0)),
 	SHADE: (evaluator, items) => evaluator.shift(items, 0, -1),
+	/** Any pattern of the drawing's own has this number. */
+	USE: (evaluator, items) => {
+		evaluator.values(items);
+		return plain(254);
+	},
+	/** The caller's own value while the first argument is 1. */
+	USERUI: (evaluator, items) => {
+		const [state, standard, own] = evaluator.values(items);
+		return Math.trunc(numberOf(state!).value) === 1 ? own! : standard!;
+	},
+	TEXTHEIGHT: (evaluator, items) => evaluator.measure(items).height,
+	TEXTWIDTH: (evaluator, items) => evaluator.measure(items).width,
+	EVALTEXT: (evaluator, items) => {
+		const [node] = items;
+		if (node?.kind !== 'cell' || !isText(node)) {
+			evaluator.values(items);
+			return plain(0);
+		}
+		const run = evaluator.context.evaluateText ?? unsupported();
+		return run(node.sheet) ?? plain(0);
+	},
 	SHAPETEXT: (evaluator, items) => {
 		const [node] = items;
 		if (node?.kind !== 'cell' || items.length > 1) return unsupported();
@@ -774,13 +808,26 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 		}
 		return output;
 	}
+	const { locale } = vsdFormulaSettings();
 	const amount = numberOf(value);
 	const kind = kindOf(amount);
 	let output: string | undefined;
-	if (kind === 'date' && numbered) return unsupported('unsupported-formula-picture');
-	if (kind === 'date' || (!numbered && /^[dMyhHms]/.test(picture))) {
+	if ((kind === 'date' || value.kind === 'currency') && (numbered || /^@[+-]?$/.test(picture))) {
+		if (!locale) return unsupported('unsupported-formula-picture');
+		const text = textOfValue(value);
+		return picture === '@+' ? text.toUpperCase() : picture === '@-' ? text.toLowerCase() : text;
+	}
+	if (value.kind === 'currency') {
+		// The unit of an amount is its currency; a dollar sign in the picture is left out.
+		const own = locale?.currency;
+		if (/[uU]/.test(picture) && !own) return unsupported('locale-dependent-formula');
+		const unit = own && value.code === own.code ? own.symbol : value.code;
+		picture = picture.replace(/"[^"]*"|\$|[uU]/g, (part) =>
+			part === '$' ? '' : part[0] === '"' ? part : `"${part === 'u' ? unit.toLowerCase() : unit.toUpperCase()}"`);
+	}
+	if (kind === 'date' || (!numbered && /^[dMyhHmsCcT]/.test(picture))) {
 		if (amount.value < 0) return failValue();
-		output = formatDate(amount.value, picture);
+		output = formatDate(amount.value, picture, locale);
 	} else if (kind === 'duration') output = formatDuration(amount.value, picture);
 	else if (numbered) output = formatVsdEscape(amount, Number(numbered[1]));
 	else output = formatVsdPicture(amount, picture);
@@ -848,6 +895,15 @@ class Evaluator {
 		const magnitude = (value: VsdFormulaValue): VsdNumberValue =>
 			value.kind === 'point' && operator !== '^' ? lengthOf(value) : numberOf(value);
 		return arithmetic(operator, magnitude(a), magnitude(b));
+	}
+
+	/** Size of a sheet's text in lines that are as long as the second argument allows. */
+	measure([node, limit]: readonly VsdFormulaNode[]): Record<'width' | 'height', VsdNumberValue> {
+		const { measure } = this.context;
+		if (!measure || node?.kind !== 'cell' || !isText(node)) return unsupported();
+		const most = limit && numberOf(this.values([limit])[0]!).value;
+		const size = measure(node.sheet, most) ?? unsupported();
+		return { width: vsdNumber(size.width, UNIT_INCH_FRACTION), height: vsdNumber(size.height, UNIT_INCH_FRACTION) };
 	}
 
 	/** A value, or the error in its place. */

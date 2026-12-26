@@ -2,6 +2,7 @@
 import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
 import { addVsdContainer, editVsdMember, isVsdContainer, readVsdContainers, readVsdMembers, type VsdNewContainer } from './vsd-containers.js';
+import { withVsdFormulaSettings, type VsdFormulaSettings } from './vsd-formula-settings.js';
 import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { upgradeVsdDrawing } from './vsd-upgrade.js';
@@ -9,7 +10,7 @@ import { compactVsdDrawing } from './vsd-compact.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
 import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
-import { editVsdEndpoints, editVsdGeometryRow, VsdPageSheets } from './vsd-shape-edit.js';
+import { editVsdEndpoints, editVsdGeometryRow, refreshVsdTextReaders, VsdPageSheets } from './vsd-shape-edit.js';
 import { readVsdNamedCell, setVsdFormula, type VsdCell, type VsdFormulaResult } from './vsd-cell-edit.js';
 import { readVsdNames, VsdFormats, type VsdCharacterFormat, type VsdFillFormat, type VsdLayer, type VsdLineFormat, type VsdParagraphFormat, type VsdPicture, type VsdTextBlockFormat, type VsdTextRun } from './vsd-format.js';
 import { editVsdCharacters, editVsdFill, editVsdLayer, editVsdLine, editVsdParagraphs, editVsdTextBlock, type VsdCharacterChanges, type VsdFillChanges, type VsdLayerChanges, type VsdLineChanges, type VsdParagraphChanges, type VsdTextBlockChanges, type VsdTextRange } from './vsd-format-edit.js';
@@ -104,14 +105,14 @@ export class VsdShape {
  /** Give the shape its own values; those left out stay as they are. */
  setLine(changes: VsdLineChanges): void { this.#edit(bytes => editVsdLine(bytes, this.#pageId, this.id, changes), 'invalid-format-value'); }
  setFill(changes: VsdFillChanges): void { this.#edit(bytes => editVsdFill(bytes, this.#pageId, this.id, changes), 'invalid-format-value'); }
- setTextBlock(changes: VsdTextBlockChanges): void { this.#edit(bytes => editVsdTextBlock(bytes, this.#pageId, this.id, changes), 'invalid-format-value'); }
+ setTextBlock(changes: VsdTextBlockChanges): void { this.#edit(bytes => refreshVsdTextReaders(editVsdTextBlock(bytes, this.#pageId, this.id, changes), this.#pageId, this.id), 'invalid-format-value'); }
  /** Format the characters of a range of `effectiveText`, or all of them. */
  setCharacterFormat(changes: VsdCharacterChanges, range?: VsdTextRange): void { this.#edit(bytes => {
-  const next = editVsdCharacters(bytes, this.#pageId, this.id, changes, range), {fontId} = changes;
+  const next = refreshVsdTextReaders(editVsdCharacters(bytes, this.#pageId, this.id, changes, range), this.#pageId, this.id), {fontId} = changes;
   return fontId === undefined ? next : markVsdFont(next, this.#pageId, fontId);
  }, 'invalid-format-value'); }
  /** Format every paragraph that a range touches, or all of them. */
- setParagraphFormat(changes: VsdParagraphChanges, range?: VsdTextRange): void { this.#edit(bytes => editVsdParagraphs(bytes, this.#pageId, this.id, changes, range), 'invalid-format-value'); }
+ setParagraphFormat(changes: VsdParagraphChanges, range?: VsdTextRange): void { this.#edit(bytes => refreshVsdTextReaders(editVsdParagraphs(bytes, this.#pageId, this.id, changes, range), this.#pageId, this.id), 'invalid-format-value'); }
  /** Change coordinates of one row of `geometrySections[sectionIndex]`, found by its row id. */
  setGeometryRow(sectionIndex: number, rowId: number, values: Readonly<Record<string, number>>): void {
   this.#edit(bytes => {
@@ -372,6 +373,11 @@ export class VsdDocument extends Ole2DocumentBase {
   * the edit. `simple` draws a plain path between the shapes and lists the connector in `simpleRoutes`. */
  get connectorRouting(): VsdConnectorRouting {return this.#routing;}
  set connectorRouting(value: VsdConnectorRouting) {if(value!=='exact'&&value!=='simple')throw new UnsupportedOle2EditError('invalid-connector-routing');this.#routing=value;}
+ #formulaSettings: VsdFormulaSettings = {};
+ /** What formulas need to know about the system and about fonts. Without `locale`, results that show a date or an
+  * amount of money in the format of the system are refused, and without `measureText` `TEXTWIDTH` and `TEXTHEIGHT`. */
+ get formulaSettings(): VsdFormulaSettings {return this.#formulaSettings;}
+ set formulaSettings(value: VsdFormulaSettings) {this.#formulaSettings=Object.freeze({...value});}
  /** Connectors that edits of this document gave a path which Visio may draw otherwise once their shapes move. */
  get simpleRoutes(): readonly VsdSimpleRoute[] {return Object.freeze([...this.#simpleRoutes.values()].filter(({pageId,connectorId})=>this.#drawing.pages.some(page=>page.id===pageId&&page.shapes.some(shape=>shape.id===connectorId))));}
  #create(prepare: Parameters<VsdCreate>[0], reason: string): number {let id=-1;this.#run(bytes=>{const result=prepare(bytes);id=result.id;return result.bytes;},reason);return id;}
@@ -394,7 +400,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#handles=handles;
  }
  #newShape(page:VsdPage,id:number):VsdShape {
-  return new VsdShape(id,()=>page.id,this.#run,()=>this.#shape(page.id,id),text=>this.#edit(()=>replaceVsdShapeText(this.getBytes(),page.id,id,text),'invalid-text'),value=>this.#editTransform(page.id,id,value),()=>({page,pageData:this.#page(page.id),formats:this.#formats,sheets:this.#pageSheets(page.id),sheet:this.#formats.sheet(this.#shape(page.id,id),this.#page(page.id).shapes)}));
+  return new VsdShape(id,()=>page.id,this.#run,()=>this.#shape(page.id,id),text=>this.#edit(()=>refreshVsdTextReaders(replaceVsdShapeText(this.getBytes(),page.id,id,text),page.id,id),'invalid-text'),value=>this.#editTransform(page.id,id,value),()=>({page,pageData:this.#page(page.id),formats:this.#formats,sheets:this.#pageSheets(page.id),sheet:this.#formats.sheet(this.#shape(page.id,id),this.#page(page.id).shapes)}));
  }
  /** Sheets for reading, which last until the next edit. */
  #pageSheets(id:number):VsdPageSheets {let sheets=this.#sheets.get(id);if(!sheets)this.#sheets.set(id,sheets=new VsdPageSheets(this.#drawing,this.#page(id),this.#formats));return sheets;}
@@ -404,7 +410,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
  #edit(prepare:()=>Uint8Array,invalidReason:string):void {
-  try {if(this.version!==11)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,prepare);if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
+  try {if(this.version!==11)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');

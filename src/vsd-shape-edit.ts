@@ -19,6 +19,7 @@ import {
 	VSD_OBJECT_SECTION,
 	VSD_ROW_ENDPOINTS,
 	VSD_ROW_TRANSFORM,
+	VSD_TEXT,
 	type VsdCellAddress,
 } from './vsd-formula.js';
 import { rewriteVsdBlocks } from './vsd-rebuild.js';
@@ -38,6 +39,7 @@ import { vsdColorAt, vsdColorIndex } from './vsd-colors.js';
 import { VsdFormats } from './vsd-format.js';
 import { ownVsdRuns } from './vsd-format-edit.js';
 import type { VsdRgb } from './vsd-formula-color.js';
+import { vsdFormulaSettings } from './vsd-formula-settings.js';
 import { vsdFormulaAsksBounds } from './vsd-formula-text.js';
 import { ownVsdRows } from './vsd-rows.js';
 import { findVsdMaster, VSD_OBJECT_ROWS, vsdInstancePeer, VsdInheritedRecordError, VsdSheet } from './vsd-sheet.js';
@@ -436,6 +438,21 @@ const TRANSFORM_CELLS = [
 	'flipY',
 ] as const;
 const ENDPOINT_CELLS = ['beginX', 'beginY', 'endX', 'endY'] as const;
+
+/** Calculate what reads a shape's text again after the text or its format changed. Without a way to
+ * measure text, formulas that cannot be calculated keep their stored results. */
+export function refreshVsdTextReaders(input: Uint8Array, pageId: number, shapeId: number): Uint8Array {
+	try {
+		return editVsdSheets(input, pageId, (sheets) => {
+			const sheet = sheets.get(shapeId);
+			const readers = sheet.listedDependents(VSD_TEXT);
+			if (readers.length) settleVsdCells(sheets, [{ sheet, address: VSD_TEXT }]);
+		});
+	} catch (error) {
+		if (!(error instanceof VsdError) || vsdFormulaSettings().measureText) throw error;
+		return input;
+	}
+}
 
 /** Write the transform values that differ from the stored ones. A changed value becomes a
  * constant; an unchanged one keeps its formula and follows the cells it reads. */

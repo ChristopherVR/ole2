@@ -1,4 +1,6 @@
 /** Dates of ShapeSheet formulas: days since 30 December 1899, with the time as a fraction. */
+import type { VsdFormulaLocale } from './vsd-formula-settings.js';
+
 const DAY = 86_400_000;
 const EPOCH = Date.UTC(1899, 11, 30);
 const MONTHS = [
@@ -113,16 +115,31 @@ export function parseDateText(text: string): number | 'unsupported' | undefined 
 
 const pad = (value: number, length = 2): string => `${value}`.padStart(length, '0');
 
+/** The formats of the system name their own separators. */
+const literal = (picture: string): string => (picture.includes('/') ? `{{${picture}}}` : picture);
+
+/** A date as the system writes it. A whole number is a date only, and a fraction a time only. */
+export function systemDate(value: number, locale: VsdFormulaLocale, long = false): string | undefined {
+	const [day, time] = [Math.floor(value), value - Math.floor(value)];
+	// Times that round up to midnight come out wrong in Visio.
+	if (Math.round(time * 86_400) === 86_400) return undefined;
+	const date = day || !time ? formatDate(value, literal(long ? locale.longDate : locale.shortDate), locale) : '';
+	const clock = time || !day ? formatDate(value, literal(locale.time), locale) : '';
+	if (date === undefined || clock === undefined) return undefined;
+	return date && clock ? `${date} ${clock}` : date || clock;
+}
+
 /** Write a date with a picture such as `dddd, MMMM d, yyyy`; undefined for an unknown picture. */
-export function formatDate(value: number, picture: string): string | undefined {
+export function formatDate(value: number, picture: string, locale?: VsdFormulaLocale): string | undefined {
 	const parts = datePartsOf(value);
 	const inner = /^\{\{(.*)\}\}$/.exec(picture)?.[1] ?? picture;
 	const hour = parts.hour % 12 || 12;
 	let output = '';
 	let rest = inner;
-	const known: Readonly<Record<string, () => string>> = {
+	const known: Readonly<Record<string, () => string | undefined>> = {
 		yyyy: () => pad(parts.year, 4),
 		yy: () => pad(parts.year % 100),
+		y: () => (parts.year % 100 < 10 ? undefined : `${parts.year % 100}`),
 		MMMM: () => MONTHS[parts.month - 1]!,
 		MMM: () => MONTHS[parts.month - 1]!.slice(0, 3),
 		MM: () => pad(parts.month),
@@ -142,17 +159,27 @@ export function formatDate(value: number, picture: string): string | undefined {
 		tt: () => (parts.hour < 12 ? 'AM' : 'PM'),
 		t: () => (parts.hour < 12 ? 'A' : 'P'),
 	};
+	/** Pictures that stand for a format of the system. */
+	const system: Readonly<Record<string, () => string | undefined>> = locale && inner === picture ? {
+		ddddd: () => formatDate(value, literal(locale.shortDate), locale),
+		dddddd: () => formatDate(value, literal(locale.longDate), locale),
+		T: () => formatDate(value, literal(locale.time), locale),
+		c: () => systemDate(value, locale),
+		C: () => systemDate(value, locale, true),
+	} : {};
 	while (rest) {
 		const quoted = /^"([^"]*)"|^'([^']*)'/.exec(rest);
 		const field = /^([A-Za-z])\1*/.exec(rest)?.[0];
 		if (quoted) output += quoted[1] ?? quoted[2];
 		else if (field) {
-			const write = known[field];
-			if (!write || !Object.hasOwn(known, field)) return undefined;
-			output += write();
+			const write = Object.hasOwn(known, field) ? known[field] : Object.hasOwn(system, field) ? system[field] : undefined;
+			const text = write?.();
+			if (text === undefined) return undefined;
+			output += text;
 		} else if (rest[0] === '/' && inner === picture) {
 			// Outside of double braces this is the separator of the system.
-			return undefined;
+			if (!locale) return undefined;
+			output += locale.dateSeparator ?? '/';
 		} else if (/^[/:,.\- ]/.test(rest)) output += rest[0];
 		else return undefined;
 		rest = rest.slice((quoted?.[0] ?? field ?? rest[0]!).length);

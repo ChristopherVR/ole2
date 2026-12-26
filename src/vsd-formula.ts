@@ -37,6 +37,8 @@ const FUNCTION_GUARD = 0x41;
 export const VSD_OBJECT_SECTION = 1;
 export const VSD_ROW_TRANSFORM = 1;
 export const VSD_ROW_ENDPOINTS = 4;
+/** The cell that changes with a shape's text. */
+export const VSD_TEXT = { section: 1, row: 5, cell: 1 } as const;
 export const VSD_ROW_TEXT_TRANSFORM = 0x0c;
 export const VSD_FIRST_GEOMETRY_SECTION = 0x0a;
 export const VSD_LAST_GEOMETRY_SECTION = 0xee;
