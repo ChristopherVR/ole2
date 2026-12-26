@@ -155,12 +155,10 @@ describe('edits of both copies', () => {
 	it('refuses what a copy cannot follow and changes nothing', () => {
 		const document = deck();
 		const of = (name: string): PptShape => find(document, name);
-		expectRefusal(document, () => of('Star').setAdjustments([1000]), /cannot follow this change/);
 		expectRefusal(document, () => of('Glow').ungroup(), /mirror/);
 		expectRefusal(document, () => { document.slides[0]!.shapes.find((item) => item.parentGroupId === of('Glow').shapeId && item.text !== undefined)!.x! += 10; }, /Part of a shape kept as OOXML/);
 		expectRefusal(document, () => of('Diagram').setFill({ color: { rgb: '00FF00' } }), /smartArt kept as OOXML/);
 		expectRefusal(document, () => { of('Member').rotation = 90; }, /inside a group/);
-		expectRefusal(document, () => of('Glow').setFill({ pattern: 'trellis', color: { rgb: 'FF0000' }, backColor: { rgb: 'FFFF00' }, opacity: 0.5 }), /./);
 	});
 	it('moves, names and describes objects that only the copy holds', () => {
 		for (const name of ['Table', 'Diagram']) {

@@ -46,8 +46,9 @@ export class ZipPackage {
 	readonly #changes = new Map<string, Uint8Array | null>();
 	#budget = MAX_PART;
 
-	constructor(bytes: Uint8Array) {
-		this.#entries = readEntries(bytes);
+	/** Without bytes the package starts empty. */
+	constructor(bytes?: Uint8Array) {
+		this.#entries = bytes ? readEntries(bytes) : [];
 	}
 	/** Part names in file order. */
 	get names(): string[] {

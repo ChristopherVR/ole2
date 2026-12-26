@@ -25,6 +25,8 @@ import { shapeLineage } from './ppt/edit/shape-lineage.js';
 import { readFillXml, readLineXml } from './ppt/ooxml/drawing-xml.js';
 import { describeCopy, type PptOoxmlCopy } from './ppt/ooxml/shape-copy.js';
 import { editCopy, heldText, linkOwners, standIn, themeLines } from './ppt/ooxml/stand-in.js';
+import { copyFill, roundFill } from './ppt/ooxml/copy-writer.js';
+import { presetGeometry, presetOf, readPreset } from './ppt/ooxml/geometry-xml.js';
 import { syncCopies } from './ppt/ooxml/sync.js';
 import { readShapeLink, readTextLinks, releaseLinks, writeShapeLink, writeTextLink, type PptLink, type PptLinkChange, type PptLinkTrigger, type PptTextLink } from './ppt/edit/links.js';
 import { readHeaderFooter, writeHeaderFooter, type PptHeaderFooter, type PptHeaderFooterChange } from './ppt/edit/header-footer.js';
@@ -42,7 +44,7 @@ import { propertyChain, readFill, readLine, writeFill, writeLine, type PptFillCh
 import { getProp, getTextProp, hasMirror, PROP, removeMirror, setProps, setTextProp } from './ppt/edit/shape-props.js';
 import { deleteShape } from './ppt/edit/shape-structure.js';
 import { groupShapes, restack, stackIndex, ungroupShape } from './ppt/edit/shape-arrange.js';
-import { addConnector, addFreeform, sitePositions, addPicture, addPreset, addTextBox, adjustmentProps, readAdjustments, checkCrop, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
+import { addConnector, addFreeform, sitePositions, addPicture, addPreset, addTextBox, adjustmentProps, changePreset, isPreset, presetNumber, readAdjustments, checkCrop, readCrop, writeCrop, type PptConnectorEnd, type PptConnectorKind, type PptCrop } from './ppt/edit/shape-insert.js';
 import { isFreeform, readPath, writePath, type PptOutlineCommand, type PptPathCommand } from './ppt/edit/geometry.js';
 import { addWordArt, readWordArt, writeWordArt, type PptWordArt, type PptWordArtChange } from './ppt/edit/word-art.js';
 import { presetName, presetType } from './ppt/edit/shape-presets.js';
@@ -795,8 +797,8 @@ export class PptShape {
 	get flipVertical(): boolean { return (this.flags & FSP.flipV) !== 0; }
 	set flipVertical(value: boolean) { this.#flip(FSP.flipV, value); }
 	/** Fill after master and presentation defaults. */
-	get fill(): PptFillFormat { return this.#live().view((found, session) => { const copy = standIn(session, found.shape); if (copy) return readFillXml(copy.properties, copy.style, this.#live().chain(found, session).scheme); const { chain, scheme } = this.#live().chain(found, session); return readFill(chain, scheme, { document: session.document, pictures: session.pkg.pictures }); }); }
-	setFill(change: PptFillChange): void { this.#live().edit('Shape', (found, session) => { if (editCopy(session, found.shape, copy => copy.setFill({ ...change }))) return; if (shapeFlags(found.shape) & FSP.group) refuse('A group has no fill of its own'); writeFill(session, found.shape, change); }); }
+	get fill(): PptFillFormat { return this.#live().view((found, session) => { const copy = standIn(session, found.shape); if (copy) return readFillXml(copy.properties, copy.style, this.#live().chain(found, session).scheme); const { chain, scheme } = this.#live().chain(found, session); return roundFill(session, found.shape, readFill(chain, scheme, { document: session.document, pictures: session.pkg.pictures })); }); }
+	setFill(change: PptFillChange): void { this.#live().edit('Shape', (found, session) => { if (editCopy(session, found.shape, copy => copy.setFill({ ...change }))) return; if (shapeFlags(found.shape) & FSP.group) refuse('A group has no fill of its own'); writeFill(session, found.shape, change); copyFill(session, found, change, item => this.#live().chain(item, session)); }); }
 	/** Outline after master and presentation defaults. */
 	get line(): PptLineFormat { return this.#live().view((found, session) => { const copy = standIn(session, found.shape); if (copy) return readLineXml(copy.line, copy.style, this.#live().chain(found, session).scheme, themeLines(session, this.persistId)); const { chain, scheme } = this.#live().chain(found, session); return readLine(chain, scheme); }); }
 	setLine(change: PptLineChange): void { this.#live().edit('Shape', (found, session) => { if (editCopy(session, found.shape, copy => copy.setLine({ ...change }))) return; if (shapeFlags(found.shape) & FSP.group) refuse('A group has no line of its own'); writeLine(found.shape, change); }); }
@@ -818,11 +820,34 @@ export class PptShape {
 	/** Sides that are left out keep their crop. The frame of the shape does not change. */
 	setCrop(crop: Partial<PptCrop>): void { this.#live().edit('Shape', (found, session) => { if (!getProp(found.shape, PROP.pictureIndex)) refuse('Shape is not a picture'); if (!editCopy(session, found.shape, copy => copy.setCrop(checkCrop({ ...copy.crop!, ...crop })))) writeCrop(found.shape, crop); }); }
 	/** Stored adjustment handles, in the units of the preset; undefined entries use its default. */
-	get adjustments(): readonly (number | undefined)[] { return this.#live().view(found => Object.freeze(readAdjustments(found.shape))); }
+	get adjustments(): readonly (number | undefined)[] { return this.#live().view((found, session) => { const copy = standIn(session, found.shape), size = copy?.size; return Object.freeze(copy ? size && presetOf(copy.properties, size.width, size.height)?.adjustments.slice() || [] : readAdjustments(found.shape)); }); }
 	setAdjustments(values: readonly (number | undefined)[]): void {
-		this.#live().edit('Shape', found => {
+		this.#live().edit('Shape', (found, session) => {
+			const copy = standIn(session, found.shape);
+			if (copy) {
+				const { size } = copy, preset = size && presetOf(copy.properties, size.width, size.height) || refuse('The OOXML copy has no preset outline that the binary format knows');
+				adjustmentProps(values);
+				editCopy(session, found.shape, target => target.setGeometry(presetGeometry(presetNumber(preset.type), values, size!, readPreset(target.properties))));
+				return;
+			}
 			if (shapeFlags(found.shape) & FSP.group) refuse('A group has no adjustments');
 			setProps(found.shape, new Map([...Array.from({ length: 10 }, (_, i) => [PROP.adjustment + i, undefined] as const), ...adjustmentProps(values)]));
+		});
+	}
+	/** Show the shape as another preset, by its name or MSOSPT number. Place, size, fill, line and text stay. */
+	setPresetType(type: string | number, adjustments: readonly (number | undefined)[] = []): void {
+		this.#live().edit('Shape', (found, session) => {
+			keepTable(found, 'reshaped');
+			const value = presetNumber(type), copy = standIn(session, found.shape);
+			if (copy) {
+				if (copy.kind === 'connector') refuse('A connector cannot take another preset');
+				adjustmentProps(adjustments);
+				const size = copy.size ?? refuse('The OOXML copy states no size');
+				editCopy(session, found.shape, target => target.setGeometry(presetGeometry(value, adjustments, size)));
+				return;
+			}
+			if (shapeFlags(found.shape) & (FSP.group | FSP.connector | FSP.ole) || (!isFreeform(found.shape) && fspOf(found.shape).instance !== 0 && !isPreset(fspOf(found.shape).instance))) refuse('Only freeforms and preset shapes can take another preset');
+			changePreset(found.shape, value, adjustments);
 		});
 	}
 	/** Slide positions of the connection sites, in the order that `addConnector` numbers them; undefined when they are not known. */

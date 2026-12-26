@@ -11,6 +11,7 @@ import { PptParseError, readRecordOrThrow } from '../record-stream.js';
 import { viewOf, type PptNode } from './record-node.js';
 import type { PptBaseline, PptPackage } from './persist-package.js';
 import { hasMirror, removeMirror } from './shape-props.js';
+import type { PptGradientShape } from './fill-effects.js';
 import type { FoundShape } from './shape-tree.js';
 import { refuse } from './text-body.js';
 
@@ -21,6 +22,8 @@ export class EditSession {
 	readonly updateMirrors: boolean;
 	readonly #changes = new Map<number, PptNode>();
 	readonly #removed = new Set<number>();
+	/** Kind of the gradients given to shapes in this session; the records show a round one as rectangular. */
+	readonly gradients = new WeakMap<PptNode, PptGradientShape>();
 	#nextId: number;
 	#pictures: Uint8Array | undefined;
 	/** Slide shown when the presentation opens; set when the old one is deleted. */

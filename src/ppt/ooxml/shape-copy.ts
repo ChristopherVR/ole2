@@ -17,6 +17,7 @@ import { FSP, fspOf, shapeFlags, type Rect } from '../edit/shape-tree.js';
 import { refuse } from '../edit/text-body.js';
 import type { PptLink, PptLinkTrigger, PptShowAction } from '../edit/links.js';
 import { drawing, RELATIONSHIPS, SHAPE_ORDER, writeFillXml, writeLineXml } from './drawing-xml.js';
+import { placeGeometry } from './geometry-xml.js';
 import { readTextXml, writeTextXml } from './text-xml.js';
 import type { PptCrop } from '../edit/shape-insert.js';
 import { attribute, child, element, elements, parseXml, placeChild, setAttribute, writeXml, XmlError, type XmlDocument, type XmlElement } from './xml.js';
@@ -149,6 +150,14 @@ export class ShapeCopy {
 		setAttribute(frame, 'rot', Math.round(angle * 60000) || undefined);
 		setAttribute(frame, 'flipH', flipHorizontal ? 1 : undefined);
 		setAttribute(frame, 'flipV', flipVertical ? 1 : undefined);
+	}
+	/** Width and height in EMU; undefined for a placeholder that takes them from the layout. */
+	get size(): { width: number; height: number } | undefined {
+		const extent = child(this.#frame(), 'a:ext');
+		return extent && { width: Number(attribute(extent, 'cx')), height: Number(attribute(extent, 'cy')) };
+	}
+	setGeometry(geometry: XmlElement): void {
+		placeGeometry(this.properties, geometry);
 	}
 	setFill(change: PptFillChange): void {
 		const picture = change.picture ? this.addPicture(change.picture.data) : undefined;

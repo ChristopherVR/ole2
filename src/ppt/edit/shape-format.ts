@@ -221,7 +221,11 @@ export function writeFill(session: EditSession, shape: PptNode, requested: PptFi
 		setProps(shape, new Map(FILL_KIND_PROPS.map((id) => [id, undefined])));
 		if (old) forgetPicture(session.editDocument(), old);
 	}
-	if (gradient !== undefined) writeGradient(shape, gradient);
+	if (gradient !== undefined) {
+		if (gradient.shape === 'circle' && !session.updateMirrors) refuse("A round gradient exists only in an OOXML copy, which needs ooxmlMirror: 'update'");
+		writeGradient(shape, gradient);
+		session.gradients.set(shape, gradient.shape ?? 'linear');
+	}
 	if (pattern !== undefined) writePattern(session, shape, pattern);
 	if (picture !== undefined) writePictureFill(session, shape, picture.data, picture.tile === true);
 	const props = new Map<number, number | undefined>();
@@ -232,6 +236,8 @@ export function writeFill(session: EditSession, shape: PptNode, requested: PptFi
 	const on = visible === undefined ? (color ?? gradient ?? pattern ?? picture) === undefined ? undefined : true : visibility(visible);
 	if (on !== undefined) props.set(PROP.fillFlags, withFlag(shape, PROP.fillFlags, FILL_ON, on));
 	setProps(shape, props);
+	// PowerPoint fades both colours of a pattern.
+	if ((opacity !== undefined || pattern !== undefined) && getProp(shape, PROP.fillType) === 1) setProps(shape, new Map([[PROP.fillBackOpacity, getProp(shape, PROP.fillOpacity)]]));
 }
 function writeLineEnd(
 	props: Map<number, number | undefined>,
