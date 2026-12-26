@@ -139,7 +139,7 @@ export class SheetGrid {
 				this.#defaultRow = flags & 2 ? 0 : flags & 1 ? stored / 20 : (fitted ?? stored / 20);
 			} else if (op === 0x007d && data.length >= 10) {
 				const hidden = (view.getUint16(8, true) & 1) !== 0;
-				const width = hidden ? 0 : Math.round((view.getUint16(4, true) / 256) * digit) * px;
+				const width = hidden ? 0 : columnPixels(view.getUint16(4, true), digit) * px;
 				spans.push({ first: view.getUint16(0, true), last: view.getUint16(2, true), width });
 			} else if (op === 0x0208 && data.length >= 14) {
 				const flags = view.getUint16(12, true);
@@ -152,7 +152,7 @@ export class SheetGrid {
 		const usual =
 			standard === undefined
 				? Math.ceil((chars * digit + 2 * Math.ceil(digit / 4) + 1) / 8) * 8
-				: Math.round(standard * digit);
+				: columnPixels(standard * 256, digit);
 		for (let col = 0; col < COLS; col++) this.#cols.push(usual * px);
 		for (const { first, last, width } of spans)
 			for (let col = first; col <= Math.min(last, COLS - 1); col++) this.#cols[col] = width;
@@ -265,6 +265,11 @@ function digitWidth(font: Uint8Array | undefined, dpi: number): number {
 	if (!font || font.length < 16) return Math.round((7 * dpi) / 96);
 	const { name, points } = fontName(font);
 	return Math.max(1, Math.round(((points * dpi) / 72) * (DIGIT_WIDTHS[name.toLowerCase()] ?? 0.51)));
+}
+
+/** Pixels of a column whose width is stored in parts of 256 of a digit, as Excel rounds them. */
+export function columnPixels(width: number, digit: number): number {
+	return Math.trunc(((width + Math.trunc(128 / digit)) / 256) * digit);
 }
 
 /** Height of a row of the default font in points; undefined for a font that is not known. */

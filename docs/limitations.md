@@ -77,7 +77,6 @@ Checked with Word 16 unless another source is named.
 - A pivot table on an external query or another workbook is created and refreshed from rows (`data`) or a workbook (`externalWorkbook`) that the caller supplies: this package opens no other files and makes no connections. Without them only its layout can change. Tables on an OLAP cube were not examined, because there was no cube to test with.
 - Excel moves shapes in a chart that it has not saved yet by as much as its plot area differs from the place this package expects. Over 63 charts opened in Excel 16 that was about 1 point in most. It was up to 18 points where long names of bars were wrapped, 11 in a percentage chart with a legend in the corner, and 7 in a 3-D pie chart.
 - ActiveX controls of other libraries than Microsoft Forms are added with `insertCustomActiveX` from a class id and state bytes that the caller has, because each control writes its state in a form of its own. Another path for a link to a part of a file needs the name of the part in the new file. Formatting a shape drops the effects that only Excel 2007 and later know. XLS stores only the cells a picture reaches from and to, so sizes in points depend on the column widths of a screen: 96 dpi unless `screenDpi` says otherwise.
-- `createXls` starts from the standard palette.
 - Sheet protection only binds this package with `enforceProtection`.
 
 ### Same as in Excel

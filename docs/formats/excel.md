@@ -16,7 +16,7 @@ book.sheets[0].setCell(0, 0, 'Item');
 const bytes = book.serialize();
 ```
 
-`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font unless `defaultFont` names another, and the standard palette. Everything below works on it as on an opened file.
+`createXls` returns an `XlsDocument` with empty worksheets, Arial 10 as the default font unless `defaultFont` names another, and the standard palette unless `palette` lists colours such as `['1F4E79', undefined, 'C00000']` for entries 8 to 63. Everything below works on it as on an opened file.
 
 ## Reading
 

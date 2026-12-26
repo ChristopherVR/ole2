@@ -5,6 +5,7 @@
  *
  * @module legacy-excel-row-fit
  */
+import { columnPixels } from './legacy-excel-anchor.js';
 import { formatValue } from './legacy-excel-calc-format.js';
 import { showsDate } from './legacy-excel-filter-rows.js';
 import { fontLine, lineRoom, smallLine, type LineHeight, type XlsFontHeights } from './legacy-excel-font-heights.js';
@@ -288,7 +289,7 @@ class RowFit {
 		const width = info?.width ?? this.sheet.standardWidth;
 		return width === undefined
 			? Math.ceil(((this.sheet.defaultColWidth ?? 8) * digit + 2 * Math.ceil(digit / 4) + 1) / 8) * 8
-			: Math.trunc(((Math.round(width * 256) + Math.trunc(128 / digit)) / 256) * digit);
+			: columnPixels(Math.round(width * 256), digit);
 	}
 
 	/** Whether a line of a width fits in the column of a cell. */

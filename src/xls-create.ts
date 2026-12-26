@@ -15,7 +15,7 @@ import {
 	XlsRefusal,
 	type XlsRec,
 } from './legacy-excel-stream-model.js';
-import { XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
+import { DEFAULT_XLS_PALETTE, XLS_BUILTIN_FORMATS } from './legacy-excel-workbook-styles.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 import { buildCompoundFile } from './ole2-tree-write.js';
 import { XlsDocument } from './xls-document.js';
@@ -27,6 +27,11 @@ export interface XlsCreateOptions {
 	date1904?: boolean;
 	/** Font of the Normal style, in which column widths count characters. Default: Arial, 10 points. */
 	defaultFont?: { name?: string; size?: number };
+	/**
+	 * Up to 56 colours as `RRGGBB` for the entries that a workbook can change, those of `Colors(1)` to
+	 * `Colors(56)` in Excel or 8 to 63 as `index` here. Entries left out keep the standard colour.
+	 */
+	palette?: readonly (string | undefined)[];
 }
 
 /** `CLSID_ExcelWorkbook8`, {00020820-0000-0000-C000-000000000046}. */
@@ -95,7 +100,24 @@ function lineHeight({ name, height }: DefaultFont): number {
 	return Math.min(8190, Math.round((height / 15) * (ROW_HEIGHTS[name.toLowerCase()] ?? 1.3)) * 15);
 }
 
-function globalRecords(name: string, date1904: boolean, normal: DefaultFont): { records: XlsRec[]; bound: XlsRec } {
+/** The first entries of the palette are fixed. */
+const FIXED_COLORS = 8;
+
+function paletteRecords(colors: XlsCreateOptions['palette']): XlsRec[] {
+	if (colors === undefined) return [];
+	const standard = DEFAULT_XLS_PALETTE.slice(FIXED_COLORS);
+	if (!Array.isArray(colors) || colors.length > standard.length) throw new UnsupportedOle2EditError('invalid-palette');
+	const data = new ByteWriter().u16(standard.length);
+	for (const [i, usual] of standard.entries()) {
+		const color: unknown = colors[i] ?? usual;
+		if (typeof color !== 'string' || !/^[\da-f]{6}$/i.test(color)) throw new UnsupportedOle2EditError('invalid-palette');
+		const value = Number.parseInt(color, 16);
+		data.u8(value >> 16).u8((value >> 8) & 0xff).u8(value & 0xff).u8(0);
+	}
+	return [rec(0x0092, data.done())];
+}
+
+function globalRecords(name: string, date1904: boolean, normal: DefaultFont, palette: readonly XlsRec[]): { records: XlsRec[]; bound: XlsRec } {
 	const wideFont = needsWide(normal.name);
 	const font = new ByteWriter().u16(normal.height).u16(0).u16(0x7fff).u16(400).u16(0).u8(0)
 		// The font family; 0 lets Excel look the name up.
@@ -155,6 +177,7 @@ function globalRecords(name: string, date1904: boolean, normal: DefaultFont): { 
 	records.push(
 		rec(0x0293, [0x00, 0x80, 0x00, 0xff]),
 		rec(0x0160, words(0)),
+		...palette,
 		bound,
 		rec(0x008c, words(1, 1)),
 		// No calculation engine has seen the file, so Excel calculates it when it opens.
@@ -168,7 +191,7 @@ function globalRecords(name: string, date1904: boolean, normal: DefaultFont): { 
 
 /**
  * A new workbook with empty worksheets, Arial 10 as its default font unless
- * the options name another, and the standard palette. Refuses names Excel does not accept.
+ * the options name another, and the standard palette unless they have colours. Refuses names Excel does not accept.
  */
 export function createXls(options: XlsCreateOptions = {}): XlsDocument {
 	const names = options.sheets === undefined ? ['Sheet1'] : [...options.sheets];
@@ -181,7 +204,7 @@ export function createXls(options: XlsCreateOptions = {}): XlsDocument {
 		throw error;
 	}
 	const normal = defaultFont(options.defaultFont);
-	const { records, bound } = globalRecords(first, options.date1904 === true, normal);
+	const { records, bound } = globalRecords(first, options.date1904 === true, normal, paletteRecords(options.palette));
 	const sheet = emptyWorksheet(records[0]!, undefined);
 	const rows = sheet.records.find((record) => record.op === 0x0225)!;
 	viewOf(rows.data).setUint16(2, lineHeight(normal), true);
