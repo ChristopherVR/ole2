@@ -2,7 +2,7 @@
 
 *VSD · VISIO*
 
-`parseVsd` returns a `VsdDocument` for binary version 11 drawings (Visio 2003 to 2010), and a read-only one for versions 5 and 6 (Visio 5, 2000 and 2002). `createVsd` makes a new drawing, and `upgradeVsd` converts versions 5 and 6 to version 11. This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
+`parseVsd` returns a `VsdDocument` for binary version 11 drawings (Visio 2003 to 2010), and a read-only one for versions 2 to 6 (Visio 2 to 2002). `createVsd` makes a new drawing, and `upgradeVsd` converts versions 2 to 6 to version 11. This uses legacy binary records; Microsoft MS-VSDX describes a different XML format.
 
 ## Typed drawing model
 
@@ -81,7 +81,7 @@ Edits keep unknown records, block order and other CFB streams.
 `page.connections` and `shape.connections` list which end of a connector is glued to which shape, and to which connection point.
 
 - `page.addConnector(from, to)` draws a dynamic connector between two shapes. The first one also adds the `Dynamic connector` master and the style `Connector`. `line.connect(end, shapeId, pointIndex)` glues the end of a line to a connection point, and `disconnect` releases it.
-- Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
+- Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow, and a connector between two points on the sides of shapes is led again as Visio does. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
 - Routes follow the route style of the connector or its page, between rectangles, ellipses, convex polygons and groups, turned or not, and beside shapes that connectors are led around. Where right-angled connectors cross, the level line gets the small arc that Visio draws, and loses it when the other line goes away.
 - `doc.connectorRouting = 'simple'` writes a plain path instead of refusing. `doc.simpleRoutes` then lists each such connector with the reason. The connector stays glued, and Visio may draw it differently once one of its shapes is moved there.
 
@@ -109,15 +109,16 @@ Edits keep unknown records, block order and other CFB streams.
 - A formula that is not calculated here, such as `USERUI`, is refused with a reason. Pass its result as a third argument to store it anyway.
 - A formula that fails in Visio is stored with its error, and the cell keeps the value it had.
 
-## Versions 5 and 6
+## Versions 2 to 6
 
-`doc.version` is 5, 6 or 11. The older two are converted in memory and read with the same model; every edit throws `version-5` or `version-6` and leaves the file as it is. Only `compact()` works: it clears bytes that nothing uses.
+`doc.version` is 2, 3, 4, 5, 6 or 11; Visio 2000 and 2002 both write 6. The older ones are converted in memory and read with the same model; every edit throws `version-5` or the like and leaves the file as it is. Only `compact()` works: it clears bytes that nothing uses.
 
-- Everything above can be read except `comments`, containers and, in version 5, `hyperlinks`, which throw `version-5` or `version-6`: no sample drawing holds a comment, none of version 5 a hyperlink, and containers came with Visio 2010.
+- Everything above can be read except `comments` and containers, which throw `version-5` or the like: no drawing with a comment was found, and containers came with Visio 2010.
+- A file of version 2 is the drawing stream itself, not a compound file.
 - A few rows of masters in version 5 hold a value without the formula behind it; such a row has no `formula`.
-- Text is stored in a code page: version 6 uses the character set of each font, version 5 the code page in the document properties. The final zero is reported as a line feed, as in version 11.
+- Text is stored in a code page: version 6 uses the character set of each font, older ones the code page in the document properties. The final zero is reported as a line feed, as in version 11.
 
-`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project`. Pictures with their cropping, embedded objects, hyperlinks, printer settings, events of add-ons, open stencils and custom XML come across. Visio 16 opens the stencils that it finds, prints with the default printer when the stored one is missing, and drops custom XML when it saves. A picture or object that cannot be read becomes an empty frame.
+`upgradeVsd` builds the content again in a new version 11 drawing that can be edited like any other. Ids of pages, masters, styles and shapes stay. The old bytes do not change, and `lost` names what the new drawing does not have or shows differently, for example `the VBA project`. Pictures with their cropping, linked and embedded objects, controls, hyperlinks, tab stops, headers and footers, print setup, printer settings, events of add-ons, open stencils and custom XML come across. Visio 16 opens the stencils that it finds, prints with the default printer when the stored one is missing, and drops custom XML when it saves. A picture or object that cannot be read becomes an empty frame.
 
 ```ts
 const upgrade = upgradeVsd(oldBytes);
@@ -132,7 +133,7 @@ The edit refuses, without changing the document, when a dependent formula uses a
 
 Visio 16 opens, saves and reopens the text, transform, endpoint, geometry and format edits listed in the [native gate](../visio-com-native-validation.md), and reports the same cells as when Visio makes the edit itself. The handcrafted `owned-v11.vsd` fixture is rejected by Visio and only tests parser mechanics.
 
-- Versions 1 to 4 are not supported.
+- Version 1 is not supported.
 - A text run that gets its own row stores the values it had, so a cell that followed the Visio 2013 theme no longer does.
 - `inspectLegacyVisio` still validates the signature/version/`TrailerStream` pointer for compatible inspection layouts; inspection is separate from drawing decoding.
 

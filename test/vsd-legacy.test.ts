@@ -180,7 +180,7 @@ describe('VSD versions 5 and 6', () => {
 		const shape = page.shape(1);
 		expect(shape.name).toBe('Process');
 		expect(shape.properties.map(({ name }) => name)).toEqual(['Cost', 'Duration', 'Resources']);
-		expect(() => shape.hyperlinks).toThrow('version-5');
+		expect(shape.hyperlinks).toEqual([]);
 		expect(() => {
 			page.shape(12).text = 'no';
 		}).toThrow('version-5');

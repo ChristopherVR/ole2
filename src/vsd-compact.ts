@@ -23,14 +23,14 @@ import {
 } from './vsd-edit.js';
 import { readVsdFormula } from './vsd-formula.js';
 import { convertVsdLegacyStream, type VsdLegacyNote } from './vsd-legacy.js';
-import { isVsdTable, readVsdDrawing, VsdError, type VsdDrawingData } from './vsd-reader.js';
+import { isVsdBareStream, isVsdTable, readVsdDrawing, VsdError, type VsdDrawingData, type VsdVersion } from './vsd-reader.js';
 import { VsdPointerTable } from './vsd-table.js';
 import { unshareVsdStream } from './vsd-unshare.js';
 
 /** The stream header and the bytes that Visio reserves behind it. */
 const HEADER = 128;
 /** The first block of versions 5 and 6 can start right behind the stream header. */
-const LEGACY_HEADER = 54;
+const OLD_HEADER = 52;
 /** More pointers of unknown blocks than this are no pointers. */
 const MAX_UNKNOWN = 1000;
 const SHARED = 'shared-or-overlapping-allocation';
@@ -190,10 +190,10 @@ function clearUnused(
 	return clean;
 }
 
-/** The stream of version 5 or 6 without unused bytes. There are no unused names: each keeps a count of
+/** The stream of versions 2 to 6 without unused bytes. There are no unused names: each keeps a count of
  * its uses, and Visio itself empties those that reach zero. */
-function compactLegacy(input: Uint8Array, version: 5 | 6, streamPath: string, keepUnknown: boolean): Map<string, Uint8Array> {
-	const stream = readCompoundFileStream(input, [streamPath])!;
+function compactLegacy(input: Uint8Array, version: Exclude<VsdVersion, 11>, streamPath: string, keepUnknown: boolean): Map<string, Uint8Array> {
+	const stream = isVsdBareStream(input) ? input : readCompoundFileStream(input, [streamPath])!;
 	const convert = (bytes: Uint8Array, note?: VsdLegacyNote): Uint8Array => convertVsdLegacyStream(bytes, version, undefined, note);
 	const ranges: Range[] = [];
 	const contents: Uint8Array[] = [];
@@ -202,7 +202,7 @@ function compactLegacy(input: Uint8Array, version: 5 | 6, streamPath: string, ke
 		if (!isStream(block)) contents.push(block.data);
 	});
 	const clean = new Uint8Array(stream.length);
-	clean.set(clearUnused(stream, LEGACY_HEADER, ranges, contents, keepUnknown, version === 5));
+	clean.set(clearUnused(stream, version === 6 ? HEADER : OLD_HEADER, ranges, contents, keepUnknown, version !== 6));
 	const after = convert(clean);
 	if (before.length !== after.length || before.some((byte, i) => byte !== after[i])) throw new VsdError('compact-verification');
 	return new Map([[streamPath, clean]]);
@@ -251,6 +251,7 @@ export function compactVsdDrawing(source: Uint8Array, { keepUnknown = false }: V
 		if (!ranges) throw new VsdError(SHARED);
 		replaced = new Map([[drawing.streamPath[0]!, clearUnused(drawing.stream, HEADER, ranges, contents, keepUnknown)]]);
 	} else replaced = compactLegacy(input, version, drawing.streamPath[0]!, keepUnknown);
+	if (isVsdBareStream(input)) return replaced.get(drawing.streamPath[0]!)!;
 	try {
 		return compactCompoundFile(input, replaced);
 	} catch (error) {

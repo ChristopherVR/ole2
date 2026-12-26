@@ -1,4 +1,4 @@
-/** Builds a version 11 drawing with the content of a version 5 or 6 one.
+/** Builds a version 11 drawing with the content of one of version 2 to 6.
  *
  * Tables, windows and settings are those of a new drawing. Pages, masters, styles and the sheets
  * of the drawing are built again from the records that the reader gives; the ids of pages,
@@ -10,12 +10,12 @@ import { dataView, readVsdChunks, type VsdChunk } from './vsd-chunks.js';
 import { readVsdNameEntries, vsdBlockData, type VsdNameEntry } from './vsd-edit.js';
 import { newVsdMasterHead } from './vsd-masters.js';
 import { vsdPageRoot } from './vsd-pages.js';
-import { readVsdDrawing, VsdError, type VsdBlock, type VsdDrawingData } from './vsd-reader.js';
+import { isVsdBareStream, readVsdDrawing, VsdError, type VsdBlock, type VsdDrawingData } from './vsd-reader.js';
 import { joinBytes } from './vsd-records.js';
 import { readVsdFonts } from './vsd-styles.js';
 import { VsdFormats } from './vsd-format.js';
 import { VsdPointerTable } from './vsd-table.js';
-import { upgradeVsdSettings } from './vsd-upgrade-settings.js';
+import { isUnusedVsdHeadings, upgradeVsdSettings } from './vsd-upgrade-settings.js';
 import { noteVsdPointNames, VsdSheetUpgrade, type VsdSheetOwner, type VsdUpgradedStream, type VsdUpgradeMaps } from './vsd-upgrade-sheets.js';
 
 const ROOT = 0x14;
@@ -51,10 +51,15 @@ const MASTER_BLOCKS: ReadonlyMap<number, number> = new Map([
 	[0x0a, 0x40],
 	[0x2b, 0x42],
 ]);
+/** The strings in the order of the language, as a tree. Visio 11 does without it. */
+const SORTED_STRINGS = 0xca;
 /** Blocks that a new drawing has its own version of, or that only say how the others are stored. */
-const REBUILT = new Set([COLORS, 0x18, STYLES, MASTERS, PAGES, WINDOWS, DOCUMENT, 0x32, 0x3f, 0x44, COUNTS]);
-/** Blocks that are taken over: print setup, printer, events and data of programs. */
-const SETTING_BLOCKS = new Set([0x26, 0x1b, 0x1c, 0x2e, 0xd1]);
+const REBUILT = new Set([COLORS, 0x18, STYLES, MASTERS, PAGES, WINDOWS, DOCUMENT, SORTED_STRINGS, 0x32, 0x3f, 0x44, COUNTS]);
+/** Blocks that are taken over: print setup, printer, events, headers and footers, and data of
+ * programs. */
+const SETTING_BLOCKS = new Set([0x26, 0x1b, 0x1c, 0x2e, 0xcb, 0xd1]);
+/** The margins of headers and footers in drawings that have none. */
+const UNUSED_HEADINGS = 0xbc;
 /** Blocks that hold nothing in any sample, unless they are tables with something in them. */
 const EMPTY = new Set([0x17, 0x20, 0x21, 0x24, 0x3d]);
 const TABLES: ReadonlyMap<number, string> = new Map([
@@ -172,10 +177,11 @@ function noteLost(input: Uint8Array, drawing: VsdDrawingData, lost: Set<string>)
 		const { type, parent } = block;
 		if (parent?.type !== ROOT || parent.parent || REBUILT.has(type) || SETTING_BLOCKS.has(type)) continue;
 		const table = TABLES.has(type) || EMPTY.has(type);
+		if (type === UNUSED_HEADINGS && isUnusedVsdHeadings(vsdBlockData(block))) continue;
 		if (table ? filled.has(block) : block.bytes.some(Boolean)) lost.add(TABLES.get(type) ?? SETTINGS);
 	}
 	const others: CompoundFileNode[] = [];
-	const { nodes } = listCompoundFile(input);
+	const { nodes } = isVsdBareStream(input) ? { nodes: [] } : listCompoundFile(input);
 	for (const node of nodes) {
 		const { path, data } = node;
 		if (path[0] === CUSTOM_XML) others.push(node);
@@ -210,7 +216,7 @@ export function upgradeVsdDrawing(input: Uint8Array): { bytes: Uint8Array; lost:
 	const masterTable = topBlock(drawing, MASTERS);
 	const masterParts = childrenOf(drawing, MASTERS);
 	const masters = masterParts.filter(({ type }) => type === MASTER);
-	const legacy5 = drawing.version === 5;
+	const legacy5 = drawing.version < 6;
 	const pageParts = childrenOf(drawing, PAGES);
 	const pageBlocks = pageParts.filter(({ type }) => type === PAGE);
 	const pointNames = new Map<string, boolean>();

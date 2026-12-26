@@ -1,5 +1,5 @@
 /**
- * Drawings of Visio 5 and 2000 as editable drawings of the format of Visio 2003 to 2010.
+ * Drawings of Visio 2 to 2002 as editable drawings of the format of Visio 2003 to 2010.
  *
  * @module upgrade-vsd
  */
@@ -16,7 +16,7 @@ export interface VsdUpgradeResult {
 	readonly lost: readonly string[];
 }
 
-/** Write the content of a version 5 or 6 drawing into version 11, which this library can edit. */
+/** Write the content of a drawing of version 2 to 6 into version 11, which this library can edit. */
 export function upgradeVsd(bytes: Uint8Array): VsdUpgradeResult {
 	try {
 		const { bytes: next, lost } = upgradeVsdDrawing(bytes);

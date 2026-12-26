@@ -1,5 +1,31 @@
 # Native Visio COM gate
 
+## Public drawings of versions 2 to 6, 2026-12-26
+
+156 drawings of Visio 2 to 2002 from public sample sets and old CD-ROMs were read and upgraded. None has
+a licence that lets it be stored here; the forms that only they had are repeated in tests with content
+of our own. Two of them are damaged and refused. The other 154 upgraded copies were opened in Visio 16:
+
+- 152 opened with their windows, and all 154 without them. The two others list a stencil named
+  `connectors.vss`; Visio then opens a stencil of its own by that name and stops with an exception. A copy
+  with another name in that place opens.
+- On 238 of 243 pages the sums of the widths and of the positions of all shapes equal those read here.
+  On the other five they differ by less than 1 %; the cause was not looked for.
+- Headers, footers and their margins, page margins, centring, sheet counts, orientation, linked and
+  embedded objects, controls, 20 hyperlinks of version 5, connection points with a direction, and tab stops
+  were compared by eye or through cells in samples that hold them.
+- Losses are the VBA project (55 drawings) and drawing settings of an unknown kind (one drawing).
+
+Before, a file of version 5 lost or garbled its tab stops, and Visio refused four upgraded copies because of it.
+
+## Connectors between connection points, 2026-12-26
+
+Visio drew about 10,000 connectors in 19 batches, most of them between single points in the middle of the
+sides of two shapes, others from one point to a whole shape. After the rules were found, 932 new ones with random sizes, places and sides
+were drawn: the package wrote all 932 as Visio did. In the batch before, 7 of 800 were refused and one
+differed, which led to the last change. In 16 pages that Visio saved, one for each pair of sides, a shape was moved here
+and in Visio with the same path. From a point to a whole shape, 773 held-back connectors matched.
+
 ## New and upgraded drawings, 2026-12-22
 
 Two starts of Visio 16 first opened generated files, read-only and with macros disabled, and saved each
@@ -118,6 +144,8 @@ package accepts, and in 27 of the 45 that it refuses; there `connectorRouting: '
 path.
 
 ## Versions 5 and 6, 2026-12-22
+
+The first section tells what was opened in Visio since then.
 
 Visio 16 refused all six sample drawings of these versions with `-2032465725` (blocked by the File
 Block settings of the Trust Center). The settings were not changed, so **these versions have no COM

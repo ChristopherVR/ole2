@@ -192,7 +192,8 @@ export function parseVsdFormula(formula: Uint8Array): VsdFormulaNode {
 			if (!info || info.token !== code) throw new VsdError('unsupported-formula-function');
 			push({ kind: 'call', name: info.name, arguments: pop(count ?? info.least) });
 		} else if (code >= 0xa0 && code <= 0xa3) take(4);
-		else if (code === 0x93) continue;
+		// The second one fills the place of a reference to a deleted cell, which became `REF()`.
+		else if (code === 0x93 || code === 0xf0) continue;
 		else if (code === 0x90) push({ kind: 'call', name: 'IF', arguments: pop(3) });
 		else if (code === 0x91 || code === 0x92) {
 			// The operands and the jumps between them are counted together.

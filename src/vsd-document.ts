@@ -10,7 +10,7 @@ import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { upgradeVsdDrawing } from './vsd-upgrade.js';
 import { compactVsdDrawing, type VsdCompactOptions } from './vsd-compact.js';
 import { Ole2DocumentBase, UnsupportedOle2EditError, type Ole2DocumentCapabilities } from './ole2-document-base.js';
-import { readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
+import { isVsdBareStream, readVsdDrawing, validateVsdInput, VsdError, type VsdDrawingData, type VsdVersion, type VsdShapeKind, type VsdEndpoints, type VsdTransform, type VsdGeometry, type VsdGeometrySection } from './vsd-reader.js';
 import { replaceVsdShapeText, replaceVsdShapeTransform } from './vsd-writer.js';
 import { editVsdEndpoints, editVsdGeometryRow, refreshVsdTextReaders, VsdPageSheets } from './vsd-shape-edit.js';
 import { readVsdNamedCell, setVsdFormula, type VsdCell, type VsdFormulaResult } from './vsd-cell-edit.js';
@@ -53,7 +53,7 @@ export class VsdShape {
  #source:()=>VsdShapeSource; #read: () => VsdDrawingData['pages'][number]['shapes'][number]; #editText:(text:string)=>void; #editTransform:(value:VsdTransform)=>void; #pageAt:()=>number; #edit:VsdEdit;
  constructor(readonly id: number, pageId: () => number, edit: VsdEdit, read: () => VsdDrawingData['pages'][number]['shapes'][number], editText: (text:string)=>void, editTransform: (value:VsdTransform)=>void, source: ()=>VsdShapeSource) { this.#read=read;this.#source=source;this.#editText=editText;this.#editTransform=editTransform;this.#pageAt=pageId;this.#edit=edit;Object.freeze(this); }
  get #pageId(): number { return this.#pageAt(); }
- /** Versions 5 and 6 are read as far as their layout is known. */
+ /** Versions 2 to 6 are read as far as their layout is known. */
  #since(version: number): void { requireVersion(this.#source().formats, version); }
  get kind(): VsdShapeKind { return this.#read().kind; }
  /** Stored name; Visio shows a shape without one as `Sheet.<id>`. Names are unique within an owner. */
@@ -167,7 +167,7 @@ export class VsdShape {
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Fields in `effectiveText`, which holds U+FFFC in place of each. */
- get hyperlinks(): readonly VsdHyperlinkRow[] { this.#since(6); const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
  /** Change a hyperlink, or add one when the shape has none with this name. */
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
@@ -262,7 +262,7 @@ export class VsdPage {
  /** Change a comment. Its date becomes the current one unless `date` is given. */
  setComment(index: number, changes: VsdCommentChanges): void { this.#edit(bytes => editVsdComment(bytes, this.id, index, changes), 'invalid-comment'); }
  deleteComment(index: number): void { this.#edit(bytes => deleteVsdComment(bytes, this.id, index), 'invalid-comment'); }
- get hyperlinks(): readonly VsdHyperlinkRow[] { requireVersion(this.#formats(), 6); const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.id, 0, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.id, 0, name), 'invalid-row-value'); }
  /** Draw a frame around shapes of the page, behind the others, as their container. */
@@ -318,7 +318,7 @@ export class VsdDocument extends Ole2DocumentBase {
  #drawing: VsdDrawingData; #formats: VsdFormats; #pages: readonly VsdPage[] = []; #handles = new Map<VsdPage, readonly VsdShape[]>(); #run: VsdEdit; readonly #sheets = new Map<number, VsdPageSheets>();
  #upgraded: Uint8Array | undefined; readonly #masters = new Map<number, VsdMaster>(); readonly #masterViews = new Map<number, VsdMasterView>(); readonly #masterHandles = new Map<number, Map<number, VsdShape>>();
  get kind(): 'vsd' {return 'vsd';}
- get version(): 5 | 6 | 11 {return this.#drawing.version;}
+ get version(): VsdVersion {return this.#drawing.version;}
  get pages(): readonly VsdPage[] {return this.#pages;}
  page(id: number): VsdPage {const page=this.#pages.find(item=>item.id===id);if(!page)throw new VsdError('missing-page');return page;}
  /** Ids of the foreground pages in the order in which Visio shows them; `pages` is in stored order. */
@@ -394,11 +394,11 @@ export class VsdDocument extends Ole2DocumentBase {
  #vba: VbaDocument | undefined;
  /** The macro project of the drawing. Its macros are text here and never run. */
  get vba(): VbaDocument {return this.#vba??=vsdVba({drawing:()=>this.#drawing,edit:change=>this.#run(change,'edit-failed')});}
- /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. It is the only change that versions 5 and 6 allow. */
+ /** Rewrite the file without the bytes that nothing refers to, such as deleted pictures and the names of deleted pages. It is the only change that versions 2 to 6 allow. */
  compact(options?: VsdCompactOptions): void {this.#edit(()=>compactVsdDrawing(this.getBytes(),options),'edit-failed',true);}
  get capabilities(): Ole2DocumentCapabilities {return CAPABILITIES;}
  constructor(input: Uint8Array) {
-  super(validateVsdInput(input)); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
+  super(validateVsdInput(input),isVsdBareStream); this.#drawing=readVsdDrawing(this.getBytes(),true);this.#formats=new VsdFormats(this.#drawing);
   this.#run=(prepare,reason)=>this.#edit(()=>prepare(this.getBytes()),reason);this.#syncHandles();
  }
  /** Match the handles to the drawing; pages and shapes that are still there keep theirs. */

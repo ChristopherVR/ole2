@@ -7,6 +7,8 @@ import { VsdError } from './vsd-reader.js';
 
 const END = 0xfe;
 const UNKNOWN_TOKEN = 0xff;
+/** Stands where a longer reference was before. */
+const FILLER = 0xf0;
 const BLOCK_HEAD = 4;
 const ZERO = (count: number): string => '00'.repeat(count);
 
@@ -47,12 +49,16 @@ const LAYOUTS: Readonly<Record<number, Layout>> = {
 	0x93: { steps: [3, '00'], mask: [1, 2] },
 	0x94: { steps: ['u', 3, ZERO(4), 15, ZERO(4)], mask: [2, 4] },
 	0x95: { steps: ['u', 55, '00feffffff', ZERO(4)], mask: [1, 4] },
+	// Tab stops: first character, how many, and room for 2 or 10 with place, alignment and leader.
+	0x96: { steps: [2, '0000', 23], mask: [1, 1] },
+	0x97: { steps: [2, '0000', 111], mask: [4, 4] },
 	0x98: { steps: [59], mask: [2, 2] },
 	0x99: { steps: [18, ZERO(20), 'feffffff', '0000'], mask: [1, 3] },
 	0x9b: { steps: [66], mask: [2, 2] },
 	0x9c: { steps: [66], mask: [2, 2] },
 	0x9d: same(4),
 	0x9e: same(6),
+	0x9f: same(6),
 	0xa0: { steps: [20], mask: [3, 3] },
 	0xa2: { steps: [38], mask: [2, 2] },
 	0xa1: { steps: ['u', 1, '0000', 'v', '00e8feffffff', ZERO(4), ZERO(7)], mask: [1, 2] },
@@ -68,6 +74,10 @@ const LAYOUTS: Readonly<Record<number, Layout>> = {
 	0xb6: { steps: ['v', 's', 's', 's', 'u', 6], mask: [2, 4] },
 	0xb9: { steps: [18, ZERO(20), 'feffffff', '0000'], mask: [1, 3] },
 	0xb7: { steps: [76], mask: [2, 2] },
+	0xba: { steps: [54, 's'], mask: [1, 1] },
+	0xbb: { steps: [54, 's'], mask: [1, 1] },
+	// Hyperlink: four texts and the frame, switches, a number and the picture.
+	0xb8: { steps: ['s', 's', 's', 's', 's', 10, 's', 8], mask: [3, 3] },
 };
 
 const isText = (unit: number | undefined): boolean => unit === 0xe7 || unit === 0xe8;
@@ -99,7 +109,7 @@ function wide(value: number, signed: boolean): Uint8Array {
 function plainOperand(code: number): number | undefined {
 	if (code === 0x29) return 10;
 	if (code >= 0x20 && code < 0x60) return 8;
-	if (code < 0x20 || code === 0x90 || code === 0x93 || code === 0xe4 || code === 0xe5) return 0;
+	if (code < 0x20 || code === 0x90 || code === 0x93 || code === 0xe4 || code === 0xe5 || code === FILLER) return 0;
 	return code === 0x61 ? 1 : code === 0x62 ? 2 : undefined;
 }
 

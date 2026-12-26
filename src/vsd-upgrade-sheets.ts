@@ -13,7 +13,7 @@ import { NO_ROW } from './vsd-legacy.js';
 import { VsdError } from './vsd-reader.js';
 import { f64, joinBytes, u32, vsdCellBlock, vsdChunk, vsdFormula, vsdFormulaCode as code, vsdList } from './vsd-records.js';
 import { newVsdRecord } from './vsd-shape-edit.js';
-import { isVsdForeign, upgradeVsdPicture, vsdObjectPieces, VSD_OBJECT_HEAD } from './vsd-upgrade-foreign.js';
+import { isVsdForeign, upgradeVsdSharedImage, upgradeVsdPicture, vsdObjectPieces, VSD_OBJECT_HEAD } from './vsd-upgrade-foreign.js';
 
 const NONE = 0xffffffff;
 const PAGE = 0x15;
@@ -76,8 +76,8 @@ const ROWS: ReadonlyMap<number, readonly number[]> = new Map([
 	[0x6e, [0xa9]],
 	[0x6f, [0xa8]],
 	[0x70, [0xaa, 0xa2]],
-	[POINTS, [CONNECTION]],
-	[NAMED_POINTS, [0xb9]],
+	[POINTS, [CONNECTION, 0xba]],
+	[NAMED_POINTS, [0xb9, 0xbb]],
 	[LINKS_LIST, [0xc4]],
 ]);
 /** Lists whose rows have names. */
@@ -150,7 +150,8 @@ interface Size {
 
 /** What version 11 can hold of a picture or an embedded object. */
 interface Foreign {
-	readonly image: Uint8Array;
+	/** Its image record; absent if it has the one of its master. */
+	readonly image?: Uint8Array;
 	readonly object?: { readonly size: number; readonly pieces: readonly Uint8Array[] };
 }
 
@@ -344,7 +345,7 @@ export class VsdSheetUpgrade {
 	/** Records of a sheet that hold its cells. */
 	#properties(list: Item, level: number, foreign: Foreign | undefined, print?: Uint8Array): void {
 		const kept = list.children.filter(({ chunk: { type } }) => {
-			if (type === IMAGE) return !!foreign;
+			if (type === IMAGE) return !!foreign?.image;
 			if (vsdCellLayout(type) || type === GUIDE_BOX) return true;
 			this.maps.lost.add('shape settings of an unknown kind');
 			return false;
@@ -352,7 +353,7 @@ export class VsdSheetUpgrade {
 		const added = print && !kept.some(({ chunk }) => chunk.type === PRINT) ? this.#next(list, list.children) : undefined;
 		this.#list(list, kept, level, added);
 		for (const { chunk, data } of kept) {
-			const source = chunk.type === IMAGE ? foreign!.image : data;
+			const source = chunk.type === IMAGE ? foreign!.image! : data;
 			this.#output.push(newVsdRecord(chunk.type, chunk.id, this.#record(chunk.type, source), level + 1));
 		}
 		if (print && added !== undefined) this.#output.push(newVsdRecord(PRINT, added, print, level + 1));
@@ -444,7 +445,10 @@ export class VsdSheetUpgrade {
 		const image = children
 			.find(({ chunk }) => chunk.type === PROPERTIES)
 			?.children.find(({ chunk }) => chunk.type === IMAGE)?.data;
-		if (!image) return undefined;
+		const master = head.length >= LINKS.master + 4 ? dataView(head).getUint32(LINKS.master, true) : NONE;
+		const copied = this.maps.masters.has(master);
+		const held = children.some(({ chunk: { type } }) => type === PICTURE || type === OBJECT);
+		if (!image) return copied && !held ? {} : undefined;
 		const picture = children.find(({ chunk }) => chunk.type === PICTURE)?.data;
 		const object = children.find(({ chunk }) => chunk.type === OBJECT);
 		if (picture) {
@@ -455,8 +459,7 @@ export class VsdSheetUpgrade {
 			const pieces = vsdObjectPieces(image, object.data, object.children.filter(({ chunk }) => chunk.type === OBJECT_PIECE).map(({ data }) => data));
 			return pieces && { image, object: pieces };
 		}
-		const master = head.length >= LINKS.master + 4 ? dataView(head).getUint32(LINKS.master, true) : NONE;
-		return this.maps.masters.has(master) && isVsdForeign(image) ? { image } : undefined;
+		return copied && isVsdForeign(image) ? { image: upgradeVsdSharedImage(image) } : undefined;
 	}
 
 	#object(id: number, level: number, { size, pieces }: NonNullable<Foreign['object']>): void {

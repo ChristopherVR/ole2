@@ -17,7 +17,7 @@ const detachEntry = (entry: Ole2DirectoryEntry): Ole2DirectoryEntry => ({
  modified: entry.modified && new Date(entry.modified),
 });
 
-/** Files of Excel 2 to 4 are a workbook stream without a compound file around it. */
+/** Files of Excel 2 to 4 and of Visio 2 are a stream without a compound file around it. */
 const NO_CONTAINER: Ole2File = {
  entries: [], warnings: [],
  getStream: () => undefined, getStreamByPath: () => undefined, getStreamById: () => undefined, findEntry: () => undefined,
@@ -47,12 +47,15 @@ export abstract class Ole2DocumentBase implements Ole2File {
  #documentProperties: OleDocumentProperties | undefined;
  #protection: OfficeProtection | undefined;
  #repaired: CompoundFileRepairReport | undefined;
- /** `bare` accepts a workbook stream of Excel 2 to 4 without a container. */
- constructor(input: Uint8Array, bare = false) {
+ readonly #isBare: (bytes: Uint8Array) => boolean;
+ /** `bare` accepts files without a container: with `true` a workbook stream of Excel 2 to 4. */
+ constructor(input: Uint8Array, bare: boolean | ((bytes: Uint8Array) => boolean) = false) {
   this.#bytes = new Uint8Array(input);
-  this.#container = bare && isBareOldWorkbook(this.#bytes) ? NO_CONTAINER : parseContainer(this.#bytes.buffer as ArrayBuffer);
+  this.#isBare = typeof bare === 'function' ? bare : bare ? isBareOldWorkbook : () => false;
+  this.#container = this.#contain(this.#bytes);
  }
- /** Whether the file is a bare workbook stream of Excel 2 to 4. */
+ #contain(bytes: Uint8Array): Ole2File { return this.#isBare(bytes) ? NO_CONTAINER : parseContainer(bytes.buffer as ArrayBuffer); }
+ /** Whether the file is a bare stream, of Excel 2 to 4 or Visio 2. */
  protected get hasNoContainer(): boolean { return this.#container === NO_CONTAINER; }
  get dirty(): boolean { return this.#dirty; }
  get revision(): number { return this.#revision; }
@@ -75,7 +78,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
  /** Built-in and custom document properties ([MS-OLEPS]), shared by every format. */
  get documentProperties(): OleDocumentProperties {
   return this.#documentProperties ??= new OleDocumentProperties(() => this.#bytes, (edits, options) => {
-   if(this.hasNoContainer) throw new UnsupportedOle2EditError('excel-4-and-earlier-need-an-upgrade');
+   if(this.hasNoContainer) throw new UnsupportedOle2EditError(this.kind === 'vsd' ? 'version-2' : 'excel-4-and-earlier-need-an-upgrade');
    const result = editOleDocumentProperties(this.#bytes, edits, options);
    if(!result.ok) throw new UnsupportedOle2EditError(result.reason);
    if(result.bytes === this.#bytes) return;
@@ -91,7 +94,7 @@ export abstract class Ole2DocumentBase implements Ole2File {
  /** Validate a candidate before changing any owned state. No-op stays clean. */
  protected commitBytes(candidate: Uint8Array): void {
   const next = new Uint8Array(candidate);
-  const container = parseContainer(next.buffer as ArrayBuffer);
+  const container = this.#contain(next);
   if(next.length === this.#bytes.length && next.every((value,index) => value === this.#bytes[index])) return;
   this.#bytes = next; this.#container = container; this.#dirty = true; this.#revision++;
  }

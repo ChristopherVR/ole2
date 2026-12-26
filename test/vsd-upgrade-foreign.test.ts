@@ -140,7 +140,8 @@ describe('pictures and objects of VSD versions 5 and 6', () => {
 		['a cut metafile', change(2, PICTURE, (data) => data.subarray(0, 10))],
 		['a bitmap without a header', change(3, PICTURE, (data) => data.fill(9, 0, 4))],
 		['a kind that no sample has', change(1, IMAGE, (data) => data.fill(9, 36, 37))],
-		['a linked object', change(7, IMAGE, (data) => data.fill(1, 38, 39))],
+		['an object that is neither stored, linked nor a control', change(7, IMAGE, (data) => data.fill(4, 38, 39))],
+		['an object of OLE 1', change(7, IMAGE, (data) => data.fill(0, 39, 40))],
 		['an object with another size', change(7, OBJECT, (data) => data.fill(0xff, 8, 11))],
 		['an object that is no compound file', change(7, PIECE, (data) => data.fill(0, 0, 8))],
 		['a short piece of an object', change(7, PIECE, (data) => data.subarray(0, 100))],
@@ -150,6 +151,14 @@ describe('pictures and objects of VSD versions 5 and 6', () => {
 		expect(lost).toContain('pictures and objects that cannot be read, now frames');
 		expect(document.page(0).shapes.filter(({ kind }) => kind === 'foreign').length).toBe(6);
 		expect(parseVsd(document.getBytes()).page(0).shapes.length).toBe(7);
+	});
+
+	it.each([['a link', 1, 0xc0], ['an object that updates itself', 2, 0xc0], ['a control', 8, 0x80]])('keeps %s, which Visio 16 stores in the same form', (_, kind, high) => {
+		const { document, lost } = upgradeVsd(withPage(change(7, IMAGE, (data) => data.fill(kind, 38, 39).fill(high, 39, 40))));
+		expect(lost).toEqual([unknown]);
+		const [image, , ...pieces] = records(pagesOf(readVsdDrawing(document.getBytes()).blocks)[0]!.bytes, [IMAGE, OBJECT, PIECE]).get(7)!;
+		expect(image!.slice(3 + 72, 3 + 80)).toBe(`0200${Buffer.from([kind, high]).toString('hex')}`);
+		expect(pieces.length).toBeGreaterThan(0);
 	});
 
 	/** The image record of a metafile that fills its shape, without formulas. */
@@ -277,16 +286,12 @@ describe('rows and texts of VSD versions 5 and 6', () => {
 		expect(parseVsd(withPage(old)).page(0).shape(1).hyperlinks[0]!.sortKey).toBe('');
 	});
 
-	it('refuses to read hyperlinks of version 5, which no sample has', () => {
-		expect(() => parseVsd(VERSION5).page(0).hyperlinks).toThrow('version-5');
-		expect(() => parseVsd(VERSION5).page(0).shapes[0]!.hyperlinks).toThrow('version-5');
-	});
 });
 
 describe('settings of VSD versions 5 and 6', () => {
 	const top = (blocks: readonly VsdBlock[], type: number): VsdBlock | undefined =>
 		blocks.find((block) => block.type === type && block.parent && !block.parent.parent);
-	const setup = (margins: readonly number[], scales: readonly number[], sheets: readonly number[]): Uint8Array =>
+	const setup = (margins: readonly number[], scales: readonly number[], sheets: readonly number[], switches: readonly number[] = []): Uint8Array =>
 		editLegacyBlocks(VERSION6, ({ type, path, data }) => {
 			if (type !== 0x26 || path.split('/').length !== 2) return undefined;
 			const next = data.slice();
@@ -294,6 +299,7 @@ describe('settings of VSD versions 5 and 6', () => {
 			margins.forEach((value, i) => view.setFloat64(1 + i * 9, value, true));
 			scales.forEach((value, i) => view.setFloat64(41 + i * 9, value, true));
 			sheets.forEach((value, i) => view.setUint16(60 + i * 2, value, true));
+			switches.forEach((value, i) => view.setUint16([36, 38, 58][i]!, value, true));
 			return next;
 		});
 	const all = (value: number, count: number): number[] => new Array<number>(count).fill(value);
@@ -305,16 +311,23 @@ describe('settings of VSD versions 5 and 6', () => {
 		const [record] = records(page.bytes, [PRINT]).get(0)!;
 		const margin = '3f000000000000e03f';
 		const scale = '9a9999999999e93f';
-		expect(record).toBe(`c8 ${margin.repeat(4)}${scale.repeat(2)}020002000001010007${'00'.repeat(7)}01ff0000`);
+		expect(record).toBe(`c8 ${margin.repeat(4)}${scale.repeat(2)}020002000001090007${'00'.repeat(7)}01ff0703`);
 	});
 
-	it('leaves the default print setup out and names one that it cannot tell apart', () => {
-		const blocks = upgraded(VERSION6);
-		expect(records(pagesOf(blocks)[0]!.bytes, [PRINT]).size).toBe(0);
+	it('keeps each margin, centring and the number of sheets', () => {
+		const { document, lost } = upgradeVsd(setup([0.1, 0.2, 0.3, 0.4], all(100, 2), [3, 2], [1, 0, 1]));
+		expect(lost).toEqual([unknown]);
+		const page = document.pages[0]!;
+		const cells = { PageTopMargin: 0.1, PageBottomMargin: 0.2, PageLeftMargin: 0.3, PageRightMargin: 0.4, PagesX: 3, PagesY: 2, CenterX: true, CenterY: false, OnPage: true, PaperKind: 9 };
+		for (const [name, value] of Object.entries(cells)) expect(Number(page.cell(name).value), name).toBe(Number(value));
+	});
+
+	it('leaves a usual print setup out and names one that it does not know', () => {
+		// The printer of this one is set to the paper of a new page.
+		expect(records(pagesOf(upgraded(PLAN6))[0]!.bytes, [PRINT]).size).toBe(0);
 		for (const file of [
-			setup([0.5, 0.25, 0.25, 0.25], all(100, 2), all(1, 2)),
 			setup(all(0.25, 4), [100, 50], all(1, 2)),
-			setup(all(0.25, 4), all(100, 2), [2, 1]),
+			setup(all(0.25, 4), all(100, 2), all(1, 2), [2]),
 			setup(all(Number.NaN, 4), all(100, 2), all(1, 2)),
 			setup(all(0.25, 4), all(100, 2), all(0, 2)),
 		]) {
@@ -357,7 +370,7 @@ describe('settings of VSD versions 5 and 6', () => {
 			if (type !== 0x2a && type !== 0x2f) return undefined;
 			const next = data.slice();
 			if (type === 0x2a) next[2] = 0x1e;
-			else next[6] = 2;
+			else next[6] = 3;
 			return next;
 		});
 		const { document, lost } = upgradeVsd(odd);

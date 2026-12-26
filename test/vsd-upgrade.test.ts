@@ -144,8 +144,7 @@ describe('upgrading VSD versions 5 and 6', () => {
 		expect(() => {
 			wall.name = 'no';
 		}).toThrow(`version-${doc.version}`);
-		if (doc.version === 6) expect(wall.shapes[0]!.hyperlinks).toEqual([]);
-		else expect(() => wall.shapes[0]!.hyperlinks).toThrow('version-5');
+		expect(wall.shapes[0]!.hyperlinks).toEqual([]);
 		expect([doc.dirty, doc.revision]).toEqual([false, 0]);
 	}, 30_000);
 });
