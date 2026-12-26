@@ -164,7 +164,7 @@ export class VsdShape {
  setAction(name: string, changes: VsdActionChanges): void { this.#edit(bytes => setVsdAction(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteAction(name: string): void { this.#edit(bytes => deleteVsdAction(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
  /** Fields in `effectiveText`, which holds U+FFFC in place of each. */
- get hyperlinks(): readonly VsdHyperlinkRow[] { this.#since(11); const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { this.#since(6); const {sheets,sheet}=this.#source(); return readVsdHyperlinks(sheet, sheets); }
  /** Change a hyperlink, or add one when the shape has none with this name. */
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.#pageId, this.id, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.#pageId, this.id, name), 'invalid-row-value'); }
@@ -251,7 +251,7 @@ export class VsdPage {
  /** Change a comment. Its date becomes the current one unless `date` is given. */
  setComment(index: number, changes: VsdCommentChanges): void { this.#edit(bytes => editVsdComment(bytes, this.id, index, changes), 'invalid-comment'); }
  deleteComment(index: number): void { this.#edit(bytes => deleteVsdComment(bytes, this.id, index), 'invalid-comment'); }
- get hyperlinks(): readonly VsdHyperlinkRow[] { requireVersion(this.#formats(), 11); const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
+ get hyperlinks(): readonly VsdHyperlinkRow[] { requireVersion(this.#formats(), 6); const sheets=this.#sheets(); return readVsdHyperlinks(sheets.get(0), sheets); }
  setHyperlink(name: string, changes: VsdHyperlinkChanges): void { this.#edit(bytes => setVsdHyperlink(bytes, this.id, 0, name, changes), 'invalid-row-value'); }
  deleteHyperlink(name: string): void { this.#edit(bytes => deleteVsdHyperlink(bytes, this.id, 0, name), 'invalid-row-value'); }
  /** Draw a frame around shapes of the page, behind the others, as their container. */

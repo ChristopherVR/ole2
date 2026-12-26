@@ -323,3 +323,39 @@ export function readVsd5Strings(data: Uint8Array): { uses: number; text: Uint8Ar
 		};
 	});
 }
+
+/** Length of a window from version 6 on, without the path of a stencil. */
+export const VSD_WINDOW_LENGTH = 227;
+const OLD_WINDOW = 122;
+const PAGE_WINDOW = 0x15;
+/** Parts of a window that only moved: from, to and length. */
+const WINDOW_PARTS: readonly (readonly [from: number, to: number, length: number])[] = [
+	[0, 0, 4],
+	// The page, position and size, and how it is docked.
+	[4, 6, 2],
+	[8, 14, 10],
+	[18, 24, 2],
+	[20, 28, 2],
+	// Zoom, the centre of the view, rulers, grid and what shapes snap to.
+	[22, 30, 24],
+	[46, 54, 30],
+	[76, 86, 2],
+	[102, 203, 2],
+	[110, 213, 1],
+];
+
+/** A window with the layout of version 6; the path of a stencil follows in both. */
+export function widenVsd5Window(data: Uint8Array): Uint8Array {
+	if (data.length < OLD_WINDOW) throw new VsdError('record-bounds');
+	const result = new Uint8Array(VSD_WINDOW_LENGTH + data.length - OLD_WINDOW);
+	for (const [from, to, length] of WINDOW_PARTS) result.set(data.subarray(from, from + length), to);
+	// The number of a window that is not there.
+	if (data[18] === 0xff && data[19] === 0xff) result.fill(0xff, 24, 28);
+	if (data[2] === PAGE_WINDOW) {
+		// Settings that are new since, as a new window has them.
+		result[90] = 0x22;
+		result.set([0xff, 0x3f, 1], 175);
+	}
+	result.set(data.subarray(OLD_WINDOW), VSD_WINDOW_LENGTH);
+	return result;
+}

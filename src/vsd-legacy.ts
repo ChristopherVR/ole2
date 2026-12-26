@@ -10,7 +10,7 @@ import { decodeCodePageText } from './ole-property-codec.js';
 import { readVsdRecordCells, vsdCellLayout } from './vsd-cells.js';
 import { growVsdRecord } from './vsd-legacy-records.js';
 import { widenVsdFormula } from './vsd-legacy-formula.js';
-import { readVsd5Strings, widenVsd5Names, widenVsd5Record } from './vsd-legacy-v5.js';
+import { readVsd5Strings, VSD_WINDOW_LENGTH, widenVsd5Names, widenVsd5Record, widenVsd5Window } from './vsd-legacy-v5.js';
 import { VSD_CHUNK_HEADER, vsdTrailerLength } from './vsd-chunks.js';
 import { decodeVsdBlock } from './vsd-compression.js';
 import { VSD_MAX_BYTES, VsdError } from './vsd-reader.js';
@@ -45,6 +45,14 @@ const NAMED_LISTS = new Map([
 const UNNAMED = 0x11;
 const MAX_NAMED_ROWS = 10_000;
 const FONT_BLOCK = 0xd7;
+const WINDOWS = 0x29;
+const WINDOW = 0x2a;
+const STENCIL_WINDOW = 0x1d;
+/** What add-ons are called for: a number, an event and an action, then two texts. */
+const EVENTS = 0x2e;
+const EVENT = 0x2f;
+const EVENT_HEAD = 8;
+const WINDOWS_HEAD = 20;
 /** Prompt and keywords of a master. */
 const MASTER_TEXTS = 0x0a;
 /** Text that a field shows. */
@@ -54,6 +62,8 @@ const PAGE = 0x15;
 const PAGE_SHEET = 0x46;
 const STYLE_SHEET = 0x4a;
 const TEXT = 0x0e;
+/** The texts Data1, Data2 and Data3 of a shape; two bytes stand in front of them. */
+const DATA_FIELDS = new Set([0x10, 0x11, 0x12]);
 const SHAPE_ID = 0x83;
 const CHARACTER = 0x94;
 const PARAGRAPH = 0x95;
@@ -293,6 +303,7 @@ class Converter {
 				return this.#store(type, STREAM_FORMAT | (format & 15), this.#chunks(records, type));
 			}
 			if (type === STRINGS && this.version === 5) return this.#strings5(bytes);
+			if (this.version === 5 && (type === WINDOWS || type === EVENTS)) return this.#parts5(type, bytes);
 			if (format >>> 4 === 5 || type === ROOT) return this.#table(type, format, bytes, depth);
 			return this.#store(type, format, this.#plain(type, bytes));
 		});
@@ -317,6 +328,7 @@ class Converter {
 				return [{ type: kind, id: index, level: level + 1, marker: 0x50, list: 0, data: row, trailer: 0 }];
 			});
 		});
+		if (this.version === 5 && type === OBJECT) return [this.#object5(id, level, bytes, children.length), ...children];
 		if (this.version === 5 && !SHAPES.has(type) && type !== PAGE_SHEET) return [this.#list(type, id, level, children.filter((child) => child.level === level + 1)), ...children];
 		return [record, ...children];
 	}
@@ -342,6 +354,15 @@ class Converter {
 		return { head, pointers: Array.from({ length: count }, (_, i) => this.#pointer(bytes, start + i * 16)) };
 	}
 
+	/** Header of an embedded object: its size and the number of its pieces. */
+	#object5(id: number, level: number, bytes: Uint8Array, count: number): LegacyRecord {
+		const data = new Uint8Array(40);
+		const view = dataView(data);
+		[28, 0, dataView(bytes).getUint32(0, true), count].forEach((value, i) => view.setUint32(i * 4, value, true));
+		view.setUint32(28, count, true);
+		return { type: OBJECT, id, level, marker: LIST_MARKER, list: count, data, trailer: 12 };
+	}
+
 	/** Version 5 keeps all texts in one block, where later versions have a table of blocks. */
 	#strings5(bytes: Uint8Array): Uint8Array {
 		const pointers = readVsd5Strings(bytes).map(({ uses, text }) => {
@@ -361,7 +382,35 @@ class Converter {
 		return this.#store(STRINGS, 0x50, table);
 	}
 
+	/** Windows or events, which version 5 keeps in one block with a directory of them. */
+	#parts5(type: number, bytes: Uint8Array): Uint8Array {
+		const start = type === WINDOWS ? WINDOWS_HEAD : 4;
+		// Without a directory there is nothing in it.
+		const parts = bytes.length < start + 8 ? [] : this.#unpack(bytes, 0);
+		const kind = type === WINDOWS ? WINDOW : EVENT;
+		if (parts.some((part) => part.type !== kind)) throw new VsdError('list-bounds');
+		const pointers = parts.map(({ data }) => this.#store(kind, STRING_FORMAT, this.#plain(kind, type === WINDOWS ? widenVsd5Window(data) : data)));
+		const head = new Uint8Array(40);
+		const view = dataView(head);
+		// The size of the program's window comes first.
+		view.setUint32(0, 32, true);
+		if (type === WINDOWS && bytes.length >= 4) head.set(bytes.subarray(0, 4), 8);
+		view.setUint32(28, parts.length, true);
+		view.setUint32(32, parts.length, true);
+		const order = new Uint8Array(new Uint32Array(parts.map((_, i) => i)).buffer);
+		return this.#store(type, 0x50, concat([head, ...pointers, order]));
+	}
+
 	#plain(type: number, bytes: Uint8Array): Uint8Array {
+		if (type === EVENT && bytes.length >= EVENT_HEAD) {
+			const name = beforeZero(bytes.subarray(EVENT_HEAD));
+			const rest = beforeZero(bytes.subarray(EVENT_HEAD + name.length + 1));
+			return concat([bytes.subarray(0, EVENT_HEAD), ...[name, rest].flatMap((text) => [utf16(this.#decode(text, this.#codePage)), new Uint8Array(2)])]);
+		}
+		if (type === WINDOW && bytes.length >= VSD_WINDOW_LENGTH && bytes[2] === STENCIL_WINDOW) {
+			const path = utf16(this.#decode(beforeZero(bytes.subarray(VSD_WINDOW_LENGTH)), this.#codePage));
+			return concat([bytes.subarray(0, VSD_WINDOW_LENGTH), path, new Uint8Array(2)]);
+		}
 		if (type === STRING && this.version === 6) {
 			return concat([
 				bytes.subarray(0, 4),
@@ -731,6 +780,8 @@ class Converter {
 		const { type, data } = record;
 		if (type === SHOWN_TEXT) {
 			record.data = concat([utf16(this.#decode(beforeZero(data), this.#codePage)), new Uint8Array(2)]);
+		} else if (DATA_FIELDS.has(type) && data.length >= 2) {
+			record.data = concat([new Uint8Array(2), utf16(this.#decode(beforeZero(data.subarray(2)), this.#codePage)), new Uint8Array(2)]);
 		} else if (type === PAGE && data.length - record.trailer === 80) {
 			const head = new Uint8Array(96);
 			head.set(data.subarray(0, 80));

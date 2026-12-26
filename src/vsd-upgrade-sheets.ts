@@ -10,10 +10,10 @@ import { dataView, readVsdChunks, type VsdChunk } from './vsd-chunks.js';
 import { encodeVsdNameEntries, readVsdNameEntries } from './vsd-edit.js';
 import { readVsdFormula } from './vsd-formula.js';
 import { NO_ROW } from './vsd-legacy.js';
-import { vsdImageRecord, vsdPictureFormat } from './vsd-pictures.js';
 import { VsdError } from './vsd-reader.js';
 import { f64, joinBytes, u32, vsdCellBlock, vsdChunk, vsdFormula, vsdFormulaCode as code, vsdList } from './vsd-records.js';
 import { newVsdRecord } from './vsd-shape-edit.js';
+import { isVsdForeign, upgradeVsdPicture, vsdObjectPieces, VSD_OBJECT_HEAD } from './vsd-upgrade-foreign.js';
 
 const NONE = 0xffffffff;
 const PAGE = 0x15;
@@ -28,7 +28,11 @@ const FOREIGN = 0x4e;
 const NAMES = 0xc9;
 const TEXT = 0x0e;
 const PICTURE = 0x0c;
-const OBJECT = 0x1f;
+/** An embedded object and its pieces. */
+const OBJECT = 0x0d;
+const OBJECT_PIECE = 0x1f;
+/** Texts of a shape that programs keep, and which Visio calls Data1 to Data3. */
+const DATA_FIELDS = new Set([0x10, 0x11, 0x12]);
 const UNIQUE_ID = 0x42;
 const BOUNDS = 0x28;
 const DATA_LIST = 0x2c;
@@ -40,6 +44,12 @@ const CHILDREN = 0x65;
 const CHILD = 0x83;
 const IMAGE = 0x98;
 const TRANSFORM = 0x9b;
+/** Print setup of a page, which older versions keep once for the drawing. */
+const PRINT = 0xc8;
+const POINTS = 0x71;
+const NAMED_POINTS = 0x72;
+const POINT_SECTION = 7;
+const LINKS_LIST = 0x73;
 const CHARACTER = 0x94;
 const PARAGRAPH = 0x95;
 const FIELD = 0xa1;
@@ -65,13 +75,15 @@ const ROWS: ReadonlyMap<number, readonly number[]> = new Map([
 	[0x6d, [0xb6]],
 	[0x6e, [0xa9]],
 	[0x6f, [0xa8]],
-	[0x70, [0xaa]],
-	[0x71, [CONNECTION]],
+	[0x70, [0xaa, 0xa2]],
+	[POINTS, [CONNECTION]],
+	[NAMED_POINTS, [0xb9]],
+	[LINKS_LIST, [0xc4]],
 ]);
 /** Lists whose rows have names. */
-const NAMED = new Set([0x67, 0x6d, 0x6e, 0x70]);
-/** Sections whose rows are addressed by the string that names them. Connection points have no
- * names in these versions. */
+const NAMED = new Set([0x67, 0x6d, 0x6e, 0x70, NAMED_POINTS, LINKS_LIST]);
+/** Sections whose rows are addressed by the string that names them. Most connection points have no
+ * names in these versions; those of a list of their own do. */
 const NAMED_SECTIONS = new Set([9, 0xf0, 0xf2, 0xf3, 0xf4]);
 /** Place of a guide, as version 5 has it. It is empty since then. */
 const GUIDE_BOX = 0x82;
@@ -97,8 +109,24 @@ export interface VsdUpgradeMaps {
 	readonly lost: Set<string>;
 	/** Version 5 does not say which names Visio made up. */
 	readonly plainNames: boolean;
+	readonly pointNames: VsdPointNames;
 	/** Whether a string is a name that the reader gave to a row. */
 	rowName(index: number): boolean;
+}
+
+/** Page or master that holds a stream, by the kind and index of its block. */
+export type VsdSheetOwner = `page ${number}` | `master ${number}`;
+
+/** Whether the connection points of each shape have names; shapes without points are left out. */
+export type VsdPointNames = ReadonlyMap<string, boolean>;
+
+/** Add the shapes of a stream to `names`. */
+export function noteVsdPointNames(bytes: Uint8Array, owner: VsdSheetOwner, names: Map<string, boolean>): void {
+	let shape: number | undefined;
+	for (const { type, id } of readVsdChunks(bytes)) {
+		if (SHAPES.has(type) || type === PAGE_SHEET) shape = type === PAGE_SHEET ? 0 : id;
+		else if (shape !== undefined && (type === POINTS || type === NAMED_POINTS)) names.set(`${owner} ${shape}`, type === NAMED_POINTS);
+	}
 }
 
 export interface VsdUpgradedStream {
@@ -118,6 +146,12 @@ interface Item {
 interface Size {
 	readonly width: number;
 	readonly height: number;
+}
+
+/** What version 11 can hold of a picture or an embedded object. */
+interface Foreign {
+	readonly image: Uint8Array;
+	readonly object?: { readonly size: number; readonly pieces: readonly Uint8Array[] };
 }
 
 function tree(bytes: Uint8Array): Item[] {
@@ -151,8 +185,10 @@ export class VsdSheetUpgrade {
 	readonly #output: Uint8Array[] = [];
 	/** Shapes of the stream. */
 	#shapes = new Map<number, Item>();
+	/** Id of the sheet whose records are written. */
+	#current = 0;
 
-	constructor(readonly maps: VsdUpgradeMaps) {}
+	constructor(readonly maps: VsdUpgradeMaps, readonly owner?: VsdSheetOwner, /** Print setup of the pages. */ readonly print?: Uint8Array) {}
 
 	/** The chunks of a page behind the first one, or those of a shape or sheet of a master. */
 	sheets(bytes: Uint8Array): VsdUpgradedStream {
@@ -202,7 +238,7 @@ export class VsdSheetUpgrade {
 	}
 
 	#unknown({ chunk: { type } }: Item): void {
-		this.maps.lost.add(type === OBJECT ? 'embedded objects' : 'shape content of an unknown kind');
+		this.maps.lost.add(type === OBJECT || type === OBJECT_PIECE ? 'embedded objects' : 'shape content of an unknown kind');
 	}
 
 	#next({ chunk }: Item, children: readonly Item[]): number {
@@ -218,10 +254,11 @@ export class VsdSheetUpgrade {
 	#sheet(item: Item, marker?: number): void {
 		const { chunk, children } = item;
 		const { id, level } = chunk;
-		const picture = chunk.type === FOREIGN ? this.#picture(item) : undefined;
-		if (chunk.type === FOREIGN && !picture) this.maps.lost.add('pictures that are metafiles or objects, now frames');
+		this.#current = chunk.type === PAGE_SHEET ? 0 : id;
+		const foreign = chunk.type === FOREIGN ? this.#foreign(item) : undefined;
+		if (chunk.type === FOREIGN && !foreign) this.maps.lost.add('pictures and objects that cannot be read, now frames');
 		// A picture that is not taken over leaves its frame as a shape.
-		const type = chunk.type === FOREIGN && !picture ? SHAPE : chunk.type;
+		const type = chunk.type === FOREIGN && !foreign ? SHAPE : chunk.type;
 		const geometry = orderedIds(item, children.filter((child) => child.chunk.type === GEOMETRY));
 		const guide = type === GUIDE && !geometry.length && this.maps.plainNames;
 		const first = this.#next(item, children);
@@ -231,7 +268,7 @@ export class VsdSheetUpgrade {
 		const at = level + 1;
 		for (const child of children) {
 			const { type: kind, id: own } = child.chunk;
-			if (kind === PROPERTIES) this.#properties(child, item, at, picture);
+			if (kind === PROPERTIES) this.#properties(child, at, foreign, type === PAGE_SHEET ? this.print : undefined);
 			else if (ROWS.has(kind)) this.#rows(child, at);
 			else if (kind === DATA_LIST) this.#data(child, at);
 			else if (kind === NAMES) this.#names(child, 0x50, UNNAMED);
@@ -239,8 +276,11 @@ export class VsdSheetUpgrade {
 			else if (kind === UNIQUE_ID && child.data.length === 16) this.#output.push(vsdChunk(kind, own, at, child.data));
 			else if (kind === BOUNDS) this.#bounds(item, child, at);
 			else if (kind === PICTURE) {
-				if (picture) this.#output.push(vsdChunk(PICTURE, own, at, child.data, 0x54));
-			} else this.#unknown(child);
+				if (foreign && !foreign.object) this.#output.push(vsdChunk(PICTURE, own, at, child.data, 0x54));
+			} else if (kind === OBJECT && foreign) {
+				if (foreign.object) this.#object(own, at, foreign.object);
+			} else if (DATA_FIELDS.has(kind)) this.#output.push(vsdChunk(kind, own, at, child.data));
+			else this.#unknown(child);
 		}
 		if (guide) this.#guideLine(item, first, at);
 	}
@@ -302,24 +342,20 @@ export class VsdSheetUpgrade {
 	}
 
 	/** Records of a sheet that hold its cells. */
-	#properties(list: Item, sheet: Item, level: number, picture: Uint8Array | undefined): void {
+	#properties(list: Item, level: number, foreign: Foreign | undefined, print?: Uint8Array): void {
 		const kept = list.children.filter(({ chunk: { type } }) => {
-			if (type === IMAGE) return !!picture;
+			if (type === IMAGE) return !!foreign;
 			if (vsdCellLayout(type) || type === GUIDE_BOX) return true;
 			this.maps.lost.add('shape settings of an unknown kind');
 			return false;
 		});
-		this.#list(list, kept, level);
+		const added = print && !kept.some(({ chunk }) => chunk.type === PRINT) ? this.#next(list, list.children) : undefined;
+		this.#list(list, kept, level, added);
 		for (const { chunk, data } of kept) {
-			if (chunk.type === IMAGE) {
-				const { width, height } = this.#size(sheet);
-				const { data: image } = sheet.children.find((child) => child.chunk.type === PICTURE)!;
-				const record = vsdImageRecord(sheet.chunk.id, chunk.id, width, height, vsdPictureFormat(image));
-				dataView(record).setUint16(16, level + 1, true);
-				this.#output.push(record);
-				this.maps.lost.add('cropping and adjustments of pictures');
-			} else this.#output.push(newVsdRecord(chunk.type, chunk.id, this.#record(chunk.type, data), level + 1));
+			const source = chunk.type === IMAGE ? foreign!.image : data;
+			this.#output.push(newVsdRecord(chunk.type, chunk.id, this.#record(chunk.type, source), level + 1));
 		}
+		if (print && added !== undefined) this.#output.push(newVsdRecord(PRINT, added, print, level + 1));
 	}
 
 	#rows(list: Item, level: number): void {
@@ -347,11 +383,13 @@ export class VsdSheetUpgrade {
 		}
 	}
 
-	#list(list: Item, kept: readonly Item[], level: number): void {
+	#list(list: Item, kept: readonly Item[], level: number, added?: number): void {
 		const { type, id } = list.chunk;
-		const next = this.#next(list, list.children);
+		const next = added === undefined ? this.#next(list, list.children) : added + 1;
 		// Lists of named rows stopped to repeat the ids of their rows.
-		const ids = NAMED.has(type) ? [] : orderedIds(list, kept);
+		const names = type === LINKS_LIST ? list.children.filter(({ chunk }) => chunk.type === NAMES) : [];
+		const ids = NAMED.has(type) && !names.length ? [] : orderedIds(list, [...names, ...kept]);
+		if (added !== undefined) ids.push(added);
 		this.#output.push(vsdList(type, id, level, ids, next, type === GEOMETRY ? 0x51 : 0x50));
 	}
 
@@ -401,20 +439,34 @@ export class VsdSheetUpgrade {
 		this.#output.push(vsdChunk(BOUNDS, chunk.id, level, bytes));
 	}
 
-	/** The data of a picture that version 11 stores as it is. */
-	#picture({ children }: Item): Uint8Array | undefined {
-		const data = children.find(({ chunk }) => chunk.type === PICTURE)?.data;
+	/** The image record of a picture or an object, and the pieces of the object. */
+	#foreign({ data: head, children }: Item): Foreign | undefined {
 		const image = children
 			.find(({ chunk }) => chunk.type === PROPERTIES)
-			?.children.some(({ chunk }) => chunk.type === IMAGE);
-		if (!data || !image) return undefined;
-		try {
-			vsdPictureFormat(data);
-			return data;
-		} catch (error) {
-			if (error instanceof VsdError) return undefined;
-			throw error;
+			?.children.find(({ chunk }) => chunk.type === IMAGE)?.data;
+		if (!image) return undefined;
+		const picture = children.find(({ chunk }) => chunk.type === PICTURE)?.data;
+		const object = children.find(({ chunk }) => chunk.type === OBJECT);
+		if (picture) {
+			const upgraded = upgradeVsdPicture(image, picture);
+			return upgraded && { image: upgraded };
 		}
+		if (object) {
+			const pieces = vsdObjectPieces(image, object.data, object.children.filter(({ chunk }) => chunk.type === OBJECT_PIECE).map(({ data }) => data));
+			return pieces && { image, object: pieces };
+		}
+		const master = head.length >= LINKS.master + 4 ? dataView(head).getUint32(LINKS.master, true) : NONE;
+		return this.maps.masters.has(master) && isVsdForeign(image) ? { image } : undefined;
+	}
+
+	#object(id: number, level: number, { size, pieces }: NonNullable<Foreign['object']>): void {
+		const head = new Uint8Array(VSD_OBJECT_HEAD.length);
+		const view = dataView(head);
+		// These offsets count the two words in front of the header too.
+		view.setUint32(VSD_OBJECT_HEAD.size - 8, size, true);
+		view.setUint32(VSD_OBJECT_HEAD.count - 8, pieces.length, true);
+		this.#output.push(vsdList(OBJECT, id, level, [], pieces.length, 0x50, head));
+		pieces.forEach((piece, i) => this.#output.push(vsdChunk(OBJECT_PIECE, i, level + 1, piece)));
 	}
 
 	#font(id: number): number {
@@ -473,7 +525,9 @@ export class VsdSheetUpgrade {
 				continue;
 			}
 			formulas.add(cell);
-			for (const { rowAt } of tokens) if (rowAt !== undefined) this.#row(formula, rowAt);
+			for (const { rowAt, sheetAt } of tokens) {
+				if (rowAt !== undefined) this.#row(formula, rowAt, sheetAt === undefined ? this.#current : dataView(formula).getUint32(sheetAt, true));
+			}
 			// A font that a formula names by its number has another number now.
 			const font = tokens.length === 1 && tokens[0]!.kind === 'number' ? fonts.get(cell) : undefined;
 			kept.push(vsdCellBlock(2, cell, font === undefined ? formula : joinBytes([code.whole(font), code.end])));
@@ -485,7 +539,7 @@ export class VsdSheetUpgrade {
 			} else if (kind === 3 || kind === 5) {
 				const size = kind === 3 ? 10 : 16;
 				if ((length - 6) % size) continue;
-				for (let at = 6; at < length; at += size) this.#row(block, at + 4);
+				for (let at = 6; at < length; at += size) this.#row(block, at + 4, dataView(block).getUint32(at, true));
 				kept.push(block);
 			}
 		}
@@ -494,11 +548,22 @@ export class VsdSheetUpgrade {
 		return joinBytes([head, ...kept]);
 	}
 
+	/** Whether the connection points of a shape, or those of its master, have names. */
+	#hasNamedPoints(sheet: number): boolean {
+		const own = this.maps.pointNames.get(`${this.owner} ${sheet}`);
+		const head = this.#shapes.get(sheet)?.data;
+		if (own !== undefined || !head || head.length < LINKS.masterShape + 4) return own ?? false;
+		const view = dataView(head);
+		return this.maps.pointNames.get(`master ${view.getUint32(LINKS.master, true)} ${view.getUint32(LINKS.masterShape, true)}`) ?? false;
+	}
+
 	/** Give a reference the new number of the string that names its row. */
-	#row(data: Uint8Array, at: number): void {
+	#row(data: Uint8Array, at: number, sheet: number): void {
 		const view = dataView(data);
 		const row = view.getUint32(at, true);
-		if (!NAMED_SECTIONS.has(data[at + 4]!) || !this.maps.named.has(row)) return;
+		const section = data[at + 4]!;
+		if (section === POINT_SECTION ? !this.#hasNamedPoints(sheet) : !NAMED_SECTIONS.has(section)) return;
+		if (!this.maps.named.has(row)) return;
 		const next = this.maps.string(row);
 		if (next !== undefined) view.setUint32(at, next, true);
 	}
