@@ -195,8 +195,9 @@ export function newShapeNode(spid: number, type: number, edits: ArtEdits, place:
 }
 
 /** The anchor of the shape is entry `index` of its table; entries after it move by `by`. */
-export function shiftAnchors(drawing: DrawingEditor, host: Host, index: number, by: number): void {
+export function shiftAnchors(drawing: DrawingEditor, host: Host, index: number, by: number, moves: (shape: ArtNode) => boolean = () => true): void {
 	for (const shape of drawing.shapes(host.label)) {
+		if (!moves(shape)) continue;
 		const anchor = childOf(shape, ART.clientAnchor);
 		if (!anchor || anchor.data.length !== 4) continue;
 		const at = view(anchor.data).getInt32(0, true);

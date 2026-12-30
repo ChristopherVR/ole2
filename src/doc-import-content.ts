@@ -1,6 +1,6 @@
 /**
  * Text of another document as a field result: paragraphs, tables, pictures,
- * lists, fields, notes and comments, with the
+ * lists, fields, notes, comments and drawings, with the
  * formatting they had. INCLUDETEXT uses it for a document that the caller supplies.
  *
  * @module doc-import-content
@@ -16,6 +16,7 @@ import type { EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 import { skip } from './doc-field-format.js';
 import type { FormatImport } from './doc-import-formats.js';
+import { importDrawings } from './doc-import-drawings.js';
 import { commentsIn, importComments, importNotes } from './doc-import-notes.js';
 import type { Companion } from './doc-import-notes.js';
 import { TextImport } from './doc-import-text.js';
@@ -35,7 +36,7 @@ interface Imported {
 	readonly data: Uint8Array | undefined;
 	/** Bookmarks inside, from the beginning of the content. */
 	readonly bookmarks: readonly { readonly name: string; readonly start: number; readonly end: number }[];
-	/** Notes and comments. */
+	/** Notes, comments, drawings and the like. */
 	readonly companions: readonly Companion[];
 }
 
@@ -54,7 +55,7 @@ export function rangeOf({ other, item }: ImportRequest): { start: number; end: n
 /** Content of the other document in the terms of this one, for a field in the paragraph `at`. */
 function convert(src: EditSource, request: ImportRequest, at: EditSource['paragraphs'][number]): Imported {
 	const { other } = request, { start, end } = rangeOf(request);
-	const from = new TextImport(src, other), main = src.ctx.storyOf(at.cpStart) === 'main';
+	const from = new TextImport(src, other), story = src.ctx.storyOf(at.cpStart), main = story === 'main';
 	const outer = outerDepth(other, start, end);
 	if (other.structure.sections.slice(0, -1).some((s) => s.end > start && s.end <= end)) return skip('section-break');
 	const inside = (x: { readonly refCp: number }) => x.refCp >= start && x.refCp < end;
@@ -64,9 +65,12 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	const found = commentsIn(other, start, end), comments = main ? found.comments : [];
 	const dropped = main ? found.dropped : new Set(other.structure.comments.filter(inside).map((c) => c.refCp));
 	const gone = [...dropped].sort((a, b) => a - b), place = (cp: number) => cp - start - gone.filter((x) => x < cp).length;
-	const { paragraphs, tail, pictures } = from.read(start, end, { known: new Set([...notes, ...comments].map((x) => x.refCp)), dropped }, outer, depth(at));
+	const shapes = other.objects.floatingShapes.filter((x) => x.cp >= start && x.cp < end).map((x) => x.cp);
+	if (shapes.length && story !== 'main' && story !== 'headers') return skip('drawing-outside-main-text');
+	const { paragraphs, tail, pictures } = from.read(start, end, { known: new Set([...[...notes, ...comments].map((x) => x.refCp), ...shapes]), dropped }, outer, depth(at));
 	const companions = [
 		importNotes(from, 'footnotes', start, end, place), importNotes(from, 'endnotes', start, end, place), importComments(from, comments, end, place),
+		shapes.length ? importDrawings(from, 'main', start, end, place, story as 'main' | 'headers') : undefined,
 	].filter((x) => x !== undefined);
 	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: place(b.cpStart), end: place(b.cpEnd) }));
 	const { formats } = from;

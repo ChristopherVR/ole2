@@ -65,6 +65,12 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 		expect(replaced('comments').comments).toEqual([]);
 	});
 
+	it('floating pictures, shapes, groups and linked text boxes', () => {
+		const { parts } = compare('drawings');
+		expect(parts.shapes).toHaveLength(8);
+		expect(replaced('drawings')).toMatchObject({ shapes: [], texts: [] });
+	});
+
 	it('leaves the field alone where Word gives an error or breaks the document', () => {
 		const reason = (kind: string, change: (d: DocDocument) => number, code = '') => {
 			const d = createDoc();
@@ -77,6 +83,7 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 			return openEditSource(d.getBytes()).structure.footnotes[0]!.range.cpStart + 4;
 		};
 		expect(reason('notes', note)).toMatchObject({ status: 'skipped', reason: 'note-outside-main-text', result: 'old' });
+		expect(reason('drawings', note)).toMatchObject({ reason: 'drawing-outside-main-text' });
 		// Comments stay behind there.
 		expect(reason('comments', note)).toMatchObject({ status: 'updated' });
 		expect(reason('notes', () => 7, ' \\* MERGEFORMAT')).toMatchObject({ reason: 'unsupported-format' });
