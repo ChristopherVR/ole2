@@ -201,7 +201,7 @@ export interface EarlierNames {
 }
 const LEAN = Math.SQRT1_2;
 /** Labels of a horizontal category axis: level if they fit, turned by 45 degrees if that leaves enough of the plot area, or upright.  */
-export function levelNames(texts: readonly string[], look: TextLook, slot: number, between: boolean, box: Pick<Box, 'w' | 'h'>, interval: number | undefined, bare: boolean, leaves?: (names: { room: number; left: number }) => boolean): EarlierNames {
+export function levelNames(texts: readonly string[], look: TextLook, slot: number, between: boolean, box: Pick<Box, 'w' | 'h'>, interval: number | undefined, hanging: boolean, turn: boolean | ((left: number) => boolean) = true, scene = false): EarlierNames {
 	const height = heightOf(look);
 	const every = interval ?? 1;
 	const own = slot * every;
@@ -217,26 +217,25 @@ export function levelNames(texts: readonly string[], look: TextLook, slot: numbe
 	const single = fit(own - 2.5);
 	const level = single.every((lines) => lines?.length === 1) ? single : fit(own - 3.4);
 	const most = Math.max(1, ...level.map((lines) => lines?.length ?? 1));
-	if (level.every((lines) => lines !== undefined) && (most <= 1 || most * height <= box.h * (most > 3 ? 0.31 : 0.27))) return { angle: 0, every, lines: level as string[][], room: levelRoom(look, most), left: 0 };
-	const long = Math.max(0, ...shown.map((text) => widthOf(text, look)));
+	if (level.every((lines) => lines !== undefined) && (most <= 1 || most * height <= (scene ? box.h * (most > 3 ? 0.31 : 0.27) : box.h * 0.5 - 3))) return { angle: 0, every, lines: level as string[][], room: levelRoom(look, most), left: 0 };
+	const apart = (size: number): number => interval ?? Math.max(1, Math.ceil(size / slot - 0.02));
+	const leaning = apart(height * Math.SQRT2);
+	// Labels that are left out do not count.
+	const drawn = shown.map((text, i) => (i % leaning ? '' : text));
+	const long = Math.max(0, ...drawn.map((text) => widthOf(text, look)));
 	const room = MARGIN - 0.5 + height * 1.65 + long * LEAN;
 	// No turned label may start outside the chart; an axis that starts with a point is moved by the longest one.
-	const left = 21.7 + (between ? Math.max(...shown.slice(0, 60).map((text, i) => widthOf(text, look) * LEAN - slot * (i + 0.5))) : long * LEAN);
-	const need = height * Math.SQRT2;
-	const apart = (size: number): number => interval ?? Math.max(1, Math.ceil(size / slot - 0.02));
-	if (leaves?.({ room, left })) return { angle: 45, every: apart(need), lines: shown.map((text) => [text]), room, left };
-	const fits = Math.max(1, Math.min(3, Math.floor((own - 2.5) / height)));
+	const left = 21.7 + (between ? Math.max(...drawn.slice(0, 60).map((text, i) => widthOf(text, look) * LEAN - slot * (i + 0.5))) : long * LEAN);
+	if (room <= box.h * 0.535 && left <= box.w * 0.453 && (typeof turn === 'function' ? turn(left) : turn)) return { angle: 45, every: leaning, lines: shown.map((text) => [text]), room, left };
+	const fits = Math.max(1, Math.floor((own - 2.5) / height));
 	const each = apart(height + 5);
-	const limit = Math.max(10, (box.h - 19) * 0.45);
-	const upright = (most: number): string[][] => shown.map((text, i) => (i % each ? [''] : fitLines(text, most, look, fits)));
-	const tall = (lines: readonly (readonly string[])[]): number => Math.max(...lines.flat().map((text) => widthOf(text, look)));
-	const isCut = (lines: readonly (readonly string[])[]): boolean => lines.some((item) => item.some((line) => line.endsWith('…')));
-	const lines = upright(limit);
-	// Below a title or beside a legend, labels that have to be cut get no more than this, or their longest word.
-	const word = Math.max(...shown.flatMap((text, i) => (i % each ? [] : text.split(/\s+/).map((part) => widthOf(part, look)))));
-	const low = Math.min(limit, Math.max(height * (fits > 1 ? 3.05 : 2.65), word));
-	if (bare || !isCut(lines)) return { angle: 90, every: each, lines, room: 19 + Math.min(limit, tall(lines)), left: 0 };
-	return { angle: 90, every: each, lines: upright(Math.max(low, Math.min(limit, height * 4.8))), room: 19 + low, left: 0 };
+	const upright = shown.map((text, i) => (i % each ? '' : text));
+	// Labels of up to two fifths of the chart keep their length, and longer ones are broken at the length of their longest word.
+	// Those that hang into the plot area may take half of the chart.
+	const half = Math.max(10, box.h * 0.5 - 11);
+	const parts = upright.flatMap((text) => (hanging ? fold(text, half, look) : long <= box.h * (scene ? 0.45 : 0.39) ? [text] : text.split(/\s+/)));
+	const length = Math.min(half, Math.max(0, ...parts.map((part) => widthOf(part, look))));
+	return { angle: 90, every: each, lines: upright.map((text) => (text ? fitLines(text, length, look, fits) : [''])), room: 15.5 + length, left: 0 };
 }
 /** At most `most` lines of a text; what does not fit is left out with "...". */
 export function fitLines(text: string, room: number, look: TextLook, most: number): string[] {
@@ -253,6 +252,8 @@ export interface SideNames {
 	/** Width of the widest line, or of all labels when they are turned by 45 degrees. */
 	width: number;
 	turned?: boolean;
+	/** The labels stand upright, `lines` beside each other. */
+	upright?: boolean;
 }
 /** Labels of a vertical category axis: narrow if the bars leave room for several lines, and wider if not. */
 export function sideNames(texts: readonly string[], look: TextLook, slot: number, box: Pick<Box, 'w'>, interval: number | undefined): SideNames {
@@ -266,13 +267,22 @@ export function sideNames(texts: readonly string[], look: TextLook, slot: number
 		return { every, lines, width: Math.max(0, ...lines.flat().map((text) => widthOf(text, look))) };
 	}
 	const widest = (lines: readonly (readonly string[])[]): number => Math.max(0, ...lines.flat().map((text) => widthOf(text, look)));
-	const [narrow, wide] = [box.w * 0.25 - 5.2, box.w * 0.46];
+	const [narrow, wide] = [box.w * 0.25 - 5.2, box.w * 0.5];
 	const least = (lines: readonly (readonly string[])[]): number => Math.max(1, ...lines.map((item) => item.length)) * height + 5;
 	const tight = texts.map((text) => wrap(text, narrow, look));
 	if (tight.every((lines) => lines !== undefined) && least(tight as string[][]) <= own) return { every: interval ?? 1, lines: tight as string[][], width: widest(tight as string[][]) };
-	// A word that is too long for that is turned, together with all other labels.
-	const [longest, words] = [widest(texts.map((text) => [text])), texts.flatMap((text) => text.split(/\s+/))];
-	if (words.some((word) => widthOf(word, look) > narrow) && slot > height * 2.8 && longest * LEAN < box.w * 0.4) return { every: 1, lines: texts.map((text) => [text]), width: longest * LEAN + 9, turned: true };
+	// A word that is too long for that is turned, together with all other labels. Labels without room for one line do not count.
+	const single = interval ?? Math.max(1, Math.ceil((height + 5) / slot - 0.02));
+	const [longest, words] = [widest(texts.map((text) => [text])), texts.flatMap((text, i) => (i % single ? [] : text.split(/\s+/)))];
+	const word = Math.max(0, ...words.map((part) => widthOf(part, look)));
+	if (word > narrow + 2 && longest * LEAN < box.w * 0.4) return { every: 1, lines: texts.map((text) => [text]), width: longest * LEAN + 9, turned: true };
+	// Where that would take too much of the width they stand upright, broken into as many lines as the narrow room holds.
+	if (word > narrow + 2) {
+		const every = interval ?? Math.max(1, Math.ceil((word + 5) / slot - 0.02));
+		const most = Math.max(1, Math.floor(narrow / height));
+		const lines = texts.map((text) => fitLines(text, Math.max(word, slot * every - 5), look, most));
+		return { every, lines, width: Math.max(...lines.map((parts) => parts.length)) * height + 3, upright: true };
+	}
 	const lines = texts.map((text) => fitLines(text, wide, look, 2));
 	const every = interval ?? Math.max(1, Math.ceil(least(lines) / slot - 0.02));
 	return { every, lines, width: widest(lines.filter((_, i) => i % every === 0)) };
@@ -289,13 +299,13 @@ export const keyAt = (textAt: number, key: number, look: TextLook): number => Ma
 
 /** Diameter of a pie or doughnut. */
 export const pieSize = ({ w, h }: Pick<Box, 'w' | 'h'>, squash = 1): number => Math.min(w * 0.88 - 18.5, (h * 0.8667 - 15) / squash);
-/** Diameter of the web of a radar chart with labels around it. */
-export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels: readonly string[]): number {
-	const widest = Math.max(0, ...labels.map((text) => Math.max(...webLabel(text, w, look).map((line) => widthOf(line, look)))));
-	return Math.min(w * 0.94 - 45.5 - widest * 1.58, h * 0.9365 - 37.5 - heightOf(look) * 2);
+/** Diameter of the web of a radar chart with labels around it. Excel breaks them for a first web, and keeps the room they need then; `low` is how far too little height pushes the web down. */
+export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels: readonly string[]): { size: number; low: number } {
+	const broken = labels.map((text) => fold(text, w * 0.215, look));
+	const widest = Math.max(0, ...broken.flat().map((line) => widthOf(line, look)));
+	const most = Math.max(1, ...broken.map((lines) => lines.length));
+	const high = h * 0.9365 - 37.5 - heightOf(look) * (2 + (most - 1) * 2.2);
+	return { size: Math.max(10, Math.min(w - 44 - widest * 2, high)), low: Math.min(h * 0.3, Math.max(0, 10 - high) / 2) };
 }
-/** Lines of such a label: long ones are broken between their words. */
-export function webLabel(text: string, wide: number, look: TextLook): string[] {
-	const longest = Math.max(...text.split(/\s+/).map((word) => widthOf(word, look)));
-	return wrap(text, Math.max(longest, wide * 0.25), look) ?? [text];
-}
+/** Lines of such a label beside a web of a size: broken again for the room that is left. */
+export const webLabel = (text: string, wide: number, size: number, look: TextLook): string[] => fold(text, Math.max(look.size * 2, (wide - size) / 2 - 3), look);

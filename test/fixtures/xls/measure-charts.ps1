@@ -1,6 +1,6 @@
 # Prints where Excel puts the plot area of the first chart on every sheet, one JSON line per chart:
 # left, top, width and height without labels, in points from a corner 4 points inside the chart.
-# The values of workbook-chart-earlier.json come from workbooks that test/chart-earlier-layout.test.ts makes of its cases.
+# The values of workbook-chart-earlier.json and workbook-chart-earlier-long.json come from workbooks that test/chart-earlier-layout.test.ts makes of their cases.
 param([Parameter(Mandatory)][string]$Workbook)
 $ErrorActionPreference = 'Stop'
 $excel = New-Object -ComObject Excel.Application

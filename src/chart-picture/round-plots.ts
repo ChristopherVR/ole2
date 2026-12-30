@@ -336,8 +336,13 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	const count = Math.max(3, series.reduce((most, item) => Math.max(most, item.numbers.length), 0));
 	const named = groups.some((group) => (group.type === 'radar' || group.type === 'filledRadar') && group.categoryLabels !== false);
 	const names = named && series[0] ? Array.from({ length: Math.min(count, 360) }, (_, i) => p.category(series[0]!, i)) : [];
-	const radius = Math.max(5, p.chart.earlierLayout ? radarSize(box, look, names) / 2 : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
-	const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2];
+	const earlier = p.chart.earlierLayout ? radarSize(box, look, names) : undefined;
+	const radius = Math.max(5, earlier ? earlier.size / 2 : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
+	const middle = p.frame.x + p.frame.w / 2;
+	// Beside a legend on the left the earlier layout moves the web until its names would fit on the right in one line.
+	const beside = names.filter((_, i) => Math.sin((i / count) * TURN) > 0.2).map((text) => p.textWidth(text, look));
+	const pushed = p.chart.earlierLayout && box.x + box.w / 2 > middle + 1 ? Math.max(middle, p.frame.x + p.frame.w - Math.max(0, ...beside) - 7 - radius) : Infinity;
+	const [cx, cy] = [Math.min(box.x + box.w / 2, pushed), box.y + box.h / 2 + (earlier?.low ?? 0)];
 	p.plot = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
 	drawBack(p);
 	const axis = axes.value;
@@ -364,7 +369,7 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 			canvas.text(p.clip(p.category(series[0], i), box.w / 3, look), x, y + look.size * 0.35, { ...look, align });
 			continue;
 		}
-		const lines = webLabel(p.category(series[0], i), box.w, look);
+		const lines = webLabel(p.category(series[0], i), box.w, radius * 2, look);
 		const half = Math.max(...lines.map((line) => p.textWidth(line, look))) / 2;
 		const rise = (lines.length - 1) / 2;
 		lines.forEach((line, n) => canvas.text(line, x + (align === 'left' ? half : align === 'right' ? -half : 0), y + look.size * 0.35 + (n - rise - (align === 'center' ? Math.sign(Math.cos((i / count) * TURN)) * rise : 0)) * size, { ...look, align: 'center' }));

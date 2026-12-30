@@ -9,7 +9,7 @@ import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsChartAxis, XlsChartGroup, XlsChartView3d } from '../legacy-excel-chart-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Point, Stroke } from './emf-canvas.js';
-import { axisTitleRoom, lastRoom, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
+import { axisTitleRoom, lastRoom, fitLines, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
 import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
 import { bodyFill, drawBlock, drawFloorShadow, isWire, roundLight, type BlockFace, type Direction } from './bodies.js';
 import { darker, isStyled, plain, shaded } from './paint.js';
@@ -201,19 +201,29 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	// Which way the scene is turned: the axis along the front has its labels below, the other one at its side.
 	const angle = (view.rotation * Math.PI) / 180;
 	const [cos, sin] = [Math.cos(angle), Math.sin(angle)].map((value) => Math.round(value * 1e9)) as [number, number];
-	const front = flat || Math.abs(cos) >= Math.abs(sin);
+	const front = flat || (chart.earlierLayout ? Math.abs(cos) > Math.abs(sin) : Math.abs(cos) >= Math.abs(sin));
+	// Excel turns the axes of columns at every half quarter. The names stay below the scene until their side rises steeply.
+	const turned = !flat && !behind && chart.earlierLayout && (!front || cos < 0);
+	const eighth = ((view.rotation % 90) + 90) % 90 < 45;
+	const steepness = Math.abs(sin / (cos || 1)) * Math.sin(Math.abs(view.elevation * Math.PI) / 180);
+	const level45 = Math.abs(Math.atan2(Math.abs(sin), Math.abs(cos)) * 180) / Math.PI - 45;
+	const under = front || (chart.earlierLayout && !behind && steepness < 0.53 - level45 * 0.0056);
 	const [nearX, nearZ] = [sin < 0 ? 0 : 1, cos < 0 ? 1 : 0];
-	const sideAxis = front ? (behind ? axes.series : undefined) : axes.category;
+	const sideAxis = under ? (behind ? axes.series : undefined) : axes.category;
 	/** Direction of the side with those labels. */
-	const aside = (front ? (nearX ? cos : -cos) : nearZ ? sin : -sin) < 0 ? 'left' : 'right';
+	const aside = !under && turned ? (eighth ? 'right' : 'left') : (front ? (nearX ? cos : -cos) : nearZ ? sin : -sin) < 0 ? 'left' : 'right';
 	// The values stand at the edge of the scene, at the first category unless that is seen from the front.
-	const valueX = front && !nearZ && !flat ? 1 - nearX : 0;
-	const valueZ = front && !nearZ ? 0 : (cos < 0 ? sin > 0 : sin < 0) ? 1 : 0;
+	const rise = (cos < 0 ? sin > 0 : sin < 0) ? 1 : 0;
+	const heldX = front && !nearZ && !flat ? 1 - nearX : turned ? (cos < 0 === eighth ? 1 : 0) : 0;
+	const heldZ = front && !nearZ ? 0 : turned ? (sin < 0 === eighth ? 1 : 0) : rise;
 	// The scene and its labels get the room that a flat chart would give its plot area and labels.
 	const sideLabels = front ? members.map((item) => item.title) : names;
 	const sideLook = front ? seriesLook : categoryLook;
-	const sideWidth = !flat && shown(sideAxis) && view.elevation >= 0 ? Math.min(outer.w * 0.25, widest(sideLabels, sideLook)) + (front ? 1.2 : 5.6) : 0;
-	const valuesLeft = flat || (valueX - 0.5) * cos + (valueZ - 0.5) * sin < 0;
+	const sideWidth = !flat && shown(sideAxis) && view.elevation >= 0 ? (turned ? widest(sideLabels.map((text) => fitLines(text, p.frame.w * 0.4, sideLook, 1)[0]!), sideLook) : Math.min(outer.w * 0.25, widest(sideLabels, sideLook))) + (front ? 1.2 : 5.6) : 0;
+	const valuesLeft = flat || (heldX - 0.5) * cos + (heldZ - 0.5) * sin < 0;
+	// From behind, Excel keeps the room for the values on the left, but draws them on the right.
+	const crossed = turned && eighth && (cos < 0 || (cos === 0 && sin > 0));
+	const [valueX, valueZ] = crossed ? [cos ? 1 - heldX : heldX, 1 - heldZ] : [heldX, heldZ];
 	const levelRoom = shown(level) ? labelRoom(flat ? categoryLook : valueLook, { width: Math.min(outer.w * 0.35, widest(upright, flat ? categoryLook : valueLook)) }, sideTitle !== undefined) : 0;
 	const left = valuesLeft ? levelRoom : aside === 'left' ? sideWidth : 0;
 	const right = flat ? p.textWidth(valueText(scale.max), valueLook) / 2 : aside === 'right' ? sideWidth : valuesLeft ? 0 : levelRoom;
@@ -234,7 +244,8 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		if (flat) {
 			if (shown(axes.category)) {
 				besides = sideNames(names, categoryLook, (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count, categoryLook.graph ? p.frame : outer, axes.category?.labelInterval);
-				if (!foot) room.left = besideRoom(besides.width) - 5;
+				// Names that stand inside the scene count as well if a title stands beside them.
+				if (!foot || sideTitle) room.left = besideRoom(besides.width) - 5;
 			}
 			if (shown(axes.value)) {
 				room.bottom = rowRoom(valueLook, 1) - 6;
@@ -243,15 +254,24 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		} else {
 			if (shown(axes.value)) room[valuesLeft ? 'left' : 'right'] = besideRoom(shareWidth(widest(ticks.map(valueText), valueLook), valueLook, percent)) - 3.5;
 			if (aside === 'left' ? !valuesLeft : valuesLeft) room[aside] += sideWidth;
+			// On the other side the last name counts as if it were centred, until the scene is seen almost from its side.
+			if (turned && !under && level45 < 30) room[valuesLeft ? 'left' : 'right'] = Math.max(room[valuesLeft ? 'left' : 'right'], Math.min(outer.w - sideWidth - 60, sideWidth + 6.5 - 135 / count));
 			room.top += 4;
 			if (shown(axes.category)) {
 				// Excel seems to count on a front of about the height of the scene; its labels never lean.
 				const front = outer.h - room.top - rowRoom(categoryLook, 1) - titled(baseTitle);
-				beneath = levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, axes.category?.labelInterval, true);
-				if (!foot && front) room.bottom = beneath.room - 1;
+				beneath = levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, axes.category?.labelInterval, false, false, true);
+				if (under && (!foot || baseTitle)) room.bottom = beneath.room - 1;
+				else if (under && beneath.angle) {
+					// Names that hang from the zero line need what they reach past the lower end of the values.
+					const [up, forward] = [Math.cos, Math.sin].map((of) => of((view.elevation * Math.PI) / 180)) as [number, number];
+					const depth = (foot * up) / (up + Math.abs(forward));
+					room.bottom = Math.max(plainRoom, (beneath.room - 9 - depth * (outer.h - room.top)) / Math.max(0.1, 1 - depth));
+				}
 			}
 		}
-		room.left += titled(sideTitle);
+		room[valuesLeft ? 'left' : 'right'] += titled(sideTitle);
+		if (turned && under && sideTitle) room.left = room.right = Math.max(room.left, room.right);
 		room.bottom += baseTitle ? titled(baseTitle) - (flat ? 0 : 9.5) : 0;
 		Object.assign(box, without(outer, room));
 	}
@@ -344,7 +364,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	};
 	const below = (text: string, [x, y]: Point, look: TextLook, space: number): void =>
 		canvas.text(p.clip(text, space, look), x, y + labelBase(look), { ...look, align: 'center' });
-	const valueSide = valuesLeft ? 'left' : 'right';
+	const valueSide = valuesLeft && !crossed ? 'left' : 'right';
 	const upwards = (t: number): Place => [outside.x, t, outside.z];
 	const spaced = (count: number): number[] => Array.from({ length: count + 1 }, (_, i) => i / count);
 	const steps = spaced(between ? count : Math.max(1, count - 1));
@@ -402,7 +422,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			});
 		};
 		const turnedOver = axes.category?.reversed;
-		floorAxis(axes.category, (t) => [t, 0, near], steps, names.map((text, i) => ({ text, at: turnedOver ? 1 - share(i) : share(i) })), front ? 'below' : aside, categoryLook);
+		floorAxis(axes.category, (t) => [t, 0, near], steps, names.map((text, i) => ({ text, at: turnedOver ? 1 - share(i) : share(i) })), under ? 'below' : aside, categoryLook);
 		if (behind) floorAxis(axes.series, (t) => [nearX, 0, t], spaced(surface ? Math.max(1, rows - 1) : rows), members.map(({ title: text }, r) => ({ text, at: surface && rows > 1 ? row(r) / (rows - 1) : (row(r) + 0.5) / rows })), front ? aside : 'below', seriesLook);
 	}
 	if (sideTitle) {
