@@ -20,23 +20,36 @@ export interface Mask {
 const MAX_PIXELS = 40000;
 const ROWS = 4;
 
+/** A mask over a frame, whose dots are larger for large frames; at most twice as many as asked for. */
 export function emptyMask(frame: Frame, most = MAX_PIXELS): Mask {
-	const scale = Math.min(2, Math.sqrt(most / Math.max(1, frame.w * frame.h)));
+	const scale = Math.min(2, Math.sqrt(most / Math.max(1, frame.w * frame.h)), most / Math.max(1, frame.w, frame.h));
 	const [width, height] = [Math.max(1, Math.ceil(frame.w * scale)), Math.max(1, Math.ceil(frame.h * scale))];
 	return { frame: { ...frame, w: width / scale, h: height / scale }, scale, width, height, cover: new Float32Array(width * height) };
 }
-/** Add the inside of a polygon. */
-export function coverPolygon({ frame, scale, width, height, cover }: Mask, points: readonly Point[]): void {
+/** Add the inside of a polygon: what it runs around an odd number of times, or with `winding` at all. */
+export function coverPolygon({ frame, scale, width, height, cover }: Mask, points: readonly Point[], winding = false): void {
 	const list = points.map(([x, y]) => [(x - frame.x) * scale, (y - frame.y) * scale] as const);
 	for (let row = 0; row < height; row++)
 		for (let part = 0; part < ROWS; part++) {
 			const y = row + (part + 0.5) / ROWS;
-			const cuts: number[] = [];
+			let cuts: number[] = [];
+			const ways: { at: number; way: number }[] = [];
 			list.forEach(([ax, ay], i) => {
 				const [bx, by] = list[(i + 1) % list.length]!;
-				if (ay <= y !== by <= y) cuts.push(ax + ((y - ay) / (by - ay)) * (bx - ax));
+				if (ay <= y === by <= y) return;
+				const at = ax + ((y - ay) / (by - ay)) * (bx - ax);
+				if (winding) ways.push({ at, way: ay <= y ? 1 : -1 });
+				else cuts.push(at);
 			});
 			cuts.sort((a, b) => a - b);
+			if (winding) {
+				let turns = 0;
+				cuts = ways.sort((a, b) => a.at - b.at).flatMap(({ at, way }) => {
+					const before = turns;
+					turns += way;
+					return !before || !turns ? [at] : [];
+				});
+			}
 			for (let i = 0; i + 1 < cuts.length; i += 2) {
 				const [from, to] = [Math.max(0, cuts[i]!), Math.min(width, cuts[i + 1]!)];
 				for (let x = Math.floor(from); x < to; x++) {

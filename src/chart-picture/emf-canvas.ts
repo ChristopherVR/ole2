@@ -7,7 +7,7 @@
 
 import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
-import { bitmapFrom, pixelsOfBitmap } from './bitmap.js';
+import { bitmapFrom, pixelsOfBitmap, type Pixels } from './bitmap.js';
 import { knownAdvance } from './font-widths.js';
 import { boundsOf, colorsOf, isGradient, isPattern, isPicture, isStyled, plain, shades, type Fill, type Frame, type Pattern, type PlainFill, type StyledFill } from './paint.js';
 import { flatLook, reliefOf, surfaceOf, type Rgb } from './lighting.js';
@@ -156,6 +156,7 @@ export class EmfCanvas {
 	#round: 'all' | 'behind' | 'front' = 'all';
 	#raster = 0;
 	/** What a picture does to the colours of its metafile. */
+	#wound = false;
 	#tint: ((rgb: string) => string) | undefined;
 
 	constructor(
@@ -260,6 +261,29 @@ export class EmfCanvas {
 			this.#add(30, new ByteWriter().i32(left).i32(top).i32(this.#x(x + width)).i32(this.#y(y + height)));
 		}, draw);
 	}
+	/** Draw so that areas an outline runs around twice are filled too. */
+	winding(draw: () => void): void {
+		const old = this.#wound;
+		if (old) return draw();
+		this.#wound = true;
+		this.#within(() => this.#add(19, new ByteWriter().u32(2)), draw);
+		this.#wound = old;
+	}
+	/** Lay pixels over the picture; the fourth byte of each says how much of it can be seen. Returns false when they take too much room. */
+	laid({ width, height, rgba }: Pixels, frame: Frame): boolean {
+		if (this.#round === 'behind') return true;
+		this.#raster += width * height;
+		if (this.#raster > MAX_RASTER) return false;
+		const change = this.#tint;
+		const cover = new Float32Array(width * height);
+		for (let at = 0; at < cover.length; at++) cover[at] = rgba[at * 4 + 3]! / 255;
+		const color = (at: number): Rgb => {
+			const own = [rgba[at * 4]!, rgba[at * 4 + 1]!, rgba[at * 4 + 2]!] as const;
+			return change ? rgbParts(change(own.map((part) => part.toString(16).padStart(2, '0')).join('').toUpperCase())) : [own[0] / 255, own[1] / 255, own[2] / 255];
+		};
+		this.#blend(pixelsOf({ frame, scale: 1, width, height, cover }, color), width, height, frame);
+		return true;
+	}
 	/** Draw with every colour changed. */
 	recolored(change: ((rgb: string) => string) | undefined, draw: () => void): void {
 		const old = this.#tint;
@@ -297,15 +321,17 @@ export class EmfCanvas {
 		this.#round = old;
 	}
 	/** Draw only what lies in a polygon. */
-	within(points: readonly Point[], draw: () => void): void {
-		this.#inside(points, draw);
+	within(points: readonly Point[], draw: () => void, winding = false): void {
+		this.#inside(points, draw, winding);
 	}
-	#inside(points: readonly Point[], draw: () => void): void {
+	#inside(points: readonly Point[], draw: () => void, winding = this.#wound): void {
 		this.#within(() => {
+			if (winding !== this.#wound) this.#add(19, new ByteWriter().u32(winding ? 2 : 1));
 			this.#add(59, new ByteWriter());
 			this.#points(3, points);
 			this.#add(60, new ByteWriter());
 			this.#add(67, new ByteWriter().u32(1));
+			if (winding !== this.#wound) this.#add(19, new ByteWriter().u32(this.#wound ? 2 : 1));
 		}, draw);
 	}
 	#x(value: number): number {
@@ -379,7 +405,7 @@ export class EmfCanvas {
 		if (this.#round === 'behind') return true;
 		const mask = this.#mask(boundsOf(points));
 		if (!mask) return false;
-		coverPolygon(mask, points);
+		coverPolygon(mask, points, this.#wound);
 		this.#blend(pixelsOf(mask, (at) => color([mask.frame.x + ((at % mask.width) + 0.5) / mask.scale, mask.frame.y + (Math.floor(at / mask.width) + 0.5) / mask.scale]), opacity), mask.width, mask.height, mask.frame);
 		return true;
 	}
@@ -391,7 +417,7 @@ export class EmfCanvas {
 		if (this.#round === 'behind') return true;
 		const mask = this.#mask(boundsOf(points), most);
 		if (!mask) return false;
-		coverPolygon(mask, points);
+		coverPolygon(mask, points, this.#wound);
 		const { frame, scale, width, height, cover } = mask;
 		const colors: Rgb[] = [];
 		for (let at = 0; at < width * height; at++) {
@@ -445,7 +471,7 @@ export class EmfCanvas {
 		if (softEdge) {
 			const mask = this.#mask(grown(bounds, 1));
 			if (!mask) return this.polygon(points, base, stroke, frame);
-			coverPolygon(mask, points);
+			coverPolygon(mask, points, this.#wound);
 			// The edge moves inwards before it is blurred.
 			eachInside(mask, points, softEdge * 0.875, (at) => (mask.cover[at] = 0));
 			blur(mask, softEdge / 3);
@@ -456,7 +482,7 @@ export class EmfCanvas {
 		if (faded || opacity < 1) {
 			const mask = faded ? this.#mask(bounds, 20000) : undefined;
 			if (mask) {
-				coverPolygon(mask, points);
+				coverPolygon(mask, points, this.#wound);
 				for (let i = 0; i < mask.cover.length; i++) mask.cover[i]! *= colors(spot(mask, i))[3];
 				this.#blend(pixelsOf(mask, (at) => colors(spot(mask, at)) as unknown as Rgb, opacity), mask.width, mask.height, mask.frame);
 			} else {
@@ -481,7 +507,7 @@ export class EmfCanvas {
 	#bevel(points: readonly Point[], bounds: Frame, colors: ReturnType<typeof colorsOf>, effects: XlsChartEffects, opacity: number): void {
 		const mask = this.#mask(bounds, Math.min(40000, MAX_WORK / points.length));
 		if (!mask) return;
-		coverPolygon(mask, points);
+		coverPolygon(mask, points, this.#wound);
 		const light = surfaceOf(effects);
 		const relief = reliefOf(effects.bevel!);
 		const lit: Rgb[] = [];
@@ -497,10 +523,10 @@ export class EmfCanvas {
 	polygon(points: readonly Point[], fill: Fill | undefined, stroke?: Stroke, frame?: Frame): void {
 		if (points.length < 2 || (fill === undefined && !stroke)) return;
 		if (fill !== undefined && isStyled(fill)) return this.#styled(points, fill, stroke, frame ?? boundsOf(points));
-		if (fill === undefined && stroke && (stroke.opacity !== undefined || stroke.effects)) return this.polyline([...points, points[0]!, points[1]!], stroke);
+		if (fill === undefined && stroke && (stroke.opacity !== undefined || stroke.effects)) return this.polyline([...points, points[0]!, ...(stroke.dash ? [] : [points[1]!])], stroke);
 		if (stroke && (stroke.opacity !== undefined || stroke.effects)) {
 			this.polygon(points, fill, undefined, frame);
-			return this.polyline([...points, points[0]!, points[1]!], stroke);
+			return this.polyline([...points, points[0]!, ...(stroke.dash ? [] : [points[1]!])], stroke);
 		}
 		if (this.#round === 'behind') return;
 		if (typeof fill === 'object') {
