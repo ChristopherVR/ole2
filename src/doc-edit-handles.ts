@@ -273,7 +273,10 @@ export interface DocEditableSection {
 	/** The section's own six header and footer slots. */
 	readonly headersFooters: readonly DocEditableHeaderFooter[];
 	setFormat(change: DocSectionFormatChange): void;
-	/** Remove the break that ends this section. Its text takes over the page setup of the next section. */
+	/**
+	 * Remove the break that ends this section. Its text takes over the page setup of the next section, and
+	 * its headers and footers go unless the next section has none of its own.
+	 */
 	removeBreak(): void;
 }
 

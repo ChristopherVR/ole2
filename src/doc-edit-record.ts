@@ -22,6 +22,7 @@ import type { EditParagraph, EditRun, EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 import type { DocRawSprm } from './doc-sprm.js';
 import { STORY_ORDER } from './doc-story.js';
+import type { DocStoryId } from './doc-story.js';
 import type { DocTable } from './doc-tables.js';
 import { UnsupportedOle2EditError } from './ole2-document-base.js';
 
@@ -363,7 +364,9 @@ export function recordOutcome(src: EditSource, outcome: EditOutcome, who: DocCha
 		}), names]), rewritten: false };
 	}
 
-	const gone = ITEM_STORIES.filter(([key]) => (items[key] ?? 0) < 0).map(([, story]) => story);
+	const gone: DocStoryId[] = ITEM_STORIES.filter(([key]) => (items[key] ?? 0) < 0).map(([, story]) => story);
+	// So do the headers and footers of a section whose break goes.
+	if ((items.sections ?? 0) < 0) gone.push('headers');
 	const steps: ((s: EditSource) => EditOutcome)[] = [(s) => recordFormats(src, next, all, stamp, 'old', s), names];
 	for (const h of [...hunks].reverse()) {
 		// The last note also takes the closing marks after its story along.
