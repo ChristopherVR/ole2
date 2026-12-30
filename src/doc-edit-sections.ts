@@ -5,7 +5,8 @@
  *
  * @module doc-edit-sections
  */
-import type { CpEdit, FieldMark, TableUpdates } from './doc-edit-cp.js';
+import { removeBookmarks } from './doc-edit-bookmarks.js';
+import type { CpEdit, TableUpdates } from './doc-edit-cp.js';
 import { refuse } from './doc-edit-error.js';
 import { closingParagraph, documentLength } from './doc-edit-notes.js';
 import { neighbourFormatting, sliceRuns, storyAt, tableRole } from './doc-edit-ops.js';
@@ -15,6 +16,7 @@ import type { Part } from './doc-edit-parts.js';
 import { concatBytes, inheritablePapx, prl } from './doc-edit-prl.js';
 import { paragraphAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
+import { removeShape } from './doc-edit-shapes.js';
 import { chain } from './doc-edit-text.js';
 
 export const SECTIONS = 6;
@@ -106,7 +108,9 @@ function splitSection(src: EditSource, at: number, start: number, moved: number)
 
 /**
  * Remove the break that ends section `index`: its text joins the next section
- * and takes over that page setup. A header the next section lacks is kept.
+ * and takes over that page setup. As in Word, the next section also gets all
+ * headers and footers of this one if it has none of its own; if it has any, even
+ * an empty one that is not linked, those of this section go, with their drawings.
  */
 export function deleteSectionBreak(src: EditSource, index: number): EditOutcome {
 	const { sections } = src.structure;
@@ -114,7 +118,7 @@ export function deleteSectionBreak(src: EditSource, index: number): EditOutcome 
 	if (index === sections.length - 1) refuse('last-section');
 	const mark = section.end - 1;
 	if (src.ctx.text[mark] !== '\u000c') refuse('invalid-document');
-	const outcome = chain(src, [(s) => mergeHeaders(s, index), (s) => {
+	const outcome = chain(src, [...(ownHeaders(src, index + 1) ? [(s: EditSource) => dropHeaders(s, index)] : []), (s) => {
 		const table = sectionTable(s);
 		const p = paragraphAt(s, mark);
 		const block = readBlock(s, p.cpStart, p.cpEnd);
@@ -130,97 +134,43 @@ export function deleteSectionBreak(src: EditSource, index: number): EditOutcome 
 		)]]);
 		const headers = headerStarts(s);
 		if (headers) {
+			// One of the two sections has no header text now: its six starts go.
 			const first = SEPARATORS + SLOTS * index;
-			const cut = headers.slice(first, first + 2 * SLOTS + 1);
-			// One of each pair is empty now, and those with text are in slot order.
-			const filled = Array.from({ length: SLOTS }, (_, j) => (cut[j + 1]! > cut[j]! ? cut[j + 1]! - cut[j]! : cut[SLOTS + j + 1]! - cut[SLOTS + j]!));
-			let at = cut[0]!;
-			const starts = filled.map((length) => {
-				const start = at;
-				at += length;
-				return start;
-			});
-			tables.set(HEADERS, headerTable([...headers.slice(0, first), ...starts, ...headers.slice(first + 2 * SLOTS)]));
+			const gone = headers[first] === headers[first + SLOTS] ? first : first + SLOTS;
+			tables.set(HEADERS, headerTable([...headers.slice(0, gone), ...headers.slice(gone + SLOTS)]));
 		}
 		return writeParts(s, [part], tables);
 	}]);
-	return { ...outcome, items: { sections: -1, headersFooters: headerStarts(src) ? -SLOTS : 0 } };
+	return { ...outcome, items: { ...outcome.items, sections: -1, headersFooters: headerStarts(src) ? -SLOTS : 0 } };
+}
+
+/** Text of the headers and footers of a section in the file; undefined when it continues all of those before it. */
+function ownHeaders(src: EditSource, index: number): { start: number; end: number } | undefined {
+	const headers = headerStarts(src), base = src.ctx.extents.headers.start, first = SEPARATORS + SLOTS * index;
+	return headers && headers[first + SLOTS]! > headers[first]! ? { start: base + headers[first]!, end: base + headers[first + SLOTS]! } : undefined;
+}
+
+/** Take out the headers and footers of a section with the drawings, bookmarks, pictures and objects in them. */
+function dropHeaders(src: EditSource, index: number): EditOutcome {
+	const own = ownHeaders(src, index);
+	if (!own) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+	const within = (cp: number) => cp >= own.start && cp < own.end;
+	const outcome = chain(src, [
+		(s) => removeBookmarks(s, (b) => within(b.start) && b.end <= own.end),
+		...src.objects.floatingShapes.filter((x) => within(x.cp)).reverse().map((x) => (s: EditSource) => removeShape(s, x.cp, x.spid)),
+		(s) => clearHeaders(s, index),
+	]);
+	const pictures = -src.objects.inlinePictures.filter((x) => within(x.cp)).length, oleObjects = -src.objects.oleObjects.filter((x) => within(x.cp)).length;
+	return { ...outcome, items: { ...outcome.items, pictures, oleObjects } };
 }
 
 /** Empty the header and footer slots of a section, so that it continues those before it. */
-export function clearHeaders(src: EditSource, index: number): EditOutcome {
+function clearHeaders(src: EditSource, index: number): EditOutcome {
 	const headers = headerStarts(src), base = src.ctx.extents.headers.start, first = SEPARATORS + SLOTS * index;
 	const from = headers?.[first] ?? 0, length = (headers?.[first + SLOTS] ?? 0) - from;
 	if (!headers || !length) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
 	const starts = headers.map((cp, i) => (i <= first ? cp : Math.max(from, cp - length)));
 	return writeParts(src, [{ from: base + from, to: base + from + length, block: EMPTY, change: { at: base + from, removed: length, inserted: 0 } }], new Map([[HEADERS, headerTable(starts)]]));
-}
-
-/** Leave at most one of each pair of slots of sections `index` and `index + 1` with text, in slot order. */
-function mergeHeaders(src: EditSource, index: number): EditOutcome {
-	const headers = headerStarts(src);
-	const unchanged: EditOutcome = { bytes: src.bytes, text: src.ctx.text, moves: [] };
-	if (!headers) return unchanged;
-	const base = src.ctx.extents.headers.start;
-	const first = SEPARATORS + SLOTS * index;
-	const slot = (i: number) => ({ start: base + headers[i]!, end: base + headers[i + 1]!, filled: headers[i + 1]! > headers[i]! });
-	const own = Array.from({ length: SLOTS }, (_, j) => slot(first + j));
-	const next = Array.from({ length: SLOTS }, (_, j) => slot(first + SLOTS + j));
-	const lastKept = own.reduce((n, s, j) => (s.filled && !next[j]!.filled ? j : n), -1);
-	const firstNext = next.findIndex((s) => s.filled);
-	const move = firstNext >= 0 && lastKept > firstNext;
-	const parts: Part[] = [];
-	const starts = headers.slice();
-	const resize = (i: number, by: number) => {
-		for (let k = i + 1; k < starts.length; k++) starts[k]! += by;
-	};
-	const added: Part[] = [];
-	own.forEach((s, j) => {
-		if (!s.filled) return;
-		const kept = !next[j]!.filled;
-		if (kept && !move) return;
-		const length = s.end - s.start;
-		if (kept) {
-			// Its text has to follow that of an earlier slot of the next section.
-			if (/[\u0001\u0005\u0008]/u.test(src.ctx.text.slice(s.start, s.end)) || src.bookmarks.some((b) => b.cpStart < s.end && b.cpEnd > s.start)) refuse('protected-content');
-			const { start } = next[j]!;
-			added.push({ from: start, to: start, block: readBlock(src, s.start, s.end), change: { at: start, removed: 0, inserted: length, fieldMarks: fieldMarks(src, s.start, s.end) } });
-			resize(first + SLOTS + j, length);
-		}
-		parts.push({ from: s.start, to: s.end, block: EMPTY, change: { at: s.start, removed: length, inserted: 0 } });
-		resize(first + j, -length);
-	});
-	if (!parts.length) return unchanged;
-	return writeParts(src, joinInserts([...parts, ...added]), new Map([[HEADERS, headerTable(starts)]]));
-}
-
-/** Insertions at the same position become one part. */
-function joinInserts(parts: readonly Part[]): Part[] {
-	const out: Part[] = [];
-	for (const p of parts) {
-		const last = out.at(-1);
-		if (!last || last.from !== p.from || last.to !== p.to || p.to !== p.from) {
-			out.push(p);
-			continue;
-		}
-		const before = last.change!;
-		out[out.length - 1] = {
-			...last, block: joinBlocks([last.block, p.block]),
-			change: {
-				...before, inserted: before.inserted + p.change!.inserted,
-				fieldMarks: [...(before.fieldMarks ?? []), ...(p.change!.fieldMarks ?? []).map((m) => ({ ...m, offset: m.offset + before.inserted }))],
-			},
-		};
-	}
-	return out;
-}
-
-function fieldMarks(src: EditSource, start: number, end: number): FieldMark[] {
-	return src.fields.filter((f) => f.cpBegin >= start && f.cpEnd < end).flatMap((f) => [
-		{ offset: f.cpBegin - start, ch: 0x13, value: f.flt },
-		...(f.cpSeparator === undefined ? [] : [{ offset: f.cpSeparator - start, ch: 0x14, value: 0xff }]),
-		{ offset: f.cpEnd - start, ch: 0x15, value: f.endFlags },
-	]).sort((a, b) => a.offset - b.offset);
 }
 
 /** Give a document its header story: note separators, unless Word is to use its own, and empty slots for every section. */

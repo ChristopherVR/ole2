@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DocDocument, openStoryContext, readDocModel, readDocStructure } from '../src/index.js';
+import { openEditSource } from '../src/doc-edit-source.js';
 import { expectRefused } from './doc-edit-assert.js';
 
 const load = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/doc/${name}.doc`, import.meta.url)));
@@ -25,7 +26,7 @@ describe('DOC sections', () => {
 		first!.removeBreak();
 		expect(() => first!.properties).toThrow('stale-section');
 		expect(last.index).toBe(0);
-		expect(slots(doc)).toStrictEqual([['-', 'Landscape\rsecond line', '-', 'Footer', '-', '-']]);
+		expect(slots(doc)).toStrictEqual([['-', 'Landscape\rsecond line', '-', '-', '-', '-']]);
 		expect(readDocStructure(doc.serialize()).sections).toHaveLength(1);
 		expect(openStoryContext(doc.serialize()).text.slice(0, text.length)).toBe(text);
 	});
@@ -41,14 +42,38 @@ describe('DOC sections', () => {
 		expect(slots(doc)).toStrictEqual(old);
 	});
 
-	it('moves headers of a deleted section that the next one lacks, with their fields', () => {
+	it('drops the headers of a deleted section when the next one has any, with their fields', () => {
 		const doc = open('structure-headers');
 		doc.addField(doc.headersFooters[3]!.cpStart, 'PAGE', '1');
 		doc.sections[1]!.headersFooters[0]!.text = 'even 2';
 		doc.sections[0]!.removeBreak();
 		const [all] = slots(doc);
-		expect(all).toStrictEqual(['even 2', 'Odd header 2', 'Even footer 1', '\u0013 PAGE \u00141\u0015Odd footer 1', 'First header 1', 'First footer 1']);
-		expect(again(doc).fields.map((f) => [f.story, f.result])).toStrictEqual([['headers', '1']]);
+		expect(all).toStrictEqual(['even 2', 'Odd header 2', '-', '-', '-', '-']);
+		expect(again(doc).fields).toStrictEqual([]);
+	});
+
+	it('joins sections as Word 16 did, with the drawings, fields and bookmarks of their headers', () => {
+		const state = (doc: DocDocument) => {
+			const { structure, objects, bookmarks, fields } = openEditSource(doc.serialize());
+			return { slots: slots(doc), titlePages: structure.sections.map((s) => s.titlePage), shapes: objects.floatingShapes.length, boxes: structure.textboxes.length, bookmarks: bookmarks.map((b) => b.name), fields: fields.length };
+		};
+		const source = state(open('section-join-source')), result = state(open('section-join-result'));
+		expect(source).toMatchObject({ shapes: 2, boxes: 1, bookmarks: ['in_header'], fields: 1 });
+		// Section 1 goes with what it holds, 4 takes over all of 3, and an empty footer of its own keeps those of 5 out of 6.
+		expect(result).toMatchObject({ shapes: 1, boxes: 0, bookmarks: [], fields: 0 });
+		const doc = open('section-join-source');
+		for (const i of [4, 2, 0]) doc.sections[i]!.removeBreak();
+		expect(state(doc)).toStrictEqual(result);
+
+		// A recorded removal leaves the headers until it is accepted.
+		const recorded = open('section-join-source');
+		recorded.recordChanges = { author: 'A' };
+		for (const i of [4, 2, 0]) recorded.sections[i]!.removeBreak();
+		expect(state(recorded)).toStrictEqual(source);
+		expect(recorded.revisions.map((r) => r.text)).toStrictEqual(['\u000c', '\u000c', '\u000c']);
+		recorded.recordChanges = undefined;
+		recorded.acceptAllRevisions();
+		expect(state(recorded)).toStrictEqual(result);
 	});
 
 	it('works next to notes and text boxes', () => {
