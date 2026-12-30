@@ -121,6 +121,13 @@ export function placeBookmarks(src: EditSource, wanted: ReadonlyArray<{ readonly
 	return { ...writeItems(src, items, end), items: { bookmarks: items.length - before } };
 }
 
+/** Remove the bookmarks that `gone` chooses; their text stays. */
+export function removeBookmarks(src: EditSource, gone: (b: { readonly name: string; readonly start: number; readonly end: number }) => boolean): EditOutcome {
+	const { items, end } = readItems(src), kept = items.filter((x) => !gone({ name: x.name, start: x.start, end: x.limit }));
+	if (kept.length === items.length) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+	return { ...writeItems(src, kept, end), items: { bookmarks: kept.length - items.length } };
+}
+
 /** Remove a bookmark; its text stays. Fields that refer to it are not changed. */
 export function removeBookmark(src: EditSource, name: string): EditOutcome {
 	const { items, end } = readItems(src);

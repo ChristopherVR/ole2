@@ -4,7 +4,7 @@
  *
  * @module doc-edit-field-content
  */
-import type { FieldMark } from './doc-edit-cp.js';
+import type { FieldMark, ReferenceMark, TableUpdates } from './doc-edit-cp.js';
 import { checkRemoval, sliceRuns, tableRole } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import type { StreamChanges } from './doc-edit-parts.js';
@@ -222,8 +222,16 @@ const needsLine = ({ paragraphs: [first], placed }: FieldContent): boolean =>
 /** Where the content begins once {@link writeContent} has put it into the field. */
 export const contentStart = (f: DocField, content: FieldContent): number => (f.cpSeparator ?? f.cpEnd) + 1 + Number(needsLine(content));
 
+/** What the marks in a result need besides the text. */
+export interface ContentExtras extends StreamChanges {
+	/** Entries for marks, from the beginning of the content. */
+	readonly references?: ReadonlyMap<number, readonly ReferenceMark[]> | undefined;
+	/** Further tables. `start` is where the content begins, and what follows the result moves by `moved`. */
+	readonly tables?: ((start: number, moved: number) => TableUpdates) | undefined;
+}
+
 /** Put a result in place of the present one. Paragraphs of the result end in the text; the last one keeps the format it has. */
-export function writeContent(src: EditSource, f: DocField, content: FieldContent, extra?: StreamChanges): EditOutcome {
+export function writeContent(src: EditSource, f: DocField, content: FieldContent, extra: ContentExtras = {}): EditOutcome {
 	const closed = f.cpSeparator !== undefined;
 	const start = closed ? f.cpSeparator + 1 : f.cpEnd, end = closed ? f.cpEnd : f.cpEnd + 1;
 	const first = paragraphAt(src, start), last = paragraphAt(src, f.cpEnd);
@@ -263,7 +271,10 @@ export function writeContent(src: EditSource, f: DocField, content: FieldContent
 		runs: [...sliceRuns(block.runs, 0, from), ...added.runs, ...sliceRuns(block.runs, to, block.text.length)],
 		paragraphs,
 	};
-	const outcome = writeParts(src, [{ from: first.cpStart, to: last.cpEnd, block: next, change: { at: start, removed: end - start, inserted: added.text.length, before: false, fieldMarks: added.marks } }], undefined, extra);
+	const lead = contentStart(f, content) - start, references = extra.references && new Map([...extra.references].map(([table, own]) => [table, own.map((r) => ({ ...r, offset: r.offset + lead }))]));
+	const change = { at: start, removed: end - start, inserted: added.text.length, before: false, fieldMarks: added.marks, ...(references?.size ? { references } : {}) };
+	const { data, hasPictures } = extra;
+	const outcome = writeParts(src, [{ from: first.cpStart, to: last.cpEnd, block: next, change }], extra.tables?.(start + lead, added.text.length - (end - start)), { ...(data ? { data } : {}), ...(hasPictures ? { hasPictures } : {}) });
 	const pictures = (content.pictures ?? added.text.split('\u0001').length - 1) - src.objects.inlinePictures.filter((x) => x.cp >= start && x.cp < end).length;
 	return pictures ? { ...outcome, items: { ...outcome.items, pictures } } : outcome;
 }

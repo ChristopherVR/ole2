@@ -1,25 +1,25 @@
 /**
  * Text of another document as a field result: paragraphs, tables, pictures,
- * lists and the fields in it, with the formatting they had. INCLUDETEXT uses
- * it for a document that the caller supplies.
+ * lists, fields, and notes, with the
+ * formatting they had. INCLUDETEXT uses it for a document that the caller supplies.
  *
  * @module doc-import-content
  */
-import { placeBookmarks } from './doc-edit-bookmarks.js';
-import type { FieldMark } from './doc-edit-cp.js';
-import { append, contentStart, isTableText, OBJECT_FIELD, richText, writeContent } from './doc-edit-field-content.js';
+import { placeBookmarks, removeBookmarks } from './doc-edit-bookmarks.js';
+import { append, contentStart, isTableText, richText, writeContent } from './doc-edit-field-content.js';
 import type { FieldContent, RichText } from './doc-edit-field-content.js';
-import { depth, sliceRuns, tableRole } from './doc-edit-ops.js';
-import type { EditOutcome } from './doc-edit-ops.js';
-import { concatBytes, filterPrls, inheritableChpx, joinPrls, prl, splitPrls } from './doc-edit-prl.js';
-import { sprmGroup } from './doc-sprm.js';
-import { DataStore, paragraphAt, readBlock } from './doc-edit-source.js';
+import { depth, sliceRuns } from './doc-edit-ops.js';
+import type { EditOutcome, ItemCounts } from './doc-edit-ops.js';
+import { inheritableChpx } from './doc-edit-prl.js';
+import { paragraphAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 import { skip } from './doc-field-format.js';
-import { FormatImport } from './doc-import-formats.js';
+import type { FormatImport } from './doc-import-formats.js';
+import { importNotes } from './doc-import-notes.js';
+import type { Companion } from './doc-import-notes.js';
+import { TextImport } from './doc-import-text.js';
 import type { DocField } from './doc-objects-types.js';
-import { unlistedFields } from './doc-unlisted-fields.js';
 
 export interface ImportRequest {
 	readonly other: EditSource;
@@ -35,18 +35,12 @@ interface Imported {
 	readonly data: Uint8Array | undefined;
 	/** Bookmarks inside, from the beginning of the content. */
 	readonly bookmarks: readonly { readonly name: string; readonly start: number; readonly end: number }[];
+	/** Notes. */
+	readonly companions: readonly Companion[];
 }
 
 /** Names that a bookmark can have here. */
 const NAME = /^[\p{L}_][\p{L}\p{M}\p{N}_]{0,39}$/u;
-/** Notes, comments and drawings, whose text stands elsewhere, and separators of notes. */
-const ANCHORS = /[\u0000\u0002-\u0006\u0008\u000f-\u0012]/u;
-/** The character stands for the data of a field, not for a picture. */
-const FIELD_DATA = 0x0806;
-/** What follows is formatting that a tracked change has set. */
-const TRACKED = 0x2664;
-const ROW_END = 0x2417, IN_TABLE = 0x2416, NESTED_CELL = 0x244b, NESTED_ROW = 0x244c, DEPTH = 0x6649, DEPTH_CHANGE = 0x664a;
-const PLACES = new Set([ROW_END, IN_TABLE, NESTED_CELL, NESTED_ROW, DEPTH, DEPTH_CHANGE]);
 
 /** What the field takes from the other document. */
 export function rangeOf({ other, item }: ImportRequest): { start: number; end: number } {
@@ -57,97 +51,28 @@ export function rangeOf({ other, item }: ImportRequest): { start: number; end: n
 	return { start: b.cpStart, end: b.cpEnd };
 }
 
-/** Marks of the fields in `[start, end)`, which must be whole. */
-function marksIn(src: EditSource, start: number, end: number): FieldMark[] {
-	const listed = src.fields.map((f) => ({ ...f, value: f.flt, flags: f.endFlags }));
-	const fields = [...listed, ...unlistedFields(src).map((f) => ({ ...f, value: undefined, flags: 0 }))];
-	return fields.flatMap((f) => {
-		if (f.cpEnd < start || f.cpBegin >= end) return [];
-		if (f.cpBegin < start || f.cpEnd >= end) return skip('unsupported-content');
-		if (OBJECT_FIELD.test(f.instruction) && !/^\s*FORM/iu.test(f.instruction)) return skip('unsupported-content');
-		// Fields without an entry in the field table have none here either.
-		if (f.value === undefined) return [];
-		return [
-			{ offset: f.cpBegin, ch: 0x13, value: f.value },
-			...(f.cpSeparator === undefined ? [] : [{ offset: f.cpSeparator, ch: 0x14, value: 0xff }]),
-			{ offset: f.cpEnd, ch: 0x15, value: f.flags },
-		];
-	}).sort((a, b) => a.offset - b.offset);
-}
-
 /** Content of the other document in the terms of this one, for a field in the paragraph `at`. */
 function convert(src: EditSource, request: ImportRequest, at: EditSource['paragraphs'][number]): Imported {
-	const within = depth(at);
 	const { other } = request, { start, end } = rangeOf(request);
-	const formats = new FormatImport(src, other);
-	const store = new DataStore(src.ctx.data);
-	const places = new Map<number, number>();
-	const locate = (offset: number) => {
-		const known = places.get(offset);
-		if (known !== undefined) return known;
-		const { data } = other.ctx;
-		if (!data || offset + 4 > data.length) return skip('unsupported-content');
-		const size = new DataView(data.buffer, data.byteOffset + offset, 4).getInt32(0, true);
-		if (size < 6 || offset + size > data.length) return skip('unsupported-content');
-		const to = store.add(data.slice(offset, offset + size));
-		places.set(offset, to);
-		return to;
-	};
-	const paragraphs = other.paragraphs.filter((p) => p.cpStart < end && p.cpEnd > start && start < end);
-	const outer = outerDepth(other, paragraphs, start, end);
-	const marks = marksIn(other, start, end);
-	const pictures = other.objects.inlinePictures;
-	let count = 0;
-	const sections = new Set(other.structure.sections.slice(0, -1).map((s) => s.end - 1));
-	const content: { paragraphs: FieldContent['paragraphs']; tail: RichText; placed: true; opening: true; line: Uint8Array } = { paragraphs: [], tail: richText(), placed: true, opening: true, line: formats.plain(at.style) };
-	for (const p of paragraphs) {
-		const from = Math.max(start, p.cpStart), to = Math.min(end, p.cpEnd), whole = to === p.cpEnd;
-		if (sections.has(p.cpEnd - 1) && whole) return skip('section-break');
-		const block = readBlock(other, p.cpStart, p.cpEnd), role = tableRole(p);
-		const text = richText();
-		let offset = from - p.cpStart;
-		for (const run of sliceRuns(block.runs, offset, to - p.cpStart)) {
-			const own = block.text.slice(offset, offset + run.length);
-			// Every special character is a picture that can be read, or the data of a field.
-			const data = own.includes('\u0001') && filterPrls(run.grpprl, (op) => op === FIELD_DATA).at(-1) === 1;
-			const drawn = pictures.filter((x) => x.cp >= p.cpStart + offset && x.cp < p.cpStart + offset + run.length).length;
-			if (ANCHORS.test(own) || (!data && own.split('\u0001').length - 1 !== drawn)) return skip('unsupported-content');
-			count += drawn;
-			append(text, own, formats.map(run.grpprl, own.includes('\u0001') ? locate : undefined));
-			offset += run.length;
-		}
-		text.marks.push(...marks.filter((m) => m.offset >= from && m.offset < to).map((m) => ({ ...m, offset: m.offset - from })));
-		if (!whole) { content.tail = text; continue; }
-		const [stored] = block.paragraphs, { istd, grpprl } = stored!.expanded ?? stored!;
-		const own = formats.map(filterPrls(grpprl, (op) => !PLACES.has(op))), nested = depth(p) - outer, level = nested && nested + within;
-		// The mark of a cell or row depends on how deep the table stands.
-		if (role !== 'none') text.text = text.text.slice(0, -1) + (level > 1 ? '\r' : '\u0007');
-		content.paragraphs.push({ ...text, nested: nested > 0, istd: formats.style(istd), grpprl: concatBytes([
-			...withLook(formats.listLook(istd, filterPrls(grpprl, (op) => !PLACES.has(op) && sprmGroup(op) === 1)), own), ...membership(level || within, nested ? role : 'none'),
-		]) });
-	}
+	const from = new TextImport(src, other), main = src.ctx.storyOf(at.cpStart) === 'main';
+	const outer = outerDepth(other, start, end);
+	if (other.structure.sections.slice(0, -1).some((s) => s.end > start && s.end <= end)) return skip('section-break');
+	const inside = (x: { readonly refCp: number }) => x.refCp >= start && x.refCp < end;
+	const notes = [...other.structure.footnotes, ...other.structure.endnotes].filter(inside);
+	if (notes.length && !main) return skip('note-outside-main-text');
+	const place = (cp: number) => cp - start;
+	const { paragraphs, tail, pictures } = from.read(start, end, { known: new Set(notes.map((x) => x.refCp)), dropped: new Set() }, outer, depth(at));
+	const companions = [
+		importNotes(from, 'footnotes', start, end, place), importNotes(from, 'endnotes', start, end, place),
+	].filter((x) => x !== undefined);
 	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: b.cpStart - start, end: b.cpEnd - start }));
-	return { content: { ...content, pictures: count }, formats, data: places.size ? store.data : undefined, bookmarks };
-}
-
-/** Formatting in front of that of the paragraph, on both sides of a tracked change of it. */
-function withLook(look: Uint8Array, own: Uint8Array): Uint8Array[] {
-	const prls = splitPrls(own), wall = prls.findIndex((p) => p.opcode === TRACKED) + 1;
-	return look.length ? [look, joinPrls(prls.slice(0, wall)), ...(wall ? [look] : []), joinPrls(prls.slice(wall))] : [own];
-}
-
-function membership(level: number, role: ReturnType<typeof tableRole>): Uint8Array[] {
-	if (!level) return [];
-	const cell = role === 'cell', row = role === 'row';
-	return [
-		prl(IN_TABLE, 1), prl(DEPTH, level, level >> 8, 0, 0),
-		...(level > 1 ? [...(cell || row ? [prl(NESTED_CELL, 1)] : []), ...(row ? [prl(NESTED_ROW, 1)] : [])] : row ? [prl(ROW_END, 1)] : []),
-	];
+	const { formats } = from;
+	return { content: { paragraphs, tail, pictures, placed: true, opening: true, line: formats.plain(at.style) }, formats, data: from.data, bookmarks, companions };
 }
 
 /** Tables around the range. Tables that begin or end inside must be whole. */
-function outerDepth(src: EditSource, paragraphs: readonly EditSource['paragraphs'][number][], start: number, end: number): number {
-	if (!paragraphs.length) return 0;
+function outerDepth(src: EditSource, start: number, end: number): number {
+	if (start >= end) return 0;
 	const { start: shift } = src.ctx.extents.main;
 	let outer = 0;
 	for (const t of src.structure.tables) {
@@ -162,26 +87,40 @@ function outerDepth(src: EditSource, paragraphs: readonly EditSource['paragraphs
 	return outer;
 }
 
-/** The text and look of the result, to tell whether the field shows it already. */
-export function importedContent(src: EditSource, f: DocField, request: ImportRequest): FieldContent {
-	return dressed(src, f, request, convert(src, request, paragraphAt(src, f.cpBegin))).content;
+/** The text and look of the result, to tell whether the field shows it already; `plain` when text is all there is. */
+export function importedContent(src: EditSource, f: DocField, request: ImportRequest): { content: FieldContent; plain: boolean } {
+	const { content, companions } = dressed(src, f, request, convert(src, request, paragraphAt(src, f.cpBegin)));
+	return { content, plain: !companions.length };
 }
 
 /** Put the text of the other document in place of the result. */
 export function writeImported(src: EditSource, f: DocField, request: ImportRequest): EditOutcome {
 	const plan = dressed(src, f, request, convert(src, request, paragraphAt(src, f.cpBegin)));
-	const { content, formats, data, bookmarks } = plan;
+	const { content, formats, data, bookmarks, companions } = plan;
 	// A bookmark from the beginning takes in the line before a table too.
 	const start = contentStart(f, content), first = (f.cpSeparator ?? f.cpEnd) + 1;
-	return chain(src, [
+	const items: Partial<Record<keyof ItemCounts, number>> = {};
+	for (const c of companions) for (const [key, n] of Object.entries(c.items) as [keyof ItemCounts, number][]) items[key] = (items[key] ?? 0) + n;
+	const names = new Set(bookmarks.map((b) => b.name.toLowerCase()));
+	const outcome = chain(src, [
+		// Bookmarks of the text that goes away go with it, and those that come again move.
+		(s) => removeBookmarks(s, (b) => b.start >= first && b.end <= f.cpEnd && (names.has(b.name.toLowerCase()) || (b.start > first && b.end < f.cpEnd))),
 		(s) => formats.write(s) ?? { bytes: s.bytes, text: s.ctx.text, moves: [] },
-		(s) => writeContent(s, f, content, data && { data, hasPictures: true }),
+		...(data ? [(s: EditSource): EditOutcome => ({ bytes: writeEdit(s, { data, hasPictures: true }), text: s.ctx.text, moves: [] })] : []),
+		...companions.flatMap((c) => c.before?.(start) ?? []),
+		(s) => writeContent(s, f, content, {
+			references: new Map(companions.flatMap((c) => [...c.references?.(s, start) ?? []])),
+			tables: (at, moved) => new Map(companions.flatMap((c) => [...c.tables?.(s, at, moved) ?? []])),
+		}),
+		...companions.flatMap((c) => c.after?.(start) ?? []),
 		(s) => {
 			// A bookmark that the document has elsewhere stays there.
 			const added = bookmarks.filter((b) => NAME.test(b.name) && !s.bookmarks.some((x) => x.name.toLowerCase() === b.name.toLowerCase()));
 			return added.length ? placeBookmarks(s, added.map((b) => ({ name: b.name, start: b.start ? start + b.start : first, end: start + b.end }))) : { bytes: s.bytes, text: s.ctx.text, moves: [] };
 		},
 	]);
+	const pictures = (outcome.items?.pictures ?? 0) + (items.pictures ?? 0);
+	return { ...outcome, items: { ...outcome.items, ...items, pictures } };
 }
 
 /** Apply the format switch of the field. */
@@ -189,7 +128,7 @@ function dressed(src: EditSource, f: DocField, { look }: ImportRequest, plan: Im
 	const { content, formats } = plan;
 	const parts = [...content.paragraphs, content.tail];
 	if (look === undefined) return plan;
-	if (parts.some((x) => /[\u0001\u0007\u0013]/u.test(x.text)) || content.paragraphs.some((x) => isTableText(x.grpprl))) return skip('unsupported-format');
+	if (parts.some((x) => /[\u0001\u0002\u0005\u0007\u0008\u000c\u0013]/u.test(x.text)) || content.paragraphs.some((x) => isTableText(x.grpprl))) return skip('unsupported-format');
 	const p = paragraphAt(src, f.cpBegin);
 	if (look === 'CHARFORMAT') {
 		const block = readBlock(src, p.cpStart, p.cpEnd), letter = src.ctx.text.slice(f.cpBegin + 1).search(/\S/u) + f.cpBegin + 1 - p.cpStart;
