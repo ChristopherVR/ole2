@@ -1,6 +1,6 @@
 /**
  * Text of another document as a field result: paragraphs, tables, pictures,
- * lists, fields, and notes, with the
+ * lists, fields, notes and comments, with the
  * formatting they had. INCLUDETEXT uses it for a document that the caller supplies.
  *
  * @module doc-import-content
@@ -16,7 +16,7 @@ import type { EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 import { skip } from './doc-field-format.js';
 import type { FormatImport } from './doc-import-formats.js';
-import { importNotes } from './doc-import-notes.js';
+import { commentsIn, importComments, importNotes } from './doc-import-notes.js';
 import type { Companion } from './doc-import-notes.js';
 import { TextImport } from './doc-import-text.js';
 import type { DocField } from './doc-objects-types.js';
@@ -35,7 +35,7 @@ interface Imported {
 	readonly data: Uint8Array | undefined;
 	/** Bookmarks inside, from the beginning of the content. */
 	readonly bookmarks: readonly { readonly name: string; readonly start: number; readonly end: number }[];
-	/** Notes. */
+	/** Notes and comments. */
 	readonly companions: readonly Companion[];
 }
 
@@ -60,12 +60,15 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	const inside = (x: { readonly refCp: number }) => x.refCp >= start && x.refCp < end;
 	const notes = [...other.structure.footnotes, ...other.structure.endnotes].filter(inside);
 	if (notes.length && !main) return skip('note-outside-main-text');
-	const place = (cp: number) => cp - start;
-	const { paragraphs, tail, pictures } = from.read(start, end, { known: new Set(notes.map((x) => x.refCp)), dropped: new Set() }, outer, depth(at));
+	// Word leaves comments out of headers, notes and text boxes.
+	const found = commentsIn(other, start, end), comments = main ? found.comments : [];
+	const dropped = main ? found.dropped : new Set(other.structure.comments.filter(inside).map((c) => c.refCp));
+	const gone = [...dropped].sort((a, b) => a - b), place = (cp: number) => cp - start - gone.filter((x) => x < cp).length;
+	const { paragraphs, tail, pictures } = from.read(start, end, { known: new Set([...notes, ...comments].map((x) => x.refCp)), dropped }, outer, depth(at));
 	const companions = [
-		importNotes(from, 'footnotes', start, end, place), importNotes(from, 'endnotes', start, end, place),
+		importNotes(from, 'footnotes', start, end, place), importNotes(from, 'endnotes', start, end, place), importComments(from, comments, end, place),
 	].filter((x) => x !== undefined);
-	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: b.cpStart - start, end: b.cpEnd - start }));
+	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: place(b.cpStart), end: place(b.cpEnd) }));
 	const { formats } = from;
 	return { content: { paragraphs, tail, pictures, placed: true, opening: true, line: formats.plain(at.style) }, formats, data: from.data, bookmarks, companions };
 }

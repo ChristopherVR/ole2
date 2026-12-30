@@ -58,6 +58,13 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 		expect(replaced('notes').notes).toEqual([]);
 	});
 
+	it('comments whose text begins in the range, with their answers', () => {
+		const { parts } = compare('comments');
+		// Two more fields take the mark of a comment, but not the beginning of the text it is about.
+		expect(parts.comments.map((c) => c.at(-1))).toEqual(['\u0005own a|', '\u0005about alpha|', '\u0005about more|two lines|', '\u0005an answer|', '\u0005own e|']);
+		expect(replaced('comments').comments).toEqual([]);
+	});
+
 	it('leaves the field alone where Word gives an error or breaks the document', () => {
 		const reason = (kind: string, change: (d: DocDocument) => number, code = '') => {
 			const d = createDoc();
@@ -70,6 +77,8 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 			return openEditSource(d.getBytes()).structure.footnotes[0]!.range.cpStart + 4;
 		};
 		expect(reason('notes', note)).toMatchObject({ status: 'skipped', reason: 'note-outside-main-text', result: 'old' });
+		// Comments stay behind there.
+		expect(reason('comments', note)).toMatchObject({ status: 'updated' });
 		expect(reason('notes', () => 7, ' \\* MERGEFORMAT')).toMatchObject({ reason: 'unsupported-format' });
 	});
 });
