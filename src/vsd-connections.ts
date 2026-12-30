@@ -25,6 +25,7 @@ import {
 } from './vsd-route.js';
 import type { VsdRouteSpacing } from './vsd-route-boxes.js';
 import { vsdObstacle, vsdPathBoxes } from './vsd-route-lanes.js';
+import { sideOfVsdDirection } from './vsd-route-points.js';
 import { staysWithoutVsdShape, vsdWakeOf, type VsdWake } from './vsd-route-wake.js';
 import {
 	hasJumpRoom,
@@ -411,7 +412,8 @@ function targetOf(
 	});
 	const corners = [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)];
 	const box = boxAround(corners);
-	const outline = readVsdOutline(sheet);
+	// The other points do not matter to a connector that is glued to one of them.
+	const outline = readVsdOutline(sheet, pointIndex === undefined);
 	if (pointIndex !== undefined) {
 		const at = { section: POINT_SECTION, row: pointIndex };
 		const point = toPage(sheet.read({ ...at, cell: 0 }), sheet.read({ ...at, cell: 1 }));
@@ -419,12 +421,16 @@ function targetOf(
 		const sides = (Object.keys(gaps) as (keyof typeof gaps)[]).filter((side) => Math.abs(gaps[side]) < SAME);
 		const level = corners.every(({ x, y }) =>
 			(Math.abs(x - box.left) < SAME || Math.abs(x - box.right) < SAME) && (Math.abs(y - box.bottom) < SAME || Math.abs(y - box.top) < SAME));
-		// A point with a direction of its own is left another way.
-		const plain = [2, 3].every((cell) => !sheet.read({ ...at, cell }));
-		const side = !group && level && plain && outline && sides.length === 1 ? sides[0] : undefined;
+		const isInside = Object.values(gaps).every((gap) => gap > SAME);
+		const direction = { x: Number(sheet.read({ ...at, cell: 2 })), y: Number(sheet.read({ ...at, cell: 3 })) };
+		const isLed = !!(direction.x || direction.y);
+		const [origin, tip] = [toPage(0, 0), toPage(direction.x, direction.y)];
+		const side = isLed ? sideOfVsdDirection({ x: tip.x - origin.x, y: tip.y - origin.y })
+			: sides.length === 1 ? sides[0] : undefined;
+		const isUsual = !group && level && outline && (isLed ? side && (isInside || sides.length === 1) : side || isInside);
 		return {
 			box: boxAround([point]), outline: { corners: [] }, upright: true, group, exact: false,
-			...(side ? { at: { box, point, side } } : {}),
+			...(isUsual ? { at: { box, point, ...(side ? { side } : {}) } } : {}),
 		};
 	}
 	const [first, second] = corners as [VsdRoutePoint, VsdRoutePoint];

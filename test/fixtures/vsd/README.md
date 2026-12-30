@@ -72,6 +72,11 @@ which come last. Angles are in degrees here. About half of them were drawn after
 `native-routes.vsd` was made by the same script from `native-routes.txt` with `-SavePath`: a page for
 each case, among them shapes with a side that is an arc or part of an ellipse, and groups.
 
+`native-glued-points.vsd` was made by `generate-native-glued-points-fixture.ps1` from `native-glued-points-list.json`:
+54 pages with a connector at points inside shapes or with a direction of their own. `native-glued-points.json` holds
+for each page the place to which Visio then moved the second shape, and the path before and after. `glued-points.json`
+holds 480 more such connectors in the form of the list, with the path in place of the move.
+
 `native-point-routes.vsd` was made by `generate-native-point-routes-fixture.ps1` from
 `native-point-routes.txt`: 16 pages, each with two
 rectangles and a connector between points in the middle of their sides, for every pair of sides.

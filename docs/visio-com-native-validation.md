@@ -392,6 +392,10 @@ All of these were compared with Visio 16.
   first. Then shapes and connectors were moved, added, deleted or put in front or behind. Of the drawings and
   changes that were written none differed from Visio (which failed itself in 31), apart from 15 samples with `LineJumpCode` 4 or 5 in which Visio
   drew no jumps at all: it stops drawing these after some dozen pages in one session (`line-jump-edits.json`).
+- **Glue to points inside shapes and with a direction.** A direction leads into the shape, so the line leaves on the
+  other side. Of 660 new samples, a part of them turned, turned over, ellipses or diamonds, 293 were written and none
+  differed from Visio (`glued-points.json`, `native-glued-points.vsd`). The others were refused, most of them because
+  a line lies too close to another or the end at a whole shape is not known.
 - **Instances.** The record that finds the shapes of a master in an instance held a wrong place in files of earlier
   versions of this package. Now 23 instances of upgraded drawings, and the connectors and instances of new ones, follow a
   change of their size in Visio as Visio's own do; 8 of the 23 did before.

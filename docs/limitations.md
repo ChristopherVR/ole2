@@ -188,7 +188,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 - Visio computes the route of a dynamic connector and publishes no rules for it. A route is written where every sample matched Visio, those that were not used to find the rule too. Refused (`glued-connector`, `obstructed-connector`) unless `connectorRouting` is `'simple'`:
   - shapes that overlap, in other styles than right-angled, or that only just overlap;
   - shapes so placed that two routes are nearly as good;
-  - glue to single connection points inside a shape or with a direction of their own, on shapes closer than 0.4 inch or with lines closer than 0.18 inch, from a point to a whole shape that is not ahead of it and beside it, and in other styles than right-angled;
+  - glue to single connection points on shapes closer than 0.4 inch or with lines closer than 0.18 inch, from a point to a whole shape that is not ahead of it and beside it, and in other styles than right-angled; glue to a point in the middle of a shape (farther than a sixth of its size from every side) without a direction of its own, where two sides of it are as good and the last digits of Visio's numbers decide;
   - several shapes in the way that leave no single free lane;
   - lines within 0.25 inch beside another connector, two connectors from one side of a shape where one changes the route of the other, and crossings within 0.1 inch of a corner or 0.5 inch of each other;
   - connectors with a path made by hand.

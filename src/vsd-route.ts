@@ -20,7 +20,7 @@ import {
 } from './vsd-route-boxes.js';
 
 import { vsdLanes, type VsdRouteObstacle } from './vsd-route-lanes.js';
-import { vsdPointBend, vsdPointRoute, type VsdSidePoint } from './vsd-route-points.js';
+import { vsdPointBend, vsdPointRoute, type VsdGluedPoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -38,8 +38,8 @@ export interface VsdRouteTarget {
 	readonly group: boolean;
 	/** Lines end at the connection point in the middle of each side of the box. */
 	readonly pinned?: boolean;
-	/** The connector is glued to this point on a side of a shape; `box` is the point alone. */
-	readonly at?: VsdSidePoint;
+	/** The connector is glued to this point of a shape; `box` is the point alone. */
+	readonly at?: VsdGluedPoint;
 	/** False where the outline is only a stand-in for one that Visio computes otherwise. */
 	readonly exact: boolean;
 }
