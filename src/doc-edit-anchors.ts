@@ -91,6 +91,17 @@ function startCommentsAt(src: EditSource, from: number, to: number): EditOutcome
 	return changed ? { ...same, bytes: writeEdit(src, { tables: new Map([[COMMENT_STARTS, table]]) }) } : same;
 }
 
+/**
+ * The end of the range behind the comment marks right after it. Word's user cannot tell the marks from the
+ * text before them, so a comment on text that goes is treated as if its mark had been selected too.
+ */
+function behindMarks(src: EditSource, start: number, end: number): number {
+	const starts = new Map(src.structure.comments.map((c) => [c.refCp, c.scope && c.scope.cpEnd > c.scope.cpStart ? c.scope.cpStart : Infinity]));
+	let to = end;
+	while (end > start && (starts.get(to) ?? Infinity) < end) to++;
+	return to;
+}
+
 /** Whether Word keeps all that `[from, to)` anchors: drawings at its ends, or a comment on text before it. */
 export function keepsAnchors(src: EditSource, from: number, to: number): boolean {
 	const kept = keptMarks(src, from, to);
@@ -103,7 +114,7 @@ export function keepsAnchors(src: EditSource, from: number, to: number): boolean
 export function replaceWithAnchors(src: EditSource, from: number, to: number, value: unknown, edges = false): EditOutcome {
 	storyAt(src, from, to);
 	const [start, first] = wholeFields(src, from, to);
-	let end = first;
+	let end = edges ? first : behindMarks(src, start, first);
 	const steps: Step[] = [];
 	const total = anchored(src, start, end, edges).length;
 	for (let i = 0; i < total; i++) {
@@ -122,7 +133,7 @@ export function replaceWithAnchors(src: EditSource, from: number, to: number, va
 		while (tail > start && s.ctx.text[tail - 1] === '\b') tail--;
 		const last = kept.filter((cp) => cp < tail).length;
 		const edits = cuts.flatMap((c, i): Step[] => (c.from < c.to || (i === last && value !== '') ? [(x) => replaceText(x, c.from, c.to, i === last ? value : '')] : [])).reverse();
-		return chain(s, kept.length ? [...edits, (x) => startCommentsAt(x, start, end + x.ctx.text.length - s.ctx.text.length)] : edits);
+		return chain(s, kept.length || !edges ? [...edits, (x) => startCommentsAt(x, start, end + x.ctx.text.length - s.ctx.text.length)] : edits);
 	});
 	return chain(src, steps);
 }

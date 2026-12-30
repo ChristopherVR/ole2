@@ -232,6 +232,29 @@ describe('replaceRange with removeAnchors', () => {
 		expect([one!.scope, two!.scope!.cpStart]).toEqual([{ cpStart: 11, cpEnd: 15 }, 18]);
 	});
 
+	it('leaves comments at the ends of the range on the side where Word leaves them', () => {
+		// Results of typing over these letters in Word 16, whose user cannot select the mark of a comment (©) by itself.
+		const commented = (scopes: ReadonlyArray<readonly [number, number]>) => {
+			const d = createDoc();
+			d.replaceRange(0, 0, 'abcdefgh');
+			for (const [from, to] of [...scopes].reverse()) d.addComment(from, to, 'remark');
+			return d;
+		};
+		const show = (d: DocDocument) => {
+			const { comments } = openEditSource(d.getBytes()).structure, text = [...d.paragraphs[0]!.text.replaceAll('\u0005', '©'), ''];
+			return text.map((ch, i) => `${comments.some((c) => c.scope?.cpEnd === i) ? ']' : ''}${comments.some((c) => c.scope?.cpStart === i) ? '[' : ''}${ch}`).join('');
+		};
+		expect(show(commented([[2, 5]]))).toBe('ab[cde]©fgh');
+		for (const [scopes, letters, word] of [
+			[[[2, 5]], 'c', 'abXY[de]©fgh'], [[[2, 5]], 'bc', 'aXY[de]©fgh'], [[[2, 5]], 'd', 'ab[cXYe]©fgh'], [[[2, 5]], 'e', 'ab[cd]©XYfgh'], [[[2, 5]], 'de', 'ab[c]©XYfgh'], [[[2, 5]], 'cde', 'abXYfgh'], [[[2, 5]], 'f', 'ab[cde]©XYgh'],
+			[[[4, 8]], 'gh', 'abcd[ef]©XY'], [[[0, 8]], 'ab', 'XY[cdefgh]©'], [[[1, 5], [3, 6]], 'bcde', 'aXY[f]©gh'], [[[1, 5], [3, 6]], 'cde', 'a[b]©XY[f]©gh'], [[[3, 3]], 'c', 'abXY©defgh'],
+		] as const) {
+			const d = commented(scopes), text = d.paragraphs[0]!.text;
+			d.replaceRange(text.indexOf(letters[0]!), text.indexOf(letters.at(-1)!) + 1, 'XY', rm);
+			expect(show(d), `${JSON.stringify(scopes)} ${letters}`).toBe(word);
+		}
+	});
+
 	it('takes whole fields, and XML tags that lie in the range', () => {
 		const d = source();
 		d.addField(8, 'QUOTE "x"', 'result');
