@@ -16,8 +16,8 @@ export interface Span {
 }
 export interface TextArea {
 	readonly height: number;
-	/** Width without the parts that are taken. */
-	readonly width?: number;
+	/** Width of the area, with the parts that are taken. */
+	readonly width: number;
 	/** Free parts of a line, from left to right. */
 	readonly spans: (top: number, height: number) => readonly Span[];
 	/** Where a line that finds no room can be tried again; undefined below everything that is in the way. */
@@ -34,8 +34,8 @@ export interface TextFlow {
 	readonly lines: readonly TextLine[];
 	/** Height of the text in each area. */
 	readonly heights: readonly number[];
-	/** A word is wider than its line, so that it had to be cut. */
-	readonly cut: boolean;
+	/** Number of the first line, counted from 0, with a word that is wider and had to be cut; undefined from the fourth line on. */
+	readonly cut: number | undefined;
 }
 interface Filled {
 	readonly end: number;
@@ -50,6 +50,10 @@ const TOKENS = /\v|\t|[ \u2002\u2003]+|[^ \t\v\u2002\u2003-]*-+|[^ \t\v\u2002\u2
 const SPACES = ' \u2002\u2003';
 const DEFAULT_TAB = 36;
 export const NEAR = 0.01;
+/** Lines hold text up to their width; this only covers what is lost in sums. */
+const WIDE = 0.001;
+/** Publisher makes text smaller for a word that is too wide in one of these lines; further down it cuts the word. */
+const WHOLE_WORDS = 3;
 const MAX_LINES = 100_000;
 
 const extent = (measure: PubTextMeasure, text: string, format: PubCharacterFormat): PubTextExtent => {
@@ -60,7 +64,7 @@ const extent = (measure: PubTextMeasure, text: string, format: PubCharacterForma
 /** An area without anything in the way. */
 export const plainArea = (width: number, height = Number.POSITIVE_INFINITY): TextArea => {
 	const whole = [{ left: 0, right: width }];
-	return { height, spans: () => whole };
+	return { height, width, spans: () => whole };
 };
 
 export function flowText(source: TextSource, areas: readonly TextArea[], measure: PubTextMeasure, resize: (size: number) => number = (size) => size, hyphenate?: PubMeasureOptions['hyphenate']): TextFlow {
@@ -121,11 +125,11 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 				tall = Math.max(tall, size.lineHeight);
 				continue;
 			}
-			while (at + size.width > room() + NEAR) {
+			while (at + size.width > room() + WIDE) {
 				if (hyphenate) {
 					// The places count from the start of the word, which can be in the line before.
 					const word = tokens[index]!.from;
-					const free = room() + NEAR - at - extent(measure, '-', formatAt(start)).width;
+					const free = room() + WIDE - at - extent(measure, '-', formatAt(start)).width;
 					const place = Math.max(0, ...hyphenate(text.slice(word, to)).filter((item) => Number.isInteger(item) && item > start - word && word + item < to && between(start, word + item).width <= free));
 					if (place) return { end: word + place, tall: Math.max(tall, between(start, word + place).lineHeight), cut: false, empty: false };
 				}
@@ -135,12 +139,13 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 				let letters = start;
 				for (; letters < to; letters++) {
 					const letter = between(letters, letters + 1);
-					if (at + letter.width > room() + NEAR && filled) break;
+					if (at + letter.width > room() + WIDE && filled) break;
 					at += letter.width;
 					tall = Math.max(tall, letter.lineHeight);
 					filled = true;
 				}
-				return { end: letters, tall, cut: true, empty: false };
+				// One letter that is wider than the line has nothing to cut.
+				return { end: letters, tall, cut: letters < to || start > tokens[index]!.from, empty: false };
 			}
 			at += size.width;
 			tall = Math.max(tall, size.lineHeight);
@@ -151,7 +156,8 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 
 	const lines: TextLine[] = [];
 	const heights = areas.map(() => 0);
-	let area = 0, top = 0, inArea = 0, cut = false;
+	let area = 0, top = 0, inArea = 0;
+	let cut: number | undefined;
 	const nextArea = (): boolean => {
 		if (area + 1 >= areas.length) return false;
 		area++;
@@ -192,7 +198,7 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 			lines.push({ area, top, height: need, start: from, end: line.end });
 			if (lines.length > MAX_LINES) refusePub('The text has too many lines');
 			heights[area] = top + need;
-			cut ||= line.cut;
+			if (line.cut && lines.length <= WHOLE_WORDS) cut ??= lines.length - 1;
 			top += step;
 			inArea++;
 			first = false;

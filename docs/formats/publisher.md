@@ -185,7 +185,7 @@ const rowHeights = tables[0].table.measureRows(measure);
 ```
 
 - `shape.textFit` is `none`, `shrink` (smaller when the text runs over) or `bestFit` (smaller or larger).
-- `shape.measureText(measure)` returns `fontSizePoints`, `lineCount`, `heightPoints`, `overflows` and the `lines` in this frame without a change. It follows columns, linked frames, vertical text and shapes in front of the frame. `shape.fitText(measure)` also stores the size, as Publisher does.
+- `shape.measureText(measure)` returns `fontSizePoints`, `lineCount`, `heightPoints`, `overflows` and the `lines` in this frame without a change. It follows columns, linked frames, vertical text and shapes in front of the frame, also when the text changes its size. `shape.fitText(measure)` also stores the size, as Publisher does.
 - `lineHeight` is ascender + descender + line gap of the font. Fonts that Publisher shows take these from the typographic values of the OS/2 table.
 - `table.measureRows(measure)` returns the height each row needs, at least its stored one. Pass them to `table.setRowHeight` to store them.
 - Pass `{ hyphenate: (word) => [3, 6] }` as a second argument to divide words after those characters where `shape.hyphenation` is on.

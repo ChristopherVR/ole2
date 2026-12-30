@@ -76,12 +76,6 @@ describe('text settings of a frame', () => {
 		expect(() => again.setColumns(64)).toThrow(UnsupportedOle2EditError);
 		expect(() => again.setColumns(0)).toThrow(UnsupportedOle2EditError);
 	});
-	it('refuses text in columns that changes its size', () => {
-		const shape = createPub().pages[0]!.addTextBox({ x: 0, y: 0, width: 200, height: 90 }, 'a');
-		shape.setColumns(2, 6);
-		shape.textFit = 'shrink';
-		expect(() => shape.measureText(letters)).toThrow(/columns/);
-	});
 	it('refuses an outline that is not known', () => {
 		const page = createPub().pages[0]!;
 		const shape = page.addTextBox({ x: 0, y: 0, width: 200, height: 90 }, 'a');
