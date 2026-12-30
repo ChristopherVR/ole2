@@ -17,7 +17,7 @@ import type { PictureSize } from './icon.js';
 import { openPicture, paintPicture, sampler, unturned, type PaintedPicture, type Turn } from './picture-paint.js';
 import { presetOutline, type Contour, type PresetOutline } from './preset-path.js';
 import { facesOf, shadedFill } from './preset-shades.js';
-import { castGlow, castShadow, type Caster, type Shadow } from './shadows.js';
+import { castGlow, castShadow, shadowWay, type Caster, type Shadow } from './shadows.js';
 import type { FillPicture, ShapeLooks, Sides } from './shape-looks.js';
 import { linesOf, runs, style, widthOf, type Look } from './text-lines.js';
 import { wordArtLetters } from './word-art.js';
@@ -183,7 +183,26 @@ export function drawShape(canvas: EmfCanvas, shape: XlsReadonly<XlsShape>, { wid
 			const [x, y] = place([letter.x, letter.y]);
 			return { ...letter, x, y, across: way(letter.across), down: way(letter.down) };
 		});
-		canvas.lettering(letters, fill, stroke, boundsOf(([[0, 0], [width, 0], [width, height], [0, height]] as Point[]).map(place)));
+		const box: Point[] = [[0, 0], [width, 0], [width, height], [0, height]];
+		for (const shadow of looks.shadows) {
+			// Letters have no outlines here that could be blurred.
+			const { there } = shadowWay(shadow, boundsOf(shadow.turns ? box : box.map(place)));
+			const map = (point: Point): Point => (shadow.turns ? place(there(unturned(turn)(...point))) : there(point));
+			const [x0, y0] = map([0, 0]);
+			const lean = (vector: Point): Point => {
+				const [x, y] = map(vector);
+				return [x - x0, y - y0];
+			};
+			const cast = letters.map((letter) => {
+				const [x, y] = map([letter.x, letter.y]);
+				return { ...letter, x, y, across: lean(letter.across), down: lean(letter.down) };
+			});
+			const share = shadow.opacity * (fill === undefined ? 1 : (shape.fill?.opacity ?? 1));
+			const { x, y, w, h } = boundsOf(box.map((point) => map(place(point))));
+			const margin = Math.max(w, h) / 4;
+			canvas.lettering(cast, fill === undefined && stroke ? undefined : share < 0.996 ? { base: shadow.rgb, opacity: share } : shadow.rgb, fill === undefined && stroke ? { ...stroke, rgb: shadow.rgb } : undefined, { x: x - margin, y: y - margin, w: w + margin * 2, h: h + margin * 2 });
+		}
+		canvas.lettering(letters, fill, stroke, boundsOf(box.map(place)));
 		return;
 	}
 	const type = shape.type === undefined ? undefined : typeOfPreset(shape.type);

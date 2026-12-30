@@ -67,7 +67,8 @@ function walker(points: readonly Point[]): { length: number; at: (part: number) 
 export function wordArtLetters(type: number, { text, font = 'Arial', bold, italic }: XlsWordArtText, width: number, height: number, adjustments?: readonly (number | null | undefined)[]): Letter[] {
 	const outline = presetOutline(type, width, height, adjustments);
 	const curves = (outline?.parts ?? []).flatMap(({ contours }) => contours).filter(({ points }) => points.length > 1).map(({ points }) => walker(points));
-	const lines = text.split('\n').map((line) => line.trimEnd());
+	// Excel stores the end of the last paragraph too.
+	const lines = text.replace(/\n$/, '').split('\n').map((line) => line.trimEnd());
 	if (!curves.length || !lines.some(Boolean)) return [];
 	const measure = (part: string): number => textWidth(part, 1, bold, font);
 	const widths = lines.map((line) => Math.max(0.1, measure(line) - SIDE * 2));

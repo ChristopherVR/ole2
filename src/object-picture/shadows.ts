@@ -48,7 +48,7 @@ export interface Caster {
 const SHARP = 160_000;
 
 /** The way of a point of the shape to its shadow, and back. */
-function ways(shadow: Shadow, { x, y, w, h }: Frame): { there: (point: Point) => Point; back: (point: Point) => Point } {
+export function shadowWay(shadow: Shadow, { x, y, w, h }: Frame): { there: (point: Point) => Point; back: (point: Point) => Point } {
 	const [cx, cy] = [x + w * (0.5 + shadow.originX), y + h * (0.5 + shadow.originY)];
 	const { scaleX: a, skewX: b, skewY: c, scaleY: d } = shadow;
 	const area = a * d - b * c || 1e-6;
@@ -78,7 +78,7 @@ export function castShadow(canvas: EmfCanvas, shadow: Shadow, caster: Caster): v
 	const { areas, lines, stroke, opacity, seen, place, back } = caster;
 	const all = [...areas.flat(2), ...lines.flatMap(({ points }) => points)];
 	if (!all.length || shadow.opacity <= 0) return;
-	const { there, back: from } = ways(shadow, boundsOf(all));
+	const { there, back: from } = shadowWay(shadow, boundsOf(all));
 	const moved = (points: readonly Point[]): Point[] => points.map((point) => place(there(point)));
 	const [fills, strokes] = [areas.map((parts) => parts.map(moved)), stroke ? lines.map(({ points, closed }) => ({ closed, points: moved(points) })) : []];
 	const { rgb } = shadow;
