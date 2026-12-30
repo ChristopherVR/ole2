@@ -10,6 +10,7 @@ import { styleParagraphProps } from './doc-edit-ops.js';
 import { concatBytes, filterPrls, prl } from './doc-edit-prl.js';
 import type { EditSource } from './doc-edit-source.js';
 import { skip } from './doc-field-format.js';
+import { fontKerning } from './doc-font-kerning.js';
 import { fontWidth } from './doc-font-widths.js';
 import { chapterText, listPlaces } from './doc-list-numbers.js';
 import { levelNumber } from './doc-number-formats.js';
@@ -23,6 +24,8 @@ export interface DocMeasuredFont {
 	readonly sizePt: number;
 	readonly bold: boolean;
 	readonly italic: boolean;
+	/** Whether pairs of letters are kerned at this size. */
+	readonly kerning?: boolean;
 }
 
 /**
@@ -211,7 +214,7 @@ export const unescaped = <T extends { ch: string }>(characters: readonly T[]): T
 /** Width of a text in twips, for the tab stop after a number when the caller does not measure text; rough for a font that is not known. */
 export function estimatedWidth(text: string, font: DocMeasuredFont): number {
 	const known = font.fontName && fontWidth(text, font.fontName, font.bold, font.italic);
-	if (known !== undefined && known !== '') return known * font.sizePt * 20;
+	if (font.fontName && known !== undefined && known !== '') return (known + (font.kerning ? fontKerning(text, font.fontName, font.bold, font.italic) : 0)) * font.sizePt * 20;
 	const fixed = /courier|mono|consol/iu.test(font.fontName ?? '');
 	let ems = 0;
 	for (const c of text) {

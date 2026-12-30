@@ -525,7 +525,7 @@ export class DocEditor {
 			verify(src, next, outcome, { ...outcome.items, ...expected });
 			// Storages of deleted objects go with them.
 			const marks = (s: EditSource) => count(s.ctx.text, '\u0001') + count(s.ctx.text, '\u0014');
-			const unused = marks(next) < marks(src) ? new Set(src.objects.oleObjects.map((o) => o.storageName)) : new Set<string>();
+			const unused = marks(next) < marks(src) || outcome.base ? new Set(src.objects.oleObjects.map((o) => o.storageName)) : new Set<string>();
 			if (unused.size) for (const o of next.objects.oleObjects) unused.delete(o.storageName);
 			if (unused.size) {
 				const slim = dropStorages(outcome.bytes, base, unused);

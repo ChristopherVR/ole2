@@ -25,6 +25,7 @@ import { chain } from './doc-edit-text.js';
 import { tocContent } from './doc-edit-toc.js';
 import type { EntrySource } from './doc-edit-toc.js';
 import { FieldValueError, skip } from './doc-field-format.js';
+import { clearResult } from './doc-import-clear.js';
 import { importedContent, writeImported } from './doc-import-content.js';
 import type { ImportRequest } from './doc-import-content.js';
 import { languageCode } from './doc-index-order.js';
@@ -245,21 +246,32 @@ function buildOne(src: EditSource, updater: Updater, field: DocField, included: 
 	return finish(content, { columns, table: true });
 }
 
+const fieldAt = (s: EditSource, cpBegin: number): DocField => s.fields.find((f) => f.cpBegin === cpBegin) ?? skip('unsupported-content');
+
 function importSteps(src: EditSource, field: DocField, start: number, request: ImportRequest): Built {
-	let content: FieldContent;
+	let content: FieldContent, plain: boolean;
 	try {
-		content = importedContent(src, field, request);
+		({ content, plain } = importedContent(src, field, request));
 	} catch (error) {
 		if (error instanceof DocEditRefusal) return skip(error.message);
 		if (error instanceof RangeError || error instanceof TypeError) return skip('invalid-content');
 		throw error;
 	}
 	const text = [...content.paragraphs.map((x) => x.text), content.tail.text].join(''), result = text.replaceAll(/\u0013[^\u0014\u0015]*\u0014?|\u0015/gu, '');
-	const plain = !/[\u0001\u0007]/u.test(text) && content.paragraphs.every((x) => !x.nested);
+	plain &&= !/[\u0001\u0007]/u.test(text) && content.paragraphs.every((x) => !x.nested);
 	if (plain && showsContent(src, field, content, (x) => x, true)) return { field, steps: [], bookmarks: [], result, unchanged: true };
-	const held = heldInResult(src, start, field.cpEnd);
-	if (held) skip(held);
-	return { field, steps: [(s) => writeImported(s, field, request)], bookmarks: [], result, unchanged: false };
+	const write = (s: EditSource) => writeImported(s, fieldAt(s, field.cpBegin), request);
+	const steps: Step[] = heldInResult(src, start, field.cpEnd) ? [(s) => clearResult(s, start, field.cpEnd), write] : [write];
+	// Notes, drawings and sections depend on the document around them, so try before anything is changed.
+	if (steps.length > 1 || !plain) {
+		try {
+			chain(src, steps);
+		} catch (error) {
+			if (error instanceof DocEditRefusal) return skip(error.reason);
+			throw error;
+		}
+	}
+	return { field, steps, bookmarks: [], result, unchanged: false };
 }
 
 function pictureSteps(src: EditSource, field: DocField, start: number, picture: DocIncludedPicture): Step[] {

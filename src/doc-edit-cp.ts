@@ -20,6 +20,13 @@ export interface FieldMark {
 	readonly value: number;
 }
 
+/** A mark in inserted text with an entry in a table of notes, comments or drawings. */
+export interface ReferenceMark {
+	/** Offset in the inserted text. */
+	readonly offset: number;
+	readonly data: Uint8Array;
+}
+
 /** One text change in absolute document CPs: `removed` characters at `at` become `inserted` characters. */
 export interface CpEdit {
 	readonly at: number;
@@ -40,6 +47,8 @@ export interface CpEdit {
 	readonly dropReferences?: boolean;
 	/** Field characters in the inserted text, for the story's field table. */
 	readonly fieldMarks?: readonly FieldMark[];
+	/** Entries for marks in the inserted text, by the FIB index of their table. */
+	readonly references?: ReadonlyMap<number, readonly ReferenceMark[]>;
 	/** Tables the caller rewrites itself. */
 	readonly skip?: ReadonlySet<number>;
 }
@@ -179,6 +188,16 @@ function addFieldMarks(plc: RawPlc | undefined, e: CpEdit, length: number): RawP
 	return {
 		cps: [...marks.map((m) => m.cp), Math.max(plc?.cps.at(-1) ?? length + e.inserted - e.removed, (marks.at(-1)?.cp ?? -1) + 1)],
 		data: marks.map((m) => m.data),
+	};
+}
+
+/** Put entries for new marks in a table of notes, comments or drawings. */
+function addReferences(plc: RawPlc | undefined, e: CpEdit, added: readonly ReferenceMark[], length: number): RawPlc {
+	const cps = plc?.cps.slice(0, -1) ?? [], at = cps.filter((cp) => cp < e.at).length;
+	const last = plc?.cps.at(-1) ?? length + e.inserted - e.removed + 2;
+	return {
+		cps: [...cps.slice(0, at), ...added.map((r) => e.at + r.offset), ...cps.slice(at), last],
+		data: [...(plc?.data ?? []).slice(0, at), ...added.map((r) => r.data), ...(plc?.data ?? []).slice(at)],
 	};
 }
 
@@ -386,7 +405,9 @@ function shiftOnce(ctx: StoryContext, edit: CpEdit): TableUpdates {
 		if (edit.skip?.has(index)) continue;
 		const e = relative(ctx, frame, edit);
 		const plc = e && readPlc(ctx, index, size);
-		if (e?.fieldMarks && kind === 'field') out.set(index, writePlc(addFieldMarks(plc && mapCharacters(plc, e, kind), e, ctx.extents[edit.story].length), size));
+		const added = kind === 'anchor' && e ? e.references?.get(index) : undefined;
+		if (added?.length) out.set(index, writePlc(addReferences(plc && mapCharacters(plc, e!, kind), e!, added, ctx.extents[edit.story].length), size));
+		else if (e?.fieldMarks && kind === 'field') out.set(index, writePlc(addFieldMarks(plc && mapCharacters(plc, e, kind), e, ctx.extents[edit.story].length), size));
 		else if (plc) out.set(index, writePlc(mapCharacters(plc, e!, kind), size));
 	}
 	for (const [index, [frame, size, allowEmpty]] of PARTITION_PLCS) {

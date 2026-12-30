@@ -6,10 +6,11 @@
  *
  * @module doc-edit-notes
  */
-import type { TableUpdates } from './doc-edit-cp.js';
+import type { FieldMark, TableUpdates } from './doc-edit-cp.js';
 import { refuse } from './doc-edit-error.js';
 import { editableText, moveOf, replaceText, storyAt } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
+import { joinBlocks } from './doc-edit-parts.js';
 import { concatBytes, filterPrls, prl, prl16 } from './doc-edit-prl.js';
 import { readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
@@ -32,32 +33,32 @@ interface NoteLayout {
 	readonly mark: string;
 }
 
-const LAYOUT: Readonly<Record<NoteKind, NoteLayout>> = {
+export const LAYOUT: Readonly<Record<NoteKind, NoteLayout>> = {
 	footnotes: { refs: 2, text: 3, fields: 18, size: 2, textSti: 29, markSti: 38, mark: '\u0002' },
 	endnotes: { refs: 46, text: 47, fields: 48, size: 2, textSti: 43, markSti: 42, mark: '\u0002' },
 	comments: { refs: 4, text: 5, fields: 19, size: 30, textSti: 30, markSti: 39, mark: '\u0005' },
 };
 
-const OWNERS = 36;
+export const OWNERS = 36;
 const TAGS = 37;
 const TAG_STARTS = 42;
 const TAG_LIMITS = 43;
-const EXTRA = 112;
-const EXTRA_SIZE = 18;
+export const EXTRA = 112;
+export const EXTRA_SIZE = 18;
 
-interface Plc {
+export interface Plc {
 	cps: number[];
 	data: Uint8Array[];
 }
 
-function readPlc(src: EditSource, index: number, size: number): Plc {
+export function readPlc(src: EditSource, index: number, size: number): Plc {
 	const { ctx } = src;
 	const plc = ctx.plc(index, size);
 	if (!plc) return ctx.pair(index).lcb ? refuse(`invalid-table-${index}`) : { cps: [], data: [] };
 	return { cps: plc.cps.slice(), data: plc.cps.slice(1).map((_, i) => ctx.table.slice(plc.dataAt(i), plc.dataAt(i) + size)) };
 }
 
-function writePlc(plc: Plc): Uint8Array {
+export function writePlc(plc: Plc): Uint8Array {
 	const cps = new Uint8Array(plc.cps.length * 4);
 	plc.cps.forEach((cp, i) => new DataView(cps.buffer).setInt32(i * 4, cp, true));
 	return concatBytes([cps, ...plc.data]);
@@ -87,44 +88,58 @@ export function closingParagraph(src: EditSource): EditBlock {
 	return { text: '\r', runs: [{ length: 1, grpprl: from.runs.at(-1)!.grpprl }], paragraphs: [{ ...from.paragraphs.at(-1)!, length: 1 }] };
 }
 
+/** Text of a note or comment, with its mark and the fields in it. */
+export interface StoryItem {
+	readonly block: EditBlock;
+	readonly fieldMarks?: readonly FieldMark[];
+}
+
 /** Put a new note's paragraphs at item `index` of its story, creating the story when it is empty. */
 function insertStoryText(src: EditSource, kind: NoteKind, index: number, value: string, mark?: string): EditOutcome {
-	const { ctx } = src;
 	const layout = LAYOUT[kind];
-	const extent = ctx.extents[kind];
-	const first = extent.length === 0;
 	const lead = kind === 'comments' ? layout.mark : `${mark ?? layout.mark} `;
 	const size = (mark ?? layout.mark).length;
 	const note = `${lead}${value}\r`;
 	const istd = styleOf(src, layout.textSti, 'paragraph') ?? 0;
 	const plain = new Uint8Array(0);
-	const block: EditBlock = {
+	return insertStoryItems(src, kind, index, [{ block: {
 		text: note,
 		runs: [{ length: size, grpprl: mark === undefined ? markFormatting(src, kind) : typedMarkFormatting(src, kind) }, { length: note.length - size, grpprl: plain }],
 		paragraphs: note.split('\r').slice(0, -1).map((line) => ({ length: line.length + 1, istd, grpprl: plain })),
-	};
-	const add = (text: string, from?: EditBlock) => {
-		block.text += text;
-		block.runs.push({ length: text.length, grpprl: from?.runs.at(-1)!.grpprl ?? plain });
-		block.paragraphs.push(from ? { ...from.paragraphs.at(-1)!, length: text.length } : { length: text.length, istd: 0, grpprl: plain });
-	};
+	} }]);
+}
+
+/** Put the texts of notes that follow each other at item `index` of their story, creating the story when it is empty. */
+export function insertStoryItems(src: EditSource, kind: NoteKind, index: number, items: readonly StoryItem[]): EditOutcome {
+	const { ctx } = src;
+	const layout = LAYOUT[kind];
+	const extent = ctx.extents[kind];
+	const first = extent.length === 0;
+	const starts: number[] = [], fieldMarks: FieldMark[] = [];
+	let length = 0;
+	for (const { block, fieldMarks: marks = [] } of items) {
+		starts.push(length);
+		fieldMarks.push(...marks.map((m) => ({ ...m, offset: m.offset + length })));
+		length += block.text.length;
+	}
+	const blocks = items.map((x) => x.block);
 	let texts = readPlc(src, layout.text, 0);
-	let inserted = note.length;
+	let inserted = length;
 	if (first) {
 		// Every such story ends with an extra empty paragraph.
-		add('\r');
+		blocks.push({ text: '\r', runs: [{ length: 1, grpprl: new Uint8Array(0) }], paragraphs: [{ length: 1, istd: 0, grpprl: new Uint8Array(0) }] });
 		inserted++;
-		texts = { cps: [0, note.length, note.length + 3], data: [] };
+		texts = { cps: [...starts, length, length + 3], data: [] };
 		// The first story after the main one also needs the mark that closes the whole document.
-		const main = ctx.extents.main.length;
-		if (documentLength(src) === main) add('\r', readBlock(src, src.paragraphs.at(-1)!.cpStart, main));
+		if (documentLength(src) === ctx.extents.main.length) blocks.push(closingParagraph(src));
 	} else {
 		const at = texts.cps[index] ?? refuse(`invalid-table-${layout.text}`);
-		texts.cps = [...texts.cps.slice(0, index + 1), ...texts.cps.slice(index).map((cp) => cp + note.length)];
+		texts.cps = [...texts.cps.slice(0, index), ...starts.map((x) => x + at), ...texts.cps.slice(index).map((cp) => cp + length)];
 		if (at >= extent.length) refuse(`invalid-table-${layout.text}`);
 	}
+	const block = joinBlocks(blocks);
 	const at = extent.start + (first ? 0 : texts.cps[index]!);
-	const change = { at, removed: 0, inserted, story: kind as DocStoryId, before: true, dirtyStart: at, dirtyEnd: at, skip: new Set([layout.text]) };
+	const change = { at, removed: 0, inserted, story: kind as DocStoryId, before: true, dirtyStart: at, dirtyEnd: at, skip: new Set([layout.text]), ...(fieldMarks.length ? { fieldMarks } : {}) };
 	return {
 		bytes: writeEdit(src, { content: { start: at, end: at, block }, change, tables: new Map([[layout.text, writePlc(texts)]]) }),
 		text: ctx.text.slice(0, at) + block.text + ctx.text.slice(at),
@@ -221,14 +236,29 @@ const shortText = (value: unknown, max: number): string =>
 
 const utf16 = (s: string) => concatBytes([...Array(s.length).keys()].map((i) => u16(s.charCodeAt(i))));
 
+/** Names of those who made the comments. */
+export function readOwners({ ctx }: EditSource): { names: string[]; bytes: Uint8Array } {
+	const { fc, lcb } = ctx.pair(OWNERS);
+	const bytes = ctx.table.slice(fc, fc + lcb), names: string[] = [];
+	for (let at = 0; at + 2 <= bytes.length;) {
+		const cch = view(bytes).getUint16(at, true);
+		if (at + 2 + cch * 2 > bytes.length) return refuse(`invalid-table-${OWNERS}`);
+		names.push([...Array(cch).keys()].map((i) => String.fromCharCode(view(bytes).getUint16(at + 2 + i * 2, true))).join(''));
+		at += 2 + cch * 2;
+	}
+	return { names, bytes };
+}
+
+export const ownerEntry = (name: string): Uint8Array => concatBytes([u16(name.length), utf16(name)]);
+
 /** Comment ranges: annotation bookmarks linked to comments by a tag. */
-interface Tagged {
+export interface Tagged {
 	start: number;
 	limit: number;
 	tag: number;
 }
 
-function readTags(src: EditSource): { items: Tagged[]; end: number } {
+export function readTags(src: EditSource): { items: Tagged[]; end: number } {
 	const { ctx } = src;
 	const starts = readPlc(src, TAG_STARTS, 4);
 	const limits = readPlc(src, TAG_LIMITS, 0);
@@ -246,7 +276,7 @@ function readTags(src: EditSource): { items: Tagged[]; end: number } {
 	};
 }
 
-function writeTags(items: readonly Tagged[], end: number): TableUpdates {
+export function writeTags(items: readonly Tagged[], end: number): TableUpdates {
 	if (!items.length) return new Map([[TAGS, null], [TAG_STARTS, null], [TAG_LIMITS, null]]);
 	const sorted = [...items].sort((a, b) => a.start - b.start);
 	const byLimit = [...sorted].sort((a, b) => a.limit - b.limit);
@@ -257,7 +287,7 @@ function writeTags(items: readonly Tagged[], end: number): TableUpdates {
 	]);
 }
 
-function readExtra(src: EditSource, count: number): Uint8Array[] | undefined {
+export function readExtra(src: EditSource, count: number): Uint8Array[] | undefined {
 	const at = src.ctx.pair(EXTRA);
 	if (count === 0) return [];
 	if (at.lcb !== count * EXTRA_SIZE || at.fc > src.ctx.table.length - at.lcb) return undefined;
@@ -265,7 +295,7 @@ function readExtra(src: EditSource, count: number): Uint8Array[] | undefined {
 }
 
 /** Parent links are distances in the comment list; keep them right when an entry at `index` comes or goes. */
-function relinkParents(extra: readonly Uint8Array[], index: number, by: 1 | -1): Uint8Array[] {
+export function relinkParents(extra: readonly Uint8Array[], index: number, by: number): Uint8Array[] {
 	return extra.map((entry, i) => {
 		const distance = view(entry).getInt32(10, true);
 		if (distance === 0 || i < index === i + distance < index) return entry;
@@ -312,15 +342,7 @@ export function addComment(
 	const count = src.structure.comments.length;
 	// Files from before Word 2002 have no dates; replies need the table that holds them.
 	const extra = readExtra(src, count) ?? (reply ? Array.from({ length: count }, () => new Uint8Array(EXTRA_SIZE)) : undefined);
-	const ownersAt = src.ctx.pair(OWNERS);
-	const owners = src.ctx.table.slice(ownersAt.fc, ownersAt.fc + ownersAt.lcb);
-	const names: string[] = [];
-	for (let at = 0; at + 2 <= owners.length;) {
-		const cch = view(owners).getUint16(at, true);
-		if (at + 2 + cch * 2 > owners.length) return refuse(`invalid-table-${OWNERS}`);
-		names.push([...Array(cch).keys()].map((i) => String.fromCharCode(view(owners).getUint16(at + 2 + i * 2, true))).join(''));
-		at += 2 + cch * 2;
-	}
+	const { names, bytes: owners } = readOwners(src);
 	const known = names.indexOf(author);
 	const { items, end: sentinel } = readTags(src);
 	const tag = start === end ? -1 : items.reduce((n, x) => Math.max(n, x.tag), 0) + 1;
@@ -330,7 +352,7 @@ export function addComment(
 	data.set(u16(known < 0 ? names.length : known), 20);
 	data.set(u32(tag), 26);
 	const tables: TableUpdates = new Map();
-	if (known < 0) tables.set(OWNERS, concatBytes([owners, u16(author.length), utf16(author)]));
+	if (known < 0) tables.set(OWNERS, concatBytes([owners, ownerEntry(author)]));
 	if (extra) {
 		const entry = new Uint8Array(EXTRA_SIZE);
 		entry.set(u32(stamp));

@@ -204,6 +204,24 @@ export class DrawingEditor {
 		return spid;
 	}
 
+	/** Take in a shape or group of another document, on top of the others; returns what became of the numbers in it. */
+	adopt(label: number, node: ArtNode): Map<number, number> {
+		const drawing = this.#drawing(label), numbers = new Map<number, number>();
+		const walk = (n: ArtNode) => {
+			const fsp = n.type === ART.spContainer ? childOf(n, ART.fsp) : undefined;
+			if (fsp) {
+				if (fsp.data.length < 8) refuse('invalid-drawing');
+				const spid = this.allocate(drawing), v = view(fsp.data);
+				numbers.set(v.getUint32(0, true), spid);
+				v.setUint32(0, spid, true);
+			}
+			n.children?.forEach(walk);
+		};
+		walk(node);
+		(childOf(drawing.node, ART.spgrContainer) ?? refuse('invalid-drawing')).children!.push(node);
+		return numbers;
+	}
+
 	remove(entry: ShapeEntry): void {
 		entry.parent.children!.splice(entry.parent.children!.indexOf(entry.node), 1);
 		const count = (node: ArtNode): number => (node.type === ART.spContainer ? 1 : 0) + (node.children ?? []).reduce((n, c) => n + count(c), 0);

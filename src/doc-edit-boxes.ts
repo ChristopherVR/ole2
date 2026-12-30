@@ -7,13 +7,14 @@
  */
 import { propertyTable } from './doc-edit-art.js';
 import type { ArtEdits } from './doc-edit-art.js';
-import type { TableUpdates } from './doc-edit-cp.js';
+import type { FieldMark, TableUpdates } from './doc-edit-cp.js';
 import { childOf, DrawingEditor, DRAWINGS } from './doc-edit-drawing.js';
 import type { ArtNode } from './doc-edit-drawing.js';
 import { refuse } from './doc-edit-error.js';
 import { closingParagraph, documentLength } from './doc-edit-notes.js';
 import { moveOf, storyAt } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
+import { joinBlocks } from './doc-edit-parts.js';
 import { concatBytes } from './doc-edit-prl.js';
 import { writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
@@ -86,10 +87,10 @@ export const propertyValue = (node: ArtNode, type: number, id: number): number |
 	return undefined;
 };
 
-const spidOf = (sp: ArtNode): number => view(childOf(sp, ART.fsp)?.data ?? refuse('invalid-drawing')).getUint32(0, true);
-const textIdOf = (sp: ArtNode): number => propertyValue(sp, ART.fopt, TEXT_ID) ?? 0;
+export const spidOf = (sp: ArtNode): number => view(childOf(sp, ART.fsp)?.data ?? refuse('invalid-drawing')).getUint32(0, true);
+export const textIdOf = (sp: ArtNode): number => propertyValue(sp, ART.fopt, TEXT_ID) ?? 0;
 
-function setTextId(sp: ArtNode, id: number, next?: number | null): void {
+export function setTextId(sp: ArtNode, id: number, next?: number | null): void {
 	editTable(sp, ART.fopt, new Map([[TEXT_ID, id], ...(next === undefined ? [] : [[NEXT_SHAPE, next] as const])]), true);
 	const client = childOf(sp, ART.clientTextbox);
 	if (client?.data.length === 4) client.data = u32(id);
@@ -189,54 +190,64 @@ const reusable = concatBytes([u32(0xffffffff), new Uint8Array(6), u32(0xffffffff
 
 /** Add text for shape `spid` after the text of the other boxes, creating the story when it is empty. */
 export function insertBoxText(src: EditSource, host: Host, spid: number, value: string): EditOutcome {
+	const text = `${value}\r\r`, none = new Uint8Array(0);
+	const entry = concatBytes([u32(1), new Uint8Array(10), u32(spid), new Uint8Array(4)]);
+	return insertBoxTexts(src, host, [{ entry, block: {
+		text,
+		runs: [{ length: text.length, grpprl: none }],
+		paragraphs: text.split('\r').slice(0, -1).map((line) => ({ length: line.length + 1, istd: 0, grpprl: none })),
+	} }]);
+}
+
+/** Text of one box, or of several linked ones, with its empty last paragraph. */
+export interface BoxText {
+	/** FTXBXS: the number of boxes and the first of them. */
+	readonly entry: Uint8Array;
+	readonly block: EditBlock;
+	readonly fieldMarks?: readonly FieldMark[];
+}
+
+/** Add texts after those of the other boxes, creating the story when it is empty. */
+export function insertBoxTexts(src: EditSource, host: Host, items: readonly BoxText[]): EditOutcome {
 	const { ctx } = src;
 	const extent = ctx.extents[host.story];
 	const first = extent.length === 0;
 	const texts = readPlc(src, host.texts, FTXBXS_SIZE);
 	const breaks = readPlc(src, host.breaks, TBKD_SIZE);
-	const count = texts.data.length;
-	const local = first ? 0 : texts.cps[count - 1]!;
-	if (!first && (count < 1 || local >= extent.length)) refuse(`invalid-table-${host.texts}`);
-	const text = `${value}\r\r`;
-	const none = new Uint8Array(0);
-	const block: EditBlock = {
-		text,
-		runs: [{ length: text.length, grpprl: none }],
-		paragraphs: text.split('\r').slice(0, -1).map((line) => ({ length: line.length + 1, istd: 0, grpprl: none })),
-	};
-	const add = (extra: EditBlock) => {
-		block.text += extra.text;
-		block.runs.push(...extra.runs);
-		block.paragraphs.push(...extra.paragraphs);
-	};
-	let inserted = text.length;
-	if (first) {
-		add({ text: '\r', runs: [{ length: 1, grpprl: none }], paragraphs: [{ length: 1, istd: 0, grpprl: none }] });
-		inserted++;
-		if (documentLength(src) === ctx.extents.main.length) add(closingParagraph(src));
+	const count = Math.max(0, texts.data.length - 1);
+	const local = first ? 0 : texts.cps[count]!;
+	if (!first && (!texts.data.length || local >= extent.length)) refuse(`invalid-table-${host.texts}`);
+	const starts: number[] = [], fieldMarks: FieldMark[] = [];
+	let length = 0;
+	for (const { block, fieldMarks: marks = [] } of items) {
+		starts.push(local + length);
+		fieldMarks.push(...marks.map((m) => ({ ...m, offset: m.offset + length })));
+		length += block.text.length;
 	}
-	const entry = concatBytes([u32(1), new Uint8Array(10), u32(spid), new Uint8Array(4)]);
-	const next: Plc = first ? { cps: [0, text.length, text.length + 3], data: [entry, reusable] } : {
-		cps: [...texts.cps.slice(0, count), local + text.length, ...texts.cps.slice(count).map((cp) => cp + text.length)],
-		data: [...texts.data.slice(0, -1), entry, texts.data.at(-1)!],
+	const none = new Uint8Array(0), blocks = items.map((x) => x.block);
+	if (first) {
+		blocks.push({ text: '\r', runs: [{ length: 1, grpprl: none }], paragraphs: [{ length: 1, istd: 0, grpprl: none }] });
+		if (documentLength(src) === ctx.extents.main.length) blocks.push(closingParagraph(src));
+	}
+	const next: Plc = first ? { cps: [...starts, length, length + 3], data: [...items.map((x) => x.entry), reusable] } : {
+		cps: [...texts.cps.slice(0, count), ...starts, ...texts.cps.slice(count).map((cp) => cp + length)],
+		data: [...texts.data.slice(0, -1), ...items.map((x) => x.entry), texts.data.at(-1)!],
 	};
-	const index = next.data.length - 2;
 	const last = breaks.data.length - 1;
-	const page = concatBytes([u16(index), new Uint8Array(4)]);
-	const nextBreaks: Plc = last < 0 ? { cps: next.cps.slice(-3), data: [page, concatBytes([u16(0xffff), new Uint8Array(4)])] } : {
-		cps: [...breaks.cps.slice(0, last + 1), local + text.length, ...breaks.cps.slice(last + 1).map((cp) => cp + text.length)],
-		data: [...breaks.data.slice(0, last), page, breaks.data[last]!],
-	};
+	const pages = items.map((_, i) => concatBytes([u16(count + i), new Uint8Array(4)]));
 	if (last < 0 && !first) refuse(`invalid-table-${host.breaks}`);
-	if (first) nextBreaks.cps = next.cps.slice();
-	const at = extent.start + local;
+	const nextBreaks: Plc = first ? { cps: next.cps.slice(), data: [...pages, concatBytes([u16(0xffff), new Uint8Array(4)])] } : {
+		cps: [...breaks.cps.slice(0, last), ...starts.map((cp) => cp - local + breaks.cps[last]!), ...breaks.cps.slice(last).map((cp) => cp + length)],
+		data: [...breaks.data.slice(0, last), ...pages, breaks.data[last]!],
+	};
+	const at = extent.start + local, block = joinBlocks(blocks);
 	const tables: TableUpdates = new Map([[host.texts, writePlc(next)], [host.breaks, writePlc(nextBreaks)]]);
-	const change = { at, removed: 0, inserted, story: host.story, before: true, dirtyStart: at, dirtyEnd: at, skip: new Set(tables.keys()) };
+	const change = { at, removed: 0, inserted: length + Number(first), story: host.story, before: true, dirtyStart: at, dirtyEnd: at, skip: new Set(tables.keys()), ...(fieldMarks.length ? { fieldMarks } : {}) };
 	return {
 		bytes: writeEdit(src, { content: { start: at, end: at, block }, change, tables }),
 		text: ctx.text.slice(0, at) + block.text + ctx.text.slice(at),
 		moves: [moveOf(src, at, 0, block.text.length, true)],
-		items: { textboxes: 1 },
+		items: { textboxes: items.length },
 	};
 }
 
