@@ -6,7 +6,7 @@
  */
 
 import type { EmfCanvas, Point, Stroke } from '../chart-picture/emf-canvas.js';
-import { boundsOf, type Fill, type PlainFill } from '../chart-picture/paint.js';
+import { boundsOf, isPicture, isStyled, mix, type Fill, type Frame, type PlainFill } from '../chart-picture/paint.js';
 import { wordArtType, type XlsLineDash, type XlsShape, type XlsShapeFill } from '../legacy-excel-shape-read.js';
 import type { XlsShapePath } from '../legacy-excel-shape-path.js';
 import type { XlsColor } from '../legacy-excel-workbook-types.js';
@@ -14,8 +14,11 @@ import { patternRows } from '../ppt/edit/fill-effects.js';
 import { typeOfPreset } from '../ppt/edit/shape-presets.js';
 import type { XlsReadonly } from '../xls-document.js';
 import type { PictureSize } from './icon.js';
+import { openPicture, paintPicture, sampler, unturned, type PaintedPicture, type Turn } from './picture-paint.js';
 import { presetOutline, type Contour, type PresetOutline } from './preset-path.js';
 import { facesOf, shadedFill } from './preset-shades.js';
+import { castGlow, castShadow, type Caster, type Shadow } from './shadows.js';
+import type { FillPicture, ShapeLooks, Sides } from './shape-looks.js';
 import { linesOf, runs, style, widthOf, type Look } from './text-lines.js';
 import { wordArtLetters } from './word-art.js';
 
@@ -96,19 +99,78 @@ function fillOf(fill: XlsReadonly<XlsShapeFill> | undefined, colorOf: ColorOf): 
 	return seen(pattern ? { rows: patternRows(pattern), rgb: color, back: colorOf(fill.backColor as XlsColor | undefined, 'FFFFFF') } : color);
 }
 
-/** Draw a shape in a box that starts at the zero point. */
-export function drawShape(canvas: EmfCanvas, shape: XlsReadonly<XlsShape>, { width, height }: PictureSize, colorOf: ColorOf, lookOf: (font: number) => Look): void {
-	const { rotation, flipH, flipV, line } = shape;
-	if (shape.kind === 'group') return;
-	const turn = (rotation * Math.PI) / 180;
-	const place = ([x, y]: Point): Point => {
+/** From a shape in its own box to the picture. */
+const placeOf = ({ degrees, flipH, flipV, width, height }: Turn): ((point: Point) => Point) => {
+	const turn = (degrees * Math.PI) / 180;
+	return ([x, y]) => {
 		const [dx, dy] = [(flipH ? width - x : x) - width / 2, (flipV ? height - y : y) - height / 2];
 		return [width / 2 + dx * Math.cos(turn) - dy * Math.sin(turn), height / 2 + dx * Math.sin(turn) + dy * Math.cos(turn)];
 	};
-	const fill = fillOf(shape.fill, colorOf);
-	const lineWidth = Math.max(0.5, line?.width ?? 0.75);
-	const dash = line ? DASHES[line.dash].map((length) => length * lineWidth) : [];
-	const stroke: Stroke | undefined = line?.visible && line.opacity > 0.004 ? { rgb: colorOf(line.color as XlsColor | undefined, '000000'), width: lineWidth, ...(dash.length ? { dash } : {}), ...(line.opacity < 0.996 ? { opacity: line.opacity } : {}) } : undefined;
+};
+const same = (point: Point): Point => point;
+/** Throw the shadows and the glow of a shape. What `clear` shows of a picture one can see through throws one too. */
+function drawBehind(canvas: EmfCanvas, { shadows, glow }: ShapeLooks, caster: Caster, turn: Turn, clear?: (turn: Turn) => ReturnType<typeof sampler>): void {
+	if (glow) castGlow(canvas, glow, caster);
+	const seenIn = (own: Turn, back: (x: number, y: number) => Point): Partial<Caster> => {
+		const look = clear?.(own);
+		return look ? { opacity: 1, back, seen: (x, y, step) => look(x, y, step)[3] } : {};
+	};
+	for (const shadow of shadows)
+		if (shadow.turns) castShadow(canvas, shadow, { ...caster, ...seenIn({ ...turn, degrees: 0, flipH: false, flipV: false }, unturned(turn)) });
+		else {
+			const { areas, lines, place } = caster;
+			castShadow(canvas, shadow, { ...caster, ...seenIn(turn, (x, y) => [x, y]), areas: areas.map((parts) => parts.map((points) => points.map(place))), lines: lines.map(({ points, closed }) => ({ closed, points: points.map(place) })), place: same });
+		}
+}
+const NO_SIDES: Sides = { left: 0, top: 0, right: 0, bottom: 0 };
+/** Where the picture of a fill lies in the box of its shape. */
+function fillFrame({ tile, inset = NO_SIDES, crop = NO_SIDES }: FillPicture, picture: PaintedPicture, { width, height }: PictureSize): Frame {
+	if (tile) {
+		const [w, h] = [picture.width * tile.scaleX, picture.height * tile.scaleY];
+		const { align } = tile;
+		const from = (size: number, own: number, start: string, end: string): number => (align.includes(end) ? size - own : align.includes(start) ? 0 : (size - own) / 2);
+		return { x: from(width, w, 'l', 'r') + tile.x, y: from(height, h, 't', 'b') + tile.y, w, h };
+	}
+	const [x, y, w, h] = [width * inset.left, height * inset.top, width * (1 - inset.left - inset.right), height * (1 - inset.top - inset.bottom)];
+	const [across, down] = [Math.max(0.001, 1 - crop.left - crop.right), Math.max(0.001, 1 - crop.top - crop.bottom)];
+	return { x: x - (crop.left / across) * w, y: y - (crop.top / down) * h, w: w / across, h: h / down };
+}
+
+/** Draw a picture with its outline, shadow and glow in a box that starts at the zero point. `whole` is the place of the picture where it is not cropped. */
+export function drawPicture(canvas: EmfCanvas, picture: PaintedPicture, whole: Frame, turn: Turn, looks: ShapeLooks): void {
+	const { width, height } = turn;
+	const box: Point[] = [[0, 0], [width, 0], [width, height], [0, height]];
+	const { frame } = looks;
+	const stroke: Stroke | undefined = frame?.visible ? strokeOf(frame.color?.rgb ?? '000000', frame.widthPoints, frame.dash, frame.opacity, looks.roundLine === true) : undefined;
+	const place = placeOf(turn);
+	if (picture.drawing) {
+		// The shadow of a metafile is one of its shapes.
+		for (const { rgb, opacity, x, y } of looks.shadows) {
+			const shade = mix('FFFFFF', rgb, opacity);
+			canvas.moved(x, y, () => paintPicture(canvas, { ...picture, tint: () => shade }, [box], whole, false, turn));
+		}
+	}
+	drawBehind(canvas, picture.drawing ? { ...looks, shadows: [] } : looks, { areas: [[box]], lines: [{ points: box, closed: true }], stroke, opacity: 1, place }, turn, picture.clear ? (own) => sampler(picture, whole, false, own) : undefined);
+	paintPicture(canvas, picture, [box], whole, false, turn);
+	if (stroke) canvas.polygon(box.map(place), undefined, stroke);
+}
+function strokeOf(rgb: string, width: number, dash: XlsLineDash, opacity: number, round: boolean): Stroke {
+	const own = Math.max(0.5, width);
+	const lengths = DASHES[dash].map((length) => length * own);
+	return { rgb, width: own, ...(lengths.length ? { dash: lengths } : {}), ...(opacity < 0.996 ? { opacity } : {}), ...(round ? {} : { sharp: true }) };
+}
+
+/** Draw a shape in a box that starts at the zero point. */
+export function drawShape(canvas: EmfCanvas, shape: XlsReadonly<XlsShape>, { width, height }: PictureSize, colorOf: ColorOf, lookOf: (font: number) => Look, looks: ShapeLooks): void {
+	const { rotation, flipH, flipV, line } = shape;
+	if (shape.kind === 'group') return;
+	const turn: Turn = { degrees: rotation, flipH, flipV, width, height };
+	const place = placeOf(turn);
+	const picture = shape.fill?.visible && looks.picture ? openPicture(looks.picture.data, looks.picture.change) : undefined;
+	const plain = fillOf(shape.fill, colorOf);
+	// What is left of pictures that cannot be drawn is one colour.
+	const fill: Fill | undefined = picture ? { tile: false, rgb: picture.rgb } : plain;
+	const stroke = line?.visible && line.opacity > 0.004 ? strokeOf(colorOf(line.color as XlsColor | undefined, '000000'), line.width, line.dash, line.opacity, looks.roundLine === true) : undefined;
 	if (shape.kind === 'wordArt') {
 		const type = shape.type === undefined ? undefined : wordArtType(shape.type);
 		if (!shape.wordArt || type === undefined) return;
@@ -129,10 +191,30 @@ export function drawShape(canvas: EmfCanvas, shape: XlsReadonly<XlsShape>, { wid
 	if (!outline) return;
 	const parts = outline.parts.map((part) => ({ ...part, contours: part.contours.map(({ points, closed }) => ({ closed, points: points.map(place) })) }));
 	const open = shape.kind === 'line' || shape.kind === 'connector' || (type !== undefined && type >= 32 && type <= 40);
-	if (fill !== undefined && !open) {
+	const filled = fill !== undefined && !open;
+	if (looks.shadows.length || looks.glow) {
+		const lines = stroke ? outline.parts.flatMap((part) => (part.stroke ? part.contours : [])).filter(({ points }) => points.length > 1) : [];
+		const areas = filled ? outline.parts.flatMap((part) => (part.fill ? [part.contours.map(({ points }) => points)] : [])) : [];
+		const heads = stroke ? lines.flatMap((item) => headsOf(item, shape, stroke.width)) : [];
+		drawBehind(canvas, looks, { areas: [...areas, ...heads.map((head) => [head])], lines, stroke, opacity: shape.fill?.visible ? shape.fill.opacity : 1, place }, turn, picture?.clear ? (own) => sampler(picture, fillFrame(looks.picture!, picture, turn), looks.picture!.tile !== undefined, own) : undefined);
+	}
+	if (filled) {
 		const whole = boundsOf(parts.flatMap(({ contours }) => contours.flatMap(({ points }) => points)));
-		for (const { contours, fill: filled } of parts) if (filled) canvas.area(contours.map(({ points }) => points), fill, whole);
-		if (type !== undefined) for (const face of facesOf(type, parts.flatMap(({ contours }) => contours))) canvas.area(face.parts, shadedFill(fill, face.shade), whole);
+		const faces = type === undefined ? [] : facesOf(type, parts.flatMap(({ contours }) => contours));
+		if (picture) {
+			const frame = fillFrame(looks.picture!, picture, turn);
+			for (const part of outline.parts) if (part.fill) paintPicture(canvas, picture, part.contours.map(({ points }) => points), frame, looks.picture!.tile !== undefined, turn);
+		} else {
+			const solid = outline.parts.filter((part) => part.fill).length === 1 && parts.find((part) => part.fill)!.contours.length === 1;
+			const effects = { ...(looks.inner ? { shadow: looks.inner } : {}), ...(looks.softEdge && solid ? { softEdge: looks.softEdge } : {}) };
+			const base: Fill = !Object.keys(effects).length ? fill : isStyled(fill) ? { ...fill, effects } : { base: fill as PlainFill, opacity: 1, effects };
+			const painted = parts.filter((part) => part.fill).map(({ contours }) => contours.map(({ points }) => points));
+			// One would see the body through its faces.
+			if (faces.length && isStyled(fill) && fill.opacity < 0.996) canvas.area([...(painted[0] ?? []), ...faces.flatMap((face) => face.parts)], base, whole);
+			else for (const contours of painted) canvas.area(contours, base, whole);
+		}
+		for (const face of faces)
+			canvas.area(face.parts, isPicture(fill) ? { base: face.shade > 0 ? 'FFFFFF' : '000000', opacity: Math.abs(face.shade) } : shadedFill(fill, face.shade), whole);
 	}
 	if (stroke)
 		for (const { contours, stroke: drawn } of parts)
@@ -140,16 +222,16 @@ export function drawShape(canvas: EmfCanvas, shape: XlsReadonly<XlsShape>, { wid
 				if (points.length < 2) continue;
 				if (closed && points.length > 2) canvas.polygon(points, undefined, stroke);
 				else canvas.polyline(points, stroke);
-				if (closed) continue;
-				if (line?.end && line.end.type !== 'none') arrow(canvas, points.at(-1)!, points.at(-2)!, stroke);
-				if (line?.start && line.start.type !== 'none') arrow(canvas, points[0]!, points[1]!, stroke);
+				for (const head of headsOf({ points, closed }, shape, stroke.width)) canvas.polygon(head, stroke.rgb);
 			}
-	drawText(canvas, shape, outline.text ?? [0, 0, width, height], place, lookOf);
+	drawText(canvas, shape, outline.text ?? [0, 0, width, height], place, lookOf, filled ? undefined : looks.shadows.at(-1));
 }
 
 /** The text of a shape. Excel keeps it upright in a turned shape. */
-function drawText(canvas: EmfCanvas, { text, rotation }: XlsReadonly<XlsShape>, [left, top, right, bottom]: readonly [number, number, number, number], place: (point: Point) => Point, lookOf: (font: number) => Look): void {
+function drawText(canvas: EmfCanvas, { text, rotation }: XlsReadonly<XlsShape>, [left, top, right, bottom]: readonly [number, number, number, number], place: (point: Point) => Point, lookOf: (font: number) => Look, shadow: Shadow | undefined): void {
 	if (!text?.text) return;
+	// Without a fill the text throws a shadow of its own.
+	const effects = shadow ? { effects: { shadow: { rgb: shadow.rgb, transparency: 1 - shadow.opacity, blur: shadow.blur, distance: Math.hypot(shadow.x, shadow.y), direction: (Math.atan2(shadow.y, shadow.x) * 180) / Math.PI } } } : {};
 	const plain: Look = { name: 'Arial', size: 10, bold: false, italic: false, underline: 'none', strike: false, script: 'none', rgb: '000000' };
 	const { direction } = text;
 	const turned = direction === 'up' ? -90 : direction === 'down' ? 90 : 0;
@@ -178,7 +260,7 @@ function drawText(canvas: EmfCanvas, { text, rotation }: XlsReadonly<XlsShape>, 
 			let x = stacked || text.horizontal === 'center' ? (width - length) / 2 : text.horizontal === 'right' ? width - INSET.x - length : INSET.x;
 			for (const { text: part, look } of line) {
 				const [px, py] = at(x, y + heights[i]! * 0.79);
-				canvas.text(part, px, py, { ...style(look), ...(turned ? { angle: -turned } : {}) });
+				canvas.text(part, px, py, { ...style(look), ...effects, ...(turned ? { angle: -turned } : {}) });
 				x += widthOf(part, look);
 			}
 			y += heights[i]!;
@@ -187,11 +269,16 @@ function drawText(canvas: EmfCanvas, { text, rotation }: XlsReadonly<XlsShape>, 
 	canvas.clipped(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1]), write);
 }
 
-/** A filled arrowhead at the end of a line. */
-function arrow(canvas: EmfCanvas, [x, y]: Point, [fromX, fromY]: Point, { rgb, width }: Stroke): void {
+/** The filled arrowheads of a line. */
+function headsOf({ points, closed }: Contour, { line }: XlsReadonly<XlsShape>, width: number): Point[][] {
+	if (closed || points.length < 2) return [];
+	const heads = [line?.end && line.end.type !== 'none' ? arrow(points.at(-1)!, points.at(-2)!, width) : [], line?.start && line.start.type !== 'none' ? arrow(points[0]!, points[1]!, width) : []];
+	return heads.filter((head) => head.length > 0);
+}
+function arrow([x, y]: Point, [fromX, fromY]: Point, width: number): Point[] {
 	const length = Math.hypot(x - fromX, y - fromY);
-	if (!length) return;
+	if (!length) return [];
 	const [dx, dy] = [(x - fromX) / length, (y - fromY) / length];
 	const size = Math.max(3, width * 3);
-	canvas.polygon([[x, y], [x - dx * size - (dy * size) / 2, y - dy * size + (dx * size) / 2], [x - dx * size + (dy * size) / 2, y - dy * size - (dx * size) / 2]], rgb);
+	return [[x, y], [x - dx * size - (dy * size) / 2, y - dy * size + (dx * size) / 2], [x - dx * size + (dy * size) / 2, y - dy * size - (dx * size) / 2]];
 }

@@ -37,3 +37,20 @@ export function themeColors(parts: readonly Uint8Array[]): readonly string[] {
 		return DEFAULT_THEME;
 	}
 }
+
+const THEME = 0x0896;
+const GOES_ON = 0x087f;
+const CONTINUE = 0x003c;
+/** Colours of the theme among the records of a workbook; undefined in files of Excel 2003 and before. */
+export function themeIn(records: readonly { op: number; data: Uint8Array }[]): readonly string[] | undefined {
+	const start = records.findIndex(({ op }) => op === THEME);
+	if (start < 0) return undefined;
+	const parts: Uint8Array[] = [];
+	for (let at = start; at < records.length; at++) {
+		const { op, data } = records[at]!;
+		if (at > start && op !== GOES_ON && op !== CONTINUE) break;
+		// Records of their own repeat a header.
+		parts.push(op === CONTINUE ? data : data.subarray(12));
+	}
+	return themeColors(parts);
+}

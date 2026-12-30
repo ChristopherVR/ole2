@@ -46,8 +46,29 @@ export function coverPolygon({ frame, scale, width, height, cover }: Mask, point
 			}
 		}
 }
+/** The longest tip of a corner, in halves of the width of its line. */
+const LONGEST_TIP = 8;
+/** Add a line of some width in points, with flat ends and pointed corners. */
+export function coverSharpLine(mask: Mask, points: readonly Point[], thick: number): void {
+	const wide = Math.max(thick, 1 / mask.scale);
+	const own = points.filter(([x, y], i) => !i || Math.hypot(x - points[i - 1]![0], y - points[i - 1]![1]) > 1e-6);
+	const [first, last] = [own[0], own.at(-1)];
+	if (!first || !last || own.length < 2) return;
+	const closed = own.length > 3 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6;
+	coverLine(mask, own, thick, !closed);
+	for (let i = closed ? 0 : 1; i < own.length - 1; i++) {
+		const [[ax, ay], [bx, by], [cx, cy]] = [i ? own[i - 1]! : own.at(-2)!, own[i]!, own[i + 1]!];
+		const [from, to] = [Math.atan2(by - ay, bx - ax), Math.atan2(cy - by, cx - bx)];
+		const bend = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+		// The outer side is to the left of a line that bends to the right.
+		const side = (bend > 0 ? -1 : 1) * (wide / 2);
+		const at = (angle: number, length: number): Point => [bx - Math.sin(angle) * length, by + Math.cos(angle) * length];
+		const tip = 1 / Math.max(1e-6, Math.cos(bend / 2));
+		coverPolygon(mask, [[bx, by], at(from, side), ...(tip <= LONGEST_TIP ? [at(from + bend / 2, side * tip)] : []), at(to, side)]);
+	}
+}
 /** Add a line of some width in points. */
-export function coverLine({ frame, scale, width, height, cover }: Mask, points: readonly Point[], thick: number): void {
+export function coverLine({ frame, scale, width, height, cover }: Mask, points: readonly Point[], thick: number, flat = false): void {
 	const half = Math.max(0.5, (thick * scale) / 2);
 	for (let i = 1; i < points.length; i++) {
 		const [ax, ay, bx, by] = [(points[i - 1]![0] - frame.x) * scale, (points[i - 1]![1] - frame.y) * scale, (points[i]![0] - frame.x) * scale, (points[i]![1] - frame.y) * scale];
@@ -57,8 +78,11 @@ export function coverLine({ frame, scale, width, height, cover }: Mask, points: 
 		for (let y = top; y <= bottom; y++)
 			for (let x = left; x <= right; x++) {
 				const [px, py] = [x + 0.5, y + 0.5];
-				const t = length ? Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / length)) : 0;
-				const share = half + 0.5 - Math.hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay));
+				const along = length ? ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / length : 0;
+				const [open, end] = [flat && i === 1, flat && i === points.length - 1];
+				const t = Math.max(open ? -Infinity : 0, Math.min(end ? Infinity : 1, along));
+				const beyond = Math.max(open ? -along : -1, end ? along - 1 : -1) * Math.sqrt(length);
+				const share = Math.min(half + 0.5 - Math.hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay)), 0.5 - beyond);
 				const at = y * width + x;
 				if (share > cover[at]!) cover[at] = Math.min(1, share);
 			}

@@ -7,10 +7,11 @@
 
 import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
+import { bitmapFrom, pixelsOfBitmap } from './bitmap.js';
 import { knownAdvance } from './font-widths.js';
 import { boundsOf, colorsOf, isGradient, isPattern, isPicture, isStyled, plain, shades, type Fill, type Frame, type Pattern, type PlainFill, type StyledFill } from './paint.js';
 import { flatLook, reliefOf, surfaceOf, type Rgb } from './lighting.js';
-import { blur, coverLine, coverPolygon, eachInside, emptyMask, pixelsOf, type Mask } from './raster.js';
+import { blur, coverLine, coverSharpLine, coverPolygon, eachInside, emptyMask, pixelsOf, type Mask } from './raster.js';
 import type { XlsChartEffects, XlsChartTextEffects } from '../legacy-excel-chart-effects.js';
 
 export type { Fill, Frame } from './paint.js';
@@ -24,8 +25,12 @@ export interface Stroke {
 	dash?: readonly number[];
 	/** 0 (cannot be seen) to 1. */
 	opacity?: number;
+	/** Corners are pointed and ends flat instead of round. */
+	sharp?: boolean;
 	effects?: XlsChartEffects;
 }
+/** A geometric pen with flat ends and mitred corners. */
+const SHARP_PEN = 0x10000 | 0x200 | 0x2000;
 /** Characters with the axes of their em square, in points for one em. */
 export interface Letter {
 	text: string;
@@ -114,7 +119,7 @@ export function joined(parts: readonly (readonly Point[])[]): Point[] {
 	return parts.flatMap((points, i) => (i ? [...points, points[0]!, first] : [...points, first]));
 }
 /** The parts of a line that its dashes show. */
-function dashes(points: readonly Point[], dash: readonly number[], draw: (part: readonly Point[]) => void): void {
+export function dashes(points: readonly Point[], dash: readonly number[], draw: (part: readonly Point[]) => void): void {
 	let index = 0;
 	let left = dash[0]!;
 	let part: Point[] = [points[0]!];
@@ -150,6 +155,8 @@ export class EmfCanvas {
 	/** Shadows and glow lie behind all shapes of a group, so that these are drawn in two rounds. */
 	#round: 'all' | 'behind' | 'front' = 'all';
 	#raster = 0;
+	/** What a picture does to the colours of its metafile. */
+	#tint: ((rgb: string) => string) | undefined;
 
 	constructor(
 		readonly width: number,
@@ -200,21 +207,31 @@ export class EmfCanvas {
 			return;
 		}
 		const width = Math.max(1, Math.round(stroke.width * UNIT));
-		this.#select('pen', `${stroke.rgb} ${width}`, (handle) =>
-			this.#add(38, this.#rgb(new ByteWriter().u32(handle).u32(0).i32(width).i32(0), stroke.rgb)),
+		const rgb = this.#shown(stroke.rgb);
+		if (stroke.sharp && width > UNIT / 4) {
+			this.#select('pen', `${rgb} ${width} sharp`, (handle) => this.#add(95, this.#rgb(new ByteWriter().u32(handle).u32(0).u32(0).u32(0).u32(0).u32(SHARP_PEN).u32(width).u32(0), rgb).u32(0).u32(0)));
+			return;
+		}
+		this.#select('pen', `${rgb} ${width}`, (handle) =>
+			this.#add(38, this.#rgb(new ByteWriter().u32(handle).u32(0).i32(width).i32(0), rgb)),
 		);
 	}
-	#brush(rgb: string | undefined): void {
-		if (rgb === undefined) {
+	#shown(rgb: string): string {
+		return this.#tint ? this.#tint(rgb) : rgb;
+	}
+	#brush(color: string | undefined): void {
+		if (color === undefined) {
 			this.#stock('brush', 5);
 			return;
 		}
+		const rgb = this.#shown(color);
 		this.#select('brush', rgb, (handle) =>
 			this.#add(39, this.#rgb(new ByteWriter().u32(handle).u32(0), rgb).u32(0)),
 		);
 	}
 	/** An 8 by 8 pattern of two colours. */
-	#patternBrush({ rows, rgb, back }: Pattern): void {
+	#patternBrush({ rows, ...colors }: Pattern): void {
+		const [rgb, back] = [this.#shown(colors.rgb), this.#shown(colors.back)];
 		this.#select('brush', `${rows.join()} ${rgb} ${back}`, (handle) => {
 			const w = new ByteWriter().u32(handle).u32(0).u32(32).u32(48).u32(80).u32(32);
 			w.u32(40).i32(8).i32(8).u16(1).u16(1).u32(0).u32(32).i32(0).i32(0).u32(2).u32(2);
@@ -242,6 +259,13 @@ export class EmfCanvas {
 			const [left, top] = [this.#x(x), this.#y(y)];
 			this.#add(30, new ByteWriter().i32(left).i32(top).i32(this.#x(x + width)).i32(this.#y(y + height)));
 		}, draw);
+	}
+	/** Draw with every colour changed. */
+	recolored(change: ((rgb: string) => string) | undefined, draw: () => void): void {
+		const old = this.#tint;
+		this.#tint = change ?? old;
+		draw();
+		this.#tint = old;
 	}
 	/** Draw with the zero point somewhere else. */
 	moved(x: number, y: number, draw: () => void): void {
@@ -340,12 +364,12 @@ export class EmfCanvas {
 		this.#add(114, body);
 	}
 	#lay(mask: Mask, rgb: string, opacity: number): void {
-		const color = rgbParts(rgb);
+		const color = rgbParts(this.#shown(rgb));
 		this.#blend(pixelsOf(mask, () => color, opacity), mask.width, mask.height, mask.frame);
 	}
 	/** Fill a mask and lay a colour over the picture through it. */
-	cover(frame: Frame, fill: (mask: Mask) => void, rgb: string, opacity: number): void {
-		const mask = this.#round === 'behind' ? undefined : this.#mask(frame);
+	cover(frame: Frame, fill: (mask: Mask) => void, rgb: string, opacity: number, most?: number): void {
+		const mask = this.#round === 'behind' ? undefined : this.#mask(frame, most);
 		if (!mask) return;
 		fill(mask);
 		this.#lay(mask, rgb, opacity);
@@ -357,6 +381,26 @@ export class EmfCanvas {
 		if (!mask) return false;
 		coverPolygon(mask, points);
 		this.#blend(pixelsOf(mask, (at) => color([mask.frame.x + ((at % mask.width) + 0.5) / mask.scale, mask.frame.y + (Math.floor(at / mask.width) + 0.5) / mask.scale]), opacity), mask.width, mask.height, mask.frame);
+		return true;
+	}
+	/**
+	 * Fill a polygon with colours one can see through in part. `color` gets a place and the size of a
+	 * pixel there. Returns false when that would take too much room.
+	 */
+	sampled(points: readonly Point[], color: (x: number, y: number, step: number) => readonly [red: number, green: number, blue: number, opacity: number], most: number): boolean {
+		if (this.#round === 'behind') return true;
+		const mask = this.#mask(boundsOf(points), most);
+		if (!mask) return false;
+		coverPolygon(mask, points);
+		const { frame, scale, width, height, cover } = mask;
+		const colors: Rgb[] = [];
+		for (let at = 0; at < width * height; at++) {
+			if (cover[at]! <= 0) continue;
+			const [r, g, b, opacity] = color(frame.x + ((at % width) + 0.5) / scale, frame.y + (Math.floor(at / width) + 0.5) / scale, 1 / scale);
+			cover[at]! *= opacity;
+			colors[at] = [r, g, b];
+		}
+		this.#blend(pixelsOf(mask, (at) => colors[at]!), width, height, frame);
 		return true;
 	}
 	/** Shadow and glow of a shape, which `cover` draws into a mask from its outline. */
@@ -571,8 +615,9 @@ export class EmfCanvas {
 	#veil(points: readonly Point[], stroke: Stroke, opacity: number): boolean {
 		const mask = this.#mask(grown(boundsOf(points), stroke.width / 2 + 0.5));
 		if (!mask) return false;
-		if (stroke.dash) dashes(points, stroke.dash, (part) => coverLine(mask, part, stroke.width));
-		else coverLine(mask, points, stroke.width);
+		const cover = stroke.sharp ? coverSharpLine : coverLine;
+		if (stroke.dash) dashes(points, stroke.dash, (part) => cover(mask, part, stroke.width));
+		else cover(mask, points, stroke.width);
 		this.#lay(mask, stroke.rgb, opacity);
 		return true;
 	}
@@ -603,9 +648,13 @@ export class EmfCanvas {
 		);
 	}
 	/** A part of a bitmap, from its top left corner, drawn at a place and size. */
-	image({ header, pixels, height: rows }: Bitmap, part: readonly [x: number, y: number, width: number, height: number], x: number, y: number, width: number, height: number): void {
-		const [sx, sy, sw, sh] = part.map(Math.round) as [number, number, number, number];
-		if (sw < 1 || sh < 1 || width <= 0 || height <= 0 || this.#round === 'behind') return;
+	image(bitmap: Bitmap, part: readonly [x: number, y: number, width: number, height: number], x: number, y: number, width: number, height: number): void {
+		if (this.#round === 'behind') return;
+		const shown = this.#tint ? this.#recoloredBitmap(bitmap, this.#tint) : bitmap;
+		const { header, pixels, height: rows } = shown;
+		// Recoloured pictures can come back smaller.
+		const [sx, sy, sw, sh] = part.map((value, i) => Math.round((value * (i % 2 ? rows / bitmap.height : shown.width / bitmap.width)))) as [number, number, number, number];
+		if (sw < 1 || sh < 1 || width <= 0 || height <= 0) return;
 		const [left, top, right, bottom] = [this.#x(x), this.#y(y), this.#x(x + width), this.#y(y + height)];
 		const at = 80 + header.length;
 		const w = new ByteWriter();
@@ -629,6 +678,22 @@ export class EmfCanvas {
 			.bytes(pixels);
 		while (w.size % 4) w.u8(0);
 		this.#add(81, w);
+	}
+	#recoloredBitmap(bitmap: Bitmap, change: (rgb: string) => string): Bitmap {
+		const found = pixelsOfBitmap(bitmap);
+		if (!found) return bitmap;
+		const known = new Map<number, number>();
+		const rgba = found.rgba.slice();
+		for (let at = 0; at < rgba.length; at += 4) {
+			const old = (rgba[at]! << 16) | (rgba[at + 1]! << 8) | rgba[at + 2]!;
+			let next = known.get(old);
+			if (next === undefined) {
+				next = Number.parseInt(change(old.toString(16).padStart(6, '0').toUpperCase()), 16);
+				if (known.size < 1 << 16) known.set(old, next);
+			}
+			[rgba[at], rgba[at + 1], rgba[at + 2]] = [next >> 16, (next >> 8) & 0xff, next & 0xff];
+		}
+		return bitmapFrom({ ...found, rgba });
 	}
 	/** One line of text whose baseline runs through `x`, `y`. */
 	text(value: string, x: number, y: number, style: TextStyle): void {
@@ -677,9 +742,10 @@ export class EmfCanvas {
 			face.set(new ByteWriter().utf16(typeface.slice(0, 31)).toBytes());
 			this.#add(82, w.bytes(face));
 		});
-		if (this.#color !== rgb) {
-			this.#add(24, this.#rgb(new ByteWriter(), rgb));
-			this.#color = rgb;
+		const shown = this.#shown(rgb);
+		if (this.#color !== shown) {
+			this.#add(24, this.#rgb(new ByteWriter(), shown));
+			this.#color = shown;
 		}
 		const chars = new ByteWriter().utf16(text).toBytes();
 		const padded = new Uint8Array((chars.length + 3) & ~3);
