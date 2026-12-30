@@ -15,6 +15,7 @@ import { DataStore, paragraphIndexAt, readBlock } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
 import { skip } from './doc-field-format.js';
 import { FormatImport } from './doc-import-formats.js';
+import { ObjectImport } from './doc-import-objects.js';
 import { sprmGroup } from './doc-sprm.js';
 import { unlistedFields } from './doc-unlisted-fields.js';
 
@@ -22,6 +23,8 @@ import { unlistedFields } from './doc-unlisted-fields.js';
 const UNKNOWN = /[\u0000\u0003\u0004\u0006\u000f-\u0012]/u;
 /** The character stands for the data of a field, not for a picture. */
 const FIELD_DATA = 0x0806;
+/** The character names the storage of an object, not a picture. */
+const OBJECT = 0x080a;
 /** What follows is formatting that a tracked change has set. */
 const TRACKED = 0x2664;
 const ROW_END = 0x2417, IN_TABLE = 0x2416, NESTED_CELL = 0x244b, NESTED_ROW = 0x244c, DEPTH = 0x6649, DEPTH_CHANGE = 0x664a;
@@ -48,7 +51,7 @@ function marksIn(src: EditSource, start: number, end: number): FieldMark[] {
 	return fields.flatMap((f) => {
 		if (f.cpEnd < start || f.cpBegin >= end) return [];
 		if (f.cpBegin < start || f.cpEnd >= end) return skip('unsupported-content');
-		if (OBJECT_FIELD.test(f.instruction) && !/^\s*FORM/iu.test(f.instruction)) return skip('unsupported-content');
+		if (OBJECT_FIELD.test(f.instruction) && !/^\s*(?:FORM|EMBED\b|CONTROL\b)/iu.test(f.instruction)) return skip('unsupported-content');
 		// Fields without an entry in the field table have none here either.
 		if (f.value === undefined) return [];
 		return [
@@ -77,11 +80,13 @@ function membership(level: number, role: ReturnType<typeof tableRole>): Uint8Arr
 /** Brings text of `other` into `src`: collects the formats it needs and the data of its pictures. */
 export class TextImport {
 	readonly formats: FormatImport;
+	readonly objects: ObjectImport;
 	readonly #store: DataStore;
 	readonly #places = new Map<number, number>();
 
 	constructor(src: EditSource, readonly other: EditSource) {
 		this.formats = new FormatImport(src, other);
+		this.objects = new ObjectImport(src, other);
 		this.#store = new DataStore(src.ctx.data);
 	}
 
@@ -104,6 +109,8 @@ export class TextImport {
 	read(start: number, end: number, { known, dropped }: Marks, outer: number, within: number): ImportedText {
 		const { other, formats } = this;
 		const marks = marksIn(other, start, end), drawn = new Set(other.objects.inlinePictures.map((x) => x.cp));
+		const previews = new Set(other.objects.oleObjects.flatMap((x) => (x.preview ? [x.preview.cp] : [])));
+		this.objects.count += other.objects.oleObjects.filter((x) => x.cp >= start && x.cp < end).length;
 		const out: { paragraphs: FieldContent['paragraphs']; tail: RichText; pictures: number } = { paragraphs: [], tail: richText(), pictures: 0 };
 		for (let i = start < end ? paragraphIndexAt(other, start) : -1; i >= 0 && other.paragraphs[i] && other.paragraphs[i]!.cpStart < end; i++) {
 			const p = other.paragraphs[i]!;
@@ -113,15 +120,15 @@ export class TextImport {
 			for (const run of sliceRuns(block.runs, from - p.cpStart, to - p.cpStart)) {
 				let own = '';
 				// Every special character is one that can be read, or the data of a field.
-				const data = filterPrls(run.grpprl, (op) => op === FIELD_DATA).at(-1) === 1;
+				const data = filterPrls(run.grpprl, (op) => op === FIELD_DATA).at(-1) === 1, object = filterPrls(run.grpprl, (op) => op === OBJECT).at(-1) === 1;
 				for (const until = at + run.length; at < until; at++) {
 					const ch = other.ctx.text[at]!;
 					if (dropped.has(at)) continue;
-					if (UNKNOWN.test(ch) || (/[\u0002\u0005\u0008]/u.test(ch) && !known.has(at)) || (ch === '\u0001' && !data && !drawn.has(at))) return skip('unsupported-content');
+					if (UNKNOWN.test(ch) || (/[\u0002\u0005\u0008]/u.test(ch) && !known.has(at)) || (ch === '\u0001' && !data && !drawn.has(at) && !previews.has(at))) return skip('unsupported-content');
 					if (ch === '\u0001' && drawn.has(at)) out.pictures++;
 					own += ch;
 				}
-				append(text, own, formats.map(run.grpprl, own.includes('\u0001') ? this.#locate : undefined));
+				append(text, own, formats.map(run.grpprl, object && own ? this.objects.number : own.includes('\u0001') ? this.#locate : undefined));
 			}
 			const gone = (cp: number) => [...dropped].filter((x) => x >= from && x < cp).length;
 			text.marks.push(...marks.filter((m) => m.offset >= from && m.offset < to).map((m) => ({ ...m, offset: m.offset - from - gone(m.offset) })));

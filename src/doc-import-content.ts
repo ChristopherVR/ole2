@@ -1,6 +1,6 @@
 /**
  * Text of another document as a field result: paragraphs, tables, pictures,
- * lists, fields, notes, comments and drawings, with the
+ * lists, fields, notes, comments, drawings and objects, with the
  * formatting they had. INCLUDETEXT uses it for a document that the caller supplies.
  *
  * @module doc-import-content
@@ -71,6 +71,8 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	const companions = [
 		importNotes(from, 'footnotes', start, end, place), importNotes(from, 'endnotes', start, end, place), importComments(from, comments, end, place),
 		shapes.length ? importDrawings(from, 'main', start, end, place, story as 'main' | 'headers') : undefined,
+		// The texts read so far name the objects.
+		from.objects.companion(),
 	].filter((x) => x !== undefined);
 	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: place(b.cpStart), end: place(b.cpEnd) }));
 	const { formats } = from;
@@ -108,6 +110,8 @@ export function writeImported(src: EditSource, f: DocField, request: ImportReque
 	const start = contentStart(f, content), first = (f.cpSeparator ?? f.cpEnd) + 1;
 	const items: Partial<Record<keyof ItemCounts, number>> = {};
 	for (const c of companions) for (const [key, n] of Object.entries(c.items) as [keyof ItemCounts, number][]) items[key] = (items[key] ?? 0) + n;
+	// Objects of the present result go with it.
+	items.oleObjects = (items.oleObjects ?? 0) - src.objects.oleObjects.filter((x) => x.cp >= first && x.cp < f.cpEnd).length;
 	const names = new Set(bookmarks.map((b) => b.name.toLowerCase()));
 	const outcome = chain(src, [
 		// Bookmarks of the text that goes away go with it, and those that come again move.

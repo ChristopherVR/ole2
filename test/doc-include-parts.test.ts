@@ -71,6 +71,14 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 		expect(replaced('drawings')).toMatchObject({ shapes: [], texts: [] });
 	});
 
+	it('embedded objects and controls', () => {
+		const { bytes, parts } = compare('objects');
+		expect(parts.objects.map((o) => o[1])).toEqual(['Word.Document.8', 'Forms.CheckBox.1']);
+		const streams = (b: Uint8Array) => openEditSource(b).objects.oleObjects.map((o) => o.streams.filter((x) => x !== '\u0003PRINT').length);
+		expect(streams(bytes)).toEqual(streams(fixture('include-objects-source')));
+		expect(replaced('objects').objects).toEqual([]);
+	});
+
 	it('leaves the field alone where Word gives an error or breaks the document', () => {
 		const reason = (kind: string, change: (d: DocDocument) => number, code = '') => {
 			const d = createDoc();
