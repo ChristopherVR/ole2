@@ -140,6 +140,16 @@ function evaluate(formula: PivotFormula, values: readonly Result[]): Result {
 
 type Record = PivotCacheData['records'][number];
 
+/** What a filter by value left of the items without data. */
+interface Chosen {
+	/** Number of fields down to the one with the filter. */
+	depth: number;
+	/** Paths of items without data that passed. */
+	empties: number[][];
+	/** The one value whose lines it bears on. */
+	value?: number;
+}
+
 export class PivotLayout {
 	#records: Record[];
 	readonly #cache: PivotCacheData;
@@ -147,7 +157,7 @@ export class PivotLayout {
 	/** Items of each placed field that the table shows, by position in the field. */
 	readonly #shown = new Map<number, Set<number>>();
 	readonly #positions = new Map<number, Map<number, number>>();
-	readonly #totals = new Map<string, Result>();
+	#totals = new Map<string, Result>();
 	readonly #newer: NewerView | undefined;
 	readonly #empty: ReturnType<typeof emptyResults>;
 
@@ -210,10 +220,10 @@ export class PivotLayout {
 		// A filter by value leaves the items of the other axis alone, even those without data after it.
 		// Each filter does look at what the ones before it left, on either axis.
 		const axes = [rows, columns];
+		for (const [field, items] of this.#shown) this.#allowed.set(field, items);
 		const lines = [this.#records, this.#records];
 		for (const filter of filters) {
-			// Without anything left there is nothing to choose from.
-			if (!byValue(filter) || !this.#records.length) continue;
+			if (!byValue(filter)) continue;
 			const { field, value } = filter;
 			const at = axes.findIndex((axis) => axis.includes(field));
 			const axis = axes[at] ?? refuse('pivot-filter-not-supported');
@@ -223,41 +233,182 @@ export class PivotLayout {
 			// Inside the list of values it only bears on the lines of its own value.
 			if (list >= 0 && list < axis.indexOf(field)) {
 				const own = this.#valueRecords[at]!.get(value) ?? lines[at]!;
-				const passed = this.#passing(filter, placed, own);
+				const passed = this.#passing(filter, placed, own, at, value);
 				this.#valueRecords[at]!.set(value, own.filter((record) => passed.has(key(record))));
 				continue;
 			}
-			const passed = this.#passing(filter, placed, this.#records);
-			if (!passed.size && placed.length > 1) this.#emptied.add(axis);
+			const passed = this.#passing(filter, placed, this.#records, at);
+			if (!passed.size && placed.length > 1 && this.#records.length) this.#emptied.add(axis);
 			const test = (record: Record): boolean => passed.has(key(record));
+			// Once nothing is left there is no total to keep either.
+			this.#before = this.#records.length ? this.#records : undefined;
+			this.#first ??= this.#records;
 			lines[at] = lines[at]!.filter(test);
 			this.#records = this.#records.filter(test);
 			this.#shown.set(field, new Set(lines[at].map((record) => this.#position(record, field))));
+			// Columns keep a total in this way only where there are no rows.
+			if (at === 0 || !rows.some((other) => other !== VALUES)) this.#findStale(axis);
 		}
 		this.#lineRecords = lines;
-		// When nothing passes, an outer field that shows all its items does show them all, and so do those inside it.
-		const whole = axes.some((axis) => {
-			const placed = axis.filter((field) => field !== VALUES);
-			return placed.slice(0, -1).some((field) => this.#view.fields[field]!.flags & FIELD_BITS.showAll);
-		});
-		if (!this.#records.length && whole) for (const { field } of filters.filter(byValue)) this.#shown.delete(field);
 	}
 
-	/** Paths of the items that pass a filter by value, each beside those with the same outer items. */
-	#passing(filter: PivotFilter, placed: readonly number[], records: readonly Record[]): Set<string> {
-		const groups = new Map<string, Record[]>();
-		for (const record of records) {
-			const path = placed.slice(0, -1).map((other) => `${this.#position(record, other)},`).join('');
-			const group = groups.get(path);
-			if (group) group.push(record);
-			else groups.set(path, [record]);
+	/** Records before the first and before the last filter by value. */
+	#first: Record[] | undefined;
+	#before: Record[] | undefined;
+	/** Lines whose results Excel leaves as they were, with the items or the records they still tell of. */
+	readonly #left = new Map<PivotLine, { line: PivotLine; before: boolean }>();
+	/** Items of each axis without a record left, by their path, with the path whose total they show. */
+	readonly #stale = new Map<readonly number[], Map<string, { path: number[]; before: boolean }>>();
+
+	/**
+	 * Excel does not clear the total of an item when a filter by value takes all its records. It shows
+	 * that of the item before it, or what the filter had worked out last when there is none.
+	 */
+	#findStale(axis: readonly number[]): void {
+		const found = new Map<string, { path: number[]; before: boolean }>();
+		this.#stale.set(axis, found);
+		const before = this.#before;
+		if (!before) return;
+		const real = axis.filter((field) => field !== VALUES);
+		const paths = (records: readonly Record[], level: number): Set<string> =>
+			new Set(records.map((record) => real.slice(0, level + 1).map((field) => this.#position(record, field)).join()));
+		const sorted = (keys: Iterable<string>): number[][] =>
+			[...keys].map((key) => key.split(',').map(Number)).sort((a, b) => a.map((at, i) => at - b[i]!).find((order) => order) ?? 0);
+		for (let level = 0; level < real.length - 1; level++) {
+			const live = paths(this.#records, level);
+			const earlier = sorted(paths(before, level)).at(-1);
+			let last: number[] | undefined;
+			for (const path of sorted(paths(this.#first!, level))) {
+				if (live.has(path.join())) last = path;
+				else if (last) found.set(path.join(), { path: last, before: false });
+				else if (earlier) found.set(path.join(), { path: earlier, before: true });
+			}
 		}
-		return new Set(
-			[...groups].flatMap(([path, group]) =>
-				[...valuePasses(filter, this.#ranking(filter.field, filter.value, group))].map((at) => `${path}${at}`),
-			),
-		);
 	}
+
+	/** Records behind the total that an item without a record left shows. */
+	#staleRecords(axis: readonly number[], path: readonly number[]): Record[] | undefined {
+		const from = this.#stale.get(axis)?.get(path.join());
+		const real = axis.filter((field) => field !== VALUES);
+		return from && (from.before ? this.#before! : this.#records).filter((record) => from.path.every((item, i) => this.#position(record, real[i]!) === item));
+	}
+
+	/** Notes the lines of an axis that show a total of something else. */
+	#findLeft(axis: readonly number[], lines: readonly PivotLine[]): void {
+		const stale = this.#stale.get(axis);
+		if (!stale) return;
+		for (const line of lines) {
+			const { type, path } = line;
+			if (type === BLANK_LINE || line.block) continue;
+			if (type === 13) {
+				if (this.#before && !this.#records.length && this.#keepsEmpty()) this.#left.set(line, { line, before: true });
+				continue;
+			}
+			const from = stale.get(path.filter((_, i) => axis[i] !== VALUES).join());
+			if (!from) continue;
+			let next = 0;
+			this.#left.set(line, { line: { ...line, path: path.map((at, i) => (axis[i] === VALUES ? at : from.path[next++]!)) }, before: from.before });
+		}
+	}
+
+	/** Whether filters by value took items without data. */
+	#keepsEmpty(): boolean {
+		return this.#chosen.flat().some(({ empties }) => empties.length);
+	}
+
+	/** Result with the records before the last filter by value. */
+	#earlier(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
+		const [records, totals, groups] = [this.#records, this.#totals, this.#groups];
+		[this.#records, this.#totals, this.#groups] = [this.#before!, this.#oldTotals, this.#oldGroups];
+		try {
+			return this.#cell(row, column, value);
+		} finally {
+			[this.#records, this.#totals, this.#groups] = [records, totals, groups];
+		}
+	}
+	/** Results and records by their items before the last filter by value. */
+	readonly #oldTotals = new Map<string, Result>();
+	readonly #oldGroups = new Map<string, Record[]>();
+
+	/**
+	 * Paths of the items that pass a filter by value, each beside those with the same outer items. Items
+	 * that the table shows without data take part with a zero, and so does everything inside of them.
+	 */
+	#passing(filter: PivotFilter, placed: readonly number[], records: readonly Record[], at: number, value?: number): Set<string> {
+		const state = this.#chosen[at]!;
+		const axis = [this.#view.rows, this.#view.columns][at]!;
+		const earlier = state.filter((one) => one.value === undefined || one.value === value);
+		const fails = this.#fails(filter.value);
+		const passed = new Set<string>();
+		const empties: number[][] = [];
+		const open = (level: number, group: readonly Record[], path: number[]): void => {
+			const field = placed[level]!;
+			const groups = this.#split(field, group);
+			for (const item of this.#withoutData(field, path, group, groups, earlier)) groups.set(item, []);
+			// When another filter by value has left nothing, the items that had data before it take part.
+			if (!this.#records.length && !earlier.length)
+				for (const record of this.#first ?? [])
+					if (path.every((outer, i) => this.#position(record, placed[i]!) === outer)) {
+						const item = this.#position(record, field);
+						if (!groups.has(item)) groups.set(item, []);
+					}
+			if (level < placed.length - 1) {
+				for (const [item, inner] of groups) open(level + 1, inner, [...path, item]);
+				return;
+			}
+			const totals = this.#ranking(field, filter.value, group);
+			// Without a number to add up, a result counts as zero too.
+			for (const [item, own] of groups) {
+				const left = own.length ? undefined : this.#staleRecords(axis, [...path, item]);
+				const result = this.#summary(left ?? own, filter.value);
+				if (left && typeof result === 'number') totals.set(item, result);
+				else if (!own.length || result === null || !Number.isFinite(totals.get(item)!)) totals.set(item, fails ? NaN : 0);
+			}
+			for (const item of valuePasses(filter, totals)) {
+				const next = [...path, item];
+				passed.add(next.join());
+				if (!groups.get(item)!.length) empties.push(next);
+			}
+		};
+		open(0, records, []);
+		const depth = placed.length;
+		for (const one of earlier) one.empties = one.empties.filter((path) => path.length > depth && passed.has(path.slice(0, depth).join()));
+		state.push({ depth, empties, ...(value === undefined ? {} : { value }) });
+		return passed;
+	}
+
+	/** Records by the item of a field. */
+	#split(field: number, records: readonly Record[]): Map<number, Record[]> {
+		const groups = new Map<number, Record[]>();
+		for (const record of records) {
+			const at = this.#position(record, field);
+			const group = groups.get(at);
+			if (group) group.push(record);
+			else groups.set(at, [record]);
+		}
+		return groups;
+	}
+
+	/** Items of a field that the table shows inside a path of outer ones although no record has them. */
+	#withoutData(field: number, path: readonly number[], records: readonly Record[], groups: ReadonlyMap<number, unknown>, filters: readonly Chosen[], opening = false): number[] {
+		const level = path.length;
+		// A filter by value of this field or one inside it has chosen them.
+		if (filters.some(({ depth }) => depth > level)) {
+			const inside = filters.flatMap(({ empties }) => empties.filter((empty) => empty.length > level && path.every((at, i) => empty[i] === at)));
+			return [...new Set(inside.map((empty) => empty[level]!))].filter((at) => !groups.has(at));
+		}
+		const { flags, items } = this.#view.fields[field]!;
+		// An item without data shows everything inside it.
+		if (!(flags & FIELD_BITS.showAll) && (!level || records.length)) return [];
+		// So it does for items that a filter by label takes, but not where a collapsed item opens.
+		const whole = level > 0 && !records.length && !opening;
+		return items!.flatMap((item, at) => (groups.has(at) || item.hidden || !(whole || (this.#allowed.get(field)?.has(at) ?? true)) ? [] : [at]));
+	}
+
+	/** Filters by value that were applied, for the rows and for the columns. */
+	readonly #chosen: [Chosen[], Chosen[]] = [[], []];
+	/** Items that filters by label and the best items leave. */
+	readonly #allowed = new Map<number, Set<number>>();
 
 	/** Records for the lines of one value on an axis, where a filter bears on it alone. */
 	readonly #valueRecords: [Map<number, Record[]>, Map<number, Record[]>] = [new Map(), new Map()];
@@ -493,7 +644,7 @@ export class PivotLayout {
 	}
 
 	/** Items of a field in the order that the lines of one group have them. */
-	#ordered(field: number, items: number[], groups: ReadonlyMap<number, readonly Record[]>): number[] {
+	#ordered(field: number, items: number[], groups: ReadonlyMap<number, readonly Record[]>, stale: (at: number) => readonly Record[] | undefined): number[] {
 		const { flags, sortBy: whole } = this.#view.fields[field]!;
 		const rule = this.#newer?.sorts.find((sort) => sort.field === field);
 		const sortBy = rule ? sortValue(rule) : whole;
@@ -508,9 +659,10 @@ export class PivotLayout {
 		const counts = (record: Record): boolean => (!among || among.has(record)) && (!places || places.every((place) => place.items.has(this.#position(record, place.field))));
 		const totals = new Map(
 			items.map((at) => {
-				const group = groups.get(at) ?? [];
+				const left = groups.get(at)?.length ? undefined : stale(at);
+				const group = left ?? groups.get(at) ?? [];
 				// Filters by value on the other axis bear on the totals as well.
-				const total = this.#cache.cube ? this.#ofCube(field, group[0], at, places, sortBy) : this.#summary(among || places ? group.filter(counts) : group, sortBy, rule && sortFunction(rule));
+				const total = this.#cache.cube ? this.#ofCube(field, group[0], at, places, sortBy) : this.#summary(!left && (among || places) ? group.filter(counts) : group, sortBy, rule && sortFunction(rule));
 				return [at, typeof total === 'number' ? round15(total) : total || this.#fails(sortBy) ? last : 0];
 			}),
 		);
@@ -548,6 +700,7 @@ export class PivotLayout {
 		const onRows = axis === this.#view.rows;
 		const source = this.#lineRecords?.[onRows ? 0 : 1] ?? this.#records;
 		const lines: PivotLine[] = [];
+		const filters = this.#chosen[onRows ? 0 : 1];
 		const add = (line: PivotLine): void => {
 			const last = lines.at(-1);
 			// No line between groups that end and start with the same inner item.
@@ -582,7 +735,7 @@ export class PivotLayout {
 		const kept = real.some((field, i) => fields[field]!.items!.some((item) => item.collapsed) || (i < real.length - 1 && fields[field]!.flags & FIELD_BITS.showAll));
 		// Whether the items of a collapsed one are being listed: of those inside it only the next field opens.
 		let inside = false;
-		const walk = (level: number, records: readonly Record[], path: number[], index: number): void => {
+		const walk = (level: number, records: readonly Record[], path: number[], index: number, opening = false): void => {
 			const field = axis[level]!;
 			const last = level === axis.length - 1;
 			if (field === VALUES) {
@@ -604,26 +757,16 @@ export class PivotLayout {
 				walk(level + 1, records, [...path, -1], index);
 				return;
 			}
-			const groups = new Map<number, Record[]>();
-			for (const record of records) {
-				const at = this.#position(record, field);
-				const group = groups.get(at);
-				if (group) group.push(record);
-				else groups.set(at, [record]);
-			}
+			const groups = this.#split(field, records);
 			const deeper = axis.slice(level + 1).filter((item) => item !== VALUES);
 			const inner = deeper.length > 0;
-			// An item without data shows everything inside it.
-			// A filter by value takes an item without data for a zero.
-			const byTotal = records.length > 0 || !path.length ? this.#newer?.filters.find((filter) => filter.field === field && byValue(filter) && (source.length > 0 || !filter.best)) : undefined;
-			const ranking = byTotal && this.#ranking(field, byTotal.value, records);
-			const zeros = byTotal && (this.#fails(byTotal.value) ? new Set<number>() : valuePasses(byTotal, new Map(items!.flatMap((item, at): [number, number][] => (item.hidden && !groups.has(at) ? [] : [[at, ranking!.get(at) ?? 0]])))));
-			const free = !source.length || this.#newer?.filters.some((filter) => filter.field === field && byValue(filter)) === true;
-			const all = (flags & FIELD_BITS.showAll) !== 0 || (path.length > 0 && !records.length);
-			const present = items!.flatMap((item, at) =>
-				groups.has(at) || (all && !item.hidden && (!zeros || zeros.has(at)) && ((free && (path.length > 0 || source.length > 0)) || (this.#shown.get(field)?.has(at) ?? true))) ? [at] : [],
-			);
-			this.#ordered(field, present, groups).forEach((at) => {
+			const within = list >= 0 && list < level;
+			const applied = filters.filter((filter) => filter.value === undefined || (within && filter.value === index));
+			const placed = path.filter((_, i) => axis[i] !== VALUES);
+			const empty = new Set(this.#withoutData(field, placed, records, groups, applied, opening));
+			const present = items!.flatMap((_, at) => (groups.has(at) || empty.has(at) ? [at] : []));
+			const stale = (at: number): Record[] | undefined => this.#staleRecords(axis, [...placed, at]);
+			this.#ordered(field, present, groups, stale).forEach((at) => {
 				const item = items![at]!;
 				const group = groups.get(at);
 				// Items without data in the source belong to no value.
@@ -632,21 +775,29 @@ export class PivotLayout {
 				const closed = this.#cache.cube !== undefined && inner && deeper.every((other) => group!.every((record) => this.#position(record, other) < 0));
 				if (last) add({ type: 0, path: next, value });
 				else if ((item.collapsed || closed) && inner) {
-					if (list <= level) add({ type: 0, path: next, value, ...(closed ? { closed } : {}) });
+					// A filter by value of a field inside brings out the totals of other functions, under the name of the item.
+					const chosen = applied.some(({ depth }) => depth > placed.length + 1);
+					const owns = chosen && group?.length ? Array.from({ length: 11 }, (_, i) => i + 2).filter((type) => subtotals & (1 << (type - 1))) : [];
+					if (list <= level) {
+						add({ type: 0, path: next, value, ...(closed ? { closed } : {}) });
+						for (const own of owns) add({ type: 0, path: next, value, own });
+					}
 					else {
 						if (onRows && flags & FIELD_BITS.outline) add({ type: 0, path: next, value, ...(closed ? { closed } : {}) });
 						// Every field inside that shows items without data does so here too, but without results.
-						for (let open = level + 1; open < (inside ? level + 2 : list); open++) {
+						// Not so with a filter by value inside.
+						for (let open = level + 1; !chosen && open < (inside ? level + 2 : list); open++) {
 							if (!(fields[axis[open]!]!.flags & FIELD_BITS.showAll)) continue;
 							const from = lines.length;
 							const outer = inside;
 							inside = true;
-							walk(open, [], [...next, ...axis.slice(level + 1, open).map(() => -1)], value);
+							walk(open, [], [...next, ...axis.slice(level + 1, open).map(() => -1)], value, true);
 							inside = outer;
 							for (const line of lines.slice(from)) line.empty = true;
 						}
 						const gap = axis.slice(level + 1, list).map(() => -1);
 						values.forEach((_, i) => add({ type: 0, path: [...next, ...gap, i], value: i }));
+						for (const own of owns) values.forEach((_, i) => add({ type: 0, path: [...next, ...gap, i], value: i, own }));
 					}
 				}
 				else {
@@ -658,8 +809,9 @@ export class PivotLayout {
 						for (let bit = 0; bit < 12; bit++)
 							if (subtotals & (1 << bit)) total(bit + 1, next, value, list > level);
 				}
-				// An item without totals has no blank line after that of its last item.
-				if (!last && onRows && flags & FIELD_BITS.blankRow && (subtotals || lines.at(-1)?.type !== BLANK_LINE)) add({ type: BLANK_LINE, path: next, value });
+				// No blank line after that of its last item, unless the item has no totals and a filter by value lies inside.
+				const twice = !subtotals && applied.some(({ depth }) => depth > placed.length + 1);
+				if (!last && onRows && flags & FIELD_BITS.blankRow && (twice || lines.at(-1)?.type !== BLANK_LINE)) add({ type: BLANK_LINE, path: next, value });
 			});
 		};
 		if (!axis.length) return [{ type: 0, path: [], value: 0 }];
@@ -678,6 +830,8 @@ export class PivotLayout {
 		if (several !== (rows.includes(VALUES) || columns.includes(VALUES))) refuse('pivot-table-not-supported');
 		view.rowLines = this.#lines(rows, (view.flags & 1) !== 0);
 		view.columnLines = this.#lines(columns, (view.flags & 2) !== 0);
+		this.#findLeft(rows, view.rowLines);
+		this.#findLeft(columns, view.columnLines);
 		const [high, wide] = [view.rowLines.length, view.columnLines.length];
 		if (high * wide > MAX_CELLS) refuse('pivot-table-too-large');
 		const newer = this.#newer && newerHead(view, this.#newer);
@@ -724,10 +878,11 @@ export class PivotLayout {
 	#shownCell(row: PivotLine, column: PivotLine, value: number): XlsCellValue {
 		const { zero, errors, text } = this.#empty;
 		const { show } = this.#view.values[value]!;
+		const [left, across] = [this.#left.get(row), this.#left.get(column)];
 		// Where filters by value leave nothing, nothing stands for the results.
-		if (!this.#records.length && (row.bare || column.bare || this.#lineRecords?.some((records) => records.length))) return null;
+		if (!left && !across && !this.#records.length && !(this.#before && this.#keepsEmpty()) && (row.bare || column.bare || this.#first?.length)) return null;
 		const empty = row.empty || column.empty;
-		let result = empty ? null : this.#cell(row, column, value);
+		let result = empty ? null : left?.before || across?.before ? this.#earlier(left?.line ?? row, across?.line ?? column, value) : this.#cell(left?.line ?? row, across?.line ?? column, value);
 		if (result === null && zero) {
 			// With the values side by side, items without any data take the function of the first one.
 			const known = !this.#view.columns.includes(VALUES) || [this.#filter(this.#view.rows, row), this.#filter(this.#view.columns, column)].every((filter) => !filter.length || this.#group(filter).length > 0);
@@ -1009,6 +1164,9 @@ export class PivotLayout {
 		const level = path.length - 1;
 		const field = fields[rows[level]!];
 		if (type || !field || level >= rows.length - 1 || field.subtotals < 2) return false;
+		// A filter by value of a field inside brings the function of the values back.
+		const depth = rows.slice(0, level + 1).filter((other) => other !== VALUES).length;
+		if (this.#chosen[0].some((filter) => filter.depth > depth)) return false;
 		return field.items?.[path[level]!]?.collapsed !== true && totalsAtTop(this.#view, level);
 	}
 
@@ -1016,6 +1174,7 @@ export class PivotLayout {
 	#function(row: PivotLine, column: PivotLine, value: number): number | undefined {
 		const { rows, fields, values } = this.#view;
 		const own = (type: number): number => (type > 1 && type < 13 ? type : 0);
+		if (row.own || column.own) return (row.own || column.own)! - 2;
 		const above = this.#above(row) && fields[rows[row.path.length - 1]!]!.subtotals;
 		const [a, b] = [above ? Math.log2(above) + 1 : own(row.type), own(column.type)];
 		if (a && b && a !== b) return undefined;
@@ -1048,7 +1207,7 @@ export class PivotLayout {
 		return this.#own.get(value);
 	}
 
-	readonly #groups = new Map<string, Record[]>();
+	#groups = new Map<string, Record[]>();
 	#group(filter: readonly [number, number][]): Record[] {
 		if (!filter.length) return this.#records;
 		const sorted = [...filter].sort((a, b) => a[0] - b[0]);
