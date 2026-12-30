@@ -239,17 +239,18 @@ function innerTab(source: EntrySource, istd: number, text: string, width: number
 	return [Math.min(width - EDGE - 1, Math.round(indents.find((x) => x > behind) ?? behind))];
 }
 
-function styleProps(src: EditSource, istd: number): { left: number; first: number; sizePt: number; fontName: string | undefined; bold: boolean; italic: boolean } {
-	let sizePt: number | undefined, fontId: number | undefined, bold: boolean | undefined, italic: boolean | undefined;
+function styleProps(src: EditSource, istd: number): { left: number; first: number; sizePt: number; fontName: string | undefined; bold: boolean; italic: boolean; kerning: boolean } {
+	let sizePt: number | undefined, kerningPt: number | undefined, fontId: number | undefined, bold: boolean | undefined, italic: boolean | undefined;
 	const seen = new Set<number>();
 	for (let at: number | undefined = istd; at !== undefined && !seen.has(at); at = src.formatting.styles[at]?.basedOn) {
 		seen.add(at);
 		const c = src.formatting.styles[at]?.character;
 		sizePt ??= c?.sizePt;
+		kerningPt ??= c?.kerningPt;
 		fontId ??= c?.fontIds?.ascii;
 		bold ??= c?.bold;
 		italic ??= c?.italic;
 	}
 	const { indentLeftTwips = 0, firstLineTwips = 0 } = styleParagraphProps(src, istd);
-	return { left: indentLeftTwips, first: Math.max(0, indentLeftTwips + firstLineTwips), sizePt: sizePt ?? 10, fontName: fontId === undefined ? src.formatting.defaultFonts.ascii : src.formatting.fonts[fontId]?.name, bold: bold === true, italic: italic === true };
+	return { left: indentLeftTwips, first: Math.max(0, indentLeftTwips + firstLineTwips), sizePt: sizePt ?? 10, fontName: fontId === undefined ? src.formatting.defaultFonts.ascii : src.formatting.fonts[fontId]?.name, bold: bold === true, italic: italic === true, kerning: !!kerningPt && kerningPt <= (sizePt ?? 10) };
 }

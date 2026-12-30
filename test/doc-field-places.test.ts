@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { indexOrder, languageCode } from '../src/doc-index-order.js';
+import { fontKerning } from '../src/doc-font-kerning.js';
 import { fontWidth } from '../src/doc-font-widths.js';
 import { createDoc, DocDocument } from '../src/index.js';
 import { openEditSource } from '../src/doc-edit-source.js';
@@ -89,5 +90,33 @@ describe('the width of numbers', () => {
 		expect(fontWidth('\u00c9', 'arial', false, false)).toBe(fontWidth('E', 'Arial', false, false));
 		expect(fontWidth('1', 'Unheard Of', false, false)).toBeUndefined();
 		expect(fontWidth('\u4e00', 'Arial', false, false)).toBeUndefined();
+	});
+	it('knows the kerning of usual fonts', () => {
+		const at = (text: string, font: string) => Math.round(fontKerning(text, font, false, false) * 2048);
+		// The kern feature of the font wins over its older table, and leaves pairs with a hyphen alone.
+		expect([at('AV', 'Times New Roman'), at('V-', 'Times New Roman'), at('T.', 'palatino linotype')]).toEqual([-264, 0, -75]);
+		// Without the feature the table counts, with its hyphens.
+		expect(at('V-', 'Garamond')).toBeLessThan(0);
+		expect(at('T;', 'Tahoma')).toBeLessThan(0);
+		expect([at('AV', 'Georgia'), at('AV', 'Unheard Of'), at('A', 'Arial'), at('', 'Arial'), at('\u4e00V', 'Arial')]).toEqual([0, 0, 0, 0, 0]);
+		// Letters with accents have pairs in some fonts only.
+		expect([at('V\u00c0', 'Arial'), at('V\u00c0', 'Calibri')]).toEqual([0, at('VA', 'Calibri')]);
+	});
+	it('places the tab stop after a number as Word 16 did where letters are kerned', () => {
+		const stops = (src: EditSource) => src.paragraphs.filter((p) => /^toc \d$/iu.test(src.formatting.styles[p.style]?.name ?? ''))
+			.map((p) => [src.ctx.text.slice(p.cpStart, p.cpEnd).match(/([^\t\u0014]*)\t/u)?.[1], p.props.tabs?.[0]?.positionTwips]);
+		const bytes = fixture('toc-kerning.doc'), src = openEditSource(bytes), wanted = stops(src);
+		expect(wanted).toHaveLength(12);
+		// Every line has to be made again: without a change Word's own table stays.
+		const d = new DocDocument(bytes);
+		for (const p of src.paragraphs.filter((x) => /^heading/iu.test(src.formatting.styles[x.style]?.name ?? '')).reverse()) d.replaceRange(p.cpStart, p.cpStart + 4, 'Other');
+		const again = new DocDocument(d.getBytes());
+		expect(d.updateFields({ kinds: ['TOC'], layout: { pageNumber: () => 1 } }).filter((u) => u.status === 'updated')).toHaveLength(1);
+		const now = stops(openEditSource(d.getBytes()));
+		expect(now.map(([number]) => number)).toEqual(wanted.map(([number]) => number));
+		now.forEach(([number, at], i) => expect(Math.abs(Number(at) - Number(wanted[i]![1])), String(number)).toBeLessThanOrEqual(1));
+		const asked: (boolean | undefined)[] = [];
+		again.updateFields({ kinds: ['TOC'], layout: { pageNumber: () => 1, measureText: (_, font) => { asked.push(font.kerning); return 400; } } });
+		expect(asked).toEqual([...Array<boolean>(8).fill(true), ...Array<boolean>(4).fill(false)]);
 	});
 });
