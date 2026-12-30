@@ -190,7 +190,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
   - shapes so placed that two routes are nearly as good;
   - glue to single connection points inside a shape or with a direction of their own, on shapes closer than 0.4 inch or with lines closer than 0.18 inch, from a point to a whole shape that is not ahead of it and beside it, and in other styles than right-angled;
   - several shapes in the way that leave no single free lane;
-  - lines within 0.25 inch beside another connector, two connectors from one side of a shape where one changes the route of the other, crossings within 0.1 inch of a corner or 0.5 inch of each other, jumps by the line that was led last (`LineJumpCode` 3), and jumps drawn otherwise than as arcs or gaps (`LineJumpStyle` 3 to 9);
+  - lines within 0.25 inch beside another connector, two connectors from one side of a shape where one changes the route of the other, and crossings within 0.1 inch of a corner or 0.5 inch of each other;
   - connectors with a path made by hand.
 - When a shape that connectors avoid moves, changes its size, is deleted, is placed as an instance or gets its first connector, Visio leads other connectors anew whose path is within 0.375 inch of it, or was within 0.1875 inch. This library does the same, and refuses the edit (`obstructed-connector`) where the new path is one of those above, where the connector has a free end, and where the shape is part of a group or the page has other spacing. A change of the cell `ObjType`, which decides whether connectors avoid a shape, leads none anew. A shape that covers the shape at an end of a connector so far that less than 0.2 inch of its side stays free is refused too.
 - A connector that is deleted takes the arcs over it out of other lines. Where the arcs left over are nearer than 0.5 inch to each other, or were not as Visio draws them, the line stays as it is and `doc.simpleRoutes` lists it. New settings for line jumps apply to lines drawn after them.
@@ -199,7 +199,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 
 ### Same as in Visio
 
-- When the order of lines decides which one jumps (`LineJumpCode` 4 and 5), Visio draws no arcs in the lines that it leads or crosses again after a drawing was saved or opened. This library does the same for a drawing that it read from a file; one from `createVsd` gets all arcs, as in a new drawing of Visio.
+- When the order of lines decides which one jumps (`LineJumpCode` 4 and 5), Visio draws no arcs in the lines that it leads or crosses again after a drawing was saved or opened. This library does the same for a drawing that it read from a file; one from `createVsd` gets all arcs, as in a new drawing of Visio. Once a connector gets another place in the order, Visio knows the order of that page again and draws the arcs, and so does this library.
 - When the outer shape of a master is deleted, each instance becomes an empty group of one inch with a new id.
 - Transforms, endpoints and geometry are the stored results of their formulas. Line, fill, text block, character and paragraph formats are resolved through master shapes and styles.
 - Drawings have no passwords. Visio has none either: since Visio 2003 it ignores the password of its document protection.

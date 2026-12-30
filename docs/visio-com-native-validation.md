@@ -388,6 +388,10 @@ All of these were compared with Visio 16.
   (`line-jumps.json`). Visio treats lines otherwise once a drawing was saved. In 118 drawings that it opened, one shape
   was moved or deleted, or a connector deleted or added: 109 results were the same, 9 were refused
   (`opened-line-jumps.json`).
+  Of 320 more drawings with jumps of every form and order, not used to find the rules, 120 were saved and opened
+  first. Then shapes and connectors were moved, added, deleted or put in front or behind. Of the drawings and
+  changes that were written none differed from Visio (which failed itself in 31), apart from 15 samples with `LineJumpCode` 4 or 5 in which Visio
+  drew no jumps at all: it stops drawing these after some dozen pages in one session (`line-jump-edits.json`).
 - **Instances.** The record that finds the shapes of a master in an instance held a wrong place in files of earlier
   versions of this package. Now 23 instances of upgraded drawings, and the connectors and instances of new ones, follow a
   change of their size in Visio as Visio's own do; 8 of the 23 did before.

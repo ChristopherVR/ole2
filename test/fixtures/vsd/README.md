@@ -112,6 +112,10 @@ and then changed in one session of Visio 16 (`measure-line-jumps.ps1`). `opened-
 saved and opened again before one shape was moved or deleted, or a connector was deleted or added
 (`measure-opened-jumps.ps1`).
 
+`line-jump-edits.json` holds 115 pages with line jumps of every form and order, and what Visio 16 made of the
+connectors when shapes and connectors were moved, added, deleted or put in front or behind, 45 of them after the
+drawing was saved and opened again (`measure-jump-edits.ps1`).
+
 `outlines.json` holds the outlines of the shapes in the `native-*.vsd` files as Visio 16 exports them to SVG, in
 inches on the page. `export-outlines.ps1` makes the exports and `outlines-from-svg.mjs` collects the points.
 

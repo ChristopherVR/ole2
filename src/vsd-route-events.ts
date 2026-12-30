@@ -1,7 +1,8 @@
 /** Edits of shapes after which Visio leads connectors anew that are glued to others. */
-import { avoidedVsdPlace, clearVsdJumpsOver, leadVsdConnectors, type VsdAvoidedPlace } from './vsd-connections.js';
+import { avoidedVsdPlace, clearVsdJumpsOver, leadVsdConnectors, orderVsdJumps, unusualVsdLines, type VsdAvoidedPlace } from './vsd-connections.js';
+import { noteVsdLineOrder } from './vsd-routing.js';
 import { editVsdSheets } from './vsd-shape-edit.js';
-import { vsdShapeTree } from './vsd-structure.js';
+import { reorderVsdShape, vsdShapeTree } from './vsd-structure.js';
 
 /** Lead connectors as Visio does after a shape that they avoid was deleted. */
 export function leadAfterVsdDeletion(
@@ -33,4 +34,17 @@ export function leadBeforeVsdConnector(input: Uint8Array, pageId: number, shapeI
 		const joined = new Set([...before, id]);
 		leadVsdConnectors(sheets, [], { after: avoidedVsdPlace(sheets, id, false, joined), joined });
 	}), input);
+}
+
+/** Give a shape another place among the others. Where the order of lines says which one jumps over another,
+ * Visio draws a connector again that is moved this way, even to the place that it has. */
+export function leadAfterVsdReorder(input: Uint8Array, pageId: number, shapeId: number, index: number): Uint8Array {
+	let unusual: ReadonlySet<number> | undefined;
+	const ready = editVsdSheets(input, pageId, (sheets) => {
+		unusual = unusualVsdLines(sheets, shapeId);
+	});
+	const bytes = reorderVsdShape(ready, pageId, shapeId, index);
+	if (!unusual) return bytes;
+	noteVsdLineOrder(pageId);
+	return editVsdSheets(bytes, pageId, (sheets) => orderVsdJumps(sheets, shapeId, unusual!));
 }

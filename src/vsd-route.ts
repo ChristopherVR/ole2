@@ -467,7 +467,7 @@ export function vsdRouteRecords(
 		y: height / 2 - mean(begin.y, end.y),
 	};
 	const points = path.map(({ x, y }) => ({ x: x + shift.x, y: y + shift.y }));
-	return { transform, endpoints, points, label: middle(points), middle: middle(path) };
+	return { transform, endpoints, points, size: { x: width, y: height }, label: middle(points), middle: middle(path) };
 }
 
 /** Point half way along a path, where Visio puts the text. */
