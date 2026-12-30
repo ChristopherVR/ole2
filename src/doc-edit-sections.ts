@@ -17,13 +17,13 @@ import { paragraphAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 
-const SECTIONS = 6;
-const HEADERS = 11;
+export const SECTIONS = 6;
+export const HEADERS = 11;
 /** A copy of PlcfSed some files carry; its layout is not documented. */
 const OLD_SECTIONS = 54;
 /** Note separator stories, and slots per section. */
-const SEPARATORS = 6;
-const SLOTS = 6;
+export const SEPARATORS = 6;
+export const SLOTS = 6;
 const SED_SIZE = 12;
 const NO_BYTES = new Uint8Array(0);
 
@@ -32,28 +32,28 @@ interface Plc {
 	data: Uint8Array[];
 }
 
-function sectionTable(src: EditSource): Plc {
+export function sectionTable(src: EditSource): Plc {
 	const { ctx } = src;
 	const plc = ctx.plc(SECTIONS, SED_SIZE) ?? refuse('no-sections');
 	if (ctx.pair(OLD_SECTIONS).lcb) refuse(`unknown-table-${OLD_SECTIONS}`);
 	return { cps: plc.cps.slice(), data: plc.cps.slice(1).map((_, i) => ctx.table.slice(plc.dataAt(i), plc.dataAt(i) + SED_SIZE)) };
 }
 
-function plcBytes(cps: readonly number[], data: readonly Uint8Array[] = []): Uint8Array {
+export function plcBytes(cps: readonly number[], data: readonly Uint8Array[] = []): Uint8Array {
 	const out = new Uint8Array(cps.length * 4);
 	cps.forEach((cp, i) => new DataView(out.buffer).setInt32(i * 4, cp, true));
 	return concatBytes([out, ...data]);
 }
 
 /** Header story starts: the separators, then six slots per section, then the end of the last one. */
-function headerStarts(src: EditSource): number[] | undefined {
+export function headerStarts(src: EditSource): number[] | undefined {
 	const plc = src.ctx.plc(HEADERS, 0);
 	if (!plc) return undefined;
 	const count = SEPARATORS + SLOTS * src.structure.sections.length + 1;
 	return plc.cps.length > count ? plc.cps.slice(0, count) : refuse(`invalid-table-${HEADERS}`);
 }
 
-const headerTable = (starts: readonly number[]) => plcBytes([...starts, starts.at(-1)! + 3]);
+export const headerTable = (starts: readonly number[]) => plcBytes([...starts, starts.at(-1)! + 3]);
 
 /** End a section at main-story CP `at`; the text after it stays in a section with the same page setup. */
 export function insertSectionBreak(src: EditSource, at: number): EditOutcome {
@@ -147,6 +147,15 @@ export function deleteSectionBreak(src: EditSource, index: number): EditOutcome 
 	return { ...outcome, items: { sections: -1, headersFooters: headerStarts(src) ? -SLOTS : 0 } };
 }
 
+/** Empty the header and footer slots of a section, so that it continues those before it. */
+export function clearHeaders(src: EditSource, index: number): EditOutcome {
+	const headers = headerStarts(src), base = src.ctx.extents.headers.start, first = SEPARATORS + SLOTS * index;
+	const from = headers?.[first] ?? 0, length = (headers?.[first + SLOTS] ?? 0) - from;
+	if (!headers || !length) return { bytes: src.bytes, text: src.ctx.text, moves: [] };
+	const starts = headers.map((cp, i) => (i <= first ? cp : Math.max(from, cp - length)));
+	return writeParts(src, [{ from: base + from, to: base + from + length, block: EMPTY, change: { at: base + from, removed: length, inserted: 0 } }], new Map([[HEADERS, headerTable(starts)]]));
+}
+
 /** Leave at most one of each pair of slots of sections `index` and `index + 1` with text, in slot order. */
 function mergeHeaders(src: EditSource, index: number): EditOutcome {
 	const headers = headerStarts(src);
@@ -214,12 +223,12 @@ function fieldMarks(src: EditSource, start: number, end: number): FieldMark[] {
 	]).sort((a, b) => a.offset - b.offset);
 }
 
-/** Give a document its header story: note separators, and empty slots for every section. */
-export function createHeaderStory(src: EditSource): EditOutcome {
+/** Give a document its header story: note separators, unless Word is to use its own, and empty slots for every section. */
+export function createHeaderStory(src: EditSource, separated = true): EditOutcome {
 	const { ctx } = src;
 	if (ctx.extents.headers.length || ctx.pair(HEADERS).lcb) return refuse('no-header-story');
 	const special = prl(0x0855, 1);
-	const separators = '\u0003\r\r\u0004\r\r';
+	const separators = separated ? '\u0003\r\r\u0004\r\r' : '';
 	const text = `${separators}${separators}\r`;
 	const block: EditBlock = {
 		text,
@@ -227,7 +236,7 @@ export function createHeaderStory(src: EditSource): EditOutcome {
 		paragraphs: (text.match(/[^\r]*\r/gu) ?? []).map((line) => ({ length: line.length, istd: 0, grpprl: NO_BYTES })),
 	};
 	const end = separators.length * 2;
-	const starts = [0, 3, 6, 6, 9, 12, ...Array.from({ length: SLOTS * src.structure.sections.length + 1 }, () => end)];
+	const starts = [...(separated ? [0, 3, 6, 6, 9, 12] : Array.from({ length: SEPARATORS }, () => 0)), ...Array.from({ length: SLOTS * src.structure.sections.length + 1 }, () => end)];
 	const at = ctx.extents.headers.start;
 	const all = documentLength(src) === ctx.extents.main.length ? joinBlocks([block, closingParagraph(src)]) : block;
 	const change: CpEdit = { at, removed: 0, inserted: text.length, story: 'headers', before: true, dirtyStart: at, dirtyEnd: at, skip: new Set([HEADERS]) };

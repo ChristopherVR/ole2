@@ -1,6 +1,6 @@
 /**
  * Text of another document as a field result: paragraphs, tables, pictures,
- * lists, fields, notes, comments, drawings and objects, with the
+ * lists, fields, notes, comments, drawings, objects and sections, with the
  * formatting they had. INCLUDETEXT uses it for a document that the caller supplies.
  *
  * @module doc-import-content
@@ -19,6 +19,7 @@ import type { FormatImport } from './doc-import-formats.js';
 import { importDrawings } from './doc-import-drawings.js';
 import { commentsIn, importComments, importNotes } from './doc-import-notes.js';
 import type { Companion } from './doc-import-notes.js';
+import { importSections, sectionsIn } from './doc-import-sections.js';
 import { TextImport } from './doc-import-text.js';
 import type { DocField } from './doc-objects-types.js';
 
@@ -57,7 +58,8 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	const { other } = request, { start, end } = rangeOf(request);
 	const from = new TextImport(src, other), story = src.ctx.storyOf(at.cpStart), main = story === 'main';
 	const outer = outerDepth(other, start, end);
-	if (other.structure.sections.slice(0, -1).some((s) => s.end > start && s.end <= end)) return skip('section-break');
+	// In a table Word gives an error. In other stories it keeps the character without a section.
+	if (depth(at) && sectionsIn(other, start, end).count) return skip('section-in-table');
 	const inside = (x: { readonly refCp: number }) => x.refCp >= start && x.refCp < end;
 	const notes = [...other.structure.footnotes, ...other.structure.endnotes].filter(inside);
 	if (notes.length && !main) return skip('note-outside-main-text');
@@ -71,6 +73,7 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	const companions = [
 		importNotes(from, 'footnotes', start, end, place), importNotes(from, 'endnotes', start, end, place), importComments(from, comments, end, place),
 		shapes.length ? importDrawings(from, 'main', start, end, place, story as 'main' | 'headers') : undefined,
+		main ? importSections(from, start, end, place) : undefined,
 		// The texts read so far name the objects.
 		from.objects.companion(),
 	].filter((x) => x !== undefined);

@@ -79,6 +79,15 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 		expect(replaced('objects').objects).toEqual([]);
 	});
 
+	it('section breaks with their page setup, headers and footers', () => {
+		const { parts } = compare('sections');
+		expect(parts.sections).toHaveLength(4);
+		// The section after the breaks takes over the headers when it has none of its own.
+		const { sections } = replaced('sections');
+		expect(sections).toHaveLength(1);
+		expect(sections[0]!.at(-1)).toContain('foot two||');
+	});
+
 	it('leaves the field alone where Word gives an error or breaks the document', () => {
 		const reason = (kind: string, change: (d: DocDocument) => number, code = '') => {
 			const d = createDoc();
@@ -92,8 +101,13 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 		};
 		expect(reason('notes', note)).toMatchObject({ status: 'skipped', reason: 'note-outside-main-text', result: 'old' });
 		expect(reason('drawings', note)).toMatchObject({ reason: 'drawing-outside-main-text' });
-		// Comments stay behind there.
+		// Comments stay behind there, and a section break is a character without a section.
 		expect(reason('comments', note)).toMatchObject({ status: 'updated' });
+		expect(reason('sections', note)).toMatchObject({ status: 'updated' });
+		expect(reason('sections', (d) => {
+			d.paragraphs[1]!.insertTableBefore({ rows: 1, columns: 1 });
+			return openEditSource(d.getBytes()).structure.tables[0]!.start;
+		})).toMatchObject({ reason: 'section-in-table' });
 		expect(reason('notes', () => 7, ' \\* MERGEFORMAT')).toMatchObject({ reason: 'unsupported-format' });
 	});
 });

@@ -1,6 +1,6 @@
 /**
- * Empty a field result that holds notes, comments or drawings, as Word does before it
- * puts another result there.
+ * Empty a field result that holds notes, comments, drawings or section breaks,
+ * as Word does before it puts another result there.
  *
  * @module doc-import-clear
  */
@@ -8,10 +8,12 @@ import { refuse } from './doc-edit-error.js';
 import { heldInResult } from './doc-edit-field-content.js';
 import { removeNote } from './doc-edit-notes.js';
 import type { EditOutcome } from './doc-edit-ops.js';
+import { clearHeaders, deleteSectionBreak, headerStarts, SEPARATORS, SLOTS } from './doc-edit-sections.js';
 import { removeShape } from './doc-edit-shapes.js';
 import { openEditSource } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
+import { sectionsIn } from './doc-import-sections.js';
 
 type Step = (s: EditSource) => EditOutcome;
 
@@ -26,7 +28,15 @@ function next(s: EditSource, start: number, end: number): Step | undefined {
 	const comment = s.structure.comments.find((c) => c.parent === undefined && within(c.refCp) && (c.scope?.cpStart ?? c.refCp) >= start);
 	if (comment) return (x) => removeNote(x, 'comments', comment.index);
 	const shape = s.objects.floatingShapes.find((x) => within(x.cp));
-	return shape && ((x) => removeShape(x, shape.cp, shape.spid));
+	if (shape) return (x) => removeShape(x, shape.cp, shape.spid);
+	const { first, count } = sectionsIn(s, start, end);
+	if (!count) return undefined;
+	// The section after it takes over the headers and footers, unless it has any of its own; then those here go.
+	const starts = headerStarts(s), base = s.ctx.extents.headers.start, slot = SEPARATORS + SLOTS * first;
+	if (!starts || starts[slot + SLOTS] === starts[slot + 2 * SLOTS]) return (x) => deleteSectionBreak(x, first);
+	const drawn = s.objects.floatingShapes.find((x) => x.cp >= base + starts[slot]! && x.cp < base + starts[slot + SLOTS]!);
+	if (drawn) return (x) => removeShape(x, drawn.cp, drawn.spid);
+	return (x) => chain(x, [(y) => clearHeaders(y, first), (y) => deleteSectionBreak(y, first)]);
 }
 
 /** Remove what the result `[start, end)` anchors; the text around it stays for the writer of the new one. */
