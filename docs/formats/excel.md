@@ -783,6 +783,7 @@ Kept are cells with their formulas and cached results, styles, layout, page and 
 - Merged cells become separate cells again.
 - Conditional formats, data validation, hyperlinks, tables, custom views, VBA macros, and permissions and editable ranges of protected sheets do not exist in it. Filters by more than two values, by dates, colours or icons lose their condition; their rows stay hidden. Pivot tables with calculated fields or items are left out, but their cells stay.
 - Shapes that came later become polygons with the same outline, and WordArt becomes a text box.
+- A text box that shows a cell keeps its link, on a sheet and in a chart, unless its text has more than about 1,950 characters (`links of texts to cells`).
 
 Pictures are stored as bitmaps. PNG and BMP pictures are converted here. For JPEG, EMF and other formats, and for the pictures of ActiveX controls, pass `convertPicture`, which gets the picture file and returns a PNG or BMP file. Without it these are left out and listed as `pictures` or `ActiveX controls`.
 

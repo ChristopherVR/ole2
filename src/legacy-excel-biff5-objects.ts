@@ -70,6 +70,8 @@ const EMBEDDED = 0x02;
 const CLASS_NAME = 3;
 const CHILD_ANCHOR = 0xf00f;
 const TXO = 0x01b6;
+const ERROR_TOKEN = 0x1c;
+const MAX_RECORD = 8224;
 const CONTINUE = 0x003c;
 
 /** Tokens converted to BIFF8, or undefined. */
@@ -82,6 +84,8 @@ interface Text {
 	rotation: number;
 	/** Default, help, cancel and dismiss button of a dialog. */
 	button: number;
+	/** `ObjFmla` of the cell whose text it shows. */
+	link?: Uint8Array;
 }
 
 export interface Biff5Object {
@@ -110,6 +114,8 @@ export interface Biff5Object {
 	parts?: ByteWriter;
 	/** Set when the assigned macro could not be converted. */
 	macroLost?: boolean;
+	/** Set when the cell of the text could not be converted. */
+	linkLost?: boolean;
 	/** What a picture shows besides itself: an embedded or linked file, or cells. */
 	source?: { flags: number; formula: Uint8Array; storage?: number };
 }
@@ -199,21 +205,22 @@ export function readBiff5Object(
 		out.line = r.take(4);
 		out.frame = r.u16();
 	};
-	/** Alignment and rotation of a text, and the size of its characters and runs. */
-	const textHead = (): { count: number; runs: number; flags: number; rotation: number } => {
+	/** Alignment and rotation of a text, and the size of its characters, runs and linked cell. */
+	const textHead = (): { count: number; runs: number; flags: number; rotation: number; link: number } => {
 		const count = r.u16();
 		r.take(2);
 		const runs = r.u16();
 		r.take(4);
-		const head = { count, runs, flags: r.u16(), rotation: 0 };
+		const head = { count, runs, flags: r.u16(), rotation: 0, link: 0 };
 		// Excel writes no alignment for a shape without text: top left, locked.
 		if (!(head.flags & 0x0e) || !(head.flags & 0x70)) head.flags = 0x0212;
 		const turn = r.u16();
 		head.rotation = turn <= 3 ? turn : 0;
-		r.take(4);
+		r.take(2);
+		head.link = r.u16();
 		return head;
 	};
-	/** The fonts of a text end the first record, however long the text is. */
+	/** The linked cell and the fonts of a text end the first record, however long the text is. */
 	const longText = (count: number, runs: number): Uint8Array => {
 		const room = r.left - runs;
 		if (count <= room || room < 0) return r.even(count);
@@ -298,7 +305,13 @@ export function readBiff5Object(
 			r.take(4);
 			name();
 			if (macro && CONTROLS.has(type)) assign(macro);
-			const bytes = longText(head.count, head.runs);
+			// Where a text does not fit beside its cell, Excel writes an error for the cell and leaves the last font out.
+			if (head.link && head.count + head.runs + head.link > r.left) head.runs -= 8;
+			const bytes = longText(head.count, head.runs + head.link);
+			// The text is worth more than the error.
+			const cell = head.link ? reference(head.link) : undefined;
+			const kept = cell && cell.length > 6 && cell[6] !== ERROR_TOKEN;
+			if (cell && !kept) out.linkLost = true;
 			const value = text(bytes);
 			const runs: Text['runs'] = [];
 			for (let i = 0; i + 8 <= head.runs; i += 8) {
@@ -308,7 +321,7 @@ export function readBiff5Object(
 				r.take(4);
 				if (start < value.length) runs.push({ start, font });
 			}
-			out.text = { value, runs, flags: head.flags, rotation: head.rotation, button };
+			out.text = { value, runs, flags: head.flags, rotation: head.rotation, button, ...(kept ? { link: cell } : {}) };
 			break;
 		}
 		case TYPE.checkBox:
@@ -623,7 +636,8 @@ export class Biff5Drawing {
 		const control = CONTROLS.has(type);
 		if (item.chart && !this.chart) refuse('object-not-convertible');
 		const kind = control ? HOST_CONTROL : (SHAPES[type] ?? refuse('object-not-convertible'));
-		if (object.macroLost ) this.lost.add('macros assigned to objects');
+		if (object.macroLost) this.lost.add('macros assigned to objects');
+		if (object.linkLost) this.lost.add('links of texts to cells');
 		const properties = new Map<number, number | Uint8Array>();
 		properties.set(0x007f, type === TYPE.picture ? 0x00800080 : 0x01000100);
 		if (text) properties.set(0x0080, shape).set(0x0085, 1).set(0x008b, 2);
@@ -724,17 +738,16 @@ function objectRecord({ type, id, flags, fill, line }: Biff5Object, parts: ByteW
 	return rec(0x005d, out.done());
 }
 
-function textRecords({ value, runs, flags, rotation, button }: Text): XlsRec[] {
+function textRecords({ value, runs, flags, rotation, button, link }: Text): XlsRec[] {
 	const wide = needsWide(value);
 	const list = value ? [...(runs[0]?.start === 0 ? [] : [{ start: 0, font: 0 }]), ...runs, { start: value.length, font: 0 }] : [];
-	const head = new ByteWriter().u16(flags).u16(rotation).u16(button).u32(0).u16(value.length).u16(list.length * 8).u32(0);
+	const head = new ByteWriter().u16(flags).u16(rotation).u16(button).u32(0).u16(value.length).u16(list.length * 8).u16(0).u16(link?.length ?? 0).bytes(link ?? new Uint8Array());
 	if (!value) return [rec(TXO, head.done())];
 	const formatting = new ByteWriter();
 	for (const { start, font } of list) formatting.u16(start).u16(font).u32(0);
-	if (value.length * 2 + 1 > 8224 || formatting.length > 8224) refuse('object-not-convertible');
-	return [
-		rec(TXO, head.done()),
-		rec(CONTINUE, new ByteWriter().u8(wide ? 1 : 0).chars(value, wide).done()),
-		rec(CONTINUE, formatting.done()),
-	];
+	if (formatting.length > MAX_RECORD) refuse('object-not-convertible');
+	const room = Math.floor((MAX_RECORD - 1) / (wide ? 2 : 1));
+	const parts: XlsRec[] = [];
+	for (let at = 0; at < value.length; at += room) parts.push(rec(CONTINUE, new ByteWriter().u8(wide ? 1 : 0).chars(value.slice(at, at + room), wide).done()));
+	return [rec(TXO, head.done()), ...parts, rec(CONTINUE, formatting.done())];
 }

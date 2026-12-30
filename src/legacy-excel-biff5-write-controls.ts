@@ -29,6 +29,8 @@ export interface ShapeText {
 	rotation: number;
 	runs?: Uint8Array;
 	button?: number;
+	/** The cell whose text it shows, as `#text` writes it. */
+	link?: Uint8Array;
 }
 export const NO_TEXT: ShapeText = { value: '', flags: 0x0212, rotation: 0 };
 
@@ -73,6 +75,7 @@ export const BIFF5_RECORD = 2080;
 const COMMON_SIZE = 34;
 const MAX_RUNS = 100;
 const CONTINUE = 0x003c;
+const TEXT_LINKS = 'links of texts to cells';
 
 export class Biff5ControlWriter {
 	constructor(protected readonly context: ObjectContext) {}
@@ -87,11 +90,11 @@ export class Biff5ControlWriter {
 		return part && part.data.length > 6 ? this.converted(part.data) : new Uint8Array();
 	}
 
-	protected converted(formula: Uint8Array): Uint8Array {
+	protected converted(formula: Uint8Array, part = 'references of controls'): Uint8Array {
 		const size = viewOf(formula).getUint16(0, true) & 0x7fff;
 		const tokens = biff5Formula(formula.subarray(6), size, this.context.links);
 		if (!tokens || tokens.cut || tokens.bytes.length !== tokens.size) {
-			this.lose('references of controls');
+			this.lose(part);
 			return new Uint8Array();
 		}
 		const out = new ByteWriter().u16(tokens.size).u32(0).bytes(tokens.bytes);
@@ -113,8 +116,11 @@ export class Biff5ControlWriter {
 		const view = viewOf(head.data);
 		const value = parseTxoText({ opcode: head.op, offset: 0, data: head.data, continues: rest.map(({ data }) => data) }).replace(/\r\n?/g, '\n');
 		const runs = view.getUint16(12, true) ? rest.at(-1)?.data : undefined;
+		const size = head.data.length > 24 ? view.getUint16(16, true) : 0;
+		const link = size > 6 ? this.converted(head.data.subarray(18, 18 + size), TEXT_LINKS) : undefined;
 		return {
 			value,
+			...(link?.length ? { link } : {}),
 			flags: view.getUint16(0, true) & 0x027e,
 			rotation: view.getUint16(2, true) & 3,
 			button: view.getUint16(4, true),
@@ -146,12 +152,18 @@ export class Biff5ControlWriter {
 			}
 		}
 		out.u16(bytes.length).u16(0).u16(formats.length).u32(0);
-		out.u16(flags).u16(rotation).u32(0).u16(0).u16(button ?? 0).u32(0).bytes(name);
-		const room = (BIFF5_RECORD - COMMON_SIZE - out.length - formats.length) & ~1;
+		// The rest of the record: alignment, buttons, name, text, cell and fonts.
+		const used = COMMON_SIZE + out.length + 16 + name.length + bytes.length + (bytes.length % 2) + formats.length;
+		// Excel opens no text with a cell that goes on in another record.
+		const fits = !text?.link || used + text.link.length <= BIFF5_RECORD;
+		if (!fits) this.lose(TEXT_LINKS);
+		const link = (fits && text?.link) || new Uint8Array();
+		out.u16(flags).u16(rotation).u16(0).u16(link.length).u16(0).u16(button ?? 0).u32(0).bytes(name);
+		const room = (BIFF5_RECORD - COMMON_SIZE - out.length - formats.length - link.length) & ~1;
 		out.bytes(bytes.subarray(0, room));
 		if (out.length % 2) out.u8(0);
 		for (let at = room; at < bytes.length; at += BIFF5_RECORD) more.push(rec(CONTINUE, bytes.slice(at, at + BIFF5_RECORD)));
-		return out.bytes(formats.done()).done();
+		return out.bytes(link).bytes(formats.done()).done();
 	}
 
 	protected control(shape: DrawingShape, type: number): Content {

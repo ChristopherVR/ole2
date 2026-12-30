@@ -270,6 +270,16 @@ class Conversion {
 		return node(CH.reference, head(2).u16(token.length).bytes(token));
 	}
 
+	/** The formula of a text box for the cell that a text shows. */
+	#linked(children: readonly ChartNode[]): Uint8Array {
+		const source = find(children, OLD.reference);
+		const { data } = (source ? this.#one(source) : noReference()).rec;
+		if (data[1] !== 2) return zeros(0);
+		const token = data.subarray(8);
+		const out = new ByteWriter().u16(token.length).u32(0).bytes(token);
+		return (out.length % 2 ? out.u8(0) : out).done();
+	}
+
 	/** Fractions of the chart, counted from its lower left corner, as places from the upper left. */
 	#corners(left: number, bottom: number, right: number, top: number): Uint8Array {
 		const out = new ByteWriter();
@@ -309,6 +319,7 @@ class Conversion {
 		const own = find(children, CH.fontX)?.rec.data;
 		const font = this.context.font(own && own.length >= 2 ? viewOf(own).getUint16(0, true) : 0);
 		const characters = text.subarray(3, 3 + text[2]);
+		const cell = this.#linked(children);
 		const [across, down] = [[1, 2, 3, 4][data[0]! - 1] ?? 1, [1, 2, 3, 2][data[1]! - 1] ?? 1];
 		const turn = (turned(flags) & TEXT_FLAG.turn) >>> 8;
 		const body = new ByteWriter()
@@ -316,9 +327,10 @@ class Conversion {
 			.bytes(Uint8Array.from(this.#border(find(frame?.children, CH.lineFormat)?.rec.data)))
 			.u16((frame?.rec.data[0] ?? 0) === 4 ? 2 : 0)
 			.u16(characters.length).u16(0).u16(16).u32(0)
-			.u16((across << 1) | (down << 4) | 0x200).u16(turn).u32(0).u32(0).u32(0);
+			.u16((across << 1) | (down << 4) | 0x200).u16(turn).u16(0).u16(cell.length).u32(0).u32(0);
 		body.bytes(characters);
 		if (characters.length % 2) body.u8(0);
+		body.bytes(cell);
 		body.u16(0).u16(flags & TEXT_FLAG.automaticColor ? font : this.context.colored(font, view.getUint32(4, true))).u32(0);
 		body.u16(characters.length).u16(font).u32(0);
 		this.#object(6, this.#corners(left, bottom, left + wide, bottom + high), body.done());
