@@ -41,7 +41,7 @@ export const MULTI_PAGE_CLASS = 57;
 export const TAB_STRIP_CLASS = 18;
 const NO_CLASS = 0x7fff;
 
-const STANDARD_FONT = Uint8Array.from([0x03, 0x52, 0xe3, 0x0b, 0x91, 0x8f, 0xce, 0x11, 0x9d, 0xe3, 0x00, 0xaa, 0x00, 0x4b, 0xb8, 0x51]);
+export const STANDARD_FONT = Uint8Array.from([0x03, 0x52, 0xe3, 0x0b, 0x91, 0x8f, 0xce, 0x11, 0x9d, 0xe3, 0x00, 0xaa, 0x00, 0x4b, 0xb8, 0x51]);
 export const TEXT_FONT = Uint8Array.from([0x20, 0x09, 0xc2, 0xaf, 0x4e, 0xda, 0xce, 0x11, 0xb9, 0x43, 0x00, 0xaa, 0x00, 0x68, 0x87, 0xb4]);
 const CONTAINERS: Readonly<Record<number, { clsid: string; name?: string }>> = {
 	[PAGE_CLASS]: { clsid: 'f0692ac6dc16ce119e9800aa00574a4f', name: 'Forms.Form.1' },
@@ -72,6 +72,8 @@ export interface FormParent {
 	 * number them by the table of the form, and so share this list with it. */
 	classes: Uint8Array[];
 	sharesClasses?: true;
+	/** Code page of the project, for the few texts that are not Unicode. */
+	codePage?: number;
 	sites: FormSite[];
 	/** Settings of the design view. */
 	design?: Uint8Array;

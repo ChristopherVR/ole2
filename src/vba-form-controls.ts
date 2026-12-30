@@ -9,6 +9,7 @@ import { pictureOf, storedPictureSize, storeMouseIcon, storePicture } from './pp
 import { changeControl, controlClass, decodeControlState, encodeControlState, newControl, readControl, type PptControlChange, type PptControlState, type PptControlType } from './ppt/edit/form-controls.js';
 import { ByteWriter } from './ppt/writer/byte-writer.js';
 import { FormReader, malformed, readBlock, writeBlock, type FormField, type FormPair, type FormValues } from './vba-form-block.js';
+import { readFormFont } from './vba-form-font.js';
 import { newTabState, readTabState, setTabs, TAB_BITS, tabsOf, writeTabState } from './vba-form-tabs.js';
 import { FORM_ENABLED, FRAME_CLASS, MULTI_PAGE_CLASS, PAGE_CLASS, SITE_DEFAULT, siteClass, siteId, TAB_STRIP_CLASS, TEXT_FONT, type FormParent, type FormSite } from './vba-form-tree.js';
 import { changeLibraryState, libraryClass, libraryClassId, readLibraryState } from './vba-form-library.js';
@@ -158,16 +159,6 @@ export function guardedForm<T>(run: () => T): T {
 
 // ---- Forms, frames and pages ----
 
-/** The font of a form: text properties, or the older font object of OLE. */
-function parentFont(stored: Uint8Array): TextState {
-	const body = stored.subarray(16);
-	if (stored[0] === TEXT_FONT[0]) return readText(body)?.state ?? {};
-	const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
-	let name = '';
-	for (const byte of body.subarray(11)) name += String.fromCharCode(byte);
-	const flags = body[3]!;
-	return { name, charset: body[1]!, effects: (flags & 2) | (flags & 4) | (flags & 8), weight: view.getUint16(4, true) || 400, height: Math.round(view.getUint32(6, true) / 500) };
-}
 const pair = (values: FormValues, name: string, fallback: FormPair = [0, 0]): FormPair => (values.get(name) as FormPair | undefined) ?? fallback;
 const DEFAULT_SIZE: FormPair = [4000, 3000];
 export const parentSize = (parent: FormParent): FormPair => pair(parent.values, 'size', DEFAULT_SIZE);
@@ -184,7 +175,7 @@ export function readSurface(parent: FormParent): Record<string, unknown> {
 	const [left, top] = pair(values, 'scroll');
 	return {
 		...readRules(SURFACE, values),
-		...(font ? { font: fontOf(parentFont(font)) } : {}),
+		...(font ? { font: fontOf(readFormFont(font)) } : {}),
 		...(picture ? { picture: pictureOf(picture) } : {}),
 		...(mouseIcon ? { mouseIcon: pictureOf(mouseIcon) } : {}),
 		scrollWidth: toPoints(width), scrollHeight: toPoints(height), scrollLeft: toPoints(left), scrollTop: toPoints(top),
@@ -199,7 +190,7 @@ export function changeSurface(parent: FormParent, change: Readonly<Record<string
 			case 'font':
 				if (value === null) delete parent.font;
 				else {
-					const text = changeFont(parent.font ? parentFont(parent.font) : { name: 'Tahoma', charset: 0, pitch: 2 }, value as object);
+					const text = changeFont(parent.font ? readFormFont(parent.font) : { name: 'Tahoma', charset: 0, pitch: 2 }, value as object);
 					parent.font = new ByteWriter().bytes(TEXT_FONT).bytes(writeText(text)).toBytes();
 				}
 				return false;
@@ -315,7 +306,7 @@ export function readSite(owner: FormParent, site: FormSite): VbaFormControl {
 		Object.assign(result, readRules(TABS, tabs.values), { tabs: Object.freeze(tabsOf(tabs)), font: fontOf(tabs.text), ...(tabs.mouseIcon ? { mouseIcon: pictureOf(tabs.mouseIcon) } : {}) });
 	} else if (type === 'other') {
 		const className = libraryClass(owner, site);
-		Object.assign(result, className === 'RefEdit' && state ? readForms('textBox', state) : readLibraryState(className, state), { classId: libraryClassId(owner, site), className });
+		Object.assign(result, className === 'RefEdit' && state ? readForms('textBox', state) : readLibraryState(className, state, owner.codePage), { classId: libraryClassId(owner, site), className });
 	} else Object.assign(result, readForms(type as PptControlType, state!));
 	return Object.freeze(Object.fromEntries(Object.entries(result).filter(([, value]) => value !== undefined))) as unknown as VbaFormControl;
 }
@@ -385,7 +376,7 @@ export function changeSite(owner: FormParent, site: FormSite, change: VbaFormCon
 		if (className === 'RefEdit' && site.state) {
 			changeForms(site, 'textBox', remaining(), resized ? measure : undefined);
 			rest = [];
-		} else rest = changeLibraryState(className, site, remaining(), resized ? measure : undefined);
+		} else rest = guardedForm(() => changeLibraryState(className, site, remaining(), { ...(resized ? { measure } : {}), ...(owner.font ? { font: owner.font } : {}), codePage: owner.codePage ?? 1252 }));
 	} else if (parent) {
 		if (resized) resizeParent(parent, measure(parentSize(parent)));
 		if (type === 'multiPage') {

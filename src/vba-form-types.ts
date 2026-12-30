@@ -7,7 +7,7 @@
 
 import type { PptControl, PptControlType } from './ppt/edit/form-controls.js';
 import type { PptControlFont } from './ppt/edit/control-font.js';
-import type { VbaLibraryClass, VbaLibrarySettings } from './vba-form-library.js';
+import type { VbaLibraryClass, VbaLibrarySettings, VbaLibrarySettingsChange } from './vba-form-library.js';
 import type {
 	BORDERS, CYCLES, DROP_STYLES, DROP_WHEN, EFFECTS, LIST_STYLES, MATCH_ENTRIES, MOUSE_POINTERS, MULTI_SELECT, ORIENTATIONS, PICTURE_ALIGNS,
 	PICTURE_SIZE_MODES, SCROLL_BARS, TAB_ORIENTATIONS, TAB_STYLES, TRANSITIONS, VbaSystemColor,
@@ -158,13 +158,14 @@ export interface VbaFormControl extends Placed, Special, Shared, Omit<VbaFormSur
 	readonly settings?: VbaLibrarySettings;
 }
 
-type Changes = Omit<VbaFormControl, 'type' | 'controls' | 'classId' | 'className' | 'font' | 'picture' | 'mouseIcon' | 'tabs'>;
+type Changes = Omit<VbaFormControl, 'type' | 'controls' | 'classId' | 'className' | 'font' | 'picture' | 'mouseIcon' | 'tabs' | 'settings'>;
 /** `null` removes a picture, and gives back the usual font. */
 export interface VbaFormControlChange extends Partial<Changes> {
 	readonly font?: Partial<VbaFormFont> | null;
 	readonly picture?: Uint8Array | null;
 	readonly mouseIcon?: Uint8Array | null;
 	readonly tabs?: readonly Partial<VbaFormTab>[];
+	readonly settings?: VbaLibrarySettingsChange;
 }
 /** A control to add, with those in it. Without a name it gets one such as `Label1`. */
 export interface VbaNewFormControl extends VbaFormControlChange {

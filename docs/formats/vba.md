@@ -88,7 +88,7 @@ console.log(book.vba.form('Ask')?.controls.length);
 Such a control is listed as `other` with its `classId`. It can be placed, renamed, moved and removed like any other. For those that are known, `className` names the class:
 
 - `RefEdit`, the box for a range of cells, has the settings of a text box. `add({ type: 'refEdit' })` makes a new one, with the reference that it needs.
-- `ProgressBar`, `Slider`, `ListView`, `TreeView`, `StatusBar`, `TabStrip`, `Toolbar`, `ImageList` and `ImageCombo` have their own settings in `settings`. Colours, border, mouse pointer and `enabled` are where other controls have them, if the control has them at all.
+- `ProgressBar`, `Slider`, `ListView`, `TreeView`, `StatusBar`, `TabStrip`, `Toolbar`, `ImageList` and `ImageCombo` have their own settings in `settings`, with what they hold. Colours, border, mouse pointer, `mouseIcon`, `font` and `enabled` are where other controls have them, if the control has them at all.
 
 ```ts
 book.vba.editForm('Ask', (form) => {
@@ -99,6 +99,31 @@ book.vba.editForm('Ask', (form) => {
 ```
 
 A setting that the control does not have is refused, and so is a `value` outside of its limits.
+
+What the common controls hold is a list in `settings`. A new list replaces the old one, and what you leave out of an item gets the usual value:
+
+| Control | List | Items |
+| --- | --- | --- |
+| `ImageList` | `images` | `picture` (a bitmap, icon, cursor, GIF, JPEG or PNG file), `key`, `tag` |
+| `TabStrip` | `tabs` | `caption`, `key`, `tag`, `tip`, `image` |
+| `StatusBar` | `panels` | `text`, `style`, `align`, `bevel`, `autoSize`, `width`, `minWidth`, `picture`, `enabled`, `visible`, `key`, `tag`, `tip` |
+| `Toolbar` | `buttons` | `caption`, `style`, `image`, `pressed`, `mixed`, `width`, `menus`, `enabled`, `visible`, `description`, `key`, `tag`, `tip` |
+| `ListView` | `columns` | `text`, `width`, `align`, `image`, `key`, `tag` |
+
+```ts
+// The form F of a project from readVbaProject; in a document it is document.vba.editForm('F', ...).
+editVbaForm(project, 'F', (form) => {
+	form.change('ImageList1', { settings: { images: [{ key: 'open', picture: openIcon }, { key: 'save', picture: saveIcon }] } });
+	form.change('Toolbar1', {
+		settings: { imageList: 'ImageList1', buttons: [{ caption: 'Open', image: 'open' }, { style: 'separator' }, { caption: 'Save', image: 'save' }] },
+	});
+	form.change('ListView1', { font: { name: 'Arial', size: 10 }, settings: { columns: [{ text: 'Name', width: 120 }, { text: 'Size', align: 'right' }] } });
+});
+```
+
+- Give the images first. `imageList` names an ImageList on the same form (a ListView has `iconList`, `smallIconList` and `headerIconList`), and `image` is the number of an image, from 1, or its `key`. A list or image that is not there is refused. When you rename an ImageList, the controls that use it follow.
+- A `key` is unique in its list, upper and lower case differ, and it cannot be a number. A status bar has at most 16 panels, and a toolbar 255 buttons. The first column of a list is aligned to the left.
+- `font: null` gives back the usual font, and `mouseIcon: null` or `picture: null` (the picture behind a ListView) removes the picture. A Toolbar has no font of its own.
 
 ## Passwords
 

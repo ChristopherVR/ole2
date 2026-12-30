@@ -15,7 +15,8 @@ import {
 import { changeFrame, countChange, FRAME_SETTINGS, frameEnabled, frameSettings, newFrame, readFrame, sizeFrame, writeFrame, type FormFrame } from './vba-form-frame.js';
 import { readTabState, setTabs, tabsOf, writeTabState } from './vba-form-tabs.js';
 import { FRAME_CLASS, MULTI_PAGE_CLASS, PAGE_CLASS, readFormTree, siteClass, siteId, SITE_DEFAULT, SITE_PROMOTES, TAB_STRIP_CLASS, writeFormTree, type FormParent, type FormSite } from './vba-form-tree.js';
-import { addRefEdit, libraryClass, moveClass } from './vba-form-library.js';
+import { addRefEdit, checkImageLists, libraryClass, moveClass, renamedImageLists } from './vba-form-library.js';
+import type { VbaLibrarySettings } from './vba-form-library.js';
 import type { VbaForm, VbaFormChange, VbaFormControl, VbaFormControlChange, VbaFormFont, VbaNewForm, VbaNewFormControl } from './vba-form-types.js';
 import { checkPoints, invalid, toMetric, toPoints } from './vba-form-values.js';
 import { VbaError } from './vba-limits.js';
@@ -43,6 +44,7 @@ const TAKES_COLORS: readonly string[] = ['label', 'checkBox', 'optionButton', 't
 const newParent = (size: FormPair, values: Iterable<readonly [string, number]> = [], owner?: FormParent): FormParent => ({
 	classes: owner?.classes ?? [],
 	...(owner ? { sharesClasses: true as const } : {}),
+	...(owner?.codePage ? { codePage: owner.codePage } : {}),
 	values: new Map<string, number | FormPair>([...values, ['size', size], ['logicalSize', [0, 0]], ['drawBuffer', DRAW_BUFFER]]) as FormValues,
 	sites: [],
 	extra: [],
@@ -277,11 +279,29 @@ export class VbaFormEditor {
 		this.#order(owner).forEach((item, i) => item.values.set('tabIndex', i + (owner.pages ? 1 : 0)));
 	}
 
+	#imageList(name: string): VbaLibrarySettings | undefined {
+		for (const { owner, site } of this.#all()) if (same(siteName(site), name) && siteClass(site) >= 0x8000 && libraryClass(owner, site) === 'ImageList') return readSite(owner, site).settings;
+		return undefined;
+	}
+	/** Controls find their image list by its name. */
+	#renameImageList(old: string, name: string): void {
+		for (const { owner, site } of this.#all()) {
+			if (siteClass(site) < 0x8000 || site.parent) continue;
+			const settings = renamedImageLists(readSite(owner, site).settings, old, name);
+			if (settings) changeSite(owner, site, { settings });
+		}
+	}
+
 	/** Change a control; `name` in `change` renames it. Code that mentions the old name does not follow. */
 	change(name: string, change: VbaFormControlChange): void {
 		const { owner, site } = this.#find(name);
 		changeSite(owner, site, change);
-		if (change.name !== undefined) site.values.set('name', this.#checkName(change.name, site));
+		if (change.settings) checkImageLists(readSite(owner, site).settings ?? {}, change.settings as Record<string, unknown>, (list) => this.#imageList(list));
+		if (change.name !== undefined) {
+			const old = siteName(site);
+			site.values.set('name', this.#checkName(change.name, site));
+			if (libraryClass(owner, site) === 'ImageList') this.#renameImageList(old, change.name);
+		}
 		if (change.tabIndex !== undefined) this.#reorder(owner, site, change.tabIndex);
 		if (change.default) this.#single('default', site);
 		if (change.cancel) this.#single('cancel', site);
@@ -337,9 +357,14 @@ function findForm(project: VbaProject, name: string): VbaModule {
 	const module = project.modules.find((item) => same(item.name, name));
 	return module?.kind === 'designer' ? module : invalid(`The project has no form named ${name}`);
 }
+function setCodePage(tree: FormParent, codePage: number): void {
+	tree.codePage = codePage;
+	for (const { parent } of tree.sites) if (parent) setCodePage(parent, codePage);
+}
 function open(project: VbaProject, module: VbaModule): { editor: VbaFormEditor; tree: FormParent; frame: FormFrame } {
 	const stream = project.preserved.find(({ path, data }) => data && path.length === 2 && same(path[0]!, module.streamName) && same(path[1]!, FRAME_STREAM))?.data;
 	const tree = readFormTree(project.preserved, [module.streamName]);
+	setCodePage(tree, project.info.codePage);
 	tree.extra = tree.extra.filter(({ path }) => !(path.length === 1 && same(path[0]!, FRAME_STREAM)));
 	const frame = readFrame(stream ?? new Uint8Array(0), project.info.codePage, module.name);
 	return { editor: new VbaFormEditor(module.name, tree, frame), tree, frame };

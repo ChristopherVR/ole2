@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createVbaProject, createVbaForm, editVbaForm, readVbaForm, readVbaProject, VbaError, writeVbaProject, type VbaFormControl, type VbaProject } from '../src/index.js';
 
 /** Written by Excel 16, with the settings that its designer reported. */
-const project = (): VbaProject => readVbaProject(new Uint8Array(readFileSync(new URL('./fixtures/vba/library-controls.bin', import.meta.url))));
+const project = (file = 'library-controls.bin'): VbaProject => readVbaProject(new Uint8Array(readFileSync(new URL(`./fixtures/vba/${file}`, import.meta.url))));
 function* all(controls: readonly VbaFormControl[] = [], place = ''): Generator<VbaFormControl & { place: string }> {
 	for (const control of controls) {
 		yield { ...control, place };
@@ -28,13 +28,14 @@ describe('controls of other libraries on a form', () => {
 			settings: { view: 'report', arrange: 'top', labelEdit: 'manual', sortOrder: 'descending', labelWrap: false, hideSelection: false, gridLines: true, hoverSelection: true },
 		});
 		expect(found['TreeView1']!.settings).toEqual({
+			dragMode: 'manual', dropMode: 'none', imageList: '', pathSeparator: '\\',
 			threeD: true, lineStyle: 'rootLines', treeStyle: 'plusMinusText', labelEdit: 'manual', hideSelection: false, sorted: true, indentation: 14, checkBoxes: true, fullRowSelect: true, hotTracking: true, scroll: false, singleSelect: true,
 		});
 		expect(found['StatusBar1']!.settings).toMatchObject({ barStyle: 'simple', simpleText: 'Ready now', showTips: false });
 		expect(found['Toolbar1']!.settings).toMatchObject({ showTips: false });
 		expect(found['TabStrip1']!.settings).toMatchObject({ hotTracking: true, multiSelect: true });
 		expect(found['ImageCombo1']).toMatchObject({ className: 'ImageCombo', fillColor: '102030' });
-		expect(found['ImageList1']).toMatchObject({ className: 'ImageList', width: 27.01, settings: {} });
+		expect(found['ImageList1']).toMatchObject({ className: 'ImageList', width: 27.01, settings: { images: [], imageWidth: 0 } });
 		// RefEdit is a text box with a button.
 		expect(found['RefEdit1']).toMatchObject({ className: 'RefEdit', place: 'Page2', width: 130, text: 'Sheet1!$A$1:$B$2', font: { name: 'Arial', size: 11, bold: true }, fillColor: 'FFFF00', locked: true });
 	});
@@ -78,7 +79,7 @@ describe('controls of other libraries on a form', () => {
 	it('refuses settings that a control does not have, and leaves it as it was', () => {
 		const wrong: [string, object][] = [
 			['ProgressBar1', { settings: { view: 'list' } }], ['ProgressBar1', { settings: { min: 50 } }], ['ProgressBar1', { settings: { max: NaN } }], ['ProgressBar1', { settings: { orientation: 'auto' } }],
-			['ProgressBar1', { text: 'x' }], ['ProgressBar1', { fillColor: 'FF0000' }], ['ProgressBar1', { settings: { enabled: true } }], ['ProgressBar1', { settings: null }], ['ProgressBar1', { mousePointer: 'custom' }],
+			['ProgressBar1', { text: 'x' }], ['ProgressBar1', { fillColor: 'FF0000' }], ['ProgressBar1', { settings: { enabled: true } }], ['ProgressBar1', { settings: null }], ['ProgressBar1', { font: { bold: true } }],
 			['Slider1', { settings: { value: 1.5 } }], ['Slider1', { settings: { value: 78 } }], ['TreeView1', { settings: { sorted: 1 } }], ['TreeView1', { settings: { indentation: -1 } }],
 			['StatusBar1', { settings: { simpleText: 'x'.repeat(256) } }], ['ImageList1', { enabled: true }], ['RefEdit1', { settings: { min: 1 } }],
 		];
@@ -89,12 +90,12 @@ describe('controls of other libraries on a form', () => {
 	});
 
 	it('reads damaged states without a crash', () => {
-		const entries = project();
+		const entries = project('library-contents.bin');
 		const place = entries.preserved.findIndex(({ path }) => path.length === 2 && path[0] === 'F' && path[1] === 'o');
 		let seed = 5;
 		const random = (limit: number): number => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % limit;
 		for (let round = 0; round < 200; round++) {
-			const next = project();
+			const next = project('library-contents.bin');
 			const data = next.preserved[place]!.data!.slice();
 			for (let i = 0; i < 3; i++) data[random(data.length)] = random(256);
 			next.preserved[place]!.data = data;
