@@ -132,13 +132,46 @@ export function splitWall(prls: readonly RawPrl[], kind: WallKind): Wall | undef
 	};
 }
 
+/**
+ * Word 97 only marks that characters were formatted, without a wall and what was before. Word shows such a
+ * change, and keeps the formatting whether it is accepted or rejected.
+ */
+function changedCharacters(prls: readonly RawPrl[]): Wall | undefined {
+	const wall = splitWall(prls, 'character');
+	const { marks, wall: divider } = WALLS.character;
+	const isMark = (p: RawPrl) => (marks as readonly number[]).includes(p.opcode);
+	const mark = prls.filter(isMark).at(-1);
+	if (wall || mark?.bytes[3] !== 1 || prls.some((p) => p.opcode === divider)) return wall;
+	return { before: prls.filter((p) => !isMark(p)), after: [], author: u16(mark.bytes, 4), date: u32(mark.bytes, 6) };
+}
+
+/** sprmPFNumRMIns and sprmPNumRM: tracked numbers of a paragraph. */
+const NUMBER_MARKS: ReadonlySet<number> = new Set([0x2443, 0xc645]);
+
+/** Steps that drop the marks of tracked numbers, as Word does whether changes are accepted or rejected. */
+function settleNumbers(src: EditSource): Edit[] {
+	return STORY_ORDER.flatMap((story) => {
+		const { start, length } = src.ctx.extents[story];
+		let at = start, first = -1, end = -1;
+		for (const p of length ? readBlock(src, start, start + length).paragraphs : []) {
+			const next = at + p.length;
+			if (splitPrls((p.expanded ?? p).grpprl).some((x) => NUMBER_MARKS.has(x.opcode))) { if (first < 0) first = at; end = next; }
+			at = next;
+		}
+		return first < 0 ? [] : [(s: EditSource) => rewriteFormatting(s, first, end, (g) => g, (p) => {
+			const full = p.expanded ?? p, grpprl = withoutMarks(NUMBER_MARKS)(full.grpprl);
+			return grpprl.length === full.grpprl.length ? p : { length: p.length, istd: full.istd, grpprl };
+		})];
+	});
+}
+
 /** Characters whose special meaning, or a mark on them, does not belong to the formatting. */
 export const KEPT_CHARACTER = new Set([...INSERT_MARKS, ...DELETE_MARKS, 0x0855, 0x0806, 0x080a, 0x0856, 0x6a03, 0x6a09, 0x680e, 0x0802, 0x6815, 0x6816, 0x6817]);
 export const KEPT_PARAGRAPH = new Set([0x2416, 0x2417, 0x6649, 0x664a, 0x244b, 0x244c, 0x646b, 0x6467, 0xc66c]);
 
 /** The formatting with a tracked change accepted or rejected; unchanged lists come back as they are. */
 function settle(grpprl: Uint8Array, kind: WallKind, accept: boolean): Uint8Array {
-	const wall = splitWall(splitPrls(grpprl), kind);
+	const wall = kind === 'character' ? changedCharacters(splitPrls(grpprl)) : splitWall(splitPrls(grpprl), kind);
 	if (!wall) return grpprl;
 	const kept = kind === 'character' ? KEPT_CHARACTER : KEPT_PARAGRAPH;
 	const after = accept ? wall.after : wall.after.filter((p) => kept.has(p.opcode));
@@ -204,7 +237,7 @@ export function listRevisions(src: EditSource): DocRevision[] {
 				const a = u16(last(prls, author)?.bytes ?? new Uint8Array(0), 2), d = u32(last(prls, date)?.bytes ?? new Uint8Array(0), 2);
 				add({ type, ...place, ...who(a, d), key: `${a} ${d}` });
 			}
-			const wall = splitWall(prls, 'character');
+			const wall = changedCharacters(prls);
 			if (wall) add({ type: 'characterFormat', ...place, ...who(wall.author, wall.date), before: character(wall.before), after: character([...wall.before, ...wall.after]), key: `${wall.author} ${wall.date} ${joinPrls(wall.after).join()}` });
 		}
 		at = start;
@@ -439,7 +472,7 @@ export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
 		const ranges = all.filter((r) => types.includes(r.type));
 		return ranges.length === 0 ? undefined : (from: number, to: number) => ranges.some((r) => r.cpStart < to && r.cpEnd > from);
 	};
-	const steps: Edit[] = [];
+	const steps: Edit[] = settleNumbers(src);
 	const row = all.filter((r) => r.type === 'rowFormat' || r.type === 'sectionFormat');
 	for (const r of row) steps.push((s) => settleRevision(s, r, accept));
 	// Marks and formatting change no positions, so all of them are settled in one pass over each story.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDoc, DocDocument, readDocFib, unwrapDocBytes } from '../src/index.js';
-import { openEditSource } from '../src/doc-edit-source.js';
+import { openEditSource, readBlock } from '../src/doc-edit-source.js';
+import { rewriteFormatting } from '../src/doc-edit-revisions.js';
 
 type Change = (word: DataView, table: DataView, fib: ReturnType<typeof readDocFib>) => void;
 
@@ -91,4 +92,26 @@ describe('files of older versions and other programs', () => {
 		const word = unwrapDocBytes(d.getBytes())!.wordDocBytes, v = new DataView(word.buffer, word.byteOffset);
 		expect(at.map((x) => v.getUint32(x, true))).toEqual([0, 0, 0, 0]);
 	});
+
+	// Measured with Word 16 on files of Word 97: both ways the marks go and the formatting stays.
+	it.each(['accept', 'reject'] as const)('%ss formatting that Word 97 marked without what was before, and tracked numbers', (what) => {
+		const bold = [0x35, 0x08, 1], mark = [0x57, 0xca, 7, 1, 0, 0, 0x37, 0x5b, 0x48, 0xa6];
+		const numbers = [0x43, 0x24, 1, 0x45, 0xc6, 128, 0, 0, 1, 0, 0x37, 0x5b, 0x48, 0xa6, ...Array<number>(120).fill(0)];
+		const source = openEditSource(createDocWith('one two\rthree'));
+		const made = rewriteFormatting(source, 0, 3, () => Uint8Array.from([...bold, ...mark]), (p) => ({ length: p.length, istd: p.istd, grpprl: Uint8Array.from(numbers) }));
+		const d = new DocDocument(made.bytes);
+		expect(d.revisions.map((r) => [r.type, r.cpStart, r.cpEnd, r.date?.slice(0, 4)])).toEqual([['characterFormat', 0, 3, '2000']]);
+		if (what === 'accept') d.acceptAllRevisions();
+		else d.rejectAllRevisions();
+		expect(d.revisions).toEqual([]);
+		const { runs, paragraphs } = readBlock(openEditSource(d.getBytes()), 0, 8);
+		expect([...runs[0]!.grpprl]).toEqual(bold);
+		expect(paragraphs[0]!.grpprl).toHaveLength(0);
+	});
 });
+
+function createDocWith(text: string): Uint8Array {
+	const d = createDoc();
+	d.replaceRange(0, 0, text);
+	return d.getBytes();
+}
