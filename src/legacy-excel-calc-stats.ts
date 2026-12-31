@@ -455,6 +455,7 @@ def('CHITEST CHISQ.TEST', 'mm', (_, actual: Matrix, expected: Matrix) => {
 	const { rows, cols } = actual;
 	if (rows !== expected.rows || cols !== expected.cols || rows * cols < 2) throw E.NA;
 	const { x, y } = paired(actual, expected);
+	if (![actual, expected].every(({ data }) => data.some((value) => typeof value === 'number'))) throw E.DIV;
 	let total = 0;
 	x.forEach((value, i) => {
 		if (y[i] === 0) throw E.DIV;
@@ -689,6 +690,8 @@ def('WEIBULL WEIBULL.DIST', 'nnnb', (_, x, alpha, beta, cumulative) => {
 });
 def('POISSON POISSON.DIST', 'nnb', (_, count, mu, cumulative) => {
 	const x = Math.trunc(count);
+	// Excel does not check the mean where nothing is counted.
+	if (x === 0 && mu < 0) return finite(Math.exp(-mu));
 	needs(x >= 0 && mu >= 0);
 	return cumulative ? (mu === 0 ? 1 : gammaTails(x + 1, mu).upper) : poissonDensity(x, mu);
 });
@@ -745,7 +748,8 @@ def('TDIST', 'nnn', (_, x, df, tailsArg) => {
 	const n = freedom(df);
 	const tails = Math.trunc(tailsArg);
 	needs(x >= 0 && (tails === 1 || tails === 2));
-	return tails * studentUpper(x, n);
+	// Excel starts from the share n / (n + x * x), where a very small x is lost.
+	return tails * (n / (n + x * x) === 1 ? 0.5 : studentUpper(x, n));
 });
 def('T.DIST', 'nnb', (_, x, df, cumulative) => {
 	if (df < 1 && !cumulative) throw E.DIV;
@@ -760,8 +764,9 @@ def('T.DIST.2T', 'nn', (_, x, df) => {
 def('TINV T.INV.2T', 'nn', (_, p, df) => {
 	const n = freedom(df);
 	if (p === 0 && n === 1) throw E.DIV;
-	needs(p > 0 && p <= 1);
-	return finite(studentUpperInverse(p / 2, n));
+	// Excel takes the share of both tails up to 2, where the value is negative.
+	needs(p > 0 && p < 2);
+	return finite(p > 1 ? -studentUpperInverse(1 - p / 2, n) : studentUpperInverse(p / 2, n));
 });
 def('T.INV', 'nn', (_, p, df) => {
 	const n = freedom(df);
@@ -844,9 +849,12 @@ def('CRITBINOM BINOM.INV', 'nnn', (_, trials, p, alpha) => {
 	let [low, high] = [0, n];
 	while (low < high) {
 		const middle = Math.floor((low + high) / 2);
-		if (round15(binomialCdf(middle, n, p)) >= alpha) high = middle;
+		if (binomialCdf(middle, n, p) * (1 + 1e-14) >= alpha) high = middle;
 		else low = middle + 1;
 	}
+	// Rounding decides whether Excel takes a share that no success at all just reaches, or one of a few digits such as half of an even chance.
+	const tie = Math.abs(binomialCdf(low, n, p) - alpha) <= alpha * 1e-13;
+	if (tie && low < n && (low === 0 || Number(alpha.toPrecision(13)) === alpha)) throw new XlsUncalculated('undocumented-algorithm');
 	return low;
 });
 const negativeBinomial = (f: number, s: number, p: number): number =>
@@ -854,17 +862,18 @@ const negativeBinomial = (f: number, s: number, p: number): number =>
 def('NEGBINOMDIST', 'nnn', (_, failures, successes, p) => {
 	needs(p < 1);
 	const [f, s] = [Math.trunc(failures), Math.trunc(successes)];
-	needs(p >= 0 && p <= 1 && f >= 0 && s >= 1);
+	needs(p > 0 && f >= 0 && s >= 1);
 	return negativeBinomial(f, s, p);
 });
 def('NEGBINOM.DIST', 'nnnb', (_, failures, successes, p, cumulative) => {
 	needs(p < 1);
 	const [f, s] = [Math.trunc(failures), Math.trunc(successes)];
-	needs(p >= 0 && p <= 1 && f >= 0 && s >= 1);
+	needs(p > 0 && f >= 0 && s >= 1);
 	return cumulative ? betaTails(s, f + 1, p).lower : negativeBinomial(f, s, p);
 });
 function hypergeometric(x: number, n: number, good: number, all: number): number {
 	if (x < 0 || x > n || x > good || n - x > all - good) return 0;
+	if (all === 0) return 1;
 	const p = n / all;
 	return (
 		(binomialDensity(x, good, p) * binomialDensity(n - x, all - good, p)) / binomialDensity(n, all, p)
@@ -872,7 +881,7 @@ function hypergeometric(x: number, n: number, good: number, all: number): number
 }
 const hypergeometricArgs = (args: readonly number[]): [number, number, number, number] => {
 	const [x, n, good, all] = args.map(Math.trunc) as [number, number, number, number];
-	needs(x >= 0 && n >= 0 && good >= 0 && all > 0 && n <= all && good <= all);
+	needs(x >= 0 && n >= 0 && good >= 0 && all >= 0 && n <= all && good <= all);
 	return [x, n, good, all];
 };
 def('HYPGEOMDIST', 'nnnn', (_, ...args) => {
@@ -970,7 +979,8 @@ def('AGGREGATE', 'nnr*', (c, code, mode, ...rest: Operand[]) => {
 			return typeof value === 'number' ? [value] : [];
 		});
 		if (kind === 12) return median(numbers);
-		return STATS.get('MODE')!.run(c, new Matrix(1, Math.max(1, numbers.length), numbers.length ? numbers : [null]));
+		if (!numbers.length) throw E.NA;
+		return STATS.get('MODE')!.run(c, new Matrix(1, numbers.length, numbers));
 	}
 	const [data, k] = rest;
 	if (k === undefined) throw E.VALUE;

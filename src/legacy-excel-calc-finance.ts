@@ -4,8 +4,8 @@
  * @module legacy-excel-calc-finance
  */
 import { annuity, type Annuity } from './legacy-excel-calc-annuity.js';
-import { addMonths, dateOf, days360, serialOf, yearFraction, yearLength } from './legacy-excel-calc-date-functions.js';
-import { daysInMonth } from './legacy-excel-calc-dates.js';
+import { days360, dateOf as plainDateOf, LATER, plain, serialOf as plainSerialOf, yearFraction, yearLength } from './legacy-excel-calc-date-functions.js';
+import { dateToSerial, daysInMonth, serialToDate } from './legacy-excel-calc-dates.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
 import type { CalcContext } from './legacy-excel-calc-engine.js';
 import { log } from './legacy-excel-calc-rounded.js';
@@ -16,7 +16,6 @@ import {
 	isError,
 	Matrix,
 	Reference,
-	round15,
 	roundTo,
 	XlsUncalculated,
 	raise,
@@ -30,6 +29,25 @@ const def = definer(FINANCE);
 const needs = (test: boolean): void => {
 	if (!test) throw E.NUM;
 };
+// Excel moves the dates of securities in a workbook with 1904 dates, but not those of `ACCRINT` and the functions of one period.
+function dateOf(c: CalcContext, serial: number): ReturnType<typeof plainDateOf> {
+	if (!c.rules.date1904) return plainDateOf(c, serial);
+	const date = serialToDate(serial + LATER, false);
+	if (!date) throw E.NUM;
+	return date;
+}
+function serialOf(c: CalcContext, year: number, month: number, day: number): number {
+	if (!c.rules.date1904) return plainSerialOf(c, year, month, day);
+	const serial = dateToSerial(year, month, day, false);
+	if (serial === undefined) throw E.NUM;
+	return serial - LATER;
+}
+function addMonths(c: CalcContext, serial: number, months: number): number {
+	const { year, month, day } = dateOf(c, serial);
+	const at = year * 12 + month - 1 + months;
+	const [y, m] = [Math.floor(at / 12), (at % 12) + 1];
+	return serialOf(c, y, m, Math.min(day, daysInMonth(y, m)));
+}
 const div = (a: number, b: number): number => {
 	if (b === 0) throw E.DIV;
 	return finite(a / b);
@@ -292,39 +310,44 @@ def('DDB', 'nnnnn?', (_, cost, salvage, life, period, factor = 2) => {
 	needs(cost >= 0 && salvage >= 0 && life > 0 && period > 0 && period <= life && factor > 0);
 	return finite(declining(cost, salvage, life, Math.max(period, 1), factor));
 });
-/** Depreciation up to a moment, switching to the straight line when that is more. */
-function variable(cost: number, salvage: number, life: number, left: number, moment: number, factor: number): number {
-	const whole = Math.ceil(moment);
-	if (whole > 1e6) throw new XlsUncalculated('calculation-too-large');
+/**
+ * Depreciation between two moments, switching to the straight line when that is more. A start in the middle
+ * of a period moves all periods: its part comes first, and whole ones follow.
+ */
+function variable(cost: number, salvage: number, life: number, start: number, end: number, factor: number): number {
+	const [whole, share, count] = [Math.floor(start), start - Math.floor(start), Math.ceil(end - start)];
+	if (end > 1e6) throw new XlsUncalculated('calculation-too-large');
+	const before = (share ? 1 : 0) + whole;
+	let book = cost;
+	let line: number | undefined;
+	let time = 0;
 	let total = 0;
-	let line = 0;
-	let rest = cost - salvage;
-	let straight = false;
-	for (let i = 1; i <= whole; i++) {
-		let part: number;
-		if (straight) part = line;
-		else {
-			const balance = declining(cost, salvage, life, i, factor);
-			line = rest / (left - (i - 1));
-			// Compared with the full rate, even where the salvage value cuts it short.
-			if (line > declining(cost, 0, life, i, factor)) {
-				part = line;
-				straight = true;
-			} else {
-				part = balance;
-				rest -= balance;
+	for (let i = 0; i < before + count; i++) {
+		const size = i < before ? (i === 0 && share ? share : 1) : i === before + count - 1 ? end - start - (count - 1) : 1;
+		if (i === before) time = start;
+		let part = line;
+		if (part === undefined) {
+			const [rest, full] = [book - salvage, (book * factor) / life];
+			if (full > rest) part = Math.max(0, rest);
+			else {
+				const straight = rest / (life - time);
+				if (straight > full) line = straight;
+				part = Math.max(straight, full);
 			}
 		}
-		if (i === whole) part *= moment + 1 - whole;
-		total += part;
+		if (i >= before) total += part * size;
+		book -= part * size;
+		time += size;
 	}
+	// Nothing is left, of the value or of its life, and Excel divides the one by the other.
+	if (start === life && line === undefined && (book * factor) / life <= book - salvage) throw E.DIV;
 	return total;
 }
 def('VDB', 'nnnnnn?x?', (c, cost, salvage, life, start, end, factor = 2, plain = false) => {
 	needs(cost >= 0 && salvage >= 0 && life > 0 && start >= 0 && end >= start && end <= life && factor > 0);
-	if (salvage > cost) throw new XlsUncalculated('salvage-above-cost');
 	const [from, to] = [Math.floor(start), Math.ceil(end)];
 	if (c.number(plain) !== 0) {
+		if (salvage > cost) return 0;
 		let total = 0;
 		if (to - from > 1e6) throw new XlsUncalculated('calculation-too-large');
 		for (let i = from + 1; i <= to; i++) {
@@ -335,36 +358,55 @@ def('VDB', 'nnnnnn?x?', (c, cost, salvage, life, start, end, factor = 2, plain =
 		}
 		return finite(total);
 	}
-	// A part from the middle starts over with what is left of cost and life.
-	const spent = variable(cost, salvage, life, life, start, factor);
-	return finite(variable(cost - spent, salvage, life, life - start, end - start, factor));
+	// Excel then writes the difference up at once in the first period, and nothing later.
+	if (salvage > cost) return finite(start < 1 ? (cost - salvage) * Math.min(1, end - start) : 0);
+	return finite(variable(cost, salvage, life, start, end, factor));
 });
+/** Share of the first year of a purchase, a whole one when nothing passed. With the actual days, the year of the purchase gives the length and a leap day is the day before. */
+function firstShare(c: CalcContext, bought: number, first: number, basis: number): number {
+	const kind = Math.trunc(basis);
+	if (kind !== 1 && kind !== 3) return yearFraction(c, bought, first, basis) || 1;
+	const [from, to] = [bought, first].map((serial) => {
+		const { month, day } = dateOf(c, Math.floor(serial));
+		return Math.floor(serial) - (month === 2 && day === 29 ? 1 : 0);
+	}) as [number, number];
+	return (to - from) / (kind === 1 && daysInMonth(dateOf(c, from).year, 2) === 29 ? 366 : 365) || 1;
+}
 def('AMORLINC', 'aaaaaaa?', (c, cost, bought, first, salvage, periodArg, rate, basis = 0) => {
 	const period = Math.trunc(periodArg);
 	needs(cost > 0 && salvage >= 0 && salvage < cost && period >= 0 && rate > 0 && bought <= first);
 	needs(Math.trunc(basis) !== 2);
 	const whole = cost * rate;
-	const start = yearFraction(c, bought, first, basis) * rate * cost;
-	const full = Math.trunc((cost - salvage - start) / whole);
+	const start = Math.min(cost - salvage, firstShare(c, bought, first, basis) * rate * cost);
 	if (period === 0) return finite(start);
-	if (period <= full) return finite(whole);
-	return period === full + 1 ? finite(cost - salvage - whole * full - start) : 0;
+	// Taken off year by year, whose rounding shows where nothing should be left.
+	let left = cost - salvage - start;
+	let part = 0;
+	for (let i = 1; i <= period; i++) {
+		if (i > 1e6) throw new XlsUncalculated('calculation-too-large');
+		part = Math.min(left, whole);
+		if (part === 0) return 0;
+		left -= part;
+	}
+	return finite(part);
 });
 def('AMORDEGRC', 'aaaaaaa?', (c, cost, bought, first, salvage, periodArg, rate, basis = 0) => {
 	const period = Math.trunc(periodArg);
 	needs(cost > 0 && salvage >= 0 && salvage < cost && period >= 0 && rate > 0 && bought <= first);
 	needs(Math.trunc(basis) !== 2);
-	const life = round15(1 / rate);
+	const life = 1 / rate;
 	needs(life > 2);
 	const speed = rate * (life <= 4 ? 1.5 : life <= 6 ? 2 : 2.5);
-	const periods = Math.ceil(life);
-	let part = roundTo(yearFraction(c, bought, first, basis) * speed * cost, 0);
+	// A whole first year is one of the periods. With only two more, Excel shares nothing and stops after three.
+	const whole = Math.floor(bought) === Math.floor(first);
+	const periods = !whole ? Math.ceil(life) : life <= 3 ? 4 : Math.ceil(life) - 1;
+	let part = Math.min(cost - salvage, roundTo(firstShare(c, bought, first, basis) * speed * cost, 0));
 	let left = cost;
 	for (let i = 1; i <= period; i++) {
 		left -= part;
-		if (i >= periods || left <= salvage) return 0;
+		if (i >= periods || left < salvage) return 0;
 		// The last two periods share what is left.
-		part = i === periods - 2 ? left / 2 : i === periods - 1 ? left : speed * left;
+		part = whole && life <= 3 ? speed * left : i === periods - 2 ? left / 2 : i === periods - 1 ? left : speed * left;
 	}
 	return roundTo(part, 0);
 });
@@ -427,13 +469,38 @@ coupon('COUPDAYBS', (found) => found.passed);
 def('COUPDAYS', 'aaaa?', (c, settle, maturity, frequency, basis = 0) => {
 	const found = coupons(c, settle, maturity, frequencyOf(frequency), basisOf(basis));
 	if (Math.trunc(basis) !== 1) return found.period;
-	// A coupon on the day itself starts the period; otherwise a month's last day is not followed.
-	if (found.previous === found.settle) return addMonths(c, found.settle, 12 / Math.trunc(frequency)) - found.settle;
-	return coupons(c, settle, maturity, frequencyOf(frequency), 1, false).period;
+	// Excel goes back from the maturity date by date, so that a short month shortens all before it.
+	const { settle: day, maturity: end } = found;
+	const step = 12 / Math.trunc(frequency);
+	let next = end;
+	for (let previous = addMonths(c, end, -step); previous > day; previous = addMonths(c, next, -step)) next = previous;
+	let previous = monthsBefore(c, next, step);
+	if (previous > day) [next, previous] = [previous, monthsBefore(c, previous, step)];
+	return next - previous;
 });
+const isMonthEnd = ({ year, month, day }: ReturnType<typeof dateOf>): boolean => day === daysInMonth(year, month);
+/** The same day of an earlier month; the last day of a month leads to the last day. */
+function monthsBefore(c: CalcContext, date: number, months: number): number {
+	const parts = dateOf(c, date);
+	const at = parts.year * 12 + parts.month - 1 - months;
+	const [year, month] = [Math.floor(at / 12), (at % 12) + 1];
+	return serialOf(c, year, month, isMonthEnd(parts) ? daysInMonth(year, month) : Math.min(parts.day, daysInMonth(year, month)));
+}
 def('COUPDAYSNC', 'aaaa?', (c, settle, maturity, frequency, basis = 0) => {
 	const found = coupons(c, settle, maturity, frequencyOf(frequency), basisOf(basis));
-	return Math.trunc(basis) === 4 ? daysBetween(c, found.settle, found.next, 4) : found.left;
+	const kind = Math.trunc(basis);
+	if (kind === 4) return daysBetween(c, found.settle, found.next, 4);
+	if (kind !== 0) return found.left;
+	// Counted from the date one period before the next coupon. Around the end of February Excel leaves out some of the usual corrections.
+	const step = 12 / Math.trunc(frequency);
+	const from = monthsBefore(c, found.next, step);
+	const [start, day] = [dateOf(c, from), dateOf(c, found.settle)];
+	const [next, end] = [dateOf(c, found.next), dateOf(c, found.maturity)];
+	const inFebruary = (date: ReturnType<typeof dateOf>): boolean => date.month === 2 && isMonthEnd(date);
+	if (!inFebruary(start) && !inFebruary(next)) return found.period - daysBetween(c, from, found.settle, 0);
+	const first = isMonthEnd(next) ? 30 : Math.min(30, next.day);
+	const whole = (inFebruary(day) && inFebruary(start) && (!inFebruary(next) || isMonthEnd(end) || day.day === 28)) || (step < 12 && inFebruary(next) && day.day === 31 && (end.day >= 30 || inFebruary(end)));
+	return found.period - ((day.year - start.year) * 360 + (day.month - start.month) * 30 + (whole ? 30 : day.day) - first);
 });
 
 function price(found: Coupons, rate: number, yld: number, redemption: number, frequency: number): number {
@@ -619,7 +686,11 @@ function periods(
 	}
 	return total;
 }
-def('ACCRINT', 'aaaaxaa?x?', (c, issueArg, firstArg, settleArg, rate, parArg: Scalar, freq, basisArg = 0, method: Scalar = true) => {
+def('ACCRINT', 'aaaaxaa?x?', (context, issueIn, firstIn, settleIn, rate, parArg: Scalar, freq, basisArg = 0, method: Scalar = true) => {
+	// Its dates are the right ones, with 1904 dates too.
+	const moved = context.rules.date1904 ? 1462 : 0;
+	const c = moved ? plain(context) : context;
+	const [issueArg, firstArg, settleArg] = [issueIn + moved, firstIn + moved, settleIn + moved];
 	const par = parArg === null ? 1000 : c.number(parArg);
 	const [frequency, basis] = [frequencyOf(freq), basisOf(basisArg)];
 	const [issue, first, settle] = [Math.floor(issueArg), Math.floor(firstArg), Math.floor(settleArg)];

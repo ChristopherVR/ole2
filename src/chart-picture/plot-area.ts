@@ -287,6 +287,7 @@ class PlotArea {
 			else if (edge) box.h -= room;
 		};
 		const titled = new Set<Edge>();
+		const around = p.placed !== undefined && !chart.plotArea.place?.inner;
 		const titles: { edge: Edge; axis: XlsChartAxis }[] = [];
 		for (const { flat, secondary, category, values } of this.#frames) {
 			const upright: Edge = secondary ? 'right' : 'left';
@@ -297,10 +298,12 @@ class PlotArea {
 		const drawTitles = titles.map(({ edge, axis }) => {
 			const look = p.look(axis.titleFont, true);
 			const text = axis.title!.text.replace(/\s+/g, ' ');
-			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
 			const turned = (edge === 'left' || edge === 'right') && axis.titleRotation !== 0;
 			const wide = p.textWidth(text, look);
 			const thick = (edge === 'left' || edge === 'right') && !turned ? Math.min(outer.w * 0.3, wide) + 3 : chart.earlierLayout ? axisTitleRoom(look) : titleHeight(look);
+			// A plot area placed with its labels has the titles outside.
+			if (around) take(edge, -thick);
+			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
 			take(edge, thick);
 			titled.add(edge);
 			return (): void => {
@@ -335,8 +338,10 @@ class PlotArea {
 			if (box.x - outer.x < wide) take('left', wide - (box.x - outer.x));
 		}
 		if (!chart.earlierLayout) this.#overhangs(main, take);
-		const place = chart.plotArea.place;
-		if (place?.inner && place.width && place.height) Object.assign(box, { x: whole.x + place.x * whole.w, y: whole.y + place.y * whole.h, w: place.width * whole.w, h: place.height * whole.h });
+		// The first and the last value reach over the ends of their axis.
+		if (around && main.values && main.values.labels !== 'none') for (const edge of main.flat ? (['left', 'right'] as const) : (['top', 'bottom'] as const)) used.add(edge);
+		if (around) for (const edge of used) if (!titled.has(edge)) take(edge, PLACED_GAP);
+		if (chart.plotArea.place?.inner && p.placed) Object.assign(box, p.placed);
 		if (p.counted || (chart.earlierLayout && p.source.graph)) Object.assign(box, { w: Math.max(5, box.w), h: Math.max(5, box.h) });
 		if (box.w < 5 || box.h < 5) return;
 		p.plot = { ...box };
@@ -600,9 +605,6 @@ class PlotArea {
 	#segment(from: Point, to: Point, stroke: Stroke): void {
 		this.p.canvas.polyline([from, to], stroke);
 	}
-	#minorStep(scale: Scale): number {
-		return scale.axis?.minorUnit ?? scale.step / 5;
-	}
 	#grid(frame: Frame): void {
 		const { p } = this;
 		const { category, values, scale, across, count } = frame;
@@ -610,11 +612,11 @@ class PlotArea {
 		const minor = (axis: XlsChartAxis): Stroke => p.stroke(axis.minorGridlineFormat, HAIRLINE) ?? HAIRLINE;
 		const level = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, 0, at), this.#spot(frame, 1, at), stroke);
 		const upright = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, at, 0), this.#spot(frame, at, 1), stroke);
-		if (values?.minorGridlines) for (const tick of scale.ticks(this.#minorStep(scale))) level(scale.at(tick), minor(values));
+		if (values?.minorGridlines) for (const tick of scale.ticks(scale.minorStep)) level(scale.at(tick), minor(values));
 		if (values?.majorGridlines) for (const tick of scale.ticks()) level(scale.at(tick), major(values));
 		if (!category) return;
 		if (across) {
-			if (category.minorGridlines) for (const tick of across.ticks(this.#minorStep(across))) upright(across.at(tick), minor(category));
+			if (category.minorGridlines) for (const tick of across.ticks(across.minorStep)) upright(across.at(tick), minor(category));
 			if (category.majorGridlines) for (const tick of across.ticks()) upright(across.at(tick), major(category));
 			return;
 		}
@@ -654,7 +656,7 @@ class PlotArea {
 			pen = lineOf(category);
 			if (pen) this.#segment(this.#spot(frame, 0, line), this.#spot(frame, 1, line), pen);
 			if (across) {
-				if (category.minorTicks !== 'none') for (const step of across.ticks(this.#minorStep(across))) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, 2);
+				if (category.minorTicks !== 'none') for (const step of across.ticks(across.minorStep)) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, 2);
 				for (const step of across.ticks()) {
 					tick(this.#spot(frame, across.at(step), line), true, out, category.majorTicks, TICK);
 					if (categoryLabels !== undefined) text(this.#acrossText(frame, step), category, this.#spot(frame, across.at(step), categoryLabels), categoryLabels, true);
@@ -674,7 +676,7 @@ class PlotArea {
 		const out = (line >= 0.999 ? 1 : -1) * (flat ? -1 : 1);
 		pen = lineOf(values);
 		if (pen) this.#segment(this.#spot(frame, line, 0), this.#spot(frame, line, 1), pen);
-		if (values.minorTicks !== 'none') for (const step of scale.ticks(this.#minorStep(scale))) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, 2);
+		if (values.minorTicks !== 'none') for (const step of scale.ticks(scale.minorStep)) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, 2);
 		for (const step of scale.ticks()) {
 			tick(this.#spot(frame, line, scale.at(step)), flat, out, values.majorTicks, TICK);
 			if (valueLabels !== undefined) text(p.number(step, values, frame.percent, frame.members[0]), values, this.#spot(frame, valueLabels, scale.at(step)), valueLabels, flat);
@@ -981,6 +983,9 @@ export const sideOf = (position: XlsLabelPosition | undefined): Side =>
 	position === 'above' || position === 'below' || position === 'left' || position === 'center' ? position : 'right';
 
 /** Draw the axes and all groups that use them into `box`; `spare` is the height a legend took from it. */
+/** Room that Excel leaves around the labels inside a plot area that was placed with them. */
+export const PLACED_GAP = 6.2;
+
 export function drawPlotArea(painter: ChartPainter, box: Box, spare?: number): void {
 	new PlotArea(painter, box, spare).draw();
 }

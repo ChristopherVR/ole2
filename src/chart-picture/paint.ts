@@ -61,6 +61,8 @@ const joined = (values: readonly number[]): string =>
 		.map((value) => Math.round(Math.max(0, Math.min(255, value))).toString(16).padStart(2, '0'))
 		.join('')
 		.toUpperCase();
+/** A colour of parts from 0 to 1. */
+export const hexOf = (color: readonly number[]): string => joined(color.slice(0, 3).map((value) => value * 255));
 /** A colour made darker or brighter, from 0 (black) over 1 (as it is). */
 export const shaded = (rgb: string, by: number): string => joined(parts(rgb).map((value) => value * Math.max(0, by)));
 /** A fill mixed with white. */
@@ -76,6 +78,14 @@ export function darker(fill: Fill, by: number): Fill {
 	if (isPattern(fill)) return { ...fill, rgb: shaded(fill.rgb, by), back: shaded(fill.back, by) };
 	if (isGradient(fill)) return { ...fill, stops: fill.stops.map((stop) => ({ ...stop, rgb: shaded(stop.rgb, by) })) };
 	return fill;
+}
+/** A fill whose colours, in parts from 0 to 1, are changed one by one. Pictures stay as they are. */
+export function recolored(fill: PlainFill, change: (color: readonly [red: number, green: number, blue: number]) => readonly number[]): PlainFill {
+	const own = (rgb: string): string => hexOf(change(parts(rgb).map((value) => value / 255) as [number, number, number]));
+	if (typeof fill === 'string') return own(fill);
+	if (isPicture(fill)) return fill;
+	if (isPattern(fill)) return { ...fill, rgb: own(fill.rgb), back: own(fill.back) };
+	return { ...fill, stops: fill.stops.map((stop) => ({ ...stop, rgb: own(stop.rgb) })) };
 }
 /** One colour that stands for a fill where only one can be used. */
 export function plain(fill: Fill): string {

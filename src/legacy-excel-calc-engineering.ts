@@ -4,8 +4,10 @@
  *
  * @module legacy-excel-calc-engineering
  */
+import { partCos, partSin } from './legacy-excel-calc-angles.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
 import type { CalcContext } from './legacy-excel-calc-engine.js';
+import { exp } from './legacy-excel-calc-rounded.js';
 import { UNITS, type Unit } from './legacy-excel-calc-units.js';
 import {
 	E,
@@ -112,11 +114,8 @@ function complex(c: CalcContext, value: Scalar): Complex {
 	if (at >= body.length) return { re: 0, im: imaginary(body.replace(/^\+/, '')), unit };
 	return { re: read(body.slice(0, at)), im: (body[at] === '-' ? -1 : 1) * (at + 1 === body.length ? 1 : read(body.slice(at + 1))), unit };
 }
-/** Numbers in complex ones stay without an exponent up to 21 digits. */
-const numberText = (value: number, decimal: string): string => {
-	const size = Math.abs(value);
-	return size >= 1e20 && size < 1e21 ? `${value < 0 ? '-' : ''}${BigInt(Number(size.toPrecision(15)))}` : generalText(value, decimal);
-};
+/** Numbers in complex ones may be one character longer before they get an exponent. */
+const numberText = (value: number, decimal: string): string => generalText(value, decimal, 21);
 function show(c: CalcContext, { re, im, unit = 'i' }: Complex): string {
 	const [a, b] = [finite(re), finite(im)];
 	const point = c.rules.locale.decimalSeparator;
@@ -142,10 +141,17 @@ const angle = ({ re, im }: Complex): number => {
 	if (re === 0 && im === 0) throw E.DIV;
 	return Math.atan2(im, re);
 };
+/** Divides by the larger part first, as Excel does. */
 const divide = (a: Complex, b: Complex): Complex => {
-	const scale = b.re ** 2 + b.im ** 2;
-	needs(scale !== 0);
-	return { re: (a.re * b.re + a.im * b.im) / scale, im: (a.im * b.re - a.re * b.im) / scale };
+	needs(b.re !== 0 || b.im !== 0);
+	if (Math.abs(b.re) >= Math.abs(b.im)) {
+		const share = b.im / b.re;
+		const scale = b.re + b.im * share;
+		return { re: (a.re + a.im * share) / scale, im: (a.im - a.re * share) / scale };
+	}
+	const share = b.re / b.im;
+	const scale = b.re * share + b.im;
+	return { re: (a.re * share + a.im) / scale, im: (a.im * share - a.re) / scale };
 };
 const times = (a: Complex, b: Complex): Complex => ({ re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re });
 const ONE: Complex = { re: 1, im: 0 };
@@ -154,21 +160,77 @@ part('IMREAL', (z) => z.re);
 part('IMAGINARY', (z) => z.im);
 part('IMARGUMENT', angle);
 map('IMCONJUGATE', (z) => ({ re: z.re, im: -z.im }));
-const sin = ({ re, im }: Complex): Complex => ({ re: Math.sin(re) * Math.cosh(im), im: Math.cos(re) * Math.sinh(im) });
-const cos = ({ re, im }: Complex): Complex => ({ re: Math.cos(re) * Math.cosh(im), im: -Math.sin(re) * Math.sinh(im) });
-const sinh = ({ re, im }: Complex): Complex => ({ re: Math.sinh(re) * Math.cos(im), im: Math.cosh(re) * Math.sin(im) });
-const cosh = ({ re, im }: Complex): Complex => ({ re: Math.cosh(re) * Math.cos(im), im: Math.sinh(re) * Math.sin(im) });
+const angled = (x: number): number => {
+	needs(Math.abs(x) < 2 ** 27);
+	return x;
+};
+const sine = (x: number): number => partSin(angled(x));
+const cosine = (x: number): number => partCos(angled(x));
+/** Excel makes the hyperbolic parts of `IMSIN` and `IMCOS` from one power of e. */
+const parted = (x: number, sign: 1 | -1): number => {
+	const grown = exp(x);
+	return (grown + sign / grown) / 2;
+};
+const sin = ({ re, im }: Complex): Complex => ({ re: sine(re) * parted(im, 1), im: cosine(re) * parted(im, -1) });
+const cos = ({ re, im }: Complex): Complex => ({ re: cosine(re) * parted(im, 1), im: -sine(re) * parted(im, -1) });
+const coshOf = (x: number): number => exp(x) / 2 + exp(-x) / 2;
+const sinhOf = (x: number): number => (Math.abs(x) < 1 ? Math.sinh(x) : exp(x) / 2 - exp(-x) / 2);
+const sinh = ({ re, im }: Complex): Complex => ({ re: sinhOf(re) * cosine(im), im: coshOf(re) * sine(im) });
+const cosh = ({ re, im }: Complex): Complex => ({ re: coshOf(re) * cosine(im), im: sinhOf(re) * sine(im) });
+/** The same with one power of e, for tangents and secants. */
+const sinhPart = (x: number): number => (Math.abs(x) < 1 ? Math.sinh(x) : parted(x, -1));
+/** The largest part whose double still has a hyperbolic cosine. */
+const DOUBLED = 354.8;
+/**
+ * cosh 2x + cos 2y, or the difference with `sign` -1: twice the squared size of a sine or cosine. Close to
+ * zero the difference is taken from the squares, as it has no digits left otherwise.
+ */
+const doubled = (x: number, y: number, sign: 1 | -1): number => {
+	const scale = parted(2 * x, 1) + sign * (2 * cosine(y) ** 2 - 1);
+	return scale > 0.01 ? scale : 2 * (Math.sinh(x) ** 2 + (sign > 0 ? cosine(y) : sine(y)) ** 2);
+};
+/** Tangent, or cotangent with `sign` -1, from the double angle. */
+const tangent = ({ re, im }: Complex, sign: 1 | -1): Complex => {
+	// Far from the real numbers only the unit is left.
+	if (Math.abs(im) > DOUBLED) return { re: 0, im: sign * Math.sign(im) };
+	if (im === 0) {
+		const [top, below] = sign > 0 ? [sine(re), cosine(re)] : [cosine(re), sine(re)];
+		needs(below !== 0);
+		return { re: top / below, im: 0 };
+	}
+	const scale = doubled(im, re, sign);
+	return { re: (2 * sine(re) * cosine(re)) / scale, im: (sign * sinhPart(2 * im)) / scale };
+};
+/** One divided by a sine or cosine `z`; `square` is the square of its size. */
+const inverse = (z: Complex, square: number): Complex => {
+	if (!Number.isFinite(z.re) || !Number.isFinite(z.im)) return { re: 0, im: 0 };
+	if (!Number.isFinite(square)) return divide(ONE, z);
+	needs(square !== 0);
+	return { re: z.re / square, im: -z.im / square };
+};
+const secant = ({ re, im }: Complex): Complex =>
+	inverse({ re: cosine(re) * parted(im, 1), im: -sine(re) * sinhPart(im) }, doubled(im, re, 1) / 2);
+const cosecant = ({ re, im }: Complex): Complex =>
+	inverse({ re: sine(re) * parted(im, 1), im: cosine(re) * sinhPart(im) }, doubled(im, re, -1) / 2);
 map('IMSIN', sin);
 map('IMCOS', cos);
 map('IMSINH', sinh);
 map('IMCOSH', cosh);
-map('IMTAN', (z) => divide(sin(z), cos(z)));
-map('IMCOT', (z) => divide(cos(z), sin(z)));
-map('IMSEC', (z) => divide(ONE, cos(z)));
-map('IMCSC', (z) => divide(ONE, sin(z)));
-map('IMSECH', (z) => divide(ONE, cosh(z)));
-map('IMCSCH', (z) => divide(ONE, sinh(z)));
-map('IMEXP', ({ re, im }) => ({ re: Math.exp(re) * Math.cos(im), im: Math.exp(re) * Math.sin(im) }));
+map('IMTAN', (z) => tangent(z, 1));
+map('IMCOT', (z) => tangent(z, -1));
+map('IMSEC', secant);
+map('IMCSC', cosecant);
+map('IMSECH', (z) => inverse(cosh(z), sinhOf(z.re) ** 2 + cosine(z.im) ** 2));
+map('IMCSCH', (z) => {
+	const found = inverse(sinh(z), sinhOf(z.re) ** 2 + sine(z.im) ** 2);
+	// Excel turns the sign where the double overflows.
+	return Math.abs(z.re) > DOUBLED ? { re: -found.re, im: -found.im } : found;
+});
+map('IMEXP', ({ re, im }) => {
+	// With an imaginary part Excel stops at the largest number instead of reporting an overflow.
+	const grown = im === 0 ? finite(exp(re)) : Math.min(exp(re), Number.MAX_VALUE);
+	return { re: grown * cosine(im), im: grown * sine(im) };
+});
 const logarithm = (name: string, base: number): void =>
 	map(name, (z) => {
 		needs(size(z) !== 0);
@@ -180,7 +242,7 @@ logarithm('IMLOG2', Math.LN2);
 map('IMSQRT', (z) => {
 	if (size(z) === 0) return { re: 0, im: 0 };
 	const root = Math.sqrt(size(z));
-	return { re: root * Math.cos(angle(z) / 2), im: root * Math.sin(angle(z) / 2) };
+	return { re: root * cosine(angle(z) / 2), im: root * sine(angle(z) / 2) };
 });
 def('IMPOWER', 'xx', (c, value: Scalar, power: Scalar) => {
 	const z = complex(c, value);
@@ -191,7 +253,7 @@ def('IMPOWER', 'xx', (c, value: Scalar, power: Scalar) => {
 		return '0';
 	}
 	const scale = size(z) ** n;
-	return show(c, { re: scale * Math.cos(n * angle(z)), im: scale * Math.sin(n * angle(z)), unit: z.unit });
+	return show(c, { re: scale * cosine(n * angle(z)), im: scale * sine(n * angle(z)), unit: z.unit });
 });
 const same = (a: Complex, b: Complex, mismatch = E.VALUE): string | undefined => {
 	if (a.unit && b.unit && a.unit !== b.unit) throw mismatch;

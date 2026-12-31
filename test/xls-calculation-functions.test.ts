@@ -281,6 +281,111 @@ describe('exponential smoothing', () => {
 	});
 });
 
+describe('lookups and searches', () => {
+	it('take a tilde away and the next character as it is', () => {
+		const measured: [formula: string, value: XlsCellValue][] = [
+			['MATCH("~x",{"~~";"x";"~x"},0)', 2],
+			['MATCH("~",{"x~";"~";"~~x"},0)', { error: '#N/A' }],
+			['MATCH("~~",{"a*";"~~";"~"},0)', 3],
+			['VLOOKUP("X~a",{"x";"a~x";"xa";"X~a"},1,FALSE)', 'xa'],
+			['HLOOKUP("?~",{"aa","~?","?","a~"},1,FALSE)', '?'],
+			['SEARCH("~~ax","xxX?x~ax*a?~")', 6],
+			['SEARCH("X~","?***xx~ax*a?~")', 5],
+			['SEARCH("~","*X?~a~x~ax*a?~")', 1],
+		];
+		expect(results(measured.map(([formula]) => formula)).values).toEqual(measured.map(([, value]) => value));
+	});
+	it('take a tilde the same way in criteria that have a wildcard, and as it is in others', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		['x', '~x', 'a~x', '~~x', '*', '~*', '?', '~?', 'ax', 'a~', '~', 'a*', 'a?x', 'xa', 'aa', '~~', 'a~~x', '~a', 'x~', 'xax', 'ax~'].forEach((value, row) => sheet.setCell(row, 0, value));
+		const measured: [criterion: string, count: number][] = [['<>~aX*', 19], ['a*~', 8], ['<>*a~X', 19], ['=~*~', 1], ['=**~', 21], ['=?~', 4], ['~a?X', 2], ['=?~a', 3], ['~x', 1]];
+		measured.forEach(([text], row) => sheet.setFormula(row, 2, `COUNTIF(A1:A21,"${text}")`));
+		document.recalculate();
+		expect(measured.map(([text], row) => [text, sheet.cell(row, 2).value])).toEqual(measured);
+	});
+	it('find the first of equal values in a falling list, and refuse pairs without numbers', () => {
+		const measured: [formula: string, value: XlsCellValue][] = [
+			['MATCH(3,{3,3,3,3,"a"},-1)', 1],
+			['MATCH(TRUE,{3,TRUE,TRUE,3,3},-1)', 2],
+			['MATCH(3,{1,TRUE,6,3},-1)', { error: '#N/A' }],
+			['MATCH(4,{9,5,"a",3,7},-1)', 2],
+			['SUMXMY2({5},{TRUE})', { error: '#DIV/0!' }],
+			['SUMX2MY2({3,TRUE},{"5",3})', 0],
+			['SUMX2PY2({"a"},{6})', { error: '#DIV/0!' }],
+			['CHITEST({TRUE,TRUE},{3,7})', { error: '#DIV/0!' }],
+		];
+		expect(results(measured.map(([formula]) => formula)).values).toEqual(measured.map(([, value]) => value));
+	});
+});
+
+describe('days, depreciation and distributions at their edges', () => {
+	it('equal Excel', () => {
+		const asked = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-dates-and-depreciation.json', import.meta.url), 'utf8')) as [formula: string, value: number | string][];
+		const { values, uncalculated } = results(asked.map(([formula]) => formula));
+		expect(uncalculated).toEqual([]);
+		const off = asked.filter(([, expected], i) => {
+			const value = values[i];
+			if (typeof expected === 'string' || typeof value !== 'number') return (value as { error?: string }).error !== expected;
+			return !(Math.abs(value - expected) <= 1e-9 * Math.abs(expected) + 1e-300);
+		});
+		expect(off).toEqual([]);
+	});
+	it('move the dates of securities with 1904 dates as Excel does', () => {
+		const measured: [formula: string, value: number][] = [
+			['PRICE(DATE(2005,2,28),DATE(2011,4,30),0.105,0.1347,100,4,0)', 87.68190392692063],
+			['YIELD(DATE(2001,1,30),DATE(2004,5,30),0.0961,86.108,100,2,1)', 0.15051290348639937],
+			['DURATION(DATE(2005,2,28),DATE(2011,4,30),0.105,0.1347,4,0)', 4.449876443716655],
+			['COUPPCD(DATE(2013,4,1),DATE(2017,8,28),2,2)', 39870],
+			['COUPNCD(DATE(2006,4,31),DATE(2008,12,30),4,1)', 37435],
+			['COUPDAYSNC(DATE(2015,8,31),DATE(2017,7,30),2,4)', 149],
+			['YEARFRAC(DATE(2009,12,31),DATE(2016,4,28),1)', 6.323816973015252],
+			['DISC(DATE(2020,12,31),DATE(2024,10,30),98.661,100,1)', 0.0034958523945675516],
+			['PRICEMAT(DATE(2009,12,31),DATE(2016,4,28),DATE(2009,12,31)-655,0.1404,0.047,1)', 139.76014920630945],
+			['ODDLPRICE(DATE(1999,4,28),DATE(1999,4,28)+113,DATE(1999,4,28)-60,0.1187,0.0169,100,1,0)', 103.12971863335272],
+			['AMORDEGRC(6367,DATE(2003,7,31),DATE(2003,7,31)+236,203,0,0.15,1)', 1544],
+		];
+		const document = createXls({ date1904: true });
+		const sheet = document.sheets[0]!;
+		measured.forEach(([formula], row) => sheet.setFormula(row, 0, formula));
+		expect(document.recalculate().uncalculated).toEqual([]);
+		measured.forEach(([formula, value], row) => expect(sheet.cell(row, 0).value, formula).toBeCloseTo(value, 9));
+	});
+	it('give the parts of complex numbers as Excel does', () => {
+		const shown = (value: unknown): string => (typeof value === 'object' && value ? (value as { error: string }).error : String(value));
+		const measured: [formula: string, text: string][] = [
+			['IMSIN("1+0.000001i")', '0.841470984808317+5.40302305853684E-07i'],
+			['IMSIN("0.000000001+0.000000002i")', '0.000000001+1.99999994343614E-09i'],
+			['IMCOS("1+20i")', '131067936.903438-204126217.387996i'],
+			['IMSINH("0.000001+1i")', '5.4030230586823E-07+0.841470984808317i'],
+			['IMTAN("-0.79+9.75i")', '-6.79624778233451E-09+1.00000000006255i'],
+			['IMTAN("1+800i")', 'i'],
+			['IMCOT("1.95+8.12i")', '-1.21766649633898E-07-0.999999871476149i'],
+			['IMCOT("0")', '#NUM!'],
+			['IMSEC("1+800i")', '0'],
+			['IMCSCH("354+1i")', '1.96526094168804E-154-3.06071257154752E-154i'],
+			['IMCSCH("355+1i")', '-7.2297909698426E-155+1.12597323040731E-154i'],
+			['IMEXP("-10.38+8.73i")', '-0.0000238503769751205+0.0000198769179771164i'],
+			['IMEXP("800+1i")', '9.71297746009434E+307+1.51270661257499E+308i'],
+			['IMEXP("800")', '#NUM!'],
+			['IMSIN("134217728")', '#NUM!'],
+			['COMPLEX(0.0000123456789012345,1)', '0.0000123456789012345+i'],
+			['COMPLEX(0,0.00001)', '0.00001i'],
+			['IMPOWER("6i",-1)', '1.02095704575718E-17-0.166666666666667i'],
+		];
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		measured.forEach(([formula], row) => sheet.setFormula(row, 0, formula));
+		expect(document.recalculate().uncalculated).toEqual([]);
+		measured.forEach(([formula, text], row) => expect(shown(sheet.cell(row, 0).value), formula).toBe(text));
+	});
+	it('leaves CRITBINOM open where the last digit of a sum decides', () => {
+		const { values, uncalculated } = results(['CRITBINOM(3,0.5,0.5)', 'CRITBINOM(20,0.3,0.7)', 'BINOM.INV(12,0.25,0.95)']);
+		expect(uncalculated.map(({ row, reason }) => [row, reason])).toEqual([[0, 'undocumented-algorithm']]);
+		expect(values.slice(1)).toEqual([7, 6]);
+	});
+});
+
 const DIGITS = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-digits.json', import.meta.url), 'utf8')) as [formula: string, value: number][];
 describe('last digits', () => {
 	it('of WEIBULL and FISHERINV follow the steps of Excel', () => {

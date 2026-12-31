@@ -124,8 +124,8 @@ export interface ChartLayout {
 /** `title` is the size of the title; the plot area gets what the title and the legend leave. */
 export function layOut(
 	frame: Box,
-	title: { width: number; height: number; place?: XlsChartPlace | undefined } | undefined,
-	legend: { entries: readonly LegendEntry[]; look: TextLook; side: LegendSide | undefined; place?: XlsChartPlace | undefined } | undefined,
+	title: { width: number; height: number; place?: XlsChartPlace | undefined; overlay?: boolean | undefined } | undefined,
+	legend: { entries: readonly LegendEntry[]; look: TextLook; side: LegendSide | undefined; place?: XlsChartPlace | undefined; overlay?: boolean | undefined } | undefined,
 ): ChartLayout {
 	const out: ChartLayout = { plot: { x: 0, y: 0, w: 0, h: 0 } };
 	let [left, top, right, bottom] = [frame.x + GAP, frame.y + GAP, frame.x + frame.w - GAP, frame.y + frame.h - GAP];
@@ -133,14 +133,17 @@ export function layOut(
 	if (title) {
 		const start = { x: frame.x + (frame.w - title.width) / 2, y: under };
 		out.title = placed(start, title.place, frame);
-		under += title.height;
-		top = under + GAP;
-		under += EDGE;
+		if (!title.overlay) {
+			under += title.height;
+			top = under + GAP;
+			under += EDGE;
+		}
 	}
 	if (legend?.entries.length) {
 		const { entries, look, side, place } = legend;
 		const own = legendLayout(entries, look, side ?? 'right', { x: 0, y: 0, w: frame.w, h: bottom - top });
 		const { box } = own;
+		const room = [left, top, right, bottom] as const;
 		if (side === 'right' || side === 'corner') {
 			box.x = frame.x + frame.w - EDGE - box.w;
 			right = box.x - GAP;
@@ -155,6 +158,7 @@ export function layOut(
 			box.y = frame.y + frame.h - EDGE - box.h;
 			bottom = box.y - GAP;
 		} else box.y = (top + bottom - box.h) / 2;
+		if (legend.overlay) [left, top, right, bottom] = room;
 		Object.assign(box, placed(box, place, frame));
 		out.legend = own;
 	}

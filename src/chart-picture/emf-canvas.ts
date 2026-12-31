@@ -9,7 +9,7 @@ import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { ByteWriter } from '../ppt/writer/byte-writer.js';
 import { bitmapFrom, pixelsOfBitmap, type Pixels } from './bitmap.js';
 import { knownAdvance } from './font-widths.js';
-import { boundsOf, colorsOf, isGradient, isPattern, isPicture, isStyled, plain, shades, type Fill, type Frame, type Pattern, type PlainFill, type StyledFill } from './paint.js';
+import { boundsOf, colorsOf, isGradient, isPattern, isPicture, isStyled, plain, recolored, shades, type Fill, type Frame, type Pattern, type PlainFill, type StyledFill } from './paint.js';
 import { bytesOf } from './metafile-budget.js';
 import { clears, flatLook, reliefOf, surfaceOf, type Rgb } from './lighting.js';
 import { blur, coverLine, coverSharpLine, coverPolygon, eachInside, emptyMask, lineWork, pixelsOf, type Mask } from './raster.js';
@@ -114,14 +114,6 @@ export function textWidth(text: string, size: number, bold = false, face = 'Aria
 	return width * size;
 }
 
-/** A flat fill under the lights and with the material of its shape. */
-function lit(fill: PlainFill, color: (color: Rgb) => Rgb): PlainFill {
-	const shine = (rgb: string): string => color(rgbParts(rgb)).map((part) => Math.round(part * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
-	if (typeof fill === 'string') return shine(fill);
-	if (isPicture(fill)) return fill;
-	if (isPattern(fill)) return { ...fill, rgb: shine(fill.rgb), back: shine(fill.back) };
-	return { ...fill, stops: fill.stops.map((stop) => ({ ...stop, rgb: shine(stop.rgb) })) };
-}
 /** Outlines as one: going back to the first point between them adds no area. */
 export function joined(parts: readonly (readonly Point[])[]): Point[] {
 	const first = parts[0]![0]!;
@@ -162,6 +154,8 @@ export class EmfCanvas {
 	#origin: Point = [0, 0];
 	/** Colour behind texts one can see through. */
 	ground = 'FFFFFF';
+	/** Excel draws bevels and materials in charts only where the file has both a light and a shape in space. */
+	needsLight = false;
 	/** Shadows and glow lie behind all shapes of a group, so that these are drawn in two rounds. */
 	#round: 'all' | 'behind' | 'front' = 'all';
 	#raster = 0;
@@ -443,6 +437,36 @@ export class EmfCanvas {
 		this.#blend(pixelsOf(mask, (at) => colors[at]!), width, height, frame);
 		return true;
 	}
+	/** Paint the faces of one body. Those one can see through are laid over the picture together, without seams. */
+	faces(parts: readonly { points: readonly Point[]; fill: Fill | undefined }[]): void {
+		const seen = parts.flatMap(({ points, fill }) => (fill ? [{ points, fill }] : []));
+		const mask = seen.length > 1 && seen.every(({ fill }) => isStyled(fill)) && this.#round !== 'behind' ? this.#mask(boundsOf(seen.flatMap(({ points }) => points)), 20000) : undefined;
+		if (!mask || !this.#affords(seen.length * mask.width * mask.height)) {
+			for (const { points, fill } of seen) this.polygon(points, fill, isStyled(fill) ? undefined : { rgb: plain(fill), width: 0.25 });
+			return;
+		}
+		const { frame, scale, width, cover } = mask;
+		const colors = new Float32Array(cover.length * 3);
+		const covered = new Float32Array(cover.length);
+		for (const { points, fill } of seen) {
+			const { base, opacity } = fill as StyledFill;
+			const color = colorsOf(base, boundsOf(points));
+			const part = { ...mask, cover: new Float32Array(cover.length) };
+			coverPolygon(part, points, true);
+			for (let at = 0; at < cover.length; at++) {
+				const share = part.cover[at]!;
+				if (share <= 0) continue;
+				const [red, green, blue, own] = color([frame.x + ((at % width) + 0.5) / scale, frame.y + (Math.floor(at / width) + 0.5) / scale]);
+				covered[at]! += share;
+				cover[at]! += share * own * opacity;
+				colors[at * 3]! += red * share;
+				colors[at * 3 + 1]! += green * share;
+				colors[at * 3 + 2]! += blue * share;
+			}
+		}
+		for (let at = 0; at < cover.length; at++) if (covered[at]! > 1) cover[at]! /= covered[at]!;
+		this.#blend(pixelsOf(mask, (at) => [0, 1, 2].map((i) => colors[at * 3 + i]! / covered[at]!) as unknown as Rgb), width, mask.height, frame);
+	}
 	/** Count work; false when there is too much of it. */
 	#affords(work: number): boolean {
 		if (this.#effort + work > MAX_EFFORT) return false;
@@ -471,10 +495,11 @@ export class EmfCanvas {
 		}
 	}
 	#styled(points: readonly Point[], fill: StyledFill, stroke: Stroke | undefined, frame: Frame): void {
-		const { effects = {} } = fill;
+		const { light, material, bevel: _, ...plainEffects } = fill.effects ?? {};
+		const effects: XlsChartEffects = !this.needsLight || (light !== undefined && material !== undefined) ? (fill.effects ?? {}) : plainEffects;
 		if (effects.material === 'legacyWireframe') return this.polygon(points, undefined, stroke ?? { rgb: '000000', width: 0.75 });
 		const look = !effects.bevel && (effects.material !== undefined || effects.light !== undefined) ? flatLook(effects, fill.opacity) : undefined;
-		const base = look ? lit(fill.base, look.color) : fill.base;
+		const base = look ? recolored(fill.base, look.color) : fill.base;
 		const opacity = look?.opacity ?? fill.opacity;
 		const bounds = boundsOf(points);
 		if (this.#round !== 'front')

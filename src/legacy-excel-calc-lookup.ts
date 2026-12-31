@@ -240,7 +240,7 @@ const line = (matrix: Matrix, row: number): Vector => ({ length: matrix.cols, at
 
 /** Exact match from the start; text may hold wildcards. */
 function exact(goal: Scalar, vector: Vector, wild = true, backwards = false): number {
-	const pattern = typeof goal === 'string' && wild ? new Pattern(goal) : undefined;
+	const pattern = typeof goal === 'string' && wild ? new Pattern(goal, true) : undefined;
 	const wanted = goal ?? 0;
 	for (let i = 0; i < vector.length; i++) {
 		const at = backwards ? vector.length - 1 - i : i;
@@ -251,10 +251,27 @@ function exact(goal: Scalar, vector: Vector, wild = true, backwards = false): nu
 	return -1;
 }
 /**
- * Excel's binary search for the last value not above the goal (or not below,
- * for falling order). Values of another type are stepped over.
+ * Falling order from the start: the first equal value, or the last one before a
+ * value below the goal. Values of another type are stepped over.
  */
-function ordered(goal: Scalar, vector: Vector, falling = false): number {
+function falling(goal: Scalar, vector: Vector): number {
+	const wanted = goal ?? 0;
+	let found = -1;
+	for (let i = 0; i < vector.length; i++) {
+		const value = vector.at(i);
+		if (value === null || isError(value) || rank(value) !== rank(wanted)) continue;
+		const order = compare(value, wanted);
+		if (order === 0) return i;
+		if (order < 0) break;
+		found = i;
+	}
+	return found;
+}
+/**
+ * Excel's binary search for the last value not above the goal. Values of
+ * another type are stepped over.
+ */
+function ordered(goal: Scalar, vector: Vector): number {
 	const wanted = goal ?? 0;
 	let low = 0;
 	let high = vector.length - 1;
@@ -271,7 +288,7 @@ function ordered(goal: Scalar, vector: Vector, falling = false): number {
 			high = middle - 1;
 			continue;
 		}
-		const order = compare(vector.at(probe), wanted) * (falling ? -1 : 1);
+		const order = compare(vector.at(probe), wanted);
 		if (order === 0) {
 			// The last of equal values next to each other.
 			while (probe < high && comparable(probe + 1) && compare(vector.at(probe + 1), wanted) === 0) probe++;
@@ -338,7 +355,7 @@ def('MATCH', 'xrn?', (c, goal: Scalar, range: Operand, kind = 1) => {
 	if (values.rows > 1 && values.cols > 1) throw E.NA;
 	const vector: Vector = { length: values.data.length, at: (i) => values.data[i]! };
 	const mode = Math.sign(kind);
-	const found = mode === 0 ? exact(goal, vector) : ordered(goal, vector, mode < 0);
+	const found = mode === 0 ? exact(goal, vector) : mode < 0 ? falling(goal, vector) : ordered(goal, vector);
 	if (found < 0) throw E.NA;
 	return found + 1;
 });

@@ -38,6 +38,13 @@ export function serialOf(c: CalcContext, year: number, month: number, day: numbe
 	if (serial === undefined) throw E.NUM;
 	return serial;
 }
+/**
+ * In a workbook with 1904 dates some functions take a serial for the date 1462 days later,
+ * which moves the ends of months and years. This makes a 1900 serial of it.
+ */
+export const LATER = 2 * 1462;
+/** The same settings with 1900 dates, for functions that only look at dates. */
+export const plain = (c: CalcContext): CalcContext => Object.create(c, { rules: { value: { ...c.rules, date1904: false } } }) as CalcContext;
 /** Excel counts below zero with 1904 dates. */
 const early = (c: CalcContext, year: number): void => {
 	if (c.rules.date1904 && year < 1904) throw new XlsUncalculated('date-before-1904');
@@ -169,6 +176,7 @@ export function yearFraction(c: CalcContext, a: number, b: number, basisArg: num
 }
 /** Days in the year of the actual/actual count: this year's, or an average over the years touched. */
 export function yearLength(c: CalcContext, low: number, high: number): number {
+	if (c.rules.date1904) return yearLength(plain(c), low + LATER, high + LATER);
 	const [from, to] = [dateOf(c, low), dateOf(c, high)];
 	const within =
 		to.year === from.year ||
@@ -200,8 +208,10 @@ def('DATEDIF', 'nnt', (c, a, b, unit: string) => {
 		case 'ym':
 			return months % 12;
 		case 'yd': {
-			const year = to.month < from.month || (to.month === from.month && to.day < from.day) ? to.year - 1 : to.year;
-			return high - serialOf(c, year, from.month, from.day);
+			// Counted from the year of the first date, but days borrowed from February are those of the last one.
+			const next = to.month < from.month || (to.month === from.month && to.day < from.day);
+			if (to.month === 3 && to.day < from.day) return high - serialOf(c, to.year - (next ? 1 : 0), from.month, from.day);
+			return serialOf(c, from.year + (next ? 1 : 0), to.month, to.day) - low;
 		}
 		case 'md': {
 			if (to.day >= from.day) return to.day - from.day;
