@@ -9,6 +9,7 @@ import { refuse } from './doc-edit-error.js';
 import { moveOf, sliceRuns, storyAt } from './doc-edit-ops.js';
 import type { CharacterMove, EditOutcome } from './doc-edit-ops.js';
 import { paragraphAt, readBlock, writeEdit } from './doc-edit-source.js';
+import { FIELD_TABLES } from './doc-fields.js';
 import type { EditBlock, EditRun, EditSource } from './doc-edit-source.js';
 
 /** Part of the text that is rewritten: `[from, to)` becomes `block`. */
@@ -124,4 +125,22 @@ function spliceBlock(block: EditBlock, from: number, to: number, s: Pick<Splice,
 		runs: [...sliceRuns(block.runs, 0, from), ...s.runs, ...sliceRuns(block.runs, to, block.text.length)],
 		paragraphs: [{ ...paragraph!, length: paragraph!.length + s.text.length - (to - from) }],
 	};
+}
+
+/** The field marks in `[from, to)`, to be written elsewhere with their text. Only whole fields can move. */
+export function fieldMarksIn(src: EditSource, from: number, to: number): FieldMark[] {
+	const story = storyAt(src, from, from), index = FIELD_TABLES.find(([, s]) => s === story)?.[0];
+	const plc = index === undefined ? undefined : src.ctx.plc(index, 2);
+	const marks = (plc?.cps.slice(0, plc.count) ?? []).flatMap((cp, i): FieldMark[] => {
+		const offset = src.ctx.extents[story].start + cp - from, at = plc!.dataAt(i);
+		return offset >= 0 && offset < to - from ? [{ offset, ch: src.ctx.table[at]!, value: src.ctx.table[at + 1]! }] : [];
+	});
+	const text = src.ctx.text.slice(from, to), shown = [...text].filter((c) => c >= '\u0013' && c <= '\u0015').length;
+	let depth = 0;
+	for (const m of marks) {
+		depth += (m.ch & 0x1f) === 0x13 ? 1 : (m.ch & 0x1f) === 0x15 ? -1 : 0;
+		if (depth < 0) refuse('field-structure');
+	}
+	if (depth || shown !== marks.length) refuse('field-structure');
+	return marks;
 }

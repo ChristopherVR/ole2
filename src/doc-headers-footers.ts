@@ -55,7 +55,8 @@ export function readHeadersFooters(
 	facingPages: boolean,
 ): { headersFooters: DocHeaderFooter[]; separators: DocNoteSeparators | undefined } {
 	const plc = ctx.plc(11, 0);
-	if (!plc) return { headersFooters: [], separators: undefined };
+	// Some programs write the table of a story that is not there, with nothing but zeros.
+	if (!plc || (!ctx.extents.headers.length && plc.cps.every((cp) => cp === 0))) return { headersFooters: [], separators: undefined };
 	const story = (i: number): DocStoryRange => ctx.range('headers', plc.cps[i] ?? 0, plc.cps[i + 1] ?? plc.cps[i] ?? 0);
 	const available = plc.cps.length - 1;
 	const separators =

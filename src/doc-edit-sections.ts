@@ -51,7 +51,8 @@ export function plcBytes(cps: readonly number[], data: readonly Uint8Array[] = [
 /** Header story starts: the separators, then six slots per section, then the end of the last one. */
 export function headerStarts(src: EditSource): number[] | undefined {
 	const plc = src.ctx.plc(HEADERS, 0);
-	if (!plc) return undefined;
+	// An empty table without a story counts as none.
+	if (!plc || (!src.ctx.extents.headers.length && plc.cps.every((cp) => cp === 0))) return undefined;
 	const count = SEPARATORS + SLOTS * src.structure.sections.length + 1;
 	return plc.cps.length > count ? plc.cps.slice(0, count) : refuse(`invalid-table-${HEADERS}`);
 }
@@ -189,8 +190,7 @@ function clearHeaders(src: EditSource, index: number): EditOutcome {
 /** Give a document its header story: note separators, unless Word is to use its own, and empty slots for every section. */
 export function createHeaderStory(src: EditSource, separated = true): EditOutcome {
 	const { ctx } = src;
-	// Some programs write the table of a story that is not there, with nothing but zeros.
-	if (ctx.extents.headers.length || ctx.plc(HEADERS, 0)?.cps.some((cp) => cp !== 0)) return refuse('no-header-story');
+	if (ctx.extents.headers.length || headerStarts(src)) return refuse('no-header-story');
 	const special = prl(0x0855, 1);
 	const separators = separated ? '\u0003\r\r\u0004\r\r' : '';
 	const text = `${separators}${separators}\r`;
@@ -208,6 +208,6 @@ export function createHeaderStory(src: EditSource, separated = true): EditOutcom
 		bytes: writeEdit(src, { content: { start: at, end: at, block: all }, change, tables: new Map([[HEADERS, headerTable(starts)]]) }),
 		text: ctx.text.slice(0, at) + all.text + ctx.text.slice(at),
 		moves: [{ at, removed: 0, inserted: all.text.length, gone: new Set(), before: true }],
-		items: { headersFooters: SLOTS * src.structure.sections.length - src.structure.headersFooters.length },
+		items: { headersFooters: SLOTS * src.structure.sections.length },
 	};
 }

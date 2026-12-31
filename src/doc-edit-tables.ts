@@ -5,6 +5,7 @@
  *
  * @module doc-edit-tables
  */
+import { placeBookmarks } from './doc-edit-bookmarks.js';
 import type { CpEdit } from './doc-edit-cp.js';
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
 import { FontEditor } from './doc-edit-fonts.js';
@@ -23,7 +24,7 @@ import {
 import type { Tap, TapCell, VerticalMerge } from './doc-edit-tap.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import { columnWidth, sectionAt } from './doc-edit-field-entries.js';
-import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
+import { EMPTY, fieldMarksIn, joinBlocks, writeParts } from './doc-edit-parts.js';
 import type { Part } from './doc-edit-parts.js';
 import { chain } from './doc-edit-text.js';
 import { findSprm, sprmUint } from './doc-sprm.js';
@@ -412,16 +413,18 @@ export class TableEditor {
 		setVerticalMerge(open.tap.cells[own]!, 'restart');
 		const target = this.#cell(open, own);
 		const moved: EditBlock[] = [];
+		const sources: (readonly [from: number, mark: number])[] = [];
 		const parts: Part[] = [];
 		for (const b of below) {
 			const c = this.#cell(b.open, b.at);
 			setVerticalMerge(b.open.tap.cells[b.at]!, 'continue');
 			const length = c.block.text.length - 1;
 			if (length > 0) {
-				// Notes, fields, drawings and nested tables have positions of their own that cannot move past each other. Pictures in the text have none.
-				if (/[\u0000\u0002-\u0008\u000c\u000e-\u001d]/u.test(c.block.text.slice(0, -1))) refuse('protected-content');
+				// Notes, drawings and nested tables have positions of their own that cannot move past each other. Pictures in the text have none.
+				if (/[\u0000\u0002-\u0008\u000c\u000e-\u0012\u0016-\u001d]/u.test(c.block.text.slice(0, -1))) refuse('protected-content');
 				if (b.open.row.cells[b.at]!.nestedTables.length) refuse('protected-content');
 				moved.push(c.block);
+				sources.push([c.from, c.mark]);
 				const kept = this.#newCell(c.block, '');
 				parts.push({ from: c.from, to: c.to, block: kept, change: { at: c.from, removed: length, inserted: 0 } });
 			}
@@ -433,7 +436,31 @@ export class TableEditor {
 			const block = joinBlocks(blocks.map((b, i) => (i < blocks.length - 1 ? this.#openEnd(b) : b)));
 			// The mark of the cell stays; only its paragraph is the moved one.
 			block.runs = [...sliceRuns(block.runs, 0, block.text.length - 1), ...sliceRuns(target.block.runs, target.block.text.length - 1, target.block.text.length)];
-			head.push({ from: target.from, to: target.to, block, change: { at: target.mark, removed: 0, inserted: block.text.length - target.block.text.length } });
+			let place = target.from;
+			// Where each text goes, and whether its last paragraph gets a mark of its own there.
+			const spans = blocks.map((b, i) => {
+				const from = sources[i - (blocks.length - moved.length)] ?? [target.from, target.mark] as const;
+				const length = i < blocks.length - 1 ? this.#openEnd(b).text.length : b.text.length - 1;
+				const span = { start: from[0], mark: from[1], by: place - from[0], added: length === b.text.length ? 1 : 0 };
+				place += length;
+				return span;
+			});
+			const fieldMarks = spans.slice(blocks.length - moved.length).flatMap(({ start, mark, by }) => (
+				fieldMarksIn(this.#src, start, mark).map((m) => ({ ...m, offset: m.offset + start + by - target.mark }))));
+			head.push({ from: target.from, to: target.to, block, change: {
+				at: target.mark, removed: 0, inserted: block.text.length - target.block.text.length, ...(fieldMarks.length ? { fieldMarks } : {}),
+			} });
+			const bookmarks = this.#src.bookmarks.flatMap((b) => {
+				const { name, cpStart, cpEnd } = b, point = cpStart === cpEnd;
+				// As in Word a bookmark up to the mark of a cell takes the new paragraph mark, and a point there stays in its cell.
+				if (point && cpStart === target.mark) return [{ name, start: cpStart, end: cpEnd }];
+				const span = spans.find((s) => cpStart >= s.start && cpEnd <= s.mark);
+				if (!span || (point && cpStart === span.mark)) return [];
+				return [{ name, start: cpStart + span.by, end: cpEnd + span.by + (cpEnd === span.mark ? span.added : 0) }];
+			});
+			if (bookmarks.length) {
+				return chain(this.#src, [(s) => writeParts(s, [...head, this.#close(open), ...parts]), (s) => placeBookmarks(s, bookmarks)]);
+			}
 		}
 		return writeParts(this.#src, [...head, this.#close(open), ...parts]);
 	}
@@ -695,6 +722,9 @@ export function insertTable(src: EditSource, p: DocFormatParagraph, options: Doc
 	const at = p.cpStart;
 	const level = depth(p) + 1;
 	if (level > src.ctx.limits.maxNesting) refuse('nesting-limit');
+	const story = storyAt(src, at, at), base = src.ctx.extents[story].start;
+	// A paragraph can be marked as part of a table that is not there.
+	if (level > 1 && !src.structure.tables.some((t) => t.story === story && at >= base + t.start && at < base + t.end)) refuse('unreadable-table');
 	const previous = src.paragraphs[paragraphIndexAt(src, at) - 1];
 	if (previous && tableRole(previous) === 'row' && depth(previous) === level && previous.cpEnd > src.ctx.extents[storyAt(src, at, at)].start) refuse('adjacent-tables');
 

@@ -43,6 +43,8 @@ export interface DocTextBox {
 	/** Shape rectangle from the SPA in twips, relative to its anchoring frame. */
 	readonly rectTwips: { left: number; top: number; right: number; bottom: number } | undefined;
 	readonly range: DocStoryRange;
+	/** An entry that Word keeps for a later box; no shape shows it. */
+	readonly free?: true;
 }
 
 /** Footnotes (story `footnotes`) or endnotes (story `endnotes`). */
@@ -198,6 +200,7 @@ export function readTextBoxes(ctx: StoryContext): DocTextBox[] {
 				anchorCp: spa?.cp,
 				rectTwips: spa?.rect,
 				range: ctx.range(g.story as DocStoryId, plc.cps[i]!, plc.cps[i + 1]!),
+				...(!lid && tv.getUint16(plc.dataAt(i) + 8, true) & 1 ? { free: true as const } : {}),
 			});
 		}
 	}

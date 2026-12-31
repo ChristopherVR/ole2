@@ -34,8 +34,27 @@ export function removeShapeWithField(src: EditSource, cp: number, spid: number):
 	return chain(src, steps);
 }
 
+/** The macro name of a button, and what stands before the text it shows. */
+const BUTTON = /^\s*MACROBUTTON\s+(?:"[^"]*"|\S+)\s*"?/iu;
+
+/** Unlink a field that shows no result: a button leaves its text, and a hidden number or SET leaves nothing. */
+function unlinkWithoutResult(src: EditSource, field: DocField): EditOutcome | undefined {
+	const code = src.ctx.text.slice(field.cpBegin + 1, field.cpSeparator ?? field.cpEnd);
+	const button = BUTTON.exec(code)?.[0].length;
+	const hidden = /^\s*SET\s/iu.test(code) || (field.cpSeparator === undefined && /^\s*SEQ\s.*\\h\b/iu.test(code));
+	if ((button === undefined && !hidden) || /[\u0013\u0014]/u.test(code)) return undefined;
+	const from = field.cpBegin + 1 + (button ?? code.length), to = field.cpBegin + 1 + code.length;
+	const cuts: [number, number][] = [[field.cpBegin, from], [to, field.cpEnd + 1]];
+	if (from === to) return removeFieldWithMarks(src, field);
+	checkRemoval(src, field.cpBegin + 1, from, false);
+	if (field.cpSeparator !== undefined) checkRemoval(src, field.cpSeparator + 1, field.cpEnd, false);
+	return chain(src, [(s) => removeBookmarksIn(s, cuts), (s) => writeSplices(s, cuts.map(([start, end]) => ({ start, end, text: '', runs: [], fieldMarks: [] })))]);
+}
+
 /** Keep only the text of a field. The fields in the result become text too, and a link loses its look. */
 export function unlinkNestedFields(src: EditSource, field: DocField): EditOutcome {
+	const shownCode = unlinkWithoutResult(src, field);
+	if (shownCode) return shownCode;
 	if (field.cpSeparator === undefined) return refuse('field-without-result');
 	const cuts: [number, number][] = [];
 	const inside = src.fields.filter((f) => f.cpBegin >= field.cpBegin && f.cpEnd <= field.cpEnd && f.cpSeparator !== undefined).sort((a, b) => a.cpBegin - b.cpBegin);

@@ -9,7 +9,7 @@ import { parseFieldInstruction, typeField } from './doc-field-instruction.js';
 import { formDataAt, readFormField } from './doc-form-fields.js';
 import type { DocField, DocStoryKind } from './doc-objects-types.js';
 
-const FIELD_TABLES: readonly [number, DocStoryKind][] = [
+export const FIELD_TABLES: readonly [number, DocStoryKind][] = [
 	[FCLCB.fldMom, 'main'], [FCLCB.fldHdr, 'headers'], [FCLCB.fldFtn, 'footnotes'], [FCLCB.fldAtn, 'comments'],
 	[FCLCB.fldEdn, 'endnotes'], [FCLCB.fldTxbx, 'textboxes'], [FCLCB.fldHdrTxbx, 'headerTextboxes'],
 ];

@@ -7,10 +7,12 @@
 import { hasBookmarksIn, removeBookmarksIn } from './doc-edit-bookmarks.js';
 import { refuse } from './doc-edit-error.js';
 import { removeNote } from './doc-edit-notes.js';
+import { storyAt } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { removeShape } from './doc-edit-shapes.js';
 import type { EditSource } from './doc-edit-source.js';
-import { chain } from './doc-edit-text.js';
+import { TableEditor } from './doc-edit-tables.js';
+import { chain, setContainerText } from './doc-edit-text.js';
 import type { DocTable } from './doc-tables.js';
 
 export interface DocTableRemovalOptions {
@@ -52,4 +54,21 @@ export function removeFromTable(
 		(s) => remove(s, tablesOf(s, table.story)[index] ?? refuse('stale-table')),
 	]);
 	return anchors.length ? { ...outcome, withText: true } : outcome;
+}
+
+/** Set the text of a cell, header, note or text box that may hold tables. Like in Word all of it goes, its tables too. */
+export function setTextOverTables(src: EditSource, start: number, mark: number, text: unknown): EditOutcome {
+	const story = storyAt(src, start, mark), base = src.ctx.extents[story].start;
+	const inside = (tables: readonly DocTable[]): DocTable[] => tables.flatMap((t) => (
+		base + t.start >= start && base + t.end <= mark ? [t] : t.rows.flatMap((r) => r.cells.flatMap((c) => inside(c.nestedTables)))));
+	const tables = inside(src.structure.tables.filter((t) => t.story === story));
+	if (!tables.length || typeof text !== 'string') return setContainerText(src, start, mark, text);
+	let end = mark;
+	// From the end, so that the tables before stay where they are.
+	return chain(src, [...tables.reverse().map((t): Step => (s) => {
+		const live = tablesOf(s, story).find((x) => x.start === t.start && x.level === t.level) ?? refuse('stale-table');
+		const outcome = removeFromTable(s, live, [[base + t.start, base + t.end]], {}, false, (now, x) => new TableEditor(now, x).remove());
+		for (const m of outcome.moves) end += m.inserted - m.removed;
+		return outcome;
+	}), (s) => setContainerText(s, start, end, text)]);
 }

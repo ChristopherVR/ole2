@@ -13,7 +13,7 @@
 | `stories` | Whole stories: main text, footnotes, headers, comments, endnotes, text boxes |
 | `tables` | `rows`, their `cells`, and `tables` nested in a cell |
 | `headersFooters` | Six slots per section with `section`, `kind`, `variant`, `inherited` |
-| `footnotes`, `endnotes`, `comments`, `textBoxes` | One container each, with reference position, author or shape id. Notes and comments have `remove()`; notes have the typed `mark`; comments have the commented `scope`, `replies` and `reply(text)` |
+| `footnotes`, `endnotes`, `comments`, `textBoxes` | One container each, with reference position, author or shape id. `textBoxes` leaves out the free entries that Word keeps for later boxes (`free` in the parsed structure). Notes and comments have `remove()`; notes have the typed `mark`; comments have the commented `scope`, `replies` and `reply(text)` |
 | `lists` | List definitions; `levels[n].setFormat(change)` sets start, number format, text, alignment, indents and number formatting |
 | `listInstances` | What paragraphs select with `ilfo`; `overrideLevel(level, change)` changes one instance only |
 | `pictures`, `shapes` | Inline pictures; floating shapes, pictures, text boxes, WordArt and groups |
@@ -32,7 +32,8 @@
 - `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. Drawings anchored at the ends of the range stay, and so do comments on text before it. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection. A comment on text goes when all of its text does; if a part stays, the comment stays on that part and the new text stands beside it. With `{ tidy: true }` it tidies up as Word does when its user deletes or types over a selection: a space is added between words that would run together or a superfluous one goes, a paragraph mark stays where Word keeps one, and the paragraph in which the range begins keeps its format.
 - `document.addSmartTag(cpStart, cpEnd, { namespace, name, attributes })` marks text with a smart tag, and `addXmlTag(cpStart, cpEnd, { namespace, name, attributes, placeholder })` with a custom XML tag of Word 2003.
 - Setting `text` of an empty header or footer slot creates it.
-- `field.unlink()` turns the fields in the result into text as well, and a link loses the look of one; `{ keepNested: true }` leaves both alone. `field.remove()` takes the bookmarks inside with it.
+- Setting the `text` of a cell, header, footer or text box replaces everything in it, tables included. While changes are recorded, and with drawings, notes or comments inside, it is refused (`table-mark`, `drawing-anchor`, …).
+- `field.unlink()` turns the fields in the result into text as well, and a link loses the look of one; `{ keepNested: true }` leaves both alone. A MACROBUTTON leaves its button text; SET and a hidden SEQ leave nothing. A check box, a drop-down list and other fields without a result are refused (`field-without-result`). `field.remove()` takes the bookmarks inside with it.
 - `paragraph.remove()` takes the bookmarks that lie wholly in the paragraph with it, unless `recordChanges` is set.
 - A DOC whose root entry has a damaged name opens, as in Word, and gets a valid name with the first edit. Other formats still refuse such a file.
 

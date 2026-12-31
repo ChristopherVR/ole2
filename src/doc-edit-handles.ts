@@ -57,7 +57,7 @@ import { linkTextBoxes } from './doc-edit-boxes.js';
 import { formatShape, replaceFloatingPicture } from './doc-edit-shapes.js';
 import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
-import { removeFromTable } from './doc-edit-table-removal.js';
+import { removeFromTable, setTextOverTables } from './doc-edit-table-removal.js';
 import type { DocTableRemovalOptions } from './doc-edit-table-removal.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
@@ -714,7 +714,8 @@ class ContainerHandle implements DocEditableContainer {
 	get cpEnd() { return this.editor.read((src) => this.#extent(src)[1] + 1); }
 	get text() { return this.editor.read((src) => src.ctx.text.slice(...this.#extent(src))); }
 	set text(value: string) {
-		this.editor.apply((src) => setContainerText(src, ...this.#extent(src), value));
+		// Recorded changes mark tables row by row, so their text cannot go at once.
+		this.editor.apply((src) => (this.editor.recording ? setContainerText : setTextOverTables)(src, ...this.#extent(src), value));
 	}
 	get paragraphs(): readonly DocEditableParagraph[] {
 		return this.editor.read((src) => {
@@ -730,7 +731,7 @@ class ContainerHandle implements DocEditableContainer {
 
 /** The content of a story, note, header or text box range without the extra paragraph some of them end with. */
 function rangeExtent(range: DocStoryRange, guarded: boolean): readonly [number, number] {
-	const guard = guarded && range.cpEnd - range.cpStart > 1 ? 2 : 1;
+	const guard = guarded && range.cpEnd - range.cpStart > 1 && range.text.at(-2) === '\r' ? 2 : 1;
 	return [range.cpStart, Math.max(range.cpStart, range.cpEnd - guard)];
 }
 
@@ -1404,7 +1405,7 @@ export const docHandles = {
 	notes: (e: DocEditor, key: 'footnotes' | 'endnotes'): readonly DocEditableNote[] => e.read((src) => Object.freeze(
 		src.structure[key].map((n) => new NoteHandle(e, key, n.refCp)))),
 	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
-	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((t) => new TextBoxHandle(e, t)))),
+	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.filter((t) => !t.free).map((t) => new TextBoxHandle(e, t)))),
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
 	formFields: (e: DocEditor): readonly DocEditableFormField[] => e.read((src) => Object.freeze(src.fields.filter((f) => f.formField).map((f) => formFieldHandle(e, f)))),
 	addFormField(e: DocEditor, at: number, options: DocNewFormFieldOptions): DocEditableFormField {

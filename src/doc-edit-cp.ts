@@ -462,11 +462,12 @@ export function containerMarks(ctx: StoryContext): { marks: ReadonlySet<number>;
 		if (frame === 'document') continue;
 		const extent = ctx.extents[frame];
 		const plc = extent.length ? readPlc(ctx, index, size) : undefined;
-		for (const cp of plc?.cps ?? []) {
+		for (const [i, cp] of (plc?.cps ?? []).entries()) {
 			if (cp <= 0 || cp > extent.length) continue;
 			out.add(extent.start + cp - 1);
 			// Header stories and text boxes end with an extra empty paragraph, so the mark before it stays too.
-			if (cp > 1 && (index === 11 || index === 56 || index === 58)) {
+			// Behind a table, and in a story of one paragraph, there is none.
+			if (cp > 1 && cp - (plc!.cps[i - 1] ?? 0) !== 1 && ctx.text[extent.start + cp - 2] === '\r' && (index === 11 || index === 56 || index === 58)) {
 				out.add(extent.start + cp - 2);
 				guards.add(extent.start + cp - 1);
 			}
