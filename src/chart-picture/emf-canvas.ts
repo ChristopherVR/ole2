@@ -11,7 +11,7 @@ import { bitmapFrom, pixelsOfBitmap, type Pixels } from './bitmap.js';
 import { knownAdvance } from './font-widths.js';
 import { boundsOf, colorsOf, isGradient, isPattern, isPicture, isStyled, plain, shades, type Fill, type Frame, type Pattern, type PlainFill, type StyledFill } from './paint.js';
 import { bytesOf } from './metafile-budget.js';
-import { flatLook, reliefOf, surfaceOf, type Rgb } from './lighting.js';
+import { clears, flatLook, reliefOf, surfaceOf, type Rgb } from './lighting.js';
 import { blur, coverLine, coverSharpLine, coverPolygon, eachInside, emptyMask, lineWork, pixelsOf, type Mask } from './raster.js';
 import type { XlsChartEffects, XlsChartTextEffects } from '../legacy-excel-chart-effects.js';
 
@@ -76,6 +76,8 @@ const MAX_DASHES = 300_000;
 const MAX_REPEATED = 1 << 26;
 /** Pixels times edges for one bevel. */
 const MAX_WORK = 1.2e7;
+/** Places in a pixel, in pixels from its middle, at which the tilt of a bevel is taken. */
+const PARTS = [-0.417, -0.25, -0.083, 0.083, 0.25, 0.417];
 const rgbParts = (rgb: string): Rgb => [0, 2, 4].map((at) => (Number.parseInt(rgb.slice(at, at + 2), 16) || 0) / 255) as unknown as Rgb;
 const mixed = (rgb: string, ground: string, share: number): string =>
 	rgbParts(rgb).map((part, i) => Math.round((part + (rgbParts(ground)[i]! - part) * share) * 255).toString(16).padStart(2, '0')).join('').toUpperCase();
@@ -471,9 +473,9 @@ export class EmfCanvas {
 	#styled(points: readonly Point[], fill: StyledFill, stroke: Stroke | undefined, frame: Frame): void {
 		const { effects = {} } = fill;
 		if (effects.material === 'legacyWireframe') return this.polygon(points, undefined, stroke ?? { rgb: '000000', width: 0.75 });
-		const look = !effects.bevel && (effects.material !== undefined || effects.light !== undefined) ? flatLook(effects) : undefined;
+		const look = !effects.bevel && (effects.material !== undefined || effects.light !== undefined) ? flatLook(effects, fill.opacity) : undefined;
 		const base = look ? lit(fill.base, look.color) : fill.base;
-		const opacity = fill.opacity * (look?.opacity ?? 1);
+		const opacity = look?.opacity ?? fill.opacity;
 		const bounds = boundsOf(points);
 		if (this.#round !== 'front')
 			this.#outer(effects, opacity, stroke ? grown(bounds, stroke.width / 2) : bounds, (mask, dx, dy, wider) => {
@@ -498,7 +500,7 @@ export class EmfCanvas {
 			return;
 		}
 		// The bevel paints the whole surface, which must not be seen through it a second time.
-		const lightened = bevel !== undefined && (faded || opacity < 1) && this.#bevel(points, bounds, colors, effects, opacity);
+		const lightened = bevel !== undefined && (faded || opacity < 1 || clears(effects.material)) && this.#bevel(points, bounds, colors, effects, opacity);
 		if (lightened) {
 			// Nothing is left to paint.
 		} else if (faded || opacity < 1) {
@@ -534,14 +536,26 @@ export class EmfCanvas {
 		const relief = reliefOf(effects.bevel!);
 		const lit: Rgb[] = [];
 		eachInside(mask, points, Infinity, (at, distance, right, down) => {
-			const slope = relief(distance);
-			const length = Math.hypot(slope, 1);
+			// Bevels have parts that are narrower than a pixel, which shows a mixture of them.
+			const found = PARTS.map((part) => relief(distance + part / mask.scale));
+			const middle = relief(distance);
+			const mixed = found.some((slope) => Math.abs(slope - middle) > 0.06 * (1 + middle * middle)) ? found : [middle];
 			const [col, row] = [at % mask.width, Math.floor(at / mask.width)];
 			const color = colors([mask.frame.x + (col + 0.5) / mask.scale, mask.frame.y + (row + 0.5) / mask.scale]);
-			lit[at] = light(color as unknown as Rgb, (right * slope) / length, (-down * slope) / length, 1 / length);
-			mask.cover[at]! *= color[3];
+			const sum = [0, 0, 0, 0];
+			for (const slope of mixed) {
+				const length = Math.hypot(slope, 1);
+				const [red, green, blue, share] = light(color as unknown as Rgb, (right * slope) / length, (-down * slope) / length, 1 / length, opacity * color[3]);
+				sum[0]! += red * share;
+				sum[1]! += green * share;
+				sum[2]! += blue * share;
+				sum[3]! += share;
+			}
+			const all = sum[3]! || 1;
+			lit[at] = [sum[0]! / all, sum[1]! / all, sum[2]! / all];
+			mask.cover[at]! *= sum[3]! / mixed.length;
 		});
-		this.#blend(pixelsOf(mask, (at) => lit[at] ?? [0, 0, 0], opacity), mask.width, mask.height, mask.frame);
+		this.#blend(pixelsOf(mask, (at) => lit[at] ?? [0, 0, 0], 1), mask.width, mask.height, mask.frame);
 		return true;
 	}
 	/** `frame` is the area a gradient or picture covers; that of the polygon when left out. */
