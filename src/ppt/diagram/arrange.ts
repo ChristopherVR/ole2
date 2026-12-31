@@ -385,13 +385,17 @@ export class Arranger {
 			const need = needs(by);
 			return (type === 'h' || need.w <= box.w + near) && (type === 'w' || need.h <= box.h + near);
 		};
-		if (children.some((next) => next.fitX !== 1 || next.fitY !== 1)) {
+		const release = (): void => {
+			if (children.every((next) => next.fitX === 1 && next.fitY === 1)) return;
 			for (const next of children) {
 				next.fitX = next.fitY = next.ownX = next.ownY = next.crossX = next.crossY = 1;
 				next.slot = undefined;
 			}
 			evaluateBelow(box, this.root, budget);
-		}
+		};
+		release();
+		/** Rules that name a size, once they were carried out. */
+		const aimed = new Set<Rule>();
 		/** Widths that grew stay so only when that made the row too long. */
 		const finish = (good: boolean): boolean => {
 			const wide = children.map((next) => this.#widths.get(next.groups.get('w')?.grown ?? next.grown)).filter((item) => item && !item.free);
@@ -414,7 +418,8 @@ export class Arranger {
 				box[type] = need;
 			}
 			if (good && fits(undefined, box.zoom)) return finish(true);
-			for (const { type, target, value, factor } of rules) {
+			for (const rule of rules) {
+				const { type, target, value, factor } = rule;
 				const boxes = targetsOf(box, target);
 				if (type === 'primFontSz' || type === 'secFontSz') {
 					const now = Math.max(...boxes.map((item) => valueOf(item, type)!));
@@ -422,12 +427,14 @@ export class Arranger {
 						for (const item of boxes) if (valueOf(item, type)! === now) this.#cap(item, type, now - 1);
 						return false;
 					}
-				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : (!Number.isNaN(factor) || (value > 0 && value < Infinity)) && !(good && fits()))) {
+				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : (!Number.isNaN(factor) || (value > 0 && value < Infinity)) && (!fits() || (!good && value > 0 && !aimed.has(rule))))) {
+					if (value > 0 && !good && !aimed.has(rule)) release();
 					const size = valueOf(boxes[0]!, type)!;
 					const least = value === 0 ? 0 : value > 0 ? value / size : factor / (boxes[0]!.factors.get(type) ?? 1);
 					// Texts that do not fit make their boxes at once as large as the rule lets them be.
 					const grows = value > 0 && least > 1 && !good;
 					if (!grows && (!(least < 1) || (Number.isNaN(value) && fits()))) continue;
+					aimed.add(rule);
 					// Others can go by the size, so that the constraints are carried out again.
 					const attempt = (by: number): void => {
 						for (const item of boxes) item.shares.set(type, by);
@@ -440,7 +447,10 @@ export class Arranger {
 					attempt(grows ? least : value !== 0 ? approach(least, (by) => {
 						if (this.#again) return false;
 						attempt(by);
-						if (Number.isNaN(factor)) { inside(); return !this.#again && fits(); }
+						if (Number.isNaN(factor)) {
+							inside();
+							return !this.#again && fits();
+						}
 						// Fonts are found once the size is.
 						const undo = this.#keepFonts();
 						inside();
