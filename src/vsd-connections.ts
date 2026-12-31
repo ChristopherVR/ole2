@@ -314,7 +314,7 @@ export function leadVsdConnectors(
 	for (const { sheet, glue, path, wake } of near) {
 		const { id } = sheet.shape;
 		const plan = (among: readonly VsdConnectorLine[]): PlannedRoute => planVsdRoute(sheets, glue, id, false, among, now);
-		const next = path && glue.length ? planFreeEnd(glue, () => plan(after)) : undefined;
+		const next = path ? planFreeEnd(glue, () => plan(after)) : undefined;
 		// Whether Visio leads it before or after each of the glued ones is not known, so all must give the same.
 		const settled = !next || mixedLines(lines, routes.slice(0, work.length)).every((among) => samePath(plan(among).path, next.path));
 		// Led anew or not, such a connector keeps the path that it has.
@@ -581,7 +581,7 @@ export function planVsdRoute(
 ): PlannedRoute {
 	const begin = glue.find((item) => item.end === 'begin');
 	const end = glue.find((item) => item.end === 'end');
-	if ((!begin && !end) || begin?.shapeId === end?.shapeId) return refuseRoute();
+	if (begin && end && begin.shapeId === end.shapeId) return refuseRoute();
 	const own = connectorId === undefined ? 0 : numberCell(sheets, connectorId, 'ShapeRouteStyle');
 	const style = own || numberCell(sheets, 0, 'RouteStyle');
 	// Ends that are not glued were measured for right-angled lines.

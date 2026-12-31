@@ -159,6 +159,10 @@ function movedLine(a: readonly Point[], b: readonly Point[]): { readonly axis: '
 	return undefined;
 }
 
+/** Width of an avenue and a block with the spacing that pages have from the start. */
+const FAR = 0.625;
+const shorterOf = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
+
 /** Whether the line that could lie at either shape lies at the first one; undefined where no rule held.
  * `line` is its direction, its place in the path and the number of lines, `x3/4` for an upright third
  * of four. */
@@ -167,6 +171,7 @@ function isNearFirst(from: VsdSidePoint, to: VsdSidePoint, line: string): boolea
 	const sides = from.side + to.side;
 	const commonX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
 	const commonY = Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom);
+	const facing = 0.1 * (shorterOf(a) + shorterOf(b));
 	const [centreA, centreB] = [(a.left + a.right) / 2, (b.left + b.right) / 2];
 	if (isUpright(from.side) !== isUpright(to.side)) {
 		if (isUpright(from.side)) return line === 'x3/4' ? true : line === 'y2/4' ? false : undefined;
@@ -194,7 +199,7 @@ function isNearFirst(from: VsdSidePoint, to: VsdSidePoint, line: string): boolea
 			return (commonX < -0.05 && (centreB > centreA + 0.405 || commonY < -0.405)) || undefined;
 		case 'BT y2/3':
 		case 'TB y2/3':
-			return commonX < -0.575 || undefined;
+			return commonX < facing - FAR - LEVEL || undefined;
 		case 'LR y3/5': {
 			if (b.bottom + b.top < a.bottom + a.top) return false;
 			const [before, behind] = [a.right - b.left + 2 * STUB, b.right - a.right];

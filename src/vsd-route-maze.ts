@@ -184,7 +184,12 @@ interface Surroundings {
 	readonly crowded: boolean;
 	/** The page has the spacing that it has from the start, with which the limits were measured. */
 	readonly usual: boolean;
+	/** Width of an avenue and a block. */
+	readonly limit: Point;
 }
+
+/** Doubt about a limit that follows from the spacing of the page. */
+const NARROW = 0.002;
 
 /** Choices that do not depend on a limit. */
 const KNOWN_EARLY: Readonly<Record<string, boolean>> = {
@@ -194,22 +199,22 @@ const KNOWN_EARLY: Readonly<Record<string, boolean>> = {
 
 /** Whether the path turns at the first of the places where line `line` of equally good paths could end;
  * undefined where no rule was found. The limits are where the choices of Visio change in the samples. */
-function isEarly(from: VsdMazeEnd, to: VsdMazeEnd, corners: number, line: number, { crowded, usual }: Surroundings): boolean | undefined {
+function isEarly(from: VsdMazeEnd, to: VsdMazeEnd, corners: number, line: number, { crowded, usual, limit }: Surroundings): boolean | undefined {
 	const sides = from.side + to.side;
 	// Shapes between the two change the choices.
 	if (crowded) return undefined;
 	if (from.side === to.side) return corners !== 4 || line === 2 ? undefined : line === 1;
-	if (!usual) return KNOWN_EARLY[`${sides}${corners}${line}`];
 	const [a, b] = [from.box, to.box];
 	const facing = 0.1 * (shorterOf(a) + shorterOf(b));
 	const [sharedX, sharedY] = [Math.min(a.right, b.right) - Math.max(a.left, b.left), Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom)];
+	if (corners === 2 && (sides === 'BT' || sides === 'TB')) {
+		// As between whole shapes: they look at each other, are far apart across, or close along the line.
+		return any(isAbove(sharedX - facing, 0, NARROW), isAbove(facing - sharedX, limit.x, NARROW), not(isAbove(facing - sharedY, limit.y, NARROW)));
+	}
+	if (!usual) return KNOWN_EARLY[`${sides}${corners}${line}`];
 	const facesX = isAbove(sharedX - facing, 0, 0.05);
 	const facesY = isAbove(sharedY - facing, 0, 0.05);
 	switch (`${sides}${corners}${line}`) {
-		// The two look at each other from below and above.
-		case 'BT21':
-		case 'TB21':
-			return any(facesX, not(isAbove(sharedX, -0.445, 0.025)), not(isAbove(-sharedY, 0.5, 0.055)));
 		case 'LR21':
 		case 'RL21':
 			return true;
@@ -352,7 +357,7 @@ export function vsdMazeRoute(
 	from: VsdMazeEnd,
 	to: VsdMazeEnd,
 	obstacles: readonly VsdBox[],
-	{ avenueSize }: Pick<VsdRouteSpacing, 'avenueSize'> = VSD_USUAL_SPACING,
+	{ avenueSize, blockSize }: Pick<VsdRouteSpacing, 'avenueSize' | 'blockSize'> = VSD_USUAL_SPACING,
 ): Point[] | undefined {
 	const [a, b] = [from.box, to.box];
 	const pad = { x: avenueSize.x * PAD_SHARE, y: avenueSize.y * PAD_SHARE };
@@ -380,7 +385,7 @@ export function vsdMazeRoute(
 		const reached = !ways[0] || ways[0].length + detour > straight + 2 * area;
 		if (reached && near.length < obstacles.length) continue;
 		const crowded = near.some((box) => touches(box, inflate(whole, room)));
-		const path = choose(from, to, ways, { crowded, usual });
+		const path = choose(from, to, ways, { crowded, usual, limit: { x: avenueSize.x + blockSize.x, y: avenueSize.y + blockSize.y } });
 		const chosen = path && behind(from, to, path, pad);
 		const settled = chosen && isFree(chosen, boxes, pad) && straighten(chosen, boxes, pads, pad);
 		if (!settled) return undefined;

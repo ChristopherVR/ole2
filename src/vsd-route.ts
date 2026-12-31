@@ -19,6 +19,7 @@ import {
 	type VsdRouteSpacing,
 } from './vsd-route-boxes.js';
 
+import { vsdOverlapPath } from './vsd-route-overlap.js';
 import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
 import { vsdPointBend, vsdPointDetour, vsdPointRoute, vsdPointToFree, type VsdGluedPoint } from './vsd-route-points.js';
@@ -357,7 +358,10 @@ export function vsdRoute(
 		}
 		return acrossThenUp(apart && wide && reached(gapX, 0.6) && gapY <= 0.25 + EPSILON);
 	}
-	if (gapX <= EPSILON && gapY <= EPSILON) return undefined;
+	if (gapX <= EPSILON && gapY <= EPSILON) {
+		const path = vsdOverlapPath(a, b, style, spacing);
+		return path && finish(path, !pinned && from.upright && to.upright, alone(path));
+	}
 
 	const facingX = -gapX >= facing;
 	const facingY = -gapY >= facing;
