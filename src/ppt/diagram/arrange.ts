@@ -419,15 +419,14 @@ export class Arranger {
 							this.#size(next);
 						}
 					};
-					attempt(value > 0 ? approach(least, (by) => {
+					attempt(value !== 0 ? approach(least, (by) => {
 						if (this.#again) return false;
 						attempt(by);
 						return inside() && fits();
-					}) : Math.max(least, shrink((by) => {
-						if (by < least) return true;
+					}) : shrink((by) => {
 						attempt(by);
-						return value === 0 ? fits(type) : fits();
-					})));
+						return fits(type);
+					}));
 					good = inside();
 					if (this.#again) return false;
 				}
