@@ -87,6 +87,8 @@ export function buildFlow(createPub) {
 	});
 	box('through a round shape', 95, () => beside('ellipse', { x: 120, y: 80, width: 80, height: 100 }, { wrap: 'through', wrapSide: 'largest' }));
 	box('through a pointed shape', 120, () => beside('diamond', { x: 120, y: 80, width: 80, height: 100 }, { wrap: 'through', wrapSide: 'largest' }));
+	for (const [name, preset, line, length] of [['star', 'star5', 0, 110], ['heart', 'heart', 3, 110], ['arrow', 'bentUpArrow', 2, 105], ['round corners', 'roundedRectangle', 4, 110], ['callout', 'accentCallout2', 0, 115], ['bracket', 'leftBracket', 5, 120]])
+		box(name, length, () => beside(preset, { x: 125, y: 85, width: 95, height: 85 }, { wrap: 'tight' }, line));
 	for (const [name, diagonal, first, second, height] of [['down', 'down', 14, 20, 120], ['up', 'up', 14, 16, 120], ['higher', 'up', 20, 34, 80]]) {
 		const shape = next().addTable({ x: 50, y: 50, width: 200, height, rows: 1, columns: 1, texts: [[words(first)]] });
 		shape.name = name;

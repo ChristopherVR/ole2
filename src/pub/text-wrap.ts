@@ -4,6 +4,7 @@
  * @module pub/text-wrap
  */
 import { getProp, PROP } from '../ppt/edit/shape-props.js';
+import { presetOutline } from '../object-picture/preset-path.js';
 import { readLine } from '../ppt/edit/shape-format.js';
 import { objectOwner, objectType, PO } from './contents.js';
 import { pathOf } from './drawn-shapes.js';
@@ -72,6 +73,14 @@ const SLANT = 0.01;
 const MAX_DEPTH = 64;
 type Point = readonly [x: number, y: number];
 type Outline = readonly Point[];
+/** Part of a form. Lines without an area keep text away only where they are drawn. */
+interface Contour {
+	readonly points: Outline;
+	readonly open?: boolean;
+	readonly hollow?: boolean;
+	readonly unlined?: boolean;
+}
+const areas = (outlines: readonly Outline[]): Contour[] => outlines.map((points) => ({ points }));
 
 /** Outlines in parts of the frame. */
 const FORMS: Readonly<Record<number, Outline>> = {
@@ -83,16 +92,28 @@ const FORMS: Readonly<Record<number, Outline>> = {
 	201: [[0, 0], [1, 0], [1, 1], [0, 1]],
 	202: [[0, 0], [1, 0], [1, 1], [0, 1]],
 };
-const [RECTANGLE, ELLIPSE, TRIANGLE] = [1, 3, 5];
-const TOP = 327;
+const [RECTANGLE, ROUNDED, ELLIPSE, TRIANGLE] = [1, 2, 3, 5];
+/** The flowchart form with round corners has the outline of a rounded rectangle with another radius. */
+const [ALTERNATE, ROUNDING] = [176, 3600];
+/** An old form that looks like another one. */
+const SAME: Readonly<Record<number, number>> = { 100: 99 };
+/** The first of the numbers that adjust a form; for a triangle, where its top is. */
+const [TOP, ADJUSTMENTS] = [327, 8];
 /** Outlines of a shape on the page, before it is turned. */
-function knownOutlines({ shape, unit }: ShapeRecord, frame: Rect): readonly Outline[] | undefined {
+function knownOutlines({ shape, unit }: ShapeRecord, frame: Rect): readonly Contour[] | undefined {
 	const at = ([x, y]: Point): Point => [frame.x + x * frame.width, frame.y + y * frame.height];
 	const type = isGroup(unit) ? RECTANGLE : shapeType(shape);
-	if (type === TRIANGLE) return [[at([(getProp(shape, TOP) ?? 10800) / 21600, 0]), at([1, 1]), at([0, 1])]];
-	if (FORMS[type]) return [FORMS[type].map(at)];
+	if (type === TRIANGLE) return areas([[at([(getProp(shape, TOP) ?? 10800) / 21600, 0]), at([1, 1]), at([0, 1])]]);
+	if (FORMS[type]) return areas([FORMS[type].map(at)]);
 	const path = pathOf(shape, frame);
-	if (!path) return undefined;
+	if (!path) {
+		const adjustments = Array.from({ length: ADJUSTMENTS }, (_, i) => getProp(shape, TOP + i));
+		const same = SAME[type];
+		const preset = type === ROUNDED ? presetOutline(ALTERNATE, frame.width, frame.height, [adjustments[0] ?? ROUNDING]) : presetOutline(same ?? type, frame.width, frame.height, same ? undefined : adjustments);
+		if (!preset) return undefined;
+		const hasArea = preset.parts.some(({ fill }) => fill);
+		return preset.parts.flatMap(({ contours, fill, stroke }) => contours.map(({ points, closed }) => ({ points: points.map(([x, y]): Point => [frame.x + x, frame.y + y]), open: !closed, hollow: !fill && hasArea, unlined: !stroke })));
+	}
 	const outlines: Point[][] = [];
 	for (const command of path) {
 		if (command.type === 'move') outlines.push([[command.x, command.y]]);
@@ -106,7 +127,7 @@ function knownOutlines({ shape, unit }: ShapeRecord, frame: Rect): readonly Outl
 			}
 		}
 	}
-	return outlines;
+	return areas(outlines);
 }
 const isRound = ({ shape }: ShapeRecord, frame: Rect): boolean => shapeType(shape) === ELLIPSE || !!pathOf(shape, frame)?.some((command) => command.type === 'curve');
 function throughOf(round: boolean, outlines: readonly Outline[]): Obstacle['through'] {
@@ -114,15 +135,18 @@ function throughOf(round: boolean, outlines: readonly Outline[]): Obstacle['thro
 	const level = outlines.some((outline) => outline.some(([, y], i) => lowest - y < SLANT && lowest - outline[(i + 1) % outline.length]![1] < SLANT));
 	return { round, tip: round || level ? undefined : lowest };
 }
-const outlinesOf = (record: ShapeRecord, frame: Rect): readonly Outline[] =>
-	knownOutlines(record, frame) ?? refusePub('Text around the outline of this form cannot be measured; use square wrapping and no slant');
+const unknownForm = (): never =>
+	refusePub('Text around the outline of this form cannot be measured; use square wrapping and no slant');
 /** An outline and what a line of twice this width along it covers: a strip for every side, and a point at every corner. */
-function widened(outline: Outline, by: number): readonly Outline[] {
+function widened({ points: outline, open, hollow, unlined }: Contour, by: number): readonly Outline[] {
+	// With a line, an open outline such as a bracket has no area either.
+	const own = hollow || (open && by) ? [] : [outline];
+	if (!by || unlined || outline.length < 2) return own;
 	const points = outline.filter(([x, y], i) => {
 		const [nextX, nextY] = outline[(i + 1) % outline.length]!;
-		return Math.hypot(nextX - x, nextY - y) > 1e-6;
+		return Math.hypot(nextX - x, nextY - y) > 1e-6 || (open && i === outline.length - 1);
 	});
-	if (!by || points.length < 3) return [outline];
+	if (points.length < 2) return own;
 	const across = points.map(([x, y], i): Point => {
 		const [nextX, nextY] = points[(i + 1) % points.length]!;
 		const length = Math.hypot(nextX - x, nextY - y);
@@ -130,8 +154,9 @@ function widened(outline: Outline, by: number): readonly Outline[] {
 	});
 	const moved = ([x, y]: Point, [a, b]: Point, times: number): Point => [x + a * times, y + b * times];
 	return [
-		outline,
+		...own,
 		...points.flatMap((point, i) => {
+			if (open && i === points.length - 1) return [];
 			const next = points[(i + 1) % points.length]!;
 			const [side, after] = [across[i]!, across[(i + 1) % points.length]!];
 			const turn = side[0] * after[1] - side[1] * after[0] < 0 ? -1 : 1;
@@ -141,7 +166,8 @@ function widened(outline: Outline, by: number): readonly Outline[] {
 			// A longer point is cut off across.
 			const cut = ([x, y]: Point, way: Point, back: 1 | -1): Point => moved([x, y], [-way[1], way[0]], (back * (LONGEST_CORNER - Math.sqrt(round / 2))) / Math.sqrt(1 - round / 2));
 			const tip = round >= 2 / LONGEST_CORNER ** 2 ? [moved(next, middle, turn / round)] : [cut(from, side, 1), cut(to, after, -1)];
-			return [[moved(point, side, 1), moved(next, side, 1), moved(next, side, -1), moved(point, side, -1)], [next, from, ...tip, to]];
+			const strip = [moved(point, side, 1), moved(next, side, 1), moved(next, side, -1), moved(point, side, -1)];
+			return open && i === points.length - 2 ? [strip] : [strip, [next, from, ...tip, to]];
 		}),
 	];
 }
@@ -220,11 +246,19 @@ export function obstaclesOf(session: PubSession, handle: number, inner: { readon
 		// Seen at a slant, the room of a round shape is smaller than that of its frame.
 		const [first, second] = [box[0]!, box[1]!];
 		const slanted = Math.min(Math.abs(first[0] - second[0]), Math.abs(first[1] - second[1])) > SLANT;
-		const outlines = (follows || slanted ? outlinesOf(record, frame) : line ? (knownOutlines(record, frame) ?? []) : []).map((outline) => outline.map(place));
+		const known = follows || slanted || line ? knownOutlines(record, frame) : [];
+		// A form without a known outline is not in the way when its box, with the longest point of its line, is not.
+		const most = (axis: 0 | 1): readonly [number, number] => {
+			const far = Math.max(room.left, room.top, room.right, room.bottom) + line * LONGEST_CORNER;
+			return [limitOf([box], axis, Math.min) - far, limitOf([box], axis, Math.max) + far];
+		};
+		if (!known && (most(0)[0] >= across || most(0)[1] <= 0 || most(1)[0] >= down || most(1)[1] <= 0)) continue;
+		if (!known && (follows || slanted)) unknownForm();
+		const outlines = (known ?? []).map((contour) => ({ ...contour, points: contour.points.map(place) }));
 		const drawnOutlines = outlines.flatMap((outline) => widened(outline, line));
 		// The line ends in points at the corners of a shape, so it can reach further than half its width.
 		const pointed = !follows && line > 0 && drawnOutlines.length > 0;
-		const reach = pointed ? drawnOutlines : !follows && slanted ? outlines : [box];
+		const reach = pointed ? drawnOutlines : !follows && slanted ? outlines.map(({ points }) => points) : [box];
 		const half = pointed ? 0 : line;
 		const edge = (axis: 0 | 1, pick: (a: number, b: number) => number): number => limitOf(reach, axis, pick);
 		const [left, right, top, bottom] = [edge(0, Math.min) - room.left - half, edge(0, Math.max) + room.right + half, edge(1, Math.min) - room.top - half, edge(1, Math.max) + room.bottom + half];

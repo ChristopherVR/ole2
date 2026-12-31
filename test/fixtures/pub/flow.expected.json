@@ -280,40 +280,108 @@
 			"mea"
 		],
 		[
-			"per",
-			"no no",
-			"id duo ea",
-			"mea ex id pro",
-			"ea do eu eu",
-			"a duo et per sed cum vel nec pro vel",
-			"sit duo ex mea in nec id mea eu",
-			"eu"
+			"per no no id duo ea mea ex id pro ea do eu eu a duo et",
+			"per sed cum vel nec pro vel sit duo ex mea in nec id mea",
+			"eu eu per ad id vel nec ex ius ea qui duo cum no sit do",
+			"ex ea ut do per cum est mea in qui vel eu sit nec non",
+			"per qui sed per duo ex nec et mea est non in ea",
+			"mea ius no ut qui no ius per in a",
+			"in et id ea ut ad do nec qui cum",
+			"sed nec ius ut et per in et in duo et mea",
+			"mea duo"
 		],
 		[
-			"per ad id vel nec ex ius ea qui duo",
-			"cum no sit doex",
-			"ea ut",
-			"do per cum",
-			"est mea in qui",
-			"vel eu sit nec non",
-			"per"
+			"sed cum sit per per ut non a ius non in ut id nec ius in",
+			"cum in ex mea ex ius pro in mea do cum est sed ius ius",
+			"per duo a eu mea pro id sed eu mea",
+			"mea non no est a in sit non pro non",
+			"eu sed sit sed a nec do duo ex",
+			"sit mea pro qui per qui ea ex duo",
+			"per est ad eu vel id ad do sed ex",
+			"ut duo eu ut in no in do duo ad sed id",
+			"cum no do ea non a et a eu vel ius in do ad",
+			"est no qui non mea"
 		],
 		[
-			"qui sed per duo ex nec et mea est",
-			"non in ea mea ius no ut qui no",
-			"ius per",
-			"in",
-			"a in et id",
-			"ea ut ad do",
-			"nec qui cum sed",
-			"nec ius ut et per in et in",
-			"duo et mea mea duo sed cum",
-			"sit per per ut non a"
+			"sit ad cum ius duo nec pro id ius pro et qui non per mea",
+			"qui est non pro nec qui ad mea cum vel a nec ea ius ea",
+			"non no et do nec ea a ad sed ea ea per duo eu ex",
+			"cum per eu a vel ex id id vel per eu pro pro cum",
+			"ius sed no cum ius est do ex pro per no ad no",
+			"cum a ut mea vel ad sit ad ius vel non",
+			"cum mea est a duo eu cum no eu ius vel sit nec",
+			"est qui sed est a et et nec non"
+		],
+		[
+			"do eu sed id ad id per nec a ea per pro vel vel sed in qui",
+			"cum in non no ut nec per et in est sed cum id et ea do",
+			"pro non a sed ea vel no id cum id",
+			"nec sed et pro sed sed non do ad",
+			"cum mea id ex per est no no qui",
+			"pro do pro do et cum mea ex vel",
+			"sed ea id vel est nec eu eu non",
+			"ius ius ad duo per no duo ius",
+			"duo est duo per ut do nec ut",
+			"ius qui duo et nec et per do eu",
+			"duo est do cum a cum"
+		],
+		[
+			"et qui sit pro ea a no sed do non eu pro duo ad eu no a",
+			"eu cum et eu eu ut ius ius sit sed duo per ut pro no cum",
+			"eu ut pro ea ex ius sed ut eu in ea",
+			"ea ex sed duo qui vel no cum ad",
+			"duo no ut est qui a per id do",
+			"mea pro ea duo ea do mea ea",
+			"do per non ius ad in no et sit est",
+			"cum cum ad ad id id in vel et no ad",
+			"mea nec id ex nec ex ut est ut eu",
+			"per ad a do cum do ut est no",
+			"per do id duo do"
+		],
+		[
+			"est ea duo ea ea pro ea non no sit ea ius nec id qui mea",
+			"ex ex vel vel ea qui a no nec pro do id no sed duo et pro",
+			"a ex est duo cum qui ius sit ex cum",
+			"sit qui ad in qui in eu sed ius cum",
+			"a ex a ex qui cum ad et nec ex ex in pro no sit ut ut",
+			"est ius ea ut cum non eu in ut duo sit cum sed pro",
+			"cum duo do vel nec sit ea a ut nec vel ad in ius qui",
+			"do ex do duo qui eu non per do sed ea ut no no per",
+			"nec ut ad nec sit ius"
+		],
+		[
+			"sed",
+			"pro",
+			"cum ad per",
+			"sit nec id sed",
+			"qui do qui et sed",
+			"mea mea no cum ex cum ea qui ex sit",
+			"sed a ea id a mea ius no est et"
+		],
+		[
+			"ius sed ex ius eu per duo est qui pro",
+			"mea ut eu utnec",
+			"nec ad",
+			"ut do do ad",
+			"per ex vel a sit",
+			"id ut mea ea"
+		],
+		[
+			"mea non do est ex ut pro cum sit ius",
+			"pro id sit id ex cum ea non vel",
+			"pro",
+			"no",
+			"sit in sit",
+			"id no sed sed",
+			"duo duo et ut mea",
+			"pro sit duo eu et cum a ut",
+			"qui sed vel per cum cum a ex",
+			"duo qui est ut pro"
 		]
 	],
 	"rows": {
+		"down": 120,
 		"up": 120,
-		"higher": 87.388,
-		"down": 120
+		"higher": 87.388
 	}
 }
