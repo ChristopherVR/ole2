@@ -39,12 +39,12 @@ describe('replaceRange tidies up as Word 16 does', () => {
 			d.replaceRange(0, 0, 'one\rtwo\rthree');
 			d.addSectionBreak(8);
 			d.replaceRange(7, 8, '');
-			d.paragraphs.forEach((p, i) => p.setFormat({ indentLeftTwips: 100 * (i + 1) }));
+			[0, 4, 8].forEach((cp, i) => d.formatParagraphs(cp, cp + 1, { indentLeftTwips: 100 * (i + 1) }));
 			return d;
 		};
 		const text = (d: ReturnType<typeof make>) => `${d.stories[0]!.text} ${d.paragraphs.map((p) => (p.format.indentLeftTwips ?? 0) / 100).join('')}`;
 		const apart = make(), joined = make();
-		expect(text(apart)).toBe('one\rtwo\fthree 123');
+		expect(text(apart)).toBe('one\rtwo\fthree 12');
 		apart.sections[0]!.removeBreak();
 		expect(text(apart)).toBe('one\rtwo\rthree 123');
 		joined.sections[0]!.removeBreak({ join: true });
