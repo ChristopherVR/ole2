@@ -69,4 +69,52 @@ describe('format switches of INCLUDETEXT', () => {
 		expect(title!.format.styleId).not.toBe(text!.format.styleId);
 		expect(size(text)).toBe(size(title));
 	});
+
+	/** Update a field twice with a table, after changing the look of what came first. */
+	const twice = (change: (d: Doc) => void, second = 2) => {
+		const source = (rows: number) => {
+			const other = createDoc();
+			other.replaceRange(0, 0, 'before\rlast');
+			other.paragraphs[1]!.insertTableBefore({ rows, columns: 2, texts: Array.from({ length: rows }, (_, r) => [`c${r}0`, `c${r}1`]) });
+			return other.getBytes();
+		};
+		const d = createDoc();
+		d.replaceRange(0, 0, 'x\rend');
+		d.addField(0, 'INCLUDETEXT "x.doc" \\* MERGEFORMAT', 'old');
+		expect(d.updateFields({ include: () => ({ document: source(2) }) })[0]).toMatchObject({ status: 'updated' });
+		change(d);
+		return { d, update: d.updateFields({ include: () => ({ document: source(second) }) })[0]! };
+	};
+	const colours = (d: Doc) => d.paragraphs.flatMap((p) => p.runs.filter((r) => /^\W*(?:c\d\d|last)/u.test(r.text)).map((r) => `${r.text.replace(/\W/gu, '')} ${r.format?.color ?? ''}`.trim()));
+
+	it('MERGEFORMAT takes the look of table cells and of the text after the table along', () => {
+		const { d, update } = twice((x) => {
+			for (const [word, color] of [['c01', 'FF0000'], ['c10', '00FF00'], ['last', '0000FF']] as const) {
+				const at = x.stories[0]!.text.indexOf(word);
+				x.formatRange(at, at + word.length, { color });
+			}
+		});
+		expect(update).toMatchObject({ status: 'updated' });
+		expect(colours(d)).toEqual(['c00', 'c01 FF0000', 'c10 00FF00', 'c11', 'last 0000FF']);
+	});
+
+	it('MERGEFORMAT leaves tables with more rows than before alone', () => {
+		expect(twice(() => undefined, 3).update).toMatchObject({ status: 'skipped', reason: 'unsupported-format' });
+	});
+
+	it('single boxes of a chain of linked text boxes come empty', () => {
+		const other = createDoc();
+		other.replaceRange(0, 0, 'one two three');
+		const box = (cp: number, text: string) => other.addTextBox(cp, text, { leftTwips: 0, topTwips: 0, widthTwips: 1000, heightTwips: 500 });
+		const second = box(8, ''), first = box(0, 'shown in both');
+		first.linkTo(second);
+		const from = other.stories[0]!.text.indexOf('two');
+		other.addBookmark('part', from, other.stories[0]!.text.indexOf('three') + 3);
+		const d = createDoc();
+		d.addField(0, 'INCLUDETEXT "x.doc" part', 'old');
+		expect(d.updateFields({ include: () => ({ document: other.getBytes() }) })[0]).toMatchObject({ status: 'updated' });
+		const src = openEditSource(d.getBytes());
+		expect(src.objects.floatingShapes.map((x) => [x.textboxId! & 0xffff, x.nextShapeId ?? 0])).toEqual([[0, 0]]);
+		expect(src.structure.textboxes.map((x) => x.range.text)).toEqual(['\r\r']);
+	});
 });

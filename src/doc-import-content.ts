@@ -53,8 +53,9 @@ export function rangeOf({ other, item }: ImportRequest): { start: number; end: n
 	return { start: b.cpStart, end: b.cpEnd };
 }
 
-/** Content of the other document in the terms of this one, for a field in the paragraph `at`. */
-function convert(src: EditSource, request: ImportRequest, at: EditSource['paragraphs'][number]): Imported {
+/** Content of the other document in the terms of this one, for the field `f`. */
+function convert(src: EditSource, request: ImportRequest, f: DocField): Imported {
+	const at = paragraphAt(src, f.cpBegin);
 	const { other } = request, range = rangeOf(request), { start } = range;
 	const from = new TextImport(src, other), story = src.ctx.storyOf(at.cpStart), main = story === 'main';
 	const end = main ? withComments(other, start, range.end) : range.end;
@@ -80,13 +81,14 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	].filter((x) => x !== undefined);
 	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: place(b.cpStart), end: place(b.cpEnd) }));
 	const { formats } = from;
-	return { content: { paragraphs, tail, pictures, placed: true, opening: true, line: formats.plain(at.style) }, formats, data: from.data, bookmarks, companions };
+	return { content: { paragraphs, tail, pictures, placed: true, opening: true, line: formats.plain(paragraphAt(src, f.cpEnd).style) }, formats, data: from.data, bookmarks, companions };
 }
 
 /** The mark of a comment stands after its text. When that ends with the range, Word takes the comment as well. */
 function withComments(other: EditSource, start: number, end: number): number {
 	let to = end;
-	for (let cp = end; other.ctx.text[cp] === '\u0005'; cp++) if (other.structure.comments.some((c) => c.refCp === cp && c.scope && c.scope.cpStart >= start && c.scope.cpEnd <= end)) to = cp + 1;
+	// The text of an answer goes on to the mark before its own.
+	for (let cp = end; other.ctx.text[cp] === '\u0005'; cp++) if (other.structure.comments.some((c) => c.refCp === cp && c.scope && c.scope.cpStart >= start && c.scope.cpEnd <= to)) to = cp + 1;
 	return to;
 }
 
@@ -109,14 +111,14 @@ function outerDepth(src: EditSource, start: number, end: number): number {
 
 /** The text and look of the result, to tell whether the field shows it already; `plain` when text is all there is. */
 export function importedContent(src: EditSource, f: DocField, request: ImportRequest): { content: FieldContent; plain: boolean } {
-	const { content, formats, companions } = convert(src, request, paragraphAt(src, f.cpBegin));
+	const { content, formats, companions } = convert(src, request, f);
 	dress(src, f, request.look, content, formats);
 	return { content, plain: !companions.length };
 }
 
 /** Put the text of the other document in place of the result. `before` is the result that was there, when parts of it have gone. */
 export function writeImported(src: EditSource, f: DocField, request: ImportRequest, before?: readonly OldParagraph[]): EditOutcome {
-	const { content, formats, data, bookmarks, companions } = convert(src, request, paragraphAt(src, f.cpBegin));
+	const { content, formats, data, bookmarks, companions } = convert(src, request, f);
 	dress(src, f, request.look, content, formats, before);
 	// A bookmark from the beginning takes in the line before a table too.
 	const start = contentStart(f, content), first = (f.cpSeparator ?? f.cpEnd) + 1;
