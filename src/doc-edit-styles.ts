@@ -167,8 +167,8 @@ export function addBuiltInStyle(src: EditSource, sti: number): EditOutcome {
 	// Entries of indexes and tables of contents are indented by the size of the text for each level.
 	const step = (src.formatting.styles.find((s) => s?.sti === 0)?.character.sizePt ?? 10) * 20;
 	const paragraph = sti >= 10 && sti <= 18 ? { indentLeftTwips: step * (sti - 9), firstLineTwips: -step } : sti >= 19 && sti <= 27 ? { indentLeftTwips: step * (sti - 19), spaceAfterTwips: null }
-		// Text of notes takes the space of Normal away, where there is any.
-		: (sti === 29 || sti === 43) && !styleParagraphProps(src, 0).spaceAfterTwips ? { spaceAfterTwips: null } : undefined;
+		// Added with a note, these take the spacing of Normal.
+		: sti === 29 || sti === 43 ? { spaceAfterTwips: null } : undefined;
 	return addStyle(src, { name: own.name, ...(paragraph && { paragraph }) }).outcome;
 }
 

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { DrawingEditor, DRAWINGS } from '../src/doc-edit-drawing.js';
-import { setTextId, spidOf } from '../src/doc-edit-boxes.js';
+import { childOf, DrawingEditor, DRAWINGS } from '../src/doc-edit-drawing.js';
+import type { ArtNode } from '../src/doc-edit-drawing.js';
+import { editTable, FTXBXS_SIZE, PICTURE_TEXT_ID, propertyValue, readPlc, setTextId, spidOf, TEXT_ID, view, writePlc } from '../src/doc-edit-boxes.js';
+import type { Plc } from '../src/doc-edit-boxes.js';
+import { ART } from '../src/doc-officeart.js';
 import { openEditSource, writeEdit } from '../src/doc-edit-source.js';
 import { createDoc, DocDocument } from '../src/index.js';
 
@@ -58,6 +61,39 @@ describe('fields and shapes removed as in Word 16', () => {
 		bare.shapes[0]!.remove();
 		expect(bare.textBoxes).toHaveLength(0);
 		expect(bare.stories.map((x) => x.text).join('')).not.toContain('left behind');
+	});
+});
+
+describe('drawings of other programs after a shape is removed', () => {
+	/** Two text boxes whose drawing records are changed before the first one is removed. */
+	function removedFirst(change: (nodes: readonly ArtNode[], texts: Plc) => void) {
+		const d = createDoc();
+		d.replaceRange(0, 0, 'some text');
+		for (const text of ['first', 'second']) d.addShape(text === 'first' ? 2 : 7, { type: 'textBox', widthTwips: 2000, heightTwips: 1000, text });
+		const s = openEditSource(d.getBytes()), drawing = new DrawingEditor(s), texts = readPlc(s, 56, FTXBXS_SIZE);
+		const nodes = s.objects.floatingShapes.map((x) => drawing.shapes(0).find((n) => spidOf(n) === x.spid)!);
+		change(nodes, texts);
+		const changed = new DocDocument(writeEdit(s, { tables: new Map([[DRAWINGS, drawing.bytes()], [56, writePlc(texts)]]) }));
+		changed.shapes[0]!.remove();
+		const after = openEditSource(changed.getBytes());
+		expect(changed.textBoxes.map((b) => b.text.trim())).toEqual(['second']);
+		return { node: new DrawingEditor(after).shapes(0).find((n) => spidOf(n) === spidOf(nodes[1]!))!, texts: readPlc(after, 56, FTXBXS_SIZE) };
+	}
+	const anchor = (n: ArtNode) => childOf(n, ART.clientAnchor)!;
+
+	it('keeps the place of an anchor that is 0 for every shape', () => {
+		// Word could not save a file with -1 here.
+		expect(view(anchor(removedFirst((nodes) => nodes.forEach((n) => anchor(n).data.fill(0))).node).data).getInt32(0, true)).toBe(0);
+	});
+
+	it('moves the place of the text that a picture names in its own property', () => {
+		const { node } = removedFirst((nodes) => nodes.forEach((n, i) => editTable(n, ART.fopt, new Map<number, number | null>([[TEXT_ID, null], [PICTURE_TEXT_ID, (i + 1) * 0x10000]]), true)));
+		expect(propertyValue(node, ART.fopt, PICTURE_TEXT_ID)).toBe(0x10000);
+	});
+
+	it('moves the places in the list of free entries', () => {
+		const { texts } = removedFirst((_, { data }) => view(data.at(-1)!).setInt32(0, 5, true));
+		expect(view(texts.data.at(-1)!).getInt32(0, true)).toBe(4);
 	});
 });
 
