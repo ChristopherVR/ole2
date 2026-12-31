@@ -10,7 +10,7 @@ import { curveOf, endPoints, endsOf, isCurve, leave, linkOf, ringOf, type Spot }
 import { Unlaid, type Rule } from './definition.js';
 import type { PresNode } from './expand.js';
 import { containersOf, growTree, leavesOf } from './hierarchy.js';
-import { Box, carryOut, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
+import { Box, carryOut, evaluate, evaluateBelow, evaluateOwn, frameOf, leastFont, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
 import { bulletIndent, heightOf, lineCount, textFrame, type Frame, type Paragraph } from './text-box.js';
 
 export interface Settings {
@@ -333,8 +333,8 @@ export class Arranger {
 			const base = valueOf(box, type)! / before;
 			if (!(base > 0) || base === Infinity) return false;
 			const limit = Math.min(Math.min(...(box.most.get(type)?.values() ?? [])) / base, value === Infinity ? Infinity : Number.isNaN(factor) ? value / (box.values.get(type) ?? base) : factor / (box.factors.get(type) ?? 1));
-			// No height helps a word that is too long for a line, so that it is broken.
-			const tall = type === 'h' && value === Infinity;
+			// No height helps a word that is too long for a line, so that it is broken once the font is as small as it can be.
+			const tall = type === 'h' && value === Infinity && !(valueOf(box, 'primFontSz')! > leastFont(box));
 			const attempt = (by: number): boolean => {
 				holder.set(type, by);
 				evaluateOwn(box, this.root, this.settings.budget);

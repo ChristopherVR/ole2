@@ -275,12 +275,11 @@ function basicValue(box: Box, type: string, level: Box, from = Infinity): number
 			return undefined;
 	}
 }
-/** Whether a rule makes the text of a box smaller, so that it starts large. */
-function ruled(box: Box): boolean {
-	const font = ({ type }: Rule): boolean => type === 'primFontSz' || type === 'secFontSz';
-	if (box.node.rules.some(font)) return true;
-	for (let above = box.parent; above; above = above.parent) if (above.node.rules.some((rule) => font(rule) && rule.target.relation !== 'self' && (!rule.target.name || rule.target.name === box.node.name))) return true;
-	return false;
+/** Smallest font that the rules leave a box; infinite without a rule for it. */
+export function leastFont(box: Box): number {
+	const values = box.node.rules.filter(({ type }) => isFont(type)).map(({ value }) => value);
+	for (let above = box.parent; above; above = above.parent) values.push(...above.node.rules.filter(({ type, target }) => isFont(type) && target.relation !== 'self' && (!target.name || target.name === box.node.name)).map(({ value }) => value));
+	return Math.min(...values);
 }
 function capped(box: Box, type: string, value: number): number {
 	return Math.min(value, box.caps.get(type) ?? Infinity, box.fonts.get(type)?.most ?? Infinity);
