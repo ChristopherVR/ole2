@@ -32,6 +32,7 @@
 - `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. Drawings anchored at the ends of the range stay, and so do comments on text before it. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection. A comment on text goes when all of its text does; if a part stays, the comment stays on that part and the new text stands beside it. With `{ tidy: true }` it tidies up as Word does when its user deletes or types over a selection: a space is added between words that would run together or a superfluous one goes, a paragraph mark stays where Word keeps one, and the paragraph in which the range begins keeps its format.
 - `document.addSmartTag(cpStart, cpEnd, { namespace, name, attributes })` marks text with a smart tag, and `addXmlTag(cpStart, cpEnd, { namespace, name, attributes, placeholder })` with a custom XML tag of Word 2003.
 - Setting `text` of an empty header or footer slot creates it.
+- `field.unlink()` turns the fields in the result into text as well, and a link loses the look of one; `{ keepNested: true }` leaves both alone. `field.remove()` takes the bookmarks inside with it.
 - `paragraph.remove()` takes the bookmarks that lie wholly in the paragraph with it, unless `recordChanges` is set.
 - A DOC whose root entry has a damaged name opens, as in Word, and gets a valid name with the first edit. Other formats still refuse such a file.
 

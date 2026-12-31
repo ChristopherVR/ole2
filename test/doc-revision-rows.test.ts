@@ -92,3 +92,43 @@ describe('rows removed when all changes are settled, measured with Word 16', () 
 		expect(texts(new DocDocument(d.getBytes()))).toEqual([['t10', 't11']]);
 	});
 });
+
+describe('single changes of table marks, measured with Word 16', () => {
+	const single = (d: DocDocument, pick: Parameters<typeof deleted>[1]) => {
+		const x = new DocDocument(deleted(d, pick));
+		expect(x.revisions).toHaveLength(1);
+		x.revisions[0]!.accept();
+		expect(x.revisions).toEqual([]);
+		return new DocDocument(x.getBytes());
+	};
+	const widths = (d: DocDocument) => openEditSource(d.getBytes()).structure.tables[0]!.rows.map((r) => r.cells.map((c) => c.props!.widthTwips));
+
+	it('removes a row whose end alone is marked', () => {
+		expect(texts(single(build(3, 2), ([t]) => [t!.rows[1]!.end - 1]))).toEqual([['t00', 't01'], ['t20', 't21']]);
+	});
+
+	it('joins a cell whose end is marked with the next one, which keeps its width and look', () => {
+		const d = single(build(3, 2, (x) => {
+			x.tables[0]!.setColumnWidths([2000, 1500]);
+			x.tables[0]!.rows[1]!.cells[0]!.text = 'one\ntwo';
+			x.tables[0]!.rows[1]!.cells[1]!.paragraphs[0]!.setFormat({ alignment: 'right' });
+		}), ([t]) => [t!.rows[1]!.cells[0]!.end - 1]);
+		expect(texts(d)).toEqual([['t00', 't01'], ['one\rtwot11'], ['t20', 't21']]);
+		expect(widths(d)[1]).toEqual([1500]);
+		expect(d.tables[0]!.rows[1]!.cells[0]!.paragraphs.map((p) => p.format.alignment)).toEqual([undefined, 'right']);
+	});
+
+	it('removes a cell with all of its text, also the last one, and a row with all of its cells', () => {
+		const cell = (row: number, column: number) => ([t]: Parameters<Parameters<typeof deleted>[1]>[0]) => {
+			const c = t!.rows[row]!.cells[column]!;
+			return Array.from({ length: c.end - c.start }, (_, i) => c.start + i);
+		};
+		expect(texts(single(build(2, 2), cell(0, 0)))).toEqual([['t01'], ['t10', 't11']]);
+		expect(texts(single(build(2, 2), cell(0, 1)))).toEqual([['t00'], ['t10', 't11']]);
+		expect(texts(single(build(2, 2), ([t]) => [...cell(0, 0)([t!]), ...cell(0, 1)([t!])]))).toEqual([['t10', 't11']]);
+	});
+
+	it('keeps the last cell of a row when only its end is marked and text is left', () => {
+		expect(texts(single(build(2, 2), ([t]) => [t!.rows[0]!.cells[1]!.end - 1]))).toEqual([['t00', 't01'], ['t10', 't11']]);
+	});
+});

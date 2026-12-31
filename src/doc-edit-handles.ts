@@ -47,6 +47,7 @@ import type { DocListLevel, DocListLevelOverride } from './doc-lists.js';
 import { addComment, addNote, addReply, customMark, removeNote, setCustomMark } from './doc-edit-notes.js';
 import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
 import type { DocSection } from './doc-sections.js';
+import { unlinkField } from './doc-edit-fields.js';
 import { removeFieldWithMarks, removeShapeWithField, unlinkNestedFields } from './doc-edit-field-removal.js';
 import { insertPicture, replacePicture, resizePicture, setPictureAlt } from './doc-edit-pictures.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
@@ -300,8 +301,8 @@ export interface DocEditableField {
 	result: string;
 	/** Work the result out, for the kinds of field that need no page layout. The rest is left alone and says why. */
 	update(options?: DocUpdateFieldOptions): DocFieldUpdate;
-	/** Replace the field by its result. */
-	unlink(): void;
+	/** Replace the field by its result. Fields in the result become text too, unless `keepNested` is set. */
+	unlink(options?: { readonly keepNested?: boolean }): void;
 	/** Delete the field with its result. */
 	remove(): void;
 }
@@ -1124,7 +1125,7 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 		update(options: DocUpdateFieldOptions = {}) {
 			return docHandles.updateFields(editor, options, (src) => find(src).cpBegin)[0]!;
 		},
-		unlink() { editor.apply((src) => unlinkNestedFields(src, find(src))); },
+		unlink({ keepNested = false } = {}) { editor.apply((src) => (keepNested ? unlinkField : unlinkNestedFields)(src, find(src))); },
 		remove() { editor.apply((src) => removeFieldWithMarks(src, find(src))); },
 	});
 }
