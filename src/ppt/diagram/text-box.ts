@@ -53,13 +53,13 @@ export function textFrame(type: string, w: number, h: number, given: Given): Fra
 		case 'rightArrow':
 		case 'leftArrow': {
 			const [body, head] = [adjust(1, 0.5, 1), Math.min(w, ss * adjust(2, 0.5))];
-			const [side, end] = [(h * (1 - body)) / 2, head * (1 - body)];
+			const [side, end] = [(h * (1 - body)) / 2, head * body];
 			return type === 'rightArrow' ? inset(0, side, end, side) : inset(end, side, 0, side);
 		}
 		case 'downArrow':
 		case 'upArrow': {
 			const [body, head] = [adjust(1, 0.5, 1), Math.min(h, ss * adjust(2, 0.5))];
-			const [side, end] = [(w * (1 - body)) / 2, head * (1 - body)];
+			const [side, end] = [(w * (1 - body)) / 2, head * body];
 			return type === 'downArrow' ? inset(side, 0, side, end) : inset(side, end, side, 0);
 		}
 		case 'triangle': {

@@ -148,7 +148,7 @@ export function linkOf(conn: Box, { points: [start, end], names: [first, last] }
 	const flat = conn.param('dim', '2D') === '1D';
 	if (route === 'bend') {
 		// What is cut off shortens the first and the last leg.
-		const cut = (at: Point, other: Point, name: string, pad: number): Point => (/^[tb]/.test(name) ? [at[0], at[1] + Math.sign(other[1] - at[1]) * pad] : [at[0] + Math.sign(other[0] - at[0]) * pad, at[1]]);
+		const cut = (at: Point, other: Point, name: string, pad: number): Point => (/^[tb]Ctr$/.test(name) ? [at[0], at[1] + Math.sign(other[1] - at[1]) * pad] : [at[0] + Math.sign(other[0] - at[0]) * pad, at[1]]);
 		[start, end] = [cut(start, end, first, pads[0]), cut(end, start, last, pads[1])];
 	}
 	const [dx, dy] = [end[0] - start[0], end[1] - start[1]];
@@ -157,7 +157,8 @@ export function linkOf(conn: Box, { points: [start, end], names: [first, last] }
 		if (!flat) throw new Unlaid('Layout has bent arrows');
 		if (Math.abs(dx) < near) return { x: start[0] - THIN / 2, y: Math.min(start[1], end[1]), w: THIN, h: Math.abs(dy), rotation: 0, points: dy > 0 ? [[THIN / 2, 0], [THIN / 2, dy]] : [[THIN / 2, -dy], [THIN / 2, 0]] };
 		if (Math.abs(dy) < near) return { x: Math.min(start[0], end[0]), y: start[1] - THIN / 2, w: Math.abs(dx), h: THIN, rotation: 0, points: dx > 0 ? [[0, THIN / 2], [dx, THIN / 2]] : [[-dx, THIN / 2], [0, THIN / 2]] };
-		const upright = (name: string): boolean => /^[tb]/.test(name);
+		// A line gets to a corner from the side.
+		const upright = (name: string): boolean => /^[tb]Ctr$/.test(name);
 		const [x, y] = [Math.min(start[0], end[0]), Math.min(start[1], end[1])];
 		const at = ([px, py]: Point): Point => [px - x, py - y];
 		const middle = (axis: 0 | 1, way: number): number => (bend === undefined ? start[axis] + way / 2 : end[axis] - Math.sign(way) * bend);

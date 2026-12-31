@@ -14,7 +14,7 @@ import { drawnShapes, type DrawnShape } from './drawn.js';
 import { expand, type PresNode } from './expand.js';
 import { Looks, type Look } from './look.js';
 import { Box, valueOf } from './solve.js';
-import { bulletIndent, type Paragraph } from './text-box.js';
+import { bulletIndent, textFrame, type Paragraph } from './text-box.js';
 
 export interface Graphic {
 	/** Roots of the data, quick style and colours parts. */
@@ -182,7 +182,7 @@ function draw(shape: DrawnShape, look: Look, ink: XmlElement, index: number): Xm
 	const { box, text } = shape;
 	const { shape: spec } = box.node;
 	const hidden = spec.hidden;
-	const bare = hidden ? [element('a:noFill'), element('a:ln', {}, [element('a:noFill')]), look.effects, ...look.depth] : [look.fill, arrowheads(box, look.line), look.effects, ...look.depth];
+	const bare = hidden ? [element('a:noFill'), element('a:ln', {}, [element('a:noFill')]), look.effects, ...look.depth.map((item) => (item.name === 'a:sp3d' ? element('a:sp3d') : item))] : [look.fill, arrowheads(box, look.line), look.effects, ...look.depth];
 	const own = userFormat(box.node, text);
 	const properties = element('dsp:spPr', {}, [frameOf('a:xfrm', shape.x, shape.y, shape.w, shape.h, shape.rotation), geometry(shape), ...(hidden ? bare : merged(bare, own))]);
 	return element('dsp:sp', { modelId: `{${index.toString(16).toUpperCase().padStart(8, '0')}-0000-4000-8000-000000000000}` }, [
@@ -228,6 +228,7 @@ function arrowheads(box: Box, line: XmlElement): XmlElement {
 }
 /** Adjustments that are angles: degrees in a layout definition. */
 const ANGLES: Readonly<Record<string, readonly number[]>> = { blockArc: [1, 2], pie: [1, 2], arc: [1, 2], chord: [1, 2], circularArrow: [2, 3, 4], leftCircularArrow: [2, 3, 4], leftRightCircularArrow: [2, 3, 4] };
+const ARROWS: ReadonlySet<string> = new Set(['upArrow', 'downArrow', 'leftArrow', 'rightArrow']);
 /** Shapes whose first adjustment has no number. */
 const SINGLE: ReadonlySet<string> = new Set(['roundRect', 'round1Rect', 'snip1Rect', 'homePlate', 'chevron', 'parallelogram', 'triangle', 'trapezoid', 'donut', 'teardrop', 'plus', 'hexagon', 'octagon', 'cube', 'can', 'bevel', 'foldedCorner', 'plaque', 'smileyFace', 'sun', 'moon', 'noSmoking', 'bracketPair', 'bracePair', 'leftBracket', 'rightBracket', 'diagStripe']);
 function geometry({ box, h }: DrawnShape): XmlElement {
@@ -250,7 +251,10 @@ function geometry({ box, h }: DrawnShape): XmlElement {
 		const values = [['adj1', stem === undefined || !h ? 60000 : (stem / h) * 100000], ['adj2', 50000]] as const;
 		return preset(first && last ? 'leftRightArrow' : first ? 'leftArrow' : 'rightArrow', values);
 	}
-	const values = [...shape.adjustments].sort((a, b) => a[0] - b[0]).map(([index, value]) => {
+	const given = new Map(shape.adjustments);
+	// An arrow whose head alone is given names the width of its body too.
+	if (ARROWS.has(shape.type) && given.has(2) && !given.has(1)) given.set(1, 0.5);
+	const values = [...given].sort((a, b) => a[0] - b[0]).map(([index, value]) => {
 		const name = index === 1 && SINGLE.has(shape.type) ? 'adj' : `adj${whole(index)}`;
 		return [name, ANGLES[shape.type]?.includes(index) ? (((value % 360) + 360) % 360) * 60000 : value * 100000] as const;
 	});
@@ -274,6 +278,16 @@ function writeText(shape: DrawnShape, text: Placed, look: Look): XmlElement[] {
 	// The text stands upright, or turns with its shape.
 	const upright = !turnsText(box) && box.turn;
 	const frame = textPlace(box, text.seen.w, text.seen.h);
+	if (upright && box.turn % 90) {
+		// In a shape that leans, the text is turned back by quarters only.
+		const quarters = Math.round(box.turn / 90) % 4;
+		const own = textFrame(box.node.shape.type, text.w, text.h, box.node.shape.adjustments);
+		const angle = (box.turn * Math.PI) / 180;
+		const [dx, dy] = [own.x + own.w / 2 - text.w / 2, own.y + own.h / 2 - text.h / 2];
+		const [w, h] = quarters % 2 ? [own.h, own.w] : [own.w, own.h];
+		const [x, y] = [text.x + text.w / 2 + dx * Math.cos(angle) - dy * Math.sin(angle), text.y + text.h / 2 + dx * Math.sin(angle) + dy * Math.cos(angle)];
+		return [body, frameOf('dsp:txXfrm', x - w / 2, y - h / 2, w, h, ((4 - quarters) % 4) * 90)];
+	}
 	const from = upright ? text.seen : text;
 	const [x, y] = [from.x + frame.x, from.y + frame.y];
 	return [body, frameOf('dsp:txXfrm', x, y, frame.w, frame.h, ((upright ? 0 : text.rotation) - shape.rotation + 360) % 360)];

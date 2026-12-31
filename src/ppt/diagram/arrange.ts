@@ -612,8 +612,12 @@ export class Arranger {
 			return Math.hypot(x, y);
 		};
 		const radius = (): number => {
-			// Boxes that turn with the circle do not come closer than side by side.
-			const between = along ? Math.max(0, this.#space(box, 'sibSp')) : this.#space(box, 'sibSp');
+			const wanted = this.#space(box, 'sibSp');
+			const found = radiusWith(wanted);
+			// Boxes that turn with the circle and would reach its middle stand side by side.
+			return along && wanted < 0 && items.some((next) => found < Math.min(next.w, next.h) / 2) ? radiusWith(0) : found;
+		};
+		const radiusWith = (between: number): number => {
 			const inner = this.#space(box, 'sp');
 			let most = 0;
 			items.forEach((next, i) => {

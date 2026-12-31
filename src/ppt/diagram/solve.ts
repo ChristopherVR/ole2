@@ -324,7 +324,7 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 		const added = refType === 'w' || refType === 'h' ? (source!.values.get(`${refType}Off`) ?? 0) : 0;
 		const plain = refType ? (base - added) * factor : base;
 		for (const target of targets) {
-			const value = free ? outside(source!, refType, box, apart(source!, target, box), added) * factor : !refType && target !== box && (type === 'w' || type === 'h') ? base * zoomed(box, type) : target === box ? plain : plain * squeezed(box, type, refType, source === box);
+			const value = free ? outside(source!, refType, box, apart(source!, target, box), added) * factor : !refType && (target !== box || box.type !== 'conn') && (type === 'w' || type === 'h') ? base * zoomed(box, type) : target === box ? plain : plain * squeezed(box, type, refType, source === box);
 			if (target === root && (type === 'w' || type === 'h')) continue;
 			if (operator === 'equ') {
 				if (!isFont(type)) target.groups.set(type, group);
