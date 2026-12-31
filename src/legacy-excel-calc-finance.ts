@@ -4,8 +4,8 @@
  * @module legacy-excel-calc-finance
  */
 import { annuity, type Annuity } from './legacy-excel-calc-annuity.js';
-import { addMonths, dateOf, days360, serialOf, yearFraction, yearLength } from './legacy-excel-calc-date-functions.js';
-import { daysInMonth } from './legacy-excel-calc-dates.js';
+import { days360, dateOf as plainDateOf, LATER, plain, serialOf as plainSerialOf, yearFraction, yearLength } from './legacy-excel-calc-date-functions.js';
+import { dateToSerial, daysInMonth, serialToDate } from './legacy-excel-calc-dates.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
 import type { CalcContext } from './legacy-excel-calc-engine.js';
 import { log } from './legacy-excel-calc-rounded.js';
@@ -29,6 +29,25 @@ const def = definer(FINANCE);
 const needs = (test: boolean): void => {
 	if (!test) throw E.NUM;
 };
+// Excel moves the dates of securities in a workbook with 1904 dates, but not those of `ACCRINT` and the functions of one period.
+function dateOf(c: CalcContext, serial: number): ReturnType<typeof plainDateOf> {
+	if (!c.rules.date1904) return plainDateOf(c, serial);
+	const date = serialToDate(serial + LATER, false);
+	if (!date) throw E.NUM;
+	return date;
+}
+function serialOf(c: CalcContext, year: number, month: number, day: number): number {
+	if (!c.rules.date1904) return plainSerialOf(c, year, month, day);
+	const serial = dateToSerial(year, month, day, false);
+	if (serial === undefined) throw E.NUM;
+	return serial - LATER;
+}
+function addMonths(c: CalcContext, serial: number, months: number): number {
+	const { year, month, day } = dateOf(c, serial);
+	const at = year * 12 + month - 1 + months;
+	const [y, m] = [Math.floor(at / 12), (at % 12) + 1];
+	return serialOf(c, y, m, Math.min(day, daysInMonth(y, m)));
+}
 const div = (a: number, b: number): number => {
 	if (b === 0) throw E.DIV;
 	return finite(a / b);
@@ -667,7 +686,11 @@ function periods(
 	}
 	return total;
 }
-def('ACCRINT', 'aaaaxaa?x?', (c, issueArg, firstArg, settleArg, rate, parArg: Scalar, freq, basisArg = 0, method: Scalar = true) => {
+def('ACCRINT', 'aaaaxaa?x?', (context, issueIn, firstIn, settleIn, rate, parArg: Scalar, freq, basisArg = 0, method: Scalar = true) => {
+	// Its dates are the right ones, with 1904 dates too.
+	const moved = context.rules.date1904 ? 1462 : 0;
+	const c = moved ? plain(context) : context;
+	const [issueArg, firstArg, settleArg] = [issueIn + moved, firstIn + moved, settleIn + moved];
 	const par = parArg === null ? 1000 : c.number(parArg);
 	const [frequency, basis] = [frequencyOf(freq), basisOf(basisArg)];
 	const [issue, first, settle] = [Math.floor(issueArg), Math.floor(firstArg), Math.floor(settleArg)];

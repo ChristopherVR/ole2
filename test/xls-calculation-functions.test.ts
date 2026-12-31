@@ -331,6 +331,26 @@ describe('days, depreciation and distributions at their edges', () => {
 		});
 		expect(off).toEqual([]);
 	});
+	it('move the dates of securities with 1904 dates as Excel does', () => {
+		const measured: [formula: string, value: number][] = [
+			['PRICE(DATE(2005,2,28),DATE(2011,4,30),0.105,0.1347,100,4,0)', 87.68190392692063],
+			['YIELD(DATE(2001,1,30),DATE(2004,5,30),0.0961,86.108,100,2,1)', 0.15051290348639937],
+			['DURATION(DATE(2005,2,28),DATE(2011,4,30),0.105,0.1347,4,0)', 4.449876443716655],
+			['COUPPCD(DATE(2013,4,1),DATE(2017,8,28),2,2)', 39870],
+			['COUPNCD(DATE(2006,4,31),DATE(2008,12,30),4,1)', 37435],
+			['COUPDAYSNC(DATE(2015,8,31),DATE(2017,7,30),2,4)', 149],
+			['YEARFRAC(DATE(2009,12,31),DATE(2016,4,28),1)', 6.323816973015252],
+			['DISC(DATE(2020,12,31),DATE(2024,10,30),98.661,100,1)', 0.0034958523945675516],
+			['PRICEMAT(DATE(2009,12,31),DATE(2016,4,28),DATE(2009,12,31)-655,0.1404,0.047,1)', 139.76014920630945],
+			['ODDLPRICE(DATE(1999,4,28),DATE(1999,4,28)+113,DATE(1999,4,28)-60,0.1187,0.0169,100,1,0)', 103.12971863335272],
+			['AMORDEGRC(6367,DATE(2003,7,31),DATE(2003,7,31)+236,203,0,0.15,1)', 1544],
+		];
+		const document = createXls({ date1904: true });
+		const sheet = document.sheets[0]!;
+		measured.forEach(([formula], row) => sheet.setFormula(row, 0, formula));
+		expect(document.recalculate().uncalculated).toEqual([]);
+		measured.forEach(([formula, value], row) => expect(sheet.cell(row, 0).value, formula).toBeCloseTo(value, 9));
+	});
 	it('leaves CRITBINOM open where the last digit of a sum decides', () => {
 		const { values, uncalculated } = results(['CRITBINOM(3,0.5,0.5)', 'CRITBINOM(20,0.3,0.7)', 'BINOM.INV(12,0.25,0.95)']);
 		expect(uncalculated.map(({ row, reason }) => [row, reason])).toEqual([[0, 'undocumented-algorithm']]);
