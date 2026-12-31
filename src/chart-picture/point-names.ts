@@ -6,7 +6,7 @@
  * @module chart-picture/point-names
  */
 
-import { fold, type EarlierNames } from './earlier-layout.js';
+import { fitLines, fold, levelRoom, type EarlierNames } from './earlier-layout.js';
 import { heightOf, type TextLook } from './layout.js';
 import { PIXELS, pixelWidth } from './screen-widths.js';
 
@@ -51,4 +51,39 @@ export function turnedEnds(names: EarlierNames, texts: readonly string[], look: 
 	if (first.narrow) return share <= 0.335 ? inPoints(longest, 18.5) : share <= 0.47 ? { ...inPoints(longest + 4.4, 14), upright: true } : upright(longest);
 	const start = widths.reduce((most, width, i) => (i % names.every ? most : Math.max(most, width * LEAN + 31 - i * slot * PIXELS)), 0);
 	return inPoints(start, first.right * PIXELS);
+}
+
+/**
+ * Names below the front of a chart in space. Excel counts on a front half as
+ * wide as the chart is high: names stay level if every word fits into its part
+ * of that, and stand upright otherwise, on lines of up to a third of the height.
+ * They never lean. `height` is that of the whole chart, `count` is the number of parts of the axis and `box` the room
+ * of the scene and its names, in points.
+ */
+export function frontNames(texts: readonly string[], look: TextLook, count: number, box: { w: number; h: number }, height: number, interval: number | undefined): EarlierNames {
+	const width = (text: string): number => pixelWidth(text, look);
+	const [wide, tall] = [box.w * PIXELS, box.h * PIXELS];
+	const slot = Math.max(0.5, Math.min(tall * 0.506, wide - 49 - count * 6) / Math.max(1, count));
+	const shown = texts.map((text, i) => (i % (interval ?? 1) ? '' : text.slice(0, 400)));
+	const words = shown.flatMap((text) => text.split(/\s+/));
+	const own = slot * (interval ?? 1);
+	if (words.every((word) => width(word) <= own)) {
+		const part = (Math.min(tall * 0.69, wide - 49) / Math.max(1, count)) * (interval ?? 1);
+		const lines = shown.map((text) => fold(text, part, look, 20, pixelWidth));
+		const most = lines.reduce((high, item) => Math.max(high, item.length), 1);
+		return { angle: 0, every: interval ?? 1, lines, room: levelRoom(look, most) - 6.5 + (tall / Math.max(1, count)) * 0.034, left: 0 };
+	}
+	const room = Math.max(12, (height * PIXELS) / 3 - 7);
+	const lines = shown.map((text) => fold(text, room, look, 20, pixelWidth));
+	// The room follows all names, also those that are left out.
+	let every = interval ?? 1;
+	for (let round = 0; !interval && round < 4; round++) {
+		const most = Math.min(8, lines.reduce((high, item, i) => (i % every ? high : Math.max(high, item.length)), 1));
+		const next = Math.max(1, Math.ceil(((most * heightOf(look) + 5) * PIXELS) / slot));
+		if (next <= every) break;
+		every = next;
+	}
+	const extent = lines.flat().reduce((most, line) => Math.max(most, width(line)), 0);
+	const most = Math.max(1, Math.floor((slot * every) / (heightOf(look) * PIXELS)));
+	return { angle: 90, every, lines: shown.map((text) => (text ? fitLines(text, Math.max(extent, 12) / PIXELS, look, most) : [''])), room: (26 + extent) / PIXELS, left: 0 };
 }

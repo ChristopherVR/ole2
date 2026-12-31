@@ -13,6 +13,7 @@ import { spaceNames } from './bar-names.js';
 import { axisTitleRoom, lastRoom, fitLines, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
 import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
 import { bodyFill, drawBlock, drawFloorShadow, isWire, roundLight, type BlockFace, type Direction } from './bodies.js';
+import { frontNames } from './point-names.js';
 import { darker, isStyled, plain, shaded } from './paint.js';
 import { HAIRLINE, MAX_POINTS, THIN, type Box, type ChartPainter, type Side } from './painter.js';
 import { reachOf, stackSeries } from './plot-area.js';
@@ -271,12 +272,13 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			if (aside === 'left' ? !valuesLeft : valuesLeft) room[aside] += sideWidth;
 			// On the other side the last name counts as if it were centred, until the scene is seen almost from its side.
 			if (turned && !under && level45 < 30) room[valuesLeft ? 'left' : 'right'] = Math.max(room[valuesLeft ? 'left' : 'right'], Math.min(outer.w - sideWidth - 60, sideWidth + 6.5 - 135 / count));
-			room.top += 4;
+			room.top += categoryLook.graph ? 4 : Math.max(0, 8 - (((outer.h - room.top) * 0.8) / count) * 0.104);
 			if (shown(axes.category)) {
 				// Excel seems to count on a front of about the height of the scene; its labels never lean.
 				const front = outer.h - room.top - rowRoom(categoryLook, 1) - titled(baseTitle);
-				beneath = levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, interval, false, false, true);
-				if (under && (!foot || baseTitle)) room.bottom = beneath.room - 1;
+				beneath = categoryLook.graph ? levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, interval, false, false, true) : frontNames(names, categoryLook, wide, { w: outer.w, h: outer.h - titled(baseTitle) }, p.frame.h, interval);
+				if (under && foot >= 1 && !categoryLook.graph) room.top = Math.max(room.top, beneath.room);
+				else if (under && (!foot || baseTitle)) room.bottom = beneath.room - 1;
 				else if (under && beneath.angle) {
 					// Names that hang from the zero line need what they reach past the lower end of the values.
 					const [up, forward] = [Math.cos, Math.sin].map((of) => of((view.elevation * Math.PI) / 180)) as [number, number];
