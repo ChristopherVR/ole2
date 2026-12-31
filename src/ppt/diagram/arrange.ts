@@ -290,21 +290,13 @@ export class Arranger {
 		});
 		return height <= frame.h - of('tMarg') - of('bMarg') - 0.015;
 	}
-	/** Whether every paragraph of a box, taken alone, fits it on one line. */
+	/** Whether every paragraph of a box has room for it on one line, however high they are together. */
 	#linesFit(box: Box, scale: number): boolean {
-		const { paragraphs } = box;
 		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
 		const room = frame.w - valueOf(box, 'lMarg')! - valueOf(box, 'rMarg')!;
-		return paragraphs.every((paragraph) => {
-			const { text, level, bold } = paragraph;
-			const size = paragraph.size ?? valueOf(box, level ? 'secFontSz' : 'primFontSz')!;
-			if ((lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, this.settings.face) ?? 2) > 1) return false;
-			if (paragraphs.length === 1) return true;
-
-			box.paragraphs = [paragraph];
-			const fits = this.#textFits(box, scale);
-			box.paragraphs = paragraphs;
-			return fits;
+		return box.paragraphs.every(({ text, level, bold, size: own }) => {
+			const size = own ?? valueOf(box, level ? 'secFontSz' : 'primFontSz')!;
+			return lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, this.settings.face) === 1;
 		});
 	}
 	#text(box: Box, scale: number, size = true): boolean {
