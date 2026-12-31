@@ -340,8 +340,8 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	const earlier = p.chart.earlierLayout ? radarSize(box, look, names) : undefined;
 	const radius = Math.max(5, earlier ? earlier.size / 2 : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
 	const middle = p.frame.x + p.frame.w / 2;
-	// Beside a legend on the left Excel moves the web of the earlier layout until its names would fit on the right in one line, but for those that are too long for that. Microsoft Graph does not.
-	const beside = names.map((text) => pixelWidth(text, look) / PIXELS).filter((width) => width <= p.frame.w * 0.295);
+	// Beside a legend on the left Excel moves the web of the earlier layout until all of its names would fit on the right in one line, but not past the middle. Microsoft Graph does not.
+	const beside = names.map((text) => pixelWidth(text, look) / PIXELS);
 	const pushed = p.chart.earlierLayout && !look.graph && box.x + box.w / 2 > middle + 1 ? Math.max(middle, p.frame.x + p.frame.w - Math.max(0, ...beside) - 9.5 - radius) : Infinity;
 	const [cx, cy] = [Math.min(box.x + box.w / 2, pushed), box.y + box.h / 2 + (earlier?.low ?? 0)];
 	p.plot = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };

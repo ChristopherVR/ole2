@@ -27,6 +27,9 @@ const cases = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-chart-ear
 /** The same on a screen of 96 dpi: one chart per rule for long names, and random charts made after these rules were found. */
 const long = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-chart-earlier-long.json', import.meta.url), 'utf8')) as { rules: (Case & { rule: string })[]; fresh: Case[] };
 
+/** Charts made after the rules for names counted in pixels were found, on a screen of 96 dpi. */
+const counted = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-chart-earlier-names.json', import.meta.url), 'utf8')) as Case[];
+
 /** Paint the chart of a case, and tell where its plot area is. */
 function paint({ type, view, legend, title, titles, grouping, names, cats, data, size: [width, height] }: Case, canvas = new EmfCanvas(width, height)): { x: number; y: number; w: number; h: number } {
 	const document = createXls({ sheets: ['Data'] });
@@ -59,6 +62,17 @@ describe('charts that no newer Excel has saved', () => {
 		expect(found.length).toBeGreaterThan(35);
 		expect(share(found, 3)).toBeGreaterThan(0.5);
 		expect(share(found, 7)).toBeGreaterThan(0.8);
+	});
+	it.each([
+		['flat charts with axes', ({ type, view }: Case) => !view && ['bar', 'column', 'line', 'area', 'scatter'].includes(type), 60, 0.6, 0.75],
+		['pies and doughnuts', ({ type, view }: Case) => !view && ['pie', 'doughnut'].includes(type), 24, 0.9, 0.95],
+		['radar charts', ({ type }: Case) => type === 'radar', 12, 0.55, 0.7],
+		['3-D bars and columns', ({ type, view }: Case) => !!view && type !== 'pie', 24, 0.25, 0.4],
+	] as const)('counts the room for names of %s in pixels', (_, wanted, count, near, close) => {
+		const found = counted.filter(wanted).map(away);
+		expect(found).toHaveLength(count);
+		expect(share(found, 3)).toBeGreaterThan(near);
+		expect(share(found, 8)).toBeGreaterThan(close);
 	});
 	it.each(long.rules.map((item) => [item.rule, item] as const))('%s', (_, item) => {
 		expect(away(item)).toBeLessThan(5);
