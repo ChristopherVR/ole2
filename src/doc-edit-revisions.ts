@@ -18,11 +18,11 @@ import { checkRemoval, depth, replaceText, storyAt, tableRole } from './doc-edit
 import type { EditOutcome } from './doc-edit-ops.js';
 import { concatBytes, filterPrls, joinPrls, splitPrls } from './doc-edit-prl.js';
 import type { RawPrl } from './doc-edit-prl.js';
-import { writeSplices } from './doc-edit-parts.js';
+import { writeParts, writeSplices } from './doc-edit-parts.js';
 import { removeShape } from './doc-edit-shapes.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
-import { TableEditor } from './doc-edit-tables.js';
+import { allowed, TableEditor } from './doc-edit-tables.js';
 import { chain } from './doc-edit-text.js';
 import { deleteSectionBreak } from './doc-edit-sections.js';
 import { decodeDttm } from './doc-notes.js';
@@ -463,13 +463,13 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 }
 
 /** Accept or reject every change, from the end of the document to its start. */
-export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
+export function settleRevisions(src: EditSource, accept: boolean, cleared = false): EditOutcome {
 	const all = listRevisions(src);
 	const removes = (r: DocRevision) => r.type === (accept ? 'delete' : 'insert');
 	const typed = all.filter(removes).flatMap((r) => (r.story === 'main' ? typedNotes(src, r.cpStart, r.cpEnd) : []));
-	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept)]);
-	const rows = markedRows(src, all.filter(removes));
-	if (rows.length) return chain(src, [...rows, (s) => settleRevisions(s, accept)]);
+	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept, cleared)]);
+	const rows = markedRows(src, all.filter(removes), cleared);
+	if (rows.length) return chain(src, [...rows, (s) => settleRevisions(s, accept, true)]);
 	const chosen = (types: readonly DocRevisionType[]) => {
 		const ranges = all.filter((r) => types.includes(r.type));
 		return ranges.length === 0 ? undefined : (from: number, to: number) => ranges.some((r) => r.cpStart < to && r.cpEnd > from);
@@ -503,28 +503,57 @@ export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
 	return steps.length ? chain(src, steps) : unchanged(src);
 }
 
-/** Word removes a row when the mark at its end is inserted or deleted, whatever the marks of its cells and text say. */
-function markedRows(src: EditSource, removed: readonly DocRevision[]): Edit[] {
-	const steps: { readonly at: number; readonly run: Edit }[] = [];
-	const ends = removed.filter((r) => src.ctx.text.slice(r.cpStart, r.cpEnd).includes('\u0007'));
+/**
+ * Word removes a row when the mark at its end is inserted or deleted, whatever the marks of its cells and text say,
+ * unless a table in it stays. One step takes all rows of a story. A row that cannot go stays, and the marks in it are settled one by one.
+ */
+function markedRows(src: EditSource, removed: readonly DocRevision[], cleared: boolean): Edit[] {
+	const ranges = [...removed].sort((a, b) => a.cpStart - b.cpStart);
+	const marked = (cp: number) => {
+		let low = 0, high = ranges.length;
+		while (low < high) {
+			const middle = (low + high) >>> 1;
+			if (ranges[middle]!.cpEnd <= cp) low = middle + 1;
+			else high = middle;
+		}
+		return low < ranges.length && ranges[low]!.cpStart <= cp;
+	};
+	// A row with a table in it stays when the first row of that table does.
+	const goes = (table: DocTable, r: DocTable['rows'][number]): boolean => marked(src.ctx.extents[table.story].start + r.end - 1)
+		&& r.cells.every((c) => c.nestedTables.every((t) => !t.rows.length || goes(t, t.rows[0]!)));
+	const chosen: { readonly table: DocTable; readonly rows: ReadonlySet<number> }[] = [];
 	const visit = (tables: readonly DocTable[]) => {
-		for (const t of tables) {
-			const base = src.ctx.extents[t.story].start;
-			const gone = t.rows.map((r) => { const cp = base + r.end - 1; return ends.some((x) => x.cpStart <= cp && x.cpEnd > cp); });
-			const now = (s: EditSource) => allTables(s.structure.tables).find((x) => x.story === t.story && x.level === t.level && x.start === t.start) ?? refuse('stale-table');
-			if (gone.every(Boolean)) {
-				steps.push({ at: base + t.start, run: (s) => new TableEditor(s, now(s)).remove() });
-				continue;
-			}
-			t.rows.forEach((r, n) => {
-				if (!gone[n]) { visit(r.cells.flatMap((c) => c.nestedTables)); return; }
-				steps.push({ at: base + r.start, run: (s) => { const table = now(s); return new TableEditor(s, table).deleteRow(table.rows[n]!); } });
-			});
+		for (const table of tables) {
+			const rows = new Set(table.rows.flatMap((r, n) => (goes(table, r) ? [n] : [])));
+			if (rows.size) chosen.push({ table, rows });
+			table.rows.forEach((r, n) => { if (!rows.has(n)) visit(r.cells.flatMap((c) => c.nestedTables)); });
 		}
 	};
-	if (ends.length) visit(src.structure.tables);
-	// From the end, so that the places before it stay valid.
-	return steps.sort((a, b) => b.at - a.at).map((x) => x.run);
+	if (ranges.length) visit(src.structure.tables);
+	if (!chosen.length) return [];
+	const held = cleared ? [] : heldContent(src, chosen.flatMap(({ table, rows }) => {
+		const base = src.ctx.extents[table.story].start;
+		return [...rows].map((n) => [base + table.rows[n]!.start, base + table.rows[n]!.end] as const);
+	}));
+	if (held.length) return held;
+	return [...STORY_ORDER].reverse().flatMap((story) => {
+		const parts = chosen.filter((x) => x.table.story === story).flatMap(({ table, rows }) => new TableEditor(src, table).removal(rows)).sort((a, b) => a.from - b.from);
+		return parts.length ? [{ story, parts }] : [];
+	}).map(({ parts }) => (s: EditSource) => writeParts(s, parts));
+}
+
+/** Steps that remove notes, comments and drawings anchored in these ranges, from the end; what cannot go stays. */
+function heldContent(src: EditSource, ranges: readonly (readonly [number, number])[]): Edit[] {
+	const inside = (cp: number) => ranges.some(([from, to]) => cp >= from && cp < to);
+	const found = [
+		...(['footnotes', 'endnotes', 'comments'] as const).flatMap((kind) => src.structure[kind].map((n, i) => ({ at: n.refCp, run: ((s) => removeNote(s, kind, i)) as Edit }))),
+		...src.objects.floatingShapes.map((x) => ({ at: x.cp, run: ((s) => removeShape(s, x.cp, x.spid)) as Edit })),
+	].filter((x) => inside(x.at)).sort((a, b) => b.at - a.at);
+	return found.map(({ run }) => (s) => {
+		let out = unchanged(s);
+		allowed(() => { out = run(s); });
+		return out;
+	});
 }
 
 function settleMarks(src: EditSource, accept: boolean, ranges: readonly DocRevision[], text: boolean, paragraph: ((from: number, to: number) => boolean) | undefined): EditOutcome {

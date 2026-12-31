@@ -135,7 +135,8 @@ function scanStory(
 				stack.push({ level: stack.length + 1, start: rel(start), end: rel(start), rows: [], row: undefined, cellStart: undefined, pendingNested: [] });
 			}
 			const t = stack[stack.length - 1]!;
-			if (!t.row) t.row = { cells: [], start: rel(start) };
+			// A nested table at the start of the row belongs to its first cell.
+			if (!t.row) t.row = { cells: [], start: rel(t.cellStart ?? start) };
 			if (t.cellStart === undefined) t.cellStart = start;
 			if (mark.kind === 'cell') {
 				if (++counters.cells > ctx.limits.maxCells) throw new DocResourceLimitError('DOC table cell count exceeds the processing limit');
