@@ -13,17 +13,14 @@ import type { PubSession } from './session.js';
 export const LETTERS = { bold: false, italic: false, allCaps: false, smallCaps: false, color: { scheme: 0 }, trackingPercent: 100, kerningPoints: 0 } as const;
 export const PARAGRAPH = { alignment: 'left', spaceBeforePoints: null, spaceAfterPoints: null, lineSpacing: null, firstLineIndentPoints: null, leftIndentPoints: null, list: null, tabs: null } as const;
 const MARGIN = 2.85;
-/** Height of a line in letter sizes, and the least size, as Publisher has them for lines it fits once. */
-const [LINE, LEAST] = [1.105, 0.4];
 const sized = (points: number, scale: number): number => Math.max(1, Math.round(points * scale * 10) / 10);
 
-/** `scale` is how much the object is larger than in the gallery; letters that do not fill their frame keep their size. */
+/** `scale` is how much the object is larger than in the gallery; letters that do not fill their frame keep their size. Publisher makes those of `shrink` smaller itself. */
 export function dressText(session: PubSession, shape: PubShape, look: DesignText, scale: number): void {
-	const { font, align = 'left', margins: [left, top, right, bottom] = [MARGIN, MARGIN, MARGIN, MARGIN], fit = 'bestFit', paragraph, rest, anchor = 'top', vertical = false, once = false } = look;
+	const { font, align = 'left', margins: [left, top, right, bottom] = [MARGIN, MARGIN, MARGIN, MARGIN], fit = 'bestFit', paragraph, rest, anchor = 'top', vertical = false } = look;
 	const text = shape.text!;
 	const points = font.fontSizePoints ?? 10;
-	const room = (shape.frame.height - top - bottom) / LINE / points;
-	const grown = once ? Math.min(1, Math.max(LEAST, room)) : fit === 'none' ? 1 : scale;
+	const grown = fit === 'bestFit' ? scale : 1;
 	shape.setMargins({ left, top, right, bottom });
 	shape.textFit = fit;
 	shape.verticalAlignment = anchor;

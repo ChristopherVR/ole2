@@ -28,8 +28,6 @@ export interface DesignText {
 	/** Left, top, right and bottom; 2.85 points if left out. */
 	readonly margins?: readonly [number, number, number, number];
 	readonly fit?: 'bestFit' | 'shrink' | 'none';
-	/** A line that Publisher makes smaller when it draws the object lower, but not later. */
-	readonly once?: boolean;
 	readonly anchor?: 'middle' | 'bottom';
 	readonly vertical?: boolean;
 }
@@ -59,10 +57,14 @@ export interface DesignTable {
 	readonly columns: readonly number[];
 	/** Height of the first row, and of the others if it differs. */
 	readonly rows: readonly [first: number, other?: number];
+	/** Heights of the weeks of a month with five of them, where they are not all alike. */
+	readonly weeks?: readonly [number, number, number, number, number];
 	/** Look of the first row, if it has one of its own. */
 	readonly first?: DesignCell;
 	/** Look of the other rows by column; the last one is for all columns that follow. */
 	readonly body: readonly DesignCell[];
+	/** What the letters of the first six days in the first week of a calendar have in place of those of `body`. */
+	readonly firstDays?: DesignFont;
 	/** One for the table, or one for each column. */
 	readonly lines?: DesignEdges | readonly DesignEdges[];
 	/** Rows of a new table and what each of them says; a calendar makes its own. */
@@ -121,6 +123,8 @@ export interface DesignLayouts {
 	readonly designs: readonly (readonly DesignRow[] | undefined)[];
 	/** Designs, from 1, on a white ground. The others have none. */
 	readonly white?: readonly number[] | 'all';
+	/** Where the ground is in the whole object, in parts of its width and height, by design. Unless it is listed, it is all of it. */
+	readonly grounds?: Readonly<Record<number, DesignFrame>>;
 	/** Options beside the design that Publisher gives a new object. */
 	readonly beside?: readonly (readonly [id: number, value: number])[];
 	/** Letters keep their size when the group is stretched. */
