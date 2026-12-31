@@ -156,7 +156,7 @@ const rule = (node: XmlElement): Rule => ({
 const extension = (node: XmlElement, name: string): XmlElement[] => childrenNamed(child(node, 'dgm:extLst') ?? node, 'a:ext').flatMap((item) => childrenNamed(item, name));
 function shape(node: XmlElement, standard: readonly XmlElement[]): ShapeSpec {
 	const adjustments = new Map<number, number>();
-	const format = extension(node, 'dgm1612:spPr').flatMap(elements);
+	const format = extension(node, 'dgm1612:spPr').flatMap(elements).map(checked);
 	for (const item of childrenNamed(child(node, 'dgm:adjLst') ?? node, 'dgm:adj')) adjustments.set(Number(attribute(item, 'idx')), Number(attribute(item, 'val')));
 	return {
 		type: attribute(node, 'type') ?? 'none',
@@ -212,11 +212,12 @@ export function readLayout(root: XmlElement): LayoutDefinition {
 	}));
 	return { root: layoutNode(top), loops, levels: levels.size ? levels : extraLevels(id) };
 }
-/** The format of a level goes into the drawing as it is, so its values have to be ones that can stand there. */
+/** A format of the layout goes into the drawing as it is, so its values have to be ones that can stand there. A picture would be one of another part. */
 function checked(item: XmlElement): XmlElement {
+	if (/^a:(?:blip|blipFill|buBlip)$/.test(item.name)) throw new Unlaid('Layout has a format with a picture');
 	for (const [, name, value] of item.head.matchAll(/\s([\w:]+)\s*=\s*["']([^"']*)["']/g)) {
 		const isGood = name === 'b' || name === 'i' ? /^(?:[01]|true|false)$/.test(value!) : name === 'typeface' || name!.startsWith('xmlns') || (/^-?\w{1,64}$/.test(value!) && !/^-?(?:NaN|INF|Infinity)$/i.test(value!));
-		if (!isGood) throw new Unlaid(`Layout has a format of its texts with the unknown value ${value!.slice(0, 40)}`);
+		if (!isGood) throw new Unlaid(`Layout has a format with the unknown value ${value!.slice(0, 40)}`);
 	}
 	elements(item).forEach(checked);
 	return item;

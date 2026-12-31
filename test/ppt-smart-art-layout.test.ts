@@ -235,6 +235,18 @@ describe('layouts of the caller', () => {
 		expect(read('1')).toBe(1);
 		for (const bold of ['NaN', '1e9', '']) expect(() => read(bold)).toThrow(/unknown value/);
 	});
+	it('refuses formats of shapes that no file can have, and pictures of another part', () => {
+		const read = (format: string): number => {
+			const shape = `<dgm:shape type="rect"><dgm:extLst><a:ext xmlns:dgm1612="e" uri="u"><dgm1612:spPr>${format}</dgm1612:spPr></a:ext></dgm:extLst></dgm:shape>`;
+			const node = readLayout(parseXml(`<dgm:layoutDef ${NS} uniqueId="urn:test:own"><dgm:layoutNode name="n">${shape}</dgm:layoutNode></dgm:layoutDef>`).root).root.body[0];
+			return node?.kind === 'shape' ? node.shape.format.length : 0;
+		};
+		const fill = (color: string, scaled: string): string => `<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:schemeClr val="${color}"><a:tint val="76000"/></a:schemeClr></a:gs></a:gsLst><a:lin ang="0" scaled="${scaled}"/></a:gradFill>`;
+		expect(read(fill('accent1', '0'))).toBe(1);
+		expect(() => read(fill('accent1', 'NaN'))).toThrow(/unknown value NaN/);
+		expect(() => read(fill('0.0001', '0'))).toThrow(/unknown value/);
+		expect(() => read('<a:blipFill><a:blip r:embed="rId1"/></a:blipFill>')).toThrow(/picture/);
+	});
 	it('knows a layout by the identifier that PowerPoint gives it in the older format', () => {
 		const id = 'urn:microsoft.com/office/officeart/2024/layout/NumberedTitleList';
 		expect([id, `${id}#1`].map((name) => isProven(layoutId(name)))).toEqual([true, true]);
