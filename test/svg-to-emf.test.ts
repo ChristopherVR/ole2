@@ -119,6 +119,14 @@ describe('SVG to EMF', () => {
 		expect(emfCounts(emf(RECT))[84]).toBeUndefined();
 	});
 
+	it('measures a path once for all the texts on it', () => {
+		const path = `<path id="p" d="M0 0${' C100 0 200 300 5 5'.repeat(1000)}" fill="none"/>`, text = '<text><textPath href="#p">a</textPath><textPath href="#p" side="right" startOffset="50%">b</textPath></text>';
+		const start = performance.now(), list = emfTexts(emf(path + text.repeat(1000)));
+		expect(list.length).toBe(2000);
+		// Measured anew for each text, this takes longer than a minute.
+		expect(performance.now() - start).toBeLessThan(10_000);
+	});
+
 	it('stores translucent colours as pixels multiplied by their opacity', () => {
 		const { view } = emfRecords(emf('<rect width="9" height="9" fill="#ff8000" fill-opacity=".5"/>')).find(({ type }) => type === 114)!;
 		expect([0, 1, 2, 3].map((i) => view.getUint8(view.byteLength - 4 + i))).toEqual([0, 64, 128, 128]);
@@ -146,6 +154,7 @@ describe('SVG files that a metafile cannot hold', () => {
 		['a filter', `<filter id="f"/><g filter="url(#f)">${RECT}</g>`],
 		['a blend mode', `<g style="mix-blend-mode:multiply">${RECT}</g>`],
 		['text along a path with letters whose width is not known here', '<path id="p" d="M0 0h9"/><text font-family="Aptos" font-style="italic"><textPath href="#p">x</textPath></text>'],
+		['text along paths of more than 1,000,000 parts', `<text>${`<textPath path="M0 0${' C100000 0 200000 300000 5 5'.repeat(1000)}">x</textPath>`.repeat(5)}</text>`],
 		['vertical text along a path', '<path id="p" d="M0 0h9"/><text writing-mode="tb"><textPath href="#p">x</textPath></text>'],
 		['turned letters in vertical text', '<text writing-mode="tb" y="9" rotate="20">x</text>'],
 		['upright letters in vertical text', '<text writing-mode="tb" y="9">\u4e2d</text>'],

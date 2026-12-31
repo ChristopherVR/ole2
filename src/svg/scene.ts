@@ -15,7 +15,7 @@ import { boundsOfItems, boxRegion, type Item, type Leaf, type Paint, type Region
 import { strokeArea } from './stroke.js';
 import { angleOf, dashed, shapeOf, verticesOf } from './shapes.js';
 import { layoutText } from './text-layout.js';
-import { TextLine } from './text-path.js';
+import { MeasuredPath, type TextLine } from './text-path.js';
 import { isSvg, svgText } from './sniff.js';
 import { clipShape } from './clip-shape.js';
 import { angle, color, length, numbers, share, transform } from './values.js';
@@ -31,7 +31,7 @@ interface Context {
 	readonly clipping?: boolean;
 }
 
-const MAX_ITEMS = 200_000, MAX_DEPTH = 100;
+const MAX_ITEMS = 200_000, MAX_DEPTH = 100, MAX_PATH_PARTS = 1_000_000;
 /** A transform that says something; others are taken from the element that is referred to. */
 const given = (text: string): boolean => /\S/.test(text) && text.trim() !== 'none' && transform(text) !== undefined;
 const NOTHING: Region = { outline: polygonOf([[-1, -1], [-1, -1]]), evenOdd: false };
@@ -95,7 +95,7 @@ function reversed(outline: Outline): Segment[] {
 }
 
 /** What documents inside of each other count together. */
-interface Budget { items: number; readonly level: number }
+interface Budget { items: number; /** Straight parts of the paths that texts stand on. */ parts: number; readonly level: number }
 
 /** Colours in between that mix as light does. */
 function linear(stops: readonly Stop[]): Stop[] {
@@ -114,8 +114,10 @@ export class Scene {
 	readonly #styles: Styles;
 	readonly #natural = new Map<SvgElement, Style>();
 	readonly #pictures = new Map<string, ReturnType<typeof decodePicture>>();
+	/** Paths under texts by the element that has them, then by direction and by the size that their transforms refer to. */
+	readonly #paths = new Map<SvgElement, Map<string, MeasuredPath>>();
 	#depth = 0;
-	constructor(private readonly root: SvgElement, private readonly refuse: Refuse, private readonly load: LoadImage | undefined, private readonly budget: Budget = { items: 0, level: 0 }) {
+	constructor(private readonly root: SvgElement, private readonly refuse: Refuse, private readonly load: LoadImage | undefined, private readonly budget: Budget = { items: 0, parts: 0, level: 0 }) {
 		this.#styles = new Styles(root, refuse);
 	}
 	/** Style at the element's own place in the document. */
@@ -478,10 +480,11 @@ export class Scene {
 			if (isSvg(file!)) {
 				if (this.budget.level > 4) this.refuse('pictures inside of each other on more than 5 levels');
 				// As in browsers, a document inside cannot load files of its own.
-				const inside = new Scene(parseSvg(svgText(file!), this.refuse), this.refuse, undefined, { items: this.budget.items, level: this.budget.level + 1 }), found = place(...inside.size());
+				const inside = new Scene(parseSvg(svgText(file!), this.refuse), this.refuse, undefined, { ...this.budget, level: this.budget.level + 1 }), found = place(...inside.size());
 				if (!found) return [];
 				const items = inside.draw(multiply(found.at, found.inner));
 				this.budget.items = inside.budget.items;
+				this.budget.parts = inside.budget.parts;
 				return items.length ? [{ items, opacity: 1, clips: [{ outline: polygonOf(square.map(([px, py]) => apply(found.at, px * found.w, py * found.h))), evenOdd: false }] }] : [];
 			}
 			source = decodePicture(file!);
@@ -503,11 +506,19 @@ export class Scene {
 		const own = element.attributes.get('path'), target = own === undefined ? this.#styles.byId(element.attributes.get('href')) : undefined;
 		if (own === undefined && !target && !/^\s*#/.test(element.attributes.get('href') ?? '#')) this.refuse('a reference to another file');
 		if (own === undefined && target?.name !== 'path') return undefined;
-		const style = target && this.#styleOf(target), outline = shapeOf('path', () => own ?? style?.d ?? target?.attributes.get('d'), () => undefined) ?? [];
-		const placed = style?.transform ? transformed(outline, this.#transform(target!, style, view)) : outline, line = element.attributes.get('side') === 'right' ? reversed(placed) : placed;
+		const style = target && this.#styleOf(target), back = element.attributes.get('side') === 'right', key = `${back} ${style?.transform ? view : ''}`, owner = target ?? element;
+		const known = this.#paths.get(owner) ?? new Map<string, MeasuredPath>();
+		this.#paths.set(owner, known);
+		let path = known.get(key);
+		if (!path) {
+			const outline = shapeOf('path', () => own ?? style?.d ?? target?.attributes.get('d'), () => undefined) ?? [], placed = style?.transform ? transformed(outline, this.#transform(target!, style, view)) : outline;
+			path = new MeasuredPath(back ? reversed(placed) : placed);
+			if ((this.budget.parts += path.size) > MAX_PATH_PARTS) this.refuse('text along paths of more than 1,000,000 parts');
+			known.set(key, path);
+		}
 		// A length that the file states for the path counts for the start too.
 		const start = element.attributes.get('startOffset'), stated = Number(target?.attributes.get('pathLength')), font = Number(this.#styleOf(element)['font-size']);
-		return new TextLine(line, (all) => (length(start, { font, percent: all }) ?? 0) * (stated > 0 && !/%\s*$/.test(start ?? '') ? all / stated : 1));
+		return { path, start: (length(start, { font, percent: path.length }) ?? 0) * (stated > 0 && !/%\s*$/.test(start ?? '') ? path.length / stated : 1) };
 	}
 
 	#text(element: SvgElement, style: Style, context: Context): Item[] {

@@ -26,7 +26,7 @@ const INHERITS = new Set(INHERITED);
 const SIZES: Readonly<Record<string, number>> = { 'xx-small': 9, 'x-small': 10, small: 13, medium: 16, large: 18, 'x-large': 24, 'xx-large': 32 };
 const GEOMETRY = new Set('x y width height cx cy r rx ry'.split(' '));
 const RELATIVE = /\d(s?v(?:w|h|i|b|min|max)|[ld]v(?:w|h|i|b|min|max)|r?lh|r?ic|r?cap|r?ch|cq\w+)\b/i;
-const MAX_RULES = 5000, MAX_MATCHES = 5_000_000;
+const MAX_SELECTOR = 1000, MAX_RULES = 5000, MAX_MATCHES = 5_000_000;
 
 /** Document types are dropped; the short names they may define are filled in. */
 function withoutDoctype(source: string, refuse: Refuse): string {
@@ -99,7 +99,7 @@ function declarations(text: string): Declarations {
 	return parts.flatMap((part) => {
 		const at = part.indexOf(':'), name = part.slice(0, at).trim();
 		if (at < 1 || !/^[\w-]+$/.test(name)) return [];
-		const value = part.slice(at + 1).trim(), plain = value.replace(/\s*!\s*important$/i, '');
+		const value = part.slice(at + 1).trim(), plain = value.replace(/!\s*important$/i, '').trimEnd();
 		return [{ name: name.startsWith('--') ? name : name.toLowerCase(), value: plain, important: plain !== value }];
 	});
 }
@@ -167,6 +167,7 @@ function compound(part: string, refuse: () => never): { test: Test; weight: numb
 function selector(text: string, refuse: Refuse): Pick<Rule, 'tests' | 'weight'> | undefined {
 	const tests: { test: Test; link: Link }[] = [], plain = text.trim(), stop = (): never => refuse(`the style selector "${plain.slice(0, 60)}"`);
 	let weight = 0, link: Link = ' ';
+	if (plain.length > MAX_SELECTOR) stop();
 	// Signs inside of brackets join nothing.
 	for (const part of plain.match(/[>+~]|(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? []) {
 		if (part === '>' || part === '+' || part === '~') { if (link !== ' ' || !tests.length) stop(); link = part; continue; }

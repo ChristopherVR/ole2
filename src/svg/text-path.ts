@@ -6,14 +6,14 @@
 
 import { flattened, type Outline, type Point } from './geometry.js';
 
-export class TextLine {
+/** A path that is measured already; texts share it. */
+export class MeasuredPath {
 	readonly #parts: { readonly from: Point; readonly way: Point; readonly at: number; readonly length: number }[] = [];
 	/** Length in pixels. */
 	readonly length: number;
 	/** Where the last part ends. */
 	readonly end: Point;
-	/** `start` is the place on the line where the text begins. */
-	constructor(outline: Outline, readonly start: (length: number) => number) {
+	constructor(outline: Outline) {
 		let at = 0, end: Point = [0, 0];
 		for (const { points, closed } of flattened(outline, 0.01)) {
 			const list = closed ? [...points, points[0]!] : points;
@@ -28,6 +28,10 @@ export class TextLine {
 		this.length = at;
 		this.end = end;
 	}
+	/** Number of straight parts. */
+	get size(): number {
+		return this.#parts.length;
+	}
 	/** Place and direction at a distance from the beginning; undefined beyond the ends. */
 	at(distance: number): { readonly place: Point; readonly way: Point } | undefined {
 		if (!(distance >= 0 && distance <= this.length)) return undefined;
@@ -40,4 +44,9 @@ export class TextLine {
 		const part = this.#parts[low];
 		return part && { way: part.way, place: [part.from[0] + part.way[0] * (distance - part.at), part.from[1] + part.way[1] * (distance - part.at)] };
 	}
+}
+export interface TextLine {
+	readonly path: MeasuredPath;
+	/** Distance along the path where the text begins. */
+	readonly start: number;
 }

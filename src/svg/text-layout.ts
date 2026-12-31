@@ -8,7 +8,7 @@ import { textWidth } from '../chart-picture/emf-canvas.js';
 import { applies, type Refuse, type Style, type Styles, type SvgElement } from './document.js';
 import type { Anchor, Font } from './emf-writer.js';
 import { letterAdvance } from './italic-widths.js';
-import { TextLine } from './text-path.js';
+import type { TextLine } from './text-path.js';
 import { length, share } from './values.js';
 
 export interface TextRun {
@@ -76,7 +76,7 @@ function standing(letters: readonly Letter[], central: boolean, refuse: Refuse):
 }
 /** A letter on a path: its middle stands on the line there, and turns around it. */
 function standingAt(line: TextLine, middle: number, half: number, down: number, turn: number): { x: number; y: number; turn: number } | undefined {
-	const found = line.at(middle);
+	const found = line.path.at(middle);
 	if (!found) return undefined;
 	const { place: [px, py], way: [dx, dy] } = found, own = Math.atan2(dy, dx) + (turn * Math.PI) / 180, [cos, sin] = [Math.cos(own), Math.sin(own)];
 	return { x: px - sin * down - cos * half, y: py + cos * down - sin * half, turn: (own * 180) / Math.PI };
@@ -183,9 +183,9 @@ export function layoutText(element: SvgElement, style: Style, styles: Styles, vi
 		const chunk = letters.slice(start, end), first = chunk[0]!;
 		const { line } = first, before = letters[start - 1]?.line;
 		// Only the place along the path counts there; what follows goes on from the end of the path.
-		if (line) [x, y] = [(first.x ?? 0) + (first.fresh ? line.start(line.length) : 0), 0];
+		if (line) [x, y] = [(first.x ?? 0) + (first.fresh ? line.start : 0), 0];
 		else {
-			if (before) [x, y] = before.end;
+			if (before) [x, y] = before.path.end;
 			x = first.x ?? x;
 			y = first.y ?? y;
 		}
