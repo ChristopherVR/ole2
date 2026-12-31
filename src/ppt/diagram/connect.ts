@@ -93,6 +93,11 @@ export function endsOf(conn: Box): readonly [Box, Box] | undefined {
 				if (found) return found;
 			}
 		}
+		// In a row the next shape stands for a name that does not come any more.
+		if (parent.type === 'snake' || parent.type === 'lin') for (const next of rest) {
+			const found = endIn(next, undefined, false);
+			if (found) return found;
+		}
 		// A named shape may stand before the connector too.
 		for (const next of parent.children.slice(0, at)) {
 			const found = endIn(next, to, false);

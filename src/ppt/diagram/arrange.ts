@@ -145,6 +145,15 @@ export class Arranger {
 			const ring = ringOf(cycle, spots);
 			if (ring) carryOut(cycle, 'diam', (ring.radius * 2) / spots.get(cycle)!.scale, this.settings.budget);
 		}
+		/** The least distance of connectors that the layout makes equally long. */
+		const equal = new Map<unknown, number>();
+		const lengthOf = ({ points: [[x, y], [toX, toY]] }: ReturnType<typeof endPoints>): number => Math.hypot(toX - x, toY - y);
+		for (const conn of conns) {
+			this.settings.budget.spend(5);
+			const group = conn.groups.get('connDist');
+			const ends = group && !isCurve(conn) ? endsOf(conn) : undefined;
+			if (ends) equal.set(group, Math.min(equal.get(group) ?? Infinity, lengthOf(endPoints(conn, ends, spots))));
+		}
 		for (const conn of conns) {
 			this.settings.budget.spend(10);
 			conn.link = undefined;
@@ -153,14 +162,15 @@ export class Arranger {
 			const { scale } = spots.get(conn)!;
 			const run = endPoints(conn, ends, spots);
 			const { points } = run;
-			const length = Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]);
+			const whole = lengthOf(run);
+			const length = equal.get(conn.groups.get('connDist')) ?? whole;
 			conn.values.set('connDist', length / scale);
 			evaluateOwn(conn, this.root, this.settings.budget);
 			conn.values.set('connDist', length / scale);
 			evaluateOwn(conn, this.root, this.settings.budget);
 			const of = (type: string, share = 0): number => (conn.values.get(type) ?? (length / scale) * share) * scale;
 			const arrow = conn.param('dim', '2D') === '2D';
-			const pads = [of('begPad', arrow ? 0.22 : 0), of('endPad', arrow ? 0.25 : 0)] as const;
+			const pads = [of('begPad', arrow ? 0.22 : 0) + (whole - length) / 2, of('endPad', arrow ? 0.25 : 0) + (whole - length) / 2] as const;
 			if (isCurve(conn)) {
 				const size = (type: string, share: number): number => (conn.values.get(type) ?? (valueOf(conn, 'h', conn) ?? 0) * share) * scale;
 				if (!conn.values.has('diam')) throw new Unlaid('Layout has a curved connector without a diameter');
