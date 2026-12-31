@@ -76,12 +76,53 @@ describe('drawing of SmartArt', () => {
 		['process2', 'Lake|-Tide|-of Delta|--Harbour Fjord|--with Lake Harbour and', 169.5, 121.5, [[0, 753, 2152650, 1541543]], [17]],
 		['process2', 'Lake|Reef of|Tide', 80, 480, [[0, 0, 1016000, 1523999], [222250, 1562100, 571500, 685799], [0, 2286000, 1016000, 1523999], [222250, 3848100, 571499, 685799], [0, 4572000, 1016000, 1523999]], [28, 0, 28, 0, 28]],
 		['process1', 'Lake|-Fjord|-Fjord|Reef of|-Fjord|-Fjord', 600, 60, [[1488, 0, 3173759, 762000], [3492624, 0, 672837, 762000], [4444751, 0, 3173759, 762000]], [14, 0, 14]],
+		// Layouts whose stand-ins came later, each in a frame of usual proportions and in a long one.
+		['lProcess3', 'of Coast|-Delta of|--Navigation Storm|--Harbour Tide|--Coast Tide', 700, 260, [[2604, 605730, 5226347, 2090539], [4549526, 783426, 4337868, 1735147]], [65, 30]],
+		['radial1', 'Reef Lighthouse|-in Harbour|--Anchor Ocean Lake|--Anchor Lighthouse and|--Navigation Lagoon Navigation of|-Delta Anchor Delta', 425, 263, [[2235561, 1206861, 926377, 926377], [2559648, 1052312, 278203, 30893], [2235561, 2280, 926377, 926377], [2559648, 2256893, 278203, 30893], [2235561, 2411441, 926377, 926377]], [10, 0, 7, 0, 7]],
+		['hierarchy1', 'the|-in in with Anchor|-Ocean Ocean Navigation|--with Anchor', 94, 544, [[835348, 3589806, 91440, 148762], [568483, 3116239, 312585, 148762], [255897, 3116239, 312585, 148762], [312731, 2791434, 511503, 324804], [369565, 2845426, 511503, 324804], [145, 3265001, 511503, 324804], [56979, 3318993, 511503, 324804], [625316, 3265001, 511503, 324804], [682150, 3318993, 511503, 324804], [625316, 3738568, 511503, 324804], [682150, 3792560, 511503, 324804]], [0, 0, 0, 0, 6, 0, 6, 0, 6, 0, 6]],
+		['matrix3', 'and Harbour Estuary|Anchor Delta Fjord|-Navigation Estuary|-Reef Harbour and in', 118, 545, [[0, 2711450, 1498600, 1498600], [142367, 2853817, 584454, 584454], [771779, 2853817, 584454, 584454], [142367, 3483229, 584454, 584454], [771779, 3483229, 584454, 584454]], [0, 5, 5, 0, 0]],
+		['hProcess9', 'Navigation and Delta Coast|Island and|-Shore the the|--Coast Tide|--Delta Storm|--Wave Wave Wave|Navigation', 267, 461, [[254317, 0, 2882265, 5854700], [3642, 1756410, 1091445, 2341880], [1149727, 1756410, 1091445, 2341880], [2295811, 1756410, 1091445, 2341880]], [0, 14, 14, 14]],
+		['chevron1', 'Estuary the Lighthouse Current|and|Lagoon Lagoon Anchor|-Navigation Current|-Delta Island|-Tide Harbour Anchor', 627, 397, [[4096, 935696, 2795568, 1118227], [2583665, 935696, 2795568, 1118227], [5163234, 935696, 2795568, 1118227], [5163234, 2193703, 2236455, 1912500]], [25, 25, 25, 25]],
+		['chevron1', 'Storm Coast|Storm the Harbour Reef|Reef Anchor|Storm', 141, 466, [[830, 2862395, 483523, 193409], [436002, 2862395, 483523, 193409], [871173, 2862395, 483523, 193409], [1306345, 2862395, 483523, 193409]], [5, 5, 5, 5]],
+		['hList1', 'Delta Navigation|Lake with Navigation|Lake Fjord|Navigation|Harbour Reef Fjord|Storm Harbour', 268, 72, [[955, 256935, 507714, 180928], [955, 437864, 507714, 219600], [579750, 256935, 507714, 180928], [579750, 437864, 507714, 219600], [1158545, 256935, 507714, 180928], [1158545, 437864, 507714, 219600], [1737340, 256935, 507714, 180928], [1737340, 437864, 507714, 219600], [2316134, 256935, 507714, 180928], [2316134, 437864, 507714, 219600], [2894929, 256935, 507714, 180928], [2894929, 437864, 507714, 219600]], [5, 0, 5, 0, 5, 0, 5, 0, 5, 0, 5, 0]],
+		['hList1', 'Estuary in and the|with Fjord Harbour|Coast Lighthouse|Reef Current Storm|Shore Tide Current Ocean|Island in', 786, 90, [[2802, 8342, 1489043, 511434], [2802, 519777, 1489043, 614879], [1700312, 8342, 1489043, 511434], [1700312, 519777, 1489043, 614879], [3397822, 8342, 1489043, 511434], [3397822, 519777, 1489043, 614879], [5095333, 8342, 1489043, 511434], [5095333, 519777, 1489043, 614879], [6792843, 8342, 1489043, 511434], [6792843, 519777, 1489043, 614879], [8490353, 8342, 1489043, 511434], [8490353, 519777, 1489043, 614879]], [14, 0, 14, 0, 14, 0, 14, 0, 14, 0, 14, 0]],
+		['hProcess9', 'Wave|Coast|Shore', 125, 500, [[119062, 0, 1349375, 6350000], [1705, 1905000, 510976, 2540000], [538261, 1905000, 510976, 2540000], [1074818, 1905000, 510976, 2540000]], [0, 11, 11, 11]],
+		['matrix3', 'in and Fjord|in|-and Lighthouse|-Island Anchor', 476, 410, [[419099, 0, 5207000, 5207000], [913765, 494665, 2030730, 2030730], [3100705, 494665, 2030730, 2030730], [913765, 2681605, 2030730, 2030730], [3100705, 2681605, 2030730, 2030730]], [0, 24, 24, 0, 0]],
+		['cycle1', 'Tide Delta Navigation|Ocean Storm|-Current Lake', 733, 64, [[4779869, 208672, 395454, 395454], [4247962, -187, 813174, 813174], [4133775, 208672, 395454, 395454], [4247962, -187, 813174, 813174]], [6, 0, 6, 0]],
+		['cycle1', 'Lake and Current Shore|Fjord and Lighthouse Shore|Shore|-Ocean Lighthouse Navigation Coast|-Shore|Reef Estuary', 605, 236, [[4212652, 67840, 1059857, 1059857], [2343887, 737, 2995724, 2995724], [4212652, 1869502, 1059857, 1059857], [2343887, 737, 2995724, 2995724], [2410990, 1869502, 1059857, 1059857], [2343887, 737, 2995724, 2995724], [2410990, 67840, 1059857, 1059857], [2343887, 737, 2995724, 2995724]], [13, 0, 13, 0, 13, 0, 13, 0]],
+		['hierarchy1', 'Navigation Tide Reef|Shore|Estuary with Reef Wave|-Estuary|Lake and of Tide', 368, 255, [[2834203, 1425490, 91440, 284325], [1369, 804700, 977622, 620790], [109993, 907894, 977622, 620790], [1196240, 804700, 977622, 620790], [1304865, 907894, 977622, 620790], [2391112, 804700, 977622, 620790], [2499737, 907894, 977622, 620790], [2391112, 1709815, 977622, 620790], [2499737, 1813009, 977622, 620790], [3585983, 804700, 977622, 620790], [3694608, 907894, 977622, 620790]], [0, 0, 12, 0, 12, 0, 12, 0, 12, 0, 12]],
+		['orgChart1', 'Island|-in Coast|Ocean Anchor Lake Fjord|-Harbour Delta Coast', 94, 512, [[877831, 3194508, 91440, 113383], [224528, 3194508, 91440, 113383], [287, 2924548, 539920, 269960], [287, 3307891, 539920, 269960], [653591, 2924548, 539920, 269960], [653591, 3307891, 539920, 269960]], [0, 0, 6, 6, 6, 6]],
+		['lProcess3', 'with Lagoon|Harbour|Fjord', 569, 76, [[3245748, 569, 734803, 293921], [3245748, 335639, 734803, 293921], [3245748, 670709, 734803, 293921]], [9, 9, 9]],
 	] as const)('puts the shapes of %s where PowerPoint does', (layout, tree, width, height, places, sizes) => {
 		const found = shapesIn(drawing(added(layout, tree, width, height)));
 		expectPlaces(found, places, width);
 		expect(found.map(({ text }) => text).filter(Boolean).join('|')).toBe(tree.replace(/(^|\|)-+/g, '$1'));
 		// An arrow without a text has no size that can be seen.
 		found.forEach(({ size, text }, i) => text && expect(Math.abs(size - sizes[i]!)).toBeLessThanOrEqual(1));
+	});
+	it('lists the nodes where the columns are too narrow for their texts', () => {
+		const reasons: string[] = [];
+		const document = deck((request) => { reasons.push(request.reason); return undefined; });
+		const add = (layout: string, tree: string, width: number, height: number): string => drawing(document.slides[0]!.addSmartArt({ bounds: { x: 80, y: 80, width: width * 8, height: height * 8 }, layout: `${BASE}layout/${layout}`, nodes: nodesOf(tree) }));
+		const heads = 'One|Two|Three|Four|Five';
+		for (const layout of ['hList1', 'chevron1']) expect(shapesIn(add(layout, `${heads}|-Lighthouses and navigation`, 80, 400))).toHaveLength(1);
+		expect(shapesIn(add('chevron1', Array.from({ length: 9 }, () => 'Lighthouses at the coast|-Storm|-Tide|-Reef|-Fjord|-Delta|-Ocean').join('|'), 560, 40))).toHaveLength(1);
+		document.getBytes();
+		const reason = 'SmartArt has to be laid out again: ';
+		expect(reasons).toEqual([`${reason}Words in a list are too long for the columns of the graphic`, `${reason}Words in a list are too long for the columns of the graphic`, `${reason}Text is too long for the columns of the graphic`]);
+	});
+	it('names the colours of cards and lists as PowerPoint does', () => {
+		// Fill and outline of a card and of the list below a head.
+		const look = (layout: string, colors: string, at: number): string => {
+			const shape = [...drawing(added(layout, layout === 'hList1' ? 'One|-Two' : 'One', 400, 300, { colors: `${BASE}colors/${colors}` })).matchAll(/<dsp:sp [\s\S]*?<\/dsp:sp>/g)][at]![0];
+			const color = (xml: string): string => [...xml.matchAll(/<a:schemeClr val="(\w+)"|<a:(alpha|tint|shade) val="(\d+)"/g)].filter(([, , , value]) => value !== '0' && value !== '100000').map(([, name, by, value]) => name ?? `${by}${Number(value) / 1000}`).join(' ');
+			return [/<a:solidFill>([\s\S]*?)<\/a:solidFill>/.exec(shape)![1]!, /<a:ln[ >][\s\S]*?<a:solidFill>([\s\S]*?)<\/a:solidFill>/.exec(shape)![1]!].map((xml) => color(xml).trim()).join(' / ');
+		};
+		expect(look('hList1', 'accent0_3', 1)).toBe('dk2 alpha90 tint40 / dk2 alpha90 tint40');
+		expect(look('hList1', 'colorful2', 1)).toBe('accent2 tint40 alpha90 / accent2 tint40 alpha90');
+		expect(look('hierarchy1', 'accent1_1', 1)).toBe('accent1 alpha90 tint40 / accent1');
+		expect(look('hierarchy1', 'accent1_5', 1)).toBe('lt1 alpha90 / accent1 shade80');
+		expect(look('hierarchy1', 'accent2_4', 1)).toBe('lt1 alpha90 / accent2 shade80');
 	});
 	it('stands assistants between a root and what is below it', () => {
 		// Two columns that begin at the same edge, row by row; measured in PowerPoint.
@@ -131,7 +172,7 @@ describe('drawing of SmartArt', () => {
 		const reasons: string[] = [];
 		const document = deck((request) => { reasons.push(request.reason); return undefined; });
 		const add = (more: Partial<PptSmartArtOptions>): PptShape => document.slides[0]!.addSmartArt({ bounds: { x: 80, y: 80, width: 4000, height: 3000 }, layout: `${BASE}layout/process1`, nodes: nodesOf('One|Two'), ...more });
-		for (const more of [{ layout: `${BASE}layout/radial2` }, { layout: `${BASE}layout/chevron1` }, { layout: `${BASE}layout/gear1` }, { style: `${BASE}quickstyle/3d1` }]) expect(shapesIn(drawing(add(more))).map(({ text }) => text)).toEqual(['One|Two']);
+		for (const more of [{ layout: `${BASE}layout/radial2` }, { layout: `${BASE}layout/hProcess3` }, { layout: `${BASE}layout/gear1` }, { style: `${BASE}quickstyle/3d1` }]) expect(shapesIn(drawing(add(more))).map(({ text }) => text)).toEqual(['One|Two']);
 		// The stand-in for this one shows a single level.
 		expect(shapesIn(drawing(add({ layout: `${BASE}layout/pyramid1`, nodes: nodesOf('One|-Two') })))).toHaveLength(1);
 		document.getBytes();
