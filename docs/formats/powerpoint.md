@@ -171,6 +171,7 @@ SmartArt is only in the copy. `shape.smartArt` lists its nodes with `id`, `text`
 - `promoteNode`, `demoteNode` and `removeNode` treat the nodes around and below as PowerPoint does. A promoted node takes the ones after it on its old level below itself, a demoted one leaves the nodes below it on their level, and the first node below a removed one takes its place.
 - `setStyleDefinition(xml)` and `setColorDefinition(xml)` give the graphic another quick style or other colours. The definitions are XML that the caller supplies, or that `styleDefinition` and `colorDefinition` of another graphic return.
 - `{ before: id }` and `{ after: id }` add on the level of that node, as in the text pane of PowerPoint. Its button **Add Shape** differs beside a text that is only a bullet: it adds a whole shape.
+- `addNode(text)` without a place adds a last node on the first level. A graphic whose nodes are all gone gets new ones this way.
 - The layout cannot be changed, and new SmartArt cannot be made from nothing.
 
 For other programs the picture is drawn from the drawing part of the copy as a metafile. A changed text gets smaller until it fits, and shadows, bevels and pictures in the graphic are left out. After a change of the nodes the picture is a plain list of them, because only PowerPoint knows the new places; after a change of the style or colours the old picture stays. `fallbackPicture` can give a better one in all these cases.
