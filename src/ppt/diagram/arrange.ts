@@ -211,6 +211,20 @@ export class Arranger {
 		if (conn.param('dim', '2D') === '1D' && conn.param('connRout', 'stra') === 'stra' && !conn.values.has(type)) return 0;
 		return conn.values.get('hArH') ?? valueOf(conn, type, conn)! * (conn.plain.has(type) ? conn.parent?.spread ?? 1 : 1);
 	}
+	/** Remember all fonts, to have them again after an attempt that lowered some. */
+	#keepFonts(): () => void {
+		const { order } = this.root;
+		this.settings.budget.spend(order.length);
+		const caps = order.filter((box) => box.type === 'tx').map((box) => ({ box, own: [...box.caps], shared: [...box.fonts.values()].map((font) => ({ font, most: font.most })) }));
+		return () => {
+			for (const { box, own, shared } of caps) {
+				box.caps.clear();
+				for (const [type, value] of own) box.caps.set(type, value);
+				for (const { font, most } of shared) font.most = most;
+			}
+			this.#again = false;
+		};
+	}
 	/** Lower a font; everything is placed again after that. */
 	#cap(box: Box, type: string, value: number): void {
 		const shared = box.fonts.get(type);
@@ -422,7 +436,12 @@ export class Arranger {
 					attempt(value !== 0 ? approach(least, (by) => {
 						if (this.#again) return false;
 						attempt(by);
-						return inside() && fits();
+						if (Number.isNaN(factor)) return inside() && fits();
+						// Fonts are found once the size is.
+						const undo = this.#keepFonts();
+						inside();
+						if (this.#again) undo();
+						return fits();
 					}) : shrink((by) => {
 						attempt(by);
 						return fits(type);
