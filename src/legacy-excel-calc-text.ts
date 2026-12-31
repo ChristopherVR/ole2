@@ -169,7 +169,9 @@ def('NUMBERVALUE', 'tt?t?', (c, text: string, decimal = c.rules.locale.decimalSe
 	if (part.includes(point) || part.includes(comma)) throw E.VALUE;
 	const bare = whole.replaceAll(comma, '');
 	if (at < 0 && !bare) return 0;
-	// What is left is read as English text, so a point or a comma before thousands may still stand there.
+	// A point or a comma may still stand there only as a sign of the region itself.
+	const { decimalSeparator, thousandsSeparator } = c.rules.locale;
+	if ((bare.includes('.') && decimalSeparator !== '.') || (bare.includes(',') && thousandsSeparator !== ',')) throw E.VALUE;
 	const plain = bare + (at < 0 ? '' : `.${part}`);
 	return finite((parseNumber(plain, { ...c.rules, locale: ENGLISH, regional: false }) ?? invalid()) / 100 ** percent);
 });

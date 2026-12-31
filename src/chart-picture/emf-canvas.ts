@@ -154,6 +154,8 @@ export class EmfCanvas {
 	#origin: Point = [0, 0];
 	/** Colour behind texts one can see through. */
 	ground = 'FFFFFF';
+	/** Excel draws bevels and materials in charts only where the file has both a light and a shape in space. */
+	needsLight = false;
 	/** Shadows and glow lie behind all shapes of a group, so that these are drawn in two rounds. */
 	#round: 'all' | 'behind' | 'front' = 'all';
 	#raster = 0;
@@ -493,9 +495,8 @@ export class EmfCanvas {
 		}
 	}
 	#styled(points: readonly Point[], fill: StyledFill, stroke: Stroke | undefined, frame: Frame): void {
-		// Excel draws bevels and materials of flat shapes only where the file has both a light and a shape in space.
 		const { light, material, bevel: _, ...plainEffects } = fill.effects ?? {};
-		const effects: XlsChartEffects = light !== undefined && material !== undefined ? fill.effects! : plainEffects;
+		const effects: XlsChartEffects = !this.needsLight || (light !== undefined && material !== undefined) ? (fill.effects ?? {}) : plainEffects;
 		if (effects.material === 'legacyWireframe') return this.polygon(points, undefined, stroke ?? { rgb: '000000', width: 0.75 });
 		const look = !effects.bevel && (effects.material !== undefined || effects.light !== undefined) ? flatLook(effects, fill.opacity) : undefined;
 		const base = look ? recolored(fill.base, look.color) : fill.base;

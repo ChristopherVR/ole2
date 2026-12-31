@@ -99,6 +99,7 @@ export class ChartPainter {
 		readonly canvas: EmfCanvas,
 	) {
 		const { chart } = source;
+		canvas.needsLight = true;
 		this.chart = chart;
 		this.size = this.look((chart.axes.value ?? chart.axes.category)?.labelFont).size;
 		const margin = source.sheet ? 4 : 0;
