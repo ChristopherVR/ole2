@@ -288,6 +288,7 @@ export function writeTags(items: readonly Tagged[], end: number): TableUpdates {
 }
 
 export function readExtra(src: EditSource, count: number): Uint8Array[] | undefined {
+	if (EXTRA >= src.ctx.fib.fibRgFcLcbCount) return undefined;
 	const at = src.ctx.pair(EXTRA);
 	if (count === 0) return [];
 	if (at.lcb !== count * EXTRA_SIZE || at.fc > src.ctx.table.length - at.lcb) return undefined;
@@ -341,6 +342,7 @@ export function addComment(
 	const index = referenceIndex(src, 'comments', end);
 	const count = src.structure.comments.length;
 	// Files from before Word 2002 have no dates; replies need the table that holds them.
+	if (reply && EXTRA >= src.ctx.fib.fibRgFcLcbCount) refuse('file-version');
 	const extra = readExtra(src, count) ?? (reply ? Array.from({ length: count }, () => new Uint8Array(EXTRA_SIZE)) : undefined);
 	const { names, bytes: owners } = readOwners(src);
 	const known = names.indexOf(author);

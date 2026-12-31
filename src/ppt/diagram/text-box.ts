@@ -5,8 +5,9 @@
  * @module ppt/diagram/text-box
  */
 
-import { lineHeight, textWidth } from '../../chart-picture/emf-canvas.js';
+import { lineHeight } from '../../chart-picture/emf-canvas.js';
 import { Unlaid } from './definition.js';
+import { wordWidth } from './word-width.js';
 
 export interface Frame {
 	readonly x: number;
@@ -123,16 +124,20 @@ export interface TextRules {
 	/** Space after a paragraph, in parts of a line. */
 	readonly after: number;
 	readonly afterChild: number;
+	/** Whether words that are longer than a line are broken; `known` refuses them in lists. */
+	readonly breaks?: boolean | 'known';
 }
 /** Indent of a bullet, in points. */
 export const bulletIndent = (size: number): number => (size < 12 ? 4.5 : size < 16 ? 9 : size < 20 ? 13.5 : size < 28 ? 18 : 22.5);
 
+/** Height of a line of Aptos in relation to the font size. */
+const APTOS_LINE = 1.220703125;
 const DASHED = /(?=[^-–—])(?<=[^-–—][-–—]+)/;
-/** Lines of a text in a width, or undefined when a word is too long for it. */
-export function lineCount(text: string, room: number, size: number, bold: boolean, face: string): number | undefined {
+/** Lines of a text in a width, or undefined when a word is too long for it. With `breaks` such a word goes on in the next line. */
+export function lineCount(text: string, room: number, size: number, bold: boolean, face: string, breaks = false): number | undefined {
 	let lines = 1;
 	let used = 0;
-	const blank = textWidth(' ', size, bold, face);
+	const blank = wordWidth(' ', size, bold, face);
 	for (const part of text.split(/[\v\n]/)) {
 		if (part !== text && used) {
 			lines++;
@@ -142,9 +147,23 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 			let gap = blank;
 			// A line may end after a hyphen or dash inside a word, and after no other sign.
 			for (const piece of word.split(DASHED)) {
-				const width = textWidth(piece, size, bold, face);
-				if (width > room - 0.01) return undefined;
-				if (used && used + gap + width > room - 0.01) {
+				const width = wordWidth(piece, size, bold, face);
+				if (width > room) {
+					if (!breaks) return undefined;
+					if (used) lines++;
+					used = 0;
+					for (const sign of piece) {
+						const wide = wordWidth(sign, size, bold, face);
+						if (used && used + wide > room) {
+							lines++;
+							used = 0;
+						}
+						used += wide;
+					}
+					gap = 0;
+					continue;
+				}
+				if (used && used + gap + width > room) {
 					lines++;
 					used = width;
 				} else used += (used ? gap : 0) + width;
@@ -155,13 +174,16 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 	return lines;
 }
 /** Height that paragraphs take in a width, in points; infinite when a word does not fit. */
-export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild }: TextRules): number {
-	const line = lineHeight(face);
+export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild, breaks }: TextRules): number {
+	const line = /^aptos$/i.test(face) ? APTOS_LINE : lineHeight(face);
 	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
-	let height = /^aptos/i.test(face) ? 0.0066 * (sizes.first || 0) : 0;
+	let height = /^aptos/i.test(face) ? 0.0066 * ((paragraphs[0]?.level ? sizes.below : sizes.first) || 0) : 0;
 	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
-		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);
+		const wide = room - level * (level ? bulletIndent(size) : 0);
+		const count = lineCount(text, wide, size, bold, face, !!breaks);
+		// Where PowerPoint breaks a word behind a bullet is not known well enough.
+		if (breaks === 'known' && level && lineCount(text, wide, size, bold, face) === undefined) throw new Unlaid('Words in a list are too long for the columns of the graphic');
 		height += count === undefined ? Infinity : count * size * line * (spacing ?? (level ? childShare : lineShare));
 		if (i < paragraphs.length - 1) height += size * line * (level ? afterChild : after);
 	});

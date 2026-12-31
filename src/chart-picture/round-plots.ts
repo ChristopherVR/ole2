@@ -16,6 +16,7 @@ import { heightOf } from './layout.js';
 import { darker } from './paint.js';
 import { HAIRLINE, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
 import { reachOf, sideOf } from './plot-area.js';
+import { PIXELS, pixelWidth } from './screen-widths.js';
 
 const TURN = Math.PI * 2;
 
@@ -339,9 +340,10 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	const earlier = p.chart.earlierLayout ? radarSize(box, look, names) : undefined;
 	const radius = Math.max(5, earlier ? earlier.size / 2 : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
 	const middle = p.frame.x + p.frame.w / 2;
-	// Beside a legend on the left Excel moves the web of the earlier layout until its names would fit on the right in one line. Microsoft Graph does not.
-	const beside = names.filter((_, i) => Math.sin((i / count) * TURN) > 0.2).map((text) => p.textWidth(text, look));
-	const pushed = p.chart.earlierLayout && !look.graph && box.x + box.w / 2 > middle + 1 ? Math.max(middle, p.frame.x + p.frame.w - Math.max(0, ...beside) - 7 - radius) : Infinity;
+	// Beside a legend on the left Excel moves the web of the earlier layout until its names would fit on the right in one line, but not past the middle. Microsoft Graph does not.
+	const right = look.counted ? names : names.filter((_, i) => Math.sin((i / count) * TURN) > 0.2);
+	const beside = right.map((text) => (look.counted ? pixelWidth(text, look) / PIXELS : p.textWidth(text, look)));
+	const pushed = p.chart.earlierLayout && !look.graph && box.x + box.w / 2 > middle + 1 ? Math.max(middle, p.frame.x + p.frame.w - Math.max(0, ...beside) - (look.counted ? 9.5 : 7) - radius) : Infinity;
 	const [cx, cy] = [Math.min(box.x + box.w / 2, pushed), box.y + box.h / 2 + (earlier?.low ?? 0)];
 	p.plot = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
 	drawBack(p);

@@ -275,9 +275,11 @@ export interface DocEditableSection {
 	setFormat(change: DocSectionFormatChange): void;
 	/**
 	 * Remove the break that ends this section. Its text takes over the page setup of the next section, and
-	 * its headers and footers go unless the next section has none of its own.
+	 * its headers and footers go unless the next section has none of its own. Text that ends with the break
+	 * stays a paragraph of its own; with `join` it runs on into the first paragraph of the next section, as
+	 * when Word's user deletes the break.
 	 */
-	removeBreak(): void;
+	removeBreak(options?: { readonly join?: boolean }): void;
 }
 
 export interface DocEditableTextBox extends DocEditableContainer {
@@ -904,7 +906,7 @@ function sectionHandle(editor: DocEditor, section: DocSection): DocEditableSecti
 		get properties() { return editor.read((s) => s.structure.sections[find(s)]!); },
 		get headersFooters() { return editor.read((s) => Object.freeze(headerHandles(editor, s.structure.sections[find(s)]!))); },
 		setFormat(change: DocSectionFormatChange) { editor.apply((s) => formatSection(s, find(s), change)); },
-		removeBreak() { editor.apply((s) => deleteSectionBreak(s, find(s))); },
+		removeBreak(options: { readonly join?: boolean } = {}) { editor.apply((s) => deleteSectionBreak(s, find(s), options.join === true)); },
 	});
 }
 

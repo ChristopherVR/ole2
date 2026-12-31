@@ -339,6 +339,11 @@ export class FormatImport {
 		return difference(look(to), wanted, this.#defaults);
 	}
 
+	/** One property of the text of a paragraph style of this document, or undefined when it is as at first. */
+	property(istd: number, opcode: number): Uint8Array | undefined {
+		return this.#look(`new ${istd} character`, this.#own, istd, 'character', (own) => own).prls.get(opcode);
+	}
+
 	/** Character formatting that undoes what a style of this document sets, but for the language. Word gives it to the line before a table. */
 	plain(istd: number): Uint8Array {
 		return difference(this.#look(`new ${istd} character`, this.#own, istd, 'character', (grpprl) => grpprl), EMPTY, this.#defaults, LANGUAGES);

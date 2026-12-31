@@ -142,7 +142,9 @@ export function vsdEndAtWhole(from: VsdMazeEnd, to: VsdBox, isBegin: boolean): V
 		const place = (to.left > box.left ? 2 : 0) + (to.bottom > box.bottom ? 1 : 0);
 		if (Math.min(gapX, gapY) < APART - EPSILON) {
 			const close = (isBegin ? CLOSE_FROM : CLOSE_TO)[from.side][place]!;
-			if (close !== 'b' && close !== (gapX < gapY - EPSILON ? 'x' : 'y')) return close === 'n' ? null : undefined;
+			// Where they are equally close both ways, neither was seen to hold.
+			const closer = Math.abs(gapX - gapY) < EPSILON ? '' : gapX < gapY ? 'x' : 'y';
+			if (close !== 'b' && close !== closer) return close === 'n' ? null : undefined;
 		}
 		const [first, second] = [...(isBegin ? FROM_POINT : TO_POINT)[from.side][place]!] as [Side, Side?];
 		if (!second) return endAt(first);

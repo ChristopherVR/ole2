@@ -36,6 +36,7 @@ import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 import { changeAuthor } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
 import { chain } from './doc-edit-text.js';
+import { tidily } from './doc-edit-tidy.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { addFloatingPicture, addShape } from './doc-edit-shapes.js';
 import type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange } from './doc-edit-shapes.js';
@@ -150,6 +151,13 @@ export interface DocReplaceOptions {
 	 * and only the text around their marks goes; so does a drawing anchored at the very start, within a paragraph.
 	 */
 	readonly removeAnchors?: boolean;
+	/**
+	 * Tidy up as Word does when its user deletes or types over a selection. A space is added between words that
+	 * would run together, or a superfluous one goes. When text goes from within a paragraph, a paragraph mark
+	 * stays if the range held one after its first character; when new text takes its place, one stays if the
+	 * range ends with one. Without this exactly the range is replaced.
+	 */
+	readonly tidy?: boolean;
 }
 
 const ALIGNMENTS = { start: 'left', center: 'center', end: 'right', justify: 'justify' } as const;
@@ -393,8 +401,12 @@ export class DocDocument extends Ole2DocumentBase {
 	 * asks to delete it as Word does.
 	 */
 	replaceRange(cpStart: number, cpEnd: number, text: string, options: DocReplaceOptions = {}): void {
-		if (!options.removeAnchors) return this.#edit((src) => (keepsAnchors(src, cpStart, cpEnd) ? replaceWithAnchors(src, cpStart, cpEnd, text, true) : replaceText(src, cpStart, cpEnd, text)));
-		this.#edit((src) => ({ ...replaceWithAnchors(src, cpStart, cpEnd, text), withText: true }));
+		const replace = (src: EditSource, from: number, to: number, value: string) => options.removeAnchors ? replaceWithAnchors(src, from, to, value)
+			: keepsAnchors(src, from, to) ? replaceWithAnchors(src, from, to, value, true) : replaceText(src, from, to, value);
+		this.#edit((src) => {
+			const outcome = options.tidy ? tidily(src, cpStart, cpEnd, text, replace) : replace(src, cpStart, cpEnd, text);
+			return options.removeAnchors ? { ...outcome, withText: true } : outcome;
+		});
 	}
 	/** Smart tags: names and attributes that Word put on text. Damaged tables throw. */
 	get smartTags(): readonly DocEditableTag[] { return docHandles.tags(this.#editor, 'smart'); }

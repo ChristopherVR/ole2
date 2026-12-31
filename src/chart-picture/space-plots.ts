@@ -9,9 +9,11 @@ import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsChartAxis, XlsChartGroup, XlsChartView3d } from '../legacy-excel-chart-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Point, Stroke } from './emf-canvas.js';
+import { spaceNames } from './bar-names.js';
 import { axisTitleRoom, lastRoom, fitLines, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
 import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
 import { bodyFill, drawBlock, drawFloorShadow, isWire, roundLight, type BlockFace, type Direction } from './bodies.js';
+import { frontNames } from './point-names.js';
 import { darker, isStyled, plain, shaded } from './paint.js';
 import { HAIRLINE, MAX_POINTS, THIN, type Box, type ChartPainter, type Side } from './painter.js';
 import { reachOf, stackSeries } from './plot-area.js';
@@ -236,6 +238,9 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	// Charts that Excel lays out with its earlier rules start at the edge of the chart, its title and its legend.
 	let beneath: EarlierNames | undefined;
 	let besides: SideNames | undefined;
+	let spread: ReturnType<typeof spaceNames> | undefined;
+	// Every name is also what the file states where Excel leaves names out by itself.
+	const interval = axes.category?.labelInterval && axes.category.labelInterval > 1 ? axes.category.labelInterval : undefined;
 	/** Where the categories stand among the values: at zero, unless their labels belong to the edge. */
 	const foot = chart.earlierLayout && axes.category?.labels === 'nextToAxis' ? scale.at(scale.crossing) : 0;
 	if (chart.earlierLayout) {
@@ -243,25 +248,37 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		const room: Room = { left: plainRoom, right: plainRoom, top: plainRoom, bottom: plainRoom };
 		if (flat) {
 			if (shown(axes.category)) {
-				besides = sideNames(names, categoryLook, (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count, categoryLook.graph ? p.frame : outer, axes.category?.labelInterval);
+				const slot = (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count;
+				spread = categoryLook.counted && spaceNames(names, categoryLook, slot, outer, interval);
+				besides = spread ?? sideNames(names, categoryLook, slot, categoryLook.graph ? p.frame : outer, axes.category?.labelInterval);
 				// Names that stand inside the scene count as well if a title stands beside them.
-				if (!foot || sideTitle) room.left = besideRoom(besides.width) - 5;
+				if (!foot || sideTitle) room.left = spread?.side ?? besideRoom(besides.width) - 5;
 			}
 			if (shown(axes.value)) {
 				room.bottom = rowRoom(valueLook, 1) - 6;
-				room.right = Math.max(plainRoom + 1.5, shareWidth(p.textWidth(valueText(scale.max), valueLook), valueLook, percent) / 2 + 0.7);
+				const half = shareWidth(p.textWidth(valueText(scale.max), valueLook), valueLook, percent) / 2;
+				// The last value reaches over the end of its axis, unless the depth of the scene stands behind it already.
+				const behindIt = ((outer.h - plainRoom - room.bottom) / count) * thick * (1 + view.gapDepth / 100) * (view.depth / 100) * Math.max(0, Math.sin(angle));
+				room.right = Math.max(plainRoom + 1.5, valueLook.counted ? half + 13.2 - behindIt * 0.655 + outer.h * 0.009 - outer.w * 0.0027 : half + 0.7);
+				if (valueLook.counted) room.bottom += 1.5;
+				if (foot && spread) {
+					// The lowest value reaches over the other end. Names beside bars that are all negative stand at the right.
+					room.left = Math.max(room.left, p.textWidth(valueText(scale.min), valueLook) / 2 + 6);
+					if (foot >= 1) room.right = Math.max(room.right, spread.side);
+				}
 			}
 		} else {
 			if (shown(axes.value)) room[valuesLeft ? 'left' : 'right'] = besideRoom(shareWidth(widest(ticks.map(valueText), valueLook), valueLook, percent)) - 3.5;
 			if (aside === 'left' ? !valuesLeft : valuesLeft) room[aside] += sideWidth;
 			// On the other side the last name counts as if it were centred, until the scene is seen almost from its side.
 			if (turned && !under && level45 < 30) room[valuesLeft ? 'left' : 'right'] = Math.max(room[valuesLeft ? 'left' : 'right'], Math.min(outer.w - sideWidth - 60, sideWidth + 6.5 - 135 / count));
-			room.top += 4;
+			room.top += categoryLook.counted ? Math.max(0, 8 - (((outer.h - room.top) * 0.8) / count) * 0.104) : 4;
 			if (shown(axes.category)) {
 				// Excel seems to count on a front of about the height of the scene; its labels never lean.
 				const front = outer.h - room.top - rowRoom(categoryLook, 1) - titled(baseTitle);
-				beneath = levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, axes.category?.labelInterval, false, false, true);
-				if (under && (!foot || baseTitle)) room.bottom = beneath.room - 1;
+				beneath = categoryLook.counted ? frontNames(names, categoryLook, wide, { w: outer.w, h: outer.h - titled(baseTitle) }, p.frame.h, interval) : levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, axes.category?.labelInterval, false, false, true);
+				if (under && foot >= 1 && categoryLook.counted) room.top = Math.max(room.top, beneath.room);
+				else if (under && (!foot || baseTitle)) room.bottom = beneath.room - 1;
 				else if (under && beneath.angle) {
 					// Names that hang from the zero line need what they reach past the lower end of the values.
 					const [up, forward] = [Math.cos, Math.sin].map((of) => of((view.elevation * Math.PI) / 180)) as [number, number];
@@ -273,6 +290,12 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		room[valuesLeft ? 'left' : 'right'] += titled(sideTitle);
 		if (turned && under && sideTitle) room.left = room.right = Math.max(room.left, room.right);
 		room.bottom += baseTitle ? titled(baseTitle) - (flat ? 0 : 9.5) : 0;
+		if (p.counted) {
+			// Names never take all of the chart.
+			const [across, up] = [Math.max(0, outer.w * 0.2 - (outer.w - room.left - room.right)), Math.max(0, outer.h * 0.2 - (outer.h - room.top - room.bottom))];
+			room[room.left > room.right ? 'left' : 'right'] -= across;
+			room[room.top > room.bottom ? 'top' : 'bottom'] -= up;
+		}
 		Object.assign(box, without(outer, room));
 	}
 	const manual = chart.plotArea.place;

@@ -42,6 +42,15 @@ export interface ParsedDocCfbUnwrap extends DocCfbUnwrap {
 	canRewrite: boolean;
 }
 
+/** The file with a whole last sector. Some programs write bytes behind it or cut it short, and Word opens these files. */
+export function wholeSectors(bytes: Uint8Array): Uint8Array {
+	const size = bytes[0x1a] === 4 ? 4096 : 512, over = bytes.length % size;
+	if (!over) return bytes;
+	const out = new Uint8Array(bytes.length + size - over);
+	out.set(bytes);
+	return out;
+}
+
 /** Unwrap a `.doc` payload's CFB container. Returns `undefined` if it is not a readable `WordDocument` CFB payload. */
 export function unwrapDocBytes(bytes: Uint8Array): ParsedDocCfbUnwrap | undefined {
 	if (
@@ -76,17 +85,18 @@ export function unwrapDocBytes(bytes: Uint8Array): ParsedDocCfbUnwrap | undefine
 			tableBytes,
 			canRewrite,
 			rewrap: (editedWordDocBytes, editedTableBytes) => {
+				const whole = wholeSectors(bytes);
 				if (editedWordDocBytes.length === wordDocBytes.length && editedTableBytes.length === tableBytes.length) {
-					const patchedWord = replaceCompoundFileStream(bytes, ['WordDocument'], editedWordDocBytes);
-					if (patchedWord === bytes) throw new DocCfbRewriteError('Cannot safely patch WordDocument');
+					const patchedWord = replaceCompoundFileStream(whole, ['WordDocument'], editedWordDocBytes);
+					if (patchedWord === whole) throw new DocCfbRewriteError('Cannot safely patch WordDocument');
 					if (editedTableBytes.every((value, i) => value === tableBytes[i])) return patchedWord;
 					const patchedTable = replaceCompoundFileStream(patchedWord, [fib.tableStreamName], editedTableBytes);
 					if (patchedTable === patchedWord) throw new DocCfbRewriteError('Cannot safely patch DOC table stream');
 					return patchedTable;
 				}
-				const word = resizeCompoundFileStream(bytes, ['WordDocument'], editedWordDocBytes);
+				const word = resizeCompoundFileStream(whole, ['WordDocument'], editedWordDocBytes, { reuseReleased: true });
 				if (!word.ok) throw new DocCfbRewriteError(`Cannot resize WordDocument: ${word.reason}`);
-				const table = resizeCompoundFileStream(word.bytes, [fib.tableStreamName], editedTableBytes);
+				const table = resizeCompoundFileStream(word.bytes, [fib.tableStreamName], editedTableBytes, { reuseReleased: true });
 				if (!table.ok) throw new DocCfbRewriteError(`Cannot resize DOC table stream: ${table.reason}`);
 				return table.bytes;
 			},

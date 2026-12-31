@@ -84,7 +84,8 @@ export function readDocFib(wordDoc: Uint8Array): ParsedDocFib {
 		throw new Error('Not a WordDocument FIB (bad wIdent)');
 	}
 	const nFibBase = view.getUint16(2, true);
-	if (![0x00c1, 0x00d9, 0x0101, 0x010c, 0x0112].includes(nFibBase))
+	// Word 97 and 2000 for right-to-left languages wrote 0xC0 and 0xC2 ([MS-DOC] 2.5.2).
+	if (![0x00c0, 0x00c1, 0x00c2, 0x00d9, 0x0101, 0x010c, 0x0112].includes(nFibBase))
 		throw new Error('Unsupported Word FIB version');
 
 	const flags1Offset = 0xa;
@@ -106,11 +107,9 @@ export function readDocFib(wordDoc: Uint8Array): ParsedDocFib {
 	const cswNewOffset = fibRgFcLcbOffset + fibRgFcLcbCount * 8;
 	const cswNew = view.getUint16(cswNewOffset, true);
 	if (cswNewOffset + 2 + cswNew * 2 > wordDoc.length) throw new Error('Truncated Word FIB extension');
-	const nFib = cswNew === 0 ? nFibBase : view.getUint16(cswNewOffset + 2, true);
-	const expectedCounts = new Map([[0x00c1, 93], [0x00d9, 108], [0x0101, 136], [0x010c, 164], [0x0112, 183]]);
-	if (expectedCounts.get(nFib) !== fibRgFcLcbCount ||
-		(cswNew !== 0 && cswNew !== (nFib === 0x0112 ? 5 : 2)))
-		throw new Error('Word FIB version and array counts disagree');
+	// Some programs state another version than the length of the array; Word goes by the array.
+	const nFib = new Map([[93, 0x00c1], [108, 0x00d9], [136, 0x0101], [164, 0x010c], [183, 0x0112]]).get(fibRgFcLcbCount);
+	if (nFib === undefined) throw new Error('Unknown length of the Word FIB arrays');
 	const ccpText = view.getInt32(fibRgLw97Offset + 12, true);
 	const otherStories = [4, 5, 7, 8, 9, 10].map((i) => view.getInt32(fibRgLw97Offset + i * 4, true));
 	if (ccpText < 0 || otherStories.some((cp) => cp < 0)) throw new Error('Negative Word story length');

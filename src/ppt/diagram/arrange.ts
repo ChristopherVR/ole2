@@ -10,7 +10,7 @@ import { curveOf, endPoints, endsOf, isCurve, leave, linkOf, ringOf, type Spot }
 import { Unlaid, type Rule } from './definition.js';
 import type { PresNode } from './expand.js';
 import { containersOf, growTree, leavesOf } from './hierarchy.js';
-import { Box, carryOut, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
+import { Box, carryOut, evaluate, evaluateBelow, evaluateOwn, frameOf, leastFont, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
 import { bulletIndent, heightOf, lineCount, textFrame, type Frame, type Paragraph } from './text-box.js';
 
 export interface Settings {
@@ -37,17 +37,21 @@ function shrink(fits: (factor: number) => boolean): number {
 	return low;
 }
 /** Smallest factor up to a limit with which something fits, in five steps; the limit when nothing does. */
-function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor: number) => boolean): number {
-	if (fits(1)) return 1;
-	let [low, high] = [1, limit];
+function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor: number) => boolean, from = 1, isPart = false): number {
+	if (fits(from)) return from;
+	let [low, high] = [from, limit];
+	const growing = isPart ? from : 1;
 	if (limit === Infinity) {
-		for (high = 2; !fits(high); high *= 2) {
+		for (high = growing * 2; !fits(high); high *= 2) {
 			low = high;
-			if (high > 1e4) return high;
+			if (high <= 1e4) continue;
+			if (!nearly) return high;
+			if (nearly(from)) return from;
+			return grow(limit, nearly, undefined, from);
 		}
-	} else if (limit <= 1) return 1;
+	} else if (limit <= from) return from;
 	else if (!fits(limit)) {
-		if (!nearly || nearly(1)) return nearly ? 1 : limit;
+		if (!nearly || nearly(from)) return nearly ? from : limit;
 		if (!nearly(limit)) return limit;
 		fits = nearly;
 	}
@@ -87,6 +91,8 @@ export const turnsText = (box: Box): boolean => {
 	const kind = box.param('autoTxRot', 'upr');
 	return kind === 'none' || (kind === 'grav' && box.turn > 0 && box.turn < 360);
 };
+/** Whether a box is a head with a list below it that grow as far as their texts need. */
+const isColumn = (box: Box): boolean => box.type === 'composite' && box.node.rules.some(({ type, value, target }) => type === 'h' && value === Infinity && target.relation === 'self');
 /** Whether a box stands in a column, where its width takes no room from the others. */
 const isStacked = ({ parent }: Box): boolean => parent?.type === 'lin' && /^from[TB]$/.test(parent.param('linDir', 'fromL'));
 /** Size of a shape in a box of a size: what is turned is as large as the box can hold. */
@@ -108,7 +114,8 @@ function roomOf(box: Box, w: number, h: number): readonly [number, number] {
 export function textPlace(box: Box, w: number, h: number): Frame {
 	const { shape } = box.node;
 	const turn = box.turn;
-	const side = isSide(turn);
+	// A box that a circle leans keeps its text frame when the text leans with it.
+	const side = isSide(turn) && (box.rotation % 90 === 0 || !turnsText(box));
 	const frame = side ? textFrame(shape.type, h, w, box.adjustments) : textFrame(shape.type, w, h, box.adjustments);
 	if (turnsText(box) || !turn) return frame;
 	if (!side) return turn > 90 && turn < 270 ? { ...frame, x: w - frame.x - frame.w, y: h - frame.y - frame.h } : frame;
@@ -123,7 +130,7 @@ export class Arranger {
 	/** Set when a box took others with it that have to be as large. */
 	#grew = false;
 	/** Growth of widths that made a row too long; `free` when the row had room for it. */
-	readonly #widths = new Map<Map<string, number>, { readonly by: number; readonly list: boolean; free: boolean }>();
+	readonly #widths = new Map<Map<string, number>, { by: number; free: boolean; after: number }>();
 	constructor(readonly root: Box, readonly width: number, readonly height: number, readonly settings: Settings) {
 		for (const box of root.order) if (box.type === 'tx') box.paragraphs = settings.paragraphs(box.node);
 		uniteFonts(root);
@@ -147,7 +154,10 @@ export class Arranger {
 			this.#size(this.root);
 			this.place(this.root, 1);
 			if (!this.#again) this.#connect();
-			if (!this.#again) return;
+			if (this.#again) continue;
+			// Columns that just fill the room at the least font can be too long for PowerPoint already.
+			for (const box of this.root.order) if (isColumn(box) && box.parent?.type === 'lin' && box.children[1] && (around(box.children)?.h ?? 0) > box.parent.h * 0.995 && box.children.every((item) => valueOf(item, 'primFontSz')! <= leastFont(item))) throw new Unlaid('Text is too long for the columns of the graphic');
+			return;
 		}
 		throw new Unlaid('Layout does not come to rest');
 	}
@@ -272,7 +282,7 @@ export class Arranger {
 		box.w = valueOf(box, 'w', box)!;
 		box.h = valueOf(box, 'h', box)!;
 	}
-	#textFits(box: Box, scale: number): boolean {
+	#textFits(box: Box, scale: number, breaks = false): boolean {
 		this.settings.budget.spend(box.paragraphs.reduce((sum, { text }) => sum + 1 + text.length / 8, 1));
 		if (box.paragraphs.every(({ text }) => !text)) return true;
 		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
@@ -280,24 +290,17 @@ export class Arranger {
 		const params = box.node.algorithm.params;
 		const share = (name: string, standard: number): number => Number(params.get(name) ?? standard) / 100;
 		const height = heightOf(box.paragraphs, { first: of('primFontSz'), below: of('secFontSz') }, frame.w - of('lMarg') - of('rMarg'), {
-			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15),
+			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15), breaks: breaks && box.parent && isColumn(box.parent) ? 'known' : breaks,
 		});
-		return height <= frame.h - of('tMarg') - of('bMarg') - 0.045;
+		return height <= frame.h - of('tMarg') - of('bMarg') - 0.015;
 	}
-	/** Whether every paragraph of a box, taken alone, fits it on one line. */
+	/** Whether every paragraph of a box has room for it on one line, however high they are together. */
 	#linesFit(box: Box, scale: number): boolean {
-		const { paragraphs } = box;
 		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
 		const room = frame.w - valueOf(box, 'lMarg')! - valueOf(box, 'rMarg')!;
-		return paragraphs.length > 1 && paragraphs.every((paragraph) => {
-			const { text, level, bold } = paragraph;
-			const size = paragraph.size ?? valueOf(box, level ? 'secFontSz' : 'primFontSz')!;
-			if ((lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, this.settings.face) ?? 2) > 1) return false;
-
-			box.paragraphs = [paragraph];
-			const fits = this.#textFits(box, scale);
-			box.paragraphs = paragraphs;
-			return fits;
+		return box.paragraphs.every(({ text, level, bold, size: own }) => {
+			const size = own ?? valueOf(box, level ? 'secFontSz' : 'primFontSz')!;
+			return lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, this.settings.face) === 1;
 		});
 	}
 	#text(box: Box, scale: number, size = true): boolean {
@@ -305,7 +308,7 @@ export class Arranger {
 		const kept = size ? this.#widths.get(holder) : undefined;
 		// Once the row is made smaller, a box with a list takes no more room than it wants by itself.
 		const zoom = zoomed(box, 'w');
-		if (kept && !kept.free) holder.set('w', kept.list && zoom < 1 ? Math.max(1, Math.min(kept.by, 1 / zoom)) : kept.by);
+		if (kept) holder.set('w', kept.free && zoom < 1 && kept.by * zoom > 1 ? Math.min(kept.after, kept.by * zoom) / zoom : kept.free ? kept.after : kept.by);
 		if (size) this.#size(box);
 		if (this.#textFits(box, scale)) return true;
 		for (const rule of box.node.rules) {
@@ -322,35 +325,58 @@ export class Arranger {
 				evaluateOwn(box, this.root, this.settings.budget);
 				this.#size(box);
 				if (this.#textFits(box, scale)) return true;
+				// A box that can be of any width tries every font with that.
+				if (box.node.rules.some((rule) => rule.type === 'w' && rule.value === Infinity)) return false;
 			}
 			return false;
 		}
 		if (type === 'w' || type === 'h' || type === 'diam') {
 			// Once its containers are smaller, a box does not grow any more.
-			if (type !== 'diam' && zoomed(box, type) < 1) return false;
 			const holder = box.groups.get(type)?.grown ?? box.grown;
+			const zoom = type === 'diam' ? 1 : zoomed(box, type);
+			const wide = type === 'w' && zoom < 1 ? this.#widths.get(holder) : undefined;
+			if (zoom < 1 && !(wide?.free && wide.by * zoom > 1)) return false;
 			const before = holder.get(type) ?? 1;
 			const base = valueOf(box, type)! / before;
 			if (!(base > 0) || base === Infinity) return false;
-			const limit = Math.min(Math.min(...(box.most.get(type)?.values() ?? [])) / base, value === Infinity ? Infinity : Number.isNaN(factor) ? value / (box.values.get(type) ?? base) : factor / (box.factors.get(type) ?? 1));
+			const limit = Math.min(Math.min(box.ceilings.get(type) ?? Infinity, ...(box.most.get(type)?.values() ?? [])) / base, value === Infinity ? Infinity : Number.isNaN(factor) ? value / (box.values.get(type) ?? base) : factor / (box.factors.get(type) ?? 1));
+			// No height helps a word that is too long for a line, so that it is broken once the font is as small as it can be.
+			const tall = type === 'h' && value === Infinity && !(valueOf(box, 'primFontSz')! > leastFont(box));
 			const attempt = (by: number): boolean => {
 				holder.set(type, by);
 				evaluateOwn(box, this.root, this.settings.budget);
 				this.#size(box);
-				return this.#textFits(box, scale);
+				return this.#textFits(box, scale, tall);
 			};
 			// When the whole text fits at no width, that is enough at which each of its paragraphs would fit on a line of its own.
-			const nearly = type === 'w' && value !== Infinity && !isStacked(box) ? (by: number): boolean => {
+			const nearly = type === 'w' && (value === Infinity || !isStacked(box) || !(valueOf(box, 'primFontSz')! > leastFont(box))) ? (by: number): boolean => {
 				attempt(by);
 				return this.#linesFit(box, scale);
 			} : undefined;
-			// That width stays when the font becomes smaller later.
+			if (wide) {
+				wide.after = grow(limit, (by) => attempt(by / zoom), (by) => nearly!(by / zoom), wide.after);
+				attempt(Math.min(wide.after, wide.by * zoom) / zoom);
+				if (holder.get(type) !== before && holder !== box.grown) this.#grew = true;
+				return true;
+			}
 			const kept = this.#widths.get(holder);
-			const by = !kept || kept.free ? Math.max(before, grow(limit, attempt, kept ? undefined : nearly)) : before;
-			if (nearly && !kept && by > 1) this.#widths.set(holder, { by, list: box.paragraphs.length > 1, free: false });
-			attempt(by);
+			// A width that is enough for a text stays when the font becomes smaller later.
+			const by = !(before < limit) ? before : grow(limit, attempt, nearly, before, type === 'h');
+			if (type === 'w' && value === Infinity && by > before && by * base > (box.parent?.w ?? Infinity) + near && valueOf(box, 'primFontSz')! > leastFont(box)) {
+				// It takes the whole width of what it is in when that is enough.
+				if (attempt(box.parent!.w / base)) return true;
+				attempt(before);
+				return false;
+			}
+			const fits = attempt(by);
+			if (nearly && value !== Infinity && !isStacked(box) && by > before) {
+				const after = fits || by < limit ? by : kept?.after ?? 1;
+				if (!kept) this.#widths.set(holder, { by, after, free: false });
+				else if (kept.free) kept.after = by;
+				else [kept.by, kept.after] = [by, after];
+			}
 			if (by !== before && holder !== box.grown) this.#grew = true;
-			return this.#textFits(box, scale);
+			return fits;
 		}
 		return false;
 	}
@@ -365,6 +391,7 @@ export class Arranger {
 		const { budget } = this.settings;
 		const inside = (): boolean => {
 			let good = true;
+			let grew = this.#grew;
 			for (let turn = 0; turn < 3; turn++) {
 				good = true;
 				this.#grew = false;
@@ -377,26 +404,38 @@ export class Arranger {
 				// Boxes can go by the size of others, which has changed now.
 				const sizes = children.map((next) => [valueOf(next, 'w', next)!, valueOf(next, 'h', next)!]);
 				evaluateBelow(box, this.root, budget);
+				grew ||= this.#grew;
 				if (!this.#grew && children.every((next, i) => valueOf(next, 'w', next)! === sizes[i]![0] && valueOf(next, 'h', next)! === sizes[i]![1])) break;
 			}
+			// Boxes that are kept equal can be in other containers too.
+			this.#grew = grew;
 			return good;
 		};
 		const fits = (type?: 'w' | 'h', by = 1): boolean => {
 			const need = needs(by);
 			return (type === 'h' || need.w <= box.w + near) && (type === 'w' || need.h <= box.h + near);
 		};
-		if (children.some((next) => next.fitX !== 1 || next.fitY !== 1)) {
+		const release = (): void => {
+			if (children.every((next) => next.fitX === 1 && next.fitY === 1)) return;
 			for (const next of children) {
 				next.fitX = next.fitY = next.ownX = next.ownY = next.crossX = next.crossY = 1;
 				next.slot = undefined;
 			}
 			evaluateBelow(box, this.root, budget);
-		}
+		};
+		release();
+		/** Rules that name a size, once they were carried out. */
+		const aimed = new Set<Rule>();
 		/** Widths that grew stay so only when that made the row too long. */
 		const finish = (good: boolean): boolean => {
 			const wide = children.map((next) => this.#widths.get(next.groups.get('w')?.grown ?? next.grown)).filter((item) => item && !item.free);
-			if (!wide.length || children.some((next) => zoomed(next, 'w') < 1)) return good;
-			for (const item of wide) item!.free = true;
+			if (!wide.length) return good;
+			const zoom = zoomed(children[0]!, 'w');
+			if (zoom < 1 ? !wide.some((item) => item!.by * zoom > 1) : wide.length > 1) return good;
+			for (const item of wide) {
+				item!.free = true;
+				item!.after = 1;
+			}
 			for (const next of children) (next.groups.get('w')?.grown ?? next.grown).delete('w');
 			evaluateBelow(box, this.root, budget);
 			return inside() && !this.#again;
@@ -414,7 +453,8 @@ export class Arranger {
 				box[type] = need;
 			}
 			if (good && fits(undefined, box.zoom)) return finish(true);
-			for (const { type, target, value, factor } of rules) {
+			for (const rule of rules) {
+				const { type, target, value, factor } = rule;
 				const boxes = targetsOf(box, target);
 				if (type === 'primFontSz' || type === 'secFontSz') {
 					const now = Math.max(...boxes.map((item) => valueOf(item, type)!));
@@ -422,10 +462,14 @@ export class Arranger {
 						for (const item of boxes) if (valueOf(item, type)! === now) this.#cap(item, type, now - 1);
 						return false;
 					}
-				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : (!Number.isNaN(factor) || (value > 0 && value < Infinity)) && !fits())) {
+				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : (!Number.isNaN(factor) || (value > 0 && value < Infinity)) && (!fits() || (!good && value > 0 && !aimed.has(rule))))) {
+					if (value > 0 && !good && !aimed.has(rule)) release();
 					const size = valueOf(boxes[0]!, type)!;
 					const least = value === 0 ? 0 : value > 0 ? value / size : factor / (boxes[0]!.factors.get(type) ?? 1);
-					if (!(least < 1)) continue;
+					// Texts that do not fit make their boxes at once as large as the rule lets them be.
+					const grows = value > 0 && least > 1 && !good;
+					if (!grows && (!(least < 1) || (Number.isNaN(value) && fits()))) continue;
+					aimed.add(rule);
 					// Others can go by the size, so that the constraints are carried out again.
 					const attempt = (by: number): void => {
 						for (const item of boxes) item.shares.set(type, by);
@@ -435,10 +479,13 @@ export class Arranger {
 							this.#size(next);
 						}
 					};
-					attempt(value !== 0 ? approach(least, (by) => {
+					attempt(grows ? least : value !== 0 ? approach(least, (by) => {
 						if (this.#again) return false;
 						attempt(by);
-						if (Number.isNaN(factor)) return inside() && fits();
+						if (Number.isNaN(factor)) {
+							inside();
+							return !this.#again && fits();
+						}
 						// Fonts are found once the size is.
 						const undo = this.#keepFonts();
 						inside();
@@ -448,6 +495,8 @@ export class Arranger {
 						attempt(by);
 						return fits(type);
 					}));
+					// Columns that have become narrower grow from the start again.
+					if (value === 0) for (const next of children) if (isColumn(next) || next.type === 'lin') for (const item of next.children) if (item.type === 'tx' && zoomed(item, 'h') === 1) (item.groups.get('h')?.grown ?? item.grown).delete('h');
 					good = inside();
 					if (this.#again) return false;
 				}
@@ -489,8 +538,11 @@ export class Arranger {
 						}
 						const room = rooms[type];
 						const used = Math.max(next.inner?.[type] ?? 0, next.extent?.[type] ?? next[type]);
-						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) next[type === 'w' ? 'crossX' : 'crossY'] *= by;
-						else if (used && room && room !== Infinity) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
+						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) {
+							// PowerPoint lets the head of such a box cover its list then, by sizes that are not known.
+							if (type === 'h' && isColumn(next)) throw new Unlaid('Text is too long for the columns of the graphic');
+							next[type === 'w' ? 'crossX' : 'crossY'] *= by;
+						} else if (used && room && room !== Infinity && (shape === 'each' || next.inner || used > room)) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
 						next[fit] *= by;
 					}
 				}
@@ -549,7 +601,8 @@ export class Arranger {
 	#space(box: Box, name: string): number {
 		const { source, constraint } = [...box.lines].reverse().find((line) => line.constraint.type === name && line.targets[0] === box && line.constraint.refType && line.source?.parent === box && line.constraint.operator !== 'lte' && line.constraint.operator !== 'gte') ?? {};
 		const type = constraint?.refType;
-		if (source?.slot && (type === 'w' || type === 'h')) return source.slot[type] * constraint!.factor;
+		const most = Math.min(...(box.most.get(name)?.values() ?? [])) * (box.children[0]?.fitY ?? 1);
+		if (source?.slot && (type === 'w' || type === 'h')) return Math.min(most, source.slot[type] * constraint!.factor);
 		return (valueOf(box, name) ?? 0) * (box.children[0]?.fitY ?? 1);
 	}
 	/** Rows of boxes, each of which starts where the last one is full. */
@@ -577,16 +630,18 @@ export class Arranger {
 		const fixed = kind === 'fixed' ? Math.max(1, Number(box.param('bkPtFixedVal', '2'))) : 0;
 		const spacing = (): number => this.#space(box, 'sp');
 		const shift = Number(box.values.get('alignOff') ?? 0);
+		/** Boxes in each row of a balanced list. */
+		let balanced = 0;
 		interface Row { readonly items: readonly { readonly box: Box; readonly gap: number }[]; readonly long: number; readonly deep: number; readonly next: number }
 		const rowsAt = (zoom: number): Row[] => {
 			this.settings.budget.spend(items.length + 1);
-			const split = (most: number): Row[] => {
+			const split = (most: number, by = zoom): Row[] => {
 				const rows: { box: Box; gap: number }[][] = [];
 				let used = 0;
 				for (const item of items) {
 					const row = rows.at(-1);
 					const more = item.gap + size(item.box, long);
-					if (row && row.length < most && (fixed || (used + more) * zoom <= box[long] + near)) {
+					if (row && row.length < most && (fixed || (used + more) * by <= box[long] + near)) {
 						row.push(item);
 						used += more;
 					} else {
@@ -600,8 +655,10 @@ export class Arranger {
 					return { items: row, long: row.reduce((sum, item, i) => sum + (i ? item.gap : 0) + size(item.box, long), 0), deep: Math.max(...row.map((item) => size(item.box, deep))), next: items[first]?.gap ?? 0 };
 				});
 			};
-			const rows = split(fixed || Infinity);
-			return kind === 'bal' && rows.length > 1 ? split(Math.ceil(items.length / rows.length)) : rows;
+			if (kind !== 'bal') return split(fixed || Infinity);
+			// Balanced rows stay as they are when their boxes become smaller.
+			if (!balanced || items.every(({ box: next }) => next.fitX === 1 && next.fitY === 1)) balanced = Math.ceil(items.length / split(Infinity, 1).length);
+			return split(balanced, 0);
 		};
 		/** Starts of the rows, along and across, without the zoom. */
 		const starts = (rows: readonly Row[]): { readonly along: number; readonly down: number }[] => {
@@ -719,6 +776,10 @@ export class Arranger {
 	#cycle(box: Box, scale: number): boolean {
 		const isLink = ({ node, type }: Box): boolean => type === 'conn' || /Trans$/.test((node.content[0] ?? node.point).type);
 		const items = box.children.filter((next) => !isLink(next));
+		const links = box.children.flatMap((link, i) => {
+			const from = box.children[i - 1];
+			return link.type === 'conn' && from && items.includes(from) ? [{ from, link }] : [];
+		});
 		const middle = box.param('ctrShpMap', 'none') === 'fNode' ? items.shift() : undefined;
 		const start = Number(box.param('stAng', '0'));
 		const span = Number(box.param('spanAng', '360'));
@@ -765,7 +826,14 @@ export class Arranger {
 			const all = middle ? [middle, ...items] : items;
 			if (!all.length) return { x: 0, y: 0, w: 0, h: 0 };
 			const [x, y] = [Math.min(...all.map((next) => next.x)), Math.min(...all.map((next) => next.y))];
-			return { x, y, w: Math.max(...all.map((next) => next.x + next.w)) - x, h: Math.max(...all.map((next) => next.y + next.h)) - y };
+			// A link starts where the box before it does, and can be the larger one of both.
+			const right = ({ from, link }: { from: Box; link: Box }): number => from.x + (link.values.has('w') ? link.w : 0);
+			const bottom = ({ from, link }: { from: Box; link: Box }): number => from.y + (link.values.has('h') ? link.h : 0);
+			return {
+				x, y,
+				w: Math.max(...all.map((next) => next.x + next.w), ...links.map(right)) - x,
+				h: Math.max(...all.map((next) => next.y + next.h), ...links.map(bottom)) - y,
+			};
 		};
 		this.settings.budget.spend(items.length * 4);
 		const good = this.#settle(box, scale, (zoom) => {
@@ -858,6 +926,13 @@ export class Arranger {
 			if (!fits(boxes[0]!.shares.get(type) ?? 1)) fits(approach(least, fits));
 		}
 	}
+	/** Height that boxes kept equal can have: that of the first one, which they grow with. */
+	#mostHeight(box: Box): number {
+		const group = box.groups.get('h');
+		if (!group || zoomed(box, 'h') === 1 || !box.node.rules.some(({ type, target, value }) => type === 'h' && value === Infinity && target.relation === 'self')) return Infinity;
+		const first = box.parent?.children.find((next) => next.groups.get('h') === group);
+		return !first?.extent || first === box ? Infinity : Math.max(first.h, first.extent.h);
+	}
 	#composite(box: Box, scale: number, turn = 0): boolean {
 		if (!turn && box.node.rules.length) this.#lessen(box);
 		let good = true;
@@ -877,12 +952,14 @@ export class Arranger {
 		if (box.type === 'sp') return good;
 		let extent = around(box.children);
 		if (!extent) return good;
-		if (box.inner && box.slot) {
+		if (box.slot && (box.inner || box.parent?.type === 'snake')) {
 			// PowerPoint places the children again in the room that they take up, but does not size them again.
-			const by = Math.min(1, box.slot.w / box.inner.w, box.slot.h / box.inner.h);
-			if (by < 1 - near) {
+			const size = box.inner ?? box;
+			const [wide, high] = [Math.min(1, box.slot.w / size.w), Math.min(1, box.slot.h / size.h)];
+			const [byX, byY] = box.inner ? [Math.min(wide, high), Math.min(wide, high)] : [wide, high];
+			if (Math.min(byX, byY) < 1 - near) {
 				for (const next of box.children) {
-					const at = (type: string): number => valueOf(next, type)! * (next.tied.has(type) ? by : 1);
+					const at = (type: string): number => valueOf(next, type)! * (next.tied.has(type) ? (/[lrX]$/.test(type) ? byX : byY) : 1);
 					next.x = next.values.has('l') ? at('l') : next.values.has('r') ? at('r') - next.w : next.values.has('ctrX') ? at('ctrX') - next.w / 2 : 0;
 					next.y = next.values.has('t') ? at('t') : next.values.has('b') ? at('b') - next.h : next.values.has('ctrY') ? at('ctrY') - next.h / 2 : 0;
 				}
@@ -891,13 +968,24 @@ export class Arranger {
 		}
 		if (turn < 4 && this.#isWhole(box)) {
 			// What stands out of the graphic is made smaller in that direction only.
-			const [x, y] = [this.width / extent.w, this.height / extent.h];
+			let [x, y] = [this.width / extent.w, this.height / extent.h];
+			// A graphic that keeps its proportions becomes smaller as a whole.
+			if (Number(box.param('ar', '0'))) x = y = Math.min(x, y);
 			if (x < 0.999 || y < 0.999) {
 				if (x < 0.999) for (const name of ['crossX', 'tightX'] as const) box[name] *= x;
 				if (y < 0.999) for (const name of ['crossY', 'tightY'] as const) box[name] *= y;
 				evaluateBelow(box, this.root, this.settings.budget);
 				return this.#composite(box, scale, turn + 1);
 			}
+		}
+		const most = this.#mostHeight(box);
+		if (extent.h > most * 1.001) {
+			const by = most / extent.h;
+			for (const next of box.children) {
+				next.y = extent.y + (next.y - extent.y) * by;
+				next.h *= by;
+			}
+			extent = { ...extent, h: most };
 		}
 		// What the children take up stands in the middle of the frame, if the layout does not say otherwise.
 		const shift = (name: string, size: 'w' | 'h', from: number): number => {

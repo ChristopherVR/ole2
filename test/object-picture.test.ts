@@ -69,6 +69,20 @@ describe('pictures of embedded files', () => {
 		expect(texts(picture)).toContain('up');
 		expect(texts(picture)).not.toContain('several words in one cell');
 	});
+	it('lays out a chart no newer Excel saved for the resolution of the screen', () => {
+		const data = book((document) => {
+			const sheet = document.sheets[0]!;
+			sheet.setCells([5, 2, 7].flatMap((value, row) => [{ row, col: 0, value: `Branch ${row}` }, { row, col: 1, value }]));
+			sheet.insertChart({ type: 'column', series: [{ values: 'Sheet1!$B$1:$B$3', categories: 'Sheet1!$A$1:$A$3' }] }, { row: 5, col: 0 });
+		});
+		for (const chart of [true, false]) {
+			const drawn = (dpi?: number) => Buffer.from(drawObjectPicture({ data, chart, dpi }, { width: 360, height: 240 })).toString('base64');
+			expect(drawn(96)).toBe(drawn());
+			expect(drawn(192)).not.toBe(drawn());
+			expect(drawn(144)).toBe(drawn(192));
+		}
+		for (const dpi of [0, 47, 961, NaN]) expect(() => drawObjectPicture({ data, dpi })).toThrow(RangeError);
+	});
 	it('draws the charts, shapes and bitmaps on a sheet, and a chart sheet', () => {
 		const chart = { type: 'column', title: 'On the sheet', series: [{ values: 'Sheet1!$A$1:$A$3' }] } as const;
 		const cells = [5, 2, 7].map((value, row) => ({ row, col: 0, value }));

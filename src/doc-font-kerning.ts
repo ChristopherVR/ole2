@@ -7,6 +7,7 @@
  *
  * @module doc-font-kerning
  */
+import { fontKey } from './doc-font-widths.js';
 
 /**
  * 95 characters give the class of the first letter of a pair and 95 that of the second, `A` for none. A row for
@@ -112,14 +113,14 @@ const DIGITS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/
 
 /** What kerning adds to the width of a text, in ems. */
 export function fontKerning(text: string, fontName: string, bold: boolean, italic: boolean): number {
-	const faces = FONTS[fontName.toLowerCase()];
+	const faces = FONTS[fontKey(fontName)];
 	const list = faces && LISTS[faces[Number(bold) + Number(italic) * 2] ?? faces[0]!];
 	if (!list) return 0;
 	const rows = list.slice(190).split('.').map((row) => row.split(','));
 	const places: number[] = [];
 	for (const c of text.normalize('NFD')) {
 		if (!/\p{M}/u.test(c)) places.push((c === '\u00a0' ? 32 : c.charCodeAt(0)) - 32);
-		else if (places.length && PLAIN_ONLY.has(fontName.toLowerCase())) places[places.length - 1] = -1;
+		else if (places.length && PLAIN_ONLY.has(fontKey(fontName))) places[places.length - 1] = -1;
 	}
 	let sum = 0;
 	for (let i = 1; i < places.length; i++) {

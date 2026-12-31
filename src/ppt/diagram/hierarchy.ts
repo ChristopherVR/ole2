@@ -43,12 +43,16 @@ export function growTree(tree: Box, zoom: number, spread: number, budget: Budget
 		}
 	};
 	const space = (box: Box, name: string): number => (valueOf(box, name) ?? 0) * spread;
+	/** In layouts that have room for assistants, PowerPoint keeps branches apart by their shapes alone. */
+	const isPlain = !containersOf(tree).some(({ type, children }) => type === 'hierRoot' && children.filter((next) => next.type === 'hierChild').length > 1);
+	/** Whether nothing is behind a shape that is itself behind the root of its branch: nothing of a later branch goes there then. */
+	const isLast = (item: Item): boolean => isPlain && item.x > near && !item.box.parent!.children.some((next) => next.type === 'hierChild' && next.children.length);
 	/** Way that a branch has to go so that it stays apart from the others, along x or y. */
 	const apart = (before: readonly Item[], { items }: Branch, room: number, flat: boolean): number => {
 		budget.spend(before.length * items.length);
 		let way = -Infinity;
 		for (const a of before) for (const b of items) {
-			const meets = flat ? a.y < b.y + b.h - near && b.y < a.y + a.h - near : a.x < b.x + b.w - near && b.x < a.x + a.w - near;
+			const meets = flat ? a.y < b.y + b.h - near && b.y < a.y + a.h - near : a.x < b.x + b.w - near && (b.x < a.x + a.w - near || isLast(a));
 			if (meets) way = Math.max(way, flat ? a.x + a.w + room - b.x : a.y + a.h + room - b.y);
 		}
 		return way;

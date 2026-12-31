@@ -67,7 +67,7 @@ export function insertOleObject(editor: XlsWorkbookEditor, tab: number, input: X
 	if ((!linked && (autoUpdate !== undefined || part != null)) || ((linked || camera) && fileName !== undefined) || (camera && icon)) refuse('object-is-linked-or-embedded');
 	const { width, height } = place;
 	if (camera && image === undefined) refuse('picture-format-not-supported');
-	const preview = image === undefined ? drawObjectPicture({ data, path, fileName, icon }, width && height ? { width, height } : undefined) : officeImage(image);
+	const preview = image === undefined ? drawObjectPicture({ data, path, fileName, icon, dpi: editor.dpi }, width && height ? { width, height } : undefined) : officeImage(image);
 	const metafile = parseImage(preview).metafile !== undefined;
 	const edit = new DrawingEdit(editor, tab);
 	let source: Uint8Array;

@@ -7,7 +7,7 @@ export interface CompoundAllocationTable {
 }
 
 const HEADER_FAT_SLOTS = 109;
-const END = 0xfffffffe, FAT = 0xfffffffd, DIFAT = 0xfffffffc;
+const FREE = 0xffffffff, END = 0xfffffffe, FAT = 0xfffffffd, DIFAT = 0xfffffffc;
 /** [MS-CFB] 2.2: v3 files stay below 2 GiB. The same offset starts the v4 range lock sector. */
 const RANGE_LOCK_OFFSET = 0x7fffff00;
 
@@ -19,11 +19,13 @@ export function writeCompoundStreamSize(view: DataView, entryOffset: number, siz
 
 /** Append allocations without relocating any existing physical sector. FAT and
  * DIFAT sectors are appended as needed. Undefined when the file would pass the
- * v3 size limit or cannot be allocated. */
+ * v3 size limit or cannot be allocated. The payloads take the sectors in `places`
+ * first; those must be free or about to be released. */
 export function appendCompoundAllocations(
 	input: Uint8Array,
 	table: CompoundAllocationTable,
 	payloads: readonly Uint8Array[],
+	places: readonly number[] = [],
 ): {
 	bytes: Uint8Array;
 	view: DataView;
@@ -34,9 +36,10 @@ export function appendCompoundAllocations(
 	const sectorCount = input.length / sectorSize - 1;
 	const entriesPerFat = sectorSize / 4, perDifat = entriesPerFat - 1;
 	const counts = payloads.map((payload) => Math.ceil(payload.length / sectorSize));
-	const payloadSectors = counts.reduce((sum, count) => sum + count, 0);
 	// A v4 file past 2 GiB reserves the sector holding the range lock bytes.
 	const lockId = sectorSize === 4096 ? Math.floor(RANGE_LOCK_OFFSET / sectorSize) - 1 : -1;
+	const free = places.filter((id) => id !== lockId);
+	const payloadSectors = Math.max(0, counts.reduce((sum, count) => sum + count, 0) - free.length);
 	let fatCount = table.fatIds.length, difatCount = table.difatIds.length, totalSectors = 0;
 	for (;;) {
 		difatCount = Math.max(difatCount, Math.ceil((fatCount - HEADER_FAT_SLOTS) / perDifat));
@@ -57,9 +60,15 @@ export function appendCompoundAllocations(
 		return next++;
 	};
 	const offset = (id: number) => (id + 1) * sectorSize;
+	let used = 0;
 	const chains: number[][] = payloads.map((payload, index) => {
-		const chain = Array.from({ length: counts[index]! }, take);
-		chain.forEach((id, i) => bytes.set(payload.subarray(i * sectorSize, (i + 1) * sectorSize), offset(id)));
+		const chain = Array.from({ length: counts[index]! }, () => free[used++] ?? take());
+		chain.forEach((id, i) => {
+			const part = payload.subarray(i * sectorSize, (i + 1) * sectorSize);
+			bytes.set(part, offset(id));
+			// Nothing of what a place held before stays behind the payload.
+			if (part.length < sectorSize) bytes.fill(0, offset(id) + part.length, offset(id) + sectorSize);
+		});
 		return chain;
 	});
 	while (fatIds.length < fatCount) {
@@ -88,6 +97,9 @@ export function appendCompoundAllocations(
 	if (sectorCount <= lockId && totalSectors > lockId) writeFat(lockId, END);
 	return { bytes, view, chains, writeFat };
 }
+
+/** Sectors that belong to nothing. */
+export const freeCompoundSectors = (table: readonly number[]): number[] => table.flatMap((next, id) => (next === FREE ? [id] : []));
 
 /** Read a bounded chain; table entries beyond physical capacity are absent. */
 export function followCompoundAllocation(table: readonly number[], start: number): number[] {

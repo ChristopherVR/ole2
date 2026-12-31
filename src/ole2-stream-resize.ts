@@ -1,6 +1,6 @@
 /** Preservation-safe resizing of streams in v3 and v4 MS-CFB containers. */
 import { hasEditableAllocation, readCompoundFileStream, replaceCompoundFileStream } from './ole2-stream-edit.js';
-import { appendCompoundAllocations, followCompoundAllocation as follow, writeCompoundStreamSize } from './ole2-stream-resize-allocation.js';
+import { appendCompoundAllocations, followCompoundAllocation as follow, freeCompoundSectors, writeCompoundStreamSize } from './ole2-stream-resize-allocation.js';
 import { resizeMiniCompoundStream } from './ole2-stream-resize-mini.js';
 import { listCompoundFile, repairCompoundFile, type CompoundFileRepairReport, type CompoundFileRepairResult } from './ole2-tree-write.js';
 
@@ -30,6 +30,9 @@ export interface CompoundFileStreamResizeOptions {
 	/** Overwrite the sectors this edit releases with zeros. Without it the old content stays in the
 	 * file, where no stream refers to it. */
 	readonly clearReleased?: boolean;
+	/** Write the stream over its old content and into free sectors before the file grows, so that
+	 * repeated edits do not add a copy of the stream each time. What free sectors held is lost. */
+	readonly reuseReleased?: boolean;
 }
 
 type Slot = { id: number; name: string; type: number; left: number; right: number; child: number; start: number; size: number; offset: number };
@@ -85,8 +88,8 @@ function validateHierarchy(slots: Map<number, Slot>): void {
  * opaque bytes are retained. Changes are limited to target/root allocation
  * start/size, affected FAT/MiniFAT links and header allocation counts/pointers.
  * New payload or mini-container sectors are appended; released sectors become
- * free without erasing their bytes, unless `clearReleased` is set. Emptying a
- * stream needs no new allocation.
+ * free without erasing their bytes, unless `clearReleased` is set. With
+ * `reuseReleased` they are taken first. Emptying a stream needs no new allocation.
  *
  * Scope: canonical v3 (512-byte sectors) and v4 (4096-byte sectors) files,
  * cutoff 4096 or the existing cutoff-0 compatibility layout. When the FAT
@@ -111,11 +114,12 @@ export function resizeCompoundFileStream(
 	replacement: Uint8Array,
 	options: CompoundFileStreamResizeOptions = {},
 ): CompoundFileStreamResizeResult {
-	const clear = options.clearReleased === true, result = resize(input, path, replacement, false, clear);
+	const clear = options.clearReleased === true, reuse = options.reuseReleased === true;
+	const result = resize(input, path, replacement, false, clear, reuse);
 	if (result.ok || !options.repair || result.reason === 'allocation-limit') return result;
 	try {
 		const { bytes, warnings, dropped } = repairCompoundFile(input, { keepVersion: true, dropUnreadable: dropsUnreadable(options.repair) });
-		const repaired = resize(bytes, path, replacement, false, clear);
+		const repaired = resize(bytes, path, replacement, false, clear, reuse);
 		return repaired.ok ? { ...repaired, repaired: { warnings, dropped } } : result;
 	} catch {
 		return result;
@@ -142,7 +146,7 @@ function isRegular(input: Uint8Array): boolean {
 }
 
 /** `allowEncrypted` is for checking the container only: its result must not be used. */
-function resize(input: Uint8Array, path: readonly string[], replacement: Uint8Array, allowEncrypted = false, clear = false): CompoundFileStreamResizeResult {
+function resize(input: Uint8Array, path: readonly string[], replacement: Uint8Array, allowEncrypted = false, clear = false, reuse = false): CompoundFileStreamResizeResult {
 	const fail = (reason: CompoundFileStreamResizeFailure): CompoundFileStreamResizeResult => ({ ok: false, bytes: input, reason });
 	try {
 		if (input.length < 512 || !path.length || path.some((part) => !part)) return fail('invalid-or-missing-stream');
@@ -213,14 +217,16 @@ function resize(input: Uint8Array, path: readonly string[], replacement: Uint8Ar
 			return bytes === input ? fail('unsafe-edit') : { ok: true, bytes };
 		}
 		if (original.length < cutoff || replacement.length < cutoff) {
-			const bytes = resizeMiniCompoundStream(input, fat, { fatIds, difatIds, sectorSize: SECTOR }, slots.get(0)!, target, replacement, cutoff, clear);
+			const bytes = resizeMiniCompoundStream(input, fat, { fatIds, difatIds, sectorSize: SECTOR }, slots.get(0)!, target, replacement, cutoff, clear, reuse);
 			return bytes ? { ok: true, bytes } : fail('allocation-limit');
 		}
 		const oldChain = target.size ? follow(fat, target.start) : [];
 		if (target.size !== original.length || oldChain.length !== Math.ceil(target.size / SECTOR)) return fail('unsafe-edit');
-		const output = appendCompoundAllocations(input, { fatIds, difatIds, sectorSize: SECTOR }, [replacement]);
+		const output = appendCompoundAllocations(input, { fatIds, difatIds, sectorSize: SECTOR }, [replacement], reuse ? [...oldChain, ...freeCompoundSectors(fat)] : []);
 		if (!output) return fail('allocation-limit');
+		const kept = new Set(output.chains[0]);
 		for (const id of oldChain) {
+			if (kept.has(id)) continue;
 			output.writeFat(id, FREE);
 			if (clear) output.bytes.fill(0, (id + 1) * SECTOR, (id + 2) * SECTOR);
 		}

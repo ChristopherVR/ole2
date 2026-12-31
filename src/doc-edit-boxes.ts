@@ -188,16 +188,24 @@ export function linkTextBoxes(src: EditSource, cp: number, from: number, to: num
 
 const reusable = concatBytes([u32(0xffffffff), new Uint8Array(6), u32(0xffffffff), new Uint8Array(8)]);
 
-/** Add text for shape `spid` after the text of the other boxes, creating the story when it is empty. */
-export function insertBoxText(src: EditSource, host: Host, spid: number, value: string): EditOutcome {
+/** Text of one box, shown by shape `spid`. */
+function boxText(spid: number, value: string): BoxText {
 	const text = `${value}\r\r`, none = new Uint8Array(0);
-	const entry = concatBytes([u32(1), new Uint8Array(10), u32(spid), new Uint8Array(4)]);
-	return insertBoxTexts(src, host, [{ entry, block: {
-		text,
-		runs: [{ length: text.length, grpprl: none }],
-		paragraphs: text.split('\r').slice(0, -1).map((line) => ({ length: line.length + 1, istd: 0, grpprl: none })),
-	} }]);
+	return {
+		entry: concatBytes([u32(1), new Uint8Array(10), u32(spid), new Uint8Array(4)]),
+		block: {
+			text,
+			runs: [{ length: text.length, grpprl: none }],
+			paragraphs: text.split('\r').slice(0, -1).map((line) => ({ length: line.length + 1, istd: 0, grpprl: none })),
+		},
+	};
 }
+
+/** Text of a box with nothing in it. */
+export const emptyBox = (spid: number): BoxText => boxText(spid, '');
+
+/** Add text for shape `spid` after the text of the other boxes, creating the story when it is empty. */
+export const insertBoxText = (src: EditSource, host: Host, spid: number, value: string): EditOutcome => insertBoxTexts(src, host, [boxText(spid, value)]);
 
 /** Text of one box, or of several linked ones, with its empty last paragraph. */
 export interface BoxText {

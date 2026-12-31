@@ -1,5 +1,5 @@
 /** Mini-stream resizing preserves existing mini IDs, root bytes and hierarchy. */
-import { appendCompoundAllocations, followCompoundAllocation, writeCompoundStreamSize, type CompoundAllocationTable } from './ole2-stream-resize-allocation.js';
+import { appendCompoundAllocations, followCompoundAllocation, freeCompoundSectors, writeCompoundStreamSize, type CompoundAllocationTable } from './ole2-stream-resize-allocation.js';
 
 const END = 0xfffffffe, FREE = 0xffffffff, MINI = 64;
 type Allocation = { start: number; size: number; offset: number };
@@ -14,7 +14,10 @@ export function resizeMiniCompoundStream(
 	cutoff: number,
 	/** Overwrite with zeros what is released. */
 	clear = false,
+	/** Take released places again before the file grows. */
+	reuse = false,
 ): Uint8Array | undefined {
+	const free = reuse ? freeCompoundSectors(fat) : [];
 	const { fatIds, sectorSize: SECTOR } = table, ENTRIES = SECTOR / 4;
 	const inputView = new DataView(input.buffer, input.byteOffset, input.byteLength);
 	const miniFatCount = inputView.getUint32(0x40, true);
@@ -47,7 +50,7 @@ export function resizeMiniCompoundStream(
 	}
 	if (replacement.length >= cutoff) {
 		// Mini -> regular: existing root bytes and root allocation stay intact.
-		const output = appendCompoundAllocations(input, table, [replacement]);
+		const output = appendCompoundAllocations(input, table, [replacement], free);
 		if (!output) return undefined;
 		for (const id of oldChain) output.view.setUint32((miniFatSectors[Math.floor(id / ENTRIES)]! + 1) * SECTOR + (id % ENTRIES) * 4, FREE, true);
 		output.view.setUint32(target.offset + 116, output.chains[0]![0] ?? END, true);
@@ -57,30 +60,40 @@ export function resizeMiniCompoundStream(
 	}
 
 	// Append mini IDs after the full original root capacity; do not reuse free
-	// root bytes, which may contain opaque application data worth retaining.
+	// root bytes, which may contain opaque application data worth retaining,
+	// unless the caller wants them reused.
 	const firstMini = Math.ceil(root.size / MINI), count = Math.ceil(replacement.length / MINI);
-	const newRootSize = count ? (firstMini + count) * MINI : root.size;
+	const freeMini = reuse ? [...(wasMini ? oldChain : []), ...freeCompoundSectors(miniFat)].slice(0, count) : [];
+	const added = count - freeMini.length;
+	const chain = [...freeMini, ...Array.from({ length: added }, (_, i) => firstMini + i)];
+	const newRootSize = added ? (firstMini + added) * MINI : root.size;
 	const newRoot = new Uint8Array(newRootSize);
 	rootSectors.forEach((id, i) => newRoot.set(input.subarray((id + 1) * SECTOR, (id + 1) * SECTOR + Math.min(SECTOR, root.size - i * SECTOR)), i * SECTOR));
 	if (clear && wasMini) for (const id of oldChain) newRoot.fill(0, id * MINI, (id + 1) * MINI);
-	if (count) newRoot.set(replacement, firstMini * MINI);
-	const newMiniFatCount = Math.max(miniFatCount, Math.ceil((firstMini + count) / ENTRIES));
+	chain.forEach((id, i) => {
+		const part = replacement.subarray(i * MINI, (i + 1) * MINI);
+		newRoot.fill(0, id * MINI + part.length, (id + 1) * MINI);
+		newRoot.set(part, id * MINI);
+	});
+	const newMiniFatCount = Math.max(miniFatCount, Math.ceil((firstMini + added) / ENTRIES));
 	const newMiniFat = new Uint8Array(newMiniFatCount * SECTOR).fill(0xff);
 	miniFatSectors.forEach((id, i) => newMiniFat.set(input.subarray((id + 1) * SECTOR, (id + 2) * SECTOR), i * SECTOR));
 	const miniView = new DataView(newMiniFat.buffer);
 	if (wasMini) for (const id of oldChain) miniView.setUint32(id * 4, FREE, true);
-	for (let i = 0; i < count; i++) miniView.setUint32((firstMini + i) * 4, i + 1 === count ? END : firstMini + i + 1, true);
-	const output = appendCompoundAllocations(input, table, [newRoot, newMiniFat]);
-	if (!output) return undefined;
+	chain.forEach((id, i) => miniView.setUint32(id * 4, chain[i + 1] ?? END, true));
 	// Only root, MiniFAT and a regular target being migrated are released.
-	const released = [...rootSectors, ...miniFatSectors, ...(wasMini ? [] : oldChain)];
+	const old = [...rootSectors, ...miniFatSectors, ...(wasMini ? [] : oldChain)];
+	const output = appendCompoundAllocations(input, table, [newRoot, newMiniFat], reuse ? [...old, ...free] : []);
+	if (!output) return undefined;
+	const kept = new Set(output.chains.flat());
+	const released = old.filter((id) => !kept.has(id));
 	for (const id of released) output.writeFat(id, FREE);
 	eraseSectors(output.bytes, released);
 	output.view.setUint32(root.offset + 116, output.chains[0]![0] ?? END, true);
 	writeCompoundStreamSize(output.view, root.offset, newRootSize);
 	output.view.setUint32(0x3c, output.chains[1]![0] ?? END, true);
 	output.view.setUint32(0x40, newMiniFatCount, true);
-	output.view.setUint32(target.offset + 116, count ? firstMini : END, true);
+	output.view.setUint32(target.offset + 116, chain[0] ?? END, true);
 	writeCompoundStreamSize(output.view, target.offset, replacement.length);
 	return output.bytes;
 }

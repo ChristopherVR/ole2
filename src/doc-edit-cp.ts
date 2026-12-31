@@ -236,13 +236,12 @@ function mapBookmarks(starts: RawPlc, limits: RawPlc, e: CpEdit, index: number, 
 		return copy;
 	};
 	const limitCount = limits.cps.length - 1;
-	const used = new Set<number>();
 	const delta = e.inserted - e.removed;
 	const end = e.at + e.removed;
+	// Files of other programs let two starts share a limit; each gets its own here.
 	const items = starts.data.map((d, i) => {
 		const at = get(d);
-		if (limitCount !== n || at >= limitCount || used.has(at)) refuse(`invalid-table-${index}`);
-		used.add(at);
+		if (limitCount !== n || at >= limitCount) refuse(`invalid-table-${index}`);
 		const s = starts.cps[i]!;
 		const l = limits.cps[at]!;
 		if (l < s) refuse(`invalid-table-${index}`);

@@ -105,6 +105,9 @@ const PARAGRAPH_TABLE_FLAGS = new Set([0x2417, 0x244b, 0x244c, 0x6646, 0x646b]);
 /** Table membership: must follow the mark, not the paragraph's own formatting. */
 const TABLE_MEMBERSHIP = new Set([0x2416, 0x6649, 0x664a, 0x244b, 0x244c, 0x2417]);
 
+/** Where a paragraph stands in tables, and the table row it ends. */
+export const isTableProperty = (op: number): boolean => sprmGroup(op) === 5 || TABLE_MEMBERSHIP.has(op) || op === 0x6646 || op === 0x646b;
+
 /** Paragraph formatting for an additional paragraph next to an existing one: no cell or row end, no TAP, no tracked change. */
 export function inheritablePapx(grpprl: Uint8Array): Uint8Array {
 	return filterPrls(grpprl, (op) => sprmGroup(op) !== 5 && !PARAGRAPH_TABLE_FLAGS.has(op) && op !== 0xc645 && op !== 0xc66f && op !== 0xc63f && op !== 0x2664);

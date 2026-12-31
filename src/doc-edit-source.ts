@@ -28,7 +28,7 @@ import { openStoryContext, pieceGrpprl, STORY_ORDER } from './doc-story.js';
 import type { DocStoryId, StoryContext } from './doc-story.js';
 import { structureFromContext } from './doc-structure.js';
 import type { DocStructure } from './doc-structure.js';
-import { unwrapDocBytes } from './ole-document-doc-cfb.js';
+import { unwrapDocBytes, wholeSectors } from './ole-document-doc-cfb.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { resizeCompoundFileStream } from './ole2-stream-resize.js';
 import { buildCompoundFile, listCompoundFile } from './ole2-tree-write.js';
@@ -136,9 +136,10 @@ export function readBlock(src: EditSource, start: number, end: number): EditBloc
 		const unit = piece.compressed ? 1 : 2;
 		const fc = piece.fc + (cp - piece.cpStart) * unit;
 		const run = chpx[firstRunEndingAfter(chpx, fc)];
-		if (!run || run.fcStart > fc) return refuse('unsupported-formatting');
-		const next = Math.min(end, piece.cpEnd, cp + Math.max(1, Math.ceil((run.fcEnd - fc) / unit)));
-		runs.push({ length: next - cp, grpprl: join(run.grpprl, modifier(piece).character) });
+		// Text that no run covers has no formatting of its own; some programs leave out the last mark.
+		const covered = !!run && run.fcStart <= fc, limit = covered ? run.fcEnd : run?.fcStart ?? Infinity;
+		const next = Math.min(end, piece.cpEnd, cp + Math.max(1, Math.ceil((limit - fc) / unit)));
+		runs.push({ length: next - cp, grpprl: join(covered ? run.grpprl : new Uint8Array(0), modifier(piece).character) });
 		cp = next;
 	}
 	for (let cp = start; cp < end; ) {
@@ -237,7 +238,7 @@ export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?:
 	const stored = readCompoundFileStream(src.base, ['Data']);
 	if (data && !stored) return addDataStream(bytes, data);
 	if (!data || !stored || (data.length === stored.length && data.every((v, i) => v === stored[i]))) return bytes;
-	const resized = resizeCompoundFileStream(bytes, ['Data'], data);
+	const resized = resizeCompoundFileStream(bytes, ['Data'], data, { reuseReleased: true });
 	return resized.ok ? resized.bytes : refuse(`container-${resized.reason}`);
 }
 
@@ -269,7 +270,7 @@ const MAX_INLINE = 480;
 const MAX_CHPX = 255;
 
 function addDataStream(bytes: Uint8Array, data: Uint8Array): Uint8Array {
-	const { nodes, options } = listCompoundFile(bytes, { strict: true });
+	const { nodes, options } = listCompoundFile(wholeSectors(bytes), { strict: true });
 	return buildCompoundFile([...nodes, { path: ['Data'], data }], options);
 }
 

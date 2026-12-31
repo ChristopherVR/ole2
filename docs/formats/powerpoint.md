@@ -200,9 +200,10 @@ shape.smartArt!.setLayout(idOf(pptSmartArtLayouts(), 'Vertical Bullet List'));
 
 Other programs show a metafile, and those that read the copy use its drawing part. Both are laid out here with the definition of the layout, also after a change of nodes, texts, layout, style, colours or size:
 
-- 134 of the 176 built-in layouts are drawn when their definition is in the file, because PowerPoint has saved the graphic or because the caller gave the XML. They are those for which every measured drawing in a frame of usual proportions was equal. Organization charts can have assistants.
-- In a frame that is very low or narrow for its nodes, some of these layouts are drawn otherwise than in PowerPoint. In a frame of 620 by 70 points these were Picture Strips, Converging Text, Horizontal Multi-Level Hierarchy, Text Card Side Line Numbered and Text Card Side Line Quote. In one of 110 by 460 points they were Titled Picture Accent List, Vertical Chevron List, Basic Timeline, Staggered Process, Diverging Radial, Organization Chart, Picture Organization Chart, Half Circle Organization Chart, Basic Venn, Numbered Dots Horizontal and Text Card Side Line Icon.
-- For a graphic made here from identifiers alone the definition is not in the file yet. Then eleven layouts are drawn: Basic Block List, Vertical Bullet List, Basic Process, Vertical Process, Equation, Closed Chevron Process, Basic Cycle, Organization Chart, Horizontal Hierarchy, Basic Pyramid and Inverted Pyramid, with the quick styles Simple Fill, White Outline, Subtle Effect, Moderate Effect and Intense Effect and all colours. Closed Chevron Process and the pyramids are drawn only when all nodes are on the first level.
+- 143 of the 176 built-in layouts are drawn when their definition is in the file, because PowerPoint has saved the graphic or because the caller gave the XML. With XML from the caller, most layouts also need the XML of the quick style and of the colours, because this package knows only the kinds of shapes of the layouts that it draws from an identifier. Organization charts can have assistants. In a set of 429 new random graphics of these layouts, 420 were equal to PowerPoint's, eight were not, and one was refused.
+- Most differences are in frames that are very low or narrow for their nodes, or that hold many nodes. They were seen in Accent Process, Alternating Flow, Basic Timeline, Block Cycle, Converging Text, Detailed Process, Diverging Radial, Increasing Arrows Process, Meet The Team, Meet The Team Oval, Multidirectional Cycle, Picture Strips, Staggered Process, Step Down Process, Text Card Side Line Icon, Text Card Side Line Numbered, Text Cycle, Vertical Chevron List and Vertical Process. Organization charts were equal in all measured frames.
+- Horizontal Bullet List, Basic Chevron Process and Accent Process are listed as plain nodes when the columns are too narrow for the words of a list, or too low for the text at 5 points. PowerPoint lets the parts cover each other then.
+- For a graphic made here from identifiers alone the definition is not in the file yet. Then nineteen layouts are drawn: Basic Block List, Vertical Bullet List, Horizontal Bullet List, Basic Process, Vertical Process, Continuous Block Process, Basic Chevron Process, Closed Chevron Process, Chevron List, Equation, Basic Cycle, Text Cycle, Basic Radial, Organization Chart, Hierarchy, Horizontal Hierarchy, Basic Matrix, Basic Pyramid and Inverted Pyramid, with the quick styles Simple Fill, White Outline, Subtle Effect, Moderate Effect and Intense Effect and all colours. Closed Chevron Process and the pyramids are drawn only when all nodes are on the first level.
 - Layouts from your own XML are drawn too, unless they use something that is not known here.
 - In all other cases the picture is a plain list of the nodes. This is so for the built-in layouts below and for graphics with shapes that were moved or sized by hand. PowerPoint itself always shows the right graphic, because it lays it out again.
 
@@ -210,12 +211,12 @@ Built-in layouts that are not drawn, because at least one of about twenty measur
 
 | What differs | Layouts |
 |---|---|
-| Heights or widths of boxes that grow with their texts | Horizontal Bullet List, Basic Chevron Process, Vertical Bracket List, Varying Width List, Vertical Circle List, Continuous Block Process, Continuous Arrow Process, Titled Picture Blocks |
-| How much the shapes shrink when they and the room between them do not fit | Circle Process, Labeled Hierarchy, Horizontal Labeled Hierarchy, Name and Title Organization Chart, Horizontal Action List, Hierarchy List, Circle Picture Hierarchy, Step Down Process |
-| Which shape stands in front of which | Descending Block List, Snapshot Picture List, Picture Frame, Cycle Matrix, Descending Process, Bullet Timeline, Bullet Timeline Inverted |
-| Places on circles and curves | Radial Cycle, Radial Cluster, Radial List, Converging Arrows, Spiral Picture, Circular Picture Callout, Ascending Picture Accent Process |
+| Heights or widths of boxes that grow with their texts | Vertical Bracket List, Varying Width List, Vertical Circle List, Continuous Arrow Process, Titled Picture Blocks |
+| How much the shapes shrink when they and the room between them do not fit | Circle Process, Labeled Hierarchy, Horizontal Labeled Hierarchy, Name and Title Organization Chart, Horizontal Action List, Circle Picture Hierarchy |
+| Which shape stands in front of which | Descending Block List, Snapshot Picture List, Picture Frame, Descending Process, Bullet Timeline, Bullet Timeline Inverted |
+| Places on circles and curves | Radial Cluster, Radial List, Spiral Picture, Circular Picture Callout, Ascending Picture Accent Process |
 | Number of columns, or places of cells | Vertical Bending Process, Bending Picture Blocks, Accented Picture, Meet The Team Card, Numbered Dots Vertical, Sub-Step Process, Random to Result Process |
-| Text frames or fonts | Tabbed Arc, Vertical Curved List, Text Card Short Line Number |
+| Text frames or fonts | Vertical Curved List, Text Card Short Line Number |
 | No sizes are found that satisfy the layout | Vertical Accent List, Numbered Linear Arrow Process |
 
 The picture has shadows, glow, bevels, transparency and picture fills. Reflections and turned cameras are left out.

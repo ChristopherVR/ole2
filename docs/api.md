@@ -57,7 +57,7 @@ Supports existing NUMBER, RK and MULRK cells and returns `status: 'edited'` with
 
 ## Pictures of files
 
-`drawObjectPicture(source, size?)` draws the picture that stands for an embedded or linked file, as an enhanced metafile (EMF): the cells or the chart of a workbook, a Microsoft Graph chart, the picture an Office file carries of itself, or an icon with a caption and a sign for the kind of file. Cells are shown with their conditional formats, shapes, WordArt and pictures. See [what it leaves out](./limitations.md#pictures-of-charts-and-embedded-files). `source` holds `data`, `path`, `fileName`, `progId`, `chart`, `icon` and `caption`; `size` is in points. The documents call it for objects added without a `preview`.
+`drawObjectPicture(source, size?)` draws the picture that stands for an embedded or linked file, as an enhanced metafile (EMF): the cells or the chart of a workbook, a Microsoft Graph chart, the picture an Office file carries of itself, or an icon with a caption and a sign for the kind of file. Cells are shown with their conditional formats, shapes, WordArt and pictures. See [what it leaves out](./limitations.md#pictures-of-charts-and-embedded-files). `source` holds `data`, `path`, `fileName`, `progId`, `chart`, `icon`, `caption` and `dpi`; `size` is in points. `dpi` is the resolution of the screen, 96 when left out: Excel lays out charts that Excel 2007 or later never saved in its pixels. The documents call it for objects added without a `preview`.
 
 ## Metadata
 
@@ -115,7 +115,7 @@ The [Visio guide](./formats/visio.md) covers `VsdDocument`, its pages and its sh
 const result = resizeCompoundFileStream(bytes, ['ObjectPool', 'Workbook'], replacement);
 ```
 
-Success returns `{ ok: true, bytes }`; refusal returns `{ ok: false, bytes: originalInput, reason }`. Mini streams may grow, shrink, become empty or move to and from regular allocations, and existing mini IDs, root bytes and directory metadata survive root growth. Allocations are appended, so a smaller payload does not compact the physical file; `compact()` of the document classes rebuilds it. Format-specific callers must update internal Office record offsets and lengths themselves. See [Limitations](./limitations.md#cfb-containers) for the supported layouts.
+Success returns `{ ok: true, bytes }`; refusal returns `{ ok: false, bytes: originalInput, reason }`. Mini streams may grow, shrink, become empty or move to and from regular allocations, and existing mini IDs, root bytes and directory metadata survive root growth. Allocations are appended unless `reuseReleased` is set, so a smaller payload does not compact the physical file; `compact()` of the document classes rebuilds it. Format-specific callers must update internal Office record offsets and lengths themselves. See [Limitations](./limitations.md#cfb-containers) for the supported layouts.
 
 ## VBA projects
 

@@ -6,16 +6,17 @@
  * @module doc-import-content
  */
 import { placeBookmarks, removeBookmarks } from './doc-edit-bookmarks.js';
-import { append, contentStart, isTableText, richText, writeContent } from './doc-edit-field-content.js';
-import type { FieldContent, RichText } from './doc-edit-field-content.js';
-import { depth, sliceRuns } from './doc-edit-ops.js';
+import { contentStart, writeContent } from './doc-edit-field-content.js';
+import type { FieldContent } from './doc-edit-field-content.js';
+import { depth } from './doc-edit-ops.js';
 import type { EditOutcome, ItemCounts } from './doc-edit-ops.js';
-import { inheritableChpx } from './doc-edit-prl.js';
-import { paragraphAt, readBlock, writeEdit } from './doc-edit-source.js';
+import { paragraphAt, writeEdit } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 import { skip } from './doc-field-format.js';
 import type { FormatImport } from './doc-import-formats.js';
+import { dress } from './doc-import-look.js';
+import type { FormatSwitch, OldParagraph } from './doc-import-look.js';
 import { importDrawings } from './doc-import-drawings.js';
 import { commentsIn, importComments, importNotes } from './doc-import-notes.js';
 import type { Companion } from './doc-import-notes.js';
@@ -27,8 +28,7 @@ export interface ImportRequest {
 	readonly other: EditSource;
 	/** Bookmark to take; the whole main text when left out. */
 	readonly item: string | undefined;
-	/** Formats of the field: `MERGEFORMAT` keeps the look of the result by words, `CHARFORMAT` gives it that of the field code. */
-	readonly look: 'MERGEFORMAT' | 'CHARFORMAT' | undefined;
+	readonly look: FormatSwitch | undefined;
 }
 
 interface Imported {
@@ -53,10 +53,12 @@ export function rangeOf({ other, item }: ImportRequest): { start: number; end: n
 	return { start: b.cpStart, end: b.cpEnd };
 }
 
-/** Content of the other document in the terms of this one, for a field in the paragraph `at`. */
-function convert(src: EditSource, request: ImportRequest, at: EditSource['paragraphs'][number]): Imported {
-	const { other } = request, { start, end } = rangeOf(request);
+/** Content of the other document in the terms of this one, for the field `f`. */
+function convert(src: EditSource, request: ImportRequest, f: DocField): Imported {
+	const at = paragraphAt(src, f.cpBegin);
+	const { other } = request, range = rangeOf(request), { start } = range;
 	const from = new TextImport(src, other), story = src.ctx.storyOf(at.cpStart), main = story === 'main';
+	const end = main ? withComments(other, start, range.end) : range.end;
 	const outer = outerDepth(other, start, end);
 	// In a table Word gives an error. In other stories it keeps the character without a section.
 	if (depth(at) && sectionsIn(other, start, end).count) return skip('section-in-table');
@@ -79,7 +81,15 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	].filter((x) => x !== undefined);
 	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: place(b.cpStart), end: place(b.cpEnd) }));
 	const { formats } = from;
-	return { content: { paragraphs, tail, pictures, placed: true, opening: true, line: formats.plain(at.style) }, formats, data: from.data, bookmarks, companions };
+	return { content: { paragraphs, tail, pictures, placed: true, opening: true, line: formats.plain(paragraphAt(src, f.cpEnd).style) }, formats, data: from.data, bookmarks, companions };
+}
+
+/** The mark of a comment stands after its text. When that ends with the range, Word takes the comment as well. */
+function withComments(other: EditSource, start: number, end: number): number {
+	let to = end;
+	// The text of an answer goes on to the mark before its own.
+	for (let cp = end; other.ctx.text[cp] === '\u0005'; cp++) if (other.structure.comments.some((c) => c.refCp === cp && c.scope && c.scope.cpStart >= start && c.scope.cpEnd <= to)) to = cp + 1;
+	return to;
 }
 
 /** Tables around the range. Tables that begin or end inside must be whole. */
@@ -101,14 +111,15 @@ function outerDepth(src: EditSource, start: number, end: number): number {
 
 /** The text and look of the result, to tell whether the field shows it already; `plain` when text is all there is. */
 export function importedContent(src: EditSource, f: DocField, request: ImportRequest): { content: FieldContent; plain: boolean } {
-	const { content, companions } = dressed(src, f, request, convert(src, request, paragraphAt(src, f.cpBegin)));
+	const { content, formats, companions } = convert(src, request, f);
+	dress(src, f, request.look, content, formats);
 	return { content, plain: !companions.length };
 }
 
-/** Put the text of the other document in place of the result. */
-export function writeImported(src: EditSource, f: DocField, request: ImportRequest): EditOutcome {
-	const plan = dressed(src, f, request, convert(src, request, paragraphAt(src, f.cpBegin)));
-	const { content, formats, data, bookmarks, companions } = plan;
+/** Put the text of the other document in place of the result. `before` is the result that was there, when parts of it have gone. */
+export function writeImported(src: EditSource, f: DocField, request: ImportRequest, before?: readonly OldParagraph[]): EditOutcome {
+	const { content, formats, data, bookmarks, companions } = convert(src, request, f);
+	dress(src, f, request.look, content, formats, before);
 	// A bookmark from the beginning takes in the line before a table too.
 	const start = contentStart(f, content), first = (f.cpSeparator ?? f.cpEnd) + 1;
 	const items: Partial<Record<keyof ItemCounts, number>> = {};
@@ -136,50 +147,3 @@ export function writeImported(src: EditSource, f: DocField, request: ImportReque
 	const pictures = (outcome.items?.pictures ?? 0) + (items.pictures ?? 0);
 	return { ...outcome, items: { ...outcome.items, ...items, pictures } };
 }
-
-/** Apply the format switch of the field. */
-function dressed(src: EditSource, f: DocField, { look }: ImportRequest, plan: Imported): Imported {
-	const { content, formats } = plan;
-	const parts = [...content.paragraphs, content.tail];
-	if (look === undefined) return plan;
-	if (parts.some((x) => /[\u0001\u0002\u0005\u0007\u0008\u000c\u0013]/u.test(x.text)) || content.paragraphs.some((x) => isTableText(x.grpprl))) return skip('unsupported-format');
-	const p = paragraphAt(src, f.cpBegin);
-	if (look === 'CHARFORMAT') {
-		const block = readBlock(src, p.cpStart, p.cpEnd), letter = src.ctx.text.slice(f.cpBegin + 1).search(/\S/u) + f.cpBegin + 1 - p.cpStart;
-		const code = inheritableChpx(sliceRuns(block.runs, letter, letter + 1)[0]!.grpprl);
-		const set = (x: RichText, istd: number) => {
-			const grpprl = formats.characterLook(p.style, code, istd);
-			x.runs = x.text ? [{ length: x.text.length, grpprl }] : [];
-		};
-		for (const x of content.paragraphs) set(x, x.istd);
-		set(content.tail, paragraphAt(src, f.cpEnd).style);
-		return plan;
-	}
-	const start = f.cpSeparator === undefined ? f.cpEnd : f.cpSeparator + 1;
-	if (start >= f.cpEnd) return plan;
-	const old = src.paragraphs.filter((x) => x.cpEnd > start && x.cpStart <= f.cpEnd);
-	if (old.some((x) => x.props.inTable) || /[\u0000-\u0008\u000c-\u001f]/u.test(src.ctx.text.slice(start, f.cpEnd).replaceAll('\r', ''))) return skip('unsupported-format');
-	// Words and the characters between them keep the look of those in the same place before.
-	const block = readBlock(src, old[0]!.cpStart, old.at(-1)!.cpEnd), first = old[0]!.cpStart;
-	const looks = pieces(src.ctx.text.slice(start, f.cpEnd)).map(({ at }) => inheritableChpx(sliceRuns(block.runs, start - first + at, start - first + at + 1)[0]!.grpprl));
-	let word = 0;
-	parts.forEach((x, i) => {
-		const runs: RichText = richText();
-		let from = 0;
-		for (const { at, length } of pieces(x.text)) {
-			const own = looks[word++];
-			if (own) append(runs, x.text.slice(at, at + length), own);
-			else for (const r of sliceRuns(x.runs, at, at + length)) append(runs, x.text.slice(from, from += r.length), r.grpprl);
-			from = at + length;
-		}
-		x.runs = runs.runs;
-		const was = old[i];
-		if (i === 0 || !was || i >= old.length - 1 || i >= content.paragraphs.length) return;
-		const own = readBlock(src, was.cpStart, was.cpEnd).paragraphs[0]!;
-		content.paragraphs[i] = { ...content.paragraphs[i]!, istd: own.istd, grpprl: own.grpprl };
-	});
-	return plan;
-}
-
-/** Words, with hyphens and apostrophes inside, and every other character by itself. */
-const pieces = (text: string) => [...text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['\u2019-][\p{L}\p{M}\p{N}]+)*|[^]/gu)].map((m) => ({ at: m.index, length: m[0].length }));

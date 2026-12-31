@@ -6,6 +6,7 @@
  *
  * @module doc-index-order
  */
+import { HAN, knowsReadings, knowsStrokes, koreanReading, strokeHeading } from './doc-index-han.js';
 import { COMMON_ORDER, LANGUAGE_ORDERS, LANGUAGE_TAGS } from './doc-index-languages.js';
 
 const TAGS: ReadonlyMap<number, string> = new Map(LANGUAGE_TAGS.split(' ').map((x) => { const [id, tag] = x.split('='); return [Number(id), tag!]; }));
@@ -53,7 +54,7 @@ const ABOVE_HOOK = 15.5;
 const EXTRA = 1000;
 
 const FULL_WIDTH = new Set([0x04, 0x11, 0x12]);
-const HAN = /\p{Script=Han}/u;
+const HANGUL = /[\uac00-\ud7a3]/u;
 const INITIALS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
 
 /** Part of an entry: a letter with its place, or other text that is compared as a whole. */
@@ -88,10 +89,10 @@ function letterOrder(changes: string): Map<string, readonly [group: number, inde
 }
 
 export interface IndexOrder {
-	/** Whether the order of the entry is known: not for Chinese characters in Korean, or Hangul in Japanese. */
-	knows(entry: string): boolean;
+	/** Whether the order of the entries is known: not for Chinese characters in mainland order, rare ones elsewhere, or Hangul among Chinese characters in Japanese. */
+	knows(entries: readonly string[]): boolean;
 	compare(a: string, b: string): number;
-	/** Letter that heads an entry, or undefined when Word would count its strokes or look up its reading. A `current` heading stays when it fits. */
+	/** Letter that heads an entry, or undefined when the runtime does not know its strokes or its reading. A `current` heading stays when it fits. */
 	letter(entry: string, current?: string): string | undefined;
 }
 
@@ -107,7 +108,7 @@ export function indexOrder(language: number): IndexOrder | undefined {
 }
 
 function makeOrder(language: number, tag: string): IndexOrder {
-	const primary = language & 0x3ff;
+	const primary = language & 0x3ff, simplified = language === 2052 || language === 4100, symbols = simplified ? '符号' : '符號';
 	const dotted = primary === 0x1f || primary === 0x2c;
 	const places = letterOrder(LANGUAGE_ORDERS[language] ?? LANGUAGE_ORDERS[primary] ?? '');
 	const joined = [...places.keys()].filter((x) => x.length > 1).sort((a, b) => b.length - a.length);
@@ -174,7 +175,8 @@ function makeOrder(language: number, tag: string): IndexOrder {
 	const [own = '', not = '', other = {}] = HEADINGS[language] ?? HEADINGS[primary] ?? [];
 	const joinedHeadings = JOINED_HEADINGS[language] ?? JOINED_HEADINGS[primary] ?? [], alike = `${ALIKE[primary] ?? ''} ${FINALS}`.trim().split(' ');
 	return {
-		knows: (entry) => !(primary === 0x12 ? HAN : primary === 0x11 ? /[\uac00-\ud7a3]/u : /[^\s\S]/u).test(entry),
+		knows: (entries) => (simplified ? !entries.some((x) => HAN.test(x)) : primary === 0x04 ? entries.every(knowsStrokes) : primary !== 0x12 || entries.every(knowsReadings)) &&
+			(!(primary === 0x04 || primary === 0x11) || !entries.some((x) => HANGUL.test(x)) || !entries.some((x) => HAN.test(x))),
 		compare(a, b) {
 			const x = read(a), y = read(b);
 			for (let i = 0; i < x.tokens.length && i < y.tokens.length; i++) {
@@ -198,11 +200,13 @@ function makeOrder(language: number, tag: string): IndexOrder {
 		const letters = [...text], first = letters[0] ?? '';
 		// Thai writes some vowels before the consonant they follow.
 		if (primary === 0x1e && /[\u0e40-\u0e44]/u.test(first)) return letters[1] ?? first;
-		if (primary === 0x04 && /[\u0590-\u06ff\u10d0-\u10ff\u3040-\u30ff]/u.test(first)) return '符號';
+		if (primary === 0x04 && /[\u0590-\u06ff\u10d0-\u10ff\u3040-\u30ff]/u.test(first)) return symbols;
 		if (HAN.test(first) || /[\uac00-\ud7a3]/u.test(first)) {
 			if (primary === 0x11 && HAN.test(first)) return '漢字';
-			if (!FULL_WIDTH.has(primary)) return first;
-			return primary === 0x12 && !HAN.test(first) ? INITIALS[Math.floor((first.charCodeAt(0) - 0xac00) / 588)] : undefined;
+			if (primary === 0x04) return HAN.test(first) ? strokeHeading(first) : symbols;
+			if (primary !== 0x12) return first;
+			const syllable = HAN.test(first) ? koreanReading(first) : first;
+			return syllable && INITIALS[Math.floor((syllable.charCodeAt(0) - 0xac00) / 588)];
 		}
 		if (primary === 0x11 && /[\u3041-\u30f4]/u.test(first)) {
 			const small = first >= 'ァ' ? String.fromCharCode(first.charCodeAt(0) - 0x60) : first;
@@ -210,7 +214,7 @@ function makeOrder(language: number, tag: string): IndexOrder {
 		}
 		const code = first.charCodeAt(0);
 		if (code > 0x20 && code < 0x7f && !/[a-z]/iu.test(first) && FULL_WIDTH.has(primary) && (primary === 0x11 || /\d/u.test(first))) return String.fromCharCode(code + 0xfee0);
-		if (primary === 0x04 && (first === '№' || !/[\p{L}\d]/u.test(first))) return '符號';
+		if (primary === 0x04 && (first === '№' || !/[\p{L}\d]/u.test(first))) return symbols;
 		const upper = /^[\u10d0-\u10ff]/u.test(first) || 'ßĸſ\u2122ŉΐΰ'.includes(first) ? first : first.toLocaleUpperCase(dotted ? 'tr' : 'en');
 		const letter = upper && own.includes(upper) ? upper : BASE[upper] && !(own === '*' && LATIN_EXTENDED.test(upper)) ? BASE[upper]
 			: own !== '*' && (PLAIN.includes(upper) || LATIN_EXTENDED.test(upper))  ? upper.normalize('NFD').replaceAll(/\p{M}/gu, '') : upper;
@@ -226,6 +230,6 @@ export function languageCode(tag: string): number | undefined {
 	const short = (t: string) => t.split('-')[0]!.toLowerCase();
 	// Modern Spanish; Word keeps 1034 for the order in which ch and ll are letters.
 	if (short(wanted) === 'es' && (wanted === 'es' || wanted === 'es-es')) return 3082;
-	const hit = all.find(([, t]) => t.toLowerCase() === wanted) ?? (wanted.startsWith('zh') && !/tw|hk|mo|hant/u.test(wanted) ? undefined : all.find(([, t]) => short(t) === short(wanted)));
+	const hit = all.find(([, t]) => t.toLowerCase() === wanted) ?? (wanted.startsWith('zh') && !/tw|hk|mo|hant/u.test(wanted) ? [2052] : all.find(([, t]) => short(t) === short(wanted)));
 	return hit?.[0];
 }

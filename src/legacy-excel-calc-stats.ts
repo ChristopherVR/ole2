@@ -3,6 +3,7 @@
  *
  * @module legacy-excel-calc-stats
  */
+import { exp, exponentialLessOne, log } from './legacy-excel-calc-rounded.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
 import {
 	betaTails,
@@ -669,17 +670,22 @@ def('FISHER', 'n', (_, x) => {
 	needs(Math.abs(x) < 1);
 	return Math.log((1 + x) / (1 - x)) / 2;
 });
-def('FISHERINV', 'n', (_, x) => Math.tanh(x));
+def('FISHERINV', 'n', (_, x) => {
+	const power = exp(2 * x);
+	return power === Infinity ? 1 : (power - 1) / (power + 1);
+});
 def('EXPONDIST EXPON.DIST', 'nnb', (_, x, lambda, cumulative) => {
 	needs(x >= 0 && lambda > 0);
 	return finite(cumulative ? -Math.expm1(-lambda * x) : lambda * Math.exp(-lambda * x));
 });
 def('WEIBULL WEIBULL.DIST', 'nnnb', (_, x, alpha, beta, cumulative) => {
 	needs(x >= 0 && alpha > 0 && beta > 0);
-	const power = (x / beta) ** alpha;
-	if (cumulative) return -Math.expm1(-power);
+	const power = x === 0 ? 0 : finite(exp(alpha * log(x / beta)));
+	if (cumulative) return -exponentialLessOne(-power);
+	const scale = finite(exp(alpha * log(beta)));
+	if (scale === 0) throw E.DIV;
 	if (x === 0) return 0;
-	return finite((alpha / beta) * (x / beta) ** (alpha - 1) * Math.exp(-power));
+	return finite((alpha / scale) * exp((alpha - 1) * log(x)) * exp(-power));
 });
 def('POISSON POISSON.DIST', 'nnb', (_, count, mu, cumulative) => {
 	const x = Math.trunc(count);

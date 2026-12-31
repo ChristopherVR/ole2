@@ -107,7 +107,7 @@ export function rewriteVsdBlocks(
 		replacements.set(block, bytes);
 	}
 	const stream = rebuildVsdStream(drawing, replacements, structure);
-	const result = resizeCompoundFileStream(input, drawing.streamPath, stream);
+	const result = resizeCompoundFileStream(input, drawing.streamPath, stream, { reuseReleased: true });
 	if (!result.ok) throw new VsdError(`compound-resize-${result.reason}`);
 	const next = readVsdDrawing(result.bytes);
 	const kinds = (blocks: readonly VsdBlock[]): string =>
