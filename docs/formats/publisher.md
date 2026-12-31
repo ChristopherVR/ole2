@@ -150,7 +150,7 @@ const parts = pair.ungroup();
 - Ungrouping keeps what is seen: the members take over the rotation and flips of the group.
 - Tables can be grouped, turned and flipped, and `page.group` also takes shapes that are inside the same group.
 - `shape.designObject` tells which Design Gallery object a group is and which options it was made with, and `shape.designPart` which part of it a shape is. `shape.setDesignObject` and `shape.setDesignPart` write these records. Ungrouping such an object makes its parts plain shapes, and its parts can be deleted.
-- `page.addDesignObject(wizardId, frame, design)` draws a logo (4), dots (49), boxes (50), a barbell (52), a checkerboard (53) or a coupon (60), and `shape.setDesign(design)` draws such an object again in another design. `shape.setCalendarMonth({ year, month })` lets a calendar show another month.
+- `page.addDesignObject(wizardId, frame, design)` draws a logo (4), dots (49), boxes (50), a barbell (52), a checkerboard (53), a coupon (60), an attention getter (61), slips to tear off (66), a pull quote (108, for the web 103), a sidebar (107, for the web 104), a picture caption (109), an e-mail button (133), a marquee (150), an accent box (151), punctuation (152), a linear accent (153), an accessory bar (154) or a border (155), and `shape.setDesign(design)` draws such an object again in another design. Texts keep their words, and tints follow the colour scheme. Designs with pictures or drawings of the gallery are refused. `shape.setCalendarMonth({ year, month })` lets a calendar show another month.
 
 ## Navigation bars
 

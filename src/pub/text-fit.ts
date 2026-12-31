@@ -12,6 +12,8 @@ import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 
 export type PubTextFit = 'none' | 'bestFit' | 'shrink';
+/** The entries of the list of stories. */
+const LIST = 2;
 const ITEM = { story: 1, whole: 4, fit: 5, sizeBefore: 8 } as const;
 const STORED: Readonly<Record<PubTextFit, number>> = { none: 0, bestFit: 1, shrink: 3 };
 /** Frames that show the text, when there is more than one. */
@@ -24,12 +26,16 @@ const UNFITTED = new Uint8Array([0x7c, 0x96, 0x18, 0xcb]);
 
 const listOf = (session: PubSession): PubObject | undefined => [...session.contents.objects.values()].find((object) => objectType(object) === PO.storyIndex);
 const itemOf = (session: PubSession, story: number): PubField | undefined =>
-	childrenOf(listOf(session)?.fields, 2).find((item) => numberOf(item.fields, ITEM.story) === story);
+	childrenOf(listOf(session)?.fields, LIST).find((item) => numberOf(item.fields, ITEM.story) === story);
 function setItem(session: PubSession, story: number, change: (fields: readonly PubField[]) => readonly PubField[]): void {
 	const list = listOf(session) ?? refusePub('The publication has no list of its texts');
-	setFields(session, list.handle, (fields) =>
-		fields.map((field) => (field.id === 2 && field.fields ? { ...field, fields: field.fields.map((item) => (numberOf(item.fields, ITEM.story) === story ? { ...item, fields: change(item.fields ?? []) } : item)) } : field)),
-	);
+	const isOwn = (item: PubField): boolean => numberOf(item.fields, ITEM.story) === story;
+	// A text that is new in this edit is not in the list yet.
+	const added = itemOf(session, story) ? [] : [structField(0, [longField(ITEM.story, story), ...[ITEM.sizeBefore, ITEM.sizeBefore + 1].map((id) => ({ id, type: FLOAT, data: UNFITTED }))])];
+	setFields(session, list.handle, (fields) => {
+		const items = [...childrenOf(fields, LIST), ...added].map((item) => (isOwn(item) ? { ...item, fields: change(item.fields ?? []) } : item));
+		return withField(fields, LIST, { id: LIST, type: FT.array, fields: items });
+	});
 }
 
 export function readTextFit(session: PubSession, story: number): PubTextFit {
@@ -61,7 +67,7 @@ export function copyTextFit(session: PubSession, story: number, copy: number): v
 	// The number of frames and the layout belong to the first text; the mark of a table has to stay.
 	const kept = item.fields.filter((field) => field.id > FRAME_COUNT && field.id !== LAYOUT_ID);
 	setFields(session, list.handle, (fields) =>
-		fields.map((field) => (field.id === 2 && field.fields ? { ...field, fields: [...field.fields, structField(0, [longField(ITEM.story, copy), ...kept])] } : field)),
+		fields.map((field) => (field.id === LIST && field.fields ? { ...field, fields: [...field.fields, structField(0, [longField(ITEM.story, copy), ...kept])] } : field)),
 	);
 }
 export function setTextFit(session: PubSession, story: number, fit: PubTextFit): void {
