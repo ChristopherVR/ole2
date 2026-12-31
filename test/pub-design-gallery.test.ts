@@ -69,10 +69,15 @@ function same(group: PubShape, wanted: readonly Part[], where: string): void {
 
 describe('designs of the gallery with pictures, tables and groups in them', () => {
 	it.each(kinds)('draws wizard %i as Publisher does', (wizard) => {
-		const document = create();
-		for (const design of designsOf(wizard)) add(document, wizard, design);
-		const groups = read(document);
-		designsOf(wizard).forEach((design, i) => {
+		const list = designsOf(wizard);
+		const groups: PubShape[] = [];
+		// A few in each publication, as every edit reads the whole page.
+		for (let start = 0; start < list.length; start += 6) {
+			const document = create();
+			for (const design of list.slice(start, start + 6)) add(document, wizard, design);
+			groups.push(...read(document));
+		}
+		list.forEach((design, i) => {
 			expect(groups[i]).toMatchObject({ type: 'group', design, designObject: { wizardId: wizard } });
 			same(groups[i]!, expected.designs[wizard]![design]!, `design ${design}`);
 		});
@@ -81,7 +86,6 @@ describe('designs of the gallery with pictures, tables and groups in them', () =
 		const list = designsOf(wizard);
 		const pairs = list.map((to, i) => [list[(i + 1) % list.length]!, to] as const);
 		const groups: PubShape[] = [];
-		// A few in each publication, as every edit reads the whole page.
 		for (let start = 0; start < pairs.length; start += 6) {
 			const document = create();
 			for (const [from, to] of pairs.slice(start, start + 6)) add(document, wizard, from).setDesign(to, { pictures: picturesFor(wizard, to) });
