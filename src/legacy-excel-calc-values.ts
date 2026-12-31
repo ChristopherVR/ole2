@@ -148,8 +148,8 @@ export function toText(value: Scalar, rules?: TextRules): string {
 	return generalText(value, rules?.locale.decimalSeparator);
 }
 
-/** Number as text with at most 15 significant digits, as `&` and `General` write it. */
-export function generalText(value: number, decimal = '.'): string {
+/** Number as text with at most 15 significant digits, as `&` and `General` write it; `width` is the longest text without an exponent. */
+export function generalText(value: number, decimal = '.', width = 20): string {
 	if (value === 0) return '0';
 	const [mantissa = '', exponentText = '0'] = Math.abs(value).toExponential(14).split('e');
 	const digits = mantissa.replace('.', '').replace(/0+$/, '');
@@ -159,7 +159,7 @@ export function generalText(value: number, decimal = '.'): string {
 	if (exponent < 0) fixed = `0.${'0'.repeat(-exponent - 1)}${digits}`;
 	else if (digits.length <= exponent + 1) fixed = digits.padEnd(exponent + 1, '0');
 	else fixed = `${digits.slice(0, exponent + 1)}.${digits.slice(exponent + 1)}`;
-	if (fixed.length <= 20) return sign + fixed.replace('.', decimal);
+	if (fixed.length <= width) return sign + fixed.replace('.', decimal);
 	const power = String(Math.abs(exponent)).padStart(2, '0');
 	return `${sign}${digits[0]}${digits.length > 1 ? `${decimal}${digits.slice(1)}` : ''}E${exponent < 0 ? '-' : '+'}${power}`;
 }

@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-calc-math
  */
+import { cos, sin } from './legacy-excel-calc-angles.js';
 import { criterion } from './legacy-excel-calc-criteria.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
 import { combinations, factorial } from './legacy-excel-calc-distributions.js';
@@ -74,28 +75,6 @@ inverse('COT', (x) => sin(x) / cos(x));
 inverse('COTH', Math.tanh);
 inverse('CSC', sin);
 inverse('CSCH', Math.sinh);
-
-/**
- * Excel reduces angles with a slightly longer pi than a double holds, which
- * shows where the result is close to zero. The parts multiply without rounding.
- */
-const QUARTER = [1.5707963109016418, 1.5893254712295857e-8, 6.1257422745431e-17] as const;
-function reduce(x: number): { rest: number; quadrant: number } {
-	if (Math.abs(x) >= 2 ** 27) throw E.NUM;
-	const count = Math.abs(x) <= Math.PI / 4 ? 0 : Math.round(x / (Math.PI / 2));
-	const rest = x - count * QUARTER[0] - count * QUARTER[1] - count * QUARTER[2];
-	return { rest, quadrant: ((count % 4) + 4) % 4 };
-}
-function sin(x: number): number {
-	const { rest, quadrant } = reduce(x);
-	const value = quadrant % 2 ? Math.cos(rest) : Math.sin(rest);
-	return quadrant > 1 ? -value : value;
-}
-function cos(x: number): number {
-	const { rest, quadrant } = reduce(x);
-	const value = quadrant % 2 ? Math.sin(rest) : Math.cos(rest);
-	return quadrant === 1 || quadrant === 2 ? -value : value;
-}
 
 /** Exact for powers of ten, which `Math.log10` already is. */
 function log10(x: number): number {

@@ -351,6 +351,34 @@ describe('days, depreciation and distributions at their edges', () => {
 		expect(document.recalculate().uncalculated).toEqual([]);
 		measured.forEach(([formula, value], row) => expect(sheet.cell(row, 0).value, formula).toBeCloseTo(value, 9));
 	});
+	it('give the parts of complex numbers as Excel does', () => {
+		const shown = (value: unknown): string => (typeof value === 'object' && value ? (value as { error: string }).error : String(value));
+		const measured: [formula: string, text: string][] = [
+			['IMSIN("1+0.000001i")', '0.841470984808317+5.40302305853684E-07i'],
+			['IMSIN("0.000000001+0.000000002i")', '0.000000001+1.99999994343614E-09i'],
+			['IMCOS("1+20i")', '131067936.903438-204126217.387996i'],
+			['IMSINH("0.000001+1i")', '5.4030230586823E-07+0.841470984808317i'],
+			['IMTAN("-0.79+9.75i")', '-6.79624778233451E-09+1.00000000006255i'],
+			['IMTAN("1+800i")', 'i'],
+			['IMCOT("1.95+8.12i")', '-1.21766649633898E-07-0.999999871476149i'],
+			['IMCOT("0")', '#NUM!'],
+			['IMSEC("1+800i")', '0'],
+			['IMCSCH("354+1i")', '1.96526094168804E-154-3.06071257154752E-154i'],
+			['IMCSCH("355+1i")', '-7.2297909698426E-155+1.12597323040731E-154i'],
+			['IMEXP("-10.38+8.73i")', '-0.0000238503769751205+0.0000198769179771164i'],
+			['IMEXP("800+1i")', '9.71297746009434E+307+1.51270661257499E+308i'],
+			['IMEXP("800")', '#NUM!'],
+			['IMSIN("134217728")', '#NUM!'],
+			['COMPLEX(0.0000123456789012345,1)', '0.0000123456789012345+i'],
+			['COMPLEX(0,0.00001)', '0.00001i'],
+			['IMPOWER("6i",-1)', '1.02095704575718E-17-0.166666666666667i'],
+		];
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		measured.forEach(([formula], row) => sheet.setFormula(row, 0, formula));
+		expect(document.recalculate().uncalculated).toEqual([]);
+		measured.forEach(([formula, text], row) => expect(shown(sheet.cell(row, 0).value), formula).toBe(text));
+	});
 	it('leaves CRITBINOM open where the last digit of a sum decides', () => {
 		const { values, uncalculated } = results(['CRITBINOM(3,0.5,0.5)', 'CRITBINOM(20,0.3,0.7)', 'BINOM.INV(12,0.25,0.95)']);
 		expect(uncalculated.map(({ row, reason }) => [row, reason])).toEqual([[0, 'undocumented-algorithm']]);
