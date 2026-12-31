@@ -20,6 +20,8 @@ export class Box {
 	readonly values = new Map<string, number>();
 	/** Bounds that constraints set. */
 	readonly most = new Map<string, Map<Line, number>>();
+	/** Sizes beyond which a rule does not make the box larger. */
+	readonly ceilings = new Map<string, number>();
 	readonly least = new Map<string, Map<Line, number>>();
 	/** Most that rules leave of a value. */
 	readonly caps = new Map<string, number>();
@@ -403,8 +405,11 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 			else if (operator === 'none' && target.fixed.has(type)) continue;
 			if (operator === 'none' || operator === 'equ') target.factors.set(type, factor);
 			if (operator === 'gte' || operator === 'lte') {
-				// A length that the layout only passes on binds boxes that are kept equal, and not a single one.
-				if (own && operator === 'lte' && refType && /^user[A-Z]$/.test(refType) && isAlone(box, type)) continue;
+				// A length that the layout only passes on binds boxes that are kept equal. A single one only does not grow beyond it.
+				if (source === box && operator === 'lte' && refType && /^user[A-Z]$/.test(refType) && isAlone(box, type)) {
+					box.ceilings.set(type, value);
+					continue;
+				}
 				// A side that is no more than one that follows it is not bound by that.
 				if (own && operator === 'lte' && refType !== type && box.lines.some(({ constraint: other, targets: [first] }) => first === box && other.type === refType && other.refType === type && other.operator === 'none' && other.factor * factor >= 1)) continue;
 				// A side that is at least a share of the other one makes that smaller, and does not grow itself.

@@ -341,7 +341,7 @@ export class Arranger {
 			const before = holder.get(type) ?? 1;
 			const base = valueOf(box, type)! / before;
 			if (!(base > 0) || base === Infinity) return false;
-			const limit = Math.min(Math.min(...(box.most.get(type)?.values() ?? [])) / base, value === Infinity ? Infinity : Number.isNaN(factor) ? value / (box.values.get(type) ?? base) : factor / (box.factors.get(type) ?? 1));
+			const limit = Math.min(Math.min(box.ceilings.get(type) ?? Infinity, ...(box.most.get(type)?.values() ?? [])) / base, value === Infinity ? Infinity : Number.isNaN(factor) ? value / (box.values.get(type) ?? base) : factor / (box.factors.get(type) ?? 1));
 			// No height helps a word that is too long for a line, so that it is broken once the font is as small as it can be.
 			const tall = type === 'h' && value === Infinity && !(valueOf(box, 'primFontSz')! > leastFont(box));
 			const attempt = (by: number): boolean => {
