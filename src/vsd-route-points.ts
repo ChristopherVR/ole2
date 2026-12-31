@@ -296,9 +296,16 @@ export function vsdPointToShape(from: VsdGluedPoint, to: VsdBox, isBegin: boolea
 	}
 	const beside = bendBeside(end, to);
 	if (beside !== undefined) return beside ?? undefined;
-	if (isBegin) return side === 'T' ? undefined : aroundOwn(end, to, true);
-	if (side === 'B') return aroundOwn(end, to, false);
+	if (isBegin) return side === 'T' ? undefined : aroundOwn(end, to, isBelowLeft(side, path) ? undefined : SHORTER);
+	if (side === 'B') return aroundOwn(end, to, MUCH_SHORTER, false);
 	return path && !isUpright(side) ? throughNearSide(end, to, path) : undefined;
+}
+
+/** Whether a connector would go down and into the left of the other shape if its point on the left of a shape had no
+ * shape. Then it always goes around to that side. */
+function isBelowLeft(side: VsdSide, plain: readonly Point[] | undefined): boolean {
+	const [first, bend, last] = plain ?? [];
+	return side === 'L' && plain?.length === 3 && near(first!.x, bend!.x) && bend!.y < first!.y && bend!.x < last!.x;
 }
 
 /** The least room that a line keeps from the shape that it leaves. */
@@ -346,22 +353,25 @@ const SHORTER = 0.1;
 const MUCH_SHORTER = 0.6;
 
 /** Path out of a side, around the shape and to the same side of the other one, which lies behind that side. It
- * ends in the middle of the part of the side that has nothing of the first shape beside it. */
-function aroundOwn(from: VsdSidePoint, to: VsdBox, isBegin: boolean): Point[] | undefined {
+ * ends in the middle of the part of the side that has nothing of the first shape beside it. Without `shorter` it may
+ * be longer than the way to another side. */
+function aroundOwn(from: VsdSidePoint, to: VsdBox, shorter: number | undefined, isBegin = true): Point[] | undefined {
 	const { box, side } = from;
 	const upright = isUpright(side);
 	const [low, high, first, last] = upright ? [to.left, to.right, box.left, box.right] : [to.bottom, to.top, box.bottom, box.top];
 	const apart = Math.max(first - high, low - last);
 	if (apart > -LEVEL && apart < 2 * STUB + LEVEL) return undefined;
+	// The other shape reaches past this one on both sides: which part it takes was not found.
+	if (first > low - LEVEL && last < high + LEVEL) return undefined;
 	const isPartly = apart < 0 && first <= low !== last >= high;
 	const at = !isPartly ? (low + high) / 2 : first <= low ? (last + high) / 2 : (low + first) / 2;
 	const wayTo = (way: VsdSide) => vsdFewestCorners(from, { box: to, point: middleOf(to, way), side: way });
 	const own = wayTo(side);
 	if (own?.corners !== 2) return undefined;
 	const isShorter = SIDES.every((way) => {
-		if (way === side) return true;
+		if (way === side || shorter === undefined) return true;
 		const other = wayTo(way);
-		return !other || (other.corners > 1 && (way === OPPOSITE[side] || other.length > own.length + (isBegin ? SHORTER : MUCH_SHORTER)));
+		return !other || (other.corners > 1 && (way === OPPOSITE[side] || other.length > own.length + shorter));
 	});
 	if (!isShorter) return undefined;
 	const middle = middleOf(to, side);
