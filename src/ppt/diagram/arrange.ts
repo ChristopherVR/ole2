@@ -66,7 +66,7 @@ function approach(least: number, fits: (factor: number) => boolean): number {
 }
 /** Frame around boxes; undefined when none of them takes room up. */
 function around(boxes: readonly Box[]): Frame | undefined {
-	const frames = boxes.filter((next) => next.w && next.h && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || (next.values.has('w') && next.values.has('h')) : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
+	const frames = boxes.filter((next) => (next.type === 'conn' ? next.w || next.h : next.w && next.h) && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || (next.values.has('w') && next.values.has('h')) : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
 	if (!frames.length) return undefined;
 	const [x, y] = [Math.min(...frames.map((item) => item.x)), Math.min(...frames.map((item) => item.y))];
 	return { x, y, w: Math.max(...frames.map((item) => item.x + item.w)) - x, h: Math.max(...frames.map((item) => item.y + item.h)) - y };
@@ -168,6 +168,7 @@ export class Arranger {
 	#thickness(conn: Box, [[x, y], [toX, toY]]: readonly [readonly [number, number], readonly [number, number]]): number {
 		if (conn.param('begSty', 'noArr') === 'noArr' && conn.param('endSty', 'arr') === 'noArr' && conn.param('dim', '2D') === '2D') return conn.values.get('stemThick') ?? valueOf(conn, 'h', conn)! * 0.6;
 		const type = conn.parent?.type === 'lin' && Math.abs(toY - y) > Math.abs(toX - x) ? 'w' : 'h';
+		if (conn.param('dim', '2D') === '1D' && conn.param('connRout', 'stra') === 'stra' && !conn.values.has(type)) return 0;
 		return conn.values.get('hArH') ?? valueOf(conn, type, conn)! * (conn.plain.has(type) ? conn.parent?.spread ?? 1 : 1);
 	}
 	/** Lower a font; everything is placed again after that. */
