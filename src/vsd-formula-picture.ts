@@ -1,6 +1,6 @@
 /** Number pictures of the ShapeSheet function `FORMAT`, such as `0.00 u` or `# #/8 u`. */
 import { splitVsdAngle, splitVsdPair, VSD_AREA_UNITS, VSD_UNIT_PAIRS, VSD_UNITS } from './vsd-formula-names.js';
-import { UNIT_DATE, UNIT_FEET_INCHES, UNIT_MINUTES, UNIT_NUMBER, UNIT_PERCENT, type VsdNumberValue } from './vsd-formula-value.js';
+import { failValue, UNIT_DATE, UNIT_FEET_INCHES, UNIT_MINUTES, UNIT_NUMBER, UNIT_PERCENT, type VsdNumberValue } from './vsd-formula-value.js';
 
 /** Names of the units that `uu` writes. */
 const LONG_NAMES: Readonly<Record<string, string>> = {
@@ -152,32 +152,41 @@ function digits(value: number, mask: string): string | undefined {
 	return kept ? `${shown}.${kept}` : shown;
 }
 
-function fraction(value: number, whole: string, top: string, bottom: string): string | undefined {
+/** A number with a fraction. Eighths stay eighths. */
+function fraction(value: number, wholeForm: string, top: string, bottom: string): string | undefined {
 	const fixed = /^\d+$/.test(bottom) && Number(bottom) > 0 ? Number(bottom) : undefined;
 	if (!fixed && !/^#+$/.test(bottom)) return undefined;
+	// A comma before the first digit does not part thousands here.
+	const whole = wholeForm.replace(/^,+/, '');
 	const main = Math.floor(value);
 	const rest = value - main;
 	let best: readonly [number, number] = [0, 1];
 	if (fixed) best = [Math.round(rest * fixed), fixed];
 	else {
 		let error = Infinity;
+		let isEven = false;
 		for (let under = 1; under < 10 ** bottom.length; under++) {
 			const over = Math.round(rest * under);
 			const next = Math.abs(over / under - rest);
-			if (next < error - 1e-12) [best, error] = [[over, under], next];
+			// Of two fractions that are equally near sometimes the first is taken and sometimes the second.
+			if (next < error - 1e-5) [best, error, isEven] = [[over, under], next, false];
+			else if (next < error + 1e-5 && over * best[1] !== best[0] * under) isEven = true;
 		}
+		if (isEven) return undefined;
 	}
 	let [over, under] = best;
-	for (let by = under; by > 1; by--) {
+	// Between nothing and the smallest fraction rounding decides.
+	if (!fixed && [rest, 1 - rest].some((part) => Math.abs(part - 0.5 / (10 ** bottom.length - 1)) < 1e-5)) return undefined;
+	for (let by = fixed ? 1 : under; by > 1; by--) {
 		if (over % by || under % by) continue;
 		over /= by;
 		under /= by;
 	}
 	const total = main + (over === under ? 1 : 0);
-	if (!over || over === under) return digits(total, whole) || '0';
+	if (!over || over === under) return digits(total, whole);
 	const lead = digits(total, whole);
 	if (lead === undefined || !top) return undefined;
-	return `${lead ? `${lead} ` : ''}${over}/${under}`;
+	return `${lead} ${over}/${under}`;
 }
 
 /** A number in a format for text: four decimal places as long as fourteen digits are enough for them. Undefined
@@ -218,8 +227,6 @@ const formsOf = (picture: string): string[] => {
 	}
 	return forms;
 };
-/** A form that writes the same for every number. */
-const FIXED = /^(?:"[^"]*"|'[^']*'|\\.| )+$/;
 
 /** Text of a number; undefined for a picture whose result is not known for certain. */
 export function formatVsdPicture(value: VsdNumberValue, picture: string): string | undefined {
@@ -228,14 +235,34 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 	if (first === picture) return formatForm(value, picture);
 	// The form for numbers below zero has no sign but the ones that it writes itself.
 	const own = shown < 0 ? below : shown ? '' : zero;
-	// Beside other forms fractions follow rules that were not found.
-	if (/\//.test((own || first).replace(/"[^"]*"|'[^']*'|\\./g, ''))) return undefined;
-	if (!own) return first ? formatForm(value, first, FIXED.test(first)) : shown < 0 ? undefined : '';
-	return formatForm({ ...value, value: Math.abs(shown) }, own, FIXED.test(own));
+	if (!own) return first ? formatOneOf(value, first) : '';
+	return formatOneOf({ ...value, value: Math.abs(shown) }, own);
 }
 
-/** Text of a number in a picture with one form. */
-function formatForm(value: VsdNumberValue, picture: string, isFixed = false): string | undefined {
+/** A number with an exponent. Visio rounds the 17 digits that it has of a number, and halves upwards. */
+function scientific(size: number, places: number): string {
+	const exact = size.toExponential(16);
+	const isHalf = places < 16 && /^50*$/.test(exact.split('e')[0]!.replace('.', '').slice(places + 1));
+	return isHalf ? (size * (1 + 1e-15)).toExponential(places) : size.toExponential(places);
+}
+
+/** Text of a number in one of the forms of a picture. */
+function formatOneOf(value: VsdNumberValue, form: string): string | undefined {
+	const bare = form.replace(/"[^"]*"|'[^']*'|\\./g, '');
+	const hasDigits = /[0#]/.test(bare);
+	// Letters without digits are those of dates.
+	if (!hasDigits && /[a-tv-z/]/i.test(bare)) return undefined;
+	// A lone `E` in the form of a number without a unit is an error; beside a whole exponent samples differed.
+	if (hasDigits && value.unit === UNIT_NUMBER && /E/i.test(bare.replace(/0E\+0/g, ''))) return /E[+-]/.test(bare) ? undefined : failValue();
+	const others = bare.replace(FRACTION, '');
+	if (others !== bare && /[.E]/i.test(others)) return failValue();
+	if (others !== bare && others.includes('/')) return undefined;
+	return formatForm(value, form, true);
+}
+const FRACTION = /[0#,]+ #+\/(?:#+|\d+)|0\/\d+/;
+
+/** Text of a number in a picture with one form, or in one of several. */
+function formatForm(value: VsdNumberValue, picture: string, isOneOf = false): string | undefined {
 	if (/^@[+-]?$/.test(picture)) {
 		const own = VSD_UNIT_PAIRS.has(value.unit) || value.unit === UNIT_MINUTES ? undefined : shownNumber(value);
 		const unit = own?.unit(1);
@@ -274,33 +301,31 @@ function formatForm(value: VsdNumberValue, picture: string, isFixed = false): st
 			else if (over) text = eighths(size, Number(over[1]));
 			else if (power) {
 				const places = (power[1]!.split('.')[1] ?? '').length;
-				const [main = '', by = '0'] = size.toExponential(places).split('e');
+				const [main = '', by = '0'] = scientific(size, places).split('e');
 				const exponent = `${Math.abs(Number(by))}`.padStart(power[2]!.length, '0');
 				text = `${main}E${Number(by) < 0 ? '-' : '+'}${exponent}`;
 			} else text = digits(size, mask![0]);
 			if (text === undefined) return undefined;
 			// The sign goes in front of everything that is written.
-			output += (shown < 0 && /[1-9]/.test(text) ? '-' : '') + text;
+			output += shown < 0 && /[1-9]/.test(text) ? text.replace(/^ ?/, '$&-') : text;
 			({ length } = (parts ?? over ?? power ?? mask)![0]);
 			// A dash after the number is left out.
 			if (/^-[uU"]/.test(rest.slice(length))) length++;
 		} else if (/^[uU]/.test(rest)) {
-			const letters = /^(?:u+|U+)/.exec(rest)![0];
-			({ length } = letters);
-			if (length > 3 || /^[uU]/.test(rest.slice(length))) return undefined;
+			({ length } = /^[uU]{1,3}/.exec(rest)![0]);
 			// Only the first place for the unit is filled.
 			const unit = units++ ? '' : number.unit(length);
 			output += rest[0] === 'U' ? unit.toUpperCase() : unit;
 		} else if (rest[0] === ' ') output += rest[0];
 		// Only a number without a unit keeps the sign.
-		else if (rest[0] === '$') output += value.unit === UNIT_NUMBER ? rest[0] : '';
+		else if (rest[0] === '$') output += value.unit === UNIT_NUMBER || (isOneOf && rest === picture && !/[0#]/.test(picture)) ? rest[0] : '';
 		else if (rest[0] === '\\' && rest[1]) {
 			output += rest[1];
 			length = 2;
 		} else if (!(value.unit === UNIT_NUMBER ? LEFT_OUT_PLAIN : LEFT_OUT).test(rest)) return undefined;
 		rest = rest.slice(length);
 	}
-	return numbers || isFixed ? output : undefined;
+	return numbers || isOneOf ? output : undefined;
 }
 
 const FIRST_DATE_PICTURE = 20;

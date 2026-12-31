@@ -416,6 +416,28 @@ All of these were compared with Visio 16.
   on grids. 1.0.0 wrote 2,026 of them rightly; ten of these are refused now. Of 1,199 from a point to a whole shape
   885 were written and none differed. `led-points-turned.json` holds 12 of the connectors that were wrong before, and
   175 that had been refused without need.
+- **Lines around a shape that sticks out.** Where a line leaves one side of a shape and the other shape sticks out on that
+  side, it can go around either end of that shape. 1.2.0 often took the wrong one. The rounds above had hardly any such
+  connectors with ways of nearly the same length. Visio takes the shorter way, although it has two corners more, when the
+  other end lies more than 3/16 inch behind the first line. Of 1,500 new connectors made for this case 1,307 were written
+  and none differed; 1.2.0 wrote 286 of them wrongly. 41 that 1.2.0 wrote rightly are refused, because both ways are
+  equally long or a line lies near a limit. `led-points-around.json` holds 293 such connectors.
+- **From a point in the other shape.** Where a connection point lies inside the whole shape at the other end, Visio goes
+  out past the side ahead by `LineToNode`, along it to its middle and back. 1.2.0 often drew one straight line. Of 4,200
+  connectors, the last 1,000 made after the rule was final, 4,096 were written and none differed. 143 of them are in
+  `led-point-shape.json`.
+- **Ends that are not glued.** Styles other than right-angled follow the same rules as between two shapes, with an end
+  without a size. Another connector does not move straight lines. It moves lines of tree and flow styles, and between
+  right angles the place where a line leaves a whole shape. Of the last 2,000 connectors, in all styles and half of them
+  beside other shapes, none that was written differed. From drawings that Visio saved a shape was moved on about 1,500
+  pages, 960 of them with another connector: about 600 lines were written and none differed. 1.2.0 wrote 8 wrongly, all
+  beside another connector.
+- **Networks and nearly level sides.** Networks (`RouteStyle` 9) had been taken for right-angled lines. 1.2.0 wrote 88 of
+  4,950 new networks from connection points wrongly; the kinds that differed are refused now. 5,900 connectors were made
+  with sides that are nearly level or shapes that hardly face each other, half of them on a grid of 1/16 inch. 1.2.0 wrote
+  about 30 of them wrongly. After each round the kinds that differed were refused, and the last round of 1,100 still had
+  one, which is refused too. A last check of 900 connectors of all kinds had one from the top of a shape around a wider
+  one below it; that is refused too. `led-loose.json` holds 1,116 samples of all this.
 - **Pages with several connectors.** 750 pages were drawn event by event in Visio and by this package, again with new
   numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
   connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the
@@ -463,7 +485,9 @@ All of these were compared with Visio 16.
   units and money and 4,703 places along polylines were calculated without a wrong one; 9 and 127 were refused.
   Later 4,000 `FORMAT` formulas with pictures put together at random were tried that were not used to find the rules:
   3,893 had the text of Visio, 107 were refused and none differed; of 600 with money or texts 238 were calculated and
-  none differed. Of 3,000 more with forms for negative numbers and zero 2,206 were calculated and none differed
-  (`picture-results.json` holds a part of them and of
-  the samples for the calendars of East Asia). Visio looks for a place along a polyline in 25 steps and may stop at a
+  none differed. Of 6,000 more with forms for negative numbers and zero 5,672 were calculated and none differed. 1,500
+  numbers that end in a 5 and 1,100 fractions showed two rules that 1.2.0 did not have: an exponent is rounded from 17
+  digits, halves upwards (1.2.0 differed in 59 of the 1,500), and eighths stay eighths (`4/8`) with a space before a
+  fraction without a whole number (it differed in 117 of the 1,100). `picture-results.json` holds a part of them and of
+  the samples for the calendars of East Asia. Visio looks for a place along a polyline in 25 steps and may stop at a
   wrong one. With the same steps all of 2,450 new places were equal (`polyline-places.json`).

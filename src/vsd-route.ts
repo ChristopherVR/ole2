@@ -23,7 +23,9 @@ import {
 import { vsdObliqueLine, vsdOverlapPath } from './vsd-route-overlap.js';
 import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
-import { isVsdPointOutside, vsdPointDetour, vsdPointPast, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
+import { isVsdWayDoubtful } from './vsd-route-doubt.js';
+import { isVsdPointOutside, vsdPointDetour, vsdPointPast, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint, type VsdSide } from './vsd-route-points.js';
+import { isVsdWayAroundEven, VSD_MAZE_PAD } from './vsd-route-maze.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -219,11 +221,11 @@ function isSymmetric({ outline }: VsdRouteTarget): boolean {
 const boxesOf = (path: readonly Point[]): VsdBox[] => path.map(({ x, y }) => ({ left: x, right: x, bottom: y, top: y }));
 
 /** Whether one of the others reaches the box around all parts or the room around that. */
-function isNear(parts: readonly VsdBox[], others: readonly VsdBox[]): boolean {
-	const left = Math.min(...parts.map((box) => box.left)) - ROOM;
-	const right = Math.max(...parts.map((box) => box.right)) + ROOM;
-	const bottom = Math.min(...parts.map((box) => box.bottom)) - ROOM;
-	const top = Math.max(...parts.map((box) => box.top)) + ROOM;
+function isNear(parts: readonly VsdBox[], others: readonly VsdBox[], room = ROOM): boolean {
+	const left = Math.min(...parts.map((box) => box.left)) - room;
+	const right = Math.max(...parts.map((box) => box.right)) + room;
+	const bottom = Math.min(...parts.map((box) => box.bottom)) - room;
+	const top = Math.max(...parts.map((box) => box.top)) + room;
 	return others.some((box) => box.left < right && box.right > left && box.bottom < top && box.top > bottom);
 }
 
@@ -242,13 +244,57 @@ function isBesideBoth(ends: readonly VsdBox[], obstacles: readonly VsdBox[]): bo
 
 function shortPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): VsdRoutePoint[] | undefined {
 	const path = vsdPointRoute(from, to);
-	return path && (path.length <= 5 || !isVsdPointOutside(from) || !isVsdPointOutside(to)) ? path : undefined;
+	if (!path || !isVsdPointOutside(from) || !isVsdPointOutside(to)) return path;
+	return path.length <= 5 && !isEvenAround(from, to, path) ? path : undefined;
 }
+
+/** Whether the way around the other side of one of the shapes is as good as the path. */
+function isEvenAround(from: VsdGluedPoint, to: VsdGluedPoint, path: readonly VsdRoutePoint[]): boolean {
+	const sideTowards = (at: Point, next: Point): VsdSide =>
+		Math.abs(next.x - at.x) > EPSILON ? (next.x > at.x ? 'R' : 'L') : next.y > at.y ? 'T' : 'B';
+	return path.length === 5 &&
+		isVsdWayAroundEven({ ...from, side: sideTowards(path[0]!, path[1]!) }, { ...to, side: sideTowards(path[4]!, path[3]!) }, path, USUAL_PAD);
+}
+/** Distance of a line from the shapes with the spacing that pages have from the start. */
+const USUAL_PAD = { x: VSD_MAZE_PAD, y: VSD_MAZE_PAD };
+
+/** Whether another shape or line comes so near to a route, or lies so between its ends, that Visio may lead it
+ * otherwise. */
+export const isVsdRouteBeside = (path: readonly VsdRoutePoint[], ends: readonly VsdBox[], others: readonly VsdBox[]): boolean =>
+	isNear([...boxesOf(path), ...ends], others, 3 * ROOM);
+
+/** Whether another line lies in front of the side of a whole shape at which a route with a loose end begins or ends. In
+ * two of five samples such a line moved the end by an amount for which no rule was found. */
+export function isVsdSideCrossed(path: readonly VsdRoutePoint[], box: VsdBox, isBegin: boolean, lines: readonly VsdBox[]): boolean {
+	const [end, next] = isBegin ? [path[0]!, path[1]!] : [path.at(-1)!, path.at(-2)!];
+	const front = path.reduce((area, { x, y }) => Math.abs(next.x - end.x) < EPSILON
+		? { ...area, bottom: next.y > end.y ? end.y : Math.min(area.bottom, y), top: next.y > end.y ? Math.max(area.top, y) : end.y }
+		: { ...area, left: next.x > end.x ? end.x : Math.min(area.left, x), right: next.x > end.x ? Math.max(area.right, x) : end.x }, box);
+	return isNear([front], lines, 0.1);
+}
+
+/** Whether a style joins two places with one straight line. */
+export const isPlainVsdLine = (style: number): boolean =>
+	style === STRAIGHT || style === CENTRE_TO_CENTRE || UPRIGHT_STYLES[style] === 'none' || SIDEWAYS_STYLES[style] === 'none';
+
+/** Where a line from outside to a place on a box reaches the box. */
+function enterBox(box: VsdBox, from: Point, to: Point): Point {
+	const part = (['x', 'y'] as const).map((axis) => {
+		const [low, high] = axis === 'x' ? [box.left, box.right] : [box.bottom, box.top];
+		const edge = from[axis] < low ? low : from[axis] > high ? high : from[axis];
+		return edge === from[axis] || to[axis] === from[axis] ? 0 : (edge - from[axis]) / (to[axis] - from[axis]);
+	});
+	const share = Math.max(...part);
+	return { x: from.x + share * (to.x - from.x), y: from.y + share * (to.y - from.y) };
+}
+
+const isInside = ({ x, y }: Point, box: VsdBox): boolean =>
+	x > box.left - EPSILON && x < box.right + EPSILON && y > box.bottom - EPSILON && y < box.top + EPSILON;
 
 /** Route between two shapes; undefined where they overlap and no rule is known. `obstacles` are the
  * boxes of the shapes that Visio leads connectors around, `lines` those of the lines of connectors
  * that join other shapes. */
-export function vsdRoute(
+function leadVsdRoute(
 	from: VsdRouteTarget,
 	to: VsdRouteTarget,
 	style = 0,
@@ -273,7 +319,9 @@ export function vsdRoute(
 	const shareX = -gapX / Math.max(a.right - a.left, b.right - b.left);
 	const shareY = -gapY / Math.max(a.top - a.bottom, b.top - b.bottom);
 	const shorter = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
-	const facing = 0.1 * (shorter(a) + shorter(b)) - EPSILON;
+	const isLoose = !!from.free || !!to.free;
+	// Shapes look at each other from this share on, an end that is not glued only above it.
+	const facing = 0.1 * (shorter(a) + shorter(b)) + (isLoose ? EPSILON : -EPSILON);
 	const reached = (gap: number, least: number): boolean => gap >= least - EPSILON;
 	if (from.at && to.at && isRightAngledVsdStyle(style)) {
 		const ends = [from.at.box, to.at.box];
@@ -290,11 +338,21 @@ export function vsdRoute(
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };
 		}
 	}
+	const point = from.at ?? to.at;
+	if (isLoose && point && isPlainVsdLine(style)) {
+		const path = [centreOf(a), centreOf(b)];
+		return { path, known: !isInside(path[from.at ? 1 : 0]!, point.box) };
+	}
+	/** Towards an end that is not glued and lies close to the shape some lines take another side. */
+	const isTooClose = isLoose && !(from.free && to.free) && !isRightAngledVsdStyle(style) && !isPlainVsdLine(style) &&
+		(gapX > EPSILON && gapY > EPSILON ? Math.min(gapX, gapY) : Math.max(gapX, gapY)) < Math.max(spacing.avenueSize.x / 2 + spacing.lineToNode.x, spacing.avenueSize.y / 2 + spacing.lineToNode.y);
+	/** Between two loose ends that are exactly level Visio does not draw a straight line. */
+	const isLevel = !!from.free && !!to.free && (Math.abs(ca.x - cb.x) < EPSILON || Math.abs(ca.y - cb.y) < EPSILON);
 	const lanes = vsdLanes(obstacles, lines, [a, b], spacing);
 	const { laneX, laneY, isCovered } = lanes;
 
 	const finish = (path: readonly Point[], known: boolean, clear = true, exact = from.exact && to.exact): VsdRoute => {
-		let sure = known && exact;
+		let sure = known && exact && !isLevel && !isTooClose;
 		const clip = (target: VsdRouteTarget, end: Point, next: Point): Point => {
 			const length = Math.hypot(next.x - end.x, next.y - end.y);
 			if (target.parts && length) {
@@ -421,6 +479,8 @@ export function vsdRoute(
 		return acrossThenUp(apart && wide && reached(gapX, 0.6) && gapY <= 0.25 + EPSILON);
 	}
 	if (gapX <= EPSILON && gapY <= EPSILON) {
+		// Of an end in the shape that is not glued only the rules for right-angled lines were found.
+		if (isLoose && !isRightAngledVsdStyle(style)) return undefined;
 		const path = vsdOverlapPath(a, b, style, spacing);
 		return path && finish(path, !pinned && from.upright && to.upright, alone(path));
 	}
@@ -465,19 +525,33 @@ export function vsdRoute(
 	const straightens = (turn: Turn): boolean => turn === 'begin' || turn === 'end';
 	const roomy = (turn: Turn, gap: number, turns: boolean, opposite: boolean): boolean =>
 		turn === 'none' || (turn === 'middle' ? reached(gap, opposite ? 0.08 : 0.125) : turns);
+	/** A line between the middle of a side and an end that is not glued. Only what lies outside of the shape is drawn. */
+	const looseLine = (sides: readonly [Point, Point] | undefined): VsdRoute => {
+		const [box, end] = from.free ? [b, ca] : [a, cb];
+		const middles = [{ x: box.left, y: mean(box.bottom, box.top) }, { x: box.right, y: mean(box.bottom, box.top) }, { x: mean(box.left, box.right), y: box.bottom }, { x: mean(box.left, box.right), y: box.top }];
+		const [near, next] = middles.map((at) => ({ at, length: Math.hypot(at.x - end.x, at.y - end.y) })).sort((p, q) => p.length - q.length);
+		const at = sides ? sides[from.free ? 1 : 0] : near!.at;
+		const start = enterBox(box, end, at);
+		// To an end beside no side the line starts at a corner, or a little beside it: rounding in Visio decides that.
+		const isBeside = gapX <= EPSILON || gapY <= EPSILON;
+		return along(from.free ? [end, start] : [start, end], isBeside && !isInside(end, box) && (!!sides || next!.length - near!.length > 1e-4));
+	};
 	const tall = UPRIGHT_STYLES[style];
 	if (tall) {
+		if (isLoose && tall === 'none' && gapY <= EPSILON && !facingY) return looseLine([topA, topB]);
 		if (gapY > EPSILON) return upright(tall, roomy(tall, gapY, turnsY, oppositeX));
 		return straightens(tall) ? horizontal(facingY) : sideways(tall, facingY && roomy(tall, gapX, true, oppositeY));
 	}
 	const flat = SIDEWAYS_STYLES[style];
 	if (flat) {
+		if (isLoose && flat === 'none' && gapX <= EPSILON && !facingX) return looseLine([sideA, sideB]);
 		if (gapX > EPSILON) return sideways(flat, roomy(flat, gapX, turnsX, oppositeY));
 		return straightens(flat) ? vertical(facingX) : upright(flat, facingX && roomy(flat, gapY, true, oppositeX));
 	}
 	if (style === STRAIGHT) {
 		if (facingY) return horizontal(true);
 		if (facingX) return vertical(true);
+		if (isLoose && !(from.free && to.free)) return looseLine(undefined);
 		const line = vsdObliqueLine(a, b);
 		const corners = [{ x: sideA.x, y: topA.y }, { x: sideB.x, y: topB.y }];
 		// At points only the line between corners was measured.
@@ -500,6 +574,13 @@ export function vsdSimpleRoute(from: VsdRouteTarget, to: VsdRouteTarget): VsdRou
 	const begin = meet(from, b, a)?.point ?? a;
 	const end = meet(to, a, b)?.point ?? b;
 	return { path: [begin, end], known: false };
+}
+
+/** The path that Visio leads between two places. `known` is false where samples did not all agree. */
+export function vsdRoute(...args: Parameters<typeof leadVsdRoute>): VsdRoute | undefined {
+	const [from, to, style = 0, , spacing = VSD_USUAL_SPACING] = args;
+	const route = leadVsdRoute(...args);
+	return route?.known && isRightAngledVsdStyle(style) && (style === NETWORK || isUsualVsdSpacing(spacing)) && isVsdWayDoubtful(route.path, from, to, style) ? { ...route, known: false } : route;
 }
 
 /** Whether a path comes within `room` of a box. */

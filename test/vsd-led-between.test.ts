@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { vsdMazeRoute } from '../src/vsd-route-maze.js';
-import { vsdRoute, type VsdBox, type VsdRouteTarget } from '../src/vsd-route.js';
+import { isVsdSideCrossed, vsdRoute, type VsdBox, type VsdRouteTarget } from '../src/vsd-route.js';
 
 /** Cells of the page in inches, boxes as x, y, width and height, and the path. The first two boxes are joined; one can
  * name a point in shares of its size, or be the place of an end that is not glued. */
@@ -53,7 +53,7 @@ function compare(samples: readonly Sample[]) {
 describe('VSD connectors between two points', () => {
 	const samples = read('led-points.json');
 	it.each([
-		['alone', { right: 223, unknown: 27 }],
+		['alone', { right: 222, unknown: 28 }],
 		['ties', { right: 264, unknown: 16 }],
 		['others', { right: 116, unknown: 34 }],
 		['spacing', { right: 81, unknown: 39 }],
@@ -76,12 +76,46 @@ describe('VSD connectors between two points that other shapes or narrow lanes ma
 	});
 });
 
+describe('VSD connectors between points that go around a shape that sticks out', () => {
+	const samples = read('led-points-around.json');
+	it.each([
+		['around', { right: 62, unknown: 64 }],
+		['near', { right: 92, unknown: 75 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+});
+
+describe('VSD connectors with an end that is not glued, networks and nearly level sides', () => {
+	const samples = read('led-loose.json');
+	it.each([
+		['loose', { right: 289, unknown: 443 }],
+		['network', { right: 108, unknown: 128 }],
+		['near', { right: 76, unknown: 69 }],
+		['wider', { right: 0, unknown: 3 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+});
+
+describe('VSD lines of others in front of a whole shape', () => {
+	const path = [{ x: 7, y: 13 }, { x: 7, y: 10 }, { x: 9, y: 10 }];
+	const shape = boxOf([10, 10, 2, 1]);
+	it('count where they lie before the side at which a line with a loose end arrives', () => {
+		// Visio moved this line to y = 9.859375.
+		expect(isVsdSideCrossed(path, shape, false, [boxOf([8.25, 10.875, 0, 1.25])])).toBe(true);
+		expect(isVsdSideCrossed(path, shape, false, [boxOf([8.25, 11.5, 0, 1])])).toBe(false);
+		expect(isVsdSideCrossed([...path].reverse(), shape, true, [boxOf([8.25, 10.875, 0, 1.25])])).toBe(true);
+	});
+});
+
 describe('VSD connectors between a point and a whole shape', () => {
 	const samples = read('led-point-shape.json');
 	it.each([
-		['any', { right: 176, unknown: 74 }],
-		['facing', { right: 152, unknown: 98 }],
+		['any', { right: 175, unknown: 75 }],
+		['facing', { right: 151, unknown: 99 }],
 		['close', { right: 129, unknown: 71 }],
+		['inside', { right: 136, unknown: 7 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {
 		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
 	});
@@ -137,7 +171,7 @@ describe('VSD connectors with other shapes in the way', () => {
 describe('VSD connectors with points, loose ends and shapes over each other', () => {
 	const samples = read('led-routes.json');
 	it.each([
-		['points', { right: 69, unknown: 21 }],
+		['points', { right: 68, unknown: 22 }],
 		['point and shape', { right: 38, unknown: 12 }],
 		['loose and shape', { right: 33, unknown: 7 }],
 		['loose and point', { right: 22, unknown: 8 }],
