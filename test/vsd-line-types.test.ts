@@ -34,9 +34,17 @@ describe('type of a line', () => {
 		expect(endY).toBeCloseTo(4.05, 9);
 	});
 
-	it.each([0, 1])('refuses to move the shape of a line of type %i', (type) => {
+	it.each([0, 1])('moves the ends of a line of type %i with its shape and keeps its form', (type) => {
+		const { left, rows } = draw(type);
+		const before = rows();
+		left.transform = { ...left.transform!, pinY: 6 };
+		expect(rows().rows).toEqual(before.rows);
+		expect(rows().endpoints).toMatchObject({ beginX: 2, beginY: 6, endX: 7, endY: 4.5 });
+	});
+
+	it.each([0, 1])('refuses to move the shape of a line of type %i where its side is not known', (type) => {
 		const { left } = draw(type);
-		expect(() => { left.transform = { ...left.transform!, pinY: 6 }; }).toThrow('glued-connector');
+		expect(() => { left.transform = { ...left.transform!, pinX: 6.1, pinY: 2 }; }).toThrow('glued-connector');
 		expect(left.transform!.pinY).toBe(4.5);
 	});
 });

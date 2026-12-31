@@ -421,7 +421,14 @@ All of these were compared with Visio 16.
   on these pages were written and 61 refused, and none differed. On 320 fresh pages, 120 of them crowded, 1,718 changes were
   written, 116 were refused and none differed; so were 219 and 12 on 53 fresh pages chosen because something ended there.
 - **Type of a line.** 36 lines with `ObjType` 0, 1 or 2 and none, one or two glued ends: a shape that came in the way
-  changed only lines with 2. When the shape of a glued line with 0 or 1 moved, Visio kept its form.
+  changed only lines with 2. When the shape of a glued line with 0 or 1 moves, Visio only calculates its cells anew: the ends
+  go with their points or to the middle of the side that faces the other shape, and the path keeps its form and goes with its
+  begin. Of 1,420 such lines between two rectangles 1,071 followed this in all cells, and the others are refused, because the
+  side was not certain. On 180 more pages that Visio drew and saved, this package wrote 147 of the moves and changes of
+  size; one that left the shape where it was differed, and none of the others. Visio opened 90 of these pages again and showed the same paths
+  (`native-unled-lines.vsd`).
+- **Lines nearly without width or height.** Such a line gets a room of 0.25 inch, to the left or downwards if its end lies there.
+  Earlier versions did not know that and refused edits of 12 of 24 measured pages with such lines; now all 24 are written as in Visio.
 - **Parts of groups.** Of 250 connectors that are glued to a group or to one of its parts, all 66 to a part avoid the other
   parts that connectors avoid, and all 184 to the whole group cross its parts freely.
 - **Jumps near corners and each other.** A jump goes when it is nearer to a corner than half its width, and jumps that

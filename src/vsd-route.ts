@@ -509,11 +509,12 @@ export function vsdRouteRecords(
 	// A connector that has nearly no width or height gets room to be selected.
 	const thinX = Math.abs(end.x - begin.x) < THICKNESS - EPSILON;
 	const thinY = Math.abs(end.y - begin.y) < THICKNESS - EPSILON;
-	const width = thinX ? THICKNESS : end.x - begin.x;
-	const height = thinY ? THICKNESS : end.y - begin.y;
+	const roomFor = (step: number): number => (step < -EPSILON ? -THICKNESS : THICKNESS);
+	const width = thinX ? roomFor(end.x - begin.x) : end.x - begin.x;
+	const height = thinY ? roomFor(end.y - begin.y) : end.y - begin.y;
 	const guarded = (cell: number, thick: boolean): Uint8Array =>
 		thick
-			? vsdFormula(cell, Uint8Array.of(0x40), f64(THICKNESS), code.call(GUARD))
+			? vsdFormula(cell, Uint8Array.of(0x40), f64(cell === 2 ? width : height), code.call(GUARD))
 			: vsdFormula(cell, code.cell(cell + 10), code.cell(cell + 8), code.subtract, code.call(GUARD));
 	const transform = joinBytes([
 		...inches(

@@ -24,6 +24,7 @@ import {
 	type VsdRouteTarget,
 } from './vsd-route.js';
 import type { VsdRouteSpacing } from './vsd-route-boxes.js';
+import { vsdFacingEnd, vsdUnledTransform } from './vsd-route-unled.js';
 import { bareVsdSides, vsdObstacle, vsdPathBoxes, type VsdShapeBox } from './vsd-route-lanes.js';
 import { isVsdPathKept, wakeOfKeptVsdLine, stretchVsdPath } from './vsd-route-keep.js';
 import { sideOfVsdDirection } from './vsd-route-points.js';
@@ -317,6 +318,8 @@ export function leadVsdConnectors(
 	change: VsdAvoidedChange,
 	members: ReadonlySet<number> = new Set(),
 ): void {
+	const [rest, unled] = [work.filter(({ sheet }) => isLedType(sheets, sheet.shape.id)), work.filter(({ sheet }) => !isLedType(sheets, sheet.shape.id))];
+	if (unled.length && unled.every(({ sheet, glue }) => moveUnledLine(sheets, sheet, glue))) return leadVsdConnectors(sheets, rest, change, members);
 	const moving = new Set(work.map(({ sheet }) => sheet.shape.id));
 	const near = nearConnectors(sheets, change, new Set([...members, ...moving]));
 	if (!work.length && !near.length) return;
@@ -986,6 +989,48 @@ function chooseVsdPath(
 	const plan = planVsdRoute(sheets, glue, sheet.shape.id, false, among, { avoided });
 	const isSure = isNear || keptRoute(sheets, sheet, glue) === 'led';
 	return isSure ? plan : { ...plan, reason: plan.reason ?? 'glued-connector' };
+}
+
+/** Move a line that Visio does not lead with its ends. False where it is not known where these go. */
+function moveUnledLine(sheets: VsdPageSheets, sheet: VsdSheet, glue: readonly VsdConnection[]): boolean {
+	const { id } = sheet.shape;
+	const [begin, end] = (['begin', 'end'] as const).map((side) => glue.find((item) => item.end === side));
+	if (!begin || !end || begin.shapeId === end.shapeId || numberCell(sheets, id, 'WalkPreference') !== 0) return false;
+	if (!isUsualVsdConnector(sheets, sheet, glue) || readVsdDrawnPath(sheet)!.jumps.length) return false;
+	const [from, to] = [targetOf(sheets, begin, false), targetOf(sheets, end, false)];
+	const boxOfEnd = ({ box, at, group, exact, upright, pinned, parts }: VsdRouteTarget): VsdBox | undefined =>
+		at?.box ?? (exact && upright && !group && !pinned && !parts ? box : undefined);
+	const [a, b] = [boxOfEnd(from), boxOfEnd(to)];
+	if (!a || !b) return false;
+	const [first, last] = [from.at?.point ?? vsdFacingEnd(a, b), to.at?.point ?? vsdFacingEnd(b, a)];
+	if (!first || !last) return false;
+	const shown = readVsdDrawnPath(sheet)!.path;
+	const [head, tail] = [shown[0]!, shown.at(-1)!];
+	const usual = vsdRouteRecords(id, [head, tail]).size;
+	const thin = {
+		...(usual.x !== tail.x - head.x ? { x: usual.x } : {}),
+		...(usual.y !== tail.y - head.y ? { y: usual.y } : {}),
+	};
+	const patch = (type: number, values: readonly number[]): void => {
+		const own = sheet.first(type)!;
+		const record = new Uint8Array(vsdChunkData(sheet.block.bytes, own));
+		values.forEach((value, cell) => dataView(record).setFloat64(cell * 9 + 1, value, true));
+		sheet.replace(own, record);
+	};
+	// Whether other lines get or lose a jump over it was not measured.
+	const isAlone = (): boolean => {
+		const lines = vsdConnectorLines(sheets);
+		const own = lines.find((line) => line.id === id);
+		return sheets.shapes.every((shape) => {
+			if (!shape.endpoints || shape.kind === 'guide' || shape.id === id) return true;
+			const other = lines.find((line) => line.id === shape.id);
+			return !!own && !!other && !vsdPathsCross(own.path, other.path);
+		});
+	};
+	if (!isAlone()) return false;
+	patch(TRANSFORM, vsdUnledTransform(first, last, thin));
+	patch(ENDPOINTS, [first.x, first.y, last.x, last.y]);
+	return isAlone();
 }
 
 /** Lead a connector to where its shapes are now, along the path that was chosen. */

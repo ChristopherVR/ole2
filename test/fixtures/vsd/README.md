@@ -81,6 +81,13 @@ holds 480 more such connectors in the form of the list, with the path in place o
 with other spacing of connectors, connectors beside each other, or an end that is not glued. `native-led-anew.json`
 holds the paths of all connectors before and after Visio moved, resized or deleted a shape or changed its cell `ObjType`.
 
+`native-unled-lines.vsd` was made by the same script from `native-unled-lines-list.json`: 90 pages with a line whose own
+`ObjType` is 0 or 1, some with a second line, and 12 with a line that has nearly no width or height. A shape moves or gets
+another size, and `native-unled-lines.json` holds the paths before and after.
+
+`led-point-shape.json` holds 700 connectors between a point on a side and a whole shape, and `led-points.json` 833 between two
+points, as `measure-led-routes.ps1` drew them: the page cells, the shapes, the path and the kind of the sample.
+
 `native-point-routes.vsd` was made by `generate-native-point-routes-fixture.ps1` from
 `native-point-routes.txt`: 16 pages, each with two
 rectangles and a connector between points in the middle of their sides, for every pair of sides.
