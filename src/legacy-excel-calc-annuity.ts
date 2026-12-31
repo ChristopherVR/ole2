@@ -6,7 +6,7 @@
  *
  * @module legacy-excel-calc-annuity
  */
-import { exp, log } from './legacy-excel-calc-rounded.js';
+import { exp, exponentialLessOne, log } from './legacy-excel-calc-rounded.js';
 
 /** `log(1 + rate)`; for small rates by the series of the area tangent. */
 function logarithm(rate: number): number {
@@ -22,12 +22,6 @@ function logarithm(rate: number): number {
 		power *= square;
 	}
 	return 2 * (part + part * sum);
-}
-/** `exp(x) - 1`, corrected for small numbers by what the logarithm makes of the rounded power. */
-function exponentialLessOne(x: number): number {
-	const power = exp(x);
-	if (Math.abs(x) >= 1) return power - 1;
-	return power === 1 ? x : ((power - 1) * x) / log(power);
 }
 
 const NUMBER = new Float64Array(1);

@@ -64,3 +64,9 @@ export function log(x: number): number {
 	const scaled = x / 2 ** power;
 	return near + (scaled - value[0] - value[1]) / value[0];
 }
+/** `exp(x) - 1` as Excel calculates it: corrected for small numbers by what the logarithm makes of the rounded power. */
+export function exponentialLessOne(x: number): number {
+	const power = exp(x);
+	if (Math.abs(x) >= 1) return power - 1;
+	return power === 1 ? x : ((power - 1) * x) / log(power);
+}

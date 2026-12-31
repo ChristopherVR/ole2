@@ -283,6 +283,32 @@ describe('exponential smoothing', () => {
 
 const DIGITS = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-digits.json', import.meta.url), 'utf8')) as [formula: string, value: number][];
 describe('last digits', () => {
+	it('of WEIBULL and FISHERINV follow the steps of Excel', () => {
+		const measured: [formula: string, value: number | string][] = [
+			['WEIBULL(8.14,11.41,9.08,FALSE)', 0.30221513422384383],
+			['WEIBULL(67.24,3.69,21.16,FALSE)', 4.447337211753474E-31],
+			['WEIBULL(69.57,0.58,15.51,TRUE)', 0.9081947470629893],
+			['WEIBULL(1.32,5.63,13.5,FALSE)', 8.810198279544298E-06],
+			['WEIBULL(45.18,8.99,11.79,TRUE)', 1],
+			['WEIBULL(27.52,9.97,6.52,FALSE)', 0],
+			['WEIBULL(32.61,2.52,28.13,TRUE)', 0.7657180875724379],
+			['WEIBULL(49.87,5.34,18.17,TRUE)', 1],
+			['WEIBULL(64.66,9.93,35.19,TRUE)', 1],
+			['FISHERINV(4.0949)', 0.9994452151906608],
+			['FISHERINV(0.487)', 0.45183212856799526],
+			['FISHERINV(5.8742)', 0.9999841962091796],
+			['FISHERINV(0.1555)', 0.15425866200590416],
+			['FISHERINV(-3.2192)', -0.9968071792505827],
+			['FISHERINV(-1.0752)', -0.791412298906474],
+			['FISHERINV(1000)', 1],
+			['WEIBULL(1000,300,0.1,TRUE)', '#NUM!'],
+			['WEIBULL(1000,50,1E+100,FALSE)', '#NUM!'],
+			['WEIBULL(0,300,0.00001,FALSE)', '#DIV/0!'],
+			['WEIBULL(0,2,1,FALSE)', 0],
+		];
+		const { values } = results(measured.map(([formula]) => formula));
+		expect(values.map((value) => (typeof value === 'number' ? value : (value as { error: string }).error))).toEqual(measured.map(([, value]) => value));
+	});
 	it('of payments follow the steps of Excel, and rates it refuses are errors', () => {
 		const asked = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-payments.json', import.meta.url), 'utf8')) as [formula: string, value: number | string][];
 		const { values } = results(asked.map(([formula]) => formula));
