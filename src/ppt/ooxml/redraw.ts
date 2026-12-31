@@ -22,7 +22,7 @@ import { drawShape, pictureFrame, Undrawable, type PictureRequest, type PixelFra
 import { readTheme, type Theme } from '../render/theme.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { copyOf, guarded, isStandIn, PICTURE_FRAME, type ShapeCopy } from './shape-copy.js';
-import { drawingPart, drawnShapes, readSmartArt } from './smart-art.js';
+import { drawingPart, drawnShapes, hasListing, readSmartArt } from './smart-art.js';
 import { child, writeXml } from './xml.js';
 
 /** Asks for the picture of a shape that is not drawn here. */
@@ -126,7 +126,9 @@ function redrawDiagram(session: EditSession, was: FoundShape, found: FoundShape,
 	const [past, copy] = [copyOf(was.shape), copyOf(shape)!];
 	if (past?.kind !== 'smartArt' || fspOf(shape).instance !== PICTURE_FRAME) return false;
 	const words = (source: ShapeCopy): string => JSON.stringify(readSmartArt(source).nodes);
-	if (words(past) === words(copy)) return false;
+	const look = (source: ShapeCopy): string => JSON.stringify({ ...readSmartArt(source), nodes: undefined });
+	const kept = words(past) === words(copy);
+	if (kept && look(past) === look(copy)) return false;
 	const [drawing, place, frame] = [drawingPart(copy), copy.place, placementOf(found)?.frame];
 	if (!frame) return false;
 	const sides = copy.pictureFrame ?? { left: 0, top: 0, right: 0, bottom: 0 };
@@ -134,7 +136,8 @@ function redrawDiagram(session: EditSession, was: FoundShape, found: FoundShape,
 	const area = { x: sides.left * width, y: sides.top * height, width: width * (1 + sides.right - sides.left), height: height * (1 + sides.bottom - sides.top) };
 	const drawn = drawing ? attempt(() => drawDiagram(drawnShapes(drawing.xml), theme, area)) : 'SmartArt has no drawing';
 	const ask = (reason: string): Uint8Array | undefined => fallback?.({ name: getTextProp(shape, PROP.name) ?? '', xml: writeXml({ before: '', root: copy.root, after: '' }), data: getComplexProp(shape, PROP.metroBlob)!.slice(), width: frame.width / 8, height: frame.height / 8, reason });
-	const file = typeof drawn === 'string' ? ask(drawn) : drawn.exact ? drawn.file : (ask('SmartArt has shadows, bevels or pictures') ?? drawn.file);
+	// Only PowerPoint can lay out new nodes or apply other colours; without a picture from outside the old colours stay.
+	const file = kept ? ask('SmartArt has other colours or another style') : hasListing(copy) ? (ask('SmartArt has to be laid out again') ?? (typeof drawn === 'string' ? undefined : drawn.file)) : typeof drawn === 'string' ? ask(drawn) : drawn.exact ? drawn.file : (ask('SmartArt has shadows, bevels or pictures') ?? drawn.file);
 	if (!file) return false;
 	storePicture(session, shape, file);
 	copy.store(shape, true);

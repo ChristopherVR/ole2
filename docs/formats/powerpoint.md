@@ -125,7 +125,7 @@ slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: {
 PowerPoint 2007 and later can store an OOXML copy next to a shape's binary records (`shape.mirrored`). PowerPoint 16 falls back to the binary records when the copy is gone. The `ooxmlMirror` option says what an edit of such a shape does:
 
 - `'refuse'`, the default, refuses it.
-- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, shape type and adjustments, fill, line, links, picture and crop, the text styles of masters, animations, the texts of SmartArt, and in tables also the text, fill, borders, sizes, merging, adding and removing of cells. New round gradients (`shape: 'circle'`), and patterns that PowerPoint lists as patterns or that are partly transparent, get a copy, because only OOXML can hold them.
+- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, shape type and adjustments, fill, line, links, picture and crop, the text styles of masters, animations, the texts, nodes, colours and style of SmartArt, and in tables also the text, fill, borders, sizes, merging, adding and removing of cells. New round gradients (`shape: 'circle'`), and patterns that PowerPoint lists as patterns or that are partly transparent, get a copy, because only OOXML can hold them.
 - `'discard'`, or `shape.discardOoxmlMirror()`, removes the copy of the edited shape. Effects that only OOXML can express are lost with it.
 
 ```ts
@@ -158,11 +158,22 @@ for (const { smartArt: art } of deck.slides.flatMap((slide) => slide.shapes)) {
   if (!art) continue;
   console.log(art.layout, art.style, art.colors); // identifiers such as 'urn:microsoft.com/office/officeart/2005/8/layout/cycle4'
   for (const node of art.nodes) console.log(' '.repeat(node.level), node.text);
-  art.setText(art.nodes[0]!.id, 'Start here');
+  const [first] = art.nodes;
+  art.setText(first!.id, 'Start here');
+  const added = art.addNode('A detail', { below: first!.id }); // or { before: id }, { after: id }
+  art.moveNode(added, { after: first!.id });
+  art.demoteNode(added); // and promoteNode, removeNode
 }
 ```
 
-SmartArt is only in the copy. `shape.smartArt` lists its nodes with `id`, `text`, `level`, `parentId`, `assistant` and `placeholder`. `setText` needs `'update'`. PowerPoint lays the graphic out again when it opens the file. For other programs the picture is drawn from the drawing part of the copy as a metafile: the changed text gets smaller until it fits, and shadows, bevels and pictures in the graphic are left out, unless `fallbackPicture` gives a better one. Nodes cannot be added, moved or removed.
+SmartArt is only in the copy. `shape.smartArt` lists its nodes with `id`, `text`, `level`, `parentId`, `assistant` and `placeholder`. All changes need `'update'`. PowerPoint lays the graphic out again when it opens the file.
+
+- `promoteNode`, `demoteNode` and `removeNode` treat the nodes around and below as PowerPoint does. A promoted node takes the ones after it on its old level below itself, a demoted one leaves the nodes below it on their level, and the first node below a removed one takes its place.
+- `setStyleDefinition(xml)` and `setColorDefinition(xml)` give the graphic another quick style or other colours. The definitions are XML that the caller supplies, or that `styleDefinition` and `colorDefinition` of another graphic return.
+- `{ before: id }` and `{ after: id }` add on the level of that node, as in the text pane of PowerPoint. Its button **Add Shape** differs beside a text that is only a bullet: it adds a whole shape.
+- The layout cannot be changed, and new SmartArt cannot be made from nothing.
+
+For other programs the picture is drawn from the drawing part of the copy as a metafile. A changed text gets smaller until it fits, and shadows, bevels and pictures in the graphic are left out. After a change of the nodes the picture is a plain list of them, because only PowerPoint knows the new places; after a change of the style or colours the old picture stays. `fallbackPicture` can give a better one in all these cases.
 
 `shape.ooxmlCopy` works under every policy. It gives the kind (`shape`, `connector`, `picture`, `group`, `table`, `smartArt`, `chart` and others), the names of the parts, and the bytes of the package, which is a ZIP file.
 
