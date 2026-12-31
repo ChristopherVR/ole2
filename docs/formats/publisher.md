@@ -150,7 +150,39 @@ const parts = pair.ungroup();
 - Ungrouping keeps what is seen: the members take over the rotation and flips of the group.
 - Tables can be grouped, turned and flipped, and `page.group` also takes shapes that are inside the same group.
 - `shape.designObject` tells which Design Gallery object a group is and which options it was made with, and `shape.designPart` which part of it a shape is. `shape.setDesignObject` and `shape.setDesignPart` write these records. Ungrouping such an object makes its parts plain shapes, and its parts can be deleted.
-- `page.addDesignObject(wizardId, frame, design)` draws a logo (4), dots (49), boxes (50), a barbell (52), a checkerboard (53), a coupon (60), an attention getter (61), slips to tear off (66), a pull quote (108, for the web 103), a sidebar (107, for the web 104), a picture caption (109), an e-mail button (133), a marquee (150), an accent box (151), punctuation (152), a linear accent (153), an accessory bar (154) or a border (155), and `shape.setDesign(design)` draws such an object again in another design. Texts keep their words, and tints follow the colour scheme. Designs with pictures or drawings of the gallery are refused. `shape.setCalendarMonth({ year, month })` lets a calendar show another month.
+
+## Objects of the Design Gallery
+
+```ts
+import { createPub, parsePub, pubDesignPictureNames } from '@christophervr/ole2';
+
+const gallery = createPub();
+const wall = gallery.pages[0];
+const advert = wall.addDesignObject(68, { x: 40, y: 40, width: 300, height: 200 }, 2);
+advert.setDesign(3);
+advert.setDesignOptions([{ id: 8, value: 1 }]); // without a logo
+
+wall.addDesignObject(77, { x: 40, y: 260, width: 220, height: 160 }, 12, {
+	month: { year: 2027, month: 2 },
+	firstWeekday: 1,
+	locale: 'de',
+});
+
+// Pictures of the gallery come from a publication of yours that has the design,
+// or you give your own picture under the same name.
+const stored = parsePub(pubBytes).designPictures();
+const [bullet] = pubDesignPictureNames(103, 2).needed; // 'WB01843_.GIF'
+wall.addDesignObject(103, { x: 40, y: 440, width: 200, height: 120 }, 2, {
+	pictures: { [bullet]: pngBytes, ...stored },
+});
+```
+
+- The numbers of the wizards: logo (4), large calendar (35), dots (49), boxes (50), barbell (52), checkerboard (53), coupon (60), attention getter (61), slips to tear off (66), advertisement (68), small calendar (77), form for answers (79), masthead (105, for the web 102), pull quote (108, for the web 103), sidebar (107, for the web 104), table of contents (106), picture caption (109), e-mail button (133), marquee (150), accent box (151), punctuation (152), linear accent (153), accessory bar (154) and border (155). 134 and 136 are more buttons for the web, with designs 11 to 20 and 21 to 30.
+- `shape.setDesign(design, options)` draws such an object again in another design. Texts keep their words, pictures and shapes that you added stay, and tints follow the colour scheme.
+- `pictures` holds files by the names of the gallery. The refusal of a design names what is missing. You can give your own pictures under these names.
+- `measure` fits the texts, as in `shape.fitText`. Without it they get a size in proportion.
+- A calendar needs `month`. `title` replaces the name of the month. `shape.setCalendarMonth({ year, month })` lets a calendar show another month.
+- `shape.setDesignOptions(choices, options)` changes choices beside the design: 8 with 1 is an advertisement without a logo, and 24 and 902 are the picture and the border of the first coupon. Other choices are refused.
 
 ## Navigation bars
 

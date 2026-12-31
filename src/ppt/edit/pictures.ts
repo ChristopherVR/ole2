@@ -61,6 +61,25 @@ export function metafileSize(document: PptNode, pictures: Uint8Array | undefined
 	const [width, height] = [view.getInt32(at + 20, true) / 12700, view.getInt32(at + 24, true) / 12700];
 	return width > 1 && height > 1 && width < 10000 && height < 10000 ? { width, height } : undefined;
 }
+/** The stored picture as a file that `encodePicture` takes: a WMF with the placeable header that states its size. */
+export function pictureFile(document: PptNode, pictures: Uint8Array | undefined, index: number): Uint8Array | undefined {
+	const stored = readPicture(document, pictures, index);
+	if (stored?.format !== 'wmf') return stored && new Uint8Array(stored.data);
+	const offset = viewOf(pictureEntries(document)[index - 1]!.data!).getUint32(28, true);
+	const view = viewOf(pictures!);
+	const at = offset + ((view.getUint16(offset, true) >> 4) & 1 ? 40 : 24);
+	const [left, top, right, bottom] = [4, 8, 12, 16].map((side) => view.getInt32(at + side, true)) as [number, number, number, number];
+	const width = view.getInt32(at + 20, true);
+	const clamp = (value: number, least: number, most: number): number => Math.max(least, Math.min(most, Math.round(value)));
+	const file = new Uint8Array(22 + stored.data.length);
+	const header = viewOf(file);
+	header.setUint32(0, 0x9ac6cdd7, true);
+	[left, top, right, bottom].forEach((side, i) => header.setInt16(6 + i * 2, clamp(side, -0x8000, 0x7fff), true));
+	header.setUint16(14, clamp(width > 0 ? (Math.abs(right - left) * 914400) / width : 0, 1, 0xffff), true);
+	for (let i = 0; i < 20; i += 2) header.setUint16(20, header.getUint16(20, true) ^ header.getUint16(i, true), true);
+	file.set(stored.data, 22);
+	return file;
+}
 export const pictureReferences = (document: PptNode, index: number): number => {
 	const entry = pictureEntries(document)[index - 1];
 	return isEntry(entry) ? viewOf(entry.data!).getUint32(24, true) : 0;

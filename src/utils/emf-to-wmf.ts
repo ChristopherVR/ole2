@@ -6,6 +6,7 @@
  * @module utils/emf-to-wmf
  */
 
+import { sharedArea, type ClipArea } from './clip-figures.js';
 import { NO_BRUSH, NO_PEN, WmfCanvas, type WmfBox, type WmfBrush, type WmfFigure, type WmfFont, type WmfPen, type WmfPoint } from './wmf-canvas.js';
 
 export class EmfConversionError extends Error {
@@ -20,7 +21,7 @@ const EMR = {
 	end: 14, mapMode: 17, backMode: 18, fillMode: 19, operation: 20, textAlign: 22, textColor: 24, backColor: 25, moveTo: 27, clipRect: 30, saveDc: 33, restoreDc: 34,
 	world: 35, changeWorld: 36, select: 37, pen: 38, brush: 39, remove: 40, ellipse: 42, rectangle: 43, roundRect: 44, arc: 45, chord: 46, pie: 47, lineTo: 54, arcTo: 55, arcDirection: 57,
 	beginPath: 59, endPath: 60, closeFigure: 61, fillPath: 62, strokeAndFillPath: 63, strokePath: 64, flattenPath: 65, clipPath: 67, abortPath: 68, clipRegion: 75, bitBlt: 76, stretchBlt: 77,
-	bitsToDevice: 80, stretchBits: 81, font: 82, textOut: 84, polyBezier16: 85, polyPolygon16: 91, monoBrush: 93, bitmapBrush: 94, extendedPen: 95, alphaBlend: 114,
+	bitsToDevice: 80, stretchBits: 81, font: 82, textOut: 84, polyBezier16: 85, polyPolygon16: 91, monoBrush: 93, bitmapBrush: 94, extendedPen: 95, alphaBlend: 114, gradient: 118,
 } as const;
 /** Records that change nothing that is seen: origins of patterns, colour management, palettes, comments. */
 const SILENT = new Set([1, 13, 16, 21, 23, 48, 49, 50, 51, 52, 58, 70, 98, 99, 100, 101, 104, 109, 110, 111, 112, 113, 115, 121, 122]);
@@ -31,6 +32,8 @@ const HEADER = 88;
 const SIDE = 16000;
 const MAX_RECORDS = 1_000_000;
 const MAX_POINTS = 2_000_000;
+/** Places that are worked out where forms cut each other. */
+const MAX_CUTS = 20_000_000;
 const CURVE = 16;
 const TURN = 64;
 const STOCK = 0x80000000;
@@ -61,6 +64,8 @@ interface State {
 	textAlign: number;
 	operation: number;
 	clip: WmfBox | undefined;
+	/** A form that is not a rectangle and limits the drawing, in places of the result. */
+	form: ClipArea | undefined;
 	at: WmfPoint;
 	counterClockwise: boolean;
 }
@@ -83,6 +88,7 @@ class Converter {
 	#path: { points: WmfPoint[]; closed: boolean }[] | undefined;
 	#open = false;
 	#points = 0;
+	#cuts = 0;
 	#drawn = false;
 	#start = 0;
 	#size = 0;
@@ -102,7 +108,7 @@ class Converter {
 		const unit = { x: 0, y: 0, width: 1, height: 1 };
 		this.#state = {
 			world: SAME, mode: 1, window: unit, viewport: unit, pen: { style: 0, width: 0, color: 0 }, brush: gray(255), font: FONT, fillMode: 1, backMode: 2, backColor: 0xffffff,
-			textColor: 0, textAlign: 0, operation: 13, clip: undefined, at: { x: 0, y: 0 }, counterClockwise: true,
+			textColor: 0, textAlign: 0, operation: 13, clip: undefined, form: undefined, at: { x: 0, y: 0 }, counterClockwise: true,
 		};
 	}
 	convert(): Uint8Array {
@@ -191,8 +197,42 @@ class Converter {
 		const { pen, brush, fillMode, backMode, backColor, operation } = this.#state;
 		this.#canvas.operation(operation);
 		this.#canvas.background(backMode === 2, backColor);
-		this.#canvas.paint(figures, line ? { ...pen, width: pen.width * this.#scale() } : NO_PEN, own ?? (fill ? brush : NO_BRUSH), fillMode === 2);
+		const [filled, lined] = [own ?? (fill ? brush : NO_BRUSH), line ? { ...pen, width: pen.width * this.#scale() } : NO_PEN];
 		this.#drawn = true;
+		if (!this.#state.form) return this.#canvas.paint(figures, lined, filled, fillMode === 2);
+		if (lined.style !== NO_PEN.style) stop('has lines that are cut out by a form that is not a rectangle');
+		const area = this.#shared({ figures: figures.map(({ points }) => points), winding: fillMode === 2 }, this.#state.form);
+		if (area.figures.length) this.#canvas.paint(area.figures.map((points) => ({ points, closed: true })), NO_PEN, filled, area.winding);
+	}
+	/** Windows metafiles are cut out by rectangles only, so areas are cut here. */
+	#shared(a: ClipArea, b: ClipArea): ClipArea {
+		const count = ({ figures }: ClipArea): number => figures.reduce((sum, { length }) => sum + length, 0);
+		if ((this.#cuts += count(a) * count(b)) > MAX_CUTS) stop('is too large');
+		return sharedArea(a, b) ?? stop('has a form that is cut out by another one, and both have dents or holes');
+	}
+	/** Colours that change along one side of a rectangle: every step covers all that follow. */
+	#gradient(): void {
+		const [vertices, count, mode] = [this.#uint(16), this.#uint(20), this.#uint(24)];
+		if (mode > 1) stop('has a gradient between three places');
+		if (vertices > this.#size || count > this.#size || 28 + vertices * 16 + count * 8 > this.#size) stop('is damaged');
+		const vertex = (at: number): { x: number; y: number; color: number[] } => {
+			const index = this.#uint(at);
+			if (index >= vertices) stop('is damaged');
+			const start = 28 + index * 16;
+			return { x: this.#int(start), y: this.#int(start + 4), color: [8, 10, 12].map((step) => this.#view.getUint16(this.#start + start + step, true) / 257) };
+		};
+		for (let i = 0; i < count; i++) {
+			const pair = [vertex(28 + vertices * 16 + i * 8), vertex(32 + vertices * 16 + i * 8)] as const;
+			const [from, to] = (mode ? pair[0].y <= pair[1].y : pair[0].x <= pair[1].x) ? pair : [pair[1], pair[0]];
+			const steps = Math.max(1, Math.ceil(Math.max(...from.color.map((value, k) => Math.abs(value - to.color[k]!)))));
+			for (let step = 0; step < steps; step++) {
+				const share = step / steps;
+				const [left, top] = mode ? [from.x, from.y + (to.y - from.y) * share] : [from.x + (to.x - from.x) * share, from.y];
+				const [red, green, blue] = from.color.map((value, k) => Math.round(value + (to.color[k]! - value) * ((step + 0.5) / steps))) as [number, number, number];
+				if ((this.#points += 4) > MAX_POINTS) stop('is too large');
+				this.#paint([this.#sides({ left, top, right: to.x, bottom: to.y })], true, false, { style: 0, color: red | (green << 8) | (blue << 16), hatch: 0 });
+			}
+		}
 	}
 	/** Lines that go on from the current place. In a path they belong to the figure that is open. */
 	#continue(points: readonly WmfPoint[]): void {
@@ -254,9 +294,16 @@ class Converter {
 		const points = [...corner(box.right - across, box.bottom - down, 0), ...corner(box.left, box.bottom - down, Math.PI / 2), ...corner(box.left, box.top, Math.PI), ...corner(box.right - across, box.top, 1.5 * Math.PI)];
 		this.#draw([{ points, closed: true }], true);
 	}
-	#clip(points: readonly WmfPoint[]): void {
+	/** Rectangles limit the drawing in the result as well; any other form is kept to cut areas with. */
+	#clip(figures: readonly (readonly WmfPoint[])[]): void {
+		const points = figures[0] ?? [];
 		const [xs, ys] = [points.map((point) => point.x), points.map((point) => point.y)];
-		if (!points.length || points.some((point) => ![Math.min(...xs), Math.max(...xs)].some((x) => Math.abs(point.x - x) < 1) || ![Math.min(...ys), Math.max(...ys)].some((y) => Math.abs(point.y - y) < 1))) stop('is cut out by a form that is not a rectangle');
+		if (!points.length) stop('is cut out in a way that is not supported');
+		if (figures.length > 1 || points.some((point) => ![Math.min(...xs), Math.max(...xs)].some((x) => Math.abs(point.x - x) < 1) || ![Math.min(...ys), Math.max(...ys)].some((y) => Math.abs(point.y - y) < 1))) {
+			const form = { figures, winding: this.#state.fillMode === 2 };
+			this.#state.form = this.#state.form ? this.#shared(form, this.#state.form) : form;
+			return;
+		}
 		const box = { left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) };
 		const old = this.#state.clip;
 		this.#state.clip = old ? { left: Math.max(old.left, box.left), top: Math.max(old.top, box.top), right: Math.min(old.right, box.right), bottom: Math.min(old.bottom, box.bottom) } : box;
@@ -264,14 +311,14 @@ class Converter {
 	}
 	#clipTo(size: number, mode: number): void {
 		if (mode !== 1 && mode !== 5) stop('is cut out in a way that is not supported');
-		if (mode === 5) this.#state.clip = undefined;
+		if (mode === 5) this.#state.clip = this.#state.form = undefined;
 		if (!size) return this.#canvas.clip(undefined);
 		// A region: a header of 32 bytes, then rectangles in places on the device.
 		const count = this.#uint(16);
 		if (count !== 1) stop('is cut out by a form that is not a rectangle');
 		const { left, top, right, bottom } = this.#box(8 + this.#uint(8));
 		const [a, , , d, e, f] = this.#fit;
-		this.#clip([{ x: left * a + e, y: top * d + f }, { x: right * a + e, y: bottom * d + f }]);
+		this.#clip([[{ x: left * a + e, y: top * d + f }, { x: right * a + e, y: bottom * d + f }]]);
 	}
 	/** Header, colours and pixels of a bitmap in one piece. */
 	#dib(at: number): Uint8Array {
@@ -285,6 +332,7 @@ class Converter {
 	}
 	#image(target: WmfBox, source: { x: number; y: number; width: number; height: number }, bitmap: Uint8Array, usage: number, operation: number): void {
 		const [a, b, c, d] = this.#shown;
+		if (this.#state.form) stop('has a bitmap that is cut out by a form that is not a rectangle');
 		if (Math.abs(b) + Math.abs(c) > 1e-3 * (Math.abs(a) + Math.abs(d))) stop('has a turned bitmap');
 		const [from, to] = [this.#mapped({ x: target.left, y: target.top }), this.#mapped({ x: target.right, y: target.bottom })];
 		this.#canvas.bitmap({ x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y }, source, bitmap, usage, operation);
@@ -317,6 +365,7 @@ class Converter {
 		const [count, offset, options, spaces] = [this.#uint(36), this.#uint(40), this.#uint(44), this.#uint(64)];
 		if (options & OPAQUE) this.#paint([this.#sides(this.#box(48))], false, false, { style: 0, color: backColor, hatch: 0 });
 		if (!count) return;
+		if (this.#state.form) stop('has text that is cut out by a form that is not a rectangle');
 		if (options & (GLYPHS | BOTH_WAYS) || textAlign & 1) stop('has text without letters or a place');
 		if (count > this.#size) stop('is damaged');
 		const letters = this.#part(offset, count * 2);
@@ -439,14 +488,17 @@ class Converter {
 			case EMR.clipPath: {
 				const mode = this.#uint(0);
 				if (mode !== 1 && mode !== 5) stop('is cut out in a way that is not supported');
-				if (mode === 5) state.clip = undefined;
-				const figures = this.#ended ?? [];
+				if (mode === 5) {
+					state.clip = state.form = undefined;
+					this.#canvas.clip(undefined);
+				}
+				const figures = (this.#ended ?? []).map(({ points }) => points).filter(({ length }) => length > 1);
 				this.#ended = undefined;
-				if (figures.length !== 1) stop('is cut out by a form that is not a rectangle');
-				return this.#clip(figures[0]!.points);
+				return this.#clip(figures);
 			}
-			case EMR.clipRect: return this.#clip(this.#sides(this.#box(0)).points);
+			case EMR.clipRect: return this.#clip([this.#sides(this.#box(0)).points]);
 			case EMR.clipRegion: return this.#clipTo(this.#uint(0), this.#uint(4));
+			case EMR.gradient: return this.#gradient();
 			case EMR.bitBlt: case EMR.stretchBlt: case EMR.alphaBlend: return this.#blt(type);
 			case EMR.stretchBits: {
 				const source = { x: this.#int(24), y: this.#int(28), width: this.#int(32), height: this.#int(36) };

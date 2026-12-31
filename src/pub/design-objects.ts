@@ -18,11 +18,14 @@ const WIZARD = { version: 1, options: 4, months: 5, kind: 0x0b } as const;
 const VERSION = 0xb2;
 const OPTIONS = { used: 0, values: 1 } as const;
 const MONTHS = 6;
-export const CALENDAR = 35;
+/** Calendars: those of web publications, and the others. */
+export const CALENDARS: readonly number[] = [35, 77];
+const WEB_CALENDAR = 35;
 const MAX_ID = 0xffff;
 const MAX_OPTIONS = 100;
-/** The type of a field holds the ninth bit of its number. */
-const MAX_OPTION = 0x1ff;
+/** The two lowest bits of the type of a field are the ninth and tenth bit of its number. */
+const MAX_OPTION = 0x3ff;
+const TENTH_BIT = 2;
 
 export interface PubMonth {
 	readonly year: number;
@@ -53,7 +56,7 @@ const isWhole = (value: unknown, low: number, high: number): value is number => 
 const optionsOf = (fields: readonly PubField[] | undefined): PubDesignObject['options'] =>
 	Object.freeze((fieldOf(fields, OPTIONS.values)?.fields ?? []).flatMap((field) => {
 		const value = numberOf([field], field.id);
-		return value === undefined ? [] : [Object.freeze({ id: field.id, value })];
+		return value === undefined ? [] : [Object.freeze({ id: field.id | ((field.type & TENTH_BIT) << 8), value })];
 	}));
 
 export function readDesignObject(session: PubSession, handle: number): PubDesignObject | undefined {
@@ -85,7 +88,7 @@ export function setDesignObject(session: PubSession, handle: number, value: PubD
 	if (!Array.isArray(options) || options.length > MAX_OPTIONS || options.some((item) => !isWhole(item?.id, 0, MAX_OPTION) || !isWhole(item.value, 0, 0x7fffffff))) refusePub('Options of a design are pairs of numbers');
 	if (new Set(options.map((item) => item.id)).size !== options.length) refusePub('An option of a design can be given once');
 	if (months !== undefined && ![months?.first, months?.last].every((item) => isWhole(item?.year, 1900, 9999) && isWhole(item.month, 1, 12))) refusePub('Months of a calendar need a year and a month');
-	if (wizardId === CALENDAR && !months) refusePub('A calendar needs its first and last month');
+	if (wizardId === WEB_CALENDAR && !months) refusePub('A calendar needs its first and last month');
 	dropDesign(session, handle);
 	const wizard = nextHandle(session);
 	const [list, span] = [wizard + 1, wizard + 2];

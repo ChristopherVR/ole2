@@ -99,6 +99,7 @@ export interface PubList {
 	/** Bullet character, for `style: 'bullet'`. */
 	readonly bullet?: string;
 	readonly bulletFontName?: string;
+	/** In a change, 0 gives the bullet the size of the letters, and without a size it has 10 points. Undefined when read: the size of the letters. */
 	readonly bulletSizePoints?: number;
 	/** First number, for numbered lists. */
 	readonly start?: number;
@@ -376,6 +377,10 @@ export function readTextTables(quill: PubQuill, scheme: readonly (string | undef
 }
 
 const SCHEME_FLAG = 0x08;
+/** A colour that Publisher mixes again when the scheme changes: of which one, and how. */
+export interface MixedColor extends PubColor {
+	readonly mix: readonly [from: number, how: number];
+}
 /** Colours computed from another one have flags this model does not resolve. */
 export function decodeColor(value: number, scheme: readonly (string | undefined)[]): PubColor | undefined {
 	const flags = value >>> 24;
@@ -583,14 +588,19 @@ export class TextTableEditor {
 		this.tables = { ...this.tables, fonts: [...this.tables.fonts, name] };
 		return items.length - 1;
 	}
-	color(color: PubColor): number {
+	color(color: PubColor | MixedColor): number {
 		const value = encodeColor(color);
-		const found = this.tables.colors.findIndex((other, i) => i > 0 && other === value);
+		const mix = 'mix' in color ? color.mix : undefined;
+		const parts = [value, ...(mix ?? [])];
+		// A mixed colour that looks the same today does not under another scheme.
+		const found = mix
+			? readColors(chunkOf(this.#quill, 'PL')?.data).findIndex((item) => parts.every((part, i) => numberOf(item, 1 + i) === part))
+			: this.tables.colors.findIndex((other, i) => i > 0 && other === value);
 		if (found >= 0) return found;
 		const chunk = chunkOf(this.#quill, 'PL');
 		if (!chunk || !this.tables.colors.length) refusePub('The publication has no text colour list');
 		const item = encodeBlock([
-			longField(1, value, FT.long | QUILL),
+			...parts.map((part, i) => longField(1 + i, part, FT.long | QUILL)),
 			{ id: 6, type: FT.blob | QUILL, data: u16(0) },
 		]);
 		const data = joinBytes([chunk.data, item]);
@@ -767,7 +777,7 @@ export function paragraphChanges(change: PubParagraphChange, editor: TextTableEd
 				if (value.start !== undefined || value.separator !== undefined) refusePub('A bullet list has no numbers');
 				code = bullet.codePointAt(0)!;
 				if (code < 0x20) refusePub('A bullet must be a printable character');
-				fields.push(pointsField(PP.bulletSize, value.bulletSizePoints ?? 10, 'Bullet size', 0.5, 999.9));
+				if (value.bulletSizePoints !== 0) fields.push(pointsField(PP.bulletSize, value.bulletSizePoints ?? 10, 'Bullet size', 0.5, 999.9));
 				fields.push(wordField(PP.bulletFont, editor.font(value.bulletFontName ?? 'Symbol'), WORD));
 			} else {
 				if (value.bullet !== undefined || value.bulletFontName !== undefined || value.bulletSizePoints !== undefined)

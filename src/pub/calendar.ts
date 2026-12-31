@@ -5,12 +5,12 @@
  * @module pub/calendar
  */
 
-import { CALENDAR, readDesignObject, setDesignObject, setDesignPart, type PubMonth } from './design-objects.js';
+import { CALENDARS, readDesignObject, setDesignObject, setDesignPart, type PubMonth } from './design-objects.js';
 import type { PubShape } from './model.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 
-const PART = { title: 1062, days: 1063 } as const;
+export const PART = { title: 1062, days: 1063 } as const;
 const DAYS = 7;
 export interface PubCalendarOptions {
 	/** Title above the days. Without it the month and year in the old title are replaced. */
@@ -19,7 +19,10 @@ export interface PubCalendarOptions {
 	readonly locale?: string;
 }
 /** Parts of a calendar count their month in years of 13. */
-const instanceOf = ({ year, month }: PubMonth): number => (year - 1900) * 13 + month;
+export const instanceOf = ({ year, month }: PubMonth): number => (year - 1900) * 13 + month;
+export function checkMonth(month: PubMonth | undefined): asserts month is PubMonth {
+	if (!Number.isInteger(month?.year) || month!.year < 1900 || month!.year > 9999 || !Number.isInteger(month!.month) || month!.month < 1 || month!.month > 12) refusePub('A calendar needs a year from 1900 and a month from 1 to 12');
+}
 const weekday = ({ year, month }: PubMonth): number => {
 	const day = new Date(0);
 	day.setUTCFullYear(year, month - 1, 1);
@@ -30,12 +33,28 @@ const lengthOf = ({ year, month }: PubMonth): number => {
 	day.setUTCFullYear(year, month, 0);
 	return day.getUTCDate();
 };
-function monthName({ month }: PubMonth, locale: string): string {
+function named(date: Date, locale: string, options: Intl.DateTimeFormatOptions): string {
 	try {
-		return new Intl.DateTimeFormat(locale, { month: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2001, month - 1, 1)));
+		return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }).format(date);
 	} catch {
 		return refusePub(`The language ${locale} is not known`);
 	}
+}
+const monthName = ({ month }: PubMonth, locale: string): string => named(new Date(Date.UTC(2001, month - 1, 1)), locale, { month: 'long' });
+/** Texts of a new calendar: its title, and the days by week under the names of the weekdays. */
+export function calendarTexts(month: PubMonth, { title, locale = 'en' }: PubCalendarOptions, firstWeekday: number): { readonly title: string; readonly days: readonly (readonly string[])[] } {
+	if (!Number.isInteger(firstWeekday) || firstWeekday < 0 || firstWeekday >= DAYS) refusePub('The first weekday is 0 for Sunday to 6 for Saturday');
+	const start = (weekday(month) - firstWeekday + DAYS) % DAYS;
+	const count = lengthOf(month);
+	// The first of January 2001 was a Monday.
+	const names = Array.from({ length: DAYS }, (_, column) => named(new Date(Date.UTC(2001, 0, 7 + firstWeekday + column)), locale, { weekday: 'short' }));
+	const weeks = Array.from({ length: Math.ceil((start + count) / DAYS) }, (_, week) =>
+		Array.from({ length: DAYS }, (_, column) => {
+			const day = week * DAYS + column - start + 1;
+			return day > 0 && day <= count ? String(day) : '';
+		}),
+	);
+	return { title: title ?? `${monthName(month, locale)} ${month.year}`, days: [names, ...weeks] };
 }
 function titleFor(text: string, old: PubMonth, next: PubMonth, locale: string): string {
 	const [name, year] = [monthName(old, locale), String(old.year)];
@@ -50,8 +69,8 @@ function titleFor(text: string, old: PubMonth, next: PubMonth, locale: string): 
 export function setCalendarMonth(session: PubSession, shape: PubShape, next: PubMonth, { title, locale = 'en' }: PubCalendarOptions = {}): void {
 	const object = readDesignObject(session, shape.id);
 	const old = object?.months?.first;
-	if (object?.wizardId !== CALENDAR || !old) refusePub('The group is not a calendar');
-	if (!Number.isInteger(next?.year) || next.year < 1900 || next.year > 9999 || !Number.isInteger(next.month) || next.month < 1 || next.month > 12) refusePub('A calendar needs a year from 1900 and a month from 1 to 12');
+	if (!object || !CALENDARS.includes(object.wizardId) || !old) refusePub('The group is not a calendar');
+	checkMonth(next);
 	if (object.months!.last.year !== old.year || object.months!.last.month !== old.month) refusePub('A calendar of several months cannot show another one');
 	const partOf = (tag: number): PubShape | undefined => shape.children.find((child) => child.designPart?.tag === tag);
 	const table = partOf(PART.days)?.table;

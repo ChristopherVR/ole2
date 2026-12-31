@@ -8,56 +8,18 @@
  */
 
 import { ACCENTS } from './design-accents.js';
+import { ADS } from './design-ads.js';
+import { CALENDARS } from './design-calendars.js';
+import { CHOICES } from './design-choices.js';
+import { COMPOSED } from './design-composed.js';
+import { CONTENTS } from './design-contents.js';
+import { FORMS } from './design-forms.js';
+import { MASTHEADS } from './design-mastheads.js';
 import { STORIES } from './design-stories.js';
-import type { PubCharacterChange, PubParagraphChange } from './text-format.js';
+import { WEB_CALENDARS } from './design-web-calendars.js';
+import { WEB_MASTHEADS } from './design-web-mastheads.js';
+import type { DesignLayouts, DesignPart, DesignRow } from './design-types.js';
 
-/** Number of a colour in the scheme of the publication, its value, or a part of a scheme colour in white. */
-export type DesignColor = number | string | readonly [scheme: number, part: number];
-export interface DesignPart {
-	readonly fill?: DesignColor;
-	/** Degrees, and places from 0 to 1 with their colours. */
-	readonly gradient?: readonly [angle: number, ...stops: (readonly [number, DesignColor])[]];
-	/** Width in points, and colour. */
-	readonly line?: readonly [number, DesignColor];
-	/** Degrees clockwise. */
-	readonly turn?: number;
-	/** Upside down. */
-	readonly flip?: boolean;
-	/** Left and right exchanged. */
-	readonly mirror?: boolean;
-	readonly adjust?: readonly number[];
-	/** Unless the page wraps around the frame of a text and the outline of any other shape. */
-	readonly wrap?: 'none' | 'square' | 'through';
-	readonly text?: {
-		/** Text of a new part. */
-		readonly sample: string;
-		readonly font: PubCharacterChange;
-		readonly align?: 'left' | 'center' | 'right';
-		readonly paragraph?: PubParagraphChange;
-		/** Look of all paragraphs after the first. */
-		readonly rest?: { readonly font: PubCharacterChange; readonly paragraph?: PubParagraphChange };
-		/** Left, top, right and bottom. */
-		readonly margins: readonly [number, number, number, number];
-		readonly fit?: 'bestFit' | 'shrink' | 'none';
-		readonly anchor?: 'middle' | 'bottom';
-		readonly vertical?: boolean;
-	};
-}
-/** Tag, or tag and instance, the form, its place, and its look. From back to front. */
-export type DesignRow = readonly [part: number | readonly [number, number], form: string, frame: readonly [number, number, number, number], look?: DesignPart];
-export interface DesignLayouts {
-	/** Options that say which design it is, with their values for each of them; one that is not stored is left out. */
-	readonly options: readonly (readonly (readonly [id: number, value: number])[])[];
-	readonly sizes: readonly (readonly [width: number, height: number])[];
-	/** Undefined for one with pictures or drawings of the gallery, or that Publisher's automation does not make. */
-	readonly designs: readonly (readonly DesignRow[] | undefined)[];
-	/** Designs, from 1, on a white ground. The others have none. */
-	readonly white?: readonly number[];
-	/** Options beside the design that Publisher gives a new object. */
-	readonly beside?: readonly (readonly [id: number, value: number])[];
-	/** Letters keep their size when the group is stretched. */
-	readonly lettersStay?: boolean;
-}
 /** Values of the only option that tells the designs apart. */
 const only = (id: number, values: readonly (number | undefined)[]): DesignLayouts['options'] => values.map((value) => (value === undefined ? [] : [[id, value] as const]));
 
@@ -122,7 +84,7 @@ const LOGOS: readonly (readonly DesignRow[])[] = [
 ];
 const COUPONS: readonly (readonly DesignRow[])[] = [
 	[
-		[620, 'rectangle', [0, 0, 252, 144], { fill: 7, line: [4, 'FFFFFF'] }],
+		[620, 'rectangle', [0, 0, 252, 144], { fill: 7, art: ['Basic...Black Dashes', 4] }],
 		[616, 'text', [18, 35.63, 216, 54.75], { fill: 7, text: { sample: '00% OFF', font: { fontName: 'Impact', fontSizePoints: 48.9, kerningPoints: -1 }, align: 'center', margins: [2.85, 0, 2.85, 0], anchor: 'middle' } }],
 		[615, 'text', [18, 13.5, 216, 22.13], { fill: 7, text: { sample: 'Name of Item or Service', font: { fontName: 'Rockwell Condensed', fontSizePoints: 18.7, bold: true }, align: 'center', margins: [2.85, 0, 2.85, 0], anchor: 'bottom' } }],
 		[716, 'text', [18, 126, 115.67, 8.55], { fill: 7, text: { sample: 'Expiration Date:', font: { fontName: 'Arial', fontSizePoints: 4 }, align: 'right', margins: [2.85, 0, 2.85, 0], anchor: 'bottom', fit: 'shrink' } }],
@@ -132,8 +94,8 @@ const COUPONS: readonly (readonly DesignRow[])[] = [
 		[[7, 2], 'text', [18, 90.38, 216, 10.8], { fill: 7, text: { sample: 'Organization Name', font: { fontName: 'Times New Roman', fontSizePoints: 10.1 }, margins: [2.85, 0, 2.85, 0] } }],
 	],
 	[
-		[620, 'rectangle', [0, 0, 252, 144], { fill: 7, line: [4, 'FFFFFF'] }],
-		[712, 'rectangle', [72, 13.5, 108, 117], { fill: 'CCCCCC' }],
+		[620, 'rectangle', [0, 0, 252, 144], { fill: 7, art: ['Basic...Black Dashes', 4] }],
+		[712, 'rectangle', [72, 13.5, 108, 117], { fill: [0, 0.2] }],
 		[615, 'text', [18, 13.5, 216, 20.63], { text: { sample: 'Name of Item or Service', font: { fontName: 'Rockwell', fontSizePoints: 16.7 }, align: 'center', margins: [2.85, 0, 2.85, 0], anchor: 'bottom' } }],
 		[716, 'text', [18, 126.86, 116.4, 7.69], { text: { sample: 'Expiration Date:', font: { fontName: 'Arial', fontSizePoints: 4 }, align: 'right', margins: [2.85, 0, 2.85, 0], anchor: 'bottom', fit: 'shrink' } }],
 		[717, 'text', [134.56, 126.86, 99.44, 7.69], { text: { sample: '00/00/00', font: { fontName: 'Arial', fontSizePoints: 4 }, margins: [2.85, 0, 2.85, 0], anchor: 'bottom', fit: 'shrink' } }],
@@ -144,7 +106,7 @@ const COUPONS: readonly (readonly DesignRow[])[] = [
 		[114, 'text', [18, 117.11, 216, 9.75], { text: { sample: 'Tel: 555 555 5555', font: { fontName: 'Rockwell', fontSizePoints: 7.6 }, align: 'center', margins: [2.85, 0, 2.85, 0] } }],
 	],
 	[
-		[620, 'rectangle', [0, 0, 252, 144], { fill: 7, line: [4, 'FFFFFF'] }],
+		[620, 'rectangle', [0, 0, 252, 144], { fill: 7, art: ['Basic...Black Dashes', 4] }],
 		[615, 'text', [26.1, 54.94, 199.8, 22.13], { fill: 7, text: { sample: 'Name of Item or Service', font: { fontName: 'Goudy Old Style', fontSizePoints: 16 }, align: 'center', margins: [2.85, 1.4, 2.85, 1.4], anchor: 'bottom' } }],
 		[[7, 2], 'text', [26.1, 77.06, 199.8, 20.81], { fill: 7, text: { sample: 'Organization Name', font: { fontName: 'Goudy Old Style', fontSizePoints: 16.2, italic: true, trackingPercent: 112.5 }, align: 'center', margins: [2.85, 0, 2.85, 0] } }],
 		[114, 'text', [26.1, 117, 199.8, 15.45], { fill: 7, text: { sample: 'Tel: 555 555 5555', font: { fontName: 'Goudy Old Style', fontSizePoints: 12.2 }, align: 'center', margins: [2.85, 0, 2.85, 0] } }],
@@ -170,8 +132,7 @@ const CHECKERBOARD: readonly DesignRow[] = Array.from({ length: 90 }, (_, i) => 
 	return [[559, i + 1], 'rectangle', [(i % 10) * 28.8 + (line % 2) * 14.4, line * 14, 14.4, 14], { fill: 0 }];
 });
 
-/** By the number of the wizard. */
-export const DESIGNS: ReadonlyMap<number, DesignLayouts> = new Map<number, DesignLayouts>([
+const LAYOUTS: readonly (readonly [number, DesignLayouts])[] = [
 	[4, { options: only(1, [undefined, 1, 2, 3, 4, 5, 6, 7, 8, 9]), sizes: LOGOS.map((_, i) => [108, i === 8 ? 53.61 : 54]), designs: LOGOS, white: [9] }],
 	[49, { options: only(12, [undefined, 5, 12, 10]), sizes: [[252, 9], [252, 9], [252, 9.17], [252, 9.13]], designs: [row(16, 'ellipse', 16.21, 8.92, 8.92), row(14, 'ellipse', 18.71, 8.81, 8.81), row(10, 'diamond', 26.96, 9.37, 9.17), row(8, 'rectangle', 32.78, 22.54, 9.13)] }],
 	[50, { options: only(12, [undefined, 2, 5]), sizes: [[270, 72], [270, 72], [270, 72]], designs: [boxes(0, 1), boxes(2, 1), boxes(7, 0, [0.25, 0])] }],
@@ -186,7 +147,26 @@ export const DESIGNS: ReadonlyMap<number, DesignLayouts> = new Map<number, Desig
 		],
 	}],
 	[53, { options: only(12, [undefined]), beside: [[1, 4]], sizes: [[288, 126]], designs: [CHECKERBOARD] }],
-	[60, { options: only(22, [1, 2, 3]), beside: [[20, 11], [23, 1], [390, 4]], sizes: [[252, 144], [252, 144], [252, 144]], designs: COUPONS, white: [1, 2, 3] }],
+	[60, { options: only(22, [1, 2, 3]), beside: [[20, 11], [23, 1], [902, 4]], sizes: [[252, 144], [252, 144], [252, 144]], designs: COUPONS, white: [1, 2, 3] }],
 	...ACCENTS,
 	...STORIES,
-]);
+	...ADS,
+	...MASTHEADS,
+	...WEB_MASTHEADS,
+	...CONTENTS,
+	...FORMS,
+	...CALENDARS,
+	...WEB_CALENDARS,
+];
+/** With the designs that have other gallery objects in them. */
+function completed(wizardId: number, layouts: DesignLayouts): DesignLayouts {
+	const more = COMPOSED.filter(([wizard]) => wizard === wizardId);
+	const variants = CHOICES.get(wizardId);
+	if (!more.length) return variants ? { ...layouts, variants } : layouts;
+	const [options, sizes, designs] = [[...layouts.options], [...layouts.sizes], [...layouts.designs]];
+	for (const [, design, option, size, rows] of more) [options[design - 1], sizes[design - 1], designs[design - 1]] = [option, size, rows];
+	const added = more.flatMap(([, design, , , , white = true]) => (white ? [design] : []));
+	return { ...layouts, options, sizes, designs, ...(layouts.white === 'all' ? {} : { white: [...(layouts.white ?? []), ...added] }) };
+}
+/** By the number of the wizard. */
+export const DESIGNS: ReadonlyMap<number, DesignLayouts> = new Map(LAYOUTS.map(([wizardId, layouts]) => [wizardId, completed(wizardId, layouts)]));
