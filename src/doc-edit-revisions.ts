@@ -468,6 +468,8 @@ export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
 	const removes = (r: DocRevision) => r.type === (accept ? 'delete' : 'insert');
 	const typed = all.filter(removes).flatMap((r) => (r.story === 'main' ? typedNotes(src, r.cpStart, r.cpEnd) : []));
 	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept)]);
+	const rows = markedRows(src, all.filter(removes));
+	if (rows.length) return chain(src, [...rows, (s) => settleRevisions(s, accept)]);
 	const chosen = (types: readonly DocRevisionType[]) => {
 		const ranges = all.filter((r) => types.includes(r.type));
 		return ranges.length === 0 ? undefined : (from: number, to: number) => ranges.some((r) => r.cpStart < to && r.cpEnd > from);
@@ -499,6 +501,30 @@ export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
 		});
 	}
 	return steps.length ? chain(src, steps) : unchanged(src);
+}
+
+/** Word removes a row when the mark at its end is inserted or deleted, whatever the marks of its cells and text say. */
+function markedRows(src: EditSource, removed: readonly DocRevision[]): Edit[] {
+	const steps: { readonly at: number; readonly run: Edit }[] = [];
+	const ends = removed.filter((r) => src.ctx.text.slice(r.cpStart, r.cpEnd).includes('\u0007'));
+	const visit = (tables: readonly DocTable[]) => {
+		for (const t of tables) {
+			const base = src.ctx.extents[t.story].start;
+			const gone = t.rows.map((r) => { const cp = base + r.end - 1; return ends.some((x) => x.cpStart <= cp && x.cpEnd > cp); });
+			const now = (s: EditSource) => allTables(s.structure.tables).find((x) => x.story === t.story && x.level === t.level && x.start === t.start) ?? refuse('stale-table');
+			if (gone.every(Boolean)) {
+				steps.push({ at: base + t.start, run: (s) => new TableEditor(s, now(s)).remove() });
+				continue;
+			}
+			t.rows.forEach((r, n) => {
+				if (!gone[n]) { visit(r.cells.flatMap((c) => c.nestedTables)); return; }
+				steps.push({ at: base + r.start, run: (s) => { const table = now(s); return new TableEditor(s, table).deleteRow(table.rows[n]!); } });
+			});
+		}
+	};
+	if (ends.length) visit(src.structure.tables);
+	// From the end, so that the places before it stay valid.
+	return steps.sort((a, b) => b.at - a.at).map((x) => x.run);
 }
 
 function settleMarks(src: EditSource, accept: boolean, ranges: readonly DocRevision[], text: boolean, paragraph: ((from: number, to: number) => boolean) | undefined): EditOutcome {

@@ -108,6 +108,28 @@ describe('files of older versions and other programs', () => {
 		expect([...runs[0]!.grpprl]).toEqual(bold);
 		expect(paragraphs[0]!.grpprl).toHaveLength(0);
 	});
+
+	// Measured with Word 16 on random marks: the end of the row alone decides.
+	it.each([
+		['the end of a row', [0], ['c', 'd']],
+		['all ends', [0, 1], undefined],
+	] as const)('removes a row whose end is inserted or deleted though its text is not: %s', (_, marked, left) => {
+		for (const [mark, what] of [[0x01, 'rejectAllRevisions'], [0x00, 'acceptAllRevisions']] as const) {
+			const made = createDoc();
+			made.replaceRange(0, 0, 'before\rafter');
+			made.paragraphs[0]!.insertTableAfter({ rows: 2, columns: 2 });
+			made.tables[0]!.rows.forEach((r, i) => r.cells.forEach((c, j) => { c.text = 'abcd'[i * 2 + j]!; }));
+			let source = openEditSource(made.getBytes());
+			for (const n of marked) {
+				const cp = source.structure.tables[0]!.rows[n]!.end - 1;
+				source = openEditSource(rewriteFormatting(source, cp, cp + 1, (g) => Uint8Array.from([mark, 8, 1, ...g])).bytes);
+			}
+			const d = new DocDocument(source.bytes);
+			d[what]();
+			expect(d.tables[0]?.rows.flatMap((r) => r.cells.map((c) => c.text))).toEqual(left);
+			expect(d.stories[0]!.text).toMatch(/^before\r[^]*after$/u);
+		}
+	});
 });
 
 function createDocWith(text: string): Uint8Array {
