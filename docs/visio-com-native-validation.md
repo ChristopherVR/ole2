@@ -422,6 +422,11 @@ All of these were compared with Visio 16.
   other end lies more than 3/16 inch behind the first line. Of 1,500 new connectors made for this case 1,307 were written
   and none differed; 1.2.0 wrote 286 of them wrongly. 41 that 1.2.0 wrote rightly are refused, because both ways are
   equally long or a line lies near a limit. `led-points-around.json` holds 293 such connectors.
+- **Shapes that nothing is glued to.** A shape with `ObjType` 0 had counted only while a connector was glued to it. In fact
+  Visio runs a line straight through such a shape while the line has one bend at most, and leads every other line around
+  it. On 900 new pages with one in the way, in all styles, 1.4.0 drew 68 of the lines wrongly. None that is written now
+  differs, nor on 440 more with straight lines and single bends. On 1,020 pages the shape itself was moved, deleted, added
+  or given another `ObjType`: one line differed, after a change from 2 to 0. `led-past.json` holds 504 samples.
 - **From a point in the other shape.** Where a connection point lies inside the whole shape at the other end, Visio goes
   out past the side ahead by `LineToNode`, along it to its middle and back. 1.2.0 often drew one straight line. Of 4,200
   connectors, the last 1,000 made after the rule was final, 4,096 were written and none differed. 143 of them are in

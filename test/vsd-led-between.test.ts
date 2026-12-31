@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { createVsd } from '../src/index.js';
 import { vsdMazeRoute } from '../src/vsd-route-maze.js';
-import { isVsdSideCrossed, vsdRoute, type VsdBox, type VsdRouteTarget } from '../src/vsd-route.js';
+import { isVsdSideCrossed, vsdRoute, vsdRoutePast, type VsdBox, type VsdRouteTarget } from '../src/vsd-route.js';
 
 /** Cells of the page in inches, boxes as x, y, width and height, and the path. The first two boxes are joined; one can
- * name a point in shares of its size, or be the place of an end that is not glued. */
+ * name a point in shares of its size, or be the place of an end that is not glued. A box after `~` keeps `ObjType` 0. */
 type Sample = readonly [cells: string, shapes: string, path: string, kind?: string];
 const read = (name: string): Sample[] =>
 	JSON.parse(readFileSync(new URL(`./fixtures/vsd/${name}`, import.meta.url), 'utf8')) as Sample[];
@@ -34,9 +35,11 @@ function compare(samples: readonly Sample[]) {
 	for (const [cells, shapes, expected] of samples) {
 		const cell = Object.fromEntries(cells.split(' ').filter(Boolean).map((item) => item.split('=')).map(([key, value]) => [key, Number(value)]));
 		const pair = (key: string, usual: number) => ({ x: cell[`${key}X`] ?? usual, y: cell[`${key}Y`] ?? usual });
-		const [a, b, ...others] = shapes.split(' ').map((item) => item.split(',').map(Number));
+		const boxes = shapes.split(' ').map((item) => ({ isPassed: item.startsWith('~'), numbers: item.replace('~', '').split(',').map(Number) }));
+		const [a, b] = boxes.map(({ numbers }) => numbers);
+		const others = (isPassed: boolean) => boxes.slice(2).filter((item) => item.isPassed === isPassed).map(({ numbers }) => boxOf(numbers));
 		const spacing = { avenueSize: pair('AvenueSize', 0.375), blockSize: pair('BlockSize', 0.25), lineToNode: pair('LineToNode', 0.125) };
-		const route = vsdRoute(endOf(a!), endOf(b!), cell['RouteStyle'] ?? 0, others.map(boxOf), spacing);
+		const route = vsdRoutePast(endOf(a!), endOf(b!), cell['RouteStyle'] ?? 0, others(false), others(true), spacing);
 		if (!route?.known) {
 			counts.unknown++;
 			continue;
@@ -73,6 +76,19 @@ describe('VSD connectors between two points that other shapes or narrow lanes ma
 		const kept = samples.filter((sample) => sample[3] === 'kept');
 		expect(kept.length).toBeGreaterThan(100);
 		expect(compare(kept)).toEqual({ right: kept.length, unknown: 0 });
+	});
+});
+
+describe('VSD connectors beside a shape that nothing is glued to', () => {
+	const samples = read('led-past.json');
+	it('pass it while they need one bend at most, and are led around it otherwise', () => {
+		expect(compare(samples)).toEqual({ right: 252, unknown: 252 });
+	});
+	it('would take another path if it always counted, or never', () => {
+		const paths = (isAlways: boolean) => samples.map(([cells, shapes, path, kind]): Sample =>
+			[cells, isAlways ? shapes.replaceAll('~', '') : shapes.split(' ').filter((item) => !item.startsWith('~')).join(' '), path, kind]);
+		expect(() => compare(paths(true))).toThrow();
+		expect(() => compare(paths(false))).toThrow();
 	});
 });
 
@@ -199,5 +215,30 @@ describe('VSD connectors with points, loose ends and shapes over each other', ()
 		const start = performance.now();
 		for (let i = 0; i < 300; i++) vsdRoute(endOf([41, 41 + (i % 7), 0.4, 0.4, 1, 0.5]), endOf([47, 45, 0.4, 0.4, 0, 0.5]), 0, many);
 		expect(performance.now() - start).toBeLessThan(5000);
+	});
+});
+
+describe('VSD drawings with a shape that nothing is glued to', () => {
+	const setUp = (style: number, shapes: readonly (readonly [number, number, number, number])[]) => {
+		const doc = createVsd();
+		const page = doc.pages[0]!;
+		page.setFormula('RouteStyle', String(style));
+		const ids = shapes.map(([pinX, pinY, width, height]) => page.addShape({ kind: 'rectangle', pinX, pinY, width, height }).id);
+		return { page, ids };
+	};
+	it('let a straight line pass through it, also after a shape at its end moved', () => {
+		const { page, ids } = setUp(0, [[6, 8, 1.124, 1.013], [11.356, 7.193, 1.158, 1.132], [9.465, 7.478, 0.803, 1.244]]);
+		const { id } = page.addConnector(ids[0]!, ids[1]!);
+		const height = () => page.shape(id).transform!.pinY;
+		expect(height()).toBeCloseTo(7.62625, 4);
+		page.shape(ids[0]!).transform = { ...page.shape(ids[0]!).transform!, pinX: 6.422, pinY: 7.85 };
+		expect(height()).toBeCloseTo(7.55125, 4);
+	});
+	it('do not get a line with two bends through it', () => {
+		const shapes = [[6, 8, 1, 1], [12, 6.5, 1, 1], [9, 7.25, 1, 1]] as const;
+		const { page, ids } = setUp(3, shapes);
+		expect(() => page.addConnector(ids[0]!, ids[1]!)).toThrowError(expect.objectContaining({ reason: 'obstructed-connector' }));
+		const free = setUp(3, shapes.slice(0, 2));
+		expect(() => free.page.addConnector(free.ids[0]!, free.ids[1]!)).not.toThrow();
 	});
 });

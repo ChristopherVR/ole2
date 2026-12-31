@@ -17,7 +17,7 @@ import {
 	isRightAngledVsdStyle,
 	isVsdRouteBeside,
 	isVsdSideCrossed,
-	vsdRoute,
+	vsdRoutePast,
 	vsdRouteRecords,
 	vsdRouteTouches,
 	vsdSimpleRoute,
@@ -268,6 +268,8 @@ export interface VsdAvoidedPlace {
 	readonly box: VsdShapeBox;
 	/** Whether it is a shape of the page, and not a part of a group. */
 	readonly alone: boolean;
+	/** Visio leads only a connector around it that takes more than one bend anyway. */
+	readonly isPassed?: true;
 }
 
 /** Such a shape comes, goes or moves. */
@@ -305,12 +307,12 @@ export function avoidedVsdPlace(
 	return { box: boxOf(sheets, sheet, stored), alone };
 }
 
-/** The place of a shape that moves. Visio leads the connectors near it anew even if they do not avoid it. */
-function movedVsdPlace(sheets: VsdPageSheets, shapeId: number, stored: boolean): VsdAvoidedPlace | undefined {
+/** The place of a shape that moves or is deleted. Visio leads the connectors near it anew even if they do not all avoid it. */
+export function movedVsdPlace(sheets: VsdPageSheets, shapeId: number, stored: boolean): VsdAvoidedPlace | undefined {
 	const sheet = sheets.get(shapeId);
 	const isPlain = sheet.shape.kind !== 'group' && sheet.shape.kind !== 'guide' && !sheet.isOneDimensional()
 		&& !parentOf(sheets, sheet) && objectTypeOf(sheets, shapeId) === 0;
-	return isPlain ? { box: boxOf(sheets, sheet, stored), alone: true } : avoidedVsdPlace(sheets, shapeId, stored);
+	return avoidedVsdPlace(sheets, shapeId, stored) ?? (isPlain ? { box: boxOf(sheets, sheet, stored), alone: true, isPassed: true } : undefined);
 }
 
 /** Lead connectors anew: those glued to a shape that moved, and those that Visio leads anew because a
@@ -693,6 +695,8 @@ interface AvoidedShape {
 	readonly id: number;
 	readonly box: VsdShapeBox;
 	readonly owners: readonly number[];
+	/** Visio leads only a connector around it that takes more than one bend anyway. */
+	readonly isPassed?: true;
 }
 
 /** Shapes of the page that connectors are led around. */
@@ -701,8 +705,10 @@ function avoidedShapes(sheets: VsdPageSheets, stored: boolean, joined?: Readonly
 	return sheets.shapes.flatMap(({ id, kind }) => {
 		if (kind === 'guide') return [];
 		const sheet = sheets.get(id);
-		if (sheet.isOneDimensional() || !isObstacle(sheets, sheet, glued)) return [];
-		return [{ id, box: boxOf(sheets, sheet, stored), owners: ownersOf(sheets, id) }];
+		if (sheet.isOneDimensional()) return [];
+		const place = () => ({ id, box: boxOf(sheets, sheet, stored), owners: ownersOf(sheets, id) });
+		if (isObstacle(sheets, sheet, glued)) return [place()];
+		return objectTypeOf(sheets, id) === 0 && !parentOf(sheets, sheet) ? [{ ...place(), isPassed: true as const }] : [];
 	});
 }
 
@@ -719,7 +725,7 @@ export function planVsdRoute(
 	lines: readonly VsdConnectorLine[] = [],
 	/** What is or was different from the drawing. */
 	{ gone, added, joined, avoided }: Pick<VsdAvoidedChange, 'added' | 'joined'> & {
-		readonly gone?: VsdShapeBox;
+		readonly gone?: VsdAvoidedPlace;
 		/** `avoidedShapes` of the page, where it is asked for many connectors. */
 		readonly avoided?: readonly AvoidedShape[];
 	} = {},
@@ -741,13 +747,13 @@ export function planVsdRoute(
 		: [];
 	const paths = others.map(({ path }) => path);
 	const taken = new Set(ends.flatMap((id) => [id, ...ownersOf(sheets, id)]));
-	const obstacles = (avoided ?? avoidedShapes(sheets, stored, joined)).flatMap(({ id, box, owners }) => {
-		if (taken.has(id) || added?.has(id)) return [];
+	const found = (avoided ?? avoidedShapes(sheets, stored, joined)).filter(({ id, owners }) =>
+		!taken.has(id) && !added?.has(id)
 		// A part of a group is avoided by itself, beside another part that is joined too. The parts of a joined group are not.
-		if (owners.some((owner) => ends.includes(owner) || added?.has(owner))) return [];
-		return [vsdObstacle(box, paths)];
-	});
-	if (gone) obstacles.push(vsdObstacle(gone, paths));
+		&& !owners.some((owner) => ends.includes(owner) || added?.has(owner)));
+	const obstacles = found.filter(({ isPassed }) => !isPassed).map(({ box }) => vsdObstacle(box, paths));
+	const passed = found.filter(({ isPassed }) => isPassed).map(({ box }) => vsdObstacle(box, paths));
+	if (gone) (gone.isPassed ? passed : obstacles).push(vsdObstacle(gone.box, paths));
 	// Beside a line that ends at one of the same shapes a straight connector keeps half the distance of lines.
 	const pieces = others.flatMap((line) => {
 		const isShared = line.ends.some((id) => ends.includes(id));
@@ -755,7 +761,7 @@ export function planVsdRoute(
 	});
 	/** A joined shape with the places where other connectors leave it. */
 	const leftBy = (end: VsdRouteTarget): VsdRouteTarget => (end.at || end.free ? end : { ...end, box: vsdObstacle(end.box, paths) });
-	const route = vsdRoute(leftBy(from), leftBy(to), style, obstacles, spacing, pieces);
+	const route = vsdRoutePast(leftBy(from), leftBy(to), style, obstacles, passed, spacing, pieces);
 	// In tree and flowchart styles other connectors change the way to an end that is not glued. No rule for that was found.
 	// Between right angles they change where it leaves a whole shape.
 	const isTurned = isSingle && !isPlainVsdLine(style) && !!route?.known && turnsLooseVsdEnd(route.path, from, to, isRightAngledVsdStyle(style), [
@@ -1083,7 +1089,7 @@ function reroute(
 ): PlacedRoute {
 	const { id } = sheet.shape;
 	const { before: left, after: entered, added } = change;
-	const was = { ...(left && !entered ? { gone: left.box } : {}), ...(added ? { added } : {}) };
+	const was = { ...(left && !entered ? { gone: left } : {}), ...(added ? { added } : {}) };
 	const simple = allowsSimpleVsdRoutes();
 	const { bytes } = sheet.block;
 	const own = (type: number) => sheet.first(type) ?? refuseRoute();

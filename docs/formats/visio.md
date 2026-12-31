@@ -97,7 +97,7 @@ Edits keep unknown records, block order and other CFB streams.
   byHand.geometrySections[0].rows; // As many corners as before: only the lines at the ends follow.
   ```
 
-- Connectors that are glued to other shapes change too when a shape that they avoid comes near them or leaves, as in Visio. A shape is avoided while a connector is glued to it, or when its cell `ObjType` is 1. This holds for moving, resizing and deleting it, for a change of `ObjType`, for `addMasterInstance` and for `addConnector`; copies made with `duplicate` change nothing. A line whose own `ObjType` is 0 or 1 is never led around a shape. It holds for connectors with one end that is not glued too, and for pages with any spacing (`AvenueSize`, `LineToNode`).
+- Connectors that are glued to other shapes change too when a shape that they avoid comes near them or leaves, as in Visio. A shape is avoided while a connector is glued to it, or when its cell `ObjType` is 1. Any other shape with `ObjType` 0, as new shapes have, is avoided only by connectors that take more than one bend; a straight line or one with a single bend runs through it. This holds for moving, resizing and deleting it, for a change of `ObjType`, for `addMasterInstance` and for `addConnector`; copies made with `duplicate` change nothing. A line whose own `ObjType` is 0 or 1 is never led around a shape. It holds for connectors with one end that is not glued too, and for pages with any spacing (`AvenueSize`, `LineToNode`).
 - `doc.connectorRouting = 'simple'` writes a plain path instead of refusing. `doc.simpleRoutes` then lists each such connector with the reason. The connector stays glued, and Visio may draw it differently once one of its shapes is moved there.
 
 ## Shape data and other rows

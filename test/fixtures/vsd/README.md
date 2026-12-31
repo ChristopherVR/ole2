@@ -89,6 +89,7 @@ another size, and `native-unled-lines.json` holds the paths before and after.
 points, as `measure-led-routes.ps1` drew them: the page cells, the shapes, the path and the kind of the sample.
 `led-points-turned.json` holds 12 more between two points where earlier rules led the line another way than Visio (`turned`) and 175 that stay as they were (`kept`).
 `led-points-around.json` holds 293 where the line can go around either side of a shape that sticks out: 126 that 1.2.0 led wrongly (`around`) and others beside them (`near`).
+`led-past.json` holds 504 beside a shape that nothing is glued to and that keeps `ObjType` 0 (`~`), and some with a second shape that has `ObjType` 1.
 `led-loose.json` holds connectors with an end that is not glued in all styles (`loose`), networks at connection points (`network`) and lines between points where sides are nearly level or shapes hardly face each other (`near`), and lines from the top of a shape around a wider one below it (`wider`).
 
 `led-overlaps.json` holds 764 connectors of the same kind between shapes that overlap, that are thin, or that a straight

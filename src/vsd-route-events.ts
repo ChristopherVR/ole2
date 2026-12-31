@@ -1,12 +1,12 @@
 /** Edits of shapes after which Visio leads connectors anew that are glued to others. */
 import { readVsdNamedCell, setVsdFormula, type VsdFormulaResult } from './vsd-cell-edit.js';
-import { avoidedVsdPlace, clearVsdJumpsOver, leadVsdConnectors, orderVsdJumps, unusualVsdLines, type VsdAvoidedPlace } from './vsd-connections.js';
+import { avoidedVsdPlace, clearVsdJumpsOver, leadVsdConnectors, movedVsdPlace, orderVsdJumps, unusualVsdLines, type VsdAvoidedPlace } from './vsd-connections.js';
 import { noteVsdLineOrder, reportVsdRoute } from './vsd-routing.js';
 import { VsdError } from './vsd-reader.js';
 import { editVsdSheets } from './vsd-shape-edit.js';
 import { reorderVsdShape, vsdShapeTree } from './vsd-structure.js';
 
-/** Lead connectors as Visio does after a shape that they avoid was deleted. */
+/** Lead connectors as Visio does after a shape was deleted. */
 export function leadAfterVsdDeletion(
 	input: Uint8Array,
 	pageId: number,
@@ -15,7 +15,7 @@ export function leadAfterVsdDeletion(
 ): Uint8Array {
 	let before: VsdAvoidedPlace | undefined;
 	const ready = editVsdSheets(input, pageId, (sheets) => {
-		before = avoidedVsdPlace(sheets, shapeId, true);
+		before = movedVsdPlace(sheets, shapeId, true);
 		clearVsdJumpsOver(sheets, new Set(vsdShapeTree(sheets.page, shapeId).map(({ id }) => id)));
 	});
 	const bytes = remove(ready);
@@ -55,16 +55,17 @@ export function setVsdShapeFormula(
 	const placeIn = (bytes: Uint8Array): VsdAvoidedPlace | undefined => {
 		let place: VsdAvoidedPlace | undefined;
 		editVsdSheets(bytes, pageId, (sheets) => {
-			if (sheets.shapes.some(({ id }) => id === shapeId)) place = avoidedVsdPlace(sheets, shapeId);
+			if (sheets.shapes.some(({ id }) => id === shapeId)) place = movedVsdPlace(sheets, shapeId, false);
 		});
 		return place;
 	};
 	const before = placeIn(input);
 	const bytes = edit(input);
 	const after = placeIn(bytes);
-	if (!before === !after) return bytes;
+	if (!before && !after || before && after && before.isPassed === after.isPassed) return bytes;
+	const isLeaving = !after || before && !before.isPassed;
 	return editVsdSheets(bytes, pageId, (sheets) =>
-		leadVsdConnectors(sheets, [], before ? {
+		leadVsdConnectors(sheets, [], isLeaving ? {
 			before, reach: Number(readVsdNamedCell(sheets, shapeId, 'ObjType').value) === 0 ? 'avenue' : 'node',
 		} : { after, added: new Set([shapeId]) }));
 }

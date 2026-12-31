@@ -678,3 +678,26 @@ function middle(points: readonly Point[]): Point {
 	}
 	return points[0]!;
 }
+
+/** Whether a path is straight or has a single bend. */
+function hasOneVsdBend(path: readonly VsdRoutePoint[]): boolean {
+	const isLevel = (axis: 'x' | 'y', i: number): boolean =>
+		Math.abs(path[i - 1]![axis] - path[i]![axis]) < 1e-6 && Math.abs(path[i]![axis] - path[i + 1]![axis]) < 1e-6;
+	return path.filter((_, i) => i > 0 && i < path.length - 1 && !isLevel('x', i) && !isLevel('y', i)).length < 2;
+}
+
+/** Path of a connector where some shapes only count once it takes more than one bend: those with `ObjType` 0 that no
+ * connector is glued to. */
+export function vsdRoutePast(
+	from: VsdRouteTarget,
+	to: VsdRouteTarget,
+	style: number,
+	obstacles: readonly VsdRouteObstacle[],
+	passed: readonly VsdRouteObstacle[],
+	spacing: VsdRouteSpacing,
+	pieces: readonly VsdRouteObstacle[] = [],
+): VsdRoute | undefined {
+	const direct = vsdRoute(from, to, style, obstacles, spacing, pieces);
+	if (!passed.length || !direct || hasOneVsdBend(direct.path)) return direct;
+	return vsdRoute(from, to, style, [...obstacles, ...passed], spacing, pieces);
+}
