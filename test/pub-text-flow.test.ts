@@ -88,6 +88,12 @@ describe('text settings of a frame', () => {
 		star.wrap = 'square';
 		expect(shape.measureText(letters).lineCount).toBe(1);
 	});
+	it('refuses text around the letters of WordArt', () => {
+		const page = createPub().pages[0]!;
+		const shape = page.addTextBox({ x: 0, y: 0, width: 200, height: 90 }, 'a');
+		page.addWordArt({ text: 'Big', x: 20, y: 20, width: 60, height: 40 }).wrap = 'tight';
+		expect(() => shape.measureText(letters)).toThrow(/outline/);
+	});
 	it('ends for text that no line can take', () => {
 		const page = createPub().pages[0]!;
 		const shape = page.addTextBox({ x: 0, y: 0, width: 6, height: 30 }, 'abc def');

@@ -4,6 +4,7 @@
  * @module pub/text-wrap
  */
 import { getProp, PROP } from '../ppt/edit/shape-props.js';
+import { presetName } from '../ppt/edit/shape-presets.js';
 import { presetOutline } from '../object-picture/preset-path.js';
 import { readLine } from '../ppt/edit/shape-format.js';
 import { objectOwner, objectType, PO } from './contents.js';
@@ -107,6 +108,8 @@ function knownOutlines({ shape, unit }: ShapeRecord, frame: Rect): readonly Cont
 	if (FORMS[type]) return areas([FORMS[type].map(at)]);
 	const path = pathOf(shape, frame);
 	if (!path) {
+		// WordArt only has lines that its letters follow.
+		if (!presetName(type)) return undefined;
 		const adjustments = Array.from({ length: ADJUSTMENTS }, (_, i) => getProp(shape, TOP + i));
 		const same = SAME[type];
 		const preset = type === ROUNDED ? presetOutline(ALTERNATE, frame.width, frame.height, [adjustments[0] ?? ROUNDING]) : presetOutline(same ?? type, frame.width, frame.height, same ? undefined : adjustments);

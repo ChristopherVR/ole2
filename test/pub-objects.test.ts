@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+import { readFileSync } from 'node:fs';
 import { createPub, listCompoundFile, parsePub, UnsupportedOle2EditError, type PubDocument, type PubShape } from '../src/index.js';
 import { pictureEntries } from '../src/ppt/edit/pictures.js';
 import { encodeNode } from '../src/ppt/edit/record-node.js';
@@ -171,7 +173,9 @@ describe('shape effects in publications', () => {
 		doc.addBorderArt('A', svg);
 		expect(doc.borderArts).toEqual(['A']);
 		const cut = text('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><clipPath id="c"><circle cx="20" cy="20" r="15"/></clipPath><path d="M0 20 L96 20" stroke="#000" fill="none" clip-path="url(#c)"/></svg>');
-		refuses(doc, () => doc.addBorderArt('B', cut), /cut out by a form/);
+		doc.addBorderArt('B', cut);
+		expect(doc.borderArts).toEqual(['A', 'B']);
+		refuses(doc, () => doc.addBorderArt('C', new Uint8Array(readFileSync(new URL('./fixtures/emf/shapes.emf', import.meta.url))).slice(0, 300)), /EMF|picture/i);
 	});
 	it('draws border art from bitmaps', () => {
 		// Publisher draws nothing for a bitmap file, so the pixels are in a metafile: 24 bits, bottom row first.
