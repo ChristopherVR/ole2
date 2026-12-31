@@ -497,7 +497,11 @@ export class EmfCanvas {
 			this.#blend(pixelsOf(mask, (at) => colors(spot(mask, at)) as unknown as Rgb, opacity), mask.width, mask.height, mask.frame);
 			return;
 		}
-		if (faded || opacity < 1) {
+		// The bevel paints the whole surface, which must not be seen through it a second time.
+		const lightened = bevel !== undefined && (faded || opacity < 1) && this.#bevel(points, bounds, colors, effects, opacity);
+		if (lightened) {
+			// Nothing is left to paint.
+		} else if (faded || opacity < 1) {
 			const mask = faded ? this.#mask(bounds, 20000) : undefined;
 			if (mask) {
 				coverPolygon(mask, points, this.#wound);
@@ -508,7 +512,7 @@ export class EmfCanvas {
 				this.#inside(points, () => this.#lay(one, plain(base), opacity));
 			}
 		} else this.polygon(points, base, undefined, frame);
-		if (bevel) this.#bevel(points, bounds, colors, effects, opacity);
+		if (bevel && !lightened) this.#bevel(points, bounds, colors, effects, opacity);
 		if (shadow?.inner) {
 			const mask = this.#mask(grown(bounds, shadow.blur + shadow.distance + 1));
 			if (mask) {
@@ -522,9 +526,9 @@ export class EmfCanvas {
 		if (stroke) this.polygon(points, undefined, stroke);
 	}
 	/** Repaint a surface as light falls on its bevel. */
-	#bevel(points: readonly Point[], bounds: Frame, colors: ReturnType<typeof colorsOf>, effects: XlsChartEffects, opacity: number): void {
+	#bevel(points: readonly Point[], bounds: Frame, colors: ReturnType<typeof colorsOf>, effects: XlsChartEffects, opacity: number): boolean {
 		const mask = this.#mask(bounds, Math.min(40000, MAX_WORK / points.length));
-		if (!mask) return;
+		if (!mask) return false;
 		coverPolygon(mask, points, this.#wound);
 		const light = surfaceOf(effects);
 		const relief = reliefOf(effects.bevel!);
@@ -533,9 +537,12 @@ export class EmfCanvas {
 			const slope = relief(distance);
 			const length = Math.hypot(slope, 1);
 			const [col, row] = [at % mask.width, Math.floor(at / mask.width)];
-			lit[at] = light(colors([mask.frame.x + (col + 0.5) / mask.scale, mask.frame.y + (row + 0.5) / mask.scale]) as unknown as Rgb, (right * slope) / length, (-down * slope) / length, 1 / length);
+			const color = colors([mask.frame.x + (col + 0.5) / mask.scale, mask.frame.y + (row + 0.5) / mask.scale]);
+			lit[at] = light(color as unknown as Rgb, (right * slope) / length, (-down * slope) / length, 1 / length);
+			mask.cover[at]! *= color[3];
 		});
 		this.#blend(pixelsOf(mask, (at) => lit[at] ?? [0, 0, 0], opacity), mask.width, mask.height, mask.frame);
+		return true;
 	}
 	/** `frame` is the area a gradient or picture covers; that of the polygon when left out. */
 	polygon(points: readonly Point[], fill: Fill | undefined, stroke?: Stroke, frame?: Frame): void {

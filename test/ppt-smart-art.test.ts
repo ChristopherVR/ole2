@@ -69,7 +69,7 @@ describe('SmartArt of an OOXML copy', () => {
 	});
 	it('makes a long text smaller and keeps a short one', () => {
 		const sizes = (text: string): number[] => {
-			const document = deck();
+			const document = new PptDocument(fixture('ppt/animation-copy.ppt'), { ooxmlMirror: 'update' });
 			const art = diagram(document).smartArt!;
 			art.setText(art.nodes[0]!.id, text);
 			const drawing = part(diagram(document), /drawing1\.xml$/);
@@ -79,13 +79,14 @@ describe('SmartArt of an OOXML copy', () => {
 		expect(long).toBeLessThan(short);
 		expect(long).toBeGreaterThanOrEqual(500);
 	});
-	it('stretches the drawing with the frame', () => {
+	it('lays the drawing out again in another frame', () => {
 		const document = deck();
 		const width = (shape: PptShape): number => Number(/<a:ext cx="(\d+)"/.exec(part(shape, /drawing1\.xml$/))![1]);
 		const before = width(diagram(document));
 		const shape = diagram(document);
 		shape.bounds = { ...shape.bounds, width: shape.bounds.width * 2 };
-		expect(width(diagram(document)) / before).toBeCloseTo(2, 2);
+		// The boxes are 0.6 times as high as wide, so that the height of the frame limits them.
+		expect(width(diagram(document)) / before).toBeCloseTo(5 / 3, 2);
 	});
 	it('refuses what it cannot do', () => {
 		const document = deck('refuse');

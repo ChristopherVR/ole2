@@ -8,8 +8,7 @@
  * `OfficeArtMetafileHeader` (uncompressed size, `rcBounds`, `ptSize` in EMU,
  * saved size, compression, filter) + the metafile, zlib-wrapped: PowerPoint
  * writes compression `0x00` (DEFLATE) with filter `0xFE`, which this writer
- * matches using DEFLATE "stored" blocks (a valid DEFLATE stream every
- * reader inflates, so no compressor is needed).
+ * matches. Small files use DEFLATE "stored" blocks, which are valid too.
  *
  * The `btWin32`/`btMacOS` FBSE pair follows PowerPoint's own output:
  * a raster type repeats in both slots, while a metafile's Mac slot is
@@ -20,6 +19,7 @@
 
 import { UnsupportedOle2EditError } from '../../ole2-document-error.js';
 import { md4 } from '../../utils/digests/md4.js';
+import { zlibCompress } from '../../utils/deflate.js';
 import { zlibStore } from '../../utils/png-encoder.js';
 import { OA } from '../record-types.js';
 import { ByteWriter, record } from './byte-writer.js';
@@ -63,12 +63,16 @@ export function pictureUid(picture: WPictureData): Uint8Array {
 	return md4(picture.bytes);
 }
 
+/** Metafiles up to this size are stored as they are. */
+const MIN_COMPRESSED = 16384;
+
 /** Build one BLIP record for the `Pictures` stream. */
 export function buildBlip(picture: WPictureData, uid: Uint8Array): Uint8Array {
 	const info = infoOf(picture);
 	const w = new ByteWriter().bytes(uid); // rgbUid
 	if (picture.metafile) {
-		const compressed = zlibStore(picture.bytes);
+		// Shadows and bevels are bitmaps in a drawn picture, which become much smaller. Small files stay readable without it.
+		const compressed = picture.bytes.length > MIN_COMPRESSED ? zlibCompress(picture.bytes) : zlibStore(picture.bytes);
 		const [left, top, right, bottom] = picture.metafile.bounds;
 		w.u32(picture.bytes.length) // cbSize: uncompressed size
 			.i32(left)

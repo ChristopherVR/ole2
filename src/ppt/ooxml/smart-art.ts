@@ -40,7 +40,7 @@ export interface PptSmartArtInfo {
 const SMALLEST = 500;
 /** Size of the text in a list of the nodes. */
 const LISTED = 1800;
-const EMU_PER_UNIT = 1587.5;
+export const EMU_PER_UNIT = 1587.5;
 
 export class Diagram {
 	readonly name: string;
@@ -49,6 +49,8 @@ export class Diagram {
 	/** Connections that place nodes under others, and those that show nodes in shapes. */
 	readonly #children = new Map<string, { id: string; order: number }[]>();
 	readonly shown = new Map<string, { shape: string; paragraph: number }[]>();
+	/** Points that stand for shapes. */
+	readonly shapes = new Set<string>();
 	readonly root: XmlElement;
 
 	constructor(copy: ShapeCopy) {
@@ -58,7 +60,9 @@ export class Diagram {
 		const { root } = this.xml;
 		for (const point of childrenNamed(child(root, 'dgm:ptLst') ?? root, 'dgm:pt')) {
 			const id = attribute(point, 'modelId');
-			if (id) this.#points.set(id, point);
+			if (!id) continue;
+			this.#points.set(id, point);
+			if (attribute(point, 'type') === 'pres') this.shapes.add(id);
 		}
 		for (const link of childrenNamed(child(root, 'dgm:cxnLst') ?? root, 'dgm:cxn')) {
 			const [from, to] = [attribute(link, 'srcId') ?? '', attribute(link, 'destId') ?? ''];
@@ -126,7 +130,7 @@ export function writeNodeText(copy: ShapeCopy, id: string, text: string, fits: (
 	copy.replace(diagram.name, diagram.xml);
 	const drawn = drawingPart(copy);
 	if (!drawn) return;
-	if (isListing(drawn.xml, diagram)) return listNodes(copy, fits);
+	if (isMadeHere(drawn.xml, diagram)) return listNodes(copy, fits);
 	for (const { shape: shapeId, paragraph } of diagram.shown.get(id) ?? []) {
 		const shape = drawnShapes(drawn.xml).find((item) => attribute(item, 'modelId') === shapeId);
 		const target = child(shape, 'dsp:txBody');
@@ -139,11 +143,11 @@ export function writeNodeText(copy: ShapeCopy, id: string, text: string, fits: (
 	}
 	copy.replace(drawn.name, drawn.xml);
 }
-/** Whether the drawing only lists the nodes, because PowerPoint has not laid out the graphic yet. */
-const isListing = (xml: XmlDocument, diagram: Diagram): boolean => drawnShapes(xml).some((shape) => attribute(shape, 'modelId') === attribute(diagram.root, 'modelId'));
-export function hasListing(copy: ShapeCopy): boolean {
-	const drawn = drawingPart(copy);
-	return drawn !== undefined && isListing(drawn.xml, new Diagram(copy));
+/** Whether the drawing was made here, as a list or laid out, so that no point of the data stands for its shapes. */
+export const isMadeHere = (xml: XmlDocument, diagram: Diagram): boolean => !drawnShapes(xml).some((shape) => diagram.shapes.has(attribute(shape, 'modelId') ?? ''));
+export function setDrawnShapes(xml: XmlDocument, shapes: readonly XmlElement[]): void {
+	const tree = child(xml.root, 'dsp:spTree') ?? refuse('Drawing of the SmartArt has no shapes');
+	tree.children = [...tree.children.filter((item) => typeof item !== 'string' && ['dsp:nvGrpSpPr', 'dsp:grpSpPr'].includes(item.name)), ...shapes];
 }
 /**
  * Replace the drawing by a list of the nodes, one paragraph each. Only PowerPoint can
@@ -154,7 +158,6 @@ export function listNodes(copy: ShapeCopy, fits: (shape: XmlElement) => boolean)
 	const place = copy.place;
 	if (!drawn || !place) return;
 	const diagram = new Diagram(copy);
-	const tree = child(drawn.xml.root, 'dsp:spTree') ?? refuse('Drawing of the SmartArt has no shapes');
 	const frame = (): XmlElement[] => [element('a:off', { x: 0, y: 0 }), element('a:ext', { cx: Math.round(place.width * EMU_PER_UNIT), cy: Math.round(place.height * EMU_PER_UNIT) })];
 	const paragraphs = diagram.nodes().map(({ text, level }) => {
 		const paragraph = element('a:p', {}, [element('a:pPr', { marL: (level - 1) * 228600, indent: 0, algn: 'l' }), element('a:endParaRPr', { lang: 'en-US', sz: LISTED })]);
@@ -175,7 +178,7 @@ export function listNodes(copy: ShapeCopy, fits: (shape: XmlElement) => boolean)
 		body,
 		element('dsp:txXfrm', {}, frame()),
 	]);
-	tree.children = [...tree.children.filter((item) => typeof item !== 'string' && ['dsp:nvGrpSpPr', 'dsp:grpSpPr'].includes(item.name)), shape];
+	setDrawnShapes(drawn.xml, [shape]);
 	shrink(body, () => fits(shape));
 	copy.replace(drawn.name, drawn.xml);
 }

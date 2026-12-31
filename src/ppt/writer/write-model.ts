@@ -10,8 +10,10 @@
  */
 
 import type { PptChartInput } from '../edit/charts.js';
+import type { PptSmartArtContent } from '../ooxml/smart-art-create.js';
 
 export type { PptChartInput } from '../edit/charts.js';
+export type { PptSmartArtContent } from '../ooxml/smart-art-create.js';
 
 /** Rectangle in EMU. */
 export interface WRect {
@@ -212,7 +214,18 @@ export interface WSmartArt extends WShapeBase {
 	pictureIndex?: number;
 }
 
-export type WAnyShape = WShape | WPicture | WGroup | WMedia | WLinkedMedia | WChart | WSmartArt;
+/**
+ * SmartArt from nothing but its layout and nodes. The package of the copy is
+ * written by `preparePptDeck`; PowerPoint adds its own definitions when it saves.
+ */
+export interface WNewSmartArt extends WShapeBase, PptSmartArtContent {
+	kind: 'smartArt';
+	metroBlob?: undefined;
+	/** Picture on the slide, by its place in the deck's picture list. It is drawn when missing. */
+	pictureIndex?: number;
+}
+
+export type WAnyShape = WShape | WPicture | WGroup | WMedia | WLinkedMedia | WChart | WSmartArt | WNewSmartArt;
 
 /** A picture stored in the deck's Pictures stream / BStore. */
 export interface WPictureData {

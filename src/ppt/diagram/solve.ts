@@ -1,0 +1,335 @@
+/**
+ * Sizes and places of the presentation nodes of a graphic: carries out the
+ * constraints, rules and algorithms of its layout (ECMA-376 part 1, 21.4.2 and
+ * 21.4.7). Lengths are in millimetres, fonts and margins in points, as in the
+ * definitions. Rules that the standard leaves open were measured in PowerPoint.
+ *
+ * @module ppt/diagram/solve
+ */
+
+import { matches, type Budget } from './data.js';
+import type { Constraint, Rule, Selector } from './definition.js';
+import type { PresNode } from './expand.js';
+import type { Link } from './connect.js';
+import type { Frame, Paragraph } from './text-box.js';
+
+export const MM = 72 / 25.4;
+
+export class Box {
+	readonly children: Box[];
+	readonly values = new Map<string, number>();
+	/** Bounds that constraints set. */
+	readonly most = new Map<string, Map<Line, number>>();
+	readonly least = new Map<string, Map<Line, number>>();
+	/** Most that rules leave of a value. */
+	readonly caps = new Map<string, number>();
+	/** Values that were set to be equal; other constraints do not change them. */
+	readonly fixed = new Set<string>();
+	/** Whether width and height were set to be equal. */
+	square = false;
+	/** Factors that rules put on values. */
+	readonly shares = new Map<string, number>();
+	/** Factors that make the box fit its parent; they change nothing for other boxes that go by its size. */
+	fitX = 1;
+	fitY = 1;
+	/** The same for the box alone and not for what it holds. */
+	ownX = 1;
+	ownY = 1;
+	/** Size of a box with a fixed relation of width and height, within its frame. */
+	inner: { w: number; h: number } | undefined;
+	/** Room that the contents took up when the parent made them smaller. */
+	slot: { readonly w: number; readonly h: number } | undefined;
+	/** Values that the box itself sets to a number. */
+	readonly plain = new Set<string>();
+	/** Values that go by the size of the parent. */
+	readonly tied = new Set<string>();
+	/** Which node set a value. */
+	readonly owners = new Map<string, Box>();
+	readonly depth: number;
+	/** Fonts that are as large as those of other boxes. */
+	readonly fonts = new Map<string, FontCap>();
+	/** Constraints that keep a value equal to that of other nodes. */
+	readonly groups = new Map<string, Group>();
+	/** Place in the parent, before the zoom of the parent. */
+	x = 0;
+	y = 0;
+	w = 0;
+	h = 0;
+	/** Factor of the room between the boxes of a tree. */
+	spread = 1;
+	/** Factor of the children. */
+	zoom = 1;
+	/** Factors by which rules have made the box larger. */
+	readonly grown = new Map<string, number>();
+	/** Factors of the constraints that set the values. */
+	readonly factors = new Map<string, number>();
+	rotation = 0;
+	/** What the children take up, in relation to the box. */
+	extent: Frame | undefined;
+	/** Place of a connector in the graphic. */
+	link: Link | undefined;
+	paragraphs: readonly Paragraph[] = [];
+	readonly lines: readonly Line[];
+	constructor(readonly node: PresNode, readonly parent: Box | undefined, readonly order: Box[]) {
+		order.push(this);
+		this.depth = parent ? parent.depth + 1 : 0;
+		this.children = node.children.map((item) => new Box(item, this, order));
+		this.lines = node.constraints.map((constraint) => ({ owner: this, constraint, targets: targetsOf(this, constraint.target), source: constraint.refType ? targetsOf(this, constraint.source)[0] : undefined, group: { grown: new Map() } }));
+	}
+	get type(): string {
+		return this.node.algorithm.type;
+	}
+	/** Clockwise turn in degrees, from 0 up to 360. */
+	get turn(): number {
+		return (((this.rotation + this.node.shape.rotation) % 360) + 360) % 360;
+	}
+	param(name: string, standard: string): string {
+		return this.node.algorithm.params.get(name) ?? standard;
+	}
+}
+interface Group {
+	readonly grown: Map<string, number>;
+}
+interface Line {
+	readonly owner: Box;
+	readonly constraint: Constraint;
+	readonly targets: readonly Box[];
+	readonly source: Box | undefined;
+	readonly group: Group;
+}
+/** Make boxes keep a font equal; those that already do so with others take these with them. */
+function unite(boxes: readonly Box[], type: string): void {
+	const caps = new Set(boxes.map((box) => box.fonts.get(type)).filter((item) => item !== undefined));
+	const [all = { boxes: new Set<Box>(), most: Infinity }] = caps;
+	for (const other of caps) if (other !== all) for (const box of other.boxes) {
+		all.boxes.add(box);
+		box.fonts.set(type, all);
+	}
+	for (const box of boxes) {
+		all.boxes.add(box);
+		box.fonts.set(type, all);
+	}
+}
+/** Find the fonts that PowerPoint makes smaller together: those that one constraint compares, on either side of it. */
+export function uniteFonts(root: Box): void {
+	for (const box of root.order) for (const { constraint: { type, refType, operator, factor, source }, targets } of box.lines) {
+		if (!isFont(type) || operator === 'none' || operator === 'gte') continue;
+		if (operator === 'equ' && refType === type && factor === 1) unite([...targets, ...targetsOf(box, source)], type);
+		else {
+			unite(targets, type);
+			if (operator === 'lte' && refType === type) unite(targetsOf(box, source), type);
+		}
+	}
+}
+interface FontCap {
+	readonly boxes: Set<Box>;
+	/** Most that rules leave of the font. */
+	most: number;
+}
+export function targetsOf(box: Box, { relation, name, points }: Selector): Box[] {
+	if (relation === 'self') return [box];
+	const fits = ({ node }: Box): boolean => {
+		// A node counts as what it shows.
+		const point = node.content[0] ?? node.point;
+		return (!name || node.name === name) && (points === 'all' || (node.content.length > 0 && matches(points, point)));
+	};
+	if (relation === 'ch') return box.children.filter(fits);
+	const found: Box[] = [];
+	const walk = (from: Box): void => {
+		for (const next of from.children) {
+			if (fits(next)) found.push(next);
+			walk(next);
+		}
+	};
+	walk(box);
+	return found;
+}
+const isFont = (type: string): boolean => type === 'primFontSz' || type === 'secFontSz';
+
+/**
+ * How much smaller containers have made a size that a node set, as the node `level` sees it:
+ * a node sees what it and those around it shrank, but not what those below it did.
+ * What is as deep as `from` counts in full, as it stands in another part of the graphic.
+ */
+function shrunk(box: Box, type: string, owner: Box | undefined, level: Box, from: number): number {
+	if (type !== 'w' && type !== 'h') return 1;
+	const side = type === 'w' ? 'fitX' : 'fitY';
+	// What a box says about itself goes by the size that it has got.
+	if (owner === box && !box.plain.has(type)) return Math.min(1, box[side] / box[side === 'fitX' ? 'fitY' : 'fitX']);
+	let factor = level === box || box.depth >= from ? box[side] * box[type === 'w' ? 'ownX' : 'ownY'] : 1;
+	for (let up = box.parent; up && up.depth > (owner?.depth ?? -1); up = up.parent) if (up.depth <= level.depth || up.depth >= from) factor *= up[side];
+	return factor;
+}
+/** Value of a box as another node sees it, from other values where it has none of its own. */
+export function valueOf(box: Box, type: string, level = box.parent ?? box, from = Infinity): number | undefined {
+	if (type === 'w' || type === 'h') {
+		if (box.inner && (level === box || box.depth >= from)) return box.inner[type];
+	}
+	return frameOf(box, type, level, from);
+}
+/** The same without the fixed relation that width and height can have. */
+export function frameOf(box: Box, type: string, level: Box, from = Infinity): number | undefined {
+	const value = plainValue(box, type, level, from);
+	let [least, most] = [-Infinity, Infinity];
+	for (const [{ owner }, limit] of box.least.get(type) ?? []) least = Math.max(least, limit * shrunk(box, type, owner, level, from));
+	for (const [{ owner }, limit] of box.most.get(type) ?? []) most = Math.min(most, limit * shrunk(box, type, owner, level, from));
+	// PowerPoint does not heed two bounds that leave nothing to choose.
+	const bounded = value === undefined || least >= most ? value : Math.max(least, Math.min(most, value));
+	if (bounded === undefined || !box.square || (type !== 'w' && type !== 'h')) return bounded;
+	box.square = false;
+	const other = frameOf(box, type === 'w' ? 'h' : 'w', level, from)!;
+	box.square = true;
+	return Math.min(bounded, other);
+}
+function plainValue(box: Box, type: string, level: Box, from = Infinity): number | undefined {
+	const more = OFFSETS.has(type) ? box.values.get(`${type}Off`) : undefined;
+	const base = basicValue(box, type, level, from);
+	return base === undefined || more === undefined ? base : base + more;
+}
+const OFFSETS: ReadonlySet<string> = new Set(['w', 'h', 'l', 't', 'r', 'b', 'ctrX', 'ctrY']);
+function basicValue(box: Box, type: string, level: Box, from = Infinity): number | undefined {
+	const own = box.values.get(type);
+	if (isFont(type) && own !== undefined) return capped(box, type, own);
+	const grown = box.groups.get(type)?.grown.get(type) ?? box.grown.get(type) ?? 1;
+	if (own !== undefined) return own * (box.shares.get(type) ?? 1) * grown * shrunk(box, type, box.owners.get(type), level, from);
+	const has = (name: string): boolean => box.values.has(name);
+	const of = (name: string): number => (box.values.get(name) ?? 0) + (box.values.get(`${name}Off`) ?? 0);
+	const size = (name: 'w' | 'h'): number => valueOf(box, name, level, from)!;
+	const near = (name: string): number => basicValue(box, name, level, from)!;
+	switch (type) {
+		case 'w':
+		case 'h': {
+			const [near, far] = type === 'w' ? ['l', 'r'] : ['t', 'b'];
+			if (has(near!) && has(far!)) return of(far!) - of(near!);
+			if (!box.parent) return undefined;
+			const room = valueOf(box.parent, type, level.depth < box.parent.depth ? level : box.parent, from)!;
+			const rest = has(near!) && box.parent.type === 'composite' ? room - of(near!) : room;
+			return rest * grown * (level === box || box.depth >= from ? (type === 'w' ? box.fitX * box.ownX : box.fitY * box.ownY) : 1);
+		}
+		case 'l':
+			return has('r') ? of('r') - size('w') : has('ctrX') ? of('ctrX') - size('w') / 2 : 0;
+		case 't':
+			return has('b') ? of('b') - size('h') : has('ctrY') ? of('ctrY') - size('h') / 2 : 0;
+		case 'r':
+			return near('l') + size('w');
+		case 'b':
+			return near('t') + size('h');
+		case 'ctrX':
+			return near('l') + size('w') / 2;
+		case 'ctrY':
+			return near('t') + size('h') / 2;
+		case 'primFontSz':
+			return capped(box, type, ruled(box) ? 65 : 36);
+		case 'secFontSz':
+			return capped(box, type, Math.max(5, Math.round(valueOf(box, 'primFontSz')! * 0.78)));
+		case 'lMarg':
+		case 'rMarg':
+		case 'tMarg':
+		case 'bMarg':
+			return valueOf(box, 'primFontSz')! * 0.56;
+		default:
+			return undefined;
+	}
+}
+/** Whether a rule makes the text of a box smaller, so that it starts large. */
+function ruled(box: Box): boolean {
+	const font = ({ type }: Rule): boolean => type === 'primFontSz' || type === 'secFontSz';
+	if (box.node.rules.some(font)) return true;
+	for (let above = box.parent; above; above = above.parent) if (above.node.rules.some((rule) => font(rule) && rule.target.relation !== 'self' && (!rule.target.name || rule.target.name === box.node.name))) return true;
+	return false;
+}
+function capped(box: Box, type: string, value: number): number {
+	return Math.min(value, box.caps.get(type) ?? Infinity, box.fonts.get(type)?.most ?? Infinity);
+}
+
+/** Make a box with a fixed relation of width and height as large as its frame lets it be. */
+function keepRatio(box: Box): void {
+	const ratio = box.type === 'composite' ? Number(box.param('ar', '0')) : 0;
+	if (!(ratio > 0)) return;
+	const [w, h] = [frameOf(box, 'w', box)!, frameOf(box, 'h', box)!];
+	box.inner = !(w > 0) || !(h > 0) || (w === Infinity && h === Infinity) ? undefined : w / h > ratio ? { w: h * ratio, h } : { w, h: w / ratio };
+}
+/** Carry all constraints out, twice, as some name values that come later. */
+export function evaluate(root: Box, w: number, h: number, budget: Budget): void {
+	for (const box of root.order) for (const map of [box.owners, box.values, box.most, box.least, box.groups]) map.clear();
+	for (const box of root.order) {
+		box.fixed.clear();
+		box.square = false;
+	}
+	for (let pass = 0; pass < 2; pass++) {
+		root.values.set('w', w);
+		root.values.set('h', h);
+		for (const box of root.order) evaluateOwn(box, root, budget);
+	}
+}
+/** Carry the constraints of a box and all below it out again. */
+export function evaluateBelow(box: Box, root: Box, budget: Budget): void {
+	const walk = (from: Box): void => {
+		evaluateOwn(from, root, budget);
+		from.children.forEach(walk);
+	};
+	walk(box);
+	walk(box);
+}
+const FREE: ReadonlySet<string> = new Set(['w', 'h', 'sp', 'sibSp']);
+/** A size, or the room between boxes, as another part of the graphic sees it. */
+function outside(box: Box, type: string, level: Box, from: number, added: number): number {
+	const value = valueOf(box, type, level, from)! - added;
+	if (type === 'w' || type === 'h') return value;
+	let factor = 1;
+	for (let up: Box | undefined = box; up && up.depth >= from; up = up.parent) factor *= up.fitY;
+	return value * factor;
+}
+/** Depth from which a box is in another part of the graphic than a second one. */
+function apart(box: Box, other: Box, level: Box): number {
+	let [a, b]: [Box, Box] = [box, other];
+	while (a.depth > b.depth) a = a.parent!;
+	while (b.depth > a.depth) b = b.parent!;
+	while (a !== b) [a, b] = [a.parent!, b.parent!];
+	if (a === other && other !== level && (a.type === 'lin' || a.type === 'composite')) return a.depth + 1;
+	// Boxes of a list become smaller together, so that nothing changes between them.
+	return a.type === 'composite' ? a.depth + 2 : Infinity;
+}
+/** Carry the constraints of one node out. */
+export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
+	keepRatio(box);
+	for (const line of box.lines) {
+		const { constraint: { type, refType, factor, value: fixed, operator }, targets, source, group } = line;
+		budget.spend(targets.length + 1);
+		const own = source === box && targets[0] === box && (refType === 'w' || refType === 'h');
+		const base = refType ? source && (own ? frameOf(box, refType, box) : valueOf(source, refType, box)) : fixed;
+		if (base === undefined) continue;
+		const free = refType !== undefined && FREE.has(refType) && source !== box && source!.parent !== box;
+		// What is added to a size counts for the box alone.
+		const added = refType === 'w' || refType === 'h' ? (source!.values.get(`${refType}Off`) ?? 0) : 0;
+		const plain = refType ? (base - added) * factor : base;
+		for (const target of targets) {
+			const value = free ? outside(source!, refType, box, apart(source!, target, box), added) * factor : plain;
+			if (target === root && (type === 'w' || type === 'h')) continue;
+			if (operator === 'equ') {
+				if (!isFont(type)) target.groups.set(type, group);
+				if (source === target && refType !== type && 'wh'.includes(type) && 'wh'.includes(refType ?? '-') && factor === 1) target.square = true;
+			}
+			// Nothing changes no value that is there.
+			if (!refType && !fixed && operator !== 'lte' && operator !== 'gte' && !type.endsWith('Marg') && (operator === 'equ' || isFont(type) || (target === box && target.values.has(type)))) continue;
+			// What the nodes around a node say about it goes before what it says itself.
+			if (target === box && operator === 'none' && !isFont(type) && target.values.has(type) && target.owners.get(type) !== box) continue;
+			if (operator === 'equ') target.fixed.add(type);
+			else if (operator === 'none' && target.fixed.has(type)) continue;
+			if (operator === 'none' || operator === 'equ') target.factors.set(type, factor);
+			if (operator === 'gte' || operator === 'lte') {
+				const bounds = operator === 'gte' ? target.least : target.most;
+				if (!bounds.has(type)) bounds.set(type, new Map());
+				bounds.get(type)!.set(line, value);
+			} else {
+				target.values.set(type, value);
+				target.owners.set(type, box);
+				if (target === box && !refType) target.plain.add(type);
+				else target.plain.delete(type);
+				if (source === box && target.parent === box && (refType === 'w' || refType === 'h')) target.tied.add(type);
+				else target.tied.delete(type);
+			}
+			if (target === box && (type === 'w' || type === 'h')) keepRatio(box);
+		}
+	}
+}

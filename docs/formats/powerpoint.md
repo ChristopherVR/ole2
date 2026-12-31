@@ -125,7 +125,7 @@ slide.addWordArt({ text: 'Summer', style: 'wave1', fontName: 'Impact', bounds: {
 PowerPoint 2007 and later can store an OOXML copy next to a shape's binary records (`shape.mirrored`). PowerPoint 16 falls back to the binary records when the copy is gone. The `ooxmlMirror` option says what an edit of such a shape does:
 
 - `'refuse'`, the default, refuses it.
-- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, shape type and adjustments, fill, line, links, picture and crop, the text styles of masters, animations, the texts, nodes, colours and style of SmartArt, and in tables also the text, fill, borders, sizes, merging, adding and removing of cells. New round gradients (`shape: 'circle'`), and patterns that PowerPoint lists as patterns or that are partly transparent, get a copy, because only OOXML can hold them.
+- `'update'` makes the edit in both copies, so that PowerPoint shows it and keeps effects such as glow and reflection. It covers position, size, rotation, flips, name, alternative text, text and its format, shape type and adjustments, fill, line, links, picture and crop, the text styles of masters, animations, the texts, nodes, layout, colours and style of SmartArt, and in tables also the text, fill, borders, sizes, merging, adding and removing of cells. New round gradients (`shape: 'circle'`), and patterns that PowerPoint lists as patterns or that are partly transparent, get a copy, because only OOXML can hold them.
 - `'discard'`, or `shape.discardOoxmlMirror()`, removes the copy of the edited shape. Effects that only OOXML can express are lost with it.
 
 ```ts
@@ -169,12 +169,54 @@ for (const { smartArt: art } of deck.slides.flatMap((slide) => slide.shapes)) {
 SmartArt is only in the copy. `shape.smartArt` lists its nodes with `id`, `text`, `level`, `parentId`, `assistant` and `placeholder`. All changes need `'update'`. PowerPoint lays the graphic out again when it opens the file.
 
 - `promoteNode`, `demoteNode` and `removeNode` treat the nodes around and below as PowerPoint does. A promoted node takes the ones after it on its old level below itself, a demoted one leaves the nodes below it on their level, and the first node below a removed one takes its place.
-- `setStyleDefinition(xml)` and `setColorDefinition(xml)` give the graphic another quick style or other colours. The definitions are XML that the caller supplies, or that `styleDefinition` and `colorDefinition` of another graphic return.
+- `setLayout`, `setStyle` and `setColors` give the graphic another layout, quick style or other colours.
 - `{ before: id }` and `{ after: id }` add on the level of that node, as in the text pane of PowerPoint. Its button **Add Shape** differs beside a text that is only a bullet: it adds a whole shape.
 - `addNode(text)` without a place adds a last node on the first level. A graphic whose nodes are all gone gets new ones this way.
-- The layout cannot be changed, and new SmartArt cannot be made from nothing.
 
-For other programs the picture is drawn from the drawing part of the copy as a metafile. A changed text gets smaller until it fits, and shadows, bevels and pictures in the graphic are left out. After a change of the nodes the picture is a plain list of them, because only PowerPoint knows the new places; after a change of the style or colours the old picture stays. `fallbackPicture` can give a better one in all these cases.
+New SmartArt needs a layout and nodes:
+
+```ts
+import { parsePpt } from '@christophervr/ole2';
+import { pptSmartArtColors, pptSmartArtLayouts, pptSmartArtStyles } from '@christophervr/ole2/ppt-document';
+
+const deck = parsePpt(pptBytes, { ooxmlMirror: 'update' });
+const idOf = (list: readonly { id: string; name: string }[], name: string) => list.find((item) => item.name === name)!.id;
+const shape = deck.slides[0]!.addSmartArt({
+  bounds: { x: 400, y: 800, width: 4800, height: 2400 },
+  layout: idOf(pptSmartArtLayouts(), 'Basic Process'),
+  style: idOf(pptSmartArtStyles(), 'Intense Effect'), // optional
+  colors: pptSmartArtColors()[3]!.id, // optional
+  nodes: [{ text: 'Plan' }, { text: 'Gather ideas', level: 2 }, { text: 'Build' }],
+});
+shape.smartArt!.setLayout(idOf(pptSmartArtLayouts(), 'Vertical Bullet List'));
+```
+
+- A built-in layout, quick style or colour set is given by its identifier. The file then holds only that name. PowerPoint 16 takes its own definition for it and stores the whole of it when it saves. The definitions belong to Microsoft and are not in this package. Versions of PowerPoint that do not know a layout show the default one; those from 2024 and later are only in new versions.
+- `setLayout`, `setStyle`, `setColors` and the options also take the XML of a definition. `layoutDefinition`, `styleDefinition` and `colorDefinition` of another graphic give it, or it can be your own. An own definition needs a `uniqueId` of its own: PowerPoint ignores the content of one that has a built-in name.
+- As in PowerPoint, another layout keeps the nodes, their texts and formats. Sizes, places and turns that a user gave single shapes are gone. When the old layout numbered its nodes, PowerPoint keeps the numbers as texts; this package does not.
+- Without nodes, PowerPoint puts empty ones of its own into the graphic.
+
+#### Picture for other programs
+
+Other programs show a metafile, and those that read the copy use its drawing part. Both are laid out here with the definition of the layout, also after a change of nodes, texts, layout, style, colours or size:
+
+- 86 of the built-in layouts are drawn when their definition is in the file, because PowerPoint has saved the graphic or because the caller gave the XML. They are those for which every measured drawing was equal.
+- For a graphic made here from identifiers alone the definition is not in the file yet. Then six layouts are drawn: Basic Block List, Vertical Bullet List, Basic Process, Vertical Process, Basic Cycle and Organization Chart without assistants, with the quick styles Simple Fill, White Outline, Subtle Effect, Moderate Effect and Intense Effect and all colours.
+- Layouts from your own XML are drawn too, unless they use something that is not known here.
+- In all other cases the picture is a plain list of the nodes. This is so for pyramids, gears, curved arrows, organization charts with assistants, and graphics with shapes that were moved or sized by hand. PowerPoint itself always shows the right graphic, because it lays it out again.
+
+The picture has shadows, glow, bevels, transparency and picture fills. Reflections and turned cameras are left out.
+
+`fallbackPicture` is asked for a picture whenever the drawn one can differ from PowerPoint. Its `reason` says why:
+
+| `reason` | What the package draws |
+|---|---|
+| `SmartArt has to be laid out again: ...`, with what is missing | A list of the nodes |
+| `Layout of the SmartArt was not compared with PowerPoint` | The graphic, from your own layout |
+| `SmartArt has looks that are not drawn here` | The graphic without them |
+| `SmartArt has other colours or another style` | Nothing; the old picture stays |
+
+The colour of a text is the one that the colour set names. PowerPoint shows that one as well, but writes the colour of the quick style in its own drawing part, which can be white on white.
 
 `shape.ooxmlCopy` works under every policy. It gives the kind (`shape`, `connector`, `picture`, `group`, `table`, `smartArt`, `chart` and others), the names of the parts, and the bytes of the package, which is a ZIP file.
 

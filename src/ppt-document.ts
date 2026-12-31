@@ -25,12 +25,14 @@ import { shapeLineage } from './ppt/edit/shape-lineage.js';
 import { readFillXml, readLineXml } from './ppt/ooxml/drawing-xml.js';
 import { ungroupCopy } from './ppt/ooxml/group-copy.js';
 import { readSmartArt, writeNodeText } from './ppt/ooxml/smart-art.js';
-import { readDefinition, writeDefinition } from './ppt/ooxml/smart-art-look.js';
+import { readDefinition, writeLook } from './ppt/ooxml/smart-art-look.js';
 import { editNodes } from './ppt/ooxml/smart-art-nodes.js';
-import type { XmlElement } from './ppt/ooxml/xml.js';
 import { textFits } from './ppt/render/diagram-picture.js';
-import { readTheme } from './ppt/render/theme.js';
-import { PptSmartArt } from './ppt/smart-art-model.js';
+import { readTheme, type Theme } from './ppt/render/theme.js';
+import { PptSmartArt, type PptSmartArtContent, type PptSmartArtDefinitionName } from './ppt/smart-art-model.js';
+import { smartArtColors, smartArtLayouts, smartArtStyles } from './ppt/ooxml/smart-art-catalog.js';
+import { addSmartArt } from './ppt/ooxml/smart-art-insert.js';
+import { layOut } from './ppt/ooxml/smart-art-layout.js';
 import { copyOf, describeCopy, guarded, type PptOoxmlCopy, type ShapeCopy } from './ppt/ooxml/shape-copy.js';
 import { editCopy, heldText, linkOwners, standIn, themeLines } from './ppt/ooxml/stand-in.js';
 import { copyFill, roundFill } from './ppt/ooxml/copy-writer.js';
@@ -81,7 +83,7 @@ export { pptWordArtStyles, type PptWordArt, type PptWordArtAlignment, type PptWo
 export type { PptLink, PptLinkChange, PptLinkTarget, PptLinkTrigger, PptShowAction, PptTextLink } from './ppt/edit/links.js';
 export type { PptField, PptFieldKind, PptTextField } from './ppt/edit/text-body.js';
 export type { PptHeaderFooter, PptHeaderFooterChange } from './ppt/edit/header-footer.js';
-export { PptSmartArt, type PptSmartArtNode, type PptSmartArtPlace } from './ppt/smart-art-model.js';
+export { PptSmartArt, type PptSmartArtContent, type PptSmartArtDefinitionName, type PptSmartArtNode, type PptSmartArtNodeInput, type PptSmartArtPlace } from './ppt/smart-art-model.js';
 export { PptTable, PptTableCell, type PptTableSide } from './ppt/table-model.js';
 export { pptAnimationEffects } from './ppt/edit/animations.js';
 export type { PptAnimation, PptAnimationOptions, PptAnimationTiming, PptAnimationTrigger, PptEffect, PptEffectClass, PptEffectDirection, PptEmphasisEffect, PptMotionEffect, PptMotionPathEffect } from './ppt/edit/animations.js';
@@ -313,6 +315,7 @@ interface SlideHost {
 	add: (create: (session: EditSession) => number, options: { bounds?: PptShapeBounds; text?: string; name?: string }) => PptShape;
 	group: (shapes: readonly PptShape[], name?: string) => PptShape;
 	createNotes: (text: string) => PptNotes;
+	fallback: () => PptFallbackPicture | undefined;
 }
 export interface PptCustomShow {
 	readonly name: string;
@@ -349,6 +352,18 @@ export interface PptWordArtOptions extends PptNewShapeFormat, PptWordArtChange {
 	readonly bounds: PptShapeBounds;
 	readonly fill?: PptFillChange;
 }
+export interface PptSmartArtOptions extends PptSmartArtContent {
+	readonly bounds: PptShapeBounds;
+	readonly name?: string;
+	/** Alternative text. */
+	readonly description?: string;
+}
+/** SmartArt layouts that PowerPoint 16 has built in. Those of 2024 and later are unknown to older versions, which show a block list instead. */
+export const pptSmartArtLayouts = (): readonly PptSmartArtDefinitionName[] => smartArtLayouts;
+/** Quick styles that PowerPoint has built in. */
+export const pptSmartArtStyles = (): readonly PptSmartArtDefinitionName[] => smartArtStyles;
+/** Colours that PowerPoint has built in. */
+export const pptSmartArtColors = (): readonly PptSmartArtDefinitionName[] => smartArtColors;
 export interface PptPictureOptions {
 	/** PNG, JPEG, BMP, EMF or placeable WMF file. */
 	readonly data: Uint8Array;
@@ -506,6 +521,18 @@ export class PptSlide {
 			if (fill) writeFill(session, shape, fill);
 			if (line) writeLine(shape, line);
 			return id;
+		}, { bounds, ...(name === undefined ? {} : { name }) });
+	}
+	/**
+	 * Add SmartArt with a built-in layout or one from XML. Needs `ooxmlMirror: 'update'`, because only the
+	 * OOXML copy of a shape can hold it. PowerPoint 2007 and later show it; other programs see a picture.
+	 */
+	addSmartArt(options: PptSmartArtOptions): PptShape {
+		const { bounds: { x, y, width, height }, name, description, layout, nodes, style, colors } = options, bounds = { x, y, width, height };
+		return this.#live().add(session => {
+			const theme = readTheme(session, this.persistId, sheetScheme(session, this.persistId));
+			for (const { text } of nodes) checkText(text);
+			return addSmartArt(session, this.persistId, bounds, { layout, nodes, style, colors }, { name, description: description === undefined ? undefined : checkName(description), theme, fallback: this.#live().fallback() });
 		}, { bounds, ...(name === undefined ? {} : { name }) });
 	}
 	/** Insert a picture. Its size is taken from `bounds`, not from the image. */
@@ -899,14 +926,14 @@ export class PptShape {
 	get smartArt(): PptSmartArt | undefined {
 		if (this.#live().view(found => guarded(() => { const copy = copyOf(found.shape); return copy?.kind !== 'smartArt' || !copy.related({ type: 'diagramData' }); }))) return undefined;
 		const read = <T>(work: (copy: ShapeCopy) => T): T => this.#live().view(found => guarded(() => work(copyOf(found.shape) ?? refuse('SmartArt has lost its OOXML copy'))));
-		const edit = <T>(work: (copy: ShapeCopy, fits: (drawn: XmlElement) => boolean) => T): T => {
+		const edit = <T>(work: (copy: ShapeCopy, theme: Theme) => T): T => {
 			let result!: T;
 			this.#live().edit('Shape', (found, session) => {
 				if (!session.updateMirrors) refuse("SmartArt exists only in an OOXML copy, which needs ooxmlMirror: 'update'");
 				if (found.groups.some(group => hasMirror(group))) refuse('Shape is part of another OOXML copy');
 				const copy = copyOf(found.shape) ?? refuse('SmartArt has lost its OOXML copy'), theme = readTheme(session, this.persistId, sheetScheme(session, this.persistId));
 				guarded(() => {
-					result = work(copy, drawn => textFits(drawn, theme));
+					result = work(copy, theme);
 					copy.store(found.shape, true);
 				});
 			});
@@ -914,10 +941,10 @@ export class PptShape {
 		};
 		return new PptSmartArt(this, {
 			read: () => read(readSmartArt),
-			write: (id, text) => edit((copy, fits) => { checkText(text); writeNodeText(copy, id, text, fits); }),
-			edit: change => edit((copy, fits) => { if (change.kind === 'add') checkText(change.text); return editNodes(copy, change, fits); }),
+			write: (id, text) => edit((copy, theme) => { checkText(text); writeNodeText(copy, id, text, drawn => textFits(drawn, theme)); layOut(copy, theme, true); }),
+			edit: change => edit((copy, theme) => { if (change.kind === 'add') checkText(change.text); const id = editNodes(copy, change); layOut(copy, theme); return id; }),
 			definition: look => read(copy => readDefinition(copy, look)),
-			define: (look, xml) => edit(copy => writeDefinition(copy, look, xml)),
+			define: (look, source) => edit((copy, theme) => { writeLook(copy, look, source); layOut(copy, theme, look !== 'layout'); }),
 		});
 	}
 	/** Rows, columns and cells of a table; undefined for other shapes. */
@@ -1197,6 +1224,7 @@ export class PptDocument extends Ole2DocumentBase {
 					if (shapes.some(shape => shape.persistId !== persistId)) throw new UnsupportedOle2EditError('Only shapes of the same slide or group can be grouped');
 					return shapeById(this.#apply('shape edit', session => groupShapes(session, persistId, shapes.map(shape => shape.shapeId), name === undefined ? undefined : checkName(name))));
 				},
+				fallback: () => this.fallbackPicture,
 				createNotes: text => {
 					current();
 					this.#apply('notes edit', session => { if (typeof text !== 'string') refuse('Notes text must be a string'); checkText(text); createNotes(session, persistId, text); });

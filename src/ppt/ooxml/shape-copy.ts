@@ -275,16 +275,17 @@ export class ShapeCopy {
 		placeChild(identity, node, ['a:hlinkClick', 'a:hlinkHover', 'a:extLst']);
 	}
 
-	#relate(type: string, target: string, external: boolean): string {
+	#relate(type: string, target: string, external: boolean, own?: string): string {
 		const slash = this.part!.lastIndexOf('/');
 		const name = `${this.part!.slice(0, slash + 1)}_rels/${this.part!.slice(slash + 1)}.rels`;
 		const list = this.#relationships(name);
 		const used = new Set(elements(list.root).map((item) => attribute(item, 'Id')));
-		let id = 1;
-		while (used.has(`rId${id}`)) id++;
-		list.root.children.push(element('Relationship', { Id: `rId${id}`, Type: `${RELATIONSHIPS}/${type}`, Target: target, TargetMode: external ? 'External' : undefined }));
+		let next = 1;
+		while (used.has(`rId${next}`)) next++;
+		const id = own ?? `rId${next}`;
+		list.root.children.push(element('Relationship', { Id: id, Type: type.includes(':') ? type : `${RELATIONSHIPS}/${type}`, Target: target, TargetMode: external ? 'External' : undefined }));
 		this.#package.set(name, encode(writeXml(list)));
-		return `rId${id}`;
+		return id;
 	}
 	/** Name of the part that another one leads to, by its relationship or the end of its type. */
 	related(wanted: { readonly id?: string; readonly type?: string }, from = this.part!): string | undefined {
@@ -316,6 +317,31 @@ export class ShapeCopy {
 	/** Put a changed part back into the package; {@link store} writes it to the shape. */
 	replace(name: string, xml: XmlDocument): void {
 		this.#package.set(name, encode(writeXml(xml)));
+	}
+	/** Add a part that the shape leads to. `relation` is the whole type of the relationship. Returns the name of the part. */
+	addPart({ id, relation, contentType, name, xml }: { /** Of the relationship; not one like 'rId7'. */ id: string; relation: string; contentType: string; /** Without its number and extension, such as 'drs/diagrams/layout'. */ name: string; xml: XmlDocument }): string {
+		let index = 1;
+		while (this.#package.has(`${name}${index}.xml`)) index++;
+		const part = `${name}${index}.xml`;
+		const types = this.#read('[Content_Types].xml');
+		types.root.children.push(element('Override', { PartName: `/${part}`, ContentType: contentType }));
+		this.#package.set('[Content_Types].xml', encode(writeXml(types)));
+		this.replace(part, xml);
+		const folder = this.part!.slice(0, this.part!.lastIndexOf('/') + 1);
+		this.#relate(relation, folder && part.startsWith(folder) ? part.slice(folder.length) : `/${part}`, false, id);
+		return part;
+	}
+	/** Take a part and what leads to it out of the package. */
+	dropPart(name: string): void {
+		const slash = this.part!.lastIndexOf('/');
+		const list = `${this.part!.slice(0, slash + 1)}_rels/${this.part!.slice(slash + 1)}.rels`;
+		const relations = this.#relationships(list);
+		relations.root.children = relations.root.children.filter((item) => typeof item === 'string' || attribute(item, 'TargetMode') === 'External' || this.related({ id: attribute(item, 'Id') ?? '' }) !== name);
+		this.#package.set(list, encode(writeXml(relations)));
+		const types = this.#read('[Content_Types].xml');
+		types.root.children = types.root.children.filter((item) => typeof item === 'string' || attribute(item, 'PartName')?.toLowerCase() !== `/${name}`.toLowerCase());
+		this.#package.set('[Content_Types].xml', encode(writeXml(types)));
+		this.#package.set(name, null);
 	}
 	/** Add an image and return its relationship. */
 	addPicture(data: Uint8Array): string {
