@@ -8,6 +8,7 @@ import { addMonths, dateOf, days360, serialOf, yearFraction, yearLength } from '
 import { daysInMonth } from './legacy-excel-calc-dates.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
 import type { CalcContext } from './legacy-excel-calc-engine.js';
+import { log } from './legacy-excel-calc-rounded.js';
 import { irrRoot, rateRoot, xirrRoot, yieldRoot, type Root } from './legacy-excel-calc-iteration.js';
 import {
 	E,
@@ -84,7 +85,7 @@ def('NPER', 'nnnn?n?', (_, rate, payment, pv, fv = 0, type = 0) => {
 	const due = payment * (type ? 1 + rate : 1);
 	const part = (due - fv * rate) / (due + pv * rate);
 	needs(part > 0);
-	return finite(Math.log(part) / Math.log(1 + rate));
+	return finite(log(part) / log(1 + rate));
 });
 def('IPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => interest(rate, period, n, pv, fv, type !== 0));
 def('PPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => {

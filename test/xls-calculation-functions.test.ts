@@ -294,15 +294,10 @@ describe('last digits', () => {
 				if ((value as { error?: string }).error !== expected) off.push([formula, expected, value]);
 				else exact++;
 			} else if (value === expected) exact++;
-			else {
-				// One digit of the engine's logarithm counts once for every period, and `fv` can cancel out.
-				const largest = Math.max(...formula.slice(0, -1).split(/[(,]/).slice(1).map((item) => Math.abs(Number(item))));
-				if (!(Math.abs((value as number) - expected) <= 1e-13 * Math.abs(expected) + 2e-16 * largest)) off.push([formula, expected, value]);
-			}
+			else if (!(Math.abs((value as number) - expected) <= 1e-15 * Math.abs(expected))) off.push([formula, expected, value]);
 		});
 		expect(off).toEqual([]);
-		// The exponential function and the logarithm of a JavaScript engine can differ in the last digit.
-		expect(exact / asked.length).toBeGreaterThan(0.9);
+		expect(exact / asked.length).toBeGreaterThan(0.99);
 	});
 	it('follow the steps of Excel', () => {
 		const { values } = results(DIGITS.map(([formula]) => formula));

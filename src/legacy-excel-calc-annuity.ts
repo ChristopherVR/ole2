@@ -6,10 +6,11 @@
  *
  * @module legacy-excel-calc-annuity
  */
+import { exp, log } from './legacy-excel-calc-rounded.js';
 
 /** `log(1 + rate)`; for small rates by the series of the area tangent. */
 function logarithm(rate: number): number {
-	if (Math.abs(rate) >= 0.375) return Math.log(1 + rate);
+	if (Math.abs(rate) >= 0.375) return log(1 + rate);
 	const part = rate / (2 + rate);
 	const square = part * part;
 	let [sum, power] = [0, square];
@@ -24,9 +25,9 @@ function logarithm(rate: number): number {
 }
 /** `exp(x) - 1`, corrected for small numbers by what the logarithm makes of the rounded power. */
 function exponentialLessOne(x: number): number {
-	const power = Math.exp(x);
+	const power = exp(x);
 	if (Math.abs(x) >= 1) return power - 1;
-	return power === 1 ? x : ((power - 1) * x) / Math.log(power);
+	return power === 1 ? x : ((power - 1) * x) / log(power);
 }
 
 const NUMBER = new Float64Array(1);
@@ -79,6 +80,6 @@ export function annuity(rate: number, n: number, pv: number, fv: number, start: 
 		bounded: Number.isFinite(share) && Number.isFinite(fallen(n)),
 		payment,
 		interest: (period) => (start && period === 1 ? 0 : -factor * (share * fallen(n - period + 1) - fv)),
-		principal: (period) => (start && period === 1 ? payment : -factor * (share * Math.exp(-(n - period + 1) * grows))),
+		principal: (period) => (start && period === 1 ? payment : -factor * (share * exp(-(n - period + 1) * grows))),
 	};
 }
