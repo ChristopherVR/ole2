@@ -4,6 +4,7 @@ import { layOutGraphic } from '../src/ppt/diagram/index.js';
 import { Unlaid } from '../src/ppt/diagram/definition.js';
 import { stockColors, stockStyle } from '../src/ppt/diagram/stock.js';
 import { parseXml, writeXml } from '../src/ppt/ooxml/xml.js';
+import { drawDiagram } from '../src/ppt/render/diagram-picture.js';
 import type { Theme } from '../src/ppt/render/theme.js';
 import { ZipPackage } from '../src/ppt/ooxml/zip.js';
 import { fixture } from './ppt-editing-helpers.js';
@@ -95,6 +96,46 @@ describe('drawing of SmartArt', () => {
 			'SmartArt has to be laid out again: PowerPoint has not stored the style of the SmartArt in the file yet',
 			'SmartArt has to be laid out again: Assistants are not laid out here',
 		]);
+	});
+});
+
+describe('picture of SmartArt', () => {
+	const shape = (properties: string, geometry = '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'): string => `<dsp:sp xmlns:dsp="s" xmlns:a="a" xmlns:r="r"><dsp:spPr><a:xfrm><a:off x="254000" y="254000"/><a:ext cx="1270000" cy="635000"/></a:xfrm>${geometry}${properties}</dsp:spPr></dsp:sp>`;
+	const RED = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>';
+	/** Records of the metafile by their type, and whether nothing was left out. */
+	const drawn = (xml: string): { exact: boolean; count: (type: number) => number; bounds: (type: number) => number[] } => {
+		const { file, exact } = drawDiagram([parseXml(xml).root], THEME, { x: 0, y: 0, width: 300, height: 200 });
+		const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+		const records: { type: number; at: number }[] = [];
+		for (let at = 0; at < file.length; at += view.getUint32(at + 4, true)) records.push({ type: view.getUint32(at, true), at });
+		return { exact, count: (type) => records.filter((item) => item.type === type).length, bounds: (type) => [8, 12, 16, 20].map((offset) => view.getInt32(records.find((item) => item.type === type)!.at + offset, true)) };
+	};
+	const BLEND = 114;
+	it('has shadows, bevels and see-through colours', () => {
+		expect(drawn(shape(RED))).toMatchObject({ exact: true });
+		expect(drawn(shape(RED)).count(BLEND)).toBe(0);
+		expect(drawn(shape('<a:solidFill><a:srgbClr val="FF0000"><a:alpha val="40000"/></a:srgbClr></a:solidFill>')).count(BLEND)).toBe(1);
+		for (const extra of ['<a:effectLst><a:outerShdw blurRad="40000" dist="20000" dir="5400000"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>', '<a:sp3d prstMaterial="plastic"><a:bevelT w="127000" h="25400"/></a:sp3d>']) {
+			const found = drawn(shape(RED + extra));
+			expect(found.exact).toBe(true);
+			expect(found.count(BLEND)).toBeGreaterThan(0);
+		}
+	});
+	it('paints a bevelled surface that can be seen through only once', () => {
+		const half = '<a:solidFill><a:srgbClr val="FF0000"><a:alpha val="50000"/></a:srgbClr></a:solidFill>';
+		expect(drawn(shape(`${half}<a:sp3d prstMaterial="plastic"><a:bevelT w="127000" h="25400"/></a:sp3d>`)).count(BLEND)).toBe(1);
+	});
+	it('says when something is left out', () => {
+		expect(drawn(shape(`${RED}<a:effectLst><a:reflection blurRad="6350" stA="50000"/></a:effectLst>`)).exact).toBe(false);
+		expect(drawn(shape(RED, '<a:prstGeom prst="unknownShape"><a:avLst/></a:prstGeom>')).exact).toBe(false);
+	});
+	it('scales outlines that a shape states itself', () => {
+		const line = '<a:custGeom><a:pathLst><a:path><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="1270000" y="635000"/></a:lnTo></a:path></a:pathLst></a:custGeom>';
+		const square = drawn(shape(RED + '<a:ln w="12700"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>', line));
+		const whole = drawn(shape('<a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>'));
+		const POLYLINE = 4, POLYGON = 3;
+		const [a, b] = [square.bounds(square.count(POLYLINE) ? POLYLINE : POLYGON), whole.bounds(whole.count(POLYGON) ? POLYGON : POLYLINE)];
+		a.forEach((value, i) => expect(Math.abs(value - b[i]!)).toBeLessThanOrEqual(3));
 	});
 });
 

@@ -24,7 +24,8 @@ import { ByteWriter } from '../writer/byte-writer.js';
 import { copyOf, guarded, isStandIn, PICTURE_FRAME, type ShapeCopy } from './shape-copy.js';
 import { doubtOf, layOut } from './smart-art-layout.js';
 import { drawingPart, drawnShapes, readSmartArt } from './smart-art.js';
-import { child, writeXml } from './xml.js';
+import { definitionPart } from './smart-art-look.js';
+import { attribute, child, writeXml } from './xml.js';
 
 /** Asks for the picture of a shape that is not drawn here. */
 export interface PptFallbackRequest {
@@ -157,8 +158,13 @@ export function diagramFile(shape: PptNode, copy: ShapeCopy, frame: Rect, theme:
 	const drawn = drawing ? attempt(() => drawDiagram(drawnShapes(drawing.xml), theme, area, (id) => copy.image(id, drawing.name))) : 'SmartArt has no drawing';
 	const ask = (reason: string): Uint8Array | undefined => askFor(shape, copy, frame, fallback, reason);
 	if (typeof drawn === 'string') return ask(drawn);
-	const reason = (fallback ? doubtOf(copy, theme) : undefined) ?? (drawn.exact ? undefined : 'SmartArt has looks that are not drawn here');
+	const reason = (fallback ? doubtOf(copy, theme) : undefined) ?? (drawn.exact && !isTurned(copy) ? undefined : 'SmartArt has looks that are not drawn here');
 	return (reason === undefined ? undefined : ask(reason)) ?? drawn.file;
+}
+/** Whether the quick style shows the whole graphic from the side. */
+function isTurned(copy: ShapeCopy): boolean {
+	const camera = child(child(definitionPart(copy, 'style')?.root, 'dgm:scene3d'), 'a:camera');
+	return camera !== undefined && attribute(camera, 'prst') !== 'orthographicFront';
 }
 /** The result, or why it cannot be had. */
 function attempt<T>(work: () => T): T | string {

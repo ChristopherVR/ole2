@@ -128,8 +128,8 @@ function lineCount(text: string, room: number, size: number, bold: boolean, face
 /** Height that paragraphs take in a width, in points; infinite when a word does not fit. */
 export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, after, afterChild }: TextRules): number {
 	const line = lineHeight(face);
-	// Measured: a little more than the lines take.
-	let height = 0.0066 * (sizes.first || 0);
+	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
+	let height = /^aptos/i.test(face) ? 0.0066 * (sizes.first || 0) : 0;
 	paragraphs.forEach(({ text, level, size: own, bold }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
 		const lines = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);

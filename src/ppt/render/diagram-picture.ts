@@ -6,15 +6,15 @@
  * @module ppt/render/diagram-picture
  */
 
-import { boundsOf, isStyled, styled as withEffects, type Fill, type PlainFill } from '../../chart-picture/paint.js';
-import { EmfCanvas, lineHeight, type Stroke, type TextStyle } from '../../chart-picture/emf-canvas.js';
+import { boundsOf, darker, styled as withEffects, type Fill, type PlainFill } from '../../chart-picture/paint.js';
+import { EmfCanvas, joined, lineHeight, type Stroke, type TextStyle } from '../../chart-picture/emf-canvas.js';
 import { effectsOf, type XlsChartEffects } from '../../legacy-excel-chart-effects.js';
 import { linesOf, style as styleOf, widthOf, type Look, type Piece } from '../../object-picture/text-lines.js';
 import { patternRows, type PptPatternName } from '../edit/fill-effects.js';
 import { PATTERN_NAMES } from '../ooxml/drawing-xml.js';
 import { attribute, child, childrenNamed, element, elements, textOf, type XmlElement } from '../ooxml/xml.js';
 import { arrowhead, type ArrowSize, type Arrowhead } from './arrowheads.js';
-import type { Point } from './outlines.js';
+import type { Outline, Point } from './outlines.js';
 import { DASHES, drawShape, fillIn, outlinesOf, PICTURE_SCALE, styled, Undrawable, type Styled } from './shape-picture.js';
 import { colorOf, hexOf, type Color, type Theme } from './theme.js';
 
@@ -23,7 +23,7 @@ const number = (node: XmlElement | undefined, name: string, standard = 0): numbe
 	const value = node && attribute(node, name);
 	return value === undefined || !Number.isFinite(Number(value)) ? standard : Number(value);
 };
-/** A metafile has no transparency, so a colour is mixed with white. */
+/** Lines and letters of a metafile have no transparency, so that their colours are mixed with white. */
 const onWhite = ([r, g, b, a]: Color): string => hexOf([1 - a + r * a, 1 - a + g * a, 1 - a + b * a, 1]);
 
 interface Box {
@@ -39,35 +39,45 @@ const boxOf = (frame: XmlElement | undefined): Box => {
 	return { x: number(off, 'x') / POINT, y: number(off, 'y') / POINT, width: number(ext, 'cx') / POINT, height: number(ext, 'cy') / POINT, rotation: number(frame, 'rot') / 60000 };
 };
 
-function fillOf({ node, own }: Styled, theme: Theme): PlainFill | undefined {
+/** Fill with its opacity from 0 to 1; stops of gradients have their own. */
+interface Painted {
+	readonly fill: PlainFill;
+	readonly opacity: number;
+}
+function fillOf({ node, own }: Styled, theme: Theme): Painted | undefined {
 	if (!node || node.name === 'a:noFill') return undefined;
-	const hex = (owner: XmlElement | undefined): string => {
-		const color = colorOf(owner, theme, own);
-		return color ? onWhite(color) : 'C0C0C0';
-	};
+	const color = (owner: XmlElement | undefined): Color => colorOf(owner, theme, own) ?? [0.75, 0.75, 0.75, 1];
+	const solid = (fill: PlainFill): Painted => ({ fill, opacity: 1 });
 	if (node.name === 'a:gradFill') {
-		const stops = childrenNamed(child(node, 'a:gsLst') ?? node, 'a:gs').map((item) => ({ position: number(item, 'pos') / 100000, rgb: hex(item) })).sort((a, b) => a.position - b.position);
+		const stops = childrenNamed(child(node, 'a:gsLst') ?? node, 'a:gs').map((item) => {
+			const found = color(item);
+			return { position: number(item, 'pos') / 100000, rgb: hexOf(found), ...(found[3] < 1 ? { transparency: 1 - found[3] } : {}) };
+		}).sort((a, b) => a.position - b.position);
 		if (!stops.length) return undefined;
 		const line = child(node, 'a:lin');
-		if (line) return { stops, angle: number(line, 'ang') / 60000 };
+		if (line) return solid({ stops, angle: number(line, 'ang') / 60000 });
 		const target = child(child(node, 'a:path'), 'a:fillToRect');
-		return { stops, center: { x: number(target, 'l') / 100000, y: number(target, 't') / 100000 } };
+		return solid({ stops, center: { x: number(target, 'l') / 100000, y: number(target, 't') / 100000 } });
 	}
 	if (node.name === 'a:pattFill') {
 		const name = (Object.keys(PATTERN_NAMES) as PptPatternName[]).find((item) => PATTERN_NAMES[item] === attribute(node, 'prst'));
-		return name ? { rows: patternRows(name), rgb: hex(child(node, 'a:fgClr')), back: hex(child(node, 'a:bgClr')) } : hex(child(node, 'a:fgClr'));
+		const [front, back] = [onWhite(color(child(node, 'a:fgClr'))), onWhite(color(child(node, 'a:bgClr')))];
+		return solid(name ? { rows: patternRows(name), rgb: front, back } : front);
 	}
-	return node.name === 'a:solidFill' ? hex(node) : 'E0E0E0';
+	if (node.name !== 'a:solidFill') return solid('E0E0E0');
+	const found = color(node);
+	return { fill: hexOf(found), opacity: found[3] };
 }
 function strokeOf(properties: XmlElement, style: XmlElement | undefined, theme: Theme): Stroke | undefined {
 	const line = child(properties, 'a:ln');
 	const themed = styled(style, 'a:lnRef', theme.lines, theme);
 	const own = fillIn(line);
-	const fill = fillOf(own ? { node: own } : { node: fillIn(themed.node), own: themed.own }, theme);
-	if (fill === undefined) return undefined;
+	const painted = fillOf(own ? { node: own } : { node: fillIn(themed.node), own: themed.own }, theme);
+	if (!painted) return undefined;
+	const { fill, opacity } = painted;
 	const width = Math.max(0.25, number(line, 'w', number(themed.node, 'w', 9525)) / POINT);
 	const dash = DASHES[attribute(child(line, 'a:prstDash') ?? properties, 'val') ?? ''];
-	return { rgb: typeof fill === 'string' ? fill : 'stops' in fill ? fill.stops[0]!.rgb : '808080', width, ...(dash ? { dash: dash.map((length) => length * width) } : {}) };
+	return { rgb: typeof fill === 'string' ? fill : 'stops' in fill ? fill.stops[0]!.rgb : '808080', width, ...(opacity < 1 ? { opacity } : {}), ...(dash ? { dash: dash.map((length) => length * width) } : {}) };
 }
 
 const heads = (properties: XmlElement, style: XmlElement | undefined, theme: Theme): { head: Arrowhead | undefined; tail: Arrowhead | undefined } => {
@@ -208,41 +218,45 @@ export function drawDiagram(shapes: readonly XmlElement[], theme: Theme, area: {
 		const flips = ['flipH', 'flipV'].map((name) => (['1', 'true'].includes(attribute(child(properties, 'a:xfrm')!, name) ?? '') ? -1 : 1)) as [number, number];
 		const place = turned(box, area, flips);
 		const base = fillOf(own ? { node: own } : styled(style, 'a:fillRef', theme.fills, theme), theme);
-		const fill: Fill | undefined = base === undefined ? undefined : withEffects(base, 1, effects);
+		const fill = base && withEffects(base.fill, base.opacity, effects);
 		const stroke = strokeOf(properties, style, theme);
 		const ends = heads(properties, style, theme);
 		let outlines;
 		try {
-			outlines = outlinesOf(properties, box.width, box.height);
+			outlines = outlinesIn(properties, box);
 		} catch (error) {
 			if (!(error instanceof Undrawable)) throw error;
 			exact = false;
-			outlines = outlinesOf({ ...properties, children: [RECTANGLE] }, box.width, box.height);
+			outlines = outlinesIn({ ...properties, children: [RECTANGLE] }, box);
 		}
 		// The shadows of all parts of a shape lie behind it.
-		canvas.layered(() => { for (const outline of outlines) {
-			const points = outline.points.map(place);
-			const line = outline.stroked ? stroke : undefined;
-			if (outline.filled && fill !== undefined) canvas.polygon(points, fill, isStyled(fill) && outline.closed ? line : undefined, boundsOf(points));
-			if (!line || (outline.filled && fill !== undefined && isStyled(fill) && outline.closed)) continue;
-			if (outline.closed) {
-				canvas.polygon(points, undefined, line);
-				continue;
+		canvas.layered(() => {
+			const placed = outlines.map((item) => ({ ...item, points: item.points.map(place) }));
+			if (fill !== undefined) {
+				// Parts of one shape cut holes into each other; those with a shade of their own lie on top.
+				const plain = placed.filter((item) => item.filled && item.shade === undefined).map((item) => item.points);
+				const areas: { points: Point[]; paint: Fill }[] = placed.filter((item) => item.filled && item.shade !== undefined).map((item) => ({ points: item.points, paint: darker(fill, item.shade!) }));
+				if (plain.length) areas.unshift({ points: plain.length > 1 ? joined(plain) : plain[0]!, paint: fill });
+				for (const { points, paint } of areas) canvas.polygon(points, paint, undefined, boundsOf(points));
 			}
-			let rest: readonly Point[] = points;
-			const tips: Point[][] = [];
-			for (const [end, back] of [[ends.tail, false], [ends.head, true]] as const) {
-				if (!end || rest.length < 2) continue;
-				const found = arrowhead(back ? [...rest].reverse() : rest, end, line.width);
-				tips.push(...found.areas);
-				rest = back ? found.rest.reverse() : found.rest;
-			}
-			canvas.polyline(rest, line);
-			for (const tip of tips) canvas.polygon(tip, line.rgb);
-		} });
+			if (stroke && !canvas.behind) for (const { points, closed, stroked } of placed) if (stroked) drawLine(canvas, points, closed, stroke, ends);
+		});
 		drawText(canvas, shape, box, area, style, theme);
 	}
 	return { file: canvas.toBytes(), exact };
+}
+function drawLine(canvas: EmfCanvas, points: readonly Point[], closed: boolean, stroke: Stroke, ends: ReturnType<typeof heads>): void {
+	if (closed) return canvas.polygon(points, undefined, stroke);
+	let rest: readonly Point[] = points;
+	const tips: Point[][] = [];
+	for (const [end, back] of [[ends.tail, false], [ends.head, true]] as const) {
+		if (!end || rest.length < 2) continue;
+		const found = arrowhead(back ? [...rest].reverse() : rest, end, stroke.width);
+		tips.push(...found.areas);
+		rest = back ? found.rest.reverse() : found.rest;
+	}
+	canvas.polyline(rest, stroke);
+	for (const tip of tips) canvas.polygon(tip, stroke.rgb);
 }
 /** Lay a shape that is filled with a picture over the metafile, as pixels. False when it cannot be drawn. */
 function drawPicture(canvas: EmfCanvas, properties: XmlElement, style: XmlElement | undefined, theme: Theme, area: { x: number; y: number }, image: (id: string) => Uint8Array | undefined): boolean {
@@ -257,6 +271,8 @@ function drawPicture(canvas: EmfCanvas, properties: XmlElement, style: XmlElemen
 	}
 }
 const RECTANGLE: XmlElement = { name: 'a:prstGeom', head: 'a:prstGeom prst="rect"', children: [], empty: true };
+/** Outlines in points; free ones can be written in EMU. */
+const outlinesIn = (properties: XmlElement, { width, height }: Box): Outline[] => outlinesOf(properties, width * POINT, height * POINT).map((item) => ({ ...item, points: item.points.map(([x, y]): Point => [x / POINT, y / POINT]) }));
 /** Leads from inside an upright box to its place on the picture. */
 function turned({ x, y, width, height, rotation }: Box, area: { x: number; y: number }, [fx, fy]: readonly [number, number] = [1, 1]): (point: Point) => Point {
 	const angle = (rotation * Math.PI) / 180;

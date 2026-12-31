@@ -59,6 +59,20 @@ const MATERIALS: Readonly<Record<string, readonly number[]>> = {
 	flat: [260, 93, 158, 489, 84, 32, 0, 4],
 	softmetal: [69, 96, 95, 321, 56, 21, 0, 0],
 };
+/**
+ * Lights from all sides leave the colour of solid materials as it is. The shares
+ * above were fitted with lights that hardly have any of it, so that they are too
+ * low for these. Measured on SmartArt that PowerPoint 16 drew.
+ */
+const EVEN: ReadonlySet<string> = new Set(['contrasting', 'flat']);
+const SOLID: ReadonlySet<string> = new Set(['matte', 'plastic', 'metal', 'warmMatte', 'clear']);
+/** Materials under lights that the values above do not agree with, measured in the same way. */
+const PAIRS: Readonly<Record<string, readonly number[]>> = { 'chilly translucentPowder': [78, 100, 0, 279, 61, 218, 0, 30] };
+/** Shares of a material under a light. */
+function sharesOf(material: string | undefined, light: string | undefined): readonly number[] {
+	const known = PAIRS[`${light} ${material}`] ?? own(MATERIALS, material, 'warmMatte');
+	return EVEN.has(light ?? '') && SOLID.has(material ?? 'warmMatte') ? [101, ...known.slice(1)] : known;
+}
 /** Tilt of the surface in degrees from the outer to the inner edge of a bevel as high as it is wide. */
 const BEVELS: Readonly<Record<string, readonly number[]>> = {
 	relaxedInset: [81, 72, 66, 60, 57, 51, 48, 42, 39, 36, 30, 27, -51, -48, -48, -48, -45, -42, -36, -30, -21, -12, -6, -3],
@@ -99,7 +113,7 @@ function lightsOf(rig: readonly number[]): { around: Rgb; lights: Light[] } {
 /** Look of a surface under the lights and with the material of an element, those of a new bevel when left out. */
 export function surfaceOf({ material, light }: Pick<XlsChartEffects, 'material' | 'light'>): Surface {
 	const { around, lights } = lightsOf(own(RIGS, light, 'threePt'));
-	const [all, angled, shine, sharpness, tint, fading, rim, white] = own(MATERIALS, material, 'warmMatte').map((value) => value / 100) as [number, number, number, number, number, number, number, number];
+	const [all, angled, shine, sharpness, tint, fading, rim, white] = sharesOf(material, light).map((value) => value / 100) as [number, number, number, number, number, number, number, number];
 	const power = Math.exp(sharpness);
 	const dot = (a: Rgb, x: number, y: number, z: number): number => Math.max(0, a[0] * x + a[1] * y + a[2] * z);
 	return (color, x, y, z) => {

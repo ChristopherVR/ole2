@@ -50,9 +50,15 @@ export function drawGraphic({ data, layout, style, colors, theme, width, height 
 	if (root.type === 'composite' && root.children.some((item) => item.square && (item.h > root.h * 1.01 || item.w > root.w * 1.01))) throw new Unlaid('Shapes would stand out of the frame of the SmartArt');
 	const looks = new Looks(style, colors, theme);
 	const places = labels(tree);
+	const lookOf = (node: PresNode): Look => {
+		const place = places.get(node);
+		return looks.of(node.label, node.standard, place?.index ?? 0, place?.group.count ?? 1);
+	};
 	return drawnShapes(root).map((shape, i) => {
-		const place = places.get(shape.box.node);
-		return draw(shape, looks.of(shape.box.node.label, shape.box.node.standard, place?.index ?? 0, place?.group.count ?? 1), i);
+		const look = lookOf(shape.box.node);
+		// A shape can show the text of another node, which keeps the colour that it has there.
+		const owner = shape.text?.box.node;
+		return draw(shape, look, owner && owner !== shape.box.node && owner.label ? lookOf(owner).ink : look.ink, i);
 	});
 }
 function pointsOf(start: Point): Point[] {
@@ -117,7 +123,7 @@ const frameOf = (name: string, x: number, y: number, w: number, h: number, rotat
 	const turn = Math.round(rotation * 60000);
 	return element(name, { ...(turn ? { rot: turn } : {}), ...flips }, [element('a:off', { x: emu(x), y: emu(y) }), element('a:ext', { cx: emu(w), cy: emu(h) })]);
 };
-function draw(shape: DrawnShape, look: Look, index: number): XmlElement {
+function draw(shape: DrawnShape, look: Look, ink: XmlElement, index: number): XmlElement {
 	const { box, text } = shape;
 	const { shape: spec } = box.node;
 	const hidden = spec.hidden;
@@ -127,7 +133,7 @@ function draw(shape: DrawnShape, look: Look, index: number): XmlElement {
 	return element('dsp:sp', { modelId: `{${index.toString(16).toUpperCase().padStart(8, '0')}-0000-4000-8000-000000000000}` }, [
 		element('dsp:nvSpPr', {}, [element('dsp:cNvPr', { id: 0, name: '' }), element('dsp:cNvSpPr')]),
 		properties,
-		look.style,
+		{ ...look.style, children: [...look.style.children, ink] },
 		...(text ? writeText(shape, text, look) : []),
 	]);
 }

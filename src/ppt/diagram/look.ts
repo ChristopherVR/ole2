@@ -18,7 +18,10 @@ export interface Look {
 	readonly depth: readonly XmlElement[];
 	/** Depth of the text itself. */
 	readonly text: readonly XmlElement[];
+	/** Theme references without the one for the text. */
 	readonly style: XmlElement;
+	/** Font and colour of the text (`a:fontRef`). */
+	readonly ink: XmlElement;
 }
 const SHEET = 'a:schemeClr';
 const none = (): XmlElement => element('a:noFill');
@@ -79,18 +82,16 @@ export class Looks {
 		const list = child(effect, 'a:effectLst');
 		const [scene, body] = [child(style, 'dgm:scene3d'), child(style, 'dgm:sp3d')];
 		const isFlat = !body || (!body.children.length && !/\s/.test(body.head.trim()));
-		const ink = color('dgm:txFillClrLst');
 		const font = child(references, 'a:fontRef');
+		const letters = color('dgm:txFillClrLst');
 		return {
 			fill: fill ? level(inked(fill, color('dgm:fillClrLst'))) : none(),
 			line: line ? inked(line, color('dgm:linClrLst')) : element('a:ln', {}, [none()]),
 			effects: list ? inked(list, color('dgm:effectClrLst') ?? color('dgm:fillClrLst')) : element('a:effectLst'),
 			depth: [plain(scene) ? undefined : renamed(scene, 'a:scene3d'), plain(scene) && isFlat ? undefined : renamed(body, 'a:sp3d')].filter((item) => item !== undefined),
 			text: elements(child(style, 'dgm:txPr') ?? style).filter(({ name }) => name === 'a:sp3d').map(cloneElement),
-			style: element('dsp:style', {}, [
-				...['a:lnRef', 'a:fillRef', 'a:effectRef'].map((name) => element(name, { idx: attribute(child(references, name) ?? references!, 'idx') ?? 0 }, [element('a:scrgbClr', { r: 0, g: 0, b: 0 })])),
-				element('a:fontRef', { idx: (font && attribute(font, 'idx')) ?? 'minor' }, ink ? [ink] : font ? elements(font).map(cloneElement) : []),
-			]),
+			style: element('dsp:style', {}, ['a:lnRef', 'a:fillRef', 'a:effectRef'].map((name) => element(name, { idx: attribute(child(references, name) ?? references!, 'idx') ?? 0 }, [element('a:scrgbClr', { r: 0, g: 0, b: 0 })]))),
+			ink: element('a:fontRef', { idx: (font && attribute(font, 'idx')) ?? 'minor' }, letters ? [letters] : font ? elements(font).map(cloneElement) : []),
 		};
 	}
 }
