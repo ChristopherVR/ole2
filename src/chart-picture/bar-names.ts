@@ -83,6 +83,32 @@ export function barNames(texts: readonly string[], look: TextLook, count: number
 	}
 	return stand(texts, all, look, slot, tall, base);
 }
+/**
+ * Names beside the bars of a chart in space. Excel never turns these: they stand
+ * on lines of about half of the box, or of the longest word if the bars are too
+ * close for several lines of names that need them. `side` is the room beside the
+ * plot area, `slot` that of a bar in points.
+ */
+export function spaceNames(texts: readonly string[], look: TextLook, slot: number, box: Pick<Box, 'w' | 'h'>, interval: number | undefined): SideNames & { side: number } {
+	const width = (text: string): number => pixelWidth(text, look);
+	const widest = (list: readonly string[]): number => list.reduce((most, text) => Math.max(most, width(text)), 0);
+	const letters = Math.round(look.size * PIXELS);
+	const line = Math.ceil(heightOf(look) * PIXELS + 0.4);
+	const [wide, own] = [box.w * PIXELS, Math.max(0.5, slot * PIXELS)];
+	const step = interval ?? Math.max(1, Math.ceil((line + 9) / own));
+	const shown = texts.filter((_, i) => i % step === 0).map((text) => text.slice(0, 400).split(/\s+/));
+	const word = widest(shown.flat());
+	const half = Math.max(12, wide * 0.51 - 26);
+	const close = own * step < line * 3 && word > (wide - 45) / 4 && shown.some((item) => width(item.join(' ')) > half);
+	const room = close ? word : half;
+	const extent = Math.min(wide * 0.7, widest(shown.flatMap((item) => lay(item, room, look))));
+	const lines = texts.map((text) => fitLines(text, Math.max(room, extent) / PIXELS, look, Math.max(1, Math.min(6, Math.floor((own * step) / line)))));
+	const most = lines.reduce((high, item) => Math.max(high, item.length), 1);
+	const every = interval ?? Math.max(step, Math.ceil((most * heightOf(look) + 5) / slot - 0.02));
+	// Names that are left out for the lines of the others do not count.
+	const reach = Math.min(extent, widest(texts.filter((_, i) => i % every === 0).flatMap((text) => lay(text.slice(0, 400).split(/\s+/), room, look))));
+	return { every, lines, width: reach / PIXELS, side: (7.4 + 2 * Math.floor(letters / 2) + box.h * PIXELS * 0.0079 + reach) / PIXELS };
+}
 /** Names that stand upright beside their bars, on lines as long as the longest word. */
 function stand(texts: readonly string[], all: readonly (readonly string[])[], look: TextLook, slot: number, tall: number, base: number): BarNames {
 	const width = (text: string): number => pixelWidth(text, look);

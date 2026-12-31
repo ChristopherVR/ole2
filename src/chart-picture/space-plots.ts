@@ -9,6 +9,7 @@ import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { XlsChartAxis, XlsChartGroup, XlsChartView3d } from '../legacy-excel-chart-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Point, Stroke } from './emf-canvas.js';
+import { spaceNames } from './bar-names.js';
 import { axisTitleRoom, lastRoom, fitLines, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
 import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
 import { bodyFill, drawBlock, drawFloorShadow, isWire, roundLight, type BlockFace, type Direction } from './bodies.js';
@@ -236,6 +237,9 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	// Charts that Excel lays out with its earlier rules start at the edge of the chart, its title and its legend.
 	let beneath: EarlierNames | undefined;
 	let besides: SideNames | undefined;
+	let spread: ReturnType<typeof spaceNames> | undefined;
+	// Every name is also what the file states where Excel leaves names out by itself.
+	const interval = axes.category?.labelInterval && axes.category.labelInterval > 1 ? axes.category.labelInterval : undefined;
 	/** Where the categories stand among the values: at zero, unless their labels belong to the edge. */
 	const foot = chart.earlierLayout && axes.category?.labels === 'nextToAxis' ? scale.at(scale.crossing) : 0;
 	if (chart.earlierLayout) {
@@ -243,13 +247,24 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		const room: Room = { left: plainRoom, right: plainRoom, top: plainRoom, bottom: plainRoom };
 		if (flat) {
 			if (shown(axes.category)) {
-				besides = sideNames(names, categoryLook, (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count, categoryLook.graph ? p.frame : outer, axes.category?.labelInterval);
+				const slot = (outer.h - plainRoom - rowRoom(valueLook, 1) + 6) / count;
+				spread = categoryLook.graph ? undefined : spaceNames(names, categoryLook, slot, outer, interval);
+				besides = spread ?? sideNames(names, categoryLook, slot, p.frame, axes.category?.labelInterval);
 				// Names that stand inside the scene count as well if a title stands beside them.
-				if (!foot || sideTitle) room.left = besideRoom(besides.width) - 5;
+				if (!foot || sideTitle) room.left = spread?.side ?? besideRoom(besides.width) - 5;
 			}
 			if (shown(axes.value)) {
 				room.bottom = rowRoom(valueLook, 1) - 6;
-				room.right = Math.max(plainRoom + 1.5, shareWidth(p.textWidth(valueText(scale.max), valueLook), valueLook, percent) / 2 + 0.7);
+				const half = shareWidth(p.textWidth(valueText(scale.max), valueLook), valueLook, percent) / 2;
+				// The last value reaches over the end of its axis, unless the depth of the scene stands behind it already.
+				const behindIt = ((outer.h - plainRoom - room.bottom) / count) * thick * (1 + view.gapDepth / 100) * (view.depth / 100) * Math.max(0, Math.sin(angle));
+				room.right = valueLook.graph ? Math.max(plainRoom + 1.5, half + 0.7) : Math.max(plainRoom + 1.5, half + 13.2 - behindIt * 0.655 + outer.h * 0.009 - outer.w * 0.0027);
+				if (!valueLook.graph) room.bottom += 1.5;
+				if (foot && spread) {
+					// The lowest value reaches over the other end. Names beside bars that are all negative stand at the right.
+					room.left = Math.max(room.left, p.textWidth(valueText(scale.min), valueLook) / 2 + 6);
+					if (foot >= 1) room.right = Math.max(room.right, spread.side);
+				}
 			}
 		} else {
 			if (shown(axes.value)) room[valuesLeft ? 'left' : 'right'] = besideRoom(shareWidth(widest(ticks.map(valueText), valueLook), valueLook, percent)) - 3.5;
@@ -260,7 +275,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			if (shown(axes.category)) {
 				// Excel seems to count on a front of about the height of the scene; its labels never lean.
 				const front = outer.h - room.top - rowRoom(categoryLook, 1) - titled(baseTitle);
-				beneath = levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, axes.category?.labelInterval, false, false, true);
+				beneath = levelNames(names, categoryLook, Math.min(outer.w - room.left - room.right, Math.max(10, front) * 0.8) / wide, between, outer, interval, false, false, true);
 				if (under && (!foot || baseTitle)) room.bottom = beneath.room - 1;
 				else if (under && beneath.angle) {
 					// Names that hang from the zero line need what they reach past the lower end of the values.
