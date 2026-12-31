@@ -664,7 +664,8 @@ export class PivotEditor {
 		setup.place(rest);
 		for (const [name, { top }] of Object.entries(rest.fields ?? {})) if (top === null) table.showAll(name);
 		setup.items(rest, data, (code) => this.editor.styles.numberFormat(code));
-		table.finish();
+		if (cube.calculatedMembers !== undefined && typeof cube.calculatedMembers !== 'boolean') refuse('invalid-pivot-cube');
+		table.finish(cube.calculatedMembers);
 		applyNewer(view, newer, table.names);
 		// The formats of the results come from the cube, not from the settings of the table.
 		const own = view.values.map(({ numFmt }) => numFmt);

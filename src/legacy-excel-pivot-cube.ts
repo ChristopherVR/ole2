@@ -37,6 +37,8 @@ const IN_TIPS = 0x02;
 /** Bits of `SXVIFlags`. */
 const [OPEN, HAS_CHILDREN, CLOSED, ESTIMATED] = [0x01, 0x04, 0x08, 0x10];
 const MAX_MEMBERS = 32500;
+/** Settings of the table, and the bit of their second byte that leaves calculated members out. */
+const [SETTINGS, NO_CALCULATED] = [0x02, 0x10];
 /** A field of a level in a new table: outline layout, subtotals above, ten items for a filter. */
 const NEW_FIELD: Pick<ViewField, 'flags' | 'tail'> = { flags: 0x0a20141e, tail: Uint8Array.of(0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0) };
 
@@ -76,6 +78,8 @@ export interface XlsPivotCube {
 	pages?: Readonly<Record<string, XlsPivotMember | null>>;
 	/** Number formats of measures, by unique name; without one the format of the cells so far stays. */
 	formats?: Readonly<Record<string, string>>;
+	/** Whether Excel asks for the calculated members of hierarchies too; the cells have to agree with it. */
+	calculatedMembers?: boolean;
 }
 
 interface Hierarchy {
@@ -258,7 +262,8 @@ function readFields(records: readonly XlsRec[], stream: Uint8Array): { before: X
 				field.items ??= [];
 				if (record.data[5] === 0) {
 					const name = cache.fields[fields.length]?.items?.[field.items.length];
-					field.items.push(typeof name === 'string' ? { name, caption: '' } : bad());
+					// A member without a value for its property leaves a blank.
+					field.items.push(typeof name === 'string' || name === null ? { name: name ?? '', caption: '' } : bad());
 				} else if (record.data[5] === 0x2e && field.items.length) field.items.at(-1)!.caption = named(record);
 				else if (record.data[5] !== END) return bad();
 				continue;
@@ -306,7 +311,7 @@ function cacheStream(old: Uint8Array, fields: readonly CubeField[], serial: numb
 		out.u16(0x00c7).u16(17 + name.length * (wide ? 2 : 1));
 		out.u16((items.length ? 0x0485 : 0x0405) | (items.length > 255 ? 0x0200 : 0)).u16(0xffff).u16(i).u16(items.length).u32(0).u16(items.length);
 		put(out, name).u16(0x01bb).u16(2).u16(0);
-		for (const item of items) out.u16(0x00cd).u16(3 + item.name.length * (needsWide(item.name) ? 2 : 1)) && put(out, item.name);
+		for (const item of items) if (!item.name) out.u16(0x00cf).u16(0); else out.u16(0x00cd).u16(3 + item.name.length * (needsWide(item.name) ? 2 : 1)) && put(out, item.name);
 	});
 	return out.u16(0x000a).u16(0).done();
 }
@@ -520,12 +525,12 @@ export class CubeTable {
 		for (const at of places) {
 			out.u16(at);
 			const { name, caption } = this.#fields[at]!;
-			const values = members.flatMap(({ properties = {} }) => {
+			const values = members.map(({ properties = {} }) => {
 				const value = properties[name] ?? properties[caption];
-				if (value === undefined || value === null || value === '') return [];
-				return ['string', 'number', 'boolean'].includes(typeof value) && String(value).length <= 255 ? [String(value)] : refuse('invalid-pivot-cube');
+				if (value === undefined || value === null || value === '') return '';
+				return ['string', 'number', 'boolean'].includes(typeof value) && String(value).length <= 255 ? String(value) : refuse('invalid-pivot-cube');
 			});
-			if (values.length) this.#fields[at]!.items = [...new Set(values)].map((value) => ({ name: value, caption: '' }));
+			if (values.some(Boolean)) this.#fields[at]!.items = [...new Set(values)].map((value) => ({ name: value, caption: '' }));
 		}
 		own.records.push(part(CACHE_FIELD, PROPERTY_COUNT, places.length), rec(ADDL, out.done()));
 	}
@@ -981,7 +986,7 @@ export class CubeTable {
 			own: fields.length,
 			records,
 			cube: {
-				sets: new Set(this.#cube.fields.flatMap(({ hierarchy }, field) => (hierarchy >= 0 && this.#cube.hierarchies[hierarchy]!.flags & HIERARCHY_BITS.set ? [field] : []))),
+				alone: new Set(this.#cube.fields.flatMap(({ hierarchy }, field) => (hierarchy >= 0 && this.#cube.hierarchies[hierarchy]!.all === '' ? [field] : []))),
 				exists: (places) => places.every(([a, x]) => places.every(([b, y]) => a >= b || dimensions[a] !== dimensions[b] || pairs.has(`${a},${x},${b},${y}`))),
 				order: (places) => {
 					const fields = places.map(([field]) => field);
@@ -1106,7 +1111,14 @@ export class CubeTable {
 	}
 
 	/** Writes the parts of the view that only cubes have. */
-	finish(): void {
+	finish(calculated?: boolean): void {
+		if (calculated !== undefined)
+			this.#view.rest = this.#view.rest.map((record) => {
+				if (!isPart(record, VIEW, SETTINGS)) return record;
+				const data = new Uint8Array(record.data);
+				data[7] = calculated ? data[7]! & ~NO_CALCULATED : data[7]! | NO_CALCULATED;
+				return rec(ADDL, data);
+			});
 		this.#rules();
 		// Members follow a sort by captions, and what the file says about each follows them.
 		this.#view.fields.forEach((field, at) => {
@@ -1164,6 +1176,7 @@ export function describeCube(view: PivotView, records: readonly XlsRec[], stream
 			};
 		}),
 		...(connection === undefined ? {} : { connection }),
+		...(view.rest.some((record) => isPart(record, VIEW, SETTINGS) && !(record.data[7]! & NO_CALCULATED)) ? { calculatedMembers: true } : {}),
 		...readDimensions(records),
 	};
 }

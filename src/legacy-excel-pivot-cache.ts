@@ -89,8 +89,8 @@ export interface PivotCacheData {
 		order(places: readonly (readonly [number, number])[]): number;
 		/** Captions of the page fields and what they show. */
 		pages: readonly { name: string; caption: string }[];
-		/** Fields with the members of named sets. */
-		sets: ReadonlySet<number>;
+		/** Fields of named sets and of hierarchies without a member for all. */
+		alone: ReadonlySet<number>;
 	};
 }
 

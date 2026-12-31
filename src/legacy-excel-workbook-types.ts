@@ -763,6 +763,8 @@ export interface XlsPivotCubeInfo {
 	/** Dimensions besides the one of the measures. */
 	dimensions?: XlsPivotMember[];
 	measureGroups?: XlsPivotMeasureGroup[];
+	/** Set when the table shows calculated members of its hierarchies. */
+	calculatedMembers?: boolean;
 }
 
 export interface XlsPivotTable {
