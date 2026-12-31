@@ -258,7 +258,9 @@ export function linkOf(conn: Box, { points: [start, end], names: [first, last] }
 		if (Math.abs(dy) < near) return { x: Math.min(start[0], end[0]), y: start[1] - THIN / 2, w: Math.abs(dx), h: THIN, rotation: 0, points: dx > 0 ? [[0, THIN / 2], [dx, THIN / 2]] : [[-dx, THIN / 2], [0, THIN / 2]] };
 		// A line gets to a corner from the side.
 		const upright = (name: string): boolean => /^[tb]Ctr$/.test(name);
-		const [x, y] = [Math.min(start[0], end[0]), Math.min(start[1], end[1])];
+		// A frame is never thinner than that of a straight line.
+		const [slimX, slimY] = [Math.abs(dx) < THIN, Math.abs(dy) < THIN];
+		const [x, y] = [Math.min(start[0], end[0]) - (slimX ? THIN / 2 : 0), Math.min(start[1], end[1]) - (slimY ? THIN / 2 : 0)];
 		const at = ([px, py]: Point): Point => [px - x, py - y];
 		const middle = (axis: 0 | 1, way: number): number => (bend === undefined ? start[axis] + way / 2 : end[axis] - Math.sign(way) * bend);
 		const corners: Point[] = upright(first) !== upright(last)
@@ -266,7 +268,7 @@ export function linkOf(conn: Box, { points: [start, end], names: [first, last] }
 			: upright(first)
 				? [[start[0], middle(1, dy)], [end[0], middle(1, dy)]]
 				: [[middle(0, dx), start[1]], [middle(0, dx), end[1]]];
-		return { x, y, w: Math.abs(dx), h: Math.abs(dy), rotation: 0, points: [start, ...corners, end].map(at) };
+		return { x, y, w: slimX ? THIN : Math.abs(dx), h: slimY ? THIN : Math.abs(dy), rotation: 0, points: [start, ...corners, end].map(at) };
 	}
 	const length = Math.hypot(dx, dy);
 	const w = length - pads[0] - pads[1];

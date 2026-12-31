@@ -71,27 +71,31 @@ export function growTree(tree: Box, zoom: number, spread: number, budget: Budget
 		}
 		return branches.filter((branch) => branch.root);
 	};
-	/** Two columns on both sides of the line that goes down from a root, filled row by row. */
+	/** Pairs on both sides of the line that leaves a root, one pair after the other along it. */
 	const sides = (list: Box, owner: Box, root: Item): Item[] => {
 		const branches = list.children.filter((next) => next.type !== 'conn').map((next) => (next.type === 'hierRoot' ? branchOf(next) : leaf(next)));
 		if (!branches.length) return [];
-		const direction = list.param('linDir', 'fromL');
-		if ((direction !== 'fromL' && direction !== 'fromR') || list.param('secLinDir', 'none') !== 'fromT') throw new Unlaid('Layout has a tree of another kind');
+		const [first, second] = [list.param('linDir', 'fromL'), list.param('secLinDir', 'none')];
+		const down = second === 'fromT' && (first === 'fromL' || first === 'fromR');
+		if (!down && !((second === 'fromL' || second === 'fromR') && (first === 'fromT' || first === 'fromB'))) throw new Unlaid('Layout has a tree of another kind');
 		const half = space(list, 'sibSp') / 2;
 		const done: Item[] = [];
-		let y = root.h + space(owner, 'sp');
+		/** Way along the line that is used up. */
+		let used = (down ? root.h : root.w) + space(owner, 'sp');
 		for (let i = 0; i < branches.length; i += 2) {
 			const pair = branches.slice(i, i + 2);
-			let bottom = y;
+			let most = used;
 			pair.forEach((branch, k) => {
-				const isLeft = (k === 0) === (direction === 'fromL');
+				const isBefore = (k === 0) === (first === 'fromL' || first === 'fromT');
 				const { items } = branch;
-				const [left, right] = [Math.min(...items.map((item) => item.x)), Math.max(...items.map((item) => item.x + item.w))];
-				move(branch, root.w / 2 + (isLeft ? -half - right : half - left), y - branch.root!.y);
-				for (const item of items) bottom = Math.max(bottom, item.y + item.h);
+				const [from, to] = [Math.min(...items.map((item) => (down ? item.x : item.y))), Math.max(...items.map((item) => (down ? item.x + item.w : item.y + item.h)))];
+				const across = (down ? root.w : root.h) / 2 + (isBefore ? -half - to : half - from);
+				if (down) move(branch, across, used - branch.root!.y);
+				else move(branch, second === 'fromL' ? used - branch.root!.x : root.w - used - branch.root!.x - branch.root!.w, across);
+				for (const item of items) most = Math.max(most, down ? item.y + item.h : second === 'fromL' ? item.x + item.w : root.w - item.x);
 				done.push(...items);
 			});
-			y = bottom + space(list, 'secSibSp');
+			used = most + space(list, 'secSibSp');
 		}
 		return done;
 	};
@@ -113,7 +117,9 @@ export function growTree(tree: Box, zoom: number, spread: number, budget: Budget
 		const align = box.param('hierAlign', 'tCtrCh');
 		const room = space(box, 'sp');
 		const offset = box.values.get('alignOff') ?? 0;
-		if (helpers.length && !align.startsWith('t')) throw new Unlaid('Layout has a tree of another kind');
+		if (helpers.length && !/^[tlr]/.test(align)) throw new Unlaid('Layout has a tree of another kind');
+		/** End of what stands between the root and the branches below it. */
+		const past = (end: (item: Item) => number, least: number): number => helpers.reduce((most, item) => Math.max(most, end(item)), least);
 		const all: Branch = { items: below.flatMap(({ items }) => items), root: undefined };
 		const roots = below.map((branch) => branch.root!);
 		const [left, right] = [Math.min(...roots.map((item) => item.x)), Math.max(...roots.map((item) => item.x + item.w))];
@@ -121,10 +127,10 @@ export function growTree(tree: Box, zoom: number, spread: number, budget: Budget
 		const middle = align.slice(1);
 		if (align.startsWith('t') || align.startsWith('b')) {
 			const x = middle === 'L' ? root.w * offset - left : middle === 'R' ? root.w * (1 - offset) - right : root.w / 2 - (left + right) / 2;
-			move(all, x, align.startsWith('t') ? helpers.reduce((most, item) => Math.max(most, item.y + item.h), root.h) + room - top : -room - bottom);
+			move(all, x, align.startsWith('t') ? past((item) => item.y + item.h, root.h) + room - top : -room - bottom);
 		} else {
 			const y = middle === 'T' ? root.h * offset - top : middle === 'B' ? root.h * (1 - offset) - bottom : root.h / 2 - (top + bottom) / 2;
-			move(all, align.startsWith('l') ? root.w + room - left : -room - right, y);
+			move(all, align.startsWith('l') ? past((item) => item.x + item.w, root.w) + room - left : -past((item) => -item.x, 0) - room - right, y);
 		}
 		return { items: [root, ...helpers, ...all.items], root };
 	};
