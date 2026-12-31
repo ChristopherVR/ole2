@@ -756,6 +756,10 @@ export class Arranger {
 	#cycle(box: Box, scale: number): boolean {
 		const isLink = ({ node, type }: Box): boolean => type === 'conn' || /Trans$/.test((node.content[0] ?? node.point).type);
 		const items = box.children.filter((next) => !isLink(next));
+		const links = box.children.flatMap((link, i) => {
+			const from = box.children[i - 1];
+			return link.type === 'conn' && from && items.includes(from) ? [{ from, link }] : [];
+		});
 		const middle = box.param('ctrShpMap', 'none') === 'fNode' ? items.shift() : undefined;
 		const start = Number(box.param('stAng', '0'));
 		const span = Number(box.param('spanAng', '360'));
@@ -802,7 +806,14 @@ export class Arranger {
 			const all = middle ? [middle, ...items] : items;
 			if (!all.length) return { x: 0, y: 0, w: 0, h: 0 };
 			const [x, y] = [Math.min(...all.map((next) => next.x)), Math.min(...all.map((next) => next.y))];
-			return { x, y, w: Math.max(...all.map((next) => next.x + next.w)) - x, h: Math.max(...all.map((next) => next.y + next.h)) - y };
+			// A link starts where the box before it does, and can be the larger one of both.
+			const right = ({ from, link }: { from: Box; link: Box }): number => from.x + (link.values.has('w') ? link.w : 0);
+			const bottom = ({ from, link }: { from: Box; link: Box }): number => from.y + (link.values.has('h') ? link.h : 0);
+			return {
+				x, y,
+				w: Math.max(...all.map((next) => next.x + next.w), ...links.map(right)) - x,
+				h: Math.max(...all.map((next) => next.y + next.h), ...links.map(bottom)) - y,
+			};
 		};
 		this.settings.budget.spend(items.length * 4);
 		const good = this.#settle(box, scale, (zoom) => {
