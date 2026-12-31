@@ -49,6 +49,17 @@ describe('rules on a query that gets more or fewer rows', () => {
 		expect(format!.rules[0]!.formula1).toBe('B3>MAX($C$3:$C$6)');
 	});
 
+	it('are given to thousands of new rows at once', () => {
+		const created = createXls();
+		const [sheet] = created.sheets;
+		sheet!.addQueryTable({ row: 1, col: 1, source: { type: 'web', url: 'https://example.com/' }, name: 'Q', ...result(10) });
+		sheet!.addConditionalFormat([{ firstRow: 2, lastRow: 11, firstCol: 1, lastCol: 2 }], [{ type: 'expression', formula1: 'B3>5' }]);
+		// Cell by cell this took half a minute.
+		sheet!.refreshQueryTable('Q', { ...result(16_000), overwrite: true });
+		const { conditionalFormats } = parseXls(created.serialize()).workbook.sheets[0]!;
+		expect(conditionalFormats!.map(({ ranges }) => ranges)).toEqual([[{ firstRow: 2, lastRow: 16_001, firstCol: 1, lastCol: 2 }]]);
+	});
+
 	it('give new rows the format that two in turns would continue with', () => {
 		const created = createXls();
 		const [sheet] = created.sheets;

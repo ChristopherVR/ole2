@@ -20,15 +20,25 @@ const rulesAt = (covers: Covers, row: number, col: number): Rules =>
 const within = (a: Rules, b: Rules): boolean => [...a].every((rule) => b.has(rule));
 const same = (a: Rules, b: Rules): boolean => a.size === b.size && within(a, b);
 
-function without(range: XlsRange, row: number, col: number): XlsRange[] {
-	if (!holds(range, row, col)) return [range];
+/** What is left of a range without the cells of another one. */
+function without(range: XlsRange, cut: XlsRange): XlsRange[] {
 	const { firstRow, lastRow, firstCol, lastCol } = range;
+	const [top, bottom] = [Math.max(firstRow, cut.firstRow), Math.min(lastRow, cut.lastRow)];
+	const [left, right] = [Math.max(firstCol, cut.firstCol), Math.min(lastCol, cut.lastCol)];
+	if (top > bottom || left > right) return [range];
 	return [
-		...(firstRow < row ? [{ ...range, lastRow: row - 1 }] : []),
-		...(firstCol < col ? [{ firstRow: row, lastRow: row, firstCol, lastCol: col - 1 }] : []),
-		...(lastCol > col ? [{ firstRow: row, lastRow: row, firstCol: col + 1, lastCol }] : []),
-		...(lastRow > row ? [{ ...range, firstRow: row + 1 }] : []),
+		...(firstRow < top ? [{ ...range, lastRow: top - 1 }] : []),
+		...(firstCol < left ? [{ firstRow: top, lastRow: bottom, firstCol, lastCol: left - 1 }] : []),
+		...(lastCol > right ? [{ firstRow: top, lastRow: bottom, firstCol: right + 1, lastCol }] : []),
+		...(lastRow > bottom ? [{ ...range, firstRow: bottom + 1 }] : []),
 	];
+}
+
+/** Adds a cell to the ones collected so far. Cells that follow each other down a column are one range. */
+function collect(ranges: XlsRange[], row: number, col: number): void {
+	const last = ranges.at(-1);
+	if (last && last.firstCol === col && last.lastRow === row - 1) last.lastRow = row;
+	else ranges.push({ firstRow: row, lastRow: row, firstCol: col, lastCol: col });
 }
 
 /**
@@ -36,17 +46,20 @@ function without(range: XlsRange, row: number, col: number): XlsRange[] {
  * say the same a cell gets one. A rule that loses its last cell goes.
  */
 function assign(records: XlsRec[], covers: Covers, cells: readonly { row: number; col: number; rules: Rules }[]): void {
-	const next = new Map(covers.map(({ record, ranges }) => [record, ranges]));
+	const changes = new Map(covers.map(({ record }) => [record, { lost: [] as XlsRange[], gained: [] as XlsRange[] }]));
 	const content = new Map(covers.map(({ record }) => [record, ruleContent(records, record)]));
 	for (const { row, col, rules } of cells) {
-		const wanted = [...rules].filter((rule, i, all) => all.findIndex((other) => content.get(other) === content.get(rule)) === i);
+		const said = new Set<string>();
+		const wanted = new Set([...rules].filter((rule) => !said.has(content.get(rule)!) && said.add(content.get(rule)!)));
 		const own = rulesAt(covers, row, col);
-		for (const record of own) if (!wanted.includes(record)) next.set(record, next.get(record)!.flatMap((range) => without(range, row, col)));
-		for (const record of wanted) if (!own.has(record)) next.set(record, [...next.get(record)!, { firstRow: row, lastRow: row, firstCol: col, lastCol: col }]);
+		for (const record of own) if (!wanted.has(record)) collect(changes.get(record)!.lost, row, col);
+		for (const record of wanted) if (!own.has(record)) collect(changes.get(record)!.gained, row, col);
 	}
 	for (const { record, ranges } of covers) {
-		const changed = next.get(record)!;
-		if (changed !== ranges) writeRanges(records, record, joinRanges(changed));
+		const { lost, gained } = changes.get(record)!;
+		if (!lost.length && !gained.length) continue;
+		const kept = lost.reduce<XlsRange[]>((left, cut) => left.flatMap((range) => without(range, cut)), ranges);
+		writeRanges(records, record, joinRanges([...kept, ...gained]));
 	}
 }
 
@@ -57,8 +70,7 @@ function assign(records: XlsRec[], covers: Covers, cells: readonly { row: number
 export function refillRules(records: XlsRec[], from: number, to: number, [left, right]: readonly [number, number]): void {
 	const covers = rangesOf(records);
 	const columns = Array.from({ length: right - left + 1 }, (_, i) => left + i);
-	const everywhere = (record: XlsRec): boolean => [from, to].every((row) => columns.every((col) => rulesAt(covers, row, col).has(record)));
-	const keep = covers.some(({ record }) => everywhere(record));
+	const keep = covers.some(({ ranges }) => [from, to].every((row) => columns.every((col) => ranges.some((range) => holds(range, row, col)))));
 	assign(records, covers, columns.map((col) => ({ row: to, col, rules: new Set([...(keep ? rulesAt(covers, to, col) : []), ...rulesAt(covers, from, col)]) })));
 }
 
