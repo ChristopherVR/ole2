@@ -110,8 +110,10 @@ export function withIdentifier(sheet: Uint8Array, sti: number): Uint8Array {
 
 /** Whether two styles have a name in common; further names follow behind commas. */
 export function sharesName(a: string, b: string): boolean {
-	const names = new Set(a.toLowerCase().split(','));
-	return b.toLowerCase().split(',').some((name) => names.has(name));
+	const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+	if (!y.includes(',')) return x === y || (x.includes(',') && `,${x},`.includes(`,${y},`));
+	const names = new Set(x.split(','));
+	return y.split(',').some((name) => names.has(name));
 }
 
 /**
