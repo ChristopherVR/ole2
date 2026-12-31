@@ -194,6 +194,12 @@ function shrunk(box: Box, type: string, owner: Box | undefined, level: Box, from
 	for (let up = box.parent; up && up.depth > (owner?.depth ?? -1); up = up.parent) if (up.depth <= level.depth || up.depth >= from) factor *= up[side];
 	return factor;
 }
+/** How much smaller the lists between a box and one far above became, for a size that the box takes from a value given there. */
+function between(box: Box, type: 'w' | 'h', owner: Box | undefined): number {
+	let factor = 1;
+	for (let up = box.parent; up && owner && up.depth > owner.depth; up = up.parent) factor *= up.type === 'lin' ? (type === 'w' ? up.fitX : up.fitY) : 1;
+	return factor;
+}
 /** Value of a box as another node sees it, from other values where it has none of its own. */
 export function valueOf(box: Box, type: string, level = box.parent ?? box, from = Infinity): number | undefined {
 	if (type === 'w' || type === 'h') {
@@ -374,7 +380,7 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 		const added = refType === 'w' || refType === 'h' ? (source!.values.get(`${refType}Off`) ?? 0) : 0;
 		const plain = refType ? (base - added) * factor : base;
 		for (const target of targets) {
-			const value = free ? together(line, box, target, added) * factor : (!refType || (box.parent?.type === 'cycle' && /^user[A-Z]$/.test(refType))) && (target !== box || box.type !== 'conn') && (type === 'w' || type === 'h') ? plain * zoomed(box, type) : target === box ? plain : plain * squeezed(box, type, refType, source === box);
+			const value = free ? together(line, box, target, added) * factor : (!refType || (box.parent?.type === 'cycle' && /^user[A-Z]$/.test(refType))) && (target !== box || box.type !== 'conn') && (type === 'w' || type === 'h') ? plain * zoomed(box, type) : target === box ? (source === box && refType && /^user[A-Z]$/.test(refType) && (type === 'w' || type === 'h') ? plain * between(box, type, box.owners.get(refType)) : plain) : plain * squeezed(box, type, refType, source === box);
 			if (target === root && (type === 'w' || type === 'h')) continue;
 			if (operator === 'equ') {
 				if (!isFont(type)) target.groups.set(type, group);

@@ -405,6 +405,8 @@ export class Arranger {
 			if (fits(undefined, box.zoom)) return finish(good);
 			// What is too large in a container that zooms, within one that does so too, is left to the outer one.
 			if (shape === 'both' && box.parent && zooms(box.parent)) return good;
+			// So is what is too long in a list within a list, when nothing sets how long it is.
+			if (shape === 'each' && box.type === 'lin' && box.parent?.type === 'lin' && !box.values.has(/^from[LR]$/.test(box.param('linDir', 'fromL')) ? 'w' : 'h')) return good;
 			{
 				const first = box.param('linDir', 'fromL') === 'fromL' || box.param('linDir', 'fromL') === 'fromR' ? 'w' : 'h';
 				const main = shrink((by) => fits(first, by));
