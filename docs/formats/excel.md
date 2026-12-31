@@ -744,7 +744,9 @@ report.updatePivotTable('Sales', {
 });
 ```
 
-A member that the table did not have before needs its unique name and caption, `{ name: '[Time].[Yr].&[2021]', caption: '2021' }`, and one inside another level is a list from the outside in: `['North', 'Oslo']`. Members appear in the order of the cells. `levels` names the levels of a hierarchy that was not in use, `pages` the member a hierarchy above the table filters by, and `formats` the number formats of measures.
+A member that the table did not have before needs its unique name and caption, `{ name: '[Time].[Yr].&[2021]', caption: '2021' }`, and one inside another level is a list from the outside in: `['North', 'Oslo']`. Members appear in the order of the cells. `levels` names the levels of a hierarchy that was not in use, `pages` the member a hierarchy above the table filters by, and `formats` the number formats of measures. Without it the number formats of the table so far stay, which an empty table does not have.
+
+The cube applies filters by label, by value and for the largest members, so give the results that they leave, and `cells: []` when they leave nothing. A field that is sorted by results is sorted anew from the cells. This may need results that the table does not show, such as the total of a column that is not there; without them the members keep the order of the cells. When members come or go, Excel goes on to sort by the row or column at the same place in the list of members, and forgets the sort when there is none; so does this package.
 
 A refresh reads calculated cells as they are, so call `recalculate()` first when the source has formulas. It rebuilds every pivot table that shares the data. The cells the tables need must be free, otherwise the edit throws `pivot-overlaps-cells`, `pivot-table-overlap` or `merged-cell`. Formatting that was applied by hand to cells of the table is replaced.
 

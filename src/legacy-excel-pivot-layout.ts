@@ -202,7 +202,8 @@ export class PivotLayout {
 			this.#records = this.#records.filter((record) =>
 				[...this.#shown].every(([field, items]) => items.has(this.#position(record, field))),
 			);
-		if (this.#newer?.filters.length) this.#applyFilters(this.#newer.filters);
+		// The results of a cube are what its filters leave.
+		if (this.#newer?.filters.length && !cache.cube) this.#applyFilters(this.#newer.filters);
 		this.#totals.clear();
 	}
 
@@ -648,6 +649,12 @@ export class PivotLayout {
 		const { flags, sortBy: whole } = this.#view.fields[field]!;
 		const rule = this.#newer?.sorts.find((sort) => sort.field === field);
 		const sortBy = rule ? sortValue(rule) : whole;
+		const { cube } = this.#cache;
+		if (cube) {
+			// The members of a cube come as the query on it had them, inside each outer one.
+			const first = new Map(items.map((at) => [at, cube.order([...this.#outer(field, groups.get(at)?.[0]), [field, at]])]));
+			items.sort((a, b) => first.get(a)! - first.get(b)!);
+		}
 		if ((!rule && !(flags & FIELD_BITS.autoSort)) || sortBy < 0) return items;
 		const up = rule ? rule.up : (flags & FIELD_BITS.ascending) !== 0;
 		// Errors go last in both directions, and nothing counts as zero.
@@ -656,6 +663,13 @@ export class PivotLayout {
 		// Sorted by one row or column, only the records there count.
 		const filters = rule?.rule.filters.filter((filter) => filter.field >= 0 && filter.items.length);
 		const places = filters?.map((filter) => ({ field: filter.field, items: new Set(filter.items.map((item) => this.#view.fields[filter.field]!.items!.indexOf(item))) }));
+		if (cube) {
+			const { rows, columns } = this.#view;
+			const axis = rows.includes(field) ? rows : columns;
+			// They stay so without the results to sort by.
+			const used = [...axis.slice(0, axis.indexOf(field) + 1).filter((other) => other !== VALUES), ...(places ?? []).map((place) => place.field)];
+			if (!cube.knows(used, sortBy)) return items;
+		}
 		const counts = (record: Record): boolean => (!among || among.has(record)) && (!places || places.every((place) => place.items.has(this.#position(record, place.field))));
 		const totals = new Map(
 			items.map((at) => {
@@ -670,16 +684,20 @@ export class PivotLayout {
 		return items;
 	}
 
+	/** The items outside of a field in a record. */
+	#outer(field: number, record: Record | undefined): [number, number][] {
+		const { rows, columns } = this.#view;
+		const axis = rows.includes(field) ? rows : columns;
+		return axis.slice(0, axis.indexOf(field)).flatMap((other): [number, number][] => {
+			const item = other === VALUES || !record ? -1 : this.#position(record, other);
+			return item < 0 ? [] : [[other, item]];
+		});
+	}
+
 	/** Result of a cube for an item beside its outer ones, in the row or column that sorts it or over all. */
 	#ofCube(field: number, record: Record | undefined, at: number, places: readonly { field: number; items: ReadonlySet<number> }[] | undefined, value: number): Result {
 		if (!record) return null;
-		const { rows, columns } = this.#view;
-		const axis = rows.includes(field) ? rows : columns;
-		const outer = axis.slice(0, axis.indexOf(field)).flatMap((other): [number, number][] => {
-			const item = other === VALUES ? -1 : this.#position(record, other);
-			return item < 0 ? [] : [[other, item]];
-		});
-		return this.#total([...outer, [field, at], ...(places ?? []).map((place): [number, number] => [place.field, [...place.items][0]!])], value, 0);
+		return this.#total([...this.#outer(field, record), [field, at], ...(places ?? []).map((place): [number, number] => [place.field, [...place.items][0]!])], value, 0);
 	}
 
 	#best(field: number): { field: number; items: Set<number> } | undefined {
@@ -814,6 +832,8 @@ export class PivotLayout {
 				if (!last && onRows && flags & FIELD_BITS.blankRow && (twice || lines.at(-1)?.type !== BLANK_LINE)) add({ type: BLANK_LINE, path: next, value });
 			});
 		};
+		// Where a filter leaves nothing of a cube, only a list of values alone has lines.
+		if (this.#cache.cube && !source.length) return real.length || !axis.length ? [] : values.map((_, value) => ({ type: 0, path: [value], value }));
 		if (!axis.length) return [{ type: 0, path: [], value: 0 }];
 		walk(0, source, [], 0);
 		if (!source.length && real.length) for (const line of lines) line.bare = true;

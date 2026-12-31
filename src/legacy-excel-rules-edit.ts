@@ -10,6 +10,7 @@ import { inRange } from './legacy-excel-cell-table.js';
 import { buildPreset, type PresetRule } from './legacy-excel-condition-presets.js';
 import { topParameters, writeVisuals } from './legacy-excel-condition-visuals.js';
 import { insertTail, replaceTail } from './legacy-excel-layout-edit.js';
+import { formulaSpans, ptgTokens } from './legacy-excel-ptg-rewrite.js';
 import {
 	ByteWriter,
 	MAX_RECORD_DATA,
@@ -706,9 +707,26 @@ export function conditionGroups(editor: XlsWorkbookEditor, tab: number): Conditi
 	});
 }
 
+/** A rule for the largest values has a formula over all of its cells for versions before 2007. */
+function followArea(record: XlsRec, from: XlsRange, to: XlsRange): void {
+	const data = record.data.slice();
+	for (const { start, length } of formulaSpans(record)) {
+		const rgce = data.subarray(start, start + length);
+		const view = viewOf(rgce);
+		for (const { at, base } of ptgTokens(rgce)) {
+			if (base !== 0x25) continue;
+			const places = [1, 3, 5, 7].map((skip) => view.getUint16(at + skip, true));
+			if (places.join() !== [from.firstRow, from.lastRow, from.firstCol, from.lastCol].join()) continue;
+			[to.firstRow, to.lastRow, to.firstCol, to.lastCol].forEach((place, i) => view.setUint16(at + 1 + i * 2, place, true));
+		}
+	}
+	record.data = data;
+}
+
 /** Gives a group of rules other cells, or takes it away when there are none. */
-export function moveConditionGroup(editor: XlsWorkbookEditor, tab: number, { header, records }: ConditionGroup, ranges: readonly XlsRange[]): void {
+export function moveConditionGroup(editor: XlsWorkbookEditor, tab: number, { header, records, ranges: old }: ConditionGroup, ranges: readonly XlsRange[]): void {
 	if (!ranges.length) return removeRecords(editor, tab, records);
+	if (old.length === 1 && ranges.length === 1) for (const record of records) if (record.op === CF) followArea(record, old[0]!, ranges[0]!);
 	const bound: XlsRange = {
 		firstRow: Math.min(...ranges.map((range) => range.firstRow)),
 		lastRow: Math.max(...ranges.map((range) => range.lastRow)),

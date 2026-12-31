@@ -160,6 +160,92 @@ describe('pivot tables on OLAP cubes', () => {
 		expect(document.serialize()).toEqual(before);
 	});
 
+	describe('with filters, sorts and conditional formats', () => {
+		const ruled = new Uint8Array(readFileSync(new URL('./fixtures/xls/workbook-pivot-cube-rules.xls', import.meta.url)));
+		const known = parseXls(ruled).workbook;
+		const at = (name: string): number => known.sheets.findIndex((sheet) => sheet.name === name);
+		const look = (workbook: XlsWorkbook, name: string) => {
+			const sheet = workbook.sheets[at(name)]!;
+			return {
+				cells: sheet.cells.map(({ row, col, value, xf }) => `${String(row).padStart(3)},${col} ${JSON.stringify(value)} ${workbook.xfs[xf]!.numFmt}`).sort(),
+				formats: (sheet.conditionalFormats ?? []).map(({ ranges, rules }) => ({ ranges, rules: rules.map(({ type, formula1 }) => [type, formula1]) })),
+			};
+		};
+		const total = (sales: readonly Sale[]): number => sales.reduce((sum, sale) => sum + sale.units, 0);
+		/** The sales of the city of each region that sold most. */
+		const best = (year: string): Sale[] => {
+			const units = (name: string): number => total(of(year).filter(({ city }) => city === name));
+			return of(year).filter((sale) => of(year).every((other) => other.region !== sale.region || units(other.city) <= units(sale.city)));
+		};
+		const plain = SALES.filter(({ item }) => !item.startsWith('S'));
+		const labelled = plain.filter(({ region }) => total(plain.filter((sale) => sale.region === region)) > 250);
+
+		it('refreshes them as Excel did, from the results that the filters leave', () => {
+			const document = parseXls(ruled);
+			document.sheets[at('Best')]!.refreshPivotTable('Best', { cube: { cells: results([[GEO], [ITEM]], () => true, best('2020')) } });
+			document.sheets[at('Label')]!.refreshPivotTable('Label', { cube: { cells: results([[ITEM], [REGION]], () => true, labelled) } });
+			expect(look(known, 'Best').formats).toHaveLength(1);
+			for (const name of ['Best', 'Label']) expect(look(document.workbook, name), name).toEqual(look(known, name));
+			const saved = document.serialize();
+			checkXlsPointers(saved);
+			// The filters stay for the next refresh. The column to sort by is the fourth item, which 2021 does not have: Excel drops that sort.
+			const again = parseXls(saved);
+			again.sheets[at('Best')]!.refreshPivotTable('Best', { cube: { cells: results([[GEO], [ITEM]], () => true, best('2021')), pages: { [YEAR]: { name: `${YEAR}.&[2021]`, caption: '2021' } } } });
+			expect(look(again.workbook, 'Best')).toEqual(look(known, 'Best after'));
+		});
+
+		it('goes on to sort by the column at the same place when the page changes', () => {
+			const document = parseXls(ruled);
+			const sheet = document.sheets[at('Best')]!;
+			// Without the first item and with a new last one, the fourth place is that of the new one.
+			const without = best('2020').filter(({ item }) => item !== 'Milk');
+			const sales = [...without, ...without.filter(({ region, item }) => item === 'Tea' && region !== 'North').map((sale) => ({ ...sale, item: 'Zinc', units: sale.region === 'South' ? 900 : 1 }))];
+			const regions = (): unknown[] => document.workbook.sheets[at('Best')]!.cells.filter(({ col, value }) => col === 1 && ['North', 'South', 'East'].includes(String(value))).map(({ value }) => value);
+			expect(regions()).toEqual(['North', 'South', 'East']);
+			sheet.refreshPivotTable('Best', { cube: { cells: results([[GEO], [ITEM]], () => true, sales) } });
+			expect(regions()).toEqual(['South', 'East', 'North']);
+			checkXlsPointers(document.serialize());
+		});
+
+		it('keeps them when another hierarchy joins the table', () => {
+			const document = parseXls(ruled);
+			document.sheets[at('Label')]!.updatePivotTable('Label', { columns: [REGION, YEAR], cube: { cells: results([[ITEM], [REGION, YEAR]], () => true, labelled) } });
+			expect(look(document.workbook, 'Label')).toEqual(look(known, 'Label after'));
+		});
+
+		it('shows an empty table when a filter leaves nothing', () => {
+			const document = parseXls(ruled);
+			const sheet = document.sheets[at('Label')]!;
+			sheet.refreshPivotTable('Label', { cube: { cells: [] } });
+			expect(document.workbook.sheets[at('Label')]!.cells.map(({ value }) => value).filter((value) => value !== null)).toEqual(['Units', 'Column Labels', 'Row Labels']);
+			// An empty table has no cells that would tell the number format.
+			sheet.refreshPivotTable('Label', { cube: { cells: results([[ITEM], [REGION]], () => true, labelled), formats: { '[Measures].[Units]': '#,##0' } } });
+			expect(look(document.workbook, 'Label')).toEqual(look(known, 'Label'));
+		});
+
+		it('sorts and filters by settings of the caller', () => {
+			const document = parseXls(input);
+			const sheet = document.sheets[position('Open')]!;
+			const items = (): unknown[] => document.workbook.sheets[position('Open')]!.cells.filter(({ row, value }) => row === 8 && typeof value === 'string').map(({ value }) => value);
+			sheet.updatePivotTable('Open', { fields: { '[Goods].[Item].[Item]': { sort: { order: 'descending', by: 'Units', at: { '[Place].[Geo].[Region Level]': 'East' } } } }, cube: open });
+			const riga = (item: string): number => total(of('2020').filter((sale) => sale.city === 'Riga' && sale.item === item));
+			const sorted = ['Milk', 'Rice', 'Salt', 'Tea'].sort((a, b) => riga(b) - riga(a));
+			expect(items()).toEqual(['Row Labels', ...sorted, 'Grand Total']);
+			sheet.refreshPivotTable('Open', { cube: open });
+			expect(items()).toEqual(['Row Labels', ...sorted, 'Grand Total']);
+			const two = of('2020').filter(({ item }) => sorted.slice(0, 2).includes(item));
+			const top = (count: number | null) => ({ fields: { '[Goods].[Item].[Item]': { top: count === null ? null : { count, by: 'Units' } } } });
+			sheet.updatePivotTable('Open', { ...top(2), cube: { cells: results([[GEO], [ITEM]], () => true, two) } });
+			expect(items()).toEqual(['Row Labels', ...sorted.slice(0, 2), 'Grand Total']);
+			// Only a filter can leave nothing.
+			sheet.refreshPivotTable('Open', { cube: { cells: [] } });
+			checkXlsPointers(document.serialize());
+			sheet.updatePivotTable('Open', { ...top(null), cube: open });
+			expect(items()).toEqual(['Row Labels', ...sorted, 'Grand Total']);
+			expect(reason(() => sheet.refreshPivotTable('Open', { cube: { cells: [] } }))).toBe('invalid-pivot-cube');
+		});
+	});
+
 	it('refuses damaged records of cubes or follows them, and never fails in another way', () => {
 		const spots: number[] = [];
 		for (let i = 0; i + 40 < input.length; i++) {

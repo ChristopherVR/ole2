@@ -5,7 +5,7 @@
  * @module legacy-excel-pivot-rules
  */
 import { rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
-import { ADDL, BLANK_LINE, VALUES, type PivotLine, type PivotView, type ViewItem } from './legacy-excel-pivot-view.js';
+import { ADDL, BLANK_LINE, FIELD_BITS, isCube, VALUES, type PivotLine, type PivotView, type ViewItem } from './legacy-excel-pivot-view.js';
 import type { XlsRange } from './legacy-excel-workbook-types.js';
 
 /** Classes of `SXAddl`, its fifth byte. */
@@ -168,7 +168,7 @@ export const conditionRecords = (view: PivotView, conditions: readonly PivotCond
 		: [];
 
 /** The rule that sorts a field by the results where fields of the other axis have certain items. */
-export function sortRule(field: number, up: boolean, value: number, places: readonly { field: number; item: ViewItem }[]): PivotSort {
+function sortRule(field: number, up: boolean, value: number, places: readonly { field: number; item: ViewItem }[]): PivotSort {
 	const filter = (at: number, items: ViewItem[], values: number[]): RuleFilter => {
 		const data = new Uint8Array(28);
 		data.set(part(RULE_FILTER, 0x14).data);
@@ -187,6 +187,20 @@ export function sortRule(field: number, up: boolean, value: number, places: read
 	return { field, up, rule: { data, filters } };
 }
 
+/** Turns the sorts by one row or column that a caller asked for into rules. */
+export function placeSorts(view: PivotView, newer: { sorts: PivotSort[] }): void {
+	view.fields.forEach((field, index) => {
+		if (!field.sortAt?.length) return;
+		const other = view.rows.includes(index) ? view.columns : view.rows;
+		const places = field.sortAt;
+		if (places.some((place) => !other.includes(place.field)) || new Set(places.map((place) => place.field)).size !== places.length) refuse('invalid-pivot-sort');
+		newer.sorts.push(sortRule(index, (field.flags & FIELD_BITS.ascending) !== 0, Math.max(field.sortBy, 0), places));
+		// Versions before 2007 find the items in order, but do not sort them.
+		field.sortBy = -1;
+		field.flags &= ~FIELD_BITS.autoSort;
+	});
+}
+
 /** Index of the value that a rule sorts by. */
 export const sortValue = ({ rule }: PivotSort): number => rule.filters.find(({ field }) => field === VALUES)?.values[0] ?? 0;
 
@@ -198,9 +212,9 @@ export function sortFunction({ rule }: PivotSort): number | undefined {
 
 /**
  * Follows a rule to the fields, items and values of a changed table. Undefined where one of them has
- * gone or its field stands on another axis: Excel then forgets the rule.
+ * gone or its field stands on another axis, unless that does not matter: Excel then forgets the rule.
  */
-export function moveRule(rule: PivotRule, view: PivotView, field: (old: number) => number, value: (old: number) => number): PivotRule | undefined {
+export function moveRule(rule: PivotRule, view: PivotView, field: (old: number) => number, value: (old: number) => number, across = false, place?: (field: number, item: ViewItem) => number): PivotRule | undefined {
 	const filters: RuleFilter[] = [];
 	for (const filter of rule.filters) {
 		if (filter.field === VALUES) {
@@ -215,8 +229,9 @@ export function moveRule(rule: PivotRule, view: PivotView, field: (old: number) 
 		}
 		const next = field(filter.field);
 		const axis = viewOf(filter.data).getUint16(12, true) & ON_ROWS ? view.rows : view.columns;
-		if (next < 0 || !axis.includes(next)) return undefined;
-		const items = filter.items.map((old) => view.fields[next]!.items?.find(({ id }) => id !== undefined && id === old.id));
+		if (next < 0 || !(axis.includes(next) || (across && (view.rows.includes(next) || view.columns.includes(next))))) return undefined;
+		const list = view.fields[next]!.items;
+		const items = filter.items.map((old) => (place ? list?.[place(filter.field, old)] : list?.find(({ id }) => id !== undefined && id === old.id)));
 		if (!items.every((item) => item && !item.hidden)) return undefined;
 		filters.push({ ...filter, field: next, items: items as ViewItem[] });
 	}
@@ -246,7 +261,8 @@ function linesOf(view: PivotView, axis: readonly number[], lines: readonly Pivot
 		// Where the values are listed, the lines above them have none, unless the rule names no value.
 		if (list && ((type === 0 && path.length <= listed) || (list.length > 0 && !list.includes(value)))) return false;
 		if (scope === VALUE || !real.length) return true;
-		if (type === 13 || !last) return type === 13 ? grand : !grand;
+		// A cell of a cube that no field of an axis names stands for all lines, the total among them.
+		if (type === 13 || !last) return type === 13 ? grand || (!last && isCube(view)) : !grand;
 		if (type === 0) {
 			if (path.length - 1 !== Math.max(level, list ? listed : -1) || !(total & 1 || (list && listed > level))) return false;
 		} else {
@@ -289,5 +305,8 @@ export function conditionRanges(view: PivotView, { scope, rules }: PivotConditio
 	return out;
 }
 
-/** Whether a selection of cells can be followed: other scopes always can. */
+/** Whether a format is for chosen cells. */
 export const isChosen = ({ scope }: PivotCondition): boolean => scope === CHOSEN;
+
+/** Whether a format is for all cells of a value. */
+export const isForValue = ({ scope }: PivotCondition): boolean => scope === VALUE;
