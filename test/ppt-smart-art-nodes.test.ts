@@ -146,13 +146,16 @@ describe('nodes of SmartArt', () => {
 		expect(texts()).toContain('Later');
 		expect(texts()).not.toContain('Brand new');
 	});
-	it('asks for a picture of the new layout', () => {
+	it('asks for a picture only when it cannot lay the graphic out', () => {
 		const reasons: string[] = [];
 		const document = deck((request) => { reasons.push(request.reason); return undefined; });
 		const art = diagram(document).smartArt!;
 		art.addNode('One more', { after: art.nodes[0]!.id });
 		document.getBytes();
-		expect(reasons).toEqual(['SmartArt has to be laid out again']);
+		expect(reasons).toEqual([]);
+		art.setLayout('urn:microsoft.com/office/officeart/2005/8/layout/gear1');
+		document.getBytes();
+		expect(reasons).toEqual(['SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does']);
 	});
 	it('refuses what PowerPoint cannot do either', () => {
 		const document = deck();

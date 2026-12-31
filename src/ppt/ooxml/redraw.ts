@@ -22,7 +22,8 @@ import { drawShape, pictureFrame, Undrawable, type PictureRequest, type PixelFra
 import { readTheme, type Theme } from '../render/theme.js';
 import { ByteWriter } from '../writer/byte-writer.js';
 import { copyOf, guarded, isStandIn, PICTURE_FRAME, type ShapeCopy } from './shape-copy.js';
-import { drawingPart, drawnShapes, hasListing, readSmartArt } from './smart-art.js';
+import { doubtOf, layOut } from './smart-art-layout.js';
+import { drawingPart, drawnShapes, readSmartArt } from './smart-art.js';
 import { child, writeXml } from './xml.js';
 
 /** Asks for the picture of a shape that is not drawn here. */
@@ -120,7 +121,7 @@ function redraw(session: EditSession, was: FoundShape, found: FoundShape, theme:
 	}
 	return file !== undefined;
 }
-/** The picture of SmartArt whose texts changed. It covers the frame that the shape has already. */
+/** The picture of SmartArt whose texts, look or size changed. It covers the frame that the shape has already. */
 function redrawDiagram(session: EditSession, was: FoundShape, found: FoundShape, theme: Theme, fallback: PptFallbackPicture | undefined): boolean {
 	const { shape } = found;
 	const [past, copy] = [copyOf(was.shape), copyOf(shape)!];
@@ -128,27 +129,36 @@ function redrawDiagram(session: EditSession, was: FoundShape, found: FoundShape,
 	const words = (source: ShapeCopy): string => JSON.stringify(readSmartArt(source).nodes);
 	const look = (source: ShapeCopy): string => JSON.stringify({ ...readSmartArt(source), nodes: undefined });
 	const kept = words(past) === words(copy);
-	if (kept && look(past) === look(copy)) return false;
+	const [then, now] = [past.place, copy.place];
+	const resized = then && now && (then.width !== now.width || then.height !== now.height) && layOut(copy, theme, true);
+	if (kept && look(past) === look(copy) && !resized) return false;
 	const frame = placementOf(found)?.frame;
 	if (!frame) return false;
-	const file = diagramFile(shape, copy, frame, theme, fallback);
+	// Where the drawing could not follow other colours, the old picture stays unless the caller has a new one.
+	const same = kept && drawingText(past) === drawingText(copy);
+	const file = same ? askFor(shape, copy, frame, fallback, 'SmartArt has other colours or another style') : diagramFile(shape, copy, frame, theme, fallback);
 	if (!file) return false;
 	storePicture(session, shape, file);
 	copy.store(shape, true);
 	return true;
 }
+function drawingText(copy: ShapeCopy): string | undefined {
+	const drawing = drawingPart(copy);
+	return drawing && writeXml(drawing.xml);
+}
+const askFor = (shape: PptNode, copy: ShapeCopy, frame: Rect, fallback: PptFallbackPicture | undefined, reason: string): Uint8Array | undefined =>
+	fallback?.({ name: getTextProp(shape, PROP.name) ?? '', xml: writeXml({ before: '', root: copy.root, after: '' }), data: copy.serialize(true), width: frame.width / 8, height: frame.height / 8, reason });
 /** Picture of a graphic for programs that ignore the copy; undefined when it cannot be drawn and the caller has none. */
 export function diagramFile(shape: PptNode, copy: ShapeCopy, frame: Rect, theme: Theme, fallback: PptFallbackPicture | undefined): Uint8Array | undefined {
 	const [drawing, place] = [drawingPart(copy), copy.place];
 	const sides = copy.pictureFrame ?? { left: 0, top: 0, right: 0, bottom: 0 };
 	const [width, height] = [(place?.width ?? frame.width) / 8, (place?.height ?? frame.height) / 8];
 	const area = { x: sides.left * width, y: sides.top * height, width: width * (1 + sides.right - sides.left), height: height * (1 + sides.bottom - sides.top) };
-	const drawn = drawing ? attempt(() => drawDiagram(drawnShapes(drawing.xml), theme, area)) : 'SmartArt has no drawing';
-	const ask = (reason: string): Uint8Array | undefined =>
-		fallback?.({ name: getTextProp(shape, PROP.name) ?? '', xml: writeXml({ before: '', root: copy.root, after: '' }), data: copy.serialize(true), width: frame.width / 8, height: frame.height / 8, reason });
+	const drawn = drawing ? attempt(() => drawDiagram(drawnShapes(drawing.xml), theme, area, (id) => copy.image(id, drawing.name))) : 'SmartArt has no drawing';
+	const ask = (reason: string): Uint8Array | undefined => askFor(shape, copy, frame, fallback, reason);
 	if (typeof drawn === 'string') return ask(drawn);
-	const reason = hasListing(copy) ? 'SmartArt has to be laid out again' : drawn.exact ? undefined : 'SmartArt has shadows, bevels or pictures';
-	return (reason && ask(reason)) ?? drawn.file;
+	const reason = (fallback ? doubtOf(copy, theme) : undefined) ?? (drawn.exact ? undefined : 'SmartArt has looks that are not drawn here');
+	return (reason === undefined ? undefined : ask(reason)) ?? drawn.file;
 }
 /** The result, or why it cannot be had. */
 function attempt<T>(work: () => T): T | string {

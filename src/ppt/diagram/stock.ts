@@ -1,0 +1,197 @@
+/**
+ * Own short descriptions of a few layouts, the first quick style and the colours
+ * of one accent. New SmartArt only names these, because PowerPoint brings its own
+ * definitions, so that the picture for other programs needs a stand-in.
+ *
+ * They are written from measured places and colours. PowerPoint never sees them.
+ *
+ * @module ppt/diagram/stock
+ */
+
+import { element, type XmlElement } from '../ooxml/xml.js';
+import type { AxisStep, Condition, Constraint, Item, LayoutDefinition, Loop, NodeSpec, Rule, Selector } from './definition.js';
+
+const STEP: AxisStep = { axis: 'ch', type: 'node', start: 1, count: 0, step: 1, hideLast: true };
+const steps = (...list: readonly (readonly [axis: string, type?: string, count?: number, more?: Partial<AxisStep>])[]): AxisStep[] => list.map(([axis, type = 'all', count = 0, more]) => ({ ...STEP, axis, type, count, ...more }));
+
+const selector = (relation: string | undefined, name = '', points = 'all'): Selector => ({ relation: relation === 'ch' || relation === 'des' ? relation : 'self', name, points });
+/** Constraints such as `h@ch:node = w@ch:node * 0.6`; `==` keeps values equal and `<=` limits them. */
+function constraints(text: string): Item {
+	const list = text.split(';').map((line): Constraint => {
+		const [, type = '', to, name, points, sign, value, , of, source, sourcePoints, factor] = /^\s*(\w+)(?:@(\w+)(?::(\w+))?(?:\/(\w+))?)?\s*(==|<=|=)\s*(-?[\d.]+$|([a-zA-Z]+))?(?:@(\w+)(?::(\w+))?(?:\/(\w+))?)?(?:\s*\*\s*([\d.]+))?\s*$/.exec(line)!;
+		const fixed = value !== undefined && /^-?[\d.]/.test(value);
+		return {
+			type, target: selector(to, name, points), refType: fixed ? undefined : value, source: selector(of, source, sourcePoints),
+			factor: Number(factor ?? 1), value: fixed ? Number(value) : 0, operator: sign === '==' ? 'equ' : sign === '<=' ? 'lte' : 'none',
+		};
+	});
+	return { kind: 'constraints', list };
+}
+const rules = (...list: readonly (readonly [type: string, value: number, factor?: number, target?: string])[]): Item =>
+	({ kind: 'rules', list: list.map(([type, value, factor = NaN, target]): Rule => ({ type, target: selector(target && 'ch', target), value, factor, max: NaN })) });
+const algorithm = (type: string, params: Readonly<Record<string, string>> = {}): Item => ({ kind: 'algorithm', algorithm: { type, params: new Map(Object.entries(params)) } });
+const shape = (type: string, more: { hidden?: boolean; zOrder?: number; adjust?: number } = {}): Item =>
+	({ kind: 'shape', shape: { type, rotation: 0, zOrder: more.zOrder ?? 0, hidden: more.hidden ?? false, picture: false, adjustments: new Map(more.adjust === undefined ? [] : [[1, more.adjust]]) } });
+const content = (axis: string, type = 'all'): Item => ({ kind: 'content', steps: steps([axis, type]) });
+const node = (name: string, label: string, ...body: readonly Item[]): NodeSpec => ({ kind: 'node', name, label, topFirst: false, moveWith: '', body });
+const each = (list: readonly AxisStep[], ...body: readonly Item[]): Loop => ({ kind: 'forEach', ref: '', steps: list, body });
+const choose = (test: Omit<Condition, 'argument'>, yes: readonly Item[], no: readonly Item[]): Item => ({ kind: 'choose', options: [{ test: { ...test, argument: '' }, body: yes }, { test: undefined, body: no }] });
+const margins = (share: number): string => ['l', 't', 'r', 'b'].map((side) => `${side}Marg = primFontSz * ${share}`).join(';');
+const NODES = steps(['ch', 'node']);
+const NEXT = steps(['followSib', 'sibTrans', 1]);
+const SMALL = rules(['primFontSz', 5]);
+const definition = (root: NodeSpec, loops: readonly (readonly [string, Loop])[] = []): LayoutDefinition => ({ root, loops: new Map(loops) });
+
+/** Text that an arrow would show. */
+const arrowText = (turn: string): NodeSpec => node('connectorText', '', algorithm('tx', { autoTxRot: turn }), shape('conn', { hidden: true }), content('self'), constraints(margins(0)), SMALL);
+
+const blocks = (): LayoutDefinition => definition(node('diagram', '',
+	algorithm('snake', { off: 'ctr' }),
+	constraints('w@ch:node = w; h@ch:node = w@ch:node * 0.6; w@ch:sibTrans = w@ch:node * 0.1; sp = w@ch:sibTrans; primFontSz@ch:node == 65'),
+	each(NODES,
+		node('node', 'node1', algorithm('tx'), shape('rect'), content('desOrSelf', 'node'), constraints(margins(0.3)), SMALL),
+		each(NEXT, node('sibTrans', '', algorithm('sp')))),
+));
+const list = (): LayoutDefinition => definition(node('list', '',
+	algorithm('lin', { linDir: 'fromT' }),
+	constraints('w@ch:item = w; h@ch:item = primFontSz@ch:item * 0.52; w@ch:below = w; h@ch:below = primFontSz@ch:item * 0.46; h@ch:item == 0; primFontSz@ch:item == 65; primFontSz@ch:below == primFontSz@ch:item; h@ch:gap = primFontSz@ch:item * 0.08'),
+	rules(['primFontSz', 5, NaN, 'item']),
+	each(NODES,
+		node('item', 'node1', algorithm('tx', { parTxLTRAlign: 'l' }), shape('roundRect'), content('self'), constraints(margins(0.3)), rules(['h', Infinity])),
+		choose({ steps: NODES, func: 'cnt', operator: 'gte', value: '1' },
+			[node('below', 'revTx', algorithm('tx', { stBulletLvl: '1', lnSpAfChP: '20' }), shape('rect'), content('des', 'node'), constraints('tMarg = primFontSz * 0.1; bMarg = primFontSz * 0.1; lMarg = w * 0.09'), rules(['h', Infinity]))],
+			[each(NEXT, node('gap', '', algorithm('sp')))])),
+));
+const process = (): LayoutDefinition => definition(node('process', '',
+	algorithm('lin'),
+	constraints('w@ch/node = w; h@ch/node == 0; primFontSz@ch/node == 65; w@ch/sibTrans == w@ch/node * 0.4; h@ch/sibTrans == 0; primFontSz@des:connectorText == 55; primFontSz@des:connectorText <= primFontSz@ch/node * 0.8'),
+	each(NODES,
+		node('node', '', algorithm('tx'), shape('roundRect', { adjust: 0.1 }), content('desOrSelf', 'node'), constraints(`h = w * 0.6; ${margins(0.3)}`), rules(['primFontSz', 18], ['h', NaN, 1.5], ['primFontSz', 5], ['h', Infinity])),
+		each(NEXT, node('sibTrans', '', algorithm('conn', { begPts: 'auto', endPts: 'auto' }), shape('conn'), content('self'), constraints('h = w * 0.62; connDist = 0; begPad = connDist * 0.25; endPad = connDist * 0.22'), arrowText('grav')))),
+));
+const steep = (): LayoutDefinition => definition(node('process', '',
+	algorithm('lin', { linDir: 'fromT' }),
+	constraints('h@ch/node = h; h@ch/sibTrans = h@ch/node * 0.5; w@ch/node == 0; primFontSz@ch/node == 65; primFontSz@des:connectorText == 55; primFontSz@des:connectorText <= primFontSz@ch/node * 0.8'),
+	each(NODES,
+		node('node', '',
+			choose({ steps: steps(['root'], ['des', 'node']), func: 'maxDepth', operator: 'gt', value: '1' }, [algorithm('tx', { parTxLTRAlign: 'l', txAnchorVertCh: 'mid' })], [algorithm('tx')]),
+			shape('roundRect', { adjust: 0.1 }), content('desOrSelf', 'node'), constraints(`w = h * 1.8; ${margins(0.3)}`), rules(['primFontSz', 18], ['w', NaN, 4], ['primFontSz', 5])),
+		each(NEXT, node('sibTrans', '', algorithm('conn', { begPts: 'auto', endPts: 'auto' }), shape('conn'), content('self'), constraints('w = h * 0.9; connDist = 0; wArH = w * 0.5; hArH = w; stemThick = w * 0.6; begPad = connDist * 0.125; endPad = connDist * 0.125'), arrowText('upr')))),
+));
+const ring = (): LayoutDefinition => definition(node('cycle', '',
+	choose({ steps: NODES, func: 'cnt', operator: 'gt', value: '2' }, [algorithm('cycle', { stAng: '0', spanAng: '360' })], [algorithm('cycle', { stAng: '-90', spanAng: '360' })]),
+	constraints('w@ch/node = w; w@ch/sibTrans == w@ch/node * 0.25; sibSp = w@ch/node * 0.5; primFontSz@ch/node == 65; primFontSz@des:connectorText == 55; primFontSz@des:connectorText <= primFontSz@ch/node * 0.8'),
+	each(NODES,
+		node('node', '', algorithm('tx', { txAnchorVertCh: 'mid' }), shape('ellipse'), content('desOrSelf', 'node'), constraints(`h = w; ${margins(0.1)}`), SMALL),
+		choose({ steps: steps(['par', 'doc'], ['ch', 'node']), func: 'cnt', operator: 'gt', value: '1' }, [each(steps(['followSib', 'sibTrans', 1, { hideLast: false }]),
+			node('sibTrans', '',
+				choose({ steps: steps(['par', 'doc'], ['ch', 'node']), func: 'cnt', operator: 'lt', value: '3' }, [algorithm('conn', { begPts: 'radial', endPts: 'radial' })], [algorithm('conn', { begPts: 'auto', endPts: 'auto' })]),
+				shape('conn'), content('self'), constraints('h = w * 1.35; connDist = 0; w@ch = connDist * 0.45; h@ch = h'), arrowText('grav')))], [])),
+));
+function chart(): LayoutDefinition {
+	const leaves: Omit<Condition, 'argument'> = { steps: steps(['des']), func: 'maxDepth', operator: 'lte', value: '1' };
+	const box = (label: string): NodeSpec => node('box', '', algorithm('composite'),
+		constraints('l@ch:text = 0; t@ch:text = 0; w@ch:text = w; h@ch:text = h; l@ch:stem = 0; t@ch:stem = 0; w@ch:stem = w@ch:text * 0.2; h@ch:stem = h@ch:text'),
+		node('text', label, algorithm('tx'), shape('rect'), content('self', 'node'), constraints(`primFontSz = 65; ${margins(0.05)}`), SMALL),
+		node('stem', '', algorithm('sp'), shape('rect', { hidden: true })));
+	const line = (params: Readonly<Record<string, string>>): Item => algorithm('conn', { connRout: 'bend', dim: '1D', endSty: 'noArr', begPts: 'bCtr', ...params });
+	const straight = line({ endPts: 'tCtr', bendPt: 'end' });
+	const connector = node('line', '',
+		choose({ steps: steps(['self']), func: 'depth', operator: 'lte', value: '2' }, [straight],
+			[choose({ ...leaves, steps: steps(['par'], ['des']) }, [line({ endPts: 'midL midR', srcNode: 'stem' })], [straight])]),
+		shape('conn', { zOrder: -99999 }), content('self'), constraints('begPad = 0; endPad = 0'));
+	const level = constraints('alignOff = 0; bendDist@des/parTrans = sp * 0.5');
+	const branch: Loop = each(NODES,
+		each(steps(['precedSib', 'parTrans', 1, { start: -1 }]), connector),
+		node('branch', '',
+			choose(leaves, [algorithm('hierRoot', { hierAlign: 'tL' }), constraints('alignOff = 0.25')], [algorithm('hierRoot'), level]),
+			box(''),
+			node('row', '', choose(leaves, [algorithm('hierChild', { chAlign: 'l', linDir: 'fromT' })], [algorithm('hierChild')]), { kind: 'forEach', ref: 'branch', steps: [], body: [] })));
+	return definition(node('chart', '',
+		algorithm('hierChild', { linDir: 'fromL' }),
+		constraints('w@des:box = w * 10; h@des:box = w@des:box * 0.5; primFontSz@des/node == 0; sp@des == 0; sp@des:top = w@des:box * 0.21; sp@des:branch = w@des:box * 0.21; sibSp = w@des:box * 0.21; sibSp@des:row = w@des:box * 0.21'),
+		each(NODES, node('top', '', algorithm('hierRoot'), level, box('node0'), node('row', '', algorithm('hierChild'), branch))),
+	), [['branch', branch]]);
+}
+const BASE = 'urn:microsoft.com/office/officeart/2005/8/';
+const LAYOUTS: Readonly<Record<string, () => LayoutDefinition>> = { default: blocks, vList2: list, process1: process, process2: steep, cycle2: ring, orgChart1: chart };
+/** Own description of a built-in layout; undefined for one that has none. */
+export const stockLayout = (id: string): LayoutDefinition | undefined => (id.startsWith(`${BASE}layout/`) && Object.hasOwn(LAYOUTS, id.slice(BASE.length + 7)) ? LAYOUTS[id.slice(BASE.length + 7)]!() : undefined);
+
+const MAIN = ['node0', 'node1', 'node2', 'node3', 'node4'];
+const LINES = ['parChTrans1D1', 'parChTrans1D2', 'parChTrans1D3', 'parChTrans1D4'];
+/** Numbers of the line, fill and effect of the theme for shapes, for arrows and for plain lines, and the colour of the text. */
+const STYLES: Readonly<Record<string, readonly [shape: string, arrow: string, line: number, text: string]>> = {
+	simple1: ['210', '010', 2, 'lt1'], simple2: ['311', '011', 2, 'lt1'], simple3: ['021', '021', 2, 'dk1'], simple4: ['032', '032', 1, 'lt1'], simple5: ['033', '033', 2, 'lt1'],
+};
+/** The plain quick styles, for the labels that the layouts here use. */
+export function stockStyle(id: string): XmlElement | undefined {
+	const known = id.startsWith(`${BASE}quickstyle/`) && Object.hasOwn(STYLES, id.slice(BASE.length + 11)) ? STYLES[id.slice(BASE.length + 11)] : undefined;
+	if (!known) return undefined;
+	const [shapes, arrows, lines, text] = known;
+	// The third style has an edge that catches the light.
+	const depth = id.endsWith('simple3') ? [element('dgm:scene3d', {}, [element('a:camera', { prst: 'orthographicFront' }), element('a:lightRig', { rig: 'flat', dir: 't' })]), element('dgm:sp3d', { prstMaterial: 'dkEdge' }, [element('a:bevelT', { w: 8200, h: 38100 })])] : [];
+	const label = (name: string, [line, fill, effect]: readonly string[], color?: string): XmlElement => {
+		const reference = (kind: string, idx: string | undefined): XmlElement => element(kind, { idx });
+		return element('dgm:styleLbl', { name }, [...(MAIN.includes(name) ? depth : []), element('dgm:style', {}, [reference('a:lnRef', line), reference('a:fillRef', fill), reference('a:effectRef', effect), element('a:fontRef', { idx: 'minor' }, color ? [element('a:schemeClr', { val: color })] : [])])]);
+	};
+	return element('dgm:styleDef', {}, [...MAIN.map((name) => label(name, [...shapes], text)), label('sibTrans2D1', [...arrows], text), ...LINES.map((name) => label(name, [`${lines}`, '0', '0'])), label('revTx', ['0', '0', '0'])]);
+}
+
+/** Colours of node0 to node4, of the arrows, and of the lines of a tree; `x` is the colour of the set. A leading `cycle` or `span` says how a list goes on. */
+interface Palette {
+	readonly nodes: readonly string[];
+	/** Outline of the nodes. */
+	readonly outline?: string;
+	readonly text?: string;
+	readonly arrows: string;
+	/** Outline of the arrows, when it is another. */
+	readonly arrowLine?: string;
+	readonly lines: readonly string[];
+}
+const PALETTES: Readonly<Record<number, Palette>> = {
+	1: { nodes: ['lt1'], outline: 'x/shade80', text: 'dk1', arrows: 'x/tint60', lines: ['x/shade60', 'x/shade60', 'x/shade80', 'x/shade80'] },
+	2: { nodes: ['x'], arrows: 'x/tint60', lines: ['x/shade60', 'x/shade60', 'x/shade80', 'x/shade80'] },
+	3: { nodes: ['x/shade80', 'span x/shade80 x/tint70', 'x/tint99', 'x/tint80', 'x/tint70'], arrows: 'span x/shade90 x/tint70', lines: ['x/shade80', 'x/tint99', 'x/tint80', 'x/tint70'] },
+	4: { nodes: ['x/shade60', 'cycle x/shade50 x/tint55', 'x/shade80', 'x/tint99', 'x/tint70'], arrows: 'cycle x/shade90 x/tint50', lines: ['x/shade80', 'x/tint90', 'x/tint70', 'x/tint50'] },
+	5: { nodes: ['cycle x/alpha80', 'span x/alpha90 x/alpha50', 'x/alpha70', 'x/alpha50', 'x/alpha30'], arrows: 'span x/shade90 x/tint50', lines: ['x/shade80', 'x/tint90', 'x/tint70', 'x/tint50'] },
+};
+const pair = (n: number): Palette => ({ nodes: [`accent${n - 1}`, `span accent${n} accent${n + 1}`, `accent${n + 1}`, `accent${n + 2}`, `accent${n + 3}`].map((name) => name.replace(/[7-9]$/, (over) => `${Number(over) - 6}`)), arrows: `span accent${n} accent${n + 1}`, arrowLine: 'lt1', lines: [0, 1, 2, 3].map((more) => `accent${((n + more - 1) % 6) + 1}`) });
+const MANY = 'accent2 accent3 accent4 accent5 accent6';
+function paletteOf(name: string): { palette: Palette; own: string } | undefined {
+	const accent = /^accent([0-6])_([1-5])$/.exec(name);
+	if (accent?.[1] === '0') {
+		if (accent[2] === '3') return { palette: { ...PALETTES[2]!, outline: 'lt2' }, own: 'dk2' };
+		const own = accent[2] === '1' ? 'dk1' : 'dk2';
+		return Number(accent[2]) < 3 ? { palette: { ...PALETTES[1]!, text: own }, own } : undefined;
+	}
+	// One set differs from the others in a number.
+	if (name === 'accent2_4') return { palette: { ...PALETTES[4]!, nodes: PALETTES[4]!.nodes.map((color) => color.replace('tint55', 'tint45')) }, own: 'accent2' };
+	if (accent) return { palette: PALETTES[Number(accent[2])]!, own: `accent${accent[1]}` };
+	if (name === 'colorful1') return { palette: { nodes: ['accent1', MANY, 'accent2', 'accent3', 'accent4'], arrows: MANY, arrowLine: 'cycle lt1', lines: ['accent1', 'accent2', 'accent3', 'accent4'] }, own: '' };
+	const colorful = /^colorful([2-5])$/.exec(name);
+	return colorful ? { palette: pair(Number(colorful[1])), own: '' } : undefined;
+}
+/** The colours of a built-in set, for the labels that the layouts here use. */
+export function stockColors(id: string): XmlElement | undefined {
+	const found = id.startsWith(`${BASE}colors/`) ? paletteOf(id.slice(BASE.length + 7)) : undefined;
+	if (!found) return undefined;
+	const { palette, own } = found;
+	const list = (kind: string, text: string): XmlElement => {
+		const [first, ...rest] = text.split(' ');
+		const how = first === 'span' || first === 'cycle' ? first : undefined;
+		return element(kind, { meth: how ?? 'repeat' }, (how ? rest : [first!, ...rest]).map((color) => {
+			const [name, change] = color.split('/');
+			const [, by, value] = /^([a-z]+)(\d+)$/.exec(change ?? '') ?? [];
+			return element('a:schemeClr', { val: name === 'x' ? own : name }, by ? [element(`a:${by}`, { val: Number(value) * 1000 })] : []);
+		}));
+	};
+	const label = (name: string, fill: string, line: string, text = 'lt1'): XmlElement => element('dgm:styleLbl', { name }, [list('dgm:fillClrLst', fill), list('dgm:linClrLst', line), text ? list('dgm:txFillClrLst', text) : element('dgm:txFillClrLst')]);
+	const text = palette.text ?? '';
+	return element('dgm:colorsDef', {}, [
+		...MAIN.map((name, i) => label(name, palette.nodes[i] ?? palette.nodes[0]!, palette.outline ?? 'lt1', text)),
+		label('sibTrans2D1', palette.arrows, palette.arrowLine ?? palette.arrows, text),
+		...LINES.map((name, i) => label(name, own || 'accent1', palette.lines[i]!, 'tx1')),
+		label('revTx', 'lt1/alpha0', 'dk1/alpha0', 'tx1'),
+	]);
+}

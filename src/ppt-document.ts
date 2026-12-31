@@ -941,10 +941,10 @@ export class PptShape {
 		};
 		return new PptSmartArt(this, {
 			read: () => read(readSmartArt),
-			write: (id, text) => edit((copy, theme) => { checkText(text); writeNodeText(copy, id, text, drawn => textFits(drawn, theme)); }),
+			write: (id, text) => edit((copy, theme) => { checkText(text); writeNodeText(copy, id, text, drawn => textFits(drawn, theme)); layOut(copy, theme, true); }),
 			edit: change => edit((copy, theme) => { if (change.kind === 'add') checkText(change.text); const id = editNodes(copy, change); layOut(copy, theme); return id; }),
 			definition: look => read(copy => readDefinition(copy, look)),
-			define: (look, source) => edit((copy, theme) => { writeLook(copy, look, source); if (look === 'layout') layOut(copy, theme); }),
+			define: (look, source) => edit((copy, theme) => { writeLook(copy, look, source); layOut(copy, theme, look !== 'layout'); }),
 		});
 	}
 	/** Rows, columns and cells of a table; undefined for other shapes. */

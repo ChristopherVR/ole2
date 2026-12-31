@@ -41,10 +41,15 @@ const partOf = (copy: ShapeCopy, look: SmartArtLook): string | undefined => {
 	const name = copy.related({ type: PARTS[look].type });
 	return name !== undefined && copy.parts.includes(name) ? name : undefined;
 };
+/** Definition in the copy as a document; undefined while there is none. */
+export const definitionPart = (copy: ShapeCopy, look: SmartArtLook): XmlDocument | undefined => {
+	const name = partOf(copy, look);
+	return name === undefined ? undefined : copy.open(name);
+};
 /** Definition in the copy; undefined while PowerPoint takes its own. */
 export const readDefinition = (copy: ShapeCopy, look: SmartArtLook): string | undefined => {
-	const name = partOf(copy, look);
-	return name === undefined ? undefined : writeXml(copy.open(name));
+	const part = definitionPart(copy, look);
+	return part && writeXml(part);
 };
 
 /** Take a built-in definition by its identifier, or any other from its XML. */

@@ -79,6 +79,8 @@ export const gamma = (value: number): number => (value <= 0.0031308 ? value * 12
 const limit = (value: number): number => Math.min(1, Math.max(0, value));
 
 type Hsl = [hue: number, saturation: number, luminance: number];
+/** Hue in turns, saturation and lightness of a colour. */
+export const hslOf = (color: Color): Hsl => toHsl(color);
 function toHsl([r, g, b]: readonly number[]): Hsl {
 	const [high, low] = [Math.max(r!, g!, b!), Math.min(r!, g!, b!)];
 	const [spread, l] = [high - low, (high + low) / 2];

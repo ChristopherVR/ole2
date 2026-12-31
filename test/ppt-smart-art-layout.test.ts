@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest';
+import { PptDocument, type PptFallbackRequest, type PptShape, type PptSmartArtOptions } from '../src/ppt-document.js';
+import { layOutGraphic } from '../src/ppt/diagram/index.js';
+import { Unlaid } from '../src/ppt/diagram/definition.js';
+import { stockColors, stockStyle } from '../src/ppt/diagram/stock.js';
+import { parseXml, writeXml } from '../src/ppt/ooxml/xml.js';
+import type { Theme } from '../src/ppt/render/theme.js';
+import { ZipPackage } from '../src/ppt/ooxml/zip.js';
+import { fixture } from './ppt-editing-helpers.js';
+
+const DECK = fixture('ppt/animation-copy.ppt');
+const BASE = 'urn:microsoft.com/office/officeart/2005/8/';
+const deck = (fallbackPicture?: (request: PptFallbackRequest) => Uint8Array | undefined): PptDocument => new PptDocument(DECK, { ooxmlMirror: 'update', ...(fallbackPicture ? { fallbackPicture } : {}) });
+const part = (shape: PptShape, name: RegExp): string => {
+	const zip = new ZipPackage(shape.ooxmlCopy!.data);
+	return new TextDecoder().decode(zip.read(zip.names.find((item) => name.test(item))!));
+};
+const nodesOf = (tree: string): { text: string; level: number }[] => tree.split('|').map((text) => ({ text: text.replace(/^-+/, ''), level: 1 + /^-*/.exec(text)![0].length }));
+interface Drawn { readonly place: readonly number[]; readonly size: number; readonly text: string }
+const shapesIn = (xml: string): Drawn[] =>
+	[...xml.matchAll(/<dsp:sp [\s\S]*?<\/dsp:sp>/g)].map(([shape]) => ({
+		place: /<a:off x="(-?\d+)" y="(-?\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"/.exec(shape)!.slice(1).map(Number),
+		size: Number(/ sz="(\d+)"/.exec(shape)?.[1] ?? 0) / 100,
+		text: [...shape.matchAll(/<a:t>([^<]*)/g)].map((item) => item[1]).join('|'),
+	}));
+const added = (layout: string, tree: string, width: number, height: number, more: Partial<PptSmartArtOptions> = {}): PptShape =>
+	deck().slides[0]!.addSmartArt({ bounds: { x: 80, y: 80, width: width * 8, height: height * 8 }, layout: BASE + 'layout/' + layout, nodes: nodesOf(tree), ...more });
+const drawing = (shape: PptShape): string => part(shape, /drawing1\.xml$/);
+/** Every value within 0.4 % of the width of the frame, as measured drawings are compared. */
+function expectPlaces(found: readonly Drawn[], expected: readonly (readonly number[])[], width: number): void {
+	expect(found).toHaveLength(expected.length);
+	expected.forEach((place, i) => place.forEach((value, k) => expect(Math.abs(found[i]!.place[k]! - value), `shape ${i}`).toBeLessThan(width * 12700 * 0.004)));
+}
+
+const THEME: Theme = { fonts: { major: 'Aptos', minor: 'Aptos' }, colors: new Map([['dk1', '000000'], ['lt1', 'FFFFFF'], ['tx1', '000000'], ['bg1', 'FFFFFF'], ['accent1', '336699']]), fills: ['a', 'b', 'c'].map(() => parseXml('<a:solidFill xmlns:a="a"><a:schemeClr val="phClr"/></a:solidFill>').root), lines: ['a', 'b', 'c'].map(() => parseXml('<a:ln xmlns:a="a" w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>').root), effects: ['a', 'b', 'c'].map(() => parseXml('<a:effectStyle xmlns:a="a"><a:effectLst/></a:effectStyle>').root) } as unknown as Theme;
+const NS = 'xmlns:dgm="d" xmlns:a="a"';
+const box = (name: string, algorithm: string, shape: string, rest: string, label = ''): string => `<dgm:layoutNode name="${name}"${label && ` styleLbl="${label}"`}>${algorithm}<dgm:shape${shape && ` type="${shape}"`}><dgm:adjLst/></dgm:shape>${rest}</dgm:layoutNode>`;
+const alg = (type: string, params: Record<string, string> = {}): string => `<dgm:alg type="${type}">${Object.entries(params).map(([name, value]) => `<dgm:param type="${name}" val="${value}"/>`).join('')}</dgm:alg>`;
+const nodes = (count: number): string => {
+	const ids = Array.from({ length: count }, (_, i) => i + 1);
+	return `<dgm:dataModel ${NS}><dgm:ptLst><dgm:pt modelId="0" type="doc"><dgm:prSet loTypeId="urn:test:own" qsTypeId="${BASE}quickstyle/simple1" csTypeId="${BASE}colors/accent1_2"/></dgm:pt>${ids.map((id) => `<dgm:pt modelId="${id}"><dgm:prSet/><dgm:t><a:p><a:r><a:t>N${id}</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId="p${id}" type="parTrans"/><dgm:pt modelId="s${id}" type="sibTrans"/>`).join('')}</dgm:ptLst><dgm:cxnLst>${ids.map((id) => `<dgm:cxn modelId="c${id}" srcId="0" destId="${id}" srcOrd="${id - 1}" destOrd="0" parTransId="p${id}" sibTransId="s${id}"/>`).join('')}</dgm:cxnLst></dgm:dataModel>`;
+};
+const lay = (root: string, count = 3): Drawn[] =>
+	shapesIn(layOutGraphic({ data: parseXml(nodes(count)).root, layout: parseXml(`<dgm:layoutDef ${NS} uniqueId="urn:test:own">${root}</dgm:layoutDef>`).root, style: stockStyle(`${BASE}quickstyle/simple1`), colors: stockColors(`${BASE}colors/accent1_2`), theme: THEME, width: 300 * 12700, height: 200 * 12700, isBuiltIn: () => false }).shapes.map((root) => writeXml({ before: '', root, after: '' })).join(''));
+const loop = (body: string, axis = 'ch', type = 'node'): string => `<dgm:forEach axis="${axis}" ptType="${type}">${body}</dgm:forEach>`;
+const constraints = (...list: readonly string[]): string => `<dgm:constrLst>${list.map((item) => `<dgm:constr ${item}/>`).join('')}</dgm:constrLst>`;
+
+describe('drawing of SmartArt', () => {
+	// Places in EMU and sizes of texts in points as PowerPoint 16 stored them for the same graphics.
+	it.each([
+		['default', 'Water|Air|Fire and light|Earth|Wood', 700, 260, [[381992, 403, 2539379, 1523627], [3175310, 403, 2539379, 1523627], [5968627, 403, 2539379, 1523627], [1778651, 1777968, 2539379, 1523627], [4571968, 1777968, 2539379, 1523627]], [42, 42, 42, 42, 42]],
+		['vList2', 'One|Two|-Two a|-Two b|--Deep|Three', 600, 400, [[0, 3214, 7620000, 1056509], [0, 1183564, 7620000, 1056509], [0, 2240074, 7620000, 1780200], [0, 4020275, 7620000, 1056509]], [43, 43, 34, 43]],
+		['process1', 'Water|Air|Fire and light|Earth|Wood', 420, 380, [[2604, 1932349, 807392, 961301], [890736, 2312883, 171167, 200233], [1132954, 1932349, 807392, 961301], [2021085, 2312883, 171167, 200233], [2263303, 1932349, 807392, 961301], [3151435, 2312883, 171167, 200233], [3393653, 1932349, 807392, 961301], [4281785, 2312883, 171167, 200233], [4524002, 1932349, 807392, 961301]], [18, 0, 18, 0, 18, 0, 18, 0, 18]],
+		['process2', 'Start here|And end over there', 700, 260, [[3256570, 403, 2376859, 1320477], [4197410, 1353892, 495179, 594214], [3256570, 1981119, 2376859, 1320477]], [34, 0, 34]],
+		['cycle2', 'Start here|And end over there', 420, 380, [[784, 1347762, 2130474, 2130474], [1965267, 1046652, 1328278, 719035], [3202741, 1347762, 2130474, 2130474], [2040453, 3060312, 1328278, 719035]], [31, 0, 31, 0]],
+		['orgChart1', 'Board|-Money|-People|-Law', 420, 380, [[2667000, 2249258, 1886922, 327482], [2621280, 2249258, 91440, 327482], [780077, 2249258, 1886922, 327482], [1887280, 1469538, 1559439, 779719], [358, 2576741, 1559439, 779719], [1887280, 2576741, 1559439, 779719], [3774202, 2576741, 1559439, 779719]], [0, 0, 0, 40, 40, 40, 40]],
+	] as const)('puts the shapes of %s where PowerPoint does', (layout, tree, width, height, places, sizes) => {
+		const found = shapesIn(drawing(added(layout, tree, width, height)));
+		expectPlaces(found, places, width);
+		expect(found.map(({ text }) => text).filter(Boolean).join('|')).toBe(tree.replace(/(^|\|)-+/g, '$1'));
+		// An arrow without a text has no size that can be seen.
+		found.forEach(({ size, text }, i) => text && expect(Math.abs(size - sizes[i]!)).toBeLessThanOrEqual(1));
+	});
+	it('follows texts, colours, style and size', () => {
+		const shape = added('process1', 'One|Two', 600, 300);
+		const art = shape.smartArt!;
+		art.setText(art.nodes[0]!.id, 'Eleven');
+		expect(shapesIn(drawing(shape)).map(({ text }) => text)).toEqual(['Eleven', '', 'Two']);
+		const plain = drawing(shape);
+		art.setText(art.nodes[0]!.id, 'Eleven');
+		expect(drawing(shape)).toBe(plain);
+		art.setColors(`${BASE}colors/accent3_2`);
+		expect(drawing(shape)).toContain('val="accent3"');
+		expect(drawing(shape)).not.toContain('val="accent1"');
+		art.addNode('Three', { after: art.nodes[1]!.id });
+		expect(shapesIn(drawing(shape)).filter(({ text }) => text)).toHaveLength(3);
+		const before = shapesIn(drawing(shape));
+		shape.bounds = { ...shape.bounds, width: shape.bounds.width / 2 };
+		const after = shapesIn(drawing(shape));
+		// The boxes become narrower but their texts smaller, so that they are not stretched.
+		expect(after[0]!.place[2]).toBeLessThan(before[0]!.place[2]! * 0.6);
+		expect(after[0]!.size).toBeLessThan(before[0]!.size);
+	});
+	it('lists the nodes and says why where it cannot lay out', () => {
+		const reasons: string[] = [];
+		const document = deck((request) => { reasons.push(request.reason); return undefined; });
+		const add = (more: Partial<PptSmartArtOptions>): PptShape => document.slides[0]!.addSmartArt({ bounds: { x: 80, y: 80, width: 4000, height: 3000 }, layout: `${BASE}layout/process1`, nodes: nodesOf('One|Two'), ...more });
+		for (const more of [{ layout: `${BASE}layout/gear1` }, { layout: `${BASE}layout/chevron1` }, { layout: `${BASE}layout/hList1` }, { style: `${BASE}quickstyle/3d1` }]) expect(shapesIn(drawing(add(more))).map(({ text }) => text)).toEqual(['One|Two']);
+		expect(shapesIn(drawing(add({ layout: `${BASE}layout/orgChart1`, nodes: [{ text: 'Head' }, { text: 'Help', level: 2, assistant: true }] })))).toHaveLength(1);
+		document.getBytes();
+		expect(reasons).toEqual([
+			'SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does',
+			'SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does',
+			'SmartArt has to be laid out again: PowerPoint has not stored the layout of the SmartArt in the file yet',
+			'SmartArt has to be laid out again: PowerPoint has not stored the style of the SmartArt in the file yet',
+			'SmartArt has to be laid out again: Assistants are not laid out here',
+		]);
+	});
+});
+
+describe('layouts of the caller', () => {
+	const row = (rest = '', own = ''): string => box('row', alg('lin'), '', `${constraints('type="w" for="ch" forName="node" refType="w"', 'type="h" for="ch" forName="node" refType="h"')}${rest}${loop(box('node', alg('tx'), 'rect', `<dgm:presOf axis="desOrSelf" ptType="node"/>${own}`, 'node1'))}`);
+	it('sets texts without any size at 36 points, as PowerPoint does', () => {
+		const found = lay(row());
+		expectPlaces(found, [[0, 0, 1270000, 2540000], [1270000, 0, 1270000, 2540000], [2540000, 0, 1270000, 2540000]], 300);
+		expect(found.map(({ size }) => size)).toEqual([36, 36, 36]);
+		expect(lay(row('', constraints('type="primFontSz" val="20"')))[0]!.size).toBe(20);
+	});
+	it('places parts of a composite and keeps relations of sizes', () => {
+		const found = lay(box('whole', alg('composite'), '', `${constraints('type="l" for="ch" forName="a"', 'type="t" for="ch" forName="a"', 'type="w" for="ch" forName="a" refType="w" fact="0.5"', 'type="h" for="ch" forName="a" refType="h" fact="0.25"', 'type="l" for="ch" forName="b" refType="r" refFor="ch" refForName="a"', 'type="t" for="ch" forName="b" refType="b" refFor="ch" refForName="a"', 'type="w" for="ch" forName="b" refType="w" fact="0.5"', 'type="h" for="ch" forName="b" refType="h" fact="0.75"')}${box('a', alg('sp'), 'rect', '', 'node1')}${box('b', alg('sp'), 'ellipse', '', 'node1')}`));
+		expectPlaces(found, [[0, 0, 1905000, 635000], [1905000, 635000, 1905000, 1905000]], 300);
+	});
+	it('marks them as not compared', () => {
+		const reasons: string[] = [];
+		const document = deck((request) => { reasons.push(request.reason); return undefined; });
+		const layout = `<dgm:layoutDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uniqueId="urn:test:own">${row()}</dgm:layoutDef>`;
+		const shape = document.slides[0]!.addSmartArt({ bounds: { x: 80, y: 80, width: 4000, height: 3000 }, layout, nodes: nodesOf('One|Two') });
+		document.getBytes();
+		expect(shapesIn(drawing(shape))).toHaveLength(2);
+		expect(reasons).toEqual(['Layout of the SmartArt was not compared with PowerPoint']);
+	});
+	it('ends the work of definitions that repeat without end', () => {
+		const refused = (root: string, count = 3): string => {
+			try {
+				lay(root, count);
+			} catch (error) {
+				if (error instanceof Unlaid) return error.message;
+				throw error;
+			}
+			return '';
+		};
+		const start = performance.now();
+		const endless = `<dgm:forEach name="again" axis="self">${box('one', alg('lin'), '', '<dgm:forEach ref="again"/>')}</dgm:forEach>`;
+		expect(refused(box('top', alg('lin'), '', endless))).toMatch(/nested too deeply|too large/);
+		// Each loop goes over all nodes: 40 to the power of 6.
+		let wide = box('leaf', alg('sp'), 'rect', '', 'node1');
+		for (let i = 0; i < 6; i++) wide = loop(wide, 'root des', 'all node');
+		expect(refused(box('top', alg('lin'), '', wide), 40)).toMatch(/too large/);
+		expect(refused(box('top', alg('lin'), '', loop(box('n', alg('tx'), 'rect', '<dgm:presOf axis="self"/>', 'node1'))), 5000)).toMatch(/too many nodes/);
+		let deep = box('leaf', alg('sp'), 'rect', '');
+		for (let i = 0; i < 90; i++) deep = box('d', alg('lin'), '', deep);
+		expect(refused(deep)).toBe('');
+		expect(performance.now() - start).toBeLessThan(20_000);
+	});
+	it.each([['an unknown algorithm', alg('spiral'), /algorithm spiral/], ['a pyramid', alg('pyra'), /algorithm pyra/]])('refuses %s', (_, algorithm, message) => {
+		expect(() => lay(box('top', algorithm, '', loop(box('n', alg('tx'), 'rect', '<dgm:presOf axis="self"/>', 'node1'))))).toThrow(message);
+	});
+});
