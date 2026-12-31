@@ -174,7 +174,7 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild, breaks }: TextRules): number {
 	const line = lineHeight(face);
 	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
-	let height = /^aptos/i.test(face) ? 0.0066 * (sizes.first || 0) : 0;
+	let height = /^aptos/i.test(face) ? 0.0066 * ((paragraphs[0]?.level ? sizes.below : sizes.first) || 0) : 0;
 	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
 		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face, breaks);
