@@ -105,11 +105,11 @@ const sum = (): LayoutDefinition => {
 		node('sign', 'sibTrans2D1', algorithm('tx'), shape(type), content('self'), constraints(`h = w; ${margins(0)}`), SMALL),
 		node('after', '', algorithm('sp')));
 	return definition(node('sum', '',
-		algorithm('lin'),
+		algorithm('lin', { fallback: '2D' }),
 		constraints('w@ch:node = w; w@ch:sign = w@ch:node * 0.58; w@ch:before = w@ch:node * 0.0812; w@ch:after = w@ch:node * 0.0812; primFontSz@ch:node == 65; primFontSz@ch:sign = 55'),
 		each(NODES,
 			node('node', 'node1', algorithm('tx', { txAnchorVertCh: 'mid' }), shape('ellipse'), content('desOrSelf', 'node'),
-				choose({ steps: steps(['par', 'doc'], ['ch', 'node']), func: 'cnt', operator: 'equ', value: '1' }, [constraints('h == w')], [constraints('h = w')]), constraints(margins(0.1)), SMALL),
+				constraints(`h = w; ${margins(0.1)}`), SMALL),
 			choose({ steps: steps(['followSib', 'node']), func: 'cnt', operator: 'equ', value: '1' }, [sign('mathEqual')], [sign('mathPlus')]))));
 };
 /** A tree that grows to the right. */

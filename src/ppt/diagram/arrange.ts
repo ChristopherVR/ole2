@@ -87,6 +87,8 @@ export const turnsText = (box: Box): boolean => {
 	const kind = box.param('autoTxRot', 'upr');
 	return kind === 'none' || (kind === 'grav' && box.turn > 0 && box.turn < 360);
 };
+/** Whether a box stands in a column, where its width takes no room from the others. */
+const isStacked = ({ parent }: Box): boolean => parent?.type === 'lin' && /^from[TB]$/.test(parent.param('linDir', 'fromL'));
 /** Size of a shape in a box of a size: what is turned is as large as the box can hold. */
 function turnedSize({ turn, node: { shape } }: Box, w: number, h: number): readonly [number, number] {
 	if (shape.rotation % 180 === 0 || shape.type === 'none') return [w, h];
@@ -325,7 +327,7 @@ export class Arranger {
 		}
 		if (type === 'w' || type === 'h' || type === 'diam') {
 			// Once its containers are smaller, a box does not grow any more.
-			if (!Number.isNaN(value) && type !== 'diam' && zoomed(box, type) < 1) return false;
+			if (type !== 'diam' && zoomed(box, type) < 1) return false;
 			const holder = box.groups.get(type)?.grown ?? box.grown;
 			const before = holder.get(type) ?? 1;
 			const base = valueOf(box, type)! / before;
@@ -338,7 +340,7 @@ export class Arranger {
 				return this.#textFits(box, scale);
 			};
 			// When the whole text fits at no width, that is enough at which each of its paragraphs would fit on a line of its own.
-			const nearly = type === 'w' && value !== Infinity ? (by: number): boolean => {
+			const nearly = type === 'w' && value !== Infinity && !isStacked(box) ? (by: number): boolean => {
 				attempt(by);
 				return this.#linesFit(box, scale);
 			} : undefined;
@@ -471,11 +473,17 @@ export class Arranger {
 				for (const next of children) {
 					// What counts is how much room the contents take up.
 					const rooms = { w: frameOf(next, 'w', next)!, h: frameOf(next, 'h', next)! };
-					for (const [type, by] of [['w', x], ['h', y]] as const) {
-						if (by === 1) continue;
+					for (const [type, all] of [['w', x], ['h', y]] as const) {
+						if (all === 1) continue;
+						const [fit, side] = type === 'w' ? (['fitX', 'fitY'] as const) : (['fitY', 'fitX'] as const);
+						const across = shape === 'each' && type !== first;
+						// An arrow stays as thick as it is, but not thicker than the row.
+						const by = across && next.type === 'conn' ? (next[type] > box[type] ? box[type] / next[type] : 1) : all;
+						// A side that goes by the other one has become smaller with that already.
+						if (across && next.owners.get(type) === next && !next.plain.has(type)) next[fit] = Math.min(next[fit], next[side]);
 						// A size that nothing sets stays that of the room, but what is inside becomes smaller.
 						if (shape === 'both' && !next.inner && !next.values.has(type)) {
-							next[type === 'w' ? 'fitX' : 'fitY'] *= by;
+							next[fit] *= by;
 							next[type === 'w' ? 'ownX' : 'ownY'] /= by;
 							continue;
 						}
@@ -483,7 +491,7 @@ export class Arranger {
 						const used = Math.max(next.inner?.[type] ?? 0, next.extent?.[type] ?? next[type]);
 						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) next[type === 'w' ? 'crossX' : 'crossY'] *= by;
 						else if (used && room && room !== Infinity) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
-						next[type === 'w' ? 'fitX' : 'fitY'] *= by;
+						next[fit] *= by;
 					}
 				}
 				evaluateBelow(box, this.root, budget);
