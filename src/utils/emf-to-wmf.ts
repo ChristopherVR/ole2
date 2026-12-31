@@ -6,7 +6,9 @@
  * @module utils/emf-to-wmf
  */
 
+import { boxesOf, combineAreas, type AreaChoice, type WorkLimit } from './area-combine.js';
 import { sharedArea, type ClipArea } from './clip-figures.js';
+import { areaOfLines, linesInside } from './line-area.js';
 import { NO_BRUSH, NO_PEN, WmfCanvas, type WmfBox, type WmfBrush, type WmfFigure, type WmfFont, type WmfPen, type WmfPoint } from './wmf-canvas.js';
 
 export class EmfConversionError extends Error {
@@ -18,7 +20,7 @@ const stop = (what: string): never => {
 
 const EMR = {
 	polyBezier: 2, polygon: 3, polyline: 4, polyBezierTo: 5, polylineTo: 6, polyPolyline: 7, polyPolygon: 8, windowExtent: 9, windowOrigin: 10, viewportExtent: 11, viewportOrigin: 12,
-	end: 14, mapMode: 17, backMode: 18, fillMode: 19, operation: 20, textAlign: 22, textColor: 24, backColor: 25, moveTo: 27, clipRect: 30, saveDc: 33, restoreDc: 34,
+	end: 14, mapMode: 17, backMode: 18, fillMode: 19, operation: 20, textAlign: 22, textColor: 24, backColor: 25, moveTo: 27, excludeClip: 29, clipRect: 30, saveDc: 33, restoreDc: 34,
 	world: 35, changeWorld: 36, select: 37, pen: 38, brush: 39, remove: 40, ellipse: 42, rectangle: 43, roundRect: 44, arc: 45, chord: 46, pie: 47, lineTo: 54, arcTo: 55, arcDirection: 57,
 	beginPath: 59, endPath: 60, closeFigure: 61, fillPath: 62, strokeAndFillPath: 63, strokePath: 64, flattenPath: 65, clipPath: 67, abortPath: 68, clipRegion: 75, bitBlt: 76, stretchBlt: 77,
 	bitsToDevice: 80, stretchBits: 81, font: 82, textOut: 84, polyBezier16: 85, polyPolygon16: 91, monoBrush: 93, bitmapBrush: 94, extendedPen: 95, alphaBlend: 114, gradient: 118,
@@ -34,6 +36,14 @@ const MAX_RECORDS = 1_000_000;
 const MAX_POINTS = 2_000_000;
 /** Places that are worked out where forms cut each other. */
 const MAX_CUTS = 20_000_000;
+/** Rows that a form is cut in to limit texts and bitmaps to it, and thinner lines than this stay lines when a form cuts them. */
+const [ROWS, THIN] = [256, 20];
+/** Steps along the sides of a triangle with three colours. */
+const MAX_STEPS = 32;
+/** How a new limit goes with the one before, by its number in the file. */
+const CHOICES: Readonly<Record<number, AreaChoice>> = { 1: (a, b) => a && b, 2: (a, b) => a || b, 3: (a, b) => a !== b, 4: (a, b) => a && !b };
+const EVERYWHERE: WmfBox = { left: -SIDE, top: -SIDE, right: 2 * SIDE, bottom: 2 * SIDE };
+const cornersOf = ({ left, top, right, bottom }: WmfBox): WmfPoint[] => [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }];
 const CURVE = 16;
 const TURN = 64;
 const STOCK = 0x80000000;
@@ -200,27 +210,55 @@ class Converter {
 		const [filled, lined] = [own ?? (fill ? brush : NO_BRUSH), line ? { ...pen, width: pen.width * this.#scale() } : NO_PEN];
 		this.#drawn = true;
 		if (!this.#state.form) return this.#canvas.paint(figures, lined, filled, fillMode === 2);
-		if (lined.style !== NO_PEN.style) stop('has lines that are cut out by a form that is not a rectangle');
-		const area = this.#shared({ figures: figures.map(({ points }) => points), winding: fillMode === 2 }, this.#state.form);
-		if (area.figures.length) this.#canvas.paint(area.figures.map((points) => ({ points, closed: true })), NO_PEN, filled, area.winding);
+		const { form } = this.#state;
+		const show = (area: ClipArea, colored: WmfBrush): void => {
+			const shared = this.#shared(area, form);
+			if (shared.figures.length) this.#canvas.paint(shared.figures.map((points) => ({ points, closed: true })), NO_PEN, colored, shared.winding);
+		};
+		if ('bitmap' in filled || filled.style !== 1) show({ figures: figures.map(({ points }) => points), winding: fillMode === 2 }, filled);
+		if (lined.style === NO_PEN.style) return;
+		// Windows draws broken lines only one pixel wide, so wider ones are areas.
+		if (lined.width >= THIN) return show(areaOfLines(figures, lined.width), { style: 0, color: lined.color, hatch: 0 });
+		const parts = linesInside(figures, form, this.#work) ?? stop('is too large');
+		if (parts.length) this.#canvas.paint(parts, lined, NO_BRUSH, false);
 	}
 	/** Windows metafiles are cut out by rectangles only, so areas are cut here. */
 	#shared(a: ClipArea, b: ClipArea): ClipArea {
 		const count = ({ figures }: ClipArea): number => figures.reduce((sum, { length }) => sum + length, 0);
 		if ((this.#cuts += count(a) * count(b)) > MAX_CUTS) stop('is too large');
-		return sharedArea(a, b) ?? stop('has a form that is cut out by another one, and both have dents or holes');
+		return sharedArea(a, b) ?? this.#combined(a, b, 1);
+	}
+	readonly #work: WorkLimit = { take: (amount) => (this.#cuts += amount) <= MAX_CUTS };
+	#combined(a: ClipArea, b: ClipArea, mode: number): ClipArea {
+		return combineAreas(a, b, CHOICES[mode]!, this.#work) ?? stop('is too large');
+	}
+	/** Draw something that cannot be cut once for every rectangle of the form. */
+	#inForm(bounds: WmfBox, draw: (box?: WmfBox) => void): void {
+		const { clip, form } = this.#state;
+		this.#drawn = true;
+		if (!form) return draw();
+		const limits = clip ? { left: Math.max(clip.left, bounds.left), top: Math.max(clip.top, bounds.top), right: Math.min(clip.right, bounds.right), bottom: Math.min(clip.bottom, bounds.bottom) } : bounds;
+		for (const box of boxesOf(form, limits, SIDE / ROWS, this.#work) ?? stop('is too large')) {
+			this.#canvas.clip(box);
+			draw(box);
+			if ((this.#points += 100) > MAX_POINTS) stop('is too large');
+		}
+		this.#canvas.clip(clip);
 	}
 	/** Colours that change along one side of a rectangle: every step covers all that follow. */
 	#gradient(): void {
 		const [vertices, count, mode] = [this.#uint(16), this.#uint(20), this.#uint(24)];
-		if (mode > 1) stop('has a gradient between three places');
-		if (vertices > this.#size || count > this.#size || 28 + vertices * 16 + count * 8 > this.#size) stop('is damaged');
+		if (mode > 2 || vertices > this.#size || count > this.#size || 28 + vertices * 16 + count * (mode === 2 ? 12 : 8) > this.#size) stop('is damaged');
 		const vertex = (at: number): { x: number; y: number; color: number[] } => {
 			const index = this.#uint(at);
 			if (index >= vertices) stop('is damaged');
 			const start = 28 + index * 16;
 			return { x: this.#int(start), y: this.#int(start + 4), color: [8, 10, 12].map((step) => this.#view.getUint16(this.#start + start + step, true) / 257) };
 		};
+		if (mode === 2) {
+			for (let i = 0; i < count; i++) this.#triangle([0, 4, 8].map((step) => vertex(28 + vertices * 16 + i * 12 + step)));
+			return;
+		}
 		for (let i = 0; i < count; i++) {
 			const pair = [vertex(28 + vertices * 16 + i * 8), vertex(32 + vertices * 16 + i * 8)] as const;
 			const [from, to] = (mode ? pair[0].y <= pair[1].y : pair[0].x <= pair[1].x) ? pair : [pair[1], pair[0]];
@@ -233,6 +271,21 @@ class Converter {
 				this.#paint([this.#sides({ left, top, right: to.x, bottom: to.y })], true, false, { style: 0, color: red | (green << 8) | (blue << 16), hatch: 0 });
 			}
 		}
+	}
+	/** Colours between three places, as small triangles of one colour each. */
+	#triangle(corners: readonly { readonly x: number; readonly y: number; readonly color: readonly number[] }[]): void {
+		const most = Math.max(...[0, 1, 2].map((k) => Math.max(...corners.map(({ color }) => color[k]!)) - Math.min(...corners.map(({ color }) => color[k]!))));
+		const steps = Math.min(MAX_STEPS, Math.max(1, Math.ceil(most / 6)));
+		const mix = (read: (corner: (typeof corners)[number]) => number, [a, b]: readonly [number, number]): number => (read(corners[0]!) * (steps - a - b) + read(corners[1]!) * a + read(corners[2]!) * b) / steps;
+		for (let a = 0; a < steps; a++)
+			for (let b = 0; a + b < steps; b++)
+				for (const places of [[[a, b], [a + 1, b], [a, b + 1]], ...(a + b + 1 < steps ? [[[a + 1, b], [a + 1, b + 1], [a, b + 1]]] : [])] as unknown as (readonly [number, number])[][]) {
+					if ((this.#points += 3) > MAX_POINTS) stop('is too large');
+					const middle = [(places[0]![0] + places[1]![0] + places[2]![0]) / 3, (places[0]![1] + places[1]![1] + places[2]![1]) / 3] as const;
+					// Steps of 4 keep the number of brushes low.
+					const [red, green, blue] = [0, 1, 2].map((k) => Math.min(255, Math.round(mix(({ color }) => color[k]!, middle) / 4) * 4)) as [number, number, number];
+					this.#paint([{ closed: true, points: places.map((place) => this.#mapped({ x: mix(({ x }) => x, place), y: mix(({ y }) => y, place) })) }], true, false, { style: 0, color: red | (green << 8) | (blue << 16), hatch: 0 });
+				}
 	}
 	/** Lines that go on from the current place. In a path they belong to the figure that is open. */
 	#continue(points: readonly WmfPoint[]): void {
@@ -295,12 +348,23 @@ class Converter {
 		this.#draw([{ points, closed: true }], true);
 	}
 	/** Rectangles limit the drawing in the result as well; any other form is kept to cut areas with. */
-	#clip(figures: readonly (readonly WmfPoint[])[]): void {
+	#clip(figures: readonly (readonly WmfPoint[])[], mode = 1, winding = this.#state.fillMode === 2): void {
+		if (mode === 5) {
+			this.#state.clip = this.#state.form = undefined;
+			this.#canvas.clip(undefined);
+		} else if (mode !== 1) {
+			if (!CHOICES[mode]) stop('is damaged');
+			const { clip = EVERYWHERE, form } = this.#state;
+			const now: ClipArea = { figures: [cornersOf(clip)], winding: true };
+			this.#state.form = this.#combined(form ? this.#shared(form, now) : now, { figures, winding }, mode);
+			this.#state.clip = undefined;
+			return this.#canvas.clip(undefined);
+		}
 		const points = figures[0] ?? [];
 		const [xs, ys] = [points.map((point) => point.x), points.map((point) => point.y)];
 		if (!points.length) stop('is cut out in a way that is not supported');
 		if (figures.length > 1 || points.some((point) => ![Math.min(...xs), Math.max(...xs)].some((x) => Math.abs(point.x - x) < 1) || ![Math.min(...ys), Math.max(...ys)].some((y) => Math.abs(point.y - y) < 1))) {
-			const form = { figures, winding: this.#state.fillMode === 2 };
+			const form = { figures, winding };
 			this.#state.form = this.#state.form ? this.#shared(form, this.#state.form) : form;
 			return;
 		}
@@ -310,15 +374,17 @@ class Converter {
 		this.#canvas.clip(this.#state.clip);
 	}
 	#clipTo(size: number, mode: number): void {
-		if (mode !== 1 && mode !== 5) stop('is cut out in a way that is not supported');
-		if (mode === 5) this.#state.clip = this.#state.form = undefined;
-		if (!size) return this.#canvas.clip(undefined);
+		if (!size) {
+			if (mode !== 5) stop('is cut out in a way that is not supported');
+			this.#state.clip = this.#state.form = undefined;
+			return this.#canvas.clip(undefined);
+		}
 		// A region: a header of 32 bytes, then rectangles in places on the device.
 		const count = this.#uint(16);
-		if (count !== 1) stop('is cut out by a form that is not a rectangle');
-		const { left, top, right, bottom } = this.#box(8 + this.#uint(8));
+		const start = 8 + this.#uint(8);
+		if (count > this.#size / 16 || (this.#points += count * 4) > MAX_POINTS) stop('is damaged');
 		const [a, , , d, e, f] = this.#fit;
-		this.#clip([[{ x: left * a + e, y: top * d + f }, { x: right * a + e, y: bottom * d + f }]]);
+		this.#clip(Array.from({ length: count }, (_, i) => cornersOf(this.#box(start + i * 16)).map(({ x, y }) => ({ x: x * a + e, y: y * d + f }))), mode, true);
 	}
 	/** Header, colours and pixels of a bitmap in one piece. */
 	#dib(at: number): Uint8Array {
@@ -330,13 +396,18 @@ class Converter {
 		all.set(pixels, head.length);
 		return all;
 	}
-	#image(target: WmfBox, source: { x: number; y: number; width: number; height: number }, bitmap: Uint8Array, usage: number, operation: number): void {
+	#image(target: WmfBox, source: { x: number; y: number; width: number; height: number }, stored: Uint8Array, usage: number, operation: number): void {
+		const bitmap = inFullColor(stored);
 		const [a, b, c, d] = this.#shown;
-		if (this.#state.form) stop('has a bitmap that is cut out by a form that is not a rectangle');
 		if (Math.abs(b) + Math.abs(c) > 1e-3 * (Math.abs(a) + Math.abs(d))) stop('has a turned bitmap');
 		const [from, to] = [this.#mapped({ x: target.left, y: target.top }), this.#mapped({ x: target.right, y: target.bottom })];
-		this.#canvas.bitmap({ x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y }, source, bitmap, usage, operation);
-		this.#drawn = true;
+		const place = { x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y };
+		const bounds = { left: Math.min(from.x, to.x), top: Math.min(from.y, to.y), right: Math.max(from.x, to.x), bottom: Math.max(from.y, to.y) };
+		this.#inForm(bounds, (box) => {
+			const part = box && rowsOf(bitmap, source, place, box, usage);
+			this.#canvas.bitmap(part?.place ?? place, part?.source ?? source, part?.bitmap ?? bitmap, usage, operation);
+			if ((this.#points += (part?.bitmap ?? bitmap).length / 8) > MAX_POINTS && box) stop('is too large');
+		});
 	}
 	#target(at: number, size = at + 8): WmfBox {
 		const [x, y] = [this.#int(at), this.#int(at + 4)];
@@ -365,7 +436,6 @@ class Converter {
 		const [count, offset, options, spaces] = [this.#uint(36), this.#uint(40), this.#uint(44), this.#uint(64)];
 		if (options & OPAQUE) this.#paint([this.#sides(this.#box(48))], false, false, { style: 0, color: backColor, hatch: 0 });
 		if (!count) return;
-		if (this.#state.form) stop('has text that is cut out by a form that is not a rectangle');
 		if (options & (GLYPHS | BOTH_WAYS) || textAlign & 1) stop('has text without letters or a place');
 		if (count > this.#size) stop('is damaged');
 		const letters = this.#part(offset, count * 2);
@@ -387,8 +457,11 @@ class Converter {
 		const turn = Math.round(((-Math.atan2(b, a) * 180) / Math.PI) * 10);
 		const turned = { ...font, height: font.height * scale, escapement: (((font.escapement + turn) % 3600) + 3600) % 3600 };
 		this.#canvas.background(backMode === 2, backColor);
-		this.#canvas.text(this.#mapped({ x: this.#int(28), y: this.#int(32) }), text, advances, turned, textColor, textAlign);
-		this.#drawn = true;
+		const at = this.#mapped({ x: this.#int(28), y: this.#int(32) });
+		this.#inForm(EVERYWHERE, () => {
+			this.#canvas.background(backMode === 2, backColor);
+			this.#canvas.text(at, text, advances, turned, textColor, textAlign);
+		});
 	}
 	#font(): Made {
 		const byte = (at: number): number => this.#part(at + 8, 1)[0]!;
@@ -487,15 +560,11 @@ class Converter {
 				return this.#finishPath(type !== EMR.strokePath, type !== EMR.fillPath);
 			case EMR.clipPath: {
 				const mode = this.#uint(0);
-				if (mode !== 1 && mode !== 5) stop('is cut out in a way that is not supported');
-				if (mode === 5) {
-					state.clip = state.form = undefined;
-					this.#canvas.clip(undefined);
-				}
 				const figures = (this.#ended ?? []).map(({ points }) => points).filter(({ length }) => length > 1);
 				this.#ended = undefined;
-				return this.#clip(figures);
+				return this.#clip(figures, mode);
 			}
+			case EMR.excludeClip: return this.#clip([this.#sides(this.#box(0)).points], 4);
 			case EMR.clipRect: return this.#clip([this.#sides(this.#box(0)).points]);
 			case EMR.clipRegion: return this.#clipTo(this.#uint(0), this.#uint(4));
 			case EMR.gradient: return this.#gradient();
@@ -512,6 +581,52 @@ class Converter {
 			default: return stop(`has a drawing record of kind ${type} that is not supported`);
 		}
 	}
+}
+/** The rows of a bitmap that a box shows, so that every box holds only its own. Packed bitmaps stay whole. */
+function rowsOf(bitmap: Uint8Array, source: { x: number; y: number; width: number; height: number }, place: { x: number; y: number; width: number; height: number }, box: WmfBox, usage: number): { bitmap: Uint8Array; source: typeof source; place: typeof place } | undefined {
+	const view = new DataView(bitmap.buffer, bitmap.byteOffset, bitmap.byteLength);
+	const [header, width, rows, depth, packing] = [view.getUint32(0, true), view.getInt32(4, true), view.getInt32(8, true), view.getUint16(14, true), view.getUint32(16, true)];
+	const stride = Math.ceil((width * depth) / 32) * 4;
+	const colors = view.getUint32(32, true) || (depth <= 8 ? 1 << depth : 0);
+	const pixels = header + colors * (usage ? 2 : 4) + (packing === 3 && header === 40 ? 12 : 0);
+	if ((packing !== 0 && packing !== 3) || width <= 0 || !rows || source.height <= 0 || !place.height || pixels + stride * Math.abs(rows) > bitmap.length) return undefined;
+	if (rows < 0 && (source.y || source.height !== -rows)) return undefined;
+	// Rows of the source count from the bottom.
+	const at = (y: number): number => source.y + source.height * (1 - (y - place.y) / place.height);
+	const [low, high] = [at(box.top), at(box.bottom)].sort((a, b) => a - b) as [number, number];
+	const [from, to] = [Math.max(source.y, Math.floor(low)), Math.min(source.y + source.height, Math.ceil(high))];
+	if (to <= from || from < 0 || to > Math.abs(rows)) return undefined;
+	const next = new Uint8Array(pixels + (to - from) * stride);
+	next.set(bitmap.subarray(0, pixels));
+	const first = rows > 0 ? from : -rows - to;
+	next.set(bitmap.subarray(pixels + first * stride, pixels + (first + to - from) * stride), pixels);
+	const head = new DataView(next.buffer);
+	head.setInt32(8, Math.sign(rows) * (to - from), true);
+	head.setUint32(20, (to - from) * stride, true);
+	const line = (row: number): number => place.y + place.height * (1 - (row - source.y) / source.height);
+	return { bitmap: next, source: { ...source, y: 0, height: to - from }, place: { ...place, y: line(to), height: line(from) - line(to) } };
+}
+/** Windows' newer drawing library (GDI+) leaves out bitmaps of 16 bits a pixel in these files, so they get 24. */
+function inFullColor(bitmap: Uint8Array): Uint8Array {
+	const view = new DataView(bitmap.buffer, bitmap.byteOffset, bitmap.byteLength);
+	const [header, width, rows, depth, packing] = [view.getUint32(0, true), view.getInt32(4, true), Math.abs(view.getInt32(8, true)), view.getUint16(14, true), view.getUint32(16, true)];
+	const [from, to] = [Math.ceil((width * 16) / 32) * 4, Math.ceil((width * 24) / 32) * 4];
+	const masked = packing === 3;
+	const start = header + (masked && header === 40 ? 12 : 0) + view.getUint32(32, true) * 4;
+	if (depth !== 16 || header < 40 || (packing !== 0 && !masked) || width <= 0 || start + from * rows > bitmap.length) return bitmap;
+	const masks = masked ? [48, 44, 40].map((at) => view.getUint32(at, true)) : [0x1f, 0x3e0, 0x7c00];
+	const next = new Uint8Array(40 + to * rows);
+	next.set(bitmap.subarray(0, 40));
+	const head = new DataView(next.buffer);
+	head.setUint32(0, 40, true);
+	head.setUint16(14, 24, true);
+	[16, 20, 32, 36].forEach((at) => head.setUint32(at, at === 20 ? to * rows : 0, true));
+	for (let y = 0; y < rows; y++)
+		for (let x = 0; x < width; x++) {
+			const value = view.getUint16(start + y * from + x * 2, true);
+			masks.forEach((mask, i) => (next[40 + y * to + x * 3 + i] = mask ? Math.round((((value & mask) >>> 0) / mask) * 255) : 0));
+		}
+	return next;
 }
 /** A bitmap whose pixels are more or less transparent, as it looks on white. */
 function onWhite(bitmap: Uint8Array, all: number, own: boolean): Uint8Array {
