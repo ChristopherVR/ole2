@@ -6,10 +6,10 @@
  *
  * @module legacy-excel-pivot-cube
  */
+import { compareItems } from './legacy-excel-pivot-items.js';
 import { ByteWriter, MAX_RECORD_DATA, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import { readPivotCache, type CacheField, type PivotCacheData } from './legacy-excel-pivot-cache.js';
-import { compareItems } from './legacy-excel-pivot-layout.js';
 import { cubeConnection, HIERARCHY_BITS, readDetails, readDimensions } from './legacy-excel-pivot-cube-source.js';
 import { newField, topFilter, type NewerView } from './legacy-excel-pivot-newer.js';
 import { isChosen, isForValue, moveRule, placeSorts, sorts } from './legacy-excel-pivot-rules.js';

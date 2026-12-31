@@ -12,7 +12,7 @@ import { byValue, labelPasses, quickSort, valuePasses } from './legacy-excel-piv
 import { sortFunction, sortValue } from './legacy-excel-pivot-rules.js';
 import { readNewer, type NewerView, type PivotFilter } from './legacy-excel-pivot-newer.js';
 import { mergeRuns, middles, newerCells, newerHead, type PivotLook } from './legacy-excel-pivot-newer-cells.js';
-import { dateParts, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
+import { amount, compareItems, dateParts, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import {
 	ALL_ITEMS,
 	BLANK_LINE,
@@ -71,32 +71,6 @@ const ERROR_CODES = new Map(Object.entries(BIFF_ERRORS).map(([code, text]) => [t
 const COUNT_NUMBERS = 6;
 /** What each function is calculated from. Records are always counted. */
 const GATHERED = [['sum'], [], ['sum', 'count'], ['max'], ['min'], ['product'], ['count'], ...Array.from({ length: 4 }, () => ['sum', 'count', 'squares'])];
-/** Lists that sort by position, not by text. */
-const LISTS = [
-	'sun mon tue wed thu fri sat',
-	'sunday monday tuesday wednesday thursday friday saturday',
-	'jan feb mar apr may jun jul aug sep oct nov dec',
-	'january february march april may june july august september october november december',
-].map((list) => list.split(' '));
-
-/** Ascending order of items: numbers and dates, text, logical values, errors, blank. */
-export function compareItems(a: PivotItem, b: PivotItem): number {
-	const rank = (item: PivotItem): number =>
-		item === null ? 4 : typeof item === 'number' || isDate(item) ? 0 : typeof item === 'string' ? 1 : typeof item === 'boolean' ? 2 : 3;
-	const [x, y] = [rank(a), rank(b)];
-	if (x !== y) return x - y;
-	if (typeof a === 'string' && typeof b === 'string') {
-		for (const list of LISTS) {
-			const [i, k] = [list.indexOf(a.toLowerCase()), list.indexOf(b.toLowerCase())];
-			if (i >= 0 && k >= 0) return i - k;
-		}
-		return compareText(a, b);
-	}
-	if (x === 0) return amount(a) - amount(b);
-	if (x === 2) return Number(a) - Number(b);
-	return itemKey(a) < itemKey(b) ? -1 : itemKey(a) > itemKey(b) ? 1 : 0;
-}
-const amount = (item: PivotItem): number => (typeof item === 'number' ? item : isDate(item) ? item.date : 0);
 
 type Result = number | null | { error: XlsErrorCode };
 
