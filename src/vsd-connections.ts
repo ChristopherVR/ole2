@@ -20,6 +20,7 @@ import {
 	vsdSimpleRoute,
 	type VsdBox,
 	type VsdRoutePoint,
+	type VsdRoutePart,
 	type VsdRouteTarget,
 } from './vsd-route.js';
 import type { VsdRouteSpacing } from './vsd-route-boxes.js';
@@ -517,7 +518,29 @@ function targetOf(
 		);
 		return { box, outline: { corners: shape, arcs }, upright: false, group, exact };
 	}
-	return { box, outline: { corners }, upright: !turned, group, exact };
+	const parts = group && outline?.kind === 'box' ? partsOf(sheets, shapeId, stored) : undefined;
+	// A part that fills the group stands for it, turned or not. Others were measured in groups that are not turned.
+	const isFilled = parts?.some((part) => part.plain && part.corners.every((point, i) => samePath([point], [corners[i]!])));
+	if (!parts || isFilled) return { box, outline: { corners }, upright: !turned, group, exact };
+	return { box, outline: { corners }, upright: !turned, group, exact: exact && !turned, parts };
+}
+
+/** The shapes in a group. */
+function partsOf(
+	sheets: VsdPageSheets,
+	groupId: number,
+	stored: boolean,
+): (VsdRoutePart & { readonly plain: boolean; readonly corners: readonly VsdRoutePoint[] })[] {
+	return sheets.shapes.filter(({ parentId }) => parentId === groupId).map(({ id, kind }) => {
+		const sheet = sheets.get(id);
+		const box = boxOf(sheets, sheet, stored);
+		const plain = kind !== 'guide' && kind !== 'group' && !sheet.isOneDimensional() && readVsdOutline(sheet, false)?.kind === 'box';
+		const { width, height, toPage } = vsdPlaceOf(sheets, sheet, stored);
+		const corners = [toPage(0, 0), toPage(width, 0), toPage(width, height), toPage(0, height)];
+		const [from, to] = corners as [VsdRoutePoint, VsdRoutePoint];
+		const isUpright = Math.abs(from.x - to.x) < SAME || Math.abs(from.y - to.y) < SAME;
+		return { box, upright: plain && isUpright, plain, corners };
+	});
 }
 
 /** Room that the page wants around shapes and lines. The scale of the page does not change it. */
@@ -607,8 +630,8 @@ export function planVsdRoute(
 		if (taken.has(shape.id) || added?.has(shape.id) || shape.kind === 'guide') return [];
 		const sheet = sheets.get(shape.id);
 		if (sheet.isOneDimensional() || !isObstacle(sheets, sheet, glued)) return [];
-		// A part of a group is avoided by itself; what the parts of a joined group do was not measured.
-		if (ownersOf(sheets, shape.id).some((id) => taken.has(id) || added?.has(id))) return [];
+		// A part of a group is avoided by itself, beside another part that is joined too. The parts of a joined group are not.
+		if (ownersOf(sheets, shape.id).some((id) => ends.includes(id) || added?.has(id))) return [];
 		return [vsdObstacle(boxOf(sheets, sheet, stored), paths)];
 	});
 	if (gone) obstacles.push(vsdObstacle(gone, paths));

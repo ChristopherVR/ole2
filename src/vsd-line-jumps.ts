@@ -20,11 +20,12 @@ const POLYLINE_TO = 0xc1;
 const REACH = 1 / 24;
 const EPSILON = 1e-6;
 const SAME = 2e-6;
-/** Nearer to a corner, or to another arc, Visio may leave an arc out. */
+/** Nearer to a corner than half its width Visio leaves an arc out, and arcs that overlap become one. That close to
+ * these limits it is not known. */
+const DOUBT = 0.001;
+/** Nearer to a corner, or to another one, Visio may leave out a jump that is no arc or has another size. */
 const CORNER_ROOM = 0.1;
 const JUMP_ROOM = 0.5;
-/** Parallel lines nearer than this may be drawn side by side. */
-const LINE_ROOM = 0.25;
 const MAX_JUMPS = 10_000;
 
 export interface VsdDrawnPath {
@@ -65,6 +66,7 @@ export interface VsdLineJump extends VsdRoutePoint {
 }
 
 type JumpForm = Pick<VsdLineJump, 'reach' | 'bow' | 'sided'>;
+const isUsualArc = ({ reach, bow, sided }: JumpForm): boolean => !!bow && !sided && Math.abs(reach - REACH) < 1e-4;
 
 /** Which lines of a page jump over others, and how. */
 export interface VsdJumpRule {
@@ -255,6 +257,10 @@ export interface VsdCrossedLine {
 	readonly inFront: boolean;
 }
 
+/** How far from the ends of both an upright and a level line these cross; less than 0 where they do not. */
+const insideOf = (up: VsdBox, flat: VsdBox): number =>
+	Math.min(up.left - flat.left, flat.right - up.left, flat.bottom - up.bottom, up.top - flat.bottom);
+
 /** Places where a path jumps over others. */
 export function vsdJumps(
 	path: readonly VsdRoutePoint[],
@@ -267,11 +273,9 @@ export function vsdJumps(
 	return vsdPathBoxes(path).flatMap((box) => {
 		const [up, flat] = [isUpright(box), isLevel(box)];
 		if (up === flat || over === (up ? 'level' : 'upright')) return [];
+		const room = isUsualArc(up ? upright : level) ? REACH : 0;
 		return lines
-			.filter((line) => (up ? isLevel(line) : isUpright(line)) &&
-				(up
-					? line.bottom > box.bottom && line.bottom < box.top && box.left > line.left && box.left < line.right
-					: line.left > box.left && line.left < box.right && box.bottom > line.bottom && box.bottom < line.top))
+			.filter((line) => (up ? isLevel(line) : isUpright(line)) && (up ? insideOf(box, line) : insideOf(line, box)) > room)
 			.map((line) => (up
 				? { x: box.left, y: line.bottom, upright: true, ...upright }
 				: { x: line.left, y: box.bottom, upright: false, ...level }));
@@ -294,7 +298,8 @@ export const hasJumpRoom = (jumps: readonly VsdLineJump[]): boolean =>
 		jumps.every((b, k) => {
 			if (k <= i || a.upright !== b.upright) return true;
 			const [along, across] = a.upright ? (['y', 'x'] as const) : (['x', 'y'] as const);
-			return Math.abs(a[across] - b[across]) > EPSILON || Math.abs(a[along] - b[along]) >= JUMP_ROOM * sizeOf(a.reach);
+			const room = isUsualArc(a) ? 2 * REACH + DOUBT : JUMP_ROOM * sizeOf(a.reach);
+			return Math.abs(a[across] - b[across]) > EPSILON || Math.abs(a[along] - b[along]) >= room;
 		}));
 
 /** Whether all the arcs of a line are among others. */
@@ -307,23 +312,18 @@ export const sameJumps = (a: readonly VsdLineJump[], b: readonly VsdLineJump[]):
 		Math.abs(item.x - x) < SAME && Math.abs(item.y - y) < SAME &&
 		item.upright === upright && item.bow === bow && item.sided === sided && Math.abs(item.reach - reach) < SAME));
 
-/** Whether two paths are so near each other, or cross so near a corner, that Visio may draw them in
- * another way. */
+/** Whether two paths cross so near a corner that Visio may draw no jump there. */
 export function vsdPathsConflict(
 	a: readonly VsdRoutePoint[],
 	b: readonly VsdRoutePoint[],
 	{ level, upright }: VsdJumpRule,
 ): boolean {
 	const lines = vsdPathBoxes(b);
+	const isUsual = isUsualArc(level) && isUsualArc(upright);
 	const room = CORNER_ROOM * sizeOf(Math.max(level.reach, upright.reach));
 	return vsdPathBoxes(a).some((one) => lines.some((other) => {
-		const x = Math.max(one.left - other.right, other.left - one.right);
-		const y = Math.max(one.bottom - other.top, other.bottom - one.top);
-		if (isUpright(one) === isUpright(other)) return x < LINE_ROOM && y < LINE_ROOM;
-		const [up, flat] = isUpright(one) ? [one, other] : [other, one];
-		const inside = Math.min(
-			up.left - flat.left, flat.right - up.left, flat.bottom - up.bottom, up.top - flat.bottom,
-		);
-		return inside > -room && inside < room && x < room && y < room;
+		if (isUpright(one) === isUpright(other)) return false;
+		const inside = isUpright(one) ? insideOf(one, other) : insideOf(other, one);
+		return isUsual ? Math.abs(inside - REACH) < DOUBT : inside > -room && inside < room;
 	}));
 }

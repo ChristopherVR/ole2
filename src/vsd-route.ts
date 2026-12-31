@@ -39,6 +39,8 @@ export interface VsdRouteTarget {
 	/** The outline is the box itself. */
 	readonly upright: boolean;
 	readonly group: boolean;
+	/** What is in a group that draws nothing itself. A line goes on to the first of these that it meets. */
+	readonly parts?: readonly VsdRoutePart[];
 	/** Lines end at the connection point in the middle of each side of the box. */
 	readonly pinned?: boolean;
 	/** The connector is glued to this point of a shape; `box` is the point alone. */
@@ -47,6 +49,13 @@ export interface VsdRouteTarget {
 	readonly free?: boolean;
 	/** False where the outline is only a stand-in for one that Visio computes otherwise. */
 	readonly exact: boolean;
+}
+
+/** A shape in a group that a connector is glued to. */
+export interface VsdRoutePart {
+	readonly box: VsdBox;
+	/** Whether its outline is the box. */
+	readonly upright: boolean;
 }
 
 export interface VsdRoute {
@@ -147,6 +156,28 @@ function meet({ outline }: VsdRouteTarget, outside: Point, inside: Point) {
 	return best === undefined ? undefined : { corner, point: { x: outside.x + dx * best, y: outside.y + dy * best } };
 }
 
+/** How near to a corner of a part it is not known whether a line meets it. */
+const GRAZE = 0.002;
+
+/** Where a line that comes to the middle of a side of a group from `outside` ends: at the first part, or at the box
+ * where it meets none. Undefined where that is not known. */
+function meetPart(parts: readonly VsdRoutePart[], end: Point, outside: Point): Point | undefined {
+	const upright = Math.abs(end.x - outside.x) < 1e-6;
+	if (!upright && Math.abs(end.y - outside.y) >= 1e-6) return undefined;
+	const [across, along] = upright ? [end.x, end.y] : [end.y, end.x];
+	const way = Math.sign(along - (upright ? outside.y : outside.x));
+	const met = parts.flatMap((part) => {
+		const { left, right, bottom, top } = part.box;
+		const [low, high, near] = upright ? [left, right, way > 0 ? bottom : top] : [bottom, top, way > 0 ? left : right];
+		return across > low - GRAZE && across < high + GRAZE
+			? [{ near, depth: (near - along) * way, sure: part.upright && across > low + GRAZE && across < high - GRAZE }] : [];
+	}).sort((a, b) => a.depth - b.depth);
+	const [first] = met;
+	if (!first) return end;
+	if (!first.sure) return undefined;
+	return upright ? { x: end.x, y: first.near } : { x: first.near, y: end.y };
+}
+
 /** Ends of the line through the centres of two shapes that overlap. It leaves the first shape, and ends at
  * the near side of the other, or at its far side if it begins in the box around that. If the centre of the
  * other lies in the box around the first shape, it begins at the back of the first. */
@@ -243,6 +274,13 @@ export function vsdRoute(
 		let sure = known && exact;
 		const clip = (target: VsdRouteTarget, end: Point, next: Point): Point => {
 			const length = Math.hypot(next.x - end.x, next.y - end.y);
+			if (target.parts && length) {
+				const point = meetPart(target.parts, end, next);
+				const isMoved = !point || Math.abs(point.x - end.x) + Math.abs(point.y - end.y) > 1e-6;
+				// Beside glue to a point, a loose end or another shape this was not measured.
+				if (!point || (isMoved && (from.at || to.at || from.free || to.free || !isRightAngledVsdStyle(style)))) sure = false;
+				return point ?? end;
+			}
 			if (target.upright || target.pinned || !length) return end;
 			const depth = target.box.right - target.box.left + target.box.top - target.box.bottom;
 			const inside = {

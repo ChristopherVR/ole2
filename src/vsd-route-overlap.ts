@@ -25,6 +25,18 @@ function isWellOver(a: VsdBox, b: VsdBox): boolean {
 	return Math.min(a.right, b.right) - Math.max(a.left, b.left) >= least && Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom) >= least;
 }
 
+/** Where the ways around two sides are nearly as long, Visio did not always take the shorter one. */
+const NEARER = 0.1;
+
+/** Whether a path around one side is clearly shorter than around the others. */
+function isClearlyNearest(a: VsdBox, b: VsdBox, path: readonly VsdRoutePoint[]): boolean {
+	const [across, up] = [Math.abs(middleX(a) - middleX(b)), Math.abs(middleY(a) - middleY(b))];
+	const lengths = { right: Math.abs(a.right - b.right) + up, left: Math.abs(a.left - b.left) + up, top: Math.abs(a.top - b.top) + across, bottom: Math.abs(a.bottom - b.bottom) + across };
+	const [start, next] = path as [VsdRoutePoint, VsdRoutePoint];
+	const side = Math.abs(start.y - next.y) < EPSILON ? (next.x > start.x ? 'right' : 'left') : next.y > start.y ? 'top' : 'bottom';
+	return (Object.keys(lengths) as (keyof typeof lengths)[]).every((name) => name === side || lengths[name] >= lengths[side] + NEARER);
+}
+
 /** Path that Visio draws; undefined where it is not known. */
 export function vsdOverlapPath(
 	a: VsdBox,
@@ -36,7 +48,7 @@ export function vsdOverlapPath(
 	if (style === STRAIGHT) {
 		// Around the nearest side, as right-angled ones.
 		const route = vsdBoxRoute(a, b, spacing);
-		return route?.known ? route.path : undefined;
+		return route?.known && isClearlyNearest(a, b, route.path) ? route.path : undefined;
 	}
 	if (FLOW.has(style)) return isUsualVsdSpacing(spacing) ? aroundCorner(a, b) : undefined;
 	if (!RIGHT_SIDE.has(style)) return undefined;

@@ -386,7 +386,9 @@ function pastOthers(from: VsdMazeEnd, to: VsdMazeEnd, others: readonly VsdBox[],
 	const ways = shortestPaths(from, to, pads, pad).find((way) => way.corners === corners)?.paths ?? [];
 	const isOther = (way: readonly Point[]): boolean =>
 		way.some(({ x, y }, i) => !isSame(x, path[i]!.x) || !isSame(y, path[i]!.y));
-	return ways.some((way) => isOther(way) && isPast(way)) ? undefined : path;
+	// With other spacing Visio also took one that comes nearer to another shape.
+	const usual = isSame(pad.x, VSD_MAZE_PAD) && isSame(pad.y, VSD_MAZE_PAD);
+	return ways.some((way) => isOther(way) && (!usual || isPast(way))) ? undefined : path;
 }
 
 /** Path of the connector, if Visio is known to draw it that way. `obstacles` are the shapes that it leads
@@ -404,6 +406,8 @@ export function vsdMazeRoute(
 	if (past) return past;
 	const { avenueSize, blockSize } = spacing;
 	const usual = isSame(pad.x, VSD_MAZE_PAD) && isSame(pad.y, VSD_MAZE_PAD);
+	// How other shapes are led around with other spacing is not settled.
+	if (!usual && obstacles.length) return undefined;
 	const whole: VsdBox = { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), bottom: Math.min(a.bottom, b.bottom), top: Math.max(a.top, b.top) };
 	// Stubs that meet between two sides that look at each other are halved.
 	const ahead = { R: b.left - a.right, L: a.left - b.right, T: b.bottom - a.top, B: a.bottom - b.top }[from.side];
