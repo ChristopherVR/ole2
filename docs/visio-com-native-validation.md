@@ -402,6 +402,24 @@ All of these were compared with Visio 16.
   that this package had written and showed the same paths (`native-led-anew.vsd`). Beside a shape that a connector leaves
   to the right or upwards, other lines keep a little farther away only if the width or height of the shape does not get smaller in single precision;
   earlier versions of this package did not know that and wrote some lines beside such a shape 1/64 inch off.
+- **Connectors among shapes, points and free ends.** Later rounds measured about 29,000 single connectors. The last 3,550
+  were made with new numbers after the rules were final: 2,102 were written, none differed from Visio, and the others were
+  refused. They were 600 with shapes in the way (573 written), 550 with one or no glued end (410), 650 between two
+  connection points (285), 1,200 from a point to a whole shape (646) and 550 between shapes that overlap, in all styles
+  (188). In 751 from a point to a whole shape just before them two differed, and the rule was made narrower. 500 more
+  between shapes that overlap gave 280. `led-routes.json` holds 280 connectors of these rounds.
+- **Pages with several connectors.** 750 pages were drawn event by event in Visio and by this package, again with new
+  numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
+  connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the
+  one change of the order that was not written `doc.simpleRoutes` lists the connector. On 550 more
+  pages 398 moves of groups and shapes were written and none differed. `page-events.json` holds 52 pages.
+- **Type of a line.** 36 lines with `ObjType` 0, 1 or 2 and none, one or two glued ends: a shape that came in the way
+  changed only lines with 2. When the shape of a glued line with 0 or 1 moved, Visio kept its form.
+- **Parts of groups.** Of 250 connectors that are glued to a group or to one of its parts, all 66 to a part avoid the other
+  parts that connectors avoid, and all 184 to the whole group cross its parts freely.
+- **Jumps near corners and each other.** A jump goes when it is nearer to a corner than half its width, and jumps that
+  overlap become one. This held in 1,080 drawings with arcs and 600 with the other forms, apart from those within 0.001
+  inch of the limits (`near-jumps.json` holds 100).
 - **Instances.** The record that finds the shapes of a master in an instance held a wrong place in files of earlier
   versions of this package. Now 23 instances of upgraded drawings, and the connectors and instances of new ones, follow a
   change of their size in Visio as Visio's own do; 8 of the 23 did before.
@@ -416,6 +434,7 @@ All of these were compared with Visio 16.
   units and money and 4,703 places along polylines were calculated without a wrong one; 9 and 127 were refused.
   Later 4,000 `FORMAT` formulas with pictures put together at random were tried that were not used to find the rules:
   3,893 had the text of Visio, 107 were refused and none differed; of 600 with money or texts 238 were calculated and
-  none differed (`picture-results.json` holds a part of them and of
+  none differed. Of 3,000 more with forms for negative numbers and zero 2,206 were calculated and none differed
+  (`picture-results.json` holds a part of them and of
   the samples for the calendars of East Asia). Visio looks for a place along a polyline in 25 steps and may stop at a
   wrong one. With the same steps all of 2,450 new places were equal (`polyline-places.json`).

@@ -310,9 +310,11 @@ function isBelowLeft(side: VsdSide, plain: readonly Point[] | undefined): boolea
 
 /** The least room that a line keeps from the shape that it leaves. */
 const LEAST_ROOM = 0.125;
+/** A shape that ends nearer before the side than this was not seen to leave the usual rules alone. */
+const LEAST_PAST = 0.15;
 
 /** One bend to a shape beside the point's one that reaches past its side: to the middle of what lies past it.
- * `null` at the very limit, and undefined where that part is too small. */
+ * `null` where that part is too small, and undefined where there is none. */
 function bendBeside({ box, point, side }: VsdSidePoint, to: VsdBox): Point[] | null | undefined {
 	const upright = isUpright(side);
 	const after = upright ? to.left >= box.right : to.bottom >= box.top;
@@ -321,7 +323,8 @@ function bendBeside({ box, point, side }: VsdSidePoint, to: VsdBox): Point[] | n
 	const edge = { B: box.bottom, R: box.right, T: box.top, L: box.left }[side];
 	const [low, high] = upright ? [to.bottom, to.top] : [to.left, to.right];
 	const [near, far] = forward ? [low - edge, high - edge] : [edge - high, edge - low];
-	if (near >= 0 || far / 2 < LEAST_ROOM - LEVEL) return undefined;
+	if (near >= 0 || far < -LEAST_PAST) return undefined;
+	// With less room Visio goes another way, not always the shortest.
 	if (far / 2 < LEAST_ROOM + LEVEL) return null;
 	const at = edge + (forward ? far : -far) / 2;
 	return upright
@@ -335,12 +338,21 @@ const middleOf = (box: VsdBox, side: VsdSide): Point => ({
 	y: side === 'B' ? box.bottom : side === 'T' ? box.top : (box.bottom + box.top) / 2,
 });
 
+/** How far a shape over or under the point's one may reach past it. Visio left one through another place that
+ * reached 0.83 inch past it. */
+const MOST_PAST = 0.7;
+
 /** Path of a connector that begins at a shape and ends at a point on the left or right of another, away from
  * the first: through the side that it would take if the point had no shape, where that is shorter than around. */
 function throughNearSide(from: VsdSidePoint, to: VsdBox, plain: readonly Point[]): Point[] | undefined {
 	const [before, last] = plain.slice(-2) as [Point, Point];
 	if (plain.length !== 3 || !near(before.x, last.x)) return undefined;
 	const side: VsdSide = before.y > last.y ? 'T' : 'B';
+	// A shape that lies over or under a part of the point's one and reaches far past it can be left through the
+	// middle of what lies past it.
+	const isBeside = to.right < from.box.left || to.left > from.box.right;
+	const past = from.side === 'L' ? to.right - from.box.right : from.box.left - to.left;
+	if (!isBeside && past > MOST_PAST) return undefined;
 	const end = { box: to, point: middleOf(to, side), side };
 	const [way, around] = [vsdFewestCorners(end, from), vsdFewestCorners({ box: to, point: middleOf(to, from.side), side: from.side }, from)];
 	if (way?.corners !== 3 || around?.corners !== 2 || around.length < way.length + SURELY_SHORTER) return undefined;

@@ -455,6 +455,8 @@ function nearConnectors(
 		if (!sheet.first(LAYOUT) && !sheet.master?.first(LAYOUT)) return [];
 		const style = numberCell(sheets, id, 'ShapeRouteStyle') || numberCell(sheets, 0, 'RouteStyle');
 		if (isHeedlessVsdStyle(style)) return [];
+		// Visio leads no line around shapes whose type is another one, glued or not.
+		if (!isLedType(sheets, id)) return [];
 		const { toPage } = vsdPlaceOf(sheets, sheet, false);
 		const path = readVsdDrawnPath(sheet)?.path.map(({ x, y }) => toPage(x, y));
 		// With these two values no shape on its way changes the path.
@@ -642,6 +644,17 @@ function objectTypeOf(sheets: VsdPageSheets, id: number): number {
 		// A drawing that was not made by Visio can lack the page that supplies the cell.
 		if (!(error instanceof VsdError) || error.reason !== 'missing-cell') throw error;
 		return 0;
+	}
+}
+
+/** Whether `ObjType` lets Visio lead a line. It stays so where the drawing lacks the cell. */
+function isLedType(sheets: VsdPageSheets, id: number): boolean {
+	try {
+		const type = numberCell(sheets, id, 'ObjType');
+		return type !== 0 && type !== 1;
+	} catch (error) {
+		if (!(error instanceof VsdError) || error.reason !== 'missing-cell') throw error;
+		return true;
 	}
 }
 
@@ -1002,7 +1015,8 @@ function reroute(
 	const line = lines.find((item) => item.id === id);
 	// Ends at a connection point keep the formula that holds them there.
 	const glued = endFormulas(sheet, glue);
-	let { reason } = after;
+	// Where the ends of a line of another type go when its shape moves was not measured.
+	let reason = after.reason ?? (isLedType(sheets, id) ? undefined : 'glued-connector');
 	let label: VsdRoutePoint | undefined;
 	const code = numberCell(sheets, id, 'ConFixedCode');
 	// Visio leads it anew whatever path it has, one that was made by hand or by another program too.
