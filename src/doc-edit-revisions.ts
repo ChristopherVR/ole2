@@ -290,13 +290,14 @@ export const withoutMarks = (marks: ReadonlySet<number>) => (grpprl: Uint8Array)
 
 /**
  * Delete marked text for good. Rows go when all of them is marked; a mark that
- * cannot go, such as the end of a cell or of a note, stays without its mark.
+ * cannot go, such as the end of a note, stays without its mark. So does the end
+ * of a cell unless `cells` asks to join the cell with the next one.
  */
-export function removeMarked(src: EditSource, start: number, end: number, marks: ReadonlySet<number>): EditOutcome {
+export function removeMarked(src: EditSource, start: number, end: number, marks: ReadonlySet<number>, cells = false): EditOutcome {
 	const typed = typedNotes(src, start, end);
 	if (typed.length) {
 		const size = typed.reduce((n, x) => n + x.size, 0);
-		return chain(src, [...typed.map((x) => x.remove), ...(end - size > start ? [(s: EditSource) => removeMarked(s, start, end - size, marks)] : [])]);
+		return chain(src, [...typed.map((x) => x.remove), ...(end - size > start ? [(s: EditSource) => removeMarked(s, start, end - size, marks, cells)] : [])]);
 	}
 	const steps: Edit[] = [];
 	const { structure } = src;
@@ -308,8 +309,15 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 		const base = src.ctx.extents[t.story].start;
 		return [base + r.end, { table: t, row: r, start: base + r.start }] as const;
 	})));
+	const ends = new Map(cells ? allTables(structure.tables).flatMap((t) => t.rows.flatMap((r) => r.cells.map((c) => [src.ctx.extents[t.story].start + c.end, { table: t, cell: c }] as const))) : []);
+	// An empty cell at the end of a row goes once its text has gone.
+	const waiting: { readonly at: number; readonly step: Edit }[] = [];
 	let at = end;
+	// A row goes with its last cell.
+	const whole = cells ? rows.get(end + 1) : undefined;
+	if (whole && whole.start >= start) at = end + 1;
 	while (at > start) {
+		while (waiting.length && waiting.at(-1)!.at >= at) steps.push(waiting.pop()!.step);
 		const cp = at - 1;
 		const row = rows.get(at);
 		if (row && row.start >= start) {
@@ -336,6 +344,16 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 			continue;
 		}
 		const p = paragraphAt(src, cp);
+		const ending = ends.get(at);
+		if (ending) {
+			const { table, cell } = ending;
+			const from = src.ctx.extents[table.story].start + cell.start;
+			const join: Edit = (s) => joinCell(s, table.story, from, table.level) ?? rewriteFormatting(s, lastOfCell(s, table.story, from, table.level), lastOfCell(s, table.story, from, table.level) + 1, withoutMarks(marks));
+			if (from < cp && from >= start) waiting.push({ at: from, step: join });
+			else steps.push(join);
+			at = cp;
+			continue;
+		}
 		if ((cp === p.cpEnd - 1 && tableRole(p) !== 'none') || src.marks.has(cp) || src.guards.has(cp)) {
 			keep(cp);
 			at = cp;
@@ -388,7 +406,47 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 		});
 		at = from;
 	}
+	steps.push(...waiting.reverse().map((x) => x.step));
 	return chain(src, steps);
+}
+
+/** The cell of a table at this level that starts at `start`. */
+function cellAt(src: EditSource, story: DocStoryId, start: number, level: number) {
+	const base = src.ctx.extents[story].start;
+	for (const table of allTables(src.structure.tables)) {
+		if (table.story !== story || table.level !== level || base + table.start > start || base + table.end <= start) continue;
+		for (const row of table.rows) {
+			const cell = row.cells.find((c) => base + c.start === start);
+			if (cell) return { table, row, cell, mark: base + cell.end - 1 };
+		}
+	}
+	return refuse('stale-table');
+}
+
+const lastOfCell = (...where: Parameters<typeof cellAt>): number => cellAt(...where).mark;
+
+function joinCell(...where: Parameters<typeof cellAt>): EditOutcome | undefined {
+	const { table, row, cell } = cellAt(...where);
+	return new TableEditor(where[0], table).dropCellEnd(row, cell);
+}
+
+/**
+ * Remove one tracked change. A row goes as soon as its end is part of it, as in Word, and takes what stands in it along.
+ */
+function removeChange(src: EditSource, r: DocRevision, marks: ReadonlySet<number>, cleared = false): EditOutcome {
+	const rows = markedRows(src, [r], cleared);
+	if (!rows.length) return removeMarked(src, r.cpStart, r.cpEnd, marks, true);
+	let { cpStart, cpEnd } = r;
+	const follow = (step: Edit): Edit => (s) => {
+		const out = step(s);
+		for (const m of out.moves) {
+			const moved = (cp: number) => (cp <= m.at ? cp : cp < m.at + m.removed ? m.at + m.inserted : cp + m.inserted - m.removed);
+			cpStart = moved(cpStart);
+			cpEnd = moved(cpEnd);
+		}
+		return out;
+	};
+	return chain(src, [...rows.map(follow), (s) => (cpEnd > cpStart ? removeChange(s, { ...r, cpStart, cpEnd }, marks, true) : unchanged(s))]);
 }
 
 /** Notes with a typed mark inside the range, the last one first. Their marks look like any other text. */
@@ -444,9 +502,9 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 	storyAt(src, cpStart, cpEnd);
 	switch (r.type) {
 		case 'insert':
-			return accept ? rewriteFormatting(src, cpStart, cpEnd, withoutMarks(INSERT_MARKS)) : removeMarked(src, cpStart, cpEnd, INSERT_MARKS);
+			return accept ? rewriteFormatting(src, cpStart, cpEnd, withoutMarks(INSERT_MARKS)) : removeChange(src, r, INSERT_MARKS);
 		case 'delete':
-			return accept ? removeMarked(src, cpStart, cpEnd, DELETE_MARKS) : rewriteFormatting(src, cpStart, cpEnd, withoutMarks(DELETE_MARKS));
+			return accept ? removeChange(src, r, DELETE_MARKS) : rewriteFormatting(src, cpStart, cpEnd, withoutMarks(DELETE_MARKS));
 		case 'characterFormat':
 			return rewriteFormatting(src, cpStart, cpEnd, (g) => settle(g, 'character', accept));
 		case 'paragraphFormat':

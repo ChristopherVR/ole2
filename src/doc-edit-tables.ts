@@ -346,6 +346,37 @@ export class TableEditor {
 		return writeParts(this.#src, [...parts, this.#close(open)]);
 	}
 
+	/**
+	 * Take the end of a cell away, as Word does with a tracked one: its text goes to the start of the next cell,
+	 * which keeps its own width. The last cell goes only when it is empty. Undefined where the cell has to stay.
+	 */
+	dropCellEnd(row: DocTableRow, cell: DocTableCell): EditOutcome | undefined {
+		const index = row.cells.indexOf(cell);
+		const open = this.#open(row);
+		const own = this.#cell(open, index);
+		const { text } = own.block;
+		const isLast = index === row.cells.length - 1;
+		if (row.cells.length < 2 || verticalMerge(open.tap.cells[index]!) || (isLast && text.length > 1)) return undefined;
+		open.tap.cells.splice(index, 1);
+		const mark = this.#closeResized(open);
+		const change = { at: own.mark, removed: 1, inserted: 0 };
+		if (text.length === 1) return writeParts(this.#src, [{ from: own.from, to: own.to, block: EMPTY, change }, mark]);
+		// The last paragraph becomes the start of the first one of the next cell.
+		const from = paragraphAt(this.#src, own.mark).cpStart;
+		const next = paragraphAt(this.#src, own.to);
+		if (depth(next) !== depth(paragraphAt(this.#src, own.mark))) return undefined;
+		const head = readBlock(this.#src, from, own.to), tail = readBlock(this.#src, next.cpStart, next.cpEnd);
+		const [paragraph] = tail.paragraphs;
+		return writeParts(this.#src, [{
+			from, to: next.cpEnd, change,
+			block: {
+				text: head.text.slice(0, -1) + tail.text,
+				runs: [...sliceRuns(head.runs, 0, head.text.length - 1), ...tail.runs],
+				paragraphs: [{ ...paragraph!, length: head.text.length - 1 + tail.text.length }],
+			},
+		}, mark]);
+	}
+
 	/** A cell's paragraphs with the cell mark turned into a paragraph mark. Like in Word, an empty paragraph at the end goes. */
 	#openEnd(block: EditBlock): EditBlock {
 		if (block.paragraphs.length > 1 && block.paragraphs.at(-1)!.length === 1 && this.#ownMark(block)) {

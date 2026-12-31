@@ -47,13 +47,13 @@ import type { DocListLevel, DocListLevelOverride } from './doc-lists.js';
 import { addComment, addNote, addReply, customMark, removeNote, setCustomMark } from './doc-edit-notes.js';
 import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
 import type { DocSection } from './doc-sections.js';
-import { removeField, unlinkField } from './doc-edit-fields.js';
+import { removeFieldWithMarks, removeShapeWithField, unlinkNestedFields } from './doc-edit-field-removal.js';
 import { insertPicture, replacePicture, resizePicture, setPictureAlt } from './doc-edit-pictures.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { addMember, formatMember, groupShapes, removeMember, replaceMemberPicture, ungroupShape } from './doc-edit-groups.js';
 import type { DocNewMemberOptions } from './doc-edit-groups.js';
 import { linkTextBoxes } from './doc-edit-boxes.js';
-import { formatShape, removeShape, replaceFloatingPicture } from './doc-edit-shapes.js';
+import { formatShape, replaceFloatingPicture } from './doc-edit-shapes.js';
 import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
 import { removeFromTable } from './doc-edit-table-removal.js';
@@ -1124,8 +1124,8 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 		update(options: DocUpdateFieldOptions = {}) {
 			return docHandles.updateFields(editor, options, (src) => find(src).cpBegin)[0]!;
 		},
-		unlink() { editor.apply((src) => unlinkField(src, find(src))); },
-		remove() { editor.apply((src) => removeField(src, find(src))); },
+		unlink() { editor.apply((src) => unlinkNestedFields(src, find(src))); },
+		remove() { editor.apply((src) => removeFieldWithMarks(src, find(src))); },
 	});
 }
 
@@ -1270,7 +1270,7 @@ function shapeHandle(editor: DocEditor, shape: DocFloatingShape): DocEditableSha
 		},
 		setFormat(change: DocShapeFormatChange) { editor.apply((s) => formatShape(s, find(s).cp, shape.spid, change)); },
 		replacePicture(bytes: Uint8Array) { editor.apply((s) => replaceFloatingPicture(s, find(s).cp, shape.spid, bytes)); },
-		remove() { editor.apply((s) => removeShape(s, find(s).cp, shape.spid)); },
+		remove() { editor.apply((s) => removeShapeWithField(s, find(s).cp, shape.spid)); },
 	});
 }
 

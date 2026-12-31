@@ -123,7 +123,10 @@ export function releaseTexts(src: EditSource, host: Host, drawing: DrawingEditor
 	const texts = readPlc(src, host.texts, FTXBXS_SIZE);
 	const tables: TableUpdates = new Map();
 	const gone = [...unused];
-	for (const story of new Set(removed.map((sp) => textIdOf(sp) >>> 16))) {
+	// A picture can own a text that only the table names. Left behind, Word shows it in a new text box.
+	const owners = new Set(removed.map(spidOf));
+	const named = texts.data.slice(0, -1).flatMap((d, i) => (owners.has(view(d).getUint32(14, true)) && view(d).getUint16(8, true) === 0 ? [i + 1] : []));
+	for (const story of new Set([...removed.map((sp) => textIdOf(sp) >>> 16), ...named])) {
 		if (!story) continue;
 		const rest = chainOf(drawing, host.label, story);
 		if (!rest.length) gone.push(story);
