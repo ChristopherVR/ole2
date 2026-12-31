@@ -349,7 +349,7 @@ export class Arranger {
 				return this.#textFits(box, scale, tall);
 			};
 			// When the whole text fits at no width, that is enough at which each of its paragraphs would fit on a line of its own.
-			const nearly = type === 'w' && (value === Infinity || !isStacked(box)) ? (by: number): boolean => {
+			const nearly = type === 'w' && (value === Infinity || !isStacked(box) || !(valueOf(box, 'primFontSz')! > leastFont(box))) ? (by: number): boolean => {
 				attempt(by);
 				return this.#linesFit(box, scale);
 			} : undefined;
@@ -369,7 +369,7 @@ export class Arranger {
 				return false;
 			}
 			const fits = attempt(by);
-			if (nearly && value !== Infinity && by > before) {
+			if (nearly && value !== Infinity && !isStacked(box) && by > before) {
 				const after = fits || by < limit ? by : kept?.after ?? 1;
 				if (!kept) this.#widths.set(holder, { by, after, free: false });
 				else if (kept.free) kept.after = by;
