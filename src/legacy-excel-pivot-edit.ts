@@ -84,6 +84,13 @@ const FIELD_FLAGS = 0x0a80141e;
 const within = (a: XlsRange, b: XlsRange): boolean =>
 	a.firstRow >= b.firstRow && a.lastRow <= b.lastRow && a.firstCol >= b.firstCol && a.lastCol <= b.lastCol;
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+/** The stream of a cache under another number, which its first record names. */
+function withStream(bytes: Uint8Array, id: number): Uint8Array {
+	if (bytes.length < 10 || viewOf(bytes).getUint16(0, true) !== 0x00c6) refuse('pivot-cache-not-supported');
+	const own = new Uint8Array(bytes);
+	viewOf(own).setUint16(8, id, true);
+	return own;
+}
 const hex = (text: string): Uint8Array => Uint8Array.from(text.match(/../g)!, (pair) => parseInt(pair, 16));
 
 interface Cache {
@@ -445,6 +452,48 @@ export class PivotEditor {
 		for (const index of [...used].sort((a, b) => b - a)) this.#dropCache(index, records);
 	}
 
+	/** Gives the tables on a cube of a sheet data of their own where others have it too, as in Excel. */
+	separate(tab: number): void {
+		const caches = this.#caches();
+		const { substreams } = this.editor.stream;
+		const uses = new Map<number, number>();
+		const indexOf = ({ data }: XlsRec): number => viewOf(data).getUint16(14, true);
+		for (const sheet of substreams) for (const record of sheet.records) if (record.op === 0x00b0 && record.data.length >= 16) uses.set(indexOf(record), (uses.get(indexOf(record)) ?? 0) + 1);
+		const { records } = this.editor.sheet(tab);
+		for (const { start, end } of viewRanges(records)) {
+			const head = records[start]!;
+			const index = indexOf(head);
+			const cache = caches[index];
+			if ((uses.get(index) ?? 0) < 2 || cache?.kind !== 2 || !isCube({ rest: records.slice(start, end) })) continue;
+			head.data = new Uint8Array(head.data);
+			viewOf(head.data).setUint16(14, this.#copyCache(cache), true);
+			uses.set(index, uses.get(index)! - 1);
+		}
+	}
+
+	/** Position of a copy of the data behind a table. */
+	#copyCache({ at, stream, sourceEnd }: Cache): number {
+		const { globals } = this.editor.stream;
+		const caches = this.#caches();
+		const id = caches.reduce((max, item) => Math.max(max, item.stream), 0) + 1;
+		if (id > 0xffff) refuse('pivot-cache-limit');
+		const endOf = (from: number): number => {
+			while (globals[from] && (isSource(globals[from]!) || globals[from]!.op === ADDL)) from++;
+			return from;
+		};
+		const bytes = this.changes.streams.get(streamName(stream)) ?? this.streams(streamName(stream)) ?? refuse('pivot-cache-not-supported');
+		const records = globals.slice(at, endOf(sourceEnd)).map(({ op, data }) => {
+			const own = new Uint8Array(data);
+			if (op === STREAM_ID) viewOf(own).setUint16(0, id, true);
+			// The newer records of a cache name its stream too.
+			if (op === ADDL && own.length >= 8 && own[4] === 0x03 && own[5] === 0) viewOf(own).setUint32(6, id, true);
+			return rec(op, own);
+		});
+		globals.splice(endOf(caches.at(-1)!.sourceEnd), 0, ...records);
+		this.changes.streams.set(streamName(id), withStream(bytes, id));
+		return caches.length;
+	}
+
 	#dropCache(index: number, leaving?: readonly XlsRec[]): void {
 		if (this.editor.stream.substreams.some((sheet) => sheet.records !== leaving && sheet.records.some((record) => record.op === 0x00b0 && viewOf(record.data).getUint16(14, true) === index))) return;
 		const cache = this.#caches()[index];
@@ -587,12 +636,13 @@ export class PivotEditor {
 		const { tab, view, records, start, end } = item;
 		const newer = readNewer(view) ?? refuse('pivot-version-not-supported');
 		this.#checkConditions(item, newer.conditions);
-		if (tables.some((other) => other !== item && other.view.cache === view.cache)) refuse('pivot-cache-not-supported');
+		// Excel has no tables that share the data of a cube.
+		if (tables.some((other) => other !== item && other.view.cache === view.cache)) view.cache = this.#copyCache(this.#caches()[view.cache] ?? refuse('pivot-cache-not-supported'));
 		const cache = this.#caches()[view.cache] ?? refuse('pivot-cache-not-supported');
 		const { globals } = this.editor.stream;
 		let to = cache.sourceEnd;
 		while (to < globals.length && globals[to]!.op === ADDL) to++;
-		const table = new CubeTable(view, newer, globals.slice(cache.sourceEnd, to), created ?? this.streams(streamName(cache.stream)) ?? refuse('pivot-cache-not-supported'));
+		const table = new CubeTable(view, newer, globals.slice(cache.sourceEnd, to), created ?? this.changes.streams.get(streamName(cache.stream)) ?? this.streams(streamName(cache.stream)) ?? refuse('pivot-cache-not-supported'));
 		const formats = this.#cubeFormats(item, table);
 		if (!created) this.#clear(item);
 		const olds = structuredClone(view.pages);

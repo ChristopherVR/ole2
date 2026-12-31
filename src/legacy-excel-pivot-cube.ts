@@ -829,7 +829,7 @@ export class CubeTable {
 				shown.add(field);
 				listed.set(field, members);
 				const old = new Map((target.items ?? []).map((item, i) => [this.#fields[field]!.items?.[item.cache]?.name ?? '', { item, bits: extra.items[i]! }]));
-				const inner = members.some((member) => member.inner.size);
+				const all = whole;
 				const open = members.every((member) => member.inner.size);
 				const last = depth === fields.length - 1;
 				if (new Set(members.map(({ name }) => name)).size !== members.length) refuse('invalid-pivot-cube');
@@ -846,7 +846,8 @@ export class CubeTable {
 				extra.items = members.map((member) => {
 					if (flags & ATTRIBUTE) return 0;
 					const known = (old.get(member.name)?.bits ?? (last || flags & HIERARCHY_BITS.set ? 0 : ESTIMATED)) & ~(OPEN | HAS_CHILDREN);
-					return known | (inner && !open && member.inner.size ? OPEN | HAS_CHILDREN : 0);
+					// Without this Excel closes it again where not all of its level is open.
+					return known | (member.inner.size && !(open && all) ? OPEN | HAS_CHILDREN : 0);
 				});
 				whole &&= open;
 				members = this.#ordered(members, order.get(fields[depth + 1]!));

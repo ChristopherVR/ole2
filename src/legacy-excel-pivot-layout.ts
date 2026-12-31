@@ -169,7 +169,13 @@ export class PivotLayout {
 		private readonly date1904 = false,
 		private readonly now = new Date(),
 	) {
-		this.#cache = cache;
+		// A sort moves the items of the table; the results of a cube keep the order of its members.
+		const { cube } = cache;
+		const stored = (places: readonly (readonly [number, number])[]) => places.map(([field, item]) => [field, view.fields[field]!.items?.[item]?.cache ?? item] as const);
+		this.#cache = !cube ? cache : {
+			...cache,
+			cube: { ...cube, result: (places, value) => cube.result(stored(places), value), exists: (places) => cube.exists(stored(places)), order: (places) => cube.order(stored(places)) },
+		};
 		this.#view = view;
 		this.#newer = readNewer(view);
 		this.#empty = emptyResults(view);
@@ -694,7 +700,8 @@ export class PivotLayout {
 		const sortBy = rule ? sortValue(rule) : whole;
 		const { cube } = this.#cache;
 		if (cube) {
-			// The members of a cube come as the query on it had them, inside each outer one.
+			// The members of a cube come as the query on it had them, inside each outer one, or by their captions.
+			if (!rule && whole < 0 && (flags & FIELD_BITS.autoSort || this.#view.fields[field]!.items!.some(({ cache }, at) => cache !== at))) return items.sort((a, b) => a - b);
 			const first = new Map(items.map((at) => [at, cube.order([...this.#outer(field, groups.get(at)?.[0]), [field, at]])]));
 			items.sort((a, b) => first.get(a)! - first.get(b)!);
 		}
