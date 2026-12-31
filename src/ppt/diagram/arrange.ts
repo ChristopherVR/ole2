@@ -137,7 +137,11 @@ export class Arranger {
 	#connect(): void {
 		const conns = this.root.order.filter((box) => box.type === 'conn');
 		if (!conns.length) return;
-		const spots = new Map<Box, Spot>(spotsOf(this.root).map(({ box, ...spot }) => [box, spot]));
+		const spots = new Map<Box, Spot>(spotsOf(this.root).map(({ box, ...spot }) => {
+			// A list counts for an arrow as what is in it.
+			const { type, extent, zoom } = box;
+			return [box, extent && type === 'lin' ? { x: spot.x + extent.x * spot.scale * zoom, y: spot.y + extent.y * spot.scale * zoom, w: extent.w * spot.scale * zoom, h: extent.h * spot.scale * zoom, scale: spot.scale } : spot];
+		}));
 		// Curves around a cycle follow the circle that its shapes are on.
 		for (const cycle of new Set(conns.filter(isCurve).map((conn) => conn.parent))) {
 			if (cycle?.type !== 'cycle') continue;
