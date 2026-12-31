@@ -276,9 +276,11 @@ function basicValue(box: Box, type: string, level: Box, from = Infinity): number
 	}
 }
 /** Smallest font that the rules leave a box; infinite without a rule for it. */
-export function leastFont(box: Box): number {
+export function leastFont(box: Box, depth = 0): number {
 	const values = box.node.rules.filter(({ type }) => isFont(type)).map(({ value }) => value);
 	for (let above = box.parent; above; above = above.parent) values.push(...above.node.rules.filter(({ type, target }) => isFont(type) && target.relation !== 'self' && (!target.name || target.name === box.node.name)).map(({ value }) => value));
+	// A font that goes by the one of another box is as small as that lets it be.
+	if (!values.length && depth < 4) for (let above: Box | undefined = box; above; above = above.parent) values.push(...above.lines.filter(({ constraint: { type, refType }, source, targets }) => isFont(type) && refType && isFont(refType) && source && source !== box && targets.includes(box)).map(({ source, constraint: { factor } }) => leastFont(source!, depth + 1) * factor));
 	return Math.min(...values);
 }
 function capped(box: Box, type: string, value: number): number {
