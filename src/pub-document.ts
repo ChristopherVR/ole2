@@ -66,7 +66,7 @@ const CAPABILITIES: Ole2DocumentCapabilities = Object.freeze({
 	write: Object.freeze(['text', 'character-formatting', 'paragraph-formatting', 'links', 'shape-position', 'shape-rotation', 'fill', 'line', 'pictures', 'tables', 'shapes', 'groups', 'pages', 'master-pages', 'page-setup', 'fields', 'linked-text', 'styles', 'color-scheme', 'word-art', 'embedded-objects', 'form-controls', 'html-fragments', 'mail-merge', 'shape-effects', 'border-art', 'freeforms', 'document-properties']),
 	limitations: Object.freeze([
 		'Shapes of type other are kept but not interpreted',
-		'Design Gallery objects with pictures or drawings of the gallery, advertisements, mastheads, tables of contents and calendars are not drawn again in other designs',
+		'Designs of the Design Gallery with pictures need these pictures from the caller, and few options beside a design can be changed',
 		'Border art that comes with Publisher can be used only when the publication already stores it',
 		'Merging takes records or a text file from the caller; the data source is not opened',
 	]),

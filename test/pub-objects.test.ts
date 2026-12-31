@@ -170,7 +170,7 @@ describe('shape effects in publications', () => {
 		expect(reopened(doc)[0]!.picture?.format).toBe('emf');
 		doc.addBorderArt('A', svg);
 		expect(doc.borderArts).toEqual(['A']);
-		const cut = text('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><clipPath id="c"><circle cx="20" cy="20" r="15"/></clipPath><rect width="96" height="48" clip-path="url(#c)"/></svg>');
+		const cut = text('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48"><clipPath id="c"><circle cx="20" cy="20" r="15"/></clipPath><path d="M0 20 L96 20" stroke="#000" fill="none" clip-path="url(#c)"/></svg>');
 		refuses(doc, () => doc.addBorderArt('B', cut), /cut out by a form/);
 	});
 	it('draws border art from bitmaps', () => {

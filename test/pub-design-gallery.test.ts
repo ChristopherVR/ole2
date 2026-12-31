@@ -78,11 +78,15 @@ describe('designs of the gallery with pictures, tables and groups in them', () =
 		});
 	});
 	it.each(kinds.filter((wizard) => designsOf(wizard).length > 1))('draws wizard %i again in its other designs', (wizard) => {
-		const document = create();
 		const list = designsOf(wizard);
 		const pairs = list.map((to, i) => [list[(i + 1) % list.length]!, to] as const);
-		for (const [from, to] of pairs) add(document, wizard, from).setDesign(to, { pictures: picturesFor(wizard, to) });
-		const groups = read(document);
+		const groups: PubShape[] = [];
+		// A few in each publication, as every edit reads the whole page.
+		for (let start = 0; start < pairs.length; start += 6) {
+			const document = create();
+			for (const [from, to] of pairs.slice(start, start + 6)) add(document, wizard, from).setDesign(to, { pictures: picturesFor(wizard, to) });
+			groups.push(...read(document));
+		}
 		pairs.forEach(([from, to], i) => {
 			expect(groups[i]!.design).toBe(to);
 			same(groups[i]!, expected.designs[wizard]![to]!, `design ${from} to ${to}`);
