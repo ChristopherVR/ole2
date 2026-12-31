@@ -181,6 +181,8 @@ export function vsdLanes(
 			if (after) rooms.push([box[far], box[far] + after]);
 			return [box[near] - before, box[far] + after];
 		});
+		// Another shape that ends in such a room decided against it once.
+		if (rooms.some(([from, to]) => taken.some((box) => [box[near], box[far]].some((at) => at > from + EPSILON && at < to - EPSILON)))) unsure = true;
 		return { parts, rooms, unsure, covered: taken.some(covers), shapes: taken.some((box) => !along.includes(box)) };
 	};
 	const upright = ['left', 'right', 'bottom', 'top'] as const;

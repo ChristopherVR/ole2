@@ -323,7 +323,13 @@ export function leadVsdConnectors(
 	const lines = vsdConnectorLines(sheets);
 	const nearOf = new Map(near.map((item) => [item.sheet.shape.id, item]));
 	const woken = near.filter(({ wake }) => wake === 'wakes');
-	const now = change.joined ? { joined: change.joined } : {};
+	// The shapes stay as they are until all routes are chosen.
+	const once = (make: () => readonly AvoidedShape[]): (() => readonly AvoidedShape[]) => {
+		let made: readonly AvoidedShape[] | undefined;
+		return () => (made ??= make());
+	};
+	const usual = once(() => avoidedShapes(sheets, false));
+	const besideNew = change.joined ? once(() => avoidedShapes(sheets, false, change.joined)) : usual;
 	// Visio takes all of them off the page, and leads them one by one in the order in which they were drawn. Each
 	// one sees the lines that stay and those that were led before it.
 	const lead = (items: readonly LedConnector[]): Map<number, PlannedRoute | undefined> => {
@@ -343,7 +349,7 @@ export function leadVsdConnectors(
 			const { id } = sheet.shape;
 			const near = nearOf.get(id);
 			const choose = (others: readonly VsdConnectorLine[]) => planFreeEnd(glue, !!near, () =>
-				chooseVsdPath(sheets, sheet, glue, others, near ? now : {}, !!near));
+				chooseVsdPath(sheets, sheet, glue, others, near ? besideNew() : usual(), !!near));
 			const place = (): PlannedRoute | undefined => {
 				const plan = choose([...among.values()]);
 				// How much room the others leave beside such lines was not found. It must not matter.
@@ -664,6 +670,23 @@ export interface PlannedRoute {
 	readonly isKept?: true;
 }
 
+interface AvoidedShape {
+	readonly id: number;
+	readonly box: VsdShapeBox;
+	readonly owners: readonly number[];
+}
+
+/** Shapes of the page that connectors are led around. */
+function avoidedShapes(sheets: VsdPageSheets, stored: boolean, joined?: ReadonlySet<number>): AvoidedShape[] {
+	const glued = gluedShapes(sheets, joined);
+	return sheets.shapes.flatMap(({ id, kind }) => {
+		if (kind === 'guide') return [];
+		const sheet = sheets.get(id);
+		if (sheet.isOneDimensional() || !isObstacle(sheets, sheet, glued)) return [];
+		return [{ id, box: boxOf(sheets, sheet, stored), owners: ownersOf(sheets, id) }];
+	});
+}
+
 /** Half the distance that lines keep from each other. */
 const LINE_ROOM = 1 / 16;
 
@@ -676,7 +699,11 @@ export function planVsdRoute(
 	/** Connectors of the page whose lines are known. */
 	lines: readonly VsdConnectorLine[] = [],
 	/** What is or was different from the drawing. */
-	{ gone, added, joined }: Pick<VsdAvoidedChange, 'added' | 'joined'> & { readonly gone?: VsdShapeBox } = {},
+	{ gone, added, joined, avoided }: Pick<VsdAvoidedChange, 'added' | 'joined'> & {
+		readonly gone?: VsdShapeBox;
+		/** `avoidedShapes` of the page, where it is asked for many connectors. */
+		readonly avoided?: readonly AvoidedShape[];
+	} = {},
 ): PlannedRoute {
 	const begin = glue.find((item) => item.end === 'begin');
 	const end = glue.find((item) => item.end === 'end');
@@ -697,14 +724,11 @@ export function planVsdRoute(
 		: [];
 	const paths = others.map(({ path }) => path);
 	const taken = new Set(ends.flatMap((id) => [id, ...ownersOf(sheets, id)]));
-	const glued = gluedShapes(sheets, joined);
-	const obstacles = sheets.shapes.flatMap((shape) => {
-		if (taken.has(shape.id) || added?.has(shape.id) || shape.kind === 'guide') return [];
-		const sheet = sheets.get(shape.id);
-		if (sheet.isOneDimensional() || !isObstacle(sheets, sheet, glued)) return [];
+	const obstacles = (avoided ?? avoidedShapes(sheets, stored, joined)).flatMap(({ id, box, owners }) => {
+		if (taken.has(id) || added?.has(id)) return [];
 		// A part of a group is avoided by itself, beside another part that is joined too. The parts of a joined group are not.
-		if (ownersOf(sheets, shape.id).some((id) => ends.includes(id) || added?.has(id))) return [];
-		return [vsdObstacle(boxOf(sheets, sheet, stored), paths)];
+		if (owners.some((owner) => ends.includes(owner) || added?.has(owner))) return [];
+		return [vsdObstacle(box, paths)];
 	});
 	if (gone) obstacles.push(vsdObstacle(gone, paths));
 	// Beside a line that ends at one of the same shapes a straight connector keeps half the distance of lines.
@@ -942,11 +966,11 @@ function chooseVsdPath(
 	sheet: VsdSheet,
 	glue: readonly VsdConnection[],
 	among: readonly VsdConnectorLine[],
-	{ joined }: Pick<VsdAvoidedChange, 'joined'>,
+	avoided: readonly AvoidedShape[],
 	/** Another shape came near it, and those that it joins stay where they are. */
 	isNear: boolean,
 ): PlannedRoute {
-	const plan = planVsdRoute(sheets, glue, sheet.shape.id, false, among, joined ? { joined } : {});
+	const plan = planVsdRoute(sheets, glue, sheet.shape.id, false, among, { avoided });
 	const isSure = isNear || keptRoute(sheets, sheet, glue) === 'led';
 	return isSure ? plan : { ...plan, reason: plan.reason ?? 'glued-connector' };
 }
