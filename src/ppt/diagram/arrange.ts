@@ -874,6 +874,13 @@ export class Arranger {
 			if (!fits(boxes[0]!.shares.get(type) ?? 1)) fits(approach(least, fits));
 		}
 	}
+	/** Height that boxes kept equal can have: that of the first one, which they grow with. */
+	#mostHeight(box: Box): number {
+		const group = box.groups.get('h');
+		if (!group || zoomed(box, 'h') === 1 || !box.node.rules.some(({ type, target, value }) => type === 'h' && value === Infinity && target.relation === 'self')) return Infinity;
+		const first = box.parent?.children.find((next) => next.groups.get('h') === group);
+		return !first?.extent || first === box ? Infinity : Math.max(first.h, first.extent.h);
+	}
 	#composite(box: Box, scale: number, turn = 0): boolean {
 		if (!turn && box.node.rules.length) this.#lessen(box);
 		let good = true;
@@ -916,6 +923,15 @@ export class Arranger {
 				evaluateBelow(box, this.root, this.settings.budget);
 				return this.#composite(box, scale, turn + 1);
 			}
+		}
+		const most = this.#mostHeight(box);
+		if (extent.h > most * 1.001) {
+			const by = most / extent.h;
+			for (const next of box.children) {
+				next.y = extent.y + (next.y - extent.y) * by;
+				next.h *= by;
+			}
+			extent = { ...extent, h: most };
 		}
 		// What the children take up stands in the middle of the frame, if the layout does not say otherwise.
 		const shift = (name: string, size: 'w' | 'h', from: number): number => {
