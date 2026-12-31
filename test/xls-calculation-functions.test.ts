@@ -237,6 +237,30 @@ describe('exponential smoothing', () => {
 		expect(wrong).toEqual([]);
 		expect(refused.size / SMOOTHED.formulas.length).toBeLessThan(0.1);
 	});
+	it('finds the season of a series as Excel does, or says that it is not known', () => {
+		const { series } = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-seasons.json', import.meta.url), 'utf8')) as { series: [season: number, forecast: number, values: number[]][] };
+		const doc = createXls();
+		const sheet = doc.sheets[0]!;
+		sheet.setCells(Array.from({ length: 420 }, (_, row) => ({ row, col: 0, value: row + 1 })));
+		const [wrong, found]: [unknown[], number[]] = [[], []];
+		series.forEach(([season, forecast, values], i) => {
+			const end = values.length;
+			sheet.setCells(Array.from({ length: 420 }, (_, row) => ({ row, col: 1, value: values[row] ?? null })));
+			sheet.setFormula(0, 3, `FORECAST.ETS.SEASONALITY(B1:B${end},A1:A${end})`);
+			sheet.setFormula(1, 3, `FORECAST.ETS(${end + 2},B1:B${end},A1:A${end})`);
+			const { uncalculated } = doc.recalculate();
+			if (uncalculated.length) {
+				if (uncalculated.some(({ reason }) => reason !== 'undocumented-algorithm')) wrong.push([i, uncalculated]);
+				return;
+			}
+			found.push(end);
+			const [own, next] = [sheet.cell(0, 3).value, sheet.cell(1, 3).value as number];
+			if (own !== season || !(Math.abs(next - forecast) <= 1e-9 * Math.abs(forecast))) wrong.push([i, season, own, forecast, next]);
+		});
+		expect(wrong).toEqual([]);
+		expect(found.length / series.length).toBeGreaterThan(0.6);
+		expect(found.some((length) => length > 300)).toBe(true);
+	});
 	it('asks the caller where the season or the step that Excel finds is not known', () => {
 		const doc = createXls();
 		const sheet = doc.sheets[0]!;
@@ -259,6 +283,48 @@ describe('exponential smoothing', () => {
 
 const DIGITS = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-digits.json', import.meta.url), 'utf8')) as [formula: string, value: number][];
 describe('last digits', () => {
+	it('of WEIBULL and FISHERINV follow the steps of Excel', () => {
+		const measured: [formula: string, value: number | string][] = [
+			['WEIBULL(8.14,11.41,9.08,FALSE)', 0.30221513422384383],
+			['WEIBULL(67.24,3.69,21.16,FALSE)', 4.447337211753474E-31],
+			['WEIBULL(69.57,0.58,15.51,TRUE)', 0.9081947470629893],
+			['WEIBULL(1.32,5.63,13.5,FALSE)', 8.810198279544298E-06],
+			['WEIBULL(45.18,8.99,11.79,TRUE)', 1],
+			['WEIBULL(27.52,9.97,6.52,FALSE)', 0],
+			['WEIBULL(32.61,2.52,28.13,TRUE)', 0.7657180875724379],
+			['WEIBULL(49.87,5.34,18.17,TRUE)', 1],
+			['WEIBULL(64.66,9.93,35.19,TRUE)', 1],
+			['FISHERINV(4.0949)', 0.9994452151906608],
+			['FISHERINV(0.487)', 0.45183212856799526],
+			['FISHERINV(5.8742)', 0.9999841962091796],
+			['FISHERINV(0.1555)', 0.15425866200590416],
+			['FISHERINV(-3.2192)', -0.9968071792505827],
+			['FISHERINV(-1.0752)', -0.791412298906474],
+			['FISHERINV(1000)', 1],
+			['WEIBULL(1000,300,0.1,TRUE)', '#NUM!'],
+			['WEIBULL(1000,50,1E+100,FALSE)', '#NUM!'],
+			['WEIBULL(0,300,0.00001,FALSE)', '#DIV/0!'],
+			['WEIBULL(0,2,1,FALSE)', 0],
+		];
+		const { values } = results(measured.map(([formula]) => formula));
+		expect(values.map((value) => (typeof value === 'number' ? value : (value as { error: string }).error))).toEqual(measured.map(([, value]) => value));
+	});
+	it('of payments follow the steps of Excel, and rates it refuses are errors', () => {
+		const asked = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-payments.json', import.meta.url), 'utf8')) as [formula: string, value: number | string][];
+		const { values } = results(asked.map(([formula]) => formula));
+		const off: unknown[] = [];
+		let exact = 0;
+		asked.forEach(([formula, expected], i) => {
+			const value = values[i];
+			if (typeof expected === 'string') {
+				if ((value as { error?: string }).error !== expected) off.push([formula, expected, value]);
+				else exact++;
+			} else if (value === expected) exact++;
+			else if (!(Math.abs((value as number) - expected) <= 1e-15 * Math.abs(expected))) off.push([formula, expected, value]);
+		});
+		expect(off).toEqual([]);
+		expect(exact / asked.length).toBeGreaterThan(0.99);
+	});
 	it('follow the steps of Excel', () => {
 		const { values } = results(DIGITS.map(([formula]) => formula));
 		const exact = new Map<string, number>();

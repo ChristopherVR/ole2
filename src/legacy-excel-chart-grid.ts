@@ -64,7 +64,7 @@ export function openChart(stream: XlsStreamModel, tab: number, id: number, dpi =
 			grid: chartGrid(sheet.records),
 			commit: (records) => {
 				const { width, height } = statedSize(records);
-				sheet.records = settleLayout(records, stream.globals, width, height, BORDER.sheet, true);
+				sheet.records = settleLayout(records, stream.globals, width, height, BORDER.sheet, true, dpi);
 			},
 		};
 	const drawing = new XlsDrawing(sheet.records);
@@ -79,7 +79,7 @@ export function openChart(stream: XlsStreamModel, tab: number, id: number, dpi =
 		grid,
 		commit: (records) => {
 			const host = [...drawing.hosts.values()].find((list) => list.includes(old[0]!))!;
-			host.splice(host.indexOf(old[0]!), old.length, ...settleLayout(records, stream.globals, whole.width, whole.height, BORDER.object, false));
+			host.splice(host.indexOf(old[0]!), old.length, ...settleLayout(records, stream.globals, whole.width, whole.height, BORDER.object, false, dpi));
 			drawing.write();
 		},
 	};

@@ -560,7 +560,8 @@ export class XlsDocument extends Ole2DocumentBase {
  /**
   * Resolution of the screen that sizes of pictures, shapes and charts in points are meant for: 96 at a
   * scale of 100 %, 144 at 150 %. The file holds only the cells an object covers, and Excel makes
-  * columns a little wider or narrower at each scale. Affects only later changes; not stored in the file.
+  * columns a little wider or narrower at each scale. Pictures of charts that Excel 2007 or later never saved
+  * are laid out for it too. Affects only later changes; not stored in the file.
   */
  get screenDpi(): number { return this.#screenDpi; }
  set screenDpi(dpi: number) {

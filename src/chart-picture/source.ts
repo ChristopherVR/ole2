@@ -20,6 +20,8 @@ export interface ChartSource {
 	sheet?: boolean;
 	/** Whether Microsoft Graph made the chart, which has a few rules of its own. */
 	graph?: boolean;
+	/** Resolution of the screen, 96 if it is left out. Charts that Excel 2007 or later never saved are laid out in its pixels. */
+	dpi?: number;
 	/** 64 colours, `RRGGBB`. */
 	palette: readonly string[];
 	/** Current values of a reference, or the ones stored with the chart. */
@@ -51,6 +53,7 @@ export function chartSource(workbook: XlsDocument, chart: XlsChart): ChartSource
 		chart: shown ? { ...chart, series: chart.series.filter(({ values }) => shown.series(lineOf(values))) } : chart,
 		sheet: !graph && chart.id === 0 && chart.anchor === undefined,
 		...(graph ? { graph: true } : {}),
+		dpi: workbook.screenDpi,
 		palette,
 		values: (data) => {
 			const out: XlsCellValue[] = [];
