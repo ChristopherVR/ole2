@@ -255,8 +255,15 @@ export function linkOf(conn: Box, { points: [start, end], names: [first, last] }
 	const [dx, dy] = [end[0] - start[0], end[1] - start[1]];
 	if (route === 'bend') {
 		if (!flat) throw new Unlaid('Layout has bent arrows');
-		if (Math.abs(dx) < near) return { x: start[0] - THIN / 2, y: Math.min(start[1], end[1]), w: THIN, h: Math.abs(dy), rotation: 0, points: dy > 0 ? [[THIN / 2, 0], [THIN / 2, dy]] : [[THIN / 2, -dy], [THIN / 2, 0]] };
-		if (Math.abs(dy) < near) return { x: Math.min(start[0], end[0]), y: start[1] - THIN / 2, w: Math.abs(dx), h: THIN, rotation: 0, points: dx > 0 ? [[0, THIN / 2], [dx, THIN / 2]] : [[-dx, THIN / 2], [0, THIN / 2]] };
+		if (Math.abs(dx) < near || Math.abs(dy) < near) {
+			// The frame is never smaller than that of a thin line either way; a short line starts in its middle.
+			const size = Math.max(Math.abs(dx), Math.abs(dy));
+			const [length, from] = [Math.max(THIN, size), size < THIN ? THIN / 2 : 0];
+			const [first, last] = (Math.abs(dx) < near ? dy : dx) > 0 ? [from, from + size] : [from + size, from];
+			return Math.abs(dx) < near
+				? { x: start[0] - THIN / 2, y: Math.min(start[1], end[1]) - from, w: THIN, h: length, rotation: 0, points: [[THIN / 2, first], [THIN / 2, last]] }
+				: { x: Math.min(start[0], end[0]) - from, y: start[1] - THIN / 2, w: length, h: THIN, rotation: 0, points: [[first, THIN / 2], [last, THIN / 2]] };
+		}
 		// A line gets to a corner from the side.
 		const upright = (name: string): boolean => /^[tb]Ctr$/.test(name);
 		// A frame is never thinner than that of a straight line.
