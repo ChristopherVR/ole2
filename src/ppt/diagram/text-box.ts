@@ -93,6 +93,8 @@ export interface Paragraph {
 	/** Size that the text has of its own, in points. */
 	readonly size: number | undefined;
 	readonly bold: boolean;
+	/** Height of its lines in parts of a line, where it is not that of the layout. */
+	readonly lines?: number;
 }
 export interface TextRules {
 	readonly face: string;
@@ -130,10 +132,10 @@ export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly fir
 	const line = lineHeight(face);
 	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
 	let height = /^aptos/i.test(face) ? 0.0066 * (sizes.first || 0) : 0;
-	paragraphs.forEach(({ text, level, size: own, bold }, i) => {
+	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
-		const lines = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);
-		height += lines === undefined ? Infinity : lines * size * line * lineShare;
+		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);
+		height += count === undefined ? Infinity : count * size * line * (spacing ?? lineShare);
 		if (i < paragraphs.length - 1) height += size * line * (level ? afterChild : after);
 	});
 	return height;

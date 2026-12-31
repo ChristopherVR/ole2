@@ -35,6 +35,12 @@ export class Box {
 	/** The same for the box alone and not for what it holds. */
 	ownX = 1;
 	ownY = 1;
+	/** How much narrower and lower the contents became that go by the other direction, as they did not fit the room of the box. */
+	crossX = 1;
+	crossY = 1;
+	/** The same for what goes by the same direction of the box, whose own size stays. */
+	tightX = 1;
+	tightY = 1;
 	/** Size of a box with a fixed relation of width and height, within its frame. */
 	inner: { w: number; h: number } | undefined;
 	/** Room that the contents took up when the parent made them smaller. */
@@ -221,7 +227,7 @@ function basicValue(box: Box, type: string, level: Box, from = Infinity): number
 		case 'primFontSz':
 			return capped(box, type, ruled(box) ? 65 : 36);
 		case 'secFontSz':
-			return capped(box, type, Math.max(5, Math.round(valueOf(box, 'primFontSz')! * 0.78)));
+			return capped(box, type, Math.max(1, Math.round(valueOf(box, 'primFontSz')! * 0.78)));
 		case 'lMarg':
 		case 'rMarg':
 		case 'tMarg':
@@ -271,6 +277,8 @@ export function evaluateBelow(box: Box, root: Box, budget: Budget): void {
 	walk(box);
 	walk(box);
 }
+const ACROSS: ReadonlySet<string> = new Set(['w', 'l', 'r', 'ctrX']);
+const DOWN: ReadonlySet<string> = new Set(['h', 't', 'b', 'ctrY']);
 const FREE: ReadonlySet<string> = new Set(['w', 'h', 'sp', 'sibSp']);
 /** A size, or the room between boxes, as another part of the graphic sees it. */
 function outside(box: Box, type: string, level: Box, from: number, added: number): number {
@@ -279,6 +287,18 @@ function outside(box: Box, type: string, level: Box, from: number, added: number
 	let factor = 1;
 	for (let up: Box | undefined = box; up && up.depth >= from; up = up.parent) factor *= up.fitY;
 	return value * factor;
+}
+function squeezed(box: Box, type: string, refType: string | undefined, own: boolean): number {
+	if (!refType) return 1;
+	if (ACROSS.has(type)) return DOWN.has(refType) ? box.crossX : own && ACROSS.has(refType) ? box.tightX : 1;
+	if (DOWN.has(type)) return ACROSS.has(refType) ? box.crossY : own && DOWN.has(refType) ? box.tightY : 1;
+	return 1;
+}
+/** How much smaller the containers of a box have made what it holds: a size in millimetres shrinks with the rest. */
+export function zoomed(box: Box, type: 'w' | 'h'): number {
+	let factor = 1;
+	for (let up: Box | undefined = box; up; up = up.parent) factor *= type === 'w' ? up.fitX : up.fitY;
+	return factor;
 }
 /** Depth from which a box is in another part of the graphic than a second one. */
 function apart(box: Box, other: Box, level: Box): number {
@@ -304,7 +324,7 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 		const added = refType === 'w' || refType === 'h' ? (source!.values.get(`${refType}Off`) ?? 0) : 0;
 		const plain = refType ? (base - added) * factor : base;
 		for (const target of targets) {
-			const value = free ? outside(source!, refType, box, apart(source!, target, box), added) * factor : plain;
+			const value = free ? outside(source!, refType, box, apart(source!, target, box), added) * factor : !refType && target !== box && (type === 'w' || type === 'h') ? base * zoomed(box, type) : target === box ? plain : plain * squeezed(box, type, refType, source === box);
 			if (target === root && (type === 'w' || type === 'h')) continue;
 			if (operator === 'equ') {
 				if (!isFont(type)) target.groups.set(type, group);

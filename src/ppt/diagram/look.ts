@@ -64,6 +64,19 @@ export class Looks {
 		if (!known) throw new Unlaid('SmartArt has a colour that is not known here');
 		return [...hslOf(known), known[3]];
 	}
+	/** Colours of a format that a layout gives a shape: its first accent is the one that the label has. */
+	format(item: XmlElement, label: string, fill: XmlElement): XmlElement {
+		const first = elements(child(this.#colors.get(label), 'dgm:fillClrLst') ?? item)[0];
+		const own = child(fill, SHEET);
+		const change = (node: XmlElement): XmlElement => {
+			if (node.name !== SHEET || attribute(node, 'val') !== 'accent1') return { ...node, children: node.children.map((next) => (isElement(next) ? change(next) : next)) };
+			if (!elements(node).length) return cloneElement(own ?? node);
+			const result = cloneElement(node);
+			if (first?.name === SHEET) setAttribute(result, 'val', attribute(first, 'val'));
+			return result;
+		};
+		return change(item);
+	}
 	/** Look of the shape with a number among the `count` shapes that have the label. `standard` is the label to take when the style does not know it. */
 	of(label: string, standard: string, index: number, count: number): Look {
 		// Some styles of PowerPoint leave labels out.

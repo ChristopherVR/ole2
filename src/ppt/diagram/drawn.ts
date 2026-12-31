@@ -52,34 +52,45 @@ export function drawnShapes(root: Box): DrawnShape[] {
 			texts.set(item, item);
 		}
 	}
-	return stacked(root, boxes).filter((item) => shownItems.has(item)).map((item) => ({ ...item, text: texts.get(item) }));
+	// A connector without a text of its own repeats the text of the shape that shows the same.
+	const said = new Map<string, Placed>();
+	for (const item of all) if (item.box.type === 'tx' && !said.has(keyOf(item))) said.set(keyOf(item), item);
+	for (const item of all) if (item.box.type === 'conn' && !item.box.children.length && !texts.has(item) && keyOf(item)) {
+		const same = said.get(keyOf(item));
+		if (same) texts.set(item, texts.get(same) ?? same);
+	}
+	return stacked(root, boxes).filter((item) => shownItems.has(item) && (item.w > 0 || item.h > 0)).map((item) => ({ ...item, text: texts.get(item) }));
 }
 /** Every box stands in front of those before it, less or more by the number of boxes that its layout says. */
 function stacked(root: Box, boxes: readonly Placed[]): readonly Placed[] {
 	const places = new Map(boxes.map((item) => [item.box, item]));
 	const list: Placed[] = [];
-	const walk = (box: Box): void => {
+	const walk = (box: Box, reversed: boolean): void => {
 		list.push(places.get(box)!);
-		for (const next of box.node.spec.topFirst ? [...box.children].reverse() : box.children) walk(next);
+		const back = reversed || box.node.spec.topFirst;
+		for (const next of back ? [...box.children].reverse() : box.children) walk(next, back);
 	};
-	walk(root);
-	const moved = list.filter(({ box }) => box.node.shape.zOrder);
-	if (moved.length > MOST_MOVED) return list;
-	for (const item of moved) {
-		const at = list.indexOf(item);
-		const way = item.box.node.shape.zOrder;
-		list.splice(at, 1);
+	walk(root, false);
+	const isShape = ({ box }: Placed): boolean => box.node.shape.type !== 'none';
+	/** Shapes from the back to the front, with the number that each has without a move. */
+	const shapes = list.filter(isShape).map((item, at) => ({ item, at, key: at, first: 0 }));
+	if (!shapes.some(({ item }) => item.box.node.shape.zOrder)) return list;
+	const ends = new Map<Box, number>();
+	for (const { item, at } of shapes) for (let up = item.box.parent; up; up = up.parent) ends.set(up, at);
+	let last: Box | undefined;
+	for (const shape of shapes) {
+		const way = shape.item.box.node.shape.zOrder;
+		if (!way) continue;
 		// It goes behind any others, but in front of those only that have the same parent.
-		let last = at;
-		if (way > 0) while (last < list.length && within(list[last]!.box, item.box.parent)) last++;
-		list.splice(Math.max(0, Math.min(last, at + way)), 0, item);
+		if (way > 0) [shape.key, shape.first] = [Math.min(shape.at + way, ends.get(shape.item.box.parent!)!), 1 + shape.at];
+		else if (shape.at + way < 0 || (shape.at + way === 0 && shape.item.box.parent !== last)) {
+			// The last one that gets to the very back lies behind the others there.
+			[shape.key, shape.first] = [-1, -shape.at];
+			last = shape.item.box.parent;
+		}
+		else [shape.key, shape.first] = [shape.at + way, -1];
 	}
-	return list;
+	return shapes.sort((a, b) => a.key - b.key || a.first - b.first || a.at - b.at).map(({ item }) => item);
 }
-function within(box: Box, parent: Box | undefined): boolean {
-	for (let up: Box | undefined = box; up; up = up.parent) if (up === parent) return true;
-	return false;
-}
-const MOST_MOVED = 2000;
 /** Millimetres by which a text may stand out of the shape. */
 const SLACK = 0.01;

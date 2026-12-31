@@ -31,7 +31,7 @@ const rules = (...list: readonly (readonly [type: string, value: number, factor?
 	({ kind: 'rules', list: list.map(([type, value, factor = NaN, target]): Rule => ({ type, target: selector(target && 'ch', target), value, factor, max: NaN })) });
 const algorithm = (type: string, params: Readonly<Record<string, string>> = {}): Item => ({ kind: 'algorithm', algorithm: { type, params: new Map(Object.entries(params)) } });
 const shape = (type: string, more: { hidden?: boolean; zOrder?: number; adjust?: number } = {}): Item =>
-	({ kind: 'shape', shape: { type, rotation: 0, zOrder: more.zOrder ?? 0, hidden: more.hidden ?? false, picture: false, adjustments: new Map(more.adjust === undefined ? [] : [[1, more.adjust]]) } });
+	({ kind: 'shape', shape: { type, rotation: 0, zOrder: more.zOrder ?? 0, hidden: more.hidden ?? false, picture: false, adjustments: new Map(more.adjust === undefined ? [] : [[1, more.adjust]]), format: [] } });
 const content = (axis: string, type = 'all'): Item => ({ kind: 'content', steps: steps([axis, type]) });
 const node = (name: string, label: string, ...body: readonly Item[]): NodeSpec => ({ kind: 'node', name, label, topFirst: false, moveWith: '', body });
 const each = (list: readonly AxisStep[], ...body: readonly Item[]): Loop => ({ kind: 'forEach', ref: '', steps: list, body });
@@ -40,7 +40,7 @@ const margins = (share: number): string => ['l', 't', 'r', 'b'].map((side) => `$
 const NODES = steps(['ch', 'node']);
 const NEXT = steps(['followSib', 'sibTrans', 1]);
 const SMALL = rules(['primFontSz', 5]);
-const definition = (root: NodeSpec, loops: readonly (readonly [string, Loop])[] = []): LayoutDefinition => ({ root, loops: new Map(loops) });
+const definition = (root: NodeSpec, loops: readonly (readonly [string, Loop])[] = []): LayoutDefinition => ({ root, loops: new Map(loops), levels: new Map() });
 
 /** Text that an arrow would show. */
 const arrowText = (turn: string): NodeSpec => node('connectorText', '', algorithm('tx', { autoTxRot: turn }), shape('conn', { hidden: true }), content('self'), constraints(margins(0)), SMALL);

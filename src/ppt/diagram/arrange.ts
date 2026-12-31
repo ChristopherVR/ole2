@@ -10,7 +10,7 @@ import { endPoints, endsOf, leave, linkOf, type Spot } from './connect.js';
 import { Unlaid, type Rule } from './definition.js';
 import type { PresNode } from './expand.js';
 import { containersOf, growTree, leavesOf } from './hierarchy.js';
-import { Box, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf } from './solve.js';
+import { Box, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
 import { heightOf, textFrame, type Frame, type Paragraph } from './text-box.js';
 
 export interface Settings {
@@ -54,6 +54,16 @@ function grow(limit: number, fits: (factor: number) => boolean): number {
 	return high;
 }
 
+/** Largest factor from a least one up to 1 with which something fits, in five steps; the least one when nothing does. */
+function approach(least: number, fits: (factor: number) => boolean): number {
+	let [low, high] = [least, 1];
+	for (let i = 0; i < 5; i++) {
+		const middle = (low + high) / 2;
+		if (fits(middle)) low = middle;
+		else high = middle;
+	}
+	return low;
+}
 /** Frame around boxes; undefined when none of them takes room up. */
 function around(boxes: readonly Box[]): Frame | undefined {
 	const frames = boxes.filter((next) => next.w && next.h && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || (next.values.has('w') && next.values.has('h')) : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
@@ -100,7 +110,7 @@ export class Arranger {
 				box.grown.clear();
 				box.slot = undefined;
 				box.spread = 1;
-				box.zoom = box.fitX = box.fitY = box.ownX = box.ownY = 1;
+				box.zoom = box.fitX = box.fitY = box.ownX = box.ownY = box.crossX = box.crossY = box.tightX = box.tightY = 1;
 				box.extent = undefined;
 				box.shares.clear();
 				for (const { group } of box.lines) group.grown.clear();
@@ -224,6 +234,8 @@ export class Arranger {
 			return false;
 		}
 		if (type === 'w' || type === 'h' || type === 'diam') {
+			// Once its containers are smaller, a box does not grow any more.
+			if (value === Infinity && type !== 'diam' && zoomed(box, type) < 1) return false;
 			const holder = box.groups.get(type)?.grown ?? box.grown;
 			const before = holder.get(type) ?? 1;
 			const base = valueOf(box, type)! / before;
@@ -275,7 +287,7 @@ export class Arranger {
 		};
 		if (children.some((next) => next.fitX !== 1 || next.fitY !== 1)) {
 			for (const next of children) {
-				next.fitX = next.fitY = next.ownX = next.ownY = 1;
+				next.fitX = next.fitY = next.ownX = next.ownY = next.crossX = next.crossY = 1;
 				next.slot = undefined;
 			}
 			evaluateBelow(box, this.root, budget);
@@ -301,8 +313,9 @@ export class Arranger {
 						for (const item of boxes) if (valueOf(item, type)! === now) this.#cap(item, type, now - 1);
 						return false;
 					}
-				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : !Number.isNaN(factor) && !fits())) {
-					const least = value === 0 ? 0 : factor / (boxes[0]!.factors.get(type) ?? 1);
+				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : (!Number.isNaN(factor) || (value > 0 && value < Infinity)) && !fits())) {
+					const size = valueOf(boxes[0]!, type)!;
+					const least = value === 0 ? 0 : value > 0 ? value / size : factor / (boxes[0]!.factors.get(type) ?? 1);
 					if (!(least < 1)) continue;
 					// Others can go by the size, so that the constraints are carried out again.
 					const attempt = (by: number): void => {
@@ -313,7 +326,11 @@ export class Arranger {
 							this.#size(next);
 						}
 					};
-					attempt(Math.max(least, shrink((by) => {
+					attempt(value > 0 ? approach(least, (by) => {
+						if (this.#again) return false;
+						attempt(by);
+						return inside() && fits();
+					}) : Math.max(least, shrink((by) => {
 						if (by < least) return true;
 						attempt(by);
 						return value === 0 ? fits(type) : fits();
@@ -351,7 +368,8 @@ export class Arranger {
 						}
 						const room = rooms[type];
 						const used = Math.max(next.inner?.[type] ?? 0, next.extent?.[type] ?? next[type]);
-						if (used && room && room !== Infinity) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
+						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) next[type === 'w' ? 'crossX' : 'crossY'] *= by;
+						else if (used && room && room !== Infinity) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
 						next[type === 'w' ? 'fitX' : 'fitY'] *= by;
 					}
 				}
@@ -648,7 +666,7 @@ export class Arranger {
 		box.extent = { x, y, w: frame.w, h: frame.h };
 		return good;
 	}
-	#composite(box: Box, scale: number): boolean {
+	#composite(box: Box, scale: number, turn = 0): boolean {
 		let good = true;
 		let before: Box | undefined;
 		for (const next of box.children) {
@@ -676,6 +694,16 @@ export class Arranger {
 					next.y = next.values.has('t') ? at('t') : next.values.has('b') ? at('b') - next.h : next.values.has('ctrY') ? at('ctrY') - next.h / 2 : 0;
 				}
 				extent = around(box.children)!;
+			}
+		}
+		if (!box.parent && turn < 4) {
+			// What stands out of the graphic is made smaller in that direction only.
+			const [x, y] = [this.width / extent.w, this.height / extent.h];
+			if (x < 0.999 || y < 0.999) {
+				if (x < 0.999) for (const name of ['crossX', 'tightX'] as const) box[name] *= x;
+				if (y < 0.999) for (const name of ['crossY', 'tightY'] as const) box[name] *= y;
+				evaluateBelow(box, this.root, this.settings.budget);
+				return this.#composite(box, scale, turn + 1);
 			}
 		}
 		// What the children take up stands in the middle of the frame, if the layout does not say otherwise.

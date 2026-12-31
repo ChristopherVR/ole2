@@ -5,7 +5,7 @@
  * @module ppt/diagram/drawing
  */
 
-import { attribute, child, childrenNamed, cloneElement, element, elements, setAttribute, textOf, type XmlElement } from '../ooxml/xml.js';
+import { attribute, child, childrenNamed, cloneElement, element, elements, placeChild, setAttribute, textOf, type XmlElement } from '../ooxml/xml.js';
 import type { Theme } from '../render/theme.js';
 import { Arranger, textPlace, turnsText, type Placed } from './arrange.js';
 import { Budget, readPoints, type Point } from './data.js';
@@ -70,8 +70,15 @@ export function drawGraphic({ data, layout, style, colors, theme, width, height 
 		const place = places.get(node);
 		return looks.of(node.label, node.standard, place?.index ?? 0, place?.group.count ?? 1);
 	};
+	const formats = formatsOf(data, tree);
 	return drawnShapes(root).map((shape, i) => {
-		const look = lookOf(shape.box.node);
+		const { node } = shape.box;
+		let look = lookOf(node);
+		const own = formats.get(node) ?? node.shape.format.map((item) => looks.format(item, node.label, look.fill));
+		if (own.length) {
+			const [fill, line, effects] = merged([look.fill, look.line, look.effects], own) as [XmlElement, XmlElement, XmlElement];
+			look = { ...look, fill, line, effects };
+		}
 		// A shape can show the text of another node, which keeps the colour that it has there.
 		const owner = shape.text?.box.node;
 		return draw(shape, look, owner && owner !== shape.box.node && owner.label ? lookOf(owner).ink : look.ink, i);
@@ -82,6 +89,35 @@ function pointsOf(start: Point): Point[] {
 	for (let i = 0; i < list.length; i++) list.push(...list[i]!.below);
 	return list;
 }
+const BY_HAND = 'Shapes of the SmartArt were moved, sized or formatted by hand';
+const keyOf = (settings: XmlElement): string => `${attribute(settings, 'presAssocID') ?? ''} ${attribute(settings, 'presName') ?? ''}`;
+/** Fill, line and effects of single shapes, which come from the layout or from the user. */
+function formatsOf(data: XmlElement, tree: PresNode): Map<PresNode, readonly XmlElement[]> {
+	const known = new Map<string, XmlElement[][]>();
+	for (const point of childrenNamed(child(data, 'dgm:ptLst') ?? data, 'dgm:pt')) {
+		const settings = attribute(point, 'type') === 'pres' ? child(point, 'dgm:prSet') : undefined;
+		if (!settings) continue;
+		const own = child(point, 'dgm:spPr');
+		const list = own ? elements(own).filter((item) => item.name.startsWith('a:')) : [];
+		if (list.some((item) => !['a:ln', 'a:effectLst', ...FILLS].includes(item.name) || item.name === 'a:blipFill')) throw new Unlaid(BY_HAND);
+		const key = keyOf(settings);
+		const same = known.get(key);
+		if (same) same.push(list);
+		else known.set(key, [list]);
+	}
+	const found = new Map<PresNode, readonly XmlElement[]>();
+	const seen = new Map<string, number>();
+	const walk = (node: PresNode): void => {
+		const key = `${node.point.id} ${node.name}`;
+		const at = seen.get(key) ?? 0;
+		seen.set(key, at + 1);
+		const list = known.get(key)?.[at];
+		if (list?.length) found.set(node, list);
+		node.children.forEach(walk);
+	};
+	walk(tree);
+	return found;
+}
 /** Layout variables that the user set, by the node and the shape they belong to. */
 function customs(data: XmlElement): Map<string, ReadonlyMap<string, string>> {
 	const found = new Map<string, ReadonlyMap<string, string>>();
@@ -89,9 +125,9 @@ function customs(data: XmlElement): Map<string, ReadonlyMap<string, string>> {
 		if (attribute(point, 'type') !== 'pres') continue;
 		const settings = child(point, 'dgm:prSet');
 		if (!settings) continue;
-		if (/\scust[A-Z]\w*=/.test(settings.head) || elements(child(point, 'dgm:spPr') ?? settings).some((item) => item.name.startsWith('a:'))) throw new Unlaid('Shapes of the SmartArt were moved, sized or formatted by hand');
+		if (/\scust[A-Z]\w*=/.test(settings.head)) throw new Unlaid(BY_HAND);
 		const variables = child(settings, 'dgm:presLayoutVars');
-		const key = `${attribute(settings, 'presAssocID') ?? ''} ${attribute(settings, 'presName') ?? ''}`;
+		const key = keyOf(settings);
 		if (variables && !found.has(key)) found.set(key, readVariables(variables));
 	}
 	return found;
@@ -125,12 +161,15 @@ export function paragraphs(node: PresNode): Paragraph[] {
 		const runs = elements(paragraph).filter((item) => isRun(item) || item.name === 'a:br');
 		const formats = runs.map((run) => child(run, 'a:rPr'));
 		if (formats.some((item) => child(item, 'a:latin'))) throw new Unlaid('Texts of the SmartArt have fonts of their own');
+		const spacing = [child(paragraph, 'a:pPr'), node.levels.get(point.depth)].map((item) => child(child(item, 'a:lnSpc'), 'a:spcPct')).find((item) => item);
+		const lines = Number((spacing && attribute(spacing, 'val')) ?? NaN) / 100000;
 		const sizes = ownSize(point) ? formats.map((item) => Number((item && attribute(item, 'sz')) ?? 0) / 100).filter((size) => size > 0) : [];
 		return {
 			text: runs.map((run) => (run.name === 'a:br' ? '\v' : childrenNamed(run, 'a:t').map(textOf).join(''))).join(''),
 			level: levelOf(point, node),
 			size: sizes.length ? Math.max(...sizes) : undefined,
-			bold: formats.some((item) => has(item, 'b')),
+			bold: has(child(node.levels.get(point.depth), 'a:defRPr'), 'b') || formats.some((item) => has(item, 'b')),
+			...(Number.isFinite(lines) && lines > 0 ? { lines } : {}),
 		};
 	}));
 }
@@ -239,6 +278,15 @@ function writeText(shape: DrawnShape, text: Placed, look: Look): XmlElement[] {
 	const [x, y] = [from.x + frame.x, from.y + frame.y];
 	return [body, frameOf('dsp:txXfrm', x, y, frame.w, frame.h, ((upright ? 0 : text.rotation) - shape.rotation + 360) % 360)];
 }
+const PARAGRAPH = ['a:lnSpc', 'a:spcBef', 'a:spcAft', 'a:buClrTx', 'a:buClr', 'a:buSzTx', 'a:buSzPct', 'a:buSzPts', 'a:buFontTx', 'a:buFont', 'a:buNone', 'a:buAutoNum', 'a:buChar', 'a:buBlip', 'a:tabLst', 'a:defRPr', 'a:extLst'];
+/** Put what a paragraph states itself over the format that it has from the layout. */
+function overlay(format: XmlElement, own: XmlElement): void {
+	const items = elements(own).filter((item) => PARAGRAPH.includes(item.name));
+	if (['marL', 'indent'].some((name) => attribute(own, name) !== undefined) || items.some((item) => item.name.startsWith('a:bu'))) throw new Unlaid('Texts of the SmartArt have indents or bullets of their own');
+	const align = attribute(own, 'algn');
+	if (align !== undefined) setAttribute(format, 'algn', known(align, 'l', 'ctr', 'r', 'just', 'dist'));
+	for (const item of items) if (item.name !== 'a:defRPr' || elements(item).length || /\s\w+=/.test(item.head)) placeChild(format, cloneElement(item), PARAGRAPH);
+}
 function writeParagraphs(box: Box, param: (name: string, standard: string) => string, below: boolean): XmlElement[] {
 	const sizes = ['primFontSz', 'secFontSz'].map((type) => whole(Math.floor(valueOf(box, type)! + 1e-6))) as [number, number];
 	const share = (name: string, standard: number): XmlElement => element('a:spcPct', { val: whole(Number(param(name, String(standard))) * 1000) });
@@ -263,6 +311,7 @@ function writeParagraphs(box: Box, param: (name: string, standard: string) => st
 			if (item.name !== 'a:endParaRPr' && !child(copy, 'a:rPr')) copy.children.unshift(element('a:rPr', { lang: 'en-US', sz: size * 100, kern: 1200 }));
 			return copy;
 		};
+		for (const own of [box.node.levels.get(point.depth), child(source, 'a:pPr')]) if (own) overlay(format, own);
 		const items = elements(source).filter((item) => item.name !== 'a:pPr');
 		return element('a:p', {}, [format, ...(items.length ? items : [element('a:endParaRPr', { lang: 'en-US' })]).map(sized)]);
 	}));
