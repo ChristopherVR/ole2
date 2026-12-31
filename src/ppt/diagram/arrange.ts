@@ -542,8 +542,7 @@ export class Arranger {
 							// PowerPoint lets the head of such a box cover its list then, by sizes that are not known.
 							if (type === 'h' && isColumn(next)) throw new Unlaid('Text is too long for the columns of the graphic');
 							next[type === 'w' ? 'crossX' : 'crossY'] *= by;
-						}
-					else if (used && room && room !== Infinity && (shape === 'each' || next.inner || used > room)) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
+						} else if (used && room && room !== Infinity && (shape === 'each' || next.inner || used > room)) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
 						next[fit] *= by;
 					}
 				}
