@@ -237,6 +237,30 @@ describe('exponential smoothing', () => {
 		expect(wrong).toEqual([]);
 		expect(refused.size / SMOOTHED.formulas.length).toBeLessThan(0.1);
 	});
+	it('finds the season of a series as Excel does, or says that it is not known', () => {
+		const { series } = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-seasons.json', import.meta.url), 'utf8')) as { series: [season: number, forecast: number, values: number[]][] };
+		const doc = createXls();
+		const sheet = doc.sheets[0]!;
+		sheet.setCells(Array.from({ length: 420 }, (_, row) => ({ row, col: 0, value: row + 1 })));
+		const [wrong, found]: [unknown[], number[]] = [[], []];
+		series.forEach(([season, forecast, values], i) => {
+			const end = values.length;
+			sheet.setCells(Array.from({ length: 420 }, (_, row) => ({ row, col: 1, value: values[row] ?? null })));
+			sheet.setFormula(0, 3, `FORECAST.ETS.SEASONALITY(B1:B${end},A1:A${end})`);
+			sheet.setFormula(1, 3, `FORECAST.ETS(${end + 2},B1:B${end},A1:A${end})`);
+			const { uncalculated } = doc.recalculate();
+			if (uncalculated.length) {
+				if (uncalculated.some(({ reason }) => reason !== 'undocumented-algorithm')) wrong.push([i, uncalculated]);
+				return;
+			}
+			found.push(end);
+			const [own, next] = [sheet.cell(0, 3).value, sheet.cell(1, 3).value as number];
+			if (own !== season || !(Math.abs(next - forecast) <= 1e-9 * Math.abs(forecast))) wrong.push([i, season, own, forecast, next]);
+		});
+		expect(wrong).toEqual([]);
+		expect(found.length / series.length).toBeGreaterThan(0.6);
+		expect(found.some((length) => length > 300)).toBe(true);
+	});
 	it('asks the caller where the season or the step that Excel finds is not known', () => {
 		const doc = createXls();
 		const sheet = doc.sheets[0]!;
