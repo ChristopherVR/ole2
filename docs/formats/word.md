@@ -148,7 +148,7 @@ const reportBytes = report.serialize();
 
 ## Tracked changes
 
-`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting, whole table rows, row and cell formatting and page setup, and new and removed drawings, are stored as tracked changes; as in Word, merged cells, comments, bookmarks and styles are not tracked, and of a new or deleted column only the new width of the table is. `document.trackChanges` is the switch Word itself follows.
+`document.revisions` lists insertions, deletions and formatting changes with `author`, `date` and `text`. A list number that came or went in a file of Word 97 or 2000 is a `paragraphFormat` change with `numbering` set to `added` or `removed`. `accept()` and `reject()` settle one, `acceptAllRevisions()` and `rejectAllRevisions()` all of them. While `document.recordChanges` is set, edits of text, character and paragraph formatting, whole table rows, row and cell formatting and page setup, and new and removed drawings, are stored as tracked changes; as in Word, merged cells, comments, bookmarks and styles are not tracked, and of a new or deleted column only the new width of the table is. `document.trackChanges` is the switch Word itself follows.
 
 ```ts
 const draft = createDoc();

@@ -126,17 +126,36 @@ export function removeBookmarks(src: EditSource, gone: (b: { readonly name: stri
 	return { ...writeItems(src, kept, end), items: { bookmarks: kept.length - items.length } };
 }
 
+type Ranges = ReadonlyArray<readonly [from: number, to: number]>;
+
+/** Whether text from `start` to `end` goes with one of these separate ranges. */
+function goesWith(ranges: Ranges): (start: number, end: number) => boolean {
+	const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+	return (start, end) => {
+		let low = 0, high = sorted.length;
+		while (low < high) {
+			const middle = (low + high) >>> 1;
+			if (sorted[middle]![0] <= start) low = middle + 1;
+			else high = middle;
+		}
+		const range = sorted[low - 1];
+		return range !== undefined && start < range[1] && end <= range[1] && end > range[0];
+	};
+}
+
 /**
  * Remove the bookmarks whose text all goes when these ranges are deleted, as
  * Word does. A bookmark without text at the start of a range stays there.
  */
-export function removeBookmarksIn(src: EditSource, ranges: ReadonlyArray<readonly [from: number, to: number]>): EditOutcome {
-	return removeBookmarks(src, (b) => ranges.some(([from, to]) => b.start >= from && b.start < to && b.end <= to && b.end > from));
+export function removeBookmarksIn(src: EditSource, ranges: Ranges): EditOutcome {
+	const goes = goesWith(ranges);
+	return removeBookmarks(src, (b) => goes(b.start, b.end));
 }
 
 /** Whether {@link removeBookmarksIn} finds any. */
-export function hasBookmarksIn(src: EditSource, ranges: ReadonlyArray<readonly [from: number, to: number]>): boolean {
-	return src.bookmarks.some((b) => ranges.some(([from, to]) => b.cpStart >= from && b.cpStart < to && b.cpEnd <= to && b.cpEnd > from));
+export function hasBookmarksIn(src: EditSource, ranges: Ranges): boolean {
+	const goes = goesWith(ranges);
+	return src.bookmarks.some((b) => goes(b.cpStart, b.cpEnd));
 }
 
 /** Remove a bookmark; its text stays. Fields that refer to it are not changed. */

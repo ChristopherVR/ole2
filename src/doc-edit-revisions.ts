@@ -9,6 +9,7 @@
  */
 import { applyCharSprms } from './doc-char-props.js';
 import type { DocCharProps } from './doc-char-props.js';
+import { hasBookmarksIn, removeBookmarksIn } from './doc-edit-bookmarks.js';
 import { refuse } from './doc-edit-error.js';
 import { flag } from './doc-edit-format.js';
 import { unlinkField } from './doc-edit-fields.js';
@@ -49,6 +50,8 @@ export interface DocRevision {
 	readonly before?: Readonly<DocCharProps> | Readonly<DocParaProps>;
 	/** Direct formatting after it. */
 	readonly after?: Readonly<DocCharProps> | Readonly<DocParaProps>;
+	/** Set on a `paragraphFormat` change of Word 97 and 2000 that only says that the paragraph got or lost its list number. */
+	readonly numbering?: 'added' | 'removed';
 }
 
 const AUTHORS = 51;
@@ -149,6 +152,22 @@ function changedCharacters(prls: readonly RawPrl[]): Wall | undefined {
 /** sprmPFNumRMIns and sprmPNumRM: tracked numbers of a paragraph. */
 const NUMBER_MARKS: ReadonlySet<number> = new Set([0x2443, 0xc645]);
 
+/**
+ * Whether the mark of a tracked number stands for a number that came or went (NumRM, [MS-DOC] 2.9.180). One that
+ * only changed is not told apart from one that stayed.
+ */
+function changedNumber(prls: readonly RawPrl[], numbered: boolean): { numbering: 'added' | 'removed'; author: number; date: number } | undefined {
+	const mark = last(prls, 0xc645)?.bytes;
+	if (!mark || mark.length < 131) return undefined;
+	const before = mark[3] === 1 || u16(mark, 67) !== 0;
+	return before === numbered ? undefined : { numbering: numbered ? 'added' : 'removed', author: u16(mark, 5), date: u32(mark, 7) };
+}
+
+const withoutNumberMarks = (p: EditParagraph): EditParagraph => {
+	const full = p.expanded ?? p, grpprl = withoutMarks(NUMBER_MARKS)(full.grpprl);
+	return grpprl.length === full.grpprl.length ? p : { length: p.length, istd: full.istd, grpprl };
+};
+
 /** Steps that drop the marks of tracked numbers, as Word does whether changes are accepted or rejected. */
 function settleNumbers(src: EditSource): Edit[] {
 	return STORY_ORDER.flatMap((story) => {
@@ -159,10 +178,7 @@ function settleNumbers(src: EditSource): Edit[] {
 			if (splitPrls((p.expanded ?? p).grpprl).some((x) => NUMBER_MARKS.has(x.opcode))) { if (first < 0) first = at; end = next; }
 			at = next;
 		}
-		return first < 0 ? [] : [(s: EditSource) => rewriteFormatting(s, first, end, (g) => g, (p) => {
-			const full = p.expanded ?? p, grpprl = withoutMarks(NUMBER_MARKS)(full.grpprl);
-			return grpprl.length === full.grpprl.length ? p : { length: p.length, istd: full.istd, grpprl };
-		})];
+		return first < 0 ? [] : [(s: EditSource) => rewriteFormatting(s, first, end, (g) => g, withoutNumberMarks)];
 	});
 }
 
@@ -248,6 +264,8 @@ export function listRevisions(src: EditSource): DocRevision[] {
 			const prls = splitPrls((p.expanded ?? p).grpprl);
 			const wall = splitWall(prls, 'paragraph');
 			if (wall) add({ type: 'paragraphFormat', ...place, ...who(wall.author, wall.date), before: paragraph(wall.before), after: paragraph([...wall.before, ...wall.after]), key: `${wall.author} ${wall.date} ${joinPrls(wall.after).join()}` });
+			const number = prls.some((x) => x.opcode === 0xc645) ? changedNumber(prls, Boolean(src.paragraphs[paragraphIndexAt(src, place.cpStart)]?.props.ilfo)) : undefined;
+			if (number) found.push({ type: 'paragraphFormat', ...place, ...who(number.author, number.date), numbering: number.numbering, key: '' });
 			const row = splitWall(prls, 'row');
 			if (row) add({ type: 'rowFormat', ...place, ...who(row.author, row.date), key: `${row.author} ${row.date}` });
 		}
@@ -434,6 +452,7 @@ function joinCell(...where: Parameters<typeof cellAt>): EditOutcome | undefined 
  * Remove one tracked change. A row goes as soon as its end is part of it, as in Word, and takes what stands in it along.
  */
 function removeChange(src: EditSource, r: DocRevision, marks: ReadonlySet<number>, cleared = false): EditOutcome {
+	if (!cleared && hasBookmarksIn(src, [[r.cpStart, r.cpEnd]])) return chain(src, [(s) => removeBookmarksIn(s, [[r.cpStart, r.cpEnd]]), (s) => removeChange(s, r, marks)]);
 	const rows = markedRows(src, [r], cleared);
 	if (!rows.length) return removeMarked(src, r.cpStart, r.cpEnd, marks, true);
 	let { cpStart, cpEnd } = r;
@@ -508,6 +527,7 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 		case 'characterFormat':
 			return rewriteFormatting(src, cpStart, cpEnd, (g) => settle(g, 'character', accept));
 		case 'paragraphFormat':
+			if (r.numbering) return rewriteFormatting(src, cpStart, cpEnd, (g) => g, withoutNumberMarks);
 			return rewriteFormatting(src, cpStart, cpEnd, (g) => g, (p) => settleParagraph(p, accept));
 		case 'rowFormat': {
 			const marks = [];
@@ -521,12 +541,25 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 	}
 }
 
+/** Ranges of changes, with those that touch in one. */
+function joined(changes: readonly DocRevision[]): [number, number][] {
+	const out: [number, number][] = [];
+	for (const r of [...changes].sort((a, b) => a.cpStart - b.cpStart)) {
+		const last = out.at(-1);
+		if (last && r.cpStart <= last[1]) last[1] = Math.max(last[1], r.cpEnd);
+		else out.push([r.cpStart, r.cpEnd]);
+	}
+	return out;
+}
+
 /** Accept or reject every change, from the end of the document to its start. */
 export function settleRevisions(src: EditSource, accept: boolean, cleared = false): EditOutcome {
 	const all = listRevisions(src);
 	const removes = (r: DocRevision) => r.type === (accept ? 'delete' : 'insert');
 	const typed = all.filter(removes).flatMap((r) => (r.story === 'main' ? typedNotes(src, r.cpStart, r.cpEnd) : []));
 	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept, cleared)]);
+	const gone = joined(all.filter(removes));
+	if (!cleared && hasBookmarksIn(src, gone)) return chain(src, [(s) => removeBookmarksIn(s, gone), (s) => settleRevisions(s, accept, cleared)]);
 	const rows = markedRows(src, all.filter(removes), cleared);
 	if (rows.length) return chain(src, [...rows, (s) => settleRevisions(s, accept, true)]);
 	const chosen = (types: readonly DocRevisionType[]) => {
@@ -590,11 +623,15 @@ function markedRows(src: EditSource, removed: readonly DocRevision[], cleared: b
 	};
 	if (ranges.length) visit(src.structure.tables);
 	if (!chosen.length) return [];
-	const held = cleared ? [] : heldContent(src, chosen.flatMap(({ table, rows }) => {
+	const places = chosen.flatMap(({ table, rows }) => {
 		const base = src.ctx.extents[table.story].start;
 		return [...rows].map((n) => [base + table.rows[n]!.start, base + table.rows[n]!.end] as const);
-	}));
-	if (held.length) return held;
+	});
+	if (!cleared) {
+		const held = heldContent(src, places);
+		if (hasBookmarksIn(src, places)) held.unshift((s) => removeBookmarksIn(s, places));
+		if (held.length) return held;
+	}
 	return [...STORY_ORDER].reverse().flatMap((story) => {
 		const parts = chosen.filter((x) => x.table.story === story).flatMap(({ table, rows }) => new TableEditor(src, table).removal(rows)).sort((a, b) => a.from - b.from);
 		return parts.length ? [{ story, parts }] : [];

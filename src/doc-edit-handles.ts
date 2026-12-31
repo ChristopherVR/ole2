@@ -1341,7 +1341,7 @@ function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision 
 	let at = r.cpStart;
 	const find = (src: EditSource): DocRevision => {
 		const cp = editor.followCharacter(at, revision);
-		const now = cp === undefined ? undefined : listRevisions(src).find((x) => x.type === r.type && x.cpStart <= cp && x.cpEnd > cp);
+		const now = cp === undefined ? undefined : listRevisions(src).find((x) => x.type === r.type && x.numbering === r.numbering && x.cpStart <= cp && x.cpEnd > cp);
 		if (!now) return refuse('stale-revision');
 		at = cp!;
 		({ revision } = editor);

@@ -8,11 +8,11 @@
  */
 import type { FieldMark, TableUpdates } from './doc-edit-cp.js';
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
-import { editableText, moveOf, replaceText, storyAt } from './doc-edit-ops.js';
+import { editableText, moveOf, neighbourFormatting, replaceText, storyAt } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { joinBlocks } from './doc-edit-parts.js';
 import { concatBytes, filterPrls, prl, prl16 } from './doc-edit-prl.js';
-import { readBlock, writeEdit } from './doc-edit-source.js';
+import { paragraphAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
 import { addBuiltInStyle } from './doc-edit-styles.js';
 import { chain } from './doc-edit-text.js';
@@ -205,7 +205,11 @@ function insertReference(src: EditSource, kind: NoteKind, index: number, at: num
 		cps: [...starts.slice(0, index), at, ...starts.slice(index).map((cp) => cp + text.length), end + text.length],
 		data: [...refs.data.slice(0, index), data, ...refs.data.slice(index)],
 	};
-	return replaceText(src, at, at, text, { reference: mark === undefined ? markFormatting(src, kind) : typedMarkFormatting(src, kind), tables: new Map([[layout.refs, writePlc(plc)]]) });
+	// Like in Word, the mark also has the direct formatting of the text it stands in.
+	const p = paragraphAt(src, at);
+	const around = filterPrls(neighbourFormatting(readBlock(src, p.cpStart, p.cpEnd), at - p.cpStart, at - p.cpStart), (op) => op !== 0x4a30);
+	const reference = concatBytes([around, mark === undefined ? markFormatting(src, kind) : typedMarkFormatting(src, kind)]);
+	return replaceText(src, at, at, text, { reference, tables: new Map([[layout.refs, writePlc(plc)]]) });
 }
 
 /** Where a new reference at `at` belongs among the existing ones. */
