@@ -128,7 +128,7 @@ export function fitSize(fit: Exclude<PubTextFit, 'none'>, size: number, room: nu
 		let below: number = least, above = Number.POSITIVE_INFINITY, highest = HIGHEST;
 		for (let step = 1; ; step++) {
 			const { height: laid, cut } = lay(shown(now));
-			const height = cut !== undefined && step > 1 && !few ? room * CUT_HEIGHT : laid;
+			const height = cut !== undefined && step > 1 ? room * CUT_HEIGHT : laid;
 			// Without a size that is too large, twice the one that the first lines ask for is.
 			if (step === 1 && height > 0) highest = Math.min(HIGHEST, tenth((2 * now * room) / height));
 			const fits = cut === undefined && height <= room + CLOSE;
@@ -140,8 +140,7 @@ export function fitSize(fit: Exclude<PubTextFit, 'none'>, size: number, room: nu
 				if (now <= least) return { found: none };
 				above = Math.min(above, now);
 			}
-			// The height of a short text says nothing when its first word is cut.
-			const filled = height > 0 && !(few && cut === 0) ? (room * FULL) / height : 0;
+			const filled = height > 0 ? (room * FULL) / height : 0;
 			const [inLines, inArea] = [tenth(now * filled), tenth(now * Math.sqrt(filled))];
 			let next = few ? tenth(inLines + fround(fround(fround(inArea - inLines) * share) / MANY_LETTERS)) : inArea;
 			// A short text that is less than a step away stays; any other tries sizes that are too large.

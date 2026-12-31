@@ -38,7 +38,7 @@ export interface TextFlow {
 	readonly heights: readonly number[];
 	/** The same with the shapes at its sides. */
 	readonly depths: readonly number[];
-	/** Number of the first line, counted from 0, with a word that is wider and had to be cut; undefined from the fourth line on. */
+	/** Number of the first line, counted from 0, with a word that is wider and had to be cut; undefined from the fourth line on, and for lines that stand outside the frame. */
 	readonly cut: number | undefined;
 }
 /** Room above and below the foot of the letters, and the highest shape that stands on it. */
@@ -306,7 +306,7 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 			lines.push({ area, top, height: need, start: from, end: line.end });
 			if (lines.length > MAX_LINES) refusePub('The text has too many lines');
 			heights[area] = Math.max(heights[area]!, top + (inArea && top + under > areas[area]!.height + NEAR ? Math.max(need, under) : need));
-			if (line.cut && lines.length <= WHOLE_WORDS) cut ??= lines.length - 1;
+			if (line.cut && lines.length <= WHOLE_WORDS && top + need <= areas[area]!.height + NEAR) cut ??= lines.length - 1;
 			top += step;
 			inArea++;
 			lead = 0;
