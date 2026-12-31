@@ -74,6 +74,20 @@ export function textFrame(type: string, w: number, h: number, given: Given): Fra
 			const side = ss * adjust(1, 0.25, w / 2 / ss);
 			return inset((((w / 3) * side) / (w / 2)), ((h / 3) * side) / (w / 2), ((w / 3) * side) / (w / 2), 0);
 		}
+		case 'hexagon': {
+			// The presets of ECMA-376 measure this frame in 24ths, by how pointed the sides are.
+			const most = w / 2 / ss;
+			const share = adjust(1, 0.25, most) / most;
+			const by = (share < 0.5 ? 2 + 4 * share : 4 + 3 * (2 * share - 1)) / 24;
+			return inset(w * by, h * by);
+		}
+		case 'flowChartManualOperation':
+			return inset(w / 5, 0);
+		case 'gear6':
+		case 'gear9': {
+			if (Math.abs(w - h) > ss * 0.01 || given.size) throw new Unlaid('Texts in gears that are not round are not laid out here');
+			return type === 'gear6' ? inset(w * 0.2518, h * 0.2533) : inset(w * 0.2011, h * 0.2342, w * 0.2011, h * 0.2518);
+		}
 		case 'pieWedge':
 			return inset(w * ROUND, h * ROUND, 0, 0);
 		case 'diamond':

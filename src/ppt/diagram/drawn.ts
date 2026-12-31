@@ -55,7 +55,7 @@ export function drawnShapes(root: Box): DrawnShape[] {
 	// A connector without a text of its own repeats the text of the shape that shows the same.
 	const said = new Map<string, Placed>();
 	for (const item of all) if (item.box.type === 'tx' && !said.has(keyOf(item))) said.set(keyOf(item), item);
-	for (const item of all) if (item.box.type === 'conn' && !item.box.children.length && !texts.has(item) && keyOf(item)) {
+	for (const item of all) if ((item.box.type === 'conn' || (item.box.type === 'sp' && shownItems.has(item) && !item.box.node.shape.picture)) && !item.box.children.length && !texts.has(item) && keyOf(item)) {
 		const same = said.get(keyOf(item));
 		if (same) texts.set(item, texts.get(same) ?? same);
 	}

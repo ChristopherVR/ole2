@@ -278,6 +278,7 @@ function geometry({ box, h }: DrawnShape): XmlElement {
 	if (ARROWS.has(shape.type) && given.has(2) && !given.has(1)) given.set(1, 0.5);
 	const values = [...given].sort((a, b) => a[0] - b[0]).map(([index, value]) => {
 		const name = index === 1 && SINGLE.has(shape.type) ? 'adj' : `adj${whole(index)}`;
+		if (shape.type === 'hexagon' && index === 2) return ['vf', value * 100000] as const;
 		return [name, ANGLES[shape.type]?.includes(index) ? (((value % 360) + 360) % 360) * 60000 : value * 100000] as const;
 	});
 	if (shape.type !== 'none' && !/^[a-z][a-zA-Z0-9]*$/.test(shape.type)) throw new Unlaid(`Layout uses the unknown shape ${shape.type}`);
@@ -311,7 +312,14 @@ function writeText(shape: DrawnShape, text: Placed, look: Look): XmlElement[] {
 		return [body, frameOf('dsp:txXfrm', x - w / 2, y - h / 2, w, h, ((4 - quarters) % 4) * 90)];
 	}
 	const from = upright ? text.seen : text;
-	const [x, y] = [from.x + frame.x, from.y + frame.y];
+	let [x, y] = [from.x + frame.x, from.y + frame.y];
+	if (!upright && text.rotation) {
+		// The frame turns around the middle of the shape, not around its own.
+		const angle = (text.rotation * Math.PI) / 180;
+		const [dx, dy] = [frame.x + frame.w / 2 - from.w / 2, frame.y + frame.h / 2 - from.h / 2];
+		x += dx * Math.cos(angle) - dy * Math.sin(angle) - dx;
+		y += dx * Math.sin(angle) + dy * Math.cos(angle) - dy;
+	}
 	return [body, frameOf('dsp:txXfrm', x, y, frame.w, frame.h, ((upright ? 0 : text.rotation) - shape.rotation + 360) % 360)];
 }
 const PARAGRAPH = ['a:lnSpc', 'a:spcBef', 'a:spcAft', 'a:buClrTx', 'a:buClr', 'a:buSzTx', 'a:buSzPct', 'a:buSzPts', 'a:buFontTx', 'a:buFont', 'a:buNone', 'a:buAutoNum', 'a:buChar', 'a:buBlip', 'a:tabLst', 'a:defRPr', 'a:extLst'];
