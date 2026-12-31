@@ -390,7 +390,7 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 				if (source === target && refType !== type && 'wh'.includes(type) && 'wh'.includes(refType ?? '-') && factor === 1) target.square = !target.node.algorithm.params.has('ar');
 			}
 			// Nothing changes no value that is there.
-			if (!refType && !fixed && operator !== 'lte' && operator !== 'gte' && !type.endsWith('Marg') && (operator === 'equ' || isFont(type) || (target === box && target.values.has(type)))) continue;
+			if (!refType && !fixed && operator !== 'lte' && operator !== 'gte' && !type.endsWith('Marg') && (operator === 'equ' || isFont(type) || (target === box && (target.values.has(type) || type === 'h')))) continue;
 			// What the nodes around a node say about it goes before what it says itself.
 			if (target === box && operator === 'none' && !isFont(type) && target.values.has(type) && target.owners.get(type) !== box) continue;
 			if (operator === 'equ') target.fixed.add(type);
