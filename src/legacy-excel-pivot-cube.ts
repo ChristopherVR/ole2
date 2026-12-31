@@ -61,12 +61,14 @@ export interface XlsPivotCubeCell {
 export interface XlsPivotCube {
 	/**
 	 * Every place of the table with a result, totals included: the package adds nothing up. Members come
-	 * in the order in which they appear here, and one with cells below it is shown expanded.
+	 * in the order in which they appear here, unless `levels` has them, and one with cells below it is
+	 * shown expanded.
 	 */
 	cells: readonly XlsPivotCubeCell[];
 	/**
 	 * Levels of a hierarchy that the table did not use before, from the outside in. One level with the
-	 * name of the hierarchy, as attribute hierarchies have it, is assumed when this is left out.
+	 * name of the hierarchy, as attribute hierarchies have it, is assumed when this is left out. `members`
+	 * gives the order of members; it may leave some out and name others that the table does not show.
 	 */
 	levels?: Readonly<Record<string, readonly XlsPivotLevel[]>>;
 	/** Member that a hierarchy above the table filters by; `null` for all. */
@@ -329,7 +331,11 @@ function inOldOrder<T extends { name: string }>(members: readonly T[], old: read
 	const places = new Set(old);
 	for (const member of members)
 		if (places.has(member.name)) last = member.name;
-		else behind.set(last, [...(behind.get(last) ?? []), member]);
+		else {
+			const list = behind.get(last);
+			if (list) list.push(member);
+			else behind.set(last, [member]);
+		}
 	const byName = new Map(members.map((member) => [member.name, member]));
 	return [...(behind.get(undefined) ?? []), ...old.flatMap((name) => (byName.has(name) ? [byName.get(name)!, ...(behind.get(name) ?? [])] : []))];
 }
@@ -375,6 +381,16 @@ export function mergedOrder<T extends object>(steps: readonly (T | undefined)[])
 	const out: T[] = [];
 	for (let member = next.get(undefined); member !== undefined; member = next.get(member)) out.push(member);
 	return out;
+}
+
+/** Members of a hierarchy as a tree. */
+interface Member extends XlsPivotCubeMember {
+	/** In order of appearance. */
+	inner: Map<string, Member>;
+	/** Those of `inner` as they come one after another in the cells, and the part that the last is in. */
+	steps: (Member | undefined)[];
+	part: number;
+	at: number;
 }
 
 /** A table on a cube between reading and writing. */
@@ -461,10 +477,13 @@ export class CubeTable {
 		const own = this.#fields.flatMap(({ name, property }, i) => {
 			const { hierarchy: owner, level } = this.#cube.fields[i]!;
 			// A level that is not shown has no hierarchy of its own.
-			return !property && (owner === at || (owner < 0 && name.toLowerCase().startsWith(`${hierarchy.name.toLowerCase()}.[`))) ? [{ i, level }] : [];
+			return !property && (owner === at || (owner < 0 && (same(name, hierarchy.name) || name.toLowerCase().startsWith(`${hierarchy.name.toLowerCase()}.[`)))) ? [{ i, level }] : [];
 		});
 		if (own.length) return own.sort((a, b) => a.level - b.level).map(({ i }) => i);
 		const given = levels && Object.entries(levels).find(([name]) => same(name, hierarchy.name) || same(name, hierarchy.caption))?.[1];
+		// A set of the members of one hierarchy has one level with its own name.
+		if (!given && hierarchy.flags & HIERARCHY_BITS.set && readDetails(this.#view.rest).get(`;${hierarchy.name}`)?.of)
+			return [this.#add(hierarchy.name, hierarchy.caption, { flags: 1, hierarchy: at, level: 0, items: [] })];
 		if (!given && !(hierarchy.flags & ATTRIBUTE)) return refuse('pivot-cube-needs-levels');
 		const list = given ? Array.from(given) : [{ name: `${hierarchy.name}.[${hierarchy.caption.replaceAll(']', ']]')}]`, caption: hierarchy.caption }];
 		if (!list.length) refuse('invalid-pivot-cube');
@@ -682,6 +701,27 @@ export class CubeTable {
 		}
 	}
 
+	/** Order of the members of the levels of a hierarchy, where the caller gives it. */
+	#ranks(at: number, levels: XlsPivotCube['levels']): Map<number, Map<string, number>> {
+		const { name, caption } = this.#cube.hierarchies[at]!;
+		const given = levels && Object.entries(levels).find(([key]) => same(key, name) || same(key, caption))?.[1];
+		return new Map(
+			Array.from(given ?? []).flatMap((level) => {
+				const field = this.#fields.findIndex((item) => same(item.name, level.name));
+				return field >= 0 && level.members ? [[field, new Map(Array.from(level.members, (member, i) => [member.name, i]))]] : [];
+			}),
+		);
+	}
+
+	/** Members inside others: those with a place come in its order, the others where the cells have them. */
+	#ordered(outer: readonly Member[], ranks: ReadonlyMap<string, number> | undefined): Member[] {
+		return outer.flatMap(({ inner, steps }) => {
+			if (!ranks) return mergedOrder(steps);
+			const known = [...inner.values()].filter(({ name }) => ranks.has(name)).sort((a, b) => ranks.get(a.name)! - ranks.get(b.name)!);
+			return known.length === inner.size ? known : mergedOrder([...known, undefined, ...steps]);
+		});
+	}
+
 	/** Takes the members and results that the caller gives, and drops the levels that nothing reaches. */
 	fill(cube: XlsPivotCube): PivotCacheData {
 		const view = this.#view;
@@ -690,14 +730,6 @@ export class CubeTable {
 		const placed = [...view.rows, ...view.columns].filter((field) => field !== VALUES);
 		const owners = [...new Set(placed.map((field) => this.#cube.fields[field]!.hierarchy < 0 ? this.#owner(field) : this.#cube.fields[field]!.hierarchy))];
 		const levels = new Map(owners.map((at) => [at, this.#levels(at, cube.levels)]));
-		/** Members of a hierarchy as a tree, in order of appearance. */
-		interface Member extends XlsPivotCubeMember {
-			inner: Map<string, Member>;
-			/** Those of `inner` as they come one after another in the cells, and the part that the last is in. */
-			steps: (Member | undefined)[];
-			part: number;
-			at: number;
-		}
 		const root = (name = '', caption = ''): Member => ({ name, caption, inner: new Map(), steps: [], part: 0, at: -1 });
 		const trees = new Map(owners.map((at) => [at, root()]));
 		const names = new Map<string, number>();
@@ -763,7 +795,8 @@ export class CubeTable {
 		const listed = new Map<number, readonly XlsPivotCubeMember[]>();
 		for (const at of owners) {
 			const fields = levels.get(at)!;
-			let members = mergedOrder(trees.get(at)!.steps);
+			const order = this.#ranks(at, cube.levels);
+			let members = this.#ordered([trees.get(at)!], order.get(fields[0]!));
 			if (!cells.length) {
 				// The members that the table knows stay.
 				for (const field of fields) {
@@ -812,11 +845,11 @@ export class CubeTable {
 				extra.hierarchy = at;
 				extra.items = members.map((member) => {
 					if (flags & ATTRIBUTE) return 0;
-					const known = (old.get(member.name)?.bits ?? (last ? 0 : ESTIMATED)) & ~(OPEN | HAS_CHILDREN);
+					const known = (old.get(member.name)?.bits ?? (last || flags & HIERARCHY_BITS.set ? 0 : ESTIMATED)) & ~(OPEN | HAS_CHILDREN);
 					return known | (inner && !open && member.inner.size ? OPEN | HAS_CHILDREN : 0);
 				});
 				whole &&= open;
-				members = members.flatMap(({ steps }) => mergedOrder(steps));
+				members = this.#ordered(members, order.get(fields[depth + 1]!));
 			});
 		}
 		const hierarchies = this.#cube.hierarchies;
@@ -865,7 +898,7 @@ export class CubeTable {
 
 	#owner(field: number): number {
 		const { name } = this.#fields[field]!;
-		const at = this.#cube.hierarchies.findIndex((item) => !(item.flags & MEASURE) && name.toLowerCase().startsWith(`${item.name.toLowerCase()}.[`));
+		const at = this.#cube.hierarchies.findIndex((item) => !(item.flags & MEASURE) && (same(name, item.name) || name.toLowerCase().startsWith(`${item.name.toLowerCase()}.[`)));
 		return at < 0 ? bad() : at;
 	}
 
@@ -917,7 +950,8 @@ export class CubeTable {
 		});
 		// Members of two hierarchies of one dimension that never come together have no place in the cube.
 		const pairs = new Set<string>();
-		for (const places of listed) for (const [a, x] of places) for (const [b, y] of places) if (a < b && this.#dimension(a) === this.#dimension(b)) pairs.add(`${a},${x},${b},${y}`);
+		const dimensions = this.#dimensions();
+		for (const places of listed) for (const [a, x] of places) for (const [b, y] of places) if (a < b && dimensions[a] === dimensions[b]) pairs.add(`${a},${x},${b},${y}`);
 		const known = new Set<string>();
 		const firsts = new Map<string, Map<string, number>>();
 		const records = listed.flatMap((places, i) => {
@@ -945,7 +979,8 @@ export class CubeTable {
 			own: fields.length,
 			records,
 			cube: {
-				exists: (places) => this.#meet(pairs, places),
+				sets: new Set(this.#cube.fields.flatMap(({ hierarchy }, field) => (hierarchy >= 0 && this.#cube.hierarchies[hierarchy]!.flags & HIERARCHY_BITS.set ? [field] : []))),
+				exists: (places) => places.every(([a, x]) => places.every(([b, y]) => a >= b || dimensions[a] !== dimensions[b] || pairs.has(`${a},${x},${b},${y}`))),
 				order: (places) => {
 					const fields = places.map(([field]) => field);
 					const shared = fields.join();
@@ -973,13 +1008,14 @@ export class CubeTable {
 		};
 	}
 
-	/** Start of a unique name, such as `[Place]` of `[Place].[Geo]`. */
-	#dimension(field: number): string {
-		return /^\[(?:[^\]]|\]\])*\]/.exec(this.#fields[field]!.name)?.[0].toLowerCase() ?? '';
-	}
-
-	#meet(pairs: ReadonlySet<string>, places: readonly (readonly [number, number])[]): boolean {
-		return places.every(([a, x]) => places.every(([b, y]) => a >= b || this.#dimension(a) !== this.#dimension(b) || pairs.has(`${a},${x},${b},${y}`)));
+	/** Dimension that the members of each field are from: `[Place]` for `[Place].[Geo]`. */
+	#dimensions(): string[] {
+		const details = readDetails(this.#view.rest);
+		return this.#fields.map(({ name }, field) => {
+			const set = this.#cube.hierarchies[this.#cube.fields[field]!.hierarchy];
+			const own = set && set.flags & HIERARCHY_BITS.set ? (details.get(`;${set.name}`)?.of ?? name.slice(set.name.length + 1)) : name;
+			return /^\[(?:[^\]]|\]\])*\]/.exec(own)?.[0].toLowerCase() ?? '';
+		});
 	}
 
 	/** Whether a field is sorted by results, over all or in one row or column. */

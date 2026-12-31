@@ -709,6 +709,8 @@ export interface XlsPivotMember {
 export interface XlsPivotLevel extends XlsPivotMember {
 	/** Properties of its members, such as the population of cities: unique names of the level and the property. */
 	properties?: readonly XlsPivotMember[];
+	/** Members in their order. */
+	members?: readonly XlsPivotMember[];
 }
 
 /** Hierarchy, measure, named set or key indicator of a cube, as `cube.hierarchies` lists them. */

@@ -881,7 +881,8 @@ export class PivotLayout {
 		walk(0, source, [], 0);
 		if (!source.length && real.length) for (const line of lines) line.bare = true;
 		blocks();
-		if (grand && real.length && !this.#emptied.has(axis)) total(13, [], 0, list >= 0);
+		// Excel has no grand totals beside a named set of a cube.
+		if (grand && real.length && !this.#emptied.has(axis) && !real.some((field) => this.#cache.cube?.sets.has(field))) total(13, [], 0, list >= 0);
 		return lines;
 	}
 
