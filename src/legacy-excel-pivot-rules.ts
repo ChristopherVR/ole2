@@ -5,7 +5,7 @@
  * @module legacy-excel-pivot-rules
  */
 import { rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
-import { ADDL, BLANK_LINE, FIELD_BITS, isCube, VALUES, type PivotLine, type PivotView, type ViewItem } from './legacy-excel-pivot-view.js';
+import { ADDL, axisFields, BLANK_LINE, FIELD_BITS, isCube, VALUES, type PivotLine, type PivotView, type ViewItem } from './legacy-excel-pivot-view.js';
 import type { XlsRange } from './legacy-excel-workbook-types.js';
 
 /** Classes of `SXAddl`, its fifth byte. */
@@ -135,6 +135,8 @@ const part = (kind: number, sub: number, value = 0): XlsRec => {
 const named = ({ filters }: PivotRule): RuleFilter[] => filters.filter(({ field }) => field >= 0);
 
 function ruleRecords(view: PivotView, { data, filters }: PivotRule): XlsRec[] {
+	// The place of a field on its axis counts properties of members too.
+	const axes = [axisFields(view, view.rows), axisFields(view, view.columns)] as const;
 	return [
 		part(RULE, 0),
 		rec(ADDL, data),
@@ -142,7 +144,7 @@ function ruleRecords(view: PivotView, { data, filters }: PivotRule): XlsRec[] {
 			const head = new Uint8Array(filter.data);
 			const bytes = viewOf(head);
 			const { field } = filter;
-			const [row, column] = [view.rows.indexOf(field), view.columns.indexOf(field)];
+			const [row, column] = [axes[0].indexOf(field), axes[1].indexOf(field)];
 			bytes.setUint16(12, (bytes.getUint16(12, true) & ~(ON_ROWS | ON_COLUMNS | ON_DATA)) | (row >= 0 ? ON_ROWS : column >= 0 ? ON_COLUMNS : ON_DATA), true);
 			bytes.setInt32(16, Math.max(row, column, 0), true);
 			bytes.setInt32(20, field, true);
@@ -255,6 +257,8 @@ function linesOf(view: PivotView, axis: readonly number[], lines: readonly Pivot
 	const total = last ? viewOf(last.data).getUint16(14, true) : 0;
 	const [level, listed] = [last ? axis.indexOf(last.field) : -1, axis.indexOf(VALUES)];
 	const own = lines.some(({ type, path }) => type === 0 && path.length - 1 === level);
+	// The innermost field has no totals, so a rule for those means its items.
+	const single = own && last?.field === real.at(-1) && total & 2;
 	const means = (line: PivotLine): boolean => {
 		const { type, path, value } = line;
 		if (type === BLANK_LINE) return false;
@@ -263,8 +267,10 @@ function linesOf(view: PivotView, axis: readonly number[], lines: readonly Pivot
 		if (scope === VALUE || !real.length) return true;
 		// A cell of a cube that no field of an axis names stands for all lines, the total among them.
 		if (type === 13 || !last) return type === 13 ? grand || (!last && isCube(view)) : !grand;
+		// A closed member of a cube leaves the place of its inner level open.
+		if (path[level]! < 0) return false;
 		if (type === 0) {
-			if (path.length - 1 !== Math.max(level, list ? listed : -1) || !(total & 1 || (list && listed > level))) return false;
+			if (path.length - 1 !== Math.max(level, list ? listed : -1) || !(total & 1 || single || (list && listed > level))) return false;
 		} else {
 			const depth = axis[path.length - 1] === VALUES ? path.length - 2 : path.length - 1;
 			// Where an outer item has no line of its own, its total stands for it.

@@ -111,6 +111,19 @@ export interface PivotLine {
 	bare?: boolean;
 	/** Function of a further line of a collapsed item, as a subtotal type. */
 	own?: number;
+	/** Path of an empty line as the file has it, with places for properties. */
+	stored?: number[];
+}
+
+/** A property of the members of a level that a table on a cube shows in a column or row of its own. */
+export interface PivotProperty {
+	field: number;
+	/** Field of the level whose members it describes. */
+	level: number;
+	/** Fields of the hierarchy on the axis, from the outside in. The property stands behind the last one. */
+	levels: number[];
+	/** Item of the property for each item of the level; undefined where that is not known. */
+	items: (number | undefined)[];
 }
 
 export interface PivotView {
@@ -132,8 +145,10 @@ export interface PivotView {
 	/** Caption of the list of values. */
 	valuesCaption: string;
 	fields: ViewField[];
+	/** Fields of each axis from the outside in, without `properties`. */
 	rows: number[];
 	columns: number[];
+	properties?: PivotProperty[];
 	pages: { field: number; item: number; object: number }[];
 	values: ViewValue[];
 	rowLines: PivotLine[];
@@ -142,6 +157,121 @@ export interface PivotView {
 	extra: Uint8Array;
 	/** Records after `SXEx`: selections, formats and what later versions add. */
 	rest: XlsRec[];
+}
+
+/** What stands on an axis of the file: a level by its place in `axis`, or a property behind its hierarchy. */
+export const axisPlaces = ({ properties = [] }: Pick<PivotView, 'properties'>, axis: readonly number[]): (number | PivotProperty)[] =>
+	properties.length ? axis.flatMap((field, level) => [level, ...properties.filter(({ levels }) => levels.at(-1) === field)]) : axis.map((_, level) => level);
+
+/** Fields of an axis as the file lists them, properties among them. */
+export const axisFields = (view: Pick<PivotView, 'properties'>, axis: readonly number[]): number[] =>
+	axisPlaces(view, axis).map((place) => (typeof place === 'number' ? axis[place]! : place.field));
+
+/** Item of a property on a line: only the innermost member of a hierarchy shows its properties. */
+export function propertyItem(axis: readonly number[], { level, levels, items }: PivotProperty, { type, path }: PivotLine): number {
+	// A total has the place of its own member only, and those of the members outside of it.
+	if (type && path.length - 1 <= axis.indexOf(levels.at(-1)!)) return -1;
+	let last = -1;
+	for (const field of levels) {
+		const at = axis.indexOf(field);
+		if (at >= 0 && (path[at] ?? -1) >= 0) last = at;
+	}
+	return last >= 0 && axis[last] === level ? (items[path[last]!] ?? -1) : -1;
+}
+
+/** Lines of an axis with the items of its properties. */
+function withProperties(view: PivotView, axis: readonly number[], lines: readonly PivotLine[]): readonly PivotLine[] {
+	const places = axisPlaces(view, axis);
+	if (places.length === axis.length) return lines;
+	const deepest = places.indexOf(axis.length - 1);
+	let before: number[] = [];
+	// The innermost member that the lines since the last empty one show first.
+	let first = -1;
+	return lines.map((line) => {
+		if (line.stored) return { ...line, path: line.stored };
+		if (line.type === BLANK_LINE) {
+			const start = first < 0 ? undefined : view.fields[axis.at(-1)!]?.items?.[first]?.cache;
+			first = -1;
+			return { ...line, path: blankPath(view, axis, places, before, line.path.length - 1, start === 0) };
+		}
+		const path = places.map((place) => (typeof place === 'number' ? (line.path[place] ?? -1) : propertyItem(axis, place, line)));
+		const length = places.reduce<number>((end, place, at) => ((typeof place === 'number' ? place < line.path.length : path[at]! >= 0) ? at + 1 : end), 0);
+		before = path.slice(0, length);
+		if (first < 0) first = before[deepest] ?? -1;
+		return { ...line, path: before };
+	});
+}
+
+/**
+ * What an empty line says after the line before it: the places up to the next field that this one shows,
+ * less one when it shows properties, unless the list of values is next. For an outer level with a property
+ * of its own those of inner levels do not count. Where only levels of the same hierarchy follow, they
+ * count for a closed member and where the first member of the cube starts the group, but nowhere else.
+ */
+function blankPath(view: PivotView, axis: readonly number[], places: readonly (number | PivotProperty)[], before: readonly number[], level: number, first: boolean): number[] {
+	const own = places.indexOf(level);
+	const next = places.findIndex((place, at) => at > own && typeof place === 'number' && (before[at] ?? -1) >= 0);
+	let shown = places.some((place, at) => typeof place !== 'number' && (before[at] ?? -1) >= 0) ? 1 : 0;
+	const field = axis[level]!;
+	const inner = view.properties!.filter((item) => item.levels.includes(field) && item.levels.indexOf(item.level) > item.levels.indexOf(field));
+	if (next < 0 && places.some((place, at) => at > own && typeof place !== 'number')) shown = 1;
+	const within = next >= 0 && inner[0]?.levels.includes(axis[places[next] as number]!);
+	if (next >= 0 && axis[places[next] as number] === VALUES) shown = 0;
+	else if (within && view.properties!.some((item) => item.level === field)) shown = 0;
+	else if (next >= 0 && inner.length && inner[0]!.levels.at(-1) === axis.at(-1) && !first) shown = 0;
+	return before.slice(0, Math.max(0, (next < 0 ? own + 1 : next) - shown)).map((item, at) => (at > own ? 0 : Math.max(0, item)));
+}
+
+/** The table as it is drawn and stored: with the properties of members among the fields of the axes. */
+export const drawnView = (view: PivotView): PivotView =>
+	view.properties
+		? {
+				...view,
+				rows: axisFields(view, view.rows),
+				columns: axisFields(view, view.columns),
+				rowLines: [...withProperties(view, view.rows, view.rowLines)],
+				columnLines: [...withProperties(view, view.columns, view.columnLines)],
+			}
+		: view;
+
+const [CUBE_FIELD, IN_REPORT, IS_PROPERTY] = [0x080f, 0x08, 0x38];
+
+/** Takes the properties of members out of the axes: only what is drawn and stored knows of them. */
+function takeProperties(view: PivotView): void {
+	const extras = view.rest.flatMap(({ op, data }) => {
+		if (op !== CUBE_FIELD || data.length < 12) return [];
+		const r = viewOf(data);
+		return [{ flags: r.getUint16(4, true), hierarchy: r.getInt16(6, true), level: r.getInt32(8, true) }];
+	});
+	if (extras.length !== view.fields.length) return;
+	const properties: PivotProperty[] = [];
+	for (const [axis, lines] of [[view.rows, view.rowLines], [view.columns, view.columnLines]] as const) {
+		const places = axis.map((field) => {
+			const extra = extras[field];
+			if (!extra || !(extra.flags & IN_REPORT)) return undefined;
+			const levels = axis.filter((other) => extras[other]?.hierarchy === extra.hierarchy && !(extras[other]!.flags & IS_PROPERTY));
+			const level = levels.find((other) => extras[other]!.level === extra.level);
+			return level === undefined ? undefined : { field, level, levels, items: Array.from(view.fields[level]!.items ?? [], (): number | undefined => undefined) };
+		});
+		const own = places.filter((place) => place !== undefined);
+		if (!own.length) continue;
+		const levels = own.map(({ level }) => axis.indexOf(level));
+		const at = own.map(({ field }) => axis.indexOf(field));
+		for (const line of lines) {
+			const { path, type } = line;
+			own.forEach(({ items }, i) => {
+				const [item, member] = [path[at[i]!] ?? -1, path[levels[i]!] ?? -1];
+				if (!type && item >= 0 && member >= 0 && member < items.length) items[member] = item;
+			});
+			if (type === BLANK_LINE) line.stored = path;
+			const cut = places[path.length - 1] !== undefined;
+			line.path = path.filter((_, i) => !places[i]);
+			while (cut && line.path.at(-1) === -1) line.path.pop();
+		}
+		axis.splice(0, axis.length, ...axis.filter((_, i) => !places[i]));
+		properties.push(...own);
+	}
+	if (properties.length) view.properties = properties;
 }
 
 /** Whether a line of row labels has no results: an empty one, or an outline item with its total below. */
@@ -381,6 +511,7 @@ export function readPivotView(records: readonly XlsRec[]): PivotView {
 	if (extra?.op !== EXTRA || extra.data.length < 24) return bad();
 	view.extra = extra.data;
 	view.rest = joined.slice(at);
+	takeProperties(view);
 	return view;
 }
 
@@ -393,30 +524,41 @@ function string(out: ByteWriter, value: string | undefined): ByteWriter {
 /** Whether a table shows a cube of an OLAP database (`SXViewEx`). */
 export const isCube = ({ rest }: Pick<PivotView, 'rest'>): boolean => rest.some(({ op }) => op === 0x080c);
 
-function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values: number, cube: boolean): XlsRec[] {
+/**
+ * How many places of a line are the same as in the line before it. That one leaves the places behind its
+ * own open, but not those of further properties behind one that it shows.
+ */
+export function keptPlaces(last: readonly number[], path: readonly number[], isLevel: (at: number) => boolean): number {
+	const open = isLevel(last.length - 1);
+	let same = 0;
+	while (same < path.length - 1 && (last[same] ?? (open || isLevel(same) ? -1 : undefined)) === path[same]) same++;
+	return same;
+}
+
+function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values: number, cube: boolean, levels: readonly number[] = axis): XlsRec[] {
 	if (!lines.length) return [];
 	const out = new ByteWriter();
 	const position = values > 1 ? axis.indexOf(VALUES) : -1;
 	let last: number[] = [];
 	for (const { type, path, value, block, bare } of lines) {
 		if (type === BLANK_LINE) {
-			const gap = path.indexOf(-1);
-			out.u16(gap < 0 ? path.length - 1 : gap).u16(LINE_TYPES[type]!).u16(path.length).u16(0x2000);
-			for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? 0));
+			const gap = levels.length < axis.length ? path.findIndex((item, i) => item !== last[i]) : path.indexOf(-1);
+			out.u16(gap < 0 ? Math.max(0, path.length - 1) : gap).u16(LINE_TYPES[type]!).u16(path.length).u16(0x2000);
+			for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? (levels.length < axis.length ? 0x7fff : 0)));
 			last = path;
 			continue;
 		}
 		const grand = type === 13;
 		const shown = grand ? 1 : path.length;
 		let same = 0;
-		if (!grand) while (same < shown - 1 && (last[same] ?? -1) === path[same]) same++;
+		if (!grand) same = keptPlaces(last, path, (i) => levels.includes(axis[i]!));
 		const named = grand || block ? position >= 0 : type > 0 && position >= 0 && path.length <= position;
 		const flags =
 			(named ? 1 : 0) | (value << 1) | (block ? 0x400 : type ? 0x200 : 0) | (grand ? 0x800 : 0) | (position >= 0 && !bare ? 0x1000 : 0);
 		out.u16(same).u16(LINE_TYPES[type]!).u16(shown).u16(flags);
 		// Totals over a cube name the value and leave the other levels open.
-		const open = (i: number): number => (cube && type && i === position ? value : grand && !(cube && i) ? 0 : 0x7fff);
-		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? open(i)));
+		const rest = (i: number): number => (cube && type && i === position && levels.length === axis.length ? value : grand && !(cube && i) ? 0 : 0x7fff);
+		for (let i = 0; i < axis.length; i++) out.u16(path[i] === -1 ? 0x7fff : (path[i] ?? rest(i)));
 		last = grand ? [] : path;
 	}
 	return splitRecord(LINES, out.done());
@@ -424,7 +566,8 @@ function lineRecord(lines: readonly PivotLine[], axis: readonly number[], values
 
 /** Encode a table. */
 export function writePivotView(view: PivotView): XlsRec[] {
-	const { fields, rows, columns, pages, values } = view;
+	const { fields, pages, values } = view;
+	const { rows, columns, rowLines, columnLines } = drawnView(view);
 	const head = new ByteWriter().u16(view.row).u16(view.lastRow).u16(view.col).u16(view.lastCol);
 	head.u16(view.firstHead).u16(view.firstData).u16(view.firstDataCol).u16(view.cache).u16(0);
 	head.u16(view.valuesAxis).u16(view.valuesPosition & 0xffff);
@@ -474,8 +617,8 @@ export function writePivotView(view: PivotView): XlsRec[] {
 		out.push(rec(VALUE, string(data, name).done()));
 	}
 	if (view.rowLines.length || view.columnLines.length) {
-		out.push(...lineRecord(view.rowLines, rows, values.length, isCube(view)));
-		out.push(...lineRecord(view.columnLines, columns, values.length, isCube(view)));
+		out.push(...lineRecord(rowLines, rows, values.length, isCube(view), view.properties ? view.rows : rows));
+		out.push(...lineRecord(columnLines, columns, values.length, isCube(view), view.properties ? view.columns : columns));
 	}
 	out.push(rec(EXTRA, view.extra), ...view.rest);
 	return out;

@@ -705,10 +705,16 @@ export interface XlsPivotMember {
 	caption: string;
 }
 
+/** A property of the members of a level, by unique name and caption. */
+export interface XlsPivotProperty extends XlsPivotMember {
+	/** The table shows it in a column of its own, or in a row where its hierarchy is on the columns. Tips show it either way. */
+	shown?: boolean;
+}
+
 /** A level of a hierarchy. */
 export interface XlsPivotLevel extends XlsPivotMember {
 	/** Properties of its members, such as the population of cities: unique names of the level and the property. */
-	properties?: readonly XlsPivotMember[];
+	properties?: readonly XlsPivotProperty[];
 	/** Members in their order. */
 	members?: readonly XlsPivotMember[];
 }

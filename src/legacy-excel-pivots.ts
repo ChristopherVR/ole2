@@ -28,6 +28,7 @@ import {
 	PIVOT_OPS,
 	PREVIOUS,
 	isCube,
+	axisFields,
 	readPivotView,
 	viewRanges,
 	type PivotView,
@@ -367,7 +368,8 @@ function describe(
 		return entry && owner && plain(axisItems(owner)?.[entry.cache]);
 	};
 	const names = cache?.fields.map((field) => field.name) ?? [];
-	const { rows, columns, pages, values } = view;
+	const { pages, values } = view;
+	const [rows, columns] = [axisFields(view, view.rows), axisFields(view, view.columns)];
 	const newer = attempt(() => readNewer(view));
 	const sortedAt = (sort: PivotSort): { by: string; at?: Record<string, XlsCellValue> } => {
 		const places = sort.rule.filters.filter(({ field, items }) => field >= 0 && items.length === 1);
