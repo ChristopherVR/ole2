@@ -9,6 +9,7 @@
 import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import { readPivotCache, type CacheField, type PivotCacheData } from './legacy-excel-pivot-cache.js';
+import { compareItems } from './legacy-excel-pivot-layout.js';
 import { cubeConnection, HIERARCHY_BITS, readDetails, readDimensions } from './legacy-excel-pivot-cube-source.js';
 import { newField, topFilter, type NewerView } from './legacy-excel-pivot-newer.js';
 import { isChosen, isForValue, moveRule, placeSorts, sorts } from './legacy-excel-pivot-rules.js';
@@ -1107,6 +1108,17 @@ export class CubeTable {
 	/** Writes the parts of the view that only cubes have. */
 	finish(): void {
 		this.#rules();
+		// Members follow a sort by captions, and what the file says about each follows them.
+		this.#view.fields.forEach((field, at) => {
+			const { items } = field;
+			if (!items) return;
+			const caption = ({ cache, name }: ViewItem): string => name ?? this.#fields[at]!.items![cache]!.caption;
+			const up = field.flags & FIELD_BITS.ascending ? 1 : -1;
+			const ruled = this.#newer.sorts.some((sort) => sort.field === at);
+			if (field.flags & FIELD_BITS.autoSort && field.sortBy < 0 && !ruled) items.sort((a, b) => compareItems(caption(a), caption(b)) * up);
+			const extra = this.#cube.fields[at]!;
+			if (extra.items.length === items.length) extra.items = items.map(({ cache }) => extra.items[cache]!);
+		});
 		const { rest } = this.#view;
 		const { start, end } = this.#cube;
 		const { rows, columns, pages } = this.#view;
