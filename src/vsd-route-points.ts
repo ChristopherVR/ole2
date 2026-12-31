@@ -9,6 +9,8 @@
  * afterwards agree with them. A point inside a shape is left straight through the shape: on the side that
  * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
 import type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
+import { vsdLoosePath } from './vsd-route-loose.js';
+import { vsdMazeRoute } from './vsd-route-maze.js';
 
 type Point = VsdRoutePoint;
 
@@ -325,6 +327,23 @@ export function vsdPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): Point[] |
 	const side = first && middleSide(to, first, false);
 	return side && sideRoute(first, { ...to, side });
 }
+
+/** Path between two points on the outlines of their shapes, around `obstacles`; undefined where Visio is not
+ * known to draw it. */
+export function vsdPointDetour(from: VsdGluedPoint, to: VsdGluedPoint, obstacles: readonly VsdBox[]): Point[] | undefined {
+	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
+	if (!leave || !enter || !isOnSide(from, leave) || !isOnSide(to, enter)) return undefined;
+	return vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles);
+}
+
+/** Path from a point on the outline of a shape to an end that is not glued. */
+export function vsdPointToFree(from: VsdGluedPoint, end: Point, isBegin: boolean): Point[] | undefined {
+	const side = from.side ?? edgeOf(from);
+	return side && isOnSide(from, side) ? vsdLoosePath({ ...from, side }, end, isBegin) : undefined;
+}
+
+const isOnSide = ({ box, point }: VsdGluedPoint, side: VsdSide): boolean =>
+	Math.abs({ B: point.y - box.bottom, R: point.x - box.right, T: point.y - box.top, L: point.x - box.left }[side]) < EPSILON;
 
 function sideRoute(from: VsdSidePoint, to: VsdSidePoint): Point[] | undefined {
 	const [a, b] = [from.box, to.box];

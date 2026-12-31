@@ -3,7 +3,7 @@
  * Visio tries a straight line first, then the ways with one bend, and takes the first of which every line finds a
  * gap. About 4,300 connectors that Visio 16 drew among up to six other shapes gave the rules. Where no such way is
  * free it leads the line around the shapes, which is not done here. */
-import type { VsdBox, VsdRoutePoint, VsdRouteSpacing } from './vsd-route-boxes.js';
+import { sharedLength, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
 import type { VsdLane, vsdLanes } from './vsd-route-lanes.js';
 
 type Range = readonly [number, number];
@@ -13,6 +13,8 @@ type Lanes = Pick<ReturnType<typeof vsdLanes>, 'widest'>;
 const EPSILON = 1e-9;
 /** Share of the shorter side of each box that two boxes face each other with at least. */
 const FACING = 0.1;
+/** The shortest line beside a shape with the spacing that pages have from the start. */
+const USUAL_LEAST = 0.125;
 const other = (axis: Axis): Axis => (axis === 'x' ? 'y' : 'x');
 const mean = ([low, high]: Range): number => (low + high) / 2;
 const range = (box: VsdBox, axis: Axis): Range => (axis === 'x' ? [box.left, box.right] : [box.bottom, box.top]);
@@ -44,7 +46,8 @@ export function vsdTurnRoute(a: VsdBox, b: VsdBox, spacing: VsdRouteSpacing, { w
 		const [p, q] = [range(a, axis), range(b, axis)];
 		return [Math.max(p[0], q[0]), Math.min(p[1], q[1])];
 	};
-	const share = (axis: Axis): number => shared(axis)[1] - shared(axis)[0];
+	/** How much of both lies side by side; for an end that is not glued, how far it lies from the corner. */
+	const share = (axis: Axis): number => sharedLength(range(a, axis), range(b, axis));
 	const faces = (axis: Axis): boolean => share(axis) >= facing - EPSILON;
 	/** Double the way from the middle of the first box to that of the second. */
 	const way = (axis: Axis): number => range(b, axis)[0] + range(b, axis)[1] - range(a, axis)[0] - range(a, axis)[1];
@@ -62,9 +65,13 @@ export function vsdTurnRoute(a: VsdBox, b: VsdBox, spacing: VsdRouteSpacing, { w
 	}
 
 	const least = (axis: Axis): number => Math.min(spacing.avenueSize[axis] / 3, spacing.lineToNode[axis]);
-	/** Whether a line is long enough to a place in that direction; at the very limit rounding decides. */
-	const isLong = (axis: Axis, length: number): boolean | undefined =>
-		Math.abs(length - least(axis)) < 1e-6 ? undefined : length > least(axis);
+	const isFree = ({ left, right, bottom, top }: VsdBox): boolean => right - left < EPSILON && top - bottom < EPSILON;
+	/** Whether a line is long enough to a place beside `end`; at the very limit rounding decides. An end that is not
+	 * glued takes less with wide spacing, but how much less is not known. */
+	const isLong = (axis: Axis, length: number, end: VsdBox): boolean | undefined => {
+		if (isFree(end) && length > USUAL_LEAST && length < least(axis)) return undefined;
+		return Math.abs(length - least(axis)) < 1e-6 ? undefined : length > least(axis);
+	};
 	interface Way {
 		readonly length: number;
 		readonly turn: Readonly<Record<Axis, number>>;
@@ -82,8 +89,8 @@ export function vsdTurnRoute(a: VsdBox, b: VsdBox, spacing: VsdRouteSpacing, { w
 					length: (stop - mean(leaves)) * over + (mean(enters) - start) * out,
 					turn: axis === 'x' ? { x: out, y: over } : { x: over, y: out },
 					route: () => {
-						const first = widest(across, leaves, [start, edge(b, axis, out)], (at) => isLong(across, (stop - at) * over));
-						const second = first && widest(axis, enters, [edge(a, across, -over), stop], (at) => isLong(axis, (at - start) * out));
+						const first = widest(across, leaves, [start, edge(b, axis, out)], { accepts: (at) => isLong(across, (stop - at) * over, b), towards: stop });
+						const second = first && widest(axis, enters, [edge(a, across, -over), stop], { accepts: (at) => isLong(axis, (at - start) * out, a), towards: start });
 						if (!first || !second) return undefined;
 						const path = [point(axis, start, first.at), point(axis, second.at, first.at), point(axis, second.at, stop)];
 						return { path, known: first.known && second.known };

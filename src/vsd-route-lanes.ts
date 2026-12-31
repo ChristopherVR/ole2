@@ -24,6 +24,12 @@ export interface VsdRouteObstacle extends VsdShapeBox {
 	readonly leaving?: readonly { readonly side: Side; readonly at: number }[];
 }
 
+/** A straight piece of another connector. */
+export interface VsdLineBox extends VsdBox {
+	/** Room that it takes to either side of it from a connector that is one straight line. */
+	readonly room?: number;
+}
+
 export interface VsdLane {
 	readonly at: number;
 	readonly known: boolean;
@@ -74,7 +80,11 @@ function widestLane(
 	high: number,
 	taken: readonly (readonly [number, number])[],
 	accepts: (at: number) => boolean | undefined,
+	/** Which of two equally wide gaps Visio takes: that on this side, or that nearer to the middle. */
+	{ side, isSure }: { readonly side: 'higher' | 'lower' | 'nearer'; readonly isSure: boolean },
 ): VsdLane | undefined {
+	// An end that is not glued has no room to either side.
+	if (high - low < EPSILON) return !taken.length && accepts(low) !== false ? { at: low, known: accepts(low) === true } : undefined;
 	let best: { at: number; width: number; off: number } | undefined;
 	let level = false;
 	/** Widest gap of which it is not known whether Visio takes it. */
@@ -89,9 +99,13 @@ function widestLane(
 		}
 		const off = Math.abs(at - mean(low, high));
 		const wider = best ? width - best.width : 1;
-		const nearer = best ? best.off - off : 1;
-		if (wider < -EQUAL || (wider < EQUAL && nearer < -EQUAL)) return;
-		level = wider < EQUAL && nearer < EQUAL;
+		if (wider < -EQUAL) return;
+		if (best && wider < EQUAL) {
+			// The gaps come in order, so this one is the higher one.
+			const nearer = best.off - off;
+			level = side === 'nearer' ? Math.abs(nearer) < EQUAL : !isSure;
+			if (side === 'lower' || (side === 'nearer' && nearer < EQUAL)) return;
+		} else level = false;
 		best = { at, width, off };
 	};
 	let at = low;
@@ -105,10 +119,18 @@ function widestLane(
 	return best && { at: best.at, known: !level };
 }
 
+/** A line with a corner at one end. */
+export interface VsdBend {
+	/** Whether the line can turn there; undefined where rounding decides. */
+	readonly accepts: (at: number) => boolean | undefined;
+	/** The place that makes the connector shortest. */
+	readonly towards: number;
+}
+
 /** Lanes among shapes and the lines of connectors that join other shapes. */
 export function vsdLanes(
 	obstacles: readonly VsdRouteObstacle[],
-	lines: readonly VsdBox[],
+	lines: readonly VsdLineBox[],
 	/** The two shapes that the connector joins. */
 	joined: readonly VsdBox[],
 	{ avenueSize, lineToNode }: VsdRouteSpacing,
@@ -121,10 +143,14 @@ export function vsdLanes(
 		return width > 0 && height > 0 && width * height > HIDDEN * (end.right - end.left) * (end.top - end.bottom);
 	});
 	/** What stands between two lines across the way. */
-	const between = (low: number, high: number, ends: readonly [number, number], names: readonly [Side, Side, Side, Side], stub: number) => {
+	const between = (low: number, high: number, ends: readonly [number, number], names: readonly [Side, Side, Side, Side], stub: number, straight = false) => {
 		const [near, far, start, stop] = names;
 		const [first, last] = [Math.min(...ends), Math.max(...ends)];
-		const along = lines.filter((line) => line[far] - line[near] < EPSILON);
+		const along = lines.filter((line) => line[far] - line[near] < EPSILON && line[near] > low && line[far] < high)
+			.map(({ room, ...line }) => {
+				const aside = straight && room ? room : 0;
+				return { ...line, [near]: line[near] - aside, [far]: line[far] + aside };
+			});
 		const taken = [...obstacles, ...along].filter(
 			(box) => box[far] > low && box[near] < high && box[stop] > first && box[start] < last,
 		);
@@ -138,7 +164,7 @@ export function vsdLanes(
 			};
 			return [box[near] - (leaves(near) ? stub : 0), box[far] + (leaves(far) ? stub : 0)];
 		});
-		return { parts, unsure, covered: taken.some(covers) };
+		return { parts, unsure, covered: taken.some(covers), shapes: taken.some((box) => !along.includes(box)) };
 	};
 	const upright = ['left', 'right', 'bottom', 'top'] as const;
 	const level = ['bottom', 'top', 'left', 'right'] as const;
@@ -155,9 +181,12 @@ export function vsdLanes(
 		/** Whether a shape hides one of the two nearly or altogether. */
 		isHidden: obstacles.some(hides),
 		/** The widest gap for a line along an axis that starts at a place that `accepts` it. */
-		widest: (axis: 'x' | 'y', [low, high]: readonly [number, number], ends: readonly [number, number], accepts: (at: number) => boolean | undefined = () => true): VsdLane | undefined => {
-			const { parts, unsure } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis]);
-			const found = widestLane(low, high, parts, accepts);
+		widest: (axis: 'x' | 'y', [low, high]: readonly [number, number], ends: readonly [number, number], bend?: VsdBend): VsdLane | undefined => {
+			// Only straight lines take any place.
+			const { parts, unsure, shapes } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis], !bend);
+			// Beside the middle of the range, where another connector runs, straight lines take the right or lower place.
+			const side = bend ? (bend.towards > mean(low, high) ? 'higher' : 'lower') : shapes ? 'nearer' : axis === 'x' ? 'higher' : 'lower';
+			const found = widestLane(low, high, parts, bend?.accepts ?? (() => true), { side, isSure: !shapes });
 			return found && unsure ? { ...found, known: false } : found;
 		},
 		/** Whether a shape lies over one of the two. */

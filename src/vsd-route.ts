@@ -19,9 +19,9 @@ import {
 	type VsdRouteSpacing,
 } from './vsd-route-boxes.js';
 
-import { vsdLanes, type VsdRouteObstacle } from './vsd-route-lanes.js';
+import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
-import { vsdPointBend, vsdPointRoute, type VsdGluedPoint } from './vsd-route-points.js';
+import { vsdPointBend, vsdPointDetour, vsdPointRoute, vsdPointToFree, type VsdGluedPoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -203,7 +203,7 @@ export function vsdRoute(
 	style = 0,
 	obstacles: readonly VsdRouteObstacle[] = [],
 	spacing: VsdRouteSpacing = VSD_USUAL_SPACING,
-	lines: readonly VsdBox[] = [],
+	lines: readonly VsdLineBox[] = [],
 ): VsdRoute | undefined {
 	const [a, b] = [from.box, to.box];
 	// Other shapes are only known to matter this way with the spacing that pages have from the start.
@@ -225,9 +225,12 @@ export function vsdRoute(
 	const facing = 0.1 * (shorter(a) + shorter(b)) - EPSILON;
 	const reached = (gap: number, least: number): boolean => gap >= least - EPSILON;
 	if (from.at && to.at && isRightAngledVsdStyle(style) && usual) {
-		const path = vsdPointRoute(from.at, to.at);
+		const ends = [from.at.box, to.at.box];
+		const direct = vsdPointRoute(from.at, to.at);
+		const isAlone = !!direct && !isNear([...boxesOf(direct), ...ends], obstacles);
+		const path = isAlone ? direct : (vsdPointDetour(from.at, to.at, obstacles) ?? direct);
 		if (path) {
-			const clear = !isNear([...boxesOf(path), from.at.box, to.at.box], [...obstacles, ...lines]);
+			const clear = (isAlone || path !== direct) && !isNear([...boxesOf(path), ...ends], lines);
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };
 		}
 	}
@@ -257,7 +260,14 @@ export function vsdRoute(
 	if (!from.at !== !to.at && isRightAngledVsdStyle(style) && usual) {
 		const fixed = (from.at ?? to.at)!;
 		const whole = from.at ? to : from;
-		const bend = vsdPointBend(fixed, whole.box);
+		if (whole.free) {
+			const path = vsdPointToFree(fixed, centreOf(whole.box), !!from.at);
+			if (path) {
+				const clear = !isNear([...boxesOf(path), fixed.box], [...obstacles, ...lines]);
+				return { path: from.at ? path : path.reverse(), known: clear, ...(clear ? {} : { obstructed: true }) };
+			}
+		}
+		const bend = whole.free ? undefined : vsdPointBend(fixed, whole.box);
 		if (bend) {
 			const path = from.at ? bend : bend.reverse();
 			return finish(path, true, !isNear([...boxesOf(path), fixed.box, whole.box], [...obstacles, ...lines]), whole.exact);
@@ -311,47 +321,32 @@ export function vsdRoute(
 		const apart = gapX >= -EPSILON && gapY >= -EPSILON;
 		// Networks join close shapes with a slanted line.
 		const wide = style !== NETWORK || (usual && reached(gapX, 0.5) && reached(gapY, 0.5));
-		// An end that lies across from a side is joined with a straight line.
-		const open = from.free ? centreOf(a) : to.free ? centreOf(b) : undefined;
-		const whole = from.free ? b : a;
-		const isLevel = !!open && open.y >= whole.bottom && open.y <= whole.top;
-		const isUpright = !!open && open.x >= whole.left && open.x <= whole.right;
-		if (open && isLevel !== isUpright) {
-			const near = isLevel ? { x: open.x > whole.right ? whole.right : whole.left, y: open.y }
-				: { x: open.x, y: open.y > whole.top ? whole.top : whole.bottom };
-			const path = from.free ? [open, near] : [near, open];
-			// Close to a corner Visio leads the line around it.
-			const inner = isLevel ? Math.min(open.y - whole.bottom, whole.top - open.y) : Math.min(open.x - whole.left, whole.right - open.x);
-			return finish(path, inner >= facing && style !== NETWORK, alone(path));
-		}
-		const roomForEnd = !open || (style !== NETWORK && gapX >= spacing.avenueSize.x / 3 && gapY >= spacing.avenueSize.y / 3);
+		// Lines of networks to ends that are not glued were not measured.
+		const measured = style !== NETWORK || (!from.free && !to.free);
 		const plain = vsdBoxRoute(a, b, spacing, { from: !!from.pinned, to: !!to.pinned });
 		if (plain && alone(plain.path)) {
-			return finish(plain.path, plain.known && roomForEnd && (wide || plain.path.length !== 3));
+			return finish(plain.path, plain.known && measured && (wide || plain.path.length !== 3));
 		}
 		if (gapX <= EPSILON && gapY <= EPSILON) {
 			return plain && finish(plain.path, false, false);
 		}
-		if (plain && !open && !pinned && !from.at && !to.at) {
+		if (plain && !pinned && !from.at && !to.at) {
 			const turned = vsdTurnRoute(a, b, spacing, lanes);
 			const sure = !!turned?.known && !lanes.isHidden;
-			return finish(turned?.path ?? plain.path, sure && (wide || turned.path.length !== 3), sure);
+			return finish(turned?.path ?? plain.path, sure && measured && (wide || turned.path.length !== 3), sure);
 		}
-		// With other spacing, and to an end that is not glued, the shapes alone tell which way the line takes.
-		if (plain && (open || !usual)) {
+		// What follows is for shapes with connection points. With other spacing the shapes alone tell which way the
+		// line takes.
+		if (plain && !usual) {
 			const [first, second] = plain.path;
-			const sure = plain.known && wide && roomForEnd;
+			const sure = plain.known && wide;
 			const upright = Math.abs(first!.x - second!.x) < EPSILON;
 			if (plain.path.length === 2) return upright ? vertical(sure) : horizontal(sure);
 			// A shape over an end that lies partly beside the other one can turn the line around.
 			const free = apart || !isCovered;
 			if (plain.path.length === 3) {
 				const ways = [upThenAcross, acrossThenUp];
-				const [way, other] = (upright ? ways : ways.reverse()) as [typeof upThenAcross, typeof upThenAcross];
-				const route = way(sure && free);
-				// The line at an end that is not glued cannot step aside, so Visio turns the other way there.
-				const leg = from.free ? route.path.slice(0, 2) : route.path.slice(1);
-				return open && obstacles.some((box) => vsdRouteTouches({ path: leg }, box, 0)) ? other(sure && free) : route;
+				return ways[upright ? 0 : 1]!(sure && free);
 			}
 			return finish(plain.path, false, false);
 		}

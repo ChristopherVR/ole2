@@ -565,6 +565,9 @@ export interface PlannedRoute {
 	readonly reason?: Reason;
 }
 
+/** Half the distance that lines keep from each other. */
+const LINE_ROOM = 1 / 16;
+
 /** Path between the shapes that a connector is glued to, on the page. */
 export function planVsdRoute(
 	sheets: VsdPageSheets,
@@ -581,9 +584,9 @@ export function planVsdRoute(
 	if ((!begin && !end) || begin?.shapeId === end?.shapeId) return refuseRoute();
 	const own = connectorId === undefined ? 0 : numberCell(sheets, connectorId, 'ShapeRouteStyle');
 	const style = own || numberCell(sheets, 0, 'RouteStyle');
-	// Ends that are not glued were measured for right-angled lines to whole shapes.
+	// Ends that are not glued were measured for right-angled lines.
 	const isSingle = !begin || !end;
-	if (isSingle && (!isRightAngledVsdStyle(style) || glue.some((item) => item.pointIndex !== undefined))) return refuseRoute();
+	if (isSingle && !isRightAngledVsdStyle(style)) return refuseRoute();
 	const target = (item: VsdConnection | undefined, cell: number): VsdRouteTarget =>
 		item ? targetOf(sheets, item, stored) : freeTargetOf(sheets, connectorId, cell);
 	const [from, to] = [target(begin, 0), target(end, 2)];
@@ -605,14 +608,14 @@ export function planVsdRoute(
 		return [vsdObstacle(boxOf(sheets, sheet, stored), paths)];
 	});
 	if (gone) obstacles.push(vsdObstacle(gone, paths));
-	const among = (items: readonly VsdConnectorLine[]) =>
-		vsdRoute(from, to, style, obstacles, spacing, items.flatMap(({ path }) => vsdPathBoxes(path)));
-	const route = among(others);
-	// How much room a line takes that leaves the same shape is not known.
-	const apart = others.filter((line) => !line.ends.some((id) => ends.includes(id)));
-	const shared = apart.length < others.length && !samePath(route?.path, among(apart)?.path);
-	if (route?.known && !shared) return { path: route.path };
-	const reason: Reason = shared || route?.obstructed ? 'obstructed-connector' : 'glued-connector';
+	// Beside a line that ends at one of the same shapes a straight connector keeps half the distance of lines.
+	const pieces = others.flatMap((line) => {
+		const isShared = line.ends.some((id) => ends.includes(id));
+		return vsdPathBoxes(line.path).map((box) => (isShared ? { ...box, room: LINE_ROOM } : box));
+	});
+	const route = vsdRoute(from, to, style, obstacles, spacing, pieces);
+	if (route?.known) return { path: route.path };
+	const reason: Reason = route?.obstructed ? 'obstructed-connector' : 'glued-connector';
 	return { path: (route ?? vsdSimpleRoute(from, to)).path, reason };
 }
 
