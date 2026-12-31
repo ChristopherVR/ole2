@@ -86,6 +86,17 @@ export const turnsText = (box: Box): boolean => {
 	const kind = box.param('autoTxRot', 'upr');
 	return kind === 'none' || (kind === 'grav' && box.turn > 0 && box.turn < 360);
 };
+/** Size of a shape in a box of a size: what is turned is as large as the box can hold. */
+function turnedSize({ turn, node: { shape } }: Box, w: number, h: number): readonly [number, number] {
+	if (shape.rotation % 180 === 0 || shape.type === 'none') return [w, h];
+	const [cos, sin] = [Math.abs(Math.cos((turn * Math.PI) / 180)), Math.abs(Math.sin((turn * Math.PI) / 180))];
+	const less = Math.min(w, h) / 2;
+	// In a long and narrow box it touches the long sides only.
+	if (less * 2 <= 2 * sin * cos * Math.max(w, h) + near) return [less / (w >= h ? sin : cos), less / (w >= h ? cos : sin)];
+	return [(w * cos - h * sin) / (cos * cos - sin * sin), (h * cos - w * sin) / (cos * cos - sin * sin)];
+}
+/** Size of the shape that the text of a box is in. A quarter turn is left to the text. */
+const roomOf = (box: Box, w: number, h: number): readonly [number, number] => (box.node.shape.rotation % 90 ? turnedSize(box, w, h) : [w, h]);
 /** Frame of the text in a box of a size, as the text sees it. */
 export function textPlace(box: Box, w: number, h: number): Frame {
 	const { shape } = box.node;
@@ -243,7 +254,7 @@ export class Arranger {
 	#textFits(box: Box, scale: number): boolean {
 		this.settings.budget.spend(box.paragraphs.reduce((sum, { text }) => sum + 1 + text.length / 8, 1));
 		if (box.paragraphs.every(({ text }) => !text)) return true;
-		const frame = textPlace(box, box.w * scale * MM, box.h * scale * MM);
+		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
 		const of = (type: string): number => valueOf(box, type)!;
 		const params = box.node.algorithm.params;
 		const share = (name: string, standard: number): number => Number(params.get(name) ?? standard) / 100;
@@ -255,7 +266,7 @@ export class Arranger {
 	/** Whether every paragraph of a box, taken alone, fits it on one line. */
 	#linesFit(box: Box, scale: number): boolean {
 		const { paragraphs } = box;
-		const frame = textPlace(box, box.w * scale * MM, box.h * scale * MM);
+		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
 		const room = frame.w - valueOf(box, 'lMarg')! - valueOf(box, 'rMarg')!;
 		return paragraphs.length > 1 && paragraphs.every((paragraph) => {
 			const { text, level, bold } = paragraph;
@@ -882,13 +893,7 @@ export function placed(root: Box): Placed[] {
 		const rotation = box.turn;
 		const seen = { x, y, w, h };
 		if (box.node.shape.rotation % 180 === 0 || box.node.shape.type === 'none') return { box, x, y, w, h, rotation, seen };
-		// The turned shape is as large as its box can hold, so that the shape itself is another size.
-		const [cos, sin] = [Math.abs(Math.cos((rotation * Math.PI) / 180)), Math.abs(Math.sin((rotation * Math.PI) / 180))];
-		const less = Math.min(w, h) / 2;
-		// In a long and narrow box it touches the long sides only.
-		const narrow = less * 2 <= 2 * sin * cos * Math.max(w, h) + near;
-		const width = narrow ? less / (w >= h ? sin : cos) : (w * cos - h * sin) / (cos * cos - sin * sin);
-		const height = narrow ? less / (w >= h ? cos : sin) : (h * cos - w * sin) / (cos * cos - sin * sin);
+		const [width, height] = turnedSize(box, w, h);
 		if (width < -near || height < -near) throw new Unlaid('Layout turns a shape that does not fit its frame');
 		return { box, x: x + (w - width) / 2, y: y + (h - height) / 2, w: width, h: height, rotation, seen };
 	});
