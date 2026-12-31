@@ -20,7 +20,7 @@ import {
 	type VsdRouteSpacing,
 } from './vsd-route-boxes.js';
 
-import { vsdOverlapPath } from './vsd-route-overlap.js';
+import { vsdObliqueLine, vsdOverlapPath } from './vsd-route-overlap.js';
 import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
 import { isVsdPointOutside, vsdPointDetour, vsdPointPast, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
@@ -193,7 +193,7 @@ function overlappingEnds(from: VsdRouteTarget, to: VsdRouteTarget, ca: Point, cb
 	const [enterB, leaveB] = [share(meet(to, at(-far), at(far))), share(meet(to, at(far), at(-far)))];
 	if (enterA === undefined || leaveA === undefined || enterB === undefined || leaveB === undefined) return undefined;
 	const inside = ({ left, right, bottom, top }: VsdBox, { x, y }: Point): boolean =>
-		x > left + 1e-6 && x < right - 1e-6 && y > bottom + 1e-6 && y < top - 1e-6;
+		x > left - 1e-6 && x < right + 1e-6 && y > bottom - 1e-6 && y < top + 1e-6;
 	const begin = at(inside(from.box, cb) ? enterA : leaveA);
 	return [begin, at(inside(to.box, begin) ? leaveB : enterB)];
 }
@@ -460,14 +460,19 @@ export function vsdRoute(
 		if (gapX > EPSILON) return sideways(flat, roomy(flat, gapX, turnsX, oppositeY));
 		return straightens(flat) ? vertical(facingX) : upright(flat, facingX && roomy(flat, gapY, true, oppositeX));
 	}
+	if (style === STRAIGHT) {
+		if (facingY) return horizontal(true);
+		if (facingX) return vertical(true);
+		const line = vsdObliqueLine(a, b);
+		const corners = [{ x: sideA.x, y: topA.y }, { x: sideB.x, y: topB.y }];
+		// At points only the line between corners was measured.
+		const known = !!line && from.upright && to.upright && (!(pinned || from.free || to.free) || line.every(({ x, y }, i) => x === corners[i]!.x && y === corners[i]!.y));
+		return along(line ?? corners, known);
+	}
 	if (gapX > EPSILON && gapY > EPSILON) {
-		if (style === STRAIGHT) {
-			return along([{ x: sideA.x, y: topA.y }, { x: sideB.x, y: topB.y }], from.upright && to.upright);
-		}
 		if (style === HORIZONTAL_FIRST) return along([sideA, { x: cb.x, y: ca.y }, topB], true);
 		return along([topA, { x: ca.x, y: cb.y }, sideB], style === HORIZONTAL_FIRST + 1);
 	}
-	if (style === STRAIGHT) return gapX > 0 ? horizontal(facingY) : vertical(facingX);
 	const known = style === HORIZONTAL_FIRST || style === HORIZONTAL_FIRST + 1;
 	return gapX > 0
 		? sideways('begin', known && facingY && turnsX && shareOfX >= 0.25)

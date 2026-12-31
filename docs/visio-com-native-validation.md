@@ -420,6 +420,13 @@ All of these were compared with Visio 16.
   outside, and for a line with a corner not at an end where the joined shape cuts the side. With this rule 1,010 changes
   on these pages were written and 61 refused, and none differed. On 320 fresh pages, 120 of them crowded, 1,718 changes were
   written, 116 were refused and none differed; so were 219 and 12 on 53 fresh pages chosen because something ended there.
+- **Shapes that overlap, thin shapes and straight lines.** About 19,000 more connectors were measured. The last 1,584 were
+  made with new numbers after the rules were final: 1,214 were written, none differed, and the others were refused. The
+  version before wrote 808 of them right and 25 wrong. Its faults were in shapes thinner than a tenth of the sum of the shorter
+  sides, in straight lines within a degree of level or upright, which join the middles of two sides instead of the corners, and in
+  lines between centres where one centre lies on the edge of the other shape. In 42,000 random cases both versions wrote
+  the same path in 23,527, the new one wrote 9,418 more and none less, and 664 differed: Visio drew all of these as the new one.
+  `led-overlaps.json` holds 764 of these connectors.
 - **Type of a line.** 36 lines with `ObjType` 0, 1 or 2 and none, one or two glued ends: a shape that came in the way
   changed only lines with 2. When the shape of a glued line with 0 or 1 moves, Visio only calculates its cells anew: the ends
   go with their points or to the middle of the side that faces the other shape, and the path keeps its form and goes with its

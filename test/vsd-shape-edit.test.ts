@@ -95,9 +95,9 @@ describe('VSD transform edits with dependent formulas', () => {
 	it('refuses to move a shape to where its connector would take another path', () => {
 		const doc = load('native-rich');
 		const shape = shapeOf(doc, 4, 2);
-		doc.page(4).setFormula('RouteStyle', '6');
+		doc.page(4).setFormula('RouteStyle', '2');
 		expectRefusal(doc, 'glued-connector', () => {
-			shape.transform = { ...shape.transform!, pinX: 3 };
+			shape.transform = { ...shape.transform!, pinX: 2.5 };
 		});
 		expectRefusal(doc, 'glued-endpoint', () => {
 			const connector = shapeOf(doc, 4, 4);

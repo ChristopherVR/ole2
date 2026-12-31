@@ -88,6 +88,9 @@ another size, and `native-unled-lines.json` holds the paths before and after.
 `led-point-shape.json` holds 700 connectors between a point on a side and a whole shape, and `led-points.json` 833 between two
 points, as `measure-led-routes.ps1` drew them: the page cells, the shapes, the path and the kind of the sample.
 
+`led-overlaps.json` holds 764 connectors of the same kind between shapes that overlap, that are thin, or that a straight
+line joins. Paths that go out and back on one line are left out, because the script joins such lines.
+
 `native-point-routes.vsd` was made by `generate-native-point-routes-fixture.ps1` from
 `native-point-routes.txt`: 16 pages, each with two
 rectangles and a connector between points in the middle of their sides, for every pair of sides.

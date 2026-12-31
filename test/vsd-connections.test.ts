@@ -100,10 +100,11 @@ describe('VSD dynamic connectors', () => {
 		const move = (values: object) => () => {
 			shape.transform = { ...shape.transform!, ...values };
 		};
-		// Drawn over each other, and too little in common for any path that was measured.
-		expectRefusal(doc, 'glued-connector', move({ pinX: 2, pinY: 8 }));
+		// Along an edge that both share, and too little in common for any path that was measured.
+		page.setFormula('RouteStyle', '2');
+		expectRefusal(doc, 'glued-connector', move({ pinX: 4.5, pinY: 8.2 }));
 		page.setFormula('RouteStyle', '6');
-		expectRefusal(doc, 'glued-connector', move({ pinX: 4, pinY: 8.5 }));
+		expectRefusal(doc, 'glued-connector', move({ pinX: 4, pinY: 8.9 }));
 		page.setFormula('RouteStyle', '0');
 		// A shape in the way counts only once connectors may be led around it.
 		const block = page.addShape({ kind: 'rectangle', pinX: 5, pinY: 10.5, width: 0.5, height: 3 });
@@ -266,7 +267,7 @@ describe('VSD connector routes', () => {
 		page.setFormula('RouteStyle', '6');
 		expect(doc.connectorRouting).toBe('exact');
 		doc.connectorRouting = 'simple';
-		shape.transform = { ...before, pinX: 4, pinY: 8.5 };
+		shape.transform = { ...before, pinX: 4, pinY: 8.9 };
 		expect(doc.simpleRoutes).toEqual([
 			{ pageId: 4, connectorId: 4, reason: 'glued-connector' },
 		]);
