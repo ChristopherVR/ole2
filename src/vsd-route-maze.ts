@@ -265,10 +265,13 @@ function isCertain(path: readonly Point[], boxes: readonly VsdBox[], pad: Point,
 	return isAt(wide) && (isOverlapped(a, b, 'x', pad) || isOverlapped(a, b, 'y', pad) || isAt(pad));
 }
 
-/** Whether two shapes that share a part of a side leave less than two pads between them. */
-const isBetweenPads = (a: VsdBox, b: VsdBox, pad: Point): boolean =>
-	(isOverlapped(a, b, 'y', pad) && Math.min(a.right, b.right) > Math.max(a.left, b.left)) ||
-	(isOverlapped(a, b, 'x', pad) && Math.min(a.top, b.top) > Math.max(a.bottom, b.bottom));
+/** Whether an end points away from a shape that lies one to two pads behind it and within its width. */
+function isLedBetween({ side, box: a }: VsdMazeEnd, b: VsdBox, pad: Point): boolean {
+	const isUp = side === 'T' || side === 'B';
+	const behindIt = { T: a.bottom - b.top, B: b.bottom - a.top, R: a.left - b.right, L: b.left - a.right }[side];
+	const at = isUp ? pad.y : pad.x;
+	return behindIt > at - EPSILON && behindIt < 2 * at - EPSILON && (isUp ? b.left > a.left && b.right < a.right : b.bottom > a.bottom && b.top < a.top);
+}
 
 /** Whether just two pads lie between two shapes. */
 const isTouching = (a: VsdBox, b: VsdBox, pad: Point): boolean =>
@@ -440,21 +443,27 @@ export function mayVsdPathChange({ side }: Pick<VsdMazeEnd, 'side'>, to: Pick<Vs
 	return corners === 4 && (side + to.side === 'LR' || side + to.side === 'TB');
 }
 
-/** Whether two sides of the shapes that point the same way are nearly in line with each other. */
-const isNearlyEven = (a: VsdBox, b: VsdBox): boolean =>
-	(['left', 'right', 'bottom', 'top'] as const).some((side) => Math.abs(a[side] - b[side]) > EPSILON && Math.abs(a[side] - b[side]) < CLEAR);
+/** Room between two shapes along an axis, less than nothing where they share a part of it. */
+const roomAlong = (a: VsdBox, b: VsdBox, axis: 'x' | 'y'): number =>
+	(axis === 'x' ? Math.max(b.left - a.right, a.left - b.right) : Math.max(b.bottom - a.top, a.bottom - b.top));
 
-/** Whether the free lane between two shapes is narrower than 1/16 inch. */
-const isLaneNarrow = (a: VsdBox, b: VsdBox, pad: Point): boolean => {
-	const wide = { x: pad.x + CLEAR / 2, y: pad.y + CLEAR / 2 };
-	return (['x', 'y'] as const).some((axis) => isOverlapped(a, b, axis, wide) && !isOverlapped(a, b, axis, pad));
-};
+/** Whether a third shape can move the line of a way with three corners out of a top or bottom: to the pad of the other
+ * shape that stands back a little there, or to one of two lines that nearly meet between the shapes. */
+function isMovedByOthers(from: VsdMazeEnd, { box }: VsdMazeEnd, corners: number, pad: Point): boolean {
+	if (corners !== 3 || (from.side !== 'T' && from.side !== 'B')) return false;
+	const back = from.side === 'T' ? from.box.top - box.top : box.bottom - from.box.bottom;
+	return (back > EPSILON && back < CLEAR) || (['x', 'y'] as const).some((axis) => {
+		const left = 2 * pad[axis] - roomAlong(from.box, box, axis);
+		return left > EPSILON && left < CLEAR / 2;
+	});
+}
 
-/** Whether third shapes can change the choice between ways that are nearly equally good with two shapes so close. */
-const isTurnedByOthers = (from: VsdMazeEnd, to: VsdMazeEnd, corners: number, pad: Point): boolean =>
-	(corners > 2 && (isNearlyEven(from.box, to.box) || isLaneNarrow(from.box, to.box, pad))) ||
-	(mayVsdPathChange(from, to, corners) && (isLaneNarrow(from.box, to.box, pad) ||
-		isOverlapped(from.box, to.box, 'x', pad) || isOverlapped(from.box, to.box, 'y', pad)));
+/** Whether the free lane between two shapes is narrower than 1/16 inch, and they share too little across it to look at
+ * each other. Of the two lines that border it Visio then does not always take the usual one. */
+const isLaneNarrow = (a: VsdBox, b: VsdBox, pad: Point): boolean => ([['x', 'y'], ['y', 'x']] as const).some(([axis, across]) => {
+	const [lane, shared] = [roomAlong(a, b, axis) - 2 * pad[axis], -roomAlong(a, b, across)];
+	return lane > EPSILON && lane < CLEAR && shared > EPSILON && shared < 0.1 * (shorterOf(a) + shorterOf(b));
+});
 
 /** The path that the connector would take without the other shapes, if it takes that past them too. */
 function pastOthers(from: VsdMazeEnd, to: VsdMazeEnd, others: readonly VsdBox[], spacing: VsdMazeSpacing): Point[] | undefined {
@@ -464,11 +473,11 @@ function pastOthers(from: VsdMazeEnd, to: VsdMazeEnd, others: readonly VsdBox[],
 	const isPast = (way: readonly Point[], share = 1): boolean => isFree(way, all, { x: pad.x * share, y: pad.y * share });
 	if (!path || !isPast(path)) return undefined;
 	const corners = path.length - 2;
-	if (isTurnedByOthers(from, to, corners, pad)) return undefined;
-	// A shape within two pads of both also turns the choice where the direction alone would settle it.
-	const isClose = others.some((box) => box.left < Math.max(from.box.right, to.box.right) + 2 * pad.x && box.right > Math.min(from.box.left, to.box.left) - 2 * pad.x &&
-		box.bottom < Math.max(from.box.top, to.box.top) + 2 * pad.y && box.top > Math.min(from.box.bottom, to.box.bottom) - 2 * pad.y);
-	if (corners < (isClose ? 4 : 5) && !mayVsdPathChange(from, to, corners)) return path;
+	if (isMovedByOthers(from, to, corners, pad)) return undefined;
+	// Between a right and a left one that is close to either shape turns the choice too.
+	const isTurned = from.side + to.side === 'RL' && corners === 4 && others.some((box) =>
+		[from.box, to.box].some((end) => roomAlong(box, end, 'x') < 2 * pad.x - EPSILON && roomAlong(box, end, 'y') < 2 * pad.y - EPSILON));
+	if (corners < 5 && !isTurned && !mayVsdPathChange(from, to, corners)) return path;
 	const pads = [from.box, to.box].map((box) => inflate(box, pad));
 	const ways = shortestPaths(from, to, pads, pad).find((way) => way.corners === corners)?.paths ?? [];
 	const isOther = (way: readonly Point[]): boolean =>
@@ -530,16 +539,18 @@ export function vsdMazeRoute(
 		const chosen = path && behind(from, to, path, pad);
 		const even = chosen !== undefined && isFree(chosen, boxes, narrow) && straighten(chosen, boxes, pads, pad);
 		const settled = even && (usual ? shorten(even, from, to, pad) : even);
-		if (!settled || (settled.length > 5 && isLaneNarrow(a, b, pad))) return undefined;
-		// Where a line passes the other shape nearer than usual Visio also halves a stub.
+		if (!settled || (settled.length === 6 && isLaneNarrow(a, b, pad))) return undefined;
+		// Where a line passes the other shape nearer than usual, less than two pads from its own, Visio also halves a stub.
 		const passes = (box: VsdBox, first: number, last: number): boolean =>
 			settled.slice(first, last).some((point, i) => crosses(point, settled[first + i + 1]!, inflate(box, pad)));
-		if (settled.length === 4 && from.side === to.side && (passes(b, 0, 2) || passes(a, 1, 3))) return undefined;
-		if ((obstacles.length && (isTurnedByOthers(from, to, settled.length - 2, pad) || near.some((box) => settled.some((point, i) => i > 0 && crosses(settled[i - 1]!, point, inflate(box, pad))))))) return undefined;
+		const across = roomAlong(a, b, isUpright(from.point, settled[1]!) ? 'y' : 'x');
+		if (settled.length === 4 && from.side === to.side && across > EPSILON && across < 2 * stub - EPSILON && (passes(b, 0, 2) || passes(a, 1, 3))) return undefined;
+		if (obstacles.length && isMovedByOthers(from, to, settled.length - 2, pad)) return undefined;
+		if (near.some((box) => settled.some((point, i) => i > 0 && crosses(settled[i - 1]!, point, inflate(box, pad))))) return undefined;
 		// At just this distance from a shape rounding decides whether a line is moved there.
 		if (settled.length !== chosen!.length && !isFree(settled, boxes, { x: narrow.x + 1e-3, y: narrow.y + 1e-3 }) && isFree(settled, boxes, { x: narrow.x - 1e-3, y: narrow.y - 1e-3 })) return undefined;
-		// With wider spacing Visio leads some long ways in between shapes that lie beside each other.
-		if (settled.length > 4 && Math.max(pad.x, pad.y) > VSD_MAZE_PAD + EPSILON && isBetweenPads(a, b, pad)) return undefined;
+		// With wider spacing Visio leads some ways from a side that points away in between the shapes.
+		if (settled.length === 5 && Math.max(pad.x, pad.y) > VSD_MAZE_PAD + EPSILON && isLedBetween(from, b, pad)) return undefined;
 		if (isTight(from, near, pad) || isTight(to, near, pad)) return undefined;
 		// Between shapes that are closer than two pads the lines are halved where a stub ends in the pad of another shape.
 		const isClose = boxes.some((box, i) => boxes.slice(i + 1).some((other) => touches(inflate(box, room), other)));

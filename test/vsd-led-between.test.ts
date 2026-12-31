@@ -53,21 +53,26 @@ function compare(samples: readonly Sample[]) {
 describe('VSD connectors between two points', () => {
 	const samples = read('led-points.json');
 	it.each([
-		['alone', { right: 219, unknown: 31 }],
-		['ties', { right: 257, unknown: 23 }],
-		['others', { right: 103, unknown: 47 }],
-		['spacing', { right: 78, unknown: 42 }],
+		['alone', { right: 223, unknown: 27 }],
+		['ties', { right: 264, unknown: 16 }],
+		['others', { right: 116, unknown: 34 }],
+		['spacing', { right: 81, unknown: 39 }],
 		['close', { right: 22, unknown: 11 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {
 		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
 	});
 });
 
-describe('VSD connectors between two points whose choice of way is not known', () => {
-	// Earlier rules wrote another path than Visio for these.
-	it('are refused', () => {
-		const samples = read('led-points-turned.json');
-		expect(compare(samples)).toEqual({ right: 0, unknown: samples.length });
+describe('VSD connectors between two points that other shapes or narrow lanes may turn', () => {
+	const samples = read('led-points-turned.json');
+	it('are refused where earlier rules wrote another path than Visio', () => {
+		const turned = samples.filter((sample) => sample[3] === 'turned');
+		expect(compare(turned)).toEqual({ right: 0, unknown: turned.length });
+	});
+	it('are written where the version before wrote the path of Visio', () => {
+		const kept = samples.filter((sample) => sample[3] === 'kept');
+		expect(kept.length).toBeGreaterThan(100);
+		expect(compare(kept)).toEqual({ right: kept.length, unknown: 0 });
 	});
 });
 
@@ -132,7 +137,7 @@ describe('VSD connectors with other shapes in the way', () => {
 describe('VSD connectors with points, loose ends and shapes over each other', () => {
 	const samples = read('led-routes.json');
 	it.each([
-		['points', { right: 68, unknown: 22 }],
+		['points', { right: 69, unknown: 21 }],
 		['point and shape', { right: 38, unknown: 12 }],
 		['loose and shape', { right: 33, unknown: 7 }],
 		['loose and point', { right: 22, unknown: 8 }],
