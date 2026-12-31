@@ -26,7 +26,7 @@ export interface TextLook {
 	/** Microsoft Graph keeps other distances to its texts than Excel. */
 	graph?: true;
 	/** The layout counts it in whole pixels of a screen of 96 dpi. */
-	counted?: true;
+	counted?: true | undefined;
 }
 export type LegendSide = 'right' | 'left' | 'top' | 'bottom' | 'corner';
 export interface LegendEntry {

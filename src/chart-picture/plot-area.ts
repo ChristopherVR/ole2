@@ -410,7 +410,7 @@ class PlotArea {
 						const interval = axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined;
 						// Leaning labels of columns and lines must leave the plot area almost half of the chart's width.
 						const wide = (left: number): boolean => !between || box.w - Math.max(room.left, left) - room.right >= p.frame.w * (look.counted ? 0.43 : 0.45);
-						const arrange = (turn = true) => levelNames(texts, look, (box.w - room.left - room.right) / Math.max(1, between ? count : count - 1), between, box, interval, !edge, turn && wide);
+						const arrange = (turn = true, own = look) => levelNames(texts, own, (box.w - room.left - room.right) / Math.max(1, between ? count : count - 1), between, box, interval, !edge, turn && wide);
 						let names = arrange();
 						if (!between && look.counted) {
 							const before = { ...room };
@@ -450,6 +450,8 @@ class PlotArea {
 								names = arrange(false);
 							}
 						}
+						// Counting pixels moves upright names that hang from the zero line further away on the whole.
+						if (look.counted && between && !edge && names.angle === 90) names = arrange(false, { ...look, counted: undefined });
 						this.#names.set(frame, names);
 						if (edge) reserve(edge, names.room + (names.angle || !look.counted ? 0 : STEP));
 						else if (names.angle) {

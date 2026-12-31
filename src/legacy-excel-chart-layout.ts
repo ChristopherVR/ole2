@@ -21,7 +21,10 @@ const SEEN_BY_EXCEL = [0x1024, 0x089c];
 const UNITS = 4000;
 /** Excel counts from this far inside the chart, in points. */
 const INSET = 4;
-/** Excel counts shapes in a 3-D chart from the room for its labels on: how far that is inside of what title and legend leave. */
+/**
+ * Excel counts shapes in a 3-D chart from the room for its labels on: how far that is inside of what title and legend leave.
+ * Not resolved for 96 dpi, where the left edge of the one chart that was measured was 4.4 points further out.
+ */
 const SOLID = { left: 6.2, right: 14, title: 1.7, top: 5.8, bottom: 16 };
 const BUDGET = { points: 65536, work: 65536 };
 

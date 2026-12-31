@@ -265,10 +265,10 @@ export function levelNames(texts: readonly string[], look: TextLook, slot: numbe
 	const each = apart(height + 5);
 	const upright = shown.map((text, i) => (i % each ? '' : text));
 	// Labels of up to two fifths of the chart keep their length, and longer ones are broken at the length of their longest word.
-	// Flat charts counted in pixels keep only the length of labels in tall charts.
+	// Flat charts counted in pixels keep less in low charts and more in tall ones.
 	// Those that hang into the plot area may take half of the chart.
 	const half = Math.max(10, box.h * 0.5 - (free || hanging ? 11 : 15));
-	const parts = upright.flatMap((text) => (hanging ? fold(text, half, look) : long <= (scene ? box.h * 0.45 : free ? box.h * 0.39 : box.h < 315 ? 0 : box.h * 0.55) ? [text] : text.split(/\s+/)));
+	const parts = upright.flatMap((text) => (hanging ? fold(text, half, look) : long <= (scene ? box.h * 0.45 : free ? box.h * 0.39 : box.h * (box.h < 315 ? 0.34 : 0.55)) ? [text] : text.split(/\s+/)));
 	const length = Math.min(half, Math.max(0, ...parts.map((part) => measure(part, look))));
 	const lines = upright.map((text) => (text ? fitLines(text, length, look, fits) : ['']));
 	const drawnLength = free || hanging ? length : lines.flat().reduce((most, line) => Math.max(most, measure(line, look)), 0);
