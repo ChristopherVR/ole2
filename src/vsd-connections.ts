@@ -24,6 +24,7 @@ import {
 } from './vsd-route.js';
 import type { VsdRouteSpacing } from './vsd-route-boxes.js';
 import { bareVsdSides, vsdObstacle, vsdPathBoxes, type VsdShapeBox } from './vsd-route-lanes.js';
+import { isVsdPathKept, stretchVsdPath } from './vsd-route-keep.js';
 import { sideOfVsdDirection } from './vsd-route-points.js';
 import { staysWithoutVsdShape, vsdWakeOf, type VsdLeavingReach, type VsdWake } from './vsd-route-wake.js';
 import {
@@ -56,8 +57,11 @@ const LAYOUT = 0xbf;
 const CONTROL = 0xaa;
 const CONTROLS = 0x70;
 const FLAGS = 0x89;
-/** Codes of a connector that Visio may lead anew: usual, and as its connector tool stores it. */
-const FREE_CODES = new Set([0, 6]);
+/** Values of `ConFixedCode` with which Visio leads a connector anew: usual, and as its connector tool stores it. */
+const FREE_CODES = new Set([0, 4, 5, 6]);
+/** Values with which it keeps the path: as needed, never, and on crossover. */
+const KEEP_CODES = new Set([1, 2, 3]);
+const KEEP_ALWAYS = 2;
 /** Object row of the triggers, and its cells for the two ends. */
 const TRIGGER_ROW = 0x11;
 const BEGIN_TRIGGER = 0x0b;
@@ -767,6 +771,36 @@ export function acceptVsdRoute(sheets: VsdPageSheets, connectorId: number, reaso
 	reportVsdRoute(sheets.page.id, connectorId, reason);
 }
 
+/** The path of a connector that Visio does not lead anew, after one of its shapes moved; undefined where it is not known. */
+function keptPath(
+	sheets: VsdPageSheets,
+	sheet: VsdSheet,
+	glue: readonly VsdConnection[],
+	drawn: readonly VsdRoutePoint[],
+	code: number,
+): VsdRoutePoint[] | undefined {
+	if (glue.length !== 2 || glue[0]!.shapeId === glue[1]!.shapeId) return undefined;
+	const own = vsdPlaceOf(sheets, sheet, false);
+	const path = drawn.map(({ x, y }) => own.toPage(x, y));
+	if (!isRightAngledVsdPath(path)) return undefined;
+	const steps: { end: 'begin' | 'end'; step: VsdRoutePoint }[] = [];
+	for (const { end, shapeId } of glue) {
+		const cornersOf = (stored: boolean): VsdRoutePoint[] => {
+			const { width, height, toPage } = vsdPlaceOf(sheets, sheets.get(shapeId), stored);
+			return [toPage(0, 0), toPage(width, 0), toPage(0, height)];
+		};
+		const [was, is] = [cornersOf(true), cornersOf(false)];
+		const step = { x: is[0]!.x - was[0]!.x, y: is[0]!.y - was[0]!.y };
+		// Only shapes that keep their size and turn were measured.
+		if (!is.every(({ x, y }, i) => Math.abs(x - was[i]!.x - step.x) < EPSILON && Math.abs(y - was[i]!.y - step.y) < EPSILON)) return undefined;
+		if (Math.abs(step.x) > EPSILON || Math.abs(step.y) > EPSILON) steps.push({ end, step });
+	}
+	if (steps.length !== 1) return undefined;
+	const [{ end, step }] = steps as [(typeof steps)[number]];
+	const kept = stretchVsdPath(path, end, step);
+	return code === KEEP_ALWAYS || isVsdPathKept(path, kept) ? kept : undefined;
+}
+
 /** Lead a connector to where its shapes are now. */
 function reroute(
 	sheets: VsdPageSheets,
@@ -800,13 +834,17 @@ function reroute(
 		return formula && gluePoint(formula.bytes) ? formula.bytes : undefined;
 	});
 
-	const after = planVsdRoute(sheets, glue, id, false, still, joined ? { joined } : {});
+	const code = numberCell(sheets, id, 'ConFixedCode');
+	const isUsual = !parentOf(sheets, sheet) && !!shown &&
+		hasUsualFormulas(TRANSFORM, data(TRANSFORM), id, shown.path, glued) && hasUsualFormulas(ENDPOINTS, data(ENDPOINTS), id, shown.path, glued);
+	const keeps = KEEP_CODES.has(code);
+	const kept = keeps && isUsual ? keptPath(sheets, sheet, glue, shown!.path, code) : undefined;
+	const after: PlannedRoute = kept ? { path: kept } : planVsdRoute(sheets, glue, id, false, still, joined ? { joined } : {});
 	let { reason } = after;
 	let label: VsdRoutePoint | undefined;
-	// Visio leads such a connector anew whatever path it has, one that was made by hand or by another program too.
-	const isFree = !parentOf(sheets, sheet) && FREE_CODES.has(numberCell(sheets, id, 'ConFixedCode')) && !!shown &&
-		hasUsualFormulas(TRANSFORM, data(TRANSFORM), id, shown.path, glued) && hasUsualFormulas(ENDPOINTS, data(ENDPOINTS), id, shown.path, glued);
-	if (!isFree) try {
+	if (keeps && !kept) reason ??= 'glued-connector';
+	// With other codes Visio leads it anew whatever path it has, one that was made by hand or by another program too.
+	else if (!kept && !(isUsual && FREE_CODES.has(code))) try {
 		// The path is Visio's to choose only while it is the one that Visio chose before.
 		const before = planVsdRoute(sheets, glue, id, true, lines, was);
 		const old = vsdRouteRecords(id, before.path, glued);

@@ -69,7 +69,7 @@ describe('VSD connectors at points inside shapes and at points with a direction'
 			expectPath(drawn(page, connectorId), after, `page ${i} moved`);
 			return [i];
 		});
-		expect(written).toHaveLength(47);
+		expect(written).toHaveLength(49);
 		const again = new VsdDocument(doc.getBytes());
 		for (const i of written) {
 			const page = again.pages[i]!;

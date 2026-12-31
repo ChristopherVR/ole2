@@ -13,6 +13,7 @@ import {
 import type { VsdArc } from './vsd-path.js';
 import {
 	VSD_USUAL_SPACING,
+	isUsualVsdSpacing,
 	vsdBoxRoute,
 	type VsdBox,
 	type VsdRoutePoint,
@@ -425,12 +426,6 @@ export function vsdRoute(
 	return gapX > 0
 		? sideways('begin', known && facingY && turnsX && shareOfX >= 0.25)
 		: upright('end', known && facingX && turnsY && shareOfY >= 0.25);
-}
-
-export function isUsualVsdSpacing(spacing: VsdRouteSpacing): boolean {
-	return (['lineToNode', 'blockSize', 'avenueSize'] as const).every((name) =>
-		(['x', 'y'] as const).every((axis) => Math.abs(spacing[name][axis] - VSD_USUAL_SPACING[name][axis]) < 1e-6),
-	);
 }
 
 /** A line that any two shapes can have, between the places where it meets their outlines. */

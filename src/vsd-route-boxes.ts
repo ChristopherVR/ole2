@@ -30,6 +30,12 @@ export const VSD_USUAL_SPACING: VsdRouteSpacing = {
 	avenueSize: { x: 0.375, y: 0.375 },
 };
 
+export function isUsualVsdSpacing(spacing: VsdRouteSpacing): boolean {
+	return (['lineToNode', 'blockSize', 'avenueSize'] as const).every((name) =>
+		(['x', 'y'] as const).every((axis) => Math.abs(spacing[name][axis] - VSD_USUAL_SPACING[name][axis]) < 1e-6),
+	);
+}
+
 export interface VsdBoxRoute {
 	readonly path: readonly Point[];
 	/** False where the samples show no rule for the choice between two paths. */
