@@ -33,6 +33,7 @@ import {
 	type ViewField,
 } from './legacy-excel-pivot-view.js';
 import { refuse } from './legacy-excel-stream-model.js';
+import { BIFF_ERRORS } from './legacy-excel-workbook-ptg-text.js';
 import type { XlsCellValue, XlsErrorCode } from './legacy-excel-workbook-types.js';
 
 /** What a cell is for; decides its border and number format. */
@@ -66,6 +67,7 @@ const MAX_PATHS = 2_000_000;
 const SUBTOTAL_NAMES = ['', 'Sum', 'Count', 'Average', 'Max', 'Min', 'Product', 'Count', 'StdDev', 'StdDevp', 'Var', 'Varp'];
 /** Averages, deviations and variances, which are an error without values. */
 const FAILING = [2, 7, 8, 9, 10];
+const ERROR_CODES = new Map(Object.entries(BIFF_ERRORS).map(([code, text]) => [text, Number(code)]));
 const COUNT_NUMBERS = 6;
 /** What each function is calculated from. Records are always counted. */
 const GATHERED = [['sum'], [], ['sum', 'count'], ['max'], ['min'], ['product'], ['count'], ...Array.from({ length: 4 }, () => ['sum', 'count', 'squares'])];
@@ -295,6 +297,9 @@ export class PivotLayout {
 		}
 	}
 
+	/** Whether the lines of both axes are known. */
+	#laid = false;
+
 	/** Records behind the total that an item without a record left shows. */
 	#staleRecords(axis: readonly number[], path: readonly number[]): Record[] | undefined {
 		const from = this.#stale.get(axis)?.get(path.join());
@@ -390,6 +395,7 @@ export class PivotLayout {
 		const fails = this.#fails(filter.value);
 		const passed = new Set<string>();
 		const empties: number[][] = [];
+		const slots: number[] = [];
 		let opened = 0;
 		const open = (level: number, group: readonly Record[], path: number[]): void => {
 			const field = placed[level]!;
@@ -403,18 +409,22 @@ export class PivotLayout {
 				}
 			if ((opened += groups.size) > MAX_PATHS) refuse('pivot-table-too-large');
 			if (level < placed.length - 1) {
-				for (const [item, inner] of groups) open(level + 1, inner, [...path, item]);
+				for (const [item, inner] of [...groups].sort(([a], [b]) => a - b)) open(level + 1, inner, [...path, item]);
 				return;
 			}
 			const totals = this.#ranking(field, filter.value, group);
+			const codes = new Map<number, number>();
 			// Without a number to add up, a result counts as zero too.
 			for (const [item, own] of groups) {
 				const left = own.length ? undefined : this.#staleRecords(axis, [...path, item]);
 				const result = this.#summary(left ?? own, filter.value);
+				if (result && typeof result === 'object') codes.set(item, ERROR_CODES.get(result.error)!);
 				if (left && typeof result === 'number') totals.set(item, result);
-				else if (!own.length || result === null || !Number.isFinite(totals.get(item)!)) totals.set(item, fails ? NaN : 0);
+				else if (result && typeof result === 'object') totals.set(item, NaN);
+				// Without any value it depends on what the table shows for that.
+				else if (!own.length || result === null) totals.set(item, fails ? NaN : 0);
 			}
-			for (const item of valuePasses(filter, totals)) {
+			for (const item of valuePasses(filter, totals, slots, codes)) {
 				const next = [...path, item];
 				passed.add(next.join());
 				if (!groups.get(item)!.length) empties.push(next);
@@ -425,6 +435,38 @@ export class PivotLayout {
 		for (const one of earlier) one.empties = one.empties.filter((path) => path.length > depth && passed.has(path.slice(0, depth).join()));
 		state.push({ depth, empties, ...(value === undefined ? {} : { value }) });
 		return passed;
+	}
+
+	/** Where each record stands in the table: by its line in the rows, then by its column. */
+	#places(): ReadonlyMap<Record, number> {
+		if (this.#placed) return this.#placed;
+		const { rows, columns, rowLines, columnLines } = this.#view;
+		const number = (axis: readonly number[], lines: readonly PivotLine[]): Map<Record, number> => {
+			const found = new Map<Record, number>();
+			lines.forEach((line, at) => {
+				if (line.type || line.block || line.path.length < axis.length) return;
+				for (const record of this.#group(this.#filter(axis, line))) if (!found.has(record)) found.set(record, at);
+			});
+			return found;
+		};
+		const [down, across] = [number(rows, rowLines), number(columns, columnLines)];
+		const last = [rowLines.length, columnLines.length] as const;
+		return (this.#placed = new Map(this.#records.map((record) => [record, (down.get(record) ?? last[0]) * (last[1] + 1) + (across.get(record) ?? last[1])])));
+	}
+	#placed: ReadonlyMap<Record, number> | undefined;
+
+	/** Of several errors in a total, Excel shows the one that comes first in the table. */
+	#firstError(records: readonly Record[], field: number): Result | undefined {
+		let first: { place: number; error: XlsErrorCode } | undefined;
+		let several = false;
+		for (const record of records) {
+			const value = this.#made.has(record) ? null : recordValue(this.#cache, record, field);
+			if (typeof value !== 'object' || !value || isDate(value)) continue;
+			const place = this.#places().get(record) ?? Infinity;
+			several ||= first !== undefined && first.error !== value.error;
+			if (!first || place < first.place) first = { place, error: value.error };
+		}
+		return several ? { error: first!.error } : undefined;
 	}
 
 	/** Records by the item of a field. */
@@ -904,6 +946,8 @@ export class PivotLayout {
 		if (several !== (rows.includes(VALUES) || columns.includes(VALUES))) refuse('pivot-table-not-supported');
 		view.rowLines = this.#lines(rows, (view.flags & 1) !== 0);
 		view.columnLines = this.#lines(columns, (view.flags & 2) !== 0);
+		this.#laid = true;
+		this.#totals.clear();
 		this.#findLeft(rows, view.rowLines);
 		this.#findLeft(columns, view.columnLines);
 		const [high, wide] = [view.rowLines.length, view.columnLines.length];
@@ -962,7 +1006,7 @@ export class PivotLayout {
 			const known = !this.#view.columns.includes(VALUES) || [this.#filter(this.#view.rows, row), this.#filter(this.#view.columns, column)].every((filter) => !filter.length || this.#group(filter).length > 0);
 			result = errors && !show && FAILING.includes(this.#function(row, column, known ? value : 0) ?? 0) ? { error: '#DIV/0!' } : 0;
 		}
-		return text !== undefined && typeof result === 'object' && result && 'error' in result ? text : result;
+		return text !== undefined && typeof result === 'object' && result && 'error' in result ? text || null : result;
 	}
 
 	#newerCells(newer: NewerView): PivotCell[] {
@@ -1267,7 +1311,9 @@ export class PivotLayout {
 		if (known !== undefined) return known;
 		const own = this.#ownRecords(value);
 		const records = own ? this.#group(filter).filter((record) => own.has(record)) : this.#group(filter);
-		const total = this.#summary(records, value, fn);
+		let total = this.#summary(records, value, fn);
+		const { field } = this.#view.values[value]!;
+		if (this.#laid && total && typeof total === 'object' && !this.#cache.fields[field]!.calculated) total = this.#firstError(records, field) ?? total;
 		this.#totals.set(key, total);
 		return total;
 	}

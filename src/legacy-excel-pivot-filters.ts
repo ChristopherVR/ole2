@@ -10,6 +10,8 @@ import type { FilterTest, PivotFilter } from './legacy-excel-pivot-newer.js';
 
 const DAY = 86400000;
 const EPOCH = Date.UTC(1899, 11, 30);
+/** The code of `#DIV/0!`, which an average of nothing gives. */
+const DIVISION = 7;
 /** First and last value of `CFT` for periods that depend on the day, then for quarters and months of any year. */
 const [TOMORROW, YEAR_TO_DATE, QUARTER, MONTH, LAST_MONTH] = [0x08, 0x17, 0x18, 0x1c, 0x27];
 /** `SxFT` of filters by date. */
@@ -92,8 +94,24 @@ export function labelPasses(filter: PivotFilter, item: FilterItem, now: Date): b
 	return either ? tests.some((entry) => test(entry, item)) : tests.every((entry) => test(entry, item));
 }
 
-/** Items that pass a filter by value, out of the results of all items of a group. */
-export function valuePasses({ best, tests, either }: PivotFilter, totals: ReadonlyMap<number, number>): Set<number> {
+/** What a number becomes when Excel writes the code of an error over its first bytes. */
+function overwritten(number: number, code: number): number {
+	// What would be too small for a number of full precision counts as nothing.
+	if (!number) return 0;
+	const view = new DataView(new ArrayBuffer(8));
+	view.setFloat64(0, number, true);
+	view.setUint32(0, code, true);
+	return view.getFloat64(0, true);
+}
+
+/**
+ * Items that pass a filter by value, out of the results of all items of a group.
+ *
+ * Excel keeps the results in one list for all groups of a filter. An item with an error has no number of
+ * its own there, so that it counts with the one that the group before left in its place. `slots` is that
+ * list, and `codes` has the errors of the items. In Excel the list starts with whatever was in memory.
+ */
+export function valuePasses({ best, tests, either }: PivotFilter, totals: ReadonlyMap<number, number>, slots: number[] = [], codes?: ReadonlyMap<number, number>): Set<number> {
 	if (!best) {
 		const passes = (total: number): boolean => {
 			// An error only differs from a number.
@@ -103,12 +121,21 @@ export function valuePasses({ best, tests, either }: PivotFilter, totals: Readon
 		};
 		return new Set([...totals].filter(([, total]) => passes(total)).map(([at]) => at));
 	}
-	// Items with an error come last among the largest and the smallest items alike, and add nothing.
-	const results = new Map([...totals].map(([at, total]) => [at, Number.isFinite(total) ? total : 0] as const));
-	const sorted = [...totals.keys()].sort((a, b) => a - b);
-	const rank = (at: number): number => (Number.isFinite(totals.get(at)!) ? results.get(at)! : best.top ? -Infinity : Infinity);
+	// Items with an error come last among the largest and the smallest items alike. Of two errors the one with
+	// the lower code is the larger.
+	const sorted = [...totals.keys()].sort((x, y) => x - y);
+	const results = new Map<number, number>();
+	sorted.forEach((at, place) => {
+		const total = totals.get(at)!;
+		results.set(at, Number.isFinite(total) ? total : overwritten(slots[place] ?? 0, codes?.get(at) ?? DIVISION));
+	});
+	const code = (at: number): number => codes?.get(at) ?? DIVISION;
+	const steps = new Map([...new Set([...totals.values()].filter(Number.isFinite))].sort((x, y) => x - y).map((total, step) => [total, step]));
+	const rank = (at: number): number => steps.get(totals.get(at)!) ?? (best.top ? 0 : steps.size + 256) - 1 - code(at);
 	quickSort(sorted, rank, !best.top);
-	const sum = [...results.values()].reduce((all, total) => all + total, 0);
+	// Sorting moves the numbers in the list too.
+	sorted.forEach((at, place) => (slots[place] = results.get(at)!));
+	const sum = sorted.reduce((all, at) => all + results.get(at)!, 0);
 	const chosen = new Set<number>();
 	let [reached, previous] = [0, undefined as number | undefined];
 	/** Whether the items so far are enough. A percentage of nothing is never reached. */
