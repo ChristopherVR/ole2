@@ -194,7 +194,8 @@ describe('calendars of the gallery', () => {
 		expect(() => page.addDesignObject(77, frame, 1)).toThrow(UnsupportedOle2EditError);
 		expect(() => page.addDesignObject(77, frame, 1, { month: { year: 2026, month: 13 } })).toThrow(UnsupportedOle2EditError);
 		expect(() => page.addDesignObject(77, frame, 1, { month, firstWeekday: 7 })).toThrow(UnsupportedOle2EditError);
-		expect(() => page.addDesignObject(35, frame, 1, { month })).toThrow(/none with this number/u);
+		expect(() => page.addDesignObject(35, frame, 1, { month })).toThrow(/designs 4 to 48/u);
+		expect(() => page.addDesignObject(103, frame, 7)).toThrow(/none with this number/u);
 		expect(() => page.addDesignObject(60, frame, 1, { month })).toThrow(UnsupportedOle2EditError);
 	});
 });

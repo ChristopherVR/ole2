@@ -62,14 +62,14 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 	]],
 	[104, 2, [[20, 29], [22, 2]], [92.82, 189], [
 		[[1800, 1], 'picture', [0.27, 0, 92.55, 15], { picture: { file: 'WB01843_.GIF', crop: [0.3052, 0.4118, 0.2678, 0] } }],
-		[1339, 'text', [0, 15.75, 92.82, 173.25], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 8, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { style: 'bullet', bullet: '●', bulletFontName: 'Verdana', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 15.75, 92.82, 173.25], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 8, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Verdana', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 	]],
 	[104, 3, [[20, 29], [22, 3]], [121.5, 228.75], [
 		[[354, 2], 'group', [0.75, 0, 117, 6.05], { wizard: [49, [12, 8]], parts: [
 			[1, 'rectangle', [0.75, 0, 117, 6.05], { wrap: 'none' }],
 			...run([549, 1], 8, 'ellipse', [0.75, 0, 5.94, 5.94], [15.866, 0], { fill: 3 }),
 		] }],
-		[1339, 'text', [0, 15, 121.5, 213.75], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { style: 'bullet', bullet: '●', bulletFontName: 'Verdana', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 15, 121.5, 213.75], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Verdana', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 	]],
 	[104, 11, [[20, 29], [22, 11]], [139.5, 194.06], [
 		[1985, 'group', [0, 0, 139.5, 194.06], { wizard: [155], parts: [
@@ -83,13 +83,13 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 			[[1961, 1], 'rectangle', [128.44, 0, 11.06, 100.58], { fill: 3 }],
 			[1962, 'rectangle', [128.44, 97.1, 11.06, 96.97], { fill: 2 }],
 		] }],
-		[1339, 'text', [15, 16.88, 109.5, 162.28], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { style: 'bullet', bullet: '●', bulletFontName: 'Verdana', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [15, 16.88, 109.5, 162.28], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Verdana', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 	]],
 	[104, 12, [[20, 29], [22, 12]], [106.8, 250.87], [
 		[[1904, 1], 'ellipse', [35.47, 0, 35.98, 23.07], { fill: 1, line: [0.25, 7] }],
 		[[1903, 1], 'ellipse', [37.75, 2.16, 31.31, 18.65], { fill: 1, line: [1, 7] }],
 		[[1902, 1], 'picture', [44.74, 5.54, 17.32, 12.95], { picture: { file: 'DD01015_.WMF', recolor: 3 } }],
-		[1339, 'text', [0, 26.59, 106.8, 224.28], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, align: 'center', rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { alignment: 'left', firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { style: 'bullet', bullet: '●', bulletFontName: 'Verdana', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 26.59, 106.8, 224.28], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, align: 'center', rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { alignment: 'left', firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Verdana', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 	]],
 	[104, 13, [[20, 29], [22, 13]], [120.6, 253.21], [
 		[2012, 'group', [47.88, 0, 24.84, 24.84], { wizard: [151], parts: [
@@ -99,7 +99,7 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 			[2072, 'rightTriangle', [47.88, 0, 24.84, 24.84], { fill: 2 }],
 			[2073, 'rightTriangle', [56.16, 8.28, 8.28, 8.28], { fill: 1 }],
 		] }],
-		[1339, 'text', [0, 37.92, 120.6, 215.28], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { style: 'bullet', bullet: '●', bulletFontName: 'Verdana', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 37.92, 120.6, 215.28], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Verdana', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 		[[1887, 6], 'line', [0, 37.92, 120.6, 0], { line: [0.25, 0] }],
 	]],
 	[104, 16, [[20, 29], [22, 16]], [125.25, 162.9], [
@@ -127,7 +127,7 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 			[[2023, 3], 'diamond', [109.16, 0.41, 15.21, 14.09], { fill: 7 }],
 			[[2024, 3], 'ellipse', [114.9, 5.74, 3.72, 3.44], { fill: 1 }],
 		] }],
-		[1339, 'text', [0.32, 20.63, 124.5, 139.05], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 8, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { style: 'bullet', bullet: '●', bulletFontName: 'Verdana', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0.32, 20.63, 124.5, 139.05], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 8, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Verdana', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 		[[1916, 2], 'line', [0, 162.9, 125.25, 0], { line: [2, 3] }],
 	]],
 	[107, 2, [[22, 2]], [116.4, 219.02], [
@@ -138,10 +138,10 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 			[[551, 1], 'ellipse', [1.74, 210.39, 7.09, 7.08], { fill: 1 }],
 			[[550, 1], 'line', [5.28, 94.5, 0, 115.89], { line: [1, 1] }],
 		] }],
-		[1339, 'text', [13.5, 0, 92.21, 212.07], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9.5, bold: true, color: { scheme: 1 } }, paragraph: { spaceAfterPoints: 3 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9.5 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 3.6, lineSpacing: { lines: 1.1 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Book', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [13.5, 0, 92.21, 212.07], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9.5, bold: true, color: { scheme: 1 } }, paragraph: { spaceAfterPoints: 3 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9.5 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 3.6, lineSpacing: { lines: 1.1 }, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Book', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 	]],
 	[107, 9, [[22, 9]], [127.8, 251.12], [
-		[1339, 'text', [0, 10.64, 127.8, 240.48], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 9.6, lineSpacing: { lines: 1.2 }, tabs: [{ positionPoints: 36, alignment: 'left', leader: 'none' }], list: { style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', bulletSizePoints: 8.5, indentPoints: 10.8 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 10.64, 127.8, 240.48], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 9.6, lineSpacing: { lines: 1.2 }, tabs: [{ positionPoints: 36, alignment: 'left', leader: 'none' }], list: { bulletSizePoints: 8.5, style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', indentPoints: 10.8 } } }, fit: 'shrink' } }],
 		[354, 'group', [0, 0, 127.8, 2.58], { wizard: [49, [12, 3]], parts: [
 			[1, 'rectangle', [0, 0, 127.8, 2.58], { wrap: 'none' }],
 			...run([549, 1], 14, 'ellipse', [0, 0, 2.5, 2.5], [9.638, 0], { fill: 3 }),
@@ -159,10 +159,10 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 			[[1961, 1], 'rectangle', [118.61, 0, 11.06, 99.12], { fill: 3 }],
 			[1962, 'rectangle', [118.61, 95.69, 11.06, 95.56], { fill: 2 }],
 		] }],
-		[1339, 'text', [11.14, 11.06, 107.48, 169.13], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, lineSpacing: { lines: 1.1 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [11.14, 11.06, 107.48, 169.13], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, lineSpacing: { lines: 1.1 }, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 	]],
 	[107, 12, [[22, 12]], [106.2, 245.25], [
-		[1339, 'text', [0, 24.67, 106.2, 220.58], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true, trackingPercent: 112.5 }, paragraph: { spaceAfterPoints: 12 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9.5, trackingPercent: 105 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 12, lineSpacing: { lines: 1.1 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 24.67, 106.2, 220.58], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true, trackingPercent: 112.5 }, paragraph: { spaceAfterPoints: 12 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9.5, trackingPercent: 105 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 12, lineSpacing: { lines: 1.1 }, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 		[[1904, 1], 'ellipse', [35.92, 0, 34.51, 23.09], { fill: 1, line: [0.25, 7] }],
 		[[1903, 1], 'ellipse', [36.95, 1.15, 32.44, 20.78], { fill: 1, line: [1, 7] }],
 		[[1902, 1], 'picture', [46.94, 3.08, 12.47, 9.32], { picture: { file: 'DD01015_.WMF', recolor: 3 } }],
@@ -177,7 +177,7 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 			[2072, 'rightTriangle', [47.88, 0, 24.84, 24.84], { fill: 2 }],
 			[2073, 'rightTriangle', [56.16, 8.28, 8.28, 8.28], { fill: 1 }],
 		] }],
-		[1339, 'text', [0, 37.25, 120.6, 215.28], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, paragraph: { spaceAfterPoints: 4.8 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 2.4, lineSpacing: { lines: 1.1 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 37.25, 120.6, 215.28], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, paragraph: { spaceAfterPoints: 4.8 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 2.4, lineSpacing: { lines: 1.1 }, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 		[[1887, 6], 'line', [0, 37.25, 120.6, 0], { line: [0.25, 0] }],
 	]],
 	[107, 16, [[22, 16]], [124.13, 177.75], [
@@ -205,22 +205,22 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 			[[2023, 3], 'diamond', [108.78, 0.41, 15.21, 14.09], { fill: 7 }],
 			[[2024, 3], 'ellipse', [114.53, 5.74, 3.72, 3.44], { fill: 1 }],
 		] }],
-		[1339, 'text', [0, 20.63, 124.13, 154.98], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, paragraph: { spaceAfterPoints: 4.8 }, rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 4.8, lineSpacing: { lines: 1.1 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 20.63, 124.13, 154.98], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, paragraph: { spaceAfterPoints: 4.8 }, rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 4.8, lineSpacing: { lines: 1.1 }, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 		[[1943, 2], 'line', [0, 177.75, 124.13, 0], { line: [2, 3] }],
 	]],
 	[107, 17, [[20, 1], [22, 1]], [120.6, 175.5], [
 		[801, 'rectangle', [0, 0, 120.6, 175.5], { gradient: [90, [0, 2], [1, 7]] }],
-		[1339, 'text', [0, 35.63, 120.6, 130.88], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, align: 'center', rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { alignment: 'left', firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 3, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 10.8 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 35.63, 120.6, 130.88], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, align: 'center', rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { alignment: 'left', firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 3, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', indentPoints: 10.8 } } }, fit: 'shrink' } }],
 		[1810, 'picture', [45.75, 3.56, 29.11, 28.5], { picture: { file: 'NA00523_.WMF', recolor: 7 } }],
 	]],
 	[107, 19, [[20, 1], [22, 3]], [120.6, 211.58], [
-		[1339, 'text', [0, 46.5, 120.6, 165.08], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, align: 'center', rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { alignment: 'left', firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 10.8 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 46.5, 120.6, 165.08], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, align: 'center', rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { alignment: 'left', firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', indentPoints: 10.8 } } }, fit: 'shrink' } }],
 		[1810, 'picture', [43.44, 0, 33.73, 34.48], { picture: { file: 'NA00641_.WMF', recolor: 2 } }],
 		[805, 'line', [0, 42.25, 120.6, 0], { line: [2, 0] }],
 	]],
 	[107, 21, [[20, 3], [22, 1]], [120.6, 283.53], [
 		[445, 'rectangle', [0, 50.41, 120.6, 233.11], { fill: 2 }],
-		[1339, 'text', [7.65, 68.22, 105.3, 206.3], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10.5, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 10.5 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, list: { style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', bulletSizePoints: 9, indentPoints: 10.8 } } }, fit: 'none' } }],
+		[1339, 'text', [7.65, 68.22, 105.3, 206.3], { text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10.5, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 10.5 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, list: { bulletSizePoints: 9, style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', indentPoints: 10.8 } } }, fit: 'none' } }],
 		[354, 'group', [36.31, 20.33, 43.39, 2.82], { turn: 94.2, wizard: [49], parts: [
 			[1, 'rectangle', [36.31, 20.33, 43.39, 2.82], { wrap: 'none' }],
 			...run([549, 1], 5, 'ellipse', [36.31, 20.33, 2.81, 2.81], [10.145, 0], { fill: 0 }),
@@ -228,13 +228,13 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 		[444, 'triangle', [40.04, 26.25, 33.41, 33.41], { turn: 4, flip: true, mirror: true, fill: 3 }],
 	]],
 	[107, 23, [[20, 5], [22, 2]], [91.8, 228.03], [
-		[1339, 'text', [0, 15.71, 91.8, 206.28], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 11.5, bold: true, color: { scheme: 1 } }, paragraph: { spaceAfterPoints: 4.8 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 4.2, lineSpacing: { lines: 1.1 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 8.64 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 15.71, 91.8, 206.28], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 11.5, bold: true, color: { scheme: 1 } }, paragraph: { spaceAfterPoints: 4.8 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, spaceAfterPoints: 4.2, lineSpacing: { lines: 1.1 }, list: { bulletSizePoints: 8, style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', indentPoints: 8.64 } } }, fit: 'shrink' } }],
 		[587, 'line', [0, 228.02, 91.8, 0], { line: [2, 1] }],
 		[590, 'picture', [40.56, -40.56, 10.69, 91.8], { turn: 270, picture: { file: 'DD00372_.WMF', crop: [0, 0.0441, 0.9313, 0.7201], recolor: 2 } }],
 	]],
 	[107, 24, [[20, 7], [22, 1]], [136.5, 263.25], [
 		[859, 'rectangle', [0, 0, 136.5, 263.25], { line: [3, 2], wrap: 'none' }],
-		[1339, 'text', [10.04, 29.25, 116.18, 224.73], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 11, bold: true, color: { scheme: 1 } }, align: 'center', paragraph: { spaceAfterPoints: 3.6 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { alignment: 'left', firstLineIndentPoints: -18, leftIndentPoints: 18, spaceAfterPoints: 7.2, lineSpacing: { lines: 1.15 }, list: { style: 'bullet', bullet: 'w', bulletFontName: 'Wingdings', bulletSizePoints: 9 } } }, fit: 'shrink' } }],
+		[1339, 'text', [10.04, 29.25, 116.18, 224.73], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 11, bold: true, color: { scheme: 1 } }, align: 'center', paragraph: { spaceAfterPoints: 3.6 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { alignment: 'left', firstLineIndentPoints: -18, leftIndentPoints: 18, spaceAfterPoints: 7.2, lineSpacing: { lines: 1.15 }, list: { bulletSizePoints: 9, style: 'bullet', bullet: 'w', bulletFontName: 'Wingdings' } } }, fit: 'shrink' } }],
 		[355, 'group', [0, 0, 136.5, 19.99], { wizard: [50, [12, 3]], parts: [
 			[1, 'rectangle', [0, 0, 136.5, 19.99], { wrap: 'none' }],
 			[[552, 1], 'rectangle', [0, 0, 19.5, 19.99], { fill: 1 }],
@@ -247,7 +247,7 @@ export const COMPOSED: readonly (readonly [wizardId: number, design: number, opt
 		] }],
 	]],
 	[107, 28, [[20, 29], [22, 4]], [118.13, 213.9], [
-		[1339, 'text', [0, 40.89, 118.13, 173.01], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true, color: { scheme: 1 } }, paragraph: { spaceAfterPoints: 3.6 }, rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, list: { style: 'bullet', bullet: 'J', bulletFontName: 'Wingdings', bulletSizePoints: 8.5, indentPoints: 10.8 } } }, fit: 'shrink' } }],
+		[1339, 'text', [0, 40.89, 118.13, 173.01], { fill: 7, text: { sample: 'Highlights:\rFirst point\rSecond point', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true, color: { scheme: 1 } }, paragraph: { spaceAfterPoints: 3.6 }, rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, list: { bulletSizePoints: 8.5, style: 'bullet', bullet: 'J', bulletFontName: 'Wingdings', indentPoints: 10.8 } } }, fit: 'shrink' } }],
 		[1726, 'line', [0, 23.95, 118.13, 0], { line: [1, 3] }],
 		[1810, 'picture', [4.35, 3.66, 29.38, 33.27], { turn: 342.4, picture: { file: 'NA02125_.WMF', recolor: 2 } }],
 	]],

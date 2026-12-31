@@ -99,6 +99,7 @@ export interface PubList {
 	/** Bullet character, for `style: 'bullet'`. */
 	readonly bullet?: string;
 	readonly bulletFontName?: string;
+	/** In a change, 0 gives the bullet the size of the letters, and without a size it has 10 points. Undefined when read: the size of the letters. */
 	readonly bulletSizePoints?: number;
 	/** First number, for numbered lists. */
 	readonly start?: number;
@@ -776,7 +777,7 @@ export function paragraphChanges(change: PubParagraphChange, editor: TextTableEd
 				if (value.start !== undefined || value.separator !== undefined) refusePub('A bullet list has no numbers');
 				code = bullet.codePointAt(0)!;
 				if (code < 0x20) refusePub('A bullet must be a printable character');
-				fields.push(pointsField(PP.bulletSize, value.bulletSizePoints ?? 10, 'Bullet size', 0.5, 999.9));
+				if (value.bulletSizePoints !== 0) fields.push(pointsField(PP.bulletSize, value.bulletSizePoints ?? 10, 'Bullet size', 0.5, 999.9));
 				fields.push(wordField(PP.bulletFont, editor.font(value.bulletFontName ?? 'Symbol'), WORD));
 			} else {
 				if (value.bullet !== undefined || value.bulletFontName !== undefined || value.bulletSizePoints !== undefined)

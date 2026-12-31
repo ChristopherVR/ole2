@@ -53,14 +53,14 @@ export interface Space {
 export const rectOf = ([x, y, width, height]: DesignFrame): PubRect => ({ x, y, width, height });
 type Size = Pick<PubRect, 'width' | 'height'>;
 /** Whole letters or lines of so many pixels, and the edge around them. */
-const whole = (points: number, step: number, edge: number): number => (Math.max(1, Math.round((points / PIXEL - edge) / step)) * step + edge) * PIXEL;
+const whole = (points: number, step: number, edge: number, least: number): number => (Math.max(least, Math.round((points / PIXEL - edge) / step)) * step + edge) * PIXEL;
 const PIXEL = 0.75;
 /** Marks keep their size, a line to type in its height; buttons do so too and take any width. */
 const CONTROL_SIZES: Readonly<Record<string, (place: Size, usual: Size) => Size>> = {
 	checkBox: (_place, usual) => usual,
 	optionButton: (_place, usual) => usual,
-	textBox: ({ width }, { height }) => ({ width: whole(width, 7, 3), height }),
-	textArea: ({ width, height }) => ({ width: whole(width, 8, 6), height: whole(height, 15, 11) }),
+	textBox: ({ width }, { height }) => ({ width: whole(width, 7, 3, 4), height }),
+	textArea: ({ width, height }) => ({ width: whole(width, 8, 6, 4), height: whole(height, 15, 11, 1) }),
 	listBox: (place) => place,
 };
 /** The place of a part in a group of another size. A part on its side is stretched as it is seen. */

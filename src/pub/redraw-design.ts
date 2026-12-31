@@ -45,7 +45,8 @@ function around(frames: readonly PubRect[]): PubRect | undefined {
 const groundOf = (layouts: DesignLayouts, design: number): PubFillChange => (isWhite(layouts, design) ? { visible: true, type: 'solid', color: { rgb: 'FFFFFF' } } : { visible: false });
 function layoutsOf(wizardId: number, design: number): DesignLayouts {
 	const layouts = DESIGNS.get(wizardId) ?? refusePub(`The designs of wizard ${wizardId} are not known`);
-	if (!Number.isInteger(design) || design < 1 || design > layouts.designs.length) refusePub(`This object has designs 1 to ${layouts.designs.length}`);
+	const known = layouts.designs.flatMap((rows, i) => (rows ? [i + 1] : []));
+	if (!Number.isInteger(design) || design < known[0]! || design > known.at(-1)!) refusePub(`This object has designs ${known[0]} to ${known.at(-1)}`);
 	if (!layouts.designs[design - 1]) refusePub(`Design ${design} is not part of this library: the Design Gallery of Publisher has none with this number for wizard ${wizardId}`);
 	return layouts;
 }

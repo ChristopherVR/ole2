@@ -158,7 +158,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 			],
 			[
 				[1428, 'rectangle', [0, 0, 105.6, 227.25], { fill: [1, 0.2] }],
-				[1339, 'text', [6.3, 15.03, 93, 205.47], { text: { sample: POINTS, font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, paragraph: { alignment: 'center', spaceAfterPoints: 9 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 9, list: { style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', indentPoints: 10.8 } } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
+				[1339, 'text', [6.3, 15.03, 93, 205.47], { text: { sample: POINTS, font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, paragraph: { alignment: 'center', spaceAfterPoints: 9 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 9, list: { style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', bulletSizePoints: 0, indentPoints: 10.8 } } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
 				[382, 'rightTriangle', [0, 0, 105.6, 15.03], { fill: 2, turn: 180, mirror: true }],
 			],
 			[
