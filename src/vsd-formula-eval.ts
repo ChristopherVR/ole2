@@ -909,9 +909,7 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 	}
 	const bare = picture.replace(/"[^"]*"|'[^']*'|\\./g, '');
 	const isNumber = /[#0]/.test(bare);
-	if (isNumber && value.kind === 'number' && amount.unit === UNIT_NUMBER && /[eE]/.test(bare.replace(/0E\+0/g, ''))) {
-		return bare.includes(';') ? unsupported('unsupported-formula-picture') : failValue();
-	}
+	if (isNumber && !bare.includes(';') && value.kind === 'number' && amount.unit === UNIT_NUMBER && /[eE]/.test(bare.replace(/0E\+0/g, ''))) return failValue();
 	if (!numbered && !isNumber && (kind === 'date' || /^[dMyhHmsCcT]/.test(picture) || /\[([hmsdw])\1?\]/i.test(bare))) {
 		if (amount.value < 0) return failValue();
 		return formatDate(amount.value, picture, locale) ?? unsupported('unsupported-formula-picture');

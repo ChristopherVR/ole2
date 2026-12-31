@@ -484,7 +484,9 @@ All of these were compared with Visio 16.
   units and money and 4,703 places along polylines were calculated without a wrong one; 9 and 127 were refused.
   Later 4,000 `FORMAT` formulas with pictures put together at random were tried that were not used to find the rules:
   3,893 had the text of Visio, 107 were refused and none differed; of 600 with money or texts 238 were calculated and
-  none differed. Of 3,000 more with forms for negative numbers and zero 2,206 were calculated and none differed
-  (`picture-results.json` holds a part of them and of
-  the samples for the calendars of East Asia). Visio looks for a place along a polyline in 25 steps and may stop at a
+  none differed. Of 6,000 more with forms for negative numbers and zero 5,672 were calculated and none differed. 1,500
+  numbers that end in a 5 and 1,100 fractions showed two rules that 1.2.0 did not have: an exponent is rounded from 17
+  digits, halves upwards (1.2.0 differed in 59 of the 1,500), and eighths stay eighths (`4/8`) with a space before a
+  fraction without a whole number (it differed in 117 of the 1,100). `picture-results.json` holds a part of them and of
+  the samples for the calendars of East Asia. Visio looks for a place along a polyline in 25 steps and may stop at a
   wrong one. With the same steps all of 2,450 new places were equal (`polyline-places.json`).

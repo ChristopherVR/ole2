@@ -91,12 +91,17 @@ describe('results of VSD formulas with units, money and dates', () => {
 			if (result.kind === 'error') expect(text, formula).toMatch(/^#/);
 			else expect(result.kind === 'text' && result.value, formula).toBe(text);
 		}
-		expect(samples).toHaveLength(1866);
-		expect(refused).toBe(87);
+		expect(samples).toHaveLength(2406);
+		expect(refused).toBe(105);
 	});
 
 	it.each([
 		['5.25', '0.00;(0.00)', '5.25'],
+		['-3.25', '0;# #/8', '3 2/8'],
+		['0.5', '# #/8', ' 4/8'],
+		['1234.25', ',# #/8', '1234 2/8'],
+		['53.65', '0.00E+0', '5.36E+1'],
+		['2.0225', '0.000E+0', '2.023E+0'],
 		['-5.25', '0.00;(0.00)', '5.25'],
 		['-5.25', '0;\\(0\\)', '(5)'],
 		['-5.25 in', '0 u;\\-0.00 uu', '-5.25 inches'],
@@ -117,7 +122,6 @@ describe('results of VSD formulas with units, money and dates', () => {
 		'FORMAT(CY(5,"EUR"),"0 uu")',
 		'FORMAT(2 p 7.5,"u 0.0")',
 		'FORMAT(DATE(2020,1,1),"M/0")',
-		'FORMAT(-3,"0;# #/8")',
 		'FORMAT(5,"0.d0")',
 		'CY(5,"SYS")',
 		'CY(3e12,"USD")',
