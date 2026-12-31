@@ -23,7 +23,8 @@ import {
 import { vsdObliqueLine, vsdOverlapPath } from './vsd-route-overlap.js';
 import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
-import { isVsdPointOutside, vsdPointDetour, vsdPointPast, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
+import { isVsdPointOutside, vsdPointDetour, vsdPointPast, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint, type VsdSide } from './vsd-route-points.js';
+import { isVsdWayAroundEven, VSD_MAZE_PAD } from './vsd-route-maze.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -242,8 +243,19 @@ function isBesideBoth(ends: readonly VsdBox[], obstacles: readonly VsdBox[]): bo
 
 function shortPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): VsdRoutePoint[] | undefined {
 	const path = vsdPointRoute(from, to);
-	return path && (path.length <= 5 || !isVsdPointOutside(from) || !isVsdPointOutside(to)) ? path : undefined;
+	if (!path || !isVsdPointOutside(from) || !isVsdPointOutside(to)) return path;
+	return path.length <= 5 && !isEvenAround(from, to, path) ? path : undefined;
 }
+
+/** Whether the way around the other side of one of the shapes is as good as the path. */
+function isEvenAround(from: VsdGluedPoint, to: VsdGluedPoint, path: readonly VsdRoutePoint[]): boolean {
+	const sideTowards = (at: Point, next: Point): VsdSide =>
+		Math.abs(next.x - at.x) > EPSILON ? (next.x > at.x ? 'R' : 'L') : next.y > at.y ? 'T' : 'B';
+	return path.length === 5 &&
+		isVsdWayAroundEven({ ...from, side: sideTowards(path[0]!, path[1]!) }, { ...to, side: sideTowards(path[4]!, path[3]!) }, path, USUAL_PAD);
+}
+/** Distance of a line from the shapes with the spacing that pages have from the start. */
+const USUAL_PAD = { x: VSD_MAZE_PAD, y: VSD_MAZE_PAD };
 
 /** Route between two shapes; undefined where they overlap and no rule is known. `obstacles` are the
  * boxes of the shapes that Visio leads connectors around, `lines` those of the lines of connectors

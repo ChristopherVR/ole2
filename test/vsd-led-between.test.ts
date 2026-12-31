@@ -76,6 +76,16 @@ describe('VSD connectors between two points that other shapes or narrow lanes ma
 	});
 });
 
+describe('VSD connectors between points that go around a shape that sticks out', () => {
+	const samples = read('led-points-around.json');
+	it.each([
+		['around', { right: 63, unknown: 63 }],
+		['near', { right: 92, unknown: 75 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+});
+
 describe('VSD connectors between a point and a whole shape', () => {
 	const samples = read('led-point-shape.json');
 	it.each([

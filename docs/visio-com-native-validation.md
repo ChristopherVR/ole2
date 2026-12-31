@@ -416,6 +416,12 @@ All of these were compared with Visio 16.
   on grids. 1.0.0 wrote 2,026 of them rightly; ten of these are refused now. Of 1,199 from a point to a whole shape
   885 were written and none differed. `led-points-turned.json` holds 12 of the connectors that were wrong before, and
   175 that had been refused without need.
+- **Lines around a shape that sticks out.** Where a line leaves one side of a shape and the other shape sticks out on that
+  side, it can go around either end of that shape. 1.2.0 often took the wrong one. The rounds above had hardly any such
+  connectors with ways of nearly the same length. Visio takes the shorter way, although it has two corners more, when the
+  other end lies more than 3/16 inch behind the first line. Of 1,500 new connectors made for this case 1,307 were written
+  and none differed; 1.2.0 wrote 286 of them wrongly. 41 that 1.2.0 wrote rightly are refused, because both ways are
+  equally long or a line lies near a limit. `led-points-around.json` holds 293 such connectors.
 - **Pages with several connectors.** 750 pages were drawn event by event in Visio and by this package, again with new
   numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
   connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the

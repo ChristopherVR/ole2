@@ -6,7 +6,7 @@
  *
  * The rules were found on about 17,000 connectors that Visio 16 drew. Every place at which samples did not agree
  * with them is left out: the result is `undefined` there. */
-import { isVsdTieTurned, isVsdTurnEarly, takesVsdCorners, vsdBoxPlace, vsdMirrorSide } from './vsd-route-ties.js';
+import { isVsdTieTurned, isVsdRoundTie, isVsdRoundTurnEarly, isVsdTurnEarly, takesVsdCorners, vsdBoxPlace, vsdMirrorSide } from './vsd-route-ties.js';
 import { VSD_USUAL_SPACING, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
 
 type Point = VsdRoutePoint;
@@ -196,6 +196,36 @@ interface Surroundings {
 	readonly pad: Point;
 }
 
+/** For a path with three corners that goes past the side of a shape that sticks out: how far the other end lies on the
+ * other side of the line that it could turn on instead, and how much longer the way with five corners around that shape
+ * is. */
+function wayAround(from: VsdMazeEnd, to: VsdMazeEnd, path: readonly Point[], pad: Point): { readonly past: number; readonly longer: number } | undefined {
+	const [start, goal] = [stubOf(from, pad), stubOf(to, pad)];
+	const look = (end: VsdMazeEnd, turn: Point, stub: Point, other: Point, box: VsdBox) => {
+		const axis = end.side === 'L' || end.side === 'R' ? 'x' : 'y';
+		const out = end.side === 'R' || end.side === 'T' ? 1 : -1;
+		const twice = axis === 'x' ? box.left + box.right : box.bottom + box.top;
+		return (turn[axis] - stub[axis]) * out > EPSILON
+			? { past: (stub[axis] - other[axis]) * out - pad[axis], longer: 2 * (stub[axis] + other[axis] - twice) * out }
+			: undefined;
+	};
+	return look(from, path[1]!, start, goal, to.box) ?? look(to, path.at(-2)!, goal, start, from.box);
+}
+
+/** Whether a path with three corners is so nearly as long as the way with five on the other side of the shape that it is
+ * not known which of the two Visio takes. */
+export function isVsdWayAroundEven(from: VsdMazeEnd, to: VsdMazeEnd, path: readonly Point[], pad: Point): boolean {
+	const around = path.length === 5 ? wayAround(from, to, path, pad) : undefined;
+	if (!around || around.past < -NEAR_LIMIT) return false;
+	// Just at the limit it is not known whether the corners cost something.
+	return around.past < EPSILON ? around.longer < EPSILON : isVsdRoundTie(from, to, around.longer, lengthOf(path) - padAt(from, pad) - padAt(to, pad));
+}
+
+/** Up to this much before a limit the equally good paths were not always the ones that the rules say. */
+const DOUBTFUL = 0.13;
+/** Up to this much before it, it is not known whether corners cost something. */
+const NEAR_LIMIT = 0.02;
+
 /** Ties for which the choice does not depend on a limit in inches. */
 const FREE_OF_LIMITS = new Set([31, 32, 41, 43, 21]);
 
@@ -206,8 +236,13 @@ function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], { c
 	const place = vsdBoxPlace(from.box, to.box, limit);
 	const costOf = ({ corners, length }: Shortest) => ({ corners, length: length - stubs });
 	let beaten: Shortest | undefined;
+	let isAround = false;
+	let isLimit = false;
 	for (const way of ways.slice(1)) {
-		const isTaken = takesVsdCorners(from, to, place, costOf(best), costOf(way));
+		const around = best.corners === 3 && way.corners === 5 ? wayAround(from, to, best.paths[0]!, pad) : undefined;
+		isAround = !!around && around.past > EPSILON;
+		isLimit = !!around && !isAround && around.past > -DOUBTFUL;
+		const isTaken = takesVsdCorners(from, to, place, costOf(best), costOf(way), isAround);
 		if (isTaken === undefined) return undefined;
 		// Beside other shapes Visio also takes them for less.
 		if (!isTaken && isBetween && way.corners > 4) return undefined;
@@ -215,6 +250,7 @@ function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], { c
 		beaten = best;
 		best = way;
 	}
+	if (best.corners === 3 && isVsdWayAroundEven(from, to, best.paths[0]!, pad)) return undefined;
 	let paths = best.paths;
 	if (paths.length > 1 && crowded) return undefined;
 	const sideOf = (path: readonly Point[]): string => directionsOf(path).join('');
@@ -229,9 +265,9 @@ function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], { c
 		const [first] = paths as readonly [Point[], ...Point[][]];
 		const line = first.findIndex((point, i) => paths.some((path) => !isSame(path[i]!.x, point.x) || !isSame(path[i]!.y, point.y)));
 		const lengths = paths.map((path) => lengthOf(path.slice(line - 1, line + 1)));
-		const early = isVsdTurnEarly(from, to, best.corners, line, place);
-		const isTurned = beaten ? isVsdTieTurned(from, to, line, place, costOf(beaten), costOf(best)) : false;
-		if (early === undefined || isTurned === undefined || place.isEdge) return undefined;
+		const early = isAround ? isVsdRoundTurnEarly(from, to, line) : isVsdTurnEarly(from, to, best.corners, line, place);
+		const isTurned = beaten && !isAround ? isVsdTieTurned(from, to, line, place, costOf(beaten), costOf(best)) : false;
+		if (early === undefined || isTurned === undefined || place.isEdge || isLimit) return undefined;
 		if (!usual && !FREE_OF_LIMITS.has(best.corners * 10 + line) && !(from.side + to.side === 'RL' && best.corners === 4)) return undefined;
 		// Early is the line at the first shape. Where the pads of the two overlap, that is the farther one.
 		const axis = isUpright(first[line - 1]!, first[line]!) ? 'y' : 'x';

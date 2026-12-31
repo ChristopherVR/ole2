@@ -56,7 +56,11 @@ const extra = (fewer: number, more: number): number =>
 	CORNER * (Math.max(0, more - FREE_CORNERS) - Math.max(0, fewer - FREE_CORNERS));
 
 /** Whether a path with more corners is taken instead of one with fewer; undefined where that is not known. */
-export function takesVsdCorners(from: VsdMazeEnd, to: VsdMazeEnd, { dx, dy }: VsdBoxPlace, fewer: VsdPathCost, more: VsdPathCost): boolean | undefined {
+export function takesVsdCorners(from: VsdMazeEnd, to: VsdMazeEnd, { dx, dy }: VsdBoxPlace, fewer: VsdPathCost, more: VsdPathCost, isAround = false): boolean | undefined {
+	if (isAround) {
+		// Here the corners cost nothing.
+		return more.length < fewer.length * (1 - ROUNDING) || undefined;
+	}
 	const cost = extra(fewer.corners, more.corners);
 	// Found after the one with fewer corners, it must beat that with its costs. Found before, the other one must beat it.
 	const [after, before] = [more.length * (1 + cost) - fewer.length, more.length - fewer.length * (1 - cost)];
@@ -68,6 +72,12 @@ export function takesVsdCorners(from: VsdMazeEnd, to: VsdMazeEnd, { dx, dy }: Vs
 	const answers = [...(isLater === false ? [] : [after]), ...(isLater ? [] : [before])]
 		.map((value) => (Math.abs(value) < ROUNDING ? undefined : value < 0));
 	return answers.every((answer) => answer === answers[0]) ? answers[0] : undefined;
+}
+
+/** Whether a way with five corners around a shape, longer by `longer` than one of `length` with three, is so nearly as short
+ * that it is not known which one is taken. For some sides that has only been seen where they are equal. */
+export function isVsdRoundTie(from: VsdMazeEnd, to: VsdMazeEnd, longer: number, length: number): boolean {
+	return longer < length * (['BR', 'TR', 'RT'].includes(from.side + to.side) ? ROUNDING : 0.01);
 }
 
 /** Sides and lines where a second path as good as the first one is found after one with fewer corners. */
@@ -95,6 +105,26 @@ export function vsdMirrorSide(from: VsdMazeEnd, to: VsdMazeEnd, { dx, dy }: VsdB
 		case 'RL': return dy < 0 ? 'B' : 'T';
 		default: return from.side === 'T' ? 'R' : 'T';
 	}
+}
+
+/** Room between two shapes up to which a line between them was not always where the rules say. */
+const LEAST_LANE = 0.5;
+
+/** Whether the first of two equally good lines is taken on a way with five corners around a shape that sticks out, where
+ * the other end lies far enough on the other side for the corners to cost nothing. */
+export function isVsdRoundTurnEarly({ side: start, box: a }: VsdMazeEnd, { side: goal, box: b }: VsdMazeEnd, line: number): boolean | undefined {
+	const sides = start + goal;
+	// With the shapes even on the side that is passed, or hardly any room, some lines differ.
+	if (['left', 'right', 'bottom', 'top'].some((edge) => isLevel(a[edge as keyof VsdBox], b[edge as keyof VsdBox]))) return undefined;
+	if (line === 3) {
+		if (sides !== 'LB' && sides !== 'RT') return false;
+		return Math.max(b.left - a.right, a.left - b.right) > LEAST_LANE + EPSILON || undefined;
+	}
+	if (line !== 2) return undefined;
+	// Here it depends on whether the second shape sticks out on the far side too.
+	const [far, own] = sides === 'LT' ? [b.right, a.right] : [a.bottom, b.bottom];
+	if (sides === 'LT' || sides === 'TL') return Math.abs(far - own) < 0.065 ? undefined : far > own;
+	return start === 'B' || start === 'T';
 }
 
 /** Differences around a limit within which no samples were taken. */
