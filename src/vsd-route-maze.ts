@@ -359,6 +359,12 @@ const isStubIn = (end: VsdMazeEnd, box: VsdBox, pad: Point): boolean => {
 	return x > box.left - EPSILON && x < box.right + EPSILON && y > box.bottom - EPSILON && y < box.top + EPSILON;
 };
 
+/** Number of corners and length of the shortest path with the fewest corners between two shapes. */
+export function vsdFewestCorners(from: VsdMazeEnd, to: VsdMazeEnd): Pick<Shortest, 'corners' | 'length'> | undefined {
+	const pad = padOf(VSD_USUAL_SPACING);
+	return shortestPaths(from, to, [from.box, to.box].map((box) => inflate(box, pad)), pad)[0];
+}
+
 /** Whether Visio may take another equally good path when there are other shapes, even where they are not in the way. */
 function mayChange({ side }: VsdMazeEnd, to: VsdMazeEnd, corners: number): boolean {
 	if (corners === 3) return side === 'T' || side === 'B';

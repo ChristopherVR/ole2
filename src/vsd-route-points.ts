@@ -8,9 +8,9 @@
  * The rules were found on some thousand connectors that Visio 16 drew. All 932 that it drew
  * afterwards agree with them. A point inside a shape is left straight through the shape: on the side that
  * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
-import type { VsdBox, VsdRoutePoint, VsdRouteSpacing } from './vsd-route-boxes.js';
+import { vsdBoxRoute, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
 import { vsdLoosePath } from './vsd-route-loose.js';
-import { vsdMazeRoute } from './vsd-route-maze.js';
+import { vsdFewestCorners, vsdMazeRoute } from './vsd-route-maze.js';
 
 type Point = VsdRoutePoint;
 
@@ -275,6 +275,98 @@ export function vsdPointBend(from: VsdGluedPoint, to: VsdBox): Point[] | undefin
 	}
 	if (right !== (side === 'R')) return undefined;
 	return [point, { x: middle.x, y: point.y }, { x: middle.x, y: above ? to.bottom : to.top }];
+}
+
+const boxOf = ({ x, y }: Point): VsdBox => ({ left: x, right: x, bottom: y, top: y });
+
+/** Path between a point and a whole shape, given from the point; undefined where it is not known which side of
+ * the shape Visio takes. `isBegin` tells whether the connector begins at the point. */
+export function vsdPointToShape(from: VsdGluedPoint, to: VsdBox, isBegin: boolean): Point[] | undefined {
+	const bend = vsdPointBend(from, to);
+	const side = from.side ?? edgeOf(from);
+	if (bend || !side || !isOnSide(from, side)) return bend;
+	const end = { ...from, side };
+	// Where a connector from a shape without a size leaves straight out of the side, the shape itself does not matter.
+	const point = boxOf(from.point);
+	const route = isBegin ? vsdBoxRoute(point, to) : vsdBoxRoute(to, point);
+	const path = route && (isBegin ? [...route.path] : [...route.path].reverse());
+	if (path && isUpright(side) === near(path[0]!.x, path[1]!.x)) {
+		const step = isUpright(side) ? path[1]!.y - path[0]!.y : path[1]!.x - path[0]!.x;
+		if (path.length <= 3 && step > 0 === (side === 'T' || side === 'R')) return route.known ? path : undefined;
+	}
+	const beside = bendBeside(end, to);
+	if (beside !== undefined) return beside ?? undefined;
+	if (isBegin) return side === 'T' ? undefined : aroundOwn(end, to, true);
+	if (side === 'B') return aroundOwn(end, to, false);
+	return path && !isUpright(side) ? throughNearSide(end, to, path) : undefined;
+}
+
+/** The least room that a line keeps from the shape that it leaves. */
+const LEAST_ROOM = 0.125;
+
+/** One bend to a shape beside the point's one that reaches past its side: to the middle of what lies past it.
+ * `null` at the very limit, and undefined where that part is too small. */
+function bendBeside({ box, point, side }: VsdSidePoint, to: VsdBox): Point[] | null | undefined {
+	const upright = isUpright(side);
+	const after = upright ? to.left >= box.right : to.bottom >= box.top;
+	if (!after && !(upright ? to.right <= box.left : to.top <= box.bottom)) return undefined;
+	const forward = side === 'T' || side === 'R';
+	const edge = { B: box.bottom, R: box.right, T: box.top, L: box.left }[side];
+	const [low, high] = upright ? [to.bottom, to.top] : [to.left, to.right];
+	const [near, far] = forward ? [low - edge, high - edge] : [edge - high, edge - low];
+	if (near >= 0 || far / 2 < LEAST_ROOM - LEVEL) return undefined;
+	if (far / 2 < LEAST_ROOM + LEVEL) return null;
+	const at = edge + (forward ? far : -far) / 2;
+	return upright
+		? [point, { x: point.x, y: at }, { x: after ? to.left : to.right, y: at }]
+		: [point, { x: at, y: point.y }, { x: at, y: after ? to.bottom : to.top }];
+}
+
+/** Middle of a side. */
+const middleOf = (box: VsdBox, side: VsdSide): Point => ({
+	x: side === 'L' ? box.left : side === 'R' ? box.right : (box.left + box.right) / 2,
+	y: side === 'B' ? box.bottom : side === 'T' ? box.top : (box.bottom + box.top) / 2,
+});
+
+/** Path of a connector that begins at a shape and ends at a point on the left or right of another, away from
+ * the first: through the side that it would take if the point had no shape, where that is shorter than around. */
+function throughNearSide(from: VsdSidePoint, to: VsdBox, plain: readonly Point[]): Point[] | undefined {
+	const [before, last] = plain.slice(-2) as [Point, Point];
+	if (plain.length !== 3 || !near(before.x, last.x)) return undefined;
+	const side: VsdSide = before.y > last.y ? 'T' : 'B';
+	const end = { box: to, point: middleOf(to, side), side };
+	const [way, around] = [vsdFewestCorners(end, from), vsdFewestCorners({ box: to, point: middleOf(to, from.side), side: from.side }, from)];
+	if (way?.corners !== 3 || around?.corners !== 2 || around.length < way.length + SHORTER) return undefined;
+	return vsdMazeRoute(end, from, [])?.reverse();
+}
+
+/** How much shorter the way to the same side of the other shape must be than one to a side next to it. */
+const SHORTER = 0.1;
+/** The same for a connector that ends at the point. */
+const MUCH_SHORTER = 0.6;
+
+/** Path out of a side, around the shape and to the same side of the other one, which lies behind that side. It
+ * ends in the middle of the part of the side that has nothing of the first shape beside it. */
+function aroundOwn(from: VsdSidePoint, to: VsdBox, isBegin: boolean): Point[] | undefined {
+	const { box, side } = from;
+	const upright = isUpright(side);
+	const [low, high, first, last] = upright ? [to.left, to.right, box.left, box.right] : [to.bottom, to.top, box.bottom, box.top];
+	const apart = Math.max(first - high, low - last);
+	if (apart > -LEVEL && apart < 2 * STUB + LEVEL) return undefined;
+	const isPartly = apart < 0 && first <= low !== last >= high;
+	const at = !isPartly ? (low + high) / 2 : first <= low ? (last + high) / 2 : (low + first) / 2;
+	const wayTo = (way: VsdSide) => vsdFewestCorners(from, { box: to, point: middleOf(to, way), side: way });
+	const own = wayTo(side);
+	if (own?.corners !== 2) return undefined;
+	const isShorter = SIDES.every((way) => {
+		if (way === side) return true;
+		const other = wayTo(way);
+		return !other || (other.corners > 1 && (way === OPPOSITE[side] || other.length > own.length + (isBegin ? SHORTER : MUCH_SHORTER)));
+	});
+	if (!isShorter) return undefined;
+	const middle = middleOf(to, side);
+	const end = { box: to, point: upright ? { ...middle, x: at } : { ...middle, y: at }, side };
+	return isBegin ? vsdMazeRoute(from, end, []) : vsdMazeRoute(end, from, [])?.reverse();
 }
 
 const OPPOSITE: Record<VsdSide, VsdSide> = { B: 'T', T: 'B', L: 'R', R: 'L' };

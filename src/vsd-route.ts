@@ -22,7 +22,7 @@ import {
 import { vsdOverlapPath } from './vsd-route-overlap.js';
 import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
-import { vsdPointBend, vsdPointDetour, vsdPointRoute, vsdPointToFree, type VsdGluedPoint } from './vsd-route-points.js';
+import { vsdPointDetour, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -268,7 +268,7 @@ export function vsdRoute(
 				return { path: from.at ? path : path.reverse(), known: clear, ...(clear ? {} : { obstructed: true }) };
 			}
 		}
-		const bend = whole.free ? undefined : vsdPointBend(fixed, whole.box);
+		const bend = whole.free ? undefined : vsdPointToShape(fixed, whole.box, !!from.at);
 		if (bend) {
 			const path = from.at ? bend : bend.reverse();
 			return finish(path, true, !isNear([...boxesOf(path), fixed.box, whole.box], [...obstacles, ...lines]), whole.exact);
