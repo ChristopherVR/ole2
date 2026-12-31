@@ -168,8 +168,8 @@ def('NUMBERVALUE', 'tt?t?', (c, text: string, decimal = c.rules.locale.decimalSe
 	const [whole, part] = at < 0 ? [source, ''] : [source.slice(0, at), source.slice(at + 1)];
 	if (part.includes(point) || part.includes(comma)) throw E.VALUE;
 	const bare = whole.replaceAll(comma, '');
-	// The separators of other regions stand for nothing here.
-	if (/[.,]/.test(bare)) throw E.VALUE;
+	if (at < 0 && !bare) return 0;
+	// What is left is read as English text, so a point or a comma before thousands may still stand there.
 	const plain = bare + (at < 0 ? '' : `.${part}`);
 	return finite((parseNumber(plain, { ...c.rules, locale: ENGLISH, regional: false }) ?? invalid()) / 100 ** percent);
 });
@@ -208,7 +208,9 @@ const fixed = (rules: TextRules, value: number, digits: number, commas: boolean)
 def('FIXED', 'nn?b?', (c, value, digits = 2, plain = false) => fixed(c.rules, value, digits, !plain));
 def('DOLLAR USDOLLAR', 'nn?', (c, value, digits = 2) => {
 	const { rules } = c;
-	return currencyText({ ...rules.locale, currency: rules.currency }, fixed(rules, Math.abs(value), digits, true), value < 0);
+	const text = fixed(rules, Math.abs(value), digits, true);
+	// Tens and more that round to nothing lose the sign; decimals keep it.
+	return currencyText({ ...rules.locale, currency: rules.currency }, text, value < 0 && !(digits <= -1 && text === '0'));
 });
 def('ENCODEURL', 't', (_, text: string) =>
 	encodeURIComponent(text).replace(/[!'()*~]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`),

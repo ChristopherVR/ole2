@@ -12,6 +12,7 @@ import type { ShownIcon } from './legacy-excel-condition-icons.js';
 import { XLS_ICON_SETS } from './legacy-excel-condition-visuals.js';
 import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsIconSet, XlsRange } from './legacy-excel-workbook-types.js';
+import { compareText } from './legacy-excel-text-order.js';
 
 export const AUTO_FILTER_12 = 0x087e;
 export const AUTO_FILTER_CRITERIA = 0x087f;
@@ -346,7 +347,7 @@ function matches({ operator, value }: XlsFilterCriterion, cell: FilterCell): boo
 	}
 	if (operator === '=' || operator === '<>') return new Pattern(value).matches(cell.text) === (operator === '=');
 	if (typeof cell.value !== 'string' || !cell.value) return false;
-	const order = Math.sign(cell.text.localeCompare(value, 'en', { sensitivity: 'accent' }));
+	const order = compareText(cell.text, value);
 	return operator === '<' ? order < 0 : operator === '<=' ? order <= 0 : operator === '>' ? order > 0 : order >= 0;
 }
 

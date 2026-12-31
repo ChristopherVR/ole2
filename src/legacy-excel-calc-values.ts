@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-calc-values
  */
+import { compareText } from './legacy-excel-text-order.js';
 import type { XlsLocale } from './legacy-excel-locale.js';
 import { parseDateText } from './legacy-excel-calc-dates.js';
 import type { XlsErrorCode, XlsRange } from './legacy-excel-workbook-types.js';
@@ -244,11 +245,8 @@ export const round15 = (value: number): number =>
 
 const RANK = (value: Scalar): number =>
 	typeof value === 'number' ? 0 : typeof value === 'string' ? 1 : 2;
-const COLLATOR = new Intl.Collator('en', { sensitivity: 'accent' });
 
-export function compareText(a: string, b: string): number {
-	return a === b ? 0 : COLLATOR.compare(a, b);
-}
+export { compareText };
 
 /** Order of two values: numbers before text before logical values; blanks take the other type. */
 export function compare(left: Scalar, right: Scalar): number {
