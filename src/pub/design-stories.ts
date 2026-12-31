@@ -158,7 +158,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 			],
 			[
 				[1428, 'rectangle', [0, 0, 105.6, 227.25], { fill: [1, 0.2] }],
-				[1339, 'text', [6.3, 15.03, 93, 205.47], { text: { sample: POINTS, font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, paragraph: { alignment: 'center', spaceAfterPoints: 9 }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 9, list: { style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', bulletSizePoints: 0, indentPoints: 10.8 } } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
+				[1339, 'text', [6.3, 15.03, 93, 205.47], { text: { sample: POINTS, font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true }, paragraph: { alignment: 'center', spaceAfterPoints: 9 }, rest: { font: { fontName: 'Arial', fontSizePoints: 10 }, paragraph: { firstLineIndentPoints: -10.8, leftIndentPoints: 10.8, spaceAfterPoints: 9, list: { style: 'bullet', bullet: '●', bulletFontName: 'Franklin Gothic Medium', bulletSizePoints: 0, indentPoints: 10.8 } } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
 				[382, 'rightTriangle', [0, 0, 105.6, 15.03], { fill: 2, turn: 180, mirror: true }],
 			],
 			[
@@ -552,12 +552,12 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 			[
 				[[1870, 1], 'rectangle', [0.16, 15.64, 68.1, 7.5], { fill: 2, line: [2, 0] }],
 				[1870, 'rectangle', [0.16, 15.64, 33.91, 7.5], { fill: 0 }],
-				[1857, 'text', [3.18, 1.99, 61.9, 13.01], { text: { sample: 'E-mail', font: { fontName: 'Georgia', fontSizePoints: 6.3, bold: true }, paragraph: { alignment: 'center' }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
+				[1857, 'text', [3.18, 1.99, 61.9, 13.01], { text: { sample: 'E-mail', font: { fontName: 'Georgia', fontSizePoints: 8, bold: true }, paragraph: { alignment: 'center' }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
 				[1861, 'rectangle', [0, 0, 68.26, 23.14], { wrap: 'none' }],
 			],
 			[
 				[1870, 'roundedRectangle', [0, 2.29, 81.6, 12.3], { fill: 0, adjust: [10800] }],
-				[1857, 'text', [6.6, 0.08, 68.63, 14.51], { text: { sample: 'E-mail', font: { fontName: 'Verdana', fontSizePoints: 7.4, bold: true, allCaps: true, color: { scheme: 7 } }, paragraph: { alignment: 'center' }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
+				[1857, 'text', [6.6, 0.08, 68.63, 14.51], { text: { sample: 'E-mail', font: { fontName: 'Verdana', fontSizePoints: 8, bold: true, allCaps: true, color: { scheme: 7 } }, paragraph: { alignment: 'center' }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
 				[1861, 'rectangle', [0, 0, 81.6, 14.59], { wrap: 'none' }],
 			],
 			undefined,

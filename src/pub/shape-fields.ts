@@ -13,6 +13,8 @@ export const SHAPE = {
 	wrapped: 0x47,
 	/** Which part of a design the shape is, and what a group from the Design Gallery remembers. */
 	part: 0x0c, wizard: 0x5c, wizardMark: 0x5d, wizardMade: 0xac,
+	/** Set for a table whose rows keep their heights, whatever the text needs. */
+	fixedRows: 0x65,
 	rows: 0x66, columns: 0x67, tableWidth: 0x68, tableHeight: 0x69, cells: 0x6b, grid: 0x6d, width: 0xaa, height: 0xab,
 } as const;
 /** A set of web navigation bars, which look alike and list the same pages. The object has one field for each set. */

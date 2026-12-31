@@ -8,10 +8,13 @@
 import { inkOf, lettersOf, linkMixed } from './design-colors.js';
 import type { DesignCell, DesignEdges, DesignLine, DesignTable } from './design-types.js';
 import { LETTERS, PARAGRAPH } from './design-text.js';
+import { setFields } from './edit-shapes.js';
+import { trueField, withField } from './fields.js';
 import { setFrame, type Rect } from './geometry.js';
 import type { PubShape } from './model.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
+import { SHAPE } from './shape-fields.js';
 
 /** Dressing goes cell by cell; no table of the gallery has more than 49. */
 const MAX_CELLS = 1000;
@@ -58,6 +61,8 @@ export function dressTable(session: PubSession, shape: PubShape, spec: DesignTab
 			if (row === rows - 1) cell.setBorder('bottom', line(bottom));
 			if (column === columns - 1) cell.setBorder('right', line(row ? right : rightFirst));
 		}
+	// Without this mark Publisher makes the rows as low as their text when someone resizes the group.
+	setFields(session, shape.id, (fields) => withField(fields, SHAPE.fixedRows, trueField(SHAPE.fixedRows)));
 	setFrame(session, session.shape(shape.id), place);
 }
 /** Weeks of a month that the calendars of the gallery were measured with. */

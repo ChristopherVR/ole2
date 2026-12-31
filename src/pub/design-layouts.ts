@@ -23,9 +23,11 @@ import type { DesignLayouts, DesignPart, DesignRow } from './design-types.js';
 /** Values of the only option that tells the designs apart. */
 const only = (id: number, values: readonly (number | undefined)[]): DesignLayouts['options'] => values.map((value) => (value === undefined ? [] : [[id, value] as const]));
 
+/** The example that waits for the logo of the business. */
+const LOGO: DesignPart = { picture: { file: 'DD01630_.WMF', example: true } };
 const LOGOS: readonly (readonly DesignRow[])[] = [
 	[
-		[522, 'picture', [36.19, 0.01, 35.63, 17.81]],
+		[522, 'picture', [36.19, 0.01, 35.63, 17.81], LOGO],
 		[523, 'text', [0, 17.84, 108, 21.75], { text: { sample: 'Organization', font: { fontName: 'Elephant', fontSizePoints: 15.4, kerningPoints: 0.5 }, align: 'center', margins: [0, 0, 0, 0] } }],
 	],
 	[
@@ -33,53 +35,53 @@ const LOGOS: readonly (readonly DesignRow[])[] = [
 		[[526, 1], 'line', [0.13, 41.69, 107.88, 0], { line: [0.25, 0] }],
 		[526, 'line', [0.13, 28.4, 0, 13.29], { line: [0.25, 0] }],
 		[527, 'rectangle', [97.66, 41.69, 10.34, 2.99], { fill: 0, line: [0.25, 0] }],
-		[522, 'picture', [0, 5.95, 44.86, 22.43]],
+		[522, 'picture', [0, 5.95, 44.86, 22.43], LOGO],
 	],
 	[
 		[523, 'text', [27, 23.79, 81, 19.35], { text: { sample: 'Organization', font: { fontName: 'Franklin Gothic Heavy', fontSizePoints: 11.2, kerningPoints: 0.5 }, margins: [4.3, 0, 2.85, 0], anchor: 'middle' } }],
 		[[530, 1], 'line', [31.95, 45.14, 76.05, 0], { line: [4, 0] }],
 		[530, 'line', [27, 27, 0, 19.95], { line: [0.25, 0] }],
 		[529, 'rectangle', [0, 0, 27, 27], { wrap: 'none', line: [0.25, 0] }],
-		[522, 'picture', [2.59, 8.05, 21.81, 10.91]],
+		[522, 'picture', [2.59, 8.05, 21.81, 10.91], LOGO],
 	],
 	[
 		[532, 'rectangle', [30.46, 0, 77.54, 24.43], { fill: 0 }],
 		[531, 'line', [24.42, 12.18, 6.04, 0], { line: [1, 0] }],
 		[523, 'text', [30.46, 0, 76.01, 24.43], { text: { sample: 'Organization', font: { fontName: 'Rockwell', fontSizePoints: 11.7, color: { scheme: 7 }, kerningPoints: 0.5 }, align: 'center', margins: [0, 0, 0, 0], anchor: 'middle' } }],
 		[533, 'ellipse', [0, 0, 24.42, 24.42], { wrap: 'none', line: [1, 0] }],
-		[522, 'picture', [3.3, 7.71, 17.83, 9]],
+		[522, 'picture', [3.3, 7.71, 17.83, 9], LOGO],
 	],
 	[
 		[535, 'rectangle', [0, 0, 27.15, 26.85], { fill: 0 }],
 		[534, 'line', [27.15, 17.75, 80.85, 0], { line: [1, 0] }],
 		[523, 'text', [27.15, 0, 80.85, 17.25], { text: { sample: 'Organization', font: { fontName: 'Arial Black', fontSizePoints: 10.3, kerningPoints: 0.5 }, margins: [2.85, 0, 0, 0], anchor: 'middle' } }],
-		[522, 'picture', [3, 7.81, 21.15, 10.58]],
+		[522, 'picture', [3, 7.81, 21.15, 10.58], LOGO],
 	],
 	[
 		[523, 'text', [0, 6, 83.29, 17.25], { text: { sample: 'organization', font: { fontName: 'Gloucester MT Extra Condensed', fontSizePoints: 14, allCaps: true, kerningPoints: 0.5 }, align: 'right', margins: [2.85, 0, 4.3, 0] } }],
-		[522, 'picture', [84.68, 8.02, 21.94, 10.97]],
+		[522, 'picture', [84.68, 8.02, 21.94, 10.97], LOGO],
 		[538, 'line', [83.29, 0, 0, 27], { line: [0.25, 0] }],
 	],
 	[
-		[522, 'picture', [0, 9.34, 21.94, 10.97]],
+		[522, 'picture', [0, 9.34, 21.94, 10.97], LOGO],
 		[523, 'text', [23.44, 5.25, 84.56, 19.44], { text: { sample: 'Organization', font: { fontName: 'Goudy Old Style', fontSizePoints: 11, smallCaps: true, kerningPoints: 0.5, trackingPercent: 112.5 }, margins: [4.3, 2.85, 0, 2.85] } }],
 		[[539, 1], 'line', [0, 25.69, 108, 0], { line: [2, 0] }],
 		[539, 'line', [23.44, 0, 0, 34.88], { line: [0.25, 0] }],
 	],
 	[
-		[522, 'picture', [0, 7.84, 21.94, 10.97]],
+		[522, 'picture', [0, 7.84, 21.94, 10.97], LOGO],
 		[523, 'text', [21.94, 0, 86.06, 24.75], { text: { sample: 'Organization', font: { fontName: 'Garamond', fontSizePoints: 16.3, italic: true, kerningPoints: 0.5 }, margins: [2.15, 2.85, 0, 2.85] } }],
 	],
 	[
 		[2788, 'blockArc', [8.62, 0, 90.76, 39.36], { fill: 0, line: [1, 0], adjust: [-10_282_699, 9729] }],
 		[[2788, 1], 'blockArc', [8.62, 14.25, 90.76, 39.36], { fill: 0, line: [1, 0], flip: true, adjust: [-9_880_952, 9729] }],
-		[522, 'picture', [42.19, 11.35, 23.63, 11.81]],
+		[522, 'picture', [42.19, 11.35, 23.63, 11.81], LOGO],
 		[523, 'text', [0, 23.63, 108, 13.5], { text: { sample: 'Organization', font: { fontName: 'Copperplate Gothic Bold', fontSizePoints: 11.5, trackingPercent: 125 }, align: 'center', margins: [0, 0, 0, 0] } }],
 	],
 	[
 		[542, 'rectangle', [0, 36.21, 108, 5.42], { fill: 0 }],
 		[523, 'text', [0.05, 13.71, 107.91, 22.5], { text: { sample: 'organization', font: { fontName: 'Gill Sans MT Ext Condensed Bold', fontSizePoints: 14, allCaps: true, kerningPoints: 3 }, align: 'center', margins: [0, 2.85, 0, 2.85] } }],
-		[522, 'picture', [40.31, 0.01, 27.38, 13.69]],
+		[522, 'picture', [40.31, 0.01, 27.38, 13.69], LOGO],
 	],
 ];
 const COUPONS: readonly (readonly DesignRow[])[] = [
