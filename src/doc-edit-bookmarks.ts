@@ -34,7 +34,6 @@ function readItems(src: EditSource): { items: Item[]; end: number } {
 	const extra = v.getUint16(at.fc + 4, true);
 	if (v.getUint16(at.fc, true) !== 0xffff || v.getUint16(at.fc + 2, true) !== starts.count || extra !== 0) return refuse('invalid-table-21');
 	const items: Item[] = [];
-	const used = new Set<number>();
 	let pos = at.fc + 6;
 	const tableEnd = at.fc + at.lcb;
 	for (let i = 0; i < starts.count; i++) {
@@ -46,8 +45,7 @@ function readItems(src: EditSource): { items: Item[]; end: number } {
 		pos += 2 + cch * 2;
 		const data = starts.dataAt(i);
 		const link = v.getUint16(data, true);
-		if (link >= limits.count || used.has(link)) return refuse('invalid-table-22');
-		used.add(link);
+		if (link >= limits.count) return refuse('invalid-table-22');
 		items.push({ name, start: starts.cps[i]!, limit: limits.cps[link]!, bkc: v.getUint16(data + 2, true) });
 	}
 	return { items, end: starts.cps.at(-1)! };

@@ -26,6 +26,7 @@ import { firstRunEndingAfter } from './doc-fkp-runs.js';
 import { buildBteTableBytes } from './ole-document-doc-fkp.js';
 import { buildClxBytes } from './ole-document-doc-pieces.js';
 import { listCompoundFile, buildCompoundFile } from './ole2-tree-write.js';
+import { wholeSectors } from './ole-document-doc-cfb.js';
 
 const PAGE = 512;
 const PAIRS = 154;
@@ -380,7 +381,7 @@ export function compactDocument(src: EditSource, { dropUnused = false, dropDamag
 
 /** A new compound file with the new streams, without the unused table stream and the storages of deleted objects. */
 function rebuildContainer(src: EditSource, word: Uint8Array, table: Uint8Array, data: Uint8Array | undefined, storages: ReadonlySet<string>): Uint8Array {
-	const { nodes, options } = listCompoundFile(src.bytes, { strict: true });
+	const { nodes, options } = listCompoundFile(wholeSectors(src.bytes), { strict: true });
 	const own = src.ctx.fib.tableStreamName;
 	const other = own === '1Table' ? '0Table' : '1Table';
 	return buildCompoundFile(nodes.flatMap((node) => {

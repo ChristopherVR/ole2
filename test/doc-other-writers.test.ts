@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import { createDoc, DocDocument, readDocFib, unwrapDocBytes } from '../src/index.js';
+import { openEditSource } from '../src/doc-edit-source.js';
+
+type Change = (word: DataView, table: DataView, fib: ReturnType<typeof readDocFib>) => void;
+
+function source(): DocDocument {
+	const d = createDoc();
+	d.replaceRange(0, 0, 'one two three\rfour');
+	d.addBookmark('first', 0, 3);
+	d.addBookmark('second', 4, 7);
+	return d;
+}
+
+/** A document whose streams are changed as programs other than Word write them. */
+function changed(change: Change, d = source()): Uint8Array {
+	const file = unwrapDocBytes(d.getBytes())!, word = file.wordDocBytes.slice(), table = file.tableBytes.slice();
+	change(new DataView(word.buffer), new DataView(table.buffer), readDocFib(word));
+	return file.rewrap(word, table);
+}
+
+/** Give the file header the arrays of an older version, `count` places long. */
+const shorter = (count: number, stated: readonly number[]): Change => (word, _, fib) => {
+	word.setUint16(fib.fibRgFcLcbOffset - 2, count, true);
+	const at = fib.fibRgFcLcbOffset + count * 8;
+	word.setUint16(at, stated.length, true);
+	stated.forEach((x, i) => word.setUint16(at + 2 + i * 2, x, true));
+};
+
+describe('files of older versions and other programs', () => {
+	it.each([0xc0, 0xc2])('opens files of version %i, which Word 97 for right-to-left languages wrote', (version) => {
+		const d = new DocDocument(changed((word) => word.setUint16(2, version, true)));
+		d.replaceRange(0, 3, '1');
+		expect(new DocDocument(d.getBytes()).stories[0]!.text).toBe('1 two three\rfour');
+	});
+
+	it.each<[number, number[]]>([[108, [0xc3, 0, 0, 0]], [108, []], [136, [0xd9, 0]]])('goes by the length of the array, %i, and not by the version', (count, stated) => {
+		const d = new DocDocument(changed(shorter(count, stated)));
+		d.replaceRange(0, 3, '1');
+		expect(new DocDocument(d.getBytes()).stories[0]!.text).toBe('1 two three\rfour');
+		expect(() => readDocFib(changed(shorter(107, [])))).toThrow();
+	});
+
+	it('adds a comment to a file that has no place for its date', () => {
+		const d = new DocDocument(changed(shorter(108, [0xd9, 0])));
+		d.addComment(0, 3, 'note', { author: 'A', date: '2020-02-01T00:00:00' });
+		const again = new DocDocument(d.getBytes());
+		expect(again.comments.map((c) => [c.text, c.author, c.date])).toEqual([['\u0005note', 'A', undefined]]);
+		expect(() => again.comments[0]!.reply('answer')).toThrow('file-version');
+	});
+
+	it('edits a file with bytes behind the last sector', () => {
+		const bytes = source().getBytes(), longer = new Uint8Array(bytes.length + 1);
+		longer.set(bytes);
+		const d = new DocDocument(longer);
+		d.replaceRange(0, 3, '1');
+		d.compact();
+		expect(new DocDocument(d.getBytes()).stories[0]!.text).toBe('1 two three\rfour');
+	});
+
+	it('takes bookmarks that share an end', () => {
+		const starts = 22;
+		const d = new DocDocument(changed((word, table, fib) => {
+			const at = word.getUint32(fib.fibRgFcLcbOffset + starts * 8, true);
+			// Two bookmarks: three positions, and then the number of the end of each.
+			table.setUint16(at + 12, table.getUint16(at + 16, true), true);
+		}));
+		d.replaceRange(0, 0, '_');
+		d.addBookmark('third', 0, 1);
+		expect(new DocDocument(d.getBytes()).bookmarks.map((b) => [b.name, b.cpStart, b.cpEnd])).toEqual([['first', 0, 8], ['third', 0, 1], ['second', 5, 8]]);
+	});
+
+	it('edits text that no run of formatting covers', () => {
+		const d = new DocDocument(changed((word, table, fib) => {
+			const { fc, lcb } = fib.plcfbteChpx, pages = (lcb - 4) / 8, last = table.getUint32(fc + (pages + 1) * 4 + (pages - 1) * 4, true) * 512;
+			// The last run of the last page ends one character earlier.
+			const runs = word.getUint8(last + 511);
+			word.setUint32(last + runs * 4, word.getUint32(last + runs * 4, true) - 2, true);
+			table.setUint32(fc + pages * 4, table.getUint32(fc + pages * 4, true) - 2, true);
+		}));
+		const { length } = d.stories[0]!.text;
+		d.replaceRange(length, length, '!');
+		expect(new DocDocument(d.getBytes()).stories[0]!.text).toBe('one two three\rfour!');
+		expect(openEditSource(d.getBytes()).paragraphs).toHaveLength(2);
+	});
+});
