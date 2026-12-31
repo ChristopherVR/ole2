@@ -15,6 +15,7 @@ import { detachPivotCharts, updatePivotCharts } from './legacy-excel-pivot-chart
 import { isOutside, sourceSheet } from './legacy-excel-pivot-names.js';
 import { applyNewer, isNewer, newField, readNewer, type NewerView } from './legacy-excel-pivot-newer.js';
 import { CubeTable } from './legacy-excel-pivot-cube.js';
+import { cubeCache, cubeTail, emptyCubeStream } from './legacy-excel-pivot-cube-source.js';
 import { conditionRanges, moveRule, placeSorts, sorts, type PivotCondition } from './legacy-excel-pivot-rules.js';
 import { conditionGroups, moveConditionGroup, type ConditionGroup } from './legacy-excel-rules-edit.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
@@ -51,7 +52,7 @@ import {
 	type Consolidation,
 	type Item,
 } from './legacy-excel-pivot-source.js';
-import { PIVOT_FUNCTIONS, PIVOT_SHOW, type PivotStreams, type XlsPivotTableInput } from './legacy-excel-pivots.js';
+import { PIVOT_FUNCTIONS, PIVOT_SHOW, type PivotStreams, type XlsNewPivotTableInput, type XlsPivotTableInput } from './legacy-excel-pivots.js';
 import { ByteWriter, needsWide, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type {
@@ -347,7 +348,7 @@ export class PivotEditor {
 		this.#rebuild(table.view.cache, tables, { table, input });
 	}
 
-	add(tab: number, input: XlsPivotTableInput & { name: string; source: NonNullable<XlsPivotTableInput['source']>; row: number; col: number }): void {
+	add(tab: number, input: XlsNewPivotTableInput): void {
 		const { name, row, col } = input;
 		this.#data = input;
 		if (typeof name !== 'string' || !name || name.length > 255) refuse('invalid-pivot-table-name');
@@ -355,6 +356,7 @@ export class PivotEditor {
 		const tables = this.#tables();
 		if (tables.some((item) => item.tab === tab && same(item.view.name, name))) refuse('pivot-table-name-in-use');
 		if (![row, col].every(Number.isInteger) || row < 0 || col < 0 || row > 65535 || col > 255) refuse('invalid-cell-coordinate');
+		const onCube = input.source && 'cube' in input.source ? input.source : undefined;
 		const { kind, records: from } = sourceRecords(this.workbook, input.source);
 		const caches = this.#caches();
 		const stream = caches.reduce((max, item) => Math.max(max, item.stream), 0) + 1;
@@ -367,7 +369,7 @@ export class PivotEditor {
 		}
 		if (at < 0) refuse('malformed-records');
 		const id = new ByteWriter().u16(stream).done();
-		globals.splice(at, 0, rec(STREAM_ID, id), rec(KIND, new ByteWriter().u16(kind).done()), ...from.map(({ op, data }) => rec(op, data)), ...cacheTail(stream, kind));
+		globals.splice(at, 0, rec(STREAM_ID, id), rec(KIND, new ByteWriter().u16(kind).done()), ...from.map(({ op, data }) => rec(op, data)), ...(onCube ? cubeCache(stream, onCube) : cacheTail(stream, kind)));
 		const view: PivotView = {
 			name,
 			cache: caches.length,
@@ -378,11 +380,11 @@ export class PivotEditor {
 			firstHead: 0,
 			firstData: 0,
 			firstDataCol: 0,
-			valuesAxis: 1,
+			valuesAxis: onCube ? 2 : 1,
 			valuesPosition: -1,
 			flags: 0x020b,
 			autoFormat: 1,
-			valuesCaption: 'Data',
+			valuesCaption: onCube ? 'Values' : 'Data',
 			fields: [],
 			rows: [],
 			columns: [],
@@ -391,13 +393,21 @@ export class PivotEditor {
 			rowLines: [],
 			columnLines: [],
 			extra: emptyExtra(),
-			rest: viewTail(name),
+			rest: onCube ? cubeTail(name, onCube) : viewTail(name),
 		};
 		const last = viewRanges(records).at(-1)?.end;
 		const before = records.findIndex((record) => [0x0050, 0x023e].includes(record.op));
 		const start = last ?? (before < 0 ? refuse('malformed-records') : before);
 		const table: Table = { tab, records, start, end: start, view };
-		this.#rebuild(view.cache, [...tables, table], { table, input, created: true });
+		const { source: _, ...rest } = input;
+		if (onCube) {
+			const { name: __, row: ___, col: ____, data, externalWorkbook, locale, cube, ...settings } = rest;
+			// Levels that come with the hierarchies stand for those of `cube.levels`.
+			const levels = Object.fromEntries(onCube.hierarchies.flatMap(({ name: hierarchy, levels: own, kind: type }) => (own && type !== 'measure' ? [[hierarchy, own]] : [])));
+			this.#data = { data, externalWorkbook, locale, ...(cube ? { cube: { ...cube, levels: { ...levels, ...cube.levels } } } : {}) };
+			return this.#buildCube(table, [...tables, table], settings, emptyCubeStream(stream));
+		}
+		this.#rebuild(view.cache, [...tables, table], { table, input: { ...rest, source: input.source as XlsPivotTableInput['source'] & object }, created: true });
 	}
 
 	remove(tab: number, name: string): void {
@@ -564,12 +574,17 @@ export class PivotEditor {
 
 	/** Lays out a table on a cube from the results that the caller has. */
 	#rebuildCube(tab: number, name: string, input: XlsPivotTableInput): void {
+		const tables = this.#tables();
+		const item = tables.find((table) => table.tab === tab && same(table.view.name, name)) ?? refuse('pivot-table-not-found');
+		this.#buildCube(item, tables, input);
+	}
+
+	/** `created` is the stream of a new cache. */
+	#buildCube(item: Table, tables: readonly Table[], input: XlsPivotTableInput, created?: Uint8Array): void {
 		const { cube } = this.#data;
 		if (!cube || typeof cube !== 'object') return refuse('pivot-cube-needs-cells');
 		for (const key of ['source', 'classic', 'calculatedFields', 'refreshOnLoad'] as const) if (input[key] !== undefined) refuse('invalid-pivot-cube');
-		const tables = this.#tables();
-		const item = tables.find((table) => table.tab === tab && same(table.view.name, name)) ?? refuse('pivot-table-not-found');
-		const { view, records, start, end } = item;
+		const { tab, view, records, start, end } = item;
 		const newer = readNewer(view) ?? refuse('pivot-version-not-supported');
 		this.#checkConditions(item, newer.conditions);
 		if (tables.some((other) => other !== item && other.view.cache === view.cache)) refuse('pivot-cache-not-supported');
@@ -577,9 +592,9 @@ export class PivotEditor {
 		const { globals } = this.editor.stream;
 		let to = cache.sourceEnd;
 		while (to < globals.length && globals[to]!.op === ADDL) to++;
-		const table = new CubeTable(view, newer, globals.slice(cache.sourceEnd, to), this.streams(streamName(cache.stream)) ?? refuse('pivot-cache-not-supported'));
+		const table = new CubeTable(view, newer, globals.slice(cache.sourceEnd, to), created ?? this.streams(streamName(cache.stream)) ?? refuse('pivot-cache-not-supported'));
 		const formats = this.#cubeFormats(item, table);
-		this.#clear(item);
+		if (!created) this.#clear(item);
 		const olds = structuredClone(view.pages);
 		table.place(
 			{

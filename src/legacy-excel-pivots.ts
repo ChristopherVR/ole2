@@ -16,6 +16,7 @@ import { axisItems, readPivotCache, type PivotCacheData } from './legacy-excel-p
 import { calculatedText } from './legacy-excel-pivot-formula-codec.js';
 import type { FieldGroup } from './legacy-excel-pivot-groups.js';
 import { describeCube } from './legacy-excel-pivot-cube.js';
+import type { XlsPivotCubeSource } from './legacy-excel-pivot-cube-source.js';
 import { itemName, type PivotItem } from './legacy-excel-pivot-items.js';
 import { readNewer } from './legacy-excel-pivot-newer.js';
 import { sortValue, type PivotSort } from './legacy-excel-pivot-rules.js';
@@ -140,9 +141,10 @@ export interface XlsPivotTableInput extends XlsPivotData {
 }
 
 /** A new pivot table. `row` and `col` are its top left cell; page fields go above it. */
-export interface XlsNewPivotTableInput extends XlsPivotTableInput {
+export interface XlsNewPivotTableInput extends Omit<XlsPivotTableInput, 'source'> {
 	name: string;
-	source: NonNullable<XlsPivotTableInput['source']>;
+	/** Also an OLAP cube, with its results in `cube`. Every table on a cube has data of its own, as in Excel. */
+	source: NonNullable<XlsPivotTableInput['source']> | XlsPivotCubeSource;
 	row: number;
 	col: number;
 	values: readonly XlsPivotValueInput[];
