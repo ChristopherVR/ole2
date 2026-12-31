@@ -108,6 +108,6 @@ describe('INCLUDETEXT brings along what Word 16 brings along', () => {
 			d.paragraphs[1]!.insertTableBefore({ rows: 1, columns: 1 });
 			return openEditSource(d.getBytes()).structure.tables[0]!.start;
 		})).toMatchObject({ reason: 'section-in-table' });
-		expect(reason('notes', () => 7, ' \\* MERGEFORMAT')).toMatchObject({ reason: 'unsupported-format' });
+		expect(reason('notes', () => 7, ' \\* MERGEFORMAT')).toMatchObject({ status: 'updated' });
 	});
 });

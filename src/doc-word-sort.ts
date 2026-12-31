@@ -11,20 +11,39 @@
 
 /** Characters in their order; those in one group differ like accents. */
 const BASE = [
-	...' !"#$%&()*,、.。/:;?@[\\]^_`{|}~¡¿‘’“”〈〉《£》「」『』【】〔€〕〖〗+<=>±«»×÷§©°¶・…〒☆★•', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ...'abcdefghijklmnopqrstuvwxyz',
-	...'αβγδεζηθικλμνξοπρστυφχψω', ...'абвгдежзиклмнопрстуфхцчшщъыьэюя',
+	...' !"#$%&()*,、.。/:;?@[\\]^_`{|}~¡¦¿‘’‚“”„′‹›〈〉《£》¥「」『』【₩】〔€〕〖〗₪₹+<=>±«»×÷∂∆∏∑√∫≈≤≥→←§©¬®°µ¶・…〒☆★♠♣♥♦✓†‡•', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ...'abcdefghijklmn№opqrst™uvwxyz',
+	...'αβγδεζηθικλμνξοπρστυφχψω', ...'абвгґҕдђеәєжҗзѕиіјкқлљмнңҥһњоөпрстћуүұфхҳцчџшщъыьэюя',
+	...'աբգդեևզէըթժիլխծկհձղճմյնշոչպջռսվտրցւփքօֆ', ...'აბგდევზჱთიკლმნჲოპჟრსტუჳფქღყშჩცძწჭხჴჯჰჵ',
 ];
 const RANK = new Map(BASE.map((c, i) => [c, i + 1]));
-/** Combining marks in the order of their accents. */
-const ACCENTS = '\u0301\u0300\u0307\u0302\u0308\u030c\u0306\u0304\u0303\u030a\u0328\u0327\u030b';
-/** Letters that sort as others; the digit is an accent after all marks. */
-const LIKE: Readonly<Record<string, string>> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o1', đ: 'd1', ł: 'l1', ħ: 'h1', ς: 'σ' };
+/** Weights of combining marks; those of several marks on one letter add up. */
+const MARKS: ReadonlyMap<string, number> = new Map([
+	[0x301, 12], [0x300, 13], [0x307, 14], [0x302, 16], [0x308, 17], [0x30c, 18], [0x306, 19], [0x304, 21], [0x303, 23], [0x30a, 24], [0x328, 25], [0x327, 26], [0x30b, 27],
+	[0x309, 63], [0x30f, 66], [0x311, 68], [0x31b, 78], [0x323, 86], [0x324, 87], [0x325, 88], [0x326, 89], [0x32d, 94], [0x32e, 95], [0x330, 97], [0x331, 98],
+	[0xe48, 3], [0xe49, 4], [0xe4a, 5], [0xe4b, 6], [0xe4d, 7], [0xe47, 8], [0xe4c, 9],
+	[0x655, 212], [0x654, 213], [0x653, 215],
+].map(([mark, weight]) => [String.fromCharCode(mark!), weight!]));
+/** Letters that sort as others, or as others with a mark of a weight. */
+const LIKE: Readonly<Record<string, string>> = { ß: 'ss', æ: 'ae', œ: 'oe', ς: 'σ', ך: 'כ', ם: 'מ', ן: 'נ', ף: 'פ', ץ: 'צ' };
+const MARKED: Readonly<Record<string, readonly [base: string, weight: number]>> = { ø: ['o', 31], đ: ['d', 28], ł: ['l', 29], ħ: ['h', 28], ғ: ['г', 24], ҙ: ['з', 24], ҫ: ['с', 24], ə: ['e', 124] };
 const LIGHT = "'-–—";
 
 /** Signs as wide as a Chinese character; they sort as the narrow ones, but after them. */
 const WIDE = new Map([['　', ' '], ...[...'、。「」・'].map((c) => [c, c] as const)]);
 /** Places after all letters above, in the order of Windows. */
-const [KANA, HANGUL, HAN, HAN_A] = [1000, 2000, 20_000, 60_000];
+const [KANA, AFTER_KANA, HANGUL, HAN, HAN_A] = [1000, 1200, 2000, 20_000, 60_000];
+/** Hebrew, Arabic, the scripts of India, a line each, and Thai. */
+const SCRIPTS =
+	'אבגדהוזחטיכלמנסעפצקרשתءابةتثجحخدذرزسشصضطظعغفقكلمنهوىي' +
+	'ँंःॽऽअॲऄआइईउऊऋॠऌॡऍऎएऐऑऒओऔकखगघॻङचछजॹॼझञटठडढणतथदधॾनपफबभॿमयॺरलळवशषसहािीुूृॄॢॣॅॕॆेॎैॉॊोौ्' +
+	'ঁংঃঽঅআইঈউঊঋৠঌৡএঐওঔকখগঘঙচছজঝঞটঠডঢণতথদধনপফবভমযৰলৱশষসহািীেৈোৌ্ৗ' +
+	'ਃੴੳਉਊਓਅਆਐਔੲਇਈਏਸਹੑਕਖਗਘਙਚਛਜਝਞਟਠਡਢਣਤਥਦਧਨਪਫਬਭਮਯੵਰਲਵੜਾਿੀੁੂੇੈੋੌ੍' +
+	'ૐઁંઃઽઅઆઇઈઉઊઋઌઍએઐઑઓઔકખગઘઙચછજઝઞટઠડઢણતથદધનપફબભમયરલવશષસહળાિીુૂૃૢૅેૈૉોૌ્' +
+	'ௐௗஂஃஅஆஇஈஉஊஎஏஐஒஓஔகஙசஞடணதநபமயரலவழளறனஜஸஶஷஹாிீுூெேைொோௌ்' +
+	'ఁంఃఽఅఆఇఈఉఊఋౠఌౡఎఏఐఒఓఔకఖగఘఙచౘఛజౙఝఞటఠడఢణతథదధనపఫబభమయరఱలళవశషసహాిీుూృౄౢౣెేైొోౌ్' +
+	'ಂಃಽಅಆಇಈಉಊಋೠಌೡಎಏಐಒಓಔಕಖಗಘಙಚಛಜಝಞಟಠಡಢಣತಥದಧನಪಫಬಭಮಯರಲವಶಷಸಱಹಳೞಾಿೀುೂೃೄೢೣೆೇೈೊೋೌ್' +
+	'เแโใไกขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรฤลฦวศษสหฬอฮฯะัาำิีึืฺุูๅๆ๎๏๚๛';
+for (const [i, c] of [...SCRIPTS].entries()) RANK.set(c, AFTER_KANA + i);
 /** Accents of voiced kana, before those of Latin letters. */
 const VOICED = 0.5, HALF_VOICED = 0.6;
 /** Rows of eight, so that the remainder is the vowel. */
@@ -103,17 +122,21 @@ function key(text: string): Key | undefined {
 			out.light.push(-out.base.length, light);
 			continue;
 		}
-		const like = LIKE[c];
-		for (const x of like?.endsWith('1') ? [like] : like ?? c.normalize('NFD')) {
-			const accent = ACCENTS.indexOf(x);
-			if (accent >= 0) {
-				if (!out.accents.length || out.accents.at(-1) !== 0) return undefined;
-				out.accents[out.accents.length - 1] = accent + 1;
+		const marked = MARKED[c];
+		if (marked) {
+			add(RANK.get(marked[0])!, marked[1]);
+			continue;
+		}
+		for (const x of LIKE[c] ?? (RANK.has(c) ? c : c.normalize('NFD'))) {
+			const weight = MARKS.get(x);
+			if (weight !== undefined) {
+				if (!out.accents.length) return undefined;
+				out.accents[out.accents.length - 1]! += weight;
 				continue;
 			}
-			const rank = RANK.get(WIDE.get(x[0]!) ?? x[0]!);
+			const rank = RANK.get(WIDE.get(x) ?? x);
 			if (rank === undefined) return undefined;
-			add(rank, x.length > 1 ? 99 : 0, wide || WIDE.has(x[0]!) ? 1 : 0);
+			add(rank, 0, wide || WIDE.has(x) ? 1 : 0);
 		}
 	}
 	return out;

@@ -18,11 +18,11 @@ import { checkRemoval, depth, replaceText, storyAt, tableRole } from './doc-edit
 import type { EditOutcome } from './doc-edit-ops.js';
 import { concatBytes, filterPrls, joinPrls, splitPrls } from './doc-edit-prl.js';
 import type { RawPrl } from './doc-edit-prl.js';
-import { writeSplices } from './doc-edit-parts.js';
+import { writeParts, writeSplices } from './doc-edit-parts.js';
 import { removeShape } from './doc-edit-shapes.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
-import { TableEditor } from './doc-edit-tables.js';
+import { allowed, TableEditor } from './doc-edit-tables.js';
 import { chain } from './doc-edit-text.js';
 import { deleteSectionBreak } from './doc-edit-sections.js';
 import { decodeDttm } from './doc-notes.js';
@@ -132,13 +132,46 @@ export function splitWall(prls: readonly RawPrl[], kind: WallKind): Wall | undef
 	};
 }
 
+/**
+ * Word 97 only marks that characters were formatted, without a wall and what was before. Word shows such a
+ * change, and keeps the formatting whether it is accepted or rejected.
+ */
+function changedCharacters(prls: readonly RawPrl[]): Wall | undefined {
+	const wall = splitWall(prls, 'character');
+	const { marks, wall: divider } = WALLS.character;
+	const isMark = (p: RawPrl) => (marks as readonly number[]).includes(p.opcode);
+	const mark = prls.filter(isMark).at(-1);
+	if (wall || mark?.bytes[3] !== 1 || prls.some((p) => p.opcode === divider)) return wall;
+	return { before: prls.filter((p) => !isMark(p)), after: [], author: u16(mark.bytes, 4), date: u32(mark.bytes, 6) };
+}
+
+/** sprmPFNumRMIns and sprmPNumRM: tracked numbers of a paragraph. */
+const NUMBER_MARKS: ReadonlySet<number> = new Set([0x2443, 0xc645]);
+
+/** Steps that drop the marks of tracked numbers, as Word does whether changes are accepted or rejected. */
+function settleNumbers(src: EditSource): Edit[] {
+	return STORY_ORDER.flatMap((story) => {
+		const { start, length } = src.ctx.extents[story];
+		let at = start, first = -1, end = -1;
+		for (const p of length ? readBlock(src, start, start + length).paragraphs : []) {
+			const next = at + p.length;
+			if (splitPrls((p.expanded ?? p).grpprl).some((x) => NUMBER_MARKS.has(x.opcode))) { if (first < 0) first = at; end = next; }
+			at = next;
+		}
+		return first < 0 ? [] : [(s: EditSource) => rewriteFormatting(s, first, end, (g) => g, (p) => {
+			const full = p.expanded ?? p, grpprl = withoutMarks(NUMBER_MARKS)(full.grpprl);
+			return grpprl.length === full.grpprl.length ? p : { length: p.length, istd: full.istd, grpprl };
+		})];
+	});
+}
+
 /** Characters whose special meaning, or a mark on them, does not belong to the formatting. */
 export const KEPT_CHARACTER = new Set([...INSERT_MARKS, ...DELETE_MARKS, 0x0855, 0x0806, 0x080a, 0x0856, 0x6a03, 0x6a09, 0x680e, 0x0802, 0x6815, 0x6816, 0x6817]);
 export const KEPT_PARAGRAPH = new Set([0x2416, 0x2417, 0x6649, 0x664a, 0x244b, 0x244c, 0x646b, 0x6467, 0xc66c]);
 
 /** The formatting with a tracked change accepted or rejected; unchanged lists come back as they are. */
 function settle(grpprl: Uint8Array, kind: WallKind, accept: boolean): Uint8Array {
-	const wall = splitWall(splitPrls(grpprl), kind);
+	const wall = kind === 'character' ? changedCharacters(splitPrls(grpprl)) : splitWall(splitPrls(grpprl), kind);
 	if (!wall) return grpprl;
 	const kept = kind === 'character' ? KEPT_CHARACTER : KEPT_PARAGRAPH;
 	const after = accept ? wall.after : wall.after.filter((p) => kept.has(p.opcode));
@@ -204,7 +237,7 @@ export function listRevisions(src: EditSource): DocRevision[] {
 				const a = u16(last(prls, author)?.bytes ?? new Uint8Array(0), 2), d = u32(last(prls, date)?.bytes ?? new Uint8Array(0), 2);
 				add({ type, ...place, ...who(a, d), key: `${a} ${d}` });
 			}
-			const wall = splitWall(prls, 'character');
+			const wall = changedCharacters(prls);
 			if (wall) add({ type: 'characterFormat', ...place, ...who(wall.author, wall.date), before: character(wall.before), after: character([...wall.before, ...wall.after]), key: `${wall.author} ${wall.date} ${joinPrls(wall.after).join()}` });
 		}
 		at = start;
@@ -430,16 +463,18 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 }
 
 /** Accept or reject every change, from the end of the document to its start. */
-export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
+export function settleRevisions(src: EditSource, accept: boolean, cleared = false): EditOutcome {
 	const all = listRevisions(src);
 	const removes = (r: DocRevision) => r.type === (accept ? 'delete' : 'insert');
 	const typed = all.filter(removes).flatMap((r) => (r.story === 'main' ? typedNotes(src, r.cpStart, r.cpEnd) : []));
-	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept)]);
+	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept, cleared)]);
+	const rows = markedRows(src, all.filter(removes), cleared);
+	if (rows.length) return chain(src, [...rows, (s) => settleRevisions(s, accept, true)]);
 	const chosen = (types: readonly DocRevisionType[]) => {
 		const ranges = all.filter((r) => types.includes(r.type));
 		return ranges.length === 0 ? undefined : (from: number, to: number) => ranges.some((r) => r.cpStart < to && r.cpEnd > from);
 	};
-	const steps: Edit[] = [];
+	const steps: Edit[] = settleNumbers(src);
 	const row = all.filter((r) => r.type === 'rowFormat' || r.type === 'sectionFormat');
 	for (const r of row) steps.push((s) => settleRevision(s, r, accept));
 	// Marks and formatting change no positions, so all of them are settled in one pass over each story.
@@ -466,6 +501,59 @@ export function settleRevisions(src: EditSource, accept: boolean): EditOutcome {
 		});
 	}
 	return steps.length ? chain(src, steps) : unchanged(src);
+}
+
+/**
+ * Word removes a row when the mark at its end is inserted or deleted, whatever the marks of its cells and text say,
+ * unless a table in it stays. One step takes all rows of a story. A row that cannot go stays, and the marks in it are settled one by one.
+ */
+function markedRows(src: EditSource, removed: readonly DocRevision[], cleared: boolean): Edit[] {
+	const ranges = [...removed].sort((a, b) => a.cpStart - b.cpStart);
+	const marked = (cp: number) => {
+		let low = 0, high = ranges.length;
+		while (low < high) {
+			const middle = (low + high) >>> 1;
+			if (ranges[middle]!.cpEnd <= cp) low = middle + 1;
+			else high = middle;
+		}
+		return low < ranges.length && ranges[low]!.cpStart <= cp;
+	};
+	// A row with a table in it stays when the first row of that table does.
+	const goes = (table: DocTable, r: DocTable['rows'][number]): boolean => marked(src.ctx.extents[table.story].start + r.end - 1)
+		&& r.cells.every((c) => c.nestedTables.every((t) => !t.rows.length || goes(t, t.rows[0]!)));
+	const chosen: { readonly table: DocTable; readonly rows: ReadonlySet<number> }[] = [];
+	const visit = (tables: readonly DocTable[]) => {
+		for (const table of tables) {
+			const rows = new Set(table.rows.flatMap((r, n) => (goes(table, r) ? [n] : [])));
+			if (rows.size) chosen.push({ table, rows });
+			table.rows.forEach((r, n) => { if (!rows.has(n)) visit(r.cells.flatMap((c) => c.nestedTables)); });
+		}
+	};
+	if (ranges.length) visit(src.structure.tables);
+	if (!chosen.length) return [];
+	const held = cleared ? [] : heldContent(src, chosen.flatMap(({ table, rows }) => {
+		const base = src.ctx.extents[table.story].start;
+		return [...rows].map((n) => [base + table.rows[n]!.start, base + table.rows[n]!.end] as const);
+	}));
+	if (held.length) return held;
+	return [...STORY_ORDER].reverse().flatMap((story) => {
+		const parts = chosen.filter((x) => x.table.story === story).flatMap(({ table, rows }) => new TableEditor(src, table).removal(rows)).sort((a, b) => a.from - b.from);
+		return parts.length ? [{ story, parts }] : [];
+	}).map(({ parts }) => (s: EditSource) => writeParts(s, parts));
+}
+
+/** Steps that remove notes, comments and drawings anchored in these ranges, from the end; what cannot go stays. */
+function heldContent(src: EditSource, ranges: readonly (readonly [number, number])[]): Edit[] {
+	const inside = (cp: number) => ranges.some(([from, to]) => cp >= from && cp < to);
+	const found = [
+		...(['footnotes', 'endnotes', 'comments'] as const).flatMap((kind) => src.structure[kind].map((n, i) => ({ at: n.refCp, run: ((s) => removeNote(s, kind, i)) as Edit }))),
+		...src.objects.floatingShapes.map((x) => ({ at: x.cp, run: ((s) => removeShape(s, x.cp, x.spid)) as Edit })),
+	].filter((x) => inside(x.at)).sort((a, b) => b.at - a.at);
+	return found.map(({ run }) => (s) => {
+		let out = unchanged(s);
+		allowed(() => { out = run(s); });
+		return out;
+	});
 }
 
 function settleMarks(src: EditSource, accept: boolean, ranges: readonly DocRevision[], text: boolean, paragraph: ((from: number, to: number) => boolean) | undefined): EditOutcome {

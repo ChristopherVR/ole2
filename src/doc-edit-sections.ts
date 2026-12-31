@@ -9,13 +9,14 @@ import { removeBookmarks } from './doc-edit-bookmarks.js';
 import type { CpEdit, TableUpdates } from './doc-edit-cp.js';
 import { refuse } from './doc-edit-error.js';
 import { closingParagraph, documentLength } from './doc-edit-notes.js';
-import { neighbourFormatting, sliceRuns, storyAt, tableRole } from './doc-edit-ops.js';
+import { depth, neighbourFormatting, sliceRuns, storyAt, tableRole } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
 import type { Part } from './doc-edit-parts.js';
-import { concatBytes, inheritablePapx, prl } from './doc-edit-prl.js';
-import { paragraphAt, readBlock, writeEdit } from './doc-edit-source.js';
-import type { EditBlock, EditSource } from './doc-edit-source.js';
+import { concatBytes, inheritablePapx, prl, withTableMembership } from './doc-edit-prl.js';
+import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
+import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
+import type { DocFormatParagraph } from './doc-formatting.js';
 import { removeShape } from './doc-edit-shapes.js';
 import { chain } from './doc-edit-text.js';
 
@@ -111,8 +112,9 @@ function splitSection(src: EditSource, at: number, start: number, moved: number)
  * and takes over that page setup. As in Word, the next section also gets all
  * headers and footers of this one if it has none of its own; if it has any, even
  * an empty one that is not linked, those of this section go, with their drawings.
+ * With `join` text before the break runs on into the next section, as in Word.
  */
-export function deleteSectionBreak(src: EditSource, index: number): EditOutcome {
+export function deleteSectionBreak(src: EditSource, index: number, join = false): EditOutcome {
 	const { sections } = src.structure;
 	const section = sections[index] ?? refuse('stale-section');
 	if (index === sections.length - 1) refuse('last-section');
@@ -122,12 +124,12 @@ export function deleteSectionBreak(src: EditSource, index: number): EditOutcome 
 		const table = sectionTable(s);
 		const p = paragraphAt(s, mark);
 		const block = readBlock(s, p.cpStart, p.cpEnd);
-		const empty = block.text.length === 1;
+		const empty = block.text.length === 1, next = join && !empty ? s.paragraphs[paragraphIndexAt(s, mark) + 1] : undefined;
 		// Text before the break stays a paragraph of its own.
-		const part: Part = empty
+		const part: Part = next && depth(next) === depth(p) ? joined(s, p, next) : empty
 			? { from: p.cpStart, to: p.cpEnd, block: EMPTY, change: { at: mark, removed: 1, inserted: 0, before: false } }
 			: { from: p.cpStart, to: p.cpEnd, block: { ...block, text: `${block.text.slice(0, -1)}\r` }, change: { at: mark, removed: 1, inserted: 1, before: false } };
-		const moved = empty ? 1 : 0;
+		const moved = 1 - part.change!.inserted;
 		const tables: TableUpdates = new Map([[SECTIONS, plcBytes(
 			[...table.cps.slice(0, index + 1), ...table.cps.slice(index + 2).map((cp) => cp - moved)],
 			[...table.data.slice(0, index), ...table.data.slice(index + 1)],
@@ -142,6 +144,17 @@ export function deleteSectionBreak(src: EditSource, index: number): EditOutcome 
 		return writeParts(s, [part], tables);
 	}]);
 	return { ...outcome, items: { ...outcome.items, sections: -1, headersFooters: headerStarts(src) ? -SLOTS : 0 } };
+}
+
+/** Two paragraphs as one, which keeps the format of the first, as in Word. */
+function joined(src: EditSource, p: DocFormatParagraph, next: DocFormatParagraph): Part {
+	const block = readBlock(src, p.cpStart, next.cpEnd), [first, last] = block.paragraphs.map((x) => x.expanded ?? x) as [EditParagraph, EditParagraph];
+	const mark = p.cpEnd - 1 - p.cpStart;
+	return { from: p.cpStart, to: next.cpEnd, change: { at: p.cpEnd - 1, removed: 1, inserted: 0, before: false }, block: {
+		text: block.text.slice(0, mark) + block.text.slice(mark + 1),
+		runs: [...sliceRuns(block.runs, 0, mark), ...sliceRuns(block.runs, mark + 1, block.text.length)],
+		paragraphs: [{ length: block.text.length - 1, istd: first.istd, grpprl: withTableMembership(first.grpprl, last.grpprl) }],
+	} };
 }
 
 /** Text of the headers and footers of a section in the file; undefined when it continues all of those before it. */

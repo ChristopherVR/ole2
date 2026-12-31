@@ -6,7 +6,7 @@
  * @module doc-edit-tables
  */
 import type { CpEdit } from './doc-edit-cp.js';
-import { refuse } from './doc-edit-error.js';
+import { DocEditRefusal, refuse } from './doc-edit-error.js';
 import { FontEditor } from './doc-edit-fonts.js';
 import { borderOperand, characterEdits, integer, paragraphEdits } from './doc-edit-format.js';
 import type { DocBorderInput, DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
@@ -178,6 +178,12 @@ export class TableEditor {
 	}
 
 	remove(): EditOutcome {
+		this.#checkTable();
+		return writeParts(this.#src, [this.#emptied(0, this.#table.rows.length - 1)]);
+	}
+
+	/** Refuse when the table cannot go. */
+	#checkTable(): void {
 		const src = this.#src;
 		const start = this.#base + this.#table.start;
 		const end = this.#base + this.#table.end;
@@ -186,7 +192,6 @@ export class TableEditor {
 		const previous = src.paragraphs[paragraphIndexAt(src, start) - 1];
 		const next = src.paragraphs[paragraphIndexAt(src, end - 1) + 1];
 		if (previous && next && previous.cpEnd > this.#base && tableRole(previous) === 'row' && depth(previous) === this.#table.level && depth(next) >= this.#table.level) refuse('adjacent-tables');
-		return writeParts(src, [{ from: start, to: end, block: EMPTY, change: { at: start, removed: end - start, inserted: 0 } }]);
 	}
 
 	insertColumn(index: number, options: DocNewColumnOptions): EditOutcome {
@@ -468,19 +473,84 @@ export class TableEditor {
 
 	/** Delete a row. A merge that starts in it starts in the next row instead. */
 	deleteRow(row: DocTableRow): EditOutcome {
-		const open = this.#open(row);
-		checkRemoval(this.#src, open.start, open.end, true);
-		const parts: Part[] = [{ from: open.start, to: open.end, block: EMPTY, change: { at: open.start, removed: open.end - open.start, inserted: 0 } }];
-		const next = this.#table.rows[this.#table.rows.indexOf(row) + 1];
-		if (next && row.cells.some((c) => c.rowSpan > 1)) {
-			const below = this.#open(next);
-			for (const c of row.cells) {
-				if (c.rowSpan < 2) continue;
-				setVerticalMerge(below.tap.cells[next.cells.findIndex((n) => n.gridColumn === c.gridColumn)]!, c.rowSpan > 2 ? 'restart' : undefined);
-			}
-			parts.push(this.#close(below));
+		if (!row.props) refuse('unreadable-row');
+		checkRemoval(this.#src, this.#base + row.start, this.#base + row.end, true);
+		return writeParts(this.#src, this.#withoutRows(new Set([this.#table.rows.indexOf(row)])));
+	}
+
+	/** The parts of one edit that deletes these rows, or the table when they are all of it. Rows that cannot go are left out. */
+	removal(wanted: ReadonlySet<number>): Part[] {
+		const { rows } = this.#table;
+		if (wanted.size === rows.length && allowed(() => this.#checkTable())) return [this.#emptied(0, rows.length - 1)];
+		const gone = new Set<number>();
+		const free = (first: number, last: number) => allowed(() => checkRemoval(this.#src, this.#base + rows[first]!.start, this.#base + rows[last]!.end, true));
+		for (const [first, last] of blocksOf(wanted)) {
+			const list = Array.from({ length: last - first + 1 }, (_, i) => first + i);
+			const together = list.every((n) => rows[n]!.props) && free(first, last);
+			for (const n of list) if (together || (rows[n]!.props && free(n, n))) gone.add(n);
 		}
-		return writeParts(this.#src, parts);
+		// A table that has to stay keeps its rows.
+		if (gone.size === rows.length) return [];
+		let parts: Part[] = [];
+		allowed(() => { parts = this.#withoutRows(gone, true); });
+		return parts;
+	}
+
+	#emptied(first: number, last: number): Part {
+		const from = this.#base + this.#table.rows[first]!.start, to = this.#base + this.#table.rows[last]!.end;
+		return { from, to, block: EMPTY, change: { at: from, removed: to - from, inserted: 0 } };
+	}
+
+	/**
+	 * Parts that delete rows. A merge whose top row goes starts in the first row of it that stays, if two or more do.
+	 * With `join`, what is left of it continues a merge that then stands right above, as in Word when changes are settled.
+	 */
+	#withoutRows(gone: ReadonlySet<number>, join = false): Part[] {
+		const { rows } = this.#table;
+		const blocks = blocksOf(gone);
+		const parts = blocks.map(([first, last]) => this.#emptied(first, last));
+		// The rows that stay on both sides of a gap, and the one after them.
+		const near = (n: number, step: number) => { let i = n + step; while (gone.has(i)) i += step; return rows[i]; };
+		const cellAt = (row: DocTableRow | undefined, c: DocTableCell) => row?.cells.find((x) => x.gridColumn === c.gridColumn);
+		for (const [, last] of blocks) {
+			const row = rows[last + 1];
+			const above = near(last, -1), below = near(last + 1, 1);
+			const tops = row?.cells.flatMap((c, i) => {
+				if (c.props?.vertMerge !== 'continue') return [];
+				// The merge it belongs to started in a row that goes.
+				let top = last;
+				while (top > 0 && gone.has(top) && cellAt(rows[top], c)?.props?.vertMerge === 'continue') top--;
+				if (!gone.has(top)) return [];
+				return join && cellAt(above, c)?.props?.vertMerge ? [] : [i];
+			}) ?? [];
+			if (!row || !tops.length) continue;
+			const open = this.#open(row);
+			for (const i of tops) setVerticalMerge(open.tap.cells[i]!, cellAt(below, row.cells[i]!)?.props?.vertMerge === 'continue' ? 'restart' : undefined);
+			parts.push(this.#close(open));
+		}
+		return parts.sort((a, b) => a.from - b.from);
+	}
+}
+
+/** Runs of neighbouring numbers, in order. */
+function blocksOf(numbers: ReadonlySet<number>): [number, number][] {
+	const out: [number, number][] = [];
+	for (const n of [...numbers].sort((a, b) => a - b)) {
+		const last = out.at(-1);
+		if (last?.[1] === n - 1) last[1] = n;
+		else out.push([n, n]);
+	}
+	return out;
+}
+
+/** Whether a check or a step goes through without a refusal. */
+export function allowed(run: () => void): boolean {
+	try {
+		run();
+		return true;
+	} catch (error) {
+		if (error instanceof DocEditRefusal) return false;
+		throw error;
 	}
 }
 

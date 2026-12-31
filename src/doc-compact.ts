@@ -26,6 +26,7 @@ import { firstRunEndingAfter } from './doc-fkp-runs.js';
 import { buildBteTableBytes } from './ole-document-doc-fkp.js';
 import { buildClxBytes } from './ole-document-doc-pieces.js';
 import { listCompoundFile, buildCompoundFile } from './ole2-tree-write.js';
+import { wholeSectors } from './ole-document-doc-cfb.js';
 
 const PAGE = 512;
 const PAIRS = 154;
@@ -245,6 +246,9 @@ export interface DocCompactOptions {
 	readonly dropDamaged?: boolean;
 }
 
+/** pnChpFirst, cpnBteChp, pnPapFirst, cpnBtePap, pnLvcFirst and cpnBteLvc ([MS-DOC] 2.5.4 calls them reserved). */
+const PAGE_COUNTS = [112, 116, 124, 128, 136, 140];
+
 /** The document rebuilt from what it uses. */
 export function compactDocument(src: EditSource, { dropUnused = false, dropDamaged = false }: DocCompactOptions = {}): EditOutcome & { losses: readonly DocCompactLoss[] } {
 	const sources = [src, ...(hasAutoText(src) ? [openEditSource(swapDocuments(src.bytes))] : [])];
@@ -313,6 +317,9 @@ export function compactDocument(src: EditSource, { dropUnused = false, dropDamag
 		head[ctx.fib.flags1Offset]! &= ~4;
 		v.setUint32(24, stored[n]!.pieces[0]!.piece.fc, true);
 		v.setUint32(28, stored[n]!.fcEnd, true);
+		// The first formatting pages and their number, which programs before Word 2000 used. Word refuses a file
+		// that states more pages than it has; 0, as newer versions write it, leaves them to the page tables.
+		for (const at of PAGE_COUNTS) v.setUint32(at, 0, true);
 		const content = (index: number): Uint8Array => {
 			const cut = names[n]?.get(index);
 			if (cut) return cut;
@@ -380,7 +387,7 @@ export function compactDocument(src: EditSource, { dropUnused = false, dropDamag
 
 /** A new compound file with the new streams, without the unused table stream and the storages of deleted objects. */
 function rebuildContainer(src: EditSource, word: Uint8Array, table: Uint8Array, data: Uint8Array | undefined, storages: ReadonlySet<string>): Uint8Array {
-	const { nodes, options } = listCompoundFile(src.bytes, { strict: true });
+	const { nodes, options } = listCompoundFile(wholeSectors(src.bytes), { strict: true });
 	const own = src.ctx.fib.tableStreamName;
 	const other = own === '1Table' ? '0Table' : '1Table';
 	return buildCompoundFile(nodes.flatMap((node) => {
