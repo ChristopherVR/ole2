@@ -58,6 +58,53 @@ function laneOf(low: number, high: number, taken: readonly (readonly [number, nu
 	return { at: below > above ? mean(low, under) : mean(over, high), known };
 }
 
+/** Narrowest gap that a line takes: a width of 0.016 inch was taken and one of 0.015 was not. */
+const NARROWEST = 1 / 64;
+/** Gaps whose widths, or whose distances from the middle, differ by less are as good as each other. Visio then
+ * decides by rounding. */
+const EQUAL = 1e-5;
+/** Above this share of the area, a shape that lies over an end hides it and other rules apply. The highest share
+ * that was seen to make no difference in every sample is 0.72. */
+const HIDDEN = 2 / 3;
+
+/** The middle of the widest gap between `low` and `high` that `accepts` it; of two equally wide ones that nearer
+ * to the middle. Undefined where none will do. `accepts` gives undefined where rounding decides. */
+function widestLane(
+	low: number,
+	high: number,
+	taken: readonly (readonly [number, number])[],
+	accepts: (at: number) => boolean | undefined,
+): VsdLane | undefined {
+	let best: { at: number; width: number; off: number } | undefined;
+	let level = false;
+	/** Widest gap of which it is not known whether Visio takes it. */
+	let doubtful: { at: number; width: number } | undefined;
+	const add = (from: number, to: number): void => {
+		const [at, width] = [mean(from, to), to - from];
+		const accepted = width >= NARROWEST - 5e-4 && accepts(at);
+		if (accepted === false) return;
+		if (accepted === undefined || width < NARROWEST + 5e-4) {
+			if (!doubtful || width > doubtful.width) doubtful = { at, width };
+			return;
+		}
+		const off = Math.abs(at - mean(low, high));
+		const wider = best ? width - best.width : 1;
+		const nearer = best ? best.off - off : 1;
+		if (wider < -EQUAL || (wider < EQUAL && nearer < -EQUAL)) return;
+		level = wider < EQUAL && nearer < EQUAL;
+		best = { at, width, off };
+	};
+	let at = low;
+	for (const [from, to] of [...taken].sort((p, q) => p[0] - q[0])) {
+		if (at >= high) break;
+		if (from > at) add(at, Math.min(from, high));
+		at = Math.max(at, to);
+	}
+	if (at < high) add(at, high);
+	if (doubtful && (!best || doubtful.width > best.width - EQUAL)) return { at: (best ?? doubtful).at, known: false };
+	return best && { at: best.at, known: !level };
+}
+
 /** Lanes among shapes and the lines of connectors that join other shapes. */
 export function vsdLanes(
 	obstacles: readonly VsdRouteObstacle[],
@@ -68,7 +115,13 @@ export function vsdLanes(
 ) {
 	const covers = (box: VsdBox): boolean => joined.some((end) =>
 		box.left < end.right && box.right > end.left && box.bottom < end.top && box.top > end.bottom);
-	const lane = (low: number, high: number, ends: readonly [number, number], names: readonly [Side, Side, Side, Side], stub: number, avenue: number) => {
+	const hides = (box: VsdBox): boolean => joined.some((end) => {
+		const width = Math.min(box.right, end.right) - Math.max(box.left, end.left);
+		const height = Math.min(box.top, end.top) - Math.max(box.bottom, end.bottom);
+		return width > 0 && height > 0 && width * height > HIDDEN * (end.right - end.left) * (end.top - end.bottom);
+	});
+	/** What stands between two lines across the way. */
+	const between = (low: number, high: number, ends: readonly [number, number], names: readonly [Side, Side, Side, Side], stub: number) => {
 		const [near, far, start, stop] = names;
 		const [first, last] = [Math.min(...ends), Math.max(...ends)];
 		const along = lines.filter((line) => line[far] - line[near] < EPSILON);
@@ -76,7 +129,7 @@ export function vsdLanes(
 			(box) => box[far] > low && box[near] < high && box[stop] > first && box[start] < last,
 		);
 		let unsure = false;
-		const found = laneOf(low, high, taken.map((box: VsdRouteObstacle) => {
+		const parts = taken.map((box: VsdRouteObstacle): [number, number] => {
 			const leaves = (side: Side): boolean => {
 				if (!box.leaving?.some((item) => item.side === side && within(item.at, first, last))) return false;
 				if (box.bare !== 'unsure') return !box.bare?.includes(side);
@@ -84,18 +137,35 @@ export function vsdLanes(
 				return true;
 			};
 			return [box[near] - (leaves(near) ? stub : 0), box[far] + (leaves(far) ? stub : 0)];
-		}), taken.some(covers) ? Math.max(LEAST_COVERED, avenue * COVERED_SHARE) : LEAST);
+		});
+		return { parts, unsure, covered: taken.some(covers) };
+	};
+	const upright = ['left', 'right', 'bottom', 'top'] as const;
+	const level = ['bottom', 'top', 'left', 'right'] as const;
+	const stubs = {
+		x: Math.min(avenueSize.x * AVENUE_SHARE, lineToNode.x * NODE_SHARE),
+		y: Math.min(avenueSize.y * AVENUE_SHARE, lineToNode.y * NODE_SHARE),
+	};
+	const lane = (axis: 'x' | 'y', low: number, high: number, ends: readonly [number, number]): VsdLane => {
+		const { parts, unsure, covered } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis]);
+		const found = laneOf(low, high, parts, covered ? Math.max(LEAST_COVERED, avenueSize[axis] * COVERED_SHARE) : LEAST);
 		return unsure ? { ...found, known: false } : found;
 	};
 	return {
+		/** Whether a shape hides one of the two nearly or altogether. */
+		isHidden: obstacles.some(hides),
+		/** The widest gap for a line along an axis that starts at a place that `accepts` it. */
+		widest: (axis: 'x' | 'y', [low, high]: readonly [number, number], ends: readonly [number, number], accepts: (at: number) => boolean | undefined = () => true): VsdLane | undefined => {
+			const { parts, unsure } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis]);
+			const found = widestLane(low, high, parts, accepts);
+			return found && unsure ? { ...found, known: false } : found;
+		},
 		/** Whether a shape lies over one of the two. */
 		isCovered: obstacles.some(covers),
 		/** Lane of an upright line between two heights. */
-		laneX: (low: number, high: number, ends: readonly [number, number]) =>
-			lane(low, high, ends, ['left', 'right', 'bottom', 'top'], Math.min(avenueSize.x * AVENUE_SHARE, lineToNode.x * NODE_SHARE), avenueSize.x),
+		laneX: (low: number, high: number, ends: readonly [number, number]) => lane('x', low, high, ends),
 		/** Lane of a level line between two sides. */
-		laneY: (low: number, high: number, ends: readonly [number, number]) =>
-			lane(low, high, ends, ['bottom', 'top', 'left', 'right'], Math.min(avenueSize.y * AVENUE_SHARE, lineToNode.y * NODE_SHARE), avenueSize.y),
+		laneY: (low: number, high: number, ends: readonly [number, number]) => lane('y', low, high, ends),
 	};
 }
 

@@ -71,7 +71,7 @@ describe('VSD line jumps', () => {
 			drawing.lines.forEach((line, i) => expect(isDrawn(line, after[i]!), JSON.stringify(item)).toBe(true));
 			counts.moved++;
 		}
-		expect(counts).toEqual({ drawn: 115, jumps: 96, moved: 85, refused: 45 });
+		expect(counts).toEqual({ drawn: 130, jumps: 109, moved: 128, refused: 2 });
 	}, 60_000);
 
 	it('go when Visio draws the lines of an opened drawing again and their order decides', () => {
@@ -107,7 +107,7 @@ describe('VSD line jumps', () => {
 			const jumps = (lines: readonly string[]) => lines.join().match(/[am]/g)?.length ?? 0;
 			counts.lost += Number(jumps(after) < jumps(before));
 		}
-		expect(counts).toEqual({ right: 56, lost: 43, refused: 4 });
+		expect(counts).toEqual({ right: 59, lost: 45, refused: 1 });
 	}, 60_000);
 
 	it('stay in a line of which the arcs are not known when a connector under it is deleted', () => {

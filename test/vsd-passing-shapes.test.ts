@@ -77,6 +77,6 @@ describe('VSD connectors that a shape comes near or leaves', () => {
 			counts[result] = (counts[result] ?? 0) + 1;
 		}
 		// No case may come out as `other`. Those without a start are drawn by Visio in a way that is refused here.
-		expect(counts).toEqual({ 'as Visio, stays': 166, 'as Visio, changes': 48, refused: 60, 'no start': 36 });
+		expect(counts).toEqual({ 'as Visio, stays': 206, 'as Visio, changes': 86, refused: 11, 'no start': 7 });
 	}, 180_000);
 });

@@ -20,6 +20,7 @@ import {
 } from './vsd-route-boxes.js';
 
 import { vsdLanes, type VsdRouteObstacle } from './vsd-route-lanes.js';
+import { vsdTurnRoute } from './vsd-route-turns.js';
 import { vsdPointBend, vsdPointRoute, type VsdGluedPoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
@@ -230,7 +231,8 @@ export function vsdRoute(
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };
 		}
 	}
-	const { laneX, laneY, isCovered } = vsdLanes(obstacles, lines, [a, b], spacing);
+	const lanes = vsdLanes(obstacles, lines, [a, b], spacing);
+	const { laneX, laneY, isCovered } = lanes;
 
 	const finish = (path: readonly Point[], known: boolean, clear = true, exact = from.exact && to.exact): VsdRoute => {
 		let sure = known && exact;
@@ -329,6 +331,11 @@ export function vsdRoute(
 		}
 		if (gapX <= EPSILON && gapY <= EPSILON) {
 			return plain && finish(plain.path, false, false);
+		}
+		if (plain && !open && !pinned && !from.at && !to.at) {
+			const turned = vsdTurnRoute(a, b, spacing, lanes);
+			const sure = !!turned?.known && !lanes.isHidden;
+			return finish(turned?.path ?? plain.path, sure && (wide || turned.path.length !== 3), sure);
 		}
 		// With other spacing, and to an end that is not glued, the shapes alone tell which way the line takes.
 		if (plain && (open || !usual)) {

@@ -170,7 +170,10 @@ export function vsdBoxRoute(
 		return { path: [{ x: from, y: ay }, { x, y: ay }, { x, y: by }, { x: to, y: by }], known };
 	};
 	// One bend, with room for both lines.
-	const clear = { x: spacing.avenueSize.x / 3 - EPSILON, y: spacing.avenueSize.y / 3 - EPSILON };
+	const clear = {
+		x: Math.min(spacing.avenueSize.x / 3, spacing.lineToNode.x) - EPSILON,
+		y: Math.min(spacing.avenueSize.y / 3, spacing.lineToNode.y) - EPSILON,
+	};
 	const upright: Turn[] = [];
 	const level: Turn[] = [];
 	for (const v of ['up', 'down'] as const) {

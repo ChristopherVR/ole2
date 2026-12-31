@@ -315,8 +315,8 @@ export function leadVsdConnectors(
 		const { id } = sheet.shape;
 		const plan = (among: readonly VsdConnectorLine[]): PlannedRoute => planVsdRoute(sheets, glue, id, false, among, now);
 		const next = path && glue.length ? planFreeEnd(glue, () => plan(after)) : undefined;
-		// Whether Visio leads it before or after the glued ones is not known, so both must give the same.
-		const settled = !work.length || !next || samePath(plan(lines).path, next.path);
+		// Whether Visio leads it before or after each of the glued ones is not known, so all must give the same.
+		const settled = !next || mixedLines(lines, routes.slice(0, work.length)).every((among) => samePath(plan(among).path, next.path));
 		// Led anew or not, such a connector keeps the path that it has.
 		led.set(id, wake === 'wakes' ? 0 : NaN);
 		if (next && settled && !next.reason && samePath(next.path, path)) continue;
@@ -333,6 +333,24 @@ export function leadVsdConnectors(
 		}
 	}
 	placeVsdRoutes(sheets, routes, lines, led);
+}
+
+/** Connectors that are led one by one while another waits, at most. Beyond that only the first and last state count. */
+const MAX_MIXED = 32;
+
+/** The lines while some of them were led already: none of them, one, and all but one. */
+function mixedLines(lines: readonly VsdConnectorLine[], routes: readonly PlacedRoute[]): VsdConnectorLine[][] {
+	if (!routes.length) return [];
+	const led = routes.map(({ connectorId: id, ends, path }) => ({ id, ends, path, jumps: [] }));
+	const mixed = (has: (i: number) => boolean): VsdConnectorLine[] => {
+		const now = new Map(led.map((line, i) => [line.id, has(i) ? line : undefined]));
+		return [
+			...lines.filter(({ id }) => !now.get(id)),
+			...led.filter((line, i) => has(i) && isRightAngledVsdPath(line.path)),
+		];
+	};
+	const some = led.length > 1 && led.length <= MAX_MIXED ? led : [];
+	return [mixed(() => false), ...some.flatMap((_, one) => [mixed((i) => i === one), ...(led.length > 2 ? [mixed((i) => i !== one)] : [])])];
 }
 
 /** A plan for a connector that may have an end that is not glued; undefined where such a one is not known. */

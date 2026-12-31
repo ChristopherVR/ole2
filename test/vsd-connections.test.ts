@@ -111,7 +111,11 @@ describe('VSD dynamic connectors', () => {
 		move({ pinX: 9, pinY: 11 })();
 		move({ pinX: 9, pinY: 8 })();
 		block.setFormula('ObjType', '1');
-		expectRefusal(doc, 'obstructed-connector', move({ pinX: 9, pinY: 11 }));
+		move({ pinX: 9, pinY: 11 })();
+		// In the very middle it leaves two equal gaps, and rounding decides which one Visio takes.
+		const { pinY } = page.shape(2).transform!;
+		block.transform = { ...block.transform!, pinY, height: 0.3, localPinY: 0.15 };
+		expectRefusal(doc, 'obstructed-connector', move({ pinX: 9, pinY }));
 		expectRefusal(doc, 'glued-connector', () => page.addConnector(2, 2));
 		expectRefusal(doc, 'missing-shape', () => page.addConnector(2, 99));
 	});
