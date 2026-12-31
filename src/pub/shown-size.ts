@@ -7,7 +7,7 @@
 import { getProp, PROP } from '../ppt/edit/shape-props.js';
 import { CELL, diagonalOf, gridOf, type CellPlace, type PubCellDiagonal } from './edit-table.js';
 import { formatStoryCharacters } from './edit-text.js';
-import { frameOf, pageTurn } from './geometry.js';
+import { frameOf } from './geometry.js';
 import { numberOf } from './fields.js';
 import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
@@ -41,21 +41,21 @@ function areasOf(session: PubSession, handle: number): TextArea[] {
 	const count = Math.max(1, prop(COLUMN_COUNT, 1));
 	const gap = prop(COLUMN_GAP, 0) / EMU + GAP_LINE;
 	const column = (width - gap * (count - 1)) / count;
-	const obstacles = obstaclesOf(session, handle, { x: frame.x / EMU + left, y: frame.y / EMU + top, width: inner[0], height: inner[1] }, vertical);
+	const obstacles = obstaclesOf(session, handle, { left, top, width: inner[0], height: inner[1] }, vertical);
 	if (!obstacles.length) return Array.from({ length: count }, () => plainArea(column, height));
-	if (pageTurn(session, found).angle) refusePub('Text around another shape cannot be measured in a turned frame');
 	return Array.from({ length: count }, (_, i) => areaAround(i * (column + gap), column, height, obstacles));
 }
 /** Lines of a text in all of its frames; `areas` are the columns of each frame. */
 export interface ShownText {
 	readonly frames: readonly { readonly handle: number; readonly first: number; readonly areas: readonly TextArea[] }[];
-	readonly lay: (to: number) => TextFlow;
+	/** Without a size, the letters keep theirs. */
+	readonly lay: (to?: number) => TextFlow;
 	/** The same without the shapes that the text runs around. */
-	readonly layFree: (to: number) => TextFlow;
+	readonly layFree: (to?: number) => TextFlow;
 	/** The same in one column without an end. */
-	readonly layWhole: (to: number) => TextFlow;
+	readonly layWhole: (to?: number) => TextFlow;
 }
-export function shownText(session: PubSession, story: number, source: TextSource, measure: PubTextMeasure, options: PubMeasureOptions, change: (to: number) => (size: number) => number): ShownText {
+export function shownText(session: PubSession, story: number, source: TextSource, measure: PubTextMeasure, options: PubMeasureOptions, change: (to?: number) => (size: number) => number): ShownText {
 	let first = 0;
 	const frames = session.framesOf(story).map((handle) => {
 		const areas = areasOf(session, handle);
@@ -65,7 +65,8 @@ export function shownText(session: PubSession, story: number, source: TextSource
 	const all = frames.flatMap((frame) => frame.areas);
 	const hyphenate = readHyphenation(session, story) ? options.hyphenate : undefined;
 	const free = all.map((area) => plainArea(area.width, area.height));
-	const layIn = (areas: readonly TextArea[]) => (to: number): TextFlow => flowText(source, areas, measure, change(to), hyphenate);
+	const vertical = source.inserts !== undefined && numberOf(session.fields(frames[0]!.handle), SHAPE.orientation) === VERTICAL;
+	const layIn = (areas: readonly TextArea[]) => (to?: number): TextFlow => flowText({ ...source, vertical }, areas, measure, change(to), hyphenate);
 	return { frames, lay: layIn(all), layFree: layIn(free), layWhole: layIn([plainArea(all.at(-1)!.width)]) };
 }
 
@@ -73,21 +74,29 @@ export function shownText(session: PubSession, story: number, source: TextSource
 export function sizeInFrame(session: PubSession, handle: number, story: number, source: TextSource, measure: PubTextMeasure, options: PubMeasureOptions): { readonly size: PubTextSize; readonly resize: (size: number) => number } {
 	const fit = readTextFit(session, story);
 	const stored = source.mark.fontSizePoints;
-	const change = (to: number) => (size: number): number => (fit === 'bestFit' || (fit === 'shrink' && size === stored) ? to : size);
+	const change = (to: number | undefined) => (size: number): number => (to !== undefined && (fit === 'bestFit' || (fit === 'shrink' && size === stored)) ? to : size);
 	const { frames, lay, layFree, layWhole } = shownText(session, story, source, measure, options, change);
 	const { first, areas } = frames.find((frame) => frame.handle === handle)!;
 	const last = frames.at(-1)!;
 	const end = last.first + last.areas.length - 1;
+	// Publisher often stops at another size there, and no rule was found.
+	if (fit === 'bestFit' && source.inserts && last.areas.length > 1) refusePub('The best fitting size of text in columns with shapes, phonetic guides or horizontal text in vertical text in it is not known');
 	const lowest = last.areas.at(-1)!.height;
 	const start = (fit === 'shrink' ? sizeBefore(session, story) : undefined) ?? stored ?? source.runs[0]?.effective.fontSizePoints;
 	if (fit !== 'none' && start === undefined) refusePub('The text has no size to change');
+	let changed = fit === 'shrink';
 	const laidOut = (size: number): { height: number; lines: number; cut: number | undefined } => {
 		// Publisher looks for the size as if nothing were in the way of the text.
-		const { lines, heights, cut } = layFree(size);
+		// The first time all letters have their own sizes.
+		const to = changed ? size : undefined;
+		changed = true;
+		const { lines, depths: heights, cut } = layFree(to);
 		// The fullest column counts, or all of the text in one column when it does not find room.
-		const height = last.areas.length === 1 || heights[end]! <= lowest + NEAR ? Math.max(...heights.slice(last.first)) : layWhole(size).heights[0]!;
+		const height = last.areas.length === 1 || heights[end]! <= lowest + NEAR ? Math.max(...heights.slice(last.first)) : layWhole(to).depths[0]!;
 		return { height, lines: lines.length, cut };
 	};
+	// Shapes that no size makes room for overflow like the text.
+	const crowded = (): boolean => fit !== 'none' && source.inserts !== undefined && laidOut(shown).height > lowest + NEAR;
 	const shown = fit === 'none' ? (stored ?? 0) : fitSize(fit, start!, lowest, source.text.length, laidOut);
 	const flow = lay(shown);
 	const inside = flow.lines.filter((line) => line.area >= first && line.area < first + areas.length);
@@ -97,7 +106,7 @@ export function sizeInFrame(session: PubSession, handle: number, story: number, 
 			...(fit === 'none' ? {} : { fontSizePoints: shown }),
 			heightPoints: Math.max(...own.map((column) => column.heightPoints)),
 			lineCount: own.reduce((sum, column) => sum + column.lineCount, 0),
-			overflows: flow.lines.length > 1 && flow.heights[end]! > lowest + NEAR,
+			overflows: (flow.lines.length > 1 && flow.heights[end]! > lowest + NEAR) || crowded(),
 			...(own.length > 1 ? { columns: Object.freeze(own.map((column) => Object.freeze(column))) } : {}),
 			lines: Object.freeze(inside.map(({ start: from, end: to, area, top, height }) => Object.freeze({ start: from, end: to, column: area - first, topPoints: rounded(top), heightPoints: rounded(height) }))),
 		}),
@@ -187,7 +196,7 @@ export function shownRows(session: PubSession, handle: number, sourceOf: (index:
 					Math.max(...halves.map((half) => {
 						const { cell: { second }, index: at } = half;
 						const [, above, , under] = sides(half.cell);
-						return flowText(sourceOf(at), [halfOf(width, height, sides(half.cell), direction, second)], measure, undefined, hyphenate).heights[0]! + above + under;
+						return flowText(sourceOf(at), [halfOf(width, height, sides(half.cell), direction, second)], measure, undefined, hyphenate).depths[0]! + above + under;
 					})),
 				)
 			: layText(sourceOf(index), width - left - right, measure, undefined, hyphenate).height + top + bottom;

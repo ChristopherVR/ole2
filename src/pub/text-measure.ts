@@ -8,6 +8,7 @@
 import { flowText, plainArea } from './text-flow.js';
 import type { PubCharacterFormat, PubParagraphFormat } from './text-format.js';
 import type { PubTextFit } from './text-fit.js';
+import type { TextInsert } from './text-inserts.js';
 
 export interface PubTextExtent {
 	/** Width in points. */
@@ -18,6 +19,12 @@ export interface PubTextExtent {
 	 * size for Arial.
 	 */
 	readonly lineHeight: number;
+	/**
+	 * Part of the line below the letters without a tail, in points: the typographic
+	 * descender, .2105 times the size for Arial. Asked for only where shapes or
+	 * phonetic guides stand in horizontal text.
+	 */
+	readonly descent?: number;
 }
 /** Measures text without a line break in one format. Called with an empty text for the height of an empty line. */
 export type PubTextMeasure = (text: string, format: PubCharacterFormat) => PubTextExtent;
@@ -59,6 +66,10 @@ export interface TextSource {
 	readonly runs: readonly { readonly start: number; readonly end: number; readonly effective: PubCharacterFormat }[];
 	/** Format of the mark that ends the text. */
 	readonly mark: PubCharacterFormat;
+	/** Shapes, phonetic guides and horizontal text in vertical text, in reading order. */
+	readonly inserts?: readonly TextInsert[];
+	/** The lines run down the page. */
+	readonly vertical?: boolean;
 }
 type Resize = (size: number) => number;
 interface Laid {
@@ -68,10 +79,10 @@ interface Laid {
 	readonly cut: number | undefined;
 }
 
-/** Height of a text in lines of one width. */
+/** Height of a text, with the shapes in it, in lines of one width. */
 export function layText(source: TextSource, width: number, measure: PubTextMeasure, resize?: Resize, hyphenate?: PubMeasureOptions['hyphenate']): Laid {
-	const { lines, heights, cut } = flowText(source, [plainArea(width)], measure, resize, hyphenate);
-	return { height: heights[0]!, lines: lines.length, cut };
+	const { lines, depths, cut } = flowText(source, [plainArea(width)], measure, resize, hyphenate);
+	return { height: depths[0]!, lines: lines.length, cut };
 }
 
 const FULL = 0.95;
@@ -84,6 +95,9 @@ const CLOSE = 0.001;
 const MANY_LETTERS = 30;
 /** Highest size that Publisher looks at when it does not know one that is too large. */
 const HIGHEST = 999.6;
+
+/** After so many sizes Publisher gives up. */
+const MOST_STEPS = 24;
 
 const { fround } = Math;
 /** To a tenth of a point, in the single precision that Publisher counts in; it decides what happens to halves. */
@@ -104,7 +118,8 @@ export function fitSize(fit: Exclude<PubTextFit, 'none'>, size: number, room: nu
 	const none = fit === 'shrink' ? shown(least) : size;
 	let now = fround(size);
 	let below: number = fit === 'shrink' ? least : 0, above = Number.POSITIVE_INFINITY, highest = HIGHEST;
-	for (let i = 0; i < 60; i++) {
+	for (let i = 0; ; i++) {
+		if (i >= MOST_STEPS) return below > least ? shown(below) : size;
 		const { height, cut } = lay(shown(now));
 		// Without a size that is too large, twice the one that the first lines ask for is.
 		if (!i && height > 0) highest = Math.min(HIGHEST, tenth((2 * now * room) / height));

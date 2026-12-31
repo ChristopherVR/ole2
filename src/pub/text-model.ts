@@ -18,6 +18,7 @@ import {
 	type PubParagraphChange,
 	type PubParagraphFormat,
 } from './text-format.js';
+import { fieldInserts, shapeInserts } from './text-inserts.js';
 import type { TextSource } from './text-measure.js';
 import { moveIntoText } from './inline-shapes.js';
 import { isLink, readTokens, tokenKind, tokenText, TOKEN_KIND, type PubFieldKind } from './tokens.js';
@@ -62,6 +63,8 @@ export interface PubTextField extends TextRange {
 	readonly guide?: PubPhoneticGuide;
 }
 
+/** Marks of shapes and of fields with text of their own. */
+const INSERTS = /[\ufffc\ufeff]/;
 const lookAt = (runs: readonly QuillRun[], position: number): readonly PubField[] =>
 	runs.find((run) => run.end > position)?.fields ?? [];
 
@@ -160,7 +163,11 @@ export class PubText {
 			const at = base + part.end;
 			return characterFormat(effectiveCharacters(lookAt(quill.characters, at), lookAt(quill.paragraphs, at), tables), tables);
 		});
-		return { text: this.text, paragraphs: this.paragraphs, runs: this.runs, mark };
+		const text = this.text;
+		if (!INSERTS.test(text)) return { text, paragraphs: this.paragraphs, runs: this.runs, mark };
+		const shapes = this.#read((session, { part }) => shapeInserts(session, this.#story, part));
+		const inserts = [...shapes, ...fieldInserts(this.fields)].sort((a, b) => a.start - b.start);
+		return { text, paragraphs: this.paragraphs, runs: this.runs, mark, inserts };
 	}
 	get paragraphs(): readonly PubParagraph[] {
 		return this.#read(({ quill, tables }, { base, part }) => {
