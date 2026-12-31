@@ -12,7 +12,7 @@ import { DESIGNS } from './design-layouts.js';
 import { CALENDARS, readDesignObject, setDesignObject, setDesignPart, type PubDesignObject, type PubMonth } from './design-objects.js';
 import { checkPictures, collectPictures, fileOf, readPictures, type DesignPictures, type PubDesignPictures } from './design-pictures.js';
 import type { DesignLayouts, DesignPart, DesignRow } from './design-types.js';
-import { drawRows, GROUND, isWhite, keyOf, placed, rowOf, type Drawing, type Row, type Space } from './draw-design.js';
+import { drawRows, GROUND, isWhite, keyOf, placed, rowOf, wrapOf, type Drawing, type Row, type Space } from './draw-design.js';
 import { deleteShape, group, moveToGroup } from './edit-shapes.js';
 import { scaleGroup } from './geometry.js';
 import type { PubFillChange, PubPage, PubRect, PubShape } from './model.js';
@@ -144,10 +144,10 @@ const fits = ({ form }: Row, { type, presetType }: PubShape): boolean => {
 	const wanted = ({ text: 'textBox', design: 'group', control: 'formControl', line: 'line', table: 'table' } as const)[form];
 	return wanted ? type === wanted : presetType === form;
 };
-/** Another picture of the gallery goes with its design; one of the user stays. */
-function showsOther({ look }: Row, leaf: Leaf): boolean {
+/** Another picture of the gallery goes with its design; one of the user stays. An example stays unless the caller has the next one. */
+function showsOther({ look }: Row, leaf: Leaf, pictures: DesignPictures): boolean {
 	const shown = fileOf(leaf.shape.picture?.fileName ?? '');
-	return look.picture !== undefined && !look.picture.example && shown !== look.picture.file && shown === leaf.look?.picture?.file;
+	return look.picture !== undefined && (!look.picture.example || pictures.has(look.picture.file)) && shown !== look.picture.file && shown === leaf.look?.picture?.file;
 }
 /** Take a shape out of its groups and to the front of the page. */
 function lift(session: PubSession, page: PubPage, shape: PubShape): void {
@@ -216,13 +216,15 @@ export function redrawDesign(session: PubSession, page: PubPage, shape: PubShape
 		const alike = free.filter((leaf) => leaf.key === keyOf(row));
 		const leaf = free.find((item) => item.path === path) ?? (alike.length === 1 ? alike[0] : undefined);
 		if (!leaf) return ['text', 'table', 'design', 'picture'].includes(row.form) && isGone(row, path) ? null : undefined;
-		if (!fits(row, leaf.shape) || showsOther(row, leaf)) return undefined;
+		if (!fits(row, leaf.shape) || showsOther(row, leaf, pictures)) return undefined;
 		used.add(leaf.shape.id);
-		if (path !== `/${keyOf(row)}` || leaf.shape.parentId !== shape.id) lift(session, page, leaf.shape);
+		// Text goes around a part as its design says, unless the user chose something else.
+		const keepWrap = !leaf.look || leaf.shape.wrap !== wrapOf({ ...row, look: leaf.look });
+		if (path !== `/${keyOf(row)}` || leaf.shape.parentId !== shape.id || (!keepWrap && leaf.shape.wrap !== wrapOf(row))) lift(session, page, leaf.shape);
 		const { borderArt } = leaf.shape;
 		// An edge that the user chose stays if both designs draw it alike.
 		const isOwn = borderArt !== undefined && borderArt.name !== leaf.look?.art?.[0];
-		return { shape: leaf.shape, keepLine: isOwn || (leaf.look !== undefined && hasLine(leaf.look) && lineOf(leaf.look) === lineOf(row.look)) };
+		return { shape: leaf.shape, keepLine: isOwn || (leaf.look !== undefined && hasLine(leaf.look) && lineOf(leaf.look) === lineOf(row.look)), keepWrap };
 	};
 	for (const item of old.own) if (item.parentId !== shape.id) lift(session, page, item);
 	const scale = layouts.lettersStay ? 1 : Math.min(ground.width / layout.size[0], ground.height / layout.size[1]);

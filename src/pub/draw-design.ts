@@ -15,7 +15,7 @@ import { dressText } from './design-text.js';
 import type { DesignFrame, DesignLine, DesignPart, DesignRow } from './design-types.js';
 import { group } from './edit-shapes.js';
 import { isSideways } from './geometry.js';
-import type { PubFillChange, PubPage, PubRect, PubShape } from './model.js';
+import type { PubFillChange, PubPage, PubRect, PubShape, PubWrap } from './model.js';
 import type { PubSession } from './session.js';
 import type { PubTextMeasure } from './text-measure.js';
 
@@ -33,7 +33,7 @@ export interface Drawing {
 	readonly texts?: { readonly [tag: number]: string };
 	readonly days?: readonly (readonly string[])[];
 	/** The shape that already is this part, or null for one that is to be left out. */
-	readonly take?: (row: Row, path: string) => { readonly shape: PubShape; readonly keepLine: boolean } | null | undefined;
+	readonly take?: (row: Row, path: string) => { readonly shape: PubShape; readonly keepLine: boolean; readonly keepWrap?: boolean } | null | undefined;
 }
 export interface Row {
 	readonly tag: number;
@@ -161,6 +161,8 @@ export const GROUND = 1;
 
 /** Texts of several lines: stories, descriptions, lists of points and places. */
 const HYPHENATED: ReadonlySet<number> = new Set([488, 685, 701, 1339]);
+/** How the text of the page goes around a part. */
+export const wrapOf = ({ form, look }: Row): PubWrap => look.wrap ?? (form === 'line' ? 'none' : ['text', 'picture', 'table'].includes(form) ? 'square' : 'through');
 function drawLeaf(drawing: Drawing, row: Row, space: Space, path: string): number | undefined {
 	const { session, measure } = drawing;
 	const place = placed(row, space);
@@ -168,12 +170,13 @@ function drawLeaf(drawing: Drawing, row: Row, space: Space, path: string): numbe
 	if (taken === null) return undefined;
 	let shape = taken?.shape;
 	if (shape) {
+		if (row.form !== 'control' && !taken?.keepWrap && shape.wrap !== wrapOf(row)) shape.wrap = wrapOf(row);
 		if (row.form !== 'picture') shape.rotationDegrees = 0;
 		if (row.form === 'table') dressTable(session, shape, row.look.table!, emuOf(place));
 		else shape.setFrame(row.form === 'picture' && shape.picture && !row.look.picture ? fitted(place, shape.frame) : place);
 	} else {
 		shape = create(drawing, row, place);
-		if (row.form !== 'control') shape.wrap = row.look.wrap ?? (row.form === 'line' ? 'none' : ['text', 'picture', 'table'].includes(row.form) ? 'square' : 'through');
+		if (row.form !== 'control') shape.wrap = wrapOf(row);
 		if (row.form === 'text') shape.hyphenation = HYPHENATED.has(row.tag);
 		if (row.form === 'table') dressTable(session, shape, row.look.table!, emuOf(place));
 		if (row.tag) setDesignPart(session, shape.id, { tag: row.tag, instance: row.instance + (row.tag === GROUND ? 0 : drawing.base) });

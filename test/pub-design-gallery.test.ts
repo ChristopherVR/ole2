@@ -125,6 +125,20 @@ describe('pictures of the gallery', () => {
 		const files = read(document).map((group) => picture(group)?.picture?.fileName);
 		expect(files[0]).toBe(pubDesignPictureNames(105, 10).needed[0]);
 	});
+	it('that are examples stay unless the next one is given', () => {
+		const document = create();
+		const page = document.pages[0]!;
+		const names = [1, 2].map((design) => pubDesignPictureNames(102, design).examples[0]!);
+		const needed = { ...picturesFor(102, 1), ...picturesFor(102, 2) };
+		page.addDesignObject(102, frame, 1, { pictures: { ...needed, [names[0]!]: PIXEL } });
+		const shown = (): string | undefined => inside(read(document)[0]!).map(([shape]) => shape.picture?.fileName ?? '').find((name) => names.includes(name));
+		expect(shown()).toBe(names[0]);
+		page.shapes[0]!.setDesign(2, { pictures: needed });
+		expect(shown()).toBe(names[0]);
+		page.shapes[0]!.setDesign(1, { pictures: needed });
+		page.shapes[0]!.setDesign(2, { pictures: { ...needed, [names[1]!]: PIXEL } });
+		expect(shown()).toBe(names[1]);
+	});
 	it('leave places for samples empty', () => {
 		const document = create();
 		document.pages[0]!.addDesignObject(68, frame, 1);
@@ -169,6 +183,15 @@ describe('choices beside a design', () => {
 });
 
 describe('calendars of the gallery', () => {
+	it('have sample texts for fields', () => {
+		const document = create();
+		document.pages[0]!.addDesignObject(77, frame, 1, { month });
+		const title = read(document)[0]!.children.find((shape) => shape.type === 'textBox')!;
+		expect(title.text!.fields.every(({ kind }) => kind === 'sample')).toBe(true);
+		const old = parsePub(new Uint8Array(readFileSync(new URL('./fixtures/pub/calendar.pub', import.meta.url))));
+		const texts = old.pages.flatMap((page) => page.shapes.flatMap((shape) => inside(shape))).flatMap(([shape]) => (shape.type === 'textBox' ? shape.text!.fields.map(({ kind, start, end }) => [kind, shape.text!.text.slice(start, end)]) : []));
+		expect(texts).toContainEqual(['sample', 'December 2026']);
+	});
 	it('are made for a month, a language and a first weekday', () => {
 		const document = create();
 		document.pages[0]!.addDesignObject(77, frame, 1, { month: { year: 2027, month: 2 }, firstWeekday: 1, locale: 'de' });
@@ -217,6 +240,24 @@ describe('drawing a gallery object again', () => {
 		(['x', 'y', 'width', 'height'] as const).forEach((side) => expect(last.frame[side]).toBeCloseTo(place[side], 1));
 		expect(page.shapes).toHaveLength(1);
 		expect(found!.children.some((shape) => shape.designPart?.tag === 1341)).toBe(false);
+	});
+	it('lets the page wrap around parts as the new design says', () => {
+		const [document, fresh] = [create(), create()];
+		add(document, 107, 30);
+		document.pages[0]!.shapes[0]!.setDesign(31, { pictures: picturesFor(107, 31) });
+		add(fresh, 107, 31);
+		const wraps = (from: PubDocument): unknown => inside(read(from)[0]!).map(([{ designPart, wrap }]) => [designPart, wrap]);
+		expect(wraps(document)).toEqual(wraps(fresh));
+	});
+	it('leaves nothing of the old design behind after compact', () => {
+		const document = create();
+		add(document, 105, 5);
+		for (const design of [6, 7, 8, 5]) document.pages[0]!.shapes[0]!.setDesign(design, { pictures: picturesFor(105, design) });
+		document.compact();
+		const fresh = create();
+		add(fresh, 105, 5);
+		expect(document.serialize().length).toBeLessThan(fresh.serialize().length * 1.1);
+		same(read(document)[0]!, expected.designs[105]![5]!, 'after compact');
 	});
 	it('gives the same result twice, also after the file was opened again', () => {
 		const document = create();
