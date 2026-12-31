@@ -5,6 +5,8 @@
  * @module pub/draw-design
  */
 
+import { colorRef } from '../ppt/edit/shape-colors.js';
+import { PROP, setProps } from '../ppt/edit/shape-props.js';
 import { inkOf, linkMixed } from './design-colors.js';
 import { DESIGNS } from './design-layouts.js';
 import { ensureLineArt } from './design-line-art.js';
@@ -137,13 +139,28 @@ function dressLine(session: PubSession, shape: PubShape, { line, dash, sides, ar
 	}
 	shape.setLine(line ? { visible: true, widthPoints: line[0], color: inkOf(session, line[1]), dash: dash ?? 'solid' } : { visible: false });
 }
+/** Tells that a gradient has a list of colours. */
+const SHADE_TYPE = 412;
+/** Store a gradient from the end that Publisher stores it from. Both look the same, but other programs and later edits see which it is. */
+function startGradient(session: PubSession, shape: PubShape, [angle, first, ...others]: NonNullable<DesignPart['gradient']>): void {
+	if (angle === 'shape' || !first) return;
+	const turn = (450 - angle) % 360;
+	const [front, back] = [first[1], others[0]![1]].map((color) => colorRef(inkOf(session, color)));
+	setProps(session.shape(shape.id).shape, new Map([
+		[PROP.fillColor, front], [PROP.fillBackColor, back], [PROP.fillStops, undefined], [SHADE_TYPE, undefined],
+		// The second colour lies at the focus: at the end, at the start, or between two ends of the other colour.
+		[PROP.fillFocus, first[0] === 0 ? 100 : first[0] === 1 ? undefined : (-100 * first[0]) >>> 0],
+		[PROP.fillAngle, turn ? Math.round((turn > 180 ? turn - 360 : turn) * 65536) : undefined],
+	]));
+}
 export function dress({ session, scale }: Drawing, shape: PubShape, { form, look }: Row, keepLine = false): void {
 	if (form !== 'line') shape.setFill(fillOf(session, look));
+	if (look.gradient) startGradient(session, shape, look.gradient);
 	if (!keepLine) {
 		if (shape.borderArt) shape.setBorderArt(null);
 		dressLine(session, shape, look);
 	}
-	const [first, last] = look.gradient?.length === 3 ? [look.gradient[1][1], look.gradient[2][1]] : [look.fill, undefined];
+	const [first, last] = look.gradient ? [look.gradient[1][1], look.gradient[2][1]] : [look.fill, undefined];
 	linkMixed(session.shape(shape.id).shape, { fill: first, back: last, ...(keepLine || look.art || look.sides ? {} : { line: look.line?.[1] }) });
 	if (look.adjust) shape.setAdjustments(look.adjust);
 	shape.flipVertical = look.flip ?? false;

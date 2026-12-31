@@ -73,7 +73,7 @@ export const CONTENTS: readonly (readonly [number, DesignLayouts])[] = [
 			[
 				[1343, 'table', [0, 36, 127.8, 224.49], { table: { columns: [99.6, 28.2], rows: [32.07], body: [{ fill: 7, font: { fontName: 'Arial Narrow', fontSizePoints: 9 } }, { fill: 7, font: { fontName: 'Arial', fontSizePoints: 9, bold: true } }], texts: [7, 'Story', '2'] } }],
 				[1342, 'text', [22.5, 0, 105.3, 36], { fill: 7, text: { sample: 'In this issue:', font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true, color: { scheme: 1 } }, fit: 'none', anchor: 'middle' } }],
-				[[396, 1], 'triangle', [6.51, 9.62, 11.36, 16.88], { turn: 90, gradient: [90, [0, 7], [1, 3]], adjust: [11_190] }],
+				[[396, 1], 'triangle', [6.51, 9.62, 11.36, 16.88], { turn: 90, gradient: [90, [1, 3], [0, 7]], adjust: [11_190] }],
 			],
 			[
 				[[402, 4], 'rectangle', [2.74, 0.88, 115.2, 350.08], { turn: 0.9, fill: 7, line: [2.5, 0] }],

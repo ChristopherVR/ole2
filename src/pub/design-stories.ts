@@ -236,7 +236,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 				[1339, 'text', [7.2, 7.2, 98.1, 204.48], { text: { sample: POINTS, font: { fontName: 'Times New Roman', fontSizePoints: 11.5, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 9 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, lineSpacing: { lines: 1.1 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 8.64 } } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
 			],
 			[
-				[1813, 'rectangle', [0, 0, 120.6, 240.22], { gradient: [90, [0, 7], [0.5, 1], [1, 7]] }],
+				[1813, 'rectangle', [0, 0, 120.6, 240.22], { gradient: [90, [0.5, 1], [0, 7], [1, 7]] }],
 				[1339, 'text', [0, 33.62, 120.6, 166.23], { fill: 7, text: { sample: POINTS, font: { fontName: 'Times New Roman', fontSizePoints: 11.5, bold: true, color: { scheme: 1 } }, paragraph: { spaceAfterPoints: 4.8 }, rest: { font: { fontName: 'Arial', fontSizePoints: 8.5 }, paragraph: { firstLineIndentPoints: -7.9, leftIndentPoints: 7.9, lineSpacing: { lines: 1.3 }, list: { style: 'bullet', bullet: '●', bulletFontName: 'Times New Roman', bulletSizePoints: 8, indentPoints: 7.9 } } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
 			],
 			[
@@ -364,7 +364,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 				[[1868, 17], 'text', [5.67, 5.54, 127.5, 92.25], { text: { sample: QUOTE, font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true, italic: true }, paragraph: { alignment: 'center', lineSpacing: { lines: 1.5 } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'none' } }],
 			],
 			[
-				[[1737, 17], 'rectangle', [0, 0, 127.8, 14.68], { gradient: [180, [0, [2, 0.1]], [1, 2]] }],
+				[[1737, 17], 'rectangle', [0, 0, 127.8, 14.68], { gradient: [180, [1, 2], [0, [2, 0.1]]] }],
 				[[1740, 17], 'rectangle', [0, 14.68, 127.8, 97.75], { fill: 1 }],
 				[[1736, 17], 'line', [0, 112.16, 127.8, 0], { line: [2, 3] }],
 				[[1868, 17], 'text', [7.2, 21.88, 113.4, 82.21], { text: { sample: QUOTE, font: { fontName: 'Times New Roman', fontSizePoints: 8, bold: true, italic: true, color: { scheme: 7 } }, paragraph: { alignment: 'right', lineSpacing: { lines: 1.2 } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'none' } }],
@@ -384,7 +384,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 			],
 			undefined,
 			[
-				[[1745, 17], 'rectangle', [0, 0, 172.8, 118.48], { gradient: [90, [0, 7], [0.5, 1], [1, 7]] }],
+				[[1745, 17], 'rectangle', [0, 0, 172.8, 118.48], { gradient: [90, [0.5, 1], [0, 7], [1, 7]] }],
 				[[1746, 17], 'rectangle', [0, 19.98, 172.8, 78.53], { fill: 7, line: [1, 1] }],
 				[[1868, 17], 'text', [5.95, 21.74, 160.91, 75], { text: { sample: QUOTE, font: { fontName: 'Times New Roman', fontSizePoints: 10.5, bold: true, italic: true }, paragraph: { alignment: 'center', lineSpacing: { lines: 1.2 } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'none', anchor: 'middle' } }],
 			],

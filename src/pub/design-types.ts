@@ -72,7 +72,7 @@ export interface DesignTable {
 }
 export interface DesignPart {
 	readonly fill?: DesignColor;
-	/** Degrees, or `shape` for one from the outline to the middle, and places from 0 to 1 with their colours. */
+	/** Degrees, or `shape` for one from the outline to the middle, and places from 0 to 1 with their colours. The first one is where Publisher starts. */
 	readonly gradient?: readonly [angle: number | 'shape', ...stops: (readonly [number, DesignColor])[]];
 	readonly line?: DesignLine;
 	readonly dash?: 'systemDot';

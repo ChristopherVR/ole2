@@ -56,7 +56,7 @@ export const CALENDARS: readonly (readonly [number, DesignLayouts])[] = [
 					[1, 'rectangle', [0, 4.55, 95.47, 56.96], { wrap: 'none' }],
 					[556, 'rectangle', [38.07, 28.48, 57.4, 33.03], { gradient: [225, [0, 2], [1, 7]] }],
 					[557, 'rectangle', [19.51, 4.55, 45.44, 24.77], { gradient: [135, [0, 3], [1, 7]] }],
-					[555, 'rectangle', [0, 26.08, 38.27, 22.02], { gradient: [135, [0, 7], [1, 1]] }],
+					[555, 'rectangle', [0, 26.08, 38.27, 22.02], { gradient: [135, [1, 1], [0, 7]] }],
 				] }],
 				[378, 'line', [71.35, 0, 0, 64.9], { line: [5, 0] }],
 				[1812, 'line', [0, 52.11, 525.6, 0], { line: [2, 0] }],
@@ -79,7 +79,7 @@ export const CALENDARS: readonly (readonly [number, DesignLayouts])[] = [
 			],
 			[
 				[1063, 'table', [0, 43.8, 525.6, 265.8], { table: { columns: [75.08], rows: [34.34, 46.29], first: { fill: 7, font: { fontName: 'Arial Black', fontSizePoints: 16 } }, body: [{ fill: 7, font: { fontName: 'Eras Medium ITC', fontSizePoints: 18 } }], lines: { across: [1, 3] } } }],
-				[396, 'triangle', [3.66, 10.14, 13.23, 20.55], { turn: 90, gradient: [90, [0, 7], [1, 3]] }],
+				[396, 'triangle', [3.66, 10.14, 13.23, 20.55], { turn: 90, gradient: [90, [1, 3], [0, 7]] }],
 				[1062, 'text', [28.8, 0, 496.8, 43.8], { text: { sample: '', font: { fontName: 'Eras Medium ITC', fontSizePoints: 36.8, color: { scheme: 1 } }, margins: [2.85, 0, 2.85, 0] } }],
 			],
 			[

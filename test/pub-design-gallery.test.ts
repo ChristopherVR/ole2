@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { createPub, parsePub, pubDesignPictureNames, UnsupportedOle2EditError, type PubDesignPictures, type PubDocument, type PubShape } from '../src/index.js';
+import { getProp } from '../src/ppt/edit/shape-props.js';
 import { PubSession } from '../src/pub/session.js';
 import { SHAPE } from '../src/pub/shape-fields.js';
 
@@ -74,6 +75,28 @@ function same(group: PubShape, wanted: readonly Part[], where: string): void {
 		}
 	});
 }
+
+describe('gradients of designs', () => {
+	// Second colour at the focus: at the end, at the start, or in the middle. Angles as Publisher stores them.
+	it.each([
+		[105, 5, [[2, 7, -135, 100], [3, 7, -45, 100], [1, 7, -45, undefined]]],
+		[105, 9, [[7, 2, undefined, 100], [3, 7, undefined, undefined]]],
+		[105, 20, [[7, 2, -90, undefined]]],
+		[107, 31, [[1, 7, undefined, 4294967246]]],
+		[106, 26, [[7, 2, -90, 100]]],
+	] as const)('start where Publisher starts them: wizard %i design %i', (wizard, design, wanted) => {
+		const document = create();
+		add(document, wizard, design);
+		const session = new PubSession(document.serialize());
+		const all = (shapes: readonly PubShape[]): PubShape[] => shapes.flatMap((shape) => [shape, ...all(shape.children ?? [])]);
+		const angle = (value: number | undefined): number | undefined => (value === undefined ? undefined : (value | 0) / 65536);
+		const stored = all(read(document)).filter((shape) => shape.fill?.gradient).map(({ id }) => {
+			const { shape } = session.shape(id);
+			return [getProp(shape, 385)! & 0xff, getProp(shape, 387)! & 0xff, angle(getProp(shape, 395)), getProp(shape, 396)];
+		});
+		expect(stored.map((item) => JSON.stringify(item)).sort()).toEqual(wanted.map((item) => JSON.stringify(item)).sort());
+	});
+});
 
 describe('the ground of designs with turned parts', () => {
 	it.each([
