@@ -259,7 +259,7 @@ export class Arranger {
 		const params = box.node.algorithm.params;
 		const share = (name: string, standard: number): number => Number(params.get(name) ?? standard) / 100;
 		const height = heightOf(box.paragraphs, { first: of('primFontSz'), below: of('secFontSz') }, frame.w - of('lMarg') - of('rMarg'), {
-			face: this.settings.face, lineShare: share(box.paragraphs[0]?.level ? 'lnSpCh' : 'lnSpPar', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15),
+			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15),
 		});
 		return height <= frame.h - of('tMarg') - of('bMarg') - 0.06;
 	}

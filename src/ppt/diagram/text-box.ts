@@ -119,6 +119,7 @@ export interface Paragraph {
 export interface TextRules {
 	readonly face: string;
 	readonly lineShare: number;
+	readonly childShare: number;
 	/** Space after a paragraph, in parts of a line. */
 	readonly after: number;
 	readonly afterChild: number;
@@ -148,14 +149,14 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 	return lines;
 }
 /** Height that paragraphs take in a width, in points; infinite when a word does not fit. */
-export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, after, afterChild }: TextRules): number {
+export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild }: TextRules): number {
 	const line = lineHeight(face);
 	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
 	let height = /^aptos/i.test(face) ? 0.0066 * (sizes.first || 0) : 0;
 	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
 		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);
-		height += count === undefined ? Infinity : count * size * line * (spacing ?? lineShare);
+		height += count === undefined ? Infinity : count * size * line * (spacing ?? (level ? childShare : lineShare));
 		if (i < paragraphs.length - 1) height += size * line * (level ? afterChild : after);
 	});
 	return height;
