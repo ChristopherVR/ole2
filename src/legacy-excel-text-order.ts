@@ -40,7 +40,20 @@ interface Key {
 	readonly passed: readonly (readonly [at: number, mark: number])[];
 }
 
+/** Keys of short texts, as sorting and lookups ask for the same ones again and again. */
+const KEYS = new Map<string, Key>();
+const [MAX_KEYS, MAX_KEPT_LENGTH] = [8192, 128];
 function keyOf(source: string): Key {
+	if (source.length > MAX_KEPT_LENGTH) return makeKey(source);
+	let key = KEYS.get(source);
+	if (!key) {
+		if (KEYS.size >= MAX_KEYS) KEYS.clear();
+		key = makeKey(source);
+		KEYS.set(source, key);
+	}
+	return key;
+}
+function makeKey(source: string): Key {
 	const chars: string[] = [];
 	const places: number[] = [];
 	const accents: number[] = [];
@@ -94,10 +107,35 @@ const LETTER = /^\p{L}/u;
 /** Letters without accents, digits and spaces, which the runtime sorts the same. */
 const PLAIN = /^[0-9A-Za-z ]*$/;
 
+const [PASS, UNSURE] = [-1, -2];
+/** First character that can join the one before it to a letter or symbol of its own. */
+const JOINING = 0x300;
+/** Places of the first characters on their own; `PASS` for those that are passed over at first, `UNSURE` for the rest. */
+let places: Int16Array | undefined;
+function placesOfChars(): Int16Array {
+	return Int16Array.from({ length: 0x250 }, (_, code) => {
+		const { places: found } = makeKey(String.fromCharCode(code));
+		return found.length === 0 ? PASS : found.length === 1 && found[0]! >= 0 ? found[0]! : UNSURE;
+	});
+}
+/** Order of the first characters that differ, which decides nearly always; 0 when it takes a closer look. */
+function firstDifference(left: string, right: string): number {
+	places ??= placesOfChars();
+	for (let i = 0, j = 0; ; i++, j++) {
+		let [x, y] = [PASS, PASS];
+		while (i < left.length && (x = places[left.charCodeAt(i)] ?? UNSURE) === PASS) i++;
+		while (j < right.length && (y = places[right.charCodeAt(j)] ?? UNSURE) === PASS) j++;
+		if (x < 0 || y < 0) return 0;
+		if (x !== y) return left.charCodeAt(i + 1) >= JOINING || right.charCodeAt(j + 1) >= JOINING ? 0 : x - y;
+	}
+}
+
 /** Order of two texts as `<`, `=`, sorted lists and pivot tables have it. */
 export function compareText(left: string, right: string): number {
 	if (left === right) return 0;
 	if (left === '' || right === '') return left === '' ? -1 : 1;
+	const first = firstDifference(left, right);
+	if (first) return first;
 	if (PLAIN.test(left) && PLAIN.test(right)) return ACCENT.compare(left, right);
 	const [a, b] = [keyOf(left), keyOf(right)];
 	const shared = Math.min(a.places.length, b.places.length);
