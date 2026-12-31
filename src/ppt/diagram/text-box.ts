@@ -123,13 +123,15 @@ export interface TextRules {
 	/** Space after a paragraph, in parts of a line. */
 	readonly after: number;
 	readonly afterChild: number;
+	/** Whether words that are longer than a line are broken. */
+	readonly breaks?: boolean;
 }
 /** Indent of a bullet, in points. */
 export const bulletIndent = (size: number): number => (size < 12 ? 4.5 : size < 16 ? 9 : size < 20 ? 13.5 : size < 28 ? 18 : 22.5);
 
 const DASHED = /(?=[^-–—])(?<=[^-–—][-–—]+)/;
-/** Lines of a text in a width, or undefined when a word is too long for it. */
-export function lineCount(text: string, room: number, size: number, bold: boolean, face: string): number | undefined {
+/** Lines of a text in a width, or undefined when a word is too long for it. With `breaks` such a word goes on in the next line. */
+export function lineCount(text: string, room: number, size: number, bold: boolean, face: string, breaks = false): number | undefined {
 	let lines = 1;
 	let used = 0;
 	const blank = textWidth(' ', size, bold, face);
@@ -143,7 +145,21 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 			// A line may end after a hyphen or dash inside a word, and after no other sign.
 			for (const piece of word.split(DASHED)) {
 				const width = textWidth(piece, size, bold, face);
-				if (width > room - 0.01) return undefined;
+				if (width > room - 0.01) {
+					if (!breaks) return undefined;
+					if (used) lines++;
+					used = 0;
+					for (const sign of piece) {
+						const wide = textWidth(sign, size, bold, face);
+						if (used && used + wide > room - 0.01) {
+							lines++;
+							used = 0;
+						}
+						used += wide;
+					}
+					gap = 0;
+					continue;
+				}
 				if (used && used + gap + width > room - 0.01) {
 					lines++;
 					used = width;
@@ -155,13 +171,13 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 	return lines;
 }
 /** Height that paragraphs take in a width, in points; infinite when a word does not fit. */
-export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild }: TextRules): number {
+export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild, breaks }: TextRules): number {
 	const line = lineHeight(face);
 	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
 	let height = /^aptos/i.test(face) ? 0.0066 * (sizes.first || 0) : 0;
 	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
-		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);
+		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face, breaks);
 		height += count === undefined ? Infinity : count * size * line * (spacing ?? (level ? childShare : lineShare));
 		if (i < paragraphs.length - 1) height += size * line * (level ? afterChild : after);
 	});

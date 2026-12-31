@@ -272,7 +272,7 @@ export class Arranger {
 		box.w = valueOf(box, 'w', box)!;
 		box.h = valueOf(box, 'h', box)!;
 	}
-	#textFits(box: Box, scale: number): boolean {
+	#textFits(box: Box, scale: number, breaks = false): boolean {
 		this.settings.budget.spend(box.paragraphs.reduce((sum, { text }) => sum + 1 + text.length / 8, 1));
 		if (box.paragraphs.every(({ text }) => !text)) return true;
 		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
@@ -280,7 +280,7 @@ export class Arranger {
 		const params = box.node.algorithm.params;
 		const share = (name: string, standard: number): number => Number(params.get(name) ?? standard) / 100;
 		const height = heightOf(box.paragraphs, { first: of('primFontSz'), below: of('secFontSz') }, frame.w - of('lMarg') - of('rMarg'), {
-			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15),
+			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15), breaks,
 		});
 		return height <= frame.h - of('tMarg') - of('bMarg') - 0.045;
 	}
@@ -333,11 +333,13 @@ export class Arranger {
 			const base = valueOf(box, type)! / before;
 			if (!(base > 0) || base === Infinity) return false;
 			const limit = Math.min(Math.min(...(box.most.get(type)?.values() ?? [])) / base, value === Infinity ? Infinity : Number.isNaN(factor) ? value / (box.values.get(type) ?? base) : factor / (box.factors.get(type) ?? 1));
+			// No height helps a word that is too long for a line, so that it is broken.
+			const tall = type === 'h' && value === Infinity;
 			const attempt = (by: number): boolean => {
 				holder.set(type, by);
 				evaluateOwn(box, this.root, this.settings.budget);
 				this.#size(box);
-				return this.#textFits(box, scale);
+				return this.#textFits(box, scale, tall);
 			};
 			// When the whole text fits at no width, that is enough at which each of its paragraphs would fit on a line of its own.
 			const nearly = type === 'w' && value !== Infinity && !isStacked(box) ? (by: number): boolean => {
@@ -348,9 +350,9 @@ export class Arranger {
 			const kept = this.#widths.get(holder);
 			const by = !kept || kept.free ? Math.max(before, grow(limit, attempt, kept ? undefined : nearly)) : before;
 			if (nearly && !kept && by > 1) this.#widths.set(holder, { by, list: box.paragraphs.length > 1, free: false });
-			attempt(by);
+			const fits = attempt(by);
 			if (by !== before && holder !== box.grown) this.#grew = true;
-			return this.#textFits(box, scale);
+			return fits;
 		}
 		return false;
 	}
