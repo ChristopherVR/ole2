@@ -11,7 +11,7 @@
 import { refuse } from '../edit/text-body.js';
 import type { ShapeCopy } from './shape-copy.js';
 import { readTextXml, writeTextXml } from './text-xml.js';
-import { attribute, child, childrenNamed, elements, setAttribute, type XmlDocument, type XmlElement } from './xml.js';
+import { attribute, child, childrenNamed, element, elements, setAttribute, type XmlDocument, type XmlElement } from './xml.js';
 
 export interface PptSmartArtNode {
 	/** Identifier inside the graphic; it stays the same when texts change. */
@@ -38,8 +38,11 @@ export interface PptSmartArtInfo {
 
 /** Text is laid out no smaller than this, as PowerPoint does. */
 const SMALLEST = 500;
+/** Size of the text in a list of the nodes. */
+const LISTED = 1800;
+const EMU_PER_UNIT = 1587.5;
 
-class Diagram {
+export class Diagram {
 	readonly name: string;
 	readonly xml: XmlDocument;
 	readonly #points = new Map<string, XmlElement>();
@@ -123,6 +126,7 @@ export function writeNodeText(copy: ShapeCopy, id: string, text: string, fits: (
 	copy.replace(diagram.name, diagram.xml);
 	const drawn = drawingPart(copy);
 	if (!drawn) return;
+	if (isListing(drawn.xml, diagram)) return listNodes(copy, fits);
 	for (const { shape: shapeId, paragraph } of diagram.shown.get(id) ?? []) {
 		const shape = drawnShapes(drawn.xml).find((item) => attribute(item, 'modelId') === shapeId);
 		const target = child(shape, 'dsp:txBody');
@@ -133,6 +137,46 @@ export function writeNodeText(copy: ShapeCopy, id: string, text: string, fits: (
 		target.children[target.children.indexOf(old)] = elements(single)[0]!;
 		shrink(target, () => fits(shape));
 	}
+	copy.replace(drawn.name, drawn.xml);
+}
+/** Whether the drawing only lists the nodes, because PowerPoint has not laid out the graphic yet. */
+const isListing = (xml: XmlDocument, diagram: Diagram): boolean => drawnShapes(xml).some((shape) => attribute(shape, 'modelId') === attribute(diagram.root, 'modelId'));
+export function hasListing(copy: ShapeCopy): boolean {
+	const drawn = drawingPart(copy);
+	return drawn !== undefined && isListing(drawn.xml, new Diagram(copy));
+}
+/**
+ * Replace the drawing by a list of the nodes, one paragraph each. Only PowerPoint can
+ * lay a graphic out; other programs then still show every text of it.
+ */
+export function listNodes(copy: ShapeCopy, fits: (shape: XmlElement) => boolean): void {
+	const drawn = drawingPart(copy);
+	const place = copy.place;
+	if (!drawn || !place) return;
+	const diagram = new Diagram(copy);
+	const tree = child(drawn.xml.root, 'dsp:spTree') ?? refuse('Drawing of the SmartArt has no shapes');
+	const frame = (): XmlElement[] => [element('a:off', { x: 0, y: 0 }), element('a:ext', { cx: Math.round(place.width * EMU_PER_UNIT), cy: Math.round(place.height * EMU_PER_UNIT) })];
+	const paragraphs = diagram.nodes().map(({ text, level }) => {
+		const paragraph = element('a:p', {}, [element('a:pPr', { marL: (level - 1) * 228600, indent: 0, algn: 'l' }), element('a:endParaRPr', { lang: 'en-US', sz: LISTED })]);
+		const body = element('dsp:txBody', {}, [paragraph]);
+		writeTextXml(body, text);
+		return elements(body)[0]!;
+	});
+	const body = element('dsp:txBody', {}, [
+		element('a:bodyPr', { vert: 'horz', wrap: 'square', lIns: 45720, tIns: 45720, rIns: 45720, bIns: 45720, anchor: 't' }, [element('a:noAutofit')]),
+		element('a:lstStyle'),
+		...(paragraphs.length ? paragraphs : [element('a:p')]),
+	]);
+	const reference = (name: string, idx: number | string): XmlElement => element(name, { idx }, [element('a:schemeClr', { val: 'tx1' })]);
+	const shape = element('dsp:sp', { modelId: attribute(diagram.root, 'modelId') }, [
+		element('dsp:nvSpPr', {}, [element('dsp:cNvPr', { id: 0, name: '' }), element('dsp:cNvSpPr')]),
+		element('dsp:spPr', {}, [element('a:xfrm', {}, frame()), element('a:prstGeom', { prst: 'rect' }, [element('a:avLst')]), element('a:noFill'), element('a:ln', {}, [element('a:noFill')])]),
+		element('dsp:style', {}, [reference('a:lnRef', 0), reference('a:fillRef', 0), reference('a:effectRef', 0), reference('a:fontRef', 'minor')]),
+		body,
+		element('dsp:txXfrm', {}, frame()),
+	]);
+	tree.children = [...tree.children.filter((item) => typeof item !== 'string' && ['dsp:nvGrpSpPr', 'dsp:grpSpPr'].includes(item.name)), shape];
+	shrink(body, () => fits(shape));
 	copy.replace(drawn.name, drawn.xml);
 }
 /** Make the text of a shape smaller until it has room. */

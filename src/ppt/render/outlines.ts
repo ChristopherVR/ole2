@@ -17,6 +17,11 @@ export interface Outline {
 	readonly shade?: number;
 }
 
+/** Steps along a curve. One more close to each end gives its corners the direction of the curve there. */
+const places = (steps: number, near = 0.002): number[] => [near, ...Array.from({ length: steps - 1 }, (_, i) => i + 1), steps - near, steps];
+/** PowerPoint draws an arc with short lines; the last one, in radians, is where dashes of a closed outline start. */
+const LAST_LINE = 0.1036;
+
 /** Builds paths the way the standard describes them. Angles count clockwise in 60000ths of a degree. */
 export class Pen {
 	readonly #list: { points: Point[]; closed: boolean }[] = [];
@@ -39,12 +44,14 @@ export class Pen {
 		const by = at(start + sweep) - from;
 		const [cx, cy] = [x - rx * Math.cos(from), y - ry * Math.sin(from)];
 		const steps = Math.max(2, Math.min(96, Math.ceil(Math.abs(by) / (Math.PI / 24))));
-		for (let i = 1; i <= steps; i++) this.#now.push([cx + rx * Math.cos(from + (by * i) / steps), cy + ry * Math.sin(from + (by * i) / steps)]);
+		const last = steps - (LAST_LINE * steps) / Math.abs(by);
+		const stops = [...places(steps, 0.00002), ...(last > 0 ? [last] : [])].sort((a, b) => a - b);
+		for (const i of stops) this.#now.push([cx + rx * Math.cos(from + (by * i) / steps), cy + ry * Math.sin(from + (by * i) / steps)]);
 		return this;
 	}
 	curve(x1: number, y1: number, x2: number, y2: number, x: number, y: number): this {
 		const [x0, y0] = this.#now[this.#now.length - 1]!;
-		for (let i = 1; i <= 20; i++) {
+		for (const i of places(20)) {
 			const t = i / 20;
 			const u = 1 - t;
 			this.#now.push([u ** 3 * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t ** 3 * x, u ** 3 * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t ** 3 * y]);
@@ -94,11 +101,13 @@ function corners(w: number, h: number, sizes: readonly number[], cut: readonly b
 	turn(3, d, 0, h - d);
 	return pen.closed;
 }
-/** Star or regular polygon with corners on ellipses, the first one at the top. */
+/** Star or regular polygon with corners on ellipses, one of them at the top. The path starts with the one at the left, where dashes depend on it. */
 function spokes(w: number, h: number, count: number, inner?: number, start = -Math.PI / 2, rx = w / 2, ry = h / 2, cy = h / 2): Outline[] {
 	const total = inner === undefined ? count : count * 2;
+	const first = (count % 4 ? count - 1 : (count * 3) / 4) * (total / count);
 	return polygon(
-		...Array.from({ length: total }, (_, i): Point => {
+		...Array.from({ length: total }, (_, k): Point => {
+			const i = k + first;
 			const angle = start + (i / total) * 2 * Math.PI;
 			const by = inner !== undefined && i % 2 ? inner : 1;
 			return [w / 2 + Math.cos(angle) * rx * by, cy + Math.sin(angle) * ry * by];

@@ -8,6 +8,31 @@
 import type { Pen } from './emf-writer.js';
 import type { Point, Segment } from './geometry.js';
 
+/**
+ * The points of mitred corners, from the middle of the line on. PowerPoint cuts
+ * these corners off when it draws a metafile that has no text.
+ */
+export function mitres(parts: readonly { readonly points: readonly Point[]; readonly closed: boolean }[], { width, join, miter }: Pen): Segment[] {
+	const out: Segment[] = [], half = width / 2;
+	if (join !== 'miter') return out;
+	for (const { points: all, closed } of parts) {
+		const points = all.filter(([x, y], i) => { const last = all[i - 1]; return !last || Math.hypot(x - last[0], y - last[1]) > 1e-9; });
+		if (closed && points.length > 1 && Math.hypot(points[0]![0] - points[points.length - 1]![0], points[0]![1] - points[points.length - 1]![1]) <= 1e-9) points.pop();
+		for (let i = closed ? 0 : 1; i < points.length - (closed ? 0 : 1) && points.length > 2; i++) {
+			const [p, at, q] = [points[(i + points.length - 1) % points.length]!, points[i]!, points[(i + 1) % points.length]!];
+			const before = Math.atan2(at[1] - p[1], at[0] - p[0]), way = Math.atan2(q[1] - at[1], q[0] - at[0]) - before, turn = Math.atan2(Math.sin(way), Math.cos(way)), reach = 1 / Math.cos(turn / 2);
+			// Between the pieces of a curve there is nothing to see.
+			if (Math.abs(turn) <= 0.3 || !(reach > 0 && reach <= miter)) continue;
+			const from = before + (turn > 0 ? -Math.PI / 2 : Math.PI / 2);
+			const away = (angle: number, by: number): Point => [at[0] + Math.cos(angle) * by, at[1] + Math.sin(angle) * by];
+			const corner = [at, away(from, half), away(from + turn / 2, half * reach), away(from + turn, half)];
+			corner.forEach(([x, y], k) => out.push([k ? 'L' : 'M', x, y]));
+			out.push(['Z']);
+		}
+	}
+	return out;
+}
+
 /** Polygons that all run in the same sense, so that together they are one area. */
 export function strokeArea(parts: readonly { readonly points: readonly Point[]; readonly closed: boolean }[], { width, cap, join, miter }: Pen, tolerance: number): Segment[] {
 	const out: Segment[] = [], half = width / 2, step = Math.max(0.05, Math.min(Math.PI / 4, 2 * Math.acos(Math.max(0, 1 - tolerance / half)) || 0));

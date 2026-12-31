@@ -15,7 +15,9 @@ import { boundsOfItems, boxRegion, type Item, type Leaf, type Paint, type Region
 import { strokeArea } from './stroke.js';
 import { angleOf, dashed, shapeOf, verticesOf } from './shapes.js';
 import { layoutText } from './text-layout.js';
+import { TextLine } from './text-path.js';
 import { isSvg, svgText } from './sniff.js';
+import { clipShape } from './clip-shape.js';
 import { angle, color, length, numbers, share, transform } from './values.js';
 
 export type LoadImage = (address: string) => Uint8Array | undefined;
@@ -197,7 +199,7 @@ export class Scene {
 		const items = this.#content(element, style, inside, instance);
 		this.#depth--;
 		if (!items.length) return items;
-		const mask = context.clipping ? undefined : this.#mask(style, items, inside), opacity = context.clipping ? 1 : share(style.opacity, 1) * (mask?.share ?? 1), clips = [...this.#clips(style['clip-path'], items, inside, new Set()), ...(mask?.regions ?? [])];
+		const mask = context.clipping ? undefined : this.#mask(style, items, inside), opacity = context.clipping ? 1 : share(style.opacity, 1) * (mask?.share ?? 1), clips = [...this.#clips(style, items, inside, new Set()), ...(mask?.regions ?? [])];
 		return opacity >= 0.998 && !clips.length ? items : [{ items, opacity, clips }];
 	}
 
@@ -394,9 +396,10 @@ export class Scene {
 	}
 
 	/** Regions of a `clip-path`: what is drawn has to be in all of them. */
-	#clips(value: string | undefined, items: readonly Item[], context: Context, seen: Set<SvgElement>): Region[] {
+	#clips(style: Style, items: readonly Item[], context: Context, seen: Set<SvgElement>): Region[] {
+		const value = style['clip-path'];
 		if (!value || value === 'none') return [];
-		if (!/^\s*url\(/.test(value)) this.refuse('a clip path that is a CSS shape');
+		if (!/^\s*url\(/.test(value)) return this.#clipShape(value, style, items, context);
 		const element = this.#target(value);
 		if (element?.name !== 'clipPath') return [];
 		if (seen.has(element)) this.refuse('clip paths that use each other in a circle');
@@ -409,20 +412,33 @@ export class Scene {
 		this.#depth--;
 		// A clip path on one shape of several cannot be told from the others.
 		const flat = parts.length === 1 && 'items' in parts[0]! ? parts[0] : undefined, leaves = (flat?.items ?? parts).map((item) => ('region' in item ? item : this.refuse('a clip path of parts that are clipped themselves')));
-		return [union(leaves, this.refuse), ...(flat?.clips ?? []), ...this.#clips(this.#styleOf(element)['clip-path'], items, context, seen)];
+		return [union(leaves, this.refuse), ...(flat?.clips ?? []), ...this.#clips(this.#styleOf(element), items, context, seen)];
+	}
+	/** A basic shape of CSS in the box around what it cuts. */
+	#clipShape(value: string, style: Style, items: readonly Item[], { m }: Context): Region[] {
+		const shape = clipShape(value, Number(style['font-size'] ?? 16), this.refuse);
+		if (!shape) return [];
+		const box = this.#boxOf(items, m, shape.box === 'stroke');
+		if (!box) return [NOTHING];
+		const [width, height] = [box.right - box.left, box.bottom - box.top], outline = shape.outline?.(width, height) ?? polygonOf([[0, 0], [width, 0], [width, height], [0, height]]);
+		return outline.length ? [{ outline: transformed(outline, multiply(m, translated(box.left, box.top))), evenOdd: shape.evenOdd }] : [NOTHING];
 	}
 	/** Coordinates of the contents of a clip path or mask. */
 	#space(relative: boolean, items: readonly Item[], m: Matrix, base: Matrix): Matrix | undefined {
 		if (!relative) return m;
-		// The box is that of the shapes without their lines.
+		const own = this.#boxOf(items, base, false);
+		return own && own.right > own.left && own.bottom > own.top ? multiply(m, [own.right - own.left, 0, 0, own.bottom - own.top, own.left, own.top]) : undefined;
+	}
+	/** The box around the shapes, with or without their lines, in the coordinates that `base` places on the page. */
+	#boxOf(items: readonly Item[], base: Matrix, lines: boolean): Box | undefined {
 		const leaves = (list: readonly Item[]): Item[] => list.flatMap((item) => ('items' in item ? leaves(item.items) : [item]));
 		const all = leaves(items), filled = all.filter((item) => !('region' in item && 'outline' in item.region && (item.region.pen || item.region.line))), back = invert(base);
 		if (!back) return undefined;
-		const own = joinBoxes((filled.length ? filled : all).map((item) => {
+		return joinBoxes((lines || !filled.length ? all : filled).map((item) => {
 			const { region, bounds, frame } = item as Leaf;
+			if (lines && 'outline' in region && region.pen) return about(strokeArea(flattened(region.outline, 0.1), region.pen, 0.1).flatMap((part) => (part.length > 2 ? [[part[part.length - 2] as number, part[part.length - 1] as number] as const] : [])), back);
 			return frame ? about(frame, back) : 'outline' in region ? about(flattened(region.outline, 0.1).flatMap(({ points }) => points), back) : about(cornersOf(bounds), back);
 		}));
-		return own && own.right > own.left && own.bottom > own.top ? multiply(m, [own.right - own.left, 0, 0, own.bottom - own.top, own.left, own.top]) : undefined;
 	}
 	/** A mask of one colour or nothing is a clip path with an opacity; metafiles have no others. */
 	#mask(own: Style, items: readonly Item[], context: Context): { readonly regions: readonly Region[]; readonly share: number } | undefined {
@@ -482,8 +498,20 @@ export class Scene {
 		return over ? [{ items: [item], opacity: 1, clips: [{ outline: polygonOf(square.map(([px, py]) => apply(at, px * w, py * h))), evenOdd: false }] }] : [item];
 	}
 
+	/** The path of a `textPath`; undefined where browsers show no text. */
+	#textLine(element: SvgElement, view: View): TextLine | undefined {
+		const own = element.attributes.get('path'), target = own === undefined ? this.#styles.byId(element.attributes.get('href')) : undefined;
+		if (own === undefined && !target && !/^\s*#/.test(element.attributes.get('href') ?? '#')) this.refuse('a reference to another file');
+		if (own === undefined && target?.name !== 'path') return undefined;
+		const style = target && this.#styleOf(target), outline = shapeOf('path', () => own ?? style?.d ?? target?.attributes.get('d'), () => undefined) ?? [];
+		const placed = style?.transform ? transformed(outline, this.#transform(target!, style, view)) : outline, line = element.attributes.get('side') === 'right' ? reversed(placed) : placed;
+		// A length that the file states for the path counts for the start too.
+		const start = element.attributes.get('startOffset'), stated = Number(target?.attributes.get('pathLength')), font = Number(this.#styleOf(element)['font-size']);
+		return new TextLine(line, (all) => (length(start, { font, percent: all }) ?? 0) * (stated > 0 && !/%\s*$/.test(start ?? '') ? all / stated : 1));
+	}
+
 	#text(element: SvgElement, style: Style, context: Context): Item[] {
-		const { m, view, clipping } = context, runs = layoutText(element, style, this.#styles, view, this.refuse), size = scaleOf(m), out: Leaf[] = [];
+		const { m, view, clipping } = context, runs = layoutText(element, style, this.#styles, view, this.refuse, (part) => this.#textLine(part, view)), size = scaleOf(m), out: Leaf[] = [];
 		const place = (run: (typeof runs)[number]): { local: Matrix; box: Box } => {
 			const rad = (run.turn * Math.PI) / 180, local = multiply(multiply(translated(run.x, run.y), [Math.cos(rad), Math.sin(rad), -Math.sin(rad), Math.cos(rad), 0, 0]), [run.stretch, 0, 0, 1, 0, 0]), width = run.width / run.stretch;
 			const left = run.anchor === 'middle' ? -width / 2 : run.anchor === 'end' ? -width : 0;

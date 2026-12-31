@@ -19,7 +19,7 @@ export interface SvgElement {
 }
 
 const NAMESPACE = 'http://www.w3.org/2000/svg';
-const INHERITED = 'fill fill-rule fill-opacity stroke stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset stroke-opacity color font-family font-size font-weight font-style font-variant text-anchor text-decoration text-decoration-line text-transform visibility clip-rule marker-start marker-mid marker-end letter-spacing word-spacing white-space paint-order direction dominant-baseline writing-mode color-interpolation'.split(' ');
+const INHERITED = 'fill fill-rule fill-opacity stroke stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset stroke-opacity color font-family font-size font-weight font-style font-variant text-anchor text-decoration text-decoration-line text-transform visibility clip-rule marker-start marker-mid marker-end letter-spacing word-spacing white-space paint-order direction dominant-baseline writing-mode text-orientation color-interpolation'.split(' ');
 const OWN = 'opacity display clip-path mask filter overflow stop-color stop-opacity transform transform-origin vector-effect baseline-shift alignment-baseline mix-blend-mode x y width height cx cy r rx ry d isolation'.split(' ');
 const PRESENTATION = new Set([...INHERITED, ...OWN]);
 const INHERITS = new Set(INHERITED);
@@ -88,7 +88,9 @@ export function parseSvg(source: string, refuse: Refuse): SvgElement {
 export const applies = ({ attributes }: SvgElement): boolean => !attributes.get('requiredExtensions') && /^(|.*\ben\b.*)$/i.test(attributes.get('systemLanguage') ?? '');
 
 type Test = (element: SvgElement) => boolean;
-interface Rule { readonly tests: readonly { readonly test: Test; readonly direct: boolean }[]; readonly weight: number; readonly order: number; readonly set: Declarations }
+/** How an element belongs to the one that the part before describes. */
+type Link = ' ' | '>' | '+' | '~';
+interface Rule { readonly tests: readonly { readonly test: Test; readonly link: Link }[]; readonly weight: number; readonly order: number; readonly set: Declarations }
 type Declarations = readonly { readonly name: string; readonly value: string; readonly important: boolean }[];
 
 function declarations(text: string): Declarations {
@@ -102,35 +104,79 @@ function declarations(text: string): Declarations {
 	});
 }
 
-/** A selector of names, classes, ids and attributes; undefined for those that never match a still picture. */
-function selector(text: string, refuse: Refuse): Pick<Rule, 'tests' | 'weight'> | undefined {
-	const tests: { test: Test; direct: boolean }[] = [];
-	let weight = 0, direct = false;
-	for (const part of text.trim().replace(/\s*([>+~])\s*/g, ' $1 ').split(/\s+(?![^[]*\])/)) {
-		if (part === '>') { direct = true; continue; }
-		if (part === '+' || part === '~') return refuse(`the style selector "${text.trim().slice(0, 60)}"`);
-		const checks: Test[] = [];
-		let rest = part;
-		while (rest) {
-			const match = /^(?:\*|([\w-]+)|\.([\w-]+)|#([\w-]+)|\[\s*([\w:-]+)\s*(?:=\s*["']?([^"'\]]*)["']?\s*)?\]|(::?[\w-]+)(?:\([^)]*\))?)/.exec(rest);
-			if (!match) return refuse(`the style selector "${text.trim().slice(0, 60)}"`);
-			const [all, name, group, id, key, value, state] = match;
-			rest = rest.slice(all.length);
-			if (name) checks.push((element) => element.name === name.replace(/^.*\|/, ''));
-			else if (group) checks.push((element) => (element.attributes.get('class') ?? '').split(/\s+/).includes(group));
-			else if (id) checks.push((element) => element.attributes.get('id') === id);
-			else if (key) checks.push((element) => (value === undefined ? element.attributes.has(key) : element.attributes.get(key) === value));
-			else if (state === ':root') checks.push((element) => !element.parent);
-			else if (state) {
-				if (/^::|^:(hover|active|focus.*|visited|target|link|any-link)$/.test(state)) return undefined;
-				return refuse(`the style selector "${text.trim().slice(0, 60)}"`);
-			}
-			weight += id ? 10000 : name ? 1 : all === '*' ? 0 : 100;
+interface Siblings { readonly all: readonly SvgElement[]; readonly places: ReadonlyMap<SvgElement, { readonly child: number; readonly type: number }>; readonly types: ReadonlyMap<string, number> }
+const known = new WeakMap<SvgElement, Siblings>();
+/** Elements next to one another, this one included, and their places. */
+function siblings(element: SvgElement): Siblings {
+	const { parent } = element, found = parent && known.get(parent);
+	if (found) return found;
+	const all = parent ? parent.children.filter((child): child is SvgElement => typeof child !== 'string') : [element], types = new Map<string, number>();
+	const places = new Map(all.map((item, child) => { const type = types.get(item.name) ?? 0; types.set(item.name, type + 1); return [item, { child, type }]; })), list = { all, places, types };
+	if (parent) known.set(parent, list);
+	return list;
+}
+/** `odd`, `even`, `3` or `2n+1` as a test for a place that counts from 1. */
+function counts(text: string): ((place: number) => boolean) | undefined {
+	const plain = text.trim().toLowerCase().replace(/\s*([+-])\s*/g, '$1'), match = /^(?:([+-]?\d*)n)?([+-]?\d+)?$/.exec(plain === 'odd' ? '2n+1' : plain === 'even' ? '2n' : plain);
+	if (!match || (match[1] === undefined && match[2] === undefined)) return undefined;
+	const step = match[1] === undefined ? 0 : /^[+-]?$/.test(match[1]) ? Number(`${match[1]}1`) : Number(match[1]), first = Number(match[2] ?? 0);
+	return (place) => (step ? (place - first) / step >= 0 && (place - first) % step === 0 : place === first);
+}
+/** Tests for the place of an element among its siblings; undefined for another word. */
+function placeOf(state: string, value: string | undefined): Test | undefined {
+	const match = /^:(first|last|only|nth|nth-last)-(child|of-type)$/.exec(state);
+	if (!match) return undefined;
+	const [, way, kind] = match, fits = /^nth/.test(way!) ? counts(value ?? '') : (place: number): boolean => place === 1;
+	if (!fits) return undefined;
+	return (element) => {
+		const { all, places, types } = siblings(element), own = places.get(element)!, [at, count] = kind === 'child' ? [own.child, all.length] : [own.type, types.get(element.name)!];
+		return way === 'only' ? count === 1 : fits(/last/.test(way!) ? count - at : at + 1);
+	};
+}
+const ATTRIBUTE: Readonly<Record<string, (own: string, value: string) => boolean>> = {
+	'': (own, value) => own === value, '~': (own, value) => own.split(/\s+/).includes(value), '|': (own, value) => own === value || own.startsWith(`${value}-`),
+	'^': (own, value) => value !== '' && own.startsWith(value), $: (own, value) => value !== '' && own.endsWith(value), '*': (own, value) => value !== '' && own.includes(value),
+};
+/** Names, classes, ids, attributes and places of one element; undefined for what never matches a still picture. */
+function compound(part: string, refuse: () => never): { test: Test; weight: number } | undefined {
+	const checks: Test[] = [];
+	let weight = 0;
+	for (let rest = part; rest; ) {
+		const match = /^(?:\*|([\w-]+)|\.([\w-]+)|#([\w-]+)|\[\s*([\w:-]+)\s*(?:([~|^$*]?)=\s*(?:"([^"]*)"|'([^']*)'|([^"'\]\s]*))\s*)?\]|(::?[\w-]+)(?:\(([^()]*)\))?)/.exec(rest);
+		if (!match) return refuse();
+		const [all, name, group, id, key, how, quoted, single, bare, state, inside] = match, value = quoted ?? single ?? bare;
+		rest = rest.slice(all.length);
+		if (name) checks.push((element) => element.name === name);
+		else if (group) checks.push((element) => (element.attributes.get('class') ?? '').split(/\s+/).includes(group));
+		else if (id) checks.push((element) => element.attributes.get('id') === id);
+		else if (key) checks.push((element) => { const own = element.attributes.get(key); return own !== undefined && (value === undefined || ATTRIBUTE[how ?? '']!(own, value)); });
+		else if (state === ':root') checks.push((element) => !element.parent);
+		else if (state === ':not' && inside?.trim() && !/[\s>+~,]/.test(inside.trim().replace(/\[[^\]]*\]/g, ''))) {
+			const other = compound(inside.trim(), refuse);
+			if (other) checks.push((element) => !other.test(element));
+			weight += (other?.weight ?? 100) - 100;
+		} else if (state) {
+			if (/^::|^:(hover|active|focus.*|visited|target|link|any-link)$/.test(state)) return undefined;
+			checks.push(placeOf(state, inside) ?? refuse());
 		}
-		tests.push({ test: (element) => checks.every((check) => check(element)), direct });
-		direct = false;
+		weight += id ? 10000 : name ? 1 : all === '*' ? 0 : 100;
 	}
-	return { tests, weight };
+	return { test: (element) => checks.every((check) => check(element)), weight };
+}
+/** A selector; undefined for those that never match a still picture. */
+function selector(text: string, refuse: Refuse): Pick<Rule, 'tests' | 'weight'> | undefined {
+	const tests: { test: Test; link: Link }[] = [], plain = text.trim(), stop = (): never => refuse(`the style selector "${plain.slice(0, 60)}"`);
+	let weight = 0, link: Link = ' ';
+	// Signs inside of brackets join nothing.
+	for (const part of plain.match(/[>+~]|(?:\[[^\]]*\]|\([^)]*\)|[^\s>+~[(])+/g) ?? []) {
+		if (part === '>' || part === '+' || part === '~') { if (link !== ' ' || !tests.length) stop(); link = part; continue; }
+		const found = compound(part, stop);
+		if (!found) return undefined;
+		tests.push({ test: found.test, link });
+		weight += found.weight;
+		link = ' ';
+	}
+	return link === ' ' && tests.length ? { tests, weight } : stop();
 }
 
 function rulesOf(sheet: string, refuse: Refuse, out: Rule[]): void {
@@ -180,18 +226,20 @@ export class Styles {
 		return this.#ids.get(id) ?? this.#ids.get(plain);
 	}
 	#fits({ tests }: Rule, element: SvgElement): boolean {
-		const from = (at: number, candidate: SvgElement | undefined): boolean => {
+		/** `element` fits the part after `at`. */
+		const from = (at: number, element: SvgElement): boolean => {
 			if (at < 0) return true;
-			// `direct` belongs to the part to the right.
-			for (let node = candidate; node; node = node.parent) {
+			const { link } = tests[at + 1]!, beside = link === '+' || link === '~', near = beside ? siblings(element) : undefined;
+			let place = near?.places.get(element)?.child ?? 0;
+			for (let node = near ? near.all[--place] : element.parent; node; node = near ? near.all[--place] : node.parent) {
 				if (++this.#matches > MAX_MATCHES) this.refuse('too many style rules for its elements');
-				if (tests[at]!.test(node) && from(at - 1, node.parent)) return true;
-				if (tests[at + 1]!.direct) return false;
+				if (tests[at]!.test(node) && from(at - 1, node)) return true;
+				if (link === '>' || link === '+') return false;
 			}
 			return false;
 		};
 		if (++this.#matches > MAX_MATCHES) this.refuse('too many style rules for its elements');
-		return tests[tests.length - 1]!.test(element) && from(tests.length - 2, element.parent);
+		return tests[tests.length - 1]!.test(element) && from(tests.length - 2, element);
 	}
 	/** Size of the font of the whole document, which `rem` counts in. */
 	#base(): number {

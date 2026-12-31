@@ -68,6 +68,50 @@ describe('SVG to EMF', () => {
 		expect(emfTexts(emf('<text y="20">a<tspan fill="red">b</tspan></text><switch><text y="9" systemLanguage="de">nein</text><text y="9">yes</text></switch>'))).toEqual(['a', 'b', 'yes']);
 	});
 
+	it('takes neighbours, places among brothers and parts of attributes in selectors', () => {
+		const chosen = (selector: string): number[] => points(emf(`<style>*{fill:none}${selector}{fill:red}</style><rect width="1" height="1" data-a="one two"/><path d="M0 0h5v5"/><rect width="2" height="2" data-a="en-gb"/><rect width="3" height="3"/>`)).map((list) => Math.max(...list));
+		expect(['path + rect', 'path ~ rect', 'rect:nth-child(even)', 'rect:not([data-a])'].map(chosen)).toEqual([[2], [2, 3], [1, 2], [3]]);
+		expect(['[data-a~=two]', '[data-a|=en]', '[data-a^=en]', '[data-a$=gb]', '[data-a*="e t"]'].map(chosen)).toEqual([[1], [2], [2], [2], [1]]);
+	});
+
+	it('sets the letters along a path upright on it, each in its place', () => {
+		const list = emfTexts(emf('<path id="p" d="M10 40h20v-30" fill="none"/><text font-family="Arial" font-size="10"><textPath href="#p" startOffset="2">abcdef</textPath></text>'));
+		expect(list.join('')).toBe('abcdef');
+		// Letters whose middle lies before or after the path are left out.
+		expect(emfTexts(emf('<path id="p" d="M10 40h12" fill="none"/><text font-family="Arial" font-size="10"><textPath href="#p">abcdef</textPath></text>')).join('')).toBe('ab');
+		expect(emfTexts(emf(`${RECT}<text font-size="10"><textPath href="#none">abc</textPath></text>`))).toEqual([]);
+	});
+
+	it('turns vertical text a quarter', () => {
+		/** Where the direction of the text points. */
+		const turns = (body: string): number[][] => emfRecords(emf(body)).filter(({ type }) => type === 35).map(({ view }) => [Math.round(view.getFloat32(8, true) * 1000), Math.round(view.getFloat32(12, true) * 1000)]);
+		expect(turns('<text y="20">ab</text>')).toEqual([]);
+		for (const mode of ['tb', 'vertical-rl', 'vertical-lr']) expect(turns(`<text x="9" y="2" writing-mode="${mode}">ab</text>`)).toContainEqual([0, 1000]);
+	});
+
+	it('fills the points of mitred corners, which PowerPoint leaves out', () => {
+		const corners = (rest: string): number[][] => points(emf(`<path d="M10 30v-20h20" fill="none" stroke="red" stroke-width="4" ${rest}/>`)).slice(1).map((list) => list.map((value) => Math.round(value * 10) / 10));
+		expect(corners('')).toEqual([[10, 10, 8, 10, 8, 8, 10, 8]]);
+		expect(corners('stroke-linejoin="round"')).toEqual([]);
+		expect(corners('stroke-linejoin="bevel"')).toEqual([]);
+		expect(corners('stroke-miterlimit="1.4"')).toEqual([]);
+		expect(points(emf('<rect x="10" y="10" width="20" height="20" fill="none" stroke="red"/>'))).toHaveLength(5);
+		expect(points(emf('<circle cx="20" cy="20" r="9" fill="none" stroke="red"/>')).length).toBeLessThan(2);
+	});
+
+	it('cuts with the basic shapes of CSS, in the box with or without the lines', () => {
+		const cut = (value: string, rest = ''): number[] => points(emf(`<rect x="10" y="10" width="40" height="20" ${rest} style="clip-path:${value}"/>`))[0]!;
+		expect(cut('polygon(0 0, 100% 0, 50% 10px)')).toEqual([10, 10, 50, 10, 30, 20]);
+		expect(cut('inset(5px 10px)')).toEqual([20, 15, 40, 15, 40, 25, 20, 25]);
+		expect(cut('inset(0)', 'stroke="red" stroke-width="4"')).toEqual([8, 8, 52, 8, 52, 32, 8, 32]);
+		expect(cut('inset(0) fill-box', 'stroke="red" stroke-width="4"')).toEqual([10, 10, 50, 10, 50, 30, 10, 30]);
+		expect(cut("path('M1 2h5v5')")).toEqual([11, 12, 16, 12, 16, 17]);
+		const circle = cut('circle(10px at right 10px top 50%)');
+		expect([Math.min(...circle.filter((_, i) => i % 2 === 0)), Math.max(...circle.filter((_, i) => i % 2 === 0))]).toEqual([30, 50]);
+		// A value that is none of them counts for nothing.
+		expect(emfCounts(emf(`<g style="clip-path:circle(1px 2px)">${RECT}</g>`))).toEqual(emfCounts(emf(RECT)));
+	});
+
 	it('starts with a text record where something is translucent, so that PowerPoint blends it with the page', () => {
 		const types = emfRecords(emf('<rect width="9" height="9" opacity=".5"/>')).map(({ type }) => type);
 		expect(types.indexOf(84)).toBeGreaterThan(0);
@@ -101,17 +145,21 @@ describe('SVG files that a metafile cannot hold', () => {
 	it.each([
 		['a filter', `<filter id="f"/><g filter="url(#f)">${RECT}</g>`],
 		['a blend mode', `<g style="mix-blend-mode:multiply">${RECT}</g>`],
-		['text along a path', '<path id="p" d="M0 0h9"/><text><textPath href="#p">x</textPath></text>'],
-		['vertical text', '<text writing-mode="tb" y="9">x</text>'],
+		['text along a path with letters whose width is not known here', '<path id="p" d="M0 0h9"/><text font-family="Aptos" font-style="italic"><textPath href="#p">x</textPath></text>'],
+		['vertical text along a path', '<path id="p" d="M0 0h9"/><text writing-mode="tb"><textPath href="#p">x</textPath></text>'],
+		['turned letters in vertical text', '<text writing-mode="tb" y="9" rotate="20">x</text>'],
+		['upright letters in vertical text', '<text writing-mode="tb" y="9">\u4e2d</text>'],
+		['a line along vertical text', '<text writing-mode="tb" y="9" text-decoration="underline">x</text>'],
+		['vertical text in a font whose height is not known here', '<text writing-mode="tb" y="9" font-family="Gabriola">x</text>'],
 		['small capitals', '<text font-variant="small-caps" y="9">x</text>'],
 		['a line above text', '<text text-decoration="overline" y="9">x</text>'],
 		['text whose outline is translucent or has a gradient or pattern', '<text y="9" stroke="red" stroke-opacity=".5">x</text>'],
-		['a clip path that is a CSS shape', `<g style="clip-path:circle(5px)">${RECT}</g>`],
+		['a clip path that depends on the view box', `<g style="clip-path:circle(5px) view-box">${RECT}</g>`],
+		['the length "3vw" in a clip path', `<g style="clip-path:circle(3vw)">${RECT}</g>`],
 		['a mask of several colours', `<mask id="m"><rect width="5" height="5" fill="white"/><rect x="5" width="5" height="5" fill="gray"/></mask><g mask="url(#m)">${RECT}</g>`],
 		['the element foreignObject', '<foreignObject width="9" height="9"/>'],
 		['a reference to another file', '<rect width="9" height="9" fill="url(other.svg#a)"/>'],
 		['a length in vw', '<rect width="9vw" height="9"/>'],
-		['the style selector "a + rect"', `<style>a + rect{fill:red}</style>${RECT}`],
 		['a pattern that repeats more than 10,000 times', '<pattern id="p" width=".1" height=".1" patternUnits="userSpaceOnUse"><rect width=".05" height=".05"/></pattern><rect width="90" height="40" fill="url(#p)"/>'],
 		['elements that use each other in a circle, or more than 100 levels', '<g id="a"><use href="#a"/><rect width="1" height="1"/></g>'],
 		['nothing to draw', '<rect width="9" height="9" display="none"/>'],
