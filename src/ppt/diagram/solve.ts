@@ -109,6 +109,8 @@ export class Box {
 }
 interface Group {
 	readonly grown: Map<string, number>;
+	/** Size of the source before a list made its boxes smaller. */
+	before?: number;
 }
 interface Line {
 	readonly owner: Box;
@@ -295,6 +297,16 @@ export function evaluate(root: Box, w: number, h: number, budget: Budget): void 
 		for (const box of root.order) evaluateOwn(box, root, budget);
 	}
 }
+/** A size from deep in a list as its boxes were before the list made them smaller, for they become so together. */
+function together(line: Line, box: Box, target: Box, added: number): number {
+	const [source, type] = [line.source!, line.constraint.refType!];
+	const from = apart(source, target, box);
+	if (from !== Infinity || (type !== 'w' && type !== 'h')) return outside(source, type, box, from, added);
+	let small = false;
+	for (let up = source.parent; up && up !== box; up = up.parent) small ||= up.fitX < 1 || up.fitY < 1;
+	const value = small ? line.group.before : undefined;
+	return value ?? (line.group.before = outside(source, type, box, from, added));
+}
 /** Carry the constraints of a box and all below it out again. */
 export function evaluateBelow(box: Box, root: Box, budget: Budget): void {
 	const walk = (from: Box): void => {
@@ -362,7 +374,7 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 		const added = refType === 'w' || refType === 'h' ? (source!.values.get(`${refType}Off`) ?? 0) : 0;
 		const plain = refType ? (base - added) * factor : base;
 		for (const target of targets) {
-			const value = free ? outside(source!, refType, box, apart(source!, target, box), added) * factor : (!refType || (box.parent?.type === 'cycle' && /^user[A-Z]$/.test(refType))) && (target !== box || box.type !== 'conn') && (type === 'w' || type === 'h') ? plain * zoomed(box, type) : target === box ? plain : plain * squeezed(box, type, refType, source === box);
+			const value = free ? together(line, box, target, added) * factor : (!refType || (box.parent?.type === 'cycle' && /^user[A-Z]$/.test(refType))) && (target !== box || box.type !== 'conn') && (type === 'w' || type === 'h') ? plain * zoomed(box, type) : target === box ? plain : plain * squeezed(box, type, refType, source === box);
 			if (target === root && (type === 'w' || type === 'h')) continue;
 			if (operator === 'equ') {
 				if (!isFont(type)) target.groups.set(type, group);

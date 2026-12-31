@@ -120,7 +120,10 @@ export class Arranger {
 				box.zoom = box.fitX = box.fitY = box.ownX = box.ownY = box.crossX = box.crossY = box.tightX = box.tightY = 1;
 				box.extent = undefined;
 				box.shares.clear();
-				for (const { group } of box.lines) group.grown.clear();
+				for (const { group } of box.lines) {
+					group.grown.clear();
+					group.before = undefined;
+				}
 			}
 			evaluate(this.root, this.width, this.height, this.settings.budget);
 			this.#size(this.root);
@@ -278,7 +281,7 @@ export class Arranger {
 		}
 		if (type === 'w' || type === 'h' || type === 'diam') {
 			// Once its containers are smaller, a box does not grow any more.
-			if (value === Infinity && type !== 'diam' && zoomed(box, type) < 1) return false;
+			if (!Number.isNaN(value) && type !== 'diam' && zoomed(box, type) < 1) return false;
 			const holder = box.groups.get(type)?.grown ?? box.grown;
 			const before = holder.get(type) ?? 1;
 			const base = valueOf(box, type)! / before;
