@@ -111,7 +111,8 @@ function roomOf(box: Box, w: number, h: number): readonly [number, number] {
 export function textPlace(box: Box, w: number, h: number): Frame {
 	const { shape } = box.node;
 	const turn = box.turn;
-	const side = isSide(turn);
+	// A box that a circle turns keeps its text frame, unless that is by a quarter turn.
+	const side = isSide(turn) && box.rotation % 90 === 0;
 	const frame = side ? textFrame(shape.type, h, w, box.adjustments) : textFrame(shape.type, w, h, box.adjustments);
 	if (turnsText(box) || !turn) return frame;
 	if (!side) return turn > 90 && turn < 270 ? { ...frame, x: w - frame.x - frame.w, y: h - frame.y - frame.h } : frame;

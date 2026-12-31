@@ -349,6 +349,11 @@ export function zoomed(box: Box, type: 'w' | 'h'): number {
 	for (let up: Box | undefined = box; up; up = up.parent) factor *= type === 'w' ? up.fitX : up.fitY;
 	return factor;
 }
+/** Whether a layout keeps a size of boxes equal of which there is only this one. */
+function isAlone(box: Box, type: string): boolean {
+	for (let above = box.parent; above; above = above.parent) for (const { constraint, targets } of above.lines) if (constraint.type === type && constraint.operator === 'equ' && targets.includes(box)) return targets.length === 1;
+	return false;
+}
 /** Depth from which a box is in another part of the graphic than a second one. */
 function apart(box: Box, other: Box, level: Box): number {
 	let [a, b]: [Box, Box] = [box, other];
@@ -398,6 +403,8 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 			else if (operator === 'none' && target.fixed.has(type)) continue;
 			if (operator === 'none' || operator === 'equ') target.factors.set(type, factor);
 			if (operator === 'gte' || operator === 'lte') {
+				// A length that the layout only passes on binds boxes that are kept equal, and not a single one.
+				if (own && operator === 'lte' && refType && /^user[A-Z]$/.test(refType) && isAlone(box, type)) continue;
 				// A side that is no more than one that follows it is not bound by that.
 				if (own && operator === 'lte' && refType !== type && box.lines.some(({ constraint: other, targets: [first] }) => first === box && other.type === refType && other.refType === type && other.operator === 'none' && other.factor * factor >= 1)) continue;
 				// A side that is at least a share of the other one makes that smaller, and does not grow itself.
