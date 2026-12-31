@@ -76,7 +76,8 @@ export function endsOf(conn: Box): readonly [Box, Box] | undefined {
 				const found = endIn(level.children[i]!, from, !!from);
 				if (found) return found;
 			}
-			if (!isBranch && !from) return undefined;
+			// The root of a branch is in the branch, whatever others hold of the name.
+			if ((!isBranch && !from) || (isBranch && from && level.type === 'hierRoot')) return undefined;
 		}
 		return undefined;
 	};

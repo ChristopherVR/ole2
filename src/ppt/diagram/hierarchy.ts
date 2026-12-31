@@ -79,22 +79,29 @@ export function growTree(tree: Box, zoom: number, spread: number, budget: Budget
 		const down = second === 'fromT' && (first === 'fromL' || first === 'fromR');
 		if (!down && !((second === 'fromL' || second === 'fromR') && (first === 'fromT' || first === 'fromB'))) throw new Unlaid('Layout has a tree of another kind');
 		const half = space(list, 'sibSp') / 2;
+		const isAtEnd = /^[rb]$/.test(list.param(down ? 'chAlign' : 'secChAlign', ''));
+		/** Room of the branches across the line. */
+		const room = branches.map(({ items }) => [Math.min(...items.map((item) => (down ? item.x : item.y))), Math.max(...items.map((item) => (down ? item.x + item.w : item.y + item.h)))] as const);
+		const isBefore = (i: number): boolean => (i % 2 === 0) === (first === 'fromL' || first === 'fromT');
+		const width = [true, false].map((side) => room.reduce((most, [from, to], i) => (isBefore(i) === side ? Math.max(most, to - from) : most), 0));
+		const middle = (down ? root.w : root.h) / 2;
 		const done: Item[] = [];
 		/** Way along the line that is used up. */
 		let used = (down ? root.h : root.w) + space(owner, 'sp');
 		for (let i = 0; i < branches.length; i += 2) {
-			const pair = branches.slice(i, i + 2);
 			let most = used;
-			pair.forEach((branch, k) => {
-				const isBefore = (k === 0) === (first === 'fromL' || first === 'fromT');
+			for (let k = i; k < Math.min(i + 2, branches.length); k++) {
+				const branch = branches[k]!;
 				const { items } = branch;
-				const [from, to] = [Math.min(...items.map((item) => (down ? item.x : item.y))), Math.max(...items.map((item) => (down ? item.x + item.w : item.y + item.h)))];
-				const across = (down ? root.w : root.h) / 2 + (isBefore ? -half - to : half - from);
+				// The branches of a side stand in one line at their edges.
+				const start = isBefore(k) ? middle - half - width[0]! : middle + half;
+				const [from, to] = room[k]!;
+				const across = isAtEnd ? start + (isBefore(k) ? width[0]! : width[1]!) - to : start - from;
 				if (down) move(branch, across, used - branch.root!.y);
 				else move(branch, second === 'fromL' ? used - branch.root!.x : root.w - used - branch.root!.x - branch.root!.w, across);
 				for (const item of items) most = Math.max(most, down ? item.y + item.h : second === 'fromL' ? item.x + item.w : root.w - item.x);
 				done.push(...items);
-			});
+			}
 			used = most + space(list, 'secSibSp');
 		}
 		return done;
