@@ -69,7 +69,8 @@ interface Filled {
 const TOKENS = /\v|\t|[ \u2002\u2003]+|[^ \t\v\u2002\u2003-]*-+|[^ \t\v\u2002\u2003-]+/g;
 const SPACES = ' \u2002\u2003';
 const DEFAULT_TAB = 36;
-export const NEAR = 0.01;
+/** So much text may stand over the end of its area, in points. */
+export const NEAR = 0.001;
 /** Lines hold text up to their width; this only covers what is lost in sums. */
 const WIDE = 0.001;
 /** Publisher makes text smaller for a word that is too wide in one of these lines; further down it cuts the word. */

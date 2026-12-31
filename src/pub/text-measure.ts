@@ -96,8 +96,12 @@ const MANY_LETTERS = 30;
 /** Highest size that Publisher looks at when it does not know one that is too large. */
 const HIGHEST = 999.6;
 
-/** After so many sizes Publisher gives up. */
-const MOST_STEPS = 24;
+/** From the size after so many on, one that fills too little of the frame ends the search. */
+const MOST_STEPS = 12;
+/** So often Publisher starts again; it ends earlier in every text that was measured. */
+const MOST_ROUNDS = 8;
+/** Text with a cut word counts as so many times the height of the frame, however high it is. */
+const CUT_HEIGHT = 2;
 
 const { fround } = Math;
 /** To a tenth of a point, in the single precision that Publisher counts in; it decides what happens to halves. */
@@ -106,7 +110,9 @@ const tenth = (value: number): number => fround(Math.floor(fround(fround(fround(
  * The size that fits, by the steps that Publisher takes. It is content when the
  * text fills 95 percent of the frame, so the size is seldom the largest that fits.
  * It expects the height to grow with the square of the size, because larger letters
- * also need more lines. With fewer than 30 letters it expects less than that.
+ * also need more lines. With fewer than 30 letters it expects less than that. A search
+ * that takes too long starts again from its last size, and forgets which sizes were
+ * too small and too large.
  */
 export function fitSize(fit: Exclude<PubTextFit, 'none'>, size: number, room: number, letters: number, lay: (size: number) => Laid): number {
 	const least = fit === 'shrink' ? tenth(size * SMALLEST) : LIMITS[0];
@@ -116,31 +122,41 @@ export function fitSize(fit: Exclude<PubTextFit, 'none'>, size: number, room: nu
 	const shown = (value: number): number => Math.round(value * 100) / 100;
 	/** Text that the smallest size does not fit either: grown text keeps its size, shrunk text the smallest. */
 	const none = fit === 'shrink' ? shown(least) : size;
-	let now = fround(size);
-	let below: number = fit === 'shrink' ? least : 0, above = Number.POSITIVE_INFINITY, highest = HIGHEST;
-	for (let i = 0; ; i++) {
-		if (i >= MOST_STEPS) return below > least ? shown(below) : size;
-		const { height, cut } = lay(shown(now));
-		// Without a size that is too large, twice the one that the first lines ask for is.
-		if (!i && height > 0) highest = Math.min(HIGHEST, tenth((2 * now * room) / height));
-		const fits = cut === undefined && height <= room + CLOSE;
-		if (fits) {
-			if (height >= room * FULL || now >= most) return shown(now);
-			below = Math.max(below, now);
-		} else {
-			if (now <= least) return none;
-			above = Math.min(above, now);
+	/** One search; `again` gives the size from which the next one starts. */
+	const search = (from: number): { readonly found: number } | { readonly again: number } => {
+		let now = from;
+		let below: number = least, above = Number.POSITIVE_INFINITY, highest = HIGHEST;
+		for (let step = 1; ; step++) {
+			const { height: laid, cut } = lay(shown(now));
+			const height = cut !== undefined && step > 1 && !few ? room * CUT_HEIGHT : laid;
+			// Without a size that is too large, twice the one that the first lines ask for is.
+			if (step === 1 && height > 0) highest = Math.min(HIGHEST, tenth((2 * now * room) / height));
+			const fits = cut === undefined && height <= room + CLOSE;
+			if (fits) {
+				if (height >= room * FULL || now >= most) return { found: shown(now) };
+				below = Math.max(below, now);
+				if (step > MOST_STEPS) return { again: below };
+			} else {
+				if (now <= least) return { found: none };
+				above = Math.min(above, now);
+			}
+			// The height of a short text says nothing when its first word is cut.
+			const filled = height > 0 && !(few && cut === 0) ? (room * FULL) / height : 0;
+			const [inLines, inArea] = [tenth(now * filled), tenth(now * Math.sqrt(filled))];
+			let next = few ? tenth(inLines + fround(fround(fround(inArea - inLines) * share) / MANY_LETTERS)) : inArea;
+			// A short text that is less than a step away stays; any other tries sizes that are too large.
+			if (fits && few && next === now && inLines > now) return { found: shown(now) };
+			if (!(next > below && next < above)) next = tenth((below + (above === Number.POSITIVE_INFINITY ? highest : above)) / 2);
+			next = Math.min(most, Math.max(least, next));
+			if (next === now || next === below || next === above) return { found: below > least ? shown(below) : none };
+			now = next;
 		}
-		// The height of a short text says nothing when its first word is cut.
-		const filled = height > 0 && !(few && cut === 0) ? (room * FULL) / height : 0;
-		const [inLines, inArea] = [tenth(now * filled), tenth(now * Math.sqrt(filled))];
-		let next = few ? tenth(inLines + fround(fround(fround(inArea - inLines) * share) / MANY_LETTERS)) : inArea;
-		// A short text that is less than a step away stays; any other tries sizes that are too large.
-		if (fits && few && next === now && inLines > now) return shown(now);
-		if (!(next > below && next < above)) next = tenth((below + (above === Number.POSITIVE_INFINITY ? highest : above)) / 2);
-		next = Math.min(most, Math.max(least, next));
-		if (next === now || next === below || next === above) break;
-		now = next;
+	};
+	let from = fround(size);
+	for (let round = 0; round < MOST_ROUNDS; round++) {
+		const result = search(from);
+		if ('found' in result) return result.found;
+		from = result.again;
 	}
-	return below ? shown(below) : none;
+	return shown(from);
 }
