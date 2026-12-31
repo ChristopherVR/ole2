@@ -273,7 +273,7 @@ function geometry({ box, h }: DrawnShape): XmlElement {
 		const values = [['adj1', stem === undefined || !h ? 60000 : (stem / h) * 100000], ['adj2', 50000]] as const;
 		return preset(first && last ? 'leftRightArrow' : first ? 'leftArrow' : 'rightArrow', values);
 	}
-	const given = new Map(shape.adjustments);
+	const given = new Map(box.adjustments);
 	// An arrow whose head alone is given names the width of its body too.
 	if (ARROWS.has(shape.type) && given.has(2) && !given.has(1)) given.set(1, 0.5);
 	const values = [...given].sort((a, b) => a[0] - b[0]).map(([index, value]) => {
@@ -304,7 +304,7 @@ function writeText(shape: DrawnShape, text: Placed, look: Look): XmlElement[] {
 	if (upright && box.turn % 90) {
 		// In a shape that leans, the text is turned back by quarters only.
 		const quarters = Math.round(box.turn / 90) % 4;
-		const own = textFrame(box.node.shape.type, text.w, text.h, box.node.shape.adjustments);
+		const own = textFrame(box.node.shape.type, text.w, text.h, box.adjustments);
 		const angle = (box.turn * Math.PI) / 180;
 		const [dx, dy] = [own.x + own.w / 2 - text.w / 2, own.y + own.h / 2 - text.h / 2];
 		const [w, h] = quarters % 2 ? [own.h, own.w] : [own.w, own.h];

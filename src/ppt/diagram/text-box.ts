@@ -88,6 +88,8 @@ export function textFrame(type: string, w: number, h: number, given: Given): Fra
 			if (Math.abs(w - h) > ss * 0.01 || given.size) throw new Unlaid('Texts in gears that are not round are not laid out here');
 			return type === 'gear6' ? inset(w * 0.2518, h * 0.2533) : inset(w * 0.2011, h * 0.2342, w * 0.2011, h * 0.2518);
 		}
+		case 'nonIsoscelesTrapezoid':
+			return inset(ss * adjust(1, 0.25), 0, ss * adjust(2, 0.25), 0);
 		case 'pieWedge':
 			return inset(w * ROUND, h * ROUND, 0, 0);
 		case 'diamond':

@@ -86,7 +86,7 @@ export function textPlace(box: Box, w: number, h: number): Frame {
 	const { shape } = box.node;
 	const turn = box.turn;
 	const side = isSide(turn);
-	const frame = side ? textFrame(shape.type, h, w, shape.adjustments) : textFrame(shape.type, w, h, shape.adjustments);
+	const frame = side ? textFrame(shape.type, h, w, box.adjustments) : textFrame(shape.type, w, h, box.adjustments);
 	if (turnsText(box) || !turn) return frame;
 	if (!side) return turn > 90 && turn < 270 ? { ...frame, x: w - frame.x - frame.w, y: h - frame.y - frame.h } : frame;
 	// The text stands upright in a shape that lies on its side.
@@ -201,6 +201,8 @@ export class Arranger {
 				return this.#snake(box, scale);
 			case 'cycle':
 				return this.#cycle(box, scale);
+			case 'pyra':
+				return this.#pyramid(box, scale);
 			case 'hierChild':
 			case 'hierRoot':
 				return this.#tree(box, scale);
@@ -692,6 +694,45 @@ export class Arranger {
 			if (item.parent.type !== 'composite' || Math.abs(item.w - this.width) > near || Math.abs(item.h - this.height) > near) return false;
 		}
 		return true;
+	}
+	/** Levels of a pyramid from its first child down, each with a list beside it that begins on its slope. */
+	#pyramid(box: Box, scale: number): boolean {
+		const levels = box.children.filter(({ node }) => (node.content[0] ?? node.point).type !== 'sibTrans');
+		if (!levels.length) return true;
+		if (box.param('pyraAcctPos', 'aft') !== 'aft' || box.param('txDir', 'fromT') !== 'fromT' || !/^from[BT]$/.test(box.param('linDir', 'fromB'))) throw new Unlaid('Layout has a pyramid of another kind');
+		if (!(box.w < Infinity) || !(box.h < Infinity)) throw new Unlaid('Layout has a pyramid without a size');
+		this.settings.budget.spend(levels.length * 20);
+		const named = (from: Box, name: string): Box | undefined => from.children.find((next) => name && next.node.name === box.param(name, ''));
+		const beside = Math.min(1, Math.max(0, valueOf(box, 'pyraAcctRatio') ?? 0));
+		const stands = box.param('linDir', 'fromB') === 'fromB';
+		const wide = box.w * (1 - beside);
+		const slope = wide / 2 / levels.length;
+		const deep = box.h / levels.length;
+		let good = true;
+		levels.forEach((next, i) => {
+			const long = stands ? i + 1 : levels.length - i;
+			[next.x, next.y, next.w, next.h] = [0, deep * i, box.w, deep];
+			next.extent = undefined;
+			const give = (item: Box | undefined, x: number, w: number): void => {
+				if (!item) return;
+				for (const [type, value] of [['w', w], ['h', deep], ['ctrX', x + w / 2], ['ctrY', deep / 2]] as const) carryOut(item, type, value, this.settings.budget, next);
+				const bend = slope / Math.min(w, deep);
+				item.bent = new Map(item.node.shape.type === 'trapezoid' ? [[1, bend]] : stands ? [[1, 0], [2, bend]] : [[1, bend], [2, 0]]);
+				if (stands ? item.node.shape.type !== 'trapezoid' : item.node.shape.type === 'trapezoid') item.rotation = 180;
+			};
+			const left = (wide - slope * 2 * long) / 2;
+			const right = left + slope * 2 * long;
+			give(named(next, 'pyraLvlNode'), left, slope * 2 * long);
+			for (const name of ['pyraAcctBkgdNode', 'pyraAcctTxNode']) give(named(next, name), right - slope, box.w - right + slope);
+			for (const item of next.children) {
+				this.#size(item);
+				[item.x, item.y] = [valueOf(item, 'ctrX', item)! - item.w / 2, valueOf(item, 'ctrY', item)! - item.h / 2];
+				if (item.type === 'tx') good = this.#text(item, scale) && good;
+				else if (item.type !== 'sp') throw new Unlaid('Layout has a pyramid of another kind');
+				if (this.#again) return;
+			}
+		});
+		return good && !this.#again;
 	}
 	#composite(box: Box, scale: number, turn = 0): boolean {
 		let good = true;

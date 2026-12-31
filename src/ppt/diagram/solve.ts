@@ -49,6 +49,8 @@ export class Box {
 	readonly plain = new Set<string>();
 	/** Values that go by the size of the parent. */
 	readonly tied = new Set<string>();
+	/** Adjustments of the shape that the layout of the parent gives, in parts of one. */
+	bent: ReadonlyMap<number, number> | undefined;
 	/** Which node set a value. */
 	readonly owners = new Map<string, Box>();
 	readonly depth: number;
@@ -94,6 +96,9 @@ export class Box {
 	/** Clockwise turn in degrees, from 0 up to 360. */
 	get turn(): number {
 		return (((this.rotation + this.node.shape.rotation) % 360) + 360) % 360;
+	}
+	get adjustments(): ReadonlyMap<number, number> {
+		return this.bent ?? this.node.shape.adjustments;
 	}
 	param(name: string, standard: string): string {
 		return this.node.algorithm.params.get(name) ?? standard;
@@ -329,10 +334,10 @@ function apart(box: Box, other: Box, level: Box): number {
 	// Boxes of a list become smaller together, so that nothing changes between them.
 	return a.type === 'composite' ? a.depth + 2 : Infinity;
 }
-/** Give a node a value that its layout found, and hand it on by the constraints that refer to it. */
-export function carryOut(box: Box, type: string, value: number, budget: Budget): void {
+/** Give a node a value that its layout found, and hand it on by the constraints of `owner` that refer to it. */
+export function carryOut(box: Box, type: string, value: number, budget: Budget, owner = box): void {
 	box.values.set(type, value);
-	for (const { constraint, targets, source } of box.lines) {
+	for (const { constraint, targets, source } of owner.lines) {
 		if (source !== box || constraint.refType !== type || constraint.operator === 'gte' || constraint.operator === 'lte') continue;
 		budget.spend(targets.length + 1);
 		for (const target of targets) if (target !== box) target.values.set(constraint.type, value * constraint.factor);
