@@ -384,7 +384,7 @@ export function drawRadar(p: ChartPainter, room: Box, series: readonly Drawn[]):
 	drawBack(p);
 	const axis = axes.value;
 	const [low, high] = reachOf(series.flatMap((item) => item.numbers));
-	const scale = new Scale(niceScale(...(p.chart.earlierLayout ? [Math.min(low, 0), Math.max(high, 0)] as const : [low, high] as const), axis, { room: radius, spacing: heightOf(p.look(axis?.labelFont)) * (p.chart.earlierLayout ? 1.1 : 0.9), exact: true }), axis);
+	const scale = new Scale(niceScale(...(p.chart.earlierLayout ? [Math.min(low, 0), Math.max(high, 0)] as const : [low, high] as const), axis, { room: radius, spacing: heightOf(p.look(axis?.labelFont)) * (p.chart.earlierLayout ? 1.1 : 1.03), exact: true, bare: !p.chart.earlierLayout }), axis);
 	const at = (index: number, share: number): Point => {
 		const angle = (index / count) * TURN;
 		return [cx + Math.sin(angle) * share * radius, cy - Math.cos(angle) * share * radius];
@@ -394,7 +394,18 @@ export function drawRadar(p: ChartPainter, room: Box, series: readonly Drawn[]):
 	if (axis?.majorGridlines !== false) for (const tick of scale.ticks()) canvas.polygon(ring(scale.at(tick)), undefined, grid);
 	const spokes = p.stroke(axis?.lineFormat, HAIRLINE);
 	for (let i = 0; i < count; i++) {
-		if (spokes && axis?.line !== false) canvas.polyline([[cx, cy], at(i, 1)], spokes);
+		if (spokes && axis?.line !== false) {
+			canvas.polyline([[cx, cy], at(i, 1)], spokes);
+			// Excel draws only the minor marks of a radar, on each spoke; outside is against the clock.
+			if (axis && axis.minorTicks !== 'none' && i < 360) {
+				const [right, down] = [Math.cos((i / count) * TURN) * 2, Math.sin((i / count) * TURN) * 2];
+				const [inside, outside] = [axis.minorTicks === 'outside' ? 0 : 1, axis.minorTicks === 'inside' ? 0 : 1];
+				for (const tick of scale.ticks(scale.minorStep)) {
+					const [x, y] = at(i, scale.at(tick));
+					canvas.polyline([[x - right * outside, y - down * outside], [x + right * inside, y + down * inside]], spokes);
+				}
+			}
+		}
 		if (!named || !series[0] || i >= 360) continue;
 		const side = Math.sin((i / count) * TURN);
 		// The names stand next to the web, above and below it by their height.

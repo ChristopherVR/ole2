@@ -14,12 +14,14 @@ export interface ScaleRoom {
 	spacing: number;
 	/** Shares of a whole end at 100%, and 3-D charts at a step that their data reach. */
 	exact?: boolean;
+	/** Steps are counted over the data and not over the whole axis. */
+	bare?: boolean;
 	/** Bubbles take room beyond their middles. */
 	bubbles?: boolean;
 }
 
 /** The limits and the step Excel chooses for data from `low` to `high`, with those that are set. */
-export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, { room, spacing, exact = false, bubbles = false }: ScaleRoom): { min: number; max: number; step: number } {
+export function niceScale(low: number, high: number, axis: XlsChartAxis | undefined, { room, spacing, exact = false, bare = false, bubbles = false }: ScaleRoom): { min: number; max: number; step: number } {
 	let bottom = Math.min(low, high);
 	let top = Math.max(low, high);
 	if (!Number.isFinite(bottom) || !Number.isFinite(top)) [bottom, top] = [0, 1];
@@ -48,7 +50,7 @@ export function niceScale(low: number, high: number, axis: XlsChartAxis | undefi
 	const up = (step: number): number => axis?.max ?? Math.ceil(last / step - 1e-9) * step;
 	let step = axis?.majorUnit;
 	for (let power = Math.floor(Math.log10(span / most)), tries = 0; !step && tries < 6; power++, tries++)
-		step = [1, 2, 5].map((factor) => factor * 10 ** power).find((size) => (up(size) - down(size)) / size <= most + 1e-6);
+		step = [1, 2, 5].map((factor) => factor * 10 ** power).find((size) => (bare ? (span / size) * spacing <= room && span / size <= MOST_STEPS : (up(size) - down(size)) / size <= most + 1e-6));
 	step ??= span;
 	const [min, max] = [down(step), up(step)];
 	return { min, max: max > min ? max : min + step, step };
@@ -65,6 +67,10 @@ export class Scale {
 	) {
 		({ min: this.min, max: this.max, step: this.step } = range);
 		this.#log = axis?.logarithmic === true;
+	}
+	/** Distance between two small marks. */
+	get minorStep(): number {
+		return this.axis?.minorUnit ?? this.step / 5;
 	}
 	/** Position from 0 to 1. */
 	at(value: number): number {

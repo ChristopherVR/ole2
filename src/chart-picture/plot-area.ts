@@ -603,9 +603,6 @@ class PlotArea {
 	#segment(from: Point, to: Point, stroke: Stroke): void {
 		this.p.canvas.polyline([from, to], stroke);
 	}
-	#minorStep(scale: Scale): number {
-		return scale.axis?.minorUnit ?? scale.step / 5;
-	}
 	#grid(frame: Frame): void {
 		const { p } = this;
 		const { category, values, scale, across, count } = frame;
@@ -613,11 +610,11 @@ class PlotArea {
 		const minor = (axis: XlsChartAxis): Stroke => p.stroke(axis.minorGridlineFormat, HAIRLINE) ?? HAIRLINE;
 		const level = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, 0, at), this.#spot(frame, 1, at), stroke);
 		const upright = (at: number, stroke: Stroke): void => this.#segment(this.#spot(frame, at, 0), this.#spot(frame, at, 1), stroke);
-		if (values?.minorGridlines) for (const tick of scale.ticks(this.#minorStep(scale))) level(scale.at(tick), minor(values));
+		if (values?.minorGridlines) for (const tick of scale.ticks(scale.minorStep)) level(scale.at(tick), minor(values));
 		if (values?.majorGridlines) for (const tick of scale.ticks()) level(scale.at(tick), major(values));
 		if (!category) return;
 		if (across) {
-			if (category.minorGridlines) for (const tick of across.ticks(this.#minorStep(across))) upright(across.at(tick), minor(category));
+			if (category.minorGridlines) for (const tick of across.ticks(across.minorStep)) upright(across.at(tick), minor(category));
 			if (category.majorGridlines) for (const tick of across.ticks()) upright(across.at(tick), major(category));
 			return;
 		}
@@ -657,7 +654,7 @@ class PlotArea {
 			pen = lineOf(category);
 			if (pen) this.#segment(this.#spot(frame, 0, line), this.#spot(frame, 1, line), pen);
 			if (across) {
-				if (category.minorTicks !== 'none') for (const step of across.ticks(this.#minorStep(across))) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, 2);
+				if (category.minorTicks !== 'none') for (const step of across.ticks(across.minorStep)) tick(this.#spot(frame, across.at(step), line), true, out, category.minorTicks, 2);
 				for (const step of across.ticks()) {
 					tick(this.#spot(frame, across.at(step), line), true, out, category.majorTicks, TICK);
 					if (categoryLabels !== undefined) text(this.#acrossText(frame, step), category, this.#spot(frame, across.at(step), categoryLabels), categoryLabels, true);
@@ -677,7 +674,7 @@ class PlotArea {
 		const out = (line >= 0.999 ? 1 : -1) * (flat ? -1 : 1);
 		pen = lineOf(values);
 		if (pen) this.#segment(this.#spot(frame, line, 0), this.#spot(frame, line, 1), pen);
-		if (values.minorTicks !== 'none') for (const step of scale.ticks(this.#minorStep(scale))) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, 2);
+		if (values.minorTicks !== 'none') for (const step of scale.ticks(scale.minorStep)) tick(this.#spot(frame, line, scale.at(step)), flat, out, values.minorTicks, 2);
 		for (const step of scale.ticks()) {
 			tick(this.#spot(frame, line, scale.at(step)), flat, out, values.majorTicks, TICK);
 			if (valueLabels !== undefined) text(p.number(step, values, frame.percent, frame.members[0]), values, this.#spot(frame, valueLabels, scale.at(step)), valueLabels, flat);

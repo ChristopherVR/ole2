@@ -201,7 +201,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	const percent = grouping === 'percent';
 	const bands = surface ? surfaceBands(p) : undefined;
 	const [low, high] = reachOf(stacked.flatMap(({ to }) => to));
-	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, { room: length ?? (flat ? outer.w : outer.h * 0.7), spacing: chart.earlierLayout ? valueSpacing(p.look(axes.value?.labelFont), flat, flat && !percent ? p.number(high, axes.value, false) : '') * (flat ? 0.95 : 1.3) : heightOf(p.look(axes.value?.labelFont)) * (flat ? 2.2 : 1.1), exact: true }), axes.value);
+	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, { room: length ?? (flat ? outer.w : outer.h * 0.7), spacing: chart.earlierLayout ? valueSpacing(p.look(axes.value?.labelFont), flat, flat && !percent ? p.number(high, axes.value, false) : '') * (flat ? 0.95 : 1.3) : flat ? Math.max(p.look(axes.value?.labelFont).size * 4.2, p.textWidth(p.number(high, axes.value, percent), p.look(axes.value?.labelFont)) * 1.15) : heightOf(p.look(axes.value?.labelFont)) * 1.25, exact: true }), axes.value);
 
 	// Columns stand in the middle of their categories.
 	const between = !surface && !(axes.category?.betweenCategories === false || (type === 'area' && axes.category?.betweenCategories !== true));
@@ -251,10 +251,13 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	// From behind, Excel keeps the room for the values on the left, but draws them on the right.
 	const crossed = turned && eighth && (cos < 0 || (cos === 0 && sin > 0));
 	const [valueX, valueZ] = crossed ? [cos ? 1 - heldX : heldX, 1 - heldZ] : [heldX, heldZ];
-	const levelRoom = shown(level) ? labelRoom(flat ? categoryLook : valueLook, { width: Math.min(outer.w * 0.35, widest(upright, flat ? categoryLook : valueLook)) }, sideTitle !== undefined) : 0;
+	/** Where the categories stand among the values: at zero, unless their labels belong to the edge. */
+	const zero = surface ? 0 : scale.at(scale.crossing);
+	const foot = axes.category?.labels === 'nextToAxis' ? zero : 0;
+	const levelRoom = flat && foot > 0 && !chart.earlierLayout ? p.textWidth(valueText(scale.min), valueLook) / 2 : shown(level) ? labelRoom(flat ? categoryLook : valueLook, { width: Math.min(outer.w * 0.35, widest(upright, flat ? categoryLook : valueLook)) }, sideTitle !== undefined) : 0;
 	const left = valuesLeft ? levelRoom : aside === 'left' ? sideWidth : 0;
 	const right = flat ? p.textWidth(valueText(scale.max), valueLook) / 2 : aside === 'right' ? sideWidth : valuesLeft ? 0 : levelRoom;
-	const bottom = shown(flat ? axes.value : axes.category) ? labelRoom(flat ? valueLook : categoryLook, { lines: 1 }, baseTitle !== undefined) : 0;
+	const bottom = !flat && foot > 0 && !chart.earlierLayout ? heightOf(valueLook) / 2 : shown(flat ? axes.value : axes.category) ? labelRoom(flat ? valueLook : categoryLook, { lines: 1 }, baseTitle !== undefined) : 0;
 	const sideRoom = sideTitle ? titleHeight(sideTitle.look) : 0;
 	const depthTitle = behind && axes.series?.title?.text;
 	box.x += left + sideRoom;
@@ -266,8 +269,6 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	let spread: ReturnType<typeof spaceNames> | undefined;
 	// Every name is also what the file states where Excel leaves names out by itself.
 	const interval = axes.category?.labelInterval && axes.category.labelInterval > 1 ? axes.category.labelInterval : undefined;
-	/** Where the categories stand among the values: at zero, unless their labels belong to the edge. */
-	const foot = chart.earlierLayout && axes.category?.labels === 'nextToAxis' ? scale.at(scale.crossing) : 0;
 	if (chart.earlierLayout) {
 		const titled = (title: typeof sideTitle): number => (title ? axisTitleRoom(title.look) : 0);
 		const room: Room = { left: plainRoom, right: plainRoom, top: plainRoom, bottom: plainRoom };
@@ -333,6 +334,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	// Bars lie: their categories take the place of the values, and their height is always that of the plot area.
 	const high3d = (box.h / box.w) * 0.963;
 	const scene = new View(view, flat ? [1, high3d, deep * high3d] : [1, tall, deep], box);
+	if (!chart.earlierLayout && flat && length === undefined) return drawSpace(p, outer, group, box.w);
 	if (chart.earlierLayout && !surface && length === undefined) {
 		// The values are counted out along their axis as it stands in the scene.
 		const [foot, head] = [0, 1].map((up) => scene.at(flat ? [up, 0, 0] : [valueX, up, valueZ])) as [Point, Point];
@@ -385,6 +387,11 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			}
 		}
 
+	// Categories that stand among the values have one more line at the back of the scene and one at its edge.
+	const own = axes.category?.line ? p.stroke(axes.category.lineFormat, THIN) : undefined;
+	if (own && zero > 0 && zero < 1 && view.elevation >= 0)
+		for (const [up, z] of [[zero, backZ], [0, near]] as const) line(flat ? [up, 0, z] : [0, up, z], flat ? [up, 1, z] : [1, up, z], own);
+
 	// --- data ---
 	if (bands) drawSurface();
 	else if (bars) drawBars();
@@ -398,12 +405,13 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		const stroke = axis?.line === false ? undefined : axis && p.stroke(axis.lineFormat, THIN);
 		if (!axis || !stroke) return;
 		canvas.polyline([scene.at(from), scene.at(to)], stroke);
-		for (const t of marks) {
+		const small = axis === axes.value ? [...scale.ticks(scale.minorStep)].map((tick) => scale.at(tick)) : marks.slice(1).map((t, i) => (t + marks[i]!) / 2);
+		for (const [t, style, long] of [...small.map((t) => [t, axis.minorTicks, 2] as const), ...marks.map((t) => [t, axis.majorTicks, 3] as const)]) {
+			if (style === 'none') continue;
 			const at = from.map((value, i) => value + (to[i]! - value) * t) as unknown as Place;
 			const foot = scene.at(at);
-			if (axis.majorTicks === 'none') continue;
-			const [dx, dy]: Point = way === 'below' ? [0, 3] : [way === 'left' ? -3 : 3, 0];
-			const [inner, outer] = [axis.majorTicks === 'outside' ? 0 : -1, axis.majorTicks === 'inside' ? 0 : 1];
+			const [dx, dy]: Point = way === 'below' ? [0, long] : [way === 'left' ? -long : long, 0];
+			const [inner, outer] = [style === 'outside' ? 0 : -1, style === 'inside' ? 0 : 1];
 			canvas.polyline([[foot[0] + dx * inner, foot[1] + dy * inner], [foot[0] + dx * outer, foot[1] + dy * outer]], stroke);
 		}
 	};
@@ -420,7 +428,8 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	const heights = ticks.map((tick) => scale.at(tick));
 	// Seen from above, the height of the scene is gone and its scale with it.
 	if (flat || room > ticks.length * size * 0.6) {
-		axisLine(level, upwards(0), upwards(1), flat ? steps : heights, valueSide);
+		if (flat) axisLine(level, [zero || outside.x, 0, outside.z], [zero || outside.x, 1, outside.z], steps, valueSide);
+		else axisLine(level, upwards(0), upwards(1), heights, valueSide);
 		if (besides) {
 			besides.lines.forEach((lines, i) => {
 				if (i % besides!.every) return;
@@ -431,7 +440,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		} else if (flat && shown(axes.category)) {
 			const every = Math.max(axes.category!.labelInterval || 1, Math.ceil((size * 1.1) / Math.max(0.1, room / wide) - 0.35));
 			names.forEach((name, i) => {
-				if (i % every === 0) beside(name, scene.at(upwards(axes.category!.reversed ? 1 - share(i) : share(i))), categoryLook, 'left');
+				if (i % every === 0) beside(name, scene.at([foot || outside.x, axes.category!.reversed ? 1 - share(i) : share(i), outside.z]), categoryLook, 'left');
 			});
 		} else if (!flat && shown(axes.value)) for (const tick of ticks) beside(valueText(tick), scene.at(upwards(scale.at(tick))), valueLook, valueSide);
 	}
@@ -464,14 +473,15 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			const every = Math.max(1, axis?.labelInterval || 1, Math.min(labels.length, Math.ceil(need / Math.max(0.1, slot) - 0.35)));
 			labels.forEach(({ text, at }, i) => {
 				if (i % every) return;
-				const place = scene.at(to(at));
+				const [across, up, z] = to(at);
+				const place = scene.at([across, axis === axes.category ? foot : up, z]);
 				// Below a sloping axis, labels keep clear of it.
 				if (way === 'below') below(text, [place[0], place[1] + slope * p.textWidth(text, look) * 0.27], look, slot * every);
 				else beside(text, place, look, way, front ? 0.3 : 0.45);
 			});
 		};
 		const turnedOver = axes.category?.reversed;
-		floorAxis(axes.category, (t) => [t, 0, near], steps, names.map((text, i) => ({ text, at: turnedOver ? 1 - share(i) : share(i) })), under ? 'below' : aside, categoryLook);
+		floorAxis(axes.category, (t) => [t, zero, near], steps, names.map((text, i) => ({ text, at: turnedOver ? 1 - share(i) : share(i) })), under ? 'below' : aside, categoryLook);
 		if (behind) floorAxis(axes.series, (t) => [nearX, 0, t], spaced(surface ? Math.max(1, rows - 1) : rows), members.map(({ title: text }, r) => ({ text, at: surface && rows > 1 ? row(r) / (rows - 1) : (row(r) + 0.5) / rows })), front ? aside : 'below', seriesLook);
 	}
 	if (sideTitle) {
