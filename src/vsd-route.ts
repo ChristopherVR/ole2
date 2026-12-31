@@ -224,11 +224,11 @@ export function vsdRoute(
 	const shorter = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
 	const facing = 0.1 * (shorter(a) + shorter(b)) - EPSILON;
 	const reached = (gap: number, least: number): boolean => gap >= least - EPSILON;
-	if (from.at && to.at && isRightAngledVsdStyle(style) && usual) {
+	if (from.at && to.at && isRightAngledVsdStyle(style)) {
 		const ends = [from.at.box, to.at.box];
-		const direct = vsdPointRoute(from.at, to.at);
+		const direct = usual ? vsdPointRoute(from.at, to.at) : undefined;
 		const isAlone = !!direct && !isNear([...boxesOf(direct), ...ends], obstacles);
-		const path = isAlone ? direct : (vsdPointDetour(from.at, to.at, obstacles) ?? direct);
+		const path = isAlone ? direct : (vsdPointDetour(from.at, to.at, obstacles, spacing) ?? direct);
 		if (path) {
 			const clear = (isAlone || path !== direct) && !isNear([...boxesOf(path), ...ends], lines);
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };

@@ -6,7 +6,7 @@
  *
  * The rules were found on about 3,000 connectors that Visio 16 drew. Every place at which samples did not agree
  * with them is left out: the result is `undefined` there. */
-import type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
+import { VSD_USUAL_SPACING, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
 
 type Point = VsdRoutePoint;
 
@@ -17,9 +17,15 @@ export interface VsdMazeEnd {
 	readonly side: 'B' | 'R' | 'T' | 'L';
 }
 
-/** Distance of the lines from the shapes with the spacing that pages have from the start. */
+/** Distance of the lines from the shapes, as a share of an avenue. */
+const PAD_SHARE = 1 / 2;
+/** The same with the spacing that pages have from the start. */
 export const VSD_MAZE_PAD = 0.1875;
 const EPSILON = 1e-6;
+/** Sides that look at each other closer than this many pads halve them. */
+const STUBS = 1.7;
+/** Narrower avenues were not measured. */
+const LEAST_PAD = 0.05;
 /** More shapes than this near one connector are not looked at. */
 const MOST_BOXES = 24;
 const MOST_CORNERS = 8;
@@ -27,8 +33,6 @@ const MOST_CORNERS = 8;
 const MOST_PATHS = 12;
 /** A line can move to another one nearby if it keeps this distance from all shapes. */
 const CLEAR = 1 / 16;
-/** Shapes closer than two pads halve them. */
-const CLOSE = 0.375;
 /** Room around both ends in which the path is looked for at first. */
 const AREA = 2;
 /** The most that Visio pays for fewer corners. */
@@ -39,8 +43,8 @@ const DIRECTION = { R: 0, T: 1, L: 2, B: 3 } as const;
 
 const OPPOSITE = { R: 'L', L: 'R', T: 'B', B: 'T' } as const;
 
-const inflate = ({ left, right, bottom, top }: VsdBox, by: number): VsdBox =>
-	({ left: left - by, right: right + by, bottom: bottom - by, top: top + by });
+const inflate = ({ left, right, bottom, top }: VsdBox, { x, y }: Point): VsdBox =>
+	({ left: left - x, right: right + x, bottom: bottom - y, top: top + y });
 const isSame = (a: number, b: number): boolean => Math.abs(a - b) < EPSILON;
 const shorterOf = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
 const isUpright = (a: Point, b: Point): boolean => isSame(a.x, b.x);
@@ -69,7 +73,7 @@ function cornersOf(points: readonly Point[]): Point[] {
 }
 
 /** Whether a path keeps `clear` from all shapes, and does not run through those that it joins. */
-function isFree(path: readonly Point[], boxes: readonly VsdBox[], clear: number): boolean {
+function isFree(path: readonly Point[], boxes: readonly VsdBox[], clear: Point): boolean {
 	return path.every((point, i) => !i || !boxes.some((box, k) => {
 		const isOwn = (k === 0 && i === 1) || (k === 1 && i === path.length - 1);
 		return crosses(path[i - 1]!, point, isOwn ? box : inflate(box, clear));
@@ -83,12 +87,8 @@ interface Shortest {
 }
 
 /** The shortest paths for each number of corners, as far as more corners make them shorter. */
-function shortestPaths(from: VsdMazeEnd, to: VsdMazeEnd, pads: readonly VsdBox[], pad: number): Shortest[] {
-	const stub = ({ point, side }: VsdMazeEnd): Point => {
-		const [dx, dy] = STEPS[DIRECTION[side]];
-		return { x: point.x + dx * pad, y: point.y + dy * pad };
-	};
-	const [start, goal] = [stub(from), stub(to)];
+function shortestPaths(from: VsdMazeEnd, to: VsdMazeEnd, pads: readonly VsdBox[], pad: Point, walls: readonly VsdBox[] = pads): Shortest[] {
+	const [start, goal] = [stubOf(from, pad), stubOf(to, pad)];
 	const xs = places([start.x, goal.x, ...pads.flatMap(({ left, right }) => [left, right])]);
 	const ys = places([start.y, goal.y, ...pads.flatMap(({ bottom, top }) => [bottom, top])]);
 	const rows = ys.length;
@@ -104,14 +104,14 @@ function shortestPaths(from: VsdMazeEnd, to: VsdMazeEnd, pads: readonly VsdBox[]
 			if (direction ? place % rows === rows - 1 : place + rows >= count) continue;
 			const next = place + (direction ? 1 : rows);
 			const there = pointOf(next);
-			if (pads.some((box) => crosses(here, there, box))) continue;
+			if (walls.some((box) => crosses(here, there, box))) continue;
 			const length = there.x - here.x + there.y - here.y;
 			steps[direction]![place] = length;
 			steps[direction + 2]![next] = length;
 		}
 	}
 	const [first, last] = [placeOf(start) * 4 + DIRECTION[from.side], placeOf(goal) * 4 + ((DIRECTION[to.side] + 2) & 3)];
-	const outside = 2 * pad;
+	const outside = lengthOf([from.point, start]) + lengthOf([goal, to.point]);
 	const layers: { readonly cost: Float64Array; readonly earlier: (number[] | undefined)[] }[] = [];
 	const result: Shortest[] = [];
 	for (let corners = 0; corners <= MOST_CORNERS; corners++) {
@@ -178,13 +178,28 @@ const any = (...values: readonly (boolean | undefined)[]): boolean | undefined =
 	(values.includes(true) ? true : values.includes(undefined) ? undefined : false);
 const not = (value: boolean | undefined): boolean | undefined => (value === undefined ? undefined : !value);
 
+/** What the choice among equally good paths depends on. */
+interface Surroundings {
+	/** Another shape lies between the two or close to them. */
+	readonly crowded: boolean;
+	/** The page has the spacing that it has from the start, with which the limits were measured. */
+	readonly usual: boolean;
+}
+
+/** Choices that do not depend on a limit. */
+const KNOWN_EARLY: Readonly<Record<string, boolean>> = {
+	LR21: true, RL21: true, RL42: false,
+	TR31: false, TL31: false, BR31: false, BL31: false, TR32: true, TL32: true, BR32: true, BL32: true,
+};
+
 /** Whether the path turns at the first of the places where line `line` of equally good paths could end;
  * undefined where no rule was found. The limits are where the choices of Visio change in the samples. */
-function isEarly(from: VsdMazeEnd, to: VsdMazeEnd, corners: number, line: number, crowded: boolean): boolean | undefined {
+function isEarly(from: VsdMazeEnd, to: VsdMazeEnd, corners: number, line: number, { crowded, usual }: Surroundings): boolean | undefined {
 	const sides = from.side + to.side;
-	if (from.side === to.side) return corners !== 4 || line === 2 ? undefined : line === 1;
-	// Shapes between the two change the other choices.
+	// Shapes between the two change the choices.
 	if (crowded) return undefined;
+	if (from.side === to.side) return corners !== 4 || line === 2 ? undefined : line === 1;
+	if (!usual) return KNOWN_EARLY[`${sides}${corners}${line}`];
 	const [a, b] = [from.box, to.box];
 	const facing = 0.1 * (shorterOf(a) + shorterOf(b));
 	const [sharedX, sharedY] = [Math.min(a.right, b.right) - Math.max(a.left, b.left), Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom)];
@@ -219,20 +234,22 @@ function isEarly(from: VsdMazeEnd, to: VsdMazeEnd, corners: number, line: number
 }
 
 /** What more corners must save: below the first number Visio keeps fewer, above the second it takes more. */
-function savingFor(fewer: number, more: number, crowded: boolean): readonly [number, number] {
+function savingFor(fewer: number, more: number, { crowded, usual }: Surroundings): readonly [number, number] {
+	// Among other shapes even short savings were taken, and longer ones were not.
+	if (crowded) return [0.02, DETOUR];
+	if (!usual) return [0.1, DETOUR];
 	if (more - fewer === 1) return [0.25, 0.27];
 	if (more - fewer > 2) return [0.1, DETOUR];
-	if (fewer === 3) return crowded ? [0.2, 0.71] : [0.45, 0.6];
-	return crowded ? [0.55, DETOUR] : [0.9, DETOUR];
+	return fewer === 3 ? [0.45, 0.6] : [0.9, DETOUR];
 }
 
 /** The path of the number of corners that Visio takes, and of the equally good ones the one that it takes. */
-function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], crowded: boolean): readonly Point[] | undefined {
+function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], around: Surroundings): readonly Point[] | undefined {
 	let best = ways[0];
 	if (!best) return undefined;
 	for (const way of ways.slice(1)) {
 		const saved = best.length - way.length;
-		const [keep, change] = savingFor(best.corners, way.corners, crowded);
+		const [keep, change] = savingFor(best.corners, way.corners, around);
 		if (saved > keep && saved < change) return undefined;
 		if (saved >= change) best = way;
 	}
@@ -241,7 +258,7 @@ function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], cro
 		const [first] = paths as readonly [Point[], ...Point[][]];
 		const line = first.findIndex((point, i) => paths.some((path) => !isSame(path[i]!.x, point.x) || !isSame(path[i]!.y, point.y)));
 		const lengths = paths.map((path) => lengthOf(path.slice(line - 1, line + 1)));
-		const early = isEarly(from, to, best.corners, line, crowded);
+		const early = isEarly(from, to, best.corners, line, around);
 		if (early === undefined) return undefined;
 		const wanted = early ? Math.min(...lengths) : Math.max(...lengths);
 		paths = paths.filter((_, i) => isSame(lengths[i]!, wanted));
@@ -251,13 +268,14 @@ function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], cro
 
 /** Between a line out of the left or bottom and a side of a shape ahead that points away, the line runs behind the
  * other shape instead of before it. Undefined where that is not certain. */
-function behind(from: VsdMazeEnd, to: VsdMazeEnd, path: readonly Point[], pad: number): readonly Point[] | undefined {
+function behind(from: VsdMazeEnd, to: VsdMazeEnd, path: readonly Point[], pads: Point): readonly Point[] | undefined {
 	const upright = from.side === 'B';
 	if ((!upright && from.side !== 'L') || path.length !== 5 || (to.side === 'T' || to.side === 'B') === upright) return path;
 	const [a, b] = [from.box, to.box];
 	const shared = upright ? Math.min(a.right, b.right) - Math.max(a.left, b.left) : Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom);
 	const facing = 0.1 * (shorterOf(a) + shorterOf(b));
 	if (shared < facing - 0.05) return path;
+	const pad = upright ? pads.y : pads.x;
 	const [near, start, line] = upright ? [b.top, from.point.y, path[1]!.y] : [b.right, from.point.x, path[1]!.x];
 	if (near > start + EPSILON || !isSame(line, near + pad)) return path;
 	const [ray, low, high] = upright ? [from.point.x, b.left, b.right] : [from.point.y, b.bottom, b.top];
@@ -269,63 +287,113 @@ function behind(from: VsdMazeEnd, to: VsdMazeEnd, path: readonly Point[], pad: n
 	return path.map(({ x, y }, i) => (i !== 1 && i !== 2 ? { x, y } : upright ? { x, y: far } : { x: far, y }));
 }
 
-/** Whether a line of the path could move to another line within `pad`. Visio moves some of them. */
-function canMove(path: readonly Point[], boxes: readonly VsdBox[], pads: readonly VsdBox[], pad: number): boolean {
+/** The path after Visio moved lines of it to others within the pad, which it does to save corners. Undefined
+ * where it moves some lines and leaves others that look the same. */
+function straighten(path: readonly Point[], boxes: readonly VsdBox[], pads: readonly VsdBox[], pad: Point): readonly Point[] | undefined {
 	const last = path.length - 1;
 	const heading = (points: readonly Point[], i: number): string =>
 		(['x', 'y'] as const).map((axis) => Math.sign(+(points[i]![axis] - points[i - 1]![axis]).toFixed(7))).join();
+	const clear = { x: Math.min(CLEAR, pad.x / 3), y: Math.min(CLEAR, pad.y / 3) };
+	const shorter: { readonly path: readonly Point[]; readonly line: number; readonly by: number }[] = [];
 	for (let line = 2; line < last; line++) {
 		const axis = isUpright(path[line - 1]!, path[line]!) ? 'x' : 'y';
 		const at = path[line]![axis];
 		const others = pads.flatMap((box) => (axis === 'x' ? [box.left, box.right] : [box.bottom, box.top]));
 		if (line === 3) others.push(path[0]![axis]);
 		if (line === last - 2) others.push(path[last]![axis]);
-		for (const other of others) {
-			if (isSame(other, at) || Math.abs(other - at) >= pad - EPSILON) continue;
+		for (const other of places(others)) {
+			if (isSame(other, at) || Math.abs(other - at) >= pad[axis] - EPSILON) continue;
 			const moved = path.map((point, i) => (i === line - 1 || i === line ? { ...point, [axis]: other } : point));
-			if (heading(moved, 1) === heading(path, 1) && heading(moved, last) === heading(path, last) && isFree(moved, boxes, CLEAR)) return true;
+			if (heading(moved, 1) !== heading(path, 1) || heading(moved, last) !== heading(path, last) || !isFree(moved, boxes, clear)) continue;
+			const corners = cornersOf(moved);
+			if (corners.length < path.length) shorter.push({ path: corners, line, by: Math.abs(other - at) });
+			// The lines next to the ends never move farther out.
+			else if ((line !== 2 && line !== last - 1) || lengthOf(moved) < lengthOf(path) + EPSILON) return undefined;
 		}
 	}
-	return false;
+	if (!shorter.length) return path;
+	// With other spacing only short ones were measured.
+	if (!(isSame(pad.x, VSD_MAZE_PAD) && isSame(pad.y, VSD_MAZE_PAD)) && shorter.some(({ by }) => by > CLEAR)) return undefined;
+	// Between two sides that look at each other closely the line keeps the pad from the first shape.
+	if (shorter.length === 2 && last === 5 && shorter[0]!.line === 2 && shorter[1]!.line === 4 && shorter[1]!.by < CLEAR - EPSILON) return shorter[1]!.path;
+	return shorter.length === 1 ? shorter[0]!.path : undefined;
 }
 
 /** Whether the line straight out of an end passes a shape at less than the pad. Visio may let it. */
-function isTight({ point, side }: VsdMazeEnd, boxes: readonly VsdBox[], pad: number): boolean {
+function isTight({ point, side }: VsdMazeEnd, boxes: readonly VsdBox[], pads: Point): boolean {
 	const upright = side === 'T' || side === 'B';
 	const [at, start] = upright ? [point.x, point.y] : [point.y, point.x];
 	return boxes.some(({ left, right, bottom, top }) => {
 		const [low, high, near, far] = upright ? [left, right, bottom, top] : [bottom, top, left, right];
 		const beside = Math.max(low - at, at - high);
 		const ahead = side === 'R' || side === 'T' ? far > start : near < start;
-		return ahead && beside > -EPSILON && beside < pad - EPSILON;
+		return ahead && beside > -EPSILON && beside < (upright ? pads.x : pads.y) - EPSILON;
 	});
 }
 
+/** The end of the line that leaves a side straight. */
+function stubOf({ point, side }: VsdMazeEnd, pad: Point): Point {
+	const [dx, dy] = STEPS[DIRECTION[side]];
+	return { x: point.x + dx * pad.x, y: point.y + dy * pad.y };
+}
+
+/** The middle between two ranges, or of what they have in common. */
+const gapBetween = (a: readonly [number, number], b: readonly [number, number]): number =>
+	(Math.max(a[0], b[0]) + Math.min(a[1], b[1])) / 2;
+
+const isStubIn = (end: VsdMazeEnd, box: VsdBox, pad: Point): boolean => {
+	const { x, y } = stubOf(end, pad);
+	return x > box.left - EPSILON && x < box.right + EPSILON && y > box.bottom - EPSILON && y < box.top + EPSILON;
+};
+
 /** Path of the connector, if Visio is known to draw it that way. `obstacles` are the shapes that it leads
  * connectors around. */
-export function vsdMazeRoute(from: VsdMazeEnd, to: VsdMazeEnd, obstacles: readonly VsdBox[], pad = VSD_MAZE_PAD): Point[] | undefined {
+export function vsdMazeRoute(
+	from: VsdMazeEnd,
+	to: VsdMazeEnd,
+	obstacles: readonly VsdBox[],
+	{ avenueSize }: Pick<VsdRouteSpacing, 'avenueSize'> = VSD_USUAL_SPACING,
+): Point[] | undefined {
 	const [a, b] = [from.box, to.box];
+	const pad = { x: avenueSize.x * PAD_SHARE, y: avenueSize.y * PAD_SHARE };
+	if (!(Math.min(pad.x, pad.y) > LEAST_PAD)) return undefined;
+	const usual = isSame(pad.x, VSD_MAZE_PAD) && isSame(pad.y, VSD_MAZE_PAD);
 	const whole: VsdBox = { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), bottom: Math.min(a.bottom, b.bottom), top: Math.max(a.top, b.top) };
 	// Stubs that meet between two sides that look at each other are halved.
 	const ahead = { R: b.left - a.right, L: a.left - b.right, T: b.bottom - a.top, B: a.bottom - b.top }[from.side];
-	if (OPPOSITE[from.side] === to.side && ahead > -EPSILON && ahead < 0.4375) return undefined;
-	const straight = Math.abs(from.point.x - to.point.x) + Math.abs(from.point.y - to.point.y);
+	const stub = from.side === 'T' || from.side === 'B' ? pad.y : pad.x;
+	if (OPPOSITE[from.side] === to.side && ahead > -EPSILON && ahead < STUBS * stub) return undefined;
 	const touches = (box: VsdBox, other: VsdBox): boolean =>
 		box.left < other.right && box.right > other.left && box.bottom < other.top && box.top > other.bottom;
-	for (let area = AREA; ; area *= 2) {
-		const near = obstacles.filter((box) => touches(box, inflate(whole, area)));
+	if (touches(inflate(a, { x: EPSILON, y: EPSILON }), b)) return undefined;
+	const straight = Math.abs(from.point.x - to.point.x) + Math.abs(from.point.y - to.point.y);
+	/** Shapes closer than two pads halve them. */
+	const room = { x: 2 * pad.x - EPSILON, y: 2 * pad.y - EPSILON };
+	const detour = DETOUR + 2 * (pad.x + pad.y);
+	for (let area = AREA + detour; ; area *= 2) {
+		const near = obstacles.filter((box) => touches(box, inflate(whole, { x: area, y: area })));
 		if (near.length + 2 > MOST_BOXES) return undefined;
 		const boxes = [a, b, ...near];
-		const isClose = (box: VsdBox, i: number): boolean => boxes.slice(i + 1).some((other) => touches(inflate(box, CLOSE - EPSILON), other));
 		const pads = boxes.map((box) => inflate(box, pad));
 		const ways = shortestPaths(from, to, pads, pad);
 		// A shape farther away than this cannot matter: a path past it would be longer.
-		const reached = !ways[0] || ways[0].length + 2 * pad > straight + 2 * area - DETOUR;
+		const reached = !ways[0] || ways[0].length + detour > straight + 2 * area;
 		if (reached && near.length < obstacles.length) continue;
-		const path = choose(from, to, ways, near.some((box) => touches(box, inflate(whole, CLOSE))));
+		const crowded = near.some((box) => touches(box, inflate(whole, room)));
+		const path = choose(from, to, ways, { crowded, usual });
 		const chosen = path && behind(from, to, path, pad);
-		if (!chosen || !isFree(chosen, boxes, pad) || canMove(chosen, boxes, pads, pad)) return undefined;
+		const settled = chosen && isFree(chosen, boxes, pad) && straighten(chosen, boxes, pads, pad);
+		if (!settled) return undefined;
 		if (isTight(from, near, pad) || isTight(to, near, pad)) return undefined;
-		return boxes.some(isClose) ? undefined : [...chosen];
+		// Between shapes that are closer than two pads the lines are halved where a stub ends in the pad of another shape.
+		const isClose = boxes.some((box, i) => boxes.slice(i + 1).some((other) => touches(inflate(box, room), other)));
+		if (isClose) {
+			// Visio may squeeze a line through between them.
+			const middle = { x: gapBetween([a.left, a.right], [b.left, b.right]), y: gapBetween([a.bottom, a.top], [b.bottom, b.top]) };
+			const lane = { left: middle.x, right: middle.x, bottom: middle.y, top: middle.y };
+			const tight = shortestPaths(from, to, [...pads, lane], pad, boxes);
+			if (tight.some(({ length }) => length < lengthOf(chosen) - EPSILON)) return undefined;
+		}
+		return isClose && (near.length > 0 || isStubIn(from, pads[1]!, pad) || isStubIn(to, pads[0]!, pad)) ? undefined : [...settled];
 	}
 }

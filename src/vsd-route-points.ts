@@ -8,7 +8,7 @@
  * The rules were found on some thousand connectors that Visio 16 drew. All 932 that it drew
  * afterwards agree with them. A point inside a shape is left straight through the shape: on the side that
  * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
-import type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
+import type { VsdBox, VsdRoutePoint, VsdRouteSpacing } from './vsd-route-boxes.js';
 import { vsdLoosePath } from './vsd-route-loose.js';
 import { vsdMazeRoute } from './vsd-route-maze.js';
 
@@ -330,10 +330,10 @@ export function vsdPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): Point[] |
 
 /** Path between two points on the outlines of their shapes, around `obstacles`; undefined where Visio is not
  * known to draw it. */
-export function vsdPointDetour(from: VsdGluedPoint, to: VsdGluedPoint, obstacles: readonly VsdBox[]): Point[] | undefined {
+export function vsdPointDetour(from: VsdGluedPoint, to: VsdGluedPoint, obstacles: readonly VsdBox[], spacing: VsdRouteSpacing): Point[] | undefined {
 	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
 	if (!leave || !enter || !isOnSide(from, leave) || !isOnSide(to, enter)) return undefined;
-	return vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles);
+	return vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles, spacing);
 }
 
 /** Path from a point on the outline of a shape to an end that is not glued. */

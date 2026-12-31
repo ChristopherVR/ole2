@@ -36,6 +36,8 @@ export function vsdLoosePath({ box, point, side }: VsdMazeEnd, end: VsdRoutePoin
 		return Math.abs(lead) < DOUBT ? undefined : around(lead < 0 ? left : right);
 	}
 	if (beside < PAD + DOUBT) return undefined;
+	// Around a corner of the shape the room is halved.
+	if (beside < 2 * PAD + DOUBT && Math.abs(behind) < 2 * PAD + DOUBT) return undefined;
 	const plain = [point, at(PAD, 0), at(PAD, aside), end];
 	const led = around(aside < low ? low - PAD : high + PAD);
 	if (behind < -0.15) {
