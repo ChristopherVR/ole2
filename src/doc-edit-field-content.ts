@@ -249,10 +249,11 @@ export function writeContent(src: EditSource, f: DocField, content: FieldContent
 	// New paragraphs in a cell belong to its table too.
 	const member = filterPrls(opening.grpprl, (op) => op === 0x2416 || op === 0x6649);
 	const placed = (grpprl: Uint8Array) => (member.length && !content.placed ? concatBytes([grpprl, member]) : grpprl);
-	// A table cannot begin in the middle of a paragraph.
+	// A table cannot begin in the middle of a paragraph. The line before it is what is left when the old result has gone.
 	if (needsLine(content)) {
+		const last = block.paragraphs.at(-1)!, left = last.expanded ?? last;
 		append(added, '\r', content.line);
-		paragraphs.push({ length: from + added.text.length, istd: opening.istd, grpprl: inCell(opening.grpprl) });
+		paragraphs.push({ length: from + added.text.length, istd: left.istd, grpprl: inCell(left.grpprl) });
 	}
 	for (const p of content.paragraphs) {
 		const before = added.text.length;
