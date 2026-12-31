@@ -8,12 +8,11 @@
 import type { Bitmap } from '../ppt/edit/control-picture.js';
 import { bitmapFrom, pixelsOfBitmap, type Pixels } from './bitmap.js';
 import { joined, type EmfCanvas, type Point, type Stroke, type TextStyle } from './emf-canvas.js';
+import { Budget, sizeOfClip, type Cost } from './metafile-budget.js';
 import { clipOf, combined, movedClip, type Clip, type ClipMode } from './metafile-clip.js';
 import { COPY, operated, tableOfPen, usesBrush, usesGround, usesSource, type Operation } from './metafile-ground.js';
 import { plain, type Fill } from './paint.js';
 
-const MAX_STEPS = 20_000;
-const MAX_POINTS = 400_000;
 const TURN = Math.PI * 2;
 
 export type Matrix = readonly [number, number, number, number, number, number];
@@ -93,15 +92,37 @@ export interface Step {
 	/** An operation on what lies below, which `draw` only stands in for. */
 	readonly operate?: (to: (point: Point) => Point, scale: number, from: (point: Point) => Point) => Operation;
 }
+/** What a step takes besides itself. */
+export interface StepOptions extends Partial<Cost> {
+	readonly operate?: Step['operate'] | undefined;
+	readonly clip?: Clip;
+}
 /** Pixels of a picture one can see through in part. */
 const MAX_SAMPLED = 160_000;
+/** What `bitmapFrom` leaves of a large picture. */
+const MAX_BITMAP = 1 << 22;
+/** Whether pictures are solid, and what bitmaps they give, once for each. */
+const SOLID = new WeakMap<Pixels, { solid: boolean; bitmap?: Bitmap }>();
+function lookAt(pixels: Pixels): { solid: boolean; bitmap?: Bitmap } {
+	let found = SOLID.get(pixels);
+	if (!found) {
+		let solid = true;
+		for (let at = 3; at < pixels.rgba.length && solid; at += 4) solid = pixels.rgba[at] === 255;
+		SOLID.set(pixels, (found = { solid }));
+	}
+	return found;
+}
 
 /** Turns drawing calls in the units of a metafile into steps in its device units. */
 export class Player {
 	/** `exact` plays the records as GDI does, and not as GDI+ does. */
-	constructor(readonly exact = false) {}
+	constructor(readonly exact = false, readonly budget = Budget.full()) {}
+	/** What drawing the steps once takes. */
+	readonly cost: Cost = { steps: 0, points: 0, pixels: 0, records: 0 };
 	readonly steps: Step[] = [];
 	readonly tools: (Tool | undefined)[] = [];
+	/** No place in `tools` before this one is empty. */
+	free = 0;
 	state: State = {
 		world: IDENTITY, mode: 1, windowAt: [0, 0], window: [1, 1], viewAt: [0, 0], view: [1, 1], at: [0, 0],
 		pen: { rgb: '000000', width: 0 }, brush: 'FFFFFF', font: PLAIN_FONT, color: '000000', back: 'FFFFFF', opaque: true, align: 0, clip: undefined, operation: PLAIN, winding: false, palette: SYSTEM_PALETTE, clockwise: false,
@@ -114,7 +135,6 @@ export class Player {
 	unusual = false;
 	#path: { points: Point[]; closed: boolean }[] | undefined;
 	#done: { points: Point[]; closed: boolean }[] = [];
-	#budget = MAX_POINTS;
 	#largest = 0;
 	rgb = 'FFFFFF';
 
@@ -141,17 +161,29 @@ export class Player {
 	#scale(m = this.matrix()): number {
 		return Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])) || 1;
 	}
-	step(draw: Draw, operate?: Step['operate'], clip = this.state.clip): void {
-		if (this.steps.length >= MAX_STEPS) throw new RangeError('The metafile holds too many shapes.');
+	/** Add a step. Every choice of its clip draws it again. */
+	step(draw: Draw, options: StepOptions = {}): void {
+		const { operate, steps = 1, points = 0, pixels = 0 } = options;
+		const clip = 'clip' in options ? options.clip : this.state.clip;
+		const times = clip?.length ?? 1;
+		const outlines = clip && (operate || this.steps.at(-1)?.clip !== clip) ? sizeOfClip(clip) : 0;
+		for (const [kind, amount] of [['steps', Math.max(1, steps * times)], ['points', points * times + outlines], ['pixels', pixels * times]] as const) {
+			this.budget.spend(kind, amount);
+			this.cost[kind] += amount;
+		}
 		this.steps.push({ clip, draw, ...(operate ? { operate } : {}) });
 	}
-	/** Count the points of a drawing, or remember the colour of the largest area. */
-	note(points: readonly Point[], rgb: string | undefined): void {
-		if (rgb === undefined) {
-			this.#budget -= points.length;
-			if (this.#budget < 0) throw new RangeError('The metafile holds too many points.');
-			return;
-		}
+	/** Count points that are kept. */
+	count(points: number): void {
+		this.budget.spend('points', points);
+	}
+	/** The pixels of a bitmap. */
+	pixels(bitmap: Bitmap): Pixels | undefined {
+		this.budget.spend('pixels', bitmap.width * bitmap.height);
+		return pixelsOfBitmap(bitmap);
+	}
+	/** Remember the colour of the largest area. */
+	note(points: readonly Point[], rgb: string): void {
 		if (points.length >= 50_000) return;
 		const [xs, ys] = [points.map(([x]) => x), points.map(([, y]) => y)];
 		const size = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
@@ -171,7 +203,7 @@ export class Player {
 		const known = parts.filter((part) => part.length > 0);
 		const m = this.matrix();
 		const placed = known.map((part) => ({ points: part.map((point) => this.#place(point, m)), closed }));
-		for (const { points } of placed) this.note(points, undefined);
+		for (const { points } of placed) this.count(points.length + 1);
 		if (this.#path) this.#path.push(...placed);
 		else this.#paint(placed, fill, stroke);
 	}
@@ -187,7 +219,10 @@ export class Player {
 		if (areas.length) {
 			const whole = joined(areas.map(({ points }) => points));
 			if (!deep) this.note(whole, plain(brush!));
-			this.step((canvas, to) => (winding ? canvas.winding(() => canvas.polygon(whole.map(to), brush)) : canvas.polygon(whole.map(to), brush)), deep ? (to, scale) => ({ table, area: whole.map(to), winding, brush: brush!, ...(outline ? { rim: { parts: parts.map(({ points, closed }) => (closed ? [...points, points[0]!] : points).map(to)), stroke: outline(scale) } } : {}) }) : undefined);
+			this.step((canvas, to) => (winding ? canvas.winding(() => canvas.polygon(whole.map(to), brush)) : canvas.polygon(whole.map(to), brush)), {
+				operate: deep ? (to, scale) => ({ table, area: whole.map(to), winding, brush: brush!, ...(outline ? { rim: { parts: parts.map(({ points, closed }) => (closed ? [...points, points[0]!] : points).map(to)), stroke: outline(scale) } } : {}) }) : undefined,
+				points: whole.length,
+			});
 		}
 		if (outline)
 			for (const { points, closed } of parts)
@@ -195,7 +230,10 @@ export class Player {
 					const own = (scale: number): Stroke => ({ ...outline(scale), rgb: shown(outline(scale).rgb) });
 					this.step(
 						(canvas, to, scale) => (closed && points.length > 2 ? canvas.polygon(points.map(to), undefined, own(scale)) : canvas.polyline(points.map(to), own(scale))),
-						deep ? (to, scale) => ({ table, lines: { parts: [(closed ? [...points, points[0]!] : points).map(to)], stroke: own(scale) }, brush: own(scale).rgb }) : undefined,
+						{
+							operate: deep ? (to, scale) => ({ table, lines: { parts: [(closed ? [...points, points[0]!] : points).map(to)], stroke: own(scale) }, brush: own(scale).rgb }) : undefined,
+							points: points.length,
+						},
 					);
 				}
 	}
@@ -207,7 +245,7 @@ export class Player {
 			const m = this.matrix();
 			const last = this.#path.at(-1);
 			const [from, ...next] = [this.state.at, ...points].map((point) => this.#place(point, m)) as [Point, ...Point[]];
-			this.note(next, undefined);
+			this.count(next.length + 1);
 			if (last && !last.closed && last.points.at(-1)![0] === from[0] && last.points.at(-1)![1] === from[1]) last.points.push(...next);
 			else this.#path.push({ points: [from, ...next], closed: false });
 		} else this.shape([[this.state.at, ...points]], { fill: false, closed: false });
@@ -246,13 +284,24 @@ export class Player {
 		this.clip(clipOf(joinedBoxes(boxes)), mode);
 	}
 	clip(next: Clip, mode: ClipMode): void {
-		this.state.clip = combined(this.state.clip, next, mode);
+		this.state.clip = this.combined(this.state.clip, next, mode);
+	}
+	/** Join two clips, and count the points of the result. */
+	combined(old: Clip, next: Clip, mode: ClipMode): Clip {
+		const clip = combined(old, next, mode);
+		this.count(1 + sizeOfClip(clip));
+		return clip;
+	}
+	/** A clip in another place. */
+	movedClip(clip: Clip, dx: number, dy: number): Clip {
+		this.count(sizeOfClip(clip));
+		return movedClip(clip, dx, dy);
 	}
 	/** Move the clip by a distance in the units of the drawing. */
 	moveClip(x: number, y: number): void {
 		const m = this.matrix();
 		const [from, to] = [this.#place([0, 0], m), this.#place([x, y], m)];
-		this.state.clip = movedClip(this.state.clip, to[0] - from[0], to[1] - from[1]);
+		this.state.clip = this.movedClip(this.state.clip, to[0] - from[0], to[1] - from[1]);
 	}
 	/** Fill a region in the units of the drawing. */
 	region(boxes: readonly (readonly number[])[], brush: Fill | undefined, operation = this.state.operation): void {
@@ -318,10 +367,10 @@ export class Player {
 			this.step((canvas, to) => {
 				const [[left, top], [right, bottom]] = [to(a), to(corners[2]!)];
 				canvas.image(bitmap, part, left, top, right - left, bottom - top);
-			});
+			}, { pixels: Math.ceil(bitmap.pixels.length / 3) });
 			return;
 		}
-		const pixels = pixelsOfBitmap(bitmap);
+		const pixels = this.pixels(bitmap);
 		if (!pixels) return;
 		if (!usesGround(table) && !usesBrush(table)) {
 			if (table !== COPY) for (let at = 0; at < pixels.rgba.length; at++) if (at % 4 < 3) pixels.rgba[at] = ~pixels.rgba[at]!;
@@ -334,29 +383,27 @@ export class Player {
 			(canvas, to, _scale, from) => {
 				if (usesGround(table) && [0x88, 0xee].includes(table)) canvas.sampled(corners.map(to), samplerOf(pixels, part, [a, b, d], from), MAX_SAMPLED);
 			},
-			(to, _scale, from) => ({ table, area: corners.map(to), brush, source: samplerOf(pixels, part, [a, b, d], from) }),
+			{ operate: (to, _scale, from) => ({ table, area: corners.map(to), brush, source: samplerOf(pixels, part, [a, b, d], from) }) },
 		);
 	}
 	/** Draw a part of a picture in a parallelogram, given by three of its corners in device units: top left, top right and bottom left. */
 	quad(pixels: Pixels, part: readonly [number, number, number, number], [a, b, d]: readonly [Point, Point, Point], opacity = 1): void {
 		const corners: Point[] = [a, b, [b[0] + d[0] - a[0], b[1] + d[1] - a[1]], d];
-		let solid = opacity >= 0.996;
-		for (let at = 3; at < pixels.rgba.length && solid; at += 4) solid = pixels.rgba[at] === 255;
-		if (solid && Math.abs(b[1] - a[1]) < 1e-6 && Math.abs(d[0] - a[0]) < 1e-6 && b[0] >= a[0] && d[1] >= a[1]) {
-			const bitmap = bitmapFrom(pixels);
+		const look = lookAt(pixels);
+		const small = (): Bitmap => (look.bitmap ??= bitmapFrom(pixels));
+		if (opacity >= 0.996 && look.solid && Math.abs(b[1] - a[1]) < 1e-6 && Math.abs(d[0] - a[0]) < 1e-6 && b[0] >= a[0] && d[1] >= a[1]) {
+			const bitmap = small();
 			this.step((canvas, to) => {
 				const [[left, top], [right, bottom]] = [to(a), to(corners[2]!)];
 				canvas.image(bitmap, part, left, top, right - left, bottom - top);
-			});
+			}, { pixels: bitmap.width * bitmap.height });
 			return;
 		}
-		let small: Bitmap | undefined;
 		this.step((canvas, to, _scale, from) => {
 			if (canvas.sampled(corners.map(to), samplerOf(pixels, part, [a, b, d], from, opacity), MAX_SAMPLED)) return;
-			small ??= bitmapFrom(pixels);
 			const [xs, ys] = [corners.map((point) => to(point)[0]), corners.map((point) => to(point)[1])];
-			canvas.image(small, part, Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-		});
+			canvas.image(small(), part, Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+		}, { pixels: Math.min(pixels.width * pixels.height, MAX_BITMAP) });
 	}
 	/** `advance` is the width of the whole text, if it is given. */
 	text(value: string, at: Point, advance: number | undefined, box?: readonly number[], filled = false): void {
@@ -384,7 +431,7 @@ export class Player {
 				align: side === 6 ? 'center' : side === 2 ? 'right' : 'left', ...(Math.abs(turn) > 0.05 ? { angle: turn } : {}), ...(wide ? { width: wide * scale } : {}),
 			};
 			canvas.text(value, x + Math.sin(radians) * drop * scale, y + Math.cos(radians) * drop * scale, style);
-		});
+		}, { points: value.length });
 		if (align & 1 && advance) this.state.at = [this.state.at[0] + advance, this.state.at[1]];
 	}
 	select(tool: Tool | undefined): void {

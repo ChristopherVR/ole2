@@ -16,7 +16,7 @@ import { pixelsOfBitmap, type Pixels } from './bitmap.js';
 import { dashes, type Point, type Stroke } from './emf-canvas.js';
 import type { Clip } from './metafile-clip.js';
 import { boundsOf, isGradient, isPattern, isPicture, isStyled, plain, type Fill, type Frame } from './paint.js';
-import { coverLine, coverPolygon, coverSharpLine, type Mask } from './raster.js';
+import { coverLine, coverPolygon, coverSharpLine, lineWork, type Mask } from './raster.js';
 
 /** `table` holds a bit for each combination of brush (4), source (2) and ground (1). */
 export interface Operation {
@@ -46,15 +46,27 @@ export const tableOfPen = (operation: number): number => {
 };
 function ternary(table: number, brush: number, source: number, ground: number): number {
 	let out = 0;
-	for (let i = 0; i < 8; i++) if ((table >> i) & 1) out |= (i & 4 ? brush : ~brush) & (i & 2 ? source : ~source) & (i & 1 ? ground : ~ground);
+	if (table & 0x01) out |= ~brush & ~source & ~ground;
+	if (table & 0x02) out |= ~brush & ~source & ground;
+	if (table & 0x04) out |= ~brush & source & ~ground;
+	if (table & 0x08) out |= ~brush & source & ground;
+	if (table & 0x10) out |= brush & ~source & ~ground;
+	if (table & 0x20) out |= brush & ~source & ground;
+	if (table & 0x40) out |= brush & source & ~ground;
+	if (table & 0x80) out |= brush & source & ground;
 	return out & 0xff;
 }
 /** A colour changed by an operation that needs nothing else. */
 export const operated = (table: number, rgb: string): string => (rgb.match(/../g) ?? []).map((part) => ternary(table, Number.parseInt(part, 16), Number.parseInt(part, 16), 0).toString(16).padStart(2, '0')).join('').toUpperCase();
 
 const MAX_PIXELS = 250_000;
-/** Pixels that may be looked at in all. */
-const MAX_WORK = 40_000_000;
+/** The pixels of bitmaps, read once for each. */
+const PIXELS = new WeakMap<Bitmap, { pixels: Pixels | undefined }>();
+function pixelsIn(bitmap: Bitmap): Pixels | undefined {
+	let found = PIXELS.get(bitmap);
+	if (!found) PIXELS.set(bitmap, (found = { pixels: pixelsOfBitmap(bitmap) }));
+	return found.pixels;
+}
 /** Pixels of the patterns of brushes to the point. */
 const PATTERN_DOTS = 96 / 72;
 type Rgb = readonly [red: number, green: number, blue: number];
@@ -67,7 +79,7 @@ function colorsOfFill(fill: Fill): (x: number, y: number) => Rgb {
 		const [front, back] = [partsOf(fill.rgb), partsOf(fill.back)];
 		return (x, y) => ((fill.rows[wrap(y * PATTERN_DOTS, 8)]! >> (7 - wrap(x * PATTERN_DOTS, 8))) & 1 ? front : back);
 	}
-	const image = typeof fill !== 'string' && !isGradient(fill) && isPicture(fill) && fill.image ? pixelsOfBitmap(fill.image) : undefined;
+	const image = typeof fill !== 'string' && !isGradient(fill) && isPicture(fill) && fill.image ? pixelsIn(fill.image) : undefined;
 	if (image)
 		return (x, y) => {
 			const at = (wrap(y * PATTERN_DOTS, image.height) * image.width + wrap(x * PATTERN_DOTS, image.width)) * 4;
@@ -90,17 +102,20 @@ export class Ground {
 	#touched: Uint8Array | undefined;
 	#lettered = false;
 	#winding = false;
-	#work = MAX_WORK;
+	readonly #work: { left: number };
 
-	constructor(width: number, height: number) {
+	/** `work` is how many pixels may be looked at. */
+	constructor(width: number, height: number, work: { left: number }) {
+		this.#work = work;
 		this.#scale = Math.min(2, Math.sqrt(MAX_PIXELS / Math.max(1, width * height)));
 		[this.#width, this.#height] = [Math.max(1, Math.ceil(width * this.#scale)), Math.max(1, Math.ceil(height * this.#scale))];
+		work.left -= this.#width * this.#height;
 		this.#light = new Uint8ClampedArray(this.#width * this.#height * 3).fill(255);
 		this.#dark = new Uint8ClampedArray(this.#width * this.#height * 3);
 	}
 	/** Too much was asked for: what follows is not known. */
 	get lost(): boolean {
-		return this.#work < 0;
+		return this.#work.left < 0;
 	}
 	/** Show only what lies in a region, whose outlines are placed with `to`. */
 	within(clip: Clip, to: (point: Point) => Point): void {
@@ -113,7 +128,7 @@ export class Ground {
 					const inside = new Uint8Array(found.length).fill(1);
 					for (const { points, winding } of choice) {
 						const mask = this.#mask({ x: 0, y: 0, w: this.#width / this.#scale, h: this.#height / this.#scale });
-						if (!mask) return;
+						if (!mask || this.#spent(points.length * this.#height)) return;
 						coverPolygon(mask, points.map(to), winding);
 						for (let at = 0; at < inside.length; at++) if (mask.cover[at]! < 0.5) inside[at] = 0;
 					}
@@ -142,7 +157,7 @@ export class Ground {
 		this.#cover(points, (mask) => this.#line(mask, points, stroke), (at, _x, _y, share) => this.#lay(at, color, share * (stroke.opacity ?? 1)), stroke.width);
 	}
 	image(bitmap: Bitmap, [px, py, pw, ph]: readonly [number, number, number, number], x: number, y: number, width: number, height: number): void {
-		const pixels = pixelsOfBitmap(bitmap);
+		const pixels = pixelsIn(bitmap);
 		if (!pixels) return;
 		const box: Point[] = [[x, y], [x + width, y], [x + width, y + height], [x, y + height]];
 		this.sampled(box, (ax, ay) => {
@@ -150,8 +165,9 @@ export class Ground {
 			return [pixels.rgba[at]! / 255, pixels.rgba[at + 1]! / 255, pixels.rgba[at + 2]! / 255, 1];
 		});
 	}
-	sampled(points: readonly Point[], color: (x: number, y: number, step: number) => readonly [number, number, number, number]): boolean {
+	sampled(points: readonly Point[], color: (x: number, y: number, step: number) => readonly [number, number, number, number], _most?: number, each = 1): boolean {
 		this.#cover(points, (mask) => coverPolygon(mask, points, this.#winding), (at, x, y, share) => {
+			if (each > 16 && this.#spent(each >> 4)) return;
 			const [r, g, b, opacity] = color(x, y, 1 / this.#scale);
 			this.#lay(at, [r * 255, g * 255, b * 255], share * opacity);
 		});
@@ -170,6 +186,7 @@ export class Ground {
 		const points = area ?? lines!.parts.flat();
 		const color = colorsOfFill(brush);
 		const [light, dark] = [this.#light, this.#dark];
+		const touched = (this.#touched ??= new Uint8Array(this.#width * this.#height));
 		this.#cover(points, (mask) => {
 			if (area) {
 				coverPolygon(mask, area, winding);
@@ -183,17 +200,16 @@ export class Ground {
 			const own = color(x, y);
 			const from = source?.(x, y, 1 / this.#scale);
 			if (from && from[3] < 0.5) return;
-			const next = [0, 0, 0, 0, 0, 0];
-			let differs = false;
 			for (let i = 0; i < 3; i++) {
-				const s = Math.round((from?.[i] ?? 0) * 255);
-				next[i] = ternary(table, own[i]!, s, light[at * 3 + i]!);
-				next[i + 3] = ternary(table, own[i]!, s, dark[at * 3 + i]!);
-				differs ||= next[i] !== light[at * 3 + i] || next[i + 3] !== dark[at * 3 + i];
+				const s = from ? Math.round(from[i]! * 255) : 0;
+				const place = at * 3 + i;
+				const bright = ternary(table, own[i]!, s, light[place]!);
+				const dim = ternary(table, own[i]!, s, dark[place]!);
+				if (bright === light[place] && dim === dark[place]) continue;
+				light[place] = bright;
+				dark[place] = dim;
+				touched[at] = 1;
 			}
-			if (!differs) return;
-			for (let i = 0; i < 3; i++) [light[at * 3 + i], dark[at * 3 + i]] = [next[i]!, next[i + 3]!];
-			(this.#touched ??= new Uint8Array(this.#width * this.#height))[at] = 1;
 		}, lines?.stroke.width);
 	}
 	/** What operations have changed since the last call, as it looks now. */
@@ -204,9 +220,14 @@ export class Ground {
 		let [left, top, right, bottom] = [Infinity, Infinity, 0, 0];
 		for (let at = 0; at < touched.length; at++) {
 			if (!touched[at]) continue;
-			const [col, row] = [at % this.#width, Math.floor(at / this.#width)];
-			[left, top, right, bottom] = [Math.min(left, col), Math.min(top, row), Math.max(right, col + 1), Math.max(bottom, row + 1)];
+			const col = at % this.#width;
+			const row = (at - col) / this.#width;
+			if (col < left) left = col;
+			if (row < top) top = row;
+			if (col >= right) right = col + 1;
+			if (row >= bottom) bottom = row + 1;
 		}
+		if (!right) return undefined;
 		const [width, height] = [right - left, bottom - top];
 		const rgba = new Uint8Array(width * height * 4);
 		for (let y = 0; y < height; y++)
@@ -216,7 +237,8 @@ export class Ground {
 				const to = (y * width + x) * 4;
 				let clear = 0;
 				for (let i = 0; i < 3; i++) {
-					const [light, dark] = [this.#light[at * 3 + i]!, this.#dark[at * 3 + i]!];
+					const light = this.#light[at * 3 + i]!;
+					const dark = this.#dark[at * 3 + i]!;
 					clear += (light - dark) / 3;
 					rgba[to + i] = (light + dark) / 2;
 				}
@@ -229,28 +251,35 @@ export class Ground {
 		return { width, height, rgba, frame: { x: left / this.#scale, y: top / this.#scale, w: width / this.#scale, h: height / this.#scale } };
 	}
 
+	/** Count work; true when there is too much of it. */
+	#spent(work: number): boolean {
+		this.#work.left -= work;
+		return this.lost;
+	}
 	#mask(frame: Frame): (Mask & { left: number; top: number }) | undefined {
 		const scale = this.#scale;
 		const [left, top] = [Math.max(0, Math.floor(frame.x * scale)), Math.max(0, Math.floor(frame.y * scale))];
 		const [width, height] = [Math.min(this.#width, Math.ceil((frame.x + frame.w) * scale) + 1) - left, Math.min(this.#height, Math.ceil((frame.y + frame.h) * scale) + 1) - top];
 		if (!(width > 0) || !(height > 0)) return undefined;
-		this.#work -= width * height;
-		if (this.lost) return undefined;
+		if (this.#spent(width * height)) return undefined;
 		return { frame: { x: left / scale, y: top / scale, w: width / scale, h: height / scale }, scale, width, height, cover: new Float32Array(width * height), left, top };
 	}
 	#line(mask: Mask, points: readonly Point[], stroke: Stroke): void {
 		const cover = stroke.sharp ? coverSharpLine : coverLine;
-		if (stroke.dash) dashes(points, stroke.dash, (part) => cover(mask, part, stroke.width));
-		else cover(mask, points, stroke.width);
+		const draw = (part: readonly Point[]): void => {
+			if (!this.#spent(lineWork(mask, part, stroke.width))) cover(mask, part, stroke.width);
+		};
+		if (stroke.dash) dashes(points, stroke.dash, draw);
+		else draw(points);
 	}
 	#cover(points: readonly Point[], fill: (mask: Mask) => void, use: (at: number, x: number, y: number, share: number) => void, wider = 0): void {
 		const { x, y, w, h } = boundsOf(points);
 		const mask = this.#mask({ x: x - wider, y: y - wider, w: w + wider * 2, h: h + wider * 2 });
 		if (!mask) return;
 		// A path of many points costs more than its pixels.
-		this.#work -= points.length * mask.height;
-		if (this.lost) return;
+		if (this.#spent(points.length * mask.height)) return;
 		fill(mask);
+		if (this.lost) return;
 		const { cover, width, height, left, top, scale } = mask;
 		for (let row = 0; row < height; row++)
 			for (let col = 0; col < width; col++) {
@@ -260,6 +289,11 @@ export class Ground {
 			}
 	}
 	#lay(at: number, color: Rgb, share: number): void {
-		for (const ground of [this.#light, this.#dark]) for (let i = 0; i < 3; i++) ground[at * 3 + i] = ground[at * 3 + i]! + (color[i]! - ground[at * 3 + i]!) * share;
+		const [light, dark] = [this.#light, this.#dark];
+		for (let i = 0; i < 3; i++) {
+			const place = at * 3 + i;
+			light[place] = light[place]! + (color[i]! - light[place]!) * share;
+			dark[place] = dark[place]! + (color[i]! - dark[place]!) * share;
+		}
 	}
 }

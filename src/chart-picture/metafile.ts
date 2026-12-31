@@ -10,9 +10,10 @@
  */
 
 import type { Bitmap } from '../ppt/edit/control-picture.js';
-import { averageColor, pixelsOfBitmap, type Pixels } from './bitmap.js';
+import { averageColor, type Pixels } from './bitmap.js';
 import { joined, type EmfCanvas, type Point } from './emf-canvas.js';
 import { PlusPlayer } from './emf-plus.js';
+import { Budget, type Cost } from './metafile-budget.js';
 import { clipOf, type ClipMode } from './metafile-clip.js';
 import { bitmapAt, seeThrough } from './metafile-dib.js';
 import { COPY, Ground, type Laid } from './metafile-ground.js';
@@ -27,6 +28,8 @@ export interface Drawing {
 	/** Colour of the largest area. */
 	rgb: string;
 	draw(canvas: EmfCanvas, frame: Frame): void;
+	/** What drawing it once takes. */
+	readonly cost: Readonly<Cost>;
 }
 
 const MAX_RECORDS = 100_000;
@@ -57,12 +60,13 @@ const STOCK: readonly (Tool | undefined)[] = [
 ];
 
 function finish(player: Player, whole: Frame, size: { width: number; height: number }): Drawing | undefined {
-	const { steps, rgb } = player;
+	const { steps, rgb, budget, cost } = player;
 	if (!steps.length || !(whole.w > 0) || !(whole.h > 0)) return undefined;
-	let laid: { key: string; results: ReturnType<typeof operationsOf> } | undefined;
+	const laid = new Map<string, ReturnType<typeof operationsOf>>();
 	return {
 		...size,
 		rgb,
+		cost,
 		draw(canvas, frame) {
 			const [kx, ky] = [frame.w / whole.w, frame.h / whole.h];
 			const to = ([x, y]: Point): Point => [(x - whole.x) * kx, (y - whole.y) * ky];
@@ -70,8 +74,14 @@ function finish(player: Player, whole: Frame, size: { width: number; height: num
 			const scale = Math.sqrt(Math.abs(kx * ky));
 			const key = `${frame.w} ${frame.h}`;
 			// Tiles have the same size, so that this is done once for all of them.
-			if (laid?.key !== key) laid = { key, results: operationsOf(steps, player.exact, frame, to, scale, from) };
-			const { results } = laid;
+			let results = laid.get(key);
+			if (!results) {
+				if (!budget.depth) {
+					laid.clear();
+					budget.renew();
+				}
+				laid.set(key, (results = operationsOf(steps, player, frame, to, scale, from)));
+			}
 			canvas.clipped(frame.x, frame.y, frame.w, frame.h, () =>
 				canvas.moved(frame.x, frame.y, () => {
 					for (let at = 0; at < steps.length; ) {
@@ -102,11 +112,11 @@ function finish(player: Player, whole: Frame, size: { width: number; height: num
 	};
 }
 /** What the operations of a drawing change that depend on the ground, by the number of their step. */
-function operationsOf(steps: readonly Step[], exact: boolean, { w, h }: Frame, to: (point: Point) => Point, scale: number, from: (point: Point) => Point): Map<number, Laid | 'nothing'> {
+function operationsOf(steps: readonly Step[], { exact, budget: { work } }: Player, { w, h }: Frame, to: (point: Point) => Point, scale: number, from: (point: Point) => Point): Map<number, Laid | 'nothing'> {
 	const out = new Map<number, Laid | 'nothing'>();
 	const last = steps.reduce((found, { operate }, at) => (operate ? at : found), -1);
-	if (last < 0) return out;
-	const ground = new Ground(w, h);
+	if (last < 0 || work.left <= 0) return out;
+	const ground = new Ground(w, h, work);
 	/** The last operation whose result is not laid over the drawing yet. */
 	let open: number | undefined;
 	const close = (): void => {
@@ -131,7 +141,8 @@ function operationsOf(steps: readonly Step[], exact: boolean, { w, h }: Frame, t
 	return out;
 }
 
-function playEmf(data: Uint8Array): Drawing | undefined {
+/** Each way to play a file may take all of a budget, but those of a file in a file share one. */
+function playEmf(data: Uint8Array, budget?: Budget): Drawing | undefined {
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 	const box = [24, 28, 32, 36].map((at) => view.getInt32(at, true)) as [number, number, number, number];
 	const [pixelsX, pixelsY, wide, high] = [72, 76, 80, 84].map((at) => view.getInt32(at, true)) as [number, number, number, number];
@@ -140,21 +151,22 @@ function playEmf(data: Uint8Array): Drawing | undefined {
 	if (!(whole.w > 0) || !(whole.h > 0)) return undefined;
 	const size = { width: whole.w * 0.75, height: whole.h * 0.75 };
 	// Files for both kinds of readers show less to those that do not know EMF+.
-	const plus = finish(playPlus(data, whole), whole, size);
-	return plus ?? finish(asNeeded((exact) => playRecords(data, new Player(exact))), whole, size);
+	const plus = finish(playPlus(data, whole, budget), whole, size);
+	return plus ?? finish(asNeeded((exact) => playRecords(data, new Player(exact, budget))), whole, size);
 }
 /** Play a file again when something in it changes how the rest is read. */
 function asNeeded(play: (exact: boolean) => Player): Player {
 	const first = play(false);
 	return first.unusual ? play(true) : first;
 }
-function playPlus(data: Uint8Array, whole: Frame): Player {
-	const plus = new PlusPlayer(whole);
+function playPlus(data: Uint8Array, whole: Frame, budget?: Budget): Player {
+	const plus = new PlusPlayer(whole, new Player(true, budget), readInner);
 	return playRecords(data, plus.player, plus);
 }
 function playRecords(data: Uint8Array, p: Player, plus?: PlusPlayer): Player {
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 	for (let at = 0, count = 0; at + 8 <= data.length && count < MAX_RECORDS; count++) {
+		p.budget.spend('records', 1);
 		const type = view.getUint32(at, true);
 		const size = view.getUint32(at + 4, true);
 		if (size < 8 || size % 4 || at + size > data.length) break;
@@ -166,6 +178,12 @@ function playRecords(data: Uint8Array, p: Player, plus?: PlusPlayer): Player {
 		at += size;
 	}
 	return p;
+}
+/** A bitmap whose colours are those of the palette with 1 as `use`. */
+function bitmapOf(p: Player, data: Uint8Array, at: number, bits: number, use: number): Bitmap | undefined {
+	const image = bitmapAt(data, at, bits, use === 1 ? p.state.palette : undefined);
+	if (image) p.budget.spend('pixels', Math.ceil(image.pixels.length / 3));
+	return image;
 }
 function emfRecord(p: Player, type: number, data: Uint8Array): void {
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -187,13 +205,15 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 	const { state } = p;
 	/** The boxes of a region whose header starts at a place. */
 	const boxesAt = (at: number): number[][] => Array.from({ length: Math.max(0, Math.min(uint(at + 8), Math.floor((data.length - at - 32) / 16))) }, (_, i) => four(at + 32 + i * 16));
+	/** A bitmap in the record, whose pixels count. */
+	const picture = (header: number, bits: number, use: number): ReturnType<typeof bitmapAt> => bitmapOf(p, data, header, bits, use);
 	/** What the records for see-through pictures and for masks change of one. */
 	const changed = (image: NonNullable<ReturnType<typeof bitmapAt>>): { pixels: Pixels; opacity: number } | undefined => {
 		if (type === 114) {
-			const pixels = (data[43]! & 1 ? seeThrough(image) : undefined) ?? pixelsOfBitmap(image);
+			const pixels = (data[43]! & 1 ? seeThrough(image) : undefined) ?? p.pixels(image);
 			return pixels && { pixels, opacity: data[42]! / 255 };
 		}
-		const pixels = pixelsOfBitmap(image);
+		const pixels = p.pixels(image);
 		if (!pixels) return undefined;
 		if (type === 116) {
 			const hole = [data[40]!, data[41]!, data[42]!];
@@ -202,8 +222,8 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 		}
 		// A mask chooses between two operations; known here is a copy where it is set and nothing elsewhere.
 		const header = uint(116);
-		const mask = uint(40) >>> 24 === 0xaa && tableOf(uint(40)) === COPY && header && has(header + 12) ? bitmapAt(data, header, uint(124)) : undefined;
-		const dots = mask && pixelsOfBitmap(mask);
+		const mask = uint(40) >>> 24 === 0xaa && tableOf(uint(40)) === COPY && header && has(header + 12) ? picture(header, uint(124), 0) : undefined;
+		const dots = mask && p.pixels(mask);
 		if (!dots) return undefined;
 		const [mx, my] = [int(100) - int(44), int(104) - int(48)];
 		for (let y = 0; y < pixels.height; y++)
@@ -275,7 +295,7 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 		case 93:
 		case 94: {
 			const [header, bits] = [uint(16), uint(24)];
-			keep(p, uint(8), { brush: textureOf(has(header + 40) ? bitmapAt(data, header, bits, uint(12) === 1 ? state.palette : undefined) : undefined) });
+			keep(p, uint(8), { brush: textureOf(has(header + 40) ? picture(header, bits, uint(12)) : undefined) });
 			return;
 		}
 		case 82: keep(p, uint(8), { font: fontAt(data, 12, true) }); return;
@@ -285,6 +305,7 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 			const [index, start, count] = [uint(8), uint(12), Math.min(uint(16), (data.length - 20) >> 2)];
 			const old = p.tools[index];
 			if (!old || !('palette' in old)) return;
+			p.count(old.palette.length >> 4);
 			const palette = [...old.palette];
 			for (let i = 0; i < count && start + i < 1024; i++) palette[start + i] = colorAt(data, 20 + i * 4);
 			if (state.palette === old.palette) state.palette = palette;
@@ -319,7 +340,7 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 		}
 		case 72: {
 			const tool = uint(28) & 0x80000000 ? STOCK[uint(28) & 0xff] : p.tools[uint(28)];
-			return p.region(framed(boxesAt(40), int(32), int(36)), tool && 'brush' in tool ? tool.brush : undefined);
+			return p.region(framed(p, boxesAt(40), int(32), int(36)), tool && 'brush' in tool ? tool.brush : undefined);
 		}
 		case 73: return p.region(boxesAt(28), '000000', INVERT);
 		case 74: return p.region(boxesAt(28), state.brush);
@@ -337,7 +358,7 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 			const table = kind > 78 ? COPY : tableOf(uint(40));
 			// Without a source these fill an area with the brush.
 			if (kind <= 78 && (!header || !uint(88))) return p.area([place[0], place[1], place[0] + place[2], place[1] + place[3]], state.brush ?? 'FFFFFF', table);
-			const image = has(header + 12) ? bitmapAt(data, header, uint(92), uint(80) === 1 ? state.palette : undefined) : undefined;
+			const image = has(header + 12) ? picture(header, uint(92), uint(80)) : undefined;
 			if (!image) return;
 			const [sw, sh] = kind === 76 || kind === 78 ? [place[2], place[3]] : [int(100), int(104)];
 			const part = [int(44), int(48), sw, sh] as const;
@@ -348,8 +369,8 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 		}
 		case 79: {
 			const header = uint(96);
-			const image = has(header + 12) ? bitmapAt(data, header, uint(104), uint(92) === 1 ? state.palette : undefined) : undefined;
-			const pixels = image && pixelsOfBitmap(image);
+			const image = has(header + 12) ? picture(header, uint(104), uint(92)) : undefined;
+			const pixels = image && p.pixels(image);
 			if (!pixels) return;
 			const corners = [pair(24), pair(32), pair(40)].map(([x, y]) => p.placed([x, y, x, y])[0]!) as [Point, Point, Point];
 			return p.quad(pixels, [int(48), int(52), int(56), int(60)], corners);
@@ -359,7 +380,7 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 			const header = uint(48);
 			if ((!header || !uint(52)) && kind === 81) return p.area([int(24), int(28), int(24) + int(72), int(28) + int(76)], state.brush ?? 'FFFFFF', tableOf(uint(68)));
 			// GDI+ leaves out pictures with run lengths of four bits.
-			const image = has(header + 20) && (p.exact || uint(header + 16) !== 2) ? bitmapAt(data, header, uint(56), uint(64) === 1 ? state.palette : undefined) : undefined;
+			const image = has(header + 20) && (p.exact || uint(header + 16) !== 2) ? picture(header, uint(56), uint(64)) : undefined;
 			if (!image) return;
 			const [x, y, sx, sy, sw, sh] = [24, 28, 32, 36, 40, 44].map(int) as [number, number, number, number, number, number];
 			const [w, h] = kind === 81 ? [int(72), int(76)] : [sw, sh];
@@ -384,10 +405,12 @@ function emfRecord(p: Player, type: number, data: Uint8Array): void {
 /** `R2_NOT`. */
 const INVERT = 6;
 /** The rim of a region: simple for one box, and for several their outer parts. */
-function framed(boxes: readonly (readonly number[])[], width: number, height: number): number[][] {
+function framed(p: Player, boxes: readonly (readonly number[])[], width: number, height: number): number[][] {
 	const inside = (x: number, y: number): boolean => boxes.some(([a, b, c, d]) => x >= a! && x < c! && y >= b! && y < d!);
 	const [xs, ys] = [0, 1].map((axis) => [...new Set(boxes.flatMap((box) => [box[axis]!, box[axis + 2]!].flatMap((value) => [value - (axis ? height : width), value, value + (axis ? height : width)])))].sort((a, b) => a - b)) as [number[], number[]];
-	if (xs.length * ys.length * boxes.length > 4_000_000) return [];
+	const work = xs.length * ys.length * boxes.length;
+	if (work > 4_000_000) return [];
+	p.count(work >> 5);
 	const out: number[][] = [];
 	for (let row = 0; row + 1 < ys.length; row++) {
 		let from: number | undefined;
@@ -424,7 +447,7 @@ function fontAt(data: Uint8Array, at: number, wide: boolean): Font {
 const CHARSETS: Readonly<Record<number, string>> = { 128: 'shift_jis', 129: 'euc-kr', 134: 'gbk', 136: 'big5', 161: 'windows-1253', 162: 'windows-1254', 163: 'windows-1258', 177: 'windows-1255', 178: 'windows-1256', 186: 'windows-1257', 204: 'windows-1251', 222: 'windows-874', 238: 'windows-1250' };
 const decode = (bytes: readonly number[], charset: number): string => new TextDecoder(CHARSETS[charset] ?? 'windows-1252').decode(Uint8Array.from(bytes));
 
-function playWmf(file: Uint8Array, exact = false): Drawing | undefined {
+function playWmf(file: Uint8Array, budget?: Budget, exact = false): Drawing | undefined {
 	const placed = file[0] === 0xd7 && file[1] === 0xcd && file[2] === 0xc6 && file[3] === 0x9a;
 	const data = placed ? file.subarray(22) : file;
 	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -432,11 +455,12 @@ function playWmf(file: Uint8Array, exact = false): Drawing | undefined {
 	const head = new DataView(file.buffer, file.byteOffset, file.byteLength);
 	const box = placed ? [6, 8, 10, 12].map((at) => head.getInt16(at, true)) : undefined;
 	const inch = placed ? head.getUint16(14, true) || 1440 : 1440;
-	const p = new Player(exact);
+	const p = new Player(exact, budget);
 	p.state.mode = 8;
 	let first: { at: Point; size: Point } | undefined;
 	if (box) [p.state.windowAt, p.state.window, p.state.view] = [[box[0]!, box[1]!], [box[2]! - box[0]!, box[3]! - box[1]!], [box[2]! - box[0]!, box[3]! - box[1]!]];
 	for (let at = 18, count = 0; at + 6 <= data.length && count < MAX_RECORDS; count++) {
+		p.budget.spend('records', 1);
 		const size = view.getUint32(at, true) * 2;
 		const type = view.getUint16(at + 4, true);
 		if (size < 6 || at + size > data.length || !type) break;
@@ -451,7 +475,7 @@ function playWmf(file: Uint8Array, exact = false): Drawing | undefined {
 		} else wmfRecord(p, type, data.subarray(at + 6, at + size));
 		at += size;
 	}
-	if (p.unusual && !exact) return playWmf(file, true);
+	if (p.unusual && !exact) return playWmf(file, budget, true);
 	const extent = first?.size ?? p.state.view;
 	const whole: Frame = { x: 0, y: 0, w: Math.abs(extent[0]), h: Math.abs(extent[1]) };
 	return finish(p, whole, { width: (whole.w / inch) * 72, height: (whole.h / inch) * 72 });
@@ -465,9 +489,8 @@ function wmfRecord(p: Player, type: number, data: Uint8Array): void {
 	const box = (at: number): number[] => [word(at + 3), word(at + 2), word(at + 1), word(at)];
 	const points = (at: number, count: number): Point[] => Array.from({ length: Math.max(0, Math.min(count, Math.floor((data.length / 2 - at) / 2))) }, (_, i): Point => [word(at + i * 2), word(at + i * 2 + 1)]);
 	const add = (tool: Tool): void => {
-		let index = 0;
-		while (p.tools[index] !== undefined) index++;
-		keep(p, index, tool);
+		while (p.tools[p.free] !== undefined) p.free++;
+		keep(p, p.free, tool);
 	};
 	const { state } = p;
 	const regionOf = (index: number): readonly (readonly number[])[] => {
@@ -502,7 +525,7 @@ function wmfRecord(p: Player, type: number, data: Uint8Array): void {
 			return;
 		}
 		case 0x0228: return p.region(regionOf(word(0)), brushIn(word(1)));
-		case 0x0429: return p.region(framed(regionOf(word(0)), word(3), word(2)), brushIn(word(1)));
+		case 0x0429: return p.region(framed(p, regionOf(word(0)), word(3), word(2)), brushIn(word(1)));
 		case 0x012a: return p.region(regionOf(word(0)), '000000', INVERT);
 		case 0x012b: return p.region(regionOf(word(0)), state.brush);
 		case 0x0234: return p.select(p.tools[word(0) & 0xffff]);
@@ -519,11 +542,14 @@ function wmfRecord(p: Player, type: number, data: Uint8Array): void {
 		case 0x001e: return p.save();
 		case 0x0127: return p.restore(word(0));
 		case 0x012d: return p.select(p.tools[word(0) & 0xffff]);
-		case 0x01f0: delete p.tools[word(0) & 0xffff]; return;
+		case 0x01f0:
+			delete p.tools[word(0) & 0xffff];
+			p.free = Math.min(p.free, word(0) & 0xffff);
+			return;
 		case 0x02fa: return add({ pen: penOf(word(0), word(1), colorIn(state, data, 6)) });
 		case 0x02fc: return add({ brush: brushOf(word(0), colorIn(state, data, 2), word(3), state) });
 		case 0x02fb: return add({ font: fontAt(data, 0, false) });
-		case 0x0142: return add({ brush: textureOf(bitmapAt(data, 4, 0, word(1) === 1 ? state.palette : undefined)) });
+		case 0x0142: return add({ brush: textureOf(bitmapOf(p, data, 4, 0, word(1))) });
 		case 0x01f9: return add({ other: true });
 		case 0x0418: return p.ellipse(box(0));
 		case 0x041b: return p.box(box(0));
@@ -567,7 +593,7 @@ function wmfRecord(p: Player, type: number, data: Uint8Array): void {
 				const [h, w, top, left] = [1, 2, 3, 4].map((i) => word(at + i)) as [number, number, number, number];
 				return p.area([left, top, left + w, top + h], state.brush ?? 'FFFFFF', tableOf(operation));
 			}
-			const image = bitmapAt(data, (at + 4) * 2, 0);
+			const image = bitmapOf(p, data, (at + 4) * 2, 0, 0);
 			if (image) p.image(image, [sx, sy, stretched ? word(3) : width, stretched ? word(2) : height], x, y, width, height, tableOf(operation));
 			return;
 		}
@@ -578,7 +604,7 @@ function wmfRecord(p: Player, type: number, data: Uint8Array): void {
 		case 0x0d33:
 		case 0x0f43: {
 			const stretched = type === 0x0f43;
-			const image = !p.exact && word(stretched ? 19 : 17) === 2 ? undefined : bitmapAt(data, stretched ? 22 : 18, 0, word(stretched ? 2 : 0) === 1 ? state.palette : undefined);
+			const image = !p.exact && word(stretched ? 19 : 17) === 2 ? undefined : bitmapOf(p, data, stretched ? 22 : 18, 0, word(stretched ? 2 : 0));
 			const [sh, sw, sy, sx, h, w, y, x] = (stretched ? [3, 4, 5, 6, 7, 8, 9, 10] : [5, 6, 3, 4, 5, 6, 7, 8]).map(word) as [number, number, number, number, number, number, number, number];
 			if (image) p.image(image, [sx, image.height - sy - sh, sw, sh], x, y, w, h, stretched ? tableOf(long(0)) : COPY);
 			return;
@@ -588,11 +614,17 @@ function wmfRecord(p: Player, type: number, data: Uint8Array): void {
 }
 
 /** The drawing of an EMF or WMF file; undefined for other files, for damaged ones and for those that show nothing. */
-export function readMetafile(data: Uint8Array): Drawing | undefined {
+export const readMetafile = (data: Uint8Array): Drawing | undefined => play(data);
+/** A metafile inside another one. */
+function readInner(data: Uint8Array, outer: Budget): Drawing | undefined {
+	const budget = outer.inner();
+	return budget && play(data, budget);
+}
+function play(data: Uint8Array, budget?: Budget): Drawing | undefined {
 	if (data.length < 18 || data.length > MAX_FILE) return undefined;
 	try {
 		const emf = data.length > 88 && data[0] === 1 && !data[1] && !data[2] && !data[3] && data[40] === 0x20 && data[41] === 0x45 && data[42] === 0x4d && data[43] === 0x46;
-		return emf ? playEmf(data) : playWmf(data);
+		return emf ? playEmf(data, budget) : playWmf(data, budget);
 	} catch {
 		return undefined;
 	}

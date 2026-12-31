@@ -10,8 +10,9 @@ import { ByteWriter } from '../ppt/writer/byte-writer.js';
 import { bitmapFrom, pixelsOfBitmap, type Pixels } from './bitmap.js';
 import { knownAdvance } from './font-widths.js';
 import { boundsOf, colorsOf, isGradient, isPattern, isPicture, isStyled, plain, shades, type Fill, type Frame, type Pattern, type PlainFill, type StyledFill } from './paint.js';
+import { bytesOf } from './metafile-budget.js';
 import { flatLook, reliefOf, surfaceOf, type Rgb } from './lighting.js';
-import { blur, coverLine, coverSharpLine, coverPolygon, eachInside, emptyMask, pixelsOf, type Mask } from './raster.js';
+import { blur, coverLine, coverSharpLine, coverPolygon, eachInside, emptyMask, lineWork, pixelsOf, type Mask } from './raster.js';
 import type { XlsChartEffects, XlsChartTextEffects } from '../legacy-excel-chart-effects.js';
 
 export type { Fill, Frame } from './paint.js';
@@ -67,6 +68,12 @@ export interface TextStyle {
 const UNIT = 20;
 /** Pixels that all shadows and the like of a picture may take together. */
 const MAX_RASTER = 1e6;
+/** Pixels and edges that see-through lines and fills of many colours may look at together. */
+const MAX_EFFORT = 2e8;
+/** Dashes of all lines together; what comes later is drawn without gaps. */
+const MAX_DASHES = 300_000;
+/** Bytes that repeating pictures may add. */
+const MAX_REPEATED = 1 << 26;
 /** Pixels times edges for one bevel. */
 const MAX_WORK = 1.2e7;
 const rgbParts = (rgb: string): Rgb => [0, 2, 4].map((at) => (Number.parseInt(rgb.slice(at, at + 2), 16) || 0) / 255) as unknown as Rgb;
@@ -118,12 +125,12 @@ export function joined(parts: readonly (readonly Point[])[]): Point[] {
 	const first = parts[0]![0]!;
 	return parts.flatMap((points, i) => (i ? [...points, points[0]!, first] : [...points, first]));
 }
-/** The parts of a line that its dashes show. */
-export function dashes(points: readonly Point[], dash: readonly number[], draw: (part: readonly Point[]) => void): void {
+/** The parts of a line that its dashes show, up to a number of them. Returns how many there are. */
+export function dashes(points: readonly Point[], dash: readonly number[], draw: (part: readonly Point[]) => void, most = 20000): number {
 	let index = 0;
 	let left = dash[0]!;
 	let part: Point[] = [points[0]!];
-	let budget = 20000;
+	let budget = most;
 	for (let i = 1; i < points.length; i++) {
 		let [x, y] = points[i - 1]!;
 		const [tx, ty] = points[i]!;
@@ -142,6 +149,7 @@ export function dashes(points: readonly Point[], dash: readonly number[], draw: 
 		part.push([tx, ty]);
 	}
 	if (index % 2 === 0 && part.length > 1) draw(part);
+	return index;
 }
 
 export class EmfCanvas {
@@ -155,6 +163,9 @@ export class EmfCanvas {
 	/** Shadows and glow lie behind all shapes of a group, so that these are drawn in two rounds. */
 	#round: 'all' | 'behind' | 'front' = 'all';
 	#raster = 0;
+	#effort = 0;
+	#dashed = 0;
+	#repeated = 0;
 	/** What a picture does to the colours of its metafile. */
 	#wound = false;
 	#tint: ((rgb: string) => string) | undefined;
@@ -367,6 +378,7 @@ export class EmfCanvas {
 
 	#mask(frame: Frame, most?: number): Mask | undefined {
 		if (!(frame.w > 0 && frame.h > 0)) return undefined;
+		if (this.#raster > MAX_RASTER) return undefined;
 		const mask = emptyMask(frame, most);
 		this.#raster += mask.width * mask.height;
 		return this.#raster > MAX_RASTER ? undefined : mask;
@@ -411,12 +423,12 @@ export class EmfCanvas {
 	}
 	/**
 	 * Fill a polygon with colours one can see through in part. `color` gets a place and the size of a
-	 * pixel there. Returns false when that would take too much room.
+	 * pixel there, and `each` says how much work it is. Returns false when that would take too much room or time.
 	 */
-	sampled(points: readonly Point[], color: (x: number, y: number, step: number) => readonly [red: number, green: number, blue: number, opacity: number], most: number): boolean {
+	sampled(points: readonly Point[], color: (x: number, y: number, step: number) => readonly [red: number, green: number, blue: number, opacity: number], most: number, each = 1): boolean {
 		if (this.#round === 'behind') return true;
 		const mask = this.#mask(boundsOf(points), most);
-		if (!mask) return false;
+		if (!mask || !this.#affords(points.length * mask.height + each * mask.width * mask.height)) return false;
 		coverPolygon(mask, points, this.#wound);
 		const { frame, scale, width, height, cover } = mask;
 		const colors: Rgb[] = [];
@@ -427,6 +439,12 @@ export class EmfCanvas {
 			colors[at] = [r, g, b];
 		}
 		this.#blend(pixelsOf(mask, (at) => colors[at]!), width, height, frame);
+		return true;
+	}
+	/** Count work; false when there is too much of it. */
+	#affords(work: number): boolean {
+		if (this.#effort + work > MAX_EFFORT) return false;
+		this.#effort += work;
 		return true;
 	}
 	/** Shadow and glow of a shape, which `cover` draws into a mask from its outline. */
@@ -607,7 +625,7 @@ export class EmfCanvas {
 			const { image, tile, drawing } = fill;
 			if (drawing) {
 				const [w, h] = tile ? [drawing.width, drawing.height] : [frame.w, frame.h];
-				if (!(w * h * 400 > frame.w * frame.h)) return this.polygon(points, fill.rgb);
+				if (!(w * h * 400 > frame.w * frame.h) || !this.#repeats(Math.ceil(frame.w / w) * Math.ceil(frame.h / h), bytesOf(drawing.cost))) return this.polygon(points, fill.rgb);
 				return this.#inside(points, () => {
 					for (let y = 0; y < frame.h - 0.01; y += h) for (let x = 0; x < frame.w - 0.01; x += w) drawing.draw(this, { x: frame.x + x, y: frame.y + y, w, h });
 				});
@@ -615,7 +633,7 @@ export class EmfCanvas {
 			if (!image) return this.polygon(points, fill.rgb);
 			// 96 pixels to the inch, as Excel tiles textures.
 			const [w, h] = tile ? [image.width * 0.75, image.height * 0.75] : [frame.w, frame.h];
-			if (w * h * 2500 < frame.w * frame.h) return this.polygon(points, fill.rgb);
+			if (w * h * 2500 < frame.w * frame.h || !this.#repeats(Math.ceil(frame.w / w) * Math.ceil(frame.h / h), image.pixels.length)) return this.polygon(points, fill.rgb);
 			this.#inside(points, () => {
 				for (let y = 0; y < frame.h - 0.01; y += h) for (let x = 0; x < frame.w - 0.01; x += w) this.image(image, [0, 0, image.width, image.height], frame.x + x, frame.y + y, w, h);
 			});
@@ -640,9 +658,9 @@ export class EmfCanvas {
 	/** A line one can see through. */
 	#veil(points: readonly Point[], stroke: Stroke, opacity: number): boolean {
 		const mask = this.#mask(grown(boundsOf(points), stroke.width / 2 + 0.5));
-		if (!mask) return false;
+		if (!mask || !this.#affords(lineWork(mask, points, stroke.width))) return false;
 		const cover = stroke.sharp ? coverSharpLine : coverLine;
-		if (stroke.dash) dashes(points, stroke.dash, (part) => cover(mask, part, stroke.width));
+		if (stroke.dash) this.#dashes(points, stroke.dash, (part) => cover(mask, part, stroke.width));
 		else cover(mask, points, stroke.width);
 		this.#lay(mask, stroke.rgb, opacity);
 		return true;
@@ -660,7 +678,17 @@ export class EmfCanvas {
 			this.#points(4, points);
 			return;
 		}
-		dashes(points, stroke.dash, (part) => this.#points(4, part));
+		this.#dashes(points, stroke.dash, (part) => this.#points(4, part));
+	}
+	#dashes(points: readonly Point[], dash: readonly number[], draw: (part: readonly Point[]) => void): void {
+		this.#dashed += dashes(points, dash, draw, Math.min(20000, MAX_DASHES - this.#dashed));
+	}
+	/** Whether a picture may be repeated so many times. */
+	#repeats(times: number, bytes: number): boolean {
+		const more = Math.max(0, times - 1) * bytes;
+		if (this.#repeated + more > MAX_REPEATED) return false;
+		this.#repeated += more;
+		return true;
 	}
 	/** Ellipse with the given centre and radii. */
 	ellipse(x: number, y: number, rx: number, ry: number, fill: Fill | undefined, stroke?: Stroke): void {

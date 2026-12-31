@@ -5,7 +5,7 @@
  * @module chart-picture/emf-plus-objects
  */
 
-import { bitmapFrom, pixelsFile, type Pixels } from './bitmap.js';
+import { pixelsFile, type Pixels } from './bitmap.js';
 import type { Point } from './emf-canvas.js';
 import type { ClipMode } from './metafile-clip.js';
 import { IDENTITY, type Matrix } from './metafile-player.js';
@@ -77,13 +77,19 @@ const HATCH_ROWS = 'ff00000000000000 8080808080808080 8040201008040201 010204081
 	.split(' ')
 	.map((rows) => (rows.match(/../g) ?? []).map((row) => Number.parseInt(row, 16)));
 const MAX_ITEMS = 100_000;
-const MAX_SIDE = 16384;
+const MAX_SIDE = 32767;
+const MAX_PIXELS = 1 << 24;
+/** The same for picture files, which need less room than their pixels. */
+const MAX_WORK = 1 << 26;
+/** What a GIF or TIFF file counts for before it is known how large it is. */
+const UNKNOWN_PIXELS = 1 << 21;
 
 /** Reads values one after the other. */
 export class PlusReader {
 	readonly #view: DataView;
 	at = 0;
-	constructor(readonly data: Uint8Array) {
+	/** `room` is told how many pixels a picture has before it is read. */
+	constructor(readonly data: Uint8Array, readonly room: (pixels: number) => void = () => {}) {
 		this.#view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 	}
 	get left(): number {
@@ -235,10 +241,32 @@ function readRegion(r: PlusReader, depth = 0): PlusRegion {
 
 /** Bits to the pixel of the formats, by their number. */
 const FORMATS = { rgb555: 0x21005, rgb565: 0x21006, rgb24: 0x21808, rgb32: 0x22009, argb32: 0x26200a, pargb32: 0xe200b, index1: 0x30101, index4: 0x30402, index8: 0x30803 } as const;
+/** About how much work a picture file is, in pixels. */
+function workOfFile(file: Uint8Array): number {
+	const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+	if (file[0] === 0x89) return file.length < 24 ? 0 : view.getUint32(16) * view.getUint32(20);
+	if (file[0] === 0x42) return file.length < 26 ? 0 : Math.abs(view.getInt32(18, true) * view.getInt32(22, true));
+	if (file[0] !== 0xff) return UNKNOWN_PIXELS;
+	let [size, scans] = [0, 0];
+	for (let at = 2; at + 9 < file.length; at++) {
+		if (file[at] !== 0xff) continue;
+		const marker = file[at + 1]!;
+		if (marker >= 0xc0 && marker <= 0xc2) size = Math.max(size, view.getUint16(at + 5) * view.getUint16(at + 7));
+		else if (marker === 0xda) scans++;
+	}
+	// A file can go over the same pixels many times.
+	return size * (1 + scans / 8);
+}
 function readBitmap(r: PlusReader): Pixels {
 	const [width, height, stride, format, packed] = [r.i32(), r.i32(), r.i32(), r.u32(), r.u32()];
-	if (packed) return pixelsFile(r.data.slice(r.at)) ?? gap('picture file');
-	if (width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE) return gap('picture size');
+	if (packed) {
+		const file = r.data.slice(r.at);
+		const work = workOfFile(file);
+		if (work > MAX_WORK) return gap('picture size');
+		r.room(work);
+		return pixelsFile(file) ?? gap('picture file');
+	}
+	if (width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE || width * height > MAX_PIXELS) return gap('picture size');
 	const depth = (format >> 8) & 0xff;
 	const palette: number[] = [];
 	if (format & 0x10000 && depth <= 8) {
@@ -248,6 +276,7 @@ function readBitmap(r: PlusReader): Pixels {
 	} else if (![FORMATS.rgb555, FORMATS.rgb565, FORMATS.rgb24, FORMATS.rgb32, FORMATS.argb32, FORMATS.pargb32].includes(format as never)) return gap('picture format');
 	const row = Math.abs(stride);
 	if (row * 8 < width * depth || row * height > r.left + 3) return gap('picture rows');
+	r.room(width * height);
 	const data = r.data.subarray(r.at);
 	const rgba = new Uint8Array(width * height * 4);
 	for (let y = 0; y < height; y++)
@@ -267,7 +296,10 @@ function readBitmap(r: PlusReader): Pixels {
 			}
 			const alpha = value >>> 24;
 			const back = (part: number): number => (format === FORMATS.pargb32 && alpha ? Math.min(255, Math.round((part * 255) / alpha)) : part);
-			rgba.set([back((value >> 16) & 255), back((value >> 8) & 255), back(value & 255), alpha], to);
+			rgba[to] = back((value >> 16) & 255);
+			rgba[to + 1] = back((value >> 8) & 255);
+			rgba[to + 2] = back(value & 255);
+			rgba[to + 3] = alpha;
 		}
 	return { width, height, rgba };
 }
@@ -356,8 +388,8 @@ function readPen(r: PlusReader): PlusPen {
 		}
 	return { brush: readBrush(r), width, unit, ...(dash?.length ? { dash: dash.length % 2 ? [...dash, ...dash] : dash } : {}), caps, round: join === 2 || caps.includes(2) };
 }
-export function readObject(type: number, data: Uint8Array): PlusObject {
-	const r = new PlusReader(data);
+export function readObject(type: number, data: Uint8Array, room?: (pixels: number) => void): PlusObject {
+	const r = new PlusReader(data, room);
 	switch (type) {
 		case 1: return { type: 'brush', value: readBrush(r) };
 		case 2: return { type: 'pen', value: readPen(r) };
@@ -388,16 +420,25 @@ export function readObject(type: number, data: Uint8Array): PlusObject {
 		default: return { type: 'other' };
 	}
 }
+const MEANS = new WeakMap<PlusBrush, PlusColor>();
 /** One colour that stands for a brush. */
 export function meanOf(brush: PlusBrush): PlusColor {
+	let mean = MEANS.get(brush);
+	if (!mean) MEANS.set(brush, (mean = meanFrom(brush)));
+	return mean;
+}
+function meanFrom(brush: PlusBrush): PlusColor {
 	switch (brush.kind) {
 		case 'solid': return brush.color;
 		case 'hatch': return mixed(brush.back, brush.fore, brush.rows.reduce((sum, row) => sum + row.toString(2).replaceAll('0', '').length, 0) / 64);
 		case 'linear': return rampAt(brush.ramp, 0.5);
 		case 'path': return mixed(brush.middle, brush.around[0]!, 0.6);
 		default: {
-			const { header, pixels } = bitmapFrom({ ...brush.image });
-			return { rgb: header.length ? [2, 1, 0].map((i) => pixels[i]!.toString(16).padStart(2, '0')).join('').toUpperCase() : 'C0C0C0', opacity: 1 };
+			// Its first pixel in the bottom row, on white.
+			const { width, height, rgba } = brush.image;
+			const at = (height - 1) * width * 4;
+			const share = rgba[at + 3]! / 255;
+			return { rgb: [0, 1, 2].map((i) => Math.round(rgba[at + i]! * share + 255 * (1 - share)).toString(16).padStart(2, '0')).join('').toUpperCase(), opacity: 1 };
 		}
 	}
 }

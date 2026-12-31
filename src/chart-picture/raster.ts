@@ -80,6 +80,18 @@ export function coverSharpLine(mask: Mask, points: readonly Point[], thick: numb
 		coverPolygon(mask, [[bx, by], at(from, side), ...(tip <= LONGEST_TIP ? [at(from + bend / 2, side * tip)] : []), at(to, side)]);
 	}
 }
+/** Pixels that the two functions for lines look at. */
+export function lineWork({ frame, scale, width, height }: Mask, points: readonly Point[], thick: number): number {
+	const around = Math.max(0.5, (thick * scale) / 2) + 1;
+	let work = 0;
+	for (let i = 1; i < points.length; i++) {
+		const [ax, ay, bx, by] = [(points[i - 1]![0] - frame.x) * scale, (points[i - 1]![1] - frame.y) * scale, (points[i]![0] - frame.x) * scale, (points[i]![1] - frame.y) * scale];
+		const wide = Math.min(width, Math.max(ax, bx) + around + 1) - Math.max(0, Math.min(ax, bx) - around - 1);
+		const high = Math.min(height, Math.max(ay, by) + around + 1) - Math.max(0, Math.min(ay, by) - around - 1);
+		work += height + Math.max(0, wide) * Math.max(0, high);
+	}
+	return work;
+}
 /** Add a line of some width in points. */
 export function coverLine({ frame, scale, width, height, cover }: Mask, points: readonly Point[], thick: number, flat = false): void {
 	const half = Math.max(0.5, (thick * scale) / 2);

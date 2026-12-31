@@ -6,10 +6,11 @@
  */
 
 import { joined, textWidth, type Point, type Stroke, type TextStyle } from './emf-canvas.js';
-import { bezier, curveThrough, meanOf, PlusGap, PlusReader, rampAt, readObject, type PlusBrush, type PlusColor, type PlusFont, type PlusFormat, type PlusObject, type PlusPart, type PlusPen, type PlusRegion } from './emf-plus-objects.js';
-import { clipOf, combined, movedClip, type Clip, type ClipMode } from './metafile-clip.js';
-import { readMetafile } from './metafile.js';
-import { curve, IDENTITY, Player, times, type Matrix } from './metafile-player.js';
+import { bezier, curveThrough, meanOf, PlusGap, PlusReader, rampAt, readObject, type PlusBrush, type PlusColor, type PlusFont, type PlusFormat, type PlusObject, type PlusPart, type PlusPen, type PlusRegion, type Ramp } from './emf-plus-objects.js';
+import type { Budget } from './metafile-budget.js';
+import { clipOf, type Clip, type ClipMode } from './metafile-clip.js';
+import type { Drawing } from './metafile.js';
+import { curve, IDENTITY, times, type Matrix, type Player } from './metafile-player.js';
 import type { Frame } from './paint.js';
 
 type Shade = readonly [red: number, green: number, blue: number, opacity: number];
@@ -23,6 +24,9 @@ interface PlusState {
 }
 const MODES: readonly ClipMode[] = ['replace', 'and', 'or', 'xor', 'exclude', 'complement'];
 const MAX_SAMPLED = 160_000;
+/** The colours along a ramp. */
+const SHADES = new WeakMap<readonly Ramp[], Shade[]>();
+const sizeOf = (parts: readonly PlusPart[]): number => parts.reduce((sum, { points }) => sum + points.length + 1, 0);
 /** Dots of patterns to the point. */
 const DOTS = 96 / 72;
 const RADIANS = Math.PI / 180;
@@ -42,17 +46,19 @@ function wrapped(value: number, mirrored: boolean): number {
 }
 
 export class PlusPlayer {
-	readonly player = new Player(true);
 	/** The other records count too: a program asked for the device in between. */
 	plain = false;
 	readonly #objects: (PlusObject | undefined)[] = [];
+	/** The metafiles among the objects, each played once. */
+	readonly #inner = new WeakMap<Uint8Array, { drawing: Drawing | undefined; drawn: boolean }>();
 	readonly #saved = new Map<number, PlusState>();
 	#state: PlusState = { world: IDENTITY, page: 1, base: IDENTITY, clip: undefined };
 	#dpi = 96;
 	#both = false;
-	#part: { id: number; type: number; size: number; data: Uint8Array[] } | undefined;
+	#part: { id: number; type: number; size: number; data: Uint8Array[]; known: number } | undefined;
 
-	constructor(readonly whole: Frame) {}
+	/** `read` plays a metafile inside this one. */
+	constructor(readonly whole: Frame, readonly player: Player, readonly read: (data: Uint8Array, outer: Budget) => Drawing | undefined) {}
 
 	/** Play the records of a comment. False when the file has other records that show what this one cannot. */
 	comment(record: Uint8Array): boolean {
@@ -63,6 +69,7 @@ export class PlusPlayer {
 			const [type, flags, size, length] = [view.getUint16(at, true), view.getUint16(at + 2, true), view.getUint32(at + 4, true), view.getUint32(at + 8, true)];
 			if (size < 12 || at + size > end || length > size - 12) break;
 			this.plain = type === 0x4004;
+			this.player.budget.spend('records', 1);
 			try {
 				this.#play(type, flags, new PlusReader(record.subarray(at + 12, at + 12 + length)));
 			} catch (error) {
@@ -160,7 +167,7 @@ export class PlusPlayer {
 			case 0x4013: {
 				const brush = this.#brush(r, flags);
 				const old = state.clip;
-				state.clip = combined(old, this.#region(this.#find(id, 'region').value), 'and');
+				state.clip = this.player.combined(old, this.#region(this.#find(id, 'region').value), 'and');
 				const { x, y, w, h } = this.whole;
 				this.#fill([boxed([x, y, w, h])], brush, false, IDENTITY);
 				state.clip = old;
@@ -263,12 +270,12 @@ export class PlusPlayer {
 			case 0x4034: {
 				const mode = MODES[(flags >> 8) & 15] ?? 'replace';
 				const region: PlusRegion = type === 0x4032 ? { kind: 'shape', parts: [boxed(r.box())] } : type === 0x4033 ? { kind: 'shape', parts: this.#find(id, 'path').value } : this.#find(id, 'region').value;
-				state.clip = combined(state.clip, this.#region(region), mode);
+				state.clip = this.player.combined(state.clip, this.#region(region), mode);
 				return;
 			}
 			case 0x4035: {
 				const [from, to] = [placed(this.#matrix(), [0, 0]), placed(this.#matrix(), [r.f32(), r.f32()])];
-				state.clip = movedClip(state.clip, to[0] - from[0], to[1] - from[1]);
+				state.clip = this.player.movedClip(state.clip, to[0] - from[0], to[1] - from[1]);
 				return;
 			}
 			default:
@@ -280,9 +287,9 @@ export class PlusPlayer {
 		let data = r.data;
 		if (flags & 0x8000) {
 			const size = r.u32();
-			if (this.#part?.id !== id || this.#part.type !== type || this.#part.size !== size) this.#part = { id, type, size, data: [] };
+			if (this.#part?.id !== id || this.#part.type !== type || this.#part.size !== size) this.#part = { id, type, size, data: [], known: 0 };
 			this.#part.data.push(r.data.subarray(4));
-			const known = this.#part.data.reduce((sum, { length }) => sum + length, 0);
+			const known = (this.#part.known += r.data.length - 4);
 			if (known < size) return;
 			data = new Uint8Array(known);
 			let at = 0;
@@ -293,37 +300,40 @@ export class PlusPlayer {
 		}
 		this.#part = undefined;
 		this.#objects[id] = undefined;
-		this.#objects[id] = readObject(type, data);
+		this.#objects[id] = readObject(type, data, (pixels) => this.player.budget.spend('pixels', pixels));
 	}
 
 	#region(region: PlusRegion): Clip {
-		if (region.kind === 'pair') return combined(this.#region(region.a), this.#region(region.b), region.mode);
+		if (region.kind === 'pair') return this.player.combined(this.#region(region.a), this.#region(region.b), region.mode);
 		if (region.kind !== 'shape') return region.kind === 'all' ? undefined : [];
+		this.player.count(sizeOf(region.parts));
 		const m = this.#matrix();
 		const parts = region.parts.filter(({ points }) => points.length > 2).map(({ points }) => points.map((point) => placed(m, point)));
 		return clipOf(parts.length ? joined(parts) : []);
 	}
 	#fill(parts: readonly PlusPart[], brush: PlusBrush, winding = false, m = this.#matrix()): void {
+		this.player.count(sizeOf(parts));
 		const known = parts.filter(({ points }) => points.length > 2);
 		if (!known.length) return;
 		const area = joined(known.map(({ points }) => points.map((point) => placed(m, point))));
 		const mean = meanOf(brush);
 		if (brush.kind === 'solid' && !mean.opacity) return;
-		this.player.note(area, undefined);
 		this.player.note(area, mean.rgb);
 		const { clip } = this.#state;
 		const { rgb, opacity } = mean;
 		const colors = brush.kind === 'solid' ? undefined : this.#colors(brush);
+		// How much there is to look at for each pixel.
+		const each = brush.kind === 'path' ? brush.edge.length + brush.factors.length + (brush.ramp?.length ?? 0) : 1;
 		const plain = brush.kind === 'hatch' && brush.fore.opacity === 1 && brush.back.opacity === 1 ? { rows: brush.rows, rgb: brush.fore.rgb, back: brush.back.rgb } : undefined;
 		this.player.step((canvas, to, _scale, from) => {
 			const points = area.map(to);
 			const paint = (): void => {
 				if (plain) canvas.polygon(points, plain);
-				else if (!colors || !canvas.sampled(points, (x, y, step) => colors(from([x, y]), [x, y], step), MAX_SAMPLED)) canvas.polygon(points, opacity < 0.996 ? { base: rgb, opacity } : rgb);
+				else if (!colors || !canvas.sampled(points, (x, y, step) => colors(from([x, y]), [x, y], step), MAX_SAMPLED, each)) canvas.polygon(points, opacity < 0.996 ? { base: rgb, opacity } : rgb);
 			};
 			if (winding) canvas.winding(paint);
 			else paint();
-		}, undefined, clip);
+		}, { clip, points: area.length });
 	}
 	/** The colour of a brush at a place of the device. */
 	#colors(brush: Exclude<PlusBrush, { kind: 'solid' }>): (at: Point, shown: Point, step: number) => Shade {
@@ -357,7 +367,8 @@ export class PlusPlayer {
 		}
 		if (brush.kind === 'linear') {
 			const { box, wrap, ramp } = brush;
-			const known = Array.from({ length: 257 }, (_, i) => shadeOf(rampAt(ramp, i / 256)));
+			let known = SHADES.get(ramp)!;
+			if (!known) SHADES.set(ramp, (known = Array.from({ length: 257 }, (_, i) => shadeOf(rampAt(ramp, i / 256)))));
 			return (at) => known[Math.round(wrapped((placed(back, at)[0] - box[0]) / (box[2] || 1), wrap === 1 || wrap === 3) * 256)]!;
 		}
 		const { center, edge, around, middle, ramp, factors } = brush;
@@ -394,10 +405,10 @@ export class PlusPlayer {
 		// The unit of a pen follows the drawing only when it is that of the drawing.
 		const width = Math.max(1, pen.width * (pen.unit ? this.#unit(pen.unit) * (world / page) : world));
 		const { clip } = this.#state;
+		this.player.count(sizeOf(parts));
 		for (const { points, closed } of parts) {
 			if (points.length < 2) continue;
 			const line = points.map((point) => placed(m, point));
-			this.player.note(line, undefined);
 			const heads = closed ? [] : [headOf(line, width, pen.caps[0]), headOf([...line].reverse(), width, pen.caps[1])].flatMap((head) => head ?? []);
 			// Lines end where their arrowheads begin.
 			const shorter = heads.reduce((own, { end, base }) => {
@@ -410,7 +421,7 @@ export class PlusPlayer {
 				if (closed && line.length > 2) canvas.polygon(line.map(to), undefined, stroke);
 				else canvas.polyline(shorter.map(to), stroke);
 				for (const { shape } of heads) canvas.polygon(shape.map(to), opacity < 0.996 ? { base: rgb, opacity } : rgb);
-			}, undefined, clip);
+			}, { clip, points: line.length + (pen.dash?.length ?? 0) });
 		}
 	}
 	#image(id: number, [sx, sy, sw, sh]: readonly [number, number, number, number], corners: readonly Point[]): void {
@@ -427,12 +438,18 @@ export class PlusPlayer {
 			return;
 		}
 		if (Math.abs(b[1] - a[1]) > 0.01 || Math.abs(d[0] - a[0]) > 0.01 || b[0] <= a[0] || d[1] <= a[1]) throw new PlusGap('turned metafile');
-		const inner = readMetafile(image.metafile);
+		let found = this.#inner.get(image.metafile);
+		if (!found) this.#inner.set(image.metafile, (found = { drawing: this.read(image.metafile, this.player.budget), drawn: false }));
+		const inner = found.drawing;
 		if (!inner) throw new PlusGap('metafile');
+		// Reading it has counted it once.
+		if (!found.drawn) this.player.budget.refund(inner.cost);
+		found.drawn = true;
+		const { steps, points, pixels } = inner.cost;
 		this.player.step((canvas, to) => {
 			const [[left, top], [right], [, bottom]] = [to(a), to(b), to(d)];
 			if ('clipped' in canvas) inner.draw(canvas as Parameters<typeof inner.draw>[0], { x: left, y: top, w: right - left, h: bottom - top });
-		}, undefined, clip);
+		}, { clip, steps: steps + 1, points, pixels });
 	}
 	#string(text: string, [x, y, w, h]: readonly [number, number, number, number], font: PlusFont, brush: PlusBrush, format: PlusFormat | undefined): void {
 		const size = this.#size(font);
@@ -442,13 +459,15 @@ export class PlusPlayer {
 		const lines = text.replaceAll('\r\n', '\n').split('\n').flatMap((line) => {
 			if (noWrap || !(w > 0)) return [line];
 			const out: string[] = [];
-			let own = '';
+			let [own, wide] = ['', 0];
 			for (const word of line.split(/(?<= )/)) {
-				if (own && measure((own + word).trimEnd()) > w - margin * 2) {
+				const letters = word.trimEnd();
+				if (own && letters && wide + measure(letters) > w - margin * 2) {
 					out.push(own.trimEnd());
-					own = '';
+					[own, wide] = ['', 0];
 				}
 				own += word;
+				wide += measure(word);
 			}
 			return [...out, own];
 		});
@@ -468,6 +487,7 @@ export class PlusPlayer {
 		if (!text.trim()) return;
 		const m = this.#matrix();
 		const [across, down] = [Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3])];
+		this.player.count(text.length);
 		const start = placed(m, at);
 		const own = this.#size(font);
 		const size = own * down;
@@ -475,12 +495,11 @@ export class PlusPlayer {
 		const angle = (-Math.atan2(m[1], m[0])) / RADIANS;
 		const { rgb, opacity } = meanOf(brush);
 		if (!opacity) return;
-		this.player.note([start], undefined);
 		const style: Omit<TextStyle, 'size'> = {
 			bold: font.bold, italic: font.italic, underline: font.underline, strikethrough: font.strikethrough, face: font.face || 'Arial', rgb,
 			...(opacity < 0.996 ? { effects: { transparency: 1 - opacity } } : {}), ...(Math.abs(angle) > 0.05 ? { angle } : {}),
 		};
-		this.player.step((canvas, to, scale) => canvas.text(text, ...to(start), { ...style, size: Math.max(0.5, size * scale), width: wide * scale }), undefined, this.#state.clip);
+		this.player.step((canvas, to, scale) => canvas.text(text, ...to(start), { ...style, size: Math.max(0.5, size * scale), width: wide * scale }), { clip: this.#state.clip, points: text.length });
 	}
 }
 /** Height of a line and of what is above its baseline, in parts of the size. */
