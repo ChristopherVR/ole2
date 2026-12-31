@@ -71,8 +71,8 @@ export interface TidyPlan {
 	readonly joins: boolean;
 }
 
-/** What to replace so that `[from, to)` goes, or `text` takes its place, the way it does in Word. */
-export function tidyPlan(src: EditSource, from: number, to: number, text: string): TidyPlan {
+/** What to replace so that `[from, to)` goes, or `text` takes its place, the way it does in Word. `tables` says where tables stood in the range that are gone already. */
+export function tidyPlan(src: EditSource, from: number, to: number, text: string, tables?: 'inside' | 'end'): TidyPlan {
 	const story = src.ctx.extents[storyAt(src, from, to)], all = src.ctx.text, gone = all.slice(from, to);
 	const whole = { from, to, text }, inside = from > story.start && !/[\r\u0007\u000c]/u.test(all[from - 1]!);
 	const plan = (...cuts: Cut[]): TidyPlan => ({ cuts, joins });
@@ -83,10 +83,10 @@ export function tidyPlan(src: EditSource, from: number, to: number, text: string
 	if (text !== '') {
 		// The mark at the end of a selection stays.
 		joins = inside && gone.slice(0, -1).includes('\r');
-		if (!gone.endsWith('\r')) { joins = inside && gone.includes('\r'); return plan(whole); }
+		if (tables === 'end' || !gone.endsWith('\r')) { joins = inside && gone.includes('\r'); return plan(whole); }
 		return plan({ from, to: to - 1, text });
 	}
-	const marked = inside && gone.indexOf('\r', 1) > 0;
+	const marked = inside && tables !== 'end' && (tables === 'inside' || gone.indexOf('\r', 1) > 0);
 	joins = inside && gone.includes('\r') && (last || !marked);
 	const cuts: Cut[] = last ? [{ from, to: to - 1, text: '' }] : marked ? [{ from: first + 1, to, text: '' }, { from, to: first, text: '' }] : [whole];
 	if (gone === '\r' || (!inside && gone.endsWith('\r'))) return plan(...cuts);
@@ -104,8 +104,10 @@ export function tidyPlan(src: EditSource, from: number, to: number, text: string
 }
 
 /** Carry out the plan with `replace`. */
-export function tidily(src: EditSource, from: number, to: number, text: string, replace: (src: EditSource, from: number, to: number, text: string) => EditOutcome): EditOutcome {
-	const { cuts, joins } = tidyPlan(src, from, to, text), steps = cuts.map((x) => (s: EditSource) => replace(s, x.from, x.to, x.text));
+export function tidily(
+	src: EditSource, from: number, to: number, text: string, replace: (src: EditSource, from: number, to: number, text: string) => EditOutcome, tables?: 'inside' | 'end',
+): EditOutcome {
+	const { cuts, joins } = tidyPlan(src, from, to, text, tables), steps = cuts.map((x) => (s: EditSource) => replace(s, x.from, x.to, x.text));
 	if (!joins) return chain(src, steps);
 	const p = paragraphAt(src, from), own = readBlock(src, p.cpStart, p.cpEnd).paragraphs[0]!, like = own.expanded ?? own;
 	return chain(src, [...steps, (s) => {

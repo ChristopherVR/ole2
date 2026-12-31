@@ -56,19 +56,27 @@ export function removeFromTable(
 	return anchors.length ? { ...outcome, withText: true } : outcome;
 }
 
+/** Delete the tables that lie wholly in `[start, end)`, then do the rest with what is left of the range. */
+export function withoutTables(
+	src: EditSource, start: number, end: number, options: DocTableRemovalOptions, rest: (s: EditSource, from: number, to: number) => EditOutcome,
+): EditOutcome {
+	const story = storyAt(src, start, end), base = src.ctx.extents[story].start;
+	const inside = (tables: readonly DocTable[]): DocTable[] => tables.flatMap((t) => (
+		base + t.start >= start && base + t.end <= end ? [t] : t.rows.flatMap((r) => r.cells.flatMap((c) => inside(c.nestedTables)))));
+	const tables = inside(src.structure.tables.filter((t) => t.story === story));
+	if (!tables.length) return rest(src, start, end);
+	let to = end;
+	// From the end, so that the tables before stay where they are.
+	const outcome = chain(src, [...tables.reverse().map((t): Step => (s) => {
+		const live = tablesOf(s, story).find((x) => x.start === t.start && x.level === t.level) ?? refuse('stale-table');
+		const gone = removeFromTable(s, live, [[base + t.start, base + t.end]], options, false, (now, x) => new TableEditor(now, x).remove());
+		for (const m of gone.moves) if (m.at >= start && m.at < to) to += m.inserted - m.removed;
+		return gone;
+	}), (s) => rest(s, start, to)]);
+	return options.removeAnchors ? { ...outcome, withText: true } : outcome;
+}
+
 /** Set the text of a cell, header, note or text box that may hold tables. Like in Word all of it goes, its tables too. */
 export function setTextOverTables(src: EditSource, start: number, mark: number, text: unknown): EditOutcome {
-	const story = storyAt(src, start, mark), base = src.ctx.extents[story].start;
-	const inside = (tables: readonly DocTable[]): DocTable[] => tables.flatMap((t) => (
-		base + t.start >= start && base + t.end <= mark ? [t] : t.rows.flatMap((r) => r.cells.flatMap((c) => inside(c.nestedTables)))));
-	const tables = inside(src.structure.tables.filter((t) => t.story === story));
-	if (!tables.length || typeof text !== 'string') return setContainerText(src, start, mark, text);
-	let end = mark;
-	// From the end, so that the tables before stay where they are.
-	return chain(src, [...tables.reverse().map((t): Step => (s) => {
-		const live = tablesOf(s, story).find((x) => x.start === t.start && x.level === t.level) ?? refuse('stale-table');
-		const outcome = removeFromTable(s, live, [[base + t.start, base + t.end]], {}, false, (now, x) => new TableEditor(now, x).remove());
-		for (const m of outcome.moves) end += m.inserted - m.removed;
-		return outcome;
-	}), (s) => setContainerText(s, start, end, text)]);
+	return typeof text === 'string' ? withoutTables(src, start, mark, {}, (s, from, to) => setContainerText(s, from, to, text)) : setContainerText(src, start, mark, text);
 }

@@ -16,7 +16,7 @@ import { concatBytes, joinPrls, prl, prl16, splitPrls } from './doc-edit-prl.js'
 import type { RawPrl } from './doc-edit-prl.js';
 import { addAuthors, revisionAuthors } from './doc-edit-revisions.js';
 import type { EditSource } from './doc-edit-source.js';
-import { withIdentifier } from './doc-edit-styles.js';
+import { sharesName, withIdentifier } from './doc-edit-styles.js';
 import { skip } from './doc-field-format.js';
 
 const STSH = 1, FONTS = 15, AUTHORS = 51;
@@ -242,7 +242,7 @@ export class FormatImport {
 		const style = this.#other.formatting.styles[istd];
 		if (!style) return 0;
 		const { styles } = this.#src.formatting;
-		const own = styles.find((s) => s && (style.builtIn ? s.sti === style.sti : s.name.toLowerCase() === style.name.toLowerCase()));
+		const own = (style.builtIn ? styles.find((s) => s?.sti === style.sti) : undefined) ?? styles.find((s) => s && sharesName(s.name, style.name));
 		if (own) {
 			if (own.type !== style.type) return skip('style-of-another-type');
 			this.#styles.set(istd, own.istd);

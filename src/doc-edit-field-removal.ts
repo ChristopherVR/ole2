@@ -13,6 +13,7 @@ import { writeSplices } from './doc-edit-parts.js';
 import { joinPrls, splitPrls } from './doc-edit-prl.js';
 import { rewriteFormatting } from './doc-edit-revisions.js';
 import { removeShape } from './doc-edit-shapes.js';
+import { anchorSteps } from './doc-edit-table-removal.js';
 import type { EditSource } from './doc-edit-source.js';
 import { chain } from './doc-edit-text.js';
 import type { DocField } from './doc-objects-types.js';
@@ -20,9 +21,17 @@ import type { DocField } from './doc-objects-types.js';
 /** Identifiers of the character styles Word gives the text of links. */
 const LINK_STYLES = new Set([85, 86]);
 
-/** Delete a field with the bookmarks in it. */
-export function removeFieldWithMarks(src: EditSource, field: DocField): EditOutcome {
-	return chain(src, [(s) => removeBookmarksIn(s, [[field.cpBegin, field.cpEnd + 1]]), (s) => removeField(s, field)]);
+/** Delete a field with the bookmarks in it, and on request with its notes, comments and drawings. */
+export function removeFieldWithMarks(src: EditSource, field: DocField, removeAnchors = false): EditOutcome {
+	const range = [field.cpBegin, field.cpEnd + 1] as const;
+	const anchors = removeAnchors ? anchorSteps(src, [range]) : [];
+	let { cpEnd } = field;
+	const outcome = chain(src, [...anchors.map((step) => (s: EditSource) => {
+		const gone = step(s);
+		for (const m of gone.moves) if (m.at > field.cpBegin && m.at <= cpEnd) cpEnd += m.inserted - m.removed;
+		return gone;
+	}), (s) => removeBookmarksIn(s, [[field.cpBegin, cpEnd + 1]]), (s) => removeField(s, { ...field, cpEnd })]);
+	return anchors.length ? { ...outcome, withText: true } : outcome;
 }
 
 /** Delete a shape. One that stands in line with the text by a SHAPE field takes the field and its picture along. */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FTXBXS_SIZE, readPlc, view, writePlc } from '../src/doc-edit-boxes.js';
+import { writeSplices } from '../src/doc-edit-parts.js';
 import { headerTable } from '../src/doc-edit-sections.js';
 import { openEditSource, writeEdit } from '../src/doc-edit-source.js';
 import { createDoc, DocDocument } from '../src/index.js';
@@ -133,5 +134,48 @@ describe('cells merged downwards', () => {
 		const point = after.bookmarks.find((b) => b.name === 'Point')!;
 		expect([point.cpStart, point.cpEnd]).toEqual([after.tables[0]!.rows[1]!.cells[0]!.cpStart, after.tables[0]!.rows[1]!.cells[0]!.cpStart]);
 		expect(after.formFields[0]!.value).toBe('fill');
+	});
+});
+
+describe('ranges with whole tables', () => {
+	const doc = () => {
+		const d = createDoc();
+		d.replaceRange(0, 0, 'one two\rthree\rfour');
+		d.stories[0]!.paragraphs[1]!.insertTableAfter(table);
+		d.addComment(d.tables[0]!.rows[0]!.cells[0]!.cpStart, d.tables[0]!.rows[0]!.cells[0]!.cpStart + 1, 'about a');
+		return d;
+	};
+	it('goes with its tables on request only', () => {
+		const d = doc(), end = () => d.tables[0]!.rows[0]!.cells[1]!.cpEnd + 1;
+		expect(() => d.replaceRange(4, end(), 'new', { removeAnchors: true })).toThrow('table-mark');
+		expect(() => d.replaceRange(4, end(), 'new', { removeTables: true })).toThrow('comment-reference');
+		expect(() => d.replaceRange(4, end() - 1, 'new', { removeAnchors: true, removeTables: true })).toThrow('table-mark');
+		d.replaceRange(4, end(), 'new', { removeAnchors: true, removeTables: true });
+		const after = reopened(d);
+		expect(after.stories[0]!.text).toBe('one newfour');
+		expect([after.tables.length, after.comments.length]).toEqual([0, 0]);
+	});
+
+	// Measured in Word 16: typing over a range that ends with a table joins the paragraph behind it.
+	it.each([['new', 'one new', 'four'], ['', 'one ', 'four']])('tidies as Word with %j', (text, before, after) => {
+		const d = doc();
+		d.replaceRange(4, d.tables[0]!.rows[0]!.cells[1]!.cpEnd + 1, text, { removeAnchors: true, removeTables: true, tidy: true });
+		expect(reopened(d).stories[0]!.text).toBe(before + after);
+	});
+
+	it('deletes a field with the note and the drawing in it on request', () => {
+		const d = createDoc();
+		d.replaceRange(0, 0, 'start end');
+		d.addShape(7, { type: 'textBox', widthTwips: 2000, heightTwips: 1000, text: 'box' });
+		// The marks of a field around the drawing.
+		const s = openEditSource(d.getBytes()), run = [{ length: 1, grpprl: Uint8Array.of(0x55, 0x08, 1) }];
+		const mark = (at: number, ch: number, value: number) => ({ start: at, end: at, text: String.fromCharCode(ch), runs: run, fieldMarks: [{ offset: 0, ch, value }] });
+		const wrapped = new DocDocument(writeSplices(s, [mark(6, 0x13, 0x5f), mark(7, 0x14, 0xff), mark(9, 0x15, 0x80)]).bytes);
+		wrapped.addFootnote(wrapped.fields[0]!.details.cpSeparator! + 1, 'note');
+		expect(() => wrapped.fields[0]!.remove()).toThrow('Unsupported');
+		wrapped.fields[0]!.remove({ removeAnchors: true });
+		const after = reopened(wrapped);
+		expect(after.stories[0]!.text).toBe('start d');
+		expect([after.shapes.length, after.textBoxes.length, after.fields.length, after.footnotes.length]).toEqual([0, 0, 0, 0]);
 	});
 });

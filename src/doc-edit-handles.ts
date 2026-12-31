@@ -303,8 +303,8 @@ export interface DocEditableField {
 	update(options?: DocUpdateFieldOptions): DocFieldUpdate;
 	/** Replace the field by its result. Fields in the result become text too, unless `keepNested` is set. */
 	unlink(options?: { readonly keepNested?: boolean }): void;
-	/** Delete the field with its result. */
-	remove(): void;
+	/** Delete the field with its result. Notes, comments and drawings in it refuse, unless `removeAnchors` deletes them too. */
+	remove(options?: { readonly removeAnchors?: boolean }): void;
 }
 
 export interface DocEditableFormField {
@@ -1127,7 +1127,7 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 			return docHandles.updateFields(editor, options, (src) => find(src).cpBegin)[0]!;
 		},
 		unlink({ keepNested = false } = {}) { editor.apply((src) => (keepNested ? unlinkField : unlinkNestedFields)(src, find(src))); },
-		remove() { editor.apply((src) => removeFieldWithMarks(src, find(src))); },
+		remove({ removeAnchors = false } = {}) { editor.apply((src) => removeFieldWithMarks(src, find(src), removeAnchors)); },
 	});
 }
 
