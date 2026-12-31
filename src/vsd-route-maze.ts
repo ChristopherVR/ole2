@@ -10,6 +10,9 @@ import { VSD_USUAL_SPACING, type VsdBox, type VsdRoutePoint, type VsdRouteSpacin
 
 type Point = VsdRoutePoint;
 
+type VsdMazeSpacing = Pick<VsdRouteSpacing, 'avenueSize' | 'blockSize'>;
+const padOf = ({ avenueSize }: VsdMazeSpacing): Point => ({ x: avenueSize.x * PAD_SHARE, y: avenueSize.y * PAD_SHARE });
+
 /** An end of a connector on the outline of `box`. */
 export interface VsdMazeEnd {
 	readonly box: VsdBox;
@@ -35,6 +38,8 @@ const MOST_PATHS = 12;
 const CLEAR = 1 / 16;
 /** Room around both ends in which the path is looked for at first. */
 const AREA = 2;
+/** Shapes farther away than this many inches are not looked for. */
+const FARTHEST = 1e6;
 /** The most that Visio pays for fewer corners. */
 const DETOUR = 1.7;
 
@@ -266,7 +271,10 @@ function choose(from: VsdMazeEnd, to: VsdMazeEnd, ways: readonly Shortest[], aro
 		const early = isEarly(from, to, best.corners, line, around);
 		if (early === undefined) return undefined;
 		const wanted = early ? Math.min(...lengths) : Math.max(...lengths);
-		paths = paths.filter((_, i) => isSame(lengths[i]!, wanted));
+		const left = paths.filter((_, i) => isSame(lengths[i]!, wanted));
+		// Ways that mirror each other are equally long in every line.
+		if (left.length === paths.length) return undefined;
+		paths = left;
 	}
 	return paths[0];
 }
@@ -351,17 +359,44 @@ const isStubIn = (end: VsdMazeEnd, box: VsdBox, pad: Point): boolean => {
 	return x > box.left - EPSILON && x < box.right + EPSILON && y > box.bottom - EPSILON && y < box.top + EPSILON;
 };
 
+/** Whether Visio may take another equally good path when there are other shapes, even where they are not in the way. */
+function mayChange({ side }: VsdMazeEnd, to: VsdMazeEnd, corners: number): boolean {
+	if (corners === 3) return side === 'T' || side === 'B';
+	return corners === 4 && (side + to.side === 'LR' || side + to.side === 'TB');
+}
+
+/** The path that the connector would take without the other shapes, if it takes that past them too. */
+function pastOthers(from: VsdMazeEnd, to: VsdMazeEnd, others: readonly VsdBox[], spacing: VsdMazeSpacing): Point[] | undefined {
+	const path = vsdMazeRoute(from, to, [], spacing);
+	const pad = padOf(spacing);
+	const isPast = (way: readonly Point[]): boolean => {
+		const all = [from.box, to.box, ...others];
+		return isFree(way, all, pad);
+	};
+	if (!path || !isPast(path)) return undefined;
+	const corners = path.length - 2;
+	if (!mayChange(from, to, corners)) return path;
+	const pads = [from.box, to.box].map((box) => inflate(box, pad));
+	const ways = shortestPaths(from, to, pads, pad).find((way) => way.corners === corners)?.paths ?? [];
+	const isOther = (way: readonly Point[]): boolean =>
+		way.some(({ x, y }, i) => !isSame(x, path[i]!.x) || !isSame(y, path[i]!.y));
+	return ways.some((way) => isOther(way) && isPast(way)) ? undefined : path;
+}
+
 /** Path of the connector, if Visio is known to draw it that way. `obstacles` are the shapes that it leads
  * connectors around. */
 export function vsdMazeRoute(
 	from: VsdMazeEnd,
 	to: VsdMazeEnd,
 	obstacles: readonly VsdBox[],
-	{ avenueSize, blockSize }: Pick<VsdRouteSpacing, 'avenueSize' | 'blockSize'> = VSD_USUAL_SPACING,
+	spacing: VsdMazeSpacing = VSD_USUAL_SPACING,
 ): Point[] | undefined {
 	const [a, b] = [from.box, to.box];
-	const pad = { x: avenueSize.x * PAD_SHARE, y: avenueSize.y * PAD_SHARE };
+	const pad = padOf(spacing);
 	if (!(Math.min(pad.x, pad.y) > LEAST_PAD)) return undefined;
+	const past = obstacles.length ? pastOthers(from, to, obstacles, spacing) : undefined;
+	if (past) return past;
+	const { avenueSize, blockSize } = spacing;
 	const usual = isSame(pad.x, VSD_MAZE_PAD) && isSame(pad.y, VSD_MAZE_PAD);
 	const whole: VsdBox = { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), bottom: Math.min(a.bottom, b.bottom), top: Math.max(a.top, b.top) };
 	// Stubs that meet between two sides that look at each other are halved.
@@ -375,7 +410,7 @@ export function vsdMazeRoute(
 	/** Shapes closer than two pads halve them. */
 	const room = { x: 2 * pad.x - EPSILON, y: 2 * pad.y - EPSILON };
 	const detour = DETOUR + 2 * (pad.x + pad.y);
-	for (let area = AREA + detour; ; area *= 2) {
+	for (let area = AREA + detour; area < FARTHEST; area *= 2) {
 		const near = obstacles.filter((box) => touches(box, inflate(whole, { x: area, y: area })));
 		if (near.length + 2 > MOST_BOXES) return undefined;
 		const boxes = [a, b, ...near];
@@ -401,4 +436,5 @@ export function vsdMazeRoute(
 		}
 		return isClose && (near.length > 0 || isStubIn(from, pads[1]!, pad) || isStubIn(to, pads[0]!, pad)) ? undefined : [...settled];
 	}
+	return undefined;
 }

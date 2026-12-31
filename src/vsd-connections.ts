@@ -709,6 +709,16 @@ function isTurnUnknown(
 		isLedLater(rule, id, line.id, [], led) === undefined && vsdPathsCross(path, line.path));
 }
 
+const PLACES = new WeakMap<readonly number[], ReadonlyMap<number, number>>();
+/** The place of each shape in the order of the page. */
+function placesOf(order: readonly number[]): ReadonlyMap<number, number> {
+	const known = PLACES.get(order);
+	if (known) return known;
+	const places = new Map(order.map((id, i) => [id, i]));
+	PLACES.set(order, places);
+	return places;
+}
+
 /** Places where a line jumps over others. A connector that is not on the page yet comes in front. */
 function jumpsOver(
 	sheets: VsdPageSheets,
@@ -723,8 +733,8 @@ function jumpsOver(
 		const under = lines.filter((line) => line.id !== id && isLedLater(rule, id, line.id, before, led));
 		return vsdJumps(path, under.map((line) => ({ path: line.path, inFront: false })), rule);
 	}
-	const order = sheets.page.topLevelShapeIds ?? [];
-	const place = (shape: number): number => (order.includes(shape) ? order.indexOf(shape) : order.length);
+	const order = placesOf(sheets.page.topLevelShapeIds ?? []);
+	const place = (shape: number): number => order.get(shape) ?? order.size;
 	const others = lines.filter((line) => line.id !== id)
 		.map((line) => ({ path: line.path, inFront: place(line.id) > place(id) }));
 	return rule ? vsdJumps(path, others, rule) : [];
@@ -1003,8 +1013,11 @@ function redrawCrossedLines(
 ): number[] {
 	const unknown: number[] = [];
 	const bare = losesJumps(sheets);
+	const moving = [lines, after].flatMap((all) => all.filter(({ id }) => changed.has(id) || led.has(id)));
 	for (const line of lines) {
 		if (changed.has(line.id)) continue;
+		// Only lines that cross one of these, or did, can get other jumps.
+		if (!led.has(line.id) && !moving.some(({ path }) => vsdPathsCross(line.path, path))) continue;
 		// Visio draws a line again when it leads it or one that it crosses, or crossed.
 		const isLed = (id: number): boolean => changed.has(id) || led.has(id);
 		const drawnAgain = (): boolean => isLed(line.id) || [lines, after].some((all) =>
