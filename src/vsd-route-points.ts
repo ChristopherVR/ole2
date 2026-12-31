@@ -1,4 +1,4 @@
-/** Right-angled path between two connection points on the sides of shapes.
+/** Right-angled path between two connection points of shapes.
  *
  * Visio leaves both sides straight for 3/16 inch and keeps that distance from both shapes. Between
  * those ends it takes the shortest path with the fewest bends along the lines at that distance.
@@ -6,7 +6,8 @@
  * `isNearFirst` says which it takes. Everything else is not known.
  *
  * The rules were found on some thousand connectors that Visio 16 drew. All 932 that it drew
- * afterwards agree with them. */
+ * afterwards agree with them. A point inside a shape is left straight through the shape: on the side that
+ * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
 import type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 
 type Point = VsdRoutePoint;
@@ -29,9 +30,15 @@ const GAP = 0.4;
 /** Lines closer than this may be merged or changed in other ways. */
 const LINES = 0.18;
 const EPSILON = 1e-6;
+/** How much longer than the shortest path those through the other sides must be. */
+const CLEAR = 0.4;
+/** Paths are equally long within this. */
+const LEVEL = 1e-3;
+const SIDES = ['B', 'R', 'T', 'L'] as const;
 /** Steps to the right, up, left and down. */
 const STEPS = [[1, 0], [0, 1], [-1, 0], [0, -1]] as const;
 const DIRECTION: Record<VsdSide, number> = { R: 0, T: 1, L: 2, B: 3 };
+const isUpright = (side: VsdSide): boolean => side === 'T' || side === 'B';
 const near = (a: number, b: number): boolean => Math.abs(a - b) < EPSILON;
 
 const inflate = ({ left, right, bottom, top }: VsdBox): VsdBox => ({
@@ -63,11 +70,16 @@ function corners(points: readonly Point[]): Point[] {
 
 /** All paths of least cost; more than `MOST` are cut off. */
 const MOST = 3;
-function bestPaths(from: VsdSidePoint, to: VsdSidePoint, bend: number): Point[][] {
-	const boxes = [inflate(from.box), inflate(to.box)];
+interface BestPaths {
+	readonly paths: Point[][];
+	readonly cost: number;
+}
+function bestPaths(from: VsdSidePoint, to: VsdSidePoint, bend: number): BestPaths {
+	const boxes = [inflate(from.box), inflate(to.box)] as const;
 	const [leave, enter] = [DIRECTION[from.side], DIRECTION[to.side]];
-	const stub = ({ x, y }: Point, direction: number): Point => ({ x: x + STEPS[direction]![0] * STUB, y: y + STEPS[direction]![1] * STUB });
-	const [start, goal] = [stub(from.point, leave), stub(to.point, enter)];
+	const stub = ({ point: { x, y }, side }: VsdSidePoint, { left, right, bottom, top }: VsdBox): Point =>
+		({ B: { x, y: bottom }, R: { x: right, y }, T: { x, y: top }, L: { x: left, y } })[side];
+	const [start, goal] = [stub(from, boxes[0]!), stub(to, boxes[1]!)];
 	const xs = places([start.x, goal.x, ...boxes.flatMap(({ left, right }) => [left, right])]);
 	const ys = places([start.y, goal.y, ...boxes.flatMap(({ bottom, top }) => [bottom, top])]);
 	const isBlocked = (a: Point, b: Point): boolean => boxes.some(({ left, right, bottom, top }) =>
@@ -126,7 +138,8 @@ function bestPaths(from: VsdSidePoint, to: VsdSidePoint, bend: number): Point[][
 		paths.set(path.map(({ x, y }) => `${x.toFixed(6)} ${y.toFixed(6)}`).join(), path);
 	};
 	if (least < Infinity) for (const { node, cost } of ends) if (cost < least + EPSILON) walk(node, []);
-	return [...paths.values()];
+	const away = (a: Point, b: Point): number => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+	return { paths: [...paths.values()], cost: least + away(from.point, start) + away(goal, to.point) };
 }
 
 const isSamePath = (a: readonly Point[], b: readonly Point[]): boolean =>
@@ -153,9 +166,8 @@ function isNearFirst(from: VsdSidePoint, to: VsdSidePoint, line: string): boolea
 	const commonX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
 	const commonY = Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom);
 	const [centreA, centreB] = [(a.left + a.right) / 2, (b.left + b.right) / 2];
-	const upright = (side: VsdSide): boolean => side === 'T' || side === 'B';
-	if (upright(from.side) !== upright(to.side)) {
-		if (upright(from.side)) return line === 'x3/4' ? true : line === 'y2/4' ? false : undefined;
+	if (isUpright(from.side) !== isUpright(to.side)) {
+		if (isUpright(from.side)) return line === 'x3/4' ? true : line === 'y2/4' ? false : undefined;
 		if (line === 'y3/4') return commonX > 0.4 ? true : commonX < 0 ? false : undefined;
 		if (line === 'x2/4') return commonY < 0 ? true : commonY > 0.5 ? false : undefined;
 		return undefined;
@@ -208,9 +220,43 @@ function isUncertain(from: VsdSidePoint, to: VsdSidePoint): boolean {
 	return isAhead === isAway;
 }
 
+/** A point that a connector is glued to, with the side through which it is left, unless it lies inside the
+ * shape and has no direction of its own. */
+export type VsdGluedPoint = Omit<VsdSidePoint, 'side'> & Partial<Pick<VsdSidePoint, 'side'>>;
+
+/** Side through which a connector leaves a point with a direction. The direction leads into the shape. */
+export function sideOfVsdDirection({ x, y }: Point): VsdSide | undefined {
+	const [across, up] = [Math.abs(x), Math.abs(y)];
+	if (Math.abs(across - up) < 1e-3 * Math.max(across, up)) return undefined;
+	if (across > up) return x > 0 ? 'L' : 'R';
+	return y > 0 ? 'B' : 'T';
+}
+
+/** Share of the width or height of a shape: a point nearer to a side belongs to that side. */
+const EDGE = 1 / 6;
+
+/** The side that a point inside a shape belongs to: the nearest by its share of the size; undefined for a
+ * point in the middle, and `null` where rounding decides. */
+function edgeOf({ box, point }: VsdGluedPoint): VsdSide | undefined | null {
+	const [width, height] = [box.right - box.left, box.top - box.bottom];
+	const shares: Record<VsdSide, number> = {
+		B: (point.y - box.bottom) / height,
+		R: (box.right - point.x) / width,
+		T: (box.top - point.y) / height,
+		L: (point.x - box.left) / width,
+	};
+	const [first, second] = [...SIDES].sort((a, b) => shares[a] - shares[b]) as [VsdSide, VsdSide];
+	if (Math.abs(shares[first] - EDGE) < 1e-4) return null;
+	if (shares[first] > EDGE) return undefined;
+	return shares[second] - shares[first] < 1e-4 ? null : first;
+}
+
 /** Path from a point to a whole shape that lies ahead of its side and beside it: straight out, and with
  * one bend to the middle of the shape. Elsewhere no rule for the side that Visio takes was found. */
-export function vsdPointBend({ box, point, side }: VsdSidePoint, to: VsdBox): Point[] | undefined {
+export function vsdPointBend(from: VsdGluedPoint, to: VsdBox): Point[] | undefined {
+	const { box, point } = from;
+	const side = from.side ?? edgeOf(from);
+	if (!side) return undefined;
 	const middle = { x: (to.left + to.right) / 2, y: (to.bottom + to.top) / 2 };
 	const beside = to.left >= box.right || to.right <= box.left;
 	const above = to.bottom >= box.top;
@@ -224,8 +270,63 @@ export function vsdPointBend({ box, point, side }: VsdSidePoint, to: VsdBox): Po
 	return [point, { x: middle.x, y: point.y }, { x: middle.x, y: above ? to.bottom : to.top }];
 }
 
+const OPPOSITE: Record<VsdSide, VsdSide> = { B: 'T', T: 'B', L: 'R', R: 'L' };
+
+/** Side through which a connector leaves a point in the middle of a shape. The shortest path decides; of
+ * equally short ones Visio takes the one with fewer bends, or one that is upright at this end.
+ * `isBegin` tells whether the connector begins at this point. */
+function middleSide(inner: VsdGluedPoint, outer: VsdSidePoint, isBegin: boolean): VsdSide | undefined {
+	const [bend] = BENDS;
+	const ways = SIDES.map((side) => {
+		const end = { box: inner.box, point: inner.point, side };
+		const { paths, cost } = isBegin ? bestPaths(end, outer, bend) : bestPaths(outer, end, bend);
+		const bends = paths[0] ? paths[0].length - 2 : 0;
+		return { side, bends, length: cost - bend * bends };
+	});
+	const least = Math.min(...ways.map(({ length }) => length));
+	const equal = ways.filter(({ length }) => length < least + LEVEL).sort((a, b) => a.bends - b.bends);
+	const clearance = Math.min(...ways.map(({ length }) => (length < least + LEVEL ? Infinity : length - least)));
+	const same = outer.side;
+	const kinds = equal.map(({ side, bends }) => bends + (side === same ? 'same' : side === OPPOSITE[same] ? 'opposite' : 'across')).join();
+	switch (kinds) {
+		case '1across,2opposite':
+		case '1across':
+			return equal[0]!.side;
+		case '2opposite':
+			return clearance > CLEAR ? equal[0]!.side : undefined;
+		case '3across':
+			return isBegin || clearance < CLEAR ? undefined : equal[0]!.side;
+		case '2same':
+			return isBegin && isUpright(same) && clearance > CLEAR ? same : undefined;
+		case '2same,3across': {
+			const across = equal[1]!.side;
+			// Beside a point at the left or right the last digits of Visio's numbers decide in some places.
+			if (!isUpright(same)) return undefined;
+			const [a, b] = [inner.box, outer.box];
+			const gap = same === 'T' ? b.bottom - a.top : a.bottom - b.top;
+			if (isBegin) return gap > -0.1 ? same : gap < -1 ? across : undefined;
+			return gap < 0.2 ? same : gap > 0.8 ? across : undefined;
+		}
+		default:
+			return undefined;
+	}
+}
+
 /** Path of the connector, if Visio is known to draw it that way. */
-export function vsdPointRoute(from: VsdSidePoint, to: VsdSidePoint): Point[] | undefined {
+export function vsdPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): Point[] | undefined {
+	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
+	if (leave === null || enter === null) return undefined;
+	const [first, last] = [leave && { ...from, side: leave }, enter && { ...to, side: enter }];
+	if (first && last) return sideRoute(first, last);
+	if (last) {
+		const side = middleSide(from, last, true);
+		return side && sideRoute({ ...from, side }, last);
+	}
+	const side = first && middleSide(to, first, false);
+	return side && sideRoute(first, { ...to, side });
+}
+
+function sideRoute(from: VsdSidePoint, to: VsdSidePoint): Point[] | undefined {
 	const [a, b] = [from.box, to.box];
 	if (Math.max(b.left - a.right, a.left - b.right, b.bottom - a.top, a.bottom - b.top) < GAP) return undefined;
 	if (isUncertain(from, to)) return undefined;
@@ -233,7 +334,7 @@ export function vsdPointRoute(from: VsdSidePoint, to: VsdSidePoint): Point[] | u
 	const [p, q] = [inflate(a), inflate(b)];
 	if (!lines([from.point.x, to.point.x, p.left, p.right, q.left, q.right])) return undefined;
 	if (!lines([from.point.y, to.point.y, p.bottom, p.top, q.bottom, q.top])) return undefined;
-	const [paths, ...others] = BENDS.map((bend) => bestPaths(from, to, bend)) as [Point[][], ...Point[][][]];
+	const [paths, ...others] = BENDS.map((bend) => bestPaths(from, to, bend).paths) as [Point[][], ...Point[][][]];
 	if (others.some((other) => other.length !== paths.length || !other.every((path) => paths.some((item) => isSamePath(item, path))))) return undefined;
 	const [one, two] = paths;
 	if (paths.length === 1) return one;

@@ -220,33 +220,29 @@ export interface VsdPathSize {
 	readonly filled?: boolean;
 }
 
-/** Place on the last line of a polyline, or just before it, for the end of its share of the length.
- *
- * The length of a polyline is that of all its lines but the last. Visio reaches the last line only for the last
- * part of that length, with the numbers of steps below, which were measured. */
-function beyondCorner({ pieces, last, length }: Segment, share: number): Place | undefined {
-	const end = size(last!.speed(0));
-	const lines = pieces.length + 1;
-	if (!end || share < 1 - end / (lines * end + 24 * length)) return undefined;
-	const t = 1 - (1 - share) * (lines + (25 * length) / end);
-	return t < 0 ? { piece: pieces.at(-1)!, t: 1 + t } : { piece: last!, t };
-}
+/** Steps that Visio takes to look for a place along a polyline. */
+const STEPS = 25;
 
-/** Whether Visio may name a wrong place for a length along a polyline. It looks for the place by going on from
- * a guess with the speed of the line it is on. When that leaps over the line that is looked for, it often stops
- * there. */
-function losesWay(lines: readonly Measured[], target: number): boolean {
+/** Place at a share of a polyline as Visio finds it. It starts at that share of the number of lines and goes on
+ * with the length of the line it is on, which may end somewhere else than at the right place. The length is that
+ * of all lines but the last, which therefore only the end of the path reaches.
+ *
+ * Undefined where a line has no length. */
+function searchPolyline({ pieces, last, length }: Segment, share: number): Place | undefined {
+	const lines = [...pieces, last!];
+	const lengths = [...pieces.map((piece) => piece.length), size(last!.speed(0))];
+	if (lengths.some((item) => !item)) return undefined;
 	let start = 0;
-	const starts = lines.map(({ length }) => (start += length) - length);
-	let right = lines.length - 1;
-	while (right > 0 && target < starts[right]!) right--;
-	for (let at = 0; at < right;) {
-		const { length } = lines[at]!;
-		const next = length ? at + (target - starts[at]!) / length : Infinity;
-		if (next >= right + 1) return true;
-		at = Math.max(at + 1, Math.floor(next));
+	const starts = lengths.map((item) => (start += item) - item);
+	const target = share * length;
+	const at = (place: number): number => Math.min(Math.floor(place), lines.length - 1);
+	let place = share * lines.length;
+	for (let i = 0; i < STEPS; i++) {
+		const line = at(place);
+		const passed = starts[line]! + (lines[line] === last ? 0 : lengths[line]! * (place - line));
+		place = Math.max(0, Math.min(lines.length, place - (passed - target) / lengths[line]!));
 	}
-	return false;
+	return { piece: lines[at(place)]!, t: place - at(place) };
 }
 
 /** The path of one geometry section. */
@@ -433,11 +429,7 @@ export class VsdPath {
 		if (!rest) return { piece: start.pieces[0] ?? start.last!, t: 0 };
 		for (const segment of among) {
 			if (!segment.length) continue;
-			if (segment.last && rest <= segment.length + slack) {
-				const beyond = beyondCorner(segment, rest / segment.length);
-				if (beyond) return beyond;
-				if (losesWay(segment.pieces, rest)) return undefined;
-			}
+			if (segment.last && rest <= segment.length + slack) return searchPolyline(segment, Math.min(1, rest / segment.length));
 			for (const piece of segment.pieces) {
 				if (!piece.length) continue;
 				if (rest <= piece.length + slack) return { piece, t: Math.min(1, parameterAt(piece, Math.min(rest, piece.length))) };

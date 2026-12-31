@@ -17,6 +17,7 @@ import {
 	readVsdChunks,
 	readVsdListIds,
 	replaceVsdChunkData,
+	removeVsdChunk,
 	replaceVsdListIds,
 	VSD_CHUNK_HEADER,
 	vsdDescendants,
@@ -36,6 +37,7 @@ import {
 } from './vsd-formula.js';
 import { vsdCellForm } from './vsd-cell-values.js';
 import { VSD_UNITS } from './vsd-formula-names.js';
+import { VSD_POINT_DATA, VSD_SHAPE_DATA } from './vsd-point-lists.js';
 import { joinBytes, vsdChunk, vsdList } from './vsd-records.js';
 import {
 	VsdError,
@@ -52,7 +54,6 @@ const CHUNK_EVENT = 0x84;
 const CHUNK_TRANSFORM = 0x9b;
 const CONNECTIONS = 7;
 const LAYERS = 0xf1;
-const CHUNK_SHAPE_DATA = 0x2c;
 const CHUNK_TEXT = 0x2d;
 /** Offset of the number of lists in the data of a sheet's header. */
 const LIST_COUNT = 8;
@@ -151,6 +152,7 @@ export class VsdSheet {
 	#texts?: Map<number, string>;
 	#nextText = 0;
 	readonly #newTexts = new Set<number>();
+	#newPoints: readonly Uint8Array[] = [];
 
 	constructor(
 		readonly shape: VsdShapeData,
@@ -431,7 +433,7 @@ export class VsdSheet {
 	#shapeTexts(): Map<number, string> {
 		if (this.#texts) return this.#texts;
 		this.#texts = new Map();
-		const list = this.first(CHUNK_SHAPE_DATA);
+		const list = this.first(VSD_SHAPE_DATA);
 		if (!list) return this.#texts;
 		this.#nextText = list.list;
 		for (const chunk of this.children(list)) {
@@ -456,8 +458,24 @@ export class VsdSheet {
 		return id;
 	}
 
-	#textSplices(): VsdSplice[] {
-		const stored = this.first(CHUNK_SHAPE_DATA);
+	/** Number of the first list that `setPointLists` stores. */
+	get nextPointList(): number {
+		return this.first(VSD_SHAPE_DATA)?.list ?? 0;
+	}
+
+	/** Keep these lists of points in place of all that the shape has. */
+	setPointLists(lists: readonly Uint8Array[]): void {
+		this.#shapeTexts();
+		this.#newPoints = lists;
+		const stored = this.first(VSD_SHAPE_DATA);
+		for (const chunk of stored ? this.children(stored) : []) {
+			if (chunk.type === VSD_POINT_DATA) this.splice(removeVsdChunk(chunk));
+		}
+		this.#nextText = this.nextPointList + lists.length;
+	}
+
+	#dataSplices(): VsdSplice[] {
+		const stored = this.first(VSD_SHAPE_DATA);
 		const level = (stored?.level ?? this.header.level + 1) + 1;
 		const added = joinBytes(
 			[...this.#newTexts].map((id) => {
@@ -467,7 +485,7 @@ export class VsdSheet {
 					dataView(data).setUint16(i * 2, text.charCodeAt(i), true);
 				}
 				return vsdChunk(CHUNK_TEXT, id, level, data);
-			}),
+			}).concat(this.#newPoints.map((data, i) => vsdChunk(VSD_POINT_DATA, this.nextPointList + i, level, data))),
 		);
 		if (!added.length) return [];
 		const { bytes } = this.block;
@@ -486,7 +504,7 @@ export class VsdSheet {
 		const count = VSD_CHUNK_HEADER + LIST_COUNT;
 		dataView(insert).setUint16(count, dataView(insert).getUint16(count, true) + 1, true);
 		const head = new Uint8Array(20);
-		const list = vsdList(CHUNK_SHAPE_DATA, next, level - 1, [], this.#nextText, 0x50, head);
+		const list = vsdList(VSD_SHAPE_DATA, next, level - 1, [], this.#nextText, 0x50, head);
 		const offset = this.chunks.at(-1)?.end ?? this.header.end;
 		return [
 			{ ...header, insert },
@@ -523,7 +541,7 @@ export class VsdSheet {
 	}
 
 	splices(): VsdSplice[] {
-		const splices: VsdSplice[] = [...this.#splices, ...this.#textSplices()];
+		const splices: VsdSplice[] = [...this.#splices, ...this.#dataSplices()];
 		for (const record of this.#byChunk.values()) {
 			const { chunk } = record;
 			const next = this.data(record);

@@ -50,7 +50,7 @@ function shownNumber({ value, unit, power }: VsdNumberValue): VsdShownNumber | u
 	const area = VSD_AREA_UNITS.get(unit);
 	if (area && power !== 2) return undefined;
 	const raise = power === 1 || area ? '' : `^${power}`;
-	const size = Math.abs(value) / (area ?? VSD_UNITS.get(unit)!.size ** power);
+	const size = unit === UNIT_PERCENT && power === 1 ? Math.abs(value) * 100 : Math.abs(value) / (area ?? VSD_UNITS.get(unit)!.size ** power);
 	return {
 		size,
 		unit(form) {
@@ -131,17 +131,19 @@ function eighths(size: number, by: number): string | undefined {
 	return main ? `${main}/1` : '0';
 }
 
+/** A whole number; halves are rounded up. */
+const roundedHalf = (value: number): number => Math.floor(value + (0.5 + 1e-9));
+
 /** Digits of a number for a mask of `0` and `#`, with `,` between thousands. */
 function digits(value: number, mask: string): string | undefined {
 	const [left = '', right = '', ...more] = mask.split('.');
-	if (more.length || /,/.test(right)) return undefined;
+	if (more.length || /,/.test(right) || left.endsWith(',')) return undefined;
 	const places = right.length;
 	const least = (left.match(/0/g) ?? []).length;
 	const scale = 10 ** places;
-	// Halves are rounded away from zero.
-	const amount = Math.floor(value * scale + 0.5 + 1e-9) / scale;
-	if (amount >= 1e15) return undefined;
-	const [whole = '', part = ''] = amount.toFixed(places).split('.');
+	const amount = roundedHalf(value * scale) / scale;
+	if (!Number.isFinite(amount)) return undefined;
+	const [whole = '', part = ''] = amount < 1e21 ? amount.toFixed(places).split('.') : [`${BigInt(amount)}`, '0'.repeat(places)];
 	let shown = whole === '0' ? '' : whole;
 	shown = shown.padStart(least, '0');
 	if (left.includes(',')) shown = shown.replace(/\B(?=(\d{3})+$)/g, ',');
@@ -178,11 +180,45 @@ function fraction(value: number, whole: string, top: string, bottom: string): st
 	return `${lead ? `${lead} ` : ''}${over}/${under}`;
 }
 
+/** A number in a format for text: four decimal places as long as fourteen digits are enough for them. Undefined
+ * where the last bit of the number decides how it is rounded and that bit is not sure, as after a conversion. */
+function textDigits(value: number, isConverted: boolean): string | undefined {
+	const places = 4;
+	const most = 14;
+	if (!value) return '0.0000';
+	const power = Number(value.toExponential(most).split('e')[1]);
+	const kept = Math.max(0, Math.min(places, most - 1 - power));
+	const scale = 10 ** kept;
+	const scaled = value * scale;
+	const nearHalf = Math.abs((scaled % 1) - 0.5);
+	const isRough = scaled >= 1e13;
+	if ((isRough || (isConverted && nearHalf > 0)) && power < most && nearHalf < scaled * 2 ** -50) return undefined;
+	const rounded = roundedHalf(scaled);
+	if (!rounded) return '0';
+	if (power < most && (kept || rounded < 10 ** most)) {
+		const text = `${rounded}`.padStart(kept + 1, '0');
+		return `${text.slice(0, text.length - kept)}.${kept ? text.slice(-kept) : ''}`;
+	}
+	// Larger numbers have a power of ten, and the digits beyond the places are cut off.
+	const [main = '', by = ''] = (power > most ? value : roundedHalf(value / 10) * 10).toExponential(most).split('e');
+	return `${main.slice(0, places + 2)}e${Number(by)}`;
+}
+
+/** Characters that Visio leaves out of a picture with digits. A number without a unit is written by rules of its
+ * own, in which `.` counts. */
+const LEFT_OUT = /^[^0#uU"'\\@/]/;
+const LEFT_OUT_PLAIN = /^[^0#uU"'\\@/.]/;
+
 /** Text of a number; undefined for a picture whose result is not known for certain. */
 export function formatVsdPicture(value: VsdNumberValue, picture: string): string | undefined {
 	if (/^@[+-]?$/.test(picture)) {
-		// A number in a format for text has four decimal places.
-		const text = formatVsdPicture(value, value.unit === UNIT_NUMBER || value.unit === UNIT_PERCENT ? '0.0000u' : '0.0000 u')?.trimEnd();
+		const own = VSD_UNIT_PAIRS.has(value.unit) || value.unit === UNIT_MINUTES ? undefined : shownNumber(value);
+		const unit = own?.unit(1);
+		const digitsOfText = own && textDigits(own.size, value.unit !== UNIT_NUMBER);
+		if (own && digitsOfText === undefined) return undefined;
+		const text = own
+			? `${value.value < 0 && digitsOfText !== '0' ? '-' : ''}${digitsOfText}${unit && value.unit !== UNIT_PERCENT ? ' ' : ''}${unit}`
+			: formatVsdPicture(value, '0.0000 u')?.trimEnd();
 		return picture === '@+' ? text?.toUpperCase() : picture === '@-' ? text?.toLowerCase() : text;
 	}
 	if (VSD_UNIT_PAIRS.has(value.unit) || value.unit === UNIT_MINUTES) {
@@ -197,14 +233,14 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 	let units = 0;
 	let rest = picture;
 	while (rest) {
-		const quoted = /^"([^"]*)"/.exec(rest);
+		const quoted = /^"([^"]*)"|^'([^']*)'/.exec(rest);
 		const parts = /^([0#,]+) (#+)\/(#+|\d+)/.exec(rest);
 		const over = /^0\/(\d+)/.exec(rest);
 		const power = /^(0(?:\.0+)?)E\+(0+)/.exec(rest);
 		const mask = /^[0#][0#,]*(?:\.[0#]+)?/.exec(rest);
 		let length = 1;
 		if (quoted) {
-			output += quoted[1];
+			output += quoted[1] ?? quoted[2];
 			({ length } = quoted[0]);
 		} else if (parts ?? over ?? power ?? mask) {
 			if (numbers++) return undefined;
@@ -230,8 +266,17 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 			// Only the first place for the unit is filled.
 			const unit = units++ ? '' : number.unit(length);
 			output += rest[0] === 'U' ? unit.toUpperCase() : unit;
-		} else if (/^[ $]/.test(rest)) output += rest[0];
-		else return undefined;
+		} else if (rest[0] === ';') {
+			// Other forms for negative numbers begin here.
+			if (!numbers || shown < 0) return undefined;
+			break;
+		} else if (rest[0] === ' ') output += rest[0];
+		// Only a number without a unit keeps the sign.
+		else if (rest[0] === '$') output += value.unit === UNIT_NUMBER ? rest[0] : '';
+		else if (rest[0] === '\\' && rest[1]) {
+			output += rest[1];
+			length = 2;
+		} else if (!(value.unit === UNIT_NUMBER ? LEFT_OUT_PLAIN : LEFT_OUT).test(rest)) return undefined;
 		rest = rest.slice(length);
 	}
 	return numbers ? output : undefined;

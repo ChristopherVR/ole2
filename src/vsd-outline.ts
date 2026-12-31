@@ -68,13 +68,13 @@ function crossesItself(corners: readonly Corner[]): boolean {
 const rounded = (value: number): number => Math.round(value * 1e6) / 1e6 + 0;
 
 /** Undefined for a shape that the end of a connector cannot be worked out for. */
-export function readVsdOutline(sheet: VsdSheet): VsdOutline | undefined {
+export function readVsdOutline(sheet: VsdSheet, withPoints = true): VsdOutline | undefined {
 	const { master } = sheet;
 	const size = sheet.shape.transform;
 	const original = master?.shape.transform;
 	/** Whether what the master stores is right for the shape as it is. */
 	const scaled = !master || (size?.width === original?.width && size?.height === original?.height);
-	const pointSource = [sheet, master].find((item) => {
+	const pointSource = withPoints && [sheet, master].find((item) => {
 		const list = item?.first(POINTS);
 		return list && item!.children(list).length;
 	});

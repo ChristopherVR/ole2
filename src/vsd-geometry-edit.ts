@@ -21,6 +21,7 @@ import {
 	VSD_LAST_GEOMETRY_SECTION,
 	type VsdCellAddress,
 } from './vsd-formula.js';
+import { finiteVsdNumbers, VSD_POINT_DATA, VSD_SHAPE_DATA, vsdDegree, vsdPointData, vsdPointList } from './vsd-point-lists.js';
 import { VsdError, type VsdGeometryRow } from './vsd-reader.js';
 import {
 	changeVsdRecordLinks,
@@ -40,13 +41,10 @@ import { linkedVsdRecords, VsdPageChunks } from './vsd-structure.js';
 
 const GEOMETRY = 0x6c;
 const FLAGS = 0x89;
-const SHAPE_DATA = 0x2c;
-const POINT_DATA = 0xd1;
 const POLYLINE = 0xc1;
 const NURBS = 0xc3;
 const LIST_COUNT = 8;
 const MAX_ROWS = 10_000;
-const MAX_POINTS = 100_000;
 /** Mask of a flags row whose cells are all set. */
 const ALL_FLAGS = 0x2f;
 const NO_FILL = 1;
@@ -79,47 +77,8 @@ const ROWS: Readonly<Record<string, readonly [type: number, ...names: string[]]>
 /** Rows that are a whole path of their own. */
 const CLOSED_ROWS = new Set(['ellipse', 'infiniteLine']);
 
-function finite(...values: readonly unknown[]): number[] {
-	if (!values.every((value) => typeof value === 'number' && Number.isFinite(value))) {
-		throw new VsdError('invalid-geometry');
-	}
-	return values as number[];
-}
-
 const tagged = (unit: number, value: number): Uint8Array =>
 	joinBytes([Uint8Array.of(unit), f64(value)]);
-
-function u16(value: unknown): Uint8Array {
-	if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 25) {
-		throw new VsdError('invalid-geometry');
-	}
-	return Uint8Array.of(value as number, 0);
-}
-
-/** Point list behind the header of its record; the row's formula repeats the same bytes. */
-function pointList(row: Extract<VsdNewGeometryRow, { kind: 'polylineTo' | 'nurbsTo' }>): Uint8Array {
-	const { relativeX = true, relativeY = true } = row;
-	const points = [...row.points];
-	if (!points.length || points.length > MAX_POINTS) throw new VsdError('invalid-geometry');
-	const flags = Uint8Array.of(relativeX ? 0 : 1, relativeY ? 0 : 1);
-	if (row.kind === 'polylineTo') {
-		const values = points.map(({ x, y }) => f64(...finite(x, y)));
-		return joinBytes([flags, u32(points.length), ...values]);
-	}
-	const values = (points as readonly VsdNurbsPoint[]).map(({ x, y, knot, weight }) =>
-		f64(...finite(x, y, knot, weight)),
-	);
-	const [lastKnot] = finite(row.lastKnot) as [number];
-	return joinBytes([f64(lastKnot), u16(row.degree), flags, u32(points.length), ...values]);
-}
-
-/** Shape data starts with its kind and a class id. */
-function pointData(kind: 'polylineTo' | 'nurbsTo', list: Uint8Array): Uint8Array {
-	const head = new Uint8Array(16);
-	head.set([kind === 'polylineTo' ? 0x80 : 0x82, 1, 0xd0]);
-	head.set([0xc0, 0, 0, 0, 0, 0, 0, 0x46], 8);
-	return joinBytes([head, list]);
-}
 
 interface PointReference {
 	readonly record: number;
@@ -136,7 +95,7 @@ function rowData(
 	const place = Object.hasOwn(ROWS, row.kind) ? ROWS[row.kind] : undefined;
 	if (!place) throw new VsdError('invalid-geometry');
 	const [type, ...names] = place;
-	const values = finite(...names.map((name) => (row as Record<string, unknown>)[name]));
+	const values = finiteVsdNumbers(...names.map((name) => (row as Record<string, unknown>)[name]));
 	const parts = values.map((value) => tagged(0x40, value));
 	const formulas: Uint8Array[] = [];
 	let mask = 0;
@@ -150,19 +109,19 @@ function rowData(
 		parts.push(bytes);
 		mask |= 1 << cell;
 	};
-	if (row.kind === 'arcTo') constant(2, tagged(0x40, finite(row.bow)[0]!));
+	if (row.kind === 'arcTo') constant(2, tagged(0x40, finiteVsdNumbers(row.bow)[0]!));
 	else if (row.kind === 'ellipticalArcTo') {
-		const [angle, ratio] = finite(row.axisAngle, row.axisRatio) as [number, number];
+		const [angle, ratio] = finiteVsdNumbers(row.axisAngle, row.axisRatio) as [number, number];
 		if (ratio <= 0) throw new VsdError('invalid-geometry');
 		constant(4, tagged(0x50, angle));
 		constant(5, tagged(0x20, ratio));
 	} else if (row.kind === 'splineStart') {
-		finite(row.secondKnot, row.firstKnot, row.lastKnot).forEach((knot, i) => constant(2 + i, f64(knot)));
-		constant(5, u16(row.degree));
-	} else if (row.kind === 'splineKnot') constant(2, f64(...finite(row.knot)));
+		finiteVsdNumbers(row.secondKnot, row.firstKnot, row.lastKnot).forEach((knot, i) => constant(2 + i, f64(knot)));
+		constant(5, vsdDegree(row.degree));
+	} else if (row.kind === 'splineKnot') constant(2, f64(...finiteVsdNumbers(row.knot)));
 	else if (row.kind === 'polylineTo' || row.kind === 'nurbsTo') {
 		if (row.kind === 'nurbsTo') {
-			finite(row.knot, row.weight, row.firstKnot, row.firstWeight).forEach((value, i) =>
+			finiteVsdNumbers(row.knot, row.weight, row.firstKnot, row.firstWeight).forEach((value, i) =>
 				constant(2 + i, f64(value)),
 			);
 		}
@@ -344,13 +303,13 @@ function sectionAt({ own, lists }: Target, index: number): { list: VsdChunk; sec
 /** Where new point lists go, and the changes that make room for them. */
 function pointStore(target: Target, nextId: number) {
 	const { chunks, own, header } = target;
-	const stored = own.find(({ type }) => type === SHAPE_DATA);
+	const stored = own.find(({ type }) => type === VSD_SHAPE_DATA);
 	let next = stored?.list ?? 0;
 	const added: Uint8Array[] = [];
 	return {
 		add(kind: 'polylineTo' | 'nurbsTo', bytes: Uint8Array): PointReference {
 			const level = (stored?.level ?? header.level + 1) + 1;
-			added.push(vsdChunk(POINT_DATA, next, level, pointData(kind, bytes)));
+			added.push(vsdChunk(VSD_POINT_DATA, next, level, vsdPointData(kind, bytes)));
 			return { record: next++, bytes };
 		},
 		/** Whether the shape gets its first list, which takes `nextId`. */
@@ -366,7 +325,7 @@ function pointStore(target: Target, nextId: number) {
 					{ offset: end, remove: 0, insert: joinBytes(added) },
 				];
 			}
-			const head = vsdList(SHAPE_DATA, nextId, header.level + 1, [], next, 0x50, new Uint8Array(20));
+			const head = vsdList(VSD_SHAPE_DATA, nextId, header.level + 1, [], next, 0x50, new Uint8Array(20));
 			const end = own.at(-1)?.end ?? header.end;
 			return [{ offset: end, remove: 0, insert: joinBytes([head, ...added]) }];
 		},
@@ -378,7 +337,7 @@ type PointStore = ReturnType<typeof pointStore>;
 function newRow(row: VsdNewGeometryRow, id: number, level: number, size: VsdCurvePoint, store: PointStore): Uint8Array {
 	const points =
 		row.kind === 'polylineTo' || row.kind === 'nurbsTo'
-			? store.add(row.kind, pointList(row))
+			? store.add(row.kind, vsdPointList(row))
 			: undefined;
 	const data = rowData(row, size, points);
 	return newVsdRecord(ROWS[row.kind]![0], id, data, level);
@@ -460,7 +419,7 @@ export function addVsdGeometryRow(
 
 /** Points of a removed row; nothing else refers to them. */
 function pointChunks({ chunks, own }: Target, rows: readonly VsdChunk[]): VsdChunk[] {
-	const stored = own.find(({ type }) => type === SHAPE_DATA);
+	const stored = own.find(({ type }) => type === VSD_SHAPE_DATA);
 	if (!stored) return [];
 	const ids = rows.flatMap((row) => {
 		if (row.type !== POLYLINE && row.type !== NURBS) return [];
@@ -659,7 +618,7 @@ export function editVsdGeometryPoints(
 		relativeX: list0[at] === 0,
 		relativeY: list0[at + 1] === 0,
 	};
-	const bytes = pointList(
+	const bytes = vsdPointList(
 		nurbs
 			? {
 					...shared,

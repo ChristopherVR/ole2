@@ -72,6 +72,15 @@ which come last. Angles are in degrees here. About half of them were drawn after
 `native-routes.vsd` was made by the same script from `native-routes.txt` with `-SavePath`: a page for
 each case, among them shapes with a side that is an arc or part of an ellipse, and groups.
 
+`native-glued-points.vsd` was made by `generate-native-glued-points-fixture.ps1` from `native-glued-points-list.json`:
+54 pages with a connector at points inside shapes or with a direction of their own. `native-glued-points.json` holds
+for each page the place to which Visio then moved the second shape, and the path before and after. `glued-points.json`
+holds 480 more such connectors in the form of the list, with the path in place of the move.
+
+`native-led-anew.vsd` was made by `generate-native-led-anew-fixture.ps1` from `native-led-anew-list.json`: 85 pages
+with other spacing of connectors, connectors beside each other, or an end that is not glued. `native-led-anew.json`
+holds the paths of all connectors before and after Visio moved, resized or deleted a shape or changed its cell `ObjType`.
+
 `native-point-routes.vsd` was made by `generate-native-point-routes-fixture.ps1` from
 `native-point-routes.txt`: 16 pages, each with two
 rectangles and a connector between points in the middle of their sides, for every pair of sides.
@@ -112,11 +121,17 @@ and then changed in one session of Visio 16 (`measure-line-jumps.ps1`). `opened-
 saved and opened again before one shape was moved or deleted, or a connector was deleted or added
 (`measure-opened-jumps.ps1`).
 
+`line-jump-edits.json` holds 115 pages with line jumps of every form and order, and what Visio 16 made of the
+connectors when shapes and connectors were moved, added, deleted or put in front or behind, 45 of them after the
+drawing was saved and opened again (`measure-jump-edits.ps1`).
+
 `outlines.json` holds the outlines of the shapes in the `native-*.vsd` files as Visio 16 exports them to SVG, in
 inches on the page. `export-outlines.ps1` makes the exports and `outlines-from-svg.mjs` collects the points.
 
 `unit-results.json` lists 2,150 formulas with units, money, dates and pictures, and what Visio 16 made of them.
-`measure-unit-results.ps1` calculates the list again.
+`measure-unit-results.ps1` calculates the list again. `picture-results.json` lists 1,866 texts that Visio 16 made with
+`FORMAT` and pictures put together at random, with calendars of East Asia and lengths of time among them
+(`measure-picture-results.ps1`), and `polyline-places.json` places along 45 polylines (`measure-polyline-places.ps1`).
 
 `native-money.vsd` was made by `generate-native-money-fixture.ps1`: amounts of money in several currencies, as Visio
 stores them in the rows of a shape.

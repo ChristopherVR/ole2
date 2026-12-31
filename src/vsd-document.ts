@@ -1,12 +1,12 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
 import type { VbaDocument } from './vba-document.js';
 import { vsdVba } from './vba-store-vsd.js';
-import { leadAfterVsdDeletion, leadAroundVsdShape, leadBeforeVsdConnector } from './vsd-route-events.js';
+import { leadAfterVsdDeletion, leadAfterVsdReorder, leadAroundVsdShape, leadBeforeVsdConnector, setVsdShapeFormula } from './vsd-route-events.js';
 import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
 import { addVsdContainer, editVsdMember, isVsdContainer, moveVsdContainer, readVsdContainers, readVsdMembers, resizeVsdContainer, type VsdNewContainer } from './vsd-containers.js';
 import { withVsdFormulaSettings, type VsdFormulaSettings } from './vsd-formula-settings.js';
-import { isMarkedNewVsdDrawing, withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
+import { withVsdRouting, type VsdConnectorRouting, type VsdSimpleRoute } from './vsd-routing.js';
 import { copyVsdMasterFrom } from './vsd-transfer.js';
 import { upgradeVsdDrawing } from './vsd-upgrade.js';
 import { compactVsdDrawing, type VsdCompactOptions } from './vsd-compact.js';
@@ -30,7 +30,7 @@ import { addVsdFont, addVsdStyle, deleteVsdFont, deleteVsdStyle, markVsdFont, re
 import { addVsdPage, deleteVsdPage, duplicateVsdPage, editVsdBackPage, editVsdPageScale, editVsdPageSize, moveVsdPage, readVsdBackPage, readVsdPageOrder, renameVsdPage, type VsdNewPage } from './vsd-pages.js';
 import { addVsdMaster, addVsdMasterFromShape, deleteVsdMaster, duplicateVsdMaster, editVsdMaster, openVsdMaster, readVsdMasterText, renameVsdMaster, setVsdMasterIcon, setVsdMasterText } from './vsd-masters.js';
 import type { VsdIconColor } from './vsd-icon.js';
-import { addVsdMasterInstance, addVsdShape, reorderVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
+import { addVsdMasterInstance, addVsdShape, readVsdShapeName, renameVsdShape, type VsdNewShape, type VsdPoint } from './vsd-structure.js';
 import type { VsdSheet } from './vsd-sheet.js';
 
 /** Replaces a document's bytes through a function of the current ones, or refuses atomically. */
@@ -75,7 +75,7 @@ export class VsdShape {
  cell(name: string): VsdCell { return readVsdNamedCell(this.#source().sheets, this.id, name); }
  /** Give a cell a formula as Visio writes it in English, such as `Width*0.5`. Its result is calculated,
   * and so are the cells that read it. A formula that cannot be calculated needs a `result` to store. */
- setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes => setVsdFormula(bytes, this.#pageId, this.id, name, formula, result), 'invalid-formula'); }
+ setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes => setVsdShapeFormula(bytes, this.#pageId, this.id, name, formula, result), 'invalid-formula'); }
  /** Changed values become constants. Unchanged ones keep their formulas and may be recalculated,
   * so a new width also moves a local pin that is stored as `Width*0.5`. */
  set transform(value: VsdTransform) { this.#editTransform(value); }
@@ -192,7 +192,7 @@ export class VsdShape {
  moveContainer(x: number, y: number): void { this.#requireContainer(); this.#edit(bytes => moveVsdContainer(bytes, this.#pageId, this.id, x, y), 'invalid-container'); }
  removeContainerMember(shapeId: number): void { this.#requireContainer(); this.#edit(bytes => editVsdMember(bytes, this.#pageId, this.id, shapeId, false), 'invalid-container'); }
  /** Put this shape at a position among the shapes of its page or group; 0 is at the back. */
- reorder(index: number): void { this.#edit(bytes => reorderVsdShape(bytes, this.#pageId, this.id, index), 'invalid-shape-index'); }
+ reorder(index: number): void { this.#edit(bytes => leadAfterVsdReorder(bytes, this.#pageId, this.id, index), 'invalid-shape-index'); }
  get fields(): readonly VsdTextField[] { return readVsdFields(this.#source().sheets, this.id); }
  /** Put a field into the text in front of `position`; returns its index in `fields`. The format is a picture
   * such as `0.00 u` or the number of one of Visio's own formats, by default the value as it is. */
@@ -428,7 +428,7 @@ export class VsdDocument extends Ole2DocumentBase {
   this.#edit(()=>replaceVsdShapeTransform(this.getBytes(),pageId,shapeId,value),'invalid-transform');
  }
  #edit(prepare:()=>Uint8Array,invalidReason:string,anyVersion=false):void {
-  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,isMarkedNewVsdDrawing(this),()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
+  try {if(this.version!==11&&!anyVersion)throw new VsdError(`version-${this.version}`);const revision=this.revision,{result:candidate,routes}=withVsdRouting(this.#routing,this,()=>withVsdFormulaSettings(this.#formulaSettings,prepare));if(this.revision!==revision)throw new VsdError('reentrant-edit');this.#commit(candidate);for(const [key,route] of routes)if(route)this.#simpleRoutes.set(key,route);else this.#simpleRoutes.delete(key);}
   catch(error){
    if(error instanceof UnsupportedOle2EditError)throw error;
    throw new UnsupportedOle2EditError(error instanceof VsdError?error.reason:error instanceof TypeError?invalidReason:'edit-failed');

@@ -27,7 +27,7 @@ import {
 } from './vsd-records.js';
 import { vsdInstanceRecord } from './vsd-instance-places.js';
 import { newVsdInstanceRows } from './vsd-instance-rows.js';
-import { vsdPathList } from './vsd-line-jumps.js';
+import { vsdPathDataList, vsdPathList } from './vsd-line-jumps.js';
 import { vsdRouteRecords } from './vsd-route.js';
 import {
 	editVsdSheets,
@@ -252,8 +252,10 @@ export function addVsdConnector(
 	const lines = vsdConnectorLines(sheets);
 	const route = planVsdRoute(sheets, glue, undefined, true, lines);
 	const { id: masterId, sheet: master } = findConnectorMaster(edit.drawing)!;
-	const { transform, endpoints, points, label } = vsdRouteRecords(id, route.path);
-	const arcs = placeVsdRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to], glue }], lines).get(id)!;
+	const { transform, endpoints, points, size: extent, label } = vsdRouteRecords(id, route.path);
+	// Glue to a shape makes Visio lead the connectors anew that the shape has already.
+	const led = new Map([from, to].flatMap((shape, turn) => lines.filter(({ ends }) => ends.includes(shape)).map((line) => [line.id, turn])));
+	const arcs = placeVsdRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to], glue }], lines, led.set(id, 2)).get(id)!;
 	const [start, first] = [route.path[0]!, points[0]!];
 	const jumps = arcs.map((jump) => ({ ...jump, x: jump.x - start.x + first.x, y: jump.y - start.y + first.y }));
 
@@ -308,7 +310,9 @@ export function addVsdConnector(
 		place(local(source(CONTROL, control[0]), [40, 0xfe], [44, 1], [45, 3]), [0, 1, 2, 3]),
 	);
 	handle[18] = 0x50;
+	const drawn = vsdPathList(4, 2, Uint8Array.of(1, 1, 0x2f), points, jumps, extent);
 	const named = newVsdInstanceRows(master, 5, [CONTROLS]);
+	const store = 5 + named.parts.length;
 	const parts = [
 		vsdList(0x68, 0, 2, records.map((_, i) => i)),
 		...records.map(([type, data], i) => newVsdRecord(type, i, data)),
@@ -316,8 +320,9 @@ export function addVsdConnector(
 		vsdChunk(NAMES, names.id, 3, vsdChunkData(bytes, names)),
 		handle,
 		vsdChunk(INSTANCE_BOUNDS, 3, 2, bounds),
-		vsdPathList(4, 2, Uint8Array.of(1, 1, 0x2f), points, jumps),
+		drawn.geometry,
 		...named.parts,
+		...(drawn.data.length ? [vsdPathDataList(store, 2, drawn.data)] : []),
 	];
 	for (const name of named.names) edit.markUsed(chunks.page.id, 0, name);
 	[from, to].forEach((target, i) => {
@@ -331,7 +336,7 @@ export function addVsdConnector(
 		sheet.replace(events, data);
 	});
 	for (const sheet of sheets.all()) edit.splice(sheet.block, ...sheet.splices());
-	return insertVsdConnector(edit, chunks, parts, [4], 5 + named.parts.length, {
+	return insertVsdConnector(edit, chunks, parts, [4], store + (drawn.data.length ? 1 : 0), {
 		page: masterId,
 		shape: master.shape.id,
 	});

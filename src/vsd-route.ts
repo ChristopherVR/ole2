@@ -20,7 +20,7 @@ import {
 } from './vsd-route-boxes.js';
 
 import { vsdLanes, type VsdRouteObstacle } from './vsd-route-lanes.js';
-import { vsdPointBend, vsdPointRoute, type VsdSidePoint } from './vsd-route-points.js';
+import { vsdPointBend, vsdPointRoute, type VsdGluedPoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -38,8 +38,10 @@ export interface VsdRouteTarget {
 	readonly group: boolean;
 	/** Lines end at the connection point in the middle of each side of the box. */
 	readonly pinned?: boolean;
-	/** The connector is glued to this point on a side of a shape; `box` is the point alone. */
-	readonly at?: VsdSidePoint;
+	/** The connector is glued to this point of a shape; `box` is the point alone. */
+	readonly at?: VsdGluedPoint;
+	/** An end that is not glued: `box` is the place where it lies. */
+	readonly free?: boolean;
 	/** False where the outline is only a stand-in for one that Visio computes otherwise. */
 	readonly exact: boolean;
 }
@@ -228,7 +230,7 @@ export function vsdRoute(
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };
 		}
 	}
-	const { laneX, laneY } = vsdLanes(obstacles, lines, [a, b]);
+	const { laneX, laneY, isCovered } = vsdLanes(obstacles, lines, [a, b], spacing);
 
 	const finish = (path: readonly Point[], known: boolean, clear = true, exact = from.exact && to.exact): VsdRoute => {
 		let sure = known && exact;
@@ -274,16 +276,26 @@ export function vsdRoute(
 		const lane = laneY(Math.max(a.bottom, b.bottom), Math.min(a.top, b.top), [sideA.x, sideB.x]);
 		return finish([{ x: sideA.x, y: lane.at }, { x: sideB.x, y: lane.at }], known && !pinned, lane.known);
 	};
+	/** The part of a side that the other shape leaves free, which lies to the right of it or above it. */
+	const besideX = (box: VsdBox, other: VsdBox, isRight: boolean): [number, number] =>
+		isRight ? [box.left, Math.min(box.right, other.left)] : [Math.max(box.left, other.right), box.right];
+	const besideY = (box: VsdBox, other: VsdBox, isAbove: boolean): [number, number] =>
+		isAbove ? [box.bottom, Math.min(box.top, other.bottom)] : [Math.max(box.bottom, other.top), box.top];
+	/** Visio takes the other way where a line beside another shape gets shorter than this. */
+	const hasRoom = (x: number, y: number): boolean =>
+		Math.abs(x) >= spacing.avenueSize.x / 3 + EPSILON && Math.abs(y) >= spacing.avenueSize.y / 3 + EPSILON;
 	/** One bend: each line keeps to the side that it starts from. */
 	const upThenAcross = (known: boolean): VsdRoute => {
-		const x = laneX(a.left, a.right, [topA.y, up ? b.top : b.bottom]);
-		const y = laneY(b.bottom, b.top, [right ? a.left : a.right, sideB.x]);
-		return finish([{ x: x.at, y: topA.y }, { x: x.at, y: y.at }, { x: sideB.x, y: y.at }], known, x.known && y.known);
+		const x = laneX(...besideX(a, b, right), [topA.y, up ? b.top : b.bottom]);
+		const y = laneY(...besideY(b, a, !up), [right ? a.left : a.right, sideB.x]);
+		const clear = x.known && y.known;
+		return finish([{ x: x.at, y: topA.y }, { x: x.at, y: y.at }, { x: sideB.x, y: y.at }], known && hasRoom(x.at - sideB.x, y.at - topA.y), clear);
 	};
 	const acrossThenUp = (known: boolean): VsdRoute => {
-		const y = laneY(a.bottom, a.top, [sideA.x, right ? b.right : b.left]);
-		const x = laneX(b.left, b.right, [up ? a.bottom : a.top, topB.y]);
-		return finish([{ x: sideA.x, y: y.at }, { x: x.at, y: y.at }, { x: x.at, y: topB.y }], known, x.known && y.known);
+		const y = laneY(...besideY(a, b, up), [sideA.x, right ? b.right : b.left]);
+		const x = laneX(...besideX(b, a, !right), [up ? a.bottom : a.top, topB.y]);
+		const clear = x.known && y.known;
+		return finish([{ x: sideA.x, y: y.at }, { x: x.at, y: y.at }, { x: x.at, y: topB.y }], known && hasRoom(x.at - sideA.x, y.at - topB.y), clear);
 	};
 
 	if (style === CENTRE_TO_CENTRE) {
@@ -297,19 +309,51 @@ export function vsdRoute(
 		const apart = gapX >= -EPSILON && gapY >= -EPSILON;
 		// Networks join close shapes with a slanted line.
 		const wide = style !== NETWORK || (usual && reached(gapX, 0.5) && reached(gapY, 0.5));
+		// An end that lies across from a side is joined with a straight line.
+		const open = from.free ? centreOf(a) : to.free ? centreOf(b) : undefined;
+		const whole = from.free ? b : a;
+		const isLevel = !!open && open.y >= whole.bottom && open.y <= whole.top;
+		const isUpright = !!open && open.x >= whole.left && open.x <= whole.right;
+		if (open && isLevel !== isUpright) {
+			const near = isLevel ? { x: open.x > whole.right ? whole.right : whole.left, y: open.y }
+				: { x: open.x, y: open.y > whole.top ? whole.top : whole.bottom };
+			const path = from.free ? [open, near] : [near, open];
+			// Close to a corner Visio leads the line around it.
+			const inner = isLevel ? Math.min(open.y - whole.bottom, whole.top - open.y) : Math.min(open.x - whole.left, whole.right - open.x);
+			return finish(path, inner >= facing && style !== NETWORK, alone(path));
+		}
+		const roomForEnd = !open || (style !== NETWORK && gapX >= spacing.avenueSize.x / 3 && gapY >= spacing.avenueSize.y / 3);
 		const plain = vsdBoxRoute(a, b, spacing, { from: !!from.pinned, to: !!to.pinned });
 		if (plain && alone(plain.path)) {
-			return finish(plain.path, plain.known && (wide || plain.path.length !== 3));
+			return finish(plain.path, plain.known && roomForEnd && (wide || plain.path.length !== 3));
 		}
 		if (gapX <= EPSILON && gapY <= EPSILON) {
 			return plain && finish(plain.path, false, false);
 		}
-		if (gapY < 0 && shareY >= 0.1) return horizontal(usual && shareY >= 0.2 && reached(gapX, 0.25));
-		if (gapX < 0 && shareX >= 0.1) return vertical(usual && shareX >= 0.2 && reached(gapY, 0.25));
-		if (gapY >= 0.45 || gapX <= 0.5) {
-			return upThenAcross(usual && apart && wide && (reached(gapY, 0.55) || gapX <= 0.4));
+		// With other spacing, and to an end that is not glued, the shapes alone tell which way the line takes.
+		if (plain && (open || !usual)) {
+			const [first, second] = plain.path;
+			const sure = plain.known && wide && roomForEnd;
+			const upright = Math.abs(first!.x - second!.x) < EPSILON;
+			if (plain.path.length === 2) return upright ? vertical(sure) : horizontal(sure);
+			// A shape over an end that lies partly beside the other one can turn the line around.
+			const free = apart || !isCovered;
+			if (plain.path.length === 3) {
+				const ways = [upThenAcross, acrossThenUp];
+				const [way, other] = (upright ? ways : ways.reverse()) as [typeof upThenAcross, typeof upThenAcross];
+				const route = way(sure && free);
+				// The line at an end that is not glued cannot step aside, so Visio turns the other way there.
+				const leg = from.free ? route.path.slice(0, 2) : route.path.slice(1);
+				return open && obstacles.some((box) => vsdRouteTouches({ path: leg }, box, 0)) ? other(sure && free) : route;
+			}
+			return finish(plain.path, false, false);
 		}
-		return acrossThenUp(usual && apart && wide && reached(gapX, 0.6) && gapY <= 0.25 + EPSILON);
+		if (gapY < 0 && shareY >= 0.1) return horizontal(shareY >= 0.2 && reached(gapX, 0.25));
+		if (gapX < 0 && shareX >= 0.1) return vertical(shareX >= 0.2 && reached(gapY, 0.25));
+		if (gapY >= 0.45 || gapX <= 0.5) {
+			return upThenAcross(apart && wide && (reached(gapY, 0.55) || gapX <= 0.4));
+		}
+		return acrossThenUp(apart && wide && reached(gapX, 0.6) && gapY <= 0.25 + EPSILON);
 	}
 	if (gapX <= EPSILON && gapY <= EPSILON) return undefined;
 
@@ -405,11 +449,11 @@ export function vsdRouteTouches({ path }: Pick<VsdRoute, 'path'>, box: VsdBox, r
 }
 
 /** Stored values of a connector with this path. `glued` holds the formulas of ends that stay where
- * they are glued to a connection point. */
+ * they are glued to a connection point, and null for ends that are not glued. */
 export function vsdRouteRecords(
 	connectorId: number,
 	path: readonly Point[],
-	glued: readonly (Uint8Array | undefined)[] = [],
+	glued: readonly (Uint8Array | null | undefined)[] = [],
 ) {
 	const begin = path[0]!;
 	const end = path.at(-1)!;
@@ -444,6 +488,7 @@ export function vsdRouteRecords(
 		vsdCellBlock(3, cell, vsdDependent(connectorId, at(TRANSFORM_ROW, size)));
 	const glue = (cell: number): Uint8Array => {
 		const kept = glued[cell];
+		if (kept === null) return new Uint8Array();
 		if (kept) return vsdCellBlock(2, cell, kept);
 		const [own, other] = cell < 2 ? [0x66, 0x67] : [0x67, 0x66];
 		return vsdFormula(
@@ -467,7 +512,7 @@ export function vsdRouteRecords(
 		y: height / 2 - mean(begin.y, end.y),
 	};
 	const points = path.map(({ x, y }) => ({ x: x + shift.x, y: y + shift.y }));
-	return { transform, endpoints, points, label: middle(points), middle: middle(path) };
+	return { transform, endpoints, points, size: { x: width, y: height }, label: middle(points), middle: middle(path) };
 }
 
 /** Point half way along a path, where Visio puts the text. */
