@@ -184,6 +184,9 @@ export const bandNames = (p: ChartPainter): string[] => {
 	return limits.slice(1).map((limit, i) => `${text(limits[i]!)}-${text(limit)}`);
 };
 
+/** Least distance of the values below 3-D bars in sizes of their text. It gives Excel's steps for about six bars out of seven. */
+const BAR_SPACING = 3.95;
+
 /** Draw a 3-D chart or a surface into `box`. `length` is that of its value axis, if it is known from a first try. */
 export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, length?: number): void {
 	const { canvas, chart, series, size } = p;
@@ -201,7 +204,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	const percent = grouping === 'percent';
 	const bands = surface ? surfaceBands(p) : undefined;
 	const [low, high] = reachOf(stacked.flatMap(({ to }) => to));
-	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, { room: length ?? (flat ? outer.w : outer.h * 0.7), spacing: chart.earlierLayout ? valueSpacing(p.look(axes.value?.labelFont), flat, flat && !percent ? p.number(high, axes.value, false) : '') * (flat ? 0.95 : 1.3) : flat ? Math.max(p.look(axes.value?.labelFont).size * 4.2, p.textWidth(p.number(high, axes.value, percent), p.look(axes.value?.labelFont)) * 1.15) : heightOf(p.look(axes.value?.labelFont)) * 1.25, exact: true }), axes.value);
+	const scale = bands?.scale ?? new Scale(niceScale(low, high, axes.value, { room: length ?? (flat ? outer.w : outer.h * 0.7), spacing: chart.earlierLayout ? valueSpacing(p.look(axes.value?.labelFont), flat, flat && !percent ? p.number(high, axes.value, false) : '') * (flat ? 0.95 : 1.3) : flat ? Math.max(p.look(axes.value?.labelFont).size * BAR_SPACING, p.textWidth(p.number(high, axes.value, percent), p.look(axes.value?.labelFont)) * 1.15) : heightOf(p.look(axes.value?.labelFont)) * 1.25, exact: true }), axes.value);
 
 	// Columns stand in the middle of their categories.
 	const between = !surface && !(axes.category?.betweenCategories === false || (type === 'area' && axes.category?.betweenCategories !== true));
@@ -257,7 +260,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	const levelRoom = flat && foot > 0 && !chart.earlierLayout ? p.textWidth(valueText(scale.min), valueLook) / 2 : shown(level) ? labelRoom(flat ? categoryLook : valueLook, { width: Math.min(outer.w * 0.35, widest(upright, flat ? categoryLook : valueLook)) }, sideTitle !== undefined) : 0;
 	const left = valuesLeft ? levelRoom : aside === 'left' ? sideWidth : 0;
 	const right = flat ? p.textWidth(valueText(scale.max), valueLook) / 2 : aside === 'right' ? sideWidth : valuesLeft ? 0 : levelRoom;
-	const bottom = !flat && foot > 0 && !chart.earlierLayout ? heightOf(valueLook) / 2 : shown(flat ? axes.value : axes.category) ? labelRoom(flat ? valueLook : categoryLook, { lines: 1 }, baseTitle !== undefined) : 0;
+	const bottom = !flat && foot > 0 && !chart.earlierLayout ? 0 : shown(flat ? axes.value : axes.category) ? labelRoom(flat ? valueLook : categoryLook, { lines: 1 }, baseTitle !== undefined) : 0;
 	const sideRoom = sideTitle ? titleHeight(sideTitle.look) : 0;
 	const depthTitle = behind && axes.series?.title?.text;
 	box.x += left + sideRoom;

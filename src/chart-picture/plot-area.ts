@@ -338,7 +338,9 @@ class PlotArea {
 			if (box.x - outer.x < wide) take('left', wide - (box.x - outer.x));
 		}
 		if (!chart.earlierLayout) this.#overhangs(main, take);
-		if (around) for (const edge of [...used, ...(main.values && main.values.labels !== 'none' ? [main.flat ? 'right' : 'top'] as const : [])]) if (!titled.has(edge)) take(edge, PLACED_GAP);
+		// The first and the last value reach over the ends of their axis.
+		if (around && main.values && main.values.labels !== 'none') for (const edge of main.flat ? (['left', 'right'] as const) : (['top', 'bottom'] as const)) used.add(edge);
+		if (around) for (const edge of used) if (!titled.has(edge)) take(edge, PLACED_GAP);
 		if (chart.plotArea.place?.inner && p.placed) Object.assign(box, p.placed);
 		if (p.counted || (chart.earlierLayout && p.source.graph)) Object.assign(box, { w: Math.max(5, box.w), h: Math.max(5, box.h) });
 		if (box.w < 5 || box.h < 5) return;

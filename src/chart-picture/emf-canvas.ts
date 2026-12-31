@@ -493,7 +493,9 @@ export class EmfCanvas {
 		}
 	}
 	#styled(points: readonly Point[], fill: StyledFill, stroke: Stroke | undefined, frame: Frame): void {
-		const { effects = {} } = fill;
+		// Excel draws bevels and materials of flat shapes only where the file has both a light and a shape in space.
+		const { light, material, bevel: _, ...plainEffects } = fill.effects ?? {};
+		const effects: XlsChartEffects = light !== undefined && material !== undefined ? fill.effects! : plainEffects;
 		if (effects.material === 'legacyWireframe') return this.polygon(points, undefined, stroke ?? { rgb: '000000', width: 0.75 });
 		const look = !effects.bevel && (effects.material !== undefined || effects.light !== undefined) ? flatLook(effects, fill.opacity) : undefined;
 		const base = look ? recolored(fill.base, look.color) : fill.base;
