@@ -4,7 +4,7 @@
  *
  * @module legacy-excel-chart-parts-read
  */
-import { readTextEffects, type XlsChartTextEffects } from './legacy-excel-chart-effects.js';
+import { exactTextColor, readTextEffects, type XlsChartTextEffects } from './legacy-excel-chart-effects.js';
 import { readViewExtension } from './legacy-excel-chart-view-extension.js';
 import {
 	areaFormat,
@@ -187,7 +187,8 @@ export function readFont(list: readonly ChartNode[] | undefined, context: ChartC
 	const font = context.fonts[field(find(list, CH.fontX), 0) - 1];
 	if (!font) return undefined;
 	const { name, size, bold, italic, color } = font;
-	const own = rgb ?? (color.auto ? undefined : color.rgb);
+	const nearest = rgb ?? (color.auto ? undefined : color.rgb);
+	const own = nearest && (exactTextColor(list, nearest, context.theme) ?? nearest);
 	return { name, size, bold, italic, ...(own ? { rgb: own } : {}) };
 }
 export function textFont(item: ChartNode | undefined, context: ChartContext): XlsChartFont | undefined {
@@ -209,7 +210,7 @@ export function readTrendline(item: ChartNode, context: ChartContext): XlsChartT
 	const type = data[0] === 0 && order < 2 ? 'linear' : TRENDLINES[data[0]!];
 	if (!type) return undefined;
 	const name = readText(item, context)?.text;
-	const line = readLine(find(item.children, CH.dataFormat)?.children);
+	const line = readLine(find(item.children, CH.dataFormat)?.children, context.theme);
 	return {
 		type,
 		...(type === 'polynomial' ? { order } : {}),
@@ -245,7 +246,7 @@ export function readErrorBars(
 		const formula = formulaOf(referenceNode(entry, errorDirection(entry)! < 3 ? 2 : 1), context);
 		return { ...(formula === undefined ? {} : { formula }), cache: points(entry) };
 	};
-	const line = readLine(find(item.children, CH.dataFormat)?.children);
+	const line = readLine(find(item.children, CH.dataFormat)?.children, context.theme);
 	const [up, down] = [custom(plus), custom(minus)];
 	return {
 		type,
@@ -371,18 +372,18 @@ export function groupLine(group: ChartNode, id: number): { line: ChartNode | und
 	const next = list[at + 1];
 	return { line: next?.rec.op === CH.lineFormat ? next : undefined };
 }
-export function readGroupLine(group: ChartNode, id: number): XlsChartGroupLine | undefined {
+export function readGroupLine(group: ChartNode, id: number, theme?: readonly string[]): XlsChartGroupLine | undefined {
 	const found = groupLine(group, id);
 	if (!found || (found.line && field(found.line, 4) === 5 && !(field(found.line, 8) & 1))) return undefined;
 	const streams = findAll(group.children, CH.shapeProperties);
-	const line = readLine(found.line ? [found.line, ...streams] : [], id);
+	const line = readLine(found.line ? [found.line, ...streams] : [], theme, id);
 	return line ? { line } : {};
 }
 
-export function readUpDownBars(group: ChartNode): XlsChartUpDownBars | undefined {
+export function readUpDownBars(group: ChartNode, theme?: readonly string[]): XlsChartUpDownBars | undefined {
 	const [up, down] = findAll(group.children, CH.dropBar);
 	if (!up || !down) return undefined;
-	return { gap: field(up, 0), up: areaFormat(up), down: areaFormat(down) };
+	return { gap: field(up, 0), up: areaFormat(up, theme), down: areaFormat(down, theme) };
 }
 
 /** `modern`: whether Excel 2007 or later wrote the chart. */

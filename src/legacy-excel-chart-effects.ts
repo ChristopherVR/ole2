@@ -189,6 +189,25 @@ export function fillTransparency(list: readonly ChartNode[] | undefined, rgb: st
 	const list2 = childrenNamed(stops, 'a:gs').map((item) => ({ at: number(item, 'pos', 0), clear: colorOf(item, DEFAULT_THEME)?.transparency ?? 0 }));
 	return list2.some(({ clear }) => clear > 0) ? { stops: list2.sort((a, b) => a.at - b.at).map(({ clear }) => clear) } : {};
 }
+/** What the XML of Excel 2007 and later says about a line whose older record holds the nearest colour of the palette, width and dashes. */
+export interface ExactLine {
+	rgb?: string;
+	/** Points. */
+	width?: number;
+	/** Name of a preset dash in DrawingML. */
+	dash?: string;
+}
+/** The palette has a colour within this distance in each part. */
+const PALETTE_SLACK = 96;
+export function exactLine(list: readonly ChartNode[] | undefined, rgb: string, theme: readonly string[] = DEFAULT_THEME, context = 0): ExactLine {
+	const line = child(shapeXml(list, context), 'a:ln');
+	const color = colorOf(child(line, 'a:solidFill'), theme);
+	// Other programs change the older records only, and then the XML is out of date.
+	if (!line || !color || !nearColor(color.rgb, rgb, PALETTE_SLACK)) return {};
+	const dash = attribute(child(line, 'a:prstDash') ?? line, 'val');
+	const width = points(line, 'w', 0);
+	return { rgb: color.rgb, ...(width > 0 ? { width } : {}), ...(dash && dash !== 'solid' ? { dash } : {}) };
+}
 export function lineTransparency(list: readonly ChartNode[] | undefined, rgb: string | undefined, context = 0): number {
 	const color = colorOf(child(child(shapeXml(list, context), 'a:ln'), 'a:solidFill'), DEFAULT_THEME);
 	return color && alike(color, rgb, 64) ? color.transparency : 0;
@@ -251,11 +270,19 @@ export function effectsOf(xml: XmlElement | undefined, theme: readonly string[] 
 	};
 	return Object.keys(out).length ? out : undefined;
 }
+/** Look of a text whose letters are all alike. */
+function textLook(list: readonly ChartNode[] | undefined): XmlElement | undefined {
+	const paragraph = child(streamXml(list, CH.richText, 20) ?? streamXml(list, CH.textProperties, 20), 'a:p');
+	return child(child(paragraph, 'a:r'), 'a:rPr') ?? child(child(paragraph, 'a:pPr'), 'a:defRPr');
+}
+/** Exact colour of a text whose older records hold the nearest one of the palette, if the XML has one. */
+export function exactTextColor(list: readonly ChartNode[] | undefined, rgb: string, theme: readonly string[] = DEFAULT_THEME): string | undefined {
+	const color = colorOf(child(textLook(list), 'a:solidFill'), theme);
+	return color && nearColor(color.rgb, rgb, PALETTE_SLACK) ? color.rgb : undefined;
+}
 /** Effects of the letters of a text with one look, as titles have. */
 export function readTextEffects(list: readonly ChartNode[] | undefined, theme: readonly string[] = DEFAULT_THEME): XlsChartTextEffects | undefined {
-	const xml = streamXml(list, CH.richText, 20) ?? streamXml(list, CH.textProperties, 20);
-	const paragraph = child(xml, 'a:p');
-	const run = child(child(paragraph, 'a:r'), 'a:rPr') ?? child(child(paragraph, 'a:pPr'), 'a:defRPr');
+	const run = textLook(list);
 	if (!run) return undefined;
 	const effects = child(run, 'a:effectLst');
 	const shadow = shadowOf(effects, theme);

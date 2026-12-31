@@ -4,7 +4,7 @@
  *
  * @module legacy-excel-chart-read
  */
-import { isAutomaticLook, isAutomaticMarker, nearColor, readEffects } from './legacy-excel-chart-effects.js';
+import { exactLine, isAutomaticLook, isAutomaticMarker, nearColor, readEffects } from './legacy-excel-chart-effects.js';
 import type { XlsControl } from './legacy-excel-control-read.js';
 import type { XlsPicture } from './legacy-excel-object-read.js';
 import type { XlsAnchor } from './legacy-excel-anchor.js';
@@ -60,6 +60,7 @@ import {
 	textTarget,
 	type ChartNode,
 } from './legacy-excel-chart-records.js';
+import { isOverlay } from './legacy-excel-chart-overlay.js';
 import { legendPlace, plotAreaPlace, textPlace, type XlsChartPlace, type XlsPlotAreaPlace } from './legacy-excel-chart-place.js';
 import type { XlsShape } from './legacy-excel-shape-read.js';
 import { viewOf, type XlsRec } from './legacy-excel-stream-model.js';
@@ -194,8 +195,12 @@ export interface XlsChart {
 	titlePlace?: XlsChartPlace;
 	/** Fill, border and effects of the frame around the title. */
 	titleFormat?: XlsChartAreaFormat;
+	/** The title lies over the plot area, which keeps its size. */
+	titleOverlay?: true;
 	/** Set when the title is the name of the only series, which the file does not repeat. */
 	automaticTitle?: true;
+	/** Set when the chart has a title without a text. Excel shows "Chart Title" there, in its own language. */
+	placeholderTitle?: true;
 	/** No Excel from 2007 on saved the chart. Excel 16 gives such a chart another layout, with more room around the plot area. */
 	earlierLayout?: true;
 	/** Font of texts that name none. */
@@ -207,6 +212,8 @@ export interface XlsChart {
 		/** Where it was dragged to, and the side for which the plot area still leaves room. */
 		place?: XlsChartPlace;
 		side?: Exclude<XlsLegendPosition, 'manual'>;
+		/** It lies over the plot area, which keeps its size. */
+		overlay?: true;
 	} & XlsChartAreaFormat;
 	dataTable?: XlsChartDataTable;
 	series: XlsChartSeries[];
@@ -358,7 +365,7 @@ function readAxis(item: ChartNode, context: ChartContext): XlsChartAxis {
 	const lineOf = (part: number): XlsChartLine | undefined => {
 		const at = list?.findIndex((entry) => entry.rec.op === CH.axisLine && field(entry, 0) === part) ?? -1;
 		const next = at < 0 ? undefined : list![at + 1];
-		const found = next?.rec.op === CH.lineFormat ? readLine([next, ...streams], part) : undefined;
+		const found = next?.rec.op === CH.lineFormat ? readLine([next, ...streams], context.theme, part) : undefined;
 		return found?.style === 'none' ? undefined : found;
 	};
 	const [lineFormat, majorGridlineFormat, minorGridlineFormat] = [lineOf(0), lineOf(1), lineOf(2)];
@@ -518,11 +525,11 @@ export function readChart(
 			const split = readSplit(item);
 			if (split) group.split = split;
 		}
-		const lines = [readGroupLine(item, 0), readGroupLine(item, 1), readGroupLine(item, 2)];
+		const lines = [0, 1, 2].map((id) => readGroupLine(item, id, context.theme));
 		(['dropLines', 'highLowLines', 'seriesLines'] as const).forEach((key, i) => {
 			if (lines[i]) group[key] = lines[i];
 		});
-		const bars = readUpDownBars(item);
+		const bars = readUpDownBars(item, context.theme);
 		if (bars) group.upDownBars = bars;
 		const view = readView3d(item, kind.type === 'column' || kind.type === 'bar', find(body, CH.plotLayout) !== undefined);
 		if (view) group.view3d = view;
@@ -650,7 +657,8 @@ export function readChart(
 	const legend = legendNode(body);
 	const titlePlace = title && textPlace(titleNode(body, 1), 'chart');
 	const titleLook = titleFormat(titleItem, context);
-	const automaticTitle = !title && series.length === 1 && titleItem !== undefined && !isDeletedText(titleItem);
+	const untitled = !title && titleItem !== undefined && !isDeletedText(titleItem);
+	const automaticTitle = untitled && series.length === 1;
 	const area = find(root, CH.chart)?.rec.data;
 	const size = area && area.length >= 16 ? { width: viewOf(area).getInt32(8, true) / 65536, height: viewOf(area).getInt32(12, true) / 65536 } : undefined;
 	const plotPlace = plotAreaPlace(body);
@@ -673,20 +681,22 @@ export function readChart(
 		...(titleFont ? { titleFont } : {}),
 		...(titlePlace ? { titlePlace } : {}),
 		...(titleLook ? { titleFormat: titleLook } : {}),
+		...(titleItem && !isDeletedText(titleItem) && isOverlay(titleItem.children) ? { titleOverlay: true } : {}),
 		...(automaticTitle ? { automaticTitle } : {}),
+		...(untitled && !automaticTitle ? { placeholderTitle: true } : {}),
 		...(records.some(({ op }) => op === CH.plotLayout) ? {} : { earlierLayout: true }),
 		...(font ? { font } : {}),
 		axes,
 		...(legend
-			? { legend: { position: legendPosition(legend.node), ...(legendFont ? { font: legendFont } : {}), ...(moved ? { place: moved } : {}), ...(side && side !== 'manual' ? { side } : {}), ...areaFormat(find(legend.node.children, CH.frame), context.theme) } }
+			? { legend: { position: legendPosition(legend.node), ...(legendFont ? { font: legendFont } : {}), ...(moved ? { place: moved } : {}), ...(isOverlay(legend.node.children) ? { overlay: true as const } : {}), ...(side && side !== 'manual' ? { side } : {}), ...areaFormat(find(legend.node.children, CH.frame), context.theme) } }
 			: {}),
 		...(dataTable ? { dataTable } : {}),
 		series,
 		chartArea: areaFormat(find(body, CH.frame), context.theme),
 		plotArea: { ...areaFormat(plot?.rec.op === CH.frame ? plot : undefined, context.theme), ...(plotPlace ? { place: plotPlace } : {}) },
 		...(size && size.width > 0 && size.height > 0 ? { size } : {}),
-		...(walls ? { walls: surfaceFormat(walls.node) } : {}),
-		...(floor ? { floor: surfaceFormat(floor.node) } : {}),
+		...(walls ? { walls: surfaceFormat(walls.node, context.theme) } : {}),
+		...(floor ? { floor: surfaceFormat(floor.node, context.theme) } : {}),
 		emptyCells: EMPTY_CELLS[properties?.[2] ?? 0] ?? 'gap',
 		visibleOnly: ((properties?.[0] ?? 2) & 2) !== 0,
 		// Added by the caller, which knows the picture store.
@@ -708,7 +718,7 @@ function readFormat(item: ChartNode | undefined, type: XlsChartType, solid: bool
 	const list = item?.children;
 	const lines = !solid && (type === 'line' || type === 'scatter' || type === 'radar');
 	const fill = lines ? undefined : readFill(list);
-	const line = readLine(list);
+	const line = readLine(list, theme);
 	const marker = lines ? readMarker(find(list, CH.markerFormat)) : undefined;
 	// Here the fill properties are those of the markers.
 	const gel = marker?.rgb && find(list, CH.gelFrame);
@@ -716,6 +726,8 @@ function readFormat(item: ChartNode | undefined, type: XlsChartType, solid: bool
 	// At times Excel writes only the palette colour nearest to that of an automatic line or marker.
 	const legacy = line?.rgb ?? marker?.borderRgb;
 	if (gel && marker.rgb && marker.borderRgb && isAutomaticMarker(list) && nearColor(marker.rgb, marker.borderRgb)) marker.borderRgb = marker.rgb;
+	const edge = marker?.borderRgb && exactLine(list, marker.borderRgb, theme, 1).rgb;
+	if (edge) marker.borderRgb = edge;
 	const exact = lines ? themeColor(list) : undefined;
 	const own = lines ? (exact ?? (accent && legacy && isAutomaticLook(list) && nearColor(accent, legacy) ? accent : undefined)) : undefined;
 	if (own) {
@@ -747,9 +759,9 @@ export function surfaceNodes(axis: ChartNode): ChartNode[] {
 	while (list[end] && known.includes(list[end]!.rec.op)) end++;
 	return list.slice(at + 1, end);
 }
-function surfaceFormat(axis: ChartNode): XlsChartAreaFormat {
+function surfaceFormat(axis: ChartNode, theme?: readonly string[]): XlsChartAreaFormat {
 	const list = surfaceNodes(axis);
 	const fill = readFill(list);
-	const line = readLine([...list, ...findAll(axis.children, CH.shapeProperties)], 3);
+	const line = readLine([...list, ...findAll(axis.children, CH.shapeProperties)], theme, 3);
 	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}) };
 }

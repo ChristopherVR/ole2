@@ -4,7 +4,7 @@
  * @module legacy-excel-chart-format-read
  */
 import { fillDetails, type XlsChartFillDetails } from './legacy-excel-chart-fill.js';
-import { hasEffectsOnly, fillTransparency, lineTransparency, readEffects, type XlsChartEffects } from './legacy-excel-chart-effects.js';
+import { exactLine, hasEffectsOnly, fillTransparency, lineTransparency, readEffects, type XlsChartEffects } from './legacy-excel-chart-effects.js';
 import { readLineXml } from './legacy-excel-chart-line-xml.js';
 import type { XlsChartErrorBars, XlsChartLabels, XlsChartTrendline } from './legacy-excel-chart-parts-read.js';
 import { CH, field, find, findAll, nodeData, readSeriesText, type ChartNode } from './legacy-excel-chart-records.js';
@@ -51,6 +51,8 @@ export interface XlsChartLine {
 	rgb?: string;
 	/** Points, where Excel draws another width than the weight stands for. */
 	width?: number;
+	/** Name of a dash in DrawingML, such as `sysDash`, where Excel 2007 or later wrote one. `style` is the nearest older one. */
+	dash?: string;
 	/** 0 (solid) to 1; missing when 0. */
 	transparency?: number;
 }
@@ -223,6 +225,8 @@ export function fillProperties(data: Uint8Array): { type: number; color?: string
 
 /** Points: how wide Excel draws automatic lines, which it files as thick ones. */
 export const AUTOMATIC_WIDTH = 2.25;
+/** Widths in points that the weights stand for. */
+const WEIGHT_WIDTHS: Readonly<Record<XlsChartLineWeight, number>> = { hairline: 0.25, thin: 0.75, medium: 2, thick: 3 };
 /** Colour of a series with the automatic format of Excel 2007 and later: its properties are there, but empty. */
 export function themeColor(list: readonly ChartNode[] | undefined): string | undefined {
 	const streams = findAll(list, CH.shapeProperties);
@@ -232,16 +236,18 @@ export function themeColor(list: readonly ChartNode[] | undefined): string | und
 	return type === 0 ? color : undefined;
 }
 
-export function readLine(list: readonly ChartNode[] | undefined, context = 0): XlsChartLine | undefined {
+export function readLine(list: readonly ChartNode[] | undefined, theme?: readonly string[], context = 0): XlsChartLine | undefined {
 	const item = find(list, CH.lineFormat);
 	const data = item?.rec.data;
 	if (!item || !data || data.length < 12 || field(item, 8) & 1) return undefined;
 	const style = LINE_STYLES[field(item, 4)] ?? 'solid';
 	const weight = LINE_WEIGHTS[(field(item, 6) + 1) & 0xffff] ?? 'thin';
 	if (style === 'none') return { style, weight };
-	const rgb = readLineXml(list, context) ?? rgbAt(data, 0);
+	const nearest = rgbAt(data, 0);
+	const exact = exactLine(list, nearest, theme, context);
+	const rgb = readLineXml(list, context) ?? exact.rgb ?? nearest;
 	const transparency = lineTransparency(list, rgb, context);
-	return { style, weight, rgb, ...(transparency ? { transparency } : {}) };
+	return { style, weight, rgb, ...(exact.width && Math.abs(exact.width - WEIGHT_WIDTHS[weight]) > 0.01 ? { width: exact.width } : {}), ...(exact.dash ? { dash: exact.dash } : {}), ...(transparency ? { transparency } : {}) };
 }
 
 export function readMarker(item: ChartNode | undefined): XlsChartMarker | undefined {
@@ -260,7 +266,7 @@ export function readMarker(item: ChartNode | undefined): XlsChartMarker | undefi
 
 export const areaFormat = (frame: ChartNode | undefined, theme?: readonly string[]): XlsChartAreaFormat => {
 	const fill = readFill(frame?.children);
-	const line = readLine(frame?.children);
+	const line = readLine(frame?.children, theme);
 	const automatic = !line && !!find(frame?.children, CH.lineFormat);
 	const effects = readEffects(frame?.children, theme);
 	return { ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(automatic ? { automaticLine: true } : {}), ...(effects ? { effects } : {}) };
