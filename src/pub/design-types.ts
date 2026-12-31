@@ -23,6 +23,8 @@ export interface DesignText {
 	readonly font: DesignFont;
 	readonly align?: 'left' | 'center' | 'right';
 	readonly paragraph?: PubParagraphChange;
+	/** Words at the start whose letters are bold, unlike the rest of the line. */
+	readonly boldStart?: string;
 	/** Look of all paragraphs after the first. */
 	readonly rest?: { readonly font: DesignFont; readonly paragraph?: PubParagraphChange };
 	/** Left, top, right and bottom; 2.85 points if left out. */

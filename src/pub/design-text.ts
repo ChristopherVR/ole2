@@ -17,7 +17,7 @@ const sized = (points: number, scale: number): number => Math.max(1, Math.round(
 
 /** `scale` is how much the object is larger than in the gallery; letters that do not fill their frame keep their size. Publisher makes those of `shrink` smaller itself. */
 export function dressText(session: PubSession, shape: PubShape, look: DesignText, scale: number): void {
-	const { font, align = 'left', margins: [left, top, right, bottom] = [MARGIN, MARGIN, MARGIN, MARGIN], fit = 'bestFit', paragraph, rest, anchor = 'top', vertical = false } = look;
+	const { font, align = 'left', margins: [left, top, right, bottom] = [MARGIN, MARGIN, MARGIN, MARGIN], fit = 'bestFit', paragraph, rest, anchor = 'top', vertical = false, boldStart } = look;
 	const text = shape.text!;
 	const points = font.fontSizePoints ?? 10;
 	const grown = fit === 'bestFit' ? scale : 1;
@@ -26,6 +26,7 @@ export function dressText(session: PubSession, shape: PubShape, look: DesignText
 	shape.verticalAlignment = anchor;
 	shape.verticalText = vertical;
 	text.format({ ...LETTERS, ...lettersOf(session, font), fontSizePoints: sized(points, grown) });
+	if (boldStart && text.text.startsWith(boldStart)) text.format({ bold: true }, { start: 0, end: boldStart.length });
 	text.formatParagraphs({ ...PARAGRAPH, alignment: align, ...paragraph });
 	const next = text.text.indexOf('\r') + 1;
 	if (!rest || !next) return;
