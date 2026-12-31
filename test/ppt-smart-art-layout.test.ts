@@ -70,6 +70,12 @@ describe('drawing of SmartArt', () => {
 		['pyramid1', 'Ideas|Drafts and first tests|Launch', 700, 260, [[2963333, 0, 2963333, 1100666], [1481666, 1100666, 5926666, 1100666], [0, 2201333, 8890000, 1100666]], [36, 36, 36]],
 		['pyramid3', 'Ideas|Drafts and first tests|Launch', 700, 260, [[0, 0, 8890000, 1100666], [1481666, 1100666, 5926666, 1100666], [2963333, 2201333, 2963333, 1100666]], [36, 36, 36]],
 		['hierarchy2', 'Water|-Salt|Wind|-Gusts from the west|-Calm', 440, 300, [[25796, 1860, 2306835, 1153417], [2332632, 551323, 922734, 54492], [3255367, 1860, 2306835, 1153417], [25796, 1991506, 2306835, 1153417], [2225824, 2209361, 1136350, 54492], [3255367, 1328291, 2306835, 1153417], [2225824, 2872576, 1136350, 54492], [3255367, 2654721, 2306835, 1153417]], [36, 0, 36, 36, 0, 36, 0, 36]],
+		// Frames that are low or narrow for what is in them, or texts that fit at no width.
+		['process2', 'Coast Reef and of|Tide Reef Reef|Harbour|-Ocean Coast Reef', 315.125, 218, [[1211560, 0, 1578967, 692149], [1871266, 709453, 259556, 311467], [1211560, 1038225, 1578967, 692149], [1871266, 1747678, 259556, 311467], [1211560, 2076450, 1578967, 692149]], [17, 0, 17, 0, 17]],
+		['equation1', 'Lagoon|Ocean Tide|-Estuary with Fjord', 564.5, 152.5, [[930191, 469, 1935810, 1935810], [3023189, 406989, 1122770, 1122770], [4303147, 469, 1935810, 1935810]], [23, 0, 23]],
+		['process2', 'Lake|-Tide|-of Delta|--Harbour Fjord|--with Lake Harbour and', 169.5, 121.5, [[0, 753, 2152650, 1541543]], [17]],
+		['process2', 'Lake|Reef of|Tide', 80, 480, [[0, 0, 1016000, 1523999], [222250, 1562100, 571500, 685799], [0, 2286000, 1016000, 1523999], [222250, 3848100, 571499, 685799], [0, 4572000, 1016000, 1523999]], [28, 0, 28, 0, 28]],
+		['process1', 'Lake|-Fjord|-Fjord|Reef of|-Fjord|-Fjord', 600, 60, [[1488, 0, 3173759, 762000], [3492624, 0, 672837, 762000], [4444751, 0, 3173759, 762000]], [14, 0, 14]],
 	] as const)('puts the shapes of %s where PowerPoint does', (layout, tree, width, height, places, sizes) => {
 		const found = shapesIn(drawing(added(layout, tree, width, height)));
 		expectPlaces(found, places, width);
