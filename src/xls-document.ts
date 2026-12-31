@@ -606,7 +606,7 @@ export class XlsDocument extends Ole2DocumentBase {
  /**
   * The workbook as a file of Excel 2, 3 or 4, with a list of what that format does not have. This
   * document does not change. Files of Excel 2 and 3 have one worksheet: that of `sheet`, or the
-  * active one. Excel 4 gets a workbook of all worksheets, or one worksheet when `sheet` is given.
+  * active one. Excel 4 gets a workbook of all worksheets and chart sheets, or one worksheet when `sheet` is given.
   */
  toBiff(version: 2 | 3 | 4, options: XlsOldBiffOptions = {}): XlsBiff5Result {
   if (![2, 3, 4].includes(version)) throw new RangeError('The version must be 2, 3 or 4');
@@ -688,7 +688,7 @@ export class XlsDocument extends Ole2DocumentBase {
  editQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void { this.#exclusive(() => this.#changeQueries(sheetIndex, run)); }
  #changeQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void {
   let queries: QueryEditor | undefined;
-  this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'hyperlinks', 'lists', 'rows', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
+  this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'hyperlinks', 'lists', 'rows', 'conditionalFormats', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
    queries = new QueryEditor(editor, this.#model, sheetIndex);
    run(queries);
   });

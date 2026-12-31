@@ -744,7 +744,9 @@ report.updatePivotTable('Sales', {
 });
 ```
 
-A member that the table did not have before needs its unique name and caption, `{ name: '[Time].[Yr].&[2021]', caption: '2021' }`, and one inside another level is a list from the outside in: `['North', 'Oslo']`. Members appear in the order of the cells. `levels` names the levels of a hierarchy that was not in use, `pages` the member a hierarchy above the table filters by, and `formats` the number formats of measures.
+A member that the table did not have before needs its unique name and caption, `{ name: '[Time].[Yr].&[2021]', caption: '2021' }`, and one inside another level is a list from the outside in: `['North', 'Oslo']`. Members appear in the order of the cells. `levels` names the levels of a hierarchy that was not in use, `pages` the member a hierarchy above the table filters by, and `formats` the number formats of measures. Without it the number formats of the table so far stay, which an empty table does not have.
+
+The cube applies filters by label, by value and for the largest members, so give the results that they leave, and `cells: []` when they leave nothing. A field that is sorted by results is sorted anew from the cells. This may need results that the table does not show, such as the total of a column that is not there; without them the members keep the order of the cells. When members come or go, Excel goes on to sort by the row or column at the same place in the list of members, and forgets the sort when there is none; so does this package.
 
 A refresh reads calculated cells as they are, so call `recalculate()` first when the source has formulas. It rebuilds every pivot table that shares the data. The cells the tables need must be free, otherwise the edit throws `pivot-overlaps-cells`, `pivot-table-overlap` or `merged-cell`. Formatting that was applied by hand to cells of the table is replaced.
 
@@ -783,6 +785,7 @@ Kept are cells with their formulas and cached results, styles, layout, page and 
 - Merged cells become separate cells again.
 - Conditional formats, data validation, hyperlinks, tables, custom views, VBA macros, and permissions and editable ranges of protected sheets do not exist in it. Filters by more than two values, by dates, colours or icons lose their condition; their rows stay hidden. Pivot tables with calculated fields or items are left out, but their cells stay.
 - Shapes that came later become polygons with the same outline, and WordArt becomes a text box.
+- A text box that shows a cell keeps its link, on a sheet and in a chart, unless its text has more than about 1,950 characters (`links of texts to cells`).
 
 Pictures are stored as bitmaps. PNG and BMP pictures are converted here. For JPEG, EMF and other formats, and for the pictures of ActiveX controls, pass `convertPicture`, which gets the picture file and returns a PNG or BMP file. Without it these are left out and listed as `pictures` or `ActiveX controls`.
 
@@ -817,7 +820,7 @@ readXlsWorkspace(bytes)?.files; // [{ path: 'ANNUAL.XLS', kind: 'worksheet' }, {
 Excel itself no longer saves these formats. `toBiff` writes them, and Excel 16 opens the result when its File Block settings allow it:
 
 ```ts
-const { bytes, lost } = document.toBiff(4); // a workbook (.xlw) with all worksheets
+const { bytes, lost } = document.toBiff(4); // a workbook (.xlw) with all worksheets and chart sheets
 const one = document.toBiff(3, { sheet: 1 }); // one worksheet (.xls)
 ```
 
@@ -826,7 +829,9 @@ Files of Excel 2 and 3 hold one worksheet, by default the active one. With `shee
 - A formula becomes its last result when it needs a function or an argument of a later version, or cells of a sheet that is not in the file.
 - Names belong to the sheet whose cells they stand for. A name without cells is repeated on each sheet that uses it.
 - There are 16 colours instead of 56, and the standard ones in an Excel 4 workbook with several sheets. Excel 2 has eight colours for text, four fonts, one pattern and one kind of border, and no wrapped or turned text. Excel 3 has no vertical alignment.
-- Charts, drawings, pictures, controls, macro sheets, scenarios, filters, outlines of Excel 2, and rich text in cells are left out and listed in `lost`.
+- Excel 3 and 4 have charts, lines, rectangles, ovals, arcs, text boxes, buttons, groups and pictures, and Excel 4 also polygons, radar and surface charts and chart sheets. Embedded files keep their picture only. A chart has at most two types, the second with axes of its own, and texts and arrows as its only drawings. Titles, legends and plot areas stand at their usual places. References of a chart to a sheet that the file does not have leave the values. Trend lines, error bars, the holes of doughnut charts, number formats of axes, links of text boxes on sheets to cells, and macros of drawings are left out.
+- Macro sheets, other controls, scenarios, filters, rich text in cells, and in Excel 2 outlines, charts, drawings and pictures are left out. Like all of these losses, they are listed in `lost`.
+- Excel 16 does not open these files unless its File Block settings allow it. Whether the older versions show the drawings and charts as intended was therefore checked only by reading the files back and by opening them after `upgradeToBiff8()`.
 
 ## Limits
 

@@ -96,27 +96,30 @@ export function labelPasses(filter: PivotFilter, item: FilterItem, now: Date): b
 export function valuePasses({ best, tests, either }: PivotFilter, totals: ReadonlyMap<number, number>): Set<number> {
 	if (!best) {
 		const passes = (total: number): boolean => {
+			// An error only differs from a number.
+			if (!Number.isFinite(total)) return tests.length === 1 && tests[0]!.sign === 5;
 			const check = ({ sign, value }: FilterTest): boolean => typeof value === 'number' && holds(sign, total - value);
 			return either ? tests.some(check) : tests.every(check);
 		};
 		return new Set([...totals].filter(([, total]) => passes(total)).map(([at]) => at));
 	}
-	// Among the largest and smallest items those without a result count as zero.
-	const known = [...totals].map(([at, total]) => [at, Number.isFinite(total) ? total : 0] as const);
-	const sorted = known.map(([at]) => at).sort((a, b) => a - b);
-	const results = new Map(known);
-	quickSort(sorted, (at) => results.get(at)!, !best.top);
-	const sum = known.reduce((all, [, total]) => all + total, 0);
-	const goal = best.unit === 'percent' ? (sum * best.count) / 100 : best.count;
-	let [left, last] = [goal, undefined as number | undefined];
+	// Items with an error come last among the largest and the smallest items alike, and add nothing.
+	const results = new Map([...totals].map(([at, total]) => [at, Number.isFinite(total) ? total : 0] as const));
+	const sorted = [...totals.keys()].sort((a, b) => a - b);
+	const rank = (at: number): number => (Number.isFinite(totals.get(at)!) ? results.get(at)! : best.top ? -Infinity : Infinity);
+	quickSort(sorted, rank, !best.top);
+	const sum = [...results.values()].reduce((all, total) => all + total, 0);
 	const chosen = new Set<number>();
+	let [reached, previous] = [0, undefined as number | undefined];
+	/** Whether the items so far are enough. A percentage of nothing is never reached. */
+	const enough = (): boolean => best.count <= 0 || (best.unit === 'percent' ? sum !== 0 && (reached / sum) * 100 >= best.count : reached >= best.count);
 	for (const at of sorted) {
 		const total = results.get(at)!;
-		// Items that tie with the last one stay as well when items are counted.
-		if (left <= 0 && !(best.unit === 'items' && total === last)) break;
+		// The first item always stays. Items that tie with the last one stay as well when items are counted.
+		if (chosen.size && enough() && !(best.unit === 'items' && rank(at) === previous)) break;
 		chosen.add(at);
-		last = total;
-		left -= best.unit === 'items' ? 1 : total;
+		previous = rank(at);
+		reached += best.unit === 'items' ? 1 : total;
 	}
 	return chosen;
 }

@@ -109,6 +109,8 @@ export interface PivotLine {
 	empty?: boolean;
 	/** Listed although no record is left. */
 	bare?: boolean;
+	/** Function of a further line of a collapsed item, as a subtotal type. */
+	own?: number;
 }
 
 export interface PivotView {

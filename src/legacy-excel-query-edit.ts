@@ -13,6 +13,7 @@ import { followQueryTables } from './legacy-excel-query-table.js';
 import { clearHyperlinks } from './legacy-excel-rules-edit.js';
 import { fromR1C1, toR1C1 } from './legacy-excel-r1c1.js';
 import { refuse, type XlsRec } from './legacy-excel-stream-model.js';
+import { extendRules, inTurns, ruleKey } from './legacy-excel-query-rules.js';
 import { querySteps } from './legacy-excel-query-shift.js';
 import type { ShiftStep } from './legacy-excel-shift.js';
 import { checkCell, overlaps, type XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
@@ -282,6 +283,7 @@ export class QueryEditor {
 		const first = own.firstRow + (headerRow ? 1 : 0);
 		const cells: XlsCell[] = [];
 		const filled = old && Math.min(filledTo ?? Infinity, old.lastRow - (totalRow ? 1 : 0));
+		if (old && filled !== undefined) this.#extendRules(list ? first : own.firstRow, filled, own, old.lastCol, list || filledTo !== undefined, before?.steps.some(({ refilled }) => refilled) ? filled : undefined);
 		const usual = new Map<number, number | undefined>();
 		const usualFormat = (col: number): number | undefined => {
 			if (!usual.has(col)) usual.set(col, filled === undefined || !old || col > old.lastCol ? undefined : list ? this.#sameFormat(first, filled, col) : this.#usualFormat(old.firstRow, filled, col));
@@ -336,19 +338,30 @@ export class QueryEditor {
 
 	/**
 	 * The format of new rows: the one that most of the first five rows have, with the header. Two of
-	 * them have to share it, and of two that are as frequent the one that starts later counts. In
-	 * Excel 16 that held for 49 of 50 patterns; one of two formats in turns came out the other way.
+	 * them have to share it, and of two that are as frequent the one that starts later counts. Of
+	 * two in turns it is the one that the last of these rows does not have, as in Excel 16.
 	 */
 	#usualFormat(firstRow: number, lastRow: number, col: number): number | undefined {
 		const counts = new Map<number, number>();
 		const end = Math.min(lastRow, firstRow + USUAL_ROWS - 1);
-		for (let row = firstRow; row <= end; row++) {
-			const xf = this.editor.cellFormat(this.tab, row, col);
-			counts.set(xf, (counts.get(xf) ?? 0) + 1);
-		}
+		const looks = Array.from({ length: end - firstRow + 1 }, (_, i) => this.editor.cellFormat(this.tab, firstRow + i, col));
+		if (inTurns(looks, Object.is) && inTurns(looks.map((xf, i) => `${xf};${ruleKey(this.#records, firstRow + i, col)}`), Object.is)) return looks.at(-2);
+		for (const xf of looks) counts.set(xf, (counts.get(xf) ?? 0) + 1);
 		let best: number | undefined;
 		for (const [xf, count] of counts) if (count >= Math.min(2, end - firstRow + 1) && count >= (counts.get(best ?? -1) ?? 0)) best = xf;
 		return best;
+	}
+
+	/** New rows get the conditional formats that are usual in the first rows. */
+	#extendRules(firstRow: number, lastRow: number, own: XlsRange, lastCol: number, inserted: boolean, refilled?: number): void {
+		if (own.lastRow <= lastRow) return;
+		const rows = Array.from({ length: Math.min(lastRow - firstRow + 1, USUAL_ROWS) }, (_, i) => firstRow + i);
+		const columns = Array.from({ length: Math.min(own.lastCol, lastCol) - own.firstCol + 1 }, (_, i) => {
+			const col = own.firstCol + i;
+			const usual = this.#usualFormat(firstRow, lastRow, col);
+			return { col, rows: rows.filter((row) => this.editor.cellFormat(this.tab, row, col) === usual) };
+		});
+		extendRules(this.#records, { first: lastRow + 1, last: own.lastRow, inserted, ...(refilled === undefined ? {} : { refilled }), columns });
 	}
 
 	/** New rows of a list have the format of a column only when all its rows have it. */

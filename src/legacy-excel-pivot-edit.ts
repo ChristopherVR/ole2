@@ -15,7 +15,7 @@ import { detachPivotCharts, updatePivotCharts } from './legacy-excel-pivot-chart
 import { isOutside, sourceSheet } from './legacy-excel-pivot-names.js';
 import { applyNewer, isNewer, newField, readNewer, type NewerView } from './legacy-excel-pivot-newer.js';
 import { CubeTable } from './legacy-excel-pivot-cube.js';
-import { conditionRanges, moveRule, sortRule, sorts, type PivotCondition } from './legacy-excel-pivot-rules.js';
+import { conditionRanges, moveRule, placeSorts, sorts, type PivotCondition } from './legacy-excel-pivot-rules.js';
 import { conditionGroups, moveConditionGroup, type ConditionGroup } from './legacy-excel-rules-edit.js';
 import { fieldNames, planDerived, type DerivedPlan } from './legacy-excel-pivot-derived.js';
 import { isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
@@ -571,8 +571,7 @@ export class PivotEditor {
 		const item = tables.find((table) => table.tab === tab && same(table.view.name, name)) ?? refuse('pivot-table-not-found');
 		const { view, records, start, end } = item;
 		const newer = readNewer(view) ?? refuse('pivot-version-not-supported');
-		// Their rules and filters name members in ways that only the cube can follow.
-		if (newer.sorts.length || newer.conditions.length || newer.filters.length) refuse('pivot-version-not-supported');
+		this.#checkConditions(item, newer.conditions);
 		if (tables.some((other) => other !== item && other.view.cache === view.cache)) refuse('pivot-cache-not-supported');
 		const cache = this.#caches()[view.cache] ?? refuse('pivot-cache-not-supported');
 		const { globals } = this.editor.stream;
@@ -598,13 +597,16 @@ export class PivotEditor {
 		const { rows: _, columns: __, pages: ___, values: ____, valuesAxis: _____, ...rest } = input;
 		if (Object.values(rest.fields ?? {}).some((field) => field.group !== undefined || field.hidden || field.calculatedItems)) refuse('invalid-pivot-cube');
 		setup.place(rest);
+		for (const [name, { top }] of Object.entries(rest.fields ?? {})) if (top === null) table.showAll(name);
 		setup.items(rest, data, (code) => this.editor.styles.numberFormat(code));
 		table.finish();
 		applyNewer(view, newer, table.names);
 		// The formats of the results come from the cube, not from the settings of the table.
 		const own = view.values.map(({ numFmt }) => numFmt);
 		view.values.forEach((value) => (value.numFmt ||= formats(value.field)));
-		const cells = new PivotLayout(data, view, this.workbook.date1904, this.now).run();
+		const layout = new PivotLayout(data, view, this.workbook.date1904, this.now);
+		const cells = layout.run();
+		if (layout.settings) applyNewer(view, layout.settings, table.names);
 		view.values.forEach((value, i) => (value.numFmt = own[i]!));
 		this.#checkArea(item, tables);
 		dropRules(view);
@@ -612,6 +614,7 @@ export class PivotEditor {
 		viewOf(view.extra).setUint16(10, high, true);
 		viewOf(view.extra).setUint16(12, wide, true);
 		this.#draw(item, cells);
+		this.#moveConditions(tab, view, layout.settings?.conditions ?? []);
 		for (const page of view.pages) page.object = 0;
 		records.splice(start, end - start, ...writePivotView(view));
 		const { now } = this;
@@ -910,16 +913,7 @@ function moveNewer(view: PivotView, newer: NewerView, fields: readonly ViewField
 		// Without the row or column, the items stay in the order of the field and are no longer sorted.
 		return rule && target && !target.sortAt && sorts({ ...sort, field, rule }, view) ? [{ ...sort, field, rule }] : [];
 	});
-	view.fields.forEach((field, index) => {
-		if (!field.sortAt?.length) return;
-		const other = view.rows.includes(index) ? view.columns : view.rows;
-		const places = field.sortAt;
-		if (places.some((place) => !other.includes(place.field)) || new Set(places.map((place) => place.field)).size !== places.length) refuse('invalid-pivot-sort');
-		newer.sorts.push(sortRule(index, (field.flags & FIELD_BITS.ascending) !== 0, Math.max(field.sortBy, 0), places));
-		// Versions before 2007 find the items in order, but do not sort them.
-		field.sortBy = -1;
-		field.flags &= ~FIELD_BITS.autoSort;
-	});
+	placeSorts(view, newer);
 	newer.conditions = newer.conditions.flatMap((condition) => {
 		const rules = condition.rules.flatMap((rule) => moveRule(rule, view, fieldAt, valueAt) ?? []);
 		return rules.length === condition.rules.length ? [{ ...condition, rules }] : [];

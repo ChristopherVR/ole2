@@ -238,6 +238,19 @@ function filterRecords({ records, field, value, tests, custom }: PivotFilter): X
 	});
 }
 
+/** A filter for the largest or smallest items of a level of a cube, by the measure of a hierarchy. */
+export function topFilter({ filters }: NewerView, field: number, measure: number, count: number, top: boolean): PivotFilter {
+	const id = Math.max(0, ...filters.map(({ records }) => viewOf(records[0]!.data).getUint32(6, true))) + 1;
+	const start = (kind: number): ByteWriter => new ByteWriter().u16(ADDL).u16(0).u8(FILTER).u8(kind).u32(0).u16(0);
+	const records = [
+		plain(FILTER, 0, id),
+		rec(ADDL, start(0x38).u32(field).u32(0xffffffff).u32(1).u32(0).u32(0xffffffff).u32(measure).done()),
+		rec(ADDL, start(0x3c).u32(3).u32(1).u32(1).u16(top ? 1 : 0).f64(count).bytes(new Uint8Array(14)).done()),
+		plain(FILTER, END),
+	];
+	return { field, type: 1, value: -1, custom: 3, best: { unit: 'items', top, count }, tests: [], either: false, records };
+}
+
 /** Writes the fields and filters back among the records of the table. */
 export function applyNewer(view: PivotView, newer: NewerView, names: readonly string[]): void {
 	const { sorts, conditions } = newer;
@@ -252,7 +265,7 @@ export function applyNewer(view: PivotView, newer: NewerView, names: readonly st
 	]);
 	const { filters } = newer;
 	const chosen = filters.flatMap(filterRecords);
-	const last = [plain(FILTERS, 0, filters.length), ...chosen, plain(FILTERS, END)];
+	const stored = [plain(FILTERS, 0, filters.length), ...chosen, plain(FILTERS, END)];
 	const rest: XlsRec[] = [];
 	let [placed, filtered, ruled] = [false, false, false];
 	let until: number | undefined;
@@ -271,9 +284,17 @@ export function applyNewer(view: PivotView, newer: NewerView, names: readonly st
 			if (!placed) rest.push(...fields);
 			placed = true;
 		} else if (part === FILTERS || part === FILTER) {
-			if (!filtered && filters.length) rest.push(...last);
+			if (!filtered && filters.length) rest.push(...stored);
 			filtered = true;
 		} else rest.push(record);
+	}
+	if (filters.length && !filtered) {
+		// They stand behind the conditional formats, or else open the part behind the fields.
+		const last = (part: number): number => rest.map((record) => isPart(record, part, END)).lastIndexOf(true);
+		const fields = last(FIELD12);
+		const at = Math.max(last(CONDITIONS), rest.findIndex((record, i) => i > fields && isPart(record, VIEW, 0x01) && record.data[6] === 2));
+		if (at < 0) refuse('pivot-filter-not-supported');
+		rest.splice(at + 1, 0, ...stored);
 	}
 	view.rest = rest;
 	const marked = view.rows.some((i) => (i === VALUES ? newer.outlineData : (view.fields[i]!.flags & FIELD_BITS.outline) !== 0));

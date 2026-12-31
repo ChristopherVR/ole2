@@ -83,6 +83,10 @@ export interface PivotCacheData {
 		result(places: readonly (readonly [number, number])[], value: number): PivotItem;
 		/** Whether the cube has a place for these members together, with or without a result. */
 		exists(places: readonly (readonly [number, number])[]): boolean;
+		/** Whether there are results for any members of these fields together. */
+		knows(fields: readonly number[], value: number): boolean;
+		/** Position of the first result with these members. */
+		order(places: readonly (readonly [number, number])[]): number;
 		/** Captions of the page fields and what they show. */
 		pages: readonly { name: string; caption: string }[];
 	};

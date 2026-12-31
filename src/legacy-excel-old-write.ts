@@ -8,9 +8,11 @@
 import { Biff5Losses, type XlsBiff5Loss } from './legacy-excel-biff5-losses.js';
 import type { XlsBiff5Options } from './legacy-excel-biff5-write.js';
 import { OLD_KIND, type OldVersion } from './legacy-excel-old-records.js';
+import { chartParts, oldChartPage, writeOldChart } from './legacy-excel-old-write-charts.js';
 import { writeOldFormula, type OldTarget } from './legacy-excel-old-write-formulas.js';
-import { OldStyleWriter } from './legacy-excel-old-write-styles.js';
-import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
+import { drawnParts, writeOldObjects, type DrawnRecord } from './legacy-excel-old-write-objects.js';
+import { OldStyleWriter, type DrawnUse } from './legacy-excel-old-write-styles.js';
+import { ByteWriter, rec, refuse, viewOf, XlsRefusal, type XlsRec } from './legacy-excel-stream-model.js';
 import { ByteReader, joinedData, readXlsRecords } from './legacy-excel-workbook-records.js';
 
 export interface XlsOldBiffOptions extends XlsBiff5Options {
@@ -41,6 +43,8 @@ const BUILTIN = ['Consolidate_Area', 'Auto_Open', 'Auto_Close', 'Extract', 'Data
 const LOST: Readonly<Record<number, string>> = { 0x009d: 'filters', 0x00ae: 'scenarios', 0x00b0: 'pivot tables', 0x00dc: 'query tables' };
 /** `VBA`, dialog and Excel 4 macro sheets have no form here. */
 const WORKSHEET = 0;
+const CHART_SHEET = 2;
+const OBJ = 0x005d;
 /** Sheets that are left out. */
 const ABSENT = ['chart sheets', 'other sheets', 'macro and dialog sheets'];
 
@@ -48,8 +52,9 @@ interface Part {
 	name: Uint8Array;
 	type: number;
 	hidden: boolean;
-	records: XlsRec[];
-	charts: number;
+	records: DrawnRecord[];
+	/** The records of the charts on the sheet, by the `OBJ` record that they follow. */
+	charts: Map<XlsRec, DrawnRecord[]>;
 }
 
 interface Name {
@@ -69,15 +74,23 @@ const u16 = (data: Uint8Array, at: number): number => (data[at] ?? 0) | ((data[a
 const short = (text: Uint8Array): Uint8Array => new ByteWriter().u8(Math.min(text.length, MAX_TEXT)).bytes(text.subarray(0, MAX_TEXT)).done();
 const same = (left: Uint8Array, right: Uint8Array): boolean => left.length === right.length && left.every((value, i) => value === right[i]);
 
-/** The records of a substream without those of the charts on it. */
-function outer(bytes: Uint8Array, start: number): { records: XlsRec[]; charts: number } {
-	const records: XlsRec[] = [];
-	let charts = 0;
+/** The records of a substream, and those of the charts on it. */
+function outer(bytes: Uint8Array, start: number): Pick<Part, 'records' | 'charts'> {
+	const records: DrawnRecord[] = [];
+	const charts: Part['charts'] = new Map();
 	let depth = 0;
 	for (const record of readXlsRecords(bytes, start)) {
-		if (record.opcode === BOF && depth++ > 0) charts++;
-		if (record.opcode === EOF && --depth <= 0) return { records, charts };
-		if (depth === 1 && record.opcode !== BOF && record.opcode !== EOF) records.push({ op: record.opcode, data: joinedData(record) });
+		if (record.opcode === BOF) {
+			if (depth++ === 1 && records.at(-1)) charts.set(records.at(-1)!, []);
+			continue;
+		}
+		if (record.opcode === EOF) {
+			if (--depth <= 0) return { records, charts };
+			continue;
+		}
+		const own = { op: record.opcode, data: joinedData(record), first: record.data.length };
+		if (depth === 1) records.push(own);
+		else if (depth === 2) charts.get(records.at(-1)!)?.push(own);
 	}
 	return refuse('malformed-records');
 }
@@ -92,6 +105,8 @@ class SheetLinks implements OldTarget {
 		private readonly book: OldWorkbookWriter,
 		private readonly tab: number,
 		records: readonly XlsRec[],
+		/** The links of a chart, which name its own sheet too. */
+		private readonly inChart = false,
 	) {
 		for (const record of records) {
 			if (record.op === EXTERNSHEET) this.#source.push({ data: record.data, names: [], cells: [] });
@@ -106,7 +121,7 @@ class SheetLinks implements OldTarget {
 	}
 
 	sheet(tab: number): number | undefined {
-		if (tab === this.tab) return 0;
+		if (tab === this.tab) return this.inChart ? this.#entry('own', Uint8Array.of(2)) : 0;
 		const name = this.book.linkedSheet(tab);
 		return name && this.#entry(`sheet ${tab}`, Uint8Array.of(1, 9, ...name));
 	}
@@ -198,14 +213,15 @@ class OldWorkbookWriter {
 			const { records, charts } = outer(stream, viewOf(data).getUint32(0, true));
 			return { name: data.subarray(7, 7 + data[6]!), type: data[5]!, hidden: (data[4]! & 3) !== 0, records, charts };
 		});
-		const worksheets = this.#parts.flatMap(({ type }, tab) => (type === WORKSHEET ? [tab] : []));
+		const kinds = (...types: number[]): number[] => this.#parts.flatMap(({ type }, tab) => (types.includes(type) ? [tab] : []));
+		const worksheets = kinds(WORKSHEET);
 		if (sheet !== undefined && !worksheets.includes(sheet)) refuse('not-a-worksheet');
 		const active = u16(this.#globals.find(({ op }) => op === 0x003d)?.data ?? new Uint8Array(), 10);
 		const one = version < 4 ? (sheet ?? (worksheets.includes(active) ? active : worksheets[0])) : sheet;
-		this.#tabs = one === undefined ? worksheets : [one];
-		if (!this.#tabs.length) refuse('no-worksheets');
+		if (!worksheets.length) refuse('no-worksheets');
+		this.#tabs = one === undefined ? kinds(WORKSHEET, CHART_SHEET).filter((tab) => this.#parts[tab]!.type === WORKSHEET || this.#canChart(tab)) : [one];
 		this.#parts.forEach(({ type }, tab) => {
-			if (!this.#tabs.includes(tab)) this.losses.add(ABSENT[type === 2 ? 0 : type === WORKSHEET ? 1 : 2]!, 1, tab);
+			if (!this.#tabs.includes(tab)) this.losses.add(ABSENT[type === CHART_SHEET ? 0 : type === WORKSHEET ? 1 : 2]!, 1, tab);
 		});
 		this.#readNames();
 	}
@@ -276,18 +292,73 @@ class OldWorkbookWriter {
 
 	run(): Uint8Array {
 		for (const tab of this.#tabs) this.#links.set(tab, new SheetLinks(this, tab, this.#parts[tab]!.records));
-		const shared = this.version > 2 ? new OldStyleWriter(this.version, this.#globals, new Set(this.#tabs.flatMap((tab) => [...usedFormats(this.#parts[tab]!.records)])), this.losses, this.#tabs.length > 1) : undefined;
+		const shared = this.version > 2 ? new OldStyleWriter(this.version, this.#globals, new Set(this.#tabs.flatMap((tab) => [...usedFormats(this.#parts[tab]!.records)])), this.losses, this.#tabs.length > 1, this.#drawn()) : undefined;
+		const first = this.#tabs.find((tab) => this.#parts[tab]!.type === WORKSHEET)!;
 		// Names that no formula uses are on the sheet that they belong to.
 		this.names.forEach((name, index) => {
-			const links = this.#links.get(name.owner ?? this.#tabs[0]!)!;
+			const links = this.#links.get(name.owner ?? first)!;
 			if (name.tab && name.owner === undefined) return;
 			links.own(index + 1);
 		});
-		const sheets = this.#tabs.map((tab) => new OldSheetWriter(this, this.#parts[tab]!, tab, this.#links.get(tab)!, this.#globals, shared));
+		const sheets = this.#tabs.map((tab) => (this.#parts[tab]!.type === WORKSHEET ? new OldSheetWriter(this, this.#parts[tab]!, tab, this.#links.get(tab)!, this.#globals, shared) : undefined));
 		// The cells come first, so that the lists of links and names are complete.
-		const bodies = sheets.map((sheet) => sheet.cells());
-		const streams = sheets.map((sheet, i) => serialize([rec(BOFS[this.version], bof(this.version, OLD_KIND.sheet)), ...sheet.records(bodies[i]!), rec(EOF, [])]));
+		const bodies = sheets.map((sheet) => sheet?.cells());
+		const streams = sheets.map((sheet, i) =>
+			serialize(sheet ? [rec(BOFS[this.version], bof(this.version, OLD_KIND.sheet)), ...sheet.records(bodies[i]!), rec(EOF, [])] : this.chart(this.#parts[this.#tabs[i]!]!.records, this.#tabs[i]!, shared!)),
+		);
 		return streams.length > 1 ? this.#workbook(streams) : streams[0]!;
+	}
+
+	/** Whether a chart sheet has a form in Excel 4. The styles do not matter for that. */
+	#canChart(tab: number): boolean {
+		try {
+			writeOldChart(this.#parts[tab]!.records, this.version, { font: (index) => index, format: () => 0, rgb: () => 0, link: () => 1, lose: () => undefined });
+			return true;
+		} catch (error) {
+			if (error instanceof XlsRefusal) return false;
+			throw error;
+		}
+	}
+
+	/** Fonts, colours and number formats of the drawings and charts that are written. */
+	#drawn(): DrawnUse {
+		const [fonts, colors, codes, shades] = [new Set<number>(), new Set<number>(), new Set<number>(), new Set<string>()];
+		const add = (records: readonly DrawnRecord[], chart: boolean): void => {
+			const own = drawnParts(records, this.version);
+			own.fonts.forEach((font) => fonts.add(font));
+			// Lines and fills in a chart have their colours in full.
+			if (!chart) own.colors.forEach((color) => colors.add(color));
+			const parts = chart ? chartParts(records) : { fonts: [], formats: [], colors: [] };
+			parts.fonts.forEach((font) => fonts.add(font));
+			parts.formats.forEach((format) => codes.add(format));
+			parts.colors.forEach((color) => shades.add(color));
+		};
+		for (const tab of this.#tabs) {
+			const { records, charts, type } = this.#parts[tab]!;
+			add(records, type === CHART_SHEET);
+			for (const chart of charts.values()) add(chart, true);
+		}
+		return { fonts, colors, codes, shades };
+	}
+
+	/** A chart from `BOF` to `EOF`, with the fonts, number formats and links that it uses. */
+	chart(records: readonly DrawnRecord[], tab: number, styles: OldStyleWriter): XlsRec[] {
+		const links = new SheetLinks(this, tab, records, true);
+		const body = writeOldChart(records, this.version, {
+			font: (index) => styles.font(index),
+			format: (id) => styles.code(id),
+			rgb: (index) => styles.rgb(index),
+			link: (index, sheet) => (index > 0 ? links.external(index) : links.sheet(sheet)),
+			lose: (part) => this.losses.add(part, 1, tab),
+		});
+		return [
+			rec(BOFS[this.version], bof(this.version, OLD_KIND.chart)),
+			...oldChartPage(records, this.version),
+			...styles.shared(),
+			...links.records(),
+			...body,
+			rec(EOF, []),
+		];
 	}
 
 	/** Excel 4 finds the sheets through their names, their places and the windows that show them, which count from 1. */
@@ -301,7 +372,7 @@ class OldWorkbookWriter {
 		const order = parts.map((_, i) => i).sort((a, b) => Number(b === active) - Number(a === active) || a - b);
 		const codePage = pick(0x0042);
 		const list = parts.map(({ name }) => rec(0x0085, short(name)));
-		const windows = [...order.flatMap((i) => [rec(0x0038, words(i + 1, OLD_KIND.sheet)), frame(parts[i]!.hidden)]), rec(0x0038, words(0, OLD_KIND.workspace)), frame(false)];
+		const windows = [...order.flatMap((i) => [rec(0x0038, words(i + 1, parts[i]!.type === CHART_SHEET ? OLD_KIND.chart : OLD_KIND.sheet)), frame(parts[i]!.hidden)]), rec(0x0038, words(0, OLD_KIND.workspace)), frame(false)];
 		const about = [...windows, ...pick(0x0012, 0x0019, 0x0013)];
 		const start = serialize([rec(BOFS[4], bof(4, OLD_KIND.workspace)), ...codePage]);
 		const middle = serialize([...about, ...list]);
@@ -359,9 +430,11 @@ class OldSheetWriter {
 	) {
 		this.#version = book.version;
 		this.#styles = styles ?? new OldStyleWriter(book.version, globals, usedFormats(part.records), book.losses);
-		if (part.charts) this.#lose('charts', part.charts);
-		const objects = part.records.filter(({ op }) => op === 0x005d).length - part.charts;
-		if (objects > 0) this.#lose('drawings, pictures and controls', objects);
+		if (book.version === 2) {
+			if (part.charts.size) this.#lose('charts', part.charts.size);
+			const objects = part.records.filter(({ op }) => op === OBJ).length - part.charts.size;
+			if (objects > 0) this.#lose('drawings, pictures and controls', objects);
+		}
 		for (const { op } of part.records) if (LOST[op]) this.#lose(LOST[op]);
 		if (part.hidden && book.version < 4) this.#lose('hidden sheets');
 	}
@@ -598,6 +671,22 @@ class OldSheetWriter {
 		});
 	}
 
+	/** The drawings and charts. Excel 2 has none on a sheet. */
+	#objects(): XlsRec[] {
+		if (this.#version === 2) return [];
+		const chart = (object: XlsRec): XlsRec[] | undefined => {
+			const own = this.part.charts.get(object);
+			try {
+				return own && this.book.chart(own, this.tab, this.#styles);
+			} catch (error) {
+				if (error instanceof XlsRefusal) return undefined;
+				throw error;
+			}
+		};
+		const styles = { font: (index: number) => this.#styles.font(index), color: (index: number) => this.#styles.color(index) };
+		return writeOldObjects(this.part.records, this.#version, styles, chart, (part) => this.#lose(part));
+	}
+
 	/** The whole sheet between its first and last record. */
 	records(cells: readonly XlsRec[]): XlsRec[] {
 		const { records } = this.part;
@@ -626,6 +715,7 @@ class OldSheetWriter {
 			...this.links.records(),
 			...(size ? [old ? rec(0x0000, size.slice(0, 8)) : rec(0x0200, size)] : []),
 			...cells,
+			...this.#objects(),
 			...records.filter(({ op }) => op === 0x001c),
 			...this.#view(),
 			...(this.#version === 4 ? this.#pick(records, [0x0099]) : []),

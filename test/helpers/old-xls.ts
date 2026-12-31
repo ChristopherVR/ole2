@@ -285,13 +285,15 @@ export interface OldChartParts {
 	alone?: boolean;
 	/** Files only: a chart next to its data has references to that sheet. */
 	source?: string;
+	/** Shows a cell in the title and in the text at a place of its own: its row and column. */
+	linked?: [number, number];
 }
 /**
  * Two series over B1:C3 with categories in A1:A3, the second one as a line of an overlay, with a
  * title, a legend, a text and an arrow. With an overlay
  * Excel 2 keeps the values behind room for more points.
  */
-export function chart(version: Version, { alone = false, source = '\x02' }: OldChartParts = {}): number[] {
+export function chart(version: Version, { alone = false, source = '\x02', linked }: OldChartParts = {}): number[] {
 	const none = u16(0, 0);
 	const group = (parts: readonly number[][]): number[] => [...rec(0x1033), ...parts.flat(), ...rec(0x1034)];
 	const line = (color: number[], style = 0, automatic = 0): number[] => rec(0x1007, [...color, 0], u16(style, 0xffff, automatic));
@@ -330,8 +332,8 @@ export function chart(version: Version, { alone = false, source = '\x02' }: OldC
 				axis(0, [rec(0x1020, u16(1, 1, 1, 1))]), axis(1, [rec(0x1021, u16(1)), line([128, 128, 128], 1)]),
 			]),
 			format(rec(0x1018, u16(0)), [rec(0x1016, u16(1, 1)), axis(0, []), axis(1, [])]),
-			text(0x80, place(2000, 4500, 1500, 400)), group([no, literal('Heading'), rec(0x1027, u16(1, 0, 0))]),
-			text(0x80, place(1000, 3500, 1500, 400), [255, 0, 0]), group([no, literal('A remark'), rec(0x1032, u16(0, 0)), frame, rec(0x1037, u16(100, 1067, 0))]),
+			text(0x80, place(2000, 4500, 1500, 400)), group([linked ? cells(0, linked[1], linked[0], linked[0]) : no, literal('Heading'), rec(0x1027, u16(1, 0, 0))]),
+			text(0x80, place(1000, 3500, 1500, 400), [255, 0, 0]), group([linked ? cells(0, linked[1], linked[0], linked[0]) : no, literal('A remark'), rec(0x1032, u16(0, 0)), frame, rec(0x1037, u16(100, 1067, 0))]),
 			rec(0x102d, u16(1000, 0, 3000, 0, 2500, 0, 2000, 0), u16(0)), group([line([0, 0, 255]), rec(0x102f, [1, 1, 1, 0]), rec(0x1037, u16(100, 900, 0)), rec(0x1038, u16(350, 567, 0))]),
 		]),
 		...(version === 2 ? rec(0, u16(0, 12, 0, 2)) : rec(0x200, u16(0, 6, 0, 2, 0))), ...points, ...EOF,
