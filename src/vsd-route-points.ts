@@ -10,6 +10,7 @@
  * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
 import { vsdBoxRoute, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
 import { vsdLoosePath } from './vsd-route-loose.js';
+import { vsdEndAtWhole } from './vsd-route-sides.js';
 import { mayVsdPathChange, vsdFewestCorners, vsdMazeRoute } from './vsd-route-maze.js';
 
 type Point = VsdRoutePoint;
@@ -294,10 +295,15 @@ export function vsdPointToShape(from: VsdGluedPoint, to: VsdBox, isBegin: boolea
 		const step = isUpright(side) ? path[1]!.y - path[0]!.y : path[1]!.x - path[0]!.x;
 		if (path.length <= 3 && step > 0 === (side === 'T' || side === 'R')) return route.known ? path : undefined;
 	}
+	const other = vsdEndAtWhole(end, to, isBegin);
+	if (other === null) return undefined;
+	const known = other && (isBegin ? vsdMazeRoute(end, other, []) : vsdMazeRoute(other, end, [])?.reverse());
+	if (known) return known;
 	const beside = bendBeside(end, to);
 	if (beside !== undefined) return beside ?? undefined;
 	if (isBegin) return side === 'T' ? undefined : aroundOwn(end, to, isBelowLeft(side, path) ? undefined : SHORTER);
-	if (side === 'B') return aroundOwn(end, to, MUCH_SHORTER, false);
+	// Beside a taller shape such a connector comes out of the near side.
+	if (side === 'B') return isBesideLevel(end.box, to) ? undefined : aroundOwn(end, to, MUCH_SHORTER, false);
 	return path && !isUpright(side) ? throughNearSide(end, to, path) : undefined;
 }
 
@@ -307,6 +313,8 @@ function isBelowLeft(side: VsdSide, plain: readonly Point[] | undefined): boolea
 	const [first, bend, last] = plain ?? [];
 	return side === 'L' && plain?.length === 3 && near(first!.x, bend!.x) && bend!.y < first!.y && bend!.x < last!.x;
 }
+
+const isBesideLevel = (a: VsdBox, b: VsdBox): boolean => a.bottom < b.top - EPSILON && b.bottom < a.top - EPSILON;
 
 /** The least room that a line keeps from the shape that it leaves. */
 const LEAST_ROOM = 0.125;

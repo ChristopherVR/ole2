@@ -63,6 +63,17 @@ describe('VSD connectors between two points', () => {
 	});
 });
 
+describe('VSD connectors between a point and a whole shape', () => {
+	const samples = read('led-point-shape.json');
+	it.each([
+		['any', { right: 176, unknown: 74 }],
+		['facing', { right: 152, unknown: 98 }],
+		['close', { right: 129, unknown: 71 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+});
+
 describe('VSD connectors with other shapes in the way', () => {
 	it('take the widest gap, or are refused', () => {
 		expect(compare(read('shapes-between.json'))).toEqual({ right: 410, unknown: 30 });
@@ -73,7 +84,7 @@ describe('VSD connectors with points, loose ends and shapes over each other', ()
 	const samples = read('led-routes.json');
 	it.each([
 		['points', { right: 69, unknown: 21 }],
-		['point and shape', { right: 26, unknown: 24 }],
+		['point and shape', { right: 38, unknown: 12 }],
 		['loose and shape', { right: 33, unknown: 7 }],
 		['loose and point', { right: 22, unknown: 8 }],
 		['loose', { right: 18, unknown: 12 }],
