@@ -369,6 +369,7 @@ const pairs = (names: string, term: (x: number, y: number) => number): void =>
 			if (isError(y)) throw y;
 			if (typeof x === 'number' && typeof y === 'number') total += term(x, y);
 		});
+		if (![a, b].every(({ data }) => data.some((value) => typeof value === 'number'))) throw E.DIV;
 		return finite(total);
 	});
 pairs('SUMXMY2', (x, y) => (x - y) ** 2);

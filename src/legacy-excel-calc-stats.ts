@@ -455,6 +455,7 @@ def('CHITEST CHISQ.TEST', 'mm', (_, actual: Matrix, expected: Matrix) => {
 	const { rows, cols } = actual;
 	if (rows !== expected.rows || cols !== expected.cols || rows * cols < 2) throw E.NA;
 	const { x, y } = paired(actual, expected);
+	if (![actual, expected].every(({ data }) => data.some((value) => typeof value === 'number'))) throw E.DIV;
 	let total = 0;
 	x.forEach((value, i) => {
 		if (y[i] === 0) throw E.DIV;
@@ -978,7 +979,8 @@ def('AGGREGATE', 'nnr*', (c, code, mode, ...rest: Operand[]) => {
 			return typeof value === 'number' ? [value] : [];
 		});
 		if (kind === 12) return median(numbers);
-		return STATS.get('MODE')!.run(c, new Matrix(1, Math.max(1, numbers.length), numbers.length ? numbers : [null]));
+		if (!numbers.length) throw E.NA;
+		return STATS.get('MODE')!.run(c, new Matrix(1, numbers.length, numbers));
 	}
 	const [data, k] = rest;
 	if (k === undefined) throw E.VALUE;

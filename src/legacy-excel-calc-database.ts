@@ -38,7 +38,9 @@ function columnOf(table: Matrix, name: Scalar): number {
 function test(c: CalcContext, value: Scalar): (cell: Scalar) => boolean {
 	if (typeof value !== 'string' || /^[=<>]/.test(value) || parseNumber(value, c.rules) !== undefined)
 		return criterion(value, c.rules);
-	const pattern = new Pattern(`${/[*?]/.test(value) ? value : value.replaceAll('~', '~~')}*`);
+	// A tilde at the end takes no character, so it must not take the star either.
+	const start = !/[*?]/.test(value) ? value.replaceAll('~', '~~') : /~*$/.exec(value)![0].length % 2 ? value.slice(0, -1) : value;
+	const pattern = new Pattern(`${start}*`);
 	return (cell) => typeof cell === 'string' && pattern.matches(cell);
 }
 /** A copy of an expression for a record some rows below the first one. */

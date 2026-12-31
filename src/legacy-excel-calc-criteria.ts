@@ -21,10 +21,10 @@ export class Pattern {
 	readonly wild: boolean;
 	readonly #parts: string[] = [];
 
-	constructor(source: string) {
+	/** A tilde goes away and takes the next character as it is: in lookups and `SEARCH` `always`, elsewhere only in a text with a wildcard. */
+	constructor(source: string, always = false) {
 		let literal = '';
-		// Without a wildcard the text is taken as it is, tildes included.
-		if (!/[*?]/.test(source)) {
+		if (!(always ? /[*?~]/ : /[*?]/).test(source)) {
 			this.wild = false;
 			if (source) this.#parts.push(`=${source.toLowerCase()}`);
 			return;
@@ -32,7 +32,7 @@ export class Pattern {
 		let wild = false;
 		for (let i = 0; i < source.length; i++) {
 			const char = source[i]!;
-			if (char === '~' && /[*?~]/.test(source[i + 1] ?? '')) literal += source[++i]!;
+			if (char === '~') literal += source[++i] ?? '';
 			else if (char === '*' || char === '?') {
 				wild = true;
 				if (literal) this.#parts.push(`=${literal.toLowerCase()}`);

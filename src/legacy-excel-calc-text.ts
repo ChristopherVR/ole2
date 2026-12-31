@@ -114,7 +114,7 @@ def('FIND FINDB', 'ttn?', (_, wanted: string, text: string, start = 1) => {
 def('SEARCH SEARCHB', 'ttn?', (_, wanted: string, text: string, start = 1) => {
 	const from = Math.trunc(start);
 	if (from < 1 || from > text.length) throw E.VALUE;
-	const at = new Pattern(wanted).search(text, from - 1);
+	const at = new Pattern(wanted, true).search(text, from - 1);
 	if (at < 0) throw E.VALUE;
 	return at + 1;
 });

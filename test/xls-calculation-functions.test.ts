@@ -281,6 +281,44 @@ describe('exponential smoothing', () => {
 	});
 });
 
+describe('lookups and searches', () => {
+	it('take a tilde away and the next character as it is', () => {
+		const measured: [formula: string, value: XlsCellValue][] = [
+			['MATCH("~x",{"~~";"x";"~x"},0)', 2],
+			['MATCH("~",{"x~";"~";"~~x"},0)', { error: '#N/A' }],
+			['MATCH("~~",{"a*";"~~";"~"},0)', 3],
+			['VLOOKUP("X~a",{"x";"a~x";"xa";"X~a"},1,FALSE)', 'xa'],
+			['HLOOKUP("?~",{"aa","~?","?","a~"},1,FALSE)', '?'],
+			['SEARCH("~~ax","xxX?x~ax*a?~")', 6],
+			['SEARCH("X~","?***xx~ax*a?~")', 5],
+			['SEARCH("~","*X?~a~x~ax*a?~")', 1],
+		];
+		expect(results(measured.map(([formula]) => formula)).values).toEqual(measured.map(([, value]) => value));
+	});
+	it('take a tilde the same way in criteria that have a wildcard, and as it is in others', () => {
+		const document = createXls();
+		const sheet = document.sheets[0]!;
+		['x', '~x', 'a~x', '~~x', '*', '~*', '?', '~?', 'ax', 'a~', '~', 'a*', 'a?x', 'xa', 'aa', '~~', 'a~~x', '~a', 'x~', 'xax', 'ax~'].forEach((value, row) => sheet.setCell(row, 0, value));
+		const measured: [criterion: string, count: number][] = [['<>~aX*', 19], ['a*~', 8], ['<>*a~X', 19], ['=~*~', 1], ['=**~', 21], ['=?~', 4], ['~a?X', 2], ['=?~a', 3], ['~x', 1]];
+		measured.forEach(([text], row) => sheet.setFormula(row, 2, `COUNTIF(A1:A21,"${text}")`));
+		document.recalculate();
+		expect(measured.map(([text], row) => [text, sheet.cell(row, 2).value])).toEqual(measured);
+	});
+	it('find the first of equal values in a falling list, and refuse pairs without numbers', () => {
+		const measured: [formula: string, value: XlsCellValue][] = [
+			['MATCH(3,{3,3,3,3,"a"},-1)', 1],
+			['MATCH(TRUE,{3,TRUE,TRUE,3,3},-1)', 2],
+			['MATCH(3,{1,TRUE,6,3},-1)', { error: '#N/A' }],
+			['MATCH(4,{9,5,"a",3,7},-1)', 2],
+			['SUMXMY2({5},{TRUE})', { error: '#DIV/0!' }],
+			['SUMX2MY2({3,TRUE},{"5",3})', 0],
+			['SUMX2PY2({"a"},{6})', { error: '#DIV/0!' }],
+			['CHITEST({TRUE,TRUE},{3,7})', { error: '#DIV/0!' }],
+		];
+		expect(results(measured.map(([formula]) => formula)).values).toEqual(measured.map(([, value]) => value));
+	});
+});
+
 describe('days, depreciation and distributions at their edges', () => {
 	it('equal Excel', () => {
 		const asked = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-dates-and-depreciation.json', import.meta.url), 'utf8')) as [formula: string, value: number | string][];
