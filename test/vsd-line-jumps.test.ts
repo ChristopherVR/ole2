@@ -44,10 +44,19 @@ function draw([cells, squares, pairs]: Case | OpenedCase) {
 
 const refused = (error: unknown): void => expect(String(error)).toMatch(/glued-connector|obstructed-connector/);
 
+const PART = 22;
+
 describe('VSD line jumps', () => {
-	it('are drawn as the page asks, as Visio does', () => {
+	it.each([
+		[0, { drawn: 22, jumps: 19, moved: 22, refused: 0 }],
+		[22, { drawn: 22, jumps: 20, moved: 22, refused: 0 }],
+		[44, { drawn: 22, jumps: 17, moved: 22, refused: 0 }],
+		[66, { drawn: 22, jumps: 18, moved: 22, refused: 0 }],
+		[88, { drawn: 22, jumps: 17, moved: 21, refused: 1 }],
+		[110, { drawn: 20, jumps: 18, moved: 20, refused: 0 }],
+	])('are drawn as the page asks, as Visio does, from %i', (from, expected) => {
 		const counts = { drawn: 0, jumps: 0, moved: 0, refused: 0 };
-		for (const item of CASES) {
+		for (const item of CASES.slice(from, from + PART)) {
 			const [, , , [moved, pinX, pinY], before, after] = item;
 			let drawing;
 			try {
@@ -71,12 +80,16 @@ describe('VSD line jumps', () => {
 			drawing.lines.forEach((line, i) => expect(isDrawn(line, after[i]!), JSON.stringify(item)).toBe(true));
 			counts.moved++;
 		}
-		expect(counts).toEqual({ drawn: 115, jumps: 96, moved: 85, refused: 45 });
-	}, 60_000);
+		expect(counts).toEqual(expected);
+	}, 30_000);
 
-	it('go when Visio draws the lines of an opened drawing again and their order decides', () => {
+	it.each([
+		[0, { right: 20, lost: 13, refused: 0 }],
+		[20, { right: 20, lost: 17, refused: 0 }],
+		[40, { right: 20, lost: 16, refused: 0 }],
+	])('go when Visio draws the lines of an opened drawing again and their order decides, from %i', (start, expected) => {
 		const counts = { right: 0, lost: 0, refused: 0 };
-		for (const item of OPENED) {
+		for (const item of OPENED.slice(start, start + 20)) {
 			const [, , , [kind, one, two, three], before, after] = item;
 			let drawing;
 			try {
@@ -107,7 +120,7 @@ describe('VSD line jumps', () => {
 			const jumps = (lines: readonly string[]) => lines.join().match(/[am]/g)?.length ?? 0;
 			counts.lost += Number(jumps(after) < jumps(before));
 		}
-		expect(counts).toEqual({ right: 56, lost: 43, refused: 4 });
+		expect(counts).toEqual(expected);
 	}, 60_000);
 
 	it('stay in a line of which the arcs are not known when a connector under it is deleted', () => {

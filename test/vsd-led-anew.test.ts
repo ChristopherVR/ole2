@@ -67,11 +67,11 @@ describe('VSD connectors that Visio leads anew', () => {
 			counts[key] = (counts[key] ?? 0) + 1;
 		});
 		expect(counts).toEqual({
-			'spacing: changes': 6, 'spacing: stays': 11, 'spacing: refused': 9,
-			'usual: changes': 3, 'usual: refused': 9,
-			'free end: changes': 4, 'free end: stays': 13, 'free end: refused': 9,
-			'ObjType: changes': 1, 'ObjType: stays': 8, 'ObjType: refused': 2,
-			'resized or deleted: changes': 5, 'resized or deleted: stays': 4, 'resized or deleted: refused': 1,
+			'spacing: changes': 14, 'spacing: stays': 12,
+			'usual: changes': 11, 'usual: refused': 1,
+			'free end: changes': 10, 'free end: stays': 13, 'free end: refused': 3,
+			'ObjType: changes': 3, 'ObjType: stays': 8,
+			'resized or deleted: changes': 6, 'resized or deleted: stays': 4,
 		});
 	});
 });

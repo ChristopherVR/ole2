@@ -111,7 +111,11 @@ describe('VSD dynamic connectors', () => {
 		move({ pinX: 9, pinY: 11 })();
 		move({ pinX: 9, pinY: 8 })();
 		block.setFormula('ObjType', '1');
-		expectRefusal(doc, 'obstructed-connector', move({ pinX: 9, pinY: 11 }));
+		move({ pinX: 9, pinY: 11 })();
+		// In the very middle it leaves two equal gaps, and rounding decides which one Visio takes.
+		const { pinY } = page.shape(2).transform!;
+		block.transform = { ...block.transform!, pinY, height: 0.3, localPinY: 0.15 };
+		expectRefusal(doc, 'obstructed-connector', move({ pinX: 9, pinY }));
 		expectRefusal(doc, 'glued-connector', () => page.addConnector(2, 2));
 		expectRefusal(doc, 'missing-shape', () => page.addConnector(2, 99));
 	});
@@ -191,12 +195,18 @@ describe('VSD connector routes', () => {
 		),
 	}));
 
-	it.each([
-		['usual', samples],
-		['close, turned, curved, pinned or obstructed', close],
-	])('draws the paths that Visio 16 drew: %s', { timeout: 60_000 }, (_, list) => {
+	const PART = 40;
+	const parts = Object.entries({ usual: samples, 'close, turned, curved, pinned or obstructed': close }).flatMap(([name, list]) => {
 		const known = list.filter((sample) => sample.path);
-		expect(new Set(known.map((sample) => sample.style)).size).toBeGreaterThan(10);
+		return Array.from({ length: Math.ceil(known.length / PART) }, (_, i) =>
+			[name, i * PART, known.slice(i * PART, (i + 1) * PART)] as const);
+	});
+
+	it.each([[samples], [close]])('are measured in more than ten styles', (list) => {
+		expect(new Set(list.filter((sample) => sample.path).map((sample) => sample.style)).size).toBeGreaterThan(10);
+	});
+
+	it.each(parts)('draws the paths that Visio 16 drew: %s, from %i', { timeout: 30_000 }, (_, _from, known) => {
 		for (const sample of known) {
 			const { page, from, to } = drawSample(sample);
 			const { id } = page.addConnector(from, to);

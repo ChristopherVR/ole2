@@ -253,9 +253,9 @@ export function addVsdConnector(
 	const route = planVsdRoute(sheets, glue, undefined, true, lines);
 	const { id: masterId, sheet: master } = findConnectorMaster(edit.drawing)!;
 	const { transform, endpoints, points, size: extent, label } = vsdRouteRecords(id, route.path);
-	// Glue to a shape makes Visio lead the connectors anew that the shape has already.
-	const led = new Map([from, to].flatMap((shape, turn) => lines.filter(({ ends }) => ends.includes(shape)).map((line) => [line.id, turn])));
-	const arcs = placeVsdRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to], glue }], lines, led.set(id, 2)).get(id)!;
+	// Visio leads it last, after those that it leads anew because of it.
+	const led = new Map([[id, 0]]);
+	const arcs = placeVsdRoutes(sheets, [{ ...route, connectorId: id, ends: [from, to], glue }], lines, led).get(id)!;
 	const [start, first] = [route.path[0]!, points[0]!];
 	const jumps = arcs.map((jump) => ({ ...jump, x: jump.x - start.x + first.x, y: jump.y - start.y + first.y }));
 

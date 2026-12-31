@@ -209,8 +209,33 @@ function textDigits(value: number, isConverted: boolean): string | undefined {
 const LEFT_OUT = /^[^0#uU"'\\@/]/;
 const LEFT_OUT_PLAIN = /^[^0#uU"'\\@/.]/;
 
+/** The forms of a picture for numbers above, below and equal to zero. */
+const formsOf = (picture: string): string[] => {
+	const forms = [''];
+	for (const [part] of picture.matchAll(/"[^"]*"|'[^']*'|\\.|[^]/g)) {
+		if (part === ';') forms.push('');
+		else forms[forms.length - 1] += part;
+	}
+	return forms;
+};
+/** A form that writes the same for every number. */
+const FIXED = /^(?:"[^"]*"|'[^']*'|\\.| )+$/;
+
 /** Text of a number; undefined for a picture whose result is not known for certain. */
 export function formatVsdPicture(value: VsdNumberValue, picture: string): string | undefined {
+	const { value: shown } = value;
+	const [first = '', below = '', zero = ''] = formsOf(picture);
+	if (first === picture) return formatForm(value, picture);
+	// The form for numbers below zero has no sign but the ones that it writes itself.
+	const own = shown < 0 ? below : shown ? '' : zero;
+	// Beside other forms fractions follow rules that were not found.
+	if (/\//.test((own || first).replace(/"[^"]*"|'[^']*'|\\./g, ''))) return undefined;
+	if (!own) return first ? formatForm(value, first, FIXED.test(first)) : shown < 0 ? undefined : '';
+	return formatForm({ ...value, value: Math.abs(shown) }, own, FIXED.test(own));
+}
+
+/** Text of a number in a picture with one form. */
+function formatForm(value: VsdNumberValue, picture: string, isFixed = false): string | undefined {
 	if (/^@[+-]?$/.test(picture)) {
 		const own = VSD_UNIT_PAIRS.has(value.unit) || value.unit === UNIT_MINUTES ? undefined : shownNumber(value);
 		const unit = own?.unit(1);
@@ -218,7 +243,7 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 		if (own && digitsOfText === undefined) return undefined;
 		const text = own
 			? `${value.value < 0 && digitsOfText !== '0' ? '-' : ''}${digitsOfText}${unit && value.unit !== UNIT_PERCENT ? ' ' : ''}${unit}`
-			: formatVsdPicture(value, '0.0000 u')?.trimEnd();
+			: formatForm(value, '0.0000 u')?.trimEnd();
 		return picture === '@+' ? text?.toUpperCase() : picture === '@-' ? text?.toLowerCase() : text;
 	}
 	if (VSD_UNIT_PAIRS.has(value.unit) || value.unit === UNIT_MINUTES) {
@@ -266,10 +291,6 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 			// Only the first place for the unit is filled.
 			const unit = units++ ? '' : number.unit(length);
 			output += rest[0] === 'U' ? unit.toUpperCase() : unit;
-		} else if (rest[0] === ';') {
-			// Other forms for negative numbers begin here.
-			if (!numbers || shown < 0) return undefined;
-			break;
 		} else if (rest[0] === ' ') output += rest[0];
 		// Only a number without a unit keeps the sign.
 		else if (rest[0] === '$') output += value.unit === UNIT_NUMBER ? rest[0] : '';
@@ -279,7 +300,7 @@ export function formatVsdPicture(value: VsdNumberValue, picture: string): string
 		} else if (!(value.unit === UNIT_NUMBER ? LEFT_OUT_PLAIN : LEFT_OUT).test(rest)) return undefined;
 		rest = rest.slice(length);
 	}
-	return numbers ? output : undefined;
+	return numbers || isFixed ? output : undefined;
 }
 
 const FIRST_DATE_PICTURE = 20;

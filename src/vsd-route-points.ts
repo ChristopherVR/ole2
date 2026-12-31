@@ -8,7 +8,9 @@
  * The rules were found on some thousand connectors that Visio 16 drew. All 932 that it drew
  * afterwards agree with them. A point inside a shape is left straight through the shape: on the side that
  * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
-import type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
+import { vsdBoxRoute, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
+import { vsdLoosePath } from './vsd-route-loose.js';
+import { vsdFewestCorners, vsdMazeRoute } from './vsd-route-maze.js';
 
 type Point = VsdRoutePoint;
 
@@ -157,6 +159,10 @@ function movedLine(a: readonly Point[], b: readonly Point[]): { readonly axis: '
 	return undefined;
 }
 
+/** Width of an avenue and a block with the spacing that pages have from the start. */
+const FAR = 0.625;
+const shorterOf = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
+
 /** Whether the line that could lie at either shape lies at the first one; undefined where no rule held.
  * `line` is its direction, its place in the path and the number of lines, `x3/4` for an upright third
  * of four. */
@@ -165,6 +171,7 @@ function isNearFirst(from: VsdSidePoint, to: VsdSidePoint, line: string): boolea
 	const sides = from.side + to.side;
 	const commonX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
 	const commonY = Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom);
+	const facing = 0.1 * (shorterOf(a) + shorterOf(b));
 	const [centreA, centreB] = [(a.left + a.right) / 2, (b.left + b.right) / 2];
 	if (isUpright(from.side) !== isUpright(to.side)) {
 		if (isUpright(from.side)) return line === 'x3/4' ? true : line === 'y2/4' ? false : undefined;
@@ -192,7 +199,7 @@ function isNearFirst(from: VsdSidePoint, to: VsdSidePoint, line: string): boolea
 			return (commonX < -0.05 && (centreB > centreA + 0.405 || commonY < -0.405)) || undefined;
 		case 'BT y2/3':
 		case 'TB y2/3':
-			return commonX < -0.575 || undefined;
+			return commonX < facing - FAR - LEVEL || undefined;
 		case 'LR y3/5': {
 			if (b.bottom + b.top < a.bottom + a.top) return false;
 			const [before, behind] = [a.right - b.left + 2 * STUB, b.right - a.right];
@@ -270,6 +277,122 @@ export function vsdPointBend(from: VsdGluedPoint, to: VsdBox): Point[] | undefin
 	return [point, { x: middle.x, y: point.y }, { x: middle.x, y: above ? to.bottom : to.top }];
 }
 
+const boxOf = ({ x, y }: Point): VsdBox => ({ left: x, right: x, bottom: y, top: y });
+
+/** Path between a point and a whole shape, given from the point; undefined where it is not known which side of
+ * the shape Visio takes. `isBegin` tells whether the connector begins at the point. */
+export function vsdPointToShape(from: VsdGluedPoint, to: VsdBox, isBegin: boolean): Point[] | undefined {
+	const bend = vsdPointBend(from, to);
+	const side = from.side ?? edgeOf(from);
+	if (bend || !side || !isOnSide(from, side)) return bend;
+	const end = { ...from, side };
+	// Where a connector from a shape without a size leaves straight out of the side, the shape itself does not matter.
+	const point = boxOf(from.point);
+	const route = isBegin ? vsdBoxRoute(point, to) : vsdBoxRoute(to, point);
+	const path = route && (isBegin ? [...route.path] : [...route.path].reverse());
+	if (path && isUpright(side) === near(path[0]!.x, path[1]!.x)) {
+		const step = isUpright(side) ? path[1]!.y - path[0]!.y : path[1]!.x - path[0]!.x;
+		if (path.length <= 3 && step > 0 === (side === 'T' || side === 'R')) return route.known ? path : undefined;
+	}
+	const beside = bendBeside(end, to);
+	if (beside !== undefined) return beside ?? undefined;
+	if (isBegin) return side === 'T' ? undefined : aroundOwn(end, to, isBelowLeft(side, path) ? undefined : SHORTER);
+	if (side === 'B') return aroundOwn(end, to, MUCH_SHORTER, false);
+	return path && !isUpright(side) ? throughNearSide(end, to, path) : undefined;
+}
+
+/** Whether a connector would go down and into the left of the other shape if its point on the left of a shape had no
+ * shape. Then it always goes around to that side. */
+function isBelowLeft(side: VsdSide, plain: readonly Point[] | undefined): boolean {
+	const [first, bend, last] = plain ?? [];
+	return side === 'L' && plain?.length === 3 && near(first!.x, bend!.x) && bend!.y < first!.y && bend!.x < last!.x;
+}
+
+/** The least room that a line keeps from the shape that it leaves. */
+const LEAST_ROOM = 0.125;
+/** A shape that ends nearer before the side than this was not seen to leave the usual rules alone. */
+const LEAST_PAST = 0.15;
+
+/** One bend to a shape beside the point's one that reaches past its side: to the middle of what lies past it.
+ * `null` where that part is too small, and undefined where there is none. */
+function bendBeside({ box, point, side }: VsdSidePoint, to: VsdBox): Point[] | null | undefined {
+	const upright = isUpright(side);
+	const after = upright ? to.left >= box.right : to.bottom >= box.top;
+	if (!after && !(upright ? to.right <= box.left : to.top <= box.bottom)) return undefined;
+	const forward = side === 'T' || side === 'R';
+	const edge = { B: box.bottom, R: box.right, T: box.top, L: box.left }[side];
+	const [low, high] = upright ? [to.bottom, to.top] : [to.left, to.right];
+	const [near, far] = forward ? [low - edge, high - edge] : [edge - high, edge - low];
+	if (near >= 0 || far < -LEAST_PAST) return undefined;
+	// With less room Visio goes another way, not always the shortest.
+	if (far / 2 < LEAST_ROOM + LEVEL) return null;
+	const at = edge + (forward ? far : -far) / 2;
+	return upright
+		? [point, { x: point.x, y: at }, { x: after ? to.left : to.right, y: at }]
+		: [point, { x: at, y: point.y }, { x: at, y: after ? to.bottom : to.top }];
+}
+
+/** Middle of a side. */
+const middleOf = (box: VsdBox, side: VsdSide): Point => ({
+	x: side === 'L' ? box.left : side === 'R' ? box.right : (box.left + box.right) / 2,
+	y: side === 'B' ? box.bottom : side === 'T' ? box.top : (box.bottom + box.top) / 2,
+});
+
+/** How far a shape over or under the point's one may reach past it. Visio left one through another place that
+ * reached 0.83 inch past it. */
+const MOST_PAST = 0.7;
+
+/** Path of a connector that begins at a shape and ends at a point on the left or right of another, away from
+ * the first: through the side that it would take if the point had no shape, where that is shorter than around. */
+function throughNearSide(from: VsdSidePoint, to: VsdBox, plain: readonly Point[]): Point[] | undefined {
+	const [before, last] = plain.slice(-2) as [Point, Point];
+	if (plain.length !== 3 || !near(before.x, last.x)) return undefined;
+	const side: VsdSide = before.y > last.y ? 'T' : 'B';
+	// A shape that lies over or under a part of the point's one and reaches far past it can be left through the
+	// middle of what lies past it.
+	const isBeside = to.right < from.box.left || to.left > from.box.right;
+	const past = from.side === 'L' ? to.right - from.box.right : from.box.left - to.left;
+	if (!isBeside && past > MOST_PAST) return undefined;
+	const end = { box: to, point: middleOf(to, side), side };
+	const [way, around] = [vsdFewestCorners(end, from), vsdFewestCorners({ box: to, point: middleOf(to, from.side), side: from.side }, from)];
+	if (way?.corners !== 3 || around?.corners !== 2 || around.length < way.length + SURELY_SHORTER) return undefined;
+	return vsdMazeRoute(end, from, [])?.reverse();
+}
+
+/** How much shorter the way to the same side of the other shape must be than one to a side next to it. */
+const SHORTER = 0.1;
+/** The same for the near side: once Visio went around although that was 0.12 longer. */
+const SURELY_SHORTER = 0.16;
+/** The same for a connector that ends at the point. */
+const MUCH_SHORTER = 0.6;
+
+/** Path out of a side, around the shape and to the same side of the other one, which lies behind that side. It
+ * ends in the middle of the part of the side that has nothing of the first shape beside it. Without `shorter` it may
+ * be longer than the way to another side. */
+function aroundOwn(from: VsdSidePoint, to: VsdBox, shorter: number | undefined, isBegin = true): Point[] | undefined {
+	const { box, side } = from;
+	const upright = isUpright(side);
+	const [low, high, first, last] = upright ? [to.left, to.right, box.left, box.right] : [to.bottom, to.top, box.bottom, box.top];
+	const apart = Math.max(first - high, low - last);
+	if (apart > -LEVEL && apart < 2 * STUB + LEVEL) return undefined;
+	// The other shape reaches past this one on both sides: which part it takes was not found.
+	if (first > low - LEVEL && last < high + LEVEL) return undefined;
+	const isPartly = apart < 0 && first <= low !== last >= high;
+	const at = !isPartly ? (low + high) / 2 : first <= low ? (last + high) / 2 : (low + first) / 2;
+	const wayTo = (way: VsdSide) => vsdFewestCorners(from, { box: to, point: middleOf(to, way), side: way });
+	const own = wayTo(side);
+	if (own?.corners !== 2) return undefined;
+	const isShorter = SIDES.every((way) => {
+		if (way === side || shorter === undefined) return true;
+		const other = wayTo(way);
+		return !other || (other.corners > 1 && (way === OPPOSITE[side] || other.length > own.length + shorter));
+	});
+	if (!isShorter) return undefined;
+	const middle = middleOf(to, side);
+	const end = { box: to, point: upright ? { ...middle, x: at } : { ...middle, y: at }, side };
+	return isBegin ? vsdMazeRoute(from, end, []) : vsdMazeRoute(end, from, [])?.reverse();
+}
+
 const OPPOSITE: Record<VsdSide, VsdSide> = { B: 'T', T: 'B', L: 'R', R: 'L' };
 
 /** Side through which a connector leaves a point in the middle of a shape. The shortest path decides; of
@@ -325,6 +448,23 @@ export function vsdPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): Point[] |
 	const side = first && middleSide(to, first, false);
 	return side && sideRoute(first, { ...to, side });
 }
+
+/** Path between two points on the outlines of their shapes, around `obstacles`; undefined where Visio is not
+ * known to draw it. */
+export function vsdPointDetour(from: VsdGluedPoint, to: VsdGluedPoint, obstacles: readonly VsdBox[], spacing: VsdRouteSpacing): Point[] | undefined {
+	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
+	if (!leave || !enter || !isOnSide(from, leave) || !isOnSide(to, enter)) return undefined;
+	return vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles, spacing);
+}
+
+/** Path from a point on the outline of a shape to an end that is not glued. */
+export function vsdPointToFree(from: VsdGluedPoint, end: Point, isBegin: boolean): Point[] | undefined {
+	const side = from.side ?? edgeOf(from);
+	return side && isOnSide(from, side) ? vsdLoosePath({ ...from, side }, end, isBegin) : undefined;
+}
+
+const isOnSide = ({ box, point }: VsdGluedPoint, side: VsdSide): boolean =>
+	Math.abs({ B: point.y - box.bottom, R: point.x - box.right, T: point.y - box.top, L: point.x - box.left }[side]) < EPSILON;
 
 function sideRoute(from: VsdSidePoint, to: VsdSidePoint): Point[] | undefined {
 	const [a, b] = [from.box, to.box];

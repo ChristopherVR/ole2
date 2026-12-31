@@ -30,6 +30,12 @@ export const VSD_USUAL_SPACING: VsdRouteSpacing = {
 	avenueSize: { x: 0.375, y: 0.375 },
 };
 
+export function isUsualVsdSpacing(spacing: VsdRouteSpacing): boolean {
+	return (['lineToNode', 'blockSize', 'avenueSize'] as const).every((name) =>
+		(['x', 'y'] as const).every((axis) => Math.abs(spacing[name][axis] - VSD_USUAL_SPACING[name][axis]) < 1e-6),
+	);
+}
+
 export interface VsdBoxRoute {
 	readonly path: readonly Point[];
 	/** False where the samples show no rule for the choice between two paths. */
@@ -46,6 +52,9 @@ const FACING = 0.1;
 const PENALTY = 0.25;
 /** Paths around both boxes whose lengths differ by less than this are as good as equal. */
 const CLOSE = 0.03;
+/** Centres that are nearer to each other than this along an axis are not surely on the side where they seem to be:
+ * Visio chose as if they lay on the other one at up to 0.07 inch. */
+const LEVEL = 0.125;
 const OPPOSITE: Readonly<Record<Side, Side>> = { up: 'down', down: 'up', left: 'right', right: 'left' };
 
 const mean = (a: number, b: number): number => (a + b) / 2;
@@ -90,13 +99,20 @@ function around(a: VsdBox, b: VsdBox, spacing: VsdRouteSpacing, dx: number, dy: 
 		level(Math.min(a.left, b.left) - offset('x'), a.left, b.left),
 		level(Math.max(a.right, b.right) + offset('x'), a.right, b.right),
 	];
-	const costs = paths.map((path, i) => {
-		const against = i < 2 ? dx < -EPSILON && dy > EPSILON : dx > EPSILON && dy < -EPSILON;
-		return lengthOf(path) + (against ? PENALTY : 0);
-	});
-	const least = Math.min(...costs);
-	const best = costs.findIndex((cost) => cost < least + 1e-6);
-	return { path: paths[best]!, known: costs.filter((cost) => cost < least + CLOSE).length === 1 };
+	const lengths = paths.map(lengthOf);
+	const choose = (x: number, y: number) => {
+		const costs = lengths.map((length, i) => {
+			const against = i < 2 ? x < -EPSILON && y > EPSILON : x > EPSILON && y < -EPSILON;
+			return length + (against ? PENALTY : 0);
+		});
+		const least = Math.min(...costs);
+		return { best: costs.findIndex((cost) => cost < least + 1e-6), isAlone: costs.filter((cost) => cost < least + CLOSE).length === 1 };
+	};
+	const { best, isAlone } = choose(dx, dy);
+	// `dx` and `dy` are double the distances of the centres.
+	const signs = (d: number): number[] => (Math.abs(d) < 2 * LEVEL ? [-1, 1] : [d]);
+	const isSure = signs(dx).every((x) => signs(dy).every((y) => choose(x, y).best === best));
+	return { path: paths[best]!, known: isAlone && isSure };
 }
 
 /** Which of two shapes have a connection point in the middle of each side, where lines then end. */
@@ -113,6 +129,51 @@ function through(low: number, high: number, a: number | undefined, b: number | u
 	return at >= low - EPSILON && at <= high + EPSILON ? at : undefined;
 }
 
+/** How much of two ranges lies side by side; for one without a length, how far it lies from the end of the other. */
+export function sharedLength(a: readonly [number, number], b: readonly [number, number]): number {
+	const shared = Math.min(a[1], b[1]) - Math.max(a[0], b[0]);
+	if (shared < 0) return shared;
+	if (a[1] - a[0] < EPSILON) return Math.min(a[0] - b[0], b[1] - a[0]);
+	return b[1] - b[0] < EPSILON ? Math.min(b[0] - a[0], a[1] - b[0]) : shared;
+}
+
+/** An end that is not glued and lies in the other shape, close to a side: straight to that side. */
+function toNearSide(end: VsdBox, box: VsdBox, isFirst: boolean, facing: number): VsdBoxRoute {
+	const [x, y] = [end.left, end.bottom];
+	const sides = [
+		{ gap: x - box.left, at: { x: box.left, y } }, { gap: box.right - x, at: { x: box.right, y } },
+		{ gap: y - box.bottom, at: { x, y: box.bottom } }, { gap: box.top - y, at: { x, y: box.top } },
+	].sort((p, q) => p.gap - q.gap);
+	const [near, next] = sides as [(typeof sides)[0], (typeof sides)[0]];
+	return { path: isFirst ? [{ x, y }, near.at] : [near.at, { x, y }], known: next.gap >= facing + EPSILON };
+}
+
+/** Advantage of a way through the top or bottom over one through a side at which Visio changes to it, and the
+ * range around it in which the samples show no rule. */
+const INSIDE_LIMIT = { up: -0.25, down: 0.19, usual: 0 } as const;
+const INSIDE_UNSURE = 0.1;
+
+/** An end that is not glued and lies well inside the other shape: out of the shape and around to it. */
+function fromInside(end: VsdBox, box: VsdBox, isFirst: boolean, spacing: VsdRouteSpacing): VsdBoxRoute {
+	const [x, y] = [end.left, end.bottom];
+	const [cx, cy] = [mean(box.left, box.right), mean(box.bottom, box.top)];
+	const out = (axis: 'x' | 'y'): number => Math.min(spacing.avenueSize[axis] / 3, spacing.lineToNode[axis]);
+	const upright = ([box.top + out('y'), box.bottom - out('y')] as const).map((line, i): Point[] =>
+		[{ x: cx, y: i ? box.bottom : box.top }, { x: cx, y: line }, { x, y: line }, { x, y }]);
+	const level = ([box.right + out('x'), box.left - out('x')] as const).map((line, i): Point[] =>
+		[{ x: i ? box.left : box.right, y: cy }, { x: line, y: cy }, { x: line, y }, { x, y }]);
+	const ordered = (paths: readonly Point[][]): readonly [Turn, Turn] => {
+		const [first, second] = paths.map((path): Turn => ({ path, length: lengthOf(path) })) as [Turn, Turn];
+		return first.length <= second.length ? [first, second] : [second, first];
+	};
+	const [[tall, tall2], [flat, flat2]] = [ordered(upright), ordered(level)];
+	const limit = x < cx - EPSILON && y > cy + EPSILON ? INSIDE_LIMIT.up : x > cx + EPSILON && y < cy - EPSILON ? INSIDE_LIMIT.down : INSIDE_LIMIT.usual;
+	const lead = tall.length - flat.length - limit;
+	const [best, second] = lead < 0 ? [tall, tall2] : [flat, flat2];
+	const known = Math.abs(lead) > INSIDE_UNSURE && second.length - best.length > 1e-6;
+	return { path: isFirst ? [...best.path].reverse() : best.path, known };
+}
+
 /** Path between two boxes; undefined where they touch or overlap so that no side is free enough. */
 export function vsdBoxRoute(
 	a: VsdBox,
@@ -125,8 +186,8 @@ export function vsdBoxRoute(
 	const [bx, by] = [mean(b.left, b.right), mean(b.bottom, b.top)];
 	const shorter = (box: VsdBox): number => Math.min(box.right - box.left, box.top - box.bottom);
 	const facing = FACING * (shorter(a) + shorter(b));
-	const sharedX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-	const sharedY = Math.min(a.top, b.top) - Math.max(a.bottom, b.bottom);
+	const sharedX = sharedLength([a.left, a.right], [b.left, b.right]);
+	const sharedY = sharedLength([a.bottom, a.top], [b.bottom, b.top]);
 	// Double the distance between the centres.
 	const dx = b.left + b.right - a.left - a.right;
 	const dy = b.bottom + b.top - a.bottom - a.top;
@@ -134,6 +195,11 @@ export function vsdBoxRoute(
 	const up = dy > -EPSILON;
 	const facesX = sharedX >= facing - EPSILON;
 	const facesY = sharedY >= facing - EPSILON;
+	const inner = [a, b].find(({ left, right, bottom, top }) => right - left < EPSILON && top - bottom < EPSILON);
+	if (inner && sharedX > EPSILON && sharedY > EPSILON) {
+		if (!facesX || !facesY) return toNearSide(inner, inner === a ? b : a, inner === a, facing);
+		return fromInside(inner, inner === a ? b : a, inner === a, spacing);
+	}
 	if (facesX && facesY) {
 		const route = around(a, b, spacing, dx, dy);
 		// With connection points the choice between two sides was only seen where neither has a penalty.
@@ -170,7 +236,10 @@ export function vsdBoxRoute(
 		return { path: [{ x: from, y: ay }, { x, y: ay }, { x, y: by }, { x: to, y: by }], known };
 	};
 	// One bend, with room for both lines.
-	const clear = { x: spacing.avenueSize.x / 3 - EPSILON, y: spacing.avenueSize.y / 3 - EPSILON };
+	const clear = {
+		x: Math.min(spacing.avenueSize.x / 3, spacing.lineToNode.x) - EPSILON,
+		y: Math.min(spacing.avenueSize.y / 3, spacing.lineToNode.y) - EPSILON,
+	};
 	const upright: Turn[] = [];
 	const level: Turn[] = [];
 	for (const v of ['up', 'down'] as const) {

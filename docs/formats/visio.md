@@ -85,7 +85,19 @@ Edits keep unknown records, block order and other CFB streams.
 - `page.addConnector(from, to)` draws a dynamic connector between two shapes. The first one also adds the `Dynamic connector` master and the style `Connector`. `line.connect(end, shapeId, pointIndex)` glues the end of a line to a connection point, and `disconnect` releases it.
 - Moving or resizing a shape moves the ends that are glued to it. Ends at connection points always follow, and a connector between two connection points, on the sides of shapes, inside them or with a direction of their own, is led again as Visio does. The route of a dynamic connector is written only where it is known to equal the one that Visio draws; otherwise the move is refused with `glued-connector` or `obstructed-connector`.
 - Routes follow the route style of the connector or its page, between rectangles, ellipses, convex polygons and groups, turned or not, and beside shapes that connectors are led around. Where right-angled connectors cross, one line gets the small arc, gap or corners that the page asks for (`LineJumpCode`, `LineJumpStyle` and the factors and directions beside them), and loses them when the other line goes away. Where the line that was led last jumps, this library finds that line by the jumps in the drawing.
-- Connectors that are glued to other shapes change too when a shape that they avoid comes near them or leaves, as in Visio. A shape is avoided while a connector is glued to it, or when its cell `ObjType` is 1. This holds for moving, resizing and deleting it, for a change of `ObjType`, for `addMasterInstance` and for `addConnector`; copies made with `duplicate` change nothing. It holds for connectors with one end that is not glued too, and for pages with any spacing (`AvenueSize`, `LineToNode`).
+- When a connector is drawn or a shape moves, Visio leads all connectors near it anew, one by one in the order in which they were drawn, and this library does so too. A connector whose cell `ConFixedCode` is 2 keeps its corners, and only its ends follow the shapes; with 3 it is led anew when a stretched line would get too short, and with 1 also when a shape comes in its way:
+
+  ```ts
+  const kept = createVsd();
+  const high = kept.pages[0].addShape({ kind: 'rectangle', pinX: 2, pinY: 8, width: 1, height: 1 });
+  const low = kept.pages[0].addShape({ kind: 'rectangle', pinX: 6, pinY: 4, width: 1, height: 1 });
+  const byHand = kept.pages[0].addConnector(high.id, low.id);
+  byHand.setFormula('ConFixedCode', '2');
+  high.transform = { ...high.transform!, pinY: 9 };
+  byHand.geometrySections[0].rows; // As many corners as before: only the lines at the ends follow.
+  ```
+
+- Connectors that are glued to other shapes change too when a shape that they avoid comes near them or leaves, as in Visio. A shape is avoided while a connector is glued to it, or when its cell `ObjType` is 1. This holds for moving, resizing and deleting it, for a change of `ObjType`, for `addMasterInstance` and for `addConnector`; copies made with `duplicate` change nothing. A line whose own `ObjType` is 0 or 1 is never led around a shape. It holds for connectors with one end that is not glued too, and for pages with any spacing (`AvenueSize`, `LineToNode`).
 - `doc.connectorRouting = 'simple'` writes a plain path instead of refusing. `doc.simpleRoutes` then lists each such connector with the reason. The connector stays glued, and Visio may draw it differently once one of its shapes is moved there.
 
 ## Shape data and other rows

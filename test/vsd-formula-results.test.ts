@@ -92,14 +92,32 @@ describe('results of VSD formulas with units, money and dates', () => {
 			else expect(result.kind === 'text' && result.value, formula).toBe(text);
 		}
 		expect(samples).toHaveLength(1866);
-		expect(refused).toBe(91);
+		expect(refused).toBe(87);
+	});
+
+	it.each([
+		['5.25', '0.00;(0.00)', '5.25'],
+		['-5.25', '0.00;(0.00)', '5.25'],
+		['-5.25', '0;\\(0\\)', '(5)'],
+		['-5.25 in', '0 u;\\-0.00 uu', '-5.25 inches'],
+		['-0.001', '0.00;""neg""', 'neg'],
+		['-1234.5', '#,##0.0;', '-1,234.5'],
+		['0', '0;(0);""zero""', 'zero'],
+		['0', '0.0;0.00', '0.0'],
+		['0', '0.00;;', '0.00'],
+		['3', ';0.0', ''],
+		['1234.5', '""a""0.0;""b;""0.0', 'a1234.5'],
+		['-1234.5', '""a""0.0;""b;""0.0', 'b;1234.5'],
+		['CY(-912.561,"USD")', '""(""0.00 U""("";$0.00 u""(""', '912.56 $('],
+	])('takes the form of the picture for %s in %s', (value, picture, text) => {
+		expect(run(`FORMAT(${value},"${picture}")`)).toEqual({ kind: 'text', value: text });
 	});
 
 	it.each([
 		'FORMAT(CY(5,"EUR"),"0 uu")',
 		'FORMAT(2 p 7.5,"u 0.0")',
 		'FORMAT(DATE(2020,1,1),"M/0")',
-		'FORMAT(-3,"0;0")',
+		'FORMAT(-3,"0;# #/8")',
 		'FORMAT(5,"0.d0")',
 		'CY(5,"SYS")',
 		'CY(3e12,"USD")',

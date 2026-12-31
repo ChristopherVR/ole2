@@ -116,6 +116,17 @@ them.
 `passing-shapes.json` holds 310 edits of a shape near a connector that joins two others, or over one of these,
 and the path of the connector before and after in Visio 16. `measure-passing-shapes.ps1` repeats them.
 
+`shapes-between.json` holds 440 connectors between two shapes with up to six others in the way, and the paths that
+Visio 16 drew. `led-routes.json` holds 280 that are glued to connection points, not glued at one or both ends, or join
+shapes that lie over each other. `measure-led-routes.ps1` repeats both.
+
+`page-events.json` holds 64 pages with several connectors, among them some that keep their path, and what each of up to
+nine events changed: connectors added, deleted or put in front or behind, and shapes moved or sized
+(`measure-page-events.ps1`). In the last 12 the shapes lie on a grid, and sides and lines lie exactly in line.
+
+`near-jumps.json` holds 100 pages with line jumps so near a corner or each other that Visio 16 leaves them out or draws
+them as one (`measure-near-jumps.ps1`).
+
 `line-jumps.json` holds 130 pages with two or three crossing connectors and various settings for line jumps, drawn
 and then changed in one session of Visio 16 (`measure-line-jumps.ps1`). `opened-line-jumps.json` holds 60 that were
 saved and opened again before one shape was moved or deleted, or a connector was deleted or added

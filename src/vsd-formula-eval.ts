@@ -909,7 +909,9 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 	}
 	const bare = picture.replace(/"[^"]*"|'[^']*'|\\./g, '');
 	const isNumber = /[#0]/.test(bare);
-	if (isNumber && value.kind === 'number' && amount.unit === UNIT_NUMBER && /[eE]/.test(bare.replace(/0E\+0/, ''))) return failValue();
+	if (isNumber && value.kind === 'number' && amount.unit === UNIT_NUMBER && /[eE]/.test(bare.replace(/0E\+0/g, ''))) {
+		return bare.includes(';') ? unsupported('unsupported-formula-picture') : failValue();
+	}
 	if (!numbered && !isNumber && (kind === 'date' || /^[dMyhHmsCcT]/.test(picture) || /\[([hmsdw])\1?\]/i.test(bare))) {
 		if (amount.value < 0) return failValue();
 		return formatDate(amount.value, picture, locale) ?? unsupported('unsupported-formula-picture');
@@ -919,8 +921,11 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 		const own = locale?.currency;
 		if (/[uU]/.test(picture) && !own) return unsupported('locale-dependent-formula');
 		let units = 0;
-		picture = picture.replace(/"[^"]*"|\$|u+|U+/g, (part) => {
+		picture = picture.replace(/"[^"]*"|\$|u+|U+|;/g, (part) => {
 			if (part[0] === '"') return part;
+			// Each form of the picture has a place for the unit of its own.
+			if (part === ';') units = 0;
+			if (part === ';') return part;
 			if (part === '$') return '';
 			if (units++) return '';
 			// `uu` writes the full name of the currency.
