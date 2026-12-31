@@ -248,11 +248,12 @@ export class PivotLayout {
 				this.#valueRecords[at]!.set(value, own.filter((record) => passed.has(key(record))));
 				continue;
 			}
+			const kept = this.#keepsEmpty();
 			const passed = this.#passing(filter, placed, this.#records, at);
-			if (!passed.size && placed.length > 1 && this.#records.length) this.#emptied.add(axis);
+			if (!passed.size && placed.length > 1 && (this.#records.length || kept) && !this.#chosen[at]!.at(-1)!.empties.length) this.#emptied.add(axis);
 			const test = (record: Record): boolean => passed.has(key(record));
-			// Once nothing is left there is no total to keep either.
-			this.#before = this.#records.length ? this.#records : undefined;
+			// Once nothing is left there is no total to keep either, unless items without data are.
+			if (this.#records.length || !kept) this.#before = this.#records.length ? this.#records : undefined;
 			this.#first ??= this.#records;
 			lines[at] = lines[at]!.filter(test);
 			this.#records = this.#records.filter(test);
@@ -358,10 +359,11 @@ export class PivotLayout {
 				if (this.#before && !this.#records.length && this.#keepsEmpty()) this.#left.set(line, { line, before: true });
 				continue;
 			}
-			const from = stale.get(path.filter((_, i) => axis[i] !== VALUES).join());
+			// A collapsed item has no items at the levels between it and the list of values.
+			const from = stale.get(path.filter((at, i) => axis[i] !== VALUES && at >= 0).join());
 			if (!from) continue;
 			let next = 0;
-			this.#left.set(line, { line: { ...line, path: path.map((at, i) => (axis[i] === VALUES ? at : from.path[next++]!)) }, before: from.before });
+			this.#left.set(line, { line: { ...line, path: path.map((at, i) => (axis[i] === VALUES || at < 0 ? at : from.path[next++]!)) }, before: from.before });
 		}
 	}
 
@@ -400,7 +402,8 @@ export class PivotLayout {
 		const open = (level: number, group: readonly Record[], path: number[]): void => {
 			const field = placed[level]!;
 			const groups = this.#split(field, group);
-			for (const item of this.#withoutData(field, path, group, groups, earlier)) groups.set(item, []);
+			const bare = new Set(this.#withoutData(field, path, group, groups, earlier));
+			for (const item of bare) groups.set(item, []);
 			// When another filter by value has left nothing, the items that had data before it take part.
 			if (!this.#records.length && !earlier.length)
 				for (const record of this.#under(this.#first ?? [], placed, path)) {
@@ -409,14 +412,20 @@ export class PivotLayout {
 				}
 			if ((opened += groups.size) > MAX_PATHS) refuse('pivot-table-too-large');
 			if (level < placed.length - 1) {
-				for (const [item, inner] of [...groups].sort(([a], [b]) => a - b)) open(level + 1, inner, [...path, item]);
+				for (const [item, inner] of [...groups].sort(([a], [b]) => a - b)) {
+					// A filter does not look into a collapsed item without data, so that one stays.
+					if (bare.has(item) && this.#view.fields[field]!.items![item]!.collapsed && !this.#under(this.#first ?? [], placed, [...path, item]).length) empties.push([...path, item]);
+					else open(level + 1, inner, [...path, item]);
+				}
 				return;
 			}
 			const totals = this.#ranking(field, filter.value, group);
+			// Where the filters before have left nothing, items keep the results they had.
+			const over = !this.#records.length && !earlier.length && this.#before !== undefined && this.#keepsEmpty();
 			const codes = new Map<number, number>();
 			// Without a number to add up, a result counts as zero too.
 			for (const [item, own] of groups) {
-				const left = own.length ? undefined : this.#staleRecords(axis, [...path, item]);
+				const left = own.length ? undefined : this.#staleRecords(axis, [...path, item]) ?? (over ? this.#under(this.#before!, placed, [...path, item]) : undefined);
 				const result = this.#summary(left ?? own, filter.value);
 				if (result && typeof result === 'object') codes.set(item, ERROR_CODES.get(result.error)!);
 				if (left && typeof result === 'number') totals.set(item, result);
@@ -898,8 +907,8 @@ export class PivotLayout {
 					else {
 						if (onRows && flags & FIELD_BITS.outline) add({ type: 0, path: next, value, ...(closed ? { closed } : {}) });
 						// Every field inside that shows items without data does so here too, but without results.
-						// Not so with a filter by value inside.
-						for (let open = level + 1; !chosen && open < (inside ? level + 2 : list); open++) {
+						// Not so with a filter by value inside, or for an item without data beside one.
+						for (let open = level + 1; !chosen && (group?.length || !applied.length) && open < (inside ? level + 2 : list); open++) {
 							if (!(fields[axis[open]!]!.flags & FIELD_BITS.showAll)) continue;
 							const from = lines.length;
 							const outer = inside;
