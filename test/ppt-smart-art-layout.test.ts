@@ -47,6 +47,15 @@ const loop = (body: string, axis = 'ch', type = 'node'): string => `<dgm:forEach
 const constraints = (...list: readonly string[]): string => `<dgm:constrLst>${list.map((item) => `<dgm:constr ${item}/>`).join('')}</dgm:constrLst>`;
 
 describe('drawing of SmartArt', () => {
+	it.each([
+		['an endless margin', 'type="lMarg" val="INF"', ''],
+		['a margin that is no number', 'type="tMarg" val="wide"', ''],
+		['a size below nothing', 'type="w" val="-5"', ''],
+		['an adjustment without a number', 'type="h" val="20"', '<dgm:adj val="0.1"/>'],
+	])('refuses a definition that leads to %s', (_, constraint, adjustment) => {
+		const node = box('item', alg('tx'), 'roundRect', `<dgm:presOf axis="self"/>${constraints(constraint)}`, 'node1').replace('<dgm:adjLst/>', `<dgm:adjLst>${adjustment}</dgm:adjLst>`);
+		expect(() => lay(box('all', alg('lin'), '', loop(node)))).toThrow(new Unlaid('Layout leads to sizes or places that cannot be drawn'));
+	});
 	// Places in EMU and sizes of texts in points as PowerPoint 16 stored them for the same graphics.
 	it.each([
 		['default', 'Water|Air|Fire and light|Earth|Wood', 700, 260, [[381992, 403, 2539379, 1523627], [3175310, 403, 2539379, 1523627], [5968627, 403, 2539379, 1523627], [1778651, 1777968, 2539379, 1523627], [4571968, 1777968, 2539379, 1523627]], [42, 42, 42, 42, 42]],

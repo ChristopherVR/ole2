@@ -32,7 +32,23 @@ const POINT = 12700;
 /** Steps after which a graphic counts as too large. PowerPoint's own layouts need a hundredth of it for fifty nodes. */
 const STEPS = 3e6;
 const MAX_NODES = 400;
-const emu = (millimetres: number): number => Math.round(millimetres * EMU);
+/** Whole number for the drawing part. Damaged definitions lead to sizes and places that no file can hold. */
+function whole(value: number): number {
+	const rounded = Math.round(value);
+	if (!(Math.abs(rounded) <= 0x7fffffff)) throw new Unlaid('Layout leads to sizes or places that cannot be drawn');
+	return rounded;
+}
+const emu = (millimetres: number): number => whole(millimetres * EMU);
+/** One of the words that a file can hold there. */
+function known(value: string, ...words: readonly string[]): string {
+	if (!words.includes(value)) throw new Unlaid(`Layout uses the unknown place ${value} of a text`);
+	return value;
+}
+/** Width or height of a shape. */
+function length(millimetres: number): number {
+	if (emu(millimetres) < 0) throw new Unlaid('Layout leads to sizes or places that cannot be drawn');
+	return emu(millimetres);
+}
 /** Properties of text runs that change the size of the lines. */
 const has = (node: XmlElement | undefined, name: string): boolean => ['1', 'true'].includes((node && attribute(node, name)) ?? '');
 
@@ -120,8 +136,8 @@ export function paragraphs(node: PresNode): Paragraph[] {
 }
 
 const frameOf = (name: string, x: number, y: number, w: number, h: number, rotation: number, flips: Readonly<Record<string, number>> = {}): XmlElement => {
-	const turn = Math.round(rotation * 60000);
-	return element(name, { ...(turn ? { rot: turn } : {}), ...flips }, [element('a:off', { x: emu(x), y: emu(y) }), element('a:ext', { cx: emu(w), cy: emu(h) })]);
+	const turn = whole(rotation * 60000);
+	return element(name, { ...(turn ? { rot: turn } : {}), ...flips }, [element('a:off', { x: emu(x), y: emu(y) }), element('a:ext', { cx: length(w), cy: length(h) })]);
 };
 function draw(shape: DrawnShape, look: Look, ink: XmlElement, index: number): XmlElement {
 	const { box, text } = shape;
@@ -178,7 +194,7 @@ const SINGLE: ReadonlySet<string> = new Set(['roundRect', 'round1Rect', 'snip1Re
 function geometry({ box, h }: DrawnShape): XmlElement {
 	const { shape } = box.node;
 	const preset = (name: string, values: readonly (readonly [string, number])[] = []): XmlElement =>
-		element('a:prstGeom', { prst: name }, [element('a:avLst', {}, values.map(([key, value]) => element('a:gd', { name: key, fmla: `val ${Math.round(value)}` })))]);
+		element('a:prstGeom', { prst: name }, [element('a:avLst', {}, values.map(([key, value]) => element('a:gd', { name: key, fmla: `val ${whole(value)}` })))]);
 	const link = box.link;
 	if (link?.points) {
 		const point = ([x, y]: readonly [number, number]): XmlElement => element('a:pt', { x: emu(x), y: emu(y) });
@@ -196,9 +212,10 @@ function geometry({ box, h }: DrawnShape): XmlElement {
 		return preset(first && last ? 'leftRightArrow' : first ? 'leftArrow' : 'rightArrow', values);
 	}
 	const values = [...shape.adjustments].sort((a, b) => a[0] - b[0]).map(([index, value]) => {
-		const name = index === 1 && SINGLE.has(shape.type) ? 'adj' : `adj${index}`;
+		const name = index === 1 && SINGLE.has(shape.type) ? 'adj' : `adj${whole(index)}`;
 		return [name, ANGLES[shape.type]?.includes(index) ? (((value % 360) + 360) % 360) * 60000 : value * 100000] as const;
 	});
+	if (shape.type !== 'none' && !/^[a-z][a-zA-Z0-9]*$/.test(shape.type)) throw new Unlaid(`Layout uses the unknown shape ${shape.type}`);
 	return preset(shape.type === 'none' ? 'rect' : shape.type, values);
 }
 
@@ -206,12 +223,12 @@ function writeText(shape: DrawnShape, text: Placed, look: Look): XmlElement[] {
 	const { box } = text;
 	const { params } = box.node.algorithm;
 	const param = (name: string, standard: string): string => params.get(name) ?? standard;
-	const inset = (name: string): number => Math.round(valueOf(box, name)! * POINT);
+	const inset = (name: string): number => whole(valueOf(box, name)! * POINT);
 	const below = box.paragraphs.some(({ level }) => level > 0);
 	const anchor = param(below ? 'txAnchorVertCh' : 'txAnchorVert', below ? 't' : 'mid');
 	const centred = param(below ? 'txAnchorHorzCh' : 'txAnchorHorz', 'none') === 'ctr';
 	const body = element('dsp:txBody', {}, [
-		element('a:bodyPr', { spcFirstLastPara: 0, vert: 'horz', wrap: 'square', lIns: inset('lMarg'), tIns: inset('tMarg'), rIns: inset('rMarg'), bIns: inset('bMarg'), numCol: 1, spcCol: 1270, anchor: anchor === 'mid' ? 'ctr' : anchor, anchorCtr: centred ? 1 : 0 }, [element('a:noAutofit'), ...look.text]),
+		element('a:bodyPr', { spcFirstLastPara: 0, vert: 'horz', wrap: 'square', lIns: inset('lMarg'), tIns: inset('tMarg'), rIns: inset('rMarg'), bIns: inset('bMarg'), numCol: 1, spcCol: 1270, anchor: anchor === 'mid' ? 'ctr' : known(anchor, 't', 'b'), anchorCtr: centred ? 1 : 0 }, [element('a:noAutofit'), ...look.text]),
 		element('a:lstStyle'),
 		...writeParagraphs(box, param, below),
 	]);
@@ -223,9 +240,9 @@ function writeText(shape: DrawnShape, text: Placed, look: Look): XmlElement[] {
 	return [body, frameOf('dsp:txXfrm', x, y, frame.w, frame.h, ((upright ? 0 : text.rotation) - shape.rotation + 360) % 360)];
 }
 function writeParagraphs(box: Box, param: (name: string, standard: string) => string, below: boolean): XmlElement[] {
-	const sizes = [Math.floor(valueOf(box, 'primFontSz')! + 1e-6), Math.floor(valueOf(box, 'secFontSz')! + 1e-6)] as const;
-	const share = (name: string, standard: number): XmlElement => element('a:spcPct', { val: Math.round(Number(param(name, String(standard))) * 1000) });
-	const align = below ? param('shpTxLTRAlignCh', 'l') : param('parTxLTRAlign', 'ctr');
+	const sizes = ['primFontSz', 'secFontSz'].map((type) => whole(Math.floor(valueOf(box, type)! + 1e-6))) as [number, number];
+	const share = (name: string, standard: number): XmlElement => element('a:spcPct', { val: whole(Number(param(name, String(standard))) * 1000) });
+	const align = known(below ? param('shpTxLTRAlignCh', 'l') : param('parTxLTRAlign', 'ctr'), 'l', 'ctr', 'r');
 	return box.node.content.flatMap((point) => paragraphsOf(point).map((source) => {
 		const level = levelOf(point, box.node);
 		const size = sizes[level ? 1 : 0];

@@ -170,8 +170,9 @@ export function valueOf(box: Box, type: string, level = box.parent ?? box, from 
 /** The same without the fixed relation that width and height can have. */
 export function frameOf(box: Box, type: string, level: Box, from = Infinity): number | undefined {
 	const value = plainValue(box, type, level, from);
-	const bound = (list: ReadonlyMap<Line, number> | undefined): number[] => [...(list ?? [])].map(([{ owner }, limit]) => limit * shrunk(box, type, owner, level, from));
-	const [least, most] = [Math.max(...bound(box.least.get(type))), Math.min(...bound(box.most.get(type)))];
+	let [least, most] = [-Infinity, Infinity];
+	for (const [{ owner }, limit] of box.least.get(type) ?? []) least = Math.max(least, limit * shrunk(box, type, owner, level, from));
+	for (const [{ owner }, limit] of box.most.get(type) ?? []) most = Math.min(most, limit * shrunk(box, type, owner, level, from));
 	// PowerPoint does not heed two bounds that leave nothing to choose.
 	const bounded = value === undefined || least >= most ? value : Math.max(least, Math.min(most, value));
 	if (bounded === undefined || !box.square || (type !== 'w' && type !== 'h')) return bounded;

@@ -62,9 +62,9 @@ function around(boxes: readonly Box[]): Frame | undefined {
 	return { x, y, w: Math.max(...frames.map((item) => item.x + item.w)) - x, h: Math.max(...frames.map((item) => item.y + item.h)) - y };
 }
 
-/** Whether a box makes its children smaller in both directions at once. */
 /** How much further apart than its own rules say a circle can put boxes. */
 const MAX_SPREAD = 100;
+/** Whether a box makes its children smaller in both directions at once. */
 const zooms = (box: Box): boolean => box.type === 'snake' || box.type === 'cycle' || (box.type === 'lin' && box.param('fallback', '1D') === '2D');
 /** Whether the text of a box turns with its shape. */
 export const turnsText = (box: Box): boolean => {
@@ -192,7 +192,7 @@ export class Arranger {
 		box.h = valueOf(box, 'h', box)!;
 	}
 	#textFits(box: Box, scale: number): boolean {
-		this.settings.budget.spend(box.paragraphs.length + 1);
+		this.settings.budget.spend(box.paragraphs.reduce((sum, { text }) => sum + 1 + text.length / 8, 1));
 		if (box.paragraphs.every(({ text }) => !text)) return true;
 		const frame = textPlace(box, box.w * scale * MM, box.h * scale * MM);
 		const of = (type: string): number => valueOf(box, type)!;
