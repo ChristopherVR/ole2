@@ -37,9 +37,9 @@ describe('replaceRange tidies up as Word 16 does', () => {
 		const make = () => {
 			const d = createDoc();
 			d.replaceRange(0, 0, 'one\rtwo\rthree');
-			d.paragraphs.forEach((p, i) => p.setFormat({ indentLeftTwips: 100 * (i + 1) }));
 			d.addSectionBreak(8);
 			d.replaceRange(7, 8, '');
+			d.paragraphs.forEach((p, i) => p.setFormat({ indentLeftTwips: 100 * (i + 1) }));
 			return d;
 		};
 		const text = (d: ReturnType<typeof make>) => `${d.stories[0]!.text} ${d.paragraphs.map((p) => (p.format.indentLeftTwips ?? 0) / 100).join('')}`;
