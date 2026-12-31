@@ -372,41 +372,39 @@ function inOldOrder<T extends { name: string }>(members: readonly T[], old: read
  * `steps` are the members one after another; a part ends at `undefined` and where a member comes back.
  */
 export function mergedOrder<T extends object>(steps: readonly (T | undefined)[]): T[] {
-	const next = new Map<T | undefined, T | undefined>();
-	const previous = new Map<T | undefined, T | undefined>();
-	const link = (a: T | undefined, b: T | undefined): void => void (next.set(a, b), previous.set(b, a));
-	link(undefined, undefined);
-	const insert = (member: T, after: T | undefined): void => {
-		const follower = next.get(after);
-		link(after, member);
-		link(member, follower);
-	};
+	// What stands right before each member in any part, in order of appearance.
+	const before = new Map<T, T[]>();
 	let part = new Set<T>();
 	let last: T | undefined;
-	let waiting: T[] = [];
-	const place = (before: T | undefined): void => {
-		for (const member of waiting) insert(member, previous.get(before));
-		waiting = [];
-	};
 	for (const member of steps) {
 		if (!member || part.has(member)) {
-			place(undefined);
 			part = new Set();
 			last = undefined;
 		}
 		if (!member) continue;
 		part.add(member);
-		if (next.has(member)) place(member);
-		else if (last === undefined) {
-			waiting.push(member);
-			continue;
-		} else insert(member, last);
+		const known = before.get(member);
+		if (!known) before.set(member, last ? [last] : []);
+		else if (last && known.at(-1) !== last) known.push(last);
 		last = member;
 	}
-	place(undefined);
-	const out: T[] = [];
-	for (let member = next.get(undefined); member !== undefined; member = next.get(member)) out.push(member);
-	return out;
+	const out = new Set<T>();
+	const seen = new Set<T>();
+	for (const first of before.keys()) {
+		const open = seen.has(first) ? [] : [{ member: first, at: 0 }];
+		seen.add(first);
+		while (open.length) {
+			const top = open.at(-1)!;
+			const next = before.get(top.member)![top.at++];
+			if (!next) out.add(open.pop()!.member);
+			// Parts that contradict each other come in order of appearance.
+			else if (!seen.has(next)) {
+				seen.add(next);
+				open.push({ member: next, at: 0 });
+			}
+		}
+	}
+	return [...out];
 }
 
 /** Members of a hierarchy as a tree. */
@@ -745,12 +743,13 @@ export class CubeTable {
 		);
 	}
 
-	/** Members inside others: those with a place come in its order, the others where the cells have them. */
+	/** Members inside others, as the cells have them; those with a place of their own change places among each other. */
 	#ordered(outer: readonly Member[], ranks: ReadonlyMap<string, number> | undefined): Member[] {
 		return outer.flatMap(({ inner, steps }) => {
 			if (!ranks) return mergedOrder(steps);
 			const known = [...inner.values()].filter(({ name }) => ranks.has(name)).sort((a, b) => ranks.get(a.name)! - ranks.get(b.name)!);
-			return known.length === inner.size ? known : mergedOrder([...known, undefined, ...steps]);
+			let at = 0;
+			return known.length === inner.size ? known : mergedOrder(steps).map((member) => (ranks.has(member.name) ? known[at++]! : member));
 		});
 	}
 
@@ -825,9 +824,11 @@ export class CubeTable {
 		}
 		const shown = new Set<number>();
 		const listed = new Map<number, readonly XlsPivotCubeMember[]>();
+		const ordered = new Set<number>();
 		for (const at of owners) {
 			const fields = levels.get(at)!;
 			const order = this.#ranks(at, cube.levels);
+			for (const field of order.keys()) ordered.add(field);
 			let members = this.#ordered([trees.get(at)!], order.get(fields[0]!));
 			if (!cells.length) {
 				// The members that the table knows stay.
@@ -913,7 +914,7 @@ export class CubeTable {
 				Object.assign(this.#cube.fields[i]!, this.#cube.hierarchies[owner]?.axis === 0 ? { hierarchy: owner, flags: 1 } : { hierarchy: -1 });
 			}
 		});
-		return this.#cache(cells, levels);
+		return this.#cache(cells, levels, ordered);
 	}
 
 	/** A member as a caller names it. */
@@ -938,6 +939,7 @@ export class CubeTable {
 	#cache(
 		cells: readonly { paths: ReadonlyMap<number, readonly { at: number }[]>; values: Readonly<Record<string, XlsCellValue>> }[],
 		levels: ReadonlyMap<number, readonly number[]>,
+		ordered: ReadonlySet<number>,
 	): PivotCacheData {
 		const view = this.#view;
 		const key = (places: readonly (readonly [number, number])[], value: number): string =>
@@ -1012,6 +1014,7 @@ export class CubeTable {
 			own: fields.length,
 			records,
 			cube: {
+				ordered,
 				alone: new Set(this.#cube.fields.flatMap(({ hierarchy }, field) => (hierarchy >= 0 && this.#cube.hierarchies[hierarchy]!.all === '' ? [field] : []))),
 				exists: (places) => places.every(([a, x]) => places.every(([b, y]) => a >= b || dimensions[a] !== dimensions[b] || pairs.has(`${a},${x},${b},${y}`))),
 				order: (places) => {

@@ -701,9 +701,12 @@ export class PivotLayout {
 		const { cube } = this.#cache;
 		if (cube) {
 			// The members of a cube come as the query on it had them, inside each outer one, or by their captions.
-			if (!rule && whole < 0 && (flags & FIELD_BITS.autoSort || this.#view.fields[field]!.items!.some(({ cache }, at) => cache !== at))) return items.sort((a, b) => a - b);
-			const first = new Map(items.map((at) => [at, cube.order([...this.#outer(field, groups.get(at)?.[0]), [field, at]])]));
-			items.sort((a, b) => first.get(a)! - first.get(b)!);
+			if (cube.ordered.has(field)) items.sort((a, b) => a - b);
+			else if (!rule && whole < 0 && (flags & FIELD_BITS.autoSort || this.#view.fields[field]!.items!.some(({ cache }, at) => cache !== at))) return items.sort((a, b) => a - b);
+			else {
+				const first = new Map(items.map((at) => [at, cube.order([...this.#outer(field, groups.get(at)?.[0]), [field, at]])]));
+				items.sort((a, b) => first.get(a)! - first.get(b)!);
+			}
 		}
 		if ((!rule && !(flags & FIELD_BITS.autoSort)) || sortBy < 0) return items;
 		const up = rule ? rule.up : (flags & FIELD_BITS.ascending) !== 0;
