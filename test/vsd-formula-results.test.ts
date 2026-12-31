@@ -73,6 +73,13 @@ describe('results of VSD formulas with units, money and dates', () => {
 		}
 	});
 
+	it('does not search through endless fractions', () => {
+		const start = performance.now();
+		expect(run(`FORMAT(3.3+0,"# #/${'#'.repeat(3)}")`)).toMatchObject({ value: '3 3/10' });
+		expect(() => run(`FORMAT(3.3+0,"# #/${'#'.repeat(40)}")`)).toThrow('unsupported-formula');
+		expect(performance.now() - start).toBeLessThan(2_000);
+	});
+
 	it('has the texts of Visio 16 for pictures put together at random', { timeout: 30_000 }, () => {
 		const samples = JSON.parse(new TextDecoder().decode(read('picture-results.json'))) as [string, string][];
 		let refused = 0;

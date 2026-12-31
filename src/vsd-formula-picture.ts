@@ -152,10 +152,14 @@ function digits(value: number, mask: string): string | undefined {
 	return kept ? `${shown}.${kept}` : shown;
 }
 
+/** Most digits below the line of a fraction for which one can be the nearest. */
+const MAX_BOTTOM = 4;
 /** A number with a fraction. Eighths stay eighths. */
 function fraction(value: number, wholeForm: string, top: string, bottom: string): string | undefined {
 	const fixed = /^\d+$/.test(bottom) && Number(bottom) > 0 ? Number(bottom) : undefined;
 	if (!fixed && !/^#+$/.test(bottom)) return undefined;
+	// With more digits there are always others as near, and going through them all takes ever longer.
+	if (!fixed && bottom.length > MAX_BOTTOM && value % 1) return undefined;
 	// A comma before the first digit does not part thousands here.
 	const whole = wholeForm.replace(/^,+/, '');
 	const main = Math.floor(value);
@@ -165,7 +169,7 @@ function fraction(value: number, wholeForm: string, top: string, bottom: string)
 	else {
 		let error = Infinity;
 		let isEven = false;
-		for (let under = 1; under < 10 ** bottom.length; under++) {
+		for (let under = 1; under < 10 ** Math.min(bottom.length, MAX_BOTTOM); under++) {
 			const over = Math.round(rest * under);
 			const next = Math.abs(over / under - rest);
 			// Of two fractions that are equally near sometimes the first is taken and sometimes the second.
