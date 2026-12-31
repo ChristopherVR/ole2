@@ -412,6 +412,8 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 				if (operator === 'lte' && isFont(type) && refType && isFont(refType) && factor < 1) {
 					// A share of another font binds once that font became smaller, in whole points.
 					bounds.get(type)!.set(line, base < (source?.values.get(refType) ?? 0) ? Math.round(value) : Infinity);
+					// It goes before a smaller share of the same font.
+					if (box.lines.some(({ constraint: other, source: from, targets: others }) => from === source && other.type === type && other.refType === refType && other.operator === 'none' && other.factor < factor && others.includes(target))) target.values.set(type, value);
 					continue;
 				}
 				bounds.get(type)!.set(line, value);
