@@ -436,7 +436,8 @@ All of these were compared with Visio 16.
   4,950 new networks from connection points wrongly; the kinds that differed are refused now. 5,900 connectors were made
   with sides that are nearly level or shapes that hardly face each other, half of them on a grid of 1/16 inch. 1.2.0 wrote
   about 30 of them wrongly. After each round the kinds that differed were refused, and the last round of 1,100 still had
-  one, which is refused too. `led-loose.json` holds 1,113 samples of all this.
+  one, which is refused too. A last check of 900 connectors of all kinds had one from the top of a shape around a wider
+  one below it; that is refused too. `led-loose.json` holds 1,116 samples of all this.
 - **Pages with several connectors.** 750 pages were drawn event by event in Visio and by this package, again with new
   numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
   connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the

@@ -92,6 +92,7 @@ describe('VSD connectors with an end that is not glued, networks and nearly leve
 		['loose', { right: 289, unknown: 443 }],
 		['network', { right: 108, unknown: 128 }],
 		['near', { right: 76, unknown: 69 }],
+		['wider', { right: 0, unknown: 3 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {
 		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
 	});
@@ -111,8 +112,8 @@ describe('VSD lines of others in front of a whole shape', () => {
 describe('VSD connectors between a point and a whole shape', () => {
 	const samples = read('led-point-shape.json');
 	it.each([
-		['any', { right: 176, unknown: 74 }],
-		['facing', { right: 152, unknown: 98 }],
+		['any', { right: 175, unknown: 75 }],
+		['facing', { right: 151, unknown: 99 }],
 		['close', { right: 129, unknown: 71 }],
 		['inside', { right: 136, unknown: 7 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {

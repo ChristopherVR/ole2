@@ -110,6 +110,12 @@ function isNetworkDoubtful(path: readonly Point[], from: VsdDoubtEnd, to: VsdDou
 		: path.length === 3 && Math.max(gapX, gapY) < CLOSE + 0.05;
 }
 
+/** Whether a line leaves a point at the top and goes back down around a wider whole shape. It takes the left side in
+ * most samples and the right one in others. */
+function isAroundWider([start, next]: readonly [Point, Point], own: VsdBox, whole: VsdBox): boolean {
+	return isUpright(start, next) && next.y > start.y && whole.top < own.bottom && whole.left < own.left - EPSILON && whole.right > own.right + EPSILON;
+}
+
 /** Whether Visio may take another way than this path between right angles. */
 export function isVsdWayDoubtful(path: readonly Point[], from: VsdDoubtEnd, to: VsdDoubtEnd, style: number): boolean {
 	const [a, b] = [from.at?.box ?? from.box, to.at?.box ?? to.box];
@@ -126,5 +132,7 @@ export function isVsdWayDoubtful(path: readonly Point[], from: VsdDoubtEnd, to: 
 		if (isDownTwice(path, gapX, gapY, facing)) return true;
 		if (path.length > 5 && Math.max(gapX, gapY) < CLOSE - EPSILON && isShortOutside(path, [a, b])) return true;
 	}
+	if (path.length === 5 && !from.free && !to.free && !!from.at !== !!to.at &&
+		(from.at ? isAroundWider([path[0]!, path[1]!], a, b) : isAroundWider([path.at(-1)!, path.at(-2)!], b, a))) return true;
 	return style === NETWORK && !!(from.at || to.at) && isNetworkDoubtful(path, from, to, [a, b], gapX, gapY, facing);
 }
