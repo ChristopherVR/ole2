@@ -48,6 +48,25 @@ describe('charts of Microsoft Graph', () => {
 		expect(away.filter((value) => value < 3).length).toBeGreaterThanOrEqual(8);
 		expect(Math.max(...away)).toBeLessThan(6);
 	});
+	it('puts the webs of radar charts where Graph does', () => {
+		const folder = new URL('./fixtures/xls/', import.meta.url);
+		const book = new Uint8Array(readFileSync(new URL('workbook-graph-radar.xls', folder)));
+		const radars = JSON.parse(readFileSync(new URL('workbook-graph-radar.expected.json', folder), 'utf8')) as Case[];
+		const sources = [...new Set(parseOle2(book).entries.map(({ name }) => name).filter((name) => /^MBD/.test(name)))].map((name) => {
+			const document = graphToWorkbook(readCompoundFileStream(book, [name, 'Workbook'])!);
+			return chartSource(document, document.sheets.flatMap((sheet) => sheet.charts)[0]!.snapshot);
+		});
+		expect(sources).toHaveLength(radars.length);
+		for (const { names, size: [width, height], plot } of radars) {
+			const source = sources.find((item) => {
+				const p = new ChartPainter(item, 100, 100, new EmfCanvas(100, 100));
+				return p.series.length === names.length && p.series.every(({ title }, i) => title === names[i]);
+			})!;
+			const { inner } = paintChart(new EmfCanvas(width, height), source, width, height);
+			const away = [inner.x - 4 - plot[0], inner.y - 4 - plot[1], inner.w - plot[2], inner.h - plot[3]].map(Math.abs);
+			expect(Math.max(...away), names.join()).toBeLessThan(7);
+		}
+	});
 	it('keeps lines hidden that an edit does not touch', () => {
 		const item = cases.find(({ names }) => names.length < 3)!;
 		const { stream } = objectOf(item);

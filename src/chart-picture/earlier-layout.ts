@@ -304,8 +304,10 @@ export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels
 	const broken = labels.map((text) => fold(text, w * 0.215, look));
 	const widest = Math.max(0, ...broken.flat().map((line) => widthOf(line, look)));
 	const most = Math.max(1, ...broken.map((lines) => lines.length));
-	const high = h * 0.9365 - 37.5 - heightOf(look) * (2 + (most - 1) * 2.2);
-	return { size: Math.max(10, Math.min(w - 44 - widest * 2, high)), low: Math.min(h * 0.3, Math.max(0, 10 - high) / 2) };
+	const line = heightOf(look);
+	const [edge, side, first, next] = look.graph ? [28.5, 20 + line * 2, 3.1, 2.15] : [37.5, 44, 2, 2.2];
+	const high = h * 0.9365 - edge - line * (first + (most - 1) * next);
+	return { size: Math.max(10, Math.min(w - side - widest * 2, high)), low: Math.min(h * 0.3, Math.max(0, 10 - high) / 2) };
 }
 /** Lines of such a label beside a web of a size: broken again for the room that is left. */
 export const webLabel = (text: string, wide: number, size: number, look: TextLook): string[] => fold(text, Math.max(look.size * 2, (wide - size) / 2 - 3), look);
