@@ -71,6 +71,8 @@ export function endsOf(conn: Box): readonly [Box, Box] | undefined {
 		let [item, level]: [Box, Box | undefined] = isBranch ? [parent, parent.parent] : [conn, parent];
 		for (; level; [item, level] = [level, level.parent]) {
 			for (let i = level.children.indexOf(item) - 1; i >= 0; i--) {
+				// The other list of a node does not hold its root.
+				if (isBranch && level.type === 'hierRoot' && level.children[i]!.type === 'hierChild') continue;
 				const found = endIn(level.children[i]!, from, !!from);
 				if (found) return found;
 			}
