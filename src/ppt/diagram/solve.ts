@@ -397,6 +397,8 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 			else if (operator === 'none' && target.fixed.has(type)) continue;
 			if (operator === 'none' || operator === 'equ') target.factors.set(type, factor);
 			if (operator === 'gte' || operator === 'lte') {
+				// A side that is no more than one that follows it is not bound by that.
+				if (own && operator === 'lte' && refType !== type && box.lines.some(({ constraint: other, targets: [first] }) => first === box && other.type === refType && other.refType === type && other.operator === 'none' && other.factor * factor >= 1)) continue;
 				const bounds = operator === 'gte' ? target.least : target.most;
 				if (!bounds.has(type)) bounds.set(type, new Map());
 				if (operator === 'lte' && isFont(type) && refType && isFont(refType) && factor < 1) {
