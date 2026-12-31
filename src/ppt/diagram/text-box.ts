@@ -5,8 +5,9 @@
  * @module ppt/diagram/text-box
  */
 
-import { lineHeight, textWidth } from '../../chart-picture/emf-canvas.js';
+import { lineHeight } from '../../chart-picture/emf-canvas.js';
 import { Unlaid } from './definition.js';
+import { wordWidth } from './word-width.js';
 
 export interface Frame {
 	readonly x: number;
@@ -134,7 +135,7 @@ const DASHED = /(?=[^-–—])(?<=[^-–—][-–—]+)/;
 export function lineCount(text: string, room: number, size: number, bold: boolean, face: string, breaks = false): number | undefined {
 	let lines = 1;
 	let used = 0;
-	const blank = textWidth(' ', size, bold, face);
+	const blank = wordWidth(' ', size, bold, face);
 	for (const part of text.split(/[\v\n]/)) {
 		if (part !== text && used) {
 			lines++;
@@ -144,14 +145,14 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 			let gap = blank;
 			// A line may end after a hyphen or dash inside a word, and after no other sign.
 			for (const piece of word.split(DASHED)) {
-				const width = textWidth(piece, size, bold, face);
-				if (width > room - 0.01) {
+				const width = wordWidth(piece, size, bold, face);
+				if (width > room) {
 					if (!breaks) return undefined;
 					if (used) lines++;
 					used = 0;
 					for (const sign of piece) {
-						const wide = textWidth(sign, size, bold, face);
-						if (used && used + wide > room - 0.01) {
+						const wide = wordWidth(sign, size, bold, face);
+						if (used && used + wide > room) {
 							lines++;
 							used = 0;
 						}
@@ -160,7 +161,7 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 					gap = 0;
 					continue;
 				}
-				if (used && used + gap + width > room - 0.01) {
+				if (used && used + gap + width > room) {
 					lines++;
 					used = width;
 				} else used += (used ? gap : 0) + width;
