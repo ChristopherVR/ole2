@@ -135,8 +135,24 @@ describe('another layout, style and colours by name', () => {
 		expect(tree(art)).toBe('Plan Ask -Decide Check & learn');
 		expect(numbers(shape)).toEqual(['1', '2', '3']);
 		art.setLayout(NUMBERED.replace('NumberedLinearArrowProcess', 'NumberedTitleCardList'));
-		expect(numbers(shape)).toEqual(['01', '02', '03']);
+		// Numbers that are there stay as they are.
+		expect(numbers(shape)).toEqual(['1', '2', '3']);
+		expect(numbers(add(document, { layout: NUMBERED.replace('NumberedLinearArrowProcess', 'NumberedTitleCardList') }))).toEqual(['01', '02', '03']);
+	});
+	it('keeps the numbers of a layout as texts where another one shows them', () => {
+		const document = deck();
+		const shape = add(document, { layout: NUMBERED });
+		const art = shape.smartArt!;
+		// The arrows of a process stand between the nodes, those of a cycle after each.
 		art.setLayout(`${LAYOUT}process1`);
-		expect(numbers(shape)).toEqual(['', '', '']);
+		expect(numbers(shape)).toEqual(['1', '2', '']);
+		art.addNode('Last');
+		expect(numbers(shape)).toEqual(['1', '2', '3', '']);
+		art.setLayout(`${LAYOUT}cycle2`);
+		expect(numbers(shape)).toEqual(['1', '2', '3', '']);
+		art.setLayout(`${LAYOUT}default`);
+		expect(numbers(shape)).toEqual(['', '', '', '']);
+		art.setLayout(NUMBERED);
+		expect(numbers(shape)).toEqual(['1', '2', '3', '4']);
 	});
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PptDocument, type PptFallbackRequest, type PptShape, type PptSmartArtOptions } from '../src/ppt-document.js';
 import { layOutGraphic } from '../src/ppt/diagram/index.js';
 import { Unlaid } from '../src/ppt/diagram/definition.js';
+import { isProven, layoutId } from '../src/ppt/diagram/proven.js';
 import { stockColors, stockStyle } from '../src/ppt/diagram/stock.js';
 import { parseXml, writeXml } from '../src/ppt/ooxml/xml.js';
 import { drawDiagram } from '../src/ppt/render/diagram-picture.js';
@@ -64,12 +65,41 @@ describe('drawing of SmartArt', () => {
 		['process2', 'Start here|And end over there', 700, 260, [[3256570, 403, 2376859, 1320477], [4197410, 1353892, 495179, 594214], [3256570, 1981119, 2376859, 1320477]], [34, 0, 34]],
 		['cycle2', 'Start here|And end over there', 420, 380, [[784, 1347762, 2130474, 2130474], [1965267, 1046652, 1328278, 719035], [3202741, 1347762, 2130474, 2130474], [2040453, 3060312, 1328278, 719035]], [31, 0, 31, 0]],
 		['orgChart1', 'Board|-Money|-People|-Law', 420, 380, [[2667000, 2249258, 1886922, 327482], [2621280, 2249258, 91440, 327482], [780077, 2249258, 1886922, 327482], [1887280, 1469538, 1559439, 779719], [358, 2576741, 1559439, 779719], [1887280, 2576741, 1559439, 779719], [3774202, 2576741, 1559439, 779719]], [0, 0, 0, 40, 40, 40, 40]],
+		['hChevron3', 'Ideas|Drafts and first tests|Launch', 700, 260, [[3906, 967754, 3416225, 1366490], [2736887, 967754, 3416225, 1366490], [5469867, 967754, 3416225, 1366490]], [32, 32, 32]],
+		['equation1', 'Ideas|Drafts and first tests|Launch', 700, 260, [[1494, 660207, 1981584, 1981584], [2143984, 1076340, 1149318, 1149318], [3454207, 660207, 1981584, 1981584], [5596696, 1076340, 1149318, 1149318], [6906920, 660207, 1981584, 1981584]], [29, 0, 29, 0, 29]],
+		['pyramid1', 'Ideas|Drafts and first tests|Launch', 700, 260, [[2963333, 0, 2963333, 1100666], [1481666, 1100666, 5926666, 1100666], [0, 2201333, 8890000, 1100666]], [36, 36, 36]],
+		['pyramid3', 'Ideas|Drafts and first tests|Launch', 700, 260, [[0, 0, 8890000, 1100666], [1481666, 1100666, 5926666, 1100666], [2963333, 2201333, 2963333, 1100666]], [36, 36, 36]],
+		['hierarchy2', 'Water|-Salt|Wind|-Gusts from the west|-Calm', 440, 300, [[25796, 1860, 2306835, 1153417], [2332632, 551323, 922734, 54492], [3255367, 1860, 2306835, 1153417], [25796, 1991506, 2306835, 1153417], [2225824, 2209361, 1136350, 54492], [3255367, 1328291, 2306835, 1153417], [2225824, 2872576, 1136350, 54492], [3255367, 2654721, 2306835, 1153417]], [36, 0, 36, 36, 0, 36, 0, 36]],
 	] as const)('puts the shapes of %s where PowerPoint does', (layout, tree, width, height, places, sizes) => {
 		const found = shapesIn(drawing(added(layout, tree, width, height)));
 		expectPlaces(found, places, width);
 		expect(found.map(({ text }) => text).filter(Boolean).join('|')).toBe(tree.replace(/(^|\|)-+/g, '$1'));
 		// An arrow without a text has no size that can be seen.
 		found.forEach(({ size, text }, i) => text && expect(Math.abs(size - sizes[i]!)).toBeLessThanOrEqual(1));
+	});
+	it('stands assistants between a root and what is below it', () => {
+		// Two columns that begin at the same edge, row by row; measured in PowerPoint.
+		const people = [['Boss', 1], ['Ann', 2, true], ['Ann aide', 3, true], ['Bob', 2, true], ['Cid', 2, true], ['Dan', 2, true], ['Dora', 3], ['Dirk', 3], ['Team', 2]] as const;
+		const found = shapesIn(drawing(added('orgChart1', '', 560, 400, { nodes: people.map(([text, level, assistant = false]) => ({ text, level, assistant })) }))).filter(({ text }) => text);
+		const places: Readonly<Record<string, readonly number[]>> = {
+			Boss: [2998619, 1119], Team: [2998619, 4545502], Ann: [2353231, 758516], 'Ann aide': [1707844, 1515913], Bob: [3644007, 758516], Cid: [1707844, 2273310], Dan: [3644007, 2273310], Dora: [4337399, 3030708], Dirk: [4337399, 3788105],
+		};
+		expect(found.map(({ text }) => text).sort()).toEqual(Object.keys(places).sort());
+		expectPlaces(found, found.map(({ text }) => [...places[text]!, 1066756, 533378]), 560);
+	});
+	it('lays many assistants out in bounded time', () => {
+		const start = performance.now();
+		const people = [{ text: 'Head' }, ...Array.from({ length: 150 }, (_, i) => ({ text: `A${i}`, level: 2, assistant: true }))];
+		const found = shapesIn(drawing(added('orgChart1', '', 500, 500, { nodes: people })));
+		expect(found.length === 1 || found.filter(({ text }) => text).length === 151).toBe(true);
+		expect(performance.now() - start).toBeLessThan(20_000);
+	});
+	it('breaks lines after hyphens and dashes only', () => {
+		const size = (text: string): number => shapesIn(drawing(added('cycle2', `${text}|B`, 420, 380)))[0]!.size;
+		const whole = size('Kickxoff');
+		for (const text of ['Kick-off', 'Kick–off', 'Kick—off', 'Kick--off']) expect(size(text), text).toBeGreaterThan(whole * 1.2);
+		for (const text of ['Kick/off', 'Kick_off', 'Kick.off']) expect(size(text), text).toBeLessThan(whole * 1.2);
+		expect(size(`x${'-'.repeat(20000)}`)).toBeGreaterThan(0);
 	});
 	it('follows texts, colours, style and size', () => {
 		const shape = added('process1', 'One|Two', 600, 300);
@@ -95,15 +125,16 @@ describe('drawing of SmartArt', () => {
 		const reasons: string[] = [];
 		const document = deck((request) => { reasons.push(request.reason); return undefined; });
 		const add = (more: Partial<PptSmartArtOptions>): PptShape => document.slides[0]!.addSmartArt({ bounds: { x: 80, y: 80, width: 4000, height: 3000 }, layout: `${BASE}layout/process1`, nodes: nodesOf('One|Two'), ...more });
-		for (const more of [{ layout: `${BASE}layout/gear1` }, { layout: `${BASE}layout/chevron1` }, { layout: `${BASE}layout/hList1` }, { style: `${BASE}quickstyle/3d1` }]) expect(shapesIn(drawing(add(more))).map(({ text }) => text)).toEqual(['One|Two']);
-		expect(shapesIn(drawing(add({ layout: `${BASE}layout/orgChart1`, nodes: [{ text: 'Head' }, { text: 'Help', level: 2, assistant: true }] })))).toHaveLength(1);
+		for (const more of [{ layout: `${BASE}layout/radial2` }, { layout: `${BASE}layout/chevron1` }, { layout: `${BASE}layout/gear1` }, { style: `${BASE}quickstyle/3d1` }]) expect(shapesIn(drawing(add(more))).map(({ text }) => text)).toEqual(['One|Two']);
+		// The stand-in for this one shows a single level.
+		expect(shapesIn(drawing(add({ layout: `${BASE}layout/pyramid1`, nodes: nodesOf('One|-Two') })))).toHaveLength(1);
 		document.getBytes();
 		expect(reasons).toEqual([
 			'SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does',
 			'SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does',
 			'SmartArt has to be laid out again: PowerPoint has not stored the layout of the SmartArt in the file yet',
 			'SmartArt has to be laid out again: PowerPoint has not stored the style of the SmartArt in the file yet',
-			'SmartArt has to be laid out again: Assistants are not laid out here',
+			'SmartArt has to be laid out again: PowerPoint has not stored the layout of the SmartArt in the file yet',
 		]);
 	});
 });
@@ -192,7 +223,18 @@ describe('layouts of the caller', () => {
 		expect(refused(deep)).toBe('');
 		expect(performance.now() - start).toBeLessThan(20_000);
 	});
-	it.each([['an unknown algorithm', alg('spiral'), /algorithm spiral/], ['a pyramid', alg('pyra'), /algorithm pyra/]])('refuses %s', (_, algorithm, message) => {
+	it('makes the other side smaller where a side has a least share of it', () => {
+		const body = constraints('type="w" for="ch" forName="arrow" refType="w" fact="0.5"', 'type="h" for="ch" forName="arrow" refType="h" fact="0.3"', 'type="h" for="ch" forName="arrow" refType="w" refFor="ch" refForName="arrow" op="gte" fact="0.75"');
+		const [arrow] = lay(box('top', alg('composite'), '', body + box('arrow', alg('sp'), 'upArrow', '', 'node1')), 1);
+		// 60 points high in a frame of 300 by 200, so 80 wide and not 150.
+		expect(arrow!.place.slice(2).map((size) => Math.round(size / 12700))).toEqual([80, 60]);
+	});
+	it('knows a layout by the identifier that PowerPoint gives it in the older format', () => {
+		const id = 'urn:microsoft.com/office/officeart/2024/layout/NumberedTitleList';
+		expect([id, `${id}#1`].map((name) => isProven(layoutId(name)))).toEqual([true, true]);
+		expect(['urn:microsoft.com/office/officeart/2005/8/layout/toString', 'default', '2005/8/layout/gear2'].map(isProven)).toEqual([false, false, false]);
+	});
+	it.each([['an unknown algorithm', alg('spiral'), /algorithm spiral/], ['a pyramid on its side', alg('pyra', { linDir: 'fromL' }), /pyramid of another kind/]])('refuses %s', (_, algorithm, message) => {
 		expect(() => lay(box('top', algorithm, '', loop(box('n', alg('tx'), 'rect', '<dgm:presOf axis="self"/>', 'node1'))))).toThrow(message);
 	});
 });

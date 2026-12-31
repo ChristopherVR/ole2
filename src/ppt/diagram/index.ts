@@ -12,7 +12,7 @@ import type { Theme } from '../render/theme.js';
 import { readLayout, Unlaid } from './definition.js';
 import { drawGraphic } from './drawing.js';
 import { isProven, layoutId } from './proven.js';
-import { stockColors, stockLayout, stockStyle } from './stock.js';
+import { isFlat, stockColors, stockLayout, stockStyle } from './stock.js';
 
 export { Unlaid } from './definition.js';
 
@@ -39,7 +39,11 @@ export function layOutGraphic({ data, layout, style, colors, theme, width, heigh
 	const proven = isProven(id);
 	if (!proven && isBuiltIn(id)) throw new Unlaid('Layout is not laid out here as PowerPoint does');
 	for (const part of ['dgm:bg', 'dgm:whole']) if (child(data, part)?.children.length) throw new Unlaid('SmartArt has a background of its own');
-	if (!layout && points.some((point) => attribute(point, 'type') === 'asst')) throw new Unlaid('Assistants are not laid out here');
+	if (!layout && isFlat(id)) {
+		const root = attribute(points.find((point) => attribute(point, 'type') === 'doc') ?? data, 'modelId');
+		const links = childrenNamed(child(data, 'dgm:cxnLst') ?? data, 'dgm:cxn').filter((link) => (attribute(link, 'type') ?? 'parOf') === 'parOf');
+		if (links.some((link) => attribute(link, 'srcId') !== root)) unknown('layout');
+	}
 	const shapes = drawGraphic({
 		data, theme, width, height,
 		layout: layout ? readLayout(layout) : (stockLayout(id) ?? unknown('layout')),

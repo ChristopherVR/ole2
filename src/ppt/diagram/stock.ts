@@ -18,7 +18,7 @@ const selector = (relation: string | undefined, name = '', points = 'all'): Sele
 /** Constraints such as `h@ch:node = w@ch:node * 0.6`; `==` keeps values equal and `<=` limits them. */
 function constraints(text: string): Item {
 	const list = text.split(';').map((line): Constraint => {
-		const [, type = '', to, name, points, sign, value, , of, source, sourcePoints, factor] = /^\s*(\w+)(?:@(\w+)(?::(\w+))?(?:\/(\w+))?)?\s*(==|<=|=)\s*(-?[\d.]+$|([a-zA-Z]+))?(?:@(\w+)(?::(\w+))?(?:\/(\w+))?)?(?:\s*\*\s*([\d.]+))?\s*$/.exec(line)!;
+		const [, type = '', to, name, points, sign, value, , of, source, sourcePoints, factor] = /^\s*(\w+)(?:@(\w+)(?::(\w+))?(?:\/(\w+))?)?\s*(==|<=|=)\s*(-?[\d.]+$|([a-zA-Z]+))?(?:@(\w+)(?::(\w+))?(?:\/(\w+))?)?(?:\s*\*\s*(-?[\d.]+))?\s*$/.exec(line)!;
 		const fixed = value !== undefined && /^-?[\d.]/.test(value);
 		return {
 			type, target: selector(to, name, points), refType: fixed ? undefined : value, source: selector(of, source, sourcePoints),
@@ -88,6 +88,56 @@ const ring = (): LayoutDefinition => definition(node('cycle', '',
 				choose({ steps: steps(['par', 'doc'], ['ch', 'node']), func: 'cnt', operator: 'lt', value: '3' }, [algorithm('conn', { begPts: 'radial', endPts: 'radial' })], [algorithm('conn', { begPts: 'auto', endPts: 'auto' })]),
 				shape('conn'), content('self'), constraints('h = w * 1.35; connDist = 0; w@ch = connDist * 0.45; h@ch = h'), arrowText('grav')))], [])),
 ));
+/** A row of arrows that lie in each other; the first one has a straight back. */
+const arrows = (): LayoutDefinition => definition(node('row', '',
+	algorithm('lin'),
+	constraints('w@ch:node = w; h@ch:node == 0; w@ch:gap = w@ch:node * -0.2; primFontSz@ch:node == 65'),
+	each(NODES,
+		node('node', 'node1', algorithm('tx'), content('self'),
+			choose({ steps: steps(['self', 'node']), func: 'pos', operator: 'equ', value: '1' },
+				[shape('homePlate'), constraints('lMarg = primFontSz * 0.42')], [shape('chevron'), constraints('lMarg = primFontSz * 0.315')]),
+			constraints('h = w * 0.4; rMarg = primFontSz * 0.105; tMarg = primFontSz * 0.21; bMarg = primFontSz * 0.21'), SMALL),
+		each(NEXT, node('gap', '', algorithm('sp')))),
+));
+const sum = (): LayoutDefinition => {
+	const sign = (type: string): Loop => each(NEXT,
+		node('before', '', algorithm('sp')),
+		node('sign', 'sibTrans2D1', algorithm('tx'), shape(type), content('self'), constraints(`h = w; ${margins(0)}`), SMALL),
+		node('after', '', algorithm('sp')));
+	return definition(node('sum', '',
+		algorithm('lin'),
+		constraints('w@ch:node = w; w@ch:sign = w@ch:node * 0.58; w@ch:before = w@ch:node * 0.0812; w@ch:after = w@ch:node * 0.0812; primFontSz@ch:node == 65; primFontSz@ch:sign = 55'),
+		each(NODES,
+			node('node', 'node1', algorithm('tx', { txAnchorVertCh: 'mid' }), shape('ellipse'), content('desOrSelf', 'node'),
+				choose({ steps: steps(['par', 'doc'], ['ch', 'node']), func: 'cnt', operator: 'equ', value: '1' }, [constraints('h == w')], [constraints('h = w')]), constraints(margins(0.1)), SMALL),
+			choose({ steps: steps(['followSib', 'node']), func: 'cnt', operator: 'equ', value: '1' }, [sign('mathEqual')], [sign('mathPlus')]))));
+};
+/** A tree that grows to the right. */
+function sideways(): LayoutDefinition {
+	const box = (label: string): NodeSpec => node('box', label, algorithm('tx'), shape('roundRect', { adjust: 0.1 }), content('self'), constraints(margins(0.05)), SMALL);
+	const row = (): NodeSpec => node('row', '', algorithm('hierChild', { linDir: 'fromT', chAlign: 'l' }), { kind: 'forEach', ref: 'branch', steps: [], body: [] });
+	const branch: Loop = each(NODES,
+		each(steps(['precedSib', 'parTrans', 1, { start: -1 }]), node('line', '',
+			algorithm('conn', { dim: '1D', begPts: 'midR', endPts: 'midL', endSty: 'noArr' }), shape('conn'), content('self'), constraints('begPad = 0; endPad = 0'),
+			node('lineText', '', algorithm('tx', { autoTxRot: 'grav' }), shape('conn', { hidden: true }), content('self'), constraints('lMarg = primFontSz * 0.2; rMarg = primFontSz * 0.2; tMarg = 0; bMarg = 0'), SMALL))),
+		node('branch', '', algorithm('hierRoot', { hierAlign: 'lCtrCh' }), box(''), row()));
+	return definition(node('tree', '',
+		algorithm('hierChild', { linDir: 'fromT', chAlign: 'l' }),
+		constraints('w@des:box = w; h@des:box = w@des:box * 0.5; h@des:line = w@des:box * 0.017; w@des:line = w@des:box * 0.4; primFontSz@des:box == 65; primFontSz@des:lineText == 55; primFontSz@des:lineText <= primFontSz@des:box * 0.8; sp@des:top = w@des:box * 0.4; sp@des:branch = w@des:box * 0.4; sibSp = w@des:box * 0.075; sibSp@des:row = w@des:box * 0.075'),
+		each(NODES, node('top', '', algorithm('hierRoot', { hierAlign: 'lCtrCh' }), box('node0'), node('row', '', algorithm('hierChild', { linDir: 'fromT', chAlign: 'l' }), branch))),
+	), [['branch', branch]]);
+}
+const pyramid = (isUp: boolean): LayoutDefinition => definition(node('pyramid', '',
+	algorithm('pyra', { pyraLvlNode: 'level', ...(isUp ? {} : { linDir: 'fromT' }) }),
+	constraints('primFontSz@des:words == 65'),
+	each(NODES, node('step', '',
+		algorithm('composite'),
+		// The text of all steps but the smallest one keeps clear of the slopes.
+		choose({ steps: steps([isUp ? 'precedSib' : 'followSib', 'node']), func: 'cnt', operator: 'equ', value: '0' }, [constraints('w@ch:words = w@ch:level')], [constraints('w@ch:words = w@ch:level * 0.65')]),
+		constraints('h@ch:words = h@ch:level; ctrX@ch:words = ctrX@ch:level; ctrY@ch:words = ctrY@ch:level'),
+		node('level', 'node1', algorithm('sp'), shape('trapezoid'), content('self')),
+		{ ...node('words', 'node1', algorithm('tx'), shape('rect', { hidden: true }), content('self'), constraints(margins(0.1)), SMALL), moveWith: 'level' })),
+));
 function chart(): LayoutDefinition {
 	const leaves: Omit<Condition, 'argument'> = { steps: steps(['des']), func: 'maxDepth', operator: 'lte', value: '1' };
 	const box = (label: string): NodeSpec => node('box', '', algorithm('composite'),
@@ -96,29 +146,45 @@ function chart(): LayoutDefinition {
 		node('stem', '', algorithm('sp'), shape('rect', { hidden: true })));
 	const line = (params: Readonly<Record<string, string>>): Item => algorithm('conn', { connRout: 'bend', dim: '1D', endSty: 'noArr', begPts: 'bCtr', ...params });
 	const straight = line({ endPts: 'tCtr', bendPt: 'end' });
+	const aside = line({ endPts: 'midL midR' });
 	const connector = node('line', '',
 		choose({ steps: steps(['self']), func: 'depth', operator: 'lte', value: '2' }, [straight],
-			[choose({ ...leaves, steps: steps(['par'], ['des']) }, [line({ endPts: 'midL midR', srcNode: 'stem' })], [straight])]),
+			[choose({ ...leaves, steps: steps(['par'], ['des']) }, [choose({ steps: steps(['par'], ['ch', 'asst']), func: 'cnt', operator: 'equ', value: '0' }, [choose({ steps: steps(['par', 'asst']), func: 'cnt', operator: 'equ', value: '0' }, [line({ endPts: 'midL midR', srcNode: 'stem' })], [aside])], [aside])], [straight])]),
 		shape('conn', { zOrder: -99999 }), content('self'), constraints('begPad = 0; endPad = 0'));
 	const level = constraints('alignOff = 0; bendDist@des/parTrans = sp * 0.5');
-	const branch: Loop = each(NODES,
-		each(steps(['precedSib', 'parTrans', 1, { start: -1 }]), connector),
-		node('branch', '',
-			choose(leaves, [algorithm('hierRoot', { hierAlign: 'tL' }), constraints('alignOff = 0.25')], [algorithm('hierRoot'), level]),
-			box(''),
-			node('row', '', choose(leaves, [algorithm('hierChild', { chAlign: 'l', linDir: 'fromT' })], [algorithm('hierChild')]), { kind: 'forEach', ref: 'branch', steps: [], body: [] })));
+	const goOn = (ref: string): Loop => ({ kind: 'forEach', ref, steps: [], body: [] });
+	/** A node, those below it and its assistants. Nodes without others below them hang under a share of it, a larger one where there are assistants. */
+	const hang = (share: number): Item => constraints(`alignOff = ${share}`);
+	const part = (isAide: boolean): NodeSpec => node('branch', '',
+		choose(leaves, [
+			algorithm('hierRoot', { hierAlign: 'tL' }),
+			choose({ steps: steps(['ch', 'asst']), func: 'cnt', operator: 'equ', value: '0' }, [hang(isAide ? 0.65 : 0.25)], [hang(0.65)]),
+		], [algorithm('hierRoot'), level]),
+		box(''),
+		node('row', '', choose(leaves, [algorithm('hierChild', { chAlign: 'l', linDir: 'fromT' })], [algorithm('hierChild')]), goOn('branch')),
+		aides(goOn('aide')));
+	const aides = (loop: Loop): NodeSpec => node('aides', '', algorithm('hierChild', { chAlign: 'l', linDir: 'fromL', secChAlign: 't', secLinDir: 'fromT' }), loop);
+	const before = steps(['precedSib', 'parTrans', 1, { start: -1 }]);
+	const branch: Loop = each(steps(['ch', 'nonAsst']), each(before, connector), part(false));
+	const aide: Loop = each(steps(['ch', 'asst']),
+		each(before, node('aideLine', '', aside, shape('conn', { zOrder: -99999 }), content('self'), constraints('begPad = 0; endPad = 0'))),
+		part(true));
 	return definition(node('chart', '',
 		algorithm('hierChild', { linDir: 'fromL' }),
-		constraints('w@des:box = w * 10; h@des:box = w@des:box * 0.5; primFontSz@des/node == 0; sp@des == 0; sp@des:top = w@des:box * 0.21; sp@des:branch = w@des:box * 0.21; sibSp = w@des:box * 0.21; sibSp@des:row = w@des:box * 0.21'),
-		each(NODES, node('top', '', algorithm('hierRoot'), level, box('node0'), node('row', '', algorithm('hierChild'), branch))),
-	), [['branch', branch]]);
+		constraints('w@des:box = w * 10; h@des:box = w@des:box * 0.5; primFontSz@des/node == 0; sp@des == 0; sp@des:top = w@des:box * 0.21; sp@des:branch = w@des:box * 0.21; sibSp = w@des:box * 0.21; sibSp@des:row = w@des:box * 0.21; sibSp@des:aides = w@des:box * 0.21; secSibSp@des:aides = w@des:box * 0.21'),
+		each(NODES, node('top', '', algorithm('hierRoot'), level, box('node0'), node('row', '', algorithm('hierChild'), branch), aides(aide))),
+	), [['branch', branch], ['aide', aide]]);
 }
 const BASE = 'urn:microsoft.com/office/officeart/2005/8/';
-const LAYOUTS: Readonly<Record<string, () => LayoutDefinition>> = { default: blocks, vList2: list, process1: process, process2: steep, cycle2: ring, orgChart1: chart };
+const LAYOUTS: Readonly<Record<string, () => LayoutDefinition>> = { default: blocks, vList2: list, process1: process, process2: steep, cycle2: ring, orgChart1: chart, hChevron3: arrows, equation1: sum, hierarchy2: sideways, pyramid1: () => pyramid(true), pyramid3: () => pyramid(false) };
+/** Those that show the nodes of the first level only. */
+const FLAT: ReadonlySet<string> = new Set(['hChevron3', 'pyramid1', 'pyramid3']);
+export const isFlat = (id: string): boolean => id.startsWith(`${BASE}layout/`) && FLAT.has(id.slice(BASE.length + 7));
 /** Own description of a built-in layout; undefined for one that has none. */
 export const stockLayout = (id: string): LayoutDefinition | undefined => (id.startsWith(`${BASE}layout/`) && Object.hasOwn(LAYOUTS, id.slice(BASE.length + 7)) ? LAYOUTS[id.slice(BASE.length + 7)]!() : undefined);
 
 const MAIN = ['node0', 'node1', 'node2', 'node3', 'node4'];
+const AIDES = ['asst1', 'asst2', 'asst3'];
 const LINES = ['parChTrans1D1', 'parChTrans1D2', 'parChTrans1D3', 'parChTrans1D4'];
 /** Numbers of the line, fill and effect of the theme for shapes, for arrows and for plain lines, and the colour of the text. */
 const STYLES: Readonly<Record<string, readonly [shape: string, arrow: string, line: number, text: string]>> = {
@@ -133,14 +199,18 @@ export function stockStyle(id: string): XmlElement | undefined {
 	const depth = id.endsWith('simple3') ? [element('dgm:scene3d', {}, [element('a:camera', { prst: 'orthographicFront' }), element('a:lightRig', { rig: 'flat', dir: 't' })]), element('dgm:sp3d', { prstMaterial: 'dkEdge' }, [element('a:bevelT', { w: 8200, h: 38100 })])] : [];
 	const label = (name: string, [line, fill, effect]: readonly string[], color?: string): XmlElement => {
 		const reference = (kind: string, idx: string | undefined): XmlElement => element(kind, { idx });
-		return element('dgm:styleLbl', { name }, [...(MAIN.includes(name) ? depth : []), element('dgm:style', {}, [reference('a:lnRef', line), reference('a:fillRef', fill), reference('a:effectRef', effect), element('a:fontRef', { idx: 'minor' }, color ? [element('a:schemeClr', { val: color })] : [])])]);
+		return element('dgm:styleLbl', { name }, [...(MAIN.includes(name) || AIDES.includes(name) ? depth : []), element('dgm:style', {}, [reference('a:lnRef', line), reference('a:fillRef', fill), reference('a:effectRef', effect), element('a:fontRef', { idx: 'minor' }, color ? [element('a:schemeClr', { val: color })] : [])])]);
 	};
-	return element('dgm:styleDef', {}, [...MAIN.map((name) => label(name, [...shapes], text)), label('sibTrans2D1', [...arrows], text), ...LINES.map((name) => label(name, [`${lines}`, '0', '0'])), label('revTx', ['0', '0', '0'])]);
+	return element('dgm:styleDef', {}, [...[...MAIN, ...AIDES].map((name) => label(name, [...shapes], text)), label('sibTrans2D1', [...arrows], text), ...LINES.map((name) => label(name, [`${lines}`, '0', '0'])), label('revTx', ['0', '0', '0'])]);
 }
 
 /** Colours of node0 to node4, of the arrows, and of the lines of a tree; `x` is the colour of the set. A leading `cycle` or `span` says how a list goes on. */
 interface Palette {
 	readonly nodes: readonly string[];
+	/** Assistants of the first three levels, when they are not as the nodes from the third on. */
+	readonly aides?: readonly string[];
+	/** Outline of the first of them. */
+	readonly aideLine?: string;
 	/** Outline of the nodes. */
 	readonly outline?: string;
 	readonly text?: string;
@@ -152,11 +222,11 @@ interface Palette {
 const PALETTES: Readonly<Record<number, Palette>> = {
 	1: { nodes: ['lt1'], outline: 'x/shade80', text: 'dk1', arrows: 'x/tint60', lines: ['x/shade60', 'x/shade60', 'x/shade80', 'x/shade80'] },
 	2: { nodes: ['x'], arrows: 'x/tint60', lines: ['x/shade60', 'x/shade60', 'x/shade80', 'x/shade80'] },
-	3: { nodes: ['x/shade80', 'span x/shade80 x/tint70', 'x/tint99', 'x/tint80', 'x/tint70'], arrows: 'span x/shade90 x/tint70', lines: ['x/shade80', 'x/tint99', 'x/tint80', 'x/tint70'] },
-	4: { nodes: ['x/shade60', 'cycle x/shade50 x/tint55', 'x/shade80', 'x/tint99', 'x/tint70'], arrows: 'cycle x/shade90 x/tint50', lines: ['x/shade80', 'x/tint90', 'x/tint70', 'x/tint50'] },
-	5: { nodes: ['cycle x/alpha80', 'span x/alpha90 x/alpha50', 'x/alpha70', 'x/alpha50', 'x/alpha30'], arrows: 'span x/shade90 x/tint50', lines: ['x/shade80', 'x/tint90', 'x/tint70', 'x/tint50'] },
+	3: { nodes: ['x/shade80', 'span x/shade80 x/tint70', 'x/tint99', 'x/tint80', 'x/tint70'], aides: ['x/shade80', 'x/tint99', 'x/tint80'], arrows: 'span x/shade90 x/tint70', lines: ['x/shade80', 'x/tint99', 'x/tint80', 'x/tint70'] },
+	4: { nodes: ['x/shade60', 'cycle x/shade50 x/tint55', 'x/shade80', 'x/tint99', 'x/tint70'], aides: ['x/shade80', 'x/tint90', 'x/tint70'], arrows: 'cycle x/shade90 x/tint50', lines: ['x/shade80', 'x/tint90', 'x/tint70', 'x/tint50'] },
+	5: { nodes: ['cycle x/alpha80', 'span x/alpha90 x/alpha50', 'x/alpha70', 'x/alpha50', 'x/alpha30'], aides: ['x/alpha90', 'x/alpha90', 'x/alpha70'], arrows: 'span x/shade90 x/tint50', lines: ['x/shade80', 'x/tint90', 'x/tint70', 'x/tint50'] },
 };
-const pair = (n: number): Palette => ({ nodes: [`accent${n - 1}`, `span accent${n} accent${n + 1}`, `accent${n + 1}`, `accent${n + 2}`, `accent${n + 3}`].map((name) => name.replace(/[7-9]$/, (over) => `${Number(over) - 6}`)), arrows: `span accent${n} accent${n + 1}`, arrowLine: 'lt1', lines: [0, 1, 2, 3].map((more) => `accent${((n + more - 1) % 6) + 1}`) });
+const pair = (n: number): Palette => ({ aideLine: 'lt1/shade80', nodes: [`accent${n - 1}`, `span accent${n} accent${n + 1}`, `accent${n + 1}`, `accent${n + 2}`, `accent${n + 3}`].map((name) => name.replace(/[7-9]$/, (over) => `${Number(over) - 6}`)), arrows: `span accent${n} accent${n + 1}`, arrowLine: 'lt1', lines: [0, 1, 2, 3].map((more) => `accent${((n + more - 1) % 6) + 1}`) });
 const MANY = 'accent2 accent3 accent4 accent5 accent6';
 function paletteOf(name: string): { palette: Palette; own: string } | undefined {
 	const accent = /^accent([0-6])_([1-5])$/.exec(name);
@@ -190,6 +260,7 @@ export function stockColors(id: string): XmlElement | undefined {
 	const text = palette.text ?? '';
 	return element('dgm:colorsDef', {}, [
 		...MAIN.map((name, i) => label(name, palette.nodes[i] ?? palette.nodes[0]!, palette.outline ?? 'lt1', text)),
+		...AIDES.map((name, i) => label(name, palette.aides?.[i] ?? palette.nodes[i + 2] ?? palette.nodes[0]!, (i ? undefined : palette.aideLine) ?? palette.outline ?? 'lt1', text)),
 		label('sibTrans2D1', palette.arrows, palette.arrowLine ?? palette.arrows, text),
 		...LINES.map((name, i) => label(name, own || 'accent1', palette.lines[i]!, 'tx1')),
 		label('revTx', 'lt1/alpha0', 'dk1/alpha0', 'tx1'),
