@@ -1189,6 +1189,8 @@ class Setup {
 				field.items!.forEach((entry, i) => (entry.collapsed = collapsed.has(i)));
 			}
 			if (change.showAll !== undefined) bit(FIELD_BITS.showAll, change.showAll === true);
+			// The totals of a cube are its own. Excel drops other functions at the next refresh.
+			if (typeof change.subtotals === 'object' && isCube(view)) refuse('pivot-cube-subtotal-function');
 			if (change.subtotals !== undefined) field.subtotals = subtotalBits(change.subtotals);
 			if (change.layout !== undefined) {
 				if (!['tabular', 'outline'].includes(change.layout)) refuse('invalid-pivot-table');

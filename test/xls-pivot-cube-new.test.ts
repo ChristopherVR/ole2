@@ -160,6 +160,7 @@ describe('new pivot tables on OLAP cubes', () => {
 		expect(make({}, { hierarchies: source.hierarchies.map(({ all: _, ...item }) => item) })).toBe('pivot-cube-needs-member-for-all');
 		expect(make({ rows: ['[Pairs]'] }, { hierarchies: source.hierarchies.map(({ levels: _, ...item }) => item) })).toBe('pivot-cube-needs-levels');
 		expect(make({ calculatedFields: { Twice: '=Units*2' } })).toBe('invalid-pivot-cube');
+		expect(make({ fields: { '[Time].[Yr].[Yr]': { subtotals: ['average'] } } })).toBe('pivot-cube-subtotal-function');
 		expect(sheet.document.workbook.sheets[0]!.pivotTables ?? []).toEqual([]);
 	});
 

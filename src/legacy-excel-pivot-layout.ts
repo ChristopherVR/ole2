@@ -907,8 +907,8 @@ export class PivotLayout {
 					else {
 						if (onRows && flags & FIELD_BITS.outline) add({ type: 0, path: next, value, ...(closed ? { closed } : {}) });
 						// Every field inside that shows items without data does so here too, but without results.
-						// Not so with a filter by value inside, or for an item without data beside one.
-						for (let open = level + 1; !chosen && (group?.length || !applied.length) && open < (inside ? level + 2 : list); open++) {
+						// Not so with a filter by value inside.
+						for (let open = level + 1; !chosen && open < (inside ? level + 2 : list); open++) {
 							if (!(fields[axis[open]!]!.flags & FIELD_BITS.showAll)) continue;
 							const from = lines.length;
 							const outer = inside;
