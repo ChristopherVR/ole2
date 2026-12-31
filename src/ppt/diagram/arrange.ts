@@ -285,7 +285,7 @@ export class Arranger {
 		const height = heightOf(box.paragraphs, { first: of('primFontSz'), below: of('secFontSz') }, frame.w - of('lMarg') - of('rMarg'), {
 			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15), breaks,
 		});
-		return height <= frame.h - of('tMarg') - of('bMarg') - 0.03;
+		return height <= frame.h - of('tMarg') - of('bMarg') - 0.015;
 	}
 	/** Whether every paragraph of a box, taken alone, fits it on one line. */
 	#linesFit(box: Box, scale: number): boolean {

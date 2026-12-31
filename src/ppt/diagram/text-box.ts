@@ -130,6 +130,8 @@ export interface TextRules {
 /** Indent of a bullet, in points. */
 export const bulletIndent = (size: number): number => (size < 12 ? 4.5 : size < 16 ? 9 : size < 20 ? 13.5 : size < 28 ? 18 : 22.5);
 
+/** Height of a line of Aptos in relation to the font size. */
+const APTOS_LINE = 1.220703125;
 const DASHED = /(?=[^-–—])(?<=[^-–—][-–—]+)/;
 /** Lines of a text in a width, or undefined when a word is too long for it. With `breaks` such a word goes on in the next line. */
 export function lineCount(text: string, room: number, size: number, bold: boolean, face: string, breaks = false): number | undefined {
@@ -173,7 +175,7 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 }
 /** Height that paragraphs take in a width, in points; infinite when a word does not fit. */
 export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild, breaks }: TextRules): number {
-	const line = lineHeight(face);
+	const line = /^aptos$/i.test(face) ? APTOS_LINE : lineHeight(face);
 	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
 	let height = /^aptos/i.test(face) ? 0.0066 * ((paragraphs[0]?.level ? sizes.below : sizes.first) || 0) : 0;
 	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
