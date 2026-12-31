@@ -128,10 +128,11 @@ describe('VSD lines of others in front of a whole shape', () => {
 describe('VSD connectors between a point and a whole shape', () => {
 	const samples = read('led-point-shape.json');
 	it.each([
-		['any', { right: 175, unknown: 75 }],
-		['facing', { right: 151, unknown: 99 }],
+		['any', { right: 173, unknown: 77 }],
+		['facing', { right: 147, unknown: 103 }],
 		['close', { right: 129, unknown: 71 }],
 		['inside', { right: 136, unknown: 7 }],
+		['away', { right: 37, unknown: 123 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {
 		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
 	});

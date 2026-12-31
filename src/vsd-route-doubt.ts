@@ -116,6 +116,26 @@ function isAroundWider([start, next]: readonly [Point, Point], own: VsdBox, whol
 	return isUpright(start, next) && next.y > start.y && whole.top < own.bottom && whole.left < own.left - EPSILON && whole.right > own.right + EPSILON;
 }
 
+/** Whether a line that leaves a point away from a whole shape turns around the farther end of its own shape. Visio takes
+ * the shorter way, to the middle of the side of the whole shape that it meets first. */
+function isLongWayBack([start, next, turn]: readonly Point[], length: number, own: VsdBox, whole: VsdBox): boolean {
+	const upright = isUpright(start!, next!);
+	// Seen as if the line left to the right or to the left.
+	const flat = ({ left, right, bottom, top }: VsdBox) => upright ? { near: bottom, far: top, low: left, high: right } : { near: left, far: right, low: bottom, high: top };
+	const [out, across] = upright ? [next!.y, next!.x] : [next!.x, next!.y];
+	const [mine, other] = [flat(own), flat(whole)];
+	const isHigh = (upright ? turn!.x : turn!.y) > across;
+	const level = isHigh ? mine.low - PAD : mine.high + PAD;
+	const isInside = level > other.low && level < other.high;
+	const goal = isInside ? (out > other.far ? other.far : other.near) : (other.near + other.far) / 2;
+	const rest = isInside ? 0 : Math.min(Math.abs(level - other.low), Math.abs(level - other.high));
+	const usual = Math.abs(upright ? next!.y - start!.y : next!.x - start!.x);
+	return usual + Math.abs(level - across) + Math.abs(out - goal) + rest < length + EPSILON;
+}
+
+const lengthOf = (path: readonly Point[]): number =>
+	path.slice(1).reduce((sum, { x, y }, i) => sum + Math.abs(x - path[i]!.x) + Math.abs(y - path[i]!.y), 0);
+
 /** Whether Visio may take another way than this path between right angles. */
 export function isVsdWayDoubtful(path: readonly Point[], from: VsdDoubtEnd, to: VsdDoubtEnd, style: number): boolean {
 	const [a, b] = [from.at?.box ?? from.box, to.at?.box ?? to.box];
@@ -134,5 +154,9 @@ export function isVsdWayDoubtful(path: readonly Point[], from: VsdDoubtEnd, to: 
 	}
 	if (path.length === 5 && !from.free && !to.free && !!from.at !== !!to.at &&
 		(from.at ? isAroundWider([path[0]!, path[1]!], a, b) : isAroundWider([path.at(-1)!, path.at(-2)!], b, a))) return true;
+	if (path.length >= 5 && !from.free && !to.free && !!from.at !== !!to.at) {
+		const [out, own, whole] = from.at ? [path, a, b] : [[...path].reverse(), b, a];
+		if (!isTowards(out[0]!, out[1]!, whole) && (path.length > 6 || isLongWayBack(out, lengthOf(path), own, whole))) return true;
+	}
 	return style === NETWORK && !!(from.at || to.at) && isNetworkDoubtful(path, from, to, [a, b], gapX, gapY, facing);
 }

@@ -427,6 +427,9 @@ All of these were compared with Visio 16.
   it. On 900 new pages with one in the way, in all styles, 1.4.0 drew 68 of the lines wrongly. None that is written now
   differs, nor on 440 more with straight lines and single bends. On 1,020 pages the shape itself was moved, deleted, added
   or given another `ObjType`: one line differed, after a change from 2 to 0. `led-past.json` holds 504 samples.
+- **From a point that faces away.** A line from such a point to a whole shape goes back around one end of its own shape.
+  1.4.0 took the farther end in 25 of 157 lines that it wrote. Those are refused now, with 14 that were right. In 420 new
+  samples 87 lines were written and one differed. 160 are in `led-point-shape.json`.
 - **From a point in the other shape.** Where a connection point lies inside the whole shape at the other end, Visio goes
   out past the side ahead by `LineToNode`, along it to its middle and back. 1.2.0 often drew one straight line. Of 4,200
   connectors, the last 1,000 made after the rule was final, 4,096 were written and none differed. 143 of them are in
