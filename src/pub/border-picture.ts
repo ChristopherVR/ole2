@@ -16,7 +16,7 @@ const PLACEABLE_SIZE = 22;
 const BMP_HEADER = 14;
 const DIB_HEADER = 40;
 const MAX_SIDE = 32767;
-const RECORD = { end: 0, mapMode: 0x0103, origin: 0x020b, extent: 0x020c, stretchBitmap: 0x0f43 } as const;
+const RECORD = { end: 0, mapMode: 0x0103, select: 0x012d, origin: 0x020b, extent: 0x020c, pen: 0x02fa, brush: 0x02fc, rectangle: 0x041b, stretchBitmap: 0x0f43 } as const;
 const isMetafile = (data: Uint8Array): boolean => data.length > 18 && data[0] === 1 && data[1] === 0 && data[2] === 9 && data[3] === 0;
 
 const words = (...values: readonly number[]): Uint8Array => Uint8Array.from(values.flatMap((value) => [value & 255, (value >> 8) & 255]));
@@ -25,17 +25,24 @@ const record = (name: number, ...parts: readonly Uint8Array[]): Uint8Array => {
 	const size = parts.reduce((sum, part) => sum + part.length, 0);
 	return joinBytes([words(...long(3 + Math.ceil(size / 2)), name), ...parts, new Uint8Array(size % 2)]);
 };
-function metafile(width: number, height: number, bitmap: Uint8Array): Uint8Array {
-	const records = [
-		record(RECORD.mapMode, words(8)),
-		record(RECORD.origin, words(0, 0)),
-		record(RECORD.extent, words(height, width)),
-		record(RECORD.stretchBitmap, words(...long(0x00cc0020), 0, height, width, 0, 0, height, width, 0, 0), bitmap),
-		record(RECORD.end),
-	];
+function withRecords(width: number, height: number, drawing: readonly Uint8Array[], objects = 0): Uint8Array {
+	const records = [record(RECORD.mapMode, words(8)), record(RECORD.origin, words(0, 0)), record(RECORD.extent, words(height, width)), ...drawing, record(RECORD.end)];
 	const size = records.reduce((sum, item) => sum + item.length, 18) / 2;
 	const largest = Math.max(...records.map((item) => item.length / 2));
-	return joinBytes([words(1, 9, 0x300, ...long(size), 0, ...long(largest), 0), ...records]);
+	return joinBytes([words(1, 9, 0x300, ...long(size), objects, ...long(largest), 0), ...records]);
+}
+const metafile = (width: number, height: number, bitmap: Uint8Array): Uint8Array =>
+	withRecords(width, height, [record(RECORD.stretchBitmap, words(...long(0x00cc0020), 0, height, width, 0, 0, height, width, 0, 0), bitmap)]);
+/** A metafile with black boxes on white: left, top, right and bottom of each. */
+export function boxesPicture(width: number, height: number, boxes: readonly (readonly [number, number, number, number])[]): Uint8Array {
+	const box = ([left, top, right, bottom]: readonly [number, number, number, number]): Uint8Array => record(RECORD.rectangle, words(bottom, right, top, left));
+	const NO_PEN = 5;
+	const drawing = [
+		record(RECORD.pen, words(NO_PEN, 0, 0, 0, 0)), record(RECORD.brush, words(0, 0xffff, 0xff, 0)), record(RECORD.brush, words(0, 0, 0, 0)),
+		record(RECORD.select, words(0)), record(RECORD.select, words(1)), box([0, 0, width, height]),
+		record(RECORD.select, words(2)), ...boxes.map(box),
+	];
+	return withRecords(width, height, drawing, 3);
 }
 
 /** Publisher draws border art on white, so that is what shows through. */

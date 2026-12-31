@@ -5,6 +5,7 @@ import { addMaster, addPage, setPageSize, type PubMasterOptions } from './pub/ed
 import { dropUnusedPictures } from './pub/edit-shapes.js';
 import { addStyle, type PubStyleChange } from './pub/edit-styles.js';
 import { colorSchemeName, setColorScheme } from './pub/edit-scheme.js';
+import { collectPictures, type PubDesignPictures } from './pub/design-pictures.js';
 import { frameOf } from './pub/geometry.js';
 import { numberOf, PubFormatError } from './pub/fields.js';
 import { tidyInlineShapes } from './pub/inline-shapes.js';
@@ -37,6 +38,8 @@ export type { Pub3d, Pub3dChange, Pub3dDirection, Pub3dLight, Pub3dMaterial, Pub
 export type { NewOleObject, PubEmbeddedObject, PubObjectFile } from './pub/ole-objects.js';
 export type { PubFormControl, PubFormControlChange, PubFormControlItem, PubFormControlType } from './pub/form-controls.js';
 export type { PubLayoutGuides, PubLayoutGuidesChange } from './pub/layout-guides.js';
+export { pubDesignPictureNames, type PubDesignPictures } from './pub/design-pictures.js';
+export type { PubDesignChoice, PubDesignOptions, PubNewDesignOptions } from './pub/redraw-design.js';
 export type { PubDesignObject, PubDesignObjectChange, PubDesignPart, PubMonth } from './pub/design-objects.js';
 export type { PubTextFit } from './pub/text-fit.js';
 export type { PubMeasureOptions, PubTextExtent, PubTextLine, PubTextMeasure, PubTextSize } from './pub/text-measure.js';
@@ -254,6 +257,13 @@ export class PubDocument extends Ole2DocumentBase {
 	/** Pictures of stored border art, for example to add it to another publication. */
 	borderArtPictures(name: string): PubBorderArtPictures {
 		return readBorderArtPictures(this.#session, name);
+	}
+	/**
+	 * Pictures of the Design Gallery that the shapes of the publication show, by the names of their
+	 * files: what `shape.setDesign()` and `page.addDesignObject()` need for designs with such pictures.
+	 */
+	designPictures(): PubDesignPictures {
+		return Object.freeze(collectPictures(this.#session, [...this.masterPages, ...this.pages].flatMap((page) => page.shapes)));
 	}
 	/**
 	 * Records that are kept as they are because their fields cannot be read.

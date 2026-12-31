@@ -15,7 +15,7 @@ import { setCalendarMonth, type PubCalendarOptions } from './calendar.js';
 import { inlineShapesOf, leaveText, moveOutOfText, readInlinePlace, setInlineAlignment, type PubInlineAlignment, type PubInlinePlace } from './inline-shapes.js';
 import { addNavigationBar, type PubNavigationBarOptions } from './navigation-bars.js';
 import { readShapeLink, setShapeLink, type PubShapeLink } from './shape-link.js';
-import { addDesign, designOf, redrawDesign } from './redraw-design.js';
+import { addDesign, designOf, redrawDesign, type PubDesignChoice, type PubDesignOptions, type PubNewDesignOptions, type Redraw } from './redraw-design.js';
 import { isGroupObject, objectOwner, objectType, PO } from './contents.js';
 import type { ArtNode } from './escher.js';
 import { fieldOf, FT, longField, numberOf, textField, textOf, withField, wordField } from './fields.js';
@@ -657,14 +657,24 @@ export class PubShape {
 		return this.#read((_found, session) => designOf(session, this.id));
 	}
 	/**
-	 * Draw a gallery object again in another design: a logo (1 to 10), dots (1 to 4), boxes (1 to 3), a
-	 * barbell (1 to 3) or a coupon (1 to 3). Texts and pictures stay, and so do shapes that you added.
-	 * With `measure` the texts get the size that fits, as with `fitText`; otherwise a size in proportion.
+	 * Draw a gallery object again in another design. Texts and pictures stay, and so do shapes
+	 * that you added. With `measure` the texts get the size that fits, as with `fitText`;
+	 * otherwise a size in proportion. A design with pictures of the gallery needs them in `pictures`.
 	 */
-	setDesign(design: number, measure?: PubTextMeasure): void {
+	setDesign(design: number, options: PubTextMeasure | PubDesignOptions = {}): void {
+		this.#redraw({ design, options: typeof options === 'function' ? { measure: options } : options });
+	}
+	/**
+	 * Change choices beside the design and draw the object again: option 8 with 1 is an advertisement
+	 * without a logo, and options 24 and 902 are the picture and the border of a coupon.
+	 */
+	setDesignOptions(choices: readonly PubDesignChoice[], options: PubDesignOptions = {}): void {
+		this.#redraw({ choices, options });
+	}
+	#redraw(change: Redraw): void {
 		this.#edit((session) => {
-			const host = { view: () => session, edit: <T>(change: (part: PubSession) => T): T => change(session) };
-			redrawDesign(session, new PubPage(host, this.pageId), new PubShape(host, this.id), design, measure);
+			const host: PubHost = { view: () => session, edit: (part) => part(session) };
+			redrawDesign(session, new PubPage(host, this.pageId), new PubShape(host, this.id), change);
 		});
 	}
 	/** Show another month in a calendar of the Design Gallery. Weeks are added or taken out; the table keeps its height. */
@@ -927,12 +937,16 @@ export class PubPage {
 			}),
 		);
 	}
-	/** Draw a gallery object: wizard 4 is a logo, 49 dots, 50 boxes, 52 a barbell, 53 a checkerboard and 60 a coupon. */
-	addDesignObject(wizardId: number, frame: PubRect, design = 1): PubShape {
+	/**
+	 * Draw a gallery object by the number of its wizard: 4 is a logo, 35 and 77 are calendars, 60 is a
+	 * coupon, 68 an advertisement, 79 a form, 102 and 105 are mastheads and 106 is a table of contents.
+	 * A design with pictures of the gallery needs them in `options.pictures`, and a calendar its month.
+	 */
+	addDesignObject(wizardId: number, frame: PubRect, design = 1, options: PubNewDesignOptions = {}): PubShape {
 		return this.#add((session) => {
 			const host = { view: () => session, edit: <T>(change: (part: PubSession) => T): T => change(session) };
 			emuRect(frame);
-			return addDesign(session, new PubPage(host, this.id), wizardId, design, frame);
+			return addDesign(session, new PubPage(host, this.id), wizardId, design, frame, options);
 		});
 	}
 	/** Draw a bar for web navigation with a button for each link. The button of this page looks chosen and leads nowhere. */

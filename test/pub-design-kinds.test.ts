@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { createPub, parsePub, UnsupportedOle2EditError, type PubDocument, type PubShape } from '../src/index.js';
+import { createPub, parsePub, type PubDocument, type PubShape } from '../src/index.js';
 
 type Text = readonly [font: string, fit: number, anchor: number, direction: number];
 type Part = readonly [tag: number, instance: number, x: number, y: number, width: number, height: number, turn: number, fill: string, lineWidth: number, line: string, ...text: Text | []];
@@ -16,10 +16,10 @@ const expected = JSON.parse(readFileSync(new URL('./fixtures/pub/design-kinds.ex
 	/** Null for a design that its automation does not make. */
 	readonly designs: Readonly<Record<string, readonly (readonly Part[] | null)[]>>;
 };
-/** Designs with pictures or drawings of the gallery, or that could not be measured. */
-const REFUSED: Readonly<Record<string, readonly number[]>> = { 103: [2, 3, 7, 12, 13], 104: [2, 3, 9, 11, 12, 13], 107: [2, 9, 11, 12, 13, 16, 17, 19, 21, 23, 24, 28], 108: [10, 12, 13, 16, 17, 24, 30, 33], 109: [33, 34, 35, 36], 133: [3], 153: [3] };
+/** Designs that pub-design-gallery.test.ts checks: they have pictures, or gallery objects in them. */
+const ELSEWHERE: Readonly<Record<string, readonly number[]>> = { 103: [2, 3, 7, 12, 13], 104: [2, 3, 9, 11, 12, 13], 107: [2, 9, 11, 12, 13, 16, 17, 19, 21, 23, 24, 28], 108: [10, 12, 13, 16, 17, 24, 30, 33], 109: [33, 34, 35, 36], 133: [3], 153: [3] };
 const kinds = Object.keys(expected.designs).map(Number);
-const drawn = (wizard: number): number[] => expected.designs[wizard]!.map((_, i) => i + 1).filter((design) => !REFUSED[wizard]?.includes(design));
+const drawn = (wizard: number): number[] => expected.designs[wizard]!.map((_, i) => i + 1).filter((design) => !ELSEWHERE[wizard]?.includes(design));
 const frame = { x: 50, y: 50, width: expected.width, height: expected.height };
 const create = (): PubDocument => {
 	const document = createPub({ width: 900, height: 900 });
@@ -71,15 +71,6 @@ describe('further kinds of Design Gallery objects', () => {
 			same(groups[i]!, expected.designs[wizard]![to - 1]!, `design ${from} to ${to}`);
 		});
 	});
-	it('refuses designs with pictures or drawings of the gallery', () => {
-		const document = create();
-		const page = document.pages[0]!;
-		for (const [wizard, designs] of Object.entries(REFUSED))
-			for (const design of designs) expect(() => page.addDesignObject(Number(wizard), frame, design), `${wizard} design ${design}`).toThrow(/not part of this library/u);
-		expect(page.shapes).toHaveLength(0);
-		const quote = page.addDesignObject(108, frame, drawn(108)[0]!);
-		expect(() => quote.setDesign(REFUSED[108]![0]!)).toThrow(UnsupportedOle2EditError);
-	});
 	it('mixes tints again when the scheme changes', () => {
 		const document = create();
 		document.pages[0]!.addDesignObject(150, frame, 5);
@@ -93,12 +84,16 @@ describe('further kinds of Design Gallery objects', () => {
 		const page = document.pages[0]!;
 		for (let i = 0; i < 2; i++) page.addDesignObject(60, frame, 1);
 		const edge = (group: PubShape): PubShape => group.children.find((shape) => shape.designPart?.tag === 620)!;
-		const line = (group: PubShape): unknown => [edge(group).line!.widthPoints, edge(group).line!.color!.rgb];
+		const line = (group: PubShape): unknown => {
+			const { borderArt, line: plain } = edge(group);
+			return borderArt ? [borderArt.widthPoints, borderArt.name] : [plain!.widthPoints, plain!.color!.rgb];
+		};
+		edge(page.shapes[1]!).setBorderArt(null);
 		edge(page.shapes[1]!).setLine({ widthPoints: 2, color: { rgb: '123456' } });
 		for (const { id } of page.shapes) page.shapes.find((shape) => shape.id === id)!.setDesign(2);
 		const [plain, own] = read(document);
-		expect([line(plain!), line(own!)]).toEqual([[4, 'FFFFFF'], [2, '123456']]);
-		expect(plain!.designObject!.options).toEqual([[0, 1], [20, 11], [22, 2], [23, 1], [390, 4]].map(([id, value]) => ({ id, value })));
+		expect([line(plain!), line(own!)]).toEqual([[4, 'Basic...Black Dashes'], [2, '123456']]);
+		expect(plain!.designObject!.options).toEqual([[0, 1], [20, 11], [22, 2], [23, 1], [902, 4]].map(([id, value]) => ({ id, value })));
 		expect(plain!.children.map((shape) => shape.text && shape.verticalAlignment).filter(Boolean)).toEqual(['bottom', 'bottom', 'bottom', 'top', 'middle', 'top', 'top']);
 	});
 	it('keeps the texts and the size of their letters', () => {

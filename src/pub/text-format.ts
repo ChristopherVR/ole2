@@ -376,6 +376,10 @@ export function readTextTables(quill: PubQuill, scheme: readonly (string | undef
 }
 
 const SCHEME_FLAG = 0x08;
+/** A colour that Publisher mixes again when the scheme changes: of which one, and how. */
+export interface MixedColor extends PubColor {
+	readonly mix: readonly [from: number, how: number];
+}
 /** Colours computed from another one have flags this model does not resolve. */
 export function decodeColor(value: number, scheme: readonly (string | undefined)[]): PubColor | undefined {
 	const flags = value >>> 24;
@@ -583,14 +587,19 @@ export class TextTableEditor {
 		this.tables = { ...this.tables, fonts: [...this.tables.fonts, name] };
 		return items.length - 1;
 	}
-	color(color: PubColor): number {
+	color(color: PubColor | MixedColor): number {
 		const value = encodeColor(color);
-		const found = this.tables.colors.findIndex((other, i) => i > 0 && other === value);
+		const mix = 'mix' in color ? color.mix : undefined;
+		const parts = [value, ...(mix ?? [])];
+		// A mixed colour that looks the same today does not under another scheme.
+		const found = mix
+			? readColors(chunkOf(this.#quill, 'PL')?.data).findIndex((item) => parts.every((part, i) => numberOf(item, 1 + i) === part))
+			: this.tables.colors.findIndex((other, i) => i > 0 && other === value);
 		if (found >= 0) return found;
 		const chunk = chunkOf(this.#quill, 'PL');
 		if (!chunk || !this.tables.colors.length) refusePub('The publication has no text colour list');
 		const item = encodeBlock([
-			longField(1, value, FT.long | QUILL),
+			...parts.map((part, i) => longField(1 + i, part, FT.long | QUILL)),
 			{ id: 6, type: FT.blob | QUILL, data: u16(0) },
 		]);
 		const data = joinBytes([chunk.data, item]);

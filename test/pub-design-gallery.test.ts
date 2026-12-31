@@ -1,0 +1,231 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+import { createPub, parsePub, pubDesignPictureNames, UnsupportedOle2EditError, type PubDesignPictures, type PubDocument, type PubShape } from '../src/index.js';
+
+/** A table also has the width of its first column, the height of its first row and its number of rows. */
+type Part = readonly [tag: number, instance: number, depth: number, x: number, y: number, width: number, height: number, turn: number, fill: string, lineWidth: number, line: string, ...text: (string | number)[]];
+/** Groups that Publisher made in a size and in colours that the layouts were not measured at. */
+const expected = JSON.parse(readFileSync(new URL('./fixtures/pub/design-gallery.expected.json', import.meta.url), 'utf8')) as {
+	readonly width: number;
+	readonly height: number;
+	readonly scheme: readonly string[];
+	readonly designs: Readonly<Record<string, Readonly<Record<string, readonly Part[]>>>>;
+};
+const kinds = Object.keys(expected.designs).map(Number);
+const designsOf = (wizard: number): number[] => Object.keys(expected.designs[wizard]!).map(Number);
+const frame = { x: 50, y: 50, width: expected.width, height: expected.height };
+const month = { year: 2026, month: 12 };
+const CALENDARS = [35, 77];
+/** One pixel: the pictures of the gallery are not ours. */
+const PIXEL = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (letter) => letter.charCodeAt(0));
+const picturesFor = (wizard: number, design: number): PubDesignPictures => Object.fromEntries(pubDesignPictureNames(wizard, design).needed.map((name) => [name, PIXEL]));
+
+const create = (): PubDocument => {
+	const document = createPub({ width: 900, height: 900 });
+	document.setColorScheme(expected.scheme);
+	return document;
+};
+const add = (document: PubDocument, wizard: number, design: number): PubShape =>
+	document.pages[0]!.addDesignObject(wizard, frame, design, { pictures: picturesFor(wizard, design), ...(CALENDARS.includes(wizard) ? { month } : {}) });
+const read = (document: PubDocument): readonly PubShape[] => parsePub(document.serialize()).pages[0]!.shapes;
+const inside = (group: PubShape, depth = 0): (readonly [PubShape, number])[] => group.children.flatMap((shape) => [[shape, depth] as const, ...(shape.type === 'group' ? inside(shape, depth + 1) : [])]);
+
+/** Shapes that Publisher draws as one with others, or that turn, end a little elsewhere. */
+const NEAR = 1;
+function same(group: PubShape, wanted: readonly Part[], where: string): void {
+	const parts = inside(group);
+	// Publisher leaves the name of the business without a part.
+	const keyOf = (tag: number, instance: number, depth: number): string => (tag && tag !== 7 ? `${tag}.${instance}.${depth}` : `name.${depth}`);
+	expect(parts.map(([{ designPart: part }, depth]) => keyOf(part?.tag ?? 0, part?.instance ?? 0, depth)), where).toEqual(wanted.map(([tag, instance, depth]) => keyOf(tag, instance, depth)));
+	const ground = group.children[0]!.designPart!.tag === 1 ? group.children[0]!.frame : group.frame;
+	parts.forEach(([shape], i) => {
+		const [tag, instance, , x, y, width, height, turn, fill, lineWidth, line, font, size, ...table] = wanted[i]!;
+		const at = `${where} part ${tag}.${instance}`;
+		const place = shape.frame!;
+		[place.x - ground.x - x, place.y - ground.y - y, place.width - width, place.height - height].forEach((gap, side) => expect(Math.abs(gap), `${at} side ${side}`).toBeLessThan(NEAR));
+		expect(Math.round(shape.rotationDegrees), at).toBe(turn);
+		const isPlain = !['group', 'table', 'formControl'].includes(shape.type);
+		if (shape.type !== 'picture') {
+			const { gradient, color, visible } = isPlain && shape.type !== 'line' ? shape.fill! : { visible: false };
+			expect(visible ? (gradient?.stops.map((stop) => stop.color.rgb).join() ?? color!.rgb) : '', `${at} fill`).toBe(fill);
+		}
+		expect(isPlain && shape.line?.visible ? shape.line.widthPoints : 0, `${at} line`).toBeCloseTo(lineWidth, 0);
+		expect(isPlain && shape.line?.visible ? shape.line.color!.rgb : '', `${at} line`).toBe(line);
+		const letters = (shape.type === 'table' ? shape.table!.cell(1, 0).text : shape.type === 'textBox' ? shape.text : undefined)?.runs[0]?.effective;
+		if (font && letters) {
+			expect(letters.fontName, at).toBe(font);
+			// Publisher fits a few texts of forms once, to a tenth of a point.
+			if (size) expect(Math.abs(letters.fontSizePoints! - Number(size)), `${at} letters`).toBeLessThan(0.3);
+		}
+		if (table.length) {
+			const [column, row, rows] = table as number[];
+			expect(shape.table!.columnWidths[0], at).toBeCloseTo(column!, 0);
+			expect(Math.abs(shape.table!.rowHeights[0]! - row!), at).toBeLessThan(2.5);
+			expect(shape.table!.rowCount, at).toBe(rows);
+		}
+	});
+}
+
+describe('designs of the gallery with pictures, tables and groups in them', () => {
+	it.each(kinds)('draws wizard %i as Publisher does', (wizard) => {
+		const document = create();
+		for (const design of designsOf(wizard)) add(document, wizard, design);
+		const groups = read(document);
+		designsOf(wizard).forEach((design, i) => {
+			expect(groups[i]).toMatchObject({ type: 'group', design, designObject: { wizardId: wizard } });
+			same(groups[i]!, expected.designs[wizard]![design]!, `design ${design}`);
+		});
+	});
+	it.each(kinds.filter((wizard) => designsOf(wizard).length > 1))('draws wizard %i again in its other designs', (wizard) => {
+		const document = create();
+		const list = designsOf(wizard);
+		const pairs = list.map((to, i) => [list[(i + 1) % list.length]!, to] as const);
+		for (const [from, to] of pairs) add(document, wizard, from).setDesign(to, { pictures: picturesFor(wizard, to) });
+		const groups = read(document);
+		pairs.forEach(([from, to], i) => {
+			expect(groups[i]!.design).toBe(to);
+			same(groups[i]!, expected.designs[wizard]![to]!, `design ${from} to ${to}`);
+		});
+	});
+});
+
+describe('pictures of the gallery', () => {
+	it('are asked for by name, and nothing is drawn without them', () => {
+		const document = create();
+		const page = document.pages[0]!;
+		expect(pubDesignPictureNames(103, 2)).toEqual({ needed: ['WB01843_.GIF'], examples: [] });
+		expect(pubDesignPictureNames(68, 1).examples).toHaveLength(1);
+		expect(() => page.addDesignObject(103, frame, 2)).toThrow(/not part of this library.*WB01843_\.GIF/u);
+		const quote = page.addDesignObject(103, frame, 1);
+		expect(() => quote.setDesign(2)).toThrow(/WB01843_\.GIF/u);
+		expect(page.shapes).toHaveLength(1);
+		expect(page.shapes[0]!.design).toBe(1);
+		expect(() => page.addDesignObject(103, frame, 2, { pictures: { 'WB01843_.GIF': 'x' as unknown as Uint8Array } })).toThrow(UnsupportedOle2EditError);
+	});
+	it('come from a publication that has the design, in any case of letters', () => {
+		const document = create();
+		document.pages[0]!.addDesignObject(103, frame, 2, { pictures: { 'wb01843_.gif': PIXEL } });
+		const pictures = parsePub(document.serialize()).designPictures();
+		expect(Object.keys(pictures)).toEqual(['WB01843_.GIF']);
+		const other = create();
+		other.pages[0]!.addDesignObject(103, frame, 1).setDesign(2, { pictures });
+		expect(Object.keys(parsePub(other.serialize()).designPictures())).toEqual(['WB01843_.GIF']);
+		// The object has its picture itself, so it can be drawn again without one from the caller.
+		other.pages[0]!.shapes[0]!.setDesign(2);
+		expect(read(other)[0]!.design).toBe(2);
+	});
+	it('go with their design, and one of the user stays', () => {
+		const document = create();
+		const page = document.pages[0]!;
+		for (let i = 0; i < 2; i++) add(document, 105, 9);
+		const picture = (group: PubShape): PubShape | undefined => inside(group).map(([shape]) => shape).find((shape) => shape.type === 'picture');
+		picture(page.shapes[1]!)!.replacePicture(PIXEL, { fileName: 'mine.png' });
+		for (const { id } of page.shapes) page.shapes.find((shape) => shape.id === id)!.setDesign(10, { pictures: picturesFor(105, 10) });
+		const files = read(document).map((group) => picture(group)?.picture?.fileName);
+		expect(files[0]).toBe(pubDesignPictureNames(105, 10).needed[0]);
+	});
+	it('leave places for samples empty', () => {
+		const document = create();
+		document.pages[0]!.addDesignObject(68, frame, 1);
+		const [advert] = read(document);
+		expect(inside(advert!).some(([shape]) => shape.type === 'picture')).toBe(false);
+		expect(document.pages[0]!.shapes[0]!.design).toBe(1);
+	});
+});
+
+describe('choices beside a design', () => {
+	it('take the logo out of an advertisement and put it back', () => {
+		const document = create();
+		const page = document.pages[0]!;
+		page.addDesignObject(68, frame, 2);
+		const logos = (): number => read(document)[0]!.children.filter((shape) => shape.designObject?.wizardId === 4).length;
+		expect(logos()).toBe(1);
+		page.shapes[0]!.setDesignOptions([{ id: 8, value: 1 }]);
+		expect(logos()).toBe(0);
+		expect(read(document)[0]).toMatchObject({ design: 2 });
+		expect(read(document)[0]!.designObject!.options).toContainEqual({ id: 8, value: 1 });
+		page.shapes[0]!.setDesignOptions([{ id: 8, value: null }]);
+		expect(logos()).toBe(1);
+	});
+	it('give a coupon a picture and take its border', () => {
+		const document = create();
+		const page = document.pages[0]!;
+		const coupon = page.addDesignObject(60, frame, 1);
+		const count = coupon.children.length;
+		coupon.setDesignOptions([{ id: 24, value: 1 }]);
+		expect(page.shapes[0]!.children.length).toBeGreaterThan(count);
+		page.shapes[0]!.setDesignOptions([{ id: 902, value: 0 }]);
+		const [found] = read(document);
+		expect(found!.children.some((shape) => shape.borderArt)).toBe(false);
+		expect(found!.designObject!.options.map(({ id }) => id)).toEqual([0, 20, 22, 23, 24]);
+	});
+	it('are refused where the result of Publisher is not known', () => {
+		const page = create().pages[0]!;
+		const coupon = page.addDesignObject(60, frame, 2);
+		for (const choice of [{ id: 24, value: 1 }, { id: 22, value: 3 }, { id: 8, value: 1 }, { id: 902, value: 7 }]) expect(() => coupon.setDesignOptions([choice])).toThrow(UnsupportedOle2EditError);
+		expect(page.shapes[0]!.designObject!.options.map(({ id }) => id)).toEqual([0, 20, 22, 23, 902]);
+	});
+});
+
+describe('calendars of the gallery', () => {
+	it('are made for a month, a language and a first weekday', () => {
+		const document = create();
+		document.pages[0]!.addDesignObject(77, frame, 1, { month: { year: 2027, month: 2 }, firstWeekday: 1, locale: 'de' });
+		const [calendar] = read(document);
+		const [title, days] = [calendar!.children.find((shape) => shape.type === 'textBox')!, calendar!.children.find((shape) => shape.type === 'table')!.table!];
+		expect(title.text!.text).toBe('Februar 2027');
+		expect(calendar!.designObject!.months).toEqual({ first: { year: 2027, month: 2 }, last: { year: 2027, month: 2 } });
+		expect(days.rowCount).toBe(5);
+		expect([0, 6].map((column) => days.cell(0, column).text.text)).toEqual(['Mo', 'So']);
+		expect([days.cell(1, 0).text.text, days.cell(4, 6).text.text]).toEqual(['1', '28']);
+	});
+	it('keep month and days in another design, and go to another month after it', () => {
+		const document = create();
+		document.pages[0]!.addDesignObject(77, frame, 3, { month });
+		document.pages[0]!.shapes[0]!.setDesign(20);
+		document.pages[0]!.shapes[0]!.setCalendarMonth({ year: 2027, month: 1 });
+		const [calendar] = read(document);
+		expect(calendar!.design).toBe(20);
+		expect(calendar!.children.find((shape) => shape.type === 'table')!.table!.cell(1, 5).text.text).toBe('1');
+	});
+	it('are refused without a month, and others with one', () => {
+		const page = create().pages[0]!;
+		expect(() => page.addDesignObject(77, frame, 1)).toThrow(UnsupportedOle2EditError);
+		expect(() => page.addDesignObject(77, frame, 1, { month: { year: 2026, month: 13 } })).toThrow(UnsupportedOle2EditError);
+		expect(() => page.addDesignObject(77, frame, 1, { month, firstWeekday: 7 })).toThrow(UnsupportedOle2EditError);
+		expect(() => page.addDesignObject(35, frame, 1, { month })).toThrow(/none with this number/u);
+		expect(() => page.addDesignObject(60, frame, 1, { month })).toThrow(UnsupportedOle2EditError);
+	});
+});
+
+describe('drawing a gallery object again', () => {
+	it('keeps shapes of the user, also in groups of the design, and does not bring back removed parts', () => {
+		const document = create();
+		const page = document.pages[0]!;
+		add(document, 105, 5);
+		const [own] = inside(page.shapes[0]!).find(([shape, depth]) => depth === 1 && shape.designPart!.tag === 556)!;
+		own.setDesignPart(null);
+		own.name = 'mine';
+		const place = own.frame;
+		page.shapes[0]!.children.find((shape) => shape.designPart?.tag === 1341)!.delete();
+		page.shapes[0]!.setDesign(6);
+		const [found] = read(document);
+		const last = found!.children.at(-1)!;
+		expect(last.name).toBe('mine');
+		(['x', 'y', 'width', 'height'] as const).forEach((side) => expect(last.frame[side]).toBeCloseTo(place[side], 1));
+		expect(page.shapes).toHaveLength(1);
+		expect(found!.children.some((shape) => shape.designPart?.tag === 1341)).toBe(false);
+	});
+	it('gives the same result twice, also after the file was opened again', () => {
+		const document = create();
+		add(document, 79, 1);
+		document.pages[0]!.shapes[0]!.setDesign(5);
+		const again = parsePub(document.serialize());
+		again.pages[0]!.shapes[0]!.setDesign(5);
+		const parts = (from: PubDocument): unknown => inside(read(from)[0]!).map(([{ designPart, frame: place }]) => [designPart, Math.round(place.x), Math.round(place.y), Math.round(place.width), Math.round(place.height)]);
+		expect(parts(again)).toEqual(parts(document));
+		const ids = inside(read(again)[0]!).map(([{ id }]) => id);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+});

@@ -73,9 +73,16 @@ export const encodeEscher = (escher: PubEscher): Uint8Array =>
 	]);
 
 const UNSTAMPED = 0;
+/** Fields of records by their data, which an edit replaces and never changes. */
+const known = new WeakMap<Uint8Array, readonly PubField[]>();
 /** Publisher's fields inside a client record. */
-export const clientFields = (node: ArtNode | undefined): readonly PubField[] =>
-	node?.data?.length ? parseBlock(node.data, 0).fields : [];
+export function clientFields(node: ArtNode | undefined): readonly PubField[] {
+	const data = node?.data;
+	if (!data?.length) return [];
+	const fields = known.get(data) ?? parseBlock(data, 0).fields;
+	known.set(data, fields);
+	return fields;
+}
 export const clientRecord = (type: number, fields: readonly PubField[]): ArtNode => ({
 	version: 10,
 	instance: UNSTAMPED,

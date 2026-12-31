@@ -5,7 +5,7 @@
  * @module pub/design-accents
  */
 
-import type { DesignLayouts } from './design-layouts.js';
+import type { DesignLayouts } from './design-types.js';
 
 /** Texts of new parts. */
 const OFFER = 'Special offer';

@@ -226,6 +226,25 @@ export function widenGroups(found: ShapeRecord): void {
 		storeRect(holder, unturned(holder, outOf(space, next)));
 	}
 }
+/**
+ * Give the inside of a group a scale: how many points of the page one of its own is wide and
+ * high. Nothing moves on the page. Tables in a stretched group keep the sizes of their cells.
+ */
+export function scaleGroup(found: ShapeRecord, scaleX: number, scaleY: number): void {
+	const [holder, ...units] = found.unit.children!;
+	const own = groupSpace(found.unit);
+	const shown = storedRect(holder!);
+	if (!own || !shown || !own.width || !own.height || found.groups.length) refusePub('The group has no position');
+	const [across, down] = [shown.width / own.width / scaleX, shown.height / own.height / scaleY];
+	const scaled = ({ x, y, width, height }: Rect): Rect => ({ x: own.x + (x - own.x) * across, y: own.y + (y - own.y) * down, width: width * across, height: height * down });
+	for (const unit of units) {
+		const shape = isGroup(unit) ? unit.children![0]! : unit;
+		const rect = storedRect(shape);
+		if (rect) storeRect(shape, scaled(rect));
+	}
+	const bounds = scaled(own);
+	record(holder!, ART.bounds)!.data = joinBytes([bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height].map((side) => u32(Math.round(side))));
+}
 /** Box of a shape in the coordinates of its group. */
 export function storedBox({ shape }: ShapeRecord): Rect {
 	const rect = storedRect(shape);

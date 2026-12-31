@@ -5,7 +5,7 @@
  * @module pub/design-stories
  */
 
-import type { DesignLayouts } from './design-layouts.js';
+import type { DesignLayouts } from './design-types.js';
 
 /** Texts of new parts. */
 const QUOTE = 'A sentence from the story that makes people want to read it.';
@@ -23,7 +23,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 		designs: [
 			[
 				[1868, 'text', [0, 0, 60.3, 110.98], { text: { sample: QUOTE, font: { fontName: 'Arial', fontSizePoints: 8, bold: true }, paragraph: { alignment: 'right' }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'none' } }],
-				[1403, 'rectangle', [0, 0, 63, 110.98], { wrap: 'none' }],
+				[1403, 'rectangle', [0, 0, 63, 110.98], { sides: [null, [0.25, 1], [0.25, 1], null], wrap: 'none' }],
 			],
 			undefined,
 			undefined,
@@ -82,7 +82,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 		designs: [
 			[
 				[1339, 'text', [0, 4.13, 120.75, 147], { text: { sample: POINTS, font: { fontName: 'Times New Roman', fontSizePoints: 9, bold: true }, rest: { font: { fontName: 'Arial', fontSizePoints: 8 }, paragraph: { firstLineIndentPoints: -8.64, leftIndentPoints: 8.64, list: { style: 'bullet', bullet: '●', bulletFontName: 'Verdana', bulletSizePoints: 8, indentPoints: 8.64 } } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'shrink' } }],
-				[1403, 'rectangle', [0, 0, 123.75, 151.13], { wrap: 'none' }],
+				[1403, 'rectangle', [0, 0, 123.75, 151.13], { sides: [null, [0.25, 1], [0.25, 1], null], wrap: 'none' }],
 			],
 			undefined,
 			undefined,
@@ -285,7 +285,7 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 			],
 			[
 				[[1868, 17], 'text', [0, 1.41, 88.18, 110.27], { fill: 7, text: { sample: QUOTE, font: { fontName: 'Times New Roman', fontSizePoints: 10, bold: true, italic: true, color: { scheme: 1 } }, paragraph: { alignment: 'right', lineSpacing: { lines: 1.3 } }, margins: [2.85, 2.85, 2.85, 2.85], fit: 'none' } }],
-				[[1403, 16], 'rectangle', [0, 0, 90.3, 111.68], { wrap: 'none' }],
+				[[1403, 16], 'rectangle', [0, 0, 90.3, 111.68], { sides: [null, [0.25, 1], [0.25, 1], null], wrap: 'none' }],
 			],
 			[
 				[[1425, 16], 'rectangle', [0, 0, 180, 75.98], { gradient: [90, [0, [1, 0.2]], [1, 7]] }],
@@ -427,19 +427,19 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 			],
 			[
 				[2153, 'rectangle', [0, 0, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [0, 162, 213, 36], { wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
+				[2154, 'text', [0, 162, 213, 36], { sides: [null, null, null, [1, 0]], wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
 			],
 			[
 				[2153, 'rectangle', [0, 36, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [0, 0, 213, 36], { wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
+				[2154, 'text', [0, 0, 213, 36], { sides: [null, [1, 0], null, null], wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
 			],
 			[
 				[2153, 'rectangle', [36, 0, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [0, 0, 36, 162], { wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
+				[2154, 'text', [0, 0, 36, 162], { sides: [[1, 0], null, null, null], wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
 			],
 			[
 				[2153, 'rectangle', [0, 0, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [213, 0, 36, 162], { wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
+				[2154, 'text', [213, 0, 36, 162], { sides: [null, null, [1, 0], null], wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 10 }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
 			],
 			[
 				[2153, 'rectangle', [0, 0, 213, 162], { wrap: 'square' }],
@@ -523,19 +523,19 @@ export const STORIES: readonly (readonly [wizardId: number, layouts: DesignLayou
 			],
 			[
 				[2153, 'rectangle', [0, 0, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [0, 119.25, 213, 31.5], { fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
+				[2154, 'text', [0, 119.25, 213, 31.5], { sides: [null, [3, 7], null, [3, 7]], fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
 			],
 			[
 				[2153, 'rectangle', [0, 0, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [0, 13.5, 213, 31.5], { fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
+				[2154, 'text', [0, 13.5, 213, 31.5], { sides: [null, [3, 7], null, [3, 7]], fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle' } }],
 			],
 			[
 				[2153, 'rectangle', [0, 0, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [9, 0, 31.5, 162], { fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
+				[2154, 'text', [9, 0, 31.5, 162], { sides: [[3, 7], null, [3, 7], null], fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
 			],
 			[
 				[2153, 'rectangle', [0, 0, 213, 162], { wrap: 'square' }],
-				[2154, 'text', [170.25, 0, 31.5, 162], { fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
+				[2154, 'text', [170.25, 0, 31.5, 162], { sides: [[3, 7], null, [3, 7], null], fill: 4, wrap: 'through', text: { sample: CAPTION, font: { fontName: 'Corbel', fontSizePoints: 9, bold: true, color: { scheme: 1 } }, paragraph: { alignment: 'center' }, margins: [2.88, 2.88, 2.88, 2.88], fit: 'none', anchor: 'middle', vertical: true } }],
 			],
 			undefined,
 			undefined,

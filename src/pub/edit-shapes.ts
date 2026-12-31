@@ -339,10 +339,20 @@ export function decorations(session: PubSession): { list: ArtNode[]; remove: (un
 	};
 }
 export const decorationFields = (node: ArtNode): readonly PubField[] => clientFields(node.children?.find((child) => child.type === ART.anchor));
-export const tableOf = (node: ArtNode): number | undefined => {
-	const field = node.type === ART.shape ? fieldOf(decorationFields(node), 2) : undefined;
-	return field?.type === FT.link ? numberOf([field], 2) : undefined;
-};
+/** Tables of decorations by their fields: every border that is set looks at all of them. */
+const tables = new WeakMap<readonly PubField[], number>();
+const NO_TABLE = -1;
+export function tableOf(node: ArtNode): number | undefined {
+	if (node.type !== ART.shape) return undefined;
+	const fields = decorationFields(node);
+	let table = tables.get(fields);
+	if (table === undefined) {
+		const field = fieldOf(fields, 2);
+		table = (field?.type === FT.link ? numberOf([field], 2) : undefined) ?? NO_TABLE;
+		tables.set(fields, table);
+	}
+	return table === NO_TABLE ? undefined : table;
+}
 
 /** Every object owned by one, itself included. */
 export function ownedObjects(session: PubSession, handle: number): number[] {
