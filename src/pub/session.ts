@@ -57,6 +57,9 @@ export const isGroup = (unit: ArtNode): boolean => unit.type === ART.shapes;
 /** Object number a shape record belongs to. */
 export const handleOf = (shape: ArtNode): number | undefined => numberOf(clientFields(childOf(shape, ART.data)), 1);
 
+const inReadingOrder = (frames: PubObject[]): number[] =>
+	frames.sort((a, b) => (numberOf(a.fields, SHAPE.order) ?? 0) - (numberOf(b.fields, SHAPE.order) ?? 0)).map((object) => object.handle);
+
 export class PubSession {
 	contents: PubContents;
 	quill: PubQuill;
@@ -235,10 +238,19 @@ export class PubSession {
 
 	/** Handles of the shapes that show a story, in reading order. */
 	framesOf(storyId: number): number[] {
-		return [...this.contents.objects.values()]
-			.filter((object) => object.fields && numberOf(object.fields, SHAPE.story) === storyId)
-			.sort((a, b) => (numberOf(a.fields, SHAPE.order) ?? 0) - (numberOf(b.fields, SHAPE.order) ?? 0))
-			.map((object) => object.handle);
+		return inReadingOrder([...this.contents.objects.values()].filter((object) => object.fields && numberOf(object.fields, SHAPE.story) === storyId));
+	}
+	/** The same for every story at once. */
+	get framesByStory(): ReadonlyMap<number, readonly number[]> {
+		const found = new Map<number, PubObject[]>();
+		for (const object of this.contents.objects.values()) {
+			const story = object.fields && numberOf(object.fields, SHAPE.story);
+			if (story === undefined) continue;
+			const frames = found.get(story);
+			if (frames) frames.push(object);
+			else found.set(story, [object]);
+		}
+		return new Map([...found].map(([story, frames]) => [story, inReadingOrder(frames)]));
 	}
 	storyIndex(storyId: number): number {
 		const index = this.quill.stories.findIndex((story) => story.id === storyId);

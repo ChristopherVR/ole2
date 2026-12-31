@@ -106,9 +106,18 @@ export function rebuildLayout(session: PubSession, remembered: number): PubQuill
 	if (!stories.length) return quill;
 	const last = Math.max(remembered, ...stories.map(({ layout }) => layout));
 	const parts = [u32(last), u32(stories.length), ...stories.map(({ layout }) => u32(layout))];
+	const frames = session.framesByStory;
+	// Many frames of a publication are alike.
+	const known = new Map<string, Uint8Array>();
+	const block = (slot: Slot): Uint8Array => {
+		const key = JSON.stringify(slot);
+		const made = known.get(key) ?? blockOf(slot);
+		known.set(key, made);
+		return made;
+	};
 	for (const { story } of stories) {
-		const slots = session.framesOf(story).flatMap((handle) => slotsOf(session, handle));
-		parts.push(encodeBlock([trueField(0, ON), longField(1, 228600, LONG)]), u32(slots.length), ...slots.map(blockOf));
+		const slots = (frames.get(story) ?? []).flatMap((handle) => slotsOf(session, handle));
+		parts.push(encodeBlock([trueField(0, ON), longField(1, 228600, LONG)]), u32(slots.length), ...slots.map(block));
 	}
 	return withChunk(quill, NAME, 0, joinBytes(parts), NAME);
 }
