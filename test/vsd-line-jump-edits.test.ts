@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createVsd, parseVsd, type VsdDocument } from '../src/index.js';
+import { editVsdSheets } from '../src/vsd-shape-edit.js';
 
 type Pair = readonly [number, number];
 type Change = readonly [string, number, ...number[]];
@@ -95,5 +96,33 @@ describe('VSD line jumps of every form and by every order', () => {
 		expect(read()).toContainEqual(expect.objectContaining({ kind: 'polylineTo', points: expect.objectContaining({ length: 6 }) }));
 		page.shape(upright).delete();
 		expect(read().map(({ kind }) => kind)).toEqual(['moveTo', 'lineTo']);
+	});
+
+	it('do not share a number with a text that the same edit stores', () => {
+		const doc = createVsd({ width: 20, height: 20 });
+		const page = doc.pages[0]!;
+		page.setFormula('LineJumpStyle', '3');
+		const square = (pinX: number, pinY: number) => page.addShape({ kind: 'rectangle', pinX, pinY, width: 1, height: 1 }).id;
+		const [left, right, below, above] = [square(3, 10), square(17, 10), square(10, 3), square(10, 17)];
+		const level = page.addConnector(left, right).id;
+		page.addConnector(below, above);
+		page.shape(level).setFormula('Comment', `FORMAT(Sheet.${right}!PinX,"0.0000 u")`);
+		for (const pinX of [16, 15]) {
+			const shape = page.shape(right);
+			shape.transform = { ...shape.transform!, pinX };
+			let numbers: number[] = [];
+			let next = 0;
+			editVsdSheets(doc.getBytes(), page.id, (sheets) => {
+				const sheet = sheets.get(level);
+				const list = sheet.first(0x2c)!;
+				numbers = sheet.children(list).map(({ id }) => id);
+				next = list.list;
+			});
+			expect(new Set(numbers).size).toBe(numbers.length);
+			expect(next).toBeGreaterThan(Math.max(...numbers));
+			const line = parseVsd(doc.getBytes()).pages[0]!.shape(level);
+			expect(line.cell('Comment').value).toBe(`${pinX}.0000 in.`);
+			expect(line.geometrySections[0]!.rows.map(({ kind }) => kind)).toEqual(['moveTo', 'lineTo', 'polylineTo', 'lineTo']);
+		}
 	});
 });

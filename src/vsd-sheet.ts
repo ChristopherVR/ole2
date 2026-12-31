@@ -153,6 +153,7 @@ export class VsdSheet {
 	#nextText = 0;
 	readonly #newTexts = new Set<number>();
 	#newPoints: readonly Uint8Array[] = [];
+	#firstPoints = 0;
 
 	constructor(
 		readonly shape: VsdShapeData,
@@ -458,20 +459,21 @@ export class VsdSheet {
 		return id;
 	}
 
-	/** Number of the first list that `setPointLists` stores. */
+	/** Number of the first list that `setPointLists` stores. Texts and lists of points share their numbers. */
 	get nextPointList(): number {
-		return this.first(VSD_SHAPE_DATA)?.list ?? 0;
+		this.#shapeTexts();
+		return this.#nextText;
 	}
 
 	/** Keep these lists of points in place of all that the shape has. */
 	setPointLists(lists: readonly Uint8Array[]): void {
-		this.#shapeTexts();
+		this.#firstPoints = this.nextPointList;
+		this.#nextText += lists.length;
 		this.#newPoints = lists;
 		const stored = this.first(VSD_SHAPE_DATA);
 		for (const chunk of stored ? this.children(stored) : []) {
 			if (chunk.type === VSD_POINT_DATA) this.splice(removeVsdChunk(chunk));
 		}
-		this.#nextText = this.nextPointList + lists.length;
 	}
 
 	#dataSplices(): VsdSplice[] {
@@ -485,7 +487,7 @@ export class VsdSheet {
 					dataView(data).setUint16(i * 2, text.charCodeAt(i), true);
 				}
 				return vsdChunk(CHUNK_TEXT, id, level, data);
-			}).concat(this.#newPoints.map((data, i) => vsdChunk(VSD_POINT_DATA, this.nextPointList + i, level, data))),
+			}).concat(this.#newPoints.map((data, i) => vsdChunk(VSD_POINT_DATA, this.#firstPoints + i, level, data))),
 		);
 		if (!added.length) return [];
 		const { bytes } = this.block;
