@@ -534,7 +534,11 @@ export class Arranger {
 						}
 						const room = rooms[type];
 						const used = Math.max(next.inner?.[type] ?? 0, next.extent?.[type] ?? next[type]);
-						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) next[type === 'w' ? 'crossX' : 'crossY'] *= by;
+						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) {
+							// PowerPoint lets the head of such a box cover its list then, by sizes that are not known.
+							if (type === 'h' && next.node.rules.some((rule) => rule.type === 'h' && rule.value === Infinity && rule.target.relation === 'self')) throw new Unlaid('Text is too long for the columns of the graphic');
+							next[type === 'w' ? 'crossX' : 'crossY'] *= by;
+						}
 					else if (used && room && room !== Infinity && (shape === 'each' || next.inner || used > room)) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
 						next[fit] *= by;
 					}
