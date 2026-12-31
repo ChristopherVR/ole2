@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { createPub, parsePub, pubDesignPictureNames, UnsupportedOle2EditError, type PubDesignPictures, type PubDocument, type PubShape } from '../src/index.js';
+import { getProp } from '../src/ppt/edit/shape-props.js';
 import { PubSession } from '../src/pub/session.js';
 import { SHAPE } from '../src/pub/shape-fields.js';
 
@@ -34,7 +35,7 @@ const read = (document: PubDocument): readonly PubShape[] => parsePub(document.s
 const inside = (group: PubShape, depth = 0): (readonly [PubShape, number])[] => group.children.flatMap((shape) => [[shape, depth] as const, ...(shape.type === 'group' ? inside(shape, depth + 1) : [])]);
 
 /** Shapes that Publisher draws as one with others, or that turn, end a little elsewhere. */
-const NEAR = 1;
+const NEAR = 0.8;
 function same(group: PubShape, wanted: readonly Part[], where: string): void {
 	const parts = inside(group);
 	// Publisher leaves the name of the business without a part.
@@ -61,13 +62,60 @@ function same(group: PubShape, wanted: readonly Part[], where: string): void {
 			if (size) expect(Math.abs(letters.fontSizePoints! - Number(size)), `${at} letters`).toBeLessThan(0.3);
 		}
 		if (table.length) {
-			const [column, row, rows] = table as number[];
+			const [column, row, rows, ...weeks] = table as number[];
 			expect(shape.table!.columnWidths[0], at).toBeCloseTo(column!, 0);
 			expect(Math.abs(shape.table!.rowHeights[0]! - row!), at).toBeLessThan(2.5);
 			expect(shape.table!.rowCount, at).toBe(rows);
+			if (weeks.length) {
+				const [slant, tracking] = (weeks as unknown[]).splice(-2);
+				weeks.forEach((height, week) => expect(Math.abs(shape.table!.rowHeights[week + 1]! - height), `${at} week ${week}`).toBeLessThan(0.1));
+				const day = [0, 1, 2, 3, 4, 5, 6].map((day) => shape.table!.cell(1, day).text).find((text) => text.text)!.runs[0]!.effective;
+				expect([day.italic ?? false, day.trackingPercent ?? 100], `${at} first day`).toEqual([slant, tracking]);
+			}
 		}
 	});
 }
+
+describe('gradients of designs', () => {
+	// Second colour at the focus: at the end, at the start, or in the middle. Angles as Publisher stores them.
+	it.each([
+		[105, 5, [[2, 7, -135, 100], [3, 7, -45, 100], [1, 7, -45, undefined]]],
+		[105, 9, [[7, 2, undefined, 100], [3, 7, undefined, undefined]]],
+		[105, 20, [[7, 2, -90, undefined]]],
+		[107, 31, [[1, 7, undefined, 4294967246]]],
+		[106, 26, [[7, 2, -90, 100]]],
+	] as const)('start where Publisher starts them: wizard %i design %i', (wizard, design, wanted) => {
+		const document = create();
+		add(document, wizard, design);
+		const session = new PubSession(document.serialize());
+		const all = (shapes: readonly PubShape[]): PubShape[] => shapes.flatMap((shape) => [shape, ...all(shape.children ?? [])]);
+		const angle = (value: number | undefined): number | undefined => (value === undefined ? undefined : (value | 0) / 65536);
+		const stored = all(read(document)).filter((shape) => shape.fill?.gradient).map(({ id }) => {
+			const { shape } = session.shape(id);
+			return [getProp(shape, 385)! & 0xff, getProp(shape, 387)! & 0xff, angle(getProp(shape, 395)), getProp(shape, 396)];
+		});
+		expect(stored.map((item) => JSON.stringify(item)).sort()).toEqual(wanted.map((item) => JSON.stringify(item)).sort());
+	});
+});
+
+describe('the ground of designs with turned parts', () => {
+	it.each([
+		// Parts of the width and height of the whole object, as Publisher makes it in six sizes.
+		[133, 2, [0, 0.00232, 1, 0.99768]], [133, 8, [0.00253, 0, 0.99747, 1]],
+		[49, 3, [0, 0, 1, 0.98133]], [49, 4, [0, 0, 1, 0.98567]], [133, 1, [0, 0, 1, 1]],
+	] as const)('is a part of the object: wizard %i design %i', (wizard, design, [left, top, wide, high]) => {
+		const document = createPub();
+		const other = document.pages[0]!.addDesignObject(wizard, { x: 40, y: 60, width: 400, height: 300 }, 1);
+		if (design !== 1) other.setDesign(design);
+		const object = document.pages[0]!.addDesignObject(wizard, { x: 40, y: 60, width: 400, height: 300 }, design);
+		object.setDesign(1);
+		object.setDesign(design);
+		for (const shape of parsePub(document.serialize()).pages[0]!.shapes) {
+			const ground = shape.children.find((child) => child.designPart?.tag === 1)!.frame;
+			[ground.x - 40 - left * 400, ground.y - 60 - top * 300, ground.width - wide * 400, ground.height - high * 300].forEach((gap) => expect(Math.abs(gap)).toBeLessThan(0.02));
+		}
+	});
+});
 
 describe('designs of the gallery with pictures, tables and groups in them', () => {
 	it.each(kinds)('draws wizard %i as Publisher does', (wizard) => {

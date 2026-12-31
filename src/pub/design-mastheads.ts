@@ -60,7 +60,7 @@ export const MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 					[1, 'rectangle', [13.3, 39.8, 167.09, 158.81], { wrap: 'none' }],
 					[556, 'rectangle', [79.93, 106.52, 100.46, 92.09], { gradient: [225, [0, 2], [1, 7]] }],
 					[557, 'rectangle', [47.45, 39.8, 79.53, 69.07], { gradient: [135, [0, 3], [1, 7]] }],
-					[555, 'rectangle', [13.31, 99.81, 66.97, 61.39], { gradient: [135, [0, 7], [1, 1]] }],
+					[555, 'rectangle', [13.31, 99.81, 66.97, 61.39], { gradient: [135, [1, 1], [0, 7]] }],
 				] }],
 				[[8086, 1], 'group', [1.24, 58.32, 505.94, 50.69], { turn: 355, parts: [
 					[[378, 59], 'line', [1.24, 107.17, 505.94, 0.91], { mirror: true, line: [6, 0] }],
@@ -112,7 +112,7 @@ export const MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 				[0, 'text', [259.21, 14.4, 270, 24.41], { text: { sample: 'Business Name', font: { fontName: 'Times New Roman', fontSizePoints: 17.4, bold: true, color: { scheme: 7 } }, align: 'center', anchor: 'middle' } }],
 				[1340, 'text', [442.97, 65.92, 127.8, 42.08], { fill: 7, text: { sample: 'Volume 1, Issue 1', font: { fontName: 'Arial Narrow', fontSizePoints: 17.8, bold: true } } }],
 				[1341, 'text', [57.02, 28.88, 148.03, 36], { text: { sample: 'Newsletter Date', font: { fontName: 'Arial Narrow', fontSizePoints: 10, bold: true, color: { scheme: 1 } }, fit: 'none' } }],
-				[396, 'triangle', [426.95, 66.32, 11.36, 16.88], { turn: 90, gradient: [90, [0, 7], [1, 3]], adjust: [11_190] }],
+				[396, 'triangle', [426.95, 66.32, 11.36, 16.88], { turn: 90, gradient: [90, [1, 3], [0, 7]], adjust: [11_190] }],
 				[1831, 'text', [43.52, 132.37, 397.8, 65.63], { fill: 7, text: { sample: 'Newsletter Title', font: { fontName: 'Times New Roman', fontSizePoints: 57.4, color: { scheme: 1 } }, margins: [2.85, 2.85, 2.85, 0] } }],
 			],
 			[
@@ -284,7 +284,7 @@ export const MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 				[1831, 'text', [159.3, 34.2, 363.6, 85.61], { text: { sample: 'Newsletter Title', font: { fontName: 'Times New Roman', fontSizePoints: 55.7, color: { scheme: 7 } }, align: 'right', anchor: 'bottom' } }],
 				[1719, 'line', [0, 121.31, 142.2, 0], { line: [1.5, 1] }],
 				[1734, 'line', [142.2, 121.31, 380.7, 0], { line: [1.5, 7] }],
-				[1737, 'rectangle', [141.75, 0, 398.25, 24.75], { turn: 180, gradient: [180, [0, 2], [1, 7]] }],
+				[1737, 'rectangle', [141.75, 0, 398.25, 24.75], { turn: 180, gradient: [180, [1, 7], [0, 2]] }],
 				[0, 'text', [149.4, 0, 383.4, 22.5], { text: { sample: 'Business Name', font: { fontName: 'Times New Roman', fontSizePoints: 15.2, bold: true, trackingPercent: 112.5, color: { scheme: 1 } }, anchor: 'middle' } }],
 				[1341, 'text', [0, 5.85, 117, 29.93], { fill: 7, text: { sample: 'Newsletter Date', font: { fontName: 'Arial Narrow', fontSizePoints: 18, bold: true, color: { scheme: 1 } }, anchor: 'bottom' } }],
 				[1340, 'text', [0, 35.78, 117, 29.93], { fill: 7, text: { sample: 'Volume 1, Issue 1', font: { fontName: 'Arial Narrow', fontSizePoints: 16.3, bold: true, color: { scheme: 1 } } } }],

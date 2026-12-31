@@ -62,7 +62,7 @@ describe('text that fits its frame', () => {
 		const boxes = shapes(buildSizes(createPub, kind));
 		const other = boxes.filter((shape) => shape.measureText(measure).fontSizePoints !== sizes[shape.name!]).map((shape) => shape.name);
 		// Where several sizes fill the frame, Publisher can stop at another one.
-		expect([boxes.length, other]).toEqual([16, { breaks: [], wrapped: ['wrapped 1'], columns: ['columns 7', 'columns 11'] }[kind]]);
+		expect([boxes.length, other]).toEqual([16, { breaks: [], wrapped: ['wrapped 1'], columns: ['columns 7'] }[kind]]);
 	});
 	it('keeps the size of text that no size fits', () => {
 		const shape = createPub().pages[0]!.addTextBox({ x: 0, y: 0, width: 200, height: 20 }, Array(40).fill('a').join('\r'));

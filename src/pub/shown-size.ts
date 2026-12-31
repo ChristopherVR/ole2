@@ -80,7 +80,7 @@ export function sizeInFrame(session: PubSession, handle: number, story: number, 
 	const last = frames.at(-1)!;
 	const end = last.first + last.areas.length - 1;
 	// Publisher often stops at another size there, and no rule was found.
-	if (fit === 'bestFit' && source.inserts && last.areas.length > 1) refusePub('The best fitting size of text in columns with shapes, phonetic guides or horizontal text in vertical text in it is not known');
+	if (fit === 'bestFit' && last.areas.length > 1 && source.inserts?.some((insert) => insert.kind === 'guide')) refusePub('The best fitting size of text in columns with phonetic guides in it is not known');
 	const lowest = last.areas.at(-1)!.height;
 	const start = (fit === 'shrink' ? sizeBefore(session, story) : undefined) ?? stored ?? source.runs[0]?.effective.fontSizePoints;
 	if (fit !== 'none' && start === undefined) refusePub('The text has no size to change');

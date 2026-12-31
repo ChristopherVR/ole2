@@ -21,12 +21,12 @@ if ($LASTEXITCODE) { throw 'The publications could not be built.' }
 $app = $Application ? $Application : (New-Object -ComObject Publisher.Application)
 $said = [ordered]@{}
 try {
-	foreach ($kind in 'lines', 'fitted', 'rows', 'turned') {
+	foreach ($kind in 'lines', 'fitted', 'rows', 'turned', 'columns') {
 		$document = $app.Open((Join-Path $WorkDirectory "$kind.pub"), $true, $false)
 		$document.Pages(1).SaveAsPicture((Join-Path $WorkDirectory "$kind.emf"))
 		foreach ($shape in $document.Pages(1).Shapes) {
 			if ($shape.HasTable) { $said[$shape.Name] = [ordered]@{ height = [math]::Round([double]$shape.Table.Rows(1).Height, 2) }; continue }
-			if (-not $shape.HasTextFrame -or $shape.Name -notmatch '^(lines|fitted|turned) \d+$') { continue }
+			if (-not $shape.HasTextFrame -or $shape.Name -notmatch '^(lines|fitted|turned|columns) \d+$') { continue }
 			$range = $shape.TextFrame.TextRange
 			$lines = @(for ($i = 1; $i -le $range.LinesCount; $i++) { try { $range.Lines($i, 1).Length } catch { break } })
 			$size = $null

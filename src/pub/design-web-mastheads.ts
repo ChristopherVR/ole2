@@ -63,7 +63,7 @@ export const WEB_MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 					[1, 'rectangle', [8.61, 8.75, 73.52, 76.23], { wrap: 'none' }],
 					[556, 'rectangle', [37.93, 40.78, 44.2, 44.2], { gradient: [225, [0, 2], [1, 7]] }],
 					[557, 'rectangle', [23.64, 8.75, 34.99, 33.15], { gradient: [135, [0, 3], [1, 7]] }],
-					[555, 'rectangle', [8.61, 37.56, 29.47, 29.47], { gradient: [135, [0, 7], [1, 1]] }],
+					[555, 'rectangle', [8.61, 37.56, 29.47, 29.47], { gradient: [135, [1, 1], [0, 7]] }],
 				] }],
 				[0, 'text', [242.62, 51.97, 175.05, 20.02], { text: { sample: 'Business Name', font: { fontName: 'Arial', fontSizePoints: 10, bold: true }, align: 'right', fit: 'none' } }],
 				[0, 'text', [73.36, 51.97, 169.25, 20.02], { text: { sample: 'Your motto', font: { fontName: 'Arial', fontSizePoints: 10, bold: true }, fit: 'none' } }],
@@ -302,7 +302,7 @@ export const WEB_MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 				[1718, 'picture', [151.05, 8.25, 273.75, 93.75], { picture: { file: 'PH03014_.GIF' } }],
 				[1831, 'text', [158.55, 8.25, 258, 70.05], { text: { sample: 'Web Site Title', font: { fontName: 'Times New Roman', fontSizePoints: 24, color: { scheme: 7 } }, align: 'right', fit: 'none' } }],
 				[0, 'text', [0, 0, 124.8, 28.8], { text: { sample: 'Your motto', font: { fontName: 'Arial', fontSizePoints: 10, bold: true, color: { scheme: 1 } }, fit: 'none' } }],
-				[1737, 'rectangle', [151.05, 86.55, 273.75, 18.75], { turn: 180, gradient: [180, [0, 7], [1, 2]] }],
+				[1737, 'rectangle', [151.05, 86.55, 273.75, 18.75], { turn: 180, gradient: [180, [1, 2], [0, 7]] }],
 				[0, 'text', [166.05, 86.55, 251.55, 18.75], { text: { sample: 'Business Name', font: { fontName: 'Arial', fontSizePoints: 10, bold: true }, align: 'right', fit: 'none', anchor: 'middle' } }],
 			],
 			[
@@ -441,7 +441,7 @@ export const WEB_MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 				[1379, 'picture', [121.5, 162, 75, 75], { picture: { file: 'AG00126_.GIF', example: true } }],
 				[[594, 2], 'line', [54.22, 126.56, 0, 29.25], { line: [1, 2] }],
 				[[593, 1], 'roundedRectangle', [143.94, -124.93, 132.3, 384.19], { turn: 90, fill: 2, adjust: [6245] }],
-				[[592, 1], 'rectangle', [342, 0, 64.8, 133.88], { turn: 180, gradient: [180, [0, 7], [1, 2]] }],
+				[[592, 1], 'rectangle', [342, 0, 64.8, 133.88], { turn: 180, gradient: [180, [1, 2], [0, 7]] }],
 				[[594, 3], 'line', [0, 101.81, 24.19, 0], { line: [1, 2] }],
 				[[595, 2], 'line', [54.22, 1.01, 0, 132.11], { line: [1, 7] }],
 				[[595, 3], 'line', [18.56, 101.81, 395.44, 0], { line: [1, 7] }],
@@ -631,6 +631,7 @@ export const WEB_MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 		],
 	}],
 	[134, {
+		grounds: { 12: [0, 0.00232, 1, 0.99768], 20: [0, 0.0023, 1, 0.9977] },
 		options: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, [], [[1, 1]], [[1, 2]], [[1, 3]], [[1, 4]], [[1, 5]], [[1, 6]], [[1, 7]], [[1, 8]], [[1, 9]]],
 		sizes: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, [82.73, 39.3], [89.85, 32.25], [112.35, 46.8], [94.65, 37.16], [135, 46.5], [117.36, 42.48], [119.52, 41.76], [59.04, 39.6], [126, 39.6], [108.23, 32.63]],
 		lettersStay: true,
@@ -713,6 +714,7 @@ export const WEB_MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 		],
 	}],
 	[136, {
+		grounds: { 22: [0, 0.00131, 1, 0.99869], 23: [0.00073, 0, 0.99927, 1], 25: [0, 0.0016, 1, 0.9984] },
 		options: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, [], [[1, 1]], [[1, 2]], [[1, 3]], [[1, 4]], [[1, 5]], [[1, 6]], [[1, 7]], [[1, 8]], [[1, 9]]],
 		sizes: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, [82.56, 39.33], [90.06, 32.63], [112.4, 46.8], [94.32, 37.44], [135.36, 46.88], [117.36, 42.48], [119.52, 41.76], [59.04, 39.6], [126, 39.6], [108.06, 32.58]],
 		lettersStay: true,

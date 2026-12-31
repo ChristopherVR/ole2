@@ -87,6 +87,8 @@ export const DEFAULT_FIELD_BUDGET = 2_000_000;
 
 export const viewOf = (bytes: Uint8Array): DataView =>
 	new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/** A number of 32 bits. Fields are read so often that a view for each would take most of the time of an edit. */
+const readUint32 = (bytes: Uint8Array, at: number): number => (bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16) | (bytes[at + 3]! << 24)) >>> 0;
 
 /** Parse the fields in [start, end); payloads are views on `bytes`. */
 export function parseFields(
@@ -99,7 +101,6 @@ export function parseFields(
 	if (depth > MAX_DEPTH) throw new PubFormatError('Publisher fields are nested too deeply');
 	if (start < 0 || end > bytes.length || start > end)
 		throw new PubFormatError('Publisher fields exceed their stream');
-	const view = viewOf(bytes);
 	const fields: PubField[] = [];
 	for (let at = start; at < end; ) {
 		if (--budget.fields < 0) throw new PubFormatError('Publisher field budget exceeded');
@@ -118,7 +119,7 @@ export function parseFields(
 		if (base !== FT.blob && base !== FT.text && !NESTED.has(base))
 			throw new PubFormatError(`Unknown Publisher field type 0x${type.toString(16)}`);
 		if (end - at < 4) throw new PubFormatError('Truncated Publisher field');
-		const length = view.getUint32(at, true);
+		const length = readUint32(bytes, at);
 		if (length < 4 || length > end - at) throw new PubFormatError('Invalid Publisher field length');
 		if (NESTED.has(base))
 			fields.push({ id, type, fields: parseFields(bytes, at + 4, at + length, budget, depth + 1) });
@@ -173,17 +174,13 @@ export function parseBlock(
 	end = bytes.length,
 ): { fields: PubField[]; end: number } {
 	if (at < 0 || end - at < 4) throw new PubFormatError('Publisher block exceeds its stream');
-	const length = viewOf(bytes).getUint32(at, true);
+	const length = readUint32(bytes, at);
 	if (length < 4 || length > end - at) throw new PubFormatError('Invalid Publisher block length');
 	return { fields: parseFields(bytes, at + 4, at + length, budget), end: at + length };
 }
 
 export const u16 = (value: number): Uint8Array => new Uint8Array([value & 255, (value >>> 8) & 255]);
-export const u32 = (value: number): Uint8Array => {
-	const out = new Uint8Array(4);
-	viewOf(out).setUint32(0, value >>> 0, true);
-	return out;
-};
+export const u32 = (value: number): Uint8Array => new Uint8Array([value & 255, (value >>> 8) & 255, (value >>> 16) & 255, (value >>> 24) & 255]);
 export const wordField = (id: number, value: number, type: number = FT.word): PubField => ({
 	id,
 	type,
@@ -216,8 +213,8 @@ export const fieldOf = (fields: readonly PubField[] | undefined, id: number): Pu
 export function numberOf(fields: readonly PubField[] | undefined, id: number): number | undefined {
 	const data = fieldOf(fields, id)?.data;
 	if (!data) return undefined;
-	if (data.length === 4) return viewOf(data).getUint32(0, true);
-	return data.length === 2 ? viewOf(data).getUint16(0, true) : undefined;
+	if (data.length === 4) return readUint32(data, 0);
+	return data.length === 2 ? data[0]! | (data[1]! << 8) : undefined;
 }
 export function signedOf(fields: readonly PubField[] | undefined, id: number): number | undefined {
 	const data = fieldOf(fields, id)?.data;

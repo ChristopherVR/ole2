@@ -136,7 +136,7 @@ const CHECKERBOARD: readonly DesignRow[] = Array.from({ length: 90 }, (_, i) => 
 
 const LAYOUTS: readonly (readonly [number, DesignLayouts])[] = [
 	[4, { options: only(1, [undefined, 1, 2, 3, 4, 5, 6, 7, 8, 9]), sizes: LOGOS.map((_, i) => [108, i === 8 ? 53.61 : 54]), designs: LOGOS, white: [9] }],
-	[49, { options: only(12, [undefined, 5, 12, 10]), sizes: [[252, 9], [252, 9], [252, 9.17], [252, 9.13]], designs: [row(16, 'ellipse', 16.21, 8.92, 8.92), row(14, 'ellipse', 18.71, 8.81, 8.81), row(10, 'diamond', 26.96, 9.37, 9.17), row(8, 'rectangle', 32.78, 22.54, 9.13)] }],
+	[49, { grounds: { 3: [0, 0, 1, 0.98133], 4: [0, 0, 1, 0.98567] }, options: only(12, [undefined, 5, 12, 10]), sizes: [[252, 9], [252, 9], [252, 9.17], [252, 9.13]], designs: [row(16, 'ellipse', 16.21, 8.92, 8.92), row(14, 'ellipse', 18.71, 8.81, 8.81), row(10, 'diamond', 26.96, 9.37, 9.17), row(8, 'rectangle', 32.78, 22.54, 9.13)] }],
 	[50, { options: only(12, [undefined, 2, 5]), sizes: [[270, 72], [270, 72], [270, 72]], designs: [boxes(0, 1), boxes(2, 1), boxes(7, 0, [0.25, 0])] }],
 	[52, {
 		options: only(12, [undefined, 1, 2]),

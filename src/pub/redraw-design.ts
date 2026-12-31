@@ -11,7 +11,7 @@ import { calendarTexts, checkMonth, instanceOf, PART, type PubCalendarOptions } 
 import { DESIGNS } from './design-layouts.js';
 import { CALENDARS, readDesignObject, setDesignObject, setDesignPart, type PubDesignObject, type PubMonth } from './design-objects.js';
 import { checkPictures, collectPictures, fileOf, readPictures, type DesignPictures, type PubDesignPictures } from './design-pictures.js';
-import type { DesignLayouts, DesignPart, DesignRow } from './design-types.js';
+import type { DesignFrame, DesignLayouts, DesignPart, DesignRow } from './design-types.js';
 import { drawRows, GROUND, isWhite, keyOf, placed, rowOf, wrapOf, type Drawing, type Row, type Space } from './draw-design.js';
 import { deleteShape, group, moveToGroup } from './edit-shapes.js';
 import { scaleGroup } from './geometry.js';
@@ -43,6 +43,17 @@ function around(frames: readonly PubRect[]): PubRect | undefined {
 	return { x, y, width: Math.max(...frames.map((frame) => frame.x + frame.width)) - x, height: Math.max(...frames.map((frame) => frame.y + frame.height)) - y };
 }
 const groundOf = (layouts: DesignLayouts, design: number): PubFillChange => (isWhite(layouts, design) ? { visible: true, type: 'solid', color: { rgb: 'FFFFFF' } } : { visible: false });
+/** Turned parts of some designs stick out of the ground, so it is not the whole object. */
+const ALL: DesignFrame = [0, 0, 1, 1];
+const groundIn = ({ grounds }: DesignLayouts, design: number, { x, y, width, height }: PubRect): PubRect => {
+	const [left, top, wide, high] = grounds?.[design] ?? ALL;
+	return { x: x + left * width, y: y + top * height, width: wide * width, height: high * height };
+};
+const wholeOf = ({ grounds }: DesignLayouts, design: number, ground: PubRect): PubRect => {
+	const [left, top, wide, high] = grounds?.[design] ?? ALL;
+	const [width, height] = [ground.width / wide, ground.height / high];
+	return { x: ground.x - left * width, y: ground.y - top * height, width, height };
+};
 function layoutsOf(wizardId: number, design: number): DesignLayouts {
 	const layouts = DESIGNS.get(wizardId) ?? refusePub(`The designs of wizard ${wizardId} are not known`);
 	const known = layouts.designs.flatMap((rows, i) => (rows ? [i + 1] : []));
@@ -203,8 +214,8 @@ export function redrawDesign(session: PubSession, page: PubPage, shape: PubShape
 	const parted = shape.children.filter((child) => child.designPart && child.frame && !child.rotationDegrees);
 	// Parts can stick out of the ground: lines to type in are as wide as whole letters.
 	const back = shape.children.find((child) => child.designPart?.tag === GROUND)?.frame;
-	const ground = back ?? around(parted.map((child) => child.frame)) ?? shape.frame ?? refusePub('The group has no position');
-	const spaceOf = ({ size: [width, height] }: Layout): Space => ({ from: { x: 0, y: 0, width, height }, to: ground });
+	const whole = (back && now !== undefined ? wholeOf(layouts, now, back) : back) ?? around(parted.map((child) => child.frame)) ?? shape.frame ?? refusePub('The group has no position');
+	const spaceOf = ({ size: [width, height] }: Layout): Space => ({ from: { x: 0, y: 0, width, height }, to: whole });
 	const old = partsOf(shape, before?.rows ?? [], (row) => placed(row, spaceOf(before!)), base);
 	const had = pathsOf(before?.rows ?? []);
 	const tags = new Set(old.leaves.map(({ tag }) => tag));
@@ -227,7 +238,7 @@ export function redrawDesign(session: PubSession, page: PubPage, shape: PubShape
 		return { shape: leaf.shape, keepLine: isOwn || (leaf.look !== undefined && hasLine(leaf.look) && lineOf(leaf.look) === lineOf(row.look)), keepWrap };
 	};
 	for (const item of old.own) if (item.parentId !== shape.id) lift(session, page, item);
-	const scale = layouts.lettersStay ? 1 : Math.min(ground.width / layout.size[0], ground.height / layout.size[1]);
+	const scale = layouts.lettersStay ? 1 : Math.min(whole.width / layout.size[0], whole.height / layout.size[1]);
 	const shapeAt = (id: number): PubShape => page.shapes.find((item) => item.id === id)!;
 	const order = drawRows({ session, page, shapeAt, scale, pictures, base, take, ...(measure ? { measure } : {}) }, layout.rows, spaceOf(layout));
 	const own = old.own.map((item) => item.id);
@@ -236,10 +247,10 @@ export function redrawDesign(session: PubSession, page: PubPage, shape: PubShape
 	for (const item of [...old.groups, ...old.leaves.flatMap((leaf) => (used.has(leaf.shape.id) ? [] : [leaf.shape]))]) if (session.shapes.has(item.id)) deleteShape(session, item.id);
 	// The ground stays behind, and what the user added in front.
 	const behind = shape.children.filter((child) => child.designPart?.tag === GROUND);
-	behind[0]?.setFrame(ground);
+	behind[0]?.setFrame(groundIn(layouts, design, whole));
 	behind[0]?.setFill(groundOf(layouts, design));
 	[...behind.map((child) => child.id), ...order, ...own].forEach((id, index) => (shape.children.find((child) => child.id === id)!.zOrder = index));
-	stretch(session, shape.id, layout, ground);
+	stretch(session, shape.id, layout, whole);
 	setDesignObject(session, shape.id, { ...object, options });
 }
 
@@ -255,7 +266,7 @@ export function addDesign(session: PubSession, page: PubPage, wizardId: number, 
 	const layout: Layout = { size: layouts.sizes[design - 1]!, rows: layouts.designs[design - 1]! };
 	const [width, height] = layout.size;
 	checkPictures(layout.rows, pictures, design);
-	const ground = page.addShape('rectangle', frame);
+	const ground = page.addShape('rectangle', groundIn(layouts, design, frame));
 	ground.setFill(groundOf(layouts, design));
 	ground.setLine({ visible: false });
 	ground.wrap = 'none';

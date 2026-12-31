@@ -128,7 +128,7 @@ export const CHOICES: ReadonlyMap<number, readonly DesignVariant[]> = new Map<nu
 				[688, 'text', [8.1, 26.79, 127.8, 30.7], { fill: 7, text: { sample: 'Headline', font: { fontName: 'Rockwell Extra Bold', fontSizePoints: 9.5 }, align: 'center', margins: [2.85, 0, 2.85, 0], fit: 'none', anchor: 'middle' } }],
 				[[886, 1], 'line', [7.2, 55.99, 129.6, 0], { line: [4, 0] }],
 			] }],
-			[1394, 'text', [7.2, 78.38, 129.6, 14.2], { fill: 7, text: { sample: 'Mail to: Your address', font: { fontName: 'Arial Narrow', fontSizePoints: 10.1, bold: true }, align: 'center', margins: [2.85, 0, 2.85, 0] } }],
+			[1394, 'text', [7.2, 78.38, 129.6, 14.2], { fill: 7, text: { sample: 'Mail to: Your address', boldStart: 'Mail to: ', font: { fontName: 'Arial Narrow', fontSizePoints: 10.1 }, align: 'center', margins: [2.85, 0, 2.85, 0] } }],
 		] },
 	]],
 ]);

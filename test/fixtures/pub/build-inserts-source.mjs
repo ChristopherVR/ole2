@@ -1,6 +1,7 @@
 /**
  * Boxes whose text holds shapes, phonetic guides and horizontal text in vertical text,
- * table rows with the same, and turned frames whose text runs around a shape.
+ * table rows with the same, turned frames whose text runs around a shape, and columns that
+ * a text with shapes or horizontal text in vertical text fills.
  * generate-pub-inserts.ps1 lets Publisher open them and writes down the sizes, the lines
  * and the heights that it shows; the tests build them again and work these out.
  *
@@ -12,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 
 const WORDS = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud a the of'.split(' ');
 const PLAIN = { spaceBeforePoints: 0, spaceAfterPoints: 0, lineSpacing: { lines: 1 } };
-export const INSERTS = ['lines', 'fitted', 'rows', 'turned'];
+export const INSERTS = ['lines', 'fitted', 'rows', 'turned', 'columns'];
 const KINDS = ['shape', 'side', 'guide', 'across'];
 
 export function buildInserts(createPub, kind) {
@@ -51,7 +52,7 @@ export function buildInserts(createPub, kind) {
 			put(cell, KINDS[i % 4], below(text.length));
 			continue;
 		}
-		const text = words(kind === 'turned' ? 60 : 6 + below(20));
+		const text = words(kind === 'turned' ? 60 : (kind === 'columns' ? 12 : 6) + below(20));
 		const shape = page.addTextBox({ ...place(i), width: 130 + below(110), height: kind === 'fitted' ? 70 + below(130) : 110 + below(90) }, text);
 		shape.name = `${kind} ${i + 1}`;
 		styled(shape.text, 7 + below(kind === 'turned' ? 4 : 9));
@@ -66,6 +67,14 @@ export function buildInserts(createPub, kind) {
 			other.setLine({ visible: false });
 			other.wrap = i % 2 ? 'square' : 'tight';
 			if (i % 4 === 1) other.rotationDegrees = 25;
+			continue;
+		}
+		if (kind === 'columns') {
+			shape.setFrame({ width: 210 + below(200), height: 90 + below(200) });
+			shape.setColumns(2 + (i % 3), [0, 4, 9][below(3)]);
+			if (i % 4 === 3) shape.verticalText = true;
+			for (let at = text.length - below(20); at > 0; at -= 40 + below(60)) put(shape.text, ['shape', 'side', 'across'][below(3)], at);
+			shape.textFit = 'bestFit';
 			continue;
 		}
 		if (i % 8 === 5) shape.verticalText = true;

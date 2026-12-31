@@ -27,7 +27,7 @@ const endsOf = (lengths: readonly number[], length: number): number[] => {
 };
 
 describe('text with shapes and guides in it', () => {
-	it.each(['lines', 'fitted', 'turned'])('breaks where Publisher breaks it: %s', (kind) => {
+	it.each(['lines', 'fitted', 'turned', 'columns'])('breaks where Publisher breaks it: %s', (kind) => {
 		const other = boxes(kind).filter((shape) => {
 			const said = expected[shape.name!]!;
 			const size = shape.measureText(measure);
@@ -91,7 +91,7 @@ describe('room that a text needs', () => {
 		shape.textFit = 'shrink';
 		expect(shape.measureText(measure).lines.length).toBeGreaterThan(0);
 		shape.textFit = 'bestFit';
-		expect(() => shape.measureText(measure)).toThrow(/columns/);
+		expect(() => shape.measureText(measure)).toThrow(/phonetic guides/);
 	});
 	it('keeps the size when no size makes room for the shape', () => {
 		const document = createPub();

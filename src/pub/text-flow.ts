@@ -38,7 +38,7 @@ export interface TextFlow {
 	readonly heights: readonly number[];
 	/** The same with the shapes at its sides. */
 	readonly depths: readonly number[];
-	/** Number of the first line, counted from 0, with a word that is wider and had to be cut; undefined from the fourth line on. */
+	/** Number of the first line, counted from 0, with a word that is wider and had to be cut; undefined from the fourth line on, and for lines that stand outside the frame. */
 	readonly cut: number | undefined;
 }
 /** Room above and below the foot of the letters, and the highest shape that stands on it. */
@@ -69,7 +69,8 @@ interface Filled {
 const TOKENS = /\v|\t|[ \u2002\u2003]+|[^ \t\v\u2002\u2003-]*-+|[^ \t\v\u2002\u2003-]+/g;
 const SPACES = ' \u2002\u2003';
 const DEFAULT_TAB = 36;
-export const NEAR = 0.01;
+/** So much text may stand over the end of its area, in points. */
+export const NEAR = 0.001;
 /** Lines hold text up to their width; this only covers what is lost in sums. */
 const WIDE = 0.001;
 /** Publisher makes text smaller for a word that is too wide in one of these lines; further down it cuts the word. */
@@ -305,7 +306,7 @@ export function flowText(source: TextSource, areas: readonly TextArea[], measure
 			lines.push({ area, top, height: need, start: from, end: line.end });
 			if (lines.length > MAX_LINES) refusePub('The text has too many lines');
 			heights[area] = Math.max(heights[area]!, top + (inArea && top + under > areas[area]!.height + NEAR ? Math.max(need, under) : need));
-			if (line.cut && lines.length <= WHOLE_WORDS) cut ??= lines.length - 1;
+			if (line.cut && lines.length <= WHOLE_WORDS && top + need <= areas[area]!.height + NEAR) cut ??= lines.length - 1;
 			top += step;
 			inArea++;
 			lead = 0;

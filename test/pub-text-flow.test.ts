@@ -79,11 +79,20 @@ describe('text settings of a frame', () => {
 	it('refuses an outline that is not known', () => {
 		const page = createPub().pages[0]!;
 		const shape = page.addTextBox({ x: 0, y: 0, width: 200, height: 90 }, 'a');
-		const star = page.addShape('star5', { x: 20, y: 20, width: 40, height: 40 });
+		const star = page.addShape('balloon', { x: 20, y: 20, width: 40, height: 40 });
 		star.wrap = 'tight';
 		expect(() => shape.measureText(letters)).toThrow(/outline/);
+		star.frame = { x: 20, y: 200, width: 40, height: 40 };
+		expect(shape.measureText(letters).lineCount).toBe(1);
+		star.frame = { x: 20, y: 20, width: 40, height: 40 };
 		star.wrap = 'square';
 		expect(shape.measureText(letters).lineCount).toBe(1);
+	});
+	it('refuses text around the letters of WordArt', () => {
+		const page = createPub().pages[0]!;
+		const shape = page.addTextBox({ x: 0, y: 0, width: 200, height: 90 }, 'a');
+		page.addWordArt({ text: 'Big', x: 20, y: 20, width: 60, height: 40 }).wrap = 'tight';
+		expect(() => shape.measureText(letters)).toThrow(/outline/);
 	});
 	it('ends for text that no line can take', () => {
 		const page = createPub().pages[0]!;

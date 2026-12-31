@@ -113,7 +113,7 @@ export const ADS: readonly (readonly [number, DesignLayouts])[] = [
 					[[698, 2], 'line', [9, 133.11, 126, 0], { line: [0.25, 0] }],
 					[697, 'rectangle', [7.2, 98.63, 129.6, 38.17], { line: [0.25, 0], wrap: 'none' }],
 				] }],
-				[1394, 'text', [7.2, 76.5, 77.93, 19.47], { fill: 7, text: { sample: 'Mail to: Your address', font: { fontName: 'Arial Narrow', fontSizePoints: 7.6, bold: true }, align: 'center', margins: [2.85, 0, 2.85, 0] } }],
+				[1394, 'text', [7.2, 76.5, 77.93, 19.47], { fill: 7, text: { sample: 'Mail to: Your address', boldStart: 'Mail to: ', font: { fontName: 'Arial Narrow', fontSizePoints: 7.6 }, align: 'center', margins: [2.85, 0, 2.85, 0] } }],
 			],
 		],
 	}],

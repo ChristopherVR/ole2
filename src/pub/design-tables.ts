@@ -16,6 +16,8 @@ import { refusePub } from './refusal.js';
 import type { PubSession } from './session.js';
 import { SHAPE } from './shape-fields.js';
 
+/** Days of the first week with letters of their own in some calendars. */
+const FIRST_DAYS = 6;
 /** Dressing goes cell by cell; no table of the gallery has more than 49. */
 const MAX_CELLS = 1000;
 
@@ -38,7 +40,8 @@ export function dressTable(session: PubSession, shape: PubShape, spec: DesignTab
 	// More or fewer weeks or stories share the height that the design has for them.
 	const [first, other = first] = spec.rows;
 	const count = spec.texts?.[0] ?? USUAL_WEEKS + 1;
-	const heights = Array.from({ length: rows }, (_, row) => (row ? (other * (count - 1)) / Math.max(1, rows - 1) : first));
+	const weeks = spec.weeks?.length === rows - 1 ? spec.weeks : undefined;
+	const heights = Array.from({ length: rows }, (_, row) => (row ? (weeks?.[row - 1] ?? (other * (count - 1)) / Math.max(1, rows - 1)) : first));
 	heights.forEach((height, row) => Math.abs(height - rowHeights[row]!) > 0.01 && table.setRowHeight(row, height));
 	const edges = (column: number): DesignEdges => (Array.isArray(spec.lines) ? at(spec.lines as readonly DesignEdges[], column) : ((spec.lines as DesignEdges | undefined) ?? {}));
 	const line = (value: DesignLine | null | undefined): { widthPoints: number; color: ReturnType<typeof inkOf> } | null => (value ? { widthPoints: value[0], color: inkOf(session, value[1]) } : null);
@@ -53,7 +56,7 @@ export function dressTable(session: PubSession, shape: PubShape, spec: DesignTab
 				linkMixed(cell.fillShape!, { fill: look.fill });
 			}
 			cell.verticalAlignment = look.anchor ?? 'top';
-			cell.text.format({ ...LETTERS, ...lettersOf(session, look.font) });
+			cell.text.format({ ...LETTERS, ...lettersOf(session, row === 1 && column < FIRST_DAYS ? { ...look.font, ...spec.firstDays } : look.font) });
 			cell.text.formatParagraphs({ ...PARAGRAPH, alignment: look.align ?? 'left', ...look.paragraph });
 			// Neighbours share the line between them, so each cell draws its upper and left one.
 			cell.setBorder('top', line(row === 0 ? top : row === 1 ? underFirst : across));

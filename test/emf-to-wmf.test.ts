@@ -5,12 +5,13 @@ import { createPub, parsePub, UnsupportedOle2EditError, upgradePublisher98 } fro
 import { convertPictureForOffice } from '../src/utils/picture-convert.js';
 import { buildCompoundFile, listCompoundFile } from '../src/ole2-tree-write.js';
 import { readItems } from '../src/pub/publisher98-shapes.js';
-import { convexOutline, sharedArea } from '../src/utils/clip-figures.js';
+import { boxesOf, combineAreas } from '../src/utils/area-combine.js';
+import { convexOutline, sharedArea, type ClipArea } from '../src/utils/clip-figures.js';
 import { EmfConversionError, emfToWmf } from '../src/utils/emf-to-wmf.js';
 
 const load = (name: string): Uint8Array => new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
 const PLACEABLE = 22;
-const drawings = ['shapes', 'text', 'image', 'paths', 'wide'];
+const drawings = ['shapes', 'text', 'image', 'paths', 'wide', 'cutouts'];
 const frame = { x: 20, y: 20, width: 200, height: 100 };
 
 describe('EMF pictures as WMF', () => {
@@ -118,13 +119,48 @@ describe('gradients and forms that cut others', () => {
 		expect(Math.abs((middle >>> 16) - 127)).toBeLessThan(4);
 		view.setUint32(68 + 4, 9, true);
 		expect(() => emfToWmf(build())).toThrow('damaged');
-		view.setUint32(32, 2, true);
-		expect(() => emfToWmf(build())).toThrow('gradient between three places');
+		view.setUint32(32, 3, true);
+		expect(() => emfToWmf(build())).toThrow('damaged');
 	});
-	it('refuses what cannot be cut', () => {
+	it('cuts a form with dents by another one, and a bitmap by a form', () => {
 		const clip = `<clipPath id="c"><path d="${STAR}"/></clipPath>`;
-		expect(() => emfToWmf(svg(clip, `<path d="${STAR}" transform="rotate(20 200 150)" fill="#c06" clip-path="url(#c)"/>`))).toThrow('both have dents or holes');
-		expect(() => emfToWmf(svg('<linearGradient id="g"><stop offset="0" stop-color="#f00" stop-opacity="0"/><stop offset="1" stop-color="#00f"/></linearGradient>', `<path d="${STAR}" fill="url(#g)"/>`))).toThrow('has a bitmap that is cut out');
+		const turned = emfToWmf(svg(clip, `<path d="${STAR}" transform="rotate(20 200 150)" fill="#c06" clip-path="url(#c)"/>`));
+		expect(colorAt(turned, 200, 150)).toBe(0x6600cc);
+		// The tip at the top belongs to one star only.
+		expect(colorAt(turned, 200, 20)).toBeUndefined();
+		expect(() => emfToWmf(svg('<linearGradient id="g"><stop offset="0" stop-color="#f00" stop-opacity="0"/><stop offset="1" stop-color="#00f"/></linearGradient>', `<path d="${STAR}" fill="url(#g)"/>`))).not.toThrow();
+	});
+	it('combines areas with holes and crossing outlines as every single place says', () => {
+		let seed = 5;
+		const next = (limit: number): number => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0), Math.floor((seed / 2 ** 32) * limit));
+		const area = (): ClipArea => ({ figures: Array.from({ length: 1 + next(3) }, () => Array.from({ length: 3 + next(7) }, () => ({ x: next(200), y: next(200) }))), winding: next(2) === 1 });
+		const holds = ({ figures, winding }: ClipArea, x: number, y: number): boolean => {
+			let [rounds, passed] = [0, 0];
+			for (const points of figures)
+				points.forEach((a, i) => {
+					const b = points[(i + 1) % points.length]!;
+					if (a.y > y === b.y > y || x >= a.x + ((b.x - a.x) * (y - a.y)) / (b.y - a.y)) return;
+					rounds += b.y > a.y ? 1 : -1;
+					passed++;
+				});
+			return winding ? rounds !== 0 : passed % 2 === 1;
+		};
+		const choices = [(a: boolean, b: boolean) => a && b, (a: boolean, b: boolean) => a || b, (a: boolean, b: boolean) => a !== b, (a: boolean, b: boolean) => a && !b];
+		for (let round = 0; round < 60; round++) {
+			const [a, b, choose] = [area(), area(), choices[round % 4]!];
+			const both = combineAreas(a, b, choose, { take: () => true })!;
+			for (let i = 0; i < 200; i++) {
+				const [x, y] = [next(200) + 0.4137, next(200) + 0.6173];
+				expect(holds(both, x, y)).toBe(choose(holds(a, x, y), holds(b, x, y)));
+			}
+		}
+		expect(combineAreas(area(), area(), choices[0]!, { take: () => false })).toBeUndefined();
+	});
+	it('covers a form with rectangles', () => {
+		const ring = { figures: [[0, 0, 30, 0, 30, 30, 0, 30], [10, 10, 20, 10, 20, 20, 10, 20]].map((all) => [0, 1, 2, 3].map((i) => ({ x: all[i * 2]!, y: all[i * 2 + 1]! }))), winding: false };
+		const everywhere = { left: -99, top: -99, right: 99, bottom: 99 };
+		expect(boxesOf(ring, everywhere, 10, { take: () => true })).toHaveLength(4);
+		expect(boxesOf(ring, { ...everywhere, right: 5 }, 10, { take: () => true })).toEqual([{ left: 0, top: 0, right: 5, bottom: 30 }]);
 	});
 	it('cuts one outline into pieces', () => {
 		const comb = [[0, 0], [10, 0], [10, 10], [8, 10], [8, 2], [6, 2], [6, 10], [4, 10], [4, 2], [2, 2], [2, 10], [0, 10]].map(([x, y]) => ({ x: x!, y: y! }));
