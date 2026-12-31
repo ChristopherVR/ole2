@@ -17,6 +17,11 @@ file never shrinks: use `CfbDocument.compact()` or
 With the option `clearReleased` the released sectors are overwritten with zeros;
 see [In-place edits](./cfb-compatibility.md#in-place-edits-and-released-bytes).
 
+With the option `reuseReleased` the stream is written over its old content and
+into free sectors, and the file grows only for what does not fit there. Repeated
+edits then do not add a copy of the stream each time. What free sectors held is
+lost. `VsdDocument`, `XlsDocument` and `DocDocument` save their edits like this.
+
 When the FAT outgrows the sectors listed for it, new FAT sectors are appended.
 The first 109 are listed in the header and later ones in external DIFAT sectors,
 using free slots of the last existing DIFAT sector before adding another.

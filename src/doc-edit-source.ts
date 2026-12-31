@@ -238,7 +238,7 @@ export function writeEdit(src: EditSource, edit: { content?: BlockEdit; change?:
 	const stored = readCompoundFileStream(src.base, ['Data']);
 	if (data && !stored) return addDataStream(bytes, data);
 	if (!data || !stored || (data.length === stored.length && data.every((v, i) => v === stored[i]))) return bytes;
-	const resized = resizeCompoundFileStream(bytes, ['Data'], data);
+	const resized = resizeCompoundFileStream(bytes, ['Data'], data, { reuseReleased: true });
 	return resized.ok ? resized.bytes : refuse(`container-${resized.reason}`);
 }
 

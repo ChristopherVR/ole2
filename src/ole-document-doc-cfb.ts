@@ -94,9 +94,9 @@ export function unwrapDocBytes(bytes: Uint8Array): ParsedDocCfbUnwrap | undefine
 					if (patchedTable === patchedWord) throw new DocCfbRewriteError('Cannot safely patch DOC table stream');
 					return patchedTable;
 				}
-				const word = resizeCompoundFileStream(whole, ['WordDocument'], editedWordDocBytes);
+				const word = resizeCompoundFileStream(whole, ['WordDocument'], editedWordDocBytes, { reuseReleased: true });
 				if (!word.ok) throw new DocCfbRewriteError(`Cannot resize WordDocument: ${word.reason}`);
-				const table = resizeCompoundFileStream(word.bytes, [fib.tableStreamName], editedTableBytes);
+				const table = resizeCompoundFileStream(word.bytes, [fib.tableStreamName], editedTableBytes, { reuseReleased: true });
 				if (!table.ok) throw new DocCfbRewriteError(`Cannot resize DOC table stream: ${table.reason}`);
 				return table.bytes;
 			},

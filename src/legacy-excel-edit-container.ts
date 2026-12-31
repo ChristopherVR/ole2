@@ -52,7 +52,7 @@ export function storeWorkbookStream(input: Uint8Array, name: string, stream: Uin
 		const bytes = replaceCompoundFileStream(input, [name], stream);
 		if (bytes !== input || old.every((value, index) => value === stream[index])) return bytes;
 	} else {
-		const resized = resizeCompoundFileStream(input, [name], stream);
+		const resized = resizeCompoundFileStream(input, [name], stream, { reuseReleased: true });
 		if (resized.ok && resized.bytes.length <= stream.length * 2 + SLACK) return resized.bytes;
 		if (resized.ok) {
 			const live = listCompoundFile(resized.bytes);

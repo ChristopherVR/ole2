@@ -115,7 +115,7 @@ The [Visio guide](./formats/visio.md) covers `VsdDocument`, its pages and its sh
 const result = resizeCompoundFileStream(bytes, ['ObjectPool', 'Workbook'], replacement);
 ```
 
-Success returns `{ ok: true, bytes }`; refusal returns `{ ok: false, bytes: originalInput, reason }`. Mini streams may grow, shrink, become empty or move to and from regular allocations, and existing mini IDs, root bytes and directory metadata survive root growth. Allocations are appended, so a smaller payload does not compact the physical file; `compact()` of the document classes rebuilds it. Format-specific callers must update internal Office record offsets and lengths themselves. See [Limitations](./limitations.md#cfb-containers) for the supported layouts.
+Success returns `{ ok: true, bytes }`; refusal returns `{ ok: false, bytes: originalInput, reason }`. Mini streams may grow, shrink, become empty or move to and from regular allocations, and existing mini IDs, root bytes and directory metadata survive root growth. Allocations are appended unless `reuseReleased` is set, so a smaller payload does not compact the physical file; `compact()` of the document classes rebuilds it. Format-specific callers must update internal Office record offsets and lengths themselves. See [Limitations](./limitations.md#cfb-containers) for the supported layouts.
 
 ## VBA projects
 

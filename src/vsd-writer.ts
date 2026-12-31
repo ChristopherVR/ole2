@@ -24,7 +24,7 @@ function replaceRecord(input: Uint8Array, drawing: VsdDrawingData, record: VsdRe
   catch(error){if(error instanceof VsdCompressionFitError)throw new VsdError(`compression-${error.reason}`);throw error;}
  }
  const stream = drawing.stream.slice(); stream.set(stored,block.offset);
- const result = resizeCompoundFileStream(input, drawing.streamPath, stream);
+ const result = resizeCompoundFileStream(input, drawing.streamPath, stream, { reuseReleased: true });
  if (!result.ok) throw new VsdError(`compound-resize-${result.reason}`);
  // Validate the entire reachable graph before the model commits candidate bytes.
  readVsdDrawing(result.bytes); return result.bytes;
