@@ -646,14 +646,14 @@ export const WEB_MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 			undefined,
 			undefined,
 			[
-				[1854, 'text', [2.97, 1.61, 62.15, 13.24], { text: { sample: 'Home', font: { fontName: 'Georgia', fontSizePoints: 6.4, bold: true }, align: 'center', fit: 'shrink' } }],
+				[1854, 'text', [2.97, 1.61, 62.15, 13.24], { text: { sample: 'Home', font: { fontName: 'Georgia', fontSizePoints: 8, bold: true }, align: 'center', fit: 'shrink' } }],
 				[[1870, 1], 'rectangle', [0, 15.45, 68.1, 7.5], { fill: 2, line: [2, 0] }],
 				[1870, 'rectangle', [0, 15.45, 33.91, 7.5], { fill: 0 }],
 				[1856, 'rectangle', [0, 0, 68.1, 22.95], { wrap: 'none', link: 'first' }],
 			],
 			[
 				[1870, 'roundedRectangle', [0, 2.02, 81.6, 12.3], { fill: 0, adjust: [10_800] }],
-				[1854, 'text', [6.49, 0.08, 68.63, 14.25], { text: { sample: 'HOME', font: { fontName: 'Verdana', fontSizePoints: 7.2, bold: true, allCaps: true, color: { scheme: 7 } }, align: 'center', fit: 'shrink' } }],
+				[1854, 'text', [6.49, 0.08, 68.63, 14.25], { text: { sample: 'HOME', font: { fontName: 'Verdana', fontSizePoints: 8, bold: true, allCaps: true, color: { scheme: 7 } }, align: 'center', fit: 'shrink' } }],
 				[1856, 'rectangle', [0, 0, 81.6, 14.33], { wrap: 'none', link: 'first' }],
 			],
 			[
@@ -738,14 +738,14 @@ export const WEB_MASTHEADS: readonly (readonly [number, DesignLayouts])[] = [
 			undefined,
 			undefined,
 			[
-				[1862, 'text', [3.2, 2.4, 61.92, 12.87], { text: { sample: 'Link', font: { fontName: 'Georgia', fontSizePoints: 6.1, bold: true }, align: 'center', fit: 'shrink' } }],
+				[1862, 'text', [3.2, 2.4, 61.92, 12.87], { text: { sample: 'Link', font: { fontName: 'Georgia', fontSizePoints: 8, bold: true }, align: 'center', fit: 'shrink' } }],
 				[[1870, 1], 'rectangle', [0, 15.83, 68.1, 7.5], { fill: 2, line: [2, 0] }],
 				[1870, 'rectangle', [0, 15.83, 33.91, 7.5], { fill: 0 }],
 				[1864, 'rectangle', [0, 0, 68.1, 23.33], { wrap: 'none' }],
 			],
 			[
 				[1870, 'roundedRectangle', [0, 1.99, 81.6, 12.3], { fill: 0, line: [1, 0], adjust: [10_800] }],
-				[1862, 'text', [6.49, 0.04, 68.63, 14.25], { text: { sample: 'Link', font: { fontName: 'Verdana', fontSizePoints: 7.2, bold: true, allCaps: true, color: { scheme: 7 } }, align: 'center', fit: 'shrink' } }],
+				[1862, 'text', [6.49, 0.04, 68.63, 14.25], { text: { sample: 'Link', font: { fontName: 'Verdana', fontSizePoints: 8, bold: true, allCaps: true, color: { scheme: 7 } }, align: 'center', fit: 'shrink' } }],
 				[1864, 'rectangle', [0, 0, 81.6, 14.29], { wrap: 'none' }],
 			],
 			[

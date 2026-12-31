@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { createPub, parsePub, pubDesignPictureNames, UnsupportedOle2EditError, type PubDesignPictures, type PubDocument, type PubShape } from '../src/index.js';
+import { PubSession } from '../src/pub/session.js';
+import { SHAPE } from '../src/pub/shape-fields.js';
 
 /** A table also has the width of its first column, the height of its first row and its number of rows. */
 type Part = readonly [tag: number, instance: number, depth: number, x: number, y: number, width: number, height: number, turn: number, fill: string, lineWidth: number, line: string, ...text: (string | number)[]];
@@ -98,12 +100,34 @@ describe('designs of the gallery with pictures, tables and groups in them', () =
 	});
 });
 
+describe('what Publisher does with a gallery object later', () => {
+	it('is prepared by a mark on tables, whose rows then stretch with the group', () => {
+		const document = create();
+		add(document, 106, 5);
+		add(document, 77, 6);
+		add(document, 106, 1).setDesign(19);
+		document.pages[0]!.addTable({ ...frame, rows: 2, columns: 2 });
+		const bytes = document.serialize();
+		const session = new PubSession(bytes);
+		const tables = parsePub(bytes).pages[0]!.shapes.flatMap((shape) => (shape.type === 'group' ? inside(shape).map(([part]) => part) : [shape])).filter((shape) => shape.type === 'table');
+		expect(tables.map(({ id }) => session.fields(id).some((field) => field.id === SHAPE.fixedRows))).toEqual([true, true, true, false]);
+	});
+	it.each([[107, 6, 1339, 10], [133, 1, 1857, 8], [133, 2, 1857, 8], [134, 11, 1854, 8], [136, 22, 1862, 8]])('starts from the full size of letters that shrink: %i design %i', (wizard, design, tag, size) => {
+		const document = create();
+		add(document, wizard, design);
+		const text = inside(read(document)[0]!).map(([shape]) => shape).find((shape) => shape.designPart?.tag === tag)!;
+		expect(text.textFit).toBe('shrink');
+		expect(text.text!.runs[0]!.effective.fontSizePoints).toBe(size);
+	});
+});
+
 describe('pictures of the gallery', () => {
 	it('are asked for by name, and nothing is drawn without them', () => {
 		const document = create();
 		const page = document.pages[0]!;
 		expect(pubDesignPictureNames(103, 2)).toEqual({ needed: ['WB01843_.GIF'], examples: [] });
-		expect(pubDesignPictureNames(68, 1).examples).toHaveLength(1);
+		expect(pubDesignPictureNames(68, 1).examples).toHaveLength(2);
+		expect(pubDesignPictureNames(4, 1)).toEqual({ needed: [], examples: ['DD01630_.WMF'] });
 		expect(() => page.addDesignObject(103, frame, 2)).toThrow(/not part of this library.*WB01843_\.GIF/u);
 		const quote = page.addDesignObject(103, frame, 1);
 		expect(() => quote.setDesign(2)).toThrow(/WB01843_\.GIF/u);
@@ -146,6 +170,20 @@ describe('pictures of the gallery', () => {
 		page.shapes[0]!.setDesign(1, { pictures: needed });
 		page.shapes[0]!.setDesign(2, { pictures: { ...needed, [names[1]!]: PIXEL } });
 		expect(shown()).toBe(names[1]);
+	});
+	it('of the user keep their crop and their proportions', () => {
+		const document = create();
+		const page = document.pages[0]!;
+		page.addDesignObject(4, frame, 1, { pictures: { 'DD01630_.WMF': PIXEL } });
+		const logo = (): PubShape => page.shapes[0]!.children.find((shape) => shape.type === 'picture')!;
+		expect(logo().picture!.fileName).toBe('DD01630_.WMF');
+		logo().replacePicture(PIXEL, { fileName: 'mine.png' });
+		logo().setCrop({ left: 0.1, top: 0.2 });
+		const { width, height } = logo().frame;
+		page.shapes[0]!.setDesign(2);
+		expect(logo().crop.left).toBeCloseTo(0.1, 3);
+		expect(logo().crop.top).toBeCloseTo(0.2, 3);
+		expect(logo().frame.width / logo().frame.height).toBeCloseTo(width / height, 2);
 	});
 	it('leave places for samples empty', () => {
 		const document = create();

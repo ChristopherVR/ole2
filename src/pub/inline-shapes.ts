@@ -6,7 +6,7 @@
  */
 
 import { getProp, setProps } from '../ppt/edit/shape-props.js';
-import { objectOwner, objectType, PO } from './contents.js';
+import { isGroupObject, objectOwner, objectType, PO } from './contents.js';
 import { deleteShape, editChildren, entryOf, nextHandle, putObjects, reowned, setFields, unlist } from './edit-shapes.js';
 import { formatRuns, replaceStoryText } from './edit-text.js';
 import { childrenOf, FT, longField, numberOf, structField, trueField, withField } from './fields.js';
@@ -23,11 +23,11 @@ const TEXT_LIST = 5;
 const LIST = { count: 1, entries: 2, id: 1, story: 2, shape: 3 } as const;
 /** Bits of the property group 0x7f: the shape stands in a text. */
 const FLAGS = 0x7f;
-const IN_TEXT = { main: 0x00010001, more: 0x00020002 } as const;
+const IN_TEXT = { main: 0x00010001, more: 0x00020002, moreOfTable: 0x00020000 } as const;
 const ALIGNMENT = 0x38f;
 const ALIGNMENTS = { left: 1, right: 3 } as const;
-/** Room that Publisher leaves around such a shape. */
-const AROUND = 48768;
+/** Room that Publisher leaves around such a shape, and around a table. */
+const AROUND = { shape: 48768, table: 36576 } as const;
 
 /** Where a shape in a text stands: between the characters, or at a side with the text running around it. */
 export type PubInlineAlignment = 'inline' | 'left' | 'right';
@@ -119,13 +119,16 @@ export function moveIntoText(session: PubSession, handle: number, story: number,
 	const object = session.object(handle);
 	const owner = objectOwner(object)!;
 	const page = session.pages.find((item) => item.handle === owner);
-	if (objectType(object) !== PO.shape || !page) refusePub('Only a shape, text box, picture or line of its own can stand in a text');
+	const isTable = objectType(object) === PO.table;
+	if (isGroupObject(object)) refusePub('A group cannot stand in a text: Publisher does not allow it');
+	if ((objectType(object) !== PO.shape && !isTable) || !page) refusePub('Only a shape, text box, table, picture or line of its own can stand in a text');
 	if (numberOf(object.fields, SHAPE.inline) !== undefined) refusePub('The shape already stands in a text');
 	const index = session.storyIndex(story);
 	const frames = session.framesOf(story);
 	if (numberOf(object.fields, SHAPE.story) !== undefined && session.framesOf(numberOf(object.fields, SHAPE.story)!).length > 1) refusePub('A linked text box cannot stand in a text');
 	if (frames.includes(handle)) refusePub('A shape cannot stand in its own text');
-	if (frames.some((frame) => numberOf(session.fields(frame), SHAPE.inline) !== undefined)) refusePub('The text of a shape that stands in a text cannot hold another one');
+	const inside = inlineShapesOf(session, [handle]);
+	if (frames.some((frame) => inside.includes(frame))) refusePub('A shape cannot stand in a text that it holds itself');
 	const { start, end } = session.quill.stories[index]!;
 	if (!Number.isInteger(at) || at < 0 || at >= end - start) refusePub('Text position is outside the text');
 	const found = session.shape(handle);
@@ -142,9 +145,10 @@ export function moveIntoText(session: PubSession, handle: number, story: number,
 	enlist(session, handle, story, id);
 	const { shape } = found;
 	setProps(shape, new Map([[FLAGS, (getProp(shape, FLAGS) ?? 0) | IN_TEXT.main]]));
-	setTertiary(shape, new Map([[FLAGS, (readTertiary(shape, FLAGS) ?? 0) | IN_TEXT.more]]));
+	setTertiary(shape, new Map([[FLAGS, (readTertiary(shape, FLAGS) ?? 0) | (isTable ? IN_TEXT.moreOfTable : IN_TEXT.more)]]));
 	session.shapesChanged();
-	setFrame(session, session.shape(handle), { ...frame, x: AROUND, y: AROUND });
+	const around = isTable ? AROUND.table : AROUND.shape;
+	setFrame(session, session.shape(handle), { ...frame, x: around, y: around });
 }
 
 /** Take the mark of a shape out of its text and the shape out of the list. */
@@ -161,6 +165,14 @@ export function moveOutOfText(session: PubSession, handle: number, place: { read
 	const story = inlineEntries(session).find((item) => item.shape === handle)?.story;
 	if (story === undefined) refusePub('The shape does not stand in a text');
 	let holder = session.framesOf(story)[0];
+	// The text can belong to a shape that stands in a text too.
+	const entries = inlineEntries(session);
+	for (let depth = 0; ; depth++) {
+		const above = entries.find((item) => item.shape === holder);
+		if (!above) break;
+		if (depth > entries.length) refusePub('The list of shapes in texts is damaged');
+		holder = session.framesOf(above.story)[0];
+	}
 	if (holder === undefined) refusePub('The text of the shape is not shown');
 	const outer = session.shape(holder);
 	const box = turnedBox(frameOf(session, outer) ?? refusePub('The text has no position'), pageTurn(session, outer).angle);

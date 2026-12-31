@@ -9,7 +9,7 @@ import { inkOf, linkMixed } from './design-colors.js';
 import { DESIGNS } from './design-layouts.js';
 import { ensureLineArt } from './design-line-art.js';
 import { setDesignObject, setDesignPart } from './design-objects.js';
-import type { DesignPictures } from './design-pictures.js';
+import { fileOf, type DesignPictures } from './design-pictures.js';
 import { dressTable, tableTexts } from './design-tables.js';
 import { dressText } from './design-text.js';
 import type { DesignFrame, DesignLine, DesignPart, DesignRow } from './design-types.js';
@@ -113,8 +113,11 @@ function fillOf(session: PubSession, { fill, gradient }: DesignPart): PubFillCha
 	}
 	return fill === undefined ? { visible: false } : { visible: true, type: 'solid', color: inkOf(session, fill) };
 }
-function dressPicture(session: PubSession, shape: PubShape, { picture }: DesignPart): void {
-	if (!picture || !shape.picture) return;
+/** Whether a shape shows the picture of the design, and not one of the user. */
+const showsOwn = ({ picture }: PubShape, look: DesignPart): boolean => look.picture !== undefined && fileOf(picture?.fileName ?? '') === look.picture.file;
+function dressPicture(session: PubSession, shape: PubShape, look: DesignPart): void {
+	const { picture } = look;
+	if (!picture || !showsOwn(shape, look)) return;
 	const { crop: [left, top, right, bottom] = [0, 0, 0, 0], recolor, gray = false } = picture;
 	shape.setCrop({ left, top, right, bottom });
 	shape.setPictureFormat({ colorMode: gray ? 'grayscale' : 'automatic', recolor: recolor === undefined ? null : { color: inkOf(session, recolor) } });
@@ -173,7 +176,7 @@ function drawLeaf(drawing: Drawing, row: Row, space: Space, path: string): numbe
 		if (row.form !== 'control' && !taken?.keepWrap && shape.wrap !== wrapOf(row)) shape.wrap = wrapOf(row);
 		if (row.form !== 'picture') shape.rotationDegrees = 0;
 		if (row.form === 'table') dressTable(session, shape, row.look.table!, emuOf(place));
-		else shape.setFrame(row.form === 'picture' && shape.picture && !row.look.picture ? fitted(place, shape.frame) : place);
+		else shape.setFrame(row.form === 'picture' && shape.picture && !showsOwn(shape, row.look) ? fitted(place, shape.frame) : place);
 	} else {
 		shape = create(drawing, row, place);
 		if (row.form !== 'control') shape.wrap = wrapOf(row);

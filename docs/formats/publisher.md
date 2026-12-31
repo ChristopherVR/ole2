@@ -50,7 +50,7 @@ words.text.insertField(0, { kind: 'phonetic', guide: { text: 'dong jing', base: 
 map.setInlineAlignment('right');
 ```
 
-- `text.insertShape(position, shape)` lets a shape stand in a text like a character. `text.text` has U+FFFC in its place; when that character goes, the shape goes too. `shape.inlineShapes` lists the shapes in a text or table, `shape.inline` says where a shape stands, and `shape.moveOutOfText()` puts it back on the page.
+- `text.insertShape(position, shape)` lets a shape, picture, text box or table stand in a text like a character. A group is refused, because Publisher allows none there. `text.text` has U+FFFC in its place; when that character goes, the shape goes too. `shape.inlineShapes` lists the shapes in a text or table, `shape.inline` says where a shape stands, and `shape.moveOutOfText()` puts it back on the page.
 - The fields `phonetic` and `horizontalInVertical` are a small guide above a text and letters that stay side by side in vertical text. Their characters are in `text.text` between the marks U+FEFF, U+FFFE and U+FFFF, and a change replaces such a field as a whole or stays within one part.
 
 ## Edit pages and shapes
