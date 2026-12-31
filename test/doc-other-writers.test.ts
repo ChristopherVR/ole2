@@ -83,4 +83,12 @@ describe('files of older versions and other programs', () => {
 		expect(new DocDocument(d.getBytes()).stories[0]!.text).toBe('one two three\rfour!');
 		expect(openEditSource(d.getBytes()).paragraphs).toHaveLength(2);
 	});
+
+	it('clears the numbers of formatting pages when it compacts, because Word refuses numbers that are too large', () => {
+		const at = [112, 116, 124, 128];
+		const d = new DocDocument(changed((word) => at.forEach((x) => word.setUint32(x, 9, true))));
+		d.compact();
+		const word = unwrapDocBytes(d.getBytes())!.wordDocBytes, v = new DataView(word.buffer, word.byteOffset);
+		expect(at.map((x) => v.getUint32(x, true))).toEqual([0, 0, 0, 0]);
+	});
 });
