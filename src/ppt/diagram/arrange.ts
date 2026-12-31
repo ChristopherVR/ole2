@@ -43,7 +43,10 @@ function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor
 	if (limit === Infinity) {
 		for (high = 2; !fits(high); high *= 2) {
 			low = high;
-			if (high > 1e4) return high;
+			if (high <= 1e4) continue;
+			if (!nearly) return high;
+			if (nearly(from)) return from;
+			return grow(limit, nearly, undefined, from);
 		}
 	} else if (limit <= from) return from;
 	else if (!fits(limit)) {
@@ -323,6 +326,8 @@ export class Arranger {
 				evaluateOwn(box, this.root, this.settings.budget);
 				this.#size(box);
 				if (this.#textFits(box, scale)) return true;
+				// A box that can be of any width tries every font with that.
+				if (box.node.rules.some((rule) => rule.type === 'w' && rule.value === Infinity)) return false;
 			}
 			return false;
 		}
@@ -345,7 +350,7 @@ export class Arranger {
 				return this.#textFits(box, scale, tall);
 			};
 			// When the whole text fits at no width, that is enough at which each of its paragraphs would fit on a line of its own.
-			const nearly = type === 'w' && value !== Infinity && !isStacked(box) ? (by: number): boolean => {
+			const nearly = type === 'w' && (value === Infinity || !isStacked(box)) ? (by: number): boolean => {
 				attempt(by);
 				return this.#linesFit(box, scale);
 			} : undefined;
@@ -358,8 +363,14 @@ export class Arranger {
 			const kept = this.#widths.get(holder);
 			// A width that is enough for a text stays when the font becomes smaller later.
 			const by = !(before < limit) ? before : grow(limit, attempt, nearly, before);
+			if (type === 'w' && value === Infinity && by > before && by * base > (box.parent?.w ?? Infinity) + near && valueOf(box, 'primFontSz')! > leastFont(box)) {
+				// It takes the whole width of what it is in when that is enough.
+				if (attempt(box.parent!.w / base)) return true;
+				attempt(before);
+				return false;
+			}
 			const fits = attempt(by);
-			if (nearly && by > before) {
+			if (nearly && value !== Infinity && by > before) {
 				const after = fits || by < limit ? by : kept?.after ?? 1;
 				if (!kept) this.#widths.set(holder, { by, after, free: false });
 				else if (kept.free) kept.after = by;
