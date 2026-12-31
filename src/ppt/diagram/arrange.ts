@@ -832,7 +832,26 @@ export class Arranger {
 		});
 		return good && !this.#again;
 	}
+	/** Make children of a composite smaller by its rules when all together are too large for it. */
+	#lessen(box: Box): void {
+		for (const { type, target, value, factor } of box.node.rules) {
+			if ((type !== 'w' && type !== 'h') || target.relation === 'self' || !Number.isNaN(value) || !(factor > 0)) continue;
+			const boxes = targetsOf(box, target);
+			const least = boxes.length ? factor / (boxes[0]!.factors.get(type) ?? 1) : 1;
+			if (!(least < 1)) continue;
+			const fits = (by: number): boolean => {
+				this.settings.budget.spend(box.children.length + 1);
+				for (const item of boxes) item.shares.set(type, by);
+				evaluateBelow(box, this.root, this.settings.budget);
+				const [start, end] = type === 'w' ? ['l', 'r'] : ['t', 'b'];
+				const ends = box.children.map((next) => [valueOf(next, start!)!, valueOf(next, end!)!] as const);
+				return Math.max(...ends.map(([, to]) => to)) - Math.min(...ends.map(([from]) => from)) <= frameOf(box, type, box)! + near;
+			};
+			if (!fits(boxes[0]!.shares.get(type) ?? 1)) fits(approach(least, fits));
+		}
+	}
 	#composite(box: Box, scale: number, turn = 0): boolean {
+		if (!turn && box.node.rules.length) this.#lessen(box);
 		let good = true;
 		let before: Box | undefined;
 		for (const next of box.children) {

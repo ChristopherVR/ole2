@@ -82,7 +82,7 @@ function stacked(root: Box, boxes: readonly Placed[]): readonly Placed[] {
 		const way = shape.item.box.node.shape.zOrder;
 		if (!way) continue;
 		// It goes behind any others, but in front of those only that have the same parent.
-		if (way > 0) [shape.key, shape.first] = [Math.min(shape.at + way, ends.get(shape.item.box.parent!)!), 1 + shape.at];
+		if (way > 0) [shape.key, shape.first] = [Math.min(shape.at + way, ends.get(shape.item.box.parent!)!), 1 + shape.at + way];
 		else if (shape.at + way < 0 || (shape.at + way === 0 && shape.item.box.parent !== last)) {
 			// The last one that gets to the very back lies behind the others there.
 			[shape.key, shape.first] = [-1, -shape.at];
