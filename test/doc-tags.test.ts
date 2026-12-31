@@ -68,7 +68,7 @@ describe('smart tags', () => {
 		expect(add(3, 3, 'City')).toThrow('invalid-range');
 		expect(add(0, 2, 'two words')).toThrow('invalid-tag');
 		expect(add(0, 2, 'City', 'FRANCE')).toThrow('tag-text-case');
-		expect(add(0, 2, 'City', 'กรุงเทพ')).toThrow('unsupported-tag-text');
+		expect(add(0, 2, 'City', 'ភ្នំពេញ')).toThrow('unsupported-tag-text');
 		expect(add(0, 2, 'City', '佐々木')).toThrow('unsupported-tag-text');
 		expect(add(0, 2, 'City', '')).toThrow('invalid-tag');
 		expect(d.getBytes()).toEqual(before);
@@ -79,15 +79,24 @@ describe('smart tags', () => {
 		const word = [' q', '_q', '’q', '£q', '+q', '…q', '1', '10', '-10', '100', '2', '9', "'a", 'aangstrom', 'æther', 'Ångström', 'cane', 'cant', "can't", 'coop', 'co-op', 'cooperate', 'co-operate', 'cote', 'coté', 'côte', 'côté', 'm m', 'mm', "m'm", 'm-m', 'mßm', 'na', 'ñandu', 'nz', 'øre', 'q', "'q", '-q', 'Straße', 'ÿ', 'zebra', 'zena', 'žena', 'ελλάδα', 'Ώρα', 'алфавит', 'ёж', 'Ёлка', 'Привет'];
 		for (let i = 1; i < word.length; i++) expect(compareWords(word[i - 1]!, word[i]!), `${word[i - 1]} ${word[i]}`).toBeLessThan(0);
 		expect(compareWords('Paris', 'paris')).toBe(0);
-		expect(compareWords('a', 'ไทย')).toBeUndefined();
+		expect(compareWords('a', 'ខ្មែរ')).toBeUndefined();
 	});
 
-	it('sorts kana, Hangul and Chinese characters like Windows', () => {
-		const list: [string, number][] = JSON.parse(readFileSync(new URL('fixtures/doc/word-sort.json', import.meta.url), 'utf8'));
+	it.each(['word-sort', 'word-sort-scripts'])('sorts the strings of %s like Windows', (name) => {
+		const list: [string, number][] = JSON.parse(readFileSync(new URL(`fixtures/doc/${name}.json`, import.meta.url), 'utf8'));
 		for (let i = 0; i < list.length; i++) for (const j of [i + 1, i + 2, (i * 7) % list.length]) {
 			const [a, b] = [list[i]!, list[j] ?? list[0]!];
 			expect(Math.sign(compareWords(a[0], b[0])!), `${a[0]} ${b[0]}`).toBe(Math.sign(a[1] - b[1]));
 		}
+	});
+
+	it('takes attributes in many scripts', () => {
+		const d = source();
+		d.addSmartTag(0, 2, { namespace: PLACES, name: 'City', attributes: [{ name: 'th', value: 'กรุงเทพ' }, { name: 'hi', value: 'दिल्ली' }, { name: 'ar', value: 'القاهرة' }, { name: 'vi', value: 'Hà Nội' }] });
+		expect(d.smartTags[0]!.attributes.map((a) => a.value)).toEqual(['กรุงเทพ', 'दिल्ली', 'القاهرة', 'Hà Nội']);
+	});
+
+	it('takes attributes in East Asian scripts', () => {
 		const d = source();
 		d.addSmartTag(0, 2, { namespace: PLACES, name: 'City', attributes: [{ name: 'ja', value: '東京' }, { name: 'ko', value: '서울' }, { name: 'kana', value: 'トーキョー' }, { name: 'zh', value: '北京' }] });
 		expect(d.smartTags[0]!.attributes.map((a) => a.value)).toEqual(['東京', '서울', 'トーキョー', '北京']);
