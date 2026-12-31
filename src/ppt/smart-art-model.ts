@@ -54,13 +54,14 @@ export class PptSmartArt {
 		this.#host.write(id, text);
 	}
 	/**
-	 * Add a node and return its identifier. An assistant shows as one in organisation charts only.
+	 * Add a node and return its identifier. Without a place it becomes the last one on the first
+	 * level, which is the only way into a graphic without nodes. An assistant shows as one in organisation charts only.
 	 *
 	 * This and the other changes of the tree need `ooxmlMirror: 'update'`. PowerPoint lays the
 	 * graphic out again as after the same change by its user. Other programs see the picture that
 	 * `fallbackPicture` gives, or a plain list of the nodes.
 	 */
-	addNode(text: string, place: PptSmartArtPlace, { assistant = false }: { assistant?: boolean } = {}): string {
+	addNode(text: string, place?: PptSmartArtPlace, { assistant = false }: { assistant?: boolean } = {}): string {
 		return this.#host.edit({ kind: 'add', text, place, assistant });
 	}
 	/** Move a node with everything below it. */

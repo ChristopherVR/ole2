@@ -52,6 +52,16 @@ describe('nodes of SmartArt', () => {
 		planted(document);
 		expect(tree(diagram(new PptDocument(document.getBytes())).smartArt!)).toBe('A -B --C --D -E -F G');
 	});
+	it('fills a graphic that has lost all of its nodes', () => {
+		const document = deck();
+		const art = diagram(document).smartArt!;
+		while (art.nodes.length) art.removeNode(art.nodes[0]!.id);
+		const emptied = new PptDocument(document.getBytes(), { ooxmlMirror: 'update' });
+		const again = diagram(emptied).smartArt!;
+		again.addNode('B', { below: again.addNode('A') });
+		again.addNode('C');
+		expect(tree(diagram(new PptDocument(emptied.getBytes())).smartArt!)).toBe('A -B C');
+	});
 	it('moves a node with what is below it', () => {
 		const art = planted(deck());
 		art.moveNode(idOf(art, 'B'), { after: idOf(art, 'G') });

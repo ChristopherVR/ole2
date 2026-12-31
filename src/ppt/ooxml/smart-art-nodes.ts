@@ -25,7 +25,6 @@ class NodeTree {
 	readonly #below = new Map<string, XmlElement[]>();
 	readonly #above = new Map<string, XmlElement>();
 	readonly #root: string;
-	/** Nodes that hang under another node than before. */
 
 	constructor(copy: ShapeCopy) {
 		this.#copy = copy;
@@ -58,7 +57,8 @@ class NodeTree {
 		return this.#root;
 	}
 	/** Parent and position that a place stands for. */
-	at(place: PptSmartArtPlace): { parent: string; index: number } {
+	at(place: PptSmartArtPlace | undefined): { parent: string; index: number } {
+		if (!place) return { parent: this.#root, index: this.children(this.#root).length };
 		if ('below' in place) {
 			this.#link(place.below);
 			return { parent: place.below, index: this.children(place.below).length };
@@ -170,7 +170,7 @@ function newId(): string {
 }
 
 export type NodeEdit =
-	| { readonly kind: 'add'; readonly text: string; readonly place: PptSmartArtPlace; readonly assistant: boolean }
+	| { readonly kind: 'add'; readonly text: string; /** Last on the first level where it is left out. */ readonly place: PptSmartArtPlace | undefined; readonly assistant: boolean }
 	| { readonly kind: 'move'; readonly id: string; readonly place: PptSmartArtPlace }
 	| { readonly kind: 'remove' | 'promote' | 'demote'; readonly id: string };
 
