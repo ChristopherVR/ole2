@@ -127,7 +127,8 @@ export function moveIntoText(session: PubSession, handle: number, story: number,
 	const frames = session.framesOf(story);
 	if (numberOf(object.fields, SHAPE.story) !== undefined && session.framesOf(numberOf(object.fields, SHAPE.story)!).length > 1) refusePub('A linked text box cannot stand in a text');
 	if (frames.includes(handle)) refusePub('A shape cannot stand in its own text');
-	if (frames.some((frame) => numberOf(session.fields(frame), SHAPE.inline) !== undefined)) refusePub('The text of a shape that stands in a text cannot hold another one');
+	const inside = inlineShapesOf(session, [handle]);
+	if (frames.some((frame) => inside.includes(frame))) refusePub('A shape cannot stand in a text that it holds itself');
 	const { start, end } = session.quill.stories[index]!;
 	if (!Number.isInteger(at) || at < 0 || at >= end - start) refusePub('Text position is outside the text');
 	const found = session.shape(handle);
@@ -164,6 +165,14 @@ export function moveOutOfText(session: PubSession, handle: number, place: { read
 	const story = inlineEntries(session).find((item) => item.shape === handle)?.story;
 	if (story === undefined) refusePub('The shape does not stand in a text');
 	let holder = session.framesOf(story)[0];
+	// The text can belong to a shape that stands in a text too.
+	const entries = inlineEntries(session);
+	for (let depth = 0; ; depth++) {
+		const above = entries.find((item) => item.shape === holder);
+		if (!above) break;
+		if (depth > entries.length) refusePub('The list of shapes in texts is damaged');
+		holder = session.framesOf(above.story)[0];
+	}
 	if (holder === undefined) refusePub('The text of the shape is not shown');
 	const outer = session.shape(holder);
 	const box = turnedBox(frameOf(session, outer) ?? refusePub('The text has no position'), pageTurn(session, outer).angle);

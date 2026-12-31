@@ -127,6 +127,27 @@ describe('shapes that stand in a text', () => {
 		document.pages[0]!.shapes[0]!.text!.text = 'gone';
 		expect(read(document).pages[0]!.shapes.map(({ type, inlineShapes }) => [type, inlineShapes.length])).toEqual([['textBox', 0], ['textBox', 1]]);
 	});
+	it('can hold shapes in their own texts, as in Publisher', () => {
+		const document = createPub();
+		const page = document.pages[0]!;
+		const outer = page.addTextBox({ x: 50, y: 60, width: 300, height: 300 }, 'outer text');
+		const table = page.addTable({ x: 60, y: 400, width: 120, height: 60, rows: 1, columns: 2 });
+		const [early, late] = [0, 1].map((at) => page.addShape('ellipse', { x: 300, y: 400 + 30 * at, width: 20, height: 15 }));
+		table.table!.cell(0, 0).text.insertShape(0, early!);
+		outer.text!.insertShape(6, table);
+		expect(() => page.shapes[0]!.inlineShapes[0]!.table!.cell(0, 1).text.insertShape(0, page.shapes[0]!)).toThrow(/holds itself/u);
+		outer.inlineShapes[0]!.table!.cell(0, 1).text.insertShape(0, late!);
+		const saved = read(document);
+		const [box, ...others] = saved.pages[0]!.shapes;
+		expect(others).toEqual([]);
+		expect(box!.inlineShapes.map(({ type, inline }) => [type, inline!.position])).toEqual([['table', 6], ['shape', 0], ['shape', 2]]);
+		// Out of all texts at once, to the corner of the outermost one.
+		box!.inlineShapes[2]!.moveOutOfText();
+		const back = read(saved).pages[0]!;
+		expect(back.shapes).toHaveLength(2);
+		expect(back.shapes[1]!.frame).toMatchObject({ x: 50, y: 60, width: 20, height: 15 });
+		expect(back.shapes[0]!.inlineShapes).toHaveLength(2);
+	});
 	it('refuses what a text cannot hold', () => {
 		const document = createPub();
 		const page = document.pages[0]!;
@@ -143,7 +164,7 @@ describe('shapes that stand in a text', () => {
 		expect(() => shape.setInlineAlignment('left')).toThrow(UnsupportedOle2EditError);
 		expect(() => shape.moveOutOfText()).toThrow(UnsupportedOle2EditError);
 		box.text!.insertShape(0, inner);
-		expect(() => inner.text!.insertShape(0, shape)).toThrow(UnsupportedOle2EditError);
+		expect(() => inner.text!.insertShape(0, box)).toThrow(/holds itself/u);
 		expect(() => box.text!.insertShape(0, inner)).toThrow(UnsupportedOle2EditError);
 		expect(() => box.measureText(() => ({ width: 5, lineHeight: 12 }))).toThrow(/descent/u);
 	});

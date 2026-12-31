@@ -241,7 +241,7 @@ This holds for Word, Excel, PowerPoint and Publisher. `preview` and `setPreview`
 - Border art takes WMF, EMF, SVG, PNG, JPEG, GIF, TIFF and BMP pictures. Gradients become steps of one colour each, and areas that a form cuts out are cut here: 13 such pictures differed by 0.2 to 1.8 of 255 on average from the EMF picture as Windows draws it. Refused with a reason are lines, texts and bitmaps (also translucent gradients) that are cut out by a form that is not a rectangle, two forms that both have dents or holes, and gradients between three places. The art that comes with Publisher can be used only when a publication already stores it (`borderArtPictures` takes it from there), because its pictures are not part of this library.
 - The picture of an embedded or linked file is drawn by this package unless you pass one, until someone opens the file; see [Pictures of charts and embedded files](#pictures-of-charts-and-embedded-files).
 - Barcodes are listed as `other` in `text.fields`: Publisher refuses to make one through automation, so there was none to read. Sample texts of wizards are fields of the kind `sample`, and texts of the business information have the kind `businessInformation` and the name of their item; new ones cannot be inserted. Shapes, phonetic guides, horizontal text in vertical text, page numbers, dates, merge fields and links can be read and written.
-- A shape that is put in a text must be a shape, text box, picture or line of its own. Tables, groups and linked frames are refused.
+- A shape that is put in a text must be a shape, text box, table, picture or line of its own. Groups are refused, as in Publisher, and so are linked frames. The text of such a shape can hold others.
 
 ### Same as in Publisher
 
