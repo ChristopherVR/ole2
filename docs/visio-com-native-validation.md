@@ -408,6 +408,14 @@ All of these were compared with Visio 16.
   connection points (285), 1,200 from a point to a whole shape (646) and 550 between shapes that overlap, in all styles
   (188). In 751 from a point to a whole shape just before them two differed, and the rule was made narrower. 500 more
   between shapes that overlap gave 280. `led-routes.json` holds 280 connectors of these rounds.
+- **Connectors between points, measured again.** New rounds between two connection points at first had one to three wrong
+  lines each, and the rules were made narrower. That refused lines that 1.0.0 wrote rightly, so 900 of those were
+  drawn: 1.0.0 was right in 884. The refusals now hold only for the narrow cases that were wrong. The last rounds were
+  made after that: of 2,960 connectors 2,328 were written and none differed from Visio. They were 1,000 between two
+  shapes alone (873 written), 1,000 with other shapes near (836) and 960 with other spacing (619), about half of them
+  on grids. 1.0.0 wrote 2,026 of them rightly; ten of these are refused now. Of 1,199 from a point to a whole shape
+  885 were written and none differed. `led-points-turned.json` holds 12 of the connectors that were wrong before, and
+  175 that had been refused without need.
 - **Pages with several connectors.** 750 pages were drawn event by event in Visio and by this package, again with new
   numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
   connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the
@@ -420,8 +428,22 @@ All of these were compared with Visio 16.
   outside, and for a line with a corner not at an end where the joined shape cuts the side. With this rule 1,010 changes
   on these pages were written and 61 refused, and none differed. On 320 fresh pages, 120 of them crowded, 1,718 changes were
   written, 116 were refused and none differed; so were 219 and 12 on 53 fresh pages chosen because something ended there.
+- **Shapes that overlap, thin shapes and straight lines.** About 19,000 more connectors were measured. The last 1,584 were
+  made with new numbers after the rules were final: 1,214 were written, none differed, and the others were refused. The
+  version before wrote 808 of them right and 25 wrong. Its faults were in shapes thinner than a tenth of the sum of the shorter
+  sides, in straight lines within a degree of level or upright, which join the middles of two sides instead of the corners, and in
+  lines between centres where one centre lies on the edge of the other shape. In 42,000 random cases both versions wrote
+  the same path in 23,527, the new one wrote 9,418 more and none less, and 664 differed: Visio drew all of these as the new one.
+  `led-overlaps.json` holds 764 of these connectors.
 - **Type of a line.** 36 lines with `ObjType` 0, 1 or 2 and none, one or two glued ends: a shape that came in the way
-  changed only lines with 2. When the shape of a glued line with 0 or 1 moved, Visio kept its form.
+  changed only lines with 2. When the shape of a glued line with 0 or 1 moves, Visio only calculates its cells anew: the ends
+  go with their points or to the middle of the side that faces the other shape, and the path keeps its form and goes with its
+  begin. Of 1,420 such lines between two rectangles 1,071 followed this in all cells, and the others are refused, because the
+  side was not certain. On 180 more pages that Visio drew and saved, this package wrote 147 of the moves and changes of
+  size; one that left the shape where it was differed, and none of the others. Visio opened 90 of these pages again and showed the same paths
+  (`native-unled-lines.vsd`).
+- **Lines nearly without width or height.** Such a line gets a room of 0.25 inch, to the left or downwards if its end lies there.
+  Earlier versions did not know that and refused edits of 12 of 24 measured pages with such lines; now all 24 are written as in Visio.
 - **Parts of groups.** Of 250 connectors that are glued to a group or to one of its parts, all 66 to a part avoid the other
   parts that connectors avoid, and all 184 to the whole group cross its parts freely.
 - **Jumps near corners and each other.** A jump goes when it is nearer to a corner than half its width, and jumps that

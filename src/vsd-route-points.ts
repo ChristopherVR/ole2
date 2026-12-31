@@ -10,7 +10,8 @@
  * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
 import { vsdBoxRoute, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
 import { vsdLoosePath } from './vsd-route-loose.js';
-import { vsdFewestCorners, vsdMazeRoute } from './vsd-route-maze.js';
+import { vsdEndAtWhole } from './vsd-route-sides.js';
+import { mayVsdPathChange, vsdFewestCorners, vsdMazeRoute } from './vsd-route-maze.js';
 
 type Point = VsdRoutePoint;
 
@@ -294,10 +295,15 @@ export function vsdPointToShape(from: VsdGluedPoint, to: VsdBox, isBegin: boolea
 		const step = isUpright(side) ? path[1]!.y - path[0]!.y : path[1]!.x - path[0]!.x;
 		if (path.length <= 3 && step > 0 === (side === 'T' || side === 'R')) return route.known ? path : undefined;
 	}
+	const other = vsdEndAtWhole(end, to, isBegin);
+	if (other === null) return undefined;
+	const known = other && (isBegin ? vsdMazeRoute(end, other, []) : vsdMazeRoute(other, end, [])?.reverse());
+	if (known) return known;
 	const beside = bendBeside(end, to);
 	if (beside !== undefined) return beside ?? undefined;
 	if (isBegin) return side === 'T' ? undefined : aroundOwn(end, to, isBelowLeft(side, path) ? undefined : SHORTER);
-	if (side === 'B') return aroundOwn(end, to, MUCH_SHORTER, false);
+	// Beside a taller shape such a connector comes out of the near side.
+	if (side === 'B') return isBesideLevel(end.box, to) ? undefined : aroundOwn(end, to, MUCH_SHORTER, false);
 	return path && !isUpright(side) ? throughNearSide(end, to, path) : undefined;
 }
 
@@ -307,6 +313,8 @@ function isBelowLeft(side: VsdSide, plain: readonly Point[] | undefined): boolea
 	const [first, bend, last] = plain ?? [];
 	return side === 'L' && plain?.length === 3 && near(first!.x, bend!.x) && bend!.y < first!.y && bend!.x < last!.x;
 }
+
+const isBesideLevel = (a: VsdBox, b: VsdBox): boolean => a.bottom < b.top - EPSILON && b.bottom < a.top - EPSILON;
 
 /** The least room that a line keeps from the shape that it leaves. */
 const LEAST_ROOM = 0.125;
@@ -454,13 +462,41 @@ export function vsdPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): Point[] |
 export function vsdPointDetour(from: VsdGluedPoint, to: VsdGluedPoint, obstacles: readonly VsdBox[], spacing: VsdRouteSpacing): Point[] | undefined {
 	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
 	if (!leave || !enter || !isOnSide(from, leave) || !isOnSide(to, enter)) return undefined;
-	return vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles, spacing);
+	const path = vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles, spacing);
+	return path && !isBesideOther(path, [from.box, to.box], obstacles, spacing) ? path : undefined;
+}
+
+/** Whether a line keeps its distance from a third shape and from neither of the two that are joined. Visio often went
+ * another way then. */
+function isBesideOther(path: readonly Point[], ends: readonly VsdBox[], obstacles: readonly VsdBox[], { avenueSize }: VsdRouteSpacing): boolean {
+	const isBeside = (boxes: readonly VsdBox[], axis: 'x' | 'y', at: number): boolean => boxes.some((box) => {
+		const [low, high] = axis === 'x' ? [box.left, box.right] : [box.bottom, box.top];
+		const pad = avenueSize[axis] / 2;
+		return Math.abs(at - low + pad) < 1e-4 || Math.abs(at - high - pad) < 1e-4;
+	});
+	return path.slice(1, -2).some((point, i) => {
+		const axis = Math.abs(point.x - path[i + 2]!.x) < EPSILON ? 'x' : 'y';
+		return !isBeside(ends, axis, point[axis]) && isBeside(obstacles, axis, point[axis]);
+	});
+}
+
+/** The same past other shapes that are not near it. */
+export function vsdPointPast(from: VsdGluedPoint, to: VsdGluedPoint, spacing: VsdRouteSpacing): Point[] | undefined {
+	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
+	const path = vsdPointDetour(from, to, [], spacing);
+	return path && leave && enter && !mayVsdPathChange({ side: leave }, { side: enter }, path.length - 2) ? path : undefined;
 }
 
 /** Path from a point on the outline of a shape to an end that is not glued. */
 export function vsdPointToFree(from: VsdGluedPoint, end: Point, isBegin: boolean): Point[] | undefined {
 	const side = from.side ?? edgeOf(from);
 	return side && isOnSide(from, side) ? vsdLoosePath({ ...from, side }, end, isBegin) : undefined;
+}
+
+/** Whether a point lies on the side of its shape that the connector leaves. */
+export function isVsdPointOutside(at: VsdGluedPoint): boolean {
+	const side = at.side ?? edgeOf(at);
+	return !!side && isOnSide(at, side);
 }
 
 const isOnSide = ({ box, point }: VsdGluedPoint, side: VsdSide): boolean =>

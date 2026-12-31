@@ -20,10 +20,10 @@ import {
 	type VsdRouteSpacing,
 } from './vsd-route-boxes.js';
 
-import { vsdOverlapPath } from './vsd-route-overlap.js';
+import { vsdObliqueLine, vsdOverlapPath } from './vsd-route-overlap.js';
 import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
-import { vsdPointDetour, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
+import { isVsdPointOutside, vsdPointDetour, vsdPointPast, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -193,7 +193,7 @@ function overlappingEnds(from: VsdRouteTarget, to: VsdRouteTarget, ca: Point, cb
 	const [enterB, leaveB] = [share(meet(to, at(-far), at(far))), share(meet(to, at(far), at(-far)))];
 	if (enterA === undefined || leaveA === undefined || enterB === undefined || leaveB === undefined) return undefined;
 	const inside = ({ left, right, bottom, top }: VsdBox, { x, y }: Point): boolean =>
-		x > left + 1e-6 && x < right - 1e-6 && y > bottom + 1e-6 && y < top - 1e-6;
+		x > left - 1e-6 && x < right + 1e-6 && y > bottom - 1e-6 && y < top + 1e-6;
 	const begin = at(inside(from.box, cb) ? enterA : leaveA);
 	return [begin, at(inside(to.box, begin) ? leaveB : enterB)];
 }
@@ -225,6 +225,24 @@ function isNear(parts: readonly VsdBox[], others: readonly VsdBox[]): boolean {
 	const bottom = Math.min(...parts.map((box) => box.bottom)) - ROOM;
 	const top = Math.max(...parts.map((box) => box.top)) + ROOM;
 	return others.some((box) => box.left < right && box.right > left && box.bottom < top && box.top > bottom);
+}
+
+/** Twice the distance that lines keep from shapes. */
+const TWO_PADS = 0.375;
+
+/** Whether another shape comes that close to the box around both shapes. It then turns the choice between
+ * equally good ways, also where it is not in the way. */
+function isBesideBoth(ends: readonly VsdBox[], obstacles: readonly VsdBox[]): boolean {
+	const left = Math.min(...ends.map((box) => box.left)) - TWO_PADS;
+	const right = Math.max(...ends.map((box) => box.right)) + TWO_PADS;
+	const bottom = Math.min(...ends.map((box) => box.bottom)) - TWO_PADS;
+	const top = Math.max(...ends.map((box) => box.top)) + TWO_PADS;
+	return obstacles.some((box) => box.left < right && box.right > left && box.bottom < top && box.top > bottom);
+}
+
+function shortPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): VsdRoutePoint[] | undefined {
+	const path = vsdPointRoute(from, to);
+	return path && (path.length <= 5 || !isVsdPointOutside(from) || !isVsdPointOutside(to)) ? path : undefined;
 }
 
 /** Route between two shapes; undefined where they overlap and no rule is known. `obstacles` are the
@@ -259,9 +277,14 @@ export function vsdRoute(
 	const reached = (gap: number, least: number): boolean => gap >= least - EPSILON;
 	if (from.at && to.at && isRightAngledVsdStyle(style)) {
 		const ends = [from.at.box, to.at.box];
-		const direct = usual ? vsdPointRoute(from.at, to.at) : undefined;
+		const detour = vsdPointDetour(from.at, to.at, obstacles, spacing);
+		// Past shapes that are not near, the path is the one without them. Of those with more corners `vsdPointDetour` knows more.
+		const past = detour || !usual ? undefined
+			: (obstacles.length && vsdPointPast(from.at, to.at, spacing)) || shortPointRoute(from.at, to.at);
+		// What `vsdPointDetour` refuses because of a shape close to both stays refused.
+		const direct = past && past.length >= 5 && isVsdPointOutside(from.at) && isVsdPointOutside(to.at) && isBesideBoth(ends, obstacles) ? undefined : past;
 		const isAlone = !!direct && !isNear([...boxesOf(direct), ...ends], obstacles);
-		const path = isAlone ? direct : (vsdPointDetour(from.at, to.at, obstacles, spacing) ?? direct);
+		const path = detour ?? direct;
 		if (path) {
 			const clear = (isAlone || path !== direct) && !isNear([...boxesOf(path), ...ends], lines);
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };
@@ -452,14 +475,19 @@ export function vsdRoute(
 		if (gapX > EPSILON) return sideways(flat, roomy(flat, gapX, turnsX, oppositeY));
 		return straightens(flat) ? vertical(facingX) : upright(flat, facingX && roomy(flat, gapY, true, oppositeX));
 	}
+	if (style === STRAIGHT) {
+		if (facingY) return horizontal(true);
+		if (facingX) return vertical(true);
+		const line = vsdObliqueLine(a, b);
+		const corners = [{ x: sideA.x, y: topA.y }, { x: sideB.x, y: topB.y }];
+		// At points only the line between corners was measured.
+		const known = !!line && from.upright && to.upright && (!(pinned || from.free || to.free) || line.every(({ x, y }, i) => x === corners[i]!.x && y === corners[i]!.y));
+		return along(line ?? corners, known);
+	}
 	if (gapX > EPSILON && gapY > EPSILON) {
-		if (style === STRAIGHT) {
-			return along([{ x: sideA.x, y: topA.y }, { x: sideB.x, y: topB.y }], from.upright && to.upright);
-		}
 		if (style === HORIZONTAL_FIRST) return along([sideA, { x: cb.x, y: ca.y }, topB], true);
 		return along([topA, { x: ca.x, y: cb.y }, sideB], style === HORIZONTAL_FIRST + 1);
 	}
-	if (style === STRAIGHT) return gapX > 0 ? horizontal(facingY) : vertical(facingX);
 	const known = style === HORIZONTAL_FIRST || style === HORIZONTAL_FIRST + 1;
 	return gapX > 0
 		? sideways('begin', known && facingY && turnsX && shareOfX >= 0.25)
@@ -501,11 +529,12 @@ export function vsdRouteRecords(
 	// A connector that has nearly no width or height gets room to be selected.
 	const thinX = Math.abs(end.x - begin.x) < THICKNESS - EPSILON;
 	const thinY = Math.abs(end.y - begin.y) < THICKNESS - EPSILON;
-	const width = thinX ? THICKNESS : end.x - begin.x;
-	const height = thinY ? THICKNESS : end.y - begin.y;
+	const roomFor = (step: number): number => (step < -EPSILON ? -THICKNESS : THICKNESS);
+	const width = thinX ? roomFor(end.x - begin.x) : end.x - begin.x;
+	const height = thinY ? roomFor(end.y - begin.y) : end.y - begin.y;
 	const guarded = (cell: number, thick: boolean): Uint8Array =>
 		thick
-			? vsdFormula(cell, Uint8Array.of(0x40), f64(THICKNESS), code.call(GUARD))
+			? vsdFormula(cell, Uint8Array.of(0x40), f64(cell === 2 ? width : height), code.call(GUARD))
 			: vsdFormula(cell, code.cell(cell + 10), code.cell(cell + 8), code.subtract, code.call(GUARD));
 	const transform = joinBytes([
 		...inches(

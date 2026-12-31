@@ -50,8 +50,9 @@ const EPSILON = 1e-9;
 const FACING = 0.1;
 /** Added to the length of a path that starts against the direction to the other shape. */
 const PENALTY = 0.25;
-/** Paths around both boxes whose lengths differ by less than this are as good as equal. */
-const CLOSE = 0.03;
+/** Between paths around both boxes whose lengths differ by less than this, but not nothing, rounding decides. Of
+ * equal ones Visio takes the first of top, bottom, left and right. */
+const CLOSE = 1e-3;
 /** Centres that are nearer to each other than this along an axis are not surely on the side where they seem to be:
  * Visio chose as if they lay on the other one at up to 0.07 inch. */
 const LEVEL = 0.125;
@@ -66,6 +67,9 @@ function lengthOf(path: readonly Point[]): number {
 		return sum + Math.abs(to.x - from.x) + Math.abs(to.y - from.y);
 	}, 0);
 }
+
+/** How far to the right and up the corner of a path with one bend lies. */
+const endOf = ({ path }: Turn): number => path[1]!.x + path[1]!.y;
 
 /** Middle of the part of a side that the other box leaves free, on the side `towards`. */
 function freeMiddle(box: VsdBox, other: VsdBox, side: Side, towards: Side): number {
@@ -102,15 +106,15 @@ function around(a: VsdBox, b: VsdBox, spacing: VsdRouteSpacing, dx: number, dy: 
 	const lengths = paths.map(lengthOf);
 	const choose = (x: number, y: number) => {
 		const costs = lengths.map((length, i) => {
-			const against = i < 2 ? x < -EPSILON && y > EPSILON : x > EPSILON && y < -EPSILON;
+			const against = i < 2 ? x < EPSILON && y > EPSILON : x > EPSILON && y < EPSILON;
 			return length + (against ? PENALTY : 0);
 		});
 		const least = Math.min(...costs);
-		return { best: costs.findIndex((cost) => cost < least + 1e-6), isAlone: costs.filter((cost) => cost < least + CLOSE).length === 1 };
+		return { best: costs.findIndex((cost) => cost < least + 1e-6), isAlone: costs.every((cost) => cost < least + 1e-6 || cost > least + CLOSE) };
 	};
 	const { best, isAlone } = choose(dx, dy);
 	// `dx` and `dy` are double the distances of the centres.
-	const signs = (d: number): number[] => (Math.abs(d) < 2 * LEVEL ? [-1, 1] : [d]);
+	const signs = (d: number): number[] => (Math.abs(d) < EPSILON ? [0] : Math.abs(d) < 2 * LEVEL ? [-1, 1] : [d]);
 	const isSure = signs(dx).every((x) => signs(dy).every((y) => choose(x, y).best === best));
 	return { path: paths[best]!, known: isAlone && isSure };
 }
@@ -129,12 +133,10 @@ function through(low: number, high: number, a: number | undefined, b: number | u
 	return at >= low - EPSILON && at <= high + EPSILON ? at : undefined;
 }
 
-/** How much of two ranges lies side by side; for one without a length, how far it lies from the end of the other. */
+/** How far two ranges reach over each other: how much lies side by side, but for one inside the other how far it
+ * reaches from the nearer end; negative for the gap between them. */
 export function sharedLength(a: readonly [number, number], b: readonly [number, number]): number {
-	const shared = Math.min(a[1], b[1]) - Math.max(a[0], b[0]);
-	if (shared < 0) return shared;
-	if (a[1] - a[0] < EPSILON) return Math.min(a[0] - b[0], b[1] - a[0]);
-	return b[1] - b[0] < EPSILON ? Math.min(b[0] - a[0], a[1] - b[0]) : shared;
+	return Math.min(a[1] - b[0], b[1] - a[0]);
 }
 
 /** An end that is not glued and lies in the other shape, close to a side: straight to that side. */
@@ -263,8 +265,11 @@ export function vsdBoxRoute(
 			]);
 		}
 	}
-	const shortest = (turns: Turn[]): Turn | undefined => turns.sort((p, q) => p.length - q.length)[0];
-	const [first, second] = [shortest(upright), shortest(level)];
+	// Where one of two shapes that overlap reaches past both ends of the other, the part to the right or at the top
+	// is taken, however small it is.
+	const isOver = sharedX > -EPSILON && sharedY > -EPSILON;
+	const best = (turns: Turn[]): Turn | undefined => turns.sort((p, q) => (isOver ? endOf(q) - endOf(p) : p.length - q.length))[0];
+	const [first, second] = [best(upright), best(level)];
 	if (!first && !second) return anyPinned ? detour() : undefined;
 	const [apartX, apartY] = [facing - sharedX, facing - sharedY];
 	const limitX = spacing.avenueSize.x + spacing.blockSize.x;

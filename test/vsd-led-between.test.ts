@@ -50,6 +50,84 @@ function compare(samples: readonly Sample[]) {
 	return counts;
 }
 
+describe('VSD connectors between two points', () => {
+	const samples = read('led-points.json');
+	it.each([
+		['alone', { right: 223, unknown: 27 }],
+		['ties', { right: 264, unknown: 16 }],
+		['others', { right: 116, unknown: 34 }],
+		['spacing', { right: 81, unknown: 39 }],
+		['close', { right: 22, unknown: 11 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+});
+
+describe('VSD connectors between two points that other shapes or narrow lanes may turn', () => {
+	const samples = read('led-points-turned.json');
+	it('are refused where earlier rules wrote another path than Visio', () => {
+		const turned = samples.filter((sample) => sample[3] === 'turned');
+		expect(compare(turned)).toEqual({ right: 0, unknown: turned.length });
+	});
+	it('are written where the version before wrote the path of Visio', () => {
+		const kept = samples.filter((sample) => sample[3] === 'kept');
+		expect(kept.length).toBeGreaterThan(100);
+		expect(compare(kept)).toEqual({ right: kept.length, unknown: 0 });
+	});
+});
+
+describe('VSD connectors between a point and a whole shape', () => {
+	const samples = read('led-point-shape.json');
+	it.each([
+		['any', { right: 176, unknown: 74 }],
+		['facing', { right: 152, unknown: 98 }],
+		['close', { right: 129, unknown: 71 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+});
+
+describe('VSD connectors between shapes that overlap or are thin', () => {
+	const samples = read('led-overlaps.json');
+	it.each([
+		['over', { right: 255, unknown: 6 }],
+		['straight', { right: 120, unknown: 0 }],
+		['thin', { right: 100, unknown: 0 }],
+		['styles', { right: 165, unknown: 118 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+
+	const path = (style: number, a: number[], b: number[]) => {
+		const route = vsdRoute(endOf(a), endOf(b), style);
+		return route?.known ? route.path.map(({ x, y }) => `${+x.toFixed(6)},${+y.toFixed(6)}`).join(' ') : undefined;
+	};
+
+	it('go out and back where the middles are level', () => {
+		expect(path(17, [10, 10, 1, 2], [11, 10, 2, 1])).toBe('10.5,10 12.125,10 12.125,10 12,10');
+		expect(path(0, [10, 10, 1, 2], [10, 10.5, 2, 1])).toBe('10,11 10,11.125 10,11.125 10,11');
+	});
+
+	it('join the nearest middles instead of the corners within a degree of level', () => {
+		expect(path(2, [10, 10, 2, 2], [14, 12.034, 2, 2])).toBe('11,10 13,12.034');
+		expect(path(2, [10, 10, 2, 2], [14, 12.036, 2, 2])).toBe('11,11 13,11.036');
+	});
+
+	it('begin at the back where the line between the centres ends on the edge of the first shape', () => {
+		expect(path(16, [10, 10, 3, 2], [11, 9, 2, 2])).toBe('9,11 10,10');
+		expect(path(16, [10, 10, 3, 2], [12, 8, 2, 3])).toBe('11,9 13,7');
+	});
+
+	it('go around the first free corner in flowcharts', () => {
+		expect(path(3, [10, 10, 2, 2], [11, 9, 1, 1])).toBe('10,9 10,8.3125 11.6875,8.3125 11.6875,9 11.5,9');
+		expect(path(4, [10, 10, 2.5, 2.5], [9.5, 8, 1.5, 2.5])).toBe('10,11.25 10,11.4375 8.5625,11.4375 8.5625,8 8.75,8');
+	});
+
+	it('are refused where Visio draws a line without a length', () => {
+		expect(path(2, [10, 10, 3.25, 1.75], [12, 10.25, 0.75, 2])).toBeUndefined();
+	});
+});
+
 describe('VSD connectors with other shapes in the way', () => {
 	it('take the widest gap, or are refused', () => {
 		expect(compare(read('shapes-between.json'))).toEqual({ right: 410, unknown: 30 });
@@ -59,12 +137,12 @@ describe('VSD connectors with other shapes in the way', () => {
 describe('VSD connectors with points, loose ends and shapes over each other', () => {
 	const samples = read('led-routes.json');
 	it.each([
-		['points', { right: 61, unknown: 29 }],
-		['point and shape', { right: 26, unknown: 24 }],
+		['points', { right: 69, unknown: 21 }],
+		['point and shape', { right: 38, unknown: 12 }],
 		['loose and shape', { right: 33, unknown: 7 }],
 		['loose and point', { right: 22, unknown: 8 }],
 		['loose', { right: 18, unknown: 12 }],
-		['overlap', { right: 25, unknown: 15 }],
+		['overlap', { right: 26, unknown: 14 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {
 		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
 	});
