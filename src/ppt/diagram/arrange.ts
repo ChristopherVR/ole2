@@ -602,7 +602,8 @@ export class Arranger {
 	#space(box: Box, name: string): number {
 		const { source, constraint } = [...box.lines].reverse().find((line) => line.constraint.type === name && line.targets[0] === box && line.constraint.refType && line.source?.parent === box && line.constraint.operator !== 'lte' && line.constraint.operator !== 'gte') ?? {};
 		const type = constraint?.refType;
-		if (source?.slot && (type === 'w' || type === 'h')) return source.slot[type] * constraint!.factor;
+		const most = Math.min(...(box.most.get(name)?.values() ?? [])) * (box.children[0]?.fitY ?? 1);
+		if (source?.slot && (type === 'w' || type === 'h')) return Math.min(most, source.slot[type] * constraint!.factor);
 		return (valueOf(box, name) ?? 0) * (box.children[0]?.fitY ?? 1);
 	}
 	/** Rows of boxes, each of which starts where the last one is full. */
