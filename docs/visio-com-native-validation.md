@@ -412,7 +412,14 @@ All of these were compared with Visio 16.
   numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
   connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the
   one change of the order that was not written `doc.simpleRoutes` lists the connector. On 550 more
-  pages 398 moves of groups and shapes were written and none differed. `page-events.json` holds 52 pages.
+  pages 398 moves of groups and shapes were written and none differed. `page-events.json` holds 64 pages.
+- **Pages with shapes on a grid.** The shapes above lay at random places, so sides and lines were never exactly in line.
+  On 196 pages with shapes on a grid of 0.25, 0.5 or 1 inch 7 of 1,061 changes differed. The room that a line takes from a
+  straight line (1/16 inch) and that a connector takes beside the shape that it leaves (1/32 inch) also counts where the
+  line or the side of that shape lies exactly on the end of the free part of a side. It does not count when they lie
+  outside, and for a line with a corner not at an end where the joined shape cuts the side. With this rule 1,010 changes
+  on these pages were written and 61 refused, and none differed. On 320 fresh pages, 120 of them crowded, 1,718 changes were
+  written, 116 were refused and none differed; so were 219 and 12 on 53 fresh pages chosen because something ended there.
 - **Type of a line.** 36 lines with `ObjType` 0, 1 or 2 and none, one or two glued ends: a shape that came in the way
   changed only lines with 2. When the shape of a glued line with 0 or 1 moved, Visio kept its form.
 - **Parts of groups.** Of 250 connectors that are glued to a group or to one of its parts, all 66 to a part avoid the other

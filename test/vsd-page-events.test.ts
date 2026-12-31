@@ -106,7 +106,10 @@ describe('VSD pages with several connectors, event by event', () => {
 		[30, { right: 24, refused: 0 }],
 		[36, { right: 18, refused: 0 }],
 		[42, { right: 50, refused: 0 }],
-		[48, { right: 34, refused: 0 }],
+		[48, { right: 44, refused: 2 }],
+		// From page 52 on the shapes lie on a grid, and other shapes and lines end where the free part of a side does.
+		[54, { right: 37, refused: 2 }],
+		[60, { right: 16, refused: 0 }],
 	])('look as in Visio 16, from %i', (from, expected) => {
 		const counts = { right: 0, refused: 0 };
 		CASES.slice(from, from + PART).forEach((item, i) => {

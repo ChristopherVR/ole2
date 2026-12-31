@@ -85,16 +85,16 @@ export function vsdTurnRoute(a: VsdBox, b: VsdBox, spacing: VsdRouteSpacing, { w
 				const [start, stop] = [edge(a, axis, out), edge(b, across, -over)];
 				const leaves = freePart(a, b, across, out, -over);
 				const enters = freePart(b, a, axis, -over, out);
-				const isCut = (box: VsdBox, along: Axis, [low, high]: Range): boolean => {
+				const cutOf = (box: VsdBox, along: Axis, [low, high]: Range): [boolean, boolean] => {
 					const [first, last] = range(box, along);
-					return high - low < last - first - EPSILON;
+					return [low > first + EPSILON, high < last - EPSILON];
 				};
 				return {
 					length: (stop - mean(leaves)) * over + (mean(enters) - start) * out,
 					turn: axis === 'x' ? { x: out, y: over } : { x: over, y: out },
 					route: () => {
-						const first = widest(across, leaves, [start, edge(b, axis, out)], { accepts: (at) => isLong(across, (stop - at) * over, b), towards: stop, isCut: isCut(a, across, leaves) });
-						const second = first && widest(axis, enters, [edge(a, across, -over), stop], { accepts: (at) => isLong(axis, (at - start) * out, a), towards: start, isCut: isCut(b, axis, enters) });
+						const first = widest(across, leaves, [start, edge(b, axis, out)], { accepts: (at) => isLong(across, (stop - at) * over, b), towards: stop, cut: cutOf(a, across, leaves) });
+						const second = first && widest(axis, enters, [edge(a, across, -over), stop], { accepts: (at) => isLong(axis, (at - start) * out, a), towards: start, cut: cutOf(b, axis, enters) });
 						if (!first || !second) return undefined;
 						const path = [point(axis, start, first.at), point(axis, second.at, first.at), point(axis, second.at, stop)];
 						return { path, known: first.known && second.known };

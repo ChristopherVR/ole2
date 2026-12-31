@@ -120,9 +120,9 @@ and the path of the connector before and after in Visio 16. `measure-passing-sha
 Visio 16 drew. `led-routes.json` holds 280 that are glued to connection points, not glued at one or both ends, or join
 shapes that lie over each other. `measure-led-routes.ps1` repeats both.
 
-`page-events.json` holds 52 pages with several connectors, among them some that keep their path, and what each of up to
+`page-events.json` holds 64 pages with several connectors, among them some that keep their path, and what each of up to
 nine events changed: connectors added, deleted or put in front or behind, and shapes moved or sized
-(`measure-page-events.ps1`).
+(`measure-page-events.ps1`). In the last 12 the shapes lie on a grid, and sides and lines lie exactly in line.
 
 `near-jumps.json` holds 100 pages with line jumps so near a corner or each other that Visio 16 leaves them out or draws
 them as one (`measure-near-jumps.ps1`).

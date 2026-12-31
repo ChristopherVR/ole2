@@ -135,8 +135,9 @@ export interface VsdBend {
 	readonly accepts: (at: number) => boolean | undefined;
 	/** The place that makes the connector shortest. */
 	readonly towards: number;
-	/** Whether the other shape takes a part of the side. Of two equally wide gaps Visio then took either. */
-	readonly isCut: boolean;
+	/** Whether the other shape takes a part of the side, at its lower and at its higher end. Of two equally wide gaps
+	 * Visio then took either. */
+	readonly cut: readonly [low: boolean, high: boolean];
 }
 
 /** Lanes among shapes and the lines of connectors that join other shapes. */
@@ -155,35 +156,51 @@ export function vsdLanes(
 		return width > 0 && height > 0 && width * height > HIDDEN * (end.right - end.left) * (end.top - end.bottom);
 	});
 	/** What stands between two lines across the way. */
-	const between = (low: number, high: number, ends: readonly [number, number], names: readonly [Side, Side, Side, Side], stub: number, straight = false) => {
+	const between = (low: number, high: number, ends: readonly [number, number], names: readonly [Side, Side, Side, Side], stub: number, isStraight: boolean, cut: VsdBend['cut'] = [false, false]) => {
 		const [near, far, start, stop] = names;
 		const [first, last] = [Math.min(...ends), Math.max(...ends)];
-		const along = lines.filter((line) => line[far] - line[near] < EPSILON && line[near] > low && line[far] < high)
+		const isAcross = (box: VsdBox): boolean => box[stop] > first && box[start] < last;
+		// What only touches the space counts with the room beside it. What lies outside does not, however near.
+		// Where the other shape cuts the space, what touches that end does not count either.
+		const touches = (box: VsdBox): boolean =>
+			box[far] > low + (cut[0] ? EPSILON : -EPSILON) && box[near] < high - (cut[1] ? EPSILON : -EPSILON);
+		const reaches = (from: number, to: number): boolean => to > low + EPSILON && from < high - EPSILON;
+		const along = lines.filter((line) => line[far] - line[near] < EPSILON && isAcross(line) && touches(line))
 			.map(({ room, ...line }) => {
-				const aside = straight && room ? room : 0;
+				const aside = isStraight && room ? room : 0;
 				return { ...line, [near]: line[near] - aside, [far]: line[far] + aside };
-			});
-		const taken = [...obstacles, ...along].filter(
-			(box) => box[far] > low && box[near] < high && box[stop] > first && box[start] < last,
-		);
+			}).filter((line) => reaches(line[near], line[far]));
+		const taken: VsdBox[] = [];
 		let unsure = false;
+		/** Whether the room of a shape counts that only touches the space. */
+		let isTouched = false;
 		/** The room beside shapes that connectors leave there. */
 		const rooms: [number, number][] = [];
-		const parts = taken.map((box: VsdRouteObstacle): [number, number] => {
+		const parts: [number, number][] = [];
+		for (const box of obstacles) {
+			if (!isAcross(box) || !touches(box)) continue;
+			let isBareUnsure = false;
 			const leaves = (side: Side): boolean => {
 				if (!box.leaving?.some((item) => item.side === side && within(item.at, first, last))) return false;
 				if (box.bare !== 'unsure') return !box.bare?.includes(side);
-				unsure = true;
+				isBareUnsure = true;
 				return true;
 			};
 			const [before, after] = [leaves(near) ? stub : 0, leaves(far) ? stub : 0];
+			if (!reaches(box[near] - before, box[far] + after)) continue;
+			if (isBareUnsure) unsure = true;
+			if (!reaches(box[near], box[far])) isTouched = true;
+			taken.push(box);
 			if (before) rooms.push([box[near] - before, box[near]]);
 			if (after) rooms.push([box[far], box[far] + after]);
-			return [box[near] - before, box[far] + after];
-		});
+			parts.push([box[near] - before, box[far] + after]);
+		}
+		const shapes = taken.length > 0;
+		taken.push(...along);
+		parts.push(...along.map((line): [number, number] => [line[near], line[far]]));
 		// Another shape that ends in such a room decided against it once.
 		if (rooms.some(([from, to]) => taken.some((box) => [box[near], box[far]].some((at) => at > from + EPSILON && at < to - EPSILON)))) unsure = true;
-		return { parts, rooms, unsure, covered: taken.some(covers), shapes: taken.some((box) => !along.includes(box)) };
+		return { parts, rooms, unsure, isTouched, covered: taken.some(covers), shapes };
 	};
 	const upright = ['left', 'right', 'bottom', 'top'] as const;
 	const level = ['bottom', 'top', 'left', 'right'] as const;
@@ -192,22 +209,24 @@ export function vsdLanes(
 		y: Math.min(avenueSize.y * AVENUE_SHARE, lineToNode.y * NODE_SHARE),
 	};
 	const lane = (axis: 'x' | 'y', low: number, high: number, ends: readonly [number, number]): VsdLane => {
-		const { parts, unsure, covered } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis]);
+		const { parts, unsure, isTouched, covered } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis], false);
 		const found = laneOf(low, high, parts, covered ? Math.max(LEAST_COVERED, avenueSize[axis] * COVERED_SHARE) : LEAST);
-		return unsure ? { ...found, known: false } : found;
+		// No sample had a shape there that only touches the space.
+		return unsure || isTouched ? { ...found, known: false } : found;
 	};
 	return {
 		/** Whether a shape hides one of the two nearly or altogether. */
 		isHidden: obstacles.some(hides),
 		/** The widest gap for a line along an axis that starts at a place that `accepts` it. */
 		widest: (axis: 'x' | 'y', [low, high]: readonly [number, number], ends: readonly [number, number], bend?: VsdBend): VsdLane | undefined => {
+			const isCut = !!bend?.cut.includes(true);
 			// Only straight lines take any place.
-			const { parts, rooms, unsure, shapes } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis], !bend);
+			const { parts, rooms, unsure, shapes } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis], !bend, bend?.cut);
 			// Another connector may leave the shape where the line ends just beside this range. It seems to take room
 			// there too, but that was seen too seldom to be sure.
 			const [near, far] = axis === 'x' ? upright : level;
 			const [first, last] = [Math.min(...ends), Math.max(...ends)];
-			const isBeside = !!bend && !bend.isCut && joined.some((box) => box.leaving?.some(({ side, at }) => {
+			const isBeside = !!bend && !isCut && joined.some((box) => box.leaving?.some(({ side, at }) => {
 				if (!within(at, first, last)) return false;
 				if (side === near) return box[near] > low + EPSILON && box[near] - stubs[axis] < high - EPSILON;
 				return side === far && box[far] < high - EPSILON && box[far] + stubs[axis] > low + EPSILON;
@@ -215,7 +234,7 @@ export function vsdLanes(
 			const isDoubtful = unsure || isBeside;
 			// Beside the middle of the range, where another connector runs, straight lines take the right or lower place.
 			const side = bend ? (bend.towards > mean(low, high) ? 'higher' : 'lower') : shapes ? 'nearer' : axis === 'x' ? 'higher' : 'lower';
-			const found = widestLane(low, high, parts, bend?.accepts ?? (() => true), { side, isSure: !shapes && !bend?.isCut && (!!bend || parts.length < 2), nearFirst: !bend && !shapes });
+			const found = widestLane(low, high, parts, bend?.accepts ?? (() => true), { side, isSure: !shapes && !isCut && (!!bend || parts.length < 2), nearFirst: !bend && !shapes });
 			if (found && found.width >= stubs[axis] + EQUAL) return isDoubtful ? { ...found, known: false } : found;
 			// Only a narrow gap is left, or none. Then some lines, not all, ran in the room that a connector takes
 			// beside a shape.
