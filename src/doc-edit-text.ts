@@ -6,10 +6,12 @@
  * @module doc-edit-text
  */
 import { refuse } from './doc-edit-error.js';
-import { deleteParagraph, insertParagraphAfter, replaceText } from './doc-edit-ops.js';
+import { hasBookmarksIn, removeBookmarksIn } from './doc-edit-bookmarks.js';
+import { deleteParagraph, insertParagraphAfter, replaceText, tableRole } from './doc-edit-ops.js';
 import type { CharacterMove, EditOutcome } from './doc-edit-ops.js';
 import { openEditSource, paragraphAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
+import type { DocFormatParagraph } from './doc-formatting.js';
 
 /** Characters that stand for something other than themselves: marks, fields, pictures, notes, drawings. */
 const PLACEHOLDER = /[\u0000-\u0008\u000c\u000e-\u001d]/gu;
@@ -76,6 +78,13 @@ export function chain(src: EditSource, steps: ReadonlyArray<(s: EditSource) => E
 		result = { ...next, ...(base ? { base } : {}), moves: [...result.moves, ...next.moves] as CharacterMove[], items };
 	});
 	return result;
+}
+
+/** Delete a paragraph and, unless the deletion is only recorded, the bookmarks in it. */
+export function removeParagraph(src: EditSource, p: DocFormatParagraph, keepBookmarks: boolean): EditOutcome {
+	const range = [[p.cpStart, tableRole(p) === 'none' ? p.cpEnd : p.cpEnd - 1]] as const;
+	if (keepBookmarks || !hasBookmarksIn(src, range)) return deleteParagraph(src, p);
+	return chain(src, [(s) => removeBookmarksIn(s, range), (s) => deleteParagraph(s, paragraphAt(s, p.cpStart))]);
 }
 
 /** Give the text `[start, end)` the new value `text`. */

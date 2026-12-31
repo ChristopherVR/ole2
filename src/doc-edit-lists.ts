@@ -318,7 +318,7 @@ function perList(src: EditSource, added: readonly number[]): Map<number, Uint8Ar
 		const at = src.ctx.pair(index);
 		if (!at.lcb) continue;
 		const names = src.ctx.table.slice(at.fc, at.fc + at.lcb), v = view(names);
-		if (names.length < 6 || v.getUint16(0, true) !== 0xffff || v.getUint16(2, true) !== src.formatting.lists.definitions.length) return refuse(`invalid-table-${index}`);
+		if (names.length < 6 || v.getUint16(0, true) !== 0xffff) return refuse(`invalid-table-${index}`);
 		const extra = v.getUint16(4, true), strings: Uint8Array[] = [];
 		for (let pos = 6; pos < names.length;) {
 			const end = pos + 2 + (pos + 2 <= names.length ? v.getUint16(pos, true) * 2 : names.length) + extra;
@@ -326,6 +326,10 @@ function perList(src: EditSource, added: readonly number[]): Map<number, Uint8Ar
 			strings.push(names.subarray(pos, end));
 			pos = end;
 		}
+		// Word leaves names of lists behind that are gone.
+		const lists = src.formatting.lists.definitions.length;
+		if (v.getUint16(2, true) !== strings.length || strings.length < lists) return refuse(`invalid-table-${index}`);
+		strings.length = lists;
 		for (const place of added) strings.splice(place, 0, new Uint8Array(2 + extra));
 		v.setUint16(2, strings.length, true);
 		out.set(index, concatBytes([names.subarray(0, 6), ...strings]));

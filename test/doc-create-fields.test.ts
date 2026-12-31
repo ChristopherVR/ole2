@@ -38,7 +38,7 @@ describe('DOC field creation', () => {
 		const doc = open('main-field'), [outer] = doc.fields;
 		const inner = doc.addField(outer!.details.cpSeparator! + 1, 'PAGE', '3');
 		expect(list(doc).map((f) => [f[1], f[4]])).toStrictEqual([[0x23, 0x80], [0x21, 0xc0]]);
-		outer!.unlink();
+		outer!.unlink({ keepNested: true });
 		expect(list(doc)).toStrictEqual([['main', 0x21, 'PAGE', '3', 0x80]]);
 		doc.addHyperlink(inner.details.cpBegin, inner.details.cpEnd + 1, { url: 'http://x.example/' });
 		expect(list(doc).map((f) => [f[1], f[3], f[4]])).toStrictEqual([[0x58, '3', 0x80], [0x21, '3', 0xc0]]);

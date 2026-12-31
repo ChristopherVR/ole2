@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { splitPrls } from '../src/doc-edit-prl.js';
+import { concatBytes, splitPrls } from '../src/doc-edit-prl.js';
+import { rewriteFormatting } from '../src/doc-edit-revisions.js';
 import { openEditSource, readBlock } from '../src/doc-edit-source.js';
 import { DocDocument, UnsupportedOle2EditError, createDoc, parseDoc, readDocModel } from '../src/index.js';
 
@@ -340,5 +341,41 @@ describe('recording changes', () => {
 		doc.tables[0]!.rows[1]!.remove();
 		doc.acceptAllRevisions();
 		expect(doc.tables[0]!.rows.map((r) => r.cells.map((c) => c.text))).toStrictEqual([['e', 'f'], ['g', 'h']]);
+	});
+});
+
+describe('tracked numbers of Word 97 and 2000', () => {
+	/** NumRM: whether there was a number before, the author and the time. */
+	const mark = (before: number) => {
+		const b = new Uint8Array(131);
+		b.set([0x45, 0xc6, 128, before]);
+		b.set([0x71, 0xa3, 0x43, 0x26], 7);
+		return b;
+	};
+	const marked = (listed: boolean, before: number) => {
+		const d = createDoc();
+		d.replaceRange(0, 0, 'one\rtwo\rthree');
+		if (listed) d.paragraphs[1]!.setFormat({ ilfo: d.addList({ levels: [{ text: '%1.' }] }).ilfo, ilvl: 0 });
+		const s = openEditSource(d.getBytes());
+		return new DocDocument(rewriteFormatting(s, 4, 8, (g) => g, (p) => {
+			const full = p.expanded ?? p;
+			return { length: p.length, istd: full.istd, grpprl: concatBytes([full.grpprl, mark(before)]) };
+		}).bytes);
+	};
+
+	it.each<[string, boolean, number, 'added' | 'removed']>([['a new number', true, 0, 'added'], ['a number that went', false, 1, 'removed']])('lists %s, and settles it either way with the paragraph as it is', (_, listed, before, numbering) => {
+		for (const settle of ['accept', 'reject'] as const) {
+			const d = marked(listed, before);
+			expect(d.revisions.map((r) => [r.type, r.numbering, r.text, r.date])).toEqual([['paragraphFormat', numbering, 'two\r', '2000-03-20T13:49:00']]);
+			d.revisions[0]![settle]();
+			const after = new DocDocument(d.getBytes());
+			expect(after.revisions).toEqual([]);
+			expect(Boolean(after.paragraphs[1]!.format.ilfo)).toBe(listed);
+		}
+	});
+
+	it('does not list a number that may have stayed the same', () => {
+		expect(marked(true, 1).revisions).toEqual([]);
+		expect(marked(false, 0).revisions).toEqual([]);
 	});
 });

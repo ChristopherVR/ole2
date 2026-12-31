@@ -9,6 +9,7 @@
  */
 import { applyCharSprms } from './doc-char-props.js';
 import type { DocCharProps } from './doc-char-props.js';
+import { hasBookmarksIn, removeBookmarksIn } from './doc-edit-bookmarks.js';
 import { refuse } from './doc-edit-error.js';
 import { flag } from './doc-edit-format.js';
 import { unlinkField } from './doc-edit-fields.js';
@@ -23,6 +24,7 @@ import { removeShape } from './doc-edit-shapes.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
 import { allowed, TableEditor } from './doc-edit-tables.js';
+import { anchorSteps } from './doc-edit-table-removal.js';
 import { chain } from './doc-edit-text.js';
 import { deleteSectionBreak } from './doc-edit-sections.js';
 import { decodeDttm } from './doc-notes.js';
@@ -48,6 +50,8 @@ export interface DocRevision {
 	readonly before?: Readonly<DocCharProps> | Readonly<DocParaProps>;
 	/** Direct formatting after it. */
 	readonly after?: Readonly<DocCharProps> | Readonly<DocParaProps>;
+	/** Set on a `paragraphFormat` change of Word 97 and 2000 that only says that the paragraph got or lost its list number. */
+	readonly numbering?: 'added' | 'removed';
 }
 
 const AUTHORS = 51;
@@ -87,12 +91,18 @@ export function revisionAuthors(src: EditSource): string[] {
 	return out;
 }
 
+/** Whether there is a table of authors. Some programs write one of zeros, which stands for none. */
+export function hasAuthorTable(src: EditSource): boolean {
+	const { fc, lcb } = src.ctx.pair(AUTHORS);
+	return src.ctx.table.subarray(fc, fc + lcb).some((b) => b !== 0);
+}
+
 /** The author table with `name` in it, and its index. */
 export function addAuthor(src: EditSource, name: string): { index: number; table: Uint8Array | undefined } {
 	const names = revisionAuthors(src);
 	const known = names.indexOf(name);
 	if (known >= 0) return { index: known, table: undefined };
-	if (src.ctx.pair(AUTHORS).lcb && !names.length) refuse('invalid-table-51');
+	if (hasAuthorTable(src) && !names.length) refuse('invalid-table-51');
 	if (!names.length) names.push('Unknown');
 	names.push(name);
 	return { index: names.length - 1, table: authorTable(names) };
@@ -102,7 +112,7 @@ export function addAuthor(src: EditSource, name: string): { index: number; table
 export function addAuthors(src: EditSource, names: readonly string[]): Uint8Array | undefined {
 	const present = revisionAuthors(src);
 	if (present.length >= names.length) return undefined;
-	return src.ctx.pair(AUTHORS).lcb && !present.length ? refuse('invalid-table-51') : authorTable(names);
+	return hasAuthorTable(src) && !present.length ? refuse('invalid-table-51') : authorTable(names);
 }
 
 function authorTable(names: readonly string[]): Uint8Array {
@@ -148,6 +158,22 @@ function changedCharacters(prls: readonly RawPrl[]): Wall | undefined {
 /** sprmPFNumRMIns and sprmPNumRM: tracked numbers of a paragraph. */
 const NUMBER_MARKS: ReadonlySet<number> = new Set([0x2443, 0xc645]);
 
+/**
+ * Whether the mark of a tracked number stands for a number that came or went (NumRM, [MS-DOC] 2.9.180). One that
+ * only changed is not told apart from one that stayed.
+ */
+function changedNumber(prls: readonly RawPrl[], numbered: boolean): { numbering: 'added' | 'removed'; author: number; date: number } | undefined {
+	const mark = last(prls, 0xc645)?.bytes;
+	if (!mark || mark.length < 131) return undefined;
+	const before = mark[3] === 1 || u16(mark, 67) !== 0;
+	return before === numbered ? undefined : { numbering: numbered ? 'added' : 'removed', author: u16(mark, 5), date: u32(mark, 7) };
+}
+
+const withoutNumberMarks = (p: EditParagraph): EditParagraph => {
+	const full = p.expanded ?? p, grpprl = withoutMarks(NUMBER_MARKS)(full.grpprl);
+	return grpprl.length === full.grpprl.length ? p : { length: p.length, istd: full.istd, grpprl };
+};
+
 /** Steps that drop the marks of tracked numbers, as Word does whether changes are accepted or rejected. */
 function settleNumbers(src: EditSource): Edit[] {
 	return STORY_ORDER.flatMap((story) => {
@@ -158,10 +184,7 @@ function settleNumbers(src: EditSource): Edit[] {
 			if (splitPrls((p.expanded ?? p).grpprl).some((x) => NUMBER_MARKS.has(x.opcode))) { if (first < 0) first = at; end = next; }
 			at = next;
 		}
-		return first < 0 ? [] : [(s: EditSource) => rewriteFormatting(s, first, end, (g) => g, (p) => {
-			const full = p.expanded ?? p, grpprl = withoutMarks(NUMBER_MARKS)(full.grpprl);
-			return grpprl.length === full.grpprl.length ? p : { length: p.length, istd: full.istd, grpprl };
-		})];
+		return first < 0 ? [] : [(s: EditSource) => rewriteFormatting(s, first, end, (g) => g, withoutNumberMarks)];
 	});
 }
 
@@ -247,6 +270,8 @@ export function listRevisions(src: EditSource): DocRevision[] {
 			const prls = splitPrls((p.expanded ?? p).grpprl);
 			const wall = splitWall(prls, 'paragraph');
 			if (wall) add({ type: 'paragraphFormat', ...place, ...who(wall.author, wall.date), before: paragraph(wall.before), after: paragraph([...wall.before, ...wall.after]), key: `${wall.author} ${wall.date} ${joinPrls(wall.after).join()}` });
+			const number = prls.some((x) => x.opcode === 0xc645) ? changedNumber(prls, Boolean(src.paragraphs[paragraphIndexAt(src, place.cpStart)]?.props.ilfo)) : undefined;
+			if (number) found.push({ type: 'paragraphFormat', ...place, ...who(number.author, number.date), numbering: number.numbering, key: '' });
 			const row = splitWall(prls, 'row');
 			if (row) add({ type: 'rowFormat', ...place, ...who(row.author, row.date), key: `${row.author} ${row.date}` });
 		}
@@ -289,13 +314,14 @@ export const withoutMarks = (marks: ReadonlySet<number>) => (grpprl: Uint8Array)
 
 /**
  * Delete marked text for good. Rows go when all of them is marked; a mark that
- * cannot go, such as the end of a cell or of a note, stays without its mark.
+ * cannot go, such as the end of a note, stays without its mark. So does the end
+ * of a cell unless `cells` asks to join the cell with the next one.
  */
-export function removeMarked(src: EditSource, start: number, end: number, marks: ReadonlySet<number>): EditOutcome {
+export function removeMarked(src: EditSource, start: number, end: number, marks: ReadonlySet<number>, cells = false): EditOutcome {
 	const typed = typedNotes(src, start, end);
 	if (typed.length) {
 		const size = typed.reduce((n, x) => n + x.size, 0);
-		return chain(src, [...typed.map((x) => x.remove), ...(end - size > start ? [(s: EditSource) => removeMarked(s, start, end - size, marks)] : [])]);
+		return chain(src, [...typed.map((x) => x.remove), ...(end - size > start ? [(s: EditSource) => removeMarked(s, start, end - size, marks, cells)] : [])]);
 	}
 	const steps: Edit[] = [];
 	const { structure } = src;
@@ -307,8 +333,15 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 		const base = src.ctx.extents[t.story].start;
 		return [base + r.end, { table: t, row: r, start: base + r.start }] as const;
 	})));
+	const ends = new Map(cells ? allTables(structure.tables).flatMap((t) => t.rows.flatMap((r) => r.cells.map((c) => [src.ctx.extents[t.story].start + c.end, { table: t, cell: c }] as const))) : []);
+	// An empty cell at the end of a row goes once its text has gone.
+	const waiting: { readonly at: number; readonly step: Edit }[] = [];
 	let at = end;
+	// A row goes with its last cell.
+	const whole = cells ? rows.get(end + 1) : undefined;
+	if (whole && whole.start >= start) at = end + 1;
 	while (at > start) {
+		while (waiting.length && waiting.at(-1)!.at >= at) steps.push(waiting.pop()!.step);
 		const cp = at - 1;
 		const row = rows.get(at);
 		if (row && row.start >= start) {
@@ -335,6 +368,16 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 			continue;
 		}
 		const p = paragraphAt(src, cp);
+		const ending = ends.get(at);
+		if (ending) {
+			const { table, cell } = ending;
+			const from = src.ctx.extents[table.story].start + cell.start;
+			const join: Edit = (s) => joinCell(s, table.story, from, table.level) ?? rewriteFormatting(s, lastOfCell(s, table.story, from, table.level), lastOfCell(s, table.story, from, table.level) + 1, withoutMarks(marks));
+			if (from < cp && from >= start) waiting.push({ at: from, step: join });
+			else steps.push(join);
+			at = cp;
+			continue;
+		}
 		if ((cp === p.cpEnd - 1 && tableRole(p) !== 'none') || src.marks.has(cp) || src.guards.has(cp)) {
 			keep(cp);
 			at = cp;
@@ -387,7 +430,48 @@ export function removeMarked(src: EditSource, start: number, end: number, marks:
 		});
 		at = from;
 	}
+	steps.push(...waiting.reverse().map((x) => x.step));
 	return chain(src, steps);
+}
+
+/** The cell of a table at this level that starts at `start`. */
+function cellAt(src: EditSource, story: DocStoryId, start: number, level: number) {
+	const base = src.ctx.extents[story].start;
+	for (const table of allTables(src.structure.tables)) {
+		if (table.story !== story || table.level !== level || base + table.start > start || base + table.end <= start) continue;
+		for (const row of table.rows) {
+			const cell = row.cells.find((c) => base + c.start === start);
+			if (cell) return { table, row, cell, mark: base + cell.end - 1 };
+		}
+	}
+	return refuse('stale-table');
+}
+
+const lastOfCell = (...where: Parameters<typeof cellAt>): number => cellAt(...where).mark;
+
+function joinCell(...where: Parameters<typeof cellAt>): EditOutcome | undefined {
+	const { table, row, cell } = cellAt(...where);
+	return new TableEditor(where[0], table).dropCellEnd(row, cell);
+}
+
+/**
+ * Remove one tracked change. A row goes as soon as its end is part of it, as in Word, and takes what stands in it along.
+ */
+function removeChange(src: EditSource, r: DocRevision, marks: ReadonlySet<number>, cleared = false): EditOutcome {
+	if (!cleared && hasBookmarksIn(src, [[r.cpStart, r.cpEnd]])) return chain(src, [(s) => removeBookmarksIn(s, [[r.cpStart, r.cpEnd]]), (s) => removeChange(s, r, marks)]);
+	const rows = markedRows(src, [r], cleared);
+	if (!rows.length) return removeMarked(src, r.cpStart, r.cpEnd, marks, true);
+	let { cpStart, cpEnd } = r;
+	const follow = (step: Edit): Edit => (s) => {
+		const out = step(s);
+		for (const m of out.moves) {
+			const moved = (cp: number) => (cp <= m.at ? cp : cp < m.at + m.removed ? m.at + m.inserted : cp + m.inserted - m.removed);
+			cpStart = moved(cpStart);
+			cpEnd = moved(cpEnd);
+		}
+		return out;
+	};
+	return chain(src, [...rows.map(follow), (s) => (cpEnd > cpStart ? removeChange(s, { ...r, cpStart, cpEnd }, marks, true) : unchanged(s))]);
 }
 
 /** Notes with a typed mark inside the range, the last one first. Their marks look like any other text. */
@@ -443,12 +527,13 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 	storyAt(src, cpStart, cpEnd);
 	switch (r.type) {
 		case 'insert':
-			return accept ? rewriteFormatting(src, cpStart, cpEnd, withoutMarks(INSERT_MARKS)) : removeMarked(src, cpStart, cpEnd, INSERT_MARKS);
+			return accept ? rewriteFormatting(src, cpStart, cpEnd, withoutMarks(INSERT_MARKS)) : removeChange(src, r, INSERT_MARKS);
 		case 'delete':
-			return accept ? removeMarked(src, cpStart, cpEnd, DELETE_MARKS) : rewriteFormatting(src, cpStart, cpEnd, withoutMarks(DELETE_MARKS));
+			return accept ? removeChange(src, r, DELETE_MARKS) : rewriteFormatting(src, cpStart, cpEnd, withoutMarks(DELETE_MARKS));
 		case 'characterFormat':
 			return rewriteFormatting(src, cpStart, cpEnd, (g) => settle(g, 'character', accept));
 		case 'paragraphFormat':
+			if (r.numbering) return rewriteFormatting(src, cpStart, cpEnd, (g) => g, withoutNumberMarks);
 			return rewriteFormatting(src, cpStart, cpEnd, (g) => g, (p) => settleParagraph(p, accept));
 		case 'rowFormat': {
 			const marks = [];
@@ -462,12 +547,25 @@ export function settleRevision(src: EditSource, r: DocRevision, accept: boolean)
 	}
 }
 
+/** Ranges of changes, with those that touch in one. */
+function joined(changes: readonly DocRevision[]): [number, number][] {
+	const out: [number, number][] = [];
+	for (const r of [...changes].sort((a, b) => a.cpStart - b.cpStart)) {
+		const last = out.at(-1);
+		if (last && r.cpStart <= last[1]) last[1] = Math.max(last[1], r.cpEnd);
+		else out.push([r.cpStart, r.cpEnd]);
+	}
+	return out;
+}
+
 /** Accept or reject every change, from the end of the document to its start. */
 export function settleRevisions(src: EditSource, accept: boolean, cleared = false): EditOutcome {
 	const all = listRevisions(src);
 	const removes = (r: DocRevision) => r.type === (accept ? 'delete' : 'insert');
 	const typed = all.filter(removes).flatMap((r) => (r.story === 'main' ? typedNotes(src, r.cpStart, r.cpEnd) : []));
 	if (typed.length) return chain(src, [typed[0]!.remove, (s) => settleRevisions(s, accept, cleared)]);
+	const gone = joined(all.filter(removes));
+	if (!cleared && hasBookmarksIn(src, gone)) return chain(src, [(s) => removeBookmarksIn(s, gone), (s) => settleRevisions(s, accept, cleared)]);
 	const rows = markedRows(src, all.filter(removes), cleared);
 	if (rows.length) return chain(src, [...rows, (s) => settleRevisions(s, accept, true)]);
 	const chosen = (types: readonly DocRevisionType[]) => {
@@ -531,11 +629,15 @@ function markedRows(src: EditSource, removed: readonly DocRevision[], cleared: b
 	};
 	if (ranges.length) visit(src.structure.tables);
 	if (!chosen.length) return [];
-	const held = cleared ? [] : heldContent(src, chosen.flatMap(({ table, rows }) => {
+	const places = chosen.flatMap(({ table, rows }) => {
 		const base = src.ctx.extents[table.story].start;
 		return [...rows].map((n) => [base + table.rows[n]!.start, base + table.rows[n]!.end] as const);
-	}));
-	if (held.length) return held;
+	});
+	if (!cleared) {
+		const held = heldContent(src, places);
+		if (hasBookmarksIn(src, places)) held.unshift((s) => removeBookmarksIn(s, places));
+		if (held.length) return held;
+	}
 	return [...STORY_ORDER].reverse().flatMap((story) => {
 		const parts = chosen.filter((x) => x.table.story === story).flatMap(({ table, rows }) => new TableEditor(src, table).removal(rows)).sort((a, b) => a.from - b.from);
 		return parts.length ? [{ story, parts }] : [];
@@ -544,12 +646,7 @@ function markedRows(src: EditSource, removed: readonly DocRevision[], cleared: b
 
 /** Steps that remove notes, comments and drawings anchored in these ranges, from the end; what cannot go stays. */
 function heldContent(src: EditSource, ranges: readonly (readonly [number, number])[]): Edit[] {
-	const inside = (cp: number) => ranges.some(([from, to]) => cp >= from && cp < to);
-	const found = [
-		...(['footnotes', 'endnotes', 'comments'] as const).flatMap((kind) => src.structure[kind].map((n, i) => ({ at: n.refCp, run: ((s) => removeNote(s, kind, i)) as Edit }))),
-		...src.objects.floatingShapes.map((x) => ({ at: x.cp, run: ((s) => removeShape(s, x.cp, x.spid)) as Edit })),
-	].filter((x) => inside(x.at)).sort((a, b) => b.at - a.at);
-	return found.map(({ run }) => (s) => {
+	return anchorSteps(src, ranges).map((run) => (s) => {
 		let out = unchanged(s);
 		allowed(() => { out = run(s); });
 		return out;

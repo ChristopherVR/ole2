@@ -21,6 +21,7 @@ export type { DocNewPictureOptions } from './doc-edit-pictures.js';
 export type { DocNewMemberOptions } from './doc-edit-groups.js';
 export type { DocNewFloatingPictureOptions, DocNewShapeOptions, DocShapeFormatChange, DocWordArtChange } from './doc-edit-shapes.js';
 export type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
+export type { DocTableRemovalOptions } from './doc-edit-table-removal.js';
 export type { DocFormField, DocFormFieldType, DocFormTextType } from './doc-form-fields.js';
 export type { DocNewGraphOptions, DocNewObjectOptions } from './doc-edit-objects.js';
 export { drawObjectPicture } from './object-picture/index.js';

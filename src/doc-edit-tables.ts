@@ -5,25 +5,26 @@
  *
  * @module doc-edit-tables
  */
+import { placeBookmarks } from './doc-edit-bookmarks.js';
 import type { CpEdit } from './doc-edit-cp.js';
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
 import { FontEditor } from './doc-edit-fonts.js';
 import { borderOperand, characterEdits, integer, paragraphEdits } from './doc-edit-format.js';
 import type { DocBorderInput, DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
 import {
-	characterContext, checkRemoval, depth, editableText, insertParagraphAfter, moveOf, neighbourFormatting, storyAt, styleParagraphProps, tableRole,
+	cellBlock, characterContext, checkRemoval, depth, editableText, INNER_CELL, insertParagraphAfter, moveOf, namedLevel, sliceRuns, startedCell, storyAt, styleParagraphProps, tableRole,
 } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
-import { concatBytes, editGrpprl, filterPrls, inheritableChpx, inheritablePapx, prl, prl16 } from './doc-edit-prl.js';
+import { concatBytes, editGrpprl, filterPrls, inheritableChpx, inheritablePapx, prl, prl16, splitPrls } from './doc-edit-prl.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
 import {
-	copyCell, MAX_COLUMNS, MAX_WIDTH, membership, newTap, readTap, setVerticalMerge, setWidth, tableWidthRecord, verticalMerge, writeTap,
+	alignTop, copyCell, MAX_COLUMNS, MAX_WIDTH, membership, newTap, readTap, setVerticalMerge, setWidth, tableWidthRecord, verticalMerge, writeTap,
 } from './doc-edit-tap.js';
 import type { Tap, TapCell, VerticalMerge } from './doc-edit-tap.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import { columnWidth, sectionAt } from './doc-edit-field-entries.js';
-import { EMPTY, joinBlocks, writeParts } from './doc-edit-parts.js';
+import { EMPTY, fieldMarksIn, joinBlocks, writeParts } from './doc-edit-parts.js';
 import type { Part } from './doc-edit-parts.js';
 import { chain } from './doc-edit-text.js';
 import { findSprm, sprmUint } from './doc-sprm.js';
@@ -110,8 +111,7 @@ export class TableEditor {
 		return { row, start: this.#base + row.start, end, mark, tap, width: widthOf(tap) };
 	}
 
-	/** The row-end mark with new row properties. */
-	/** The same after a change of whole columns: like Word, a width in percent follows the cells, and a new column fixes an automatic one. */
+	/** The row-end mark with new row properties after a change of whole columns: like Word, a width in percent follows the cells, and a new column fixes an automatic one. */
 	#closeResized(open: OpenRow, added = false): Part {
 		const width = widthOf(open.tap);
 		let known = false;
@@ -138,6 +138,12 @@ export class TableEditor {
 		return { from: open.end - 1, to: open.end, block: this.#markBlock(open.mark, open.tap) };
 	}
 
+	/** The same for an additional row, which is no tracked change even if the other row is one. */
+	#newMark(open: OpenRow): EditBlock {
+		const mark = this.#markBlock(open.mark, open.tap);
+		return { ...mark, runs: mark.runs.map((r) => ({ ...r, grpprl: inheritableChpx(r.grpprl) })) };
+	}
+
 	#markBlock(mark: EditBlock, tap: Tap): EditBlock {
 		const width = widthOf(tap);
 		for (const [seq, bytes] of tap.row) {
@@ -154,21 +160,10 @@ export class TableEditor {
 		return { from, to, mark: to - 1, block: readBlock(this.#src, from, to) };
 	}
 
-	/** An additional cell with the formatting of `model` (a cell's paragraphs) and the given text. */
+	/** An additional cell with the given text, formatted like the last paragraph of `model` (a cell's paragraphs) and its mark. */
 	#newCell(model: EditBlock, text: unknown): EditBlock {
-		const lines = editableText(text ?? '').split('\r');
 		const last = model.paragraphs.at(-1)!;
-		const full = last.expanded ?? last;
-		const markRun = inheritableChpx(model.runs.at(-1)!.grpprl);
-		const body = neighbourFormatting(model, 0, model.text.length - 1);
-		const value = lines.join('\r');
-		return {
-			text: value + model.text.at(-1)!,
-			runs: [{ length: value.length, grpprl: body }, { length: 1, grpprl: markRun }],
-			paragraphs: lines.map((line, i) => ({
-				length: line.length + 1, istd: full.istd, grpprl: i === lines.length - 1 ? full.grpprl : inheritablePapx(full.grpprl),
-			})),
-		};
+		return cellBlock(model, last.expanded ?? last, inheritableChpx(model.runs.at(-1)!.grpprl), text);
 	}
 
 	get boundaries(): readonly number[] { return gridBoundaries(this.#table.rows); }
@@ -210,14 +205,15 @@ export class TableEditor {
 			} else {
 				const before = cells.findIndex((c) => c.gridColumn >= index);
 				const at = before < 0 ? cells.length : before;
-				// Like Word, take the formatting of the cell on the left, or of the first cell.
-				const model = Math.max(0, at - 1);
+				// Like Word, take the formatting and the width of the cell that moves to the right, or of the last cell.
+				const model = Math.min(at, cells.length - 1);
 				const cell = copyCell(open.tap.cells[model]!);
 				setVerticalMerge(cell, undefined);
+				alignTop(cell, open.tap.places);
 				setWidth(cell, this.#columnWidth(options.widthTwips, cell), open.tap.places);
 				open.tap.cells.splice(at, 0, cell);
 				const position = at < cells.length ? this.#base + cells[at]!.start : open.end - 1;
-				const block = this.#newCell(this.#cell(open, model).block, texts[r]);
+				const block = startedCell(this.#cell(open, model).block, texts[r]);
 				parts.push({ from: position, to: position, block, change: { at: position, removed: 0, inserted: block.text.length } });
 			}
 			parts.push(this.#closeResized(open, true));
@@ -227,6 +223,11 @@ export class TableEditor {
 
 	#columnWidth(value: number | undefined, neighbour: TapCell): number {
 		return value === undefined ? neighbour.width : integer(value, 1, MAX_WIDTH);
+	}
+
+	/** Absolute positions of the cells that go with a column. */
+	columnRanges(index: number): [number, number][] {
+		return this.#table.rows.flatMap((r) => r.cells.filter((c) => c.gridColumn === index && c.columnSpan === 1).map((c): [number, number] => [this.#base + c.start, this.#base + c.end]));
 	}
 
 	deleteColumn(index: number): EditOutcome {
@@ -340,13 +341,48 @@ export class TableEditor {
 			if (c === last) return [];
 			if (c.block.text.length === 1) return [{ from: c.from, to: c.to, block: EMPTY, change: { at: c.from, removed: 1, inserted: 0 } }];
 			const block = this.#openEnd(c.block);
-			return [{ from: c.from, to: c.to, block, ...(block.text === c.block.text ? {} : { change: { at: c.mark, removed: 1, inserted: 1 } }) }];
+			const short = block.text.length < c.block.text.length;
+			return [{ from: c.from, to: c.to, block, ...(block.text === c.block.text ? {} : { change: { at: c.mark, removed: 1, inserted: short ? 0 : 1 } }) }];
 		});
 		return writeParts(this.#src, [...parts, this.#close(open)]);
 	}
 
-	/** A cell's paragraphs with the cell mark turned into a paragraph mark. */
+	/**
+	 * Take the end of a cell away, as Word does with a tracked one: its text goes to the start of the next cell,
+	 * which keeps its own width. The last cell goes only when it is empty. Undefined where the cell has to stay.
+	 */
+	dropCellEnd(row: DocTableRow, cell: DocTableCell): EditOutcome | undefined {
+		const index = row.cells.indexOf(cell);
+		const open = this.#open(row);
+		const own = this.#cell(open, index);
+		const { text } = own.block;
+		const isLast = index === row.cells.length - 1;
+		if (row.cells.length < 2 || verticalMerge(open.tap.cells[index]!) || (isLast && text.length > 1)) return undefined;
+		open.tap.cells.splice(index, 1);
+		const mark = this.#closeResized(open);
+		const change = { at: own.mark, removed: 1, inserted: 0 };
+		if (text.length === 1) return writeParts(this.#src, [{ from: own.from, to: own.to, block: EMPTY, change }, mark]);
+		// The last paragraph becomes the start of the first one of the next cell.
+		const from = paragraphAt(this.#src, own.mark).cpStart;
+		const next = paragraphAt(this.#src, own.to);
+		if (depth(next) !== depth(paragraphAt(this.#src, own.mark))) return undefined;
+		const head = readBlock(this.#src, from, own.to), tail = readBlock(this.#src, next.cpStart, next.cpEnd);
+		const [paragraph] = tail.paragraphs;
+		return writeParts(this.#src, [{
+			from, to: next.cpEnd, change,
+			block: {
+				text: head.text.slice(0, -1) + tail.text,
+				runs: [...sliceRuns(head.runs, 0, head.text.length - 1), ...tail.runs],
+				paragraphs: [{ ...paragraph!, length: head.text.length - 1 + tail.text.length }],
+			},
+		}, mark]);
+	}
+
+	/** A cell's paragraphs with the cell mark turned into a paragraph mark. Like in Word, an empty paragraph at the end goes. */
 	#openEnd(block: EditBlock): EditBlock {
+		if (block.paragraphs.length > 1 && block.paragraphs.at(-1)!.length === 1 && this.#ownMark(block)) {
+			return { text: block.text.slice(0, -1), runs: sliceRuns(block.runs, 0, block.text.length - 1), paragraphs: block.paragraphs.slice(0, -1) };
+		}
 		const last = block.paragraphs.at(-1)!;
 		const full = last.expanded ?? last;
 		return {
@@ -377,16 +413,18 @@ export class TableEditor {
 		setVerticalMerge(open.tap.cells[own]!, 'restart');
 		const target = this.#cell(open, own);
 		const moved: EditBlock[] = [];
+		const sources: (readonly [from: number, mark: number])[] = [];
 		const parts: Part[] = [];
 		for (const b of below) {
 			const c = this.#cell(b.open, b.at);
 			setVerticalMerge(b.open.tap.cells[b.at]!, 'continue');
 			const length = c.block.text.length - 1;
 			if (length > 0) {
-				// Notes, fields, drawings and nested tables have positions of their own that cannot move past each other.
-				if (/[\u0000-\u0008\u000c\u000e-\u001d]/u.test(c.block.text.slice(0, -1))) refuse('protected-content');
+				// Notes, drawings and nested tables have positions of their own that cannot move past each other. Pictures in the text have none.
+				if (/[\u0000\u0002-\u0008\u000c\u000e-\u0012\u0016-\u001d]/u.test(c.block.text.slice(0, -1))) refuse('protected-content');
 				if (b.open.row.cells[b.at]!.nestedTables.length) refuse('protected-content');
 				moved.push(c.block);
+				sources.push([c.from, c.mark]);
 				const kept = this.#newCell(c.block, '');
 				parts.push({ from: c.from, to: c.to, block: kept, change: { at: c.from, removed: length, inserted: 0 } });
 			}
@@ -396,7 +434,33 @@ export class TableEditor {
 		if (moved.length) {
 			const blocks = target.block.text.length > 1 ? [target.block, ...moved] : moved;
 			const block = joinBlocks(blocks.map((b, i) => (i < blocks.length - 1 ? this.#openEnd(b) : b)));
-			head.push({ from: target.from, to: target.to, block, change: { at: target.mark, removed: 0, inserted: block.text.length - target.block.text.length } });
+			// The mark of the cell stays; only its paragraph is the moved one.
+			block.runs = [...sliceRuns(block.runs, 0, block.text.length - 1), ...sliceRuns(target.block.runs, target.block.text.length - 1, target.block.text.length)];
+			let place = target.from;
+			// Where each text goes, and whether its last paragraph gets a mark of its own there.
+			const spans = blocks.map((b, i) => {
+				const from = sources[i - (blocks.length - moved.length)] ?? [target.from, target.mark] as const;
+				const length = i < blocks.length - 1 ? this.#openEnd(b).text.length : b.text.length - 1;
+				const span = { start: from[0], mark: from[1], by: place - from[0], added: length === b.text.length ? 1 : 0 };
+				place += length;
+				return span;
+			});
+			const fieldMarks = spans.slice(blocks.length - moved.length).flatMap(({ start, mark, by }) => (
+				fieldMarksIn(this.#src, start, mark).map((m) => ({ ...m, offset: m.offset + start + by - target.mark }))));
+			head.push({ from: target.from, to: target.to, block, change: {
+				at: target.mark, removed: 0, inserted: block.text.length - target.block.text.length, ...(fieldMarks.length ? { fieldMarks } : {}),
+			} });
+			const bookmarks = this.#src.bookmarks.flatMap((b) => {
+				const { name, cpStart, cpEnd } = b, point = cpStart === cpEnd;
+				// As in Word a bookmark up to the mark of a cell takes the new paragraph mark, and a point there stays in its cell.
+				if (point && cpStart === target.mark) return [{ name, start: cpStart, end: cpEnd }];
+				const span = spans.find((s) => cpStart >= s.start && cpEnd <= s.mark);
+				if (!span || (point && cpStart === span.mark)) return [];
+				return [{ name, start: cpStart + span.by, end: cpEnd + span.by + (cpEnd === span.mark ? span.added : 0) }];
+			});
+			if (bookmarks.length) {
+				return chain(this.#src, [(s) => writeParts(s, [...head, this.#close(open), ...parts]), (s) => placeBookmarks(s, bookmarks)]);
+			}
 		}
 		return writeParts(this.#src, [...head, this.#close(open), ...parts]);
 	}
@@ -413,7 +477,13 @@ export class TableEditor {
 		}));
 	}
 
-	/** Divide a cell into `columns` cells of about the same width; its text stays in the first one. */
+	/** Whether the paragraph before the last one of a cell belongs to the cell, not to a table in it. */
+	#ownMark(block: EditBlock): boolean {
+		const [a, b] = block.paragraphs.slice(-2).map((p) => namedLevel((p.expanded ?? p).grpprl));
+		return a === b;
+	}
+
+	/** Divide a cell into `columns` cells of about the same width. Like in Word its paragraphs are spread over them. */
 	splitColumns(row: DocTableRow, cell: DocTableCell, columns: number): EditOutcome {
 		integer(columns, 2, MAX_COLUMNS);
 		const { rows } = this.#table;
@@ -432,10 +502,53 @@ export class TableEditor {
 				return c;
 			});
 			open.tap.cells.splice(at, 1, ...cells);
-			const { to, block } = this.#cell(open, at);
-			const added = joinBlocks(Array.from({ length: columns - 1 }, () => this.#newCell(block, '')));
-			return [{ from: to, to, block: added, change: { at: to, removed: 0, inserted: added.text.length } }, this.#close(open)];
+			return [...this.#spread(this.#cell(open, at), columns, r.cells[at]!), this.#close(open)];
 		}));
+	}
+
+	/** The paragraphs of a cell as the text of `columns` cells: as many in each as in the next, or one more. Cells without any are added after it. */
+	#spread({ from, to, block }: { from: number; to: number; block: EditBlock }, columns: number, cell: DocTableCell): Part[] {
+		// A nested table counts as a part of the text that cannot be divided.
+		const count = cell.nestedTables.length ? 1 : block.paragraphs.length;
+		const used = Math.min(columns, count);
+		const parts: Part[] = [];
+		const last = block.paragraphs.at(-1)!;
+		const inner = splitPrls((last.expanded ?? last).grpprl).filter((x) => x.opcode === INNER_CELL).map((x) => x.bytes);
+		const ends: number[] = [];
+		for (let i = 0, index = 0; i < used - 1; i++) {
+			index += Math.ceil((count - index) / (columns - i));
+			ends.push(index);
+		}
+		let at = 0;
+		block.paragraphs.forEach((p, i) => {
+			const start = at;
+			at += p.length;
+			if (!ends.includes(i + 1)) return;
+			this.#checkDivision(from, from + at, to);
+			const full = p.expanded ?? p;
+			const text = block.text.slice(start, at - 1) + block.text.at(-1)!;
+			parts.push({
+				from: from + start, to: from + at,
+				block: { text, runs: sliceRuns(block.runs, start, at), paragraphs: [{ length: p.length, istd: full.istd, grpprl: concatBytes([full.grpprl, ...inner]) }] },
+				...(text.at(-1) === block.text[at - 1] ? {} : { change: { at: from + at - 1, removed: 1, inserted: 1 } }),
+			});
+		});
+		if (used < columns) {
+			const added = joinBlocks(Array.from({ length: columns - used }, () => this.#newCell(block, '')));
+			parts.push({ from: to, to, block: added, change: { at: to, removed: 0, inserted: added.text.length } });
+		}
+		return parts;
+	}
+
+	/** Refuse to end a cell inside a field. */
+	#checkDivision(start: number, at: number, end: number): void {
+		const { text } = this.#src.ctx;
+		let open = 0;
+		for (let i = start; i < at && i < end; i++) {
+			if (text[i] === '\u0013') open++;
+			else if (text[i] === '\u0015') open--;
+		}
+		if (open) refuse('field-structure');
 	}
 
 	/** Divide a cell into `count` cells below each other: rows are added in which the other cells are merged. */
@@ -447,12 +560,22 @@ export class TableEditor {
 		const others = (to: VerticalMerge) => open.tap.cells.forEach((c, i) => {
 			if (i !== at && !(to === 'restart' && verticalMerge(c))) setVerticalMerge(c, to);
 		});
+		const heights = this.#shareHeight(open, count);
 		others('restart');
+		heights(0);
 		const first = this.#close(open);
 		others('continue');
-		const cells = row.cells.map((_, i) => this.#newCell(this.#cell(open, i).block, ''));
-		const added = joinBlocks(Array.from({ length: count - 1 }, () => [...cells, this.#markBlock(open.mark, open.tap)]).flat());
+		const cells = row.cells.map((_, i) => startedCell(this.#cell(open, i).block, ''));
+		const added = joinBlocks(Array.from({ length: count - 1 }, (_, i) => { heights(i + 1); return [...cells, this.#newMark(open)]; }).flat());
 		return writeParts(this.#src, [first, { from: open.end, to: open.end, block: added, change: { at: open.end, removed: 0, inserted: added.text.length } }]);
+	}
+
+	/** Divide a height that is set, which Word rounds to 15 twips, over the rows; they may grow after that. */
+	#shareHeight({ tap }: OpenRow, count: number): (index: number) => void {
+		const [seq, record] = [...tap.row].filter(([, b]) => b[0] === 0x07 && b[1] === 0x94).at(-1) ?? [];
+		if (seq === undefined || !record) return () => undefined;
+		const height = Math.round(Math.abs(((record[2]! | (record[3]! << 8)) << 16) >> 16) / 15) * 15;
+		return (index) => { if (height) tap.row.set(seq, prl16(0x9407, Math.floor(height / count) + (index < height % count ? 1 : 0))); };
 	}
 
 	/** Add a copy of a row without its text. Cells merged across the new row stay merged. */
@@ -467,7 +590,7 @@ export class TableEditor {
 			if (verticalMerge(open.tap.cells[i]!) && texts[i]) refuse('merged-cells');
 		});
 		const at = after ? open.end : open.start;
-		const block = joinBlocks([...row.cells.map((_, i) => this.#newCell(this.#cell(open, i).block, texts[i])), this.#markBlock(open.mark, open.tap)]);
+		const block = joinBlocks([...row.cells.map((_, i) => startedCell(this.#cell(open, i).block, texts[i])), this.#newMark(open)]);
 		return writeParts(this.#src, [{ from: at, to: at, block, change: { at, removed: 0, inserted: block.text.length } }]);
 	}
 
@@ -599,6 +722,9 @@ export function insertTable(src: EditSource, p: DocFormatParagraph, options: Doc
 	const at = p.cpStart;
 	const level = depth(p) + 1;
 	if (level > src.ctx.limits.maxNesting) refuse('nesting-limit');
+	const story = storyAt(src, at, at), base = src.ctx.extents[story].start;
+	// A paragraph can be marked as part of a table that is not there.
+	if (level > 1 && !src.structure.tables.some((t) => t.story === story && at >= base + t.start && at < base + t.end)) refuse('unreadable-table');
 	const previous = src.paragraphs[paragraphIndexAt(src, at) - 1];
 	if (previous && tableRole(previous) === 'row' && depth(previous) === level && previous.cpEnd > src.ctx.extents[storyAt(src, at, at)].start) refuse('adjacent-tables');
 

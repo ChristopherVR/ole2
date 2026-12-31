@@ -40,6 +40,8 @@ export const SPA_SIZE = 26;
 export const FTXBXS_SIZE = 22;
 export const TBKD_SIZE = 6;
 export const TEXT_ID = 0x80;
+/** pictureId: Word keeps the place of the text of a picture here, as in TEXT_ID. */
+export const PICTURE_TEXT_ID = 0x10b;
 const NEXT_SHAPE = 0x8a;
 
 export const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -123,7 +125,10 @@ export function releaseTexts(src: EditSource, host: Host, drawing: DrawingEditor
 	const texts = readPlc(src, host.texts, FTXBXS_SIZE);
 	const tables: TableUpdates = new Map();
 	const gone = [...unused];
-	for (const story of new Set(removed.map((sp) => textIdOf(sp) >>> 16))) {
+	// A picture can own a text that only the table names. Left behind, Word shows it in a new text box.
+	const owners = new Set(removed.map(spidOf));
+	const named = texts.data.slice(0, -1).flatMap((d, i) => (owners.has(view(d).getUint32(14, true)) && view(d).getUint16(8, true) === 0 ? [i + 1] : []));
+	for (const story of new Set([...removed.map((sp) => textIdOf(sp) >>> 16), ...named])) {
 		if (!story) continue;
 		const rest = chainOf(drawing, host.label, story);
 		if (!rest.length) gone.push(story);
@@ -133,7 +138,17 @@ export function releaseTexts(src: EditSource, host: Host, drawing: DrawingEditor
 		}
 	}
 	gone.sort((a, b) => b - a);
+	// Pictures keep the place of their text in another property, which other programs use freely.
+	const pictures = drawing.shapes(host.label).filter((node) => {
+		const place = textIdOf(node) ? 0 : (propertyValue(node, ART.fopt, PICTURE_TEXT_ID) ?? 0) >>> 16;
+		const entry = place ? texts.data[place - 1] : undefined;
+		return entry !== undefined && view(entry).getUint32(14, true) === spidOf(node);
+	});
 	for (const story of gone) {
+		for (const node of pictures) {
+			const id = propertyValue(node, ART.fopt, PICTURE_TEXT_ID)!;
+			if (id >>> 16 > story) editTable(node, ART.fopt, new Map([[PICTURE_TEXT_ID, id - 0x10000]]), true);
+		}
 		for (const node of drawing.shapes(host.label)) {
 			const id = textIdOf(node);
 			if (id >>> 16 > story) setTextId(node, id - 0x10000);
@@ -268,6 +283,11 @@ function removeBoxText(src: EditSource, host: Host, index: number): EditOutcome 
 	const size = to - from;
 	texts.cps.splice(index + 1, 1);
 	texts.data.splice(index, 1);
+	// Free entries are a list that starts in the last one: each names the place of the next.
+	texts.data.forEach((entry, i) => {
+		const next = view(entry).getInt32(0, true);
+		if ((view(entry).getUint16(8, true) & 1 || i === texts.data.length - 1) && next > index) view(entry).setInt32(0, next - 1, true);
+	});
 	texts.cps = texts.cps.map((cp, i) => (i > index ? cp - size : cp));
 	const kept = breaks.data.map((data, i) => ({ data, cp: breaks.cps[i]!, box: view(data).getInt16(0, true) })).filter((b) => b.box !== index);
 	const last = breaks.cps.at(-1)! - size;

@@ -108,6 +108,8 @@ function scanStory(
 	const closeTo = (depth: number) => {
 		while (stack.length > depth) {
 			const t = finish(story, stack.pop()!);
+			// Paragraphs marked as part of a table without any row are plain text, also to Word.
+			if (!t.rows.length) continue;
 			const parent = stack[stack.length - 1];
 			if (parent) parent.pendingNested.push(t);
 			else out.push(t);

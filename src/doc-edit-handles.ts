@@ -13,7 +13,7 @@ import { addBookmark, bookmarkIndex, removeBookmark, renameBookmark } from './do
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
 import {
-	createHeader, deleteParagraph, deleteRow, directCharacterProps, directParagraphProps, formatCharacters, formatParagraphs,
+	createHeader, deleteRow, directCharacterProps, directParagraphProps, formatCharacters, formatParagraphs,
 	insertParagraphAfter, insertParagraphBefore, insertRow, replaceText, tableRole,
 } from './doc-edit-ops.js';
 import type { CharacterMove, EditOutcome, ItemCounts, NewParagraphOptions } from './doc-edit-ops.js';
@@ -47,15 +47,18 @@ import type { DocListLevel, DocListLevelOverride } from './doc-lists.js';
 import { addComment, addNote, addReply, customMark, removeNote, setCustomMark } from './doc-edit-notes.js';
 import type { NewCommentOptions, NoteKind } from './doc-edit-notes.js';
 import type { DocSection } from './doc-sections.js';
-import { removeField, unlinkField } from './doc-edit-fields.js';
+import { unlinkField } from './doc-edit-fields.js';
+import { removeFieldWithMarks, removeShapeWithField, unlinkNestedFields } from './doc-edit-field-removal.js';
 import { insertPicture, replacePicture, resizePicture, setPictureAlt } from './doc-edit-pictures.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { addMember, formatMember, groupShapes, removeMember, replaceMemberPicture, ungroupShape } from './doc-edit-groups.js';
 import type { DocNewMemberOptions } from './doc-edit-groups.js';
 import { linkTextBoxes } from './doc-edit-boxes.js';
-import { formatShape, removeShape, replaceFloatingPicture } from './doc-edit-shapes.js';
+import { formatShape, replaceFloatingPicture } from './doc-edit-shapes.js';
 import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
+import { removeFromTable, setTextOverTables } from './doc-edit-table-removal.js';
+import type { DocTableRemovalOptions } from './doc-edit-table-removal.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
 import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry, renameEntry, setEntryText, setTemplate } from './doc-autotext.js';
@@ -74,7 +77,7 @@ import type { DocChangeAuthor } from './doc-edit-record.js';
 import { listRevisions, setTracksChanges, settleRevision, settleRevisions, tracksChanges } from './doc-edit-revisions.js';
 import type { DocRevision } from './doc-edit-revisions.js';
 import { createHeaderStory, deleteSectionBreak, insertSectionBreak } from './doc-edit-sections.js';
-import { chain, setContainerText, setText } from './doc-edit-text.js';
+import { chain, removeParagraph, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
 import type { DocTextBox } from './doc-notes.js';
@@ -164,7 +167,7 @@ export interface DocEditableCell extends DocEditableContainer {
 	mergeDown(count?: number): void;
 	/** Undo a vertical merge. */
 	unmerge(): void;
-	/** Divide the cell. Its text stays in the first part. */
+	/** Divide the cell. Columns share its paragraphs in order; with rows the text stays in the first part. */
 	split(parts: { columns?: number; rows?: number }): void;
 }
 
@@ -174,7 +177,8 @@ export interface DocEditableRow {
 	/** Add a row with this row's layout and formatting; `texts` fills its cells from the left. */
 	insertBefore(texts?: readonly string[]): void;
 	insertAfter(texts?: readonly string[]): void;
-	remove(): void;
+	/** Delete the row with the bookmarks in it. */
+	remove(options?: DocTableRemovalOptions): void;
 	setFormat(change: DocRowFormatChange): void;
 }
 
@@ -189,7 +193,7 @@ export interface DocEditableTable {
 	setColumnWidths(widthsTwips: readonly number[]): void;
 	/** Add a column before grid column `index`; the column count adds it at the end. */
 	insertColumn(index: number, options?: DocNewColumnOptions): void;
-	deleteColumn(index: number): void;
+	deleteColumn(index: number, options?: DocTableRemovalOptions): void;
 	/** Table style (istd); that of Table Normal when the table names none. */
 	readonly styleId: number;
 	/** Parts of the style the table uses. */
@@ -201,8 +205,8 @@ export interface DocEditableTable {
 	 * Text takes its formatting from the style; `replaceText` takes away direct formatting that hides it, except in cells that hold another table.
 	 */
 	applyStyle(options?: DocApplyTableStyleOptions): void;
-	/** Delete the table with its content. */
-	remove(): void;
+	/** Delete the table with its content and the bookmarks in it. */
+	remove(options?: DocTableRemovalOptions): void;
 }
 
 export interface DocEditableHeaderFooter extends DocEditableContainer {
@@ -297,10 +301,10 @@ export interface DocEditableField {
 	result: string;
 	/** Work the result out, for the kinds of field that need no page layout. The rest is left alone and says why. */
 	update(options?: DocUpdateFieldOptions): DocFieldUpdate;
-	/** Replace the field by its result. */
-	unlink(): void;
-	/** Delete the field with its result. */
-	remove(): void;
+	/** Replace the field by its result. Fields in the result become text too, unless `keepNested` is set. */
+	unlink(options?: { readonly keepNested?: boolean }): void;
+	/** Delete the field with its result. Notes, comments and drawings in it refuse, unless `removeAnchors` deletes them too. */
+	remove(options?: { readonly removeAnchors?: boolean }): void;
 }
 
 export interface DocEditableFormField {
@@ -668,7 +672,7 @@ export class ParagraphHandle implements DocEditableParagraph {
 		return docHandles.insertTable(this.#editor, (src) => this.#at(src), options, true);
 	}
 	remove(): void {
-		this.#editor.apply((src) => deleteParagraph(src, this.#at(src)));
+		this.#editor.apply((src) => removeParagraph(src, this.#at(src), Boolean(this.#editor.recording)));
 	}
 }
 
@@ -710,7 +714,8 @@ class ContainerHandle implements DocEditableContainer {
 	get cpEnd() { return this.editor.read((src) => this.#extent(src)[1] + 1); }
 	get text() { return this.editor.read((src) => src.ctx.text.slice(...this.#extent(src))); }
 	set text(value: string) {
-		this.editor.apply((src) => setContainerText(src, ...this.#extent(src), value));
+		// Recorded changes mark tables row by row, so their text cannot go at once.
+		this.editor.apply((src) => (this.editor.recording ? setContainerText : setTextOverTables)(src, ...this.#extent(src), value));
 	}
 	get paragraphs(): readonly DocEditableParagraph[] {
 		return this.editor.read((src) => {
@@ -726,7 +731,7 @@ class ContainerHandle implements DocEditableContainer {
 
 /** The content of a story, note, header or text box range without the extra paragraph some of them end with. */
 function rangeExtent(range: DocStoryRange, guarded: boolean): readonly [number, number] {
-	const guard = guarded && range.cpEnd - range.cpStart > 1 ? 2 : 1;
+	const guard = guarded && range.cpEnd - range.cpStart > 1 && range.text.at(-2) === '\r' ? 2 : 1;
 	return [range.cpStart, Math.max(range.cpStart, range.cpEnd - guard)];
 }
 
@@ -828,11 +833,14 @@ function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
 		get props() { return editor.read((src) => find(src).row.props); },
 		insertBefore(texts: readonly string[] = []) { insert(false, texts); },
 		insertAfter(texts: readonly string[] = []) { insert(true, texts); },
-		remove() {
+		remove(options: DocTableRemovalOptions = {}) {
 			editor.apply((src) => {
-				const place = find(src);
-				if (place.row.cells.some((c) => c.rowSpan > 1)) return new TableEditor(src, place.table).deleteRow(place.row);
-				return deleteRow(src, range(place));
+				const place = find(src), at = place.table.rows.indexOf(place.row), { cpStart, cpEnd } = range(place);
+				return removeFromTable(src, place.table, [[cpStart, cpEnd]], options, Boolean(editor.recording), (s, table) => {
+					const row = table.rows[at]!;
+					if (row.cells.some((c) => c.rowSpan > 1)) return new TableEditor(s, table).deleteRow(row);
+					return deleteRow(s, range({ row, table, base: s.ctx.extents[table.story].start }));
+				});
 			});
 		},
 		setFormat(change: DocRowFormatChange) {
@@ -869,12 +877,19 @@ function tableHandle(editor: DocEditor, src: EditSource, table: DocTable): DocEd
 		},
 		setColumnWidths(widths: readonly number[]) { change((t) => t.setColumnWidths(widths)); },
 		insertColumn(index: number, options: DocNewColumnOptions = {}) { change((t) => t.insertColumn(index, options)); },
-		deleteColumn(index: number) { change((t) => t.deleteColumn(index)); },
+		deleteColumn(index: number, options: DocTableRemovalOptions = {}) {
+			editor.apply((s) => removeFromTable(s, find(s), new TableEditor(s, find(s)).columnRanges(index), options, Boolean(editor.recording), (now, t) => new TableEditor(now, t).deleteColumn(index)));
+		},
 		get styleId() { return editor.read((s) => new TableEditor(s, find(s)).styleId); },
 		get styleOptions() { return editor.read((s) => new TableEditor(s, find(s)).look); },
 		setStyle(styleId: number) { change((t) => t.setStyle(styleId)); },
 		applyStyle(options: DocApplyTableStyleOptions = {}) { change((t) => t.applyStyle(options)); },
-		remove() { change((t) => t.remove()); },
+		remove(options: DocTableRemovalOptions = {}) {
+			editor.apply((s) => {
+				const live = find(s), base = s.ctx.extents[live.story].start;
+				return removeFromTable(s, live, [[base + live.start, base + live.end]], options, Boolean(editor.recording), (now, t) => new TableEditor(now, t).remove());
+			});
+		},
 	});
 }
 
@@ -937,7 +952,7 @@ class HeaderFooterHandle extends ContainerHandle implements DocEditableHeaderFoo
 		if (!this.empty) super.text = value;
 		else if (value !== '') this.editor.apply((src) => {
 			const add = (s: EditSource) => createHeader(s, 6 + 6 * this.#section(src) + this.#slot, this.kind === 'header' ? HEADER_STI : FOOTER_STI, value);
-			return src.structure.headersFooters.length ? add(src) : chain(src, [createHeaderStory, add]);
+			return src.ctx.extents.headers.length ? add(src) : chain(src, [createHeaderStory, add]);
 		});
 	}
 	override get paragraphs() { return this.empty ? Object.freeze([]) : super.paragraphs; }
@@ -1111,8 +1126,8 @@ function fieldHandle(editor: DocEditor, field: DocField): DocEditableField {
 		update(options: DocUpdateFieldOptions = {}) {
 			return docHandles.updateFields(editor, options, (src) => find(src).cpBegin)[0]!;
 		},
-		unlink() { editor.apply((src) => unlinkField(src, find(src))); },
-		remove() { editor.apply((src) => removeField(src, find(src))); },
+		unlink({ keepNested = false } = {}) { editor.apply((src) => (keepNested ? unlinkField : unlinkNestedFields)(src, find(src))); },
+		remove({ removeAnchors = false } = {}) { editor.apply((src) => removeFieldWithMarks(src, find(src), removeAnchors)); },
 	});
 }
 
@@ -1257,7 +1272,7 @@ function shapeHandle(editor: DocEditor, shape: DocFloatingShape): DocEditableSha
 		},
 		setFormat(change: DocShapeFormatChange) { editor.apply((s) => formatShape(s, find(s).cp, shape.spid, change)); },
 		replacePicture(bytes: Uint8Array) { editor.apply((s) => replaceFloatingPicture(s, find(s).cp, shape.spid, bytes)); },
-		remove() { editor.apply((s) => removeShape(s, find(s).cp, shape.spid)); },
+		remove() { editor.apply((s) => removeShapeWithField(s, find(s).cp, shape.spid)); },
 	});
 }
 
@@ -1327,7 +1342,7 @@ function revisionHandle(editor: DocEditor, r: DocRevision): DocEditableRevision 
 	let at = r.cpStart;
 	const find = (src: EditSource): DocRevision => {
 		const cp = editor.followCharacter(at, revision);
-		const now = cp === undefined ? undefined : listRevisions(src).find((x) => x.type === r.type && x.cpStart <= cp && x.cpEnd > cp);
+		const now = cp === undefined ? undefined : listRevisions(src).find((x) => x.type === r.type && x.numbering === r.numbering && x.cpStart <= cp && x.cpEnd > cp);
 		if (!now) return refuse('stale-revision');
 		at = cp!;
 		({ revision } = editor);
@@ -1390,7 +1405,7 @@ export const docHandles = {
 	notes: (e: DocEditor, key: 'footnotes' | 'endnotes'): readonly DocEditableNote[] => e.read((src) => Object.freeze(
 		src.structure[key].map((n) => new NoteHandle(e, key, n.refCp)))),
 	comments: (e: DocEditor): readonly DocEditableComment[] => e.read((src) => Object.freeze(src.structure.comments.map((n) => new CommentHandle(e, n.refCp)))),
-	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.map((t) => new TextBoxHandle(e, t)))),
+	textBoxes: (e: DocEditor): readonly DocEditableTextBox[] => e.read((src) => Object.freeze(src.structure.textboxes.filter((t) => !t.free).map((t) => new TextBoxHandle(e, t)))),
 	fields: (e: DocEditor): readonly DocEditableField[] => e.read((src) => Object.freeze(src.fields.map((f) => fieldHandle(e, f)))),
 	formFields: (e: DocEditor): readonly DocEditableFormField[] => e.read((src) => Object.freeze(src.fields.filter((f) => f.formField).map((f) => formFieldHandle(e, f)))),
 	addFormField(e: DocEditor, at: number, options: DocNewFormFieldOptions): DocEditableFormField {

@@ -15,6 +15,7 @@ import type { DocCompactOptions } from './doc-compact.js';
 import type { DocCompactLoss } from './doc-compact-damage.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
+import { withRootName } from './doc-root-name.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import { listNumber, listPlaces } from './doc-list-numbers.js';
 import type { DocListNumber } from './doc-list-numbers.js';
@@ -35,7 +36,8 @@ import { refuse } from './doc-edit-error.js';
 import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 import { changeAuthor } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
-import { chain } from './doc-edit-text.js';
+import { chain, removeParagraph } from './doc-edit-text.js';
+import { withoutTables } from './doc-edit-table-removal.js';
 import { tidily } from './doc-edit-tidy.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { addFloatingPicture, addShape } from './doc-edit-shapes.js';
@@ -44,7 +46,7 @@ import type { DocNewTableOptions } from './doc-edit-tables.js';
 import type { DocSectionFormatChange } from './doc-edit-layout.js';
 import type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
-import { deleteParagraph, directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
+import { directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
 import { paragraphAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { setText } from './doc-edit-text.js';
@@ -151,6 +153,8 @@ export interface DocReplaceOptions {
 	 * and only the text around their marks goes; so does a drawing anchored at the very start, within a paragraph.
 	 */
 	readonly removeAnchors?: boolean;
+	/** Delete the tables that lie wholly in the range; without it they refuse the edit. */
+	readonly removeTables?: boolean;
 	/**
 	 * Tidy up as Word does when its user deletes or types over a selection. A space is added between words that
 	 * would run together, or a superfluous one goes. When text goes from within a paragraph, a paragraph mark
@@ -194,7 +198,9 @@ export class DocDocument extends Ole2DocumentBase {
 	#alignmentsCache: { revision: number; alignments: readonly (DocParagraphAlignment | undefined)[] } | undefined;
 
 	constructor(input: Uint8Array) {
-		super(input);
+		const named = withRootName(input);
+		super(named);
+		if (named !== input) this.keepUntouched(new Uint8Array(input));
 		const text = readOleDocParagraphs(this.getBytes());
 		if (!text) throw new Ole2DocumentError('invalid-format', 'Not a supported unencrypted DOC document');
 		this.#text = Object.freeze(text);
@@ -306,7 +312,7 @@ export class DocDocument extends Ole2DocumentBase {
 				owner.#edit((src) => {
 					const [first, last] = range(src);
 					if (first !== last) throw new UnsupportedOle2EditError('table-mark');
-					return deleteParagraph(src, first);
+					return removeParagraph(src, first, owner.recordChanges !== undefined);
 				});
 			},
 		});
@@ -404,7 +410,11 @@ export class DocDocument extends Ole2DocumentBase {
 		const replace = (src: EditSource, from: number, to: number, value: string) => options.removeAnchors ? replaceWithAnchors(src, from, to, value)
 			: keepsAnchors(src, from, to) ? replaceWithAnchors(src, from, to, value, true) : replaceText(src, from, to, value);
 		this.#edit((src) => {
-			const outcome = options.tidy ? tidily(src, cpStart, cpEnd, text, replace) : replace(src, cpStart, cpEnd, text);
+			// Tables that are gone when the rest is tidied up still decide which paragraph mark stays.
+			const tables = (s: EditSource) => (s === src ? undefined : src.ctx.text[cpEnd - 1] === '\u0007' ? 'end' : 'inside');
+			const run = (s: EditSource, from: number, to: number) => (options.tidy ? tidily(s, from, to, text, replace, tables(s)) : replace(s, from, to, text));
+			if (options.removeTables && this.recordChanges) throw new UnsupportedOle2EditError('table-mark');
+			const outcome = options.removeTables ? withoutTables(src, cpStart, cpEnd, options, run) : run(src, cpStart, cpEnd);
 			return options.removeAnchors ? { ...outcome, withText: true } : outcome;
 		});
 	}

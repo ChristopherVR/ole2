@@ -404,7 +404,7 @@ export function takeOut(drawing: DrawingEditor, entry: ShapeEntry): ArtNode[] {
 export function removeShape(src: EditSource, cp: number, spid: number): EditOutcome {
 	const { host, anchors, index, drawing, entry } = locate(src, cp, spid);
 	const texts = releaseTexts(src, host, drawing, takeOut(drawing, entry));
-	shiftAnchors(drawing, host, index, -1);
+	shiftAnchors(drawing, host, index + 1, -1);
 	anchors.cps.splice(index, 1);
 	anchors.data.splice(index, 1);
 	const tables: TableUpdates = new Map([

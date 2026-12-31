@@ -6,6 +6,7 @@ import { isBareOldWorkbook } from './legacy-excel-old-records.js';
 import { isVsdBareStream } from './vsd-reader.js';
 import { readCompoundFileStream } from './ole2-stream-edit.js';
 import { repairIrregularCompoundFile } from './ole2-stream-resize.js';
+import { withRootName } from './doc-root-name.js';
 import { CfbDocument } from './cfb-document.js';
 import type { Ole2Document, Ole2DocumentsByKind, Ole2Format, Ole2Input, Ole2OpenOptions, Ole2PasswordOptions } from './ole2-document.js';
 import type { VsdDocument } from './vsd-document.js';
@@ -44,6 +45,11 @@ function detect(bytes:Uint8Array):{format?:'doc'|'xls'|'ppt'|'vsd'|'pub';ambiguo
  const both=formats.length===1&&workbook&&book;
  return {format:formats.length===1&&!both?formats[0]:undefined,ambiguous:formats.length>1||both,both};
 }
+/** Whether a file is a Word document. A container that cannot be read is reported later, as it was given. */
+function isDocument(bytes:Uint8Array):boolean {
+ try {return detect(bytes).format==='doc';}
+ catch {return false;}
+}
 /** Without `expect` every model has to be there; with it, that one is enough. */
 export function openOle2<K extends Office>(input:Ole2Input,options:Ole2OpenOptions&{readonly expect:K},models:Pick<Ole2Models,K>):Ole2DocumentsByKind[K];
 export function openOle2(input:Ole2Input,options:Ole2OpenOptions&{readonly expect?:Ole2Format}|undefined,models:Ole2Models):Ole2Document;
@@ -51,6 +57,12 @@ export function openOle2(input:Ole2Input,options:Ole2OpenOptions&{readonly expec
  const bytes=bytesOf(input);
  if(options?.expect!=='cfb'&&isBareOldWorkbook(bytes))return openOldWorkbook(bytes,options,models);
  if(options?.expect!=='cfb'&&isVsdBareStream(bytes))return openBareDrawing(bytes,options?.expect,models);
+ const named=withRootName(bytes);
+ if(named!==bytes&&(options?.expect??'doc')==='doc'&&isDocument(named)) {
+  const document=openOle2(named,options,models as Ole2Models);
+  document.keepUntouched(bytes);
+  return document;
+ }
  if(!options?.repair)return openDocument(bytes,options,models);
  // The reader reports what is wrong with a file that is no compound file at all.
  const container=new CfbDocument(bytes);

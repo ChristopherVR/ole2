@@ -17,6 +17,7 @@ import { styleParagraphProps } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { editTableStyle } from './doc-edit-table-styles.js';
 import type { DocTableStyleChange } from './doc-edit-table-styles.js';
+import { builtInStyleName } from './doc-styles.js';
 import { TABLE_STYLE_FONTS } from './doc-table-style-data.js';
 import { chain } from './doc-edit-text.js';
 import { concatBytes, editGrpprl, joinPrls, prl16, splitPrls } from './doc-edit-prl.js';
@@ -81,9 +82,13 @@ export interface DocNewStyleOptions extends StyleChange {
 	next?: number;
 }
 
+/** Identifiers from here on stand for styles of the user. */
+const USER_STYLE = 0xffe;
 const DEFAULT_STI = { paragraph: 0, character: 65, table: 105, list: 107 } as const;
 /** One more than the highest identifier that Word 16 knows. */
 const STI_END = 0x178;
+/** The same for Word 2002 and 2003. */
+const STI_END_2003 = 156;
 /** Look of a style that Word knows but the file does not have: hidden, last in the gallery. */
 const LATENT = Uint8Array.of(0x36, 6, 0, 0);
 
@@ -93,7 +98,8 @@ export function withIdentifier(sheet: Uint8Array, sti: number): Uint8Array {
 	const end = v.getUint16(8, true), size = v.getUint16(0, true);
 	if (sti < end || sti >= STI_END) return sheet;
 	const latent = size > 20;
-	if (latent && (v.getUint16(22, true) !== 4 || size !== 22 + end * 4)) return sheet;
+	// Word 16 takes a later style in a file of Word 2003, but does not open one whose list of kinds has grown.
+	if (latent && (end <= STI_END_2003 || v.getUint16(22, true) !== 4 || size !== 22 + end * 4)) return sheet;
 	const added = latent ? Array.from({ length: STI_END - end }, () => LATENT) : [];
 	const out = concatBytes([sheet.subarray(0, 2 + size), ...added, sheet.subarray(2 + size)]);
 	const o = new DataView(out.buffer);
@@ -102,13 +108,31 @@ export function withIdentifier(sheet: Uint8Array, sti: number): Uint8Array {
 	return out;
 }
 
+/** Whether two styles have a name in common; further names follow behind commas. */
+export function sharesName(a: string, b: string): boolean {
+	const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+	if (!y.includes(',')) return x === y || (x.includes(',') && `,${x},`.includes(`,${y},`));
+	const names = new Set(x.split(','));
+	return y.split(',').some((name) => names.has(name));
+}
+
+/**
+ * A style by name or, behind the first comma, one of its other names; a built-in one also under its name in
+ * another language. Word does not open a file with two styles of one name or kind.
+ */
+function styleNamed(src: EditSource, name: string): number | undefined {
+	const { styles } = src.formatting, own = builtInStyle(name);
+	return (styles.find((s) => s && sharesName(s.name, name)) ?? styles.find((s) => (
+		s && s.sti < USER_STYLE && (own ? s.sti === own.sti && s.type === own.type : builtInStyleName(s.sti)?.toLowerCase() === name.toLowerCase()))))?.istd;
+}
+
 /** Append an empty style to the stylesheet. */
 function appendStyle(src: EditSource, options: DocNewStyleOptions, own?: BuiltInStyle): { istd: number; outcome: EditOutcome } {
 	const { ctx } = src;
 	const { styles } = src.formatting;
 	const { name, type = 'paragraph' } = options;
 	if (typeof name !== 'string' || !/^[^\u0000-\u001f,;\\]{1,253}$/u.test(name) || !Object.hasOwn(DEFAULT_STI, type)) return refuse('invalid-style');
-	if (styles.some((s) => s?.name.toLowerCase() === name.toLowerCase())) refuse('style-exists');
+	if (styleNamed(src, name) !== undefined) refuse('style-exists');
 	const at = ctx.pair(STSH);
 	if (at.lcb < 20) refuse('invalid-style');
 	const sheet = withIdentifier(ctx.table.slice(at.fc, at.fc + at.lcb), own?.sti ?? 0);
@@ -134,10 +158,9 @@ function appendStyle(src: EditSource, options: DocNewStyleOptions, own?: BuiltIn
 
 /** Add a style. One with the name of a built-in style becomes that style, with its look below what the caller sets. */
 export function addStyle(src: EditSource, options: DocNewStyleOptions): { istd: number; outcome: EditOutcome } {
-	const { styles } = src.formatting;
 	const own = typeof options.name === 'string' ? builtInStyle(options.name) : undefined;
 	if (own && (options.type ?? own.type) !== own.type) refuse('unsupported-style-type');
-	const named = (name?: string | null) => (name ? styles.find((s) => s?.name.toLowerCase() === name.toLowerCase())?.istd : undefined);
+	const named = (name?: string | null) => (name ? styleNamed(src, name) : undefined);
 	const next = options.next ?? (own?.next ? named(own.next) ?? named('Normal') : undefined);
 	const basedOn = options.basedOn ?? named(own?.basedOn);
 	const added = appendStyle(src, {
@@ -166,7 +189,9 @@ export function addBuiltInStyle(src: EditSource, sti: number): EditOutcome {
 	const own = BUILT_IN_STYLES.find((s) => s.sti === sti) ?? refuse('unknown-style');
 	// Entries of indexes and tables of contents are indented by the size of the text for each level.
 	const step = (src.formatting.styles.find((s) => s?.sti === 0)?.character.sizePt ?? 10) * 20;
-	const paragraph = sti >= 10 && sti <= 18 ? { indentLeftTwips: step * (sti - 9), firstLineTwips: -step } : sti >= 19 && sti <= 27 ? { indentLeftTwips: step * (sti - 19), spaceAfterTwips: null } : undefined;
+	const paragraph = sti >= 10 && sti <= 18 ? { indentLeftTwips: step * (sti - 9), firstLineTwips: -step } : sti >= 19 && sti <= 27 ? { indentLeftTwips: step * (sti - 19), spaceAfterTwips: null }
+		// Added with a note, these take the spacing of Normal.
+		: sti === 29 || sti === 43 ? { spaceAfterTwips: null } : undefined;
 	return addStyle(src, { name: own.name, ...(paragraph && { paragraph }) }).outcome;
 }
 
@@ -175,8 +200,7 @@ function addStoredStyles(src: EditSource, names: readonly string[], basedOn?: nu
 	const { ctx } = src;
 	const at = ctx.pair(STSH);
 	const base = basedOn ?? src.formatting.styles.find((s) => s?.sti === DEFAULT_STI.table && s.type === 'table')?.istd ?? 0xfff;
-	const taken = new Set(src.formatting.styles.map((s) => s?.name.toLowerCase()));
-	const own = names.map((name) => builtInStyle(name)!).filter((s) => s.stored && !taken.has(s.name.toLowerCase()));
+	const own = names.map((name) => builtInStyle(name)!).filter((s) => s.stored && styleNamed(src, s.name) === undefined);
 	if (!own.length) return { bytes: src.bytes, text: ctx.text, moves: [] };
 	if (at.lcb < 20) refuse('invalid-style');
 	const sheet = withIdentifier(ctx.table.slice(at.fc, at.fc + at.lcb), Math.max(...own.map((s) => s.sti)));
@@ -215,7 +239,7 @@ export function addBuiltInStyles(src: EditSource, all = false): EditOutcome {
 	const names = [...BUILT_IN_STYLES.map((s) => s.name), ...(all ? FURTHER_STYLES.filter((name) => builtInStyle(name)!.type === 'list') : [])];
 	const start = all ? [(s: EditSource) => addStoredStyles(s, FURTHER_STYLES)] : [];
 	const done = chain(src, [...names.map((name) => (s: EditSource) =>
-		(s.formatting.styles.some((x) => x?.name.toLowerCase() === name.toLowerCase()) ? { bytes: s.bytes, text: s.ctx.text, moves: [] } : addStyle(s, { name }).outcome)), ...start]);
+		(styleNamed(s, name) !== undefined ? { bytes: s.bytes, text: s.ctx.text, moves: [] } : addStyle(s, { name }).outcome)), ...start]);
 	return done.bytes === src.bytes ? done : copyFormatTables(src, openEditSource(done.bytes, src.base));
 }
 
