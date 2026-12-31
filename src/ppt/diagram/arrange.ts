@@ -37,17 +37,17 @@ function shrink(fits: (factor: number) => boolean): number {
 	return low;
 }
 /** Smallest factor up to a limit with which something fits, in five steps; the limit when nothing does. */
-function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor: number) => boolean): number {
-	if (fits(1)) return 1;
-	let [low, high] = [1, limit];
+function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor: number) => boolean, from = 1): number {
+	if (fits(from)) return from;
+	let [low, high] = [from, limit];
 	if (limit === Infinity) {
 		for (high = 2; !fits(high); high *= 2) {
 			low = high;
 			if (high > 1e4) return high;
 		}
-	} else if (limit <= 1) return 1;
+	} else if (limit <= from) return from;
 	else if (!fits(limit)) {
-		if (!nearly || nearly(1)) return nearly ? 1 : limit;
+		if (!nearly || nearly(from)) return nearly ? from : limit;
 		if (!nearly(limit)) return limit;
 		fits = nearly;
 	}
@@ -123,7 +123,7 @@ export class Arranger {
 	/** Set when a box took others with it that have to be as large. */
 	#grew = false;
 	/** Growth of widths that made a row too long; `free` when the row had room for it. */
-	readonly #widths = new Map<Map<string, number>, { readonly by: number; readonly list: boolean; free: boolean }>();
+	readonly #widths = new Map<Map<string, number>, { by: number; free: boolean; after: number }>();
 	constructor(readonly root: Box, readonly width: number, readonly height: number, readonly settings: Settings) {
 		for (const box of root.order) if (box.type === 'tx') box.paragraphs = settings.paragraphs(box.node);
 		uniteFonts(root);
@@ -289,10 +289,11 @@ export class Arranger {
 		const { paragraphs } = box;
 		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
 		const room = frame.w - valueOf(box, 'lMarg')! - valueOf(box, 'rMarg')!;
-		return paragraphs.length > 1 && paragraphs.every((paragraph) => {
+		return paragraphs.every((paragraph) => {
 			const { text, level, bold } = paragraph;
 			const size = paragraph.size ?? valueOf(box, level ? 'secFontSz' : 'primFontSz')!;
 			if ((lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, this.settings.face) ?? 2) > 1) return false;
+			if (paragraphs.length === 1) return true;
 
 			box.paragraphs = [paragraph];
 			const fits = this.#textFits(box, scale);
@@ -305,7 +306,7 @@ export class Arranger {
 		const kept = size ? this.#widths.get(holder) : undefined;
 		// Once the row is made smaller, a box with a list takes no more room than it wants by itself.
 		const zoom = zoomed(box, 'w');
-		if (kept && !kept.free) holder.set('w', kept.list && zoom < 1 ? Math.max(1, Math.min(kept.by, 1 / zoom)) : kept.by);
+		if (kept) holder.set('w', kept.free && zoom < 1 && kept.by * zoom > 1 ? Math.min(kept.after, kept.by * zoom) / zoom : kept.free ? kept.after : kept.by);
 		if (size) this.#size(box);
 		if (this.#textFits(box, scale)) return true;
 		for (const rule of box.node.rules) {
@@ -327,8 +328,10 @@ export class Arranger {
 		}
 		if (type === 'w' || type === 'h' || type === 'diam') {
 			// Once its containers are smaller, a box does not grow any more.
-			if (type !== 'diam' && zoomed(box, type) < 1) return false;
 			const holder = box.groups.get(type)?.grown ?? box.grown;
+			const zoom = type === 'diam' ? 1 : zoomed(box, type);
+			const wide = type === 'w' && zoom < 1 ? this.#widths.get(holder) : undefined;
+			if (zoom < 1 && !(wide?.free && wide.by * zoom > 1)) return false;
 			const before = holder.get(type) ?? 1;
 			const base = valueOf(box, type)! / before;
 			if (!(base > 0) || base === Infinity) return false;
@@ -346,11 +349,22 @@ export class Arranger {
 				attempt(by);
 				return this.#linesFit(box, scale);
 			} : undefined;
-			// That width stays when the font becomes smaller later.
+			if (wide) {
+				wide.after = grow(limit, (by) => attempt(by / zoom), (by) => nearly!(by / zoom), wide.after);
+				attempt(Math.min(wide.after, wide.by * zoom) / zoom);
+				if (holder.get(type) !== before && holder !== box.grown) this.#grew = true;
+				return true;
+			}
 			const kept = this.#widths.get(holder);
-			const by = !kept || kept.free ? Math.max(before, grow(limit, attempt, kept ? undefined : nearly)) : before;
-			if (nearly && !kept && by > 1) this.#widths.set(holder, { by, list: box.paragraphs.length > 1, free: false });
+			// A width that is enough for a text stays when the font becomes smaller later.
+			const by = !(before < limit) ? before : grow(limit, attempt, nearly, before);
 			const fits = attempt(by);
+			if (nearly && by > before) {
+				const after = fits || by < limit ? by : kept?.after ?? 1;
+				if (!kept) this.#widths.set(holder, { by, after, free: false });
+				else if (kept.free) kept.after = by;
+				else [kept.by, kept.after] = [by, after];
+			}
 			if (by !== before && holder !== box.grown) this.#grew = true;
 			return fits;
 		}
@@ -401,8 +415,13 @@ export class Arranger {
 		/** Widths that grew stay so only when that made the row too long. */
 		const finish = (good: boolean): boolean => {
 			const wide = children.map((next) => this.#widths.get(next.groups.get('w')?.grown ?? next.grown)).filter((item) => item && !item.free);
-			if (!wide.length || children.some((next) => zoomed(next, 'w') < 1)) return good;
-			for (const item of wide) item!.free = true;
+			if (!wide.length) return good;
+			const zoom = zoomed(children[0]!, 'w');
+			if (zoom < 1 ? !wide.some((item) => item!.by * zoom > 1) : wide.length > 1) return good;
+			for (const item of wide) {
+				item!.free = true;
+				item!.after = 1;
+			}
 			for (const next of children) (next.groups.get('w')?.grown ?? next.grown).delete('w');
 			evaluateBelow(box, this.root, budget);
 			return inside() && !this.#again;
