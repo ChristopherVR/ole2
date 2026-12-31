@@ -32,6 +32,8 @@ export const without = ({ x, y, w, h }: Box, { left, top, right, bottom }: Room)
 
 /** Height the plot area of a chart `tall` points high loses to a title. */
 export const titleRoom = (look: TextLook, lines: number, tall: number): number => look.graph ? look.size * 2.25 + 2 + (lines - 1) * look.size * 1.2 : look.size * 1.75 + tall * 0.04 + (lines - 1) * (heightOf(look) + 1.7);
+/** Lines it counts for a title: they are shorter than those it draws. */
+export const titleLines = (text: string, look: TextLook, wide: number): number => Math.min(8, text.split(/\r\n|[\r\n]/).slice(0, 5).flatMap((line) => fold(line, wide * PIXELS * 0.75, look, 8, pixelWidth)).length);
 
 // --- legend -------------------------------------------------------------------
 
@@ -321,13 +323,24 @@ export const keyAt = (textAt: number, key: number, look: TextLook): number => Ma
 export const pieSize = ({ w, h }: Pick<Box, 'w' | 'h'>, squash = 1): number => Math.min(w * 0.88 - 18.5, (h * 0.8667 - 15) / squash);
 /** Diameter of the web of a radar chart with labels around it. Excel breaks them for a first web, and keeps the room they need then; `low` is how far too little height pushes the web down. */
 export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels: readonly string[]): { size: number; low: number } {
+	if (!look.graph) {
+		// Counted in pixels: the lines above the web, which is never smaller than a line, and those beside it.
+		const [wide, tall, line] = [w * PIXELS, h * PIXELS, Math.ceil(heightOf(look) * PIXELS + 0.4)];
+		const broken = (room: number): string[][] => labels.map((text) => fold(text, Math.max(line, room), look, 20, pixelWidth));
+		const rows = Math.min(Math.floor(Math.max(0, tall * 0.62 - 44) / (line + 1)) + 1, broken(wide * 0.22 - 2).reduce((most, lines) => Math.max(most, lines.length), 1));
+		const above = 11.8 + line * 2 + tall * 0.03 + (line + 1) * (rows - 1);
+		// In narrow charts the lines beside the web are shorter than those it counted above it.
+		const longest = broken(Math.min(wide * 0.22 - 2, wide * 0.265 - 21)).flat().reduce((most, part) => Math.max(most, pixelWidth(part, look)), 0);
+		const least = Math.round(look.size * PIXELS);
+		const size = Math.max(least, Math.min(wide - Math.min(77, 50.5 + wide * 0.0545) - longest * 2, tall - above * 2 + 1));
+		return { size: size / PIXELS, low: Math.max(0, above + (size - tall) / 2) / PIXELS };
+	}
 	const broken = labels.map((text) => fold(text, w * 0.215, look));
 	const widest = Math.max(0, ...broken.flat().map((line) => widthOf(line, look)));
 	const most = Math.max(1, ...broken.map((lines) => lines.length));
 	const line = heightOf(look);
-	const [edge, side, first, next] = look.graph ? [28.5, 20 + line * 2, 3.1, 2.15] : [37.5, 44, 2, 2.2];
-	const high = h * 0.9365 - edge - line * (first + (most - 1) * next);
-	return { size: Math.max(10, Math.min(w - side - widest * 2, high)), low: Math.min(h * 0.3, Math.max(0, 10 - high) / 2) };
+	const high = h * 0.9365 - 28.5 - line * (3.1 + (most - 1) * 2.15);
+	return { size: Math.max(10, Math.min(w - 20 - line * 2 - widest * 2, high)), low: Math.min(h * 0.3, Math.max(0, 10 - high) / 2) };
 }
 /** Lines of such a label beside a web of a size: broken again for the room that is left. */
 export const webLabel = (text: string, wide: number, size: number, look: TextLook): string[] => fold(text, Math.max(look.size * 2, (wide - size) / 2 - 3), look);
