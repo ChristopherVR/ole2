@@ -193,17 +193,29 @@ shape.smartArt!.setLayout(idOf(pptSmartArtLayouts(), 'Vertical Bullet List'));
 
 - A built-in layout, quick style or colour set is given by its identifier. The file then holds only that name. PowerPoint 16 takes its own definition for it and stores the whole of it when it saves. The definitions belong to Microsoft and are not in this package. Versions of PowerPoint that do not know a layout show the default one; those from 2024 and later are only in new versions.
 - `setLayout`, `setStyle`, `setColors` and the options also take the XML of a definition. `layoutDefinition`, `styleDefinition` and `colorDefinition` of another graphic give it, or it can be your own. An own definition needs a `uniqueId` of its own: PowerPoint ignores the content of one that has a built-in name.
-- As in PowerPoint, another layout keeps the nodes, their texts and formats. Sizes, places and turns that a user gave single shapes are gone. When the old layout numbered its nodes, PowerPoint keeps the numbers as texts; this package does not.
+- As in PowerPoint, another layout keeps the nodes, their texts and formats. Sizes, places and turns that a user gave single shapes are gone. When the old layout numbered its nodes, the numbers stay as texts where the new one shows them, such as in the arrows of Basic Process and Basic Cycle. In other layouts they are hidden and come back with a layout that shows them.
 - Without nodes, PowerPoint puts empty ones of its own into the graphic.
 
 #### Picture for other programs
 
 Other programs show a metafile, and those that read the copy use its drawing part. Both are laid out here with the definition of the layout, also after a change of nodes, texts, layout, style, colours or size:
 
-- 86 of the built-in layouts are drawn when their definition is in the file, because PowerPoint has saved the graphic or because the caller gave the XML. They are those for which every measured drawing was equal.
-- For a graphic made here from identifiers alone the definition is not in the file yet. Then six layouts are drawn: Basic Block List, Vertical Bullet List, Basic Process, Vertical Process, Basic Cycle and Organization Chart without assistants, with the quick styles Simple Fill, White Outline, Subtle Effect, Moderate Effect and Intense Effect and all colours.
+- 134 of the 176 built-in layouts are drawn when their definition is in the file, because PowerPoint has saved the graphic or because the caller gave the XML. They are those for which every measured drawing was equal. Organization charts can have assistants.
+- For a graphic made here from identifiers alone the definition is not in the file yet. Then eleven layouts are drawn: Basic Block List, Vertical Bullet List, Basic Process, Vertical Process, Equation, Closed Chevron Process, Basic Cycle, Organization Chart, Horizontal Hierarchy, Basic Pyramid and Inverted Pyramid, with the quick styles Simple Fill, White Outline, Subtle Effect, Moderate Effect and Intense Effect and all colours. Closed Chevron Process and the pyramids are drawn only when all nodes are on the first level.
 - Layouts from your own XML are drawn too, unless they use something that is not known here.
-- In all other cases the picture is a plain list of the nodes. This is so for pyramids, gears, curved arrows, organization charts with assistants, and graphics with shapes that were moved or sized by hand. PowerPoint itself always shows the right graphic, because it lays it out again.
+- In all other cases the picture is a plain list of the nodes. This is so for the built-in layouts below and for graphics with shapes that were moved or sized by hand. PowerPoint itself always shows the right graphic, because it lays it out again.
+
+Built-in layouts that are not drawn, because at least one of about twenty measured graphics of each came out otherwise:
+
+| What differs | Layouts |
+|---|---|
+| Heights or widths of boxes that grow with their texts | Horizontal Bullet List, Basic Chevron Process, Vertical Bracket List, Varying Width List, Vertical Circle List, Continuous Block Process, Continuous Arrow Process, Titled Picture Blocks |
+| How much the shapes shrink when they and the room between them do not fit | Circle Process, Labeled Hierarchy, Horizontal Labeled Hierarchy, Name and Title Organization Chart, Horizontal Action List, Hierarchy List, Circle Picture Hierarchy, Step Down Process |
+| Which shape stands in front of which | Descending Block List, Snapshot Picture List, Picture Frame, Cycle Matrix, Descending Process, Bullet Timeline, Bullet Timeline Inverted |
+| Places on circles and curves | Radial Cycle, Radial Cluster, Radial List, Converging Arrows, Spiral Picture, Circular Picture Callout, Ascending Picture Accent Process |
+| Number of columns, or places of cells | Vertical Bending Process, Bending Picture Blocks, Accented Picture, Meet The Team Card, Numbered Dots Vertical, Sub-Step Process, Random to Result Process |
+| Text frames or fonts | Tabbed Arc, Vertical Curved List, Text Card Short Line Number |
+| No sizes are found that satisfy the layout | Vertical Accent List, Numbered Linear Arrow Process |
 
 The picture has shadows, glow, bevels, transparency and picture fills. Reflections and turned cameras are left out.
 

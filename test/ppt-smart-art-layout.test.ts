@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PptDocument, type PptFallbackRequest, type PptShape, type PptSmartArtOptions } from '../src/ppt-document.js';
 import { layOutGraphic } from '../src/ppt/diagram/index.js';
-import { Unlaid } from '../src/ppt/diagram/definition.js';
+import { readLayout, Unlaid } from '../src/ppt/diagram/definition.js';
 import { isProven, layoutId } from '../src/ppt/diagram/proven.js';
 import { stockColors, stockStyle } from '../src/ppt/diagram/stock.js';
 import { parseXml, writeXml } from '../src/ppt/ooxml/xml.js';
@@ -228,6 +228,12 @@ describe('layouts of the caller', () => {
 		const [arrow] = lay(box('top', alg('composite'), '', body + box('arrow', alg('sp'), 'upArrow', '', 'node1')), 1);
 		// 60 points high in a frame of 300 by 200, so 80 wide and not 150.
 		expect(arrow!.place.slice(2).map((size) => Math.round(size / 12700))).toEqual([80, 60]);
+	});
+	it('refuses formats of texts that no file can have', () => {
+		const levels = (bold: string): string => `<dgm:extLst><a:ext xmlns:dgm1612="e" uri="u"><dgm1612:lstStyle><a:lvl1pPr><a:defRPr b="${bold}"/></a:lvl1pPr></dgm1612:lstStyle></a:ext></dgm:extLst>`;
+		const read = (bold: string): unknown => readLayout(parseXml(`<dgm:layoutDef ${NS} uniqueId="urn:test:own">${box('n', alg('tx'), 'rect', '')}${levels(bold)}</dgm:layoutDef>`).root).levels.size;
+		expect(read('1')).toBe(1);
+		for (const bold of ['NaN', '1e9', '']) expect(() => read(bold)).toThrow(/unknown value/);
 	});
 	it('knows a layout by the identifier that PowerPoint gives it in the older format', () => {
 		const id = 'urn:microsoft.com/office/officeart/2024/layout/NumberedTitleList';

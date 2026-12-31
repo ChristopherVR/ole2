@@ -208,9 +208,18 @@ export function readLayout(root: XmlElement): LayoutDefinition {
 	if (!top) throw new Unlaid('Layout definition has no layout node');
 	const levels = new Map(extension(root, 'dgm1612:lstStyle').flatMap(elements).flatMap((item) => {
 		const level = /^a:lvl([1-9])pPr$/.exec(item.name)?.[1];
-		return level ? [[Number(level), item] as const] : [];
+		return level ? [[Number(level), checked(item)] as const] : [];
 	}));
 	return { root: layoutNode(top), loops, levels: levels.size ? levels : extraLevels(id) };
+}
+/** The format of a level goes into the drawing as it is, so its values have to be ones that can stand there. */
+function checked(item: XmlElement): XmlElement {
+	for (const [, name, value] of item.head.matchAll(/\s([\w:]+)\s*=\s*["']([^"']*)["']/g)) {
+		const isGood = name === 'b' || name === 'i' ? /^(?:[01]|true|false)$/.test(value!) : name === 'typeface' || name!.startsWith('xmlns') || (/^-?\w{1,64}$/.test(value!) && !/^-?(?:NaN|INF|Infinity)$/i.test(value!));
+		if (!isGood) throw new Unlaid(`Layout has a format of its texts with the unknown value ${value!.slice(0, 40)}`);
+	}
+	elements(item).forEach(checked);
+	return item;
 }
 /** Values that a variable has when it is named without one. */
 const STANDARD: Readonly<Record<string, string>> = { orgChart: '0', chMax: '-1', chPref: '-1', bulletEnabled: '0', dir: 'norm', hierBranch: 'std', animOne: 'one', animLvl: 'none', resizeHandles: 'rel' };
