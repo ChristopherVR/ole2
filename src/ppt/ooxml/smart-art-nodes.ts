@@ -8,7 +8,8 @@
 
 import { refuse } from '../edit/text-body.js';
 import type { ShapeCopy } from './shape-copy.js';
-import { Diagram, listNodes } from './smart-art.js';
+import { Diagram } from './smart-art.js';
+import { numberNodes } from './smart-art-numbers.js';
 import { writeTextXml } from './text-xml.js';
 import { attribute, child, childrenNamed, element, isElement, setAttribute, type XmlElement } from './xml.js';
 
@@ -38,7 +39,9 @@ class NodeTree {
 			const [from, to] = [attribute(link, 'srcId') ?? '', attribute(link, 'destId') ?? ''];
 			if (this.#above.has(to)) refuse('SmartArt places a node twice');
 			this.#above.set(to, link);
-			this.#below.set(from, [...(this.#below.get(from) ?? []), link]);
+			const list = this.#below.get(from);
+			if (list) list.push(link);
+			else this.#below.set(from, [link]);
 		}
 		for (const list of this.#below.values()) list.sort((a, b) => order(a, 'srcOrd') - order(b, 'srcOrd'));
 		const nodes = this.#diagram.nodes();
@@ -110,6 +113,7 @@ class NodeTree {
 	store(): void {
 		for (const list of this.#below.values()) for (const [index, link] of list.entries()) if (attribute(link, 'srcOrd') !== String(index)) setAttribute(link, 'srcOrd', index);
 		this.#arrange();
+		numberNodes(this.#copy, this.#diagram);
 		this.#copy.replace(this.#diagram.name, this.#diagram.xml);
 	}
 	/**
@@ -164,7 +168,7 @@ const order = (link: XmlElement, name: string): number => Number(attribute(link,
 function remove(list: XmlElement, unwanted: (item: XmlElement) => boolean): void {
 	list.children = list.children.filter((item) => !isElement(item) || !unwanted(item));
 }
-function newId(): string {
+export function newId(): string {
 	const hex = [...crypto.getRandomValues(new Uint8Array(16))].map((byte, i) => (i === 6 ? (byte & 15) | 64 : i === 8 ? (byte & 63) | 128 : byte).toString(16).padStart(2, '0')).join('').toUpperCase();
 	return `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}}`;
 }
@@ -174,12 +178,37 @@ export type NodeEdit =
 	| { readonly kind: 'move'; readonly id: string; readonly place: PptSmartArtPlace }
 	| { readonly kind: 'remove' | 'promote' | 'demote'; readonly id: string };
 
+export interface PptSmartArtNodeInput {
+	/** One paragraph; line breaks are vertical tabs. */
+	readonly text: string;
+	/** 1 for the first level, which is the standard; at most one more than that of the node before. */
+	readonly level?: number;
+	/** Whether this is an assistant of an organisation chart. */
+	readonly assistant?: boolean;
+}
+/** More nodes than any layout shows, and far fewer than would take noticeable time. */
+const MAX_NODES = 5000;
+/** Put nodes into a graphic that has none. */
+export function plantNodes(copy: ShapeCopy, nodes: readonly PptSmartArtNodeInput[]): void {
+	if (!Array.isArray(nodes) || nodes.length > MAX_NODES) refuse(`SmartArt takes a list of at most ${MAX_NODES} nodes`);
+	const tree = new NodeTree(copy);
+	const path = [tree.root];
+	const counts = [0];
+	for (const { text, level = 1, assistant = false } of nodes as readonly PptSmartArtNodeInput[]) {
+		if (!Number.isInteger(level) || level < 1 || level > path.length) refuse('Level of a SmartArt node must be a number from 1 to one more than that of the node before');
+		if (typeof text !== 'string' || /\r/.test(text)) refuse('Text of a SmartArt node is one paragraph; a line break is a vertical tab');
+		path.length = counts.length = level;
+		path.push(tree.add(path[level - 1]!, counts[level - 1]!++, text, assistant));
+		counts.push(0);
+	}
+	tree.store();
+}
+
 /** Returns the identifier of the node that was edited or added. */
-export function editNodes(copy: ShapeCopy, edit: NodeEdit, fits: (shape: XmlElement) => boolean): string {
+export function editNodes(copy: ShapeCopy, edit: NodeEdit): string {
 	const tree = new NodeTree(copy);
 	const id = apply(tree, edit);
 	tree.store();
-	listNodes(copy, fits);
 	return id;
 }
 function apply(tree: NodeTree, edit: NodeEdit): string {

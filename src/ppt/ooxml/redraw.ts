@@ -129,19 +129,26 @@ function redrawDiagram(session: EditSession, was: FoundShape, found: FoundShape,
 	const look = (source: ShapeCopy): string => JSON.stringify({ ...readSmartArt(source), nodes: undefined });
 	const kept = words(past) === words(copy);
 	if (kept && look(past) === look(copy)) return false;
-	const [drawing, place, frame] = [drawingPart(copy), copy.place, placementOf(found)?.frame];
+	const frame = placementOf(found)?.frame;
 	if (!frame) return false;
-	const sides = copy.pictureFrame ?? { left: 0, top: 0, right: 0, bottom: 0 };
-	const [width, height] = [(place?.width ?? frame.width) / 8, (place?.height ?? frame.height) / 8];
-	const area = { x: sides.left * width, y: sides.top * height, width: width * (1 + sides.right - sides.left), height: height * (1 + sides.bottom - sides.top) };
-	const drawn = drawing ? attempt(() => drawDiagram(drawnShapes(drawing.xml), theme, area)) : 'SmartArt has no drawing';
-	const ask = (reason: string): Uint8Array | undefined => fallback?.({ name: getTextProp(shape, PROP.name) ?? '', xml: writeXml({ before: '', root: copy.root, after: '' }), data: getComplexProp(shape, PROP.metroBlob)!.slice(), width: frame.width / 8, height: frame.height / 8, reason });
-	// Only PowerPoint can lay out new nodes or apply other colours; without a picture from outside the old colours stay.
-	const file = kept ? ask('SmartArt has other colours or another style') : hasListing(copy) ? (ask('SmartArt has to be laid out again') ?? (typeof drawn === 'string' ? undefined : drawn.file)) : typeof drawn === 'string' ? ask(drawn) : drawn.exact ? drawn.file : (ask('SmartArt has shadows, bevels or pictures') ?? drawn.file);
+	const file = diagramFile(shape, copy, frame, theme, fallback);
 	if (!file) return false;
 	storePicture(session, shape, file);
 	copy.store(shape, true);
 	return true;
+}
+/** Picture of a graphic for programs that ignore the copy; undefined when it cannot be drawn and the caller has none. */
+export function diagramFile(shape: PptNode, copy: ShapeCopy, frame: Rect, theme: Theme, fallback: PptFallbackPicture | undefined): Uint8Array | undefined {
+	const [drawing, place] = [drawingPart(copy), copy.place];
+	const sides = copy.pictureFrame ?? { left: 0, top: 0, right: 0, bottom: 0 };
+	const [width, height] = [(place?.width ?? frame.width) / 8, (place?.height ?? frame.height) / 8];
+	const area = { x: sides.left * width, y: sides.top * height, width: width * (1 + sides.right - sides.left), height: height * (1 + sides.bottom - sides.top) };
+	const drawn = drawing ? attempt(() => drawDiagram(drawnShapes(drawing.xml), theme, area)) : 'SmartArt has no drawing';
+	const ask = (reason: string): Uint8Array | undefined =>
+		fallback?.({ name: getTextProp(shape, PROP.name) ?? '', xml: writeXml({ before: '', root: copy.root, after: '' }), data: copy.serialize(true), width: frame.width / 8, height: frame.height / 8, reason });
+	if (typeof drawn === 'string') return ask(drawn);
+	const reason = hasListing(copy) ? 'SmartArt has to be laid out again' : drawn.exact ? undefined : 'SmartArt has shadows, bevels or pictures';
+	return (reason && ask(reason)) ?? drawn.file;
 }
 /** The result, or why it cannot be had. */
 function attempt<T>(work: () => T): T | string {

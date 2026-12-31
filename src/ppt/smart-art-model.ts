@@ -5,11 +5,14 @@
  */
 
 import type { PptShape } from '../ppt-document.js';
+import { UnsupportedOle2EditError } from '../ole2-document-error.js';
 import type { SmartArtLook } from './ooxml/smart-art-look.js';
 import type { NodeEdit, PptSmartArtPlace } from './ooxml/smart-art-nodes.js';
 import type { PptSmartArtInfo, PptSmartArtNode } from './ooxml/smart-art.js';
 
-export type { PptSmartArtPlace } from './ooxml/smart-art-nodes.js';
+export type { PptSmartArtNodeInput, PptSmartArtPlace } from './ooxml/smart-art-nodes.js';
+export type { PptSmartArtContent } from './ooxml/smart-art-create.js';
+export type { PptSmartArtDefinitionName } from './ooxml/smart-art-catalog.js';
 export type { PptSmartArtNode } from './ooxml/smart-art.js';
 
 export interface SmartArtHost {
@@ -17,8 +20,9 @@ export interface SmartArtHost {
 	write: (id: string, text: string) => void;
 	/** Returns the identifier of the node that was edited or added. */
 	edit: (edit: NodeEdit) => string;
-	definition: (look: SmartArtLook) => string;
-	define: (look: SmartArtLook, xml: string) => void;
+	definition: (look: SmartArtLook) => string | undefined;
+	/** Takes the identifier of a built-in definition, or XML. */
+	define: (look: SmartArtLook, source: string) => void;
 }
 /** The nodes, layout, style and colours of SmartArt, which only the OOXML copy of its shape holds. */
 export class PptSmartArt {
@@ -80,20 +84,46 @@ export class PptSmartArt {
 	removeNode(id: string): void {
 		this.#host.edit({ kind: 'remove', id });
 	}
+	/**
+	 * Show the nodes in another layout: a built-in one by its identifier (see `pptSmartArtLayouts()`),
+	 * or any other from the XML of its definition. As in PowerPoint, nodes keep their texts and formats,
+	 * and sizes, places and turns that a user gave the old shapes are gone.
+	 */
+	setLayout(layout: string): void {
+		this.#host.define('layout', layout);
+	}
+	/** Give the graphic a built-in style by its identifier (see `pptSmartArtStyles()`), or one from XML. */
+	setStyle(style: string): void {
+		this.#host.define('style', style);
+	}
+	/** Give the graphic built-in colours by their identifier (see `pptSmartArtColors()`), or ones from XML. */
+	setColors(colors: string): void {
+		this.#host.define('colors', colors);
+	}
+	/** Definition of the layout as XML (`dgm:layoutDef`), for use in another graphic. */
+	get layoutDefinition(): string {
+		return this.#definition('layout');
+	}
 	/** Definition of the style as XML (`dgm:styleDef`), for use in another graphic. */
 	get styleDefinition(): string {
-		return this.#host.definition('style');
+		return this.#definition('style');
 	}
 	/** Definition of the colours as XML (`dgm:colorsDef`), for use in another graphic. */
 	get colorDefinition(): string {
-		return this.#host.definition('colors');
+		return this.#definition('colors');
 	}
-	/** Give the graphic another style. PowerPoint applies it; the picture for other programs stays unless `fallbackPicture` gives one. */
+	#definition(look: SmartArtLook): string {
+		return this.#host.definition(look) ?? missing(`The file has no definition of the ${look}: PowerPoint takes its own, and stores it when it saves the file`);
+	}
+	/** Give the graphic another style from the XML of its definition. */
 	setStyleDefinition(xml: string): void {
 		this.#host.define('style', xml);
 	}
-	/** Give the graphic other colours. PowerPoint applies them; the picture for other programs stays unless `fallbackPicture` gives one. */
+	/** Give the graphic other colours from the XML of their definition. */
 	setColorDefinition(xml: string): void {
 		this.#host.define('colors', xml);
 	}
 }
+const missing = (reason: string): never => {
+	throw new UnsupportedOle2EditError(reason);
+};
