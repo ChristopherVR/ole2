@@ -56,6 +56,8 @@ import { linkTextBoxes } from './doc-edit-boxes.js';
 import { formatShape, removeShape, replaceFloatingPicture } from './doc-edit-shapes.js';
 import type { DocShapeFormatChange } from './doc-edit-shapes.js';
 import { insertTable, insertTableAfter, TableEditor } from './doc-edit-tables.js';
+import { removeFromTable } from './doc-edit-table-removal.js';
+import type { DocTableRemovalOptions } from './doc-edit-table-removal.js';
 import type { DocNewColumnOptions, DocNewTableOptions } from './doc-edit-tables.js';
 import { gridBoundaries } from './doc-tables.js';
 import { addEntry, autoTextOf, editEntries, hasAutoText, isTemplate, removeEntry, renameEntry, setEntryText, setTemplate } from './doc-autotext.js';
@@ -174,7 +176,8 @@ export interface DocEditableRow {
 	/** Add a row with this row's layout and formatting; `texts` fills its cells from the left. */
 	insertBefore(texts?: readonly string[]): void;
 	insertAfter(texts?: readonly string[]): void;
-	remove(): void;
+	/** Delete the row with the bookmarks in it. */
+	remove(options?: DocTableRemovalOptions): void;
 	setFormat(change: DocRowFormatChange): void;
 }
 
@@ -189,7 +192,7 @@ export interface DocEditableTable {
 	setColumnWidths(widthsTwips: readonly number[]): void;
 	/** Add a column before grid column `index`; the column count adds it at the end. */
 	insertColumn(index: number, options?: DocNewColumnOptions): void;
-	deleteColumn(index: number): void;
+	deleteColumn(index: number, options?: DocTableRemovalOptions): void;
 	/** Table style (istd); that of Table Normal when the table names none. */
 	readonly styleId: number;
 	/** Parts of the style the table uses. */
@@ -201,8 +204,8 @@ export interface DocEditableTable {
 	 * Text takes its formatting from the style; `replaceText` takes away direct formatting that hides it, except in cells that hold another table.
 	 */
 	applyStyle(options?: DocApplyTableStyleOptions): void;
-	/** Delete the table with its content. */
-	remove(): void;
+	/** Delete the table with its content and the bookmarks in it. */
+	remove(options?: DocTableRemovalOptions): void;
 }
 
 export interface DocEditableHeaderFooter extends DocEditableContainer {
@@ -828,11 +831,14 @@ function rowHandle(editor: DocEditor, mark: number): DocEditableRow {
 		get props() { return editor.read((src) => find(src).row.props); },
 		insertBefore(texts: readonly string[] = []) { insert(false, texts); },
 		insertAfter(texts: readonly string[] = []) { insert(true, texts); },
-		remove() {
+		remove(options: DocTableRemovalOptions = {}) {
 			editor.apply((src) => {
-				const place = find(src);
-				if (place.row.cells.some((c) => c.rowSpan > 1)) return new TableEditor(src, place.table).deleteRow(place.row);
-				return deleteRow(src, range(place));
+				const place = find(src), at = place.table.rows.indexOf(place.row), { cpStart, cpEnd } = range(place);
+				return removeFromTable(src, place.table, [[cpStart, cpEnd]], options, Boolean(editor.recording), (s, table) => {
+					const row = table.rows[at]!;
+					if (row.cells.some((c) => c.rowSpan > 1)) return new TableEditor(s, table).deleteRow(row);
+					return deleteRow(s, range({ row, table, base: s.ctx.extents[table.story].start }));
+				});
 			});
 		},
 		setFormat(change: DocRowFormatChange) {
@@ -869,12 +875,19 @@ function tableHandle(editor: DocEditor, src: EditSource, table: DocTable): DocEd
 		},
 		setColumnWidths(widths: readonly number[]) { change((t) => t.setColumnWidths(widths)); },
 		insertColumn(index: number, options: DocNewColumnOptions = {}) { change((t) => t.insertColumn(index, options)); },
-		deleteColumn(index: number) { change((t) => t.deleteColumn(index)); },
+		deleteColumn(index: number, options: DocTableRemovalOptions = {}) {
+			editor.apply((s) => removeFromTable(s, find(s), new TableEditor(s, find(s)).columnRanges(index), options, Boolean(editor.recording), (now, t) => new TableEditor(now, t).deleteColumn(index)));
+		},
 		get styleId() { return editor.read((s) => new TableEditor(s, find(s)).styleId); },
 		get styleOptions() { return editor.read((s) => new TableEditor(s, find(s)).look); },
 		setStyle(styleId: number) { change((t) => t.setStyle(styleId)); },
 		applyStyle(options: DocApplyTableStyleOptions = {}) { change((t) => t.applyStyle(options)); },
-		remove() { change((t) => t.remove()); },
+		remove(options: DocTableRemovalOptions = {}) {
+			editor.apply((s) => {
+				const live = find(s), base = s.ctx.extents[live.story].start;
+				return removeFromTable(s, live, [[base + live.start, base + live.end]], options, Boolean(editor.recording), (now, t) => new TableEditor(now, t).remove());
+			});
+		},
 	});
 }
 

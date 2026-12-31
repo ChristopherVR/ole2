@@ -9,7 +9,7 @@ import { refuse } from './doc-edit-error.js';
 import { FontEditor } from './doc-edit-fonts.js';
 import { characterEdits, paragraphEdits } from './doc-edit-format.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
-import { concatBytes, editGrpprl, filterPrls, inheritableChpx, inheritablePapx, joinPrls, prl16, splitPrls, withTableMembership } from './doc-edit-prl.js';
+import { concatBytes, editGrpprl, inheritableChpx, inheritablePapx, joinPrls, prl16, splitPrls, withTableMembership } from './doc-edit-prl.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditRun, EditSource } from './doc-edit-source.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
@@ -431,8 +431,8 @@ export function startedCell(model: EditBlock, text: unknown): EditBlock {
 	// A cell may start with a table of its own.
 	if (namedLevel(first.grpprl) !== namedLevel(last.grpprl)) return cellBlock(model, last, inheritableChpx(model.runs.at(-1)!.grpprl), text);
 	const inner = splitPrls(last.grpprl).filter((x) => x.opcode === INNER_CELL).map((x) => x.bytes);
-	const grpprl = concatBytes([filterPrls(first.grpprl, (op) => op !== INNER_CELL), ...inner]);
-	return cellBlock(model, { istd: first.istd, grpprl }, neighbourFormatting(model, 0, model.text.length), text);
+	const grpprl = concatBytes([inheritablePapx(first.grpprl), ...inner]);
+	return cellBlock(model, { istd: first.istd, grpprl }, inheritableChpx(model.runs[0]!.grpprl), text);
 }
 
 export function insertRow(src: EditSource, row: RowRange, after: boolean, texts: readonly unknown[]): EditOutcome {
@@ -448,7 +448,8 @@ export function insertRow(src: EditSource, row: RowRange, after: boolean, texts:
 	});
 	const end = readBlock(src, row.cpEnd - 1, row.cpEnd);
 	block.text += end.text;
-	block.runs.push(...end.runs);
+	// A row that was inserted or moved while changes were tracked does not make the new one a tracked change.
+	block.runs.push(...end.runs.map((r) => ({ ...r, grpprl: inheritableChpx(r.grpprl) })));
 	block.paragraphs.push(...end.paragraphs);
 	const inserted = block.text.length;
 	const change: CpEdit = { at, removed: 0, inserted, story, before: true, dirtyStart: at, dirtyEnd: at };

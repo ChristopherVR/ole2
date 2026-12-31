@@ -94,4 +94,48 @@ describe('DOC table edits as Word 16 makes them', () => {
 		expect(order).toStrictEqual([0x563a, 0x9602, 0xd608]);
 		expect(src.structure.tables[0]!.rows[1]!.props!.gridTwips![0]).toBe(-108);
 	});
+
+	it('deletes the bookmarks in a row or table, and the notes and drawings on request', () => {
+		const d = table();
+		const row = d.tables[0]!.rows[1]!, from = row.cells[0]!.paragraphs[0]!.cpStart, to = row.cells[2]!.paragraphs.at(-1)!.cpEnd + 1;
+		for (const [name, a, b] of [['at', from, from], ['in', from, from + 2], ['whole', from, to], ['point', from + 1, from + 1], ['over', from + 1, to + 1], ['before', from - 1, from + 2], ['after', to, to + 1]] as const) d.addBookmark(name, a, b);
+		const file = d.serialize();
+		d.tables[0]!.rows[1]!.remove();
+		// Measured in Word with 309 bookmarks over a table; a point where the row starts stays.
+		expect(again(d).bookmarks.map((b) => b.name).sort()).toStrictEqual(['after', 'at', 'before', 'over']);
+		const recorded = new DocDocument(file);
+		recorded.recordChanges = { author: 'A' };
+		recorded.tables[0]!.rows[1]!.remove();
+		expect(again(recorded).bookmarks).toHaveLength(7);
+
+		const noted = table();
+		noted.addFootnote(noted.tables[0]!.rows[1]!.cells[1]!.paragraphs[0]!.cpStart, 'note');
+		const saved = noted.serialize();
+		for (const [remove, left] of [
+			[(t: DocEditableTable, removeAnchors: boolean) => t.rows[1]!.remove({ removeAnchors }), 2],
+			[(t: DocEditableTable, removeAnchors: boolean) => t.deleteColumn(1, { removeAnchors }), 3],
+			[(t: DocEditableTable, removeAnchors: boolean) => t.remove({ removeAnchors }), undefined],
+		] as const) {
+			const file = new DocDocument(saved);
+			expect(() => remove(file.tables[0]!, false)).toThrow('note-reference');
+			expect(file.serialize()).toStrictEqual(saved);
+			remove(file.tables[0]!, true);
+			expect(again(file).tables[0]?.rows.length).toBe(left);
+			expect(again(file).footnotes).toHaveLength(0);
+		}
+	});
+
+	it('shares the height of a divided row and starts the text of a new column at the top', () => {
+		for (const [height, rule, parts] of [[709, 'atLeast', [353, 352]], [281, 'atLeast', [143, 142]], [3776, 'atLeast', [1890, 1890]], [86, 'exact', [45, 45]]] as const) {
+			const d = table();
+			d.tables[0]!.rows[0]!.setFormat({ heightTwips: height, heightRule: rule });
+			d.tables[0]!.rows[0]!.cells[0]!.split({ rows: 2 });
+			expect(again(d).tables[0]!.rows.slice(0, 2).map((r) => [r.props!.heightTwips, r.props!.heightRule])).toStrictEqual(parts.map((p) => [p, 'atLeast']));
+		}
+		const d = table();
+		d.tables[0]!.rows[1]!.cells[1]!.setFormat({ verticalAlign: 'center' });
+		d.tables[0]!.insertColumn(1);
+		d.tables[0]!.rows[1]!.insertAfter();
+		expect(again(d).tables[0]!.rows.slice(1, 3).map((r) => r.cells.map((c) => c.props!.verticalAlign))).toStrictEqual([['top', 'top', 'center', 'top'], ['top', 'top', 'center', 'top']]);
+	});
 });

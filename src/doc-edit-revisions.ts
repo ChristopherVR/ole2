@@ -23,6 +23,7 @@ import { removeShape } from './doc-edit-shapes.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
 import { allowed, TableEditor } from './doc-edit-tables.js';
+import { anchorSteps } from './doc-edit-table-removal.js';
 import { chain } from './doc-edit-text.js';
 import { deleteSectionBreak } from './doc-edit-sections.js';
 import { decodeDttm } from './doc-notes.js';
@@ -544,12 +545,7 @@ function markedRows(src: EditSource, removed: readonly DocRevision[], cleared: b
 
 /** Steps that remove notes, comments and drawings anchored in these ranges, from the end; what cannot go stays. */
 function heldContent(src: EditSource, ranges: readonly (readonly [number, number])[]): Edit[] {
-	const inside = (cp: number) => ranges.some(([from, to]) => cp >= from && cp < to);
-	const found = [
-		...(['footnotes', 'endnotes', 'comments'] as const).flatMap((kind) => src.structure[kind].map((n, i) => ({ at: n.refCp, run: ((s) => removeNote(s, kind, i)) as Edit }))),
-		...src.objects.floatingShapes.map((x) => ({ at: x.cp, run: ((s) => removeShape(s, x.cp, x.spid)) as Edit })),
-	].filter((x) => inside(x.at)).sort((a, b) => b.at - a.at);
-	return found.map(({ run }) => (s) => {
+	return anchorSteps(src, ranges).map((run) => (s) => {
 		let out = unchanged(s);
 		allowed(() => { out = run(s); });
 		return out;

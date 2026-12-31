@@ -64,6 +64,7 @@ export function perCellDefault(opcode: number, cells: number): number[] | undefi
 }
 
 const CELL_WIDTH = 0xd635;
+const VERTICAL_ALIGN = 0xd62c;
 /** Records that only make, remove or size cells. */
 const CELL_DEFINITIONS: ReadonlySet<number> = new Set([0xd608, 0x9601, 0x7621, 0x5622, 0x7623, 0x5624, 0x5625, 0xd62b]);
 const DEFINITION = 0xd608;
@@ -88,6 +89,13 @@ export function setVerticalMerge(cell: TapCell, value: VerticalMerge): void {
 export function verticalMerge(cell: TapCell): VerticalMerge {
 	const v = (cell.tc[0]! >>> 5) & 3;
 	return v === 1 ? 'continue' : v === 3 ? 'restart' : undefined;
+}
+
+/** Take the vertical alignment away: the text of a new column starts at the top. */
+export function alignTop(cell: TapCell, places: ReadonlyMap<number, number>): void {
+	cell.tc[0]! &= ~0x80;
+	cell.tc[1]! &= ~0x01;
+	for (const seq of cell.records.keys()) if (places.get(seq) === VERTICAL_ALIGN) cell.records.delete(seq);
 }
 
 const setHorizontalMerge = (cell: TapCell, value: 0 | 1 | 2) => { cell.tc[0] = (cell.tc[0]! & ~3) | value; };

@@ -18,7 +18,7 @@ import { concatBytes, editGrpprl, filterPrls, inheritableChpx, inheritablePapx, 
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditSource } from './doc-edit-source.js';
 import {
-	copyCell, MAX_COLUMNS, MAX_WIDTH, membership, newTap, readTap, setVerticalMerge, setWidth, tableWidthRecord, verticalMerge, writeTap,
+	alignTop, copyCell, MAX_COLUMNS, MAX_WIDTH, membership, newTap, readTap, setVerticalMerge, setWidth, tableWidthRecord, verticalMerge, writeTap,
 } from './doc-edit-tap.js';
 import type { Tap, TapCell, VerticalMerge } from './doc-edit-tap.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
@@ -137,6 +137,12 @@ export class TableEditor {
 		return { from: open.end - 1, to: open.end, block: this.#markBlock(open.mark, open.tap) };
 	}
 
+	/** The same for an additional row, which is no tracked change even if the other row is one. */
+	#newMark(open: OpenRow): EditBlock {
+		const mark = this.#markBlock(open.mark, open.tap);
+		return { ...mark, runs: mark.runs.map((r) => ({ ...r, grpprl: inheritableChpx(r.grpprl) })) };
+	}
+
 	#markBlock(mark: EditBlock, tap: Tap): EditBlock {
 		const width = widthOf(tap);
 		for (const [seq, bytes] of tap.row) {
@@ -202,6 +208,7 @@ export class TableEditor {
 				const model = Math.min(at, cells.length - 1);
 				const cell = copyCell(open.tap.cells[model]!);
 				setVerticalMerge(cell, undefined);
+				alignTop(cell, open.tap.places);
 				setWidth(cell, this.#columnWidth(options.widthTwips, cell), open.tap.places);
 				open.tap.cells.splice(at, 0, cell);
 				const position = at < cells.length ? this.#base + cells[at]!.start : open.end - 1;
@@ -215,6 +222,11 @@ export class TableEditor {
 
 	#columnWidth(value: number | undefined, neighbour: TapCell): number {
 		return value === undefined ? neighbour.width : integer(value, 1, MAX_WIDTH);
+	}
+
+	/** Absolute positions of the cells that go with a column. */
+	columnRanges(index: number): [number, number][] {
+		return this.#table.rows.flatMap((r) => r.cells.filter((c) => c.gridColumn === index && c.columnSpan === 1).map((c): [number, number] => [this.#base + c.start, this.#base + c.end]));
 	}
 
 	deleteColumn(index: number): EditOutcome {
@@ -375,8 +387,8 @@ export class TableEditor {
 			setVerticalMerge(b.open.tap.cells[b.at]!, 'continue');
 			const length = c.block.text.length - 1;
 			if (length > 0) {
-				// Notes, fields, drawings and nested tables have positions of their own that cannot move past each other.
-				if (/[\u0000-\u0008\u000c\u000e-\u001d]/u.test(c.block.text.slice(0, -1))) refuse('protected-content');
+				// Notes, fields, drawings and nested tables have positions of their own that cannot move past each other. Pictures in the text have none.
+				if (/[\u0000\u0002-\u0008\u000c\u000e-\u001d]/u.test(c.block.text.slice(0, -1))) refuse('protected-content');
 				if (b.open.row.cells[b.at]!.nestedTables.length) refuse('protected-content');
 				moved.push(c.block);
 				const kept = this.#newCell(c.block, '');
@@ -490,12 +502,22 @@ export class TableEditor {
 		const others = (to: VerticalMerge) => open.tap.cells.forEach((c, i) => {
 			if (i !== at && !(to === 'restart' && verticalMerge(c))) setVerticalMerge(c, to);
 		});
+		const heights = this.#shareHeight(open, count);
 		others('restart');
+		heights(0);
 		const first = this.#close(open);
 		others('continue');
 		const cells = row.cells.map((_, i) => startedCell(this.#cell(open, i).block, ''));
-		const added = joinBlocks(Array.from({ length: count - 1 }, () => [...cells, this.#markBlock(open.mark, open.tap)]).flat());
+		const added = joinBlocks(Array.from({ length: count - 1 }, (_, i) => { heights(i + 1); return [...cells, this.#newMark(open)]; }).flat());
 		return writeParts(this.#src, [first, { from: open.end, to: open.end, block: added, change: { at: open.end, removed: 0, inserted: added.text.length } }]);
+	}
+
+	/** Divide a height that is set, which Word rounds to 15 twips, over the rows; they may grow after that. */
+	#shareHeight({ tap }: OpenRow, count: number): (index: number) => void {
+		const [seq, record] = [...tap.row].filter(([, b]) => b[0] === 0x07 && b[1] === 0x94).at(-1) ?? [];
+		if (seq === undefined || !record) return () => undefined;
+		const height = Math.round(Math.abs(((record[2]! | (record[3]! << 8)) << 16) >> 16) / 15) * 15;
+		return (index) => { if (height) tap.row.set(seq, prl16(0x9407, Math.floor(height / count) + (index < height % count ? 1 : 0))); };
 	}
 
 	/** Add a copy of a row without its text. Cells merged across the new row stay merged. */
@@ -510,7 +532,7 @@ export class TableEditor {
 			if (verticalMerge(open.tap.cells[i]!) && texts[i]) refuse('merged-cells');
 		});
 		const at = after ? open.end : open.start;
-		const block = joinBlocks([...row.cells.map((_, i) => startedCell(this.#cell(open, i).block, texts[i])), this.#markBlock(open.mark, open.tap)]);
+		const block = joinBlocks([...row.cells.map((_, i) => startedCell(this.#cell(open, i).block, texts[i])), this.#newMark(open)]);
 		return writeParts(this.#src, [{ from: at, to: at, block, change: { at, removed: 0, inserted: block.text.length } }]);
 	}
 
