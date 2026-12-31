@@ -11,6 +11,7 @@ import type { XlsCellValue, XlsWorkbook } from '../src/legacy-excel-workbook-typ
 import { drawCells } from '../src/object-picture/cells.js';
 import { drawConditionIcon } from '../src/object-picture/condition-icons.js';
 import { presetOutline } from '../src/object-picture/preset-path.js';
+import { drawShape } from '../src/object-picture/shapes.js';
 import { PRESETS } from '../src/object-picture/preset-table.js';
 import { wordArtLetters } from '../src/object-picture/word-art.js';
 import { presetType } from '../src/ppt/edit/shape-presets.js';
@@ -150,6 +151,20 @@ function distance(point: Point, lines: readonly (readonly [Point, Point])[]): nu
 }
 
 describe('shapes in pictures of cells', () => {
+	it('sets WordArt as Excel stores it, with the end of its paragraph, in one line', () => {
+		const art = (text: string) => wordArtLetters(136, { text, font: 'Arial', size: 36, bold: false, italic: false }, 100, 50);
+		expect(art('Wave\n')).toEqual(art('Wave'));
+	});
+	it('puts the shadow of WordArt behind its letters', () => {
+		const shape = { ...preview.sheets[1]!.snapshot.shapes[0]!, kind: 'wordArt', type: 'textPlain', wordArt: { text: 'Go', font: 'Arial', size: 36, bold: false, italic: false }, rotation: 0, line: undefined } as const;
+		const shadow = { rgb: 'FF0000', opacity: 1, blur: 0, x: 6, y: 4, scaleX: 1, scaleY: 1, skewX: 0, skewY: 0, originX: 0, originY: 0, turns: false };
+		const draw = (shadows: readonly typeof shadow[]) => {
+			const canvas = new EmfCanvas(200, 200);
+			drawShape(canvas, shape, { width: 100, height: 50 }, () => '3366CC', () => undefined as never, { shadows });
+			return read(canvas.toBytes()).flatMap(({ text }) => text ?? []).join('');
+		};
+		expect([draw([]), draw([shadow])]).toEqual(['Go', 'GoGo']);
+	});
 	it('has the outlines that Excel prints', () => {
 		const measured = JSON.parse(file('preset-outlines.json').toString('utf8')) as Record<string, [number, number, number[], Point[]][]>;
 		// Curved arrows are bent a little differently when their adjustments change, and old balloons are drawn by other code.

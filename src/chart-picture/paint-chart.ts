@@ -53,7 +53,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	if (reversesLegend(p) && side !== 'top' && side !== 'bottom') entries.reverse();
 	const heads = lines.length ? { width: wide + 6, height: titleHeight(look, lines.length), place: chart.titlePlace } : undefined;
 	const sample = legend && { entries, look: legendLook, side, place: legend.place };
-	const layout = chart.earlierLayout ? layOutEarlier(frame, look, lines.length, heads, sample) : layOut(frame, heads, sample);
+	const layout = chart.earlierLayout ? layOutEarlier(frame, look, lines.length, heads, sample, groups.length > 0 && groups.every(isPie)) : layOut(frame, heads, sample);
 	const { title } = layout;
 	if (title && chart.titleFormat) p.area(chart.titleFormat, { x: title.x, y: title.y, w: heads!.width, h: heads!.height });
 	if (title) lines.forEach((line, i) => canvas.text(line, title.x + 3 + wide / 2, title.y + 1.5 + ascent(look) + i * heightOf(look), { ...look, align: 'center' }));
@@ -85,7 +85,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 }
 
 /** The same for a chart that Excel lays out with its earlier rules. */
-function layOutEarlier(frame: Box, look: TextLook, lines: number, title: Parameters<typeof layOut>[1], legend: Parameters<typeof layOut>[2]): ChartLayout {
+function layOutEarlier(frame: Box, look: TextLook, lines: number, title: Parameters<typeof layOut>[1], legend: Parameters<typeof layOut>[2], round: boolean): ChartLayout {
 	const out: ChartLayout = { plot: { ...frame } };
 	let top = frame.y;
 	if (title) {
@@ -98,7 +98,9 @@ function layOutEarlier(frame: Box, look: TextLook, lines: number, title: Paramet
 		const own = earlierLegend(legend.entries, legend.look, legend.side ?? 'right', frame, top);
 		Object.assign(own.box, placed(own.box, legend.place, frame));
 		out.legend = own;
-		out.plot = without(out.plot, own.takes);
+		// A pie keeps half of the height, and a taller legend covers it.
+		const { top: above, bottom: below } = own.takes;
+		out.plot = without(out.plot, round && !look.graph ? { ...own.takes, top: Math.min(above, frame.h * 0.51), bottom: Math.min(below, frame.h * 0.51) } : own.takes);
 		if (legend.side === 'corner') out.spare = own.takes.top;
 	}
 	return out;

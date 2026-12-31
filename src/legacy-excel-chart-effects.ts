@@ -213,7 +213,10 @@ const bevelOf = (owner: XmlElement | undefined, name: string): XlsChartBevel | u
 
 /** `context` is the part of the element, such as the markers (1) of a series. */
 export function readEffects(list: readonly ChartNode[] | undefined, theme: readonly string[] = DEFAULT_THEME, context = 0): XlsChartEffects | undefined {
-	const xml = shapeXml(list, context);
+	return effectsOf(shapeXml(list, context), theme);
+}
+/** Effects among the properties of a shape in DrawingML. */
+export function effectsOf(xml: XmlElement | undefined, theme: readonly string[] = DEFAULT_THEME): XlsChartEffects | undefined {
 	if (!xml) return undefined;
 	const effects = child(xml, 'a:effectLst');
 	const shadow = shadowOf(effects, theme);

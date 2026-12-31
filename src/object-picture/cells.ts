@@ -6,28 +6,29 @@
  * @module object-picture/cells
  */
 
-import { bitmapFile } from '../chart-picture/bitmap.js';
 import { EmfCanvas, type Point, type Stroke } from '../chart-picture/emf-canvas.js';
 import { chartSource } from '../chart-picture/source.js';
 import { paintChart } from '../chart-picture/index.js';
-import { readMetafile } from '../chart-picture/metafile.js';
 import { mix, type Fill } from '../chart-picture/paint.js';
 import { SheetGrid } from '../legacy-excel-anchor.js';
 import { formatValue } from '../legacy-excel-calc-format.js';
 import { conditionLooks, type ConditionLook } from '../legacy-excel-condition-look.js';
 import type { XlsChart } from '../legacy-excel-chart-read.js';
 import { openDrawing } from '../legacy-excel-chart-grid.js';
-import { objectId } from '../legacy-excel-drawing.js';
+import { objectId, XlsDrawingGroup } from '../legacy-excel-drawing.js';
 import type { XlsPicture } from '../legacy-excel-object-read.js';
 import { frameOf } from '../legacy-excel-shape-frame.js';
 import { viewOf } from '../legacy-excel-stream-model.js';
+import { DEFAULT_THEME, themeIn } from '../legacy-excel-theme.js';
 import { XlsWorkbookEditor } from '../legacy-excel-workbook-editor.js';
 import type { XlsBorderEdge, XlsBorderStyle, XlsCell, XlsColor, XlsFill, XlsFillPattern, XlsFont, XlsRange, XlsSheet, XlsWorkbook, XlsXf } from '../legacy-excel-workbook-types.js';
 import type { XlsDocument, XlsReadonly, XlsSheetNode } from '../xls-document.js';
 import { recordsOf, streamOf } from '../xls-objects.js';
 import { drawConditionIcon } from './condition-icons.js';
 import type { PictureSize } from './icon.js';
-import { drawShape } from './shapes.js';
+import { openPicture, type PaintedPicture } from './picture-paint.js';
+import { isSeeThrough, looksOf, type LooksContext, type ShapeLooks } from './shape-looks.js';
+import { drawPicture, drawShape } from './shapes.js';
 import { linesOf, runs, style, widthOf, type Look, type Piece } from './text-lines.js';
 
 /** What Excel shows of a sheet without contents. */
@@ -38,8 +39,8 @@ const MAX_CELLS = 20000;
 const OLE_SIZE = 0x00de;
 const GRID: Stroke = { rgb: 'E0E0E0', width: 0.5 };
 const PAD = 1.8;
-/** Colours of the default theme, by the number a cell format uses. */
-const THEME = ['FFFFFF', '000000', 'EEECE1', '1F497D', '4F81BD', 'C0504D', '9BBB59', '8064A2', '4BACC6', 'F79646', '0000FF', '800080'];
+/** Place in the theme of the colour that a cell format calls by a number. */
+const THEME_PLACES = [1, 0, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11];
 const LINES: Readonly<Record<XlsBorderStyle, { width: number; dash?: readonly number[] }>> = {
 	hair: { width: 0.5, dash: [0.75, 0.75] },
 	thin: { width: 0.75 },
@@ -132,6 +133,8 @@ class CellPicture {
 	readonly #canvas: EmfCanvas;
 	readonly #grid: SheetGrid;
 	readonly #conditions: ReturnType<typeof conditionLooks> | undefined;
+	/** Colours of the workbook's theme. */
+	readonly #theme: readonly string[] | undefined;
 	readonly #looks = new Map<number, ConditionLook | undefined>();
 
 	constructor(
@@ -143,6 +146,7 @@ class CellPicture {
 		this.#book = document.workbook as XlsWorkbook;
 		const own = (this.#own = sheet.snapshot);
 		const stream = streamOf(document);
+		this.#theme = themeIn(stream.globals);
 		const grid = new SheetGrid(stream.globals, recordsOf(stream, sheet.index));
 		const wanted = chosen ?? shownRange(document, sheet, grid);
 		let { lastRow, lastCol } = wanted;
@@ -181,7 +185,7 @@ class CellPicture {
 	#color(color: XlsColor | undefined, automatic: string): string {
 		if (!color || (color.auto && !color.rgb)) return automatic;
 		const { rgb, theme, tint, index } = color;
-		if (theme !== undefined) return tinted(THEME[theme] ?? automatic, tint);
+		if (theme !== undefined) return tinted((this.#theme ?? DEFAULT_THEME)[THEME_PLACES[theme] ?? -1] ?? automatic, tint);
 		return tinted(rgb ?? (index !== undefined && index < 64 ? (this.#book.palette[index] ?? automatic) : automatic), rgb ? tint : 0);
 	}
 	/** What conditional formats change in a cell. */
@@ -227,8 +231,9 @@ class CellPicture {
 				const area = this.#area(range);
 				if (area.w > 0 && area.h > 0) blocks.push({ row: range.firstRow, col: range.firstCol, area, xf: this.#xf(range.firstRow, range.firstCol), range });
 			}
+		const objects = this.#objects();
 		// Programs that turn the picture into pixels see black behind a see-through shape without this.
-		if (this.sheet.snapshot.shapes.some(({ fill, line }) => (fill?.visible && fill.opacity < 1) || (line?.visible && line.opacity < 1))) this.#canvas.rect(0, 0, this.#canvas.width, this.#canvas.height, 'FFFFFF');
+		if (objects.some(({ seeThrough }) => seeThrough)) this.#canvas.rect(0, 0, this.#canvas.width, this.#canvas.height, 'FFFFFF');
 		for (const { area, xf } of blocks) {
 			const fill = xf && this.#fill(xf.fill);
 			if (fill !== undefined) this.#canvas.rect(area.x, area.y, area.w, area.h, fill);
@@ -250,7 +255,7 @@ class CellPicture {
 		for (const draw of texts) draw?.();
 		for (let row = firstRow; row <= lastRow; row++)
 			for (let col = firstCol; col <= lastCol; col++) if (this.#conditions || this.#cells.has(row * 256 + col) || this.#rowFormats.has(row) || this.#formats[col] !== undefined) this.#borders(row, col);
-		this.#objects();
+		for (const { draw } of objects) draw();
 		return this.#canvas.toBytes();
 	}
 	#borders(row: number, col: number): void {
@@ -424,43 +429,44 @@ class CellPicture {
 	// --- objects ----------------------------------------------------------------
 
 	/** What lies on the cells, from the back to the front. */
-	#objects(): void {
+	#objects(): { seeThrough: boolean; draw: () => void }[] {
 		const { sheet, document } = this;
 		const [left, top] = [this.#offset(this.#range.firstCol, (i) => this.#grid.width(i)), this.#offset(this.#range.firstRow, (i) => this.#grid.height(i))];
 		const { pictures, shapes, charts } = sheet.snapshot;
-		if (!pictures.length && !shapes.length && !charts.length) return;
+		if (!pictures.length && !shapes.length && !charts.length) return [];
 		const byId = <T extends { readonly id: number }>(list: readonly T[]): ReadonlyMap<number, T> => new Map(list.map((item) => [item.id, item]));
 		const [pictureOf, shapeOf, chartOf] = [byId(pictures), byId(shapes), byId(charts)];
-		const { drawing, grid } = openDrawing(streamOf(document), sheet.index);
-		for (const item of drawing.shapes()) {
-			if (!item.obj) continue;
+		const stream = streamOf(document);
+		const { drawing, grid } = openDrawing(stream, sheet.index);
+		const context: LooksContext = { globals: stream.globals, group: new XlsDrawingGroup(stream.globals), palette: this.#book.palette, theme: this.#theme };
+		return drawing.shapes().flatMap((item) => {
+			if (!item.obj) return [];
 			const id = objectId(item.obj);
 			const [picture, shape, chart] = [pictureOf.get(id), shapeOf.get(id), chartOf.get(id)];
-			if ((picture ?? shape ?? chart)?.hidden !== false) continue;
+			if ((picture ?? shape ?? chart)?.hidden !== false) return [];
 			const bounds = frameOf(item, grid);
-			if (!bounds || !(bounds.width + bounds.height > 1)) continue;
+			if (!bounds || !(bounds.width + bounds.height > 1)) return [];
 			const { width, height } = bounds;
-			this.#canvas.moved(bounds.left - left, bounds.top - top, () => {
-				if (picture) this.#picture(picture, sheet.pictures.find((node) => node.id === id)?.data, width, height);
-				else if (shape) drawShape(this.#canvas, shape, { width, height }, (color, automatic) => this.#color(color, automatic), (font) => this.#look(this.#book.fonts[font]));
+			const looks = chart ? { shadows: [] } : looksOf(item.node, context);
+			const opened = picture && this.#open(picture, sheet.pictures.find((node) => node.id === id)?.data, looks);
+			const paint = (): void => {
+				if (picture) {
+					if (opened) this.#picture(picture, opened, width, height, looks);
+				} else if (shape) drawShape(this.#canvas, shape, { width, height }, (color, automatic) => this.#color(color, automatic), (font) => this.#look(this.#book.fonts[font]), looks);
 				else paintChart(this.#canvas, chartSource(document, chart as XlsChart), width, height);
-			});
-		}
+			};
+			return [{ seeThrough: isSeeThrough(looks) || opened?.clear === true || !!(shape?.fill?.visible && (shape.fill.opacity < 1 || looks.picture)) || !!(shape?.line?.visible && shape.line.opacity < 1), draw: () => this.#canvas.moved(bounds.left - left, bounds.top - top, paint) }];
+		});
 	}
-	#picture({ rotation = 0, flipH, flipV, crop }: XlsReadonly<XlsPicture>, data: Uint8Array | undefined, width: number, height: number): void {
-		const image = data && bitmapFile(data);
-		const drawing = data && !image ? readMetafile(data) : undefined;
-		if (!image && !drawing) return;
+	#open(change: XlsReadonly<XlsPicture>, data: Uint8Array | undefined, { opacity }: ShapeLooks): PaintedPicture | undefined {
+		return data && openPicture(data, { ...change, ...(opacity === undefined ? {} : { opacity }) });
+	}
+	#picture({ rotation = 0, flipH = false, flipV = false, crop }: XlsReadonly<XlsPicture>, picture: PaintedPicture, width: number, height: number, looks: ShapeLooks): void {
 		const { left = 0, top = 0, right = 0, bottom = 0 } = crop ?? {};
 		const [w, h] = [Math.max(0.001, 1 - left - right), Math.max(0.001, 1 - top - bottom)];
-		this.#canvas.turned(rotation, width / 2, height / 2, () => {
-			// The whole picture is larger than its frame where it is cropped, and smaller where it has a margin.
-			const whole = { x: (-left / w) * width, y: (-top / h) * height, w: width / w, h: height / h };
-			this.#canvas.clipped(0, 0, width, height, () => {
-				if (drawing) drawing.draw(this.#canvas, whole);
-				else this.#canvas.image(image!, [0, 0, image!.width, image!.height], whole.x, whole.y, whole.w, whole.h);
-			});
-		}, flipH, flipV);
+		// The whole picture is larger than its frame where it is cropped, and smaller where it has a margin.
+		const whole = { x: (-left / w) * width, y: (-top / h) * height, w: width / w, h: height / h };
+		drawPicture(this.#canvas, picture, whole, { degrees: rotation, flipH, flipV, width, height }, looks);
 	}
 	#offset(count: number, size: (i: number) => number): number {
 		let sum = 0;

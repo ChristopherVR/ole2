@@ -220,9 +220,11 @@ export function dropCopies({ node, groups }: DrawingShape): void {
 	drop(node);
 	for (const group of groups) drop(group.node);
 }
-function usable(edit: DrawingEdit, node: ArtNode): ShapeCopy | undefined {
+const usable = (edit: DrawingEdit, node: ArtNode): ShapeCopy | undefined => copyInUse(edit.editor.stream.globals, node);
+/** The copy that Excel 2007 and later take the looks of a shape from; `globals` are the records of the workbook. */
+export function copyInUse(globals: readonly { data: Uint8Array }[], node: ArtNode): ShapeCopy | undefined {
 	if (!getComplexProp(node, PROP.metroBlob)) return undefined;
-	const start = edit.editor.stream.globals[0]?.data;
+	const start = globals[0]?.data;
 	if (!start || start.length < 14 || (start[13]! & 0x0f) < EXCEL_2007) return undefined;
 	// The fill and line of old WordArt are those of its letters.
 	if (kindOf(node) === 'wordArt') return undefined;

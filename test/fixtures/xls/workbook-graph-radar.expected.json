@@ -1,0 +1,7 @@
+[
+{"cats":["East","Milk","Rome","East","Tea","2005","Oslo","Jan"],"names":["Total amount 2a"],"data":[[467],[13],[506],[16],[647],[18],[482],[698]],"type":-4151,"legend":-4131,"title":"Title","ask":[443,204],"plot":[239.0,65.0,73.0,73.0],"size":[450.75,182.25]},
+{"cats":["Milk","Q1","East","Northern region"],"names":["S 6a","Total amount 6b"],"data":[[375,9],[616,10],[728,15],[70,764]],"type":82,"legend":-4152,"title":null,"ask":[341,309],"plot":[65.0,92.0,100.0,100.0],"size":[343.5,292.5]},
+{"cats":["Miscellaneous","Research and development","Northern region","Raw materials","Transport and storage","Total of the year","Northern region","Customer support"],"names":["Series 21a","Plan 21b"],"data":[[4,736],[618,8],[14,837],[17,9],[800,802],[530,726],[8,13],[8,7]],"type":82,"legend":-4131,"title":null,"ask":[313,303],"plot":[143.0,93.0,93.0,93.0],"size":[314.25,286.5]},
+{"cats":["Raw materials","Raw materials","Marketing costs","Customer support","Oslo"],"names":["Plan 28a"],"data":[[38],[213],[580],[307],[16]],"type":82,"legend":-4107,"title":"Title","ask":[252,322],"plot":[61.0,95.0,121.0,121.0],"size":[249.75,306.0]},
+{"cats":["Transport and storage","Tea","Raw materials","2004","Marketing costs","Oslo"],"names":["Series 33a","S 33b","S 33c","Total amount 33d"],"data":[[321,6,19,4],[16,8,390,742],[18,125,3,611],[7,711,3,588],[632,20,18,17],[14,770,614,167]],"type":82,"legend":-4152,"title":null,"ask":[429,181],"plot":[142.0,45.0,61.0,61.0],"size":[436.5,158.25]}
+]

@@ -20,23 +20,36 @@ export interface Mask {
 const MAX_PIXELS = 40000;
 const ROWS = 4;
 
+/** A mask over a frame, whose dots are larger for large frames; at most twice as many as asked for. */
 export function emptyMask(frame: Frame, most = MAX_PIXELS): Mask {
-	const scale = Math.min(2, Math.sqrt(most / Math.max(1, frame.w * frame.h)));
+	const scale = Math.min(2, Math.sqrt(most / Math.max(1, frame.w * frame.h)), most / Math.max(1, frame.w, frame.h));
 	const [width, height] = [Math.max(1, Math.ceil(frame.w * scale)), Math.max(1, Math.ceil(frame.h * scale))];
 	return { frame: { ...frame, w: width / scale, h: height / scale }, scale, width, height, cover: new Float32Array(width * height) };
 }
-/** Add the inside of a polygon. */
-export function coverPolygon({ frame, scale, width, height, cover }: Mask, points: readonly Point[]): void {
+/** Add the inside of a polygon: what it runs around an odd number of times, or with `winding` at all. */
+export function coverPolygon({ frame, scale, width, height, cover }: Mask, points: readonly Point[], winding = false): void {
 	const list = points.map(([x, y]) => [(x - frame.x) * scale, (y - frame.y) * scale] as const);
 	for (let row = 0; row < height; row++)
 		for (let part = 0; part < ROWS; part++) {
 			const y = row + (part + 0.5) / ROWS;
-			const cuts: number[] = [];
+			let cuts: number[] = [];
+			const ways: { at: number; way: number }[] = [];
 			list.forEach(([ax, ay], i) => {
 				const [bx, by] = list[(i + 1) % list.length]!;
-				if (ay <= y !== by <= y) cuts.push(ax + ((y - ay) / (by - ay)) * (bx - ax));
+				if (ay <= y === by <= y) return;
+				const at = ax + ((y - ay) / (by - ay)) * (bx - ax);
+				if (winding) ways.push({ at, way: ay <= y ? 1 : -1 });
+				else cuts.push(at);
 			});
 			cuts.sort((a, b) => a - b);
+			if (winding) {
+				let turns = 0;
+				cuts = ways.sort((a, b) => a.at - b.at).flatMap(({ at, way }) => {
+					const before = turns;
+					turns += way;
+					return !before || !turns ? [at] : [];
+				});
+			}
 			for (let i = 0; i + 1 < cuts.length; i += 2) {
 				const [from, to] = [Math.max(0, cuts[i]!), Math.min(width, cuts[i + 1]!)];
 				for (let x = Math.floor(from); x < to; x++) {
@@ -46,8 +59,41 @@ export function coverPolygon({ frame, scale, width, height, cover }: Mask, point
 			}
 		}
 }
+/** The longest tip of a corner, in halves of the width of its line. */
+const LONGEST_TIP = 8;
+/** Add a line of some width in points, with flat ends and pointed corners. */
+export function coverSharpLine(mask: Mask, points: readonly Point[], thick: number): void {
+	const wide = Math.max(thick, 1 / mask.scale);
+	const own = points.filter(([x, y], i) => !i || Math.hypot(x - points[i - 1]![0], y - points[i - 1]![1]) > 1e-6);
+	const [first, last] = [own[0], own.at(-1)];
+	if (!first || !last || own.length < 2) return;
+	const closed = own.length > 3 && Math.hypot(first[0] - last[0], first[1] - last[1]) < 1e-6;
+	coverLine(mask, own, thick, !closed);
+	for (let i = closed ? 0 : 1; i < own.length - 1; i++) {
+		const [[ax, ay], [bx, by], [cx, cy]] = [i ? own[i - 1]! : own.at(-2)!, own[i]!, own[i + 1]!];
+		const [from, to] = [Math.atan2(by - ay, bx - ax), Math.atan2(cy - by, cx - bx)];
+		const bend = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+		// The outer side is to the left of a line that bends to the right.
+		const side = (bend > 0 ? -1 : 1) * (wide / 2);
+		const at = (angle: number, length: number): Point => [bx - Math.sin(angle) * length, by + Math.cos(angle) * length];
+		const tip = 1 / Math.max(1e-6, Math.cos(bend / 2));
+		coverPolygon(mask, [[bx, by], at(from, side), ...(tip <= LONGEST_TIP ? [at(from + bend / 2, side * tip)] : []), at(to, side)]);
+	}
+}
+/** Pixels that the two functions for lines look at. */
+export function lineWork({ frame, scale, width, height }: Mask, points: readonly Point[], thick: number): number {
+	const around = Math.max(0.5, (thick * scale) / 2) + 1;
+	let work = 0;
+	for (let i = 1; i < points.length; i++) {
+		const [ax, ay, bx, by] = [(points[i - 1]![0] - frame.x) * scale, (points[i - 1]![1] - frame.y) * scale, (points[i]![0] - frame.x) * scale, (points[i]![1] - frame.y) * scale];
+		const wide = Math.min(width, Math.max(ax, bx) + around + 1) - Math.max(0, Math.min(ax, bx) - around - 1);
+		const high = Math.min(height, Math.max(ay, by) + around + 1) - Math.max(0, Math.min(ay, by) - around - 1);
+		work += height + Math.max(0, wide) * Math.max(0, high);
+	}
+	return work;
+}
 /** Add a line of some width in points. */
-export function coverLine({ frame, scale, width, height, cover }: Mask, points: readonly Point[], thick: number): void {
+export function coverLine({ frame, scale, width, height, cover }: Mask, points: readonly Point[], thick: number, flat = false): void {
 	const half = Math.max(0.5, (thick * scale) / 2);
 	for (let i = 1; i < points.length; i++) {
 		const [ax, ay, bx, by] = [(points[i - 1]![0] - frame.x) * scale, (points[i - 1]![1] - frame.y) * scale, (points[i]![0] - frame.x) * scale, (points[i]![1] - frame.y) * scale];
@@ -57,8 +103,11 @@ export function coverLine({ frame, scale, width, height, cover }: Mask, points: 
 		for (let y = top; y <= bottom; y++)
 			for (let x = left; x <= right; x++) {
 				const [px, py] = [x + 0.5, y + 0.5];
-				const t = length ? Math.max(0, Math.min(1, ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / length)) : 0;
-				const share = half + 0.5 - Math.hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay));
+				const along = length ? ((px - ax) * (bx - ax) + (py - ay) * (by - ay)) / length : 0;
+				const [open, end] = [flat && i === 1, flat && i === points.length - 1];
+				const t = Math.max(open ? -Infinity : 0, Math.min(end ? Infinity : 1, along));
+				const beyond = Math.max(open ? -along : -1, end ? along - 1 : -1) * Math.sqrt(length);
+				const share = Math.min(half + 0.5 - Math.hypot(px - ax - t * (bx - ax), py - ay - t * (by - ay)), 0.5 - beyond);
 				const at = y * width + x;
 				if (share > cover[at]!) cover[at] = Math.min(1, share);
 			}

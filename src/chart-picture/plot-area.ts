@@ -375,6 +375,8 @@ class PlotArea {
 			const place = (axis: XlsChartAxis | undefined, line: number, other: XlsChartAxis | undefined, level: boolean, numbers: (() => string[]) | undefined): number | undefined => {
 				if (!axis || axis.labels === 'none') return undefined;
 				let at = this.#labelLine(axis, line, other);
+				// Where all values are negative the names hang from the zero line at the top, into the plot area.
+				if (!numbers && at >= 0.999 && axis.labels !== 'high' && axis.labels !== 'low' && !other?.reversed && scale.max <= 0 && axis.crossesAt !== 'max' && other?.crossesAt !== 'max') at = 0.9985;
 				if (frame.secondary && this.#edge(level, at) && used.has(this.#edge(level, at)!)) at = 1 - at;
 				const edge = this.#edge(level, at);
 				if (edge) used.add(edge);
@@ -394,29 +396,67 @@ class PlotArea {
 					later.push(() => {
 						const texts = this.#texts(frame, axis);
 						const interval = axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined;
-						const arrange = () => levelNames(texts, look, (box.w - room.left - room.right) / Math.max(1, between ? count : count - 1), between, box, interval, !p.chart.title && !p.chart.legend, (names) => p.frame.h * 0.31 <= box.h + this.spare - room.top - names.room && p.frame.w * 0.51 <= box.w - Math.max(room.left, names.left) - room.right);
+						// Leaning labels of columns and lines must leave the plot area almost half of the chart's width.
+						const wide = (left: number): boolean => !between || box.w - Math.max(room.left, left) - room.right >= p.frame.w * 0.45;
+						const arrange = (turn = true) => levelNames(texts, look, (box.w - room.left - room.right) / Math.max(1, between ? count : count - 1), between, box, interval, !edge, turn && wide);
 						let names = arrange();
 						if (!between) {
 							// The labels at both ends count with the width of the widest one, as far as it fits between two of them.
 							const wide = Math.max(0, ...(look.graph ? names.lines.flat() : texts).map((text) => p.textWidth(text, look)));
 							const apart = (box.w - room.left - room.right) / Math.max(1, count - 1);
-							if (names.angle) reserve('right', plainRoom + 4);
+							if (names.angle === 90) {
+								// Half of the lines of an upright label stand past the end of the axis.
+								const drawn = (count - 1) % names.every ? 0 : names.lines[count - 1]?.length ?? 1;
+								reserve('left', plainRoom + 9 + names.lines[0]!.length * heightOf(look) / 2);
+								reserve('right', plainRoom + 8.5 + drawn * heightOf(look) / 2);
+							} else if (names.angle) reserve('right', plainRoom + 4);
 							else for (const end of ['left', 'right'] as const) reserve(end, lastRoom(look.graph ? wide : Math.min(wide, apart)));
 							names = arrange();
 						}
 						for (let i = 0; i < 3 && names.angle === 45 && edge !== 'top'; i++) {
+							const { every } = names;
+							const before = room.left;
 							reserve('left', names.left);
 							names = arrange();
+							// If fewer names fit beside the room their own ends need, they stand upright instead.
+							if (edge && between && names.every > every) {
+								room.left = before;
+								names = arrange(false);
+							}
 						}
 						this.#names.set(frame, names);
 						if (edge) reserve(edge, names.room);
+						else if (names.angle) {
+							// Turned names that hang from the zero line and would leave the chart: the plot area is moved up and made shorter, without its margins.
+							// Below a title Excel mostly leaves upright names of one line as they are.
+							const long = names.room - (names.angle === 45 ? 11.5 : 9);
+							const tall = box.h - room.top - room.bottom;
+							if ((names.angle === 45 || !p.chart.title || names.lines.some((lines) => lines.length > 1)) && room.top + (1 - at) * tall + long > (names.angle === 45 ? box.h - 5.3 : box.h * 0.9)) {
+								room.top = Math.min(room.top, names.angle === 45 ? 10.5 : 5.6);
+								const least = (box.h - room.top - long) / Math.max(0.05, 1 - at);
+								room.bottom = least < box.h - room.top - 9 ? box.h - room.top - least : long;
+							}
+						}
 					});
 				} else {
 					const names = this.#beside(frame, axis);
 					this.#sideNames.set(frame, names);
 					if (edge) reserve(edge, sideRoom(names.width, p.look(axis.labelFont)));
-					// The lowest of the turned labels hangs below its bar.
-					if (names.turned) reserve('bottom', names.width + 13);
+					const level = levelRoom(p.look(values?.labelFont), 1);
+					/** Room at both ends, given what a label needs past the middle of its bar less some part of the space between two bars. */
+					const past = (top: (slot: number) => number, bottom: (slot: number) => number): void => {
+						let [above, below] = [plainRoom + 0.5, level];
+						for (let i = 0; i < 8; i++) {
+							const slot = Math.max(1, box.h - above - below) / Math.max(1, count);
+							[above, below] = [plainRoom + 0.5 + Math.max(0, top(slot)), level + Math.max(0, bottom(slot))];
+						}
+						reserve('top', above);
+						reserve('bottom', below);
+					};
+					const wide = (i: number): number => Math.max(0, ...(names.lines[i] ?? []).map((text) => p.textWidth(text, look)));
+					// The lowest of the turned labels hangs below its bar, and upright ones reach over both ends.
+					if (names.turned) past(() => 0, (slot) => wide(0) * Math.SQRT1_2 + 18.5 - slot * 1.1);
+					if (names.upright && edge) past((slot) => wide(names.lines.length - 1) / 2 - 1.3 - slot / 2, (slot) => wide(0) / 2 + 1 - slot / 2);
 				}
 				return at;
 			};
@@ -621,7 +661,8 @@ class PlotArea {
 			for (let i = 0; i < own.lines.length; i += own.every) {
 				const [parts, at] = [own.lines[i]!, this.#spot(frame, this.#share(frame, i + 1), line)];
 				// Lines of one label stand under each other's middle.
-				if (own.turned && parts[0]) p.canvas.text(parts[0], at[0] - height * 0.75, at[1] + height * 0.3, { ...look, align: 'right', angle: 45 });
+				if (own.upright) parts.forEach((part, n) => part && p.canvas.text(part, at[0] + (line >= 0.999 ? 1 : -1) * (height * 0.65 + (line >= 0.999 ? n : parts.length - 1 - n) * height) + look.size * 0.35, at[1], { ...look, align: 'center', angle: 90 }));
+				else if (own.turned && parts[0]) p.canvas.text(parts[0], at[0] - height * 0.75, at[1] + height * 0.3, { ...look, align: 'right', angle: 45 });
 				else parts.forEach((part, n) => part && text(part, axis, [at[0] + (line >= 0.999 ? 1 : -1) * this.#half(parts, part, look), at[1] + (n - (parts.length - 1) / 2) * height], line, false));
 			}
 			return;

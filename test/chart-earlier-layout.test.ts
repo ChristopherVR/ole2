@@ -24,8 +24,11 @@ interface Case {
 /** Charts with random names, sizes and settings, made after the rules were found, and where Excel 16 put their plot areas. */
 const cases = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-chart-earlier.json', import.meta.url), 'utf8')) as Case[];
 
-/** Largest distance of a side of the plot area from its place in Excel. */
-function away({ type, view, legend, title, titles, grouping, names, cats, data, size: [width, height], plot }: Case): number {
+/** The same on a screen of 96 dpi: one chart per rule for long names, and random charts made after these rules were found. */
+const long = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-chart-earlier-long.json', import.meta.url), 'utf8')) as { rules: (Case & { rule: string })[]; fresh: Case[] };
+
+/** Paint the chart of a case, and tell where its plot area is. */
+function paint({ type, view, legend, title, titles, grouping, names, cats, data, size: [width, height] }: Case, canvas = new EmfCanvas(width, height)): { x: number; y: number; w: number; h: number } {
 	const document = createXls({ sheets: ['Data'] });
 	const sheet = document.sheets[0]!;
 	sheet.setCells([['', ...names], ...cats.map((cat, i) => [cat, ...data[i]!])].flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));
@@ -39,7 +42,12 @@ function away({ type, view, legend, title, titles, grouping, names, cats, data, 
 		chart.setAxis('value', { title: 'Value title' });
 		chart.setAxis('category', { title: 'Category title' });
 	}
-	const { inner } = paintChart(new EmfCanvas(width, height), chartSource(document, chart.snapshot), width, height);
+	return paintChart(canvas, chartSource(document, chart.snapshot), width, height).inner;
+}
+/** Largest distance of a side of the plot area from its place in Excel. */
+function away(item: Case): number {
+	const { plot } = item;
+	const inner = paint(item);
 	const [x, y, w, h] = [plot[0] + 4, plot[1] + 4, plot[2], plot[3]];
 	return Math.max(Math.abs(inner.x - x), Math.abs(inner.y - y), Math.abs(inner.x + inner.w - x - w), Math.abs(inner.y + inner.h - y - h));
 }
@@ -50,7 +58,30 @@ describe('charts that no newer Excel has saved', () => {
 		const found = cases.filter(({ type, view }) => !view && type !== 'radar').map(away);
 		expect(found.length).toBeGreaterThan(35);
 		expect(share(found, 1.5)).toBeGreaterThan(0.5);
-		expect(share(found, 4)).toBeGreaterThan(0.7);
+		expect(share(found, 4)).toBeGreaterThan(0.85);
+	});
+	it.each(long.rules.map((item) => [item.rule, item] as const))('%s', (_, item) => {
+		expect(away(item)).toBeLessThan(5);
+	});
+	it.each([[70, 'right'], [110, 'right'], [200, 'right'], [290, 'left'], [20, 'left']] as const)('draws the values of columns turned by %d degrees on the %s', (rotation, side) => {
+		const places = new Map<string, number>();
+		class Recorder extends EmfCanvas {
+			override text(...args: Parameters<EmfCanvas['text']>): void {
+				places.set(args[0], args[1]);
+				super.text(...args);
+			}
+		}
+		const item = { ...long.rules.at(-1)!, view: [rotation, 30] as [number, number] };
+		const { x, w } = paint(item, new Recorder(...item.size));
+		expect(places.get('20')! > x + w / 2 ? 'right' : 'left').toBe(side);
+	});
+	it.each([
+		['charts with axes', (item: Case) => !item.view && !['radar', 'pie', 'doughnut'].includes(item.type), [[10, 0.75], [20, 0.88]]],
+		['radar charts', (item: Case) => item.type === 'radar', [[5, 0.45], [30, 0.75]]],
+		['3-D charts with axes', (item: Case) => item.view !== undefined && item.type !== 'pie', [[30, 0.7], [40, 0.8]]],
+	] as const)('keeps most %s with long names near their place', (_, isKind, limits) => {
+		const found = long.fresh.filter(isKind).map(away);
+		for (const [limit, least] of limits) expect(share(found, limit)).toBeGreaterThan(least);
 	});
 	it('puts pies, also in perspective, there', () => {
 		const found = cases.filter(({ type }) => type === 'pie' || type === 'doughnut').map(away);
@@ -58,7 +89,7 @@ describe('charts that no newer Excel has saved', () => {
 	});
 	it('comes near them with 3-D and radar charts', () => {
 		const found = cases.filter(({ type, view }) => (view !== undefined && type !== 'pie') || type === 'radar').map(away);
-		expect(share(found, 15)).toBeGreaterThan(0.6);
+		expect(share(found, 15)).toBeGreaterThan(0.75);
 	});
 	it('keeps every plot area inside its chart, however long its names are', () => {
 		for (const item of cases) {
