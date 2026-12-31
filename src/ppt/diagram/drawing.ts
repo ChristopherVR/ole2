@@ -300,7 +300,8 @@ function writeText(shape: DrawnShape, text: Placed, look: Look): XmlElement[] {
 	]);
 	// The text stands upright, or turns with its shape.
 	const upright = !turnsText(box) && box.turn;
-	const frame = textPlace(box, text.seen.w, text.seen.h);
+	const leans = !upright && box.node.shape.rotation % 90 !== 0;
+	const frame = leans ? textFrame(box.node.shape.type, text.w, text.h, box.adjustments) : textPlace(box, text.seen.w, text.seen.h);
 	if (upright && box.turn % 90) {
 		// In a shape that leans, the text is turned back by quarters only.
 		const quarters = Math.round(box.turn / 90) % 4;

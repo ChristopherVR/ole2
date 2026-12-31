@@ -70,8 +70,9 @@ function approach(least: number, fits: (factor: number) => boolean): number {
 	return low;
 }
 /** Frame around boxes; undefined when none of them takes room up. */
+const sized = (values: ReadonlyMap<string, number>, size: string, near: string, far: string): boolean => values.has(size) || (values.has(near) && values.has(far));
 function around(boxes: readonly Box[]): Frame | undefined {
-	const frames = boxes.filter((next) => (next.type === 'conn' ? next.w || next.h : next.w && next.h) && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || next.values.has('w') === next.values.has('h') : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
+	const frames = boxes.filter((next) => (next.type === 'conn' ? next.w || next.h : next.w && next.h) && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || sized(next.values, 'w', 'l', 'r') === sized(next.values, 'h', 't', 'b') : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
 	if (!frames.length) return undefined;
 	const [x, y] = [Math.min(...frames.map((item) => item.x)), Math.min(...frames.map((item) => item.y))];
 	return { x, y, w: Math.max(...frames.map((item) => item.x + item.w)) - x, h: Math.max(...frames.map((item) => item.y + item.h)) - y };
@@ -96,7 +97,11 @@ function turnedSize({ turn, node: { shape } }: Box, w: number, h: number): reado
 	return [(w * cos - h * sin) / (cos * cos - sin * sin), (h * cos - w * sin) / (cos * cos - sin * sin)];
 }
 /** Size of the shape that the text of a box is in. A quarter turn is left to the text. */
-const roomOf = (box: Box, w: number, h: number): readonly [number, number] => (box.node.shape.rotation % 90 ? turnedSize(box, w, h) : [w, h]);
+function roomOf(box: Box, w: number, h: number): readonly [number, number] {
+	if (box.node.shape.rotation % 90 === 0) return [w, h];
+	const [wide, high] = turnedSize(box, w, h);
+	return isSide(box.turn) && turnsText(box) ? [high, wide] : [wide, high];
+}
 /** Frame of the text in a box of a size, as the text sees it. */
 export function textPlace(box: Box, w: number, h: number): Frame {
 	const { shape } = box.node;
