@@ -24,8 +24,9 @@ export interface OldChartContext {
 }
 
 /** Records only these versions have: a reference, the place of a text, and the parts of an arrow. */
-const OLD = { reference: 0x1004, place: 0x1037, arrow: 0x102d, arrowHead: 0x102f } as const;
-const PAGE = [0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x00a1, 0x0033, 0x0012];
+export const FLOATING = { reference: 0x1004, place: 0x1037, arrow: 0x102d, arrowHead: 0x102f } as const;
+/** Settings of the page of a chart. */
+export const PAGE: readonly number[] = [0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x00a1, 0x0033, 0x0012];
 const LINK = { title: 1, value: 2, category: 3, data: 4 } as const;
 /** Types that a group of series has. */
 const TYPES: readonly number[] = [CH.bar, CH.line, CH.pie, CH.area, CH.scatter, CH.radar, CH.surface, CH.radarArea];
@@ -39,7 +40,7 @@ const UNITS = 4000;
 const SYSTEM = { text: 64, window: 65 };
 /** Locked and printed, and moves and sizes with the chart. */
 const OBJECT_FLAGS = 0x0616;
-const TEXT_FLAG = { automaticColor: 0x01, stacked: 0x08, filled: 0x80, turn: 0x0300 } as const;
+export const TEXT_FLAG = { automaticColor: 0x01, stacked: 0x08, filled: 0x80, turn: 0x0300 } as const;
 
 const words = (...values: number[]): ByteWriter => values.reduce((out, value) => out.u16(value & 0xffff), new ByteWriter());
 const zeros = (size: number): Uint8Array => new Uint8Array(size);
@@ -96,7 +97,7 @@ class Conversion {
 			if (item.rec.op === CH.text) {
 				if (find(item.children, CH.objectLink)) body.push(this.#text(item, item));
 				else this.#float(item);
-			} else if (item.rec.op === OLD.arrow) this.#arrow(item);
+			} else if (item.rec.op === FLOATING.arrow) this.#arrow(item);
 		}
 		const small = Math.min(this.#size.width, this.#size.height) < LEAST;
 		const { width, height } = small ? USUAL : this.#size;
@@ -155,7 +156,7 @@ class Conversion {
 				if (list[i - 1]?.rec.op === CH.defaultText) return;
 				if (find(item.children, CH.objectLink)) inside.push(this.#text(item, item));
 				else this.#float(item);
-			} else if (op === OLD.arrow) this.#arrow(item);
+			} else if (op === FLOATING.arrow) this.#arrow(item);
 			else if (op === CH.plotArea) inside.push(node(op));
 			else if (op === CH.frame) {
 				if (list[i - 1]?.rec.op === CH.plotArea) inside.push(this.#frame(item));
@@ -220,7 +221,7 @@ class Conversion {
 		const own = new Uint8Array(26);
 		own.set(data.subarray(0, 8));
 		viewOf(own).setUint16(24, turned(viewOf(data).getUint16(24, true)), true);
-		const [source, value, frame, target] = [OLD.reference, CH.seriesText, CH.frame, CH.objectLink].map((op) => find(children, op));
+		const [source, value, frame, target] = [FLOATING.reference, CH.seriesText, CH.frame, CH.objectLink].map((op) => find(children, op));
 		return node(CH.text, own, [
 			place(2, 2),
 			this.#font(children),
@@ -250,7 +251,7 @@ class Conversion {
 
 	/** A record that has the same data in Excel 5.0, or a reference. */
 	#one({ rec: { op, data }, children }: ChartNode): ChartNode {
-		if (op === OLD.reference) return this.#reference(data);
+		if (op === FLOATING.reference) return this.#reference(data);
 		if (op === CH.fontX) return this.#font([node(op, data)]);
 		if (op === CH.text) return this.#text({ rec: { op, data }, tail: [], ...(children ? { children } : {}) }, undefined);
 		if (op === CH.frame) return this.#frame({ rec: { op, data }, tail: [], ...(children ? { children } : {}) });
@@ -272,7 +273,7 @@ class Conversion {
 
 	/** The formula of a text box for the cell that a text shows. */
 	#linked(children: readonly ChartNode[]): Uint8Array {
-		const source = find(children, OLD.reference);
+		const source = find(children, FLOATING.reference);
 		const { data } = (source ? this.#one(source) : noReference()).rec;
 		if (data[1] !== 2) return zeros(0);
 		const token = data.subarray(8);
@@ -341,7 +342,7 @@ class Conversion {
 		const view = viewOf(data);
 		const [x1, y1, x2, y2] = [0, 4, 8, 12].map((at) => view.getInt32(at, true)) as [number, number, number, number];
 		const corner = x1 <= x2 ? (y1 >= y2 ? 0 : 3) : y1 >= y2 ? 1 : 2;
-		const [style = 0, width = 1, length = 1] = find(children, OLD.arrowHead)?.rec.data ?? [];
+		const [style = 0, width = 1, length = 1] = find(children, FLOATING.arrowHead)?.rec.data ?? [];
 		const head = width > 2 || length > 2 ? 0x0110 : (style === 2 ? 1 : 2) | (width << 4) | (length << 8);
 		const body = new ByteWriter().bytes(Uint8Array.from(this.#border(find(children, CH.lineFormat)?.rec.data ?? words(0, 0, 0, 0, 0).done()))).u16(head).u8(corner).u8(0);
 		this.#object(1, this.#corners(Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)), body.done());

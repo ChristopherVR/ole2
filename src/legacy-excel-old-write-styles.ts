@@ -36,6 +36,15 @@ interface Font {
 	name: Uint8Array;
 }
 
+/** Numbers in Excel 5.0 of what drawings and charts use. */
+export interface DrawnUse {
+	fonts: ReadonlySet<number>;
+	colors: ReadonlySet<number>;
+	codes: ReadonlySet<number>;
+	/** Colours of charts, as `RRGGBB`. */
+	shades: ReadonlySet<string>;
+}
+
 const FIRST_COLOR = 8;
 const COLORS = 16;
 const OLD_COLORS = 8;
@@ -53,6 +62,8 @@ export class OldStyleWriter {
 	/** Position of a colour of the 56 in the 16 of this version. */
 	readonly #colors = new Map<number, number>();
 	readonly #palette: string[] = [];
+	/** The palette of Excel 5.0. */
+	readonly #source: string[] = [];
 	readonly #codes: Uint8Array[] = [];
 	readonly #codeOf = new Map<number, number>();
 	/** Position by that in Excel 5.0. Excel 2 has four fonts only. */
@@ -70,6 +81,7 @@ export class OldStyleWriter {
 		private readonly losses: Biff5Losses,
 		/** Excel 16 takes no palette from an Excel 4 workbook: its sheets have the standard colours. */
 		private readonly standard = false,
+		private readonly drawn: DrawnUse = { fonts: new Set(), colors: new Set(), codes: new Set(), shades: new Set() },
 	) {
 		for (const { op, data } of source) {
 			if (op === 0x00e0 && data.length >= 16) this.#formats.push(parseFormat(data));
@@ -95,16 +107,19 @@ export class OldStyleWriter {
 	#chooseColors(formats: readonly Format[]): void {
 		const stored = this.source.find(({ op }) => op === 0x0092);
 		const colors = stored ? parsePalette(stored.data) : [...DEFAULT_XLS_PALETTE];
+		this.#source.push(...colors);
 		const used = new Set<number>();
 		const add = (index: number): void => void (index >= FIRST_COLOR && index < 64 && used.add(index));
 		for (const { font } of formats) add(this.#fontAt(font)?.color ?? 0);
+		for (const font of this.drawn.fonts) add(this.#fontAt(font)?.color ?? 0);
+		this.drawn.colors.forEach(add);
 		// Excel 2 has eight fixed colours, for text only.
 		const old = this.version === 2;
 		for (const { pattern, fore, back, lines } of old ? [] : formats) {
 			if (pattern) [fore, pattern > 1 ? back : 0].forEach(add);
 			for (const [style, color] of lines) if (style) add(color);
 		}
-		const list = [...new Set([...used].map((index) => colors[index]!))];
+		const list = [...new Set([...[...used].map((index) => colors[index]!), ...this.drawn.shades])];
 		const places = DEFAULT_XLS_PALETTE.slice(FIRST_COLOR, FIRST_COLOR + (old ? OLD_COLORS : COLORS));
 		const palette: (string | undefined)[] = places.map((color) => (old || this.standard || list.includes(color) ? color : undefined));
 		for (const color of list) {
@@ -120,6 +135,28 @@ export class OldStyleWriter {
 			this.#colors.set(index, FIRST_COLOR + nearest);
 			if (used.has(index) && this.#palette[nearest] !== color) this.losses.add(LOST_COLORS);
 		});
+		for (const color of this.drawn.shades) if (!this.#palette.includes(color)) this.losses.add(LOST_COLORS);
+	}
+
+	/** Position of a colour. */
+	color(index: number): number {
+		return this.#color(index);
+	}
+
+	/** The colour at a place of the palette of Excel 5.0, with red in its lowest byte. */
+	rgb(index: number): number {
+		const color = this.#source[index] ?? '000000';
+		return [0, 2, 4].reduce((sum, at) => sum + (parseInt(color.slice(at, at + 2), 16) << (at * 4)), 0);
+	}
+
+	/** Position of a font. */
+	font(index: number): number {
+		return index < MAX_BYTE && this.#fontAt(index) ? index : 0;
+	}
+
+	/** Position of a number format. */
+	code(id: number): number {
+		return this.#codeOf.get(id) ?? 0;
 	}
 
 	#color(index: number): number {
@@ -163,7 +200,7 @@ export class OldStyleWriter {
 		const add = (id: number, code: Uint8Array): number => this.#codeOf.set(id, this.#codes.push(code) - 1).size;
 		for (const id of FORMAT_ORDER[this.version]) add(id, own.get(id) ?? ascii(XLS_BUILTIN_FORMATS[id] ?? 'General'));
 		const limit = this.version === 2 ? OLD_FORMATS : MAX_BYTE;
-		for (const { format } of formats) {
+		for (const format of [...formats.map((item) => item.format), ...this.drawn.codes]) {
 			if (this.#codeOf.has(format)) continue;
 			const code = own.get(format) ?? (XLS_BUILTIN_FORMATS[format] === undefined ? undefined : ascii(XLS_BUILTIN_FORMATS[format]!));
 			if (code && this.#codes.length < limit) add(format, code);
@@ -201,6 +238,11 @@ export class OldStyleWriter {
 		const bytes = [this.#fontOf.get(font) ?? 0, 0, (this.#codeOf.get(item.format) ?? 0) | ((item.type & 3) << 6), look];
 		const known = this.#short.findIndex((other) => other.join() === bytes.join());
 		this.#shortOf.set(index, known < 0 ? this.#short.push(bytes) - 1 : known);
+	}
+
+	/** Records of the fonts, number formats and colours, which a chart repeats. */
+	shared(): XlsRec[] {
+		return this.records().filter(({ op }) => [0x0231, 0x0056, 0x001e, 0x041e, 0x0092].includes(op));
 	}
 
 	/** Font, format, cell format, style and palette records. */

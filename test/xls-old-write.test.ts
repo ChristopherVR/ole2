@@ -100,7 +100,7 @@ describe('XlsDocument.toBiff', () => {
 				expect([name, old.workbook.biffVersion]).toEqual([name, version]);
 				old.upgradeToBiff8();
 				if (version === 4)
-					expect(old.workbook.sheets.map(({ cells }) => cells.length)).toEqual(
+					expect(old.workbook.sheets.filter(({ kind }) => kind === 'worksheet').map(({ cells }) => cells.length)).toEqual(
 						document.workbook.sheets.filter(({ kind }) => kind === 'worksheet').map(({ cells }) => cells.filter(({ row }) => row < 16384).length),
 					);
 			}

@@ -820,7 +820,7 @@ readXlsWorkspace(bytes)?.files; // [{ path: 'ANNUAL.XLS', kind: 'worksheet' }, {
 Excel itself no longer saves these formats. `toBiff` writes them, and Excel 16 opens the result when its File Block settings allow it:
 
 ```ts
-const { bytes, lost } = document.toBiff(4); // a workbook (.xlw) with all worksheets
+const { bytes, lost } = document.toBiff(4); // a workbook (.xlw) with all worksheets and chart sheets
 const one = document.toBiff(3, { sheet: 1 }); // one worksheet (.xls)
 ```
 
@@ -829,7 +829,9 @@ Files of Excel 2 and 3 hold one worksheet, by default the active one. With `shee
 - A formula becomes its last result when it needs a function or an argument of a later version, or cells of a sheet that is not in the file.
 - Names belong to the sheet whose cells they stand for. A name without cells is repeated on each sheet that uses it.
 - There are 16 colours instead of 56, and the standard ones in an Excel 4 workbook with several sheets. Excel 2 has eight colours for text, four fonts, one pattern and one kind of border, and no wrapped or turned text. Excel 3 has no vertical alignment.
-- Charts, drawings, pictures, controls, macro sheets, scenarios, filters, outlines of Excel 2, and rich text in cells are left out and listed in `lost`.
+- Excel 3 and 4 have charts, lines, rectangles, ovals, arcs, text boxes, buttons, groups and pictures, and Excel 4 also polygons, radar and surface charts and chart sheets. Embedded files keep their picture only. A chart has at most two types, the second with axes of its own, and texts and arrows as its only drawings. Titles, legends and plot areas stand at their usual places. References of a chart to a sheet that the file does not have leave the values. Trend lines, error bars, the holes of doughnut charts, number formats of axes, links of text boxes on sheets to cells, and macros of drawings are left out.
+- Macro sheets, other controls, scenarios, filters, rich text in cells, and in Excel 2 outlines, charts, drawings and pictures are left out. Like all of these losses, they are listed in `lost`.
+- Excel 16 does not open these files unless its File Block settings allow it. Whether the older versions show the drawings and charts as intended was therefore checked only by reading the files back and by opening them after `upgradeToBiff8()`.
 
 ## Limits
 
