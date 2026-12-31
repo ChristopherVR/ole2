@@ -60,6 +60,8 @@ export interface PivotCell {
 
 const MAX_CELLS = 1_000_000;
 const MAX_LINES = 65536;
+/** Paths of items that a filter by value looks at, those without data among them. */
+const MAX_PATHS = 2_000_000;
 /** Subtotal bit to summary function: sum, count, average, max, min, product, numbers, deviations, variances. */
 const SUBTOTAL_NAMES = ['', 'Sum', 'Count', 'Average', 'Max', 'Min', 'Product', 'Count', 'StdDev', 'StdDevp', 'Var', 'Varp'];
 /** Averages, deviations and variances, which are an error without values. */
@@ -291,7 +293,47 @@ export class PivotLayout {
 	#staleRecords(axis: readonly number[], path: readonly number[]): Record[] | undefined {
 		const from = this.#stale.get(axis)?.get(path.join());
 		const real = axis.filter((field) => field !== VALUES);
-		return from && (from.before ? this.#before! : this.#records).filter((record) => from.path.every((item, i) => this.#position(record, real[i]!) === item));
+		return from && this.#under(from.before ? this.#before! : this.#records, real, from.path);
+	}
+
+	/** Records by the items of the outer fields of an axis, for each list of records and number of fields. */
+	readonly #paths = new WeakMap<readonly Record[], Map<string, Map<string, Record[]>>>();
+
+	/** Records that have the items of a path. */
+	#under(records: readonly Record[], placed: readonly number[], path: readonly number[]): Record[] {
+		const fields = placed.slice(0, path.length);
+		let known = this.#paths.get(records);
+		if (!known) this.#paths.set(records, (known = new Map()));
+		let groups = known.get(fields.join());
+		if (!groups) {
+			known.set(fields.join(), (groups = new Map()));
+			for (const record of records) {
+				const key = fields.map((field) => this.#position(record, field)).join();
+				const group = groups.get(key);
+				if (group) group.push(record);
+				else groups.set(key, [record]);
+			}
+		}
+		return groups.get(path.join()) ?? [];
+	}
+
+	/** The next item of each path without data, by the items before it. */
+	readonly #next = new WeakMap<readonly number[][], Map<string, Set<number>>>();
+
+	/** Items without data that a filter by value left right inside a path. */
+	#emptyInside(empties: readonly number[][], path: readonly number[]): Iterable<number> {
+		let next = this.#next.get(empties);
+		if (!next) {
+			this.#next.set(empties, (next = new Map()));
+			for (const empty of empties)
+				for (let level = 0; level < empty.length; level++) {
+					const key = empty.slice(0, level).join();
+					const items = next.get(key);
+					if (items) items.add(empty[level]!);
+					else next.set(key, new Set([empty[level]!]));
+				}
+		}
+		return next.get(path.join()) ?? [];
 	}
 
 	/** Notes the lines of an axis that show a total of something else. */
@@ -342,17 +384,18 @@ export class PivotLayout {
 		const fails = this.#fails(filter.value);
 		const passed = new Set<string>();
 		const empties: number[][] = [];
+		let opened = 0;
 		const open = (level: number, group: readonly Record[], path: number[]): void => {
 			const field = placed[level]!;
 			const groups = this.#split(field, group);
 			for (const item of this.#withoutData(field, path, group, groups, earlier)) groups.set(item, []);
 			// When another filter by value has left nothing, the items that had data before it take part.
 			if (!this.#records.length && !earlier.length)
-				for (const record of this.#first ?? [])
-					if (path.every((outer, i) => this.#position(record, placed[i]!) === outer)) {
-						const item = this.#position(record, field);
-						if (!groups.has(item)) groups.set(item, []);
-					}
+				for (const record of this.#under(this.#first ?? [], placed, path)) {
+					const item = this.#position(record, field);
+					if (!groups.has(item)) groups.set(item, []);
+				}
+			if ((opened += groups.size) > MAX_PATHS) refuse('pivot-table-too-large');
 			if (level < placed.length - 1) {
 				for (const [item, inner] of groups) open(level + 1, inner, [...path, item]);
 				return;
@@ -395,8 +438,8 @@ export class PivotLayout {
 		const level = path.length;
 		// A filter by value of this field or one inside it has chosen them.
 		if (filters.some(({ depth }) => depth > level)) {
-			const inside = filters.flatMap(({ empties }) => empties.filter((empty) => empty.length > level && path.every((at, i) => empty[i] === at)));
-			return [...new Set(inside.map((empty) => empty[level]!))].filter((at) => !groups.has(at));
+			const inside = new Set(filters.flatMap(({ empties }) => [...this.#emptyInside(empties, path)]));
+			return [...inside].filter((at) => !groups.has(at));
 		}
 		const { flags, items } = this.#view.fields[field]!;
 		// An item without data shows everything inside it.

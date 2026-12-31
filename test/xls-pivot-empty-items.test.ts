@@ -37,6 +37,20 @@ describe('pivot tables with filters and items without data', () => {
 		expect(parseXls(saved).workbook).toEqual(after);
 	}, 30_000);
 
+	it('finds the empty items inside many others without a search of all for each', () => {
+		const document = parseXls(input);
+		const { sheets } = document.workbook;
+		// The third table has two values beside each other and a filter inside three fields.
+		sheets.forEach(({ pivotTables }, i) => i && i !== 3 && document.sheets[i]!.removePivotTable(pivotTables![0]!.name));
+		const rows = Array.from({ length: 800 }, (_, i) => [`R${i % 400}`, `I${i % 12}`, i % 12, i % 101, i % 97, i % 89]);
+		document.sheets[0]!.setCells(rows.flatMap((values, y) => values.map((value, col) => ({ row: y + 1, col, value }))));
+		const [table] = sheets[3]!.pivotTables!;
+		document.sheets[3]!.updatePivotTable(table!.name, { source: { sheet: sheets[0]!.name, range: { firstRow: 0, lastRow: rows.length, firstCol: 0, lastCol: 5 } } });
+		const start = performance.now();
+		expect(() => document.sheets[3]!.refreshPivotTable(table!.name)).toThrow('pivot-table-too-large');
+		expect(performance.now() - start).toBeLessThan(10_000);
+	}, 30_000);
+
 	const totals = new Map([[0, 4], [1, NaN], [2, 7], [3, 1]]);
 	const best = (top: boolean, count: number, unit: 'items' | 'percent' | 'sum'): number[] =>
 		[...valuePasses({ tests: [], best: { top, count, unit } } as unknown as Parameters<typeof valuePasses>[0], totals)].sort();
