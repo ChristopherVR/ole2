@@ -6,7 +6,7 @@
  *
  * @module legacy-excel-pivot-cube
  */
-import { ByteWriter, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
+import { ByteWriter, MAX_RECORD_DATA, needsWide, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
 import { readPivotCache, type CacheField, type PivotCacheData } from './legacy-excel-pivot-cache.js';
 import { compareItems } from './legacy-excel-pivot-layout.js';
@@ -34,9 +34,14 @@ const [ON_ROWS, ON_COLUMNS, ON_PAGE, ON_DATA] = [1, 2, 4, 8];
 const [EXPANDED, BY_DEFAULT, OF_MEMBERS] = [0x02, 0x04, 0x10];
 /** Bit of a member property that Excel shows in tips. */
 const IN_TIPS = 0x02;
+/** Bit of one that has a column of its own in the table. */
+const IN_REPORT = 0x01;
 /** Bits of `SXVIFlags`. */
 const [OPEN, HAS_CHILDREN, CLOSED, ESTIMATED] = [0x01, 0x04, 0x08, 0x10];
 const MAX_MEMBERS = 32500;
+const MAX_FIELDS = 4096;
+/** `ContinueFrt`. */
+const GO_ON = 0x0812;
 /** Settings of the table, and the bit of their second byte that leaves calculated members out. */
 const [SETTINGS, NO_CALCULATED] = [0x02, 0x10];
 /** A field of a level in a new table: outline layout, subtotals above, ten items for a filter. */
@@ -154,11 +159,19 @@ function readCube(view: PivotView): CubeView {
 	const [hierarchyCount, pageCount, fieldCount] = counts;
 	if (fieldCount !== view.fields.length || pageCount !== view.pages.length || start + hierarchyCount + pageCount + fieldCount >= rest.length) return bad();
 	let at = start + 1;
+	let whole = head.data;
 	const take = (op: number, size: number): ByteReader => {
 		const record = rest[at++];
-		// A record that goes on in others is longer than any that a cube of usual size needs.
-		if (record?.op !== op || record.data.length < size || rest[at]?.op === 0x0812) return bad();
-		const r = new ByteReader(record.data);
+		if (record?.op !== op || record.data.length < size) return bad();
+		let { data } = record;
+		// A level with thousands of members goes on in other records.
+		if (rest[at]?.op === GO_ON) {
+			const parts = [data];
+			for (; rest[at]?.op === GO_ON; at++) parts.push(rest[at]!.data.subarray(4));
+			data = parts.reduce((out, part) => out.bytes(part), new ByteWriter()).done();
+		}
+		whole = data;
+		const r = new ByteReader(data);
 		r.skip(4);
 		return r;
 	};
@@ -171,7 +184,7 @@ function readCube(view: PivotView): CubeView {
 		const from = r.pos;
 		r.skip(2);
 		const [name, caption, first, all, dimension] = Array.from({ length: 5 }, () => text(r)) as [string, string, string, string, string];
-		const data = rest[at - 1]!.data;
+		const data = whole;
 		const middle = data.slice(from, r.pos);
 		const count = r.remaining < 4 ? bad() : r.u32();
 		if (count * 4 > r.remaining) return bad();
@@ -202,21 +215,28 @@ function totals(subtotals: number): number {
 	return count;
 }
 
+/** A record, and others for what does not fit into it. */
+function split(op: number, data: Uint8Array): XlsRec[] {
+	const out = [rec(op, data.subarray(0, MAX_RECORD_DATA))];
+	for (let at = MAX_RECORD_DATA; at < data.length; at += MAX_RECORD_DATA - 4) out.push(rec(GO_ON, new ByteWriter().u16(GO_ON).u16(0).bytes(data.subarray(at, at + MAX_RECORD_DATA - 4)).done()));
+	return out;
+}
+
 function cubeRecords(view: PivotView, { hierarchies, pages, fields, future }: CubeView): XlsRec[] {
 	return [
 		rec(VIEW_EX, new ByteWriter().u16(VIEW_EX).u16(0).u32(hierarchies.length).u32(pages.length).u32(fields.length).bytes(future).done()),
-		...hierarchies.map(({ flags, axis, field, middle, levels, tail }) => {
+		...hierarchies.flatMap(({ flags, axis, field, middle, levels, tail }) => {
 			const shown = axis & (ON_PAGE | ON_DATA) ? 1 : levels.filter((level) => level >= 0).length;
 			const out = new ByteWriter().u16(HIERARCHY).u16(0).u32(flags).u16(axis).u16(0).u32(field >>> 0).u32(shown).bytes(middle).u32(levels.length);
 			for (const level of levels) out.u32(level >>> 0);
-			return rec(HIERARCHY, out.bytes(tail).done());
+			return split(HIERARCHY, out.bytes(tail).done());
 		}),
 		...pages.map(({ hierarchy, name, caption }) => rec(PAGE_EX, put(put(new ByteWriter().u16(PAGE_EX).u16(0).u32(hierarchy), name), caption).done())),
-		...fields.map(({ flags, hierarchy, level, items: own }, i) => {
+		...fields.flatMap(({ flags, hierarchy, level, items: own }, i) => {
 			const items = [...own, ...(own.length ? new Array<number>(totals(view.fields[i]!.subtotals)).fill(0) : [])];
 			const out = new ByteWriter().u16(FIELD_EX).u16(0).u16(flags).u16(hierarchy & 0xffff).u32(level >>> 0).u32(items.length);
 			for (const item of items) out.u16(item);
-			return rec(FIELD_EX, out.done());
+			return split(FIELD_EX, out.done());
 		}),
 	];
 }
@@ -460,7 +480,8 @@ export class CubeTable {
 
 	#add(name: string, caption: string, extra: FieldExtra, records: readonly XlsRec[] = []): number {
 		const at = this.#fields.length;
-		if (!name || !caption || name.length > 255 || caption.length > 255) refuse('invalid-pivot-cube');
+		if (typeof name !== 'string' || typeof caption !== 'string' || !name || !caption || name.length > 255 || caption.length > 255) refuse('invalid-pivot-cube');
+		if (at >= MAX_FIELDS) refuse('pivot-table-too-large');
 		if (this.#fields.some((field) => same(field.name, name))) refuse('invalid-pivot-cube');
 		this.#fields.push({ name, caption, property: records.length > 0, records: [part(CACHE_FIELD, 0, name), part(CACHE_FIELD, 0x2f, caption), ...records] });
 		this.#cube.fields.push(extra);
@@ -539,6 +560,8 @@ export class CubeTable {
 	place({ rows, columns, pages, values, valuesAxis }: CubeAxes, cube: XlsPivotCube): void {
 		const view = this.#view;
 		const { hierarchies } = this.#cube;
+		// Columns with the properties of members come from the server only.
+		if (view.rest.some((record) => isPart(record, TABLE_HIERARCHY, PROPERTY) && record.data[6]! & IN_REPORT)) refuse('pivot-cube-shows-properties');
 		const now = (axis: number): number[] => {
 			const list = axis === ON_ROWS ? view.rows : axis === ON_COLUMNS ? view.columns : view.pages.map((page) => page.field);
 			return [...new Set(list.flatMap((field) => (field === VALUES ? [] : [this.#cube.fields[field]!.hierarchy])))];
@@ -553,6 +576,9 @@ export class CubeTable {
 			if (hierarchy.flags & MEASURE) return;
 			const axis = wanted.find(({ list }) => list.includes(at))?.axis ?? 0;
 			if (axis === hierarchy.axis) return;
+			// Excel places the measures of a key indicator, and filters by no set.
+			if (axis && hierarchy.flags & HIERARCHY_BITS.indicator) refuse('pivot-cube-key-indicator-needs-measures');
+			if (axis === ON_PAGE && hierarchy.flags & HIERARCHY_BITS.set) refuse('pivot-cube-cannot-filter-by-set');
 			hierarchy.axis = axis;
 			hierarchy.levels = [];
 			hierarchy.field = -1;
@@ -1151,13 +1177,22 @@ export function describeCube(view: PivotView, records: readonly XlsRec[], stream
 	const axes = new Map([[ON_ROWS, 'rows'], [ON_COLUMNS, 'columns'], [ON_PAGE, 'pages'], [ON_DATA, 'values']] as const);
 	const details = readDetails(view.rest);
 	const connection = cubeConnection(view.rest);
+	const describing = new Map<string, XlsPivotMember[]>();
+	fields.forEach(({ property, name, caption }, i) => {
+		const extra = extras[i];
+		if (!property || !extra) return;
+		const key = `${extra.hierarchy},${extra.level}`;
+		const list = describing.get(key);
+		if (list) list.push({ name, caption });
+		else describing.set(key, [{ name, caption }]);
+	});
 	return {
 		hierarchies: hierarchies.map(({ name, caption, flags, axis, levels, all, start, dimension }, at): XlsPivotHierarchy => {
 			const place = axes.get(axis as 1);
 			const shown = levels.flatMap((level) => {
 				const field = fields[level];
 				if (!field) return [];
-				const properties = fields.flatMap((other, i) => (other.property && extras[i]!.hierarchy === at && extras[i]!.level === extras[level]!.level ? [{ name: other.name, caption: other.caption }] : []));
+				const properties = describing.get(`${at},${extras[level]?.level}`) ?? [];
 				return [{ name: field.name, caption: field.caption, members: (field.items ?? []).map((item) => ({ ...item })), ...(properties.length ? { properties } : {}) }];
 			});
 			const page = pages.find((item) => item.hierarchy === at)?.caption;

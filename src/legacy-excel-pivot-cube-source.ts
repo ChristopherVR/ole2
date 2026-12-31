@@ -26,6 +26,8 @@ const [TO_AXES, TO_VALUES] = [0x17, 0x18];
 const [BALANCED, HIDDEN] = [0x01, 0x10];
 const ON_DATA = -2;
 const MAX_HIERARCHIES = 4096;
+/** Dimensions of all measure groups. */
+const MAX_PAIRS = 65536;
 
 /** A hierarchy, measure, set or key indicator as `cube.hierarchies` of a table lists it. */
 export type XlsPivotHierarchyInput = Omit<XlsPivotHierarchy, 'axis' | 'page' | 'levels'> & {
@@ -109,10 +111,11 @@ function checked({ hierarchies, dimensions, measureGroups }: XlsPivotCubeSource)
 	const own = Array.from(dimensions ?? [], ({ name, caption }) => ({ name: text(name), caption: text(caption) }));
 	for (const { name } of own) used.delete(name.toLowerCase());
 	own.push(...[...used.values()].map((name) => ({ name, caption: unquoted(name) })));
+	const all = new Set(own.map(({ name }) => name.toLowerCase()));
 	const groups = Array.from(measureGroups ?? [], ({ name, caption, dimensions: of }) => {
 		if (!Array.isArray(of)) return refuse('invalid-pivot-source');
 		const list = Array.from(of as readonly unknown[], (one) => text(one));
-		if (list.some((one) => !own.some((item) => same(item.name, one)))) refuse('invalid-pivot-source');
+		if (list.some((one) => !all.has(one.toLowerCase()))) refuse('invalid-pivot-source');
 		return { name: text(name), caption: text(caption), dimensions: list };
 	});
 	const known = new Set(groups.map(({ name }) => name.toLowerCase()));
@@ -121,6 +124,7 @@ function checked({ hierarchies, dimensions, measureGroups }: XlsPivotCubeSource)
 		known.add(group.toLowerCase());
 		groups.push({ name: group, caption: group, dimensions: own.map(({ name }) => name) });
 	}
+	if (groups.reduce((sum, group) => sum + group.dimensions.length, 0) > MAX_PAIRS) refuse('pivot-table-too-large');
 	return { hierarchies: list, dimensions: own, groups };
 }
 
