@@ -793,7 +793,10 @@ function reroute(
 	const after = planVsdRoute(sheets, glue, id, false, still, joined ? { joined } : {});
 	let { reason } = after;
 	let label: VsdRoutePoint | undefined;
-	try {
+	// Visio leads such a connector anew whatever path it has, one that was made by hand or by another program too.
+	const isFree = !parentOf(sheets, sheet) && FREE_CODES.has(numberCell(sheets, id, 'ConFixedCode')) && !!shown &&
+		hasUsualFormulas(TRANSFORM, data(TRANSFORM), id, shown.path, glued) && hasUsualFormulas(ENDPOINTS, data(ENDPOINTS), id, shown.path, glued);
+	if (!isFree) try {
 		// The path is Visio's to choose only while it is the one that Visio chose before.
 		const before = planVsdRoute(sheets, glue, id, true, lines, was);
 		const old = vsdRouteRecords(id, before.path, glued);
@@ -878,6 +881,23 @@ function vsdPathMiddle(values: readonly number[]): VsdRoutePoint | undefined {
 	return points.length > 1 ? vsdRouteRecords(0, points).middle : undefined;
 }
 
+/** Whether a record of a connector has the formulas that Visio's router writes, whatever its path is. */
+function hasUsualFormulas(type: number, data: Uint8Array, id: number, path: readonly VsdRoutePoint[], glued: Parameters<typeof vsdRouteRecords>[2]): boolean {
+	const usual = vsdRouteRecords(id, path, glued);
+	return describeRecord(type, data) === describeRecord(type, type === TRANSFORM ? usual.transform : usual.endpoints);
+}
+
+/** The formulas and readers of a record, in a fixed order. */
+function describeRecord(type: number, data: Uint8Array): string {
+	const links = readVsdRecordLinks(type, data)!;
+	return JSON.stringify([
+		...links.formulas.map(({ cell, bytes }) => `${cell}=${bytes.join()}`),
+		...[...links.dependents].flatMap(([cell, entries]) =>
+			entries.map((item) => `${cell}<${item.sheet}.${item.section}.${item.row}.${item.cell}`),
+		),
+	].sort());
+}
+
 /** Whether two records have the same numbers, formulas and readers, in any order. */
 function sameRecord(type: number, a: Uint8Array, b: Uint8Array): boolean {
 	const { layout } = readVsdRecordCells(type, a);
@@ -886,16 +906,7 @@ function sameRecord(type: number, a: Uint8Array, b: Uint8Array): boolean {
 			if (!cell) return [];
 			return [cell[1] === 8 ? dataView(data).getFloat64(cell[0], true) : data[cell[0]]!];
 		});
-	const describe = (data: Uint8Array): string => {
-		const links = readVsdRecordLinks(type, data)!;
-		return JSON.stringify([
-			...links.formulas.map(({ cell, bytes }) => `${cell}=${bytes.join()}`),
-			...[...links.dependents].flatMap(([cell, entries]) =>
-				entries.map((item) => `${cell}<${item.sheet}.${item.section}.${item.row}.${item.cell}`),
-			),
-		].sort());
-	};
-	return sameValues(numbers(a), numbers(b)) && describe(a) === describe(b);
+	return sameValues(numbers(a), numbers(b)) && describeRecord(type, a) === describeRecord(type, b);
 }
 
 /** Box around the ends of a line. */

@@ -245,7 +245,7 @@ function savingFor(fewer: number, more: number, { crowded, usual }: Surroundings
 	if (!usual) return [0.1, DETOUR];
 	if (more - fewer === 1) return [0.25, 0.27];
 	if (more - fewer > 2) return [0.1, DETOUR];
-	return fewer === 3 ? [0.45, 0.6] : [0.9, DETOUR];
+	return fewer === 3 ? [0.3, 0.6] : [0.9, DETOUR];
 }
 
 /** The path of the number of corners that Visio takes, and of the equally good ones the one that it takes. */

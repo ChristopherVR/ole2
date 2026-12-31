@@ -67,8 +67,8 @@ describe('VSD connectors that Visio leads anew', () => {
 			counts[key] = (counts[key] ?? 0) + 1;
 		});
 		expect(counts).toEqual({
-			'spacing: changes': 8, 'spacing: stays': 12, 'spacing: refused': 6,
-			'usual: changes': 6, 'usual: refused': 6,
+			'spacing: changes': 11, 'spacing: stays': 12, 'spacing: refused': 3,
+			'usual: changes': 8, 'usual: refused': 4,
 			'free end: changes': 6, 'free end: stays': 13, 'free end: refused': 7,
 			'ObjType: changes': 3, 'ObjType: stays': 8,
 			'resized or deleted: changes': 6, 'resized or deleted: stays': 4,
