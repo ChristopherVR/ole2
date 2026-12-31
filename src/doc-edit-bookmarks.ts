@@ -126,6 +126,19 @@ export function removeBookmarks(src: EditSource, gone: (b: { readonly name: stri
 	return { ...writeItems(src, kept, end), items: { bookmarks: kept.length - items.length } };
 }
 
+/**
+ * Remove the bookmarks whose text all goes when these ranges are deleted, as
+ * Word does. A bookmark without text at the start of a range stays there.
+ */
+export function removeBookmarksIn(src: EditSource, ranges: ReadonlyArray<readonly [from: number, to: number]>): EditOutcome {
+	return removeBookmarks(src, (b) => ranges.some(([from, to]) => b.start >= from && b.start < to && b.end <= to && b.end > from));
+}
+
+/** Whether {@link removeBookmarksIn} finds any. */
+export function hasBookmarksIn(src: EditSource, ranges: ReadonlyArray<readonly [from: number, to: number]>): boolean {
+	return src.bookmarks.some((b) => ranges.some(([from, to]) => b.cpStart >= from && b.cpStart < to && b.cpEnd <= to && b.cpEnd > from));
+}
+
 /** Remove a bookmark; its text stays. Fields that refer to it are not changed. */
 export function removeBookmark(src: EditSource, name: string): EditOutcome {
 	const { items, end } = readItems(src);

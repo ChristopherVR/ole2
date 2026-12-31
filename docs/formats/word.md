@@ -32,6 +32,8 @@
 - `replaceRange(cpStart, cpEnd, text)` replaces any character positions inside one story. Drawings anchored at the ends of the range stay, and so do comments on text before it. With `{ removeAnchors: true }` it also deletes the notes, comments, drawings, fields and XML tags in the range, as Word does with a selection. A comment on text goes when all of its text does; if a part stays, the comment stays on that part and the new text stands beside it. With `{ tidy: true }` it tidies up as Word does when its user deletes or types over a selection: a space is added between words that would run together or a superfluous one goes, a paragraph mark stays where Word keeps one, and the paragraph in which the range begins keeps its format.
 - `document.addSmartTag(cpStart, cpEnd, { namespace, name, attributes })` marks text with a smart tag, and `addXmlTag(cpStart, cpEnd, { namespace, name, attributes, placeholder })` with a custom XML tag of Word 2003.
 - Setting `text` of an empty header or footer slot creates it.
+- `paragraph.remove()` takes the bookmarks that lie wholly in the paragraph with it, unless `recordChanges` is set.
+- A DOC whose root entry has a damaged name opens, as in Word, and gets a valid name with the first edit. Other formats still refuse such a file.
 
 Fields, sections, notes, comments, bookmarks, text boxes, drawing anchors, content controls and proofing ranges after an edit are moved with their text.
 
@@ -50,9 +52,10 @@ Fields, sections, notes, comments, bookmarks, text boxes, drawing anchors, conte
 ## Tables
 
 - `paragraph.insertTableBefore(options)` and `insertTableAfter(options)` add a table in any story that can hold one, also inside a cell. `table.remove()` deletes it.
-- `row.insertBefore(texts)` and `row.insertAfter(texts)` add a row with the same cells, widths and borders; `row.remove()` deletes one. A vertical merge the row belongs to stays intact.
-- `table.insertColumn(index, { texts })`, `deleteColumn(index)`, `setColumnWidths(widths)` and `cell.setWidth(twips)` change the columns.
-- `cell.mergeRight(count)`, `mergeDown(count)`, `unmerge()` and `split({ columns })` or `split({ rows })` merge and split cells. The text of merged cells is kept.
+- `row.insertBefore(texts)` and `row.insertAfter(texts)` add a row with the same cells, widths and borders; each new cell looks like the first paragraph and the first character of its neighbour. `row.remove()` deletes one. A vertical merge the row belongs to stays intact.
+- `table.insertColumn(index, { texts })`, `deleteColumn(index)`, `setColumnWidths(widths)` and `cell.setWidth(twips)` change the columns. A new column has the width and look of the column that moves to the right, or of the last one.
+- `row.remove()`, `table.deleteColumn(index)` and `table.remove()` take the bookmarks inside with them, as Word does. They refuse to remove notes, comments and drawings unless you pass `{ removeAnchors: true }`.
+- `cell.mergeRight(count)`, `mergeDown(count)`, `unmerge()` and `split({ columns })` or `split({ rows })` merge and split cells. The text of merged cells is kept, without an empty last paragraph. Columns of a divided cell share its paragraphs in order.
 - `table.setStyle(styleId)` only names the table style. Word stores the look of a style in the cells as well: `table.applyStyle({ styleId, firstRow, lastRow, firstColumn, lastColumn, rowBands, columnBands })` works it out again. `replaceText: true` also removes direct text formatting that hides the style.
 - `style.setFormat({ table })` and `addStyle({ type: 'table', table })` take `borders`, `shading`, `verticalAlign`, `rowsPerBand`, `columnsPerBand` and `parts`, such as `firstRow`, `oddRows` or `topLeft`, each with its own look and text formatting.
 
@@ -180,7 +183,7 @@ See [Limitations](../limitations.md#word-doc) for what is refused.
 
 ## Notes, comments, sections and table properties
 
-- `document.addFootnote(cp, text)`, `addEndnote(cp, text)` and `addComment(cpStart, cpEnd, text, { author, initials, date })` add an item at main-text character positions and return its handle. A third argument to `addFootnote` or `addEndnote` is a typed mark such as `*` in place of a number. `remove()` deletes the mark, the text and, for a comment, its range and replies. `comment.reply(text, options)` answers a comment.
+- `document.addFootnote(cp, text)`, `addEndnote(cp, text)` and `addComment(cpStart, cpEnd, text, { author, initials, date })` add an item at main-text character positions and return its handle. A third argument to `addFootnote` or `addEndnote` is a typed mark such as `*` in place of a number. `remove()` deletes the mark, the text and, for a comment, its range and replies. `comment.reply(text, options)` answers a comment. The built-in styles of the note and its mark are added when the document lacks them.
 - `document.sections[0].setFormat({ pageWidthTwips, orientation, columnCount, titlePage, pageNumberStart })` changes page setup. Turning a page does not swap its width and height; set both.
 - `row.setFormat({ isHeader, cantSplit, heightTwips, heightRule, alignment })` and `cell.setFormat({ verticalAlign, shading, borders })` update both row records Word keeps: the one for Word 2002 and later, and the one for older versions.
 

@@ -7,13 +7,14 @@
  * @module doc-edit-notes
  */
 import type { FieldMark, TableUpdates } from './doc-edit-cp.js';
-import { refuse } from './doc-edit-error.js';
+import { DocEditRefusal, refuse } from './doc-edit-error.js';
 import { editableText, moveOf, replaceText, storyAt } from './doc-edit-ops.js';
 import type { EditOutcome } from './doc-edit-ops.js';
 import { joinBlocks } from './doc-edit-parts.js';
 import { concatBytes, filterPrls, prl, prl16 } from './doc-edit-prl.js';
 import { readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
+import { addBuiltInStyle } from './doc-edit-styles.js';
 import { chain } from './doc-edit-text.js';
 import type { DocStoryId } from './doc-story.js';
 
@@ -73,6 +74,19 @@ export const documentLength = (src: EditSource) => Object.values(src.ctx.extents
 
 function styleOf(src: EditSource, sti: number, type: 'paragraph' | 'character'): number | undefined {
 	return src.formatting.styles.find((s) => s?.sti === sti && s.type === type)?.istd;
+}
+
+/** Add the built-in styles of the note text and its mark when the document has none, as Word does. */
+function addNoteStyles(src: EditSource, kind: NoteKind): EditOutcome {
+	const { textSti, markSti } = LAYOUT[kind];
+	const missing = [...(styleOf(src, markSti, 'character') === undefined ? [markSti] : []), ...(styleOf(src, textSti, 'paragraph') === undefined ? [textSti] : [])];
+	try {
+		if (missing.length) return chain(src, missing.map((sti) => (s) => addBuiltInStyle(s, sti)));
+	} catch (error) {
+		// A style sheet that takes no more styles: the note looks like the default paragraph, with a raised mark.
+		if (!(error instanceof DocEditRefusal)) throw error;
+	}
+	return { bytes: src.bytes, text: src.ctx.text, moves: [] };
 }
 
 /** Character formatting of a reference mark: its style (or superscript) and the special-character flag. */
@@ -208,7 +222,7 @@ export function addNote(src: EditSource, kind: 'footnotes' | 'endnotes', at: num
 	const index = referenceIndex(src, kind, at);
 	return {
 		index,
-		outcome: chain(src, [(s) => insertStoryText(s, kind, index, text, mark), (s) => insertReference(s, kind, index, at, u16(mark === undefined ? 1 : 0), mark)]),
+		outcome: chain(src, [(s) => addNoteStyles(s, kind), (s) => insertStoryText(s, kind, index, text, mark), (s) => insertReference(s, kind, index, at, u16(mark === undefined ? 1 : 0), mark)]),
 	};
 }
 
@@ -368,6 +382,7 @@ export function addComment(
 	return {
 		index,
 		outcome: chain(src, [
+			(s) => addNoteStyles(s, 'comments'),
 			(s) => insertStoryText(s, 'comments', index, text),
 			(s) => insertReference(s, 'comments', index, end, data),
 			(s) => {

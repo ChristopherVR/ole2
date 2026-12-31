@@ -13,7 +13,7 @@ import { addBookmark, bookmarkIndex, removeBookmark, renameBookmark } from './do
 import { DocEditRefusal, refuse } from './doc-edit-error.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
 import {
-	createHeader, deleteParagraph, deleteRow, directCharacterProps, directParagraphProps, formatCharacters, formatParagraphs,
+	createHeader, deleteRow, directCharacterProps, directParagraphProps, formatCharacters, formatParagraphs,
 	insertParagraphAfter, insertParagraphBefore, insertRow, replaceText, tableRole,
 } from './doc-edit-ops.js';
 import type { CharacterMove, EditOutcome, ItemCounts, NewParagraphOptions } from './doc-edit-ops.js';
@@ -76,7 +76,7 @@ import type { DocChangeAuthor } from './doc-edit-record.js';
 import { listRevisions, setTracksChanges, settleRevision, settleRevisions, tracksChanges } from './doc-edit-revisions.js';
 import type { DocRevision } from './doc-edit-revisions.js';
 import { createHeaderStory, deleteSectionBreak, insertSectionBreak } from './doc-edit-sections.js';
-import { chain, setContainerText, setText } from './doc-edit-text.js';
+import { chain, removeParagraph, setContainerText, setText } from './doc-edit-text.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
 import type { DocHeaderFooter, DocHeaderFooterKind, DocHeaderFooterVariant } from './doc-headers-footers.js';
 import type { DocTextBox } from './doc-notes.js';
@@ -166,7 +166,7 @@ export interface DocEditableCell extends DocEditableContainer {
 	mergeDown(count?: number): void;
 	/** Undo a vertical merge. */
 	unmerge(): void;
-	/** Divide the cell. Its text stays in the first part. */
+	/** Divide the cell. Columns share its paragraphs in order; with rows the text stays in the first part. */
 	split(parts: { columns?: number; rows?: number }): void;
 }
 
@@ -671,7 +671,7 @@ export class ParagraphHandle implements DocEditableParagraph {
 		return docHandles.insertTable(this.#editor, (src) => this.#at(src), options, true);
 	}
 	remove(): void {
-		this.#editor.apply((src) => deleteParagraph(src, this.#at(src)));
+		this.#editor.apply((src) => removeParagraph(src, this.#at(src), Boolean(this.#editor.recording)));
 	}
 }
 

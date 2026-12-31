@@ -36,7 +36,7 @@ import { refuse } from './doc-edit-error.js';
 import type { DocNewTag, DocNewXmlTag } from './doc-edit-tags.js';
 import { changeAuthor } from './doc-edit-record.js';
 import type { DocChangeAuthor } from './doc-edit-record.js';
-import { chain } from './doc-edit-text.js';
+import { chain, removeParagraph } from './doc-edit-text.js';
 import { tidily } from './doc-edit-tidy.js';
 import type { DocNewPictureOptions } from './doc-edit-pictures.js';
 import { addFloatingPicture, addShape } from './doc-edit-shapes.js';
@@ -45,7 +45,7 @@ import type { DocNewTableOptions } from './doc-edit-tables.js';
 import type { DocSectionFormatChange } from './doc-edit-layout.js';
 import type { NewCommentOptions as DocNewCommentOptions } from './doc-edit-notes.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
-import { deleteParagraph, directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
+import { directParagraphProps, formatCharacters, formatParagraphs, insertParagraphAfter, insertParagraphBefore, replaceText } from './doc-edit-ops.js';
 import { paragraphAt } from './doc-edit-source.js';
 import type { EditSource } from './doc-edit-source.js';
 import { setText } from './doc-edit-text.js';
@@ -309,7 +309,7 @@ export class DocDocument extends Ole2DocumentBase {
 				owner.#edit((src) => {
 					const [first, last] = range(src);
 					if (first !== last) throw new UnsupportedOle2EditError('table-mark');
-					return deleteParagraph(src, first);
+					return removeParagraph(src, first, owner.recordChanges !== undefined);
 				});
 			},
 		});

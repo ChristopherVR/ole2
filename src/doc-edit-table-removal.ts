@@ -4,7 +4,7 @@
  *
  * @module doc-edit-table-removal
  */
-import { removeBookmarks } from './doc-edit-bookmarks.js';
+import { hasBookmarksIn, removeBookmarksIn } from './doc-edit-bookmarks.js';
 import { refuse } from './doc-edit-error.js';
 import { removeNote } from './doc-edit-notes.js';
 import type { EditOutcome } from './doc-edit-ops.js';
@@ -44,12 +44,11 @@ export function removeFromTable(
 	remove: (s: EditSource, t: DocTable) => EditOutcome,
 ): EditOutcome {
 	const index = tablesOf(src, table.story).findIndex((t) => t.start === table.start && t.level === table.level);
-	const inside = (b: { readonly start: number; readonly end: number }) => ranges.some(([from, to]) => b.start >= from && b.start < to && b.end <= to && b.end > from);
-	const bookmarks = !keepBookmarks && src.bookmarks.some((b) => inside({ start: b.cpStart, end: b.cpEnd }));
+	const bookmarks = !keepBookmarks && hasBookmarksIn(src, ranges);
 	const anchors = options.removeAnchors ? anchorSteps(src, ranges) : [];
 	if (!bookmarks && !anchors.length) return remove(src, table);
 	const outcome = chain(src, [
-		...(bookmarks ? [(s: EditSource) => removeBookmarks(s, inside)] : []), ...anchors,
+		...(bookmarks ? [(s: EditSource) => removeBookmarksIn(s, ranges)] : []), ...anchors,
 		(s) => remove(s, tablesOf(s, table.story)[index] ?? refuse('stale-table')),
 	]);
 	return anchors.length ? { ...outcome, withText: true } : outcome;
