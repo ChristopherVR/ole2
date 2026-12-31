@@ -193,10 +193,11 @@ export function endPoints(conn: Box, [source, target]: readonly [Box, Box], spot
 		const [start, end] = circle ? [source.node.shape.type === 'ellipse' ? undefined : leaveRing(circle, from, way), target.node.shape.type === 'ellipse' ? undefined : leaveRing(circle, to, -way)] : [];
 		if (start && end) return { points: [start, end], names: ['radial', 'radial'] };
 	}
-	const ring = round && names.every(([name]) => name === 'radial') ? alongRing(conn, [source, target], spots) : undefined;
+	const oval = (box: Box): boolean => box.node.shape.type === 'ellipse';
+	const ring = round && oval(source) && oval(target) && names.every(([name]) => name === 'radial') ? alongRing(conn, [source, target], spots) : undefined;
 	if (ring) return { points: ring, names: ['radial', 'radial'] };
 	const choices = (spot: Spot, box: Box, list: readonly string[], other: Point): readonly Point[] =>
-		list.map((name) => (name === 'auto' || name === 'radial' ? (round ? around(spot, other) : leave(spot, box.node.shape.type, other)) : site(spot, name)));
+		list.map((name) => (name === 'auto' || name === 'radial' ? (round && (name === 'auto' || oval(box)) ? around(spot, other) : leave(spot, box.node.shape.type, other)) : site(spot, name)));
 	const [starts, ends] = [choices(from, source, names[0], middle[1]), choices(to, target, names[1], middle[0])];
 	// Of several places those with the shortest way are taken.
 	let best: Ends = { points: [starts[0]!, ends[0]!], names: [names[0][0]!, names[1][0]!] };
