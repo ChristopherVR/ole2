@@ -92,8 +92,9 @@ export function writeTokens(quill: PubQuill, story: number, table: TokenTable | 
 	return withChunk(quill, 'TOKN', story, data);
 }
 
-export type PubFieldKind = 'pageNumber' | 'date' | 'merge' | 'phonetic' | 'horizontalInVertical' | 'other';
-export const TOKEN_KIND = { pageNumber: -5, phonetic: -4, horizontalInVertical: -3, merge: 0, date: 6 } as const;
+export type PubFieldKind = 'pageNumber' | 'date' | 'merge' | 'phonetic' | 'horizontalInVertical' | 'sample' | 'businessInformation' | 'other';
+/** A sample is text of a wizard that waits for text of the user, who replaces all of it by typing. */
+export const TOKEN_KIND = { pageNumber: -5, phonetic: -4, horizontalInVertical: -3, merge: 0, date: 6, sample: 7, businessInformation: 9 } as const;
 export const fieldToken = (kind: number, length: number): PubField[] => [
 	longField(TOKEN.family, 0, 0x22),
 	longField(TOKEN.length, length, 0x22),

@@ -57,7 +57,7 @@ export interface PubTextField extends TextRange {
 	readonly format?: string;
 	/** The page a page number stands for. */
 	readonly page?: PubPageNumberOf;
-	/** Column of the merge list that the field shows. */
+	/** Column of the merge list that the field shows, or item of the business information: `orgname`, `tagline`, `address` or `contact`. */
 	readonly name?: string;
 	/** Small text above another, or beside vertical text. */
 	readonly guide?: PubPhoneticGuide;
@@ -244,7 +244,7 @@ export class PubText {
 			const format = kind === 'date' ? datePattern(tokenText(token) ?? '') : undefined;
 			const mark = kind === 'pageNumber' ? signedOf(lookAt(quill.characters, at), CP.fieldMark) : undefined;
 			const page = (Object.keys(PAGE_MARK) as PubPageNumberOf[]).find((name) => PAGE_MARK[name] === mark);
-			const name = kind === 'merge' ? columns[tokenColumn(token)!]?.name : undefined;
+			const name = kind === 'merge' ? columns[tokenColumn(token)!]?.name : kind === 'businessInformation' ? tokenText(token) : undefined;
 			return Object.freeze({ kind, start, end: start + token.length, ...(format ? { format } : {}), ...(page ? { page } : {}), ...(name === undefined ? {} : { name }), ...(guide ? { guide } : {}) }) as PubTextField;
 		});
 	}

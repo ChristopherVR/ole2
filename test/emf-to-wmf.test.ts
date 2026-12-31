@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { createPub, parsePub, UnsupportedOle2EditError, upgradePublisher98 } from '../src/index.js';
+import { convertPictureForOffice } from '../src/utils/picture-convert.js';
 import { buildCompoundFile, listCompoundFile } from '../src/ole2-tree-write.js';
 import { readItems } from '../src/pub/publisher98-shapes.js';
+import { convexOutline, sharedArea } from '../src/utils/clip-figures.js';
 import { EmfConversionError, emfToWmf } from '../src/utils/emf-to-wmf.js';
 
 const load = (name: string): Uint8Array => new Uint8Array(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
@@ -18,9 +20,9 @@ describe('EMF pictures as WMF', () => {
 	it('names what it cannot draw', () => {
 		expect(() => emfToWmf(new Uint8Array(200))).toThrow(EmfConversionError);
 		const file = load('emf/shapes.emf');
-		// A gradient, which no WMF record has.
+		// A record that no program writes.
 		const view = new DataView(file.buffer);
-		view.setUint32(view.getUint32(4, true), 118, true);
+		view.setUint32(view.getUint32(4, true), 200, true);
 		expect(() => emfToWmf(file)).toThrow(EmfConversionError);
 	});
 	it.each(drawings)('stops at damage in %s', (name) => {
@@ -38,6 +40,104 @@ describe('EMF pictures as WMF', () => {
 			} catch (error) {
 				expect(error).toBeInstanceOf(EmfConversionError);
 			}
+	});
+});
+
+const svg = (definitions: string, body: string): Uint8Array =>
+	convertPictureForOffice(new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><defs>${definitions}</defs>${body}</svg>`))!.bytes;
+const COLORS = '<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/>';
+const STAR = 'M200 10 L240 110 L390 110 L270 180 L320 290 L200 220 L80 290 L130 180 L10 110 L160 110 Z';
+/** Areas of a metafile with their colours; every place comes with the last colour that covers it. */
+function colorAt(file: Uint8Array, x: number, y: number): number | undefined {
+	const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+	const objects: (number | undefined)[] = [];
+	let [brush, color, scale]: (number | undefined)[] = [];
+	for (let at = 18; at < file.length; at += view.getUint32(at, true) * 2) {
+		const name = view.getUint16(at + 4, true);
+		if (name === 0x020c) scale = view.getInt16(at + 8, true) / 400;
+		if (name === 0x02fa) objects.push(undefined);
+		if (name === 0x02fc) objects.push(view.getUint32(at + 8, true));
+		if (name === 0x012d) brush = objects[view.getUint16(at + 6, true)] ?? brush;
+		if (name !== 0x0538) continue;
+		const count = view.getUint16(at + 6, true);
+		let inside = false;
+		for (let i = 0, start = at + 8 + count * 2; i < count; i++) {
+			const length = view.getUint16(at + 8 + i * 2, true);
+			const points = Array.from({ length }, (_, k) => [view.getInt16(start + k * 4, true) / scale!, view.getInt16(start + k * 4 + 2, true) / scale!] as const);
+			points.forEach(([ax, ay], k) => {
+				const [bx, by] = points.at(k - 1)!;
+				if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
+			});
+			start += length * 4;
+		}
+		if (inside) color = brush;
+	}
+	return color;
+}
+
+describe('gradients and forms that cut others', () => {
+	const linear = `<linearGradient id="g">${COLORS}</linearGradient>`;
+	it('draws a gradient in a form with dents as steps of one colour each', () => {
+		const file = emfToWmf(svg(linear, `<path d="${STAR}" fill="url(#g)"/>`));
+		for (const [x, y] of [[60, 120], [200, 60], [200, 200], [340, 120], [100, 270], [300, 270]] as const) {
+			const share = (x - 10) / 380, color = colorAt(file, x, y)!;
+			expect(Math.abs((color & 255) - 255 * (1 - share)), `red at ${x},${y}`).toBeLessThan(4);
+			expect(Math.abs((color >>> 16) - 255 * share), `blue at ${x},${y}`).toBeLessThan(4);
+		}
+		// Between the tips of the star nothing is drawn.
+		for (const [x, y] of [[60, 60], [200, 270], [340, 200], [60, 200]] as const) expect(colorAt(file, x, y)).toBeUndefined();
+	});
+	it('draws a round gradient around a hole', () => {
+		const file = emfToWmf(svg(`<radialGradient id="g">${COLORS}</radialGradient>`, '<path fill="url(#g)" fill-rule="evenodd" d="M200 10 A140 140 0 1 0 201 10 Z M200 80 A70 70 0 1 0 201 80 Z"/>'));
+		expect(colorAt(file, 200, 150)).toBeUndefined();
+		const near = colorAt(file, 200 + 75, 150)!, far = colorAt(file, 200 + 135, 150)!;
+		expect(near & 255).toBeGreaterThan(far & 255);
+		expect(far >>> 16).toBeGreaterThan(230);
+	});
+	it('draws the rectangles of a gradient record', () => {
+		// The last record before the end becomes a gradient from red at the left to blue at the right.
+		const [head, end] = [load('emf/shapes.emf').slice(0, 88), new Uint8Array(20)];
+		const record = new Uint8Array(76), view = new DataView(record.buffer);
+		const header = new DataView(head.buffer);
+		header.setUint32(4, 88, true);
+		[0, 0, 7999, 5999].forEach((value, i) => header.setInt32(24 + i * 4, value, true));
+		[320, 240].forEach((value, i) => header.setInt32(80 + i * 4, value, true));
+		[1280, 960].forEach((value, i) => header.setInt32(72 + i * 4, value, true));
+		[118, 76].forEach((value, i) => view.setUint32(i * 4, value, true));
+		[2, 1, 0].forEach((value, i) => view.setUint32(24 + i * 4, value, true));
+		view.setUint16(36 + 8, 0xff00, true);
+		view.setInt32(52, 320, true);
+		view.setInt32(56, 240, true);
+		view.setUint16(52 + 12, 0xff00, true);
+		view.setUint32(68 + 4, 1, true);
+		new DataView(end.buffer).setUint32(0, 14, true);
+		new DataView(end.buffer).setUint32(4, 20, true);
+		const build = (): Uint8Array => Uint8Array.from([...head, ...record, ...end]);
+		const middle = colorAt(emfToWmf(build()), 200, 100)!;
+		expect(Math.abs((middle & 255) - 127)).toBeLessThan(4);
+		expect(Math.abs((middle >>> 16) - 127)).toBeLessThan(4);
+		view.setUint32(68 + 4, 9, true);
+		expect(() => emfToWmf(build())).toThrow('damaged');
+		view.setUint32(32, 2, true);
+		expect(() => emfToWmf(build())).toThrow('gradient between three places');
+	});
+	it('refuses what cannot be cut', () => {
+		const clip = `<clipPath id="c"><path d="${STAR}"/></clipPath>`;
+		expect(() => emfToWmf(svg(clip, `<path d="${STAR}" transform="rotate(20 200 150)" fill="#c06" clip-path="url(#c)"/>`))).toThrow('both have dents or holes');
+		expect(() => emfToWmf(svg('<linearGradient id="g"><stop offset="0" stop-color="#f00" stop-opacity="0"/><stop offset="1" stop-color="#00f"/></linearGradient>', `<path d="${STAR}" fill="url(#g)"/>`))).toThrow('has a bitmap that is cut out');
+	});
+	it('cuts one outline into pieces', () => {
+		const comb = [[0, 0], [10, 0], [10, 10], [8, 10], [8, 2], [6, 2], [6, 10], [4, 10], [4, 2], [2, 2], [2, 10], [0, 10]].map(([x, y]) => ({ x: x!, y: y! }));
+		const box = [[-1, 5], [11, 5], [11, 20], [-1, 20]].map(([x, y]) => ({ x: x!, y: y! }));
+		for (const winding of [true, false]) expect(sharedArea({ figures: [comb], winding }, { figures: [box], winding: true })!.figures).toHaveLength(3);
+		expect(sharedArea({ figures: [comb], winding: true }, { figures: [comb], winding: true })).toBeUndefined();
+		expect(convexOutline(box)).toHaveLength(4);
+	});
+	it('takes border art with a gradient', () => {
+		const document = createPub();
+		document.addBorderArt('Shade', new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><defs>${linear}</defs><circle cx="20" cy="20" r="18" fill="url(#g)"/></svg>`));
+		document.pages[0]!.addShape('rectangle', frame).setBorderArt({ name: 'Shade', widthPoints: 12 });
+		expect(parsePub(document.serialize()).pages[0]!.shapes[0]!.borderArt).toMatchObject({ name: 'Shade' });
 	});
 });
 
