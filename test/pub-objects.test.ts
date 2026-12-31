@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-import { readFileSync } from 'node:fs';
 import { createPub, listCompoundFile, parsePub, UnsupportedOle2EditError, type PubDocument, type PubShape } from '../src/index.js';
 import { pictureEntries } from '../src/ppt/edit/pictures.js';
 import { encodeNode } from '../src/ppt/edit/record-node.js';
