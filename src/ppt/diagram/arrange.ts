@@ -391,6 +391,7 @@ export class Arranger {
 		const { budget } = this.settings;
 		const inside = (): boolean => {
 			let good = true;
+			let grew = this.#grew;
 			for (let turn = 0; turn < 3; turn++) {
 				good = true;
 				this.#grew = false;
@@ -403,8 +404,11 @@ export class Arranger {
 				// Boxes can go by the size of others, which has changed now.
 				const sizes = children.map((next) => [valueOf(next, 'w', next)!, valueOf(next, 'h', next)!]);
 				evaluateBelow(box, this.root, budget);
+				grew ||= this.#grew;
 				if (!this.#grew && children.every((next, i) => valueOf(next, 'w', next)! === sizes[i]![0] && valueOf(next, 'h', next)! === sizes[i]![1])) break;
 			}
+			// Boxes that are kept equal can be in other containers too.
+			this.#grew = grew;
 			return good;
 		};
 		const fits = (type?: 'w' | 'h', by = 1): boolean => {
@@ -492,7 +496,7 @@ export class Arranger {
 						return fits(type);
 					}));
 					// Columns that have become narrower grow from the start again.
-					if (value === 0) for (const next of children) if (isColumn(next)) for (const item of next.children) (item.groups.get('h')?.grown ?? item.grown).delete('h');
+					if (value === 0) for (const next of children) if (isColumn(next) || next.type === 'lin') for (const item of next.children) if (item.type === 'tx' && zoomed(item, 'h') === 1) (item.groups.get('h')?.grown ?? item.grown).delete('h');
 					good = inside();
 					if (this.#again) return false;
 				}
