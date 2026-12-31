@@ -12,7 +12,7 @@ import type { Point } from './outlines.js';
 const ROWS = 5;
 
 /** Coverage of a set of closed outlines, from 0 to 1 for each pixel. Outlines of the other direction cut holes. */
-export function coverage(outlines: readonly (readonly Point[])[], width: number, height: number): Float32Array {
+export function coverage(outlines: readonly (readonly Point[])[], width: number, height: number, evenOdd = false): Float32Array {
 	const mask = new Float32Array(width * height);
 	const edges: Array<{ top: number; bottom: number; x: number; slope: number; way: number }> = [];
 	for (const points of outlines)
@@ -36,7 +36,7 @@ export function coverage(outlines: readonly (readonly Point[])[], width: number,
 		let wind = 0;
 		for (let i = 0; i + 1 < cuts.length; i++) {
 			wind += cuts[i]!.way;
-			if (!wind) continue;
+			if (evenOdd ? i % 2 : !wind) continue;
 			const [from, to] = [Math.max(0, cuts[i]!.x), Math.min(width, cuts[i + 1]!.x)];
 			if (to <= from) continue;
 			const [first, last] = [Math.floor(from), Math.min(width - 1, Math.floor(to))];
@@ -75,20 +75,65 @@ export function strokeOutlines(points: readonly Point[], closed: boolean, width:
 		if (!closed && i === count - 1) continue;
 		const m = normal(i + 1);
 		const turn = n[0] * m[1] - n[1] * m[0];
-		if (round) {
+		// In a curve there is nothing to round, and at the end of a dash it would show.
+		if (round && n[0] * m[0] + n[1] * m[1] < 0.97 * half * half) {
 			add(Array.from({ length: 16 }, (_, k): Point => [b[0] + half * Math.cos((k * Math.PI) / 8), b[1] + half * Math.sin((k * Math.PI) / 8)]));
 			continue;
 		}
 		const side = turn > 0 ? -1 : 1;
 		const [p, q]: [Point, Point] = [[b[0] + side * n[0], b[1] + side * n[1]], [b[0] + side * m[0], b[1] + side * m[1]]];
-		const [sx, sy] = [n[0] + m[0], n[1] + m[1]];
-		const square = sx * sx + sy * sy;
-		// The point reaches at most eight times the width, as Office limits it.
-		const reach = square > 1e-9 ? (2 * half * half) / square : Infinity;
-		const tip: Point[] = reach * Math.sqrt(square) <= 8 * half ? [[b[0] + side * sx * reach, b[1] + side * sy * reach]] : [];
+		// Directions into the corner and out of it, and the way that the point of the corner looks.
+		const [u, v]: [Point, Point] = [[n[1] / half, -n[0] / half], [m[1] / half, -m[0] / half]];
+		const size = Math.hypot(u[0] - v[0], u[1] - v[1]);
+		const tip: Point[] = [];
+		if (size > 1e-6) {
+			const [dx, dy] = [(u[0] - v[0]) / size, (u[1] - v[1]) / size];
+			const near = side * (n[0] * dx + n[1] * dy);
+			const slope = u[0] * dx + u[1] * dy;
+			// A point that reaches further than eight times the width is cut there, as Office does.
+			const whole = (half * half) / Math.max(near, 1e-9);
+			const long = (Math.min(whole, 8 * half) - near) / slope;
+			// A line that turns right back has no point.
+			if (whole < 100 * half) tip.push([p[0] + u[0] * long, p[1] + u[1] * long]);
+			if (whole > 8 * half && whole < 100 * half) tip.push([q[0] - v[0] * long, q[1] - v[1] * long]);
+		}
 		add([b, p, ...tip, q]);
 	}
 	return parts;
+}
+
+/**
+ * The lines that a compound line is made of. `bands` are shares of its width, counted
+ * from the left of its direction.
+ */
+export function bandOutlines(points: readonly Point[], closed: boolean, width: number, round: boolean, bands: readonly (readonly [from: number, to: number])[]): Point[][] {
+	const list = points.filter(([x, y], i) => !i || Math.hypot(x - points[i - 1]![0], y - points[i - 1]![1]) > 1e-6);
+	if (closed && list.length > 1 && Math.hypot(list[0]![0] - list[list.length - 1]![0], list[0]![1] - list[list.length - 1]![1]) < 1e-6) list.pop();
+	if (list.length < 2) return [];
+	const count = closed ? list.length : list.length - 1;
+	const ways = Array.from({ length: count }, (_, i): Point => {
+		const [a, b] = [list[i]!, list[(i + 1) % list.length]!];
+		const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+		return [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+	});
+	/** The line moved to its left by a distance. */
+	const moved = (by: number): Point[] => list.flatMap(([x, y], i): Point[] => {
+		const [u, v] = [ways[closed ? (i + count - 1) % count : i - 1], ways[i]];
+		const [a, b] = [u ?? v!, v ?? u!];
+		const side = a[0] * b[1] - a[1] * b[0];
+		const cos = a[0] * b[0] + a[1] * b[1];
+		if (round && side * by > 0 && cos < 0.95) {
+			const [from, turn] = [Math.atan2(-a[0] * by, a[1] * by), Math.atan2(side, cos)];
+			const steps = Math.max(2, Math.ceil(Math.abs(turn) / 0.2));
+			return Array.from({ length: steps + 1 }, (_, k): Point => [x + Math.abs(by) * Math.cos(from + (turn * k) / steps), y + Math.abs(by) * Math.sin(from + (turn * k) / steps)]);
+		}
+		const share = by / Math.max(1 + cos, 0.03);
+		return [[x + (a[1] + b[1]) * share, y - (a[0] + b[0]) * share]];
+	});
+	return bands.flatMap(([from, to]) => {
+		const [left, right] = [moved(width * (0.5 - from)), moved(width * (0.5 - to)).reverse()];
+		return closed ? [left, right] : [[...left, ...right]];
+	});
 }
 
 /** One pass of a moving average over rows or columns. */

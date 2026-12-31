@@ -137,7 +137,7 @@ shape.ooxmlCopy?.kind; // 'shape'
 
 A shape with such effects is often only a picture, or a group of a picture and a text box, in its binary records. With `'update'`, `fill`, `line`, `adjustments` and `text` of that shape are read from the copy, and edits change the copy. The picture is drawn again after an edit, so that programs that ignore the copy show the new look, and the frame follows line width and effects as in PowerPoint. Resizing keeps the size of the soft effects. Inside a group, such a shape cannot be turned onto its side.
 
-Some shapes are not drawn here: those with bevels or a 3-D rotation, arrowheads, compound or custom dashed lines, or text that is only in the picture. They keep the old picture unless you give one:
+Arrowheads, compound lines, custom dashes and the ends of lines are drawn too. Some shapes are not drawn here: those with bevels or a 3-D rotation, text that is only in the picture, and a few presets (gears, funnel, tabs, `swooshArrow`, `leftRightCircularArrow`, chart symbols, and action buttons with a help, information, return, sound or movie sign). They keep the old picture unless you give one:
 
 ```ts
 const deck = parsePpt(pptBytes, {

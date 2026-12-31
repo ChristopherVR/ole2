@@ -6,7 +6,7 @@
  */
 
 import { attribute, child, elements, type XmlElement } from '../ooxml/xml.js';
-import { Pen, type Outline } from './outlines.js';
+import { Pen, type Outline, type Point } from './outlines.js';
 
 const MAX_GUIDES = 5000;
 const radians = (angle: number): number => (angle / 10800000) * Math.PI;
@@ -23,12 +23,14 @@ const FORMULAS: Readonly<Record<string, (x: number, y: number, z: number) => num
 	cos: (x, y) => x * Math.cos(radians(y)),
 	sin: (x, y) => x * Math.sin(radians(y)),
 	tan: (x, y) => x * Math.tan(radians(y)),
-	max: Math.max,
-	min: Math.min,
+	max: (x, y) => Math.max(x, y),
+	min: (x, y) => Math.min(x, y),
 	mod: Math.hypot,
 	pin: (x, y, z) => (y < x ? x : y > z ? z : y),
 	sqrt: (x) => Math.sqrt(x),
 };
+/** Brightness of the fills of a path as {@link Outline.shade}. */
+const SHADES: Readonly<Record<string, number>> = { lighten: 1.4, lightenLess: 1.2, darken: 0.6, darkenLess: 0.8 };
 /** Outline of a shape with paths of its own; undefined when it cannot be read. */
 export function customOutline(geometry: XmlElement, width: number, height: number): Outline[] | undefined {
 	const [w, h, s] = [width, height, Math.min(width, height)];
@@ -51,7 +53,7 @@ export function customOutline(geometry: XmlElement, width: number, height: numbe
 		const size = (name: string): number => Number(attribute(path, name) ?? 0);
 		const [sx, sy] = [size('w') ? w / size('w') : 1, size('h') ? h / size('h') : 1];
 		const at = (point: XmlElement | undefined): [number, number] => {
-			const [x, y] = [get(point && attribute(point, 'x')) * sx, get(point && attribute(point, 'y')) * sy];
+			const [x, y] = [get(point && attribute(point, 'x')), get(point && attribute(point, 'y'))];
 			sound &&= Number.isFinite(x) && Number.isFinite(y);
 			return [x, y];
 		};
@@ -81,7 +83,7 @@ export function customOutline(geometry: XmlElement, width: number, height: numbe
 			else if (step.name === 'a:arcTo') {
 				const [rx, ry, from, by] = ['wR', 'hR', 'stAng', 'swAng'].map((name) => get(attribute(step, name))) as [number, number, number, number];
 				sound &&= [rx, ry, from, by].every(Number.isFinite);
-				if (sound) now = pen.arc(rx * sx, ry * sy, from, by).last;
+				if (sound) now = pen.arc(rx, ry, from, by).last;
 			} else if (step.name === 'a:cubicBezTo' || step.name === 'a:quadBezTo') {
 				const list = points.map(at);
 				const [a, b, c] = list;
@@ -92,10 +94,12 @@ export function customOutline(geometry: XmlElement, width: number, height: numbe
 			} else return undefined;
 			if (!sound) return undefined;
 		}
-		const filled = (attribute(path, 'fill') ?? 'norm') !== 'none';
+		const fill = attribute(path, 'fill') ?? 'norm';
+		const filled = fill !== 'none';
+		const shade = SHADES[fill];
 		const stroked = !['0', 'false'].includes(attribute(path, 'stroke') ?? '1');
-		// An open part is filled as if it were closed.
-		outlines.push(...pen.all.map((item) => ({ ...item, filled, stroked })));
+		// An open part is filled as if it were closed. Angles count in the grid of the path, so it is stretched last.
+		outlines.push(...pen.all.map((item) => ({ ...item, points: item.points.map(([x, y]): Point => [x * sx, y * sy]), filled, stroked, ...(shade ? { shade } : {}) })));
 	}
 	return sound && outlines.length ? outlines : undefined;
 }

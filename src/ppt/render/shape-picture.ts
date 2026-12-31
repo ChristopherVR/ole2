@@ -15,13 +15,19 @@ import { readPreset } from '../ooxml/geometry-xml.js';
 import { attribute, child, childrenNamed, elements, type XmlElement } from '../ooxml/xml.js';
 import { customOutline } from './custom-outline.js';
 import { presetOutline, type Outline, type Point } from './outlines.js';
-import { blurred, Canvas, coverage, distance, strokeOutlines, type Paint } from './raster.js';
+import { pathOutline } from './preset-paths.js';
+import { arrowhead, arrowRoom, type Arrowhead, type ArrowSize } from './arrowheads.js';
+import { bandOutlines, blurred, Canvas, coverage, distance, strokeOutlines, type Paint } from './raster.js';
 import { colorOf, gamma, linear, type Color, type Theme } from './theme.js';
 
 const FILLS = ['a:noFill', 'a:solidFill', 'a:gradFill', 'a:blipFill', 'a:pattFill', 'a:grpFill'];
 /** Lengths of dashes and gaps as multiples of the line width. */
 export const DASHES: Readonly<Record<string, readonly number[]>> = {
 	dot: [1, 3], dash: [4, 3], lgDash: [8, 3], dashDot: [4, 3, 1, 3], lgDashDot: [8, 3, 1, 3], lgDashDotDot: [8, 3, 1, 3, 1, 3], sysDash: [3, 1], sysDot: [1, 1], sysDashDot: [3, 1, 1, 1], sysDashDotDot: [3, 1, 1, 1, 1, 1],
+};
+/** The lines of a compound line and the gaps between them. */
+const BANDS: Readonly<Record<string, readonly (readonly [from: number, to: number])[]>> = {
+	dbl: [[0, 1 / 3], [2 / 3, 1]], thickThin: [[0, 0.6], [0.8, 1]], thinThick: [[0, 0.2], [0.4, 1]], tri: [[0, 1 / 6], [1 / 3, 2 / 3], [5 / 6, 1]],
 };
 const MAX_PIXELS = 4_000_000;
 
@@ -77,7 +83,7 @@ export function outlinesOf(properties: XmlElement, width: number, height: number
 	const custom = child(properties, 'a:custGeom');
 	if (custom) return customOutline(custom, width, height) ?? stop('Outline of this shape is computed');
 	const preset = readPreset(properties) ?? stop('Shape has no outline');
-	return presetOutline(preset.name, preset.adjustments, width, height) ?? stop(`Outline ${preset.name} is not known here`);
+	return presetOutline(preset.name, preset.adjustments, width, height) ?? pathOutline(preset.name, preset.adjustments, width, height) ?? stop(`Outline ${preset.name} is not known here`);
 }
 
 type Place = (point: Point) => Point;
@@ -207,15 +213,34 @@ function sample({ width, height, rgba }: { width: number; height: number; rgba: 
 	return alpha ? [sum[0]! / alpha, sum[1]! / alpha, sum[2]! / alpha, alpha * opacity] : [0, 0, 0, 0];
 }
 
-function dashed(points: readonly Point[], closed: boolean, pattern: readonly number[]): Point[][] {
+/** A closed outline as PowerPoint draws it with dashes: from the start of the line that closes it. */
+function fromLastSide(points: readonly Point[]): Point[] {
+	const [x, y] = points[0]!;
+	const start = [...points].reverse().find(([px, py]) => Math.hypot(px - x, py - y) > 0.002) ?? points[0]!;
+	return [start, ...points.slice(0, points.lastIndexOf(start) + 1)];
+}
+/** Ends count for the length of a dash, so the line between them is shorter. The shortest dash is a dot. */
+const withinCaps = (pattern: readonly number[], width: number): number[] => pattern.map((length, i) => (i % 2 ? length + width : Math.max(0.01, length - width)));
+const dot = ([x, y]: Point, radius: number): Point[] => Array.from({ length: 24 }, (_, i): Point => [x + radius * Math.cos((i * Math.PI) / 12), y + radius * Math.sin((i * Math.PI) / 12)]);
+function lengthened(points: readonly Point[], by: number, first = true, end = true): Point[] {
+	const beyond = ([x, y]: Point, [px, py]: Point): Point => {
+		const length = Math.hypot(x - px, y - py) || 1;
+		return [x + ((x - px) * by) / length, y + ((y - py) * by) / length];
+	};
+	const last = points.length - 1;
+	return [first ? beyond(points[0]!, points[1]!) : points[0]!, ...points.slice(1, last), end ? beyond(points[last]!, points[last - 1]!) : points[last]!];
+}
+/** `gap` is left free at the start. */
+function dashed(points: readonly Point[], closed: boolean, pattern: readonly number[], gap = 0): Point[][] {
 	const result: Point[][] = [];
-	const list = closed ? [...points, points[0]!] : points;
-	let index = 0;
-	let left = pattern[0]!;
+	const list = closed ? fromLastSide(points) : points;
+	let index = gap ? -1 : 0;
+	let left = gap || pattern[0]!;
 	let part: Point[] = [list[0]!];
 	for (let i = 1; i < list.length; i++) {
 		let [x, y] = list[i - 1]!;
-		const [tx, ty] = list[i]!;
+		const to = list[i]!;
+		const [tx, ty] = to;
 		let length = Math.hypot(tx - x, ty - y);
 		while (length > left && result.length < 20000) {
 			x += ((tx - x) * left) / length;
@@ -227,7 +252,7 @@ function dashed(points: readonly Point[], closed: boolean, pattern: readonly num
 			left = pattern[++index % pattern.length]!;
 		}
 		left -= length;
-		part.push([tx, ty]);
+		part.push(to);
 	}
 	if (index % 2 === 0 && part.length > 1) result.push(part);
 	return result;
@@ -250,8 +275,15 @@ interface Stroke {
 	readonly styled: Styled;
 	/** Whole pixels, as PowerPoint draws them. */
 	readonly width: number;
+	/** Whether its middle lies half a pixel off; half a pixel of width counts as a whole one here. */
+	readonly odd: boolean;
 	readonly round: boolean;
+	readonly cap: 'flat' | 'rnd' | 'sq';
 	readonly pattern: readonly number[] | undefined;
+	/** Lines of a compound line as shares of its width, from the left. */
+	readonly bands?: (typeof BANDS)[string] | undefined;
+	readonly head?: Arrowhead | undefined;
+	readonly tail?: Arrowhead | undefined;
 }
 /** Everything that decides how large a picture becomes, in pixels from the corner of the slide. */
 interface Layout {
@@ -290,17 +322,40 @@ function layout({ shape, theme, turned = 0 }: PictureRequest): Layout {
 	const outlines = outlinesOf(properties, own.width, own.height).map((item) => ({ ...item, points: item.points.map(forth) }));
 	const stroke = strokeOf(properties, style, theme);
 	// A line of an odd number of pixels lies half a pixel to the right and below.
-	const shift = stroke && stroke.width % 2 ? 0.5 : 0;
+	const shift = stroke?.odd ? 0.5 : 0;
+	/** What the picture has room for although nothing is drawn there: gaps between dashes, and the squares around arrowheads. */
+	const rooms: Point[] = [];
 	const strokes = !stroke
 		? []
 		: outlines
 				.filter((item) => item.stroked)
 				.flatMap(({ points, closed }) => {
 					const moved = shift ? points.map(([px, py]): Point => [px + shift, py + shift]) : points;
-					return stroke.pattern ? dashed(moved, closed, stroke.pattern).flatMap((part) => strokeOutlines(part, false, stroke.width, stroke.round)) : strokeOutlines(moved, closed, stroke.width, stroke.round);
+					const { cap, pattern } = stroke;
+					const drawn = (part: readonly Point[], whole: boolean): Point[][] => (stroke.bands ? bandOutlines(part, whole, stroke.width, stroke.round, stroke.bands) : strokeOutlines(part, whole, stroke.width, stroke.round));
+					let line: readonly Point[] = moved;
+					const heads: Point[][] = [];
+					if (!closed)
+						for (const end of ['tail', 'head'] as const) {
+							if (!stroke[end]) continue;
+							const { areas, rest } = arrowhead(end === 'tail' ? line : [...line].reverse(), stroke[end], stroke.width);
+							heads.push(...areas);
+							const [[x, y], away] = [end === 'tail' ? moved[moved.length - 1]! : moved[0]!, arrowRoom(stroke[end], stroke.width)];
+							rooms.push([x - away, y - away], [x + away, y + away]);
+							line = end === 'tail' ? rest : rest.reverse();
+						}
+					const ended = (part: readonly Point[]): Point[][] => (cap === 'flat' ? drawn(part, false) : cap === 'sq' ? drawn(lengthened(part, stroke.width / 2), false) : [...drawn(part, false), ...[part[0]!, part[part.length - 1]!].map((end) => dot(end, stroke.width / 2))]);
+					const whole = (): Point[][] => (closed ? drawn(line, true) : ended(line));
+					if (!pattern) return [...whole(), ...heads];
+					rooms.push(...whole().flat());
+					if (cap === 'rnd') return [...dashed(line, closed, withinCaps(pattern, stroke.width), closed ? stroke.width : 0).flatMap(ended), ...heads];
+					// Square caps are at the ends of the line, not of its dashes.
+					const parts = dashed(line, closed, pattern);
+					const outer = (part: readonly Point[]): readonly Point[] => (cap === 'flat' || closed ? part : lengthened(part, stroke.width / 2, part[0] === line[0], part[part.length - 1] === line[line.length - 1]));
+					return [...parts.flatMap((part) => drawn(outer(part), false)), ...heads];
 				});
 	let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
-	for (const part of [...outlines.map((item) => item.points), ...strokes])
+	for (const part of [...outlines.map((item) => item.points), ...strokes, rooms])
 		for (const [px, py] of part) {
 			left = Math.min(left, px);
 			top = Math.min(top, py);
@@ -344,13 +399,23 @@ function strokeOf(properties: XmlElement, style: XmlElement | undefined, theme: 
 	const themed = styled(style, 'a:lnRef', theme.lines, theme);
 	const fill: Styled = fillIn(line) ? { node: fillIn(line) } : { node: fillIn(themed.node), own: themed.own };
 	if (!fill.node || fill.node.name === 'a:noFill') return undefined;
-	const width = Math.max(1, Math.round(number(line, 'w', number(themed.node, 'w', 9525)) * PICTURE_SCALE - 1e-4));
+	const exact = number(line, 'w', number(themed.node, 'w', 9525)) * PICTURE_SCALE;
+	const width = Math.max(1, Math.round(exact - 1e-4));
 	const source = [line, themed.node];
-	if (source.some((node) => [child(node, 'a:headEnd'), child(node, 'a:tailEnd')].some((end) => end && (attribute(end, 'type') ?? 'none') !== 'none'))) stop('Line has arrowheads');
-	if (source.some((node) => child(node, 'a:custDash')) || !['sng', undefined].includes((line && attribute(line, 'cmpd')) ?? (themed.node && attribute(themed.node, 'cmpd')))) stop('Line has a form that is not known here');
-	const dash = source.map((node) => child(node, 'a:prstDash')).find(Boolean);
+	const kind = (line && attribute(line, 'cmpd')) ?? (themed.node && attribute(themed.node, 'cmpd')) ?? 'sng';
+	const bands = kind === 'sng' ? undefined : BANDS[kind] ?? stop('Line has a form that is not known here');
+	const dash = source.map((node) => child(node, 'a:prstDash') ?? child(node, 'a:custDash')).find(Boolean);
+	const lengths = dash?.name === 'a:custDash' ? childrenNamed(dash, 'a:ds').flatMap((item) => [number(item, 'd') / 100000, number(item, 'sp') / 100000]) : DASHES[(dash && attribute(dash, 'val')) ?? 'solid'];
 	const round = source.map((node) => child(node, 'a:round') ?? child(node, 'a:miter') ?? child(node, 'a:bevel')).find(Boolean)?.name !== 'a:miter';
-	return { styled: fill, width, round, pattern: DASHES[(dash && attribute(dash, 'val')) ?? 'solid']?.map((length) => length * width) };
+	const arrow = (name: string): Arrowhead | undefined => {
+		const end = source.map((node) => child(node, name)).find(Boolean);
+		const type = (end && attribute(end, 'type')) ?? 'none';
+		if (!end || type === 'none') return undefined;
+		const size = (key: string): ArrowSize => (attribute(end, key) ?? 'med') as ArrowSize;
+		return { kind: type as Arrowhead['kind'], width: size('w'), length: size('len') };
+	};
+	const cap = ((line && attribute(line, 'cap')) ?? (themed.node && attribute(themed.node, 'cap')) ?? 'flat') as Stroke['cap'];
+	return { styled: fill, width, odd: Math.max(1, Math.round(exact)) % 2 === 1, round, cap, bands, head: arrow('a:headEnd'), tail: arrow('a:tailEnd'), pattern: lengths?.length ? lengths.map((length) => length * width) : undefined };
 }
 function effectsOf(properties: XmlElement, style: XmlElement | undefined, theme: Theme): Effects {
 	if (child(properties, 'a:sp3d') || child(properties, 'a:scene3d')) stop('Shape is drawn as a solid body');
@@ -385,7 +450,7 @@ export function drawShape(request: PictureRequest, textShown: boolean): { frame:
 	const main = fillIn(properties);
 	const fill: Styled = main ? { node: main } : styled(child(shape, 'p:style'), 'a:fillRef', theme.fills, theme);
 	const areas = outlines.filter((item) => item.filled);
-	const whole = coverage(areas.filter((item) => item.shade === undefined).map((item) => item.points), width, height);
+	const whole = coverage(areas.filter((item) => item.shade === undefined).map((item) => item.points), width, height, true);
 	const paint = paintOf(fill, theme, own, back, image);
 	if (paint && areas.length) body.paint(whole, paint);
 	const shown = shape.name === 'p:pic' ? child(shape, 'p:blipFill') : undefined;
@@ -393,7 +458,7 @@ export function drawShape(request: PictureRequest, textShown: boolean): { frame:
 	for (const item of areas) {
 		if (item.shade === undefined || !paint) continue;
 		const [light, mask] = [item.shade, coverage([item.points], width, height)];
-		const brighter = ([r, g, b, a]: Color): Color => [r + (1 - r) * (light - 1), g + (1 - g) * (light - 1), b + (1 - b) * (light - 1), a];
+		const brighter = ([r, g, b, a]: Color): Color => light < 1 ? [r * light, g * light, b * light, a] : [r + (1 - r) * (light - 1), g + (1 - g) * (light - 1), b + (1 - b) * (light - 1), a];
 		body.paint(mask, typeof paint === 'function' ? (x, y) => brighter(paint(x, y)) : brighter(paint));
 	}
 	const line = stroke && paintOf(stroke.styled, theme, own, back, image);

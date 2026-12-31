@@ -9,6 +9,7 @@ import { fspOf, placementOf, shapeIdOf, shapesOf } from '../src/ppt/edit/shape-t
 import { parseXml } from '../src/ppt/ooxml/xml.js';
 import { ZipPackage } from '../src/ppt/ooxml/zip.js';
 import { outlinedPresets, presetOutline } from '../src/ppt/render/outlines.js';
+import { pathOutline, pathPresets } from '../src/ppt/render/preset-paths.js';
 import { drawShape, pictureFrame, Undrawable } from '../src/ppt/render/shape-picture.js';
 import { readTheme } from '../src/ppt/render/theme.js';
 import { decodePng } from '../src/utils/png-decoder.js';
@@ -17,6 +18,7 @@ import { fixture } from './ppt-editing-helpers.js';
 
 interface Sample { xml: string; frame: [number, number, number, number]; png: string }
 const SAMPLES = JSON.parse(gunzipSync(fixture('ppt/stand-in-pictures.json.gz')).toString()) as Record<'random' | 'edited', Record<string, Sample>>;
+const LINES = JSON.parse(gunzipSync(fixture('ppt/stand-in-lines.json.gz')).toString()) as Record<string, Sample>;
 const DECK = fixture('ppt/stand-ins.ppt');
 const session = new EditSession(new PptPackage(DECK), false, true);
 const SLIDE = new PptDocument(DECK).slides[0]!.persistId;
@@ -60,15 +62,20 @@ describe('drawing the pictures of PowerPoint', () => {
 	it.each(Object.keys(SAMPLES.random))('has the frame and the look of random shape %s', (name) => {
 		const { off, mean } = compare(SAMPLES.random[name]!);
 		expect(off).toBeLessThanOrEqual(2);
-		if (mean !== undefined) expect(mean).toBeLessThan(name.startsWith('dash') ? 10 : 6);
+		if (mean !== undefined) expect(mean).toBeLessThan(6);
+	});
+	it.each(Object.keys(LINES))('has the frame and the look of %s', (name) => {
+		const { off, mean } = compare(LINES[name]!);
+		expect(off).toBeLessThanOrEqual(2);
+		if (mean !== undefined) expect(mean).toBeLessThan(4);
 	});
 	it('finds the exact frame of most shapes', () => {
 		const exact = Object.values(SAMPLES.random).filter((sample) => compare(sample).off === 0);
 		expect(exact.length / Object.keys(SAMPLES.random).length).toBeGreaterThan(0.85);
 	});
 	it('knows its outlines at any size', () => {
-		for (const name of outlinedPresets) for (const [width, height] of [[100, 60], [1, 300], [40, 40]] as const) {
-			const outlines = presetOutline(name, new Map(), width, height)!;
+		for (const name of [...outlinedPresets, ...pathPresets]) for (const [width, height] of [[100, 60], [1, 300], [40, 40]] as const) {
+			const outlines = (presetOutline(name, new Map(), width, height) ?? pathOutline(name, new Map(), width, height))!;
 			expect(outlines.length, name).toBeGreaterThan(0);
 			for (const { points } of outlines) for (const [x, y] of points) expect(Number.isFinite(x) && Number.isFinite(y), name).toBe(true);
 		}
@@ -80,6 +87,11 @@ describe('drawing the pictures of PowerPoint', () => {
 	])('says that it does not know %s', (_, extra) => {
 		const xml = SAMPLES.random.b16!.xml.replace(/<a:effectLst.*<\/a:effectLst>/s, extra);
 		expect(() => drawShape({ shape: parseXml(xml).root, theme, image: () => undefined }, true)).toThrow(Undrawable);
+	});
+	it('says that it does not know a compound line of an unknown form', () => {
+		const { xml } = LINES['cmpd_dbl_4.5']!;
+		expect(xml).toContain('cmpd="dbl"');
+		expect(() => drawShape({ shape: parseXml(xml.replace('cmpd="dbl"', 'cmpd="other"')).root, theme, image: () => undefined }, true)).toThrow('Line has a form that is not known here');
 	});
 	it('reads an outline that the shape states itself', () => {
 		const shape = (geometry: string): string => SAMPLES.random.b16!.xml.replace(/<a:prstGeom.*<\/a:prstGeom>/s, geometry);
@@ -111,6 +123,12 @@ describe('pictures of edited shapes', () => {
 		if (mine.width === stored.width && mine.height === stored.height) expect(difference(mine.rgba, stored.rgba)).toBeLessThan(3);
 		// PowerPoint takes the copy only when no checksum is wrong, that of the picture included.
 		for (const check of checks) expect(check).toContain('shapeCheckSum=""');
+	});
+	it('draws the arrowhead that an edit gives to a line', () => {
+		const plain = deck(), pointed = deck();
+		for (const document of [plain, pointed]) find(document, 'glow').setPresetType('leftBracket');
+		find(pointed, 'glow').setLine({ end: { type: 'triangle' } });
+		expect(Buffer.compare(shown(plain, 'glow').file, shown(pointed, 'glow').file)).not.toBe(0);
 	});
 	it('keeps the frame that the caller gave', () => {
 		const document = deck();
